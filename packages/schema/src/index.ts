@@ -120,6 +120,7 @@ export const recropAnswerSliceInput = z.strictObject({
   page,
   bbox: figureBbox,
   regionIndex: z.number().int().min(0).max(19).optional(),
+  expectedUpdatedAt: z.string().min(1).max(64).optional(),
 });
 export type RecropAnswerSliceInput = z.input<typeof recropAnswerSliceInput>;
 const date = z.iso.datetime();
@@ -557,10 +558,14 @@ const diagramSpecNullable = z
   .refine((v) => JSON.stringify(v).length <= 32_000, '绘图规格过大')
   .nullable();
 export const diagramSpec = diagramSpecNullable.default(null);
+export const answerRegionSource = z.enum(['model', 'anchor_fallback', 'teacher']);
+export type AnswerRegionSource = z.output<typeof answerRegionSource>;
 export const answerRegion = z.strictObject({
   page,
   bbox: figureBbox,
   kind: z.enum(['work', 'annotated_figure']).default('work'),
+  source: answerRegionSource.optional(),
+  warning: safeText(400).optional(),
 });
 export const partResult = z.strictObject({
   partId: id.optional(),
@@ -1008,6 +1013,7 @@ export const aiMeta = z.object({
   costUsd: z.number().nonnegative().optional(),
   toolCalls: z.array(z.object({ tool: z.string(), summary: z.string(), durationMs: count })).optional(),
   extraCalls: z.array(aiCallUsage).optional(),
+  positionWarning: safeText(400).optional(),
 });
 export const questionRecheck = z.strictObject({
   status: recheckResolution,
@@ -1840,6 +1846,32 @@ export type FigureKind = z.output<typeof figureKind>;
 export type StructuredOption = z.output<typeof structuredOption>;
 export type QuestionPart = z.output<typeof questionPart>;
 export type DiagramSpec = z.output<typeof diagramSpec>;
+export const ANCHOR_FALLBACK_POSITION_WARNING =
+  '当前作答切片由题位纵坐标估算生成，建议核对原卷或手动重框';
+
+export function extractResultPositionWarning(
+  result: {
+    positionWarning?: string | null;
+    aiMeta?: { positionWarning?: string | null } | null;
+    answerRegions?: readonly { source?: AnswerRegionSource; warning?: string | null }[] | null;
+  } | null | undefined,
+): string | null {
+  if (!result) return null;
+  const direct = result.positionWarning?.trim();
+  if (direct) return direct;
+  const fromMeta = result.aiMeta?.positionWarning?.trim();
+  if (fromMeta) return fromMeta;
+  const regions = result.answerRegions ?? [];
+  for (const reg of regions) {
+    const w = reg?.warning?.trim();
+    if (w) return w;
+  }
+  if (regions.length > 0 && regions.every((reg) => reg?.source === 'anchor_fallback')) {
+    return ANCHOR_FALLBACK_POSITION_WARNING;
+  }
+  return null;
+}
+
 export type AnswerRegion = z.output<typeof answerRegion>;
 export type PartResult = z.output<typeof partResult>;
 export type PoolQuestion = Entities['questions'];

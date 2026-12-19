@@ -1,4 +1,5 @@
 import {
+  answerRegionSource,
   errorTag,
   figureBbox,
   id,
@@ -25,6 +26,12 @@ import type { CropReferenceImageFn, RenderDiagramFn } from './diagram.js';
 import { comparePaperQuestionNos, parseHierarchicalQuestionNo } from './paper.js';
 import { composeGradingPrompt } from './prompts.js';
 import type { GradingStandardPartItem } from './prompts.js';
+import {
+  applyAnswerRegionGuardrails,
+  isTwoColumnPageLayout,
+  synthesizeClampedAnchorRegion,
+} from './regionGuardrails.js';
+import type { FallbackNeighborBounds } from './regionGuardrails.js';
 
 export interface EngineInput {
   ask: AskModel;
@@ -115,6 +122,8 @@ export const answerRegionSchema = z.object({
   page: z.number().int().min(1).max(200),
   bbox: figureBbox,
   kind: answerRegionKindSchema.default('work'),
+  source: answerRegionSource.optional(),
+  warning: z.string().max(400).optional(),
 });
 export type AnswerRegion = z.output<typeof answerRegionSchema>;
 
@@ -704,11 +713,7 @@ async function gradeWindow(
     const validExtraPages = r.pages.filter((p) => allowedSet.has(p));
 
     let resolvedAnchorY: number | null = canLocate ? (r.anchor_y ?? null) : null;
-    if (parsedRegions.length === 0 && resolvedAnchorY !== null) {
-      const y1 = Math.max(0, Math.min(940, Math.round(resolvedAnchorY - 35)));
-      const y2 = Math.min(1000, Math.max(y1 + 40, Math.round(resolvedAnchorY + 85)));
-      parsedRegions.push({ page: safePage, bbox: [40, y1, 960, y2], kind: 'work' });
-    } else if (parsedRegions.length > 0 && resolvedAnchorY === null && pageValid) {
+    if (parsedRegions.length > 0 && resolvedAnchorY === null && pageValid) {
       const primary = parsedRegions.find((rg) => rg.page === safePage);
       if (primary) {
         const midY = (primary.bbox[1] + primary.bbox[3]) / 2;
@@ -798,6 +803,75 @@ async function gradeWindow(
       ...(hasIncompletePages ? { hasIncompletePages: true, droppedPages } : {}),
     };
   });
+
+  // 第二遍：基于不可变显式框快照与回退题中点离线合成对称紧凑回退框（顺序无关，且双栏页不跨栏夹扁）
+  const explicitWorkByPage = new Map<number, Array<{ rowIdx: number; bbox: FigureBbox }>>();
+  const fallbackAnchorsByPage = new Map<number, Array<{ rowIdx: number; anchorY: number }>>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.answerRegions.length > 0) {
+      for (const rg of row.answerRegions) {
+        if (rg.kind === 'annotated_figure') continue;
+        const list = explicitWorkByPage.get(rg.page) ?? [];
+        list.push({ rowIdx: i, bbox: rg.bbox });
+        explicitWorkByPage.set(rg.page, list);
+      }
+    } else if (row.anchorY !== null && Number.isFinite(row.anchorY)) {
+      const list = fallbackAnchorsByPage.get(row.page) ?? [];
+      list.push({ rowIdx: i, anchorY: row.anchorY });
+      fallbackAnchorsByPage.set(row.page, list);
+    }
+  }
+
+  const pendingFallbacks: Array<{ rowIdx: number; region: AnswerRegion }> = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row.answerRegions.length > 0 || row.anchorY === null || !Number.isFinite(row.anchorY)) {
+      continue;
+    }
+    const pageExplicit = explicitWorkByPage.get(row.page) ?? [];
+    const twoColumn = isTwoColumnPageLayout(pageExplicit.map((e) => e.bbox));
+    const neighbors: FallbackNeighborBounds[] = [];
+
+    for (const exp of pageExplicit) {
+      if (exp.rowIdx === i) continue;
+      // 双栏页中单栏窄框可能位于对侧栏位，避免跨栏夹扁回退框
+      if (twoColumn && exp.bbox[2] - exp.bbox[0] < 550) continue;
+      neighbors.push({ topY: exp.bbox[1], bottomY: exp.bbox[3] });
+    }
+
+    if (!twoColumn) {
+      for (const fb of fallbackAnchorsByPage.get(row.page) ?? []) {
+        if (fb.rowIdx === i) continue;
+        const mid = (row.anchorY + fb.anchorY) / 2;
+        if (fb.anchorY > row.anchorY) {
+          neighbors.push({ topY: mid });
+        } else if (fb.anchorY < row.anchorY) {
+          neighbors.push({ topY: fb.anchorY, bottomY: mid });
+        }
+      }
+    }
+
+    const isCompactObjective =
+      Boolean(row.selectedOption) ||
+      ((row.studentSteps?.length ?? 0) === 0 &&
+        (row.partResults?.length ?? 0) === 0 &&
+        row.maxScore <= 5);
+    pendingFallbacks.push({
+      rowIdx: i,
+      region: synthesizeClampedAnchorRegion({
+        page: row.page,
+        anchorY: row.anchorY,
+        isCompactObjective,
+        neighbors,
+      }),
+    });
+  }
+
+  for (const { rowIdx, region } of pendingFallbacks) {
+    rows[rowIdx].answerRegions.push(region);
+  }
+
   return { rows, meta };
 }
 
@@ -828,6 +902,8 @@ export interface GradedQuestion {
   hasIncompletePages?: boolean;
   pageOverflowed?: boolean;
   droppedPages?: number[];
+  /** 同页/跨页坐标异常护栏告警（只作定位待确认提示，绝不改变得分） */
+  positionWarning?: string;
 }
 
 function haveStepScoreDisagreement(a: readonly StepScoreItem[], b: readonly StepScoreItem[]): boolean {
@@ -859,9 +935,14 @@ function mergeAnswerRegions(
 ): AnswerRegion[] | undefined {
   const combined = [...(a ?? []), ...(b ?? [])];
   if (!combined.length) return undefined;
+  const explicitPages = new Set(
+    combined.filter((reg) => reg.source !== 'anchor_fallback').map((reg) => reg.page),
+  );
   const seen = new Set<string>();
   const out: AnswerRegion[] = [];
   for (const reg of combined) {
+    // 若同页已存在模型显式作答框，丢弃低置信度 anchor_fallback 避免叠框污染
+    if (reg.source === 'anchor_fallback' && explicitPages.has(reg.page)) continue;
     const key = `${reg.page}:${reg.bbox.join(',')}:${reg.kind}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1551,7 +1632,7 @@ export function reconcileGrades(merged: Map<string, GradedQuestion>, standards: 
       aiMeta: null,
     });
   }
-  return rows;
+  return applyAnswerRegionGuardrails(rows);
 }
 
 export async function gradeSubmission(input: GradingInput) {

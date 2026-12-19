@@ -364,6 +364,7 @@ export function composeGradingPrompt(input: ComposeGradingPromptInput = {}): str
     calibrationRule,
     '按标准评分；无参考答案时自行求解。字迹模糊或不确定时可将 needs_review 设为 true。',
     '合法涂改与善意判分：手写答卷允许正常划去、涂抹或修改笔误及多余符号（如写错数字划掉重写、多写 %/°/单位后涂去）。凡能看出划去/修改意图且最终保留的清晰答案正确的，以修改后的最终保留笔迹为准正常给分，不得因卷面有涂改痕迹扣分；遇到涂改边缘略有残留、一时拿不准是否彻底划去时，须先调用 crop_and_zoom 放大细看；放大后若仍略有残留但核心数值/推导已正确、且明显存在删去多余符号（如题设 m% 学生写 32% 后涂抹 %）或自我修正意图的，禁止做“从严扣光”的有罪推定——应优先按学生修正后的有效结果给分（而非直接判 0 分），仅置 needs_review: true 并在评语简明提示教师人工一眼确认涂改处。',
+    '红黑笔作答冲突规则：须严格区分“学生作答时的普通涂改划去（允许正常划掉重写，按学生最终未划去的原答判分，不过度苛刻）”与“原卷上已存在的红笔订正/教师批改标记”。若同一题同时出现黑/蓝黑笔原始作答与红笔订正字迹且答案冲突，严禁静默以红笔订正覆盖原始作答——必须按黑/蓝黑笔原始作答识别并判分，同时将 needs_review 设为 true，并在评语与复核原因中同时写明黑笔原答与红笔订正两处字迹供教师核对。',
     '先抄后评：解答题、计算题与证明题须先在 student_steps 数组中逐行原样抄录学生手写推导步骤（严禁脑补或替学生纠错），再依据所抄步骤逐项打分。',
     '仅当原图局部字迹模糊、微小下标/符号难以辨认时，才针对该局部小区域调用 crop_and_zoom（框选紧贴目标细节，看清整题内容时不要多余裁图；单段尽量不超过 6 次）；复杂公式或计算可调用 verify_math / run_python_math 核验；多步代数化简或方程变形链可调用 verify_step_chain 逐相邻步验算并定位首个出错步。',
     '过程分与采分点：当标准题提供 rubric 时，须按采分点输出 step_scores（含 stepId、step、score、maxScore、note），确保每步 0 <= score <= maxScore 且各步 score 之和严格等于本题 score；解答题未提供 rubric 时亦可按关键步骤拆出 step_scores。',
@@ -371,8 +372,8 @@ export function composeGradingPrompt(input: ComposeGradingPromptInput = {}): str
     excerptAndFigureRule,
     answerSheetGuardRule,
     NO_INTERNAL_FIELD_NAMES_RULE,
-    'page 填原卷绝对页码，anchor_y 填 0–1000 纵坐标，并严格按 submit_result 结构提交结果。',
-    '二维作答切片与原图辅助线框选（answer_regions）：每道题须输出 answer_regions: [{ page, bbox: [x1, y1, x2, y2], kind: "work" | "annotated_figure" }]（0–1000 归一化坐标），其中 kind="work" 框选学生书写该题演算与作答文字的二维矩形区域；凡几何、函数、物理受力/电路、统计作图题，只要学生在印制图形上有画辅助线、角标（如 ∠1、∠2）、坐标点或作图痕迹，必须额外把该印制图形区域作为 kind="annotated_figure" 一并框入 answer_regions，绝不可遗漏学生在原图上的作图依据！',
+    '系统页序铁律：page、pages 与 answer_regions[].page 必须严格使用输入图像标签「学生原卷第 N 页」中的系统页号 N（原卷绝对页码），严禁读取或抄录卷面页眉/页脚的印刷页码；anchor_y 填 0–1000 纵坐标，并严格按 submit_result 结构提交结果。',
+    '二维作答切片与先定题界再框笔迹（answer_regions）：每道题须输出 answer_regions: [{ page, bbox: [x1, y1, x2, y2], kind: "work" | "annotated_figure" }]，其中 bbox 固定为 [x1, y1, x2, y2]（即 [左, 上, 右, 下]，归一化范围 0–1000，左上为 [0, 0]，右下为 [1000, 1000]，严禁颠倒为 [y1, x1, y2, x2]）。框选时必须先定位本题题号与题目完整边界，再在该题目范围内定位手写作答：填空题与简答题的 kind="work" 框必须同时覆盖本题题号（如 12.）与对应横线上的手写答案（以及含关键条件的本题配图），严禁只框无上下文的微小印刷残片，严禁向下漂移至下一题题干或吞入邻题作答；同页连续填空题须逐题独立定界。凡几何、函数、物理受力/电路、统计作图题，只要学生在印制图形上有画辅助线、角标（如 ∠1、∠2）、坐标点或作图痕迹，必须额外把该印制图形区域作为 kind="annotated_figure" 一并框入 answer_regions，绝不可遗漏学生在原图上的作图依据！',
     '选择题与复合大题细化字段：选择题须在 selected_option 填入学生所选字母（如 "B" 或多选 "AC"，未选或非选择题置 null）；当标准题包含 parts 复合小问时，必须按母题号输出单条记录并在 part_results 中逐小问完整填报 partNo、verdict、score、maxScore、studentAnswerLatex、stepScores（若该小问含 rubric）与 comment，严禁将已合并为 parts 的母题拆成多条扁平子问，且确保各小问 score 之和严格等于母题 score。',
     hasCompositeStandards ? SUBQUESTION_SCORE_RULE : SUBQUESTION_STEM_RULE,
   ]

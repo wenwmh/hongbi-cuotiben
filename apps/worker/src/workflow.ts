@@ -10,11 +10,13 @@ import {
 } from '@hongbi/grading-core';
 import type { PyToolsClient, StorageAdapter } from '@hongbi/grading-core';
 import {
+  auditSubmissionAnswerRegions,
   checkStandard,
   defaultPromptTemplateForScope,
   EmbeddingConfigurationError,
   embedText,
   extractPaper,
+  formatPositionWarning,
   formatTransportErrorMessage,
   getBuiltinPromptTemplate,
   gradeWindows,
@@ -47,6 +49,7 @@ import {
   allocateUniqueIds,
   computeQuestionFingerprint,
   DOCX_MIME,
+  extractResultPositionWarning,
   normalizeChoiceOptions,
   normalizeQuestionNo,
   sanitizeDiagnosticText,
@@ -162,6 +165,9 @@ function sanitizeWorkflowAiMeta(
             callId: normalizeCallId(ex.callId),
           })),
         }
+      : {}),
+    ...(raw.positionWarning !== undefined
+      ? { positionWarning: sanitizeStoredError(raw.positionWarning).slice(0, 400) }
       : {}),
   };
 }
@@ -1312,13 +1318,14 @@ export class Workflow {
           }
         }
       }
-      // 失分/待复核题自动外扩留白生成轻量 WebP 2D 作答切片（满分正确且无需复核题 0 落盘）
+      // 失分/待复核/存在定位告警题自动外扩留白生成轻量 WebP 2D 作答切片（清晰满分题 0 落盘）
       const sliceKeyByNormNo = new Map<string, string>();
       for (const row of preRows) {
         const key = normalizeQuestionNo(row.questionNo);
         const recheckPending = recheckByNormNo.get(key)?.recheck.status === 'pending';
         const effectiveStatus: QuestionResult['status'] = recheckPending ? 'needs_review' : row.status;
-        if (!shouldPersistAnswerSlice(row.verdict, effectiveStatus)) continue;
+        const hasPositionWarning = Boolean(extractResultPositionWarning(row));
+        if (!shouldPersistAnswerSlice(row.verdict, effectiveStatus, { hasPositionWarning })) continue;
         const regions = row.answerRegions ?? [];
         if (regions.length === 0 && row.anchorY === null) continue;
         const sliceBuf = await cropAnswerRegionsSlice(readSubPageForCrop, regions, {
@@ -1666,12 +1673,19 @@ export class Workflow {
             }
           }
           const linkedItem = q ? await tx.get('paperItems', q.id) : undefined;
-          const persistSlice = shouldPersistAnswerSlice(row.verdict, nextStatus);
+          const hasPositionWarning = Boolean(extractResultPositionWarning(row));
+          const persistSlice = shouldPersistAnswerSlice(row.verdict, nextStatus, {
+            hasPositionWarning,
+          });
           const nextSliceKey = persistSlice ? (sliceKeyByNormNo.get(key) ?? null) : null;
           if (nextSliceKey) usedSliceKeys.add(nextSliceKey);
           if (old?.answerSliceKey && old.answerSliceKey !== nextSliceKey) {
             retiredSliceKeys.push(old.answerSliceKey);
           }
+          const finalAiMeta =
+            row.positionWarning && combinedMeta && !combinedMeta.positionWarning
+              ? { ...combinedMeta, positionWarning: row.positionWarning.slice(0, 400) }
+              : combinedMeta;
           const result = await tx.put('questionResults', {
             ...row,
             selectedOption: row.selectedOption ?? null,
@@ -1679,7 +1693,7 @@ export class Workflow {
             answerSliceKey: nextSliceKey,
             partResults: row.partResults ?? [],
             status: nextStatus,
-            aiMeta: combinedMeta,
+            aiMeta: finalAiMeta ? sanitizeWorkflowAiMeta(finalAiMeta) : null,
             recheck: validRecheck,
             id: old?.id ?? randomUUID(),
             submissionId: id,
@@ -1785,6 +1799,7 @@ export class Workflow {
     let saved:
       | {
           result: QuestionResult;
+          updatedSiblings: QuestionResult[];
           oldExportKey: string | null;
           oldExportDetailedKey: string | null;
           retiredFigureKeys: string[];
@@ -1893,7 +1908,9 @@ export class Workflow {
         }
       }
       if (
-        shouldPersistAnswerSlice(graded.verdict, graded.status) &&
+        shouldPersistAnswerSlice(graded.verdict, graded.status, {
+          hasPositionWarning: Boolean(extractResultPositionWarning(graded)),
+        }) &&
         ((graded.answerRegions && graded.answerRegions.length > 0) || graded.anchorY !== null)
       ) {
         try {
@@ -1959,9 +1976,69 @@ export class Workflow {
             ? { no: live.questionNo, maxScore: draftQ.maxScore, rubric: draftQ.rubric }
             : { no: live.questionNo, maxScore: live.maxScore });
         const checked = checkStandard(graded, constraint);
-        const mergedAiMeta = mergeAiMetaCalls(checked.aiMeta, live.aiMeta);
+        // 合并 aiMeta 前先剥离旧 live.aiMeta.positionWarning，防止重批未返回 aiMeta 时泄漏陈旧告警
+        const cleanedLiveAiMeta =
+          live.aiMeta && live.aiMeta.positionWarning !== undefined
+            ? (() => {
+                const { positionWarning: _pw, ...rest } = live.aiMeta;
+                return rest;
+              })()
+            : live.aiMeta;
+        const mergedAiMetaRaw = mergeAiMetaCalls(checked.aiMeta, cleanedLiveAiMeta);
+        const stripRegionWarn = (reg: NonNullable<QuestionResult['answerRegions']>[number]) => {
+          if (reg.warning === undefined) return reg;
+          const { warning: _w, ...rest } = reg;
+          return rest;
+        };
+        const applyWarningToRegions = (
+          regs: NonNullable<QuestionResult['answerRegions']>,
+          warning: string | undefined,
+        ) =>
+          warning
+            ? regs.map((reg, idx) =>
+                idx === 0 || reg.kind === 'work' ? { ...stripRegionWarn(reg), warning } : stripRegionWarn(reg),
+              )
+            : regs.map(stripRegionWarn);
+        const applyWarningToMeta = (
+          meta: QuestionResult['aiMeta'],
+          warning: string | undefined,
+        ): QuestionResult['aiMeta'] => {
+          if (!meta) return null;
+          if (warning) return sanitizeWorkflowAiMeta({ ...meta, positionWarning: warning });
+          if (meta.positionWarning === undefined) return sanitizeWorkflowAiMeta(meta);
+          const { positionWarning: _pw, ...rest } = meta;
+          return sanitizeWorkflowAiMeta(rest);
+        };
+
+        // 基于整卷最新题目运行同页/跨页护栏，刷新本题及受解除/新增冲突影响的邻题定位告警（绝不改分）
+        const cleanCheckedRegions = (checked.answerRegions ?? []).map(stripRegionWarn);
+        const siblingResults = await tx.list('questionResults', { submissionId: sub.id });
+        const auditInputs = siblingResults.map((rowItem) =>
+          rowItem.id === live.id
+            ? {
+                questionNo: live.questionNo,
+                page: checked.page,
+                pages: checked.pages ?? [checked.page],
+                anchorY: checked.anchorY,
+                answerRegions: cleanCheckedRegions,
+              }
+            : {
+                questionNo: rowItem.questionNo,
+                page: rowItem.page,
+                pages: rowItem.pages,
+                anchorY: rowItem.anchorY,
+                answerRegions: (rowItem.answerRegions ?? []).map(stripRegionWarn),
+              },
+        );
+        const auditFindings = auditSubmissionAnswerRegions(auditInputs);
+        const targetFindings = auditFindings.get(normalizeQuestionNo(live.questionNo));
+        const nextPositionWarning = targetFindings?.length ? formatPositionWarning(targetFindings) : undefined;
+        const finalRegions = applyWarningToRegions(cleanCheckedRegions, nextPositionWarning);
+        const finalAiMeta = applyWarningToMeta(mergedAiMetaRaw, nextPositionWarning);
         const linkedItem = q ? await tx.get('paperItems', q.id) : undefined;
-        const persistSlice = shouldPersistAnswerSlice(checked.verdict, checked.status);
+        const persistSlice = shouldPersistAnswerSlice(checked.verdict, checked.status, {
+          hasPositionWarning: Boolean(nextPositionWarning) || Boolean(extractResultPositionWarning({ answerRegions: finalRegions })),
+        });
         const nextSliceKey = persistSlice ? (writtenSliceKey ?? live.answerSliceKey ?? null) : null;
         const retiredSliceKey =
           live.answerSliceKey && live.answerSliceKey !== nextSliceKey ? live.answerSliceKey : null;
@@ -1969,10 +2046,10 @@ export class Workflow {
           ...live,
           ...checked,
           selectedOption: checked.selectedOption ?? null,
-          answerRegions: checked.answerRegions ?? [],
+          answerRegions: finalRegions,
           answerSliceKey: nextSliceKey,
           partResults: checked.partResults ?? [],
-          aiMeta: mergedAiMeta ? sanitizeWorkflowAiMeta(mergedAiMeta) : null,
+          aiMeta: finalAiMeta,
           questionNo: live.questionNo,
           paperQuestionId: q?.id ?? null,
           questionId: q?.questionId ?? live.questionId ?? null,
@@ -1983,6 +2060,29 @@ export class Workflow {
           recheck: null,
           updatedAt: nextUpdatedAt(live.updatedAt),
         });
+        // 同步刷新同卷因本题重批而消除或新增定位冲突的邻题告警（按 ID 升序落盘，不改得分/判定）
+        const updatedSiblings: QuestionResult[] = [];
+        const sortedSiblings = siblingResults
+          .filter((sib) => sib.id !== live.id)
+          .sort((x, y) => x.id.localeCompare(y.id));
+        for (const sib of sortedSiblings) {
+          const sibFindings = auditFindings.get(normalizeQuestionNo(sib.questionNo));
+          const nextSibWarning = sibFindings?.length ? formatPositionWarning(sibFindings) : undefined;
+          const prevSibWarning =
+            sib.aiMeta?.positionWarning?.trim() ||
+            sib.answerRegions?.find((rg) => rg.warning?.trim())?.warning?.trim() ||
+            undefined;
+          if (nextSibWarning === prevSibWarning) continue;
+          const lockedSib = await tx.lock('questionResults', sib.id);
+          if (!lockedSib) continue;
+          const updatedSib = await tx.put('questionResults', {
+            ...lockedSib,
+            answerRegions: applyWarningToRegions(lockedSib.answerRegions ?? [], nextSibWarning),
+            aiMeta: applyWarningToMeta(lockedSib.aiMeta, nextSibWarning),
+            updatedAt: nextUpdatedAt(lockedSib.updatedAt),
+          });
+          updatedSiblings.push(updatedSib);
+        }
         const retiredFigureKeys: string[] = [];
         const retiredCorrectionKeys: string[] = [];
         const croppedKeyForMistake = !liveHasFormalPaper ? (writtenCroppedKey ?? undefined) : undefined;
@@ -2009,6 +2109,7 @@ export class Workflow {
         });
         return {
           result,
+          updatedSiblings,
           oldExportKey,
           oldExportDetailedKey,
           retiredFigureKeys,
@@ -2026,6 +2127,9 @@ export class Workflow {
     }
     if (saved) {
       await this.resultEvent(b.id, saved.result);
+      for (const sib of saved.updatedSiblings) {
+        await this.resultEvent(b.id, sib);
+      }
       if (saved.oldExportKey) await storage.delete(saved.oldExportKey);
       if (saved.oldExportDetailedKey) await storage.delete(saved.oldExportDetailedKey);
       if (writtenCroppedKey && saved.usedCroppedKey !== writtenCroppedKey) {

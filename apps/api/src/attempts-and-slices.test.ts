@@ -1003,7 +1003,7 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     expect(recropped.answerSliceKey).not.toBe(oldSliceKey);
     expect(env.storage.has(oldSliceKey)).toBe(false);
     expect(env.storage.has(recropped.answerSliceKey)).toBe(true);
-    expect(recropped.answerRegions).toEqual([{ page: 1, bbox: [80, 180, 720, 660], kind: 'work' }]);
+    expect(recropped.answerRegions).toEqual([{ page: 1, bbox: [80, 180, 720, 660], kind: 'work', source: 'teacher' }]);
   });
 
   it('deduplicates cross-exam mistakes by (ownerId, questionId), resets mastered, rolls back on correct override, enriches teacher/student views with anti-leakage, and upgrades worksheet export', async () => {
@@ -1603,7 +1603,7 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     });
     expect(recropInitRes.statusCode).toBe(200);
     expect(recropInitRes.json().answerRegions).toEqual([
-      { page: 1, bbox: [100, 120, 600, 400], kind: 'work' },
+      { page: 1, bbox: [100, 120, 600, 400], kind: 'work', source: 'teacher' },
     ]);
     expect(recropInitRes.json().answerSliceKey).toBeTruthy();
 

@@ -61,3 +61,39 @@ it('提卷只在有确切页码时传递配图框，单页允许省略页码，�
     }
   }
 });
+
+it('同页串联填空题出现重叠或逆序时附加定位待确认告警，且不篡改原评分', async () => {
+  const rows = await gradeSubmission({
+    pages: [{ page: 3, data: 'aW1n' }],
+    ask: async () => ({
+      results: [
+        {
+          question_no: '12',
+          page: 3,
+          answer_regions: [{ page: 3, bbox: [60, 420, 920, 500], kind: 'work' }],
+          verdict: 'correct',
+          score: 3,
+          max_score: 3,
+          student_answer_latex: '100^\\circ',
+          comment: '正确',
+        },
+        {
+          question_no: '13',
+          page: 3,
+          answer_regions: [{ page: 3, bbox: [60, 300, 920, 380], kind: 'work' }],
+          verdict: 'correct',
+          score: 3,
+          max_score: 3,
+          student_answer_latex: '12',
+          comment: '正确',
+        },
+      ],
+    }),
+  });
+  expect(rows[0].positionWarning).toContain('纵向倒序');
+  expect(rows[1].positionWarning).toContain('纵向倒序');
+  expect(rows[0].score).toBe(3);
+  expect(rows[0].status).toBe('ok');
+  expect(rows[1].score).toBe(3);
+  expect(rows[1].status).toBe('ok');
+});
