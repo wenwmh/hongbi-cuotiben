@@ -81,13 +81,21 @@ func (s *Service) execForkVariantTx(
 	}
 
 	embedLit, embedSpace := nextEmbedLit, nextEmbedSpace
-	if !textChanged && autoLocalEmbed {
-		seed := norm.NormalizedText
-		if seed == "" {
-			seed = norm.StemLatex
+	if !textChanged {
+		if live.HasEmbedding {
+			if embRow, err := qtx.GetQuestionEmbeddingLiteral(ctx, live.ID); err == nil && embRow.EmbeddingLiteral != "" {
+				embedLit = embRow.EmbeddingLiteral
+				embedSpace = embRow.EmbeddingSpace
+			}
 		}
-		embedLit = FormatVectorLiteral(LocalTextEmbedding1536(seed))
-		embedSpace = LocalEmbeddingSpace
+		if embedLit == "" && autoLocalEmbed {
+			seed := norm.NormalizedText
+			if seed == "" {
+				seed = norm.StemLatex
+			}
+			embedLit = FormatVectorLiteral(LocalTextEmbedding1536(seed))
+			embedSpace = LocalEmbeddingSpace
+		}
 	}
 
 	usageCount := int32(0)
@@ -227,13 +235,9 @@ func assertPaperIdleForRebindTx(
 			}
 		}
 	}
-	subs, err := qtx.BatchSubmissionsByBatchIDs(ctx, batchIDs)
+	subIDs, err := qtx.ListSubmissionIDsByBatchIDs(ctx, batchIDs)
 	if err != nil {
 		return err
-	}
-	subIDs := make([]string, len(subs))
-	for i, sub := range subs {
-		subIDs[i] = sub.ID
 	}
 	if len(subIDs) > 0 {
 		lockedSubs, err := qtx.LockSubmissionsByIDs(ctx, sortedUnique(subIDs))

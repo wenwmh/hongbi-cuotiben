@@ -105,7 +105,7 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 	}
 
 	if rawQ != "" {
-		resp, err := s.searchQuestionPage(r.Context(), filter, rawQ, mode, limit, offset)
+		resp, err := s.searchQuestionPage(r.Context(), actor.ID, filter, rawQ, mode, limit, offset)
 		if err != nil {
 			return err
 		}
@@ -210,42 +210,60 @@ func (s *Service) handleVerifyQuestion(w http.ResponseWriter, r *http.Request) e
 		return errBad("数据校验失败")
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	live, err := qtx.LockQuestionByID(r.Context(), qid)
+	// Pre-check ownership lock-free before acquiring FOR UPDATE row lock.
+	pre, err := s.q.GetQuestionByID(r.Context(), qid)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return errNotFound("记录不存在")
 		}
 		return err
 	}
-	if err := requireOwnerOrAdmin(actor, live.OwnerID); err != nil {
+	if err := requireOwnerOrAdmin(actor, pre.OwnerID); err != nil {
 		return err
 	}
-	if live.PoolStatus == "incomplete" {
-		return errConflict("占位题缺少完整题干，请先补充原题内容后再确认入库")
-	}
 
-	var view PoolQuestionView
-	if live.PoolStatus == "verified" {
-		view = poolRowFromLock(live)
-	} else {
-		updated, err := qtx.UpdateQuestionVerify(r.Context(), sqlcgen.UpdateQuestionVerifyParams{
-			ID:        live.ID,
-			UpdatedAt: nextUpdatedAt(s.nowFn, live.UpdatedAt),
-		})
+	view, err := withLockOrderRetry(r.Context(), func() (PoolQuestionView, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
 		if err != nil {
-			return err
+			return PoolQuestionView{}, err
 		}
-		view = poolRowFromVerify(updated)
-	}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
 
-	if err := tx.Commit(r.Context()); err != nil {
+		live, err := qtx.LockQuestionByID(r.Context(), qid)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return PoolQuestionView{}, errNotFound("记录不存在")
+			}
+			return PoolQuestionView{}, err
+		}
+		if err := requireOwnerOrAdmin(actor, live.OwnerID); err != nil {
+			return PoolQuestionView{}, err
+		}
+		if live.PoolStatus == "incomplete" {
+			return PoolQuestionView{}, errConflict("占位题缺少完整题干，请先补充原题内容后再确认入库")
+		}
+
+		var out PoolQuestionView
+		if live.PoolStatus == "verified" {
+			out = poolRowFromLock(live)
+		} else {
+			updated, err := qtx.UpdateQuestionVerify(r.Context(), sqlcgen.UpdateQuestionVerifyParams{
+				ID:        live.ID,
+				UpdatedAt: nextUpdatedAt(s.nowFn, live.UpdatedAt),
+			})
+			if err != nil {
+				return PoolQuestionView{}, err
+			}
+			out = poolRowFromVerify(updated)
+		}
+
+		if err := tx.Commit(r.Context()); err != nil {
+			return PoolQuestionView{}, err
+		}
+		return out, nil
+	})
+	if err != nil {
 		return err
 	}
 	counts, err := s.loadLiveUsageCounts(r.Context(), []string{view.ID})

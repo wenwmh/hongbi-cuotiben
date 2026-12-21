@@ -50,6 +50,24 @@ func (q *Queries) DeleteTopicByID(ctx context.Context, id string) error {
 	return err
 }
 
+const getTopicByID = `-- name: GetTopicByID :one
+SELECT id, owner_id, title, created_at
+FROM topics
+WHERE id = $1
+`
+
+func (q *Queries) GetTopicByID(ctx context.Context, id string) (Topic, error) {
+	row := q.db.QueryRow(ctx, getTopicByID, id)
+	var i Topic
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Title,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listTopicsByOwner = `-- name: ListTopicsByOwner :many
 SELECT id, owner_id, title, created_at
 FROM topics

@@ -189,8 +189,11 @@ func (s *Service) resolveEmbeddingTarget(ctx context.Context, ownerID string) (e
 			Mode:         mode,
 			UsesExternal: true,
 			External:     ext,
-			Space:        "ext:" + ext.Name + ":" + ext.EmbeddingModel,
+			Space:        "ext:" + ext.ProviderID + ":" + ext.EmbeddingModel,
 		}, nil
+	}
+	if mode == "provider" {
+		return embeddingTarget{}, errConflict("当前账号已配置外部向量模式，但未找到可用的外部 Embedding 模型引擎")
 	}
 	return embeddingTarget{Mode: mode, UsesExternal: false, Space: LocalEmbeddingSpace}, nil
 }
@@ -216,11 +219,11 @@ func (s *Service) resolveExternalEmbedProvider(ctx context.Context, ownerID, emb
 			continue
 		}
 		if p.EmbeddingModel == nil || strings.TrimSpace(*p.EmbeddingModel) == "" {
-			return nil
+			continue
 		}
 		key, err := s.box.Open(p.EncryptedKey, p.ID)
 		if err != nil || strings.TrimSpace(key) == "" {
-			return nil
+			continue
 		}
 		return &externalEmbedConfig{
 			ProviderID: p.ID, Name: p.Name, API: p.Api, BaseURL: p.BaseUrl,
@@ -233,19 +236,21 @@ func (s *Service) resolveExternalEmbedProvider(ctx context.Context, ownerID, emb
 	if err != nil || len(sharedList) == 0 {
 		return nil
 	}
-	p := sharedList[0]
-	if p.EmbeddingModel == nil || strings.TrimSpace(*p.EmbeddingModel) == "" {
-		return nil
+	for _, p := range sharedList {
+		if p.EmbeddingModel == nil || strings.TrimSpace(*p.EmbeddingModel) == "" {
+			continue
+		}
+		key, err := s.box.Open(p.EncryptedKey, p.ID)
+		if err != nil || strings.TrimSpace(key) == "" {
+			continue
+		}
+		return &externalEmbedConfig{
+			ProviderID: p.ID, Name: p.Name, API: p.Api, BaseURL: p.BaseUrl,
+			EmbeddingModel: strings.TrimSpace(*p.EmbeddingModel), APIKey: key,
+			Admin: p.CreatorRole == "admin",
+		}
 	}
-	key, err := s.box.Open(p.EncryptedKey, p.ID)
-	if err != nil || strings.TrimSpace(key) == "" {
-		return nil
-	}
-	return &externalEmbedConfig{
-		ProviderID: p.ID, Name: p.Name, API: p.Api, BaseURL: p.BaseUrl,
-		EmbeddingModel: strings.TrimSpace(*p.EmbeddingModel), APIKey: key,
-		Admin: p.CreatorRole == "admin",
-	}
+	return nil
 }
 
 func (s *Service) resolveAutoLocalEmbed(ctx context.Context, ownerID string) bool {
@@ -253,7 +258,10 @@ func (s *Service) resolveAutoLocalEmbed(ctx context.Context, ownerID string) boo
 	if err != nil {
 		return false
 	}
-	return target.Mode != "off" && !target.UsesExternal
+	if target.Mode == "off" || target.Mode == "provider" {
+		return false
+	}
+	return !target.UsesExternal
 }
 
 func (s *Service) embedLocalWithSpace(ctx context.Context, text string) ([]float64, string) {

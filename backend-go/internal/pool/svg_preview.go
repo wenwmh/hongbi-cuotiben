@@ -24,6 +24,7 @@ var (
 	rePreviewTextCmd = regexp.MustCompile(`\\(?:text|textrm|textbf|textit|mathrm|mathbf|mathit)\s*\{([^{}]*)\}`)
 	rePreviewDeg     = regexp.MustCompile(`\^\s*\{\s*\\circ\s*\}|\^\s*\\circ\b`)
 	rePreviewLeftDot = regexp.MustCompile(`\\(?:left|right)\s*\.`)
+	rePreviewFuncCmd = regexp.MustCompile(`\\(?:sin|cos|tan|cot|log|ln|lg|lim)`)
 )
 
 var previewSymbolReplacers = []struct {
@@ -186,6 +187,7 @@ func CleanQuestionPreviewText(raw string, maxRunes int) string {
 	s = reSizeCmd.ReplaceAllString(s, "")
 	s = rePreviewTextCmd.ReplaceAllString(s, "$1")
 	s = reSpaceCmd.ReplaceAllString(s, " ")
+	s = preservePreviewFuncNames(s)
 	s = rePreviewCmd.ReplaceAllString(s, "")
 	s = strings.NewReplacer("$", "", "{", "", "}", "").Replace(s)
 	s = rePreviewSymGap.ReplaceAllString(s, "$1$2")
@@ -198,6 +200,30 @@ func CleanQuestionPreviewText(raw string, maxRunes int) string {
 		return s
 	}
 	return strings.TrimRight(string(runes[:maxRunes]), " ") + "…"
+}
+
+func preservePreviewFuncNames(s string) string {
+	locs := rePreviewFuncCmd.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if end < len(s) {
+			c := s[end]
+			if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+				continue
+			}
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(s[start+1 : end])
+		last = end
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // decodeInlineFigure validates base64 and magic bytes for JPEG/PNG/WebP up to maxBytes.

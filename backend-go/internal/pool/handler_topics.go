@@ -112,31 +112,49 @@ func (s *Service) handlePatchTopic(w http.ResponseWriter, r *http.Request) error
 		return errBad("数据校验失败")
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	t, err := qtx.LockTopicByID(r.Context(), tid)
+	// Pre-check ownership lock-free before acquiring FOR UPDATE row locks.
+	pre, err := s.q.GetTopicByID(r.Context(), tid)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return errNotFound("记录不存在")
 		}
 		return err
 	}
-	if err := requireOwnerOrAdmin(actor, t.OwnerID); err != nil {
+	if err := requireOwnerOrAdmin(actor, pre.OwnerID); err != nil {
 		return err
 	}
-	updated, err := qtx.UpdateTopicTitle(r.Context(), sqlcgen.UpdateTopicTitleParams{
-		ID:    t.ID,
-		Title: title,
+
+	updated, err := withLockOrderRetry(r.Context(), func() (sqlcgen.Topic, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return sqlcgen.Topic{}, err
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		t, err := qtx.LockTopicByID(r.Context(), tid)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return sqlcgen.Topic{}, errNotFound("记录不存在")
+			}
+			return sqlcgen.Topic{}, err
+		}
+		if err := requireOwnerOrAdmin(actor, t.OwnerID); err != nil {
+			return sqlcgen.Topic{}, err
+		}
+		row, err := qtx.UpdateTopicTitle(r.Context(), sqlcgen.UpdateTopicTitleParams{
+			ID:    t.ID,
+			Title: title,
+		})
+		if err != nil {
+			return sqlcgen.Topic{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return sqlcgen.Topic{}, err
+		}
+		return row, nil
 	})
 	if err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, toTopicView(updated))
@@ -153,60 +171,78 @@ func (s *Service) handleDeleteTopic(w http.ResponseWriter, r *http.Request) erro
 		return errBad("数据校验失败")
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	t, err := qtx.LockTopicByID(r.Context(), tid)
+	// Pre-check ownership lock-free before acquiring FOR UPDATE row locks.
+	pre, err := s.q.GetTopicByID(r.Context(), tid)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return errNotFound("记录不存在")
 		}
 		return err
 	}
-	if err := requireOwnerOrAdmin(actor, t.OwnerID); err != nil {
+	if err := requireOwnerOrAdmin(actor, pre.OwnerID); err != nil {
 		return err
 	}
 
-	// Lock affected mistakes in strict COLLATE "C" order and strip topic_ids JSONB reference.
-	needle, _ := json.Marshal([]string{t.ID})
-	affected, err := qtx.LockMistakesWithTopic(r.Context(), sqlcgen.LockMistakesWithTopicParams{
-		OwnerID: t.OwnerID,
-		Column2: needle,
-	})
-	if err != nil {
-		return err
-	}
-	for _, m := range affected {
-		ids := parseStringSliceJSON(m.TopicIds)
-		filtered := make([]string, 0, len(ids))
-		changed := false
-		for _, id := range ids {
-			if id == t.ID {
-				changed = true
+	_, err = withLockOrderRetry(r.Context(), func() (struct{}, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		t, err := qtx.LockTopicByID(r.Context(), tid)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return struct{}{}, errNotFound("记录不存在")
+			}
+			return struct{}{}, err
+		}
+		if err := requireOwnerOrAdmin(actor, t.OwnerID); err != nil {
+			return struct{}{}, err
+		}
+
+		// Lock affected mistakes in strict COLLATE "C" order and strip topic_ids JSONB reference.
+		needle, _ := json.Marshal([]string{t.ID})
+		affected, err := qtx.LockMistakesWithTopic(r.Context(), sqlcgen.LockMistakesWithTopicParams{
+			OwnerID: t.OwnerID,
+			Column2: needle,
+		})
+		if err != nil {
+			return struct{}{}, err
+		}
+		for _, m := range affected {
+			ids := parseStringSliceJSON(m.TopicIds)
+			filtered := make([]string, 0, len(ids))
+			changed := false
+			for _, id := range ids {
+				if id == t.ID {
+					changed = true
+					continue
+				}
+				filtered = append(filtered, id)
+			}
+			if !changed {
 				continue
 			}
-			filtered = append(filtered, id)
+			if err := qtx.UpdateMistakeTopicIDs(r.Context(), sqlcgen.UpdateMistakeTopicIDsParams{
+				ID:        m.ID,
+				TopicIds:  marshalJSONArray(filtered),
+				UpdatedAt: nextUpdatedAt(s.nowFn, m.UpdatedAt),
+			}); err != nil {
+				return struct{}{}, err
+			}
 		}
-		if !changed {
-			continue
-		}
-		if err := qtx.UpdateMistakeTopicIDs(r.Context(), sqlcgen.UpdateMistakeTopicIDsParams{
-			ID:        m.ID,
-			TopicIds:  marshalJSONArray(filtered),
-			UpdatedAt: nextUpdatedAt(s.nowFn, m.UpdatedAt),
-		}); err != nil {
-			return err
-		}
-	}
 
-	if err := qtx.DeleteTopicByID(r.Context(), t.ID); err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+		if err := qtx.DeleteTopicByID(r.Context(), t.ID); err != nil {
+			return struct{}{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, nil
+	})
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -138,3 +138,35 @@ func (s *Service) queryPaperQuestionNearestScored(ctx context.Context, ownerID, 
 	}
 	return out, rows.Err()
 }
+
+func (s *Service) queryPaperQuestionsRecent(ctx context.Context, ownerID, paperID string, limit int) ([]PaperQuestionView, error) {
+	var args []any
+	add := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	clauses := []string{"owner_id = " + add(ownerID)}
+	if paperID != "" {
+		clauses = append(clauses, "paper_id = "+add(paperID))
+	}
+	limitParam := add(limit)
+	sql := fmt.Sprintf(
+		`SELECT %s FROM paper_questions WHERE %s ORDER BY updated_at DESC, id COLLATE "C" ASC LIMIT %s`,
+		paperQuestionSelectLite, strings.Join(clauses, " AND "), limitParam,
+	)
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []PaperQuestionView
+	for rows.Next() {
+		v, err := scanPaperQuestionRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}

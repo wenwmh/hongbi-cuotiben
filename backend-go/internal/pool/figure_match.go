@@ -192,7 +192,7 @@ func (s *Service) cleanupRetiredFigureKeys(keys []string) {
 			OptNeedle:     optNeedle,
 			PartOptNeedle: partOptNeedle,
 		})
-		if err != nil || (ref != nil && *ref) {
+		if err != nil || ref == nil || *ref {
 			continue
 		}
 		_ = s.store.Delete(bgCtx, key)

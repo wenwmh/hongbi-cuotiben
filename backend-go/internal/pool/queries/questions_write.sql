@@ -237,3 +237,40 @@ WHERE id = ANY($1::text[]);
 -- name: DeleteSpatialRegionsByTargetIDs :exec
 DELETE FROM spatial_regions
 WHERE target_id = ANY($1::text[]);
+
+-- name: ListVariantChildIDsByParent :many
+SELECT id
+FROM questions
+WHERE variant_of_id = $1
+ORDER BY id COLLATE "C" ASC;
+
+-- name: LockQuestionsByIDs :many
+SELECT
+  id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
+  options_json, structured_options, option_layout, parts,
+  answer_latex, analysis_latex, answer_source,
+  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
+  figure_image_key, figure_mode, knowledge_points, rubric,
+  content_fingerprint, variant_of_id, usage_count, normalized_text,
+  (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
+  created_at, updated_at
+FROM questions
+WHERE id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE;
+
+-- name: ClearVariantOfIDByParent :exec
+UPDATE questions
+SET variant_of_id = NULL
+WHERE variant_of_id = $1;
+
+-- name: LockQuestionOwnerKeyShare :one
+SELECT id, owner_id
+FROM questions
+WHERE id = $1
+FOR KEY SHARE;
+
+-- name: GetQuestionEmbeddingLiteral :one
+SELECT COALESCE(embedding::text, '')::text AS embedding_literal, embedding_space
+FROM questions
+WHERE id = $1;

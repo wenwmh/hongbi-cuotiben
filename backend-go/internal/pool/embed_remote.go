@@ -90,10 +90,11 @@ func callOpenAIEmbedding(ctx context.Context, client *http.Client, cfg *external
 
 func callGeminiEmbedding(ctx context.Context, client *http.Client, cfg *externalEmbedConfig, text string) ([]float64, error) {
 	base := providers.NormalizeProviderBaseURL(providers.APIGoogleGenAI, cfg.BaseURL)
-	modelPath := cfg.EmbeddingModel
-	if !strings.HasPrefix(modelPath, "models/") {
-		modelPath = "models/" + url.PathEscape(modelPath)
+	rawModel := strings.TrimSpace(cfg.EmbeddingModel)
+	if len(rawModel) >= len("models/") && strings.EqualFold(rawModel[:len("models/")], "models/") {
+		rawModel = rawModel[len("models/"):]
 	}
+	modelPath := "models/" + url.PathEscape(rawModel)
 	endpoint := base + "/" + modelPath + ":embedContent"
 	payload := map[string]any{
 		"content":              map[string]any{"parts": []map[string]string{{"text": text}}},

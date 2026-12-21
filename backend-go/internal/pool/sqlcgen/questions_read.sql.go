@@ -219,6 +219,7 @@ SELECT (
   EXISTS (SELECT 1 FROM questions q1 WHERE q1.figure_image_key = $1::text)
   OR EXISTS (SELECT 1 FROM paper_questions pq1 WHERE pq1.figure_image_key = $1::text)
   OR EXISTS (SELECT 1 FROM mistakes m1 WHERE m1.figure_image_key = $1::text)
+  OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1::text)
   OR EXISTS (
     SELECT 1 FROM questions q2
     WHERE q2.structured_options @> $2::jsonb
@@ -255,7 +256,11 @@ SELECT
 FROM providers p
 JOIN users u ON u.id = p.owner_id
 WHERE p.shared = true AND u.disabled = false
-ORDER BY (u.role = 'admin') DESC, p.created_at ASC, p.id COLLATE "C" ASC
+ORDER BY
+  (p.embedding_model IS NOT NULL AND btrim(p.embedding_model) <> '') DESC,
+  (u.role = 'admin') DESC,
+  p.created_at DESC,
+  p.id COLLATE "C" ASC
 `
 
 type ListActiveSharedProvidersRow struct {

@@ -130,7 +130,7 @@ func buildKeywordSQL(hayExpr, cleaned string, add func(any) string) (matchExpr, 
 	hits := make([]string, len(terms))
 	hitInts := make([]string, len(terms))
 	for i, t := range terms {
-		hits[i] = fmt.Sprintf("%s ILIKE %s", hayExpr, add(escapeLikePattern(t)))
+		hits[i] = fmt.Sprintf("%s ILIKE %s ESCAPE '\\'", hayExpr, add(escapeLikePattern(t)))
 		hitInts[i] = fmt.Sprintf("(%s)::int", hits[i])
 	}
 	qParam := add(cleaned)
@@ -139,7 +139,7 @@ func buildKeywordSQL(hayExpr, cleaned string, add func(any) string) (matchExpr, 
 	matchExpr = fmt.Sprintf("(%s OR %s %% %s)", strings.Join(hits, " OR "), hayExpr, qParam)
 	termRatio := fmt.Sprintf("((%s)::float / %d)", strings.Join(hitInts, "+"), max(1, len(terms)))
 	scoreExpr = fmt.Sprintf(
-		"LEAST(1.0, GREATEST(0.0, ((%s ILIKE %s)::int * 0.45 + %s * 0.50 + COALESCE(similarity(%s, %s), 0) * 0.35)))",
+		"LEAST(1.0, GREATEST(0.0, ((%s ILIKE %s ESCAPE '\\')::int * 0.45 + %s * 0.50 + COALESCE(similarity(%s, %s), 0) * 0.35)))",
 		hayExpr, exactParam, termRatio, hayExpr, qParam,
 	)
 	return matchExpr, scoreExpr

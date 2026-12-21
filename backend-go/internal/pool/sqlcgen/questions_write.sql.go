@@ -10,6 +10,17 @@ import (
 	"time"
 )
 
+const clearVariantOfIDByParent = `-- name: ClearVariantOfIDByParent :exec
+UPDATE questions
+SET variant_of_id = NULL
+WHERE variant_of_id = $1
+`
+
+func (q *Queries) ClearVariantOfIDByParent(ctx context.Context, variantOfID *string) error {
+	_, err := q.db.Exec(ctx, clearVariantOfIDByParent, variantOfID)
+	return err
+}
+
 const deleteSpatialRegionsByIDs = `-- name: DeleteSpatialRegionsByIDs :exec
 DELETE FROM spatial_regions
 WHERE id = ANY($1::text[])
@@ -28,6 +39,24 @@ WHERE target_id = ANY($1::text[])
 func (q *Queries) DeleteSpatialRegionsByTargetIDs(ctx context.Context, dollar_1 []string) error {
 	_, err := q.db.Exec(ctx, deleteSpatialRegionsByTargetIDs, dollar_1)
 	return err
+}
+
+const getQuestionEmbeddingLiteral = `-- name: GetQuestionEmbeddingLiteral :one
+SELECT COALESCE(embedding::text, '')::text AS embedding_literal, embedding_space
+FROM questions
+WHERE id = $1
+`
+
+type GetQuestionEmbeddingLiteralRow struct {
+	EmbeddingLiteral string
+	EmbeddingSpace   string
+}
+
+func (q *Queries) GetQuestionEmbeddingLiteral(ctx context.Context, id string) (GetQuestionEmbeddingLiteralRow, error) {
+	row := q.db.QueryRow(ctx, getQuestionEmbeddingLiteral, id)
+	var i GetQuestionEmbeddingLiteralRow
+	err := row.Scan(&i.EmbeddingLiteral, &i.EmbeddingSpace)
+	return i, err
 }
 
 const insertQuestion = `-- name: InsertQuestion :one
@@ -315,6 +344,33 @@ func (q *Queries) ListSpatialRegionsByTargetIDsAndPaper(ctx context.Context, arg
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVariantChildIDsByParent = `-- name: ListVariantChildIDsByParent :many
+SELECT id
+FROM questions
+WHERE variant_of_id = $1
+ORDER BY id COLLATE "C" ASC
+`
+
+func (q *Queries) ListVariantChildIDsByParent(ctx context.Context, variantOfID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listVariantChildIDsByParent, variantOfID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -654,6 +710,127 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 func (q *Queries) LockQuestionFingerprint(ctx context.Context, dollar_1 string) error {
 	_, err := q.db.Exec(ctx, lockQuestionFingerprint, dollar_1)
 	return err
+}
+
+const lockQuestionOwnerKeyShare = `-- name: LockQuestionOwnerKeyShare :one
+SELECT id, owner_id
+FROM questions
+WHERE id = $1
+FOR KEY SHARE
+`
+
+type LockQuestionOwnerKeyShareRow struct {
+	ID      string
+	OwnerID string
+}
+
+func (q *Queries) LockQuestionOwnerKeyShare(ctx context.Context, id string) (LockQuestionOwnerKeyShareRow, error) {
+	row := q.db.QueryRow(ctx, lockQuestionOwnerKeyShare, id)
+	var i LockQuestionOwnerKeyShareRow
+	err := row.Scan(&i.ID, &i.OwnerID)
+	return i, err
+}
+
+const lockQuestionsByIDs = `-- name: LockQuestionsByIDs :many
+SELECT
+  id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
+  options_json, structured_options, option_layout, parts,
+  answer_latex, analysis_latex, answer_source,
+  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
+  figure_image_key, figure_mode, knowledge_points, rubric,
+  content_fingerprint, variant_of_id, usage_count, normalized_text,
+  (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
+  created_at, updated_at
+FROM questions
+WHERE id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE
+`
+
+type LockQuestionsByIDsRow struct {
+	ID                 string
+	OwnerID            string
+	PoolStatus         string
+	Subject            string
+	Kind               string
+	DefaultMaxScore    float64
+	StemLatex          string
+	OptionsJson        []byte
+	StructuredOptions  []byte
+	OptionLayout       string
+	Parts              []byte
+	AnswerLatex        string
+	AnalysisLatex      string
+	AnswerSource       string
+	FigureKind         string
+	DiagramSpec        []byte
+	FigureSvg          *string
+	FigureTikz         *string
+	FigureCaption      *string
+	FigureImageKey     *string
+	FigureMode         string
+	KnowledgePoints    []byte
+	Rubric             []byte
+	ContentFingerprint string
+	VariantOfID        *string
+	UsageCount         int32
+	NormalizedText     string
+	HasEmbedding       bool
+	EmbeddingSpace     string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+func (q *Queries) LockQuestionsByIDs(ctx context.Context, dollar_1 []string) ([]LockQuestionsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, lockQuestionsByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockQuestionsByIDsRow{}
+	for rows.Next() {
+		var i LockQuestionsByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.PoolStatus,
+			&i.Subject,
+			&i.Kind,
+			&i.DefaultMaxScore,
+			&i.StemLatex,
+			&i.OptionsJson,
+			&i.StructuredOptions,
+			&i.OptionLayout,
+			&i.Parts,
+			&i.AnswerLatex,
+			&i.AnalysisLatex,
+			&i.AnswerSource,
+			&i.FigureKind,
+			&i.DiagramSpec,
+			&i.FigureSvg,
+			&i.FigureTikz,
+			&i.FigureCaption,
+			&i.FigureImageKey,
+			&i.FigureMode,
+			&i.KnowledgePoints,
+			&i.Rubric,
+			&i.ContentFingerprint,
+			&i.VariantOfID,
+			&i.UsageCount,
+			&i.NormalizedText,
+			&i.HasEmbedding,
+			&i.EmbeddingSpace,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const rebindPaperItem = `-- name: RebindPaperItem :exec

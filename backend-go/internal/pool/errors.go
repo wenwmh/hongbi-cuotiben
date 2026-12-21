@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -20,6 +21,7 @@ const (
 	poolFigureMaxBytes = 6 * 1024 * 1024
 	uploadBodyLimit    = 46_000_000
 	defaultBodyLimit   = 2 * 1024 * 1024
+	searchQueryTimeout = 10 * time.Second
 )
 
 var (
@@ -226,4 +228,35 @@ func strPtrIfNonEmpty(s string) *string {
 	}
 	v := s
 	return &v
+}
+
+func runParallel(ctx context.Context, fns ...func(context.Context) error) error {
+	if len(fns) == 0 {
+		return nil
+	}
+	pCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg       sync.WaitGroup
+		firstErr error
+		once     sync.Once
+	)
+	for _, fn := range fns {
+		if fn == nil {
+			continue
+		}
+		fn := fn
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := fn(pCtx); err != nil {
+				once.Do(func() {
+					firstErr = err
+					cancel()
+				})
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }

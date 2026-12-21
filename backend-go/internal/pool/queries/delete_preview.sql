@@ -58,13 +58,18 @@ WHERE batch_id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC;
 
 -- name: BatchSubmissionsByBatchIDs :many
-SELECT id, batch_id, status
+SELECT DISTINCT batch_id, status
+FROM submissions
+WHERE batch_id = ANY($1::text[]);
+
+-- name: ListSubmissionIDsByBatchIDs :many
+SELECT id
 FROM submissions
 WHERE batch_id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC;
 
 -- name: BatchAssignmentSubsByAssignmentIDs :many
-SELECT id, assignment_id, state
+SELECT DISTINCT assignment_id, state
 FROM assignment_submissions
 WHERE assignment_id = ANY($1::text[]);
 

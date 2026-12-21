@@ -123,6 +123,21 @@ func normalizeQuestionContent(in normalizeQuestionInput) normalizedQuestionConte
 	}
 }
 
+func validateNormalizedContent(norm normalizedQuestionContent) error {
+	if len(norm.StemLatex) == 0 {
+		return errBad("数据校验失败")
+	}
+	if len(norm.StructuredOptions) > 20 {
+		return errBad("数据校验失败")
+	}
+	for _, p := range norm.Parts {
+		if len(p.StemLatex) == 0 || len(p.StructuredOptions) > 20 || !validQuestionKind(p.Kind) {
+			return errBad("数据校验失败")
+		}
+	}
+	return nil
+}
+
 // SameQuestionSolution matches packages/schema/src/index.ts sameQuestionSolution.
 func SameQuestionSolution(
 	leftAns, leftAna string, leftParts []QuestionPart,
@@ -182,7 +197,7 @@ func questionVersion(q PoolQuestionView) string {
 	if len(diag) == 0 {
 		diag = json.RawMessage("null")
 	}
-	raw, _ := json.Marshal(versionPayload{
+	raw, _ := marshalJSONNoEscapeHTML(versionPayload{
 		ID: q.ID, OwnerID: q.OwnerID, PoolStatus: q.PoolStatus, Subject: q.Subject,
 		Kind: q.Kind, DefaultMaxScore: q.DefaultMaxScore, StemLatex: q.StemLatex,
 		OptionsJson: q.OptionsJson, StructuredOptions: q.StructuredOptions,

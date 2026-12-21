@@ -91,7 +91,9 @@ func (s *Service) handlePatchQuestion(w http.ResponseWriter, r *http.Request) er
 	})
 	if err != nil {
 		if uploadedKey != nil && s.store != nil {
-			_ = s.store.Delete(context.Background(), *uploadedKey)
+			delCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = s.store.Delete(delCtx, *uploadedKey)
+			cancel()
 		}
 		return err
 	}
@@ -306,6 +308,9 @@ func (s *Service) runPatchTx(
 		FigureKind: nextFigKind, FigureSvg: nextFigSVGRaw, FigureTikz: nextFigTikz,
 		FigureImageKey: nextFigKey, KnowledgePoints: nextKPs,
 	})
+	if err := validateNormalizedContent(norm); err != nil {
+		return patchTxOutcome{}, err
+	}
 
 	nextPoolStatus, nextSubject, nextAns, nextAna, nextAnsSrc :=
 		live.PoolStatus, live.Subject, live.AnswerLatex, live.AnalysisLatex, live.AnswerSource

@@ -221,8 +221,8 @@ func TestHybridSearchExternalOpenAIGeminiPyToolsFallbackAndTenantIsolation(t *te
 	)
 	aligned64, _ := pool.AlignEmbeddingTo1536(vecMath[:64])
 	_, _ = env.pg.Pool.Exec(ctx,
-		`UPDATE questions SET embedding = $1::vector, embedding_space = 'ext:mock-openai:text-embedding-3-small' WHERE id = $2`,
-		pool.FormatVectorLiteral(aligned64), qT1.ID,
+		`UPDATE questions SET embedding = $1::vector, embedding_space = $2 WHERE id = $3`,
+		pool.FormatVectorLiteral(aligned64), "ext:"+provID+":text-embedding-3-small", qT1.ID,
 	)
 
 	recExt := env.do(env.teacher1.Cookie, http.MethodPost, "/api/search", map[string]any{
@@ -234,6 +234,17 @@ func TestHybridSearchExternalOpenAIGeminiPyToolsFallbackAndTenantIsolation(t *te
 	extResp := decodeJSON[pool.ListPoolQuestionsResponse](t, recExt)
 	if len(extResp.Items) != 1 || extResp.Items[0].ID != qT1.ID {
 		t.Fatalf("expected teacher1's qT1 only (no teacher2 leak), got %+v", extResp.Items)
+	}
+	hasSemChannel := false
+	if extResp.Items[0].MatchMeta != nil {
+		for _, ch := range extResp.Items[0].MatchMeta.Channels {
+			if ch == "semantic" {
+				hasSemChannel = true
+			}
+		}
+	}
+	if !hasSemChannel {
+		t.Fatalf("expected external vector space ext:<providerId>:<model> to match semantic channel, got %+v", extResp.Items[0].MatchMeta)
 	}
 	if openaiDimRejected.Load() == 0 || openaiCalls.Load() < 2 {
 		t.Fatalf("expected OpenAI dimensions fallback retry: dimRejected=%d calls=%d", openaiDimRejected.Load(), openaiCalls.Load())

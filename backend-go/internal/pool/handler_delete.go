@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
 
 func (s *Service) handleDeleteQuestion(w http.ResponseWriter, r *http.Request) error {
@@ -51,14 +52,12 @@ func (s *Service) handleDeleteQuestion(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
-	var retiredKeys []string
-	if detachUnused {
-		retiredKeys, err = withLockOrderRetry(r.Context(), func() ([]string, error) {
+	retiredKeys, err := withLockOrderRetry(r.Context(), func() ([]string, error) {
+		if detachUnused {
 			return s.deleteQuestionDetachTx(r.Context(), actor, qid, expectedUpdatedAt)
-		})
-	} else {
-		retiredKeys, err = s.deleteQuestionDirectTx(r.Context(), actor, qid, expectedUpdatedAt)
-	}
+		}
+		return s.deleteQuestionDirectTx(r.Context(), actor, qid, expectedUpdatedAt)
+	})
 	if err != nil {
 		return err
 	}
@@ -70,6 +69,44 @@ func (s *Service) handleDeleteQuestion(w http.ResponseWriter, r *http.Request) e
 	return nil
 }
 
+// lockQuestionWithVariantsForDeleteTx locks {qid} ∪ child variants in a single COLLATE "C"
+// FOR UPDATE pass and verifies no concurrent child variant appeared after locking, preventing
+// PG16 self-referential FK RI_FKey_setnull_del reverse-order AB-BA deadlocks.
+func lockQuestionWithVariantsForDeleteTx(
+	ctx context.Context, qtx *sqlcgen.Queries, qid string,
+) (sqlcgen.LockQuestionsByIDsRow, error) {
+	childIDs, err := qtx.ListVariantChildIDsByParent(ctx, &qid)
+	if err != nil {
+		return sqlcgen.LockQuestionsByIDsRow{}, err
+	}
+	lockIDs := sortedUnique(append([]string{qid}, childIDs...))
+	lockedRows, err := qtx.LockQuestionsByIDs(ctx, lockIDs)
+	if err != nil {
+		return sqlcgen.LockQuestionsByIDsRow{}, err
+	}
+	lockedSet := make(map[string]struct{}, len(lockedRows))
+	var live *sqlcgen.LockQuestionsByIDsRow
+	for i := range lockedRows {
+		lockedSet[lockedRows[i].ID] = struct{}{}
+		if lockedRows[i].ID == qid {
+			live = &lockedRows[i]
+		}
+	}
+	if live == nil {
+		return sqlcgen.LockQuestionsByIDsRow{}, errNotFound("记录不存在")
+	}
+	postChildIDs, err := qtx.ListVariantChildIDsByParent(ctx, &qid)
+	if err != nil {
+		return sqlcgen.LockQuestionsByIDsRow{}, err
+	}
+	for _, cid := range postChildIDs {
+		if _, ok := lockedSet[cid]; !ok {
+			return sqlcgen.LockQuestionsByIDsRow{}, errLockOrderRetry
+		}
+	}
+	return *live, nil
+}
+
 func (s *Service) deleteQuestionDirectTx(ctx context.Context, actor Actor, qid, expectedUpdatedAt string) ([]string, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -78,11 +115,8 @@ func (s *Service) deleteQuestionDirectTx(ctx context.Context, actor Actor, qid, 
 	defer func() { _ = tx.Rollback(ctx) }()
 	qtx := s.q.WithTx(tx)
 
-	live, err := qtx.LockQuestionByID(ctx, qid)
+	live, err := lockQuestionWithVariantsForDeleteTx(ctx, qtx, qid)
 	if err != nil {
-		if db.IsNotFound(err) {
-			return nil, errNotFound("记录不存在")
-		}
 		return nil, err
 	}
 	if err := requireOwnerOrAdmin(actor, live.OwnerID); err != nil {
@@ -109,6 +143,10 @@ func (s *Service) deleteQuestionDirectTx(ctx context.Context, actor Actor, qid, 
 	if err := qtx.DeleteSpatialRegionsByTargetIDs(ctx, []string{live.ID}); err != nil {
 		return nil, err
 	}
+	// Explicitly clear child variant references while holding COLLATE "C" locks so RI_FKey_setnull_del hits 0 rows.
+	if err := qtx.ClearVariantOfIDByParent(ctx, &live.ID); err != nil {
+		return nil, err
+	}
 	if err := qtx.DeleteQuestionByID(ctx, live.ID); err != nil {
 		return nil, err
 	}
@@ -117,4 +155,53 @@ func (s *Service) deleteQuestionDirectTx(ctx context.Context, actor Actor, qid, 
 	}
 
 	return collectQuestionFigureKeys(live.FigureImageKey, parseStructuredOptionsJSON(live.StructuredOptions), parsePartsJSON(live.Parts)), nil
+}
+
+func resolvePaperBlockReason(
+	actor Actor,
+	paper *sqlcgen.BatchPapersByIDsRow,
+	paperBatches []sqlcgen.BatchBatchesByPaperIDsRow,
+	asgnsByBatch map[string][]sqlcgen.BatchAssignmentsByBatchIDsRow,
+	asgnSubsByAsgn map[string][]sqlcgen.BatchAssignmentSubsByAssignmentIDsRow,
+	subsByBatch map[string][]sqlcgen.BatchSubmissionsByBatchIDsRow,
+) string {
+	if paper == nil {
+		return "关联试卷状态异常"
+	}
+	if actor.Role != "admin" && paper.OwnerID != actor.ID {
+		return "关联其他教师的试卷"
+	}
+	if paper.Status == "queued" || paper.Status == "extracting" {
+		return "试卷《" + paper.Title + "》正在解析中"
+	}
+	for _, b := range paperBatches {
+		if b.Published {
+			return "关联已发布批次《" + b.Title + "》"
+		}
+	}
+	for _, b := range paperBatches {
+		for _, asgn := range asgnsByBatch[b.ID] {
+			if asgn.Status == "open" {
+				return "关联开放中作业《" + asgn.Title + "》"
+			}
+			aSubs := asgnSubsByAsgn[asgn.ID]
+			for _, as := range aSubs {
+				if as.State == "submitted" || as.State == "grading" {
+					return "关联待批/批改中作业《" + asgn.Title + "》"
+				}
+			}
+			if len(aSubs) > 0 {
+				return "关联历史作业《" + asgn.Title + "》"
+			}
+		}
+		for _, sub := range subsByBatch[b.ID] {
+			if sub.Status == "queued" || sub.Status == "grading" {
+				return "关联试卷《" + paper.Title + "》正在批改中"
+			}
+			if sub.Status == "done" {
+				return "关联试卷《" + paper.Title + "》已有历史答卷"
+			}
+		}
+	}
+	return ""
 }

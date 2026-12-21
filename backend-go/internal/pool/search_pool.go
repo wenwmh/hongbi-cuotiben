@@ -7,8 +7,11 @@ import (
 )
 
 func (s *Service) searchQuestionPage(
-	ctx context.Context, filter questionListFilter, rawQ, mode string, limit, offset int,
+	ctx context.Context, actorID string, filter questionListFilter, rawQ, mode string, limit, offset int,
 ) (ListPoolQuestionsResponse, error) {
+	searchCtx, cancel := context.WithTimeout(ctx, searchQueryTimeout)
+	defer cancel()
+
 	normQ := NormalizeLatexForSearch(rawQ, nil)
 	if normQ == "" {
 		return ListPoolQuestionsResponse{Items: []PoolQuestionView{}, Total: 0}, nil
@@ -16,8 +19,12 @@ func (s *Service) searchQuestionPage(
 
 	var target *embeddingTarget
 	if mode != "keyword" {
-		t, err := s.resolveEmbeddingTarget(ctx, filter.OwnerID)
-		if err == nil {
+		t, err := s.resolveEmbeddingTarget(searchCtx, filter.OwnerID)
+		if err != nil {
+			if _, ok := IsStatusError(err); ok {
+				return ListPoolQuestionsResponse{}, err
+			}
+		} else {
 			target = &t
 		}
 	}
@@ -25,7 +32,7 @@ func (s *Service) searchQuestionPage(
 	var ranked []rankedItem[PoolQuestionView]
 	if target != nil && target.Mode != "off" {
 		if mode == "rerank" {
-			results, err := s.rerankPoolQuestions(ctx, filter, *target, rawQ, normQ, rerankCandidateLimit)
+			results, err := s.rerankPoolQuestions(searchCtx, actorID, filter, *target, rawQ, normQ, rerankCandidateLimit)
 			if err != nil {
 				return ListPoolQuestionsResponse{}, err
 			}
@@ -46,21 +53,21 @@ func (s *Service) searchQuestionPage(
 			}, nil
 		}
 
-		// Hybrid mode: enforce AI rate limit only when external embedding is used.
+		// Hybrid mode: enforce AI rate limit on the actual caller only when external embedding is used.
 		canVec := true
 		if target.UsesExternal {
-			if err := s.bridge.TakeAILimit(filter.OwnerID); err != nil {
+			if err := s.bridge.TakeAILimit(actorID); err != nil {
 				return ListPoolQuestionsResponse{}, err
 			}
 		}
-		vec, space, err := s.embedWithTarget(ctx, *target, normQ)
+		vec, space, err := s.embedWithTarget(searchCtx, *target, normQ)
 		if err != nil || len(vec) != EmbeddingDim {
 			canVec = false
 		}
 		if canVec {
-			near, nerr := s.queryQuestionNearestScored(ctx, filter, space, vec, hybridSearchDepth)
+			near, nerr := s.queryQuestionNearestScored(searchCtx, filter, space, vec, hybridSearchDepth)
 			if nerr == nil && len(near) > 0 {
-				kw, kerr := s.queryQuestionKeywordScored(ctx, filter, normQ, hybridSearchDepth)
+				kw, kerr := s.queryQuestionKeywordScored(searchCtx, filter, normQ, hybridSearchDepth)
 				if kerr == nil {
 					ranked = buildHybridScored(kw, near, space, rawQ, normQ, len(kw)+len(near))
 				}
@@ -85,7 +92,7 @@ func (s *Service) searchQuestionPage(
 	}
 	tailOffset := max(0, offset-len(ranked))
 	tailLimit := limit - len(items)
-	tailItems, tailTotal, err := s.queryQuestionKeywordPage(ctx, filter, normQ, excludeIDs, tailLimit, tailOffset)
+	tailItems, tailTotal, err := s.queryQuestionKeywordPage(searchCtx, filter, normQ, excludeIDs, tailLimit, tailOffset)
 	if err != nil {
 		return ListPoolQuestionsResponse{}, err
 	}
@@ -111,10 +118,12 @@ func (s *Service) searchQuestionPage(
 }
 
 func (s *Service) rerankPoolQuestions(
-	ctx context.Context, filter questionListFilter, target embeddingTarget, rawQ, normQ string, limit int,
+	ctx context.Context, actorID string, filter questionListFilter, target embeddingTarget, rawQ, normQ string, limit int,
 ) ([]rankedItem[PoolQuestionView], error) {
-	if err := s.bridge.TakeAILimit(filter.OwnerID); err != nil {
-		return nil, err
+	if s.rerank != nil || target.UsesExternal {
+		if err := s.bridge.TakeAILimit(actorID); err != nil {
+			return nil, err
+		}
 	}
 	kw, err := s.queryQuestionKeywordScored(ctx, filter, normQ, limit)
 	if err != nil {
@@ -183,12 +192,18 @@ func (s *Service) rerankPoolQuestions(
 	if err != nil || len(rankedIDs) == 0 {
 		return hybrid, nil
 	}
-	return buildRerankPoolItems(rankedIDs, byID, hybridByID, rawQ, normQ), nil
+	return buildRerankItems(rankedIDs, byID, func(q PoolQuestionView) searchableDoc {
+		return searchableDoc{ID: q.ID, NormalizedText: q.NormalizedText, StemLatex: q.StemLatex}
+	}, hybridByID, rawQ, normQ), nil
 }
 
-func buildRerankPoolItems(
-	rankedIDs []string, byID map[string]PoolQuestionView, hybridByID map[string]rankedItem[PoolQuestionView], rawQ, normQ string,
-) []rankedItem[PoolQuestionView] {
+func buildRerankItems[T any](
+	rankedIDs []string,
+	byID map[string]T,
+	docOf func(T) searchableDoc,
+	hybridByID map[string]rankedItem[T],
+	rawQ, normQ string,
+) []rankedItem[T] {
 	unique := make([]string, 0, len(rankedIDs))
 	seen := make(map[string]struct{}, len(rankedIDs))
 	for _, id := range rankedIDs {
@@ -198,7 +213,7 @@ func buildRerankPoolItems(
 		seen[id] = struct{}{}
 		unique = append(unique, id)
 	}
-	out := make([]rankedItem[PoolQuestionView], 0, len(unique))
+	out := make([]rankedItem[T], 0, len(unique))
 	total := max(1, len(unique))
 	step := math.Min(8, 36.0/float64(total))
 	for idx, rid := range unique {
@@ -206,8 +221,9 @@ func buildRerankPoolItems(
 		if !ok {
 			continue
 		}
+		doc := docOf(row)
 		base, hasBase := hybridByID[rid]
-		matched, exactTitle, exactPhrase := analyzeMatches("", row.NormalizedText, row.StemLatex, rawQ, normQ)
+		matched, exactTitle, exactPhrase := analyzeMatches(doc.Title, doc.NormalizedText, doc.StemLatex, rawQ, normQ)
 		rankCurve := math.Max(48, math.Round(96-float64(idx)*step))
 		baseScore := 52.0
 		if hasBase {
@@ -232,9 +248,9 @@ func buildRerankPoolItems(
 		if idx > 0 {
 			reason = "AI 语义精排第 " + intToStr(idx+1) + " 位：与查询题型或知识点相关"
 		}
-		out = append(out, rankedItem[PoolQuestionView]{
+		out = append(out, rankedItem[T]{
 			Item: row,
-			Doc:  searchableDoc{ID: row.ID, NormalizedText: row.NormalizedText, StemLatex: row.StemLatex},
+			Doc:  doc,
 			MatchMeta: MatchMeta{
 				Score: finalScore, Tier: tier, Label: label,
 				Channels: channels, MatchedTerms: terms, Reason: reason,

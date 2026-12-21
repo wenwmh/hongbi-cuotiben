@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"context"
 	"net/http"
 	"sort"
 
@@ -9,55 +10,6 @@ import (
 
 type deletePreviewPayload struct {
 	QuestionIDs []string `json:"questionIds"`
-}
-
-func resolvePaperBlockReason(
-	actor Actor,
-	paper *sqlcgen.BatchPapersByIDsRow,
-	paperBatches []sqlcgen.BatchBatchesByPaperIDsRow,
-	asgnsByBatch map[string][]sqlcgen.BatchAssignmentsByBatchIDsRow,
-	asgnSubsByAsgn map[string][]sqlcgen.BatchAssignmentSubsByAssignmentIDsRow,
-	subsByBatch map[string][]sqlcgen.BatchSubmissionsByBatchIDsRow,
-) string {
-	if paper == nil {
-		return "关联试卷状态异常"
-	}
-	if actor.Role != "admin" && paper.OwnerID != actor.ID {
-		return "关联其他教师的试卷"
-	}
-	if paper.Status == "queued" || paper.Status == "extracting" {
-		return "试卷《" + paper.Title + "》正在解析中"
-	}
-	for _, b := range paperBatches {
-		if b.Published {
-			return "关联已发布批次《" + b.Title + "》"
-		}
-	}
-	for _, b := range paperBatches {
-		for _, asgn := range asgnsByBatch[b.ID] {
-			if asgn.Status == "open" {
-				return "关联开放中作业《" + asgn.Title + "》"
-			}
-			aSubs := asgnSubsByAsgn[asgn.ID]
-			for _, as := range aSubs {
-				if as.State == "submitted" || as.State == "grading" {
-					return "关联待批/批改中作业《" + asgn.Title + "》"
-				}
-			}
-			if len(aSubs) > 0 {
-				return "关联历史作业《" + asgn.Title + "》"
-			}
-		}
-		for _, sub := range subsByBatch[b.ID] {
-			if sub.Status == "queued" || sub.Status == "grading" {
-				return "关联试卷《" + paper.Title + "》正在批改中"
-			}
-			if sub.Status == "done" {
-				return "关联试卷《" + paper.Title + "》已有历史答卷"
-			}
-		}
-	}
-	return ""
 }
 
 func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) error {
@@ -112,21 +64,35 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 		return nil
 	}
 
-	// Constant-count batch queries (zero N+1), backed by 0015 indexes.
-	allItems, err := s.q.BatchPaperItemsByQuestionIDs(ctx, foundIDs)
-	if err != nil {
-		return err
-	}
-	allPQs, err := s.q.BatchPaperQuestionsByQuestionIDs(ctx, foundIDs)
-	if err != nil {
-		return err
-	}
-	directResIDs, err := s.q.BatchResultQuestionIDs(ctx, foundIDs)
-	if err != nil {
-		return err
-	}
-	directMisIDs, err := s.q.BatchMistakeQuestionIDs(ctx, foundIDs)
-	if err != nil {
+	// Constant-count parallel batch layers (zero N+1), backed by 0015 indexes.
+	var (
+		allItems     []sqlcgen.BatchPaperItemsByQuestionIDsRow
+		allPQs       []sqlcgen.BatchPaperQuestionsByQuestionIDsRow
+		directResIDs []string
+		directMisIDs []string
+	)
+	if err := runParallel(ctx,
+		func(c context.Context) error {
+			var e error
+			allItems, e = s.q.BatchPaperItemsByQuestionIDs(c, foundIDs)
+			return e
+		},
+		func(c context.Context) error {
+			var e error
+			allPQs, e = s.q.BatchPaperQuestionsByQuestionIDs(c, foundIDs)
+			return e
+		},
+		func(c context.Context) error {
+			var e error
+			directResIDs, e = s.q.BatchResultQuestionIDs(c, foundIDs)
+			return e
+		},
+		func(c context.Context) error {
+			var e error
+			directMisIDs, e = s.q.BatchMistakeQuestionIDs(c, foundIDs)
+			return e
+		},
+	); err != nil {
 		return err
 	}
 
@@ -153,26 +119,44 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 		subRows     []sqlcgen.BatchSubmissionsByBatchIDsRow
 		asgnSubRows []sqlcgen.BatchAssignmentSubsByAssignmentIDsRow
 	)
+	var layer2 []func(context.Context) error
 	if len(allPaperIDs) > 0 {
-		if paperRows, err = s.q.BatchPapersByIDs(ctx, allPaperIDs); err != nil {
-			return err
-		}
-		if batchRows, err = s.q.BatchBatchesByPaperIDs(ctx, allPaperIDs); err != nil {
-			return err
-		}
+		layer2 = append(layer2,
+			func(c context.Context) error {
+				var e error
+				paperRows, e = s.q.BatchPapersByIDs(c, allPaperIDs)
+				return e
+			},
+			func(c context.Context) error {
+				var e error
+				batchRows, e = s.q.BatchBatchesByPaperIDs(c, allPaperIDs)
+				return e
+			},
+		)
 	}
 	if len(itemIDs) > 0 {
-		if itemResIDs, err = s.q.BatchResultPaperItemIDs(ctx, itemIDs); err != nil {
-			return err
-		}
+		layer2 = append(layer2, func(c context.Context) error {
+			var e error
+			itemResIDs, e = s.q.BatchResultPaperItemIDs(c, itemIDs)
+			return e
+		})
 	}
 	if len(pqIDs) > 0 {
-		if pqResIDs, err = s.q.BatchResultPaperQuestionIDs(ctx, pqIDs); err != nil {
-			return err
-		}
-		if pqMisIDs, err = s.q.BatchMistakePaperQuestionIDs(ctx, pqIDs); err != nil {
-			return err
-		}
+		layer2 = append(layer2,
+			func(c context.Context) error {
+				var e error
+				pqResIDs, e = s.q.BatchResultPaperQuestionIDs(c, pqIDs)
+				return e
+			},
+			func(c context.Context) error {
+				var e error
+				pqMisIDs, e = s.q.BatchMistakePaperQuestionIDs(c, pqIDs)
+				return e
+			},
+		)
+	}
+	if err := runParallel(ctx, layer2...); err != nil {
+		return err
 	}
 
 	batchIDs := make([]string, 0, len(batchRows))
@@ -180,10 +164,18 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 		batchIDs = append(batchIDs, b.ID)
 	}
 	if len(batchIDs) > 0 {
-		if asgnRows, err = s.q.BatchAssignmentsByBatchIDs(ctx, batchIDs); err != nil {
-			return err
-		}
-		if subRows, err = s.q.BatchSubmissionsByBatchIDs(ctx, batchIDs); err != nil {
+		if err := runParallel(ctx,
+			func(c context.Context) error {
+				var e error
+				asgnRows, e = s.q.BatchAssignmentsByBatchIDs(c, batchIDs)
+				return e
+			},
+			func(c context.Context) error {
+				var e error
+				subRows, e = s.q.BatchSubmissionsByBatchIDs(c, batchIDs)
+				return e
+			},
+		); err != nil {
 			return err
 		}
 	}

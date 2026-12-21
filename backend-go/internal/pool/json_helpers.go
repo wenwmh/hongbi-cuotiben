@@ -49,6 +49,9 @@ func parsePartsJSON(raw []byte) []QuestionPart {
 		return []QuestionPart{}
 	}
 	for i := range out {
+		if !validQuestionKind(out[i].Kind) {
+			out[i].Kind = "written"
+		}
 		if out[i].StructuredOptions == nil {
 			out[i].StructuredOptions = []StructuredOption{}
 		}
@@ -72,6 +75,16 @@ func parsePartScoresOverrideJSON(raw []byte) map[string]float64 {
 		return nil
 	}
 	return out
+}
+
+func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func marshalJSONArray(v any) []byte {

@@ -11,13 +11,12 @@ import (
 )
 
 const batchAssignmentSubsByAssignmentIDs = `-- name: BatchAssignmentSubsByAssignmentIDs :many
-SELECT id, assignment_id, state
+SELECT DISTINCT assignment_id, state
 FROM assignment_submissions
 WHERE assignment_id = ANY($1::text[])
 `
 
 type BatchAssignmentSubsByAssignmentIDsRow struct {
-	ID           string
 	AssignmentID string
 	State        string
 }
@@ -31,7 +30,7 @@ func (q *Queries) BatchAssignmentSubsByAssignmentIDs(ctx context.Context, dollar
 	items := []BatchAssignmentSubsByAssignmentIDsRow{}
 	for rows.Next() {
 		var i BatchAssignmentSubsByAssignmentIDsRow
-		if err := rows.Scan(&i.ID, &i.AssignmentID, &i.State); err != nil {
+		if err := rows.Scan(&i.AssignmentID, &i.State); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -411,14 +410,12 @@ func (q *Queries) BatchResultQuestionIDs(ctx context.Context, dollar_1 []string)
 }
 
 const batchSubmissionsByBatchIDs = `-- name: BatchSubmissionsByBatchIDs :many
-SELECT id, batch_id, status
+SELECT DISTINCT batch_id, status
 FROM submissions
 WHERE batch_id = ANY($1::text[])
-ORDER BY id COLLATE "C" ASC
 `
 
 type BatchSubmissionsByBatchIDsRow struct {
-	ID      string
 	BatchID string
 	Status  string
 }
@@ -432,7 +429,7 @@ func (q *Queries) BatchSubmissionsByBatchIDs(ctx context.Context, dollar_1 []str
 	items := []BatchSubmissionsByBatchIDsRow{}
 	for rows.Next() {
 		var i BatchSubmissionsByBatchIDsRow
-		if err := rows.Scan(&i.ID, &i.BatchID, &i.Status); err != nil {
+		if err := rows.Scan(&i.BatchID, &i.Status); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -685,6 +682,33 @@ func (q *Queries) ListRemainingPaperQuestionsOrder(ctx context.Context, paperID 
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubmissionIDsByBatchIDs = `-- name: ListSubmissionIDsByBatchIDs :many
+SELECT id
+FROM submissions
+WHERE batch_id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC
+`
+
+func (q *Queries) ListSubmissionIDsByBatchIDs(ctx context.Context, dollar_1 []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listSubmissionIDsByBatchIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
 
@@ -58,11 +57,8 @@ func (s *Service) deleteQuestionDetachTx(ctx context.Context, actor Actor, qid, 
 		}
 	}
 
-	live, err := qtx.LockQuestionByID(ctx, qid)
+	live, err := lockQuestionWithVariantsForDeleteTx(ctx, qtx, qid)
 	if err != nil {
-		if db.IsNotFound(err) {
-			return nil, errNotFound("记录不存在")
-		}
 		return nil, err
 	}
 	if err := requireOwnerOrAdmin(actor, live.OwnerID); err != nil {
@@ -216,6 +212,10 @@ func (s *Service) deleteQuestionDetachTx(ctx context.Context, actor Actor, qid, 
 	if err := qtx.DeleteSpatialRegionsByTargetIDs(ctx, sortedUnique(spatialTargets)); err != nil {
 		return nil, err
 	}
+	// Explicitly clear child variant references while holding COLLATE "C" locks so RI_FKey_setnull_del hits 0 rows.
+	if err := qtx.ClearVariantOfIDByParent(ctx, &live.ID); err != nil {
+		return nil, err
+	}
 	if err := qtx.DeleteQuestionByID(ctx, live.ID); err != nil {
 		return nil, err
 	}
@@ -247,13 +247,9 @@ func guardDetachBatchesTx(ctx context.Context, qtx *sqlcgen.Queries, liveBatchID
 		}
 	}
 
-	subs, err := qtx.BatchSubmissionsByBatchIDs(ctx, liveBatchIDs)
+	subIDs, err := qtx.ListSubmissionIDsByBatchIDs(ctx, liveBatchIDs)
 	if err != nil {
 		return err
-	}
-	subIDs := make([]string, len(subs))
-	for i, sub := range subs {
-		subIDs[i] = sub.ID
 	}
 	if len(subIDs) > 0 {
 		lockedSubs, err := qtx.LockSubmissionsByIDs(ctx, sortedUnique(subIDs))

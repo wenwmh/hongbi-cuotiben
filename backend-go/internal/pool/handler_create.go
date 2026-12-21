@@ -64,6 +64,9 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 		Parts: fields.Parts, FigureKind: fields.FigureKind, FigureSvg: fields.FigureSvg,
 		FigureTikz: fields.FigureTikz, FigureImageKey: uploadedKey, KnowledgePoints: fields.KnowledgePoints,
 	})
+	if err := validateNormalizedContent(norm); err != nil {
+		return err
+	}
 
 	findMatching := func(ctx context.Context, q *sqlcgen.Queries) (*PoolQuestionView, error) {
 		rows, err := q.ListQuestionsByOwnerFingerprint(ctx, sqlcgen.ListQuestionsByOwnerFingerprintParams{
@@ -135,7 +138,9 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 
 	cleanupUploaded := func() {
 		if uploadedKey != nil && s.store != nil {
-			_ = s.store.Delete(context.Background(), *uploadedKey)
+			delCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = s.store.Delete(delCtx, *uploadedKey)
+			cancel()
 		}
 	}
 
@@ -169,7 +174,7 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 	}
 
 	if fields.VariantOfID != nil {
-		parent, err := qtx.GetQuestionByID(r.Context(), *fields.VariantOfID)
+		parent, err := qtx.LockQuestionOwnerKeyShare(r.Context(), *fields.VariantOfID)
 		if err != nil {
 			cleanupUploaded()
 			if db.IsNotFound(err) {
@@ -209,6 +214,9 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 	})
 	if err != nil {
 		cleanupUploaded()
+		if db.IsForeignKeyViolation(err) {
+			return errConflict("关联原题不存在或已变更")
+		}
 		return err
 	}
 

@@ -57,7 +57,7 @@ func (s *Service) handleSearchPaperQuestions(w http.ResponseWriter, r *http.Requ
 	}
 	ownerID := actor.ID
 	paperID := ""
-	if payload.PaperID != nil && *payload.PaperID != "" {
+	if payload.PaperID != nil {
 		if !validateID(*payload.PaperID) {
 			return errBad("数据校验失败")
 		}
@@ -75,7 +75,7 @@ func (s *Service) handleSearchPaperQuestions(w http.ResponseWriter, r *http.Requ
 		paperID = p.ID
 	}
 
-	items, err := s.searchPaperQuestionsCore(r.Context(), ownerID, paperID, rawQ, mode, limit)
+	items, _, err := s.searchPaperQuestionsCore(r.Context(), actor.ID, ownerID, paperID, rawQ, mode, limit, 0)
 	if err != nil {
 		return err
 	}
@@ -83,64 +83,178 @@ func (s *Service) handleSearchPaperQuestions(w http.ResponseWriter, r *http.Requ
 	return nil
 }
 
+func slicePaperQuestionViews(all []PaperQuestionView, limit, offset int) ([]PaperQuestionView, int) {
+	total := len(all)
+	start := min(offset, total)
+	end := min(start+limit, total)
+	out := make([]PaperQuestionView, 0, end-start)
+	out = append(out, all[start:end]...)
+	return out, total
+}
+
 func (s *Service) searchPaperQuestionsCore(
-	ctx context.Context, ownerID, paperID, rawQ, mode string, limit int,
-) ([]PaperQuestionView, error) {
+	ctx context.Context, actorID, ownerID, paperID, rawQ, mode string, limit, offset int,
+) ([]PaperQuestionView, int, error) {
+	searchCtx, cancel := context.WithTimeout(ctx, searchQueryTimeout)
+	defer cancel()
+
 	normQ := NormalizeLatexForSearch(rawQ, nil)
 	if normQ == "" {
-		return []PaperQuestionView{}, nil
+		return []PaperQuestionView{}, 0, nil
 	}
-	depth := min(500, max(100, limit*3))
+	needed := offset + limit
+	depth := min(500, max(100, needed*3))
 
-	runKeywordOnly := func() ([]PaperQuestionView, error) {
-		kw, err := s.queryPaperQuestionKeywordScored(ctx, ownerID, paperID, normQ, limit)
+	runKeywordOnly := func() ([]PaperQuestionView, int, error) {
+		kw, err := s.queryPaperQuestionKeywordScored(searchCtx, ownerID, paperID, normQ, max(needed, depth))
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		out := make([]PaperQuestionView, 0, len(kw))
+		all := make([]PaperQuestionView, 0, len(kw))
 		for _, k := range kw {
 			v := k.Item
 			mm := scoreKeywordMeta(k.Doc, k.KWScore, rawQ, normQ)
 			v.MatchMeta = &mm
-			out = append(out, v)
+			all = append(all, v)
 		}
-		return out, nil
+		out, total := slicePaperQuestionViews(all, limit, offset)
+		return out, total, nil
 	}
 
 	if mode == "keyword" {
 		return runKeywordOnly()
 	}
-	target, err := s.resolveEmbeddingTarget(ctx, ownerID)
-	if err != nil || target.Mode == "off" {
+	target, err := s.resolveEmbeddingTarget(searchCtx, ownerID)
+	if err != nil {
+		if _, ok := IsStatusError(err); ok {
+			return nil, 0, err
+		}
 		return runKeywordOnly()
 	}
-	if mode == "rerank" || target.UsesExternal {
-		if err := s.bridge.TakeAILimit(ownerID); err != nil {
-			return nil, err
+	if target.Mode == "off" {
+		return runKeywordOnly()
+	}
+
+	if mode == "rerank" {
+		ranked, err := s.rerankPaperQuestions(searchCtx, actorID, ownerID, paperID, target, rawQ, normQ, rerankCandidateLimit)
+		if err != nil {
+			return nil, 0, err
+		}
+		all := make([]PaperQuestionView, 0, len(ranked))
+		for _, r := range ranked {
+			v := r.Item
+			mm := r.MatchMeta
+			v.MatchMeta = &mm
+			all = append(all, v)
+		}
+		out, total := slicePaperQuestionViews(all, limit, offset)
+		return out, total, nil
+	}
+
+	if target.UsesExternal {
+		if err := s.bridge.TakeAILimit(actorID); err != nil {
+			return nil, 0, err
 		}
 	}
 
-	vec, space, verr := s.embedWithTarget(ctx, target, normQ)
+	vec, space, verr := s.embedWithTarget(searchCtx, target, normQ)
 	if verr != nil || len(vec) != EmbeddingDim {
 		return runKeywordOnly()
 	}
-	kw, err := s.queryPaperQuestionKeywordScored(ctx, ownerID, paperID, normQ, depth)
+	kw, err := s.queryPaperQuestionKeywordScored(searchCtx, ownerID, paperID, normQ, depth)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	near, err := s.queryPaperQuestionNearestScored(ctx, ownerID, paperID, space, vec, depth)
+	near, err := s.queryPaperQuestionNearestScored(searchCtx, ownerID, paperID, space, vec, depth)
 	if err != nil {
 		return runKeywordOnly()
 	}
-	ranked := buildHybridScored(kw, near, space, rawQ, normQ, limit)
-	out := make([]PaperQuestionView, 0, len(ranked))
+	ranked := buildHybridScored(kw, near, space, rawQ, normQ, len(kw)+len(near))
+	all := make([]PaperQuestionView, 0, len(ranked))
 	for _, r := range ranked {
 		v := r.Item
 		mm := r.MatchMeta
 		v.MatchMeta = &mm
-		out = append(out, v)
+		all = append(all, v)
 	}
-	return out, nil
+	out, total := slicePaperQuestionViews(all, limit, offset)
+	return out, total, nil
+}
+
+func (s *Service) rerankPaperQuestions(
+	ctx context.Context, actorID, ownerID, paperID string, target embeddingTarget, rawQ, normQ string, limit int,
+) ([]rankedItem[PaperQuestionView], error) {
+	if s.rerank != nil || target.UsesExternal {
+		if err := s.bridge.TakeAILimit(actorID); err != nil {
+			return nil, err
+		}
+	}
+	kw, err := s.queryPaperQuestionKeywordScored(ctx, ownerID, paperID, normQ, limit)
+	if err != nil {
+		return nil, err
+	}
+	var near []scoredEntry[PaperQuestionView]
+	space := target.Space
+	if vec, sp, verr := s.embedWithTarget(ctx, target, normQ); verr == nil && len(vec) == EmbeddingDim {
+		space = sp
+		if nr, nerr := s.queryPaperQuestionNearestScored(ctx, ownerID, paperID, sp, vec, limit); nerr == nil {
+			near = nr
+		}
+	}
+	hybrid := buildHybridScored(kw, near, space, rawQ, normQ, limit)
+	poolList := make([]PaperQuestionView, 0, limit)
+	hybridByID := make(map[string]rankedItem[PaperQuestionView], len(hybrid))
+	seen := make(map[string]struct{}, limit)
+	for _, r := range hybrid {
+		poolList = append(poolList, r.Item)
+		hybridByID[r.Doc.ID] = r
+		seen[r.Doc.ID] = struct{}{}
+	}
+	if len(poolList) < 10 {
+		if extra, err := s.queryPaperQuestionsRecent(ctx, ownerID, paperID, limit); err == nil {
+			for _, ex := range extra {
+				if _, ok := seen[ex.ID]; ok {
+					continue
+				}
+				poolList = append(poolList, ex)
+				seen[ex.ID] = struct{}{}
+				if len(poolList) >= limit {
+					break
+				}
+			}
+		}
+	}
+	if len(poolList) == 0 {
+		return nil, nil
+	}
+	if len(poolList) == 1 {
+		if only, ok := hybridByID[poolList[0].ID]; ok {
+			return []rankedItem[PaperQuestionView]{only}, nil
+		}
+		return nil, nil
+	}
+	if s.rerank == nil {
+		return hybrid, nil
+	}
+
+	cands := make([]RerankCandidate, len(poolList))
+	byID := make(map[string]PaperQuestionView, len(poolList))
+	for i, pq := range poolList {
+		byID[pq.ID] = pq
+		title := "第 " + pq.No + " 题"
+		txt := pq.NormalizedText
+		if txt == "" {
+			txt = pq.StemLatex
+		}
+		cands[i] = RerankCandidate{ID: pq.ID, Title: title, Text: txt}
+	}
+	rankedIDs, err := s.rerank(ctx, ownerID, rawQ, cands, limit)
+	if err != nil || len(rankedIDs) == 0 {
+		return hybrid, nil
+	}
+	return buildRerankItems(rankedIDs, byID, func(pq PaperQuestionView) searchableDoc {
+		return searchableDoc{ID: pq.ID, NormalizedText: pq.NormalizedText, StemLatex: pq.StemLatex}
+	}, hybridByID, rawQ, normQ), nil
 }
 
 func (s *Service) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) error {
@@ -190,7 +304,7 @@ func (s *Service) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) er
 
 	if target == "paper_questions" {
 		ownerID, paperID := actor.ID, ""
-		if payload.PaperID != nil && *payload.PaperID != "" {
+		if payload.PaperID != nil {
 			if !validateID(*payload.PaperID) {
 				return errBad("数据校验失败")
 			}
@@ -206,11 +320,11 @@ func (s *Service) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) er
 			}
 			ownerID, paperID = p.OwnerID, p.ID
 		}
-		items, err := s.searchPaperQuestionsCore(r.Context(), ownerID, paperID, rawQ, mode, limit)
+		items, total, err := s.searchPaperQuestionsCore(r.Context(), actor.ID, ownerID, paperID, rawQ, mode, limit, offset)
 		if err != nil {
 			return err
 		}
-		s.bridge.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items)})
+		s.bridge.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 		return nil
 	}
 
@@ -236,20 +350,20 @@ func (s *Service) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) er
 		}
 		filter.Subject = strings.TrimSpace(*payload.Subject)
 	}
-	if payload.PaperID != nil && *payload.PaperID != "" {
+	if payload.PaperID != nil {
 		if !validateID(*payload.PaperID) {
 			return errBad("数据校验失败")
 		}
 		filter.PaperID = *payload.PaperID
 	}
-	if payload.TopicID != nil && *payload.TopicID != "" {
+	if payload.TopicID != nil {
 		if !validateID(*payload.TopicID) {
 			return errBad("数据校验失败")
 		}
 		filter.TopicID = *payload.TopicID
 	}
 
-	resp, err := s.searchQuestionPage(r.Context(), filter, rawQ, mode, limit, offset)
+	resp, err := s.searchQuestionPage(r.Context(), actor.ID, filter, rawQ, mode, limit, offset)
 	if err != nil {
 		return err
 	}

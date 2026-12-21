@@ -9,6 +9,11 @@ INSERT INTO topics (id, owner_id, title, created_at)
 VALUES ($1, $2, $3, $4)
 RETURNING id, owner_id, title, created_at;
 
+-- name: GetTopicByID :one
+SELECT id, owner_id, title, created_at
+FROM topics
+WHERE id = $1;
+
 -- name: LockTopicByID :one
 SELECT id, owner_id, title, created_at
 FROM topics
