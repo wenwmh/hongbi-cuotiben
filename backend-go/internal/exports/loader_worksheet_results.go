@@ -6,13 +6,12 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
 func loadWorksheetFromResults(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	actor httpx.Actor,
+	actor Actor,
 	ids []string,
 	includeAnswers, includeAnalysis, includeStudentWrong bool,
 ) ([]ExportQuestion, error) {
@@ -70,15 +69,15 @@ func loadWorksheetFromResults(
 	for _, id := range ids {
 		r, ok := qrByID[id]
 		if !ok {
-			return nil, httpx.ErrNotFound("记录不存在")
+			return nil, errNotFound("记录不存在")
 		}
 		sub, ok := subByID[r.SubmissionID]
 		if !ok {
-			return nil, httpx.ErrNotFound("记录不存在")
+			return nil, errNotFound("记录不存在")
 		}
 		batch, ok := batchByID[sub.BatchID]
 		if !ok {
-			return nil, httpx.ErrNotFound("记录不存在")
+			return nil, errNotFound("记录不存在")
 		}
 		if err := checkOwner(actor, batch.OwnerID); err != nil {
 			return nil, err
@@ -106,29 +105,62 @@ func loadWorksheetFromResults(
 			}
 		}
 	}
+
 	mByOwnerQR := make(map[string]sqlcgen.ListMistakesByQuestionResultIDsRow)
-	if rawM, err := q.ListMistakesByQuestionResultIDs(ctx, uIDs); err == nil {
-		for _, m := range rawM {
+	mByOwnerQID := make(map[string]sqlcgen.ListMistakesByQuestionResultIDsRow)
+	rawM, err := q.ListMistakesByQuestionResultIDs(ctx, uIDs)
+	if err != nil {
+		return nil, err
+	}
+	histLinks := make([]historicalMistakeLink, 0, len(rawM))
+	for _, m := range rawM {
+		histLinks = append(histLinks, historicalMistakeLink{
+			QuestionResultID: ptrStr(m.QuestionResultID),
+			QuestionID:       ptrStr(m.QuestionID),
+		})
+		if _, ok := ownerSet[m.OwnerID]; !ok {
+			continue
+		}
+		if m.QuestionID != nil && *m.QuestionID != "" {
+			poolQIDs = append(poolQIDs, *m.QuestionID)
+			qk := m.OwnerID + "::" + *m.QuestionID
+			if _, exists := mByOwnerQID[qk]; !exists {
+				mByOwnerQID[qk] = m
+			}
+		}
+		if m.QuestionResultID != nil && *m.QuestionResultID != "" {
+			k := m.OwnerID + "::" + *m.QuestionResultID
+			if _, exists := mByOwnerQR[k]; !exists {
+				mByOwnerQR[k] = m
+			}
+		}
+		for _, hid := range DecodeJSON[[]string](m.HistoryResultIds) {
+			k := m.OwnerID + "::" + hid
+			if _, exists := mByOwnerQR[k]; !exists {
+				mByOwnerQR[k] = m
+			}
+		}
+	}
+	histIDMap := buildHistoricalResultIDMap(histLinks)
+
+	if uQIDs := uniqueStrings(poolQIDs); len(uQIDs) > 0 {
+		qMistakes, err := q.ListMistakesByQuestionIDs(ctx, uQIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range qMistakes {
 			if _, ok := ownerSet[m.OwnerID]; !ok {
 				continue
 			}
 			if m.QuestionID != nil && *m.QuestionID != "" {
-				poolQIDs = append(poolQIDs, *m.QuestionID)
-			}
-			if m.QuestionResultID != nil && *m.QuestionResultID != "" {
-				k := m.OwnerID + "::" + *m.QuestionResultID
-				if _, exists := mByOwnerQR[k]; !exists {
-					mByOwnerQR[k] = m
-				}
-			}
-			for _, hid := range DecodeJSON[[]string](m.HistoryResultIds) {
-				k := m.OwnerID + "::" + hid
-				if _, exists := mByOwnerQR[k]; !exists {
-					mByOwnerQR[k] = m
+				qk := m.OwnerID + "::" + *m.QuestionID
+				if _, exists := mByOwnerQID[qk]; !exists {
+					mByOwnerQID[qk] = sqlcgen.ListMistakesByQuestionResultIDsRow(m)
 				}
 			}
 		}
 	}
+
 	poolByID := make(map[string]*sqlcgen.ListQuestionsByIDsRow)
 	if len(poolQIDs) > 0 {
 		qs, err := q.ListQuestionsByIDs(ctx, uniqueStrings(poolQIDs))
@@ -143,21 +175,35 @@ func loadWorksheetFromResults(
 	out := make([]ExportQuestion, 0, len(ordered))
 	for idx, item := range ordered {
 		r, batch := item.r, item.batch
-		slotID := firstNonEmpty(ptrStr(r.PaperQuestionID), ptrStr(r.PaperItemID))
+		qrQID := ptrStr(r.QuestionID)
+		slotCleared := false
+		if qrQID == "" {
+			if hs, ok := histIDMap[r.ID]; ok {
+				if hs.Conflict {
+					slotCleared = true
+				} else {
+					qrQID = hs.QuestionID
+				}
+			}
+		}
+		slotID := ""
+		if !slotCleared {
+			slotID = firstNonEmpty(ptrStr(r.PaperQuestionID), ptrStr(r.PaperItemID))
+		}
 		var ownedSlot *sqlcgen.ListPaperQuestionsByIDsRow
 		if cand := pqByID[slotID]; cand != nil && cand.OwnerID == batch.OwnerID {
 			ownedSlot = cand
 		}
 		stored, hasStored := mByOwnerQR[batch.OwnerID+"::"+r.ID]
 		storedQID := ""
-		if hasStored {
+		if hasStored && !slotCleared {
 			storedQID = ptrStr(stored.QuestionID)
 		}
 		slotQID := ""
 		if ownedSlot != nil {
 			slotQID = ptrStr(ownedSlot.QuestionID)
 		}
-		resolvedQID := firstNonEmpty(ptrStr(r.QuestionID), storedQID, slotQID)
+		resolvedQID := firstNonEmpty(qrQID, storedQID, slotQID)
 		safePQ := matchingPaperSlot(resolvedQID, ownedSlot)
 		var safePool *sqlcgen.ListQuestionsByIDsRow
 		if cand := poolByID[resolvedQID]; cand != nil && cand.OwnerID == batch.OwnerID {
@@ -170,7 +216,7 @@ func loadWorksheetFromResults(
 			}
 		}
 		var dq *DraftStandardQuestion
-		if !hasFormal && ((resolvedQID == "" && slotID == "") || safePQ != nil) {
+		if !hasFormal && !slotCleared && ((resolvedQID == "" && slotID == "") || safePQ != nil) {
 			ds := DecodeJSON[DraftStandard](batch.DraftStandard)
 			normNo := NormalizeQuestionNo(r.QuestionNo)
 			for i := range ds.Questions {
@@ -181,14 +227,18 @@ func loadWorksheetFromResults(
 			}
 		}
 		mStem, mAna, mSVG, mKey, mMode := "", "", "", "", "auto"
-		if hasStored && (resolvedQID == "" || ptrStr(stored.QuestionID) == resolvedQID) {
+		if !slotCleared && hasStored && (resolvedQID == "" || ptrStr(stored.QuestionID) == resolvedQID) {
 			mStem, mAna, mSVG, mKey, mMode = stored.StemLatex, stored.AnalysisLatex, ptrStr(stored.FigureSvg), ptrStr(stored.FigureImageKey), stored.FigureMode
+		} else if !slotCleared && resolvedQID != "" {
+			if lm, ok := mByOwnerQID[batch.OwnerID+"::"+resolvedQID]; ok {
+				mStem, mAna, mSVG, mKey, mMode = lm.StemLatex, lm.AnalysisLatex, ptrStr(lm.FigureSvg), ptrStr(lm.FigureImageKey), lm.FigureMode
+			}
 		}
 		fallbackStem := firstNonEmpty(mStem, ptrStr(r.WrongExcerptLatex))
 		eq := buildQuestionFromSources(
 			fmt.Sprintf("qr:%s:%d", r.ID, idx), fmt.Sprintf("%d", idx+1), int32(idx),
 			safePQ, safePool, fallbackStem, mAna, mSVG, mKey, mMode,
-			dq, r.MaxScore, includeAnswers, includeAnalysis,
+			dq, r.MaxScore, includeAnswers, includeAnalysis, false,
 		)
 		// Strictly take student wrong answer from THIS submission's QuestionResult (never cross-student)
 		if includeAnswers && includeStudentWrong && strings.TrimSpace(r.StudentAnswerLatex) != "" {

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
 // WorksheetRequest mirrors POST /api/exports/worksheet body.
@@ -26,7 +25,7 @@ type WorksheetRequest struct {
 func LoadWorksheetDocument(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	actor httpx.Actor,
+	actor Actor,
 	req WorksheetRequest,
 	includeAnswers, includeAnalysis, includeStudentWrong bool,
 ) (*ExportDocument, error) {
@@ -45,7 +44,7 @@ func LoadWorksheetDocument(
 	case len(req.QuestionIDs) > 0:
 		items, err = loadWorksheetFromQuestions(ctx, q, actor, req.QuestionIDs, includeAnswers, includeAnalysis)
 	default:
-		return nil, httpx.ErrBadRequest("请提供需要导出的题目")
+		return nil, errBadRequest("请提供需要导出的题目")
 	}
 	if err != nil {
 		return nil, err
@@ -64,7 +63,7 @@ func LoadWorksheetDocument(
 func loadWorksheetFromMistakes(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	actor httpx.Actor,
+	actor Actor,
 	ids []string,
 	includeAnswers, includeAnalysis, includeStudentWrong bool,
 ) ([]ExportQuestion, error) {
@@ -81,7 +80,7 @@ func loadWorksheetFromMistakes(
 	for _, id := range ids {
 		m, ok := byID[id]
 		if !ok {
-			return nil, httpx.ErrNotFound("记录不存在")
+			return nil, errNotFound("记录不存在")
 		}
 		if err := checkOwner(actor, m.OwnerID); err != nil {
 			return nil, err
@@ -135,7 +134,7 @@ func loadWorksheetFromMistakes(
 			fmt.Sprintf("m:%s:%d", m.ID, idx), fmt.Sprintf("%d", idx+1), int32(idx),
 			safePQ, safePool, m.StemLatex, m.AnalysisLatex,
 			ptrStr(m.FigureSvg), ptrStr(m.FigureImageKey), m.FigureMode,
-			nil, 5, includeAnswers, includeAnalysis,
+			nil, 5, includeAnswers, includeAnalysis, true,
 		)
 		if includeAnswers && includeStudentWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {
 			eq.StudentRecord = &StudentWrongRecord{
@@ -150,7 +149,7 @@ func loadWorksheetFromMistakes(
 func loadWorksheetFromQuestions(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	actor httpx.Actor,
+	actor Actor,
 	ids []string,
 	includeAnswers, includeAnalysis bool,
 ) ([]ExportQuestion, error) {
@@ -166,14 +165,14 @@ func loadWorksheetFromQuestions(
 	for idx, id := range ids {
 		row, ok := byID[id]
 		if !ok {
-			return nil, httpx.ErrNotFound("记录不存在")
+			return nil, errNotFound("记录不存在")
 		}
 		if err := checkOwner(actor, row.OwnerID); err != nil {
 			return nil, err
 		}
 		eq := buildQuestionFromSources(
 			fmt.Sprintf("q:%s:%d", row.ID, idx), fmt.Sprintf("%d", idx+1), int32(idx),
-			nil, row, "", "", "", "", "auto", nil, row.DefaultMaxScore, includeAnswers, includeAnalysis,
+			nil, row, "", "", "", "", "auto", nil, row.DefaultMaxScore, includeAnswers, includeAnalysis, false,
 		)
 		out = append(out, eq)
 	}

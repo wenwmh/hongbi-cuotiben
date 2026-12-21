@@ -33,7 +33,7 @@ SELECT
   q.figure_svg,
   q.figure_tikz,
   q.figure_caption,
-  COALESCE(pq.figure_image_key, q.figure_image_key) AS figure_image_key,
+  COALESCE(q.figure_image_key, pq.figure_image_key) AS figure_image_key,
   q.figure_mode,
   q.knowledge_points,
   q.rubric
@@ -66,3 +66,9 @@ WHERE dp.owner_type = 'paper'
   AND dp.owner_id = $1
   AND sr.target_id = ANY($2::text[])
 ORDER BY sr.updated_at DESC, sr.id ASC;
+
+-- name: ListPapersByIDs :many
+SELECT
+  id, owner_id, title, subject, source_files, source_kind
+FROM papers
+WHERE id = ANY($1::text[]);

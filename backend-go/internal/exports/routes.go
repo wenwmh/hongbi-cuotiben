@@ -1,6 +1,7 @@
 package exports
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
 const (
@@ -25,7 +25,7 @@ const (
 
 // Authenticator validates the hongbi_session cookie and resolves the Actor.
 type Authenticator interface {
-	Authenticate(r *http.Request) (httpx.Actor, error)
+	Authenticate(r *http.Request) (Actor, error)
 }
 
 // Deps configures the unified streaming export HTTP module.
@@ -47,7 +47,7 @@ type Handler struct {
 	auth       Authenticator
 	logger     *slog.Logger
 	nowFn      func() time.Time
-	limiter    *httpx.WindowLimiter
+	limiter    *exportWindowLimiter
 }
 
 // MountRoutes attaches all Milestone 1 Track C export routes onto r (expected to be the /api router).
@@ -75,7 +75,7 @@ func MountRoutes(r chi.Router, deps Deps) *Handler {
 		auth:       deps.Auth,
 		logger:     logger,
 		nowFn:      nowFn,
-		limiter:    httpx.NewWindowLimiter(rate, time.Minute),
+		limiter:    newExportWindowLimiter(rate, time.Minute),
 	}
 
 	r.Get("/papers/{id}/export-preflight", h.wrap(h.handlePaperPreflight))
@@ -91,29 +91,29 @@ func MountRoutes(r chi.Router, deps Deps) *Handler {
 func (h *Handler) wrap(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := fn(w, r); err != nil {
-			httpx.WriteError(w, h.logger, err)
+			writeExportError(w, h.logger, err)
 		}
 	}
 }
 
-func (h *Handler) requireTeacher(r *http.Request) (httpx.Actor, error) {
+func (h *Handler) requireTeacher(r *http.Request) (Actor, error) {
 	actor, err := h.auth.Authenticate(r)
 	if err != nil {
-		return httpx.Actor{}, err
+		return Actor{}, err
 	}
 	if actor.Role != "teacher" && actor.Role != "admin" {
-		return httpx.Actor{}, httpx.ErrForbidden("没有权限")
+		return Actor{}, errForbidden("没有权限")
 	}
 	return actor, nil
 }
 
-func (h *Handler) requireStudent(r *http.Request) (httpx.Actor, error) {
+func (h *Handler) requireStudent(r *http.Request) (Actor, error) {
 	actor, err := h.auth.Authenticate(r)
 	if err != nil {
-		return httpx.Actor{}, err
+		return Actor{}, err
 	}
 	if actor.Role != "student" {
-		return httpx.Actor{}, httpx.ErrForbidden("没有权限")
+		return Actor{}, errForbidden("没有权限")
 	}
 	return actor, nil
 }
@@ -121,7 +121,7 @@ func (h *Handler) requireStudent(r *http.Request) (httpx.Actor, error) {
 func (h *Handler) limitExport(userID string) error {
 	allowed, retrySec := h.limiter.Take("export:" + userID)
 	if !allowed {
-		return httpx.ErrTooManyRequests("导出请求过于频繁，请稍后重试", retrySec)
+		return errTooManyRequests("导出请求过于频繁，请稍后重试", retrySec)
 	}
 	return nil
 }
@@ -142,7 +142,7 @@ func (h *Handler) handlePaperPreflight(w http.ResponseWriter, r *http.Request) e
 	lp, err := LoadPaperDocument(r.Context(), h.queries, paperID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return errNotFound("记录不存在")
 		}
 		return err
 	}
@@ -171,7 +171,7 @@ func (h *Handler) handlePaperPreflight(w http.ResponseWriter, r *http.Request) e
 	}
 
 	res := InspectPaperPreflight(r.Context(), h.store, lp.Paper.ID, lp.Paper.Title, lp.Doc.Questions, regions)
-	httpx.WriteJSON(w, http.StatusOK, res)
+	writeExportJSON(w, http.StatusOK, res)
 	return nil
 }
 
@@ -204,7 +204,7 @@ func (h *Handler) handlePaperExport(w http.ResponseWriter, r *http.Request) erro
 	lp, err := LoadPaperDocument(r.Context(), h.queries, paperID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return errNotFound("记录不存在")
 		}
 		return err
 	}
@@ -214,7 +214,7 @@ func (h *Handler) handlePaperExport(w http.ResponseWriter, r *http.Request) erro
 
 	if format == "json" {
 		w.Header().Set("Content-Disposition", ContentDispositionAttachment(lp.Paper.Title+".json", "paper.json"))
-		httpx.WriteJSON(w, http.StatusOK, BuildPaperExportJSON(lp, showAnswers))
+		writeExportJSON(w, http.StatusOK, BuildPaperExportJSON(lp, showAnswers))
 		return nil
 	}
 
@@ -234,7 +234,7 @@ func (h *Handler) handleWorksheetExport(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 	var req WorksheetRequest
-	if err := decodeStrictJSON(r, &req); err != nil {
+	if err := decodeStrictJSON(w, r, &req); err != nil {
 		return err
 	}
 	sources := 0
@@ -248,10 +248,10 @@ func (h *Handler) handleWorksheetExport(w http.ResponseWriter, r *http.Request) 
 		sources++
 	}
 	if sources != 1 {
-		return httpx.ErrBadRequest("请提供且仅提供一种非空题目来源（mistakeIds / questionResultIds / questionIds）")
+		return errBadRequest("请提供且仅提供一种非空题目来源（mistakeIds / questionResultIds / questionIds）")
 	}
 	if len(req.MistakeIDs) > maxWorksheetIDs || len(req.QuestionResultIDs) > maxWorksheetIDs || len(req.QuestionIDs) > maxWorksheetIDs {
-		return httpx.ErrBadRequest(fmt.Sprintf("单次最多导出 %d 道题目", maxWorksheetIDs))
+		return errBadRequest(fmt.Sprintf("单次最多导出 %d 道题目", maxWorksheetIDs))
 	}
 	for _, list := range [][]string{req.MistakeIDs, req.QuestionResultIDs, req.QuestionIDs} {
 		for _, id := range list {
@@ -261,7 +261,7 @@ func (h *Handler) handleWorksheetExport(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if len([]rune(strings.TrimSpace(req.Title))) > 160 {
-		return httpx.ErrBadRequest("标题长度不能超过 160 个字符")
+		return errBadRequest("标题长度不能超过 160 个字符")
 	}
 	format, err := normalizeExportFormat(req.Format, "tex_zip", false)
 	if err != nil {
@@ -313,7 +313,7 @@ func normalizeExportFormat(raw, def string, allowJSON bool) (string, error) {
 			return "json", nil
 		}
 	}
-	return "", httpx.ErrBadRequest("不支持的导出格式")
+	return "", errBadRequest("不支持的导出格式")
 }
 
 func parseBoolQuery(r *http.Request, primary, alias string, def bool) (bool, error) {
@@ -334,30 +334,38 @@ func parseStrictBool(v string) (bool, error) {
 	case "false", "0":
 		return false, nil
 	default:
-		return false, httpx.ErrBadRequest("布尔参数格式无效")
+		return false, errBadRequest("布尔参数格式无效")
 	}
 }
 
 func validateIDParam(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" || len(s) > 128 || strings.ContainsAny(s, " \t\r\n/\\") {
-		return "", httpx.ErrBadRequest("无效的记录标识")
+		return "", errBadRequest("无效的记录标识")
 	}
 	return s, nil
 }
 
-func decodeStrictJSON(r *http.Request, dst any) error {
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	if r.Body == nil {
-		return httpx.ErrBadRequest("请求体不能为空")
+		return errBadRequest("请求体不能为空")
 	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxExportJSONBodyBytes+1))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxExportJSONBodyBytes))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return errPayloadTooLarge("请求体大小超出限制")
+		}
+		return errBadRequest("请求体读取失败")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return httpx.ErrBadRequest("请求体 JSON 格式无效")
+		return errBadRequest("请求体 JSON 格式无效")
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return httpx.ErrBadRequest("请求体 JSON 格式无效")
+		return errBadRequest("请求体 JSON 格式无效")
 	}
 	return nil
 }

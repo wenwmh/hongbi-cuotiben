@@ -93,13 +93,13 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 		doc.Questions = make([]ExportQuestion, 0, len(ssotRows))
 		jsonQs = make([]PaperQuestionJSON, 0, len(ssotRows))
 		for _, row := range ssotRows {
-			parts := applyPartScoresOverride(
+			parts := normalizePartsSlices(applyPartScoresOverride(
 				DecodeJSON[[]QuestionPart](row.Parts),
 				DecodeJSON[map[string]float64](row.PartScoresOverride),
-			)
+			))
 			rubric := DecodeJSON[[]RubricItem](row.Rubric)
-			if override := DecodeJSON[[]RubricItem](row.RubricOverride); len(override) > 0 {
-				rubric = override
+			if isNonNullJSON(row.RubricOverride) {
+				rubric = DecodeJSON[[]RubricItem](row.RubricOverride)
 			}
 			optsJSON := nonNilSlice(DecodeJSON[[]string](row.OptionsJson))
 			sOpts := nonNilSlice(DecodeJSON[[]StructuredOption](row.StructuredOptions))
@@ -154,7 +154,7 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 		doc.Questions = make([]ExportQuestion, 0, len(legacyRows))
 		jsonQs = make([]PaperQuestionJSON, 0, len(legacyRows))
 		for _, row := range legacyRows {
-			parts := nonNilSlice(DecodeJSON[[]QuestionPart](row.Parts))
+			parts := normalizePartsSlices(DecodeJSON[[]QuestionPart](row.Parts))
 			optsJSON := nonNilSlice(DecodeJSON[[]string](row.OptionsJson))
 			sOpts := nonNilSlice(DecodeJSON[[]StructuredOption](row.StructuredOptions))
 			kps := nonNilSlice(DecodeJSON[[]string](row.KnowledgePoints))
@@ -231,13 +231,17 @@ func BuildPaperExportJSON(lp *LoadedPaper, showAnswers bool) PaperExportJSON {
 		ShowAnswers:     showAnswers,
 		IncludeAnalysis: showAnswers,
 	})
+	answerFiles := nonEmptyArrayJSON(lp.Paper.AnswerFiles)
+	if !showAnswers {
+		answerFiles = json.RawMessage("[]")
+	}
 	return PaperExportJSON{
 		ID:               lp.Paper.ID,
 		OwnerID:          lp.Paper.OwnerID,
 		Title:            lp.Paper.Title,
 		Subject:          lp.Paper.Subject,
 		SourceFiles:      nonEmptyArrayJSON(lp.Paper.SourceFiles),
-		AnswerFiles:      nonEmptyArrayJSON(lp.Paper.AnswerFiles),
+		AnswerFiles:      answerFiles,
 		PageCount:        lp.Paper.PageCount,
 		Status:           lp.Paper.Status,
 		ProgressText:     lp.Paper.ProgressText,
@@ -282,6 +286,19 @@ func nonEmptyArrayJSON(raw []byte) json.RawMessage {
 		return json.RawMessage("[]")
 	}
 	return json.RawMessage(raw)
+}
+
+func normalizePartsSlices(parts []QuestionPart) []QuestionPart {
+	if parts == nil {
+		return []QuestionPart{}
+	}
+	out := make([]QuestionPart, len(parts))
+	for i, p := range parts {
+		p.StructuredOptions = nonNilSlice(p.StructuredOptions)
+		p.Rubric = nonNilSlice(p.Rubric)
+		out[i] = p
+	}
+	return out
 }
 
 func nonNilSlice[T any](s []T) []T {

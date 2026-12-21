@@ -188,7 +188,10 @@ func TestXeLaTeXEndToEndPaperAndWorksheetCompilationGate(t *testing.T) {
 		t.Fatalf("showAnswers=false tex_zip failed: %d %s", recNoAns.Code, recNoAns.Body.String())
 	}
 	noAnsEntries := readZipMap(t, recNoAns.Body.Bytes())
-	noAnsTex := string(noAnsEntries["main.tex"])
+	noAnsTex := string(noAnsEntries["paper.tex"])
+	if noAnsTex == "" {
+		t.Fatalf("expected paper.tex in paper tex_zip, got entries=%v", mapKeys(noAnsEntries))
+	}
 	if strings.Contains(noAnsTex, "参考答案与解析") || strings.Contains(noAnsTex, "正弦定理") || strings.Contains(noAnsTex, "x = 42") {
 		t.Fatalf("showAnswers=false leaked answers/analysis in main.tex:\n%s", noAnsTex)
 	}

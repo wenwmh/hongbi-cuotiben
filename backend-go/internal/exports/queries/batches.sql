@@ -40,3 +40,17 @@ WHERE owner_id = $1
     OR history_result_ids ?| $2::text[]
     OR question_id = ANY($3::text[])
   );
+
+-- name: ListSubmissionsByIDs :many
+SELECT
+  id, batch_id, student_id, label, page_count, status,
+  total_score, max_score, needs_review_count, created_at, updated_at
+FROM submissions
+WHERE id = ANY($1::text[]);
+
+-- name: ListBatchesByIDs :many
+SELECT
+  id, owner_id, title, class_id, paper_id, published, show_answers,
+  draft_standard, created_at
+FROM batches
+WHERE id = ANY($1::text[]);

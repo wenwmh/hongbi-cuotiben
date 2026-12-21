@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
 // StudentMistakeExportRequest supports both POST JSON body and GET query filters.
@@ -23,61 +22,31 @@ type StudentMistakeExportRequest struct {
 
 // LoadStudentMistakesDocument loads a student's own mistakes into ExportDocument
 // while strictly enforcing batch.published, assignment_submissions.state == 'returned',
-// and batch.show_answers anti-leakage invariants.
+// batch.show_answers, visible historical fallback, and recursive media anti-leakage.
 func LoadStudentMistakesDocument(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	actor httpx.Actor,
+	actor Actor,
 	req StudentMistakeExportRequest,
 	wantAnswers, wantAnalysis, wantWrong bool,
 ) (*ExportDocument, error) {
-	var rows []sqlcgen.ListMistakesByIDsRow
-	if len(req.MistakeIDs) > 0 {
-		fetched, err := q.ListMistakesByIDs(ctx, uniqueStrings(req.MistakeIDs))
-		if err != nil {
-			return nil, err
-		}
-		byID := make(map[string]sqlcgen.ListMistakesByIDsRow, len(fetched))
-		for _, r := range fetched {
-			byID[r.ID] = r
-		}
-		for _, id := range req.MistakeIDs {
-			m, ok := byID[id]
-			if !ok {
-				return nil, httpx.ErrNotFound("记录不存在")
-			}
-			if m.OwnerID != actor.ID {
-				return nil, httpx.ErrForbidden("没有权限")
-			}
-			rows = append(rows, m)
-		}
-	} else {
-		all, err := q.ListStudentMistakesByOwner(ctx, actor.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range all {
-			if req.Favorite != nil && r.Favorite != *req.Favorite {
-				continue
-			}
-			if req.Corrected != nil {
-				corrs := DecodeJSON[[]any](r.Corrections)
-				hasCorr := len(corrs) > 0
-				if hasCorr != *req.Corrected {
-					continue
-				}
-			}
-			rows = append(rows, sqlcgen.ListMistakesByIDsRow(r))
-		}
-	}
-	if len(rows) == 0 {
-		return nil, httpx.ErrConflict("暂无可导出的错题记录")
+	rows, err := fetchStudentMistakeRows(ctx, q, actor, req)
+	if err != nil {
+		return nil, err
 	}
 
 	var qrIDs, pqIDs, qIDs []string
-	for _, m := range rows {
+	histByMistake := make([][]string, len(rows))
+	for i, m := range rows {
+		hist := DecodeJSON[[]string](m.HistoryResultIds)
+		histByMistake[i] = hist
 		if m.QuestionResultID != nil && *m.QuestionResultID != "" {
 			qrIDs = append(qrIDs, *m.QuestionResultID)
+		}
+		for _, hid := range hist {
+			if hid != "" {
+				qrIDs = append(qrIDs, hid)
+			}
 		}
 		if m.PaperQuestionID != nil && *m.PaperQuestionID != "" {
 			pqIDs = append(pqIDs, *m.PaperQuestionID)
@@ -89,6 +58,7 @@ func LoadStudentMistakesDocument(
 
 	qrByID := make(map[string]sqlcgen.ListQuestionResultsByIDsRow)
 	var subIDs []string
+	var missingQIDResultIDs []string
 	if len(qrIDs) > 0 {
 		qrs, err := q.ListQuestionResultsByIDs(ctx, uniqueStrings(qrIDs))
 		if err != nil {
@@ -102,8 +72,29 @@ func LoadStudentMistakesDocument(
 			}
 			if r.QuestionID != nil && *r.QuestionID != "" {
 				qIDs = append(qIDs, *r.QuestionID)
+			} else {
+				missingQIDResultIDs = append(missingQIDResultIDs, r.ID)
 			}
 		}
+	}
+
+	histIDMap := make(map[string]historicalIDState)
+	if len(missingQIDResultIDs) > 0 {
+		relM, err := q.ListMistakesByQuestionResultIDs(ctx, uniqueStrings(missingQIDResultIDs))
+		if err != nil {
+			return nil, err
+		}
+		links := make([]historicalMistakeLink, 0, len(relM))
+		for _, rm := range relM {
+			links = append(links, historicalMistakeLink{
+				QuestionResultID: ptrStr(rm.QuestionResultID),
+				QuestionID:       ptrStr(rm.QuestionID),
+			})
+			if rm.QuestionID != nil && *rm.QuestionID != "" {
+				qIDs = append(qIDs, *rm.QuestionID)
+			}
+		}
+		histIDMap = buildHistoricalResultIDMap(links)
 	}
 
 	subByID := make(map[string]sqlcgen.ListSubmissionsByIDsRow)
@@ -181,94 +172,126 @@ func LoadStudentMistakesDocument(
 		}
 	}
 
+	isSubVisible := func(sub sqlcgen.ListSubmissionsByIDsRow, batch sqlcgen.ListBatchesByIDsRow) bool {
+		if !batch.Published {
+			return false
+		}
+		if asgn, hasAsgn := asgnByBatch[batch.ID]; hasAsgn {
+			myAs, ok := myAsByAsgn[asgn.ID]
+			return ok && myAs.State == "returned" && ptrStr(myAs.SubmissionID) == sub.ID
+		}
+		return true
+	}
+
 	items := make([]ExportQuestion, 0, len(rows))
 	for idx, m := range rows {
-		var qr *sqlcgen.ListQuestionResultsByIDsRow
-		if m.QuestionResultID != nil {
-			if r, ok := qrByID[*m.QuestionResultID]; ok {
-				qr = &r
+		orderedCands := orderedResultCandidates(ptrStr(m.QuestionResultID), histByMistake[idx])
+		hasAnyGradedRef := len(orderedCands) > 0 || ptrStr(m.PaperQuestionID) != "" || ptrStr(m.QuestionID) != ""
+
+		var visQR *sqlcgen.ListQuestionResultsByIDsRow
+		var visBatch *sqlcgen.ListBatchesByIDsRow
+		for _, rid := range orderedCands {
+			qr, ok := qrByID[rid]
+			if !ok {
+				continue
 			}
-		}
-		var sub *sqlcgen.ListSubmissionsByIDsRow
-		var batch *sqlcgen.ListBatchesByIDsRow
-		if qr != nil {
-			if s, ok := subByID[qr.SubmissionID]; ok {
-				sub = &s
-				if b, ok := batchByID[s.BatchID]; ok {
-					batch = &b
-				}
+			sub, ok := subByID[qr.SubmissionID]
+			if !ok {
+				continue
+			}
+			batch, ok := batchByID[sub.BatchID]
+			if !ok {
+				continue
+			}
+			if isSubVisible(sub, batch) {
+				qrCopy, bCopy := qr, batch
+				visQR, visBatch = &qrCopy, &bCopy
+				break
 			}
 		}
 
-		// Strict anti-leakage gate matching apps/api/src/student.ts:241-251
-		canViewBatchResult := false
-		if qr != nil && sub != nil && batch != nil && batch.Published {
-			if asgn, hasAsgn := asgnByBatch[batch.ID]; hasAsgn {
-				if myAs, ok := myAsByAsgn[asgn.ID]; ok && myAs.State == "returned" && ptrStr(myAs.SubmissionID) == sub.ID {
-					canViewBatchResult = true
-				}
-			} else {
-				canViewBatchResult = true
-			}
-		}
-
-		isOrphanGraded := batch == nil && (ptrStr(m.QuestionResultID) != "" || ptrStr(m.PaperQuestionID) != "" || ptrStr(m.QuestionID) != "")
+		canViewBatchResult := visQR != nil && visBatch != nil
+		isOrphanGraded := !canViewBatchResult && hasAnyGradedRef
 		allowAnswers := false
-		if batch != nil {
-			allowAnswers = canViewBatchResult && batch.ShowAnswers
+		if canViewBatchResult {
+			allowAnswers = visBatch.ShowAnswers
 		} else {
 			allowAnswers = !isOrphanGraded
 		}
 		effectiveAnswers := wantAnswers && allowAnswers
 		effectiveAnalysis := wantAnalysis && effectiveAnswers
 
-		// Resolve question content safely
 		var safePQ *sqlcgen.ListPaperQuestionsByIDsRow
 		var safePool *sqlcgen.ListQuestionsByIDsRow
-		if batch != nil {
-			slotID := firstNonEmpty(ptrStr(m.PaperQuestionID), ptrStr(qr.PaperQuestionID), ptrStr(qr.PaperItemID))
-			if cand := pqByID[slotID]; cand != nil && cand.OwnerID == batch.OwnerID {
-				safePQ = cand
-			}
-			resolvedQID := firstNonEmpty(ptrStr(qr.QuestionID), ptrStr(m.QuestionID))
-			if resolvedQID == "" && safePQ != nil {
-				resolvedQID = ptrStr(safePQ.QuestionID)
-			}
-			safePQ = matchingPaperSlot(resolvedQID, safePQ)
-			if cand := poolByID[resolvedQID]; cand != nil && cand.OwnerID == batch.OwnerID {
-				safePool = cand
-			}
-		} else if !isOrphanGraded && m.QuestionID != nil {
-			if cand := poolByID[*m.QuestionID]; cand != nil && cand.OwnerID == actor.ID {
-				safePool = cand
-			}
-		}
+		mStem, mAna, mSVG, mImgKey, mMode := m.StemLatex, m.AnalysisLatex, ptrStr(m.FigureSvg), ptrStr(m.FigureImageKey), m.FigureMode
+		mistakeFirst := true
 
-		mImgKey := ptrStr(m.FigureImageKey)
-		if batch != nil && !canViewBatchResult {
-			// Never leak unreturned/unpublished batch crop images
+		if canViewBatchResult {
+			fellBackToHistory := visQR.ID != ptrStr(m.QuestionResultID)
+			qrQID := ptrStr(visQR.QuestionID)
+			slotCleared := false
+			if qrQID == "" {
+				if hs, ok := histIDMap[visQR.ID]; ok {
+					if hs.Conflict {
+						slotCleared = true
+					} else {
+						qrQID = hs.QuestionID
+					}
+				}
+			}
+			slotID := ""
+			if !slotCleared {
+				if !fellBackToHistory {
+					slotID = firstNonEmpty(ptrStr(m.PaperQuestionID), ptrStr(visQR.PaperQuestionID), ptrStr(visQR.PaperItemID))
+				} else {
+					slotID = firstNonEmpty(ptrStr(visQR.PaperQuestionID), ptrStr(visQR.PaperItemID))
+				}
+			}
+			var ownedSlot *sqlcgen.ListPaperQuestionsByIDsRow
+			if cand := pqByID[slotID]; cand != nil && cand.OwnerID == visBatch.OwnerID {
+				ownedSlot = cand
+			}
+			// Never adopt rebound slot.QuestionID when both qr.QuestionID and m.QuestionID are empty.
+			resolvedQID := firstNonEmpty(qrQID, ptrStr(m.QuestionID))
+			if cand := poolByID[resolvedQID]; cand != nil && cand.OwnerID == visBatch.OwnerID {
+				safePool = cand
+			}
+			var conflictCleared bool
+			mStem, mAna, mSVG, mImgKey, mMode, safePQ, conflictCleared = cleanHistoricalMistakeFields(
+				mStem, mAna, mSVG, mImgKey, mMode, ptrStr(m.QuestionID), qrQID,
+				ptrStr(visQR.WrongExcerptLatex), ownedSlot, safePool,
+			)
+			if conflictCleared {
+				mistakeFirst = false
+			}
+			if fellBackToHistory {
+				// Prevent a withdrawn newer attempt's crop stored on m.FigureImageKey from leaking.
+				mImgKey = ""
+				mistakeFirst = false
+			}
+		} else if !isOrphanGraded {
+			// Pure student self-created personal mistake (never linked to any teacher batch/paper/question).
+			mistakeFirst = true
+		} else {
+			// Unpublished, unreturned, withdrawn, or deleted-batch graded mistake: fail-closed on ALL media & answers.
 			mImgKey = ""
-			if safePQ != nil {
-				cp := *safePQ
-				cp.FigureImageKey = nil
-				safePQ = &cp
-			}
-			if safePool != nil {
-				cp := *safePool
-				cp.FigureImageKey = nil
-				safePool = &cp
-			}
+			mSVG = ""
+			mAna = ""
+			safePQ = nil
+			safePool = nil
 		}
 
-		mAna := ""
-		if effectiveAnalysis {
-			mAna = m.AnalysisLatex
+		if !effectiveAnalysis {
+			mAna = ""
 		}
 		eq := buildQuestionFromSources(
 			fmt.Sprintf("sm:%s:%d", m.ID, idx), fmt.Sprintf("%d", idx+1), int32(idx),
-			safePQ, safePool, m.StemLatex, mAna, ptrStr(m.FigureSvg), mImgKey, m.FigureMode,
-			nil, 5, effectiveAnswers, effectiveAnalysis,
+			safePQ, safePool, mStem, mAna, mSVG, mImgKey, mMode,
+			nil, 5, effectiveAnswers, effectiveAnalysis, mistakeFirst,
 		)
+		if !canViewBatchResult && isOrphanGraded {
+			stripAllQuestionRasterAndUnreleasedMedia(&eq, true)
+		}
 		if wantWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {
 			eq.StudentRecord = &StudentWrongRecord{
 				StudentAnswerLatex: strings.TrimSpace(m.StudentWrongLatex),
@@ -286,4 +309,77 @@ func LoadStudentMistakesDocument(
 		Subtitle:  fmt.Sprintf("共 %d 题 · 学生：%s", len(items), actor.Username),
 		Questions: items,
 	}, nil
+}
+
+func fetchStudentMistakeRows(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	actor Actor,
+	req StudentMistakeExportRequest,
+) ([]sqlcgen.ListMistakesByIDsRow, error) {
+	var rows []sqlcgen.ListMistakesByIDsRow
+	if len(req.MistakeIDs) > 0 {
+		fetched, err := q.ListMistakesByIDs(ctx, uniqueStrings(req.MistakeIDs))
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[string]sqlcgen.ListMistakesByIDsRow, len(fetched))
+		for _, r := range fetched {
+			byID[r.ID] = r
+		}
+		for _, id := range req.MistakeIDs {
+			m, ok := byID[id]
+			if !ok {
+				return nil, errNotFound("记录不存在")
+			}
+			if m.OwnerID != actor.ID {
+				return nil, errForbidden("没有权限")
+			}
+			rows = append(rows, m)
+		}
+	} else {
+		all, err := q.ListStudentMistakesByOwner(ctx, actor.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range all {
+			if req.Favorite != nil && r.Favorite != *req.Favorite {
+				continue
+			}
+			if req.Corrected != nil {
+				corrs := DecodeJSON[[]any](r.Corrections)
+				if (len(corrs) > 0) != *req.Corrected {
+					continue
+				}
+			}
+			rows = append(rows, sqlcgen.ListMistakesByIDsRow(r))
+			if len(rows) >= maxWorksheetIDs {
+				break
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return nil, errConflict("暂无可导出的错题记录")
+	}
+	return rows, nil
+}
+
+func orderedResultCandidates(currentID string, histIDs []string) []string {
+	out := make([]string, 0, 1+len(histIDs))
+	seen := make(map[string]struct{}, 1+len(histIDs))
+	if currentID != "" {
+		out = append(out, currentID)
+		seen[currentID] = struct{}{}
+	}
+	for i := len(histIDs) - 1; i >= 0; i-- {
+		id := strings.TrimSpace(histIDs[i])
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out
 }

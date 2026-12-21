@@ -102,6 +102,7 @@ func TestStudentMistakeExportShowAnswersAndUnreturnedProtection(t *testing.T) {
 	}
 	hideBody := recHide.Body.String()
 	for _, secret := range []string{
+		"SECRET",
 		"SECRET_ANSWER_HIDE",
 		"SECRET_ANALYSIS_HIDE",
 		"SECRET_PART_ANSWER_999",
@@ -128,8 +129,11 @@ func TestStudentMistakeExportShowAnswersAndUnreturnedProtection(t *testing.T) {
 		t.Fatalf("student export sm_unret failed: %d %s", recUnret.Code, recUnret.Body.String())
 	}
 	unretEntries := readZipMap(t, recUnret.Body.Bytes())
-	unretTex := string(unretEntries["main.tex"])
-	for _, secret := range []string{"SECRET_ANSWER_UNRET", "SECRET_ANALYSIS_UNRET", "SECRET_MISTAKE_ANALYSIS_UNRET"} {
+	unretTex := string(unretEntries["worksheet.tex"])
+	if unretTex == "" {
+		t.Fatalf("expected worksheet.tex in student tex_zip, got entries=%v", mapKeys(unretEntries))
+	}
+	for _, secret := range []string{"SECRET", "SECRET_ANSWER_UNRET", "SECRET_ANALYSIS_UNRET", "SECRET_MISTAKE_ANALYSIS_UNRET"} {
 		if strings.Contains(unretTex, secret) {
 			t.Fatalf("unreturned assignment leaked %q!\n%s", secret, unretTex)
 		}

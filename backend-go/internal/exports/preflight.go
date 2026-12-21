@@ -85,25 +85,27 @@ func shouldPreferOriginalForOptions(opts []StructuredOption, figureMode, figureK
 		return true
 	}
 	figBearing := 0
-	allValidSVG := true
+	allValidVec := true
 	for _, o := range opts {
 		hasKey := strings.TrimSpace(ptrStr(o.FigureImageKey)) != ""
-		hasSVG := SanitizeSVG(ptrStr(o.FigureSVG)) != ""
-		if hasKey || hasSVG {
+		hasVec := SanitizeSVG(ptrStr(o.FigureSVG)) != "" || SanitizeTikZBlock(ptrStr(o.FigureTikZ)) != ""
+		if hasKey || hasVec {
 			figBearing++
-			if !hasSVG {
-				allValidSVG = false
+			if !hasVec {
+				allValidVec = false
 			}
 		}
 	}
 	if figBearing == 0 {
 		return false
 	}
-	if !allValidSVG {
+	if !allValidVec {
 		return true
 	}
 	for _, o := range opts {
-		if strings.TrimSpace(o.ContentLatex) == "" && SanitizeSVG(ptrStr(o.FigureSVG)) == "" {
+		if strings.TrimSpace(o.ContentLatex) == "" &&
+			SanitizeSVG(ptrStr(o.FigureSVG)) == "" &&
+			SanitizeTikZBlock(ptrStr(o.FigureTikZ)) == "" {
 			return true
 		}
 	}
@@ -281,7 +283,11 @@ func (p *preflightCtx) inspectQuestion(q ExportQuestion) {
 	}
 
 	orderedOpts := OrderStructuredOptions(q.StructuredOptions)
-	optStats, anyOptFig, allOptFig, anyOptKey, allOptEmpty, hasTextOpts := p.scanOptions(orderedOpts)
+	var optStats []optPresence
+	var anyOptFig, allOptFig, anyOptKey, allOptEmpty, hasTextOpts bool
+	if q.OptionLayout != "in_stem_figure" {
+		optStats, anyOptFig, allOptFig, anyOptKey, allOptEmpty, hasTextOpts = p.scanOptions(orderedOpts)
+	}
 	if !hasTextOpts {
 		for _, line := range q.OptionsJSON {
 			if strings.TrimSpace(reBareOptLabel.ReplaceAllString(strings.TrimSpace(line), "")) != "" {
@@ -359,7 +365,7 @@ func (p *preflightCtx) inspectQuestion(q ExportQuestion) {
 	}
 	preferOrigOpts := shouldPreferOriginalForOptions(orderedOpts, q.FigureMode, q.FigureKind)
 	for _, st := range optStats {
-		if !st.hasRaster || (!preferOrigOpts && st.hasSVG) {
+		if !st.hasRaster || (!preferOrigOpts && (st.hasSVG || st.hasTikZ)) {
 			continue
 		}
 		nk := strings.ToUpper(strings.TrimSpace(st.opt.Key))

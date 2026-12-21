@@ -29,13 +29,13 @@ var (
 func EmitMarkdown(w io.Writer, doc *ExportDocument, opts RenderOptions) error {
 	bw := errWriter{w: w}
 
-	bw.writeStr("# " + strings.TrimSpace(doc.Title) + "\n\n")
+	bw.writeStr("# " + SanitizeMarkdownText(strings.TrimSpace(doc.Title)) + "\n\n")
 	if sub := strings.TrimSpace(doc.Subtitle); sub != "" {
-		bw.writeStr(sub + "\n\n")
+		bw.writeStr(SanitizeMarkdownText(sub) + "\n\n")
 	}
 	if len(doc.HeaderMeta) > 0 {
 		for _, m := range doc.HeaderMeta {
-			bw.writeStr(fmt.Sprintf("- %s：%s\n", m.Label, m.Value))
+			bw.writeStr(fmt.Sprintf("- %s：%s\n", SanitizeMarkdownText(m.Label), SanitizeMarkdownText(m.Value)))
 		}
 		bw.writeStr("\n---\n\n")
 	}
@@ -49,20 +49,20 @@ func EmitMarkdown(w io.Writer, doc *ExportDocument, opts RenderOptions) error {
 		if len(entries) > 0 {
 			bw.writeStr("---\n\n<div style=\"page-break-before: always;\"></div>\n\n## 参考答案与解析\n\n")
 			for _, e := range entries {
-				bw.writeStr("### " + e.Heading + "\n\n")
+				bw.writeStr("### " + SanitizeMarkdownText(e.Heading) + "\n\n")
 				if e.StudentWrongLatex != "" {
-					bw.writeStr("- **原错解：** " + e.StudentWrongLatex + "\n\n")
+					bw.writeStr("- **原错解：** " + SanitizeMarkdownText(e.StudentWrongLatex) + "\n\n")
 				}
 				if e.AnswerLatex != "" {
-					bw.writeStr("- **参考答案：** " + e.AnswerLatex + "\n\n")
+					bw.writeStr("- **参考答案：** " + SanitizeMarkdownText(e.AnswerLatex) + "\n\n")
 				}
 				if e.AnalysisLatex != "" {
-					bw.writeStr("- **解析：** " + e.AnalysisLatex + "\n\n")
+					bw.writeStr("- **解析：** " + SanitizeMarkdownText(e.AnalysisLatex) + "\n\n")
 				}
 				if len(e.RubricSummaryLines) > 0 {
 					bw.writeStr("- **采分点：**\n")
 					for _, line := range e.RubricSummaryLines {
-						bw.writeStr("  - " + line + "\n")
+						bw.writeStr("  - " + SanitizeMarkdownText(line) + "\n")
 					}
 					bw.writeStr("\n")
 				}
@@ -84,7 +84,8 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 		resolved = opts.Plan.ByQuestion[qKey]
 	}
 
-	if sr := q.StudentRecord; sr != nil && sr.Verdict != "" {
+	hasStudentReview := q.StudentRecord != nil && q.StudentRecord.Verdict != ""
+	if sr := q.StudentRecord; hasStudentReview {
 		vLbl := verdictLabel[sr.Verdict]
 		if vLbl == "" {
 			vLbl = sr.Verdict
@@ -94,9 +95,10 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 			tagStr = " · 错因：" + lbl
 		}
 		bw.writeStr(fmt.Sprintf("## %d. %s（%s/%s 分 · %s%s · 原卷 P%d）\n\n",
-			idx+1, qLabel, FormatOptScore(sr.Score), FormatNumberCompact(sr.MaxScore), vLbl, tagStr, sr.Page))
+			idx+1, SanitizeMarkdownText(qLabel), FormatOptScore(sr.Score), FormatNumberCompact(sr.MaxScore),
+			SanitizeMarkdownText(vLbl), SanitizeMarkdownText(tagStr), sr.Page))
 	} else {
-		bw.writeStr("## " + q.No + "\n\n")
+		bw.writeStr("## " + SanitizeMarkdownText(q.No) + "\n\n")
 	}
 
 	stem := strings.TrimSpace(q.StemLatex)
@@ -104,13 +106,13 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 		stem = StripDuplicatePartsFromStem(stem, q.Parts)
 	}
 	if stem != "" {
-		bw.writeStr(stem + "\n\n")
+		bw.writeStr(SanitizeMarkdownText(stem) + "\n\n")
 	} else if q.StudentRecord != nil && q.StudentRecord.Page > 0 {
 		bw.writeStr(fmt.Sprintf("（请对照原卷第 %d 页）\n\n", q.StudentRecord.Page))
 	}
 
 	if resolved != nil && resolved.FigurePath != "" {
-		bw.writeStr(fmt.Sprintf("![%s配图](%s)\n\n", qLabel, resolved.FigurePath))
+		bw.writeStr(fmt.Sprintf("![%s](%s)\n\n", EscapeMarkdownAlt(qLabel+"配图"), resolved.FigurePath))
 	} else if resolved != nil && resolved.FigureSVG != "" {
 		bw.writeStr(resolved.FigureSVG + "\n\n")
 	} else if resolved == nil {
@@ -121,7 +123,7 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 
 	if capStr := strings.TrimSpace(q.FigureCaption); capStr != "" {
 		cleanCap := strings.TrimSpace(strings.NewReplacer("\r\n", " ", "\n", " ").Replace(capStr))
-		bw.writeStr("*" + cleanCap + "*\n\n")
+		bw.writeStr("*" + SanitizeMarkdownText(cleanCap) + "*\n\n")
 	}
 
 	hasMainFig := (resolved != nil && (resolved.FigurePath != "" || resolved.FigureSVG != "")) || SanitizeSVG(q.FigureSVG) != ""
@@ -136,12 +138,12 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 		for pIdx, part := range q.Parts {
 			pLabel := FormatPartNo(part.PartNo)
 			if doc.IncludePartPts && part.MaxScore > 0 {
-				bw.writeStr(fmt.Sprintf("### %s [%s分]\n\n", pLabel, FormatNumberCompact(part.MaxScore)))
+				bw.writeStr(fmt.Sprintf("### %s [%s分]\n\n", SanitizeMarkdownText(pLabel), FormatNumberCompact(part.MaxScore)))
 				if s := strings.TrimSpace(part.StemLatex); s != "" {
-					bw.writeStr(s + "\n\n")
+					bw.writeStr(SanitizeMarkdownText(s) + "\n\n")
 				}
 			} else {
-				bw.writeStr(strings.TrimSpace(pLabel+" "+strings.TrimSpace(part.StemLatex)) + "\n\n")
+				bw.writeStr(SanitizeMarkdownText(strings.TrimSpace(pLabel+" "+strings.TrimSpace(part.StemLatex))) + "\n\n")
 			}
 			var rp *ResolvedPartMedia
 			if resolved != nil && resolved.PartsByKey != nil {
@@ -158,7 +160,7 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, nil, part.StructuredOptions, rpOpts, pHasFig)
 			writeMarkdownOptions(bw, qLabel+" "+pLabel, part.OptionLayout, pOptMedia, pFallback)
 			if rp != nil && rp.FigurePath != "" {
-				bw.writeStr(fmt.Sprintf("![%s %s 配图](%s)\n\n", qLabel, pLabel, rp.FigurePath))
+				bw.writeStr(fmt.Sprintf("![%s](%s)\n\n", EscapeMarkdownAlt(qLabel+" "+pLabel+" 配图"), rp.FigurePath))
 			} else if rp != nil && rp.FigureSVG != "" {
 				bw.writeStr(rp.FigureSVG + "\n\n")
 			} else if rp == nil {
@@ -166,32 +168,32 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 					bw.writeStr(svg + "\n\n")
 				}
 			}
-			if opts.IncludeAnswerSpace && part.Kind == "written" {
+			if opts.IncludeAnswerSpace && !hasStudentReview && part.Kind == "written" {
 				bw.writeStr("> （作答区）\n\n")
 			}
 		}
-	} else if opts.IncludeAnswerSpace && (q.Kind == "written" || q.Kind == "fill") {
+	} else if opts.IncludeAnswerSpace && !hasStudentReview && (q.Kind == "written" || q.Kind == "fill") {
 		bw.writeStr("> （作答区）\n\n")
 	}
 
-	if sr := q.StudentRecord; sr != nil && sr.Verdict != "" {
-		writeMarkdownStudentReview(bw, sr)
+	if hasStudentReview {
+		writeMarkdownStudentReview(bw, q.StudentRecord)
 	}
 }
 
 func writeMarkdownStudentReview(bw *errWriter, sr *StudentWrongRecord) {
 	if s := strings.TrimSpace(sr.StudentAnswerLatex); s != "" {
-		bw.writeStr("**原错解：**\n\n" + s + "\n\n")
+		bw.writeStr("**原错解：**\n\n" + SanitizeMarkdownText(s) + "\n\n")
 	}
 	if len(sr.StudentSteps) > 0 {
 		bw.writeStr("**手写过程记录：**\n")
 		for i, step := range sr.StudentSteps {
-			bw.writeStr(fmt.Sprintf("%d. %s\n", i+1, step))
+			bw.writeStr(fmt.Sprintf("%d. %s\n", i+1, SanitizeMarkdownText(step)))
 		}
 		bw.writeStr("\n")
 	}
 	if c := strings.TrimSpace(sr.Comment); c != "" {
-		bw.writeStr("**批改评语：** " + c + "\n\n")
+		bw.writeStr("**批改评语：** " + SanitizeMarkdownText(c) + "\n\n")
 	}
 	var lost []StepScore
 	for _, s := range sr.StepScores {
@@ -204,9 +206,9 @@ func writeMarkdownStudentReview(bw *errWriter, sr *StudentWrongRecord) {
 		for _, s := range lost {
 			note := ""
 			if strings.TrimSpace(s.Note) != "" {
-				note = "：" + strings.TrimSpace(s.Note)
+				note = "：" + SanitizeMarkdownText(strings.TrimSpace(s.Note))
 			}
-			bw.writeStr(fmt.Sprintf("- %s（%s/%s 分）%s\n", s.Step, FormatNumberCompact(s.Score), FormatNumberCompact(s.MaxScore), note))
+			bw.writeStr(fmt.Sprintf("- %s（%s/%s 分）%s\n", SanitizeMarkdownText(s.Step), FormatNumberCompact(s.Score), FormatNumberCompact(s.MaxScore), note))
 		}
 		bw.writeStr("\n")
 	}
@@ -228,11 +230,11 @@ func writeMarkdownOptions(bw *errWriter, qLabel, layout string, opts []ResolvedO
 		for _, o := range opts {
 			suffix := ""
 			if o.ContentLatex != "" {
-				suffix = " " + o.ContentLatex
+				suffix = " " + SanitizeMarkdownText(o.ContentLatex)
 			}
-			bw.writeStr("- **" + o.Key + ".**" + suffix + "\n")
+			bw.writeStr("- **" + SanitizeMarkdownText(o.Key) + ".**" + suffix + "\n")
 			if o.FigurePath != "" {
-				bw.writeStr(fmt.Sprintf("  ![%s 选项 %s 配图](%s)\n", qLabel, o.Key, o.FigurePath))
+				bw.writeStr(fmt.Sprintf("  ![%s](%s)\n", EscapeMarkdownAlt(qLabel+" 选项 "+o.Key+" 配图"), o.FigurePath))
 			} else if o.FigureSVG != "" {
 				bw.writeStr("  " + o.FigureSVG + "\n")
 			} else if o.ContentLatex == "" {
@@ -246,7 +248,7 @@ func writeMarkdownOptions(bw *errWriter, qLabel, layout string, opts []ResolvedO
 		wrote := false
 		for _, o := range opts {
 			if o.ContentLatex != "" {
-				bw.writeStr(o.Key + ". " + o.ContentLatex + "\n\n")
+				bw.writeStr(SanitizeMarkdownText(o.Key) + ". " + SanitizeMarkdownText(o.ContentLatex) + "\n\n")
 				wrote = true
 			}
 		}
@@ -255,6 +257,6 @@ func writeMarkdownOptions(bw *errWriter, qLabel, layout string, opts []ResolvedO
 		}
 	}
 	for _, line := range fallbackLines {
-		bw.writeStr(line + "\n\n")
+		bw.writeStr(SanitizeMarkdownText(line) + "\n\n")
 	}
 }

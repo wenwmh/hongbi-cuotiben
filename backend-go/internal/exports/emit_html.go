@@ -77,11 +77,11 @@ func EmitHTML(ctx context.Context, w io.Writer, doc *ExportDocument, opts HTMLRe
 				if e.StudentWrongLatex != "" {
 					bw.writeStr("        <div class=\"ans-sub\"><strong>原错解：</strong>" + html.EscapeString(e.StudentWrongLatex) + "</div>\n")
 				}
-				ansText := e.AnswerLatex
-				if ansText == "" {
-					ansText = "（暂无标准答案，请以课堂讲解为准）"
+				if e.AnswerLatex != "" {
+					bw.writeStr("        <div class=\"ans-main\"><strong>参考答案：</strong>" + html.EscapeString(e.AnswerLatex) + "</div>\n")
+				} else if !e.HasSubpartAnswers {
+					bw.writeStr("        <div class=\"ans-main\"><strong>参考答案：</strong>（暂无标准答案，请以课堂讲解为准）</div>\n")
 				}
-				bw.writeStr("        <div class=\"ans-main\"><strong>参考答案：</strong>" + html.EscapeString(ansText) + "</div>\n")
 				if e.AnalysisLatex != "" {
 					bw.writeStr("        <div class=\"ans-sub\"><strong>解析：</strong>" + html.EscapeString(e.AnalysisLatex) + "</div>\n")
 				}

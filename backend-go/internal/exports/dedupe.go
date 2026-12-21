@@ -16,6 +16,7 @@ type CollectedAnswerEntry struct {
 	AnswerLatex        string
 	AnalysisLatex      string
 	RubricSummaryLines []string
+	HasSubpartAnswers  bool
 }
 
 var (
@@ -71,6 +72,24 @@ func StripDuplicatePartsFromStem(stemLatex string, parts []QuestionPart) string 
 			return strings.TrimSpace(strings.Join(lines[:i], "\n"))
 		}
 	}
+	// Step 2: single-line inline suffix detection (e.g. "已知 $f(x)=x^2$。(1) 求最小值；(2) 求单调区间")
+	escapedLbl := regexp.QuoteMeta(firstLabel)
+	escapedLbl = strings.NewReplacer(`\(`, `[（(]`, `\)`, `[）)]`).Replace(escapedLbl)
+	if inlineRe, err := regexp.Compile(`(?:^|[\s。；：，,.;:?!？！])(` + escapedLbl + `)`); err == nil {
+		for _, loc := range inlineRe.FindAllStringSubmatchIndex(trimmed, -1) {
+			if len(loc) < 4 || loc[2] < 0 {
+				continue
+			}
+			startIdx := loc[2]
+			tailNorm := normalizeForDedupe(trimmed[startIdx:])
+			if tailNorm == "" {
+				continue
+			}
+			if matchesAllParts(tailNorm, fullWith, fullNo, firstWithNorm, parts) {
+				return strings.TrimSpace(trimmed[:startIdx])
+			}
+		}
+	}
 	return trimmed
 }
 
@@ -90,9 +109,34 @@ func matchesAllParts(tailNorm, fullWith, fullNo, firstWithNorm string, parts []Q
 	return false
 }
 
-func normalizeAnswerPayloadForDedupe(raw string) string {
+func stripSolutionMarkersBeforeNFKC(raw string) string {
 	s := reSolPrefix.ReplaceAllString(raw, "")
-	s = reSolMarker.ReplaceAllString(s, " ")
+	locs := reSolMarker.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		// Emulate JS negative lookbehind (?<![A-Za-z0-9\\]) to protect math calls like f(1), g(2), A(1).
+		if start > 0 {
+			prev := s[start-1]
+			if (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') || prev == '\\' {
+				continue
+			}
+		}
+		b.WriteString(s[last:start])
+		b.WriteByte(' ')
+		last = end
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func normalizeAnswerPayloadForDedupe(raw string) string {
+	s := stripSolutionMarkersBeforeNFKC(raw)
 	s = reNormPartScore.ReplaceAllString(s, " ")
 	s = norm.NFKC.String(s)
 	s = strings.NewReplacer("（", "(", "）", ")").Replace(s)
@@ -203,6 +247,7 @@ func CollectAnswerEntries(questions []ExportQuestion, opts RenderOptions) []Coll
 					AnswerLatex:        nonDupAns,
 					AnalysisLatex:      nonDupAna,
 					RubricSummaryLines: rubricLines,
+					HasSubpartAnswers:  true,
 				})
 			}
 			for _, p := range partsWithSol {

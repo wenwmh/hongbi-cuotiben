@@ -20,7 +20,11 @@ func (p *preflightCtx) inspectPart(q ExportQuestion, qidPtr *string, part Questi
 		}
 	}
 	pOpts := OrderStructuredOptions(part.StructuredOptions)
-	pStats, pAnyOptFig, pAllOptFig, pAnyKey, pAllEmpty, _ := p.scanOptions(pOpts)
+	var pStats []optPresence
+	var pAnyOptFig, pAllOptFig, pAnyKey, pAllEmpty bool
+	if part.OptionLayout != "in_stem_figure" {
+		pStats, pAnyOptFig, pAllOptFig, pAnyKey, pAllEmpty, _ = p.scanOptions(pOpts)
+	}
 	if part.OptionLayout != "in_stem_figure" && (pAnyOptFig || pAnyKey || (part.Kind == "choice" && pAllEmpty)) {
 		for _, st := range pStats {
 			if !st.hasRaster && !st.hasSVG && !st.hasTikZ {
@@ -54,8 +58,10 @@ func (p *preflightCtx) inspectPart(q ExportQuestion, qidPtr *string, part Questi
 			Target: "part", PartID: part.ID, PartNo: part.PartNo,
 		})
 	}
-	usesPartVec := (pSVG || pTikZ) && !(q.FigureMode == "image" && pRaster) &&
+	usesPartTikZ := pTikZ && !(q.FigureMode == "image" && pRaster) &&
 		(q.FigureMode == "svg" || IsMathVectorKind(q.FigureKind) || !pRaster)
+	usesPartVec := !(q.FigureMode == "image" && pRaster) &&
+		(usesPartTikZ || (pSVG && (q.FigureMode == "svg" || IsMathVectorKind(q.FigureKind) || !pRaster)))
 	if pRaster && !usesPartVec {
 		if w := p.findWarn(q, "part_figure", []string{part.ID, NormalizeQuestionNo(part.PartNo)}, ptrStr(part.FigureImageKey)); w != nil {
 			p.issues = append(p.issues, PaperExportPreflightIssue{
@@ -65,9 +71,18 @@ func (p *preflightCtx) inspectPart(q ExportQuestion, qidPtr *string, part Questi
 			})
 		}
 	}
+	if usesPartTikZ {
+		if reason := InspectTikZQualityIssue(ptrStr(part.FigureTikZ)); reason != "" {
+			p.issues = append(p.issues, PaperExportPreflightIssue{
+				PaperQuestionID: q.ID, QuestionID: qidPtr, No: q.No, OrderIndex: q.OrderIndex,
+				Reason: fmt.Sprintf("%s %s", pLabel, reason),
+				Target: "part", PartID: part.ID, PartNo: part.PartNo, WarningCode: "tikz_quality_warning",
+			})
+		}
+	}
 	preferOrigPartOpts := shouldPreferOriginalForOptions(pOpts, q.FigureMode, q.FigureKind)
 	for _, st := range pStats {
-		if !st.hasRaster || (!preferOrigPartOpts && st.hasSVG) {
+		if !st.hasRaster || (!preferOrigPartOpts && (st.hasSVG || st.hasTikZ)) {
 			continue
 		}
 		nk := strings.ToUpper(strings.TrimSpace(st.opt.Key))

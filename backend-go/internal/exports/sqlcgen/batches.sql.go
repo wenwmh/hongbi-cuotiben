@@ -47,6 +47,56 @@ func (q *Queries) GetBatchByID(ctx context.Context, id string) (GetBatchByIDRow,
 	return i, err
 }
 
+const listBatchesByIDs = `-- name: ListBatchesByIDs :many
+SELECT
+  id, owner_id, title, class_id, paper_id, published, show_answers,
+  draft_standard, created_at
+FROM batches
+WHERE id = ANY($1::text[])
+`
+
+type ListBatchesByIDsRow struct {
+	ID            string
+	OwnerID       string
+	Title         string
+	ClassID       *string
+	PaperID       *string
+	Published     bool
+	ShowAnswers   bool
+	DraftStandard []byte
+	CreatedAt     time.Time
+}
+
+func (q *Queries) ListBatchesByIDs(ctx context.Context, dollar_1 []string) ([]ListBatchesByIDsRow, error) {
+	rows, err := q.db.Query(ctx, listBatchesByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBatchesByIDsRow{}
+	for rows.Next() {
+		var i ListBatchesByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Title,
+			&i.ClassID,
+			&i.PaperID,
+			&i.Published,
+			&i.ShowAnswers,
+			&i.DraftStandard,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDoneSubmissionsByBatchID = `-- name: ListDoneSubmissionsByBatchID :many
 SELECT
   id, batch_id, student_id, label, page_count, status,
@@ -268,6 +318,60 @@ func (q *Queries) ListQuestionResultsBySubmissionIDs(ctx context.Context, dollar
 			&i.StepScoresOverridden,
 			&i.ErrorTag,
 			&i.TeacherOverridden,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubmissionsByIDs = `-- name: ListSubmissionsByIDs :many
+SELECT
+  id, batch_id, student_id, label, page_count, status,
+  total_score, max_score, needs_review_count, created_at, updated_at
+FROM submissions
+WHERE id = ANY($1::text[])
+`
+
+type ListSubmissionsByIDsRow struct {
+	ID               string
+	BatchID          string
+	StudentID        *string
+	Label            string
+	PageCount        int32
+	Status           string
+	TotalScore       *float64
+	MaxScore         *float64
+	NeedsReviewCount int32
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+func (q *Queries) ListSubmissionsByIDs(ctx context.Context, dollar_1 []string) ([]ListSubmissionsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, listSubmissionsByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSubmissionsByIDsRow{}
+	for rows.Next() {
+		var i ListSubmissionsByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.BatchID,
+			&i.StudentID,
+			&i.Label,
+			&i.PageCount,
+			&i.Status,
+			&i.TotalScore,
+			&i.MaxScore,
+			&i.NeedsReviewCount,
+			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err

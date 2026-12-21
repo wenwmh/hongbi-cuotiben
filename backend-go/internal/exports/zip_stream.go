@@ -98,7 +98,12 @@ func writeOnePlannedAsset(
 		}
 		pngBytes, err := transcoder.RasterToPNG(ctx, raw, asset.MIME)
 		if err != nil {
-			return err
+			// Never truncate an already-started HTTP 200 ZIP on a corrupt mid-stream image.
+			if isValidPNG(raw) {
+				pngBytes = raw
+			} else {
+				pngBytes = fallback1x1WhitePNG()
+			}
 		}
 		return writeZipBytes(zw, asset.ZipPath, zip.Store, modTime, pngBytes, remaining, writtenBytes)
 
@@ -106,9 +111,13 @@ func writeOnePlannedAsset(
 		return writeZipBytes(zw, asset.ZipPath, zip.Deflate, modTime, []byte(asset.CleanSVG), remaining, writtenBytes)
 
 	case "svg_to_png":
-		pngBytes, err := transcoder.SVGToPNG(ctx, asset.CleanSVG)
-		if err != nil {
-			return err
+		pngBytes := asset.PreRenderedPNG
+		if len(pngBytes) == 0 {
+			var err error
+			pngBytes, err = transcoder.SVGToPNG(ctx, asset.CleanSVG)
+			if err != nil {
+				pngBytes = fallback1x1WhitePNG()
+			}
 		}
 		return writeZipBytes(zw, asset.ZipPath, zip.Store, modTime, pngBytes, remaining, writtenBytes)
 	}
@@ -230,6 +239,10 @@ func StreamBatchMistakesZip(
 		padWidth = n
 	}
 	for i, b := range pkg.Bundles {
+		if err := ctx.Err(); err != nil {
+			_ = zw.Close()
+			return err
+		}
 		idxStr := fmt.Sprintf("%0*d", padWidth, i+1)
 		safeName := SanitizeZipEntrySegment(b.Label, b.SubID)
 		base := fmt.Sprintf("%s_%s_错题巩固卷", idxStr, safeName)
@@ -272,14 +285,16 @@ func StreamBatchMistakesZip(
 
 func allocateStudentZipName(used map[string]struct{}, base, ext string) string {
 	cand := base + ext
-	if _, ok := used[cand]; !ok {
-		used[cand] = struct{}{}
+	lowerCand := strings.ToLower(cand)
+	if _, ok := used[lowerCand]; !ok {
+		used[lowerCand] = struct{}{}
 		return cand
 	}
 	for seq := 2; ; seq++ {
 		cand = fmt.Sprintf("%s_%d%s", base, seq, ext)
-		if _, ok := used[cand]; !ok {
-			used[cand] = struct{}{}
+		lowerCand = strings.ToLower(cand)
+		if _, ok := used[lowerCand]; !ok {
+			used[lowerCand] = struct{}{}
 			return cand
 		}
 	}

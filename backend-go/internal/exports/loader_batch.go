@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
 // StudentMistakeBundle groups one student's submission with their ExportDocument.
@@ -42,7 +42,7 @@ func LoadBatchMistakePackage(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	store AssetStore,
-	actor httpx.Actor,
+	actor Actor,
 	batchID string,
 	now time.Time,
 ) (*BatchMistakePackage, error) {
@@ -59,7 +59,7 @@ func LoadBatchMistakePackage(
 		return nil, err
 	}
 	if len(doneSubs) == 0 {
-		return nil, httpx.ErrConflict("当前批次尚无可导出的失分错题")
+		return nil, errConflict("当前批次尚无可导出的失分错题")
 	}
 
 	subIDs := make([]string, len(doneSubs))
@@ -83,58 +83,73 @@ func LoadBatchMistakePackage(
 	pqByID := make(map[string]*sqlcgen.ListPaperQuestionsByIDsRow)
 	hasFormalPaper := false
 	if batch.PaperID != nil && *batch.PaperID != "" {
-		if paper, pErr := q.GetPaperByID(ctx, *batch.PaperID); pErr == nil {
+		paper, pErr := q.GetPaperByID(ctx, *batch.PaperID)
+		if pErr != nil && !db.IsNotFound(pErr) {
+			return nil, pErr
+		}
+		if pErr == nil {
 			hasFormalPaper = !isAutoDraftPaperRow(paper.SourceKind, paper.SourceFiles)
 		}
-		if pqs, pqErr := q.ListPaperQuestionsByPaperID(ctx, *batch.PaperID); pqErr == nil {
-			for _, pq := range pqs {
-				row := sqlcgen.ListPaperQuestionsByIDsRow(pq)
-				pqByID[row.ID] = &row
-				if row.QuestionID != nil && *row.QuestionID != "" {
-					allQIDs = append(allQIDs, *row.QuestionID)
-				}
+		pqs, pqErr := q.ListPaperQuestionsByPaperID(ctx, *batch.PaperID)
+		if pqErr != nil {
+			return nil, pqErr
+		}
+		for _, pq := range pqs {
+			row := sqlcgen.ListPaperQuestionsByIDsRow(pq)
+			pqByID[row.ID] = &row
+			if row.QuestionID != nil && *row.QuestionID != "" {
+				allQIDs = append(allQIDs, *row.QuestionID)
 			}
 		}
 	}
 
 	mistakeByQR := make(map[string]sqlcgen.ListMistakesByOwnerAndResultOrQuestionIDsRow)
 	mistakeByQID := make(map[string]sqlcgen.ListMistakesByOwnerAndResultOrQuestionIDsRow)
+	histIDMap := make(map[string]historicalIDState)
 	if len(allQRIDs) > 0 || len(allQIDs) > 0 {
 		ms, mErr := q.ListMistakesByOwnerAndResultOrQuestionIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultOrQuestionIDsParams{
 			OwnerID: batch.OwnerID,
 			Column2: uniqueStrings(allQRIDs),
 			Column3: uniqueStrings(allQIDs),
 		})
-		if mErr == nil {
-			for _, m := range ms {
-				if m.QuestionID != nil && *m.QuestionID != "" {
-					allQIDs = append(allQIDs, *m.QuestionID)
-					if _, exists := mistakeByQID[*m.QuestionID]; !exists {
-						mistakeByQID[*m.QuestionID] = m
-					}
+		if mErr != nil {
+			return nil, mErr
+		}
+		links := make([]historicalMistakeLink, 0, len(ms))
+		for _, m := range ms {
+			links = append(links, historicalMistakeLink{
+				QuestionResultID: ptrStr(m.QuestionResultID),
+				QuestionID:       ptrStr(m.QuestionID),
+			})
+			if m.QuestionID != nil && *m.QuestionID != "" {
+				allQIDs = append(allQIDs, *m.QuestionID)
+				if _, exists := mistakeByQID[*m.QuestionID]; !exists {
+					mistakeByQID[*m.QuestionID] = m
 				}
-				if m.QuestionResultID != nil && *m.QuestionResultID != "" {
-					if _, exists := mistakeByQR[*m.QuestionResultID]; !exists {
-						mistakeByQR[*m.QuestionResultID] = m
-					}
+			}
+			if m.QuestionResultID != nil && *m.QuestionResultID != "" {
+				if _, exists := mistakeByQR[*m.QuestionResultID]; !exists {
+					mistakeByQR[*m.QuestionResultID] = m
 				}
-				for _, hid := range DecodeJSON[[]string](m.HistoryResultIds) {
-					if _, exists := mistakeByQR[hid]; !exists {
-						mistakeByQR[hid] = m
-					}
+			}
+			for _, hid := range DecodeJSON[[]string](m.HistoryResultIds) {
+				if _, exists := mistakeByQR[hid]; !exists {
+					mistakeByQR[hid] = m
 				}
 			}
 		}
+		histIDMap = buildHistoricalResultIDMap(links)
 	}
 
 	poolByID := make(map[string]*sqlcgen.ListQuestionsByIDsRow)
 	if len(allQIDs) > 0 {
 		qs, qErr := q.ListQuestionsByIDs(ctx, uniqueStrings(allQIDs))
-		if qErr == nil {
-			for i := range qs {
-				if qs[i].OwnerID == batch.OwnerID {
-					poolByID[qs[i].ID] = &qs[i]
-				}
+		if qErr != nil {
+			return nil, qErr
+		}
+		for i := range qs {
+			if qs[i].OwnerID == batch.OwnerID {
+				poolByID[qs[i].ID] = &qs[i]
 			}
 		}
 	}
@@ -170,29 +185,43 @@ func LoadBatchMistakePackage(
 				stat.tagCounts[*r.ErrorTag]++
 			}
 
-			slotID := firstNonEmpty(ptrStr(r.PaperQuestionID), ptrStr(r.PaperItemID))
+			qrQID := ptrStr(r.QuestionID)
+			slotCleared := false
+			if qrQID == "" {
+				if hs, ok := histIDMap[r.ID]; ok {
+					if hs.Conflict {
+						slotCleared = true
+					} else {
+						qrQID = hs.QuestionID
+					}
+				}
+			}
+			slotID := ""
+			if !slotCleared {
+				slotID = firstNonEmpty(ptrStr(r.PaperQuestionID), ptrStr(r.PaperItemID))
+			}
 			slot := pqByID[slotID]
 			stored, hasStored := mistakeByQR[r.ID]
 			storedQID := ""
-			if hasStored {
+			if hasStored && !slotCleared {
 				storedQID = ptrStr(stored.QuestionID)
 			}
 			slotQID := ""
 			if slot != nil {
 				slotQID = ptrStr(slot.QuestionID)
 			}
-			resolvedQID := firstNonEmpty(ptrStr(r.QuestionID), storedQID, slotQID)
+			resolvedQID := firstNonEmpty(qrQID, storedQID, slotQID)
 			safePQ := matchingPaperSlot(resolvedQID, slot)
 			safePool := poolByID[resolvedQID]
 			var dq *DraftStandardQuestion
-			if !hasFormalPaper && ((resolvedQID == "" && slotID == "") || safePQ != nil) {
+			if !hasFormalPaper && !slotCleared && ((resolvedQID == "" && slotID == "") || safePQ != nil) {
 				dq = dqByNo[normNo]
 			}
 
 			mStem, mAna, mSVG, mImgKey, mMode := "", "", "", "", "auto"
-			if hasStored && (resolvedQID == "" || ptrStr(stored.QuestionID) == resolvedQID) {
+			if !slotCleared && hasStored && (resolvedQID == "" || ptrStr(stored.QuestionID) == resolvedQID) {
 				mStem, mAna, mSVG, mImgKey, mMode = stored.StemLatex, stored.AnalysisLatex, ptrStr(stored.FigureSvg), ptrStr(stored.FigureImageKey), stored.FigureMode
-			} else if resolvedQID != "" {
+			} else if !slotCleared && resolvedQID != "" {
 				if lm, ok := mistakeByQID[resolvedQID]; ok {
 					mStem, mAna, mSVG, mImgKey, mMode = lm.StemLatex, lm.AnalysisLatex, ptrStr(lm.FigureSvg), ptrStr(lm.FigureImageKey), lm.FigureMode
 				}
@@ -201,7 +230,7 @@ func LoadBatchMistakePackage(
 			eq := buildQuestionFromSources(
 				fmt.Sprintf("sub:%s:qr:%s", sub.ID, r.ID), r.QuestionNo, r.OrderIndex,
 				safePQ, safePool, fallbackStem, mAna, mSVG, mImgKey, mMode,
-				dq, r.MaxScore, true, true,
+				dq, r.MaxScore, true, true, false,
 			)
 			eq.StudentRecord = &StudentWrongRecord{
 				Page:               r.Page,
@@ -237,6 +266,9 @@ func LoadBatchMistakePackage(
 		if err := plan.PlanDocumentAssets(ctx, store, nil, doc, false); err != nil {
 			return nil, err
 		}
+		if plan.TotalEstBytes+plan.TotalInlineHTMLBytes >= MaxBundleBytes {
+			return nil, ErrBundleBudgetExceeded
+		}
 		bundles = append(bundles, StudentMistakeBundle{
 			SubID: sub.ID,
 			Label: sub.Label,
@@ -245,7 +277,7 @@ func LoadBatchMistakePackage(
 	}
 
 	if len(bundles) == 0 {
-		return nil, httpx.ErrConflict("当前批次尚无可导出的失分错题")
+		return nil, errConflict("当前批次尚无可导出的失分错题")
 	}
 
 	summaryText := buildBatchSummaryText(batch.Title, generatedDate, len(doneSubs), len(bundles), totalLost, lossMap, plan)

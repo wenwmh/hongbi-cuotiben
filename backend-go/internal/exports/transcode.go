@@ -1,81 +1,179 @@
 package exports
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"io"
-	"os/exec"
-	"path/filepath"
+	"os"
+	"strings"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 const (
-	transcodeTimeout    = 15 * time.Second
-	maxRasterHeaderRead = 64 * 1024
+	transcodeTimeout              = 15 * time.Second
+	maxRasterHeaderRead           = 64 * 1024
+	maxRasterConfigRead           = 512 * 1024
+	MaxRasterDimension            = 12_000
+	MaxRasterPixels         int64 = 25_000_000
+	MaxRasterEdge                 = 2400
+	maxConcurrentTranscodes       = 2
 )
+
+// ErrRasterPixelBomb indicates a raster image header declares dimensions beyond safe memory limits.
+var ErrRasterPixelBomb = errors.New("raster image dimensions exceed safety limit")
+
+var defaultTranscodeSem = make(chan struct{}, maxConcurrentTranscodes)
 
 // Transcoder converts WebP / CMYK-or-rotated JPEG / SVG assets into XeLaTeX-native PNG.
 type Transcoder interface {
 	RasterToPNG(ctx context.Context, data []byte, srcMIME string) ([]byte, error)
 	SVGToPNG(ctx context.Context, cleanSVG string) ([]byte, error)
+	CanRasterizeSVG() bool
+}
+
+// PureGoTranscoder performs zero-CGO, zero-os/exec raster normalization in pure Go
+// (compatible with FROM scratch runtime containers) and delegates SVG rasterization
+// to the read-only py-tools sandbox via /v2/image/crop-slice.
+type PureGoTranscoder struct {
+	pyTools *pytools.Client
+	workDir string
+	sem     chan struct{}
+}
+
+// NewTranscoder creates a PureGoTranscoder with a bounded concurrency semaphore.
+// When pyClient is non-nil, SVG-to-PNG rasterization uses py-tools /v2/image/crop-slice
+// sharing workDir (defaults to HONGBI_WORK_DIR or /tmp/hongbi-work).
+func NewTranscoder(pyClient *pytools.Client, workDir string) *PureGoTranscoder {
+	wd := strings.TrimSpace(workDir)
+	if wd == "" {
+		wd = strings.TrimSpace(os.Getenv("HONGBI_WORK_DIR"))
+	}
+	if wd == "" {
+		wd = "/tmp/hongbi-work"
+	}
+	return &PureGoTranscoder{
+		pyTools: pyClient,
+		workDir: wd,
+		sem:     make(chan struct{}, maxConcurrentTranscodes),
+	}
+}
+
+func (t *PureGoTranscoder) acquireSem(ctx context.Context) (func(), error) {
+	sem := t.sem
+	if sem == nil {
+		sem = defaultTranscodeSem
+	}
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// DefaultTranscoder is a zero-value-safe pure-Go transcoder for raster normalization.
+type DefaultTranscoder struct{}
+
+func (DefaultTranscoder) RasterToPNG(ctx context.Context, data []byte, srcMIME string) ([]byte, error) {
+	return (&PureGoTranscoder{sem: defaultTranscodeSem}).RasterToPNG(ctx, data, srcMIME)
+}
+
+func (DefaultTranscoder) SVGToPNG(ctx context.Context, cleanSVG string) ([]byte, error) {
+	return (&PureGoTranscoder{sem: defaultTranscodeSem}).SVGToPNG(ctx, cleanSVG)
+}
+
+func (DefaultTranscoder) CanRasterizeSVG() bool {
+	return false
+}
+
+// CheckRasterConfig decodes only image header dimensions (never pixel buffers)
+// and rejects zero/invalid dimensions or pixel bombs (> 12000px edge or > 25MP).
+func CheckRasterConfig(r io.Reader) (image.Config, string, error) {
+	cfg, format, err := image.DecodeConfig(r)
+	if err != nil {
+		return image.Config{}, "", fmt.Errorf("decode raster config: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 ||
+		cfg.Width > MaxRasterDimension || cfg.Height > MaxRasterDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > MaxRasterPixels {
+		return image.Config{}, format, fmt.Errorf("%w (%dx%d)", ErrRasterPixelBomb, cfg.Width, cfg.Height)
+	}
+	return cfg, format, nil
 }
 
 // JPEGNeedsTranscode inspects JPEG markers in head (APP1 EXIF orientation != 1 or
 // SOF components == 4 CMYK) to decide whether XeLaTeX requires sRGB PNG normalization.
 func JPEGNeedsTranscode(head []byte) bool {
+	isCMYK, orient := inspectJPEGMarkers(head)
+	return isCMYK || (orient >= 2 && orient <= 8)
+}
+
+// ParseJPEGExifOrientation returns the EXIF orientation tag (1..8) from a JPEG header,
+// defaulting to 1 (normal) when absent or invalid.
+func ParseJPEGExifOrientation(head []byte) int {
+	_, orient := inspectJPEGMarkers(head)
+	if orient < 1 || orient > 8 {
+		return 1
+	}
+	return orient
+}
+
+func inspectJPEGMarkers(head []byte) (isCMYK bool, orient int) {
+	orient = 1
 	if len(head) < 4 || head[0] != 0xff || head[1] != 0xd8 {
-		return false
+		return false, 1
 	}
 	i := 2
 	for i+3 < len(head) {
 		if head[i] != 0xff {
-			return false
+			return isCMYK, orient
 		}
 		for i < len(head) && head[i] == 0xff {
 			i++
 		}
 		if i >= len(head) {
-			return false
+			return isCMYK, orient
 		}
 		marker := head[i]
 		i++
 		if marker == 0xd9 || marker == 0xda { // EOI / SOS
-			return false
+			return isCMYK, orient
 		}
 		if marker >= 0xd0 && marker <= 0xd7 {
 			continue
 		}
 		if i+2 > len(head) {
-			return false
+			return isCMYK, orient
 		}
 		segLen := int(binary.BigEndian.Uint16(head[i : i+2]))
 		if segLen < 2 || i+segLen > len(head) {
-			return false
+			return isCMYK, orient
 		}
 		seg := head[i+2 : i+segLen]
 		if (marker == 0xc0 || marker == 0xc1 || marker == 0xc2) && len(seg) >= 6 {
 			if seg[5] == 4 {
-				return true // CMYK / YCCK
+				isCMYK = true
 			}
 		}
 		if marker == 0xe1 && len(seg) >= 14 && string(seg[:6]) == "Exif\x00\x00" {
-			if exifOrientationNotNormal(seg[6:]) {
-				return true
+			if o := parseExifOrientation(seg[6:]); o >= 1 && o <= 8 {
+				orient = o
 			}
 		}
 		i += segLen
 	}
-	return false
+	return isCMYK, orient
 }
 
-func exifOrientationNotNormal(tiff []byte) bool {
+func parseExifOrientation(tiff []byte) int {
 	if len(tiff) < 8 {
-		return false
+		return 1
 	}
 	var bo binary.ByteOrder
 	switch string(tiff[:2]) {
@@ -84,11 +182,11 @@ func exifOrientationNotNormal(tiff []byte) bool {
 	case "MM":
 		bo = binary.BigEndian
 	default:
-		return false
+		return 1
 	}
 	ifdOff := int(bo.Uint32(tiff[4:8]))
 	if ifdOff < 8 || ifdOff+2 > len(tiff) {
-		return false
+		return 1
 	}
 	count := int(bo.Uint16(tiff[ifdOff : ifdOff+2]))
 	for k := 0; k < count; k++ {
@@ -97,95 +195,19 @@ func exifOrientationNotNormal(tiff []byte) bool {
 			break
 		}
 		if bo.Uint16(tiff[off:off+2]) == 0x0112 {
-			val := bo.Uint16(tiff[off+8 : off+10])
-			return val >= 2 && val <= 8
+			val := int(bo.Uint16(tiff[off+8 : off+10]))
+			if val >= 1 && val <= 8 {
+				return val
+			}
+			return 1
 		}
 	}
-	return false
-}
-
-// DefaultTranscoder uses explicit-coder stdin/stdout CLI invocations (magick / ffmpeg / rsvg-convert)
-// with strict timeouts and byte caps, zero shell, and zero temp files.
-type DefaultTranscoder struct{}
-
-func (DefaultTranscoder) RasterToPNG(ctx context.Context, data []byte, srcMIME string) ([]byte, error) {
-	if len(data) == 0 || int64(len(data)) > MaxFigureBytes {
-		return nil, errors.New("raster input out of bounds")
-	}
-	coder := ""
-	switch srcMIME {
-	case "image/webp":
-		coder = "webp:-"
-	case "image/jpeg":
-		coder = "jpeg:-"
-	case "image/png":
-		coder = "png:-"
-	default:
-		return nil, fmt.Errorf("unsupported raster mime %q", srcMIME)
-	}
-	tctx, cancel := context.WithTimeout(ctx, transcodeTimeout)
-	defer cancel()
-
-	if path, err := exec.LookPath("magick"); err == nil {
-		out, err := runPipeCmd(tctx, path, []string{
-			coder, "-auto-orient", "-colorspace", "sRGB",
-			"-background", "white", "-alpha", "remove", "-alpha", "off",
-			"-resize", "2400x2400>", "png:-",
-		}, data)
-		if err == nil && isValidPNG(out) {
-			return out, nil
-		}
-	}
-	if path, err := exec.LookPath("ffmpeg"); err == nil {
-		out, err := runPipeCmd(tctx, path, []string{
-			"-v", "error", "-i", "pipe:0", "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
-		}, data)
-		if err == nil && isValidPNG(out) {
-			return out, nil
-		}
-	}
-	return nil, fmt.Errorf("failed to transcode %s to png", srcMIME)
-}
-
-func (DefaultTranscoder) SVGToPNG(ctx context.Context, cleanSVG string) ([]byte, error) {
-	if cleanSVG == "" || len(cleanSVG) > maxSVGBytes {
-		return nil, errors.New("invalid svg input")
-	}
-	tctx, cancel := context.WithTimeout(ctx, transcodeTimeout)
-	defer cancel()
-
-	if path, err := exec.LookPath("rsvg-convert"); err == nil {
-		out, err := runPipeCmd(tctx, path, []string{"-f", "png", "-b", "white"}, []byte(cleanSVG))
-		if err == nil && isValidPNG(out) {
-			return out, nil
-		}
-	}
-	if path, err := exec.LookPath("magick"); err == nil {
-		out, err := runPipeCmd(tctx, path, []string{
-			"-density", "200", "-background", "white", "svg:-", "-alpha", "remove", "-alpha", "off", "png:-",
-		}, []byte(cleanSVG))
-		if err == nil && isValidPNG(out) {
-			return out, nil
-		}
-	}
-	return nil, errors.New("failed to rasterize svg to png")
+	return 1
 }
 
 func isValidPNG(b []byte) bool {
 	mime, _, ok := DetectRasterMIME(b)
 	return ok && mime == "image/png"
-}
-
-func runPipeCmd(ctx context.Context, bin string, args []string, stdin []byte) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Stdin = bytes.NewReader(stdin)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &limitedWriter{w: &stdout, limit: MaxFigureBytes}
-	cmd.Stderr = &limitedWriter{w: &stderr, limit: 4096}
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%s failed: %w", filepath.Base(bin), err)
-	}
-	return stdout.Bytes(), nil
 }
 
 type limitedWriter struct {

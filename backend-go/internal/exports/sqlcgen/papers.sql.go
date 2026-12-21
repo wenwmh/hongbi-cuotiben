@@ -87,7 +87,7 @@ SELECT
   q.figure_svg,
   q.figure_tikz,
   q.figure_caption,
-  COALESCE(pq.figure_image_key, q.figure_image_key) AS figure_image_key,
+  COALESCE(q.figure_image_key, pq.figure_image_key) AS figure_image_key,
   q.figure_mode,
   q.knowledge_points,
   q.rubric
@@ -315,6 +315,49 @@ func (q *Queries) ListPaperSpatialRegions(ctx context.Context, arg ListPaperSpat
 			&i.RedrawQualityScore,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPapersByIDs = `-- name: ListPapersByIDs :many
+SELECT
+  id, owner_id, title, subject, source_files, source_kind
+FROM papers
+WHERE id = ANY($1::text[])
+`
+
+type ListPapersByIDsRow struct {
+	ID          string
+	OwnerID     string
+	Title       string
+	Subject     string
+	SourceFiles []byte
+	SourceKind  string
+}
+
+func (q *Queries) ListPapersByIDs(ctx context.Context, dollar_1 []string) ([]ListPapersByIDsRow, error) {
+	rows, err := q.db.Query(ctx, listPapersByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPapersByIDsRow{}
+	for rows.Next() {
+		var i ListPapersByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Title,
+			&i.Subject,
+			&i.SourceFiles,
+			&i.SourceKind,
 		); err != nil {
 			return nil, err
 		}

@@ -54,6 +54,9 @@ func TestMarkdownZipAndPrintableHTMLXSSAndTeXInjectionHardening(t *testing.T) {
 	if ct := htmlRec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Fatalf("expected text/html, got %q", ct)
 	}
+	if csp := htmlRec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox allow-modals") || !strings.Contains(csp, "default-src 'none'") {
+		t.Fatalf("expected sandboxed CSP on HTML export, got %q", csp)
+	}
 	htmlBody := htmlRec.Body.String()
 	for _, forbidden := range []string{
 		"<script>",
@@ -91,6 +94,10 @@ func TestMarkdownZipAndPrintableHTMLXSSAndTeXInjectionHardening(t *testing.T) {
 	}
 	if !strings.Contains(string(mdDoc), "figures/") {
 		t.Fatalf("expected paper.md to reference figures/ asset")
+	}
+	mdLower := strings.ToLower(string(mdDoc))
+	if strings.Contains(mdLower, "<script>") || strings.Contains(mdLower, "<img src=x") {
+		t.Fatalf("paper.md leaked raw HTML XSS tags:\n%s", string(mdDoc))
 	}
 	for name, content := range mdEntries {
 		if strings.HasSuffix(name, ".svg") {

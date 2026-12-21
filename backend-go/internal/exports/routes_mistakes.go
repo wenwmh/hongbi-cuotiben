@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
+
+const printableHTMLCSP = "sandbox allow-modals; default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 func (h *Handler) handleBatchMistakesZip(w http.ResponseWriter, r *http.Request) error {
 	actor, err := h.requireTeacher(r)
@@ -27,10 +29,10 @@ func (h *Handler) handleBatchMistakesZip(w http.ResponseWriter, r *http.Request)
 	pkg, err := LoadBatchMistakePackage(r.Context(), h.queries, h.store, actor, batchID, now)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return errNotFound("记录不存在")
 		}
 		if errors.Is(err, ErrBundleBudgetExceeded) {
-			return httpx.ErrConflict(err.Error())
+			return errConflict(err.Error())
 		}
 		return err
 	}
@@ -56,7 +58,7 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 
 	var req StudentMistakeExportRequest
 	if r.Method == http.MethodPost {
-		if err := decodeStrictJSON(r, &req); err != nil {
+		if err := decodeStrictJSON(w, r, &req); err != nil {
 			return err
 		}
 	} else {
@@ -83,6 +85,13 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 			}
 			req.IncludeAnalysis = &b
 		}
+		if v := q.Get("includeStudentWrong"); v != "" {
+			b, bErr := parseStrictBool(v)
+			if bErr != nil {
+				return bErr
+			}
+			req.IncludeStudentWrong = &b
+		}
 		if v := q.Get("favorite"); v != "" {
 			b, bErr := parseStrictBool(v)
 			if bErr != nil {
@@ -97,10 +106,17 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 			}
 			req.Corrected = &b
 		}
+		for _, rawVal := range q["mistakeIds"] {
+			for _, seg := range strings.Split(rawVal, ",") {
+				if id := strings.TrimSpace(seg); id != "" {
+					req.MistakeIDs = append(req.MistakeIDs, id)
+				}
+			}
+		}
 	}
 
 	if len(req.MistakeIDs) > maxWorksheetIDs {
-		return httpx.ErrBadRequest(fmt.Sprintf("单次最多导出 %d 道题目", maxWorksheetIDs))
+		return errBadRequest(fmt.Sprintf("单次最多导出 %d 道题目", maxWorksheetIDs))
 	}
 	for _, id := range req.MistakeIDs {
 		if _, err := validateIDParam(id); err != nil {
@@ -150,14 +166,14 @@ func (h *Handler) streamSingleDocument(
 		plan := NewAssetPlan()
 		if err := plan.PlanDocumentAssets(r.Context(), h.store, h.transcoder, doc, forLaTeX); err != nil {
 			if errors.Is(err, ErrBundleBudgetExceeded) {
-				return httpx.ErrConflict(err.Error())
+				return errConflict(err.Error())
 			}
 			return err
 		}
 		opts.Plan = plan
 		opts.IncludeGraphicx = forLaTeX
 
-		entryName := "main.tex"
+		entryName := baseKind + ".tex"
 		suffix := "latex"
 		if !forLaTeX {
 			entryName = baseKind + ".md"
@@ -176,16 +192,21 @@ func (h *Handler) streamSingleDocument(
 		plan := NewAssetPlan()
 		if err := plan.PlanDocumentAssets(r.Context(), h.store, nil, doc, false); err != nil {
 			if errors.Is(err, ErrBundleBudgetExceeded) {
-				return httpx.ErrConflict(err.Error())
+				return errConflict(err.Error())
 			}
 			return err
+		}
+		if plan.TotalInlineHTMLBytes >= MaxBundleBytes {
+			return errConflict(ErrBundleBudgetExceeded.Error())
 		}
 		opts.Plan = plan
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".html", baseKind+".html"))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", printableHTMLCSP)
 		w.WriteHeader(http.StatusOK)
-		if err := EmitHTML(r.Context(), w, doc, HTMLRenderOptions{RenderOptions: opts, Store: h.store}); err != nil {
+		cw := &countingWriter{w: w, limit: MaxBundleBytes}
+		if err := EmitHTML(r.Context(), cw, doc, HTMLRenderOptions{RenderOptions: opts, Store: h.store}); err != nil {
 			h.logger.Error("stream html export failed", "err", err)
 		}
 		return nil
@@ -195,7 +216,8 @@ func (h *Handler) streamSingleDocument(
 		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".md", baseKind+".md"))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
-		if err := EmitMarkdown(w, doc, opts); err != nil {
+		cw := &countingWriter{w: w, limit: MaxBundleBytes}
+		if err := EmitMarkdown(cw, doc, opts); err != nil {
 			h.logger.Error("stream markdown export failed", "err", err)
 		}
 		return nil
@@ -205,7 +227,8 @@ func (h *Handler) streamSingleDocument(
 		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".tex", baseKind+".tex"))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
-		if err := EmitLaTeX(w, doc, opts); err != nil {
+		cw := &countingWriter{w: w, limit: MaxBundleBytes}
+		if err := EmitLaTeX(cw, doc, opts); err != nil {
 			h.logger.Error("stream tex export failed", "err", err)
 		}
 		return nil

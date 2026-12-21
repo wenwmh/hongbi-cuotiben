@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -86,7 +87,7 @@ func newExportFixture(t *testing.T) *exportFixture {
 		exports.MountRoutes(api, exports.Deps{
 			Pool:  pg.Pool,
 			Store: assetStore,
-			Auth:  authSrv,
+			Auth:  &testAuthBridge{srv: authSrv},
 			NowFunc: func() time.Time {
 				return time.Date(2026, 4, 21, 10, 0, 0, 0, time.UTC)
 			},
@@ -251,9 +252,17 @@ func extractAndCompileXeLaTeX(t *testing.T, zipBytes []byte) (mainTex string, lo
 		t.Fatalf("xelatex is required for E2E compilation gate: %v", err)
 	}
 	entries := readZipMap(t, zipBytes)
-	texBytes, ok := entries["main.tex"]
-	if !ok {
-		t.Fatalf("main.tex missing from zip; entries=%v", mapKeys(entries))
+	texName := ""
+	var texBytes []byte
+	for _, cand := range []string{"paper.tex", "worksheet.tex", "main.tex"} {
+		if b, ok := entries[cand]; ok {
+			texName = cand
+			texBytes = b
+			break
+		}
+	}
+	if texName == "" {
+		t.Fatalf("main tex entry missing from zip; entries=%v", mapKeys(entries))
 	}
 	tmpDir := t.TempDir()
 	for name, data := range entries {
@@ -268,21 +277,22 @@ func extractAndCompileXeLaTeX(t *testing.T, zipBytes []byte) (mainTex string, lo
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, xelatexPath, "-interaction=nonstopmode", "-halt-on-error", "main.tex")
+	cmd := exec.CommandContext(ctx, xelatexPath, "-interaction=nonstopmode", "-halt-on-error", texName)
 	cmd.Dir = tmpDir
 	out, runErr := cmd.CombinedOutput()
-	logBytes, _ := os.ReadFile(filepath.Join(tmpDir, "main.log"))
+	baseName := texName[:len(texName)-len(".tex")]
+	logBytes, _ := os.ReadFile(filepath.Join(tmpDir, baseName+".log"))
 	logStr := string(logBytes)
 	if runErr != nil {
 		tail := string(out)
 		if len(tail) > 2500 {
 			tail = tail[len(tail)-2500:]
 		}
-		t.Fatalf("xelatex failed (%v):\n%s\n--- main.tex ---\n%s", runErr, tail, string(texBytes))
+		t.Fatalf("xelatex failed (%v):\n%s\n--- %s ---\n%s", runErr, tail, texName, string(texBytes))
 	}
-	st, err := os.Stat(filepath.Join(tmpDir, "main.pdf"))
+	st, err := os.Stat(filepath.Join(tmpDir, baseName+".pdf"))
 	if err != nil || st.Size() == 0 {
-		t.Fatalf("expected non-empty main.pdf, err=%v", err)
+		t.Fatalf("expected non-empty %s.pdf, err=%v", baseName, err)
 	}
 	return string(texBytes), logStr, st.Size()
 }
@@ -293,4 +303,20 @@ func mapKeys(m map[string][]byte) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+type testAuthBridge struct {
+	srv *httpx.Server
+}
+
+func (b *testAuthBridge) Authenticate(r *http.Request) (exports.Actor, error) {
+	a, err := b.srv.Authenticate(r)
+	if err != nil {
+		var ae *httpx.AppError
+		if errors.As(err, &ae) {
+			return exports.Actor{}, &exports.StatusError{Status: ae.Status, Message: ae.Message, RetryAfter: ae.RetryAfter}
+		}
+		return exports.Actor{}, err
+	}
+	return exports.Actor{ID: a.ID, Username: a.Username, Role: a.Role}, nil
 }

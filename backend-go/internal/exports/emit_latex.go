@@ -44,7 +44,7 @@ func EmitLaTeX(w io.Writer, doc *ExportDocument, opts RenderOptions) error {
 					bw.writeStr("\\par \\textbf{解析：} " + SanitizeLaTeXContent(e.AnalysisLatex) + "\n")
 				}
 				if len(e.RubricSummaryLines) > 0 {
-					bw.writeStr("\\par \\textbf{采分点：} " + EscapeTeXText(strings.Join(e.RubricSummaryLines, "；")) + "\n")
+					bw.writeStr("\\par \\textbf{采分点：} " + SanitizeLaTeXContent(strings.Join(e.RubricSummaryLines, "；")) + "\n")
 				}
 				bw.writeStr("\n")
 			}
@@ -132,6 +132,10 @@ func writeLaTeXQuestion(bw *errWriter, doc *ExportDocument, idx int, q ExportQue
 				bw.writeStr(fmt.Sprintf("\\par\\begin{center}\n\\includegraphics[width=0.6\\textwidth,height=5.5cm,keepaspectratio]{%s}\n\\end{center}\n\n", rp.FigurePath))
 			} else if rp != nil && rp.FigureTikZ != "" {
 				bw.writeStr("\\par\\begin{center}\n" + rp.FigureTikZ + "\n\\end{center}\n\n")
+			} else if rp == nil && strings.TrimSpace(ptrStr(part.FigureTikZ)) != "" {
+				if tz := SanitizeTikZBlock(ptrStr(part.FigureTikZ)); tz != "" {
+					bw.writeStr("\\par\\begin{center}\n" + tz + "\n\\end{center}\n\n")
+				}
 			}
 			if opts.IncludeAnswerSpace && part.Kind == "written" {
 				bw.writeStr("\\par\\vspace{1.8cm}\n\n")
@@ -267,7 +271,11 @@ func writeLaTeXOptions(bw *errWriter, layout string, opts []ResolvedOptionMedia,
 				if o.FigurePath != "" {
 					bw.writeStr(fmt.Sprintf("\\\\[2pt]\n\\includegraphics[width=0.95\\linewidth,height=%s,keepaspectratio]{%s}", imgHeight, o.FigurePath))
 				} else if o.FigureTikZ != "" {
-					bw.writeStr("\\\\[2pt]\n" + o.FigureTikZ)
+					if cols == 4 {
+						bw.writeStr("\\\\[2pt]\n\\resizebox{\\linewidth}{!}{%\n" + o.FigureTikZ + "\n}")
+					} else {
+						bw.writeStr("\\\\[2pt]\n" + o.FigureTikZ)
+					}
 				} else if o.ContentLatex == "" {
 					bw.writeStr("\\\\[2pt]\n（配图缺失）")
 				}
