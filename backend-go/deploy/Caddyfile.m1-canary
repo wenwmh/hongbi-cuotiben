@@ -1,0 +1,105 @@
+# ==============================================================================
+# HongBi CuoTiBen (红笔错题本) — Milestone 1 Canary Cutover Caddyfile Template
+# ==============================================================================
+# 本文件为 Milestone 1 上线审核参考配置，不触碰线上生产文件。
+# 架构说明：
+#   - Go Core (`hongbi-core:8080`) 承接 M0 首批 14 路由 + M1-A / M1-B / M1-C 新增路由；
+#   - 其余尚未迁移的 TS API 路由与 SSE 事件流继续由 `api-ts:3000` 兜底；
+#   - 静态前端由 `web:80` 提供服务。
+#
+# 【10 秒零停机回滚指引】
+#   1. 注释掉下方 `handle @m1_go_api { ... }` 整段（约 12 行）；
+#   2. 校验语法： `caddy validate --config /etc/caddy/Caddyfile`
+#   3. 热重载：   `caddy reload --config /etc/caddy/Caddyfile`
+#   全部 `/api/*` 流量会在 < 1 秒内无损切回 `api-ts:3000`（双后端共享同一 PostgreSQL 16
+#   会话表、AES-GCM 密钥与本地存储卷，会话与 Cookie 100% 互通，无需重新登录）。
+# ==============================================================================
+
+{$PUBLIC_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# 保持与 Issue #71 一致的大文件上传上限（单 PDF ≤ 50 MB / 批交总计 ≤ 64 MB + multipart 开销）
+	request_body {
+		max_size 76MB
+	}
+
+	# ── Milestone 1 Go Core 灰度路由匹配器 ────────────────────────────────────
+	@m1_go_api {
+		# M0-C 首批 14 路由：Health / Brand / Auth / Me / Admin SQL 聚合
+		path /api/health
+		path /api/brand
+		path /api/auth/login
+		path /api/auth/register
+		path /api/auth/logout
+		path /api/me
+		path /api/me/password
+		path /api/me/prefs
+		path /api/admin/overview
+		path /api/admin/users
+		path /api/admin/users/*
+		path /api/admin/classes
+		path /api/admin/engines
+
+		# M1-A：模型引擎（Providers）与 Prompt 模板管理
+		path /api/providers
+		path /api/providers/*
+		path /api/prompt-templates
+		path /api/prompt-templates/*
+
+		# M1-B：资产流式读取与空间溯源（Spatial Provenance）
+		path /api/papers/*/pages/*
+		path /api/papers/*/questions/*/figure
+		path /api/papers/*/questions/*/options/*/figure
+		path /api/questions/*/figure
+		path /api/mistakes/*/figure
+		path /api/student/mistakes/*/figure
+		path /api/student/assignments/*/files/*
+		path /api/student/assignments/*/pages/*
+		path /api/student/assignments/*/results/*/figure
+		path /api/spatial-regions
+		path /api/spatial-regions/*
+
+		# M1-C：唯一流式试卷 / 错题卷导出引擎（O(1) 堆内存流式 ZIP + 预检）
+		path /api/papers/*/export-preflight
+		path /api/papers/*/export
+		path /api/exports/worksheet
+		path /api/batches/*/export-mistakes.zip
+		path /api/student/mistakes/export
+	}
+
+	# 灰度切流至 Go Core（如需回滚，注释此 handle 块后执行 caddy reload）
+	handle @m1_go_api {
+		reverse_proxy {$GO_API_UPSTREAM:hongbi-core:8080} {
+			# 流式 ZIP 导出与长请求直接透传，不缓冲大响应体
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-For {remote_host}
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 180s
+				read_timeout 180s
+				write_timeout 180s
+			}
+		}
+	}
+
+	# 其余 /api/* 路由（含 SSE 事件流与批改/提取工作流）继续由 TS API 承接
+	handle /api/* {
+		reverse_proxy {$TS_API_UPSTREAM:api-ts:3000} {
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-For {remote_host}
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 180s
+				read_timeout 180s
+				write_timeout 180s
+			}
+		}
+	}
+
+	# 前端静态资源
+	handle {
+		reverse_proxy {$WEB_UPSTREAM:web:80}
+	}
+}
