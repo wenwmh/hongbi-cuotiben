@@ -1,0 +1,236 @@
+package exports
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+)
+
+const printableHTMLCSP = "sandbox allow-modals; default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+func (h *Handler) handleBatchMistakesZip(w http.ResponseWriter, r *http.Request) error {
+	actor, err := h.requireTeacher(r)
+	if err != nil {
+		return err
+	}
+	if err := h.limitExport(actor.ID); err != nil {
+		return err
+	}
+	batchID, err := validateIDParam(chi.URLParam(r, "id"))
+	if err != nil {
+		return err
+	}
+
+	now := h.nowFn()
+	pkg, err := LoadBatchMistakePackage(r.Context(), h.queries, h.store, actor, batchID, now)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return errNotFound("记录不存在")
+		}
+		if errors.Is(err, ErrBundleBudgetExceeded) {
+			return errConflict(err.Error())
+		}
+		return err
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", ContentDispositionAttachment(pkg.BatchTitle+"-错题巩固包.zip", "mistake-worksheets.zip"))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	if err := StreamBatchMistakesZip(r.Context(), w, pkg, h.store, now); err != nil {
+		h.logger.Error("stream batch mistakes zip failed", "batchId", batchID, "err", err)
+	}
+	return nil
+}
+
+func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Request) error {
+	actor, err := h.requireStudent(r)
+	if err != nil {
+		return err
+	}
+	if err := h.limitExport(actor.ID); err != nil {
+		return err
+	}
+
+	var req StudentMistakeExportRequest
+	if r.Method == http.MethodPost {
+		if err := decodeStrictJSON(w, r, &req); err != nil {
+			return err
+		}
+	} else {
+		q := r.URL.Query()
+		req.Title = q.Get("title")
+		req.Format = q.Get("format")
+		if v := q.Get("includeAnswers"); v != "" {
+			b, bErr := parseStrictBool(v)
+			if bErr != nil {
+				return bErr
+			}
+			req.IncludeAnswers = &b
+		} else if v := q.Get("showAnswers"); v != "" {
+			b, bErr := parseStrictBool(v)
+			if bErr != nil {
+				return bErr
+			}
+			req.IncludeAnswers = &b
+		}
+		if v := q.Get("includeAnalysis"); v != "" {
+			b, bErr := parseStrictBool(v)
+			if bErr != nil {
+				return bErr
+			}
+			req.IncludeAnalysis = &b
+		}
+		if v := q.Get("includeStudentWrong"); v != "" {
+			b, bErr := parseStrictBool(v)
+			if bErr != nil {
+				return bErr
+			}
+			req.IncludeStudentWrong = &b
+		}
+		if v := q.Get("favorite"); v != "" {
+			b, bErr := parseStrictBool(v)
+			if bErr != nil {
+				return bErr
+			}
+			req.Favorite = &b
+		}
+		if v := q.Get("corrected"); v != "" {
+			b, bErr := parseStrictBool(v)
+			if bErr != nil {
+				return bErr
+			}
+			req.Corrected = &b
+		}
+		for _, rawVal := range q["mistakeIds"] {
+			for _, seg := range strings.Split(rawVal, ",") {
+				if id := strings.TrimSpace(seg); id != "" {
+					req.MistakeIDs = append(req.MistakeIDs, id)
+				}
+			}
+		}
+	}
+
+	if len(req.MistakeIDs) > maxWorksheetIDs {
+		return errBadRequest(fmt.Sprintf("单次最多导出 %d 道题目", maxWorksheetIDs))
+	}
+	for _, id := range req.MistakeIDs {
+		if _, err := validateIDParam(id); err != nil {
+			return err
+		}
+	}
+	format, err := normalizeExportFormat(req.Format, "tex_zip", false)
+	if err != nil {
+		return err
+	}
+	wantAnswers := true
+	if req.IncludeAnswers != nil {
+		wantAnswers = *req.IncludeAnswers
+	}
+	wantAnalysis := wantAnswers
+	if req.IncludeAnalysis != nil {
+		wantAnalysis = wantAnswers && *req.IncludeAnalysis
+	}
+	wantWrong := true
+	if req.IncludeStudentWrong != nil {
+		wantWrong = *req.IncludeStudentWrong
+	}
+
+	doc, err := LoadStudentMistakesDocument(r.Context(), h.queries, actor, req, wantAnswers, wantAnalysis, wantWrong)
+	if err != nil {
+		return err
+	}
+	return h.streamSingleDocument(w, r, doc, format, "worksheet", doc.Title, RenderOptions{
+		ShowAnswers:         wantAnswers,
+		IncludeAnalysis:     wantAnalysis,
+		IncludeAnswerSpace:  true,
+		IncludeStudentWrong: wantWrong,
+	})
+}
+
+func (h *Handler) streamSingleDocument(
+	w http.ResponseWriter,
+	r *http.Request,
+	doc *ExportDocument,
+	format, baseKind, title string,
+	opts RenderOptions,
+) error {
+	now := h.nowFn()
+	switch format {
+	case "tex_zip", "md_zip":
+		forLaTeX := format == "tex_zip"
+		plan := NewAssetPlan()
+		if err := plan.PlanDocumentAssets(r.Context(), h.store, h.transcoder, doc, forLaTeX); err != nil {
+			if errors.Is(err, ErrBundleBudgetExceeded) {
+				return errConflict(err.Error())
+			}
+			return err
+		}
+		opts.Plan = plan
+		opts.IncludeGraphicx = forLaTeX
+
+		entryName := baseKind + ".tex"
+		suffix := "latex"
+		if !forLaTeX {
+			entryName = baseKind + ".md"
+			suffix = "markdown"
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+"-"+suffix+".zip", baseKind+"-"+suffix+".zip"))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		if err := StreamDocumentZip(r.Context(), w, entryName, doc, forLaTeX, opts, h.store, h.transcoder, now); err != nil {
+			h.logger.Error("stream export zip failed", "format", format, "err", err)
+		}
+		return nil
+
+	case "html":
+		plan := NewAssetPlan()
+		if err := plan.PlanDocumentAssets(r.Context(), h.store, nil, doc, false); err != nil {
+			if errors.Is(err, ErrBundleBudgetExceeded) {
+				return errConflict(err.Error())
+			}
+			return err
+		}
+		if plan.TotalInlineHTMLBytes >= MaxBundleBytes {
+			return errConflict(ErrBundleBudgetExceeded.Error())
+		}
+		opts.Plan = plan
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".html", baseKind+".html"))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", printableHTMLCSP)
+		w.WriteHeader(http.StatusOK)
+		cw := &countingWriter{w: w, limit: MaxBundleBytes}
+		if err := EmitHTML(r.Context(), cw, doc, HTMLRenderOptions{RenderOptions: opts, Store: h.store}); err != nil {
+			h.logger.Error("stream html export failed", "err", err)
+		}
+		return nil
+
+	case "md":
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".md", baseKind+".md"))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		cw := &countingWriter{w: w, limit: MaxBundleBytes}
+		if err := EmitMarkdown(cw, doc, opts); err != nil {
+			h.logger.Error("stream markdown export failed", "err", err)
+		}
+		return nil
+
+	default: // "tex"
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".tex", baseKind+".tex"))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		cw := &countingWriter{w: w, limit: MaxBundleBytes}
+		if err := EmitLaTeX(cw, doc, opts); err != nil {
+			h.logger.Error("stream tex export failed", "err", err)
+		}
+		return nil
+	}
+}
