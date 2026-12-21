@@ -1,0 +1,234 @@
+package httpx
+
+import (
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/config"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db/sqlcgen"
+)
+
+const maxSeenAuxCalls = 10000
+
+// AuxCall describes one runtime auxiliary AI call (or extraCall) to record with callId dedup.
+type AuxCall struct {
+	CallID       string
+	InputTokens  int64
+	OutputTokens int64
+	CostUsd      float64
+}
+
+// AuxUsageTracker records runtime auxiliary AI usage (e.g. mistake hints) with callId dedup,
+// matching auxAiUsageByUser in apps/api/src/index.ts & apps/api/src/admin.ts.
+type AuxUsageTracker struct {
+	mu        sync.RWMutex
+	byUser    map[string]AiUsageTotals
+	seen      map[string]struct{}
+	seenRing  []string
+	ringHead  int
+	ringCount int
+}
+
+func NewAuxUsageTracker() *AuxUsageTracker {
+	return &AuxUsageTracker{
+		byUser:   make(map[string]AiUsageTotals),
+		seen:     make(map[string]struct{}),
+		seenRing: make([]string, maxSeenAuxCalls),
+	}
+}
+
+// Record adds a single runtime AI call's token and cost metrics for ownerID, deduplicating by callID.
+func (t *AuxUsageTracker) Record(ownerID, callID string, inputTokens, outputTokens int64, costUsd float64) {
+	t.RecordCalls(ownerID, AuxCall{
+		CallID:       callID,
+		InputTokens:  inputTokens,
+		OutputTokens: outputTokens,
+		CostUsd:      costUsd,
+	})
+}
+
+// RecordCalls records a primary AI call and any extraCalls for ownerID with bounded FIFO callId dedup.
+func (t *AuxUsageTracker) RecordCalls(ownerID string, primary AuxCall, extraCalls ...AuxCall) {
+	if ownerID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.recordOneLocked(ownerID, primary)
+	for _, ex := range extraCalls {
+		t.recordOneLocked(ownerID, ex)
+	}
+}
+
+func (t *AuxUsageTracker) recordOneLocked(ownerID string, call AuxCall) {
+	if call.CallID != "" {
+		key := "id:" + call.CallID
+		if _, dup := t.seen[key]; dup {
+			return
+		}
+		if t.ringCount >= maxSeenAuxCalls {
+			oldest := t.seenRing[t.ringHead]
+			t.seenRing[t.ringHead] = ""
+			delete(t.seen, oldest)
+			t.seenRing[t.ringHead] = key
+			t.ringHead = (t.ringHead + 1) % maxSeenAuxCalls
+		} else {
+			idx := (t.ringHead + t.ringCount) % maxSeenAuxCalls
+			t.seenRing[idx] = key
+			t.ringCount++
+		}
+		t.seen[key] = struct{}{}
+	}
+	cur := t.byUser[ownerID]
+	cur.TotalTokens += call.InputTokens + call.OutputTokens
+	cur.EstimatedCostUsd += call.CostUsd
+	t.byUser[ownerID] = cur
+}
+
+// Snapshot returns a copy of accumulated runtime auxiliary usage keyed by user ID.
+func (t *AuxUsageTracker) Snapshot() map[string]AiUsageTotals {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	out := make(map[string]AiUsageTotals, len(t.byUser))
+	for k, v := range t.byUser {
+		out[k] = v
+	}
+	return out
+}
+
+// ServerDeps groups dependencies required to construct the HTTP Server.
+type ServerDeps struct {
+	Config        *config.Config
+	Pool          *pgxpool.Pool
+	Box           *crypto.SecretBox
+	Logger        *slog.Logger
+	BrandResolver func() config.BrandConfig
+	NowFunc       func() time.Time
+}
+
+// Server hosts all HTTP middleware, rate limiters, and Milestone 1 production route handlers.
+type Server struct {
+	cfg           *config.Config
+	pool          *pgxpool.Pool
+	queries       *sqlcgen.Queries
+	box           *crypto.SecretBox
+	logger        *slog.Logger
+	brandResolver func() config.BrandConfig
+	nowFn         func() time.Time
+	dummyHash     string
+
+	loginPairFailLimiter   *WindowLimiter
+	loginIPFailLimiter     *WindowLimiter
+	loginIPBurstLimiter    *WindowLimiter
+	registerIPBurstLimiter *WindowLimiter
+	registerIPFailLimiter  *WindowLimiter
+	registerUserLimiter    *WindowLimiter
+
+	auxUsage *AuxUsageTracker
+	router   chi.Router
+}
+
+// NewServer creates and wires the HTTP server with all Milestone 1 production endpoints.
+func NewServer(deps ServerDeps) (*Server, error) {
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	nowFn := deps.NowFunc
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
+	}
+	brandResolver := deps.BrandResolver
+	if brandResolver == nil {
+		b := deps.Config.Brand
+		brandResolver = func() config.BrandConfig { return b }
+	}
+
+	dummyHash, err := crypto.HashPassword(uuid.NewString())
+	if err != nil {
+		return nil, err
+	}
+
+	s := &Server{
+		cfg:                    deps.Config,
+		pool:                   deps.Pool,
+		queries:                sqlcgen.New(deps.Pool),
+		box:                    deps.Box,
+		logger:                 logger,
+		brandResolver:          brandResolver,
+		nowFn:                  nowFn,
+		dummyHash:              dummyHash,
+		loginPairFailLimiter:   NewWindowLimiter(8, time.Minute),
+		loginIPFailLimiter:     NewWindowLimiter(60, time.Minute),
+		loginIPBurstLimiter:    NewWindowLimiter(120, time.Minute),
+		registerIPBurstLimiter: NewWindowLimiter(60, time.Minute),
+		registerIPFailLimiter:  NewWindowLimiter(8, time.Minute),
+		registerUserLimiter:    NewWindowLimiter(8, time.Minute),
+		auxUsage:               NewAuxUsageTracker(),
+	}
+
+	s.router = s.buildRouter()
+	return s, nil
+}
+
+// AuxUsage exposes the auxiliary AI usage tracker for recording non-DB runtime usage.
+func (s *Server) AuxUsage() *AuxUsageTracker {
+	return s.auxUsage
+}
+
+// Handler returns the root http.Handler ready for http.Server or httptest.
+func (s *Server) Handler() http.Handler {
+	return s.router
+}
+
+func (s *Server) buildRouter() chi.Router {
+	r := chi.NewRouter()
+	r.Use(RecoveryMiddleware(s.logger))
+	r.Use(SecurityHeadersMiddleware)
+	r.Use(CSRFMiddleware(s.cfg.PublicOrigin, s.cfg.TrustProxy))
+
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusNotFound, errorEnvelope{Error: "接口不存在"})
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusMethodNotAllowed, errorEnvelope{Error: "请求方法不支持"})
+	})
+
+	r.Route(apiPrefix, func(api chi.Router) {
+		// 1. Health & Brand (2 routes)
+		api.Get("/health", s.wrap(s.handleHealth))
+		api.Get("/brand", s.wrap(s.handleBrand))
+
+		// 2. Auth & Profile (6 routes)
+		api.Post("/auth/login", s.wrap(s.handleLogin))
+		api.Post("/auth/register", s.wrap(s.handleRegister))
+		api.Post("/auth/logout", s.wrap(s.handleLogout))
+		api.Get("/me", s.wrap(s.handleGetMe))
+		api.Patch("/me/password", s.wrap(s.handlePatchPassword))
+		api.Patch("/me/prefs", s.wrap(s.handlePatchPrefs))
+
+		// 3. Admin SQL-aggregated portal (6 routes)
+		api.Get("/admin/overview", s.wrap(s.handleAdminOverview))
+		api.Get("/admin/users", s.wrap(s.handleAdminListUsers))
+		api.Post("/admin/users", s.wrap(s.handleAdminCreateUser))
+		api.Patch("/admin/users/{id}", s.wrap(s.handleAdminPatchUser))
+		api.Get("/admin/classes", s.wrap(s.handleAdminListClasses))
+		api.Get("/admin/engines", s.wrap(s.handleAdminListEngines))
+	})
+
+	return r
+}
+
+func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := fn(w, r); err != nil {
+			WriteError(w, s.logger, err)
+		}
+	}
+}
