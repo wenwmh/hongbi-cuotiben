@@ -93,12 +93,22 @@ export class LockOrderRetryError extends Error {
   }
 }
 
+function isTransientPgRetryableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object' || !('code' in err)) return false;
+  const code = String((err as { code?: unknown }).code ?? '');
+  return code === '40P01' || code === '40001';
+}
+
 export async function withLockOrderRetry<T>(fn: () => Promise<T>, maxAttempts = 4): Promise<T> {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       return await fn();
     } catch (err) {
       if (err instanceof LockOrderRetryError) continue;
+      if (isTransientPgRetryableError(err) && attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 15 * attempt));
+        continue;
+      }
       throw err;
     }
   }

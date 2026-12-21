@@ -6153,8 +6153,15 @@ it('per-option figures: preserves per-option figureBbox, compiles option diagram
   const renderCalls: Array<Record<string, unknown>> = [];
   const extracted = await extractPaper({
     pages: [{ page: 1, data: 'AAAA', mimeType: 'image/jpeg', label: '第1页' }],
-    ask: async () => ({
-      questions: [
+    ask: async (req) => {
+      if (req.userPrompt) {
+        const expr = req.userPrompt.includes('选项 B') ? 'x**2 + 1' : 'x**2 - 1';
+        return {
+          spec: { kind: 'function_plot', x_range: [-3, 3], y_range: [-3, 3], curves: [{ expr }] },
+        };
+      }
+      return {
+        questions: [
         {
           no: '1',
           kind: 'choice',
@@ -6199,7 +6206,8 @@ it('per-option figures: preserves per-option figureBbox, compiles option diagram
           knowledgePoints: ['二次函数图像'],
         },
       ],
-    }),
+    };
+    },
     renderDiagram: async (spec) => {
       renderCalls.push(spec);
       return {

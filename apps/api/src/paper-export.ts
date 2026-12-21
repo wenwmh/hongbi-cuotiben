@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { listIn } from '@hongbi/db';
+import type { Repositories } from '@hongbi/db';
 import {
   LoginLimiter,
   sanitizeSvg,
@@ -31,6 +32,8 @@ import {
   type PaperQuestion,
   type PoolQuestion,
   type QuestionPart,
+  type SpatialRegion,
+  type SpatialVerificationStatus,
   type StructuredOption,
 } from '@hongbi/schema';
 import { historicalMistake, isAutoDraftPaper, matchingSlot, withHistoricalIds } from '@hongbi/worker';
@@ -97,7 +100,63 @@ export interface PaperExportPreflightIssue {
   optionKey?: string;
   partId?: string;
   partNo?: string;
+  warningCode?:
+    | 'page_mismatch_warning'
+    | 'overlap_warning'
+    | 'clipped_warning'
+    | 'rejected'
+    | 'tikz_quality_warning';
 }
+
+export function inspectTikzQualityIssue(tikz: string): string | null {
+  const trimmed = tikz.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('\\begin{tikzpicture}') && !trimmed.includes('\\end{tikzpicture}')) {
+    return '矢量 TikZ 结构不完整（缺少 \\end{tikzpicture}），建议重绘或改用高清原图导出';
+  }
+  const arcCount = (trimmed.match(/\barc\s*\(/g) ?? []).length;
+  const hasNode = /\\node\b/.test(trimmed);
+  if (arcCount >= 2 && !hasNode) {
+    return '矢量 TikZ 扇形图缺少组别/百分比文字标签，建议核对或改用高清原图导出';
+  }
+  if (/\$[^$]*[\u2460-\u2473\u4e00-\u9fff][^$]*\$/u.test(trimmed)) {
+    return '矢量 TikZ 数学模式内包含中文或带圈数字，XeLaTeX 导出可能缺字';
+  }
+  const hasDownscale = /(?:x|y)?scale\s*=\s*0?\.\d{2,}/i.test(trimmed);
+  if (!hasDownscale) {
+    const coordRe = /\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = coordRe.exec(trimmed)) !== null) {
+      const x = Math.abs(Number(m[1]));
+      const y = Math.abs(Number(m[2]));
+      if ((Number.isFinite(x) && x > 100) || (Number.isFinite(y) && y > 100)) {
+        return '矢量 TikZ 包含未归一化超大坐标，存在 XeLaTeX 编译尺寸溢出风险';
+      }
+    }
+  }
+  return null;
+}
+
+function formatSpatialWarningReason(status: SpatialVerificationStatus, note: string): string {
+  const detail = note.trim();
+  if (status === 'page_mismatch_warning') {
+    return detail ? `原图疑似错页（${detail}）` : '原图疑似错页，请核对原卷页码并重框';
+  }
+  if (status === 'overlap_warning') {
+    return detail ? `原图裁框疑似重叠（${detail}）` : '原图裁框疑似与同页他题重叠，请核对并重框';
+  }
+  if (status === 'clipped_warning') {
+    return detail ? `原图边缘疑似裁切不全（${detail}）` : '原图边缘疑似裁切不全，请核对并重框';
+  }
+  return detail ? `原图空间校验未通过（${detail}）` : '原图空间校验未通过，请重新框选';
+}
+
+const SPATIAL_WARNING_STATUSES = new Set<SpatialVerificationStatus>([
+  'page_mismatch_warning',
+  'overlap_warning',
+  'clipped_warning',
+  'rejected',
+]);
 
 export interface PaperExportPreflightResult {
   paperId: string;
@@ -488,12 +547,51 @@ export async function inspectPaperExportPreflight(
   storage: StorageAdapter,
   paper: Pick<Paper, 'id' | 'title'>,
   questions: readonly Omit<PaperQuestion, 'embedding'>[],
+  opts?: {
+    db?: Repositories;
+    spatialRegions?: readonly SpatialRegion[];
+  },
 ): Promise<PaperExportPreflightResult> {
   const loadRaster = createRasterLoader(storage);
   const issues: PaperExportPreflightIssue[] = [];
   let rasterFigureCount = 0;
   let vectorFigureCount = 0;
   let hasNonTikzVectorForTex = false;
+
+  const targetIds = [
+    ...new Set(
+      questions.flatMap((q) => [q.questionId, q.id].filter((v): v is string => Boolean(v))),
+    ),
+  ];
+  const spatialRegions =
+    opts?.spatialRegions ??
+    (opts?.db && targetIds.length > 0
+      ? await listIn(opts.db, 'spatialRegions', 'targetId', targetIds)
+      : []);
+  const regionsByTargetId = new Map<string, SpatialRegion[]>();
+  for (const reg of spatialRegions) {
+    const arr = regionsByTargetId.get(reg.targetId) ?? [];
+    arr.push(reg);
+    regionsByTargetId.set(reg.targetId, arr);
+  }
+  const findWarningRegion = (
+    q: Omit<PaperQuestion, 'embedding'>,
+    targetType: SpatialRegion['targetType'],
+    subKeys: readonly string[],
+  ): SpatialRegion | undefined => {
+    const candidates: SpatialRegion[] = [];
+    if (q.questionId) candidates.push(...(regionsByTargetId.get(q.questionId) ?? []));
+    candidates.push(...(regionsByTargetId.get(q.id) ?? []));
+    const keySet = new Set(subKeys);
+    return candidates
+      .filter(
+        (r) =>
+          r.targetType === targetType &&
+          keySet.has(r.subKey) &&
+          SPATIAL_WARNING_STATUSES.has(r.verificationStatus),
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  };
 
   for (const q of questions) {
     const mainRaster = q.figureImageKey ? await loadRaster(q.figureImageKey) : null;
@@ -614,6 +712,65 @@ export async function inspectPaperExportPreflight(
       }
     }
 
+    // 2b) 检查题干原图空间溯源告警（错页/重叠/裁切不全）与 TikZ 质量门禁
+    const stemWarnRegion = hasMainRaster
+      ? findWarningRegion(q, 'question_stem_figure', [''])
+      : undefined;
+    if (stemWarnRegion && SPATIAL_WARNING_STATUSES.has(stemWarnRegion.verificationStatus)) {
+      issues.push({
+        paperQuestionId: q.id,
+        questionId: q.questionId ?? null,
+        no: q.no,
+        orderIndex: q.orderIndex,
+        reason: formatSpatialWarningReason(
+          stemWarnRegion.verificationStatus,
+          stemWarnRegion.verificationNote,
+        ),
+        target: 'stem',
+        warningCode: stemWarnRegion.verificationStatus as PaperExportPreflightIssue['warningCode'],
+      });
+    }
+    const usesTikzForTex =
+      hasMainTikz &&
+      !(q.figureMode === 'image' && hasMainRaster) &&
+      (q.figureMode === 'svg' || MATH_VECTOR_KINDS.has(q.figureKind ?? 'none') || !hasMainRaster);
+    if (usesTikzForTex && q.figureTikz) {
+      const tikzIssue = inspectTikzQualityIssue(q.figureTikz);
+      if (tikzIssue) {
+        issues.push({
+          paperQuestionId: q.id,
+          questionId: q.questionId ?? null,
+          no: q.no,
+          orderIndex: q.orderIndex,
+          reason: tikzIssue,
+          target: 'stem',
+          warningCode: 'tikz_quality_warning',
+        });
+      }
+    }
+
+    // 2c) 检查分选项原图空间溯源告警
+    for (const { opt, hasRaster } of optPresence) {
+      if (!hasRaster) continue;
+      const normKey = opt.key.trim().toUpperCase();
+      const optWarnRegion = findWarningRegion(q, 'option_figure', [normKey]);
+      if (optWarnRegion && SPATIAL_WARNING_STATUSES.has(optWarnRegion.verificationStatus)) {
+        issues.push({
+          paperQuestionId: q.id,
+          questionId: q.questionId ?? null,
+          no: q.no,
+          orderIndex: q.orderIndex,
+          reason: `选项 ${normKey} ${formatSpatialWarningReason(
+            optWarnRegion.verificationStatus,
+            optWarnRegion.verificationNote,
+          )}`,
+          target: 'option',
+          optionKey: normKey,
+          warningCode: optWarnRegion.verificationStatus as PaperExportPreflightIssue['warningCode'],
+        });
+      }
+    }
+
     // 3) 检查复合题 parts[] 小问配图与小问分选项配图
     for (const part of q.parts ?? []) {
       const partLabel = formatExportPartNo(part.partNo);
@@ -710,6 +867,28 @@ export async function inspectPaperExportPreflight(
           partId: part.id,
           partNo: part.partNo,
         });
+      }
+      if (hasPartRaster) {
+        const partWarnRegion = findWarningRegion(q, 'part_figure', [
+          part.id,
+          normalizeQuestionNo(part.partNo),
+        ]);
+        if (partWarnRegion && SPATIAL_WARNING_STATUSES.has(partWarnRegion.verificationStatus)) {
+          issues.push({
+            paperQuestionId: q.id,
+            questionId: q.questionId ?? null,
+            no: q.no,
+            orderIndex: q.orderIndex,
+            reason: `${partLabel} ${formatSpatialWarningReason(
+              partWarnRegion.verificationStatus,
+              partWarnRegion.verificationNote,
+            )}`,
+            target: 'part',
+            partId: part.id,
+            partNo: part.partNo,
+            warningCode: partWarnRegion.verificationStatus as PaperExportPreflightIssue['warningCode'],
+          });
+        }
       }
     }
   }

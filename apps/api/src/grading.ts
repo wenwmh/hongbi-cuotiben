@@ -83,6 +83,11 @@ import {
 } from './context.js';
 import { compareLockId } from './deletion-guards.js';
 import {
+  lockSubmissionResultsContext,
+  prelockUsersAndMistakesForResultSync,
+} from './grading-result-locks.js';
+import { withLockOrderRetry } from './questions.js';
+import {
   lockAndValidatePromptTemplateId,
   validatePromptTemplateId,
   withLockedDefaultPrompt,
@@ -3000,82 +3005,98 @@ export function gradingRoutes(ctx: Context) {
       const a = await teacher(req),
         { b } = await readSub(a, req.params.id);
       if (req.body.autoRegrade) limitAi(a.id);
-      const saved = await db.transaction(async (tx) => {
-        const sub = exists(await tx.lock('submissions', req.params.id));
-        requireState(sub.status === 'done', '请等待答卷批改完成后再补录题目');
-        const rows = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
-        const normNo = normalizeQuestionNo(req.body.questionNo);
-        if (rows.some((r) => normalizeQuestionNo(r.questionNo) === normNo)) bad(`题号「${req.body.questionNo}」已存在`);
-        const qs = b.paperId ? await tx.list('paperQuestions', { paperId: b.paperId }) : [];
-        const matchedQ = qs.find((q) => normalizeQuestionNo(q.no) === normNo);
-        const autoRegrade = req.body.autoRegrade;
-        const score = req.body.score ?? (autoRegrade ? null : 0);
-        if (score !== null && score > req.body.maxScore) bad('得分不得大于满分');
-        const verdict =
-          req.body.verdict ??
-          (autoRegrade
-            ? 'review'
-            : score === req.body.maxScore
-              ? 'correct'
-              : score === 0
-                ? 'wrong'
-                : 'partial');
-        const status = autoRegrade ? 'regrading' : verdict === 'review' ? 'needs_review' : 'ok';
-        const autoRegradeRequestId = autoRegrade ? randomUUID() : undefined;
-        if (sub.pageCount > 0 && req.body.page > sub.pageCount) {
-          bad(`补录页码(${req.body.page})超出原卷总页数(${sub.pageCount})`);
-        }
-        const validatedPage = req.body.page;
-        const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
-        const row = await tx.put('questionResults', {
-          id: randomUUID(),
-          submissionId: sub.id,
-          paperQuestionId: matchedQ?.id ?? null,
-          questionId: matchedQ?.questionId ?? null,
-          paperItemId: linkedItem?.id ?? null,
-          orderIndex: rows.length,
-          questionNo: req.body.questionNo,
-          page: validatedPage,
-          pages: [validatedPage],
-          anchorY: req.body.anchorY ?? null,
-          verdict,
-          score,
-          maxScore: req.body.maxScore,
-          status,
-          studentAnswerLatex: req.body.studentAnswerLatex ?? '',
-          studentSteps: [],
-          stepScores: [],
-          stepScoresOverridden: false,
-          errorTag: null,
-          comment: req.body.comment ?? (autoRegrade ? '教师补录漏题，等待 AI 定向批改' : ''),
-          wrongExcerptLatex: null,
-          teacherOverridden: !autoRegrade,
-          aiMeta: null,
-          regradeOptions: autoRegradeRequestId ? { requestId: autoRegradeRequestId } : null,
-          updatedAt: now(),
-        });
-        const retiredFigureKeys: string[] = [];
-        const retiredCorrectionKeys: string[] = [];
-        await syncMistake(tx, b.ownerId, row, matchedQ, retiredFigureKeys, retiredCorrectionKeys);
-        await syncReturnedStudentMistake(
-          tx,
-          b.id,
-          sub,
-          row,
-          matchedQ,
-          retiredFigureKeys,
-          retiredCorrectionKeys,
-        );
-        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return {
-          row,
-          oldExportKey,
-          oldExportDetailedKey,
-          requestId: autoRegradeRequestId,
-          retiredFigureKeys,
-          retiredCorrectionKeys,
-        };
-      });
+      const saved = await withLockOrderRetry(() =>
+        db.transaction(async (tx) => {
+          // 严格全局锁序：batches -> submissions -> questionResults(asc) -> users(asc) -> mistakes(asc)
+          const { liveBatch, sub, all: rows } = await lockSubmissionResultsContext(tx, {
+            batchId: b.id,
+            submissionId: req.params.id,
+          });
+          own(a, liveBatch.ownerId);
+          requireState(sub.status === 'done', '请等待答卷批改完成后再补录题目');
+          const normNo = normalizeQuestionNo(req.body.questionNo);
+          if (rows.some((r) => normalizeQuestionNo(r.questionNo) === normNo))
+            bad(`题号「${req.body.questionNo}」已存在`);
+          const qs = liveBatch.paperId
+            ? await tx.list('paperQuestions', { paperId: liveBatch.paperId })
+            : [];
+          const matchedQ = qs.find((q) => normalizeQuestionNo(q.no) === normNo);
+          const autoRegrade = req.body.autoRegrade;
+          const score = req.body.score ?? (autoRegrade ? null : 0);
+          if (score !== null && score > req.body.maxScore) bad('得分不得大于满分');
+          const verdict =
+            req.body.verdict ??
+            (autoRegrade
+              ? 'review'
+              : score === req.body.maxScore
+                ? 'correct'
+                : score === 0
+                  ? 'wrong'
+                  : 'partial');
+          const status = autoRegrade ? 'regrading' : verdict === 'review' ? 'needs_review' : 'ok';
+          const autoRegradeRequestId = autoRegrade ? randomUUID() : undefined;
+          if (sub.pageCount > 0 && req.body.page > sub.pageCount) {
+            bad(`补录页码(${req.body.page})超出原卷总页数(${sub.pageCount})`);
+          }
+          const validatedPage = req.body.page;
+          const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
+          const row = await tx.put('questionResults', {
+            id: randomUUID(),
+            submissionId: sub.id,
+            paperQuestionId: matchedQ?.id ?? null,
+            questionId: matchedQ?.questionId ?? null,
+            paperItemId: linkedItem?.id ?? null,
+            orderIndex: rows.length,
+            questionNo: req.body.questionNo,
+            page: validatedPage,
+            pages: [validatedPage],
+            anchorY: req.body.anchorY ?? null,
+            verdict,
+            score,
+            maxScore: req.body.maxScore,
+            status,
+            studentAnswerLatex: req.body.studentAnswerLatex ?? '',
+            studentSteps: [],
+            stepScores: [],
+            stepScoresOverridden: false,
+            errorTag: null,
+            comment: req.body.comment ?? (autoRegrade ? '教师补录漏题，等待 AI 定向批改' : ''),
+            wrongExcerptLatex: null,
+            teacherOverridden: !autoRegrade,
+            aiMeta: null,
+            regradeOptions: autoRegradeRequestId ? { requestId: autoRegradeRequestId } : null,
+            updatedAt: now(),
+          });
+          await prelockUsersAndMistakesForResultSync(tx, {
+            teacherOwnerId: liveBatch.ownerId,
+            studentId: sub.studentId,
+            resultIds: [row.id],
+            questionIds: [row.questionId, matchedQ?.questionId],
+          });
+          const retiredFigureKeys: string[] = [];
+          const retiredCorrectionKeys: string[] = [];
+          await syncMistake(tx, liveBatch.ownerId, row, matchedQ, retiredFigureKeys, retiredCorrectionKeys);
+          await syncReturnedStudentMistake(
+            tx,
+            liveBatch.id,
+            sub,
+            row,
+            matchedQ,
+            retiredFigureKeys,
+            retiredCorrectionKeys,
+          );
+          const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+          return {
+            row,
+            oldExportKey,
+            oldExportDetailedKey,
+            requestId: autoRegradeRequestId,
+            retiredFigureKeys,
+            retiredCorrectionKeys,
+            batchOwnerId: liveBatch.ownerId,
+          };
+        }),
+      );
       await workflow.resultEvent(b.id, saved.row);
       try {
         if (req.body.autoRegrade) {
@@ -3101,135 +3122,169 @@ export function gradingRoutes(ctx: Context) {
         target = exists(await db.get('questionResults', req.params.resultId)),
         { b } = await readSub(a, target.submissionId);
       if (req.body.autoRegrade) limitAi(a.id);
-      const saved = await db.transaction(async (tx) => {
-        const sub = exists(await tx.lock('submissions', target.submissionId));
-        const all = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
-        const live = exists(all.find((x) => x.id === target.id));
-        requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中，暂不可拆分');
-        const otherNos = new Set(all.filter((x) => x.id !== live.id).map((x) => normalizeQuestionNo(x.questionNo)));
-        const seen = new Set<string>();
-        const qs = b.paperId ? await tx.list('paperQuestions', { paperId: b.paperId }) : [];
-        const qByNo = new Map(qs.map((q) => [normalizeQuestionNo(q.no), q]));
-        for (const p of req.body.parts) {
-          const norm = normalizeQuestionNo(p.questionNo);
-          if (otherNos.has(norm) || seen.has(norm)) bad(`拆出题号「${p.questionNo}」与现有题号重复`);
-          seen.add(norm);
-          if (p.score != null && p.score > p.maxScore) bad(`题号「${p.questionNo}」得分不得大于满分`);
-          if (p.page !== undefined && sub.pageCount > 0 && p.page > sub.pageCount) {
-            bad(`题号「${p.questionNo}」页码(${p.page})超出原卷总页数(${sub.pageCount})`);
+      const saved = await withLockOrderRetry(() =>
+        db.transaction(async (tx) => {
+          // 严格全局锁序：batches -> submissions -> questionResults(asc) -> users(asc) -> mistakes(asc)
+          const { liveBatch, sub, all } = await lockSubmissionResultsContext(tx, {
+            batchId: b.id,
+            submissionId: target.submissionId,
+          });
+          own(a, liveBatch.ownerId);
+          const live = exists(all.find((x) => x.id === target.id));
+          requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中，暂不可拆分');
+          const otherNos = new Set(
+            all.filter((x) => x.id !== live.id).map((x) => normalizeQuestionNo(x.questionNo)),
+          );
+          const seen = new Set<string>();
+          const qs = liveBatch.paperId
+            ? await tx.list('paperQuestions', { paperId: liveBatch.paperId })
+            : [];
+          const qByNo = new Map(qs.map((q) => [normalizeQuestionNo(q.no), q]));
+          for (const p of req.body.parts) {
+            const norm = normalizeQuestionNo(p.questionNo);
+            if (otherNos.has(norm) || seen.has(norm)) bad(`拆出题号「${p.questionNo}」与现有题号重复`);
+            seen.add(norm);
+            if (p.score != null && p.score > p.maxScore) bad(`题号「${p.questionNo}」得分不得大于满分`);
+            if (p.page !== undefined && sub.pageCount > 0 && p.page > sub.pageCount) {
+              bad(`题号「${p.questionNo}」页码(${p.page})超出原卷总页数(${sub.pageCount})`);
+            }
           }
-        }
-        const idx = all.findIndex((x) => x.id === live.id);
-        const shift = req.body.parts.length - 1;
-        // 先为原后续题目腾出 orderIndex 空间
-        for (let i = all.length - 1; i > idx; i--) {
-          await tx.put('questionResults', {
-            ...all[i],
-            orderIndex: all[i].orderIndex + shift,
-            updatedAt: nextUpdatedAt(all[i].updatedAt),
-          });
-        }
-        const createdRows = [];
-        const retiredFigureKeys: string[] = [];
-        const retiredCorrectionKeys: string[] = [];
-        const retiredSliceKey = live.answerSliceKey ?? null;
-        for (let i = 0; i < req.body.parts.length; i++) {
-          const part = req.body.parts[i];
-          const isFirst = i === 0;
-          const matchedQ = qByNo.get(normalizeQuestionNo(part.questionNo));
-          const autoRegrade = req.body.autoRegrade;
-          const score =
-            part.score !== undefined ? part.score : autoRegrade ? null : isFirst ? Math.min(live.score ?? 0, part.maxScore) : null;
-          const verdict =
-            part.verdict ??
-            (autoRegrade
-              ? 'review'
-              : score === null
+          const idx = all.findIndex((x) => x.id === live.id);
+          const shift = req.body.parts.length - 1;
+          // 阶段 1：完成全部 questionResults 重排与拆出写入（全程不触碰 users / mistakes）
+          for (let i = all.length - 1; i > idx; i--) {
+            await tx.put('questionResults', {
+              ...all[i],
+              orderIndex: all[i].orderIndex + shift,
+              updatedAt: nextUpdatedAt(all[i].updatedAt),
+            });
+          }
+          const createdEntries: Array<{ row: QuestionResult; matchedQ: PaperQuestion | undefined }> = [];
+          const retiredFigureKeys: string[] = [];
+          const retiredCorrectionKeys: string[] = [];
+          const retiredSliceKey = live.answerSliceKey ?? null;
+          for (let i = 0; i < req.body.parts.length; i++) {
+            const part = req.body.parts[i];
+            const isFirst = i === 0;
+            const matchedQ = qByNo.get(normalizeQuestionNo(part.questionNo));
+            const autoRegrade = req.body.autoRegrade;
+            const score =
+              part.score !== undefined
+                ? part.score
+                : autoRegrade
+                  ? null
+                  : isFirst
+                    ? Math.min(live.score ?? 0, part.maxScore)
+                    : null;
+            const verdict =
+              part.verdict ??
+              (autoRegrade
                 ? 'review'
-                : score === part.maxScore
-                  ? 'correct'
-                  : score === 0
-                    ? 'wrong'
-                    : 'partial');
-          const status = autoRegrade ? 'regrading' : verdict === 'review' || score === null ? 'needs_review' : 'ok';
-          const partRequestId = autoRegrade ? randomUUID() : undefined;
-          const sourceUnlocated = isUnlocatedMissedResult(live);
-          const inheritedNorm = sourceUnlocated
-            ? null
-            : normalizeResultPages(
-                live.page,
-                live.pages.length ? live.pages : [live.page],
-                sub.pageCount,
-                live.anchorY,
-              );
-          const partPage = part.page !== undefined ? part.page : (inheritedNorm?.page ?? live.page);
-          const partPages =
-            part.page !== undefined ? [part.page] : inheritedNorm ? inheritedNorm.pages : [];
-          const partAnchorY =
-            part.anchorY !== undefined
-              ? part.anchorY
-              : part.page !== undefined
-                ? part.page === live.page
-                  ? live.anchorY
-                  : null
-                : (inheritedNorm?.anchorY ?? null);
-          const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
-          const row = await tx.put('questionResults', {
-            id: isFirst ? live.id : randomUUID(),
-            submissionId: sub.id,
-            paperQuestionId: matchedQ?.id ?? null,
-            questionId: matchedQ?.questionId ?? null,
-            paperItemId: linkedItem?.id ?? null,
-            orderIndex: idx + i,
-            questionNo: part.questionNo,
-            page: partPage,
-            pages: partPages,
-            anchorY: partAnchorY,
-            verdict,
-            score,
-            maxScore: part.maxScore,
-            status,
-            studentAnswerLatex: part.studentAnswerLatex ?? (isFirst ? live.studentAnswerLatex : ''),
-            studentSteps: isFirst ? live.studentSteps : [],
-            stepScores: [],
-            stepScoresOverridden: false,
-            errorTag: isFirst && verdict !== 'correct' ? live.errorTag : null,
-            comment: part.comment ?? (isFirst ? live.comment : ''),
-            wrongExcerptLatex: isFirst ? live.wrongExcerptLatex : null,
-            teacherOverridden: !autoRegrade,
-            aiMeta: isFirst ? live.aiMeta : null,
-            regradeOptions: partRequestId ? { requestId: partRequestId } : null,
-            updatedAt: isFirst ? nextUpdatedAt(live.updatedAt) : now(),
+                : score === null
+                  ? 'review'
+                  : score === part.maxScore
+                    ? 'correct'
+                    : score === 0
+                      ? 'wrong'
+                      : 'partial');
+            const status = autoRegrade ? 'regrading' : verdict === 'review' || score === null ? 'needs_review' : 'ok';
+            const partRequestId = autoRegrade ? randomUUID() : undefined;
+            const sourceUnlocated = isUnlocatedMissedResult(live);
+            const inheritedNorm = sourceUnlocated
+              ? null
+              : normalizeResultPages(
+                  live.page,
+                  live.pages.length ? live.pages : [live.page],
+                  sub.pageCount,
+                  live.anchorY,
+                );
+            const partPage = part.page !== undefined ? part.page : (inheritedNorm?.page ?? live.page);
+            const partPages =
+              part.page !== undefined ? [part.page] : inheritedNorm ? inheritedNorm.pages : [];
+            const partAnchorY =
+              part.anchorY !== undefined
+                ? part.anchorY
+                : part.page !== undefined
+                  ? part.page === live.page
+                    ? live.anchorY
+                    : null
+                  : (inheritedNorm?.anchorY ?? null);
+            const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
+            const row = await tx.put('questionResults', {
+              id: isFirst ? live.id : randomUUID(),
+              submissionId: sub.id,
+              paperQuestionId: matchedQ?.id ?? null,
+              questionId: matchedQ?.questionId ?? null,
+              paperItemId: linkedItem?.id ?? null,
+              orderIndex: idx + i,
+              questionNo: part.questionNo,
+              page: partPage,
+              pages: partPages,
+              anchorY: partAnchorY,
+              verdict,
+              score,
+              maxScore: part.maxScore,
+              status,
+              studentAnswerLatex: part.studentAnswerLatex ?? (isFirst ? live.studentAnswerLatex : ''),
+              studentSteps: isFirst ? live.studentSteps : [],
+              stepScores: [],
+              stepScoresOverridden: false,
+              errorTag: isFirst && verdict !== 'correct' ? live.errorTag : null,
+              comment: part.comment ?? (isFirst ? live.comment : ''),
+              wrongExcerptLatex: isFirst ? live.wrongExcerptLatex : null,
+              teacherOverridden: !autoRegrade,
+              aiMeta: isFirst ? live.aiMeta : null,
+              regradeOptions: partRequestId ? { requestId: partRequestId } : null,
+              updatedAt: isFirst ? nextUpdatedAt(live.updatedAt) : now(),
+            });
+            createdEntries.push({ row, matchedQ });
+          }
+
+          // 阶段 2：统一按 users(asc) -> mistakes(asc) 预锁后再同步全部教师与学生错题
+          await prelockUsersAndMistakesForResultSync(tx, {
+            teacherOwnerId: liveBatch.ownerId,
+            studentId: sub.studentId,
+            resultIds: [live.id, ...createdEntries.map((e) => e.row.id)],
+            questionIds: [
+              live.questionId,
+              ...createdEntries.flatMap((e) => [e.row.questionId, e.matchedQ?.questionId]),
+            ],
           });
-          await syncMistake(tx, b.ownerId, row, matchedQ, retiredFigureKeys, retiredCorrectionKeys);
-          await syncReturnedStudentMistake(
-            tx,
-            b.id,
-            sub,
-            row,
-            matchedQ,
+          for (const { row, matchedQ } of createdEntries) {
+            await syncMistake(tx, liveBatch.ownerId, row, matchedQ, retiredFigureKeys, retiredCorrectionKeys);
+            await syncReturnedStudentMistake(
+              tx,
+              liveBatch.id,
+              sub,
+              row,
+              matchedQ,
+              retiredFigureKeys,
+              retiredCorrectionKeys,
+            );
+          }
+
+          const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+          return {
+            rows: createdEntries.map((e) => e.row),
+            oldExportKey,
+            oldExportDetailedKey,
             retiredFigureKeys,
             retiredCorrectionKeys,
-          );
-          createdRows.push(row);
-        }
-        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return {
-          rows: createdRows,
-          oldExportKey,
-          oldExportDetailedKey,
-          retiredFigureKeys,
-          retiredCorrectionKeys,
-          retiredSliceKey,
-        };
-      });
+            retiredSliceKey,
+            batchOwnerId: liveBatch.ownerId,
+          };
+        }),
+      );
       const releasedUndo = invalidateUndoForResult(target.id);
       await cleanupRetiredSlices([
         { key: saved.retiredSliceKey, resultId: target.id },
         ...releasedUndo.slices,
       ]);
       await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndo.figures]);
-      await cleanupMistakeCorrections([...saved.retiredCorrectionKeys, ...releasedUndo.corrections], [b.ownerId]);
+      await cleanupMistakeCorrections(
+        [...saved.retiredCorrectionKeys, ...releasedUndo.corrections],
+        [saved.batchOwnerId],
+      );
       for (const r of saved.rows) await workflow.resultEvent(b.id, r);
       // 先完成全部小问入队及失败补偿，再异步清理旧导出 PDF（清理缓存失败绝不能让小问停留在无任务的 regrading 状态）
       if (req.body.autoRegrade) {
@@ -3266,182 +3321,212 @@ export function gradingRoutes(ctx: Context) {
       if (uniqueIds.size !== req.body.resultIds.length || uniqueIds.size < 2) {
         bad('请至少选择 2 道不同的题目进行合并');
       }
-      const saved = await db.transaction(async (tx) => {
-        const sub = exists(await tx.lock('submissions', req.params.id));
-        requireState(sub.status === 'done', '请等待答卷批改完成后再合并题目');
-        const all = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
-        const positions: number[] = [];
-        const picked: QuestionResult[] = [];
-        for (let i = 0; i < all.length; i++) {
-          if (uniqueIds.has(all[i].id)) {
-            positions.push(i);
-            picked.push(all[i]);
+      const saved = await withLockOrderRetry(() =>
+        db.transaction(async (tx) => {
+          // 严格全局锁序：batches -> submissions -> questionResults(asc) -> users(asc) -> mistakes(asc)
+          const { liveBatch, sub, all } = await lockSubmissionResultsContext(tx, {
+            batchId: b.id,
+            submissionId: req.params.id,
+          });
+          own(a, liveBatch.ownerId);
+          requireState(sub.status === 'done', '请等待答卷批改完成后再合并题目');
+          const positions: number[] = [];
+          const picked: QuestionResult[] = [];
+          for (let i = 0; i < all.length; i++) {
+            if (uniqueIds.has(all[i].id)) {
+              positions.push(i);
+              picked.push(all[i]);
+            }
           }
-        }
-        if (picked.length !== uniqueIds.size) bad('部分题目不存在或不属于当前答卷');
-        for (let i = 1; i < positions.length; i++) {
-          if (positions[i] !== positions[i - 1] + 1) {
-            bad('只能合并相邻连续的题目，请先取消筛选或核对题序');
+          if (picked.length !== uniqueIds.size) bad('部分题目不存在或不属于当前答卷');
+          for (let i = 1; i < positions.length; i++) {
+            if (positions[i] !== positions[i - 1] + 1) {
+              bad('只能合并相邻连续的题目，请先取消筛选或核对题序');
+            }
           }
-        }
-        requireState(picked.every((r) => r.status !== 'regrading'), '所选题目正在重批中，暂不可合并');
-        const targetNo = req.body.questionNo?.trim() || picked[0].questionNo;
-        const normNo = normalizeQuestionNo(targetNo);
-        if (all.some((r) => !uniqueIds.has(r.id) && normalizeQuestionNo(r.questionNo) === normNo)) {
-          bad(`合并后的题号「${targetNo}」与现有题目冲突`);
-        }
-        const [first, ...rest] = picked;
-        const locatedSources = picked.filter((r) => !isUnlocatedMissedResult(r));
-        const mergedPageNorm =
-          locatedSources.length === 0
-            ? { page: first.page, pages: [] as number[], anchorY: null }
-            : normalizeResultPages(
-                locatedSources[0].page,
-                locatedSources.flatMap((r) => (r.pages.length ? r.pages : [r.page])),
-                sub.pageCount,
-                locatedSources[0].anchorY,
-              );
-        const mergedStudentSteps = picked.flatMap((r) => r.studentSteps);
-        if (mergedStudentSteps.length > 60) {
-          bad(`合并后学生手写步骤总数（${mergedStudentSteps.length}）超过上限 60 条，请先精简后再合并`);
-        }
-        const mergedStepsChars = mergedStudentSteps.reduce((sum, s) => sum + s.length, 0);
-        if (mergedStepsChars > STUDENT_STEPS_MAX_TOTAL_CHARS) {
-          bad(
-            `合并后学生手写步骤总字数（${mergedStepsChars}）超过上限 ${STUDENT_STEPS_MAX_TOTAL_CHARS} 字，请先精简后再合并`,
-          );
-        }
-        const mergedStepScores = picked.flatMap((r) => r.stepScores);
-        if (mergedStepScores.length > 30) {
-          bad(`合并后过程分采分点总数（${mergedStepScores.length}）超过上限 30 条，请先精简后再合并`);
-        }
-        const allocatedStepIds = allocateUniqueIds(mergedStepScores.map((step) => step.stepId));
-        const normalizedMergedStepScores = mergedStepScores.map((step, idx) => ({
-          ...step,
-          stepId: allocatedStepIds[idx],
-        }));
-        const mergedStepScoreSum =
-          Math.round(normalizedMergedStepScores.reduce((sum, s) => sum + s.score, 0) * 100) / 100;
-        const maxScore = req.body.maxScore ?? picked.reduce((s, r) => s + r.maxScore, 0);
-        const scoreSum = picked.every((r) => r.score !== null)
-          ? Math.min(maxScore, picked.reduce((s, r) => s + (r.score ?? 0), 0))
-          : null;
-        const verdict =
-          scoreSum === null
-            ? 'review'
-            : scoreSum === maxScore
-              ? 'correct'
-              : scoreSum === 0
-                ? 'wrong'
-                : 'partial';
-        const status = verdict === 'review' ? 'needs_review' : 'ok';
-        // 清理多余题的自动错题并删除多余记录（仅在全部容量校验通过后才删除源题）
-        const retiredFigureKeys: string[] = [];
-        const retiredCorrectionKeys: string[] = [];
-        const retiredSlices: ReleasedSliceEntry[] = [];
-        for (const r of picked) {
-          if (r.answerSliceKey) {
-            retiredSlices.push({ key: r.answerSliceKey, resultId: r.id });
+          requireState(picked.every((r) => r.status !== 'regrading'), '所选题目正在重批中，暂不可合并');
+          const targetNo = req.body.questionNo?.trim() || picked[0].questionNo;
+          const normNo = normalizeQuestionNo(targetNo);
+          if (all.some((r) => !uniqueIds.has(r.id) && normalizeQuestionNo(r.questionNo) === normNo)) {
+            bad(`合并后的题号「${targetNo}」与现有题目冲突`);
           }
-        }
-        const mergedAnswerRegions: QuestionResult['answerRegions'] = [];
-        const seenRegionKeys = new Set<string>();
-        for (const r of picked) {
-          for (const reg of r.answerRegions ?? []) {
-            const rk = `${reg.page}:${reg.bbox.join(',')}:${reg.kind}`;
-            if (seenRegionKeys.has(rk)) continue;
-            seenRegionKeys.add(rk);
-            mergedAnswerRegions.push(reg);
+          const [first, ...rest] = picked;
+          const locatedSources = picked.filter((r) => !isUnlocatedMissedResult(r));
+          const mergedPageNorm =
+            locatedSources.length === 0
+              ? { page: first.page, pages: [] as number[], anchorY: null }
+              : normalizeResultPages(
+                  locatedSources[0].page,
+                  locatedSources.flatMap((r) => (r.pages.length ? r.pages : [r.page])),
+                  sub.pageCount,
+                  locatedSources[0].anchorY,
+                );
+          const mergedStudentSteps = picked.flatMap((r) => r.studentSteps);
+          if (mergedStudentSteps.length > 60) {
+            bad(`合并后学生手写步骤总数（${mergedStudentSteps.length}）超过上限 60 条，请先精简后再合并`);
+          }
+          const mergedStepsChars = mergedStudentSteps.reduce((sum, s) => sum + s.length, 0);
+          if (mergedStepsChars > STUDENT_STEPS_MAX_TOTAL_CHARS) {
+            bad(
+              `合并后学生手写步骤总字数（${mergedStepsChars}）超过上限 ${STUDENT_STEPS_MAX_TOTAL_CHARS} 字，请先精简后再合并`,
+            );
+          }
+          const mergedStepScores = picked.flatMap((r) => r.stepScores);
+          if (mergedStepScores.length > 30) {
+            bad(`合并后过程分采分点总数（${mergedStepScores.length}）超过上限 30 条，请先精简后再合并`);
+          }
+          const allocatedStepIds = allocateUniqueIds(mergedStepScores.map((step) => step.stepId));
+          const normalizedMergedStepScores = mergedStepScores.map((step, idx) => ({
+            ...step,
+            stepId: allocatedStepIds[idx],
+          }));
+          const mergedStepScoreSum =
+            Math.round(normalizedMergedStepScores.reduce((sum, s) => sum + s.score, 0) * 100) / 100;
+          const maxScore = req.body.maxScore ?? picked.reduce((s, r) => s + r.maxScore, 0);
+          const scoreSum = picked.every((r) => r.score !== null)
+            ? Math.min(maxScore, picked.reduce((s, r) => s + (r.score ?? 0), 0))
+            : null;
+          const verdict =
+            scoreSum === null
+              ? 'review'
+              : scoreSum === maxScore
+                ? 'correct'
+                : scoreSum === 0
+                  ? 'wrong'
+                  : 'partial';
+          const status = verdict === 'review' ? 'needs_review' : 'ok';
+          const retiredFigureKeys: string[] = [];
+          const retiredCorrectionKeys: string[] = [];
+          const retiredSlices: ReleasedSliceEntry[] = [];
+          for (const r of picked) {
+            if (r.answerSliceKey) {
+              retiredSlices.push({ key: r.answerSliceKey, resultId: r.id });
+            }
+          }
+          const mergedAnswerRegions: QuestionResult['answerRegions'] = [];
+          const seenRegionKeys = new Set<string>();
+          for (const r of picked) {
+            for (const reg of r.answerRegions ?? []) {
+              const rk = `${reg.page}:${reg.bbox.join(',')}:${reg.kind}`;
+              if (seenRegionKeys.has(rk)) continue;
+              seenRegionKeys.add(rk);
+              mergedAnswerRegions.push(reg);
+              if (mergedAnswerRegions.length >= 20) break;
+            }
             if (mergedAnswerRegions.length >= 20) break;
           }
-          if (mergedAnswerRegions.length >= 20) break;
-        }
-        for (const r of rest) {
-          await syncMistake(
-            tx,
-            b.ownerId,
-            { ...r, verdict: 'correct' },
-            undefined,
-            retiredFigureKeys,
-            retiredCorrectionKeys,
-          );
-          await removeStudentMistakesForResult(
-            tx,
-            sub,
-            b.ownerId,
-            r,
-            retiredFigureKeys,
-            retiredCorrectionKeys,
-          );
-          await tx.remove('questionResults', r.id);
-        }
-        const qs = b.paperId ? await tx.list('paperQuestions', { paperId: b.paperId }) : [];
-        const matchedQ = qs.find((q) => normalizeQuestionNo(q.no) === normNo);
-        const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
-        const merged = await tx.put('questionResults', {
-          ...first,
-          questionNo: targetNo,
-          paperQuestionId: matchedQ?.id ?? first.paperQuestionId,
-          questionId: matchedQ?.questionId ?? first.questionId,
-          paperItemId: linkedItem?.id ?? first.paperItemId,
-          page: mergedPageNorm.page,
-          pages: mergedPageNorm.pages,
-          anchorY: mergedPageNorm.anchorY,
-          answerRegions: mergedAnswerRegions,
-          answerSliceKey: null,
-          maxScore,
-          score: scoreSum,
-          verdict,
-          status,
-          studentAnswerLatex: picked
-            .map((r) => r.studentAnswerLatex)
-            .filter(Boolean)
-            .join('\n'),
-          studentSteps: mergedStudentSteps,
-          stepScores: normalizedMergedStepScores,
-          stepScoresOverridden:
-            normalizedMergedStepScores.length > 0 &&
-            (picked.some((r) => r.stepScoresOverridden) ||
-              picked.some((r) => r.stepScores.length === 0 && (r.score === null || r.score > 0 || r.maxScore > 0)) ||
-              scoreSum === null ||
-              Math.abs(scoreSum - mergedStepScoreSum) > 0.01),
-          errorTag: verdict === 'correct' ? null : (picked.find((r) => r.errorTag)?.errorTag ?? null),
-          comment: picked
-            .map((r) => r.comment)
-            .filter(Boolean)
-            .join('；'),
-          wrongExcerptLatex: picked.map((r) => r.wrongExcerptLatex).filter(Boolean).join('\n') || null,
-          recheck: null,
-          teacherOverridden: true,
-          updatedAt: nextUpdatedAt(first.updatedAt),
-        });
-        await syncMistake(tx, b.ownerId, merged, matchedQ, retiredFigureKeys, retiredCorrectionKeys);
-        await syncReturnedStudentMistake(
-          tx,
-          b.id,
-          sub,
-          merged,
-          matchedQ,
-          retiredFigureKeys,
-          retiredCorrectionKeys,
-        );
-        // 重新紧凑编号 orderIndex
-        const remaining = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
-        for (const [idx, row] of remaining.entries()) {
-          if (row.orderIndex !== idx) {
-            await tx.put('questionResults', { ...row, orderIndex: idx, updatedAt: nextUpdatedAt(row.updatedAt) });
+
+          const qs = liveBatch.paperId
+            ? await tx.list('paperQuestions', { paperId: liveBatch.paperId })
+            : [];
+          const matchedQ = qs.find((q) => normalizeQuestionNo(q.no) === normNo);
+          const linkedItem = matchedQ ? await tx.get('paperItems', matchedQ.id) : undefined;
+
+          // 先完成被保留行合并写入与其余行 orderIndex 重排（全部 questionResults 行锁已于入口按升序持有）
+          const merged = await tx.put('questionResults', {
+            ...first,
+            questionNo: targetNo,
+            paperQuestionId: matchedQ?.id ?? first.paperQuestionId,
+            questionId: matchedQ?.questionId ?? first.questionId,
+            paperItemId: linkedItem?.id ?? first.paperItemId,
+            page: mergedPageNorm.page,
+            pages: mergedPageNorm.pages,
+            anchorY: mergedPageNorm.anchorY,
+            answerRegions: mergedAnswerRegions,
+            answerSliceKey: null,
+            maxScore,
+            score: scoreSum,
+            verdict,
+            status,
+            studentAnswerLatex: picked
+              .map((r) => r.studentAnswerLatex)
+              .filter(Boolean)
+              .join('\n'),
+            studentSteps: mergedStudentSteps,
+            stepScores: normalizedMergedStepScores,
+            stepScoresOverridden:
+              normalizedMergedStepScores.length > 0 &&
+              (picked.some((r) => r.stepScoresOverridden) ||
+                picked.some(
+                  (r) => r.stepScores.length === 0 && (r.score === null || r.score > 0 || r.maxScore > 0),
+                ) ||
+                scoreSum === null ||
+                Math.abs(scoreSum - mergedStepScoreSum) > 0.01),
+            errorTag: verdict === 'correct' ? null : (picked.find((r) => r.errorTag)?.errorTag ?? null),
+            comment: picked
+              .map((r) => r.comment)
+              .filter(Boolean)
+              .join('；'),
+            wrongExcerptLatex: picked.map((r) => r.wrongExcerptLatex).filter(Boolean).join('\n') || null,
+            recheck: null,
+            teacherOverridden: true,
+            updatedAt: nextUpdatedAt(first.updatedAt),
+          });
+
+          const restIdSet = new Set(rest.map((r) => r.id));
+          const remainingAfterMerge = all
+            .filter((r) => !restIdSet.has(r.id))
+            .map((r) => (r.id === merged.id ? merged : r))
+            .sort(byOrder);
+          for (const [idx, row] of remainingAfterMerge.entries()) {
+            if (row.orderIndex !== idx) {
+              await tx.put('questionResults', {
+                ...row,
+                orderIndex: idx,
+                updatedAt: nextUpdatedAt(row.updatedAt),
+              });
+            }
           }
-        }
-        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-        return {
-          row: merged,
-          oldExportKey,
-          oldExportDetailedKey,
-          retiredFigureKeys,
-          retiredCorrectionKeys,
-          retiredSlices,
-        };
-      });
+
+          // 统一按 users(asc) -> mistakes(asc) 预锁后再清理多余题错题并同步合并结果错题
+          await prelockUsersAndMistakesForResultSync(tx, {
+            teacherOwnerId: liveBatch.ownerId,
+            studentId: sub.studentId,
+            resultIds: picked.map((r) => r.id),
+            questionIds: [...picked.map((r) => r.questionId), matchedQ?.questionId],
+          });
+          for (const r of rest) {
+            await syncMistake(
+              tx,
+              liveBatch.ownerId,
+              { ...r, verdict: 'correct' },
+              undefined,
+              retiredFigureKeys,
+              retiredCorrectionKeys,
+            );
+            await removeStudentMistakesForResult(
+              tx,
+              sub,
+              liveBatch.ownerId,
+              r,
+              retiredFigureKeys,
+              retiredCorrectionKeys,
+            );
+            await tx.remove('questionResults', r.id);
+          }
+          await syncMistake(tx, liveBatch.ownerId, merged, matchedQ, retiredFigureKeys, retiredCorrectionKeys);
+          await syncReturnedStudentMistake(
+            tx,
+            liveBatch.id,
+            sub,
+            merged,
+            matchedQ,
+            retiredFigureKeys,
+            retiredCorrectionKeys,
+          );
+
+          const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+          return {
+            row: merged,
+            oldExportKey,
+            oldExportDetailedKey,
+            retiredFigureKeys,
+            retiredCorrectionKeys,
+            retiredSlices,
+            batchOwnerId: liveBatch.ownerId,
+          };
+        }),
+      );
       const releasedUndoFigures: string[] = [];
       const releasedUndoCorrections: string[] = [];
       const releasedUndoSlices: ReleasedSliceEntry[] = [];
@@ -3457,7 +3542,7 @@ export function gradingRoutes(ctx: Context) {
       await cleanupMistakeFigures([...saved.retiredFigureKeys, ...releasedUndoFigures]);
       await cleanupMistakeCorrections(
         [...saved.retiredCorrectionKeys, ...releasedUndoCorrections],
-        [b.ownerId],
+        [saved.batchOwnerId],
       );
       return saved.row;
     },
@@ -3466,39 +3551,68 @@ export function gradingRoutes(ctx: Context) {
     const a = await teacher(req),
       target = exists(await db.get('questionResults', req.params.resultId)),
       { b } = await readSub(a, target.submissionId);
-    const cleaned = await db.transaction(async (tx) => {
-      const sub = exists(await tx.lock('submissions', target.submissionId));
-      const live = exists(await tx.lock('questionResults', target.id));
-      requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
-      const retiredFigureKeys: string[] = [];
-      const retiredCorrectionKeys: string[] = [];
-      const retiredSliceKey = live.answerSliceKey;
-      await syncMistake(
-        tx,
-        b.ownerId,
-        { ...live, verdict: 'correct' },
-        undefined,
-        retiredFigureKeys,
-        retiredCorrectionKeys,
-      );
-      await removeStudentMistakesForResult(
-        tx,
-        sub,
-        b.ownerId,
-        live,
-        retiredFigureKeys,
-        retiredCorrectionKeys,
-      );
-      await tx.remove('questionResults', live.id);
-      const remaining = (await tx.list('questionResults', { submissionId: sub.id })).sort(byOrder);
-      for (const [idx, row] of remaining.entries()) {
-        if (row.orderIndex !== idx) {
-          await tx.put('questionResults', { ...row, orderIndex: idx, updatedAt: nextUpdatedAt(row.updatedAt) });
+    const cleaned = await withLockOrderRetry(() =>
+      db.transaction(async (tx) => {
+        // 严格全局锁序：batches -> submissions -> questionResults(asc) -> users(asc) -> mistakes(asc)
+        const { liveBatch, sub, all } = await lockSubmissionResultsContext(tx, {
+          batchId: b.id,
+          submissionId: target.submissionId,
+        });
+        own(a, liveBatch.ownerId);
+        const live = exists(all.find((x) => x.id === target.id));
+        requireState(sub.status === 'done' && live.status !== 'regrading', '本题正在处理中');
+        const retiredFigureKeys: string[] = [];
+        const retiredCorrectionKeys: string[] = [];
+        const retiredSliceKey = live.answerSliceKey;
+
+        // 先对保留行重排 orderIndex（全部 questionResults 锁已于入口按升序持有，绝不出现 mistakes -> questionResults 逆序）
+        const remaining = all.filter((row) => row.id !== live.id).sort(byOrder);
+        for (const [idx, row] of remaining.entries()) {
+          if (row.orderIndex !== idx) {
+            await tx.put('questionResults', {
+              ...row,
+              orderIndex: idx,
+              updatedAt: nextUpdatedAt(row.updatedAt),
+            });
+          }
         }
-      }
-      const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
-      return { oldExportKey, oldExportDetailedKey, retiredFigureKeys, retiredCorrectionKeys, retiredSliceKey };
-    });
+
+        // 统一按 users(asc) -> mistakes(asc) 预锁后再清理关联错题并删除目标结果行
+        await prelockUsersAndMistakesForResultSync(tx, {
+          teacherOwnerId: liveBatch.ownerId,
+          studentId: sub.studentId,
+          resultIds: [live.id],
+          questionIds: [live.questionId],
+        });
+        await syncMistake(
+          tx,
+          liveBatch.ownerId,
+          { ...live, verdict: 'correct' },
+          undefined,
+          retiredFigureKeys,
+          retiredCorrectionKeys,
+        );
+        await removeStudentMistakesForResult(
+          tx,
+          sub,
+          liveBatch.ownerId,
+          live,
+          retiredFigureKeys,
+          retiredCorrectionKeys,
+        );
+        await tx.remove('questionResults', live.id);
+
+        const { oldExportKey, oldExportDetailedKey } = await recompute(tx, sub);
+        return {
+          oldExportKey,
+          oldExportDetailedKey,
+          retiredFigureKeys,
+          retiredCorrectionKeys,
+          retiredSliceKey,
+          batchOwnerId: liveBatch.ownerId,
+        };
+      }),
+    );
     const releasedUndo = invalidateUndoForResult(target.id);
     await deleteExportKeys(cleaned.oldExportKey, cleaned.oldExportDetailedKey);
     await cleanupRetiredSlices([
@@ -3506,7 +3620,10 @@ export function gradingRoutes(ctx: Context) {
       ...releasedUndo.slices,
     ]);
     await cleanupMistakeFigures([...cleaned.retiredFigureKeys, ...releasedUndo.figures]);
-    await cleanupMistakeCorrections([...cleaned.retiredCorrectionKeys, ...releasedUndo.corrections], [b.ownerId]);
+    await cleanupMistakeCorrections(
+      [...cleaned.retiredCorrectionKeys, ...releasedUndo.corrections],
+      [cleaned.batchOwnerId],
+    );
     return reply.code(204).send();
   });
 }

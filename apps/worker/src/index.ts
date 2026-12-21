@@ -10,6 +10,7 @@ export * from './runtime.js';
 export * from './transport.js';
 export * from './results.js';
 export * from './question-history.js';
+export * from './spatialProvenance.js';
 export * from './vectors.js';
 
 export const DEFAULT_STALE_JOB_LEASE_MS = 15 * 60_000;
@@ -354,4 +355,67 @@ export async function recoverQueuedJobs(
       });
     }
   }
+}
+
+export interface WorkerRecoveryBootstrapOptions {
+  db: Repositories;
+  dispatcher: Dispatcher & { isJobActive(job: Job): Promise<boolean> };
+  events?: Events;
+  waitWorkerReady?: () => Promise<void>;
+  staleSweepIntervalMs?: number;
+  postStallFollowUpMs?: number;
+  onSweepError?: (err: unknown) => void;
+}
+
+/**
+ * Worker 启动恢复与稳态僵尸巡检编排（修复 P1-7）：
+ * 1. 先等待 BullMQ Worker 就绪并接管 stalled 检查，再执行首轮 recoverQueuedJobs；
+ * 2. 在 35 秒后的 post-stall 补扫及每 2 分钟稳态巡检中均持续注入 isJobActive，
+ *    彻底消除 OOM/SIGKILL 重启后僵尸任务卡死 15 分钟的窗口。
+ */
+export async function bootstrapWorkerRecovery(opts: WorkerRecoveryBootstrapOptions): Promise<{
+  stop: () => void;
+}> {
+  const {
+    db,
+    dispatcher,
+    events,
+    waitWorkerReady,
+    staleSweepIntervalMs = 2 * 60_000,
+    postStallFollowUpMs = 35_000,
+    onSweepError = (err) => {
+      console.error('Stale job lease sweep failed:', err instanceof Error ? err.message : err);
+    },
+  } = opts;
+
+  if (waitWorkerReady) {
+    await waitWorkerReady();
+  }
+
+  const probeActive = (job: Job) => dispatcher.isJobActive(job);
+  await recoverQueuedJobs(db, dispatcher, {
+    events,
+    isJobActive: probeActive,
+  });
+
+  let stopped = false;
+  const runSweep = () => {
+    if (stopped) return;
+    void reclaimStaleJobs(db, { events, isJobActive: probeActive }).catch(onSweepError);
+  };
+
+  const followUpTimer =
+    postStallFollowUpMs > 0 ? setTimeout(runSweep, postStallFollowUpMs) : undefined;
+  followUpTimer?.unref();
+
+  const sweepTimer = setInterval(runSweep, staleSweepIntervalMs);
+  sweepTimer.unref();
+
+  return {
+    stop() {
+      stopped = true;
+      if (followUpTimer) clearTimeout(followUpTimer);
+      clearInterval(sweepTimer);
+    },
+  };
 }

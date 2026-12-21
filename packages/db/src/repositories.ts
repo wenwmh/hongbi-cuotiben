@@ -8,6 +8,12 @@ import type {
   batchSummary,
   z,
 } from '@hongbi/schema';
+import type {
+  AdminOverviewDbStats,
+  AdminUserAiUsage,
+  AdminUserDbStats,
+} from './admin-stats.js';
+export type { AdminOverviewDbStats, AdminUserAiUsage, AdminUserDbStats };
 export type Entity = keyof Entities;
 export type Filter<K extends Entity> = Partial<Entities[K]>;
 export type SearchTable = 'questions' | 'paperQuestions' | 'mistakes';
@@ -91,6 +97,8 @@ export interface Repositories {
   studentMistakes?(filter: StudentMistakeQueryFilter): Promise<StudentMistakeView[]>;
   browseMistakes?(filter: MistakeBrowseFilter): Promise<Entities['mistakes'][]>;
   assignmentSummaries?(filter: Pick<Filter<'assignments'>, 'ownerId' | 'classId' | 'batchId'>): Promise<AssignmentSummaryView[]>;
+  adminOverviewStats?(): Promise<AdminOverviewDbStats>;
+  adminUserStats?(): Promise<Map<string, AdminUserDbStats>>;
   get<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lock<K extends Entity>(table: K, id: string): Promise<Entities[K] | undefined>;
   lockQuestionFingerprint(ownerId: string, fingerprint: string): Promise<void>;

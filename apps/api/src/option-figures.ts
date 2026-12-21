@@ -16,10 +16,13 @@ import type {
   QuestionPart,
   StructuredOption,
 } from '@hongbi/schema';
+import { readImageDimensions } from '@hongbi/pi-grader';
 import {
   byOrder,
   cleanupRetiredQuestionFigureKeys,
   cropPageFigure,
+  ensurePaperDocumentPage,
+  upsertSpatialRegion,
 } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import {
@@ -499,6 +502,11 @@ export function optionFigureRoutes(ctx: Context) {
       entity: T,
       retired: Set<string>,
     ) => FigureMutationPatch;
+    afterUpdate?: (
+      tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+      updated: PaperQuestion,
+      stamp: string,
+    ) => Promise<void>;
   }): Promise<{ updated: PaperQuestion; retiredKeys: string[] }> {
     return withLockOrderRetry(() =>
       db.transaction(async (tx) => {
@@ -634,7 +642,12 @@ export function optionFigureRoutes(ctx: Context) {
           });
         }
 
-        return { updated: exists(updatedLiveQ), retiredKeys: [...retired] };
+        const finalUpdated = exists(updatedLiveQ);
+        if (opts.afterUpdate) {
+          await opts.afterUpdate(tx, finalUpdated, stamp);
+        }
+
+        return { updated: finalUpdated, retiredKeys: [...retired] };
       }),
     );
   }
@@ -713,6 +726,7 @@ export function optionFigureRoutes(ctx: Context) {
         ? `questions/${existingQ.questionId}/figures/opt-${safeOpt}-${randomUUID()}.jpg`
         : `papers/${p.id}/questions/${existingQ.id}/figures/opt-${safeOpt}-${randomUUID()}.jpg`;
       await storage.put(nextFigureKey, cropped);
+      const pageDims = (await readImageDimensions(pageBuf)) ?? { width: 1600, height: 2263 };
 
       let saved: PaperQuestion;
       let retiredKeys: string[] = [];
@@ -794,6 +808,34 @@ export function optionFigureRoutes(ctx: Context) {
               parts: entityParts,
               contentFingerprint: fp,
             };
+          },
+          afterUpdate: async (tx, updatedPq, stamp) => {
+            const docPage = await ensurePaperDocumentPage(tx, {
+              paperId: p.id,
+              pageIndex: req.body.page,
+              widthPx: pageDims.width,
+              heightPx: pageDims.height,
+              fullImageKey: pageKey('paper', p.id, req.body.page, 'full'),
+              previewImageKey: pageKey('paper', p.id, req.body.page, 'preview'),
+              at: stamp,
+            });
+            await upsertSpatialRegion(
+              tx,
+              {
+                documentPageId: docPage.id,
+                targetType: req.body.partId ? 'part_option_figure' : 'option_figure',
+                targetId: updatedPq.questionId ?? updatedPq.id,
+                subKey: req.body.partId ? `${req.body.partId}:${normOptKey}` : normOptKey,
+                bboxNorm: req.body.bbox,
+                rawReportedPage: req.body.page,
+                cropImageKey: nextFigureKey,
+                cropMode: 'option',
+                origin: 'teacher_manual',
+                verificationStatus: 'verified',
+                verificationNote: '',
+              },
+              stamp,
+            );
           },
         });
         saved = txResult.updated;

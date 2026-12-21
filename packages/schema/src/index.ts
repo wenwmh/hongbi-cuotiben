@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { normalizeQuestionNo } from './questionNo.js';
+import { documentPage, spatialRegion } from './spatial.js';
 export { z, normalizeQuestionNo };
 export * from './mistakeCluster.js';
+export * from './spatial.js';
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export function allocateUniqueIds(
   rawIds: readonly (string | undefined)[],
@@ -1832,6 +1834,8 @@ export const entities = {
   assignmentSubmissions: assignmentSubmission,
   topics: topic,
   mistakes: mistake,
+  documentPages: documentPage,
+  spatialRegions: spatialRegion,
 };
 export type Entities = { [K in keyof typeof entities]: z.output<(typeof entities)[K]> };
 export type EntityInput<K extends keyof Entities> = z.input<(typeof entities)[K]>;

@@ -861,12 +861,23 @@ async function runCoreSuite(usePg: boolean) {
   expect(patchToWritten.statusCode).toBe(200);
   expect(storage.has(unlinkedOptKey)).toBe(false);
 
-  const splitOptKey = `papers/${paper1Id}/questions/split/figures/opt-A-split.png`;
+  // Splitting on paper1Id (which has a published batch / open assignment) must be blocked with 409 (Track 2 P0-1)
+  const blockedSplitRes = await env.t1('POST', `/paper-questions/${legacyPqId}/split`, {
+    parts: [
+      { no: '98(1)', kind: 'written', maxScore: 2, stemLatex: '拆问1' },
+      { no: '98(2)', kind: 'written', maxScore: 2, stemLatex: '拆问2' },
+    ],
+  });
+  expect(blockedSplitRes.statusCode).toBe(409);
+
+  // Splitting an unlinked paperQuestion on idle paper2Id retires old option figures cleanly
+  const splitOptKey = `papers/${paper2Id}/questions/split/figures/opt-A-split.png`;
   storage.set(splitOptKey, PNG_OPT_A);
   const splitPqId = randomUUID();
   await db.put('paperQuestions', {
     ...(await db.get('paperQuestions', legacyPqId))!,
     id: splitPqId,
+    paperId: paper2Id,
     questionId: null,
     orderIndex: 8,
     no: '96',

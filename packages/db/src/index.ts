@@ -16,6 +16,7 @@ import type {
 } from '@hongbi/schema';
 import { Conflict } from './repositories.js';
 import { keywordSql } from './keyword.js';
+import { queryAdminOverviewStats, queryAdminUserStats } from './admin-stats.js';
 import type {
   Entity,
   Filter,
@@ -1109,47 +1110,45 @@ export class PgRepositories implements Repositories {
       total,
     };
   }
-  async isFigureKeyReferencedInJsonb(key: string): Promise<boolean> {
-    const qRes = await this.query(
-      `SELECT 1 FROM questions
-       WHERE (
-         (structured_options <> '[]'::jsonb AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(structured_options) elem
-           WHERE elem->>'figureImageKey' = $1
-         ))
-         OR (parts <> '[]'::jsonb AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(parts) part
-           WHERE part->>'figureImageKey' = $1
-              OR (part ? 'structuredOptions' AND EXISTS (
-                SELECT 1 FROM jsonb_array_elements(part->'structuredOptions') opt
-                WHERE opt->>'figureImageKey' = $1
-              ))
-         ))
-       )
-       LIMIT 1`,
-      [key],
-    );
-    if (qRes.rows.length > 0) return true;
-    const pqRes = await this.query(
-      `SELECT 1 FROM paper_questions
-       WHERE (
-         (structured_options <> '[]'::jsonb AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(structured_options) elem
-           WHERE elem->>'figureImageKey' = $1
-         ))
-         OR (parts <> '[]'::jsonb AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(parts) part
-           WHERE part->>'figureImageKey' = $1
-              OR (part ? 'structuredOptions' AND EXISTS (
-                SELECT 1 FROM jsonb_array_elements(part->'structuredOptions') opt
-                WHERE opt->>'figureImageKey' = $1
-              ))
-         ))
-       )
-       LIMIT 1`,
-      [key],
-    );
-    return pqRes.rows.length > 0;
+  async adminOverviewStats() {
+    return queryAdminOverviewStats((sql, params) => this.query(sql, params));
+  }
+  async adminUserStats() {
+    return queryAdminUserStats((sql, params) => this.query(sql, params));
+  }
+  async isFigureKeyReferencedInJsonb(key: string, ownerId?: string): Promise<boolean> {
+    const optNeedle = JSON.stringify([{ figureImageKey: key }]);
+    const partOptNeedle = JSON.stringify([{ structuredOptions: [{ figureImageKey: key }] }]);
+    const checkScope = async (scopedOwnerId?: string): Promise<boolean> => {
+      const ownerClause = scopedOwnerId ? 'owner_id = $3 AND ' : '';
+      const params = scopedOwnerId ? [optNeedle, partOptNeedle, scopedOwnerId] : [optNeedle, partOptNeedle];
+      const qRes = await this.query(
+        `SELECT 1 FROM questions
+         WHERE ${ownerClause}(
+           structured_options @> $1::jsonb
+           OR parts @> $1::jsonb
+           OR parts @> $2::jsonb
+         )
+         LIMIT 1`,
+        params,
+      );
+      if (qRes.rows.length > 0) return true;
+      const pqRes = await this.query(
+        `SELECT 1 FROM paper_questions
+         WHERE ${ownerClause}(
+           structured_options @> $1::jsonb
+           OR parts @> $1::jsonb
+           OR parts @> $2::jsonb
+         )
+         LIMIT 1`,
+        params,
+      );
+      return pqRes.rows.length > 0;
+    };
+    if (ownerId && (await checkScope(ownerId))) {
+      return true;
+    }
+    return checkScope();
   }
   close() {
     return this.pool.end();
@@ -1258,25 +1257,46 @@ export async function listQuestionsPage(
 export async function isFigureKeyReferencedInJsonb(
   db: Repositories,
   key: string,
+  ownerId?: string,
 ): Promise<boolean> {
   if (db instanceof PgRepositories) {
-    return db.isFigureKeyReferencedInJsonb(key);
+    return db.isFigureKeyReferencedInJsonb(key, ownerId);
   }
   const hasKeyInRow = (row: Partial<Pick<Entities['questions'], 'structuredOptions' | 'parts'>>) =>
     (row.structuredOptions ?? []).some((o) => o.figureImageKey === key) ||
     (row.parts ?? []).some(
       (p) => p.figureImageKey === key || p.structuredOptions.some((o) => o.figureImageKey === key),
     );
+  if (ownerId) {
+    const ownerQuestions = await listLite(db, 'questions', { ownerId });
+    if (ownerQuestions.some(hasKeyInRow)) return true;
+    const ownerPqs = await listLite(db, 'paperQuestions', { ownerId });
+    if (ownerPqs.some(hasKeyInRow)) return true;
+  }
   const questions = await listLite(db, 'questions');
   if (questions.some(hasKeyInRow)) return true;
   const paperQuestions = await listLite(db, 'paperQuestions');
   return paperQuestions.some(hasKeyInRow);
 }
-export const pgFromEnv = (env = process.env) =>
-  new PgRepositories(
-    new pg.Pool({
-      max: 25,
-      connectionTimeoutMillis: 5000,
-      ...databaseConfig(env),
-    }),
-  );
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+export function pgPoolConfigFromEnv(env = process.env): pg.PoolConfig {
+  return {
+    max: parsePositiveIntEnv(env.PG_POOL_MAX, 25),
+    connectionTimeoutMillis: parsePositiveIntEnv(env.PG_CONNECT_TIMEOUT_MS, 5000),
+    statement_timeout: parsePositiveIntEnv(
+      env.PG_STATEMENT_TIMEOUT_MS ?? env.STATEMENT_TIMEOUT_MS,
+      60_000,
+    ),
+    lock_timeout: parsePositiveIntEnv(env.PG_LOCK_TIMEOUT_MS ?? env.LOCK_TIMEOUT_MS, 15_000),
+    idle_in_transaction_session_timeout: parsePositiveIntEnv(
+      env.PG_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS ?? env.PG_IDLE_IN_TX_TIMEOUT_MS,
+      60_000,
+    ),
+    ...databaseConfig(env),
+  };
+}
+export const pgFromEnv = (env = process.env) => new PgRepositories(new pg.Pool(pgPoolConfigFromEnv(env)));

@@ -472,6 +472,23 @@ export async function buildApi(opts: ApiOptions) {
   });
   app.get(prefix + '/admin/users', async (req) => {
     await admin(req);
+    if (db.adminUserStats) {
+      const [users, statsByUser] = await Promise.all([db.list('users'), db.adminUserStats()]);
+      return users.map((a) => {
+        const dbStats = statsByUser.get(a.id);
+        const aux = auxAiUsageByUser.get(a.id);
+        return {
+          ...user.parse(a),
+          stats: {
+            batches: dbStats?.batches ?? 0,
+            submissions: dbStats?.submissions ?? 0,
+            mistakes: dbStats?.mistakes ?? 0,
+            totalTokens: (dbStats?.totalTokens ?? 0) + (aux?.totalTokens ?? 0),
+            estimatedCostUsd: (dbStats?.estimatedCostUsd ?? 0) + (aux?.estimatedCostUsd ?? 0),
+          },
+        };
+      });
+    }
     const [users, batches, submissions, results, mistakes] = await Promise.all([
       db.list('users'),
       db.list('batches'),
@@ -558,7 +575,8 @@ export async function buildApi(opts: ApiOptions) {
       schema: { body: z.strictObject({ data: z.base64().min(4).max(21_000_000) }) },
     },
     async (req) => {
-      await teacher(req);
+      const a = await teacher(req);
+      limitUpload(a.id);
       const buf = Buffer.from(req.body.data, 'base64');
       if (buf.length > 15_000_000) bad('Word 文件不能超过 15 MB');
       try {

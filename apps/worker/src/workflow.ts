@@ -73,6 +73,12 @@ import {
   shouldPersistAnswerSlice,
 } from './answerSlice.js';
 import {
+  replaceQuestionSpatialRegions,
+  upsertDocumentPages,
+  type RenderedDocumentPageMeta,
+  type SpatialRegionSpec,
+} from './spatialProvenance.js';
+import {
   byOrder,
   cleanupRetiredMistakeCorrectionKeys,
   cleanupRetiredMistakeFigureKeys,
@@ -466,23 +472,41 @@ export class Workflow {
       data: useFull ? (p.full ?? p.preview) : p.preview,
     }));
   }
-  private async render(
+  private async renderWithMeta(
     files: Submission['sourceFiles'],
     target?: { type: 'submission' | 'paper'; id: string },
     resolution: 'preview' | 'full' = 'preview',
-  ) {
-    const { py, storage } = this.deps,
-      pages: PageImage[] = [],
-      written: string[] = [];
-    let bytes = 0;
+  ): Promise<{ pages: PageImage[]; pageMetas: RenderedDocumentPageMeta[] }> {
+    const { py, storage } = this.deps;
+    const rawCollected: Array<{
+      page: number;
+      preview: string;
+      full?: string;
+      meta: RenderedDocumentPageMeta;
+    }> = [];
+    const written: string[] = [];
+    let useFull = resolution === 'full';
+    let fullBytes = 0;
+    let previewBytes = 0;
+    const FULL_RES_PAGE_BUDGET_BYTES = 64_000_000;
     try {
-      for (const file of files) {
+      for (let fileIdx = 0; fileIdx < files.length; fileIdx++) {
+        const file = files[fileIdx];
         const rendered = await py.render(await storage.get(file.key, DOCUMENT_BYTES), file.mime);
         for (const img of rendered.pages) {
-          const page = pages.length + 1;
-          const chosen = resolution === 'full' ? img.full || img.preview : img.preview;
-          bytes += chosen.length;
-          if (page > 200 || bytes > 128_000_000) throw new Error('原卷超出渲染预算');
+          const page = rawCollected.length + 1;
+          previewBytes += img.preview.length;
+          if (page > 200 || previewBytes > 128_000_000) throw new Error('原卷超出渲染预算');
+          if (useFull) {
+            const candidate = img.full || img.preview;
+            fullBytes += candidate.length;
+            if (fullBytes > FULL_RES_PAGE_BUDGET_BYTES) {
+              useFull = false;
+              for (const prev of rawCollected) delete prev.full;
+            }
+          }
+          const fullImageKey = target ? pageKey(target.type, target.id, page, 'full') : '';
+          const previewImageKey = target ? pageKey(target.type, target.id, page, 'preview') : '';
           if (target) {
             for (const res of ['preview', 'full'] as const) {
               const raw = img[res];
@@ -492,14 +516,43 @@ export class Workflow {
               await storage.put(key, Buffer.from(raw, 'base64'));
             }
           }
-          pages.push({ page, data: chosen });
+          rawCollected.push({
+            page,
+            preview: img.preview,
+            ...(useFull ? { full: img.full || img.preview } : {}),
+            meta: {
+              pageIndex: page,
+              sourceFileIndex: fileIdx,
+              sourcePageNo: img.page,
+              widthPx: img.width,
+              heightPx: img.height,
+              rotationDeg: img.rotation,
+              pdfMatrix: img.matrix,
+              fullImageKey: fullImageKey || previewImageKey,
+              previewImageKey: previewImageKey || fullImageKey,
+            },
+          });
         }
       }
-      return pages;
+      return {
+        pages: rawCollected.map((p) => ({
+          page: p.page,
+          data: useFull ? (p.full ?? p.preview) : p.preview,
+        })),
+        pageMetas: rawCollected.map((p) => p.meta),
+      };
     } catch (e) {
       await Promise.allSettled(written.map((k) => storage.delete(k)));
       throw e;
     }
+  }
+  private async render(
+    files: Submission['sourceFiles'],
+    target?: { type: 'submission' | 'paper'; id: string },
+    resolution: 'preview' | 'full' = 'preview',
+  ) {
+    const { pages } = await this.renderWithMeta(files, target, resolution);
+    return pages;
   }
   private async renderPaperAnswers(files: Submission['sourceFiles']): Promise<PageImage[]> {
     if (!files.length) return [];
@@ -2208,7 +2261,24 @@ export class Workflow {
       const visualAnswers = p.answerFiles.filter(
         (f): f is Submission['sourceFiles'][number] => f.mime !== DOCX_MIME,
       );
-      const pages = await this.render(visualSources, { type: 'paper', id });
+      const { pages, pageMetas } = await this.renderWithMeta(
+        visualSources,
+        { type: 'paper', id },
+        'full',
+      );
+      if (pageMetas.length > 0) {
+        await db.transaction(async (tx) => {
+          const livePaper = await tx.lock('papers', id);
+          if (!livePaper || livePaper.status !== 'extracting') return;
+          await upsertDocumentPages(tx, {
+            ownerType: 'paper',
+            ownerId: id,
+            pageSetId: id,
+            pages: pageMetas,
+            at: nextUpdatedAt(livePaper.updatedAt),
+          });
+        });
+      }
       const stillExtracting = await this.paperState(
         id,
         {
@@ -2288,6 +2358,7 @@ export class Workflow {
 
       const croppedByNormNo = new Map<string, string>();
       const optionCroppedByNormNo = new Map<string, Map<string, string>>();
+      const partCroppedByNormNo = new Map<string, Map<string, string>>();
       const autoSplitLayoutByNormNo = new Map<string, 'inline-4'>();
 
       for (const row of rows) {
@@ -2296,7 +2367,7 @@ export class Workflow {
         let croppedStemBuf: Buffer | null = null;
 
         if (row.figureBbox) {
-          const pageNum = row.figurePage ?? 1;
+          const pageNum = row.figurePage ?? row.stemPage ?? 1;
           const pageBuf = await readPaperPageBuf(pageNum);
           if (pageBuf) {
             const cropped = await cropPageFigure(pageBuf, row.figureBbox);
@@ -2322,11 +2393,42 @@ export class Workflow {
           }
         }
 
+        // 复合题小问独立配图裁剪
+        const partFigMap = new Map<string, string>();
+        for (const partMeta of row.partFigures ?? []) {
+          if (!partMeta.figureBbox) continue;
+          const pageNum = partMeta.figurePage ?? row.figurePage ?? row.stemPage ?? 1;
+          const pageBuf = await readPaperPageBuf(pageNum);
+          if (!pageBuf) continue;
+          const cropped = await cropPageFigure(pageBuf, partMeta.figureBbox);
+          if (!cropped || cropped.length === 0) continue;
+          let finalBuf = cropped;
+          if (partMeta.figureKind === 'illustration') {
+            try {
+              const cleaned = await this.deps.py.cleanIllustrationCrop(cropped);
+              if (cleaned.data) {
+                const decoded = Buffer.from(cleaned.data, 'base64');
+                if (decoded.length > 0) finalBuf = decoded;
+              }
+            } catch {
+              // 平滑降级保留本地裁图
+            }
+          }
+          const partKey = partMeta.partId ?? normalizeQuestionNo(partMeta.partNo);
+          const partFigKey = `questions/${planned.poolQuestionId}/figures/part-${safeKeySegment(partMeta.partNo)}-${randomUUID()}.jpg`;
+          writtenFigureKeys.push(partFigKey);
+          await storage.put(partFigKey, finalBuf);
+          partFigMap.set(partKey, partFigKey);
+        }
+        if (partFigMap.size > 0) {
+          partCroppedByNormNo.set(key, partFigMap);
+        }
+
         // 逐选项独立裁图（含复合题小问 parts[].structuredOptions）
         const optMap = new Map<string, string>();
         for (const optMeta of row.optionFigures ?? []) {
           if (!optMeta.figureBbox) continue;
-          const pageNum = optMeta.figurePage ?? row.figurePage ?? 1;
+          const pageNum = optMeta.figurePage ?? row.figurePage ?? row.stemPage ?? 1;
           const pageBuf = await readPaperPageBuf(pageNum);
           if (!pageBuf) continue;
           const cropped = await cropPageFigure(pageBuf, optMeta.figureBbox);
@@ -2406,7 +2508,21 @@ export class Workflow {
       const saved = await db.transaction(async (tx) => {
         const live = await tx.lock('papers', id);
         if (live?.status !== 'extracting') return;
-        const stamp = now();
+        const stamp = nextUpdatedAt(live.updatedAt);
+        const docPagesByIndex =
+          pageMetas.length > 0
+            ? await upsertDocumentPages(tx, {
+                ownerType: 'paper',
+                ownerId: id,
+                pageSetId: id,
+                pages: pageMetas,
+                at: stamp,
+              })
+            : new Map(
+                (await tx.list('documentPages', { ownerType: 'paper', ownerId: id, pageSetId: id })).map(
+                  (dp) => [dp.pageIndex, dp],
+                ),
+              );
         const old = questionMap(await tx.list('paperQuestions', { paperId: id }));
         const oldItems = new Map(
           (await tx.list('paperItems', { paperId: id })).map((item) => [item.id, item]),
@@ -2422,6 +2538,7 @@ export class Workflow {
           await tx.lock('questions', qid);
         }
         const keptSlotIds = new Set<string>();
+        const savedPaperQuestions: PaperQuestion[] = [];
         const usageDecrements = new Map<string, number>();
         const recordUsageDecrement = (qid: string | null | undefined) => {
           if (!qid) return;
@@ -2430,10 +2547,17 @@ export class Workflow {
         const poolStatus = live.sourceKind === 'draft' ? ('candidate' as const) : ('verified' as const);
 
         for (const [orderIndex, row] of rows.entries()) {
-          const { figureBbox: _fb, figurePage: _fp, optionFigures: _of, ...cleanRow } = row;
-          void _fb;
-          void _fp;
-          void _of;
+          const {
+            stemPage,
+            figureBbox,
+            figurePage,
+            rawReportedFigurePage,
+            figureVerificationStatus,
+            figureVerificationNote,
+            optionFigures,
+            partFigures,
+            ...cleanRow
+          } = row;
           const key = normalizeQuestionNo(cleanRow.no),
             prev = old.get(key);
           old.delete(key);
@@ -2442,6 +2566,7 @@ export class Workflow {
           if (nextFigureImageKey) usedFigureKeys.add(nextFigureImageKey);
 
           const optCropped = optionCroppedByNormNo.get(key);
+          const partCropped = partCroppedByNormNo.get(key);
           const baseStructuredOptions = [...cleanRow.structuredOptions];
           if (autoSplitLayoutByNormNo.has(key) && optCropped && optCropped.size > 0) {
             const existingKeys = new Set(baseStructuredOptions.map((o) => o.key.trim().toUpperCase()));
@@ -2468,22 +2593,29 @@ export class Workflow {
               figureImageKey: resolvedOptKey,
             };
           });
-          const nextParts = (cleanRow.parts ?? []).map((part) => ({
-            ...part,
-            structuredOptions: part.structuredOptions.map((opt) => {
-              const normOptKey = opt.key.trim().toUpperCase();
-              const croppedOptKey =
-                optCropped?.get(`${part.id}::${normOptKey}`) ??
-                optCropped?.get(`${normalizeQuestionNo(part.partNo)}::${normOptKey}`) ??
-                null;
-              const resolvedOptKey = croppedOptKey ?? opt.figureImageKey ?? null;
-              if (resolvedOptKey) usedFigureKeys.add(resolvedOptKey);
-              return {
-                ...opt,
-                figureImageKey: resolvedOptKey,
-              };
-            }),
-          }));
+          const nextParts = (cleanRow.parts ?? []).map((part) => {
+            const croppedPartKey =
+              partCropped?.get(part.id) ?? partCropped?.get(normalizeQuestionNo(part.partNo)) ?? null;
+            const resolvedPartFigKey = croppedPartKey ?? part.figureImageKey ?? null;
+            if (resolvedPartFigKey) usedFigureKeys.add(resolvedPartFigKey);
+            return {
+              ...part,
+              figureImageKey: resolvedPartFigKey,
+              structuredOptions: part.structuredOptions.map((opt) => {
+                const normOptKey = opt.key.trim().toUpperCase();
+                const croppedOptKey =
+                  optCropped?.get(`${part.id}::${normOptKey}`) ??
+                  optCropped?.get(`${normalizeQuestionNo(part.partNo)}::${normOptKey}`) ??
+                  null;
+                const resolvedOptKey = croppedOptKey ?? opt.figureImageKey ?? null;
+                if (resolvedOptKey) usedFigureKeys.add(resolvedOptKey);
+                return {
+                  ...opt,
+                  figureImageKey: resolvedOptKey,
+                };
+              }),
+            };
+          });
           for (const prevKey of collectQuestionFigureKeys(prev)) {
             if (!usedFigureKeys.has(prevKey)) {
               retiredFigureKeys.push(prevKey);
@@ -2672,7 +2804,7 @@ export class Workflow {
               });
             }
           }
-          await tx.put('paperQuestions', {
+          const savedPq = await tx.put('paperQuestions', {
             ...cleanRow,
             id: slotId,
             paperId: id,
@@ -2691,6 +2823,115 @@ export class Workflow {
             createdAt: prev?.createdAt ?? stamp,
             updatedAt: stamp,
           });
+          savedPaperQuestions.push(savedPq);
+
+          // 持久化题干/选项/小问空间溯源至 spatial_regions（不再入库即焚）
+          const spatialSpecs: SpatialRegionSpec[] = [];
+          if (figureBbox) {
+            const pageNum = figurePage ?? stemPage ?? 1;
+            const docPage = docPagesByIndex.get(pageNum);
+            if (docPage) {
+              if (autoSplitLayoutByNormNo.has(key) && optCropped && optCropped.size > 0) {
+                for (const opt of normChoice.structuredOptions) {
+                  const normOptKey = opt.key.trim().toUpperCase();
+                  const splitCropKey = optCropped.get(`::${normOptKey}`) ?? opt.figureImageKey ?? null;
+                  if (!splitCropKey) continue;
+                  spatialSpecs.push({
+                    documentPageId: docPage.id,
+                    targetType: 'option_figure',
+                    targetId: resolvedQuestionId,
+                    subKey: normOptKey,
+                    bboxNorm: figureBbox,
+                    rawReportedPage: rawReportedFigurePage ?? pageNum,
+                    cropImageKey: splitCropKey,
+                    cropMode: 'option',
+                    origin: 'auto_split',
+                    verificationStatus: figureVerificationStatus ?? 'unverified',
+                    verificationNote: figureVerificationNote ?? '',
+                  });
+                }
+              } else {
+                spatialSpecs.push({
+                  documentPageId: docPage.id,
+                  targetType: 'question_stem_figure',
+                  targetId: resolvedQuestionId,
+                  subKey: '',
+                  bboxNorm: figureBbox,
+                  rawReportedPage: rawReportedFigurePage ?? pageNum,
+                  cropImageKey: nextFigureImageKey,
+                  cropMode: 'default',
+                  origin: 'ai',
+                  verificationStatus: figureVerificationStatus ?? 'unverified',
+                  verificationNote: figureVerificationNote ?? '',
+                  diagramIrVersion: cleanRow.diagramSpec ? 'ir-v1' : null,
+                });
+              }
+            }
+          }
+          for (const optMeta of optionFigures ?? []) {
+            if (!optMeta.figureBbox) continue;
+            const pageNum = optMeta.figurePage ?? figurePage ?? stemPage ?? 1;
+            const docPage = docPagesByIndex.get(pageNum);
+            if (!docPage) continue;
+            const normOptKey = optMeta.optionKey.trim().toUpperCase();
+            const matchedPart =
+              optMeta.partId || optMeta.partNo
+                ? nextParts.find(
+                    (pt) =>
+                      (optMeta.partId && pt.id === optMeta.partId) ||
+                      (optMeta.partNo &&
+                        normalizeQuestionNo(pt.partNo) === normalizeQuestionNo(optMeta.partNo)),
+                  )
+                : undefined;
+            const mapKey = `${matchedPart?.id ?? (optMeta.partNo ? normalizeQuestionNo(optMeta.partNo) : '')}::${normOptKey}`;
+            const cropKey = optCropped?.get(mapKey) ?? null;
+            spatialSpecs.push({
+              documentPageId: docPage.id,
+              targetType: matchedPart ? 'part_option_figure' : 'option_figure',
+              targetId: resolvedQuestionId,
+              subKey: matchedPart ? `${matchedPart.id}:${normOptKey}` : normOptKey,
+              bboxNorm: optMeta.figureBbox,
+              rawReportedPage: optMeta.rawReportedPage ?? pageNum,
+              cropImageKey: cropKey,
+              cropMode: 'option',
+              origin: 'ai',
+              verificationStatus: optMeta.verificationStatus ?? 'unverified',
+              verificationNote: optMeta.verificationNote ?? '',
+            });
+          }
+          for (const partMeta of partFigures ?? []) {
+            if (!partMeta.figureBbox) continue;
+            const pageNum = partMeta.figurePage ?? figurePage ?? stemPage ?? 1;
+            const docPage = docPagesByIndex.get(pageNum);
+            if (!docPage) continue;
+            const matchedPart = nextParts.find(
+              (pt) =>
+                (partMeta.partId && pt.id === partMeta.partId) ||
+                normalizeQuestionNo(pt.partNo) === normalizeQuestionNo(partMeta.partNo),
+            );
+            const subKey = matchedPart?.id ?? normalizeQuestionNo(partMeta.partNo);
+            const cropKey =
+              partCropped?.get(subKey) ??
+              partCropped?.get(normalizeQuestionNo(partMeta.partNo)) ??
+              matchedPart?.figureImageKey ??
+              null;
+            spatialSpecs.push({
+              documentPageId: docPage.id,
+              targetType: 'part_figure',
+              targetId: resolvedQuestionId,
+              subKey,
+              bboxNorm: partMeta.figureBbox,
+              rawReportedPage: partMeta.rawReportedPage ?? pageNum,
+              cropImageKey: cropKey,
+              cropMode: 'default',
+              origin: 'ai',
+              verificationStatus: partMeta.verificationStatus ?? 'unverified',
+              verificationNote: partMeta.verificationNote ?? '',
+            });
+          }
+          if (docPagesByIndex.size > 0) {
+            await replaceQuestionSpatialRegions(tx, resolvedQuestionId, spatialSpecs, stamp);
+          }
         }
         for (const q of old.values()) {
           retiredFigureKeys.push(...collectQuestionFigureKeys(q));
@@ -2723,7 +2964,7 @@ export class Workflow {
           ...live,
           status: 'done',
           progressText: '提取完成',
-          fullLatex: paperTex(live.title, rows),
+          fullLatex: paperTex(live.title, savedPaperQuestions),
           updatedAt: stamp,
         });
       });
@@ -2800,6 +3041,17 @@ export class Workflow {
                     parts: remapParts(livePq.parts, entry.keyMap),
                     updatedAt: nextUpdatedAt(livePq.updatedAt),
                   });
+                }
+                const liveRegions = await tx.list('spatialRegions', { targetId: entry.questionId });
+                for (const reg of liveRegions) {
+                  const mappedCropKey = reg.cropImageKey ? entry.keyMap.get(reg.cropImageKey) : undefined;
+                  if (mappedCropKey) {
+                    await tx.put('spatialRegions', {
+                      ...reg,
+                      cropImageKey: mappedCropKey,
+                      updatedAt: nextUpdatedAt(reg.updatedAt),
+                    });
+                  }
                 }
                 for (const oldKey of entry.keyMap.keys()) {
                   oldKeysToRetire.push(oldKey);

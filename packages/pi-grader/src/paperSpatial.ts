@@ -1,0 +1,287 @@
+import type { FigureBbox, SpatialVerificationStatus } from '@hongbi/schema';
+export * from './paperPageValidation.js';
+
+export function bboxArea(box: FigureBbox): number {
+  return Math.max(0, box[2] - box[0]) * Math.max(0, box[3] - box[1]);
+}
+
+export function isDegenerateFigureBbox(box: FigureBbox): boolean {
+  const w = box[2] - box[0];
+  const h = box[3] - box[1];
+  if (w < 25 || h < 25 || w * h < 1500) return true;
+  if (w > 960 && h > 940) return true;
+  return false;
+}
+
+export function bboxOverlapMetrics(a: FigureBbox, b: FigureBbox): { iou: number; minOverlapRatio: number } {
+  const ix1 = Math.max(a[0], b[0]);
+  const iy1 = Math.max(a[1], b[1]);
+  const ix2 = Math.min(a[2], b[2]);
+  const iy2 = Math.min(a[3], b[3]);
+  const inter = Math.max(0, ix2 - ix1) * Math.max(0, iy2 - iy1);
+  if (inter <= 0) return { iou: 0, minOverlapRatio: 0 };
+  const areaA = bboxArea(a);
+  const areaB = bboxArea(b);
+  const union = areaA + areaB - inter;
+  const minArea = Math.min(areaA, areaB);
+  return {
+    iou: union > 0 ? inter / union : 0,
+    minOverlapRatio: minArea > 0 ? inter / minArea : 0,
+  };
+}
+
+export interface FigureCandidateLike {
+  stemLatex: string;
+  stemPage?: number | null;
+  figureBbox?: FigureBbox | null;
+  figurePage?: number | null;
+  rawReportedFigurePage?: number | null;
+  figureVerificationStatus?: SpatialVerificationStatus;
+  figureVerificationNote?: string;
+}
+
+/**
+ * Selects the cleaner, page-coherent figure across overlapping sliding windows rather than blindly
+ * sticking to an earlier window's potentially degenerate or mis-paged box.
+ */
+export function selectBetterQuestionFigure(
+  existing: FigureCandidateLike,
+  incoming: FigureCandidateLike,
+): {
+  stemPage: number | null;
+  figureBbox: FigureBbox | null;
+  figurePage: number | null;
+  rawReportedFigurePage: number | null;
+} {
+  const stemPage =
+    existing.stemPage != null && incoming.stemPage != null
+      ? Math.min(existing.stemPage, incoming.stemPage)
+      : (existing.stemPage ?? incoming.stemPage ?? null);
+  const pick = (src: FigureCandidateLike) => ({
+    stemPage,
+    figureBbox: src.figureBbox ?? null,
+    figurePage: src.figurePage ?? null,
+    rawReportedFigurePage: src.rawReportedFigurePage ?? src.figurePage ?? null,
+  });
+
+  if (!existing.figureBbox && !incoming.figureBbox) {
+    return {
+      stemPage,
+      figureBbox: null,
+      figurePage: null,
+      rawReportedFigurePage: existing.rawReportedFigurePage ?? incoming.rawReportedFigurePage ?? null,
+    };
+  }
+  if (!existing.figureBbox) return pick(incoming);
+  if (!incoming.figureBbox) return pick(existing);
+
+  const isCoherent = (figPage: number | null | undefined): boolean =>
+    figPage != null && (stemPage === null || figPage >= stemPage);
+  const exCoherent = isCoherent(existing.figurePage);
+  const inCoherent = isCoherent(incoming.figurePage);
+  if (inCoherent !== exCoherent) return pick(inCoherent ? incoming : existing);
+
+  const exDeg = isDegenerateFigureBbox(existing.figureBbox);
+  const inDeg = isDegenerateFigureBbox(incoming.figureBbox);
+  if (exDeg !== inDeg) return pick(exDeg ? incoming : existing);
+
+  if (
+    incoming.figurePage != null &&
+    existing.figurePage != null &&
+    incoming.figurePage > existing.figurePage &&
+    incoming.stemLatex.trim().length > existing.stemLatex.trim().length * 1.15
+  ) {
+    return pick(incoming);
+  }
+  return pick(existing);
+}
+
+export interface SpatialAuditableOptionFigure {
+  optionKey: string;
+  partId?: string | null;
+  partNo?: string | null;
+  figureBbox?: FigureBbox | null;
+  figurePage?: number | null;
+  rawReportedPage?: number | null;
+  verificationStatus?: SpatialVerificationStatus;
+  verificationNote?: string;
+}
+
+export interface SpatialAuditablePartFigure {
+  partId?: string | null;
+  partNo: string;
+  figureBbox?: FigureBbox | null;
+  figurePage?: number | null;
+  rawReportedPage?: number | null;
+  verificationStatus?: SpatialVerificationStatus;
+  verificationNote?: string;
+}
+
+export interface SpatialAuditableQuestion {
+  no: string;
+  stemPage?: number | null;
+  figureBbox?: FigureBbox | null;
+  figurePage?: number | null;
+  rawReportedFigurePage?: number | null;
+  figureVerificationStatus?: SpatialVerificationStatus;
+  figureVerificationNote?: string;
+  optionFigures?: SpatialAuditableOptionFigure[];
+  partFigures?: SpatialAuditablePartFigure[];
+}
+
+/**
+ * Multi-page extraction spatial consistency audit:
+ * 1. Detects stem-vs-figure page inversions (`figurePage < stemPage`) and sticky Page-1 regressions
+ *    after prior questions have already progressed to Page 2+.
+ * 2. Detects heavy same-page cross-question bbox overlaps (`overlap_warning`), upgrading sticky Page-1
+ *    collisions into `page_mismatch_warning`.
+ */
+export function auditExtractedQuestionsSpatial<T extends SpatialAuditableQuestion>(
+  questions: readonly T[],
+  totalPages: number,
+): Array<T & { figureVerificationStatus: SpatialVerificationStatus; figureVerificationNote: string }> {
+  if (questions.length === 0) return [];
+  const initStatus = <R extends { verificationStatus?: SpatialVerificationStatus; verificationNote?: string }>(r: R) => ({
+    ...r,
+    verificationStatus: r.verificationStatus ?? ('unverified' as SpatialVerificationStatus),
+    verificationNote: r.verificationNote ?? '',
+  });
+  const cloned = questions.map((q) => ({
+    ...q,
+    figureVerificationStatus: q.figureVerificationStatus ?? ('unverified' as SpatialVerificationStatus),
+    figureVerificationNote: q.figureVerificationNote ?? '',
+    ...(q.optionFigures ? { optionFigures: q.optionFigures.map(initStatus) } : {}),
+    ...(q.partFigures ? { partFigures: q.partFigures.map(initStatus) } : {}),
+  }));
+
+  // 1. Cross-page monotonicity & sticky-Page-1 audit
+  if (totalPages > 1) {
+    const anchorPages = cloned.map((q) => q.stemPage ?? null);
+    for (let i = 0; i < cloned.length; i++) {
+      const q = cloned[i];
+      if (!q.figureBbox || q.figurePage == null) continue;
+      if (q.stemPage != null && q.figurePage < q.stemPage) {
+        q.figureVerificationStatus = 'page_mismatch_warning';
+        q.figureVerificationNote = `第 ${q.no} 题题干在第 ${q.stemPage} 页，但配图页码标为第 ${q.figurePage} 页，疑似页码错标`;
+        continue;
+      }
+      let earlierAdvanced = 0;
+      let maxEarlierPage = 1;
+      for (let j = 0; j < i; j++) {
+        const prevFig =
+          cloned[j].figureVerificationStatus !== 'page_mismatch_warning' ? cloned[j].figurePage ?? null : null;
+        const prevBest = Math.max(anchorPages[j] ?? 0, prevFig ?? 0);
+        if (prevBest > q.figurePage) {
+          earlierAdvanced += 1;
+          if (prevBest > maxEarlierPage) maxEarlierPage = prevBest;
+        }
+      }
+      let laterAdvanced = 0;
+      for (let k = i + 1; k < cloned.length; k++) {
+        if (Math.max(anchorPages[k] ?? 0, cloned[k].figurePage ?? 0) > q.figurePage) laterAdvanced += 1;
+      }
+      if ((earlierAdvanced >= 2 || (earlierAdvanced >= 1 && laterAdvanced >= 1)) && maxEarlierPage > q.figurePage) {
+        q.figureVerificationStatus = 'page_mismatch_warning';
+        q.figureVerificationNote = `前序题目已进入第 ${maxEarlierPage} 页，第 ${q.no} 题配图仍标为第 ${q.figurePage} 页，疑似错页粘滞`;
+      }
+    }
+  }
+
+  // 2. Same-page cross-question overlap audit
+  type BoxRef = {
+    qIdx: number;
+    no: string;
+    page: number;
+    bbox: FigureBbox;
+    apply: (status: SpatialVerificationStatus, note: string) => void;
+  };
+  const rank = (s: SpatialVerificationStatus | undefined) =>
+    s === 'page_mismatch_warning' ? 3 : s === 'overlap_warning' ? 2 : 1;
+  const boxesByPage = new Map<number, BoxRef[]>();
+  const addBox = (ref: BoxRef) => {
+    const arr = boxesByPage.get(ref.page) ?? [];
+    arr.push(ref);
+    boxesByPage.set(ref.page, arr);
+  };
+
+  for (let i = 0; i < cloned.length; i++) {
+    const q = cloned[i];
+    if (q.figureBbox && q.figurePage != null) {
+      addBox({
+        qIdx: i,
+        no: q.no,
+        page: q.figurePage,
+        bbox: q.figureBbox,
+        apply: (st, note) => {
+          if (rank(st) > rank(q.figureVerificationStatus)) {
+            q.figureVerificationStatus = st;
+            q.figureVerificationNote = note;
+          }
+        },
+      });
+    }
+    for (const opt of q.optionFigures ?? []) {
+      if (!opt.figureBbox || opt.figurePage == null) continue;
+      addBox({
+        qIdx: i,
+        no: q.no,
+        page: opt.figurePage,
+        bbox: opt.figureBbox,
+        apply: (st, note) => {
+          if (rank(st) > rank(opt.verificationStatus)) {
+            opt.verificationStatus = st;
+            opt.verificationNote = note;
+          }
+        },
+      });
+    }
+    for (const pf of q.partFigures ?? []) {
+      if (!pf.figureBbox || pf.figurePage == null) continue;
+      addBox({
+        qIdx: i,
+        no: q.no,
+        page: pf.figurePage,
+        bbox: pf.figureBbox,
+        apply: (st, note) => {
+          if (rank(st) > rank(pf.verificationStatus)) {
+            pf.verificationStatus = st;
+            pf.verificationNote = note;
+          }
+        },
+      });
+    }
+  }
+
+  for (const [pageNum, refs] of boxesByPage.entries()) {
+    for (let a = 0; a < refs.length; a++) {
+      for (let b = a + 1; b < refs.length; b++) {
+        const ra = refs[a];
+        const rb = refs[b];
+        if (ra.qIdx === rb.qIdx) continue;
+        const { iou, minOverlapRatio } = bboxOverlapMetrics(ra.bbox, rb.bbox);
+        if (iou < 0.2 && minOverlapRatio < 0.35) continue;
+
+        const later = ra.qIdx < rb.qIdx ? rb : ra;
+        const earlier = ra.qIdx < rb.qIdx ? ra : rb;
+        const laterQ = cloned[later.qIdx];
+        const hasEarlierP2 =
+          totalPages > 1 &&
+          pageNum === 1 &&
+          ((laterQ.stemPage != null && laterQ.stemPage >= 2) ||
+            cloned.slice(0, later.qIdx).some((prev) => (prev.stemPage ?? 0) >= 2 || (prev.figurePage ?? 0) >= 2));
+
+        if (hasEarlierP2) {
+          later.apply(
+            'page_mismatch_warning',
+            `第 ${later.no} 题配图框与第 1 页第 ${earlier.no} 题配图区域高度重叠，疑似错标为第 1 页`,
+          );
+        } else {
+          earlier.apply('overlap_warning', `与第 ${pageNum} 页第 ${later.no} 题配图区域高度重叠，请核对原卷裁切范围`);
+          later.apply('overlap_warning', `与第 ${pageNum} 页第 ${earlier.no} 题配图区域高度重叠，请核对原卷裁切范围`);
+        }
+      }
+    }
+  }
+
+  return cloned;
+}

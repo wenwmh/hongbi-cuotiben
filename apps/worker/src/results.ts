@@ -204,10 +204,8 @@ export async function cleanupOrphanedAutoDraftPaper(
   );
   if (otherBatches.length > 0) return;
 
-  const [oldItems, oldPqs] = await Promise.all([
-    tx.list('paperItems', { paperId: oldPaperId }),
-    tx.list('paperQuestions', { paperId: oldPaperId }),
-  ]);
+  const oldItems = await tx.list('paperItems', { paperId: oldPaperId });
+  const oldPqs = await tx.list('paperQuestions', { paperId: oldPaperId });
   for (const pq of oldPqs) {
     retiredFigureKeys?.push(...collectQuestionFigureKeys(pq));
   }
@@ -619,10 +617,8 @@ export async function recompute(db: Repositories, sub: Submission) {
 async function collectPaperQuestionIds(tx: Repositories, paperIds: readonly string[]): Promise<string[]> {
   const uniquePaperIds = [...new Set(paperIds.filter(Boolean))];
   if (uniquePaperIds.length === 0) return [];
-  const [items, pqs] = await Promise.all([
-    listIn(tx, 'paperItems', 'paperId', uniquePaperIds),
-    listIn(tx, 'paperQuestions', 'paperId', uniquePaperIds),
-  ]);
+  const items = await listIn(tx, 'paperItems', 'paperId', uniquePaperIds);
+  const pqs = await listIn(tx, 'paperQuestions', 'paperId', uniquePaperIds);
   const qids = new Set<string>();
   for (const it of items) {
     if (it.questionId) qids.add(it.questionId);
@@ -699,14 +695,14 @@ async function prelockMistakesForBatchSync(
     const stuSubsResultIds = subs
       .filter((s) => s.studentId === sid && isSubReturned(s))
       .flatMap((s) => (rowsBySubId.get(s.id) ?? []).map((r) => r.id));
-    const [stuByRes, stuByQ] = await Promise.all([
+    const stuByRes =
       stuSubsResultIds.length > 0
-        ? listIn(tx, 'mistakes', 'questionResultId', stuSubsResultIds, { ownerId: sid })
-        : Promise.resolve([]),
+        ? await listIn(tx, 'mistakes', 'questionResultId', stuSubsResultIds, { ownerId: sid })
+        : [];
+    const stuByQ =
       qidList.length > 0
-        ? listIn(tx, 'mistakes', 'questionId', qidList, { ownerId: sid })
-        : Promise.resolve([]),
-    ]);
+        ? await listIn(tx, 'mistakes', 'questionId', qidList, { ownerId: sid })
+        : [];
     for (const m of stuByRes) mistakeIdSet.add(m.id);
     for (const m of stuByQ) mistakeIdSet.add(m.id);
   }
@@ -1047,10 +1043,8 @@ export async function promoteBatchPaper(
           if (!isAutoDraftPaper(oldAutoDraftPaper)) {
             throw new Conflict('当前批次已关联结构化试卷，请勿重复固化');
           }
-          const [oldItems, oldPqs] = await Promise.all([
-            tx.list('paperItems', { paperId: oldAutoDraftId }),
-            tx.list('paperQuestions', { paperId: oldAutoDraftId }),
-          ]);
+          const oldItems = await tx.list('paperItems', { paperId: oldAutoDraftId });
+          const oldPqs = await tx.list('paperQuestions', { paperId: oldAutoDraftId });
           for (const pq of oldPqs) oldAutoDraftPqIds.add(pq.id);
           const oldQids = [
             ...new Set([
