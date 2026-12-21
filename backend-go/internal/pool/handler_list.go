@@ -1,0 +1,302 @@
+package pool
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
+)
+
+func parseBoolQuery(raw string) bool {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) error {
+	actor, err := s.bridge.RequireTeacher(r)
+	if err != nil {
+		return err
+	}
+	qv := r.URL.Query()
+	rawQ := strings.TrimSpace(qv.Get("q"))
+	if rawQ != "" {
+		if n, ok := utf16Len(rawQ); !ok || n > 400 || strings.ContainsRune(rawQ, 0) {
+			return errBad("数据校验失败")
+		}
+	}
+	mode := strings.TrimSpace(qv.Get("mode"))
+	if mode == "" {
+		mode = "hybrid"
+	}
+	if mode != "keyword" && mode != "hybrid" && mode != "rerank" {
+		return errBad("数据校验失败")
+	}
+
+	poolStatus := strings.TrimSpace(qv.Get("poolStatus"))
+	if poolStatus != "" && poolStatus != "all" && !validPoolStatus(poolStatus) {
+		return errBad("数据校验失败")
+	}
+	kind := strings.TrimSpace(qv.Get("kind"))
+	if kind != "" && !validQuestionKind(kind) {
+		return errBad("数据校验失败")
+	}
+	subject := strings.TrimSpace(qv.Get("subject"))
+	if subject != "" && !validSafeText(subject, 200) {
+		return errBad("数据校验失败")
+	}
+
+	targetOwnerID := actor.ID
+	if reqOwner := strings.TrimSpace(qv.Get("ownerId")); reqOwner != "" {
+		if !validateID(reqOwner) {
+			return errBad("数据校验失败")
+		}
+		if actor.Role == "admin" {
+			targetOwnerID = reqOwner
+		}
+	}
+
+	paperID := strings.TrimSpace(qv.Get("paperId"))
+	if paperID != "" && !validateID(paperID) {
+		return errBad("数据校验失败")
+	}
+	excludePaperID := strings.TrimSpace(qv.Get("excludePaperId"))
+	if excludePaperID != "" && !validateID(excludePaperID) {
+		return errBad("数据校验失败")
+	}
+	topicID := strings.TrimSpace(qv.Get("topicId"))
+	if topicID != "" && !validateID(topicID) {
+		return errBad("数据校验失败")
+	}
+
+	limit := 50
+	if rawLimit := strings.TrimSpace(qv.Get("limit")); rawLimit != "" {
+		v, err := strconv.Atoi(rawLimit)
+		if err != nil || v < 1 || v > 200 {
+			return errBad("数据校验失败")
+		}
+		limit = v
+	}
+	offset := 0
+	if rawOffset := strings.TrimSpace(qv.Get("offset")); rawOffset != "" {
+		v, err := strconv.Atoi(rawOffset)
+		if err != nil || v < 0 {
+			return errBad("数据校验失败")
+		}
+		offset = v
+	}
+
+	filter := questionListFilter{
+		OwnerID:           targetOwnerID,
+		IncludeIncomplete: poolStatus == "all",
+		Kind:              kind,
+		Subject:           subject,
+		PaperID:           paperID,
+		ExcludePaperID:    excludePaperID,
+		TopicID:           topicID,
+		Summary:           parseBoolQuery(qv.Get("summary")) || parseBoolQuery(qv.Get("lite")),
+	}
+	if poolStatus != "" && poolStatus != "all" {
+		filter.PoolStatus = poolStatus
+	}
+
+	if rawQ != "" {
+		resp, err := s.searchQuestionPage(r.Context(), filter, rawQ, mode, limit, offset)
+		if err != nil {
+			return err
+		}
+		if err := s.attachLiveUsageCounts(r.Context(), resp.Items); err != nil {
+			return err
+		}
+		s.bridge.WriteJSON(w, http.StatusOK, resp)
+		return nil
+	}
+
+	items, total, err := s.queryQuestionsPage(r.Context(), filter, limit, offset)
+	if err != nil {
+		return err
+	}
+	if err := s.attachLiveUsageCounts(r.Context(), items); err != nil {
+		return err
+	}
+	s.bridge.WriteJSON(w, http.StatusOK, ListPoolQuestionsResponse{
+		Items: items,
+		Total: total,
+	})
+	return nil
+}
+
+func (s *Service) attachLiveUsageCounts(ctx context.Context, items []PoolQuestionView) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	counts, err := s.loadLiveUsageCounts(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		items[i].UsageCount = counts[items[i].ID]
+	}
+	return nil
+}
+
+func (s *Service) handleGetQuestion(w http.ResponseWriter, r *http.Request) error {
+	actor, err := s.bridge.RequireTeacher(r)
+	if err != nil {
+		return err
+	}
+	qid := chi.URLParam(r, "id")
+	if !validateID(qid) {
+		return errBad("数据校验失败")
+	}
+
+	row, err := s.q.GetQuestionByID(r.Context(), qid)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return errNotFound("记录不存在")
+		}
+		return err
+	}
+	if err := requireOwnerOrAdmin(actor, row.OwnerID); err != nil {
+		return err
+	}
+
+	slots, err := s.q.ListPaperSlotsForQuestion(r.Context(), row.ID)
+	if err != nil {
+		return err
+	}
+	counts, err := s.loadLiveUsageCounts(r.Context(), []string{row.ID})
+	if err != nil {
+		return err
+	}
+
+	papers := make([]PaperRefView, 0, len(slots))
+	for _, sl := range slots {
+		title := sl.PaperTitle
+		if actor.Role != "admin" && sl.PaperOwnerID != actor.ID {
+			title = "其他教师的试卷"
+		}
+		papers = append(papers, PaperRefView{
+			PaperID:  sl.PaperID,
+			Title:    title,
+			No:       sl.No,
+			MaxScore: sl.MaxScore,
+		})
+	}
+
+	view := poolRowFromGet(row, counts[row.ID], true)
+	s.bridge.WriteJSON(w, http.StatusOK, PoolQuestionDetailView{
+		PoolQuestionView: view,
+		Papers:           papers,
+	})
+	return nil
+}
+
+func (s *Service) handleVerifyQuestion(w http.ResponseWriter, r *http.Request) error {
+	actor, err := s.bridge.RequireTeacher(r)
+	if err != nil {
+		return err
+	}
+	qid := chi.URLParam(r, "id")
+	if !validateID(qid) {
+		return errBad("数据校验失败")
+	}
+
+	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+	qtx := s.q.WithTx(tx)
+
+	live, err := qtx.LockQuestionByID(r.Context(), qid)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return errNotFound("记录不存在")
+		}
+		return err
+	}
+	if err := requireOwnerOrAdmin(actor, live.OwnerID); err != nil {
+		return err
+	}
+	if live.PoolStatus == "incomplete" {
+		return errConflict("占位题缺少完整题干，请先补充原题内容后再确认入库")
+	}
+
+	var view PoolQuestionView
+	if live.PoolStatus == "verified" {
+		view = poolRowFromLock(live)
+	} else {
+		updated, err := qtx.UpdateQuestionVerify(r.Context(), sqlcgen.UpdateQuestionVerifyParams{
+			ID:        live.ID,
+			UpdatedAt: nextUpdatedAt(s.nowFn, live.UpdatedAt),
+		})
+		if err != nil {
+			return err
+		}
+		view = poolRowFromVerify(updated)
+	}
+
+	if err := tx.Commit(r.Context()); err != nil {
+		return err
+	}
+	counts, err := s.loadLiveUsageCounts(r.Context(), []string{view.ID})
+	if err == nil {
+		view.UsageCount = counts[view.ID]
+	}
+	s.bridge.WriteJSON(w, http.StatusOK, view)
+	return nil
+}
+
+func poolRowFromGet(r sqlcgen.GetQuestionByIDRow, liveUsage int, hasLive bool) PoolQuestionView {
+	return buildPoolQuestionView(poolQuestionRowFields{
+		ID: r.ID, OwnerID: r.OwnerID, PoolStatus: r.PoolStatus, Subject: r.Subject, Kind: r.Kind,
+		DefaultMaxScore: r.DefaultMaxScore, StemLatex: r.StemLatex, OptionsJson: r.OptionsJson,
+		StructuredOptions: r.StructuredOptions, OptionLayout: r.OptionLayout, Parts: r.Parts,
+		AnswerLatex: r.AnswerLatex, AnalysisLatex: r.AnalysisLatex, AnswerSource: r.AnswerSource,
+		FigureKind: r.FigureKind, DiagramSpec: r.DiagramSpec, FigureSvg: r.FigureSvg,
+		FigureTikz: r.FigureTikz, FigureCaption: r.FigureCaption, FigureImageKey: r.FigureImageKey,
+		FigureMode: r.FigureMode, KnowledgePoints: r.KnowledgePoints, Rubric: r.Rubric,
+		ContentFingerprint: r.ContentFingerprint, VariantOfID: r.VariantOfID, UsageCount: r.UsageCount,
+		NormalizedText: r.NormalizedText, HasEmbedding: r.HasEmbedding, EmbeddingSpace: r.EmbeddingSpace,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}, liveUsage, hasLive)
+}
+
+func poolRowFromLock(r sqlcgen.LockQuestionByIDRow) PoolQuestionView {
+	return buildPoolQuestionView(poolQuestionRowFields{
+		ID: r.ID, OwnerID: r.OwnerID, PoolStatus: r.PoolStatus, Subject: r.Subject, Kind: r.Kind,
+		DefaultMaxScore: r.DefaultMaxScore, StemLatex: r.StemLatex, OptionsJson: r.OptionsJson,
+		StructuredOptions: r.StructuredOptions, OptionLayout: r.OptionLayout, Parts: r.Parts,
+		AnswerLatex: r.AnswerLatex, AnalysisLatex: r.AnalysisLatex, AnswerSource: r.AnswerSource,
+		FigureKind: r.FigureKind, DiagramSpec: r.DiagramSpec, FigureSvg: r.FigureSvg,
+		FigureTikz: r.FigureTikz, FigureCaption: r.FigureCaption, FigureImageKey: r.FigureImageKey,
+		FigureMode: r.FigureMode, KnowledgePoints: r.KnowledgePoints, Rubric: r.Rubric,
+		ContentFingerprint: r.ContentFingerprint, VariantOfID: r.VariantOfID, UsageCount: r.UsageCount,
+		NormalizedText: r.NormalizedText, HasEmbedding: r.HasEmbedding, EmbeddingSpace: r.EmbeddingSpace,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}, 0, false)
+}
+
+func poolRowFromVerify(r sqlcgen.UpdateQuestionVerifyRow) PoolQuestionView {
+	return buildPoolQuestionView(poolQuestionRowFields{
+		ID: r.ID, OwnerID: r.OwnerID, PoolStatus: r.PoolStatus, Subject: r.Subject, Kind: r.Kind,
+		DefaultMaxScore: r.DefaultMaxScore, StemLatex: r.StemLatex, OptionsJson: r.OptionsJson,
+		StructuredOptions: r.StructuredOptions, OptionLayout: r.OptionLayout, Parts: r.Parts,
+		AnswerLatex: r.AnswerLatex, AnalysisLatex: r.AnalysisLatex, AnswerSource: r.AnswerSource,
+		FigureKind: r.FigureKind, DiagramSpec: r.DiagramSpec, FigureSvg: r.FigureSvg,
+		FigureTikz: r.FigureTikz, FigureCaption: r.FigureCaption, FigureImageKey: r.FigureImageKey,
+		FigureMode: r.FigureMode, KnowledgePoints: r.KnowledgePoints, Rubric: r.Rubric,
+		ContentFingerprint: r.ContentFingerprint, VariantOfID: r.VariantOfID, UsageCount: r.UsageCount,
+		NormalizedText: r.NormalizedText, HasEmbedding: r.HasEmbedding, EmbeddingSpace: r.EmbeddingSpace,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+	}, 0, false)
+}

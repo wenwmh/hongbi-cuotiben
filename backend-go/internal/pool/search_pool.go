@@ -1,0 +1,250 @@
+package pool
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+)
+
+func (s *Service) searchQuestionPage(
+	ctx context.Context, filter questionListFilter, rawQ, mode string, limit, offset int,
+) (ListPoolQuestionsResponse, error) {
+	normQ := NormalizeLatexForSearch(rawQ, nil)
+	if normQ == "" {
+		return ListPoolQuestionsResponse{Items: []PoolQuestionView{}, Total: 0}, nil
+	}
+
+	var target *embeddingTarget
+	if mode != "keyword" {
+		t, err := s.resolveEmbeddingTarget(ctx, filter.OwnerID)
+		if err == nil {
+			target = &t
+		}
+	}
+
+	var ranked []rankedItem[PoolQuestionView]
+	if target != nil && target.Mode != "off" {
+		if mode == "rerank" {
+			results, err := s.rerankPoolQuestions(ctx, filter, *target, rawQ, normQ, rerankCandidateLimit)
+			if err != nil {
+				return ListPoolQuestionsResponse{}, err
+			}
+			total := len(results)
+			start := min(offset, total)
+			end := min(start+limit, total)
+			items := make([]PoolQuestionView, 0, end-start)
+			for _, r := range results[start:end] {
+				v := r.Item
+				mm := r.MatchMeta
+				v.MatchMeta = &mm
+				items = append(items, v)
+			}
+			return ListPoolQuestionsResponse{
+				Items:        items,
+				Total:        total,
+				SearchWindow: &SearchWindowMeta{Mode: "rerank", CandidateLimit: rerankCandidateLimit},
+			}, nil
+		}
+
+		// Hybrid mode: enforce AI rate limit only when external embedding is used.
+		canVec := true
+		if target.UsesExternal {
+			if err := s.bridge.TakeAILimit(filter.OwnerID); err != nil {
+				return ListPoolQuestionsResponse{}, err
+			}
+		}
+		vec, space, err := s.embedWithTarget(ctx, *target, normQ)
+		if err != nil || len(vec) != EmbeddingDim {
+			canVec = false
+		}
+		if canVec {
+			near, nerr := s.queryQuestionNearestScored(ctx, filter, space, vec, hybridSearchDepth)
+			if nerr == nil && len(near) > 0 {
+				kw, kerr := s.queryQuestionKeywordScored(ctx, filter, normQ, hybridSearchDepth)
+				if kerr == nil {
+					ranked = buildHybridScored(kw, near, space, rawQ, normQ, len(kw)+len(near))
+				}
+			}
+		}
+	}
+
+	// Ranked hybrid prefix comes first; paginate tail keyword hits excluding ranked IDs.
+	prefixStart := min(offset, len(ranked))
+	prefixEnd := min(prefixStart+limit, len(ranked))
+	items := make([]PoolQuestionView, 0, limit)
+	for _, r := range ranked[prefixStart:prefixEnd] {
+		v := r.Item
+		mm := r.MatchMeta
+		v.MatchMeta = &mm
+		items = append(items, v)
+	}
+
+	excludeIDs := make([]string, len(ranked))
+	for i, r := range ranked {
+		excludeIDs[i] = r.Doc.ID
+	}
+	tailOffset := max(0, offset-len(ranked))
+	tailLimit := limit - len(items)
+	tailItems, tailTotal, err := s.queryQuestionKeywordPage(ctx, filter, normQ, excludeIDs, tailLimit, tailOffset)
+	if err != nil {
+		return ListPoolQuestionsResponse{}, err
+	}
+	for _, t := range tailItems {
+		v := t.Item
+		mm := scoreKeywordMeta(t.Doc, t.KWScore, rawQ, normQ)
+		v.MatchMeta = &mm
+		items = append(items, v)
+	}
+
+	resp := ListPoolQuestionsResponse{
+		Items: items,
+		Total: len(ranked) + tailTotal,
+	}
+	if len(ranked) > 0 {
+		resp.SearchWindow = &SearchWindowMeta{
+			Mode:          "hybrid",
+			RankedCount:   len(ranked),
+			SemanticLimit: hybridSearchDepth,
+		}
+	}
+	return resp, nil
+}
+
+func (s *Service) rerankPoolQuestions(
+	ctx context.Context, filter questionListFilter, target embeddingTarget, rawQ, normQ string, limit int,
+) ([]rankedItem[PoolQuestionView], error) {
+	if err := s.bridge.TakeAILimit(filter.OwnerID); err != nil {
+		return nil, err
+	}
+	kw, err := s.queryQuestionKeywordScored(ctx, filter, normQ, limit)
+	if err != nil {
+		return nil, err
+	}
+	var near []scoredEntry[PoolQuestionView]
+	space := target.Space
+	if vec, sp, verr := s.embedWithTarget(ctx, target, normQ); verr == nil && len(vec) == EmbeddingDim {
+		space = sp
+		if nr, nerr := s.queryQuestionNearestScored(ctx, filter, sp, vec, limit); nerr == nil {
+			near = nr
+		}
+	}
+	hybrid := buildHybridScored(kw, near, space, rawQ, normQ, limit)
+	poolList := make([]PoolQuestionView, 0, limit)
+	hybridByID := make(map[string]rankedItem[PoolQuestionView], len(hybrid))
+	seen := make(map[string]struct{}, limit)
+	for _, r := range hybrid {
+		poolList = append(poolList, r.Item)
+		hybridByID[r.Doc.ID] = r
+		seen[r.Doc.ID] = struct{}{}
+	}
+	if len(poolList) < 10 {
+		extra, _, err := s.queryQuestionsPage(ctx, filter, limit, 0)
+		if err == nil {
+			for _, ex := range extra {
+				if _, ok := seen[ex.ID]; ok {
+					continue
+				}
+				poolList = append(poolList, ex)
+				seen[ex.ID] = struct{}{}
+				if len(poolList) >= limit {
+					break
+				}
+			}
+		}
+	}
+	if len(poolList) == 0 {
+		return nil, nil
+	}
+	if len(poolList) == 1 {
+		if only, ok := hybridByID[poolList[0].ID]; ok {
+			return []rankedItem[PoolQuestionView]{only}, nil
+		}
+		return nil, nil
+	}
+	if s.rerank == nil {
+		return hybrid, nil
+	}
+
+	cands := make([]RerankCandidate, len(poolList))
+	byID := make(map[string]PoolQuestionView, len(poolList))
+	for i, q := range poolList {
+		byID[q.ID] = q
+		title := "题池题"
+		if q.Subject != "" {
+			title = "[" + q.Subject + "] 题池题"
+		}
+		txt := q.NormalizedText
+		if txt == "" {
+			txt = q.StemLatex
+		}
+		cands[i] = RerankCandidate{ID: q.ID, Title: title, Text: txt}
+	}
+	rankedIDs, err := s.rerank(ctx, filter.OwnerID, rawQ, cands, limit)
+	if err != nil || len(rankedIDs) == 0 {
+		return hybrid, nil
+	}
+	return buildRerankPoolItems(rankedIDs, byID, hybridByID, rawQ, normQ), nil
+}
+
+func buildRerankPoolItems(
+	rankedIDs []string, byID map[string]PoolQuestionView, hybridByID map[string]rankedItem[PoolQuestionView], rawQ, normQ string,
+) []rankedItem[PoolQuestionView] {
+	unique := make([]string, 0, len(rankedIDs))
+	seen := make(map[string]struct{}, len(rankedIDs))
+	for _, id := range rankedIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	out := make([]rankedItem[PoolQuestionView], 0, len(unique))
+	total := max(1, len(unique))
+	step := math.Min(8, 36.0/float64(total))
+	for idx, rid := range unique {
+		row, ok := byID[rid]
+		if !ok {
+			continue
+		}
+		base, hasBase := hybridByID[rid]
+		matched, exactTitle, exactPhrase := analyzeMatches("", row.NormalizedText, row.StemLatex, rawQ, normQ)
+		rankCurve := math.Max(48, math.Round(96-float64(idx)*step))
+		baseScore := 52.0
+		if hasBase {
+			baseScore = float64(base.MatchMeta.Score)
+		}
+		finalScore := clampScore(rankCurve*0.72 + baseScore*0.28)
+		if exactTitle && finalScore < 93 {
+			finalScore = 93
+		} else if exactPhrase && finalScore < 88 {
+			finalScore = 88
+		}
+		tier, label := matchTierFromScore(finalScore)
+		channels := []string{"ai_rerank"}
+		if hasBase && len(base.MatchMeta.Channels) > 0 {
+			channels = sortedUnique(append(append([]string(nil), base.MatchMeta.Channels...), "ai_rerank"))
+		}
+		terms := matched
+		if hasBase && len(base.MatchMeta.MatchedTerms) > 0 {
+			terms = base.MatchMeta.MatchedTerms
+		}
+		reason := "AI 语义精排第 1 位：与查询考点和题意高度契合"
+		if idx > 0 {
+			reason = "AI 语义精排第 " + intToStr(idx+1) + " 位：与查询题型或知识点相关"
+		}
+		out = append(out, rankedItem[PoolQuestionView]{
+			Item: row,
+			Doc:  searchableDoc{ID: row.ID, NormalizedText: row.NormalizedText, StemLatex: row.StemLatex},
+			MatchMeta: MatchMeta{
+				Score: finalScore, Tier: tier, Label: label,
+				Channels: channels, MatchedTerms: terms, Reason: reason,
+			},
+		})
+	}
+	return out
+}
+
+func intToStr(n int) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
