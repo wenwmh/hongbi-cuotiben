@@ -21,7 +21,7 @@ SELECT EXISTS (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
       OR EXISTS (
         SELECT 1 FROM assignment_submissions asub
-        WHERE asub.submission_id = s.id AND asub.state = 'returned'
+        WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
@@ -57,13 +57,14 @@ SELECT EXISTS (
           qr.id = m.question_result_id
           OR COALESCE(m.history_result_ids, '[]'::jsonb) ? qr.id
         )
+        AND s.student_id = $1
         AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
         AND b.published = true
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
             SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.state = 'returned'
+            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -96,7 +97,7 @@ SELECT EXISTS (
   FROM mistakes m
   LEFT JOIN paper_questions pq ON pq.id = m.paper_question_id
   WHERE m.owner_id = $1
-    AND (m.question_id = $2 OR pq.question_id = $2)
+    AND (m.question_id = $2 OR (m.question_id IS NULL AND pq.question_id = $2))
     AND (
       (m.question_result_id IS NULL AND jsonb_array_length(COALESCE(m.history_result_ids, '[]'::jsonb)) = 0)
       OR EXISTS (
@@ -108,12 +109,13 @@ SELECT EXISTS (
           qr.id = m.question_result_id
           OR COALESCE(m.history_result_ids, '[]'::jsonb) ? qr.id
         )
+        AND s.student_id = $1
         AND b.published = true
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
             SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.state = 'returned'
+            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -154,13 +156,12 @@ SELECT EXISTS (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
       OR EXISTS (
         SELECT 1 FROM assignment_submissions asub
-        WHERE asub.submission_id = s.id AND asub.state = 'returned'
+        WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (
       qr.question_id = $2
-      OR pq.question_id = $2
-      OR pi.question_id = $2
+      OR (qr.question_id IS NULL AND (pq.question_id = $2 OR pi.question_id = $2))
     )
 ) AS allowed
 `
@@ -220,7 +221,7 @@ func (q *Queries) GetAssignmentAuthByID(ctx context.Context, id string) (GetAssi
 }
 
 const getMistakeAuthByID = `-- name: GetMistakeAuthByID :one
-SELECT id, owner_id, question_id, paper_question_id, question_result_id, history_result_ids
+SELECT id, owner_id, question_id, paper_question_id, question_result_id, figure_image_key, history_result_ids
 FROM mistakes
 WHERE id = $1
 `
@@ -231,6 +232,7 @@ type GetMistakeAuthByIDRow struct {
 	QuestionID       *string
 	PaperQuestionID  *string
 	QuestionResultID *string
+	FigureImageKey   *string
 	HistoryResultIds []byte
 }
 
@@ -243,6 +245,7 @@ func (q *Queries) GetMistakeAuthByID(ctx context.Context, id string) (GetMistake
 		&i.QuestionID,
 		&i.PaperQuestionID,
 		&i.QuestionResultID,
+		&i.FigureImageKey,
 		&i.HistoryResultIds,
 	)
 	return i, err
@@ -264,19 +267,59 @@ func (q *Queries) GetPaperOwnerByID(ctx context.Context, id string) (GetPaperOwn
 	return i, err
 }
 
+const getPaperQuestionAuthByID = `-- name: GetPaperQuestionAuthByID :one
+SELECT id, paper_id, owner_id, figure_image_key, structured_options, parts
+FROM paper_questions
+WHERE id = $1
+`
+
+type GetPaperQuestionAuthByIDRow struct {
+	ID                string
+	PaperID           string
+	OwnerID           string
+	FigureImageKey    *string
+	StructuredOptions []byte
+	Parts             []byte
+}
+
+func (q *Queries) GetPaperQuestionAuthByID(ctx context.Context, id string) (GetPaperQuestionAuthByIDRow, error) {
+	row := q.db.QueryRow(ctx, getPaperQuestionAuthByID, id)
+	var i GetPaperQuestionAuthByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.PaperID,
+		&i.OwnerID,
+		&i.FigureImageKey,
+		&i.StructuredOptions,
+		&i.Parts,
+	)
+	return i, err
+}
+
 const getQuestionOwnerByID = `-- name: GetQuestionOwnerByID :one
-SELECT id, owner_id FROM questions WHERE id = $1
+SELECT id, owner_id, figure_image_key, structured_options, parts
+FROM questions
+WHERE id = $1
 `
 
 type GetQuestionOwnerByIDRow struct {
-	ID      string
-	OwnerID string
+	ID                string
+	OwnerID           string
+	FigureImageKey    *string
+	StructuredOptions []byte
+	Parts             []byte
 }
 
 func (q *Queries) GetQuestionOwnerByID(ctx context.Context, id string) (GetQuestionOwnerByIDRow, error) {
 	row := q.db.QueryRow(ctx, getQuestionOwnerByID, id)
 	var i GetQuestionOwnerByIDRow
-	err := row.Scan(&i.ID, &i.OwnerID)
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.FigureImageKey,
+		&i.StructuredOptions,
+		&i.Parts,
+	)
 	return i, err
 }
 
@@ -285,13 +328,19 @@ SELECT
   s.id,
   s.batch_id,
   s.student_id,
+  s.source_files,
   b.owner_id AS batch_owner_id,
   b.published AS batch_published,
   EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id) AS is_online_batch,
   EXISTS (
     SELECT 1 FROM assignment_submissions asub
-    WHERE asub.submission_id = s.id AND asub.state = 'returned'
-  ) AS is_returned
+    WHERE asub.submission_id = s.id AND asub.student_id = s.student_id AND asub.state = 'returned'
+  ) AS is_returned,
+  EXISTS (
+    SELECT 1 FROM assignments a
+    JOIN memberships mem ON mem.class_id = a.class_id
+    WHERE a.batch_id = b.id AND mem.student_id = s.student_id
+  ) AS is_enrolled
 FROM submissions s
 JOIN batches b ON b.id = s.batch_id
 WHERE s.id = $1
@@ -301,10 +350,12 @@ type GetSubmissionAuthByIDRow struct {
 	ID             string
 	BatchID        string
 	StudentID      *string
+	SourceFiles    []byte
 	BatchOwnerID   string
 	BatchPublished bool
 	IsOnlineBatch  bool
 	IsReturned     bool
+	IsEnrolled     bool
 }
 
 func (q *Queries) GetSubmissionAuthByID(ctx context.Context, id string) (GetSubmissionAuthByIDRow, error) {
@@ -314,10 +365,12 @@ func (q *Queries) GetSubmissionAuthByID(ctx context.Context, id string) (GetSubm
 		&i.ID,
 		&i.BatchID,
 		&i.StudentID,
+		&i.SourceFiles,
 		&i.BatchOwnerID,
 		&i.BatchPublished,
 		&i.IsOnlineBatch,
 		&i.IsReturned,
+		&i.IsEnrolled,
 	)
 	return i, err
 }
@@ -338,4 +391,61 @@ func (q *Queries) IsStudentEnrolledInClass(ctx context.Context, arg IsStudentEnr
 	var enrolled bool
 	err := row.Scan(&enrolled)
 	return enrolled, err
+}
+
+const listMistakeOwnAttempts = `-- name: ListMistakeOwnAttempts :many
+SELECT
+  qr.id AS result_id,
+  s.student_id,
+  b.published AS batch_published,
+  EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id) AS is_online_batch,
+  EXISTS (
+    SELECT 1 FROM assignment_submissions asub
+    WHERE asub.submission_id = s.id AND asub.student_id = s.student_id AND asub.state = 'returned'
+  ) AS is_returned,
+  EXISTS (
+    SELECT 1 FROM assignments a
+    JOIN memberships mem ON mem.class_id = a.class_id
+    WHERE a.batch_id = b.id AND mem.student_id = s.student_id
+  ) AS is_enrolled
+FROM question_results qr
+JOIN submissions s ON s.id = qr.submission_id
+JOIN batches b ON b.id = s.batch_id
+WHERE qr.id = ANY($1::text[])
+`
+
+type ListMistakeOwnAttemptsRow struct {
+	ResultID       string
+	StudentID      *string
+	BatchPublished bool
+	IsOnlineBatch  bool
+	IsReturned     bool
+	IsEnrolled     bool
+}
+
+func (q *Queries) ListMistakeOwnAttempts(ctx context.Context, dollar_1 []string) ([]ListMistakeOwnAttemptsRow, error) {
+	rows, err := q.db.Query(ctx, listMistakeOwnAttempts, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMistakeOwnAttemptsRow{}
+	for rows.Next() {
+		var i ListMistakeOwnAttemptsRow
+		if err := rows.Scan(
+			&i.ResultID,
+			&i.StudentID,
+			&i.BatchPublished,
+			&i.IsOnlineBatch,
+			&i.IsReturned,
+			&i.IsEnrolled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

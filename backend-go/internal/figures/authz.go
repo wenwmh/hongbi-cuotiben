@@ -4,24 +4,24 @@ import (
 	"context"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
-func requireTeacherOrAdmin(actor httpx.Actor) error {
+func requireTeacherOrAdmin(actor assets.Actor) error {
 	if actor.Role != "teacher" && actor.Role != "admin" {
-		return httpx.ErrForbidden("没有权限")
+		return assets.ErrForbidden("没有权限")
 	}
 	return nil
 }
 
-func requireOwnerOrAdmin(actor httpx.Actor, ownerID string) error {
+func requireOwnerOrAdmin(actor assets.Actor, ownerID string) error {
 	if actor.Role == "admin" {
 		return nil
 	}
 	if actor.ID != ownerID {
-		return httpx.ErrForbidden("没有权限")
+		return assets.ErrForbidden("没有权限")
 	}
 	return nil
 }
@@ -44,7 +44,7 @@ func (s *Service) canStudentReadQuestion(ctx context.Context, studentID, questio
 	})
 }
 
-func (s *Service) authorizeQuestionRead(ctx context.Context, actor httpx.Actor, q sqlcgen.GetQuestionByIDRow) error {
+func (s *Service) authorizeQuestionRead(ctx context.Context, actor assets.Actor, q sqlcgen.GetQuestionByIDRow) error {
 	if actor.Role == "admin" {
 		return nil
 	}
@@ -56,7 +56,7 @@ func (s *Service) authorizeQuestionRead(ctx context.Context, actor httpx.Actor, 
 		return err
 	}
 	if !ok {
-		return httpx.ErrForbidden("没有权限")
+		return assets.ErrForbidden("没有权限")
 	}
 	return nil
 }
@@ -65,7 +65,7 @@ func (s *Service) authorizeQuestionRead(ctx context.Context, actor httpx.Actor, 
 // it NEVER falls back to pq.question_id across other papers, preventing unpublished/withdrawn leaks.
 func (s *Service) authorizePaperQuestionRead(
 	ctx context.Context,
-	actor httpx.Actor,
+	actor assets.Actor,
 	paperOwnerID string,
 	pq sqlcgen.GetPaperQuestionByIDRow,
 ) error {
@@ -93,18 +93,13 @@ func (s *Service) authorizePaperQuestionRead(
 		return err
 	}
 	if !okMistake {
-		return httpx.ErrForbidden("没有权限")
+		return assets.ErrForbidden("没有权限")
 	}
 	return nil
 }
 
-// resolveStudentMistakeFigureKey mirrors PR #86 M0-B readStudentMistake anti-leak rules:
-//   - Standalone personal mistakes are directly readable by their student owner.
-//   - Batch-linked mistakes require at least one published (and returned if online) attempt.
-//   - Falling back to an older visible attempt strictly uses that visible attempt's slot/pool key
-//     and NEVER leaks a withdrawn newer batch's figure_image_key.
-//   - When all linked attempts are withdrawn but m.question_id is still visible via another batch,
-//     ONLY the authoritative pool question figure is returned (never m.figure_image_key).
+// resolveStudentMistakeFigureKey mirrors PR #86 M0-B readStudentMistake anti-leak rules and
+// apps/worker/src/question-history.ts matchingSlot fork-variant protection.
 func (s *Service) resolveStudentMistakeFigureKey(
 	ctx context.Context,
 	studentID string,
@@ -113,12 +108,12 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	m, err := s.q.GetMistakeByID(ctx, mistakeID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return "", httpx.ErrNotFound("记录不存在")
+			return "", assets.ErrNotFound("记录不存在")
 		}
 		return "", err
 	}
 	if m.OwnerID != studentID {
-		return "", httpx.ErrForbidden("没有权限")
+		return "", assets.ErrForbidden("没有权限")
 	}
 
 	hist := parseStringSlice(m.HistoryResultIds)
@@ -139,7 +134,6 @@ func (s *Service) resolveStudentMistakeFigureKey(
 		}
 	}
 
-	// Standalone student personal mistake
 	if len(orderedIDs) == 0 {
 		return derefTrim(m.FigureImageKey), nil
 	}
@@ -155,7 +149,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	attemptByID := make(map[string]sqlcgen.ListMistakeResultAttemptsRow, len(attempts))
 	for _, a := range attempts {
 		if a.StudentID == nil || *a.StudentID != studentID {
-			return "", httpx.ErrForbidden("没有权限")
+			return "", assets.ErrForbidden("没有权限")
 		}
 		attemptByID[a.ResultID] = a
 	}
@@ -190,7 +184,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 				}
 			}
 		}
-		return "", httpx.ErrForbidden("没有权限")
+		return "", assets.ErrForbidden("没有权限")
 	}
 
 	isCurrentAttempt := m.QuestionResultID != nil && visible.ResultID == *m.QuestionResultID
@@ -203,17 +197,21 @@ func (s *Service) resolveStudentMistakeFigureKey(
 		slotID = *visible.ResultPaperItemID
 	}
 
-	var slotKey string
-	if slotID != "" {
-		if pq, pqErr := s.q.GetPaperQuestionByID(ctx, slotID); pqErr == nil && pq.OwnerID == visible.BatchOwnerID {
-			slotKey = derefTrim(pq.FigureImageKey)
-		}
-	}
-
 	resolvedQID := derefTrim(visible.ResultQuestionID)
 	if resolvedQID == "" {
 		resolvedQID = derefTrim(m.QuestionID)
 	}
+
+	// matchingSlot: only trust pq.FigureImageKey while slot still belongs to resolvedQID.
+	var slotKey string
+	if slotID != "" {
+		if pq, pqErr := s.q.GetPaperQuestionByID(ctx, slotID); pqErr == nil &&
+			pq.OwnerID == visible.BatchOwnerID &&
+			(resolvedQID == "" || derefTrim(pq.QuestionID) == resolvedQID) {
+			slotKey = derefTrim(pq.FigureImageKey)
+		}
+	}
+
 	var poolKey string
 	if resolvedQID != "" {
 		if poolQ, qErr := s.q.GetQuestionByID(ctx, resolvedQID); qErr == nil && poolQ.OwnerID == visible.BatchOwnerID {
@@ -222,7 +220,6 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	}
 
 	if !isCurrentAttempt {
-		// Historical visible fallback: strictly exclude m.FigureImageKey to prevent withdrawn batch leak
 		if slotKey != "" {
 			return slotKey, nil
 		}
@@ -235,6 +232,71 @@ func (s *Service) resolveStudentMistakeFigureKey(
 		return poolKey, nil
 	}
 	return derefTrim(m.FigureImageKey), nil
+}
+
+// resolveTeacherMistakeFigureKey mirrors apps/api/src/mistakes.ts attachSource -> historicalMistake.
+func (s *Service) resolveTeacherMistakeFigureKey(ctx context.Context, actor assets.Actor, mistakeID string) (string, error) {
+	m, err := s.q.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return "", assets.ErrNotFound("记录不存在")
+		}
+		return "", err
+	}
+	if err := requireOwnerOrAdmin(actor, m.OwnerID); err != nil {
+		return "", err
+	}
+
+	var qr *sqlcgen.GetQuestionResultSourceByIDRow
+	if qrID := derefTrim(m.QuestionResultID); qrID != "" {
+		if row, qrErr := s.q.GetQuestionResultSourceByID(ctx, qrID); qrErr == nil && row.BatchOwnerID == m.OwnerID {
+			qr = &row
+		}
+	}
+
+	resolvedQID := ""
+	if qr != nil {
+		resolvedQID = derefTrim(qr.QuestionID)
+	}
+	if resolvedQID == "" {
+		resolvedQID = derefTrim(m.QuestionID)
+	}
+
+	slotID := derefTrim(m.PaperQuestionID)
+	if slotID == "" && qr != nil {
+		slotID = derefTrim(qr.PaperQuestionID)
+		if slotID == "" {
+			slotID = derefTrim(qr.PaperItemID)
+		}
+	}
+
+	var slot *sqlcgen.GetPaperQuestionByIDRow
+	if slotID != "" {
+		if pq, pqErr := s.q.GetPaperQuestionByID(ctx, slotID); pqErr == nil && pq.OwnerID == m.OwnerID {
+			slot = &pq
+		}
+	}
+
+	var matched *sqlcgen.GetPaperQuestionByIDRow
+	if slot != nil && (resolvedQID == "" || derefTrim(slot.QuestionID) == resolvedQID) {
+		matched = slot
+	}
+
+	conflict := resolvedQID != "" && derefTrim(m.QuestionID) != "" && resolvedQID != derefTrim(m.QuestionID)
+	lostIdentity := derefTrim(m.QuestionID) == "" && slot != nil && matched == nil
+	if !conflict && !lostIdentity {
+		return derefTrim(m.FigureImageKey), nil
+	}
+
+	if matched != nil {
+		return derefTrim(matched.FigureImageKey), nil
+	}
+	if resolvedQID != "" {
+		if poolQ, qErr := s.q.GetQuestionByID(ctx, resolvedQID); qErr == nil && poolQ.OwnerID == m.OwnerID {
+			return derefTrim(poolQ.FigureImageKey), nil
+		}
+	}
+	return "", nil
 }
 
 func derefTrim(s *string) string {

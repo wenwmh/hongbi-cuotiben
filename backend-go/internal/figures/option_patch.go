@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 )
 
 type entityFigurePatch struct {
@@ -92,10 +92,10 @@ func buildEntityPatch(
 				}
 			}
 			if targetIdx < 0 {
-				return nil, httpx.ErrNotFound("指定小问不存在")
+				return nil, assets.ErrNotFound("指定小问不存在")
 			}
 			if req.Mode == modeRecropOption && parts[targetIdx].Kind != "choice" {
-				return nil, httpx.ErrBadRequest("仅选择题小问支持分选项独立配图")
+				return nil, assets.ErrBadRequest("仅选择题小问支持分选项独立配图")
 			}
 			updatedOpts, _, nextLayout, replaced := applyOptionFigureUpdate(
 				parts[targetIdx].StructuredOptions,
@@ -120,7 +120,7 @@ func buildEntityPatch(
 		}
 
 		if req.Mode == modeRecropOption && kind != "choice" {
-			return nil, httpx.ErrBadRequest("仅选择题支持分选项独立配图")
+			return nil, assets.ErrBadRequest("仅选择题支持分选项独立配图")
 		}
 		structOpts := parseStructuredOptions(structuredOptionsRaw)
 		optsJSON := parseStringSlice(optionsJSONRaw)

@@ -12,14 +12,12 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
@@ -65,7 +63,7 @@ func (s *Service) loadOrRenderPaperPage(
 	}
 
 	if s.py == nil {
-		return nil, httpx.ErrNotFound("原卷页图不存在，无法重裁配图")
+		return nil, assets.ErrNotFound("原卷页图不存在，无法重裁配图")
 	}
 
 	var sourceFiles []SourceFile
@@ -88,7 +86,7 @@ func (s *Service) loadOrRenderPaperPage(
 			localPage := targetPage - cursor
 			fullBuf, prevBuf, err := s.renderSingleSourcePage(ctx, sf, localPage)
 			if err != nil {
-				return nil, httpx.ErrNotFound("原卷页图不存在，无法重裁配图")
+				return nil, assets.ErrNotFound("原卷页图不存在，无法重裁配图")
 			}
 			fullKey := pageKey("paper", paper.ID, targetPage, "full")
 			prevKey := pageKey("paper", paper.ID, targetPage, "preview")
@@ -110,20 +108,24 @@ func (s *Service) loadOrRenderPaperPage(
 				w, h := readImageDimensions(prevBuf)
 				return &pageImageResult{Key: prevKey, Bytes: prevBuf, Width: w, Height: h}, nil
 			}
-			return nil, httpx.ErrNotFound("原卷页图不存在，无法重裁配图")
+			return nil, assets.ErrNotFound("原卷页图不存在，无法重裁配图")
 		}
 		cursor += filePages
 	}
-	return nil, httpx.ErrNotFound("原卷页图不存在，无法重裁配图")
+	return nil, assets.ErrNotFound("原卷页图不存在，无法重裁配图")
 }
 
 func (s *Service) getPDFPageCount(ctx context.Context, sf SourceFile) (int, error) {
 	if s.dataDir != "" {
-		if resp, err := s.py.PDFInfoFile(ctx, pytools.PDFInfoFileRequest{
+		resp, err := s.py.PDFInfoFile(ctx, pytools.PDFInfoFileRequest{
 			SourceKey: sf.Key,
 			Mime:      sf.Mime,
-		}); err == nil && resp.PageCount > 0 {
+		})
+		if err == nil && resp.PageCount > 0 {
 			return resp.PageCount, nil
+		}
+		if err != nil && s.logger != nil {
+			s.logger.Warn("py-tools /v2/pdf/info-file failed, falling back to multipart /pdf/info", "key", sf.Key, "err", err)
 		}
 	}
 	raw, err := s.store.Get(ctx, sf.Key, assets.MaxPDFSingleFileBytes)
@@ -136,6 +138,8 @@ func (s *Service) getPDFPageCount(ctx context.Context, sf SourceFile) (int, erro
 func (s *Service) renderSingleSourcePage(ctx context.Context, sf SourceFile, localPage int) ([]byte, []byte, error) {
 	if s.dataDir != "" && s.workDir != "" {
 		outRelDir := fmt.Sprintf("render/%s", uuid.NewString())
+		// Register cleanup BEFORE invoking py-tools so cancelled/timed-out calls never leak dirs.
+		defer assets.RemoveWorkPath(s.workDir, outRelDir, true, s.logger)
 		resp, err := s.py.PDFRenderToDir(ctx, pytools.PDFRenderToDirRequest{
 			SourceKey: sf.Key,
 			OutputDir: outRelDir,
@@ -143,15 +147,26 @@ func (s *Service) renderSingleSourcePage(ctx context.Context, sf SourceFile, loc
 			StartPage: &localPage,
 			EndPage:   &localPage,
 		})
-		if err == nil && len(resp.Pages) > 0 {
-			defer func() { _ = os.RemoveAll(filepath.Join(s.workDir, filepath.FromSlash(outRelDir))) }()
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("py-tools /v2/pdf/render-to-dir failed, falling back to multipart /pdf/render", "key", sf.Key, "page", localPage, "err", err)
+			}
+		} else if len(resp.Pages) > 0 {
 			p := resp.Pages[0]
 			var fullBuf, prevBuf []byte
 			if p.FullRelPath != "" {
-				fullBuf, _ = os.ReadFile(filepath.Join(s.workDir, filepath.FromSlash(p.FullRelPath)))
+				if buf, rErr := assets.ReadWorkFileLimited(s.workDir, outRelDir, p.FullRelPath, false, maxPageImageBytes); rErr == nil {
+					fullBuf = buf
+				} else if s.logger != nil {
+					s.logger.Warn("failed to read /v2 rendered full page", "path", p.FullRelPath, "err", rErr)
+				}
 			}
 			if p.PreviewRelPath != "" {
-				prevBuf, _ = os.ReadFile(filepath.Join(s.workDir, filepath.FromSlash(p.PreviewRelPath)))
+				if buf, rErr := assets.ReadWorkFileLimited(s.workDir, outRelDir, p.PreviewRelPath, false, maxPageImageBytes); rErr == nil {
+					prevBuf = buf
+				} else if s.logger != nil {
+					s.logger.Warn("failed to read /v2 rendered preview page", "path", p.PreviewRelPath, "err", rErr)
+				}
 			}
 			if len(fullBuf) > 0 || len(prevBuf) > 0 {
 				return fullBuf, prevBuf, nil
@@ -159,7 +174,6 @@ func (s *Service) renderSingleSourcePage(ctx context.Context, sf SourceFile, loc
 		}
 	}
 
-	// Fallback: TCP single-page render
 	raw, err := s.store.Get(ctx, sf.Key, assets.MaxPDFSingleFileBytes)
 	if err != nil {
 		return nil, nil, err
@@ -173,8 +187,8 @@ func (s *Service) renderSingleSourcePage(ctx context.Context, sf SourceFile, loc
 	return fullBuf, prevBuf, nil
 }
 
-// cropFigureZeroCopy executes 1-second zero-copy /v2/image/crop-slice when shared volumes are available,
-// gracefully falling back to local Go JPEG crop + optional TCP clean-illustration.
+// cropFigureZeroCopy executes zero-copy /v2/image/crop-slice when shared volumes are available,
+// gracefully falling back to pixel-bomb-guarded local Go JPEG crop + optional TCP clean-illustration.
 func (s *Service) cropFigureZeroCopy(
 	ctx context.Context,
 	page *pageImageResult,
@@ -182,7 +196,6 @@ func (s *Service) cropFigureZeroCopy(
 	cropMode string,
 	cleanBackground bool,
 ) ([]byte, error) {
-	// Map DB crop_mode ("default" | "option" | "raw_manual") to py-tools /v2 mode ("stem" | "option" | "raw")
 	v2Mode := "stem"
 	switch cropMode {
 	case "option":
@@ -195,11 +208,13 @@ func (s *Service) cropFigureZeroCopy(
 
 	if s.py != nil && s.dataDir != "" && s.workDir != "" && page.Key != "" {
 		outRel := fmt.Sprintf("crops/%s.jpg", uuid.NewString())
+		// Register cleanup BEFORE invoking py-tools so cancelled/timed-out calls never leak files.
+		defer assets.RemoveWorkPath(s.workDir, outRel, false, s.logger)
 		pad := 0.0
 		maxEdge := 1280
 		quality := 90
 		cleanBg := cleanBackground
-		stripEdges := false // teacher manual recrop preserves captions/labels
+		stripEdges := false
 		resp, err := s.py.ImageCropSlice(ctx, pytools.CropSliceRequest{
 			Operation:       "figure_crop",
 			SourceKey:       page.Key,
@@ -214,19 +229,27 @@ func (s *Service) cropFigureZeroCopy(
 			OutputFormat:    "jpeg",
 			Quality:         &quality,
 		})
-		if err == nil && resp.OutputRelPath != "" {
-			fullPath := filepath.Join(s.workDir, filepath.FromSlash(resp.OutputRelPath))
-			defer func() { _ = os.Remove(fullPath) }()
-			if data, rErr := os.ReadFile(fullPath); rErr == nil && len(data) > 0 {
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("py-tools /v2/image/crop-slice failed, falling back to local crop", "key", page.Key, "err", err)
+			}
+		} else if resp.OutputRelPath != "" {
+			data, rErr := assets.ReadWorkFileLimited(s.workDir, outRel, resp.OutputRelPath, true, maxFigureCropBytes)
+			if rErr == nil && len(data) > 0 {
 				return data, nil
+			}
+			if rErr != nil && s.logger != nil {
+				s.logger.Warn("failed to read /v2 crop output from workDir, falling back to local crop", "path", resp.OutputRelPath, "err", rErr)
 			}
 		}
 	}
 
-	// Fallback: local Go raster crop (+ optional TCP clean-illustration)
 	cropped, err := cropImageLocal(page.Bytes, bbox)
 	if err != nil {
-		return nil, httpx.ErrBadRequest("框选区域过小或图片损坏，请适当放大选区后重试")
+		if errors.Is(err, assets.ErrImageTooLarge) {
+			return nil, assets.ErrUnprocessableEntity("图片分辨率超出安全上限，请缩放后重试")
+		}
+		return nil, assets.ErrBadRequest("框选区域过小或图片损坏，请适当放大选区后重试")
 	}
 	if cleanBackground && s.py != nil {
 		cleanMode := "default"
@@ -243,7 +266,7 @@ func (s *Service) cropFigureZeroCopy(
 }
 
 func cropImageLocal(pageBytes []byte, bbox [4]float64) ([]byte, error) {
-	src, _, err := image.Decode(bytes.NewReader(pageBytes))
+	src, err := assets.DecodeImageBounded(pageBytes, assets.MaxDecodeImageDim, assets.MaxDecodeImagePixels)
 	if err != nil {
 		return nil, err
 	}
@@ -278,9 +301,12 @@ func readImageDimensions(data []byte) (int, int) {
 	return cfg.Width, cfg.Height
 }
 
-// cleanupRetiredKeys deletes retired storage keys ONLY when no remaining DB row references them.
-// Mirrors packages/worker/src/questionFigureCleanup.ts using JSONB jsonb_path_ops GIN containment probes.
-func (s *Service) cleanupRetiredKeys(ctx context.Context, keys []string) {
+// cleanupRetiredKeys deletes retired storage keys ONLY when no remaining DB row references them,
+// using an independent 10s background context so client disconnect after commit never leaks blobs.
+func (s *Service) cleanupRetiredKeys(keys []string) {
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
 	seen := make(map[string]struct{}, len(keys))
 	for _, k := range keys {
 		k = strings.TrimSpace(k)
@@ -297,15 +323,21 @@ func (s *Service) cleanupRetiredKeys(ctx context.Context, keys []string) {
 			{"structuredOptions": []map[string]string{{"figureImageKey": k}}},
 		})
 
-		refPtr, err := s.q.IsFigureKeyStillReferenced(ctx, sqlcgen.IsFigureKeyStillReferencedParams{
+		refPtr, err := s.q.IsFigureKeyStillReferenced(cleanCtx, sqlcgen.IsFigureKeyStillReferencedParams{
 			FigureImageKey: &k,
 			Column2:        directProbe,
 			Column3:        nestedProbe,
 		})
-		if err != nil || (refPtr != nil && *refPtr) {
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("failed to check retired figure key references", "key", k, "err", err)
+			}
 			continue
 		}
-		if err := s.store.Delete(ctx, k); err != nil && !errors.Is(err, storage.ErrNotFound) && s.logger != nil {
+		if refPtr != nil && *refPtr {
+			continue
+		}
+		if err := s.store.Delete(cleanCtx, k); err != nil && !errors.Is(err, storage.ErrNotFound) && s.logger != nil {
 			s.logger.Warn("failed to delete retired figure key", "key", k, "err", err)
 		}
 	}

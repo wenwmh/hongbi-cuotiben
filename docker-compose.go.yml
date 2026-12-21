@@ -5,13 +5,25 @@ services:
   py-tools:
     environment:
       HONGBI_DATA_DIR: /app/data
-      HONGBI_WORK_DIR: /tmp/hongbi-work
+      HONGBI_WORK_DIR: /var/lib/hongbi-work
+      PY_TOOLS_WORK_DIR: /var/lib/hongbi-work
       HONGBI_PY_UDS: ${HONGBI_PY_UDS:-/run/py-tools/py.sock}
-      HONGBI_PY_UDS_MODE: ${HONGBI_PY_UDS_MODE:-0666}
+      HONGBI_PY_UDS_MODE: ${HONGBI_PY_UDS_MODE:-0660}
     volumes:
       - assets_data:/app/data:ro
-      - py_tools_work:/tmp/hongbi-work
+      - py_tools_work:/var/lib/hongbi-work
       - py_tools_uds:/run/py-tools
+    healthcheck:
+      test:
+        [
+          CMD,
+          python,
+          -c,
+          'import os,socket,urllib.request; urllib.request.urlopen("http://127.0.0.1:8010/health", timeout=2).read(); p=os.environ.get("HONGBI_PY_UDS","").strip(); s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(2); (s.connect(p), s.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), assert_ok := (b" 200 " in s.recv(256)), s.close(), 1 if assert_ok else (_ for _ in ()).throw(RuntimeError("uds unhealthy"))) if p else None',
+        ]
+      interval: 4s
+      timeout: 3s
+      retries: 20
 
   hongbi-core:
     build:
@@ -59,7 +71,8 @@ services:
       AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
       PY_TOOLS_URL: ${PY_TOOLS_URL:-http://py-tools:8010}
       PY_TOOLS_UDS: ${PY_TOOLS_UDS:-/run/py-tools/py.sock}
-      HONGBI_WORK_DIR: /tmp/hongbi-work
+      HONGBI_WORK_DIR: /var/lib/hongbi-work
+      PY_TOOLS_WORK_DIR: /var/lib/hongbi-work
       APP_BRAND_NAME: ${APP_BRAND_NAME:-}
       APP_BRAND_MARK: ${APP_BRAND_MARK:-}
       APP_BRAND_SLOGAN: ${APP_BRAND_SLOGAN:-}
@@ -73,7 +86,7 @@ services:
       RIVER_ANCHOR_CONCURRENCY: ${RIVER_ANCHOR_CONCURRENCY:-2}
     volumes:
       - assets_data:/app/data
-      - py_tools_work:/tmp/hongbi-work
+      - py_tools_work:/var/lib/hongbi-work
       - py_tools_uds:/run/py-tools
     depends_on:
       postgres:

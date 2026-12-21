@@ -3,12 +3,14 @@ package figures
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
 func syncSpatialRegionsTx(
@@ -16,6 +18,7 @@ func syncSpatialRegionsTx(
 	qtx *sqlcgen.Queries,
 	paperID string,
 	updatedPQ sqlcgen.UpdatePaperQuestionFigureFieldsRow,
+	lockedPQs []sqlcgen.LockPaperQuestionsByIDsRow,
 	req figureMutationReq,
 	stamp time.Time,
 ) (*SpatialRegionView, *QualityAudit, error) {
@@ -25,14 +28,19 @@ func syncSpatialRegionsTx(
 	}
 
 	if req.Mode == modeClearStem {
-		err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
+		if err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
 			OwnerID:    paperID,
 			Column2:    cleanupTargets,
 			TargetType: "question_stem_figure",
 			Column4:    false,
 			SubKey:     "",
-		})
-		return nil, nil, err
+		}); err != nil {
+			return nil, nil, err
+		}
+		if err := pruneSiblingPaperSpatialRegionsTx(ctx, qtx, updatedPQ.ID, lockedPQs, "question_stem_figure", false, ""); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, nil
 	}
 
 	if req.Mode == modeClearOption {
@@ -42,14 +50,22 @@ func syncSpatialRegionsTx(
 			targetType = "part_option_figure"
 			subKey = req.PartID + ":" + req.OptionKey
 		}
-		err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
+		if err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
 			OwnerID:    paperID,
 			Column2:    cleanupTargets,
 			TargetType: targetType,
 			Column4:    true,
 			SubKey:     subKey,
-		})
-		return nil, nil, err
+		}); err != nil {
+			return nil, nil, err
+		}
+		if err := pruneSiblingPaperSpatialRegionsTx(ctx, qtx, updatedPQ.ID, lockedPQs, targetType, true, subKey); err != nil {
+			return nil, nil, err
+		}
+		if err := refreshOptionOverlapsOnPaperTx(ctx, qtx, paperID, targetType, cleanupTargets, req.PartID, stamp); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, nil
 	}
 
 	pageIdx := int32(req.PageNum)
@@ -95,7 +111,7 @@ func syncSpatialRegionsTx(
 		sibRows, err := qtx.ListSiblingRegionsOnPage(ctx, sqlcgen.ListSiblingRegionsOnPageParams{
 			DocumentPageID: docPage.ID,
 			TargetType:     targetType,
-			TargetID:       updatedPQ.ID,
+			Column3:        cleanupTargets,
 			SubKey:         subKey,
 		})
 		if err != nil {
@@ -138,16 +154,24 @@ func syncSpatialRegionsTx(
 		return nil, nil, err
 	}
 
-	// Remove legacy pool-question-keyed spatial_regions on this paper (M0-B R2 P0-4)
+	// Remove legacy pool-question-keyed spatial_regions on this paper (M0-B R2 P0-4).
 	if qid := derefTrim(updatedPQ.QuestionID); qid != "" && qid != updatedPQ.ID {
-		_ = qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
+		if err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
 			OwnerID:    paperID,
 			Column2:    []string{qid},
 			TargetType: targetType,
 			Column4:    subKey != "",
 			SubKey:     subKey,
-		})
+		}); err != nil {
+			return nil, nil, err
+		}
 	}
+
+	// Prune stale spatial_regions on all sibling papers sharing this pool question (R2 P1-4).
+	if err := pruneSiblingPaperSpatialRegionsTx(ctx, qtx, updatedPQ.ID, lockedPQs, targetType, subKey != "", subKey); err != nil {
+		return nil, nil, err
+	}
+
 	if req.Mode == modeRecropOption && req.ClearStemFigure {
 		if err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
 			OwnerID:    paperID,
@@ -156,6 +180,15 @@ func syncSpatialRegionsTx(
 			Column4:    false,
 			SubKey:     "",
 		}); err != nil {
+			return nil, nil, err
+		}
+		if err := pruneSiblingPaperSpatialRegionsTx(ctx, qtx, updatedPQ.ID, lockedPQs, "question_stem_figure", false, ""); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if req.Mode == modeRecropOption {
+		if err := refreshOptionOverlapsOnPaperTx(ctx, qtx, paperID, targetType, cleanupTargets, req.PartID, stamp); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -167,6 +200,130 @@ func syncSpatialRegionsTx(
 	srView.PageFullKey = docPage.FullImageKey
 	srView.PagePreviewKey = docPage.PreviewImageKey
 	return &srView, &audit, nil
+}
+
+// pruneSiblingPaperSpatialRegionsTx clears stale spatial_regions on sibling paper_questions
+// whose crops were replaced or cleared by a shared pool-question update.
+func pruneSiblingPaperSpatialRegionsTx(
+	ctx context.Context,
+	qtx *sqlcgen.Queries,
+	primaryPQID string,
+	lockedPQs []sqlcgen.LockPaperQuestionsByIDsRow,
+	targetType string,
+	matchSubKey bool,
+	subKey string,
+) error {
+	for _, pqRow := range lockedPQs {
+		if pqRow.ID == primaryPQID {
+			continue
+		}
+		targets := []string{pqRow.ID}
+		if qid := derefTrim(pqRow.QuestionID); qid != "" && qid != pqRow.ID {
+			targets = append(targets, qid)
+		}
+		if err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
+			OwnerID:    pqRow.PaperID,
+			Column2:    targets,
+			TargetType: targetType,
+			Column4:    matchSubKey,
+			SubKey:     subKey,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refreshOptionOverlapsOnPaperTx recalculates pairwise IoU among remaining same-page sibling options
+// so resolving or deleting an overlapping option automatically clears sibling overlap_warning states.
+func refreshOptionOverlapsOnPaperTx(
+	ctx context.Context,
+	qtx *sqlcgen.Queries,
+	paperID, targetType string,
+	targets []string,
+	partID string,
+	stamp time.Time,
+) error {
+	rows, err := qtx.ListOptionRegionsOnPaperByTargets(ctx, sqlcgen.ListOptionRegionsOnPaperByTargetsParams{
+		OwnerID:    paperID,
+		TargetType: targetType,
+		Column3:    targets,
+	})
+	if err != nil {
+		return err
+	}
+	byPage := make(map[string][]sqlcgen.ListOptionRegionsOnPaperByTargetsRow)
+	for _, row := range rows {
+		if partID != "" && !strings.HasPrefix(row.SubKey, partID+":") {
+			continue
+		}
+		byPage[row.DocumentPageID] = append(byPage[row.DocumentPageID], row)
+	}
+
+	for _, pageRows := range byPage {
+		bboxes := make([][4]float64, len(pageRows))
+		for i, r := range pageRows {
+			bboxes[i] = parseBBoxJSON(r.BboxNorm)
+		}
+		for i, cur := range pageRows {
+			var overlaps []OverlapFinding
+			for j, other := range pageRows {
+				if i == j || cur.SubKey == other.SubKey {
+					continue
+				}
+				iou := ComputeBBoxIoU(bboxes[i], bboxes[j])
+				if iou > optionOverlapIoUThresh {
+					overlaps = append(overlaps, OverlapFinding{
+						OtherSubKey: other.SubKey,
+						IoU:         math.Round(iou*1000) / 1000,
+					})
+				}
+			}
+			clipNote := extractClippedNote(cur.VerificationNote)
+			nextStatus, nextNote := composeVerificationState(overlaps, clipNote)
+			if nextStatus != cur.VerificationStatus || nextNote != cur.VerificationNote {
+				if err := qtx.UpdateSpatialRegionVerification(ctx, sqlcgen.UpdateSpatialRegionVerificationParams{
+					ID:                 cur.ID,
+					VerificationStatus: nextStatus,
+					VerificationNote:   nextNote,
+					UpdatedAt:          stamp,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func extractClippedNote(note string) string {
+	for _, seg := range strings.Split(note, "；") {
+		s := strings.TrimSpace(seg)
+		if strings.Contains(s, "截断") {
+			return s
+		}
+	}
+	return ""
+}
+
+func composeVerificationState(overlaps []OverlapFinding, clipNote string) (string, string) {
+	var notes []string
+	status := "verified"
+	if len(overlaps) > 0 {
+		status = "overlap_warning"
+		parts := make([]string, 0, len(overlaps))
+		for _, ov := range overlaps {
+			parts = append(parts, fmt.Sprintf("%s（IoU=%.1f%%）", ov.OtherSubKey, ov.IoU*100))
+		}
+		notes = append(notes, fmt.Sprintf("选区与相邻选项 %s 存在重叠，建议微调框选范围", strings.Join(parts, "、")))
+	}
+	if clipNote != "" {
+		if status == "verified" {
+			status = "clipped_warning"
+		}
+		notes = append(notes, clipNote)
+	}
+	return status, strings.Join(notes, "；")
 }
 
 func nextUpdatedAt(prevs ...time.Time) time.Time {
@@ -191,10 +348,10 @@ func assertExpectedUpdatedAt(expected string, actual time.Time) error {
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, expected)
 	if err != nil {
-		return httpx.ErrBadRequest("expectedUpdatedAt 时间格式无效")
+		return assets.ErrBadRequest("expectedUpdatedAt 时间格式无效")
 	}
 	if !parsed.UTC().Truncate(time.Millisecond).Equal(actual.UTC().Truncate(time.Millisecond)) {
-		return httpx.ErrPreconditionFailed("试卷题目已被更新，请刷新后重试")
+		return assets.ErrPreconditionFailed("试卷题目已被更新，请刷新后重试")
 	}
 	return nil
 }
@@ -204,6 +361,6 @@ func sortedKeys(m map[string]struct{}) []string {
 	for k := range m {
 		out = append(out, k)
 	}
-	sort.Strings(out) // Bytewise UTF-8 lexicographical order matches PostgreSQL COLLATE "C"
+	sort.Strings(out)
 	return out
 }

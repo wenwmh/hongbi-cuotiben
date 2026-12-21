@@ -35,6 +35,18 @@ FROM paper_questions
 WHERE question_id = $1
 ORDER BY id COLLATE "C" ASC;
 
+-- name: ListPaperQuestionsByPaperID :many
+SELECT
+  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
+  stem_latex, options_json, structured_options, option_layout, parts,
+  answer_latex, analysis_latex, answer_source,
+  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
+  figure_image_key, figure_mode, knowledge_points, rubric,
+  created_at, updated_at
+FROM paper_questions
+WHERE paper_id = $1
+ORDER BY order_index ASC, id COLLATE "C" ASC;
+
 -- name: ListLinkedPaperIDsForQuestion :many
 SELECT u.pid::text AS paper_id
 FROM (
@@ -73,13 +85,12 @@ SELECT EXISTS (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
       OR EXISTS (
         SELECT 1 FROM assignment_submissions asub
-        WHERE asub.submission_id = s.id AND asub.state = 'returned'
+        WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (
       qr.question_id = $2
-      OR pq.question_id = $2
-      OR pi.question_id = $2
+      OR (qr.question_id IS NULL AND (pq.question_id = $2 OR pi.question_id = $2))
     )
 ) AS allowed;
 
@@ -90,7 +101,7 @@ SELECT EXISTS (
   LEFT JOIN paper_questions pq ON pq.id = m.paper_question_id
   WHERE m.owner_id = $1
     AND m.id <> $3
-    AND (m.question_id = $2 OR pq.question_id = $2)
+    AND (m.question_id = $2 OR (m.question_id IS NULL AND pq.question_id = $2))
     AND (
       (m.question_result_id IS NULL AND jsonb_array_length(COALESCE(m.history_result_ids, '[]'::jsonb)) = 0)
       OR EXISTS (
@@ -102,12 +113,13 @@ SELECT EXISTS (
           qr.id = m.question_result_id
           OR COALESCE(m.history_result_ids, '[]'::jsonb) ? qr.id
         )
+        AND s.student_id = $1
         AND b.published = true
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
             SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.state = 'returned'
+            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -133,7 +145,7 @@ SELECT EXISTS (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
       OR EXISTS (
         SELECT 1 FROM assignment_submissions asub
-        WHERE asub.submission_id = s.id AND asub.state = 'returned'
+        WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
@@ -156,13 +168,14 @@ SELECT EXISTS (
           qr.id = m.question_result_id
           OR COALESCE(m.history_result_ids, '[]'::jsonb) ? qr.id
         )
+        AND s.student_id = $1
         AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
         AND b.published = true
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
             SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.state = 'returned'
+            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -183,6 +196,15 @@ SELECT
 FROM mistakes
 WHERE id = $1;
 
+-- name: GetQuestionResultSourceByID :one
+SELECT
+  qr.id, qr.submission_id, qr.question_id, qr.paper_question_id, qr.paper_item_id,
+  b.owner_id AS batch_owner_id
+FROM question_results qr
+JOIN submissions s ON s.id = qr.submission_id
+JOIN batches b ON b.id = s.batch_id
+WHERE qr.id = $1;
+
 -- name: ListMistakeResultAttempts :many
 SELECT
   qr.id AS result_id,
@@ -197,172 +219,12 @@ SELECT
   EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id) AS is_online_batch,
   EXISTS (
     SELECT 1 FROM assignment_submissions asub
-    WHERE asub.submission_id = s.id AND asub.state = 'returned'
+    WHERE asub.submission_id = s.id AND asub.student_id = s.student_id AND asub.state = 'returned'
   ) AS is_returned
 FROM question_results qr
 JOIN submissions s ON s.id = qr.submission_id
 JOIN batches b ON b.id = s.batch_id
 WHERE qr.id = ANY($1::text[]);
-
--- name: LockPaperByID :one
-SELECT
-  id, owner_id, title, status, page_count, updated_at
-FROM papers
-WHERE id = $1
-FOR UPDATE;
-
--- name: LockQuestionByID :one
-SELECT
-  id, owner_id, kind, stem_latex, options_json, structured_options, option_layout, parts,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption, figure_image_key,
-  figure_mode, content_fingerprint, updated_at
-FROM questions
-WHERE id = $1
-FOR UPDATE;
-
--- name: LockPaperQuestionsByIDs :many
-SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  created_at, updated_at
-FROM paper_questions
-WHERE id = ANY($1::text[])
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE;
-
--- name: LockLinkedMistakes :many
-SELECT
-  m.id,
-  m.question_id,
-  m.paper_question_id,
-  m.question_result_id,
-  m.figure_image_key,
-  m.updated_at,
-  qr.question_id AS result_question_id
-FROM mistakes m
-LEFT JOIN question_results qr ON qr.id = m.question_result_id
-WHERE ($1::text <> '' AND m.question_id = $1)
-   OR (cardinality($2::text[]) > 0 AND m.paper_question_id = ANY($2::text[]))
-ORDER BY m.id COLLATE "C" ASC
-FOR UPDATE OF m;
-
--- name: UpdateQuestionFigureFields :exec
-UPDATE questions
-SET
-  figure_kind = $2,
-  diagram_spec = $3,
-  figure_svg = $4,
-  figure_tikz = $5,
-  figure_caption = $6,
-  figure_image_key = $7,
-  figure_mode = $8,
-  structured_options = $9,
-  options_json = $10,
-  option_layout = $11,
-  parts = $12,
-  updated_at = $13
-WHERE id = $1;
-
--- name: UpdatePaperQuestionFigureFields :one
-UPDATE paper_questions
-SET
-  figure_kind = $2,
-  diagram_spec = $3,
-  figure_svg = $4,
-  figure_tikz = $5,
-  figure_caption = $6,
-  figure_image_key = $7,
-  figure_mode = $8,
-  structured_options = $9,
-  options_json = $10,
-  option_layout = $11,
-  parts = $12,
-  updated_at = $13
-WHERE id = $1
-RETURNING
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  created_at, updated_at;
-
--- name: TouchPaperUpdatedAt :exec
-UPDATE papers SET updated_at = $2 WHERE id = $1;
-
--- name: UpdateMistakeFigureFields :exec
-UPDATE mistakes
-SET
-  question_id = COALESCE(NULLIF($2::text, ''), question_id),
-  figure_image_key = $3,
-  figure_svg = $4,
-  figure_mode = $5,
-  updated_at = $6
-WHERE id = $1;
-
--- name: TouchMistakeUpdatedAt :exec
-UPDATE mistakes
-SET
-  question_id = COALESCE(NULLIF($2::text, ''), question_id),
-  updated_at = $3
-WHERE id = $1;
-
--- name: UpsertDocumentPage :one
-INSERT INTO document_pages (
-  id, owner_type, owner_id, page_set_id, page_index,
-  source_file_index, source_page_no, printed_page_label,
-  width_px, height_px, rotation_deg, pdf_matrix,
-  full_image_key, preview_image_key, created_at
-) VALUES (
-  $1, $2, $3, $4, $5,
-  $6, $7, $8,
-  $9, $10, $11, $12,
-  $13, $14, $15
-)
-ON CONFLICT (owner_type, owner_id, page_set_id, page_index)
-DO UPDATE SET
-  width_px = GREATEST(document_pages.width_px, EXCLUDED.width_px),
-  height_px = GREATEST(document_pages.height_px, EXCLUDED.height_px),
-  full_image_key = EXCLUDED.full_image_key,
-  preview_image_key = EXCLUDED.preview_image_key
-RETURNING *;
-
--- name: UpsertSpatialRegion :one
-INSERT INTO spatial_regions (
-  id, document_page_id, target_type, target_id, sub_key,
-  bbox_norm, raw_reported_page, crop_image_key, crop_mode,
-  origin, verification_status, verification_note,
-  diagram_ir_version, redraw_quality_score, created_at, updated_at
-) VALUES (
-  $1, $2, $3, $4, $5,
-  $6, $7, $8, $9,
-  $10, $11, $12,
-  $13, $14, $15, $16
-)
-ON CONFLICT (id) DO UPDATE SET
-  document_page_id = EXCLUDED.document_page_id,
-  bbox_norm = EXCLUDED.bbox_norm,
-  raw_reported_page = EXCLUDED.raw_reported_page,
-  crop_image_key = EXCLUDED.crop_image_key,
-  crop_mode = EXCLUDED.crop_mode,
-  origin = EXCLUDED.origin,
-  verification_status = EXCLUDED.verification_status,
-  verification_note = EXCLUDED.verification_note,
-  updated_at = EXCLUDED.updated_at
-RETURNING *;
-
--- name: DeleteSpatialRegionsOnPaper :exec
-DELETE FROM spatial_regions sr
-USING document_pages dp
-WHERE sr.document_page_id = dp.id
-  AND dp.owner_type = 'paper'
-  AND dp.owner_id = $1
-  AND sr.target_id = ANY($2::text[])
-  AND sr.target_type = $3
-  AND ($4::boolean = false OR sr.sub_key = $5);
 
 -- name: ListDocumentPagesByPaper :many
 SELECT *
@@ -397,13 +259,25 @@ WHERE dp.owner_type = 'paper'
 ORDER BY dp.page_index ASC, sr.target_type ASC, sr.sub_key ASC;
 
 -- name: ListSiblingRegionsOnPage :many
-SELECT id, target_type, target_id, sub_key, bbox_norm
+SELECT id, target_type, target_id, sub_key, bbox_norm, verification_status, verification_note
 FROM spatial_regions
 WHERE document_page_id = $1
   AND target_type = $2
-  AND target_id = $3
+  AND target_id = ANY($3::text[])
   AND sub_key <> $4
-ORDER BY sub_key ASC;
+ORDER BY sub_key ASC, id COLLATE "C" ASC;
+
+-- name: ListOptionRegionsOnPaperByTargets :many
+SELECT
+  sr.id, sr.document_page_id, sr.target_type, sr.target_id, sr.sub_key,
+  sr.bbox_norm, sr.verification_status, sr.verification_note
+FROM spatial_regions sr
+JOIN document_pages dp ON dp.id = sr.document_page_id
+WHERE dp.owner_type = 'paper'
+  AND dp.owner_id = $1
+  AND sr.target_type = $2
+  AND sr.target_id = ANY($3::text[])
+ORDER BY sr.document_page_id ASC, sr.sub_key ASC, sr.id COLLATE "C" ASC;
 
 -- name: IsFigureKeyStillReferenced :one
 SELECT (

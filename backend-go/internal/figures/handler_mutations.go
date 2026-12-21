@@ -8,16 +8,16 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
 const mutationJSONBodyLimit int64 = 64 * 1024
 
 type recropStemBody struct {
 	Page              int         `json:"page"`
-	BBox              *[4]float64 `json:"bbox"`
+	BBox              *StrictBBox `json:"bbox"`
 	CleanBackground   *bool       `json:"cleanBackground"`
 	CropMode          string      `json:"cropMode"`
 	ExpectedUpdatedAt string      `json:"expectedUpdatedAt"`
@@ -26,7 +26,7 @@ type recropStemBody struct {
 
 type recropOptionBody struct {
 	Page              int         `json:"page"`
-	BBox              *[4]float64 `json:"bbox"`
+	BBox              *StrictBBox `json:"bbox"`
 	CleanBackground   *bool       `json:"cleanBackground"`
 	PartID            string      `json:"partId"`
 	ClearStemFigure   bool        `json:"clearStemFigure"`
@@ -42,10 +42,10 @@ func (s *Service) handleRecropPaperQuestionFigure(w http.ResponseWriter, r *http
 		return err
 	}
 	var body recropStemBody
-	if err := httpx.DecodeStrictJSON(w, r, mutationJSONBodyLimit, &body); err != nil {
+	if err := assets.DecodeStrictJSON(w, r, mutationJSONBodyLimit, &body); err != nil {
 		return err
 	}
-	return s.execRecropStemFigure(w, r, actor, chi.URLParam(r, "id"), chi.URLParam(r, "qid"), body)
+	return s.execRecropStemFigure(w, r, actor, chi.URLParam(r, "id"), chi.URLParam(r, "qid"), body, false)
 }
 
 func (s *Service) handleRecropPoolQuestionFigure(w http.ResponseWriter, r *http.Request) error {
@@ -57,14 +57,14 @@ func (s *Service) handleRecropPoolQuestionFigure(w http.ResponseWriter, r *http.
 		return err
 	}
 	var body recropStemBody
-	if err := httpx.DecodeStrictJSON(w, r, mutationJSONBodyLimit, &body); err != nil {
+	if err := assets.DecodeStrictJSON(w, r, mutationJSONBodyLimit, &body); err != nil {
 		return err
 	}
 	qid := chi.URLParam(r, "id")
 	q, err := s.q.GetQuestionByID(r.Context(), qid)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
@@ -80,7 +80,7 @@ func (s *Service) handleRecropPoolQuestionFigure(w http.ResponseWriter, r *http.
 		})
 		if err != nil {
 			if db.IsNotFound(err) {
-				return httpx.ErrNotFound("该试卷中未找到关联题目")
+				return assets.ErrNotFound("该试卷中未找到关联题目")
 			}
 			return err
 		}
@@ -92,37 +92,38 @@ func (s *Service) handleRecropPoolQuestionFigure(w http.ResponseWriter, r *http.
 		})
 		if err != nil {
 			if db.IsNotFound(err) {
-				return httpx.ErrNotFound("该题目尚未关联已完成试卷，无法从原卷重裁")
+				return assets.ErrNotFound("该题目尚未关联已完成试卷，无法从原卷重裁")
 			}
 			return err
 		}
 		paperID, pqID = row.PaperID, row.ID
 	}
 
-	return s.execRecropStemFigure(w, r, actor, paperID, pqID, body)
+	return s.execRecropStemFigure(w, r, actor, paperID, pqID, body, true)
 }
 
 func (s *Service) execRecropStemFigure(
 	w http.ResponseWriter,
 	r *http.Request,
-	actor httpx.Actor,
+	actor assets.Actor,
 	paperID, pqID string,
 	body recropStemBody,
+	expectPoolQuestion bool,
 ) error {
 	if body.Page < 1 || body.Page > 200 {
-		return httpx.ErrBadRequest("目标页码无效")
+		return assets.ErrBadRequest("目标页码无效")
 	}
 	if err := validateBBox(body.BBox); err != nil {
 		return err
 	}
 	if ok, retry := s.cropLimiter.Take(actor.ID); !ok {
-		return httpx.ErrTooManyRequests("重裁请求过于频繁，请稍后重试", retry)
+		return assets.ErrTooManyRequests("重裁请求过于频繁，请稍后重试", retry)
 	}
 
 	paper, err := s.q.GetPaperByID(r.Context(), paperID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
@@ -130,21 +131,21 @@ func (s *Service) execRecropStemFigure(
 		return err
 	}
 	if paper.Status != "done" {
-		return httpx.ErrConflict("试卷尚未完成")
+		return assets.ErrConflict("试卷尚未完成")
 	}
 	if paper.PageCount <= 0 || int32(body.Page) > paper.PageCount {
-		return httpx.ErrBadRequest("目标页码超出试卷总页数")
+		return assets.ErrBadRequest("目标页码超出试卷总页数")
 	}
 
 	existingPQ, err := s.q.GetPaperQuestionByID(r.Context(), pqID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("题目不存在")
+			return assets.ErrNotFound("题目不存在")
 		}
 		return err
 	}
 	if existingPQ.PaperID != paper.ID {
-		return httpx.ErrNotFound("题目不存在")
+		return assets.ErrNotFound("题目不存在")
 	}
 
 	pageRes, err := s.loadOrRenderPaperPage(r.Context(), paper, body.Page, "full")
@@ -161,10 +162,11 @@ func (s *Service) execRecropStemFigure(
 		cropMode = "raw_manual"
 	}
 	if cropMode != "default" && cropMode != "raw_manual" && cropMode != "option" {
-		return httpx.ErrBadRequest("不支持的裁图模式")
+		return assets.ErrBadRequest("不支持的裁图模式")
 	}
 
-	cropped, err := s.cropFigureZeroCopy(r.Context(), pageRes, *body.BBox, cropMode, cleanBg)
+	bboxArr := [4]float64(*body.BBox)
+	cropped, err := s.cropFigureZeroCopy(r.Context(), pageRes, bboxArr, cropMode, cleanBg)
 	if err != nil {
 		return err
 	}
@@ -180,27 +182,28 @@ func (s *Service) execRecropStemFigure(
 	}
 
 	txRes, err := s.runFigureMutationTx(r.Context(), figureMutationReq{
-		Mode:              modeRecropStem,
-		Actor:             actor,
-		PaperID:           paper.ID,
-		PaperQuestionID:   existingPQ.ID,
-		ExpectedUpdatedAt: body.ExpectedUpdatedAt,
-		PageNum:           body.Page,
-		PageWidthPx:       pageRes.Width,
-		PageHeightPx:      pageRes.Height,
-		BBox:              *body.BBox,
-		CropMode:          cropMode,
-		CroppedBytes:      cropped,
-		NextKey:           nextKey,
+		Mode:               modeRecropStem,
+		Actor:              actor,
+		PaperID:            paper.ID,
+		PaperQuestionID:    existingPQ.ID,
+		ExpectedUpdatedAt:  body.ExpectedUpdatedAt,
+		ExpectPoolQuestion: expectPoolQuestion,
+		PageNum:            body.Page,
+		PageWidthPx:        pageRes.Width,
+		PageHeightPx:       pageRes.Height,
+		BBox:               bboxArr,
+		CropMode:           cropMode,
+		CroppedBytes:       cropped,
+		NextKey:            nextKey,
 	})
 	if err != nil {
 		_ = s.store.Delete(context.Background(), nextKey)
 		return err
 	}
 	if len(txRes.RetiredKeys) > 0 {
-		s.cleanupRetiredKeys(r.Context(), txRes.RetiredKeys)
+		s.cleanupRetiredKeys(txRes.RetiredKeys)
 	}
-	httpx.WriteJSON(w, http.StatusOK, txRes.View)
+	assets.WriteJSON(w, http.StatusOK, txRes.View)
 	return nil
 }
 
@@ -217,23 +220,23 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 		return err
 	}
 	var body recropOptionBody
-	if err := httpx.DecodeStrictJSON(w, r, mutationJSONBodyLimit, &body); err != nil {
+	if err := assets.DecodeStrictJSON(w, r, mutationJSONBodyLimit, &body); err != nil {
 		return err
 	}
 	if body.Page < 1 || body.Page > 200 {
-		return httpx.ErrBadRequest("目标页码无效")
+		return assets.ErrBadRequest("目标页码无效")
 	}
 	if err := validateBBox(body.BBox); err != nil {
 		return err
 	}
 	if ok, retry := s.cropLimiter.Take(actor.ID); !ok {
-		return httpx.ErrTooManyRequests("重裁请求过于频繁，请稍后重试", retry)
+		return assets.ErrTooManyRequests("重裁请求过于频繁，请稍后重试", retry)
 	}
 
 	paper, err := s.q.GetPaperByID(r.Context(), chi.URLParam(r, "paperId"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
@@ -241,21 +244,21 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 		return err
 	}
 	if paper.Status != "done" {
-		return httpx.ErrConflict("试卷尚未完成")
+		return assets.ErrConflict("试卷尚未完成")
 	}
 	if paper.PageCount <= 0 || int32(body.Page) > paper.PageCount {
-		return httpx.ErrBadRequest("目标页码超出试卷总页数")
+		return assets.ErrBadRequest("目标页码超出试卷总页数")
 	}
 
 	existingPQ, err := s.q.GetPaperQuestionByID(r.Context(), chi.URLParam(r, "qid"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("题目不存在")
+			return assets.ErrNotFound("题目不存在")
 		}
 		return err
 	}
 	if existingPQ.PaperID != paper.ID {
-		return httpx.ErrNotFound("题目不存在")
+		return assets.ErrNotFound("题目不存在")
 	}
 
 	partID := strings.TrimSpace(body.PartID)
@@ -265,16 +268,16 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 			if pt.ID == partID {
 				foundPart = true
 				if pt.Kind != "choice" {
-					return httpx.ErrBadRequest("仅选择题小问支持分选项独立配图")
+					return assets.ErrBadRequest("仅选择题小问支持分选项独立配图")
 				}
 				break
 			}
 		}
 		if !foundPart {
-			return httpx.ErrNotFound("指定小问不存在")
+			return assets.ErrNotFound("指定小问不存在")
 		}
 	} else if existingPQ.Kind != "choice" {
-		return httpx.ErrBadRequest("仅选择题支持分选项独立配图")
+		return assets.ErrBadRequest("仅选择题支持分选项独立配图")
 	}
 
 	pageRes, err := s.loadOrRenderPaperPage(r.Context(), paper, body.Page, "full")
@@ -286,7 +289,8 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 	if body.CleanBackground != nil {
 		cleanBg = *body.CleanBackground
 	}
-	cropped, err := s.cropFigureZeroCopy(r.Context(), pageRes, *body.BBox, "option", cleanBg)
+	bboxArr := [4]float64(*body.BBox)
+	cropped, err := s.cropFigureZeroCopy(r.Context(), pageRes, bboxArr, "option", cleanBg)
 	if err != nil {
 		return err
 	}
@@ -311,7 +315,7 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 		PageNum:           body.Page,
 		PageWidthPx:       pageRes.Width,
 		PageHeightPx:      pageRes.Height,
-		BBox:              *body.BBox,
+		BBox:              bboxArr,
 		CropMode:          "option",
 		CroppedBytes:      cropped,
 		NextKey:           nextKey,
@@ -324,64 +328,8 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 		return err
 	}
 	if len(txRes.RetiredKeys) > 0 {
-		s.cleanupRetiredKeys(r.Context(), txRes.RetiredKeys)
+		s.cleanupRetiredKeys(txRes.RetiredKeys)
 	}
-	httpx.WriteJSON(w, http.StatusOK, txRes.View)
-	return nil
-}
-
-func (s *Service) handleDeleteOptionFigure(w http.ResponseWriter, r *http.Request) error {
-	actor, err := s.auth(r)
-	if err != nil {
-		return err
-	}
-	if err := requireTeacherOrAdmin(actor); err != nil {
-		return err
-	}
-	optKey, err := validateOptionKeyParam(chi.URLParam(r, "optionKey"))
-	if err != nil {
-		return err
-	}
-	txRes, err := s.runFigureMutationTx(r.Context(), figureMutationReq{
-		Mode:              modeClearOption,
-		Actor:             actor,
-		PaperID:           chi.URLParam(r, "paperId"),
-		PaperQuestionID:   chi.URLParam(r, "qid"),
-		ExpectedUpdatedAt: strings.TrimSpace(r.URL.Query().Get("expectedUpdatedAt")),
-		OptionKey:         optKey,
-		PartID:            strings.TrimSpace(r.URL.Query().Get("partId")),
-	})
-	if err != nil {
-		return err
-	}
-	if len(txRes.RetiredKeys) > 0 {
-		s.cleanupRetiredKeys(r.Context(), txRes.RetiredKeys)
-	}
-	httpx.WriteJSON(w, http.StatusOK, txRes.View)
-	return nil
-}
-
-func (s *Service) handleDeletePaperQuestionStemFigure(w http.ResponseWriter, r *http.Request) error {
-	actor, err := s.auth(r)
-	if err != nil {
-		return err
-	}
-	if err := requireTeacherOrAdmin(actor); err != nil {
-		return err
-	}
-	txRes, err := s.runFigureMutationTx(r.Context(), figureMutationReq{
-		Mode:              modeClearStem,
-		Actor:             actor,
-		PaperID:           chi.URLParam(r, "paperId"),
-		PaperQuestionID:   chi.URLParam(r, "qid"),
-		ExpectedUpdatedAt: strings.TrimSpace(r.URL.Query().Get("expectedUpdatedAt")),
-	})
-	if err != nil {
-		return err
-	}
-	if len(txRes.RetiredKeys) > 0 {
-		s.cleanupRetiredKeys(r.Context(), txRes.RetiredKeys)
-	}
-	httpx.WriteJSON(w, http.StatusOK, txRes.View)
+	assets.WriteJSON(w, http.StatusOK, txRes.View)
 	return nil
 }

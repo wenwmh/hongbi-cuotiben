@@ -1,17 +1,43 @@
 package figures
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math"
 	"regexp"
 	"strings"
 	"unicode"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
+
+// StrictBBox enforces exact 4-element numeric tuple during JSON decoding (matching Zod z.tuple).
+type StrictBBox [4]float64
+
+func (b *StrictBBox) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return errors.New("null bbox")
+	}
+	var raw []float64
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	if len(raw) != 4 {
+		return errors.New("bbox must have exactly 4 coordinates")
+	}
+	for i, v := range raw {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return errors.New("non-finite bbox coordinate")
+		}
+		b[i] = v
+	}
+	return nil
+}
 
 // StructuredOption matches @hongbi/schema StructuredOption JSONB schema.
 type StructuredOption struct {
@@ -21,21 +47,21 @@ type StructuredOption struct {
 	FigureImageKey *string `json:"figureImageKey"`
 }
 
-// QuestionPart matches @hongbi/schema QuestionPart JSONB schema (preserving unknown fields safely).
+// QuestionPart strictly matches @hongbi/schema questionPart = z.strictObject({...}).
+// No omitempty on required fields (preserving maxScore: 0!) and NO unknown fields.
 type QuestionPart struct {
 	ID                string             `json:"id"`
-	PartNo            string             `json:"partNo,omitempty"`
+	PartNo            string             `json:"partNo"`
 	Kind              string             `json:"kind"`
-	MaxScore          float64            `json:"maxScore,omitempty"`
+	MaxScore          float64            `json:"maxScore"`
 	StemLatex         string             `json:"stemLatex"`
 	StructuredOptions []StructuredOption `json:"structuredOptions"`
-	OptionLayout      string             `json:"optionLayout,omitempty"`
-	AnswerLatex       string             `json:"answerLatex,omitempty"`
-	AnalysisLatex     string             `json:"analysisLatex,omitempty"`
+	OptionLayout      string             `json:"optionLayout"`
+	AnswerLatex       string             `json:"answerLatex"`
+	AnalysisLatex     string             `json:"analysisLatex"`
+	Rubric            json.RawMessage    `json:"rubric"`
 	FigureSvg         *string            `json:"figureSvg"`
 	FigureImageKey    *string            `json:"figureImageKey"`
-	FigureMode        string             `json:"figureMode,omitempty"`
-	Rubric            json.RawMessage    `json:"rubric,omitempty"`
 }
 
 // SourceFile matches papers.source_files JSONB item.
@@ -117,6 +143,8 @@ type PaperQuestionView struct {
 	FigureMode        string             `json:"figureMode"`
 	KnowledgePoints   []string           `json:"knowledgePoints"`
 	Rubric            json.RawMessage    `json:"rubric"`
+	NormalizedText    string             `json:"normalizedText"`
+	EmbeddingSpace    string             `json:"embeddingSpace"`
 	HasFigureImage    bool               `json:"hasFigureImage"`
 	HasEmbedding      bool               `json:"hasEmbedding"`
 	CreatedAt         string             `json:"createdAt"`
@@ -148,27 +176,27 @@ func NormalizeOptionKey(raw string) string {
 func validateOptionKeyParam(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || len([]rune(trimmed)) > 16 || strings.ContainsRune(trimmed, 0) || strings.ContainsAny(trimmed, `/\`) {
-		return "", httpx.ErrBadRequest("选项标识无效")
+		return "", assets.ErrBadRequest("选项标识无效")
 	}
 	norm := NormalizeOptionKey(trimmed)
 	if norm == "" {
-		return "", httpx.ErrBadRequest("选项标识无效")
+		return "", assets.ErrBadRequest("选项标识无效")
 	}
 	return norm, nil
 }
 
-func validateBBox(bbox *[4]float64) error {
+func validateBBox(bbox *StrictBBox) error {
 	if bbox == nil {
-		return httpx.ErrBadRequest("数据校验失败")
+		return assets.ErrBadRequest("数据校验失败")
 	}
 	x1, y1, x2, y2 := bbox[0], bbox[1], bbox[2], bbox[3]
 	for _, v := range bbox {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1000 {
-			return httpx.ErrBadRequest("裁剪框坐标无效")
+			return assets.ErrBadRequest("裁剪框坐标无效")
 		}
 	}
 	if x2 <= x1+10 || y2 <= y1+10 {
-		return httpx.ErrBadRequest("裁剪框宽高过小")
+		return assets.ErrBadRequest("裁剪框宽高过小")
 	}
 	return nil
 }
@@ -258,6 +286,13 @@ func parseParts(raw []byte) []QuestionPart {
 		if out[i].StructuredOptions == nil {
 			out[i].StructuredOptions = []StructuredOption{}
 		}
+		if strings.TrimSpace(out[i].OptionLayout) == "" {
+			out[i].OptionLayout = "auto"
+		}
+		trimmedRubric := bytes.TrimSpace(out[i].Rubric)
+		if len(trimmedRubric) == 0 || bytes.Equal(trimmedRubric, []byte("null")) {
+			out[i].Rubric = json.RawMessage("[]")
+		}
 	}
 	return out
 }
@@ -308,7 +343,7 @@ func toDocumentPageView(p sqlcgen.DocumentPage) DocumentPageView {
 		PageIndex: p.PageIndex, SourceFileIndex: p.SourceFileIndex, SourcePageNo: p.SourcePageNo,
 		PrintedPageLabel: p.PrintedPageLabel, WidthPx: p.WidthPx, HeightPx: p.HeightPx,
 		RotationDeg: p.RotationDeg, PDFMatrix: mat, FullImageKey: p.FullImageKey,
-		PreviewImageKey: p.PreviewImageKey, CreatedAt: httpx.FormatTime(p.CreatedAt),
+		PreviewImageKey: p.PreviewImageKey, CreatedAt: assets.FormatTime(p.CreatedAt),
 	}
 }
 
@@ -319,7 +354,7 @@ func toSpatialRegionView(r sqlcgen.SpatialRegion) SpatialRegionView {
 		RawReportedPage: r.RawReportedPage, CropImageKey: r.CropImageKey, CropMode: r.CropMode,
 		Origin: r.Origin, VerificationStatus: r.VerificationStatus, VerificationNote: r.VerificationNote,
 		DiagramIRVersion: r.DiagramIrVersion, RedrawQualityScore: r.RedrawQualityScore,
-		CreatedAt: httpx.FormatTime(r.CreatedAt), UpdatedAt: httpx.FormatTime(r.UpdatedAt),
+		CreatedAt: assets.FormatTime(r.CreatedAt), UpdatedAt: assets.FormatTime(r.UpdatedAt),
 	}
 }
 
@@ -343,8 +378,9 @@ func toPaperQuestionView(pq sqlcgen.UpdatePaperQuestionFigureFieldsRow, sr *Spat
 		FigureSvg: pq.FigureSvg, FigureTikz: pq.FigureTikz, FigureCaption: pq.FigureCaption,
 		FigureImageKey: pq.FigureImageKey, FigureMode: pq.FigureMode,
 		KnowledgePoints: parseStringSlice(pq.KnowledgePoints), Rubric: rubric,
-		HasFigureImage: hasFig, HasEmbedding: false,
-		CreatedAt: httpx.FormatTime(pq.CreatedAt), UpdatedAt: httpx.FormatTime(pq.UpdatedAt),
+		NormalizedText: pq.NormalizedText, EmbeddingSpace: pq.EmbeddingSpace,
+		HasFigureImage: hasFig, HasEmbedding: pq.HasEmbedding != nil && *pq.HasEmbedding,
+		CreatedAt: assets.FormatTime(pq.CreatedAt), UpdatedAt: assets.FormatTime(pq.UpdatedAt),
 		SpatialRegion: sr, QualityAudit: qa,
 	}
 }

@@ -2,13 +2,13 @@ package assets
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,13 +16,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 // AuthFunc authenticates an HTTP request and returns the current Actor.
-type AuthFunc func(r *http.Request) (httpx.Actor, error)
+type AuthFunc func(r *http.Request) (Actor, error)
 
 // Deps groups dependencies required by the assets HTTP module.
 type Deps struct {
@@ -45,8 +44,8 @@ type Service struct {
 	dataDir       string
 	workDir       string
 	logger        *slog.Logger
-	scanLimiter   *httpx.WindowLimiter
-	uploadLimiter *httpx.WindowLimiter
+	scanLimiter   *WindowLimiter
+	uploadLimiter *WindowLimiter
 	concurrency   *UploadConcurrencyLimiter
 }
 
@@ -68,8 +67,8 @@ func NewService(deps Deps) (*Service, error) {
 		dataDir:       strings.TrimSpace(deps.DataDir),
 		workDir:       strings.TrimSpace(deps.WorkDir),
 		logger:        logger,
-		scanLimiter:   httpx.NewWindowLimiter(60, time.Minute),
-		uploadLimiter: httpx.NewWindowLimiter(120, time.Minute),
+		scanLimiter:   NewWindowLimiter(60, time.Minute),
+		uploadLimiter: NewWindowLimiter(120, time.Minute),
 		concurrency:   NewUploadConcurrencyLimiter(10, 24, 15*time.Second),
 	}, nil
 }
@@ -85,7 +84,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 func (s *Service) wrap(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := fn(w, r); err != nil {
-			httpx.WriteError(w, s.logger, err)
+			WriteError(w, s.logger, err)
 		}
 	}
 }
@@ -96,9 +95,9 @@ func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if ok, retry := s.uploadLimiter.Take(actor.ID); !ok {
-		return httpx.ErrTooManyRequests("上传请求过于频繁，请稍后重试", retry)
+		return ErrTooManyRequests("上传请求过于频繁，请稍后重试", retry)
 	}
-	release, err := s.concurrency.Acquire(r.Context())
+	release, err := s.concurrency.Acquire(r.Context(), actor.ID)
 	if err != nil {
 		return err
 	}
@@ -123,16 +122,28 @@ func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) error {
 				continue
 			}
 			if normBytes, normMime, ok := s.normalizeUploadedImage(r.Context(), f.Key); ok {
-				if err := s.store.Put(r.Context(), f.Key, normBytes); err == nil {
+				ext := DefaultExtForMime(normMime)
+				oldKey := f.Key
+				targetKey := oldKey
+				if !strings.HasSuffix(strings.ToLower(oldKey), "."+ext) {
+					targetKey = fmt.Sprintf("uploads/%s/%s.%s", actor.ID, uuid.NewString(), ext)
+				}
+				if putErr := s.store.Put(r.Context(), targetKey, normBytes); putErr == nil {
+					if targetKey != oldKey {
+						_ = s.store.Delete(context.Background(), oldKey)
+					}
+					sum := sha256.Sum256(normBytes)
 					result.TotalBytes += int64(len(normBytes)) - f.Bytes
+					f.Key = targetKey
 					f.Bytes = int64(len(normBytes))
 					f.Mime = normMime
+					f.SHA256 = hex.EncodeToString(sum[:])
 				}
 			}
 		}
 	}
 
-	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
+	WriteJSON(w, http.StatusCreated, map[string]any{
 		"files":      result.Files,
 		"totalBytes": result.TotalBytes,
 	})
@@ -144,6 +155,8 @@ func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) error {
 func (s *Service) normalizeUploadedImage(ctx context.Context, key string) ([]byte, string, bool) {
 	if s.workDir != "" && s.dataDir != "" {
 		outRel := fmt.Sprintf("norm/%s.jpg", uuid.NewString())
+		// Register cleanup BEFORE invoking py-tools so cancelled/timed-out calls never leak files.
+		defer RemoveWorkPath(s.workDir, outRel, false, s.logger)
 		maxEdge := 2400
 		quality := 90
 		resp, err := s.py.ImageCropSlice(ctx, pytools.CropSliceRequest{
@@ -155,23 +168,32 @@ func (s *Service) normalizeUploadedImage(ctx context.Context, key string) ([]byt
 			OutputFormat: "jpeg",
 			Quality:      &quality,
 		})
-		if err == nil && resp.OutputRelPath != "" {
-			fullPath := filepath.Join(s.workDir, filepath.FromSlash(resp.OutputRelPath))
-			defer func() { _ = os.Remove(fullPath) }()
-			if data, rErr := os.ReadFile(fullPath); rErr == nil && len(data) > 0 {
-				return data, resp.Mime, true
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("py-tools /v2 normalize failed, falling back to TCP /image/scan", "key", key, "err", err)
+			}
+		} else if resp.OutputRelPath != "" {
+			data, rErr := ReadWorkFileLimited(s.workDir, outRel, resp.OutputRelPath, true, MaxImageSingleFileBytes)
+			if rErr == nil && len(data) > 0 {
+				mimeOut := strings.TrimSpace(resp.Mime)
+				if mimeOut == "" {
+					mimeOut = "image/jpeg"
+				}
+				return data, mimeOut, true
+			}
+			if rErr != nil && s.logger != nil {
+				s.logger.Warn("failed to read /v2 normalized image from workDir, falling back", "key", key, "err", rErr)
 			}
 		}
 	}
 
-	// Graceful TCP fallback via /image/scan (shadow_clean, deskew=false)
 	raw, err := s.store.Get(ctx, key, MaxScanImageBytes)
 	if err != nil || len(raw) == 0 || len(raw) > MaxScanImageBytes {
 		return nil, "", false
 	}
 	scanned, err := s.py.ScanDocumentImage(ctx, pytools.ScanDocumentRequest{
 		ImageData: raw,
-		Mode:      "shadow_clean",
+		Mode:      "auto",
 		Deskew:    false,
 	})
 	if err != nil || scanned.Data == "" {
@@ -197,10 +219,10 @@ func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) error {
 	data, err := s.store.Get(r.Context(), key, MaxTotalUploadBytes)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return httpx.ErrNotFound("资源不存在")
+			return ErrNotFound("资源不存在")
 		}
 		if errors.Is(err, storage.ErrInvalidKey) || errors.Is(err, storage.ErrSymlinkViolation) {
-			return httpx.ErrBadRequest("无效的资源路径")
+			return ErrBadRequest("无效的资源路径")
 		}
 		return err
 	}
@@ -220,150 +242,4 @@ func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) error {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 	return nil
-}
-
-type detectCornersBody struct {
-	Data *string `json:"data"`
-}
-
-func (s *Service) handleDetectCorners(w http.ResponseWriter, r *http.Request) error {
-	actor, err := s.auth(r)
-	if err != nil {
-		return err
-	}
-	if ok, retry := s.scanLimiter.Take(actor.ID); !ok {
-		return httpx.ErrTooManyRequests("图片扫描请求过于频繁，请稍后重试", retry)
-	}
-	if s.py == nil {
-		return &httpx.AppError{Status: http.StatusServiceUnavailable, Message: "图片扫描服务繁忙，请稍后重试"}
-	}
-
-	var body detectCornersBody
-	if err := httpx.DecodeStrictJSON(w, r, ImageJSONBodyLimit, &body); err != nil {
-		return err
-	}
-	if body.Data == nil || len(*body.Data) < 4 || len(*body.Data) > 20_000_000 {
-		return httpx.ErrBadRequest("数据校验失败")
-	}
-	imgBytes, err := decodeScanBitmap(*body.Data)
-	if err != nil {
-		return err
-	}
-	out, err := s.py.DetectDocumentCorners(r.Context(), imgBytes)
-	if err != nil {
-		switch pytools.StatusCode(err) {
-		case http.StatusServiceUnavailable:
-			return &httpx.AppError{Status: http.StatusServiceUnavailable, Message: "图片扫描服务繁忙，请稍后重试"}
-		case http.StatusUnprocessableEntity:
-			return httpx.ErrBadRequest("图片无法解析，请重新上传清晰图片")
-		default:
-			return err
-		}
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
-	return nil
-}
-
-type scanImageBody struct {
-	Data        *string        `json:"data"`
-	Mode        *string        `json:"mode"`
-	Corners     *[4][2]float64 `json:"corners"`
-	RotationDeg *int           `json:"rotationDeg"`
-	Deskew      *bool          `json:"deskew"`
-}
-
-func (s *Service) handleScanImage(w http.ResponseWriter, r *http.Request) error {
-	actor, err := s.auth(r)
-	if err != nil {
-		return err
-	}
-	if ok, retry := s.scanLimiter.Take(actor.ID); !ok {
-		return httpx.ErrTooManyRequests("图片扫描请求过于频繁，请稍后重试", retry)
-	}
-	if s.py == nil {
-		return &httpx.AppError{Status: http.StatusServiceUnavailable, Message: "图片扫描服务繁忙，请稍后重试"}
-	}
-
-	var body scanImageBody
-	if err := httpx.DecodeStrictJSON(w, r, ImageJSONBodyLimit, &body); err != nil {
-		return err
-	}
-	if body.Data == nil || len(*body.Data) < 4 || len(*body.Data) > 20_000_000 {
-		return httpx.ErrBadRequest("数据校验失败")
-	}
-	mode := "shadow_clean"
-	if body.Mode != nil {
-		mode = *body.Mode
-	}
-	if mode != "auto" && mode != "shadow_clean" && mode != "perspective_scan" {
-		return httpx.ErrBadRequest("数据校验失败")
-	}
-	rot := 0
-	if body.RotationDeg != nil {
-		rot = *body.RotationDeg
-	}
-	if rot != 0 && rot != 90 && rot != 180 && rot != 270 {
-		return httpx.ErrBadRequest("数据校验失败")
-	}
-	deskew := true
-	if body.Deskew != nil {
-		deskew = *body.Deskew
-	}
-	if body.Corners != nil {
-		for _, pt := range *body.Corners {
-			if pt[0] < 0 || pt[0] > 1000 || pt[1] < 0 || pt[1] > 1000 {
-				return httpx.ErrBadRequest("数据校验失败")
-			}
-		}
-	}
-	imgBytes, err := decodeScanBitmap(*body.Data)
-	if err != nil {
-		return err
-	}
-	if mode == "perspective_scan" && body.Corners == nil {
-		return httpx.ErrBadRequest("透视拉平模式需要提供 4 个角点坐标")
-	}
-
-	out, err := s.py.ScanDocumentImage(r.Context(), pytools.ScanDocumentRequest{
-		ImageData:   imgBytes,
-		Mode:        mode,
-		Corners:     body.Corners,
-		RotationDeg: rot,
-		Deskew:      deskew,
-	})
-	if err != nil {
-		switch pytools.StatusCode(err) {
-		case http.StatusServiceUnavailable:
-			return &httpx.AppError{Status: http.StatusServiceUnavailable, Message: "图片扫描服务繁忙，请稍后重试"}
-		case http.StatusUnprocessableEntity:
-			return httpx.ErrBadRequest("四角选区无效或图片无法扫描，请调整后重试")
-		default:
-			return err
-		}
-	}
-
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"data":        out.Data,
-		"width":       out.Width,
-		"height":      out.Height,
-		"appliedWarp": out.AppliedWarp,
-		"confident":   out.Confident,
-		"corners":     out.Corners,
-	})
-	return nil
-}
-
-func decodeScanBitmap(b64 string) ([]byte, error) {
-	raw, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		return nil, httpx.ErrBadRequest("数据校验失败")
-	}
-	if len(raw) == 0 || len(raw) > MaxScanImageBytes {
-		return nil, httpx.ErrBadRequest("扫描图片为空或超过 15 MB 大小上限")
-	}
-	mimeType, trimmed, ok := SniffAllowedUpload(raw)
-	if !ok || mimeType == "application/pdf" {
-		return nil, httpx.ErrBadRequest("扫描仅支持 JPG / PNG / WebP / HEIC 图片格式")
-	}
-	return trimmed, nil
 }

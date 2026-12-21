@@ -13,13 +13,12 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 // AuthFunc authenticates an HTTP request and returns the current Actor.
-type AuthFunc func(r *http.Request) (httpx.Actor, error)
+type AuthFunc func(r *http.Request) (assets.Actor, error)
 
 // Deps groups dependencies for the figures & spatial provenance HTTP module.
 type Deps struct {
@@ -42,7 +41,7 @@ type Service struct {
 	dataDir     string
 	workDir     string
 	logger      *slog.Logger
-	cropLimiter *httpx.WindowLimiter
+	cropLimiter *assets.WindowLimiter
 }
 
 // NewService constructs a configured figures Service.
@@ -63,13 +62,13 @@ func NewService(deps Deps) (*Service, error) {
 		dataDir:     strings.TrimSpace(deps.DataDir),
 		workDir:     strings.TrimSpace(deps.WorkDir),
 		logger:      logger,
-		cropLimiter: httpx.NewWindowLimiter(120, time.Minute),
+		cropLimiter: assets.NewWindowLimiter(120, time.Minute),
 	}, nil
 }
 
 // MountRoutes attaches all figure read/recrop/clear & spatial provenance routes onto an /api chi.Router.
 func (s *Service) MountRoutes(r chi.Router) {
-	// Stem & option figure reads (strict 3-role authz)
+	// Stem & option figure reads (aligned with legacy Node API role boundaries)
 	r.Get("/questions/{id}/figure", s.wrap(s.handleGetQuestionFigure))
 	r.Get("/questions/{id}/options/{optionKey}/figure", s.wrap(s.handleGetQuestionOptionFigure))
 	r.Get("/papers/{id}/questions/{qid}/figure", s.wrap(s.handleGetPaperQuestionFigure))
@@ -94,19 +93,19 @@ func (s *Service) MountRoutes(r chi.Router) {
 func (s *Service) wrap(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := fn(w, r); err != nil {
-			httpx.WriteError(w, s.logger, err)
+			assets.WriteError(w, s.logger, err)
 		}
 	}
 }
 
 func (s *Service) serveFigureKey(w http.ResponseWriter, r *http.Request, key, missingMsg string) error {
 	if strings.TrimSpace(key) == "" {
-		return httpx.ErrNotFound(missingMsg)
+		return assets.ErrNotFound(missingMsg)
 	}
 	data, err := s.store.Get(r.Context(), key, maxFigureCropBytes)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return httpx.ErrNotFound(missingMsg)
+			return assets.ErrNotFound(missingMsg)
 		}
 		return err
 	}
@@ -133,7 +132,7 @@ func (s *Service) handleGetQuestionFigure(w http.ResponseWriter, r *http.Request
 	q, err := s.q.GetQuestionByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
@@ -141,7 +140,7 @@ func (s *Service) handleGetQuestionFigure(w http.ResponseWriter, r *http.Request
 		return err
 	}
 	if derefTrim(q.FigureImageKey) == "" {
-		return httpx.ErrNotFound("该题目没有原图配图")
+		return assets.ErrNotFound("该题目没有原图配图")
 	}
 	return s.serveFigureKey(w, r, *q.FigureImageKey, "原图配图不存在")
 }
@@ -158,7 +157,7 @@ func (s *Service) handleGetQuestionOptionFigure(w http.ResponseWriter, r *http.R
 	q, err := s.q.GetQuestionByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
@@ -167,48 +166,53 @@ func (s *Service) handleGetQuestionOptionFigure(w http.ResponseWriter, r *http.R
 	}
 	figKey := findOptionFigureKey(q.StructuredOptions, q.Parts, optKey, strings.TrimSpace(r.URL.Query().Get("partId")))
 	if figKey == "" {
-		return httpx.ErrNotFound("该选项没有独立配图")
+		return assets.ErrNotFound("该选项没有独立配图")
 	}
 	return s.serveFigureKey(w, r, figKey, "选项配图不存在")
 }
 
+// handleGetPaperQuestionFigure aligns with apps/api/src/papers.ts:2049 (teacher/admin only).
 func (s *Service) handleGetPaperQuestionFigure(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.auth(r)
 	if err != nil {
 		return err
 	}
+	if err := requireTeacherOrAdmin(actor); err != nil {
+		return err
+	}
 	paper, err := s.q.GetPaperByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
+		return err
+	}
+	if err := requireOwnerOrAdmin(actor, paper.OwnerID); err != nil {
 		return err
 	}
 	pq, err := s.q.GetPaperQuestionByID(r.Context(), chi.URLParam(r, "qid"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("题目不存在")
+			return assets.ErrNotFound("题目不存在")
 		}
 		return err
 	}
 	if pq.PaperID != paper.ID {
-		return httpx.ErrNotFound("题目不存在")
-	}
-	if err := s.authorizePaperQuestionRead(r.Context(), actor, paper.OwnerID, pq); err != nil {
-		return err
+		return assets.ErrNotFound("题目不存在")
 	}
 	figKey := derefTrim(pq.FigureImageKey)
 	if figKey == "" && pq.QuestionID != nil && *pq.QuestionID != "" {
-		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), *pq.QuestionID); qErr == nil {
+		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), *pq.QuestionID); qErr == nil && poolQ.OwnerID == paper.OwnerID {
 			figKey = derefTrim(poolQ.FigureImageKey)
 		}
 	}
 	if figKey == "" {
-		return httpx.ErrNotFound("该题目没有原图配图")
+		return assets.ErrNotFound("该题目没有原图配图")
 	}
 	return s.serveFigureKey(w, r, figKey, "原图配图不存在")
 }
 
+// handleGetPaperQuestionOptionFigure enforces strict three-role slot-scoped access (option-figures.ts:425).
 func (s *Service) handleGetPaperQuestionOptionFigure(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.auth(r)
 	if err != nil {
@@ -221,19 +225,19 @@ func (s *Service) handleGetPaperQuestionOptionFigure(w http.ResponseWriter, r *h
 	paper, err := s.q.GetPaperByID(r.Context(), chi.URLParam(r, "paperId"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
 	pq, err := s.q.GetPaperQuestionByID(r.Context(), chi.URLParam(r, "qid"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("题目不存在")
+			return assets.ErrNotFound("题目不存在")
 		}
 		return err
 	}
 	if pq.PaperID != paper.ID {
-		return httpx.ErrNotFound("题目不存在")
+		return assets.ErrNotFound("题目不存在")
 	}
 	if err := s.authorizePaperQuestionRead(r.Context(), actor, paper.OwnerID, pq); err != nil {
 		return err
@@ -241,12 +245,12 @@ func (s *Service) handleGetPaperQuestionOptionFigure(w http.ResponseWriter, r *h
 	partID := strings.TrimSpace(r.URL.Query().Get("partId"))
 	figKey := findOptionFigureKey(pq.StructuredOptions, pq.Parts, optKey, partID)
 	if figKey == "" && pq.QuestionID != nil && *pq.QuestionID != "" {
-		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), *pq.QuestionID); qErr == nil {
+		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), *pq.QuestionID); qErr == nil && poolQ.OwnerID == paper.OwnerID {
 			figKey = findOptionFigureKey(poolQ.StructuredOptions, poolQ.Parts, optKey, partID)
 		}
 	}
 	if figKey == "" {
-		return httpx.ErrNotFound("该选项没有独立配图")
+		return assets.ErrNotFound("该选项没有独立配图")
 	}
 	return s.serveFigureKey(w, r, figKey, "选项配图不存在")
 }
@@ -257,47 +261,35 @@ func (s *Service) handleGetStudentMistakeFigure(w http.ResponseWriter, r *http.R
 		return err
 	}
 	if actor.Role != "student" {
-		return httpx.ErrForbidden("没有权限")
+		return assets.ErrForbidden("没有权限")
 	}
 	figKey, err := s.resolveStudentMistakeFigureKey(r.Context(), actor.ID, chi.URLParam(r, "id"))
 	if err != nil {
 		return err
 	}
 	if figKey == "" {
-		return httpx.ErrNotFound("该错题没有原图配图")
+		return assets.ErrNotFound("该错题没有原图配图")
 	}
 	return s.serveFigureKey(w, r, figKey, "原图配图不存在")
 }
 
+// handleGetMistakeFigure aligns with apps/api/src/mistakes.ts:1475 (teacher/admin only + historicalMistake).
 func (s *Service) handleGetMistakeFigure(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.auth(r)
 	if err != nil {
 		return err
 	}
-	if actor.Role == "student" {
-		figKey, err := s.resolveStudentMistakeFigureKey(r.Context(), actor.ID, chi.URLParam(r, "id"))
-		if err != nil {
-			return err
-		}
-		if figKey == "" {
-			return httpx.ErrNotFound("该错题没有原图配图")
-		}
-		return s.serveFigureKey(w, r, figKey, "原图配图不存在")
+	if err := requireTeacherOrAdmin(actor); err != nil {
+		return err
 	}
-	m, err := s.q.GetMistakeByID(r.Context(), chi.URLParam(r, "id"))
+	figKey, err := s.resolveTeacherMistakeFigureKey(r.Context(), actor, chi.URLParam(r, "id"))
 	if err != nil {
-		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
-		}
 		return err
 	}
-	if err := requireOwnerOrAdmin(actor, m.OwnerID); err != nil {
-		return err
+	if figKey == "" {
+		return assets.ErrNotFound("该错题没有原图配图")
 	}
-	if derefTrim(m.FigureImageKey) == "" {
-		return httpx.ErrNotFound("该错题没有原图配图")
-	}
-	return s.serveFigureKey(w, r, *m.FigureImageKey, "原图配图不存在")
+	return s.serveFigureKey(w, r, figKey, "原图配图不存在")
 }
 
 func (s *Service) handleGetPaperPage(w http.ResponseWriter, r *http.Request) error {
@@ -310,28 +302,28 @@ func (s *Service) handleGetPaperPage(w http.ResponseWriter, r *http.Request) err
 	}
 	pageNum, err := strconv.Atoi(chi.URLParam(r, "page"))
 	if err != nil || pageNum < 1 || pageNum > 200 {
-		return httpx.ErrBadRequest("页码无效")
+		return assets.ErrBadRequest("页码无效")
 	}
 	resolution := strings.TrimSpace(r.URL.Query().Get("resolution"))
 	if resolution == "" {
 		resolution = "preview"
 	}
 	if resolution != "preview" && resolution != "full" {
-		return httpx.ErrBadRequest("分辨率参数无效")
+		return assets.ErrBadRequest("分辨率参数无效")
 	}
 
 	paper, err := s.q.GetPaperByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
 	if err := requireOwnerOrAdmin(actor, paper.OwnerID); err != nil {
 		return err
 	}
-	if paper.PageCount > 0 && int32(pageNum) > paper.PageCount {
-		return httpx.ErrNotFound("页码不存在")
+	if paper.PageCount <= 0 || int32(pageNum) > paper.PageCount {
+		return assets.ErrNotFound("页码不存在")
 	}
 	pageRes, err := s.loadOrRenderPaperPage(r.Context(), paper, pageNum, resolution)
 	if err != nil {

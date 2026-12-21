@@ -1,21 +1,26 @@
 package figures
 
 import (
-	"bytes"
 	"fmt"
 	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"math"
+	"sort"
 	"strings"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 )
 
 const (
-	borderBandPx            = 3
-	edgeInkDensityThreshold = 0.18
-	edgeFlushInkThreshold   = 0.10
-	bboxFlushEpsilon        = 2.0
-	optionOverlapIoUThresh  = 0.15
+	bboxFlushEpsilon       = 2.0
+	optionOverlapIoUThresh = 0.15
+	relativeInkLumaDelta   = 40.0
+	relativeInkChromaDelta = 32.0
+	tableFrameOuterRatio   = 0.75
+	tableFrameInnerMax     = 0.22
+	clipClusterMinPx       = 6
+	clipClusterFlushMinPx  = 4
+	clipDensityNormal      = 0.14
+	clipDensityFlush       = 0.08
 )
 
 // SiblingRegionBBox represents an adjacent spatial region on the same document page for IoU audit.
@@ -39,8 +44,16 @@ type QualityAudit struct {
 	Overlaps           []OverlapFinding   `json:"overlaps"`
 }
 
+type edgeAnalysis struct {
+	crossingRatio float64
+	maxClusterPx  int
+	totalCrossPx  int
+	isTableFrame  bool
+}
+
 // AuditCroppedFigure runs deterministic quality checks on a freshly cropped figure:
-//  1. 3px border non-white pixel density + bbox page-edge flush check -> clipped_warning
+//  1. Pixel-bomb guarded decode + relative paper P85/P90 background baseline +
+//     outermost-1px inward-continuing stroke cluster detection -> clipped_warning
 //  2. Same-page sibling option IoU (> 0.15) -> overlap_warning
 //  3. Otherwise -> verified
 func AuditCroppedFigure(
@@ -56,10 +69,9 @@ func AuditCroppedFigure(
 		Overlaps:           []OverlapFinding{},
 	}
 
-	// 1. Edge clipping analysis on decoded raster image
-	if img, _, err := image.Decode(bytes.NewReader(croppedBytes)); err == nil {
-		densities := computeBorderInkDensities(img, borderBandPx)
-		audit.EdgeDensities = densities
+	if img, err := assets.DecodeImageBounded(croppedBytes, assets.MaxDecodeImageDim, assets.MaxAuditImagePixels); err == nil {
+		bgLuma, bgChroma := estimatePaperBaseline(img)
+		edges := analyzeAllEdges(img, bgLuma, bgChroma)
 
 		flush := map[string]bool{
 			"left":   bbox[0] <= bboxFlushEpsilon,
@@ -68,17 +80,23 @@ func AuditCroppedFigure(
 			"bottom": bbox[3] >= 1000.0-bboxFlushEpsilon,
 		}
 		for _, edge := range []string{"top", "bottom", "left", "right"} {
-			thresh := edgeInkDensityThreshold
-			if flush[edge] {
-				thresh = edgeFlushInkThreshold
+			ea := edges[edge]
+			audit.EdgeDensities[edge] = ea.crossingRatio
+			if ea.isTableFrame {
+				continue
 			}
-			if densities[edge] >= thresh {
+			minCluster := clipClusterMinPx
+			densThresh := clipDensityNormal
+			if flush[edge] {
+				minCluster = clipClusterFlushMinPx
+				densThresh = clipDensityFlush
+			}
+			if ea.maxClusterPx >= minCluster || ea.crossingRatio >= densThresh {
 				audit.ClippedEdges = append(audit.ClippedEdges, edge)
 			}
 		}
 	}
 
-	// 2. Sibling option overlap detection (IoU > 0.15)
 	for _, sib := range siblings {
 		if sib.SubKey == currentSubKey {
 			continue
@@ -92,7 +110,6 @@ func AuditCroppedFigure(
 		}
 	}
 
-	// 3. Assemble verification status and user-facing Chinese note
 	var notes []string
 	if len(audit.Overlaps) > 0 {
 		audit.VerificationStatus = "overlap_warning"
@@ -137,48 +154,161 @@ func ComputeBBoxIoU(a, b [4]float64) float64 {
 	return inter / union
 }
 
-func computeBorderInkDensities(img image.Image, bandPx int) map[string]float64 {
+func pixelLumaChroma(img image.Image, x, y int) (luma, chroma float64, opaque bool) {
+	r16, g16, b16, a16 := img.At(x, y).RGBA()
+	if a16 == 0 {
+		return 255, 0, false
+	}
+	r := float64(r16 >> 8)
+	g := float64(g16 >> 8)
+	b := float64(b16 >> 8)
+	luma = 0.299*r + 0.587*g + 0.114*b
+	chroma = math.Max(r, math.Max(g, b)) - math.Min(r, math.Min(g, b))
+	return luma, chroma, true
+}
+
+func estimatePaperBaseline(img image.Image) (bgLuma, bgChroma float64) {
 	bounds := img.Bounds()
-	w := bounds.Dx()
-	h := bounds.Dy()
-	out := map[string]float64{"top": 0, "bottom": 0, "left": 0, "right": 0}
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= 0 || h <= 0 {
+		return 255, 0
+	}
+	stepX := max(1, w/64)
+	stepY := max(1, h/64)
+	lumas := make([]float64, 0, 4096)
+	chromas := make([]float64, 0, 4096)
+	for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
+		for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
+			l, c, ok := pixelLumaChroma(img, x, y)
+			if !ok {
+				continue
+			}
+			lumas = append(lumas, l)
+			chromas = append(chromas, c)
+		}
+	}
+	if len(lumas) == 0 {
+		return 255, 0
+	}
+	sort.Float64s(lumas)
+	sort.Float64s(chromas)
+	p88Idx := min(len(lumas)-1, int(float64(len(lumas))*0.88))
+	bgLuma = lumas[p88Idx]
+	if bgLuma < 120 {
+		bgLuma = 200
+	}
+	medChromaIdx := len(chromas) / 2
+	bgChroma = chromas[medChromaIdx]
+	return bgLuma, bgChroma
+}
+
+func isRelativeInk(img image.Image, x, y int, bgLuma, bgChroma float64) bool {
+	l, c, ok := pixelLumaChroma(img, x, y)
+	if !ok {
+		return false
+	}
+	if l < bgLuma-relativeInkLumaDelta {
+		return true
+	}
+	if c > bgChroma+relativeInkChromaDelta && l < bgLuma-12.0 {
+		return true
+	}
+	return false
+}
+
+func analyzeAllEdges(img image.Image, bgLuma, bgChroma float64) map[string]edgeAnalysis {
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	out := map[string]edgeAnalysis{"top": {}, "bottom": {}, "left": {}, "right": {}}
 	if w < 4 || h < 4 {
 		return out
 	}
-	bandY := min(bandPx, h/2)
-	bandX := min(bandPx, w/2)
-
-	out["top"] = regionInkDensity(img, bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Min.Y+bandY)
-	out["bottom"] = regionInkDensity(img, bounds.Min.X, bounds.Max.Y-bandY, bounds.Max.X, bounds.Max.Y)
-	out["left"] = regionInkDensity(img, bounds.Min.X, bounds.Min.Y, bounds.Min.X+bandX, bounds.Max.Y)
-	out["right"] = regionInkDensity(img, bounds.Max.X-bandX, bounds.Min.Y, bounds.Max.X, bounds.Max.Y)
+	out["top"] = analyzeOneEdge(w, func(i, d int) bool {
+		return isRelativeInk(img, bounds.Min.X+i, bounds.Min.Y+d, bgLuma, bgChroma)
+	})
+	out["bottom"] = analyzeOneEdge(w, func(i, d int) bool {
+		return isRelativeInk(img, bounds.Min.X+i, bounds.Max.Y-1-d, bgLuma, bgChroma)
+	})
+	out["left"] = analyzeOneEdge(h, func(i, d int) bool {
+		return isRelativeInk(img, bounds.Min.X+d, bounds.Min.Y+i, bgLuma, bgChroma)
+	})
+	out["right"] = analyzeOneEdge(h, func(i, d int) bool {
+		return isRelativeInk(img, bounds.Max.X-1-d, bounds.Min.Y+i, bgLuma, bgChroma)
+	})
 	return out
 }
 
-func regionInkDensity(img image.Image, x0, y0, x1, y1 int) float64 {
-	total := 0
-	ink := 0
-	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			total++
-			r16, g16, b16, a16 := img.At(x, y).RGBA()
-			if a16 == 0 {
-				continue
+func analyzeOneEdge(length int, inkAt func(i, depth int) bool) edgeAnalysis {
+	if length < 4 {
+		return edgeAnalysis{}
+	}
+	outerInk := 0
+	depth1Ink := 0
+	depth2Ink := 0
+	crossing := make([]bool, length)
+	totalCross := 0
+
+	for i := 0; i < length; i++ {
+		d0 := inkAt(i, 0)
+		d1 := inkAt(i, 1)
+		d2 := inkAt(i, 2)
+		if d0 {
+			outerInk++
+		}
+		if d1 {
+			depth1Ink++
+		}
+		if d2 {
+			depth2Ink++
+		}
+		// Only count strokes touching the outermost 1px AND continuing inward.
+		if d0 && (d1 || d2) {
+			crossing[i] = true
+			totalCross++
+		}
+	}
+
+	outerRatio := float64(outerInk) / float64(length)
+	inner1Ratio := float64(depth1Ink) / float64(length)
+	inner2Ratio := float64(depth2Ink) / float64(length)
+
+	// Exempt full-span 1-2px straight table/box outer frames (outer line continuous, interior clean).
+	if outerRatio >= tableFrameOuterRatio && (inner1Ratio <= tableFrameInnerMax || inner2Ratio <= tableFrameInnerMax) {
+		return edgeAnalysis{
+			crossingRatio: math.Round(float64(totalCross)/float64(length)*10000) / 10000,
+			isTableFrame:  true,
+		}
+	}
+
+	// Measure largest contiguous crossing cluster (bridging 1px anti-aliasing gaps inside glyphs).
+	maxCluster := 0
+	curSpan := 0
+	gap := 0
+	for i := 0; i < length; i++ {
+		if crossing[i] {
+			if curSpan == 0 {
+				curSpan = 1
+			} else {
+				curSpan += gap + 1
 			}
-			r := float64(r16 >> 8)
-			g := float64(g16 >> 8)
-			b := float64(b16 >> 8)
-			luma := 0.299*r + 0.587*g + 0.114*b
-			chroma := math.Max(r, math.Max(g, b)) - math.Min(r, math.Min(g, b))
-			if luma < 235.0 || chroma > 22.0 {
-				ink++
+			gap = 0
+			if curSpan > maxCluster {
+				maxCluster = curSpan
+			}
+		} else if curSpan > 0 {
+			gap++
+			if gap > 1 {
+				curSpan = 0
+				gap = 0
 			}
 		}
 	}
-	if total == 0 {
-		return 0
+
+	return edgeAnalysis{
+		crossingRatio: math.Round(float64(totalCross)/float64(length)*10000) / 10000,
+		maxClusterPx:  maxCluster,
+		totalCrossPx:  totalCross,
 	}
-	return math.Round(float64(ink)/float64(total)*10000) / 10000
 }
 
 func edgeLabelCN(edge string) string {

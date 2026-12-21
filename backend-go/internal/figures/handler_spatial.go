@@ -4,9 +4,9 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 )
 
 func (s *Service) handleGetPaperSpatialRegions(w http.ResponseWriter, r *http.Request) error {
@@ -20,7 +20,7 @@ func (s *Service) handleGetPaperSpatialRegions(w http.ResponseWriter, r *http.Re
 	paper, err := s.q.GetPaperByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
@@ -50,7 +50,7 @@ func (s *Service) handleGetPaperSpatialRegions(w http.ResponseWriter, r *http.Re
 			RawReportedPage: row.RawReportedPage, CropImageKey: row.CropImageKey, CropMode: row.CropMode,
 			Origin: row.Origin, VerificationStatus: row.VerificationStatus, VerificationNote: row.VerificationNote,
 			DiagramIRVersion: row.DiagramIrVersion, RedrawQualityScore: row.RedrawQualityScore,
-			CreatedAt: httpx.FormatTime(row.CreatedAt), UpdatedAt: httpx.FormatTime(row.UpdatedAt),
+			CreatedAt: assets.FormatTime(row.CreatedAt), UpdatedAt: assets.FormatTime(row.UpdatedAt),
 			PageIndex: row.PageIndex, PageWidthPx: row.WidthPx, PageHeightPx: row.HeightPx,
 			PageFullKey: row.FullImageKey, PagePreviewKey: row.PreviewImageKey,
 		}
@@ -60,7 +60,7 @@ func (s *Service) handleGetPaperSpatialRegions(w http.ResponseWriter, r *http.Re
 		regions = append(regions, rv)
 	}
 
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	assets.WriteJSON(w, http.StatusOK, map[string]any{
 		"paperId":      paper.ID,
 		"pages":        pageViews,
 		"regions":      regions,
@@ -80,7 +80,7 @@ func (s *Service) handleGetPaperQuestionSpatialProvenance(w http.ResponseWriter,
 	paper, err := s.q.GetPaperByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
@@ -90,12 +90,12 @@ func (s *Service) handleGetPaperQuestionSpatialProvenance(w http.ResponseWriter,
 	pq, err := s.q.GetPaperQuestionByID(r.Context(), chi.URLParam(r, "qid"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("题目不存在")
+			return assets.ErrNotFound("题目不存在")
 		}
 		return err
 	}
 	if pq.PaperID != paper.ID {
-		return httpx.ErrNotFound("题目不存在")
+		return assets.ErrNotFound("题目不存在")
 	}
 
 	return s.writeQuestionSpatialProvenance(w, r, paper.ID, pq.ID, pq.QuestionID)
@@ -112,7 +112,7 @@ func (s *Service) handleGetPoolQuestionSpatialProvenance(w http.ResponseWriter, 
 	q, err := s.q.GetQuestionByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return assets.ErrNotFound("记录不存在")
 		}
 		return err
 	}
@@ -125,9 +125,12 @@ func (s *Service) handleGetPoolQuestionSpatialProvenance(w http.ResponseWriter, 
 	})
 	if err != nil {
 		if db.IsNotFound(err) {
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{
-				"questionId": q.ID,
-				"regions":    []SpatialRegionView{},
+			assets.WriteJSON(w, http.StatusOK, map[string]any{
+				"paperId":         nil,
+				"paperQuestionId": nil,
+				"questionId":      q.ID,
+				"regions":         []SpatialRegionView{},
+				"warningCount":    0,
 			})
 			return nil
 		}
@@ -162,7 +165,7 @@ func (s *Service) writeQuestionSpatialProvenance(
 			RawReportedPage: row.RawReportedPage, CropImageKey: row.CropImageKey, CropMode: row.CropMode,
 			Origin: row.Origin, VerificationStatus: row.VerificationStatus, VerificationNote: row.VerificationNote,
 			DiagramIRVersion: row.DiagramIrVersion, RedrawQualityScore: row.RedrawQualityScore,
-			CreatedAt: httpx.FormatTime(row.CreatedAt), UpdatedAt: httpx.FormatTime(row.UpdatedAt),
+			CreatedAt: assets.FormatTime(row.CreatedAt), UpdatedAt: assets.FormatTime(row.UpdatedAt),
 			PageIndex: row.PageIndex, PageWidthPx: row.WidthPx, PageHeightPx: row.HeightPx,
 			PageFullKey: row.FullImageKey, PagePreviewKey: row.PreviewImageKey,
 		}
@@ -171,7 +174,7 @@ func (s *Service) writeQuestionSpatialProvenance(
 		}
 		regions = append(regions, rv)
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	assets.WriteJSON(w, http.StatusOK, map[string]any{
 		"paperId":         paperID,
 		"paperQuestionId": pqID,
 		"questionId":      questionID,

@@ -108,10 +108,13 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		return fmt.Errorf("bootstrap admin: %w", err)
 	}
 
+	var store storage.Store
 	if cfg.StorageDriver == "local" {
-		if _, err := storage.NewLocalFS(cfg.LocalStorageDir); err != nil {
+		localStore, err := storage.NewLocalFS(cfg.LocalStorageDir)
+		if err != nil {
 			return fmt.Errorf("init local storage: %w", err)
 		}
+		store = localStore
 	}
 
 	pyClient, err := pytools.NewClient(pytools.Config{
@@ -124,10 +127,12 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	defer pyClient.Close()
 
 	apiServer, err := httpx.NewServer(httpx.ServerDeps{
-		Config: cfg,
-		Pool:   pool,
-		Box:    box,
-		Logger: logger,
+		Config:  cfg,
+		Pool:    pool,
+		Box:     box,
+		Storage: store,
+		PyTools: pyClient,
+		Logger:  logger,
 	})
 	if err != nil {
 		return fmt.Errorf("init http server: %w", err)

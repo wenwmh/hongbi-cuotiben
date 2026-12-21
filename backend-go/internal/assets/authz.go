@@ -7,15 +7,14 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 // AuthorizeRead enforces strict three-role (admin / owner teacher / authorized student)
 // access control on storage asset keys, preventing cross-tenant access and withdrawn-batch leaks.
-func (s *Service) AuthorizeRead(ctx context.Context, actor httpx.Actor, key string) error {
+func (s *Service) AuthorizeRead(ctx context.Context, actor Actor, key string) error {
 	if err := storage.ValidateKey(key); err != nil {
-		return httpx.ErrBadRequest("无效的资源路径")
+		return ErrBadRequest("无效的资源路径")
 	}
 	if actor.Role == "admin" {
 		return nil
@@ -23,7 +22,7 @@ func (s *Service) AuthorizeRead(ctx context.Context, actor httpx.Actor, key stri
 
 	parts := strings.Split(key, "/")
 	if len(parts) < 2 {
-		return httpx.ErrForbidden("没有权限")
+		return ErrForbidden("没有权限")
 	}
 
 	switch parts[0] {
@@ -31,13 +30,13 @@ func (s *Service) AuthorizeRead(ctx context.Context, actor httpx.Actor, key stri
 		if parts[1] == actor.ID {
 			return nil
 		}
-		return httpx.ErrForbidden("没有权限")
+		return ErrForbidden("没有权限")
 
 	case "questions":
-		return s.authorizeQuestionAsset(ctx, actor, parts[1])
+		return s.authorizeQuestionAsset(ctx, actor, parts[1], key)
 
 	case "papers":
-		return s.authorizePaperAsset(ctx, actor, parts)
+		return s.authorizePaperAsset(ctx, actor, parts, key)
 
 	case "submissions":
 		return s.authorizeSubmissionAsset(ctx, actor, parts[1], key)
@@ -46,40 +45,44 @@ func (s *Service) AuthorizeRead(ctx context.Context, actor httpx.Actor, key stri
 		return s.authorizeAssignmentAsset(ctx, actor, parts[1])
 
 	case "mistakes":
-		return s.authorizeMistakeAsset(ctx, actor, parts[1])
+		return s.authorizeMistakeAsset(ctx, actor, parts[1], key)
 
 	default:
-		// Fallback: check immutable document_pages ownership if key uses custom prefix
 		dp, err := s.q.FindDocumentPageOwnerByKey(ctx, key)
 		if err != nil {
 			if db.IsNotFound(err) {
-				return httpx.ErrForbidden("没有权限")
+				return ErrForbidden("没有权限")
 			}
 			return err
 		}
 		if dp.OwnerType == "paper" {
-			return s.authorizePaperAsset(ctx, actor, []string{"papers", dp.OwnerID, "pages"})
+			return s.authorizePaperAsset(ctx, actor, []string{"papers", dp.OwnerID, "pages"}, key)
 		}
 		if dp.OwnerType == "submission" {
 			return s.authorizeSubmissionAsset(ctx, actor, dp.OwnerID, key)
 		}
-		return httpx.ErrForbidden("没有权限")
+		return ErrForbidden("没有权限")
 	}
 }
 
-func (s *Service) authorizeQuestionAsset(ctx context.Context, actor httpx.Actor, questionID string) error {
+func (s *Service) authorizeQuestionAsset(ctx context.Context, actor Actor, questionID, key string) error {
 	row, err := s.q.GetQuestionOwnerByID(ctx, questionID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return ErrNotFound("记录不存在")
 		}
 		return err
 	}
 	if actor.Role != "student" {
 		if row.OwnerID != actor.ID {
-			return httpx.ErrForbidden("没有权限")
+			return ErrForbidden("没有权限")
 		}
 		return nil
+	}
+	// Student access MUST verify the exact requested key is currently referenced on the pool question
+	// (rejecting withdrawn paper_questions recrops stored under questions/{qid}/figures/*).
+	if !entityReferencesKey(row.FigureImageKey, row.StructuredOptions, row.Parts, key) {
+		return ErrForbidden("没有权限")
 	}
 
 	okSub, err := s.q.CanStudentReadQuestionViaVisibleSub(ctx, sqlcgen.CanStudentReadQuestionViaVisibleSubParams{
@@ -100,31 +103,41 @@ func (s *Service) authorizeQuestionAsset(ctx context.Context, actor httpx.Actor,
 		return err
 	}
 	if !okMistake {
-		return httpx.ErrForbidden("没有权限")
+		return ErrForbidden("没有权限")
 	}
 	return nil
 }
 
-func (s *Service) authorizePaperAsset(ctx context.Context, actor httpx.Actor, parts []string) error {
+func (s *Service) authorizePaperAsset(ctx context.Context, actor Actor, parts []string, key string) error {
 	paperID := parts[1]
 	row, err := s.q.GetPaperOwnerByID(ctx, paperID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return ErrNotFound("记录不存在")
 		}
 		return err
 	}
 	if actor.Role != "student" {
 		if row.OwnerID != actor.ID {
-			return httpx.ErrForbidden("没有权限")
+			return ErrForbidden("没有权限")
 		}
 		return nil
 	}
 
-	// Students can ONLY read paper-question figures for slots they have visible access to.
-	// Raw paper PDFs and full page scans are strictly forbidden for students.
+	// Students can ONLY read paper-question figures for slots belonging to this paper whose
+	// current authoritative fields reference the exact requested key.
 	if len(parts) >= 5 && parts[2] == "questions" && parts[4] == "figures" {
 		pqID := parts[3]
+		pq, pqErr := s.q.GetPaperQuestionAuthByID(ctx, pqID)
+		if pqErr != nil {
+			if db.IsNotFound(pqErr) {
+				return ErrForbidden("没有权限")
+			}
+			return pqErr
+		}
+		if pq.PaperID != paperID || !entityReferencesKey(pq.FigureImageKey, pq.StructuredOptions, pq.Parts, key) {
+			return ErrForbidden("没有权限")
+		}
 		okSub, err := s.q.CanStudentReadPaperQuestionFigure(ctx, sqlcgen.CanStudentReadPaperQuestionFigureParams{
 			StudentID:       &actor.ID,
 			PaperQuestionID: &pqID,
@@ -146,47 +159,54 @@ func (s *Service) authorizePaperAsset(ctx context.Context, actor httpx.Actor, pa
 			return nil
 		}
 	}
-	return httpx.ErrForbidden("没有权限")
+	return ErrForbidden("没有权限")
 }
 
-func (s *Service) authorizeSubmissionAsset(ctx context.Context, actor httpx.Actor, subID, key string) error {
+func (s *Service) authorizeSubmissionAsset(ctx context.Context, actor Actor, subID, key string) error {
 	row, err := s.q.GetSubmissionAuthByID(ctx, subID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return ErrNotFound("记录不存在")
 		}
 		return err
 	}
 	if actor.Role != "student" {
 		if row.BatchOwnerID != actor.ID {
-			return httpx.ErrForbidden("没有权限")
+			return ErrForbidden("没有权限")
 		}
 		return nil
 	}
 	if row.StudentID == nil || *row.StudentID != actor.ID {
-		return httpx.ErrForbidden("没有权限")
+		return ErrForbidden("没有权限")
 	}
-	// Graded export PDFs require batch published (and returned for online assignments).
-	lower := strings.ToLower(key)
-	if strings.Contains(lower, "export") || strings.Contains(lower, "annotated") {
-		if !row.BatchPublished || (row.IsOnlineBatch && !row.IsReturned) {
-			return httpx.ErrForbidden("没有权限")
-		}
+	if row.IsOnlineBatch && !row.IsEnrolled {
+		return ErrForbidden("没有权限")
+	}
+
+	// Student's own original uploaded online-assignment files remain readable while enrolled.
+	if row.IsOnlineBatch && isStudentOriginalSubmissionSource(row.SourceFiles, key) {
+		return nil
+	}
+
+	// All derived/teacher-scanned submission files (slices/, pages/, scans, exports, annotated)
+	// strictly require the batch to be published (and returned for online assignments).
+	if !row.BatchPublished || (row.IsOnlineBatch && !row.IsReturned) {
+		return ErrForbidden("没有权限")
 	}
 	return nil
 }
 
-func (s *Service) authorizeAssignmentAsset(ctx context.Context, actor httpx.Actor, assignmentID string) error {
+func (s *Service) authorizeAssignmentAsset(ctx context.Context, actor Actor, assignmentID string) error {
 	row, err := s.q.GetAssignmentAuthByID(ctx, assignmentID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return ErrNotFound("记录不存在")
 		}
 		return err
 	}
 	if actor.Role != "student" {
 		if row.OwnerID != actor.ID {
-			return httpx.ErrForbidden("没有权限")
+			return ErrForbidden("没有权限")
 		}
 		return nil
 	}
@@ -198,56 +218,159 @@ func (s *Service) authorizeAssignmentAsset(ctx context.Context, actor httpx.Acto
 		return err
 	}
 	if !enrolled {
-		return httpx.ErrForbidden("没有权限")
+		return ErrForbidden("没有权限")
 	}
 	return nil
 }
 
-func (s *Service) authorizeMistakeAsset(ctx context.Context, actor httpx.Actor, mistakeID string) error {
+func (s *Service) authorizeMistakeAsset(ctx context.Context, actor Actor, mistakeID, key string) error {
 	row, err := s.q.GetMistakeAuthByID(ctx, mistakeID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return httpx.ErrNotFound("记录不存在")
+			return ErrNotFound("记录不存在")
 		}
 		return err
 	}
 	if row.OwnerID != actor.ID {
-		return httpx.ErrForbidden("没有权限")
+		return ErrForbidden("没有权限")
 	}
 	if actor.Role != "student" {
 		return nil
 	}
-	// Standalone student mistake (no linked question_result_id and no history_result_ids) is always readable.
+
+	// Strictly evaluate THIS mistake's own attempts — never fall back across other mistakes via question_id.
 	var hist []string
 	if len(row.HistoryResultIds) > 0 {
 		_ = json.Unmarshal(row.HistoryResultIds, &hist)
 	}
-	if row.QuestionResultID == nil && len(hist) == 0 {
+	orderedIDs := make([]string, 0, len(hist)+1)
+	seen := make(map[string]struct{}, len(hist)+1)
+	if row.QuestionResultID != nil && strings.TrimSpace(*row.QuestionResultID) != "" {
+		id := strings.TrimSpace(*row.QuestionResultID)
+		orderedIDs = append(orderedIDs, id)
+		seen[id] = struct{}{}
+	}
+	for i := len(hist) - 1; i >= 0; i-- {
+		rid := strings.TrimSpace(hist[i])
+		if rid == "" {
+			continue
+		}
+		if _, dup := seen[rid]; !dup {
+			orderedIDs = append(orderedIDs, rid)
+			seen[rid] = struct{}{}
+		}
+	}
+	if len(orderedIDs) == 0 {
 		return nil
 	}
-	if row.QuestionID != nil && *row.QuestionID != "" {
-		ok, err := s.q.CanStudentReadQuestionViaMistake(ctx, sqlcgen.CanStudentReadQuestionViaMistakeParams{
-			OwnerID:    actor.ID,
-			QuestionID: row.QuestionID,
-		})
-		if err != nil {
-			return err
+
+	attempts, err := s.q.ListMistakeOwnAttempts(ctx, orderedIDs)
+	if err != nil {
+		return err
+	}
+	if len(attempts) == 0 {
+		return nil
+	}
+
+	attemptByID := make(map[string]sqlcgen.ListMistakeOwnAttemptsRow, len(attempts))
+	for _, a := range attempts {
+		if a.StudentID == nil || *a.StudentID != actor.ID {
+			return ErrForbidden("没有权限")
 		}
-		if ok {
-			return nil
+		attemptByID[a.ResultID] = a
+	}
+
+	var visible *sqlcgen.ListMistakeOwnAttemptsRow
+	for _, rid := range orderedIDs {
+		a, ok := attemptByID[rid]
+		if !ok {
+			continue
+		}
+		if !a.BatchPublished {
+			continue
+		}
+		if a.IsOnlineBatch && (!a.IsReturned || !a.IsEnrolled) {
+			continue
+		}
+		aCopy := a
+		visible = &aCopy
+		break
+	}
+	if visible == nil {
+		return ErrForbidden("没有权限")
+	}
+
+	// If the requested key is the mistake's cached figure_image_key, it may belong to a withdrawn
+	// latest attempt — only allow when the latest/current attempt itself is visible.
+	if row.FigureImageKey != nil && strings.TrimSpace(*row.FigureImageKey) == key {
+		currentID := orderedIDs[0]
+		if visible.ResultID != currentID {
+			return ErrForbidden("没有权限")
 		}
 	}
-	if row.PaperQuestionID != nil && *row.PaperQuestionID != "" {
-		ok, err := s.q.CanStudentReadPaperQuestionViaMistake(ctx, sqlcgen.CanStudentReadPaperQuestionViaMistakeParams{
-			OwnerID:         actor.ID,
-			PaperQuestionID: row.PaperQuestionID,
-		})
-		if err != nil {
-			return err
-		}
-		if ok {
-			return nil
+	return nil
+}
+
+type optionKeyRef struct {
+	FigureImageKey *string `json:"figureImageKey"`
+}
+
+type partKeyRef struct {
+	FigureImageKey    *string        `json:"figureImageKey"`
+	StructuredOptions []optionKeyRef `json:"structuredOptions"`
+}
+
+func entityReferencesKey(figureImageKey *string, structuredOptsRaw, partsRaw []byte, targetKey string) bool {
+	if figureImageKey != nil && strings.TrimSpace(*figureImageKey) == targetKey {
+		return true
+	}
+	if len(structuredOptsRaw) > 0 {
+		var opts []optionKeyRef
+		if json.Unmarshal(structuredOptsRaw, &opts) == nil {
+			for _, o := range opts {
+				if o.FigureImageKey != nil && strings.TrimSpace(*o.FigureImageKey) == targetKey {
+					return true
+				}
+			}
 		}
 	}
-	return httpx.ErrForbidden("没有权限")
+	if len(partsRaw) > 0 {
+		var parts []partKeyRef
+		if json.Unmarshal(partsRaw, &parts) == nil {
+			for _, p := range parts {
+				if p.FigureImageKey != nil && strings.TrimSpace(*p.FigureImageKey) == targetKey {
+					return true
+				}
+				for _, o := range p.StructuredOptions {
+					if o.FigureImageKey != nil && strings.TrimSpace(*o.FigureImageKey) == targetKey {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isStudentOriginalSubmissionSource(sourceFilesRaw []byte, key string) bool {
+	lower := strings.ToLower(key)
+	if strings.Contains(lower, "/slices/") || strings.Contains(lower, "/pages/") ||
+		strings.Contains(lower, "export") || strings.Contains(lower, "annotated") {
+		return false
+	}
+	if len(sourceFilesRaw) == 0 {
+		return false
+	}
+	var files []struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(sourceFilesRaw, &files); err != nil {
+		return false
+	}
+	for _, f := range files {
+		if strings.TrimSpace(f.Key) == key {
+			return true
+		}
+	}
+	return false
 }
