@@ -1,0 +1,301 @@
+package papers
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
+)
+
+type editPrepInput struct {
+	actor     Actor
+	pid       string
+	qid       string
+	mode      string
+	req       patchPaperQuestionRequest
+	expTime   time.Time
+	hasExp    bool
+	setSvg    bool
+	valSvg    *string
+	setTikz   bool
+	valTikz   *string
+	setCap    bool
+	valCap    *string
+	autoEmbed bool
+	now       time.Time
+}
+
+func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPrepInput) (editWriteArgs, error) {
+	prePQ, err := qtx.GetPaperQuestionByID(ctx, in.qid)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return editWriteArgs{}, errNotFound("题目不存在")
+		}
+		return editWriteArgs{}, err
+	}
+	if prePQ.PaperID != in.pid {
+		return editWriteArgs{}, errNotFound("题目不存在")
+	}
+
+	var livePaper sqlcgen.Paper
+	var lockedPapers map[string]sqlcgen.Paper
+	var livePoolQ *sqlcgen.LockQuestionsByIDsRow
+
+	if in.mode == "fork_variant" {
+		lp, batches, err := lockPaperBatchesTx(ctx, qtx, in.pid)
+		if err != nil {
+			return editWriteArgs{}, err
+		}
+		livePaper = lp
+		lockedPapers = map[string]sqlcgen.Paper{lp.ID: lp}
+		if prePQ.QuestionID != nil && *prePQ.QuestionID != "" {
+			qs, err := qtx.LockQuestionsByIDs(ctx, []string{*prePQ.QuestionID})
+			if err != nil {
+				return editWriteArgs{}, err
+			}
+			if len(qs) > 0 {
+				livePoolQ = &qs[0]
+			}
+		}
+		if err := assertPaperIdleTx(ctx, qtx, livePaper, batches, "试卷正在使用中，无法替换原题。请在题库另存为独立变式，保留原卷，再用变式新建试卷。"); err != nil {
+			return editWriteArgs{}, err
+		}
+	} else if prePQ.QuestionID != nil && *prePQ.QuestionID != "" {
+		lq, lpMap, err := lockPapersAndQuestionTx(ctx, qtx, *prePQ.QuestionID, []string{in.pid})
+		if err != nil {
+			return editWriteArgs{}, err
+		}
+		livePoolQ = lq
+		lockedPapers = lpMap
+		lp, ok := lpMap[in.pid]
+		if !ok {
+			return editWriteArgs{}, errNotFound("记录不存在")
+		}
+		livePaper = lp
+	} else {
+		lp, err := qtx.LockPaperByID(ctx, in.pid)
+		if err != nil {
+			return editWriteArgs{}, err
+		}
+		livePaper = lp
+		lockedPapers = map[string]sqlcgen.Paper{lp.ID: lp}
+	}
+
+	if err := checkOwner(in.actor, livePaper.OwnerID); err != nil {
+		return editWriteArgs{}, err
+	}
+	if livePaper.Status != "done" {
+		return editWriteArgs{}, errConflict("试卷尚未完成")
+	}
+
+	lockedItems, err := qtx.LockPaperItemsByIDs(ctx, []string{in.qid})
+	if err != nil {
+		return editWriteArgs{}, err
+	}
+	var existingItem *sqlcgen.PaperItem
+	if len(lockedItems) > 0 {
+		existingItem = &lockedItems[0]
+	}
+	lockedPQs, err := qtx.LockPaperQuestionsByIDs(ctx, []string{in.qid})
+	if err != nil {
+		return editWriteArgs{}, err
+	}
+	if len(lockedPQs) == 0 || lockedPQs[0].PaperID != in.pid {
+		return editWriteArgs{}, errNotFound("题目不存在")
+	}
+	old := lockedPQs[0]
+	if derefStr(old.QuestionID) != derefStr(prePQ.QuestionID) {
+		return editWriteArgs{}, errLockOrderRetry
+	}
+	if in.hasExp && !updatedAtMatches(in.expTime, old.UpdatedAt) {
+		return editWriteArgs{}, errPrecondition("试卷题目已发生变化，请刷新后重试", map[string]any{
+			"paper": toPaperView(livePaper),
+			"question": toPaperQuestionView(
+				old.ID, old.PaperID, old.OwnerID, old.QuestionID, old.OrderIndex, old.No, old.Kind, old.MaxScore,
+				old.StemLatex, old.OptionsJson, old.StructuredOptions, old.OptionLayout, old.Parts,
+				old.AnswerLatex, old.AnalysisLatex, old.AnswerSource, old.FigureKind, old.DiagramSpec,
+				old.FigureSvg, old.FigureTikz, old.FigureCaption, old.FigureImageKey, old.FigureMode,
+				old.KnowledgePoints, old.Rubric, old.NormalizedText, old.HasEmbedding, old.EmbeddingSpace,
+				old.CreatedAt, old.UpdatedAt,
+			),
+		})
+	}
+
+	allPQs, err := qtx.ListPaperQuestionsByPaperID(ctx, in.pid)
+	if err != nil {
+		return editWriteArgs{}, err
+	}
+	nextNo := old.No
+	if in.req.No != nil {
+		nextNo = strings.TrimSpace(*in.req.No)
+		if nextNo == "" {
+			return editWriteArgs{}, errBadRequest("数据校验失败")
+		}
+		for _, row := range allPQs {
+			if row.ID != old.ID && NormalizeQuestionNo(row.No) == NormalizeQuestionNo(nextNo) {
+				return editWriteArgs{}, errConflict("题号重复")
+			}
+		}
+	}
+
+	baseStruct := parseStructuredOptions(old.StructuredOptions)
+	baseJSON := parseStringSlice(old.OptionsJson)
+	baseParts := parseQuestionParts(old.Parts)
+	baseKind, baseStem, baseLayout := old.Kind, old.StemLatex, old.OptionLayout
+	baseAns, baseAna, baseAnsSrc := old.AnswerLatex, old.AnalysisLatex, old.AnswerSource
+	baseFigKind, baseFigMode, baseDiagram := old.FigureKind, old.FigureMode, old.DiagramSpec
+	baseSvg, baseTikz, baseCap, baseFigKey := old.FigureSvg, old.FigureTikz, old.FigureCaption, old.FigureImageKey
+	baseKP, baseRubric := parseStringSlice(old.KnowledgePoints), parseRubricItems(old.Rubric)
+	baseNormText := old.NormalizedText
+	if livePoolQ != nil {
+		baseStruct = parseStructuredOptions(livePoolQ.StructuredOptions)
+		baseJSON = parseStringSlice(livePoolQ.OptionsJson)
+		baseParts = parseQuestionParts(livePoolQ.Parts)
+		baseKind, baseStem, baseLayout = livePoolQ.Kind, livePoolQ.StemLatex, livePoolQ.OptionLayout
+		baseAns, baseAna, baseAnsSrc = livePoolQ.AnswerLatex, livePoolQ.AnalysisLatex, livePoolQ.AnswerSource
+		baseFigKind, baseFigMode, baseDiagram = livePoolQ.FigureKind, livePoolQ.FigureMode, livePoolQ.DiagramSpec
+		baseSvg, baseTikz, baseCap, baseFigKey = livePoolQ.FigureSvg, livePoolQ.FigureTikz, livePoolQ.FigureCaption, livePoolQ.FigureImageKey
+		baseKP, baseRubric = parseStringSlice(livePoolQ.KnowledgePoints), parseRubricItems(livePoolQ.Rubric)
+		baseNormText = livePoolQ.NormalizedText
+	}
+	if in.req.StructuredOptions != nil || in.req.Parts != nil {
+		var inS []StructuredOption
+		if in.req.StructuredOptions != nil {
+			inS = *in.req.StructuredOptions
+		}
+		var inP []QuestionPart
+		if in.req.Parts != nil {
+			inP = *in.req.Parts
+		}
+		if err := validateSubFigureImageKeys(baseStruct, baseParts, inS, inP); err != nil {
+			return editWriteArgs{}, err
+		}
+	}
+
+	nextPoolParts := baseParts
+	var nextPoolDefMax, nextSlotMax float64
+	var nextSlotOver map[string]float64
+	if in.req.Parts != nil && (len(*in.req.Parts) > 0 || len(baseParts) > 0) {
+		inParts := *in.req.Parts
+		if len(inParts) > 0 && in.req.MaxScore != nil && roundCents(*in.req.MaxScore) != roundCents(sumPartsMaxScore(inParts)) {
+			return editWriteArgs{}, errBadRequest("复合题总分必须等于各小问分值之和")
+		}
+		nextPoolParts = inParts
+		if len(inParts) > 0 {
+			nextPoolDefMax = sumPartsMaxScore(inParts)
+			nextSlotMax = nextPoolDefMax
+		} else if in.req.MaxScore != nil {
+			nextPoolDefMax, nextSlotMax = *in.req.MaxScore, *in.req.MaxScore
+		} else {
+			nextSlotMax, nextPoolDefMax = old.MaxScore, old.MaxScore
+			if livePoolQ != nil {
+				nextPoolDefMax = livePoolQ.DefaultMaxScore
+			}
+		}
+	} else if in.req.MaxScore != nil {
+		if livePoolQ != nil && in.mode == "errata" && (livePoolQ.UsageCount > 1 || len(nextPoolParts) > 0) {
+			nextPoolDefMax = livePoolQ.DefaultMaxScore
+			sMax, sOver, err := resolveCompositeSlotScores(nextPoolParts, livePoolQ.DefaultMaxScore, in.req.MaxScore, nil)
+			if err != nil {
+				return editWriteArgs{}, err
+			}
+			nextSlotMax, nextSlotOver = sMax, sOver
+		} else {
+			sMax, sOver, err := resolveCompositeSlotScores(nextPoolParts, old.MaxScore, in.req.MaxScore, nil)
+			if err != nil {
+				return editWriteArgs{}, err
+			}
+			nextPoolDefMax, nextSlotMax, nextSlotOver = sMax, sMax, sOver
+		}
+	} else {
+		nextSlotMax, nextPoolDefMax = old.MaxScore, old.MaxScore
+		if livePoolQ != nil {
+			nextPoolDefMax = livePoolQ.DefaultMaxScore
+		}
+		if existingItem != nil {
+			nextSlotMax = existingItem.MaxScore
+			nextSlotOver = parsePartScoreOverrideMap(existingItem.PartScoresOverride)
+		}
+	}
+
+	nextKind, nextStemRaw := baseKind, baseStem
+	if in.req.Kind != nil {
+		nextKind = *in.req.Kind
+	}
+	if in.req.StemLatex != nil {
+		nextStemRaw = *in.req.StemLatex
+	}
+	nextAns, nextAna, nextAnsSrc := baseAns, baseAna, baseAnsSrc
+	if in.req.AnswerLatex != nil {
+		nextAns = *in.req.AnswerLatex
+	}
+	if in.req.AnalysisLatex != nil {
+		nextAna = *in.req.AnalysisLatex
+	}
+	if in.req.AnswerSource != nil {
+		nextAnsSrc = *in.req.AnswerSource
+	}
+	nextFigKind, nextFigMode, nextDiagram := baseFigKind, baseFigMode, baseDiagram
+	if in.req.FigureKind != nil {
+		nextFigKind = *in.req.FigureKind
+	}
+	if in.req.FigureMode != nil {
+		nextFigMode = *in.req.FigureMode
+	}
+	if len(in.req.DiagramSpec) > 0 {
+		nextDiagram = normalizeDiagramSpec(in.req.DiagramSpec)
+	}
+	nextSvg, nextTikz, nextCap := baseSvg, baseTikz, baseCap
+	if in.setSvg {
+		nextSvg = in.valSvg
+	}
+	if in.setTikz {
+		nextTikz = in.valTikz
+	}
+	if in.setCap {
+		nextCap = in.valCap
+	}
+	nextKP, nextRubric := baseKP, baseRubric
+	if in.req.KnowledgePoints != nil {
+		nextKP = *in.req.KnowledgePoints
+	}
+	if in.req.Rubric != nil {
+		nextRubric = *in.req.Rubric
+	}
+
+	cleanSvg := SanitizeSVG(nextSvg)
+	hasFig := derefStr(baseFigKey) != "" || cleanSvg != nil || derefStr(nextTikz) != "" || (nextFigKind != "" && nextFigKind != "none")
+	rStruct, rJSON, rLayout, err := resolvePatchOptionsInput(nextKind, in.req.StructuredOptions, in.req.OptionsJson, in.req.OptionLayout, baseStruct, baseJSON, baseLayout, hasFig)
+	if err != nil {
+		return editWriteArgs{}, err
+	}
+	normStem, normJSON, normStruct, normLayout := NormalizeChoiceOptions(nextKind, nextStemRaw, rJSON, rStruct, rLayout, hasFig)
+	normText := buildNormalizedSearchText(normStem, normJSON, normStruct, nextPoolParts, nextKP)
+	fp := ComputeQuestionFingerprint(nextKind, normStem, normStruct, normJSON, nextPoolParts)
+	textUnchanged := baseNormText == normText
+	embVec, embSpace := "", ""
+	if !textUnchanged && in.autoEmbed {
+		embVec = LocalTextEmbeddingVectorLiteral(normText)
+		embSpace = LocalEmbeddingSpace
+	}
+
+	stamp := nextUpdatedAt(in.now, livePaper.UpdatedAt, old.UpdatedAt)
+	if livePoolQ != nil {
+		stamp = nextUpdatedAt(stamp, livePoolQ.UpdatedAt)
+	}
+	return editWriteArgs{
+		mode: in.mode, pid: in.pid, livePaper: livePaper, lockedPapers: lockedPapers,
+		old: old, existingItem: existingItem, livePoolQ: livePoolQ,
+		nextNo: nextNo, nextKind: nextKind, nextSlotMax: nextSlotMax,
+		nextPoolDefMax: nextPoolDefMax, nextSlotOver: nextSlotOver,
+		normStem: normStem, normJSON: normJSON, normStruct: normStruct, normLayout: normLayout,
+		nextPoolParts: nextPoolParts, nextAns: nextAns, nextAna: nextAna, nextAnsSrc: nextAnsSrc,
+		nextFigKind: nextFigKind, nextDiagram: nextDiagram, cleanSvg: cleanSvg,
+		nextTikz: nextTikz, nextCap: nextCap, baseFigKey: baseFigKey, nextFigMode: nextFigMode,
+		nextKP: nextKP, nextRubric: nextRubric, fp: fp, normText: normText,
+		textUnchanged: textUnchanged, embVec: embVec, embSpace: embSpace,
+		stamp: stamp, autoEmbed: in.autoEmbed, retired: make(map[string]struct{}),
+	}, nil
+}
