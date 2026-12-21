@@ -196,11 +196,8 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 
 	out := make([]ExtractedQuestionRow, 0, len(env.Questions))
 	for idx, rq := range env.Questions {
-		no := strings.TrimSpace(rq.No)
-		if no == "" {
-			no = strconv.Itoa(idx + 1)
-		}
-		stem := strings.TrimSpace(rq.StemLatex)
+		no := normalizeQuestionNoField(rq.No, idx)
+		stem := sanitizeSafeTrimmed(rq.StemLatex, 40_000)
 		if stem == "" {
 			return nil, fmt.Errorf("第 %s 题缺少 stemLatex", no)
 		}
@@ -223,28 +220,26 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 		structOpts := make([]figures.StructuredOption, 0, len(rq.StructuredOptions))
 		var optFigs []ExtractedOptionFigureMeta
 		for _, ro := range rq.StructuredOptions {
-			ok := figures.NormalizeOptionKey(ro.Key)
-			if ok == "" {
+			if len(structOpts) >= maxZodStructuredOpts {
+				break
+			}
+			normOpt, ok := normalizeStructuredOptionItem(ro.Key, ro.ContentLatex, ro.FigureSvg, ro.FigureImageKey)
+			if !ok {
 				continue
 			}
-			structOpts = append(structOpts, figures.StructuredOption{
-				Key:            ok,
-				ContentLatex:   strings.TrimSpace(ro.ContentLatex),
-				FigureSvg:      ro.FigureSvg,
-				FigureImageKey: ro.FigureImageKey,
-			})
+			structOpts = append(structOpts, normOpt)
 			if ob := parseOptionalBBox(ro.FigureBBox, ro.FigureBBoxAlt); ob != nil {
 				op := parseOptionalPage(ro.FigurePage, ro.FigurePageAlt)
 				if op == nil {
 					op = figPage
 				}
 				optFigs = append(optFigs, ExtractedOptionFigureMeta{
-					OptionKey:       ok,
+					OptionKey:       normOpt.Key,
 					FigureBBox:      ob,
 					FigurePage:      op,
 					RawReportedPage: op,
 					FigureKind:      normalizeFigureKind(ro.FigureKind, true),
-					DiagramSpec:     ro.DiagramSpec,
+					DiagramSpec:     clampDiagramSpec(ro.DiagramSpec),
 				})
 			}
 		}
@@ -259,17 +254,20 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 			}
 		}
 		if len(structOpts) == 0 && len(optsJson) > 0 {
-			structOpts = ParseStructuredOptionsFromLines(optsJson)
+			structOpts = normalizeStructuredOptionsSlice(ParseStructuredOptionsFromLines(optsJson))
 		}
 
-		parts := make([]figures.QuestionPart, 0, len(rq.Parts))
+		rawParts := make([]figures.QuestionPart, 0, len(rq.Parts))
 		var partFigs []ExtractedPartFigureMeta
 		for pIdx, rp := range rq.Parts {
+			if pIdx >= maxZodQuestionParts {
+				break
+			}
 			pid := strings.TrimSpace(rp.ID)
-			if pid == "" {
+			if !reZodValidID.MatchString(pid) {
 				pid = fmt.Sprintf("part_%d", pIdx+1)
 			}
-			pNo := strings.TrimSpace(rp.PartNo)
+			pNo := sanitizeSafeTrimmed(rp.PartNo, 64)
 			if pNo == "" {
 				pNo = fmt.Sprintf("(%d)", pIdx+1)
 			}
@@ -279,24 +277,24 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 				pOwnPage = figPage
 			}
 			for _, ro := range rp.StructuredOptions {
-				ok := figures.NormalizeOptionKey(ro.Key)
-				if ok == "" {
+				if len(pStructOpts) >= maxZodStructuredOpts {
+					break
+				}
+				normOpt, ok := normalizeStructuredOptionItem(ro.Key, ro.ContentLatex, ro.FigureSvg, ro.FigureImageKey)
+				if !ok {
 					continue
 				}
-				pStructOpts = append(pStructOpts, figures.StructuredOption{
-					Key: ok, ContentLatex: strings.TrimSpace(ro.ContentLatex),
-					FigureSvg: ro.FigureSvg, FigureImageKey: ro.FigureImageKey,
-				})
+				pStructOpts = append(pStructOpts, normOpt)
 				if ob := parseOptionalBBox(ro.FigureBBox, ro.FigureBBoxAlt); ob != nil {
 					op := parseOptionalPage(ro.FigurePage, ro.FigurePageAlt)
 					if op == nil {
 						op = pOwnPage
 					}
 					optFigs = append(optFigs, ExtractedOptionFigureMeta{
-						OptionKey: ok, PartID: pid, PartNo: pNo,
+						OptionKey: normOpt.Key, PartID: pid, PartNo: pNo,
 						FigureBBox: ob, FigurePage: op, RawReportedPage: op,
 						FigureKind:  normalizeFigureKind(ro.FigureKind, true),
-						DiagramSpec: ro.DiagramSpec,
+						DiagramSpec: clampDiagramSpec(ro.DiagramSpec),
 					})
 				}
 			}
@@ -305,22 +303,18 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 					PartID: pid, PartNo: pNo, FigureBBox: pb,
 					FigurePage: pOwnPage, RawReportedPage: pOwnPage,
 					FigureKind:  normalizeFigureKind(rp.FigureKind, true),
-					DiagramSpec: rp.DiagramSpec,
+					DiagramSpec: clampDiagramSpec(rp.DiagramSpec),
 				})
 			}
-			pRubric := rp.Rubric
-			if len(pRubric) == 0 || string(pRubric) == "null" {
-				pRubric = json.RawMessage("[]")
-			}
-			pLayout := normalizeOptionLayout(rp.OptionLayout)
-			parts = append(parts, figures.QuestionPart{
+			rawParts = append(rawParts, figures.QuestionPart{
 				ID: pid, PartNo: pNo, Kind: normalizeQuestionKind(rp.Kind, len(pStructOpts)),
-				MaxScore: max(0, rp.MaxScore), StemLatex: strings.TrimSpace(rp.StemLatex),
-				StructuredOptions: pStructOpts, OptionLayout: pLayout,
+				MaxScore: clampZodScore(rp.MaxScore), StemLatex: strings.TrimSpace(rp.StemLatex),
+				StructuredOptions: pStructOpts, OptionLayout: normalizeOptionLayout(rp.OptionLayout),
 				AnswerLatex: strings.TrimSpace(rp.AnswerLatex), AnalysisLatex: strings.TrimSpace(rp.AnalysisLatex),
-				Rubric: pRubric, FigureSvg: rp.FigureSvg, FigureImageKey: rp.FigureImageKey,
+				Rubric: normalizeRubricJSON(rp.Rubric), FigureSvg: rp.FigureSvg, FigureImageKey: rp.FigureImageKey,
 			})
 		}
+		parts := normalizeQuestionPartsSlice(rawParts)
 
 		score := 5.0
 		if rq.MaxScore != nil && *rq.MaxScore >= 0 {
@@ -346,25 +340,20 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 		for _, p := range parts {
 			allText = append(allText, p.StemLatex)
 		}
-		normText := agent.NormalizeLatexForSearch(strings.Join(allText, " "), rq.KnowledgePoints)
 		if optsJson == nil {
 			optsJson = []string{}
 		}
-		kps := rq.KnowledgePoints
-		if kps == nil {
-			kps = []string{}
-		}
-		rubric := rq.Rubric
-		if rubric == nil {
-			rubric = []map[string]any{}
-		}
+		kps := normalizeKnowledgePoints(rq.KnowledgePoints)
+		rubric := normalizeRubric(rq.Rubric)
+		diagSpec := clampDiagramSpec(rq.DiagramSpec)
+		normText := agent.NormalizeLatexForSearch(strings.Join(allText, " "), kps)
 
 		out = append(out, ExtractedQuestionRow{
-			No: no, Kind: normalizeQuestionKind(rq.Kind, len(optsJson)), MaxScore: score,
+			No: no, Kind: normalizeQuestionKind(rq.Kind, len(optsJson)), MaxScore: clampZodScore(score),
 			StemLatex: stem, OptionsJson: optsJson, StructuredOptions: structOpts,
 			OptionLayout: normalizeOptionLayout(rq.OptionLayout), Parts: parts,
 			AnswerLatex: strings.TrimSpace(rq.AnswerLatex), AnalysisLatex: strings.TrimSpace(rq.AnalysisLatex),
-			AnswerSource: ansSrc, FigureKind: figKind, DiagramSpec: rq.DiagramSpec,
+			AnswerSource: ansSrc, FigureKind: figKind, DiagramSpec: diagSpec,
 			FigureSvg: rq.FigureSvg, FigureTikz: rq.FigureTikz, FigureCaption: rq.FigureCaption,
 			FigureMode: figMode, KnowledgePoints: kps, Rubric: rubric, NormalizedText: normText,
 			StemPage: stemPage, FigureBBox: figBBox, FigurePage: figPage, RawReportedFigurePage: rawFigPage,

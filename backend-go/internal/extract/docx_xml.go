@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[string]docxRelEntry) (*DocxExtractResult, error) {
+func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[string]docxRelEntry, budget *docxInflateBudget) (*DocxExtractResult, error) {
 	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
 	dec.Strict = true
 	dec.Entity = map[string]string{}
@@ -19,6 +19,7 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 	var paraStack []*strings.Builder
 	inText := false
 	elements := 0
+	xmlDepth := 0
 	totalChars := 0
 
 	var ommlStack []*ommlNode
@@ -28,6 +29,7 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 	pathToImgID := make(map[string]string)
 	skippedPaths := make(map[string]struct{})
 	skippedUnsupported := 0
+	imageAttempts := 0
 	totalImgBytes := int64(0)
 
 	appendBudget := func(chunk string) error {
@@ -51,29 +53,26 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 			return nil
 		}
 		entry, ok := rels[rid]
-		if !ok {
+		if !ok || !entry.isImageRel || !strings.HasPrefix(entry.target, "word/media/") {
 			return nil
 		}
 		zipPath := entry.target
-		if !entry.isImageRel {
-			var nerr error
-			zipPath, nerr = normalizeDocxRelTarget(entry.target)
-			if nerr != nil {
-				return nerr
-			}
-		}
 		if existingID, ok := pathToImgID[zipPath]; ok {
 			return appendBudget("[IMG:" + existingID + "]")
 		}
 		if _, skipped := skippedPaths[zipPath]; skipped {
 			return nil
 		}
-		if len(images) >= DocxMaxImages {
+		if len(images) >= DocxMaxImages || imageAttempts >= DocxMaxImageAttempts {
 			skippedPaths[zipPath] = struct{}{}
 			skippedUnsupported++
 			return nil
 		}
-		imgObj, added, skipped := extractDocxImage(files[zipPath], zipPath, len(images)+1, totalImgBytes)
+		imageAttempts++
+		imgObj, added, skipped, fatalErr := extractDocxImage(files[zipPath], zipPath, len(images)+1, totalImgBytes, budget)
+		if fatalErr != nil {
+			return fatalErr
+		}
 		if skipped || imgObj == nil {
 			skippedPaths[zipPath] = struct{}{}
 			skippedUnsupported++
@@ -98,12 +97,19 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 			return nil, errors.New("DTD or entity declarations are forbidden in docx XML")
 		case xml.StartElement:
 			elements++
+			xmlDepth++
 			if elements > DocxMaxElements {
 				return nil, errors.New("docx XML element budget exceeded")
+			}
+			if xmlDepth > DocxMaxXMLDepth*2 {
+				return nil, errors.New("docx XML nesting depth exceeded")
 			}
 			local := t.Name.Local
 			ns := t.Name.Space
 			if len(ommlStack) > 0 {
+				if len(ommlStack) >= DocxMaxXMLDepth {
+					return nil, errors.New("docx OMML nesting depth exceeded")
+				}
 				node := newOmmlNode(local, t.Attr)
 				parent := ommlStack[len(ommlStack)-1]
 				parent.children = append(parent.children, node)
@@ -115,6 +121,9 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 				continue
 			}
 			if local == "p" {
+				if len(paraStack) >= DocxMaxXMLDepth {
+					return nil, errors.New("docx paragraph nesting depth exceeded")
+				}
 				paraStack = append(paraStack, &strings.Builder{})
 			} else if len(paraStack) > 0 {
 				switch local {
@@ -163,6 +172,9 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 				}
 			}
 		case xml.EndElement:
+			if xmlDepth > 0 {
+				xmlDepth--
+			}
 			local := t.Name.Local
 			if len(ommlStack) > 0 {
 				finished := ommlStack[len(ommlStack)-1]
@@ -172,13 +184,21 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 						var rendered []string
 						for _, ch := range finished.children {
 							if ch.tag == "oMath" {
-								if lp := ommlCleanLatex(ommlToLatex(ch)); lp != "" {
+								lp, oerr := ommlRenderRoot(ch)
+								if oerr != nil {
+									return nil, oerr
+								}
+								if lp != "" {
 									rendered = append(rendered, lp)
 								}
 							}
 						}
 						if len(rendered) == 0 {
-							if lp := ommlCleanLatex(ommlToLatex(finished)); lp != "" {
+							lp, oerr := ommlRenderRoot(finished)
+							if oerr != nil {
+								return nil, oerr
+							}
+							if lp != "" {
 								rendered = append(rendered, lp)
 							}
 						}
@@ -189,7 +209,11 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 							}
 						}
 					} else if finished.tag == "oMath" {
-						if lp := ommlCleanLatex(ommlToLatex(finished)); lp != "" {
+						lp, oerr := ommlRenderRoot(finished)
+						if oerr != nil {
+							return nil, oerr
+						}
+						if lp != "" {
 							mathCount++
 							if err := appendBudget("$" + lp + "$"); err != nil {
 								return nil, err

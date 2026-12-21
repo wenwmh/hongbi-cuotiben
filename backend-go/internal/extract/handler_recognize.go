@@ -16,7 +16,7 @@ import (
 
 type recognizeQuestionReq struct {
 	Image *struct {
-		Name string `json:"name"`
+		Mime string `json:"mime"`
 		Data string `json:"data"`
 	} `json:"image"`
 	CheckDuplicates *bool `json:"checkDuplicates"`
@@ -38,6 +38,11 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 	if req.Image == nil || len(req.Image.Data) < 4 || len(req.Image.Data) > 8_000_000 {
 		return assets.ErrBadRequest("数据校验失败")
 	}
+	switch req.Image.Mime {
+	case "image/jpeg", "image/png", "image/webp":
+	default:
+		return assets.ErrBadRequest("数据校验失败")
+	}
 	origBuf, err := base64.StdEncoding.DecodeString(req.Image.Data)
 	if err != nil || len(origBuf) == 0 || len(origBuf) > recognizeImageMaxBytes {
 		return assets.ErrBadRequest("图片文件无效或超出大小限制")
@@ -49,6 +54,12 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 	srcImg, err := assets.DecodeImageBounded(origBuf, assets.MaxDecodeImageDim, assets.MaxAuditImagePixels)
 	if err != nil {
 		return assets.ErrBadRequest("图片文件已损坏或无法解析，请重新上传有效的 JPEG / PNG / WebP 图片")
+	}
+	modelImgBuf, modelMime := origBuf, mime
+	if b := srcImg.Bounds(); b.Dx() > 1280 || b.Dy() > 1280 {
+		if scaled := resizeImageMaxEdgeJPEG(srcImg, 1280, 86); len(scaled) > 0 {
+			modelImgBuf, modelMime = scaled, "image/jpeg"
+		}
 	}
 
 	opCtx, cancel := context.WithTimeout(r.Context(), interactiveAITimeout)
@@ -65,7 +76,7 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 		Config:          *modelCfg,
 		SystemPrompt:    composeSingleQuestionPrompt(),
 		UserPrompt:      "请高保真识别附图中的单道题目，返回完整 LaTeX 题干、选项、复合小问、答案、解析、知识点与配图坐标（如有图）。",
-		Pages:           []agent.PageImage{{Page: 1, Data: base64.StdEncoding.EncodeToString(origBuf), MimeType: mime, Label: "单题拍照图片"}},
+		Pages:           []agent.PageImage{{Page: 1, Data: base64.StdEncoding.EncodeToString(modelImgBuf), MimeType: modelMime, Label: "单题拍照图片"}},
 		PageLabelPrefix: "单题拍照图片",
 		OutputSchema:    singleQuestionSchema(),
 		ImageDetail:     agent.ImageDetailHigh,
@@ -86,7 +97,7 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 	}
 
 	rec := runRes.Data.(recognizedSingleQ)
-	// Stage-2 vector synthesis for programmatic diagrams (stem + option diagrams, 1 model call max).
+	// Stage-2 vector synthesis for programmatic diagrams (stem + option diagrams, bounded budget).
 	stage2Deadline := time.Now().Add(32 * time.Second)
 	if s.py != nil && time.Until(stage2Deadline) > time.Second && IsProgrammaticDiagramKind(rec.FigureKind) {
 		var partRefs []DiagramPartRef
@@ -128,8 +139,12 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 			rec.DiagramSpec = nil
 		}
 	}
+	if s.py != nil && len(rec.OptionFigures) > 0 && time.Until(stage2Deadline) > time.Second {
+		s.synthesizeRecognizedOptionDiagrams(opCtx, actor.ID, *modelCfg, srcImg, &rec, stage2Deadline)
+	}
 
 	var croppedFigure map[string]string
+	var croppedFigureBuf []byte
 	if rec.FigureBBox != nil {
 		cropped := cropImageInMemory(srcImg, *rec.FigureBBox)
 		if len(cropped) > 0 && rec.FigureKind == "illustration" && s.py != nil {
@@ -140,6 +155,7 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 			}
 		}
 		if len(cropped) > 0 {
+			croppedFigureBuf = cropped
 			croppedFigure = map[string]string{"mime": "image/jpeg", "data": base64.StdEncoding.EncodeToString(cropped)}
 		}
 	}
@@ -169,6 +185,39 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 			entry["partId"] = om.PartID
 		}
 		croppedOptionFigures = append(croppedOptionFigures, entry)
+	}
+
+	// Fallback auto-split for in_stem_figure 4-panel graphic choice strips.
+	if len(croppedOptionFigures) == 0 &&
+		rec.Kind == "choice" &&
+		rec.OptionLayout == "in_stem_figure" &&
+		rec.FigureSvg == nil &&
+		len(rec.DiagramSpec) == 0 &&
+		len(croppedFigureBuf) > 0 &&
+		reGraphicChoiceStripStem.MatchString(rec.StemLatex) {
+		optKeys := []string{"A", "B", "C", "D"}
+		if len(rec.StructuredOptions) >= 2 && len(rec.StructuredOptions) <= 6 {
+			optKeys = make([]string, len(rec.StructuredOptions))
+			for i, o := range rec.StructuredOptions {
+				optKeys[i] = strings.ToUpper(strings.TrimSpace(o.Key))
+			}
+		}
+		if slices, ok := callSplitOptionStrip(opCtx, s.py, croppedFigureBuf, len(optKeys)); ok {
+			for i, k := range optKeys {
+				croppedOptionFigures = append(croppedOptionFigures, map[string]any{
+					"optionKey": k,
+					"mime":      "image/jpeg",
+					"data":      base64.StdEncoding.EncodeToString(slices[i]),
+				})
+			}
+			croppedFigure = nil
+			rec.OptionLayout = "inline-4"
+			if len(rec.StructuredOptions) == 0 {
+				for _, k := range optKeys {
+					rec.StructuredOptions = append(rec.StructuredOptions, figures.StructuredOption{Key: k})
+				}
+			}
+		}
 	}
 
 	checkDups := true

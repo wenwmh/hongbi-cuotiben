@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers"
 )
 
-var reClaudeAdaptive = regexp.MustCompile(`(?i)^claude-opus-4[.-](?:6|7|8)`)
+var reClaudeAdaptive = regexp.MustCompile(`(?i)^claude-(?:opus|sonnet|haiku|fable)-(?:4[.-](?:6|7|8|9)|[5-9])`)
 
 // AnthropicMessagesAdapter streams Anthropic Messages API (/v1/messages) with thinking budget
 // or adaptive thinking, cache_control, multimodal image blocks, and tool_use/tool_result loops.
@@ -23,7 +24,8 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 	endpoint := strings.TrimRight(base, "/") + "/v1/messages"
 
 	canonical := providers.StripVariantAndDateSuffix(strings.ToLower(req.Config.Model))
-	useAdaptive := reClaudeAdaptive.MatchString(canonical)
+	capRes := providers.GetMaxThinkingCapability(providers.APIAnthropicMessages, capabilityBaseURL(providers.APIAnthropicMessages, base), req.Config.Model)
+	useAdaptive := capRes.SupportsMax || reClaudeAdaptive.MatchString(canonical)
 
 	maxTokens := req.MaxTokens
 	payload := map[string]any{
@@ -47,6 +49,8 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 			effort := req.Thinking
 			if effort == providers.ThinkingMinimal {
 				effort = providers.ThinkingLow
+			} else if effort == providers.ThinkingXHigh && len(capRes.SupportedLevels) > 0 && !slices.Contains(capRes.SupportedLevels, providers.ThinkingXHigh) {
+				effort = providers.ThinkingHigh
 			}
 			payload["output_config"] = map[string]any{"effort": effort}
 		} else {
@@ -101,12 +105,14 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 		text      strings.Builder
 		thinking  strings.Builder
 		signature strings.Builder
+		data      string
 		toolID    string
 		toolName  string
 		inputJSON strings.Builder
 	}
 	blocks := make(map[int]*accBlock)
 	var stopReason string
+	var budget streamBudget
 
 	err = ReadSSEEvents(ctx, resp.Body, func(ev SSEEvent) error {
 		return dispatchSSEJSON(ev, func(raw string) error {
@@ -131,6 +137,7 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 					Text      string          `json:"text"`
 					Thinking  string          `json:"thinking"`
 					Signature string          `json:"signature"`
+					Data      string          `json:"data"`
 					Input     json.RawMessage `json:"input"`
 				} `json:"content_block"`
 				Delta *struct {
@@ -164,22 +171,22 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 				}
 			case "content_block_start":
 				if evt.ContentBlock != nil {
-					ab := &accBlock{
-						kind:     evt.ContentBlock.Type,
-						toolID:   evt.ContentBlock.ID,
-						toolName: evt.ContentBlock.Name,
+					if _, exists := blocks[evt.Index]; !exists {
+						if berr := budget.checkBlocks(len(blocks) + 1); berr != nil {
+							return berr
+						}
 					}
-					if evt.ContentBlock.Text != "" {
-						ab.text.WriteString(evt.ContentBlock.Text)
+					cb := evt.ContentBlock
+					addLen := len(cb.Text) + len(cb.Thinking) + len(cb.Signature) + len(cb.Data) + len(cb.Input)
+					if berr := budget.addBytes(addLen); berr != nil {
+						return berr
 					}
-					if evt.ContentBlock.Thinking != "" {
-						ab.thinking.WriteString(evt.ContentBlock.Thinking)
-					}
-					if evt.ContentBlock.Signature != "" {
-						ab.signature.WriteString(evt.ContentBlock.Signature)
-					}
-					if len(evt.ContentBlock.Input) > 0 && string(evt.ContentBlock.Input) != "{}" {
-						ab.inputJSON.Write(evt.ContentBlock.Input)
+					ab := &accBlock{kind: cb.Type, data: cb.Data, toolID: cb.ID, toolName: cb.Name}
+					ab.text.WriteString(cb.Text)
+					ab.thinking.WriteString(cb.Thinking)
+					ab.signature.WriteString(cb.Signature)
+					if len(cb.Input) > 0 && string(cb.Input) != "{}" {
+						ab.inputJSON.Write(cb.Input)
 					}
 					blocks[evt.Index] = ab
 				}
@@ -190,12 +197,24 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 				}
 				switch evt.Delta.Type {
 				case "text_delta":
+					if berr := budget.addBytes(len(evt.Delta.Text)); berr != nil {
+						return berr
+					}
 					ab.text.WriteString(evt.Delta.Text)
 				case "thinking_delta":
+					if berr := budget.addBytes(len(evt.Delta.Thinking)); berr != nil {
+						return berr
+					}
 					ab.thinking.WriteString(evt.Delta.Thinking)
 				case "signature_delta":
+					if berr := budget.addBytes(len(evt.Delta.Signature)); berr != nil {
+						return berr
+					}
 					ab.signature.WriteString(evt.Delta.Signature)
 				case "input_json_delta":
+					if berr := budget.addBytes(len(evt.Delta.PartialJSON)); berr != nil {
+						return berr
+					}
 					ab.inputJSON.WriteString(evt.Delta.PartialJSON)
 				}
 			case "message_delta":
@@ -241,6 +260,11 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 				Thinking:  ab.thinking.String(),
 				Signature: ab.signature.String(),
 			})
+		case "redacted_thinking":
+			res.Blocks = append(res.Blocks, ContentBlock{
+				Type: "redacted_thinking",
+				Data: ab.data,
+			})
 		case "text":
 			res.Blocks = append(res.Blocks, ContentBlock{
 				Type: "text",
@@ -278,107 +302,4 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 		}
 	}
 	return res, nil
-}
-
-func anthropicThinkingBudget(level string, maxTokens int) int {
-	budgets := map[string]int{
-		providers.ThinkingMinimal: 1024,
-		providers.ThinkingLow:     2048,
-		providers.ThinkingMedium:  8192,
-		providers.ThinkingHigh:    16384,
-		providers.ThinkingXHigh:   24576,
-		providers.ThinkingMax:     32000,
-	}
-	desired := budgets[level]
-	if desired == 0 {
-		desired = 4096
-	}
-	if maxTokens > 2048 && desired >= maxTokens {
-		desired = maxTokens - 1024
-	}
-	return desired
-}
-
-func toAnthropicContentBlocks(blocks []ContentBlock) []map[string]any {
-	parts := make([]map[string]any, 0, len(blocks))
-	for _, b := range blocks {
-		switch b.Type {
-		case "text":
-			parts = append(parts, map[string]any{"type": "text", "text": b.Text})
-		case "image":
-			mime := b.MimeType
-			if mime == "" {
-				mime = "image/jpeg"
-			}
-			parts = append(parts, map[string]any{
-				"type":   "image",
-				"source": map[string]any{"type": "base64", "media_type": mime, "data": b.Data},
-			})
-		}
-	}
-	return parts
-}
-
-func buildAnthropicMessages(messages []Message) []map[string]any {
-	out := make([]map[string]any, 0, len(messages))
-	var pendingToolResults []map[string]any
-
-	flushToolResults := func() {
-		if len(pendingToolResults) == 0 {
-			return
-		}
-		out = append(out, map[string]any{"role": "user", "content": pendingToolResults})
-		pendingToolResults = nil
-	}
-
-	for _, msg := range messages {
-		if msg.Role != "tool_result" {
-			flushToolResults()
-		}
-		switch msg.Role {
-		case "user":
-			out = append(out, map[string]any{"role": "user", "content": toAnthropicContentBlocks(msg.Content)})
-		case "assistant":
-			parts := make([]map[string]any, 0, len(msg.Content))
-			for _, b := range msg.Content {
-				switch b.Type {
-				case "thinking":
-					if b.Thinking != "" || b.Signature != "" {
-						tb := map[string]any{"type": "thinking", "thinking": b.Thinking}
-						if b.Signature != "" {
-							tb["signature"] = b.Signature
-						}
-						parts = append(parts, tb)
-					}
-				case "text":
-					if b.Text != "" {
-						parts = append(parts, map[string]any{"type": "text", "text": b.Text})
-					}
-				case "tool_call":
-					var inputObj any = map[string]any{}
-					if len(b.Arguments) > 0 {
-						_ = json.Unmarshal(b.Arguments, &inputObj)
-					}
-					parts = append(parts, map[string]any{
-						"type": "tool_use", "id": b.ToolCallID, "name": b.ToolName, "input": inputObj,
-					})
-				}
-			}
-			if len(parts) > 0 {
-				out = append(out, map[string]any{"role": "assistant", "content": parts})
-			}
-		case "tool_result":
-			tr := map[string]any{
-				"type":        "tool_result",
-				"tool_use_id": msg.ToolCallID,
-				"content":     toAnthropicContentBlocks(msg.Content),
-			}
-			if msg.IsError {
-				tr["is_error"] = true
-			}
-			pendingToolResults = append(pendingToolResults, tr)
-		}
-	}
-	flushToolResults()
-	return out
 }

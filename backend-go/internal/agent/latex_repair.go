@@ -11,9 +11,8 @@ var (
 	reFormFeedLatex = regexp.MustCompile(`\x0c(rac|orall)`)
 	reBackspLatex   = regexp.MustCompile(`\x08(eta|inom|ar|ig|egin|matrix|old)`)
 	reCarriageLatex = regexp.MustCompile(`\x0d(ight|ho|angle)`)
-	reNewlineLatex  = regexp.MustCompile(`\x0a(eq|abla|otin|atural|u([^a-z]|$))`)
 	reTabLatex      = regexp.MustCompile(`\x09(heta|ext|imes|anh?([^a-z]|$)|au([^a-z]|$)|o([^a-z]|$)|riangle)`)
-	reLatexRoot     = regexp.MustCompile(`^(?:f(?:rac|orall)|b(?:eta|inom|ar|ig|egin|matrix|old)|r(?:ight|ho|angle)|t(?:heta|ext|imes|anh?(?:[^a-z]|$)|au(?:[^a-z]|$)|o(?:[^a-z]|$)|riangle)|n(?:eq|abla|otin|atural|u(?:[^a-z]|$)))`)
+	reLatexRoot     = regexp.MustCompile(`^(?:f(?:rac|orall)|b(?:eta|inom|ar|ig|egin|matrix|old)|r(?:ight|ho|angle)|t(?:heta|ext|imes|anh?(?:[^a-z]|$)|au(?:[^a-z]|$)|o(?:[^a-z]|$)|riangle)|n(?:eq(?:[^a-z]|$)|abla|otin|atural|u(?:[^a-z]|$)))`)
 	reHex4          = regexp.MustCompile(`^[0-9a-fA-F]{4}$`)
 	reThinkClosed   = regexp.MustCompile(`(?is)<think>.*?</think>`)
 	reThinkOpen     = regexp.MustCompile(`(?i)<think>`)
@@ -45,13 +44,12 @@ func RepairLatexControlChars(v any) any {
 }
 
 func repairLatexString(s string) string {
-	if !strings.ContainsAny(s, "\x08\x09\x0a\x0c\x0d") {
+	if !strings.ContainsAny(s, "\x08\x09\x0c\x0d") {
 		return s
 	}
 	s = reFormFeedLatex.ReplaceAllString(s, `\f$1`)
 	s = reBackspLatex.ReplaceAllString(s, `\b$1`)
 	s = reCarriageLatex.ReplaceAllString(s, `\r$1`)
-	s = reNewlineLatex.ReplaceAllString(s, `\n$1`)
 	s = reTabLatex.ReplaceAllString(s, `\t$1`)
 	return s
 }

@@ -190,6 +190,29 @@ func decryptSharedRow(r sqlcgen.ListSharedProvidersRow, box *crypto.SecretBox) (
 	}, true
 }
 
+// ResolveDefaultExtractPromptID returns the user's configured defaultExtractPromptId when valid.
+func ResolveDefaultExtractPromptID(ctx context.Context, q *sqlcgen.Queries, ownerID string) *string {
+	owner, err := q.GetUserByID(ctx, ownerID)
+	if err != nil {
+		return nil
+	}
+	prefs := parseUserPrefs(owner.Prefs)
+	if prefs.DefaultExtractPromptID == nil {
+		return nil
+	}
+	tid := strings.TrimSpace(*prefs.DefaultExtractPromptID)
+	if tid == "" {
+		return nil
+	}
+	if b, ok := prompts.GetBuiltinTemplate(tid); ok && b.Scope == prompts.ScopeExtractPaper {
+		return &tid
+	}
+	if row, err := q.GetPromptTemplateByID(ctx, tid); err == nil && row.OwnerID == ownerID && row.Scope == prompts.ScopeExtractPaper {
+		return &tid
+	}
+	return nil
+}
+
 // ResolveExtractPromptBody resolves a builtin or user-owned extract_paper prompt template body.
 func ResolveExtractPromptBody(ctx context.Context, q *sqlcgen.Queries, ownerID string, templateID *string) string {
 	if templateID != nil && strings.TrimSpace(*templateID) != "" {

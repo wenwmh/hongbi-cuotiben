@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers"
 )
 
 // ProviderError represents a sanitized, classified upstream LLM request failure.
@@ -134,6 +133,43 @@ func SanitizeUpstreamError(raw, secretKey string, knownStatus int) *ProviderErro
 	return &ProviderError{Status: status, Category: cat, Message: pre}
 }
 
+// ClassifyTransportError converts low-level network/DNS/TLS/redirect/guard errors into a
+// fixed-summary Chinese *ProviderError so raw internal URLs, IPs, ports, or secrets never leak.
+func ClassifyTransportError(err error, secretKey string) *ProviderError {
+	if err == nil {
+		return nil
+	}
+	var pe *ProviderError
+	if errors.As(err, &pe) {
+		return pe
+	}
+	var uerr *netguard.ProviderURLError
+	if errors.As(err, &uerr) {
+		if errors.Is(err, netguard.ErrDNSTimeout) {
+			return &ProviderError{Status: 504, Category: "timeout", Message: uerr.Message}
+		}
+		if errors.Is(err, netguard.ErrDNSLookupFailed) {
+			return &ProviderError{Status: 502, Category: "network_connect", Message: uerr.Message}
+		}
+		return &ProviderError{Status: 400, Category: "network_connect", Message: uerr.Message, LocalConfig: true}
+	}
+	if errors.Is(err, netguard.ErrRedirectBlocked) {
+		return &ProviderError{Status: 502, Category: "network_connect", Message: "连接模型接口失败：上游返回了不安全的 HTTP 重定向，已拦截"}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &ProviderError{Status: 504, Category: "timeout", Message: "模型请求超时：上游接口响应超时，请稍后重试"}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return &ProviderError{Status: 504, Category: "timeout", Message: "模型请求超时：上游接口响应超时，请稍后重试"}
+	}
+	return &ProviderError{
+		Status:   502,
+		Category: "network_connect",
+		Message:  "连接模型接口失败：无法建立网络连接，请检查网络与服务地址",
+	}
+}
+
 // ExtractJSONTopLevelError detects HTTP 200 JSON responses carrying a top-level {"error": ...} field.
 func ExtractJSONTopLevelError(raw []byte, secretKey string) *ProviderError {
 	trimmed := strings.TrimSpace(string(raw))
@@ -152,10 +188,11 @@ func ExtractJSONTopLevelError(raw []byte, secretKey string) *ProviderError {
 	var detail string
 	switch e := errVal.(type) {
 	case map[string]any:
-		if code, ok := asHTTPStatus(e["code"]); ok {
-			status = code
-		} else if code, ok := asHTTPStatus(e["status"]); ok {
-			status = code
+		for _, k := range []string{"code", "status", "statusCode", "status_code", "type"} {
+			if code, ok := asHTTPStatus(e[k]); ok {
+				status = code
+				break
+			}
 		}
 		var parts []string
 		for _, k := range []string{"status", "type", "code", "message"} {
@@ -179,6 +216,9 @@ func ExtractJSONTopLevelError(raw []byte, secretKey string) *ProviderError {
 	default:
 		detail = fmt.Sprint(errVal)
 	}
+	if status == 0 {
+		status = 502
+	}
 	pe := SanitizeUpstreamError(detail, secretKey, status)
 	pe.RawDetail = detail
 	return pe
@@ -191,11 +231,32 @@ func asHTTPStatus(v any) (int, bool) {
 		if float64(n) == x && n >= 400 && n < 600 {
 			return n, true
 		}
+	case int:
+		if x >= 400 && x < 600 {
+			return x, true
+		}
 	case string:
-		if len(x) == 3 {
-			if n, err := strconv.Atoi(x); err == nil && n >= 400 && n < 600 {
+		s := strings.TrimSpace(x)
+		if len(s) == 3 {
+			if n, err := strconv.Atoi(s); err == nil && n >= 400 && n < 600 {
 				return n, true
 			}
+		}
+		switch strings.ToUpper(s) {
+		case "INVALID_ARGUMENT", "FAILED_PRECONDITION", "BAD_REQUEST", "INVALID_REQUEST_ERROR":
+			return 400, true
+		case "UNAUTHENTICATED", "UNAUTHORIZED", "AUTHENTICATION_ERROR", "INVALID_API_KEY":
+			return 401, true
+		case "PERMISSION_DENIED", "FORBIDDEN", "PERMISSION_ERROR":
+			return 403, true
+		case "NOT_FOUND", "NOT_FOUND_ERROR", "MODEL_NOT_FOUND":
+			return 404, true
+		case "RESOURCE_EXHAUSTED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS", "INSUFFICIENT_QUOTA", "RATE_LIMIT_ERROR", "OVERLOADED_ERROR":
+			return 429, true
+		case "DEADLINE_EXCEEDED", "GATEWAY_TIMEOUT", "TIMEOUT", "REQUEST_TIMEOUT":
+			return 504, true
+		case "UNAVAILABLE", "INTERNAL", "INTERNAL_ERROR", "BAD_GATEWAY", "API_ERROR", "SERVER_ERROR":
+			return 502, true
 		}
 	}
 	return 0, false
@@ -242,6 +303,9 @@ func IsRetryablePreConnectError(ctx context.Context, err error) bool {
 	var pe *ProviderError
 	if errors.As(err, &pe) {
 		return false
+	}
+	if errors.Is(err, netguard.ErrDNSLookupFailed) {
+		return true
 	}
 	var urlGuardErr *netguard.ProviderURLError
 	if errors.As(err, &urlGuardErr) {
@@ -305,70 +369,4 @@ func DoPreConnectRetry[T any](ctx context.Context, maxRetries int, baseDelay tim
 		case <-t.C:
 		}
 	}
-}
-
-var thinkingOrderList = []string{
-	providers.ThinkingOff,
-	providers.ThinkingMinimal,
-	providers.ThinkingLow,
-	providers.ThinkingMedium,
-	providers.ThinkingHigh,
-	providers.ThinkingXHigh,
-	providers.ThinkingMax,
-}
-
-func thinkingRank(level string) int {
-	for i, lv := range thinkingOrderList {
-		if lv == level {
-			return i
-		}
-	}
-	return 0
-}
-
-// ClampThinkingLevel downward-clamps configured thinking to cap, respecting max capability rules.
-func ClampThinkingLevel(cfg ModelConfig, capLevel string) (string, error) {
-	configured := strings.TrimSpace(cfg.Thinking)
-	if configured == "" {
-		configured = providers.ThinkingOff
-	}
-	if configured == providers.ThinkingMax {
-		capRes := providers.GetMaxThinkingCapability(cfg.API, cfg.BaseURL, cfg.Model)
-		if !capRes.SupportsMax {
-			return "", &ProviderError{
-				Status:      400,
-				Category:    "upstream_or_parse",
-				Message:     providers.MaxThinkingUnavailableMsg,
-				LocalConfig: true,
-			}
-		}
-		if capLevel != "" && thinkingRank(capLevel) < thinkingRank(configured) {
-			capIdx := thinkingRank(capLevel)
-			best := ""
-			for _, lv := range capRes.SupportedLevels {
-				if idx := thinkingRank(lv); idx <= capIdx {
-					if best == "" || idx > thinkingRank(best) {
-						best = lv
-					}
-				}
-			}
-			if best == "" {
-				return "", &ProviderError{
-					Status:      400,
-					Category:    "upstream_or_parse",
-					Message:     "当前引擎没有符合此任务推理上限的档位，已停止请求。请改用支持该档位的模型。",
-					LocalConfig: true,
-				}
-			}
-			return best, nil
-		}
-		return configured, nil
-	}
-	if capLevel == "" {
-		return configured, nil
-	}
-	if thinkingRank(configured) <= thinkingRank(capLevel) {
-		return configured, nil
-	}
-	return capLevel, nil
 }

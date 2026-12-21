@@ -148,9 +148,9 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 		t.Fatalf("cancelled redraw must NOT write DB! got svg=%v updatedAt=%v (want nil, %v)", afterCancelSvg, afterCancelUpdated, t0)
 	}
 
-	// 2. Happy path redraw on /api/papers/{id}/questions/{qid}/redraw-figure syncs both questions & paper_questions!
+	// 2. Happy path redraw on /api/papers/{id}/questions/{qid}/redraw-figure accepts empty body + application/json!
 	shouldBlock = false
-	req2 := httptest.NewRequest(http.MethodPost, "/api/papers/"+paperID+"/questions/"+pqID+"/redraw-figure", strings.NewReader(`{"instructions":"标注顶点"}`))
+	req2 := httptest.NewRequest(http.MethodPost, "/api/papers/"+paperID+"/questions/"+pqID+"/redraw-figure", http.NoBody)
 	req2.Header.Set("Content-Type", "application/json")
 	rec2 := httptest.NewRecorder()
 	router.ServeHTTP(rec2, req2)
@@ -278,9 +278,20 @@ func TestPG16_ImportDocx_AndRecognizeQuestion(t *testing.T) {
 		t.Fatalf("expected 400 for XXE docx, got %d", recXXE.Code)
 	}
 
-	// 3. POST /api/tools/recognize-question returns composite parts[] cleanly
+	// 3. POST /api/tools/recognize-question uses mime (matching frontend) and rejects unknown field "name"
+	badRecogBody, _ := json.Marshal(map[string]any{
+		"image": map[string]any{"name": "q.png", "data": base64.StdEncoding.EncodeToString(pngBytes)},
+	})
+	reqBadRec := httptest.NewRequest(http.MethodPost, "/api/tools/recognize-question", bytes.NewReader(badRecogBody))
+	reqBadRec.Header.Set("Content-Type", "application/json")
+	recBadRec := httptest.NewRecorder()
+	router.ServeHTTP(recBadRec, reqBadRec)
+	if recBadRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown field 'name' on recognize-question, got %d", recBadRec.Code)
+	}
+
 	recogBody, _ := json.Marshal(map[string]any{
-		"image":           map[string]any{"name": "q.png", "data": base64.StdEncoding.EncodeToString(pngBytes)},
+		"image":           map[string]any{"mime": "image/png", "data": base64.StdEncoding.EncodeToString(pngBytes)},
 		"checkDuplicates": true,
 	})
 	reqRec := httptest.NewRequest(http.MethodPost, "/api/tools/recognize-question", bytes.NewReader(recogBody))

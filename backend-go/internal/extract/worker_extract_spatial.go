@@ -17,7 +17,7 @@ func (w *ExtractPaperWorker) persistDocumentPagesOnly(ctx context.Context, paper
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	qtx := sqlcgen.New(tx)
 	live, err := qtx.LockPaperByID(ctx, paperID)
 	if err != nil || live.Status != "extracting" {
@@ -93,7 +93,7 @@ func persistQuestionSpatialRegionsTx(
 	}
 	kept := make(map[string]bool)
 
-	upsertOne := func(targetType, subKey string, page int32, box [4]float64, rawPage *int, cropKey *string, cropMode, status, note string, hasIR bool) error {
+	upsertOne := func(targetType, subKey string, page int32, box [4]float64, rawPage *int, cropKey *string, cropMode, origin, status, note string, hasIR bool) error {
 		dpID, ok := docPageIDByIndex[page]
 		if !ok {
 			return nil
@@ -114,13 +114,16 @@ func persistQuestionSpatialRegionsTx(
 			v := "ir-v1"
 			irVer = &v
 		}
+		if origin == "" {
+			origin = "ai"
+		}
 		if status == "" {
 			status = "unverified"
 		}
 		_, err := qtx.UpsertSpatialRegion(ctx, sqlcgen.UpsertSpatialRegionParams{
 			ID: id, DocumentPageID: dpID, TargetType: targetType, TargetID: slotID, SubKey: subKey,
 			BboxNorm: bboxRaw, RawReportedPage: rp, CropImageKey: cropKey, CropMode: cropMode,
-			Origin: "ai", VerificationStatus: status, VerificationNote: truncateErrMsg(note, 1000),
+			Origin: origin, VerificationStatus: status, VerificationNote: truncateErrMsg(note, 1000),
 			DiagramIrVersion: irVer, CreatedAt: stamp, UpdatedAt: stamp,
 		})
 		return err
@@ -134,7 +137,7 @@ func persistQuestionSpatialRegionsTx(
 			pg = int32(*row.StemPage)
 		}
 		st, note := combineVerification(row.FigureVerificationStatus, row.FigureVerificationNote, stemAudit)
-		if err := upsertOne("question_stem_figure", "", pg, *row.FigureBBox, row.RawReportedFigurePage, stemFigKey, "default", st, note, len(row.DiagramSpec) > 0); err != nil {
+		if err := upsertOne("question_stem_figure", "", pg, *row.FigureBBox, row.RawReportedFigurePage, stemFigKey, "default", "ai", st, note, len(row.DiagramSpec) > 0); err != nil {
 			return err
 		}
 	}
@@ -159,10 +162,11 @@ func persistQuestionSpatialRegionsTx(
 			qa = &a
 		}
 		st, note := combineVerification(pf.VerificationStatus, pf.VerificationNote, qa)
-		if err := upsertOne("part_figure", sub, pg, *pf.FigureBBox, pf.RawReportedPage, ck, "default", st, note, false); err != nil {
+		if err := upsertOne("part_figure", sub, pg, *pf.FigureBBox, pf.RawReportedPage, ck, "default", "ai", st, note, false); err != nil {
 			return err
 		}
 	}
+	recordedOptKeys := make(map[string]bool)
 	for _, om := range row.OptionFigures {
 		if om.FigureBBox == nil {
 			continue
@@ -179,14 +183,38 @@ func persistQuestionSpatialRegionsTx(
 		}
 		var ck *string
 		var qa *figures.QualityAudit
-		if ca, ok := optCrops[om.PartID+"::"+strings.ToUpper(om.OptionKey)]; ok {
+		origin := "ai"
+		mk := om.PartID + "::" + strings.ToUpper(om.OptionKey)
+		recordedOptKeys[mk] = true
+		if ca, ok := optCrops[mk]; ok {
 			k := ca.Key
 			ck = &k
 			a := ca.Audit
 			qa = &a
+			if ca.Origin != "" {
+				origin = ca.Origin
+			}
 		}
 		st, note := combineVerification(om.VerificationStatus, om.VerificationNote, qa)
-		if err := upsertOne(tt, sub, pg, *om.FigureBBox, om.RawReportedPage, ck, "option", st, note, false); err != nil {
+		if err := upsertOne(tt, sub, pg, *om.FigureBBox, om.RawReportedPage, ck, "option", origin, st, note, false); err != nil {
+			return err
+		}
+	}
+	// Persist auto_split option crops synthesized from in_stem_figure strips.
+	var autoSplitKeys []string
+	for mk, ca := range optCrops {
+		if !recordedOptKeys[mk] && ca.Origin == "auto_split" && ca.BBox != nil {
+			autoSplitKeys = append(autoSplitKeys, mk)
+		}
+	}
+	sort.Strings(autoSplitKeys)
+	for _, mk := range autoSplitKeys {
+		ca := optCrops[mk]
+		optKey := strings.TrimPrefix(mk, "::")
+		k := ca.Key
+		a := ca.Audit
+		st, note := combineVerification("", "", &a)
+		if err := upsertOne("option_figure", optKey, ca.Page, *ca.BBox, nil, &k, "option", "auto_split", st, note, false); err != nil {
 			return err
 		}
 	}

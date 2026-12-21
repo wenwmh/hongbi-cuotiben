@@ -2,10 +2,12 @@ package extract
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -15,10 +17,50 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 )
 
+var reGraphicChoiceStripStem = regexp.MustCompile(`(?:四[款个幅张组]|下列(?:四[款个幅张组])?).*(?:图标|图形|图案)|(?:中心对称|轴对称).*(?:图形|图案|图标)`)
+
 type cropBundle struct {
-	StemByNormNo map[string]croppedFigureAsset
-	PartByNormNo map[string]map[string]croppedFigureAsset
-	OptByNormNo  map[string]map[string]croppedFigureAsset
+	StemByNormNo            map[string]croppedFigureAsset
+	PartByNormNo            map[string]map[string]croppedFigureAsset
+	OptByNormNo             map[string]map[string]croppedFigureAsset
+	AutoSplitLayoutByNormNo map[string]string
+	PoolQIDByNormNo         map[string]string
+}
+
+type splitOptionStripResp struct {
+	Splittable bool `json:"splittable"`
+	Items      []struct {
+		Index  int    `json:"index"`
+		Data   string `json:"data"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	} `json:"items"`
+}
+
+func callSplitOptionStrip(ctx context.Context, py *pytools.Client, imgBytes []byte, expectedCount int) ([][]byte, bool) {
+	if py == nil || len(imgBytes) == 0 || expectedCount < 2 || expectedCount > 6 {
+		return nil, false
+	}
+	var resp splitOptionStripResp
+	err := py.PostJSON(ctx, "/image/split-option-strip", map[string]any{
+		"data":           base64.StdEncoding.EncodeToString(imgBytes),
+		"expected_count": expectedCount,
+	}, &resp)
+	if err != nil || !resp.Splittable || len(resp.Items) != expectedCount {
+		return nil, false
+	}
+	slices := make([][]byte, expectedCount)
+	for i, item := range resp.Items {
+		if strings.TrimSpace(item.Data) == "" {
+			return nil, false
+		}
+		raw, derr := base64.StdEncoding.DecodeString(item.Data)
+		if derr != nil || len(raw) == 0 {
+			return nil, false
+		}
+		slices[i] = raw
+	}
+	return slices, true
 }
 
 func (w *ExtractPaperWorker) cropPageBoxZeroCopy(ctx context.Context, srcKey string, box [4]float64, mode string, cleanBg bool) ([]byte, error) {
@@ -46,29 +88,52 @@ func (w *ExtractPaperWorker) cropPageBoxZeroCopy(ctx context.Context, srcKey str
 	return assets.ReadWorkFileLimited(w.WorkDir, outRel, resp.OutputRelPath, true, maxCroppedFigBytes)
 }
 
-func (w *ExtractPaperWorker) cropExtractedFigures(ctx context.Context, paperID string, rows []ExtractedQuestionRow, pageKeyByNum map[int]string) (cropBundle, []string) {
+type optionSiblingGroupKey struct {
+	partID string
+	page   int
+}
+
+func (w *ExtractPaperWorker) cropExtractedFigures(
+	ctx context.Context,
+	paperID string,
+	rows []ExtractedQuestionRow,
+	pageKeyByNum map[int]string,
+	plannedPoolQIDs map[string]string,
+) (cropBundle, []string) {
 	bundle := cropBundle{
-		StemByNormNo: make(map[string]croppedFigureAsset),
-		PartByNormNo: make(map[string]map[string]croppedFigureAsset),
-		OptByNormNo:  make(map[string]map[string]croppedFigureAsset),
+		StemByNormNo:            make(map[string]croppedFigureAsset),
+		PartByNormNo:            make(map[string]map[string]croppedFigureAsset),
+		OptByNormNo:             make(map[string]map[string]croppedFigureAsset),
+		AutoSplitLayoutByNormNo: make(map[string]string),
+		PoolQIDByNormNo:         plannedPoolQIDs,
 	}
 	var written []string
 	for _, row := range rows {
 		normNo := NormalizeQuestionNo(row.No)
+		poolQID := plannedPoolQIDs[normNo]
+		if poolQID == "" {
+			poolQID = uuid.NewString()
+			if bundle.PoolQIDByNormNo != nil {
+				bundle.PoolQIDByNormNo[normNo] = poolQID
+			}
+		}
+
+		var stemCropped []byte
+		stemPage := 1
 		if row.FigureBBox != nil {
-			pg := 1
 			if row.FigurePage != nil {
-				pg = *row.FigurePage
+				stemPage = *row.FigurePage
 			} else if row.StemPage != nil {
-				pg = *row.StemPage
+				stemPage = *row.StemPage
 			}
 			cleanBg := row.FigureKind == "illustration"
-			if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyByNum[pg], *row.FigureBBox, "default", cleanBg); err == nil && len(cropped) > 0 {
+			if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyByNum[stemPage], *row.FigureBBox, "default", cleanBg); err == nil && len(cropped) > 0 {
+				stemCropped = cropped
 				figKey := fmt.Sprintf("papers/%s/figures/%s-%s.jpg", paperID, safeKeySeg(row.No), uuid.NewString())
 				if putErr := w.Store.Put(ctx, figKey, cropped); putErr == nil {
 					written = append(written, figKey)
 					audit := figures.AuditCroppedFigure(cropped, *row.FigureBBox, "", nil)
-					bundle.StemByNormNo[normNo] = croppedFigureAsset{Key: figKey, Audit: audit}
+					bundle.StemByNormNo[normNo] = croppedFigureAsset{Key: figKey, Audit: audit, Origin: "ai"}
 				}
 			}
 		}
@@ -85,7 +150,7 @@ func (w *ExtractPaperWorker) cropExtractedFigures(ctx context.Context, paperID s
 				}
 				cleanBg := pf.FigureKind == "illustration"
 				if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyByNum[pg], *pf.FigureBBox, "default", cleanBg); err == nil && len(cropped) > 0 {
-					figKey := fmt.Sprintf("papers/%s/figures/part-%s-%s.jpg", paperID, safeKeySeg(pf.PartNo), uuid.NewString())
+					figKey := fmt.Sprintf("questions/%s/figures/part-%s-%s.jpg", poolQID, safeKeySeg(pf.PartNo), uuid.NewString())
 					if putErr := w.Store.Put(ctx, figKey, cropped); putErr == nil {
 						written = append(written, figKey)
 						audit := figures.AuditCroppedFigure(cropped, *pf.FigureBBox, pf.PartID, nil)
@@ -93,7 +158,7 @@ func (w *ExtractPaperWorker) cropExtractedFigures(ctx context.Context, paperID s
 						if k == "" {
 							k = NormalizeQuestionNo(pf.PartNo)
 						}
-						pmap[k] = croppedFigureAsset{Key: figKey, Audit: audit}
+						pmap[k] = croppedFigureAsset{Key: figKey, Audit: audit, Origin: "ai"}
 					}
 				}
 			}
@@ -102,13 +167,23 @@ func (w *ExtractPaperWorker) cropExtractedFigures(ctx context.Context, paperID s
 			}
 		}
 
+		omap := make(map[string]croppedFigureAsset)
 		if len(row.OptionFigures) > 0 {
-			omap := make(map[string]croppedFigureAsset)
-			var siblings []figures.SiblingRegionBBox
+			// Group sibling bboxes strictly by (PartID, FigurePage) to prevent cross-part/cross-page false overlap warnings.
+			siblingsByGroup := make(map[optionSiblingGroupKey][]figures.SiblingRegionBBox)
 			for _, om := range row.OptionFigures {
-				if om.FigureBBox != nil {
-					siblings = append(siblings, figures.SiblingRegionBBox{SubKey: om.OptionKey, BBoxNorm: *om.FigureBBox})
+				if om.FigureBBox == nil {
+					continue
 				}
+				pg := 1
+				if om.FigurePage != nil {
+					pg = *om.FigurePage
+				}
+				gk := optionSiblingGroupKey{partID: om.PartID, page: pg}
+				siblingsByGroup[gk] = append(siblingsByGroup[gk], figures.SiblingRegionBBox{
+					SubKey:   strings.ToUpper(om.OptionKey),
+					BBoxNorm: *om.FigureBBox,
+				})
 			}
 			for _, om := range row.OptionFigures {
 				if om.FigureBBox == nil {
@@ -119,18 +194,70 @@ func (w *ExtractPaperWorker) cropExtractedFigures(ctx context.Context, paperID s
 					pg = *om.FigurePage
 				}
 				if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyByNum[pg], *om.FigureBBox, "option", true); err == nil && len(cropped) > 0 {
-					figKey := fmt.Sprintf("papers/%s/figures/opt-%s-%s.jpg", paperID, safeKeySeg(om.OptionKey), uuid.NewString())
+					figKey := fmt.Sprintf("questions/%s/figures/opt-%s-%s.jpg", poolQID, safeKeySeg(om.OptionKey), uuid.NewString())
 					if putErr := w.Store.Put(ctx, figKey, cropped); putErr == nil {
 						written = append(written, figKey)
-						audit := figures.AuditCroppedFigure(cropped, *om.FigureBBox, om.OptionKey, siblings)
+						gk := optionSiblingGroupKey{partID: om.PartID, page: pg}
+						audit := figures.AuditCroppedFigure(cropped, *om.FigureBBox, strings.ToUpper(om.OptionKey), siblingsByGroup[gk])
 						mk := om.PartID + "::" + strings.ToUpper(om.OptionKey)
-						omap[mk] = croppedFigureAsset{Key: figKey, Audit: audit}
+						omap[mk] = croppedFigureAsset{Key: figKey, Audit: audit, Origin: "ai"}
 					}
 				}
 			}
-			if len(omap) > 0 {
-				bundle.OptByNormNo[normNo] = omap
+		}
+
+		// Fallback auto-split for 4-panel horizontal graphic choice strips tagged as in_stem_figure.
+		if len(omap) == 0 &&
+			row.Kind == "choice" &&
+			row.OptionLayout == "in_stem_figure" &&
+			row.FigureSvg == nil &&
+			len(row.DiagramSpec) == 0 &&
+			len(stemCropped) > 0 &&
+			row.FigureBBox != nil &&
+			reGraphicChoiceStripStem.MatchString(row.StemLatex) {
+			optKeys := []string{"A", "B", "C", "D"}
+			if len(row.StructuredOptions) >= 2 && len(row.StructuredOptions) <= 6 {
+				optKeys = make([]string, len(row.StructuredOptions))
+				for i, o := range row.StructuredOptions {
+					optKeys[i] = strings.ToUpper(strings.TrimSpace(o.Key))
+				}
 			}
+			if slices, ok := callSplitOptionStrip(ctx, w.PyTools, stemCropped, len(optKeys)); ok {
+				allPut := true
+				var splitKeys []string
+				bx := *row.FigureBBox
+				stepW := (bx[2] - bx[0]) / float64(len(optKeys))
+				for i, key := range optKeys {
+					figKey := fmt.Sprintf("questions/%s/figures/opt-%s-%s.jpg", poolQID, safeKeySeg(key), uuid.NewString())
+					if putErr := w.Store.Put(ctx, figKey, slices[i]); putErr != nil {
+						allPut = false
+						break
+					}
+					splitKeys = append(splitKeys, figKey)
+					subBox := [4]float64{bx[0] + float64(i)*stepW, bx[1], bx[0] + float64(i+1)*stepW, bx[3]}
+					omap["::"+key] = croppedFigureAsset{
+						Key:    figKey,
+						Audit:  figures.AuditCroppedFigure(slices[i], subBox, key, nil),
+						Origin: "auto_split",
+						BBox:   &subBox,
+						Page:   int32(stemPage),
+					}
+				}
+				if allPut {
+					written = append(written, splitKeys...)
+					delete(bundle.StemByNormNo, normNo)
+					bundle.AutoSplitLayoutByNormNo[normNo] = "inline-4"
+				} else {
+					for k := range omap {
+						delete(omap, k)
+					}
+					written = append(written, splitKeys...)
+				}
+			}
+		}
+
+		if len(omap) > 0 {
+			bundle.OptByNormNo[normNo] = omap
 		}
 	}
 	return bundle, written

@@ -52,7 +52,7 @@ func (a *OpenAICompletionsAdapter) Stream(ctx context.Context, client *http.Clie
 	}
 	if req.Thinking != "" && req.Thinking != providers.ThinkingOff {
 		effort := req.Thinking
-		if effort == providers.ThinkingMax {
+		if effort == providers.ThinkingMax && !providers.GetMaxThinkingCapability(providers.APIOpenAICompletions, capabilityBaseURL(providers.APIOpenAICompletions, base), req.Config.Model).SupportsMax {
 			effort = providers.ThinkingHigh
 		}
 		payload["reasoning_effort"] = effort
@@ -97,6 +97,7 @@ func (a *OpenAICompletionsAdapter) Stream(ctx context.Context, client *http.Clie
 	}
 	toolCalls := make(map[int]*accToolCall)
 	var finishReason string
+	var budget streamBudget
 
 	err = ReadSSEEvents(ctx, resp.Body, func(ev SSEEvent) error {
 		return dispatchSSEJSON(ev, func(raw string) error {
@@ -151,16 +152,28 @@ func (a *OpenAICompletionsAdapter) Stream(ctx context.Context, client *http.Clie
 					finishReason = *ch.FinishReason
 				}
 				if ch.Delta.ReasoningContent != nil && *ch.Delta.ReasoningContent != "" {
+					if berr := budget.addBytes(len(*ch.Delta.ReasoningContent)); berr != nil {
+						return berr
+					}
 					reasoningBuf.WriteString(*ch.Delta.ReasoningContent)
 				} else if ch.Delta.Reasoning != nil && *ch.Delta.Reasoning != "" {
+					if berr := budget.addBytes(len(*ch.Delta.Reasoning)); berr != nil {
+						return berr
+					}
 					reasoningBuf.WriteString(*ch.Delta.Reasoning)
 				}
 				if ch.Delta.Content != nil && *ch.Delta.Content != "" {
+					if berr := budget.addBytes(len(*ch.Delta.Content)); berr != nil {
+						return berr
+					}
 					textBuf.WriteString(*ch.Delta.Content)
 				}
 				for _, tc := range ch.Delta.ToolCalls {
 					acc, ok := toolCalls[tc.Index]
 					if !ok {
+						if berr := budget.checkBlocks(len(toolCalls) + 1); berr != nil {
+							return berr
+						}
 						acc = &accToolCall{}
 						toolCalls[tc.Index] = acc
 					}
@@ -168,9 +181,15 @@ func (a *OpenAICompletionsAdapter) Stream(ctx context.Context, client *http.Clie
 						acc.id = tc.ID
 					}
 					if tc.Function.Name != "" {
+						if berr := budget.addBytes(len(tc.Function.Name)); berr != nil {
+							return berr
+						}
 						acc.name += tc.Function.Name
 					}
 					if tc.Function.Arguments != "" {
+						if berr := budget.addBytes(len(tc.Function.Arguments)); berr != nil {
+							return berr
+						}
 						acc.args.WriteString(tc.Function.Arguments)
 					}
 				}
@@ -234,7 +253,21 @@ func buildOpenAICompletionsMessages(systemPrompt string, messages []Message, det
 		// Non-official proxies often reject "developer" role; "system" is universally supported.
 		out = append(out, map[string]any{"role": "system", "content": systemPrompt})
 	}
+	var pendingToolImgs []map[string]any
+	flushToolImages := func() {
+		if len(pendingToolImgs) == 0 {
+			return
+		}
+		imgParts := make([]map[string]any, 0, len(pendingToolImgs)+1)
+		imgParts = append(imgParts, map[string]any{"type": "text", "text": "Tool result image:"})
+		imgParts = append(imgParts, pendingToolImgs...)
+		out = append(out, map[string]any{"role": "user", "content": imgParts})
+		pendingToolImgs = nil
+	}
 	for _, msg := range messages {
+		if msg.Role != "tool_result" {
+			flushToolImages()
+		}
 		switch msg.Role {
 		case "user":
 			parts := make([]map[string]any, 0, len(msg.Content))
@@ -316,13 +349,12 @@ func buildOpenAICompletionsMessages(systemPrompt string, messages []Message, det
 				"content":      strings.Join(textParts, "\n"),
 			})
 			if len(imgBlocks) > 0 {
-				imgParts := []map[string]any{{"type": "text", "text": "Tool result image:"}}
 				for _, img := range imgBlocks {
 					mime := img.MimeType
 					if mime == "" {
 						mime = "image/jpeg"
 					}
-					imgParts = append(imgParts, map[string]any{
+					pendingToolImgs = append(pendingToolImgs, map[string]any{
 						"type": "image_url",
 						"image_url": map[string]any{
 							"url":    "data:" + mime + ";base64," + img.Data,
@@ -330,9 +362,9 @@ func buildOpenAICompletionsMessages(systemPrompt string, messages []Message, det
 						},
 					})
 				}
-				out = append(out, map[string]any{"role": "user", "content": imgParts})
 			}
 		}
 	}
+	flushToolImages()
 	return out
 }

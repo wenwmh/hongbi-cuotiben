@@ -24,7 +24,7 @@ type ModelGateway struct {
 // NewModelGateway builds a ModelGateway wired with all 4 native streaming adapters.
 func NewModelGateway(netOpts netguard.Options) *ModelGateway {
 	return &ModelGateway{
-		NetGuardOpts: netOpts,
+		NetGuardOpts: ensureDefaultBlockedPorts(netOpts),
 		Adapters: map[string]StreamAdapter{
 			providers.APIOpenAICompletions: &OpenAICompletionsAdapter{},
 			providers.APIOpenAIResponses:   &OpenAIResponsesAdapter{},
@@ -57,7 +57,7 @@ func (g *ModelGateway) pinnedClient(ctx context.Context, cfg ModelConfig) (*http
 		return g.HTTPClientOverride, func() {}, nil
 	}
 	normalized := providers.NormalizeProviderBaseURL(cfg.API, cfg.BaseURL)
-	opts := g.NetGuardOpts
+	opts := ensureDefaultBlockedPorts(g.NetGuardOpts)
 	opts.AllowPrivate = cfg.Admin
 	if opts.Timeout <= 0 {
 		opts.Timeout = DefaultAgentCallTimeout
@@ -69,7 +69,7 @@ func (g *ModelGateway) pinnedClient(ctx context.Context, cfg ModelConfig) (*http
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
-		return nil, nil, SanitizeUpstreamError(err.Error(), cfg.APIKey, 0)
+		return nil, nil, ClassifyTransportError(err, cfg.APIKey)
 	}
 	client := netguard.NewPinnedClient(target, opts)
 	return client, client.CloseIdleConnections, nil

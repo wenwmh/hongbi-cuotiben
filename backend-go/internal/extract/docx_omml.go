@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -130,15 +131,48 @@ func ommlCleanLatex(raw string) string {
 	return strings.TrimSpace(s)
 }
 
-func ommlChildLatex(n *ommlNode, tag string) string {
+type ommlRenderState struct {
+	remaining int
+	err       error
+}
+
+func (s *ommlRenderState) emit(out string) string {
+	if s.err != nil || out == "" {
+		return ""
+	}
+	s.remaining -= len(out)
+	if s.remaining < 0 {
+		s.err = errors.New("docx OMML formula output budget exceeded")
+		return ""
+	}
+	return out
+}
+
+func ommlRenderRoot(n *ommlNode) (string, error) {
+	st := &ommlRenderState{remaining: DocxMaxFormulaBytes}
+	raw := ommlToLatex(n, 0, st)
+	if st.err != nil {
+		return "", st.err
+	}
+	return ommlCleanLatex(raw), nil
+}
+
+func ommlChildLatex(n *ommlNode, tag string, depth int, st *ommlRenderState) string {
+	if st.err != nil {
+		return ""
+	}
 	if c := ommlChild(n, tag); c != nil {
-		return ommlCleanLatex(ommlToLatex(c))
+		return ommlCleanLatex(ommlToLatex(c, depth+1, st))
 	}
 	return ""
 }
 
-func ommlToLatex(n *ommlNode) string {
-	if n == nil {
+func ommlToLatex(n *ommlNode, depth int, st *ommlRenderState) string {
+	if n == nil || st.err != nil {
+		return ""
+	}
+	if depth > DocxMaxXMLDepth {
+		st.err = errors.New("docx OMML recursion depth exceeded")
 		return ""
 	}
 	if _, skip := ommlSkipProps[n.tag]; skip {
@@ -146,57 +180,57 @@ func ommlToLatex(n *ommlNode) string {
 	}
 	switch n.tag {
 	case "t":
-		return ommlNormalizeText(n.text.String())
+		return st.emit(ommlNormalizeText(n.text.String()))
 	case "r":
 		var b strings.Builder
 		for _, ch := range n.children {
 			if ch.tag == "t" {
-				b.WriteString(ommlToLatex(ch))
+				b.WriteString(ommlToLatex(ch, depth+1, st))
 			}
 		}
 		if b.Len() == 0 && n.text.Len() > 0 {
-			return ommlNormalizeText(n.text.String())
+			return st.emit(ommlNormalizeText(n.text.String()))
 		}
 		return b.String()
 	case "f":
-		num, den := ommlChildLatex(n, "num"), ommlChildLatex(n, "den")
+		num, den := ommlChildLatex(n, "num", depth, st), ommlChildLatex(n, "den", depth, st)
 		switch ommlPropVal(n, "fPr", "type", "bar") {
 		case "lin":
-			return num + "/" + den
+			return st.emit(num + "/" + den)
 		case "noBar":
-			return `\binom{` + num + `}{` + den + `}`
+			return st.emit(`\binom{` + num + `}{` + den + `}`)
 		default:
-			return `\frac{` + num + `}{` + den + `}`
+			return st.emit(`\frac{` + num + `}{` + den + `}`)
 		}
 	case "rad":
-		deg, body := ommlChildLatex(n, "deg"), ommlChildLatex(n, "e")
+		deg, body := ommlChildLatex(n, "deg", depth, st), ommlChildLatex(n, "e", depth, st)
 		degHide := ommlPropVal(n, "radPr", "degHide", "")
 		if deg != "" && degHide != "1" && degHide != "true" && degHide != "on" {
-			return `\sqrt[` + deg + `]{` + body + `}`
+			return st.emit(`\sqrt[` + deg + `]{` + body + `}`)
 		}
-		return `\sqrt{` + body + `}`
+		return st.emit(`\sqrt{` + body + `}`)
 	case "sSup":
-		return ommlFormatBase(ommlChildLatex(n, "e")) + "^{" + ommlChildLatex(n, "sup") + "}"
+		return st.emit(ommlFormatBase(ommlChildLatex(n, "e", depth, st)) + "^{" + ommlChildLatex(n, "sup", depth, st) + "}")
 	case "sSub":
-		return ommlFormatBase(ommlChildLatex(n, "e")) + "_{" + ommlChildLatex(n, "sub") + "}"
+		return st.emit(ommlFormatBase(ommlChildLatex(n, "e", depth, st)) + "_{" + ommlChildLatex(n, "sub", depth, st) + "}")
 	case "sSubSup":
-		out := ommlFormatBase(ommlChildLatex(n, "e"))
-		if sub := ommlChildLatex(n, "sub"); sub != "" {
+		out := ommlFormatBase(ommlChildLatex(n, "e", depth, st))
+		if sub := ommlChildLatex(n, "sub", depth, st); sub != "" {
 			out += "_{" + sub + "}"
 		}
-		if sup := ommlChildLatex(n, "sup"); sup != "" {
+		if sup := ommlChildLatex(n, "sup", depth, st); sup != "" {
 			out += "^{" + sup + "}"
 		}
-		return out
+		return st.emit(out)
 	case "sPre":
 		prefix := "{}"
-		if sub := ommlChildLatex(n, "sub"); sub != "" {
+		if sub := ommlChildLatex(n, "sub", depth, st); sub != "" {
 			prefix += "_{" + sub + "}"
 		}
-		if sup := ommlChildLatex(n, "sup"); sup != "" {
+		if sup := ommlChildLatex(n, "sup", depth, st); sup != "" {
 			prefix += "^{" + sup + "}"
 		}
-		return prefix + ommlFormatBase(ommlChildLatex(n, "e"))
+		return st.emit(prefix + ommlFormatBase(ommlChildLatex(n, "e", depth, st)))
 	case "d":
 		begRaw := ommlPropVal(n, "dPr", "begChr", "(")
 		endRaw := ommlPropVal(n, "dPr", "endChr", ")")
@@ -213,14 +247,14 @@ func ommlToLatex(n *ommlNode) string {
 		var items []string
 		for _, ch := range n.children {
 			if ch.tag == "e" {
-				items = append(items, ommlCleanLatex(ommlToLatex(ch)))
+				items = append(items, ommlCleanLatex(ommlToLatex(ch, depth+1, st)))
 			}
 		}
 		joiner := " "
 		if sep != "" {
 			joiner = " " + sep + " "
 		}
-		return `\left` + beg + strings.Join(items, joiner) + `\right` + end
+		return st.emit(`\left` + beg + strings.Join(items, joiner) + `\right` + end)
 	case "nary":
 		chr := ommlPropVal(n, "naryPr", "chr", "∫")
 		op, ok := ommlNaryMap[chr]
@@ -230,16 +264,16 @@ func ommlToLatex(n *ommlNode) string {
 				op = `\int`
 			}
 		}
-		if sub := ommlChildLatex(n, "sub"); sub != "" {
+		if sub := ommlChildLatex(n, "sub", depth, st); sub != "" {
 			op += "_{" + sub + "}"
 		}
-		if sup := ommlChildLatex(n, "sup"); sup != "" {
+		if sup := ommlChildLatex(n, "sup", depth, st); sup != "" {
 			op += "^{" + sup + "}"
 		}
-		if body := ommlChildLatex(n, "e"); body != "" {
+		if body := ommlChildLatex(n, "e", depth, st); body != "" {
 			op += " " + body
 		}
-		return op
+		return st.emit(op)
 	case "m":
 		var rows []string
 		for _, mr := range n.children {
@@ -249,60 +283,63 @@ func ommlToLatex(n *ommlNode) string {
 			var cells []string
 			for _, cell := range mr.children {
 				if cell.tag == "e" {
-					cells = append(cells, ommlCleanLatex(ommlToLatex(cell)))
+					cells = append(cells, ommlCleanLatex(ommlToLatex(cell, depth+1, st)))
 				}
 			}
 			rows = append(rows, strings.Join(cells, " & "))
 		}
-		return `\begin{matrix}` + strings.Join(rows, ` \\ `) + `\end{matrix}`
+		return st.emit(`\begin{matrix}` + strings.Join(rows, ` \\ `) + `\end{matrix}`)
 	case "eqArr":
 		var rows []string
 		for _, ch := range n.children {
 			if ch.tag == "e" {
-				rows = append(rows, ommlCleanLatex(ommlToLatex(ch)))
+				rows = append(rows, ommlCleanLatex(ommlToLatex(ch, depth+1, st)))
 			}
 		}
-		return `\begin{aligned}` + strings.Join(rows, ` \\ `) + `\end{aligned}`
+		return st.emit(`\begin{aligned}` + strings.Join(rows, ` \\ `) + `\end{aligned}`)
 	case "bar":
 		cmd := `\overline`
 		if ommlPropVal(n, "barPr", "pos", "top") == "bot" {
 			cmd = `\underline`
 		}
-		return cmd + "{" + ommlChildLatex(n, "e") + "}"
+		return st.emit(cmd + "{" + ommlChildLatex(n, "e", depth, st) + "}")
 	case "acc":
 		chr := ommlPropVal(n, "accPr", "chr", "\u0302")
 		cmd, ok := ommlAccentMap[chr]
 		if !ok {
 			cmd = `\hat`
 		}
-		return cmd + "{" + ommlChildLatex(n, "e") + "}"
+		return st.emit(cmd + "{" + ommlChildLatex(n, "e", depth, st) + "}")
 	case "groupChr":
 		cmd := `\underbrace`
 		if ommlPropVal(n, "groupChrPr", "pos", "bot") == "top" {
 			cmd = `\overbrace`
 		}
-		return cmd + "{" + ommlChildLatex(n, "e") + "}"
+		return st.emit(cmd + "{" + ommlChildLatex(n, "e", depth, st) + "}")
 	case "limLow":
-		base, lim := ommlChildLatex(n, "e"), ommlChildLatex(n, "lim")
+		base, lim := ommlChildLatex(n, "e", depth, st), ommlChildLatex(n, "lim", depth, st)
 		if base == "lim" || base == `\lim` {
-			return `\lim_{` + lim + `}`
+			return st.emit(`\lim_{` + lim + `}`)
 		}
 		if _, ok := ommlKnownFuncs[base]; ok {
-			return `\` + base + `_{` + lim + `}`
+			return st.emit(`\` + base + `_{` + lim + `}`)
 		}
-		return `\underset{` + lim + `}{` + base + `}`
+		return st.emit(`\underset{` + lim + `}{` + base + `}`)
 	case "limUpp":
-		return `\overset{` + ommlChildLatex(n, "lim") + `}{` + ommlChildLatex(n, "e") + `}`
+		return st.emit(`\overset{` + ommlChildLatex(n, "lim", depth, st) + `}{` + ommlChildLatex(n, "e", depth, st) + `}`)
 	case "func":
-		fname, body := ommlChildLatex(n, "fName"), ommlChildLatex(n, "e")
+		fname, body := ommlChildLatex(n, "fName", depth, st), ommlChildLatex(n, "e", depth, st)
 		if _, ok := ommlKnownFuncs[fname]; ok {
 			fname = `\` + fname
 		}
-		return strings.TrimSpace(fname + " " + body)
+		return st.emit(strings.TrimSpace(fname + " " + body))
 	default:
 		var b strings.Builder
 		for _, ch := range n.children {
-			b.WriteString(ommlToLatex(ch))
+			b.WriteString(ommlToLatex(ch, depth+1, st))
+			if st.err != nil {
+				return ""
+			}
 		}
 		return b.String()
 	}

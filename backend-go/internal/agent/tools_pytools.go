@@ -78,9 +78,9 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"code": map[string]any{"type": "string"},
+					"script": map[string]any{"type": "string"},
 				},
-				"required": []string{"code"},
+				"required": []string{"script"},
 			},
 		},
 	}

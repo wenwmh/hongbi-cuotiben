@@ -66,6 +66,8 @@ type Service struct {
 	recordAuxUsage func(ownerID string, meta agent.AIMeta)
 	workDir        string
 	logger         *slog.Logger
+	docxSem        chan struct{}
+	docxLim        *assets.WindowLimiter
 }
 
 // NewService creates an extract HTTP service.
@@ -101,6 +103,8 @@ func NewService(d Deps) (*Service, error) {
 		recordAuxUsage: d.RecordAuxUsage,
 		workDir:        d.WorkDir,
 		logger:         logger,
+		docxSem:        make(chan struct{}, 2),
+		docxLim:        assets.NewWindowLimiter(30, time.Minute),
 	}, nil
 }
 
@@ -116,8 +120,47 @@ func (s *Service) MountRoutes(api chi.Router) {
 func (s *Service) wrap(fn func(http.ResponseWriter, *http.Request) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := fn(w, r); err != nil {
-			assets.WriteError(w, s.logger, err)
+			assets.WriteError(w, s.logger, mapProviderErrorToStatus(err))
 		}
+	}
+}
+
+func mapProviderErrorToStatus(err error) error {
+	var pe *agent.ProviderError
+	if !errors.As(err, &pe) {
+		return err
+	}
+	status := http.StatusBadGateway
+	switch {
+	case pe.Status == http.StatusTooManyRequests || pe.Category == "rate_limit":
+		status = http.StatusTooManyRequests
+	case pe.LocalConfig:
+		status = http.StatusBadRequest
+	case pe.Status == http.StatusGatewayTimeout || pe.Category == "timeout":
+		status = http.StatusGatewayTimeout
+	}
+	return &assets.StatusError{Status: status, Message: pe.Message}
+}
+
+func (s *Service) limitDocx(userID string) error {
+	if s.docxLim == nil {
+		return nil
+	}
+	if ok, retry := s.docxLim.Take(userID); !ok {
+		return assets.ErrTooManyRequests("Word 解析过于频繁，请稍后重试", retry)
+	}
+	return nil
+}
+
+func (s *Service) acquireDocxSlot(ctx context.Context) (func(), error) {
+	if s.docxSem == nil {
+		return func() {}, nil
+	}
+	select {
+	case s.docxSem <- struct{}{}:
+		return func() { <-s.docxSem }, nil
+	case <-ctx.Done():
+		return nil, &assets.StatusError{Status: 499, Message: "客户端已取消请求"}
 	}
 }
 

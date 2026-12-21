@@ -22,7 +22,6 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
@@ -103,12 +102,13 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	}
 	defer riverPool.Close()
 
-	// LIFO guarantee: runCtx is cancelled BEFORE riverPool.Close() and pool.Close() execute,
-	// preventing any checked-out LISTEN or worker connection from deadlocking pool shutdown.
-	runCtx, cancelRun := context.WithCancel(ctx)
+	// LIFO guarantee: runCtx is cancelled BEFORE riverPool.Close() and pool.Close() execute.
+	// Derive from context.Background() so SIGTERM does not prematurely cancel in-flight River
+	// workers before qMgr.Stop(shutdownCtx) finishes draining them.
+	runCtx, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()
 
-	if err := db.EnsureBootstrapAdmin(runCtx, pool, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword); err != nil {
+	if err := db.EnsureBootstrapAdmin(ctx, pool, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword); err != nil {
 		return fmt.Errorf("bootstrap admin: %w", err)
 	}
 
@@ -142,9 +142,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		return fmt.Errorf("init http server: %w", err)
 	}
 
-	agentGW := agent.NewModelGateway(netguard.Options{
-		BlockedPorts: []uint16{5432, 6379, 8010, 8082, 8083},
-	})
+	agentGW := agent.NewModelGateway(agent.DefaultInfraNetguardOptions(cfg.PyToolsURL, cfg.Port))
 	extractWorker := &extract.ExtractPaperWorker{
 		Pool:    pool,
 		Box:     box,
@@ -165,11 +163,12 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		Logger:  logger,
 	}
 
-	qMgr, err := queue.NewManager(runCtx, riverPool, queue.Options{
+	qMgr, err := queue.NewManager(ctx, riverPool, queue.Options{
 		WorkersEnabled:     cfg.RiverWorkersEnabled,
 		DefaultConcurrency: cfg.RiverDefaultConcurrency,
 		AnchorConcurrency:  cfg.RiverAnchorConcurrency,
 		Logger:             logger,
+		ErrorHandler:       extract.NewExtractErrorHandler(pool, logger),
 		ExtraWorkers: func(w *river.Workers) {
 			river.AddWorker(w, extractWorker)
 			river.AddWorker(w, vectorWorker)
@@ -229,8 +228,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		}
 	}
 
-	// Unified graceful teardown across both signal shutdown and HTTP startup/runtime failure.
-	cancelRun()
+	// Unified graceful teardown: drain HTTP and River workers FIRST, then cancel runCtx for PG LISTEN bus.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
@@ -241,6 +239,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	if err := qMgr.Stop(shutdownCtx); err != nil {
 		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("river stop: %w", err))
 	}
+	cancelRun()
 	select {
 	case <-notifyErrCh:
 	case <-time.After(5 * time.Second):

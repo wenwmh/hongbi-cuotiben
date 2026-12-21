@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 )
 
 // ReActEngine executes lightweight multimodal interleaved vision/text ReAct sessions.
@@ -20,7 +19,7 @@ type ReActEngine struct {
 // NewReActEngine creates a ReActEngine backed by gw.
 func NewReActEngine(gw *ModelGateway) *ReActEngine {
 	if gw == nil {
-		gw = NewModelGateway(netguard.Options{})
+		gw = NewModelGateway(DefaultInfraNetguardOptions("", 0))
 	}
 	return &ReActEngine{Gateway: gw}
 }

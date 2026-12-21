@@ -88,6 +88,7 @@ func (a *GoogleGenAIAdapter) Stream(ctx context.Context, client *http.Client, re
 	callSeq := 1
 	hasToolCalls := false
 	var finishReason string
+	var budget streamBudget
 
 	err = ReadSSEEvents(ctx, resp.Body, func(ev SSEEvent) error {
 		return dispatchSSEJSON(ev, func(raw string) error {
@@ -157,10 +158,24 @@ func (a *GoogleGenAIAdapter) Stream(ctx context.Context, client *http.Client, re
 				return nil
 			}
 			for _, part := range cand.Content.Parts {
-				if part.Thought && part.Text != nil {
-					appendOrMergeGoogleBlock(&res.Blocks, "thinking", *part.Text, part.ThoughtSignature)
+				if part.Thought && (part.Text != nil || part.ThoughtSignature != "") {
+					txt := ""
+					if part.Text != nil {
+						txt = *part.Text
+					}
+					if berr := budget.addBytes(len(txt) + len(part.ThoughtSignature)); berr != nil {
+						return berr
+					}
+					if berr := appendOrMergeGoogleBlock(&res.Blocks, "thinking", txt, part.ThoughtSignature, &budget); berr != nil {
+						return berr
+					}
 				} else if part.Text != nil {
-					appendOrMergeGoogleBlock(&res.Blocks, "text", *part.Text, part.ThoughtSignature)
+					if berr := budget.addBytes(len(*part.Text) + len(part.ThoughtSignature)); berr != nil {
+						return berr
+					}
+					if berr := appendOrMergeGoogleBlock(&res.Blocks, "text", *part.Text, part.ThoughtSignature, &budget); berr != nil {
+						return berr
+					}
 				}
 				if part.FunctionCall != nil {
 					hasToolCalls = true
@@ -168,12 +183,15 @@ func (a *GoogleGenAIAdapter) Stream(ctx context.Context, client *http.Client, re
 					if len(args) == 0 {
 						args = json.RawMessage("{}")
 					}
+					if berr := budget.addBytes(len(args) + len(part.ThoughtSignature)); berr != nil {
+						return berr
+					}
+					if berr := budget.checkBlocks(len(res.Blocks) + 1); berr != nil {
+						return berr
+					}
 					res.Blocks = append(res.Blocks, ContentBlock{
-						Type:             "tool_call",
-						ToolCallID:       fmt.Sprintf("gcall_%d", callSeq),
-						ToolName:         part.FunctionCall.Name,
-						Arguments:        args,
-						ThoughtSignature: part.ThoughtSignature,
+						Type: "tool_call", ToolCallID: fmt.Sprintf("gcall_%d", callSeq),
+						ToolName: part.FunctionCall.Name, Arguments: args, ThoughtSignature: part.ThoughtSignature,
 					})
 					callSeq++
 				}
@@ -205,11 +223,10 @@ func (a *GoogleGenAIAdapter) Stream(ctx context.Context, client *http.Client, re
 	return res, nil
 }
 
-func appendOrMergeGoogleBlock(blocks *[]ContentBlock, kind, text, sig string) {
+func appendOrMergeGoogleBlock(blocks *[]ContentBlock, kind, text, sig string, budget *streamBudget) error {
 	if n := len(*blocks); n > 0 && (*blocks)[n-1].Type == kind {
 		last := &(*blocks)[n-1]
-		splitForSig := last.ThoughtSignature != "" && sig != "" && last.ThoughtSignature != sig
-		if !splitForSig {
+		if !(last.ThoughtSignature != "" && sig != "" && last.ThoughtSignature != sig) {
 			if kind == "thinking" {
 				last.Thinking += text
 			} else {
@@ -218,8 +235,11 @@ func appendOrMergeGoogleBlock(blocks *[]ContentBlock, kind, text, sig string) {
 			if sig != "" {
 				last.ThoughtSignature = sig
 			}
-			return
+			return nil
 		}
+	}
+	if err := budget.checkBlocks(len(*blocks) + 1); err != nil {
+		return err
 	}
 	blk := ContentBlock{Type: kind, ThoughtSignature: sig}
 	if kind == "thinking" {
@@ -228,168 +248,5 @@ func appendOrMergeGoogleBlock(blocks *[]ContentBlock, kind, text, sig string) {
 		blk.Text = text
 	}
 	*blocks = append(*blocks, blk)
-}
-
-func buildGoogleThinkingConfig(modelID, level string, maxOut int) map[string]any {
-	id := strings.ToLower(modelID)
-	if isNonThinkingGoogleModel(id) {
-		return nil
-	}
-	usesDiscrete := reGeminiDiscrete.MatchString(id) || id == "gemini-flash-latest" || id == "gemini-flash-lite-latest"
-	if level == "" || level == providers.ThinkingOff {
-		if !usesDiscrete && !strings.Contains(id, "2.5-pro") {
-			return map[string]any{"thinkingBudget": 0}
-		}
-		return nil
-	}
-	if usesDiscrete {
-		mapped := strings.ToUpper(level)
-		if level == providers.ThinkingXHigh || level == providers.ThinkingMax {
-			mapped = "HIGH"
-		}
-		return map[string]any{"includeThoughts": true, "thinkingLevel": mapped}
-	}
-	budgets := map[string]int{
-		providers.ThinkingMinimal: 1024,
-		providers.ThinkingLow:     2048,
-		providers.ThinkingMedium:  8192,
-		providers.ThinkingHigh:    16384,
-		providers.ThinkingXHigh:   24576,
-		providers.ThinkingMax:     24576,
-	}
-	desired := budgets[level]
-	if desired == 0 {
-		desired = 8192
-	}
-	if maxOut > 0 {
-		maxAllowed := maxOut - MinGoogleOutputHeadroom
-		if maxAllowed < MinGoogleThinkingBudget {
-			if strings.Contains(id, "2.5-pro") {
-				return map[string]any{"includeThoughts": true, "thinkingBudget": MinGoogleThinkingBudget}
-			}
-			return nil
-		}
-		if desired > maxAllowed {
-			desired = maxAllowed
-		}
-	}
-	return map[string]any{"includeThoughts": true, "thinkingBudget": desired}
-}
-
-func buildGoogleContents(messages []Message, supportsMultimodalFn bool) []map[string]any {
-	contents := make([]map[string]any, 0, len(messages))
-	var pendingFnResps []map[string]any
-	var pendingToolImgs []map[string]any
-
-	flushToolResults := func() {
-		if len(pendingFnResps) == 0 {
-			return
-		}
-		contents = append(contents, map[string]any{"role": "user", "parts": pendingFnResps})
-		if len(pendingToolImgs) > 0 {
-			parts := make([]map[string]any, 0, len(pendingToolImgs)+1)
-			parts = append(parts, map[string]any{"text": "Tool result image:"})
-			parts = append(parts, pendingToolImgs...)
-			contents = append(contents, map[string]any{"role": "user", "parts": parts})
-		}
-		pendingFnResps = nil
-		pendingToolImgs = nil
-	}
-
-	for _, msg := range messages {
-		if msg.Role != "tool_result" {
-			flushToolResults()
-		}
-		switch msg.Role {
-		case "user":
-			parts := make([]map[string]any, 0, len(msg.Content))
-			for _, b := range msg.Content {
-				switch b.Type {
-				case "text":
-					parts = append(parts, map[string]any{"text": b.Text})
-				case "image":
-					mime := b.MimeType
-					if mime == "" {
-						mime = "image/jpeg"
-					}
-					parts = append(parts, map[string]any{
-						"inlineData": map[string]any{"mimeType": mime, "data": b.Data},
-					})
-				}
-			}
-			contents = append(contents, map[string]any{"role": "user", "parts": parts})
-		case "assistant":
-			parts := make([]map[string]any, 0, len(msg.Content))
-			for _, b := range msg.Content {
-				switch b.Type {
-				case "thinking":
-					if b.Thinking != "" || b.ThoughtSignature != "" {
-						p := map[string]any{"thought": true, "text": b.Thinking}
-						if b.ThoughtSignature != "" {
-							p["thoughtSignature"] = b.ThoughtSignature
-						}
-						parts = append(parts, p)
-					}
-				case "text":
-					if b.Text != "" || b.ThoughtSignature != "" {
-						p := map[string]any{"text": b.Text}
-						if b.ThoughtSignature != "" {
-							p["thoughtSignature"] = b.ThoughtSignature
-						}
-						parts = append(parts, p)
-					}
-				case "tool_call":
-					var argsObj any = map[string]any{}
-					if len(b.Arguments) > 0 {
-						_ = json.Unmarshal(b.Arguments, &argsObj)
-					}
-					p := map[string]any{
-						"functionCall": map[string]any{
-							"name": b.ToolName,
-							"args": argsObj,
-						},
-					}
-					if b.ThoughtSignature != "" {
-						p["thoughtSignature"] = b.ThoughtSignature
-					}
-					parts = append(parts, p)
-				}
-			}
-			if len(parts) > 0 {
-				contents = append(contents, map[string]any{"role": "model", "parts": parts})
-			}
-		case "tool_result":
-			var texts []string
-			var imgs []map[string]any
-			for _, b := range msg.Content {
-				if b.Type == "text" {
-					texts = append(texts, b.Text)
-				} else if b.Type == "image" {
-					mime := b.MimeType
-					if mime == "" {
-						mime = "image/jpeg"
-					}
-					imgs = append(imgs, map[string]any{
-						"inlineData": map[string]any{"mimeType": mime, "data": b.Data},
-					})
-				}
-			}
-			outText := strings.Join(texts, "\n")
-			if outText == "" {
-				outText = "ok"
-			}
-			fnResp := map[string]any{
-				"name":     msg.ToolName,
-				"response": map[string]any{"output": outText},
-			}
-			if supportsMultimodalFn && len(imgs) > 0 {
-				fnResp["parts"] = imgs
-			} else if len(imgs) > 0 {
-				pendingToolImgs = append(pendingToolImgs, imgs...)
-			}
-			pendingFnResps = append(pendingFnResps, map[string]any{"functionResponse": fnResp})
-		}
-	}
-	flushToolResults()
-	return contents
+	return nil
 }

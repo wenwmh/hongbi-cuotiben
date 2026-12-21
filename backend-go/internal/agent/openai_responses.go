@@ -35,7 +35,7 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 	}
 	if req.Thinking != "" && req.Thinking != providers.ThinkingOff {
 		effort := req.Thinking
-		if effort == providers.ThinkingMax {
+		if effort == providers.ThinkingMax && !providers.GetMaxThinkingCapability(providers.APIOpenAIResponses, capabilityBaseURL(providers.APIOpenAIResponses, base), req.Config.Model).SupportsMax {
 			effort = providers.ThinkingXHigh
 		}
 		payload["reasoning"] = map[string]any{"effort": effort}
@@ -79,14 +79,18 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 	}
 	fnOrder := make([]string, 0)
 	fnByItem := make(map[string]*fnCallState)
-	ensureFn := func(itemID string) *fnCallState {
+	var budget streamBudget
+	ensureFn := func(itemID string) (*fnCallState, error) {
 		if st, ok := fnByItem[itemID]; ok {
-			return st
+			return st, nil
+		}
+		if err := budget.checkBlocks(len(fnByItem) + 1); err != nil {
+			return nil, err
 		}
 		st := &fnCallState{}
 		fnByItem[itemID] = st
 		fnOrder = append(fnOrder, itemID)
-		return st
+		return st, nil
 	}
 
 	var status string
@@ -124,6 +128,7 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 					} `json:"usage"`
 					Error *struct {
 						Code    any    `json:"code"`
+						Type    string `json:"type"`
 						Message string `json:"message"`
 					} `json:"error"`
 				} `json:"response"`
@@ -137,8 +142,14 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 			}
 			switch evType {
 			case "response.output_text.delta":
+				if berr := budget.addBytes(len(evt.Delta)); berr != nil {
+					return berr
+				}
 				textBuf.WriteString(evt.Delta)
 			case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+				if berr := budget.addBytes(len(evt.Delta)); berr != nil {
+					return berr
+				}
 				reasoningBuf.WriteString(evt.Delta)
 			case "response.output_item.added":
 				if evt.Item != nil && evt.Item.Type == "function_call" {
@@ -146,7 +157,10 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 					if key == "" {
 						key = evt.Item.CallID
 					}
-					st := ensureFn(key)
+					st, ferr := ensureFn(key)
+					if ferr != nil {
+						return ferr
+					}
 					if evt.Item.CallID != "" {
 						st.callID = evt.Item.CallID
 					}
@@ -159,7 +173,13 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 				if key == "" {
 					key = "default"
 				}
-				st := ensureFn(key)
+				st, ferr := ensureFn(key)
+				if ferr != nil {
+					return ferr
+				}
+				if berr := budget.addBytes(len(evt.Delta)); berr != nil {
+					return berr
+				}
 				st.args.WriteString(evt.Delta)
 			case "response.output_item.done":
 				if evt.Item != nil && evt.Item.Type == "function_call" {
@@ -167,7 +187,10 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 					if key == "" {
 						key = evt.Item.CallID
 					}
-					st := ensureFn(key)
+					st, ferr := ensureFn(key)
+					if ferr != nil {
+						return ferr
+					}
 					if evt.Item.CallID != "" {
 						st.callID = evt.Item.CallID
 					}
@@ -175,6 +198,9 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 						st.name = evt.Item.Name
 					}
 					if evt.Item.Arguments != "" && st.args.Len() == 0 {
+						if berr := budget.addBytes(len(evt.Item.Arguments)); berr != nil {
+							return berr
+						}
 						st.args.WriteString(evt.Item.Arguments)
 					}
 					st.done = true
@@ -202,10 +228,18 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 				}
 			case "response.failed":
 				msg := "OpenAI Responses 请求失败"
-				if evt.Response != nil && evt.Response.Error != nil && evt.Response.Error.Message != "" {
-					msg = evt.Response.Error.Message
+				errStatus := 502
+				if evt.Response != nil && evt.Response.Error != nil {
+					if st, ok := asHTTPStatus(evt.Response.Error.Code); ok {
+						errStatus = st
+					} else if st, ok := asHTTPStatus(evt.Response.Error.Type); ok {
+						errStatus = st
+					}
+					if evt.Response.Error.Message != "" {
+						msg = evt.Response.Error.Message
+					}
 				}
-				return SanitizeUpstreamError(msg, req.Config.APIKey, 0)
+				return SanitizeUpstreamError(msg, req.Config.APIKey, errStatus)
 			}
 			return nil
 		})
@@ -245,6 +279,14 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 
 	if status == "incomplete" && incompleteReason == "max_output_tokens" {
 		res.StopReason = StopReasonLength
+	} else if status == "" {
+		res.StopReason = StopReasonError
+		res.HTTPStatus = 502
+		res.ErrorMessage = "OpenAI Responses 流提前中断（缺少完成状态）"
+	} else if status == "incomplete" {
+		res.StopReason = StopReasonError
+		res.HTTPStatus = 502
+		res.ErrorMessage = "OpenAI Responses 非正常终止：" + incompleteReason
 	} else if hasToolCalls {
 		res.StopReason = StopReasonToolUse
 	} else {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -57,12 +58,20 @@ type renderedPageAsset struct {
 }
 
 type croppedFigureAsset struct {
-	Key   string
-	Audit figures.QualityAudit
+	Key    string
+	Audit  figures.QualityAudit
+	Origin string
+	BBox   *[4]float64
+	Page   int32
 }
 
 func (w *ExtractPaperWorker) Work(ctx context.Context, job *river.Job[queue.ExtractPaperArgs]) error {
-	return w.RunPaper(ctx, job.Args.PaperID)
+	if err := w.RunPaper(ctx, job.Args.PaperID); err != nil {
+		// RunPaper has already transitioned the paper to terminal 'failed' state;
+		// cancel the River job cleanly so retries do not silently no-op on a failed paper.
+		return river.JobCancel(err)
+	}
+	return nil
 }
 
 // RunPaper executes extraction for paperID (callable from River worker or integration tests).
@@ -91,18 +100,29 @@ func (w *ExtractPaperWorker) RunPaper(ctx context.Context, paperID string) error
 
 	var writtenKeys []string
 	failPaper := func(runErr error) error {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanupCancel()
 		for _, k := range writtenKeys {
-			_ = w.Store.Delete(ctx, k)
+			if derr := w.Store.Delete(cleanupCtx, k); derr != nil && w.Logger != nil {
+				w.Logger.Warn("failed to delete orphan asset on extract failure", "paperId", paperID, "key", k, "err", derr)
+			}
 		}
 		errMsg := truncateErrMsg(runErr.Error(), 500)
-		if failed, ferr := q.FailPaperIfExtracting(ctx, sqlcgen.FailPaperIfExtractingParams{
+		failed, ferr := q.FailPaperIfExtracting(cleanupCtx, sqlcgen.FailPaperIfExtractingParams{
 			ID: paperID, Error: &errMsg, UpdatedAt: nextMonotonicTime(claimed.UpdatedAt),
-		}); ferr == nil {
-			_ = PublishPaperEvent(ctx, w.Pool, PaperEventPayload{
-				PaperID: failed.ID, Status: "failed", ProgressText: "", Progress: 0,
-				Stage: "failed", Error: &errMsg, PageCount: failed.PageCount,
-				UpdatedAt: assets.FormatTime(failed.UpdatedAt),
-			})
+		})
+		if ferr != nil {
+			if !db.IsNotFound(ferr) && w.Logger != nil {
+				w.Logger.Error("failed to mark paper as failed", "paperId", paperID, "err", ferr)
+			}
+			return runErr
+		}
+		if perr := PublishPaperEvent(cleanupCtx, w.Pool, PaperEventPayload{
+			PaperID: failed.ID, Status: "failed", ProgressText: "", Progress: 0,
+			Stage: "failed", Error: &errMsg, PageCount: failed.PageCount,
+			UpdatedAt: assets.FormatTime(failed.UpdatedAt),
+		}); perr != nil && w.Logger != nil {
+			w.Logger.Error("failed to publish paper failed event", "paperId", paperID, "err", perr)
 		}
 		return runErr
 	}
@@ -113,7 +133,7 @@ func (w *ExtractPaperWorker) RunPaper(ctx context.Context, paperID string) error
 	}
 	visualAnswers := filterVisualSources(claimed.AnswerFiles)
 
-	renderedPages, err := w.renderSourcesToStore(ctx, paperID, visualSources, false)
+	renderedPages, err := w.renderSourcesToStore(ctx, paperID, visualSources, false, &writtenKeys)
 	if err != nil {
 		return failPaper(fmt.Errorf("渲染原卷失败: %w", err))
 	}
@@ -123,7 +143,7 @@ func (w *ExtractPaperWorker) RunPaper(ctx context.Context, paperID string) error
 
 	var refImages []agent.PageImage
 	if len(visualAnswers) > 0 {
-		if ansPages, aerr := w.renderSourcesToStore(ctx, paperID, visualAnswers, true); aerr == nil {
+		if ansPages, aerr := w.renderSourcesToStore(ctx, paperID, visualAnswers, true, nil); aerr == nil {
 			for _, ap := range ansPages {
 				refImages = append(refImages, agent.PageImage{
 					Page: int(ap.PageIndex), Data: ap.Base64Full, MimeType: "image/jpeg",
@@ -186,7 +206,8 @@ func (w *ExtractPaperWorker) RunPaper(ctx context.Context, paperID string) error
 	}
 
 	w.updateProgress(ctx, paperID, pageCount, "正在裁剪配图并校验空间质量…", 80, "crop")
-	crops, cropKeys := w.cropExtractedFigures(ctx, paperID, extractedRows, pageKeyByNum)
+	plannedPoolQIDs := w.prePlanPoolQuestionIDs(ctx, q, paperID, extractedRows)
+	crops, cropKeys := w.cropExtractedFigures(ctx, paperID, extractedRows, pageKeyByNum, plannedPoolQIDs)
 	writtenKeys = append(writtenKeys, cropKeys...)
 
 	w.updateProgress(ctx, paperID, pageCount, "正在整理题单并生成整卷 LaTeX", 92, "persist")
@@ -201,6 +222,30 @@ func (w *ExtractPaperWorker) RunPaper(ctx context.Context, paperID string) error
 		QuestionCount: qCount, UpdatedAt: assets.FormatTime(savedPaper.UpdatedAt),
 	})
 	return nil
+}
+
+func (w *ExtractPaperWorker) prePlanPoolQuestionIDs(ctx context.Context, q *sqlcgen.Queries, paperID string, rows []ExtractedQuestionRow) map[string]string {
+	planned := make(map[string]string, len(rows))
+	oldPQs, err := q.ListPaperQuestionsByPaperID(ctx, paperID)
+	oldByNorm := make(map[string]string, len(oldPQs))
+	if err == nil {
+		for _, pq := range oldPQs {
+			if pq.QuestionID != nil && *pq.QuestionID != "" {
+				if existing, gerr := q.GetQuestionByID(ctx, *pq.QuestionID); gerr == nil && existing.UsageCount <= 1 {
+					oldByNorm[NormalizeQuestionNo(pq.No)] = existing.ID
+				}
+			}
+		}
+	}
+	for _, r := range rows {
+		normNo := NormalizeQuestionNo(r.No)
+		if id, ok := oldByNorm[normNo]; ok {
+			planned[normNo] = id
+		} else {
+			planned[normNo] = uuid.NewString()
+		}
+	}
+	return planned
 }
 
 func (w *ExtractPaperWorker) updateProgress(ctx context.Context, paperID string, pageCount int32, text string, pct int, stage string) {
@@ -219,53 +264,83 @@ func (w *ExtractPaperWorker) updateProgress(ctx context.Context, paperID string,
 	})
 }
 
-func (w *ExtractPaperWorker) renderSourcesToStore(ctx context.Context, paperID string, sources []figures.SourceFile, isAnswer bool) ([]renderedPageAsset, error) {
+func (w *ExtractPaperWorker) renderSourcesToStore(
+	ctx context.Context,
+	paperID string,
+	sources []figures.SourceFile,
+	isAnswer bool,
+	writtenKeys *[]string,
+) ([]renderedPageAsset, error) {
 	var all []renderedPageAsset
 	pageIdx := int32(0)
 	for fileIdx, src := range sources {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		outDirRel := filepath.ToSlash(filepath.Join("render", paperID, uuid.NewString()))
-		defer assets.RemoveWorkPath(w.WorkDir, outDirRel, true, w.Logger)
-
-		resp, err := w.PyTools.PDFRenderToDir(ctx, pytools.PDFRenderToDirRequest{
-			SourceKey: src.Key,
-			OutputDir: outDirRel,
-			Mime:      src.Mime,
-		})
+		pages, err := w.renderSingleSourceToStore(ctx, paperID, fileIdx, src, isAnswer, &pageIdx, writtenKeys)
 		if err != nil {
 			return nil, err
 		}
-		for _, pm := range resp.Pages {
-			pageIdx++
-			fullBytes, err := assets.ReadWorkFileLimited(w.WorkDir, outDirRel, pm.FullRelPath, false, maxRenderedPageBytes)
-			if err != nil {
-				return nil, fmt.Errorf("read rendered full page %d: %w", pm.Page, err)
-			}
-			prevBytes, err := assets.ReadWorkFileLimited(w.WorkDir, outDirRel, pm.PreviewRelPath, false, maxRenderedPageBytes)
-			if err != nil {
-				prevBytes = fullBytes
-			}
-			fullKey := fmt.Sprintf("papers/%s/pages/page-%d-full.jpg", paperID, pageIdx)
-			prevKey := fmt.Sprintf("papers/%s/pages/page-%d-preview.jpg", paperID, pageIdx)
-			if !isAnswer {
-				if err := w.Store.Put(ctx, fullKey, fullBytes); err != nil {
-					return nil, err
-				}
-				if err := w.Store.Put(ctx, prevKey, prevBytes); err != nil {
-					return nil, err
-				}
-			}
-			matRaw, _ := json.Marshal(pm.PDFMatrix)
-			rot := normalizeRotDeg(pm.RotationDeg)
-			all = append(all, renderedPageAsset{
-				PageIndex: pageIdx, SourceFileIndex: int32(fileIdx), SourcePageNo: int32(max(1, pm.Page)),
-				WidthPx: int32(max(1, pm.WidthPx)), HeightPx: int32(max(1, pm.HeightPx)),
-				RotationDeg: rot, PDFMatrix: matRaw, FullImageKey: fullKey, PreviewImageKey: prevKey,
-				Base64Full: base64.StdEncoding.EncodeToString(fullBytes),
-			})
-		}
+		all = append(all, pages...)
 	}
 	return all, nil
+}
+
+func (w *ExtractPaperWorker) renderSingleSourceToStore(
+	ctx context.Context,
+	paperID string,
+	fileIdx int,
+	src figures.SourceFile,
+	isAnswer bool,
+	pageIdx *int32,
+	writtenKeys *[]string,
+) ([]renderedPageAsset, error) {
+	outDirRel := filepath.ToSlash(filepath.Join("render", paperID, uuid.NewString()))
+	defer assets.RemoveWorkPath(w.WorkDir, outDirRel, true, w.Logger)
+
+	resp, err := w.PyTools.PDFRenderToDir(ctx, pytools.PDFRenderToDirRequest{
+		SourceKey: src.Key,
+		OutputDir: outDirRel,
+		Mime:      src.Mime,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]renderedPageAsset, 0, len(resp.Pages))
+	for _, pm := range resp.Pages {
+		*pageIdx++
+		fullBytes, err := assets.ReadWorkFileLimited(w.WorkDir, outDirRel, pm.FullRelPath, false, maxRenderedPageBytes)
+		if err != nil {
+			return nil, fmt.Errorf("read rendered full page %d: %w", pm.Page, err)
+		}
+		prevBytes, err := assets.ReadWorkFileLimited(w.WorkDir, outDirRel, pm.PreviewRelPath, false, maxRenderedPageBytes)
+		if err != nil {
+			prevBytes = fullBytes
+		}
+		fullKey := fmt.Sprintf("papers/%s/pages/page-%d-full.jpg", paperID, *pageIdx)
+		prevKey := fmt.Sprintf("papers/%s/pages/page-%d-preview.jpg", paperID, *pageIdx)
+		if !isAnswer {
+			if err := w.Store.Put(ctx, fullKey, fullBytes); err != nil {
+				return nil, err
+			}
+			if writtenKeys != nil {
+				*writtenKeys = append(*writtenKeys, fullKey)
+			}
+			if err := w.Store.Put(ctx, prevKey, prevBytes); err != nil {
+				return nil, err
+			}
+			if writtenKeys != nil {
+				*writtenKeys = append(*writtenKeys, prevKey)
+			}
+		}
+		matRaw, _ := json.Marshal(pm.PDFMatrix)
+		rot := normalizeRotDeg(pm.RotationDeg)
+		out = append(out, renderedPageAsset{
+			PageIndex: *pageIdx, SourceFileIndex: int32(fileIdx), SourcePageNo: int32(max(1, pm.Page)),
+			WidthPx: int32(max(1, pm.WidthPx)), HeightPx: int32(max(1, pm.HeightPx)),
+			RotationDeg: rot, PDFMatrix: matRaw, FullImageKey: fullKey, PreviewImageKey: prevKey,
+			Base64Full: base64.StdEncoding.EncodeToString(fullBytes),
+		})
+	}
+	return out, nil
 }

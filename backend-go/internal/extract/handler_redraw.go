@@ -1,15 +1,15 @@
 package extract
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
@@ -40,10 +40,23 @@ type redrawnOutput struct {
 
 func decodeOptionalRedrawBody(w http.ResponseWriter, r *http.Request) (redrawFigureReq, error) {
 	var req redrawFigureReq
-	if r.Body == nil || (strings.TrimSpace(r.Header.Get("Content-Type")) == "" && r.ContentLength == 0) {
+	if r.Body == nil {
 		return req, nil
 	}
-	if err := assets.DecodeStrictJSON(w, r, 64*1024, &req); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 64*1024+1))
+	if err != nil {
+		return req, assets.ErrBadRequest("请求体读取失败")
+	}
+	if len(raw) > 64*1024 {
+		return req, assets.ErrPayloadTooLarge("请求体过大")
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return req, nil
+	}
+	r2 := r.Clone(r.Context())
+	r2.Body = io.NopCloser(bytes.NewReader(raw))
+	r2.ContentLength = int64(len(raw))
+	if err := assets.DecodeStrictJSON(w, r2, 64*1024, &req); err != nil {
 		return req, err
 	}
 	if req.FigureKind != nil {
@@ -112,12 +125,9 @@ func (s *Service) runRedrawCore(
 		return nil, err
 	}
 	if len(refBuf) > 0 {
-		mime := assets.DetectServingMime(refBuf)
-		if mime != "image/png" && mime != "image/webp" {
-			mime = "image/jpeg"
-		}
+		scaled, mime := resizeRawImageMaxEdge(refBuf, 1280, 86)
 		refImg = &agent.PageImage{
-			Page: 1, Data: base64.StdEncoding.EncodeToString(refBuf),
+			Page: 1, Data: base64.StdEncoding.EncodeToString(scaled),
 			MimeType: mime, Label: "原题局部配图参考",
 		}
 	}
@@ -237,104 +247,8 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 		return err
 	}
 
-	tx, err := s.pool.BeginTx(opCtx, pgx.TxOptions{})
+	updatedPQ, err := s.commitRedrawPaperQuestionTx(r.Context(), opCtx, actor, paperID, pqID, redrawn)
 	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	qtx := s.q.WithTx(tx)
-
-	if err := assertNotAborted(r.Context(), opCtx, "AI 矢量重绘超时，请重试"); err != nil {
-		return err
-	}
-	paperSet := map[string]struct{}{p.ID: {}}
-	var qid string
-	if existingPQ.QuestionID != nil && *existingPQ.QuestionID != "" {
-		qid = *existingPQ.QuestionID
-		linked, lerr := qtx.ListLinkedPaperIDsForQuestion(opCtx, qid)
-		if lerr != nil {
-			return lerr
-		}
-		for _, pid := range linked {
-			paperSet[pid] = struct{}{}
-		}
-	}
-	lockedPapers := make(map[string]sqlcgen.LockPaperByIDRow, len(paperSet))
-	var times []time.Time
-	for _, pid := range sortedSetKeys(paperSet) {
-		lp, perr := qtx.LockPaperByID(opCtx, pid)
-		if perr != nil {
-			if db.IsNotFound(perr) {
-				if pid == p.ID {
-					return assets.ErrNotFound("记录不存在")
-				}
-				continue
-			}
-			return perr
-		}
-		lockedPapers[pid] = lp
-		times = append(times, lp.UpdatedAt)
-	}
-	livePaper := lockedPapers[p.ID]
-	if err := requireOwnerOrAdmin(actor, livePaper.OwnerID); err != nil {
-		return err
-	}
-	if livePaper.Status != "done" {
-		return assets.ErrConflict("试卷尚未完成")
-	}
-	if qid != "" {
-		if lq, lerr := qtx.LockQuestionByID(opCtx, qid); lerr == nil {
-			times = append(times, lq.UpdatedAt)
-		}
-	}
-	stamp := nextMonotonicTime(times...)
-	svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
-
-	var updatedPQ sqlcgen.UpdatePaperQuestionRedrawFieldsRow
-	if qid != "" {
-		if _, err := qtx.UpdateQuestionRedrawFields(opCtx, sqlcgen.UpdateQuestionRedrawFieldsParams{
-			ID: qid, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
-			FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp,
-		}); err != nil {
-			return err
-		}
-		if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, qid, lockedPapers, redrawn, stamp); err != nil {
-			return err
-		}
-		refreshed, err := qtx.GetPaperQuestionByID(opCtx, existingPQ.ID)
-		if err != nil {
-			return err
-		}
-		updatedPQ = sqlcgen.UpdatePaperQuestionRedrawFieldsRow(refreshed)
-	} else {
-		saved, err := qtx.UpdatePaperQuestionRedrawFields(opCtx, sqlcgen.UpdatePaperQuestionRedrawFieldsParams{
-			ID: existingPQ.ID, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
-			FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp,
-		})
-		if err != nil {
-			return err
-		}
-		updatedPQ = saved
-		if err := rerenderPaperLatexTx(opCtx, qtx, livePaper, stamp); err != nil {
-			return err
-		}
-		emptyQ := ""
-		if mistakes, merr := qtx.LockLinkedMistakesByQuestionAndPQs(opCtx, sqlcgen.LockLinkedMistakesByQuestionAndPQsParams{
-			QuestionID: &emptyQ, Column2: []string{existingPQ.ID},
-		}); merr == nil {
-			for _, m := range mistakes {
-				_ = qtx.UpdateMistakeRedrawFigure(opCtx, sqlcgen.UpdateMistakeRedrawFigureParams{
-					ID: m.ID, FigureSvg: &svg, FigureMode: "svg", UpdatedAt: stamp,
-				})
-			}
-		}
-	}
-
-	// CRITICAL: Final AbortSignal check right before COMMIT — zero dirty writes on cancel!
-	if err := assertNotAborted(r.Context(), opCtx, "AI 矢量重绘超时，请重试"); err != nil {
-		return err
-	}
-	if err := tx.Commit(opCtx); err != nil {
 		return err
 	}
 	assets.WriteJSON(w, http.StatusOK, pqRedrawRowToView(updatedPQ))

@@ -41,6 +41,9 @@ func (s *Service) handleParseDocx(w http.ResponseWriter, r *http.Request) error 
 	if err := s.limitUpload(actor.ID); err != nil {
 		return err
 	}
+	if err := s.limitDocx(actor.ID); err != nil {
+		return err
+	}
 	var req parseDocxReq
 	if err := assets.DecodeStrictJSON(w, r, assets.ImageJSONBodyLimit, &req); err != nil {
 		return err
@@ -55,7 +58,12 @@ func (s *Service) handleParseDocx(w http.ResponseWriter, r *http.Request) error 
 	if len(raw) == 0 || len(raw) > DocxMaxBytes {
 		return assets.ErrBadRequest("Word 文件不能超过 15 MB")
 	}
+	release, err := s.acquireDocxSlot(r.Context())
+	if err != nil {
+		return err
+	}
 	parsed, err := ParseDocxNative(raw)
+	release()
 	if err != nil {
 		return assets.ErrBadRequest("无法解析该 Word (.docx) 文件，请确认文件完整未加密")
 	}
@@ -69,6 +77,9 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	if err := s.limitUpload(actor.ID); err != nil {
+		return err
+	}
+	if err := s.limitDocx(actor.ID); err != nil {
 		return err
 	}
 
@@ -103,31 +114,40 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 
-	if req.PromptTemplateID != nil && strings.TrimSpace(*req.PromptTemplateID) != "" {
-		tid := strings.TrimSpace(*req.PromptTemplateID)
+	effectivePromptTemplateID := req.PromptTemplateID
+	if effectivePromptTemplateID != nil && strings.TrimSpace(*effectivePromptTemplateID) != "" {
+		tid := strings.TrimSpace(*effectivePromptTemplateID)
 		if b, ok := prompts.GetBuiltinTemplate(tid); !ok || b.Scope != prompts.ScopeExtractPaper {
 			pt, pErr := s.q.GetPromptTemplateByID(opCtx, tid)
 			if pErr != nil || pt.OwnerID != actor.ID || pt.Scope != prompts.ScopeExtractPaper {
 				return assets.ErrBadRequest("提示词模板不存在或无权限使用")
 			}
 		}
+		effectivePromptTemplateID = &tid
+	} else {
+		effectivePromptTemplateID = ResolveDefaultExtractPromptID(opCtx, s.q, actor.ID)
 	}
 
+	releaseDocx, err := s.acquireDocxSlot(opCtx)
+	if err != nil {
+		return err
+	}
 	extracted, err := ParseDocxNative(docxBuf)
+	var ansText string
+	if err == nil && len(ansBuf) > 0 {
+		if ansOut, aerr := ParseDocxNative(ansBuf); aerr != nil {
+			releaseDocx()
+			return assets.ErrBadRequest("无法解析参考答案 Word (.docx) 文件，请确认文件完整未加密")
+		} else {
+			ansText = ansOut.Text
+		}
+	}
+	releaseDocx()
 	if err != nil {
 		return assets.ErrBadRequest("无法解析该 Word (.docx) 文件，请确认文件完整未加密")
 	}
 	if strings.TrimSpace(extracted.Text) == "" && len(extracted.Images) == 0 {
 		return assets.ErrBadRequest("Word 文件内容为空，未识别到可导入的题目文本")
-	}
-
-	var ansText string
-	if len(ansBuf) > 0 {
-		ansOut, aerr := ParseDocxNative(ansBuf)
-		if aerr != nil {
-			return assets.ErrBadRequest("无法解析参考答案 Word (.docx) 文件，请确认文件完整未加密")
-		}
-		ansText = ansOut.Text
 	}
 	if err := assertNotAborted(r.Context(), opCtx, "Word (.docx) 导入超时，请重试"); err != nil {
 		return err
@@ -162,7 +182,7 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 			if err := s.limitAI(actor.ID); err != nil {
 				return err
 			}
-			promptBody := ResolveExtractPromptBody(opCtx, s.q, actor.ID, req.PromptTemplateID)
+			promptBody := ResolveExtractPromptBody(opCtx, s.q, actor.ID, effectivePromptTemplateID)
 			parsedQs, err = ExtractPaperFromDocxText(opCtx, s.engine, *modelCfg, extracted.Text, ansText, availIDs, promptBody, func(m agent.AIMeta) {
 				if s.recordAuxUsage != nil {
 					s.recordAuxUsage(actor.ID, m)
@@ -214,6 +234,10 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 	sourceFiles := []figures.SourceFile{{Key: docxKey, Mime: DocxMimeType, Name: req.Docx.Name, Bytes: int64(len(docxBuf))}}
 	answerFiles := []figures.SourceFile{}
 	if len(ansBuf) > 0 && req.AnswerDocx != nil {
+		if err := assertNotAborted(r.Context(), opCtx, "Word (.docx) 导入超时，请重试"); err != nil {
+			cleanupWritten()
+			return err
+		}
 		ansKey := fmt.Sprintf("originals/paper/%s/%s.docx", paperID, uuid.NewString())
 		if err := s.store.Put(opCtx, ansKey, ansBuf); err != nil {
 			cleanupWritten()
@@ -226,6 +250,10 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 	// Persist ONLY embedded images actually referenced by extracted questions.
 	figKeyByImgID := make(map[string]string)
 	for _, pq := range parsedQs {
+		if err := assertNotAborted(r.Context(), opCtx, "Word (.docx) 导入超时，请重试"); err != nil {
+			cleanupWritten()
+			return err
+		}
 		if pq.FigureImageID == "" {
 			continue
 		}
@@ -250,7 +278,7 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 		figKeyByImgID[pq.FigureImageID] = figKey
 	}
 
-	savedPaper, savedPQs, err := s.persistDocxPaperTx(r.Context(), opCtx, actor.ID, paperID, title, strings.TrimSpace(req.Subject), req.PromptTemplateID, sourceFiles, answerFiles, parsedQs, figKeyByImgID)
+	savedPaper, savedPQs, err := s.persistDocxPaperTx(r.Context(), opCtx, actor.ID, paperID, title, strings.TrimSpace(req.Subject), effectivePromptTemplateID, sourceFiles, answerFiles, parsedQs, figKeyByImgID)
 	if err != nil {
 		cleanupWritten()
 		return err

@@ -57,7 +57,7 @@ type PageImage struct {
 
 // ContentBlock is a single multimodal or reasoning block inside a conversation message.
 type ContentBlock struct {
-	Type             string          `json:"type"` // "text" | "image" | "thinking" | "tool_call"
+	Type             string          `json:"type"` // "text" | "image" | "thinking" | "redacted_thinking" | "tool_call"
 	Text             string          `json:"text,omitempty"`
 	MimeType         string          `json:"mimeType,omitempty"`
 	Data             string          `json:"data,omitempty"`

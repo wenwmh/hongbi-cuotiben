@@ -3,14 +3,12 @@ package httpx
 import (
 	"errors"
 	"net/http"
-	"net/url"
-	"strconv"
-	"strings"
 
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 )
 
 func init() {
@@ -28,17 +26,18 @@ func MountM2ARoutes(s *Server) {
 		return
 	}
 	var workDir string
-	netOpts := netguard.Options{
-		BlockedPorts: []uint16{5432, 6379, 8010, 8082, 8083},
-	}
+	var pyToolsURL string
+	var serverPort int
 	if cfg := s.Config(); cfg != nil {
 		workDir = cfg.WorkDir
-		if u, err := url.Parse(strings.TrimSpace(cfg.PyToolsURL)); err == nil && u.Host != "" {
-			netOpts.BlockedOrigins = append(netOpts.BlockedOrigins, netguard.CanonicalOrigin(u))
-			if p, perr := strconv.Atoi(u.Port()); perr == nil && p > 0 && p <= 65535 {
-				netOpts.BlockedPorts = append(netOpts.BlockedPorts, uint16(p))
-			}
-		}
+		pyToolsURL = cfg.PyToolsURL
+		serverPort = cfg.Port
+	}
+	netOpts := agent.DefaultInfraNetguardOptions(pyToolsURL, serverPort)
+
+	riverClient, rerr := river.NewClient(riverpgxv5.New(s.Pool()), &river.Config{})
+	if rerr != nil && s.Logger() != nil {
+		s.Logger().Error("failed to init insert-only river client for M2-A", "err", rerr)
 	}
 
 	adaptErr := func(err error) error {
@@ -68,12 +67,13 @@ func MountM2ARoutes(s *Server) {
 	engine := agent.NewReActEngine(gw)
 
 	svc, err := extract.NewService(extract.Deps{
-		Pool:    s.Pool(),
-		Box:     s.SecretBox(),
-		Store:   s.Storage(),
-		PyTools: s.PyTools(),
-		Engine:  engine,
-		Auth:    authFn,
+		Pool:        s.Pool(),
+		Box:         s.SecretBox(),
+		Store:       s.Storage(),
+		PyTools:     s.PyTools(),
+		Engine:      engine,
+		RiverClient: riverClient,
+		Auth:        authFn,
 		TakeAILimit: func(userID string) error {
 			return adaptErr(s.TakeAILimit(userID))
 		},

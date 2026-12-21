@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -15,9 +14,94 @@ import (
 )
 
 const (
-	maxSSELineBytes      = 8 * 1024 * 1024
-	maxJSONErrorBodySize = 1 * 1024 * 1024
+	maxSSELineBytes        = 4 * 1024 * 1024
+	maxSSEEventBytes       = 4 * 1024 * 1024
+	maxSSEStreamBytes      = 16 * 1024 * 1024
+	maxStreamBlocksPerTurn = 256
+	maxStreamAccumBytes    = 8 * 1024 * 1024
+	maxJSONErrorBodySize   = 1 * 1024 * 1024
 )
+
+var (
+	errSSELineTooLarge = &ProviderError{
+		Status:   502,
+		Category: "upstream_or_parse",
+		Message:  "上游模型单行流式数据超出大小限制，已中止连接",
+	}
+	errSSEEventTooLarge = &ProviderError{
+		Status:   502,
+		Category: "upstream_or_parse",
+		Message:  "上游模型单条流式事件超出大小限制，已中止连接",
+	}
+	errSSEStreamTooLarge = &ProviderError{
+		Status:   502,
+		Category: "upstream_or_parse",
+		Message:  "上游模型流式响应超出大小限制，已中止连接",
+	}
+	errStreamAccumLimit = &ProviderError{
+		Status:   502,
+		Category: "upstream_or_parse",
+		Message:  "上游模型单轮输出超出内存安全上限，已中止连接",
+	}
+)
+
+type limitedSSEReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *limitedSSEReader) Read(p []byte) (int, error) {
+	if l.remaining <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, errSSEStreamTooLarge
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
+
+type streamBudget struct {
+	accumBytes int
+}
+
+func (b *streamBudget) addBytes(n int) error {
+	if n <= 0 {
+		return nil
+	}
+	b.accumBytes += n
+	if b.accumBytes > maxStreamAccumBytes {
+		return errStreamAccumLimit
+	}
+	return nil
+}
+
+func (b *streamBudget) checkBlocks(count int) error {
+	if count > maxStreamBlocksPerTurn {
+		return errStreamAccumLimit
+	}
+	return nil
+}
+
+func unmarshalToolArgsMap(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return map[string]any{}
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return map[string]any{}
+	}
+	return obj
+}
 
 // SSEEvent holds one parsed Server-Sent Events block.
 type SSEEvent struct {
@@ -28,8 +112,9 @@ type SSEEvent struct {
 // ReadSSEEvents streams SSE events from r until EOF, invoking handle for each event block.
 // Supports both \r\n and \n delimiters and tolerates missing trailing blank line at EOF.
 func ReadSSEEvents(ctx context.Context, r io.Reader, handle func(ev SSEEvent) error) error {
-	br := bufio.NewReaderSize(r, 64*1024)
+	br := bufio.NewReaderSize(&limitedSSEReader{r: r, remaining: maxSSEStreamBytes}, 64*1024)
 	var cur SSEEvent
+	eventBytes := 0
 
 	flush := func() error {
 		if len(cur.Data) == 0 && cur.Event == "" {
@@ -37,6 +122,7 @@ func ReadSSEEvents(ctx context.Context, r io.Reader, handle func(ev SSEEvent) er
 		}
 		ev := cur
 		cur = SSEEvent{}
+		eventBytes = 0
 		if len(ev.Data) == 0 {
 			return nil
 		}
@@ -64,6 +150,10 @@ func ReadSSEEvents(ctx context.Context, r io.Reader, handle func(ev SSEEvent) er
 				if strings.HasPrefix(val, " ") {
 					val = val[1:]
 				}
+				eventBytes += len(val)
+				if eventBytes > maxSSEEventBytes {
+					return errSSEEventTooLarge
+				}
 				cur.Data = append(cur.Data, val)
 			}
 		}
@@ -79,7 +169,7 @@ func readLineBounded(br *bufio.Reader, limit int) (string, error) {
 		frag, isPrefix, err := br.ReadLine()
 		if len(frag) > 0 {
 			if buf.Len()+len(frag) > limit {
-				return "", fmt.Errorf("SSE line exceeds %d bytes", limit)
+				return "", errSSELineTooLarge
 			}
 			buf.Write(frag)
 		}
@@ -150,7 +240,7 @@ func doStreamPOST(
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, SanitizeUpstreamError(err.Error(), secretKey, 0)
+		return nil, ClassifyTransportError(err, secretKey)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -168,13 +258,16 @@ func doStreamPOST(
 		raw, readErr := netguard.ReadBounded(resp.Body, resp.ContentLength, maxJSONErrorBodySize)
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return nil, SanitizeUpstreamError(readErr.Error(), secretKey, 0)
+			return nil, ClassifyTransportError(readErr, secretKey)
 		}
 		if jsonErr := ExtractJSONTopLevelError(raw, secretKey); jsonErr != nil {
 			return nil, jsonErr
 		}
-		// Wrap non-streaming JSON body back so adapters can still handle non-SSE fallback if desired.
-		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return nil, &ProviderError{
+			Status:   502,
+			Category: "upstream_or_parse",
+			Message:  "上游模型接口返回了非流式 JSON 响应，未返回预期 SSE 流",
+		}
 	}
 	return resp, nil
 }

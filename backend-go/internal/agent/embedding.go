@@ -197,11 +197,14 @@ func EmbedText(ctx context.Context, gw *ModelGateway, py *pytools.Client, cfg *M
 
 func embedRemote(ctx context.Context, gw *ModelGateway, cfg ModelConfig, text string) ([]float32, error) {
 	if gw == nil {
-		gw = NewModelGateway(netguard.Options{})
+		gw = NewModelGateway(DefaultInfraNetguardOptions("", 0))
 	}
 	client, closeClient, err := gw.pinnedClient(ctx, cfg)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ClassifyTransportError(err, cfg.APIKey)
 	}
 	defer closeClient()
 
@@ -231,7 +234,10 @@ func embedOpenAICompat(ctx context.Context, client *http.Client, cfg ModelConfig
 			return client.Do(req)
 		})
 		if err != nil {
-			return nil, 0, err
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			return nil, 0, ClassifyTransportError(err, cfg.APIKey)
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -240,7 +246,7 @@ func embedOpenAICompat(ctx context.Context, client *http.Client, cfg ModelConfig
 		}
 		data, err := netguard.ReadBounded(resp.Body, resp.ContentLength, 8*1024*1024)
 		if err != nil {
-			return nil, resp.StatusCode, err
+			return nil, resp.StatusCode, ClassifyTransportError(err, cfg.APIKey)
 		}
 		var parsed struct {
 			Data []struct {
@@ -248,7 +254,7 @@ func embedOpenAICompat(ctx context.Context, client *http.Client, cfg ModelConfig
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(data, &parsed); err != nil || len(parsed.Data) == 0 || len(parsed.Data[0].Embedding) == 0 {
-			return nil, resp.StatusCode, errors.New("Embedding 响应格式无效")
+			return nil, resp.StatusCode, &ProviderError{Status: 502, Category: "upstream_or_parse", Message: "Embedding 响应格式无效"}
 		}
 		return parsed.Data[0].Embedding, resp.StatusCode, nil
 	}
@@ -285,7 +291,10 @@ func embedGemini(ctx context.Context, client *http.Client, cfg ModelConfig, text
 		return client.Do(req)
 	})
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ClassifyTransportError(err, cfg.APIKey)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -294,7 +303,10 @@ func embedGemini(ctx context.Context, client *http.Client, cfg ModelConfig, text
 	}
 	data, err := netguard.ReadBounded(resp.Body, resp.ContentLength, 8*1024*1024)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ClassifyTransportError(err, cfg.APIKey)
 	}
 	var parsed struct {
 		Embedding struct {

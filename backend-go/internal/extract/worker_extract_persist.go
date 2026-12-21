@@ -2,13 +2,10 @@ package extract
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
@@ -23,14 +20,35 @@ func (w *ExtractPaperWorker) persistExtractedPaperTx(
 	rows []ExtractedQuestionRow,
 	crops cropBundle,
 ) (sqlcgen.CompletePaperExtractionRow, int, error) {
+	var completed sqlcgen.CompletePaperExtractionRow
+	var count int
+	err := runTxWithLockRetry(nil, ctx, "试卷提取落库超时", func() error {
+		c, n, txErr := w.persistExtractedPaperTxOnce(ctx, claimed, pages, rows, crops)
+		if txErr != nil {
+			return txErr
+		}
+		completed = c
+		count = n
+		return nil
+	})
+	return completed, count, err
+}
+
+func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
+	ctx context.Context,
+	claimed sqlcgen.ClaimPaperForExtractionRow,
+	pages []renderedPageAsset,
+	rows []ExtractedQuestionRow,
+	crops cropBundle,
+) (sqlcgen.CompletePaperExtractionRow, int, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return sqlcgen.CompletePaperExtractionRow{}, 0, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	qtx := sqlcgen.New(tx)
 
-	// 1. Global lock hierarchy: papers -> questions (COLLATE "C" ASC).
+	// Stage 1 lock: papers.
 	live, err := qtx.LockPaperByID(ctx, claimed.ID)
 	if err != nil {
 		return sqlcgen.CompletePaperExtractionRow{}, 0, err
@@ -57,20 +75,25 @@ func (w *ExtractPaperWorker) persistExtractedPaperTx(
 	oldPQByNorm := make(map[string]sqlcgen.ListPaperQuestionsByPaperIDRow, len(oldPQs))
 	oldItemByID := make(map[string]sqlcgen.PaperItem, len(oldItems))
 	preLockQSet := make(map[string]struct{})
+	oldItemIDSet := make(map[string]struct{}, len(oldItems))
+	oldPQIDSet := make(map[string]struct{}, len(oldPQs))
 	for _, pq := range oldPQs {
 		oldPQByNorm[NormalizeQuestionNo(pq.No)] = pq
+		oldPQIDSet[pq.ID] = struct{}{}
 		if pq.QuestionID != nil && *pq.QuestionID != "" {
 			preLockQSet[*pq.QuestionID] = struct{}{}
 		}
 	}
 	for _, it := range oldItems {
 		oldItemByID[it.ID] = it
+		oldItemIDSet[it.ID] = struct{}{}
 		preLockQSet[it.QuestionID] = struct{}{}
 	}
-	preLockQIDs := sortedSetKeys(preLockQSet)
-	lockedPoolByID := make(map[string]sqlcgen.LockQuestionsByIDsRow, len(preLockQIDs))
-	if len(preLockQIDs) > 0 {
-		lockedQs, lerr := qtx.LockQuestionsByIDs(ctx, preLockQIDs)
+
+	// Stage 2 lock: questions (COLLATE "C" ASC).
+	lockedPoolByID := make(map[string]sqlcgen.LockQuestionsByIDsRow, len(preLockQSet))
+	if len(preLockQSet) > 0 {
+		lockedQs, lerr := qtx.LockQuestionsByIDs(ctx, sortedSetKeys(preLockQSet))
 		if lerr != nil {
 			return sqlcgen.CompletePaperExtractionRow{}, 0, lerr
 		}
@@ -78,191 +101,72 @@ func (w *ExtractPaperWorker) persistExtractedPaperTx(
 			lockedPoolByID[lq.ID] = lq
 		}
 	}
+	// Stage 3 lock: paper_items (COLLATE "C" ASC).
+	if len(oldItemIDSet) > 0 {
+		if _, lerr := qtx.LockPaperItemsByIDs(ctx, sortedSetKeys(oldItemIDSet)); lerr != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, lerr
+		}
+	}
+	// Stage 4 lock: paper_questions (COLLATE "C" ASC).
+	if len(oldPQIDSet) > 0 {
+		if _, lerr := qtx.LockPaperQuestionsByIDs(ctx, sortedSetKeys(oldPQIDSet)); lerr != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, lerr
+		}
+	}
 
 	poolStatus := "verified"
 	if live.SourceKind == "draft" {
 		poolStatus = "candidate"
 	}
-	keptSlots := make(map[string]bool, len(rows))
-	usageDec := make(map[string]int32)
-	var savedQuestionIDs []string
-	var latexRows []figsql.ListPaperQuestionsByPaperIDRow
+	plans, keptSlots, usageDec, dropSpatialSet := buildPlannedExtractRows(rows, crops, oldPQByNorm, lockedPoolByID, stamp)
 
-	for orderIdx, row := range rows {
-		normNo := NormalizeQuestionNo(row.No)
-		prevPQ, hadPrev := oldPQByNorm[normNo]
-		delete(oldPQByNorm, normNo)
-
-		slotID := uuid.NewString()
-		if hadPrev {
-			slotID = prevPQ.ID
-		}
-		keptSlots[slotID] = true
-
-		// Bind cropped keys into stem, parts, and options.
-		var stemFigKey *string
-		var stemAudit *figures.QualityAudit
-		if ca, ok := crops.StemByNormNo[normNo]; ok {
-			k := ca.Key
-			stemFigKey = &k
-			a := ca.Audit
-			stemAudit = &a
-		}
-		optCrops := crops.OptByNormNo[normNo]
-		partCrops := crops.PartByNormNo[normNo]
-
-		nextOpts := make([]figures.StructuredOption, len(row.StructuredOptions))
-		for i, o := range row.StructuredOptions {
-			nextOpts[i] = o
-			if optCrops != nil {
-				if ca, ok := optCrops["::"+strings.ToUpper(o.Key)]; ok {
-					k := ca.Key
-					nextOpts[i].FigureImageKey = &k
-				}
-			}
-		}
-		nextParts := make([]figures.QuestionPart, len(row.Parts))
-		for i, p := range row.Parts {
-			nextParts[i] = p
-			if partCrops != nil {
-				if ca, ok := partCrops[p.ID]; ok {
-					k := ca.Key
-					nextParts[i].FigureImageKey = &k
-				} else if ca, ok := partCrops[NormalizeQuestionNo(p.PartNo)]; ok {
-					k := ca.Key
-					nextParts[i].FigureImageKey = &k
-				}
-			}
-			nextParts[i].StructuredOptions = make([]figures.StructuredOption, len(p.StructuredOptions))
-			for j, po := range p.StructuredOptions {
-				nextParts[i].StructuredOptions[j] = po
-				if optCrops != nil {
-					if ca, ok := optCrops[p.ID+"::"+strings.ToUpper(po.Key)]; ok {
-						k := ca.Key
-						nextParts[i].StructuredOptions[j].FigureImageKey = &k
-					}
-				}
-			}
-		}
-
-		// Determine pool question ID (reuse exclusive usageCount<=1 question or create fresh).
-		var resolvedQID string
-		var prevCreatedAt = stamp
-		if hadPrev && prevPQ.QuestionID != nil && *prevPQ.QuestionID != "" {
-			if lq, ok := lockedPoolByID[*prevPQ.QuestionID]; ok && lq.UsageCount <= 1 {
-				resolvedQID = lq.ID
-				prevCreatedAt = lq.CreatedAt
-			} else if ok {
-				usageDec[lq.ID]++
-				resolvedQID = uuid.NewString()
-			} else {
-				resolvedQID = uuid.NewString()
-			}
-		} else {
-			resolvedQID = uuid.NewString()
-		}
-
-		optsJSONRaw, _ := json.Marshal(row.OptionsJson)
-		structOptsRaw, _ := json.Marshal(nextOpts)
-		partsRaw, _ := json.Marshal(nextParts)
-		kpsRaw, _ := json.Marshal(row.KnowledgePoints)
-		rubricRaw, _ := json.Marshal(row.Rubric)
-		var diagSpecRaw []byte
-		if len(row.DiagramSpec) > 0 {
-			diagSpecRaw, _ = json.Marshal(row.DiagramSpec)
-		}
-		fp := figures.ComputeQuestionFingerprint(row.Kind, row.StemLatex, nextOpts, row.OptionsJson, nextParts)
-		figMode := row.FigureMode
-		if row.FigureSvg != nil && *row.FigureSvg != "" && figMode == "svg" {
-			figMode = "svg"
-		} else if figMode == "" {
-			figMode = "auto"
-		}
-
-		savedQ, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
-			ID: resolvedQID, OwnerID: live.OwnerID, PoolStatus: poolStatus, Subject: live.Subject,
-			Kind: row.Kind, DefaultMaxScore: row.MaxScore, StemLatex: row.StemLatex,
-			OptionsJson: optsJSONRaw, StructuredOptions: structOptsRaw, OptionLayout: row.OptionLayout,
-			Parts: partsRaw, AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex,
-			AnswerSource: row.AnswerSource, FigureKind: row.FigureKind, DiagramSpec: diagSpecRaw,
-			FigureSvg: row.FigureSvg, FigureTikz: row.FigureTikz, FigureCaption: row.FigureCaption,
-			FigureImageKey: stemFigKey, FigureMode: figMode, KnowledgePoints: kpsRaw, Rubric: rubricRaw,
-			ContentFingerprint: fp, VariantOfID: nil, UsageCount: 1,
-			NormalizedText: row.NormalizedText, EmbeddingSpace: "", CreatedAt: prevCreatedAt, UpdatedAt: stamp,
-		})
-		if err != nil {
-			return sqlcgen.CompletePaperExtractionRow{}, 0, fmt.Errorf("upsert question %s: %w", row.No, err)
-		}
-		savedQuestionIDs = append(savedQuestionIDs, savedQ.ID)
-
-		if err := qtx.UpsertPaperItem(ctx, sqlcgen.UpsertPaperItemParams{
-			ID: slotID, PaperID: live.ID, QuestionID: savedQ.ID, OwnerID: live.OwnerID,
-			OrderIndex: int32(orderIdx), No: row.No, MaxScore: row.MaxScore,
-			CreatedAt: prevCreatedAt, UpdatedAt: stamp,
-		}); err != nil {
-			return sqlcgen.CompletePaperExtractionRow{}, 0, fmt.Errorf("upsert paper_item %s: %w", row.No, err)
-		}
-
-		qidPtr := savedQ.ID
-		savedPQ, err := qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
-			ID: slotID, PaperID: live.ID, OwnerID: live.OwnerID, QuestionID: &qidPtr,
-			OrderIndex: int32(orderIdx), No: row.No, Kind: row.Kind, MaxScore: row.MaxScore,
-			StemLatex: row.StemLatex, OptionsJson: optsJSONRaw, StructuredOptions: structOptsRaw,
-			OptionLayout: row.OptionLayout, Parts: partsRaw, AnswerLatex: row.AnswerLatex,
-			AnalysisLatex: row.AnalysisLatex, AnswerSource: row.AnswerSource, FigureKind: row.FigureKind,
-			DiagramSpec: diagSpecRaw, FigureSvg: row.FigureSvg, FigureTikz: row.FigureTikz,
-			FigureCaption: row.FigureCaption, FigureImageKey: stemFigKey, FigureMode: figMode,
-			KnowledgePoints: kpsRaw, Rubric: rubricRaw, NormalizedText: row.NormalizedText,
-			EmbeddingSpace: "", CreatedAt: prevCreatedAt, UpdatedAt: stamp,
-		})
-		if err != nil {
-			return sqlcgen.CompletePaperExtractionRow{}, 0, fmt.Errorf("upsert paper_question %s: %w", row.No, err)
-		}
-		latexRows = append(latexRows, figsql.ListPaperQuestionsByPaperIDRow{
-			ID: savedPQ.ID, OrderIndex: savedPQ.OrderIndex, No: savedPQ.No,
-			StemLatex: savedPQ.StemLatex, OptionsJson: savedPQ.OptionsJson,
-			StructuredOptions: savedPQ.StructuredOptions, OptionLayout: savedPQ.OptionLayout,
-			Parts: savedPQ.Parts, AnswerLatex: savedPQ.AnswerLatex, AnalysisLatex: savedPQ.AnalysisLatex,
-			FigureTikz: savedPQ.FigureTikz, FigureCaption: savedPQ.FigureCaption,
-		})
-
-		if err := persistQuestionSpatialRegionsTx(ctx, qtx, slotID, row, docPageIDByIndex, stemFigKey, stemAudit, partCrops, optCrops, stamp); err != nil {
-			return sqlcgen.CompletePaperExtractionRow{}, 0, err
-		}
-	}
-
-	// Clean up removed questions & paper_items in sorted COLLATE "C" order.
-	var dropSpatialTargets []string
-	var removedPQIDs []string
+	// Collect removed paper_questions & orphan paper_items WITHOUT double-decrementing usage_count.
+	removedPQSet := make(map[string]struct{}, len(oldPQByNorm))
+	removedItemSet := make(map[string]struct{}, len(oldPQByNorm))
 	for _, oldPQ := range oldPQByNorm {
-		removedPQIDs = append(removedPQIDs, oldPQ.ID)
-		dropSpatialTargets = append(dropSpatialTargets, oldPQ.ID)
-		if oldPQ.QuestionID != nil && *oldPQ.QuestionID != "" {
-			dropSpatialTargets = append(dropSpatialTargets, *oldPQ.QuestionID)
+		removedPQSet[oldPQ.ID] = struct{}{}
+		removedItemSet[oldPQ.ID] = struct{}{}
+		dropSpatialSet[oldPQ.ID] = struct{}{}
+		if it, hasItem := oldItemByID[oldPQ.ID]; hasItem {
+			usageDec[it.QuestionID]++
+			dropSpatialSet[it.QuestionID] = struct{}{}
+			delete(oldItemByID, oldPQ.ID)
+		} else if oldPQ.QuestionID != nil && *oldPQ.QuestionID != "" {
 			usageDec[*oldPQ.QuestionID]++
-		}
-	}
-	sort.Strings(removedPQIDs)
-	for _, id := range removedPQIDs {
-		if err := qtx.DeletePaperItemByID(ctx, id); err != nil {
-			return sqlcgen.CompletePaperExtractionRow{}, 0, err
-		}
-		if err := qtx.DeletePaperQuestionByID(ctx, id); err != nil {
-			return sqlcgen.CompletePaperExtractionRow{}, 0, err
+			dropSpatialSet[*oldPQ.QuestionID] = struct{}{}
 		}
 	}
 	for id, it := range oldItemByID {
 		if !keptSlots[id] {
 			usageDec[it.QuestionID]++
-			_ = qtx.DeletePaperItemByID(ctx, id)
+			removedItemSet[id] = struct{}{}
 		}
 	}
-	if len(dropSpatialTargets) > 0 {
-		if err := qtx.DeleteSpatialRegionsForTargetsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsForTargetsOnPaperParams{
-			OwnerID: live.ID, Column2: dropSpatialTargets,
-		}); err != nil {
-			return sqlcgen.CompletePaperExtractionRow{}, 0, err
+
+	// Stage 2 writes: questions in COLLATE "C" ASC order, then usage_count decrements in order.
+	plansByQID := make([]*plannedExtractRow, len(plans))
+	for i := range plans {
+		plansByQID[i] = &plans[i]
+	}
+	sort.Slice(plansByQID, func(i, j int) bool { return plansByQID[i].resolvedQID < plansByQID[j].resolvedQID })
+	savedQuestionIDs := make([]string, 0, len(plansByQID))
+	for _, pl := range plansByQID {
+		row := pl.row
+		savedQ, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
+			ID: pl.resolvedQID, OwnerID: live.OwnerID, PoolStatus: poolStatus, Subject: live.Subject,
+			Kind: row.Kind, DefaultMaxScore: row.MaxScore, StemLatex: row.StemLatex,
+			OptionsJson: pl.optsJSONRaw, StructuredOptions: pl.structOptsRaw, OptionLayout: pl.optLayout,
+			Parts: pl.partsRaw, AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex,
+			AnswerSource: row.AnswerSource, FigureKind: row.FigureKind, DiagramSpec: pl.diagSpecRaw,
+			FigureSvg: row.FigureSvg, FigureTikz: row.FigureTikz, FigureCaption: row.FigureCaption,
+			FigureImageKey: pl.stemFigKey, FigureMode: pl.figMode, KnowledgePoints: pl.kpsRaw, Rubric: pl.rubricRaw,
+			ContentFingerprint: pl.fp, VariantOfID: nil, UsageCount: 1,
+			NormalizedText: row.NormalizedText, EmbeddingSpace: "", CreatedAt: pl.prevCreatedAt, UpdatedAt: stamp,
+		})
+		if err != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, fmt.Errorf("upsert question %s: %w", row.No, err)
 		}
+		savedQuestionIDs = append(savedQuestionIDs, savedQ.ID)
 	}
 	for _, qid := range sortedMapKeysInt32(usageDec) {
 		if lq, ok := lockedPoolByID[qid]; ok {
@@ -275,6 +179,74 @@ func (w *ExtractPaperWorker) persistExtractedPaperTx(
 		}
 	}
 
+	// Stage 3 writes/deletes: paper_items in COLLATE "C" ASC order (BEFORE paper_questions!).
+	plansBySlot := make([]*plannedExtractRow, len(plans))
+	for i := range plans {
+		plansBySlot[i] = &plans[i]
+	}
+	sort.Slice(plansBySlot, func(i, j int) bool { return plansBySlot[i].slotID < plansBySlot[j].slotID })
+	for _, pl := range plansBySlot {
+		if err := qtx.UpsertPaperItem(ctx, sqlcgen.UpsertPaperItemParams{
+			ID: pl.slotID, PaperID: live.ID, QuestionID: pl.resolvedQID, OwnerID: live.OwnerID,
+			OrderIndex: int32(pl.orderIdx), No: pl.row.No, MaxScore: pl.row.MaxScore,
+			CreatedAt: pl.prevCreatedAt, UpdatedAt: stamp,
+		}); err != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, fmt.Errorf("upsert paper_item %s: %w", pl.row.No, err)
+		}
+	}
+	for _, id := range sortedSetKeys(removedItemSet) {
+		if err := qtx.DeletePaperItemByID(ctx, id); err != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, err
+		}
+	}
+
+	// Stage 4 writes/deletes: paper_questions in COLLATE "C" ASC order.
+	latexRows := make([]figsql.ListPaperQuestionsByPaperIDRow, len(plans))
+	for _, pl := range plansBySlot {
+		qidPtr := pl.resolvedQID
+		row := pl.row
+		savedPQ, err := qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
+			ID: pl.slotID, PaperID: live.ID, OwnerID: live.OwnerID, QuestionID: &qidPtr,
+			OrderIndex: int32(pl.orderIdx), No: row.No, Kind: row.Kind, MaxScore: row.MaxScore,
+			StemLatex: row.StemLatex, OptionsJson: pl.optsJSONRaw, StructuredOptions: pl.structOptsRaw,
+			OptionLayout: pl.optLayout, Parts: pl.partsRaw, AnswerLatex: row.AnswerLatex,
+			AnalysisLatex: row.AnalysisLatex, AnswerSource: row.AnswerSource, FigureKind: row.FigureKind,
+			DiagramSpec: pl.diagSpecRaw, FigureSvg: row.FigureSvg, FigureTikz: row.FigureTikz,
+			FigureCaption: row.FigureCaption, FigureImageKey: pl.stemFigKey, FigureMode: pl.figMode,
+			KnowledgePoints: pl.kpsRaw, Rubric: pl.rubricRaw, NormalizedText: row.NormalizedText,
+			EmbeddingSpace: "", CreatedAt: pl.prevCreatedAt, UpdatedAt: stamp,
+		})
+		if err != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, fmt.Errorf("upsert paper_question %s: %w", row.No, err)
+		}
+		latexRows[pl.orderIdx] = figsql.ListPaperQuestionsByPaperIDRow{
+			ID: savedPQ.ID, OrderIndex: savedPQ.OrderIndex, No: savedPQ.No,
+			StemLatex: savedPQ.StemLatex, OptionsJson: savedPQ.OptionsJson,
+			StructuredOptions: savedPQ.StructuredOptions, OptionLayout: savedPQ.OptionLayout,
+			Parts: savedPQ.Parts, AnswerLatex: savedPQ.AnswerLatex, AnalysisLatex: savedPQ.AnalysisLatex,
+			FigureTikz: savedPQ.FigureTikz, FigureCaption: savedPQ.FigureCaption,
+		}
+	}
+	for _, id := range sortedSetKeys(removedPQSet) {
+		if err := qtx.DeletePaperQuestionByID(ctx, id); err != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, err
+		}
+	}
+
+	// Stage 5: spatial_regions sync + stale cleanup (including resolvedQID != slotID legacy targets).
+	for _, pl := range plansBySlot {
+		if err := persistQuestionSpatialRegionsTx(ctx, qtx, pl.slotID, pl.row, docPageIDByIndex, pl.stemFigKey, pl.stemAudit, pl.partCrops, pl.optCrops, stamp); err != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, err
+		}
+	}
+	if len(dropSpatialSet) > 0 {
+		if err := qtx.DeleteSpatialRegionsForTargetsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsForTargetsOnPaperParams{
+			OwnerID: live.ID, Column2: sortedSetKeys(dropSpatialSet),
+		}); err != nil {
+			return sqlcgen.CompletePaperExtractionRow{}, 0, err
+		}
+	}
+
 	fullLatex := figures.RenderPaperFullLatex(live.Title, latexRows)
 	completed, err := qtx.CompletePaperExtraction(ctx, sqlcgen.CompletePaperExtractionParams{
 		ID: live.ID, PageCount: int32(len(pages)), ProgressText: "提取完成", FullLatex: fullLatex, UpdatedAt: stamp,
@@ -283,12 +255,9 @@ func (w *ExtractPaperWorker) persistExtractedPaperTx(
 		return sqlcgen.CompletePaperExtractionRow{}, 0, err
 	}
 
-	// Atomically enqueue index_vectors River job inside the SAME DB transaction!
 	if w.RiverClient != nil && len(savedQuestionIDs) > 0 {
 		if _, err := w.RiverClient.InsertTx(ctx, tx, queue.IndexVectorsArgs{
-			QuestionIDs: savedQuestionIDs,
-			PaperID:     live.ID,
-			OwnerID:     live.OwnerID,
+			QuestionIDs: savedQuestionIDs, PaperID: live.ID, OwnerID: live.OwnerID,
 		}, nil); err != nil {
 			return sqlcgen.CompletePaperExtractionRow{}, 0, fmt.Errorf("enqueue index_vectors tx: %w", err)
 		}

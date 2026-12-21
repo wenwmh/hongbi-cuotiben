@@ -22,19 +22,47 @@ import (
 )
 
 const (
-	DocxMaxBytes            = 15_000_000
-	DocxXMLMaxBytes         = 15_000_000
-	DocxRelsMaxBytes        = 2_000_000
-	DocxMaxZipEntries       = 2048
-	DocxMaxElements         = 200_000
-	DocxMaxTextChars        = 2_000_000
-	DocxMaxImages           = 60
-	DocxSingleImageMaxBytes = 5_000_000
-	DocxTotalImagesMaxBytes = 25_000_000
-	DocxMaxCompressionRatio = 200
-	docxRelImageSuffix      = "/relationships/image"
-	DocxMimeType            = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	DocxMaxBytes                 = 15_000_000
+	DocxXMLMaxBytes              = 15_000_000
+	DocxRelsMaxBytes             = 2_000_000
+	DocxTotalInflatedMaxBytes    = 32_000_000
+	DocxMaxZipEntries            = 2048
+	DocxMaxElements              = 200_000
+	DocxMaxXMLDepth              = 64
+	DocxMaxFormulaBytes          = 100_000
+	DocxMaxTextChars             = 2_000_000
+	DocxMaxImages                = 60
+	DocxMaxImageAttempts         = 100
+	DocxSingleImageMaxBytes      = 5_000_000
+	DocxTotalImagesMaxBytes      = 25_000_000
+	DocxMaxImageDim              = 4096
+	DocxMaxImagePixels           = 8_000_000
+	DocxMaxCompressionRatio      = 200
+	DocxCompressionRatioMinBytes = 64_000
+	docxRelImageSuffix           = "/relationships/image"
+	DocxMimeType                 = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 )
+
+type docxInflateBudget struct {
+	remaining int64
+}
+
+var (
+	errDocxBudgetExceeded = errors.New("docx zip inflated byte budget exceeded")
+	errDocxEncodeTooLarge = errors.New("docx encoded image exceeds size budget")
+)
+
+type limitedBufferWriter struct {
+	buf   *bytes.Buffer
+	limit int64
+}
+
+func (w *limitedBufferWriter) Write(p []byte) (int, error) {
+	if int64(w.buf.Len())+int64(len(p)) > w.limit {
+		return 0, errDocxEncodeTooLarge
+	}
+	return w.buf.Write(p)
+}
 
 // DocxExtractedImage matches /api/tools/parse-docx images[] contract.
 type DocxExtractedImage struct {
@@ -88,14 +116,15 @@ func ParseDocxNative(raw []byte) (*DocxExtractResult, error) {
 	if !ok {
 		return nil, errors.New("missing word/document.xml")
 	}
-	xmlBytes, err := readZipFileBounded(docFile, DocxXMLMaxBytes)
+	budget := &docxInflateBudget{remaining: DocxTotalInflatedMaxBytes}
+	xmlBytes, err := readZipFileBounded(docFile, DocxXMLMaxBytes, budget)
 	if err != nil {
 		return nil, err
 	}
 
 	var rels map[string]docxRelEntry
 	if relsFile, hasRels := fileByName["word/_rels/document.xml.rels"]; hasRels {
-		relsBytes, rerr := readZipFileBounded(relsFile, DocxRelsMaxBytes)
+		relsBytes, rerr := readZipFileBounded(relsFile, DocxRelsMaxBytes, budget)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -105,14 +134,26 @@ func ParseDocxNative(raw []byte) (*DocxExtractResult, error) {
 		}
 	}
 
-	return parseDocxXMLSafe(xmlBytes, fileByName, rels)
+	return parseDocxXMLSafe(xmlBytes, fileByName, rels, budget)
 }
 
-func readZipFileBounded(f *zip.File, maxBytes int64) ([]byte, error) {
-	if f.UncompressedSize64 > uint64(maxBytes) {
-		return nil, errors.New("zip entry exceeds uncompressed byte budget")
+func readZipFileBounded(f *zip.File, maxBytes int64, budget *docxInflateBudget) ([]byte, error) {
+	limit := maxBytes
+	if budget != nil {
+		if budget.remaining <= 0 {
+			return nil, errDocxBudgetExceeded
+		}
+		if budget.remaining < limit {
+			limit = budget.remaining
+		}
 	}
-	if f.CompressedSize64 > 0 && f.UncompressedSize64/f.CompressedSize64 > DocxMaxCompressionRatio && f.UncompressedSize64 > 1_000_000 {
+	if f.UncompressedSize64 > uint64(limit) {
+		return nil, errDocxBudgetExceeded
+	}
+	if f.CompressedSize64 == 0 && f.UncompressedSize64 > 0 {
+		return nil, errors.New("zip entry has zero compressed size")
+	}
+	if f.UncompressedSize64 > DocxCompressionRatioMinBytes && f.CompressedSize64 > 0 && f.UncompressedSize64/f.CompressedSize64 > DocxMaxCompressionRatio {
 		return nil, errors.New("zip bomb compression ratio exceeded")
 	}
 	rc, err := f.Open()
@@ -120,14 +161,20 @@ func readZipFileBounded(f *zip.File, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	if budget != nil {
+		budget.remaining -= int64(len(data))
+	}
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, errors.New("zip entry decompressed stream exceeds budget")
+	if int64(len(data)) > limit {
+		return nil, errDocxBudgetExceeded
 	}
-	if f.CompressedSize64 > 0 && uint64(len(data))/f.CompressedSize64 > DocxMaxCompressionRatio && len(data) > 1_000_000 {
+	if len(data) > 0 && f.CompressedSize64 == 0 {
+		return nil, errors.New("zip entry has zero compressed size")
+	}
+	if len(data) > DocxCompressionRatioMinBytes && uint64(len(data))/f.CompressedSize64 > DocxMaxCompressionRatio {
 		return nil, errors.New("zip bomb ratio exceeded after inflate")
 	}
 	return data, nil
@@ -198,7 +245,10 @@ func parseDocxRelsSafe(relsBytes []byte) (map[string]docxRelEntry, error) {
 				if nerr != nil {
 					return nil, nerr
 				}
-				rels[rid] = docxRelEntry{target: normTarget, isImageRel: true}
+				rels[rid] = docxRelEntry{
+					target:     normTarget,
+					isImageRel: strings.HasPrefix(normTarget, "word/media/"),
+				}
 			} else {
 				rels[rid] = docxRelEntry{target: target, isImageRel: false}
 			}
@@ -207,39 +257,50 @@ func parseDocxRelsSafe(relsBytes []byte) (map[string]docxRelEntry, error) {
 	return rels, nil
 }
 
-func extractDocxImage(zf *zip.File, zipPath string, nextIdx int, totalBytes int64) (*DocxExtractedImage, int64, bool) {
+func extractDocxImage(zf *zip.File, zipPath string, nextIdx int, totalBytes int64, budget *docxInflateBudget) (*DocxExtractedImage, int64, bool, error) {
 	if zf == nil {
-		return nil, 0, true
+		return nil, 0, true, nil
 	}
 	ext := strings.ToLower(path.Ext(zipPath))
 	if ext == ".wmf" || ext == ".emf" || ext == ".svg" || ext == ".eps" {
-		return nil, 0, true
+		return nil, 0, true, nil
 	}
-	raw, err := readZipFileBounded(zf, DocxSingleImageMaxBytes)
-	if err != nil || int64(len(raw)) == 0 || totalBytes+int64(len(raw)) > DocxTotalImagesMaxBytes {
-		return nil, 0, true
-	}
-	img, err := assets.DecodeImageBounded(raw, assets.MaxDecodeImageDim, assets.MaxAuditImagePixels)
+	raw, err := readZipFileBounded(zf, DocxSingleImageMaxBytes, budget)
 	if err != nil {
-		return nil, 0, true
+		if errors.Is(err, errDocxBudgetExceeded) || strings.Contains(err.Error(), "zip bomb") || strings.Contains(err.Error(), "zero compressed size") {
+			return nil, 0, false, err
+		}
+		return nil, 0, true, nil
+	}
+	if int64(len(raw)) == 0 || totalBytes+int64(len(raw)) > DocxTotalImagesMaxBytes {
+		return nil, 0, true, nil
+	}
+	img, err := assets.DecodeImageBounded(raw, DocxMaxImageDim, DocxMaxImagePixels)
+	if err != nil {
+		return nil, 0, true, nil
 	}
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
 	if w <= 0 || h <= 0 {
-		return nil, 0, true
+		return nil, 0, true, nil
 	}
 	outBytes := raw
 	mime, _, ok := assets.SniffAllowedUpload(raw)
 	if !ok || (mime != "image/png" && mime != "image/jpeg" && mime != "image/webp") {
+		encodeLimit := int64(DocxSingleImageMaxBytes)
+		if rem := int64(DocxTotalImagesMaxBytes) - totalBytes; rem < encodeLimit {
+			encodeLimit = rem
+		}
+		if encodeLimit <= 0 {
+			return nil, 0, true, nil
+		}
 		var buf bytes.Buffer
-		if err := png.Encode(&buf, img); err != nil {
-			return nil, 0, true
+		lw := &limitedBufferWriter{buf: &buf, limit: encodeLimit}
+		if err := png.Encode(lw, img); err != nil {
+			return nil, 0, true, nil
 		}
 		outBytes = buf.Bytes()
 		mime = "image/png"
-		if int64(len(outBytes)) > DocxSingleImageMaxBytes || totalBytes+int64(len(outBytes)) > DocxTotalImagesMaxBytes {
-			return nil, 0, true
-		}
 	}
 	_ = image.Point{}
 	return &DocxExtractedImage{
@@ -249,5 +310,5 @@ func extractDocxImage(zf *zip.File, zipPath string, nextIdx int, totalBytes int6
 		Width:    w,
 		Height:   h,
 		Filename: path.Base(zipPath),
-	}, int64(len(outBytes)), false
+	}, int64(len(outBytes)), false, nil
 }
