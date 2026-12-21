@@ -5,6 +5,6 @@ WORKDIR /app
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
-COPY app.py math_worker.py diagram.py ./
+COPY app.py math_worker.py diagram.py scene_ir.py emit_svg.py emit_tikz.py compute_fs.py server.py ./
 USER 10001:10001
-CMD ["/app/.venv/bin/uvicorn","app:app","--host","0.0.0.0","--port","8010","--limit-concurrency","8"]
+CMD ["/app/.venv/bin/python","server.py","--host","0.0.0.0","--port","8010","--limit-concurrency","64"]

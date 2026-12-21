@@ -1,52 +1,85 @@
-"""Deterministic, sandboxed mathematical diagram compiler (SVG + TikZ).
+"""Deterministic, sandboxed mathematical diagram compiler (SceneGraph IR -> SVG + TikZ).
 
 Supports four declarative scene kinds:
-- geometry: plane/wireframe geometry with topological point construction,
-  right-angle squares, angle marks, shaded polygons, collision-free vertex labels
+- geometry: plane/wireframe geometry with topological point construction
+  (including on_extension and tangent_point), deterministic non-degeneracy
+  validation, right-angle squares, angle marks, shaded polygons, and
+  collision-free vertex labels
 - function_plot: Cartesian axes, grids, AST-sandboxed curves with asymptote
-  discontinuity breaking, and optional geometric overlays
+  discontinuity breaking, Liang-Barsky clipping, and geometric overlays
 - chart: bar, pie, bar_and_pie dual charts, and line charts
-- number_line: number lines with open/closed points and inequality intervals
+- number_line: number lines with open/closed points and staggered intervals
 
-All emitted SVG tags and attributes strictly obey @hongbi/grading-core's
-sanitizeSvg whitelist (no <style>, <pattern>, <script>, or external URLs).
+All kinds compile into a single immutable SceneGraph IR (scene_ir.py) consumed
+verbatim by emit_svg.py and emit_tikz.py to guarantee 100% dual-backend parity.
 """
 
 from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
-import html
 import math
 import re
 from typing import Any
 
 import numpy as np
 
-# ── Academic Visual Palette ──────────────────────────────────────────────────
-
-STROKE_MAIN = '#0F172A'
-STROKE_AUX = '#334155'
-STROKE_CURVE = '#16324F'
-STROKE_GRID = '#E2E8F0'
-STROKE_AXIS = '#1E293B'
-FILL_SHADE = '#CBD5E1'
-STROKE_HATCH = '#94A3B8'
-TEXT_COLOR = '#0F172A'
-TEXT_MUTED = '#475569'
-FONT_MATH = 'Georgia, Times New Roman, serif'
-FONT_UI = 'sans-serif'
-
-CHART_PALETTE = (
-    '#16324F',
-    '#2B5B84',
-    '#4A7C9B',
-    '#64748B',
-    '#94A3B8',
-    '#CBD5E1',
-    '#334155',
-    '#0F172A',
+from emit_svg import emit_svg
+from emit_tikz import emit_tikz
+from scene_ir import (
+    CHART_PALETTE,
+    EPS,
+    FILL_SHADE,
+    FONT_MATH,
+    FONT_UI,
+    MAX_SVG_CHARS,
+    STROKE_AUX,
+    STROKE_AXIS,
+    STROKE_CURVE,
+    STROKE_GRID,
+    STROKE_MAIN,
+    TEXT_COLOR,
+    TEXT_MUTED,
+    ArcPrim,
+    CirclePrim,
+    ClipRect,
+    DegenerateGeometryError,
+    DiagramSpecError,
+    EllipsePrim,
+    NamedCoord,
+    PointDotPrim,
+    PolygonPrim,
+    PolylinePrim,
+    RectPrim,
+    RichTextIR,
+    SceneGraph,
+    ScenePrimitive,
+    SectorPrim,
+    SegmentPrim,
+    TextPrim,
+    TickMarkPrim,
+    UnsupportedDiagramError,
+    clip_polyline_rect,
+    clip_segment_rect,
+    fmt_num_label,
+    parse_rich_text,
+    safe_color,
 )
+
+__all__ = [
+    'DegenerateGeometryError',
+    'DiagramSpecError',
+    'RichTextIR',
+    'SceneGraph',
+    'UnsupportedDiagramError',
+    '_solve_points',
+    'build_scene',
+    'parse_rich_text',
+    'render_diagram',
+    'safe_eval_expr',
+]
+
+# ── Compiler Budgets & Validation Patterns ───────────────────────────────────
 
 MAX_EXPR_LEN = 200
 MAX_AST_NODES = 80
@@ -66,28 +99,63 @@ MAX_TICKS = 40
 MAX_INTERVALS = 16
 MAX_CHART_ITEMS = 24
 MAX_CHART_SERIES = 8
-MAX_HATCH_LINES = 240
 MAX_COORD_ABS = 1_000_000.0
-MAX_SVG_CHARS = 95_000
-EPS = 1e-9
 
 _CTRL_CHAR_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 _POINT_ID_RE = re.compile(r"^[A-Za-z0-9_']{1,24}$")
-_SUBSCRIPT_RE = re.compile(r'(?<=[^\s_])(?:_\{([^{}]+)\}|_([A-Za-z0-9]))')
 
+_UNSUPPORTED_KINDS: frozenset[str] = frozenset(
+    {
+        'unsupported',
+        'fallback',
+        'fallback_image',
+        'box_plot',
+        'boxplot',
+        'box',
+        'scatter',
+        'scatter_plot',
+        'histogram',
+        'stem_leaf',
+        'stem_and_leaf',
+        '3d',
+        'solid_3d',
+        '3d_shaded',
+        '3d_geometry',
+        'circuit',
+        'circuit_diagram',
+        'schematic',
+        'multi_panel',
+        'composite',
+        'table_and_chart',
+        'table',
+    }
+)
 
-class DiagramSpecError(ValueError):
-    """Actionable 422-safe validation or geometry solver error."""
-
-    def __init__(self, message: str):
-        clean = ' '.join(str(message).split())
-        if len(clean) > 195:
-            clean = clean[:192] + '...'
-        super().__init__(clean)
+_UNSUPPORTED_CHART_TYPES: frozenset[str] = frozenset(
+    {
+        'box_plot',
+        'boxplot',
+        'box',
+        'box_and_pie',
+        'scatter',
+        'scatter_plot',
+        'histogram',
+        'stem_leaf',
+        'stem_and_leaf',
+        'radar',
+        'bubble',
+        'heatmap',
+        'violin',
+        'table',
+        'multi',
+        'multi_panel',
+        'triple',
+    }
+)
 
 
 def _validate_no_control_chars(obj: Any, path: str = 'spec') -> None:
-    """Reject illegal XML 1.0 control characters anywhere in the spec (e.g. unescaped \\f or \\b)."""
+    """Reject illegal XML 1.0 control characters anywhere in the spec."""
     if isinstance(obj, str):
         if _CTRL_CHAR_RE.search(obj):
             raise DiagramSpecError(
@@ -102,76 +170,6 @@ def _validate_no_control_chars(obj: Any, path: str = 'spec') -> None:
     elif isinstance(obj, list):
         for i, item in enumerate(obj):
             _validate_no_control_chars(item, f'{path}[{i}]')
-
-
-def _xml_esc(text: str) -> str:
-    clean = _CTRL_CHAR_RE.sub('', str(text))
-    return html.escape(clean, quote=True)
-
-
-def _tikz_esc_text(text: str) -> str:
-    """Escape text for safe inclusion inside a TikZ text node {...}."""
-    s = _CTRL_CHAR_RE.sub('', str(text)).replace('\r', ' ').replace('\n', ' ')
-    repl = {
-        '\\': r'\textbackslash{}',
-        '{': r'\{',
-        '}': r'\}',
-        '%': r'\%',
-        '#': r'\#',
-        '&': r'\&',
-        '$': r'\$',
-        '_': r'\_',
-        '^': r'\^{}',
-        '~': r'\~{}',
-    }
-    return ''.join(repl.get(ch, ch) for ch in s)
-
-
-def _tikz_esc_math(text: str) -> str:
-    """Escape text for safe inclusion inside TikZ math delimiters $...$."""
-    s = _CTRL_CHAR_RE.sub('', str(text)).replace('\r', ' ').replace('\n', ' ').strip()
-    if len(s) >= 2 and s.startswith('$') and s.endswith('$'):
-        s = s[1:-1].strip()
-    repl = {
-        '\\': r'\textbackslash ',
-        '%': r'\%',
-        '#': r'\#',
-        '&': r'\&',
-        '$': r'\$',
-        '{': r'\{',
-        '}': r'\}',
-        '~': r'\~{}',
-    }
-    return ''.join(repl.get(ch, ch) for ch in s)
-
-
-def _tikz_esc_comment(text: str) -> str:
-    return _CTRL_CHAR_RE.sub('', str(text)).replace('\r', ' ').replace('\n', ' ').strip()
-
-
-def _fmt(v: float) -> str:
-    if abs(v) < 1e-9:
-        v = 0.0
-    s = f'{v:.2f}'
-    if '.' in s:
-        s = s.rstrip('0').rstrip('.')
-    return '0' if s == '-0' else s
-
-
-def _fmt_num_label(v: float) -> str:
-    if abs(v - round(v)) < 1e-6:
-        return str(int(round(v)))
-    s = f'{v:.2f}'.rstrip('0').rstrip('.')
-    return '0' if s == '-0' else s
-
-
-def _safe_color(raw: Any, default: str) -> str:
-    if not isinstance(raw, str):
-        return default
-    c = raw.strip()
-    if len(c) in (4, 7) and c.startswith('#') and all(ch in '0123456789abcdefABCDEF' for ch in c[1:]):
-        return c
-    return default
 
 
 def _as_finite_float(val: Any, name: str, *, max_abs: float = MAX_COORD_ABS) -> float:
@@ -341,8 +339,6 @@ def safe_eval_expr(expr: str, x_vals: np.ndarray, *, allow_x: bool = True) -> np
                 finite_exp = right[np.isfinite(right)]
                 if finite_exp.size > 0 and float(np.max(np.abs(finite_exp))) > MAX_EXPONENT:
                     raise DiagramSpecError(f'ExpressionError: exponent magnitude exceeds {int(MAX_EXPONENT)}')
-                # Handle constant odd-denominator rational powers (e.g. x**(1/3), x**(2/3))
-                # on the real negative branch without complex promotion.
                 if finite_exp.size > 0 and float(np.max(finite_exp) - np.min(finite_exp)) < 1e-12:
                     exp_val = float(finite_exp[0])
                     matched_pq: tuple[int, int] | None = None
@@ -372,282 +368,47 @@ def safe_eval_expr(expr: str, x_vals: np.ndarray, *, allow_x: bool = True) -> np
     return np.asarray(result, dtype=np.float64)
 
 
-# ── Shared SVG Helpers ───────────────────────────────────────────────────────
+# ── Capability Boundary & Refusal Gate ───────────────────────────────────────
 
-def _render_math_text_svg(
-    x: float,
-    y: float,
-    label: str,
-    *,
-    font_size: float = 14.0,
-    anchor: str = 'middle',
-    baseline: str = 'central',
-    fill: str = TEXT_COLOR,
-    font_family: str = FONT_MATH,
-    font_weight: str | None = None,
-) -> str:
-    """Render math text with safe subscript support (e.g. P_1(2, 3), A_1B_1, P_{12})."""
-    clean = str(label).strip()
-    if not clean:
-        return ''
-    weight_attr = f' font-weight="{font_weight}"' if font_weight else ''
+def _check_capability_gate(spec: dict[str, Any]) -> str:
+    """Enforce deterministic out-of-scope refusal before solving or rendering."""
+    if spec.get('supported') is False:
+        reason = str(spec.get('reason') or 'diagram explicitly marked unsupported').strip()
+        raise UnsupportedDiagramError(reason)
 
-    matches = list(_SUBSCRIPT_RE.finditer(clean))
-    if matches:
-        sub_size = max(9.0, font_size * 0.72)
-        parts: list[str] = []
-        pos = 0
-        need_reset = False
-        for m in matches:
-            pre = clean[pos : m.start()]
-            if pre:
-                if need_reset:
-                    parts.append(f'<tspan dy="-3">{_xml_esc(pre)}</tspan>')
-                    need_reset = False
-                else:
-                    parts.append(_xml_esc(pre))
-            sub_txt = m.group(1) if m.group(1) is not None else m.group(2)
-            dy_sub = '0' if need_reset else '3'
-            parts.append(f'<tspan dy="{dy_sub}" font-size="{_fmt(sub_size)}">{_xml_esc(sub_txt)}</tspan>')
-            need_reset = True
-            pos = m.end()
-        tail = clean[pos:]
-        if tail:
-            parts.append(f'<tspan dy="-3">{_xml_esc(tail)}</tspan>')
-        return (
-            f'<text x="{_fmt(x)}" y="{_fmt(y)}" text-anchor="{anchor}" '
-            f'dominant-baseline="{baseline}" font-family="{font_family}" '
-            f'font-size="{_fmt(font_size)}" fill="{fill}"{weight_attr}>'
-            f'{"".join(parts)}</text>'
+    if spec.get('has_3d_shading') is True or spec.get('is_3d_shaded') is True:
+        raise UnsupportedDiagramError('3D shaded solid rendering is outside 2D vector compiler scope')
+    if str(spec.get('projection') or '').strip().lower() in ('3d_shaded', '3d_solid', 'perspective_3d'):
+        raise UnsupportedDiagramError('3D shaded projection is outside 2D vector compiler scope')
+    if spec.get('circuit_elements') or spec.get('components'):
+        raise UnsupportedDiagramError('circuit schematic rendering is outside vector compiler scope')
+    if spec.get('box_plot') is not None or spec.get('boxplot') is not None:
+        raise UnsupportedDiagramError('box_plot is outside supported chart types')
+
+    for multi_key in ('subplots', 'panels', 'charts'):
+        val = spec.get(multi_key)
+        if isinstance(val, list) and len(val) > 2:
+            raise UnsupportedDiagramError(f'multi-panel layout with {len(val)} (>2) subplots is unsupported')
+
+    raw_kind = str(spec.get('kind') or '').strip()
+    kind_lower = raw_kind.lower()
+    if kind_lower in _UNSUPPORTED_KINDS:
+        reason = str(spec.get('reason') or f"diagram kind '{raw_kind}' is unsupported").strip()
+        raise UnsupportedDiagramError(reason)
+
+    if raw_kind == 'chart':
+        raw_ct = str(spec.get('chart_type', 'bar')).strip()
+        if raw_ct.lower() in _UNSUPPORTED_CHART_TYPES:
+            raise UnsupportedDiagramError(f"chart_type '{raw_ct}' is unsupported; fall back to original image")
+
+    if raw_kind not in ('geometry', 'function_plot', 'chart', 'number_line'):
+        raise DiagramSpecError(
+            f"SpecError: unsupported diagram kind '{raw_kind}' (expected geometry, function_plot, chart, or number_line)"
         )
-
-    return (
-        f'<text x="{_fmt(x)}" y="{_fmt(y)}" text-anchor="{anchor}" '
-        f'dominant-baseline="{baseline}" font-family="{font_family}" '
-        f'font-size="{_fmt(font_size)}" fill="{fill}"{weight_attr}>'
-        f'{_xml_esc(clean)}</text>'
-    )
+    return raw_kind
 
 
-def _clip_segment_rect(
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-    xmin: float,
-    ymin: float,
-    xmax: float,
-    ymax: float,
-) -> tuple[float, float, float, float] | None:
-    """Liang-Barsky exact 2D segment-to-rectangle clipping."""
-    dx = x2 - x1
-    dy = y2 - y1
-    t0, t1 = 0.0, 1.0
-    for p, q in (
-        (-dx, x1 - xmin),
-        (dx, xmax - x1),
-        (-dy, y1 - ymin),
-        (dy, ymax - y1),
-    ):
-        if abs(p) < 1e-12:
-            if q < 0.0:
-                return None
-        else:
-            r = q / p
-            if p < 0.0:
-                if r > t1:
-                    return None
-                if r > t0:
-                    t0 = r
-            else:
-                if r < t0:
-                    return None
-                if r < t1:
-                    t1 = r
-    return (x1 + t0 * dx, y1 + t0 * dy, x1 + t1 * dx, y1 + t1 * dy)
-
-
-def _clip_polyline_rect(
-    pts_px: list[tuple[float, float]],
-    xmin: float,
-    ymin: float,
-    xmax: float,
-    ymax: float,
-) -> list[list[tuple[float, float]]]:
-    """Clip a polyline against an axis-aligned rectangle via Liang-Barsky, splitting on exits."""
-    if len(pts_px) < 2:
-        return []
-    out: list[list[tuple[float, float]]] = []
-    cur: list[tuple[float, float]] = []
-    for (x1, y1), (x2, y2) in zip(pts_px, pts_px[1:]):
-        clipped = _clip_segment_rect(x1, y1, x2, y2, xmin, ymin, xmax, ymax)
-        if clipped is None:
-            if len(cur) >= 2:
-                out.append(cur)
-            cur = []
-            continue
-        cx1, cy1, cx2, cy2 = clipped
-        if not cur:
-            cur = [(cx1, cy1), (cx2, cy2)]
-        else:
-            lx, ly = cur[-1]
-            if math.hypot(cx1 - lx, cy1 - ly) <= 1e-3:
-                if math.hypot(cx2 - lx, cy2 - ly) > 1e-4:
-                    cur.append((cx2, cy2))
-            else:
-                if len(cur) >= 2:
-                    out.append(cur)
-                cur = [(cx1, cy1), (cx2, cy2)]
-    if len(cur) >= 2:
-        out.append(cur)
-    return out
-
-
-def _clip_polygon_rect(
-    pts: list[tuple[float, float]],
-    xmin: float,
-    ymin: float,
-    xmax: float,
-    ymax: float,
-) -> list[tuple[float, float]]:
-    """Sutherland-Hodgman exact polygon clipping against an axis-aligned rectangle."""
-    if len(pts) < 3:
-        return []
-
-    def clip_edge(
-        poly: list[tuple[float, float]],
-        inside_fn: Any,
-        intersect_fn: Any,
-    ) -> list[tuple[float, float]]:
-        if not poly:
-            return []
-        res: list[tuple[float, float]] = []
-        s = poly[-1]
-        s_in = inside_fn(s)
-        for e in poly:
-            e_in = inside_fn(e)
-            if e_in:
-                if not s_in:
-                    res.append(intersect_fn(s, e))
-                res.append(e)
-            elif s_in:
-                res.append(intersect_fn(s, e))
-            s, s_in = e, e_in
-        return res
-
-    def ix_x(a: tuple[float, float], b: tuple[float, float], x_edge: float) -> tuple[float, float]:
-        dx = b[0] - a[0]
-        if abs(dx) < 1e-12:
-            return (x_edge, a[1])
-        t = (x_edge - a[0]) / dx
-        return (x_edge, a[1] + t * (b[1] - a[1]))
-
-    def ix_y(a: tuple[float, float], b: tuple[float, float], y_edge: float) -> tuple[float, float]:
-        dy = b[1] - a[1]
-        if abs(dy) < 1e-12:
-            return (a[0], y_edge)
-        t = (y_edge - a[1]) / dy
-        return (a[0] + t * (b[0] - a[0]), y_edge)
-
-    clipped = list(pts)
-    clipped = clip_edge(clipped, lambda p: p[0] >= xmin, lambda a, b: ix_x(a, b, xmin))
-    clipped = clip_edge(clipped, lambda p: p[0] <= xmax, lambda a, b: ix_x(a, b, xmax))
-    clipped = clip_edge(clipped, lambda p: p[1] >= ymin, lambda a, b: ix_y(a, b, ymin))
-    clipped = clip_edge(clipped, lambda p: p[1] <= ymax, lambda a, b: ix_y(a, b, ymax))
-    return clipped
-
-
-def _shaded_polygon_svg(
-    pts_px: list[tuple[float, float]],
-    *,
-    clip_rect: tuple[float, float, float, float],
-    stroke_mode: str = 'none',
-    stroke_color: str = STROKE_MAIN,
-) -> str:
-    """Render a softly shaded + analytically clipped 45-deg hatched polygon (ZERO <clipPath>!)."""
-    rx0, ry0, rx1, ry1 = clip_rect
-    clipped_poly = _clip_polygon_rect(pts_px, rx0, ry0, rx1, ry1)
-    if len(clipped_poly) < 3:
-        return ''
-
-    pts_str = ' '.join(f'{_fmt(x)},{_fmt(y)}' for x, y in clipped_poly)
-    c_vals = [x + y for x, y in clipped_poly]
-    c_min, c_max = min(c_vals), max(c_vals)
-    c_span = c_max - c_min
-
-    hatch_lines: list[str] = []
-    if c_span > 1.0:
-        step = 8.0
-        if c_span / step > MAX_HATCH_LINES:
-            step = c_span / float(MAX_HATCH_LINES)
-        n_edges = len(clipped_poly)
-        cur_c = c_min + 0.5 * step
-        line_count = 0
-        while cur_c < c_max - 1e-6 and line_count < MAX_HATCH_LINES:
-            xs_hits: list[tuple[float, float]] = []
-            for i in range(n_edges):
-                x1, y1 = clipped_poly[i]
-                x2, y2 = clipped_poly[(i + 1) % n_edges]
-                f1 = x1 + y1 - cur_c
-                f2 = x2 + y2 - cur_c
-                if (f1 <= 0.0 < f2) or (f2 <= 0.0 < f1):
-                    t = -f1 / (f2 - f1)
-                    xs_hits.append((x1 + t * (x2 - x1), y1 + t * (y2 - y1)))
-            if len(xs_hits) >= 2:
-                xs_hits.sort(key=lambda p: p[0])
-                for j in range(0, len(xs_hits) - 1, 2):
-                    p0, p1 = xs_hits[j], xs_hits[j + 1]
-                    if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) >= 0.8:
-                        hatch_lines.append(
-                            f'<line x1="{_fmt(p0[0])}" y1="{_fmt(p0[1])}" '
-                            f'x2="{_fmt(p1[0])}" y2="{_fmt(p1[1])}" '
-                            f'stroke="{STROKE_HATCH}" stroke-width="0.85" stroke-opacity="0.55" />'
-                        )
-            cur_c += step
-            line_count += 1
-
-    stroke_attr = 'stroke="none"'
-    if stroke_mode == 'solid':
-        stroke_attr = f'stroke="{stroke_color}" stroke-width="1.6" stroke-linejoin="round"'
-    elif stroke_mode == 'dashed':
-        stroke_attr = f'stroke="{STROKE_AUX}" stroke-width="1.25" stroke-dasharray="5,4" stroke-linejoin="round"'
-
-    return (
-        f'<g>'
-        f'<polygon points="{pts_str}" fill="{FILL_SHADE}" fill-opacity="0.34" stroke="none" />'
-        f'{"".join(hatch_lines)}'
-        f'<polygon points="{pts_str}" fill="none" {stroke_attr} />'
-        f'</g>'
-    )
-
-
-def _tikz_anchor_from_screen_angle(angle_rad: float) -> str:
-    """Map SVG screen-space outward angle (y-down) to nearest TikZ label position."""
-    # Convert screen angle (y-down) to math angle (y-up)
-    deg = math.degrees(-angle_rad) % 360.0
-    if 337.5 <= deg or deg < 22.5:
-        return 'right'
-    if 22.5 <= deg < 67.5:
-        return 'above right'
-    if 67.5 <= deg < 112.5:
-        return 'above'
-    if 112.5 <= deg < 157.5:
-        return 'above left'
-    if 157.5 <= deg < 202.5:
-        return 'left'
-    if 202.5 <= deg < 247.5:
-        return 'below left'
-    if 247.5 <= deg < 292.5:
-        return 'below'
-    return 'below right'
-
-
-def _angle_diff_ccw(a: float, b: float) -> float:
-    """Positive CCW angle difference from a to b in [0, 2*pi)."""
-    return (b - a) % (2.0 * math.pi)
-
-
-# ── Geometry Point Solver ────────────────────────────────────────────────────
+# ── Geometry Point Solver & Non-Degenerate Validator ─────────────────────────
 
 @dataclass
 class _ResolvedPoint:
@@ -657,6 +418,7 @@ class _ResolvedPoint:
     label: str
     show_label: bool
     show_dot: bool
+    allow_coincident: bool = False
 
 
 def _require_point(pts: dict[str, _ResolvedPoint], pid: Any, ctx: str) -> _ResolvedPoint:
@@ -671,7 +433,7 @@ def _require_point(pts: dict[str, _ResolvedPoint], pid: Any, ctx: str) -> _Resol
 def _unit_vec(dx: float, dy: float, ctx: str) -> tuple[float, float, float]:
     length = math.hypot(dx, dy)
     if length < EPS:
-        raise DiagramSpecError(f'GeometryError: degenerate zero-length segment in {ctx}')
+        raise DegenerateGeometryError(f'GeometryError: degenerate zero-length segment in {ctx}')
     return dx / length, dy / length, length
 
 
@@ -683,12 +445,16 @@ def _intersect_lines(
     dax, day = ax2 - ax1, ay2 - ay1
     dbx, dby = bx2 - bx1, by2 - by1
     if math.hypot(dax, day) < EPS or math.hypot(dbx, dby) < EPS:
-        raise DiagramSpecError(f'GeometryError: degenerate line in {ctx}')
+        raise DegenerateGeometryError(f'GeometryError: degenerate line in {ctx}')
     denom = dax * dby - day * dbx
     if abs(denom) < EPS:
         raise DiagramSpecError(f'GeometryError: lines in {ctx} are parallel or coincident')
     t = ((bx1 - ax1) * dby - (by1 - ay1) * dbx) / denom
     return ax1 + t * dax, ay1 + t * day
+
+
+def _angle_diff_ccw(a: float, b: float) -> float:
+    return (b - a) % (2.0 * math.pi)
 
 
 def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], list[str]]:
@@ -731,6 +497,80 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
             ratio = _opt_float(item.get('ratio'), 0.5, f'{ctx}.ratio')
             x = pa.x + ratio * (pb.x - pa.x)
             y = pa.y + ratio * (pb.y - pa.y)
+        elif op == 'on_extension':
+            # Deterministic extension of segment A->B beyond B: P = B + ratio*(B-A) or B + distance*unit(B-A)
+            pa = _require_point(pts, item.get('from_pt', item.get('a', item.get('from'))), ctx)
+            pb = _require_point(pts, item.get('through_pt', item.get('b', item.get('through'))), ctx)
+            ux, uy, seg_len = _unit_vec(pb.x - pa.x, pb.y - pa.y, ctx)
+            raw_dist = item.get('distance', item.get('dist'))
+            if raw_dist is not None:
+                dist = _as_finite_float(raw_dist, f'{ctx}.distance')
+                if dist <= EPS:
+                    raise DegenerateGeometryError(f'GeometryError: degenerate {ctx} extension distance must be > 0')
+                x = pb.x + dist * ux
+                y = pb.y + dist * uy
+            else:
+                ratio = _opt_float(item.get('ratio'), 1.0, f'{ctx}.ratio')
+                if ratio <= EPS:
+                    raise DegenerateGeometryError(f'GeometryError: degenerate {ctx} extension ratio must be > 0')
+                x = pb.x + ratio * (pb.x - pa.x)
+                y = pb.y + ratio * (pb.y - pa.y)
+        elif op == 'tangent_point':
+            # Exact external tangent point from external point P to circle (center, radius/through)
+            ext_id = item.get('from_pt', item.get('p', item.get('point', item.get('external', item.get('from')))))
+            ext = _require_point(pts, ext_id, ctx)
+            center = _require_point(pts, item.get('center'), ctx)
+            if item.get('through') is not None:
+                tp = _require_point(pts, item.get('through'), ctx)
+                _, _, radius = _unit_vec(tp.x - center.x, tp.y - center.y, ctx)
+            else:
+                radius = _as_finite_float(item.get('radius'), f'{ctx}.radius')
+                if radius <= EPS:
+                    raise DegenerateGeometryError(f'GeometryError: degenerate {ctx} radius must be positive')
+            dx, dy = ext.x - center.x, ext.y - center.y
+            d = math.hypot(dx, dy)
+            if d <= radius + 1e-6:
+                raise DegenerateGeometryError(
+                    f"GeometryError: degenerate {ctx} external point '{ext.id}' is inside or on circle '{center.id}'"
+                )
+            ux, uy = dx / d, dy / d
+            cos_a = radius / d
+            sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+            # CCW and CW tangent points on circle around center relative to ray center->ext
+            t_ccw = (
+                center.x + radius * (cos_a * ux - sin_a * uy),
+                center.y + radius * (cos_a * uy + sin_a * ux),
+            )
+            t_cw = (
+                center.x + radius * (cos_a * ux + sin_a * uy),
+                center.y + radius * (cos_a * uy - sin_a * ux),
+            )
+            raw_side = item.get('side')
+            if raw_side is not None and str(raw_side).strip():
+                side = str(raw_side).strip().lower()
+                if side not in ('left', 'right', 'upper', 'lower'):
+                    raise DiagramSpecError(
+                        f"GeometryError: {ctx} side must be 'left', 'right', 'upper', or 'lower'"
+                    )
+                if side == 'upper':
+                    x, y = t_ccw if (t_ccw[1] > t_cw[1] + 1e-9 or (abs(t_ccw[1] - t_cw[1]) <= 1e-9)) else t_cw
+                elif side == 'lower':
+                    x, y = t_ccw if t_ccw[1] < t_cw[1] - 1e-9 else t_cw
+                elif side == 'left':
+                    if abs(t_ccw[0] - t_cw[0]) > 1e-9:
+                        x, y = t_ccw if t_ccw[0] < t_cw[0] else t_cw
+                    else:
+                        x, y = t_ccw
+                else:  # right
+                    if abs(t_ccw[0] - t_cw[0]) > 1e-9:
+                        x, y = t_ccw if t_ccw[0] > t_cw[0] else t_cw
+                    else:
+                        x, y = t_cw
+            else:
+                pick = _opt_int(item.get('pick'), 0, f'{ctx}.pick')
+                if pick not in (0, 1):
+                    raise DiagramSpecError(f'GeometryError: {ctx} pick must be 0 or 1')
+                x, y = t_ccw if pick == 0 else t_cw
         elif op == 'on_ray_dist':
             origin = _require_point(pts, item.get('origin'), ctx)
             through = _require_point(pts, item.get('through'), ctx)
@@ -772,7 +612,6 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
             u2x, u2y, _ = _unit_vec(p2.x - v.x, p2.y - v.y, ctx)
             bx, by = u1x + u2x, u1y + u2y
             if math.hypot(bx, by) < EPS:
-                # 180-degree straight angle: perpendicular bisector ray
                 bx, by = -u1y, u1x
             x, y = _intersect_lines(v.x, v.y, v.x + bx, v.y + by, la.x, la.y, lb.x, lb.y, ctx)
         elif op == 'rotate':
@@ -817,7 +656,6 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
             pa = _require_point(pts, item.get('a'), ctx)
             pb = _require_point(pts, item.get('b'), ctx)
             ux, uy, _ = _unit_vec(pb.x - pa.x, pb.y - pa.y, ctx)
-            # Closest point on line to center
             ocx, ocy = center.x - pa.x, center.y - pa.y
             t_mid = ocx * ux + ocy * uy
             fx, fy = pa.x + t_mid * ux, pa.y + t_mid * uy
@@ -852,8 +690,7 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
             if d > r1 + r2 + 1e-6 or d < abs(r1 - r2) - 1e-6:
                 raise DiagramSpecError(f'GeometryError: circles in {ctx} do not intersect')
             a_dist = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d)
-            h_sq = max(0.0, r1 * r1 - a_dist * a_dist)
-            h_val = math.sqrt(h_sq)
+            h_val = math.sqrt(max(0.0, r1 * r1 - a_dist * a_dist))
             mx, my = c1.x + a_dist * ux, c1.y + a_dist * uy
             pick = _opt_int(item.get('pick'), 0, f'{ctx}.pick')
             if pick not in (0, 1):
@@ -892,6 +729,7 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
             label = str(raw_label).strip()
             show_label = bool(label)
         show_dot = bool(item.get('show_dot', False))
+        allow_coincident = bool(item.get('allow_coincident', False))
 
         pts[pid] = _ResolvedPoint(
             id=pid,
@@ -900,21 +738,58 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
             label=label,
             show_label=show_label,
             show_dot=show_dot,
+            allow_coincident=allow_coincident,
         )
         order.append(pid)
 
     return pts, order
 
 
+def _validate_non_degenerate_geometry(
+    pts: dict[str, _ResolvedPoint],
+    order: list[str],
+    spec: dict[str, Any],
+    span_x: float,
+    span_y: float,
+) -> None:
+    """Enforce deterministic non-degeneracy invariants on distinct points and triangles."""
+    ref_span = max(span_x, span_y, 1.0)
+    min_pt_dist = 1e-3 * ref_span
+    for i in range(len(order)):
+        pa = pts[order[i]]
+        for j in range(i + 1, len(order)):
+            pb = pts[order[j]]
+            if pa.allow_coincident or pb.allow_coincident:
+                continue
+            if math.hypot(pa.x - pb.x, pa.y - pb.y) < min_pt_dist:
+                raise DegenerateGeometryError(
+                    f"GeometryError: degenerate coincident points '{pa.id}' and '{pb.id}' "
+                    f'(distance < 1e-3 * span)'
+                )
+
+    polygons = spec.get('polygons') or []
+    if isinstance(polygons, list):
+        min_tri_area = 1e-4 * (ref_span ** 2)
+        for idx, poly in enumerate(polygons):
+            if not isinstance(poly, dict):
+                continue
+            poly_ids = poly.get('points')
+            if isinstance(poly_ids, list) and len(poly_ids) == 3:
+                p0 = _require_point(pts, poly_ids[0], f'polygon {idx}')
+                p1 = _require_point(pts, poly_ids[1], f'polygon {idx}')
+                p2 = _require_point(pts, poly_ids[2], f'polygon {idx}')
+                area = 0.5 * abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y))
+                if area < min_tri_area:
+                    raise DegenerateGeometryError(
+                        f"GeometryError: degenerate collinear triangle ({p0.id},{p1.id},{p2.id})"
+                    )
+
+
+# ── Geometry Element -> SceneGraph Primitive Compiler ────────────────────────
+
 def _point_to_segment_dist(
-    px: float,
-    py: float,
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
+    px: float, py: float, x1: float, y1: float, x2: float, y2: float
 ) -> tuple[float, float]:
-    """Return (distance_px, raw_projection_t) from point (px, py) to segment (x1,y1)-(x2,y2)."""
     dx, dy = x2 - x1, y2 - y1
     len_sq = dx * dx + dy * dy
     if len_sq < 1e-12:
@@ -929,7 +804,6 @@ def _resolve_arc_spec(
     pts: dict[str, _ResolvedPoint],
     idx: int,
 ) -> tuple[_ResolvedPoint, float, float, float]:
-    """Resolve an arc object into (center, radius_math, start_deg, end_deg)."""
     center = _require_point(pts, arc.get('center'), f'arc {idx}')
     if arc.get('through') is not None:
         tp = _require_point(pts, arc.get('through'), f'arc {idx}')
@@ -974,7 +848,6 @@ def _compute_smart_label_positions(
     obstacle_segments: list[tuple[float, float, float, float]] | None = None,
     obstacle_circles: list[tuple[float, float, float, float]] | None = None,
 ) -> dict[str, tuple[float, float, float]]:
-    """Compute collision-avoiding screen positions (lx, ly, angle_rad) for vertex labels."""
     if not order:
         return {}
     px_map = {pid: to_px(pts[pid].x, pts[pid].y) for pid in order}
@@ -994,9 +867,7 @@ def _compute_smart_label_positions(
                 if abs(orx - ory) < 1e-3:
                     d = abs(math.hypot(x - ocx, y - ocy) - orx)
                 else:
-                    nx_e = (x - ocx) / orx
-                    ny_e = (y - ocy) / ory
-                    d = abs(math.hypot(nx_e, ny_e) - 1.0) * min(orx, ory)
+                    d = abs(math.hypot((x - ocx) / orx, (y - ocy) / ory) - 1.0) * min(orx, ory)
                 if d < best:
                     best = d
         return best
@@ -1008,7 +879,6 @@ def _compute_smart_label_positions(
             continue
         sx, sy = px_map[pid]
         raw_angles = incident_angles.get(pid, [])
-        # Deduplicate near-identical ray directions
         norm_angles = sorted(((a + math.pi) % (2.0 * math.pi)) - math.pi for a in raw_angles)
         uniq: list[float] = []
         for a in norm_angles:
@@ -1040,7 +910,6 @@ def _compute_smart_label_positions(
         lx = max(14.0, min(view_w - 14.0, sx + offset_px * math.cos(best_angle)))
         ly = max(14.0, min(view_h - 14.0, sy + offset_px * math.sin(best_angle)))
 
-        # Collision verification against all segments, axes, circles, and arcs
         if (obs_segs or obs_circs) and min_clearance(lx, ly) < 10.0:
             cand_angles = [best_angle, *gap_bisectors, *(k * (2.0 * math.pi / 16.0) - math.pi for k in range(16))]
             best_score = min_clearance(lx, ly)
@@ -1050,7 +919,6 @@ def _compute_smart_label_positions(
                     tx = max(14.0, min(view_w - 14.0, sx + rad * math.cos(ang)))
                     ty = max(14.0, min(view_h - 14.0, sy + rad * math.sin(ang)))
                     clr = min_clearance(tx, ty)
-                    # Mild penalty for colliding with already placed labels
                     for ox, oy, _ in placed.values():
                         ld = math.hypot(tx - ox, ty - oy)
                         if ld < 15.0:
@@ -1064,7 +932,6 @@ def _compute_smart_label_positions(
 
         placed[pid] = (lx, ly, best_angle)
 
-    # Light pairwise repulsion if two labels end up closer than 15px
     pids = list(placed.keys())
     for i in range(len(pids)):
         for j in range(i + 1, len(pids)):
@@ -1073,10 +940,7 @@ def _compute_smart_label_positions(
             x2, y2, a2 = placed[p2]
             dist = math.hypot(x2 - x1, y2 - y1)
             if dist < 15.0:
-                if dist < 1e-3:
-                    nx, ny = math.cos(a2), math.sin(a2)
-                else:
-                    nx, ny = (x2 - x1) / dist, (y2 - y1) / dist
+                nx, ny = (math.cos(a2), math.sin(a2)) if dist < 1e-3 else ((x2 - x1) / dist, (y2 - y1) / dist)
                 push = 0.5 * (16.0 - dist)
                 x1 = max(14.0, min(view_w - 14.0, x1 - nx * push))
                 y1 = max(14.0, min(view_h - 14.0, y1 - ny * push))
@@ -1088,7 +952,7 @@ def _compute_smart_label_positions(
     return placed
 
 
-def _render_geometry_elements(
+def _compile_geometry_primitives(
     spec: dict[str, Any],
     pts: dict[str, _ResolvedPoint],
     order: list[str],
@@ -1098,24 +962,23 @@ def _render_geometry_elements(
     view_h: float,
     *,
     scale_y: float | None = None,
-    clip_rect: tuple[float, float, float, float] | None = None,
+    clip_rect: ClipRect | None = None,
     extra_segments: list[tuple[float, float, float, float]] | None = None,
     axis_lines: tuple[float | None, float | None] = (None, None),
-) -> tuple[list[str], list[str]]:
-    """Compile geometry primitives into (body_svg, tikz_lines) without any <defs>/<clipPath>."""
+) -> tuple[list[ScenePrimitive], list[NamedCoord]]:
+    """Compile geometry spec elements into canonical SceneGraph primitives."""
     sy_eff = scale_x if scale_y is None else scale_y
     anisotropic = abs(scale_x - sy_eff) > 1e-3
-    eff_clip = clip_rect if clip_rect is not None else (0.0, 0.0, view_w, view_h)
+    eff_clip = clip_rect if clip_rect is not None else ClipRect(0.0, 0.0, view_w, view_h)
 
-    body_svg: list[str] = []
-    tikz_lines: list[str] = []
-
+    prims: list[ScenePrimitive] = []
     px_cache = {pid: to_px(pts[pid].x, pts[pid].y) for pid in order}
+    named_coords = [NamedCoord(id=pid, x=px_cache[pid][0], y=px_cache[pid][1]) for pid in order]
+
     incident_angles: dict[str, list[float]] = {pid: [] for pid in order}
     obstacle_segments: list[tuple[float, float, float, float]] = list(extra_segments or [])
     obstacle_circles: list[tuple[float, float, float, float]] = []
 
-    # Inject coordinate-axis rays for points near X or Y axis (function_plot overlays)
     x_axis_py, y_axis_px = axis_lines
     for pid in order:
         sx, sy = px_cache[pid]
@@ -1129,13 +992,11 @@ def _render_geometry_elements(
             return
         ax, ay = px_cache[pid_a]
         bx, by = px_cache[pid_b]
-        seg_len = math.hypot(bx - ax, by - ay)
-        if seg_len < 1e-3:
+        if math.hypot(bx - ax, by - ay) < 1e-3:
             return
         incident_angles[pid_a].append(math.atan2(by - ay, bx - ax))
         incident_angles[pid_b].append(math.atan2(ay - by, ax - bx))
         obstacle_segments.append((ax, ay, bx, by))
-        # Also inject bidirectional incident angles for any non-endpoint lying on segment AB
         for pid_p in order:
             if pid_p == pid_a or pid_p == pid_b:
                 continue
@@ -1146,7 +1007,7 @@ def _render_geometry_elements(
                     incident_angles[pid_p].append(math.atan2(ay - py, ax - px))
                     incident_angles[pid_p].append(math.atan2(by - py, bx - px))
 
-    # 1. Polygons (shaded fills go behind lines)
+    # 1. Polygons
     polygons = spec.get('polygons') or []
     if not isinstance(polygons, list):
         raise DiagramSpecError('GeometryError: polygons must be a list')
@@ -1161,49 +1022,32 @@ def _render_geometry_elements(
         if len(poly_ids) > MAX_POLYGON_VERTICES:
             raise DiagramSpecError(f'GeometryError: polygon {idx} exceeds max {MAX_POLYGON_VERTICES} vertices')
         resolved = [_require_point(pts, pid, f'polygon {idx}') for pid in poly_ids]
-        pts_px = [px_cache[p.id] for p in resolved]
-        fill_mode = str(poly.get('fill') or 'none').strip()
+        pts_px = tuple(px_cache[p.id] for p in resolved)
+        fill_mode_raw = str(poly.get('fill') or 'none').strip()
+        fill_mode = fill_mode_raw if fill_mode_raw in ('none', 'shaded', 'light', 'solid') else 'none'
         raw_stroke = poly.get('stroke')
-        stroke_mode = str(raw_stroke if raw_stroke is not None else ('solid' if fill_mode == 'none' else 'none')).strip()
-        color = _safe_color(poly.get('color'), STROKE_MAIN)
+        stroke_raw = str(raw_stroke if raw_stroke is not None else ('solid' if fill_mode == 'none' else 'none')).strip()
+        stroke_style = stroke_raw if stroke_raw in ('solid', 'dashed', 'dotted', 'none') else 'solid'
+        color = safe_color(poly.get('color'), STROKE_MAIN if stroke_style == 'solid' else STROKE_AUX)
 
-        # Register ALL polygon edges for collision avoidance regardless of stroke_mode
         for i in range(len(resolved)):
             add_incident(resolved[i].id, resolved[(i + 1) % len(resolved)].id)
 
-        tikz_pts = ' -- '.join(f'({p.id})' for p in resolved)
-        if fill_mode == 'shaded':
-            grp = _shaded_polygon_svg(
-                pts_px,
+        fill_col = FILL_SHADE if fill_mode in ('shaded', 'light') else (color if fill_mode == 'solid' else None)
+        fill_op = 0.34 if fill_mode == 'shaded' else (0.22 if fill_mode == 'light' else 1.0)
+        sw = 1.6 if stroke_style == 'solid' else 1.25
+        prims.append(
+            PolygonPrim(
+                points=pts_px,
+                fill=fill_col,
+                fill_opacity=fill_op,
+                fill_mode=fill_mode,  # type: ignore[arg-type]
+                stroke=color if stroke_style != 'none' else None,
+                stroke_width=sw,
+                stroke_style=stroke_style,  # type: ignore[arg-type]
                 clip_rect=eff_clip,
-                stroke_mode=stroke_mode,
-                stroke_color=color,
             )
-            if grp:
-                body_svg.append(grp)
-            tikz_lines.append(f'  \\fill[gray!25] {tikz_pts} -- cycle;')
-            if stroke_mode == 'solid':
-                tikz_lines.append(f'  \\draw {tikz_pts} -- cycle;')
-            elif stroke_mode == 'dashed':
-                tikz_lines.append(f'  \\draw[dashed] {tikz_pts} -- cycle;')
-        else:
-            clipped_poly = _clip_polygon_rect(pts_px, *eff_clip)
-            if len(clipped_poly) >= 3:
-                pts_str = ' '.join(f'{_fmt(x)},{_fmt(y)}' for x, y in clipped_poly)
-                fill_attr = f'fill="{FILL_SHADE}" fill-opacity="0.22"' if fill_mode == 'light' else 'fill="none"'
-                if stroke_mode == 'solid':
-                    stroke_attr = f'stroke="{color}" stroke-width="1.6" stroke-linejoin="round"'
-                elif stroke_mode == 'dashed':
-                    stroke_attr = f'stroke="{STROKE_AUX}" stroke-width="1.25" stroke-dasharray="5,4" stroke-linejoin="round"'
-                else:
-                    stroke_attr = 'stroke="none"'
-                body_svg.append(f'<polygon points="{pts_str}" {fill_attr} {stroke_attr} />')
-            if fill_mode == 'light':
-                tikz_lines.append(f'  \\fill[gray!12] {tikz_pts} -- cycle;')
-            if stroke_mode == 'solid':
-                tikz_lines.append(f'  \\draw {tikz_pts} -- cycle;')
-            elif stroke_mode == 'dashed':
-                tikz_lines.append(f'  \\draw[dashed] {tikz_pts} -- cycle;')
+        )
 
     # 2. Circles
     circles = spec.get('circles') or []
@@ -1223,27 +1067,45 @@ def _render_geometry_elements(
             if r_math <= EPS:
                 raise DiagramSpecError(f'GeometryError: circle {idx} radius must be positive')
         cx_px, cy_px = px_cache[center.id]
-        rx_px = r_math * scale_x
-        ry_px = r_math * sy_eff
+        rx_px, ry_px = r_math * scale_x, r_math * sy_eff
         obstacle_circles.append((cx_px, cy_px, rx_px, ry_px))
-        style = str(circ.get('style') or 'solid').strip()
-        fill_mode = str(circ.get('fill') or 'none').strip()
-        color = _safe_color(circ.get('color'), STROKE_MAIN)
-        dash = ' stroke-dasharray="5,4"' if style == 'dashed' else ''
-        sw = '1.25' if style == 'dashed' else '1.6'
-        fill_attr = f'fill="{FILL_SHADE}" fill-opacity="0.28"' if fill_mode == 'shaded' else 'fill="none"'
+        style_raw = str(circ.get('style') or 'solid').strip()
+        style = style_raw if style_raw in ('solid', 'dashed', 'dotted') else 'solid'
+        fill_mode_raw = str(circ.get('fill') or 'none').strip()
+        fill_mode = 'shaded' if fill_mode_raw == 'shaded' else ('solid' if fill_mode_raw == 'solid' else 'none')
+        color = safe_color(circ.get('color'), STROKE_MAIN)
+        sw = 1.25 if style != 'solid' else 1.6
+        fill_col = FILL_SHADE if fill_mode == 'shaded' else (color if fill_mode == 'solid' else None)
+        fill_op = 0.28 if fill_mode == 'shaded' else 1.0
         if anisotropic:
-            body_svg.append(
-                f'<ellipse cx="{_fmt(cx_px)}" cy="{_fmt(cy_px)}" rx="{_fmt(rx_px)}" ry="{_fmt(ry_px)}" '
-                f'{fill_attr} stroke="{color}" stroke-width="{sw}"{dash} />'
+            prims.append(
+                EllipsePrim(
+                    cx=cx_px,
+                    cy=cy_px,
+                    rx=rx_px,
+                    ry=ry_px,
+                    fill=fill_col,
+                    fill_opacity=fill_op,
+                    fill_mode=fill_mode,  # type: ignore[arg-type]
+                    stroke=color,
+                    stroke_width=sw,
+                    stroke_style=style,  # type: ignore[arg-type]
+                )
             )
         else:
-            body_svg.append(
-                f'<circle cx="{_fmt(cx_px)}" cy="{_fmt(cy_px)}" r="{_fmt(rx_px)}" '
-                f'{fill_attr} stroke="{color}" stroke-width="{sw}"{dash} />'
+            prims.append(
+                CirclePrim(
+                    cx=cx_px,
+                    cy=cy_px,
+                    r=rx_px,
+                    fill=fill_col,
+                    fill_opacity=fill_op,
+                    fill_mode=fill_mode,  # type: ignore[arg-type]
+                    stroke=color,
+                    stroke_width=sw,
+                    stroke_style=style,  # type: ignore[arg-type]
+                )
             )
-        tikz_opt = '[dashed]' if style == 'dashed' else ''
-        tikz_lines.append(f'  \\draw{tikz_opt} ({center.id}) circle ({_fmt(r_math)});')
 
     # 3. Arcs
     arcs = spec.get('arcs') or []
@@ -1257,54 +1119,38 @@ def _render_geometry_elements(
         center, r_math, start_deg, end_deg = _resolve_arc_spec(arc, pts, idx)
         delta_deg = end_deg - start_deg
         cx_px, cy_px = px_cache[center.id]
-        rx_px = r_math * scale_x
-        ry_px = r_math * sy_eff
-        style = str(arc.get('style') or 'solid').strip()
-        color = _safe_color(arc.get('color'), STROKE_MAIN)
-        dash = ' stroke-dasharray="5,4"' if style == 'dashed' else ''
-        sw = '1.25' if style == 'dashed' else '1.6'
+        rx_px, ry_px = r_math * scale_x, r_math * sy_eff
+        style_raw = str(arc.get('style') or 'solid').strip()
+        style = style_raw if style_raw in ('solid', 'dashed', 'dotted') else 'solid'
+        color = safe_color(arc.get('color'), STROKE_MAIN)
+        sw = 1.25 if style != 'solid' else 1.6
 
         if abs(delta_deg) >= 359.9:
             obstacle_circles.append((cx_px, cy_px, rx_px, ry_px))
-            if anisotropic:
-                body_svg.append(
-                    f'<ellipse cx="{_fmt(cx_px)}" cy="{_fmt(cy_px)}" rx="{_fmt(rx_px)}" ry="{_fmt(ry_px)}" '
-                    f'fill="none" stroke="{color}" stroke-width="{sw}"{dash} />'
-                )
-            else:
-                body_svg.append(
-                    f'<circle cx="{_fmt(cx_px)}" cy="{_fmt(cy_px)}" r="{_fmt(rx_px)}" '
-                    f'fill="none" stroke="{color}" stroke-width="{sw}"{dash} />'
-                )
-            tikz_opt = '[dashed]' if style == 'dashed' else ''
-            tikz_lines.append(f'  \\draw{tikz_opt} ({center.id}) circle ({_fmt(r_math)});')
         else:
-            a0 = math.radians(start_deg)
-            a1 = math.radians(end_deg)
-            x0_px, y0_px = to_px(center.x + r_math * math.cos(a0), center.y + r_math * math.sin(a0))
-            x1_px, y1_px = to_px(center.x + r_math * math.cos(a1), center.y + r_math * math.sin(a1))
-            # Sample arc chords for label collision avoidance
-            n_chords = 12
-            prev_pt = (x0_px, y0_px)
-            for k in range(1, n_chords + 1):
-                ak = a0 + (a1 - a0) * (k / n_chords)
+            a0, a1 = math.radians(start_deg), math.radians(end_deg)
+            prev_pt = to_px(center.x + r_math * math.cos(a0), center.y + r_math * math.sin(a0))
+            for k in range(1, 13):
+                ak = a0 + (a1 - a0) * (k / 12.0)
                 cur_pt = to_px(center.x + r_math * math.cos(ak), center.y + r_math * math.sin(ak))
                 obstacle_segments.append((prev_pt[0], prev_pt[1], cur_pt[0], cur_pt[1]))
                 prev_pt = cur_pt
-            large_arc = 1 if abs(delta_deg) > 180.0 else 0
-            # Math CCW (delta_deg > 0) corresponds to SVG sweep=0 (since y is inverted)
-            sweep = 0 if delta_deg >= 0 else 1
-            body_svg.append(
-                f'<path d="M {_fmt(x0_px)} {_fmt(y0_px)} A {_fmt(rx_px)} {_fmt(ry_px)} 0 {large_arc} {sweep} '
-                f'{_fmt(x1_px)} {_fmt(y1_px)}" fill="none" stroke="{color}" stroke-width="{sw}"{dash} />'
-            )
-            tikz_opt = '[dashed]' if style == 'dashed' else ''
-            tikz_lines.append(
-                f'  \\draw{tikz_opt} ({_fmt(center.x + r_math * math.cos(a0))},{_fmt(center.y + r_math * math.sin(a0))}) '
-                f'arc ({_fmt(start_deg)}:{_fmt(end_deg)}:{_fmt(r_math)});'
-            )
 
-    # 4. Segments
+        prims.append(
+            ArcPrim(
+                cx=cx_px,
+                cy=cy_px,
+                rx=rx_px,
+                ry=ry_px,
+                start_deg=start_deg,
+                end_deg=end_deg,
+                stroke=color,
+                stroke_width=sw,
+                stroke_style=style,  # type: ignore[arg-type]
+            )
+        )
+
+    # 4. Segments (+ equal-length tick marks & midpoint labels emitted into SceneGraph!)
     segments = spec.get('segments') or []
     if not isinstance(segments, list):
         raise DiagramSpecError('GeometryError: segments must be a list')
@@ -1316,68 +1162,72 @@ def _render_geometry_elements(
         pa = _require_point(pts, seg.get('a', seg.get('from')), f'segment {idx}')
         pb = _require_point(pts, seg.get('b', seg.get('to')), f'segment {idx}')
         if math.hypot(pb.x - pa.x, pb.y - pa.y) < EPS:
-            raise DiagramSpecError(f"GeometryError: degenerate zero-length segment '{pa.id}{pb.id}'")
+            raise DegenerateGeometryError(f"GeometryError: degenerate zero-length segment '{pa.id}{pb.id}'")
         ax, ay = px_cache[pa.id]
         bx, by = px_cache[pb.id]
         add_incident(pa.id, pb.id)
 
-        clipped_seg = _clip_segment_rect(ax, ay, bx, by, *eff_clip) if clip_rect is not None else (ax, ay, bx, by)
-        style = str(seg.get('style') or 'solid').strip()
-        if clipped_seg is not None:
-            cax, cay, cbx, cby = clipped_seg
-            if style == 'dashed':
-                color = _safe_color(seg.get('color'), STROKE_AUX)
-                body_svg.append(
-                    f'<line x1="{_fmt(cax)}" y1="{_fmt(cay)}" x2="{_fmt(cbx)}" y2="{_fmt(cby)}" '
-                    f'stroke="{color}" stroke-width="1.25" stroke-dasharray="5,4" stroke-linecap="round" />'
-                )
-            elif style == 'dotted':
-                color = _safe_color(seg.get('color'), STROKE_AUX)
-                body_svg.append(
-                    f'<line x1="{_fmt(cax)}" y1="{_fmt(cay)}" x2="{_fmt(cbx)}" y2="{_fmt(cby)}" '
-                    f'stroke="{color}" stroke-width="1.25" stroke-dasharray="2,3" stroke-linecap="round" />'
-                )
-            else:
-                color = _safe_color(seg.get('color'), STROKE_MAIN)
-                body_svg.append(
-                    f'<line x1="{_fmt(cax)}" y1="{_fmt(cay)}" x2="{_fmt(cbx)}" y2="{_fmt(cby)}" '
-                    f'stroke="{color}" stroke-width="1.6" stroke-linecap="round" />'
-                )
+        clipped_seg = clip_segment_rect(ax, ay, bx, by, *eff_clip.as_tuple()) if clip_rect is not None else (ax, ay, bx, by)
+        if clipped_seg is None:
+            continue
+        cax, cay, cbx, cby = clipped_seg
+        style_raw = str(seg.get('style') or 'solid').strip()
+        style = style_raw if style_raw in ('solid', 'dashed', 'dotted') else 'solid'
+        default_col = STROKE_MAIN if style == 'solid' else STROKE_AUX
+        color = safe_color(seg.get('color'), default_col)
+        sw = 1.6 if style == 'solid' else 1.25
 
-            # Optional equal-length tick marks
-            tick = seg.get('tick')
-            if isinstance(tick, int) and not isinstance(tick, bool) and 1 <= tick <= 3:
-                mx, my = 0.5 * (cax + cbx), 0.5 * (cay + cby)
-                s_len = math.hypot(cbx - cax, cby - cay)
-                if s_len > 1e-3:
-                    tx, ty = (cbx - cax) / s_len, (cby - cay) / s_len
-                    nx, ny = -ty, tx
-                    for t_i in range(tick):
-                        off = (t_i - 0.5 * (tick - 1)) * 4.5
-                        cx_t, cy_t = mx + off * tx, my + off * ty
-                        body_svg.append(
-                            f'<line x1="{_fmt(cx_t - 4.0 * nx)}" y1="{_fmt(cy_t - 4.0 * ny)}" '
-                            f'x2="{_fmt(cx_t + 4.0 * nx)}" y2="{_fmt(cy_t + 4.0 * ny)}" '
-                            f'stroke="{STROKE_MAIN}" stroke-width="1.2" />'
+        prims.append(
+            SegmentPrim(
+                x1=cax,
+                y1=cay,
+                x2=cbx,
+                y2=cby,
+                stroke=color,
+                stroke_width=sw,
+                stroke_style=style,  # type: ignore[arg-type]
+                role='geometry',
+            )
+        )
+
+        tick = seg.get('tick')
+        if isinstance(tick, int) and not isinstance(tick, bool) and 1 <= tick <= 3:
+            mx, my = 0.5 * (cax + cbx), 0.5 * (cay + cby)
+            s_len = math.hypot(cbx - cax, cby - cay)
+            if s_len > 1e-3:
+                tx_u, ty_u = (cbx - cax) / s_len, (cby - cay) / s_len
+                nx, ny = -ty_u, tx_u
+                for t_i in range(tick):
+                    off = (t_i - 0.5 * (tick - 1)) * 4.5
+                    cx_t, cy_t = mx + off * tx_u, my + off * ty_u
+                    prims.append(
+                        TickMarkPrim(
+                            x1=cx_t - 4.0 * nx,
+                            y1=cy_t - 4.0 * ny,
+                            x2=cx_t + 4.0 * nx,
+                            y2=cy_t + 4.0 * ny,
+                            stroke=color,
+                            stroke_width=1.2,
                         )
-
-            # Optional segment midpoint label
-            seg_label = seg.get('label')
-            if isinstance(seg_label, str) and seg_label.strip():
-                mx, my = 0.5 * (cax + cbx), 0.5 * (cay + cby)
-                s_len = math.hypot(cbx - cax, cby - cay)
-                if s_len > 1e-3:
-                    nx, ny = -(cby - cay) / s_len, (cbx - cax) / s_len
-                    body_svg.append(
-                        _render_math_text_svg(mx + 12.0 * nx, my + 12.0 * ny, seg_label.strip(), font_size=12.5)
                     )
 
-        if style == 'dashed':
-            tikz_lines.append(f'  \\draw[dashed] ({pa.id}) -- ({pb.id});')
-        elif style == 'dotted':
-            tikz_lines.append(f'  \\draw[dotted] ({pa.id}) -- ({pb.id});')
-        else:
-            tikz_lines.append(f'  \\draw ({pa.id}) -- ({pb.id});')
+        seg_label = seg.get('label')
+        if isinstance(seg_label, str) and seg_label.strip():
+            mx, my = 0.5 * (cax + cbx), 0.5 * (cay + cby)
+            s_len = math.hypot(cbx - cax, cby - cay)
+            if s_len > 1e-3:
+                nx, ny = -(cby - cay) / s_len, (cbx - cax) / s_len
+                prims.append(
+                    TextPrim(
+                        x=mx + 12.0 * nx,
+                        y=my + 12.0 * ny,
+                        content=parse_rich_text(seg_label.strip(), prefer_math=True),
+                        font_size=12.5,
+                        fill=TEXT_COLOR,
+                        font_family=FONT_MATH,
+                        role='segment',
+                    )
+                )
 
     # 5. Right-angle square marks
     right_angles = spec.get('right_angles') or []
@@ -1398,25 +1248,20 @@ def _render_geometry_elements(
         u2x, u2y, l2 = _unit_vec(x2 - ax, y2 - ay, f'right_angle {idx}')
         sz = _opt_float(ra.get('size'), 10.0, f'right_angle {idx}.size', max_abs=200.0)
         sz = max(6.0, min(16.0, sz, 0.35 * min(l1, l2)))
-        q1x, q1y = ax + sz * u1x, ay + sz * u1y
-        q2x, q2y = ax + sz * u2x, ay + sz * u2y
-        q3x, q3y = q1x + sz * u2x, q1y + sz * u2y
-        body_svg.append(
-            f'<polyline points="{_fmt(q1x)},{_fmt(q1y)} {_fmt(q3x)},{_fmt(q3y)} {_fmt(q2x)},{_fmt(q2y)}" '
-            f'fill="none" stroke="{STROKE_MAIN}" stroke-width="1.2" stroke-linejoin="miter" />'
-        )
-        # Math-space TikZ right-angle square
-        mu1x, mu1y, ml1 = _unit_vec(p1.x - at.x, p1.y - at.y, f'right_angle {idx}')
-        mu2x, mu2y, ml2 = _unit_vec(p2.x - at.x, p2.y - at.y, f'right_angle {idx}')
-        msz = min(sz / max(min(scale_x, sy_eff), 1e-6), 0.35 * min(ml1, ml2))
-        tq1x, tq1y = at.x + msz * mu1x, at.y + msz * mu1y
-        tq2x, tq2y = at.x + msz * mu2x, at.y + msz * mu2y
-        tq3x, tq3y = tq1x + msz * mu2x, tq1y + msz * mu2y
-        tikz_lines.append(
-            f'  \\draw ({_fmt(tq1x)},{_fmt(tq1y)}) -- ({_fmt(tq3x)},{_fmt(tq3y)}) -- ({_fmt(tq2x)},{_fmt(tq2y)});'
+        q1 = (ax + sz * u1x, ay + sz * u1y)
+        q2 = (ax + sz * u2x, ay + sz * u2y)
+        q3 = (q1[0] + sz * u2x, q1[1] + sz * u2y)
+        prims.append(
+            PolylinePrim(
+                points=(q1, q3, q2),
+                stroke=STROKE_MAIN,
+                stroke_width=1.2,
+                line_join='miter',
+                line_cap='butt',
+            )
         )
 
-    # 6. Angle marks (1..3 arcs + optional label)
+    # 6. Angle marks (1..3 circular arcs + optional label)
     angle_marks = spec.get('angle_marks') or []
     if not isinstance(angle_marks, list):
         raise DiagramSpecError('GeometryError: angle_marks must be a list')
@@ -1433,75 +1278,54 @@ def _render_geometry_elements(
         x2, y2 = px_cache[p2.id]
         u1x, u1y, l1 = _unit_vec(x1 - ax, y1 - ay, f'angle_mark {idx}')
         u2x, u2y, l2 = _unit_vec(x2 - ax, y2 - ay, f'angle_mark {idx}')
-        a1 = math.atan2(u1y, u1x)
-        a2 = math.atan2(u2y, u2x)
-        # Always pick the smaller interior angle <= pi in screen space
-        diff_ccw = _angle_diff_ccw(a1, a2)
-        if diff_ccw <= math.pi:
-            start_a, sweep_angle = a1, diff_ccw
-        else:
-            start_a, sweep_angle = a2, 2.0 * math.pi - diff_ccw
-        end_a = start_a + sweep_angle
-        arc_count = max(1, min(3, _opt_int(am.get('arcs'), 1, f'angle_mark {idx}.arcs')))
-        base_r = min(18.0, 0.35 * min(l1, l2))
-        base_r = max(9.0, base_r)
-        for k in range(arc_count):
-            rk = base_r + k * 3.8
-            sx0, sy0 = ax + rk * math.cos(start_a), ay + rk * math.sin(start_a)
-            sx1, sy1 = ax + rk * math.cos(end_a), ay + rk * math.sin(end_a)
-            large = 1 if sweep_angle > math.pi else 0
-            # Increasing angle in SVG (y-down) is clockwise -> sweep=1
-            body_svg.append(
-                f'<path d="M {_fmt(sx0)} {_fmt(sy0)} A {_fmt(rk)} {_fmt(rk)} 0 {large} 1 '
-                f'{_fmt(sx1)} {_fmt(sy1)}" fill="none" stroke="{STROKE_AUX}" stroke-width="1.15" />'
-            )
-
-        # Math-space TikZ angle arc(s)
-        ma1 = math.atan2(p1.y - at.y, p1.x - at.x)
-        ma2 = math.atan2(p2.y - at.y, p2.x - at.x)
+        # Math-oriented (y-up) ray angles on canvas
+        ma1 = math.atan2(-u1y, u1x)
+        ma2 = math.atan2(-u2y, u2x)
         mdiff = _angle_diff_ccw(ma1, ma2)
         if mdiff <= math.pi:
             mstart, msweep = ma1, mdiff
         else:
             mstart, msweep = ma2, 2.0 * math.pi - mdiff
         mend = mstart + msweep
-        mscale = max(min(scale_x, sy_eff), 1e-6)
+        arc_count = max(1, min(3, _opt_int(am.get('arcs'), 1, f'angle_mark {idx}.arcs')))
+        base_r = max(9.0, min(18.0, 0.35 * min(l1, l2)))
         for k in range(arc_count):
-            mrk = (base_r + k * 3.8) / mscale
-            tx0 = at.x + mrk * math.cos(mstart)
-            ty0 = at.y + mrk * math.sin(mstart)
-            tikz_lines.append(
-                f'  \\draw ({_fmt(tx0)},{_fmt(ty0)}) arc ({_fmt(math.degrees(mstart))}:{_fmt(math.degrees(mend))}:{_fmt(mrk)});'
+            rk = base_r + k * 3.8
+            prims.append(
+                ArcPrim(
+                    cx=ax,
+                    cy=ay,
+                    rx=rk,
+                    ry=rk,
+                    start_deg=math.degrees(mstart),
+                    end_deg=math.degrees(mend),
+                    stroke=STROKE_AUX,
+                    stroke_width=1.15,
+                )
             )
 
         label = am.get('label')
         if isinstance(label, str) and label.strip():
-            mid_a = start_a + 0.5 * sweep_angle
+            mmid = mstart + 0.5 * msweep
             label_r = base_r + (arc_count - 1) * 3.8 + 13.0
-            body_svg.append(
-                _render_math_text_svg(
-                    ax + label_r * math.cos(mid_a),
-                    ay + label_r * math.sin(mid_a),
-                    label.strip(),
+            prims.append(
+                TextPrim(
+                    x=ax + label_r * math.cos(mmid),
+                    y=ay - label_r * math.sin(mmid),
+                    content=parse_rich_text(label.strip(), prefer_math=True),
                     font_size=12.0,
                     fill=STROKE_AUX,
+                    font_family=FONT_MATH,
+                    role='angle',
                 )
             )
-            mmid = mstart + 0.5 * msweep
-            mlabel_r = label_r / mscale
-            tikz_lines.append(
-                f'  \\node at ({_fmt(at.x + mlabel_r * math.cos(mmid))},{_fmt(at.y + mlabel_r * math.sin(mmid))}) '
-                f'{{{_tikz_esc_text(label.strip())}}};'
-            )
 
-    # 7. Point dots and collision-free vertex labels
+    # 7. Point dots & collision-free vertex labels
     for pid in order:
         pt = pts[pid]
         if pt.show_dot:
             sx, sy = px_cache[pid]
-            body_svg.append(
-                f'<circle cx="{_fmt(sx)}" cy="{_fmt(sy)}" r="2.6" fill="{STROKE_MAIN}" />'
-            )
+            prims.append(PointDotPrim(cx=sx, cy=sy, r=2.6, fill=STROKE_MAIN, coord_id=pid))
 
     label_positions = _compute_smart_label_positions(
         pts,
@@ -1516,11 +1340,19 @@ def _render_geometry_elements(
     for pid in order:
         if pid not in label_positions:
             continue
-        lx, ly, angle_rad = label_positions[pid]
+        lx, ly, _ = label_positions[pid]
         pt = pts[pid]
-        body_svg.append(_render_math_text_svg(lx, ly, pt.label, font_size=14.5))
-        anchor = _tikz_anchor_from_screen_angle(angle_rad)
-        tikz_lines.append(f'  \\node[{anchor}] at ({pt.id}) {{${_tikz_esc_math(pt.label)}$}};')
+        prims.append(
+            TextPrim(
+                x=lx,
+                y=ly,
+                content=parse_rich_text(pt.label, prefer_math=True),
+                font_size=14.5,
+                fill=TEXT_COLOR,
+                font_family=FONT_MATH,
+                role='vertex',
+            )
+        )
 
     # 8. Free annotations
     annotations = spec.get('annotations') or []
@@ -1542,43 +1374,44 @@ def _render_geometry_elements(
             ax, ay = px_cache[ref.id]
             ax += dx_px
             ay += dy_px
-            mx = ref.x + dx_px / max(scale_x, 1e-6)
-            my = ref.y - dy_px / max(sy_eff, 1e-6)
         else:
             mx = _as_finite_float(ann.get('x'), f'annotation {idx}.x')
             my = _as_finite_float(ann.get('y'), f'annotation {idx}.y')
             ax, ay = to_px(mx, my)
-        fsize = _opt_float(ann.get('font_size'), 13.0, f'annotation {idx}.font_size', max_abs=100.0)
-        fsize = max(10.0, min(20.0, fsize))
-        body_svg.append(_render_math_text_svg(ax, ay, text, font_size=fsize))
-        tikz_lines.append(f'  \\node at ({_fmt(mx)},{_fmt(my)}) {{{_tikz_esc_text(text)}}};')
+        fsize = max(10.0, min(20.0, _opt_float(ann.get('font_size'), 13.0, f'annotation {idx}.font_size', max_abs=100.0)))
+        prims.append(
+            TextPrim(
+                x=ax,
+                y=ay,
+                content=parse_rich_text(text, prefer_math=False),
+                font_size=fsize,
+                fill=TEXT_COLOR,
+                font_family=FONT_MATH,
+                role='annotation',
+            )
+        )
 
-    return body_svg, tikz_lines
+    return prims, named_coords
 
 
 def _arc_sweeps_cardinal(start_deg: float, end_deg: float, cardinal_deg: float) -> bool:
-    """Return True if an arc from start_deg to end_deg sweeps across cardinal_deg (mod 360)."""
     delta = end_deg - start_deg
     if abs(delta) >= 360.0:
         return True
     if delta >= 0.0:
-        offset = (cardinal_deg - start_deg) % 360.0
-        return offset <= delta + 1e-6
-    offset = (start_deg - cardinal_deg) % 360.0
-    return offset <= (-delta) + 1e-6
+        return ((cardinal_deg - start_deg) % 360.0) <= delta + 1e-6
+    return ((start_deg - cardinal_deg) % 360.0) <= (-delta) + 1e-6
 
 
-def _render_geometry(spec: dict[str, Any], width: int, height: int) -> dict[str, Any]:
+def _build_geometry_scene(spec: dict[str, Any], width: int, height: int) -> SceneGraph:
     raw_points = spec.get('points')
     if not isinstance(raw_points, list) or len(raw_points) == 0:
         raise DiagramSpecError('GeometryError: geometry spec requires non-empty points list')
 
     pts, order = _solve_points(raw_points)
-
     xs = [pts[pid].x for pid in order]
     ys = [pts[pid].y for pid in order]
 
-    # Include circle extents in bounding box
     raw_circles = spec.get('circles') or []
     if not isinstance(raw_circles, list):
         raise DiagramSpecError('GeometryError: circles must be a list')
@@ -1596,7 +1429,6 @@ def _render_geometry(spec: dict[str, Any], width: int, height: int) -> dict[str,
                 xs.extend([c.x - r, c.x + r])
                 ys.extend([c.y - r, c.y + r])
 
-    # Include arc endpoints & swept cardinal extrema (0/90/180/270 deg) in bounding box
     raw_arcs = spec.get('arcs') or []
     if not isinstance(raw_arcs, list):
         raise DiagramSpecError('GeometryError: arcs must be a list')
@@ -1618,11 +1450,12 @@ def _render_geometry(spec: dict[str, Any], width: int, height: int) -> dict[str,
 
     min_x, max_x = min(xs), max(xs)
     min_y, max_y = min(ys), max(ys)
-    span_x = max_x - min_x
-    span_y = max_y - min_y
+    span_x, span_y = max_x - min_x, max_y - min_y
 
     if span_x < 1e-6 and span_y < 1e-6:
-        raise DiagramSpecError('GeometryError: degenerate diagram bounding box (all points coincide)')
+        raise DegenerateGeometryError('GeometryError: degenerate diagram bounding box (all points coincide)')
+
+    _validate_non_degenerate_geometry(pts, order, spec, span_x, span_y)
 
     pad = 42.0
     eff_span_x = max(span_x, span_y * 0.25, 1e-3)
@@ -1631,44 +1464,39 @@ def _render_geometry(spec: dict[str, Any], width: int, height: int) -> dict[str,
     inner_h = max(80.0, height - 2.0 * pad)
     scale = min(inner_w / eff_span_x, inner_h / eff_span_y)
 
-    mid_x = 0.5 * (min_x + max_x)
-    mid_y = 0.5 * (min_y + max_y)
-    center_px_x = 0.5 * width
-    center_px_y = 0.5 * height
+    mid_x, mid_y = 0.5 * (min_x + max_x), 0.5 * (min_y + max_y)
+    center_px_x, center_px_y = 0.5 * width, 0.5 * height
 
     def to_px(mx: float, my: float) -> tuple[float, float]:
-        return (
-            center_px_x + (mx - mid_x) * scale,
-            center_px_y - (my - mid_y) * scale,
-        )
+        return (center_px_x + (mx - mid_x) * scale, center_px_y - (my - mid_y) * scale)
 
-    body_svg, prim_tikz = _render_geometry_elements(
+    prims, named_coords = _compile_geometry_primitives(
         spec, pts, order, to_px, scale, float(width), float(height)
     )
 
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
-        f'width="{width}" height="{height}">'
-        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#FFFFFF" />'
-        f'{"".join(body_svg)}'
-        f'</svg>'
+    max_abs_coord = max(abs(min_x), abs(max_x), abs(min_y), abs(max_y))
+    if max(span_x, span_y) >= 1.0 and max_abs_coord <= 10.0 and span_x <= 10.0 and span_y <= 10.0:
+        tikz_origin = to_px(0.0, 0.0)
+        tikz_px_per_cm = scale
+        tikz_scale = max(0.35, min(1.5, 6.5 / max(span_x, span_y, 1.0)))
+    else:
+        tikz_origin = (0.0, float(height))
+        tikz_px_per_cm = max(width / 7.5, height / 6.0)
+        tikz_scale = 1.0
+
+    return SceneGraph(
+        kind='geometry',
+        width=width,
+        height=height,
+        primitives=tuple(prims),
+        named_coords=tuple(named_coords),
+        tikz_origin_px=tikz_origin,
+        tikz_px_per_cm=tikz_px_per_cm,
+        tikz_scale=tikz_scale,
     )
 
-    tikz_scale = max(0.3, min(2.0, 5.0 / max(span_x, span_y, 1.0)))
-    coord_lines = [f'  \\coordinate ({pid}) at ({_fmt(pts[pid].x)},{_fmt(pts[pid].y)});' for pid in order]
-    tikz = '\n'.join(
-        [
-            f'\\begin{{tikzpicture}}[scale={_fmt(tikz_scale)}, line width=0.8pt]',
-            *coord_lines,
-            *prim_tikz,
-            '\\end{tikzpicture}',
-        ]
-    )
 
-    return {'svg': svg, 'tikz': tikz, 'width': width, 'height': height}
-
-
-# ── Function Plot Compiler ───────────────────────────────────────────────────
+# ── Function Plot -> SceneGraph Compiler ─────────────────────────────────────
 
 def _nice_ticks(lo: float, hi: float, target: int = 7) -> list[float]:
     span = hi - lo
@@ -1677,19 +1505,12 @@ def _nice_ticks(lo: float, hi: float, target: int = 7) -> list[float]:
     raw_step = span / max(2, target)
     mag = 10.0 ** math.floor(math.log10(raw_step))
     norm = raw_step / mag
-    if norm <= 1.2:
-        step = 1.0 * mag
-    elif norm <= 2.5:
-        step = 2.0 * mag
-    elif norm <= 5.5:
-        step = 5.0 * mag
-    else:
-        step = 10.0 * mag
+    step = (1.0 if norm <= 1.2 else 2.0 if norm <= 2.5 else 5.0 if norm <= 5.5 else 10.0) * mag
 
     start = math.ceil(lo / step - 1e-9) * step
     ticks: list[float] = []
     cur = start
-    while cur <= hi + 1e-9 and len(ticks) < 40:
+    while cur <= hi + 1e-9 and len(ticks) < MAX_TICKS:
         if abs(cur) < step * 1e-6:
             cur = 0.0
         ticks.append(round(cur, 8))
@@ -1698,32 +1519,21 @@ def _nice_ticks(lo: float, hi: float, target: int = 7) -> list[float]:
 
 
 def _sample_curve_segments(
-    expr: str,
-    dmin: float,
-    dmax: float,
-    ymin: float,
-    ymax: float,
-    n_samples: int = 320,
+    expr: str, dmin: float, dmax: float, ymin: float, ymax: float, n_samples: int = 320
 ) -> list[list[tuple[float, float]]]:
-    """Sample expr over [dmin, dmax] and split cleanly at asymptotes / discontinuities."""
     xs = np.linspace(dmin, dmax, n_samples, dtype=np.float64)
     ys = safe_eval_expr(expr, xs, allow_x=True)
 
     y_span = ymax - ymin
     y_margin = y_span * 1.5
-    lo_bound = ymin - y_margin
-    hi_bound = ymax + y_margin
+    lo_bound, hi_bound = ymin - y_margin, ymax + y_margin
 
     segments: list[list[tuple[float, float]]] = []
     current: list[tuple[float, float]] = []
 
-    def is_usable(y_val: float) -> bool:
-        return math.isfinite(y_val) and (lo_bound <= y_val <= hi_bound)
-
     for i in range(len(xs)):
-        x_val = float(xs[i])
-        y_val = float(ys[i])
-        if not is_usable(y_val):
+        x_val, y_val = float(xs[i]), float(ys[i])
+        if not (math.isfinite(y_val) and lo_bound <= y_val <= hi_bound):
             if len(current) >= 2:
                 segments.append(current)
             current = []
@@ -1736,12 +1546,9 @@ def _sample_curve_segments(
             if dy > y_span * 1.15:
                 need_break = True
             elif dy > y_span * 0.35:
-                # Probe midpoint to separate true asymptotes (e.g. 1/x, tan(x)) from steep smooth curves
                 mid_x = np.array([0.5 * (prev_x + x_val)], dtype=np.float64)
                 mid_y = float(safe_eval_expr(expr, mid_x, allow_x=True)[0])
-                seg_lo = min(prev_y, y_val) - 0.15 * dy
-                seg_hi = max(prev_y, y_val) + 0.15 * dy
-                if not math.isfinite(mid_y) or not (seg_lo <= mid_y <= seg_hi):
+                if not math.isfinite(mid_y) or not (min(prev_y, y_val) - 0.15 * dy <= mid_y <= max(prev_y, y_val) + 0.15 * dy):
                     need_break = True
             if need_break:
                 if len(current) >= 2:
@@ -1753,13 +1560,11 @@ def _sample_curve_segments(
 
     if len(current) >= 2:
         segments.append(current)
-
     return segments
 
 
-def _render_function_plot(spec: dict[str, Any], width: int, height: int) -> dict[str, Any]:
-    x_range = spec.get('x_range')
-    y_range = spec.get('y_range')
+def _build_function_plot_scene(spec: dict[str, Any], width: int, height: int) -> SceneGraph:
+    x_range, y_range = spec.get('x_range'), spec.get('y_range')
     if not isinstance(x_range, list) or len(x_range) != 2:
         raise DiagramSpecError('PlotError: x_range must be [xmin, xmax]')
     if not isinstance(y_range, list) or len(y_range) != 2:
@@ -1781,19 +1586,16 @@ def _render_function_plot(spec: dict[str, Any], width: int, height: int) -> dict
     pad_l, pad_r, pad_t, pad_b = 44.0, 32.0, 30.0, 38.0
     plot_w = max(80.0, width - pad_l - pad_r)
     plot_h = max(80.0, height - pad_t - pad_b)
-    plot_rect = (pad_l, pad_t, pad_l + plot_w, pad_t + plot_h)
+    plot_clip = ClipRect(pad_l, pad_t, pad_l + plot_w, pad_t + plot_h)
 
     sx = plot_w / (xmax - xmin)
     sy = plot_h / (ymax - ymin)
 
     def to_px(mx: float, my: float) -> tuple[float, float]:
-        return (
-            pad_l + (mx - xmin) * sx,
-            pad_t + (ymax - my) * sy,
-        )
+        return (pad_l + (mx - xmin) * sx, pad_t + (ymax - my) * sy)
 
-    body_svg: list[str] = []
-    tikz_lines: list[str] = []
+    prims: list[ScenePrimitive] = []
+    named_coords: list[NamedCoord] = []
 
     raw_xticks = spec.get('x_ticks')
     if isinstance(raw_xticks, list) and len(raw_xticks) > MAX_TICKS:
@@ -1812,98 +1614,60 @@ def _render_function_plot(spec: dict[str, Any], width: int, height: int) -> dict
         else _nice_ticks(ymin, ymax)
     )
 
-    show_grid = bool(spec.get('show_grid', True))
-    if show_grid:
+    if bool(spec.get('show_grid', True)):
         for tx in x_ticks:
             if xmin <= tx <= xmax:
                 px, _ = to_px(tx, ymin)
-                body_svg.append(
-                    f'<line x1="{_fmt(px)}" y1="{_fmt(pad_t)}" x2="{_fmt(px)}" y2="{_fmt(pad_t + plot_h)}" '
-                    f'stroke="{STROKE_GRID}" stroke-width="0.9" />'
-                )
+                prims.append(SegmentPrim(px, pad_t, px, pad_t + plot_h, stroke=STROKE_GRID, stroke_width=0.9, role='grid'))
         for ty in y_ticks:
             if ymin <= ty <= ymax:
                 _, py = to_px(xmin, ty)
-                body_svg.append(
-                    f'<line x1="{_fmt(pad_l)}" y1="{_fmt(py)}" x2="{_fmt(pad_l + plot_w)}" y2="{_fmt(py)}" '
-                    f'stroke="{STROKE_GRID}" stroke-width="0.9" />'
-                )
+                prims.append(SegmentPrim(pad_l, py, pad_l + plot_w, py, stroke=STROKE_GRID, stroke_width=0.9, role='grid'))
 
-    # Axes placement (at 0 if within range, else clamped to edge)
     axis_y_val = 0.0 if ymin <= 0.0 <= ymax else ymin
     axis_x_val = 0.0 if xmin <= 0.0 <= xmax else xmin
     _, x_axis_py = to_px(xmin, axis_y_val)
     y_axis_px, _ = to_px(axis_x_val, ymin)
 
-    # X axis + arrowhead
     x_end_px = pad_l + plot_w + 10.0
-    body_svg.append(
-        f'<line x1="{_fmt(pad_l - 4.0)}" y1="{_fmt(x_axis_py)}" x2="{_fmt(x_end_px)}" y2="{_fmt(x_axis_py)}" '
-        f'stroke="{STROKE_AXIS}" stroke-width="1.35" />'
-    )
-    body_svg.append(
-        f'<polygon points="{_fmt(x_end_px + 4.0)},{_fmt(x_axis_py)} '
-        f'{_fmt(x_end_px - 4.0)},{_fmt(x_axis_py - 3.5)} '
-        f'{_fmt(x_end_px - 4.0)},{_fmt(x_axis_py + 3.5)}" fill="{STROKE_AXIS}" />'
-    )
-
-    # Y axis + arrowhead
     y_top_px = pad_t - 10.0
-    body_svg.append(
-        f'<line x1="{_fmt(y_axis_px)}" y1="{_fmt(pad_t + plot_h + 4.0)}" x2="{_fmt(y_axis_px)}" y2="{_fmt(y_top_px)}" '
-        f'stroke="{STROKE_AXIS}" stroke-width="1.35" />'
-    )
-    body_svg.append(
-        f'<polygon points="{_fmt(y_axis_px)},{_fmt(y_top_px - 4.0)} '
-        f'{_fmt(y_axis_px - 3.5)},{_fmt(y_top_px + 4.0)} '
-        f'{_fmt(y_axis_px + 3.5)},{_fmt(y_top_px + 4.0)}" fill="{STROKE_AXIS}" />'
-    )
+    prims.append(SegmentPrim(pad_l - 4.0, x_axis_py, x_end_px, x_axis_py, stroke=STROKE_AXIS, stroke_width=1.35, arrow_end=True, role='axis'))
+    prims.append(SegmentPrim(y_axis_px, pad_t + plot_h + 4.0, y_axis_px, y_top_px, stroke=STROKE_AXIS, stroke_width=1.35, arrow_end=True, role='axis'))
 
     x_label = str(spec.get('x_label') or 'x').strip() or 'x'
     y_label = str(spec.get('y_label') or 'y').strip() or 'y'
-    body_svg.append(_render_math_text_svg(x_end_px + 12.0, x_axis_py + 1.0, x_label, font_size=14.0))
-    body_svg.append(_render_math_text_svg(y_axis_px + 12.0, y_top_px - 1.0, y_label, font_size=14.0))
+    prims.append(TextPrim(x_end_px + 12.0, x_axis_py + 1.0, parse_rich_text(x_label, prefer_math=True), font_size=14.0, role='axis'))
+    prims.append(TextPrim(y_axis_px + 12.0, y_top_px - 1.0, parse_rich_text(y_label, prefer_math=True), font_size=14.0, role='axis'))
 
-    # Ticks & labels
     origin_in_view = (xmin <= 0.0 <= xmax) and (ymin <= 0.0 <= ymax)
     for tx in x_ticks:
-        if not (xmin <= tx <= xmax):
-            continue
-        if origin_in_view and abs(tx) < 1e-7:
+        if not (xmin <= tx <= xmax) or (origin_in_view and abs(tx) < 1e-7):
             continue
         px, _ = to_px(tx, axis_y_val)
-        body_svg.append(
-            f'<line x1="{_fmt(px)}" y1="{_fmt(x_axis_py - 3.0)}" x2="{_fmt(px)}" y2="{_fmt(x_axis_py + 3.0)}" '
-            f'stroke="{STROKE_AXIS}" stroke-width="1.1" />'
-        )
-        body_svg.append(
-            _render_math_text_svg(px, x_axis_py + 13.0, _fmt_num_label(tx), font_size=11.0, fill=TEXT_MUTED, font_family=FONT_UI)
+        prims.append(TickMarkPrim(px, x_axis_py - 3.0, px, x_axis_py + 3.0, stroke=STROKE_AXIS, stroke_width=1.1))
+        prims.append(
+            TextPrim(
+                px, x_axis_py + 13.0, parse_rich_text(fmt_num_label(tx), prefer_math=False),
+                font_size=11.0, fill=TEXT_MUTED, font_family=FONT_UI, role='tick',
+            )
         )
     for ty in y_ticks:
-        if not (ymin <= ty <= ymax):
-            continue
-        if origin_in_view and abs(ty) < 1e-7:
+        if not (ymin <= ty <= ymax) or (origin_in_view and abs(ty) < 1e-7):
             continue
         _, py = to_px(axis_x_val, ty)
-        body_svg.append(
-            f'<line x1="{_fmt(y_axis_px - 3.0)}" y1="{_fmt(py)}" x2="{_fmt(y_axis_px + 3.0)}" y2="{_fmt(py)}" '
-            f'stroke="{STROKE_AXIS}" stroke-width="1.1" />'
-        )
-        body_svg.append(
-            _render_math_text_svg(
-                y_axis_px - 9.0, py, _fmt_num_label(ty), font_size=11.0, anchor='end', fill=TEXT_MUTED, font_family=FONT_UI
+        prims.append(TickMarkPrim(y_axis_px - 3.0, py, y_axis_px + 3.0, py, stroke=STROKE_AXIS, stroke_width=1.1))
+        prims.append(
+            TextPrim(
+                y_axis_px - 9.0, py, parse_rich_text(fmt_num_label(ty), prefer_math=False),
+                font_size=11.0, anchor='end', fill=TEXT_MUTED, font_family=FONT_UI, role='tick',
             )
         )
 
     if origin_in_view and bool(spec.get('show_origin', True)):
         ox, oy = to_px(0.0, 0.0)
-        body_svg.append(_render_math_text_svg(ox - 10.0, oy + 12.0, 'O', font_size=13.0))
+        prims.append(TextPrim(ox - 10.0, oy + 12.0, parse_rich_text('O', prefer_math=True), font_size=13.0, role='origin'))
 
-    tikz_lines.append(f'  \\draw[->] ({_fmt(xmin)},0) -- ({_fmt(xmax)},0) node[right] {{${_tikz_esc_math(x_label)}$}};')
-    tikz_lines.append(f'  \\draw[->] (0,{_fmt(ymin)}) -- (0,{_fmt(ymax)}) node[above] {{${_tikz_esc_math(y_label)}$}};')
-
-    # Curves (analytically clipped to plot_rect via Liang-Barsky, ZERO <clipPath>!)
-    curve_svg_parts: list[str] = []
+    # Curves (Liang-Barsky clipped into SceneGraph for BOTH SVG & TikZ)
     for idx, curve in enumerate(curves):
         if not isinstance(curve, dict):
             raise DiagramSpecError(f'PlotError: curve {idx} must be an object')
@@ -1923,64 +1687,50 @@ def _render_function_plot(spec: dict[str, Any], width: int, height: int) -> dict
         clipped_px_segs: list[list[tuple[float, float]]] = []
         for seg in segs:
             px_seg = [to_px(x, y) for x, y in seg]
-            clipped_px_segs.extend(_clip_polyline_rect(px_seg, *plot_rect))
+            clipped_px_segs.extend(clip_polyline_rect(px_seg, *plot_clip.as_tuple()))
 
         if not clipped_px_segs:
             raise DiagramSpecError(
                 f"PlotError: curve {idx} ('{expr.strip()[:40]}') produced no visible curve within x_range/y_range"
             )
 
-        style = str(curve.get('style') or 'solid').strip()
-        color = _safe_color(curve.get('color'), STROKE_CURVE)
-        dash = ' stroke-dasharray="5,4"' if style == 'dashed' else ''
-        sw = '1.4' if style == 'dashed' else '1.85'
+        style_raw = str(curve.get('style') or 'solid').strip()
+        style = style_raw if style_raw in ('solid', 'dashed', 'dotted') else 'solid'
+        color = safe_color(curve.get('color'), STROKE_CURVE)
+        sw = 1.4 if style != 'solid' else 1.85
 
         for cseg in clipped_px_segs:
-            pts_str = ' '.join(f'{_fmt(px)},{_fmt(py)}' for px, py in cseg)
-            curve_svg_parts.append(
-                f'<polyline points="{pts_str}" fill="none" stroke="{color}" '
-                f'stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round"{dash} />'
+            prims.append(
+                PolylinePrim(
+                    points=tuple(cseg),
+                    stroke=color,
+                    stroke_width=sw,
+                    stroke_style=style,  # type: ignore[arg-type]
+                )
             )
-
-        for seg in segs:
-            sampled_tikz = seg[:: max(1, len(seg) // 25)]
-            if sampled_tikz[-1] != seg[-1]:
-                sampled_tikz.append(seg[-1])
-            coords_str = ' '.join(f'({_fmt(x)},{_fmt(y)})' for x, y in sampled_tikz)
-            tikz_opt = 'dashed' if style == 'dashed' else 'thick'
-            tikz_lines.append(f'  \\draw[{tikz_opt}] plot[smooth] coordinates {{ {coords_str} }};')
 
         label = curve.get('label')
         if isinstance(label, str) and label.strip() and clipped_px_segs:
             last_seg = clipped_px_segs[-1]
             chosen_px: tuple[float, float] | None = None
-            margin_x = 0.05 * plot_w
-            margin_y = 0.08 * plot_h
+            margin_x, margin_y = 0.05 * plot_w, 0.08 * plot_h
             for px_v, py_v in reversed(last_seg):
-                if (
-                    pad_l + margin_x <= px_v <= pad_l + plot_w - margin_x
-                    and pad_t + margin_y <= py_v <= pad_t + plot_h - margin_y
-                ):
+                if pad_l + margin_x <= px_v <= pad_l + plot_w - margin_x and pad_t + margin_y <= py_v <= pad_t + plot_h - margin_y:
                     chosen_px = (px_v, py_v)
                     break
-            if chosen_px is None:
-                chosen_px = last_seg[-1]
-            lx, ly = chosen_px
-            body_svg.append(
-                _render_math_text_svg(
-                    min(width - 24.0, lx + 8.0),
-                    max(18.0, ly - 10.0),
-                    label.strip(),
+            lx, ly = chosen_px if chosen_px is not None else last_seg[-1]
+            prims.append(
+                TextPrim(
+                    x=min(width - 24.0, lx + 8.0),
+                    y=max(18.0, ly - 10.0),
+                    content=parse_rich_text(label.strip(), prefer_math=True),
                     font_size=12.5,
                     anchor='start',
                     fill=color,
+                    role='curve',
                 )
             )
 
-    if curve_svg_parts:
-        body_svg.append(f'<g>{"".join(curve_svg_parts)}</g>')
-
-    # Optional geometric overlays on top of coordinate plane
     axis_obstacle_segs = [
         (pad_l - 4.0, x_axis_py, x_end_px, x_axis_py),
         (y_axis_px, pad_t + plot_h + 4.0, y_axis_px, y_top_px),
@@ -1988,7 +1738,8 @@ def _render_function_plot(spec: dict[str, Any], width: int, height: int) -> dict
     raw_points = spec.get('points') or []
     if raw_points:
         pts, order = _solve_points(raw_points)
-        geo_body, geo_tikz = _render_geometry_elements(
+        _validate_non_degenerate_geometry(pts, order, spec, xmax - xmin, ymax - ymin)
+        geo_prims, geo_coords = _compile_geometry_primitives(
             spec,
             pts,
             order,
@@ -1997,14 +1748,12 @@ def _render_function_plot(spec: dict[str, Any], width: int, height: int) -> dict
             float(width),
             float(height),
             scale_y=sy,
-            clip_rect=plot_rect,
+            clip_rect=plot_clip,
             extra_segments=axis_obstacle_segs,
             axis_lines=(x_axis_py, y_axis_px),
         )
-        body_svg.extend(geo_body)
-        for pid in order:
-            tikz_lines.append(f'  \\coordinate ({pid}) at ({_fmt(pts[pid].x)},{_fmt(pts[pid].y)});')
-        tikz_lines.extend(geo_tikz)
+        prims.extend(geo_prims)
+        named_coords.extend(geo_coords)
     elif spec.get('annotations'):
         annotations = spec.get('annotations') or []
         if not isinstance(annotations, list):
@@ -2021,35 +1770,25 @@ def _render_function_plot(spec: dict[str, Any], width: int, height: int) -> dict
             mx = _opt_float(ann.get('x'), 0.0, f'annotation {idx}.x')
             my = _opt_float(ann.get('y'), 0.0, f'annotation {idx}.y')
             ax, ay = to_px(mx, my)
-            body_svg.append(_render_math_text_svg(ax, ay, text, font_size=12.5))
-            tikz_lines.append(f'  \\node at ({_fmt(mx)},{_fmt(my)}) {{{_tikz_esc_text(text)}}};')
+            prims.append(TextPrim(ax, ay, parse_rich_text(text, prefer_math=False), font_size=12.5, role='annotation'))
 
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
-        f'width="{width}" height="{height}">'
-        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#FFFFFF" />'
-        f'{"".join(body_svg)}'
-        f'</svg>'
+    px_per_cm = max(width / 8.0, height / 6.4)
+    return SceneGraph(
+        kind='function_plot',
+        width=width,
+        height=height,
+        primitives=tuple(prims),
+        named_coords=tuple(named_coords),
+        clip_rect=plot_clip,
+        tikz_origin_px=(0.0, float(height)),
+        tikz_px_per_cm=px_per_cm,
+        tikz_scale=1.0,
     )
-    tikz = '\n'.join(
-        [
-            '\\begin{tikzpicture}[scale=0.75]',
-            *tikz_lines,
-            '\\end{tikzpicture}',
-        ]
-    )
-    return {'svg': svg, 'tikz': tikz, 'width': width, 'height': height}
 
 
-# ── Statistical Chart Compiler ───────────────────────────────────────────────
+# ── Statistical Chart -> SceneGraph Compiler ─────────────────────────────────
 
-def _render_bar_panel(
-    panel: dict[str, Any],
-    x0: float,
-    y0: float,
-    w: float,
-    h: float,
-) -> tuple[list[str], list[str]]:
+def _compile_bar_panel(panel: dict[str, Any], x0: float, y0: float, w: float, h: float) -> list[ScenePrimitive]:
     items = panel.get('items') or panel.get('bars') or []
     if not isinstance(items, list) or len(items) == 0:
         raise DiagramSpecError('ChartError: bar chart requires non-empty items')
@@ -2066,7 +1805,7 @@ def _render_bar_panel(
         if val is not None and val < 0:
             raise DiagramSpecError(f'ChartError: bar item {idx} value must be non-negative')
         display = str(it['display']).strip() if it.get('display') is not None else None
-        color = _safe_color(it.get('color'), CHART_PALETTE[idx % len(CHART_PALETTE)])
+        color = safe_color(it.get('color'), CHART_PALETTE[idx % len(CHART_PALETTE)])
         parsed.append((label, val, display, color))
 
     known_vals = [v for _, v, _, _ in parsed if v is not None]
@@ -2078,9 +1817,7 @@ def _render_bar_panel(
     else:
         y_max = max(1.0, max_val * 1.18)
 
-    svg: list[str] = []
-    tikz: list[str] = []
-
+    prims: list[ScenePrimitive] = []
     pad_l, pad_r, pad_t, pad_b = 46.0, 18.0, 34.0, 38.0
     pw = max(60.0, w - pad_l - pad_r)
     ph = max(60.0, h - pad_t - pad_b)
@@ -2088,44 +1825,29 @@ def _render_bar_panel(
 
     title = str(panel.get('title', '')).strip()
     if title:
-        svg.append(
-            _render_math_text_svg(x0 + 0.5 * w, y0 + 14.0, title, font_size=13.0, font_family=FONT_UI, font_weight='600')
+        prims.append(
+            TextPrim(x0 + 0.5 * w, y0 + 14.0, parse_rich_text(title, prefer_math=False), font_size=13.0, font_family=FONT_UI, font_weight='600', role='title')
         )
 
     y_label = str(panel.get('y_label', '')).strip()
     if y_label:
-        svg.append(
-            _render_math_text_svg(ox - 4.0, y0 + pad_t - 12.0, y_label, font_size=11.0, anchor='end', fill=TEXT_MUTED, font_family=FONT_UI)
+        prims.append(
+            TextPrim(ox - 4.0, y0 + pad_t - 12.0, parse_rich_text(y_label, prefer_math=False), font_size=11.0, anchor='end', fill=TEXT_MUTED, font_family=FONT_UI, role='axis')
         )
 
-    # Horizontal grid & Y ticks
-    ticks = _nice_ticks(0.0, y_max, target=5)
-    for tv in ticks:
+    for tv in _nice_ticks(0.0, y_max, target=5):
         if tv < 0 or tv > y_max + 1e-9:
             continue
         ty = oy - (tv / y_max) * ph
         if tv > 0:
-            svg.append(
-                f'<line x1="{_fmt(ox)}" y1="{_fmt(ty)}" x2="{_fmt(ox + pw)}" y2="{_fmt(ty)}" '
-                f'stroke="{STROKE_GRID}" stroke-width="0.9" />'
-            )
-        svg.append(
-            f'<line x1="{_fmt(ox - 3.0)}" y1="{_fmt(ty)}" x2="{_fmt(ox)}" y2="{_fmt(ty)}" '
-            f'stroke="{STROKE_AXIS}" stroke-width="1.1" />'
-        )
-        svg.append(
-            _render_math_text_svg(ox - 7.0, ty, _fmt_num_label(tv), font_size=10.5, anchor='end', fill=TEXT_MUTED, font_family=FONT_UI)
+            prims.append(SegmentPrim(ox, ty, ox + pw, ty, stroke=STROKE_GRID, stroke_width=0.9, role='grid'))
+        prims.append(TickMarkPrim(ox - 3.0, ty, ox, ty, stroke=STROKE_AXIS, stroke_width=1.1))
+        prims.append(
+            TextPrim(ox - 7.0, ty, parse_rich_text(fmt_num_label(tv), prefer_math=False), font_size=10.5, anchor='end', fill=TEXT_MUTED, font_family=FONT_UI, role='tick')
         )
 
-    # Axes
-    svg.append(
-        f'<line x1="{_fmt(ox)}" y1="{_fmt(oy)}" x2="{_fmt(ox + pw + 6.0)}" y2="{_fmt(oy)}" '
-        f'stroke="{STROKE_AXIS}" stroke-width="1.35" />'
-    )
-    svg.append(
-        f'<line x1="{_fmt(ox)}" y1="{_fmt(oy)}" x2="{_fmt(ox)}" y2="{_fmt(y0 + pad_t - 6.0)}" '
-        f'stroke="{STROKE_AXIS}" stroke-width="1.35" />'
-    )
+    prims.append(SegmentPrim(ox, oy, ox + pw + 6.0, oy, stroke=STROKE_AXIS, stroke_width=1.35, role='axis'))
+    prims.append(SegmentPrim(ox, oy, ox, y0 + pad_t - 6.0, stroke=STROKE_AXIS, stroke_width=1.35, role='axis'))
 
     n = len(parsed)
     slot = pw / n
@@ -2135,52 +1857,28 @@ def _render_bar_panel(
         if val is not None:
             bh = max(0.0, (val / y_max) * ph)
             by = oy - bh
-            svg.append(
-                f'<rect x="{_fmt(cx - 0.5 * bar_w)}" y="{_fmt(by)}" width="{_fmt(bar_w)}" height="{_fmt(bh)}" '
-                f'fill="{color}" fill-opacity="0.82" stroke="{STROKE_MAIN}" stroke-width="1.0" />'
-            )
-            top_txt = display if display is not None else _fmt_num_label(val)
-            svg.append(
-                _render_math_text_svg(cx, by - 9.0, top_txt, font_size=11.0, fill=TEXT_COLOR, font_family=FONT_UI)
-            )
-            tikz.append(f'  \\filldraw[fill=blue!20] ({idx},0) rectangle ({idx + 0.6},{_fmt(val / y_max * 3.0)});')
+            prims.append(RectPrim(cx - 0.5 * bar_w, by, bar_w, bh, fill=color, fill_opacity=0.82, stroke=STROKE_MAIN, stroke_width=1.0))
+            top_txt = display if display is not None else fmt_num_label(val)
+            prims.append(TextPrim(cx, by - 9.0, parse_rich_text(top_txt, prefer_math=False), font_size=11.0, fill=TEXT_COLOR, font_family=FONT_UI, role='chart_value'))
         else:
-            # Missing bar placeholder (common in "complete the bar chart" exam problems)
             ph_h = ph * 0.25
-            svg.append(
-                f'<rect x="{_fmt(cx - 0.5 * bar_w)}" y="{_fmt(oy - ph_h)}" width="{_fmt(bar_w)}" height="{_fmt(ph_h)}" '
-                f'fill="none" stroke="{STROKE_AUX}" stroke-width="1.1" stroke-dasharray="4,3" />'
-            )
-            svg.append(
-                _render_math_text_svg(cx, oy - ph_h - 9.0, display or '?', font_size=11.5, fill=TEXT_MUTED, font_family=FONT_UI)
-            )
-        svg.append(
-            _render_math_text_svg(cx, oy + 15.0, label, font_size=11.5, fill=TEXT_COLOR, font_family=FONT_UI)
-        )
+            prims.append(RectPrim(cx - 0.5 * bar_w, oy - ph_h, bar_w, ph_h, fill=None, stroke=STROKE_AUX, stroke_width=1.1, stroke_style='dashed'))
+            prims.append(TextPrim(cx, oy - ph_h - 9.0, parse_rich_text(display or '?', prefer_math=False), font_size=11.5, fill=TEXT_MUTED, font_family=FONT_UI, role='chart_value'))
+        prims.append(TextPrim(cx, oy + 15.0, parse_rich_text(label, prefer_math=False), font_size=11.5, fill=TEXT_COLOR, font_family=FONT_UI, role='chart_label'))
 
     x_label = str(panel.get('x_label', '')).strip()
     if x_label:
-        svg.append(
-            _render_math_text_svg(ox + 0.5 * pw, oy + 30.0, x_label, font_size=11.0, fill=TEXT_MUTED, font_family=FONT_UI)
-        )
-
-    return svg, tikz
+        prims.append(TextPrim(ox + 0.5 * pw, oy + 30.0, parse_rich_text(x_label, prefer_math=False), font_size=11.0, fill=TEXT_MUTED, font_family=FONT_UI, role='axis'))
+    return prims
 
 
-def _render_pie_panel(
-    panel: dict[str, Any],
-    x0: float,
-    y0: float,
-    w: float,
-    h: float,
-) -> tuple[list[str], list[str]]:
+def _compile_pie_panel(panel: dict[str, Any], x0: float, y0: float, w: float, h: float) -> list[ScenePrimitive]:
     items = panel.get('items') or panel.get('sectors') or []
     if not isinstance(items, list) or len(items) == 0:
         raise DiagramSpecError('ChartError: pie chart requires non-empty items')
     if len(items) > MAX_CHART_ITEMS:
         raise DiagramSpecError(f'ChartError: pie chart exceeds max {MAX_CHART_ITEMS} items')
 
-    # Resolve weights/percentages/angles; allow unknown percentage items to split remainder
     raw_weights: list[float | None] = []
     labels: list[str] = []
     displays: list[str | None] = []
@@ -2193,7 +1891,7 @@ def _render_pie_panel(
             raise DiagramSpecError(f'ChartError: pie item {idx} must be an object')
         labels.append(str(it.get('label', f'S{idx + 1}')).strip())
         displays.append(str(it['display']).strip() if it.get('display') is not None else None)
-        colors.append(_safe_color(it.get('color'), CHART_PALETTE[idx % len(CHART_PALETTE)]))
+        colors.append(safe_color(it.get('color'), CHART_PALETTE[idx % len(CHART_PALETTE)]))
 
         if it.get('angle_deg') is not None:
             uses_angle = True
@@ -2231,98 +1929,59 @@ def _render_pie_panel(
     if total <= EPS:
         raise DiagramSpecError('ChartError: pie chart total must be positive')
 
-    svg: list[str] = []
-    tikz: list[str] = []
-
+    prims: list[ScenePrimitive] = []
     title = str(panel.get('title', '')).strip()
     top_off = 26.0 if title else 12.0
     if title:
-        svg.append(
-            _render_math_text_svg(x0 + 0.5 * w, y0 + 14.0, title, font_size=13.0, font_family=FONT_UI, font_weight='600')
+        prims.append(
+            TextPrim(x0 + 0.5 * w, y0 + 14.0, parse_rich_text(title, prefer_math=False), font_size=13.0, font_family=FONT_UI, font_weight='600', role='title')
         )
 
     cx = x0 + 0.5 * w
     cy = y0 + top_off + 0.5 * (h - top_off - 10.0)
-    # Reserve ample left/right margin (~>=65px on dual bar_and_pie right panel) for Chinese category + % labels
     r = max(28.0, min(w * 0.22, (h - top_off - 24.0) * 0.34))
 
-    start_deg = -90.0  # start at 12 o'clock and move clockwise
-    for idx, weight in enumerate(weights):
-        sweep_deg = (weight / total) * 360.0
-        end_deg = start_deg + sweep_deg
-        a0 = math.radians(start_deg)
-        a1 = math.radians(end_deg)
-        x1, y1 = cx + r * math.cos(a0), cy + r * math.sin(a0)
-        x2, y2 = cx + r * math.cos(a1), cy + r * math.sin(a1)
-        large = 1 if sweep_deg > 180.0 else 0
-
-        if sweep_deg >= 359.99:
-            svg.append(
-                f'<circle cx="{_fmt(cx)}" cy="{_fmt(cy)}" r="{_fmt(r)}" '
-                f'fill="{colors[idx]}" fill-opacity="0.72" stroke="#FFFFFF" stroke-width="1.5" />'
-            )
-            tikz.append(f'  \\filldraw[fill=gray!25] (0,0) circle (1.5); % {_tikz_esc_comment(labels[idx])}')
-        else:
-            svg.append(
-                f'<path d="M {_fmt(cx)} {_fmt(cy)} L {_fmt(x1)} {_fmt(y1)} '
-                f'A {_fmt(r)} {_fmt(r)} 0 {large} 1 {_fmt(x2)} {_fmt(y2)} Z" '
-                f'fill="{colors[idx]}" fill-opacity="0.72" stroke="#FFFFFF" stroke-width="1.5" />'
-            )
-            # Math CCW degrees corresponding to SVG clockwise sweep from start_deg to end_deg
-            t_a0 = -start_deg
-            t_a1 = -end_deg
-            tikz.append(
-                f'  \\filldraw[fill=gray!20] (0,0) -- ({_fmt(t_a0)}:1.5) '
-                f'arc ({_fmt(t_a0)}:{_fmt(t_a1)}:1.5) -- cycle; % {_tikz_esc_comment(labels[idx])}'
-            )
-        start_deg = end_deg
-
-    # Recompute label positions cleanly with vertical anti-overlap nudging per side
+    # Math CCW degrees: start at 12 o'clock (90 deg) and sweep clockwise (decreasing angle)
+    math_start = 90.0
     placed_labels: list[list[Any]] = []
-    start_deg = -90.0
     for idx, weight in enumerate(weights):
-        sweep_deg = (weight / total) * 360.0
-        mid_rad = math.radians(start_deg + 0.5 * sweep_deg)
-        cos_m = math.cos(mid_rad)
-        sin_m = math.sin(mid_rad)
+        sweep = (weight / total) * 360.0
+        math_end = math_start - sweep
+        prims.append(
+            SectorPrim(cx=cx, cy=cy, r=r, start_deg=math_start, end_deg=math_end, fill=colors[idx], fill_opacity=0.72, stroke='#FFFFFF', stroke_width=1.5)
+        )
+        mid_rad = math.radians(math_start - 0.5 * sweep)
+        cos_m, sin_m = math.cos(mid_rad), math.sin(mid_rad)
         anchor = 'start' if cos_m > 0.2 else ('end' if cos_m < -0.2 else 'middle')
-        pct_text = displays[idx] if displays[idx] is not None else f'{_fmt_num_label(weight / total * 100.0)}%'
+        pct_text = displays[idx] if displays[idx] is not None else f'{fmt_num_label(weight / total * 100.0)}%'
         lbl = f'{labels[idx]} {pct_text}'.strip()
-        p_in_x, p_in_y = cx + (r * 0.85) * cos_m, cy + (r * 0.85) * sin_m
-        p_out_x, p_out_y = cx + (r + 9.0) * cos_m, cy + (r + 9.0) * sin_m
+        p_in_x, p_in_y = cx + (r * 0.85) * cos_m, cy - (r * 0.85) * sin_m
+        p_out_x, p_out_y = cx + (r + 9.0) * cos_m, cy - (r + 9.0) * sin_m
         lx = cx + (r + 13.0) * cos_m
-        ly = max(y0 + top_off + 6.0, min(y0 + h - 8.0, cy + (r + 14.0) * sin_m))
+        ly = max(y0 + top_off + 6.0, min(y0 + h - 8.0, cy - (r + 14.0) * sin_m))
         placed_labels.append([p_in_x, p_in_y, p_out_x, p_out_y, lx, ly, anchor, lbl])
-        start_deg += sweep_deg
+        math_start = math_end
 
     for side_anchor in ('start', 'end'):
         side_idxs = [i for i, item in enumerate(placed_labels) if item[6] == side_anchor]
         side_idxs.sort(key=lambda i: placed_labels[i][5])
         for k in range(1, len(side_idxs)):
-            prev_item = placed_labels[side_idxs[k - 1]]
-            cur_item = placed_labels[side_idxs[k]]
+            prev_item, cur_item = placed_labels[side_idxs[k - 1]], placed_labels[side_idxs[k]]
             if cur_item[5] - prev_item[5] < 13.0:
                 cur_item[5] = min(y0 + h - 8.0, prev_item[5] + 13.0)
 
     for p_in_x, p_in_y, p_out_x, p_out_y, lx, ly, anchor, lbl in placed_labels:
-        svg.append(
-            f'<line x1="{_fmt(p_in_x)}" y1="{_fmt(p_in_y)}" x2="{_fmt(p_out_x)}" y2="{_fmt(p_out_y)}" '
-            f'stroke="{STROKE_AUX}" stroke-width="0.9" />'
-        )
-        svg.append(
-            _render_math_text_svg(lx, ly, lbl, font_size=10.5, anchor=anchor, fill=TEXT_COLOR, font_family=FONT_UI)
+        prims.append(SegmentPrim(p_in_x, p_in_y, p_out_x, p_out_y, stroke=STROKE_AUX, stroke_width=0.9, role='leader'))
+        prims.append(
+            TextPrim(lx, ly, parse_rich_text(lbl, prefer_math=False), font_size=10.5, anchor=anchor, fill=TEXT_COLOR, font_family=FONT_UI, role='chart_label')
         )
 
-    # Outer crisp border
-    svg.append(
-        f'<circle cx="{_fmt(cx)}" cy="{_fmt(cy)}" r="{_fmt(r)}" fill="none" stroke="{STROKE_MAIN}" stroke-width="1.2" />'
-    )
-    return svg, tikz
+    prims.append(CirclePrim(cx=cx, cy=cy, r=r, fill=None, fill_mode='none', stroke=STROKE_MAIN, stroke_width=1.2))
+    return prims
 
 
-def _render_line_chart(spec: dict[str, Any], width: int, height: int) -> tuple[list[str], list[str]]:
-    categories = spec.get('categories')
-    series = spec.get('series')
+def _compile_line_chart(spec: dict[str, Any], width: int, height: int) -> list[ScenePrimitive]:
+    categories, series = spec.get('categories'), spec.get('series')
     if not series and isinstance(spec.get('items'), list):
         items = spec['items']
         categories = [str(it.get('label', i + 1)) for i, it in enumerate(items) if isinstance(it, dict)]
@@ -2346,133 +2005,130 @@ def _render_line_chart(spec: dict[str, Any], width: int, height: int) -> tuple[l
             raise DiagramSpecError(f'ChartError: series {s_idx} length must match categories')
         vals = [_as_finite_float(v, f'series {s_idx}[{i}]') for i, v in enumerate(ser['values'])]
         all_vals.extend(vals)
-        style = str(ser.get('style', 'solid')).strip()
-        color = _safe_color(ser.get('color'), CHART_PALETTE[s_idx % len(CHART_PALETTE)])
+        style_raw = str(ser.get('style', 'solid')).strip()
+        style = style_raw if style_raw in ('solid', 'dashed', 'dotted') else 'solid'
+        color = safe_color(ser.get('color'), CHART_PALETTE[s_idx % len(CHART_PALETTE)])
         parsed_series.append((str(ser.get('name', '')).strip(), vals, style, color))
 
     y_min = min(0.0, min(all_vals))
     y_max = max(all_vals)
-    if y_max <= y_min:
-        y_max = y_min + 1.0
-    else:
-        y_max = y_max + 0.15 * (y_max - y_min)
+    y_max = y_min + 1.0 if y_max <= y_min else y_max + 0.15 * (y_max - y_min)
 
-    pad_l, pad_r, pad_t, pad_b = 48.0, 26.0, 34.0, 38.0
+    named_series = [(name, style, color) for name, _, style, color in parsed_series if name]
+    title = str(spec.get('title', '')).strip()
+    pad_l, pad_r, pad_t, pad_b = 48.0, 26.0, (48.0 if (title and named_series) else 34.0), 38.0
     pw = max(80.0, width - pad_l - pad_r)
     ph = max(80.0, height - pad_t - pad_b)
     ox, oy = pad_l, pad_t + ph
 
-    svg: list[str] = []
-    tikz: list[str] = []
-
-    title = str(spec.get('title', '')).strip()
+    prims: list[ScenePrimitive] = []
     if title:
-        svg.append(
-            _render_math_text_svg(0.5 * width, 15.0, title, font_size=13.5, font_family=FONT_UI, font_weight='600')
+        prims.append(
+            TextPrim(0.5 * width, 15.0, parse_rich_text(title, prefer_math=False), font_size=13.5, font_family=FONT_UI, font_weight='600', role='title')
         )
+
+    if named_series:
+        leg_y = 32.0 if title else 16.0
+        n_leg = len(named_series)
+        item_span = min(110.0, max(54.0, pw / max(1, n_leg)))
+        start_x = ox + max(0.0, 0.5 * (pw - n_leg * item_span))
+        for l_idx, (l_name, l_style, l_color) in enumerate(named_series):
+            lx0 = start_x + l_idx * item_span
+            prims.append(
+                SegmentPrim(
+                    lx0,
+                    leg_y,
+                    lx0 + 16.0,
+                    leg_y,
+                    stroke=l_color,
+                    stroke_width=1.8,
+                    stroke_style=l_style,  # type: ignore[arg-type]
+                    role='other',
+                )
+            )
+            prims.append(
+                TextPrim(
+                    lx0 + 21.0,
+                    leg_y,
+                    parse_rich_text(l_name, prefer_math=False),
+                    font_size=10.5,
+                    anchor='start',
+                    fill=TEXT_COLOR,
+                    font_family=FONT_UI,
+                    role='chart_label',
+                )
+            )
 
     for tv in _nice_ticks(y_min, y_max, target=5):
         if tv < y_min - 1e-9 or tv > y_max + 1e-9:
             continue
         ty = oy - ((tv - y_min) / (y_max - y_min)) * ph
-        svg.append(
-            f'<line x1="{_fmt(ox)}" y1="{_fmt(ty)}" x2="{_fmt(ox + pw)}" y2="{_fmt(ty)}" '
-            f'stroke="{STROKE_GRID}" stroke-width="0.9" />'
-        )
-        svg.append(
-            _render_math_text_svg(ox - 7.0, ty, _fmt_num_label(tv), font_size=10.5, anchor='end', fill=TEXT_MUTED, font_family=FONT_UI)
+        prims.append(SegmentPrim(ox, ty, ox + pw, ty, stroke=STROKE_GRID, stroke_width=0.9, role='grid'))
+        prims.append(
+            TextPrim(ox - 7.0, ty, parse_rich_text(fmt_num_label(tv), prefer_math=False), font_size=10.5, anchor='end', fill=TEXT_MUTED, font_family=FONT_UI, role='tick')
         )
 
-    svg.append(
-        f'<line x1="{_fmt(ox)}" y1="{_fmt(oy)}" x2="{_fmt(ox + pw)}" y2="{_fmt(oy)}" '
-        f'stroke="{STROKE_AXIS}" stroke-width="1.35" />'
-    )
-    svg.append(
-        f'<line x1="{_fmt(ox)}" y1="{_fmt(oy)}" x2="{_fmt(ox)}" y2="{_fmt(pad_t)}" '
-        f'stroke="{STROKE_AXIS}" stroke-width="1.35" />'
-    )
+    prims.append(SegmentPrim(ox, oy, ox + pw, oy, stroke=STROKE_AXIS, stroke_width=1.35, role='axis'))
+    prims.append(SegmentPrim(ox, oy, ox, pad_t, stroke=STROKE_AXIS, stroke_width=1.35, role='axis'))
 
     n = len(categories)
     xs = [ox + (i / (n - 1)) * pw for i in range(n)]
     for i, cat in enumerate(categories):
-        svg.append(
-            f'<line x1="{_fmt(xs[i])}" y1="{_fmt(oy)}" x2="{_fmt(xs[i])}" y2="{_fmt(oy + 4.0)}" '
-            f'stroke="{STROKE_AXIS}" stroke-width="1.1" />'
-        )
-        svg.append(_render_math_text_svg(xs[i], oy + 16.0, str(cat), font_size=11.0, font_family=FONT_UI))
+        prims.append(TickMarkPrim(xs[i], oy, xs[i], oy + 4.0, stroke=STROKE_AXIS, stroke_width=1.1))
+        prims.append(TextPrim(xs[i], oy + 16.0, parse_rich_text(str(cat), prefer_math=False), font_size=11.0, font_family=FONT_UI, role='chart_label'))
 
-    for name, vals, style, color in parsed_series:
-        pts_px = [(xs[i], oy - ((vals[i] - y_min) / (y_max - y_min)) * ph) for i in range(n)]
-        pts_str = ' '.join(f'{_fmt(x)},{_fmt(y)}' for x, y in pts_px)
-        dash = ' stroke-dasharray="5,4"' if style == 'dashed' else ''
-        svg.append(
-            f'<polyline points="{pts_str}" fill="none" stroke="{color}" stroke-width="1.8" '
-            f'stroke-linejoin="round"{dash} />'
-        )
+    for _, vals, style, color in parsed_series:
+        pts_px = tuple((xs[i], oy - ((vals[i] - y_min) / (y_max - y_min)) * ph) for i in range(n))
+        prims.append(PolylinePrim(points=pts_px, stroke=color, stroke_width=1.8, stroke_style=style))  # type: ignore[arg-type]
         for i, (px, py) in enumerate(pts_px):
-            svg.append(f'<circle cx="{_fmt(px)}" cy="{_fmt(py)}" r="3.2" fill="#FFFFFF" stroke="{color}" stroke-width="1.6" />')
-            svg.append(
-                _render_math_text_svg(px, py - 10.0, _fmt_num_label(vals[i]), font_size=10.5, fill=color, font_family=FONT_UI)
+            prims.append(PointDotPrim(cx=px, cy=py, r=3.2, fill='#FFFFFF', stroke=color, stroke_width=1.6))
+            prims.append(
+                TextPrim(px, py - 10.0, parse_rich_text(fmt_num_label(vals[i]), prefer_math=False), font_size=10.5, fill=color, font_family=FONT_UI, role='chart_value')
             )
-        tikz_coords = ' '.join(f'({i},{_fmt(vals[i])})' for i in range(n))
-        tikz.append(f'  \\draw plot[mark=*] coordinates {{ {tikz_coords} }}; % {_tikz_esc_comment(name)}')
 
-    return svg, tikz
+    return prims
 
 
-def _render_chart(spec: dict[str, Any], width: int, height: int) -> dict[str, Any]:
+def _build_chart_scene(spec: dict[str, Any], width: int, height: int) -> SceneGraph:
     chart_type = str(spec.get('chart_type', 'bar')).strip()
-    svg_parts: list[str] = []
-    tikz_lines: list[str] = []
+    prims: list[ScenePrimitive] = []
 
     if chart_type == 'bar':
-        s, t = _render_bar_panel(spec, 0.0, 0.0, float(width), float(height))
-        svg_parts.extend(s)
-        tikz_lines.extend(t)
+        prims.extend(_compile_bar_panel(spec, 0.0, 0.0, float(width), float(height)))
+        px_per_cm = max(width / 8.0, height / 6.0)
     elif chart_type == 'pie':
-        s, t = _render_pie_panel(spec, 0.0, 0.0, float(width), float(height))
-        svg_parts.extend(s)
-        tikz_lines.extend(t)
+        prims.extend(_compile_pie_panel(spec, 0.0, 0.0, float(width), float(height)))
+        px_per_cm = max(width / 8.0, height / 6.0)
     elif chart_type == 'bar_and_pie':
-        # Use wider layout by default for dual chart readability
-        w_eff = max(width, 620)
-        h_eff = max(height, 270)
-        width, height = w_eff, h_eff
+        width, height = max(width, 620), max(height, 270)
         bar_spec = spec.get('bar') if isinstance(spec.get('bar'), dict) else spec
         pie_spec = spec.get('pie') if isinstance(spec.get('pie'), dict) else spec
         left_w = width * 0.54
         right_w = width - left_w
-        s1, t1 = _render_bar_panel(bar_spec, 0.0, 0.0, left_w, float(height))
-        s2, t2 = _render_pie_panel(pie_spec, left_w, 0.0, right_w, float(height))
-        svg_parts.extend(s1)
-        svg_parts.append(
-            f'<line x1="{_fmt(left_w)}" y1="18" x2="{_fmt(left_w)}" y2="{_fmt(height - 18)}" '
-            f'stroke="{STROKE_GRID}" stroke-width="1.0" />'
-        )
-        svg_parts.extend(s2)
-        tikz_lines.extend(t1)
-        tikz_lines.extend(t2)
+        prims.extend(_compile_bar_panel(bar_spec, 0.0, 0.0, left_w, float(height)))
+        prims.append(SegmentPrim(left_w, 18.0, left_w, float(height - 18), stroke=STROKE_GRID, stroke_width=1.0, role='divider'))
+        prims.extend(_compile_pie_panel(pie_spec, left_w, 0.0, right_w, float(height)))
+        px_per_cm = max(width / 10.5, height / 5.5)
     elif chart_type == 'line':
-        s, t = _render_line_chart(spec, width, height)
-        svg_parts.extend(s)
-        tikz_lines.extend(t)
+        prims.extend(_compile_line_chart(spec, width, height))
+        px_per_cm = max(width / 8.0, height / 6.0)
     else:
-        raise DiagramSpecError(f"ChartError: unsupported chart_type '{chart_type}'")
+        raise UnsupportedDiagramError(f"unsupported chart_type '{chart_type}'")
 
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
-        f'width="{width}" height="{height}">'
-        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#FFFFFF" />'
-        f'{"".join(svg_parts)}'
-        f'</svg>'
+    return SceneGraph(
+        kind='chart',
+        width=width,
+        height=height,
+        primitives=tuple(prims),
+        tikz_origin_px=(0.0, float(height)),
+        tikz_px_per_cm=px_per_cm,
+        tikz_scale=1.0,
     )
-    tikz = '\n'.join(['\\begin{tikzpicture}', *tikz_lines, '\\end{tikzpicture}'])
-    return {'svg': svg, 'tikz': tikz, 'width': width, 'height': height}
 
 
-# ── Number Line Compiler ─────────────────────────────────────────────────────
+# ── Number Line -> SceneGraph Compiler ───────────────────────────────────────
 
-def _render_number_line(spec: dict[str, Any], width: int, height: int) -> dict[str, Any]:
+def _build_number_line_scene(spec: dict[str, Any], width: int, height: int) -> SceneGraph:
     vmin = _opt_float(spec.get('min'), -5.0, 'number_line.min')
     vmax = _opt_float(spec.get('max'), 5.0, 'number_line.max')
     if vmin >= vmax:
@@ -2487,25 +2143,18 @@ def _render_number_line(spec: dict[str, Any], width: int, height: int) -> dict[s
     pad_x = 34.0
     line_y = h * 0.66
     span_px = w - 2.0 * pad_x - 12.0
+    x_right = pad_x + span_px + 10.0
+    nl_clip = ClipRect(pad_x - 8.0, 0.0, x_right, float(h))
 
     def to_x(v: float) -> float:
         return pad_x + ((v - vmin) / (vmax - vmin)) * span_px
 
-    body_svg: list[str] = []
-    tikz_lines: list[str] = [f'  \\draw[->] ({_fmt(vmin)},0) -- ({_fmt(vmax)},0);']
+    def clamp_x(x_val: float) -> float:
+        return max(pad_x - 8.0, min(x_right, x_val))
 
-    # Main axis + right arrow
-    x_right = pad_x + span_px + 10.0
-    nl_clip_rect = (pad_x - 8.0, 0.0, x_right, float(h))
-    body_svg.append(
-        f'<line x1="{_fmt(pad_x - 8.0)}" y1="{_fmt(line_y)}" x2="{_fmt(x_right)}" y2="{_fmt(line_y)}" '
-        f'stroke="{STROKE_AXIS}" stroke-width="1.5" />'
-    )
-    body_svg.append(
-        f'<polygon points="{_fmt(x_right + 5.0)},{_fmt(line_y)} '
-        f'{_fmt(x_right - 4.0)},{_fmt(line_y - 4.0)} '
-        f'{_fmt(x_right - 4.0)},{_fmt(line_y + 4.0)}" fill="{STROKE_AXIS}" />'
-    )
+    prims: list[ScenePrimitive] = [
+        SegmentPrim(pad_x - 8.0, line_y, x_right, line_y, stroke=STROKE_AXIS, stroke_width=1.5, arrow_end=True, role='axis')
+    ]
 
     raw_ticks = spec.get('ticks')
     if isinstance(raw_ticks, list) and len(raw_ticks) > MAX_TICKS:
@@ -2522,15 +2171,11 @@ def _render_number_line(spec: dict[str, Any], width: int, height: int) -> dict[s
     for tv in ticks:
         if vmin - 1e-9 <= tv <= vmax + 1e-9:
             tx = to_x(tv)
-            body_svg.append(
-                f'<line x1="{_fmt(tx)}" y1="{_fmt(line_y - 4.5)}" x2="{_fmt(tx)}" y2="{_fmt(line_y + 4.5)}" '
-                f'stroke="{STROKE_AXIS}" stroke-width="1.2" />'
-            )
-            body_svg.append(
-                _render_math_text_svg(tx, line_y + 18.0, _fmt_num_label(tv), font_size=12.0, font_family=FONT_UI)
+            prims.append(TickMarkPrim(tx, line_y - 4.5, tx, line_y + 4.5, stroke=STROKE_AXIS, stroke_width=1.2))
+            prims.append(
+                TextPrim(tx, line_y + 18.0, parse_rich_text(fmt_num_label(tv), prefer_math=False), font_size=12.0, font_family=FONT_UI, role='tick')
             )
 
-    # Intervals (inequality solution rays / bounded intervals)
     intervals = spec.get('intervals') or []
     if not isinstance(intervals, list):
         raise DiagramSpecError('NumberLineError: intervals must be a list')
@@ -2538,10 +2183,6 @@ def _render_number_line(spec: dict[str, Any], width: int, height: int) -> dict[s
         raise DiagramSpecError(f'NumberLineError: exceeds max {MAX_INTERVALS} intervals')
 
     endpoints_to_draw: list[tuple[float, bool, str | None]] = []
-
-    def _clamp_x(x_val: float) -> float:
-        return max(pad_x - 8.0, min(x_right, x_val))
-
     for idx, iv in enumerate(intervals):
         if not isinstance(iv, dict):
             raise DiagramSpecError(f'NumberLineError: interval {idx} must be an object')
@@ -2550,70 +2191,65 @@ def _render_number_line(spec: dict[str, Any], width: int, height: int) -> dict[s
         from_closed = bool(iv.get('from_closed', False))
         to_closed = bool(iv.get('to_closed', False))
         direction = str(iv.get('direction') or '').strip()
-        rise = _opt_float(iv.get('height'), 24.0 + idx * 14.0, f'interval {idx}.height', max_abs=500.0)
-        rise = max(16.0, min(line_y - 16.0, rise))
+        rise = max(16.0, min(line_y - 16.0, _opt_float(iv.get('height'), 24.0 + idx * 14.0, f'interval {idx}.height', max_abs=500.0)))
         top_y = line_y - rise
         shaded = bool(iv.get('shaded', True))
-        color = _safe_color(iv.get('color'), STROKE_CURVE)
+        color = safe_color(iv.get('color'), STROKE_CURVE)
 
         if iv_from is not None and iv_to is not None:
             if iv_from > iv_to:
                 raise DiagramSpecError(f'NumberLineError: interval {idx} has from > to')
-            xa, xb = _clamp_x(to_x(iv_from)), _clamp_x(to_x(iv_to))
+            xa, xb = clamp_x(to_x(iv_from)), clamp_x(to_x(iv_to))
             if shaded and xb > xa + 0.5:
-                grp = _shaded_polygon_svg(
-                    [(xa, line_y), (xa, top_y), (xb, top_y), (xb, line_y)],
-                    clip_rect=nl_clip_rect,
-                    stroke_mode='none',
+                prims.append(
+                    PolygonPrim(
+                        points=((xa, line_y), (xa, top_y), (xb, top_y), (xb, line_y)),
+                        fill=FILL_SHADE,
+                        fill_opacity=0.34,
+                        fill_mode='shaded',
+                        stroke=None,
+                        stroke_style='none',
+                        clip_rect=nl_clip,
+                    )
                 )
-                if grp:
-                    body_svg.append(grp)
-            body_svg.append(
-                f'<polyline points="{_fmt(xa)},{_fmt(line_y)} {_fmt(xa)},{_fmt(top_y)} '
-                f'{_fmt(xb)},{_fmt(top_y)} {_fmt(xb)},{_fmt(line_y)}" '
-                f'fill="none" stroke="{color}" stroke-width="1.6" stroke-linejoin="round" />'
-            )
+            prims.append(PolylinePrim(points=((xa, line_y), (xa, top_y), (xb, top_y), (xb, line_y)), stroke=color, stroke_width=1.6))
             endpoints_to_draw.append((iv_from, from_closed, None))
             endpoints_to_draw.append((iv_to, to_closed, None))
-            tikz_lines.append(f'  \\draw[thick] ({_fmt(iv_from)},0) -- ({_fmt(iv_from)},0.5) -- ({_fmt(iv_to)},0.5) -- ({_fmt(iv_to)},0);')
-        elif iv_from is not None and (direction in ('', 'right')):
-            xa = _clamp_x(to_x(iv_from))
-            xb = x_right - 4.0
+        elif iv_from is not None and direction in ('', 'right'):
+            xa, xb = clamp_x(to_x(iv_from)), x_right - 4.0
             if shaded and xb > xa + 0.5:
-                grp = _shaded_polygon_svg(
-                    [(xa, line_y), (xa, top_y), (xb, top_y), (xb, line_y)],
-                    clip_rect=nl_clip_rect,
-                    stroke_mode='none',
+                prims.append(
+                    PolygonPrim(
+                        points=((xa, line_y), (xa, top_y), (xb, top_y), (xb, line_y)),
+                        fill=FILL_SHADE,
+                        fill_opacity=0.34,
+                        fill_mode='shaded',
+                        stroke=None,
+                        stroke_style='none',
+                        clip_rect=nl_clip,
+                    )
                 )
-                if grp:
-                    body_svg.append(grp)
-            body_svg.append(
-                f'<polyline points="{_fmt(xa)},{_fmt(line_y)} {_fmt(xa)},{_fmt(top_y)} {_fmt(xb)},{_fmt(top_y)}" '
-                f'fill="none" stroke="{color}" stroke-width="1.6" stroke-linejoin="round" />'
-            )
+            prims.append(PolylinePrim(points=((xa, line_y), (xa, top_y), (xb, top_y)), stroke=color, stroke_width=1.6, arrow_end=True))
             endpoints_to_draw.append((iv_from, from_closed, None))
-            tikz_lines.append(f'  \\draw[thick,->] ({_fmt(iv_from)},0) -- ({_fmt(iv_from)},0.5) -- ({_fmt(vmax)},0.5);')
-        elif iv_to is not None and (direction in ('', 'left')):
-            xa = pad_x - 4.0
-            xb = _clamp_x(to_x(iv_to))
+        elif iv_to is not None and direction in ('', 'left'):
+            xa, xb = pad_x - 4.0, clamp_x(to_x(iv_to))
             if shaded and xb > xa + 0.5:
-                grp = _shaded_polygon_svg(
-                    [(xa, line_y), (xa, top_y), (xb, top_y), (xb, line_y)],
-                    clip_rect=nl_clip_rect,
-                    stroke_mode='none',
+                prims.append(
+                    PolygonPrim(
+                        points=((xa, line_y), (xa, top_y), (xb, top_y), (xb, line_y)),
+                        fill=FILL_SHADE,
+                        fill_opacity=0.34,
+                        fill_mode='shaded',
+                        stroke=None,
+                        stroke_style='none',
+                        clip_rect=nl_clip,
+                    )
                 )
-                if grp:
-                    body_svg.append(grp)
-            body_svg.append(
-                f'<polyline points="{_fmt(xb)},{_fmt(line_y)} {_fmt(xb)},{_fmt(top_y)} {_fmt(xa)},{_fmt(top_y)}" '
-                f'fill="none" stroke="{color}" stroke-width="1.6" stroke-linejoin="round" />'
-            )
+            prims.append(PolylinePrim(points=((xb, line_y), (xb, top_y), (xa, top_y)), stroke=color, stroke_width=1.6, arrow_end=True))
             endpoints_to_draw.append((iv_to, to_closed, None))
-            tikz_lines.append(f'  \\draw[thick,->] ({_fmt(iv_to)},0) -- ({_fmt(iv_to)},0.5) -- ({_fmt(vmin)},0.5);')
         else:
             raise DiagramSpecError(f'NumberLineError: interval {idx} requires from and/or to')
 
-    # Explicit standalone points
     raw_nl_points = spec.get('points') or []
     if not isinstance(raw_nl_points, list):
         raise DiagramSpecError('NumberLineError: points must be a list')
@@ -2631,43 +2267,37 @@ def _render_number_line(spec: dict[str, Any], width: int, height: int) -> dict[s
         if vmin - 1e-6 <= val <= vmax + 1e-6:
             px = to_x(val)
             fill = STROKE_MAIN if closed else '#FFFFFF'
-            body_svg.append(
-                f'<circle cx="{_fmt(px)}" cy="{_fmt(line_y)}" r="4.0" fill="{fill}" stroke="{STROKE_MAIN}" stroke-width="1.6" />'
-            )
+            prims.append(PointDotPrim(cx=px, cy=line_y, r=4.0, fill=fill, stroke=STROKE_MAIN, stroke_width=1.6))
             if label:
-                body_svg.append(_render_math_text_svg(px, line_y - 14.0, label, font_size=12.5))
-        style_tikz = 'fill=black' if closed else 'fill=white'
-        tikz_lines.append(f'  \\draw[{style_tikz}] ({_fmt(val)},0) circle (2pt);')
+                prims.append(TextPrim(px, line_y - 14.0, parse_rich_text(label, prefer_math=True), font_size=12.5, role='vertex'))
 
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">'
-        f'<rect x="0" y="0" width="{w}" height="{h}" fill="#FFFFFF" />'
-        f'{"".join(body_svg)}'
-        f'</svg>'
+    px_per_cm = max(w / 8.5, h / 3.5)
+    return SceneGraph(
+        kind='number_line',
+        width=w,
+        height=h,
+        primitives=tuple(prims),
+        clip_rect=nl_clip,
+        tikz_origin_px=(0.0, float(h)),
+        tikz_px_per_cm=px_per_cm,
+        tikz_scale=1.0,
     )
-    tikz = '\n'.join(['\\begin{tikzpicture}', *tikz_lines, '\\end{tikzpicture}'])
-    return {'svg': svg, 'tikz': tikz, 'width': w, 'height': h}
 
 
-# ── Public Dispatcher ────────────────────────────────────────────────────────
+# ── Public Entrypoints ───────────────────────────────────────────────────────
 
-def render_diagram(
+def build_scene(
     spec: dict[str, Any],
     *,
     width: int | None = None,
     height: int | None = None,
-) -> dict[str, Any]:
-    """Compile a declarative mathematical diagram spec into clean SVG + TikZ."""
+) -> SceneGraph:
+    """Validate and compile a declarative diagram spec into a canonical SceneGraph IR."""
     if not isinstance(spec, dict):
         raise DiagramSpecError('SpecError: diagram spec must be a JSON object')
 
     _validate_no_control_chars(spec)
-
-    kind = str(spec.get('kind') or '').strip()
-    if kind not in ('geometry', 'function_plot', 'chart', 'number_line'):
-        raise DiagramSpecError(
-            f"SpecError: unsupported diagram kind '{kind}' (expected geometry, function_plot, chart, or number_line)"
-        )
+    kind = _check_capability_gate(spec)
 
     default_dims = {
         'geometry': (360, 280),
@@ -2685,14 +2315,24 @@ def render_diagram(
         raise DiagramSpecError('SpecError: width must be in 160..1200 and height in 100..1200')
 
     if kind == 'geometry':
-        result = _render_geometry(spec, w, h)
-    elif kind == 'function_plot':
-        result = _render_function_plot(spec, w, h)
-    elif kind == 'chart':
-        result = _render_chart(spec, w, h)
-    else:
-        result = _render_number_line(spec, w, h)
+        return _build_geometry_scene(spec, w, h)
+    if kind == 'function_plot':
+        return _build_function_plot_scene(spec, w, h)
+    if kind == 'chart':
+        return _build_chart_scene(spec, w, h)
+    return _build_number_line_scene(spec, w, h)
 
-    if len(result['svg']) > MAX_SVG_CHARS:
+
+def render_diagram(
+    spec: dict[str, Any],
+    *,
+    width: int | None = None,
+    height: int | None = None,
+) -> dict[str, Any]:
+    """Compile a declarative mathematical diagram spec into clean SVG + TikZ."""
+    scene = build_scene(spec, width=width, height=height)
+    svg = emit_svg(scene)
+    if len(svg) > MAX_SVG_CHARS:
         raise DiagramSpecError(f'SpecError: rendered SVG exceeds {MAX_SVG_CHARS} character budget')
-    return result
+    tikz = emit_tikz(scene)
+    return {'svg': svg, 'tikz': tikz, 'width': scene.width, 'height': scene.height}

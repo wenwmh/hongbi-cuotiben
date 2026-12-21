@@ -11,7 +11,7 @@ import posixpath
 import re
 import subprocess
 import sys
-from threading import Lock, Semaphore
+from threading import Lock
 from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
 import unicodedata
@@ -31,13 +31,18 @@ import cv2
 import numpy as np
 import pymupdf as pdf
 
-from diagram import DiagramSpecError, render_diagram as compile_diagram_spec
+from compute_fs import create_compute_fs_router
+from diagram import (
+    DegenerateGeometryError,
+    DiagramSpecError,
+    UnsupportedDiagramError,
+    render_diagram as compile_diagram_spec,
+)
 
 app = FastAPI(title='Hongbi lightweight tools')
 Image.MAX_IMAGE_PIXELS = 65_000_000
 register_heif_opener()
 cv2.setNumThreads(2)
-IMAGE_SEM = Semaphore(2)
 log = logging.getLogger(__name__)
 # PyMuPDF does not support concurrent use from multiple threads in one process.
 pdf_lock = Lock()
@@ -244,10 +249,11 @@ def stream_file(output, prefix=b'', suffix=b'', encode_chunks=False, media_type=
     return StreamingResponse(chunks(), media_type=media_type, headers={'Content-Length': str(size)}, background=BackgroundTask(output.close))
 
 
-PDF_QUEUE_MAX = 24
-PDF_QUEUE_WAIT_SECONDS = 60
-DOCX_QUEUE_MAX = 24
-DOCX_QUEUE_WAIT_SECONDS = 60
+PDF_QUEUE_MAX = 8
+PDF_QUEUE_WAIT_SECONDS = 25
+DOCX_QUEUE_MAX = 8
+DOCX_QUEUE_WAIT_SECONDS = 25
+V2_PDF_BODY_BYTES = 65_536
 
 
 class PdfBodyBudget:
@@ -271,27 +277,32 @@ class PdfBodyBudget:
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http' or not (
             scope['path'].startswith('/pdf/')
+            or scope['path'].startswith('/v2/pdf/')
             or scope['path'] == '/annotate'
             or scope['path'] == '/docx/extract'
         ):
             return await self.app(scope, receive, send)
         self._ensure_loop_slots()
         is_docx = scope['path'] == '/docx/extract'
+        is_v2_pdf = scope['path'].startswith('/v2/pdf/')
         headers = dict(scope['headers'])
         content_type = headers.get(b'content-type', b'').lower()
         is_multipart = content_type.startswith(b'multipart/form-data')
         length = headers.get(b'content-length')
-        budget = (
-            PDF_BYTES
-            if scope['path'] == '/pdf/merge'
-            else DOCX_MAX_BYTES
-            if is_docx
-            else DOCUMENT_BYTES
-        )
-        if is_multipart:
-            limit = budget + (4_000_000 if scope['path'] == '/pdf/merge' else 2_000_000)
+        if is_v2_pdf:
+            limit = V2_PDF_BODY_BYTES
         else:
-            limit = ((budget + 2) // 3) * 4 + 1_000_000
+            budget = (
+                PDF_BYTES
+                if scope['path'] == '/pdf/merge'
+                else DOCX_MAX_BYTES
+                if is_docx
+                else DOCUMENT_BYTES
+            )
+            if is_multipart:
+                limit = budget + (4_000_000 if scope['path'] == '/pdf/merge' else 2_000_000)
+            else:
+                limit = ((budget + 2) // 3) * 4 + 1_000_000
         async def reject(code, message):
             await JSONResponse({'detail': message}, code)(scope, receive, send)
         if length is not None and (not length.isdigit() or int(length) > limit):
@@ -394,15 +405,19 @@ DIAGRAM_BODY_BYTES = 98_304
 DIAGRAM_QUEUE_MAX = 12
 DIAGRAM_QUEUE_WAIT_SECONDS = 5
 IMAGE_BODY_BYTES = 22_000_000
-IMAGE_QUEUE_MAX = 4
-IMAGE_QUEUE_WAIT_SECONDS = 10
+V2_IMAGE_BODY_BYTES = 655_360
+IMAGE_QUEUE_MAX = 6
+IMAGE_QUEUE_WAIT_SECONDS = 15
+EMBED_BODY_BYTES = 262_144
+EMBED_QUEUE_MAX = 12
+EMBED_QUEUE_WAIT_SECONDS = 10
 
 
 class DiagramAndImageBodyBudget:
-    """Pre-parse ASGI byte-budget and async semaphore limiter for /diagram/* and /image/*.
+    """Pre-parse ASGI byte-budget and async semaphore limiter for /diagram/*, /image/*, /v2/image/*, and /embed/local.
 
-    Uses async queueing with tight bounds so heavy image/diagram bursts cannot
-    saturate Uvicorn's concurrency cap and starve /health probes.
+    Uses non-blocking async queueing with tight bounds so heavy bursts never block
+    worker threads or starve /health probes.
     """
 
     def __init__(self, inner_app):
@@ -412,6 +427,8 @@ class DiagramAndImageBodyBudget:
         self.diagram_admitted = 0
         self.image_slots = asyncio.Semaphore(2)
         self.image_admitted = 0
+        self.embed_slots = asyncio.Semaphore(4)
+        self.embed_admitted = 0
 
     def _ensure_loop_slots(self):
         loop = asyncio.get_running_loop()
@@ -421,21 +438,31 @@ class DiagramAndImageBodyBudget:
             self.diagram_admitted = 0
             self.image_slots = asyncio.Semaphore(2)
             self.image_admitted = 0
+            self.embed_slots = asyncio.Semaphore(4)
+            self.embed_admitted = 0
 
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http':
             return await self.app(scope, receive, send)
         path = scope['path']
         is_diagram = path == '/diagram/render'
-        is_image = path.startswith('/image/')
-        if not (is_diagram or is_image):
+        is_v2_image = path.startswith('/v2/image/')
+        is_image = path.startswith('/image/') or is_v2_image
+        is_embed = path == '/embed/local'
+        if not (is_diagram or is_image or is_embed):
             return await self.app(scope, receive, send)
 
         self._ensure_loop_slots()
         headers = dict(scope['headers'])
         length = headers.get(b'content-length')
-        limit = DIAGRAM_BODY_BYTES if is_diagram else IMAGE_BODY_BYTES
-        label = 'Diagram' if is_diagram else 'Image'
+        if is_diagram:
+            limit, label = DIAGRAM_BODY_BYTES, 'Diagram'
+        elif is_embed:
+            limit, label = EMBED_BODY_BYTES, 'Embed'
+        elif is_v2_image:
+            limit, label = V2_IMAGE_BODY_BYTES, 'Image'
+        else:
+            limit, label = IMAGE_BODY_BYTES, 'Image'
 
         async def reject(code, message):
             await JSONResponse({'detail': message}, code)(scope, receive, send)
@@ -449,6 +476,12 @@ class DiagramAndImageBodyBudget:
             self.diagram_admitted += 1
             slots = self.diagram_slots
             wait_timeout = DIAGRAM_QUEUE_WAIT_SECONDS
+        elif is_embed:
+            if self.embed_admitted >= EMBED_QUEUE_MAX:
+                return await reject(503, 'Embed tools queue full; retry later')
+            self.embed_admitted += 1
+            slots = self.embed_slots
+            wait_timeout = EMBED_QUEUE_WAIT_SECONDS
         else:
             if self.image_admitted >= IMAGE_QUEUE_MAX:
                 return await reject(503, 'Image tools queue full; retry later')
@@ -465,7 +498,7 @@ class DiagramAndImageBodyBudget:
                 return await reject(503, f'{label} tools queue timed out; retry later')
 
             data = bytearray()
-            body_timeout = 10 if is_diagram else 20
+            body_timeout = 10 if (is_diagram or is_embed or is_v2_image) else 20
             try:
                 async with asyncio.timeout(body_timeout):
                     while True:
@@ -494,6 +527,8 @@ class DiagramAndImageBodyBudget:
                 slots.release()
             if is_diagram:
                 self.diagram_admitted -= 1
+            elif is_embed:
+                self.embed_admitted -= 1
             else:
                 self.image_admitted -= 1
 
@@ -2029,8 +2064,6 @@ def _magic_color_shadow_clean(bgr: np.ndarray) -> np.ndarray:
 
 @app.post('/image/detect-corners')
 def detect_corners(body: DetectCornersInput):
-    if not IMAGE_SEM.acquire(timeout=30):
-        raise HTTPException(503, 'image tools busy; retry later')
     try:
         bgr = _decode_bitmap_for_scan(body.data)
         h, w = bgr.shape[:2]
@@ -2045,14 +2078,10 @@ def detect_corners(body: DetectCornersInput):
         raise HTTPException(422, str(e)) from e
     except Exception as e:
         raise HTTPException(422, 'cannot detect document corners') from e
-    finally:
-        IMAGE_SEM.release()
 
 
 @app.post('/image/scan')
 def scan_document(body: ScanDocumentInput):
-    if not IMAGE_SEM.acquire(timeout=30):
-        raise HTTPException(503, 'image tools busy; retry later')
     try:
         bgr = _decode_bitmap_for_scan(body.data)
         if body.rotation_deg == 90:
@@ -2102,8 +2131,6 @@ def scan_document(body: ScanDocumentInput):
         raise HTTPException(422, str(e)) from e
     except Exception as e:
         raise HTTPException(422, 'cannot scan document image') from e
-    finally:
-        IMAGE_SEM.release()
 
 
 EMBED_DIM = 1536
@@ -2973,6 +3000,23 @@ def diagram_render(body: DiagramRenderInput):
         if len(json.dumps(spec, ensure_ascii=False).encode('utf-8')) > 65_536:
             raise DiagramSpecError('SpecError: diagram spec exceeds 64KB byte budget')
         return compile_diagram_spec(spec, width=body.width, height=body.height)
+    except UnsupportedDiagramError as e:
+        return JSONResponse(
+            {
+                'detail': str(e),
+                'error_code': 'UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE',
+                'fallback': 'original_image',
+            },
+            status_code=422,
+        )
+    except DegenerateGeometryError as e:
+        return JSONResponse(
+            {
+                'detail': str(e),
+                'error_code': 'DEGENERATE_GEOMETRY',
+            },
+            status_code=422,
+        )
     except DiagramSpecError as e:
         raise HTTPException(422, str(e)) from e
     except Exception as e:
@@ -3447,8 +3491,6 @@ def _split_option_strip(
 
 @app.post('/image/clean-illustration-crop')
 def clean_illustration_crop(body: CleanIllustrationCropInput):
-    if not IMAGE_SEM.acquire(timeout=10):
-        raise HTTPException(503, 'image tools busy; retry later')
     try:
         bgr = _decode_bitmap_for_scan(body.data)
         cleaned, trimmed_edges, cleaned_bg = _clean_illustration_crop(
@@ -3471,14 +3513,10 @@ def clean_illustration_crop(body: CleanIllustrationCropInput):
         raise HTTPException(422, str(e)) from e
     except Exception as e:
         raise HTTPException(422, 'cannot clean illustration crop') from e
-    finally:
-        IMAGE_SEM.release()
 
 
 @app.post('/image/split-option-strip')
 def split_option_strip(body: SplitOptionStripInput):
-    if not IMAGE_SEM.acquire(timeout=10):
-        raise HTTPException(503, 'image tools busy; retry later')
     try:
         bgr = _decode_bitmap_for_scan(body.data)
         slices = _split_option_strip(bgr, expected_count=body.expected_count)
@@ -3501,5 +3539,13 @@ def split_option_strip(body: SplitOptionStripInput):
         raise HTTPException(422, str(e)) from e
     except Exception as e:
         raise HTTPException(422, 'cannot split option strip') from e
-    finally:
-        IMAGE_SEM.release()
+
+
+app.include_router(
+    create_compute_fs_router(
+        pdf_lock=pdf_lock,
+        open_document_path=open_document_path,
+        clean_illustration_crop=_clean_illustration_crop,
+        run_pdf_thread=_run_pdf_thread,
+    )
+)
