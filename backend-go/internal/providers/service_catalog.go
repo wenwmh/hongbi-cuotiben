@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
@@ -38,13 +39,10 @@ func (s *Service) GetCatalog(ctx context.Context, q, providerFilter string) Mode
 	return out
 }
 
-// SyncCatalog fetches a remote pricing catalog and persists it to storage.
+// SyncCatalog fetches a remote pricing catalog and persists it to storage atomically under syncMu.
 func (s *Service) SyncCatalog(ctx context.Context, source, customURL string) (ModelCatalogSyncSummary, error) {
-	snap, err := s.catalog.FetchRemoteCatalog(ctx, source, customURL)
+	snap, err := s.catalog.SyncRemote(ctx, source, customURL)
 	if err != nil {
-		return ModelCatalogSyncSummary{}, err
-	}
-	if err := s.catalog.PersistSnapshot(ctx, snap); err != nil {
 		return ModelCatalogSyncSummary{}, err
 	}
 	return ModelCatalogSyncSummary{
@@ -103,14 +101,21 @@ func (s *Service) SyncEnginesPricing(ctx context.Context, onlyZeroCost bool) (Sy
 	return res, err
 }
 
-// DiscoverModels queries the upstream models endpoint (reusing a saved provider's key only on same origin)
-// and falls back to catalog recommendations when unsupported or empty.
+// DiscoverModels queries the upstream models endpoint (reusing a saved provider's key only on
+// same origin + matching base path prefix + active owner) and falls back to catalog recommendations
+// when unsupported or empty. Rate limit is enforced BEFORE any outbound DNS lookup.
 func (s *Service) DiscoverModels(
 	ctx context.Context,
 	actor Actor,
 	in DiscoverInput,
 	takeLimit func(string) error,
 ) (DiscoverModelsResponse, error) {
+	if takeLimit != nil {
+		if err := takeLimit(actor.ID); err != nil {
+			return DiscoverModelsResponse{}, err
+		}
+	}
+
 	target, err := s.checkURL(ctx, in.BaseURL, actor.Role == "admin")
 	if err != nil {
 		return DiscoverModelsResponse{}, err
@@ -128,8 +133,18 @@ func (s *Service) DiscoverModels(
 		if stored.OwnerID != actor.ID && actor.Role != "admin" {
 			return DiscoverModelsResponse{}, errForbidden("没有权限")
 		}
+		owner, ownerErr := s.queries.GetUserRoleAndStatus(ctx, stored.OwnerID)
+		if ownerErr != nil {
+			if db.IsNotFound(ownerErr) {
+				return DiscoverModelsResponse{}, errConflict("没有可用的 AI 引擎")
+			}
+			return DiscoverModelsResponse{}, ownerErr
+		}
+		if owner.Disabled {
+			return DiscoverModelsResponse{}, errConflict("没有可用的 AI 引擎")
+		}
 		storedURL, parseErr := url.Parse(strings.TrimSpace(stored.BaseUrl))
-		if parseErr != nil || netguard.CanonicalOrigin(storedURL) != target.Origin {
+		if parseErr != nil || netguard.CanonicalOrigin(storedURL) != target.Origin || !sameOrSubBasePath(stored.BaseUrl, in.BaseURL) {
 			return DiscoverModelsResponse{}, errBad("服务地址与已保存引擎不一致，为保护密钥安全请重新填写访问密钥")
 		}
 		plain, openErr := s.box.Open(stored.EncryptedKey, stored.ID)
@@ -137,12 +152,6 @@ func (s *Service) DiscoverModels(
 			return DiscoverModelsResponse{}, errConflict("没有可用的 AI 引擎")
 		}
 		resolvedKey = plain
-	}
-
-	if takeLimit != nil {
-		if err := takeLimit(actor.ID); err != nil {
-			return DiscoverModelsResponse{}, err
-		}
 	}
 
 	snap := s.catalog.LoadSnapshot(ctx)
@@ -179,4 +188,32 @@ func (s *Service) DiscoverModels(
 		Models: models,
 		Source: "upstream",
 	}, nil
+}
+
+func normalizedBasePath(raw string) (string, bool) {
+	stripped := StripProviderEndpointSuffix(raw)
+	u, err := url.Parse(stripped)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	if u.Path == "" {
+		return "/", true
+	}
+	cleaned := path.Clean("/" + u.Path)
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = "/" + cleaned
+	}
+	return cleaned, true
+}
+
+func sameOrSubBasePath(storedRaw, reqRaw string) bool {
+	storedPath, ok1 := normalizedBasePath(storedRaw)
+	reqPath, ok2 := normalizedBasePath(reqRaw)
+	if !ok1 || !ok2 {
+		return false
+	}
+	if storedPath == "/" {
+		return strings.HasPrefix(reqPath, "/")
+	}
+	return reqPath == storedPath || strings.HasPrefix(reqPath, storedPath+"/")
 }

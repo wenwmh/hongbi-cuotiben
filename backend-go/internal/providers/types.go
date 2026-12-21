@@ -84,6 +84,9 @@ func errBadGateway(msg string) error {
 func errRateLimit(msg string) error {
 	return &StatusError{Status: http.StatusTooManyRequests, Message: msg}
 }
+func errServiceUnavailable(msg string) error {
+	return &StatusError{Status: http.StatusServiceUnavailable, Message: msg}
+}
 
 // IsStatusError unwraps StatusError for HTTP error translation.
 func IsStatusError(err error) (*StatusError, bool) {

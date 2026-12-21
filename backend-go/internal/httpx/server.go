@@ -1,6 +1,8 @@
 package httpx
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -149,6 +151,9 @@ type Server struct {
 
 // NewServer creates and wires the HTTP server with all Milestone 1 production endpoints.
 func NewServer(deps ServerDeps) (*Server, error) {
+	if deps.Config == nil {
+		return nil, errors.New("server config is required")
+	}
 	logger := deps.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -169,13 +174,21 @@ func NewServer(deps ServerDeps) (*Server, error) {
 	}
 
 	store := deps.Storage
-	if store == nil && deps.Config != nil && deps.Config.LocalStorageDir != "" &&
-		(deps.Config.StorageDriver == "" || deps.Config.StorageDriver == "local") {
-		localFS, storeErr := storage.NewLocalFS(deps.Config.LocalStorageDir)
-		if storeErr != nil {
-			return nil, storeErr
+	if store == nil {
+		switch deps.Config.StorageDriver {
+		case "", "local":
+			if deps.Config.LocalStorageDir != "" {
+				localFS, storeErr := storage.NewLocalFS(deps.Config.LocalStorageDir)
+				if storeErr != nil {
+					return nil, storeErr
+				}
+				store = localFS
+			}
+		case "s3":
+			return nil, errors.New(`storage driver "s3" requires a configured Storage backend`)
+		default:
+			return nil, fmt.Errorf("unsupported storage driver %q", deps.Config.StorageDriver)
 		}
-		store = localFS
 	}
 
 	s := &Server{

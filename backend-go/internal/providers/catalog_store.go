@@ -37,8 +37,11 @@ var pricingCatalogSourceLabels = map[string]string{
 // CatalogStore manages cached/persisted model pricing snapshots and remote catalog fetches.
 type CatalogStore struct {
 	mu       sync.RWMutex
+	loadMu   sync.Mutex
+	syncMu   sync.Mutex
 	cached   *ModelCatalogSnapshot
 	loadedAt time.Time
+	version  uint64
 	store    storage.Store
 	nowFn    func() time.Time
 	netOpts  netguard.Options
@@ -60,50 +63,84 @@ func (c *CatalogStore) LoadSnapshot(ctx context.Context) *ModelCatalogSnapshot {
 	}
 	c.mu.RUnlock()
 
+	// Serialize slow disk/storage reads to prevent stampedes on 256 MiB containers.
+	c.loadMu.Lock()
+	defer c.loadMu.Unlock()
+
+	c.mu.RLock()
+	if c.cached != nil && c.nowFn().Sub(c.loadedAt) < catalogCacheTTL {
+		snap := c.cached
+		c.mu.RUnlock()
+		return snap
+	}
+	startVersion := c.version
+	c.mu.RUnlock()
+
+	var loaded *ModelCatalogSnapshot
 	if c.store != nil {
 		if raw, err := c.store.Get(ctx, catalogStorageKey, catalogMaxBytes); err == nil {
 			var parsed ModelCatalogSnapshot
 			if err := json.Unmarshal(raw, &parsed); err == nil && len(parsed.Entries) > 0 && ValidCatalogSource(parsed.Source) {
-				c.mu.Lock()
-				c.cached = &parsed
-				c.loadedAt = c.nowFn()
-				c.mu.Unlock()
-				return &parsed
+				loaded = &parsed
 			}
 		}
 	}
 
-	entries := BuildBuiltinCatalogEntries()
-	fallback := &ModelCatalogSnapshot{
-		Source:       SourceModelsDev,
-		SourceURL:    PricingCatalogPresets[SourceModelsDev],
-		UpdatedAt:    c.nowFn().UTC().Format(isoTimeMillis),
-		ModelCount:   len(entries),
-		FallbackUsed: true,
-		Entries:      entries,
+	if loaded == nil {
+		entries := BuildBuiltinCatalogEntries()
+		loaded = &ModelCatalogSnapshot{
+			Source:       SourceModelsDev,
+			SourceURL:    PricingCatalogPresets[SourceModelsDev],
+			UpdatedAt:    c.nowFn().UTC().Format(isoTimeMillis),
+			ModelCount:   len(entries),
+			FallbackUsed: true,
+			Entries:      entries,
+		}
 	}
+
 	c.mu.Lock()
-	c.cached = fallback
+	defer c.mu.Unlock()
+	if c.version != startVersion && c.cached != nil {
+		return c.cached
+	}
+	c.cached = loaded
 	c.loadedAt = c.nowFn()
-	c.mu.Unlock()
-	return fallback
+	return loaded
 }
 
 func (c *CatalogStore) PersistSnapshot(ctx context.Context, snap *ModelCatalogSnapshot) error {
-	if c.store != nil {
-		payload, err := json.Marshal(snap)
-		if err != nil {
-			return err
-		}
-		if err := c.store.Put(ctx, catalogStorageKey, payload); err != nil {
-			return err
-		}
+	if c.store == nil {
+		return errServiceUnavailable("存储服务未配置，无法持久化模型定价目录")
+	}
+	payload, err := json.Marshal(snap)
+	if err != nil {
+		return err
+	}
+	if err := c.store.Put(ctx, catalogStorageKey, payload); err != nil {
+		return err
 	}
 	c.mu.Lock()
 	c.cached = snap
 	c.loadedAt = c.nowFn()
+	c.version++
 	c.mu.Unlock()
 	return nil
+}
+
+// SyncRemote serializes remote catalog fetch + JSON unmarshal + persistence under syncMu
+// to prevent concurrent 25 MiB heap spikes on 256 MiB containers and out-of-order writes.
+func (c *CatalogStore) SyncRemote(ctx context.Context, source, customURL string) (*ModelCatalogSnapshot, error) {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+
+	snap, err := c.FetchRemoteCatalog(ctx, source, customURL)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.PersistSnapshot(ctx, snap); err != nil {
+		return nil, err
+	}
+	return snap, nil
 }
 
 // FetchRemoteCatalog fetches and parses a remote pricing catalog through netguard SSRF protection.
@@ -122,6 +159,12 @@ func (c *CatalogStore) FetchRemoteCatalog(ctx context.Context, source, customURL
 
 	target, err := netguard.CheckProviderURL(ctx, targetURL, opts)
 	if err != nil {
+		if source != SourceCustom {
+			if errors.Is(err, netguard.ErrDNSTimeout) {
+				return nil, errBadGateway("拉取定价目录超时（>15 秒），请稍后重试或切换其他数据源")
+			}
+			return nil, errBadGateway("拉取定价目录失败，请检查目标地址是否可访问")
+		}
 		var uerr *netguard.ProviderURLError
 		if errors.As(err, &uerr) {
 			return nil, errBad(uerr.Message)
@@ -141,7 +184,7 @@ func (c *CatalogStore) FetchRemoteCatalog(ctx context.Context, source, customURL
 
 	resp, err := client.Do(req)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if isTimeoutError(err) {
 			return nil, errBadGateway("拉取定价目录超时（>15 秒），请稍后重试或切换其他数据源")
 		}
 		return nil, errBadGateway("拉取定价目录失败，请检查目标地址是否可访问")

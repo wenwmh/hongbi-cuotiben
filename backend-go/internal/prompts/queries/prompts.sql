@@ -43,7 +43,7 @@ WHERE id = $1;
 SELECT id
 FROM batches
 WHERE owner_id = $1 AND prompt_template_id = $2
-ORDER BY id ASC;
+ORDER BY id COLLATE "C" ASC;
 
 -- name: LockBatchByID :one
 SELECT id, prompt_template_id
@@ -60,7 +60,7 @@ WHERE id = $1;
 SELECT id
 FROM papers
 WHERE owner_id = $1 AND prompt_template_id = $2
-ORDER BY id ASC;
+ORDER BY id COLLATE "C" ASC;
 
 -- name: LockPaperByID :one
 SELECT id, prompt_template_id

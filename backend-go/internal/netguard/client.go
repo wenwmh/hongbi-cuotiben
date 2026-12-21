@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -44,6 +43,11 @@ type Options struct {
 	LookupIP LookupIPFunc
 	// AllowLoopbackForTest permits loopback targets in unit tests (production MUST leave false).
 	AllowLoopbackForTest bool
+	// BlockedPorts blocks specific destination TCP ports even when AllowPrivate is true
+	// (e.g. PostgreSQL 5432, Redis 6379, py-tools 8010, API 8082/8083).
+	BlockedPorts []uint16
+	// BlockedOrigins blocks specific canonical origins (e.g. PyToolsURL) even when AllowPrivate is true.
+	BlockedOrigins []string
 }
 
 // ValidatedTarget holds a validated provider URL and its pinned, SSRF-checked IP addresses.
@@ -101,33 +105,12 @@ func (o Options) lookupHost(ctx context.Context, host string) ([]netip.Addr, err
 	return addrs, nil
 }
 
-// CanonicalOrigin returns the normalized "scheme://host[:port]" matching JavaScript URL.origin.
-func CanonicalOrigin(u *url.URL) string {
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Hostname())
-	port := u.Port()
-	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
-		port = ""
-	}
-	if strings.Contains(host, ":") {
-		host = "[" + host + "]"
-	}
-	if port != "" {
-		return scheme + "://" + host + ":" + port
-	}
-	return scheme + "://" + host
-}
-
-// CheckProviderURL parses, validates scheme/format/hostname, resolves DNS with bounded timeout,
-// and validates EVERY resolved IP address against SSRF rules.
+// CheckProviderURL parses, validates scheme/format/hostname/port/blocked targets,
+// resolves DNS with bounded timeout, and validates EVERY resolved IP address against SSRF rules.
 func CheckProviderURL(ctx context.Context, raw string, opts Options) (*ValidatedTarget, error) {
-	trimmed := strings.TrimSpace(raw)
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, &ProviderURLError{
-			Message: "无效的模型地址：请填写合法的 http(s):// 服务地址",
-			Cause:   ErrInvalidURL,
-		}
+	u, port, err := ValidateURLSyntax(raw, 0)
+	if err != nil {
+		return nil, err
 	}
 
 	scheme := strings.ToLower(u.Scheme)
@@ -144,12 +127,13 @@ func CheckProviderURL(ctx context.Context, raw string, opts Options) (*Validated
 		}
 	}
 
+	if err := checkBlockedPortAndOrigin(u, port, opts); err != nil {
+		return nil, err
+	}
+
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "" {
-		return nil, &ProviderURLError{
-			Message: "无效的模型地址：请填写合法的 http(s):// 服务地址",
-			Cause:   ErrInvalidURL,
-		}
+		return nil, invalidURLError()
 	}
 
 	parsedIP, isIPLiteral := parseAddrLoose(host)
@@ -212,6 +196,9 @@ func NewClient(opts Options) *http.Client {
 			if err != nil {
 				return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
 			}
+			if err := checkBlockedDialPort(port, opts); err != nil {
+				return nil, err
+			}
 			var rawAddrs []netip.Addr
 			if ip, ok := parseAddrLoose(host); ok {
 				rawAddrs = []netip.Addr{ip}
@@ -238,8 +225,11 @@ func NewClient(opts Options) *http.Client {
 	}
 
 	return &http.Client{
-		Transport: tr,
-		Timeout:   opts.resolveTimeout(),
+		Transport: &policyGuardTransport{
+			base: tr,
+			opts: opts,
+		},
+		Timeout: opts.resolveTimeout(),
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return ErrRedirectBlocked
 		},
@@ -261,6 +251,9 @@ func NewPinnedClient(target *ValidatedTarget, opts Options) *http.Client {
 			if err != nil {
 				return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
 			}
+			if err := checkBlockedDialPort(port, opts); err != nil {
+				return nil, err
+			}
 			validAddrs, err := CheckIPs(pinnedAddrs, opts.AllowPrivate, opts.AllowLoopbackForTest)
 			if err != nil {
 				return nil, err
@@ -281,6 +274,7 @@ func NewPinnedClient(target *ValidatedTarget, opts Options) *http.Client {
 		Transport: &originLockedTransport{
 			base:          tr,
 			allowedOrigin: target.Origin,
+			opts:          opts,
 		},
 		Timeout: opts.resolveTimeout(),
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -289,13 +283,57 @@ func NewPinnedClient(target *ValidatedTarget, opts Options) *http.Client {
 	}
 }
 
+func validateRequestPolicy(req *http.Request, opts Options) error {
+	if req == nil || req.URL == nil || req.URL.Host == "" {
+		return invalidURLError()
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	allowHTTP := opts.AllowPrivate || opts.AllowLoopbackForTest
+	schemeAllowed := scheme == "https" || (allowHTTP && scheme == "http")
+	if !schemeAllowed || req.URL.User != nil {
+		msg := "模型地址协议或格式不安全：普通教师仅支持 https:// 服务地址，且不可包含账号密码"
+		if opts.AllowPrivate {
+			msg = "模型地址协议或格式不安全：仅支持 http:// 或 https:// 服务地址，且不可包含账号密码"
+		}
+		return &ProviderURLError{
+			Message: msg,
+			Cause:   ErrUnsafeScheme,
+		}
+	}
+	port, ok := effectiveURLPort(req.URL)
+	if !ok {
+		return invalidURLError()
+	}
+	return checkBlockedPortAndOrigin(req.URL, port, opts)
+}
+
+type policyGuardTransport struct {
+	base *http.Transport
+	opts Options
+}
+
+func (t *policyGuardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := validateRequestPolicy(req, t.opts); err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(req)
+}
+
+func (t *policyGuardTransport) CloseIdleConnections() {
+	t.base.CloseIdleConnections()
+}
+
 type originLockedTransport struct {
 	base          *http.Transport
 	allowedOrigin string
+	opts          Options
 }
 
 func (t *originLockedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL == nil || CanonicalOrigin(req.URL) != t.allowedOrigin {
+	if err := validateRequestPolicy(req, t.opts); err != nil {
+		return nil, err
+	}
+	if CanonicalOrigin(req.URL) != t.allowedOrigin {
 		return nil, &ProviderURLError{
 			Message: "禁止跨源访问未授权地址",
 			Cause:   ErrCrossOrigin,
@@ -326,46 +364,4 @@ func dialValidatedAddrs(
 		return nil, ErrDNSLookupFailed
 	}
 	return nil, lastErr
-}
-
-// ReadBounded reads up to maxBytes from r, returning ErrResponseTooLarge if exceeded.
-func ReadBounded(r io.Reader, contentLength, maxBytes int64) ([]byte, error) {
-	if maxBytes <= 0 {
-		maxBytes = DefaultJSONBodyLimit
-	}
-	if contentLength > maxBytes {
-		return nil, ErrResponseTooLarge
-	}
-	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, ErrResponseTooLarge
-	}
-	return data, nil
-}
-
-// ReadErrorSnippet reads up to maxBytes (default 4 KiB) of an error body and strips
-// NUL bytes and ASCII control characters to prevent log/HTML pollution.
-func ReadErrorSnippet(r io.Reader, maxBytes int64) string {
-	if r == nil {
-		return ""
-	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultErrorBodyLimit
-	}
-	raw, _ := io.ReadAll(io.LimitReader(r, maxBytes))
-	if len(raw) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range string(raw) {
-		if r == 0 || (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || r == 0x7f {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
 }

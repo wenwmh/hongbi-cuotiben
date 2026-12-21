@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +22,13 @@ import (
 const (
 	defaultProbeTimeout   = 45 * time.Second
 	maxProbeResponseBytes = 4 * 1024 * 1024
+)
+
+var (
+	reProbeVisionUnsupported = regexp.MustCompile(`(?i)(?:image_url|input_image|inline_data|multimodal|vision|does\s+not\s+support\s+image|not\s+support(?:ed)?\s+(?:image|vision)|unknown\s+variant\s+` + "`" + `?image_url` + "`" + `?|cannot\s+read\s+image|images?\s+(?:are|is)\s+not\s+supported|不支持图像识别)`)
+	reProbeContextLimit      = regexp.MustCompile(`(?i)(?:context_length_exceeded|maximum\s+context\s+length|context\s+window|prompt\s+is\s+too\s+long|too\s+many\s+tokens|input\s+token\s+count\s+exceeds|exceeds?\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:context|input)\s+(?:length|limit|tokens?)|上下文长度限制)`)
+	reProbeTokenBudget       = regexp.MustCompile(`(?i)(?:max_tokens|max_completion_tokens|max_output_tokens|thinking_?budget|输出 Token 或思考预算配置超出模型上限)`)
+	reProbeUnsupportedParam  = regexp.MustCompile(`(?i)(?:unsupported\s+parameter|unknown\s+parameter|unrecognized\s+request\s+argument|extra\s+inputs?\s+are\s+not\s+permitted|not\s+supported\s+by\s+this\s+model|invalid\s+(?:role|parameter)|role[^\n]*developer|reasoning_effort|thinking_?config|does\s+not\s+support\s+tools|function\s+calling\s+is\s+not\s+supported|当前接口不支持的参数)`)
 )
 
 // ProbeTarget holds the resolved provider configuration required to execute a connectivity test.
@@ -39,6 +50,10 @@ func ProbeProvider(
 	cfg ProbeTarget,
 	netOpts netguard.Options,
 ) (AuxCall, error) {
+	if err := validateProbeThinkingCapability(cfg.Thinking, cfg.API, cfg.BaseURL, cfg.Model); err != nil {
+		return AuxCall{}, err
+	}
+
 	opts := netOpts
 	opts.AllowPrivate = cfg.Admin
 	if opts.Timeout <= 0 {
@@ -101,7 +116,8 @@ func ProbeProvider(
 
 	if errVal, hasErr := parsed["error"]; hasErr && errVal != nil && errVal != false && errVal != "" {
 		rawErrBytes, _ := json.Marshal(errVal)
-		return AuxCall{}, classifyProbeHTTPError(http.StatusBadGateway, string(rawErrBytes), cfg.APIKey)
+		status := extractTopLevelErrorStatus(errVal)
+		return AuxCall{}, classifyProbeHTTPError(status, string(rawErrBytes), cfg.APIKey)
 	}
 
 	inTok, outTok, ok := parseProbeResponse(cfg.API, parsed)
@@ -135,12 +151,16 @@ func buildProbeRequest(cfg ProbeTarget) (endpoint string, headers map[string]str
 	case APIOpenAICompletions:
 		endpoint = base + "/chat/completions"
 		headers["Authorization"] = "Bearer " + cfg.APIKey
+		maxField := "max_tokens"
+		if safeHost(base) == "api.openai.com" {
+			maxField = "max_completion_tokens"
+		}
 		payload = map[string]any{
 			"model": cfg.Model,
 			"messages": []map[string]any{
 				{"role": "user", "content": promptText},
 			},
-			"max_tokens": maxTokens,
+			maxField: maxTokens,
 		}
 	case APIOpenAIResponses:
 		endpoint = base + "/responses"
@@ -222,7 +242,7 @@ func parseProbeResponse(api string, parsed map[string]any) (inTok, outTok int64,
 		}
 		if usage, uok := parsed["usageMetadata"].(map[string]any); uok {
 			inTok = int64Field(usage, "promptTokenCount")
-			outTok = int64Field(usage, "candidatesTokenCount")
+			outTok = int64Field(usage, "candidatesTokenCount") + int64Field(usage, "thoughtsTokenCount")
 		}
 		return inTok, outTok, true
 
@@ -238,6 +258,73 @@ func int64Field(m map[string]any, key string) int64 {
 	return 0
 }
 
+func isTimeoutError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func parseHTTPStatusCandidate(v any) int {
+	switch x := v.(type) {
+	case float64:
+		if !math.IsNaN(x) && !math.IsInf(x, 0) && x == math.Trunc(x) && x >= 400 && x <= 599 {
+			return int(x)
+		}
+	case int:
+		if x >= 400 && x <= 599 {
+			return x
+		}
+	case int64:
+		if x >= 400 && x <= 599 {
+			return int(x)
+		}
+	case string:
+		s := strings.TrimSpace(x)
+		if len(s) == 3 {
+			if n, err := strconv.Atoi(s); err == nil && n >= 400 && n <= 599 {
+				return n
+			}
+		}
+		switch strings.ToUpper(s) {
+		case "INVALID_ARGUMENT", "FAILED_PRECONDITION", "BAD_REQUEST":
+			return http.StatusBadRequest
+		case "UNAUTHENTICATED", "UNAUTHORIZED":
+			return http.StatusUnauthorized
+		case "PERMISSION_DENIED", "FORBIDDEN":
+			return http.StatusForbidden
+		case "NOT_FOUND":
+			return http.StatusNotFound
+		case "RESOURCE_EXHAUSTED", "RATE_LIMIT_EXCEEDED", "TOO_MANY_REQUESTS":
+			return http.StatusTooManyRequests
+		case "DEADLINE_EXCEEDED", "GATEWAY_TIMEOUT":
+			return http.StatusGatewayTimeout
+		case "UNAVAILABLE", "INTERNAL", "BAD_GATEWAY":
+			return http.StatusBadGateway
+		}
+	}
+	return 0
+}
+
+func extractTopLevelErrorStatus(errVal any) int {
+	if m, ok := errVal.(map[string]any); ok {
+		for _, key := range []string{"code", "status", "statusCode", "status_code"} {
+			if st := parseHTTPStatusCandidate(m[key]); st != 0 {
+				return st
+			}
+		}
+		if nested, ok := m["error"].(map[string]any); ok {
+			for _, key := range []string{"code", "status", "statusCode", "status_code"} {
+				if st := parseHTTPStatusCandidate(nested[key]); st != 0 {
+					return st
+				}
+			}
+		}
+	}
+	return http.StatusBadGateway
+}
+
 func classifyProbeTransportError(err error, secretKey string) error {
 	var uerr *netguard.ProviderURLError
 	if errors.As(err, &uerr) {
@@ -246,8 +333,12 @@ func classifyProbeTransportError(err error, secretKey string) error {
 	if errors.Is(err, netguard.ErrRedirectBlocked) {
 		return errBadGateway("连接模型接口失败：上游返回了不安全的 HTTP 重定向，已拦截")
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if isTimeoutError(err) {
 		return errBadGateway("模型请求超时：上游接口响应超时，请稍后重试")
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		return errBadGateway("连接模型接口失败：无法建立网络连接，请检查网络与服务地址")
 	}
 	clean := netguard.SanitizeDiagnosticText(err.Error(), secretKey)
 	if clean == "" {
@@ -256,11 +347,13 @@ func classifyProbeTransportError(err error, secretKey string) error {
 	return errBadGateway("连接模型接口失败：" + clean)
 }
 
+// classifyProbeHTTPError aligns strictly with packages/pi-grader/src/client.ts sanitizeUpstreamError:
+// for ANY HTTP status >= 400, NEVER echo arbitrary raw upstream response body to callers.
 func classifyProbeHTTPError(status int, snippet, secretKey string) error {
 	clean := netguard.SanitizeDiagnosticText(snippet, secretKey)
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return errBadGateway(fmt.Sprintf("模型接口返回错误：鉴权失败或权限不足，请检查 API Key（HTTP %d）", status))
+		return errBadGateway(fmt.Sprintf("模型接口返回错误：鉴权失败，请检查模型 API Key 与权限（HTTP %d）", status))
 	case http.StatusNotFound:
 		return errBadGateway("模型接口返回错误：模型或接口路径不存在，请检查 Base URL 与模型 ID（HTTP 404）")
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
@@ -271,12 +364,17 @@ func classifyProbeHTTPError(status int, snippet, secretKey string) error {
 	if status >= 500 {
 		return errBadGateway(fmt.Sprintf("模型接口返回错误：上游模型服务异常（HTTP %d）", status))
 	}
-	if clean == "" || strings.Contains(strings.ToLower(clean), "<html") || strings.Contains(strings.ToLower(clean), "<!doctype") {
-		return errBadGateway(fmt.Sprintf("模型接口返回错误：请求参数被上游拒绝（HTTP %d），请检查模型与推理配置", status))
+	if status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+		switch {
+		case reProbeVisionUnsupported.MatchString(clean):
+			return errBadGateway(fmt.Sprintf("模型接口返回错误：当前模型不支持图像识别，请更换支持视觉的多模态模型（HTTP %d）", status))
+		case reProbeContextLimit.MatchString(clean):
+			return errBadGateway(fmt.Sprintf("模型接口返回错误：请求内容超出模型上下文长度限制，请减少单次页数或关闭高清模式后重试（HTTP %d）", status))
+		case reProbeTokenBudget.MatchString(clean):
+			return errBadGateway(fmt.Sprintf("模型接口返回错误：输出 Token 或思考预算配置超出模型上限，请调低推理深度或更换模型配置（HTTP %d）", status))
+		case reProbeUnsupportedParam.MatchString(clean):
+			return errBadGateway(fmt.Sprintf("模型接口返回错误：请求包含当前接口不支持的参数，请检查接口协议或关闭深度思考后重试（HTTP %d）", status))
+		}
 	}
-	runes := []rune(clean)
-	if len(runes) > 300 {
-		clean = string(runes[:300]) + "…"
-	}
-	return errBadGateway(fmt.Sprintf("模型接口返回错误（HTTP %d）：%s", status, clean))
+	return errBadGateway(fmt.Sprintf("模型接口返回错误：请求参数被上游拒绝（HTTP %d），请检查模型与推理配置", status))
 }

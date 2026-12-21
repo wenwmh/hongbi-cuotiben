@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 )
 
 var validIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -119,6 +120,9 @@ func validateTitle(s string) (string, bool) {
 }
 
 func validateAPIKey(s string, minUTF16, maxUTF16 int) bool {
+	if strings.ContainsAny(s, "\x00\r\n") || strings.TrimSpace(s) == "" {
+		return false
+	}
 	n, ok := utf16Len(s)
 	return ok && n >= minUTF16 && n <= maxUTF16
 }
@@ -129,17 +133,7 @@ func validateCost(v float64) bool {
 
 func validateURLString(raw string, maxUTF16 int) (string, bool) {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
-		return "", false
-	}
-	if maxUTF16 > 0 {
-		n, ok := utf16Len(trimmed)
-		if !ok || n > maxUTF16 {
-			return "", false
-		}
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if _, _, err := netguard.ValidateURLSyntax(trimmed, maxUTF16); err != nil {
 		return "", false
 	}
 	return trimmed, true

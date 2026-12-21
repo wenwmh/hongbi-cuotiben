@@ -10,7 +10,7 @@ SELECT
   id, owner_id, name, api, base_url, model, thinking,
   embedding_model, encrypted_key, shared, input_cost, output_cost, created_at
 FROM providers
-ORDER BY id ASC;
+ORDER BY id COLLATE "C" ASC;
 
 -- name: ListVisibleProviders :many
 SELECT
@@ -74,6 +74,23 @@ WHERE id = $1;
 DELETE FROM providers
 WHERE id = $1;
 
+-- name: ListBatchIDsByProvider :many
+SELECT id
+FROM batches
+WHERE provider_id = $1
+ORDER BY id COLLATE "C" ASC;
+
+-- name: LockBatchByID :one
+SELECT id, provider_id
+FROM batches
+WHERE id = $1
+FOR UPDATE;
+
+-- name: ClearBatchProvider :exec
+UPDATE batches
+SET provider_id = NULL
+WHERE id = $1;
+
 -- name: GetUserRoleAndStatus :one
 SELECT id, role, disabled
 FROM users
@@ -88,7 +105,7 @@ WHERE
   OR prefs->>'paperProviderId' = $1::text
   OR prefs->>'recheckProviderId' = $1::text
   OR prefs->>'embeddingProviderId' = $1::text
-ORDER BY id ASC;
+ORDER BY id COLLATE "C" ASC;
 
 -- name: LockUserPrefsByID :one
 SELECT id, prefs

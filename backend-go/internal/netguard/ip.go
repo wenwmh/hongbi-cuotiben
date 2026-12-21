@@ -28,7 +28,8 @@ func (e *ProviderURLError) Error() string { return e.Message }
 func (e *ProviderURLError) Unwrap() error { return e.Cause }
 
 var (
-	// Always blocked even when AllowPrivate is true (matches packages/grading-core/src/security.ts).
+	// Always blocked even when AllowPrivate is true (matches packages/grading-core/src/security.ts
+	// plus IPv6 transition/translation/tunnel prefixes that can smuggle metadata/CGNAT targets).
 	alwaysBlockedPrefixes = []netip.Prefix{
 		netip.MustParsePrefix("0.0.0.0/8"),          // Unspecified / "this network"
 		netip.MustParsePrefix("100.64.0.0/10"),      // CGNAT (RFC 6598)
@@ -36,9 +37,22 @@ var (
 		netip.MustParsePrefix("224.0.0.0/4"),        // IPv4 multicast
 		netip.MustParsePrefix("255.255.255.255/32"), // IPv4 broadcast
 		netip.MustParsePrefix("::/128"),             // IPv6 unspecified
+		netip.MustParsePrefix("::ffff:0:0:0/96"),    // SIIT IPv4-translated (RFC 2765/6145)
+		netip.MustParsePrefix("64:ff9b::/96"),       // NAT64 well-known (RFC 6052)
+		netip.MustParsePrefix("64:ff9b:1::/48"),     // NAT64 local-use (RFC 8215)
+		netip.MustParsePrefix("2001::/32"),          // Teredo (RFC 4380)
+		netip.MustParsePrefix("2002::/16"),          // 6to4 (RFC 3056)
 		netip.MustParsePrefix("fe80::/10"),          // IPv6 link-local
+		netip.MustParsePrefix("fec0::/10"),          // Deprecated IPv6 site-local
 		netip.MustParsePrefix("ff00::/8"),           // IPv6 multicast
 	}
+
+	ipv4CompatPrefix     = netip.MustParsePrefix("::/96")
+	siitPrefix           = netip.MustParsePrefix("::ffff:0:0:0/96")
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+	nat64LocalPrefix     = netip.MustParsePrefix("64:ff9b:1::/48")
+	sixToFourPrefix      = netip.MustParsePrefix("2002::/16")
+	teredoPrefix         = netip.MustParsePrefix("2001::/32")
 
 	fakeIPPrefix = netip.MustParsePrefix("198.18.0.0/15") // Benchmark / Clash Fake-IP
 
@@ -48,25 +62,60 @@ var (
 	}
 
 	privateOrReservedPrefixes = []netip.Prefix{
-		netip.MustParsePrefix("10.0.0.0/8"),      // RFC 1918
-		netip.MustParsePrefix("172.16.0.0/12"),   // RFC 1918
-		netip.MustParsePrefix("192.168.0.0/16"),  // RFC 1918
-		netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
-		netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
-		netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
-		netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
-		netip.MustParsePrefix("240.0.0.0/4"),     // Class E reserved
-		netip.MustParsePrefix("fc00::/7"),        // IPv6 ULA
-		netip.MustParsePrefix("100::/64"),        // IPv6 discard
-		netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known
-		netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use
-		netip.MustParsePrefix("2001::/32"),       // Teredo
-		netip.MustParsePrefix("2001:db8::/32"),   // IPv6 documentation
-		netip.MustParsePrefix("2002::/16"),       // 6to4
+		netip.MustParsePrefix("10.0.0.0/8"),        // RFC 1918
+		netip.MustParsePrefix("172.16.0.0/12"),     // RFC 1918
+		netip.MustParsePrefix("192.168.0.0/16"),    // RFC 1918
+		netip.MustParsePrefix("192.0.0.0/24"),      // IETF protocol assignments
+		netip.MustParsePrefix("192.0.2.0/24"),      // TEST-NET-1
+		netip.MustParsePrefix("192.31.196.0/24"),   // AS112-v4
+		netip.MustParsePrefix("192.52.193.0/24"),   // AMT
+		netip.MustParsePrefix("192.88.99.0/24"),    // 6to4 Relay Anycast
+		netip.MustParsePrefix("192.175.48.0/24"),   // Direct Delegation AS112-v4
+		netip.MustParsePrefix("198.51.100.0/24"),   // TEST-NET-2
+		netip.MustParsePrefix("203.0.113.0/24"),    // TEST-NET-3
+		netip.MustParsePrefix("240.0.0.0/4"),       // Class E reserved
+		netip.MustParsePrefix("fc00::/7"),          // IPv6 ULA
+		netip.MustParsePrefix("100::/64"),          // IPv6 discard
+		netip.MustParsePrefix("2001::/23"),         // IETF Protocol Assignments (Benchmark/ORCHID/etc.)
+		netip.MustParsePrefix("2001:db8::/32"),     // IPv6 documentation
+		netip.MustParsePrefix("2620:4f:8000::/48"), // Direct Delegation AS112-v6
+		netip.MustParsePrefix("3fff::/20"),         // IPv6 documentation (RFC 9637)
 	}
 
 	globalIPv6Unicast = netip.MustParsePrefix("2000::/3")
 )
+
+func extractEmbeddedIPv4(addr netip.Addr) (netip.Addr, bool) {
+	if !addr.Is6() {
+		return netip.Addr{}, false
+	}
+	b := addr.As16()
+	switch {
+	case ipv4CompatPrefix.Contains(addr) && !IsLoopback(addr) && !addr.IsUnspecified():
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case siitPrefix.Contains(addr), nat64WellKnownPrefix.Contains(addr), nat64LocalPrefix.Contains(addr):
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case sixToFourPrefix.Contains(addr):
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	case teredoPrefix.Contains(addr):
+		return netip.AddrFrom4([4]byte{^b[12], ^b[13], ^b[14], ^b[15]}), true
+	default:
+		return netip.Addr{}, false
+	}
+}
+
+func restrictedAddrError(allowPrivate bool) error {
+	if allowPrivate {
+		return &ProviderURLError{
+			Message: "禁止访问非公网模型地址：目标地址属于链路本地、组播或保留网段，无法接入",
+			Cause:   ErrRestrictedAddress,
+		}
+	}
+	return &ProviderURLError{
+		Message: "禁止访问非公网模型地址：目标域名指向内网或保留网段，普通教师账号无法接入",
+		Cause:   ErrRestrictedAddress,
+	}
+}
 
 func matchesAny(addr netip.Addr, prefixes []netip.Prefix) bool {
 	for _, p := range prefixes {
@@ -104,17 +153,12 @@ func CheckIP(addr netip.Addr, allowPrivate, allowLoopbackForTest bool) error {
 	}
 	u := addr.Unmap()
 
-	if matchesAny(u, alwaysBlockedPrefixes) {
-		if allowPrivate {
-			return &ProviderURLError{
-				Message: "禁止访问非公网模型地址：目标地址属于链路本地、组播或保留网段，无法接入",
-				Cause:   ErrRestrictedAddress,
-			}
-		}
-		return &ProviderURLError{
-			Message: "禁止访问非公网模型地址：目标域名指向内网或保留网段，普通教师账号无法接入",
-			Cause:   ErrRestrictedAddress,
-		}
+	if emb, ok := extractEmbeddedIPv4(u); ok && matchesAny(emb, alwaysBlockedPrefixes) {
+		return restrictedAddrError(allowPrivate)
+	}
+
+	if matchesAny(u, alwaysBlockedPrefixes) || (u.Is6() && !IsLoopback(u) && ipv4CompatPrefix.Contains(u)) {
+		return restrictedAddrError(allowPrivate)
 	}
 
 	if IsLoopback(u) {

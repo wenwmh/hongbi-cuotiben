@@ -9,8 +9,20 @@ func (h *Handler) handleGetCatalog(w http.ResponseWriter, r *http.Request) error
 	if _, err := h.bridge.RequireTeacher(r); err != nil {
 		return err
 	}
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	prov := strings.TrimSpace(r.URL.Query().Get("provider"))
+	query := r.URL.Query()
+	qVals := query["q"]
+	provVals := query["provider"]
+	if len(qVals) > 1 || len(provVals) > 1 {
+		return errBad("数据校验失败")
+	}
+	q := ""
+	if len(qVals) == 1 {
+		q = strings.TrimSpace(qVals[0])
+	}
+	prov := ""
+	if len(provVals) == 1 {
+		prov = strings.TrimSpace(provVals[0])
+	}
 	if qn, ok := utf16Len(q); !ok || qn > 120 {
 		return errBad("数据校验失败")
 	}
@@ -27,7 +39,8 @@ type syncCatalogReq struct {
 }
 
 func (h *Handler) handleSyncCatalog(w http.ResponseWriter, r *http.Request) error {
-	if _, err := h.bridge.RequireAdmin(r); err != nil {
+	actor, err := h.bridge.RequireAdmin(r)
+	if err != nil {
 		return err
 	}
 	var req syncCatalogReq
@@ -49,6 +62,9 @@ func (h *Handler) handleSyncCatalog(w http.ResponseWriter, r *http.Request) erro
 		}
 		customURL = u
 	}
+	if err := h.bridge.TakeAILimit(actor.ID); err != nil {
+		return err
+	}
 	summary, err := h.svc.SyncCatalog(r.Context(), source, customURL)
 	if err != nil {
 		return err
@@ -62,11 +78,15 @@ type syncPricingReq struct {
 }
 
 func (h *Handler) handleSyncEnginesPricing(w http.ResponseWriter, r *http.Request) error {
-	if _, err := h.bridge.RequireAdmin(r); err != nil {
+	actor, err := h.bridge.RequireAdmin(r)
+	if err != nil {
 		return err
 	}
 	var req syncPricingReq
 	if err := h.bridge.DecodeOptionalStrictJSON(w, r, &req); err != nil {
+		return err
+	}
+	if err := h.bridge.TakeAILimit(actor.ID); err != nil {
 		return err
 	}
 	res, err := h.svc.SyncEnginesPricing(r.Context(), req.OnlyZeroCost.Set && req.OnlyZeroCost.Value)
@@ -102,6 +122,9 @@ func (h *Handler) handleDiscoverModels(w http.ResponseWriter, r *http.Request) e
 	}
 	apiKey := ""
 	if req.APIKey.Set {
+		if strings.ContainsAny(req.APIKey.Value, "\x00\r\n") {
+			return errBad("数据校验失败")
+		}
 		trimmed := strings.TrimSpace(req.APIKey.Value)
 		if n, ok := utf16Len(trimmed); !ok || n > 2000 {
 			return errBad("数据校验失败")

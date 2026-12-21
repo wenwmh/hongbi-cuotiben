@@ -332,10 +332,7 @@ func (h *Handler) handleTest(w http.ResponseWriter, r *http.Request) error {
 	if !validIDRe.MatchString(id) {
 		return errBad("数据校验失败")
 	}
-	if err := h.bridge.TakeAILimit(actor.ID); err != nil {
-		return err
-	}
-	if err := h.svc.TestConnection(r.Context(), actor, id); err != nil {
+	if err := h.svc.TestConnection(r.Context(), actor, id, h.bridge.TakeAILimit); err != nil {
 		return err
 	}
 	h.bridge.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})

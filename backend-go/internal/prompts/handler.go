@@ -87,7 +87,17 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	scope := r.URL.Query().Get("scope")
+	scopeVals := r.URL.Query()["scope"]
+	if len(scopeVals) > 1 {
+		return errBad("数据校验失败")
+	}
+	scope := ""
+	if len(scopeVals) == 1 {
+		scope = scopeVals[0]
+		if !ValidScope(scope) {
+			return errBad("数据校验失败")
+		}
+	}
 	list, err := h.svc.List(r.Context(), actor, scope)
 	if err != nil {
 		return err

@@ -2,11 +2,15 @@ package httpx
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/prompts"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers"
 )
+
+var defaultBlockedInfraPorts = []uint16{5432, 6379, 8010, 8082, 8083}
 
 func init() {
 	RegisterRouteModule(MountM1ARoutes)
@@ -18,10 +22,20 @@ func MountM1ARoutes(s *Server) {
 	MountM1ARoutesWithNetOpts(netguard.Options{})(s)
 }
 
-// MountM1ARoutesWithNetOpts returns a RouteRegistrar using custom netguard options (for tests).
+// MountM1ARoutesWithNetOpts returns a RouteRegistrar using custom netguard options (for tests),
+// while always enforcing internal infrastructure port/origin isolation.
 func MountM1ARoutesWithNetOpts(netOpts netguard.Options) RouteRegistrar {
 	return func(s *Server) {
 		api := s.APIRouter()
+
+		mergedOpts := netOpts
+		mergedOpts.BlockedPorts = append(append([]uint16(nil), defaultBlockedInfraPorts...), netOpts.BlockedPorts...)
+		mergedOpts.BlockedOrigins = append([]string(nil), netOpts.BlockedOrigins...)
+		if s.Config() != nil && strings.TrimSpace(s.Config().PyToolsURL) != "" {
+			if u, err := url.Parse(strings.TrimSpace(s.Config().PyToolsURL)); err == nil && u.Scheme != "" && u.Host != "" {
+				mergedOpts.BlockedOrigins = append(mergedOpts.BlockedOrigins, netguard.CanonicalOrigin(u))
+			}
+		}
 
 		promptSvc := prompts.NewService(s.Pool(), s.Now)
 		promptHandler := prompts.NewHandler(promptSvc, &promptsBridge{s: s})
@@ -32,7 +46,7 @@ func MountM1ARoutesWithNetOpts(netOpts netguard.Options) RouteRegistrar {
 			Box:     s.SecretBox(),
 			Storage: s.Storage(),
 			NowFunc: s.Now,
-			NetOpts: netOpts,
+			NetOpts: mergedOpts,
 			RecordAuxUse: func(ownerID string, call providers.AuxCall) {
 				s.AuxUsage().Record(ownerID, call.CallID, call.InputTokens, call.OutputTokens, call.CostUsd)
 			},

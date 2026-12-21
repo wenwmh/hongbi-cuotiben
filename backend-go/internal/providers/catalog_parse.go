@@ -1,6 +1,18 @@
 package providers
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
+
+func sortedMapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
 
 // ParsePricingCatalogJSON parses models.dev, OpenRouter, LiteLLM, New API / One API,
 // and simplified custom pricing JSON into normalized ModelCatalogEntry slices.
@@ -23,8 +35,8 @@ func ParsePricingCatalogJSON(raw any, sourceLabel string) []ModelCatalogEntry {
 	}
 
 	var out []ModelCatalogEntry
-	for topKey, topRaw := range obj {
-		topVal, ok := topRaw.(map[string]any)
+	for _, topKey := range sortedMapKeys(obj) {
+		topVal, ok := obj[topKey].(map[string]any)
 		if !ok {
 			continue
 		}
@@ -238,8 +250,8 @@ func parseModelsDevProvider(topKey string, topVal, modelsObj map[string]any, sou
 		provID = strings.ToLower(strings.TrimSpace(topKey))
 	}
 	out := make([]ModelCatalogEntry, 0, len(modelsObj))
-	for modelKey, raw := range modelsObj {
-		m, ok := raw.(map[string]any)
+	for _, modelKey := range sortedMapKeys(modelsObj) {
+		m, ok := modelsObj[modelKey].(map[string]any)
 		if !ok {
 			continue
 		}

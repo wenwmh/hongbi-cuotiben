@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -90,11 +91,11 @@ func parseRawModelsPayload(api string, payload any) []rawDiscoveredItem {
 			if !ok {
 				continue
 			}
-			rawName := strVal(m, "name")
-			id := strings.TrimSpace(strings.TrimPrefix(rawName, "models/"))
-			if id == "" {
-				id = strings.TrimSpace(strings.TrimPrefix(rawName, "MODELS/"))
+			rawName := strings.TrimSpace(strVal(m, "name"))
+			if len(rawName) >= 7 && strings.EqualFold(rawName[:7], "models/") {
+				rawName = rawName[7:]
 			}
+			id := strings.TrimSpace(rawName)
 			if id == "" {
 				continue
 			}
@@ -212,8 +213,12 @@ func DiscoverUpstreamModels(
 
 		resp, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
+			if isTimeoutError(err) {
 				return nil, &discoveryError{Code: discoveryErrNetwork, Message: "获取上游模型列表超时，请稍后重试"}
+			}
+			var opErr *net.OpError
+			if errors.As(err, &opErr) {
+				return nil, &discoveryError{Code: discoveryErrNetwork, Message: "无法连接至目标服务地址，请检查网络与地址配置"}
 			}
 			clean := netguard.SanitizeDiagnosticText(err.Error(), apiKey)
 			if clean == "" {

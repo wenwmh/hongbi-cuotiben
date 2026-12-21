@@ -10,6 +10,17 @@ import (
 	"time"
 )
 
+const clearBatchProvider = `-- name: ClearBatchProvider :exec
+UPDATE batches
+SET provider_id = NULL
+WHERE id = $1
+`
+
+func (q *Queries) ClearBatchProvider(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, clearBatchProvider, id)
+	return err
+}
+
 const createProvider = `-- name: CreateProvider :one
 INSERT INTO providers (
   id, owner_id, name, api, base_url, model, thinking,
@@ -179,7 +190,7 @@ SELECT
   id, owner_id, name, api, base_url, model, thinking,
   embedding_model, encrypted_key, shared, input_cost, output_cost, created_at
 FROM providers
-ORDER BY id ASC
+ORDER BY id COLLATE "C" ASC
 `
 
 func (q *Queries) ListAllProvidersByIDAsc(ctx context.Context) ([]Provider, error) {
@@ -216,6 +227,33 @@ func (q *Queries) ListAllProvidersByIDAsc(ctx context.Context) ([]Provider, erro
 	return items, nil
 }
 
+const listBatchIDsByProvider = `-- name: ListBatchIDsByProvider :many
+SELECT id
+FROM batches
+WHERE provider_id = $1
+ORDER BY id COLLATE "C" ASC
+`
+
+func (q *Queries) ListBatchIDsByProvider(ctx context.Context, providerID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listBatchIDsByProvider, providerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUserIDsReferencingProvider = `-- name: ListUserIDsReferencingProvider :many
 SELECT id
 FROM users
@@ -225,7 +263,7 @@ WHERE
   OR prefs->>'paperProviderId' = $1::text
   OR prefs->>'recheckProviderId' = $1::text
   OR prefs->>'embeddingProviderId' = $1::text
-ORDER BY id ASC
+ORDER BY id COLLATE "C" ASC
 `
 
 func (q *Queries) ListUserIDsReferencingProvider(ctx context.Context, dollar_1 string) ([]string, error) {
@@ -289,6 +327,25 @@ func (q *Queries) ListVisibleProviders(ctx context.Context, ownerID string) ([]P
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockBatchByID = `-- name: LockBatchByID :one
+SELECT id, provider_id
+FROM batches
+WHERE id = $1
+FOR UPDATE
+`
+
+type LockBatchByIDRow struct {
+	ID         string
+	ProviderID *string
+}
+
+func (q *Queries) LockBatchByID(ctx context.Context, id string) (LockBatchByIDRow, error) {
+	row := q.db.QueryRow(ctx, lockBatchByID, id)
+	var i LockBatchByIDRow
+	err := row.Scan(&i.ID, &i.ProviderID)
+	return i, err
 }
 
 const lockProviderByID = `-- name: LockProviderByID :one

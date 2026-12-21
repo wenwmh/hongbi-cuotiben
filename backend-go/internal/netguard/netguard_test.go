@@ -45,8 +45,8 @@ func TestCheckIP_BlocksAllSSRFVectorsByDefault(t *testing.T) {
 		{"doc_v4_test3", "203.0.113.1", netguard.ErrPrivateAddress},
 		{"reserved_class_e", "240.0.0.1", netguard.ErrPrivateAddress},
 		{"doc_v6", "2001:db8::1", netguard.ErrPrivateAddress},
-		{"teredo_v6", "2001:0000:4136:e378::1", netguard.ErrPrivateAddress},
-		{"nat64_v6", "64:ff9b::127.0.0.1", netguard.ErrPrivateAddress},
+		{"teredo_v6", "2001:0000:4136:e378::1", netguard.ErrRestrictedAddress},
+		{"nat64_v6", "64:ff9b::127.0.0.1", netguard.ErrRestrictedAddress},
 	}
 
 	for _, tc := range blocked {

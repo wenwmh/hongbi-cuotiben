@@ -124,12 +124,17 @@ func hasNegativeNumber(raw any) bool {
 	return ok && f < 0
 }
 
+const maxSafeJSInt = 9007199254740991.0
+
 func parsePositiveInt(raw any) *int {
 	f, ok := toFloat(raw)
-	if !ok || f <= 0 {
+	if !ok || f < 1 || f > maxSafeJSInt {
 		return nil
 	}
 	n := int(f)
+	if n <= 0 {
+		return nil
+	}
 	return &n
 }
 
