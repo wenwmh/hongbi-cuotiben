@@ -33,8 +33,98 @@ from scene_ir import (
     xml_esc,
 )
 
-_SUBSCRIPT_RE = re.compile(r'(?<=[^\s_])(?:_\{([^{}]+)\}|_([A-Za-z0-9]))')
+_MATH_SCRIPT_RE = re.compile(
+    r'(?<=[^\s_^])(?:_\{([^{}]+)\}|_([A-Za-z0-9])|\^\{([^{}]+)\}|\^([A-Za-z0-9]))'
+)
 _FRAC_RE = re.compile(r'\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}')
+_SQRT_OPT_RE = re.compile(r'\\sqrt\[([^\[\]{}]+)\]\{([^{}]+)\}')
+_SQRT_RE = re.compile(r'\\sqrt\{([^{}]+)\}')
+_UNARY_WRAP_RE = re.compile(
+    r'\\(?:mathrm|mathbf|mathit|overline|underline|overrightarrow|vec|hat|bar|tilde)\{([^{}]+)\}'
+)
+_LATEX_CMD_RE = re.compile(r'\\([A-Za-z]+)')
+
+_SVG_MATH_CMD_MAP: dict[str, str] = {
+    'circ': '°',
+    'degree': '°',
+    'pi': 'π',
+    'alpha': 'α',
+    'beta': 'β',
+    'gamma': 'γ',
+    'delta': 'δ',
+    'epsilon': 'ε',
+    'varepsilon': 'ε',
+    'theta': 'θ',
+    'vartheta': 'θ',
+    'lambda': 'λ',
+    'mu': 'μ',
+    'xi': 'ξ',
+    'rho': 'ρ',
+    'sigma': 'σ',
+    'tau': 'τ',
+    'phi': 'φ',
+    'varphi': 'φ',
+    'omega': 'ω',
+    'Gamma': 'Γ',
+    'Delta': 'Δ',
+    'Theta': 'Θ',
+    'Lambda': 'Λ',
+    'Pi': 'Π',
+    'Sigma': 'Σ',
+    'Phi': 'Φ',
+    'Omega': 'Ω',
+    'pm': '±',
+    'mp': '∓',
+    'times': '×',
+    'cdot': '·',
+    'div': '÷',
+    'le': '≤',
+    'leq': '≤',
+    'ge': '≥',
+    'geq': '≥',
+    'ne': '≠',
+    'neq': '≠',
+    'approx': '≈',
+    'equiv': '≡',
+    'sim': '∼',
+    'cong': '≅',
+    'propto': '∝',
+    'infty': '∞',
+    'sin': 'sin',
+    'cos': 'cos',
+    'tan': 'tan',
+    'cot': 'cot',
+    'sec': 'sec',
+    'csc': 'csc',
+    'arcsin': 'arcsin',
+    'arccos': 'arccos',
+    'arctan': 'arctan',
+    'log': 'log',
+    'ln': 'ln',
+    'lg': 'lg',
+    'exp': 'exp',
+    'lim': 'lim',
+    'max': 'max',
+    'min': 'min',
+    'angle': '∠',
+    'measuredangle': '∡',
+    'triangle': '△',
+    'perp': '⊥',
+    'parallel': '∥',
+    'odot': '⊙',
+    'in': '∈',
+    'notin': '∉',
+    'subset': '⊂',
+    'subseteq': '⊆',
+    'cup': '∪',
+    'cap': '∩',
+    'emptyset': '∅',
+    'because': '∵',
+    'therefore': '∴',
+    'ldots': '…',
+    'cdots': '…',
+    'dots': '…',
+}
 
 
 def _dash_attr(style: str) -> str:
@@ -45,59 +135,86 @@ def _dash_attr(style: str) -> str:
     return ''
 
 
-def _svg_display_text(content: RichTextIR) -> str:
-    if not content.tokens:
-        return content.raw
-    parts: list[str] = []
-    for tok in content.tokens:
-        if tok.kind == 'circled_num':
-            parts.append(tok.raw or tok.value)
-        elif tok.kind == 'math':
-            s = tok.value
-            s = _FRAC_RE.sub(r'\1/\2', s)
-            s = s.replace(r'^{\circ}', '°').replace(r'^\circ', '°').replace(r'\circ', '°')
-            s = s.replace(r'\%', '%')
-            s = s.replace(r'\pi', 'π').replace(r'\times', '×').replace(r'\div', '÷')
-            s = s.replace(r'\pm', '±').replace(r'\le', '≤').replace(r'\ge', '≥')
-            s = s.replace(r'\neq', '≠').replace(r'\ne', '≠').replace(r'\cdot', '·')
-            parts.append(s)
-        else:
-            parts.append(tok.value)
-    return ''.join(parts).strip()
+def _math_to_svg_unicode(raw_math: str) -> str:
+    s = raw_math
+    for _ in range(3):
+        nxt = _FRAC_RE.sub(r'\1/\2', s)
+        nxt = _SQRT_OPT_RE.sub(lambda m: f'{m.group(1)}√({m.group(2)})', nxt)
+        nxt = _SQRT_RE.sub(
+            lambda m: f'√{m.group(1)}' if re.fullmatch(r'[A-Za-z0-9]+', m.group(1)) else f'√({m.group(1)})',
+            nxt,
+        )
+        nxt = _UNARY_WRAP_RE.sub(r'\1', nxt)
+        if nxt == s:
+            break
+        s = nxt
+    s = s.replace(r'^{\circ}', '°').replace(r'^\circ', '°').replace(r'\degree', '°')
+    s = re.sub(r'\^\{2\}|\^2(?![A-Za-z0-9])', '²', s)
+    s = re.sub(r'\^\{3\}|\^3(?![A-Za-z0-9])', '³', s)
+    s = _LATEX_CMD_RE.sub(lambda m: _SVG_MATH_CMD_MAP.get(m.group(1), m.group(0)), s)
+    for esc, plain in ((r'\%', '%'), (r'\{', '{'), (r'\}', '}'), (r'\_', '_'), (r'\$', '$'), (r'\#', '#'), (r'\&', '&')):
+        s = s.replace(esc, plain)
+    return s
 
 
 def _emit_text(prim: TextPrim) -> str:
-    clean = _svg_display_text(prim.content)
-    if not clean:
+    tokens = prim.content.tokens
+    if not tokens:
+        raw = prim.content.raw.strip()
+        if not raw:
+            return ''
+        weight_attr = f' font-weight="{prim.font_weight}"' if prim.font_weight else ''
+        return (
+            f'<text x="{fmt(prim.x)}" y="{fmt(prim.y)}" text-anchor="{prim.anchor}" '
+            f'dominant-baseline="{prim.baseline}" font-family="{prim.font_family}" '
+            f'font-size="{fmt(prim.font_size)}" fill="{prim.fill}"{weight_attr}>'
+            f'{xml_esc(raw)}</text>'
+        )
+
+    sub_size = max(9.0, prim.font_size * 0.72)
+    parts: list[str] = []
+    cur_dy = 0  # Tracks current cumulative dy offset (0=baseline, +3=sub, -3=sup)
+
+    def emit_span(text: str, target_dy: int, *, small: bool = False) -> None:
+        nonlocal cur_dy
+        if not text:
+            return
+        delta = target_dy - cur_dy
+        cur_dy = target_dy
+        if delta == 0 and not small:
+            parts.append(xml_esc(text))
+        else:
+            attrs: list[str] = []
+            if delta != 0:
+                attrs.append(f'dy="{delta}"')
+            if small:
+                attrs.append(f'font-size="{fmt(sub_size)}"')
+            parts.append(f'<tspan {" ".join(attrs)}>{xml_esc(text)}</tspan>')
+
+    for tok in tokens:
+        if tok.kind == 'circled_num':
+            emit_span(tok.raw or tok.value, 0)
+        elif tok.kind == 'text':
+            emit_span(tok.value, 0)
+        else:
+            converted = _math_to_svg_unicode(tok.value)
+            pos = 0
+            for m in _MATH_SCRIPT_RE.finditer(converted):
+                if m.start() > pos:
+                    emit_span(converted[pos : m.start()], 0)
+                sub_b, sub_s, sup_b, sup_s = m.groups()
+                if sub_b is not None or sub_s is not None:
+                    emit_span(sub_b if sub_b is not None else sub_s, 3, small=True)
+                else:
+                    emit_span(sup_b if sup_b is not None else sup_s, -3, small=True)
+                pos = m.end()
+            if pos < len(converted):
+                emit_span(converted[pos:], 0)
+
+    inner = ''.join(parts)
+    if not inner.strip():
         return ''
     weight_attr = f' font-weight="{prim.font_weight}"' if prim.font_weight else ''
-
-    matches = list(_SUBSCRIPT_RE.finditer(clean))
-    if matches:
-        sub_size = max(9.0, prim.font_size * 0.72)
-        parts: list[str] = []
-        pos = 0
-        need_reset = False
-        for m in matches:
-            pre = clean[pos : m.start()]
-            if pre:
-                if need_reset:
-                    parts.append(f'<tspan dy="-3">{xml_esc(pre)}</tspan>')
-                    need_reset = False
-                else:
-                    parts.append(xml_esc(pre))
-            sub_txt = m.group(1) if m.group(1) is not None else m.group(2)
-            dy_sub = '0' if need_reset else '3'
-            parts.append(f'<tspan dy="{dy_sub}" font-size="{fmt(sub_size)}">{xml_esc(sub_txt)}</tspan>')
-            need_reset = True
-            pos = m.end()
-        tail = clean[pos:]
-        if tail:
-            parts.append(f'<tspan dy="-3">{xml_esc(tail)}</tspan>')
-        inner = ''.join(parts)
-    else:
-        inner = xml_esc(clean)
-
     return (
         f'<text x="{fmt(prim.x)}" y="{fmt(prim.y)}" text-anchor="{prim.anchor}" '
         f'dominant-baseline="{prim.baseline}" font-family="{prim.font_family}" '

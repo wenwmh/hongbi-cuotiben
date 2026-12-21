@@ -419,6 +419,7 @@ class _ResolvedPoint:
     show_label: bool
     show_dot: bool
     allow_coincident: bool = False
+    op: str = 'coords'
 
 
 def _require_point(pts: dict[str, _ResolvedPoint], pid: Any, ctx: str) -> _ResolvedPoint:
@@ -499,10 +500,10 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
             y = pa.y + ratio * (pb.y - pa.y)
         elif op == 'on_extension':
             # Deterministic extension of segment A->B beyond B: P = B + ratio*(B-A) or B + distance*unit(B-A)
-            pa = _require_point(pts, item.get('from_pt', item.get('a', item.get('from'))), ctx)
-            pb = _require_point(pts, item.get('through_pt', item.get('b', item.get('through'))), ctx)
+            pa = _require_point(pts, item.get('from_pt') or item.get('a') or item.get('from'), ctx)
+            pb = _require_point(pts, item.get('through_pt') or item.get('b') or item.get('through'), ctx)
             ux, uy, seg_len = _unit_vec(pb.x - pa.x, pb.y - pa.y, ctx)
-            raw_dist = item.get('distance', item.get('dist'))
+            raw_dist = item.get('distance') if item.get('distance') is not None else item.get('dist')
             if raw_dist is not None:
                 dist = _as_finite_float(raw_dist, f'{ctx}.distance')
                 if dist <= EPS:
@@ -517,7 +518,13 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
                 y = pb.y + ratio * (pb.y - pa.y)
         elif op == 'tangent_point':
             # Exact external tangent point from external point P to circle (center, radius/through)
-            ext_id = item.get('from_pt', item.get('p', item.get('point', item.get('external', item.get('from')))))
+            ext_id = (
+                item.get('from_pt')
+                or item.get('p')
+                or item.get('point')
+                or item.get('external')
+                or item.get('from')
+            )
             ext = _require_point(pts, ext_id, ctx)
             center = _require_point(pts, item.get('center'), ctx)
             if item.get('through') is not None:
@@ -529,7 +536,7 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
                     raise DegenerateGeometryError(f'GeometryError: degenerate {ctx} radius must be positive')
             dx, dy = ext.x - center.x, ext.y - center.y
             d = math.hypot(dx, dy)
-            if d <= radius + 1e-6:
+            if d <= radius * (1.0 + 1e-6) + 1e-12:
                 raise DegenerateGeometryError(
                     f"GeometryError: degenerate {ctx} external point '{ext.id}' is inside or on circle '{center.id}'"
                 )
@@ -739,6 +746,7 @@ def _solve_points(raw_points: list[Any]) -> tuple[dict[str, _ResolvedPoint], lis
             show_label=show_label,
             show_dot=show_dot,
             allow_coincident=allow_coincident,
+            op=op,
         )
         order.append(pid)
 
@@ -751,9 +759,13 @@ def _validate_non_degenerate_geometry(
     spec: dict[str, Any],
     span_x: float,
     span_y: float,
+    *,
+    anisotropic: bool = False,
 ) -> None:
     """Enforce deterministic non-degeneracy invariants on distinct points and triangles."""
-    ref_span = max(span_x, span_y, 1.0)
+    sx = max(span_x, EPS)
+    sy = max(span_y, EPS)
+    ref_span = max(span_x, span_y, EPS)
     min_pt_dist = 1e-3 * ref_span
     for i in range(len(order)):
         pa = pts[order[i]]
@@ -761,7 +773,17 @@ def _validate_non_degenerate_geometry(
             pb = pts[order[j]]
             if pa.allow_coincident or pb.allow_coincident:
                 continue
-            if math.hypot(pa.x - pb.x, pa.y - pb.y) < min_pt_dist:
+            # Exempt hidden auxiliary points (neither label nor dot visible)
+            if (not pa.show_label and not pa.show_dot) or (not pb.show_label and not pb.show_dot):
+                continue
+            # Exempt deterministic constructions naturally coinciding (e.g. foot at right-angle vertex) without label conflict
+            if (pa.op != 'coords' or pb.op != 'coords') and not (pa.show_label and pb.show_label):
+                continue
+            if anisotropic:
+                too_close = math.hypot((pa.x - pb.x) / sx, (pa.y - pb.y) / sy) < 1e-3
+            else:
+                too_close = math.hypot(pa.x - pb.x, pa.y - pb.y) < min_pt_dist
+            if too_close:
                 raise DegenerateGeometryError(
                     f"GeometryError: degenerate coincident points '{pa.id}' and '{pb.id}' "
                     f'(distance < 1e-3 * span)'
@@ -779,7 +801,8 @@ def _validate_non_degenerate_geometry(
                 p1 = _require_point(pts, poly_ids[1], f'polygon {idx}')
                 p2 = _require_point(pts, poly_ids[2], f'polygon {idx}')
                 area = 0.5 * abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y))
-                if area < min_tri_area:
+                is_collinear = (area / (sx * sy) < 1e-4) if anisotropic else (area < min_tri_area)
+                if is_collinear:
                     raise DegenerateGeometryError(
                         f"GeometryError: degenerate collinear triangle ({p0.id},{p1.id},{p2.id})"
                     )
@@ -973,7 +996,18 @@ def _compile_geometry_primitives(
 
     prims: list[ScenePrimitive] = []
     px_cache = {pid: to_px(pts[pid].x, pts[pid].y) for pid in order}
-    named_coords = [NamedCoord(id=pid, x=px_cache[pid][0], y=px_cache[pid][1]) for pid in order]
+
+    def _in_viewport(x: float, y: float, margin: float = 48.0) -> bool:
+        return (
+            eff_clip.xmin - margin <= x <= eff_clip.xmax + margin
+            and eff_clip.ymin - margin <= y <= eff_clip.ymax + margin
+        )
+
+    named_coords = [
+        NamedCoord(id=pid, x=px_cache[pid][0], y=px_cache[pid][1])
+        for pid in order
+        if (clip_rect is None or _in_viewport(px_cache[pid][0], px_cache[pid][1], margin=48.0))
+    ]
 
     incident_angles: dict[str, list[float]] = {pid: [] for pid in order}
     obstacle_segments: list[tuple[float, float, float, float]] = list(extra_segments or [])
@@ -1068,6 +1102,15 @@ def _compile_geometry_primitives(
                 raise DiagramSpecError(f'GeometryError: circle {idx} radius must be positive')
         cx_px, cy_px = px_cache[center.id]
         rx_px, ry_px = r_math * scale_x, r_math * sy_eff
+        if clip_rect is not None:
+            max_dim = max(view_w, view_h)
+            if (
+                max(rx_px, ry_px) > max_dim * 4.0
+                or not _in_viewport(cx_px, cy_px, margin=max(rx_px, ry_px) + 48.0)
+                or abs(cx_px - 0.5 * view_w) > max_dim * 4.0
+                or abs(cy_px - 0.5 * view_h) > max_dim * 4.0
+            ):
+                continue
         obstacle_circles.append((cx_px, cy_px, rx_px, ry_px))
         style_raw = str(circ.get('style') or 'solid').strip()
         style = style_raw if style_raw in ('solid', 'dashed', 'dotted') else 'solid'
@@ -1120,6 +1163,15 @@ def _compile_geometry_primitives(
         delta_deg = end_deg - start_deg
         cx_px, cy_px = px_cache[center.id]
         rx_px, ry_px = r_math * scale_x, r_math * sy_eff
+        if clip_rect is not None:
+            max_dim = max(view_w, view_h)
+            if (
+                max(rx_px, ry_px) > max_dim * 4.0
+                or not _in_viewport(cx_px, cy_px, margin=max(rx_px, ry_px) + 48.0)
+                or abs(cx_px - 0.5 * view_w) > max_dim * 4.0
+                or abs(cy_px - 0.5 * view_h) > max_dim * 4.0
+            ):
+                continue
         style_raw = str(arc.get('style') or 'solid').strip()
         style = style_raw if style_raw in ('solid', 'dashed', 'dotted') else 'solid'
         color = safe_color(arc.get('color'), STROKE_MAIN)
@@ -1159,8 +1211,8 @@ def _compile_geometry_primitives(
     for idx, seg in enumerate(segments):
         if not isinstance(seg, dict):
             raise DiagramSpecError(f'GeometryError: segment {idx} must be an object')
-        pa = _require_point(pts, seg.get('a', seg.get('from')), f'segment {idx}')
-        pb = _require_point(pts, seg.get('b', seg.get('to')), f'segment {idx}')
+        pa = _require_point(pts, seg.get('a') or seg.get('from'), f'segment {idx}')
+        pb = _require_point(pts, seg.get('b') or seg.get('to'), f'segment {idx}')
         if math.hypot(pb.x - pa.x, pb.y - pa.y) < EPS:
             raise DegenerateGeometryError(f"GeometryError: degenerate zero-length segment '{pa.id}{pb.id}'")
         ax, ay = px_cache[pa.id]
@@ -1242,6 +1294,8 @@ def _compile_geometry_primitives(
         p1 = _require_point(pts, ra.get('p1'), f'right_angle {idx}')
         p2 = _require_point(pts, ra.get('p2'), f'right_angle {idx}')
         ax, ay = px_cache[at.id]
+        if clip_rect is not None and not _in_viewport(ax, ay, margin=12.0):
+            continue
         x1, y1 = px_cache[p1.id]
         x2, y2 = px_cache[p2.id]
         u1x, u1y, l1 = _unit_vec(x1 - ax, y1 - ay, f'right_angle {idx}')
@@ -1274,6 +1328,8 @@ def _compile_geometry_primitives(
         p1 = _require_point(pts, am.get('p1'), f'angle_mark {idx}')
         p2 = _require_point(pts, am.get('p2'), f'angle_mark {idx}')
         ax, ay = px_cache[at.id]
+        if clip_rect is not None and not _in_viewport(ax, ay, margin=12.0):
+            continue
         x1, y1 = px_cache[p1.id]
         x2, y2 = px_cache[p2.id]
         u1x, u1y, l1 = _unit_vec(x1 - ax, y1 - ay, f'angle_mark {idx}')
@@ -1325,11 +1381,18 @@ def _compile_geometry_primitives(
         pt = pts[pid]
         if pt.show_dot:
             sx, sy = px_cache[pid]
+            if clip_rect is not None and not _in_viewport(sx, sy, margin=6.0):
+                continue
             prims.append(PointDotPrim(cx=sx, cy=sy, r=2.6, fill=STROKE_MAIN, coord_id=pid))
 
+    label_order = (
+        [pid for pid in order if _in_viewport(px_cache[pid][0], px_cache[pid][1], margin=12.0)]
+        if clip_rect is not None
+        else order
+    )
     label_positions = _compute_smart_label_positions(
         pts,
-        order,
+        label_order,
         to_px,
         incident_angles,
         view_w,
@@ -1337,7 +1400,7 @@ def _compile_geometry_primitives(
         obstacle_segments=obstacle_segments,
         obstacle_circles=obstacle_circles,
     )
-    for pid in order:
+    for pid in label_order:
         if pid not in label_positions:
             continue
         lx, ly, _ = label_positions[pid]
@@ -1378,6 +1441,8 @@ def _compile_geometry_primitives(
             mx = _as_finite_float(ann.get('x'), f'annotation {idx}.x')
             my = _as_finite_float(ann.get('y'), f'annotation {idx}.y')
             ax, ay = to_px(mx, my)
+        if clip_rect is not None and not _in_viewport(ax, ay, margin=48.0):
+            continue
         fsize = max(10.0, min(20.0, _opt_float(ann.get('font_size'), 13.0, f'annotation {idx}.font_size', max_abs=100.0)))
         prims.append(
             TextPrim(
@@ -1452,14 +1517,41 @@ def _build_geometry_scene(spec: dict[str, Any], width: int, height: int) -> Scen
     min_y, max_y = min(ys), max(ys)
     span_x, span_y = max_x - min_x, max_y - min_y
 
-    if span_x < 1e-6 and span_y < 1e-6:
+    if span_x < EPS and span_y < EPS:
         raise DegenerateGeometryError('GeometryError: degenerate diagram bounding box (all points coincide)')
 
-    _validate_non_degenerate_geometry(pts, order, spec, span_x, span_y)
+    _validate_non_degenerate_geometry(pts, order, spec, span_x, span_y, anisotropic=False)
+
+    # Validate free coordinate annotations against geometry bounds and expand bbox for reasonable ones
+    raw_annotations = spec.get('annotations') or []
+    if isinstance(raw_annotations, list):
+        ref_geo_span = max(span_x, span_y, EPS)
+        for idx, ann in enumerate(raw_annotations):
+            if not isinstance(ann, dict) or ann.get('at') is not None:
+                continue
+            raw_text = ann.get('text')
+            if raw_text is None or not str(raw_text).strip():
+                continue
+            mx = _as_finite_float(ann.get('x'), f'annotation {idx}.x')
+            my = _as_finite_float(ann.get('y'), f'annotation {idx}.y')
+            if (
+                mx < min_x - 3.0 * ref_geo_span
+                or mx > max_x + 3.0 * ref_geo_span
+                or my < min_y - 3.0 * ref_geo_span
+                or my > max_y + 3.0 * ref_geo_span
+            ):
+                raise DiagramSpecError(
+                    f'GeometryError: annotation {idx} coordinate ({mx}, {my}) is out of diagram bounds'
+                )
+            xs.append(mx)
+            ys.append(my)
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        span_x, span_y = max_x - min_x, max_y - min_y
 
     pad = 42.0
-    eff_span_x = max(span_x, span_y * 0.25, 1e-3)
-    eff_span_y = max(span_y, span_x * 0.25, 1e-3)
+    eff_span_x = max(span_x, span_y * 0.25, EPS)
+    eff_span_y = max(span_y, span_x * 0.25, EPS)
     inner_w = max(80.0, width - 2.0 * pad)
     inner_h = max(80.0, height - 2.0 * pad)
     scale = min(inner_w / eff_span_x, inner_h / eff_span_y)
@@ -1738,7 +1830,7 @@ def _build_function_plot_scene(spec: dict[str, Any], width: int, height: int) ->
     raw_points = spec.get('points') or []
     if raw_points:
         pts, order = _solve_points(raw_points)
-        _validate_non_degenerate_geometry(pts, order, spec, xmax - xmin, ymax - ymin)
+        _validate_non_degenerate_geometry(pts, order, spec, xmax - xmin, ymax - ymin, anisotropic=True)
         geo_prims, geo_coords = _compile_geometry_primitives(
             spec,
             pts,
@@ -1770,7 +1862,8 @@ def _build_function_plot_scene(spec: dict[str, Any], width: int, height: int) ->
             mx = _opt_float(ann.get('x'), 0.0, f'annotation {idx}.x')
             my = _opt_float(ann.get('y'), 0.0, f'annotation {idx}.y')
             ax, ay = to_px(mx, my)
-            prims.append(TextPrim(ax, ay, parse_rich_text(text, prefer_math=False), font_size=12.5, role='annotation'))
+            if -48.0 <= ax <= width + 48.0 and -48.0 <= ay <= height + 48.0:
+                prims.append(TextPrim(ax, ay, parse_rich_text(text, prefer_math=False), font_size=12.5, role='annotation'))
 
     px_per_cm = max(width / 8.0, height / 6.4)
     return SceneGraph(
@@ -1814,6 +1907,8 @@ def _compile_bar_panel(panel: dict[str, Any], x0: float, y0: float, w: float, h:
         y_max = _as_finite_float(panel.get('y_max'), 'bar.y_max')
         if y_max <= 0:
             raise DiagramSpecError('ChartError: y_max must be positive')
+        if y_max < max_val:
+            y_max = max(y_max, max_val * 1.1)
     else:
         y_max = max(1.0, max_val * 1.18)
 
@@ -2199,6 +2294,8 @@ def _build_number_line_scene(spec: dict[str, Any], width: int, height: int) -> S
         if iv_from is not None and iv_to is not None:
             if iv_from > iv_to:
                 raise DiagramSpecError(f'NumberLineError: interval {idx} has from > to')
+            if iv_to < vmin - 1e-9 or iv_from > vmax + 1e-9:
+                continue
             xa, xb = clamp_x(to_x(iv_from)), clamp_x(to_x(iv_to))
             if shaded and xb > xa + 0.5:
                 prims.append(
@@ -2213,10 +2310,16 @@ def _build_number_line_scene(spec: dict[str, Any], width: int, height: int) -> S
                     )
                 )
             prims.append(PolylinePrim(points=((xa, line_y), (xa, top_y), (xb, top_y), (xb, line_y)), stroke=color, stroke_width=1.6))
-            endpoints_to_draw.append((iv_from, from_closed, None))
-            endpoints_to_draw.append((iv_to, to_closed, None))
+            if vmin - 1e-9 <= iv_from <= vmax + 1e-9:
+                endpoints_to_draw.append((iv_from, from_closed, None))
+            if vmin - 1e-9 <= iv_to <= vmax + 1e-9:
+                endpoints_to_draw.append((iv_to, to_closed, None))
         elif iv_from is not None and direction in ('', 'right'):
+            if iv_from > vmax + 1e-9:
+                continue
             xa, xb = clamp_x(to_x(iv_from)), x_right - 4.0
+            if xb <= xa + 1.0:
+                continue
             if shaded and xb > xa + 0.5:
                 prims.append(
                     PolygonPrim(
@@ -2230,9 +2333,14 @@ def _build_number_line_scene(spec: dict[str, Any], width: int, height: int) -> S
                     )
                 )
             prims.append(PolylinePrim(points=((xa, line_y), (xa, top_y), (xb, top_y)), stroke=color, stroke_width=1.6, arrow_end=True))
-            endpoints_to_draw.append((iv_from, from_closed, None))
+            if vmin - 1e-9 <= iv_from <= vmax + 1e-9:
+                endpoints_to_draw.append((iv_from, from_closed, None))
         elif iv_to is not None and direction in ('', 'left'):
+            if iv_to < vmin - 1e-9:
+                continue
             xa, xb = pad_x - 4.0, clamp_x(to_x(iv_to))
+            if xb <= xa + 1.0:
+                continue
             if shaded and xb > xa + 0.5:
                 prims.append(
                     PolygonPrim(
@@ -2246,7 +2354,8 @@ def _build_number_line_scene(spec: dict[str, Any], width: int, height: int) -> S
                     )
                 )
             prims.append(PolylinePrim(points=((xb, line_y), (xb, top_y), (xa, top_y)), stroke=color, stroke_width=1.6, arrow_end=True))
-            endpoints_to_draw.append((iv_to, to_closed, None))
+            if vmin - 1e-9 <= iv_to <= vmax + 1e-9:
+                endpoints_to_draw.append((iv_to, to_closed, None))
         else:
             raise DiagramSpecError(f'NumberLineError: interval {idx} requires from and/or to')
 

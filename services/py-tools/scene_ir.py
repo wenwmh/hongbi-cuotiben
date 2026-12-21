@@ -52,7 +52,7 @@ CIRCLED_NUM_MAP: dict[str, str] = {chr(0x2460 + i): str(i + 1) for i in range(20
 # Safe subset of LaTeX math commands permitted unescaped inside math mode.
 SAFE_LATEX_MATH_CMDS: frozenset[str] = frozenset(
     {
-        'frac', 'dfrac', 'tfrac', 'sqrt', 'circ', 'degree',
+        'frac', 'dfrac', 'tfrac', 'sqrt', 'circ',
         'pi', 'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'varepsilon',
         'theta', 'vartheta', 'lambda', 'mu', 'xi', 'rho', 'sigma', 'tau',
         'phi', 'varphi', 'omega', 'Gamma', 'Delta', 'Theta', 'Lambda', 'Pi',
@@ -60,20 +60,24 @@ SAFE_LATEX_MATH_CMDS: frozenset[str] = frozenset(
         'pm', 'mp', 'times', 'cdot', 'div', 'le', 'leq', 'ge', 'geq',
         'ne', 'neq', 'approx', 'equiv', 'sim', 'cong', 'propto', 'infty',
         'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'arcsin', 'arccos', 'arctan',
-        'log', 'ln', 'lg', 'exp', 'lim', 'max', 'min', 'abs',
+        'log', 'ln', 'lg', 'exp', 'lim', 'max', 'min',
         'angle', 'measuredangle', 'triangle', 'perp', 'parallel', 'odot',
         'overline', 'underline', 'overrightarrow', 'vec', 'hat', 'bar', 'tilde',
-        'mathrm', 'mathbf', 'mathit', 'left', 'right',
+        'mathrm', 'mathbf', 'mathit',
         'in', 'notin', 'subset', 'subseteq', 'cup', 'cap', 'emptyset',
         'because', 'therefore', 'ldots', 'cdots', 'dots',
     }
 )
 
-# Inline math tokens inside mixed text (explicit $...$, subscripts/superscripts, degrees, var%).
+# TeX catcode-7 hex escape (^^xx / ^^^^xxxx) or caret immediately preceding Unicode superscripts / \degree
+_TEX_CARET_ESCAPE_RE = re.compile(r'\^\^|\^[°²³]|\^\s*\\degree(?![A-Za-z])')
+_DEGREE_CMD_RE = re.compile(r'(?<!\^)\\degree(?![A-Za-z])')
+
+# Inline math tokens inside mixed text (explicit $$...$$ / $...$, subscripts/superscripts, degrees, var%).
 _INLINE_MIXED_RE = re.compile(
-    r'(\$[^$]+\$)'
+    r'(\$\$[^$]+\$\$|\$[^$]+\$)'
     r'|([\u2460-\u2473])'
-    r'|([A-Za-z](?:_\{[^{}]+\}|_[A-Za-z0-9]+|\^\{[^{}]+\}|\^[A-Za-z0-9\\]+)(?:\'|\b))'
+    r"|([A-Za-z](?:_\{[^{}]+\}|_[A-Za-z0-9]+|\^\{[^{}]+\}|(?:\^\\circ|\^[A-Za-z0-9]+))(?:'*(?![A-Za-z0-9_])))"
     r'|(\d+(?:\.\d+)?\^(?:\{\\circ\}|\\circ))'
     r'|((?<![A-Za-z0-9_])[A-Za-z]\\?%(?![A-Za-z0-9_]))'
 )
@@ -81,6 +85,9 @@ _INLINE_MIXED_RE = re.compile(
 # Strings that look like a single standalone mathematical expression (no CJK, no circled digits).
 _PURE_MATH_RE = re.compile(
     r"^[A-Za-z0-9_^{}\\'\+\-\*/=<>.,()\[\]|°²³π\s%∠△⊥∥αβγθ±×÷≤≥≠]+$"
+)
+_INLINE_DOLLAR_MATH_RE = re.compile(
+    r"^[A-Za-z0-9_^{}\\'\+\-\*/=<>.,()\[\]|°²³π\s%∠△⊥∥αβγθ±×÷≤≥≠~:;!]+$"
 )
 
 
@@ -311,9 +318,28 @@ class RichTextIR:
 
 
 def _contains_disallowed_tex_cmd(text: str) -> bool:
-    for m in re.finditer(r'\\([A-Za-z]+)', text):
-        if m.group(1) not in SAFE_LATEX_MATH_CMDS:
+    if '^^' in text or _TEX_CARET_ESCAPE_RE.search(text):
+        return True
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == '\\':
+            if i + 1 >= n:
+                return False
+            nxt = text[i + 1]
+            if nxt.isalpha():
+                j = i + 2
+                while j < n and text[j].isalpha():
+                    j += 1
+                if text[i + 1 : j] not in SAFE_LATEX_MATH_CMDS:
+                    return True
+                i = j
+                continue
+            if nxt in '%#&{}_$ ,;':
+                i += 2
+                continue
             return True
+        i += 1
     return False
 
 
@@ -364,13 +390,20 @@ def _tokenize_mixed_text(s: str) -> list[RichTextToken]:
             tokens.append(RichTextToken('text', s[pos : m.start()], s[pos : m.start()]))
         g_dollar, g_circled, g_sub, g_deg, g_varpct = m.groups()
         if g_dollar is not None:
-            inner = g_dollar[1:-1].strip()
+            if g_dollar.startswith('$$') and g_dollar.endswith('$$'):
+                inner = g_dollar[2:-2].strip()
+            else:
+                inner = g_dollar[1:-1].strip()
             if not inner:
                 tokens.append(RichTextToken('text', g_dollar, g_dollar))
             elif len(inner) == 1 and inner in CIRCLED_NUM_MAP:
                 tokens.append(RichTextToken('circled_num', CIRCLED_NUM_MAP[inner], inner))
-            elif _CJK_OR_FULLWIDTH_RE.search(inner) or _CIRCLED_NUM_RE.search(inner) or _contains_disallowed_tex_cmd(inner):
+            elif '^^' in inner or _TEX_CARET_ESCAPE_RE.search(inner):
+                tokens.append(RichTextToken('text', inner, g_dollar))
+            elif _CJK_OR_FULLWIDTH_RE.search(inner) or _CIRCLED_NUM_RE.search(inner):
                 tokens.extend(_tokenize_mixed_text(inner))
+            elif _contains_disallowed_tex_cmd(inner) or not _INLINE_DOLLAR_MATH_RE.fullmatch(inner):
+                tokens.append(RichTextToken('text', inner, g_dollar))
             else:
                 tokens.append(RichTextToken('math', inner, g_dollar))
         elif g_circled is not None:
@@ -396,12 +429,26 @@ def parse_rich_text(raw: str, *, prefer_math: bool = False) -> RichTextIR:
     if not cleaned:
         return RichTextIR(raw='', tokens=())
 
-    # Strip outer $...$ if the whole string is a single $...$ span
+    # Normalize undefined \degree -> ^\circ ONLY when safe (never creating ^^ escape)
+    if '^^' not in cleaned and not _TEX_CARET_ESCAPE_RE.search(cleaned):
+        cleaned = _DEGREE_CMD_RE.sub(r'^\\circ', cleaned)
+
+    # Strip outer $$...$$ or $...$ if the whole string is a single display/inline math span
     unwrapped = cleaned
     was_dollar_wrapped = False
-    if len(cleaned) >= 3 and cleaned.startswith('$') and cleaned.endswith('$') and cleaned.count('$') == 2:
+    if len(cleaned) >= 5 and cleaned.startswith('$$') and cleaned.endswith('$$') and cleaned.count('$') == 4:
+        unwrapped = cleaned[2:-2].strip()
+        was_dollar_wrapped = True
+    elif len(cleaned) >= 3 and cleaned.startswith('$') and cleaned.endswith('$') and cleaned.count('$') == 2:
         unwrapped = cleaned[1:-1].strip()
         was_dollar_wrapped = True
+
+    # Never allow TeX ^^ hex escapes or caret-superscript concatenation into math mode
+    if '^^' in unwrapped or _TEX_CARET_ESCAPE_RE.search(unwrapped):
+        return RichTextIR(
+            raw=unwrapped,
+            tokens=(RichTextToken('text', unwrapped, cleaned),),
+        )
 
     # 1. Single circled numeral ①..⑳ (even if accidentally wrapped as $①$)
     if len(unwrapped) == 1 and unwrapped in CIRCLED_NUM_MAP:

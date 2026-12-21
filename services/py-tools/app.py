@@ -1,5 +1,7 @@
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import hashlib
 from io import BytesIO
 import json
@@ -18,6 +20,7 @@ import unicodedata
 import xml.parsers.expat as expat
 import zipfile
 
+import anyio.to_thread
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -39,7 +42,36 @@ from diagram import (
     render_diagram as compile_diagram_spec,
 )
 
-app = FastAPI(title='Hongbi lightweight tools')
+DEFAULT_PDF_THREAD_POOL_WORKERS = 6
+DEFAULT_ANYIO_THREAD_TOKENS = 18
+
+
+def configure_runtime_thread_limits(loop: asyncio.AbstractEventLoop) -> ThreadPoolExecutor | None:
+    """Cap default asyncio & AnyIO thread pools so container peak threads stay strictly << pids_limit (64)."""
+    created: ThreadPoolExecutor | None = None
+    if not getattr(loop, '_hb_thread_limits_configured', False):
+        created = ThreadPoolExecutor(max_workers=DEFAULT_PDF_THREAD_POOL_WORKERS, thread_name_prefix='hb-pdf')
+        loop.set_default_executor(created)
+        setattr(loop, '_hb_thread_limits_configured', True)
+    try:
+        anyio.to_thread.current_default_thread_limiter().total_tokens = DEFAULT_ANYIO_THREAD_TOKENS
+    except Exception:
+        pass
+    return created
+
+
+@contextlib.asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    loop = asyncio.get_running_loop()
+    created_executor = configure_runtime_thread_limits(loop)
+    try:
+        yield
+    finally:
+        if created_executor is not None:
+            created_executor.shutdown(wait=False)
+
+
+app = FastAPI(title='Hongbi lightweight tools', lifespan=_app_lifespan)
 Image.MAX_IMAGE_PIXELS = 65_000_000
 register_heif_opener()
 cv2.setNumThreads(2)
@@ -156,7 +188,8 @@ class MathBodyBudget:
         headers = dict(scope['headers'])
         length = headers.get(b'content-length')
         async def reject(code, message):
-            await JSONResponse({'detail': message}, code)(scope, receive, send)
+            hdrs = {'Connection': 'close'} if code in (408, 413) else None
+            await JSONResponse({'detail': message}, code, headers=hdrs)(scope, receive, send)
         if length is not None and (not length.isdigit() or int(length) > MATH_BODY_BYTES):
             return await reject(413, 'Math request exceeds byte budget')
         if self.admitted >= 16:
@@ -216,12 +249,12 @@ class _BodyTimeoutError(Exception):
 
 @app.exception_handler(_BodyTooLargeError)
 async def _handle_body_too_large(_request: Request, _exc: _BodyTooLargeError):
-    return JSONResponse({'detail': 'PDF request exceeds byte budget'}, status_code=413)
+    return JSONResponse({'detail': 'PDF request exceeds byte budget'}, status_code=413, headers={'Connection': 'close'})
 
 
 @app.exception_handler(_BodyTimeoutError)
 async def _handle_body_timeout(_request: Request, _exc: _BodyTimeoutError):
-    return JSONResponse({'detail': 'PDF request body timed out'}, status_code=408)
+    return JSONResponse({'detail': 'PDF request body timed out'}, status_code=408, headers={'Connection': 'close'})
 
 
 def _safe_unlink(path: str | None) -> None:
@@ -304,7 +337,8 @@ class PdfBodyBudget:
             else:
                 limit = ((budget + 2) // 3) * 4 + 1_000_000
         async def reject(code, message):
-            await JSONResponse({'detail': message}, code)(scope, receive, send)
+            hdrs = {'Connection': 'close'} if code in (408, 413) else None
+            await JSONResponse({'detail': message}, code, headers=hdrs)(scope, receive, send)
         if length is not None and (not length.isdigit() or int(length) > limit):
             return await reject(413, 'PDF request exceeds byte budget')
         if is_docx:
@@ -465,7 +499,8 @@ class DiagramAndImageBodyBudget:
             limit, label = IMAGE_BODY_BYTES, 'Image'
 
         async def reject(code, message):
-            await JSONResponse({'detail': message}, code)(scope, receive, send)
+            hdrs = {'Connection': 'close'} if code in (408, 413) else None
+            await JSONResponse({'detail': message}, code, headers=hdrs)(scope, receive, send)
 
         if length is not None and (not length.isdigit() or int(length) > limit):
             return await reject(413, f'{label} request exceeds byte budget')
@@ -1011,7 +1046,7 @@ def _render_doc(doc: pdf.Document, mime: str, start_page: int | None, end_page: 
 
 
 @app.get('/health')
-def health():
+async def health():
     return {'ok': True}
 
 

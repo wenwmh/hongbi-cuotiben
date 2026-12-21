@@ -27,10 +27,14 @@ import pymupdf as pdf
 DEFAULT_DATA_DIR = '/app/data'
 DEFAULT_WORK_DIR = '/tmp/hongbi-work'
 MAX_SLICE_DIM = 16_000
+MAX_SLICE_CANVAS_PIXELS = 64_000_000
 SLICE_SEPARATOR_PX = 8
 SLICE_SEPARATOR_COLOR = (226, 232, 240)
 MAX_SVG_INPUT_BYTES = 512_000
+MAX_RASTER_INPUT_BYTES = 20 * 1024 * 1024
+ALLOWED_RASTER_FORMATS: frozenset[str] = frozenset({'PNG', 'JPEG', 'MPO', 'WEBP', 'HEIF'})
 MAX_RENDER_BATCH_PAGES = 50
+PDF_RENDER_CHUNK_PAGES = 4
 
 _CTRL_RE = re.compile(r'[\x00-\x1f\x7f]')
 _DTD_OR_ENTITY_RE = re.compile(r'<!\s*(?:DOCTYPE|ENTITY)', re.IGNORECASE)
@@ -43,11 +47,11 @@ _DISALLOWED_SVG_TAGS: frozenset[str] = frozenset(
 # ── Sandbox Path & Atomic Write Helpers ──────────────────────────────────────
 
 def get_data_dir() -> Path:
-    return Path(os.environ.get('HONGBI_DATA_DIR', DEFAULT_DATA_DIR))
+    return Path(os.environ.get('HONGBI_DATA_DIR', '').strip() or DEFAULT_DATA_DIR)
 
 
 def get_work_dir() -> Path:
-    return Path(os.environ.get('HONGBI_WORK_DIR', DEFAULT_WORK_DIR))
+    return Path(os.environ.get('HONGBI_WORK_DIR', '').strip() or DEFAULT_WORK_DIR)
 
 
 def resolve_sandboxed_path(
@@ -98,13 +102,35 @@ def resolve_sandboxed_path(
 
 
 def atomic_write_bytes(work_root: Path, target: Path, data: bytes) -> int:
-    """Atomically write bytes via sibling temp file + os.replace inside work_root."""
+    """Atomically write bytes via sibling temp file (0644) + os.replace strictly inside work_root."""
     root_resolved = work_root.resolve(strict=False)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    parent_resolved = target.parent.resolve(strict=False)
+    try:
+        rel_target = target.relative_to(root_resolved)
+    except ValueError:
+        try:
+            rel_target = target.relative_to(work_root)
+        except ValueError as exc:
+            raise HTTPException(403, 'output parent escapes work root') from exc
+    if not rel_target.parts or any(p in ('', '.', '..') for p in rel_target.parts):
+        raise HTTPException(403, 'output parent escapes work root')
+
+    root_resolved.mkdir(parents=True, exist_ok=True)
+    cursor = root_resolved
+    for part in rel_target.parent.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise HTTPException(403, 'output parent escapes work root via symlink')
+        if not cursor.exists():
+            cursor.mkdir(exist_ok=True)
+        elif not cursor.is_dir():
+            raise HTTPException(400, 'output parent is not a directory')
+
+    parent_resolved = cursor.resolve(strict=False)
     if not parent_resolved.is_relative_to(root_resolved):
         raise HTTPException(403, 'output parent escapes work root')
-    if target.exists() and target.is_symlink():
+
+    final_target = parent_resolved / rel_target.name
+    if final_target.is_symlink():
         raise HTTPException(403, 'refusing to overwrite symlink target')
 
     tmp_path: str | None = None
@@ -113,8 +139,9 @@ def atomic_write_bytes(work_root: Path, target: Path, data: bytes) -> int:
             tmp_path = tmp.name
             tmp.write(data)
             tmp.flush()
+            os.fchmod(tmp.fileno(), 0o644)
             os.fsync(tmp.fileno())
-        os.replace(tmp_path, target)
+        os.replace(tmp_path, final_target)
         tmp_path = None
         return len(data)
     finally:
@@ -203,8 +230,15 @@ def _to_srgb_white_bg(src: Image.Image) -> Image.Image:
 
 
 def load_srgb_image(path: Path) -> Image.Image:
-    """Load raster image from path with pixel-bomb guard, EXIF fix, and sRGB white background."""
+    """Load raster image from path with byte-budget, format whitelist, pixel-bomb guard, EXIF fix, and sRGB white bg."""
+    st_size = path.stat().st_size
+    if st_size <= 0:
+        raise ValueError('empty source image')
+    if st_size > MAX_RASTER_INPUT_BYTES:
+        raise ValueError('source image exceeds 20MB limit')
     with Image.open(path) as src:
+        if src.format not in ALLOWED_RASTER_FORMATS:
+            raise ValueError(f'unsupported raster image format: {src.format or "unknown"}')
         if src.width * src.height > Image.MAX_IMAGE_PIXELS:
             raise ValueError('image resolution exceeds 65MP limit')
         return _to_srgb_white_bg(src)
@@ -242,21 +276,57 @@ def rasterize_svg_bytes(raw_svg: bytes, *, max_edge: int, pdf_lock: Lock) -> Ima
             if _UNSAFE_SVG_VAL_RE.search(attr_v):
                 raise ValueError('SVG attribute contains disallowed URI or script reference')
 
-    with pdf_lock:
-        with pdf.open(stream=raw_svg, filetype='svg') as sdoc:
+    def _rasterize_locked() -> Image.Image:
+        sdoc = None
+        pdoc = None
+        page = None
+        pix = None
+        try:
+            sdoc = pdf.open(stream=raw_svg, filetype='svg')
             if len(sdoc) < 1:
                 raise ValueError('empty SVG document')
             pdf_bytes = sdoc.convert_to_pdf()
-        with pdf.open(stream=pdf_bytes, filetype='pdf') as pdoc:
+            sdoc.close()
+            sdoc = None
+
+            pdoc = pdf.open(stream=pdf_bytes, filetype='pdf')
+            if len(pdoc) < 1:
+                raise ValueError('empty SVG PDF conversion')
             page = pdoc[0]
-            longest = max(page.rect.width, page.rect.height)
-            if longest <= 0:
-                raise ValueError('invalid SVG dimensions')
-            scale = min(3.0, max(1.0, float(max_edge) / float(longest)))
+            w_pt, h_pt = float(page.rect.width), float(page.rect.height)
+            if not (math.isfinite(w_pt) and math.isfinite(h_pt)) or min(w_pt, h_pt) <= 0.0 or max(w_pt, h_pt) > 100_000.0:
+                raise ValueError('invalid or extreme SVG dimensions')
+            longest = max(w_pt, h_pt)
+            scale = min(3.0, max(1.0, float(max_edge) / longest))
             if longest * scale > max_edge:
-                scale = float(max_edge) / float(longest)
+                scale = float(max_edge) / longest
+            if min(w_pt, h_pt) * scale < 0.5:
+                raise ValueError('SVG aspect ratio is too extreme for rasterization')
             pix = page.get_pixmap(matrix=pdf.Matrix(scale, scale), colorspace=pdf.csRGB, alpha=False)
+            if pix.width < 1 or pix.height < 1:
+                raise ValueError('SVG rasterized to empty dimensions')
+            if pix.width * pix.height > Image.MAX_IMAGE_PIXELS:
+                raise ValueError('SVG rasterized resolution exceeds 65MP limit')
             return Image.frombytes('RGB', (pix.width, pix.height), pix.samples)
+        finally:
+            pix = None
+            page = None
+            if pdoc is not None:
+                try:
+                    pdoc.close()
+                except Exception:
+                    pass
+                pdoc = None
+            if sdoc is not None:
+                try:
+                    sdoc.close()
+                except Exception:
+                    pass
+                sdoc = None
+            del pix, page, pdoc, sdoc
+
+    with pdf_lock:
+        return _rasterize_locked()
 
 
 # ── Geometry / BBox Helpers for Crop & Slice ─────────────────────────────────
@@ -397,20 +467,37 @@ def create_compute_fs_router(
         src_path, _ = resolve_sandboxed_path(get_data_dir(), body.source_key, must_exist=True)
         try:
             mime = body.mime or detect_mime_from_file(src_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, 'source file not found') from exc
+        except OSError as exc:
+            raise HTTPException(422, 'cannot read source file') from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if mime == 'image/svg+xml':
             raise HTTPException(422, 'unsupported mime type')
 
+        def _run_locked() -> dict[str, int]:
+            doc = None
+            try:
+                with open_document_path(str(src_path), mime) as doc:
+                    n = len(doc)
+                    return {'pages': n, 'page_count': n}
+            finally:
+                doc = None
+                del doc
+
         def _run() -> dict[str, int]:
-            with pdf_lock, open_document_path(str(src_path), mime) as doc:
-                n = len(doc)
-                return {'pages': n, 'page_count': n}
+            with pdf_lock:
+                return _run_locked()
 
         try:
             return await run_pdf_thread(request, _run)
         except HTTPException:
             raise
+        except FileNotFoundError as exc:
+            raise HTTPException(404, 'source file not found') from exc
+        except OSError as exc:
+            raise HTTPException(422, 'cannot read source file') from exc
         except Image.DecompressionBombError as exc:
             raise HTTPException(422, 'image resolution exceeds 65MP limit') from exc
         except ValueError as exc:
@@ -430,62 +517,111 @@ def create_compute_fs_router(
 
         try:
             mime = body.mime or detect_mime_from_file(src_path)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, 'source file not found') from exc
+        except OSError as exc:
+            raise HTTPException(422, 'cannot read source file') from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if mime == 'image/svg+xml':
             raise HTTPException(422, 'unsupported mime type')
 
-        def _run() -> dict[str, Any]:
-            with pdf_lock, open_document_path(str(src_path), mime) as doc:
-                total_pages = len(doc)
-                start = body.start_page if body.start_page is not None else 1
-                end = body.end_page if body.end_page is not None else total_pages
-                if start > total_pages or start > end:
-                    raise ValueError('invalid page range')
-                end = min(end, total_pages)
-                if (end - start + 1) > MAX_RENDER_BATCH_PAGES:
-                    raise ValueError(f'page batch exceeds limit of {MAX_RENDER_BATCH_PAGES} pages')
+        def _render_chunk_locked(
+            chunk_start: int | None,
+            chunk_end: int | None,
+        ) -> tuple[int, int, int, list[tuple[dict[str, Any], str, bytes, str, bytes]]]:
+            doc = None
+            p = None
+            full_pix = None
+            prev_pix = None
+            try:
+                with open_document_path(str(src_path), mime) as doc:
+                    total_pages = len(doc)
+                    start = body.start_page if body.start_page is not None else 1
+                    end = body.end_page if body.end_page is not None else total_pages
+                    if start > total_pages or start > end:
+                        raise ValueError('invalid page range')
+                    end = min(end, total_pages)
+                    if (end - start + 1) > MAX_RENDER_BATCH_PAGES:
+                        raise ValueError(f'page batch exceeds limit of {MAX_RENDER_BATCH_PAGES} pages')
 
-                out_dir_path.mkdir(parents=True, exist_ok=True)
-                pages_meta: list[dict[str, Any]] = []
-                for page_no in range(start, end + 1):
-                    p = doc[page_no - 1]
-                    longest = max(p.rect.width, p.rect.height)
-                    if longest <= 0:
-                        raise ValueError('invalid page rectangle')
-                    if mime == 'application/pdf':
-                        full_factor = 2400.0 / longest
-                        prev_factor = 1600.0 / longest
-                    else:
-                        full_factor = min(1.0, 2400.0 / longest)
-                        prev_factor = min(1.0, 1600.0 / longest)
-                    full_pix = p.get_pixmap(matrix=pdf.Matrix(full_factor, full_factor), colorspace=pdf.csRGB, alpha=False)
-                    prev_pix = p.get_pixmap(matrix=pdf.Matrix(prev_factor, prev_factor), colorspace=pdf.csRGB, alpha=False)
-                    full_bytes = full_pix.tobytes('jpeg', jpg_quality=87)
-                    prev_bytes = prev_pix.tobytes('jpeg', jpg_quality=78)
+                    c_start = start if chunk_start is None else chunk_start
+                    c_end = min(end, c_start + PDF_RENDER_CHUNK_PAGES - 1) if chunk_end is None else min(end, chunk_end)
+                    rendered: list[tuple[dict[str, Any], str, bytes, str, bytes]] = []
+                    for page_no in range(c_start, c_end + 1):
+                        p = doc[page_no - 1]
+                        longest = max(p.rect.width, p.rect.height)
+                        if longest <= 0:
+                            raise ValueError('invalid page rectangle')
+                        if mime == 'application/pdf':
+                            full_factor = 2400.0 / longest
+                            prev_factor = 1600.0 / longest
+                        else:
+                            full_factor = min(1.0, 2400.0 / longest)
+                            prev_factor = min(1.0, 1600.0 / longest)
+                        full_pix = p.get_pixmap(matrix=pdf.Matrix(full_factor, full_factor), colorspace=pdf.csRGB, alpha=False)
+                        prev_pix = p.get_pixmap(matrix=pdf.Matrix(prev_factor, prev_factor), colorspace=pdf.csRGB, alpha=False)
+                        full_bytes = full_pix.tobytes('jpeg', jpg_quality=87)
+                        prev_bytes = prev_pix.tobytes('jpeg', jpg_quality=78)
+                        full_w, full_h = full_pix.width, full_pix.height
+                        rot = p.rotation
+                        mat = list(p.rotation_matrix * pdf.Matrix(full_factor, full_factor))
+                        # Release SWIG C++ wrappers eagerly inside pdf_lock before next page
+                        full_pix = None
+                        prev_pix = None
+                        p = None
 
-                    full_name = f'page-{page_no:04d}-full.jpg'
-                    prev_name = f'page-{page_no:04d}-preview.jpg'
-                    atomic_write_bytes(work_root, out_dir_path / full_name, full_bytes)
-                    atomic_write_bytes(work_root, out_dir_path / prev_name, prev_bytes)
-
-                    pages_meta.append(
-                        {
+                        full_name = f'page-{page_no:04d}-full.jpg'
+                        prev_name = f'page-{page_no:04d}-preview.jpg'
+                        meta = {
                             'page': page_no,
-                            'width_px': full_pix.width,
-                            'height_px': full_pix.height,
-                            'rotation_deg': p.rotation,
-                            'pdf_matrix': list(p.rotation_matrix * pdf.Matrix(full_factor, full_factor)),
+                            'width_px': full_w,
+                            'height_px': full_h,
+                            'rotation_deg': rot,
+                            'pdf_matrix': mat,
                             'full_rel_path': f'{clean_out_dir}/{full_name}',
                             'preview_rel_path': f'{clean_out_dir}/{prev_name}',
                         }
-                    )
-                return {'page_count': total_pages, 'pages': pages_meta}
+                        rendered.append((meta, full_name, full_bytes, prev_name, prev_bytes))
+                    return total_pages, c_end, end, rendered
+            finally:
+                full_pix = None
+                prev_pix = None
+                p = None
+                doc = None
+                del full_pix, prev_pix, p, doc
+
+        def _run() -> dict[str, Any]:
+            pages_meta: list[dict[str, Any]] = []
+            with pdf_lock:
+                total_pages, last_done, overall_end, batch = _render_chunk_locked(None, None)
+            # Perform all atomic_write_bytes (including os.fsync) completely OUTSIDE pdf_lock
+            for meta, full_name, full_bytes, prev_name, prev_bytes in batch:
+                atomic_write_bytes(work_root, out_dir_path / full_name, full_bytes)
+                atomic_write_bytes(work_root, out_dir_path / prev_name, prev_bytes)
+                pages_meta.append(meta)
+
+            cur = last_done + 1
+            while cur <= overall_end:
+                c_end = min(overall_end, cur + PDF_RENDER_CHUNK_PAGES - 1)
+                with pdf_lock:
+                    _, last_done, _, batch = _render_chunk_locked(cur, c_end)
+                for meta, full_name, full_bytes, prev_name, prev_bytes in batch:
+                    atomic_write_bytes(work_root, out_dir_path / full_name, full_bytes)
+                    atomic_write_bytes(work_root, out_dir_path / prev_name, prev_bytes)
+                    pages_meta.append(meta)
+                cur = last_done + 1
+
+            return {'page_count': total_pages, 'pages': pages_meta}
 
         try:
             return await run_pdf_thread(request, _run)
         except HTTPException:
             raise
+        except FileNotFoundError as exc:
+            raise HTTPException(404, 'source file not found') from exc
+        except OSError as exc:
+            raise HTTPException(422, 'cannot read or write file') from exc
         except Image.DecompressionBombError as exc:
             raise HTTPException(422, 'image resolution exceeds 65MP limit') from exc
         except ValueError as exc:
@@ -586,20 +722,36 @@ def create_compute_fs_router(
         min_pad = 18 if body.min_pad_px is None else body.min_pad_px
         max_w = min(body.max_width, MAX_SLICE_DIM)
 
-        loaded_cache: dict[tuple[str, str], Image.Image] = {}
+        # Group by source image so at most ONE full-resolution source page lives in RAM at once
+        grouped: dict[tuple[Literal['data', 'work'], str], list[tuple[int, tuple[float, float, float, float]]]] = {}
+        for orig_idx, (r_root, s_key, box, _) in enumerate(effective):
+            grouped.setdefault((r_root, s_key), []).append((orig_idx, box))
+
+        ordered_pieces: list[Image.Image | None] = [None] * len(effective)
         pieces: list[Image.Image] = []
         try:
-            for r_root, s_key, box, _ in effective:
-                cache_k = (r_root, s_key)
-                if cache_k not in loaded_cache:
-                    src_path, _ = resolve_sandboxed_path(_resolve_input_root(r_root), s_key, must_exist=True)
-                    loaded_cache[cache_k] = load_srgb_image(src_path)
-                page_img = loaded_cache[cache_k]
-                rect = _compute_crop_rect(page_img.width, page_img.height, box, padding_ratio=pad_ratio, min_pad_px=min_pad, min_side=16)
-                piece = page_img.crop(rect)
-                if piece.width > max_w or piece.height > MAX_SLICE_DIM:
-                    piece.thumbnail((max_w, MAX_SLICE_DIM), Image.Resampling.LANCZOS)
-                pieces.append(piece)
+            for (r_root, s_key), items in grouped.items():
+                src_path, _ = resolve_sandboxed_path(_resolve_input_root(r_root), s_key, must_exist=True)
+                page_img = load_srgb_image(src_path)
+                try:
+                    for orig_idx, box in items:
+                        rect = _compute_crop_rect(
+                            page_img.width,
+                            page_img.height,
+                            box,
+                            padding_ratio=pad_ratio,
+                            min_pad_px=min_pad,
+                            min_side=16,
+                        )
+                        piece = page_img.crop(rect)
+                        if piece.width > max_w or piece.height > MAX_SLICE_DIM:
+                            piece.thumbnail((max_w, MAX_SLICE_DIM), Image.Resampling.LANCZOS)
+                        ordered_pieces[orig_idx] = piece
+                finally:
+                    page_img.close()
+
+            pieces = [p for p in ordered_pieces if p is not None]
+            ordered_pieces.clear()
 
             if not pieces:
                 raise HTTPException(422, 'no valid answer slice regions produced')
@@ -620,6 +772,25 @@ def create_compute_fs_router(
 
             final_w = min(max_w, MAX_SLICE_DIM, max(p.width for p in pieces))
             final_h = min(MAX_SLICE_DIM, sum(p.height for p in pieces) + SLICE_SEPARATOR_PX * (len(pieces) - 1))
+
+            pixel_budget = min(MAX_SLICE_CANVAS_PIXELS, int(Image.MAX_IMAGE_PIXELS))
+            if final_w * final_h > pixel_budget:
+                scale_down = math.sqrt(float(pixel_budget) / float(final_w * final_h)) * 0.995
+                scaled_pieces = []
+                for p in pieces:
+                    nw = max(1, int(math.floor(p.width * scale_down)))
+                    nh = max(1, int(math.floor(p.height * scale_down)))
+                    scaled = p.resize((nw, nh), Image.Resampling.LANCZOS)
+                    p.close()
+                    scaled_pieces.append(scaled)
+                pieces = scaled_pieces
+                final_w = max(1, min(max_w, MAX_SLICE_DIM, max(p.width for p in pieces)))
+                max_h_for_w = max(1, pixel_budget // final_w)
+                final_h = min(
+                    MAX_SLICE_DIM,
+                    max_h_for_w,
+                    sum(p.height for p in pieces) + SLICE_SEPARATOR_PX * (len(pieces) - 1),
+                )
 
             if len(pieces) == 1:
                 canvas = pieces[0]
@@ -656,10 +827,11 @@ def create_compute_fs_router(
                 if len(pieces) > 1:
                     canvas.close()
         finally:
+            for p in ordered_pieces:
+                if p is not None:
+                    p.close()
             for p in pieces:
                 p.close()
-            for im in loaded_cache.values():
-                im.close()
 
     def _op_crop_and_zoom(body: CropSliceInput, work_root: Path, out_path: Path, out_rel: str) -> dict[str, Any]:
         if not body.source_key or body.bbox is None:
@@ -716,6 +888,9 @@ def create_compute_fs_router(
             src_path, _ = resolve_sandboxed_path(_resolve_input_root(body.source_root), body.source_key, must_exist=True)
             mime_detected = detect_mime_from_file(src_path)
             if mime_detected == 'image/svg+xml':
+                svg_size = src_path.stat().st_size
+                if svg_size <= 0 or svg_size > MAX_SVG_INPUT_BYTES:
+                    raise ValueError('SVG input empty or exceeds 512KB limit')
                 raw_svg = src_path.read_bytes()
                 img = rasterize_svg_bytes(raw_svg, max_edge=max_edge, pdf_lock=pdf_lock)
             else:
@@ -753,6 +928,10 @@ def create_compute_fs_router(
             return _op_transcode_for_latex(body, work_root, out_path, out_rel)
         except HTTPException:
             raise
+        except FileNotFoundError as exc:
+            raise HTTPException(404, 'source file not found') from exc
+        except OSError as exc:
+            raise HTTPException(422, 'cannot read or write file') from exc
         except Image.DecompressionBombError as exc:
             raise HTTPException(422, 'image resolution exceeds 65MP limit') from exc
         except ValueError as exc:

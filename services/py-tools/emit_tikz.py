@@ -15,6 +15,7 @@ from scene_ir import (
     STROKE_MAIN,
     ArcPrim,
     CirclePrim,
+    DiagramSpecError,
     EllipsePrim,
     PointDotPrim,
     PolygonPrim,
@@ -30,6 +31,14 @@ from scene_ir import (
     fmt,
     normalize_hex_6,
     strip_control_chars,
+)
+
+MAX_TIKZ_COORD_CM = 80.0
+_HEX6_RE = re.compile(r'[0-9A-F]{6}')
+_TEX_CARET_ESCAPE_RE = re.compile(r'\^\^|\^[°²³]|\^\s*\\degree(?![A-Za-z])')
+_TWO_ARG_MATH_CMDS: frozenset[str] = frozenset({'frac', 'dfrac', 'tfrac'})
+_ONE_ARG_MATH_CMDS: frozenset[str] = frozenset(
+    {'overline', 'underline', 'overrightarrow', 'vec', 'hat', 'bar', 'tilde', 'mathrm', 'mathbf', 'mathit'}
 )
 
 _UNICODE_MATH_REPL: dict[str, str] = {
@@ -100,54 +109,216 @@ def tikz_esc_text(text: str) -> str:
     return ''.join(repl.get(ch, ch) for ch in s)
 
 
-def tikz_esc_math(text: str) -> str:
-    """Escape text for safe inclusion inside TikZ math delimiters $...$.
+def _validate_math_slice(s: str, start: int, end: int) -> bool:
+    """Validate a TikZ math-mode substring for balanced braces, safe commands, and valid scripts."""
+    i = start
+    has_sub = False
+    has_sup = False
+    prev_was_prime = False
 
-    Preserves balanced LaTeX grouping braces (e.g. P_{12}, y=\\frac{k}{x}) and
-    whitelisted safe math commands while neutralizing dangerous TeX commands and
-    escaping bare %, #, &, $, ~.
-    """
+    def skip_spaces(idx: int) -> int:
+        while idx < end and s[idx].isspace():
+            idx += 1
+        return idx
+
+    def read_brace_group(idx: int) -> tuple[int, int] | None:
+        idx = skip_spaces(idx)
+        if idx >= end or s[idx] != '{':
+            return None
+        depth = 1
+        j = idx + 1
+        while j < end and depth > 0:
+            if s[j] == '\\' and j + 1 < end:
+                j += 2
+                continue
+            if s[j] == '{':
+                depth += 1
+            elif s[j] == '}':
+                depth -= 1
+            j += 1
+        if depth != 0:
+            return None
+        return (idx + 1, j - 1)
+
+    while i < end:
+        ch = s[i]
+        if ch.isspace():
+            i += 1
+            continue
+
+        if ch in ('_', '^'):
+            if ch == '_':
+                if has_sub:
+                    return False
+                has_sub = True
+            else:
+                if has_sup:
+                    return False
+                has_sup = True
+            prev_was_prime = False
+
+            arg_i = skip_spaces(i + 1)
+            if arg_i >= end:
+                return False
+            arg_ch = s[arg_i]
+            if arg_ch in ('_', '^', '}', '&'):
+                return False
+            if arg_ch == '{':
+                grp = read_brace_group(arg_i)
+                if grp is None or not _validate_math_slice(s, grp[0], grp[1]):
+                    return False
+                i = grp[1] + 1
+            elif arg_ch == '\\':
+                m = _ALPHA_RE.match(s, arg_i + 1)
+                if not m:
+                    return False
+                cmd = m.group(0)
+                if (
+                    cmd not in SAFE_LATEX_MATH_CMDS
+                    or cmd in _TWO_ARG_MATH_CMDS
+                    or cmd in _ONE_ARG_MATH_CMDS
+                    or cmd == 'sqrt'
+                ):
+                    return False
+                i = m.end()
+            else:
+                i = arg_i + 1
+            continue
+
+        if ch == "'":
+            if has_sup and not prev_was_prime:
+                return False
+            has_sup = True
+            prev_was_prime = True
+            i += 1
+            continue
+
+        # Any other token starts a fresh math atom
+        has_sub = False
+        has_sup = False
+        prev_was_prime = False
+
+        if ch == '{':
+            grp = read_brace_group(i)
+            if grp is None or not _validate_math_slice(s, grp[0], grp[1]):
+                return False
+            i = grp[1] + 1
+            continue
+
+        if ch == '}':
+            return False
+
+        if ch == '\\':
+            if i + 1 >= end:
+                return False
+            nxt = s[i + 1]
+            if nxt.isalpha():
+                m = _ALPHA_RE.match(s, i + 1)
+                if not m:
+                    return False
+                cmd = m.group(0)
+                if cmd not in SAFE_LATEX_MATH_CMDS and cmd != 'backslash':
+                    return False
+                cur = m.end()
+                if cmd in _TWO_ARG_MATH_CMDS:
+                    g1 = read_brace_group(cur)
+                    if g1 is None or not _validate_math_slice(s, g1[0], g1[1]):
+                        return False
+                    g2 = read_brace_group(g1[1] + 1)
+                    if g2 is None or not _validate_math_slice(s, g2[0], g2[1]):
+                        return False
+                    i = g2[1] + 1
+                elif cmd == 'sqrt':
+                    cur = skip_spaces(cur)
+                    if cur < end and s[cur] == '[':
+                        close_br = s.find(']', cur + 1, end)
+                        if close_br < 0 or '{' in s[cur + 1 : close_br] or '}' in s[cur + 1 : close_br]:
+                            return False
+                        if not _validate_math_slice(s, cur + 1, close_br):
+                            return False
+                        cur = close_br + 1
+                    g1 = read_brace_group(cur)
+                    if g1 is None or not _validate_math_slice(s, g1[0], g1[1]):
+                        return False
+                    i = g1[1] + 1
+                elif cmd in _ONE_ARG_MATH_CMDS:
+                    g1 = read_brace_group(cur)
+                    if g1 is None or not _validate_math_slice(s, g1[0], g1[1]):
+                        return False
+                    i = g1[1] + 1
+                else:
+                    i = cur
+                continue
+            if nxt in '%#&{}_$ ,;':
+                i += 2
+                continue
+            return False
+
+        i += 1
+
+    return True
+
+
+def _try_tikz_esc_math(text: str) -> str | None:
+    """Convert text to safe TikZ math-mode content, or return None to fall back to text mode."""
     s = strip_control_chars(text).strip()
-    if len(s) >= 2 and s.startswith('$') and s.endswith('$') and s.count('$') == 2:
+    if len(s) >= 4 and s.startswith('$$') and s.endswith('$$') and s.count('$') == 4:
+        s = s[2:-2].strip()
+    elif len(s) >= 2 and s.startswith('$') and s.endswith('$') and s.count('$') == 2:
         s = s[1:-1].strip()
+    if not s:
+        return None
+    if '^^' in s or _TEX_CARET_ESCAPE_RE.search(s):
+        return None
 
     out: list[str] = []
-    open_brace_positions: list[int] = []
+    brace_depth = 0
     i = 0
     n = len(s)
     while i < n:
         ch = s[i]
         if ch in _UNICODE_MATH_REPL:
-            out.append(_UNICODE_MATH_REPL[ch])
+            repl_str = _UNICODE_MATH_REPL[ch]
+            if repl_str.startswith('^') and out and out[-1].endswith('^'):
+                return None
+            out.append(repl_str)
+            i += 1
+        elif ch == '^':
+            if out and out[-1].endswith('^'):
+                return None
+            out.append('^')
             i += 1
         elif ch == '\\':
             if i + 1 < n:
                 nxt = s[i + 1]
-                if nxt in '%#&{}_$':
+                if nxt in '%#&{}_$ ,;':
                     out.append('\\' + nxt)
                     i += 2
                     continue
                 m = _ALPHA_RE.match(s, i + 1)
                 if m:
                     cmd = m.group(0)
-                    if cmd in SAFE_LATEX_MATH_CMDS:
+                    if cmd == 'degree':
+                        if out and out[-1].endswith('^'):
+                            return None
+                        out.append(r'^\circ')
+                    elif cmd in SAFE_LATEX_MATH_CMDS:
                         out.append('\\' + cmd)
                     else:
-                        out.append(r'\textbackslash{}' + cmd)
+                        return None
                     i = m.end()
                     continue
-            out.append(r'\textbackslash{}')
+            out.append(r'\backslash ')
             i += 1
         elif ch == '{':
-            open_brace_positions.append(len(out))
+            brace_depth += 1
             out.append('{')
             i += 1
         elif ch == '}':
-            if open_brace_positions:
-                open_brace_positions.pop()
-                out.append('}')
-            else:
-                out.append(r'\}')
+            if brace_depth <= 0:
+                return None
+            brace_depth -= 1
+            out.append('}')
             i += 1
         elif ch == '%':
             out.append(r'\%')
@@ -162,20 +333,40 @@ def tikz_esc_math(text: str) -> str:
             out.append(r'\$')
             i += 1
         elif ch == '~':
-            out.append(r'\~{}')
+            out.append(r'\sim ')
             i += 1
         else:
             out.append(ch)
             i += 1
 
-    # Escape any unclosed '{' so emitted TeX is always brace-balanced
-    for idx in open_brace_positions:
-        out[idx] = r'\{'
-    return ''.join(out)
+    if brace_depth != 0:
+        return None
+    rendered = ''.join(out)
+    if '^^' in rendered:
+        return None
+    if not _validate_math_slice(rendered, 0, len(rendered)):
+        return None
+    return rendered
+
+
+def tikz_esc_math(text: str) -> str:
+    """Escape text for safe inclusion inside TikZ math delimiters $...$.
+
+    Preserves balanced LaTeX grouping braces (e.g. P_{12}, y=\\frac{k}{x}) and
+    whitelisted safe math commands while blocking TeX ^^ escapes, undefined
+    commands, and malformed scripts/arguments (falling back to safe text mode).
+    """
+    safe_math = _try_tikz_esc_math(text)
+    if safe_math is None:
+        rendered = rf'\mbox{{{tikz_esc_text(text)}}}'
+    else:
+        rendered = safe_math
+    assert '^^' not in rendered
+    return rendered
 
 
 class _ColorRegistry:
-    """Maps hex colors to xcolor names, emitting \\definecolor only for custom hues."""
+    """Maps hex colors to content-addressed xcolor names (hbcolRRGGBB)."""
 
     def __init__(self) -> None:
         self._custom: dict[str, str] = {}
@@ -185,13 +376,13 @@ class _ColorRegistry:
         if not hex_color:
             return default
         norm = normalize_hex_6(hex_color)
-        if len(norm) != 6:
+        if not _HEX6_RE.fullmatch(norm):
             return default
         if norm in _BUILTIN_TIKZ_COLORS:
             return _BUILTIN_TIKZ_COLORS[norm]
         name = self._custom.get(norm)
         if name is None:
-            name = f'hbcol{len(self._custom) + 1}'
+            name = f'hbcol{norm}'
             self._custom[norm] = name
             self._decls.append(f'  \\definecolor{{{name}}}{{HTML}}{{{norm}}}')
         return name
@@ -199,6 +390,31 @@ class _ColorRegistry:
     @property
     def declarations(self) -> list[str]:
         return self._decls
+
+
+def _to_tikz_safe(scene: SceneGraph, px: float, py: float) -> tuple[float, float]:
+    tx, ty = scene.to_tikz(px, py)
+    sc = abs(scene.tikz_scale)
+    if (
+        not (math.isfinite(tx) and math.isfinite(ty))
+        or abs(tx) > MAX_TIKZ_COORD_CM
+        or abs(ty) > MAX_TIKZ_COORD_CM
+        or abs(tx) * sc > MAX_TIKZ_COORD_CM
+        or abs(ty) * sc > MAX_TIKZ_COORD_CM
+    ):
+        raise DiagramSpecError('TikZError: emitted coordinate exceeds safe ±80cm physical bound')
+    return tx, ty
+
+
+def _len_to_tikz_safe(scene: SceneGraph, px_len: float) -> float:
+    val = scene.len_to_tikz(px_len)
+    if (
+        not math.isfinite(val)
+        or abs(val) > MAX_TIKZ_COORD_CM
+        or abs(val) * abs(scene.tikz_scale) > MAX_TIKZ_COORD_CM
+    ):
+        raise DiagramSpecError('TikZError: emitted dimension exceeds safe ±80cm physical bound')
+    return val
 
 
 def _line_width_opt(stroke_width: float) -> str:
@@ -235,11 +451,16 @@ def _render_rich_text_body(content: RichTextIR) -> str:
     for tok in content.tokens:
         if tok.kind == 'circled_num':
             parts.append(
-                r'\tikz[baseline=(c.base)]\node[draw,circle,inner sep=0.8pt,'
-                f'font=\\scriptsize,anchor=center](c){{{tok.value}}};'
+                r'\tikz[baseline=-0.6ex,every path/.style={},every node/.style={}]'
+                r'\node[draw,fill=none,circle,solid,line width=0.4pt,inner sep=0.8pt,'
+                f'font=\\normalfont\\scriptsize,anchor=center]{{{tok.value}}};'
             )
         elif tok.kind == 'math':
-            parts.append(f'${tikz_esc_math(tok.value)}$')
+            safe_math = _try_tikz_esc_math(tok.value)
+            if safe_math is None:
+                parts.append(tikz_esc_text(tok.value))
+            else:
+                parts.append(f'${safe_math}$')
         else:
             parts.append(tikz_esc_text(tok.value))
     return ''.join(parts)
@@ -248,13 +469,17 @@ def _render_rich_text_body(content: RichTextIR) -> str:
 def _emit_text(prim: TextPrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
     if not prim.content.tokens:
         return ''
-    tx, ty = scene.to_tikz(prim.x, prim.y)
+    tx, ty = _to_tikz_safe(scene, prim.x, prim.y)
     col = colors.resolve(prim.fill, 'black')
 
     # Standalone circled numeral ①..⑳ -> native font-independent TikZ circle node
     if prim.content.is_standalone_circled_num:
         digit = prim.content.tokens[0].value
         opts = ['draw', 'circle', 'inner sep=0.8pt', r'font=\scriptsize']
+        if prim.anchor == 'start':
+            opts.append('anchor=west')
+        elif prim.anchor == 'end':
+            opts.append('anchor=east')
         if col != 'black':
             opts.append(f'text={col}')
             opts.append(f'draw={col}')
@@ -280,7 +505,7 @@ def _emit_polygon(prim: PolygonPrim, scene: SceneGraph, colors: _ColorRegistry) 
     clipped = clip_polygon_rect(prim.points, *clip)
     if len(clipped) < 3:
         return []
-    coords = ' -- '.join(f'({fmt(tx)},{fmt(ty)})' for tx, ty in (scene.to_tikz(x, y) for x, y in clipped))
+    coords = ' -- '.join(f'({fmt(tx)},{fmt(ty)})' for tx, ty in (_to_tikz_safe(scene, x, y) for x, y in clipped))
     lines: list[str] = []
 
     if prim.fill_mode in ('shaded', 'light', 'solid'):
@@ -305,8 +530,8 @@ def _emit_polygon(prim: PolygonPrim, scene: SceneGraph, colors: _ColorRegistry) 
 
 
 def _emit_rect(prim: RectPrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
-    x0, y0 = scene.to_tikz(prim.x, prim.y + prim.height)
-    x1, y1 = scene.to_tikz(prim.x + prim.width, prim.y)
+    x0, y0 = _to_tikz_safe(scene, prim.x, prim.y + prim.height)
+    x1, y1 = _to_tikz_safe(scene, prim.x + prim.width, prim.y)
     opts: list[str] = []
     has_fill = prim.fill is not None
     has_stroke = prim.stroke is not None and prim.stroke_style != 'none'
@@ -326,8 +551,8 @@ def _emit_rect(prim: RectPrim, scene: SceneGraph, colors: _ColorRegistry) -> str
 
 
 def _emit_circle(prim: CirclePrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
-    cx, cy = scene.to_tikz(prim.cx, prim.cy)
-    r = scene.len_to_tikz(prim.r)
+    cx, cy = _to_tikz_safe(scene, prim.cx, prim.cy)
+    r = _len_to_tikz_safe(scene, prim.r)
     has_fill = prim.fill_mode in ('shaded', 'solid')
     has_stroke = prim.stroke is not None and prim.stroke_style != 'none'
     opts: list[str] = []
@@ -347,9 +572,9 @@ def _emit_circle(prim: CirclePrim, scene: SceneGraph, colors: _ColorRegistry) ->
 
 
 def _emit_ellipse(prim: EllipsePrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
-    cx, cy = scene.to_tikz(prim.cx, prim.cy)
-    rx = scene.len_to_tikz(prim.rx)
-    ry = scene.len_to_tikz(prim.ry)
+    cx, cy = _to_tikz_safe(scene, prim.cx, prim.cy)
+    rx = _len_to_tikz_safe(scene, prim.rx)
+    ry = _len_to_tikz_safe(scene, prim.ry)
     has_fill = prim.fill_mode in ('shaded', 'solid')
     has_stroke = prim.stroke is not None and prim.stroke_style != 'none'
     opts: list[str] = []
@@ -369,9 +594,9 @@ def _emit_ellipse(prim: EllipsePrim, scene: SceneGraph, colors: _ColorRegistry) 
 
 
 def _emit_arc(prim: ArcPrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
-    cx, cy = scene.to_tikz(prim.cx, prim.cy)
-    rx = scene.len_to_tikz(prim.rx)
-    ry = scene.len_to_tikz(prim.ry)
+    cx, cy = _to_tikz_safe(scene, prim.cx, prim.cy)
+    rx = _len_to_tikz_safe(scene, prim.rx)
+    ry = _len_to_tikz_safe(scene, prim.ry)
     s_col = colors.resolve(prim.stroke, 'black')
     opts = _style_opts(prim.stroke_style) + [_line_width_opt(prim.stroke_width)]
     if s_col != 'black':
@@ -396,8 +621,8 @@ def _emit_arc(prim: ArcPrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
 
 
 def _emit_sector(prim: SectorPrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
-    cx, cy = scene.to_tikz(prim.cx, prim.cy)
-    r = scene.len_to_tikz(prim.r)
+    cx, cy = _to_tikz_safe(scene, prim.cx, prim.cy)
+    r = _len_to_tikz_safe(scene, prim.r)
     f_col = colors.resolve(prim.fill, 'gray!25')
     s_col = colors.resolve(prim.stroke, 'white')
     opts = [
@@ -439,13 +664,13 @@ def _emit_polyline(prim: PolylinePrim, scene: SceneGraph, colors: _ColorRegistry
     if s_col != 'black':
         opts.append(f'draw={s_col}')
 
-    coords = ' -- '.join(f'({fmt(tx)},{fmt(ty)})' for tx, ty in (scene.to_tikz(x, y) for x, y in pts))
+    coords = ' -- '.join(f'({fmt(tx)},{fmt(ty)})' for tx, ty in (_to_tikz_safe(scene, x, y) for x, y in pts))
     return f'  \\draw{_format_opts(opts)} {coords};'
 
 
 def _emit_segment(prim: SegmentPrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
-    x1, y1 = scene.to_tikz(prim.x1, prim.y1)
-    x2, y2 = scene.to_tikz(prim.x2, prim.y2)
+    x1, y1 = _to_tikz_safe(scene, prim.x1, prim.y1)
+    x2, y2 = _to_tikz_safe(scene, prim.x2, prim.y2)
     s_col = colors.resolve(prim.stroke, 'black')
     opts: list[str] = []
     if prim.arrow_end:
@@ -460,8 +685,8 @@ def _emit_segment(prim: SegmentPrim, scene: SceneGraph, colors: _ColorRegistry) 
 
 
 def _emit_tick(prim: TickMarkPrim, scene: SceneGraph, colors: _ColorRegistry) -> str:
-    x1, y1 = scene.to_tikz(prim.x1, prim.y1)
-    x2, y2 = scene.to_tikz(prim.x2, prim.y2)
+    x1, y1 = _to_tikz_safe(scene, prim.x1, prim.y1)
+    x2, y2 = _to_tikz_safe(scene, prim.x2, prim.y2)
     s_col = colors.resolve(prim.stroke, 'black')
     opts = [_line_width_opt(prim.stroke_width)]
     if s_col != 'black':
@@ -478,7 +703,7 @@ def _emit_point_dot(
     r_pt = max(1.4, min(3.0, prim.r * 0.65))
     coord = f'({prim.coord_id})' if (prim.coord_id and prim.coord_id in emitted_coord_ids) else None
     if coord is None:
-        cx, cy = scene.to_tikz(prim.cx, prim.cy)
+        cx, cy = _to_tikz_safe(scene, prim.cx, prim.cy)
         coord = f'({fmt(cx)},{fmt(cy)})'
     if prim.stroke and normalize_hex_6(prim.fill) == 'FFFFFF':
         s_col = colors.resolve(prim.stroke, 'black')
@@ -500,7 +725,7 @@ def emit_tikz(scene: SceneGraph) -> str:
 
     emitted_coord_ids: set[str] = set()
     for nc in scene.named_coords:
-        tx, ty = scene.to_tikz(nc.x, nc.y)
+        tx, ty = _to_tikz_safe(scene, nc.x, nc.y)
         body_lines.append(f'  \\coordinate ({nc.id}) at ({fmt(tx)},{fmt(ty)});')
         emitted_coord_ids.add(nc.id)
 
