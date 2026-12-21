@@ -12,6 +12,8 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/config"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 const maxSeenAuxCalls = 10000
@@ -104,12 +106,16 @@ func (t *AuxUsageTracker) Snapshot() map[string]AiUsageTotals {
 
 // ServerDeps groups dependencies required to construct the HTTP Server.
 type ServerDeps struct {
-	Config        *config.Config
-	Pool          *pgxpool.Pool
-	Box           *crypto.SecretBox
-	Logger        *slog.Logger
-	BrandResolver func() config.BrandConfig
-	NowFunc       func() time.Time
+	Config                 *config.Config
+	Pool                   *pgxpool.Pool
+	Box                    *crypto.SecretBox
+	Storage                storage.Store
+	PyTools                *pytools.Client
+	Logger                 *slog.Logger
+	BrandResolver          func() config.BrandConfig
+	NowFunc                func() time.Time
+	RouteModules           []RouteRegistrar
+	SkipGlobalRouteModules bool
 }
 
 // Server hosts all HTTP middleware, rate limiters, and Milestone 1 production route handlers.
@@ -118,6 +124,8 @@ type Server struct {
 	pool          *pgxpool.Pool
 	queries       *sqlcgen.Queries
 	box           *crypto.SecretBox
+	storage       storage.Store
+	pyTools       *pytools.Client
 	logger        *slog.Logger
 	brandResolver func() config.BrandConfig
 	nowFn         func() time.Time
@@ -129,9 +137,14 @@ type Server struct {
 	registerIPBurstLimiter *WindowLimiter
 	registerIPFailLimiter  *WindowLimiter
 	registerUserLimiter    *WindowLimiter
+	aiLimiter              *WindowLimiter
+	uploadLimiter          *WindowLimiter
 
-	auxUsage *AuxUsageTracker
-	router   chi.Router
+	auxUsage          *AuxUsageTracker
+	router            chi.Router
+	apiRouter         chi.Router
+	extraModules      []RouteRegistrar
+	skipGlobalModules bool
 }
 
 // NewServer creates and wires the HTTP server with all Milestone 1 production endpoints.
@@ -155,11 +168,23 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		return nil, err
 	}
 
+	store := deps.Storage
+	if store == nil && deps.Config != nil && deps.Config.LocalStorageDir != "" &&
+		(deps.Config.StorageDriver == "" || deps.Config.StorageDriver == "local") {
+		localFS, storeErr := storage.NewLocalFS(deps.Config.LocalStorageDir)
+		if storeErr != nil {
+			return nil, storeErr
+		}
+		store = localFS
+	}
+
 	s := &Server{
 		cfg:                    deps.Config,
 		pool:                   deps.Pool,
 		queries:                sqlcgen.New(deps.Pool),
 		box:                    deps.Box,
+		storage:                store,
+		pyTools:                deps.PyTools,
 		logger:                 logger,
 		brandResolver:          brandResolver,
 		nowFn:                  nowFn,
@@ -170,7 +195,11 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		registerIPBurstLimiter: NewWindowLimiter(60, time.Minute),
 		registerIPFailLimiter:  NewWindowLimiter(8, time.Minute),
 		registerUserLimiter:    NewWindowLimiter(8, time.Minute),
+		aiLimiter:              NewWindowLimiter(12, time.Minute),
+		uploadLimiter:          NewWindowLimiter(120, time.Minute),
 		auxUsage:               NewAuxUsageTracker(),
+		extraModules:           append([]RouteRegistrar(nil), deps.RouteModules...),
+		skipGlobalModules:      deps.SkipGlobalRouteModules,
 	}
 
 	s.router = s.buildRouter()
@@ -201,6 +230,8 @@ func (s *Server) buildRouter() chi.Router {
 	})
 
 	r.Route(apiPrefix, func(api chi.Router) {
+		s.apiRouter = api
+
 		// 1. Health & Brand (2 routes)
 		api.Get("/health", s.wrap(s.handleHealth))
 		api.Get("/brand", s.wrap(s.handleBrand))
@@ -220,6 +251,9 @@ func (s *Server) buildRouter() chi.Router {
 		api.Patch("/admin/users/{id}", s.wrap(s.handleAdminPatchUser))
 		api.Get("/admin/classes", s.wrap(s.handleAdminListClasses))
 		api.Get("/admin/engines", s.wrap(s.handleAdminListEngines))
+
+		// 4. Modular route extensions (M1-A / M1-B / M1-C)
+		s.mountRouteModules()
 	})
 
 	return r
