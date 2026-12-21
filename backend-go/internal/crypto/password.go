@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 
@@ -16,11 +17,19 @@ const (
 	scryptP      = 1
 	scryptKeyLen = 64
 	saltLen      = 16
+
+	// MaxPasswordBytes bounds scrypt input bytes to prevent CPU/memory DoS on oversized inputs.
+	MaxPasswordBytes = 1024
 )
+
+var ErrPasswordTooLong = errors.New("password exceeds maximum byte length")
 
 // HashPassword hashes a plaintext password with scrypt (N=16384, r=8, p=1, keyLen=64),
 // returning lowercase "<32-hex-salt>:<128-hex-key>" byte-compatible with @hongbi/grading-core.
 func HashPassword(password string) (string, error) {
+	if len(password) > MaxPasswordBytes {
+		return "", ErrPasswordTooLong
+	}
 	salt := make([]byte, saltLen)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return "", fmt.Errorf("generate scrypt salt: %w", err)
@@ -35,6 +44,9 @@ func HashPassword(password string) (string, error) {
 // VerifyPassword verifies a plaintext password against a stored "<32-hex-salt>:<128-hex-key>" hash
 // using constant-time comparison, strictly matching packages/grading-core/src/security.ts.
 func VerifyPassword(password, storedHash string) (bool, error) {
+	if len(password) > MaxPasswordBytes {
+		return false, ErrPasswordTooLong
+	}
 	if !isValidHashFormat(storedHash) {
 		return false, nil
 	}

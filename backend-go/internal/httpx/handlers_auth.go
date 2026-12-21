@@ -1,7 +1,12 @@
 package httpx
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -133,8 +138,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	role := "student"
-	if inviteCode != "" {
-		if subtle.ConstantTimeCompare([]byte(inviteCode), []byte(s.cfg.TeacherInviteCode)) != 1 {
+	if body.InviteCode.Set {
+		gotSum := sha256.Sum256([]byte(inviteCode))
+		wantSum := sha256.Sum256([]byte(s.cfg.TeacherInviteCode))
+		if inviteCode == "" || subtle.ConstantTimeCompare(gotSum[:], wantSum[:]) != 1 {
 			s.registerIPFailLimiter.RecordFailure(ipKey)
 			return ErrBadRequest("教师邀请码无效")
 		}
@@ -173,7 +180,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) error {
 	err = db.WithTx(r.Context(), s.pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
 		var liveClass *sqlcgen.Class
 		if preClass != nil {
-			cls, clsErr := q.GetClassByID(r.Context(), preClass.ID)
+			cls, clsErr := q.LockClassByIDForKeyShare(r.Context(), preClass.ID)
 			if clsErr != nil {
 				if db.IsNotFound(clsErr) {
 					s.registerIPFailLimiter.RecordFailure(ipKey)
@@ -216,6 +223,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) error {
 				StudentID: uid,
 				JoinedAt:  now,
 			}); err != nil {
+				if db.IsForeignKeyViolation(err) {
+					return ErrConflict("班级不存在或已被删除")
+				}
 				return err
 			}
 			joinedClass = &JoinedClassView{
@@ -249,7 +259,26 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) error {
-	if c, err := r.Cookie(crypto.SessionCookieName); err == nil && c.Value != "" {
+	if r.Body != nil {
+		limited := http.MaxBytesReader(w, r.Body, AuthJSONBodyLimit)
+		raw, err := io.ReadAll(limited)
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				return maxErr
+			}
+			return ErrBadRequest("数据校验失败")
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) > 0 && isJSONContentType(r.Header.Get("Content-Type")) && !json.Valid(trimmed) {
+			return ErrBadRequest("数据校验失败")
+		}
+	}
+
+	for _, c := range r.CookiesNamed(crypto.SessionCookieName) {
+		if c.Value == "" {
+			continue
+		}
 		if err := s.queries.DeleteSessionByID(r.Context(), crypto.SessionID(c.Value)); err != nil {
 			return err
 		}

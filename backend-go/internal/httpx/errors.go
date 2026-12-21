@@ -53,19 +53,32 @@ func ErrPayloadTooLarge(msg string) *AppError {
 	return &AppError{Status: http.StatusRequestEntityTooLarge, Message: msg}
 }
 
+func ErrUnsupportedMediaType(msg string) *AppError {
+	return &AppError{Status: http.StatusUnsupportedMediaType, Message: msg}
+}
+
 type errorEnvelope struct {
 	Error string `json:"error"`
 }
 
 // WriteJSON serializes v as UTF-8 JSON with the given HTTP status code.
+// It buffers serialization before writing headers so encoding failures (e.g. NaN)
+// never emit a truncated HTTP 200 empty response.
 func WriteJSON(w http.ResponseWriter, status int, v any) {
 	if status == http.StatusNoContent {
 		w.WriteHeader(status)
 		return
 	}
+	buf, err := json.Marshal(v)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"服务执行失败"}` + "\n"))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(buf, '\n'))
 }
 
 // WriteError maps err onto the uniform {"error":"..."} envelope matching apps/api/src/index.ts.
@@ -97,6 +110,11 @@ func WriteError(w http.ResponseWriter, logger *slog.Logger, err error) {
 
 	if db.IsUniqueViolation(err) {
 		WriteJSON(w, http.StatusConflict, errorEnvelope{Error: "记录已存在"})
+		return
+	}
+
+	if db.IsForeignKeyViolation(err) {
+		WriteJSON(w, http.StatusConflict, errorEnvelope{Error: "关联记录不存在或已变更"})
 		return
 	}
 

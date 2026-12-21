@@ -31,8 +31,38 @@ type Manager struct {
 	workersEnabled bool
 }
 
-// MigrateRiver idempotently applies River's PostgreSQL schema migrations.
+const (
+	// riverMigrateAdvisoryLockID serializes concurrent River DDL migrations across instances
+	// and is isolated from Node packages/db/src/migrate.ts lock ID 44221922.
+	riverMigrateAdvisoryLockID int64 = 44221923
+
+	defaultJobCleanerTimeout = 20 * time.Second
+	defaultReindexerTimeout  = 90 * time.Second
+)
+
+// MigrateRiver idempotently applies River's PostgreSQL schema migrations under a session-level
+// PostgreSQL advisory lock to prevent concurrent startup DDL races across replicas.
 func MigrateRiver(ctx context.Context, pool *pgxpool.Pool) (*rivermigrate.MigrateResult, error) {
+	lockConn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire river migration lock conn: %w", err)
+	}
+	defer lockConn.Release()
+
+	if _, err := lockConn.Exec(ctx, "SET lock_timeout = '0'"); err != nil {
+		return nil, fmt.Errorf("disable lock_timeout for river migrations: %w", err)
+	}
+	if _, err := lockConn.Exec(ctx, "SELECT pg_advisory_lock($1)", riverMigrateAdvisoryLockID); err != nil {
+		_, _ = lockConn.Exec(context.Background(), "RESET lock_timeout")
+		return nil, fmt.Errorf("lock river migrations: %w", err)
+	}
+	defer func() {
+		unCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = lockConn.Exec(unCtx, "SELECT pg_advisory_unlock($1)", riverMigrateAdvisoryLockID)
+		_, _ = lockConn.Exec(unCtx, "RESET lock_timeout")
+	}()
+
 	migrator, err := rivermigrate.New(riverpgxv5.New(pool), nil)
 	if err != nil {
 		return nil, fmt.Errorf("init river migrator: %w", err)
@@ -63,6 +93,8 @@ func NewManager(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Manager
 		TestOnly:            opts.TestOnly,
 		SkipUnknownJobCheck: true,
 		JobTimeout:          15 * time.Minute,
+		JobCleanerTimeout:   defaultJobCleanerTimeout,
+		ReindexerTimeout:    defaultReindexerTimeout,
 	}
 	if opts.WorkersEnabled {
 		defConc := opts.DefaultConcurrency

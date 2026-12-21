@@ -27,7 +27,7 @@ var (
 // Store defines the object storage contract shared by local filesystem and S3 backends.
 type Store interface {
 	Put(ctx context.Context, key string, data []byte) error
-	PutStream(ctx context.Context, key string, r io.Reader) error
+	PutStream(ctx context.Context, key string, r io.Reader, maxBytes int64) error
 	Get(ctx context.Context, key string, maxBytes int64) ([]byte, error)
 	Delete(ctx context.Context, key string) error
 }
@@ -49,7 +49,7 @@ func ValidateKey(key string) error {
 	return nil
 }
 
-// LocalFS provides atomic, traversal-proof, symlink-checked storage compatible with assets_data.
+// LocalFS provides atomic, traversal-proof storage backed by Go 1.24 os.OpenRoot.
 type LocalFS struct {
 	root string
 }
@@ -66,117 +66,169 @@ func NewLocalFS(dir string) (*LocalFS, error) {
 	return &LocalFS{root: abs}, nil
 }
 
-// ResolvePath validates key and returns the resolved path within the storage root.
-func (s *LocalFS) ResolvePath(key string, createDirs bool) (string, error) {
-	if err := ValidateKey(key); err != nil {
-		return "", err
-	}
-	if createDirs {
+func (s *LocalFS) openRoot(create bool) (*os.Root, error) {
+	if create {
 		if err := os.MkdirAll(s.root, 0o700); err != nil {
-			return "", fmt.Errorf("mkdir storage root: %w", err)
+			return nil, fmt.Errorf("mkdir storage root: %w", err)
 		}
 	}
-	realRoot, err := filepath.EvalSymlinks(s.root)
+	root, err := os.OpenRoot(s.root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", ErrNotFound
+			return nil, ErrNotFound
 		}
-		return "", fmt.Errorf("eval storage root: %w", err)
+		return nil, fmt.Errorf("open storage root: %w", err)
 	}
-
-	parts := strings.Split(key, "/")
-	cursor := realRoot
-	prefix := realRoot + string(filepath.Separator)
-	for _, seg := range parts[:len(parts)-1] {
-		cursor = filepath.Join(cursor, seg)
-		if createDirs {
-			if err := os.Mkdir(cursor, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-				return "", fmt.Errorf("mkdir asset dir: %w", err)
-			}
-		}
-		resolved, err := filepath.EvalSymlinks(cursor)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return "", ErrNotFound
-			}
-			return "", fmt.Errorf("eval asset dir: %w", err)
-		}
-		if resolved != cursor || !strings.HasPrefix(resolved, prefix) {
-			return "", ErrSymlinkViolation
-		}
-	}
-
-	target := filepath.Join(cursor, parts[len(parts)-1])
-	if !strings.HasPrefix(target, prefix) {
-		return "", ErrSymlinkViolation
-	}
-	return target, nil
+	return root, nil
 }
 
-// Put writes data atomically via a sibling temp file + rename.
+// openParentDirRoot steps segment-by-segment using os.Root (kernel openat2 beneath root),
+// rejecting any symlink or non-directory component before returning the pinned leaf directory root.
+func openParentDirRoot(root *os.Root, parts []string, createDirs bool) (leaf *os.Root, ownLeaf bool, base string, err error) {
+	cur := root
+	owned := false
+	for _, seg := range parts[:len(parts)-1] {
+		if createDirs {
+			if mkErr := cur.Mkdir(seg, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+				if owned {
+					_ = cur.Close()
+				}
+				return nil, false, "", classifyRootErr(mkErr)
+			}
+		}
+		st, statErr := cur.Lstat(seg)
+		if statErr != nil {
+			if owned {
+				_ = cur.Close()
+			}
+			if errors.Is(statErr, os.ErrNotExist) {
+				return nil, false, "", ErrNotFound
+			}
+			return nil, false, "", classifyRootErr(statErr)
+		}
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			if owned {
+				_ = cur.Close()
+			}
+			return nil, false, "", ErrSymlinkViolation
+		}
+		next, openErr := cur.OpenRoot(seg)
+		if owned {
+			_ = cur.Close()
+		}
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrNotExist) {
+				return nil, false, "", ErrNotFound
+			}
+			return nil, false, "", classifyRootErr(openErr)
+		}
+		cur = next
+		owned = true
+	}
+	return cur, owned, parts[len(parts)-1], nil
+}
+
+func classifyRootErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrNotFound
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "escapes from parent") || strings.Contains(msg, "too many links") {
+		return ErrSymlinkViolation
+	}
+	return err
+}
+
+// Put writes data atomically via a sibling temp file inside os.Root + rename.
 func (s *LocalFS) Put(ctx context.Context, key string, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	dst, err := s.ResolvePath(key, true)
-	if err != nil {
+	if err := ValidateKey(key); err != nil {
 		return err
 	}
-	return atomicWrite(dst, func(f *os.File) error {
+	return s.atomicWriteRoot(key, func(f *os.File) error {
 		_, err := f.Write(data)
 		return err
 	})
 }
 
-// PutStream streams r atomically to key via a sibling temp file + rename.
-func (s *LocalFS) PutStream(ctx context.Context, key string, r io.Reader) error {
+// PutStream streams r atomically to key while enforcing maxBytes (defaults to DefaultMaxBytes).
+func (s *LocalFS) PutStream(ctx context.Context, key string, r io.Reader, maxBytes int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	dst, err := s.ResolvePath(key, true)
-	if err != nil {
+	if err := ValidateKey(key); err != nil {
 		return err
 	}
-	return atomicWrite(dst, func(f *os.File) error {
-		_, err := io.Copy(f, &ctxReader{ctx: ctx, r: r})
-		return err
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
+	return s.atomicWriteRoot(key, func(f *os.File) error {
+		n, err := io.Copy(f, io.LimitReader(&ctxReader{ctx: ctx, r: r}, maxBytes+1))
+		if err != nil {
+			return err
+		}
+		if n > maxBytes {
+			return ErrByteBudget
+		}
+		return nil
 	})
 }
 
-// Get reads key while verifying symlink safety and enforcing maxBytes.
+// Get reads key via os.OpenRoot while verifying regular-file and symlink safety and maxBytes.
 func (s *LocalFS) Get(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := ValidateKey(key); err != nil {
 		return nil, err
 	}
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
 	}
-	file, err := s.ResolvePath(key, false)
+
+	root, err := s.openRoot(false)
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := filepath.EvalSymlinks(file)
+	defer root.Close()
+
+	parts := strings.Split(key, "/")
+	dirRoot, ownLeaf, base, err := openParentDirRoot(root, parts, false)
+	if err != nil {
+		return nil, err
+	}
+	if ownLeaf {
+		defer dirRoot.Close()
+	}
+
+	lst, err := dirRoot.Lstat(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrNotFound
 		}
-		return nil, err
+		return nil, classifyRootErr(err)
 	}
-	if resolved != file {
+	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
 		return nil, ErrSymlinkViolation
 	}
-	f, err := os.Open(file)
+
+	f, err := dirRoot.Open(base)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNotFound
-		}
-		return nil, err
+		return nil, classifyRootErr(err)
 	}
 	defer f.Close()
 
 	st, err := f.Stat()
 	if err != nil {
 		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, ErrSymlinkViolation
 	}
 	if st.Size() > maxBytes {
 		return nil, ErrByteBudget
@@ -191,34 +243,85 @@ func (s *LocalFS) Get(ctx context.Context, key string, maxBytes int64) ([]byte, 
 	return data, nil
 }
 
-// Delete removes key idempotently (no error if absent).
+// Delete removes key idempotently inside os.OpenRoot (no error if absent).
 func (s *LocalFS) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	file, err := s.ResolvePath(key, false)
+	if err := ValidateKey(key); err != nil {
+		return err
+	}
+
+	root, err := s.openRoot(false)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil
 		}
 		return err
 	}
-	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+	defer root.Close()
+
+	parts := strings.Split(key, "/")
+	dirRoot, ownLeaf, base, err := openParentDirRoot(root, parts, false)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
 		return err
+	}
+	if ownLeaf {
+		defer dirRoot.Close()
+	}
+
+	st, err := dirRoot.Lstat(base)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return classifyRootErr(err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+		return ErrSymlinkViolation
+	}
+	if err := dirRoot.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return classifyRootErr(err)
 	}
 	return nil
 }
 
-func atomicWrite(dst string, writeFn func(f *os.File) error) error {
-	tmp := filepath.Join(filepath.Dir(dst), uuid.NewString()+".tmp")
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+func (s *LocalFS) atomicWriteRoot(key string, writeFn func(f *os.File) error) error {
+	root, err := s.openRoot(true)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	parts := strings.Split(key, "/")
+	dirRoot, ownLeaf, base, err := openParentDirRoot(root, parts, true)
+	if err != nil {
+		return err
+	}
+	if ownLeaf {
+		defer dirRoot.Close()
+	}
+
+	if st, err := dirRoot.Lstat(base); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return ErrSymlinkViolation
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return classifyRootErr(err)
+	}
+
+	tmpName := uuid.NewString() + ".tmp"
+	f, err := dirRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create temp asset: %w", err)
 	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.Remove(tmp)
+			_ = dirRoot.Remove(tmpName)
 		}
 	}()
 
@@ -233,7 +336,17 @@ func atomicWrite(dst string, writeFn func(f *os.File) error) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+
+	realRoot, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		return fmt.Errorf("eval storage root: %w", err)
+	}
+	targetDir := filepath.Join(append([]string{realRoot}, parts[:len(parts)-1]...)...)
+	realDir, err := filepath.EvalSymlinks(targetDir)
+	if err != nil || (realDir != realRoot && !strings.HasPrefix(realDir, realRoot+string(filepath.Separator))) {
+		return ErrSymlinkViolation
+	}
+	if err := os.Rename(filepath.Join(realDir, tmpName), filepath.Join(realDir, base)); err != nil {
 		return fmt.Errorf("commit temp asset: %w", err)
 	}
 	cleanup = false

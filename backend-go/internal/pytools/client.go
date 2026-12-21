@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 const (
 	defaultTimeout      = 90 * time.Second
 	defaultMaxRespBytes = 16 * 1024 * 1024
+	maxErrorBodyBytes   = 1024
+	maxErrorDetailUTF16 = 200
 )
 
 // Client communicates with services/py-tools over either TCP HTTP or Unix Domain Socket.
@@ -47,9 +50,11 @@ func NewClient(cfg Config) (*Client, error) {
 	}
 
 	transport := &http.Transport{
-		MaxIdleConns:        16,
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     60 * time.Second,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 	}
 
 	uds := strings.TrimSpace(cfg.UDSPath)
@@ -87,6 +92,9 @@ func NewClient(cfg Config) (*Client, error) {
 		httpClient: &http.Client{
 			Transport: transport,
 			Timeout:   timeout,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}, nil
 }
@@ -144,6 +152,14 @@ func (c *Client) PostJSON(ctx context.Context, path string, in, out any) error {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail := readSanitizedErrorDetail(resp.Body)
+		if detail != "" {
+			return fmt.Errorf("py-tools %s returned HTTP %d: %s", path, resp.StatusCode, detail)
+		}
+		return fmt.Errorf("py-tools %s returned HTTP %d", path, resp.StatusCode)
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxRespBytes+1))
 	if err != nil {
 		return fmt.Errorf("read py-tools %s response: %w", path, err)
@@ -151,15 +167,49 @@ func (c *Client) PostJSON(ctx context.Context, path string, in, out any) error {
 	if int64(len(body)) > c.maxRespBytes {
 		return fmt.Errorf("py-tools %s response exceeds %d bytes", path, c.maxRespBytes)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("py-tools %s returned HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
 			return fmt.Errorf("decode py-tools %s response: %w", path, err)
 		}
 	}
 	return nil
+}
+
+// readSanitizedErrorDetail mirrors packages/grading-core/src/py.ts readErrorDetail:
+// reads at most 1024 bytes, extracts JSON "detail" string, strips/rejects control characters,
+// and bounds length to <= 200 UTF-16 code units.
+func readSanitizedErrorDetail(r io.Reader) string {
+	raw, err := io.ReadAll(io.LimitReader(r, maxErrorBodyBytes+1))
+	if err != nil || len(raw) == 0 || len(raw) > maxErrorBodyBytes {
+		return ""
+	}
+	var parsed struct {
+		Detail *string `json:"detail"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Detail == nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(*parsed.Detail)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	units := 0
+	for _, ch := range trimmed {
+		if ch <= 0x1f || (ch >= 0x7f && ch <= 0x9f) || ch == 0x2028 || ch == 0x2029 {
+			continue
+		}
+		rl := utf16.RuneLen(ch)
+		if rl < 0 {
+			rl = 1
+		}
+		if units+rl > maxErrorDetailUTF16 {
+			break
+		}
+		b.WriteRune(ch)
+		units += rl
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // Close releases idle connections held by the underlying HTTP transport.

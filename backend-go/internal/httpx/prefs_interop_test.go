@@ -254,4 +254,29 @@ const { pathToFileURL } = require('node:url');
 	if storedUserID != "u-node-admin" || storedAuthVer != 1 {
 		t.Fatalf("unexpected PG session row for Go cookie: uid=%s ver=%d", storedUserID, storedAuthVer)
 	}
+
+	// Step 3: Verify Go-created user timestamps have zero sub-millisecond microseconds so Node's
+	// pg/postgres-date Date.toISOString() matches Go FormatTime() 100% identically without rounding drift.
+	regRec := f.do(http.MethodPost, "/auth/register", map[string]string{
+		"username": "ts_parity_stu",
+		"password": "ParityPass2026!!",
+	}, nil, nil)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register ts_parity_stu failed: %d %s", regRec.Code, regRec.Body.String())
+	}
+	regResp := decodeJSON[httpx.RegisterResponse](t, regRec)
+	var pgIsoText string
+	if err := f.pg.Pool.QueryRow(ctx,
+		`SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM users WHERE id = $1`,
+		regResp.User.ID,
+	).Scan(&pgIsoText); err != nil {
+		t.Fatalf("query created_at microseconds: %v", err)
+	}
+	nodeDateOut, err := exec.Command(nodeBin, "-e", `process.stdout.write(new Date(process.argv[1]).toISOString())`, pgIsoText).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node Date.toISOString failed: %v %s", err, string(nodeDateOut))
+	}
+	if string(nodeDateOut) != regResp.User.CreatedAt {
+		t.Fatalf("Node Date.toISOString(%q) = %q != Go createdAt %q", pgIsoText, string(nodeDateOut), regResp.User.CreatedAt)
+	}
 }

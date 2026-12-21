@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"container/list"
 	"math"
 	"sync"
 	"time"
@@ -9,18 +10,21 @@ import (
 const maxLimiterBuckets = 10000
 
 type limitBucket struct {
+	key   string
 	count int
 	until time.Time
-	seq   uint64
+	elem  *list.Element
 }
 
 // WindowLimiter provides bounded, thread-safe rate limiting matching LoginLimiter in security.ts.
+// Because every bucket uses the same fixed window duration, the FIFO order list stays sorted by
+// expiration time, enabling O(1) amortized expiration pruning and O(1) oldest-key eviction.
 type WindowLimiter struct {
 	mu      sync.Mutex
 	max     int
 	window  time.Duration
 	buckets map[string]*limitBucket
-	seq     uint64
+	order   *list.List
 	nowFn   func() time.Time
 }
 
@@ -36,32 +40,49 @@ func NewWindowLimiter(max int, window time.Duration) *WindowLimiter {
 		max:     max,
 		window:  window,
 		buckets: make(map[string]*limitBucket),
+		order:   list.New(),
 		nowFn:   time.Now,
 	}
 }
 
+func (l *WindowLimiter) deleteLocked(b *limitBucket) {
+	if b.elem != nil {
+		l.order.Remove(b.elem)
+		b.elem = nil
+	}
+	delete(l.buckets, b.key)
+}
+
 func (l *WindowLimiter) pruneExpiredLocked(now time.Time) {
-	for k, b := range l.buckets {
-		if !b.until.After(now) {
-			delete(l.buckets, k)
+	for front := l.order.Front(); front != nil; {
+		next := front.Next()
+		b := front.Value.(*limitBucket)
+		if b.until.After(now) {
+			break
 		}
+		l.deleteLocked(b)
+		front = next
 	}
 }
 
 func (l *WindowLimiter) evictOldestLocked() {
-	var oldestKey string
-	var oldestSeq uint64
-	first := true
-	for k, b := range l.buckets {
-		if first || b.seq < oldestSeq {
-			oldestKey = k
-			oldestSeq = b.seq
-			first = false
-		}
+	if front := l.order.Front(); front != nil {
+		l.deleteLocked(front.Value.(*limitBucket))
 	}
-	if !first {
-		delete(l.buckets, oldestKey)
+}
+
+func (l *WindowLimiter) putFreshLocked(key string, now time.Time) *limitBucket {
+	if prev, ok := l.buckets[key]; ok {
+		l.deleteLocked(prev)
 	}
+	b := &limitBucket{
+		key:   key,
+		count: 1,
+		until: now.Add(l.window),
+	}
+	b.elem = l.order.PushBack(b)
+	l.buckets[key] = b
+	return b
 }
 
 // Take consumes one unit for key; returns (allowed, retryAfterSeconds).
@@ -78,12 +99,7 @@ func (l *WindowLimiter) Take(key string) (bool, int) {
 		}
 	}
 	if !exists || !b.until.After(now) {
-		l.seq++
-		l.buckets[key] = &limitBucket{
-			count: 1,
-			until: now.Add(l.window),
-			seq:   l.seq,
-		}
+		l.putFreshLocked(key, now)
 		return true, 0
 	}
 	if b.count < l.max {
@@ -104,7 +120,7 @@ func (l *WindowLimiter) IsBlocked(key string) (bool, int) {
 		return false, 0
 	}
 	if !b.until.After(now) {
-		delete(l.buckets, key)
+		l.deleteLocked(b)
 		return false, 0
 	}
 	if b.count >= l.max {
@@ -127,12 +143,7 @@ func (l *WindowLimiter) RecordFailure(key string) int {
 		}
 	}
 	if !exists || !b.until.After(now) {
-		l.seq++
-		l.buckets[key] = &limitBucket{
-			count: 1,
-			until: now.Add(l.window),
-			seq:   l.seq,
-		}
+		l.putFreshLocked(key, now)
 		return 1
 	}
 	b.count++
@@ -143,7 +154,9 @@ func (l *WindowLimiter) RecordFailure(key string) int {
 func (l *WindowLimiter) Reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.buckets, key)
+	if b, ok := l.buckets[key]; ok {
+		l.deleteLocked(b)
+	}
 }
 
 func retrySeconds(rem time.Duration) int {

@@ -5,12 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	notifyInitialBackoff = 200 * time.Millisecond
+	notifyMaxBackoff     = 5 * time.Second
+	notifyKeepAlive      = 30 * time.Second
+	notifyPingTimeout    = 5 * time.Second
 )
 
 var validChannelRe = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
@@ -47,18 +56,20 @@ type Notification struct {
 	Payload string
 }
 
-// NotifyBus maintains a resilient PostgreSQL LISTEN connection and fans out events
+// NotifyBus maintains a resilient hijacked PostgreSQL LISTEN connection and fans out events
 // to bounded non-blocking Go subscriber channels.
 type NotifyBus struct {
-	pool     *pgxpool.Pool
-	channels []string
-	logger   *slog.Logger
+	pool              *pgxpool.Pool
+	channels          []string
+	logger            *slog.Logger
+	keepAliveInterval time.Duration
 
 	mu      sync.RWMutex
 	nextID  uint64
 	subs    map[uint64]subscriber
 	readyCh chan struct{}
 	ready   sync.Once
+	dropped atomic.Uint64
 }
 
 type subscriber struct {
@@ -80,17 +91,23 @@ func NewNotifyBus(pool *pgxpool.Pool, logger *slog.Logger, channels ...string) (
 		logger = slog.Default()
 	}
 	return &NotifyBus{
-		pool:     pool,
-		channels: append([]string(nil), channels...),
-		logger:   logger,
-		subs:     make(map[uint64]subscriber),
-		readyCh:  make(chan struct{}),
+		pool:              pool,
+		channels:          append([]string(nil), channels...),
+		logger:            logger,
+		keepAliveInterval: notifyKeepAlive,
+		subs:              make(map[uint64]subscriber),
+		readyCh:           make(chan struct{}),
 	}, nil
 }
 
 // Ready returns a channel closed once the first LISTEN session is established.
 func (b *NotifyBus) Ready() <-chan struct{} {
 	return b.readyCh
+}
+
+// Dropped returns the total number of notifications dropped due to slow subscribers.
+func (b *NotifyBus) Dropped() uint64 {
+	return b.dropped.Load()
 }
 
 // Subscribe registers a bounded subscriber for channel (or "" for all channels).
@@ -120,48 +137,79 @@ func (b *NotifyBus) Subscribe(channel string, bufSize int) (<-chan Notification,
 	return ch, unsub
 }
 
-// Run listens on PostgreSQL until ctx is cancelled, automatically reconnecting on errors.
+// Run listens on PostgreSQL until ctx is cancelled, automatically reconnecting with jittered backoff.
 func (b *NotifyBus) Run(ctx context.Context) error {
-	backoff := 200 * time.Millisecond
+	backoff := notifyInitialBackoff
 	for {
-		err := b.listenLoop(ctx)
+		err := b.listenLoop(ctx, func() {
+			backoff = notifyInitialBackoff
+		})
 		if ctx.Err() != nil {
 			return nil
 		}
+		wait := jitteredDuration(backoff)
 		if err != nil {
-			b.logger.Warn("pg notify listener disconnected, reconnecting", "err", err, "backoff", backoff)
+			b.logger.Warn("pg notify listener disconnected, reconnecting", "err", err, "backoff", wait)
 		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
-		if backoff < 5*time.Second {
+		if backoff < notifyMaxBackoff {
 			backoff *= 2
+			if backoff > notifyMaxBackoff {
+				backoff = notifyMaxBackoff
+			}
 		}
 	}
 }
 
-func (b *NotifyBus) listenLoop(ctx context.Context) error {
-	conn, err := b.pool.Acquire(ctx)
+func (b *NotifyBus) listenLoop(ctx context.Context, onConnected func()) error {
+	poolConn, err := b.pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire listen conn: %w", err)
 	}
-	defer conn.Release()
+	// Hijack removes the LISTEN connection from pool quota and guarantees dirty LISTEN state
+	// is never returned to normal query callers; it is closed explicitly on exit.
+	rawConn := poolConn.Hijack()
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = rawConn.Close(closeCtx)
+	}()
 
 	for _, ch := range b.channels {
 		// Channel names are validated against ^[a-zA-Z_][a-zA-Z0-9_]{0,62}$ above.
-		if _, err := conn.Exec(ctx, "LISTEN "+ch); err != nil {
+		if _, err := rawConn.Exec(ctx, "LISTEN "+ch); err != nil {
 			return fmt.Errorf("listen %s: %w", ch, err)
 		}
 	}
+	if onConnected != nil {
+		onConnected()
+	}
 	b.ready.Do(func() { close(b.readyCh) })
 
+	keepAlive := b.keepAliveInterval
+	if keepAlive <= 0 {
+		keepAlive = notifyKeepAlive
+	}
 	for {
-		n, err := conn.Conn().WaitForNotification(ctx)
+		waitCtx, cancelWait := context.WithTimeout(ctx, keepAlive)
+		n, err := rawConn.WaitForNotification(waitCtx)
+		cancelWait()
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				pingCtx, cancelPing := context.WithTimeout(ctx, notifyPingTimeout)
+				pingErr := rawConn.Ping(pingCtx)
+				cancelPing()
+				if pingErr != nil {
+					return fmt.Errorf("listen keepalive ping: %w", pingErr)
+				}
+				continue
 			}
 			return fmt.Errorf("wait notification: %w", err)
 		}
@@ -180,6 +228,13 @@ func (b *NotifyBus) dispatch(n Notification) {
 		case sub.ch <- n:
 		default:
 			// Drop when subscriber buffer is full so one slow SSE client never stalls the bus.
+			b.dropped.Add(1)
 		}
 	}
+}
+
+func jitteredDuration(base time.Duration) time.Duration {
+	// Apply +-20% uniform jitter to avoid thundering-herd reconnects.
+	factor := 0.8 + rand.Float64()*0.4
+	return time.Duration(float64(base) * factor)
 }

@@ -68,6 +68,15 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return runWithConfig(ctx, cfg, logger)
+}
+
+func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	if strings.HasPrefix(cfg.PublicOrigin, "https://") && !cfg.CookieSecure {
 		logger.Warn("PUBLIC_ORIGIN uses https:// while COOKIE_SECURE=false; session cookies lack Secure flag",
 			"publicOrigin", cfg.PublicOrigin)
@@ -78,19 +87,25 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("init secret box: %w", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	pool, err := db.NewPool(ctx, db.PoolConfigFromConfig(cfg))
 	if err != nil {
 		return fmt.Errorf("init postgres pool: %w", err)
 	}
 	defer pool.Close()
 
-	if cfg.BootstrapAdminPassword != "" {
-		if err := db.EnsureBootstrapAdmin(ctx, pool, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword); err != nil {
-			return fmt.Errorf("bootstrap admin: %w", err)
-		}
+	riverPool, err := db.NewPool(ctx, db.RiverPoolConfigFromConfig(cfg))
+	if err != nil {
+		return fmt.Errorf("init river postgres pool: %w", err)
+	}
+	defer riverPool.Close()
+
+	// LIFO guarantee: runCtx is cancelled BEFORE riverPool.Close() and pool.Close() execute,
+	// preventing any checked-out LISTEN or worker connection from deadlocking pool shutdown.
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	if err := db.EnsureBootstrapAdmin(runCtx, pool, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword); err != nil {
+		return fmt.Errorf("bootstrap admin: %w", err)
 	}
 
 	if cfg.StorageDriver == "local" {
@@ -108,28 +123,6 @@ func run(logger *slog.Logger) error {
 	}
 	defer pyClient.Close()
 
-	qMgr, err := queue.NewManager(ctx, pool, queue.Options{
-		WorkersEnabled:     cfg.RiverWorkersEnabled,
-		DefaultConcurrency: cfg.RiverDefaultConcurrency,
-		AnchorConcurrency:  cfg.RiverAnchorConcurrency,
-		Logger:             logger,
-	})
-	if err != nil {
-		return fmt.Errorf("init river queue: %w", err)
-	}
-	if err := qMgr.Start(ctx); err != nil {
-		return fmt.Errorf("start river worker: %w", err)
-	}
-
-	notifyBus, err := queue.NewNotifyBus(pool, logger, queue.NotifyChannelProgress)
-	if err != nil {
-		return fmt.Errorf("init pg notify bus: %w", err)
-	}
-	notifyErrCh := make(chan error, 1)
-	go func() {
-		notifyErrCh <- notifyBus.Run(ctx)
-	}()
-
 	apiServer, err := httpx.NewServer(httpx.ServerDeps{
 		Config: cfg,
 		Pool:   pool,
@@ -139,6 +132,31 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("init http server: %w", err)
 	}
+
+	qMgr, err := queue.NewManager(runCtx, riverPool, queue.Options{
+		WorkersEnabled:     cfg.RiverWorkersEnabled,
+		DefaultConcurrency: cfg.RiverDefaultConcurrency,
+		AnchorConcurrency:  cfg.RiverAnchorConcurrency,
+		Logger:             logger,
+	})
+	if err != nil {
+		return fmt.Errorf("init river queue: %w", err)
+	}
+	if err := qMgr.Start(runCtx); err != nil {
+		return fmt.Errorf("start river worker: %w", err)
+	}
+
+	notifyBus, err := queue.NewNotifyBus(pool, logger, queue.NotifyChannelProgress)
+	if err != nil {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = qMgr.Stop(stopCtx)
+		stopCancel()
+		return fmt.Errorf("init pg notify bus: %w", err)
+	}
+	notifyErrCh := make(chan error, 1)
+	go func() {
+		notifyErrCh <- notifyBus.Run(runCtx)
+	}()
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	httpServer := &http.Server{
@@ -164,15 +182,18 @@ func run(logger *slog.Logger) error {
 		httpErrCh <- nil
 	}()
 
+	var runErr error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown signal received, draining HTTP server, River workers, and PG LISTEN bus")
 	case err := <-httpErrCh:
 		if err != nil {
-			return fmt.Errorf("http server failed: %w", err)
+			runErr = fmt.Errorf("http server failed: %w", err)
 		}
 	}
 
+	// Unified graceful teardown across both signal shutdown and HTTP startup/runtime failure.
+	cancelRun()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
@@ -183,10 +204,10 @@ func run(logger *slog.Logger) error {
 	if err := qMgr.Stop(shutdownCtx); err != nil {
 		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("river stop: %w", err))
 	}
-	stop()
 	select {
 	case <-notifyErrCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(5 * time.Second):
+		shutdownErr = errors.Join(shutdownErr, errors.New("pg notify bus shutdown timed out"))
 	}
-	return shutdownErr
+	return errors.Join(runErr, shutdownErr)
 }

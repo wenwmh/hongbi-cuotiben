@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -172,5 +173,71 @@ func TestRiverTransactionalAtomicityAndPGListenNotify(t *testing.T) {
 	}
 	if topicCount != 1 {
 		t.Fatalf("expected committed topic count 1, got %d", topicCount)
+	}
+}
+
+func TestConcurrentMigrateRiverAndNotifyBusHijackAndDroppedCounter(t *testing.T) {
+	h := testpg.Open(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// 1. Concurrent MigrateRiver calls serialized via session-level pg_advisory_lock(44221923).
+	var wg sync.WaitGroup
+	errCh := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := queue.MigrateRiver(ctx, h.Pool)
+			errCh <- err
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("concurrent MigrateRiver failed: %v", err)
+		}
+	}
+
+	// 2. NotifyBus hijacks its LISTEN connection so it does not hold a pool slot, and tracks slow drops.
+	bus, err := queue.NewNotifyBus(h.Pool, nil, queue.NotifyChannelProgress)
+	if err != nil {
+		t.Fatalf("NewNotifyBus: %v", err)
+	}
+	busCtx, busCancel := context.WithCancel(ctx)
+	busDone := make(chan error, 1)
+	go func() { busDone <- bus.Run(busCtx) }()
+	select {
+	case <-bus.Ready():
+	case <-time.After(5 * time.Second):
+		t.Fatal("NotifyBus failed to enter LISTEN state")
+	}
+
+	if acquired := h.Pool.Stat().AcquiredConns(); acquired != 0 {
+		t.Fatalf("hijacked NotifyBus must not consume pool acquired quota, got %d", acquired)
+	}
+
+	// Create slow subscriber with buffer=1 and publish 5 notifications without draining.
+	_, unsub := bus.Subscribe(queue.NotifyChannelProgress, 1)
+	defer unsub()
+	for i := 0; i < 5; i++ {
+		if err := queue.PublishNotify(ctx, h.Pool, queue.NotifyChannelProgress, `{"type":"ping"}`); err != nil {
+			t.Fatalf("PublishNotify: %v", err)
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && bus.Dropped() == 0 {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if bus.Dropped() == 0 {
+		t.Fatal("expected NotifyBus.Dropped() > 0 when slow subscriber buffer overflows")
+	}
+
+	busCancel()
+	select {
+	case <-busDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("NotifyBus did not exit cleanly after context cancellation")
 	}
 }

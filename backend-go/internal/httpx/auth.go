@@ -64,13 +64,14 @@ func (s *Server) ClearSessionCookie(w http.ResponseWriter) {
 }
 
 // Authenticate validates hongbi_session cookie against PostgreSQL sessions + users in 1 query.
+// Duplicate cookies with the same name fail closed with 401 to prevent cookie tossing ambiguity.
 func (s *Server) Authenticate(r *http.Request) (Actor, error) {
-	c, err := r.Cookie(crypto.SessionCookieName)
-	if err != nil || !crypto.IsValidSessionToken(c.Value) {
+	cookies := r.CookiesNamed(crypto.SessionCookieName)
+	if len(cookies) != 1 || !crypto.IsValidSessionToken(cookies[0].Value) {
 		return Actor{}, ErrUnauthorized("请登录")
 	}
 
-	row, err := s.queries.GetSessionWithUser(r.Context(), crypto.SessionID(c.Value))
+	row, err := s.queries.GetSessionWithUser(r.Context(), crypto.SessionID(cookies[0].Value))
 	if err != nil {
 		if db.IsNotFound(err) {
 			return Actor{}, ErrUnauthorized("请登录")

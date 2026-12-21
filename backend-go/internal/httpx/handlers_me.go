@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -144,10 +145,13 @@ func (s *Server) handlePatchPrefs(w http.ResponseWriter, r *http.Request) error 
 			}
 		}
 
-		// 3. Lock the user row last and atomically apply JSONB preference patch.
+		// 3. Lock the user row last, re-verify live status, and atomically apply JSONB preference patch.
 		live, lockErr := q.LockUserByID(r.Context(), actor.ID)
 		if lockErr != nil {
 			return lockErr
+		}
+		if live.Disabled || live.AuthVersion != actor.AuthVersion {
+			return ErrUnauthorized("请登录")
 		}
 		nextRaw, mergeErr := mergeUserPrefsJSON(live.Prefs, &body)
 		if mergeErr != nil {
@@ -229,9 +233,14 @@ func collectCustomPromptIDs(fields ...OptionalNullableString) []string {
 }
 
 func mergeUserPrefsJSON(existing []byte, patch *PrefsPatchRequest) ([]byte, error) {
-	m := make(map[string]any)
+	var m map[string]any
 	if len(existing) > 0 {
-		_ = json.Unmarshal(existing, &m)
+		dec := json.NewDecoder(bytes.NewReader(existing))
+		dec.UseNumber()
+		_ = dec.Decode(&m)
+	}
+	if m == nil {
+		m = make(map[string]any)
 	}
 	if patch.Locale.Set {
 		m["locale"] = patch.Locale.Value

@@ -92,27 +92,46 @@ WITH raw_calls AS (
         COALESCE(qr.ai_meta->>'outputTokens', '0')
     END AS call_key,
     (
-      COALESCE((qr.ai_meta->>'inputTokens')::double precision, 0) +
-      COALESCE((qr.ai_meta->>'outputTokens')::double precision, 0)
+      CASE WHEN jsonb_typeof(qr.ai_meta->'inputTokens') = 'number'
+        THEN LEAST(GREATEST(ROUND((qr.ai_meta->>'inputTokens')::numeric), 0), 9007199254740991)
+        ELSE 0 END
+      +
+      CASE WHEN jsonb_typeof(qr.ai_meta->'outputTokens') = 'number'
+        THEN LEAST(GREATEST(ROUND((qr.ai_meta->>'outputTokens')::numeric), 0), 9007199254740991)
+        ELSE 0 END
     )::bigint AS tokens,
-    COALESCE((qr.ai_meta->>'costUsd')::double precision, 0) AS cost_usd,
+    CASE WHEN jsonb_typeof(qr.ai_meta->'costUsd') = 'number'
+      THEN LEAST(GREATEST((qr.ai_meta->>'costUsd')::numeric, 0), 1000000000000::numeric)::double precision
+      ELSE 0::double precision END AS cost_usd,
     qr.id AS sort_id,
     0::bigint AS sort_ord
   FROM question_results qr
   JOIN submissions s ON s.id = qr.submission_id
   JOIN batches b ON b.id = s.batch_id
   WHERE qr.ai_meta IS NOT NULL
+    AND jsonb_typeof(qr.ai_meta) = 'object'
 
   UNION ALL
 
   SELECT
     b.owner_id,
-    'id:' || COALESCE(ex.elem->>'callId', '') AS call_key,
+    CASE
+      WHEN NULLIF(ex.elem->>'callId', '') IS NOT NULL
+        THEN 'id:' || (ex.elem->>'callId')
+      ELSE 'extra:' || qr.id || ':' || ex.ord::text
+    END AS call_key,
     (
-      COALESCE((ex.elem->>'inputTokens')::double precision, 0) +
-      COALESCE((ex.elem->>'outputTokens')::double precision, 0)
+      CASE WHEN jsonb_typeof(ex.elem->'inputTokens') = 'number'
+        THEN LEAST(GREATEST(ROUND((ex.elem->>'inputTokens')::numeric), 0), 9007199254740991)
+        ELSE 0 END
+      +
+      CASE WHEN jsonb_typeof(ex.elem->'outputTokens') = 'number'
+        THEN LEAST(GREATEST(ROUND((ex.elem->>'outputTokens')::numeric), 0), 9007199254740991)
+        ELSE 0 END
     )::bigint AS tokens,
-    COALESCE((ex.elem->>'costUsd')::double precision, 0) AS cost_usd,
+    CASE WHEN jsonb_typeof(ex.elem->'costUsd') = 'number'
+      THEN LEAST(GREATEST((ex.elem->>'costUsd')::numeric, 0), 1000000000000::numeric)::double precision
+      ELSE 0::double precision END AS cost_usd,
     qr.id AS sort_id,
     ex.ord::bigint AS sort_ord
   FROM question_results qr
@@ -125,6 +144,8 @@ WITH raw_calls AS (
     END
   ) WITH ORDINALITY AS ex(elem, ord)
   WHERE qr.ai_meta IS NOT NULL
+    AND jsonb_typeof(qr.ai_meta) = 'object'
+    AND jsonb_typeof(ex.elem) = 'object'
 ),
 deduped AS (
   SELECT DISTINCT ON (call_key)
@@ -133,13 +154,22 @@ deduped AS (
     cost_usd
   FROM raw_calls
   ORDER BY call_key, sort_id, sort_ord
+),
+ai_usage AS (
+  SELECT
+    owner_id,
+    LEAST(COALESCE(SUM(tokens), 0), 9223372036854775807)::bigint AS total_tokens,
+    COALESCE(SUM(cost_usd), 0)::double precision AS estimated_cost_usd
+  FROM deduped
+  GROUP BY owner_id
 )
 SELECT
-  owner_id,
-  COALESCE(SUM(tokens), 0)::bigint AS total_tokens,
-  COALESCE(SUM(cost_usd), 0)::double precision AS estimated_cost_usd
-FROM deduped
-GROUP BY owner_id
+  u.id AS owner_id,
+  COALESCE(au.total_tokens, 0)::bigint AS total_tokens,
+  COALESCE(au.estimated_cost_usd, 0)::double precision AS estimated_cost_usd
+FROM users u
+LEFT JOIN ai_usage au ON au.owner_id = u.id
+ORDER BY u.id ASC
 `
 
 type ListAdminAiUsageByUserRow struct {
@@ -395,27 +425,46 @@ raw_calls AS (
         COALESCE(qr.ai_meta->>'outputTokens', '0')
     END AS call_key,
     (
-      COALESCE((qr.ai_meta->>'inputTokens')::double precision, 0) +
-      COALESCE((qr.ai_meta->>'outputTokens')::double precision, 0)
+      CASE WHEN jsonb_typeof(qr.ai_meta->'inputTokens') = 'number'
+        THEN LEAST(GREATEST(ROUND((qr.ai_meta->>'inputTokens')::numeric), 0), 9007199254740991)
+        ELSE 0 END
+      +
+      CASE WHEN jsonb_typeof(qr.ai_meta->'outputTokens') = 'number'
+        THEN LEAST(GREATEST(ROUND((qr.ai_meta->>'outputTokens')::numeric), 0), 9007199254740991)
+        ELSE 0 END
     )::bigint AS tokens,
-    COALESCE((qr.ai_meta->>'costUsd')::double precision, 0) AS cost_usd,
+    CASE WHEN jsonb_typeof(qr.ai_meta->'costUsd') = 'number'
+      THEN LEAST(GREATEST((qr.ai_meta->>'costUsd')::numeric, 0), 1000000000000::numeric)::double precision
+      ELSE 0::double precision END AS cost_usd,
     qr.id AS sort_id,
     0::bigint AS sort_ord
   FROM question_results qr
   JOIN submissions s ON s.id = qr.submission_id
   JOIN batches b ON b.id = s.batch_id
   WHERE qr.ai_meta IS NOT NULL
+    AND jsonb_typeof(qr.ai_meta) = 'object'
 
   UNION ALL
 
   SELECT
     b.owner_id,
-    'id:' || COALESCE(ex.elem->>'callId', '') AS call_key,
+    CASE
+      WHEN NULLIF(ex.elem->>'callId', '') IS NOT NULL
+        THEN 'id:' || (ex.elem->>'callId')
+      ELSE 'extra:' || qr.id || ':' || ex.ord::text
+    END AS call_key,
     (
-      COALESCE((ex.elem->>'inputTokens')::double precision, 0) +
-      COALESCE((ex.elem->>'outputTokens')::double precision, 0)
+      CASE WHEN jsonb_typeof(ex.elem->'inputTokens') = 'number'
+        THEN LEAST(GREATEST(ROUND((ex.elem->>'inputTokens')::numeric), 0), 9007199254740991)
+        ELSE 0 END
+      +
+      CASE WHEN jsonb_typeof(ex.elem->'outputTokens') = 'number'
+        THEN LEAST(GREATEST(ROUND((ex.elem->>'outputTokens')::numeric), 0), 9007199254740991)
+        ELSE 0 END
     )::bigint AS tokens,
-    COALESCE((ex.elem->>'costUsd')::double precision, 0) AS cost_usd,
+    CASE WHEN jsonb_typeof(ex.elem->'costUsd') = 'number'
+      THEN LEAST(GREATEST((ex.elem->>'costUsd')::numeric, 0), 1000000000000::numeric)::double precision
+      ELSE 0::double precision END AS cost_usd,
     qr.id AS sort_id,
     ex.ord::bigint AS sort_ord
   FROM question_results qr
@@ -428,6 +477,8 @@ raw_calls AS (
     END
   ) WITH ORDINALITY AS ex(elem, ord)
   WHERE qr.ai_meta IS NOT NULL
+    AND jsonb_typeof(qr.ai_meta) = 'object'
+    AND jsonb_typeof(ex.elem) = 'object'
 ),
 deduped AS (
   SELECT DISTINCT ON (call_key)
@@ -440,7 +491,7 @@ deduped AS (
 ai_usage AS (
   SELECT
     owner_id,
-    COALESCE(SUM(tokens), 0)::bigint AS total_tokens,
+    LEAST(COALESCE(SUM(tokens), 0), 9223372036854775807)::bigint AS total_tokens,
     COALESCE(SUM(cost_usd), 0)::double precision AS estimated_cost_usd
   FROM deduped
   GROUP BY owner_id
@@ -462,7 +513,7 @@ LEFT JOIN batch_counts bc ON bc.owner_id = u.id
 LEFT JOIN submission_counts sc ON sc.owner_id = u.id
 LEFT JOIN mistake_counts mc ON mc.owner_id = u.id
 LEFT JOIN ai_usage au ON au.owner_id = u.id
-ORDER BY u.created_at ASC, u.id ASC
+ORDER BY u.id ASC
 `
 
 type ListAdminUsersWithStatsRow struct {

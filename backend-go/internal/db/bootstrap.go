@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
@@ -14,6 +16,21 @@ import (
 )
 
 var usernameRe = regexp.MustCompile(`^[a-z0-9_.-]{3,64}$`)
+
+func utf16Len(s string) (int, bool) {
+	if !utf8.ValidString(s) {
+		return 0, false
+	}
+	units := 0
+	for _, r := range s {
+		rl := utf16.RuneLen(r)
+		if rl < 0 {
+			rl = 1
+		}
+		units += rl
+	}
+	return units, true
+}
 
 // EnsureBootstrapAdmin mirrors apps/api/src/bootstrap.ts:
 // if no active admin exists, creates 'bootstrap-admin' from BOOTSTRAP_ADMIN_USERNAME/PASSWORD.
@@ -33,7 +50,8 @@ func EnsureBootstrapAdmin(ctx context.Context, pool *pgxpool.Pool, username, pas
 	if uname == "" {
 		uname = "admin"
 	}
-	if !usernameRe.MatchString(uname) || len(password) < 12 || len(password) > 256 {
+	pwUnits, pwValid := utf16Len(password)
+	if !usernameRe.MatchString(uname) || !pwValid || pwUnits < 12 || pwUnits > 256 || len(password) > crypto.MaxPasswordBytes {
 		return errors.New("invalid bootstrap admin configuration")
 	}
 	hash, err := crypto.HashPassword(password)
@@ -54,7 +72,7 @@ func EnsureBootstrapAdmin(ctx context.Context, pool *pgxpool.Pool, username, pas
 		AuthVersion:  1,
 		Disabled:     false,
 		Prefs:        []byte(`{"locale":"zh-CN"}`),
-		CreatedAt:    time.Now().UTC(),
+		CreatedAt:    time.Now().UTC().Truncate(time.Millisecond),
 	})
 	if err != nil {
 		return fmt.Errorf("insert bootstrap admin: %w", err)

@@ -55,14 +55,12 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) err
 		engPrivate += row.PrivateCount
 	}
 
+	auxByUser := s.auxUsage.Snapshot()
 	var usage AiUsageTotals
 	for _, row := range aiRows {
-		usage.TotalTokens += row.TotalTokens
-		usage.EstimatedCostUsd += row.EstimatedCostUsd
-	}
-	for _, aux := range s.auxUsage.Snapshot() {
-		usage.TotalTokens += aux.TotalTokens
-		usage.EstimatedCostUsd += aux.EstimatedCostUsd
+		aux := auxByUser[row.OwnerID]
+		usage.TotalTokens += row.TotalTokens + aux.TotalTokens
+		usage.EstimatedCostUsd += row.EstimatedCostUsd + aux.EstimatedCostUsd
 	}
 
 	WriteJSON(w, http.StatusOK, AdminOverviewResponse{
@@ -194,10 +192,53 @@ func (s *Server) handleAdminPatchUser(w http.ResponseWriter, r *http.Request) er
 
 	var saved sqlcgen.User
 	err = db.WithTx(r.Context(), s.pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
-		live, lockErr := q.LockUserByID(r.Context(), targetID)
-		if lockErr != nil {
-			return lockErr
+		// Lock actor and target in ascending ID order to eliminate AB-BA deadlocks and
+		// serialize concurrent mutual admin disablement/demotion races.
+		var liveActor, live sqlcgen.User
+		if actor.ID == targetID {
+			u, lockErr := q.LockUserByID(r.Context(), actor.ID)
+			if lockErr != nil {
+				if db.IsNotFound(lockErr) {
+					return ErrUnauthorized("请登录")
+				}
+				return lockErr
+			}
+			liveActor, live = u, u
+		} else if actor.ID < targetID {
+			a, lockErr := q.LockUserByID(r.Context(), actor.ID)
+			if lockErr != nil {
+				if db.IsNotFound(lockErr) {
+					return ErrUnauthorized("请登录")
+				}
+				return lockErr
+			}
+			t, lockErr := q.LockUserByID(r.Context(), targetID)
+			if lockErr != nil {
+				return lockErr
+			}
+			liveActor, live = a, t
+		} else {
+			t, lockErr := q.LockUserByID(r.Context(), targetID)
+			if lockErr != nil {
+				return lockErr
+			}
+			a, lockErr := q.LockUserByID(r.Context(), actor.ID)
+			if lockErr != nil {
+				if db.IsNotFound(lockErr) {
+					return ErrUnauthorized("请登录")
+				}
+				return lockErr
+			}
+			liveActor, live = a, t
 		}
+
+		if liveActor.Disabled || liveActor.AuthVersion != actor.AuthVersion {
+			return ErrUnauthorized("请登录")
+		}
+		if liveActor.Role != "admin" {
+			return ErrForbidden("没有权限")
+		}
+
 		role := live.Role
 		if body.Role.Set {
 			role = body.Role.Value
@@ -224,6 +265,15 @@ func (s *Server) handleAdminPatchUser(w http.ResponseWriter, r *http.Request) er
 		})
 		if updErr != nil {
 			return updErr
+		}
+		if live.Role == "admin" && !live.Disabled && (role != "admin" || disabled) {
+			activeAdmins, cntErr := q.CountActiveAdmins(r.Context())
+			if cntErr != nil {
+				return cntErr
+			}
+			if activeAdmins < 1 {
+				return ErrConflict("至少需要保留一名启用中的管理员")
+			}
 		}
 		if revoke {
 			if err := q.DeleteAllSessionsByUser(r.Context(), live.ID); err != nil {

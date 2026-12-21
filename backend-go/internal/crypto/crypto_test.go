@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -248,6 +249,20 @@ const input = JSON.parse(process.argv[1]);
 	}
 	if got := SessionID(res.NodeToken); got != res.NodeSessionID {
 		t.Fatalf("Node->Go sessionId mismatch: got %s want %s", got, res.NodeSessionID)
+	}
+}
+
+func TestPasswordMaxBytesProtection(t *testing.T) {
+	tooLong := strings.Repeat("a", MaxPasswordBytes+1)
+	if _, err := HashPassword(tooLong); !errors.Is(err, ErrPasswordTooLong) {
+		t.Fatalf("HashPassword oversized expected ErrPasswordTooLong, got %v", err)
+	}
+	validHash, err := HashPassword("ValidPassword123!")
+	if err != nil {
+		t.Fatalf("HashPassword valid: %v", err)
+	}
+	if ok, err := VerifyPassword(tooLong, validHash); ok || !errors.Is(err, ErrPasswordTooLong) {
+		t.Fatalf("VerifyPassword oversized expected (false, ErrPasswordTooLong), got (%v, %v)", ok, err)
 	}
 }
 

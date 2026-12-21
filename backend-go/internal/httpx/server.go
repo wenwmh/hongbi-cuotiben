@@ -16,45 +16,78 @@ import (
 
 const maxSeenAuxCalls = 10000
 
+// AuxCall describes one runtime auxiliary AI call (or extraCall) to record with callId dedup.
+type AuxCall struct {
+	CallID       string
+	InputTokens  int64
+	OutputTokens int64
+	CostUsd      float64
+}
+
 // AuxUsageTracker records runtime auxiliary AI usage (e.g. mistake hints) with callId dedup,
 // matching auxAiUsageByUser in apps/api/src/index.ts & apps/api/src/admin.ts.
 type AuxUsageTracker struct {
-	mu       sync.RWMutex
-	byUser   map[string]AiUsageTotals
-	seen     map[string]struct{}
-	seenFIFO []string
+	mu        sync.RWMutex
+	byUser    map[string]AiUsageTotals
+	seen      map[string]struct{}
+	seenRing  []string
+	ringHead  int
+	ringCount int
 }
 
 func NewAuxUsageTracker() *AuxUsageTracker {
 	return &AuxUsageTracker{
-		byUser: make(map[string]AiUsageTotals),
-		seen:   make(map[string]struct{}),
+		byUser:   make(map[string]AiUsageTotals),
+		seen:     make(map[string]struct{}),
+		seenRing: make([]string, maxSeenAuxCalls),
 	}
 }
 
-// Record adds a runtime AI call's token and cost metrics for ownerID, deduplicating by callID.
+// Record adds a single runtime AI call's token and cost metrics for ownerID, deduplicating by callID.
 func (t *AuxUsageTracker) Record(ownerID, callID string, inputTokens, outputTokens int64, costUsd float64) {
+	t.RecordCalls(ownerID, AuxCall{
+		CallID:       callID,
+		InputTokens:  inputTokens,
+		OutputTokens: outputTokens,
+		CostUsd:      costUsd,
+	})
+}
+
+// RecordCalls records a primary AI call and any extraCalls for ownerID with bounded FIFO callId dedup.
+func (t *AuxUsageTracker) RecordCalls(ownerID string, primary AuxCall, extraCalls ...AuxCall) {
 	if ownerID == "" {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if callID != "" {
-		key := "id:" + callID
+	t.recordOneLocked(ownerID, primary)
+	for _, ex := range extraCalls {
+		t.recordOneLocked(ownerID, ex)
+	}
+}
+
+func (t *AuxUsageTracker) recordOneLocked(ownerID string, call AuxCall) {
+	if call.CallID != "" {
+		key := "id:" + call.CallID
 		if _, dup := t.seen[key]; dup {
 			return
 		}
-		if len(t.seen) >= maxSeenAuxCalls && len(t.seenFIFO) > 0 {
-			oldest := t.seenFIFO[0]
-			t.seenFIFO = t.seenFIFO[1:]
+		if t.ringCount >= maxSeenAuxCalls {
+			oldest := t.seenRing[t.ringHead]
+			t.seenRing[t.ringHead] = ""
 			delete(t.seen, oldest)
+			t.seenRing[t.ringHead] = key
+			t.ringHead = (t.ringHead + 1) % maxSeenAuxCalls
+		} else {
+			idx := (t.ringHead + t.ringCount) % maxSeenAuxCalls
+			t.seenRing[idx] = key
+			t.ringCount++
 		}
 		t.seen[key] = struct{}{}
-		t.seenFIFO = append(t.seenFIFO, key)
 	}
 	cur := t.byUser[ownerID]
-	cur.TotalTokens += inputTokens + outputTokens
-	cur.EstimatedCostUsd += costUsd
+	cur.TotalTokens += call.InputTokens + call.OutputTokens
+	cur.EstimatedCostUsd += call.CostUsd
 	t.byUser[ownerID] = cur
 }
 
@@ -109,7 +142,7 @@ func NewServer(deps ServerDeps) (*Server, error) {
 	}
 	nowFn := deps.NowFunc
 	if nowFn == nil {
-		nowFn = func() time.Time { return time.Now().UTC() }
+		nowFn = func() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
 	}
 	brandResolver := deps.BrandResolver
 	if brandResolver == nil {

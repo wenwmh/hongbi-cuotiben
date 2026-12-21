@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"testing"
 )
 
@@ -102,5 +103,59 @@ func TestParseTrustProxyRejectsInvalid(t *testing.T) {
 		if err != nil || len(pfx) != 0 {
 			t.Fatalf("expected disabled trust proxy for %q, got %v err=%v", off, pfx, err)
 		}
+	}
+}
+
+func TestNormalizePublicOriginIPv6AndCookieSecureParity(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://[::1]:443", "https://[::1]"},
+		{"http://[2001:DB8::1]:80/path", "http://[2001:db8::1]"},
+		{"https://[::1]:8443", "https://[::1]:8443"},
+		{"http://Example.COM:80", "http://example.com"},
+		{"https://Example.COM:443", "https://example.com"},
+	}
+	for _, tc := range cases {
+		got, err := NormalizePublicOrigin(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("NormalizePublicOrigin(%q) = %q, err=%v; want %q", tc.in, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"http://:80", "https://:443", "ftp://example.com"} {
+		if got, err := NormalizePublicOrigin(bad); err == nil {
+			t.Fatalf("NormalizePublicOrigin(%q) expected error, got %q", bad, got)
+		}
+	}
+
+	// COOKIE_SECURE aligns strictly with Node process.env.COOKIE_SECURE !== 'false'.
+	baseEnv := map[string]string{
+		"DATABASE_URL":       "postgres://u:p@127.0.0.1:5432/db",
+		"KEY_ENCRYPTION_KEY": "abababababababababababababababababababababababababababababababab",
+		"COOKIE_SECURE":      "FALSE",
+		"PG_MAX_CONNS":       "1",
+	}
+	cfg, err := LoadFrom(mapLookup(baseEnv))
+	if err != nil {
+		t.Fatalf("LoadFrom: %v", err)
+	}
+	if !cfg.CookieSecure {
+		t.Fatal("COOKIE_SECURE=FALSE must stay true to match Node strict raw !== 'false'")
+	}
+	if cfg.PGMaxConns < 4 {
+		t.Fatalf("PG_MAX_CONNS lower bound must be >= 4, got %d", cfg.PGMaxConns)
+	}
+
+	// ParseTrustProxy unmaps IPv4-mapped IPv6 addresses and CIDRs.
+	pfxs, err := ParseTrustProxy("::ffff:172.30.0.1, ::ffff:10.0.0.0/120")
+	if err != nil || len(pfxs) != 2 {
+		t.Fatalf("ParseTrustProxy IPv4-mapped IPv6 failed: %v err=%v", pfxs, err)
+	}
+	if !pfxs[0].Contains(netip.MustParseAddr("172.30.0.1")) {
+		t.Fatalf("expected unmapped 172.30.0.1 match in %v", pfxs[0])
+	}
+	if !pfxs[1].Contains(netip.MustParseAddr("10.0.0.42")) {
+		t.Fatalf("expected unmapped 10.0.0.42 match in %v", pfxs[1])
 	}
 }

@@ -34,7 +34,7 @@ func TestLocalFSRoundTripAndNestedAssetsLayout(t *testing.T) {
 	// Stream overwrite atomically
 	streamKey := "pages/paper/p-123/full-1.jpg"
 	streamData := []byte("jpeg-stream-bytes")
-	if err := fs.PutStream(ctx, streamKey, bytes.NewReader(streamData)); err != nil {
+	if err := fs.PutStream(ctx, streamKey, bytes.NewReader(streamData), 1024); err != nil {
 		t.Fatalf("PutStream: %v", err)
 	}
 	gotStream, err := fs.Get(ctx, streamKey, 1024)
@@ -108,5 +108,33 @@ func TestLocalFSRejectsTraversalAndSymlinkEscape(t *testing.T) {
 	}
 	if _, err := fs.Get(ctx, "escapedir/secret.txt", 1024); !errors.Is(err, ErrSymlinkViolation) {
 		t.Fatalf("expected ErrSymlinkViolation for dir symlink, got %v", err)
+	}
+	if err := fs.Put(ctx, "escapedir/pwn.txt", []byte("x")); !errors.Is(err, ErrSymlinkViolation) {
+		t.Fatalf("expected ErrSymlinkViolation for Put through dir symlink, got %v", err)
+	}
+	if err := fs.Put(ctx, "escape.txt", []byte("x")); !errors.Is(err, ErrSymlinkViolation) {
+		t.Fatalf("expected ErrSymlinkViolation for Put over file symlink, got %v", err)
+	}
+
+	// Non-regular target (directory) must be rejected by Get with ErrSymlinkViolation.
+	subDir := filepath.Join(dir, "real_dir")
+	if err := os.Mkdir(subDir, 0o700); err != nil {
+		t.Fatalf("mkdir real_dir: %v", err)
+	}
+	if _, err := fs.Get(ctx, "real_dir", 1024); !errors.Is(err, ErrSymlinkViolation) {
+		t.Fatalf("expected ErrSymlinkViolation when Get targets directory, got %v", err)
+	}
+
+	// PutStream enforces maxBytes and cleans up temporary files on budget violation.
+	oversized := bytes.Repeat([]byte("A"), 2048)
+	if err := fs.PutStream(ctx, "streams/over.bin", bytes.NewReader(oversized), 512); !errors.Is(err, ErrByteBudget) {
+		t.Fatalf("expected ErrByteBudget from PutStream, got %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "streams"))
+	if err != nil {
+		t.Fatalf("readdir streams: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected zero leftover tmp files after PutStream budget failure, found %d", len(entries))
 	}
 }

@@ -112,7 +112,7 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 const insertUserIfAbsent = `-- name: InsertUserIfAbsent :exec
 INSERT INTO users (id, username, role, password_hash, auth_version, disabled, prefs, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-ON CONFLICT (username) DO NOTHING
+ON CONFLICT DO NOTHING
 `
 
 type InsertUserIfAbsentParams struct {

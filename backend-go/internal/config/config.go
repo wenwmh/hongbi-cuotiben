@@ -110,7 +110,7 @@ func LoadFrom(lookup LookupFunc) (*Config, error) {
 	}
 
 	cookieSecure := true
-	if raw, ok := lookup("COOKIE_SECURE"); ok && strings.EqualFold(strings.TrimSpace(raw), "false") {
+	if raw, ok := lookup("COOKIE_SECURE"); ok && raw == "false" {
 		cookieSecure = false
 	}
 
@@ -168,7 +168,7 @@ func LoadFrom(lookup LookupFunc) (*Config, error) {
 		Host:                    host,
 		Port:                    port,
 		DatabaseURL:             dbURL,
-		PGMaxConns:              int32(parseIntDefault(lookup, "PG_MAX_CONNS", 20, 1, 200)),
+		PGMaxConns:              int32(parseIntDefault(lookup, "PG_MAX_CONNS", 20, 4, 200)),
 		PGMinConns:              int32(parseIntDefault(lookup, "PG_MIN_CONNS", 2, 0, 50)),
 		PGStatementTimeoutMs:    parseIntDefault(lookup, "PG_STATEMENT_TIMEOUT_MS", 30000, 500, 600000),
 		PGLockTimeoutMs:         parseIntDefault(lookup, "PG_LOCK_TIMEOUT_MS", 5000, 100, 120000),
@@ -252,9 +252,20 @@ func NormalizePublicOrigin(raw string) (string, error) {
 	if scheme != "http" && scheme != "https" {
 		return "", fmt.Errorf("invalid PUBLIC_ORIGIN protocol: %s", trimmed)
 	}
-	host := strings.ToLower(u.Host)
-	if (scheme == "http" && strings.HasSuffix(host, ":80")) || (scheme == "https" && strings.HasSuffix(host, ":443")) {
-		host = strings.Split(host, ":")[0]
+	hostname := strings.ToLower(u.Hostname())
+	if hostname == "" {
+		return "", fmt.Errorf("invalid PUBLIC_ORIGIN: %s", trimmed)
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	host := hostname
+	if strings.Contains(hostname, ":") {
+		host = "[" + hostname + "]"
+	}
+	if port != "" {
+		host += ":" + port
 	}
 	return scheme + "://" + host, nil
 }
@@ -277,12 +288,20 @@ func ParseTrustProxy(raw string) ([]netip.Prefix, error) {
 			if err != nil || pfx.Bits() < 1 {
 				return nil, errors.New("TRUST_PROXY requires explicit proxy IPs or CIDRs")
 			}
+			if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+				v4Bits := pfx.Bits() - 96
+				if v4Bits < 1 {
+					return nil, errors.New("TRUST_PROXY requires explicit proxy IPs or CIDRs")
+				}
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), v4Bits)
+			}
 			out = append(out, pfx.Masked())
 		} else {
 			addr, err := netip.ParseAddr(item)
 			if err != nil {
 				return nil, errors.New("TRUST_PROXY requires explicit proxy IPs or CIDRs")
 			}
+			addr = addr.Unmap()
 			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
 		}
 	}

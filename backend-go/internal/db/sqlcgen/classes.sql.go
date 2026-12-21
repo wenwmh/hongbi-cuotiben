@@ -69,3 +69,23 @@ func (q *Queries) GetClassByID(ctx context.Context, id string) (Class, error) {
 	)
 	return i, err
 }
+
+const lockClassByIDForKeyShare = `-- name: LockClassByIDForKeyShare :one
+SELECT id, owner_id, name, code, created_at
+FROM classes
+WHERE id = $1
+FOR KEY SHARE
+`
+
+func (q *Queries) LockClassByIDForKeyShare(ctx context.Context, id string) (Class, error) {
+	row := q.db.QueryRow(ctx, lockClassByIDForKeyShare, id)
+	var i Class
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Name,
+		&i.Code,
+		&i.CreatedAt,
+	)
+	return i, err
+}

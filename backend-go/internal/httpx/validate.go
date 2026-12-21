@@ -1,18 +1,12 @@
 package httpx
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"io"
-	"net/http"
 	"regexp"
 	"strings"
-)
+	"unicode/utf16"
+	"unicode/utf8"
 
-const (
-	DefaultJSONBodyLimit int64 = 2 * 1024 * 1024
-	AuthJSONBodyLimit    int64 = 65536
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 )
 
 var (
@@ -21,94 +15,28 @@ var (
 	classCodeRe = regexp.MustCompile(`^\d{6}$`)
 )
 
-// OptionalNullableString distinguishes omitted JSON field, explicit null, and string value.
-type OptionalNullableString struct {
-	Set   bool
-	Value *string
-}
-
-func (o *OptionalNullableString) UnmarshalJSON(data []byte) error {
-	o.Set = true
-	trimmed := bytes.TrimSpace(data)
-	if bytes.Equal(trimmed, []byte("null")) {
-		o.Value = nil
-		return nil
+// UTF16Len returns JavaScript string.length (UTF-16 code unit count) and reports valid UTF-8.
+func UTF16Len(s string) (int, bool) {
+	if !utf8.ValidString(s) {
+		return 0, false
 	}
-	var s string
-	if err := json.Unmarshal(trimmed, &s); err != nil {
-		return err
-	}
-	o.Value = &s
-	return nil
-}
-
-// OptionalString rejects explicit null while distinguishing omitted from string value.
-type OptionalString struct {
-	Set   bool
-	Value string
-}
-
-func (o *OptionalString) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if bytes.Equal(trimmed, []byte("null")) {
-		return errors.New("null not allowed")
-	}
-	var s string
-	if err := json.Unmarshal(trimmed, &s); err != nil {
-		return err
-	}
-	o.Set = true
-	o.Value = s
-	return nil
-}
-
-// OptionalBool rejects explicit null while distinguishing omitted from boolean value.
-type OptionalBool struct {
-	Set   bool
-	Value bool
-}
-
-func (o *OptionalBool) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if bytes.Equal(trimmed, []byte("null")) {
-		return errors.New("null not allowed")
-	}
-	var b bool
-	if err := json.Unmarshal(trimmed, &b); err != nil {
-		return err
-	}
-	o.Set = true
-	o.Value = b
-	return nil
-}
-
-// DecodeStrictJSON enforces maxBytes, strict single JSON object, and rejects unknown fields.
-func DecodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
-	if maxBytes <= 0 {
-		maxBytes = DefaultJSONBodyLimit
-	}
-	limited := http.MaxBytesReader(w, r.Body, maxBytes)
-	raw, err := io.ReadAll(limited)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return maxErr
+	units := 0
+	for _, r := range s {
+		rl := utf16.RuneLen(r)
+		if rl < 0 {
+			rl = 1
 		}
-		return ErrBadRequest("数据校验失败")
+		units += rl
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return ErrBadRequest("数据校验失败")
+	return units, true
+}
+
+func validPasswordLen(s string, minUTF16, maxUTF16 int) bool {
+	if len(s) > crypto.MaxPasswordBytes {
+		return false
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return ErrBadRequest("数据校验失败")
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return ErrBadRequest("数据校验失败")
-	}
-	return nil
+	units, ok := UTF16Len(s)
+	return ok && units >= minUTF16 && units <= maxUTF16
 }
 
 func ValidateID(s string) bool {
@@ -151,7 +79,7 @@ func (req *LoginRequest) Validate() (username, password string, err error) {
 	if !ok {
 		return "", "", ErrBadRequest("数据校验失败")
 	}
-	if len(*req.Password) < 1 || len(*req.Password) > 256 {
+	if !validPasswordLen(*req.Password, 1, 256) {
 		return "", "", ErrBadRequest("数据校验失败")
 	}
 	return u, *req.Password, nil
@@ -173,7 +101,7 @@ func (req *RegisterRequest) Validate(allowInviteField bool) (username, password,
 	if !ok {
 		return "", "", "", "", ErrBadRequest("数据校验失败")
 	}
-	if len(*req.Password) < 12 || len(*req.Password) > 256 {
+	if !validPasswordLen(*req.Password, 12, 256) {
 		return "", "", "", "", ErrBadRequest("数据校验失败")
 	}
 	if req.ClassCode.Set {
@@ -202,10 +130,10 @@ func (req *PasswordPatchRequest) Validate() (oldPass, newPass string, err error)
 	if req.OldPassword == nil || req.NewPassword == nil {
 		return "", "", ErrBadRequest("数据校验失败")
 	}
-	if len(*req.OldPassword) < 1 || len(*req.OldPassword) > 256 {
+	if !validPasswordLen(*req.OldPassword, 1, 256) {
 		return "", "", ErrBadRequest("数据校验失败")
 	}
-	if len(*req.NewPassword) < 12 || len(*req.NewPassword) > 256 {
+	if !validPasswordLen(*req.NewPassword, 12, 256) {
 		return "", "", ErrBadRequest("数据校验失败")
 	}
 	return *req.OldPassword, *req.NewPassword, nil
@@ -228,8 +156,11 @@ type PrefsPatchRequest struct {
 }
 
 func (req *PrefsPatchRequest) Validate() error {
-	if req.Locale.Set && (len(req.Locale.Value) < 1 || len(req.Locale.Value) > 16) {
-		return ErrBadRequest("数据校验失败")
+	if req.Locale.Set {
+		units, ok := UTF16Len(req.Locale.Value)
+		if !ok || units < 1 || units > 16 {
+			return ErrBadRequest("数据校验失败")
+		}
 	}
 	if req.EmbeddingMode.Set && !ValidateEmbeddingMode(req.EmbeddingMode.Value) {
 		return ErrBadRequest("数据校验失败")
@@ -268,7 +199,7 @@ func (req *AdminCreateUserRequest) Validate() (username, password, role string, 
 	if !ok {
 		return "", "", "", ErrBadRequest("数据校验失败")
 	}
-	if len(*req.Password) < 12 || len(*req.Password) > 256 {
+	if !validPasswordLen(*req.Password, 12, 256) {
 		return "", "", "", ErrBadRequest("数据校验失败")
 	}
 	if !ValidateRole(*req.Role) {
@@ -288,7 +219,7 @@ func (req *AdminPatchUserRequest) Validate() error {
 	if req.Role.Set && !ValidateRole(req.Role.Value) {
 		return ErrBadRequest("数据校验失败")
 	}
-	if req.Password.Set && (len(req.Password.Value) < 12 || len(req.Password.Value) > 256) {
+	if req.Password.Set && !validPasswordLen(req.Password.Value, 12, 256) {
 		return ErrBadRequest("数据校验失败")
 	}
 	return nil
