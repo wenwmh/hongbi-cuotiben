@@ -1,0 +1,168 @@
+package pytools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const (
+	defaultTimeout      = 90 * time.Second
+	defaultMaxRespBytes = 16 * 1024 * 1024
+)
+
+// Client communicates with services/py-tools over either TCP HTTP or Unix Domain Socket.
+type Client struct {
+	baseURL      string
+	udsPath      string
+	httpClient   *http.Client
+	maxRespBytes int64
+}
+
+// Config configures the py-tools transport. When UDSPath is non-empty (either "unix:///path"
+// or "/path"), all HTTP requests are sent over the Unix Domain Socket.
+type Config struct {
+	BaseURL      string
+	UDSPath      string
+	Timeout      time.Duration
+	MaxRespBytes int64
+}
+
+// NewClient creates a Client supporting both TCP http://py-tools:8010 and unix:///run/py-tools/py.sock.
+func NewClient(cfg Config) (*Client, error) {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
+	}
+	maxResp := cfg.MaxRespBytes
+	if maxResp <= 0 {
+		maxResp = defaultMaxRespBytes
+	}
+
+	transport := &http.Transport{
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+	}
+
+	uds := strings.TrimSpace(cfg.UDSPath)
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+
+	if uds == "" && strings.HasPrefix(baseURL, "unix://") {
+		uds = baseURL
+		baseURL = ""
+	}
+
+	if uds != "" {
+		sockPath := strings.TrimPrefix(uds, "unix://")
+		if sockPath == "" {
+			return nil, errors.New("empty PY_TOOLS_UDS socket path")
+		}
+		dialer := &net.Dialer{Timeout: 5 * time.Second}
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", sockPath)
+		}
+		baseURL = "http://py-tools"
+		uds = sockPath
+	} else {
+		if baseURL == "" {
+			baseURL = "http://py-tools:8010"
+		}
+		if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+			return nil, fmt.Errorf("invalid PY_TOOLS_URL %q", baseURL)
+		}
+	}
+
+	return &Client{
+		baseURL:      baseURL,
+		udsPath:      uds,
+		maxRespBytes: maxResp,
+		httpClient: &http.Client{
+			Transport: transport,
+			Timeout:   timeout,
+		},
+	}, nil
+}
+
+// UsesUDS reports whether this client communicates via Unix Domain Socket.
+func (c *Client) UsesUDS() bool {
+	return c.udsPath != ""
+}
+
+// Endpoint returns the configured UDS path or TCP base URL for diagnostics.
+func (c *Client) Endpoint() string {
+	if c.udsPath != "" {
+		return "unix://" + c.udsPath
+	}
+	return c.baseURL
+}
+
+// Health calls GET /health on py-tools.
+func (c *Client) Health(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/health", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("py-tools health: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("py-tools health status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// PostJSON sends a JSON payload to path and decodes the JSON response into out.
+func (c *Client) PostJSON(ctx context.Context, path string, in, out any) error {
+	payload, err := json.Marshal(in)
+	if err != nil {
+		return fmt.Errorf("marshal py-tools request: %w", err)
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("py-tools %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxRespBytes+1))
+	if err != nil {
+		return fmt.Errorf("read py-tools %s response: %w", path, err)
+	}
+	if int64(len(body)) > c.maxRespBytes {
+		return fmt.Errorf("py-tools %s response exceeds %d bytes", path, c.maxRespBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("py-tools %s returned HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if out != nil {
+		if err := json.Unmarshal(body, out); err != nil {
+			return fmt.Errorf("decode py-tools %s response: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// Close releases idle connections held by the underlying HTTP transport.
+func (c *Client) Close() {
+	c.httpClient.CloseIdleConnections()
+}

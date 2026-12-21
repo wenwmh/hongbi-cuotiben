@@ -1,0 +1,9 @@
+# Go build artifacts
+/bin/
+/hongbi-core
+*.exe
+*.test
+*.out
+coverage.html
+.env
+.env.local

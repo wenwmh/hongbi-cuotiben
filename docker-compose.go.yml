@@ -1,0 +1,64 @@
+# Overlay compose file for Milestone 0 / Milestone 1 canary coexistence alongside legacy Node api:8082.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.go.yml up -d --build hongbi-core
+services:
+  hongbi-core:
+    build:
+      context: ./backend-go
+      dockerfile: Dockerfile
+    image: hongbi-core:local
+    restart: unless-stopped
+    stop_grace_period: 30s
+    networks: [default, tools, edge]
+    ports:
+      - '127.0.0.1:${GO_PORT:-8083}:8083'
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 256m
+    pids_limit: 128
+    environment:
+      HOST: 0.0.0.0
+      GO_PORT: '8083'
+      PGHOST: postgres
+      PGPORT: '5432'
+      PGUSER: hongbi
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: hongbi
+      PG_MAX_CONNS: ${PG_MAX_CONNS:-20}
+      PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-30000}
+      PG_LOCK_TIMEOUT_MS: ${PG_LOCK_TIMEOUT_MS:-5000}
+      PG_IDLE_IN_TX_TIMEOUT_MS: ${PG_IDLE_IN_TX_TIMEOUT_MS:-15000}
+      KEY_ENCRYPTION_KEY: ${KEY_ENCRYPTION_KEY:?Set KEY_ENCRYPTION_KEY in .env}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-172.30.0.0/24}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-}
+      STORAGE_ROOT: /app/data
+      LOCAL_STORAGE_DIR: /app/data
+      STORAGE_S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_PREFIX: ${STORAGE_S3_PREFIX:-}
+      STORAGE_S3_PATH_STYLE: ${STORAGE_S3_PATH_STYLE:-false}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      PY_TOOLS_URL: ${PY_TOOLS_URL:-http://py-tools:8010}
+      PY_TOOLS_UDS: ${PY_TOOLS_UDS:-}
+      APP_BRAND_NAME: ${APP_BRAND_NAME:-}
+      APP_BRAND_MARK: ${APP_BRAND_MARK:-}
+      APP_BRAND_SLOGAN: ${APP_BRAND_SLOGAN:-}
+      APP_BRAND_SUBTITLE: ${APP_BRAND_SUBTITLE:-}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      TEACHER_INVITE_CODE: ${TEACHER_INVITE_CODE:-}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      RIVER_WORKERS_ENABLED: ${RIVER_WORKERS_ENABLED:-true}
+      RIVER_DEFAULT_CONCURRENCY: ${RIVER_DEFAULT_CONCURRENCY:-3}
+      RIVER_ANCHOR_CONCURRENCY: ${RIVER_ANCHOR_CONCURRENCY:-2}
+    volumes:
+      - assets_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      py-tools:
+        condition: service_healthy
