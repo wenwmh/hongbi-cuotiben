@@ -449,10 +449,8 @@ export function assignmentRoutes(ctx: Context) {
         const oldPaper = await tx.lock('papers', oldAutoDraftId);
         if (isAutoDraftPaper(oldPaper)) {
           shouldCleanupAutoDraft = true;
-          const [oldItems, oldPqs] = await Promise.all([
-            tx.list('paperItems', { paperId: oldAutoDraftId }),
-            tx.list('paperQuestions', { paperId: oldAutoDraftId }),
-          ]);
+          const oldItems = await tx.list('paperItems', { paperId: oldAutoDraftId });
+          const oldPqs = await tx.list('paperQuestions', { paperId: oldAutoDraftId });
           const qids = [
             ...new Set([
               ...oldItems.map((it) => it.questionId),

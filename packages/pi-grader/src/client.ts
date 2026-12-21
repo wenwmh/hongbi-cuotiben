@@ -1942,10 +1942,14 @@ export function modelClient(
       lines.push(`图 ${imgIdx++}：${label}`);
       images.push({ type: 'image', mimeType: p.mimeType ?? 'image/jpeg', data: p.data });
     }
+    const multiPageHint =
+      req.pages.length > 1
+        ? `\n系统页码说明：本窗包含系统页码 [${req.pages.map((p) => p.page).join(', ')}]，填写 page / figure_page 时必须严格使用页标签中的绝对系统页码数字，严禁混淆“图 1/图 2”序号或抄录纸面印刷页脚。`
+        : '';
     const baseIntro = lines.length
       ? hasCustomLabels
-        ? `请按顺序查看以下 ${lines.length} 张图像，完成后调用 submit_result 提交结果：\n${lines.join('\n')}`
-        : `请按顺序查看以下 ${lines.length} 张页面图像，完成后调用 submit_result 提交结果：\n${lines.join('\n')}`
+        ? `请按顺序查看以下 ${lines.length} 张图像，完成后调用 submit_result 提交结果：\n${lines.join('\n')}${multiPageHint}`
+        : `请按顺序查看以下 ${lines.length} 张页面图像，完成后调用 submit_result 提交结果：\n${lines.join('\n')}${multiPageHint}`
       : '请执行任务并通过 submit_result 提交结果。';
     const customUserPrompt = req.userPrompt?.trim();
     const userText = customUserPrompt

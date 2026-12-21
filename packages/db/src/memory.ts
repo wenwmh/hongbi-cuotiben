@@ -30,6 +30,7 @@ const references: Record<string, Entity> = {
   assignmentId: 'assignments',
   classId: 'classes',
   providerId: 'providers',
+  documentPageId: 'documentPages',
 };
 const unique: Partial<Record<Entity, string[][]>> = {
   users: [['username']],
@@ -43,6 +44,7 @@ const unique: Partial<Record<Entity, string[][]>> = {
   assignments: [['batchId']],
   assignmentSubmissions: [['assignmentId', 'studentId'], ['submissionId']],
   mistakes: [['ownerId', 'questionResultId']],
+  documentPages: [['ownerType', 'ownerId', 'pageSetId', 'pageIndex']],
 };
 export class MemoryRepositories implements Repositories {
   private data = new Map<Entity, Map<string, Row>>();
@@ -158,6 +160,8 @@ export class MemoryRepositories implements Repositories {
     if (!this.inTransaction) return this.transaction((tx) => tx.put(k, input));
     const v = entities[k].parse(input) as Entities[K];
     for (const [key, target] of Object.entries(references)) {
+      // documentPages.ownerId is polymorphic ('paper' | 'submission'), not a users FK.
+      if (k === 'documentPages' && key === 'ownerId') continue;
       const foreign = field(v, key);
       if (typeof foreign === 'string' && !this.data.get(target)?.has(foreign))
         throw new Conflict('关联记录不存在');
@@ -200,6 +204,7 @@ export class MemoryRepositories implements Repositories {
     for (const [table, rows] of entries)
       for (const row of [...rows.values()])
         for (const [key, target] of Object.entries(references)) {
+          if (table === 'documentPages' && key === 'ownerId') continue;
           if (k !== target || field(row, key) !== id) continue;
           const nullable =
             ['questionResultId', 'paperQuestionId', 'paperItemId', 'providerId', 'variantOfId'].includes(key) ||

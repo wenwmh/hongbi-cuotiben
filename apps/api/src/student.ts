@@ -29,6 +29,7 @@ import type {
 import { buildAnswerSliceUrl, byOrder, historicalMistake, isAutoDraftPaper, matchingSlot, now, withHistoricalIds } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
 import { parseMultipartUpload, persistStagedUploads } from './multipart-upload.js';
+import { canStudentReadPoolQuestionFigure } from './questions.js';
 import type { Context } from './context.js';
 import {
   bad,
@@ -1039,22 +1040,109 @@ export function studentRoutes(ctx: Context) {
   async function readStudentMistake(studentId: string, id: string) {
     const m = exists(await db.get('mistakes', id));
     if (m.ownerId !== studentId) deny();
-    const rawResult = m.questionResultId ? await db.get('questionResults', m.questionResultId) : undefined;
-    const result = rawResult ? (await withHistoricalIds(db, [rawResult]))[0] : undefined;
-    if (!result) return m;
-    const sub = await db.get('submissions', result.submissionId);
-    if (sub && sub.studentId !== studentId) deny();
-    const batch = sub ? await db.get('batches', sub.batchId) : undefined;
-    const slotId = m.paperQuestionId ?? result.paperQuestionId ?? result.paperItemId;
+    const candidateResultIds = [
+      ...new Set([
+        ...(m.questionResultId ? [m.questionResultId] : []),
+        ...(m.historyResultIds ?? []),
+      ]),
+    ];
+    // Standalone student personal mistake (not linked to any teacher batch submission)
+    if (candidateResultIds.length === 0) return m;
+
+    const rawResults = await listIn(db, 'questionResults', 'id', candidateResultIds);
+    if (rawResults.length === 0) return m;
+    const results = await withHistoricalIds(db, rawResults);
+    const resultById = new Map(results.map((r) => [r.id, r]));
+
+    const subIds = [...new Set(results.map((r) => r.submissionId))];
+    const subs = await listIn(db, 'submissions', 'id', subIds);
+    const subById = new Map(subs.map((s) => [s.id, s]));
+    for (const s of subs) {
+      if (s.studentId !== studentId) deny();
+    }
+    if (subs.length === 0) return m;
+
+    const batchIds = [...new Set(subs.map((s) => s.batchId))];
+    const [batches, assignments, studentAsSubs] = await Promise.all([
+      listIn(db, 'batches', 'id', batchIds),
+      listIn(db, 'assignments', 'batchId', batchIds),
+      db.list('assignmentSubmissions', { studentId }),
+    ]);
+    const batchById = new Map(batches.map((b) => [b.id, b]));
+    const onlineBatchIds = new Set(assignments.map((a) => a.batchId));
+    const returnedSubIds = new Set(
+      studentAsSubs
+        .filter((as) => as.state === 'returned' && as.submissionId)
+        .map((as) => as.submissionId!),
+    );
+
+    const isSubVisible = (s: Submission): boolean => {
+      const batch = batchById.get(s.batchId);
+      if (!batch || !batch.published) return false;
+      if (onlineBatchIds.has(s.batchId)) {
+        return returnedSubIds.has(s.id);
+      }
+      return true;
+    };
+
+    // Prioritize m.questionResultId if still visible, otherwise fall back to the latest still-visible attempt.
+    const orderedCandidates = [
+      ...(m.questionResultId ? [m.questionResultId] : []),
+      ...[...(m.historyResultIds ?? [])].reverse(),
+    ];
+    let visibleChoice: {
+      result: (typeof results)[number];
+      sub: Submission;
+      batch: Batch;
+    } | null = null;
+    for (const rid of orderedCandidates) {
+      const qr = resultById.get(rid);
+      if (!qr) continue;
+      const sub = subById.get(qr.submissionId);
+      if (!sub || !isSubVisible(sub)) continue;
+      const batch = batchById.get(sub.batchId);
+      if (!batch) continue;
+      visibleChoice = { result: qr, sub, batch };
+      break;
+    }
+
+    // All linked batch/assignment attempts on this mistake have been withdrawn or are not returned:
+    // if m.questionId is still legitimately accessible via another published/returned batch (consistent with
+    // GET /questions/:id/figure), return ONLY the authoritative pool question figure (never m.figureImageKey).
+    if (!visibleChoice) {
+      if (
+        m.questionId &&
+        (await canStudentReadPoolQuestionFigure(db, studentId, m.questionId, { excludeMistakeId: m.id }))
+      ) {
+        const poolQ = await db.get('questions', m.questionId);
+        return {
+          ...m,
+          figureImageKey: poolQ?.figureImageKey ?? null,
+        };
+      }
+      return deny();
+    }
+
+    const { result, batch } = visibleChoice;
+    const slotId =
+      (result.id === m.questionResultId ? m.paperQuestionId : null) ??
+      result.paperQuestionId ??
+      result.paperItemId;
     const slot = slotId ? await db.get('paperQuestions', slotId) : undefined;
     const resolvedQid = result.questionId ?? m.questionId;
     const original = resolvedQid ? await db.get('questions', resolvedQid) : undefined;
-    return historicalMistake(
-      m,
-      sub ? result : undefined,
-      batch && slot?.ownerId === batch.ownerId ? slot : undefined,
-      !batch || original?.ownerId === batch.ownerId ? original : undefined,
-    );
+    const validSlot = slot?.ownerId === batch.ownerId ? slot : undefined;
+    const validOriginal = original?.ownerId === batch.ownerId ? original : undefined;
+    const resolved = historicalMistake(m, result, validSlot, validOriginal);
+    // When falling back to a historical visible attempt after a newer attempt was withdrawn,
+    // strictly restrict figureImageKey to the visible attempt's source so a withdrawn batch's crop never leaks.
+    if (result.id !== m.questionResultId) {
+      return {
+        ...resolved,
+        figureImageKey: validSlot?.figureImageKey ?? validOriginal?.figureImageKey ?? null,
+      };
+    }
+    return resolved;
   }
 
   app.get(prefix + '/student/mistakes/:id/figure', { schema: { params: one } }, async (req, reply) => {

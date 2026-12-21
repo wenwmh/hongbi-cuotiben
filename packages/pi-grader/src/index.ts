@@ -6,6 +6,7 @@ export {
   mergeOverlappingAnswerRegions,
   normalizeVisionImage,
   rasterizeSvgToPng,
+  readImageDimensions,
   transcodeRasterForLatex,
 } from '@hongbi/grading-mcp';
 export type {
@@ -21,6 +22,7 @@ export * from './diagram.js';
 export * from './discovery.js';
 export * from './grading.js';
 export * from './paper.js';
+export * from './paperSpatial.js';
 export * from './prompts.js';
 export * from './recheck.js';
 export * from './regionGuardrails.js';

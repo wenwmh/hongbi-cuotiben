@@ -126,6 +126,7 @@ export async function buildApi(opts: ApiOptions) {
     if (e instanceof ProviderRequestError)
       return reply.code(e.status === 429 ? 429 : e.localConfiguration ? 400 : 502).send({ error: e.message });
     if (e instanceof Conflict) return reply.code(409).send({ error: e.message });
+    if (err.code === '55P03') return reply.code(409).send({ error: '资源锁定超时，请稍后重试' });
     if (e instanceof z.ZodError || err.validation) return reply.code(400).send({ error: '数据校验失败' });
     if (err.statusCode === 413 || err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err.code === 'FST_REQ_FILE_TOO_LARGE') {
       return reply
@@ -472,6 +473,23 @@ export async function buildApi(opts: ApiOptions) {
   });
   app.get(prefix + '/admin/users', async (req) => {
     await admin(req);
+    if (db.adminUserStats) {
+      const [users, statsByUser] = await Promise.all([db.list('users'), db.adminUserStats()]);
+      return users.map((a) => {
+        const dbStats = statsByUser.get(a.id);
+        const aux = auxAiUsageByUser.get(a.id);
+        return {
+          ...user.parse(a),
+          stats: {
+            batches: dbStats?.batches ?? 0,
+            submissions: dbStats?.submissions ?? 0,
+            mistakes: dbStats?.mistakes ?? 0,
+            totalTokens: (dbStats?.totalTokens ?? 0) + (aux?.totalTokens ?? 0),
+            estimatedCostUsd: (dbStats?.estimatedCostUsd ?? 0) + (aux?.estimatedCostUsd ?? 0),
+          },
+        };
+      });
+    }
     const [users, batches, submissions, results, mistakes] = await Promise.all([
       db.list('users'),
       db.list('batches'),
@@ -558,7 +576,8 @@ export async function buildApi(opts: ApiOptions) {
       schema: { body: z.strictObject({ data: z.base64().min(4).max(21_000_000) }) },
     },
     async (req) => {
-      await teacher(req);
+      const a = await teacher(req);
+      limitUpload(a.id);
       const buf = Buffer.from(req.body.data, 'base64');
       if (buf.length > 15_000_000) bad('Word 文件不能超过 15 MB');
       try {

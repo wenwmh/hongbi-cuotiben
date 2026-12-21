@@ -127,6 +127,25 @@ export function adminRoutes(ctx: Context, opts: AdminRoutesOptions) {
 
   app.get(prefix + '/admin/overview', { schema: { response: { 200: adminOverview } } }, async (req) => {
     await admin(req);
+    if (db.adminOverviewStats) {
+      const stats = await db.adminOverviewStats();
+      const usage: AiUsageTotals = { totalTokens: 0, estimatedCostUsd: 0 };
+      for (const uid of stats.userIds) {
+        const dbUsage = stats.aiUsageByUser.get(uid);
+        const auxUsage = auxAiUsageByUser.get(uid);
+        if (!dbUsage && !auxUsage) continue;
+        usage.totalTokens += (dbUsage?.totalTokens ?? 0) + (auxUsage?.totalTokens ?? 0);
+        usage.estimatedCostUsd += (dbUsage?.estimatedCostUsd ?? 0) + (auxUsage?.estimatedCostUsd ?? 0);
+      }
+      return {
+        users: stats.users,
+        engines: stats.engines,
+        teaching: stats.teaching,
+        usage,
+        brand: resolveBrandConfig(),
+      };
+    }
+
     const [
       users,
       providers,

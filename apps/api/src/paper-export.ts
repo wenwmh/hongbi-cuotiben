@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { listIn } from '@hongbi/db';
+import type { Repositories } from '@hongbi/db';
 import {
   LoginLimiter,
   sanitizeSvg,
@@ -31,6 +32,8 @@ import {
   type PaperQuestion,
   type PoolQuestion,
   type QuestionPart,
+  type SpatialRegion,
+  type SpatialVerificationStatus,
   type StructuredOption,
 } from '@hongbi/schema';
 import { historicalMistake, isAutoDraftPaper, matchingSlot, withHistoricalIds } from '@hongbi/worker';
@@ -97,7 +100,263 @@ export interface PaperExportPreflightIssue {
   optionKey?: string;
   partId?: string;
   partNo?: string;
+  warningCode?:
+    | 'page_mismatch_warning'
+    | 'overlap_warning'
+    | 'clipped_warning'
+    | 'rejected'
+    | 'tikz_quality_warning';
 }
+
+const TIKZ_MATH_FORBIDDEN_RE = /[\u2460-\u2473\u4e00-\u9fff]/u;
+
+function stripTikzComments(src: string): string {
+  return src
+    .split(/\r?\n/)
+    .map((line) => {
+      let i = 0;
+      while (i < line.length) {
+        const ch = line[i];
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === '%') {
+          return line.slice(0, i);
+        }
+        i += 1;
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+/**
+ * Scans comment-stripped TikZ source for real paired inline math segments (`$...$` and `\(...\)`)
+ * within a single brace/statement scope, respecting `\\` and `\$` escapes so adjacent nodes like
+ * `\node {$A$}; \node {时间(s)}; \node {$B$};` never cross-pair across statements.
+ */
+function hasChineseOrCircledInTikzMath(clean: string): boolean {
+  let braceDepth = 0;
+  let inMath: null | 'dollar' | 'paren' = null;
+  let mathStartDepth = 0;
+  let mathBuf = '';
+
+  for (let i = 0; i < clean.length; ) {
+    const ch = clean[i];
+    if (ch === '\\') {
+      const next = clean[i + 1];
+      if (next === '(' && !inMath) {
+        inMath = 'paren';
+        mathStartDepth = braceDepth;
+        mathBuf = '';
+        i += 2;
+        continue;
+      }
+      if (next === ')' && inMath === 'paren') {
+        if (TIKZ_MATH_FORBIDDEN_RE.test(mathBuf)) return true;
+        inMath = null;
+        mathBuf = '';
+        i += 2;
+        continue;
+      }
+      if (next !== undefined) {
+        if (inMath) mathBuf += ch + next;
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '{') {
+      braceDepth += 1;
+      if (inMath) mathBuf += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '}') {
+      if (inMath && braceDepth === mathStartDepth) {
+        inMath = null;
+        mathBuf = '';
+      }
+      braceDepth = Math.max(0, braceDepth - 1);
+      if (inMath) mathBuf += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === ';' || ch === '\n') {
+      inMath = null;
+      mathBuf = '';
+      i += 1;
+      continue;
+    }
+
+    if (ch === '$') {
+      const isDouble = clean[i + 1] === '$';
+      if (!inMath) {
+        inMath = 'dollar';
+        mathStartDepth = braceDepth;
+        mathBuf = '';
+      } else if (inMath === 'dollar') {
+        if (TIKZ_MATH_FORBIDDEN_RE.test(mathBuf)) return true;
+        inMath = null;
+        mathBuf = '';
+      }
+      i += isDouble ? 2 : 1;
+      continue;
+    }
+
+    if (inMath) mathBuf += ch;
+    i += 1;
+  }
+
+  return false;
+}
+
+/**
+ * Strips the text-label brace block `{...}` of TikZ `\node` / `node` commands while preserving
+ * `at (x,y)` and drawing coordinates so numeric labels like `$A(0, 120)$` are not mistaken for
+ * unnormalized physical drawing coordinates.
+ */
+function stripTikzNodeLabelBraces(clean: string): string {
+  const out: string[] = [];
+  let i = 0;
+  const n = clean.length;
+
+  const isIdentChar = (c: string | undefined) => Boolean(c && /[A-Za-z]/.test(c));
+
+  while (i < n) {
+    // Match `\node` or standalone path `node`
+    let matchedNodeLen = 0;
+    if (clean.startsWith('\\node', i) && !isIdentChar(clean[i + 5])) {
+      matchedNodeLen = 5;
+    } else if (
+      clean.startsWith('node', i) &&
+      !isIdentChar(clean[i + 4]) &&
+      (i === 0 || !isIdentChar(clean[i - 1])) &&
+      clean[i - 1] !== '\\'
+    ) {
+      matchedNodeLen = 4;
+    }
+
+    if (matchedNodeLen === 0) {
+      out.push(clean[i]);
+      i += 1;
+      continue;
+    }
+
+    out.push(clean.slice(i, i + matchedNodeLen));
+    i += matchedNodeLen;
+
+    // Advance past whitespace, `[...]`, `(...)`, `at (...)` until the label `{...}` or `;`
+    while (i < n) {
+      const ch = clean[i];
+      if (ch === ';') break;
+      if (ch === '{') {
+        // Consume balanced `{...}` and emit empty `{}`
+        let depth = 0;
+        while (i < n) {
+          if (clean[i] === '\\' && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (clean[i] === '{') depth += 1;
+          else if (clean[i] === '}') {
+            depth -= 1;
+            if (depth <= 0) {
+              i += 1;
+              break;
+            }
+          }
+          i += 1;
+        }
+        out.push('{}');
+        break;
+      }
+      if (ch === '[') {
+        let depth = 0;
+        const start = i;
+        while (i < n) {
+          if (clean[i] === '\\' && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (clean[i] === '[') depth += 1;
+          else if (clean[i] === ']') {
+            depth -= 1;
+            if (depth <= 0) {
+              i += 1;
+              break;
+            }
+          }
+          i += 1;
+        }
+        out.push(clean.slice(start, i));
+        continue;
+      }
+      out.push(ch);
+      i += 1;
+    }
+  }
+
+  return out.join('');
+}
+
+export function inspectTikzQualityIssue(tikz: string): string | null {
+  const trimmed = tikz.trim();
+  if (!trimmed) return null;
+  const clean = stripTikzComments(trimmed);
+  if (clean.includes('\\begin{tikzpicture}') && !clean.includes('\\end{tikzpicture}')) {
+    return '矢量 TikZ 结构不完整（缺少 \\end{tikzpicture}），建议重绘或改用高清原图导出';
+  }
+  const arcCount = (clean.match(/\barc\s*\(/g) ?? []).length;
+  const hasNode = /\\node\b|\bnode\s*(?:\[|\(|\{)/.test(clean);
+  const hasPieWedge = /\\fill(?:draw)?\b/.test(clean) && /--\s*cycle\b/.test(clean);
+  if (arcCount >= 2 && hasPieWedge && !hasNode) {
+    return '矢量 TikZ 扇形图缺少组别/百分比文字标签，建议核对或改用高清原图导出';
+  }
+  if (hasChineseOrCircledInTikzMath(clean)) {
+    return '矢量 TikZ 数学模式内包含中文或带圈数字，XeLaTeX 导出可能缺字';
+  }
+  const hasDownscale = /(?:x|y)?scale\s*=\s*0?\.\d+/i.test(clean);
+  if (!hasDownscale) {
+    const geomOnly = stripTikzNodeLabelBraces(clean);
+    const coordRe = /\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = coordRe.exec(geomOnly)) !== null) {
+      const x = Math.abs(Number(m[1]));
+      const y = Math.abs(Number(m[2]));
+      if ((Number.isFinite(x) && x > 100) || (Number.isFinite(y) && y > 100)) {
+        return '矢量 TikZ 包含未归一化超大坐标，存在 XeLaTeX 编译尺寸溢出风险';
+      }
+    }
+  }
+  return null;
+}
+
+function formatSpatialWarningReason(status: SpatialVerificationStatus, note: string): string {
+  const detail = note.trim();
+  if (status === 'page_mismatch_warning') {
+    return detail ? `原图疑似错页（${detail}）` : '原图疑似错页，请核对原卷页码并重框';
+  }
+  if (status === 'overlap_warning') {
+    return detail ? `原图裁框疑似重叠（${detail}）` : '原图裁框疑似与同页他题重叠，请核对并重框';
+  }
+  if (status === 'clipped_warning') {
+    return detail ? `原图边缘疑似裁切不全（${detail}）` : '原图边缘疑似裁切不全，请核对并重框';
+  }
+  return detail ? `原图空间校验未通过（${detail}）` : '原图空间校验未通过，请重新框选';
+}
+
+const SPATIAL_WARNING_STATUSES = new Set<SpatialVerificationStatus>([
+  'page_mismatch_warning',
+  'overlap_warning',
+  'clipped_warning',
+  'rejected',
+]);
 
 export interface PaperExportPreflightResult {
   paperId: string;
@@ -488,12 +747,70 @@ export async function inspectPaperExportPreflight(
   storage: StorageAdapter,
   paper: Pick<Paper, 'id' | 'title'>,
   questions: readonly Omit<PaperQuestion, 'embedding'>[],
+  opts?: {
+    db?: Repositories;
+    spatialRegions?: readonly SpatialRegion[];
+  },
 ): Promise<PaperExportPreflightResult> {
   const loadRaster = createRasterLoader(storage);
   const issues: PaperExportPreflightIssue[] = [];
   let rasterFigureCount = 0;
   let vectorFigureCount = 0;
   let hasNonTikzVectorForTex = false;
+
+  const targetIds = [
+    ...new Set(
+      questions.flatMap((q) => [q.id, q.questionId].filter((v): v is string => Boolean(v))),
+    ),
+  ];
+  const paperPageIds = opts?.db
+    ? new Set(
+        (await opts.db.list('documentPages', { ownerType: 'paper', ownerId: paper.id })).map(
+          (dp) => dp.id,
+        ),
+      )
+    : null;
+  const rawSpatialRegions =
+    opts?.spatialRegions ??
+    (opts?.db && targetIds.length > 0
+      ? await listIn(opts.db, 'spatialRegions', 'targetId', targetIds)
+      : []);
+  const spatialRegions = paperPageIds
+    ? rawSpatialRegions.filter((reg) => paperPageIds.has(reg.documentPageId))
+    : rawSpatialRegions;
+  const regionsByTargetId = new Map<string, SpatialRegion[]>();
+  for (const reg of spatialRegions) {
+    const arr = regionsByTargetId.get(reg.targetId) ?? [];
+    arr.push(reg);
+    regionsByTargetId.set(reg.targetId, arr);
+  }
+  const findWarningRegion = (
+    q: Omit<PaperQuestion, 'embedding'>,
+    targetType: SpatialRegion['targetType'],
+    subKeys: readonly string[],
+    currentImageKey: string | null | undefined,
+  ): SpatialRegion | undefined => {
+    if (!currentImageKey) return undefined;
+    const slotRegions = regionsByTargetId.get(q.id) ?? [];
+    const legacyPoolRegions =
+      q.questionId && q.questionId !== q.id ? (regionsByTargetId.get(q.questionId) ?? []) : [];
+    const candidates = [...slotRegions, ...legacyPoolRegions];
+    const keySet = new Set(subKeys);
+    return candidates
+      .filter(
+        (r) =>
+          r.targetType === targetType &&
+          keySet.has(r.subKey) &&
+          SPATIAL_WARNING_STATUSES.has(r.verificationStatus) &&
+          (!r.cropImageKey || r.cropImageKey === currentImageKey),
+      )
+      .sort((a, b) => {
+        const aSlot = a.targetId === q.id ? 1 : 0;
+        const bSlot = b.targetId === q.id ? 1 : 0;
+        if (aSlot !== bSlot) return bSlot - aSlot;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      })[0];
+  };
 
   for (const q of questions) {
     const mainRaster = q.figureImageKey ? await loadRaster(q.figureImageKey) : null;
@@ -614,6 +931,76 @@ export async function inspectPaperExportPreflight(
       }
     }
 
+    // 2b) 检查题干原图空间溯源告警（错页/重叠/裁切不全）与 TikZ 质量门禁
+    const usesTikzForTex =
+      hasMainTikz &&
+      !(q.figureMode === 'image' && hasMainRaster) &&
+      (q.figureMode === 'svg' || MATH_VECTOR_KINDS.has(q.figureKind ?? 'none') || !hasMainRaster);
+    const usesMainVector =
+      !(q.figureMode === 'image' && hasMainRaster) &&
+      (usesTikzForTex ||
+        (hasMainSvg &&
+          (q.figureMode === 'svg' || MATH_VECTOR_KINDS.has(q.figureKind ?? 'none') || !hasMainRaster)));
+    const stemWarnRegion =
+      hasMainRaster && !usesMainVector
+        ? findWarningRegion(q, 'question_stem_figure', [''], q.figureImageKey)
+        : undefined;
+    if (stemWarnRegion && SPATIAL_WARNING_STATUSES.has(stemWarnRegion.verificationStatus)) {
+      issues.push({
+        paperQuestionId: q.id,
+        questionId: q.questionId ?? null,
+        no: q.no,
+        orderIndex: q.orderIndex,
+        reason: formatSpatialWarningReason(
+          stemWarnRegion.verificationStatus,
+          stemWarnRegion.verificationNote,
+        ),
+        target: 'stem',
+        warningCode: stemWarnRegion.verificationStatus as PaperExportPreflightIssue['warningCode'],
+      });
+    }
+    if (usesTikzForTex && q.figureTikz) {
+      const tikzIssue = inspectTikzQualityIssue(q.figureTikz);
+      if (tikzIssue) {
+        issues.push({
+          paperQuestionId: q.id,
+          questionId: q.questionId ?? null,
+          no: q.no,
+          orderIndex: q.orderIndex,
+          reason: tikzIssue,
+          target: 'stem',
+          warningCode: 'tikz_quality_warning',
+        });
+      }
+    }
+
+    // 2c) 检查分选项原图空间溯源告警（仅在导出实际使用该选项光栅原图时告警）
+    const preferOriginalOpts = shouldPreferOriginalForOptions(
+      orderedOpts,
+      q.figureMode ?? 'auto',
+      q.figureKind ?? 'none',
+    );
+    for (const { opt, hasRaster, hasSvg } of optPresence) {
+      if (!hasRaster || (!preferOriginalOpts && hasSvg)) continue;
+      const normKey = opt.key.trim().toUpperCase();
+      const optWarnRegion = findWarningRegion(q, 'option_figure', [normKey], opt.figureImageKey);
+      if (optWarnRegion && SPATIAL_WARNING_STATUSES.has(optWarnRegion.verificationStatus)) {
+        issues.push({
+          paperQuestionId: q.id,
+          questionId: q.questionId ?? null,
+          no: q.no,
+          orderIndex: q.orderIndex,
+          reason: `选项 ${normKey} ${formatSpatialWarningReason(
+            optWarnRegion.verificationStatus,
+            optWarnRegion.verificationNote,
+          )}`,
+          target: 'option',
+          optionKey: normKey,
+          warningCode: optWarnRegion.verificationStatus as PaperExportPreflightIssue['warningCode'],
+        });
+      }
+    }
+
     // 3) 检查复合题 parts[] 小问配图与小问分选项配图
     for (const part of q.parts ?? []) {
       const partLabel = formatExportPartNo(part.partNo);
@@ -710,6 +1097,67 @@ export async function inspectPaperExportPreflight(
           partId: part.id,
           partNo: part.partNo,
         });
+      }
+      const usesPartVector =
+        hasPartSvg &&
+        !(q.figureMode === 'image' && hasPartRaster) &&
+        (q.figureMode === 'svg' || MATH_VECTOR_KINDS.has(q.figureKind ?? 'none') || !hasPartRaster);
+      if (hasPartRaster && !usesPartVector) {
+        const partWarnRegion = findWarningRegion(
+          q,
+          'part_figure',
+          [part.id, normalizeQuestionNo(part.partNo)],
+          part.figureImageKey,
+        );
+        if (partWarnRegion && SPATIAL_WARNING_STATUSES.has(partWarnRegion.verificationStatus)) {
+          issues.push({
+            paperQuestionId: q.id,
+            questionId: q.questionId ?? null,
+            no: q.no,
+            orderIndex: q.orderIndex,
+            reason: `${partLabel} ${formatSpatialWarningReason(
+              partWarnRegion.verificationStatus,
+              partWarnRegion.verificationNote,
+            )}`,
+            target: 'part',
+            partId: part.id,
+            partNo: part.partNo,
+            warningCode: partWarnRegion.verificationStatus as PaperExportPreflightIssue['warningCode'],
+          });
+        }
+      }
+
+      const preferOriginalPartOpts = shouldPreferOriginalForOptions(
+        partOpts,
+        q.figureMode ?? 'auto',
+        q.figureKind ?? 'none',
+      );
+      for (const { opt, hasRaster, hasSvg } of partOptPresence) {
+        if (!hasRaster || (!preferOriginalPartOpts && hasSvg)) continue;
+        const normKey = opt.key.trim().toUpperCase();
+        const partOptWarnRegion = findWarningRegion(
+          q,
+          'part_option_figure',
+          [`${part.id}:${normKey}`],
+          opt.figureImageKey,
+        );
+        if (partOptWarnRegion && SPATIAL_WARNING_STATUSES.has(partOptWarnRegion.verificationStatus)) {
+          issues.push({
+            paperQuestionId: q.id,
+            questionId: q.questionId ?? null,
+            no: q.no,
+            orderIndex: q.orderIndex,
+            reason: `${partLabel} 选项 ${normKey} ${formatSpatialWarningReason(
+              partOptWarnRegion.verificationStatus,
+              partOptWarnRegion.verificationNote,
+            )}`,
+            target: 'part_option',
+            optionKey: normKey,
+            partId: part.id,
+            partNo: part.partNo,
+            warningCode: partOptWarnRegion.verificationStatus as PaperExportPreflightIssue['warningCode'],
+          });
+        }
       }
     }
   }

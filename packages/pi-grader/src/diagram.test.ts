@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import {
+  composeDiagramSpecPrompt,
   extractPaper,
   synthesizeQuestionDiagram,
   type AskModel,
@@ -10,8 +11,36 @@ const CLEAN_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 280" width="360" height="280"><line x1="20" y1="240" x2="340" y2="240" stroke="#0F172A" stroke-width="1.6" /></svg>';
 const CLEAN_TIKZ = '\\begin{tikzpicture}\n  \\draw (0,0) -- (3,0);\n\\end{tikzpicture}';
 
-it('compiles a valid stage-1 existingSpec directly without extra model calls', async () => {
-  const ask = vi.fn<AskModel>();
+const VALID_GEO_SPEC = {
+  kind: 'geometry',
+  points: [
+    { id: 'A', op: 'coords', x: 0, y: 4 },
+    { id: 'B', op: 'coords', x: -3, y: 0 },
+    { id: 'C', op: 'coords', x: 3, y: 0 },
+  ],
+  segments: [
+    { a: 'A', b: 'B' },
+    { a: 'A', b: 'C' },
+    { a: 'B', b: 'C' },
+  ],
+};
+
+it('always enters Stage 2 with reference crop and full grammar contract instead of short-circuiting on blind Stage-1 spec', async () => {
+  const blindStage1Spec = {
+    kind: 'geometry',
+    points: [
+      { id: 'O', op: 'coords', x: 0, y: 0 },
+      { id: 'P', op: 'coords', x: 0, y: 0 },
+    ],
+  };
+  const loadReferenceImage = vi.fn(async () => ({ page: 2, data: 'cmVmLWNyb3A=' }));
+  const ask = vi.fn<AskModel>(async (req) => {
+    expect(req.pages).toEqual([{ page: 2, data: 'cmVmLWNyb3A=' }]);
+    expect(req.system).toContain('【数理矢量图声明式规格生成契约】');
+    expect(req.system).toContain('尺规作图');
+    expect(req.system).toContain('"supported": false');
+    return { supported: true, spec: VALID_GEO_SPEC };
+  });
   const renderDiagram = vi.fn<RenderDiagramFn>(async () => ({
     svg: CLEAN_SVG,
     tikz: CLEAN_TIKZ,
@@ -19,42 +48,30 @@ it('compiles a valid stage-1 existingSpec directly without extra model calls', a
     height: 280,
   }));
 
-  const existingSpec = {
-    kind: 'geometry',
-    points: [
-      { id: 'A', op: 'coords', x: 0, y: 4 },
-      { id: 'B', op: 'coords', x: -3, y: 0 },
-      { id: 'C', op: 'coords', x: 3, y: 0 },
-    ],
-    segments: [
-      { a: 'A', b: 'B' },
-      { a: 'A', b: 'C' },
-      { a: 'B', b: 'C' },
-    ],
-  };
-
   const res = await synthesizeQuestionDiagram({
     ask,
     renderDiagram,
     stemLatex: '在等腰三角形 $ABC$ 中，$AB = AC$。',
     figureKind: 'geometry',
-    existingSpec,
+    existingSpec: blindStage1Spec,
+    loadReferenceImage,
   });
 
-  expect(ask).not.toHaveBeenCalled();
+  expect(loadReferenceImage).toHaveBeenCalledTimes(1);
+  expect(ask).toHaveBeenCalledTimes(1);
   expect(renderDiagram).toHaveBeenCalledTimes(1);
-  expect(renderDiagram).toHaveBeenCalledWith(existingSpec, expect.any(AbortSignal));
+  expect(renderDiagram).toHaveBeenCalledWith(VALID_GEO_SPEC, expect.any(AbortSignal));
   expect(res).toMatchObject({
     figureMode: 'svg',
     figureTikz: CLEAN_TIKZ,
-    diagramSpec: existingSpec,
+    diagramSpec: VALID_GEO_SPEC,
     attempts: 1,
   });
   expect(res?.figureSvg).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
   expect(res?.figureSvg).toContain('<line');
 });
 
-it('self-heals once when stage-1 existingSpec triggers a 422 geometry error', async () => {
+it('self-heals once in Stage 2 when initial synthesized spec triggers a 422 geometry error', async () => {
   const brokenSpec = {
     kind: 'geometry',
     points: [
@@ -78,10 +95,15 @@ it('self-heals once when stage-1 existingSpec triggers a 422 geometry error', as
     ],
   };
 
+  let calls = 0;
   const ask = vi.fn<AskModel>(async (req) => {
+    calls += 1;
+    expect(req.pages).toHaveLength(1);
+    if (calls === 1) {
+      return { spec: brokenSpec };
+    }
     expect(req.system).toContain("undefined point 'D'");
     expect(req.userPrompt).toContain("undefined point 'D'");
-    expect(req.pages).toHaveLength(1);
     return { spec: fixedSpec };
   });
 
@@ -101,11 +123,10 @@ it('self-heals once when stage-1 existingSpec triggers a 422 geometry error', as
     renderDiagram,
     stemLatex: '如图，等腰 $\\triangle ABC$ 中 $AD$ 平分 $\\angle BAC$，在 $AB$ 上取 $AE = AD$。',
     figureKind: 'geometry',
-    existingSpec: brokenSpec,
     referenceImage: { page: 1, data: 'cmVmLWltZw==' },
   });
 
-  expect(ask).toHaveBeenCalledTimes(1);
+  expect(ask).toHaveBeenCalledTimes(2);
   expect(renderDiagram).toHaveBeenCalledTimes(2);
   expect(res).toMatchObject({
     figureMode: 'svg',
@@ -150,7 +171,6 @@ it('synthesizes from scratch without existingSpec and retries once on 422, degra
   expect(recovered?.figureMode).toBe('svg');
   expect(recovered?.attempts).toBe(2);
 
-  // If every attempt fails 422, gracefully returns null without throwing
   const alwaysFailRender = vi.fn<RenderDiagramFn>(async () => {
     throw Object.assign(new Error('GeometryError: parallel lines'), { status: 422 });
   });
@@ -166,6 +186,50 @@ it('synthesizes from scratch without existingSpec and retries once on 422, degra
   expect(failed).toBeNull();
   expect(alwaysReturnSpec).toHaveBeenCalledTimes(2);
   expect(alwaysFailRender).toHaveBeenCalledTimes(2);
+});
+
+it('cleanly falls back to original image without retries on active rejection {supported: false} or UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE', async () => {
+  const renderDiagram = vi.fn<RenderDiagramFn>();
+  const askReject = vi.fn<AskModel>(async () => ({
+    supported: false,
+    reason: '原题含箱线图与扇形图双联组合统计图，超出矢量编译器支持范围',
+  }));
+
+  const rejectedRes = await synthesizeQuestionDiagram({
+    ask: askReject,
+    renderDiagram,
+    stemLatex: '如图给出某班成绩的箱线图与扇形统计图，回答下列问题。',
+    figureKind: 'chart',
+    referenceImage: { page: 2, data: 'Y2hhcnQ=' },
+  });
+  expect(rejectedRes).toBeNull();
+  expect(askReject).toHaveBeenCalledTimes(1);
+  expect(renderDiagram).not.toHaveBeenCalled();
+
+  const askUnsupported422 = vi.fn<AskModel>(async () => ({
+    spec: { kind: 'chart', chart_type: 'box_plot' },
+  }));
+  const renderUnsupported = vi.fn<RenderDiagramFn>(async () => {
+    throw Object.assign(
+      new Error('py-tools /diagram/render HTTP 422: UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE: box_plot unsupported'),
+      { status: 422, code: 'UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE' },
+    );
+  });
+  const fallbackRes = await synthesizeQuestionDiagram({
+    ask: askUnsupported422,
+    renderDiagram: renderUnsupported,
+    stemLatex: '如图为箱线图。',
+    figureKind: 'chart',
+  });
+  expect(fallbackRes).toBeNull();
+  expect(askUnsupported422).toHaveBeenCalledTimes(1);
+  expect(renderUnsupported).toHaveBeenCalledTimes(1);
+
+  const prompt = composeDiagramSpecPrompt({ figureKind: 'geometry' });
+  expect(prompt).toContain('"supported": false');
+  expect(prompt).toContain('箱线图');
+  expect(prompt).toContain('尺规作图');
+  expect(prompt).toContain('严禁提前画出');
 });
 
 it('skips synthesis for illustration/none figures and propagates AbortSignal', async () => {
@@ -207,7 +271,7 @@ it('skips synthesis for illustration/none figures and propagates AbortSignal', a
   ).rejects.toThrow();
 });
 
-it('extractPaper compiles geometry specs into clean vector SVG (figureMode=svg) while keeping illustrations as image', async () => {
+it('extractPaper compiles geometry specs via Stage 2 with reference crop into clean vector SVG while keeping illustrations as image', async () => {
   const renderDiagram = vi.fn<RenderDiagramFn>(async () => ({
     svg: CLEAN_SVG,
     tikz: CLEAN_TIKZ,
@@ -223,52 +287,44 @@ it('extractPaper compiles geometry specs into clean vector SVG (figureMode=svg) 
     pages: [{ page: 1, data: 'cGFnZTE=' }],
     renderDiagram,
     cropReferenceImage,
-    ask: async () => ({
-      questions: [
-        {
-          no: '2',
-          kind: 'choice',
-          maxScore: 3,
-          stemLatex: '下列二十四节气图标中，是轴对称图形的是（ ）（图中给出 A、B、C、D 四幅圆形图案。）',
-          optionsJson: ['A', 'B', 'C', 'D'],
-          answerLatex: 'B',
-          analysisLatex: 'B 图案沿竖直中轴对称。',
-          figureKind: 'illustration',
-          figure_bbox: [100, 180, 880, 360],
-          figure_page: 1,
-        },
-        {
-          no: '21',
-          kind: 'written',
-          maxScore: 6,
-          stemLatex: '如图，在 $\\triangle ABC$ 中，$AB = AC$，$AD$ 平分 $\\angle BAC$。',
-          parts: [
-            { partNo: '(1)', kind: 'written', maxScore: 3, stemLatex: '求证：$AD \\perp BC$；' },
-            { partNo: '(2)', kind: 'written', maxScore: 3, stemLatex: '求证：$DE = DF$。' },
-          ],
-          figureKind: 'geometry',
-          diagramSpec: {
-            kind: 'geometry',
-            points: [
-              { id: 'A', op: 'coords', x: 0, y: 4 },
-              { id: 'B', op: 'coords', x: -3, y: 0 },
-              { id: 'C', op: 'coords', x: 3, y: 0 },
-            ],
-            segments: [
-              { a: 'A', b: 'B' },
-              { a: 'A', b: 'C' },
-              { a: 'B', b: 'C' },
-            ],
+    ask: async (req) => {
+      if (req.userPrompt) {
+        return { supported: true, spec: VALID_GEO_SPEC };
+      }
+      return {
+        questions: [
+          {
+            no: '2',
+            kind: 'choice',
+            maxScore: 3,
+            stemLatex: '下列二十四节气图标中，是轴对称图形的是（ ）（图中给出 A、B、C、D 四幅圆形图案。）',
+            optionsJson: ['A', 'B', 'C', 'D'],
+            answerLatex: 'B',
+            analysisLatex: 'B 图案沿竖直中轴对称。',
+            figureKind: 'illustration',
+            figure_bbox: [100, 180, 880, 360],
+            figure_page: 1,
           },
-          figure_bbox: [500, 420, 900, 740],
-          figure_page: 1,
-        },
-      ],
-    }),
+          {
+            no: '21',
+            kind: 'written',
+            maxScore: 6,
+            stemLatex: '如图，在 $\\triangle ABC$ 中，$AB = AC$，$AD$ 平分 $\\angle BAC$。',
+            parts: [
+              { partNo: '(1)', kind: 'written', maxScore: 3, stemLatex: '求证：$AD \\perp BC$；' },
+              { partNo: '(2)', kind: 'written', maxScore: 3, stemLatex: '求证：$DE = DF$。' },
+            ],
+            figureKind: 'geometry',
+            diagramSpec: null,
+            figure_bbox: [500, 420, 900, 740],
+            figure_page: 1,
+          },
+        ],
+      };
+    },
   });
 
   expect(extracted).toHaveLength(2);
-  // Q2: illustration keeps figureMode='image', strips narration & shell options
   expect(extracted[0]).toMatchObject({
     no: '2',
     stemLatex: '下列二十四节气图标中，是轴对称图形的是（ ）',
@@ -285,10 +341,9 @@ it('extractPaper compiles geometry specs into clean vector SVG (figureMode=svg) 
     { key: 'D', contentLatex: '', figureSvg: null, figureImageKey: null },
   ]);
 
-  // Q21: geometry compiles via renderDiagram and wins figureMode='svg' over dirty crop
+  // Q21 enters Stage 2 with reference crop + full grammar contract and compiles via renderDiagram
+  expect(cropReferenceImage).toHaveBeenCalledTimes(1);
   expect(renderDiagram).toHaveBeenCalledTimes(1);
-  // Stage 1 existingSpec compiled cleanly on first try -> lazy cropReferenceImage MUST NOT be called!
-  expect(cropReferenceImage).not.toHaveBeenCalled();
   expect(extracted[1]).toMatchObject({
     no: '21',
     maxScore: 6,
@@ -300,8 +355,8 @@ it('extractPaper compiles geometry specs into clean vector SVG (figureMode=svg) 
   expect(extracted[1].parts).toHaveLength(2);
 });
 
-it('stops immediately without wasting LLM tokens on 503/500/network renderDiagram errors', async () => {
-  const ask = vi.fn<AskModel>();
+it('stops immediately without retrying Stage 2 LLM on 503/500/network renderDiagram errors', async () => {
+  const ask = vi.fn<AskModel>(async () => ({ spec: VALID_GEO_SPEC }));
   const loadReferenceImage = vi.fn(async () => ({ page: 1, data: 'Y3JvcA==' }));
   const render503 = vi.fn<RenderDiagramFn>(async () => {
     throw Object.assign(new Error('py-tools /diagram/render HTTP 503: queue full'), { status: 503 });
@@ -312,14 +367,13 @@ it('stops immediately without wasting LLM tokens on 503/500/network renderDiagra
     renderDiagram: render503,
     stemLatex: '几何题',
     figureKind: 'geometry',
-    existingSpec: { kind: 'geometry', points: [{ id: 'A', op: 'coords', x: 0, y: 0 }] },
     loadReferenceImage,
   });
 
   expect(res).toBeNull();
+  expect(ask).toHaveBeenCalledTimes(1);
   expect(render503).toHaveBeenCalledTimes(1);
-  expect(ask).not.toHaveBeenCalled();
-  expect(loadReferenceImage).not.toHaveBeenCalled();
+  expect(loadReferenceImage).toHaveBeenCalledTimes(1);
 });
 
 it('extractPaper Stage 2 runs with bounded concurrency (<=3), reports progress per diagram, isolates failures, and resets figureMode on fallback', async () => {
@@ -344,8 +398,7 @@ it('extractPaper Stage 2 runs with bounded concurrency (<=3), reports progress p
     maxScore: 6,
     stemLatex: `第 ${no} 题几何证明`,
     figureKind: 'geometry' as const,
-    figureSvg: fail ? CLEAN_SVG : null, // Stage 1 hand-wrote an SVG on failing Q
-    diagramSpec: { kind: 'geometry', points: [{ id: 'A', x: 0, y: 0 }], ...(fail ? { fail: true } : {}) },
+    figureSvg: fail ? CLEAN_SVG : null,
     figure_bbox: [100, 100, 500, 500] as [number, number, number, number],
     figure_page: 1,
   });
@@ -356,15 +409,27 @@ it('extractPaper Stage 2 runs with bounded concurrency (<=3), reports progress p
     progress: async (msg) => {
       progressNotes.push(msg);
     },
-    ask: async () => ({
-      questions: [
-        makeGeoQ('1'),
-        makeGeoQ('2'),
-        makeGeoQ('3'),
-        makeGeoQ('4'),
-        makeGeoQ('5', true), // Fails Stage 2 -> must NOT crash whole paper, must reset figureMode='auto'
-      ],
-    }),
+    ask: async (req) => {
+      if (req.userPrompt) {
+        const shouldFail = req.userPrompt.includes('第 5 题');
+        return {
+          spec: {
+            kind: 'geometry',
+            points: [{ id: 'A', op: 'coords', x: 0, y: 0 }],
+            ...(shouldFail ? { fail: true } : {}),
+          },
+        };
+      }
+      return {
+        questions: [
+          makeGeoQ('1'),
+          makeGeoQ('2'),
+          makeGeoQ('3'),
+          makeGeoQ('4'),
+          makeGeoQ('5', true),
+        ],
+      };
+    },
   });
 
   expect(extracted).toHaveLength(5);
@@ -373,6 +438,5 @@ it('extractPaper Stage 2 runs with bounded concurrency (<=3), reports progress p
   expect(progressNotes.filter((m) => m.startsWith('正在绘制矢量配图（'))).toHaveLength(5);
   expect(progressNotes).toContain('正在绘制矢量配图（5/5）');
   expect(extracted[0].figureMode).toBe('svg');
-  // Q5 failed Stage 2 while having figureBbox -> figureMode reset to 'auto' instead of staying locked on 'svg'
   expect(extracted[4].figureMode).toBe('auto');
 });

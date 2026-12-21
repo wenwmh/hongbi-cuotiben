@@ -47,6 +47,19 @@ function getOrientedDimensions(meta: sharp.Metadata): { width: number; height: n
   return { width: rawW, height: rawH };
 }
 
+export async function readImageDimensions(
+  buffer: Buffer,
+): Promise<{ width: number; height: number } | null> {
+  try {
+    const meta = await sharp(buffer, { limitInputPixels: MAX_SHARP_INPUT_PIXELS }).metadata();
+    const dims = getOrientedDimensions(meta);
+    if (dims.width > 0 && dims.height > 0) return dims;
+  } catch {
+    // ignore corrupt/non-image stubs
+  }
+  return null;
+}
+
 /**
  * 通用视觉图片规范化工具：
  * - 自动按 EXIF 旋转扶正并铺白底去透明通道；
@@ -83,26 +96,59 @@ export interface TranscodedLatexRaster {
 export const EXPORT_FIGURE_MAX_INPUT_PIXELS = 36_000_000;
 export const EXPORT_FIGURE_MAX_EDGE = 2400;
 
+const LATEX_SAFE_COLOR_SPACES = new Set(['srgb', 'b-w', 'rgb16', 'grey16']);
+
 /**
  * 将栅格图规范化为 XeLaTeX \includegraphics 原生支持的 PNG / JPEG：
- * - 已是 PNG 或 JPEG 时零损耗直通；
- * - WebP 等其他格式通过 sharp 扶正铺白底并限制输入像素与输出最大边后转为标准 PNG。
+ * - 对所有光栅图（含 JPEG / PNG）检查 EXIF Orientation 旋转标记与色彩空间（如 CMYK）；
+ * - 已是无旋转且为 sRGB/灰度的 PNG / JPEG 时零损耗直通；
+ * - 含 EXIF 旋转、CMYK 色彩空间或 WebP 等其他格式时，统一经 sharp 自动扶正、转 sRGB、铺白底并限边导出。
  */
 export async function transcodeRasterForLatex(buffer: Buffer): Promise<TranscodedLatexRaster> {
-  if (
+  const isPng =
     buffer.length >= 4 &&
     buffer[0] === 0x89 &&
     buffer[1] === 0x50 &&
     buffer[2] === 0x4e &&
-    buffer[3] === 0x47
-  ) {
-    return { buffer, ext: 'png', mime: 'image/png' };
+    buffer[3] === 0x47;
+  const isJpeg =
+    buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+
+  if (isPng || isJpeg) {
+    let meta: sharp.Metadata | null = null;
+    try {
+      meta = await sharp(buffer, { limitInputPixels: EXPORT_FIGURE_MAX_INPUT_PIXELS }).metadata();
+    } catch {
+      meta = null;
+    }
+    const needsOrientationFix = Boolean(meta?.orientation && meta.orientation !== 1);
+    const needsColorFix = Boolean(meta?.space && !LATEX_SAFE_COLOR_SPACES.has(meta.space));
+    if (!needsOrientationFix && !needsColorFix) {
+      return isPng
+        ? { buffer, ext: 'png', mime: 'image/png' }
+        : { buffer, ext: 'jpg', mime: 'image/jpeg' };
+    }
+    const pipeline = sharp(buffer, { limitInputPixels: EXPORT_FIGURE_MAX_INPUT_PIXELS })
+      .rotate()
+      .toColorspace('srgb')
+      .flatten({ background: '#ffffff' })
+      .resize({
+        width: EXPORT_FIGURE_MAX_EDGE,
+        height: EXPORT_FIGURE_MAX_EDGE,
+        fit: 'inside',
+        withoutEnlargement: true,
+      });
+    if (isJpeg) {
+      const jpgBuffer = await pipeline.jpeg({ quality: 92 }).toBuffer();
+      return { buffer: jpgBuffer, ext: 'jpg', mime: 'image/jpeg' };
+    }
+    const pngBuffer = await pipeline.png().toBuffer();
+    return { buffer: pngBuffer, ext: 'png', mime: 'image/png' };
   }
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-    return { buffer, ext: 'jpg', mime: 'image/jpeg' };
-  }
+
   const pngBuffer = await sharp(buffer, { limitInputPixels: EXPORT_FIGURE_MAX_INPUT_PIXELS })
     .rotate()
+    .toColorspace('srgb')
     .flatten({ background: '#ffffff' })
     .resize({
       width: EXPORT_FIGURE_MAX_EDGE,

@@ -18,6 +18,7 @@ const MIGRATIONS = [
   '0012_paper_figure_and_ssot',
   '0013_question_pool_and_composite_schema',
   '0014_provider_max_thinking',
+  '0015_spatial_provenance_and_indexes',
 ] as const;
 const KNOWN_MIGRATIONS = new Set<string>(MIGRATIONS);
 
@@ -38,6 +39,7 @@ export async function migrate(url: string | pg.ClientConfig) {
   const client = new pg.Client(typeof url === 'string' ? { connectionString: url } : url);
   await client.connect();
   try {
+    await client.query("SET lock_timeout = '0'; SET statement_timeout = '0'");
     await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(44221922)');
     await client.query('CREATE TABLE IF NOT EXISTS hongbi_migrations (name text PRIMARY KEY)');

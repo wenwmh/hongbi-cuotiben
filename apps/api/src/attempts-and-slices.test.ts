@@ -253,6 +253,24 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     // 1) extract_paper：数学几何题走 /diagram/render -> figureMode='svg' 且保留原图备份；
     //    两道具象插图题：第一题命中 /image/clean-illustration-crop，第二题在 py-tools 失败时优雅降级使用 cropPageFigure
     env.setAiHandler(({ system }) => {
+      if (system.includes('数理矢量图声明式规格生成契约')) {
+        return {
+          supported: true,
+          spec: {
+            kind: 'geometry',
+            points: [
+              { id: 'A', op: 'coords', x: 0, y: 3 },
+              { id: 'B', op: 'coords', x: 0, y: 0 },
+              { id: 'C', op: 'coords', x: 4, y: 0 },
+            ],
+            segments: [
+              { a: 'A', b: 'B' },
+              { a: 'B', b: 'C' },
+              { a: 'A', b: 'C' },
+            ],
+          },
+        };
+      }
       if (system.includes('单题')) return {};
       return {
         questions: [
@@ -357,21 +375,29 @@ describe('Item #67 PR3: 矢量重绘、自由直批入池、2D 作答切片与�
     expect(env.storage.get(pqs[2].figureImageKey!)?.[0]).toBe(0xff);
 
     // 2) POST /api/tools/recognize-question 接入 /diagram/render 并返回结构化题干与干净 SVG
-    env.setAiHandler(() => ({
-      no: '1',
-      kind: 'fill',
-      stemLatex: '已知函数 $y=x^2$，求顶点坐标。',
-      answerLatex: '$(0,0)$',
-      analysisLatex: '顶点在原点。',
-      figureKind: 'function_plot',
-      figure_bbox: [150, 150, 600, 600],
-      diagramSpec: {
-        kind: 'function_plot',
-        x_range: [-3, 3],
-        y_range: [-1, 5],
-        curves: [{ expr: 'x**2', label: 'y=x^2' }],
-      },
-    }));
+    env.setAiHandler(({ system }) => {
+      if (system.includes('数理矢量图声明式规格生成契约')) {
+        return {
+          supported: true,
+          spec: {
+            kind: 'function_plot',
+            x_range: [-3, 3],
+            y_range: [-1, 5],
+            curves: [{ expr: 'x**2', label: 'y=x^2' }],
+          },
+        };
+      }
+      return {
+        no: '1',
+        kind: 'fill',
+        stemLatex: '已知函数 $y=x^2$，求顶点坐标。',
+        answerLatex: '$(0,0)$',
+        analysisLatex: '顶点在原点。',
+        figureKind: 'function_plot',
+        figure_bbox: [150, 150, 600, 600],
+        diagramSpec: null,
+      };
+    });
     const recRes = await env.app.inject({
       method: 'POST',
       url: '/api/tools/recognize-question',

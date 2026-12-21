@@ -86,6 +86,9 @@ export function bullWorker(url: string, workflow: Workflow) {
       mainWorker.on(event, listener);
       anchorWorker.on(event, listener);
     },
+    async waitUntilReady() {
+      await Promise.all([mainWorker.waitUntilReady(), anchorWorker.waitUntilReady()]);
+    },
     async close() {
       await Promise.all([mainWorker.close(), anchorWorker.close()]);
     },

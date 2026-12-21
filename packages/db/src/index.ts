@@ -16,6 +16,7 @@ import type {
 } from '@hongbi/schema';
 import { Conflict } from './repositories.js';
 import { keywordSql } from './keyword.js';
+import { queryAdminOverviewStats, queryAdminUserStats } from './admin-stats.js';
 import type {
   Entity,
   Filter,
@@ -1109,45 +1110,31 @@ export class PgRepositories implements Repositories {
       total,
     };
   }
-  async isFigureKeyReferencedInJsonb(key: string): Promise<boolean> {
+  async adminOverviewStats() {
+    return queryAdminOverviewStats((sql, params) => this.query(sql, params));
+  }
+  async adminUserStats() {
+    return queryAdminUserStats((sql, params) => this.query(sql, params));
+  }
+  async isFigureKeyReferencedInJsonb(key: string, _ownerId?: string): Promise<boolean> {
+    const optNeedle = JSON.stringify([{ figureImageKey: key }]);
+    const partOptNeedle = JSON.stringify([{ structuredOptions: [{ figureImageKey: key }] }]);
     const qRes = await this.query(
       `SELECT 1 FROM questions
-       WHERE (
-         (structured_options <> '[]'::jsonb AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(structured_options) elem
-           WHERE elem->>'figureImageKey' = $1
-         ))
-         OR (parts <> '[]'::jsonb AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(parts) part
-           WHERE part->>'figureImageKey' = $1
-              OR (part ? 'structuredOptions' AND EXISTS (
-                SELECT 1 FROM jsonb_array_elements(part->'structuredOptions') opt
-                WHERE opt->>'figureImageKey' = $1
-              ))
-         ))
-       )
+       WHERE structured_options @> $1::jsonb
+          OR parts @> $1::jsonb
+          OR parts @> $2::jsonb
        LIMIT 1`,
-      [key],
+      [optNeedle, partOptNeedle],
     );
     if (qRes.rows.length > 0) return true;
     const pqRes = await this.query(
       `SELECT 1 FROM paper_questions
-       WHERE (
-         (structured_options <> '[]'::jsonb AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(structured_options) elem
-           WHERE elem->>'figureImageKey' = $1
-         ))
-         OR (parts <> '[]'::jsonb AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(parts) part
-           WHERE part->>'figureImageKey' = $1
-              OR (part ? 'structuredOptions' AND EXISTS (
-                SELECT 1 FROM jsonb_array_elements(part->'structuredOptions') opt
-                WHERE opt->>'figureImageKey' = $1
-              ))
-         ))
-       )
+       WHERE structured_options @> $1::jsonb
+          OR parts @> $1::jsonb
+          OR parts @> $2::jsonb
        LIMIT 1`,
-      [key],
+      [optNeedle, partOptNeedle],
     );
     return pqRes.rows.length > 0;
   }
@@ -1258,6 +1245,7 @@ export async function listQuestionsPage(
 export async function isFigureKeyReferencedInJsonb(
   db: Repositories,
   key: string,
+  _ownerId?: string,
 ): Promise<boolean> {
   if (db instanceof PgRepositories) {
     return db.isFigureKeyReferencedInJsonb(key);
@@ -1272,11 +1260,25 @@ export async function isFigureKeyReferencedInJsonb(
   const paperQuestions = await listLite(db, 'paperQuestions');
   return paperQuestions.some(hasKeyInRow);
 }
-export const pgFromEnv = (env = process.env) =>
-  new PgRepositories(
-    new pg.Pool({
-      max: 25,
-      connectionTimeoutMillis: 5000,
-      ...databaseConfig(env),
-    }),
-  );
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+export function pgPoolConfigFromEnv(env = process.env): pg.PoolConfig {
+  return {
+    max: parsePositiveIntEnv(env.PG_POOL_MAX, 25),
+    connectionTimeoutMillis: parsePositiveIntEnv(env.PG_CONNECT_TIMEOUT_MS, 5000),
+    statement_timeout: parsePositiveIntEnv(
+      env.PG_STATEMENT_TIMEOUT_MS ?? env.STATEMENT_TIMEOUT_MS,
+      60_000,
+    ),
+    lock_timeout: parsePositiveIntEnv(env.PG_LOCK_TIMEOUT_MS ?? env.LOCK_TIMEOUT_MS, 15_000),
+    idle_in_transaction_session_timeout: parsePositiveIntEnv(
+      env.PG_IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS ?? env.PG_IDLE_IN_TX_TIMEOUT_MS,
+      60_000,
+    ),
+    ...databaseConfig(env),
+  };
+}
+export const pgFromEnv = (env = process.env) => new PgRepositories(new pg.Pool(pgPoolConfigFromEnv(env)));

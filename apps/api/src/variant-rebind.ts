@@ -5,6 +5,7 @@ import { compareLockId } from './deletion-guards.js';
 
 const copyInstead = '请在题库另存为独立变式，保留原卷，再用变式新建试卷。';
 const mergeInstead = '请新建试卷或在无历史答卷/错题的新版本中再合并题目。';
+const splitInstead = '请等待当前批改完成或撤回发布后再拆分题目。';
 
 // 按全局锁序 batches(id asc) -> papers(id asc) 锁批次和试卷。
 // 调用方随后锁 questions(id asc)，最后再调用 assertPaperIdle 锁 assignments/submissions。
@@ -60,6 +61,14 @@ export async function assertPaperIdleForMerge(
   batches: Entities['batches'][],
 ) {
   await assertPaperIdle(tx, paper, batches, '试卷存在已发布批次或待批/批改中作业，无法直接合并题目。' + mergeInstead);
+}
+
+export async function assertPaperIdleForSplit(
+  tx: Repositories,
+  paper: Entities['papers'],
+  batches: Entities['batches'][],
+) {
+  await assertPaperIdle(tx, paper, batches, '试卷存在已发布批次或待批/批改中作业，无法直接拆分题目。' + splitInstead);
 }
 
 export async function lockUnusedMirror(tx: Repositories, item: Entities['paperItems']) {

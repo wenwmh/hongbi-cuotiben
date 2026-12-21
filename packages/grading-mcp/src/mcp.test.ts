@@ -10,6 +10,7 @@ import {
   MAX_SHARP_INPUT_PIXELS,
   mergeOverlappingAnswerRegions,
   normalizeVisionImage,
+  transcodeRasterForLatex,
 } from './index.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -494,4 +495,49 @@ it('cropAnswerRegionsSlice scales ultra-tall 18000px single & stacked slices bel
   expect(stackedMeta.format).toBe('webp');
   expect(stackedMeta.height!).toBeLessThanOrEqual(16383);
   expect(stackedMeta.height!).toBeGreaterThan(1000);
+});
+
+it('transcodeRasterForLatex normalizes EXIF Orientation and CMYK->sRGB on JPEG while keeping clean sRGB PNG lossless', async () => {
+  // 1. Clean unrotated sRGB PNG passes through losslessly
+  const cleanPng = await sharp({
+    create: { width: 32, height: 24, channels: 3, background: { r: 240, g: 245, b: 255 } },
+  })
+    .png()
+    .toBuffer();
+  const cleanOut = await transcodeRasterForLatex(cleanPng);
+  expect(cleanOut.ext).toBe('png');
+  expect(cleanOut.buffer).toBe(cleanPng);
+
+  // 2. Phone-captured JPEG with EXIF Orientation=6 (90° CW): raw 40x20 must become upright 20x40 with no EXIF rotation tag
+  const rotatedJpg = await sharp({
+    create: { width: 40, height: 20, channels: 3, background: { r: 20, g: 80, b: 200 } },
+  })
+    .withMetadata({ orientation: 6 })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+  const rawRotMeta = await sharp(rotatedJpg).metadata();
+  expect(rawRotMeta.orientation).toBe(6);
+
+  const fixedRot = await transcodeRasterForLatex(rotatedJpg);
+  expect(fixedRot.ext).toBe('jpg');
+  expect(fixedRot.mime).toBe('image/jpeg');
+  const fixedRotMeta = await sharp(fixedRot.buffer).metadata();
+  expect(fixedRotMeta.width).toBe(20);
+  expect(fixedRotMeta.height).toBe(40);
+  expect(fixedRotMeta.orientation === undefined || fixedRotMeta.orientation === 1).toBe(true);
+
+  // 3. CMYK JPEG must be converted to sRGB for XeLaTeX compatibility
+  const cmykJpg = await sharp({
+    create: { width: 30, height: 30, channels: 3, background: { r: 200, g: 50, b: 30 } },
+  })
+    .toColorspace('cmyk')
+    .jpeg({ quality: 90 })
+    .toBuffer();
+  const rawCmykMeta = await sharp(cmykJpg).metadata();
+  expect(rawCmykMeta.space).toBe('cmyk');
+
+  const fixedCmyk = await transcodeRasterForLatex(cmykJpg);
+  expect(fixedCmyk.ext).toBe('jpg');
+  const fixedCmykMeta = await sharp(fixedCmyk.buffer).metadata();
+  expect(fixedCmykMeta.space).toBe('srgb');
 });
