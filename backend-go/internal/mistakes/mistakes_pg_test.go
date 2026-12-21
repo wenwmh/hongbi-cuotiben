@@ -65,6 +65,7 @@ func newMistakeFixture(t *testing.T) *mistakeFixture {
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
+	t.Cleanup(func() { httpx.CloseM2CHubs(srv) })
 	return &mistakeFixture{t: t, pg: pg, store: store, server: srv}
 }
 

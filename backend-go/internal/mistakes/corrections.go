@@ -81,59 +81,53 @@ func (s *Service) handleAddCorrection(w http.ResponseWriter, r *http.Request) er
 		}
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		if imageKey != nil && s.store != nil {
-			_ = s.store.Delete(context.Background(), *imageKey)
+	entry, err := withTransientRetry(r.Context(), func() (CorrectionEntry, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return CorrectionEntry{}, err
 		}
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
 
-	live, err := qtx.LockMistakeByID(r.Context(), pre.ID)
-	if err != nil {
-		if imageKey != nil && s.store != nil {
-			_ = s.store.Delete(context.Background(), *imageKey)
+		live, err := qtx.LockMistakeByID(r.Context(), pre.ID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return CorrectionEntry{}, errNotFound("记录不存在")
+			}
+			return CorrectionEntry{}, err
 		}
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+		if err := checkOwner(actor, live.OwnerID); err != nil {
+			return CorrectionEntry{}, err
 		}
-		return err
-	}
-	if err := checkOwner(actor, live.OwnerID); err != nil {
-		if imageKey != nil && s.store != nil {
-			_ = s.store.Delete(context.Background(), *imageKey)
-		}
-		return err
-	}
 
-	at := s.now()
-	entry := CorrectionEntry{
-		CreatedAt: formatTime(at),
-		Answer:    strings.TrimSpace(req.Answer),
-		Note:      req.Note,
-		ImageKey:  imageKey,
-		ImageMime: imageMime,
-	}
-	corrs := append(parseCorrectionsJSON(live.Corrections), entry)
-	if _, err := qtx.UpsertMistake(r.Context(), sqlcgen.UpsertMistakeParams{
-		ID: live.ID, OwnerID: live.OwnerID, QuestionResultID: live.QuestionResultID,
-		PaperQuestionID: live.PaperQuestionID, QuestionID: live.QuestionID, Title: live.Title,
-		StemLatex: live.StemLatex, StudentWrongLatex: live.StudentWrongLatex, AnalysisLatex: live.AnalysisLatex,
-		FigureSvg: live.FigureSvg, FigureImageKey: live.FigureImageKey, FigureMode: live.FigureMode,
-		TopicIds: live.TopicIds, Favorite: live.Favorite, Mastered: live.Mastered,
-		Corrections: mustJSON(corrs), SimilarItems: live.SimilarItems,
-		AttemptCount: live.AttemptCount, HistoryResultIds: live.HistoryResultIds,
-		NormalizedText: live.NormalizedText, Column21: "", EmbeddingSpace: live.EmbeddingSpace,
-		CreatedAt: live.CreatedAt, UpdatedAt: at, Column25: true,
-	}); err != nil {
-		if imageKey != nil && s.store != nil {
-			_ = s.store.Delete(context.Background(), *imageKey)
+		at := s.now()
+		e := CorrectionEntry{
+			CreatedAt: formatTime(at),
+			Answer:    strings.TrimSpace(req.Answer),
+			Note:      req.Note,
+			ImageKey:  imageKey,
+			ImageMime: imageMime,
 		}
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+		corrs := append(parseCorrectionsJSON(live.Corrections), e)
+		if _, err := qtx.UpsertMistake(r.Context(), sqlcgen.UpsertMistakeParams{
+			ID: live.ID, OwnerID: live.OwnerID, QuestionResultID: live.QuestionResultID,
+			PaperQuestionID: live.PaperQuestionID, QuestionID: live.QuestionID, Title: live.Title,
+			StemLatex: live.StemLatex, StudentWrongLatex: live.StudentWrongLatex, AnalysisLatex: live.AnalysisLatex,
+			FigureSvg: live.FigureSvg, FigureImageKey: live.FigureImageKey, FigureMode: live.FigureMode,
+			TopicIds: live.TopicIds, Favorite: live.Favorite, Mastered: live.Mastered,
+			Corrections: mustJSON(corrs), SimilarItems: live.SimilarItems,
+			AttemptCount: live.AttemptCount, HistoryResultIds: live.HistoryResultIds,
+			NormalizedText: live.NormalizedText, Column21: "", EmbeddingSpace: live.EmbeddingSpace,
+			CreatedAt: live.CreatedAt, UpdatedAt: at, Column25: true,
+		}); err != nil {
+			return CorrectionEntry{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return CorrectionEntry{}, err
+		}
+		return e, nil
+	})
+	if err != nil {
 		if imageKey != nil && s.store != nil {
 			_ = s.store.Delete(context.Background(), *imageKey)
 		}
@@ -185,14 +179,21 @@ func (s *Service) handleGetCorrectionImage(w http.ResponseWriter, r *http.Reques
 		return err
 	}
 	mimeType := assets.DetectServingMime(data)
-	if mimeType == "application/octet-stream" && corrs[idx].ImageMime != nil && *corrs[idx].ImageMime != "" {
-		mimeType = *corrs[idx].ImageMime
+	if mimeType == "application/octet-stream" && corrs[idx].ImageMime != nil {
+		switch *corrs[idx].ImageMime {
+		case "image/jpeg", "image/png", "image/webp":
+			mimeType = *corrs[idx].ImageMime
+		}
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	w.Header().Set("Vary", "Cookie")
 	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return nil
+	}
 	_, _ = w.Write(data)
 	return nil
 }

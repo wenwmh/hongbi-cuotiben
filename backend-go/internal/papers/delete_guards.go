@@ -29,86 +29,96 @@ func (s *Service) handleDeletePaper(w http.ResponseWriter, r *http.Request) erro
 		return err
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
+	type deleteOutcome struct {
+		live           sqlcgen.Paper
+		retiredFigKeys []string
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
+	out, err := withLockOrderRetry(r.Context(), func() (deleteOutcome, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return deleteOutcome{}, err
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
 
-	// Strict 15-SQL global COLLATE "C" lock order:
-	// batches -> papers -> questions -> assignments -> submissions -> paper_items -> paper_questions
-	live, lockedBatchIDs, err := lockPaperForDeletionTx(r.Context(), qtx, paperID)
-	if err != nil {
-		return err
-	}
-	if err := checkOwner(actor, live.OwnerID); err != nil {
-		return err
-	}
-	if hasExp && !updatedAtMatches(expTime, live.UpdatedAt) {
-		return errPrecondition("试卷已发生变化，请刷新后重新确认删除", map[string]any{"paper": toPaperView(live)})
-	}
-	if live.Status == "queued" || live.Status == "extracting" {
-		return errConflict("请等待提取完成")
-	}
+		// Strict 15-SQL global COLLATE "C" lock order:
+		// batches -> papers -> questions -> assignments -> submissions -> paper_items -> paper_questions
+		live, lockedBatchIDs, err := lockPaperForDeletionTx(r.Context(), qtx, paperID)
+		if err != nil {
+			return deleteOutcome{}, err
+		}
+		if err := checkOwner(actor, live.OwnerID); err != nil {
+			return deleteOutcome{}, err
+		}
+		if hasExp && !updatedAtMatches(expTime, live.UpdatedAt) {
+			return deleteOutcome{}, errPrecondition("试卷已发生变化，请刷新后重新确认删除", map[string]any{"paper": toPaperView(live)})
+		}
+		if live.Status == "queued" || live.Status == "extracting" {
+			return deleteOutcome{}, errConflict("请等待提取完成")
+		}
 
-	lockedQs, err := qtx.LockPaperReferencedQuestions(r.Context(), sqlcgen.LockPaperReferencedQuestionsParams{
-		PaperID: live.ID,
-		Column2: "",
+		lockedQs, err := qtx.LockPaperReferencedQuestions(r.Context(), sqlcgen.LockPaperReferencedQuestionsParams{
+			PaperID: live.ID,
+			Column2: "",
+		})
+		if err != nil {
+			return deleteOutcome{}, err
+		}
+		prelockedQMap := make(map[string]sqlcgen.LockPaperReferencedQuestionsRow, len(lockedQs))
+		for _, q := range lockedQs {
+			prelockedQMap[q.ID] = q
+		}
+
+		items, mirrors, err := guardPaperDeletionTx(r.Context(), qtx, live.ID, lockedBatchIDs, "")
+		if err != nil {
+			return deleteOutcome{}, err
+		}
+
+		var retiredFigKeys []string
+		var refQIDs []string
+		for _, it := range items {
+			refQIDs = append(refQIDs, it.QuestionID)
+		}
+		for _, m := range mirrors {
+			if m.QuestionID != nil {
+				refQIDs = append(refQIDs, *m.QuestionID)
+			}
+			retiredFigKeys = append(retiredFigKeys, collectFigureKeys(m.FigureImageKey, parseStructuredOptions(m.StructuredOptions), parseQuestionParts(m.Parts))...)
+		}
+
+		stamp := nextUpdatedAt(s.now(), live.UpdatedAt)
+		if err := qtx.DeleteDocumentPagesByOwner(r.Context(), sqlcgen.DeleteDocumentPagesByOwnerParams{
+			OwnerType: "paper",
+			OwnerID:   live.ID,
+		}); err != nil {
+			return deleteOutcome{}, err
+		}
+		// Cascade deletes paper_items & paper_questions ONLY; independent pool questions remain intact!
+		if err := qtx.DeletePaperByID(r.Context(), live.ID); err != nil {
+			return deleteOutcome{}, err
+		}
+		if err := refreshQuestionUsageWithMapTx(r.Context(), qtx, refQIDs, stamp, prelockedQMap); err != nil {
+			return deleteOutcome{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return deleteOutcome{}, err
+		}
+		return deleteOutcome{live: live, retiredFigKeys: retiredFigKeys}, nil
 	})
 	if err != nil {
-		return err
-	}
-	prelockedQMap := make(map[string]sqlcgen.LockPaperReferencedQuestionsRow, len(lockedQs))
-	for _, q := range lockedQs {
-		prelockedQMap[q.ID] = q
-	}
-
-	items, mirrors, err := guardPaperDeletionTx(r.Context(), qtx, live.ID, lockedBatchIDs, "")
-	if err != nil {
-		return err
-	}
-
-	var retiredFigKeys []string
-	var refQIDs []string
-	for _, it := range items {
-		refQIDs = append(refQIDs, it.QuestionID)
-	}
-	for _, m := range mirrors {
-		if m.QuestionID != nil {
-			refQIDs = append(refQIDs, *m.QuestionID)
-		}
-		retiredFigKeys = append(retiredFigKeys, collectFigureKeys(m.FigureImageKey, parseStructuredOptions(m.StructuredOptions), parseQuestionParts(m.Parts))...)
-	}
-
-	stamp := nextUpdatedAt(s.now(), live.UpdatedAt)
-	if err := qtx.DeleteDocumentPagesByOwner(r.Context(), sqlcgen.DeleteDocumentPagesByOwnerParams{
-		OwnerType: "paper",
-		OwnerID:   live.ID,
-	}); err != nil {
-		return err
-	}
-	// Cascade deletes paper_items & paper_questions ONLY; independent pool questions remain intact!
-	if err := qtx.DeletePaperByID(r.Context(), live.ID); err != nil {
-		return err
-	}
-	if err := refreshQuestionUsageWithMapTx(r.Context(), qtx, refQIDs, stamp, prelockedQMap); err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
 
 	// Best-effort post-commit storage cleanup
 	if s.store != nil {
-		for _, f := range append(parseSourceAssets(live.SourceFiles), parseSourceAssets(live.AnswerFiles)...) {
+		for _, f := range append(parseSourceAssets(out.live.SourceFiles), parseSourceAssets(out.live.AnswerFiles)...) {
 			_ = s.store.Delete(r.Context(), f.Key)
 		}
-		for i := int32(1); i <= live.PageCount; i++ {
-			_ = s.store.Delete(r.Context(), fmt.Sprintf("papers/%s/pages/page-%d-preview.jpg", live.ID, i))
-			_ = s.store.Delete(r.Context(), fmt.Sprintf("papers/%s/pages/page-%d-full.jpg", live.ID, i))
+		for i := int32(1); i <= out.live.PageCount; i++ {
+			_ = s.store.Delete(r.Context(), fmt.Sprintf("papers/%s/pages/page-%d-preview.jpg", out.live.ID, i))
+			_ = s.store.Delete(r.Context(), fmt.Sprintf("papers/%s/pages/page-%d-full.jpg", out.live.ID, i))
 		}
-		s.cleanupRetiredFigureKeys(r.Context(), retiredFigKeys)
+		s.cleanupRetiredFigureKeys(r.Context(), out.retiredFigKeys)
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -203,20 +213,37 @@ func guardPaperDeletionTx(
 		}
 	}
 
-	// Lock paper_items -> paper_questions in global COLLATE "C" order
-	items, err := qtx.LockPaperItemsByPaper(ctx, sqlcgen.LockPaperItemsByPaperParams{
+	// Lock ALL paper_items (table 6) -> paper_questions (table 7) for this paper in global COLLATE "C" order
+	// so subsequent deletion & remaining-slot order compaction never acquire out-of-order locks.
+	allItems, err := qtx.LockPaperItemsByPaper(ctx, sqlcgen.LockPaperItemsByPaperParams{
 		PaperID: paperID,
-		Column2: positionID,
+		Column2: "",
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	mirrors, err := qtx.LockPaperQuestionsByPaper(ctx, sqlcgen.LockPaperQuestionsByPaperParams{
+	allMirrors, err := qtx.LockPaperQuestionsByPaper(ctx, sqlcgen.LockPaperQuestionsByPaperParams{
 		PaperID: paperID,
-		Column2: positionID,
+		Column2: "",
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	items := allItems
+	mirrors := allMirrors
+	if positionID != "" {
+		items = nil
+		for _, it := range allItems {
+			if it.ID == positionID {
+				items = append(items, it)
+			}
+		}
+		mirrors = nil
+		for _, m := range allMirrors {
+			if m.ID == positionID {
+				mirrors = append(mirrors, m)
+			}
+		}
 	}
 	if len(items) > 0 || len(mirrors) > 0 {
 		itemIDs := make([]string, len(items))

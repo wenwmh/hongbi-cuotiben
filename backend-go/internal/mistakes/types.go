@@ -1,6 +1,7 @@
 package mistakes
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,6 +55,7 @@ func errBadRequest(msg string) error {
 }
 func errForbidden(msg string) error { return &StatusError{Status: http.StatusForbidden, Message: msg} }
 func errNotFound(msg string) error  { return &StatusError{Status: http.StatusNotFound, Message: msg} }
+func errConflict(msg string) error  { return &StatusError{Status: http.StatusConflict, Message: msg} }
 
 // Bridge adapts httpx auth, decoding, rate limiting, and error responses.
 type Bridge interface {
@@ -118,6 +120,7 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Delete("/mistakes/{id}", s.bridge.Wrap(s.handleDeleteMistake))
 	api.Post("/mistakes/{id}/corrections", s.bridge.Wrap(s.handleAddCorrection))
 	api.Get("/mistakes/{id}/corrections/{index}/image", s.bridge.Wrap(s.handleGetCorrectionImage))
+	api.Head("/mistakes/{id}/corrections/{index}/image", s.bridge.Wrap(s.handleGetCorrectionImage))
 }
 
 func (s *Service) now() time.Time {
@@ -330,11 +333,20 @@ func parseCorrectionsJSON(raw []byte) []CorrectionEntry {
 	return out
 }
 
+func hasNonEmptyJSONArray(raw []byte) bool {
+	t := bytes.TrimSpace(raw)
+	if len(t) < 2 || t[0] != '[' || t[len(t)-1] != ']' {
+		return false
+	}
+	return len(bytes.TrimSpace(t[1:len(t)-1])) > 0
+}
+
 func nonEmptyJSONArray(raw []byte) json.RawMessage {
-	if len(raw) == 0 || string(raw) == "null" {
+	t := bytes.TrimSpace(raw)
+	if len(t) < 2 || t[0] != '[' || t[len(t)-1] != ']' {
 		return json.RawMessage("[]")
 	}
-	return raw
+	return json.RawMessage(t)
 }
 
 func mustJSON(v any) []byte {

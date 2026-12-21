@@ -1,6 +1,7 @@
 package papers
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"time"
@@ -10,21 +11,31 @@ import (
 )
 
 type editPrepInput struct {
-	actor     Actor
-	pid       string
-	qid       string
-	mode      string
-	req       patchPaperQuestionRequest
-	expTime   time.Time
-	hasExp    bool
-	setSvg    bool
-	valSvg    *string
-	setTikz   bool
-	valTikz   *string
-	setCap    bool
-	valCap    *string
-	autoEmbed bool
-	now       time.Time
+	actor       Actor
+	pid         string
+	qid         string
+	mode        string
+	req         patchPaperQuestionRequest
+	expTime     time.Time
+	hasExp      bool
+	setSvg      bool
+	valSvg      *string
+	setTikz     bool
+	valTikz     *string
+	setCap      bool
+	valCap      *string
+	normParts   []QuestionPart
+	normKP      []string
+	normRubric  []RubricItem
+	setDiagram  bool
+	normDiagram []byte
+	autoEmbed   bool
+	now         time.Time
+}
+
+func hasNonNullJSON(raw []byte) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && !bytes.Equal(t, []byte("null"))
 }
 
 func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPrepInput) (editWriteArgs, error) {
@@ -90,22 +101,72 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		return editWriteArgs{}, errConflict("试卷尚未完成")
 	}
 
-	lockedItems, err := qtx.LockPaperItemsByIDs(ctx, []string{in.qid})
+	// Collect ALL paper_items and paper_questions IDs that may be touched in this transaction,
+	// then lock ALL paper_items (table 6) BEFORE ALL paper_questions (table 7) in COLLATE "C" order.
+	itemIDsToLock := []string{in.qid}
+	pqIDsToLock := []string{in.qid}
+	if in.req.No != nil {
+		pItems, err := qtx.ListPaperItemsByPaperID(ctx, in.pid)
+		if err != nil {
+			return editWriteArgs{}, err
+		}
+		for _, it := range pItems {
+			itemIDsToLock = append(itemIDsToLock, it.ID)
+		}
+		pPQs, err := qtx.ListPaperQuestionsByPaperID(ctx, in.pid)
+		if err != nil {
+			return editWriteArgs{}, err
+		}
+		for _, pq := range pPQs {
+			pqIDsToLock = append(pqIDsToLock, pq.ID)
+		}
+	}
+	if livePoolQ != nil && in.mode == "errata" {
+		qItems, err := qtx.ListPaperItemsByQuestionID(ctx, livePoolQ.ID)
+		if err != nil {
+			return editWriteArgs{}, err
+		}
+		for _, it := range qItems {
+			itemIDsToLock = append(itemIDsToLock, it.ID)
+		}
+		qPQs, err := qtx.ListPaperQuestionsByQuestionID(ctx, &livePoolQ.ID)
+		if err != nil {
+			return editWriteArgs{}, err
+		}
+		for _, pq := range qPQs {
+			pqIDsToLock = append(pqIDsToLock, pq.ID)
+		}
+	}
+
+	lockedItems, err := qtx.LockPaperItemsByIDs(ctx, uniqueNonEmptySorted(itemIDsToLock))
 	if err != nil {
 		return editWriteArgs{}, err
 	}
+	lockedItemByID := make(map[string]sqlcgen.PaperItem, len(lockedItems))
 	var existingItem *sqlcgen.PaperItem
-	if len(lockedItems) > 0 {
-		existingItem = &lockedItems[0]
+	for i := range lockedItems {
+		lockedItemByID[lockedItems[i].ID] = lockedItems[i]
+		if lockedItems[i].ID == in.qid {
+			cp := lockedItems[i]
+			existingItem = &cp
+		}
 	}
-	lockedPQs, err := qtx.LockPaperQuestionsByIDs(ctx, []string{in.qid})
+	lockedPQs, err := qtx.LockPaperQuestionsByIDs(ctx, uniqueNonEmptySorted(pqIDsToLock))
 	if err != nil {
 		return editWriteArgs{}, err
 	}
-	if len(lockedPQs) == 0 || lockedPQs[0].PaperID != in.pid {
+	var old sqlcgen.LockPaperQuestionsByIDsRow
+	foundOld := false
+	for _, row := range lockedPQs {
+		if row.ID == in.qid && row.PaperID == in.pid {
+			old = row
+			foundOld = true
+			break
+		}
+	}
+	if !foundOld {
 		return editWriteArgs{}, errNotFound("题目不存在")
 	}
-	old := lockedPQs[0]
 	if derefStr(old.QuestionID) != derefStr(prePQ.QuestionID) {
 		return editWriteArgs{}, errLockOrderRetry
 	}
@@ -167,24 +228,23 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		}
 		var inP []QuestionPart
 		if in.req.Parts != nil {
-			inP = *in.req.Parts
+			inP = in.normParts
 		}
 		if err := validateSubFigureImageKeys(baseStruct, baseParts, inS, inP); err != nil {
 			return editWriteArgs{}, err
 		}
 	}
 
-	nextPoolParts := baseParts
+	nextPoolParts := nonNilParts(baseParts)
 	var nextPoolDefMax, nextSlotMax float64
 	var nextSlotOver map[string]float64
-	if in.req.Parts != nil && (len(*in.req.Parts) > 0 || len(baseParts) > 0) {
-		inParts := *in.req.Parts
-		if len(inParts) > 0 && in.req.MaxScore != nil && roundCents(*in.req.MaxScore) != roundCents(sumPartsMaxScore(inParts)) {
+	if in.req.Parts != nil && (len(in.normParts) > 0 || len(baseParts) > 0) {
+		if len(in.normParts) > 0 && in.req.MaxScore != nil && roundCents(*in.req.MaxScore) != roundCents(sumPartsMaxScore(in.normParts)) {
 			return editWriteArgs{}, errBadRequest("复合题总分必须等于各小问分值之和")
 		}
-		nextPoolParts = inParts
-		if len(inParts) > 0 {
-			nextPoolDefMax = sumPartsMaxScore(inParts)
+		nextPoolParts = nonNilParts(in.normParts)
+		if len(in.normParts) > 0 {
+			nextPoolDefMax = sumPartsMaxScore(in.normParts)
 			nextSlotMax = nextPoolDefMax
 		} else if in.req.MaxScore != nil {
 			nextPoolDefMax, nextSlotMax = *in.req.MaxScore, *in.req.MaxScore
@@ -219,6 +279,7 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 			nextSlotOver = parsePartScoreOverrideMap(existingItem.PartScoresOverride)
 		}
 	}
+	sanitizePartsSVG(nextPoolParts)
 
 	nextKind, nextStemRaw := baseKind, baseStem
 	if in.req.Kind != nil {
@@ -244,8 +305,8 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	if in.req.FigureMode != nil {
 		nextFigMode = *in.req.FigureMode
 	}
-	if len(in.req.DiagramSpec) > 0 {
-		nextDiagram = normalizeDiagramSpec(in.req.DiagramSpec)
+	if in.setDiagram {
+		nextDiagram = in.normDiagram
 	}
 	nextSvg, nextTikz, nextCap := baseSvg, baseTikz, baseCap
 	if in.setSvg {
@@ -257,12 +318,29 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	if in.setCap {
 		nextCap = in.valCap
 	}
-	nextKP, nextRubric := baseKP, baseRubric
+	nextKP := nonNilStrings(baseKP)
 	if in.req.KnowledgePoints != nil {
-		nextKP = *in.req.KnowledgePoints
+		nextKP = in.normKP
+	}
+
+	// Align with apps/api/src/papers.ts:1656-1664 rubricOverride isolation on shared pool questions
+	nextPoolRubric := nonNilRubric(baseRubric)
+	var nextSlotRubricOver []byte
+	nextSlotRubric := nextPoolRubric
+	existingHasRubricOver := existingItem != nil && hasNonNullJSON(existingItem.RubricOverride)
+	if existingHasRubricOver {
+		nextSlotRubricOver = existingItem.RubricOverride
+		nextSlotRubric = parseRubricItems(existingItem.RubricOverride)
 	}
 	if in.req.Rubric != nil {
-		nextRubric = *in.req.Rubric
+		if livePoolQ != nil && livePoolQ.UsageCount > 1 && existingHasRubricOver {
+			nextSlotRubricOver = mustJSON(in.normRubric)
+			nextSlotRubric = in.normRubric
+		} else {
+			nextPoolRubric = in.normRubric
+			nextSlotRubricOver = nil
+			nextSlotRubric = in.normRubric
+		}
 	}
 
 	cleanSvg := SanitizeSVG(nextSvg)
@@ -288,13 +366,15 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	return editWriteArgs{
 		mode: in.mode, pid: in.pid, livePaper: livePaper, lockedPapers: lockedPapers,
 		old: old, existingItem: existingItem, livePoolQ: livePoolQ,
+		lockedItemByID: lockedItemByID, lockedPQs: lockedPQs,
 		nextNo: nextNo, nextKind: nextKind, nextSlotMax: nextSlotMax,
 		nextPoolDefMax: nextPoolDefMax, nextSlotOver: nextSlotOver,
 		normStem: normStem, normJSON: normJSON, normStruct: normStruct, normLayout: normLayout,
 		nextPoolParts: nextPoolParts, nextAns: nextAns, nextAna: nextAna, nextAnsSrc: nextAnsSrc,
 		nextFigKind: nextFigKind, nextDiagram: nextDiagram, cleanSvg: cleanSvg,
 		nextTikz: nextTikz, nextCap: nextCap, baseFigKey: baseFigKey, nextFigMode: nextFigMode,
-		nextKP: nextKP, nextRubric: nextRubric, fp: fp, normText: normText,
+		nextKP: nextKP, nextPoolRubric: nextPoolRubric, nextSlotRubricOver: nextSlotRubricOver,
+		nextSlotRubric: nextSlotRubric, fp: fp, normText: normText,
 		textUnchanged: textUnchanged, embVec: embVec, embSpace: embSpace,
 		stamp: stamp, autoEmbed: in.autoEmbed, retired: make(map[string]struct{}),
 	}, nil

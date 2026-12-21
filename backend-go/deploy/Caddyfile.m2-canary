@@ -24,7 +24,6 @@
 #      同时注释 `BEGIN M1 GO CANARY` 至 `END M2 GO CANARY` 并执行 validate + reload。
 #   双后端共享同一 PostgreSQL 16 会话表、AES-GCM 密钥与本地存储卷，回滚 < 1 秒且无需重新登录。
 # ==============================================================================
-
 {
 	servers {
 		# 如部署在前置反代/CDN 后，请将 private_ranges 收敛为实际可信反代网段

@@ -2,10 +2,30 @@ package httpx
 
 import (
 	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakes"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
+
+var (
+	m2cHubsMu sync.Mutex
+	m2cHubs   = make(map[*Server]*papers.PaperEventHub)
+)
+
+// CloseM2CHubs closes and unregisters any M2-C PaperEventHub attached to s.
+func CloseM2CHubs(s *Server) {
+	m2cHubsMu.Lock()
+	hub := m2cHubs[s]
+	delete(m2cHubs, s)
+	m2cHubsMu.Unlock()
+	if hub != nil {
+		hub.Close()
+	}
+}
 
 func init() {
 	RegisterRouteModule(MountM2CRoutes)
@@ -35,6 +55,25 @@ func MountM2CRoutes(s *Server) {
 		return
 	}
 	paperSvc.RegisterRoutes(api)
+	m2cHubsMu.Lock()
+	m2cHubs[s] = paperSvc.Hub()
+	m2cHubsMu.Unlock()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		defer signal.Stop(sigCh)
+		select {
+		case <-sigCh:
+			CloseM2CHubs(s)
+		case <-paperSvc.Hub().Closing():
+			m2cHubsMu.Lock()
+			if m2cHubs[s] == paperSvc.Hub() {
+				delete(m2cHubs, s)
+			}
+			m2cHubsMu.Unlock()
+		}
+	}()
 
 	mistakeSvc, err := mistakes.NewService(mistakes.Deps{
 		Pool:    s.Pool(),

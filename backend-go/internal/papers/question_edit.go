@@ -8,7 +8,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
 type patchPaperQuestionRequest struct {
@@ -121,14 +120,87 @@ func (s *Service) execPatchPaperQuestion(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
+	if req.No != nil {
+		t := strings.TrimSpace(*req.No)
+		if t == "" || len([]rune(t)) > 64 || strings.ContainsRune(t, 0) {
+			return errBadRequest("数据校验失败")
+		}
+	}
 	if req.Kind != nil && !isValidQuestionKind(*req.Kind) {
 		return errBadRequest("数据校验失败")
 	}
 	if req.StemLatex != nil && (strings.TrimSpace(*req.StemLatex) == "" || strings.ContainsRune(*req.StemLatex, 0)) {
 		return errBadRequest("数据校验失败")
 	}
-	if req.MaxScore != nil && (*req.MaxScore < 0 || *req.MaxScore > 100000) {
+	if req.MaxScore != nil {
+		if err := validateScore(*req.MaxScore); err != nil {
+			return err
+		}
+	}
+	if req.AnswerSource != nil && !isValidAnswerSource(*req.AnswerSource) {
 		return errBadRequest("数据校验失败")
+	}
+	if req.FigureKind != nil && !isValidFigureKind(*req.FigureKind) {
+		return errBadRequest("数据校验失败")
+	}
+	if req.FigureMode != nil && !isValidFigureMode(*req.FigureMode) {
+		return errBadRequest("数据校验失败")
+	}
+	if req.OptionLayout != nil && !isValidOptionLayout(*req.OptionLayout) {
+		return errBadRequest("数据校验失败")
+	}
+	if req.AnswerLatex != nil {
+		if err := validateNoNul(*req.AnswerLatex); err != nil {
+			return err
+		}
+	}
+	if req.AnalysisLatex != nil {
+		if err := validateNoNul(*req.AnalysisLatex); err != nil {
+			return err
+		}
+	}
+	if req.OptionsJson != nil {
+		if err := validateOptionsJSON(*req.OptionsJson); err != nil {
+			return err
+		}
+	}
+	if req.StructuredOptions != nil {
+		if err := validateStructuredOptions(*req.StructuredOptions); err != nil {
+			return err
+		}
+	}
+	var normParts []QuestionPart
+	if req.Parts != nil {
+		var err error
+		normParts, err = normalizeAndValidateParts(*req.Parts)
+		if err != nil {
+			return err
+		}
+	}
+	var normKP []string
+	if req.KnowledgePoints != nil {
+		var err error
+		normKP, err = validateKnowledgePoints(*req.KnowledgePoints)
+		if err != nil {
+			return err
+		}
+	}
+	var normRubric []RubricItem
+	if req.Rubric != nil {
+		var err error
+		normRubric, err = validateRubric(*req.Rubric)
+		if err != nil {
+			return err
+		}
+	}
+	var normDiagram []byte
+	setDiagram := len(req.DiagramSpec) > 0
+	if setDiagram {
+		var err error
+		normDiagram, err = validateDiagramSpec(req.DiagramSpec)
+		if err != nil {
+			return err
+		}
 	}
 	setSvg, valSvg, err := parseOptionalNullableString(req.FigureSvg)
 	if err != nil {
@@ -165,35 +237,15 @@ func (s *Service) execPatchPaperQuestion(w http.ResponseWriter, r *http.Request,
 			actor: actor, pid: pid, qid: qid, mode: mode, req: req,
 			expTime: expTime, hasExp: hasExp, setSvg: setSvg, valSvg: valSvg,
 			setTikz: setTikz, valTikz: valTikz, setCap: setCap, valCap: valCap,
+			normParts: normParts, normKP: normKP, normRubric: normRubric,
+			setDiagram: setDiagram, normDiagram: normDiagram,
 			autoEmbed: autoEmbed, now: s.now(),
 		})
 		if err != nil {
 			return txOutcome{}, err
 		}
-		savedRow, indexQIDs, err := applyQuestionEditWriteTx(r.Context(), qtx, args)
+		view, indexQIDs, err := applyQuestionEditWriteTx(r.Context(), qtx, args)
 		if err != nil {
-			return txOutcome{}, err
-		}
-		view := toPaperQuestionView(
-			savedRow.ID, savedRow.PaperID, savedRow.OwnerID, savedRow.QuestionID, savedRow.OrderIndex, savedRow.No, savedRow.Kind, savedRow.MaxScore,
-			savedRow.StemLatex, savedRow.OptionsJson, savedRow.StructuredOptions, savedRow.OptionLayout, savedRow.Parts,
-			savedRow.AnswerLatex, savedRow.AnalysisLatex, savedRow.AnswerSource, savedRow.FigureKind, savedRow.DiagramSpec,
-			savedRow.FigureSvg, savedRow.FigureTikz, savedRow.FigureCaption, savedRow.FigureImageKey, savedRow.FigureMode,
-			savedRow.KnowledgePoints, savedRow.Rubric, savedRow.NormalizedText, savedRow.HasEmbedding, savedRow.EmbeddingSpace,
-			savedRow.CreatedAt, savedRow.UpdatedAt,
-		)
-		if NormalizeQuestionNo(args.old.No) != NormalizeQuestionNo(savedRow.No) {
-			if err := reindexNaturalOrderIfApplicableTx(r.Context(), qtx, pid, args.stamp, &view); err != nil {
-				return txOutcome{}, err
-			}
-		}
-		finalPQs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), pid)
-		if err != nil {
-			return txOutcome{}, err
-		}
-		if err := qtx.UpdatePaperFullLatex(r.Context(), sqlcgen.UpdatePaperFullLatexParams{
-			ID: pid, FullLatex: renderPaperFullLatex(args.livePaper.Title, finalPQs), UpdatedAt: args.stamp,
-		}); err != nil {
 			return txOutcome{}, err
 		}
 		if len(indexQIDs) > 0 {

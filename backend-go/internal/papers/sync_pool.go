@@ -98,24 +98,28 @@ func syncLinkedMistakesTx(
 	return nil
 }
 
-func syncPoolQuestionToPapersAndMistakesTx(
+type poolSyncSlot struct {
+	pq        sqlcgen.LockPaperQuestionsByIDsRow
+	effMax    float64
+	effParts  []QuestionPart
+	effRubric []byte
+}
+
+type poolSyncPlan struct {
+	slots        []poolSyncSlot
+	linkedPQIDs  []string
+	affectedPIDs map[string]bool
+}
+
+// prepareAndWriteOtherPoolItemsTx updates all sibling paper_items (table 6) in COLLATE "C" order
+// BEFORE any paper_questions (table 7) writes occur.
+func prepareAndWriteOtherPoolItemsTx(
 	ctx context.Context, qtx *sqlcgen.Queries,
 	updated sqlcgen.UpsertQuestionRow, prevDefaultMax float64,
-	lockedPapers map[string]sqlcgen.Paper, stamp time.Time,
-	retired map[string]struct{}, autoLocalEmbed bool, skipPQID string,
-) error {
-	items, err := qtx.ListPaperItemsByQuestionID(ctx, updated.ID)
-	if err != nil {
-		return err
-	}
-	itemByID := make(map[string]sqlcgen.PaperItem, len(items))
-	for _, it := range items {
-		itemByID[it.ID] = it
-	}
-	pqs, err := qtx.ListPaperQuestionsByQuestionID(ctx, &updated.ID)
-	if err != nil {
-		return err
-	}
+	lockedItemByID map[string]sqlcgen.PaperItem,
+	lockedPQs []sqlcgen.LockPaperQuestionsByIDsRow,
+	stamp time.Time, retired map[string]struct{}, skipPQID string,
+) (*poolSyncPlan, error) {
 	updatedParts := parseQuestionParts(updated.Parts)
 	updatedOpts := parseStructuredOptions(updated.StructuredOptions)
 	keptKeys := make(map[string]bool)
@@ -123,21 +127,25 @@ func syncPoolQuestionToPapersAndMistakesTx(
 		keptKeys[k] = true
 	}
 
-	affectedPIDs := make(map[string]bool)
-	linkedPQIDs := make([]string, 0, len(pqs))
-	for _, pq := range pqs {
-		linkedPQIDs = append(linkedPQIDs, pq.ID)
-		affectedPIDs[pq.PaperID] = true
+	plan := &poolSyncPlan{
+		affectedPIDs: make(map[string]bool),
+	}
+	for _, pq := range lockedPQs {
+		if derefStr(pq.QuestionID) != updated.ID {
+			continue
+		}
+		plan.linkedPQIDs = append(plan.linkedPQIDs, pq.ID)
+		plan.affectedPIDs[pq.PaperID] = true
 		if pq.ID == skipPQID {
 			continue
 		}
 		effMax := pq.MaxScore
 		var effOverride map[string]float64
 		effRubric := updated.Rubric
-		if slot, ok := itemByID[pq.ID]; ok {
+		if slot, ok := lockedItemByID[pq.ID]; ok {
 			rMax, rOver, changed := reconcileSlotAfterErrata(updatedParts, updated.DefaultMaxScore, prevDefaultMax, slot.MaxScore, parsePartScoreOverrideMap(slot.PartScoresOverride))
 			effMax, effOverride = rMax, rOver
-			if len(slot.RubricOverride) > 0 && string(slot.RubricOverride) != "null" {
+			if hasNonNullJSON(slot.RubricOverride) {
 				effRubric = slot.RubricOverride
 			}
 			if changed {
@@ -151,7 +159,7 @@ func syncPoolQuestionToPapersAndMistakesTx(
 					PartScoresOverride: overJSON, RubricOverride: slot.RubricOverride,
 					CreatedAt: slot.CreatedAt, UpdatedAt: nextUpdatedAt(stamp, slot.UpdatedAt),
 				}); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
@@ -160,7 +168,23 @@ func syncPoolQuestionToPapersAndMistakesTx(
 				retired[k] = struct{}{}
 			}
 		}
-		effParts := applyPartScoresOverride(updatedParts, effOverride)
+		plan.slots = append(plan.slots, poolSyncSlot{
+			pq:        pq,
+			effMax:    effMax,
+			effParts:  applyPartScoresOverride(updatedParts, effOverride),
+			effRubric: effRubric,
+		})
+	}
+	return plan, nil
+}
+
+func writeOtherPoolQuestionsTx(
+	ctx context.Context, qtx *sqlcgen.Queries,
+	updated sqlcgen.UpsertQuestionRow, plan *poolSyncPlan,
+	stamp time.Time, autoLocalEmbed bool,
+) error {
+	for _, sl := range plan.slots {
+		pq := sl.pq
 		textUnchanged := pq.NormalizedText == updated.NormalizedText
 		embVec, embSpace := "", ""
 		if !textUnchanged && autoLocalEmbed {
@@ -169,41 +193,18 @@ func syncPoolQuestionToPapersAndMistakesTx(
 		}
 		if _, err := qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
 			ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: pq.QuestionID,
-			OrderIndex: pq.OrderIndex, No: pq.No, Kind: updated.Kind, MaxScore: effMax,
+			OrderIndex: pq.OrderIndex, No: pq.No, Kind: updated.Kind, MaxScore: sl.effMax,
 			StemLatex: updated.StemLatex, OptionsJson: updated.OptionsJson, StructuredOptions: updated.StructuredOptions,
-			OptionLayout: updated.OptionLayout, Parts: mustJSON(effParts), AnswerLatex: updated.AnswerLatex,
+			OptionLayout: updated.OptionLayout, Parts: mustJSON(sl.effParts), AnswerLatex: updated.AnswerLatex,
 			AnalysisLatex: updated.AnalysisLatex, AnswerSource: updated.AnswerSource, FigureKind: updated.FigureKind,
 			DiagramSpec: updated.DiagramSpec, FigureSvg: updated.FigureSvg, FigureTikz: updated.FigureTikz,
 			FigureCaption: updated.FigureCaption, FigureImageKey: updated.FigureImageKey, FigureMode: updated.FigureMode,
-			KnowledgePoints: updated.KnowledgePoints, Rubric: effRubric, NormalizedText: updated.NormalizedText,
+			KnowledgePoints: updated.KnowledgePoints, Rubric: sl.effRubric, NormalizedText: updated.NormalizedText,
 			Column27: embVec, EmbeddingSpace: embSpace, CreatedAt: pq.CreatedAt,
 			UpdatedAt: nextUpdatedAt(stamp, pq.UpdatedAt), Column31: textUnchanged,
 		}); err != nil {
 			return err
 		}
 	}
-
-	pids := make([]string, 0, len(affectedPIDs))
-	for pid := range affectedPIDs {
-		pids = append(pids, pid)
-	}
-	for _, pid := range uniqueNonEmptySorted(pids) {
-		pRow, ok := lockedPapers[pid]
-		if !ok {
-			continue
-		}
-		pQs, err := qtx.ListPaperQuestionsByPaperID(ctx, pid)
-		if err != nil {
-			return err
-		}
-		if err := qtx.UpdatePaperFullLatex(ctx, sqlcgen.UpdatePaperFullLatexParams{
-			ID: pid, FullLatex: renderPaperFullLatex(pRow.Title, pQs), UpdatedAt: nextUpdatedAt(stamp, pRow.UpdatedAt),
-		}); err != nil {
-			return err
-		}
-	}
-	if err := syncLinkedMistakesTx(ctx, qtx, updated, linkedPQIDs, stamp, retired, autoLocalEmbed); err != nil {
-		return err
-	}
-	return pruneStaleSpatialRegionsTx(ctx, qtx, append([]string{updated.ID}, linkedPQIDs...), "", updated.FigureImageKey, updatedOpts, updatedParts)
+	return nil
 }

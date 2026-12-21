@@ -2,6 +2,7 @@ package mistakes
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -19,27 +20,33 @@ func (s *Service) handleDeleteMistake(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	live, err := qtx.LockMistakeByID(r.Context(), mid)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+	live, err := withTransientRetry(r.Context(), func() (sqlcgen.LockMistakeByIDRow, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return sqlcgen.LockMistakeByIDRow{}, err
 		}
-		return err
-	}
-	if err := checkOwner(actor, live.OwnerID); err != nil {
-		return err
-	}
-	if err := qtx.DeleteMistakeByID(r.Context(), live.ID); err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		row, err := qtx.LockMistakeByID(r.Context(), mid)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return sqlcgen.LockMistakeByIDRow{}, errNotFound("记录不存在")
+			}
+			return sqlcgen.LockMistakeByIDRow{}, err
+		}
+		if err := checkOwner(actor, row.OwnerID); err != nil {
+			return sqlcgen.LockMistakeByIDRow{}, err
+		}
+		if err := qtx.DeleteMistakeByID(r.Context(), row.ID); err != nil {
+			return sqlcgen.LockMistakeByIDRow{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return sqlcgen.LockMistakeByIDRow{}, err
+		}
+		return row, nil
+	})
+	if err != nil {
 		return err
 	}
 	s.cleanupRetiredMistakeFiles(r.Context(), []string{derefStr(live.FigureImageKey)}, collectCorrectionImageKeys(live.Corrections))
@@ -77,103 +84,113 @@ func (s *Service) handleBulkMistakes(w http.ResponseWriter, r *http.Request) err
 	}
 	orderedIDs := uniqueSorted(req.IDs)
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
+	type bulkOutcome struct {
+		updated      int
+		retiredFigs  []string
+		retiredCorrs []string
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	var topicOwnerID string
-	if req.TopicID != nil {
-		t, err := qtx.LockTopicByID(r.Context(), *req.TopicID)
+	out, err := withTransientRetry(r.Context(), func() (bulkOutcome, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
 		if err != nil {
-			if db.IsNotFound(err) {
-				return errNotFound("记录不存在")
-			}
-			return err
+			return bulkOutcome{}, err
 		}
-		if err := checkOwner(actor, t.OwnerID); err != nil {
-			return err
-		}
-		topicOwnerID = t.OwnerID
-	}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
 
-	lockedRows, err := qtx.LockMistakesByIDs(r.Context(), orderedIDs)
+		var topicOwnerID string
+		if req.TopicID != nil {
+			t, err := qtx.LockTopicByID(r.Context(), *req.TopicID)
+			if err != nil {
+				if db.IsNotFound(err) {
+					return bulkOutcome{}, errNotFound("记录不存在")
+				}
+				return bulkOutcome{}, err
+			}
+			if err := checkOwner(actor, t.OwnerID); err != nil {
+				return bulkOutcome{}, err
+			}
+			topicOwnerID = t.OwnerID
+		}
+
+		lockedRows, err := qtx.LockMistakesByIDs(r.Context(), orderedIDs)
+		if err != nil {
+			return bulkOutcome{}, err
+		}
+		at := s.now()
+		res := bulkOutcome{}
+		for _, live := range lockedRows {
+			if err := checkOwner(actor, live.OwnerID); err != nil {
+				return bulkOutcome{}, err
+			}
+			if topicOwnerID != "" && topicOwnerID != live.OwnerID {
+				return bulkOutcome{}, errForbidden("没有权限")
+			}
+			if req.Action == "delete" {
+				if live.FigureImageKey != nil && *live.FigureImageKey != "" {
+					res.retiredFigs = append(res.retiredFigs, *live.FigureImageKey)
+				}
+				res.retiredCorrs = append(res.retiredCorrs, collectCorrectionImageKeys(live.Corrections)...)
+				if err := qtx.DeleteMistakeByID(r.Context(), live.ID); err != nil {
+					return bulkOutcome{}, err
+				}
+				res.updated++
+				continue
+			}
+			fav, mast := live.Favorite, live.Mastered
+			tids := parseStringsJSON(live.TopicIds)
+			switch req.Action {
+			case "master":
+				mast = true
+			case "unmaster":
+				mast = false
+			case "favorite":
+				fav = true
+			case "unfavorite":
+				fav = false
+			case "add_topic":
+				found := false
+				for _, id := range tids {
+					if id == *req.TopicID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					tids = append(tids, *req.TopicID)
+				}
+			case "remove_topic":
+				next := make([]string, 0, len(tids))
+				for _, id := range tids {
+					if id != *req.TopicID {
+						next = append(next, id)
+					}
+				}
+				tids = next
+			}
+			if _, err := qtx.UpsertMistake(r.Context(), sqlcgen.UpsertMistakeParams{
+				ID: live.ID, OwnerID: live.OwnerID, QuestionResultID: live.QuestionResultID,
+				PaperQuestionID: live.PaperQuestionID, QuestionID: live.QuestionID, Title: live.Title,
+				StemLatex: live.StemLatex, StudentWrongLatex: live.StudentWrongLatex, AnalysisLatex: live.AnalysisLatex,
+				FigureSvg: live.FigureSvg, FigureImageKey: live.FigureImageKey, FigureMode: live.FigureMode,
+				TopicIds: mustJSON(tids), Favorite: fav, Mastered: mast, Corrections: live.Corrections,
+				SimilarItems: live.SimilarItems, AttemptCount: live.AttemptCount, HistoryResultIds: live.HistoryResultIds,
+				NormalizedText: live.NormalizedText, Column21: "", EmbeddingSpace: live.EmbeddingSpace,
+				CreatedAt: live.CreatedAt, UpdatedAt: at, Column25: true,
+			}); err != nil {
+				return bulkOutcome{}, err
+			}
+			res.updated++
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return bulkOutcome{}, err
+		}
+		return res, nil
+	})
 	if err != nil {
 		return err
 	}
-	at := s.now()
-	updated := 0
-	var retiredFigs, retiredCorrs []string
-	for _, live := range lockedRows {
-		if err := checkOwner(actor, live.OwnerID); err != nil {
-			return err
-		}
-		if topicOwnerID != "" && topicOwnerID != live.OwnerID {
-			return errForbidden("没有权限")
-		}
-		if req.Action == "delete" {
-			if live.FigureImageKey != nil && *live.FigureImageKey != "" {
-				retiredFigs = append(retiredFigs, *live.FigureImageKey)
-			}
-			retiredCorrs = append(retiredCorrs, collectCorrectionImageKeys(live.Corrections)...)
-			if err := qtx.DeleteMistakeByID(r.Context(), live.ID); err != nil {
-				return err
-			}
-			updated++
-			continue
-		}
-		fav, mast := live.Favorite, live.Mastered
-		tids := parseStringsJSON(live.TopicIds)
-		switch req.Action {
-		case "master":
-			mast = true
-		case "unmaster":
-			mast = false
-		case "favorite":
-			fav = true
-		case "unfavorite":
-			fav = false
-		case "add_topic":
-			found := false
-			for _, id := range tids {
-				if id == *req.TopicID {
-					found = true
-					break
-				}
-			}
-			if !found {
-				tids = append(tids, *req.TopicID)
-			}
-		case "remove_topic":
-			next := make([]string, 0, len(tids))
-			for _, id := range tids {
-				if id != *req.TopicID {
-					next = append(next, id)
-				}
-			}
-			tids = next
-		}
-		if _, err := qtx.UpsertMistake(r.Context(), sqlcgen.UpsertMistakeParams{
-			ID: live.ID, OwnerID: live.OwnerID, QuestionResultID: live.QuestionResultID,
-			PaperQuestionID: live.PaperQuestionID, QuestionID: live.QuestionID, Title: live.Title,
-			StemLatex: live.StemLatex, StudentWrongLatex: live.StudentWrongLatex, AnalysisLatex: live.AnalysisLatex,
-			FigureSvg: live.FigureSvg, FigureImageKey: live.FigureImageKey, FigureMode: live.FigureMode,
-			TopicIds: mustJSON(tids), Favorite: fav, Mastered: mast, Corrections: live.Corrections,
-			SimilarItems: live.SimilarItems, AttemptCount: live.AttemptCount, HistoryResultIds: live.HistoryResultIds,
-			NormalizedText: live.NormalizedText, Column21: "", EmbeddingSpace: live.EmbeddingSpace,
-			CreatedAt: live.CreatedAt, UpdatedAt: at, Column25: true,
-		}); err != nil {
-			return err
-		}
-		updated++
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		return err
-	}
-	s.cleanupRetiredMistakeFiles(r.Context(), retiredFigs, retiredCorrs)
-	s.bridge.WriteJSON(w, http.StatusOK, map[string]int{"updated": updated})
+	s.cleanupRetiredMistakeFiles(r.Context(), out.retiredFigs, out.retiredCorrs)
+	s.bridge.WriteJSON(w, http.StatusOK, map[string]int{"updated": out.updated})
 	return nil
 }
 
@@ -192,7 +209,13 @@ func (s *Service) cleanupRetiredMistakeFiles(ctx context.Context, figKeys, corrK
 		return
 	}
 	for _, k := range uniqueSorted(figKeys) {
-		ref, err := s.q.IsMistakeFigureKeyReferenced(ctx, &k)
+		optNeedle, _ := json.Marshal([]map[string]string{{"figureImageKey": k}})
+		partNeedle, _ := json.Marshal([]map[string]any{{"structuredOptions": []map[string]string{{"figureImageKey": k}}}})
+		ref, err := s.q.IsMistakeFigureKeyReferenced(ctx, sqlcgen.IsMistakeFigureKeyReferencedParams{
+			FigureImageKey: &k,
+			Column2:        optNeedle,
+			Column3:        partNeedle,
+		})
 		if err == nil && !ref {
 			_ = s.store.Delete(ctx, k)
 		}

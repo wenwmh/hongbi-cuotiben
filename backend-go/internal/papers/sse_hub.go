@@ -7,24 +7,19 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 )
 
 const (
-	sseKeepAliveInterval = 15 * time.Second
-	sseReauthInterval    = 60 * time.Second
-	hubInitialBackoff    = 200 * time.Millisecond
-	hubMaxBackoff        = 5 * time.Second
-	hubWaitTimeout       = 30 * time.Second
-	hubPingTimeout       = 5 * time.Second
+	hubInitialBackoff = 200 * time.Millisecond
+	hubMaxBackoff     = 5 * time.Second
+	hubWaitTimeout    = 30 * time.Second
+	hubPingTimeout    = 5 * time.Second
 )
 
 // PaperEventHub multiplexes PostgreSQL LISTEN hongbi_paper_events over a single
@@ -37,9 +32,12 @@ type PaperEventHub struct {
 	nextID      uint64
 	subsByPaper map[string]map[uint64]chan PaperProgressEvent
 	started     bool
+	closed      bool
 	cancel      context.CancelFunc
 	doneCh      chan struct{}
 	readyCh     chan struct{}
+	closingCh   chan struct{}
+	closeOnce   sync.Once
 
 	activeConns atomic.Int64
 	dropped     atomic.Uint64
@@ -55,24 +53,20 @@ func NewPaperEventHub(pool *pgxpool.Pool, logger *slog.Logger) *PaperEventHub {
 		logger:      logger,
 		subsByPaper: make(map[string]map[uint64]chan PaperProgressEvent),
 		readyCh:     make(chan struct{}),
+		closingCh:   make(chan struct{}),
 	}
 }
 
-// EnsureStarted starts the background single-connection LISTEN loop if not already running.
-func (h *PaperEventHub) EnsureStarted() {
-	h.mu.Lock()
-	if h.started {
-		h.mu.Unlock()
+func (h *PaperEventHub) startLocked() {
+	if h.started || h.closed {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	readyCh := make(chan struct{})
 	doneCh := make(chan struct{})
+	readyCh := h.readyCh
 	h.started = true
 	h.cancel = cancel
-	h.readyCh = readyCh
 	h.doneCh = doneCh
-	h.mu.Unlock()
 
 	go func() {
 		defer close(doneCh)
@@ -80,17 +74,32 @@ func (h *PaperEventHub) EnsureStarted() {
 	}()
 }
 
-// Ready returns a channel closed once the PostgreSQL LISTEN connection is established.
-func (h *PaperEventHub) Ready() <-chan struct{} {
-	h.mu.RLock()
-	ch := h.readyCh
-	h.mu.RUnlock()
-	return ch
+// EnsureStarted starts the background single-connection LISTEN loop if not already running.
+func (h *PaperEventHub) EnsureStarted() {
+	h.mu.Lock()
+	h.startLocked()
+	h.mu.Unlock()
 }
 
-// Close stops the background listener and waits for the dedicated PG connection to close.
+// Ready returns a channel closed once the PostgreSQL LISTEN connection is established.
+func (h *PaperEventHub) Ready() <-chan struct{} {
+	return h.readyCh
+}
+
+// Closing returns a channel closed immediately when Close() is invoked, allowing
+// in-flight SSE handlers to exit cleanly on SIGTERM/SIGINT.
+func (h *PaperEventHub) Closing() <-chan struct{} {
+	return h.closingCh
+}
+
+// Close signals all in-flight SSE handlers to exit, stops the background listener,
+// and waits for the dedicated PG connection to close. Safe to call multiple times.
 func (h *PaperEventHub) Close() {
+	h.closeOnce.Do(func() {
+		close(h.closingCh)
+	})
 	h.mu.Lock()
+	h.closed = true
 	if !h.started {
 		h.mu.Unlock()
 		return
@@ -101,8 +110,12 @@ func (h *PaperEventHub) Close() {
 	h.cancel = nil
 	h.mu.Unlock()
 
-	cancel()
-	<-done
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 }
 
 // SubscriberCount returns the total number of active SSE subscribers.
@@ -121,15 +134,26 @@ func (h *PaperEventHub) ActiveConnCount() int64 {
 	return h.activeConns.Load()
 }
 
+// DroppedCount returns the total number of oldest frames evicted for slow consumers.
+func (h *PaperEventHub) DroppedCount() uint64 {
+	return h.dropped.Load()
+}
+
 // Subscribe registers a bounded subscriber channel for a specific paperId.
+// Registration and supervisor startup happen atomically under a single lock so
+// concurrent Subscribe/unsub cycles can never stall or spawn duplicate PG connections.
 func (h *PaperEventHub) Subscribe(paperID string, bufSize int) (<-chan PaperProgressEvent, func()) {
-	h.EnsureStarted()
 	if bufSize <= 0 {
 		bufSize = 32
 	}
 	ch := make(chan PaperProgressEvent, bufSize)
 
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
 	h.nextID++
 	id := h.nextID
 	m := h.subsByPaper[paperID]
@@ -138,12 +162,12 @@ func (h *PaperEventHub) Subscribe(paperID string, bufSize int) (<-chan PaperProg
 		h.subsByPaper[paperID] = m
 	}
 	m[id] = ch
+	h.startLocked()
 	h.mu.Unlock()
 
 	var once sync.Once
 	unsub := func() {
 		once.Do(func() {
-			var cancelToStop context.CancelFunc
 			h.mu.Lock()
 			if m := h.subsByPaper[paperID]; m != nil {
 				if c, ok := m[id]; ok {
@@ -154,15 +178,7 @@ func (h *PaperEventHub) Subscribe(paperID string, bufSize int) (<-chan PaperProg
 					delete(h.subsByPaper, paperID)
 				}
 			}
-			if len(h.subsByPaper) == 0 && h.started {
-				cancelToStop = h.cancel
-				h.started = false
-				h.cancel = nil
-			}
 			h.mu.Unlock()
-			if cancelToStop != nil {
-				cancelToStop()
-			}
 		})
 	}
 	return ch, unsub
@@ -255,6 +271,8 @@ func (h *PaperEventHub) listenOnce(ctx context.Context, onConnected func()) erro
 	}
 }
 
+// dispatch fans out events without blocking the listener; if a slow subscriber's buffer
+// is full, it evicts the oldest buffered frame so terminal done/failed states are preserved.
 func (h *PaperEventHub) dispatch(ev PaperProgressEvent) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -263,131 +281,15 @@ func (h *PaperEventHub) dispatch(ev PaperProgressEvent) {
 		select {
 		case ch <- ev:
 		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- ev:
+			default:
+			}
 			h.dropped.Add(1)
-		}
-	}
-}
-
-func (s *Service) handlePaperEvents(w http.ResponseWriter, r *http.Request) {
-	authorize := func() (Actor, string, error) {
-		actor, err := s.bridge.RequireTeacher(r)
-		if err != nil {
-			return Actor{}, "", err
-		}
-		pid, err := validateID(chi.URLParam(r, "id"))
-		if err != nil {
-			return Actor{}, "", err
-		}
-		if _, err := s.readPaper(r.Context(), actor, pid); err != nil {
-			return Actor{}, "", err
-		}
-		return actor, pid, nil
-	}
-
-	actor, pid, err := authorize()
-	if err != nil {
-		s.bridge.Wrap(func(http.ResponseWriter, *http.Request) error { return err })(w, r)
-		return
-	}
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		s.bridge.Wrap(func(http.ResponseWriter, *http.Request) error {
-			return &StatusError{Status: http.StatusInternalServerError, Message: "不支持流式响应"}
-		})(w, r)
-		return
-	}
-
-	// Subscribe BEFORE loading initial snapshot so zero events are missed in the gap.
-	evCh, unsub := s.hub.Subscribe(pid, 32)
-	defer unsub()
-
-	initialPaper, err := s.readPaper(r.Context(), actor, pid)
-	if err != nil {
-		s.bridge.Wrap(func(http.ResponseWriter, *http.Request) error { return err })(w, r)
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache, no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-
-	writeEvent := func(eventName string, payload any) bool {
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return false
-		}
-		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, raw); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
-	}
-
-	if !writeEvent("snapshot", toPaperView(initialPaper)) {
-		return
-	}
-	lastStatus := initialPaper.Status
-	lastProgress := initialPaper.ProgressText
-	lastAuthAt := time.Now()
-
-	ticker := time.NewTicker(sseKeepAliveInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case ev, open := <-evCh:
-			if !open {
-				return
-			}
-			if _, _, err := authorize(); err != nil {
-				return
-			}
-			lastAuthAt = time.Now()
-			lastStatus = ev.Status
-			lastProgress = ev.ProgressText
-			if !writeEvent("progress", ev) {
-				return
-			}
-		case <-ticker.C:
-			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
-				return
-			}
-			if time.Since(lastAuthAt) >= sseReauthInterval {
-				lastAuthAt = time.Now()
-				p, err := s.readPaper(r.Context(), actor, pid)
-				if err != nil {
-					if db.IsNotFound(err) {
-						return
-					}
-					return
-				}
-				if _, _, err := authorize(); err != nil {
-					return
-				}
-				// Reconcile DB state in case a notification was dropped during reconnect
-				if p.Status != lastStatus || p.ProgressText != lastProgress {
-					lastStatus = p.Status
-					lastProgress = p.ProgressText
-					pc := p.PageCount
-					if !writeEvent("progress", PaperProgressEvent{
-						Type:         "paper",
-						PaperID:      p.ID,
-						Status:       p.Status,
-						ProgressText: p.ProgressText,
-						PageCount:    &pc,
-					}) {
-						return
-					}
-					continue
-				}
-			}
-			if !writeEvent("heartbeat", map[string]any{}) {
-				return
-			}
 		}
 	}
 }

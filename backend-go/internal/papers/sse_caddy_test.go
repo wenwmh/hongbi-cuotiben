@@ -320,6 +320,7 @@ func TestCaddyfileM2CanaryPositiveAndNegativeRouting(t *testing.T) {
 		{"DELETE", "/api/mistakes/m1", "m2_go_proxy"},
 		{"POST", "/api/mistakes/m1/corrections", "m2_go_proxy"},
 		{"GET", "/api/mistakes/m1/corrections/0/image", "m2_go_proxy"},
+		{"HEAD", "/api/mistakes/m1/corrections/0/image", "m2_go_proxy"},
 	}
 	for _, tc := range positives {
 		ok, proxy := matchCaddyGo(matchers, tc.method, tc.path)

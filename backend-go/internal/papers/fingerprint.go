@@ -1,7 +1,6 @@
 package papers
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -346,7 +345,7 @@ func ComputeQuestionFingerprint(kind, stemLatex string, structured []StructuredO
 			Fig:     fig,
 		})
 	}
-	raw, _ := json.Marshal(fpPayload{
+	raw := marshalNoEscapeHTML(fpPayload{
 		V: 2, Kind: k, Stem: normalizeTextForFingerprint(stemLatex), Options: fpOpts(opts), Parts: fpParts,
 	})
 	return "sha256:" + sha256Hex(string(raw))

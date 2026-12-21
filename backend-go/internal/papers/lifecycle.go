@@ -41,80 +41,90 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 		return errBadRequest("数据校验失败")
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
+	type promoteOutcome struct {
+		paper    sqlcgen.Paper
+		promoted int32
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	live, err := qtx.LockPaperByID(r.Context(), paperID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+	out, err := withLockOrderRetry(r.Context(), func() (promoteOutcome, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return promoteOutcome{}, err
 		}
-		return err
-	}
-	if err := checkOwner(actor, live.OwnerID); err != nil {
-		return err
-	}
-	if live.Status == "queued" || live.Status == "extracting" {
-		return errConflict("试卷正在提取中，请等待完成后转正")
-	}
-	lockedQs, err := qtx.LockPaperReferencedQuestions(r.Context(), sqlcgen.LockPaperReferencedQuestionsParams{
-		PaperID: live.ID,
-		Column2: "",
-	})
-	if err != nil {
-		return err
-	}
-	stamp := nextUpdatedAt(s.now(), live.UpdatedAt)
-	qids := make([]string, 0, len(lockedQs))
-	for _, q := range lockedQs {
-		qids = append(qids, q.ID)
-		stamp = nextUpdatedAt(stamp, q.UpdatedAt)
-	}
-	var promotedCount int32
-	if len(qids) > 0 {
-		promotedCount, err = qtx.VerifyCandidateQuestions(r.Context(), sqlcgen.VerifyCandidateQuestionsParams{
-			Column1:   qids,
-			OwnerID:   live.OwnerID,
-			UpdatedAt: stamp,
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		live, err := qtx.LockPaperByID(r.Context(), paperID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return promoteOutcome{}, errNotFound("记录不存在")
+			}
+			return promoteOutcome{}, err
+		}
+		if err := checkOwner(actor, live.OwnerID); err != nil {
+			return promoteOutcome{}, err
+		}
+		if live.Status == "queued" || live.Status == "extracting" {
+			return promoteOutcome{}, errConflict("试卷正在提取中，请等待完成后转正")
+		}
+		lockedQs, err := qtx.LockPaperReferencedQuestions(r.Context(), sqlcgen.LockPaperReferencedQuestionsParams{
+			PaperID: live.ID,
+			Column2: "",
 		})
 		if err != nil {
-			return err
+			return promoteOutcome{}, err
 		}
-	}
-	title := live.Title
-	if req.Title != nil {
-		title = strings.TrimSpace(*req.Title)
-	}
-	subject := live.Subject
-	if req.Subject != nil {
-		subject = strings.TrimSpace(*req.Subject)
-	}
-	qs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), live.ID)
-	if err != nil {
-		return err
-	}
-	updated, err := qtx.UpdatePaperMeta(r.Context(), sqlcgen.UpdatePaperMetaParams{
-		ID:               live.ID,
-		Title:            title,
-		Subject:          subject,
-		SourceKind:       "library",
-		PromptTemplateID: live.PromptTemplateID,
-		FullLatex:        renderPaperFullLatex(title, qs),
-		UpdatedAt:        stamp,
+		stamp := nextUpdatedAt(s.now(), live.UpdatedAt)
+		qids := make([]string, 0, len(lockedQs))
+		for _, q := range lockedQs {
+			qids = append(qids, q.ID)
+			stamp = nextUpdatedAt(stamp, q.UpdatedAt)
+		}
+		var promotedCount int32
+		if len(qids) > 0 {
+			promotedCount, err = qtx.VerifyCandidateQuestions(r.Context(), sqlcgen.VerifyCandidateQuestionsParams{
+				Column1:   qids,
+				OwnerID:   live.OwnerID,
+				UpdatedAt: stamp,
+			})
+			if err != nil {
+				return promoteOutcome{}, err
+			}
+		}
+		title := live.Title
+		if req.Title != nil {
+			title = strings.TrimSpace(*req.Title)
+		}
+		subject := live.Subject
+		if req.Subject != nil {
+			subject = strings.TrimSpace(*req.Subject)
+		}
+		qs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), live.ID)
+		if err != nil {
+			return promoteOutcome{}, err
+		}
+		updated, err := qtx.UpdatePaperMeta(r.Context(), sqlcgen.UpdatePaperMetaParams{
+			ID:               live.ID,
+			Title:            title,
+			Subject:          subject,
+			SourceKind:       "library",
+			PromptTemplateID: live.PromptTemplateID,
+			FullLatex:        renderPaperFullLatex(title, qs),
+			UpdatedAt:        stamp,
+		})
+		if err != nil {
+			return promoteOutcome{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return promoteOutcome{}, err
+		}
+		return promoteOutcome{paper: updated, promoted: promotedCount}, nil
 	})
 	if err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, map[string]any{
-		"paper":                 toPaperView(updated),
-		"promotedQuestionCount": promotedCount,
+		"paper":                 toPaperView(out.paper),
+		"promotedQuestionCount": out.promoted,
 	})
 	return nil
 }
@@ -139,43 +149,49 @@ func (s *Service) handleRunPaper(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	live, err := qtx.LockPaperByID(r.Context(), paperID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+	saved, err := withLockOrderRetry(r.Context(), func() (sqlcgen.Paper, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return sqlcgen.Paper{}, err
 		}
-		return err
-	}
-	if err := checkOwner(actor, live.OwnerID); err != nil {
-		return err
-	}
-	if err := checkCanRunPaper(live); err != nil {
-		return err
-	}
-	if live.Status != "done" && live.Status != "failed" {
-		return errConflict("试卷正在处理中")
-	}
-	saved, err := qtx.UpdatePaperForRun(r.Context(), sqlcgen.UpdatePaperForRunParams{
-		ID:        live.ID,
-		UpdatedAt: nextUpdatedAt(s.now(), live.UpdatedAt),
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		live, err := qtx.LockPaperByID(r.Context(), paperID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return sqlcgen.Paper{}, errNotFound("记录不存在")
+			}
+			return sqlcgen.Paper{}, err
+		}
+		if err := checkOwner(actor, live.OwnerID); err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if err := checkCanRunPaper(live); err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if live.Status != "done" && live.Status != "failed" {
+			return sqlcgen.Paper{}, errConflict("试卷正在处理中")
+		}
+		sRow, err := qtx.UpdatePaperForRun(r.Context(), sqlcgen.UpdatePaperForRunParams{
+			ID:        live.ID,
+			UpdatedAt: nextUpdatedAt(s.now(), live.UpdatedAt),
+		})
+		if err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if err := s.enqueueExtractPaperTx(r.Context(), tx, sRow.ID, sRow.OwnerID); err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if err := publishPaperEventTx(r.Context(), tx, sRow); err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		return sRow, nil
 	})
 	if err != nil {
-		return err
-	}
-	if err := s.enqueueExtractPaperTx(r.Context(), tx, saved.ID, saved.OwnerID); err != nil {
-		return err
-	}
-	if err := publishPaperEventTx(r.Context(), tx, saved); err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, toPaperView(saved))
@@ -247,23 +263,34 @@ func (s *Service) handleIndexPaper(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	var qids []string
+	qids := []string{}
 	for _, pq := range pqs {
 		if pq.QuestionID != nil && *pq.QuestionID != "" {
+			if !req.All && pq.HasEmbedding {
+				continue
+			}
 			qids = append(qids, *pq.QuestionID)
 		}
 	}
 	qids = uniqueNonEmptySorted(qids)
+	if qids == nil {
+		qids = []string{}
+	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	if err := s.enqueueIndexVectorsTx(r.Context(), tx, qids, p.ID, p.OwnerID); err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if _, err := withLockOrderRetry(r.Context(), func() (struct{}, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		if err := s.enqueueIndexVectorsWithOptsTx(r.Context(), tx, qids, p.ID, p.OwnerID, req.All); err != nil {
+			return struct{}{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, nil
+	}); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusAccepted, map[string]bool{"queued": true})

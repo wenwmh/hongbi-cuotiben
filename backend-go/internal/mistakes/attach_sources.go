@@ -26,9 +26,13 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 		singleOwner = rows[0].OwnerID
 	}
 
+	type ownerQRKey struct {
+		ownerID string
+		qrID    string
+	}
 	srcByQR := make(map[string]sqlcgen.ListMistakeSourcesByResultIDsRow)
-	histQIDByQR := make(map[string]string)
-	histConflictQR := make(map[string]bool)
+	histQIDByQR := make(map[ownerQRKey]string)
+	histConflictQR := make(map[ownerQRKey]bool)
 	if len(resultIDs) > 0 {
 		srcRows, err := s.q.ListMistakeSourcesByResultIDs(ctx, sqlcgen.ListMistakeSourcesByResultIDsParams{
 			Column1: resultIDs,
@@ -45,7 +49,10 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 			}
 		}
 		if len(missingQIDResults) > 0 {
-			hRows, err := s.q.ListHistoricalMistakeQIDsByResultIDs(ctx, uniqueSorted(missingQIDResults))
+			hRows, err := s.q.ListHistoricalMistakeQIDsByResultIDs(ctx, sqlcgen.ListHistoricalMistakeQIDsByResultIDsParams{
+				Column1: uniqueSorted(missingQIDResults),
+				Column2: singleOwner,
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -53,11 +60,12 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 				if h.QuestionResultID == nil || h.QuestionID == nil {
 					continue
 				}
-				rid, qid := *h.QuestionResultID, *h.QuestionID
-				if prev, ok := histQIDByQR[rid]; !ok {
-					histQIDByQR[rid] = qid
+				k := ownerQRKey{ownerID: h.OwnerID, qrID: *h.QuestionResultID}
+				qid := *h.QuestionID
+				if prev, ok := histQIDByQR[k]; !ok {
+					histQIDByQR[k] = qid
 				} else if prev != qid {
-					histConflictQR[rid] = true
+					histConflictQR[k] = true
 				}
 			}
 		}
@@ -72,9 +80,10 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 				effQRPQID = derefStr(sr.QrPaperQuestionID)
 				effQRPIID = derefStr(sr.QrPaperItemID)
 				if effQRQID == "" {
-					if histConflictQR[sr.QuestionResultID] {
+					k := ownerQRKey{ownerID: m.OwnerID, qrID: sr.QuestionResultID}
+					if histConflictQR[k] {
 						effQRPQID, effQRPIID = "", ""
-					} else if hq, ok := histQIDByQR[sr.QuestionResultID]; ok {
+					} else if hq, ok := histQIDByQR[k]; ok {
 						effQRQID = hq
 					}
 				}
@@ -132,9 +141,10 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 				effQRPQID = derefStr(sr.QrPaperQuestionID)
 				effQRPIID = derefStr(sr.QrPaperItemID)
 				if effQRQID == "" {
-					if histConflictQR[sr.QuestionResultID] {
+					k := ownerQRKey{ownerID: m.OwnerID, qrID: sr.QuestionResultID}
+					if histConflictQR[k] {
 						effQRPQID, effQRPIID = "", ""
-					} else if hq, ok := histQIDByQR[sr.QuestionResultID]; ok {
+					} else if hq, ok := histQIDByQR[k]; ok {
 						effQRQID = hq
 					}
 				}
@@ -217,18 +227,18 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 		optsRaw := json.RawMessage("[]")
 		structRaw := json.RawMessage("[]")
 		optLayout, figKind, ansSrc := "auto", "none", "none"
-		if matchedSlot != nil && len(matchedSlot.Parts) > 2 {
-			partsRaw = matchedSlot.Parts
+		if matchedSlot != nil && hasNonEmptyJSONArray(matchedSlot.Parts) {
+			partsRaw = nonEmptyJSONArray(matchedSlot.Parts)
 		} else if authPool != nil {
 			partsRaw = nonEmptyJSONArray(authPool.Parts)
 		}
-		if matchedSlot != nil && len(matchedSlot.OptionsJson) > 2 {
-			optsRaw = matchedSlot.OptionsJson
+		if matchedSlot != nil && hasNonEmptyJSONArray(matchedSlot.OptionsJson) {
+			optsRaw = nonEmptyJSONArray(matchedSlot.OptionsJson)
 		} else if authPool != nil {
 			optsRaw = nonEmptyJSONArray(authPool.OptionsJson)
 		}
-		if matchedSlot != nil && len(matchedSlot.StructuredOptions) > 2 {
-			structRaw = matchedSlot.StructuredOptions
+		if matchedSlot != nil && hasNonEmptyJSONArray(matchedSlot.StructuredOptions) {
+			structRaw = nonEmptyJSONArray(matchedSlot.StructuredOptions)
 		} else if authPool != nil {
 			structRaw = nonEmptyJSONArray(authPool.StructuredOptions)
 		}
@@ -267,7 +277,7 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 				src.ClassName = derefStr(authRec.ClassName)
 			}
 			hasEvidence := (authRec.AnswerSliceKey != nil && *authRec.AnswerSliceKey != "") ||
-				len(authRec.AnswerRegions) > 2 || authRec.AnchorY != nil
+				hasNonEmptyJSONArray(authRec.AnswerRegions) || authRec.AnchorY != nil
 			if hasEvidence {
 				ver := derefStr(authRec.AnswerSliceKey)
 				if ver == "" {

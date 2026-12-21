@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -50,6 +51,7 @@ type IndexVectorsJobArgs struct {
 	QuestionIDs []string `json:"questionIds"`
 	PaperID     string   `json:"paperId"`
 	OwnerID     string   `json:"ownerId"`
+	All         bool     `json:"all,omitempty"`
 }
 
 func (IndexVectorsJobArgs) Kind() string { return "index_vectors" }
@@ -73,14 +75,18 @@ type Deps struct {
 
 // Service implements M2-C paper assembly, editing, split/merge, deletion guard, and SSE endpoints.
 type Service struct {
-	pool        *pgxpool.Pool
-	q           *sqlcgen.Queries
-	store       storage.Store
-	bridge      Bridge
-	logger      *slog.Logger
-	nowFn       func() time.Time
-	riverClient *river.Client[pgx.Tx]
-	hub         *PaperEventHub
+	pool           *pgxpool.Pool
+	q              *sqlcgen.Queries
+	store          storage.Store
+	bridge         Bridge
+	logger         *slog.Logger
+	nowFn          func() time.Time
+	riverClient    *river.Client[pgx.Tx]
+	hub            *PaperEventHub
+	sseMaxDuration time.Duration
+	sseMaxPerUser  int
+	sseConnMu      sync.Mutex
+	sseConnsByUser map[string]int
 }
 
 // NewService constructs a configured papers Service.
@@ -105,14 +111,17 @@ func NewService(deps Deps) (*Service, error) {
 		hub = NewPaperEventHub(deps.Pool, logger)
 	}
 	return &Service{
-		pool:        deps.Pool,
-		q:           sqlcgen.New(deps.Pool),
-		store:       deps.Store,
-		bridge:      deps.Bridge,
-		logger:      logger,
-		nowFn:       nowFn,
-		riverClient: rc,
-		hub:         hub,
+		pool:           deps.Pool,
+		q:              sqlcgen.New(deps.Pool),
+		store:          deps.Store,
+		bridge:         deps.Bridge,
+		logger:         logger,
+		nowFn:          nowFn,
+		riverClient:    rc,
+		hub:            hub,
+		sseMaxDuration: defaultSSEMaxDuration,
+		sseMaxPerUser:  defaultSSEMaxPerUser,
+		sseConnsByUser: make(map[string]int),
 	}, nil
 }
 
@@ -162,13 +171,21 @@ func (s *Service) enqueueExtractPaperTx(ctx context.Context, tx pgx.Tx, paperID,
 }
 
 func (s *Service) enqueueIndexVectorsTx(ctx context.Context, tx pgx.Tx, questionIDs []string, paperID, ownerID string) error {
+	return s.enqueueIndexVectorsWithOptsTx(ctx, tx, questionIDs, paperID, ownerID, false)
+}
+
+func (s *Service) enqueueIndexVectorsWithOptsTx(ctx context.Context, tx pgx.Tx, questionIDs []string, paperID, ownerID string, all bool) error {
 	if len(questionIDs) == 0 && paperID == "" {
 		return nil
+	}
+	if questionIDs == nil {
+		questionIDs = []string{}
 	}
 	if _, err := s.riverClient.InsertTx(ctx, tx, IndexVectorsJobArgs{
 		QuestionIDs: questionIDs,
 		PaperID:     paperID,
 		OwnerID:     ownerID,
+		All:         all,
 	}, nil); err != nil {
 		return fmt.Errorf("enqueue index_vectors: %w", err)
 	}
@@ -239,6 +256,7 @@ func withLockOrderRetry[T any](ctx context.Context, fn func() (T, error)) (T, er
 			if code == "55P03" {
 				return zero, errConflict("资源锁定超时，请稍后重试")
 			}
+			return zero, errConflict("并发写入冲突，请稍后重试")
 		}
 		return res, err
 	}

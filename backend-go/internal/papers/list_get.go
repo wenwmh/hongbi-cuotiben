@@ -201,76 +201,82 @@ func (s *Service) handlePatchPaper(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
+	updated, err := withLockOrderRetry(r.Context(), func() (sqlcgen.Paper, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
 
-	if hasPrompt && promptVal != nil && !prompts.IsBuiltinID(*promptVal) {
-		_, err := qtx.LockPromptTemplateByID(r.Context(), *promptVal)
-		if err != nil && !db.IsNotFound(err) {
-			return err
-		}
-	}
-	live, err := qtx.LockPaperByID(r.Context(), paperID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
-		}
-		return err
-	}
-	if err := checkOwner(actor, live.OwnerID); err != nil {
-		return err
-	}
-	if hasExp && !updatedAtMatches(expTime, live.UpdatedAt) {
-		return errPrecondition("试卷已发生变化，请刷新后重试", map[string]any{"paper": toPaperView(live)})
-	}
-	if hasPrompt && derefStr(promptVal) != derefStr(live.PromptTemplateID) {
-		if live.Status == "queued" || live.Status == "extracting" {
-			return errConflict("试卷提取进行中，暂不可切换提取模板")
-		}
-		if promptVal != nil {
-			if err := validatePromptTemplateTx(r.Context(), qtx, live.OwnerID, *promptVal); err != nil {
-				return err
+		if hasPrompt && promptVal != nil && !prompts.IsBuiltinID(*promptVal) {
+			_, err := qtx.LockPromptTemplateByID(r.Context(), *promptVal)
+			if err != nil && !db.IsNotFound(err) {
+				return sqlcgen.Paper{}, err
 			}
 		}
-	}
+		live, err := qtx.LockPaperByID(r.Context(), paperID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return sqlcgen.Paper{}, errNotFound("记录不存在")
+			}
+			return sqlcgen.Paper{}, err
+		}
+		if err := checkOwner(actor, live.OwnerID); err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if hasExp && !updatedAtMatches(expTime, live.UpdatedAt) {
+			return sqlcgen.Paper{}, errPrecondition("试卷已发生变化，请刷新后重试", map[string]any{"paper": toPaperView(live)})
+		}
+		if hasPrompt && derefStr(promptVal) != derefStr(live.PromptTemplateID) {
+			if live.Status == "queued" || live.Status == "extracting" {
+				return sqlcgen.Paper{}, errConflict("试卷提取进行中，暂不可切换提取模板")
+			}
+			if promptVal != nil {
+				if err := validatePromptTemplateTx(r.Context(), qtx, live.OwnerID, *promptVal); err != nil {
+					return sqlcgen.Paper{}, err
+				}
+			}
+		}
 
-	title := live.Title
-	if req.Title != nil {
-		title = nextTitle
-	}
-	subject := live.Subject
-	if req.Subject != nil {
-		subject = *req.Subject
-	}
-	sourceKind := live.SourceKind
-	if req.SourceKind != nil {
-		sourceKind = *req.SourceKind
-	}
-	ptID := live.PromptTemplateID
-	if hasPrompt {
-		ptID = promptVal
-	}
-	qs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), live.ID)
-	if err != nil {
-		return err
-	}
-	updated, err := qtx.UpdatePaperMeta(r.Context(), sqlcgen.UpdatePaperMetaParams{
-		ID:               live.ID,
-		Title:            title,
-		Subject:          subject,
-		SourceKind:       sourceKind,
-		PromptTemplateID: ptID,
-		FullLatex:        renderPaperFullLatex(title, qs),
-		UpdatedAt:        nextUpdatedAt(s.now(), live.UpdatedAt),
+		title := live.Title
+		if req.Title != nil {
+			title = nextTitle
+		}
+		subject := live.Subject
+		if req.Subject != nil {
+			subject = *req.Subject
+		}
+		sourceKind := live.SourceKind
+		if req.SourceKind != nil {
+			sourceKind = *req.SourceKind
+		}
+		ptID := live.PromptTemplateID
+		if hasPrompt {
+			ptID = promptVal
+		}
+		qs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), live.ID)
+		if err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		uRow, err := qtx.UpdatePaperMeta(r.Context(), sqlcgen.UpdatePaperMetaParams{
+			ID:               live.ID,
+			Title:            title,
+			Subject:          subject,
+			SourceKind:       sourceKind,
+			PromptTemplateID: ptID,
+			FullLatex:        renderPaperFullLatex(title, qs),
+			UpdatedAt:        nextUpdatedAt(s.now(), live.UpdatedAt),
+		})
+		if err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		return uRow, nil
 	})
 	if err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, toPaperView(updated))

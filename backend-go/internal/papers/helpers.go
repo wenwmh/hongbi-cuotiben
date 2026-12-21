@@ -1,6 +1,7 @@
 package papers
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -81,9 +82,12 @@ func buildNormalizedSearchText(stem string, optsJSON []string, structOpts []Stru
 }
 
 func computeQuestionVersion(q sqlcgen.LockQuestionsByIDsRow) string {
-	var diag any
-	if len(q.DiagramSpec) > 0 && string(q.DiagramSpec) != "null" {
-		_ = json.Unmarshal(q.DiagramSpec, &diag)
+	diag := json.RawMessage("null")
+	if t := bytes.TrimSpace(q.DiagramSpec); len(t) > 0 && !bytes.Equal(t, []byte("null")) {
+		var compact bytes.Buffer
+		if json.Compact(&compact, t) == nil {
+			diag = json.RawMessage(compact.Bytes())
+		}
 	}
 	payload := struct {
 		ID                 string             `json:"id"`
@@ -101,7 +105,7 @@ func computeQuestionVersion(q sqlcgen.LockQuestionsByIDsRow) string {
 		AnalysisLatex      string             `json:"analysisLatex"`
 		AnswerSource       string             `json:"answerSource"`
 		FigureKind         string             `json:"figureKind"`
-		DiagramSpec        any                `json:"diagramSpec"`
+		DiagramSpec        json.RawMessage    `json:"diagramSpec"`
 		FigureSvg          *string            `json:"figureSvg"`
 		FigureTikz         *string            `json:"figureTikz"`
 		FigureCaption      *string            `json:"figureCaption"`
@@ -123,7 +127,7 @@ func computeQuestionVersion(q sqlcgen.LockQuestionsByIDsRow) string {
 		KnowledgePoints: parseStringSlice(q.KnowledgePoints), Rubric: parseRubricItems(q.Rubric),
 		ContentFingerprint: q.ContentFingerprint, VariantOfID: q.VariantOfID, CreatedAt: formatTime(q.CreatedAt),
 	}
-	raw, _ := json.Marshal(payload)
+	raw := marshalNoEscapeHTML(payload)
 	return sha256Hex(string(raw))
 }
 
@@ -248,7 +252,7 @@ func findOrCreatePoolQuestionPrelockedTx(
 		ID: uuid.NewString(), OwnerID: ownerID, PoolStatus: poolStatus, Subject: subject,
 		Kind: kind, DefaultMaxScore: maxScore, StemLatex: stemLatex,
 		OptionsJson: mustJSON(optsJSON), StructuredOptions: mustJSON(structOpts), OptionLayout: optLayout,
-		Parts: mustJSON(parts), AnswerLatex: answerLatex, AnalysisLatex: analysisLatex,
+		Parts: mustJSON(nonNilParts(parts)), AnswerLatex: answerLatex, AnalysisLatex: analysisLatex,
 		AnswerSource: answerSource, FigureKind: figureKind, DiagramSpec: diagramSpec,
 		FigureSvg: figSvg, FigureTikz: figTikz, FigureCaption: figCap, FigureImageKey: figImgKey,
 		FigureMode: figMode, KnowledgePoints: mustJSON(nonNilStrings(kp)), Rubric: mustJSON(nonNilRubric(rubric)),

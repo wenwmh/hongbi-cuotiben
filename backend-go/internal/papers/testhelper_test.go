@@ -64,6 +64,7 @@ func newPaperFixture(t *testing.T) *paperFixture {
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
+	t.Cleanup(func() { httpx.CloseM2CHubs(srv) })
 	return &paperFixture{t: t, pg: pg, store: store, server: srv}
 }
 

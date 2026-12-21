@@ -62,6 +62,16 @@ SELECT
 FROM paper_questions
 WHERE id = $1;
 
+-- name: LockPaperQuestionKeyShareByID :one
+SELECT
+  id, paper_id, owner_id, question_id, stem_latex, analysis_latex,
+  figure_svg, figure_image_key, figure_mode, knowledge_points,
+  parts, options_json, structured_options, option_layout,
+  figure_kind, answer_source
+FROM paper_questions
+WHERE id = $1
+FOR KEY SHARE;
+
 -- name: GetMistakeOverview :one
 WITH base AS (
   SELECT
@@ -208,10 +218,11 @@ WHERE qr.id = ANY($1::text[])
   AND ($2::text = '' OR b.owner_id = $2);
 
 -- name: ListHistoricalMistakeQIDsByResultIDs :many
-SELECT question_result_id, question_id
+SELECT owner_id, question_result_id, question_id
 FROM mistakes
 WHERE question_result_id = ANY($1::text[])
-  AND question_id IS NOT NULL;
+  AND question_id IS NOT NULL
+  AND ($2::text = '' OR owner_id = $2);
 
 -- name: ListPoolQuestionsByIDs :many
 SELECT
@@ -285,6 +296,19 @@ SELECT (
   EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
+  OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
+  OR EXISTS (
+    SELECT 1 FROM questions q
+    WHERE q.structured_options @> $2::jsonb
+       OR q.parts @> $2::jsonb
+       OR q.parts @> $3::jsonb
+  )
+  OR EXISTS (
+    SELECT 1 FROM paper_questions pq
+    WHERE pq.structured_options @> $2::jsonb
+       OR pq.parts @> $2::jsonb
+       OR pq.parts @> $3::jsonb
+  )
 )::boolean AS referenced;
 
 -- name: GetUserEmbeddingPrefs :one

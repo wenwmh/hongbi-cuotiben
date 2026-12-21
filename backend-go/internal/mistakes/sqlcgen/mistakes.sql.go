@@ -460,30 +460,56 @@ SELECT (
   EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
+  OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
+  OR EXISTS (
+    SELECT 1 FROM questions q
+    WHERE q.structured_options @> $2::jsonb
+       OR q.parts @> $2::jsonb
+       OR q.parts @> $3::jsonb
+  )
+  OR EXISTS (
+    SELECT 1 FROM paper_questions pq
+    WHERE pq.structured_options @> $2::jsonb
+       OR pq.parts @> $2::jsonb
+       OR pq.parts @> $3::jsonb
+  )
 )::boolean AS referenced
 `
 
-func (q *Queries) IsMistakeFigureKeyReferenced(ctx context.Context, figureImageKey *string) (bool, error) {
-	row := q.db.QueryRow(ctx, isMistakeFigureKeyReferenced, figureImageKey)
+type IsMistakeFigureKeyReferencedParams struct {
+	FigureImageKey *string
+	Column2        []byte
+	Column3        []byte
+}
+
+func (q *Queries) IsMistakeFigureKeyReferenced(ctx context.Context, arg IsMistakeFigureKeyReferencedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isMistakeFigureKeyReferenced, arg.FigureImageKey, arg.Column2, arg.Column3)
 	var referenced bool
 	err := row.Scan(&referenced)
 	return referenced, err
 }
 
 const listHistoricalMistakeQIDsByResultIDs = `-- name: ListHistoricalMistakeQIDsByResultIDs :many
-SELECT question_result_id, question_id
+SELECT owner_id, question_result_id, question_id
 FROM mistakes
 WHERE question_result_id = ANY($1::text[])
   AND question_id IS NOT NULL
+  AND ($2::text = '' OR owner_id = $2)
 `
 
+type ListHistoricalMistakeQIDsByResultIDsParams struct {
+	Column1 []string
+	Column2 string
+}
+
 type ListHistoricalMistakeQIDsByResultIDsRow struct {
+	OwnerID          string
 	QuestionResultID *string
 	QuestionID       *string
 }
 
-func (q *Queries) ListHistoricalMistakeQIDsByResultIDs(ctx context.Context, dollar_1 []string) ([]ListHistoricalMistakeQIDsByResultIDsRow, error) {
-	rows, err := q.db.Query(ctx, listHistoricalMistakeQIDsByResultIDs, dollar_1)
+func (q *Queries) ListHistoricalMistakeQIDsByResultIDs(ctx context.Context, arg ListHistoricalMistakeQIDsByResultIDsParams) ([]ListHistoricalMistakeQIDsByResultIDsRow, error) {
+	rows, err := q.db.Query(ctx, listHistoricalMistakeQIDsByResultIDs, arg.Column1, arg.Column2)
 	if err != nil {
 		return nil, err
 	}
@@ -491,7 +517,7 @@ func (q *Queries) ListHistoricalMistakeQIDsByResultIDs(ctx context.Context, doll
 	items := []ListHistoricalMistakeQIDsByResultIDsRow{}
 	for rows.Next() {
 		var i ListHistoricalMistakeQIDsByResultIDsRow
-		if err := rows.Scan(&i.QuestionResultID, &i.QuestionID); err != nil {
+		if err := rows.Scan(&i.OwnerID, &i.QuestionResultID, &i.QuestionID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -878,6 +904,60 @@ func (q *Queries) LockMistakesByIDs(ctx context.Context, dollar_1 []string) ([]L
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockPaperQuestionKeyShareByID = `-- name: LockPaperQuestionKeyShareByID :one
+SELECT
+  id, paper_id, owner_id, question_id, stem_latex, analysis_latex,
+  figure_svg, figure_image_key, figure_mode, knowledge_points,
+  parts, options_json, structured_options, option_layout,
+  figure_kind, answer_source
+FROM paper_questions
+WHERE id = $1
+FOR KEY SHARE
+`
+
+type LockPaperQuestionKeyShareByIDRow struct {
+	ID                string
+	PaperID           string
+	OwnerID           string
+	QuestionID        *string
+	StemLatex         string
+	AnalysisLatex     string
+	FigureSvg         *string
+	FigureImageKey    *string
+	FigureMode        string
+	KnowledgePoints   []byte
+	Parts             []byte
+	OptionsJson       []byte
+	StructuredOptions []byte
+	OptionLayout      string
+	FigureKind        string
+	AnswerSource      string
+}
+
+func (q *Queries) LockPaperQuestionKeyShareByID(ctx context.Context, id string) (LockPaperQuestionKeyShareByIDRow, error) {
+	row := q.db.QueryRow(ctx, lockPaperQuestionKeyShareByID, id)
+	var i LockPaperQuestionKeyShareByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.PaperID,
+		&i.OwnerID,
+		&i.QuestionID,
+		&i.StemLatex,
+		&i.AnalysisLatex,
+		&i.FigureSvg,
+		&i.FigureImageKey,
+		&i.FigureMode,
+		&i.KnowledgePoints,
+		&i.Parts,
+		&i.OptionsJson,
+		&i.StructuredOptions,
+		&i.OptionLayout,
+		&i.FigureKind,
+		&i.AnswerSource,
+	)
+	return i, err
 }
 
 const lockTopicByID = `-- name: LockTopicByID :one

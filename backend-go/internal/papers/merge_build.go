@@ -157,6 +157,7 @@ func buildMergedContent(
 		if roundCents(sumPartsMaxScore(mergedParts)) != roundCents(resolvedMaxScore) {
 			mergedParts = applyPartScoresOverride(mergedParts, scalePartScores(mergedParts, resolvedMaxScore))
 		}
+		sanitizePartsSVG(mergedParts)
 	}
 
 	ansSrc, figKind, figMode := "none", "none", first.FigureMode
