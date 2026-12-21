@@ -660,10 +660,10 @@ def test_r2_p1_2_dockerfile_dirs_uds_mode_and_empty_env_fallback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """R2 P1-2: Dockerfile pre-creates 10001:10001 dirs before USER; UDS chmod 0660; empty env falls back cleanly."""
+    """R2 P1-2: Dockerfile pre-creates 1000:1000 dirs before USER; UDS chmod 0660; empty env falls back cleanly."""
     dockerfile = (Path(__file__).parent / 'Dockerfile').read_text(encoding='utf-8')
-    install_idx = dockerfile.find('install -d -o 10001 -g 10001 -m 0755 /run/py-tools /app/data')
-    user_idx = dockerfile.find('USER 10001:10001')
+    install_idx = dockerfile.find('install -d -o 1000 -g 1000 -m 0750 /run/py-tools /app/data /var/lib/hongbi-work')
+    user_idx = dockerfile.find('USER 1000:1000')
     assert install_idx != -1 and user_idx != -1 and install_idx < user_idx
 
     # Empty / whitespace env vars must NEVER resolve to /app (cwd)
