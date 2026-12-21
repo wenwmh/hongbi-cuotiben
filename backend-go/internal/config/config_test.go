@@ -65,11 +65,15 @@ func TestLoadFromGoSpecificAndBrandFallback(t *testing.T) {
 		"ALLOW_REGISTRATION":  "false",
 		"TEACHER_INVITE_CODE": "INVITE-2026",
 		"PY_TOOLS_UDS":        "unix:///run/py-tools/py.sock",
+		"HONGBI_WORK_DIR":     "/var/lib/hongbi-work",
 		"S3_BUCKET":           "hongbi-bucket",
 	}
 	cfg, err := LoadFrom(mapLookup(env))
 	if err != nil {
 		t.Fatalf("LoadFrom failed: %v", err)
+	}
+	if cfg.WorkDir != "/var/lib/hongbi-work" {
+		t.Fatalf("expected WorkDir=/var/lib/hongbi-work, got %q", cfg.WorkDir)
 	}
 	if cfg.Port != 9099 {
 		t.Fatalf("GO_PORT must take precedence over PORT, got %d", cfg.Port)
