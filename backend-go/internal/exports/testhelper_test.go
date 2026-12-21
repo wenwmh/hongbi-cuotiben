@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -19,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/config"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
@@ -52,26 +50,6 @@ type exportFixture struct {
 func newExportFixture(t *testing.T) *exportFixture {
 	t.Helper()
 	pg := testpg.Open(t)
-	cfg := &config.Config{
-		PublicOrigin:      testOrigin,
-		CookieSecure:      true,
-		Brand:             config.DefaultBrandConfig,
-		AllowRegistration: true,
-		KeyEncryptionKey:  testEncKey,
-	}
-	box, err := crypto.NewSecretBox(cfg.KeyEncryptionKey)
-	if err != nil {
-		t.Fatalf("NewSecretBox: %v", err)
-	}
-	authSrv, err := httpx.NewServer(httpx.ServerDeps{
-		Config: cfg,
-		Pool:   pg.Pool,
-		Box:    box,
-	})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-
 	dir := t.TempDir()
 	fsStore, err := storage.NewLocalFS(dir)
 	if err != nil {
@@ -79,26 +57,37 @@ func newExportFixture(t *testing.T) *exportFixture {
 	}
 	assetStore := exports.WrapStorage(fsStore, dir)
 
-	r := chi.NewRouter()
-	r.Use(httpx.RecoveryMiddleware(nil))
-	r.Use(httpx.SecurityHeadersMiddleware)
-	r.Use(httpx.CSRFMiddleware(cfg.PublicOrigin, cfg.TrustProxy))
-	r.Route("/api", func(api chi.Router) {
-		exports.MountRoutes(api, exports.Deps{
-			Pool:  pg.Pool,
-			Store: assetStore,
-			Auth:  &testAuthBridge{srv: authSrv},
-			NowFunc: func() time.Time {
-				return time.Date(2026, 4, 21, 10, 0, 0, 0, time.UTC)
-			},
-		})
+	cfg := &config.Config{
+		PublicOrigin:      testOrigin,
+		CookieSecure:      true,
+		Brand:             config.DefaultBrandConfig,
+		AllowRegistration: true,
+		KeyEncryptionKey:  testEncKey,
+		StorageDriver:     "local",
+		LocalStorageDir:   dir,
+	}
+	box, err := crypto.NewSecretBox(cfg.KeyEncryptionKey)
+	if err != nil {
+		t.Fatalf("NewSecretBox: %v", err)
+	}
+	authSrv, err := httpx.NewServer(httpx.ServerDeps{
+		Config:  cfg,
+		Pool:    pg.Pool,
+		Box:     box,
+		Storage: fsStore,
+		NowFunc: func() time.Time {
+			return time.Date(2026, 4, 21, 10, 0, 0, 0, time.UTC)
+		},
 	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
 
 	return &exportFixture{
 		t:          t,
 		pg:         pg,
 		authServer: authSrv,
-		router:     r,
+		router:     authSrv.Handler(),
 		storageDir: dir,
 		fsStore:    fsStore,
 		assetStore: assetStore,
@@ -303,20 +292,4 @@ func mapKeys(m map[string][]byte) []string {
 		keys = append(keys, k)
 	}
 	return keys
-}
-
-type testAuthBridge struct {
-	srv *httpx.Server
-}
-
-func (b *testAuthBridge) Authenticate(r *http.Request) (exports.Actor, error) {
-	a, err := b.srv.Authenticate(r)
-	if err != nil {
-		var ae *httpx.AppError
-		if errors.As(err, &ae) {
-			return exports.Actor{}, &exports.StatusError{Status: ae.Status, Message: ae.Message, RetryAfter: ae.RetryAfter}
-		}
-		return exports.Actor{}, err
-	}
-	return exports.Actor{ID: a.ID, Username: a.Username, Role: a.Role}, nil
 }
