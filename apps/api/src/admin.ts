@@ -133,14 +133,9 @@ export function adminRoutes(ctx: Context, opts: AdminRoutesOptions) {
       for (const uid of stats.userIds) {
         const dbUsage = stats.aiUsageByUser.get(uid);
         const auxUsage = auxAiUsageByUser.get(uid);
-        if (dbUsage) {
-          usage.totalTokens += dbUsage.totalTokens;
-          usage.estimatedCostUsd += dbUsage.estimatedCostUsd;
-        }
-        if (auxUsage) {
-          usage.totalTokens += auxUsage.totalTokens;
-          usage.estimatedCostUsd += auxUsage.estimatedCostUsd;
-        }
+        if (!dbUsage && !auxUsage) continue;
+        usage.totalTokens += (dbUsage?.totalTokens ?? 0) + (auxUsage?.totalTokens ?? 0);
+        usage.estimatedCostUsd += (dbUsage?.estimatedCostUsd ?? 0) + (auxUsage?.estimatedCostUsd ?? 0);
       }
       return {
         users: stats.users,

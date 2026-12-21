@@ -154,35 +154,93 @@ export function auditExtractedQuestionsSpatial<T extends SpatialAuditableQuestio
     ...(q.partFigures ? { partFigures: q.partFigures.map(initStatus) } : {}),
   }));
 
-  // 1. Cross-page monotonicity & sticky-Page-1 audit
+  // 1. Cross-page monotonicity & sticky-Page-1 audit (covers stem, optionFigures, and partFigures)
   if (totalPages > 1) {
     const anchorPages = cloned.map((q) => q.stemPage ?? null);
-    for (let i = 0; i < cloned.length; i++) {
-      const q = cloned[i];
-      if (!q.figureBbox || q.figurePage == null) continue;
-      if (q.stemPage != null && q.figurePage < q.stemPage) {
-        q.figureVerificationStatus = 'page_mismatch_warning';
-        q.figureVerificationNote = `第 ${q.no} 题题干在第 ${q.stemPage} 页，但配图页码标为第 ${q.figurePage} 页，疑似页码错标`;
-        continue;
+    const questionMaxTrustedPage = (idx: number, ignoreWarning: boolean): number => {
+      const item = cloned[idx];
+      let best = anchorPages[idx] ?? 0;
+      if (
+        item.figurePage != null &&
+        (!ignoreWarning || item.figureVerificationStatus !== 'page_mismatch_warning')
+      ) {
+        best = Math.max(best, item.figurePage);
+      }
+      for (const pf of item.partFigures ?? []) {
+        if (pf.figurePage != null && (!ignoreWarning || pf.verificationStatus !== 'page_mismatch_warning')) {
+          best = Math.max(best, pf.figurePage);
+        }
+      }
+      for (const opt of item.optionFigures ?? []) {
+        if (opt.figurePage != null && (!ignoreWarning || opt.verificationStatus !== 'page_mismatch_warning')) {
+          best = Math.max(best, opt.figurePage);
+        }
+      }
+      return best;
+    };
+
+    const auditFigurePage = (
+      qIdx: number,
+      figPage: number,
+      stemPage: number | null,
+      label: string,
+    ): { status: 'page_mismatch_warning'; note: string } | null => {
+      if (stemPage != null && figPage < stemPage) {
+        return {
+          status: 'page_mismatch_warning',
+          note: `${label}题干在第 ${stemPage} 页，但配图页码标为第 ${figPage} 页，疑似页码错标`,
+        };
       }
       let earlierAdvanced = 0;
       let maxEarlierPage = 1;
-      for (let j = 0; j < i; j++) {
-        const prevFig =
-          cloned[j].figureVerificationStatus !== 'page_mismatch_warning' ? cloned[j].figurePage ?? null : null;
-        const prevBest = Math.max(anchorPages[j] ?? 0, prevFig ?? 0);
-        if (prevBest > q.figurePage) {
+      for (let j = 0; j < qIdx; j++) {
+        const prevBest = questionMaxTrustedPage(j, true);
+        if (prevBest > figPage) {
           earlierAdvanced += 1;
           if (prevBest > maxEarlierPage) maxEarlierPage = prevBest;
         }
       }
       let laterAdvanced = 0;
-      for (let k = i + 1; k < cloned.length; k++) {
-        if (Math.max(anchorPages[k] ?? 0, cloned[k].figurePage ?? 0) > q.figurePage) laterAdvanced += 1;
+      for (let k = qIdx + 1; k < cloned.length; k++) {
+        if (questionMaxTrustedPage(k, false) > figPage) laterAdvanced += 1;
       }
-      if ((earlierAdvanced >= 2 || (earlierAdvanced >= 1 && laterAdvanced >= 1)) && maxEarlierPage > q.figurePage) {
-        q.figureVerificationStatus = 'page_mismatch_warning';
-        q.figureVerificationNote = `前序题目已进入第 ${maxEarlierPage} 页，第 ${q.no} 题配图仍标为第 ${q.figurePage} 页，疑似错页粘滞`;
+      if ((earlierAdvanced >= 2 || (earlierAdvanced >= 1 && laterAdvanced >= 1)) && maxEarlierPage > figPage) {
+        return {
+          status: 'page_mismatch_warning',
+          note: `前序题目已进入第 ${maxEarlierPage} 页，${label}配图仍标为第 ${figPage} 页，疑似错页粘滞`,
+        };
+      }
+      return null;
+    };
+
+    for (let i = 0; i < cloned.length; i++) {
+      const q = cloned[i];
+      const stemPage = q.stemPage ?? null;
+      if (q.figureBbox && q.figurePage != null) {
+        const hit = auditFigurePage(i, q.figurePage, stemPage, `第 ${q.no} 题`);
+        if (hit) {
+          q.figureVerificationStatus = hit.status;
+          q.figureVerificationNote = hit.note;
+        }
+      }
+      for (const pf of q.partFigures ?? []) {
+        if (!pf.figureBbox || pf.figurePage == null) continue;
+        const hit = auditFigurePage(i, pf.figurePage, stemPage, `第 ${q.no} 题${pf.partNo}`);
+        if (hit) {
+          pf.verificationStatus = hit.status;
+          pf.verificationNote = hit.note;
+        }
+      }
+      for (const opt of q.optionFigures ?? []) {
+        if (!opt.figureBbox || opt.figurePage == null) continue;
+        const optLabel = opt.partNo
+          ? `第 ${q.no} 题${opt.partNo}选项 ${opt.optionKey}`
+          : `第 ${q.no} 题选项 ${opt.optionKey}`;
+        const hit = auditFigurePage(i, opt.figurePage, stemPage, optLabel);
+        if (hit) {
+          opt.verificationStatus = hit.status;
+          opt.verificationNote = hit.note;
+        }
       }
     }
   }

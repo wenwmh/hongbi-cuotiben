@@ -3,6 +3,7 @@ import {
   auditExtractedQuestionsSpatial,
   composeExtractPrompt,
   extractPaper,
+  extractSingleQuestion,
   selectBetterQuestionFigure,
   type AskModel,
   type RenderDiagramFn,
@@ -150,13 +151,15 @@ describe('Multi-page paper extraction spatial protocol & Issue #83 regressions',
         questions: [{ no: '1', stemLatex: '题', figure_page: 99, figure_bbox: [100, 100, 400, 400] }],
       }),
     ).toThrow(/不在当前窗口允许页码/);
+    // Legitimate figure-before-stem layout (figure_page < page within allowedPages) MUST NOT throw hard error;
+    // it passes validate and is soft-flagged by auditExtractedQuestionsSpatial.
     expect(() =>
       capturedValidate!({
         questions: [
           { no: '8', stemLatex: '题', page: 2, figure_page: 1, figure_bbox: [100, 100, 400, 400] },
         ],
       }),
-    ).toThrow(/早于题干起始页/);
+    ).not.toThrow();
     // Valid numeric string "2" passes strict validate cleanly
     expect(() =>
       capturedValidate!({
@@ -264,5 +267,169 @@ describe('Multi-page paper extraction spatial protocol & Issue #83 regressions',
       { stemLatex: '题干', stemPage: 2, figurePage: 2, figureBbox: [120, 150, 520, 480] },
     );
     expect(nonDegenerateWin.figureBbox).toEqual([120, 150, 520, 480]);
+  });
+
+  it('audits cross-page inversions on optionFigures & partFigures, triggers Stage 2 via option figureKind even with diagramSpec=null, and guards poisoned option crops', async () => {
+    const cropReferenceImage = vi.fn(async (page: number) => ({ page, data: 'b3B0LWNyb3A=' }));
+    const renderDiagram = vi.fn<RenderDiagramFn>(async () => ({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><line x1="0" y1="40" x2="120" y2="40"/></svg>',
+      tikz: '\\begin{tikzpicture}\\draw (0,0)--(1,0);\\end{tikzpicture}',
+    }));
+    const stage2Pages: Array<number[]> = [];
+    const progressEvents: string[] = [];
+
+    const rows = await extractPaper({
+      pages: makePages(2),
+      progress: async (msg) => {
+        progressEvents.push(msg);
+      },
+      ask: async (req) => {
+        if (req.userPrompt) {
+          stage2Pages.push(req.pages.map((p) => p.page));
+          return {
+            supported: true,
+            spec: {
+              kind: 'function_plot',
+              x_range: [-3, 3],
+              y_range: [-3, 3],
+              curves: [{ expr: 'x**2' }],
+            },
+          };
+        }
+        const payload = {
+          questions: [
+            {
+              no: '6',
+              kind: 'choice',
+              maxScore: 3,
+              stemLatex: '图前题后 + 选项矢量图触发',
+              page: 2,
+              figureKind: 'none',
+              structuredOptions: [
+                {
+                  key: 'A',
+                  contentLatex: '',
+                  figureKind: 'function_plot',
+                  diagramSpec: null,
+                  figure_page: 2,
+                  figure_bbox: [100, 200, 300, 380],
+                },
+                {
+                  // Inverted option page (page=2, figure_page=1) -> soft page_mismatch_warning & NO poisoned crop in Stage 2
+                  key: 'B',
+                  contentLatex: '',
+                  figureKind: 'function_plot',
+                  diagramSpec: null,
+                  figure_page: 1,
+                  figure_bbox: [400, 200, 600, 380],
+                },
+              ],
+            },
+            {
+              no: '7',
+              kind: 'written',
+              maxScore: 6,
+              stemLatex: '第 2 页复合题',
+              page: 2,
+              parts: [
+                {
+                  partNo: '(1)',
+                  kind: 'written',
+                  maxScore: 6,
+                  stemLatex: '小问图误标第 1 页',
+                  figureKind: 'illustration',
+                  figure_page: 1,
+                  figure_bbox: [100, 500, 400, 750],
+                },
+              ],
+            },
+          ],
+        };
+        req.validate?.(payload);
+        return payload;
+      },
+      renderDiagram,
+      cropReferenceImage,
+    });
+
+    const q6 = rows.find((q) => q.no === '6')!;
+    const optA = q6.optionFigures?.find((o) => o.optionKey === 'A');
+    const optB = q6.optionFigures?.find((o) => o.optionKey === 'B');
+    expect(optA?.verificationStatus).toBe('unverified');
+    expect(optB?.verificationStatus).toBe('page_mismatch_warning');
+    // Both option A and option B synthesized via figureKind='function_plot' even with diagramSpec=null
+    expect(q6.structuredOptions.find((o) => o.key === 'A')?.figureSvg).toContain('<svg ');
+    expect(q6.structuredOptions.find((o) => o.key === 'B')?.figureSvg).toContain('<svg ');
+    // Option A got its page-2 crop, Option B did NOT get poisoned page-1 crop
+    expect(cropReferenceImage).toHaveBeenCalledTimes(1);
+    expect(stage2Pages).toEqual([[2], []]);
+    expect(progressEvents.some((m) => m.includes('选项 A'))).toBe(true);
+
+    const q7 = rows.find((q) => q.no === '7')!;
+    expect(q7.partFigures?.[0]?.verificationStatus).toBe('page_mismatch_warning');
+  });
+
+  it('enforces Stage 2 wall-clock budget in extractPaper and single-call compact budget in extractSingleQuestion', async () => {
+    const renderDiagram = vi.fn<RenderDiagramFn>(async () => ({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>',
+      tikz: '\\begin{tikzpicture}\\draw (0,0)--(1,0);\\end{tikzpicture}',
+    }));
+    const askPaper = vi.fn<AskModel>(async (req) => {
+      if (req.userPrompt) {
+        return { supported: true, spec: { kind: 'geometry', points: [] } };
+      }
+      return {
+        questions: [
+          {
+            no: '1',
+            kind: 'written',
+            maxScore: 5,
+            stemLatex: '预算耗尽保留原图',
+            page: 1,
+            figureKind: 'geometry',
+            figure_page: 1,
+            figure_bbox: [100, 100, 400, 400],
+          },
+        ],
+      };
+    });
+
+    const budgeted = await extractPaper({
+      pages: makePages(1),
+      ask: askPaper,
+      renderDiagram,
+      stage2BudgetMs: 0,
+    });
+    expect(budgeted[0].figureSvg).toBeNull();
+    expect(budgeted[0].figureBbox).toEqual([100, 100, 400, 400]);
+    expect(renderDiagram).not.toHaveBeenCalled();
+
+    // extractSingleQuestion uses maxModelCalls=1 (no second LLM self-heal retry on 422)
+    let singleStage2Calls = 0;
+    const singleAsk = vi.fn<AskModel>(async (req) => {
+      if (req.system.includes('数理矢量图声明式规格生成契约')) {
+        singleStage2Calls += 1;
+        return { supported: true, spec: { kind: 'geometry', points: [] } };
+      }
+      return {
+        title: '单题识别',
+        no: '1',
+        kind: 'written',
+        maxScore: 5,
+        stemLatex: '几何单题',
+        figureKind: 'geometry',
+        figure_bbox: [100, 100, 400, 400],
+      };
+    });
+    const failingRender = vi.fn<RenderDiagramFn>(async () => {
+      throw Object.assign(new Error('py-tools /diagram/render HTTP 422: GeometryError: bad'), { status: 422 });
+    });
+    const singleRes = await extractSingleQuestion({
+      ask: singleAsk,
+      page: { page: 1, data: 'cGFnZTE=' },
+      renderDiagram: failingRender,
+    });
+    expect(singleStage2Calls).toBe(1);
+    expect(singleRes.figureSvg).toBeNull();
   });
 });

@@ -48,9 +48,9 @@ it('falls back to status-only message for non-JSON, empty, oversized, or unsafe 
     { name: 'non-JSON HTML', contentType: 'text/html', body: '<html>422 Unprocessable</html>' },
     { name: 'empty body', contentType: 'application/json', body: '' },
     {
-      name: 'oversized JSON (>1024 bytes)',
+      name: 'oversized JSON (>4096 bytes)',
       contentType: 'application/json',
-      body: JSON.stringify({ detail: 'valid detail', pad: 'x'.repeat(1200) }),
+      body: JSON.stringify({ detail: 'valid detail', pad: 'x'.repeat(5000) }),
     },
     {
       name: 'multiline detail with newline',
@@ -61,11 +61,6 @@ it('falls back to status-only message for non-JSON, empty, oversized, or unsafe 
       name: 'detail with control character',
       contentType: 'application/json',
       body: JSON.stringify({ detail: 'bad\u0007bell' }),
-    },
-    {
-      name: 'detail exceeding 200 chars',
-      contentType: 'application/json',
-      body: JSON.stringify({ detail: 'a'.repeat(201) }),
     },
     {
       name: 'non-string detail array',
@@ -386,6 +381,47 @@ it('cleanIllustrationCrop sends base64 image, maps camelCase fields, and guards 
         trimmedEdges: true,
         cleanedBackground: true,
       });
+    },
+  );
+});
+
+it('extracts valid error_code onto thrown error and safely truncates >200-char details without dropping them', async () => {
+  const longReason = 'UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE: ' + '超纲复杂插图说明'.repeat(40);
+  const longBody = JSON.stringify({
+    detail: longReason,
+    error_code: 'UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE',
+    fallback: 'original_image',
+  });
+  // Multibyte Chinese payload exceeds old 1024-byte limit but stays within 4096 bytes
+  expect(Buffer.byteLength(longBody, 'utf8')).toBeGreaterThan(1024);
+
+  let callIdx = 0;
+  await withMockServer(
+    (_req, res) => {
+      callIdx++;
+      res.writeHead(422, { 'Content-Type': 'application/json' });
+      if (callIdx === 1) {
+        res.end(longBody);
+        return;
+      }
+      res.end(JSON.stringify({ detail: 'bad code test', error_code: 'invalid-lowercase code' }));
+    },
+    async (client) => {
+      await expect(client.renderDiagram({ kind: 'unsupported' })).rejects.toMatchObject({
+        status: 422,
+        code: 'UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE',
+        message: `py-tools /diagram/render HTTP 422: ${longReason.slice(0, 200)}`,
+      });
+
+      let err2: (Error & { status?: number; code?: string }) | null = null;
+      try {
+        await client.renderDiagram({ kind: 'invalid_code' });
+      } catch (e) {
+        err2 = e as Error & { status?: number; code?: string };
+      }
+      expect(err2?.status).toBe(422);
+      expect(err2?.code).toBeUndefined();
+      expect(err2?.message).toBe('py-tools /diagram/render HTTP 422: bad code test');
     },
   );
 });

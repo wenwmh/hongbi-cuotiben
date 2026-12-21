@@ -54,11 +54,13 @@ import {
   collectQuestionFigureKeys,
   cropPageFigure,
   deleteDocumentPagesForOwner,
+  deleteSpatialRegionsForTargets,
   ensurePaperDocumentPage,
   findPreferredPaperPageForQuestion,
   isAutoDraftPaper,
   ModelConfigurationError,
   now,
+  pruneStaleSpatialRegionsForQuestion,
   upsertSpatialRegion,
 } from '@hongbi/worker';
 import type { Repositories } from '@hongbi/db';
@@ -1825,6 +1827,12 @@ export function paperRoutes(ctx: Context) {
                 skipPaperQuestionId: old.id,
               });
             }
+            await pruneStaleSpatialRegionsForQuestion(
+              tx,
+              [saved.id, ...(resolvedQuestionId ? [resolvedQuestionId] : [])],
+              saved,
+              { paperId: pid },
+            );
           }
 
           const noChanged = !old || normalizeQuestionNo(old.no) !== normalizeQuestionNo(saved.no);
@@ -1860,6 +1868,11 @@ export function paperRoutes(ctx: Context) {
             await tx.remove('paperItems', qid);
           }
           await tx.remove('paperQuestions', qid);
+          await deleteSpatialRegionsForTargets(
+            tx,
+            [qid, ...(lockedMirror.questionId ? [lockedMirror.questionId] : [])],
+            { paperId: pid },
+          );
           await refreshQuestionUsage(
             tx,
             [...items, ...mirrors].map((row) => row.questionId),
@@ -2250,7 +2263,7 @@ export function paperRoutes(ctx: Context) {
               {
                 documentPageId: docPage.id,
                 targetType: 'question_stem_figure',
-                targetId: updated.questionId ?? updated.id,
+                targetId: updated.id,
                 subKey: '',
                 bboxNorm: req.body.bbox,
                 rawReportedPage: req.body.page,
@@ -2262,6 +2275,12 @@ export function paperRoutes(ctx: Context) {
               },
               stamp,
             );
+            if (updated.questionId && updated.questionId !== updated.id) {
+              await deleteSpatialRegionsForTargets(tx, [updated.questionId], {
+                targetType: 'question_stem_figure',
+                paperId: livePaper.id,
+              });
+            }
             return {
               updated,
               retiredKeys: [...retired],
@@ -2315,8 +2334,8 @@ export function paperRoutes(ctx: Context) {
       try {
         assertNotAborted();
         const preferredSpatial = await findPreferredPaperPageForQuestion(db, p.id, [
-          targetForRedraw.id,
           existingQ.id,
+          targetForRedraw.id,
         ]);
         let redrawn: Awaited<ReturnType<typeof redrawQuestionDiagramCore>>;
         try {
@@ -2591,6 +2610,7 @@ export function paperRoutes(ctx: Context) {
             let partQuestionId: string | null = null;
             let syncedPoolQ: PoolQuestion | null = null;
             let reusedPoolQ = false;
+            let updatedOldPoolInPlace = false;
             if (isFirst && live.questionId) {
               const oldPoolQ = lockedPoolQuestions.get(live.questionId);
               if (oldPoolQ && oldPoolQ.usageCount <= 1) {
@@ -2626,6 +2646,7 @@ export function paperRoutes(ctx: Context) {
                 });
                 lockedPoolQuestions.set(syncedPoolQ.id, syncedPoolQ);
                 partQuestionId = syncedPoolQ.id;
+                updatedOldPoolInPlace = true;
               } else {
                 if (oldPoolQ) {
                   const decremented = await tx.put('questions', {
@@ -2763,7 +2784,7 @@ export function paperRoutes(ctx: Context) {
               }),
             );
 
-            if (isFirst && syncedPoolQ) {
+            if (isFirst && syncedPoolQ && updatedOldPoolInPlace) {
               firstSyncedPoolQ = syncedPoolQ;
             }
             for (const keptKey of collectQuestionFigureKeys(inserted[inserted.length - 1])) {
@@ -2774,6 +2795,15 @@ export function paperRoutes(ctx: Context) {
                 retired.delete(keptKey);
               }
             }
+          }
+
+          if (inserted.length > 0) {
+            await pruneStaleSpatialRegionsForQuestion(
+              tx,
+              [live.id, ...(live.questionId ? [live.questionId] : [])],
+              inserted[0],
+              { paperId: p.id },
+            );
           }
 
           const refreshed = (await tx.list('paperQuestions', { paperId: p.id })).sort(byOrder);
@@ -3130,11 +3160,17 @@ export function paperRoutes(ctx: Context) {
         }
 
         const restQuestionIdsToDecrement: Array<string | null> = [];
+        const restSpatialTargets: string[] = [];
         for (const r of rest) {
           const rItem = await tx.get('paperItems', r.id);
           restQuestionIdsToDecrement.push(rItem?.questionId ?? r.questionId ?? null);
+          restSpatialTargets.push(r.id);
+          if (r.questionId) restSpatialTargets.push(r.questionId);
           if (rItem) await tx.remove('paperItems', r.id);
           await tx.remove('paperQuestions', r.id);
+        }
+        if (restSpatialTargets.length > 0) {
+          await deleteSpatialRegionsForTargets(tx, restSpatialTargets, { paperId: p.id });
         }
 
         const firstItem = await tx.get('paperItems', first.id);
@@ -3171,6 +3207,12 @@ export function paperRoutes(ctx: Context) {
           createdAt: first.createdAt,
           updatedAt: stamp,
         });
+        await pruneStaleSpatialRegionsForQuestion(
+          tx,
+          [saved.id, ...(first.questionId ? [first.questionId] : []), ...(mergedQuestionId ? [mergedQuestionId] : [])],
+          saved,
+          { paperId: p.id },
+        );
         await refreshQuestionUsage(
           tx,
           [...pickedQuestionIds, mergedQuestionId, ...restQuestionIdsToDecrement],

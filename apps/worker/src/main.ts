@@ -26,18 +26,44 @@ const workflow = new Workflow({
 const worker = bullWorker(REDIS_URL, workflow);
 worker.on('error', () => console.error('Worker connection or processing error'));
 const recovery = new BullDispatcher(REDIS_URL, { keepLastIfActive: false });
-const recoveryHandle = await bootstrapWorkerRecovery({
-  db,
-  dispatcher: recovery,
-  events,
-  waitWorkerReady: () => worker.waitUntilReady(),
-});
-for (const signal of ['SIGINT', 'SIGTERM'])
-  process.once(signal, async () => {
-    recoveryHandle.stop();
+
+let recoveryHandle: Awaited<ReturnType<typeof bootstrapWorkerRecovery>> | null = null;
+let shutdownPromise: Promise<void> | null = null;
+let bootstrapPromise: Promise<void> | null = null;
+
+const shutdown = () => {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = (async () => {
+    if (bootstrapPromise) {
+      await bootstrapPromise.catch(() => {});
+    }
+    if (recoveryHandle) {
+      await recoveryHandle.stop();
+    }
     await worker.close();
     await recovery.close();
     events.close();
     if ('close' in storage) storage.close();
     await db.close();
+  })();
+  return shutdownPromise;
+};
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    void shutdown();
   });
+}
+
+bootstrapPromise = bootstrapWorkerRecovery({
+  db,
+  dispatcher: recovery,
+  events,
+  waitWorkerReady: () => worker.waitUntilReady(),
+}).then(async (handle) => {
+  recoveryHandle = handle;
+  if (shutdownPromise) {
+    await handle.stop();
+  }
+});
+await bootstrapPromise;

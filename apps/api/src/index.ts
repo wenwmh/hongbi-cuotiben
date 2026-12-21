@@ -126,6 +126,7 @@ export async function buildApi(opts: ApiOptions) {
     if (e instanceof ProviderRequestError)
       return reply.code(e.status === 429 ? 429 : e.localConfiguration ? 400 : 502).send({ error: e.message });
     if (e instanceof Conflict) return reply.code(409).send({ error: e.message });
+    if (err.code === '55P03') return reply.code(409).send({ error: '资源锁定超时，请稍后重试' });
     if (e instanceof z.ZodError || err.validation) return reply.code(400).send({ error: '数据校验失败' });
     if (err.statusCode === 413 || err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || err.code === 'FST_REQ_FILE_TOO_LARGE') {
       return reply

@@ -3251,12 +3251,20 @@ export function gradingRoutes(ctx: Context) {
             ],
           });
           for (const { row, matchedQ } of createdEntries) {
-            await syncMistake(tx, liveBatch.ownerId, row, matchedQ, retiredFigureKeys, retiredCorrectionKeys);
+            const [resolvedRow] = await withHistoricalIds(tx, [row]);
+            await syncMistake(
+              tx,
+              liveBatch.ownerId,
+              resolvedRow,
+              matchedQ,
+              retiredFigureKeys,
+              retiredCorrectionKeys,
+            );
             await syncReturnedStudentMistake(
               tx,
               liveBatch.id,
               sub,
-              row,
+              resolvedRow,
               matchedQ,
               retiredFigureKeys,
               retiredCorrectionKeys,
@@ -3485,7 +3493,9 @@ export function gradingRoutes(ctx: Context) {
             resultIds: picked.map((r) => r.id),
             questionIds: [...picked.map((r) => r.questionId), matchedQ?.questionId],
           });
-          for (const r of rest) {
+          // 删教师错题 M_t 前先解析保留历史 questionId 线索，防止 removeStudentMistakesForResult 漏清归并学生错题
+          const resolvedRest = await withHistoricalIds(tx, rest);
+          for (const r of resolvedRest) {
             await syncMistake(
               tx,
               liveBatch.ownerId,
@@ -3584,10 +3594,12 @@ export function gradingRoutes(ctx: Context) {
           resultIds: [live.id],
           questionIds: [live.questionId],
         });
+        // 删教师错题 M_t 前先解析保留历史 questionId 线索，确保同步清理学生归并错题 M_s
+        const [resolvedLive] = await withHistoricalIds(tx, [live]);
         await syncMistake(
           tx,
           liveBatch.ownerId,
-          { ...live, verdict: 'correct' },
+          { ...resolvedLive, verdict: 'correct' },
           undefined,
           retiredFigureKeys,
           retiredCorrectionKeys,
@@ -3596,7 +3608,7 @@ export function gradingRoutes(ctx: Context) {
           tx,
           sub,
           liveBatch.ownerId,
-          live,
+          resolvedLive,
           retiredFigureKeys,
           retiredCorrectionKeys,
         );

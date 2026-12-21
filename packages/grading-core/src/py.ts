@@ -139,13 +139,18 @@ export function pyToolsTimeoutMs(path: string): number {
   return 90000;
 }
 
+const PY_ERROR_BODY_LIMIT = 4096;
+const PY_ERROR_DETAIL_MAX_CHARS = 200;
+const PY_ERROR_CODE_RE = /^[A-Z0-9_]{1,64}$/;
+
 export class PyToolsClient {
   constructor(
     readonly url: string,
     private readonly retry503DelaysMs: readonly number[] = PY_RETRY_503_DELAYS_MS,
   ) {}
-  private async readErrorDetail(res: Response): Promise<string> {
+  private async readErrorInfo(res: Response): Promise<{ detail: string; code?: string }> {
     let detail = '';
+    let code: string | undefined;
     const errReader = res.body?.getReader();
     if (errReader) {
       const errChunks: Uint8Array[] = [];
@@ -156,7 +161,7 @@ export class PyToolsClient {
           const { value, done } = await errReader.read();
           if (done) break;
           errSize += value.length;
-          if (errSize > 1024) {
+          if (errSize > PY_ERROR_BODY_LIMIT) {
             overflow = true;
             break;
           }
@@ -164,19 +169,25 @@ export class PyToolsClient {
         }
         if (!overflow && errSize > 0) {
           const parsed: unknown = JSON.parse(Buffer.concat(errChunks, errSize).toString('utf8'));
-          if (
-            parsed &&
-            typeof parsed === 'object' &&
-            'detail' in parsed &&
-            typeof (parsed as { detail?: unknown }).detail === 'string'
-          ) {
-            const trimmed = (parsed as { detail: string }).detail.trim();
-            const hasControl = [...trimmed].some((ch) => {
-              const code = ch.charCodeAt(0);
-              return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
-            });
-            if (trimmed.length >= 1 && trimmed.length <= 200 && !hasControl) {
-              detail = trimmed;
+          if (parsed && typeof parsed === 'object') {
+            if ('error_code' in parsed && typeof (parsed as { error_code?: unknown }).error_code === 'string') {
+              const rawCode = (parsed as { error_code: string }).error_code.trim();
+              if (PY_ERROR_CODE_RE.test(rawCode)) {
+                code = rawCode;
+              }
+            }
+            if ('detail' in parsed && typeof (parsed as { detail?: unknown }).detail === 'string') {
+              const trimmed = (parsed as { detail: string }).detail.trim();
+              const hasControl = [...trimmed].some((ch) => {
+                const c = ch.charCodeAt(0);
+                return c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029;
+              });
+              if (trimmed.length >= 1 && !hasControl) {
+                detail =
+                  trimmed.length > PY_ERROR_DETAIL_MAX_CHARS
+                    ? trimmed.slice(0, PY_ERROR_DETAIL_MAX_CHARS)
+                    : trimmed;
+              }
             }
           }
         }
@@ -188,7 +199,7 @@ export class PyToolsClient {
     } else {
       await res.body?.cancel().catch(() => {});
     }
-    return detail;
+    return code ? { detail, code } : { detail };
   }
 
   private async fetchWithRetry(
@@ -213,11 +224,11 @@ export class PyToolsClient {
           await sleepWithAbort(this.retry503DelaysMs[attempt], signal);
           continue;
         }
-        const detail = await this.readErrorDetail(res);
+        const { detail, code } = await this.readErrorInfo(res);
         const message = detail
           ? `py-tools ${path} HTTP ${res.status}: ${detail}`
           : `py-tools ${path} HTTP ${res.status}`;
-        throw Object.assign(new Error(message), { status: res.status });
+        throw Object.assign(new Error(message), { status: res.status, ...(code ? { code } : {}) });
       }
       return res;
     }

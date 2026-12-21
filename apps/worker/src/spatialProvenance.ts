@@ -45,6 +45,10 @@ function shortSha(parts: readonly string[]): string {
   return createHash('sha256').update(parts.join('\u001f')).digest('hex').slice(0, 32);
 }
 
+function compareSpatialId(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 export function normalizeRotationDeg(raw: number | undefined | null): 0 | 90 | 180 | 270 {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
   const mod = ((Math.round(raw / 90) * 90) % 360 + 360) % 360;
@@ -112,10 +116,12 @@ export async function upsertDocumentPages(
     out.set(meta.pageIndex, saved);
   }
 
-  for (const prev of existing) {
-    if (!keptIndices.has(prev.pageIndex)) {
-      await tx.remove('documentPages', prev.id);
-    }
+  const stalePageIds = existing
+    .filter((prev) => !keptIndices.has(prev.pageIndex))
+    .map((prev) => prev.id)
+    .sort(compareSpatialId);
+  for (const prevId of stalePageIds) {
+    await tx.remove('documentPages', prevId);
   }
 
   return out;
@@ -200,10 +206,141 @@ export async function replaceQuestionSpatialRegions(
     const saved = await upsertSpatialRegion(tx, spec, at);
     nextIds.add(saved.id);
   }
-  for (const prev of existing) {
-    if (!nextIds.has(prev.id)) {
-      await tx.remove('spatialRegions', prev.id);
+  const staleRegionIds = existing
+    .filter((prev) => !nextIds.has(prev.id))
+    .map((prev) => prev.id)
+    .sort(compareSpatialId);
+  for (const prevId of staleRegionIds) {
+    await tx.remove('spatialRegions', prevId);
+  }
+}
+
+export async function deleteSpatialRegionsForTargets(
+  tx: Repositories,
+  targetIds: readonly string[],
+  filter?: {
+    targetType?: SpatialRegionTargetType;
+    subKey?: string;
+    paperId?: string;
+  },
+): Promise<void> {
+  const uniqueIds = [...new Set(targetIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return;
+  let regions = await listIn(tx, 'spatialRegions', 'targetId', uniqueIds);
+  if (regions.length === 0) return;
+  if (filter?.targetType) {
+    regions = regions.filter((r) => r.targetType === filter.targetType);
+  }
+  if (filter?.subKey !== undefined) {
+    regions = regions.filter((r) => r.subKey === filter.subKey);
+  }
+  if (filter?.paperId && regions.length > 0) {
+    const paperPages = await tx.list('documentPages', {
+      ownerType: 'paper',
+      ownerId: filter.paperId,
+    });
+    const paperPageIds = new Set(paperPages.map((p) => p.id));
+    regions = regions.filter((r) => paperPageIds.has(r.documentPageId));
+  }
+  const idsToDelete = regions.map((r) => r.id).sort(compareSpatialId);
+  for (const rid of idsToDelete) {
+    await tx.remove('spatialRegions', rid);
+  }
+}
+
+export interface SpatialPruneQuestionSnapshot {
+  figureImageKey?: string | null;
+  structuredOptions?: ReadonlyArray<{ key: string; figureImageKey?: string | null }>;
+  parts?: ReadonlyArray<{
+    id: string;
+    partNo?: string;
+    figureImageKey?: string | null;
+    structuredOptions?: ReadonlyArray<{ key: string; figureImageKey?: string | null }>;
+  }>;
+}
+
+/**
+ * Deletes spatial_regions bound to `targetIds` whose referenced figure on `live`
+ * has been cleared or replaced with a different storage key (ordered by `id` asc).
+ */
+export async function pruneStaleSpatialRegionsForQuestion(
+  tx: Repositories,
+  targetIds: readonly string[],
+  live: SpatialPruneQuestionSnapshot,
+  opts?: { paperId?: string },
+): Promise<void> {
+  const uniqueIds = [...new Set(targetIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return;
+  let regions = await listIn(tx, 'spatialRegions', 'targetId', uniqueIds);
+  if (regions.length === 0) return;
+  if (opts?.paperId) {
+    const paperPages = await tx.list('documentPages', {
+      ownerType: 'paper',
+      ownerId: opts.paperId,
+    });
+    const paperPageIds = new Set(paperPages.map((p) => p.id));
+    regions = regions.filter((r) => paperPageIds.has(r.documentPageId));
+  }
+  if (regions.length === 0) return;
+
+  const optionByKey = new Map<string, string | null>();
+  for (const opt of live.structuredOptions ?? []) {
+    optionByKey.set(opt.key.trim().toUpperCase(), opt.figureImageKey ?? null);
+  }
+  const partById = new Map<
+    string,
+    { figureImageKey: string | null; options: Map<string, string | null> }
+  >();
+  for (const pt of live.parts ?? []) {
+    const ptOpts = new Map<string, string | null>();
+    for (const opt of pt.structuredOptions ?? []) {
+      ptOpts.set(opt.key.trim().toUpperCase(), opt.figureImageKey ?? null);
     }
+    partById.set(pt.id, { figureImageKey: pt.figureImageKey ?? null, options: ptOpts });
+  }
+
+  const matchesCurrentKey = (currentKey: string | null | undefined, cropKey: string | null): boolean => {
+    if (!currentKey) return false;
+    if (cropKey && cropKey !== currentKey) return false;
+    return true;
+  };
+
+  const staleIds: string[] = [];
+  for (const reg of regions) {
+    if (reg.targetType === 'question_stem_figure') {
+      if (!matchesCurrentKey(live.figureImageKey, reg.cropImageKey)) {
+        staleIds.push(reg.id);
+      }
+      continue;
+    }
+    if (reg.targetType === 'option_figure') {
+      const currentKey = optionByKey.get(reg.subKey.trim().toUpperCase()) ?? null;
+      if (!matchesCurrentKey(currentKey, reg.cropImageKey)) {
+        staleIds.push(reg.id);
+      }
+      continue;
+    }
+    if (reg.targetType === 'part_figure') {
+      const partEntry = partById.get(reg.subKey);
+      if (!matchesCurrentKey(partEntry?.figureImageKey ?? null, reg.cropImageKey)) {
+        staleIds.push(reg.id);
+      }
+      continue;
+    }
+    if (reg.targetType === 'part_option_figure') {
+      const sep = reg.subKey.indexOf(':');
+      const partId = sep >= 0 ? reg.subKey.slice(0, sep) : '';
+      const optKey = sep >= 0 ? reg.subKey.slice(sep + 1).trim().toUpperCase() : '';
+      const currentKey = partById.get(partId)?.options.get(optKey) ?? null;
+      if (!matchesCurrentKey(currentKey, reg.cropImageKey)) {
+        staleIds.push(reg.id);
+      }
+    }
+  }
+
+  staleIds.sort(compareSpatialId);
+  for (const rid of staleIds) {
+    await tx.remove('spatialRegions', rid);
   }
 }
 
@@ -213,8 +350,9 @@ export async function deleteDocumentPagesForOwner(
   ownerId: string,
 ): Promise<void> {
   const pages = await tx.list('documentPages', { ownerType, ownerId });
-  for (const p of pages) {
-    await tx.remove('documentPages', p.id);
+  const pageIds = pages.map((p) => p.id).sort(compareSpatialId);
+  for (const pid of pageIds) {
+    await tx.remove('documentPages', pid);
   }
 }
 

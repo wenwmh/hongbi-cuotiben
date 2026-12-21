@@ -21,6 +21,7 @@ import {
   byOrder,
   cleanupRetiredQuestionFigureKeys,
   cropPageFigure,
+  deleteSpatialRegionsForTargets,
   ensurePaperDocumentPage,
   upsertSpatialRegion,
 } from '@hongbi/worker';
@@ -819,13 +820,15 @@ export function optionFigureRoutes(ctx: Context) {
               previewImageKey: pageKey('paper', p.id, req.body.page, 'preview'),
               at: stamp,
             });
+            const optTargetType = req.body.partId ? 'part_option_figure' : 'option_figure';
+            const optSubKey = req.body.partId ? `${req.body.partId}:${normOptKey}` : normOptKey;
             await upsertSpatialRegion(
               tx,
               {
                 documentPageId: docPage.id,
-                targetType: req.body.partId ? 'part_option_figure' : 'option_figure',
-                targetId: updatedPq.questionId ?? updatedPq.id,
-                subKey: req.body.partId ? `${req.body.partId}:${normOptKey}` : normOptKey,
+                targetType: optTargetType,
+                targetId: updatedPq.id,
+                subKey: optSubKey,
                 bboxNorm: req.body.bbox,
                 rawReportedPage: req.body.page,
                 cropImageKey: nextFigureKey,
@@ -836,6 +839,23 @@ export function optionFigureRoutes(ctx: Context) {
               },
               stamp,
             );
+            if (updatedPq.questionId && updatedPq.questionId !== updatedPq.id) {
+              await deleteSpatialRegionsForTargets(tx, [updatedPq.questionId], {
+                targetType: optTargetType,
+                subKey: optSubKey,
+                paperId: p.id,
+              });
+            }
+            if (req.body.clearStemFigure === true) {
+              const stemTargets = [
+                updatedPq.id,
+                ...(updatedPq.questionId ? [updatedPq.questionId] : []),
+              ];
+              await deleteSpatialRegionsForTargets(tx, stemTargets, {
+                targetType: 'question_stem_figure',
+                paperId: p.id,
+              });
+            }
           },
         });
         saved = txResult.updated;
@@ -951,6 +971,19 @@ export function optionFigureRoutes(ctx: Context) {
             contentFingerprint: fp,
           };
         },
+        afterUpdate: async (tx, updatedPq) => {
+          const optTargetType = req.query.partId ? 'part_option_figure' : 'option_figure';
+          const optSubKey = req.query.partId ? `${req.query.partId}:${normOptKey}` : normOptKey;
+          const targets = [
+            updatedPq.id,
+            ...(updatedPq.questionId ? [updatedPq.questionId] : []),
+          ];
+          await deleteSpatialRegionsForTargets(tx, targets, {
+            targetType: optTargetType,
+            subKey: optSubKey,
+            paperId: p.id,
+          });
+        },
       });
 
       if (txResult.retiredKeys.length > 0) {
@@ -1008,6 +1041,16 @@ export function optionFigureRoutes(ctx: Context) {
             contentFingerprint: fp,
             clearStemFigure: true,
           };
+        },
+        afterUpdate: async (tx, updatedPq) => {
+          const targets = [
+            updatedPq.id,
+            ...(updatedPq.questionId ? [updatedPq.questionId] : []),
+          ];
+          await deleteSpatialRegionsForTargets(tx, targets, {
+            targetType: 'question_stem_figure',
+            paperId: p.id,
+          });
         },
       });
 

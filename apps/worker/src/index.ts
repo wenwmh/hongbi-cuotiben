@@ -374,7 +374,7 @@ export interface WorkerRecoveryBootstrapOptions {
  *    彻底消除 OOM/SIGKILL 重启后僵尸任务卡死 15 分钟的窗口。
  */
 export async function bootstrapWorkerRecovery(opts: WorkerRecoveryBootstrapOptions): Promise<{
-  stop: () => void;
+  stop: () => Promise<void>;
 }> {
   const {
     db,
@@ -399,9 +399,18 @@ export async function bootstrapWorkerRecovery(opts: WorkerRecoveryBootstrapOptio
   });
 
   let stopped = false;
+  let activeSweep: Promise<void> | null = null;
   const runSweep = () => {
-    if (stopped) return;
-    void reclaimStaleJobs(db, { events, isJobActive: probeActive }).catch(onSweepError);
+    if (stopped || activeSweep) return;
+    const sweepPromise = reclaimStaleJobs(db, { events, isJobActive: probeActive })
+      .then(() => undefined)
+      .catch(onSweepError)
+      .finally(() => {
+        if (activeSweep === sweepPromise) {
+          activeSweep = null;
+        }
+      });
+    activeSweep = sweepPromise;
   };
 
   const followUpTimer =
@@ -412,10 +421,13 @@ export async function bootstrapWorkerRecovery(opts: WorkerRecoveryBootstrapOptio
   sweepTimer.unref();
 
   return {
-    stop() {
+    async stop() {
       stopped = true;
       if (followUpTimer) clearTimeout(followUpTimer);
       clearInterval(sweepTimer);
+      if (activeSweep) {
+        await activeSweep.catch(() => {});
+      }
     },
   };
 }

@@ -14,6 +14,7 @@ import { rasterizeSvgToPng } from '@hongbi/pi-grader';
 import { user as userSchema } from '@hongbi/schema';
 import { LocalEvents, spatialRegionIdFor, Workflow, type Job } from '@hongbi/worker';
 import { aggregateAiUsage } from './admin.js';
+import { inspectTikzQualityIssue } from './paper-export.js';
 import { buildApi } from './index.js';
 
 const ORIGIN = 'https://hongbi.test';
@@ -453,7 +454,7 @@ describe('M0-B Stopgap regressions (Memory)', () => {
         figureKind: 'chart',
         figureSvg: CLEAN_SVG,
         figureTikz:
-          '\\begin{tikzpicture}\n% Group A: 40%\n\\draw (0,0) -- (2,0) arc (0:144:2) -- cycle;\n\\draw (0,0) -- (2,0) arc (144:360:2) -- cycle;\n\\end{tikzpicture}',
+          '\\begin{tikzpicture}\n% Group A: 40%\n\\filldraw (0,0) -- (2,0) arc (0:144:2) -- cycle;\n\\filldraw (0,0) -- (2,0) arc (144:360:2) -- cycle;\n\\end{tikzpicture}',
         figureMode: 'svg',
         usageCount: 1,
         createdAt: at,
@@ -481,7 +482,7 @@ describe('M0-B Stopgap regressions (Memory)', () => {
         figureKind: 'chart',
         figureSvg: CLEAN_SVG,
         figureTikz:
-          '\\begin{tikzpicture}\n% Group A: 40%\n\\draw (0,0) -- (2,0) arc (0:144:2) -- cycle;\n\\draw (0,0) -- (2,0) arc (144:360:2) -- cycle;\n\\end{tikzpicture}',
+          '\\begin{tikzpicture}\n% Group A: 40%\n\\filldraw (0,0) -- (2,0) arc (0:144:2) -- cycle;\n\\filldraw (0,0) -- (2,0) arc (144:360:2) -- cycle;\n\\end{tikzpicture}',
         figureMode: 'svg',
         createdAt: at,
         updatedAt: at,
@@ -610,7 +611,7 @@ describe('M0-B Stopgap regressions (Memory)', () => {
       );
       expect(recropRes.statusCode).toBe(200);
 
-      const q5RegionsAfter = await db.list('spatialRegions', { targetId: q5PoolId });
+      const q5RegionsAfter = await db.list('spatialRegions', { targetId: q5PqId });
       expect(q5RegionsAfter).toHaveLength(1);
       expect(q5RegionsAfter[0]).toMatchObject({
         origin: 'teacher_manual',
@@ -618,6 +619,8 @@ describe('M0-B Stopgap regressions (Memory)', () => {
         documentPageId: dp2.id,
         rawReportedPage: 2,
       });
+      // Legacy pool-ID region on this paper was also cleaned up
+      expect(await db.list('spatialRegions', { targetId: q5PoolId })).toHaveLength(0);
 
       const preflight2 = (await teacher.req!('GET', `/papers/${paperId}/export-preflight`)).json();
       expect(
@@ -835,6 +838,568 @@ describe('M0-B Stopgap regressions (Memory)', () => {
       } finally {
         lockSpy.mockRestore();
       }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('R2 P0-1 / P1-1 / P2-3: inspectTikzQualityIssue has ZERO false positives on valid M0-A TikZ while still flagging real defects', () => {
+    // 1. Multiple math nodes separated by Chinese text (previously broken by greedy $...$ regex)
+    expect(
+      inspectTikzQualityIssue(`\\begin{tikzpicture}[scale=1, line width=0.8pt]
+  \\node[font=\\footnotesize,inner sep=1pt] at (1,2) {$A$};
+  \\node[font=\\footnotesize,inner sep=1pt] at (3,2) {时间(s)};
+  \\node[font=\\footnotesize,inner sep=1pt] at (5,2) {$B$};
+\\end{tikzpicture}`),
+    ).toBeNull();
+
+    // 2. Circled numbers outside math alongside multiple math expressions on one line
+    expect(
+      inspectTikzQualityIssue(`\\begin{tikzpicture}[scale=1]
+  \\node at (2,1) {点①到点④之间，$P_{12}$，$a_1$};
+\\end{tikzpicture}`),
+    ).toBeNull();
+
+    // 3. Escaped currency dollar signs \\$
+    expect(
+      inspectTikzQualityIssue(`\\begin{tikzpicture}
+  \\node at (1,1) {价格\\$10，共\\$20};
+\\end{tikzpicture}`),
+    ).toBeNull();
+
+    // 4. Function plot with coordinate labels >100 inside \\node text (not physical coordinates)
+    expect(
+      inspectTikzQualityIssue(`\\begin{tikzpicture}[scale=1, line width=0.8pt]
+  \\draw (0,0) -- (6,4) node[above] {$P(200, 150)$};
+  \\node at (1.2, 5.4) {$A(0, 120)$};
+\\end{tikzpicture}`),
+    ).toBeNull();
+
+    // 5. Pure geometric dual-arc figure without labels & single-decimal downscale (scale=0.5)
+    expect(
+      inspectTikzQualityIssue(`\\begin{tikzpicture}
+  \\draw (0,0) arc (0:60:2);
+  \\draw (0,0) arc (0:60:3);
+\\end{tikzpicture}`),
+    ).toBeNull();
+    expect(
+      inspectTikzQualityIssue(`\\begin{tikzpicture}[scale=0.5]
+  \\draw (0,0) -- (150, 120);
+\\end{tikzpicture}`),
+    ).toBeNull();
+
+    // 6. Real defects MUST still be caught
+    expect(inspectTikzQualityIssue('\\begin{tikzpicture}\n\\node {$面积=5$};\n\\end{tikzpicture}')).toContain(
+      '数学模式内包含中文或带圈数字',
+    );
+    expect(inspectTikzQualityIssue('\\begin{tikzpicture}\n\\node {\\(点①\\)};\n\\end{tikzpicture}')).toContain(
+      '数学模式内包含中文或带圈数字',
+    );
+    expect(inspectTikzQualityIssue('\\begin{tikzpicture}\n\\draw (0,0) -- (250, 180);\n\\end{tikzpicture}')).toContain(
+      '未归一化超大坐标',
+    );
+    expect(
+      inspectTikzQualityIssue(
+        '\\begin{tikzpicture}\n\\filldraw (0,0) -- (2,0) arc (0:120:2) -- cycle;\n\\filldraw (0,0) -- (2,0) arc (120:360:2) -- cycle;\n\\end{tikzpicture}',
+      ),
+    ).toContain('扇形图缺少');
+  });
+
+  it('R2 P0-3 / P0-4 / P2-1: isolates spatial_regions per paper slot across shared pool questions, cleans up on delete/clear/patch, checks part_option_figure & respects vector mode', async () => {
+    const db = new MemoryRepositories();
+    const { app, storage, createUserAndClient } = await createTestApp(db);
+    try {
+      const at = new Date().toISOString();
+      const teacher = await createUserAndClient('t_iso', 'teacher');
+      const paperAId = randomUUID();
+      const paperBId = randomUUID();
+      const sharedQId = randomUUID();
+      const pqAId = randomUUID();
+      const pqBId = randomUUID();
+      const stemFigKey = `questions/${sharedQId}/figures/stem.png`;
+      const partOptKey = `questions/${sharedQId}/figures/part-opt-A.png`;
+      const imgBuf = VALID_PNG;
+      storage.set(stemFigKey, imgBuf);
+      storage.set(partOptKey, imgBuf);
+      storage.set(pageKey('paper', paperBId, 1, 'full'), imgBuf);
+      storage.set(pageKey('paper', paperBId, 2, 'full'), imgBuf);
+
+      for (const [pid, title] of [
+        [paperAId, '试卷 A'],
+        [paperBId, '试卷 B'],
+      ] as const) {
+        await db.put('papers', {
+          id: pid,
+          ownerId: teacher.id,
+          title,
+          pageCount: 2,
+          sourceFiles: [{ key: `u/${pid}.png`, mime: 'image/png', name: 'p.png', bytes: 10 }],
+          status: 'done',
+          createdAt: at,
+          updatedAt: at,
+        });
+      }
+      await db.put('questions', {
+        id: sharedQId,
+        ownerId: teacher.id,
+        kind: 'written',
+        stemLatex: '共享母题',
+        figureKind: 'illustration',
+        figureImageKey: stemFigKey,
+        figureMode: 'image',
+        parts: [
+          {
+            id: 'pt-1',
+            partNo: '(1)',
+            kind: 'choice',
+            maxScore: 4,
+            stemLatex: '小问选图',
+            structuredOptions: [
+              { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: partOptKey },
+              { key: 'B', contentLatex: '文本B', figureSvg: null, figureImageKey: null },
+            ],
+            optionLayout: 'grid-2',
+            answerLatex: 'A',
+            analysisLatex: '',
+            rubric: [],
+            figureSvg: null,
+            figureImageKey: null,
+          },
+        ],
+        usageCount: 2,
+        createdAt: at,
+        updatedAt: at,
+      });
+      for (const [pid, pqId] of [
+        [paperAId, pqAId],
+        [paperBId, pqBId],
+      ] as const) {
+        await db.put('paperItems', {
+          id: pqId,
+          paperId: pid,
+          questionId: sharedQId,
+          ownerId: teacher.id,
+          orderIndex: 0,
+          no: '1',
+          maxScore: 4,
+          createdAt: at,
+          updatedAt: at,
+        });
+        await db.put('paperQuestions', {
+          id: pqId,
+          paperId: pid,
+          questionId: sharedQId,
+          ownerId: teacher.id,
+          orderIndex: 0,
+          no: '1',
+          kind: 'written',
+          stemLatex: '共享母题',
+          figureKind: 'illustration',
+          figureImageKey: stemFigKey,
+          figureMode: 'image',
+          parts: [
+            {
+              id: 'pt-1',
+              partNo: '(1)',
+              kind: 'choice',
+              maxScore: 4,
+              stemLatex: '小问选图',
+              structuredOptions: [
+                { key: 'A', contentLatex: '', figureSvg: null, figureImageKey: partOptKey },
+                { key: 'B', contentLatex: '文本B', figureSvg: null, figureImageKey: null },
+              ],
+              optionLayout: 'grid-2',
+              answerLatex: 'A',
+              analysisLatex: '',
+              rubric: [],
+              figureSvg: null,
+              figureImageKey: null,
+            },
+          ],
+          createdAt: at,
+          updatedAt: at,
+        });
+      }
+
+      const dpA = await db.put('documentPages', {
+        id: `dp_${randomUUID().replace(/-/g, '')}`,
+        ownerType: 'paper',
+        ownerId: paperAId,
+        pageSetId: paperAId,
+        pageIndex: 1,
+        widthPx: 1200,
+        heightPx: 1600,
+        fullImageKey: pageKey('paper', paperAId, 1, 'full'),
+        previewImageKey: pageKey('paper', paperAId, 1, 'preview'),
+        createdAt: at,
+      });
+      const dpB = await db.put('documentPages', {
+        id: `dp_${randomUUID().replace(/-/g, '')}`,
+        ownerType: 'paper',
+        ownerId: paperBId,
+        pageSetId: paperBId,
+        pageIndex: 1,
+        widthPx: 1200,
+        heightPx: 1600,
+        fullImageKey: pageKey('paper', paperBId, 1, 'full'),
+        previewImageKey: pageKey('paper', paperBId, 1, 'preview'),
+        createdAt: at,
+      });
+
+      // Paper A is verified, Paper B has warnings on stem AND part_option_figure
+      await db.put('spatialRegions', {
+        id: spatialRegionIdFor('question_stem_figure', pqAId, ''),
+        documentPageId: dpA.id,
+        targetType: 'question_stem_figure',
+        targetId: pqAId,
+        subKey: '',
+        bboxNorm: [100, 100, 400, 400],
+        rawReportedPage: 1,
+        cropImageKey: stemFigKey,
+        cropMode: 'default',
+        origin: 'ai',
+        verificationStatus: 'verified',
+        verificationNote: '',
+        createdAt: at,
+        updatedAt: at,
+      });
+      await db.put('spatialRegions', {
+        id: spatialRegionIdFor('question_stem_figure', pqBId, ''),
+        documentPageId: dpB.id,
+        targetType: 'question_stem_figure',
+        targetId: pqBId,
+        subKey: '',
+        bboxNorm: [100, 100, 400, 400],
+        rawReportedPage: 1,
+        cropImageKey: stemFigKey,
+        cropMode: 'default',
+        origin: 'ai',
+        verificationStatus: 'page_mismatch_warning',
+        verificationNote: '卷B错页',
+        createdAt: at,
+        updatedAt: at,
+      });
+      await db.put('spatialRegions', {
+        id: spatialRegionIdFor('part_option_figure', pqBId, 'pt-1:A'),
+        documentPageId: dpB.id,
+        targetType: 'part_option_figure',
+        targetId: pqBId,
+        subKey: 'pt-1:A',
+        bboxNorm: [100, 450, 300, 650],
+        rawReportedPage: 1,
+        cropImageKey: partOptKey,
+        cropMode: 'option',
+        origin: 'ai',
+        verificationStatus: 'page_mismatch_warning',
+        verificationNote: '小问选项A错页',
+        createdAt: at,
+        updatedAt: at,
+      });
+
+      // 1. Paper A preflight has ZERO warnings (no bleed from Paper B!)
+      const preA = (await teacher.req!('GET', `/papers/${paperAId}/export-preflight`)).json();
+      expect(preA.issues.filter((i: { warningCode?: string }) => Boolean(i.warningCode))).toHaveLength(0);
+
+      // 2. Paper B preflight flags BOTH stem AND part_option_figure warnings (R2 P2-1)
+      const preB = (await teacher.req!('GET', `/papers/${paperBId}/export-preflight`)).json();
+      expect(
+        preB.issues.some((i: { target: string; warningCode?: string }) => i.target === 'stem' && i.warningCode === 'page_mismatch_warning'),
+      ).toBe(true);
+      expect(
+        preB.issues.some((i: { target: string; optionKey?: string; warningCode?: string }) => i.target === 'part_option' && i.optionKey === 'A' && i.warningCode === 'page_mismatch_warning'),
+      ).toBe(true);
+
+      // 3. Switching Paper B's question to valid vector mode suppresses backup-raster stem warning
+      await db.put('paperQuestions', {
+        ...(await db.get('paperQuestions', pqBId))!,
+        figureMode: 'svg',
+        figureSvg: CLEAN_SVG,
+      });
+      const preBVec = (await teacher.req!('GET', `/papers/${paperBId}/export-preflight`)).json();
+      expect(
+        preBVec.issues.some((i: { target: string; warningCode?: string }) => i.target === 'stem' && i.warningCode === 'page_mismatch_warning'),
+      ).toBe(false);
+      // Restore image mode for cleanup test
+      await db.put('paperQuestions', {
+        ...(await db.get('paperQuestions', pqBId))!,
+        figureMode: 'image',
+        figureSvg: null,
+      });
+
+      // 4. Deleting Paper A MUST NOT destroy Paper B's spatial_regions!
+      const delA = await teacher.req!('DELETE', `/papers/${paperAId}`);
+      expect(delA.statusCode).toBe(204);
+      expect(await db.list('spatialRegions', { targetId: pqAId })).toHaveLength(0);
+      expect(await db.list('spatialRegions', { targetId: pqBId })).toHaveLength(2);
+
+      // 5. Clearing part option figure & stem figure on Paper B cleans up spatial_regions in-tx
+      const delPartOpt = await teacher.req!(
+        'DELETE',
+        `/papers/${paperBId}/questions/${pqBId}/options/A/figure?partId=pt-1`,
+      );
+      expect(delPartOpt.statusCode).toBe(200);
+      expect(
+        (await db.list('spatialRegions', { targetId: pqBId })).some((r) => r.targetType === 'part_option_figure'),
+      ).toBe(false);
+
+      const delStem = await teacher.req!('DELETE', `/papers/${paperBId}/questions/${pqBId}/figure`);
+      expect(delStem.statusCode).toBe(200);
+      expect(await db.list('spatialRegions', { targetId: pqBId })).toHaveLength(0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('R1 P1-2: locks historical-questionId mistakes in ascending ID order and cleans merged student mistake when deleting legacy questionId=null result', async () => {
+    const db = new MemoryRepositories();
+    const { app, createUserAndClient } = await createTestApp(db);
+    try {
+      const at = new Date().toISOString();
+      const teacher = await createUserAndClient('t_hist_lock', 'teacher');
+      const stu = await createUserAndClient('s_hist_lock', 'student');
+      const q1Id = randomUUID();
+      await db.put('questions', {
+        id: q1Id,
+        ownerId: teacher.id,
+        stemLatex: '历史题 Q1',
+        createdAt: at,
+        updatedAt: at,
+      });
+
+      const batch1Id = randomUUID();
+      const batch2Id = randomUUID();
+      const sub1Id = randomUUID();
+      const sub2Id = randomUUID();
+      const rLegacyId = randomUUID();
+      const rOtherId = randomUUID();
+      for (const [bid, sid, title] of [
+        [batch1Id, sub1Id, '批次1'],
+        [batch2Id, sub2Id, '批次2'],
+      ] as const) {
+        await db.put('batches', { id: bid, ownerId: teacher.id, title, published: true, createdAt: at });
+        await db.put('submissions', {
+          id: sid,
+          batchId: bid,
+          studentId: stu.id,
+          label: 's_hist_lock',
+          sourceFiles: [{ key: `s/${sid}.png`, mime: 'image/png', name: 's.png', bytes: 10 }],
+          status: 'done',
+          createdAt: at,
+          updatedAt: at,
+        });
+      }
+      // Legacy result has questionId: null, only teacher mistake M_t remembers questionId: q1Id!
+      await db.put('questionResults', {
+        id: rLegacyId,
+        submissionId: sub1Id,
+        questionId: null,
+        questionNo: '1',
+        orderIndex: 0,
+        verdict: 'wrong',
+        score: 0,
+        maxScore: 5,
+        status: 'ok',
+        updatedAt: at,
+      });
+      await db.put('questionResults', {
+        id: rOtherId,
+        submissionId: sub2Id,
+        questionId: q1Id,
+        questionNo: '1',
+        orderIndex: 0,
+        verdict: 'wrong',
+        score: 0,
+        maxScore: 5,
+        status: 'ok',
+        updatedAt: at,
+      });
+
+      // Student mistake has LOWER id ('0000...') than teacher mistake ('ffff...') to catch reverse-order locking!
+      const studentMistakeId = '00000000-0000-4000-8000-000000000001';
+      const teacherMistakeId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+      await db.put('mistakes', {
+        id: teacherMistakeId,
+        ownerId: teacher.id,
+        questionId: q1Id,
+        questionResultId: rLegacyId,
+        title: '教师错题',
+        stemLatex: '历史题 Q1',
+        createdAt: at,
+        updatedAt: at,
+      });
+      await db.put('mistakes', {
+        id: studentMistakeId,
+        ownerId: stu.id,
+        questionId: q1Id,
+        questionResultId: rOtherId,
+        historyResultIds: [rLegacyId, rOtherId],
+        title: '学生归并错题',
+        stemLatex: '历史题 Q1',
+        createdAt: at,
+        updatedAt: at,
+      });
+
+      const lockedMistakeIds: string[] = [];
+      const origLock = MemoryRepositories.prototype.lock;
+      const lockSpy = vi.spyOn(MemoryRepositories.prototype, 'lock').mockImplementation(async function (
+        this: MemoryRepositories,
+        table,
+        id,
+      ) {
+        if (table === 'mistakes') lockedMistakeIds.push(id);
+        return origLock.call(this, table, id);
+      });
+      try {
+        const res = await teacher.req!('DELETE', `/results/${rLegacyId}`);
+        expect(res.statusCode).toBe(204);
+      } finally {
+        lockSpy.mockRestore();
+      }
+
+      // First two mistake locks MUST be ascending (studentMistakeId < teacherMistakeId)
+      const firstStudentIdx = lockedMistakeIds.indexOf(studentMistakeId);
+      const firstTeacherIdx = lockedMistakeIds.indexOf(teacherMistakeId);
+      expect(firstStudentIdx).toBeGreaterThanOrEqual(0);
+      expect(firstTeacherIdx).toBeGreaterThan(firstStudentIdx);
+
+      // Teacher mistake deleted AND rLegacyId pruned from merged student mistake's historyResultIds!
+      expect(await db.get('mistakes', teacherMistakeId)).toBeUndefined();
+      const liveStudentM = await db.get('mistakes', studentMistakeId);
+      expect(liveStudentM?.historyResultIds).toEqual([rOtherId]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('R1 P1-3: cross-batch student mistake figure auth allows authoritative pool figure when another batch is visible and NEVER leaks withdrawn batch crop', async () => {
+    const db = new MemoryRepositories();
+    const { app, storage, createUserAndClient } = await createTestApp(db);
+    try {
+      const at = new Date().toISOString();
+      const teacher = await createUserAndClient('t_stu_cross', 'teacher');
+      const stu = await createUserAndClient('s_stu_cross', 'student');
+
+      const q1Id = randomUUID();
+      const poolFigKey = `questions/${q1Id}/figures/pool-authoritative.png`;
+      const batchBSlotKey = `questions/${q1Id}/figures/batch-b-slot.png`;
+      const withdrawnSecretKey = `questions/${q1Id}/figures/withdrawn-batch-a-secret.png`;
+
+      const poolBytes = Buffer.concat([VALID_PNG, Buffer.from('POOL_AUTH')]);
+      const batchBBytes = Buffer.concat([VALID_PNG, Buffer.from('BATCH_B')]);
+      const withdrawnBytes = Buffer.concat([VALID_PNG, Buffer.from('SECRET_A')]);
+      storage.set(poolFigKey, poolBytes);
+      storage.set(batchBSlotKey, batchBBytes);
+      storage.set(withdrawnSecretKey, withdrawnBytes);
+
+      await db.put('questions', {
+        id: q1Id,
+        ownerId: teacher.id,
+        stemLatex: '跨批次母题 Q1',
+        figureImageKey: poolFigKey,
+        createdAt: at,
+        updatedAt: at,
+      });
+
+      const paperBId = randomUUID();
+      const pqBId = randomUUID();
+      await db.put('papers', {
+        id: paperBId,
+        ownerId: teacher.id,
+        title: '已发还卷 B',
+        status: 'done',
+        createdAt: at,
+        updatedAt: at,
+      });
+      await db.put('paperQuestions', {
+        id: pqBId,
+        paperId: paperBId,
+        questionId: q1Id,
+        ownerId: teacher.id,
+        orderIndex: 0,
+        no: '1',
+        stemLatex: '跨批次母题 Q1',
+        figureImageKey: batchBSlotKey,
+        createdAt: at,
+        updatedAt: at,
+      });
+
+      // Batch B is published (visible); Batch A is withdrawn (published: false)
+      const batchBId = randomUUID();
+      const batchAId = randomUUID();
+      const subBId = randomUUID();
+      const subAId = randomUUID();
+      const qrBId = randomUUID();
+      const qrAId = randomUUID();
+      await db.put('batches', { id: batchBId, ownerId: teacher.id, paperId: paperBId, title: '批次B', published: true, createdAt: at });
+      await db.put('batches', { id: batchAId, ownerId: teacher.id, title: '撤回批次A', published: false, createdAt: at });
+      await db.put('submissions', { id: subBId, batchId: batchBId, studentId: stu.id, label: 's_stu_cross', sourceFiles: [{ key: 's/b.png', mime: 'image/png', name: 'b.png', bytes: 10 }], status: 'done', createdAt: at, updatedAt: at });
+      await db.put('submissions', { id: subAId, batchId: batchAId, studentId: stu.id, label: 's_stu_cross', sourceFiles: [{ key: 's/a.png', mime: 'image/png', name: 'a.png', bytes: 10 }], status: 'done', createdAt: at, updatedAt: at });
+      await db.put('questionResults', {
+        id: qrBId,
+        submissionId: subBId,
+        paperQuestionId: pqBId,
+        questionId: q1Id,
+        questionNo: '1',
+        orderIndex: 0,
+        verdict: 'correct',
+        score: 5,
+        maxScore: 5,
+        status: 'ok',
+        updatedAt: at,
+      });
+      await db.put('questionResults', {
+        id: qrAId,
+        submissionId: subAId,
+        questionId: q1Id,
+        questionNo: '1',
+        orderIndex: 0,
+        verdict: 'wrong',
+        score: 0,
+        maxScore: 5,
+        status: 'ok',
+        updatedAt: at,
+      });
+
+      // Case A: Mistake only links withdrawn Batch A (student got Q1 right in visible Batch B) ->
+      // must return 200 with ONLY authoritative pool figure (never withdrawnSecretKey)!
+      const mOnlyA = await db.put('mistakes', {
+        id: randomUUID(),
+        ownerId: stu.id,
+        questionId: q1Id,
+        questionResultId: qrAId,
+        historyResultIds: [qrAId],
+        title: '仅撤回批次错题',
+        stemLatex: '跨批次母题 Q1',
+        figureImageKey: withdrawnSecretKey,
+        createdAt: at,
+        updatedAt: at,
+      });
+      const resA = await stu.req!('GET', `/student/mistakes/${mOnlyA.id}/figure`);
+      expect(resA.statusCode).toBe(200);
+      expect(resA.rawPayload.equals(poolBytes)).toBe(true);
+      expect(resA.rawPayload.includes(Buffer.from('SECRET_A'))).toBe(false);
+
+      // Replace mOnlyA with merged mistake (unique on ownerId + questionResultId)
+      await db.remove('mistakes', mOnlyA.id);
+
+      // Case B: Merged mistake links visible Batch B + withdrawn newer Batch A (which overwrote m.figureImageKey with withdrawnSecretKey) ->
+      // falling back to Batch B must return Batch B's slot figure (never withdrawnSecretKey)!
+      const mMerged = await db.put('mistakes', {
+        id: randomUUID(),
+        ownerId: stu.id,
+        questionId: q1Id,
+        questionResultId: qrAId,
+        historyResultIds: [qrBId, qrAId],
+        title: '归并错题',
+        stemLatex: '跨批次母题 Q1',
+        figureImageKey: withdrawnSecretKey,
+        createdAt: at,
+        updatedAt: at,
+      });
+      const resB = await stu.req!('GET', `/student/mistakes/${mMerged.id}/figure`);
+      expect(resB.statusCode).toBe(200);
+      expect(resB.rawPayload.equals(batchBBytes)).toBe(true);
+      expect(resB.rawPayload.includes(Buffer.from('SECRET_A'))).toBe(false);
     } finally {
       await app.close();
     }

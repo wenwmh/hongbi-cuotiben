@@ -153,7 +153,7 @@ describe.skipIf(!pgUrl)('Real PG16: 0015 migration, idempotency, indexes, JSONB 
         );
         const indexNames = new Set(idxRows.map((r) => r.indexname));
         const expectedIndexes = [
-          'document_pages_owner_idx',
+          'document_pages_owner_type_owner_id_page_set_id_page_index_key',
           'spatial_regions_target_idx',
           'spatial_regions_target_id_idx',
           'spatial_regions_page_idx',
@@ -184,6 +184,7 @@ describe.skipIf(!pgUrl)('Real PG16: 0015 migration, idempotency, indexes, JSONB 
         for (const name of expectedIndexes) {
           expect(indexNames.has(name), `missing index: ${name}`).toBe(true);
         }
+        expect(indexNames.has('document_pages_owner_idx')).toBe(false);
 
         // 4. Verify real PG16 session timeout settings via pgFromEnv
         const repo = pgFromEnv({
@@ -335,6 +336,67 @@ describe.skipIf(!pgUrl)('Real PG16: 0015 migration, idempotency, indexes, JSONB 
           const planText = JSON.stringify(planRes.rows[0]);
           expect(planText).toContain('questions_structured_options_gin_idx');
           expect(planText).toContain('questions_parts_gin_idx');
+
+          // 7. Verify admin-stats SQL aggregation survives dirty JSONB ('null', 'NaN', 'Infinity', float strings, non-object extraCalls)
+          const dirtyBatchId = randomUUID();
+          const dirtySubId = randomUUID();
+          await repo.put('batches', {
+            id: dirtyBatchId,
+            ownerId: ownerA,
+            title: '脏数据测试批',
+            createdAt: at,
+          });
+          await repo.put('submissions', {
+            id: dirtySubId,
+            batchId: dirtyBatchId,
+            label: 'S1',
+            sourceFiles: [{ key: 's1.png', mime: 'image/png', name: 's1.png', bytes: 10 }],
+            status: 'done',
+            createdAt: at,
+            updatedAt: at,
+          });
+          const qrValid = randomUUID();
+          const qrDirtyStrings = randomUUID();
+          const qrJsonNull = randomUUID();
+          await verifyClient.query(
+            `INSERT INTO question_results (id, submission_id, order_index, question_no, verdict, max_score, status, ai_meta, updated_at)
+             VALUES
+               ($1, $4, 0, '1', 'correct', 5, 'ok', $5::jsonb, $7),
+               ($2, $4, 1, '2', 'wrong', 5, 'ok', $6::jsonb, $7),
+               ($3, $4, 2, '3', 'correct', 5, 'ok', 'null'::jsonb, $7)`,
+            [
+              qrValid,
+              qrDirtyStrings,
+              qrJsonNull,
+              dirtySubId,
+              JSON.stringify({
+                callId: 'call-valid-1',
+                inputTokens: 100.8,
+                outputTokens: 50,
+                costUsd: 0.125,
+                extraCalls: [
+                  null,
+                  'not-an-object',
+                  { inputTokens: 'N/A', outputTokens: 'NaN', costUsd: 'Infinity' },
+                  { inputTokens: 20, outputTokens: 10, costUsd: 0.025 },
+                ],
+              }),
+              JSON.stringify({
+                callId: 'call-dirty-2',
+                inputTokens: '1e3',
+                outputTokens: 'bad',
+                costUsd: 'NaN',
+                extraCalls: 'not-an-array',
+              }),
+              at,
+            ],
+          );
+          const overviewStats = await repo.adminOverviewStats();
+          const userStats = await repo.adminUserStats();
+          const usageA = overviewStats.aiUsageByUser.get(ownerA);
+          expect(usageA).toEqual({ totalTokens: 180, estimatedCostUsd: 0.15 });
+          expect(userStats.get(ownerA)?.totalTokens).toBe(180);
+          expect(userStats.get(ownerA)?.estimatedCostUsd).toBeCloseTo(0.15, 10);
         } finally {
           await timeoutPool.end();
           await repo.close();

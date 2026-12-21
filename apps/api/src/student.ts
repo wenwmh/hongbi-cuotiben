@@ -29,6 +29,7 @@ import type {
 import { buildAnswerSliceUrl, byOrder, historicalMistake, isAutoDraftPaper, matchingSlot, now, withHistoricalIds } from '@hongbi/worker';
 import { removeFiles, saveUploads } from './assets.js';
 import { parseMultipartUpload, persistStagedUploads } from './multipart-upload.js';
+import { canStudentReadPoolQuestionFigure } from './questions.js';
 import type { Context } from './context.js';
 import {
   bad,
@@ -1105,9 +1106,22 @@ export function studentRoutes(ctx: Context) {
       break;
     }
 
-    // All linked batch/assignment sources have been withdrawn or are not returned -> deny (403),
-    // staying 100% consistent with GET /questions/:id/figure and /student/assignments/:id/results/:rid/figure.
-    if (!visibleChoice) return deny();
+    // All linked batch/assignment attempts on this mistake have been withdrawn or are not returned:
+    // if m.questionId is still legitimately accessible via another published/returned batch (consistent with
+    // GET /questions/:id/figure), return ONLY the authoritative pool question figure (never m.figureImageKey).
+    if (!visibleChoice) {
+      if (
+        m.questionId &&
+        (await canStudentReadPoolQuestionFigure(db, studentId, m.questionId, { excludeMistakeId: m.id }))
+      ) {
+        const poolQ = await db.get('questions', m.questionId);
+        return {
+          ...m,
+          figureImageKey: poolQ?.figureImageKey ?? null,
+        };
+      }
+      return deny();
+    }
 
     const { result, batch } = visibleChoice;
     const slotId =
@@ -1117,12 +1131,18 @@ export function studentRoutes(ctx: Context) {
     const slot = slotId ? await db.get('paperQuestions', slotId) : undefined;
     const resolvedQid = result.questionId ?? m.questionId;
     const original = resolvedQid ? await db.get('questions', resolvedQid) : undefined;
-    return historicalMistake(
-      m,
-      result,
-      slot?.ownerId === batch.ownerId ? slot : undefined,
-      original?.ownerId === batch.ownerId ? original : undefined,
-    );
+    const validSlot = slot?.ownerId === batch.ownerId ? slot : undefined;
+    const validOriginal = original?.ownerId === batch.ownerId ? original : undefined;
+    const resolved = historicalMistake(m, result, validSlot, validOriginal);
+    // When falling back to a historical visible attempt after a newer attempt was withdrawn,
+    // strictly restrict figureImageKey to the visible attempt's source so a withdrawn batch's crop never leaks.
+    if (result.id !== m.questionResultId) {
+      return {
+        ...resolved,
+        figureImageKey: validSlot?.figureImageKey ?? validOriginal?.figureImageKey ?? null,
+      };
+    }
+    return resolved;
   }
 
   app.get(prefix + '/student/mistakes/:id/figure', { schema: { params: one } }, async (req, reply) => {

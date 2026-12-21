@@ -121,6 +121,9 @@ const sampleClasses: StudentClassView[] = [
   },
 ];
 
+const FUTURE_DUE_AT_PRIMARY = new Date(Date.now() + 30 * 86_400_000).toISOString();
+const FUTURE_DUE_AT_SECONDARY = new Date(Date.now() + 28 * 86_400_000).toISOString();
+
 const sampleAssignments: StudentAssignmentListItem[] = [
   {
     id: 'asgn-todo',
@@ -128,7 +131,7 @@ const sampleAssignments: StudentAssignmentListItem[] = [
     className: '高一（2）班数学',
     title: '二次函数专题练习（一）',
     description: '请写出完整配方步骤并拍照上传',
-    dueAt: '2026-12-20T14:00:00.000Z',
+    dueAt: FUTURE_DUE_AT_PRIMARY,
     allowResubmit: true,
     status: 'open',
     attachmentCount: 1,
@@ -168,7 +171,7 @@ const sampleAssignments: StudentAssignmentListItem[] = [
     className: '高一（2）班数学',
     title: '三角函数诱导公式周测',
     description: '',
-    dueAt: '2026-12-18T14:00:00.000Z',
+    dueAt: FUTURE_DUE_AT_SECONDARY,
     allowResubmit: false,
     status: 'open',
     attachmentCount: 0,
@@ -210,7 +213,7 @@ const sampleSubmitDetail: StudentAssignmentDetailView = {
   className: '高一（2）班数学',
   title: '二次函数专题练习（一）',
   description: '请写出完整配方步骤并拍照上传',
-  dueAt: '2026-12-20T14:00:00.000Z',
+  dueAt: FUTURE_DUE_AT_PRIMARY,
   allowResubmit: true,
   status: 'open',
   createdAt: '2026-04-05T08:00:00.000Z',

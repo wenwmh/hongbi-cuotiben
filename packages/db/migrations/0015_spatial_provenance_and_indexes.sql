@@ -22,9 +22,6 @@ CREATE TABLE IF NOT EXISTS document_pages (
   UNIQUE (owner_type, owner_id, page_set_id, page_index)
 );
 
-CREATE INDEX IF NOT EXISTS document_pages_owner_idx
-  ON document_pages (owner_type, owner_id, page_set_id, page_index);
-
 -- 2. First-class spatial regions (stem figures, option figures, part figures, answer regions)
 CREATE TABLE IF NOT EXISTS spatial_regions (
   id                   text PRIMARY KEY,

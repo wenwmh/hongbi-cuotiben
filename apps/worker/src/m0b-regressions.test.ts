@@ -154,17 +154,18 @@ describe('M0-B Worker regressions: spatial provenance persistence, fullLatex syn
       heightPx: 2400,
     });
 
-    // 3. spatial_regions persisted (NOT destroyed at workflow.ts:2433!) with cross-page Q5 linked to Page 2
+    // 3. spatial_regions persisted (slot-scoped by paperQuestion.id!) with cross-page Q5 linked to Page 2
     const pqs = (await db.list('paperQuestions', { paperId: paper.id })).sort(
       (a, b) => a.orderIndex - b.orderIndex,
     );
     expect(pqs).toHaveLength(2);
     const q5 = pqs.find((q) => q.no === '5')!;
-    const q5Regions = await db.list('spatialRegions', { targetId: q5.questionId! });
+    const q5Regions = await db.list('spatialRegions', { targetId: q5.id });
     expect(q5Regions).toHaveLength(1);
     expect(q5Regions[0]).toMatchObject({
       documentPageId: docPages[1].id,
       targetType: 'question_stem_figure',
+      targetId: q5.id,
       bboxNorm: [200, 100, 760, 460],
       rawReportedPage: 2,
       origin: 'ai',
@@ -247,7 +248,71 @@ describe('M0-B Worker regressions: spatial provenance persistence, fullLatex syn
       await vi.advanceTimersByTimeAsync(120_000);
       expect((await db.get('papers', subPaper.id))?.status).toBe('failed');
 
-      handle.stop();
+      await handle.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bootstrapWorkerRecovery guards against overlapping sweeps and stop() awaits in-flight sweep completion (R1 P2-2)', async () => {
+    vi.useFakeTimers();
+    try {
+      const db = new MemoryRepositories();
+      const atOld = new Date(Date.now() - 60_000).toISOString();
+      const ownerId = randomUUID();
+      await db.put('users', {
+        id: ownerId,
+        username: 'teacher_inflight',
+        role: 'teacher',
+        passwordHash: '',
+        prefs: {},
+        createdAt: atOld,
+      });
+      await db.put('papers', {
+        id: randomUUID(),
+        ownerId,
+        title: '在途巡检试卷',
+        sourceFiles: [{ key: 'p1', mime: 'image/png', name: 'p1.png', bytes: 10 }],
+        status: 'extracting',
+        createdAt: atOld,
+        updatedAt: atOld,
+      });
+
+      let sweepChecks = 0;
+      let releaseSweep: (() => void) | null = null;
+      const isJobActive = vi.fn(async () => {
+        sweepChecks += 1;
+        if (sweepChecks === 1) return true; // initial boot
+        await new Promise<void>((resolve) => {
+          releaseSweep = resolve;
+        });
+        return false;
+      });
+
+      const handle = await bootstrapWorkerRecovery({
+        db,
+        dispatcher: { enqueue: vi.fn(async () => {}), isJobActive },
+        postStallFollowUpMs: 1_000,
+        staleSweepIntervalMs: 1_000,
+      });
+
+      // Trigger follow-up sweep (starts and blocks on releaseSweep)
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sweepChecks).toBe(2);
+      // Advancing another interval must NOT launch an overlapping sweep
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sweepChecks).toBe(2);
+
+      let stopResolved = false;
+      const stopPromise = handle.stop().then(() => {
+        stopResolved = true;
+      });
+      await Promise.resolve();
+      expect(stopResolved).toBe(false);
+
+      releaseSweep!();
+      await stopPromise;
+      expect(stopResolved).toBe(true);
     } finally {
       vi.useRealTimers();
     }

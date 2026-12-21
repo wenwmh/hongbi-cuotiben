@@ -1116,39 +1116,27 @@ export class PgRepositories implements Repositories {
   async adminUserStats() {
     return queryAdminUserStats((sql, params) => this.query(sql, params));
   }
-  async isFigureKeyReferencedInJsonb(key: string, ownerId?: string): Promise<boolean> {
+  async isFigureKeyReferencedInJsonb(key: string, _ownerId?: string): Promise<boolean> {
     const optNeedle = JSON.stringify([{ figureImageKey: key }]);
     const partOptNeedle = JSON.stringify([{ structuredOptions: [{ figureImageKey: key }] }]);
-    const checkScope = async (scopedOwnerId?: string): Promise<boolean> => {
-      const ownerClause = scopedOwnerId ? 'owner_id = $3 AND ' : '';
-      const params = scopedOwnerId ? [optNeedle, partOptNeedle, scopedOwnerId] : [optNeedle, partOptNeedle];
-      const qRes = await this.query(
-        `SELECT 1 FROM questions
-         WHERE ${ownerClause}(
-           structured_options @> $1::jsonb
-           OR parts @> $1::jsonb
-           OR parts @> $2::jsonb
-         )
-         LIMIT 1`,
-        params,
-      );
-      if (qRes.rows.length > 0) return true;
-      const pqRes = await this.query(
-        `SELECT 1 FROM paper_questions
-         WHERE ${ownerClause}(
-           structured_options @> $1::jsonb
-           OR parts @> $1::jsonb
-           OR parts @> $2::jsonb
-         )
-         LIMIT 1`,
-        params,
-      );
-      return pqRes.rows.length > 0;
-    };
-    if (ownerId && (await checkScope(ownerId))) {
-      return true;
-    }
-    return checkScope();
+    const qRes = await this.query(
+      `SELECT 1 FROM questions
+       WHERE structured_options @> $1::jsonb
+          OR parts @> $1::jsonb
+          OR parts @> $2::jsonb
+       LIMIT 1`,
+      [optNeedle, partOptNeedle],
+    );
+    if (qRes.rows.length > 0) return true;
+    const pqRes = await this.query(
+      `SELECT 1 FROM paper_questions
+       WHERE structured_options @> $1::jsonb
+          OR parts @> $1::jsonb
+          OR parts @> $2::jsonb
+       LIMIT 1`,
+      [optNeedle, partOptNeedle],
+    );
+    return pqRes.rows.length > 0;
   }
   close() {
     return this.pool.end();
@@ -1257,22 +1245,16 @@ export async function listQuestionsPage(
 export async function isFigureKeyReferencedInJsonb(
   db: Repositories,
   key: string,
-  ownerId?: string,
+  _ownerId?: string,
 ): Promise<boolean> {
   if (db instanceof PgRepositories) {
-    return db.isFigureKeyReferencedInJsonb(key, ownerId);
+    return db.isFigureKeyReferencedInJsonb(key);
   }
   const hasKeyInRow = (row: Partial<Pick<Entities['questions'], 'structuredOptions' | 'parts'>>) =>
     (row.structuredOptions ?? []).some((o) => o.figureImageKey === key) ||
     (row.parts ?? []).some(
       (p) => p.figureImageKey === key || p.structuredOptions.some((o) => o.figureImageKey === key),
     );
-  if (ownerId) {
-    const ownerQuestions = await listLite(db, 'questions', { ownerId });
-    if (ownerQuestions.some(hasKeyInRow)) return true;
-    const ownerPqs = await listLite(db, 'paperQuestions', { ownerId });
-    if (ownerPqs.some(hasKeyInRow)) return true;
-  }
   const questions = await listLite(db, 'questions');
   if (questions.some(hasKeyInRow)) return true;
   const paperQuestions = await listLite(db, 'paperQuestions');

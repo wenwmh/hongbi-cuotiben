@@ -44,7 +44,9 @@ import {
   byOrder,
   cleanupRetiredQuestionFigureKeys,
   collectQuestionFigureKeys,
+  deleteSpatialRegionsForTargets,
   now,
+  pruneStaleSpatialRegionsForQuestion,
 } from '@hongbi/worker';
 import type { Actor, Context } from './context.js';
 import {
@@ -96,7 +98,7 @@ export class LockOrderRetryError extends Error {
 function isTransientPgRetryableError(err: unknown): boolean {
   if (!err || typeof err !== 'object' || !('code' in err)) return false;
   const code = String((err as { code?: unknown }).code ?? '');
-  return code === '40P01' || code === '40001';
+  return code === '40P01' || code === '40001' || code === '55P03';
 }
 
 export async function withLockOrderRetry<T>(fn: () => Promise<T>, maxAttempts = 4): Promise<T> {
@@ -105,9 +107,15 @@ export async function withLockOrderRetry<T>(fn: () => Promise<T>, maxAttempts = 
       return await fn();
     } catch (err) {
       if (err instanceof LockOrderRetryError) continue;
-      if (isTransientPgRetryableError(err) && attempt < maxAttempts) {
-        await new Promise((resolve) => setTimeout(resolve, 15 * attempt));
-        continue;
+      if (isTransientPgRetryableError(err)) {
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 15 * attempt));
+          continue;
+        }
+        const code = String((err as { code?: unknown }).code ?? '');
+        if (code === '55P03') {
+          throw new HttpError(409, '资源锁定超时，请稍后重试');
+        }
       }
       throw err;
     }
@@ -865,6 +873,12 @@ export async function syncPoolQuestionToPapersAndMistakes(
     retired,
     autoLocalEmbed,
   });
+
+  await pruneStaleSpatialRegionsForQuestion(
+    tx,
+    [updated.id, ...linkedPqs.map((pq) => pq.id)],
+    updated,
+  );
 }
 
 export async function redrawQuestionDiagramCore(
@@ -998,6 +1012,122 @@ function detectImageMime(buf: Buffer): string {
   return 'image/jpeg';
 }
 
+export async function canStudentReadPoolQuestionFigure(
+  db: Repositories,
+  studentId: string,
+  questionId: string,
+  opts?: { excludeMistakeId?: string },
+): Promise<boolean> {
+  const subs = await db.list('submissions', { studentId });
+  const batchIds = [...new Set(subs.map((s) => s.batchId))];
+  const [batches, assignments, asSubs] = await Promise.all([
+    batchIds.length > 0 ? listIn(db, 'batches', 'id', batchIds) : Promise.resolve([]),
+    batchIds.length > 0 ? listIn(db, 'assignments', 'batchId', batchIds) : Promise.resolve([]),
+    db.list('assignmentSubmissions', { studentId }),
+  ]);
+
+  const batchById = new Map(batches.map((b) => [b.id, b]));
+  const onlineBatchIds = new Set(assignments.map((a) => a.batchId));
+  const publishedBatchIds = new Set(batches.filter((b) => b.published).map((b) => b.id));
+  const returnedSubIds = new Set(
+    asSubs.filter((as) => as.state === 'returned' && as.submissionId).map((as) => as.submissionId!),
+  );
+
+  const isSubVisible = (s: Entities['submissions']): boolean => {
+    if (onlineBatchIds.has(s.batchId)) {
+      return publishedBatchIds.has(s.batchId) && returnedSubIds.has(s.id);
+    }
+    return publishedBatchIds.has(s.batchId);
+  };
+
+  const isMistakeAuthorized = async (mistakes: readonly Entities['mistakes'][]): Promise<boolean> => {
+    const filtered = opts?.excludeMistakeId
+      ? mistakes.filter((m) => m.id !== opts.excludeMistakeId)
+      : mistakes;
+    if (filtered.length === 0) return false;
+    // Standalone student personal mistakes (no questionResultId and no historyResultIds) are always readable by owner.
+    if (filtered.some((m) => !m.questionResultId && (m.historyResultIds?.length ?? 0) === 0)) {
+      return true;
+    }
+    const qrIds = [
+      ...new Set(
+        filtered.flatMap((m) => [
+          ...(m.questionResultId ? [m.questionResultId] : []),
+          ...(m.historyResultIds ?? []),
+        ]),
+      ),
+    ];
+    const qrs = qrIds.length > 0 ? await listIn(db, 'questionResults', 'id', qrIds) : [];
+    const qrById = new Map(qrs.map((qr) => [qr.id, qr]));
+    const extraSubIds = [...new Set(qrs.map((qr) => qr.submissionId))];
+    const qrSubs = extraSubIds.length > 0 ? await listIn(db, 'submissions', 'id', extraSubIds) : [];
+    const qrSubById = new Map(qrSubs.map((s) => [s.id, s]));
+    const extraBatchIds = [...new Set(qrSubs.map((s) => s.batchId).filter((bid) => !batchById.has(bid)))];
+    if (extraBatchIds.length > 0) {
+      const [extraBatches, extraAsgns] = await Promise.all([
+        listIn(db, 'batches', 'id', extraBatchIds),
+        listIn(db, 'assignments', 'batchId', extraBatchIds),
+      ]);
+      for (const b of extraBatches) {
+        batchById.set(b.id, b);
+        if (b.published) publishedBatchIds.add(b.id);
+      }
+      for (const asgn of extraAsgns) {
+        onlineBatchIds.add(asgn.batchId);
+      }
+    }
+    for (const m of filtered) {
+      const candidateQrIds = [
+        ...(m.questionResultId ? [m.questionResultId] : []),
+        ...(m.historyResultIds ?? []),
+      ];
+      let sawExistingSub = false;
+      for (const qrid of candidateQrIds) {
+        const qr = qrById.get(qrid);
+        const sub = qr ? qrSubById.get(qr.submissionId) : undefined;
+        if (!sub) continue;
+        sawExistingSub = true;
+        if (isSubVisible(sub)) return true;
+      }
+      if (!sawExistingSub) return true;
+    }
+    return false;
+  };
+
+  // 1. 学生个人错题直接关联该 questionId（若源自在线作业，同步校验批次未处于撤回态）
+  const directMistakes = await listLite(db, 'mistakes', { ownerId: studentId, questionId });
+  if (await isMistakeAuthorized(directMistakes)) return true;
+
+  // 找出绑定该 questionId 的 paperQuestions / paperItems（兼容尚未回填 questionId 的历史错题或答卷）
+  const [linkedPqs, linkedPis] = await Promise.all([
+    listLite(db, 'paperQuestions', { questionId }),
+    db.list('paperItems', { questionId }),
+  ]);
+  const linkedPqIds = new Set(linkedPqs.map((pq) => pq.id));
+  const linkedPiIds = new Set(linkedPis.map((pi) => pi.id));
+
+  if (linkedPqIds.size > 0) {
+    const studentMistakes = await listLite(db, 'mistakes', { ownerId: studentId });
+    const matchingMistakes = studentMistakes.filter(
+      (m) => m.paperQuestionId && linkedPqIds.has(m.paperQuestionId),
+    );
+    if (await isMistakeAuthorized(matchingMistakes)) return true;
+  }
+
+  // 2. 学生已发布线下批次或同时满足 (published && returned) 的在线作业答卷中包含该题
+  if (subs.length === 0) return false;
+  const visibleSubIds = subs.filter(isSubVisible).map((s) => s.id);
+  if (visibleSubIds.length === 0) return false;
+
+  const results = await listIn(db, 'questionResults', 'submissionId', visibleSubIds);
+  return results.some(
+    (r) =>
+      r.questionId === questionId ||
+      (Boolean(r.paperItemId) && linkedPiIds.has(r.paperItemId!)) ||
+      (r.paperQuestionId !== null && linkedPqIds.has(r.paperQuestionId)),
+  );
+}
+
 export function questionRoutes(ctx: Context) {
   const { app, auth, teacher, own, workflow, limitUpload } = ctx;
   const { db, storage } = workflow.deps;
@@ -1012,93 +1142,7 @@ export function questionRoutes(ctx: Context) {
   }
 
   async function canStudentReadQuestionFigure(student: Actor, questionId: string): Promise<boolean> {
-    const subs = await db.list('submissions', { studentId: student.id });
-    const batchIds = [...new Set(subs.map((s) => s.batchId))];
-    const [batches, assignments, asSubs] = await Promise.all([
-      batchIds.length > 0 ? listIn(db, 'batches', 'id', batchIds) : Promise.resolve([]),
-      batchIds.length > 0 ? listIn(db, 'assignments', 'batchId', batchIds) : Promise.resolve([]),
-      db.list('assignmentSubmissions', { studentId: student.id }),
-    ]);
-
-    const batchById = new Map(batches.map((b) => [b.id, b]));
-    const onlineBatchIds = new Set(assignments.map((a) => a.batchId));
-    const publishedBatchIds = new Set(batches.filter((b) => b.published).map((b) => b.id));
-    const returnedSubIds = new Set(
-      asSubs.filter((as) => as.state === 'returned' && as.submissionId).map((as) => as.submissionId!),
-    );
-
-    const isSubVisible = (s: Entities['submissions']): boolean => {
-      if (onlineBatchIds.has(s.batchId)) {
-        return publishedBatchIds.has(s.batchId) && returnedSubIds.has(s.id);
-      }
-      return publishedBatchIds.has(s.batchId);
-    };
-
-    const isMistakeAuthorized = async (mistakes: readonly Entities['mistakes'][]): Promise<boolean> => {
-      if (mistakes.length === 0) return false;
-      // Standalone student personal mistakes (no questionResultId) are always readable by owner.
-      if (mistakes.some((m) => !m.questionResultId)) return true;
-      const qrIds = mistakes.map((m) => m.questionResultId!).filter(Boolean);
-      const qrs = await listIn(db, 'questionResults', 'id', qrIds);
-      const qrById = new Map(qrs.map((qr) => [qr.id, qr]));
-      const extraSubIds = [...new Set(qrs.map((qr) => qr.submissionId))];
-      const qrSubs = await listIn(db, 'submissions', 'id', extraSubIds);
-      const qrSubById = new Map(qrSubs.map((s) => [s.id, s]));
-      const extraBatchIds = [...new Set(qrSubs.map((s) => s.batchId).filter((bid) => !batchById.has(bid)))];
-      if (extraBatchIds.length > 0) {
-        const [extraBatches, extraAsgns] = await Promise.all([
-          listIn(db, 'batches', 'id', extraBatchIds),
-          listIn(db, 'assignments', 'batchId', extraBatchIds),
-        ]);
-        for (const b of extraBatches) {
-          batchById.set(b.id, b);
-          if (b.published) publishedBatchIds.add(b.id);
-        }
-        for (const asgn of extraAsgns) {
-          onlineBatchIds.add(asgn.batchId);
-        }
-      }
-      for (const m of mistakes) {
-        const qr = m.questionResultId ? qrById.get(m.questionResultId) : undefined;
-        const sub = qr ? qrSubById.get(qr.submissionId) : undefined;
-        if (!sub) return true;
-        if (isSubVisible(sub)) return true;
-      }
-      return false;
-    };
-
-    // 1. 学生个人错题直接关联该 questionId（若源自在线作业，同步校验批次未处于撤回态）
-    const directMistakes = await listLite(db, 'mistakes', { ownerId: student.id, questionId });
-    if (await isMistakeAuthorized(directMistakes)) return true;
-
-    // 找出绑定该 questionId 的 paperQuestions / paperItems（兼容尚未回填 questionId 的历史错题或答卷）
-    const [linkedPqs, linkedPis] = await Promise.all([
-      listLite(db, 'paperQuestions', { questionId }),
-      db.list('paperItems', { questionId }),
-    ]);
-    const linkedPqIds = new Set(linkedPqs.map((pq) => pq.id));
-    const linkedPiIds = new Set(linkedPis.map((pi) => pi.id));
-
-    if (linkedPqIds.size > 0) {
-      const studentMistakes = await listLite(db, 'mistakes', { ownerId: student.id });
-      const matchingMistakes = studentMistakes.filter(
-        (m) => m.paperQuestionId && linkedPqIds.has(m.paperQuestionId),
-      );
-      if (await isMistakeAuthorized(matchingMistakes)) return true;
-    }
-
-    // 2. 学生已发布线下批次或同时满足 (published && returned) 的在线作业答卷中包含该题
-    if (subs.length === 0) return false;
-    const visibleSubIds = subs.filter(isSubVisible).map((s) => s.id);
-    if (visibleSubIds.length === 0) return false;
-
-    const results = await listIn(db, 'questionResults', 'submissionId', visibleSubIds);
-    return results.some(
-      (r) =>
-        r.questionId === questionId ||
-        (Boolean(r.paperItemId) && linkedPiIds.has(r.paperItemId!)) ||
-        (r.paperQuestionId !== null && linkedPqIds.has(r.paperQuestionId)),
-    );
+    return canStudentReadPoolQuestionFigure(db, student.id, questionId);
   }
 
   app.get(
@@ -1639,6 +1683,9 @@ export function questionRoutes(ctx: Context) {
                       updatedAt: nextUpdatedAt(livePaper.updatedAt, stamp),
                     });
                   }
+                  await pruneStaleSpatialRegionsForQuestion(tx, [mirrorPq.id], newQuestion, {
+                    paperId: reboundItem.paperId,
+                  });
                 }
               }
 
@@ -2316,6 +2363,10 @@ export function questionRoutes(ctx: Context) {
                 });
               }
 
+              await deleteSpatialRegionsForTargets(tx, [
+                live.id,
+                ...lockedPqsForQ.map((pq) => pq.id),
+              ]);
               await tx.remove('questions', live.id);
               return [...retired];
             }),
@@ -2336,6 +2387,7 @@ export function questionRoutes(ctx: Context) {
             if (await tx.exists('mistakes', { questionId: live.id })) {
               throw new HttpError(409, '该题目仍关联错题记录，删除会影响历史记录');
             }
+            await deleteSpatialRegionsForTargets(tx, [live.id]);
             await tx.remove('questions', live.id);
             return collectQuestionFigureKeys(live);
           });

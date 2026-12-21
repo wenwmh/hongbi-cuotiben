@@ -143,18 +143,6 @@ export function validateExtractedWindowPages(
     if (figBbox && multiPage && explicitFigPage === null && stemPage === null) {
       errors.push(`${label} 提供了 figure_bbox，但在多页窗口中必须明确填写配图所在的系统页码 figure_page`);
     }
-    if (
-      figBbox &&
-      stemPage !== null &&
-      explicitFigPage !== null &&
-      allowedPages.has(stemPage) &&
-      allowedPages.has(explicitFigPage) &&
-      explicitFigPage < stemPage
-    ) {
-      errors.push(
-        `${label} 的配图页码 figure_page=${explicitFigPage} 早于题干起始页 page=${stemPage}，请核对配图实际所在的系统图像页`,
-      );
-    }
 
     const checkOptions = (
       opts: WindowQuestionValidationItem['structuredOptions'],

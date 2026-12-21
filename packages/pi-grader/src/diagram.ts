@@ -50,6 +50,14 @@ export interface SynthesizeQuestionDiagramInput {
   referenceImage?: PageImage | null;
   /** 惰性裁图回调：仅在需要进入 Stage 2 LLM 合成/自愈时按需裁剪，避免 Stage 1 直接命中时白白裁图 */
   loadReferenceImage?: (signal?: AbortSignal) => Promise<PageImage | null>;
+  /** Stage 2 最大 LLM 合成调用次数（默认 2：首次合成 + 至多 1 次自愈重试；单题交互模式可设为 1） */
+  maxModelCalls?: number;
+  /** 单次 Stage 2 模型调用超时上限（ms，默认 60_000） */
+  askTimeoutMs?: number;
+  /** 单次 Stage 2 渲染调用超时上限（ms，默认 12_000） */
+  renderTimeoutMs?: number;
+  /** 单次 Stage 2 裁图回调超时上限（ms，默认 15_000） */
+  cropTimeoutMs?: number;
   signal?: AbortSignal;
   onMeta?: ModelRequest['onMeta'];
 }
@@ -221,6 +229,9 @@ export async function synthesizeQuestionDiagram(
   }
 
   let attempts = 0;
+  const renderTimeoutMs = Math.max(1000, input.renderTimeoutMs ?? DIAGRAM_RENDER_TIMEOUT_MS);
+  const askTimeoutMs = Math.max(1000, input.askTimeoutMs ?? DIAGRAM_ASK_TIMEOUT_MS);
+  const cropTimeoutMs = Math.max(1000, input.cropTimeoutMs ?? DIAGRAM_CROP_TIMEOUT_MS);
 
   const tryCompile = async (
     spec: Record<string, unknown>,
@@ -230,7 +241,7 @@ export async function synthesizeQuestionDiagram(
   > => {
     attempts += 1;
     input.signal?.throwIfAborted();
-    const sig = withTimeout(input.signal, DIAGRAM_RENDER_TIMEOUT_MS);
+    const sig = withTimeout(input.signal, renderTimeoutMs);
     try {
       const rendered = await input.renderDiagram(spec, sig);
       const cleanSvg = sanitizeSvg(rendered.svg);
@@ -258,7 +269,7 @@ export async function synthesizeQuestionDiagram(
   if (!refImage && input.loadReferenceImage) {
     input.signal?.throwIfAborted();
     try {
-      refImage = await input.loadReferenceImage(withTimeout(input.signal, DIAGRAM_CROP_TIMEOUT_MS));
+      refImage = await input.loadReferenceImage(withTimeout(input.signal, cropTimeoutMs));
     } catch (err) {
       if (input.signal?.aborted) throw err;
       refImage = null;
@@ -267,12 +278,12 @@ export async function synthesizeQuestionDiagram(
 
   // Stage 2: 1 initial synthesis + up to 1 self-heal retry on retryable 400/422/sanitizeSvg errors.
   // Active rejection (`{ supported: false, reason }`) or `UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE` exits cleanly without retrying.
-  const maxModelCalls = 2;
+  const maxModelCalls = Math.max(1, Math.min(2, Math.floor(input.maxModelCalls ?? 2)));
   const shape = z.toJSONSchema(diagramModelResponseSchema, { io: 'input' });
 
   for (let callIdx = 0; callIdx < maxModelCalls; callIdx++) {
     input.signal?.throwIfAborted();
-    const sig = withTimeout(input.signal, DIAGRAM_ASK_TIMEOUT_MS);
+    const sig = withTimeout(input.signal, askTimeoutMs);
     let parsed: z.output<typeof diagramModelResponseSchema>;
     try {
       const raw = await input.ask({

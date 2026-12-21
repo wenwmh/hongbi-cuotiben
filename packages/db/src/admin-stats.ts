@@ -57,22 +57,55 @@ WITH raw_calls AS (
            COALESCE(qr.ai_meta->>'inputTokens', '') || ':' ||
            COALESCE(qr.ai_meta->>'outputTokens', '')
     END AS call_key,
-    (COALESCE((qr.ai_meta->>'inputTokens')::bigint, 0) +
-     COALESCE((qr.ai_meta->>'outputTokens')::bigint, 0)) AS tokens,
-    COALESCE((qr.ai_meta->>'costUsd')::double precision, 0) AS cost_usd
+    (
+      CASE
+        WHEN jsonb_typeof(qr.ai_meta->'inputTokens') = 'number'
+          THEN LEAST(GREATEST(trunc((qr.ai_meta->>'inputTokens')::numeric), 0::numeric), 9000000000000000::numeric)::bigint
+        ELSE 0::bigint
+      END +
+      CASE
+        WHEN jsonb_typeof(qr.ai_meta->'outputTokens') = 'number'
+          THEN LEAST(GREATEST(trunc((qr.ai_meta->>'outputTokens')::numeric), 0::numeric), 9000000000000000::numeric)::bigint
+        ELSE 0::bigint
+      END
+    ) AS tokens,
+    CASE
+      WHEN jsonb_typeof(qr.ai_meta->'costUsd') = 'number'
+        THEN LEAST(GREATEST((qr.ai_meta->>'costUsd')::numeric, 0::numeric), 1000000000000::numeric)::double precision
+      ELSE 0::double precision
+    END AS cost_usd
   FROM question_results qr
   JOIN submissions s ON s.id = qr.submission_id
   JOIN batches b ON b.id = s.batch_id
   WHERE qr.ai_meta IS NOT NULL
+    AND jsonb_typeof(qr.ai_meta) = 'object'
   UNION ALL
   SELECT
     b.owner_id,
     qr.id AS qr_id,
     ex.ord::int AS ord,
-    'id:' || COALESCE(ex.elem->>'callId', '') AS call_key,
-    (COALESCE((ex.elem->>'inputTokens')::bigint, 0) +
-     COALESCE((ex.elem->>'outputTokens')::bigint, 0)) AS tokens,
-    COALESCE((ex.elem->>'costUsd')::double precision, 0) AS cost_usd
+    CASE
+      WHEN NULLIF(ex.elem->>'callId', '') IS NOT NULL
+        THEN 'id:' || (ex.elem->>'callId')
+      ELSE 'extra:' || qr.id || ':' || ex.ord::text
+    END AS call_key,
+    (
+      CASE
+        WHEN jsonb_typeof(ex.elem->'inputTokens') = 'number'
+          THEN LEAST(GREATEST(trunc((ex.elem->>'inputTokens')::numeric), 0::numeric), 9000000000000000::numeric)::bigint
+        ELSE 0::bigint
+      END +
+      CASE
+        WHEN jsonb_typeof(ex.elem->'outputTokens') = 'number'
+          THEN LEAST(GREATEST(trunc((ex.elem->>'outputTokens')::numeric), 0::numeric), 9000000000000000::numeric)::bigint
+        ELSE 0::bigint
+      END
+    ) AS tokens,
+    CASE
+      WHEN jsonb_typeof(ex.elem->'costUsd') = 'number'
+        THEN LEAST(GREATEST((ex.elem->>'costUsd')::numeric, 0::numeric), 1000000000000::numeric)::double precision
+      ELSE 0::double precision
+    END AS cost_usd
   FROM question_results qr
   JOIN submissions s ON s.id = qr.submission_id
   JOIN batches b ON b.id = s.batch_id
@@ -83,6 +116,8 @@ WITH raw_calls AS (
     END
   ) WITH ORDINALITY AS ex(elem, ord)
   WHERE qr.ai_meta IS NOT NULL
+    AND jsonb_typeof(qr.ai_meta) = 'object'
+    AND jsonb_typeof(ex.elem) = 'object'
 ),
 deduped AS (
   SELECT DISTINCT ON (call_key)
@@ -97,12 +132,8 @@ deduped AS (
 SELECT
   owner_id,
   COALESCE(SUM(tokens), 0)::bigint AS total_tokens,
-  COALESCE(SUM(cost_usd), 0)::double precision AS estimated_cost_usd
-FROM (
-  SELECT owner_id, tokens, cost_usd
-  FROM deduped
-  ORDER BY qr_id ASC, ord ASC
-) ordered_deduped
+  COALESCE(SUM(cost_usd ORDER BY qr_id ASC, ord ASC), 0)::double precision AS estimated_cost_usd
+FROM deduped
 GROUP BY owner_id`;
 
 async function queryAiUsageByOwner(query: QueryFn): Promise<Map<string, AdminUserAiUsage>> {
@@ -111,9 +142,11 @@ async function queryAiUsageByOwner(query: QueryFn): Promise<Map<string, AdminUse
   for (const row of rows) {
     const uid = String(row.owner_id ?? '');
     if (!uid) continue;
+    const rawTokens = Number(row.total_tokens ?? 0);
+    const rawCost = Number(row.estimated_cost_usd ?? 0);
     out.set(uid, {
-      totalTokens: Number(row.total_tokens ?? 0),
-      estimatedCostUsd: Number(row.estimated_cost_usd ?? 0),
+      totalTokens: Number.isFinite(rawTokens) && rawTokens >= 0 ? rawTokens : 0,
+      estimatedCostUsd: Number.isFinite(rawCost) && rawCost >= 0 ? rawCost : 0,
     });
   }
   return out;

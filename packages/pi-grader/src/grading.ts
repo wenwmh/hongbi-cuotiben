@@ -43,6 +43,8 @@ export interface EngineInput {
   onMeta?: (meta: NonNullable<QuestionResult['aiMeta']>) => void;
   renderDiagram?: RenderDiagramFn;
   cropReferenceImage?: CropReferenceImageFn;
+  /** Optional wall-clock budget (ms) for Stage 2 vector synthesis; remaining figures keep high-res crops once exhausted. */
+  stage2BudgetMs?: number;
 }
 
 export interface GradingInput extends EngineInput {

@@ -82,6 +82,7 @@ export const structuredOptionSchema = z.object({
   figureBbox: lenientFigureBbox,
   figure_page: lenientExtractedPageField,
   figurePage: lenientExtractedPageField,
+  figureKind: figureKindSchema.optional().catch(undefined),
   diagramSpec: lenientDiagramSpec,
 });
 export type StructuredOption = SchemaStructuredOption;
@@ -100,6 +101,7 @@ export interface ExtractedOptionFigureMeta {
   rawReportedPage?: number | null;
   verificationStatus?: SpatialVerificationStatus;
   verificationNote?: string;
+  figureKind?: FigureKind;
   diagramSpec?: Record<string, unknown> | null;
 }
 
@@ -149,7 +151,8 @@ function collectOptionFigureMeta(
         ? rawBbox
         : null;
     const spec = raw.diagramSpec ?? null;
-    if (validBbox || spec) {
+    const kind = raw.figureKind;
+    if (validBbox || spec || (kind && kind !== 'none')) {
       out.push({
         optionKey,
         ...(opts.partId ? { partId: opts.partId } : {}),
@@ -158,6 +161,7 @@ function collectOptionFigureMeta(
         figurePage: validBbox ? rawPage : null,
         rawReportedPage:
           explicitPage !== null && explicitPage !== INVALID_EXTRACTED_PAGE ? explicitPage : rawPage,
+        ...(kind ? { figureKind: kind } : {}),
         diagramSpec: spec,
       });
     }
@@ -856,6 +860,7 @@ function mergeOptionFigureMetas(
         optionKey: item.optionKey.trim().toUpperCase(),
         figureBbox: item.figureBbox ?? prev.figureBbox ?? null,
         figurePage: item.figureBbox ? (item.figurePage ?? prev.figurePage ?? null) : (prev.figurePage ?? null),
+        ...(item.figureKind ?? prev.figureKind ? { figureKind: item.figureKind ?? prev.figureKind } : {}),
         diagramSpec: item.diagramSpec ?? prev.diagramSpec ?? null,
       });
     }
@@ -1966,27 +1971,34 @@ export async function extractPaper(input: EngineInput) {
     input.pages.length,
   );
 
-  // 第二阶段：程序化矢量数理图统一经完整语法契约 + 参考裁图合成与自愈（不短路跳过 Stage 2；有界并发度 3、超纲主动拒绘回退高清原图）
+  // 第二阶段：程序化矢量数理图统一经完整语法契约 + 参考裁图合成与自愈（不短路跳过 Stage 2；有界并发度 3、全局耗时预算保护、超纲主动拒绘回退高清原图）
   if (input.renderDiagram) {
+    const needsOptionSynth = (m: ExtractedOptionFigureMeta) =>
+      isProgrammaticDiagramKind(m.figureKind) ||
+      (m.diagramSpec !== null && m.diagramSpec !== undefined && m.figureKind !== 'illustration');
+    const needsPartSynth = (pf: ExtractedPartFigureMeta) =>
+      isProgrammaticDiagramKind(pf.figureKind) ||
+      (pf.diagramSpec !== null && pf.diagramSpec !== undefined && pf.figureKind !== 'illustration');
+
     const diagramIndices: number[] = [];
     for (let i = 0; i < finalQuestions.length; i++) {
       const q = finalQuestions[i];
       const needsStemDiagram =
         isProgrammaticDiagramKind(q.figureKind) ||
         (q.diagramSpec !== null && q.figureKind !== 'illustration' && q.figureKind !== 'none');
-      const needsOptionDiagram = Boolean(q.optionFigures?.some((m) => Boolean(m.diagramSpec)));
-      const needsPartDiagram = Boolean(
-        q.partFigures?.some(
-          (pf) =>
-            isProgrammaticDiagramKind(pf.figureKind) ||
-            (pf.diagramSpec !== null && pf.diagramSpec !== undefined && pf.figureKind !== 'illustration'),
-        ),
-      );
+      const needsOptionDiagram = Boolean(q.optionFigures?.some(needsOptionSynth));
+      const needsPartDiagram = Boolean(q.partFigures?.some(needsPartSynth));
       if (needsStemDiagram || needsOptionDiagram || needsPartDiagram) diagramIndices.push(i);
     }
 
     if (diagramIndices.length > 0) {
       const STAGE2_CONCURRENCY = 3;
+      const STAGE2_DEFAULT_BUDGET_MS = 270_000;
+      const stage2BudgetMs = Math.max(0, input.stage2BudgetMs ?? STAGE2_DEFAULT_BUDGET_MS);
+      const stage2Deadline = Date.now() + stage2BudgetMs;
+      const remainingBudgetMs = () => stage2Deadline - Date.now();
+      const budgetExhausted = () => remainingBudgetMs() <= 0;
+
       const total = diagramIndices.length;
       const updated = [...finalQuestions];
       let cursor = 0;
@@ -1995,20 +2007,25 @@ export async function extractPaper(input: EngineInput) {
       const worker = async () => {
         for (;;) {
           input.signal?.throwIfAborted();
+          if (budgetExhausted()) return;
           const pos = cursor;
           if (pos >= diagramIndices.length) return;
           cursor += 1;
           const qIdx = diagramIndices[pos];
           let q = updated[qIdx];
 
+          const partSpecs = (q.partFigures ?? []).filter(needsPartSynth);
+          const optionSpecs = (q.optionFigures ?? []).filter(needsOptionSynth);
+
           const needsStemDiagram =
             isProgrammaticDiagramKind(q.figureKind) ||
             (q.diagramSpec !== null && q.figureKind !== 'illustration' && q.figureKind !== 'none');
-          if (needsStemDiagram) {
+          if (needsStemDiagram && !budgetExhausted()) {
             let synthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
             const canUseRefCrop =
               Boolean(input.cropReferenceImage && q.figureBbox && q.figurePage != null) &&
               q.figureVerificationStatus !== 'page_mismatch_warning';
+            const rem = remainingBudgetMs();
             try {
               synthesized = await synthesizeQuestionDiagram({
                 ask: input.ask,
@@ -2019,6 +2036,7 @@ export async function extractPaper(input: EngineInput) {
                 loadReferenceImage: canUseRefCrop
                   ? (sig) => input.cropReferenceImage!(q.figurePage!, q.figureBbox!, sig)
                   : undefined,
+                askTimeoutMs: Math.min(60_000, Math.max(5_000, rem)),
                 signal: input.signal,
                 onMeta: input.onMeta,
               });
@@ -2043,17 +2061,17 @@ export async function extractPaper(input: EngineInput) {
                 ...(q.figureBbox && q.figureMode === 'svg' ? { figureMode: 'auto' as const } : {}),
               };
             }
+            updated[qIdx] = q;
+            if (partSpecs.length > 0 || optionSpecs.length > 0) {
+              await input.progress?.(`正在绘制矢量配图（${done}/${total} · 第 ${q.no} 题）`);
+            }
           }
 
           // 编译复合题小问自带的矢量数理图
-          const partSpecs = (q.partFigures ?? []).filter(
-            (pf) =>
-              isProgrammaticDiagramKind(pf.figureKind) ||
-              (pf.diagramSpec !== null && pf.diagramSpec !== undefined && pf.figureKind !== 'illustration'),
-          );
-          if (partSpecs.length > 0) {
+          if (partSpecs.length > 0 && !budgetExhausted()) {
             const nextParts = q.parts.map((p) => ({ ...p }));
             for (const pf of partSpecs) {
+              if (budgetExhausted()) break;
               const targetPart = nextParts.find(
                 (p) =>
                   (pf.partId && p.id === pf.partId) ||
@@ -2064,6 +2082,7 @@ export async function extractPaper(input: EngineInput) {
               const partCanCrop =
                 Boolean(input.cropReferenceImage && pf.figureBbox && pf.figurePage != null) &&
                 pf.verificationStatus !== 'page_mismatch_warning';
+              const rem = remainingBudgetMs();
               let partSynth: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
               try {
                 partSynth = await synthesizeQuestionDiagram({
@@ -2077,6 +2096,7 @@ export async function extractPaper(input: EngineInput) {
                   loadReferenceImage: partCanCrop
                     ? (sig) => input.cropReferenceImage!(pf.figurePage!, pf.figureBbox!, sig)
                     : undefined,
+                  askTimeoutMs: Math.min(60_000, Math.max(5_000, rem)),
                   signal: input.signal,
                   onMeta: input.onMeta,
                 });
@@ -2087,20 +2107,20 @@ export async function extractPaper(input: EngineInput) {
               if (partSynth?.figureSvg) {
                 targetPart.figureSvg = partSynth.figureSvg;
               }
+              await input.progress?.(`正在绘制矢量配图（${done}/${total} · 第 ${q.no} 题${targetPart.partNo}）`);
             }
             q = { ...q, parts: nextParts };
           }
 
-          // 编译各选项自带的声明式 diagramSpec（含复合题小问下的选项）
-          const optionSpecs = (q.optionFigures ?? []).filter((m) => Boolean(m.diagramSpec));
-          if (optionSpecs.length > 0) {
+          // 编译各选项自带的矢量数理图（含复合题小问下的选项）
+          if (optionSpecs.length > 0 && !budgetExhausted()) {
             let nextStructuredOptions = q.structuredOptions.map((o) => ({ ...o }));
             let nextParts = q.parts.map((p) => ({
               ...p,
               structuredOptions: p.structuredOptions.map((o) => ({ ...o })),
             }));
             for (const optMeta of optionSpecs) {
-              if (!optMeta.diagramSpec) continue;
+              if (budgetExhausted()) break;
               const matchedPartForContext =
                 optMeta.partId || optMeta.partNo
                   ? nextParts.find(
@@ -2113,17 +2133,24 @@ export async function extractPaper(input: EngineInput) {
               const optionStemContext = matchedPartForContext
                 ? `${q.stemLatex}\n${matchedPartForContext.partNo} ${matchedPartForContext.stemLatex}\n选项 ${optMeta.optionKey}`
                 : `${q.stemLatex}\n选项 ${optMeta.optionKey}`;
+              const optCanCrop =
+                Boolean(input.cropReferenceImage && optMeta.figureBbox && optMeta.figurePage != null) &&
+                optMeta.verificationStatus !== 'page_mismatch_warning';
+              const rem = remainingBudgetMs();
               let optSynthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
               try {
                 optSynthesized = await synthesizeQuestionDiagram({
                   ask: input.ask,
                   renderDiagram: input.renderDiagram!,
                   stemLatex: optionStemContext,
-                  figureKind: inferOptionDiagramKind(optMeta.diagramSpec),
-                  loadReferenceImage:
-                    input.cropReferenceImage && optMeta.figureBbox && optMeta.figurePage != null
-                      ? (sig) => input.cropReferenceImage!(optMeta.figurePage!, optMeta.figureBbox!, sig)
-                      : undefined,
+                  figureKind:
+                    optMeta.figureKind && isProgrammaticDiagramKind(optMeta.figureKind)
+                      ? optMeta.figureKind
+                      : inferOptionDiagramKind(optMeta.diagramSpec),
+                  loadReferenceImage: optCanCrop
+                    ? (sig) => input.cropReferenceImage!(optMeta.figurePage!, optMeta.figureBbox!, sig)
+                    : undefined,
+                  askTimeoutMs: Math.min(60_000, Math.max(5_000, rem)),
                   signal: input.signal,
                   onMeta: input.onMeta,
                 });
@@ -2131,27 +2158,29 @@ export async function extractPaper(input: EngineInput) {
                 if (input.signal?.aborted) throw err;
                 optSynthesized = null;
               }
-              if (!optSynthesized?.figureSvg) continue;
-              const optKey = optMeta.optionKey.trim().toUpperCase();
-              if (optMeta.partId || optMeta.partNo) {
-                const targetPart = nextParts.find(
-                  (p) =>
-                    (optMeta.partId && p.id === optMeta.partId) ||
-                    (optMeta.partNo &&
-                      normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
-                );
-                if (targetPart) {
-                  const targetOpt = targetPart.structuredOptions.find(
+              if (optSynthesized?.figureSvg) {
+                const optKey = optMeta.optionKey.trim().toUpperCase();
+                if (optMeta.partId || optMeta.partNo) {
+                  const targetPart = nextParts.find(
+                    (p) =>
+                      (optMeta.partId && p.id === optMeta.partId) ||
+                      (optMeta.partNo &&
+                        normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
+                  );
+                  if (targetPart) {
+                    const targetOpt = targetPart.structuredOptions.find(
+                      (o) => o.key.trim().toUpperCase() === optKey,
+                    );
+                    if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
+                  }
+                } else {
+                  const targetOpt = nextStructuredOptions.find(
                     (o) => o.key.trim().toUpperCase() === optKey,
                   );
                   if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
                 }
-              } else {
-                const targetOpt = nextStructuredOptions.find(
-                  (o) => o.key.trim().toUpperCase() === optKey,
-                );
-                if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
               }
+              await input.progress?.(`正在绘制矢量配图（${done}/${total} · 第 ${q.no} 题选项 ${optMeta.optionKey}）`);
             }
             q = {
               ...q,
@@ -3467,6 +3496,7 @@ export interface ExtractSingleQuestionInput {
   onMeta?: ModelRequest['onMeta'];
   renderDiagram?: RenderDiagramFn;
   cropReferenceImage?: CropReferenceImageFn;
+  stage2BudgetMs?: number;
 }
 
 export interface ExtractedSingleQuestion {
@@ -3559,8 +3589,12 @@ export async function extractSingleQuestion(
   let figureMode: ExtractedQuestion['figureMode'] =
     figureKind === 'illustration' ? 'image' : 'auto';
 
+  const singleStage2Deadline = Date.now() + Math.max(0, input.stage2BudgetMs ?? 32_000);
+  const singleRemainingMs = () => singleStage2Deadline - Date.now();
+
   if (
     input.renderDiagram &&
+    singleRemainingMs() > 1000 &&
     (isProgrammaticDiagramKind(figureKind) ||
       (diagramSpec !== null && figureKind !== 'illustration' && figureKind !== 'none'))
   ) {
@@ -3572,11 +3606,14 @@ export async function extractSingleQuestion(
         stemLatex: stem,
         parts: parts.map((p) => ({ partNo: p.partNo, stemLatex: p.stemLatex })),
         figureKind: figureKind === 'none' ? 'geometry' : figureKind,
-        existingSpec: diagramSpec,
         loadReferenceImage:
           input.cropReferenceImage && parsed.figure_bbox
             ? (sig) => input.cropReferenceImage!(input.page.page, parsed.figure_bbox!, sig)
             : undefined,
+        maxModelCalls: 1,
+        askTimeoutMs: Math.min(20_000, Math.max(3_000, singleRemainingMs())),
+        cropTimeoutMs: 8_000,
+        renderTimeoutMs: 8_000,
         signal: input.signal,
         onMeta: input.onMeta,
       });
@@ -3589,62 +3626,79 @@ export async function extractSingleQuestion(
       figureTikz = synthesized.figureTikz;
       diagramSpec = synthesized.diagramSpec;
       figureMode = synthesized.figureMode;
+    } else {
+      diagramSpec = null;
     }
   }
 
-  if (input.renderDiagram) {
-    for (const optMeta of allOptionFigures) {
-      if (!optMeta.diagramSpec) continue;
-      const matchedPartForContext =
-        optMeta.partId || optMeta.partNo
-          ? parts.find(
+  if (input.renderDiagram && singleRemainingMs() > 2000) {
+    const singleOptionSpecs = allOptionFigures.filter(
+      (m) =>
+        isProgrammaticDiagramKind(m.figureKind) ||
+        (m.diagramSpec !== null && m.diagramSpec !== undefined && m.figureKind !== 'illustration'),
+    );
+    if (singleOptionSpecs.length > 0) {
+      const optTimeout = Math.min(15_000, Math.max(3_000, singleRemainingMs()));
+      await Promise.all(
+        singleOptionSpecs.map(async (optMeta) => {
+          const matchedPartForContext =
+            optMeta.partId || optMeta.partNo
+              ? parts.find(
+                  (p) =>
+                    (optMeta.partId && p.id === optMeta.partId) ||
+                    (optMeta.partNo &&
+                      normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
+                )
+              : undefined;
+          const optionStemContext = matchedPartForContext
+            ? `${stem}\n${matchedPartForContext.partNo} ${matchedPartForContext.stemLatex}\n选项 ${optMeta.optionKey}`
+            : `${stem}\n选项 ${optMeta.optionKey}`;
+          let optSynthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
+          try {
+            optSynthesized = await synthesizeQuestionDiagram({
+              ask: input.ask,
+              renderDiagram: input.renderDiagram!,
+              stemLatex: optionStemContext,
+              figureKind:
+                optMeta.figureKind && isProgrammaticDiagramKind(optMeta.figureKind)
+                  ? optMeta.figureKind
+                  : inferOptionDiagramKind(optMeta.diagramSpec),
+              loadReferenceImage:
+                input.cropReferenceImage && optMeta.figureBbox
+                  ? (sig) => input.cropReferenceImage!(input.page.page, optMeta.figureBbox!, sig)
+                  : undefined,
+              maxModelCalls: 1,
+              askTimeoutMs: optTimeout,
+              cropTimeoutMs: 8_000,
+              renderTimeoutMs: 8_000,
+              signal: input.signal,
+              onMeta: input.onMeta,
+            });
+          } catch (err) {
+            if (input.signal?.aborted) throw err;
+            optSynthesized = null;
+          }
+          if (!optSynthesized?.figureSvg) return;
+          const optKey = optMeta.optionKey.trim().toUpperCase();
+          if (optMeta.partId || optMeta.partNo) {
+            const targetPart = parts.find(
               (p) =>
                 (optMeta.partId && p.id === optMeta.partId) ||
                 (optMeta.partNo &&
                   normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
-            )
-          : undefined;
-      const optionStemContext = matchedPartForContext
-        ? `${stem}\n${matchedPartForContext.partNo} ${matchedPartForContext.stemLatex}\n选项 ${optMeta.optionKey}`
-        : `${stem}\n选项 ${optMeta.optionKey}`;
-      let optSynthesized: Awaited<ReturnType<typeof synthesizeQuestionDiagram>> = null;
-      try {
-        optSynthesized = await synthesizeQuestionDiagram({
-          ask: input.ask,
-          renderDiagram: input.renderDiagram,
-          stemLatex: optionStemContext,
-          figureKind: inferOptionDiagramKind(optMeta.diagramSpec),
-          existingSpec: optMeta.diagramSpec,
-          loadReferenceImage:
-            input.cropReferenceImage && optMeta.figureBbox
-              ? (sig) => input.cropReferenceImage!(input.page.page, optMeta.figureBbox!, sig)
-              : undefined,
-          signal: input.signal,
-          onMeta: input.onMeta,
-        });
-      } catch (err) {
-        if (input.signal?.aborted) throw err;
-        optSynthesized = null;
-      }
-      if (!optSynthesized?.figureSvg) continue;
-      const optKey = optMeta.optionKey.trim().toUpperCase();
-      if (optMeta.partId || optMeta.partNo) {
-        const targetPart = parts.find(
-          (p) =>
-            (optMeta.partId && p.id === optMeta.partId) ||
-            (optMeta.partNo &&
-              normalizeQuestionNo(p.partNo) === normalizeQuestionNo(optMeta.partNo)),
-        );
-        if (targetPart) {
-          const targetOpt = targetPart.structuredOptions.find(
-            (o) => o.key.trim().toUpperCase() === optKey,
-          );
-          if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
-        }
-      } else {
-        const targetOpt = structuredOptions.find((o) => o.key.trim().toUpperCase() === optKey);
-        if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
-      }
+            );
+            if (targetPart) {
+              const targetOpt = targetPart.structuredOptions.find(
+                (o) => o.key.trim().toUpperCase() === optKey,
+              );
+              if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
+            }
+          } else {
+            const targetOpt = structuredOptions.find((o) => o.key.trim().toUpperCase() === optKey);
+            if (targetOpt) targetOpt.figureSvg = optSynthesized.figureSvg;
+          }
+        }),
+      );
     }
   }
 

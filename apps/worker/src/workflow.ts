@@ -73,6 +73,7 @@ import {
   shouldPersistAnswerSlice,
 } from './answerSlice.js';
 import {
+  deleteSpatialRegionsForTargets,
   replaceQuestionSpatialRegions,
   upsertDocumentPages,
   type RenderedDocumentPageMeta,
@@ -2787,15 +2788,18 @@ export class Workflow {
             createdAt: prevItem?.createdAt ?? prev?.createdAt ?? stamp,
             updatedAt: stamp,
           });
+          const rehomeCandidateKeys = [
+            ...(optCropped ? optCropped.values() : []),
+            ...(partCropped ? partCropped.values() : []),
+          ];
           if (
             planned?.poolQuestionId &&
             resolvedQuestionId !== planned.poolQuestionId &&
-            optCropped &&
-            optCropped.size > 0
+            rehomeCandidateKeys.length > 0
           ) {
             const fromPrefix = `questions/${planned.poolQuestionId}/figures/`;
             const toPrefix = `questions/${resolvedQuestionId}/figures/`;
-            if ([...optCropped.values()].some((k) => k.startsWith(fromPrefix))) {
+            if (rehomeCandidateKeys.some((k) => k.startsWith(fromPrefix))) {
               rehomeQueue.push({
                 slotId,
                 questionId: resolvedQuestionId,
@@ -2825,7 +2829,7 @@ export class Workflow {
           });
           savedPaperQuestions.push(savedPq);
 
-          // 持久化题干/选项/小问空间溯源至 spatial_regions（不再入库即焚）
+          // 持久化题干/选项/小问空间溯源至 spatial_regions（按本卷槽位 slotId 隔离，避免跨卷共享母题覆盖与级联误删）
           const spatialSpecs: SpatialRegionSpec[] = [];
           if (figureBbox) {
             const pageNum = figurePage ?? stemPage ?? 1;
@@ -2839,7 +2843,7 @@ export class Workflow {
                   spatialSpecs.push({
                     documentPageId: docPage.id,
                     targetType: 'option_figure',
-                    targetId: resolvedQuestionId,
+                    targetId: slotId,
                     subKey: normOptKey,
                     bboxNorm: figureBbox,
                     rawReportedPage: rawReportedFigurePage ?? pageNum,
@@ -2854,7 +2858,7 @@ export class Workflow {
                 spatialSpecs.push({
                   documentPageId: docPage.id,
                   targetType: 'question_stem_figure',
-                  targetId: resolvedQuestionId,
+                  targetId: slotId,
                   subKey: '',
                   bboxNorm: figureBbox,
                   rawReportedPage: rawReportedFigurePage ?? pageNum,
@@ -2888,7 +2892,7 @@ export class Workflow {
             spatialSpecs.push({
               documentPageId: docPage.id,
               targetType: matchedPart ? 'part_option_figure' : 'option_figure',
-              targetId: resolvedQuestionId,
+              targetId: slotId,
               subKey: matchedPart ? `${matchedPart.id}:${normOptKey}` : normOptKey,
               bboxNorm: optMeta.figureBbox,
               rawReportedPage: optMeta.rawReportedPage ?? pageNum,
@@ -2918,7 +2922,7 @@ export class Workflow {
             spatialSpecs.push({
               documentPageId: docPage.id,
               targetType: 'part_figure',
-              targetId: resolvedQuestionId,
+              targetId: slotId,
               subKey,
               bboxNorm: partMeta.figureBbox,
               rawReportedPage: partMeta.rawReportedPage ?? pageNum,
@@ -2930,11 +2934,17 @@ export class Workflow {
             });
           }
           if (docPagesByIndex.size > 0) {
-            await replaceQuestionSpatialRegions(tx, resolvedQuestionId, spatialSpecs, stamp);
+            await replaceQuestionSpatialRegions(tx, slotId, spatialSpecs, stamp);
+            if (resolvedQuestionId !== slotId) {
+              await deleteSpatialRegionsForTargets(tx, [resolvedQuestionId], { paperId: id });
+            }
           }
         }
+        const droppedSpatialTargets: string[] = [];
         for (const q of old.values()) {
           retiredFigureKeys.push(...collectQuestionFigureKeys(q));
+          droppedSpatialTargets.push(q.id);
+          if (q.questionId) droppedSpatialTargets.push(q.questionId);
           const removedItem = oldItems.get(q.id);
           if (removedItem) {
             recordUsageDecrement(removedItem.questionId);
@@ -2944,6 +2954,9 @@ export class Workflow {
             recordUsageDecrement(q.questionId);
           }
           await tx.remove('paperQuestions', q.id);
+        }
+        if (droppedSpatialTargets.length > 0) {
+          await deleteSpatialRegionsForTargets(tx, droppedSpatialTargets, { paperId: id });
         }
         // Remove any orphaned paper_items left on this paper that are no longer in keptSlotIds
         for (const item of oldItems.values()) {
@@ -3042,7 +3055,7 @@ export class Workflow {
                     updatedAt: nextUpdatedAt(livePq.updatedAt),
                   });
                 }
-                const liveRegions = await tx.list('spatialRegions', { targetId: entry.questionId });
+                const liveRegions = await tx.list('spatialRegions', { targetId: entry.slotId });
                 for (const reg of liveRegions) {
                   const mappedCropKey = reg.cropImageKey ? entry.keyMap.get(reg.cropImageKey) : undefined;
                   if (mappedCropKey) {
