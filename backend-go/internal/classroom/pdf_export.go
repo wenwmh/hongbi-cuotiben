@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -145,44 +146,57 @@ func formatAnnotationText(r sqlcgen.ListQuestionResultsBySubmissionRow, mode str
 	return truncateRunes(head, 150, true)
 }
 
+type pdfSnapshot struct {
+	sub     sqlcgen.LockSubmissionByIDRow
+	results []sqlcgen.ListQuestionResultsBySubmissionRow
+}
+
 func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) ([]byte, error) {
 	if s.store == nil {
 		return nil, errConflict("存储服务未配置")
 	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return nil, err
-	}
-	qtx := s.q.WithTx(tx)
-	sub, err := qtx.LockSubmissionByID(ctx, subID)
-	if err != nil {
-		_ = tx.Rollback(ctx)
-		if db.IsNotFound(err) {
-			return nil, errNotFound("记录不存在")
-		}
-		return nil, err
-	}
-	if sub.Status != "done" {
-		_ = tx.Rollback(ctx)
-		return nil, errConflict("批改尚未完成")
-	}
-	results, err := qtx.ListQuestionResultsBySubmission(ctx, subID)
-	if err != nil {
-		_ = tx.Rollback(ctx)
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
+	return s.pdfFlights.do(ctx, subID+":"+mode, func(fCtx context.Context) ([]byte, error) {
+		return s.exportSubmissionPDFOnce(fCtx, subID, mode)
+	})
+}
 
-	snapJSON := mustJSON(results)
-	getCacheKey := func(row sqlcgen.LockSubmissionByIDRow) string {
-		if mode == "detailed" {
-			return deref(row.ExportDetailedKey)
+func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode string) ([]byte, error) {
+	snap, err := withTxRetry(ctx, func() (pdfSnapshot, error) {
+		tx, bErr := s.pool.BeginTx(ctx, pgx.TxOptions{})
+		if bErr != nil {
+			return pdfSnapshot{}, bErr
 		}
-		return deref(row.ExportKey)
+		defer func() { _ = tx.Rollback(ctx) }()
+		qtx := s.q.WithTx(tx)
+		subRow, lErr := qtx.LockSubmissionByID(ctx, subID)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				return pdfSnapshot{}, errNotFound("记录不存在")
+			}
+			return pdfSnapshot{}, lErr
+		}
+		if subRow.Status != "done" {
+			return pdfSnapshot{}, errConflict("批改尚未完成")
+		}
+		resRows, qErr := qtx.ListQuestionResultsBySubmission(ctx, subID)
+		if qErr != nil {
+			return pdfSnapshot{}, qErr
+		}
+		if cErr := tx.Commit(ctx); cErr != nil {
+			return pdfSnapshot{}, cErr
+		}
+		return pdfSnapshot{sub: subRow, results: resRows}, nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	cachedKey := getCacheKey(sub)
+	sub, results := snap.sub, snap.results
+	snapJSON := mustJSON(results)
+
+	cachedKey := deref(sub.ExportKey)
+	if mode == "detailed" {
+		cachedKey = deref(sub.ExportDetailedKey)
+	}
 	cachePrefix := "exports/" + subID + "/"
 	hasUnlocated := false
 	for _, r := range results {
@@ -192,8 +206,11 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 		}
 	}
 	if cachedKey != "" && (strings.HasPrefix(cachedKey, cachePrefix+mode+"-") || !hasUnlocated) {
-		if cached, gErr := s.store.Get(ctx, cachedKey, maxPDFResponseBytes); gErr == nil {
-			stillOK, vErr := s.verifySubmissionPDFSnapshot(ctx, sub, cachedKey, mode, snapJSON)
+		cached, gErr := s.store.Get(ctx, cachedKey, maxPDFResponseBytes)
+		if gErr == nil {
+			stillOK, vErr := withTxRetry(ctx, func() (bool, error) {
+				return s.verifySubmissionPDFSnapshot(ctx, sub, cachedKey, mode, snapJSON)
+			})
 			if vErr != nil {
 				return nil, vErr
 			}
@@ -201,6 +218,24 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 				return nil, errConflict("答卷已更新，请重新导出")
 			}
 			return cached, nil
+		}
+		if !errors.Is(gErr, storage.ErrNotFound) {
+			return nil, gErr
+		}
+		// Cache file vanished on disk: re-check if a concurrent score edit invalidated the cache key!
+		live, lErr := s.q.GetSubmissionByID(ctx, subID)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				return nil, errNotFound("记录不存在")
+			}
+			return nil, lErr
+		}
+		liveCache := deref(live.ExportKey)
+		if mode == "detailed" {
+			liveCache = deref(live.ExportDetailedKey)
+		}
+		if live.Status != "done" || !live.UpdatedAt.Equal(sub.UpdatedAt) || liveCache != cachedKey {
+			return nil, errConflict("答卷已更新，请重新导出")
 		}
 	}
 
@@ -261,7 +296,9 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 	if err := s.store.Put(ctx, newKey, output); err != nil {
 		return nil, err
 	}
-	outcome, err := s.commitSubmissionPDFCache(ctx, sub, cachedKey, newKey, mode, snapJSON)
+	outcome, err := withTxRetry(ctx, func() (string, error) {
+		return s.commitSubmissionPDFCache(ctx, sub, cachedKey, newKey, mode, snapJSON)
+	})
 	if err != nil {
 		_ = s.store.Delete(context.Background(), newKey)
 		return nil, err

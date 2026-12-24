@@ -13,6 +13,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,14 +50,15 @@ type recordedAnnotateCall struct {
 }
 
 type classroomFixture struct {
-	t         *testing.T
-	pg        *testpg.Harness
-	store     *storage.LocalFS
-	storeDir  string
-	srv       *httpx.Server
-	mu        sync.Mutex
-	annotates []recordedAnnotateCall
-	merges    int
+	t          *testing.T
+	pg         *testpg.Harness
+	store      *storage.LocalFS
+	storeDir   string
+	srv        *httpx.Server
+	mu         sync.Mutex
+	annotates  []recordedAnnotateCall
+	merges     int
+	onAnnotate func()
 }
 
 func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
@@ -86,7 +88,11 @@ func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
 			_ = json.Unmarshal([]byte(r.FormValue("annotations")), &call.Marks)
 			f.mu.Lock()
 			f.annotates = append(f.annotates, call)
+			hook := f.onAnnotate
 			f.mu.Unlock()
+			if hook != nil {
+				hook()
+			}
 			w.Header().Set("Content-Type", "application/pdf")
 			_, _ = w.Write(mockOutPDF)
 		case "/pdf/merge":
@@ -275,4 +281,43 @@ func (f *classroomFixture) lastAnnotateMarks() []recordedAnnotateCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]recordedAnnotateCall(nil), f.annotates...)
+}
+
+func newRawJSONReq(method, path, raw string, cookie *http.Cookie) *http.Request {
+	req := httptest.NewRequest(method, path, strings.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if method != http.MethodGet && method != http.MethodHead {
+		req.Header.Set("Origin", testOrigin)
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	return req
+}
+
+func serveReq(f *classroomFixture, req *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func doRawMetaMultipart(t *testing.T, f *classroomFixture, path, rawMeta string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("metadata", rawMeta)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", `form-data; name="attachments"; filename="a.png"`)
+	h.Set("Content-Type", "image/png")
+	pw, _ := mw.CreatePart(h)
+	_, _ = pw.Write(tinyPNG)
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, path, &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Origin", testOrigin)
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	return serveReq(f, req)
 }

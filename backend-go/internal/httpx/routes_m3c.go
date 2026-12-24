@@ -2,8 +2,14 @@ package httpx
 
 import (
 	"net/http"
+	"sync"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom"
+)
+
+var (
+	m3cRegistryMu sync.RWMutex
+	m3cServices   = make(map[*Server]*classroom.Service)
 )
 
 func init() {
@@ -38,7 +44,26 @@ func MountM3CRoutes(s *Server) {
 		}
 		return
 	}
+	m3cRegistryMu.Lock()
+	m3cServices[s] = svc
+	m3cRegistryMu.Unlock()
 	svc.RegisterRoutes(s.APIRouter())
+}
+
+// ClassroomService returns the mounted M3-C classroom.Service for s (if mounted).
+func ClassroomService(s *Server) *classroom.Service {
+	m3cRegistryMu.RLock()
+	svc := m3cServices[s]
+	m3cRegistryMu.RUnlock()
+	return svc
+}
+
+// SetM3CUndoInvalidator wires an optional undo-cache invalidation callback (e.g. M3-B UndoStore)
+// into the mounted classroom.Service without touching server.go or internal/grading.
+func SetM3CUndoInvalidator(s *Server, fn func(resultIDs []string)) {
+	if svc := ClassroomService(s); svc != nil {
+		svc.SetOnInvalidateUndo(fn)
+	}
 }
 
 type classroomBridge struct {

@@ -2,9 +2,7 @@ package classroom
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"sort"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -14,7 +12,13 @@ import (
 )
 
 type gradeAssignmentRequest struct {
-	StudentIDs []string `json:"studentIds"`
+	StudentIDs optStringSlice `json:"studentIds"`
+}
+
+type gradeTxOutcome struct {
+	queuedIDs    []string
+	skipped      []ActionSkipEntry
+	obsoleteKeys []string
 }
 
 // handleGradeAssignment creates/reuses submissions, sets assignment_submissions.state='grading',
@@ -37,11 +41,11 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 	if err := s.bridge.DecodeOptionalStrictJSON(w, r, defaultJSONBodyLimit, &body); err != nil {
 		return err
 	}
-	if body.StudentIDs != nil {
-		if len(body.StudentIDs) < 1 || len(body.StudentIDs) > 200 {
+	if body.StudentIDs.Set {
+		if len(body.StudentIDs.Value) < 1 || len(body.StudentIDs.Value) > 200 {
 			return errBadRequest("数据校验失败")
 		}
-		for _, sid := range body.StudentIDs {
+		for _, sid := range body.StudentIDs.Value {
 			if !validIDRe.MatchString(sid) {
 				return errBadRequest("数据校验失败")
 			}
@@ -51,38 +55,55 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+	out, err := withTxRetry(r.Context(), func() (gradeTxOutcome, error) {
+		return s.gradeAssignmentInTx(r.Context(), actor, asgn, body)
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
+	if s.store != nil {
+		for _, k := range uniqueStrings(out.obsoleteKeys) {
+			_ = s.store.Delete(context.Background(), k)
+		}
+	}
+	s.bridge.WriteJSON(w, http.StatusOK, GradeAssignmentResult{QueuedIDs: out.queuedIDs, Skipped: out.skipped})
+	return nil
+}
+
+func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sqlcgen.Assignment, body gradeAssignmentRequest) (gradeTxOutcome, error) {
+	var res gradeTxOutcome
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return res, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	qtx := s.q.WithTx(tx)
 
-	liveBatch, err := qtx.LockBatchByID(r.Context(), asgn.BatchID)
+	liveBatch, err := qtx.LockBatchByID(ctx, asgn.BatchID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+			return res, errNotFound("记录不存在")
 		}
-		return err
+		return res, err
 	}
-	liveAsgn, err := qtx.LockAssignmentByID(r.Context(), asgn.ID)
+	liveAsgn, err := qtx.LockAssignmentByID(ctx, asgn.ID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+			return res, errNotFound("记录不存在")
 		}
-		return err
+		return res, err
 	}
 	if err := checkOwner(actor, liveAsgn.OwnerID); err != nil {
-		return err
+		return res, err
 	}
 
-	allAs, err := qtx.ListAssignmentSubmissionsByAssignment(r.Context(), liveAsgn.ID)
+	allAs, err := qtx.ListAssignmentSubmissionsByAssignment(ctx, liveAsgn.ID)
 	if err != nil {
-		return err
+		return res, err
 	}
-	allSubs, err := qtx.ListSubmissionsByBatch(r.Context(), liveBatch.ID)
+	allSubs, err := qtx.ListSubmissionsByBatch(ctx, liveBatch.ID)
 	if err != nil {
-		return err
+		return res, err
 	}
 	asByStu := make(map[string]sqlcgen.AssignmentSubmission, len(allAs))
 	for _, as := range allAs {
@@ -94,8 +115,8 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var targetStudentIDs []string
-	if body.StudentIDs != nil {
-		targetStudentIDs = uniqueStrings(body.StudentIDs)
+	if body.StudentIDs.Set {
+		targetStudentIDs = uniqueStrings(body.StudentIDs.Value)
 	} else {
 		for _, as := range allAs {
 			failedSub := false
@@ -123,34 +144,43 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 	}
 	lockedSubByID := make(map[string]sqlcgen.LockSubmissionByIDRow)
 	for _, subID := range uniqueStrings(subIDsToLock) {
-		if ls, lErr := qtx.LockSubmissionByID(r.Context(), subID); lErr == nil {
-			lockedSubByID[ls.ID] = ls
+		ls, lErr := qtx.LockSubmissionByID(ctx, subID)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				continue
+			}
+			return res, lErr
 		}
+		lockedSubByID[ls.ID] = ls
 	}
 	lockedAsByStu := make(map[string]sqlcgen.AssignmentSubmission)
 	for _, asID := range uniqueStrings(asIDsToLock) {
-		if las, lErr := qtx.LockAssignmentSubmissionByID(r.Context(), asID); lErr == nil {
-			lockedAsByStu[las.StudentID] = las
+		las, lErr := qtx.LockAssignmentSubmissionByID(ctx, asID)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				continue
+			}
+			return res, lErr
 		}
+		lockedAsByStu[las.StudentID] = las
 	}
 
-	queuedIDs := []string{}
-	skipped := []ActionSkipEntry{}
-	var obsoleteKeys []string
+	res.queuedIDs = []string{}
+	res.skipped = []ActionSkipEntry{}
 
 	for _, sid := range targetStudentIDs {
 		liveAs, ok := lockedAsByStu[sid]
 		if !ok {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生尚未提交作业"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生尚未提交作业"})
 			continue
 		}
 		asFiles := parseSourceAssets(liveAs.Files)
 		if len(asFiles) == 0 {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生提交文件为空"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生提交文件为空"})
 			continue
 		}
 		if liveAs.State == "returned" {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷已发还，不可重复送批"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷已发还，不可重复送批"})
 			continue
 		}
 		var liveSub *sqlcgen.LockSubmissionByIDRow
@@ -160,22 +190,26 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		if liveSub != nil && (liveSub.Status == "queued" || liveSub.Status == "grading") {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷正在批改中，请勿重复送批"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷正在批改中，请勿重复送批"})
 			continue
 		}
 		if liveSub != nil {
-			hasRegrade, rErr := qtx.HasRegradingQuestionResult(r.Context(), liveSub.ID)
+			hasRegrade, rErr := qtx.HasRegradingQuestionResult(ctx, liveSub.ID)
 			if rErr != nil {
-				return rErr
+				return res, rErr
 			}
 			if hasRegrade {
-				skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷存在题目正在重批中，请稍候"})
+				res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷存在题目正在重批中，请稍候"})
 				continue
 			}
 		}
 
 		label := sid
-		if stuUser, uErr := qtx.GetUserByID(r.Context(), sid); uErr == nil && stuUser.Username != "" {
+		stuUser, uErr := qtx.GetUserByID(ctx, sid)
+		if uErr != nil && !db.IsNotFound(uErr) {
+			return res, uErr
+		}
+		if uErr == nil && stuUser.Username != "" {
 			label = stuUser.Username
 		}
 		ts := s.now()
@@ -188,175 +222,54 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 			}
 			for _, oldF := range parseSourceAssets(liveSub.SourceFiles) {
 				if !newKeySet[oldF.Key] {
-					obsoleteKeys = append(obsoleteKeys, oldF.Key)
+					res.obsoleteKeys = append(res.obsoleteKeys, oldF.Key)
 				}
 			}
 			if liveSub.ExportKey != nil {
-				obsoleteKeys = append(obsoleteKeys, *liveSub.ExportKey)
+				res.obsoleteKeys = append(res.obsoleteKeys, *liveSub.ExportKey)
 			}
 			if liveSub.ExportDetailedKey != nil {
-				obsoleteKeys = append(obsoleteKeys, *liveSub.ExportDetailedKey)
+				res.obsoleteKeys = append(res.obsoleteKeys, *liveSub.ExportDetailedKey)
 			}
-			upd, uErr := qtx.UpdateSubmissionForGrade(r.Context(), sqlcgen.UpdateSubmissionForGradeParams{
+			upd, uErr := qtx.UpdateSubmissionForGrade(ctx, sqlcgen.UpdateSubmissionForGradeParams{
 				ID: liveSub.ID, Label: label, SourceFiles: liveAs.Files, GradingRunID: &runID, UpdatedAt: ts,
 			})
 			if uErr != nil {
-				return uErr
+				return res, uErr
 			}
 			nextSub = sqlcgen.ListSubmissionsByBatchRow(upd)
 		} else {
 			sidCopy := sid
-			ins, iErr := qtx.InsertSubmission(r.Context(), sqlcgen.InsertSubmissionParams{
+			ins, iErr := qtx.InsertSubmission(ctx, sqlcgen.InsertSubmissionParams{
 				ID: uuid.NewString(), BatchID: liveBatch.ID, StudentID: &sidCopy,
 				Label: label, SourceFiles: liveAs.Files, GradingRunID: &runID, CreatedAt: ts,
 			})
 			if iErr != nil {
-				return iErr
+				return res, iErr
 			}
 			nextSub = sqlcgen.ListSubmissionsByBatchRow(ins)
 		}
 
 		subIDCopy := nextSub.ID
-		if _, err := qtx.UpsertAssignmentSubmission(r.Context(), sqlcgen.UpsertAssignmentSubmissionParams{
+		if _, err := qtx.UpsertAssignmentSubmission(ctx, sqlcgen.UpsertAssignmentSubmissionParams{
 			ID: liveAs.ID, AssignmentID: liveAs.AssignmentID, StudentID: liveAs.StudentID,
 			SubmissionID: &subIDCopy, Files: liveAs.Files, Note: liveAs.Note, Revision: liveAs.Revision,
 			State: "grading", TeacherNote: liveAs.TeacherNote, SubmittedAt: liveAs.SubmittedAt,
 			ReturnedAt: liveAs.ReturnedAt, UpdatedAt: ts,
 		}); err != nil {
-			return err
+			return res, err
 		}
-		if err := s.enqueueGradeSubmissionTx(r.Context(), tx, nextSub.ID, liveBatch.ID, runID); err != nil {
-			return err
+		if err := s.enqueueGradeSubmissionTx(ctx, tx, nextSub.ID, liveBatch.ID, runID); err != nil {
+			return res, err
 		}
-		if err := publishSubmissionEventTx(r.Context(), tx, nextSub); err != nil {
-			return err
+		if err := publishSubmissionEventTx(ctx, tx, nextSub); err != nil {
+			return res, err
 		}
-		queuedIDs = append(queuedIDs, sid)
+		res.queuedIDs = append(res.queuedIDs, sid)
 	}
 
-	if err := tx.Commit(r.Context()); err != nil {
-		return err
+	if err := tx.Commit(ctx); err != nil {
+		return res, err
 	}
-	if s.store != nil {
-		for _, k := range uniqueStrings(obsoleteKeys) {
-			_ = s.store.Delete(context.Background(), k)
-		}
-	}
-	s.bridge.WriteJSON(w, http.StatusOK, GradeAssignmentResult{QueuedIDs: queuedIDs, Skipped: skipped})
-	return nil
-}
-
-type returnAssignmentRequest struct {
-	StudentIDs  []string `json:"studentIds"`
-	TeacherNote *string  `json:"teacherNote"`
-}
-
-func (s *Service) precomputeStudentAutoLocalEmbed(ctx context.Context, studentIDs []string) (map[string]bool, bool) {
-	provs, _ := s.q.ListActiveProvidersWithOwner(ctx)
-	var users []sqlcgen.ListUsersByIDsRow
-	if len(studentIDs) > 0 {
-		users, _ = s.q.ListUsersByIDs(ctx, studentIDs)
-	}
-	eval := func(uid, role string, prefsRaw []byte) bool {
-		var p struct {
-			EmbeddingMode       string `json:"embeddingMode"`
-			EmbeddingProviderID string `json:"embeddingProviderId"`
-			ProviderID          string `json:"providerId"`
-		}
-		_ = json.Unmarshal(prefsRaw, &p)
-		mode := firstNonEmpty(p.EmbeddingMode, "auto")
-		if mode == "off" || mode == "provider" {
-			return false
-		}
-		if mode == "local" {
-			return true
-		}
-		var visible []sqlcgen.ListActiveProvidersWithOwnerRow
-		for _, pr := range provs {
-			if (uid != "" && pr.OwnerID == uid) || pr.Shared || role == "admin" {
-				visible = append(visible, pr)
-			}
-		}
-		sort.Slice(visible, func(i, j int) bool { return visible[i].CreatedAt.Before(visible[j].CreatedAt) })
-		prefID := firstNonEmpty(p.EmbeddingProviderID, p.ProviderID)
-		if prefID != "" {
-			for _, pr := range visible {
-				if pr.ID == prefID {
-					return deref(pr.EmbeddingModel) == ""
-				}
-			}
-		}
-		for _, pr := range visible {
-			if deref(pr.EmbeddingModel) != "" {
-				return false
-			}
-		}
-		return true
-	}
-	out := make(map[string]bool, len(users))
-	for _, u := range users {
-		out[u.ID] = eval(u.ID, u.Role, u.Prefs)
-	}
-	return out, eval("", "student", nil)
-}
-
-func (s *Service) handleReturnAssignment(w http.ResponseWriter, r *http.Request) error {
-	actor, err := s.bridge.RequireTeacher(r)
-	if err != nil {
-		return err
-	}
-	aid, err := validateID(chi.URLParam(r, "id"))
-	if err != nil {
-		return err
-	}
-	asgn, err := s.readOwnedAssignment(r.Context(), actor, aid)
-	if err != nil {
-		return err
-	}
-	var body returnAssignmentRequest
-	if err := s.bridge.DecodeOptionalStrictJSON(w, r, defaultJSONBodyLimit, &body); err != nil {
-		return err
-	}
-	if body.StudentIDs != nil {
-		if len(body.StudentIDs) < 1 || len(body.StudentIDs) > 200 {
-			return errBadRequest("数据校验失败")
-		}
-		for _, sid := range body.StudentIDs {
-			if !validIDRe.MatchString(sid) {
-				return errBadRequest("数据校验失败")
-			}
-		}
-	}
-	if body.TeacherNote != nil && !validateSafeText(*body.TeacherNote, 0, 2000) {
-		return errBadRequest("数据校验失败")
-	}
-
-	preAs, _ := s.q.ListAssignmentSubmissionsByAssignment(r.Context(), asgn.ID)
-	var preStuIDs []string
-	if body.StudentIDs != nil {
-		preStuIDs = uniqueStrings(body.StudentIDs)
-	} else {
-		for _, as := range preAs {
-			if as.State != "returned" {
-				preStuIDs = append(preStuIDs, as.StudentID)
-			}
-		}
-		preStuIDs = uniqueStrings(preStuIDs)
-	}
-	autoLocalByStu, defAutoLocal := s.precomputeStudentAutoLocalEmbed(r.Context(), preStuIDs)
-
-	returnedIDs, skipped, retiredFig, retiredCorr, err := s.returnAssignmentInTx(
-		r.Context(), actor, asgn, body, autoLocalByStu, defAutoLocal,
-	)
-	if err != nil {
-		return err
-	}
-	s.cleanupRetiredFigureKeys(context.Background(), retiredFig)
-	if s.store != nil {
-		for _, k := range uniqueStrings(retiredCorr) {
-			_ = s.store.Delete(context.Background(), k)
-		}
-	}
-	s.bridge.WriteJSON(w, http.StatusOK, ReturnAssignmentResult{ReturnedIDs: returnedIDs, Skipped: skipped})
-	return nil
+	return res, nil
 }

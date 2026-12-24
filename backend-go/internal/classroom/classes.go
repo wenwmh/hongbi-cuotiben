@@ -1,9 +1,7 @@
 package classroom
 
 import (
-	"bytes"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -16,7 +14,7 @@ import (
 )
 
 type createClassRequest struct {
-	Name *string `json:"name"`
+	Name optString `json:"name"`
 }
 
 func toClassView(c sqlcgen.Class) ClassView {
@@ -30,16 +28,12 @@ func toClassView(c sqlcgen.Class) ClassView {
 }
 
 func toUserView(id, username, role string, disabled bool, prefs []byte, createdAt string) UserView {
-	p := json.RawMessage("{}")
-	if len(bytes.TrimSpace(prefs)) > 0 {
-		p = json.RawMessage(prefs)
-	}
 	return UserView{
 		ID:        id,
 		Username:  username,
 		Role:      role,
 		Disabled:  disabled,
-		Prefs:     p,
+		Prefs:     parseUserPrefs(prefs),
 		CreatedAt: createdAt,
 	}
 }
@@ -83,10 +77,10 @@ func (s *Service) handleCreateClass(w http.ResponseWriter, r *http.Request) erro
 	if err := s.bridge.DecodeStrictJSON(w, r, defaultJSONBodyLimit, &req); err != nil {
 		return err
 	}
-	if req.Name == nil {
+	if !req.Name.Set {
 		return errBadRequest("数据校验失败")
 	}
-	name := strings.TrimSpace(*req.Name)
+	name := strings.TrimSpace(req.Name.Value)
 	if !validateSafeText(name, 1, 120) {
 		return errBadRequest("数据校验失败")
 	}

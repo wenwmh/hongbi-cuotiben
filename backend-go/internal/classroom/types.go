@@ -2,13 +2,96 @@ package classroom
 
 import "encoding/json"
 
-// SourceAsset matches @hongbi/schema sourceAsset.
+// SourceAsset matches @hongbi/schema sourceAsset (strictly {key, name, mime, bytes}).
 type SourceAsset struct {
 	Key    string `json:"key"`
 	Name   string `json:"name"`
 	Mime   string `json:"mime"`
 	Bytes  int64  `json:"bytes"`
-	SHA256 string `json:"sha256,omitempty"`
+	SHA256 string `json:"-"`
+}
+
+// UserPrefs matches @hongbi/schema prefs output shape with exact defaults and omitempty optionals.
+type UserPrefs struct {
+	Locale                  string `json:"locale"`
+	ProviderID              string `json:"providerId,omitempty"`
+	PaperProviderID         string `json:"paperProviderId,omitempty"`
+	HelperProviderID        string `json:"helperProviderId,omitempty"`
+	RecheckProviderID       string `json:"recheckProviderId,omitempty"`
+	EmbeddingMode           string `json:"embeddingMode"`
+	EmbeddingProviderID     string `json:"embeddingProviderId,omitempty"`
+	DefaultGradePromptID    string `json:"defaultGradePromptId,omitempty"`
+	DefaultExtractPromptID  string `json:"defaultExtractPromptId,omitempty"`
+	DefaultHighRes          bool   `json:"defaultHighRes"`
+	DefaultSolveBeforeGrade bool   `json:"defaultSolveBeforeGrade"`
+	DefaultRecheckMode      string `json:"defaultRecheckMode"`
+}
+
+func parseUserPrefs(raw []byte) UserPrefs {
+	p := UserPrefs{
+		Locale:                  "zh-CN",
+		EmbeddingMode:           "auto",
+		DefaultHighRes:          false,
+		DefaultSolveBeforeGrade: false,
+		DefaultRecheckMode:      "off",
+	}
+	if len(raw) == 0 {
+		return p
+	}
+	var parsed struct {
+		Locale                  *string `json:"locale"`
+		ProviderID              *string `json:"providerId"`
+		PaperProviderID         *string `json:"paperProviderId"`
+		HelperProviderID        *string `json:"helperProviderId"`
+		RecheckProviderID       *string `json:"recheckProviderId"`
+		EmbeddingMode           *string `json:"embeddingMode"`
+		EmbeddingProviderID     *string `json:"embeddingProviderId"`
+		DefaultGradePromptID    *string `json:"defaultGradePromptId"`
+		DefaultExtractPromptID  *string `json:"defaultExtractPromptId"`
+		DefaultHighRes          *bool   `json:"defaultHighRes"`
+		DefaultSolveBeforeGrade *bool   `json:"defaultSolveBeforeGrade"`
+		DefaultRecheckMode      *string `json:"defaultRecheckMode"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return p
+	}
+	if parsed.Locale != nil && *parsed.Locale != "" {
+		p.Locale = *parsed.Locale
+	}
+	if parsed.ProviderID != nil {
+		p.ProviderID = *parsed.ProviderID
+	}
+	if parsed.PaperProviderID != nil {
+		p.PaperProviderID = *parsed.PaperProviderID
+	}
+	if parsed.HelperProviderID != nil {
+		p.HelperProviderID = *parsed.HelperProviderID
+	}
+	if parsed.RecheckProviderID != nil {
+		p.RecheckProviderID = *parsed.RecheckProviderID
+	}
+	if parsed.EmbeddingMode != nil && *parsed.EmbeddingMode != "" {
+		p.EmbeddingMode = *parsed.EmbeddingMode
+	}
+	if parsed.EmbeddingProviderID != nil {
+		p.EmbeddingProviderID = *parsed.EmbeddingProviderID
+	}
+	if parsed.DefaultGradePromptID != nil {
+		p.DefaultGradePromptID = *parsed.DefaultGradePromptID
+	}
+	if parsed.DefaultExtractPromptID != nil {
+		p.DefaultExtractPromptID = *parsed.DefaultExtractPromptID
+	}
+	if parsed.DefaultHighRes != nil {
+		p.DefaultHighRes = *parsed.DefaultHighRes
+	}
+	if parsed.DefaultSolveBeforeGrade != nil {
+		p.DefaultSolveBeforeGrade = *parsed.DefaultSolveBeforeGrade
+	}
+	if parsed.DefaultRecheckMode != nil && *parsed.DefaultRecheckMode != "" {
+		p.DefaultRecheckMode = *parsed.DefaultRecheckMode
+	}
+	return p
 }
 
 // ClassView matches @hongbi/schema classRoom.
@@ -20,14 +103,14 @@ type ClassView struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// UserView matches @hongbi/schema user (password_hash strictly omitted).
+// UserView matches @hongbi/schema user (password_hash strictly omitted, prefs defaulted).
 type UserView struct {
-	ID        string          `json:"id"`
-	Username  string          `json:"username"`
-	Role      string          `json:"role"`
-	Disabled  bool            `json:"disabled"`
-	Prefs     json.RawMessage `json:"prefs"`
-	CreatedAt string          `json:"createdAt"`
+	ID        string    `json:"id"`
+	Username  string    `json:"username"`
+	Role      string    `json:"role"`
+	Disabled  bool      `json:"disabled"`
+	Prefs     UserPrefs `json:"prefs"`
+	CreatedAt string    `json:"createdAt"`
 }
 
 // ClassStudentMistakesSummary matches ClassStudentMistakesResponse.summary.

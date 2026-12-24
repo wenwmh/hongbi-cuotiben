@@ -9,6 +9,14 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 )
 
+type returnTxOutcome struct {
+	returnedIDs       []string
+	skipped           []ActionSkipEntry
+	returnedResultIDs []string
+	retiredFig        []string
+	retiredCorr       []string
+}
+
 // returnAssignmentInTx sets batch.published=true, assignment_submissions.state='returned',
 // deduplicates/merges student personal mistakes, and atomically enqueues index_vectors via InsertTx.
 // Global lock order: batches(2) -> assignments(6) -> submissions(7, asc) -> assignment_submissions(8, asc) -> users(12, asc) -> mistakes(13, asc).
@@ -17,12 +25,13 @@ func (s *Service) returnAssignmentInTx(
 	actor Actor,
 	asgn sqlcgen.Assignment,
 	body returnAssignmentRequest,
-	autoLocalByStu map[string]bool,
-	defAutoLocal bool,
-) ([]string, []ActionSkipEntry, []string, []string, error) {
+	embedByStu map[string]studentEmbedDecision,
+	defEmbed studentEmbedDecision,
+) (returnTxOutcome, error) {
+	var res returnTxOutcome
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return res, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	qtx := s.q.WithTx(tx)
@@ -30,24 +39,24 @@ func (s *Service) returnAssignmentInTx(
 	liveBatch, err := qtx.LockBatchByID(ctx, asgn.BatchID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return nil, nil, nil, nil, errNotFound("记录不存在")
+			return res, errNotFound("记录不存在")
 		}
-		return nil, nil, nil, nil, err
+		return res, err
 	}
 	liveAsgn, err := qtx.LockAssignmentByID(ctx, asgn.ID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return nil, nil, nil, nil, errNotFound("记录不存在")
+			return res, errNotFound("记录不存在")
 		}
-		return nil, nil, nil, nil, err
+		return res, err
 	}
 	if err := checkOwner(actor, liveAsgn.OwnerID); err != nil {
-		return nil, nil, nil, nil, err
+		return res, err
 	}
 
 	allAs, err := qtx.ListAssignmentSubmissionsByAssignment(ctx, liveAsgn.ID)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return res, err
 	}
 	asByStu := make(map[string]sqlcgen.AssignmentSubmission, len(allAs))
 	for _, as := range allAs {
@@ -55,8 +64,8 @@ func (s *Service) returnAssignmentInTx(
 	}
 
 	var targetStudentIDs []string
-	if body.StudentIDs != nil {
-		targetStudentIDs = uniqueStrings(body.StudentIDs)
+	if body.StudentIDs.Set {
+		targetStudentIDs = uniqueStrings(body.StudentIDs.Value)
 	} else {
 		for _, as := range allAs {
 			if as.State != "returned" {
@@ -70,17 +79,23 @@ func (s *Service) returnAssignmentInTx(
 	pqByID := make(map[string]sqlcgen.ListPaperQuestionsLiteByIDsRow)
 	var allPoolQIDs []string
 	if liveBatch.PaperID != nil && *liveBatch.PaperID != "" {
-		if p, pErr := qtx.GetPaperByID(ctx, *liveBatch.PaperID); pErr == nil {
+		p, pErr := qtx.GetPaperByID(ctx, *liveBatch.PaperID)
+		if pErr != nil && !db.IsNotFound(pErr) {
+			return res, pErr
+		}
+		if pErr == nil {
 			batchHasFormal = !isAutoDraftPaper(p.SourceKind, p.SourceFiles)
 		}
-		pqs, pErr := qtx.ListPaperQuestionsLiteByPaper(ctx, *liveBatch.PaperID)
-		if pErr != nil {
-			return nil, nil, nil, nil, pErr
+		pqs, pqErr := qtx.ListPaperQuestionsLiteByPaper(ctx, *liveBatch.PaperID)
+		if pqErr != nil {
+			return res, pqErr
 		}
 		for _, pq := range pqs {
-			pqByID[pq.ID] = sqlcgen.ListPaperQuestionsLiteByIDsRow(pq)
-			if pq.QuestionID != nil && *pq.QuestionID != "" {
-				allPoolQIDs = append(allPoolQIDs, *pq.QuestionID)
+			if pq.OwnerID == liveBatch.OwnerID {
+				pqByID[pq.ID] = sqlcgen.ListPaperQuestionsLiteByIDsRow(pq)
+				if pq.QuestionID != nil && *pq.QuestionID != "" {
+					allPoolQIDs = append(allPoolQIDs, *pq.QuestionID)
+				}
 			}
 		}
 	}
@@ -104,49 +119,60 @@ func (s *Service) returnAssignmentInTx(
 	}
 	lockedSubByID := make(map[string]sqlcgen.LockSubmissionByIDRow)
 	for _, subID := range uniqueStrings(subIDsToLock) {
-		if ls, lErr := qtx.LockSubmissionByID(ctx, subID); lErr == nil {
-			lockedSubByID[ls.ID] = ls
+		ls, lErr := qtx.LockSubmissionByID(ctx, subID)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				continue
+			}
+			return res, lErr
 		}
+		lockedSubByID[ls.ID] = ls
 	}
 	lockedAsByStu := make(map[string]sqlcgen.AssignmentSubmission)
 	for _, asID := range uniqueStrings(asIDsToLock) {
-		if las, lErr := qtx.LockAssignmentSubmissionByID(ctx, asID); lErr == nil {
-			lockedAsByStu[las.StudentID] = las
+		las, lErr := qtx.LockAssignmentSubmissionByID(ctx, asID)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				continue
+			}
+			return res, lErr
 		}
+		lockedAsByStu[las.StudentID] = las
 	}
 	for _, uid := range uniqueStrings(userIDsToLock) {
 		if _, ok := lockedAsByStu[uid]; ok {
-			_, _ = qtx.LockUserByID(ctx, uid)
+			if _, lErr := qtx.LockUserByID(ctx, uid); lErr != nil && !db.IsNotFound(lErr) {
+				return res, lErr
+			}
 		}
 	}
 
-	returnedIDs := []string{}
-	skipped := []ActionSkipEntry{}
-	var retiredFig, retiredCorr []string
+	res.returnedIDs = []string{}
+	res.skipped = []ActionSkipEntry{}
 
 	for _, sid := range targetStudentIDs {
 		liveAs, ok := lockedAsByStu[sid]
 		if !ok {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生尚未提交作业"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生尚未提交作业"})
 			continue
 		}
 		if liveAs.SubmissionID == nil || *liveAs.SubmissionID == "" {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷尚未送批，无法发还"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷尚未送批，无法发还"})
 			continue
 		}
 		if liveAs.State != "graded" && liveAs.State != "returned" {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷当前版本尚未完成批改，请先送批"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷当前版本尚未完成批改，请先送批"})
 			continue
 		}
 		liveSub, hasSub := lockedSubByID[*liveAs.SubmissionID]
 		if !hasSub || liveSub.Status != "done" {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷尚未完成批改，暂不可发还"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷尚未完成批改，暂不可发还"})
 			continue
 		}
 
 		qrs, qErr := qtx.ListQuestionResultsBySubmission(ctx, liveSub.ID)
 		if qErr != nil {
-			return nil, nil, nil, nil, qErr
+			return res, qErr
 		}
 		hasRegrading := false
 		reviewCnt := int(liveSub.NeedsReviewCount)
@@ -165,14 +191,14 @@ func (s *Service) returnAssignmentInTx(
 			}
 		}
 		if hasRegrading {
-			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷存在题目正在重批中，请等待完成后再发还"})
+			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷存在题目正在重批中，请等待完成后再发还"})
 			continue
 		}
 		if actualReview > reviewCnt {
 			reviewCnt = actualReview
 		}
 		if reviewCnt > 0 {
-			skipped = append(skipped, ActionSkipEntry{
+			res.skipped = append(res.skipped, ActionSkipEntry{
 				StudentID: sid,
 				Reason:    fmt.Sprintf("仍有 %d 道存疑题未核对，请先核清后再发还", reviewCnt),
 			})
@@ -181,27 +207,41 @@ func (s *Service) returnAssignmentInTx(
 
 		poolByID := make(map[string]sqlcgen.ListPoolQuestionsLiteByIDsRow)
 		if uq := uniqueStrings(allPoolQIDs); len(uq) > 0 {
-			if pRows, pErr := qtx.ListPoolQuestionsLiteByIDs(ctx, uq); pErr == nil {
-				for _, pq := range pRows {
+			pRows, pErr := qtx.ListPoolQuestionsLiteByIDs(ctx, uq)
+			if pErr != nil {
+				return res, pErr
+			}
+			for _, pq := range pRows {
+				if pq.OwnerID == liveBatch.OwnerID {
 					poolByID[pq.ID] = pq
 				}
 			}
 		}
 		tmByQR := make(map[string]sqlcgen.GetMistakeLiteByIDRow)
 		if len(qrIDs) > 0 {
-			if tms, tErr := qtx.ListMistakesLiteByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesLiteByOwnerAndResultIDsParams{
+			tms, tErr := qtx.ListMistakesLiteByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesLiteByOwnerAndResultIDsParams{
 				OwnerID: liveBatch.OwnerID, Column2: qrIDs,
-			}); tErr == nil {
-				for _, tm := range tms {
-					tmByQR[deref(tm.QuestionResultID)] = sqlcgen.GetMistakeLiteByIDRow(tm)
+			})
+			if tErr != nil {
+				return res, tErr
+			}
+			for _, tm := range tms {
+				row := sqlcgen.GetMistakeLiteByIDRow(tm)
+				if rid := deref(row.QuestionResultID); rid != "" {
+					tmByQR[rid] = row
+				}
+				for _, hrid := range parseStringSlice(row.HistoryResultIds) {
+					if _, exists := tmByQR[hrid]; !exists {
+						tmByQR[hrid] = row
+					}
 				}
 			}
 		}
 
 		ts := s.now()
 		tNote := liveAs.TeacherNote
-		if body.TeacherNote != nil {
-			tNote = *body.TeacherNote
+		if body.TeacherNote.Set {
+			tNote = body.TeacherNote.Value
 		}
 		if _, err := qtx.UpsertAssignmentSubmission(ctx, sqlcgen.UpsertAssignmentSubmissionParams{
 			ID: liveAs.ID, AssignmentID: liveAs.AssignmentID, StudentID: liveAs.StudentID,
@@ -209,15 +249,16 @@ func (s *Service) returnAssignmentInTx(
 			Revision: liveAs.Revision, State: "returned", TeacherNote: tNote,
 			SubmittedAt: liveAs.SubmittedAt, ReturnedAt: &ts, UpdatedAt: ts,
 		}); err != nil {
-			return nil, nil, nil, nil, err
+			return res, err
 		}
 
-		stuAutoLocal, ok := autoLocalByStu[sid]
+		stuEmbed, ok := embedByStu[sid]
 		if !ok {
-			stuAutoLocal = defAutoLocal
+			stuEmbed = defEmbed
 		}
 		var mistakeIDsToIndex []string
 		for _, qr := range qrs {
+			res.returnedResultIDs = append(res.returnedResultIDs, qr.ID)
 			var tmPtr *sqlcgen.GetMistakeLiteByIDRow
 			if tm, exists := tmByQR[qr.ID]; exists {
 				tmCopy := tm
@@ -226,11 +267,11 @@ func (s *Service) returnAssignmentInTx(
 			mID, needsIndex, sErr := syncStudentMistakeOnReturnTx(ctx, qtx, syncMistakeParams{
 				StudentID: sid, Batch: liveBatch, BatchHasFormal: batchHasFormal,
 				QR: qr, PQByID: pqByID, PoolByID: poolByID, DraftByNo: draftByNo,
-				TeacherMistake: tmPtr, AutoLocalEmbed: stuAutoLocal, Stamp: ts,
-				RetiredFigureKeys: &retiredFig, RetiredCorrImgKeys: &retiredCorr,
+				TeacherMistake: tmPtr, AutoLocalEmbed: stuEmbed.autoLocal, EmbeddingOff: stuEmbed.embeddingOff,
+				Stamp: ts, RetiredFigureKeys: &res.retiredFig, RetiredCorrImgKeys: &res.retiredCorr,
 			})
 			if sErr != nil {
-				return nil, nil, nil, nil, sErr
+				return res, sErr
 			}
 			if mID != "" && needsIndex {
 				mistakeIDsToIndex = append(mistakeIDsToIndex, mID)
@@ -238,19 +279,19 @@ func (s *Service) returnAssignmentInTx(
 		}
 		if len(mistakeIDsToIndex) > 0 {
 			if err := s.enqueueIndexMistakeVectorsTx(ctx, tx, mistakeIDsToIndex, sid); err != nil {
-				return nil, nil, nil, nil, err
+				return res, err
 			}
 		}
-		returnedIDs = append(returnedIDs, sid)
+		res.returnedIDs = append(res.returnedIDs, sid)
 	}
 
-	if len(returnedIDs) > 0 && !liveBatch.Published {
+	if len(res.returnedIDs) > 0 && !liveBatch.Published {
 		if err := qtx.SetBatchPublished(ctx, liveBatch.ID); err != nil {
-			return nil, nil, nil, nil, err
+			return res, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, nil, nil, err
+		return res, err
 	}
-	return returnedIDs, skipped, retiredFig, retiredCorr, nil
+	return res, nil
 }

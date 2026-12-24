@@ -1,6 +1,7 @@
 package classroom
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -47,28 +48,54 @@ func (s *Service) handleClassStudentMistakeFigure(w http.ResponseWriter, r *http
 		}
 		return err
 	}
-	qrRow, err := s.q.GetQuestionResultByID(r.Context(), rid)
+	qrRaw, err := s.q.GetQuestionResultByID(r.Context(), rid)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return errNotFound("未找到对应错题记录")
 		}
 		return err
 	}
-	sub, err := s.q.GetSubmissionByID(r.Context(), qrRow.SubmissionID)
-	if err != nil || deref(sub.StudentID) != sid {
+	sub, err := s.q.GetSubmissionByID(r.Context(), qrRaw.SubmissionID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return errNotFound("未找到对应错题记录")
+		}
+		return err
+	}
+	if deref(sub.StudentID) != sid {
 		return errNotFound("未找到对应错题记录")
 	}
 	batch, err := s.q.GetBatchByID(r.Context(), sub.BatchID)
-	if err != nil || batch.OwnerID != cls.OwnerID || deref(batch.ClassID) != cls.ID {
+	if err != nil {
+		if db.IsNotFound(err) {
+			return errNotFound("未找到对应错题记录")
+		}
+		return err
+	}
+	if batch.OwnerID != cls.OwnerID || deref(batch.ClassID) != cls.ID {
 		return errNotFound("未找到对应错题记录")
 	}
 
-	tmRows, _ := s.q.ListMistakesLiteByOwnerAndResultIDs(r.Context(), sqlcgen.ListMistakesLiteByOwnerAndResultIDsParams{
-		OwnerID: cls.OwnerID, Column2: []string{qrRow.ID},
+	enrichedQRs, err := withHistoricalIDs(r.Context(), s.q, []sqlcgen.ListQuestionResultsBySubmissionRow{
+		sqlcgen.ListQuestionResultsBySubmissionRow(qrRaw),
 	})
-	smRows, _ := s.q.ListMistakesLiteByOwnerAndResultIDs(r.Context(), sqlcgen.ListMistakesLiteByOwnerAndResultIDsParams{
-		OwnerID: sid, Column2: []string{qrRow.ID},
+	if err != nil {
+		return err
+	}
+	qrConv := enrichedQRs[0]
+
+	tmRows, err := s.q.ListMistakesLiteByOwnerAndResultIDs(r.Context(), sqlcgen.ListMistakesLiteByOwnerAndResultIDsParams{
+		OwnerID: cls.OwnerID, Column2: []string{qrConv.ID},
 	})
+	if err != nil {
+		return err
+	}
+	smRows, err := s.q.ListMistakesLiteByOwnerAndResultIDs(r.Context(), sqlcgen.ListMistakesLiteByOwnerAndResultIDsParams{
+		OwnerID: sid, Column2: []string{qrConv.ID},
+	})
+	if err != nil {
+		return err
+	}
 	var tmPtr, smPtr *sqlcgen.GetMistakeLiteByIDRow
 	if len(tmRows) > 0 {
 		v := sqlcgen.GetMistakeLiteByIDRow(tmRows[0])
@@ -79,7 +106,7 @@ func (s *Service) handleClassStudentMistakeFigure(w http.ResponseWriter, r *http
 		smPtr = &v
 	}
 
-	pqID := firstNonEmpty(deref(qrRow.PaperQuestionID), deref(qrRow.PaperItemID))
+	pqID := firstNonEmpty(deref(qrConv.PaperQuestionID), deref(qrConv.PaperItemID))
 	if pqID == "" && tmPtr != nil {
 		pqID = deref(tmPtr.PaperQuestionID)
 	}
@@ -88,27 +115,57 @@ func (s *Service) handleClassStudentMistakeFigure(w http.ResponseWriter, r *http
 	}
 	var slotPtr *sqlcgen.ListPaperQuestionsLiteByIDsRow
 	if pqID != "" {
-		if pqs, pErr := s.q.ListPaperQuestionsLiteByIDs(r.Context(), []string{pqID}); pErr == nil && len(pqs) > 0 && pqs[0].OwnerID == cls.OwnerID {
+		pqs, pErr := s.q.ListPaperQuestionsLiteByIDs(r.Context(), []string{pqID})
+		if pErr != nil {
+			return pErr
+		}
+		if len(pqs) > 0 && pqs[0].OwnerID == cls.OwnerID {
 			v := pqs[0]
 			slotPtr = &v
 		}
 	}
-	qid := deref(qrRow.QuestionID)
+	qid := deref(qrConv.QuestionID)
 	if qid == "" && tmPtr != nil {
 		qid = deref(tmPtr.QuestionID)
 	}
 	if qid == "" && smPtr != nil {
 		qid = deref(smPtr.QuestionID)
 	}
+	if qid == "" && slotPtr != nil {
+		qid = deref(slotPtr.QuestionID)
+	}
+
+	// Fallback by (studentId, questionId) when returned (e.g. >100 attempts rolled off history_result_ids).
+	if smPtr == nil && qid != "" {
+		if returned, rErr := s.isSubmissionReturnedToStudent(r.Context(), batch.ID, sub.ID, sid); rErr != nil {
+			return rErr
+		} else if returned {
+			byQ, qErr := s.q.ListMistakesLiteByOwnerAndQuestionIDs(r.Context(), sqlcgen.ListMistakesLiteByOwnerAndQuestionIDsParams{
+				OwnerID: sid, Column2: []string{qid},
+			})
+			if qErr != nil {
+				return qErr
+			}
+			if len(byQ) > 0 {
+				v := sqlcgen.GetMistakeLiteByIDRow(byQ[0])
+				smPtr = &v
+			}
+		}
+	}
+
 	validPQ := matchingSlot(strPtrOrNil(qid), slotPtr)
 	var poolPtr *sqlcgen.ListPoolQuestionsLiteByIDsRow
 	if qid != "" && validPQ == nil {
-		if pqs, pErr := s.q.ListPoolQuestionsLiteByIDs(r.Context(), []string{qid}); pErr == nil && len(pqs) > 0 && pqs[0].OwnerID == cls.OwnerID {
+		pqs, pErr := s.q.ListPoolQuestionsLiteByIDs(r.Context(), []string{qid})
+		if pErr != nil {
+			return pErr
+		}
+		if len(pqs) > 0 && pqs[0].OwnerID == cls.OwnerID {
 			v := pqs[0]
 			poolPtr = &v
 		}
 	}
-	qrConv := sqlcgen.ListQuestionResultsBySubmissionRow(qrRow)
+
 	var figKey string
 	if tmPtr != nil {
 		hm := historicalMistakeView(*tmPtr, &qrConv, slotPtr, poolPtr)
@@ -139,4 +196,30 @@ func (s *Service) handleClassStudentMistakeFigure(w http.ResponseWriter, r *http
 		mimeType = "image/jpeg"
 	}
 	return serveBinary(w, r, figKey, mimeType, "private, max-age=300", "", data)
+}
+
+func (s *Service) isSubmissionReturnedToStudent(ctx context.Context, batchID, subID, studentID string) (bool, error) {
+	asgns, err := s.q.ListAssignmentsByBatchIDs(ctx, []string{batchID})
+	if err != nil {
+		return false, err
+	}
+	if len(asgns) == 0 {
+		return false, nil
+	}
+	asgnIDs := make([]string, len(asgns))
+	for i, a := range asgns {
+		asgnIDs[i] = a.ID
+	}
+	asRows, err := s.q.ListStudentAssignmentSubmissions(ctx, sqlcgen.ListStudentAssignmentSubmissionsParams{
+		StudentID: studentID, Column2: asgnIDs,
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, as := range asRows {
+		if as.State == "returned" && deref(as.SubmissionID) == subID {
+			return true, nil
+		}
+	}
+	return false, nil
 }

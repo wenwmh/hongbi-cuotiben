@@ -21,12 +21,12 @@ import (
 )
 
 type patchAssignmentPayload struct {
-	Title         *string         `json:"title"`
-	Description   *string         `json:"description"`
+	Title         optString       `json:"title"`
+	Description   optString       `json:"description"`
 	DueAt         json.RawMessage `json:"dueAt"`
-	AllowResubmit *bool           `json:"allowResubmit"`
-	Status        *string         `json:"status"`
-	ShowAnswers   *bool           `json:"showAnswers"`
+	AllowResubmit optBool         `json:"allowResubmit"`
+	Status        optString       `json:"status"`
+	ShowAnswers   optBool         `json:"showAnswers"`
 }
 
 func parseOptionalNullableID(raw json.RawMessage) (bool, *string, error) {
@@ -45,19 +45,19 @@ func parseOptionalNullableID(raw json.RawMessage) (bool, *string, error) {
 
 func validateCreateAssignmentPayload(p createAssignmentPayload) (validatedAssignmentMeta, error) {
 	var out validatedAssignmentMeta
-	if p.ClassID == nil || p.Title == nil || !validIDRe.MatchString(strings.TrimSpace(*p.ClassID)) {
+	if !p.ClassID.Set || !p.Title.Set || !validIDRe.MatchString(strings.TrimSpace(p.ClassID.Value)) {
 		return out, errBadRequest("数据校验失败")
 	}
-	out.ClassID = strings.TrimSpace(*p.ClassID)
-	out.Title = strings.TrimSpace(*p.Title)
+	out.ClassID = strings.TrimSpace(p.ClassID.Value)
+	out.Title = strings.TrimSpace(p.Title.Value)
 	if !validateSafeText(out.Title, 1, 200) {
 		return out, errBadRequest("数据校验失败")
 	}
-	if p.Description != nil {
-		if !validateSafeText(*p.Description, 0, 4000) {
+	if p.Description.Set {
+		if !validateSafeText(p.Description.Value, 0, 4000) {
 			return out, errBadRequest("数据校验失败")
 		}
-		out.Description = *p.Description
+		out.Description = p.Description.Value
 	}
 	if len(p.DueAt) > 0 && !bytes.Equal(bytes.TrimSpace(p.DueAt), []byte("null")) {
 		var ds string
@@ -72,8 +72,8 @@ func validateCreateAssignmentPayload(p createAssignmentPayload) (validatedAssign
 		out.DueAt = &u
 	}
 	out.AllowResubmit = true
-	if p.AllowResubmit != nil {
-		out.AllowResubmit = *p.AllowResubmit
+	if p.AllowResubmit.Set {
+		out.AllowResubmit = p.AllowResubmit.Value
 	}
 	var err error
 	if _, out.PaperID, err = parseOptionalNullableID(p.PaperID); err != nil {
@@ -85,28 +85,28 @@ func validateCreateAssignmentPayload(p createAssignmentPayload) (validatedAssign
 	if out.HasPromptTemplate, out.PromptTemplateID, err = parseOptionalNullableID(p.PromptTemplateID); err != nil {
 		return out, err
 	}
-	out.HighRes = p.HighRes
-	out.SolveBeforeGrade = p.SolveBeforeGrade
-	if p.RecheckMode != nil {
-		if *p.RecheckMode != "off" && *p.RecheckMode != "smart" {
+	out.HighRes = p.HighRes.Ptr()
+	out.SolveBeforeGrade = p.SolveBeforeGrade.Ptr()
+	if p.RecheckMode.Set {
+		if p.RecheckMode.Value != "off" && p.RecheckMode.Value != "smart" {
 			return out, errBadRequest("数据校验失败")
 		}
-		out.RecheckMode = p.RecheckMode
+		out.RecheckMode = p.RecheckMode.Ptr()
 	}
-	if p.ReferenceText != nil {
-		if !validateSafeText(*p.ReferenceText, 0, 100000) {
+	if p.ReferenceText.Set {
+		if !validateSafeText(p.ReferenceText.Value, 0, 100000) {
 			return out, errBadRequest("数据校验失败")
 		}
-		out.ReferenceText = *p.ReferenceText
+		out.ReferenceText = p.ReferenceText.Value
 	}
-	if p.Instructions != nil {
-		if !validateSafeText(*p.Instructions, 0, 100000) {
+	if p.Instructions.Set {
+		if !validateSafeText(p.Instructions.Value, 0, 100000) {
 			return out, errBadRequest("数据校验失败")
 		}
-		out.Instructions = *p.Instructions
+		out.Instructions = p.Instructions.Value
 	}
-	if p.ShowAnswers != nil {
-		out.ShowAnswers = *p.ShowAnswers
+	if p.ShowAnswers.Set {
+		out.ShowAnswers = p.ShowAnswers.Value
 	}
 	return out, nil
 }
@@ -129,7 +129,7 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 	hasDueAt := len(req.DueAt) > 0
-	if req.Title == nil && req.Description == nil && !hasDueAt && req.AllowResubmit == nil && req.Status == nil && req.ShowAnswers == nil {
+	if !req.Title.Set && !req.Description.Set && !hasDueAt && !req.AllowResubmit.Set && !req.Status.Set && !req.ShowAnswers.Set {
 		return errBadRequest("数据校验失败")
 	}
 
@@ -146,89 +146,95 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 		u := tm.UTC().Truncate(time.Millisecond)
 		parsedDue = &u
 	}
-	if req.Title != nil {
-		t := strings.TrimSpace(*req.Title)
+	if req.Title.Set {
+		t := strings.TrimSpace(req.Title.Value)
 		if !validateSafeText(t, 1, 200) {
 			return errBadRequest("数据校验失败")
 		}
-		req.Title = &t
+		req.Title.Value = t
 	}
-	if req.Description != nil && !validateSafeText(*req.Description, 0, 4000) {
+	if req.Description.Set && !validateSafeText(req.Description.Value, 0, 4000) {
 		return errBadRequest("数据校验失败")
 	}
-	if req.Status != nil && *req.Status != "open" && *req.Status != "closed" {
+	if req.Status.Set && req.Status.Value != "open" && req.Status.Value != "closed" {
 		return errBadRequest("数据校验失败")
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	liveBatch, err := qtx.LockBatchByID(r.Context(), asgn.BatchID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+	updated, err := withTxRetry(r.Context(), func() (sqlcgen.Assignment, error) {
+		tx, bErr := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if bErr != nil {
+			return sqlcgen.Assignment{}, bErr
 		}
-		return err
-	}
-	liveAsgn, err := qtx.LockAssignmentByID(r.Context(), asgn.ID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		liveBatch, lErr := qtx.LockBatchByID(r.Context(), asgn.BatchID)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				return sqlcgen.Assignment{}, errNotFound("记录不存在")
+			}
+			return sqlcgen.Assignment{}, lErr
 		}
-		return err
-	}
-	if err := checkOwner(actor, liveAsgn.OwnerID); err != nil {
-		return err
-	}
+		liveAsgn, aErr := qtx.LockAssignmentByID(r.Context(), asgn.ID)
+		if aErr != nil {
+			if db.IsNotFound(aErr) {
+				return sqlcgen.Assignment{}, errNotFound("记录不存在")
+			}
+			return sqlcgen.Assignment{}, aErr
+		}
+		if oErr := checkOwner(actor, liveAsgn.OwnerID); oErr != nil {
+			return sqlcgen.Assignment{}, oErr
+		}
 
-	title := liveAsgn.Title
-	if req.Title != nil {
-		title = *req.Title
-	}
-	desc := liveAsgn.Description
-	if req.Description != nil {
-		desc = *req.Description
-	}
-	dueAt := liveAsgn.DueAt
-	if hasDueAt {
-		dueAt = parsedDue
-	}
-	allowResub := liveAsgn.AllowResubmit
-	if req.AllowResubmit != nil {
-		allowResub = *req.AllowResubmit
-	}
-	st := liveAsgn.Status
-	if req.Status != nil {
-		st = *req.Status
-	}
+		title := liveAsgn.Title
+		if req.Title.Set {
+			title = req.Title.Value
+		}
+		desc := liveAsgn.Description
+		if req.Description.Set {
+			desc = req.Description.Value
+		}
+		dueAt := liveAsgn.DueAt
+		if hasDueAt {
+			dueAt = parsedDue
+		}
+		allowResub := liveAsgn.AllowResubmit
+		if req.AllowResubmit.Set {
+			allowResub = req.AllowResubmit.Value
+		}
+		st := liveAsgn.Status
+		if req.Status.Set {
+			st = req.Status.Value
+		}
 
-	updated, err := qtx.UpdateAssignment(r.Context(), sqlcgen.UpdateAssignmentParams{
-		ID: liveAsgn.ID, Title: title, Description: desc, DueAt: dueAt,
-		AllowResubmit: allowResub, Status: st, UpdatedAt: s.now(),
+		upd, uErr := qtx.UpdateAssignment(r.Context(), sqlcgen.UpdateAssignmentParams{
+			ID: liveAsgn.ID, Title: title, Description: desc, DueAt: dueAt,
+			AllowResubmit: allowResub, Status: st, UpdatedAt: s.now(),
+		})
+		if uErr != nil {
+			return sqlcgen.Assignment{}, uErr
+		}
+		if req.Title.Set || req.ShowAnswers.Set {
+			bTitle := liveBatch.Title
+			if req.Title.Set {
+				bTitle = req.Title.Value
+			}
+			bShow := liveBatch.ShowAnswers
+			if req.ShowAnswers.Set {
+				bShow = req.ShowAnswers.Value
+			}
+			if bUpdErr := qtx.UpdateBatchTitleAndShowAnswers(r.Context(), sqlcgen.UpdateBatchTitleAndShowAnswersParams{
+				ID: liveBatch.ID, Title: bTitle, ShowAnswers: bShow,
+			}); bUpdErr != nil {
+				return sqlcgen.Assignment{}, bUpdErr
+			}
+		}
+		if cErr := tx.Commit(r.Context()); cErr != nil {
+			return sqlcgen.Assignment{}, cErr
+		}
+		return upd, nil
 	})
 	if err != nil {
-		return err
-	}
-	if req.Title != nil || req.ShowAnswers != nil {
-		bTitle := liveBatch.Title
-		if req.Title != nil {
-			bTitle = *req.Title
-		}
-		bShow := liveBatch.ShowAnswers
-		if req.ShowAnswers != nil {
-			bShow = *req.ShowAnswers
-		}
-		if err := qtx.UpdateBatchTitleAndShowAnswers(r.Context(), sqlcgen.UpdateBatchTitleAndShowAnswersParams{
-			ID: liveBatch.ID, Title: bTitle, ShowAnswers: bShow,
-		}); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
 	detail, err := s.buildAssignmentDetail(r.Context(), updated)

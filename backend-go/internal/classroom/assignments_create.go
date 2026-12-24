@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,21 +14,21 @@ import (
 )
 
 type createAssignmentPayload struct {
-	ClassID          *string          `json:"classId"`
-	Title            *string          `json:"title"`
-	Description      *string          `json:"description"`
-	Attachments      []uploadFileJSON `json:"attachments"`
-	DueAt            json.RawMessage  `json:"dueAt"`
-	AllowResubmit    *bool            `json:"allowResubmit"`
-	PaperID          json.RawMessage  `json:"paperId"`
-	ProviderID       json.RawMessage  `json:"providerId"`
-	PromptTemplateID json.RawMessage  `json:"promptTemplateId"`
-	HighRes          *bool            `json:"highRes"`
-	SolveBeforeGrade *bool            `json:"solveBeforeGrade"`
-	RecheckMode      *string          `json:"recheckMode"`
-	ReferenceText    *string          `json:"referenceText"`
-	Instructions     *string          `json:"instructions"`
-	ShowAnswers      *bool            `json:"showAnswers"`
+	ClassID          optString       `json:"classId"`
+	Title            optString       `json:"title"`
+	Description      optString       `json:"description"`
+	Attachments      optUploadFiles  `json:"attachments"`
+	DueAt            json.RawMessage `json:"dueAt"`
+	AllowResubmit    optBool         `json:"allowResubmit"`
+	PaperID          json.RawMessage `json:"paperId"`
+	ProviderID       json.RawMessage `json:"providerId"`
+	PromptTemplateID json.RawMessage `json:"promptTemplateId"`
+	HighRes          optBool         `json:"highRes"`
+	SolveBeforeGrade optBool         `json:"solveBeforeGrade"`
+	RecheckMode      optString       `json:"recheckMode"`
+	ReferenceText    optString       `json:"referenceText"`
+	Instructions     optString       `json:"instructions"`
+	ShowAnswers      optBool         `json:"showAnswers"`
 }
 
 type validatedAssignmentMeta struct {
@@ -78,12 +77,22 @@ func (s *Service) handleCreateAssignment(w http.ResponseWriter, r *http.Request)
 	uploadConsumed := false
 
 	if isMultipartRequest(r) {
+		release, aErr := s.acquireUploadSlot(r.Context(), actor.ID)
+		if aErr != nil {
+			return aErr
+		}
+		defer release()
 		if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
 			return err
 		}
 		uploadConsumed = true
 		upRes, mErr := streamClassroomMultipart(w, r, s.store, multipartUploadOpts{
-			StoragePrefix: attachPrefix, FileField: "attachments", MinFiles: 0, MaxFiles: maxClassroomFiles,
+			StoragePrefix:     attachPrefix,
+			FileField:         "attachments",
+			AllowedFormFields: map[string]bool{"metadata": true},
+			MinFiles:          0,
+			MaxFiles:          maxClassroomFiles,
+			IdleTimeout:       s.currentMultipartIdleTimeout(),
 		})
 		if mErr != nil {
 			return mErr
@@ -95,9 +104,7 @@ func (s *Service) handleCreateAssignment(w http.ResponseWriter, r *http.Request)
 			deleteAssetsBestEffort(s.store, savedAttachments)
 			return errBadRequest("缺少 metadata 字段")
 		}
-		dec := json.NewDecoder(strings.NewReader(rawMeta))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&p); err != nil || p.Attachments != nil {
+		if err := decodeStrictJSONBytes([]byte(rawMeta), &p); err != nil || p.Attachments.Set {
 			deleteAssetsBestEffort(s.store, savedAttachments)
 			return errBadRequest("数据校验失败")
 		}
@@ -111,14 +118,14 @@ func (s *Service) handleCreateAssignment(w http.ResponseWriter, r *http.Request)
 		if err := s.bridge.DecodeStrictJSON(w, r, legacyUploadJSONBodyLimit, &p); err != nil {
 			return err
 		}
-		if len(p.Attachments) > maxClassroomFiles {
+		if len(p.Attachments.Value) > maxClassroomFiles {
 			return errBadRequest("数据校验失败")
 		}
 		meta, err = validateCreateAssignmentPayload(p)
 		if err != nil {
 			return err
 		}
-		rawAttachments = p.Attachments
+		rawAttachments = p.Attachments.Value
 	}
 
 	cleanup := func() { deleteAssetsBestEffort(s.store, savedAttachments) }
@@ -152,7 +159,14 @@ func (s *Service) handleCreateAssignment(w http.ResponseWriter, r *http.Request)
 	}
 	if meta.ProviderID != nil {
 		prov, pErr := s.q.GetActiveProviderByID(r.Context(), *meta.ProviderID)
-		if pErr != nil || prov.OwnerDisabled || (prov.OwnerID != ownerID && !prov.Shared) {
+		if pErr != nil {
+			cleanup()
+			if db.IsNotFound(pErr) {
+				return errBadRequest("不可用的模型接口")
+			}
+			return pErr
+		}
+		if prov.OwnerDisabled || (prov.OwnerID != ownerID && !prov.Shared) {
 			cleanup()
 			return errBadRequest("不可用的模型接口")
 		}
@@ -178,7 +192,9 @@ func (s *Service) handleCreateAssignment(w http.ResponseWriter, r *http.Request)
 		savedAttachments = []SourceAsset{}
 	}
 
-	created, err := s.createAssignmentInTx(r.Context(), actor, ownerID, assignmentID, batchID, meta, savedAttachments)
+	created, err := withTxRetry(r.Context(), func() (sqlcgen.Assignment, error) {
+		return s.createAssignmentInTx(r.Context(), actor, ownerID, assignmentID, batchID, meta, savedAttachments)
+	})
 	if err != nil {
 		cleanup()
 		return err
@@ -219,7 +235,12 @@ func (s *Service) createAssignmentInTx(
 				return sqlcgen.Assignment{}, err
 			}
 		} else if candPrompt != "" && !prompts.IsBuiltinID(candPrompt) {
-			if lt, lErr := qtx.LockPromptTemplateByID(ctx, candPrompt); lErr == nil {
+			lt, lErr := qtx.LockPromptTemplateByID(ctx, candPrompt)
+			if lErr != nil && !db.IsNotFound(lErr) {
+				_ = tx.Rollback(ctx)
+				return sqlcgen.Assignment{}, lErr
+			}
+			if lErr == nil {
 				lockedCand = &lt
 			}
 		}

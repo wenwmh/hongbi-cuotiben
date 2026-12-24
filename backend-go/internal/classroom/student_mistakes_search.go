@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 )
 
 var (
@@ -22,7 +20,7 @@ func (s *Service) keywordSearchStudentMistakes(
 	studentID string,
 	hasFav, favVal bool,
 	rawQ, cleanedQ string,
-) ([]sqlcgen.GetMistakeLiteByIDRow, map[string]*MistakeMatchMeta, error) {
+) ([]string, map[string]*MistakeMatchMeta, error) {
 	qRunes := []rune(strings.TrimSpace(cleanedQ))
 	if len(qRunes) > 400 {
 		qRunes = qRunes[:400]
@@ -82,13 +80,7 @@ func (s *Service) keywordSearchStudentMistakes(
 		hay, exactP, strings.Join(hitSum, "+"), denom, hay, qP)
 
 	sqlStr := fmt.Sprintf(`SELECT
-		m.id, m.owner_id, m.question_result_id, m.paper_question_id, m.question_id,
-		m.title, m.stem_latex, m.student_wrong_latex, m.analysis_latex,
-		m.figure_svg, m.figure_image_key, m.figure_mode, m.topic_ids,
-		m.favorite, m.mastered, m.corrections, m.similar_items,
-		m.attempt_count, m.history_result_ids, m.normalized_text,
-		(m.embedding IS NOT NULL)::boolean AS has_embedding,
-		m.embedding_space, m.created_at, m.updated_at, (%s)::float8 AS _score
+		m.id, m.title, m.stem_latex, m.normalized_text, (%s)::float8 AS _score
 		FROM mistakes m WHERE %s ORDER BY _score DESC, m.id COLLATE "C" ASC LIMIT 200`,
 		scoreExpr, strings.Join(conds, " AND "))
 
@@ -98,61 +90,49 @@ func (s *Service) keywordSearchStudentMistakes(
 	}
 	defer pgRows.Close()
 
-	var out []sqlcgen.GetMistakeLiteByIDRow
+	var orderedIDs []string
 	meta := make(map[string]*MistakeMatchMeta)
 	for pgRows.Next() {
-		var r sqlcgen.GetMistakeLiteByIDRow
+		var id, title, stem, normText string
 		var kwScore float64
-		if err := pgRows.Scan(
-			&r.ID, &r.OwnerID, &r.QuestionResultID, &r.PaperQuestionID, &r.QuestionID,
-			&r.Title, &r.StemLatex, &r.StudentWrongLatex, &r.AnalysisLatex,
-			&r.FigureSvg, &r.FigureImageKey, &r.FigureMode, &r.TopicIds,
-			&r.Favorite, &r.Mastered, &r.Corrections, &r.SimilarItems,
-			&r.AttemptCount, &r.HistoryResultIds, &r.NormalizedText,
-			&r.HasEmbedding, &r.EmbeddingSpace, &r.CreatedAt, &r.UpdatedAt, &kwScore,
-		); err != nil {
+		if err := pgRows.Scan(&id, &title, &stem, &normText, &kwScore); err != nil {
 			return nil, nil, err
 		}
-		out = append(out, r)
-		meta[r.ID] = scoreKeywordMeta(r, kwScore, rawQ, cleaned)
+		orderedIDs = append(orderedIDs, id)
+		meta[id] = scoreKeywordMeta(title, stem, normText, kwScore, rawQ, cleaned)
 	}
-	return out, meta, pgRows.Err()
+	return orderedIDs, meta, pgRows.Err()
 }
 
-func scoreKeywordMeta(m sqlcgen.GetMistakeLiteByIDRow, kwScore float64, rawQ, normQ string) *MistakeMatchMeta {
-	tLow := strings.ToLower(m.Title)
-	hayLow := strings.ToLower(m.Title + " " + m.NormalizedText + " " + m.StemLatex)
+func scoreKeywordMeta(title, stemLatex, normText string, kwScore float64, rawQ, normQ string) *MistakeMatchMeta {
+	tLow := strings.ToLower(title)
+	hayLow := strings.ToLower(title + " " + normText + " " + stemLatex)
 	cLow, rLow := strings.ToLower(normQ), strings.ToLower(rawQ)
 	exactTitle := (cLow != "" && strings.Contains(tLow, cLow)) || (rLow != "" && strings.Contains(tLow, rLow))
 	exactPhrase := exactTitle || (cLow != "" && strings.Contains(hayLow, cLow)) || (rLow != "" && strings.Contains(hayLow, rLow))
 
-	var cands []string
-	for _, p := range strings.Fields(normQ) {
-		if len([]rune(p)) >= 2 {
-			cands = append(cands, p)
-		}
-	}
-	for _, seg := range reCJKToken.FindAllString(normQ, -1) {
-		rs := []rune(seg)
-		for i := 0; i <= len(rs)-2 && len(cands) < 32; i++ {
-			cands = append(cands, string(rs[i:i+2]))
-		}
-	}
-	for _, tok := range reMathToken.FindAllString(normQ, -1) {
-		if len([]rune(tok)) >= 2 {
-			cands = append(cands, tok)
-		}
-	}
-	sort.Slice(cands, func(i, j int) bool { return len([]rune(cands[i])) > len([]rune(cands[j])) })
+	cands := extractStudentSearchTerms(rawQ, normQ)
 	matched := []string{}
 	for _, term := range cands {
-		if strings.Contains(hayLow, strings.ToLower(term)) && !containsStr(matched, term) {
+		low := strings.ToLower(term)
+		if !strings.Contains(hayLow, low) {
+			continue
+		}
+		dup := false
+		for _, ex := range matched {
+			if strings.Contains(strings.ToLower(ex), low) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
 			matched = append(matched, term)
 			if len(matched) >= 8 {
 				break
 			}
 		}
 	}
+
 	score := 45 + math.Min(28, kwScore*32)
 	switch {
 	case exactTitle:
@@ -173,4 +153,69 @@ func scoreKeywordMeta(m sqlcgen.GetMistakeLiteByIDRow, kwScore float64, rawQ, no
 		tier, label = "medium", "语义相关"
 	}
 	return &MistakeMatchMeta{Score: sc, Tier: tier, Label: label, Channels: []string{"keyword"}, MatchedTerms: matched}
+}
+
+func extractStudentSearchTerms(rawQ, normQ string) []string {
+	var cands []string
+	push := func(s string) {
+		t := strings.TrimSpace(s)
+		rl := len([]rune(t))
+		if rl >= 2 && rl <= 60 && validateSafeText(t, 1, 60) {
+			cands = append(cands, t)
+		}
+	}
+	if len([]rune(rawQ)) <= 24 {
+		push(rawQ)
+	}
+	if len([]rune(normQ)) <= 24 {
+		push(normQ)
+	}
+	for _, p := range strings.Fields(normQ) {
+		if len([]rune(p)) > 60 {
+			p = string([]rune(p)[:60])
+		}
+		push(p)
+	}
+	for _, seg := range reCJKToken.FindAllString(normQ, -1) {
+		rs := []rune(seg)
+		if len(rs) <= 12 {
+			push(seg)
+		}
+		for i := 0; i <= len(rs)-3 && len(cands) < 32; i++ {
+			push(string(rs[i : i+3]))
+		}
+		for i := 0; i <= len(rs)-2 && len(cands) < 44; i++ {
+			push(string(rs[i : i+2]))
+		}
+	}
+	for _, tok := range reMathToken.FindAllString(normQ, -1) {
+		if len([]rune(tok)) > 60 {
+			tok = string([]rune(tok)[:60])
+		}
+		push(tok)
+	}
+	// Single-character fallback (e.g. ?q=球 or ?q=x) so matchedTerms still respects schema z.string().min(1).max(60).
+	if len(cands) == 0 {
+		for _, single := range []string{strings.TrimSpace(normQ), strings.TrimSpace(rawQ)} {
+			if len([]rune(single)) == 1 && validateSafeText(single, 1, 60) {
+				cands = append(cands, single)
+				break
+			}
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool { return len([]rune(cands[i])) > len([]rune(cands[j])) })
+	seen := make(map[string]struct{}, len(cands))
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		k := strings.ToLower(c)
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, c)
+		if len(out) >= 48 {
+			break
+		}
+	}
+	return out
 }

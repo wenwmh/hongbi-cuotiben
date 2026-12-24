@@ -23,6 +23,7 @@ type syncMistakeParams struct {
 	DraftByNo          map[string]draftStandardQ
 	TeacherMistake     *sqlcgen.GetMistakeLiteByIDRow
 	AutoLocalEmbed     bool
+	EmbeddingOff       bool
 	Stamp              time.Time
 	RetiredFigureKeys  *[]string
 	RetiredCorrImgKeys *[]string
@@ -34,8 +35,7 @@ type syncMistakeParams struct {
 func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p syncMistakeParams) (string, bool, error) {
 	qr := p.QR
 	byRes, err := qtx.ListMistakesLiteByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesLiteByOwnerAndResultIDsParams{
-		OwnerID: p.StudentID,
-		Column2: []string{qr.ID},
+		OwnerID: p.StudentID, Column2: []string{qr.ID},
 	})
 	if err != nil {
 		return "", false, err
@@ -48,10 +48,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		qr = enriched[0]
 	}
 
-	slotID := deref(qr.PaperQuestionID)
-	if slotID == "" {
-		slotID = deref(qr.PaperItemID)
-	}
+	slotID := firstNonEmpty(deref(qr.PaperQuestionID), deref(qr.PaperItemID))
 	var slotPtr *sqlcgen.ListPaperQuestionsLiteByIDsRow
 	if slotID != "" {
 		if pq, ok := p.PQByID[slotID]; ok {
@@ -68,26 +65,20 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		effQID = deref(slotPtr.QuestionID)
 	}
 
-	var byQ []sqlcgen.GetMistakeLiteByIDRow
+	var candIDs []string
+	for _, m := range byRes {
+		candIDs = append(candIDs, m.ID)
+	}
 	if effQID != "" {
 		rows, qErr := qtx.ListMistakesLiteByOwnerAndQuestionIDs(ctx, sqlcgen.ListMistakesLiteByOwnerAndQuestionIDsParams{
-			OwnerID: p.StudentID,
-			Column2: []string{effQID},
+			OwnerID: p.StudentID, Column2: []string{effQID},
 		})
 		if qErr != nil {
 			return "", false, qErr
 		}
 		for _, r := range rows {
-			byQ = append(byQ, sqlcgen.GetMistakeLiteByIDRow(r))
+			candIDs = append(candIDs, r.ID)
 		}
-	}
-
-	var candIDs []string
-	for _, m := range byQ {
-		candIDs = append(candIDs, m.ID)
-	}
-	for _, m := range byRes {
-		candIDs = append(candIDs, m.ID)
 	}
 	candIDs = uniqueStrings(candIDs) // sorted COLLATE "C" ASC
 
@@ -117,7 +108,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		if effQID != "" && deref(locked[i].QuestionID) == effQID && qMatch == nil {
 			qMatch = &locked[i]
 		}
-		if deref(locked[i].QuestionResultID) == qr.ID && rMatch == nil {
+		if (deref(locked[i].QuestionResultID) == qr.ID || containsStr(extractMistakeHistory(locked[i]), qr.ID)) && rMatch == nil {
 			rMatch = &locked[i]
 		}
 	}
@@ -135,17 +126,19 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		qidForMatch = existing.QuestionID
 	}
 	if slotPtr == nil && existing != nil && existing.PaperQuestionID != nil {
-		if pq, ok := p.PQByID[*existing.PaperQuestionID]; ok {
-			pqCopy := pq
-			slotPtr = &pqCopy
+		var lErr error
+		slotPtr, lErr = lookupOwnedSlotTx(ctx, qtx, *existing.PaperQuestionID, p.Batch.OwnerID, p.PQByID)
+		if lErr != nil {
+			return "", false, lErr
 		}
 	}
 	matchedSlot := matchingSlot(qidForMatch, slotPtr)
 	var poolPtr *sqlcgen.ListPoolQuestionsLiteByIDsRow
-	if matchedSlot == nil && qidForMatch != nil {
-		if pq, ok := p.PoolByID[*qidForMatch]; ok {
-			pqCopy := pq
-			poolPtr = &pqCopy
+	if matchedSlot == nil && qidForMatch != nil && *qidForMatch != "" {
+		var lErr error
+		poolPtr, lErr = lookupOwnedPoolQuestionTx(ctx, qtx, *qidForMatch, p.Batch.OwnerID, p.PoolByID)
+		if lErr != nil {
+			return "", false, lErr
 		}
 	}
 
@@ -155,36 +148,9 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		prev = &hm
 	}
 
-	topicIDs := []string{}
-	var corrs []CorrectionRecord
-	similarRaw := []byte("[]")
-	fav := false
-	if prev != nil {
-		topicIDs = parseStringSlice(prev.TopicIds)
-		corrs = parseCorrections(prev.Corrections)
-		similarRaw = nonEmptyJSONArray(prev.SimilarItems)
-		fav = prev.Favorite
-	}
-	var absorbedHist []string
-	if absorbed != nil {
-		absorbedHist = extractMistakeHistory(*absorbed)
-		topicIDs = uniqueStrings(append(topicIDs, parseStringSlice(absorbed.TopicIds)...))
-		corrs = append(corrs, parseCorrections(absorbed.Corrections)...)
-		sort.Slice(corrs, func(i, j int) bool { return corrs[i].CreatedAt < corrs[j].CreatedAt })
-		var simA, simB []json.RawMessage
-		_ = json.Unmarshal(similarRaw, &simA)
-		_ = json.Unmarshal(nonEmptyJSONArray(absorbed.SimilarItems), &simB)
-		similarRaw = mustJSON(append(simA, simB...))
-		fav = fav || absorbed.Favorite
-		if absorbed.FigureImageKey != nil && (prev == nil || deref(absorbed.FigureImageKey) != deref(prev.FigureImageKey)) {
-			*p.RetiredFigureKeys = append(*p.RetiredFigureKeys, *absorbed.FigureImageKey)
-		}
-		if err := qtx.DeleteMistakeByID(ctx, absorbed.ID); err != nil {
-			return "", false, err
-		}
-	}
-	if corrs == nil {
-		corrs = []CorrectionRecord{}
+	topicIDs, corrs, similarRaw, fav, absorbedHist, err := mergeMistakeStateTx(ctx, qtx, prev, absorbed, p.RetiredFigureKeys)
+	if err != nil {
+		return "", false, err
 	}
 
 	prevHist := []string{}
@@ -193,7 +159,11 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	}
 	orderedRaw := append(append([]string{}, prevHist...), absorbedHist...)
 	if prev != nil && absorbed != nil && prev.QuestionResultID != nil && *prev.QuestionResultID != qr.ID {
-		if prevQR, gErr := qtx.GetQuestionResultByID(ctx, *prev.QuestionResultID); gErr == nil && prevQR.UpdatedAt.After(qr.UpdatedAt) {
+		prevQR, gErr := qtx.GetQuestionResultByID(ctx, *prev.QuestionResultID)
+		if gErr != nil && !db.IsNotFound(gErr) {
+			return "", false, gErr
+		}
+		if gErr == nil && prevQR.UpdatedAt.After(qr.UpdatedAt) {
 			orderedRaw = append(append([]string{}, absorbedHist...), prevHist...)
 		}
 	}
@@ -212,27 +182,9 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		}
 	}
 
-	latestResID := ""
-	if len(nextHist) > 0 {
-		latestResID = nextHist[len(nextHist)-1]
-	}
-	preserveLatest := false
-	var latestQR sqlcgen.GetQuestionResultByIDRow
-	latestHidesAnalysis := false
-	if prev != nil && !isNewAttempt && latestResID != "" && latestResID != qr.ID {
-		if lqr, gErr := qtx.GetQuestionResultByID(ctx, latestResID); gErr == nil && isWrongVerdict(lqr.Verdict) {
-			preserveLatest = true
-			latestQR = lqr
-			if lSub, sErr := qtx.GetSubmissionByID(ctx, lqr.SubmissionID); sErr == nil {
-				if lBatch, bErr := qtx.GetBatchByID(ctx, lSub.BatchID); bErr == nil {
-					latestHidesAnalysis = !lBatch.Published || !lBatch.ShowAnswers
-				} else {
-					latestHidesAnalysis = true
-				}
-			} else {
-				latestHidesAnalysis = true
-			}
-		}
+	preserveLatest, latestQR, latestHidesAnalysis, err := checkPreserveLatestAttemptTx(ctx, qtx, prev, isNewAttempt, nextHist, qr.ID)
+	if err != nil {
+		return "", false, err
 	}
 
 	var origStem, origAnalysis, origFigMode string
@@ -267,27 +219,13 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		}
 	}
 
-	hideAnalysis := !p.Batch.ShowAnswers
-	if preserveLatest {
-		hideAnalysis = hideAnalysis || latestHidesAnalysis
-	}
+	hideAnalysis := !p.Batch.ShowAnswers || (preserveLatest && latestHidesAnalysis)
 	analysis := ""
 	if !hideAnalysis {
 		if preserveLatest {
-			if prev != nil && prev.AnalysisLatex != "" {
-				analysis = prev.AnalysisLatex
-			} else {
-				analysis = origAnalysis
-			}
+			analysis = firstNonEmpty(derefMistakeAnalysis(prev), origAnalysis)
 		} else {
-			switch {
-			case origAnalysis != "":
-				analysis = origAnalysis
-			case prev != nil && prev.AnalysisLatex != "":
-				analysis = prev.AnalysisLatex
-			default:
-				analysis = qr.Comment
-			}
+			analysis = firstNonEmpty(origAnalysis, derefMistakeAnalysis(prev), qr.Comment)
 		}
 	}
 
@@ -354,16 +292,14 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		preserveVec = true
 		embSpace = prev.EmbeddingSpace
 	} else {
-		vecLit, embSpace = computeLocalOrEmptyVector(firstNonEmpty(normText, stem), p.AutoLocalEmbed)
+		vecLit, embSpace = computeLocalOrEmptyVector(firstNonEmpty(normText, stem), p.AutoLocalEmbed && !p.EmbeddingOff)
 	}
 
 	id := uuid.NewString()
 	createdAt := p.Stamp
 	title := "第 " + qr.QuestionNo + " 题"
 	if prev != nil {
-		id = prev.ID
-		createdAt = prev.CreatedAt
-		title = prev.Title
+		id, createdAt, title = prev.ID, prev.CreatedAt, prev.Title
 	}
 	qrIDPtr := &qr.ID
 	var pqIDPtr *string
@@ -374,11 +310,13 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	wrongLatex := qr.StudentAnswerLatex
 	if preserveLatest {
 		idCopy := latestQR.ID
-		qrIDPtr = &idCopy
-		pqIDPtr = prev.PaperQuestionID
-		wrongLatex = prev.StudentWrongLatex
+		qrIDPtr, pqIDPtr, wrongLatex = &idCopy, prev.PaperQuestionID, prev.StudentWrongLatex
 	}
 
+	finalQID, pqIDPtr, err = sanitizeMistakeFKsTx(ctx, qtx, finalQID, pqIDPtr)
+	if err != nil {
+		return "", false, err
+	}
 	saved, err := qtx.UpsertMistakeWithVector(ctx, sqlcgen.UpsertMistakeWithVectorParams{
 		ID: id, OwnerID: p.StudentID, QuestionResultID: qrIDPtr, PaperQuestionID: pqIDPtr,
 		QuestionID: finalQID, Title: title, StemLatex: stem, StudentWrongLatex: wrongLatex,
@@ -391,6 +329,53 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	if err != nil {
 		return "", false, err
 	}
-	needsIndex := !saved.HasEmbedding && !p.AutoLocalEmbed
+	needsIndex := !saved.HasEmbedding && !p.AutoLocalEmbed && !p.EmbeddingOff
 	return saved.ID, needsIndex, nil
+}
+
+func derefMistakeAnalysis(m *sqlcgen.GetMistakeLiteByIDRow) string {
+	if m == nil {
+		return ""
+	}
+	return m.AnalysisLatex
+}
+
+func mergeMistakeStateTx(
+	ctx context.Context,
+	qtx *sqlcgen.Queries,
+	prev, absorbed *sqlcgen.GetMistakeLiteByIDRow,
+	retiredFig *[]string,
+) ([]string, []CorrectionRecord, []byte, bool, []string, error) {
+	topicIDs := []string{}
+	corrs := []CorrectionRecord{}
+	similarRaw := []byte("[]")
+	fav := false
+	if prev != nil {
+		topicIDs = parseStringSlice(prev.TopicIds)
+		corrs = parseCorrections(prev.Corrections)
+		similarRaw = nonEmptyJSONArray(prev.SimilarItems)
+		fav = prev.Favorite
+	}
+	var absorbedHist []string
+	if absorbed != nil {
+		absorbedHist = extractMistakeHistory(*absorbed)
+		topicIDs = uniqueStrings(append(topicIDs, parseStringSlice(absorbed.TopicIds)...))
+		corrs = append(corrs, parseCorrections(absorbed.Corrections)...)
+		sort.Slice(corrs, func(i, j int) bool { return corrs[i].CreatedAt < corrs[j].CreatedAt })
+		var simA, simB []json.RawMessage
+		_ = json.Unmarshal(similarRaw, &simA)
+		_ = json.Unmarshal(nonEmptyJSONArray(absorbed.SimilarItems), &simB)
+		similarRaw = mustJSON(append(simA, simB...))
+		fav = fav || absorbed.Favorite
+		if absorbed.FigureImageKey != nil && (prev == nil || deref(absorbed.FigureImageKey) != deref(prev.FigureImageKey)) {
+			*retiredFig = append(*retiredFig, *absorbed.FigureImageKey)
+		}
+		if err := qtx.DeleteMistakeByID(ctx, absorbed.ID); err != nil {
+			return nil, nil, nil, false, nil, err
+		}
+	}
+	if corrs == nil {
+		corrs = []CorrectionRecord{}
+	}
+	return topicIDs, corrs, similarRaw, fav, absorbedHist, nil
 }

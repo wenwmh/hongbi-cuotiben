@@ -1,6 +1,7 @@
 package classroom
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -21,14 +22,36 @@ import (
 const correctionImageMaxBytes = 8 * 1024 * 1024
 
 type studentCorrectionImageInput struct {
-	Mime string `json:"mime"`
-	Data string `json:"data"`
+	Mime optString `json:"mime"`
+	Data optString `json:"data"`
+}
+
+type optCorrectionImage struct {
+	Set   bool
+	Value *studentCorrectionImageInput
+}
+
+func (o *optCorrectionImage) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return errors.New("null not allowed")
+	}
+	var img studentCorrectionImageInput
+	if err := decodeStrictJSONBytes(trimmed, &img); err != nil {
+		return err
+	}
+	if !img.Mime.Set || !img.Data.Set {
+		return errors.New("missing required image fields")
+	}
+	o.Set = true
+	o.Value = &img
+	return nil
 }
 
 type studentCorrectionRequest struct {
-	Answer *string                      `json:"answer"`
-	Note   *string                      `json:"note"`
-	Image  *studentCorrectionImageInput `json:"image"`
+	Answer optString          `json:"answer"`
+	Note   optString          `json:"note"`
+	Image  optCorrectionImage `json:"image"`
 }
 
 func detectCorrectionRasterMime(buf []byte) (string, string, bool) {
@@ -59,16 +82,16 @@ func (s *Service) handleStudentAddCorrection(w http.ResponseWriter, r *http.Requ
 		return err
 	}
 	ans := ""
-	if req.Answer != nil {
-		if !validateSafeText(*req.Answer, 0, 100000) {
+	if req.Answer.Set {
+		if !validateSafeText(req.Answer.Value, 0, 100000) {
 			return errBadRequest("数据校验失败")
 		}
-		ans = strings.TrimSpace(*req.Answer)
+		ans = strings.TrimSpace(req.Answer.Value)
 	}
-	if req.Note != nil && !validateSafeText(*req.Note, 0, 4000) {
+	if req.Note.Set && !validateSafeText(req.Note.Value, 0, 4000) {
 		return errBadRequest("数据校验失败")
 	}
-	if ans == "" && req.Image == nil {
+	if ans == "" && !req.Image.Set {
 		return errBadRequest("请填写订正内容或上传订正图片")
 	}
 
@@ -84,8 +107,9 @@ func (s *Service) handleStudentAddCorrection(w http.ResponseWriter, r *http.Requ
 	}
 
 	var imgKey, imgMime *string
-	if req.Image != nil {
-		if req.Image.Mime != "image/jpeg" && req.Image.Mime != "image/png" && req.Image.Mime != "image/webp" {
+	if req.Image.Set && req.Image.Value != nil {
+		img := req.Image.Value
+		if img.Mime.Value != "image/jpeg" && img.Mime.Value != "image/png" && img.Mime.Value != "image/webp" {
 			return errBadRequest("数据校验失败")
 		}
 		cleanB64 := strings.Map(func(c rune) rune {
@@ -93,7 +117,7 @@ func (s *Service) handleStudentAddCorrection(w http.ResponseWriter, r *http.Requ
 				return -1
 			}
 			return c
-		}, req.Image.Data)
+		}, img.Data.Value)
 		if len(cleanB64) < 4 || len(cleanB64) > 12_000_000 {
 			return errBadRequest("数据校验失败")
 		}
@@ -126,51 +150,56 @@ func (s *Service) handleStudentAddCorrection(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		cleanupImg()
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	live, err := qtx.LockMistakeLiteByID(r.Context(), pre.ID)
-	if err != nil {
-		cleanupImg()
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+	notePtr := req.Note.Ptr()
+	updID, err := withTxRetry(r.Context(), func() (string, error) {
+		tx, bErr := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if bErr != nil {
+			return "", bErr
 		}
-		return err
-	}
-	if live.OwnerID != actor.ID {
-		cleanupImg()
-		return errForbidden("没有权限")
-	}
-	ts := s.now()
-	corrs := append(parseCorrections(live.Corrections), CorrectionRecord{
-		CreatedAt: formatTime(ts), Answer: ans, Note: req.Note, ImageKey: imgKey, ImageMime: imgMime,
-	})
-	upd, err := qtx.UpsertMistakeWithVector(r.Context(), sqlcgen.UpsertMistakeWithVectorParams{
-		ID: live.ID, OwnerID: live.OwnerID, QuestionResultID: live.QuestionResultID,
-		PaperQuestionID: live.PaperQuestionID, QuestionID: live.QuestionID, Title: live.Title,
-		StemLatex: live.StemLatex, StudentWrongLatex: live.StudentWrongLatex, AnalysisLatex: live.AnalysisLatex,
-		FigureSvg: live.FigureSvg, FigureImageKey: live.FigureImageKey, FigureMode: live.FigureMode,
-		TopicIds: live.TopicIds, Favorite: live.Favorite, Mastered: live.Mastered,
-		Corrections: mustJSON(corrs), SimilarItems: live.SimilarItems,
-		AttemptCount: live.AttemptCount, HistoryResultIds: live.HistoryResultIds,
-		NormalizedText: live.NormalizedText, Column21: "", EmbeddingSpace: live.EmbeddingSpace,
-		CreatedAt: live.CreatedAt, UpdatedAt: ts, Column25: true,
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		live, lErr := qtx.LockMistakeLiteByID(r.Context(), pre.ID)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				return "", errNotFound("记录不存在")
+			}
+			return "", lErr
+		}
+		if live.OwnerID != actor.ID {
+			return "", errForbidden("没有权限")
+		}
+		ts := s.now()
+		corrs := append(parseCorrections(live.Corrections), CorrectionRecord{
+			CreatedAt: formatTime(ts), Answer: ans, Note: notePtr, ImageKey: imgKey, ImageMime: imgMime,
+		})
+		upd, uErr := qtx.UpsertMistakeWithVector(r.Context(), sqlcgen.UpsertMistakeWithVectorParams{
+			ID: live.ID, OwnerID: live.OwnerID, QuestionResultID: live.QuestionResultID,
+			PaperQuestionID: live.PaperQuestionID, QuestionID: live.QuestionID, Title: live.Title,
+			StemLatex: live.StemLatex, StudentWrongLatex: live.StudentWrongLatex, AnalysisLatex: live.AnalysisLatex,
+			FigureSvg: live.FigureSvg, FigureImageKey: live.FigureImageKey, FigureMode: live.FigureMode,
+			TopicIds: live.TopicIds, Favorite: live.Favorite, Mastered: live.Mastered,
+			Corrections: mustJSON(corrs), SimilarItems: live.SimilarItems,
+			AttemptCount: live.AttemptCount, HistoryResultIds: live.HistoryResultIds,
+			NormalizedText: live.NormalizedText, Column21: "", EmbeddingSpace: live.EmbeddingSpace,
+			CreatedAt: live.CreatedAt, UpdatedAt: ts, Column25: true,
+		})
+		if uErr != nil {
+			return "", uErr
+		}
+		if cErr := tx.Commit(r.Context()); cErr != nil {
+			return "", cErr
+		}
+		return upd.ID, nil
 	})
 	if err != nil {
 		cleanupImg()
 		return err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		cleanupImg()
-		return err
-	}
 
-	views, err := s.enrichStudentMistakes(r.Context(), actor.ID, []sqlcgen.GetMistakeLiteByIDRow{sqlcgen.GetMistakeLiteByIDRow(upd)}, nil)
+	views, err := s.queryStudentMistakes(r.Context(), studentMistakeQueryFilter{
+		StudentID: actor.ID, MistakeID: updID,
+	})
 	if err != nil || len(views) == 0 {
 		return firstErr(err, errNotFound("记录不存在"))
 	}

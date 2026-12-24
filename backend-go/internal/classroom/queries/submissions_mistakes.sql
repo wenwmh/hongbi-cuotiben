@@ -268,7 +268,17 @@ SELECT
   (embedding IS NOT NULL)::boolean AS has_embedding,
   embedding_space, created_at, updated_at
 FROM mistakes
-WHERE owner_id = $1 AND question_result_id = ANY($2::text[]);
+WHERE owner_id = $1 AND (question_result_id = ANY($2::text[]) OR history_result_ids ?| $2::text[]);
+
+-- name: QuestionExistsByID :one
+SELECT EXISTS (
+  SELECT 1 FROM questions WHERE id = $1
+)::boolean;
+
+-- name: PaperQuestionExistsByID :one
+SELECT EXISTS (
+  SELECT 1 FROM paper_questions WHERE id = $1
+)::boolean;
 
 -- name: ListMistakesLiteByOwnerAndQuestionIDs :many
 SELECT

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -14,8 +13,18 @@ import (
 )
 
 type studentSubmitPayload struct {
-	Files []uploadFileJSON `json:"files"`
-	Note  *string          `json:"note"`
+	Files optUploadFiles `json:"files"`
+	Note  optString      `json:"note"`
+}
+
+type studentSubmitMetaPayload struct {
+	Note optString `json:"note"`
+}
+
+type studentSubmitTxOutcome struct {
+	saved            sqlcgen.AssignmentSubmission
+	isNew            bool
+	oldFilesToDelete []SourceAsset
 }
 
 func (s *Service) requireStudentEnrollment(ctx context.Context, studentID, assignmentID string) (sqlcgen.Assignment, error) {
@@ -75,6 +84,26 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 		return err
 	}
 
+	var jsonPayload studentSubmitPayload
+	isMP := isMultipartRequest(r)
+	if !isMP {
+		if err := s.bridge.DecodeStrictJSON(w, r, legacyUploadJSONBodyLimit, &jsonPayload); err != nil {
+			return err
+		}
+		if !jsonPayload.Files.Set || len(jsonPayload.Files.Value) < 1 || len(jsonPayload.Files.Value) > maxClassroomFiles {
+			return errBadRequest("数据校验失败")
+		}
+		if jsonPayload.Note.Set && !validateSafeText(jsonPayload.Note.Value, 0, 1000) {
+			return errBadRequest("数据校验失败")
+		}
+		for _, item := range jsonPayload.Files.Value {
+			if !item.Name.Set || !item.Mime.Set || !item.Data.Set ||
+				!validateSafeText(item.Name.Value, 1, 200) || !isAllowedUploadMime(item.Mime.Value) {
+				return errBadRequest("数据校验失败")
+			}
+		}
+	}
+
 	var preAs *sqlcgen.AssignmentSubmission
 	if ex, gErr := s.q.GetAssignmentSubmissionByStudent(r.Context(), sqlcgen.GetAssignmentSubmissionByStudentParams{
 		AssignmentID: asgn.ID, StudentID: actor.ID,
@@ -86,9 +115,6 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 	if err := checkStudentCanSubmitState(asgn, preAs); err != nil {
 		return err
 	}
-	if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
-		return err
-	}
 
 	nextRevHint := int32(1)
 	if preAs != nil {
@@ -98,28 +124,43 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 
 	var note string
 	var uploaded []SourceAsset
-	if isMultipartRequest(r) {
+	if isMP {
+		release, aErr := s.acquireUploadSlot(r.Context(), actor.ID)
+		if aErr != nil {
+			return aErr
+		}
+		defer release()
+		if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
+			return err
+		}
 		upRes, mErr := streamClassroomMultipart(w, r, s.store, multipartUploadOpts{
-			StoragePrefix: uploadDir, FileField: "files", MinFiles: 1, MaxFiles: maxClassroomFiles,
+			StoragePrefix:     uploadDir,
+			FileField:         "files",
+			AllowedFormFields: map[string]bool{"metadata": true, "note": true},
+			MinFiles:          1,
+			MaxFiles:          maxClassroomFiles,
+			IdleTimeout:       s.currentMultipartIdleTimeout(),
 		})
 		if mErr != nil {
 			return mErr
 		}
 		uploaded = upRes.Files
-		if rawMeta, hasMeta := upRes.Fields["metadata"]; hasMeta {
-			var meta struct {
-				Note *string `json:"note"`
-			}
-			dec := json.NewDecoder(strings.NewReader(rawMeta))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&meta); err != nil {
+		rawMeta, hasMeta := upRes.Fields["metadata"]
+		rawNote, hasNote := upRes.Fields["note"]
+		if hasMeta && hasNote {
+			deleteAssetsBestEffort(s.store, uploaded)
+			return errBadRequest("数据校验失败")
+		}
+		if hasMeta {
+			var meta studentSubmitMetaPayload
+			if err := decodeStrictJSONBytes([]byte(rawMeta), &meta); err != nil {
 				deleteAssetsBestEffort(s.store, uploaded)
 				return errBadRequest("数据校验失败")
 			}
-			if meta.Note != nil {
-				note = *meta.Note
+			if meta.Note.Set {
+				note = meta.Note.Value
 			}
-		} else if rawNote, hasNote := upRes.Fields["note"]; hasNote {
+		} else if hasNote {
 			note = rawNote
 		}
 		if !validateSafeText(note, 0, 1000) {
@@ -127,82 +168,104 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 			return errBadRequest("数据校验失败")
 		}
 	} else {
-		var p studentSubmitPayload
-		if err := s.bridge.DecodeStrictJSON(w, r, legacyUploadJSONBodyLimit, &p); err != nil {
+		if jsonPayload.Note.Set {
+			note = jsonPayload.Note.Value
+		}
+		if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
 			return err
 		}
-		if p.Note != nil {
-			if !validateSafeText(*p.Note, 0, 1000) {
-				return errBadRequest("数据校验失败")
-			}
-			note = *p.Note
-		}
-		uploaded, err = persistBase64Uploads(r.Context(), s.store, uploadDir, p.Files, 1, maxClassroomFiles)
+		uploaded, err = persistBase64Uploads(r.Context(), s.store, uploadDir, jsonPayload.Files.Value, 1, maxClassroomFiles)
 		if err != nil {
 			return err
 		}
 	}
 
-	cleanupNew := func() { deleteAssetsBestEffort(s.store, uploaded) }
-
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+	out, err := withTxRetry(r.Context(), func() (studentSubmitTxOutcome, error) {
+		return s.studentSubmitAssignmentTx(r.Context(), actor.ID, asgn.ID, note, uploaded)
+	})
 	if err != nil {
-		cleanupNew()
+		deleteAssetsBestEffort(s.store, uploaded)
 		return err
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
+	deleteAssetsBestEffort(s.store, out.oldFilesToDelete)
+
+	fileMetas := make([]StudentAssetMeta, len(uploaded))
+	for i, f := range uploaded {
+		fileMetas[i] = StudentAssetMeta{Index: i, Name: f.Name, Mime: f.Mime, Bytes: f.Bytes}
+	}
+	status := http.StatusOK
+	if out.isNew {
+		status = http.StatusCreated
+	}
+	s.bridge.WriteJSON(w, status, StudentSubmitResponse{
+		ID: out.saved.ID, AssignmentID: out.saved.AssignmentID, Revision: out.saved.Revision,
+		State: out.saved.State, Note: out.saved.Note, SubmittedAt: formatTime(out.saved.SubmittedAt),
+		Files: fileMetas,
+	})
+	return nil
+}
+
+func (s *Service) studentSubmitAssignmentTx(
+	ctx context.Context,
+	studentID, assignmentID, note string,
+	uploaded []SourceAsset,
+) (studentSubmitTxOutcome, error) {
+	var res studentSubmitTxOutcome
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return res, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	qtx := s.q.WithTx(tx)
 
-	liveAsgn, err := qtx.LockAssignmentByID(r.Context(), asgn.ID)
+	liveAsgn, err := qtx.LockAssignmentByID(ctx, assignmentID)
 	if err != nil {
-		cleanupNew()
 		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+			return res, errNotFound("记录不存在")
 		}
-		return err
+		return res, err
 	}
-	if _, err := qtx.GetMembershipByClassAndStudent(r.Context(), sqlcgen.GetMembershipByClassAndStudentParams{
-		ClassID: liveAsgn.ClassID, StudentID: actor.ID,
+	if _, err := qtx.GetMembershipByClassAndStudent(ctx, sqlcgen.GetMembershipByClassAndStudentParams{
+		ClassID: liveAsgn.ClassID, StudentID: studentID,
 	}); err != nil {
-		cleanupNew()
 		if db.IsNotFound(err) {
-			return errForbidden("没有权限")
+			return res, errForbidden("没有权限")
 		}
-		return err
+		return res, err
 	}
 
 	var liveAs *sqlcgen.AssignmentSubmission
-	if found, gErr := qtx.GetAssignmentSubmissionByStudent(r.Context(), sqlcgen.GetAssignmentSubmissionByStudentParams{
-		AssignmentID: liveAsgn.ID, StudentID: actor.ID,
+	if found, gErr := qtx.GetAssignmentSubmissionByStudent(ctx, sqlcgen.GetAssignmentSubmissionByStudentParams{
+		AssignmentID: liveAsgn.ID, StudentID: studentID,
 	}); gErr == nil {
-		locked, lErr := qtx.LockAssignmentSubmissionByID(r.Context(), found.ID)
+		locked, lErr := qtx.LockAssignmentSubmissionByID(ctx, found.ID)
 		if lErr != nil {
-			cleanupNew()
-			return lErr
+			return res, lErr
 		}
 		liveAs = &locked
 	} else if !db.IsNotFound(gErr) {
-		cleanupNew()
-		return gErr
+		return res, gErr
 	}
 	if err := checkStudentCanSubmitState(liveAsgn, liveAs); err != nil {
-		cleanupNew()
-		return err
+		return res, err
 	}
 
 	refKeys := make(map[string]bool)
 	if liveAs != nil && liveAs.SubmissionID != nil && *liveAs.SubmissionID != "" {
-		if linkedSub, sErr := qtx.GetSubmissionByID(r.Context(), *liveAs.SubmissionID); sErr == nil {
+		linkedSub, sErr := qtx.GetSubmissionByID(ctx, *liveAs.SubmissionID)
+		if sErr != nil && !db.IsNotFound(sErr) {
+			return res, sErr
+		}
+		if sErr == nil {
 			for _, f := range parseSourceAssets(linkedSub.SourceFiles) {
 				refKeys[f.Key] = true
 			}
 		}
 	}
-	var oldFilesToDelete []SourceAsset
 	if liveAs != nil {
 		for _, f := range parseSourceAssets(liveAs.Files) {
 			if !refKeys[f.Key] {
-				oldFilesToDelete = append(oldFilesToDelete, f)
+				res.oldFilesToDelete = append(res.oldFilesToDelete, f)
 			}
 		}
 	}
@@ -212,44 +275,24 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 	var subID *string
 	rev := int32(1)
 	tNote := ""
-	isNew := true
+	res.isNew = true
 	if liveAs != nil {
-		id = liveAs.ID
-		subID = liveAs.SubmissionID
-		rev = liveAs.Revision + 1
-		tNote = liveAs.TeacherNote
-		isNew = false
+		id, subID, rev, tNote, res.isNew = liveAs.ID, liveAs.SubmissionID, liveAs.Revision+1, liveAs.TeacherNote, false
 	}
 
-	saved, err := qtx.UpsertAssignmentSubmission(r.Context(), sqlcgen.UpsertAssignmentSubmissionParams{
-		ID: id, AssignmentID: liveAsgn.ID, StudentID: actor.ID, SubmissionID: subID,
+	saved, err := qtx.UpsertAssignmentSubmission(ctx, sqlcgen.UpsertAssignmentSubmissionParams{
+		ID: id, AssignmentID: liveAsgn.ID, StudentID: studentID, SubmissionID: subID,
 		Files: mustJSON(uploaded), Note: note, Revision: rev, State: "submitted",
 		TeacherNote: tNote, SubmittedAt: ts, ReturnedAt: nil, UpdatedAt: ts,
 	})
 	if err != nil {
-		cleanupNew()
-		return err
+		return res, err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		cleanupNew()
-		return err
+	if err := tx.Commit(ctx); err != nil {
+		return res, err
 	}
-	deleteAssetsBestEffort(s.store, oldFilesToDelete)
-
-	fileMetas := make([]StudentAssetMeta, len(uploaded))
-	for i, f := range uploaded {
-		fileMetas[i] = StudentAssetMeta{Index: i, Name: f.Name, Mime: f.Mime, Bytes: f.Bytes}
-	}
-	status := http.StatusOK
-	if isNew {
-		status = http.StatusCreated
-	}
-	s.bridge.WriteJSON(w, status, StudentSubmitResponse{
-		ID: saved.ID, AssignmentID: saved.AssignmentID, Revision: saved.Revision,
-		State: saved.State, Note: saved.Note, SubmittedAt: formatTime(saved.SubmittedAt),
-		Files: fileMetas,
-	})
-	return nil
+	res.saved = saved
+	return res, nil
 }
 
 func itoa32(v int32) string {

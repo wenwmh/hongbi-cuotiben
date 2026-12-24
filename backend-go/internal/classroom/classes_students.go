@@ -2,8 +2,11 @@ package classroom
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 
@@ -28,24 +31,41 @@ type scryptHashJob struct {
 	password string
 }
 
+type errNeedPasswordHash struct {
+	username string
+	password string
+}
+
+func (e errNeedPasswordHash) Error() string { return "need password hash outside tx: " + e.username }
+
+type singleStudentEntryPayload struct {
+	StudentID optString `json:"studentId"`
+	Username  optString `json:"username"`
+	Password  optString `json:"password"`
+}
+
 type addClassStudentsUnion struct {
-	StudentID *string           `json:"studentId"`
-	Username  *string           `json:"username"`
-	Password  json.RawMessage   `json:"password"`
-	Students  []json.RawMessage `json:"students"`
+	StudentID optString       `json:"studentId"`
+	Username  optString       `json:"username"`
+	Password  optString       `json:"password"`
+	Students  json.RawMessage `json:"students"`
 }
 
 func parseAddClassStudentsUnion(req addClassStudentsUnion) ([]studentImportEntry, error) {
-	hasPassword := len(req.Password) > 0
-	if req.Students != nil {
-		if req.StudentID != nil || req.Username != nil || hasPassword {
+	if len(req.Students) > 0 {
+		if req.StudentID.Set || req.Username.Set || req.Password.Set {
 			return nil, errBadRequest("数据校验失败")
 		}
-		if len(req.Students) < 1 || len(req.Students) > 200 {
+		trimmed := bytes.TrimSpace(req.Students)
+		if bytes.Equal(trimmed, []byte("null")) {
 			return nil, errBadRequest("数据校验失败")
 		}
-		out := make([]studentImportEntry, 0, len(req.Students))
-		for _, elem := range req.Students {
+		var rawElems []json.RawMessage
+		if err := json.Unmarshal(trimmed, &rawElems); err != nil || len(rawElems) < 1 || len(rawElems) > 200 {
+			return nil, errBadRequest("数据校验失败")
+		}
+		out := make([]studentImportEntry, 0, len(rawElems))
+		for _, elem := range rawElems {
 			e, err := parseSingleStudentEntry(elem)
 			if err != nil {
 				return nil, err
@@ -54,76 +74,48 @@ func parseAddClassStudentsUnion(req addClassStudentsUnion) ([]studentImportEntry
 		}
 		return out, nil
 	}
-	if req.StudentID != nil {
-		if req.Username != nil || hasPassword || !validIDRe.MatchString(*req.StudentID) {
+	return parseValidatedStudentFields(singleStudentEntryPayload{
+		StudentID: req.StudentID,
+		Username:  req.Username,
+		Password:  req.Password,
+	})
+}
+
+func parseSingleStudentEntry(raw []byte) (studentImportEntry, error) {
+	var p singleStudentEntryPayload
+	if err := decodeStrictJSONBytes(raw, &p); err != nil {
+		return studentImportEntry{}, err
+	}
+	es, err := parseValidatedStudentFields(p)
+	if err != nil {
+		return studentImportEntry{}, err
+	}
+	return es[0], nil
+}
+
+func parseValidatedStudentFields(p singleStudentEntryPayload) ([]studentImportEntry, error) {
+	if p.StudentID.Set {
+		if p.Username.Set || p.Password.Set || !validIDRe.MatchString(p.StudentID.Value) {
 			return nil, errBadRequest("数据校验失败")
 		}
-		return []studentImportEntry{{StudentID: *req.StudentID}}, nil
+		return []studentImportEntry{{StudentID: p.StudentID.Value}}, nil
 	}
-	if req.Username == nil {
+	if !p.Username.Set {
 		return nil, errBadRequest("数据校验失败")
 	}
-	normU := strings.ToLower(strings.TrimSpace(*req.Username))
+	normU := strings.ToLower(strings.TrimSpace(p.Username.Value))
 	if !validUsernameRe.MatchString(normU) {
 		return nil, errBadRequest("数据校验失败")
 	}
 	var passPtr *string
-	if hasPassword {
-		if bytes.Equal(bytes.TrimSpace(req.Password), []byte("null")) {
-			return nil, errBadRequest("数据校验失败")
-		}
-		var pw string
-		if err := json.Unmarshal(req.Password, &pw); err != nil || len(pw) > crypto.MaxPasswordBytes || !validateSafeText(pw, 12, 256) {
+	if p.Password.Set {
+		pw := p.Password.Value
+		if len(pw) > crypto.MaxPasswordBytes || !validateSafeText(pw, 12, 256) {
 			return nil, errBadRequest("数据校验失败")
 		}
 		passPtr = &pw
 	}
 	return []studentImportEntry{{Username: normU, Password: passPtr}}, nil
-}
-
-func parseSingleStudentEntry(raw []byte) (studentImportEntry, error) {
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
-		return studentImportEntry{}, errBadRequest("数据校验失败")
-	}
-	if sidRaw, hasSID := m["studentId"]; hasSID {
-		if len(m) != 1 {
-			return studentImportEntry{}, errBadRequest("数据校验失败")
-		}
-		var sid string
-		if err := json.Unmarshal(sidRaw, &sid); err != nil || !validIDRe.MatchString(sid) {
-			return studentImportEntry{}, errBadRequest("数据校验失败")
-		}
-		return studentImportEntry{StudentID: sid}, nil
-	}
-	uRaw, hasU := m["username"]
-	if !hasU {
-		return studentImportEntry{}, errBadRequest("数据校验失败")
-	}
-	for k := range m {
-		if k != "username" && k != "password" {
-			return studentImportEntry{}, errBadRequest("数据校验失败")
-		}
-	}
-	var uname string
-	if err := json.Unmarshal(uRaw, &uname); err != nil {
-		return studentImportEntry{}, errBadRequest("数据校验失败")
-	}
-	normU := strings.ToLower(strings.TrimSpace(uname))
-	if !validUsernameRe.MatchString(normU) {
-		return studentImportEntry{}, errBadRequest("数据校验失败")
-	}
-	var passPtr *string
-	if pRaw, hasP := m["password"]; hasP && !bytes.Equal(bytes.TrimSpace(pRaw), []byte("null")) {
-		var pw string
-		if err := json.Unmarshal(pRaw, &pw); err != nil || len(pw) > crypto.MaxPasswordBytes || !validateSafeText(pw, 12, 256) {
-			return studentImportEntry{}, errBadRequest("数据校验失败")
-		}
-		passPtr = &pw
-	} else if hasP {
-		return studentImportEntry{}, errBadRequest("数据校验失败")
-	}
-	return studentImportEntry{Username: normU, Password: passPtr}, nil
 }
 
 func (s *Service) handleAddClassStudents(w http.ResponseWriter, r *http.Request) error {
@@ -154,11 +146,18 @@ func (s *Service) handleAddClassStudents(w http.ResponseWriter, r *http.Request)
 		return err
 	}
 
-	// Precompute scrypt password hashes OUTSIDE the PG transaction via an 8-worker pool!
+	pwByUsername := make(map[string]string)
 	var candNames []string
 	for _, e := range entries {
 		if e.Username != "" {
 			candNames = append(candNames, e.Username)
+			if _, seen := pwByUsername[e.Username]; !seen {
+				if e.Password != nil {
+					pwByUsername[e.Username] = *e.Password
+				} else {
+					pwByUsername[e.Username] = uuid.NewString()
+				}
+			}
 		}
 	}
 	existingSet := make(map[string]bool)
@@ -172,98 +171,176 @@ func (s *Service) handleAddClassStudents(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	// Precompute scrypt hashes OUTSIDE TX via 8-worker pool; 0 scrypt work when len(jobs)==0!
 	var jobs []scryptHashJob
-	seenJob := make(map[string]bool)
-	for _, e := range entries {
-		if e.Username != "" && !existingSet[e.Username] && !seenJob[e.Username] {
-			seenJob[e.Username] = true
-			pw := uuid.NewString()
-			if e.Password != nil {
-				pw = *e.Password
-			}
-			jobs = append(jobs, scryptHashJob{username: e.Username, password: pw})
+	for _, uname := range uniqueStrings(candNames) {
+		if !existingSet[uname] {
+			jobs = append(jobs, scryptHashJob{username: uname, password: pwByUsername[uname]})
 		}
 	}
-	preHashed, fallbackHash, err := precomputeScryptPool(jobs)
+	preHashed, err := precomputeScryptPool(jobs)
 	if err != nil {
 		return err
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
+	// If a previously existing user was concurrently deleted right before TX, abort TX,
+	// hash the teacher's explicit password OUTSIDE TX, and retry cleanly.
+	for round := 0; round < 3; round++ {
+		added, txErr := withTxRetry(r.Context(), func() ([]UserView, error) {
+			return s.addClassStudentsTx(r.Context(), actor, cls.ID, entries, pwByUsername, preHashed)
+		})
+		if txErr == nil {
+			s.bridge.WriteJSON(w, http.StatusOK, added)
+			return nil
+		}
+		var need errNeedPasswordHash
+		if errors.As(txErr, &need) && round < 2 {
+			h, hErr := crypto.HashPassword(need.password)
+			if hErr != nil {
+				return hErr
+			}
+			preHashed[need.username] = h
+			continue
+		}
+		return txErr
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
+	return errConflict("并发写入冲突，请稍后重试")
+}
+
+func (s *Service) addClassStudentsTx(
+	ctx context.Context,
+	actor Actor,
+	classID string,
+	entries []studentImportEntry,
+	pwByUsername map[string]string,
+	preHashed map[string]string,
+) ([]UserView, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	qtx := s.q.WithTx(tx)
 
-	added := make([]UserView, 0, len(entries))
+	// Global lock order: classes(5) -> users(12, COLLATE "C" ASC) -> memberships(COLLATE "C" ASC).
+	liveCls, err := qtx.LockClassByID(ctx, classID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil, errNotFound("记录不存在")
+		}
+		return nil, err
+	}
+	if err := checkOwner(actor, liveCls.OwnerID); err != nil {
+		return nil, err
+	}
+
+	var sids, unames []string
 	for _, e := range entries {
-		var u sqlcgen.GetUserByIDRow
-		var found bool
 		if e.StudentID != "" {
-			row, gErr := qtx.GetUserByID(r.Context(), e.StudentID)
-			if gErr != nil && !db.IsNotFound(gErr) {
-				return gErr
-			}
-			found = gErr == nil
-			u = row
+			sids = append(sids, e.StudentID)
 		} else {
-			row, gErr := qtx.GetUserByUsername(r.Context(), e.Username)
-			if gErr != nil && !db.IsNotFound(gErr) {
-				return gErr
+			unames = append(unames, e.Username)
+		}
+	}
+	byID := make(map[string]UserView)
+	byName := make(map[string]UserView)
+	var resolvedStudentIDs []string
+
+	for _, sid := range uniqueStrings(sids) {
+		u, gErr := qtx.GetUserByID(ctx, sid)
+		if gErr != nil {
+			if db.IsNotFound(gErr) {
+				return nil, errBadRequest("仅可添加学生账号")
 			}
-			found = gErr == nil
-			u = sqlcgen.GetUserByIDRow(row)
-			if !found {
-				ph := preHashed[e.Username]
-				if ph == "" {
-					ph = fallbackHash
+			return nil, gErr
+		}
+		if err := validateActiveStudentRow(u.Role, u.Disabled); err != nil {
+			return nil, err
+		}
+		byID[sid] = toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt))
+		resolvedStudentIDs = append(resolvedStudentIDs, u.ID)
+	}
+
+	for _, uname := range uniqueStrings(unames) {
+		u, gErr := qtx.GetUserByUsername(ctx, uname)
+		if gErr != nil && !db.IsNotFound(gErr) {
+			return nil, gErr
+		}
+		if db.IsNotFound(gErr) {
+			ph := preHashed[uname]
+			if ph == "" {
+				return nil, errNeedPasswordHash{username: uname, password: pwByUsername[uname]}
+			}
+			ins, iErr := qtx.InsertStudentUser(ctx, sqlcgen.InsertStudentUserParams{
+				ID: uuid.NewString(), Username: uname, PasswordHash: ph, CreatedAt: s.now(),
+			})
+			if iErr != nil {
+				if !db.IsNotFound(iErr) {
+					return nil, iErr
 				}
-				ins, iErr := qtx.InsertStudentUser(r.Context(), sqlcgen.InsertStudentUserParams{
-					ID:           uuid.NewString(),
-					Username:     e.Username,
-					PasswordHash: ph,
-					CreatedAt:    s.now(),
-				})
-				if iErr != nil {
-					return iErr
+				// Concurrent transaction inserted the same username first (ON CONFLICT DO NOTHING); re-read it.
+				u, gErr = qtx.GetUserByUsername(ctx, uname)
+				if gErr != nil {
+					if db.IsNotFound(gErr) {
+						return nil, errConflict("并发写入冲突，请稍后重试")
+					}
+					return nil, gErr
 				}
-				found = true
-				u = sqlcgen.GetUserByIDRow(ins)
+			} else {
+				u = sqlcgen.GetUserByUsernameRow(ins)
 			}
 		}
-		if !found || u.Role != "student" {
-			return errBadRequest("仅可添加学生账号")
+		if err := validateActiveStudentRow(u.Role, u.Disabled); err != nil {
+			return nil, err
 		}
-		if u.Disabled {
-			return errBadRequest("不能将已停用的学生账号加入班级")
+		byName[uname] = toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt))
+		resolvedStudentIDs = append(resolvedStudentIDs, u.ID)
+	}
+
+	sort.Strings(resolvedStudentIDs)
+	ts := s.now()
+	var prevSID string
+	for _, sid := range resolvedStudentIDs {
+		if sid == prevSID {
+			continue
 		}
-		if err := qtx.InsertMembership(r.Context(), sqlcgen.InsertMembershipParams{
-			ID:        uuid.NewString(),
-			ClassID:   cls.ID,
-			StudentID: u.ID,
-			JoinedAt:  s.now(),
+		prevSID = sid
+		if err := qtx.InsertMembership(ctx, sqlcgen.InsertMembershipParams{
+			ID: uuid.NewString(), ClassID: liveCls.ID, StudentID: sid, JoinedAt: ts,
 		}); err != nil {
-			return err
+			return nil, err
 		}
-		added = append(added, toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt)))
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		return err
+
+	added := make([]UserView, len(entries))
+	for i, e := range entries {
+		if e.StudentID != "" {
+			added[i] = byID[e.StudentID]
+		} else {
+			added[i] = byName[e.Username]
+		}
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, added)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return added, nil
+}
+
+func validateActiveStudentRow(role string, disabled bool) error {
+	if role != "student" {
+		return errBadRequest("仅可添加学生账号")
+	}
+	if disabled {
+		return errBadRequest("不能将已停用的学生账号加入班级")
+	}
 	return nil
 }
 
-func precomputeScryptPool(jobs []scryptHashJob) (map[string]string, string, error) {
-	fallback, err := crypto.HashPassword(uuid.NewString())
-	if err != nil {
-		return nil, "", err
-	}
-	if len(jobs) == 0 {
-		return nil, fallback, nil
-	}
+func precomputeScryptPool(jobs []scryptHashJob) (map[string]string, error) {
 	out := make(map[string]string, len(jobs))
+	if len(jobs) == 0 {
+		return out, nil
+	}
 	var mu sync.Mutex
 	var firstErr error
 	ch := make(chan int, len(jobs))
@@ -291,5 +368,5 @@ func precomputeScryptPool(jobs []scryptHashJob) (map[string]string, string, erro
 		}()
 	}
 	wg.Wait()
-	return out, fallback, firstErr
+	return out, firstErr
 }

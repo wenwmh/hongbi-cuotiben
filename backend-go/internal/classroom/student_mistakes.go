@@ -11,11 +11,11 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
 
-func parseOptionalStringBool(raw string) (bool, bool, error) {
-	t := strings.ToLower(strings.TrimSpace(raw))
-	if t == "" {
+func parseOptionalStringBool(raw string, present bool) (bool, bool, error) {
+	if !present {
 		return false, false, nil
 	}
+	t := strings.ToLower(strings.TrimSpace(raw))
 	switch t {
 	case "true", "1", "yes", "on":
 		return true, true, nil
@@ -32,73 +32,77 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	q := r.URL.Query()
-	hasFav, favVal, err := parseOptionalStringBool(q.Get("favorite"))
+	hasFav, favVal, err := parseOptionalStringBool(q.Get("favorite"), q.Has("favorite"))
 	if err != nil {
 		return err
 	}
-	hasCorr, corrVal, err := parseOptionalStringBool(q.Get("corrected"))
+	hasCorr, corrVal, err := parseOptionalStringBool(q.Get("corrected"), q.Has("corrected"))
 	if err != nil {
 		return err
 	}
-	mistakeID := strings.TrimSpace(q.Get("mistakeId"))
-	if mistakeID != "" && len(mistakeID) > 128 {
-		return errBadRequest("数据校验失败")
+	var mistakeID string
+	if q.Has("mistakeId") {
+		mistakeID = strings.TrimSpace(q.Get("mistakeId"))
+		if mistakeID == "" || !validateSafeText(mistakeID, 1, 128) {
+			return errBadRequest("数据校验失败")
+		}
 	}
-	qrID := strings.TrimSpace(q.Get("questionResultId"))
-	if qrID != "" && len(qrID) > 128 {
-		return errBadRequest("数据校验失败")
+	var qrID string
+	if q.Has("questionResultId") {
+		qrID = strings.TrimSpace(q.Get("questionResultId"))
+		if qrID == "" || !validateSafeText(qrID, 1, 128) {
+			return errBadRequest("数据校验失败")
+		}
 	}
 	rawQ := q.Get("q")
 	if !validateSafeText(rawQ, 0, 4000) {
 		return errBadRequest("数据校验失败")
 	}
 
+	filter := studentMistakeQueryFilter{
+		StudentID:        actor.ID,
+		HasFavorite:      hasFav,
+		Favorite:         favVal,
+		HasCorrected:     hasCorr,
+		Corrected:        corrVal,
+		MistakeID:        mistakeID,
+		QuestionResultID: qrID,
+	}
+
 	cleanedQ := papers.NormalizeLatexForSearch(rawQ, nil)
-	var rows []sqlcgen.GetMistakeLiteByIDRow
-	var metaMap map[string]*MistakeMatchMeta
-
 	if strings.TrimSpace(cleanedQ) != "" {
-		rows, metaMap, err = s.keywordSearchStudentMistakes(r.Context(), actor.ID, hasFav, favVal, strings.TrimSpace(rawQ), cleanedQ)
-		if err != nil {
-			return err
+		orderedIDs, metaMap, kErr := s.keywordSearchStudentMistakes(
+			r.Context(), actor.ID, hasFav, favVal, strings.TrimSpace(rawQ), cleanedQ,
+		)
+		if kErr != nil {
+			return kErr
 		}
-	} else if mistakeID != "" {
-		m, gErr := s.q.GetMistakeLiteByID(r.Context(), mistakeID)
-		if gErr != nil && !db.IsNotFound(gErr) {
-			return gErr
+		if len(orderedIDs) == 0 {
+			s.bridge.WriteJSON(w, http.StatusOK, []StudentMistakeView{})
+			return nil
 		}
-		if gErr == nil && m.OwnerID == actor.ID {
-			rows = []sqlcgen.GetMistakeLiteByIDRow{m}
+		filter.HasIDs = true
+		filter.IDs = orderedIDs
+		views, qErr := s.queryStudentMistakes(r.Context(), filter)
+		if qErr != nil {
+			return qErr
 		}
-	} else {
-		list, lErr := s.q.ListMistakesLiteByOwner(r.Context(), actor.ID)
-		if lErr != nil {
-			return lErr
+		byID := make(map[string]StudentMistakeView, len(views))
+		for _, v := range views {
+			v.MatchMeta = metaMap[v.ID]
+			byID[v.ID] = v
 		}
-		rows = make([]sqlcgen.GetMistakeLiteByIDRow, len(list))
-		for i, m := range list {
-			rows[i] = sqlcgen.GetMistakeLiteByIDRow(m)
+		ordered := make([]StudentMistakeView, 0, len(views))
+		for _, id := range orderedIDs {
+			if v, ok := byID[id]; ok {
+				ordered = append(ordered, v)
+			}
 		}
+		s.bridge.WriteJSON(w, http.StatusOK, ordered)
+		return nil
 	}
 
-	var filtered []sqlcgen.GetMistakeLiteByIDRow
-	for _, m := range rows {
-		if hasFav && m.Favorite != favVal {
-			continue
-		}
-		if hasCorr && (len(parseCorrections(m.Corrections)) > 0) != corrVal {
-			continue
-		}
-		if mistakeID != "" && m.ID != mistakeID {
-			continue
-		}
-		if qrID != "" && deref(m.QuestionResultID) != qrID && !containsStr(parseStringSlice(m.HistoryResultIds), qrID) {
-			continue
-		}
-		filtered = append(filtered, m)
-	}
-
-	views, err := s.enrichStudentMistakes(r.Context(), actor.ID, filtered, metaMap)
+	views, err := s.queryStudentMistakes(r.Context(), filter)
 	if err != nil {
 		return err
 	}
@@ -125,7 +129,9 @@ func (s *Service) handleStudentGetMistake(w http.ResponseWriter, r *http.Request
 	if m.OwnerID != actor.ID {
 		return errForbidden("没有权限")
 	}
-	views, err := s.enrichStudentMistakes(r.Context(), actor.ID, []sqlcgen.GetMistakeLiteByIDRow{m}, nil)
+	views, err := s.queryStudentMistakes(r.Context(), studentMistakeQueryFilter{
+		StudentID: actor.ID, MistakeID: mid,
+	})
 	if err != nil || len(views) == 0 {
 		return firstErr(err, errNotFound("记录不存在"))
 	}
@@ -134,8 +140,8 @@ func (s *Service) handleStudentGetMistake(w http.ResponseWriter, r *http.Request
 }
 
 type studentMistakePatchRequest struct {
-	Favorite *bool `json:"favorite"`
-	Mastered *bool `json:"mastered"`
+	Favorite optBool `json:"favorite"`
+	Mastered optBool `json:"mastered"`
 }
 
 func (s *Service) handleStudentPatchMistake(w http.ResponseWriter, r *http.Request) error {
@@ -151,53 +157,61 @@ func (s *Service) handleStudentPatchMistake(w http.ResponseWriter, r *http.Reque
 	if err := s.bridge.DecodeStrictJSON(w, r, defaultJSONBodyLimit, &req); err != nil {
 		return err
 	}
-	if req.Favorite == nil && req.Mastered == nil {
+	if !req.Favorite.Set && !req.Mastered.Set {
 		return errBadRequest("数据校验失败")
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
-
-	live, err := qtx.LockMistakeLiteByID(r.Context(), mid)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+	updID, err := withTxRetry(r.Context(), func() (string, error) {
+		tx, bErr := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if bErr != nil {
+			return "", bErr
 		}
-		return err
-	}
-	if live.OwnerID != actor.ID {
-		return errForbidden("没有权限")
-	}
-	fav := live.Favorite
-	if req.Favorite != nil {
-		fav = *req.Favorite
-	}
-	mast := live.Mastered
-	if req.Mastered != nil {
-		mast = *req.Mastered
-	}
-	upd, err := qtx.UpsertMistakeWithVector(r.Context(), sqlcgen.UpsertMistakeWithVectorParams{
-		ID: live.ID, OwnerID: live.OwnerID, QuestionResultID: live.QuestionResultID,
-		PaperQuestionID: live.PaperQuestionID, QuestionID: live.QuestionID, Title: live.Title,
-		StemLatex: live.StemLatex, StudentWrongLatex: live.StudentWrongLatex, AnalysisLatex: live.AnalysisLatex,
-		FigureSvg: live.FigureSvg, FigureImageKey: live.FigureImageKey, FigureMode: live.FigureMode,
-		TopicIds: live.TopicIds, Favorite: fav, Mastered: mast,
-		Corrections: live.Corrections, SimilarItems: live.SimilarItems,
-		AttemptCount: live.AttemptCount, HistoryResultIds: live.HistoryResultIds,
-		NormalizedText: live.NormalizedText, Column21: "", EmbeddingSpace: live.EmbeddingSpace,
-		CreatedAt: live.CreatedAt, UpdatedAt: s.now(), Column25: true,
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		live, lErr := qtx.LockMistakeLiteByID(r.Context(), mid)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				return "", errNotFound("记录不存在")
+			}
+			return "", lErr
+		}
+		if live.OwnerID != actor.ID {
+			return "", errForbidden("没有权限")
+		}
+		fav := live.Favorite
+		if req.Favorite.Set {
+			fav = req.Favorite.Value
+		}
+		mast := live.Mastered
+		if req.Mastered.Set {
+			mast = req.Mastered.Value
+		}
+		upd, uErr := qtx.UpsertMistakeWithVector(r.Context(), sqlcgen.UpsertMistakeWithVectorParams{
+			ID: live.ID, OwnerID: live.OwnerID, QuestionResultID: live.QuestionResultID,
+			PaperQuestionID: live.PaperQuestionID, QuestionID: live.QuestionID, Title: live.Title,
+			StemLatex: live.StemLatex, StudentWrongLatex: live.StudentWrongLatex, AnalysisLatex: live.AnalysisLatex,
+			FigureSvg: live.FigureSvg, FigureImageKey: live.FigureImageKey, FigureMode: live.FigureMode,
+			TopicIds: live.TopicIds, Favorite: fav, Mastered: mast,
+			Corrections: live.Corrections, SimilarItems: live.SimilarItems,
+			AttemptCount: live.AttemptCount, HistoryResultIds: live.HistoryResultIds,
+			NormalizedText: live.NormalizedText, Column21: "", EmbeddingSpace: live.EmbeddingSpace,
+			CreatedAt: live.CreatedAt, UpdatedAt: s.now(), Column25: true,
+		})
+		if uErr != nil {
+			return "", uErr
+		}
+		if cErr := tx.Commit(r.Context()); cErr != nil {
+			return "", cErr
+		}
+		return upd.ID, nil
 	})
 	if err != nil {
 		return err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		return err
-	}
-	views, err := s.enrichStudentMistakes(r.Context(), actor.ID, []sqlcgen.GetMistakeLiteByIDRow{sqlcgen.GetMistakeLiteByIDRow(upd)}, nil)
+	views, err := s.queryStudentMistakes(r.Context(), studentMistakeQueryFilter{
+		StudentID: actor.ID, MistakeID: updID,
+	})
 	if err != nil || len(views) == 0 {
 		return firstErr(err, errNotFound("记录不存在"))
 	}

@@ -2,307 +2,384 @@ package classroom
 
 import (
 	"context"
-
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
+	"encoding/json"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
 )
 
-// enrichStudentMistakes joins source batches/assignments/papers and enforces ironclad anti-leak rules:
-//   - AnswerSliceURL is only exposed when batch.published && (!asgn || (myAs.state=='returned' && myAs.submissionId==sub.id)).
-//   - AnalysisLatex & QuestionPart answers/rubrics are strictly stripped whenever !showAnswers.
-func (s *Service) enrichStudentMistakes(
-	ctx context.Context,
-	studentID string,
-	rows []sqlcgen.GetMistakeLiteByIDRow,
-	metaByID map[string]*MistakeMatchMeta,
-) ([]StudentMistakeView, error) {
-	if len(rows) == 0 {
+type studentMistakeQueryFilter struct {
+	StudentID        string
+	HasFavorite      bool
+	Favorite         bool
+	HasCorrected     bool
+	Corrected        bool
+	HasIDs           bool
+	IDs              []string
+	MistakeID        string
+	QuestionResultID string
+}
+
+const studentMistakes6CTEBaseSQL = `
+WITH base AS (
+  SELECT
+    m.id, m.attempt_count, m.title, m.question_result_id, m.paper_question_id, m.question_id AS m_qid,
+    m.stem_latex AS m_stem, m.student_wrong_latex, m.analysis_latex AS m_analysis,
+    m.figure_svg AS m_fig_svg, m.figure_image_key AS m_fig_key, m.figure_mode AS m_fig_mode,
+    m.favorite, m.mastered, m.corrections, m.created_at, m.updated_at,
+    qr.id AS qr_id, qr.question_no, qr.page AS qr_page, qr.wrong_excerpt_latex, qr.comment AS qr_comment,
+    qr.answer_slice_key, qr.updated_at AS qr_updated_at,
+    COALESCE(
+      qr.id IS NOT NULL
+      AND (qr.answer_slice_key IS NOT NULL OR jsonb_array_length(qr.answer_regions) > 0 OR qr.anchor_y IS NOT NULL),
+      false
+    ) AS has_slice_evidence,
+    CASE
+      WHEN qr.id IS NULL THEN NULL
+      WHEN qr.question_id IS NOT NULL THEN qr.question_id
+      WHEN hist.distinct_qids = 1 THEN hist.sole_qid
+      ELSE NULL
+    END AS eff_qr_qid,
+    CASE
+      WHEN qr.id IS NULL THEN NULL
+      WHEN qr.question_id IS NULL AND hist.distinct_qids > 1 THEN NULL
+      ELSE qr.paper_question_id
+    END AS eff_qr_pq_id,
+    CASE
+      WHEN qr.id IS NULL THEN NULL
+      WHEN qr.question_id IS NULL AND hist.distinct_qids > 1 THEN NULL
+      ELSE qr.paper_item_id
+    END AS eff_qr_pi_id,
+    s.id AS sub_id,
+    b.id AS batch_id, b.owner_id AS batch_owner_id, b.title AS batch_title,
+    b.paper_id AS batch_paper_id, b.published AS batch_published, b.show_answers AS batch_show_answers,
+    b.draft_standard AS batch_draft_standard,
+    COALESCE(
+      b.id IS NOT NULL AND b.paper_id IS NOT NULL
+      AND NOT COALESCE(p.id IS NOT NULL AND p.source_kind = 'draft' AND jsonb_array_length(p.source_files) = 0, false),
+      false
+    ) AS batch_has_formal_paper,
+    a.id AS asgn_id, a.title AS asgn_title,
+    c.id AS class_id, c.name AS class_name,
+    asub.state AS my_as_state, asub.submission_id AS my_as_sub_id
+  FROM mistakes m
+  LEFT JOIN question_results qr ON qr.id = m.question_result_id
+  LEFT JOIN LATERAL (
+    SELECT
+      count(DISTINCT hm.question_id) FILTER (WHERE hm.question_id IS NOT NULL) AS distinct_qids,
+      min(hm.question_id) FILTER (WHERE hm.question_id IS NOT NULL) AS sole_qid
+    FROM mistakes hm
+    WHERE hm.question_result_id = qr.id
+  ) hist ON qr.id IS NOT NULL AND qr.question_id IS NULL
+  LEFT JOIN submissions s ON s.id = qr.submission_id AND s.student_id = $1
+  LEFT JOIN batches b ON b.id = s.batch_id
+  LEFT JOIN papers p ON p.id = b.paper_id
+  LEFT JOIN assignments a ON a.batch_id = b.id
+  LEFT JOIN classes c ON c.id = a.class_id
+  LEFT JOIN assignment_submissions asub ON asub.assignment_id = a.id AND asub.student_id = $1
+  WHERE __WHERE_CLAUSE__
+), joined AS (
+  SELECT
+    base.*,
+    COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id) AS slot_lookup_id,
+    COALESCE(pq.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pq.owner_id = base.batch_owner_id, false) AS slot_valid,
+    pq.id AS pq_id, pq.question_id AS pq_qid, pq.stem_latex AS pq_stem, pq.analysis_latex AS pq_analysis,
+    pq.figure_svg AS pq_fig_svg, pq.figure_image_key AS pq_fig_key, pq.figure_mode AS pq_fig_mode,
+    pq.parts AS pq_parts, pq.options_json AS pq_options_json, pq.structured_options AS pq_structured_options,
+    pq.option_layout AS pq_option_layout, pq.figure_kind AS pq_figure_kind, pq.answer_source AS pq_answer_source
+  FROM base
+  LEFT JOIN paper_questions pq
+    ON pq.id = COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id)
+), resolved AS (
+  SELECT
+    j.*,
+    COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid, CASE WHEN j.slot_valid THEN j.pq_qid END) AS resolved_qid,
+    COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid) AS hist_id,
+    COALESCE(q.id IS NOT NULL AND (j.batch_id IS NULL OR (j.batch_owner_id IS NOT NULL AND q.owner_id = j.batch_owner_id)), false) AS pool_valid,
+    q.id AS q_id, q.stem_latex AS q_stem, q.analysis_latex AS q_analysis,
+    q.figure_svg AS q_fig_svg, q.figure_image_key AS q_fig_key, q.figure_mode AS q_fig_mode,
+    q.parts AS q_parts, q.options_json AS q_options_json, q.structured_options AS q_structured_options,
+    q.option_layout AS q_option_layout, q.figure_kind AS q_figure_kind, q.answer_source AS q_answer_source
+  FROM joined j
+  LEFT JOIN questions q
+    ON q.id = COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid, CASE WHEN j.slot_valid THEN j.pq_qid END)
+), flags AS (
+  SELECT
+    r.*,
+    COALESCE(r.slot_valid IS TRUE AND (r.resolved_qid IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.resolved_qid)), false) AS pq_matched,
+    COALESCE(r.slot_valid IS TRUE AND (r.hist_id IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.hist_id)), false) AS hist_matched,
+    COALESCE(
+      (r.hist_id IS NOT NULL AND r.m_qid IS NOT NULL AND r.hist_id <> r.m_qid)
+      OR (
+        r.m_qid IS NULL
+        AND r.slot_valid IS TRUE
+        AND NOT COALESCE(r.slot_valid IS TRUE AND (r.hist_id IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.hist_id)), false)
+      ),
+      false
+    ) AS use_hist_source,
+    COALESCE(
+      r.qr_id IS NOT NULL AND r.sub_id IS NOT NULL AND r.batch_id IS NOT NULL
+      AND r.batch_published IS TRUE
+      AND (r.asgn_id IS NULL OR COALESCE(r.my_as_state = 'returned' AND r.my_as_sub_id = r.sub_id, false)),
+      false
+    ) AS can_view_batch_result,
+    COALESCE(
+      r.batch_id IS NULL
+      AND (r.question_result_id IS NOT NULL OR r.paper_question_id IS NOT NULL OR r.m_qid IS NOT NULL),
+      false
+    ) AS is_orphaned
+  FROM resolved r
+), content AS (
+  SELECT
+    f.*,
+    COALESCE(
+      CASE
+        WHEN f.batch_id IS NOT NULL THEN (f.can_view_batch_result IS TRUE AND f.batch_show_answers IS TRUE)
+        ELSE (f.is_orphaned IS NOT TRUE)
+      END,
+      false
+    ) AS show_answers,
+    CASE
+      WHEN f.use_hist_source IS NOT TRUE THEN f.m_stem
+      WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_stem, '')
+      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_stem, '')
+      ELSE COALESCE(CASE WHEN f.sub_id IS NOT NULL THEN f.wrong_excerpt_latex END, '')
+    END AS content_stem,
+    CASE
+      WHEN f.use_hist_source IS NOT TRUE THEN f.m_analysis
+      WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_analysis, '')
+      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_analysis, '')
+      ELSE ''
+    END AS content_analysis,
+    CASE
+      WHEN f.use_hist_source IS NOT TRUE THEN f.m_fig_svg
+      WHEN f.hist_matched IS TRUE THEN f.pq_fig_svg
+      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN f.q_fig_svg
+      ELSE NULL
+    END AS content_fig_svg,
+    CASE
+      WHEN f.use_hist_source IS NOT TRUE THEN (f.m_fig_key IS NOT NULL AND f.m_fig_key <> '')
+      WHEN f.hist_matched IS TRUE THEN (f.pq_fig_key IS NOT NULL AND f.pq_fig_key <> '')
+      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN (f.q_fig_key IS NOT NULL AND f.q_fig_key <> '')
+      ELSE false
+    END AS has_figure_image,
+    CASE
+      WHEN f.use_hist_source IS NOT TRUE THEN COALESCE(NULLIF(f.m_fig_mode, ''), 'auto')
+      WHEN f.hist_matched IS TRUE THEN COALESCE(NULLIF(f.pq_fig_mode, ''), 'auto')
+      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(NULLIF(f.q_fig_mode, ''), 'auto')
+      ELSE 'auto'
+    END AS content_fig_mode
+  FROM flags f
+)
+SELECT
+  c.id,
+  c.resolved_qid AS question_id,
+  c.attempt_count,
+  c.title,
+  COALESCE(c.content_stem, '') AS stem_latex,
+  COALESCE(c.student_wrong_latex, '') AS student_wrong_latex,
+  CASE
+    WHEN c.show_answers IS NOT TRUE THEN ''
+    WHEN c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN
+      COALESCE(
+        NULLIF(c.content_analysis, ''),
+        NULLIF(CASE WHEN c.pq_matched IS TRUE THEN c.pq_analysis END, ''),
+        NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, ''),
+        ''
+      )
+    ELSE
+      COALESCE(
+        NULLIF(c.content_analysis, ''),
+        NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, ''),
+        ''
+      )
+  END AS base_analysis_latex,
+  CASE
+    WHEN c.show_answers IS TRUE
+      AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL
+      AND NULLIF(c.content_analysis, '') IS NULL
+      AND NULLIF(CASE WHEN c.pq_matched IS TRUE THEN c.pq_analysis END, '') IS NULL
+      AND NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, '') IS NULL
+      AND c.batch_draft_standard IS NOT NULL
+      AND c.batch_draft_standard->>'status' = 'ready'
+      AND (
+        (c.pq_matched IS NOT TRUE AND c.slot_lookup_id IS NULL AND c.resolved_qid IS NULL)
+        OR (c.batch_has_formal_paper IS NOT TRUE AND c.pq_matched IS TRUE)
+      )
+    THEN c.batch_draft_standard->'questions'
+    ELSE NULL
+  END AS fallback_draft_questions,
+  CASE
+    WHEN c.show_answers IS TRUE AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN COALESCE(c.qr_comment, '')
+    ELSE ''
+  END AS fallback_qr_comment,
+  c.content_fig_svg AS figure_svg,
+  c.has_figure_image,
+  c.content_fig_mode AS figure_mode,
+  COALESCE(CASE WHEN c.pq_matched AND jsonb_array_length(c.pq_parts) > 0 THEN c.pq_parts WHEN c.pool_valid THEN c.q_parts END, '[]'::jsonb) AS parts,
+  COALESCE(CASE WHEN c.pq_matched AND jsonb_array_length(c.pq_options_json) > 0 THEN c.pq_options_json WHEN c.pool_valid THEN c.q_options_json END, '[]'::jsonb) AS options_json,
+  COALESCE(CASE WHEN c.pq_matched AND jsonb_array_length(c.pq_structured_options) > 0 THEN c.pq_structured_options WHEN c.pool_valid THEN c.q_structured_options END, '[]'::jsonb) AS structured_options,
+  COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_option_layout <> 'auto' THEN c.pq_option_layout WHEN c.pool_valid THEN c.q_option_layout WHEN c.pq_matched THEN c.pq_option_layout END, ''), 'auto') AS option_layout,
+  COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_figure_kind <> 'none' THEN c.pq_figure_kind WHEN c.pool_valid THEN c.q_figure_kind WHEN c.pq_matched THEN c.pq_figure_kind END, ''), 'none') AS figure_kind,
+  COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_answer_source <> 'none' THEN c.pq_answer_source WHEN c.pool_valid THEN c.q_answer_source WHEN c.pq_matched THEN c.pq_answer_source END, ''), 'none') AS answer_source,
+  c.can_view_batch_result,
+  c.has_slice_evidence,
+  c.answer_slice_key,
+  c.qr_updated_at,
+  c.favorite,
+  c.mastered,
+  COALESCE(c.corrections, '[]'::jsonb),
+  c.show_answers,
+  (c.qr_id IS NOT NULL AND c.sub_id IS NOT NULL AND c.batch_id IS NOT NULL) AS has_source,
+  c.class_id,
+  c.class_name,
+  c.asgn_id,
+  c.asgn_title,
+  c.batch_title,
+  c.qr_id,
+  c.question_no,
+  c.qr_page,
+  c.created_at,
+  c.updated_at
+FROM content c
+ORDER BY c.updated_at DESC, c.id COLLATE "C" ASC`
+
+// queryStudentMistakes executes the 6-CTE SQL pushdown query matching packages/db/src/index.ts:studentMistakes.
+func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistakeQueryFilter) ([]StudentMistakeView, error) {
+	if filter.HasIDs && len(filter.IDs) == 0 {
 		return []StudentMistakeView{}, nil
 	}
-	var resIDs, qIDs, pqIDs []string
-	for _, m := range rows {
-		resIDs = append(resIDs, deref(m.QuestionResultID))
-		qIDs = append(qIDs, deref(m.QuestionID))
-		pqIDs = append(pqIDs, deref(m.PaperQuestionID))
+	args := []any{filter.StudentID}
+	param := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	where := []string{"m.owner_id = $1"}
+	if filter.HasFavorite {
+		where = append(where, "m.favorite = "+param(filter.Favorite))
+	}
+	if filter.HasCorrected {
+		where = append(where, "(jsonb_array_length(m.corrections) > 0) = "+param(filter.Corrected))
+	}
+	if filter.HasIDs {
+		where = append(where, "m.id = ANY("+param(uniqueStrings(filter.IDs))+"::text[])")
+	}
+	if filter.MistakeID != "" {
+		where = append(where, "m.id = "+param(filter.MistakeID))
+	}
+	if filter.QuestionResultID != "" {
+		p := param(filter.QuestionResultID)
+		where = append(where, "(m.question_result_id = "+p+" OR m.history_result_ids @> jsonb_build_array("+p+"::text))")
 	}
 
-	qrByID := make(map[string]sqlcgen.ListQuestionResultsBySubmissionRow)
-	subByID := make(map[string]sqlcgen.ListSubmissionsByIDsRow)
-	batchByID := make(map[string]sqlcgen.ListBatchesByIDsRow)
-	asgnByBatchID := make(map[string]sqlcgen.Assignment)
-	clsByID := make(map[string]sqlcgen.Class)
-	myAsByAsgnID := make(map[string]sqlcgen.AssignmentSubmission)
-	paperByID := make(map[string]sqlcgen.ListPapersByIDsRow)
-	pqByID := make(map[string]sqlcgen.ListPaperQuestionsLiteByIDsRow)
-	poolByID := make(map[string]sqlcgen.ListPoolQuestionsLiteByIDsRow)
+	sqlStr := strings.Replace(studentMistakes6CTEBaseSQL, "__WHERE_CLAUSE__", strings.Join(where, " AND "), 1)
+	rows, err := s.pool.Query(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 
-	if uRes := uniqueStrings(resIDs); len(uRes) > 0 {
-		rawQRs, err := s.q.ListQuestionResultsByIDs(ctx, uRes)
-		if err != nil {
+	out := []StudentMistakeView{}
+	for rows.Next() {
+		var (
+			id, title, stem, wrongLatex, baseAnal, fbComment string
+			figMode, optLayout, figKind, ansSrc              string
+			qID, figSvg, sliceKey                            *string
+			clsID, clsName, asgnID, asgnTitle, batchTitle    *string
+			qrID, qNo                                        *string
+			attemptCnt                                       int32
+			qrPage                                           *int32
+			hasFigImg, canViewRes, hasSliceEv, fav, mast     bool
+			showAnswers, hasSource                           bool
+			fbDraftQs, rawParts, rawOpts, rawStruct, rawCorr []byte
+			qrUpdatedAt                                      *time.Time
+			createdAt, updatedAt                             time.Time
+		)
+		if err := rows.Scan(
+			&id, &qID, &attemptCnt, &title, &stem, &wrongLatex,
+			&baseAnal, &fbDraftQs, &fbComment, &figSvg, &hasFigImg, &figMode,
+			&rawParts, &rawOpts, &rawStruct, &optLayout, &figKind, &ansSrc,
+			&canViewRes, &hasSliceEv, &sliceKey, &qrUpdatedAt,
+			&fav, &mast, &rawCorr, &showAnswers, &hasSource,
+			&clsID, &clsName, &asgnID, &asgnTitle, &batchTitle, &qrID, &qNo, &qrPage,
+			&createdAt, &updatedAt,
+		); err != nil {
 			return nil, err
 		}
-		conv := make([]sqlcgen.ListQuestionResultsBySubmissionRow, len(rawQRs))
-		for i, r := range rawQRs {
-			conv[i] = sqlcgen.ListQuestionResultsBySubmissionRow(r)
-		}
-		qrs, err := withHistoricalIDs(ctx, s.q, conv)
-		if err != nil {
-			return nil, err
-		}
-		var subIDs []string
-		for _, qr := range qrs {
-			qrByID[qr.ID] = qr
-			subIDs = append(subIDs, qr.SubmissionID)
-			pqIDs = append(pqIDs, firstNonEmpty(deref(qr.PaperQuestionID), deref(qr.PaperItemID)))
-			qIDs = append(qIDs, deref(qr.QuestionID))
-		}
-		if uSubs := uniqueStrings(subIDs); len(uSubs) > 0 {
-			subs, sErr := s.q.ListSubmissionsByIDs(ctx, uSubs)
-			if sErr != nil {
-				return nil, sErr
-			}
-			var batchIDs []string
-			for _, sub := range subs {
-				if deref(sub.StudentID) == studentID {
-					subByID[sub.ID] = sub
-					batchIDs = append(batchIDs, sub.BatchID)
-				}
-			}
-			if uBatches := uniqueStrings(batchIDs); len(uBatches) > 0 {
-				batches, bErr := s.q.ListBatchesByIDs(ctx, uBatches)
-				if bErr != nil {
-					return nil, bErr
-				}
-				var paperIDs []string
-				for _, b := range batches {
-					batchByID[b.ID] = b
-					paperIDs = append(paperIDs, deref(b.PaperID))
-				}
-				if up := uniqueStrings(paperIDs); len(up) > 0 {
-					papersRows, pErr := s.q.ListPapersByIDs(ctx, up)
-					if pErr != nil {
-						return nil, pErr
-					}
-					for _, p := range papersRows {
-						paperByID[p.ID] = p
-					}
-				}
-				asgns, aErr := s.q.ListAssignmentsByBatchIDs(ctx, uBatches)
-				if aErr != nil {
-					return nil, aErr
-				}
-				var clsIDs, asgnIDs []string
-				for _, a := range asgns {
-					asgnByBatchID[a.BatchID] = a
-					clsIDs = append(clsIDs, a.ClassID)
-					asgnIDs = append(asgnIDs, a.ID)
-				}
-				if uc := uniqueStrings(clsIDs); len(uc) > 0 {
-					classes, cErr := s.q.ListClassesByIDs(ctx, uc)
-					if cErr != nil {
-						return nil, cErr
-					}
-					for _, c := range classes {
-						clsByID[c.ID] = c
-					}
-				}
-				if ua := uniqueStrings(asgnIDs); len(ua) > 0 {
-					myAs, mErr := s.q.ListStudentAssignmentSubmissions(ctx, sqlcgen.ListStudentAssignmentSubmissionsParams{
-						StudentID: studentID, Column2: ua,
-					})
-					if mErr != nil {
-						return nil, mErr
-					}
-					for _, as := range myAs {
-						myAsByAsgnID[as.AssignmentID] = as
-					}
-				}
-			}
-		}
-	}
 
-	if upq := uniqueStrings(pqIDs); len(upq) > 0 {
-		pqs, pErr := s.q.ListPaperQuestionsLiteByIDs(ctx, upq)
-		if pErr != nil {
-			return nil, pErr
-		}
-		for _, pq := range pqs {
-			pqByID[pq.ID] = pq
-			qIDs = append(qIDs, deref(pq.QuestionID))
-		}
-	}
-	if uq := uniqueStrings(qIDs); len(uq) > 0 {
-		pqs, pErr := s.q.ListPoolQuestionsLiteByIDs(ctx, uq)
-		if pErr != nil {
-			return nil, pErr
-		}
-		for _, pq := range pqs {
-			poolByID[pq.ID] = pq
-		}
-	}
-
-	out := make([]StudentMistakeView, 0, len(rows))
-	for _, m := range rows {
-		var qrPtr *sqlcgen.ListQuestionResultsBySubmissionRow
-		var subPtr *sqlcgen.ListSubmissionsByIDsRow
-		var batchPtr *sqlcgen.ListBatchesByIDsRow
-		if m.QuestionResultID != nil {
-			if qr, ok := qrByID[*m.QuestionResultID]; ok {
-				qrCopy := qr
-				qrPtr = &qrCopy
-				if sub, sOK := subByID[qr.SubmissionID]; sOK {
-					subCopy := sub
-					subPtr = &subCopy
-					if b, bOK := batchByID[sub.BatchID]; bOK {
-						bCopy := b
-						batchPtr = &bCopy
-					}
-				}
-			}
-		}
-
-		pqID := deref(m.PaperQuestionID)
-		if pqID == "" && qrPtr != nil {
-			pqID = firstNonEmpty(deref(qrPtr.PaperQuestionID), deref(qrPtr.PaperItemID))
-		}
-		var slotPtr *sqlcgen.ListPaperQuestionsLiteByIDsRow
-		if cand, ok := pqByID[pqID]; ok && batchPtr != nil && cand.OwnerID == batchPtr.OwnerID {
-			candCopy := cand
-			slotPtr = &candCopy
-		}
-		resQID := ""
-		if subPtr != nil && qrPtr != nil {
-			resQID = deref(qrPtr.QuestionID)
-		}
-		if resQID == "" {
-			resQID = deref(m.QuestionID)
-		}
-		if resQID == "" && slotPtr != nil {
-			resQID = deref(slotPtr.QuestionID)
-		}
-		pq := matchingSlot(strPtrOrNil(resQID), slotPtr)
-		var poolQ *sqlcgen.ListPoolQuestionsLiteByIDsRow
-		if orig, ok := poolByID[resQID]; ok && resQID != "" && (batchPtr == nil || orig.OwnerID == batchPtr.OwnerID) {
-			origCopy := orig
-			poolQ = &origCopy
-		}
-		var qrForHist *sqlcgen.ListQuestionResultsBySubmissionRow
-		if subPtr != nil {
-			qrForHist = qrPtr
-		}
-		content := historicalMistakeView(m, qrForHist, slotPtr, poolQ)
-
-		var asgnPtr *sqlcgen.Assignment
-		var myAsPtr *sqlcgen.AssignmentSubmission
-		var clsPtr *sqlcgen.Class
-		batchHasFormal := false
-		if batchPtr != nil {
-			if a, ok := asgnByBatchID[batchPtr.ID]; ok {
-				aCopy := a
-				asgnPtr = &aCopy
-				if myAs, mOK := myAsByAsgnID[a.ID]; mOK {
-					myAsCopy := myAs
-					myAsPtr = &myAsCopy
-				}
-				if c, cOK := clsByID[a.ClassID]; cOK {
-					cCopy := c
-					clsPtr = &cCopy
-				}
-			}
-			if batchPtr.PaperID != nil {
-				if p, pOK := paperByID[*batchPtr.PaperID]; pOK {
-					batchHasFormal = !isAutoDraftPaper(p.SourceKind, p.SourceFiles)
-				}
-			}
-		}
-
-		canViewBatchRes := qrPtr != nil && subPtr != nil && batchPtr != nil && batchPtr.Published &&
-			(asgnPtr == nil || (myAsPtr != nil && myAsPtr.State == "returned" && deref(myAsPtr.SubmissionID) == subPtr.ID))
-		isOrphanGraded := batchPtr == nil && (m.QuestionResultID != nil || m.PaperQuestionID != nil || m.QuestionID != nil)
-		showAnswers := !isOrphanGraded
-		if batchPtr != nil {
-			showAnswers = canViewBatchRes && batchPtr.ShowAnswers
-		}
-
-		resolvedAnalysis := ""
+		anal := ""
 		if showAnswers {
-			var pqAnal, poolAnal, dqAnal string
-			if pq != nil {
-				pqAnal = pq.AnalysisLatex
-			}
-			if poolQ != nil {
-				poolAnal = poolQ.AnalysisLatex
-			}
-			if batchPtr != nil && qrPtr != nil {
-				if ((pq == nil && pqID == "" && resQID == "") || (!batchHasFormal && pq != nil)) && len(batchPtr.DraftStandard) > 0 {
-					if ds := parseDraftStandard(batchPtr.DraftStandard); ds != nil && ds.Status == "ready" {
-						nNo := normalizeQuestionNo(qrPtr.QuestionNo)
-						for _, dq := range ds.Questions {
-							if normalizeQuestionNo(dq.No) == nNo {
-								dqAnal = dq.AnalysisLatex
-								break
-							}
+			anal = baseAnal
+			if anal == "" && len(fbDraftQs) > 0 && qNo != nil {
+				var dqs []draftStandardQ
+				if json.Unmarshal(fbDraftQs, &dqs) == nil {
+					nNo := normalizeQuestionNo(*qNo)
+					for _, dq := range dqs {
+						if normalizeQuestionNo(dq.No) == nNo && dq.AnalysisLatex != "" {
+							anal = dq.AnalysisLatex
+							break
 						}
 					}
 				}
-				resolvedAnalysis = firstNonEmpty(content.AnalysisLatex, pqAnal, poolAnal, dqAnal, qrPtr.Comment)
-			} else {
-				resolvedAnalysis = firstNonEmpty(content.AnalysisLatex, poolAnal)
 			}
+			if anal == "" {
+				anal = fbComment
+			}
+		}
+
+		var sliceURL *string
+		if canViewRes && hasSliceEv && qrID != nil && *qrID != "" {
+			ver := deref(sliceKey)
+			if ver == "" && qrUpdatedAt != nil {
+				ver = formatTime(*qrUpdatedAt)
+			}
+			u := "/api/results/" + url.PathEscape(*qrID) + "/slice"
+			if ver != "" {
+				u += "?v=" + url.QueryEscape(ver)
+			}
+			sliceURL = &u
 		}
 
 		var src *StudentMistakeSource
-		if qrPtr != nil && subPtr != nil && batchPtr != nil {
-			var clsID, asgnID *string
-			clsName, asgnTitle := "", batchPtr.Title
-			if clsPtr != nil {
-				idCopy := clsPtr.ID
-				clsID, clsName = &idCopy, clsPtr.Name
+		if hasSource && qrID != nil && *qrID != "" {
+			aTitle := deref(batchTitle)
+			if asgnTitle != nil {
+				aTitle = *asgnTitle
 			}
-			if asgnPtr != nil {
-				idCopy := asgnPtr.ID
-				asgnID, asgnTitle = &idCopy, asgnPtr.Title
+			var pageOut *int32
+			if qrPage != nil && *qrPage >= 1 {
+				pv := *qrPage
+				pageOut = &pv
 			}
-			var pagePtr *int32
-			if qrPtr.Page >= 1 {
-				p := qrPtr.Page
-				pagePtr = &p
-			}
-			qrIDCopy := qrPtr.ID
+			qidCopy := *qrID
 			src = &StudentMistakeSource{
-				ClassID: clsID, ClassName: clsName, AssignmentID: asgnID,
-				AssignmentTitle: asgnTitle, QuestionResultID: &qrIDCopy,
-				QuestionNo: qrPtr.QuestionNo, Page: pagePtr, ShowAnswers: showAnswers,
+				ClassID: clsID, ClassName: deref(clsName), AssignmentID: asgnID,
+				AssignmentTitle: aTitle, QuestionResultID: &qidCopy,
+				QuestionNo: deref(qNo), Page: pageOut, ShowAnswers: showAnswers,
 			}
 		}
 
-		rawParts, opts, structOpts, optLayout, figKind, ansSrc := pickQuestionDisplayFields(pq, poolQ)
-		var sliceURL *string
-		if canViewBatchRes && qrPtr != nil {
-			sliceURL = buildAnswerSliceURL(*qrPtr)
-		}
-		rawCorrs := parseCorrections(m.Corrections)
-		corrViews := make([]StudentCorrectionView, len(rawCorrs))
-		for i, c := range rawCorrs {
+		corrs := parseCorrections(rawCorr)
+		corrViews := make([]StudentCorrectionView, len(corrs))
+		for i, c := range corrs {
 			corrViews[i] = StudentCorrectionView{
 				Index: i, CreatedAt: c.CreatedAt, Answer: c.Answer, Note: c.Note,
 				HasImage: deref(c.ImageKey) != "", ImageMime: c.ImageMime, AiReview: c.AiReview,
 			}
 		}
-		var mm *MistakeMatchMeta
-		if metaByID != nil {
-			mm = metaByID[m.ID]
-		}
+
 		out = append(out, StudentMistakeView{
-			ID: m.ID, QuestionID: strPtrOrNil(resQID), AttemptCount: max(int32(1), m.AttemptCount),
-			Title: m.Title, StemLatex: content.StemLatex, StudentWrongLatex: m.StudentWrongLatex,
-			AnalysisLatex: resolvedAnalysis, FigureSvg: content.FigureSvg,
-			HasFigureImage: deref(content.FigureImageKey) != "", FigureMode: content.FigureMode,
-			Parts: sanitizePartsForStudent(rawParts, showAnswers), OptionsJson: opts,
-			StructuredOptions: structOpts, OptionLayout: optLayout, FigureKind: figKind,
-			AnswerSource: ansSrc, AnswerSliceURL: sliceURL, Favorite: m.Favorite, Mastered: m.Mastered,
-			CorrectionCount: len(rawCorrs), Corrected: len(rawCorrs) > 0, Corrections: corrViews,
-			Source: src, MatchMeta: mm, CreatedAt: formatTime(m.CreatedAt), UpdatedAt: formatTime(m.UpdatedAt),
+			ID: id, QuestionID: qID, AttemptCount: max(int32(1), attemptCnt),
+			Title: title, StemLatex: stem, StudentWrongLatex: wrongLatex,
+			AnalysisLatex: anal, FigureSvg: figSvg, HasFigureImage: hasFigImg, FigureMode: figMode,
+			Parts: sanitizePartsForStudent(rawParts, showAnswers), OptionsJson: nonEmptyJSONArray(rawOpts),
+			StructuredOptions: nonEmptyJSONArray(rawStruct), OptionLayout: optLayout,
+			FigureKind: figKind, AnswerSource: ansSrc, AnswerSliceURL: sliceURL,
+			Favorite: fav, Mastered: mast, CorrectionCount: len(corrs), Corrected: len(corrs) > 0,
+			Corrections: corrViews, Source: src,
+			CreatedAt: formatTime(createdAt), UpdatedAt: formatTime(updatedAt),
 		})
 	}
-	return out, nil
+	return out, rows.Err()
 }

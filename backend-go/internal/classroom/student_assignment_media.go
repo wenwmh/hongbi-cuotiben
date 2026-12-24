@@ -1,6 +1,7 @@
 package classroom
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -114,7 +115,11 @@ func (s *Service) handleStudentGetResultFigure(w http.ResponseWriter, r *http.Re
 	slotID := firstNonEmpty(deref(qr.PaperQuestionID), deref(qr.PaperItemID))
 	var slotPtr *sqlcgen.ListPaperQuestionsLiteByIDsRow
 	if slotID != "" {
-		if pqs, pErr := s.q.ListPaperQuestionsLiteByIDs(r.Context(), []string{slotID}); pErr == nil && len(pqs) > 0 && pqs[0].PaperID == deref(batch.PaperID) {
+		pqs, pErr := s.q.ListPaperQuestionsLiteByIDs(r.Context(), []string{slotID})
+		if pErr != nil {
+			return pErr
+		}
+		if len(pqs) > 0 && pqs[0].PaperID == deref(batch.PaperID) {
 			v := pqs[0]
 			slotPtr = &v
 		}
@@ -129,7 +134,11 @@ func (s *Service) handleStudentGetResultFigure(w http.ResponseWriter, r *http.Re
 		figKey = deref(pq.FigureImageKey)
 	}
 	if figKey == "" && qid != "" {
-		if pqs, pErr := s.q.ListPoolQuestionsLiteByIDs(r.Context(), []string{qid}); pErr == nil && len(pqs) > 0 && pqs[0].OwnerID == batch.OwnerID {
+		pqs, pErr := s.q.ListPoolQuestionsLiteByIDs(r.Context(), []string{qid})
+		if pErr != nil {
+			return pErr
+		}
+		if len(pqs) > 0 && pqs[0].OwnerID == batch.OwnerID {
 			figKey = deref(pqs[0].FigureImageKey)
 		}
 	}
@@ -209,9 +218,13 @@ func (s *Service) handleStudentGetPage(w http.ResponseWriter, r *http.Request) e
 
 	setID := firstNonEmpty(deref(sub.RenderedPageSetID), sub.ID)
 	key := fmt.Sprintf("pages/submission/%s/p-%d-%s.jpg", setID, pageNum, resMode)
-	if dp, dpErr := s.q.GetSubmissionDocumentPage(r.Context(), sqlcgen.GetSubmissionDocumentPageParams{
+	dp, dpErr := s.q.GetSubmissionDocumentPage(r.Context(), sqlcgen.GetSubmissionDocumentPageParams{
 		OwnerID: sub.ID, PageSetID: setID, PageIndex: int32(pageNum),
-	}); dpErr == nil {
+	})
+	if dpErr != nil && !db.IsNotFound(dpErr) {
+		return dpErr
+	}
+	if dpErr == nil {
 		if resMode == "full" && dp.FullImageKey != "" {
 			key = dp.FullImageKey
 		} else if resMode == "preview" && dp.PreviewImageKey != "" {
@@ -233,6 +246,38 @@ func (s *Service) handleStudentGetPage(w http.ResponseWriter, r *http.Request) e
 	return serveBinary(w, r, key, "image/jpeg", "private, no-store", "", data)
 }
 
+func (s *Service) verifyStudentExportVisibility(
+	ctx context.Context,
+	studentID, assignmentID, expectedSubID string,
+) (sqlcgen.Assignment, sqlcgen.GetBatchByIDRow, sqlcgen.AssignmentSubmission, error) {
+	asgn, err := s.requireStudentEnrollment(ctx, studentID, assignmentID)
+	if err != nil {
+		return sqlcgen.Assignment{}, sqlcgen.GetBatchByIDRow{}, sqlcgen.AssignmentSubmission{}, err
+	}
+	batch, err := s.q.GetBatchByID(ctx, asgn.BatchID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return sqlcgen.Assignment{}, sqlcgen.GetBatchByIDRow{}, sqlcgen.AssignmentSubmission{}, errNotFound("记录不存在")
+		}
+		return sqlcgen.Assignment{}, sqlcgen.GetBatchByIDRow{}, sqlcgen.AssignmentSubmission{}, err
+	}
+	as, err := s.q.GetAssignmentSubmissionByStudent(ctx, sqlcgen.GetAssignmentSubmissionByStudentParams{
+		AssignmentID: asgn.ID, StudentID: studentID,
+	})
+	if err != nil {
+		if db.IsNotFound(err) {
+			return sqlcgen.Assignment{}, sqlcgen.GetBatchByIDRow{}, sqlcgen.AssignmentSubmission{}, errNotFound("记录不存在")
+		}
+		return sqlcgen.Assignment{}, sqlcgen.GetBatchByIDRow{}, sqlcgen.AssignmentSubmission{}, err
+	}
+	if !batch.Published || as.State != "returned" || as.SubmissionID == nil ||
+		(expectedSubID != "" && *as.SubmissionID != expectedSubID) {
+		return sqlcgen.Assignment{}, sqlcgen.GetBatchByIDRow{}, sqlcgen.AssignmentSubmission{},
+			errConflict("作业尚未发还或暂未开放成绩查看，暂不可导出批注卷")
+	}
+	return asgn, batch, as, nil
+}
+
 func (s *Service) handleStudentExportPDF(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireStudent(r)
 	if err != nil {
@@ -246,28 +291,13 @@ func (s *Service) handleStudentExportPDF(w http.ResponseWriter, r *http.Request)
 	if mode != "compact" && mode != "detailed" {
 		return errBadRequest("数据校验失败")
 	}
-	asgn, err := s.requireStudentEnrollment(r.Context(), actor.ID, aid)
+	if ok, retry := s.pdfExportLimiter.take("pdf-exp:" + actor.ID); !ok {
+		return errTooMany("导出请求过于频繁，请稍后重试", retry)
+	}
+
+	_, batch, as, err := s.verifyStudentExportVisibility(r.Context(), actor.ID, aid, "")
 	if err != nil {
 		return err
-	}
-	batch, err := s.q.GetBatchByID(r.Context(), asgn.BatchID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
-		}
-		return err
-	}
-	as, err := s.q.GetAssignmentSubmissionByStudent(r.Context(), sqlcgen.GetAssignmentSubmissionByStudentParams{
-		AssignmentID: asgn.ID, StudentID: actor.ID,
-	})
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
-		}
-		return err
-	}
-	if !batch.Published || as.State != "returned" || as.SubmissionID == nil {
-		return errForbidden("作业尚未发还或暂未开放成绩查看，暂不可导出批注卷")
 	}
 	sub, err := s.q.GetSubmissionByID(r.Context(), *as.SubmissionID)
 	if err != nil {
@@ -279,6 +309,7 @@ func (s *Service) handleStudentExportPDF(w http.ResponseWriter, r *http.Request)
 	if deref(sub.StudentID) != actor.ID || sub.BatchID != batch.ID {
 		return errForbidden("没有权限")
 	}
+
 	// Anti-leak redline: force mode="compact" whenever batch.ShowAnswers == false!
 	effectiveMode := mode
 	if !batch.ShowAnswers {
@@ -288,7 +319,24 @@ func (s *Service) handleStudentExportPDF(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return err
 	}
-	disp := buildContentDisposition("attachment", firstNonEmpty(asgn.Title, batch.Title)+"-"+sub.Label+"-批注卷.pdf", "graded.pdf")
+
+	// Post-render TOCTOU guard: re-verify published && returned && showAnswers before streaming bytes!
+	liveAsgn, liveBatch, _, err := s.verifyStudentExportVisibility(r.Context(), actor.ID, aid, sub.ID)
+	if err != nil {
+		return err
+	}
+	if effectiveMode == "detailed" && !liveBatch.ShowAnswers {
+		pdfBytes, err = s.exportSubmissionPDF(r.Context(), sub.ID, "compact")
+		if err != nil {
+			return err
+		}
+		liveAsgn, liveBatch, _, err = s.verifyStudentExportVisibility(r.Context(), actor.ID, aid, sub.ID)
+		if err != nil {
+			return err
+		}
+	}
+
+	disp := buildContentDisposition("attachment", firstNonEmpty(liveAsgn.Title, liveBatch.Title)+"-"+sub.Label+"-批注卷.pdf", "graded.pdf")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Disposition", disp)

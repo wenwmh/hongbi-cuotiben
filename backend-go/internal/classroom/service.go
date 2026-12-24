@@ -1,16 +1,15 @@
 package classroom
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -81,6 +80,9 @@ func errPayloadTooLarge(msg string) error {
 func errUnsupportedMedia(msg string) error {
 	return &StatusError{Status: http.StatusUnsupportedMediaType, Message: msg}
 }
+func errServiceUnavailable(msg string) error {
+	return &StatusError{Status: http.StatusServiceUnavailable, Message: msg, RetryAfterSec: 3}
+}
 
 // Bridge decouples classroom handlers from httpx internals without touching server.go.
 type Bridge interface {
@@ -98,27 +100,37 @@ type Bridge interface {
 
 // Deps groups dependencies for the classroom service.
 type Deps struct {
-	Pool       *pgxpool.Pool
-	Store      storage.Store
-	Bridge     Bridge
-	PyToolsURL string
-	PyToolsUDS string
-	Logger     *slog.Logger
-	NowFunc    func() time.Time
+	Pool                 *pgxpool.Pool
+	Store                storage.Store
+	Bridge               Bridge
+	PyToolsURL           string
+	PyToolsUDS           string
+	Logger               *slog.Logger
+	NowFunc              func() time.Time
+	UploadLimiter        *assets.UploadConcurrencyLimiter
+	MultipartIdleTimeout time.Duration
+	PDFMaxConcurrent     int
+	OnInvalidateUndo     func(resultIDs []string)
 }
 
 // Service implements Milestone 3-C classes, assignments, and student H5 portal routes.
 type Service struct {
-	pool              *pgxpool.Pool
-	q                 *sqlcgen.Queries
-	store             storage.Store
-	bridge            Bridge
-	riverClient       *river.Client[pgx.Tx]
-	pdfClient         *pdfClient
-	logger            *slog.Logger
-	nowFn             func() time.Time
-	joinIPFailLimiter *fixedWindowLimiter
-	joinUserLimiter   *fixedWindowLimiter
+	pool                 *pgxpool.Pool
+	q                    *sqlcgen.Queries
+	store                storage.Store
+	bridge               Bridge
+	riverClient          *river.Client[pgx.Tx]
+	pdfClient            *pdfClient
+	logger               *slog.Logger
+	nowFn                func() time.Time
+	uploadLimiter        *assets.UploadConcurrencyLimiter
+	multipartIdleTimeout time.Duration
+	joinIPFailLimiter    *fixedWindowLimiter
+	joinUserLimiter      *fixedWindowLimiter
+	pdfExportLimiter     *fixedWindowLimiter
+	pdfFlights           *pdfFlightGroup
+	hookMu               sync.RWMutex
+	OnInvalidateUndo     func(resultIDs []string)
 }
 
 // NewService constructs a configured classroom Service.
@@ -138,22 +150,99 @@ func NewService(deps Deps) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("classroom: init insert-only river client: %w", err)
 	}
-	pc, err := newPDFClient(deps.PyToolsURL, deps.PyToolsUDS)
+	pc, err := newPDFClient(deps.PyToolsURL, deps.PyToolsUDS, deps.PDFMaxConcurrent)
 	if err != nil {
 		return nil, fmt.Errorf("classroom: init pdf client: %w", err)
 	}
+	upLim := deps.UploadLimiter
+	if upLim == nil {
+		upLim = assets.NewUploadConcurrencyLimiter(10, 24, 15*time.Second)
+	}
+	idleTO := deps.MultipartIdleTimeout
+	if idleTO <= 0 {
+		idleTO = multipartIdleTimeout
+	}
 	return &Service{
-		pool:              deps.Pool,
-		q:                 sqlcgen.New(deps.Pool),
-		store:             deps.Store,
-		bridge:            deps.Bridge,
-		riverClient:       rc,
-		pdfClient:         pc,
-		logger:            logger,
-		nowFn:             nowFn,
-		joinIPFailLimiter: newFixedWindowLimiter(30, time.Minute, nowFn),
-		joinUserLimiter:   newFixedWindowLimiter(8, time.Minute, nowFn),
+		pool:                 deps.Pool,
+		q:                    sqlcgen.New(deps.Pool),
+		store:                deps.Store,
+		bridge:               deps.Bridge,
+		riverClient:          rc,
+		pdfClient:            pc,
+		logger:               logger,
+		nowFn:                nowFn,
+		uploadLimiter:        upLim,
+		multipartIdleTimeout: idleTO,
+		joinIPFailLimiter:    newFixedWindowLimiter(30, time.Minute, nowFn),
+		joinUserLimiter:      newFixedWindowLimiter(8, time.Minute, nowFn),
+		pdfExportLimiter:     newFixedWindowLimiter(20, time.Minute, nowFn),
+		pdfFlights:           newPDFFlightGroup(),
+		OnInvalidateUndo:     deps.OnInvalidateUndo,
 	}, nil
+}
+
+// SetOnInvalidateUndo updates the optional undo-cache invalidation callback in a thread-safe manner.
+func (s *Service) SetOnInvalidateUndo(fn func(resultIDs []string)) {
+	s.hookMu.Lock()
+	s.OnInvalidateUndo = fn
+	s.hookMu.Unlock()
+}
+
+// SetUploadConfig overrides upload concurrency limiter or idle timeout (used for deterministic testing).
+func (s *Service) SetUploadConfig(lim *assets.UploadConcurrencyLimiter, idleTimeout time.Duration) {
+	s.hookMu.Lock()
+	if lim != nil {
+		s.uploadLimiter = lim
+	}
+	if idleTimeout > 0 {
+		s.multipartIdleTimeout = idleTimeout
+	}
+	s.hookMu.Unlock()
+}
+
+func (s *Service) notifyInvalidateUndo(resultIDs []string) {
+	ids := uniqueStrings(resultIDs)
+	if len(ids) == 0 {
+		return
+	}
+	s.hookMu.RLock()
+	fn := s.OnInvalidateUndo
+	s.hookMu.RUnlock()
+	if fn != nil {
+		fn(ids)
+	}
+}
+
+func (s *Service) acquireUploadSlot(ctx context.Context, userID string) (func(), error) {
+	s.hookMu.RLock()
+	lim := s.uploadLimiter
+	s.hookMu.RUnlock()
+	if lim == nil {
+		return func() {}, nil
+	}
+	rel, err := lim.Acquire(ctx, userID)
+	if err != nil {
+		var ase *assets.StatusError
+		if errors.As(err, &ase) {
+			retrySec := 0
+			if ase.Status == http.StatusTooManyRequests || ase.Status == http.StatusServiceUnavailable {
+				retrySec = 3
+			}
+			return nil, &StatusError{Status: ase.Status, Message: ase.Message, RetryAfterSec: retrySec}
+		}
+		return nil, err
+	}
+	return rel, nil
+}
+
+func (s *Service) currentMultipartIdleTimeout() time.Duration {
+	s.hookMu.RLock()
+	to := s.multipartIdleTimeout
+	s.hookMu.RUnlock()
+	if to <= 0 {
+		return multipartIdleTimeout
+	}
+	return to
 }
 
 // RegisterRoutes mounts all 30 M3-C routes (+ 6 HEAD media routes = 36 chi registrations) onto /api.
@@ -243,74 +332,4 @@ func utf16Len(s string) (int, bool) {
 func validateSafeText(s string, minUnits, maxUnits int) bool {
 	u, ok := utf16Len(s)
 	return ok && u >= minUnits && u <= maxUnits
-}
-
-func buildContentDisposition(disposition, filename, asciiFallback string) string {
-	safeFallback := strings.Map(func(r rune) rune {
-		if r == '\r' || r == '\n' || r == '"' || r == '\\' || r < 0x20 || r > 0x7e {
-			return '_'
-		}
-		return r
-	}, asciiFallback)
-	safeFallback = strings.TrimSpace(safeFallback)
-	if safeFallback == "" {
-		safeFallback = "download"
-	}
-	var b strings.Builder
-	for _, r := range filename {
-		if r <= 0x1f || strings.ContainsRune(`/\:*?"<>|`, r) {
-			b.WriteByte('_')
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	cleaned := strings.Join(strings.Fields(b.String()), " ")
-	runes := []rune(cleaned)
-	if len(runes) > 120 {
-		cleaned = string(runes[:120])
-	}
-	if cleaned == "" {
-		cleaned = safeFallback
-	}
-	encoded := url.PathEscape(cleaned)
-	encoded = strings.NewReplacer("!", "%21", "'", "%27", "(", "%28", ")", "%29", "*", "%2A").Replace(encoded)
-	return fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disposition, safeFallback, encoded)
-}
-
-func serveBinary(w http.ResponseWriter, r *http.Request, key, mimeType, cacheControl, disposition string, data []byte) error {
-	etag := assets.ComputeETag(key, len(data))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if cacheControl != "" {
-		w.Header().Set("Cache-Control", cacheControl)
-	}
-	w.Header().Set("Vary", "Cookie")
-	w.Header().Set("ETag", etag)
-	if disposition != "" {
-		w.Header().Set("Content-Disposition", disposition)
-	}
-	if assets.MatchesIfNoneMatch(r.Header.Get("If-None-Match"), etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return nil
-	}
-	w.Header().Set("Content-Type", mimeType)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return nil
-	}
-	_, _ = w.Write(data)
-	return nil
-}
-
-func mustJSON(v any) []byte {
-	b, _ := json.Marshal(v)
-	return b
-}
-
-func nonEmptyJSONArray(raw []byte) json.RawMessage {
-	t := bytes.TrimSpace(raw)
-	if len(t) < 2 || t[0] != '[' || t[len(t)-1] != ']' {
-		return json.RawMessage("[]")
-	}
-	return json.RawMessage(t)
 }

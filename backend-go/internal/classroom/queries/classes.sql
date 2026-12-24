@@ -103,6 +103,7 @@ WHERE username = ANY($1::text[]);
 -- name: InsertStudentUser :one
 INSERT INTO users (id, username, role, password_hash, auth_version, disabled, prefs, created_at)
 VALUES ($1, $2, 'student', $3, 1, false, '{}'::jsonb, $4)
+ON CONFLICT (username) DO NOTHING
 RETURNING id, username, role, auth_version, disabled, prefs, created_at;
 
 -- name: ListActiveProvidersWithOwner :many

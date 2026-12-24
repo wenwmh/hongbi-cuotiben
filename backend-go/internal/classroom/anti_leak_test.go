@@ -56,9 +56,9 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 			rubric, created_at, updated_at
 		) VALUES (
 			'pool-q1', 'teacher-1', 'verified', '数学', 'written', 10, '求函数 $f(x)=x^2-4x$ 极值',
-			'[{"id":"p1","no":"(1)","stemLatex":"求导","maxScore":5,"answerLatex":"2x-4","analysisLatex":"幂函数求导","rubric":[{"stepId":"rp1","step":"导数","points":5}]}]'::jsonb,
+			'[{"id":"p1","partNo":"(1)","stemLatex":"求导","maxScore":5,"answerLatex":"2x-4","analysisLatex":"幂函数求导","rubric":[{"id":"rp1","step":"导数","points":5}]}]'::jsonb,
 			'极小值 $-4$', '配方法得 $(x-2)^2-4$', 'official', $1, 'image',
-			'[{"stepId":"s1","step":"配方","points":5},{"stepId":"s2","step":"极值","points":5}]'::jsonb, $2, $2
+			'[{"id":"s1","step":"配方","points":5},{"id":"s2","step":"极值","points":5}]'::jsonb, $2, $2
 		)`, figKey, now)
 	if err != nil {
 		t.Fatalf("seed pool question: %v", err)
@@ -72,9 +72,9 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 			parts, answer_latex, analysis_latex, answer_source, figure_image_key, figure_mode, rubric, created_at, updated_at
 		) VALUES (
 			'pq-1', 'paper-1', 'teacher-1', 'pool-q1', 0, '1', 'written', 10, '求函数 $f(x)=x^2-4x$ 极值',
-			'[{"id":"p1","no":"(1)","stemLatex":"求导","maxScore":5,"answerLatex":"2x-4","analysisLatex":"幂函数求导","rubric":[{"stepId":"rp1","step":"导数","points":5}]}]'::jsonb,
+			'[{"id":"p1","partNo":"(1)","stemLatex":"求导","maxScore":5,"answerLatex":"2x-4","analysisLatex":"幂函数求导","rubric":[{"id":"rp1","step":"导数","points":5}]}]'::jsonb,
 			'极小值 $-4$', '配方法得 $(x-2)^2-4$', 'official', $2, 'image',
-			'[{"stepId":"s1","step":"配方","points":5},{"stepId":"s2","step":"极值","points":5}]'::jsonb, $1, $1
+			'[{"id":"s1","step":"配方","points":5},{"id":"s2","step":"极值","points":5}]'::jsonb, $1, $1
 		)`, now, figKey)
 
 	// Create assignment in clsA1 with showAnswers = false and 1 attachment.
@@ -126,15 +126,18 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 	if detBefore.Feedback != nil {
 		t.Fatalf("expected feedback == nil before return, got %+v", detBefore.Feedback)
 	}
-	for _, ep := range []struct{ method, url string }{
-		{http.MethodGet, "/api/student/assignments/" + asgn.ID + "/results/qr-a1/figure"},
-		{http.MethodHead, "/api/student/assignments/" + asgn.ID + "/results/qr-a1/figure"},
-		{http.MethodGet, "/api/student/assignments/" + asgn.ID + "/pages/1"},
-		{http.MethodHead, "/api/student/assignments/" + asgn.ID + "/pages/1"},
-		{http.MethodGet, "/api/student/assignments/" + asgn.ID + "/export.pdf?mode=detailed"},
+	for _, ep := range []struct {
+		method, url string
+		want        int
+	}{
+		{http.MethodGet, "/api/student/assignments/" + asgn.ID + "/results/qr-a1/figure", http.StatusForbidden},
+		{http.MethodHead, "/api/student/assignments/" + asgn.ID + "/results/qr-a1/figure", http.StatusForbidden},
+		{http.MethodGet, "/api/student/assignments/" + asgn.ID + "/pages/1", http.StatusForbidden},
+		{http.MethodHead, "/api/student/assignments/" + asgn.ID + "/pages/1", http.StatusForbidden},
+		{http.MethodGet, "/api/student/assignments/" + asgn.ID + "/export.pdf?mode=detailed", http.StatusConflict},
 	} {
-		if r := f.doJSON(ep.method, ep.url, nil, cStuA, nil); r.Code != http.StatusForbidden {
-			t.Fatalf("unreturned %s %s expected 403, got %d %s", ep.method, ep.url, r.Code, r.Body.String())
+		if r := f.doJSON(ep.method, ep.url, nil, cStuA, nil); r.Code != ep.want {
+			t.Fatalf("unreturned %s %s expected %d, got %d %s", ep.method, ep.url, ep.want, r.Code, r.Body.String())
 		}
 	}
 
@@ -199,13 +202,16 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 	if d := decodeRec[classroom.StudentAssignmentDetailView](t, f.doJSON(http.MethodGet, "/api/student/assignments/"+asgn.ID, nil, cStuA, nil)); d.Feedback != nil {
 		t.Fatalf("unpublished batch must hide feedback, got %+v", d.Feedback)
 	}
-	for _, url := range []string{
-		"/api/student/assignments/" + asgn.ID + "/results/qr-a1/figure",
-		"/api/student/assignments/" + asgn.ID + "/pages/1",
-		"/api/student/assignments/" + asgn.ID + "/export.pdf",
+	for _, tc := range []struct {
+		url  string
+		want int
+	}{
+		{"/api/student/assignments/" + asgn.ID + "/results/qr-a1/figure", http.StatusForbidden},
+		{"/api/student/assignments/" + asgn.ID + "/pages/1", http.StatusForbidden},
+		{"/api/student/assignments/" + asgn.ID + "/export.pdf", http.StatusConflict},
 	} {
-		if r := f.doJSON(http.MethodGet, url, nil, cStuA, nil); r.Code != http.StatusForbidden {
-			t.Fatalf("unpublished %s expected 403, got %d", url, r.Code)
+		if r := f.doJSON(http.MethodGet, tc.url, nil, cStuA, nil); r.Code != tc.want {
+			t.Fatalf("unpublished %s expected %d, got %d", tc.url, tc.want, r.Code)
 		}
 	}
 	if ms := decodeRec[[]classroom.StudentMistakeView](t, f.doJSON(http.MethodGet, "/api/student/mistakes", nil, cStuA, nil)); ms[0].AnswerSliceURL != nil {

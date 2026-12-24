@@ -677,7 +677,7 @@ SELECT
   (embedding IS NOT NULL)::boolean AS has_embedding,
   embedding_space, created_at, updated_at
 FROM mistakes
-WHERE owner_id = $1 AND question_result_id = ANY($2::text[])
+WHERE owner_id = $1 AND (question_result_id = ANY($2::text[]) OR history_result_ids ?| $2::text[])
 `
 
 type ListMistakesLiteByOwnerAndResultIDsParams struct {
@@ -1774,6 +1774,32 @@ func (q *Queries) LockSubmissionByID(ctx context.Context, id string) (LockSubmis
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const paperQuestionExistsByID = `-- name: PaperQuestionExistsByID :one
+SELECT EXISTS (
+  SELECT 1 FROM paper_questions WHERE id = $1
+)::boolean
+`
+
+func (q *Queries) PaperQuestionExistsByID(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, paperQuestionExistsByID, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const questionExistsByID = `-- name: QuestionExistsByID :one
+SELECT EXISTS (
+  SELECT 1 FROM questions WHERE id = $1
+)::boolean
+`
+
+func (q *Queries) QuestionExistsByID(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, questionExistsByID, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const updateQuestionUsageCount = `-- name: UpdateQuestionUsageCount :exec

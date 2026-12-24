@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -30,16 +29,18 @@ const (
 )
 
 type uploadFileJSON struct {
-	Name string `json:"name"`
-	Mime string `json:"mime"`
-	Data string `json:"data"`
+	Name optString `json:"name"`
+	Mime optString `json:"mime"`
+	Data optString `json:"data"`
 }
 
 type multipartUploadOpts struct {
-	StoragePrefix string
-	FileField     string
-	MinFiles      int
-	MaxFiles      int
+	StoragePrefix     string
+	FileField         string
+	AllowedFormFields map[string]bool
+	MinFiles          int
+	MaxFiles          int
+	IdleTimeout       time.Duration
 }
 
 type multipartUploadResult struct {
@@ -47,9 +48,18 @@ type multipartUploadResult struct {
 	Files  []SourceAsset
 }
 
+func isAllowedUploadMime(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "application/pdf", "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif":
+		return true
+	default:
+		return false
+	}
+}
+
 // streamClassroomMultipart streams multipart/form-data directly into storage.Store (<4 MiB RAM),
-// supporting MinFiles=0 (assignment attachments) or MinFiles=1 (student submissions), up to 20 files,
-// 50 MiB per PDF, 20 MiB per image, and 64 MiB per request. Rolls back stored keys on any error.
+// refreshing per-read idle deadlines via partDeadlineReader so >30s 50 MiB uploads never time out
+// while actively transferring bytes. Rolls back stored keys on any error.
 func streamClassroomMultipart(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -67,6 +77,10 @@ func streamClassroomMultipart(
 	if maxFiles <= 0 || maxFiles > maxClassroomFiles {
 		maxFiles = maxClassroomFiles
 	}
+	idleTimeout := opts.IdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = multipartIdleTimeout
+	}
 	maxTotal := assets.MaxTotalUploadBytes
 	if r.ContentLength > maxTotal+multipartFramingAllowance {
 		w.Header().Set("Connection", "close")
@@ -74,7 +88,11 @@ func streamClassroomMultipart(
 	}
 
 	rc := http.NewResponseController(w)
-	refresh := func() { _ = rc.SetReadDeadline(time.Now().Add(multipartIdleTimeout)) }
+	refresh := func() {
+		now := time.Now()
+		_ = rc.SetReadDeadline(now.Add(idleTimeout))
+		_ = rc.SetWriteDeadline(now.Add(idleTimeout + 60*time.Second))
+	}
 	refresh()
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxTotal+multipartFramingAllowance)
@@ -114,7 +132,18 @@ func streamClassroomMultipart(
 				cleanup()
 				return nil, errBadRequest("上传表单字段数量超出上限")
 			}
-			val, rerr := io.ReadAll(io.LimitReader(part, maxMultipartMetaBytes-totalFieldBytes+1))
+			if len(opts.AllowedFormFields) > 0 && !opts.AllowedFormFields[name] {
+				_ = part.Close()
+				cleanup()
+				return nil, errBadRequest("包含不支持的上传表单字段")
+			}
+			if _, dup := res.Fields[name]; dup {
+				_ = part.Close()
+				cleanup()
+				return nil, errBadRequest("上传表单存在重复字段")
+			}
+			dr := newPartDeadlineReader(part, rc, idleTimeout)
+			val, rerr := io.ReadAll(io.LimitReader(dr, maxMultipartMetaBytes-totalFieldBytes+1))
 			_ = part.Close()
 			if rerr != nil {
 				cleanup()
@@ -142,7 +171,7 @@ func streamClassroomMultipart(
 		}
 
 		fileSeq++
-		asset, perr := streamOneClassroomPart(r.Context(), w, part, rc, store, opts.StoragePrefix, fileSeq, maxTotal-totalFileBytes)
+		asset, perr := streamOneClassroomPart(r.Context(), w, part, rc, store, opts.StoragePrefix, fileSeq, maxTotal-totalFileBytes, idleTimeout)
 		_ = part.Close()
 		if perr != nil {
 			cleanup()
@@ -152,6 +181,7 @@ func streamClassroomMultipart(
 		totalFileBytes += asset.Bytes
 	}
 
+	_ = rc.SetWriteDeadline(time.Now().Add(180 * time.Second))
 	if len(res.Files) < opts.MinFiles {
 		cleanup()
 		return nil, errBadRequest("请至少上传 1 个有效文件")
@@ -168,10 +198,11 @@ func streamOneClassroomPart(
 	prefix string,
 	seq int,
 	remainingTotal int64,
+	idleTimeout time.Duration,
 ) (SourceAsset, error) {
-	_ = rc.SetReadDeadline(time.Now().Add(multipartIdleTimeout))
+	dr := newPartDeadlineReader(part, rc, idleTimeout)
 	head := make([]byte, assets.PDFHeaderScanBytes)
-	n, rerr := io.ReadFull(part, head)
+	n, rerr := io.ReadFull(dr, head)
 	if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
 		return SourceAsset{}, mapMultipartErr(w, rerr, false)
 	}
@@ -182,7 +213,7 @@ func streamOneClassroomPart(
 
 	detMime, trimmedHead, ok := assets.SniffAllowedUpload(head)
 	if !ok {
-		return SourceAsset{}, errUnsupportedMedia("不支持的文件格式，仅支持 PDF / PNG / JPEG / WebP / HEIC")
+		return SourceAsset{}, errBadRequest("不支持的文件格式，仅支持 PDF / PNG / JPEG / WebP / HEIC")
 	}
 	if decl := assets.IsExplicitNonGenericMime(part.Header.Get("Content-Type")); decl != "" {
 		declPDF := decl == "application/pdf" || decl == "application/x-pdf"
@@ -218,7 +249,7 @@ func streamOneClassroomPart(
 	}
 
 	hasher := sha256.New()
-	cr := &byteCountingReader{r: io.TeeReader(io.MultiReader(bytes.NewReader(trimmedHead), part), hasher)}
+	cr := &byteCountingReader{r: io.TeeReader(io.MultiReader(bytes.NewReader(trimmedHead), dr), hasher)}
 	if err := store.PutStream(ctx, key, cr, effLim); err != nil {
 		_ = store.Delete(context.Background(), key)
 		if errors.Is(err, storage.ErrByteBudget) {
@@ -240,77 +271,6 @@ func streamOneClassroomPart(
 	}, nil
 }
 
-func persistBase64Uploads(ctx context.Context, store storage.Store, prefix string, items []uploadFileJSON, minFiles, maxFiles int) ([]SourceAsset, error) {
-	if len(items) < minFiles || len(items) > maxFiles {
-		return nil, errBadRequest("数据校验失败")
-	}
-	if len(items) == 0 {
-		return []SourceAsset{}, nil
-	}
-	if store == nil {
-		return nil, errConflict("存储服务未配置")
-	}
-	out := make([]SourceAsset, 0, len(items))
-	cleanup := func() {
-		for _, a := range out {
-			_ = store.Delete(context.Background(), a.Key)
-		}
-	}
-	var totalBytes int64
-	for i, item := range items {
-		if !validateSafeText(strings.TrimSpace(item.Name), 1, 200) || strings.TrimSpace(item.Data) == "" {
-			cleanup()
-			return nil, errBadRequest("数据校验失败")
-		}
-		cleanB64 := strings.Map(func(r rune) rune {
-			if r == '\n' || r == '\r' || r == ' ' || r == '\t' {
-				return -1
-			}
-			return r
-		}, item.Data)
-		raw, err := base64.StdEncoding.DecodeString(cleanB64)
-		if err != nil || len(raw) == 0 {
-			cleanup()
-			return nil, errBadRequest("文件数据编码无效")
-		}
-		detMime, trimmed, ok := assets.SniffAllowedUpload(raw)
-		if !ok {
-			cleanup()
-			return nil, errBadRequest("不支持的文件格式，仅支持 PDF / PNG / JPEG / WebP / HEIC")
-		}
-		if decl := assets.IsExplicitNonGenericMime(item.Mime); decl != "" {
-			if (decl == "application/pdf") != (detMime == "application/pdf") {
-				cleanup()
-				return nil, errBadRequest("文件内容与 MIME 不匹配")
-			}
-		}
-		singleLim := assets.MaxImageSingleFileBytes
-		if detMime == "application/pdf" {
-			singleLim = assets.MaxPDFSingleFileBytes
-		}
-		if int64(len(trimmed)) > singleLim || totalBytes+int64(len(trimmed)) > assets.MaxTotalUploadBytes {
-			cleanup()
-			return nil, errPayloadTooLarge("上传文件超出大小限制（单个 PDF ≤ 50 MB，图片 ≤ 20 MB，单次总计 ≤ 64 MB）")
-		}
-		totalBytes += int64(len(trimmed))
-		ext := assets.DefaultExtForMime(detMime)
-		key := fmt.Sprintf("%s/%s.%s", strings.TrimRight(prefix, "/"), uuid.NewString(), ext)
-		if err := store.Put(ctx, key, trimmed); err != nil {
-			cleanup()
-			return nil, err
-		}
-		sum := sha256.Sum256(trimmed)
-		out = append(out, SourceAsset{
-			Key:    key,
-			Name:   assets.SanitizeFilename(item.Name, detMime, i+1),
-			Mime:   detMime,
-			Bytes:  int64(len(trimmed)),
-			SHA256: hex.EncodeToString(sum[:]),
-		})
-	}
-	return out, nil
-}
-
 func mapMultipartErr(w http.ResponseWriter, err error, badForm bool) error {
 	var maxErr *http.MaxBytesError
 	if errors.As(err, &maxErr) {
@@ -326,6 +286,32 @@ func mapMultipartErr(w http.ResponseWriter, err error, badForm bool) error {
 		return errBadRequest("上传表单格式无效")
 	}
 	return err
+}
+
+type partDeadlineReader struct {
+	r               io.Reader
+	rc              *http.ResponseController
+	idleTimeout     time.Duration
+	refreshInterval time.Duration
+	lastSet         time.Time
+}
+
+func newPartDeadlineReader(r io.Reader, rc *http.ResponseController, idleTimeout time.Duration) *partDeadlineReader {
+	interval := time.Second
+	if third := idleTimeout / 3; third > 0 && third < interval {
+		interval = third
+	}
+	return &partDeadlineReader{r: r, rc: rc, idleTimeout: idleTimeout, refreshInterval: interval}
+}
+
+func (d *partDeadlineReader) Read(p []byte) (int, error) {
+	now := time.Now()
+	if d.lastSet.IsZero() || now.Sub(d.lastSet) >= d.refreshInterval {
+		_ = d.rc.SetReadDeadline(now.Add(d.idleTimeout))
+		_ = d.rc.SetWriteDeadline(now.Add(d.idleTimeout + 60*time.Second))
+		d.lastSet = now
+	}
+	return d.r.Read(p)
 }
 
 type byteCountingReader struct {

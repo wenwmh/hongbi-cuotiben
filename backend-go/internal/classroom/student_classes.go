@@ -1,6 +1,7 @@
 package classroom
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -12,8 +13,10 @@ import (
 )
 
 type joinClassRequest struct {
-	ClassCode *string `json:"classCode"`
+	ClassCode optString `json:"classCode"`
 }
+
+var errLiveClassGone = errors.New("live class deleted")
 
 func (s *Service) handleStudentJoinClass(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireStudent(r)
@@ -24,10 +27,10 @@ func (s *Service) handleStudentJoinClass(w http.ResponseWriter, r *http.Request)
 	if err := s.bridge.DecodeStrictJSON(w, r, defaultJSONBodyLimit, &req); err != nil {
 		return err
 	}
-	if req.ClassCode == nil {
+	if !req.ClassCode.Set {
 		return errBadRequest("数据校验失败")
 	}
-	code := strings.TrimSpace(*req.ClassCode)
+	code := strings.TrimSpace(req.ClassCode.Value)
 	if !validClassCode.MatchString(code) {
 		return errBadRequest("数据校验失败")
 	}
@@ -49,51 +52,59 @@ func (s *Service) handleStudentJoinClass(w http.ResponseWriter, r *http.Request)
 		return err
 	}
 
-	tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	qtx := s.q.WithTx(tx)
+	resp, err := withTxRetry(r.Context(), func() (JoinClassResponse, error) {
+		tx, bErr := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if bErr != nil {
+			return JoinClassResponse{}, bErr
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
 
-	liveCls, err := qtx.GetClassByID(r.Context(), cls.ID)
+		liveCls, gErr := qtx.GetClassByID(r.Context(), cls.ID)
+		if gErr != nil {
+			if db.IsNotFound(gErr) {
+				return JoinClassResponse{}, errLiveClassGone
+			}
+			return JoinClassResponse{}, gErr
+		}
+		_, mErr := qtx.GetMembershipByClassAndStudent(r.Context(), sqlcgen.GetMembershipByClassAndStudentParams{
+			ClassID: liveCls.ID, StudentID: actor.ID,
+		})
+		if mErr == nil {
+			return JoinClassResponse{
+				Joined:        false,
+				AlreadyMember: true,
+				Class:         JoinClassSummary{ID: liveCls.ID, Name: liveCls.Name, Code: liveCls.Code},
+			}, nil
+		}
+		if !db.IsNotFound(mErr) {
+			return JoinClassResponse{}, mErr
+		}
+		if iErr := qtx.InsertMembership(r.Context(), sqlcgen.InsertMembershipParams{
+			ID:        uuid.NewString(),
+			ClassID:   liveCls.ID,
+			StudentID: actor.ID,
+			JoinedAt:  s.now(),
+		}); iErr != nil {
+			return JoinClassResponse{}, iErr
+		}
+		if cErr := tx.Commit(r.Context()); cErr != nil {
+			return JoinClassResponse{}, cErr
+		}
+		return JoinClassResponse{
+			Joined:        true,
+			AlreadyMember: false,
+			Class:         JoinClassSummary{ID: liveCls.ID, Name: liveCls.Name, Code: liveCls.Code},
+		}, nil
+	})
 	if err != nil {
-		if db.IsNotFound(err) {
+		if errors.Is(err, errLiveClassGone) {
 			s.joinIPFailLimiter.recordFailure(joinIPKey)
 			return errBadRequest("班级码无效，请核对后重试")
 		}
 		return err
 	}
-	_, mErr := qtx.GetMembershipByClassAndStudent(r.Context(), sqlcgen.GetMembershipByClassAndStudentParams{
-		ClassID: liveCls.ID, StudentID: actor.ID,
-	})
-	if mErr == nil {
-		s.bridge.WriteJSON(w, http.StatusOK, JoinClassResponse{
-			Joined:        false,
-			AlreadyMember: true,
-			Class:         JoinClassSummary{ID: liveCls.ID, Name: liveCls.Name, Code: liveCls.Code},
-		})
-		return nil
-	}
-	if !db.IsNotFound(mErr) {
-		return mErr
-	}
-	if err := qtx.InsertMembership(r.Context(), sqlcgen.InsertMembershipParams{
-		ID:        uuid.NewString(),
-		ClassID:   liveCls.ID,
-		StudentID: actor.ID,
-		JoinedAt:  s.now(),
-	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		return err
-	}
-	s.bridge.WriteJSON(w, http.StatusOK, JoinClassResponse{
-		Joined:        true,
-		AlreadyMember: false,
-		Class:         JoinClassSummary{ID: liveCls.ID, Name: liveCls.Name, Code: liveCls.Code},
-	})
+	s.bridge.WriteJSON(w, http.StatusOK, resp)
 	return nil
 }
 
