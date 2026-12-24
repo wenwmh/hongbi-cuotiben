@@ -151,8 +151,9 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 			}
 			effQID := qr.QuestionID
 			if effQID == nil && slotID != nil {
-				if pq, ok := pqByID[*slotID]; ok {
-					effQID = pq.QuestionID
+				if pq, ok := pqByID[*slotID]; ok && pq.QuestionID != "" {
+					qCopy := pq.QuestionID
+					effQID = &qCopy
 				}
 			}
 			k1 := normalizeQuestionNo(qr.QuestionNo)
@@ -244,7 +245,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 	var missingQIDs []string
 	for _, v := range rowsMap {
 		if v.questionID != nil && *v.questionID != "" {
-			if v.slotID == nil || derefStr(pqByID[*v.slotID].QuestionID) != *v.questionID {
+			if v.slotID == nil || pqByID[*v.slotID].QuestionID != *v.questionID {
 				missingQIDs = append(missingQIDs, *v.questionID)
 			}
 		}
@@ -273,7 +274,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		var matchedPQ *sqlcgen.ListPaperQuestionsByPaperIDRow
 		if v.slotID != nil {
 			if sl, ok := pqByID[*v.slotID]; ok {
-				if v.questionID == nil || (sl.QuestionID != nil && *sl.QuestionID == *v.questionID) {
+				if v.questionID == nil || sl.QuestionID == *v.questionID {
 					matchedPQ = &sl
 				}
 			}

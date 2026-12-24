@@ -62,7 +62,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		effQID = deref(byRes[0].QuestionID)
 	}
 	if effQID == "" && slotPtr != nil {
-		effQID = deref(slotPtr.QuestionID)
+		effQID = slotPtr.QuestionID
 	}
 
 	var candIDs []string
@@ -203,7 +203,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		origKP = parseStringSlice(poolPtr.KnowledgePoints)
 	}
 
-	isDraftPQ := (!p.BatchHasFormal && slotPtr != nil && (qr.QuestionID == nil || deref(slotPtr.QuestionID) == deref(qr.QuestionID))) ||
+	isDraftPQ := (!p.BatchHasFormal && slotPtr != nil && (qr.QuestionID == nil || slotPtr.QuestionID == deref(qr.QuestionID))) ||
 		(slotID == "" && (qr.QuestionID == nil || *qr.QuestionID == ""))
 	var croppedFigKey *string
 	if isDraftPQ && (slotPtr == nil || (slotPtr.FigureImageKey == nil && slotPtr.FigureSvg == nil)) && p.TeacherMistake != nil {
@@ -263,7 +263,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	if finalQID == nil && prev != nil {
 		finalQID = prev.QuestionID
 	}
-	canUseDraft := isDraftPQ && (finalQID == nil || (slotPtr != nil && deref(slotPtr.QuestionID) == *finalQID))
+	canUseDraft := isDraftPQ && (finalQID == nil || (slotPtr != nil && slotPtr.QuestionID == *finalQID))
 	if canUseDraft {
 		if dq, ok := p.DraftByNo[normalizeQuestionNo(qr.QuestionNo)]; ok {
 			if sTrim := strings.TrimSpace(dq.StemLatex); sTrim != "" {

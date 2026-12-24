@@ -136,9 +136,6 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 				if _, err := qtx.LockPaperItemsByPaperID(r.Context(), op.ID); err != nil {
 					return linkRes{}, err
 				}
-				if _, err := qtx.LockPaperQuestionsByPaperID(r.Context(), op.ID); err != nil {
-					return linkRes{}, err
-				}
 			}
 		}
 		isReturned := buildReturnedStudentCheckerTx(r.Context(), qtx, live)

@@ -34,13 +34,11 @@ ORDER BY id COLLATE "C" ASC
 FOR UPDATE;
 
 -- name: ListLinkedPaperIDsForQuestion :many
-SELECT u.pid::text AS paper_id
-FROM (
-  SELECT pi.paper_id AS pid FROM paper_items pi WHERE pi.question_id = $1
-  UNION
-  SELECT pq.paper_id AS pid FROM paper_questions pq WHERE pq.question_id = $1
-) u
-ORDER BY u.pid COLLATE "C" ASC;
+SELECT pi.paper_id::text AS paper_id
+FROM paper_items pi
+WHERE pi.question_id = $1
+GROUP BY pi.paper_id
+ORDER BY pi.paper_id COLLATE "C" ASC;
 
 -- name: LockPaperReferencedQuestions :many
 SELECT
@@ -55,10 +53,7 @@ SELECT
 FROM questions
 WHERE id IN (
   SELECT pi.question_id FROM paper_items pi
-  WHERE pi.paper_id = $1 AND ($2::text = '' OR pi.id = $2) AND pi.question_id IS NOT NULL
-  UNION
-  SELECT pq.question_id FROM paper_questions pq
-  WHERE pq.paper_id = $1 AND ($2::text = '' OR pq.id = $2) AND pq.question_id IS NOT NULL
+  WHERE pi.paper_id = $1 AND ($2::text = '' OR pi.id = $2)
 )
 ORDER BY id COLLATE "C" ASC
 FOR UPDATE;
@@ -120,32 +115,38 @@ FOR UPDATE;
 
 -- name: LockPaperQuestionsByPaper :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-  AND ($2::text = '' OR id = $2)
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.part_scores_override,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = $1
+  AND ($2::text = '' OR pi.id = $2)
+ORDER BY pi.id COLLATE "C" ASC
+FOR UPDATE OF pi;
 
 -- name: LockPaperQuestionsByIDs :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE id = ANY($1::text[])
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.part_scores_override,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = ANY($1::text[])
+ORDER BY pi.id COLLATE "C" ASC
+FOR UPDATE OF pi;
 
 -- name: CheckPaperPositionHistory :one
 SELECT
@@ -166,14 +167,11 @@ SELECT
 
 -- name: QuestionUsageCounts :many
 SELECT
-  pos.qid::text AS question_id,
+  pi.question_id::text AS question_id,
   count(*)::int AS uses
-FROM (
-  SELECT pi.question_id AS qid, pi.paper_id, pi.id FROM paper_items pi WHERE pi.question_id = ANY($1::text[])
-  UNION
-  SELECT pq.question_id AS qid, pq.paper_id, pq.id FROM paper_questions pq WHERE pq.question_id = ANY($1::text[])
-) pos
-GROUP BY pos.qid;
+FROM paper_items pi
+WHERE pi.question_id = ANY($1::text[])
+GROUP BY pi.question_id;
 
 -- name: LockLinkedMistakes :many
 SELECT

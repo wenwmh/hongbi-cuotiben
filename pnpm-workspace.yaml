@@ -1,10 +1,5 @@
 packages:
   - 'packages/*'
   - 'apps/*'
-  - 'evals'
 allowBuilds:
-  sharp: false # Use pinned prebuilt optional binaries; do not build against host libvips.
   esbuild: true
-  '@google/genai': false
-  msgpackr-extract: false
-  protobufjs: false

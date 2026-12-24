@@ -98,21 +98,12 @@ func syncLinkedMistakesTx(
 	return nil
 }
 
-type poolSyncSlot struct {
-	pq        sqlcgen.LockPaperQuestionsByIDsRow
-	effMax    float64
-	effParts  []QuestionPart
-	effRubric []byte
-}
-
 type poolSyncPlan struct {
-	slots        []poolSyncSlot
 	linkedPQIDs  []string
 	affectedPIDs map[string]bool
 }
 
-// prepareAndWriteOtherPoolItemsTx updates all sibling paper_items (table 6) in COLLATE "C" order
-// BEFORE any paper_questions (table 7) writes occur.
+// prepareAndWriteOtherPoolItemsTx updates all sibling paper_items in COLLATE "C" order.
 func prepareAndWriteOtherPoolItemsTx(
 	ctx context.Context, qtx *sqlcgen.Queries,
 	updated sqlcgen.UpsertQuestionRow, prevDefaultMax float64,
@@ -131,7 +122,7 @@ func prepareAndWriteOtherPoolItemsTx(
 		affectedPIDs: make(map[string]bool),
 	}
 	for _, pq := range lockedPQs {
-		if derefStr(pq.QuestionID) != updated.ID {
+		if pq.QuestionID != updated.ID {
 			continue
 		}
 		plan.linkedPQIDs = append(plan.linkedPQIDs, pq.ID)
@@ -139,15 +130,9 @@ func prepareAndWriteOtherPoolItemsTx(
 		if pq.ID == skipPQID {
 			continue
 		}
-		effMax := pq.MaxScore
-		var effOverride map[string]float64
-		effRubric := updated.Rubric
 		if slot, ok := lockedItemByID[pq.ID]; ok {
 			rMax, rOver, changed := reconcileSlotAfterErrata(updatedParts, updated.DefaultMaxScore, prevDefaultMax, slot.MaxScore, parsePartScoreOverrideMap(slot.PartScoresOverride))
-			effMax, effOverride = rMax, rOver
-			if hasNonNullJSON(slot.RubricOverride) {
-				effRubric = slot.RubricOverride
-			}
+			nextAt := nextUpdatedAt(stamp, slot.UpdatedAt)
 			if changed {
 				var overJSON []byte
 				if rOver != nil {
@@ -157,7 +142,13 @@ func prepareAndWriteOtherPoolItemsTx(
 					ID: slot.ID, PaperID: slot.PaperID, QuestionID: slot.QuestionID, OwnerID: slot.OwnerID,
 					OrderIndex: slot.OrderIndex, No: slot.No, MaxScore: rMax,
 					PartScoresOverride: overJSON, RubricOverride: slot.RubricOverride,
-					CreatedAt: slot.CreatedAt, UpdatedAt: nextUpdatedAt(stamp, slot.UpdatedAt),
+					CreatedAt: slot.CreatedAt, UpdatedAt: nextAt,
+				}); err != nil {
+					return nil, err
+				}
+			} else {
+				if err := qtx.TouchPaperItemUpdatedAt(ctx, sqlcgen.TouchPaperItemUpdatedAtParams{
+					ID: slot.ID, UpdatedAt: nextAt,
 				}); err != nil {
 					return nil, err
 				}
@@ -168,43 +159,6 @@ func prepareAndWriteOtherPoolItemsTx(
 				retired[k] = struct{}{}
 			}
 		}
-		plan.slots = append(plan.slots, poolSyncSlot{
-			pq:        pq,
-			effMax:    effMax,
-			effParts:  applyPartScoresOverride(updatedParts, effOverride),
-			effRubric: effRubric,
-		})
 	}
 	return plan, nil
-}
-
-func writeOtherPoolQuestionsTx(
-	ctx context.Context, qtx *sqlcgen.Queries,
-	updated sqlcgen.UpsertQuestionRow, plan *poolSyncPlan,
-	stamp time.Time, autoLocalEmbed bool,
-) error {
-	for _, sl := range plan.slots {
-		pq := sl.pq
-		textUnchanged := pq.NormalizedText == updated.NormalizedText
-		embVec, embSpace := "", ""
-		if !textUnchanged && autoLocalEmbed {
-			embVec = LocalTextEmbeddingVectorLiteral(updated.NormalizedText)
-			embSpace = LocalEmbeddingSpace
-		}
-		if _, err := qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
-			ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: pq.QuestionID,
-			OrderIndex: pq.OrderIndex, No: pq.No, Kind: updated.Kind, MaxScore: sl.effMax,
-			StemLatex: updated.StemLatex, OptionsJson: updated.OptionsJson, StructuredOptions: updated.StructuredOptions,
-			OptionLayout: updated.OptionLayout, Parts: mustJSON(sl.effParts), AnswerLatex: updated.AnswerLatex,
-			AnalysisLatex: updated.AnalysisLatex, AnswerSource: updated.AnswerSource, FigureKind: updated.FigureKind,
-			DiagramSpec: updated.DiagramSpec, FigureSvg: updated.FigureSvg, FigureTikz: updated.FigureTikz,
-			FigureCaption: updated.FigureCaption, FigureImageKey: updated.FigureImageKey, FigureMode: updated.FigureMode,
-			KnowledgePoints: updated.KnowledgePoints, Rubric: sl.effRubric, NormalizedText: updated.NormalizedText,
-			Column27: embVec, EmbeddingSpace: embSpace, CreatedAt: pq.CreatedAt,
-			UpdatedAt: nextUpdatedAt(stamp, pq.UpdatedAt), Column31: textUnchanged,
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
 }

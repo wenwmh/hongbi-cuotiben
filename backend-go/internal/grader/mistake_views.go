@@ -291,7 +291,7 @@ func (s *Service) attachTeacherSources(ctx context.Context, rows []mistakeDBRow,
 			if p, ok := pqByID[*effPQID]; ok && p.OwnerID == m.OwnerID {
 				cp := p
 				slotRow = &cp
-				if effQID == nil || derefStr(p.QuestionID) == *effQID {
+				if effQID == nil || p.QuestionID == *effQID {
 					matchedSlot = &cp
 				}
 			}

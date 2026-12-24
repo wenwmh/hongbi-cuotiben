@@ -317,10 +317,15 @@ func TestRemediation_R2P1_DraftNullOptimisticLock_RegradeNullTemplate_PromoteAIU
 
 	// 4. promote-paper(extractWithAi=true) unbinds old autoDraft incomplete placeholder questions (R2 P1-4)
 	draftPaperID, incQID := uuid.NewString(), uuid.NewString()
-	_, _ = env.pool.Exec(ctx, `INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at) VALUES ($1,$2,'AutoDraft','','[]'::jsonb,'[]'::jsonb,0,'done','','','draft',now(),now())`, draftPaperID, tID)
-	_, _ = env.pool.Exec(ctx, `INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, options_json, structured_options, option_layout, parts, answer_latex, analysis_latex, answer_source, figure_kind, figure_mode, knowledge_points, rubric, content_fingerprint, usage_count, normalized_text, embedding_space, created_at, updated_at) VALUES ($1,$2,'incomplete','','written',5,'placeholder','[]'::jsonb,'[]'::jsonb,'auto','[]'::jsonb,'','','none','none','auto','[]'::jsonb,'[]'::jsonb,'fp_inc',1,'placeholder','',now(),now())`, incQID, tID)
-	_, _ = env.pool.Exec(ctx, `INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES ($1,$2,$3,$4,0,'1',5,now(),now())`, incQID, draftPaperID, incQID, tID)
-	_, _ = env.pool.Exec(ctx, `INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, options_json, structured_options, option_layout, parts, answer_latex, analysis_latex, answer_source, figure_kind, figure_mode, knowledge_points, rubric, normalized_text, embedding_space, created_at, updated_at) VALUES ($1,$2,$3,$4,0,'1','written',5,'placeholder','[]'::jsonb,'[]'::jsonb,'auto','[]'::jsonb,'','','none','none','auto','[]'::jsonb,'[]'::jsonb,'placeholder','',now(),now())`, incQID, draftPaperID, tID, incQID)
+	if _, err := env.pool.Exec(ctx, `INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at) VALUES ($1,$2,'AutoDraft','','[]'::jsonb,'[]'::jsonb,0,'done','','draft',now(),now())`, draftPaperID, tID); err != nil {
+		t.Fatalf("seed draft paper: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, options_json, structured_options, option_layout, parts, answer_latex, analysis_latex, answer_source, figure_kind, figure_mode, knowledge_points, rubric, content_fingerprint, usage_count, normalized_text, embedding_space, created_at, updated_at) VALUES ($1,$2,'incomplete','','written',5,'placeholder','[]'::jsonb,'[]'::jsonb,'auto','[]'::jsonb,'','','none','none','auto','[]'::jsonb,'[]'::jsonb,'fp_inc',1,'placeholder','',now(),now())`, incQID, tID); err != nil {
+		t.Fatalf("seed inc question: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES ($1,$2,$3,$4,0,'1',5,now(),now())`, incQID, draftPaperID, incQID, tID); err != nil {
+		t.Fatalf("seed inc paper_item: %v", err)
+	}
 
 	bAI := env.seedBatch(tID, "AutoDraftPromoteAI", &draftPaperID)
 	sAI := env.seedSubmission(bAI, "StuAI", "done", 1, nil)

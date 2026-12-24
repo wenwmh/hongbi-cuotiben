@@ -175,10 +175,10 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 	}
 
 	_, thisFile, _, _ := runtime.Caller(0)
-	caddyPath := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "deploy", "Caddyfile.m3-full"))
+	caddyPath := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "deploy", "Caddyfile.prod"))
 	caddyRaw, err := os.ReadFile(caddyPath)
 	if err != nil {
-		t.Fatalf("read Caddyfile.m3-full: %v", err)
+		t.Fatalf("read Caddyfile.prod: %v", err)
 	}
 	caddyText := string(caddyRaw)
 

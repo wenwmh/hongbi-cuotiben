@@ -324,12 +324,8 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		if err := reindexNaturalOrderIfApplicableTx(r.Context(), qtx, livePaper.ID, stamp, &savedView); err != nil {
 			return createOutcome{}, err
 		}
-		finalPQs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), livePaper.ID)
-		if err != nil {
-			return createOutcome{}, err
-		}
-		if err := qtx.UpdatePaperFullLatex(r.Context(), sqlcgen.UpdatePaperFullLatexParams{
-			ID: livePaper.ID, FullLatex: renderPaperFullLatex(livePaper.Title, finalPQs), UpdatedAt: stamp,
+		if err := qtx.TouchPaperUpdatedAt(r.Context(), sqlcgen.TouchPaperUpdatedAtParams{
+			ID: livePaper.ID, UpdatedAt: stamp,
 		}); err != nil {
 			return createOutcome{}, err
 		}

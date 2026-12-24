@@ -13,7 +13,7 @@ import (
 
 // LoadedPaper pairs the DB paper metadata with its SSOT-resolved ExportDocument.
 type LoadedPaper struct {
-	Paper     sqlcgen.GetPaperByIDRow
+	Paper     sqlcgen.Paper
 	Doc       *ExportDocument
 	Questions []PaperQuestionJSON
 }
@@ -69,8 +69,7 @@ type PaperExportJSON struct {
 	Questions        []PaperQuestionJSON `json:"questions"`
 }
 
-// LoadPaperDocument reads a paper preferring SSOT (paper_items JOIN questions)
-// and falling back seamlessly to paper_questions for legacy papers.
+// LoadPaperDocument reads a paper from canonical SSOT tables (paper_items JOIN questions).
 func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) (*LoadedPaper, error) {
 	paper, err := q.GetPaperByID(ctx, paperID)
 	if err != nil {
@@ -86,120 +85,62 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 		Title:          paper.Title,
 		Subject:        paper.Subject,
 		IncludePartPts: true,
+		Questions:      make([]ExportQuestion, 0, len(ssotRows)),
 	}
-
-	var jsonQs []PaperQuestionJSON
-	if len(ssotRows) > 0 {
-		doc.Questions = make([]ExportQuestion, 0, len(ssotRows))
-		jsonQs = make([]PaperQuestionJSON, 0, len(ssotRows))
-		for _, row := range ssotRows {
-			parts := normalizePartsSlices(applyPartScoresOverride(
-				DecodeJSON[[]QuestionPart](row.Parts),
-				DecodeJSON[map[string]float64](row.PartScoresOverride),
-			))
-			rubric := DecodeJSON[[]RubricItem](row.Rubric)
-			if isNonNullJSON(row.RubricOverride) {
-				rubric = DecodeJSON[[]RubricItem](row.RubricOverride)
-			}
-			optsJSON := nonNilSlice(DecodeJSON[[]string](row.OptionsJson))
-			sOpts := nonNilSlice(DecodeJSON[[]StructuredOption](row.StructuredOptions))
-			kps := nonNilSlice(DecodeJSON[[]string](row.KnowledgePoints))
-			qid := row.QuestionID
-			eq := ExportQuestion{
-				Key:               row.ItemID,
-				ID:                row.ItemID,
-				QuestionID:        row.QuestionID,
-				No:                row.No,
-				OrderIndex:        row.OrderIndex,
-				Kind:              row.Kind,
-				MaxScore:          row.MaxScore,
-				StemLatex:         row.StemLatex,
-				OptionsJSON:       optsJSON,
-				StructuredOptions: sOpts,
-				OptionLayout:      row.OptionLayout,
-				Parts:             nonNilSlice(parts),
-				AnswerLatex:       row.AnswerLatex,
-				AnalysisLatex:     row.AnalysisLatex,
-				AnswerSource:      row.AnswerSource,
-				FigureKind:        row.FigureKind,
-				HasDiagramSpec:    isNonNullJSON(row.DiagramSpec),
-				FigureSVG:         ptrStr(row.FigureSvg),
-				FigureTikZ:        ptrStr(row.FigureTikz),
-				FigureCaption:     ptrStr(row.FigureCaption),
-				FigureImageKey:    ptrStr(row.FigureImageKey),
-				FigureMode:        row.FigureMode,
-				KnowledgePoints:   kps,
-				Rubric:            nonNilSlice(rubric),
-			}
-			doc.TotalScore += eq.MaxScore
-			doc.Questions = append(doc.Questions, eq)
-			jsonQs = append(jsonQs, PaperQuestionJSON{
-				ID: row.ItemID, PaperID: row.PaperID, OwnerID: row.OwnerID, QuestionID: &qid,
-				OrderIndex: row.OrderIndex, No: row.No, Kind: row.Kind, MaxScore: row.MaxScore,
-				StemLatex: row.StemLatex, OptionsJSON: optsJSON, StructuredOptions: sOpts,
-				OptionLayout: row.OptionLayout, Parts: nonNilSlice(parts),
-				AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex, AnswerSource: row.AnswerSource,
-				FigureKind: row.FigureKind, DiagramSpec: nullableRawJSON(row.DiagramSpec),
-				FigureSVG: row.FigureSvg, FigureTikZ: row.FigureTikz, FigureCaption: row.FigureCaption,
-				FigureImageKey: row.FigureImageKey, FigureMode: row.FigureMode,
-				KnowledgePoints: kps, Rubric: nonNilSlice(rubric),
-				CreatedAt: formatISO(row.CreatedAt), UpdatedAt: formatISO(row.UpdatedAt),
-			})
+	jsonQs := make([]PaperQuestionJSON, 0, len(ssotRows))
+	for _, row := range ssotRows {
+		parts := normalizePartsSlices(applyPartScoresOverride(
+			DecodeJSON[[]QuestionPart](row.Parts),
+			DecodeJSON[map[string]float64](row.PartScoresOverride),
+		))
+		rubric := DecodeJSON[[]RubricItem](row.Rubric)
+		if isNonNullJSON(row.RubricOverride) {
+			rubric = DecodeJSON[[]RubricItem](row.RubricOverride)
 		}
-	} else {
-		legacyRows, err := q.ListPaperQuestionsByPaperID(ctx, paper.ID)
-		if err != nil {
-			return nil, err
+		optsJSON := nonNilSlice(DecodeJSON[[]string](row.OptionsJson))
+		sOpts := nonNilSlice(DecodeJSON[[]StructuredOption](row.StructuredOptions))
+		kps := nonNilSlice(DecodeJSON[[]string](row.KnowledgePoints))
+		qid := row.QuestionID
+		eq := ExportQuestion{
+			Key:               row.ItemID,
+			ID:                row.ItemID,
+			QuestionID:        row.QuestionID,
+			No:                row.No,
+			OrderIndex:        row.OrderIndex,
+			Kind:              row.Kind,
+			MaxScore:          row.MaxScore,
+			StemLatex:         row.StemLatex,
+			OptionsJSON:       optsJSON,
+			StructuredOptions: sOpts,
+			OptionLayout:      row.OptionLayout,
+			Parts:             nonNilSlice(parts),
+			AnswerLatex:       row.AnswerLatex,
+			AnalysisLatex:     row.AnalysisLatex,
+			AnswerSource:      row.AnswerSource,
+			FigureKind:        row.FigureKind,
+			HasDiagramSpec:    isNonNullJSON(row.DiagramSpec),
+			FigureSVG:         ptrStr(row.FigureSvg),
+			FigureTikZ:        ptrStr(row.FigureTikz),
+			FigureCaption:     ptrStr(row.FigureCaption),
+			FigureImageKey:    ptrStr(row.FigureImageKey),
+			FigureMode:        row.FigureMode,
+			KnowledgePoints:   kps,
+			Rubric:            nonNilSlice(rubric),
 		}
-		doc.Questions = make([]ExportQuestion, 0, len(legacyRows))
-		jsonQs = make([]PaperQuestionJSON, 0, len(legacyRows))
-		for _, row := range legacyRows {
-			parts := normalizePartsSlices(DecodeJSON[[]QuestionPart](row.Parts))
-			optsJSON := nonNilSlice(DecodeJSON[[]string](row.OptionsJson))
-			sOpts := nonNilSlice(DecodeJSON[[]StructuredOption](row.StructuredOptions))
-			kps := nonNilSlice(DecodeJSON[[]string](row.KnowledgePoints))
-			rubric := nonNilSlice(DecodeJSON[[]RubricItem](row.Rubric))
-			eq := ExportQuestion{
-				Key:               row.ID,
-				ID:                row.ID,
-				QuestionID:        ptrStr(row.QuestionID),
-				No:                row.No,
-				OrderIndex:        row.OrderIndex,
-				Kind:              row.Kind,
-				MaxScore:          row.MaxScore,
-				StemLatex:         row.StemLatex,
-				OptionsJSON:       optsJSON,
-				StructuredOptions: sOpts,
-				OptionLayout:      row.OptionLayout,
-				Parts:             parts,
-				AnswerLatex:       row.AnswerLatex,
-				AnalysisLatex:     row.AnalysisLatex,
-				AnswerSource:      row.AnswerSource,
-				FigureKind:        row.FigureKind,
-				HasDiagramSpec:    isNonNullJSON(row.DiagramSpec),
-				FigureSVG:         ptrStr(row.FigureSvg),
-				FigureTikZ:        ptrStr(row.FigureTikz),
-				FigureCaption:     ptrStr(row.FigureCaption),
-				FigureImageKey:    ptrStr(row.FigureImageKey),
-				FigureMode:        row.FigureMode,
-				KnowledgePoints:   kps,
-				Rubric:            rubric,
-			}
-			doc.TotalScore += eq.MaxScore
-			doc.Questions = append(doc.Questions, eq)
-			jsonQs = append(jsonQs, PaperQuestionJSON{
-				ID: row.ID, PaperID: row.PaperID, OwnerID: row.OwnerID, QuestionID: row.QuestionID,
-				OrderIndex: row.OrderIndex, No: row.No, Kind: row.Kind, MaxScore: row.MaxScore,
-				StemLatex: row.StemLatex, OptionsJSON: optsJSON, StructuredOptions: sOpts,
-				OptionLayout: row.OptionLayout, Parts: parts,
-				AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex, AnswerSource: row.AnswerSource,
-				FigureKind: row.FigureKind, DiagramSpec: nullableRawJSON(row.DiagramSpec),
-				FigureSVG: row.FigureSvg, FigureTikZ: row.FigureTikz, FigureCaption: row.FigureCaption,
-				FigureImageKey: row.FigureImageKey, FigureMode: row.FigureMode,
-				KnowledgePoints: kps, Rubric: rubric,
-				CreatedAt: formatISO(row.CreatedAt), UpdatedAt: formatISO(row.UpdatedAt),
-			})
-		}
+		doc.TotalScore += eq.MaxScore
+		doc.Questions = append(doc.Questions, eq)
+		jsonQs = append(jsonQs, PaperQuestionJSON{
+			ID: row.ItemID, PaperID: row.PaperID, OwnerID: row.OwnerID, QuestionID: &qid,
+			OrderIndex: row.OrderIndex, No: row.No, Kind: row.Kind, MaxScore: row.MaxScore,
+			StemLatex: row.StemLatex, OptionsJSON: optsJSON, StructuredOptions: sOpts,
+			OptionLayout: row.OptionLayout, Parts: nonNilSlice(parts),
+			AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex, AnswerSource: row.AnswerSource,
+			FigureKind: row.FigureKind, DiagramSpec: nullableRawJSON(row.DiagramSpec),
+			FigureSVG: row.FigureSvg, FigureTikZ: row.FigureTikz, FigureCaption: row.FigureCaption,
+			FigureImageKey: row.FigureImageKey, FigureMode: row.FigureMode,
+			KnowledgePoints: kps, Rubric: nonNilSlice(rubric),
+			CreatedAt: formatISO(row.CreatedAt), UpdatedAt: formatISO(row.UpdatedAt),
+		})
 	}
 
 	return &LoadedPaper{Paper: paper, Doc: doc, Questions: jsonQs}, nil

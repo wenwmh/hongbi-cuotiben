@@ -1,31 +1,5 @@
 name: hongbi
-x-node: &node
-  build: { context: ., dockerfile: Dockerfile }
-  image: hongbi:local
-  restart: unless-stopped
-  environment: &app-env
-    PGHOST: postgres
-    PGPORT: '5432'
-    PGUSER: hongbi
-    PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    PGDATABASE: hongbi
-    REDIS_URL: redis://redis:6379
-    PY_TOOLS_URL: http://py-tools:8010
-    STORAGE_ROOT: /app/data
-    STORAGE_S3_BUCKET: ${STORAGE_S3_BUCKET:-}
-    STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
-    STORAGE_S3_PREFIX: ${STORAGE_S3_PREFIX:-}
-    STORAGE_S3_PATH_STYLE: ${STORAGE_S3_PATH_STYLE:-false}
-    AWS_REGION: ${AWS_REGION:-us-east-1}
-    AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-    AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-    AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
-    KEY_ENCRYPTION_KEY: ${KEY_ENCRYPTION_KEY:?Set KEY_ENCRYPTION_KEY in .env}
-  volumes: [assets_data:/app/data]
-  depends_on:
-    postgres: { condition: service_healthy }
-    redis: { condition: service_healthy }
-    py-tools: { condition: service_healthy }
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -34,24 +8,17 @@ services:
       POSTGRES_DB: hongbi
       POSTGRES_USER: hongbi
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    volumes: [postgres_data:/var/lib/postgresql/data]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U hongbi -d hongbi']
       interval: 3s
       timeout: 3s
       retries: 20
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    command: [redis-server, --appendonly, 'yes']
-    volumes: [redis_data:/data]
-    healthcheck:
-      test: [CMD, redis-cli, ping]
-      interval: 3s
-      timeout: 3s
-      retries: 20
+
   py-tools:
-    build: { context: ./services/py-tools }
+    build:
+      context: ./services/py-tools
     restart: unless-stopped
     networks: [tools]
     read_only: true
@@ -60,62 +27,127 @@ services:
     tmpfs: [/tmp]
     mem_limit: 1g
     pids_limit: 64
+    environment:
+      HONGBI_DATA_DIR: /app/data
+      HONGBI_WORK_DIR: /var/lib/hongbi-work
+      PY_TOOLS_WORK_DIR: /var/lib/hongbi-work
+      HONGBI_PY_UDS: ${PY_TOOLS_UDS:-/run/py-tools/py.sock}
+      HONGBI_PY_UDS_MODE: ${HONGBI_PY_UDS_MODE:-0660}
+      PY_TOOLS_UDS: ${PY_TOOLS_UDS:-/run/py-tools/py.sock}
+    volumes:
+      - assets_data:/app/data:ro
+      - py_tools_work:/var/lib/hongbi-work
+      - py_tools_uds:/run/py-tools
     healthcheck:
-      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8010/health", timeout=2)']
+      test:
+        [
+          CMD,
+          python,
+          -c,
+          'import os,socket,urllib.request; urllib.request.urlopen("http://127.0.0.1:8010/health", timeout=2).read(); p=os.environ.get("HONGBI_PY_UDS","").strip(); s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(2); (s.connect(p), s.sendall(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), assert_ok := (b" 200 " in s.recv(256)), s.close(), 1 if assert_ok else (_ for _ in ()).throw(RuntimeError("uds unhealthy"))) if p else None',
+        ]
       interval: 4s
       timeout: 3s
       retries: 20
-  migrate:
-    <<: *node
-    restart: 'no'
-    command: [node, packages/db/dist/migrate.js]
-  api:
-    <<: *node
+
+  hongbi-core:
+    build:
+      context: ./backend-go
+      dockerfile: Dockerfile
+    image: hongbi-core:local
+    restart: unless-stopped
     stop_grace_period: 30s
     networks: [default, tools, edge]
-    ports: ['127.0.0.1:${PORT:-8082}:8082']
+    ports:
+      - '127.0.0.1:${GO_PORT:-8083}:8083'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    tmpfs: [/tmp]
+    mem_limit: 256m
+    pids_limit: 128
     environment:
-      <<: *app-env
       HOST: 0.0.0.0
-      PORT: 8082
+      GO_PORT: '8083'
+      PGHOST: postgres
+      PGPORT: '5432'
+      PGUSER: hongbi
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: hongbi
+      PG_MAX_CONNS: ${PG_MAX_CONNS:-20}
+      PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-30000}
+      PG_LOCK_TIMEOUT_MS: ${PG_LOCK_TIMEOUT_MS:-5000}
+      PG_IDLE_IN_TX_TIMEOUT_MS: ${PG_IDLE_IN_TX_TIMEOUT_MS:-15000}
+      KEY_ENCRYPTION_KEY: ${KEY_ENCRYPTION_KEY:?Set KEY_ENCRYPTION_KEY in .env}
       PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-http://localhost:8080}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       TRUST_PROXY: ${TRUST_PROXY:-172.30.0.0/24}
-      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
-      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-}
+      STORAGE_ROOT: /app/data
+      LOCAL_STORAGE_DIR: /app/data
+      STORAGE_S3_BUCKET: ${STORAGE_S3_BUCKET:-}
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_PREFIX: ${STORAGE_S3_PREFIX:-}
+      STORAGE_S3_PATH_STYLE: ${STORAGE_S3_PATH_STYLE:-false}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      PY_TOOLS_URL: ${PY_TOOLS_URL:-http://py-tools:8010}
+      PY_TOOLS_UDS: ${PY_TOOLS_UDS:-/run/py-tools/py.sock}
+      HONGBI_WORK_DIR: /var/lib/hongbi-work
+      PY_TOOLS_WORK_DIR: /var/lib/hongbi-work
       APP_BRAND_NAME: ${APP_BRAND_NAME:-}
       APP_BRAND_MARK: ${APP_BRAND_MARK:-}
       APP_BRAND_SLOGAN: ${APP_BRAND_SLOGAN:-}
       APP_BRAND_SUBTITLE: ${APP_BRAND_SUBTITLE:-}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      TEACHER_INVITE_CODE: ${TEACHER_INVITE_CODE:-}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      RIVER_WORKERS_ENABLED: ${RIVER_WORKERS_ENABLED:-true}
+      RIVER_DEFAULT_CONCURRENCY: ${RIVER_DEFAULT_CONCURRENCY:-3}
+      RIVER_ANCHOR_CONCURRENCY: ${RIVER_ANCHOR_CONCURRENCY:-2}
+    volumes:
+      - assets_data:/app/data
+      - py_tools_work:/var/lib/hongbi-work
+      - py_tools_uds:/run/py-tools
+    healthcheck:
+      test: [CMD, /usr/local/bin/hongbi-core, -healthcheck]
+      interval: 5s
+      timeout: 3s
+      start_period: 5s
+      retries: 10
     depends_on:
-      migrate: { condition: service_completed_successfully }
-      redis: { condition: service_healthy }
-      py-tools: { condition: service_healthy }
-  worker:
-    <<: *node
-    stop_grace_period: 120s
-    networks: [default, tools]
-    command: [node, apps/worker/dist/main.js]
-    depends_on:
-      migrate: { condition: service_completed_successfully }
-      redis: { condition: service_healthy }
-      py-tools: { condition: service_healthy }
+      postgres:
+        condition: service_healthy
+      py-tools:
+        condition: service_healthy
+
   web:
-    build: { context: ., dockerfile: apps/web/Dockerfile }
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
     networks: [ingress, edge]
     restart: unless-stopped
-    ports: ['127.0.0.1:${WEB_PORT:-8080}:8080']
+    ports:
+      - '127.0.0.1:${WEB_PORT:-8080}:8080'
     depends_on:
-      - api
+      hongbi-core:
+        condition: service_healthy
+
 volumes:
   postgres_data:
-  redis_data:
   assets_data:
+  py_tools_work:
+  py_tools_uds:
+
 networks:
   ingress:
   edge:
     internal: true
     ipam:
-      config: [{ subnet: 172.30.0.0/24 }]
+      config:
+        - subnet: 172.30.0.0/24
   tools:
     internal: true

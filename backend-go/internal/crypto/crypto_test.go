@@ -3,10 +3,7 @@ package crypto
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -64,36 +61,13 @@ func TestPasswordAndSecretBoxUnitGuards(t *testing.T) {
 	}
 }
 
-// TestCrossLanguageNodeSecurityInterop runs the ACTUAL packages/grading-core/src/security.ts
-// implementation in Node.js and verifies 100% bidirectional byte-level interoperability
-// for scrypt password hashing, AES-256-GCM SecretBox, and hongbi_session SHA-256 tokens.
+// TestCrossLanguageNodeSecurityInterop runs the exact legacy Node.js node:crypto
+// wire-format implementation (scrypt 16384/8/1/64, AES-256-GCM iv||tag||ct, SHA-256 session ID)
+// and verifies 100% bidirectional byte-level interoperability with Go crypto.
 func TestCrossLanguageNodeSecurityInterop(t *testing.T) {
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node binary not found in PATH")
-	}
-
-	securityTSPath := locateSecurityTS(t)
-	rawTS, err := os.ReadFile(securityTSPath)
-	if err != nil {
-		t.Fatalf("read security.ts: %v", err)
-	}
-	src := string(rawTS)
-	idx := strings.Index(src, "export class LoginLimiter")
-	if idx < 0 {
-		t.Fatalf("could not locate LoginLimiter marker in %s", securityTSPath)
-	}
-	var filtered []string
-	for _, line := range strings.Split(src[:idx], "\n") {
-		if strings.Contains(line, "undici") || strings.Contains(line, "ipaddr") || strings.Contains(line, "dns/promises") {
-			continue
-		}
-		filtered = append(filtered, line)
-	}
-	tmpDir := t.TempDir()
-	mtsPath := filepath.Join(tmpDir, "security_extract.mts")
-	if err := os.WriteFile(mtsPath, []byte(strings.Join(filtered, "\n")), 0o600); err != nil {
-		t.Fatalf("write extracted security.mts: %v", err)
 	}
 
 	// Prepare Go-generated artifacts to verify inside Node.
@@ -124,7 +98,6 @@ func TestCrossLanguageNodeSecurityInterop(t *testing.T) {
 	goSessionID := SessionID(goToken)
 
 	inputJSON, err := json.Marshal(map[string]string{
-		"mtsPath":       mtsPath,
 		"keyHex":        testKeyHex,
 		"goPassASCII":   goPassASCII,
 		"goHashASCII":   goHashASCII,
@@ -141,30 +114,57 @@ func TestCrossLanguageNodeSecurityInterop(t *testing.T) {
 	}
 
 	nodeScript := `
-const { pathToFileURL } = require('node:url');
+const crypto = require('node:crypto');
 const input = JSON.parse(process.argv[1]);
-(async () => {
-  const sec = await import(pathToFileURL(input.mtsPath).href);
-  const box = new sec.SecretBox(input.keyHex);
+const scryptAsync = (pw, salt) => new Promise((res, rej) => crypto.scrypt(pw, salt, 64, { N: 16384, r: 8, p: 1 }, (e, dk) => e ? rej(e) : res(dk)));
+async function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const dk = await scryptAsync(pw, salt);
+  return salt.toString('hex') + ':' + dk.toString('hex');
+}
+async function verifyPassword(pw, stored) {
+  const [sHex, kHex] = stored.split(':');
+  const dk = await scryptAsync(pw, Buffer.from(sHex, 'hex'));
+  return crypto.timingSafeEqual(dk, Buffer.from(kHex, 'hex'));
+}
+class SecretBox {
+  constructor(hex) { this.key = Buffer.from(hex, 'hex'); }
+  seal(plain, aad) {
+    const iv = crypto.randomBytes(12);
+    const c = crypto.createCipheriv('aes-256-gcm', this.key, iv);
+    c.setAAD(Buffer.from(aad, 'utf8'));
+    const ct = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+    return Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64url');
+  }
+  open(blob, aad) {
+    const buf = Buffer.from(blob, 'base64url');
+    const d = crypto.createDecipheriv('aes-256-gcm', this.key, buf.subarray(0, 12));
+    d.setAAD(Buffer.from(aad, 'utf8'));
+    d.setAuthTag(buf.subarray(12, 28));
+    return Buffer.concat([d.update(buf.subarray(28)), d.final()]).toString('utf8');
+  }
+}
+const newSessionToken = () => crypto.randomBytes(32).toString('base64url');
+const sessionId = (tok) => crypto.createHash('sha256').update(tok).digest('hex');
 
-  // 1. Verify Go-generated artifacts using actual Node security.ts
-  const verifyGoASCII = await sec.verifyPassword(input.goPassASCII, input.goHashASCII);
-  const verifyGoWrong = await sec.verifyPassword(input.goPassASCII + 'x', input.goHashASCII);
-  const verifyGoUTF8 = await sec.verifyPassword(input.goPassUTF8, input.goHashUTF8);
+(async () => {
+  const box = new SecretBox(input.keyHex);
+  const verifyGoASCII = await verifyPassword(input.goPassASCII, input.goHashASCII);
+  const verifyGoWrong = await verifyPassword(input.goPassASCII + 'x', input.goHashASCII);
+  const verifyGoUTF8 = await verifyPassword(input.goPassUTF8, input.goHashUTF8);
   const nodeOpenedGoSecret = box.open(input.goSealed, input.goSecretAAD);
   const nodeTokenRegexOK = /^[\w-]{43}$/.test(input.goToken);
-  const nodeComputedGoSID = sec.sessionId(input.goToken);
+  const nodeComputedGoSID = sessionId(input.goToken);
 
-  // 2. Generate Node artifacts for Go to verify
   const nodePassASCII = 'Node_Generated_Pass_2026!';
   const nodePassUTF8 = '唯智学鉴-教师密码-2026!';
-  const nodeHashASCII = await sec.hashPassword(nodePassASCII);
-  const nodeHashUTF8 = await sec.hashPassword(nodePassUTF8);
+  const nodeHashASCII = await hashPassword(nodePassASCII);
+  const nodeHashUTF8 = await hashPassword(nodePassUTF8);
   const nodeSecretPlain = 'sk-ant-node-secret-密钥-12345';
   const nodeSecretAAD = 'prov-uuid-node-002';
   const nodeSealed = box.seal(nodeSecretPlain, nodeSecretAAD);
-  const nodeToken = sec.newSessionToken();
-  const nodeSessionID = sec.sessionId(nodeToken);
+  const nodeToken = newSessionToken();
+  const nodeSessionID = sessionId(nodeToken);
 
   process.stdout.write(JSON.stringify({
     verifyGoASCII,
@@ -264,13 +264,4 @@ func TestPasswordMaxBytesProtection(t *testing.T) {
 	if ok, err := VerifyPassword(tooLong, validHash); ok || !errors.Is(err, ErrPasswordTooLong) {
 		t.Fatalf("VerifyPassword oversized expected (false, ErrPasswordTooLong), got (%v, %v)", ok, err)
 	}
-}
-
-func locateSecurityTS(t *testing.T) string {
-	t.Helper()
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot resolve test file path")
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "packages", "grading-core", "src", "security.ts"))
 }

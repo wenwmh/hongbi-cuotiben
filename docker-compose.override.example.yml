@@ -1,0 +1,20 @@
+# Example override for zero-migration takeover of existing legacy hongbi-v3 named volumes
+# (PostgreSQL 16 data + local assets) without copying data.
+#
+# Usage:
+#   cp docker-compose.override.example.yml docker-compose.override.yml
+#   docker compose up -d --build
+#
+# Notes:
+#   1. hongbi-core automatically runs embedded SQL migrations (0000..0017) on startup:
+#      existing 0000..0015 entries in hongbi_migrations are skipped, and 0016 + 0017 execute
+#      idempotently inside a transaction (retiring paper_questions physical mirror into a
+#      read-only compatibility view and dropping papers.full_latex with zero data loss).
+#   2. Always take a pg_dump backup of hongbi-v3_postgres_data before first cutover.
+volumes:
+  postgres_data:
+    external: true
+    name: hongbi-v3_postgres_data
+  assets_data:
+    external: true
+    name: hongbi-v3_assets_data

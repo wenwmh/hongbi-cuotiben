@@ -209,7 +209,7 @@ type PaperView struct {
 	UpdatedAt        string        `json:"updatedAt"`
 }
 
-func toPaperView(p sqlcgen.Paper) PaperView {
+func toPaperView(p sqlcgen.Paper, fullLatex string) PaperView {
 	return PaperView{
 		ID:               p.ID,
 		OwnerID:          p.OwnerID,
@@ -221,7 +221,7 @@ func toPaperView(p sqlcgen.Paper) PaperView {
 		Status:           p.Status,
 		ProgressText:     p.ProgressText,
 		Error:            p.Error,
-		FullLatex:        p.FullLatex,
+		FullLatex:        fullLatex,
 		PromptTemplateID: p.PromptTemplateID,
 		SourceKind:       p.SourceKind,
 		CreatedAt:        formatTime(p.CreatedAt),
@@ -265,11 +265,12 @@ type PaperQuestionView struct {
 }
 
 func toPaperQuestionView(pq sqlcgen.ListPaperQuestionsByPaperIDRow) PaperQuestionView {
+	qid := pq.QuestionID
 	return PaperQuestionView{
 		ID:                pq.ID,
 		PaperID:           pq.PaperID,
 		OwnerID:           pq.OwnerID,
-		QuestionID:        pq.QuestionID,
+		QuestionID:        &qid,
 		OrderIndex:        int(pq.OrderIndex),
 		No:                pq.No,
 		Kind:              pq.Kind,

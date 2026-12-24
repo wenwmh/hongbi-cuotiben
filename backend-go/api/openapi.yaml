@@ -1,0 +1,5967 @@
+openapi: 3.1.0
+info:
+  title: Hongbi Cuotiben Core HTTP API
+  version: 4.0.0
+  description: |
+    Authoritative OpenAPI 3.1.0 contract for the Hongbi Cuotiben Go monolith (`hongbi-core`).
+    Verified bidirectionally against live chi router registrations in `openapi_contract_test.go`.
+servers:
+  - url: http://localhost:8080
+    description: Local Compose Nginx gateway
+  - url: http://127.0.0.1:8083
+    description: Direct Go core service (hongbi-core)
+security:
+  - sessionCookie: []
+tags:
+  - name: System
+  - name: Auth
+  - name: Admin
+  - name: Providers
+  - name: Prompts
+  - name: Assets
+  - name: Exports
+  - name: Papers
+  - name: QuestionPool
+  - name: Mistakes
+  - name: Grading
+  - name: Classroom
+  - name: StudentPortal
+  - name: Tools
+paths:
+  /api/admin/classes:
+    get:
+      operationId: getAdminClasses
+      summary: "Get /api/admin/classes"
+      tags:
+        - Admin
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/admin/engines:
+    get:
+      operationId: getAdminEngines
+      summary: "Get /api/admin/engines"
+      tags:
+        - Admin
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/admin/engines/sync-pricing:
+    post:
+      operationId: postAdminEnginesSyncPricing
+      summary: "Execute /api/admin/engines/sync-pricing"
+      tags:
+        - Admin
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/admin/model-catalog/sync:
+    post:
+      operationId: postAdminModelCatalogSync
+      summary: "Execute /api/admin/model-catalog/sync"
+      tags:
+        - Admin
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/admin/overview:
+    get:
+      operationId: getAdminOverview
+      summary: "Get /api/admin/overview"
+      tags:
+        - Admin
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/admin/users:
+    get:
+      operationId: getAdminUsers
+      summary: "Get /api/admin/users"
+      tags:
+        - Admin
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postAdminUsers
+      summary: "Execute /api/admin/users"
+      tags:
+        - Admin
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/admin/users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    patch:
+      operationId: patchAdminUsersById
+      summary: "Update /api/admin/users/{id}"
+      tags:
+        - Admin
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assets/detect-corners:
+    post:
+      operationId: postAssetsDetectCorners
+      summary: "Execute /api/assets/detect-corners"
+      tags:
+        - Assets
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assets/scan-image:
+    post:
+      operationId: postAssetsScanImage
+      summary: "Execute /api/assets/scan-image"
+      tags:
+        - Assets
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assets/upload:
+    post:
+      operationId: postAssetsUpload
+      summary: "Execute /api/assets/upload"
+      tags:
+        - Assets
+      requestBody:
+        required: false
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assets/{key}:
+    parameters:
+      - name: key
+        in: path
+        required: true
+        description: "Wildcard asset storage key under /api/assets/*"
+        schema:
+          type: string
+    get:
+      operationId: getAssetsByKey
+      summary: "Get /api/assets/{key}"
+      tags:
+        - Assets
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assignments:
+    get:
+      operationId: getAssignments
+      summary: "Get /api/assignments"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postAssignments
+      summary: "Execute /api/assignments"
+      tags:
+        - Classroom
+      requestBody:
+        required: false
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assignments/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteAssignmentsById
+      summary: "Delete /api/assignments/{id}"
+      tags:
+        - Classroom
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      operationId: getAssignmentsById
+      summary: "Get /api/assignments/{id}"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchAssignmentsById
+      summary: "Update /api/assignments/{id}"
+      tags:
+        - Classroom
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assignments/{id}/attachments/{index}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: index
+        in: path
+        required: true
+        description: "Path parameter `index`"
+        schema:
+          type: string
+    get:
+      operationId: getAssignmentsByIdAttachmentsByIndex
+      summary: "Get /api/assignments/{id}/attachments/{index}"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headAssignmentsByIdAttachmentsByIndex
+      summary: "Head metadata for /api/assignments/{id}/attachments/{index}"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assignments/{id}/grade:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postAssignmentsByIdGrade
+      summary: "Execute /api/assignments/{id}/grade"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/assignments/{id}/return:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postAssignmentsByIdReturn
+      summary: "Execute /api/assignments/{id}/return"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/auth/login:
+    post:
+      operationId: postAuthLogin
+      summary: "Execute /api/auth/login"
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/auth/logout:
+    post:
+      operationId: postAuthLogout
+      summary: "Execute /api/auth/logout"
+      tags:
+        - Auth
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/auth/register:
+    post:
+      operationId: postAuthRegister
+      summary: "Execute /api/auth/register"
+      tags:
+        - Auth
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches:
+    get:
+      operationId: getBatches
+      summary: "Get /api/batches"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postBatches
+      summary: "Execute /api/batches"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/summary:
+    get:
+      operationId: getBatchesSummary
+      summary: "Get /api/batches/summary"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteBatchesById
+      summary: "Delete /api/batches/{id}"
+      tags:
+        - Grading
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      operationId: getBatchesById
+      summary: "Get /api/batches/{id}"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchBatchesById
+      summary: "Update /api/batches/{id}"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/calibrate-question:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postBatchesByIdCalibrateQuestion
+      summary: "Execute /api/batches/{id}/calibrate-question"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/draft-standard:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteBatchesByIdDraftStandard
+      summary: "Delete /api/batches/{id}/draft-standard"
+      tags:
+        - Grading
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchBatchesByIdDraftStandard
+      summary: "Update /api/batches/{id}/draft-standard"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/events:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getBatchesByIdEvents
+      summary: "Get /api/batches/{id}/events"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Server-Sent Events stream (PG LISTEN/NOTIFY)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/export-mistakes.zip:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getBatchesByIdExportMistakesZip
+      summary: "Get /api/batches/{id}/export-mistakes.zip"
+      tags:
+        - Exports
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/export/{format}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: format
+        in: path
+        required: true
+        description: "Path parameter `format`"
+        schema:
+          type: string
+    get:
+      operationId: getBatchesByIdExportByFormat
+      summary: "Get /api/batches/{id}/export/{format}"
+      tags:
+        - Exports
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/link-paper:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postBatchesByIdLinkPaper
+      summary: "Execute /api/batches/{id}/link-paper"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/promote-paper:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postBatchesByIdPromotePaper
+      summary: "Execute /api/batches/{id}/promote-paper"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/publish:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    patch:
+      operationId: patchBatchesByIdPublish
+      summary: "Update /api/batches/{id}/publish"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/run:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postBatchesByIdRun
+      summary: "Execute /api/batches/{id}/run"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/solve-anchor:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postBatchesByIdSolveAnchor
+      summary: "Execute /api/batches/{id}/solve-anchor"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/stats:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getBatchesByIdStats
+      summary: "Get /api/batches/{id}/stats"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/submissions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postBatchesByIdSubmissions
+      summary: "Execute /api/batches/{id}/submissions"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/summary:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postBatchesByIdSummary
+      summary: "Execute /api/batches/{id}/summary"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/brand:
+    get:
+      operationId: getBrand
+      summary: "Get /api/brand"
+      tags:
+        - System
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrandConfig'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/classes:
+    get:
+      operationId: getClasses
+      summary: "Get /api/classes"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postClasses
+      summary: "Execute /api/classes"
+      tags:
+        - Classroom
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/classes/{id}/students:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getClassesByIdStudents
+      summary: "Get /api/classes/{id}/students"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postClassesByIdStudents
+      summary: "Execute /api/classes/{id}/students"
+      tags:
+        - Classroom
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/classes/{id}/students/{studentId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: studentId
+        in: path
+        required: true
+        description: "Path parameter `studentId`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteClassesByIdStudentsByStudentId
+      summary: "Delete /api/classes/{id}/students/{studentId}"
+      tags:
+        - Classroom
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/classes/{id}/students/{studentId}/mistakes:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: studentId
+        in: path
+        required: true
+        description: "Path parameter `studentId`"
+        schema:
+          type: string
+    get:
+      operationId: getClassesByIdStudentsByStudentIdMistakes
+      summary: "Get /api/classes/{id}/students/{studentId}/mistakes"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/classes/{id}/students/{studentId}/mistakes/{resultId}/figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: studentId
+        in: path
+        required: true
+        description: "Path parameter `studentId`"
+        schema:
+          type: string
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    get:
+      operationId: getClassesByIdStudentsByStudentIdMistakesByResultIdFigure
+      summary: "Get /api/classes/{id}/students/{studentId}/mistakes/{resultId}/figure"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headClassesByIdStudentsByStudentIdMistakesByResultIdFigure
+      summary: "Head metadata for /api/classes/{id}/students/{studentId}/mistakes/{resultId}/figure"
+      tags:
+        - Classroom
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/exports/worksheet:
+    post:
+      operationId: postExportsWorksheet
+      summary: "Execute /api/exports/worksheet"
+      tags:
+        - Exports
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/health:
+    get:
+      operationId: getHealth
+      summary: "Get /api/health"
+      tags:
+        - System
+      security: []
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/me:
+    get:
+      operationId: getMe
+      summary: "Get /api/me"
+      tags:
+        - Auth
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/me/password:
+    patch:
+      operationId: patchMePassword
+      summary: "Update /api/me/password"
+      tags:
+        - Auth
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/me/prefs:
+    patch:
+      operationId: patchMePrefs
+      summary: "Update /api/me/prefs"
+      tags:
+        - Auth
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes:
+    get:
+      operationId: getMistakes
+      summary: "Get /api/mistakes"
+      tags:
+        - Mistakes
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postMistakes
+      summary: "Execute /api/mistakes"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/bulk:
+    post:
+      operationId: postMistakesBulk
+      summary: "Execute /api/mistakes/bulk"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/overview:
+    get:
+      operationId: getMistakesOverview
+      summary: "Get /api/mistakes/overview"
+      tags:
+        - Mistakes
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/search:
+    post:
+      operationId: postMistakesSearch
+      summary: "Execute /api/mistakes/search"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/search-by-image:
+    post:
+      operationId: postMistakesSearchByImage
+      summary: "Execute /api/mistakes/search-by-image"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteMistakesById
+      summary: "Delete /api/mistakes/{id}"
+      tags:
+        - Mistakes
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      operationId: getMistakesById
+      summary: "Get /api/mistakes/{id}"
+      tags:
+        - Mistakes
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchMistakesById
+      summary: "Update /api/mistakes/{id}"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/{id}/corrections:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postMistakesByIdCorrections
+      summary: "Execute /api/mistakes/{id}/corrections"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/{id}/corrections/check:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postMistakesByIdCorrectionsCheck
+      summary: "Execute /api/mistakes/{id}/corrections/check"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/{id}/corrections/{index}/image:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: index
+        in: path
+        required: true
+        description: "Path parameter `index`"
+        schema:
+          type: string
+    get:
+      operationId: getMistakesByIdCorrectionsByIndexImage
+      summary: "Get /api/mistakes/{id}/corrections/{index}/image"
+      tags:
+        - Mistakes
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headMistakesByIdCorrectionsByIndexImage
+      summary: "Head metadata for /api/mistakes/{id}/corrections/{index}/image"
+      tags:
+        - Mistakes
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/{id}/figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getMistakesByIdFigure
+      summary: "Get /api/mistakes/{id}/figure"
+      tags:
+        - Mistakes
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/{id}/hint:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postMistakesByIdHint
+      summary: "Execute /api/mistakes/{id}/hint"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/{id}/index:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postMistakesByIdIndex
+      summary: "Execute /api/mistakes/{id}/index"
+      tags:
+        - Mistakes
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/mistakes/{id}/similar:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postMistakesByIdSimilar
+      summary: "Execute /api/mistakes/{id}/similar"
+      tags:
+        - Mistakes
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/model-catalog:
+    get:
+      operationId: getModelCatalog
+      summary: "Get /api/model-catalog"
+      tags:
+        - Providers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/paper-questions/{qid}:
+    parameters:
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    delete:
+      operationId: deletePaperQuestionsByQid
+      summary: "Delete /api/paper-questions/{qid}"
+      tags:
+        - Papers
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchPaperQuestionsByQid
+      summary: "Update /api/paper-questions/{qid}"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/paper-questions/{qid}/split:
+    parameters:
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    post:
+      operationId: postPaperQuestionsByQidSplit
+      summary: "Execute /api/paper-questions/{qid}/split"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers:
+    get:
+      operationId: getPapers
+      summary: "Get /api/papers"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postPapers
+      summary: "Execute /api/papers"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/assemble:
+    post:
+      operationId: postPapersAssemble
+      summary: "Execute /api/papers/assemble"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/import-docx:
+    post:
+      operationId: postPapersImportDocx
+      summary: "Execute /api/papers/import-docx"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/summary:
+    get:
+      operationId: getPapersSummary
+      summary: "Get /api/papers/summary"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deletePapersById
+      summary: "Delete /api/papers/{id}"
+      tags:
+        - Papers
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      operationId: getPapersById
+      summary: "Get /api/papers/{id}"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchPapersById
+      summary: "Update /api/papers/{id}"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/events:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getPapersByIdEvents
+      summary: "Get /api/papers/{id}/events"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Server-Sent Events stream (PG LISTEN/NOTIFY)
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/export:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getPapersByIdExport
+      summary: "Get /api/papers/{id}/export"
+      tags:
+        - Exports
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/export-preflight:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getPapersByIdExportPreflight
+      summary: "Get /api/papers/{id}/export-preflight"
+      tags:
+        - Exports
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/index:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdIndex
+      summary: "Execute /api/papers/{id}/index"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/pages/{page}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: page
+        in: path
+        required: true
+        description: "Path parameter `page`"
+        schema:
+          type: string
+    get:
+      operationId: getPapersByIdPagesByPage
+      summary: "Get /api/papers/{id}/pages/{page}"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/promote:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdPromote
+      summary: "Execute /api/papers/{id}/promote"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdQuestions
+      summary: "Execute /api/papers/{id}/questions"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions/merge:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdQuestionsMerge
+      summary: "Execute /api/papers/{id}/questions/merge"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions/sort:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdQuestionsSort
+      summary: "Execute /api/papers/{id}/questions/sort"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions/{qid}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    delete:
+      operationId: deletePapersByIdQuestionsByQid
+      summary: "Delete /api/papers/{id}/questions/{qid}"
+      tags:
+        - Papers
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchPapersByIdQuestionsByQid
+      summary: "Update /api/papers/{id}/questions/{qid}"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions/{qid}/figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    get:
+      operationId: getPapersByIdQuestionsByQidFigure
+      summary: "Get /api/papers/{id}/questions/{qid}/figure"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions/{qid}/recrop-figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdQuestionsByQidRecropFigure
+      summary: "Execute /api/papers/{id}/questions/{qid}/recrop-figure"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions/{qid}/redraw-figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdQuestionsByQidRedrawFigure
+      summary: "Execute /api/papers/{id}/questions/{qid}/redraw-figure"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions/{qid}/spatial-provenance:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    get:
+      operationId: getPapersByIdQuestionsByQidSpatialProvenance
+      summary: "Get /api/papers/{id}/questions/{qid}/spatial-provenance"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/questions/{qid}/split:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdQuestionsByQidSplit
+      summary: "Execute /api/papers/{id}/questions/{qid}/split"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/run:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByIdRun
+      summary: "Execute /api/papers/{id}/run"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{id}/spatial-regions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getPapersByIdSpatialRegions
+      summary: "Get /api/papers/{id}/spatial-regions"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{paperId}/questions/{qid}/figure:
+    parameters:
+      - name: paperId
+        in: path
+        required: true
+        description: "Path parameter `paperId`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+    delete:
+      operationId: deletePapersByPaperIdQuestionsByQidFigure
+      summary: "Delete /api/papers/{paperId}/questions/{qid}/figure"
+      tags:
+        - Papers
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{paperId}/questions/{qid}/options/{optionKey}/figure:
+    parameters:
+      - name: paperId
+        in: path
+        required: true
+        description: "Path parameter `paperId`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+      - name: optionKey
+        in: path
+        required: true
+        description: "Path parameter `optionKey`"
+        schema:
+          type: string
+    delete:
+      operationId: deletePapersByPaperIdQuestionsByQidOptionsByOptionKeyFigure
+      summary: "Delete /api/papers/{paperId}/questions/{qid}/options/{optionKey}/figure"
+      tags:
+        - Papers
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      operationId: getPapersByPaperIdQuestionsByQidOptionsByOptionKeyFigure
+      summary: "Get /api/papers/{paperId}/questions/{qid}/options/{optionKey}/figure"
+      tags:
+        - Papers
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/papers/{paperId}/questions/{qid}/options/{optionKey}/recrop-figure:
+    parameters:
+      - name: paperId
+        in: path
+        required: true
+        description: "Path parameter `paperId`"
+        schema:
+          type: string
+      - name: qid
+        in: path
+        required: true
+        description: "Path parameter `qid`"
+        schema:
+          type: string
+      - name: optionKey
+        in: path
+        required: true
+        description: "Path parameter `optionKey`"
+        schema:
+          type: string
+    post:
+      operationId: postPapersByPaperIdQuestionsByQidOptionsByOptionKeyRecropFigure
+      summary: "Execute /api/papers/{paperId}/questions/{qid}/options/{optionKey}/recrop-figure"
+      tags:
+        - Papers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/prompt-templates:
+    get:
+      operationId: getPromptTemplates
+      summary: "Get /api/prompt-templates"
+      tags:
+        - Prompts
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postPromptTemplates
+      summary: "Execute /api/prompt-templates"
+      tags:
+        - Prompts
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/prompt-templates/preview:
+    post:
+      operationId: postPromptTemplatesPreview
+      summary: "Execute /api/prompt-templates/preview"
+      tags:
+        - Prompts
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/prompt-templates/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deletePromptTemplatesById
+      summary: "Delete /api/prompt-templates/{id}"
+      tags:
+        - Prompts
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchPromptTemplatesById
+      summary: "Update /api/prompt-templates/{id}"
+      tags:
+        - Prompts
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/prompt-templates/{id}/clone:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postPromptTemplatesByIdClone
+      summary: "Execute /api/prompt-templates/{id}/clone"
+      tags:
+        - Prompts
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/providers:
+    get:
+      operationId: getProviders
+      summary: "Get /api/providers"
+      tags:
+        - Providers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postProviders
+      summary: "Execute /api/providers"
+      tags:
+        - Providers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/providers/capabilities:
+    post:
+      operationId: postProvidersCapabilities
+      summary: "Execute /api/providers/capabilities"
+      tags:
+        - Providers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/providers/discover-models:
+    post:
+      operationId: postProvidersDiscoverModels
+      summary: "Execute /api/providers/discover-models"
+      tags:
+        - Providers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/providers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteProvidersById
+      summary: "Delete /api/providers/{id}"
+      tags:
+        - Providers
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      operationId: getProvidersById
+      summary: "Get /api/providers/{id}"
+      tags:
+        - Providers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchProvidersById
+      summary: "Update /api/providers/{id}"
+      tags:
+        - Providers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/providers/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postProvidersByIdTest
+      summary: "Execute /api/providers/{id}/test"
+      tags:
+        - Providers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions:
+    get:
+      operationId: getQuestions
+      summary: "Get /api/questions"
+      tags:
+        - QuestionPool
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postQuestions
+      summary: "Execute /api/questions"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/delete-preview:
+    post:
+      operationId: postQuestionsDeletePreview
+      summary: "Execute /api/questions/delete-preview"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/search:
+    post:
+      operationId: postQuestionsSearch
+      summary: "Execute /api/questions/search"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteQuestionsById
+      summary: "Delete /api/questions/{id}"
+      tags:
+        - QuestionPool
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      operationId: getQuestionsById
+      summary: "Get /api/questions/{id}"
+      tags:
+        - QuestionPool
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchQuestionsById
+      summary: "Update /api/questions/{id}"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/{id}/figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getQuestionsByIdFigure
+      summary: "Get /api/questions/{id}/figure"
+      tags:
+        - QuestionPool
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/{id}/options/{optionKey}/figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: optionKey
+        in: path
+        required: true
+        description: "Path parameter `optionKey`"
+        schema:
+          type: string
+    get:
+      operationId: getQuestionsByIdOptionsByOptionKeyFigure
+      summary: "Get /api/questions/{id}/options/{optionKey}/figure"
+      tags:
+        - QuestionPool
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/{id}/recrop-figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postQuestionsByIdRecropFigure
+      summary: "Execute /api/questions/{id}/recrop-figure"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/{id}/redraw-figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postQuestionsByIdRedrawFigure
+      summary: "Execute /api/questions/{id}/redraw-figure"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/{id}/spatial-provenance:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getQuestionsByIdSpatialProvenance
+      summary: "Get /api/questions/{id}/spatial-provenance"
+      tags:
+        - QuestionPool
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/{id}/verify:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postQuestionsByIdVerify
+      summary: "Execute /api/questions/{id}/verify"
+      tags:
+        - QuestionPool
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/results/{resultId}:
+    parameters:
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteResultsByResultId
+      summary: "Delete /api/results/{resultId}"
+      tags:
+        - Grading
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchResultsByResultId
+      summary: "Update /api/results/{resultId}"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/results/{resultId}/answer-regions/{regionIndex}:
+    parameters:
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+      - name: regionIndex
+        in: path
+        required: true
+        description: "Path parameter `regionIndex`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteResultsByResultIdAnswerRegionsByRegionIndex
+      summary: "Delete /api/results/{resultId}/answer-regions/{regionIndex}"
+      tags:
+        - Grading
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/results/{resultId}/recrop-slice:
+    parameters:
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    post:
+      operationId: postResultsByResultIdRecropSlice
+      summary: "Execute /api/results/{resultId}/recrop-slice"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/results/{resultId}/regrade:
+    parameters:
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    post:
+      operationId: postResultsByResultIdRegrade
+      summary: "Execute /api/results/{resultId}/regrade"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/results/{resultId}/resolve-recheck:
+    parameters:
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    post:
+      operationId: postResultsByResultIdResolveRecheck
+      summary: "Execute /api/results/{resultId}/resolve-recheck"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/results/{resultId}/slice:
+    parameters:
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    get:
+      operationId: getResultsByResultIdSlice
+      summary: "Get /api/results/{resultId}/slice"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headResultsByResultIdSlice
+      summary: "Head metadata for /api/results/{resultId}/slice"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/results/{resultId}/split:
+    parameters:
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    post:
+      operationId: postResultsByResultIdSplit
+      summary: "Execute /api/results/{resultId}/split"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/results/{resultId}/undo:
+    parameters:
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    post:
+      operationId: postResultsByResultIdUndo
+      summary: "Execute /api/results/{resultId}/undo"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/search:
+    post:
+      operationId: postSearch
+      summary: "Execute /api/search"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/assignments:
+    get:
+      operationId: getStudentAssignments
+      summary: "Get /api/student/assignments"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/assignments/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getStudentAssignmentsById
+      summary: "Get /api/student/assignments/{id}"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/assignments/{id}/export.pdf:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getStudentAssignmentsByIdExportPdf
+      summary: "Get /api/student/assignments/{id}/export.pdf"
+      tags:
+        - Exports
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/assignments/{id}/files/{index}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: index
+        in: path
+        required: true
+        description: "Path parameter `index`"
+        schema:
+          type: string
+    get:
+      operationId: getStudentAssignmentsByIdFilesByIndex
+      summary: "Get /api/student/assignments/{id}/files/{index}"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headStudentAssignmentsByIdFilesByIndex
+      summary: "Head metadata for /api/student/assignments/{id}/files/{index}"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/assignments/{id}/pages/{page}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: page
+        in: path
+        required: true
+        description: "Path parameter `page`"
+        schema:
+          type: string
+    get:
+      operationId: getStudentAssignmentsByIdPagesByPage
+      summary: "Get /api/student/assignments/{id}/pages/{page}"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headStudentAssignmentsByIdPagesByPage
+      summary: "Head metadata for /api/student/assignments/{id}/pages/{page}"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/assignments/{id}/results/{resultId}/figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: resultId
+        in: path
+        required: true
+        description: "Path parameter `resultId`"
+        schema:
+          type: string
+    get:
+      operationId: getStudentAssignmentsByIdResultsByResultIdFigure
+      summary: "Get /api/student/assignments/{id}/results/{resultId}/figure"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headStudentAssignmentsByIdResultsByResultIdFigure
+      summary: "Head metadata for /api/student/assignments/{id}/results/{resultId}/figure"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/assignments/{id}/submit:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postStudentAssignmentsByIdSubmit
+      summary: "Execute /api/student/assignments/{id}/submit"
+      tags:
+        - StudentPortal
+      requestBody:
+        required: false
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/classes:
+    get:
+      operationId: getStudentClasses
+      summary: "Get /api/student/classes"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/classes/join:
+    post:
+      operationId: postStudentClassesJoin
+      summary: "Execute /api/student/classes/join"
+      tags:
+        - StudentPortal
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/classes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteStudentClassesById
+      summary: "Delete /api/student/classes/{id}"
+      tags:
+        - StudentPortal
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes:
+    get:
+      operationId: getStudentMistakes
+      summary: "Get /api/student/mistakes"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes/export:
+    get:
+      operationId: getStudentMistakesExport
+      summary: "Get /api/student/mistakes/export"
+      tags:
+        - Exports
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postStudentMistakesExport
+      summary: "Execute /api/student/mistakes/export"
+      tags:
+        - Exports
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes/search-by-image:
+    post:
+      operationId: postStudentMistakesSearchByImage
+      summary: "Execute /api/student/mistakes/search-by-image"
+      tags:
+        - StudentPortal
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getStudentMistakesById
+      summary: "Get /api/student/mistakes/{id}"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchStudentMistakesById
+      summary: "Update /api/student/mistakes/{id}"
+      tags:
+        - StudentPortal
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes/{id}/corrections:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postStudentMistakesByIdCorrections
+      summary: "Execute /api/student/mistakes/{id}/corrections"
+      tags:
+        - StudentPortal
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes/{id}/corrections/check:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postStudentMistakesByIdCorrectionsCheck
+      summary: "Execute /api/student/mistakes/{id}/corrections/check"
+      tags:
+        - StudentPortal
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes/{id}/corrections/{index}/image:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: index
+        in: path
+        required: true
+        description: "Path parameter `index`"
+        schema:
+          type: string
+    get:
+      operationId: getStudentMistakesByIdCorrectionsByIndexImage
+      summary: "Get /api/student/mistakes/{id}/corrections/{index}/image"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headStudentMistakesByIdCorrectionsByIndexImage
+      summary: "Head metadata for /api/student/mistakes/{id}/corrections/{index}/image"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes/{id}/figure:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getStudentMistakesByIdFigure
+      summary: "Get /api/student/mistakes/{id}/figure"
+      tags:
+        - StudentPortal
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/submissions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteSubmissionsById
+      summary: "Delete /api/submissions/{id}"
+      tags:
+        - Grading
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    get:
+      operationId: getSubmissionsById
+      summary: "Get /api/submissions/{id}"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/submissions/{id}/export.pdf:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    get:
+      operationId: getSubmissionsByIdExportPdf
+      summary: "Get /api/submissions/{id}/export.pdf"
+      tags:
+        - Exports
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/submissions/{id}/pages/{page}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: page
+        in: path
+        required: true
+        description: "Path parameter `page`"
+        schema:
+          type: string
+    get:
+      operationId: getSubmissionsByIdPagesByPage
+      summary: "Get /api/submissions/{id}/pages/{page}"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Binary media or document stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    head:
+      operationId: headSubmissionsByIdPagesByPage
+      summary: "Head metadata for /api/submissions/{id}/pages/{page}"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Resource exists (headers + ETag, empty body)
+        '304':
+          description: Not Modified
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/submissions/{id}/results:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postSubmissionsByIdResults
+      summary: "Execute /api/submissions/{id}/results"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/submissions/{id}/results/merge:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postSubmissionsByIdResultsMerge
+      summary: "Execute /api/submissions/{id}/results/merge"
+      tags:
+        - Grading
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/submissions/{id}/run:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postSubmissionsByIdRun
+      summary: "Execute /api/submissions/{id}/run"
+      tags:
+        - Grading
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/tools/parse-docx:
+    post:
+      operationId: postToolsParseDocx
+      summary: "Execute /api/tools/parse-docx"
+      tags:
+        - Tools
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/tools/recognize-question:
+    post:
+      operationId: postToolsRecognizeQuestion
+      summary: "Execute /api/tools/recognize-question"
+      tags:
+        - Tools
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/tools/sort-pages:
+    post:
+      operationId: postToolsSortPages
+      summary: "Execute /api/tools/sort-pages"
+      tags:
+        - Tools
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/topics:
+    get:
+      operationId: getTopics
+      summary: "Get /api/topics"
+      tags:
+        - QuestionPool
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      operationId: postTopics
+      summary: "Execute /api/topics"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/topics/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    delete:
+      operationId: deleteTopicsById
+      summary: "Delete /api/topics/{id}"
+      tags:
+        - QuestionPool
+      responses:
+        '204':
+          description: Deleted
+        '200':
+          description: Deleted with payload
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    patch:
+      operationId: patchTopicsById
+      summary: "Update /api/topics/{id}"
+      tags:
+        - QuestionPool
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: hongbi_session
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+    HealthResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        db:
+          type: boolean
+    BrandConfig:
+      type: object
+      required: [name, mark, slogan, subtitle]
+      properties:
+        name:
+          type: string
+        mark:
+          type: string
+        slogan:
+          type: string
+        subtitle:
+          type: string

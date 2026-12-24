@@ -167,50 +167,31 @@ func TestMarkdownDedupeHeaderAndCaddyCanaryContracts(t *testing.T) {
 		t.Fatalf("composite HTML emitted contradictory empty-answer placeholder")
 	}
 
-	// 5. Caddyfile.m1-canary upstream ports, header hygiene, and exact method + single-segment regex verification
-	rawCaddy, err := os.ReadFile(filepath.Join("..", "..", "deploy", "Caddyfile.m1-canary"))
+	// 5. Caddyfile.prod upstream ports, header hygiene, zero-buffer SSE & 76MB limit verification
+	rawCaddy, err := os.ReadFile(filepath.Join("..", "..", "deploy", "Caddyfile.prod"))
 	if err != nil {
-		t.Fatalf("read Caddyfile.m1-canary: %v", err)
+		t.Fatalf("read Caddyfile.prod: %v", err)
 	}
 	caddyText := string(rawCaddy)
-	for _, want := range []string{"hongbi-core:8083", "api:8082", "web:8080"} {
+	for _, want := range []string{"hongbi-core:8083", "web:8080", "max_size 76MB", "flush_interval -1", "read_timeout 0", "handle /api/*"} {
 		if !strings.Contains(caddyText, want) {
-			t.Fatalf("Caddyfile.m1-canary missing expected upstream %q", want)
+			t.Fatalf("Caddyfile.prod missing expected directive %q", want)
 		}
 	}
-	for _, bad := range []string{"hongbi-core:8080", "api-ts:3000", "web:80\n", "header_up X-Forwarded-Proto", "header_up X-Forwarded-For"} {
+	for _, bad := range []string{"api:8082", "hongbi-core:8080", "api-ts:3000", "web:80\n", "header_up X-Forwarded-Proto", "header_up X-Forwarded-For"} {
 		if strings.Contains(caddyText, bad) {
-			t.Fatalf("Caddyfile.m1-canary contains forbidden legacy config %q", bad)
+			t.Fatalf("Caddyfile.prod contains forbidden legacy config %q", bad)
 		}
 	}
 	matchCaddyGo := parseCaddyGoMatchers(t, caddyText)
-	mustRouteToGo := [][2]string{
-		{"GET", "/api/health"}, {"PATCH", "/api/admin/users/u1"},
-		{"GET", "/api/providers"}, {"PATCH", "/api/providers/p1"}, {"DELETE", "/api/prompt-templates/pt1"},
-		{"GET", "/api/papers/p1/pages/1"}, {"HEAD", "/api/papers/p1/questions/q1/figure"},
-		{"GET", "/api/papers/p1/questions/q1/options/A/figure"}, {"GET", "/api/questions/q1/options/A/figure"},
-		{"GET", "/api/student/assignments/a1/results/r1/figure"}, {"GET", "/api/papers/p1/export-preflight"},
-		{"GET", "/api/papers/p1/export"}, {"POST", "/api/exports/worksheet"},
-		{"GET", "/api/batches/b1/export-mistakes.zip"}, {"GET", "/api/student/mistakes/export"}, {"POST", "/api/student/mistakes/export"},
-	}
-	for _, tc := range mustRouteToGo {
-		if !matchCaddyGo(tc[0], tc[1]) {
-			t.Fatalf("Caddyfile.m1-canary failed to route %s %s to Go", tc[0], tc[1])
+	for _, ssePath := range []string{"/api/papers/p1/events", "/api/batches/b1/events"} {
+		if !matchCaddyGo("GET", ssePath) {
+			t.Fatalf("Caddyfile.prod @go_sse failed to match GET %s", ssePath)
 		}
 	}
-	mustStayOnTS := [][2]string{
-		{"DELETE", "/api/papers/p1/questions/q1/figure"}, {"DELETE", "/api/papers/p1/questions/q1/options/A/figure"},
-		{"POST", "/api/papers/p1/questions/q1/redraw-figure"}, {"POST", "/api/questions/q1/redraw-figure"},
-		{"POST", "/api/providers/discover-models"}, {"POST", "/api/providers/capabilities"}, {"POST", "/api/providers/p1/test"},
-		{"POST", "/api/prompt-templates/preview"}, {"POST", "/api/prompt-templates/pt1/clone"},
-		{"GET", "/api/batches/b1/export/csv"}, {"GET", "/api/batches/b1/export/zip"},
-		{"GET", "/api/student/assignments"}, {"GET", "/api/student/assignments/a1"},
-		{"POST", "/api/student/assignments/a1/submit"}, {"GET", "/api/student/assignments/a1/export.pdf"},
-		{"GET", "/api/submissions/s1/export.pdf"}, {"POST", "/api/papers/p1/export"},
-	}
-	for _, tc := range mustStayOnTS {
-		if matchCaddyGo(tc[0], tc[1]) {
-			t.Fatalf("Caddyfile.m1-canary WRONGLY hijacked unmigrated TS route %s %s!", tc[0], tc[1])
+	for _, nonSSE := range []string{"/api/papers/p1/export", "/api/batches/b1/export-mistakes.zip"} {
+		if matchCaddyGo("GET", nonSSE) {
+			t.Fatalf("Caddyfile.prod @go_sse falsely matched GET %s", nonSSE)
 		}
 	}
 }

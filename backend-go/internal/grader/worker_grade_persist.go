@@ -40,7 +40,7 @@ type persistGradeOutput struct {
 }
 
 type deferredMistakeSync struct {
-	upserted   sqlcgen.UpsertQuestionResultRow
+	upserted   sqlcgen.QuestionResult
 	slotPtr    *sqlcgen.ListPaperQuestionsByPaperIDRow
 	croppedKey *string
 }
@@ -62,7 +62,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			}
 			return err
 		}
-		var lockedPaper *sqlcgen.LockPaperByIDRow
+		var lockedPaper *sqlcgen.Paper
 		if b.PaperID != nil && *b.PaperID != "" {
 			lp, perr := q.LockPaperByID(ctx, *b.PaperID)
 			if perr != nil && !db.IsNotFound(perr) {
@@ -77,8 +77,8 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 					}
 					var qids []string
 					for _, pq := range pqs {
-						if pq.QuestionID != nil && *pq.QuestionID != "" {
-							qids = append(qids, *pq.QuestionID)
+						if pq.QuestionID != "" {
+							qids = append(qids, pq.QuestionID)
 						}
 					}
 					sort.Strings(qids)
@@ -152,7 +152,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		if err != nil {
 			return err
 		}
-		prevByNorm := make(map[string]sqlcgen.LockQuestionResultsBySubmissionIDRow, len(prevRows))
+		prevByNorm := make(map[string]sqlcgen.QuestionResult, len(prevRows))
 		prevResultIDs := make([]string, 0, len(prevRows))
 		for _, pr := range prevRows {
 			prevByNorm[NormalizeQuestionNo(pr.QuestionNo)] = pr
@@ -220,7 +220,11 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			var pqID, qID, piID *string
 			if slotPtr != nil {
 				idCopy := slotPtr.ID
-				pqID, qID = &idCopy, slotPtr.QuestionID
+				pqID = &idCopy
+				if slotPtr.QuestionID != "" {
+					qCopy := slotPtr.QuestionID
+					qID = &qCopy
+				}
 				if _, piErr := q.GetPaperItemByID(ctx, slotPtr.ID); piErr == nil {
 					piCopy := slotPtr.ID
 					piID = &piCopy
@@ -263,7 +267,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		}
 
 		// Delete obsolete question_results in deterministic COLLATE "C" ASC order (still Phase 1, Table #9)
-		var removedOlds []sqlcgen.LockQuestionResultsBySubmissionIDRow
+		var removedOlds []sqlcgen.QuestionResult
 		for _, old := range prevByNorm {
 			removedOlds = append(removedOlds, old)
 		}
@@ -275,7 +279,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			if err := q.DeleteQuestionResultByID(ctx, old.ID); err != nil {
 				return err
 			}
-			fakeCorrect := sqlcgen.UpsertQuestionResultRow(old)
+			fakeCorrect := sqlcgen.QuestionResult(old)
 			fakeCorrect.Verdict = "correct"
 			syncQueue = append(syncQueue, deferredMistakeSync{upserted: fakeCorrect})
 		}

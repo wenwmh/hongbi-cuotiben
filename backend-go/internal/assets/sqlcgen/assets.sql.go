@@ -95,9 +95,9 @@ const canStudentReadQuestionViaMistake = `-- name: CanStudentReadQuestionViaMist
 SELECT EXISTS (
   SELECT 1
   FROM mistakes m
-  LEFT JOIN paper_questions pq ON pq.id = m.paper_question_id
+  LEFT JOIN paper_items pi ON pi.id = m.paper_question_id
   WHERE m.owner_id = $1
-    AND (m.question_id = $2 OR (m.question_id IS NULL AND pq.question_id = $2))
+    AND (m.question_id = $2 OR (m.question_id IS NULL AND pi.question_id = $2))
     AND (
       (m.question_result_id IS NULL AND jsonb_array_length(COALESCE(m.history_result_ids, '[]'::jsonb)) = 0)
       OR EXISTS (
@@ -148,7 +148,7 @@ SELECT EXISTS (
   FROM submissions s
   JOIN batches b ON b.id = s.batch_id
   JOIN question_results qr ON qr.submission_id = s.id
-  LEFT JOIN paper_questions pq ON pq.id = qr.paper_question_id
+  LEFT JOIN paper_items pi_pq ON pi_pq.id = qr.paper_question_id
   LEFT JOIN paper_items pi ON pi.id = qr.paper_item_id
   WHERE s.student_id = $1
     AND b.published = true
@@ -161,7 +161,7 @@ SELECT EXISTS (
     )
     AND (
       qr.question_id = $2
-      OR (qr.question_id IS NULL AND (pq.question_id = $2 OR pi.question_id = $2))
+      OR (qr.question_id IS NULL AND (pi_pq.question_id = $2 OR pi.question_id = $2))
     )
 ) AS allowed
 `
@@ -268,9 +268,10 @@ func (q *Queries) GetPaperOwnerByID(ctx context.Context, id string) (GetPaperOwn
 }
 
 const getPaperQuestionAuthByID = `-- name: GetPaperQuestionAuthByID :one
-SELECT id, paper_id, owner_id, figure_image_key, structured_options, parts
-FROM paper_questions
-WHERE id = $1
+SELECT pi.id, pi.paper_id, pi.owner_id, q.figure_image_key, q.structured_options, q.parts
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1
 `
 
 type GetPaperQuestionAuthByIDRow struct {

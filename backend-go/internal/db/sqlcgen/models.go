@@ -71,6 +71,24 @@ type Class struct {
 	CreatedAt time.Time
 }
 
+type DocumentPage struct {
+	ID               string
+	OwnerType        string
+	OwnerID          string
+	PageSetID        string
+	PageIndex        int32
+	SourceFileIndex  int32
+	SourcePageNo     int32
+	PrintedPageLabel string
+	WidthPx          int32
+	HeightPx         int32
+	RotationDeg      int16
+	PdfMatrix        []byte
+	FullImageKey     string
+	PreviewImageKey  string
+	CreatedAt        time.Time
+}
+
 type Membership struct {
 	ID        string
 	ClassID   string
@@ -116,7 +134,6 @@ type Paper struct {
 	Status           string
 	ProgressText     string
 	Error            *string
-	FullLatex        string
 	PromptTemplateID *string
 	SourceKind       string
 	CreatedAt        time.Time
@@ -141,7 +158,7 @@ type PaperQuestion struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -167,7 +184,7 @@ type PaperQuestion struct {
 	Embedding         *pgvector.Vector
 	EmbeddingSpace    string
 	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	UpdatedAt         interface{}
 }
 
 type PromptTemplate struct {
@@ -269,6 +286,25 @@ type Session struct {
 	UserID      string
 	AuthVersion int32
 	ExpiresAt   time.Time
+}
+
+type SpatialRegion struct {
+	ID                 string
+	DocumentPageID     string
+	TargetType         string
+	TargetID           string
+	SubKey             string
+	BboxNorm           []byte
+	RawReportedPage    *int32
+	CropImageKey       *string
+	CropMode           string
+	Origin             string
+	VerificationStatus string
+	VerificationNote   string
+	DiagramIrVersion   *string
+	RedrawQualityScore *float32
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 type Submission struct {

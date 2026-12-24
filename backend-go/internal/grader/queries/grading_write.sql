@@ -59,16 +59,11 @@ WHERE id = $1;
 -- name: InsertDraftPaper :exec
 INSERT INTO papers (
   id, owner_id, title, subject, source_files, answer_files, page_count, status,
-  progress_text, error, full_latex, prompt_template_id, source_kind, created_at, updated_at
+  progress_text, error, prompt_template_id, source_kind, created_at, updated_at
 ) VALUES (
   $1, $2, $3, '', '[]'::jsonb, '[]'::jsonb, 0, 'done',
-  $4, NULL, '', NULL, 'draft', $5, $5
+  $4, NULL, NULL, 'draft', $5, $5
 );
-
--- name: UpdatePaperFullLatex :exec
-UPDATE papers
-SET full_latex = $2, updated_at = $3
-WHERE id = $1;
 
 -- name: InsertPoolQuestion :exec
 INSERT INTO questions (
@@ -107,30 +102,9 @@ INSERT INTO paper_items (
   NULL, NULL, $8, $8
 );
 
--- name: InsertPaperQuestion :exec
-INSERT INTO paper_questions (
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source, figure_kind, diagram_spec,
-  figure_svg, figure_tikz, figure_caption, figure_image_key, figure_mode,
-  knowledge_points, rubric, normalized_text, embedding, embedding_space,
-  created_at, updated_at
-) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8,
-  $9, '[]'::jsonb, '[]'::jsonb, 'auto', '[]'::jsonb,
-  $10, $11, $12, 'none', NULL,
-  NULL, NULL, NULL, NULL, 'auto',
-  '[]'::jsonb, $13, $14, CASE WHEN $15::text = '' THEN NULL ELSE $15::vector END, $16,
-  $17, $17
-);
-
--- name: UpgradePaperQuestionStem :exec
-UPDATE paper_questions
-SET stem_latex = $2,
-    normalized_text = $3,
-    embedding = CASE WHEN $4::text = '' THEN NULL ELSE $4::vector END,
-    embedding_space = $5,
-    updated_at = $6
+-- name: TouchPaperItemUpdatedAt :exec
+UPDATE paper_items
+SET updated_at = $2
 WHERE id = $1;
 
 -- name: UpsertQuestionResult :one

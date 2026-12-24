@@ -1,15 +1,17 @@
 # 部署、开发与运维手册（RUNBOOK）
 
-本文档面向本地开发、Docker Compose 生产部署、反向代理配置、备份恢复与存量环境平滑升级。系统架构与路由规范见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
+本文档面向本地开发、4 容器 Docker Compose 生产部署、Caddy HTTPS 反向代理配置、存量 `hongbi-v3_*` 数据卷零迁移接管及备份恢复。系统架构与 OpenAPI 契约见 [`ARCHITECTURE.md`](./ARCHITECTURE.md)。
 
 ---
 
 ## 1. 环境要求
 
-- **Node.js**：`>= 22.19.0`
-- **包管理器**：`pnpm@12.17.0`（建议开启 `corepack enable`）
-- **Python（仅本地不走 Docker 运行 `py-tools` 时需要）**：Python `3.12+` 与 `uv`
-- **基础依赖**：PostgreSQL 16（含 `pgvector` 扩展，镜像 `pgvector/pgvector:pg16`）、Redis 7、Docker Compose v2
+- **Docker 部署（生产推荐）**：Docker Engine + Docker Compose v2
+- **本地开发**：
+  - **Go**：`>= 1.24`（`backend-go` 单体内核）
+  - **Node.js**：`>= 22.19.0` + `pnpm@12.17.0`（仅前端 `apps/web` 与 `packages/schema`）
+  - **Python（本地不走 Docker 运行 `py-tools` 时）**：Python `3.12+` 与 `uv`
+  - **数据库**：PostgreSQL 16（含 `pgvector` 扩展，镜像 `pgvector/pgvector:pg16`；**不再需要 Redis**）
 
 ---
 
@@ -28,164 +30,130 @@ openssl rand -hex 32   # 填入 KEY_ENCRYPTION_KEY
 |---|---|---|
 | `POSTGRES_PASSWORD` | Compose 启动 PostgreSQL 的密码 | 强随机密码 |
 | `DATABASE_URL` | 非 Compose 部署可直接提供完整连接串（Compose 使用 `PGHOST`/`PGPORT`/`PGUSER`/`PGPASSWORD`/`PGDATABASE`） | `postgres://hongbi:pass@127.0.0.1:5432/hongbi` |
-| `REDIS_URL` | Redis 连接地址（BullMQ 队列与 SSE 事件总线） | `redis://127.0.0.1:6379` |
-| `KEY_ENCRYPTION_KEY` | **64 位 hex（32 字节）**，AES-256-GCM 加密落库模型密钥 | `openssl rand -hex 32` |
+| `KEY_ENCRYPTION_KEY` | **64 位 hex（32 字节）**，AES-256-GCM 加密落库模型密钥（升级时必须保持不变） | `openssl rand -hex 32` |
 | `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD` | 首次启动自动引导管理员（密码 12–256 位）；已有可用管理员时自动忽略 | `admin` / 强随机密码 |
-| `STORAGE_ROOT` | 本地文件存储根目录（未配置 `STORAGE_S3_BUCKET` 时生效） | 默认 `data`（Compose 内挂载 `/app/data`） |
-| `STORAGE_S3_BUCKET` 等 | 可选 S3 / MinIO / R2 对象存储（API 与 Worker 须指向同一存储） | 留空使用本地存储 |
-| `PUBLIC_ORIGIN` | 浏览器访问的精确 Origin（严格同源校验） | 本地 Compose：`http://localhost:8080`；生产：`https://your-domain.example` |
+| `GO_PORT` / `WEB_PORT` | `hongbi-core` 与 `web` 在宿主机回环网卡暴露端口 | 默认 `8083` / `8080` |
+| `PY_TOOLS_UDS` / `PY_TOOLS_URL` | `hongbi-core` 访问 `py-tools` 的 UDS 路径（优先）或 HTTP 回退地址 | Compose 默认 `/run/py-tools/py.sock` |
+| `RIVER_WORKERS_ENABLED` / `RIVER_DEFAULT_CONCURRENCY` / `RIVER_ANCHOR_CONCURRENCY` | 内置 River 队列开关与并发槽位（默认启用，`default=3`、`anchor=2`） | `true` / `3` / `2` |
+| `STORAGE_ROOT` / `STORAGE_S3_*` | 本地文件存储根目录（容器内 `/app/data`）或可选 S3/MinIO/R2 | 留空 `STORAGE_S3_BUCKET` 使用本地存储 |
+| `PUBLIC_ORIGIN` | 浏览器访问的精确 Origin（严格同源校验） | 本地：`http://localhost:8080`；生产：`https://your-domain.example` |
 | `COOKIE_SECURE` | 会话 Cookie 是否强制 HTTPS（`HttpOnly` + `SameSite=Strict` 始终启用） | 本机 HTTP 设 `false`，生产 HTTPS 必设 `true` |
 | `TRUST_PROXY` | 可信反向代理 IP/CIDR（Compose 内 `edge` 网段自动设为 `172.30.0.0/24`） | 直连设 `false` |
-| `APP_BRAND_NAME` / `APP_BRAND_MARK` / `APP_BRAND_SLOGAN` / `APP_BRAND_SUBTITLE` | 可选运行时品牌覆盖（修改后重启 `api` 生效） | 留空使用默认品牌「唯智学鉴工坊」 |
+| `APP_BRAND_NAME` / `APP_BRAND_MARK` / `APP_BRAND_SLOGAN` / `APP_BRAND_SUBTITLE` | 可选运行时品牌覆盖（修改后重启 `hongbi-core` 生效） | 留空使用默认品牌「唯智学鉴工坊」 |
 
 ---
 
-## 3. Docker Compose 部署（推荐）
+## 3. 4 容器 Docker Compose 部署（推荐）
 
-仓库根目录的 `docker-compose.yml` 与 `Dockerfile` 编排了完整服务栈（工程名 `hongbi`，数据卷 `postgres_data`、`redis_data`、`assets_data`）：
-- `postgres`（`pgvector/pgvector:pg16`）与 `redis`（`redis:7-alpine` + AOF）
-- `py-tools`（只读根文件系统、`cap_drop: [ALL]`、`mem_limit: 1g`、`pids_limit: 64` 的内部工具网络沙箱）
-- `migrate`（启动前自动执行 `packages/db/dist/migrate.js`）
-- `api`（默认绑定 `127.0.0.1:8082`）与 `worker`（后台队列消费者）
-- `web`（Nginx 反代 `/api/` 与 `/api/(batches|papers)/:id/events` SSE 通道，默认绑定 `127.0.0.1:8080`）
+仓库根目录的 `docker-compose.yml` 收敛为 **4 个生产容器**（正式下线旧 `api`、`worker`、`migrate`、`redis` 与 `redis_data`）：
+
+- `postgres`（`pgvector/pgvector:pg16`，数据卷 `postgres_data`）
+- `py-tools`（只读根文件系统、`cap_drop: [ALL]`、`mem_limit: 1g`、`pids_limit: 64`，挂载 `assets_data:ro`、`py_tools_work`、`py_tools_uds`）
+- `hongbi-core`（Go Scratch 镜像、只读根文件系统、`cap_drop: [ALL]`、`mem_limit: 256m`、`pids_limit: 128`、`stop_grace_period: 30s`，启动自动运行内置 SQL + River 迁移与 `-healthcheck`）
+- `web`（Nginx 1.27 反代 `/api/` 与 `/api/(batches|papers)/:id/events` SSE 至 `http://hongbi-core:8083`，最大请求体 `76m`，SSE `proxy_read_timeout 3600s`）
 
 ```bash
 # 1. 校验 Compose 配置语法
-docker compose -f docker-compose.yml config -q
+docker compose config -q
 
-# 2. 构建并后台启动全栈
-docker compose -f docker-compose.yml up -d --build
+# 2. 构建并后台启动 4 容器全栈
+docker compose up -d --build
 
-# 3. 检查服务状态与健康检查
-docker compose -f docker-compose.yml ps
+# 3. 检查服务健康状态与探活
+docker compose ps
 curl -s http://127.0.0.1:8080/api/health
 ```
 
-### 3.1 存量生产环境平滑接管已有数据卷
+### 3.1 存量 `hongbi-v3_*` 生产数据卷零迁移接管（含 Redis 退役）
 
-若线上服务器此前使用旧版 Compose 工程名或自定义卷名运行，升级到当前 `docker-compose.yml` 时**切勿直接新建空卷覆盖业务数据**。请按以下步骤零迁移接管：
+若生产机此前运行旧版 TS 栈（如卷名 `hongbi-v3_postgres_data`、`hongbi-v3_assets_data`、`hongbi-v3_redis_data`），请按以下步骤**零数据拷贝**平滑切换，**切勿新建空卷覆盖线上数据**：
 
-1. 查看宿主机上现有的 Docker 数据卷全名：
+1. **升级前强制备份数据库与附件卷**（见第 7 节 `pg_dump` 命令），并确认 `.env` 中 `KEY_ENCRYPTION_KEY` 与旧环境完全一致。
+2. 查看宿主机已有卷名：
    ```bash
    docker volume ls
    ```
-2. 在部署目录新建未提交至 Git 的 `docker-compose.override.yml`，通过 `external: true` 将 `postgres_data`、`redis_data`、`assets_data` 映射至宿主机已有卷名：
-   ```yaml
-   volumes:
-     postgres_data:
-       external: true
-       name: <宿主机原有_postgres_卷全名>
-     redis_data:
-       external: true
-       name: <宿主机原有_redis_卷全名>
-     assets_data:
-       external: true
-       name: <宿主机原有_assets_卷全名>
+3. 复制外部卷接管模板（`docker-compose.override.yml` 已被 `.gitignore` 忽略，严禁提交至 Git）：
+   ```bash
+   cp docker-compose.override.example.yml docker-compose.override.yml
    ```
-3. 停用旧栈容器后启动新栈，验证 `migrate` 顺利通过且既有数据完整可读：
+   模板内容将 `postgres_data` 映射至 `hongbi-v3_postgres_data`、`assets_data` 映射至 `hongbi-v3_assets_data`（无需再挂载旧 `redis_data`）。
+4. 停用旧栈容器（`api` / `worker` / `migrate` / `redis`）后启动 4 容器新栈：
    ```bash
    docker compose config -q
    docker compose up -d --build
    ```
-
-> **提示**：由于本次清理已将 HTTP 路由统一收敛为 `/api/*`，同步更新外部反向代理配置后再切换流量；同时清理或重启旧 Worker 进程，避免新旧队列名并存。
+5. 验证自动迁移日志与健康检查：
+   - `hongbi-core` 启动时自动识别 `hongbi_migrations` 中已有的 `0000`..`0015` 记录并跳过，单事务幂等执行 `0016`（批改/班级索引）与 `0017`（零丢失回填孤儿 `paper_questions`、改挂外键至 `paper_items(id)`、退役重复 HNSW/GIN 索引并创建只读兼容视图、删除 `papers.full_latex`）。
+   - 如需仅运行数据库迁移后退出，可执行：
+     ```bash
+     docker compose run --rm hongbi-core -migrate-only
+     ```
+6. 观察运行稳定后，可手动确认并清理已退役的旧 `hongbi-v3_redis_data` 卷（仅含临时队列状态，不含持久业务数据）。
 
 ---
 
-## 4. Caddy HTTPS 反向代理示例
+## 4. Caddy HTTPS 反向代理配置
 
-生产环境建议在宿主机前端部署 Caddy 自动签发 HTTPS 证书，将流量转发至 `web` 容器（`127.0.0.1:8080`）。为确保批改与试卷提取的 SSE 实时事件流不被缓冲，需单独为事件端点配置 `flush_interval -1`：
+生产级模板位于 [`backend-go/deploy/Caddyfile.prod`](../backend-go/deploy/Caddyfile.prod)，将 100% `/api/*` 流量路由至 `hongbi-core:8083`（最大上传 `76MB`，并为 `/api/(papers|batches)/[^/]+/events` 配置独立零缓冲 SSE 通道 `flush_interval -1` 与 `read_timeout 0`），静态资源转发至 `web:8080`。
 
-```caddyfile
-your-domain.example {
-  encode zstd gzip
+校验与热重载：
 
-  # 批改与试卷提取 SSE 实时流：禁用响应缓冲
-  @sse path_regexp sse ^/api/(batches|papers)/[^/]+/events$
-  handle @sse {
-    reverse_proxy 127.0.0.1:8080 {
-      flush_interval -1
-    }
-  }
-
-  # 其余前端静态资源与 /api/* 请求
-  handle {
-    reverse_proxy 127.0.0.1:8080
-  }
-}
+```bash
+docker run --rm -v "$PWD/backend-go/deploy/Caddyfile.prod:/etc/caddy/Caddyfile:ro" \
+  caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
-配置完成后确认 `.env` 中：
+上线前务必确认 `.env` 中：
 - `PUBLIC_ORIGIN=https://your-domain.example`
 - `COOKIE_SECURE=true`
-
-> **提示**：若宿主机 Caddy 配置了 `request_body { max_size ... }`，请确保其上限不低于 `72MB`，以覆盖单文件 50 MiB PDF 及单次总计 64 MiB 的 `multipart/form-data` 流式上传。
 
 ---
 
 ## 5. 本地开发启动
 
-本地热迭代时需先启动 PostgreSQL 16（含 `pgvector`）、Redis 7 以及 `py-tools`：
+本地热迭代仅需 PostgreSQL 16（含 `pgvector`）与 `py-tools`（无需 Redis）：
 
 ```bash
-# 启动 Python 数学与 PDF 渲染服务（默认 8010 端口）
+# 终端 1：启动 Python 工具服务（默认 8010）
 (cd services/py-tools && uv sync && uv run uvicorn app:app --host 127.0.0.1 --port 8010)
-```
 
-在仓库根目录安装依赖、执行迁移并分别启动三个服务：
+# 终端 2：启动 Go 后端核心（自动迁移 + River Worker + HTTP/SSE，默认 8083）
+(cd backend-go && go run ./cmd/hongbi-core)
 
-```bash
+# 终端 3：启动前端热重载（默认 5173，自动代理 /api -> http://127.0.0.1:8083）
 pnpm install --frozen-lockfile
-pnpm db:migrate
-
-# 分别在三个终端运行：
-pnpm dev:api      # http://127.0.0.1:8082
-pnpm dev:worker   # BullMQ 队列消费者（启动时自动恢复未完成任务）
-pnpm dev:web      # http://127.0.0.1:5173（自动将 /api 代理至 API_ORIGIN）
+pnpm dev:web
 ```
 
 > 本地 Vite 开发模式请将 `.env` 中的 `PUBLIC_ORIGIN` 设为 `http://127.0.0.1:5173`，`COOKIE_SECURE=false`。
 
 ---
 
-## 6. 数据库迁移、向量索引与日常测试
+## 6. 数据库迁移、契约校验与全量测试
 
-### 6.1 数据库迁移
+### 6.1 仅执行数据库迁移
 
 ```bash
-pnpm db:migrate
+(cd backend-go && go run ./cmd/hongbi-core -migrate-only)
 ```
 
-迁移记录持久化在 `hongbi_migrations` 表中，使用事务级 `pg_advisory_xact_lock` 防止多实例并发执行。若检测到未知历史迁移记录，迁移器将自动中止以保护原有数据库不被误改。
+迁移记录持久化在 `hongbi_migrations` 表中，通过事务级 `pg_advisory_xact_lock(44221922)` 防止多实例并发竞争；若检测到未知历史迁移名将自动中止以保护数据库。
 
-### 6.2 存量题库与错题向量补建
-
-在管理员端配置兼容 OpenAI 的 1536 维嵌入模型后，可离线补齐或重建向量索引：
+### 6.2 全栈构建与测试门禁
 
 ```bash
-# 仅补齐尚无向量的 paper_questions 与 mistakes
-pnpm index:vectors
+# Go 后端（含真实 PG16 + 0017 升级回放 + OpenAPI 3.1 双向路由校验 + -race）
+(cd backend-go && go vet ./... && \
+  TEST_DATABASE_URL="postgres://hongbi:pass@127.0.0.1:5432/postgres?sslmode=disable" \
+  REQUIRE_PG_TESTS=1 go test -race -count=1 -timeout 360s ./...)
 
-# 强制全量重建全部向量
-pnpm index:vectors -- --all
-```
+# 前端与 Schema
+pnpm --filter @hongbi/schema build
+pnpm typecheck && pnpm test && pnpm build
 
-### 6.3 构建与全量测试
-
-```bash
-pnpm typecheck
-pnpm build
-pnpm test
+# Python 工具服务
 (cd services/py-tools && uv run pytest)
-```
-
-如需运行零跳过的真实数据库 + Redis + PyMuPDF 集成测试：
-
-```bash
-TEST_DATABASE_URL="postgres://hongbi:pass@127.0.0.1:5432/hongbi_test" \
-TEST_REDIS_URL="redis://127.0.0.1:6379/1" \
-TEST_PY_URL="http://127.0.0.1:8010" \
-pnpm exec vitest run
 ```
 
 ---
@@ -201,7 +169,7 @@ docker compose exec -T postgres pg_dump -U hongbi -Fc hongbi > "hongbi-$(date +%
 # 恢复数据库到干净目标库
 docker compose exec -T postgres pg_restore -U hongbi -d hongbi --clean --if-exists < hongbi-2026-01-01.dump
 
-# 备份本地附件卷
+# 备份本地附件卷（若接管了 hongbi-v3_assets_data，请替换为对应卷名）
 docker run --rm -v hongbi_assets_data:/src:ro -v "$PWD:/backup" alpine \
   tar czf "/backup/assets-$(date +%F).tar.gz" -C /src .
 ```

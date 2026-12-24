@@ -20,14 +20,6 @@ SELECT (
          OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p->'structuredOptions', '[]'::jsonb)) po WHERE po->>'figureImageKey' = $1::text)
     )
   ) +
-  (SELECT count(*) FROM paper_questions pq WHERE pq.figure_image_key = $1::text
-    OR EXISTS (SELECT 1 FROM jsonb_array_elements(pq.structured_options) o WHERE o->>'figureImageKey' = $1::text)
-    OR EXISTS (
-      SELECT 1 FROM jsonb_array_elements(pq.parts) p
-      WHERE p->>'figureImageKey' = $1::text
-         OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p->'structuredOptions', '[]'::jsonb)) po WHERE po->>'figureImageKey' = $1::text)
-    )
-  ) +
   (SELECT count(*) FROM mistakes m WHERE m.figure_image_key = $1::text)
 )::bigint
 `
@@ -785,19 +777,21 @@ func (q *Queries) ListPaperItemQuestionIDs(ctx context.Context, paperID string) 
 
 const listPaperQuestionsLiteByIDs = `-- name: ListPaperQuestionsLiteByIDs :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source, figure_kind, figure_svg,
-  figure_image_key, figure_mode, knowledge_points, rubric, normalized_text
-FROM paper_questions
-WHERE id = ANY($1::text[])
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
+  q.figure_image_key, q.figure_mode, q.knowledge_points, COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = ANY($1::text[])
 `
 
 type ListPaperQuestionsLiteByIDsRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -865,20 +859,22 @@ func (q *Queries) ListPaperQuestionsLiteByIDs(ctx context.Context, dollar_1 []st
 
 const listPaperQuestionsLiteByPaper = `-- name: ListPaperQuestionsLiteByPaper :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source, figure_kind, figure_svg,
-  figure_image_key, figure_mode, knowledge_points, rubric, normalized_text
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, id COLLATE "C" ASC
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
+  q.figure_image_key, q.figure_mode, q.knowledge_points, COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = $1
+ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC
 `
 
 type ListPaperQuestionsLiteByPaperRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -1778,7 +1774,7 @@ func (q *Queries) LockSubmissionByID(ctx context.Context, id string) (LockSubmis
 
 const paperQuestionExistsByID = `-- name: PaperQuestionExistsByID :one
 SELECT EXISTS (
-  SELECT 1 FROM paper_questions WHERE id = $1
+  SELECT 1 FROM paper_items WHERE id = $1
 )::boolean
 `
 

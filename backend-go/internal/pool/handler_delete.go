@@ -130,7 +130,7 @@ func (s *Service) deleteQuestionDirectTx(ctx context.Context, actor Actor, qid, 
 	if err != nil {
 		return nil, err
 	}
-	if hist.HasItems || hist.HasPqs {
+	if hist.HasItems {
 		return nil, errConflict("该题目已被试卷引用，无法删除")
 	}
 	if hist.HasResults {

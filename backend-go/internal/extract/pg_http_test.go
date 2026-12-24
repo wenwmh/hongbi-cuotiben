@@ -69,8 +69,8 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 	paperID, qID, pqID := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	t0 := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	_, err = h.Pool.Exec(ctx,
-		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at)
-		 VALUES ($1, $2, '几何卷', '数学', '[]'::jsonb, '[]'::jsonb, 1, 'done', 'done', '', 'library', $3, $3)`,
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at)
+		 VALUES ($1, $2, '几何卷', '数学', '[]'::jsonb, '[]'::jsonb, 1, 'done', 'done', 'library', $3, $3)`,
 		paperID, teacherID, t0,
 	)
 	if err != nil {
@@ -88,14 +88,6 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 		`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
 		 VALUES ($1, $2, $3, $4, 0, '1', 5, $5, $5)`,
 		pqID, paperID, qID, teacherID, t0,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = h.Pool.Exec(ctx,
-		`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, figure_kind, figure_mode, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, 0, '1', 'written', 5, '已知正方形 ABCD', 'geometry', 'auto', $5, $5)`,
-		pqID, paperID, teacherID, qID, t0,
 	)
 	if err != nil {
 		t.Fatal(err)

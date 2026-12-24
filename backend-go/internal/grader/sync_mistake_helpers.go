@@ -13,7 +13,7 @@ import (
 func RecomputeSubmissionTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	sub sqlcgen.LockSubmissionByIDRow,
+	sub sqlcgen.Submission,
 	nextStatus, progressText string,
 	errPtr, answerSheetWarning *string,
 ) (sqlcgen.UpdateSubmissionTotalsRow, *string, *string, error) {

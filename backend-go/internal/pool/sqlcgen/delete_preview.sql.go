@@ -216,51 +216,6 @@ func (q *Queries) BatchPaperItemsByQuestionIDs(ctx context.Context, dollar_1 []s
 	return items, nil
 }
 
-const batchPaperQuestionsByQuestionIDs = `-- name: BatchPaperQuestionsByQuestionIDs :many
-SELECT id, paper_id, question_id, owner_id, no, order_index, created_at
-FROM paper_questions
-WHERE question_id = ANY($1::text[])
-ORDER BY id COLLATE "C" ASC
-`
-
-type BatchPaperQuestionsByQuestionIDsRow struct {
-	ID         string
-	PaperID    string
-	QuestionID *string
-	OwnerID    string
-	No         string
-	OrderIndex int32
-	CreatedAt  time.Time
-}
-
-func (q *Queries) BatchPaperQuestionsByQuestionIDs(ctx context.Context, dollar_1 []string) ([]BatchPaperQuestionsByQuestionIDsRow, error) {
-	rows, err := q.db.Query(ctx, batchPaperQuestionsByQuestionIDs, dollar_1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []BatchPaperQuestionsByQuestionIDsRow{}
-	for rows.Next() {
-		var i BatchPaperQuestionsByQuestionIDsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.PaperID,
-			&i.QuestionID,
-			&i.OwnerID,
-			&i.No,
-			&i.OrderIndex,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const batchPapersByIDs = `-- name: BatchPapersByIDs :many
 SELECT id, owner_id, title, status
 FROM papers
@@ -449,15 +404,6 @@ func (q *Queries) DeletePaperItemsByIDs(ctx context.Context, dollar_1 []string) 
 	return err
 }
 
-const deletePaperQuestionsByIDs = `-- name: DeletePaperQuestionsByIDs :exec
-DELETE FROM paper_questions WHERE id = ANY($1::text[])
-`
-
-func (q *Queries) DeletePaperQuestionsByIDs(ctx context.Context, dollar_1 []string) error {
-	_, err := q.db.Exec(ctx, deletePaperQuestionsByIDs, dollar_1)
-	return err
-}
-
 const deleteQuestionByID = `-- name: DeleteQuestionByID :exec
 DELETE FROM questions WHERE id = $1
 `
@@ -465,56 +411,6 @@ DELETE FROM questions WHERE id = $1
 func (q *Queries) DeleteQuestionByID(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, deleteQuestionByID, id)
 	return err
-}
-
-const findPaperQuestionByPaperAndNo = `-- name: FindPaperQuestionByPaperAndNo :many
-SELECT id, paper_id, owner_id, question_id, order_index, no, updated_at
-FROM paper_questions
-WHERE paper_id = $1 AND no = $2
-ORDER BY id COLLATE "C" ASC
-`
-
-type FindPaperQuestionByPaperAndNoParams struct {
-	PaperID string
-	No      string
-}
-
-type FindPaperQuestionByPaperAndNoRow struct {
-	ID         string
-	PaperID    string
-	OwnerID    string
-	QuestionID *string
-	OrderIndex int32
-	No         string
-	UpdatedAt  time.Time
-}
-
-func (q *Queries) FindPaperQuestionByPaperAndNo(ctx context.Context, arg FindPaperQuestionByPaperAndNoParams) ([]FindPaperQuestionByPaperAndNoRow, error) {
-	rows, err := q.db.Query(ctx, findPaperQuestionByPaperAndNo, arg.PaperID, arg.No)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []FindPaperQuestionByPaperAndNoRow{}
-	for rows.Next() {
-		var i FindPaperQuestionByPaperAndNoRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.PaperID,
-			&i.OwnerID,
-			&i.QuestionID,
-			&i.OrderIndex,
-			&i.No,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const getPaperItemByID = `-- name: GetPaperItemByID :one
@@ -599,14 +495,12 @@ func (q *Queries) HasPositionHistory(ctx context.Context, arg HasPositionHistory
 const hasQuestionDirectHistory = `-- name: HasQuestionDirectHistory :one
 SELECT
   EXISTS (SELECT 1 FROM paper_items pi WHERE pi.question_id = $1::text) AS has_items,
-  EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.question_id = $1::text) AS has_pqs,
   EXISTS (SELECT 1 FROM question_results qr WHERE qr.question_id = $1::text) AS has_results,
   EXISTS (SELECT 1 FROM mistakes m WHERE m.question_id = $1::text) AS has_mistakes
 `
 
 type HasQuestionDirectHistoryRow struct {
 	HasItems    bool
-	HasPqs      bool
 	HasResults  bool
 	HasMistakes bool
 }
@@ -614,12 +508,7 @@ type HasQuestionDirectHistoryRow struct {
 func (q *Queries) HasQuestionDirectHistory(ctx context.Context, questionID string) (HasQuestionDirectHistoryRow, error) {
 	row := q.db.QueryRow(ctx, hasQuestionDirectHistory, questionID)
 	var i HasQuestionDirectHistoryRow
-	err := row.Scan(
-		&i.HasItems,
-		&i.HasPqs,
-		&i.HasResults,
-		&i.HasMistakes,
-	)
+	err := row.Scan(&i.HasItems, &i.HasResults, &i.HasMistakes)
 	return i, err
 }
 
@@ -645,39 +534,6 @@ func (q *Queries) ListRemainingPaperItemsOrder(ctx context.Context, paperID stri
 	items := []ListRemainingPaperItemsOrderRow{}
 	for rows.Next() {
 		var i ListRemainingPaperItemsOrderRow
-		if err := rows.Scan(&i.ID, &i.OrderIndex, &i.UpdatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listRemainingPaperQuestionsOrder = `-- name: ListRemainingPaperQuestionsOrder :many
-SELECT id, order_index, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, id COLLATE "C" ASC
-`
-
-type ListRemainingPaperQuestionsOrderRow struct {
-	ID         string
-	OrderIndex int32
-	UpdatedAt  time.Time
-}
-
-func (q *Queries) ListRemainingPaperQuestionsOrder(ctx context.Context, paperID string) ([]ListRemainingPaperQuestionsOrderRow, error) {
-	rows, err := q.db.Query(ctx, listRemainingPaperQuestionsOrder, paperID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListRemainingPaperQuestionsOrderRow{}
-	for rows.Next() {
-		var i ListRemainingPaperQuestionsOrderRow
 		if err := rows.Scan(&i.ID, &i.OrderIndex, &i.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -864,86 +720,6 @@ func (q *Queries) LockPaperItemsByPaperIDs(ctx context.Context, dollar_1 []strin
 	return items, nil
 }
 
-const lockPaperQuestionByID = `-- name: LockPaperQuestionByID :one
-SELECT id, paper_id, owner_id, question_id, order_index, no, updated_at
-FROM paper_questions
-WHERE id = $1
-FOR UPDATE
-`
-
-type LockPaperQuestionByIDRow struct {
-	ID         string
-	PaperID    string
-	OwnerID    string
-	QuestionID *string
-	OrderIndex int32
-	No         string
-	UpdatedAt  time.Time
-}
-
-func (q *Queries) LockPaperQuestionByID(ctx context.Context, id string) (LockPaperQuestionByIDRow, error) {
-	row := q.db.QueryRow(ctx, lockPaperQuestionByID, id)
-	var i LockPaperQuestionByIDRow
-	err := row.Scan(
-		&i.ID,
-		&i.PaperID,
-		&i.OwnerID,
-		&i.QuestionID,
-		&i.OrderIndex,
-		&i.No,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const lockPaperQuestionsByPaperIDs = `-- name: LockPaperQuestionsByPaperIDs :many
-SELECT id, paper_id, question_id, order_index, figure_image_key, structured_options, parts, updated_at
-FROM paper_questions
-WHERE paper_id = ANY($1::text[])
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE
-`
-
-type LockPaperQuestionsByPaperIDsRow struct {
-	ID                string
-	PaperID           string
-	QuestionID        *string
-	OrderIndex        int32
-	FigureImageKey    *string
-	StructuredOptions []byte
-	Parts             []byte
-	UpdatedAt         time.Time
-}
-
-func (q *Queries) LockPaperQuestionsByPaperIDs(ctx context.Context, dollar_1 []string) ([]LockPaperQuestionsByPaperIDsRow, error) {
-	rows, err := q.db.Query(ctx, lockPaperQuestionsByPaperIDs, dollar_1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []LockPaperQuestionsByPaperIDsRow{}
-	for rows.Next() {
-		var i LockPaperQuestionsByPaperIDsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.PaperID,
-			&i.QuestionID,
-			&i.OrderIndex,
-			&i.FigureImageKey,
-			&i.StructuredOptions,
-			&i.Parts,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockPapersByIDs = `-- name: LockPapersByIDs :many
 SELECT id, owner_id, title, status, updated_at
 FROM papers
@@ -1034,22 +810,5 @@ type UpdatePaperItemOrderIndexParams struct {
 
 func (q *Queries) UpdatePaperItemOrderIndex(ctx context.Context, arg UpdatePaperItemOrderIndexParams) error {
 	_, err := q.db.Exec(ctx, updatePaperItemOrderIndex, arg.ID, arg.OrderIndex, arg.UpdatedAt)
-	return err
-}
-
-const updatePaperQuestionOrderIndex = `-- name: UpdatePaperQuestionOrderIndex :exec
-UPDATE paper_questions
-SET order_index = $2, updated_at = $3
-WHERE id = $1
-`
-
-type UpdatePaperQuestionOrderIndexParams struct {
-	ID         string
-	OrderIndex int32
-	UpdatedAt  time.Time
-}
-
-func (q *Queries) UpdatePaperQuestionOrderIndex(ctx context.Context, arg UpdatePaperQuestionOrderIndexParams) error {
-	_, err := q.db.Exec(ctx, updatePaperQuestionOrderIndex, arg.ID, arg.OrderIndex, arg.UpdatedAt)
 	return err
 }

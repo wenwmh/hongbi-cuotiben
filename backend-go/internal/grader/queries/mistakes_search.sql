@@ -41,24 +41,28 @@ FROM questions
 WHERE id = ANY($1::text[]);
 
 -- name: ListPaperQuestionsByIDs :many
-SELECT id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-       stem_latex, analysis_latex, figure_svg, figure_image_key, figure_mode,
-       normalized_text, parts, options_json, structured_options, option_layout,
-       figure_kind, answer_source, knowledge_points
-FROM paper_questions
-WHERE id = ANY($1::text[]);
+SELECT pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+       q.stem_latex, q.analysis_latex, q.figure_svg, q.figure_image_key, q.figure_mode,
+       q.normalized_text, q.parts, q.options_json, q.structured_options, q.option_layout,
+       q.figure_kind, q.answer_source, q.knowledge_points
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = ANY($1::text[]);
 
 -- name: SearchNearestPaperQuestions :many
-SELECT id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex,
-       options_json, structured_options, option_layout, parts, answer_latex, analysis_latex,
-       answer_source, figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-       figure_image_key, figure_mode, knowledge_points, rubric, normalized_text,
-       (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE owner_id = $1
-  AND embedding IS NOT NULL
-  AND ($2::text = '' OR embedding_space = $2::text)
-ORDER BY embedding <=> $3::vector ASC, id COLLATE "C" ASC
+SELECT pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.stem_latex,
+       q.options_json, q.structured_options, q.option_layout, q.parts, q.answer_latex, q.analysis_latex,
+       q.answer_source, q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+       q.figure_image_key, q.figure_mode, q.knowledge_points,
+       COALESCE(pi.rubric_override, q.rubric) AS rubric, q.normalized_text,
+       (q.embedding IS NOT NULL)::boolean AS has_embedding, q.embedding_space,
+       pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.owner_id = $1
+  AND q.embedding IS NOT NULL
+  AND ($2::text = '' OR q.embedding_space = $2::text)
+ORDER BY q.embedding <=> $3::vector ASC, pi.id COLLATE "C" ASC
 LIMIT $4;
 
 -- name: HasExternalEmbeddingProvider :one

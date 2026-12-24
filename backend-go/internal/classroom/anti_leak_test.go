@@ -67,15 +67,6 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 		VALUES ('paper-1', 'teacher-1', '周测标准卷', '数学', '[{"key":"p.pdf","name":"p.pdf","mime":"application/pdf","bytes":50}]'::jsonb, 'done', 'library', $1, $1)`, now)
 	f.mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
 		VALUES ('pq-1', 'paper-1', 'pool-q1', 'teacher-1', 0, '1', 10, $1, $1)`, now)
-	f.mustExec(`INSERT INTO paper_questions (
-			id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex,
-			parts, answer_latex, analysis_latex, answer_source, figure_image_key, figure_mode, rubric, created_at, updated_at
-		) VALUES (
-			'pq-1', 'paper-1', 'teacher-1', 'pool-q1', 0, '1', 'written', 10, '求函数 $f(x)=x^2-4x$ 极值',
-			'[{"id":"p1","partNo":"(1)","stemLatex":"求导","maxScore":5,"answerLatex":"2x-4","analysisLatex":"幂函数求导","rubric":[{"id":"rp1","step":"导数","points":5}]}]'::jsonb,
-			'极小值 $-4$', '配方法得 $(x-2)^2-4$', 'official', $2, 'image',
-			'[{"id":"s1","step":"配方","points":5},{"id":"s2","step":"极值","points":5}]'::jsonb, $1, $1
-		)`, now, figKey)
 
 	// Create assignment in clsA1 with showAnswers = false and 1 attachment.
 	asgn := decodeRec[classroom.AssignmentDetailView](t, f.doMultipart("/api/assignments", map[string]any{

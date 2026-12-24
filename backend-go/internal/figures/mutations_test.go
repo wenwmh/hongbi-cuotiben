@@ -70,16 +70,16 @@ func TestFiguresRecropClearSync_FullParityAndRegressions(t *testing.T) {
 		('p1', $1, 'P1', 'math', '[]'::jsonb, 2, 'done', now(), now()),
 		('p2', $1, 'P2', 'math', '[]'::jsonb, 1, 'done', now(), now()),
 		('pT2', $2, 'PT2', 'math', '[]'::jsonb, 1, 'done', now(), now())`, t1.ID, t2.ID)
-	mustExec(`INSERT INTO questions (id, owner_id, subject, kind, stem_latex, structured_options, option_layout, parts, figure_image_key, figure_mode, content_fingerprint, created_at, updated_at) VALUES
-		('qMain', $1, 'math', 'choice', 'Main Q', $2::jsonb, 'in_stem_figure', $3::jsonb, $4, 'image', 'stale-fp', now(), now()),
-		('qOther', $1, 'math', 'written', 'Other Q', '[]'::jsonb, 'auto', '[]'::jsonb, $4, 'image', '', now(), now()),
-		('qForked', $1, 'math', 'choice', 'Forked Q', '[]'::jsonb, 'auto', '[]'::jsonb, $4, 'image', '', now(), now())`,
+	mustExec(`INSERT INTO questions (id, owner_id, subject, kind, stem_latex, structured_options, option_layout, parts, figure_image_key, figure_mode, content_fingerprint, normalized_text, embedding_space, created_at, updated_at) VALUES
+		('qMain', $1, 'math', 'choice', 'Main Q', $2::jsonb, 'in_stem_figure', $3::jsonb, $4, 'image', 'stale-fp', 'norm-main-q', 'openai:text-embedding-3', now(), now()),
+		('qOther', $1, 'math', 'written', 'Other Q', '[]'::jsonb, 'auto', '[]'::jsonb, $4, 'image', '', '', '', now(), now()),
+		('qForked', $1, 'math', 'choice', 'Forked Q', '[]'::jsonb, 'auto', '[]'::jsonb, $4, 'image', '', '', '', now(), now())`,
 		t1.ID, string(structOpts), string(partsJSON), sharedKey)
 
-	mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, stem_latex, structured_options, option_layout, parts, figure_image_key, figure_mode, normalized_text, embedding_space, created_at, updated_at) VALUES
-		('pq1', 'p1', $1, 'qMain', 0, '1', 'choice', 'Main Q', $2::jsonb, 'in_stem_figure', $3::jsonb, $4, 'image', 'norm-main-q', 'openai:text-embedding-3', now(), now()),
-		('pq2', 'p2', $1, 'qMain', 0, '1', 'choice', 'Main Q', $2::jsonb, 'in_stem_figure', $3::jsonb, $4, 'image', '', '', now(), now())`,
-		t1.ID, string(structOpts), string(partsJSON), sharedKey)
+	mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES
+		('pq1', 'p1', 'qMain', $1, 0, '1', 5, now(), now()),
+		('pq2', 'p2', 'qMain', $1, 0, '1', 5, now(), now())`,
+		t1.ID)
 
 	// Linked mistakes: mLinked has figure_svg (MUST be preserved on stem recrop, R2 P1-2);
 	// mForkedNoQR has question_result_id=NULL & question_id='qForked' (MUST NOT be clobbered, R1 P1-2)!
@@ -193,12 +193,11 @@ func TestFiguresRecropClearSync_FullParityAndRegressions(t *testing.T) {
 	}
 
 	var mLinkedSvg *string
-	var mForkedKey, fp, p1Latex string
+	var mForkedKey, fp string
 	var sibSRCount int
 	_ = h.Pool.QueryRow(ctx, `SELECT figure_svg FROM mistakes WHERE id = 'mLinked'`).Scan(&mLinkedSvg)
 	_ = h.Pool.QueryRow(ctx, `SELECT figure_image_key FROM mistakes WHERE id = 'mForkedNoQR'`).Scan(&mForkedKey)
 	_ = h.Pool.QueryRow(ctx, `SELECT content_fingerprint FROM questions WHERE id = 'qMain'`).Scan(&fp)
-	_ = h.Pool.QueryRow(ctx, `SELECT full_latex FROM papers WHERE id = 'p1'`).Scan(&p1Latex)
 	_ = h.Pool.QueryRow(ctx, `SELECT count(*) FROM spatial_regions WHERE target_id = 'pq2'`).Scan(&sibSRCount)
 	if mLinkedSvg == nil || *mLinkedSvg != "<svg>keep</svg>" {
 		t.Fatalf("stem recrop MUST preserve mistakes.figure_svg (R2 P1-2), got %v", mLinkedSvg)
@@ -206,8 +205,8 @@ func TestFiguresRecropClearSync_FullParityAndRegressions(t *testing.T) {
 	if mForkedKey != sharedKey {
 		t.Fatalf("mForkedNoQR MUST NOT be overwritten (R1 P1-2), got %s", mForkedKey)
 	}
-	if !strings.HasPrefix(fp, "sha256:") || !strings.Contains(p1Latex, "Main Q") {
-		t.Fatalf("expected recomputed content_fingerprint and full_latex, fp=%q latex=%q", fp, p1Latex)
+	if !strings.HasPrefix(fp, "sha256:") {
+		t.Fatalf("expected recomputed content_fingerprint, fp=%q", fp)
 	}
 	if sibSRCount != 0 {
 		t.Fatalf("expected sibling paper p2 stale spatial_region pruned (R2 P1-4), got %d", sibSRCount)
@@ -262,7 +261,7 @@ func TestFiguresRecropClearSync_FullParityAndRegressions(t *testing.T) {
 	var qUpdatedAt time.Time
 	_ = h.Pool.QueryRow(ctx, `SELECT updated_at FROM questions WHERE id = 'qMain'`).Scan(&qUpdatedAt)
 	// Bump pq1.updated_at ONLY so it differs from qMain.updated_at
-	mustExec(`UPDATE paper_questions SET updated_at = updated_at + interval '10 seconds' WHERE id = 'pq1'`)
+	mustExec(`UPDATE paper_items SET updated_at = updated_at + interval '10 seconds' WHERE id = 'pq1'`)
 	stPoolOK, _ := doReq(t1, http.MethodPost, "/api/questions/qMain/recrop-figure",
 		`{"page":1,"bbox":[100,100,300,300],"paperId":"p1","expectedUpdatedAt":"`+assets.FormatTime(qUpdatedAt)+`"}`)
 	if stPoolOK != 200 {

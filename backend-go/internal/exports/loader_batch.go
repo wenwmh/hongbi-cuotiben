@@ -97,8 +97,8 @@ func LoadBatchMistakePackage(
 		for _, pq := range pqs {
 			row := sqlcgen.ListPaperQuestionsByIDsRow(pq)
 			pqByID[row.ID] = &row
-			if row.QuestionID != nil && *row.QuestionID != "" {
-				allQIDs = append(allQIDs, *row.QuestionID)
+			if row.QuestionID != "" {
+				allQIDs = append(allQIDs, row.QuestionID)
 			}
 		}
 	}
@@ -208,7 +208,7 @@ func LoadBatchMistakePackage(
 			}
 			slotQID := ""
 			if slot != nil {
-				slotQID = ptrStr(slot.QuestionID)
+				slotQID = slot.QuestionID
 			}
 			resolvedQID := firstNonEmpty(qrQID, storedQID, slotQID)
 			safePQ := matchingPaperSlot(resolvedQID, slot)

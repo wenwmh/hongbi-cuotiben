@@ -57,8 +57,8 @@ func (s *Service) promoteExtractWithAiTx(
 				}
 				for _, pq := range oldPQs {
 					oldAutoDraftPqIDs[pq.ID] = true
-					if pq.QuestionID != nil && *pq.QuestionID != "" {
-						qidSet[*pq.QuestionID] = true
+					if pq.QuestionID != "" {
+						qidSet[pq.QuestionID] = true
 					}
 				}
 				if len(qidSet) > 0 {
@@ -100,11 +100,8 @@ func (s *Service) promoteExtractWithAiTx(
 					batchRows = append(batchRows, qrs...)
 				}
 			}
-			// Lock paper_items (10) -> paper_questions (11) BEFORE users (12) -> mistakes (13)
+			// Lock paper_items BEFORE users -> mistakes
 			if _, err := qtx.LockPaperItemsByPaperID(ctx, *oldDraftID); err != nil {
-				return nil, err
-			}
-			if _, err := qtx.LockPaperQuestionsByPaperID(ctx, *oldDraftID); err != nil {
 				return nil, err
 			}
 			if len(oldAutoDraftIncompleteQIDs) > 0 || len(oldAutoDraftPqIDs) > 0 {
@@ -208,7 +205,7 @@ func (s *Service) promoteExtractWithAiTx(
 			ID: paperID, OwnerID: liveBatch.OwnerID, Title: paperTitle, Subject: req.Subject,
 			SourceFiles: mustJSON(sources), AnswerFiles: []byte("[]"),
 			PageCount: int32(pageCount), Status: "queued", ProgressText: progressText,
-			FullLatex: "", SourceKind: req.SourceKind, CreatedAt: ts, UpdatedAt: ts,
+			SourceKind: req.SourceKind, CreatedAt: ts, UpdatedAt: ts,
 		})
 		if err != nil {
 			return nil, err
@@ -242,7 +239,7 @@ func (s *Service) promoteExtractWithAiTx(
 			return nil, err
 		}
 		return map[string]any{
-			"paper":         toPaperView(paper),
+			"paper":         toPaperView(paper, ""),
 			"questionCount": 0,
 			"batch":         toBatchView(updatedBatch, false),
 			"matched":       0,

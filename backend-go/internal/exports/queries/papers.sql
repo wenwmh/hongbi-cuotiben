@@ -1,7 +1,7 @@
 -- name: GetPaperByID :one
 SELECT
   id, owner_id, title, subject, source_files, answer_files, page_count,
-  status, progress_text, error, full_latex, prompt_template_id, source_kind,
+  status, progress_text, error, prompt_template_id, source_kind,
   created_at, updated_at
 FROM papers
 WHERE id = $1;
@@ -33,26 +33,27 @@ SELECT
   q.figure_svg,
   q.figure_tikz,
   q.figure_caption,
-  COALESCE(q.figure_image_key, pq.figure_image_key) AS figure_image_key,
+  q.figure_image_key,
   q.figure_mode,
   q.knowledge_points,
   q.rubric
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
-LEFT JOIN paper_questions pq ON pq.id = pi.id
 WHERE pi.paper_id = $1
 ORDER BY pi.order_index ASC, pi.no ASC, pi.id ASC;
 
 -- name: ListPaperQuestionsByPaperID :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source, figure_kind, diagram_spec,
-  figure_svg, figure_tikz, figure_caption, figure_image_key, figure_mode,
-  knowledge_points, rubric, created_at, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, no ASC, id ASC;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.diagram_spec,
+  q.figure_svg, q.figure_tikz, q.figure_caption, q.figure_image_key, q.figure_mode,
+  q.knowledge_points, COALESCE(pi.rubric_override, q.rubric) AS rubric, pi.created_at,
+  GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = $1
+ORDER BY pi.order_index ASC, pi.no ASC, pi.id ASC;
 
 -- name: ListPaperSpatialRegions :many
 SELECT

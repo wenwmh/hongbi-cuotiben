@@ -35,22 +35,24 @@ func (s *Service) persistDocxPaperTx(
 	sourceFiles, answerFiles []figures.SourceFile,
 	parsedQs []PreparedDocxQuestion,
 	figKeyByImgID map[string]string,
-) (sqlcgen.InsertPaperRow, []figures.PaperQuestionView, error) {
-	var savedPaper sqlcgen.InsertPaperRow
-	var savedViews []figures.PaperQuestionView
+) (sqlcgen.Paper, []figures.PaperQuestionView, string, error) {
+	var outPaper sqlcgen.Paper
+	var outViews []figures.PaperQuestionView
+	var outFullLatex string
 	err := runTxWithLockRetry(reqCtx, opCtx, "Word (.docx) 导入超时，请重试", func() error {
-		p, views, txErr := s.persistDocxPaperTxOnce(
+		savedPaper, savedViews, fullLatex, txErr := s.persistDocxPaperTxOnce(
 			reqCtx, opCtx, ownerID, paperID, title, subject,
 			promptTemplateID, sourceFiles, answerFiles, parsedQs, figKeyByImgID,
 		)
 		if txErr != nil {
 			return txErr
 		}
-		savedPaper = p
-		savedViews = views
+		outPaper = savedPaper
+		outViews = savedViews
+		outFullLatex = fullLatex
 		return nil
 	})
-	return savedPaper, savedViews, err
+	return outPaper, outViews, outFullLatex, err
 }
 
 func (s *Service) persistDocxPaperTxOnce(
@@ -60,16 +62,16 @@ func (s *Service) persistDocxPaperTxOnce(
 	sourceFiles, answerFiles []figures.SourceFile,
 	parsedQs []PreparedDocxQuestion,
 	figKeyByImgID map[string]string,
-) (sqlcgen.InsertPaperRow, []figures.PaperQuestionView, error) {
+) (sqlcgen.Paper, []figures.PaperQuestionView, string, error) {
 	tx, err := s.pool.BeginTx(opCtx, pgx.TxOptions{})
 	if err != nil {
-		return sqlcgen.InsertPaperRow{}, nil, err
+		return sqlcgen.Paper{}, nil, "", err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	qtx := s.q.WithTx(tx)
 
 	if err := assertNotAborted(reqCtx, opCtx, "Word (.docx) 导入超时，请重试"); err != nil {
-		return sqlcgen.InsertPaperRow{}, nil, err
+		return sqlcgen.Paper{}, nil, "", err
 	}
 	stamp := nextMonotonicTime()
 	sfRaw, _ := json.Marshal(sourceFiles)
@@ -79,11 +81,11 @@ func (s *Service) persistDocxPaperTxOnce(
 	savedPaper, err := qtx.InsertPaper(opCtx, sqlcgen.InsertPaperParams{
 		ID: paperID, OwnerID: ownerID, Title: title, Subject: subject,
 		SourceFiles: sfRaw, AnswerFiles: afRaw, PageCount: 0, Status: "done",
-		ProgressText: "Word 导入完成", FullLatex: "", PromptTemplateID: promptTemplateID,
+		ProgressText: "Word 导入完成", PromptTemplateID: promptTemplateID,
 		SourceKind: "library", CreatedAt: stamp, UpdatedAt: stamp,
 	})
 	if err != nil {
-		return sqlcgen.InsertPaperRow{}, nil, err
+		return sqlcgen.Paper{}, nil, "", err
 	}
 
 	// Pre-compute fingerprints and batch-lookup existing pool questions before locking in COLLATE "C" order.
@@ -118,7 +120,7 @@ func (s *Service) persistDocxPaperTxOnce(
 			OwnerID: ownerID, Column2: sortedSetKeys(fpSet),
 		})
 		if err != nil {
-			return sqlcgen.InsertPaperRow{}, nil, err
+			return sqlcgen.Paper{}, nil, "", err
 		}
 		for _, r := range existingRows {
 			if _, ok := candByFP[r.ContentFingerprint]; !ok {
@@ -136,7 +138,7 @@ func (s *Service) persistDocxPaperTxOnce(
 		}
 		lockedQs, err := qtx.LockQuestionsByIDs(opCtx, sortedSetKeys(candIDSet))
 		if err != nil {
-			return sqlcgen.InsertPaperRow{}, nil, err
+			return sqlcgen.Paper{}, nil, "", err
 		}
 		for _, lq := range lockedQs {
 			lockedByID[lq.ID] = lq
@@ -183,13 +185,13 @@ func (s *Service) persistDocxPaperTxOnce(
 		if err := qtx.UpdateQuestionUsageCount(opCtx, sqlcgen.UpdateQuestionUsageCountParams{
 			ID: qid, UsageCount: lq.UsageCount + usageInc[qid], UpdatedAt: stamp,
 		}); err != nil {
-			return sqlcgen.InsertPaperRow{}, nil, err
+			return sqlcgen.Paper{}, nil, "", err
 		}
 	}
 	sort.Slice(newPoolPlans, func(i, j int) bool { return newPoolPlans[i].poolQID < newPoolPlans[j].poolQID })
 	for _, pl := range newPoolPlans {
 		if err := assertNotAborted(reqCtx, opCtx, "Word (.docx) 导入超时，请重试"); err != nil {
-			return sqlcgen.InsertPaperRow{}, nil, err
+			return sqlcgen.Paper{}, nil, "", err
 		}
 		pq := pl.pq
 		if _, err := qtx.UpsertQuestion(opCtx, sqlcgen.UpsertQuestionParams{
@@ -203,7 +205,7 @@ func (s *Service) persistDocxPaperTxOnce(
 			ContentFingerprint: pl.fp, UsageCount: newPoolUsage[pl.poolQID], NormalizedText: pq.NormalizedText,
 			EmbeddingSpace: "", CreatedAt: stamp, UpdatedAt: stamp,
 		}); err != nil {
-			return sqlcgen.InsertPaperRow{}, nil, err
+			return sqlcgen.Paper{}, nil, "", err
 		}
 	}
 
@@ -219,62 +221,43 @@ func (s *Service) persistDocxPaperTxOnce(
 			OrderIndex: int32(pl.orderIdx), No: pl.pq.No, MaxScore: pl.pq.MaxScore,
 			CreatedAt: stamp, UpdatedAt: stamp,
 		}); err != nil {
-			return sqlcgen.InsertPaperRow{}, nil, err
+			return sqlcgen.Paper{}, nil, "", err
 		}
 	}
 
-	// Stage 4 writes: paper_questions in COLLATE "C" ASC order.
-	savedByOrder := make([]figures.PaperQuestionView, len(plans))
-	latexRows := make([]figsql.ListPaperQuestionsByPaperIDRow, len(plans))
-	for _, pl := range sortedBySlot {
-		qidCopy := pl.poolQID
-		pq := pl.pq
-		savedPQ, err := qtx.UpsertPaperQuestion(opCtx, sqlcgen.UpsertPaperQuestionParams{
-			ID: pl.slotID, PaperID: paperID, OwnerID: ownerID, QuestionID: &qidCopy,
-			OrderIndex: int32(pl.orderIdx), No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore,
-			StemLatex: pq.StemLatex, OptionsJson: pl.optsRaw, StructuredOptions: pl.sOptsRaw,
-			OptionLayout: pq.OptionLayout, Parts: pl.partsRaw, AnswerLatex: pq.AnswerLatex,
-			AnalysisLatex: pq.AnalysisLatex, AnswerSource: pq.AnswerSource, FigureKind: pq.FigureKind,
-			DiagramSpec: pq.DiagramSpec, FigureSvg: pq.FigureSvg, FigureTikz: pq.FigureTikz,
-			FigureCaption: pq.FigureCaption, FigureImageKey: pl.figKey, FigureMode: "auto",
-			KnowledgePoints: pl.kpsRaw, Rubric: pl.rubricRaw, NormalizedText: pq.NormalizedText,
-			EmbeddingSpace: "", CreatedAt: stamp, UpdatedAt: stamp,
+	// Read projected SSOT rows in order to build response views & dynamically render fullLatex.
+	savedRows, err := qtx.ListPaperQuestionsByPaperID(opCtx, paperID)
+	if err != nil {
+		return sqlcgen.Paper{}, nil, "", err
+	}
+	savedByOrder := make([]figures.PaperQuestionView, 0, len(savedRows))
+	latexRows := make([]figsql.ListPaperQuestionsByPaperIDRow, 0, len(savedRows))
+	for _, r := range savedRows {
+		savedByOrder = append(savedByOrder, pqViewFromRow(sqlcgen.GetPaperQuestionByIDRow(r)))
+		latexRows = append(latexRows, figsql.ListPaperQuestionsByPaperIDRow{
+			ID: r.ID, OrderIndex: r.OrderIndex, No: r.No,
+			StemLatex: r.StemLatex, OptionsJson: r.OptionsJson,
+			StructuredOptions: r.StructuredOptions, OptionLayout: r.OptionLayout,
+			Parts: r.Parts, AnswerLatex: r.AnswerLatex, AnalysisLatex: r.AnalysisLatex,
+			FigureTikz: r.FigureTikz, FigureCaption: r.FigureCaption,
 		})
-		if err != nil {
-			return sqlcgen.InsertPaperRow{}, nil, err
-		}
-		savedByOrder[pl.orderIdx] = pqRowToView(savedPQ)
-		latexRows[pl.orderIdx] = figsql.ListPaperQuestionsByPaperIDRow{
-			ID: savedPQ.ID, OrderIndex: savedPQ.OrderIndex, No: savedPQ.No,
-			StemLatex: savedPQ.StemLatex, OptionsJson: savedPQ.OptionsJson,
-			StructuredOptions: savedPQ.StructuredOptions, OptionLayout: savedPQ.OptionLayout,
-			Parts: savedPQ.Parts, AnswerLatex: savedPQ.AnswerLatex, AnalysisLatex: savedPQ.AnalysisLatex,
-			FigureTikz: savedPQ.FigureTikz, FigureCaption: savedPQ.FigureCaption,
-		}
 	}
-
 	fullLatex := figures.RenderPaperFullLatex(title, latexRows)
-	if err := qtx.UpdatePaperFullLatex(opCtx, sqlcgen.UpdatePaperFullLatexParams{
-		ID: paperID, FullLatex: fullLatex, UpdatedAt: stamp,
-	}); err != nil {
-		return sqlcgen.InsertPaperRow{}, nil, err
-	}
-	savedPaper.FullLatex = fullLatex
 
 	savedQIDs := sortedSetKeys(savedQIDSet)
 	if s.riverClient != nil && len(savedQIDs) > 0 {
 		if _, err := s.riverClient.InsertTx(opCtx, tx, queue.IndexVectorsArgs{
 			QuestionIDs: savedQIDs, PaperID: paperID, OwnerID: ownerID,
 		}, nil); err != nil {
-			return sqlcgen.InsertPaperRow{}, nil, err
+			return sqlcgen.Paper{}, nil, "", err
 		}
 	}
 
 	if err := assertNotAborted(reqCtx, opCtx, "Word (.docx) 导入超时，请重试"); err != nil {
-		return sqlcgen.InsertPaperRow{}, nil, err
+		return sqlcgen.Paper{}, nil, "", err
 	}
 	if err := tx.Commit(opCtx); err != nil {
-		return sqlcgen.InsertPaperRow{}, nil, err
+		return sqlcgen.Paper{}, nil, "", err
 	}
-	return savedPaper, savedByOrder, nil
+	return savedPaper, savedByOrder, fullLatex, nil
 }

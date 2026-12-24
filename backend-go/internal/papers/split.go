@@ -142,8 +142,8 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			return splitOutcome{}, err
 		}
 		var candQIDs []string
-		if initLive.QuestionID != nil && *initLive.QuestionID != "" {
-			candQIDs = append(candQIDs, *initLive.QuestionID)
+		if initLive.QuestionID != "" {
+			candQIDs = append(candQIDs, initLive.QuestionID)
 		}
 		for _, it := range allInitItems {
 			if it.ID == initLive.ID && it.QuestionID != "" {
@@ -214,12 +214,12 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			retired[k] = struct{}{}
 		}
 
-		// Compact order_index around split slot
+		// Compact order_index on paper_items around split slot
 		shift := int32(len(prepared) - 1)
 		for i := len(lockedPQs) - 1; i > targetIdx; i-- {
 			want := int32(i) + shift
 			if lockedPQs[i].OrderIndex != want {
-				if err := qtx.UpdatePaperQuestionOrder(r.Context(), sqlcgen.UpdatePaperQuestionOrderParams{
+				if err := qtx.UpdatePaperItemOrder(r.Context(), sqlcgen.UpdatePaperItemOrderParams{
 					ID: lockedPQs[i].ID, OrderIndex: want, UpdatedAt: stamp,
 				}); err != nil {
 					return splitOutcome{}, err
@@ -228,7 +228,7 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 		}
 		for i := 0; i < targetIdx; i++ {
 			if lockedPQs[i].OrderIndex != int32(i) {
-				if err := qtx.UpdatePaperQuestionOrder(r.Context(), sqlcgen.UpdatePaperQuestionOrderParams{
+				if err := qtx.UpdatePaperItemOrder(r.Context(), sqlcgen.UpdatePaperItemOrderParams{
 					ID: lockedPQs[i].ID, OrderIndex: int32(i), UpdatedAt: stamp,
 				}); err != nil {
 					return splitOutcome{}, err
@@ -247,19 +247,12 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			return splitOutcome{}, err
 		}
 		if len(inserted) > 0 {
-			if err := pruneStaleSpatialRegionsTx(r.Context(), qtx, []string{live.ID, derefStr(live.QuestionID)}, pid, inserted[0].FigureImageKey, inserted[0].StructuredOptions, inserted[0].Parts); err != nil {
+			if err := pruneStaleSpatialRegionsTx(r.Context(), qtx, []string{live.ID, live.QuestionID}, pid, inserted[0].FigureImageKey, inserted[0].StructuredOptions, inserted[0].Parts); err != nil {
 				return splitOutcome{}, err
 			}
 		}
-		refreshed, err := qtx.ListPaperQuestionsByPaperID(r.Context(), pid)
-		if err != nil {
-			return splitOutcome{}, err
-		}
-		if err := syncPaperItemOrderTx(r.Context(), qtx, pid, refreshed, stamp); err != nil {
-			return splitOutcome{}, err
-		}
-		if err := qtx.UpdatePaperFullLatex(r.Context(), sqlcgen.UpdatePaperFullLatexParams{
-			ID: pid, FullLatex: renderPaperFullLatex(livePaper.Title, refreshed), UpdatedAt: stamp,
+		if err := qtx.TouchPaperUpdatedAt(r.Context(), sqlcgen.TouchPaperUpdatedAtParams{
+			ID: pid, UpdatedAt: stamp,
 		}); err != nil {
 			return splitOutcome{}, err
 		}

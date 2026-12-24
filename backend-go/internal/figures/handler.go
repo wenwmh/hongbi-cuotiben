@@ -201,8 +201,8 @@ func (s *Service) handleGetPaperQuestionFigure(w http.ResponseWriter, r *http.Re
 		return assets.ErrNotFound("题目不存在")
 	}
 	figKey := derefTrim(pq.FigureImageKey)
-	if figKey == "" && pq.QuestionID != nil && *pq.QuestionID != "" {
-		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), *pq.QuestionID); qErr == nil && poolQ.OwnerID == paper.OwnerID {
+	if figKey == "" && pq.QuestionID != "" {
+		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), pq.QuestionID); qErr == nil && poolQ.OwnerID == paper.OwnerID {
 			figKey = derefTrim(poolQ.FigureImageKey)
 		}
 	}
@@ -244,8 +244,8 @@ func (s *Service) handleGetPaperQuestionOptionFigure(w http.ResponseWriter, r *h
 	}
 	partID := strings.TrimSpace(r.URL.Query().Get("partId"))
 	figKey := findOptionFigureKey(pq.StructuredOptions, pq.Parts, optKey, partID)
-	if figKey == "" && pq.QuestionID != nil && *pq.QuestionID != "" {
-		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), *pq.QuestionID); qErr == nil && poolQ.OwnerID == paper.OwnerID {
+	if figKey == "" && pq.QuestionID != "" {
+		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), pq.QuestionID); qErr == nil && poolQ.OwnerID == paper.OwnerID {
 			figKey = findOptionFigureKey(poolQ.StructuredOptions, poolQ.Parts, optKey, partID)
 		}
 	}

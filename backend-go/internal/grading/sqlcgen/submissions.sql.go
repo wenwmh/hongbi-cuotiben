@@ -185,7 +185,7 @@ func (q *Queries) GetProviderWithOwner(ctx context.Context, id string) (GetProvi
 }
 
 const getSubmissionByBatchAndRequestID = `-- name: GetSubmissionByBatchAndRequestID :one
-SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 FROM submissions
 WHERE batch_id = $1 AND request_id = $2
 LIMIT 1
@@ -213,8 +213,6 @@ func (q *Queries) GetSubmissionByBatchAndRequestID(ctx context.Context, arg GetS
 		&i.MaxScore,
 		&i.NeedsReviewCount,
 		&i.ExportKey,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 		&i.ExportDetailedKey,
 		&i.RequestID,
 		&i.RequestFingerprint,
@@ -223,12 +221,14 @@ func (q *Queries) GetSubmissionByBatchAndRequestID(ctx context.Context, arg GetS
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
 		&i.AnswerSheetWarning,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getSubmissionByID = `-- name: GetSubmissionByID :one
-SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 FROM submissions
 WHERE id = $1
 `
@@ -250,8 +250,6 @@ func (q *Queries) GetSubmissionByID(ctx context.Context, id string) (Submission,
 		&i.MaxScore,
 		&i.NeedsReviewCount,
 		&i.ExportKey,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 		&i.ExportDetailedKey,
 		&i.RequestID,
 		&i.RequestFingerprint,
@@ -260,6 +258,8 @@ func (q *Queries) GetSubmissionByID(ctx context.Context, id string) (Submission,
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
 		&i.AnswerSheetWarning,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -385,7 +385,7 @@ INSERT INTO submissions (
   $17, $18, $19, $20,
   $21, $22, $23
 )
-RETURNING id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+RETURNING id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 `
 
 type InsertSubmissionParams struct {
@@ -455,8 +455,6 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 		&i.MaxScore,
 		&i.NeedsReviewCount,
 		&i.ExportKey,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 		&i.ExportDetailedKey,
 		&i.RequestID,
 		&i.RequestFingerprint,
@@ -465,6 +463,8 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
 		&i.AnswerSheetWarning,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -676,7 +676,7 @@ func (q *Queries) ListAssignmentsByBatchID(ctx context.Context, batchID string) 
 }
 
 const listSubmissionsByBatchID = `-- name: ListSubmissionsByBatchID :many
-SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 FROM submissions
 WHERE batch_id = $1
 ORDER BY created_at ASC, label ASC, id COLLATE "C" ASC
@@ -705,8 +705,6 @@ func (q *Queries) ListSubmissionsByBatchID(ctx context.Context, batchID string) 
 			&i.MaxScore,
 			&i.NeedsReviewCount,
 			&i.ExportKey,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 			&i.ExportDetailedKey,
 			&i.RequestID,
 			&i.RequestFingerprint,
@@ -715,6 +713,8 @@ func (q *Queries) ListSubmissionsByBatchID(ctx context.Context, batchID string) 
 			&i.RenderedPageSetID,
 			&i.SourceRevision,
 			&i.AnswerSheetWarning,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -727,7 +727,7 @@ func (q *Queries) ListSubmissionsByBatchID(ctx context.Context, batchID string) 
 }
 
 const listSubmissionsByBatchIDAndStatus = `-- name: ListSubmissionsByBatchIDAndStatus :many
-SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 FROM submissions
 WHERE batch_id = $1 AND status = $2
 ORDER BY created_at ASC, id COLLATE "C" ASC
@@ -761,8 +761,6 @@ func (q *Queries) ListSubmissionsByBatchIDAndStatus(ctx context.Context, arg Lis
 			&i.MaxScore,
 			&i.NeedsReviewCount,
 			&i.ExportKey,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 			&i.ExportDetailedKey,
 			&i.RequestID,
 			&i.RequestFingerprint,
@@ -771,6 +769,8 @@ func (q *Queries) ListSubmissionsByBatchIDAndStatus(ctx context.Context, arg Lis
 			&i.RenderedPageSetID,
 			&i.SourceRevision,
 			&i.AnswerSheetWarning,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -891,7 +891,7 @@ func (q *Queries) LockPromptTemplateByID(ctx context.Context, id string) (LockPr
 }
 
 const lockSubmissionByID = `-- name: LockSubmissionByID :one
-SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 FROM submissions
 WHERE id = $1
 FOR UPDATE
@@ -914,8 +914,6 @@ func (q *Queries) LockSubmissionByID(ctx context.Context, id string) (Submission
 		&i.MaxScore,
 		&i.NeedsReviewCount,
 		&i.ExportKey,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 		&i.ExportDetailedKey,
 		&i.RequestID,
 		&i.RequestFingerprint,
@@ -924,12 +922,14 @@ func (q *Queries) LockSubmissionByID(ctx context.Context, id string) (Submission
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
 		&i.AnswerSheetWarning,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const lockSubmissionsByBatchID = `-- name: LockSubmissionsByBatchID :many
-SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+SELECT id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 FROM submissions
 WHERE batch_id = $1
 ORDER BY id COLLATE "C" ASC
@@ -959,8 +959,6 @@ func (q *Queries) LockSubmissionsByBatchID(ctx context.Context, batchID string) 
 			&i.MaxScore,
 			&i.NeedsReviewCount,
 			&i.ExportKey,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 			&i.ExportDetailedKey,
 			&i.RequestID,
 			&i.RequestFingerprint,
@@ -969,6 +967,8 @@ func (q *Queries) LockSubmissionsByBatchID(ctx context.Context, batchID string) 
 			&i.RenderedPageSetID,
 			&i.SourceRevision,
 			&i.AnswerSheetWarning,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1117,7 +1117,7 @@ SET
   progress_text = '',
   updated_at = $6
 WHERE id = $1
-RETURNING id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+RETURNING id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 `
 
 type UpdateSubmissionForRunParams struct {
@@ -1153,8 +1153,6 @@ func (q *Queries) UpdateSubmissionForRun(ctx context.Context, arg UpdateSubmissi
 		&i.MaxScore,
 		&i.NeedsReviewCount,
 		&i.ExportKey,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 		&i.ExportDetailedKey,
 		&i.RequestID,
 		&i.RequestFingerprint,
@@ -1163,6 +1161,8 @@ func (q *Queries) UpdateSubmissionForRun(ctx context.Context, arg UpdateSubmissi
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
 		&i.AnswerSheetWarning,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -1177,7 +1177,7 @@ SET
   export_detailed_key = NULL,
   updated_at = $5
 WHERE id = $1
-RETURNING id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, created_at, updated_at, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning
+RETURNING id, batch_id, student_id, label, source_files, page_count, status, progress_text, error, total_score, max_score, needs_review_count, export_key, export_detailed_key, request_id, request_fingerprint, processing_token, grading_run_id, rendered_page_set_id, source_revision, answer_sheet_warning, created_at, updated_at
 `
 
 type UpdateSubmissionRecomputeParams struct {
@@ -1211,8 +1211,6 @@ func (q *Queries) UpdateSubmissionRecompute(ctx context.Context, arg UpdateSubmi
 		&i.MaxScore,
 		&i.NeedsReviewCount,
 		&i.ExportKey,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 		&i.ExportDetailedKey,
 		&i.RequestID,
 		&i.RequestFingerprint,
@@ -1221,6 +1219,8 @@ func (q *Queries) UpdateSubmissionRecompute(ctx context.Context, arg UpdateSubmi
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
 		&i.AnswerSheetWarning,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

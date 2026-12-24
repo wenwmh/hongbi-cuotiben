@@ -74,7 +74,7 @@ type mistakeSourceInfo struct {
 func resolveMistakeSourceTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	res sqlcgen.UpsertQuestionResultRow,
+	res sqlcgen.QuestionResult,
 	slot *sqlcgen.ListPaperQuestionsByPaperIDRow,
 	prev *mistakeSnapshot,
 ) mistakeSourceInfo {
@@ -91,12 +91,12 @@ func resolveMistakeSourceTx(
 	}
 	var matchedSlot *sqlcgen.ListPaperQuestionsByPaperIDRow
 	if slot != nil {
-		if qid == nil || derefStr(slot.QuestionID) == *qid {
+		if qid == nil || slot.QuestionID == *qid {
 			matchedSlot = slot
 		}
 	} else if slotID != nil && *slotID != "" {
 		if pq, err := q.GetPaperQuestionByID(ctx, *slotID); err == nil {
-			if qid == nil || derefStr(pq.QuestionID) == *qid {
+			if qid == nil || pq.QuestionID == *qid {
 				cp := sqlcgen.ListPaperQuestionsByPaperIDRow(pq)
 				matchedSlot = &cp
 			}
@@ -130,7 +130,7 @@ func SyncMistakeTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	ownerID string,
-	res sqlcgen.UpsertQuestionResultRow,
+	res sqlcgen.QuestionResult,
 	slot *sqlcgen.ListPaperQuestionsByPaperIDRow,
 	autoLocalEmbed bool,
 	croppedFigureKey *string,
@@ -158,8 +158,9 @@ func SyncMistakeTx(
 	if effQID == nil && len(byRes) > 0 {
 		effQID = byRes[0].QuestionID
 	}
-	if effQID == nil && slot != nil {
-		effQID = slot.QuestionID
+	if effQID == nil && slot != nil && slot.QuestionID != "" {
+		qidCopy := slot.QuestionID
+		effQID = &qidCopy
 	}
 	var candIDs []string
 	seen := make(map[string]bool)

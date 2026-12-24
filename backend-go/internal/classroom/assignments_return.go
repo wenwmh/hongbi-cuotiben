@@ -93,8 +93,8 @@ func (s *Service) returnAssignmentInTx(
 		for _, pq := range pqs {
 			if pq.OwnerID == liveBatch.OwnerID {
 				pqByID[pq.ID] = sqlcgen.ListPaperQuestionsLiteByIDsRow(pq)
-				if pq.QuestionID != nil && *pq.QuestionID != "" {
-					allPoolQIDs = append(allPoolQIDs, *pq.QuestionID)
+				if pq.QuestionID != "" {
+					allPoolQIDs = append(allPoolQIDs, pq.QuestionID)
 				}
 			}
 		}

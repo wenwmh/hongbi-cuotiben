@@ -165,8 +165,8 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 	sfRaw, _ := json.Marshal([]map[string]any{{"key": srcKey, "mime": "application/pdf", "name": "exam.pdf", "bytes": 13}})
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	if _, err := h.Pool.Exec(ctx,
-		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at)
-		 VALUES ($1, $2, '期中测试卷', '数学', $3, '[]'::jsonb, 0, 'queued', '', '', 'library', $4, $4)`,
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at)
+		 VALUES ($1, $2, '期中测试卷', '数学', $3, '[]'::jsonb, 0, 'queued', '', 'library', $4, $4)`,
 		paperID, teacherID, sfRaw, now,
 	); err != nil {
 		t.Fatalf("seed paper: %v", err)
@@ -240,13 +240,13 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	var pStatus, fullLatex string
+	var pStatus string
 	var pageCount int
-	if err := h.Pool.QueryRow(ctx, `SELECT status, page_count, full_latex FROM papers WHERE id = $1`, paperID).Scan(&pStatus, &pageCount, &fullLatex); err != nil {
+	if err := h.Pool.QueryRow(ctx, `SELECT status, page_count FROM papers WHERE id = $1`, paperID).Scan(&pStatus, &pageCount); err != nil {
 		t.Fatal(err)
 	}
-	if pStatus != "done" || pageCount != 2 || !strings.Contains(fullLatex, "期中测试卷") {
-		t.Fatalf("unexpected paper state: status=%s pages=%d latexLen=%d", pStatus, pageCount, len(fullLatex))
+	if pStatus != "done" || pageCount != 2 {
+		t.Fatalf("unexpected paper state: status=%s pages=%d", pStatus, pageCount)
 	}
 
 	var dpCount, srCount, piCount, pqEmbCount, qEmbCount int

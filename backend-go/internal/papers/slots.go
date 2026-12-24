@@ -26,52 +26,41 @@ func writeSlotTx(
 	}); err != nil {
 		return PaperQuestionView{}, err
 	}
-	effParts := applyPartScoresOverride(parseQuestionParts(q.Parts), override)
-	pq, err := qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
-		ID: slotID, PaperID: paperID, OwnerID: ownerID, QuestionID: &q.ID,
-		OrderIndex: orderIdx, No: no, Kind: q.Kind, MaxScore: maxScore,
-		StemLatex: q.StemLatex, OptionsJson: q.OptionsJson, StructuredOptions: q.StructuredOptions,
-		OptionLayout: q.OptionLayout, Parts: mustJSON(effParts), AnswerLatex: q.AnswerLatex,
-		AnalysisLatex: q.AnalysisLatex, AnswerSource: q.AnswerSource, FigureKind: q.FigureKind,
-		DiagramSpec: q.DiagramSpec, FigureSvg: q.FigureSvg, FigureTikz: q.FigureTikz,
-		FigureCaption: q.FigureCaption, FigureImageKey: figKey, FigureMode: q.FigureMode,
-		KnowledgePoints: q.KnowledgePoints, Rubric: q.Rubric, NormalizedText: q.NormalizedText,
-		Column27: "", EmbeddingSpace: q.EmbeddingSpace, CreatedAt: at, UpdatedAt: at, Column31: false,
-	})
-	if err != nil {
-		return PaperQuestionView{}, err
-	}
-	return rowToPQView(pq), nil
+	return pqRowToView(
+		slotID, paperID, ownerID, q.ID, orderIdx, no, q.Kind, maxScore,
+		overJSON, q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
+		q.AnswerLatex, q.AnalysisLatex, q.AnswerSource, q.FigureKind, q.DiagramSpec,
+		q.FigureSvg, q.FigureTikz, q.FigureCaption, figKey, q.FigureMode,
+		q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,
+		at, at,
+	), nil
 }
 
 func writeSlotFromUpsertedTx(
 	ctx context.Context, qtx *sqlcgen.Queries, paperID, ownerID string,
 	q sqlcgen.UpsertQuestionRow, no string, orderIdx int32, maxScore float64,
-	override map[string]float64, figKey *string, embVec string, at time.Time,
+	override map[string]float64, figKey *string, _ string, at time.Time,
 ) (PaperQuestionView, error) {
 	slotID := uuid.NewString()
+	var overJSON []byte
+	if override != nil {
+		overJSON = mustJSON(override)
+	}
 	if _, err := qtx.UpsertPaperItem(ctx, sqlcgen.UpsertPaperItemParams{
 		ID: slotID, PaperID: paperID, QuestionID: q.ID, OwnerID: ownerID,
-		OrderIndex: orderIdx, No: no, MaxScore: maxScore, CreatedAt: at, UpdatedAt: at,
+		OrderIndex: orderIdx, No: no, MaxScore: maxScore,
+		PartScoresOverride: overJSON, RubricOverride: nil, CreatedAt: at, UpdatedAt: at,
 	}); err != nil {
 		return PaperQuestionView{}, err
 	}
-	effParts := parseQuestionParts(q.Parts)
-	pq, err := qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
-		ID: slotID, PaperID: paperID, OwnerID: ownerID, QuestionID: &q.ID,
-		OrderIndex: orderIdx, No: no, Kind: q.Kind, MaxScore: maxScore,
-		StemLatex: q.StemLatex, OptionsJson: q.OptionsJson, StructuredOptions: q.StructuredOptions,
-		OptionLayout: q.OptionLayout, Parts: mustJSON(effParts), AnswerLatex: q.AnswerLatex,
-		AnalysisLatex: q.AnalysisLatex, AnswerSource: q.AnswerSource, FigureKind: q.FigureKind,
-		DiagramSpec: q.DiagramSpec, FigureSvg: q.FigureSvg, FigureTikz: q.FigureTikz,
-		FigureCaption: q.FigureCaption, FigureImageKey: figKey, FigureMode: q.FigureMode,
-		KnowledgePoints: q.KnowledgePoints, Rubric: q.Rubric, NormalizedText: q.NormalizedText,
-		Column27: embVec, EmbeddingSpace: q.EmbeddingSpace, CreatedAt: at, UpdatedAt: at, Column31: false,
-	})
-	if err != nil {
-		return PaperQuestionView{}, err
-	}
-	return rowToPQView(pq), nil
+	return pqRowToView(
+		slotID, paperID, ownerID, q.ID, orderIdx, no, q.Kind, maxScore,
+		overJSON, q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
+		q.AnswerLatex, q.AnalysisLatex, q.AnswerSource, q.FigureKind, q.DiagramSpec,
+		q.FigureSvg, q.FigureTikz, q.FigureCaption, figKey, q.FigureMode,
+		q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,
+		at, at,
+	), nil
 }
 
 func syncPaperItemOrderTx(ctx context.Context, qtx *sqlcgen.Queries, paperID string, ordered []sqlcgen.ListPaperQuestionsByPaperIDRow, stamp time.Time) error {
@@ -95,8 +84,8 @@ func syncPaperItemOrderTx(ctx context.Context, qtx *sqlcgen.Queries, paperID str
 	return nil
 }
 
-// reindexNaturalOrderIfApplicableTx updates paper_items (table 6) BEFORE paper_questions (table 7).
-// Callers must pre-lock full-paper paper_items and paper_questions in COLLATE "C" order.
+// reindexNaturalOrderIfApplicableTx reorders paper_items in natural question-number order when applicable.
+// Callers must pre-lock full-paper paper_items in COLLATE "C" order.
 func reindexNaturalOrderIfApplicableTx(ctx context.Context, qtx *sqlcgen.Queries, paperID string, stamp time.Time, saved *PaperQuestionView) error {
 	all, err := qtx.ListPaperQuestionsByPaperID(ctx, paperID)
 	if err != nil || len(all) <= 1 {
@@ -111,11 +100,9 @@ func reindexNaturalOrderIfApplicableTx(ctx context.Context, qtx *sqlcgen.Queries
 	sort.SliceStable(sorted, func(i, j int) bool {
 		return ComparePaperQuestionNos(sorted[i].No, sorted[j].No) < 0
 	})
-	changed := make([]bool, len(sorted))
 	anyChanged := false
 	for i, row := range sorted {
 		if row.OrderIndex != int32(i) {
-			changed[i] = true
 			anyChanged = true
 			sorted[i].OrderIndex = int32(i)
 			if saved != nil && row.ID == saved.ID {
@@ -126,17 +113,5 @@ func reindexNaturalOrderIfApplicableTx(ctx context.Context, qtx *sqlcgen.Queries
 	if !anyChanged {
 		return nil
 	}
-	if err := syncPaperItemOrderTx(ctx, qtx, paperID, sorted, stamp); err != nil {
-		return err
-	}
-	for i, row := range sorted {
-		if changed[i] {
-			if err := qtx.UpdatePaperQuestionOrder(ctx, sqlcgen.UpdatePaperQuestionOrderParams{
-				ID: row.ID, OrderIndex: row.OrderIndex, UpdatedAt: stamp,
-			}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return syncPaperItemOrderTx(ctx, qtx, paperID, sorted, stamp)
 }

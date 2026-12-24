@@ -29,41 +29,50 @@ WHERE id = $1;
 
 -- name: ListPaperQuestionsByPaperID :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, id COLLATE "C" ASC;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.part_scores_override,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = $1
+ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC;
 
 -- name: GetPaperQuestionByID :one
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE id = $1;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.part_scores_override,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1;
 
 -- name: ListPaperQuestionsByQuestionID :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE question_id = $1
-ORDER BY id COLLATE "C" ASC;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.part_scores_override,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.question_id = $1
+ORDER BY pi.id COLLATE "C" ASC;
 
 -- name: GetPaperItemByID :one
 SELECT
@@ -127,7 +136,6 @@ ORDER BY id COLLATE "C" ASC;
 -- name: IsFigureKeyReferenced :one
 SELECT (
   EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
-  OR EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
   OR EXISTS (
@@ -135,12 +143,6 @@ SELECT (
     WHERE q.structured_options @> $2::jsonb
        OR q.parts @> $2::jsonb
        OR q.parts @> $3::jsonb
-  )
-  OR EXISTS (
-    SELECT 1 FROM paper_questions pq
-    WHERE pq.structured_options @> $2::jsonb
-       OR pq.parts @> $2::jsonb
-       OR pq.parts @> $3::jsonb
   )
 )::boolean AS referenced;
 

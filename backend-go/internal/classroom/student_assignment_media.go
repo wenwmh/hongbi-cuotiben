@@ -127,7 +127,7 @@ func (s *Service) handleStudentGetResultFigure(w http.ResponseWriter, r *http.Re
 	pq := matchingSlot(qr.QuestionID, slotPtr)
 	qid := deref(qr.QuestionID)
 	if qid == "" && pq != nil {
-		qid = deref(pq.QuestionID)
+		qid = pq.QuestionID
 	}
 	figKey := ""
 	if pq != nil {

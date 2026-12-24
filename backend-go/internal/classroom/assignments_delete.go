@@ -98,9 +98,9 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 				}
 			} else {
 				for _, pq := range oldPQs {
-					if pq.QuestionID != nil && *pq.QuestionID != "" {
-						usageDec[*pq.QuestionID]++
-						qids = append(qids, *pq.QuestionID)
+					if pq.QuestionID != "" {
+						usageDec[pq.QuestionID]++
+						qids = append(qids, pq.QuestionID)
 					}
 				}
 			}

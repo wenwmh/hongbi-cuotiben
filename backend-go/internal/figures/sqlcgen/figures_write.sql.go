@@ -40,6 +40,93 @@ func (q *Queries) DeleteSpatialRegionsOnPaper(ctx context.Context, arg DeleteSpa
 	return err
 }
 
+const getPaperQuestionViewRow = `-- name: GetPaperQuestionViewRow :one
+SELECT
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, q.embedding_space,
+  (q.embedding IS NOT NULL OR q.embedding_space <> '') AS has_embedding,
+  pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1
+`
+
+type GetPaperQuestionViewRowRow struct {
+	ID                string
+	PaperID           string
+	OwnerID           string
+	QuestionID        string
+	OrderIndex        int32
+	No                string
+	Kind              string
+	MaxScore          float64
+	StemLatex         string
+	OptionsJson       []byte
+	StructuredOptions []byte
+	OptionLayout      string
+	Parts             []byte
+	AnswerLatex       string
+	AnalysisLatex     string
+	AnswerSource      string
+	FigureKind        string
+	DiagramSpec       []byte
+	FigureSvg         *string
+	FigureTikz        *string
+	FigureCaption     *string
+	FigureImageKey    *string
+	FigureMode        string
+	KnowledgePoints   []byte
+	Rubric            []byte
+	NormalizedText    string
+	EmbeddingSpace    string
+	HasEmbedding      *bool
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+func (q *Queries) GetPaperQuestionViewRow(ctx context.Context, id string) (GetPaperQuestionViewRowRow, error) {
+	row := q.db.QueryRow(ctx, getPaperQuestionViewRow, id)
+	var i GetPaperQuestionViewRowRow
+	err := row.Scan(
+		&i.ID,
+		&i.PaperID,
+		&i.OwnerID,
+		&i.QuestionID,
+		&i.OrderIndex,
+		&i.No,
+		&i.Kind,
+		&i.MaxScore,
+		&i.StemLatex,
+		&i.OptionsJson,
+		&i.StructuredOptions,
+		&i.OptionLayout,
+		&i.Parts,
+		&i.AnswerLatex,
+		&i.AnalysisLatex,
+		&i.AnswerSource,
+		&i.FigureKind,
+		&i.DiagramSpec,
+		&i.FigureSvg,
+		&i.FigureTikz,
+		&i.FigureCaption,
+		&i.FigureImageKey,
+		&i.FigureMode,
+		&i.KnowledgePoints,
+		&i.Rubric,
+		&i.NormalizedText,
+		&i.EmbeddingSpace,
+		&i.HasEmbedding,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const lockLinkedMistakes = `-- name: LockLinkedMistakes :many
 SELECT
   m.id,
@@ -136,23 +223,25 @@ func (q *Queries) LockPaperByID(ctx context.Context, id string) (LockPaperByIDRo
 
 const lockPaperQuestionsByIDs = `-- name: LockPaperQuestionsByIDs :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  created_at, updated_at
-FROM paper_questions
-WHERE id = ANY($1::text[])
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = ANY($1::text[])
+ORDER BY pi.id COLLATE "C" ASC
+FOR UPDATE OF pi
 `
 
 type LockPaperQuestionsByIDsRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -300,6 +389,38 @@ func (q *Queries) TouchMistakeUpdatedAt(ctx context.Context, arg TouchMistakeUpd
 	return err
 }
 
+const touchPaperItemUpdatedAt = `-- name: TouchPaperItemUpdatedAt :exec
+UPDATE paper_items
+SET updated_at = $2
+WHERE id = $1
+`
+
+type TouchPaperItemUpdatedAtParams struct {
+	ID        string
+	UpdatedAt time.Time
+}
+
+func (q *Queries) TouchPaperItemUpdatedAt(ctx context.Context, arg TouchPaperItemUpdatedAtParams) error {
+	_, err := q.db.Exec(ctx, touchPaperItemUpdatedAt, arg.ID, arg.UpdatedAt)
+	return err
+}
+
+const touchPaperUpdatedAt = `-- name: TouchPaperUpdatedAt :exec
+UPDATE papers
+SET updated_at = $2
+WHERE id = $1
+`
+
+type TouchPaperUpdatedAtParams struct {
+	ID        string
+	UpdatedAt time.Time
+}
+
+func (q *Queries) TouchPaperUpdatedAt(ctx context.Context, arg TouchPaperUpdatedAtParams) error {
+	_, err := q.db.Exec(ctx, touchPaperUpdatedAt, arg.ID, arg.UpdatedAt)
+	return err
+}
+
 const updateMistakeFigureFields = `-- name: UpdateMistakeFigureFields :exec
 UPDATE mistakes
 SET
@@ -330,151 +451,6 @@ func (q *Queries) UpdateMistakeFigureFields(ctx context.Context, arg UpdateMista
 		arg.UpdatedAt,
 	)
 	return err
-}
-
-const updatePaperFullLatexAndUpdatedAt = `-- name: UpdatePaperFullLatexAndUpdatedAt :exec
-UPDATE papers
-SET full_latex = $2, updated_at = $3
-WHERE id = $1
-`
-
-type UpdatePaperFullLatexAndUpdatedAtParams struct {
-	ID        string
-	FullLatex string
-	UpdatedAt time.Time
-}
-
-func (q *Queries) UpdatePaperFullLatexAndUpdatedAt(ctx context.Context, arg UpdatePaperFullLatexAndUpdatedAtParams) error {
-	_, err := q.db.Exec(ctx, updatePaperFullLatexAndUpdatedAt, arg.ID, arg.FullLatex, arg.UpdatedAt)
-	return err
-}
-
-const updatePaperQuestionFigureFields = `-- name: UpdatePaperQuestionFigureFields :one
-UPDATE paper_questions
-SET
-  figure_kind = $2,
-  diagram_spec = $3,
-  figure_svg = $4,
-  figure_tikz = $5,
-  figure_caption = $6,
-  figure_image_key = $7,
-  figure_mode = $8,
-  structured_options = $9,
-  options_json = $10,
-  option_layout = $11,
-  parts = $12,
-  updated_at = $13
-WHERE id = $1
-RETURNING
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, embedding_space,
-  (embedding IS NOT NULL OR embedding_space <> '') AS has_embedding,
-  created_at, updated_at
-`
-
-type UpdatePaperQuestionFigureFieldsParams struct {
-	ID                string
-	FigureKind        string
-	DiagramSpec       []byte
-	FigureSvg         *string
-	FigureTikz        *string
-	FigureCaption     *string
-	FigureImageKey    *string
-	FigureMode        string
-	StructuredOptions []byte
-	OptionsJson       []byte
-	OptionLayout      string
-	Parts             []byte
-	UpdatedAt         time.Time
-}
-
-type UpdatePaperQuestionFigureFieldsRow struct {
-	ID                string
-	PaperID           string
-	OwnerID           string
-	QuestionID        *string
-	OrderIndex        int32
-	No                string
-	Kind              string
-	MaxScore          float64
-	StemLatex         string
-	OptionsJson       []byte
-	StructuredOptions []byte
-	OptionLayout      string
-	Parts             []byte
-	AnswerLatex       string
-	AnalysisLatex     string
-	AnswerSource      string
-	FigureKind        string
-	DiagramSpec       []byte
-	FigureSvg         *string
-	FigureTikz        *string
-	FigureCaption     *string
-	FigureImageKey    *string
-	FigureMode        string
-	KnowledgePoints   []byte
-	Rubric            []byte
-	NormalizedText    string
-	EmbeddingSpace    string
-	HasEmbedding      *bool
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-}
-
-func (q *Queries) UpdatePaperQuestionFigureFields(ctx context.Context, arg UpdatePaperQuestionFigureFieldsParams) (UpdatePaperQuestionFigureFieldsRow, error) {
-	row := q.db.QueryRow(ctx, updatePaperQuestionFigureFields,
-		arg.ID,
-		arg.FigureKind,
-		arg.DiagramSpec,
-		arg.FigureSvg,
-		arg.FigureTikz,
-		arg.FigureCaption,
-		arg.FigureImageKey,
-		arg.FigureMode,
-		arg.StructuredOptions,
-		arg.OptionsJson,
-		arg.OptionLayout,
-		arg.Parts,
-		arg.UpdatedAt,
-	)
-	var i UpdatePaperQuestionFigureFieldsRow
-	err := row.Scan(
-		&i.ID,
-		&i.PaperID,
-		&i.OwnerID,
-		&i.QuestionID,
-		&i.OrderIndex,
-		&i.No,
-		&i.Kind,
-		&i.MaxScore,
-		&i.StemLatex,
-		&i.OptionsJson,
-		&i.StructuredOptions,
-		&i.OptionLayout,
-		&i.Parts,
-		&i.AnswerLatex,
-		&i.AnalysisLatex,
-		&i.AnswerSource,
-		&i.FigureKind,
-		&i.DiagramSpec,
-		&i.FigureSvg,
-		&i.FigureTikz,
-		&i.FigureCaption,
-		&i.FigureImageKey,
-		&i.FigureMode,
-		&i.KnowledgePoints,
-		&i.Rubric,
-		&i.NormalizedText,
-		&i.EmbeddingSpace,
-		&i.HasEmbedding,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const updateQuestionFigureFields = `-- name: UpdateQuestionFigureFields :exec

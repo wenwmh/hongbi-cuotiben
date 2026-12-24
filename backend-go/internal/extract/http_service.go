@@ -227,7 +227,7 @@ type paperView struct {
 	UpdatedAt        string               `json:"updatedAt"`
 }
 
-func toPaperView(p sqlcgen.InsertPaperRow) paperView {
+func toPaperView(p sqlcgen.Paper, fullLatex string) paperView {
 	var sf, af []figures.SourceFile
 	_ = json.Unmarshal(p.SourceFiles, &sf)
 	_ = json.Unmarshal(p.AnswerFiles, &af)
@@ -240,7 +240,7 @@ func toPaperView(p sqlcgen.InsertPaperRow) paperView {
 	return paperView{
 		ID: p.ID, OwnerID: p.OwnerID, Title: p.Title, Subject: p.Subject,
 		SourceFiles: sf, AnswerFiles: af, PageCount: p.PageCount, Status: p.Status,
-		ProgressText: p.ProgressText, Error: p.Error, FullLatex: p.FullLatex,
+		ProgressText: p.ProgressText, Error: p.Error, FullLatex: fullLatex,
 		PromptTemplateID: p.PromptTemplateID, SourceKind: p.SourceKind,
 		CreatedAt: assets.FormatTime(p.CreatedAt), UpdatedAt: assets.FormatTime(p.UpdatedAt),
 	}

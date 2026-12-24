@@ -66,8 +66,8 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 					}
 				}
 				for _, pq := range pqs {
-					if pq.QuestionID != nil && *pq.QuestionID != "" {
-						qSet[*pq.QuestionID] = true
+					if pq.QuestionID != "" {
+						qSet[pq.QuestionID] = true
 					}
 				}
 				if len(qSet) > 0 {

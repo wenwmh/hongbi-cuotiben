@@ -101,13 +101,10 @@ func (s *Service) execDeletePaperQuestion(w http.ResponseWriter, r *http.Request
 				return nil, err
 			}
 		}
-		if m.QuestionID != nil {
-			refQIDs = append(refQIDs, *m.QuestionID)
+		if m.QuestionID != "" {
+			refQIDs = append(refQIDs, m.QuestionID)
 		}
-		if err := qtx.DeletePaperQuestionByID(r.Context(), qid); err != nil {
-			return nil, err
-		}
-		if err := deleteSpatialRegionsForTargetsTx(r.Context(), qtx, []string{qid, derefStr(m.QuestionID)}, pid); err != nil {
+		if err := deleteSpatialRegionsForTargetsTx(r.Context(), qtx, []string{qid, m.QuestionID}, pid); err != nil {
 			return nil, err
 		}
 		if err := refreshQuestionUsageWithMapTx(r.Context(), qtx, refQIDs, stamp, prelockedQ); err != nil {
@@ -118,28 +115,16 @@ func (s *Service) execDeletePaperQuestion(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return nil, err
 		}
-		changed := make([]bool, len(remaining))
 		for i, row := range remaining {
 			if row.OrderIndex != int32(i) {
-				changed[i] = true
 				remaining[i].OrderIndex = int32(i)
 			}
 		}
-		// Update paper_items (table 6) BEFORE paper_questions (table 7)
 		if err := syncPaperItemOrderTx(r.Context(), qtx, pid, remaining, stamp); err != nil {
 			return nil, err
 		}
-		for i, row := range remaining {
-			if changed[i] {
-				if err := qtx.UpdatePaperQuestionOrder(r.Context(), sqlcgen.UpdatePaperQuestionOrderParams{
-					ID: row.ID, OrderIndex: row.OrderIndex, UpdatedAt: stamp,
-				}); err != nil {
-					return nil, err
-				}
-			}
-		}
-		if err := qtx.UpdatePaperFullLatex(r.Context(), sqlcgen.UpdatePaperFullLatexParams{
-			ID: pid, FullLatex: renderPaperFullLatex(livePaper.Title, remaining), UpdatedAt: stamp,
+		if err := qtx.TouchPaperUpdatedAt(r.Context(), sqlcgen.TouchPaperUpdatedAtParams{
+			ID: pid, UpdatedAt: stamp,
 		}); err != nil {
 			return nil, err
 		}

@@ -228,13 +228,11 @@ func (q *Queries) InsertQuestion(ctx context.Context, arg InsertQuestionParams) 
 }
 
 const listLinkedPaperIDsForQuestion = `-- name: ListLinkedPaperIDsForQuestion :many
-SELECT u.pid::text AS paper_id
-FROM (
-  SELECT pi.paper_id AS pid FROM paper_items pi WHERE pi.question_id = $1
-  UNION
-  SELECT pq.paper_id AS pid FROM paper_questions pq WHERE pq.question_id = $1
-) u
-ORDER BY u.pid COLLATE "C" ASC
+SELECT pi.paper_id::text AS paper_id
+FROM paper_items pi
+WHERE pi.question_id = $1
+GROUP BY pi.paper_id
+ORDER BY pi.paper_id COLLATE "C" ASC
 `
 
 func (q *Queries) ListLinkedPaperIDsForQuestion(ctx context.Context, questionID string) ([]string, error) {
@@ -516,105 +514,6 @@ func (q *Queries) LockPaperItemsByQuestionID(ctx context.Context, questionID str
 	return items, nil
 }
 
-const lockPaperQuestionsByQuestionID = `-- name: LockPaperQuestionsByQuestionID :many
-SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL) AS has_embedding, embedding_space,
-  created_at, updated_at
-FROM paper_questions
-WHERE question_id = $1
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE
-`
-
-type LockPaperQuestionsByQuestionIDRow struct {
-	ID                string
-	PaperID           string
-	OwnerID           string
-	QuestionID        *string
-	OrderIndex        int32
-	No                string
-	Kind              string
-	MaxScore          float64
-	StemLatex         string
-	OptionsJson       []byte
-	StructuredOptions []byte
-	OptionLayout      string
-	Parts             []byte
-	AnswerLatex       string
-	AnalysisLatex     string
-	AnswerSource      string
-	FigureKind        string
-	DiagramSpec       []byte
-	FigureSvg         *string
-	FigureTikz        *string
-	FigureCaption     *string
-	FigureImageKey    *string
-	FigureMode        string
-	KnowledgePoints   []byte
-	Rubric            []byte
-	NormalizedText    string
-	HasEmbedding      interface{}
-	EmbeddingSpace    string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-}
-
-func (q *Queries) LockPaperQuestionsByQuestionID(ctx context.Context, questionID *string) ([]LockPaperQuestionsByQuestionIDRow, error) {
-	rows, err := q.db.Query(ctx, lockPaperQuestionsByQuestionID, questionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []LockPaperQuestionsByQuestionIDRow{}
-	for rows.Next() {
-		var i LockPaperQuestionsByQuestionIDRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.PaperID,
-			&i.OwnerID,
-			&i.QuestionID,
-			&i.OrderIndex,
-			&i.No,
-			&i.Kind,
-			&i.MaxScore,
-			&i.StemLatex,
-			&i.OptionsJson,
-			&i.StructuredOptions,
-			&i.OptionLayout,
-			&i.Parts,
-			&i.AnswerLatex,
-			&i.AnalysisLatex,
-			&i.AnswerSource,
-			&i.FigureKind,
-			&i.DiagramSpec,
-			&i.FigureSvg,
-			&i.FigureTikz,
-			&i.FigureCaption,
-			&i.FigureImageKey,
-			&i.FigureMode,
-			&i.KnowledgePoints,
-			&i.Rubric,
-			&i.NormalizedText,
-			&i.HasEmbedding,
-			&i.EmbeddingSpace,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const lockQuestionByID = `-- name: LockQuestionByID :one
 SELECT
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
@@ -856,6 +755,38 @@ func (q *Queries) RebindPaperItem(ctx context.Context, arg RebindPaperItemParams
 	return err
 }
 
+const touchPaperItemUpdatedAt = `-- name: TouchPaperItemUpdatedAt :exec
+UPDATE paper_items
+SET updated_at = $2
+WHERE id = $1
+`
+
+type TouchPaperItemUpdatedAtParams struct {
+	ID        string
+	UpdatedAt time.Time
+}
+
+func (q *Queries) TouchPaperItemUpdatedAt(ctx context.Context, arg TouchPaperItemUpdatedAtParams) error {
+	_, err := q.db.Exec(ctx, touchPaperItemUpdatedAt, arg.ID, arg.UpdatedAt)
+	return err
+}
+
+const touchPaperUpdatedAt = `-- name: TouchPaperUpdatedAt :exec
+UPDATE papers
+SET updated_at = $2
+WHERE id = $1
+`
+
+type TouchPaperUpdatedAtParams struct {
+	ID        string
+	UpdatedAt time.Time
+}
+
+func (q *Queries) TouchPaperUpdatedAt(ctx context.Context, arg TouchPaperUpdatedAtParams) error {
+	_, err := q.db.Exec(ctx, touchPaperUpdatedAt, arg.ID, arg.UpdatedAt)
+	return err
+}
+
 const updateMistakeSyncPreserveEmbed = `-- name: UpdateMistakeSyncPreserveEmbed :exec
 UPDATE mistakes
 SET
@@ -934,23 +865,6 @@ func (q *Queries) UpdateMistakeSyncWithEmbed(ctx context.Context, arg UpdateMist
 	return err
 }
 
-const updatePaperFullLatex = `-- name: UpdatePaperFullLatex :exec
-UPDATE papers
-SET full_latex = $2, updated_at = $3
-WHERE id = $1
-`
-
-type UpdatePaperFullLatexParams struct {
-	ID        string
-	FullLatex string
-	UpdatedAt time.Time
-}
-
-func (q *Queries) UpdatePaperFullLatex(ctx context.Context, arg UpdatePaperFullLatexParams) error {
-	_, err := q.db.Exec(ctx, updatePaperFullLatex, arg.ID, arg.FullLatex, arg.UpdatedAt)
-	return err
-}
-
 const updatePaperItemScores = `-- name: UpdatePaperItemScores :exec
 UPDATE paper_items
 SET max_score = $2, part_scores_override = $3, updated_at = $4
@@ -969,144 +883,6 @@ func (q *Queries) UpdatePaperItemScores(ctx context.Context, arg UpdatePaperItem
 		arg.ID,
 		arg.MaxScore,
 		arg.PartScoresOverride,
-		arg.UpdatedAt,
-	)
-	return err
-}
-
-const updatePaperQuestionSyncPreserveEmbed = `-- name: UpdatePaperQuestionSyncPreserveEmbed :exec
-UPDATE paper_questions
-SET
-  kind = $2, max_score = $3, stem_latex = $4, options_json = $5,
-  structured_options = $6, option_layout = $7, parts = $8,
-  answer_latex = $9, analysis_latex = $10, answer_source = $11,
-  figure_kind = $12, diagram_spec = $13, figure_svg = $14, figure_tikz = $15,
-  figure_caption = $16, figure_image_key = $17, figure_mode = $18,
-  knowledge_points = $19, rubric = $20, normalized_text = $21, updated_at = $22
-WHERE id = $1
-`
-
-type UpdatePaperQuestionSyncPreserveEmbedParams struct {
-	ID                string
-	Kind              string
-	MaxScore          float64
-	StemLatex         string
-	OptionsJson       []byte
-	StructuredOptions []byte
-	OptionLayout      string
-	Parts             []byte
-	AnswerLatex       string
-	AnalysisLatex     string
-	AnswerSource      string
-	FigureKind        string
-	DiagramSpec       []byte
-	FigureSvg         *string
-	FigureTikz        *string
-	FigureCaption     *string
-	FigureImageKey    *string
-	FigureMode        string
-	KnowledgePoints   []byte
-	Rubric            []byte
-	NormalizedText    string
-	UpdatedAt         time.Time
-}
-
-func (q *Queries) UpdatePaperQuestionSyncPreserveEmbed(ctx context.Context, arg UpdatePaperQuestionSyncPreserveEmbedParams) error {
-	_, err := q.db.Exec(ctx, updatePaperQuestionSyncPreserveEmbed,
-		arg.ID,
-		arg.Kind,
-		arg.MaxScore,
-		arg.StemLatex,
-		arg.OptionsJson,
-		arg.StructuredOptions,
-		arg.OptionLayout,
-		arg.Parts,
-		arg.AnswerLatex,
-		arg.AnalysisLatex,
-		arg.AnswerSource,
-		arg.FigureKind,
-		arg.DiagramSpec,
-		arg.FigureSvg,
-		arg.FigureTikz,
-		arg.FigureCaption,
-		arg.FigureImageKey,
-		arg.FigureMode,
-		arg.KnowledgePoints,
-		arg.Rubric,
-		arg.NormalizedText,
-		arg.UpdatedAt,
-	)
-	return err
-}
-
-const updatePaperQuestionSyncWithEmbed = `-- name: UpdatePaperQuestionSyncWithEmbed :exec
-UPDATE paper_questions
-SET
-  question_id = $2, kind = $3, max_score = $4, stem_latex = $5, options_json = $6,
-  structured_options = $7, option_layout = $8, parts = $9,
-  answer_latex = $10, analysis_latex = $11, answer_source = $12,
-  figure_kind = $13, diagram_spec = $14, figure_svg = $15, figure_tikz = $16,
-  figure_caption = $17, figure_image_key = $18, figure_mode = $19,
-  knowledge_points = $20, rubric = $21, normalized_text = $22,
-  embedding = CASE WHEN $23::text = '' THEN NULL ELSE $23::text::vector END,
-  embedding_space = $24, updated_at = $25
-WHERE id = $1
-`
-
-type UpdatePaperQuestionSyncWithEmbedParams struct {
-	ID                string
-	QuestionID        *string
-	Kind              string
-	MaxScore          float64
-	StemLatex         string
-	OptionsJson       []byte
-	StructuredOptions []byte
-	OptionLayout      string
-	Parts             []byte
-	AnswerLatex       string
-	AnalysisLatex     string
-	AnswerSource      string
-	FigureKind        string
-	DiagramSpec       []byte
-	FigureSvg         *string
-	FigureTikz        *string
-	FigureCaption     *string
-	FigureImageKey    *string
-	FigureMode        string
-	KnowledgePoints   []byte
-	Rubric            []byte
-	NormalizedText    string
-	Column23          string
-	EmbeddingSpace    string
-	UpdatedAt         time.Time
-}
-
-func (q *Queries) UpdatePaperQuestionSyncWithEmbed(ctx context.Context, arg UpdatePaperQuestionSyncWithEmbedParams) error {
-	_, err := q.db.Exec(ctx, updatePaperQuestionSyncWithEmbed,
-		arg.ID,
-		arg.QuestionID,
-		arg.Kind,
-		arg.MaxScore,
-		arg.StemLatex,
-		arg.OptionsJson,
-		arg.StructuredOptions,
-		arg.OptionLayout,
-		arg.Parts,
-		arg.AnswerLatex,
-		arg.AnalysisLatex,
-		arg.AnswerSource,
-		arg.FigureKind,
-		arg.DiagramSpec,
-		arg.FigureSvg,
-		arg.FigureTikz,
-		arg.FigureCaption,
-		arg.FigureImageKey,
-		arg.FigureMode,
-		arg.KnowledgePoints,
-		arg.Rubric,
-		arg.NormalizedText,
-		arg.Column23,
-		arg.EmbeddingSpace,
 		arg.UpdatedAt,
 	)
 	return err

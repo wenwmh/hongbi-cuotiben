@@ -67,7 +67,6 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 	// Constant-count parallel batch layers (zero N+1), backed by 0015 indexes.
 	var (
 		allItems     []sqlcgen.BatchPaperItemsByQuestionIDsRow
-		allPQs       []sqlcgen.BatchPaperQuestionsByQuestionIDsRow
 		directResIDs []string
 		directMisIDs []string
 	)
@@ -75,11 +74,6 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 		func(c context.Context) error {
 			var e error
 			allItems, e = s.q.BatchPaperItemsByQuestionIDs(c, foundIDs)
-			return e
-		},
-		func(c context.Context) error {
-			var e error
-			allPQs, e = s.q.BatchPaperQuestionsByQuestionIDs(c, foundIDs)
 			return e
 		},
 		func(c context.Context) error {
@@ -96,16 +90,11 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 
-	paperIDList := make([]string, 0, len(allItems)+len(allPQs))
+	paperIDList := make([]string, 0, len(allItems))
 	itemIDs := make([]string, 0, len(allItems))
-	pqIDs := make([]string, 0, len(allPQs))
 	for _, it := range allItems {
 		paperIDList = append(paperIDList, it.PaperID)
 		itemIDs = append(itemIDs, it.ID)
-	}
-	for _, pq := range allPQs {
-		paperIDList = append(paperIDList, pq.PaperID)
-		pqIDs = append(pqIDs, pq.ID)
 	}
 	allPaperIDs := sortedUnique(paperIDList)
 
@@ -135,22 +124,20 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 		)
 	}
 	if len(itemIDs) > 0 {
-		layer2 = append(layer2, func(c context.Context) error {
-			var e error
-			itemResIDs, e = s.q.BatchResultPaperItemIDs(c, itemIDs)
-			return e
-		})
-	}
-	if len(pqIDs) > 0 {
 		layer2 = append(layer2,
 			func(c context.Context) error {
 				var e error
-				pqResIDs, e = s.q.BatchResultPaperQuestionIDs(c, pqIDs)
+				itemResIDs, e = s.q.BatchResultPaperItemIDs(c, itemIDs)
 				return e
 			},
 			func(c context.Context) error {
 				var e error
-				pqMisIDs, e = s.q.BatchMistakePaperQuestionIDs(c, pqIDs)
+				pqResIDs, e = s.q.BatchResultPaperQuestionIDs(c, itemIDs)
+				return e
+			},
+			func(c context.Context) error {
+				var e error
+				pqMisIDs, e = s.q.BatchMistakePaperQuestionIDs(c, itemIDs)
 				return e
 			},
 		)
@@ -223,12 +210,6 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 	for _, it := range allItems {
 		itemsByQ[it.QuestionID] = append(itemsByQ[it.QuestionID], it)
 	}
-	pqsByQ := make(map[string][]sqlcgen.BatchPaperQuestionsByQuestionIDsRow)
-	for _, pq := range allPQs {
-		if pq.QuestionID != nil && *pq.QuestionID != "" {
-			pqsByQ[*pq.QuestionID] = append(pqsByQ[*pq.QuestionID], pq)
-		}
-	}
 
 	toSet := func(list []string) map[string]struct{} {
 		m := make(map[string]struct{}, len(list))
@@ -252,37 +233,24 @@ func (s *Service) handleDeletePreview(w http.ResponseWriter, r *http.Request) er
 
 	for _, qid := range foundIDs {
 		qItems := itemsByQ[qid]
-		qPQs := pqsByQ[qid]
 		_, hasDirectRes := resQSet[qid]
 		_, hasDirectMis := misQSet[qid]
 		hasPosRes, hasPosMis := false, false
 		for _, it := range qItems {
 			if _, ok := resItemSet[it.ID]; ok {
 				hasPosRes = true
-				break
 			}
-		}
-		for _, pq := range qPQs {
-			if _, ok := resPQSet[pq.ID]; ok {
+			if _, ok := resPQSet[it.ID]; ok {
 				hasPosRes = true
 			}
-			if _, ok := misPQSet[pq.ID]; ok {
+			if _, ok := misPQSet[it.ID]; ok {
 				hasPosMis = true
 			}
 		}
 
-		slotMap := make(map[string]slotInfo, len(qItems)+len(qPQs))
+		slots := make([]slotInfo, 0, len(qItems))
 		for _, pi := range qItems {
-			slotMap[pi.ID] = slotInfo{pi.PaperID, pi.No, formatTime(pi.CreatedAt), pi.OrderIndex}
-		}
-		for _, pq := range qPQs {
-			if _, ok := slotMap[pq.ID]; !ok {
-				slotMap[pq.ID] = slotInfo{pq.PaperID, pq.No, formatTime(pq.CreatedAt), pq.OrderIndex}
-			}
-		}
-		slots := make([]slotInfo, 0, len(slotMap))
-		for _, sl := range slotMap {
-			slots = append(slots, sl)
+			slots = append(slots, slotInfo{pi.PaperID, pi.No, formatTime(pi.CreatedAt), pi.OrderIndex})
 		}
 		sort.Slice(slots, func(i, j int) bool {
 			if slots[i].createdAt != slots[j].createdAt {

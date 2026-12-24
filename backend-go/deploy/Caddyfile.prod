@@ -1,0 +1,58 @@
+# ==============================================================================
+# HongBi CuoTiBen (红笔错题本) — Production Caddyfile (4-Container Go Core Topology)
+# ==============================================================================
+# 100% /api/* 生产流量由 Go 单体内核（hongbi-core:8083）承接，覆盖全部 186 条路由：
+#   - 认证会话、管理台、引擎/Prompt、资产鉴权与流式导出（HTML/Markdown/LaTeX/XeLaTeX PDF/ZIP）
+#   - ReAct AI 工具、题池/专题/混合检索、试卷工作台与 Paper SSE、错题中心
+#   - AI 批改核（River 队列）、教师阅卷台与 Batch SSE、班级作业体系与学生端 H5 全链路
+# ==============================================================================
+{
+	servers {
+		# 如部署在前置反代/CDN 后，请将 private_ranges 收敛为实际可信反代网段
+		trusted_proxies static private_ranges
+	}
+}
+
+{$PUBLIC_DOMAIN:localhost} {
+	# 保持与大文件流式上传上限一致（单 PDF <= 50 MB / 单次总计 <= 64 MB + multipart 开销）
+	request_body {
+		max_size 76MB
+	}
+
+	# 实时 PG LISTEN/NOTIFY SSE（试卷提取 /api/papers/:id/events 与批次阅卷 /api/batches/:id/events）：
+	# 独立零缓冲通道，禁用响应缓冲并放宽长连接读取超时为无上限，保障 15s 心跳与终态实时直达
+	@go_sse {
+		method GET
+		path_regexp ^/api/(papers|batches)/[^/]+/events$
+	}
+	handle @go_sse {
+		reverse_proxy {$GO_API_UPSTREAM:hongbi-core:8083} {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 30s
+				read_timeout 0
+				write_timeout 30s
+			}
+		}
+	}
+
+	# 100% /api/* 业务与流式上传/导出流量统一由 Go hongbi-core 承接
+	handle /api/* {
+		reverse_proxy {$GO_API_UPSTREAM:hongbi-core:8083} {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 180s
+				read_timeout 180s
+				write_timeout 180s
+			}
+		}
+	}
+
+	# 前端静态资源（仅对前端静态响应启用压缩，绝不缓冲或压缩 API SSE 与流式 ZIP/PDF）
+	handle {
+		encode zstd gzip
+		reverse_proxy {$WEB_UPSTREAM:web:8080}
+	}
+}

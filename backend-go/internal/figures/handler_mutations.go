@@ -76,7 +76,7 @@ func (s *Service) handleRecropPoolQuestionFigure(w http.ResponseWriter, r *http.
 	if strings.TrimSpace(body.PaperID) != "" {
 		row, err := s.q.FindPaperQuestionByPaperAndQuestion(r.Context(), sqlcgen.FindPaperQuestionByPaperAndQuestionParams{
 			PaperID:    strings.TrimSpace(body.PaperID),
-			QuestionID: &q.ID,
+			QuestionID: q.ID,
 		})
 		if err != nil {
 			if db.IsNotFound(err) {
@@ -87,7 +87,7 @@ func (s *Service) handleRecropPoolQuestionFigure(w http.ResponseWriter, r *http.
 		paperID, pqID = row.PaperID, row.ID
 	} else {
 		row, err := s.q.FindPrimaryPaperQuestionForPoolQuestion(r.Context(), sqlcgen.FindPrimaryPaperQuestionForPoolQuestionParams{
-			QuestionID: &q.ID,
+			QuestionID: q.ID,
 			OwnerID:    q.OwnerID,
 		})
 		if err != nil {
@@ -172,7 +172,7 @@ func (s *Service) execRecropStemFigure(
 	}
 
 	var nextKey string
-	if qid := derefTrim(existingPQ.QuestionID); qid != "" {
+	if qid := strings.TrimSpace(existingPQ.QuestionID); qid != "" {
 		nextKey = fmt.Sprintf("questions/%s/figures/recrop-%s.jpg", qid, uuid.NewString())
 	} else {
 		nextKey = fmt.Sprintf("papers/%s/figures/recrop-%s-%s.jpg", paper.ID, existingPQ.ID, uuid.NewString())
@@ -297,7 +297,7 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 
 	safeOpt := safeAlnumOption(optKey)
 	var nextKey string
-	if qid := derefTrim(existingPQ.QuestionID); qid != "" {
+	if qid := strings.TrimSpace(existingPQ.QuestionID); qid != "" {
 		nextKey = fmt.Sprintf("questions/%s/figures/opt-%s-%s.jpg", qid, safeOpt, uuid.NewString())
 	} else {
 		nextKey = fmt.Sprintf("papers/%s/questions/%s/figures/opt-%s-%s.jpg", paper.ID, existingPQ.ID, safeOpt, uuid.NewString())

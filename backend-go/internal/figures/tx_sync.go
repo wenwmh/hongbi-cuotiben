@@ -113,7 +113,7 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 	if err := requireOwnerOrAdmin(req.Actor, prePQ.OwnerID); err != nil {
 		return nil, err
 	}
-	preQID := derefTrim(prePQ.QuestionID)
+	preQID := strings.TrimSpace(prePQ.QuestionID)
 
 	lockedPaperIDs := map[string]struct{}{req.PaperID: {}}
 	if preQID != "" {
@@ -174,7 +174,7 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 
 	pqIDsToLock := map[string]struct{}{req.PaperQuestionID: {}}
 	if preQID != "" {
-		sibs, err := qtx.ListPaperQuestionsByQuestionID(ctx, &preQID)
+		sibs, err := qtx.ListPaperQuestionsByQuestionID(ctx, preQID)
 		if err != nil {
 			return nil, err
 		}
@@ -200,7 +200,7 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 	if livePQ == nil || livePQ.PaperID != livePaper.ID {
 		return nil, assets.ErrNotFound("题目不存在")
 	}
-	if derefTrim(livePQ.QuestionID) != preQID {
+	if strings.TrimSpace(livePQ.QuestionID) != preQID {
 		return nil, errLockOrderRetry
 	}
 	if preQID != "" && livePoolQ == nil {
@@ -276,61 +276,32 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 		}
 	}
 
-	// 5. Update all paper_questions in strict COLLATE "C" order.
-	var updatedTargetPQ sqlcgen.UpdatePaperQuestionFigureFieldsRow
+	// 5. Touch all sibling paper_items updated_at in strict COLLATE "C" order (SSOT questions already updated).
 	affectedPapers := map[string]struct{}{livePaper.ID: {}}
 	affectedPQIDs := make([]string, 0, len(lockedPQs))
 	for _, pqRow := range lockedPQs {
 		affectedPapers[pqRow.PaperID] = struct{}{}
 		affectedPQIDs = append(affectedPQIDs, pqRow.ID)
-
-		patch, err := buildEntityPatch(
-			pqRow.Kind, pqRow.FigureKind, pqRow.DiagramSpec,
-			pqRow.FigureSvg, pqRow.FigureTikz, pqRow.FigureCaption,
-			pqRow.FigureImageKey, pqRow.FigureMode,
-			pqRow.StructuredOptions, pqRow.OptionsJson,
-			pqRow.OptionLayout, pqRow.Parts, req, addRetired,
-		)
-		if err != nil {
+		if err := qtx.TouchPaperItemUpdatedAt(ctx, sqlcgen.TouchPaperItemUpdatedAtParams{
+			ID:        pqRow.ID,
+			UpdatedAt: nextUpdatedAt(pqRow.UpdatedAt, stamp),
+		}); err != nil {
 			return nil, err
-		}
-		savedRow, err := qtx.UpdatePaperQuestionFigureFields(ctx, sqlcgen.UpdatePaperQuestionFigureFieldsParams{
-			ID:                pqRow.ID,
-			FigureKind:        patch.figureKind,
-			DiagramSpec:       patch.diagramSpec,
-			FigureSvg:         patch.figureSvg,
-			FigureTikz:        patch.figureTikz,
-			FigureCaption:     patch.figureCaption,
-			FigureImageKey:    patch.figureImageKey,
-			FigureMode:        patch.figureMode,
-			StructuredOptions: patch.structuredOptions,
-			OptionsJson:       patch.optionsJSON,
-			OptionLayout:      patch.optionLayout,
-			Parts:             patch.parts,
-			UpdatedAt:         nextUpdatedAt(pqRow.UpdatedAt, stamp),
-		})
-		if err != nil {
-			return nil, err
-		}
-		if savedRow.ID == livePQ.ID {
-			updatedTargetPQ = savedRow
 		}
 	}
+	updatedTargetPQ, err := qtx.GetPaperQuestionViewRow(ctx, livePQ.ID)
+	if err != nil {
+		return nil, err
+	}
 
-	// 6. Re-render full_latex and update affected papers in sorted COLLATE "C" order.
+	// 6. Touch affected papers updated_at in sorted COLLATE "C" order.
 	for _, pid := range sortedKeys(affectedPapers) {
 		pRow, ok := lockedPapers[pid]
 		if !ok {
 			continue
 		}
-		paperQs, err := qtx.ListPaperQuestionsByPaperID(ctx, pid)
-		if err != nil {
-			return nil, err
-		}
-		fullLatex := RenderPaperFullLatex(pRow.Title, paperQs)
-		if err := qtx.UpdatePaperFullLatexAndUpdatedAt(ctx, sqlcgen.UpdatePaperFullLatexAndUpdatedAtParams{
+		if err := qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{
 			ID:        pid,
-			FullLatex: fullLatex,
 			UpdatedAt: nextUpdatedAt(pRow.UpdatedAt, stamp),
 		}); err != nil {
 			return nil, err

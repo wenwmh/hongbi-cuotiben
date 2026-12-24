@@ -40,7 +40,7 @@ func (s *Service) readStudentMistake(ctx context.Context, studentID, mistakeID s
 	if len(results) == 0 {
 		return m, nil
 	}
-	resByID := make(map[string]sqlcgen.ListQuestionResultsByIDsRow, len(results))
+	resByID := make(map[string]sqlcgen.QuestionResult, len(results))
 	var subIDs []string
 	for _, r := range results {
 		resByID[r.ID] = r
@@ -110,7 +110,7 @@ func (s *Service) readStudentMistake(ctx context.Context, studentID, mistakeID s
 	slices.Reverse(revHist)
 	ordered = append(ordered, revHist...)
 
-	var visibleQR *sqlcgen.ListQuestionResultsByIDsRow
+	var visibleQR *sqlcgen.QuestionResult
 	var visibleBatch *sqlcgen.ListBatchesByIDsRow
 	for _, rid := range ordered {
 		qr, ok := resByID[rid]

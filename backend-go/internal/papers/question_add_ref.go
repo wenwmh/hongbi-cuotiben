@@ -164,12 +164,8 @@ func (s *Service) addPoolReferenceToPaper(
 		if err := reindexNaturalOrderIfApplicableTx(ctx, qtx, livePaper.ID, stamp, &savedView); err != nil {
 			return PaperQuestionView{}, err
 		}
-		finalPQs, err := qtx.ListPaperQuestionsByPaperID(ctx, livePaper.ID)
-		if err != nil {
-			return PaperQuestionView{}, err
-		}
-		if err := qtx.UpdatePaperFullLatex(ctx, sqlcgen.UpdatePaperFullLatexParams{
-			ID: livePaper.ID, FullLatex: renderPaperFullLatex(livePaper.Title, finalPQs), UpdatedAt: stamp,
+		if err := qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{
+			ID: livePaper.ID, UpdatedAt: stamp,
 		}); err != nil {
 			return PaperQuestionView{}, err
 		}

@@ -217,7 +217,7 @@ func pruneCorrectAttemptTx(
 		}
 		fbQID := firstNonEmpty(deref(fbQR.QuestionID), deref(target.QuestionID))
 		if fbQID == "" && fbSlot != nil {
-			fbQID = deref(fbSlot.QuestionID)
+			fbQID = fbSlot.QuestionID
 		}
 		fbMatchedSlot := matchingSlot(strPtrOrNil(fbQID), fbSlot)
 		var fbPool *sqlcgen.ListPoolQuestionsLiteByIDsRow

@@ -23,10 +23,15 @@ type sourceQuestionInfo struct {
 }
 
 func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInfo {
+	var qidPtr *string
+	if pq.QuestionID != "" {
+		qc := pq.QuestionID
+		qidPtr = &qc
+	}
 	return &sourceQuestionInfo{
 		ID:              pq.ID,
 		PaperID:         pq.PaperID,
-		QuestionID:      pq.QuestionID,
+		QuestionID:      qidPtr,
 		StemLatex:       pq.StemLatex,
 		AnalysisLatex:   pq.AnalysisLatex,
 		FigureSvg:       pq.FigureSvg,
@@ -39,10 +44,15 @@ func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInf
 }
 
 func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *sourceQuestionInfo {
+	var qidPtr *string
+	if pq.QuestionID != "" {
+		qc := pq.QuestionID
+		qidPtr = &qc
+	}
 	return &sourceQuestionInfo{
 		ID:              pq.ID,
 		PaperID:         pq.PaperID,
-		QuestionID:      pq.QuestionID,
+		QuestionID:      qidPtr,
 		StemLatex:       pq.StemLatex,
 		AnalysisLatex:   pq.AnalysisLatex,
 		FigureSvg:       pq.FigureSvg,

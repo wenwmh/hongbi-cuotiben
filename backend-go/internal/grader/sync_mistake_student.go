@@ -27,7 +27,7 @@ func syncStudentMistakeTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	ownerID string,
-	res sqlcgen.UpsertQuestionResultRow,
+	res sqlcgen.QuestionResult,
 	slot *sqlcgen.ListPaperQuestionsByPaperIDRow,
 	effQID *string,
 	locked []mistakeSnapshot,
@@ -111,7 +111,7 @@ func syncStudentMistakeTx(
 	// if a newer wrong attempt exists whose batch has showAnswers=false.
 	preserveLatest := false
 	latestHidesAnalysis := false
-	var latestQR *sqlcgen.GetQuestionResultByIDRow
+	var latestQR *sqlcgen.QuestionResult
 	if existing != nil && !isNewAttempt && len(nextHist) > 0 && nextHist[len(nextHist)-1] != res.ID {
 		if lqr, err := q.GetQuestionResultByID(ctx, nextHist[len(nextHist)-1]); err == nil && isWrongVerdict(lqr.Verdict) {
 			preserveLatest = true
@@ -244,7 +244,7 @@ func rollbackStudentMistakesOnCorrectTx(
 			}
 		}
 		var aliveHist []string
-		aliveByID := make(map[string]sqlcgen.ListQuestionResultsByIDsRow)
+		aliveByID := make(map[string]sqlcgen.QuestionResult)
 		if len(remaining) > 0 {
 			if rows, err := q.ListQuestionResultsByIDs(ctx, remaining); err == nil {
 				for _, r := range rows {
@@ -271,7 +271,7 @@ func rollbackStudentMistakesOnCorrectTx(
 		}
 		fbID := aliveHist[len(aliveHist)-1]
 		fbQR := aliveByID[fbID]
-		fbAsUpsert := sqlcgen.UpsertQuestionResultRow(fbQR)
+		fbAsUpsert := sqlcgen.QuestionResult(fbQR)
 		fbSrc := resolveMistakeSourceTx(ctx, q, fbAsUpsert, nil, &t)
 		fbAnalysis := computeStudentFallbackAnalysisTx(ctx, q, ownerID, fbQR, fbSrc, t.AnalysisLatex)
 		_, err := q.UpsertMistake(ctx, sqlcgen.UpsertMistakeParams{
@@ -296,7 +296,7 @@ func computeStudentFallbackAnalysisTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	studentID string,
-	fbQR sqlcgen.ListQuestionResultsByIDsRow,
+	fbQR sqlcgen.QuestionResult,
 	fbSrc mistakeSourceInfo,
 	prevAnalysis string,
 ) string {

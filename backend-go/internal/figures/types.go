@@ -358,7 +358,7 @@ func toSpatialRegionView(r sqlcgen.SpatialRegion) SpatialRegionView {
 	}
 }
 
-func toPaperQuestionView(pq sqlcgen.UpdatePaperQuestionFigureFieldsRow, sr *SpatialRegionView, qa *QualityAudit) PaperQuestionView {
+func toPaperQuestionView(pq sqlcgen.GetPaperQuestionViewRowRow, sr *SpatialRegionView, qa *QualityAudit) PaperQuestionView {
 	hasFig := pq.FigureImageKey != nil && strings.TrimSpace(*pq.FigureImageKey) != ""
 	var diag json.RawMessage
 	if len(pq.DiagramSpec) > 0 {
@@ -368,8 +368,9 @@ func toPaperQuestionView(pq sqlcgen.UpdatePaperQuestionFigureFieldsRow, sr *Spat
 	if len(pq.Rubric) > 0 {
 		rubric = pq.Rubric
 	}
+	qid := pq.QuestionID
 	return PaperQuestionView{
-		ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: pq.QuestionID,
+		ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: &qid,
 		OrderIndex: pq.OrderIndex, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore,
 		StemLatex: pq.StemLatex, OptionsJson: parseStringSlice(pq.OptionsJson),
 		StructuredOptions: parseStructuredOptions(pq.StructuredOptions), OptionLayout: pq.OptionLayout,

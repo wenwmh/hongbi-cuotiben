@@ -83,14 +83,16 @@ WITH base AS (
   SELECT
     base.*,
     COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id) AS slot_lookup_id,
-    COALESCE(pq.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pq.owner_id = base.batch_owner_id, false) AS slot_valid,
-    pq.id AS pq_id, pq.question_id AS pq_qid, pq.stem_latex AS pq_stem, pq.analysis_latex AS pq_analysis,
-    pq.figure_svg AS pq_fig_svg, pq.figure_image_key AS pq_fig_key, pq.figure_mode AS pq_fig_mode,
-    pq.parts AS pq_parts, pq.options_json AS pq_options_json, pq.structured_options AS pq_structured_options,
-    pq.option_layout AS pq_option_layout, pq.figure_kind AS pq_figure_kind, pq.answer_source AS pq_answer_source
+    COALESCE(pi.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pi.owner_id = base.batch_owner_id, false) AS slot_valid,
+    pi.id AS pq_id, pi.question_id AS pq_qid, pq_q.stem_latex AS pq_stem, pq_q.analysis_latex AS pq_analysis,
+    pq_q.figure_svg AS pq_fig_svg, pq_q.figure_image_key AS pq_fig_key, pq_q.figure_mode AS pq_fig_mode,
+    pq_q.parts AS pq_parts, pq_q.options_json AS pq_options_json, pq_q.structured_options AS pq_structured_options,
+    pq_q.option_layout AS pq_option_layout, pq_q.figure_kind AS pq_figure_kind, pq_q.answer_source AS pq_answer_source
   FROM base
-  LEFT JOIN paper_questions pq
-    ON pq.id = COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id)
+  LEFT JOIN paper_items pi
+    ON pi.id = COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id)
+  LEFT JOIN questions pq_q
+    ON pq_q.id = pi.question_id
 ), resolved AS (
   SELECT
     j.*,
@@ -245,7 +247,7 @@ SELECT
 FROM content c
 ORDER BY c.updated_at DESC, c.id COLLATE "C" ASC`
 
-// queryStudentMistakes executes the 6-CTE SQL pushdown query matching packages/db/src/index.ts:studentMistakes.
+// queryStudentMistakes executes the 6-CTE SQL pushdown query for student mistakes with anti-leak rules.
 func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistakeQueryFilter) ([]StudentMistakeView, error) {
 	if filter.HasIDs && len(filter.IDs) == 0 {
 		return []StudentMistakeView{}, nil

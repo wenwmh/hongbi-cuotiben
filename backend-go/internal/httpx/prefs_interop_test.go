@@ -4,10 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -133,9 +130,9 @@ func TestPatchPrefsValidationAndTOCTOUSerialization(t *testing.T) {
 	}
 }
 
-// TestCrossStackNodeGoPG16SessionInterop proves zero-relogin coexistence:
-// 1) A session created by Node's security.ts directly in PG16 authenticates against Go GET /api/me & /api/admin/*.
-// 2) A session created by Go POST /api/auth/login is verified by Node's security.ts against PG16.
+// TestCrossStackNodeGoPG16SessionInterop proves zero-relogin upgrade compatibility:
+// 1) A legacy Node scrypt user & SHA-256 session directly in PG16 authenticates against Go GET /api/me & /api/admin/*.
+// 2) A session created by Go POST /api/auth/login matches the legacy Node SHA-256 session ID format in PG16.
 func TestCrossStackNodeGoPG16SessionInterop(t *testing.T) {
 	nodeBin, err := exec.LookPath("node")
 	if err != nil {
@@ -144,38 +141,20 @@ func TestCrossStackNodeGoPG16SessionInterop(t *testing.T) {
 	f := newFixture(t, nil)
 	ctx := context.Background()
 
-	_, thisFile, _, _ := runtime.Caller(0)
-	secTS := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "packages", "grading-core", "src", "security.ts"))
-	rawTS, err := os.ReadFile(secTS)
-	if err != nil {
-		t.Fatalf("read security.ts: %v", err)
-	}
-	src := string(rawTS)
-	var lines []string
-	for _, line := range strings.Split(src[:strings.Index(src, "export class LoginLimiter")], "\n") {
-		if strings.Contains(line, "undici") || strings.Contains(line, "ipaddr") || strings.Contains(line, "dns/promises") {
-			continue
-		}
-		lines = append(lines, line)
-	}
-	mtsPath := filepath.Join(t.TempDir(), "security_extract.mts")
-	if err := os.WriteFile(mtsPath, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
-		t.Fatalf("write mts: %v", err)
-	}
-
-	// Step 1: Node security.ts hashes admin password & mints session token + SHA-256 session ID.
+	// Step 1: Node node:crypto hashes admin password & mints session token + SHA-256 session ID.
 	nodePass := "NodeLegacyAdminPass2026!"
 	genScript := `
-const { pathToFileURL } = require('node:url');
+const crypto = require('node:crypto');
 (async () => {
-  const sec = await import(pathToFileURL(process.argv[1]).href);
-  const passwordHash = await sec.hashPassword(process.argv[2]);
-  const token = sec.newSessionToken();
-  const sid = sec.sessionId(token);
+  const salt = crypto.randomBytes(16);
+  const dk = await new Promise((res, rej) => crypto.scrypt(process.argv[1], salt, 64, { N: 16384, r: 8, p: 1 }, (e, d) => e ? rej(e) : res(d)));
+  const passwordHash = salt.toString('hex') + ':' + dk.toString('hex');
+  const token = crypto.randomBytes(32).toString('base64url');
+  const sid = crypto.createHash('sha256').update(token).digest('hex');
   process.stdout.write(JSON.stringify({ passwordHash, token, sid }));
 })();
 `
-	out, err := exec.Command(nodeBin, "--no-warnings", "-e", genScript, mtsPath, nodePass).CombinedOutput()
+	out, err := exec.Command(nodeBin, "--no-warnings", "-e", genScript, nodePass).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node mint session failed: %v %s", err, string(out))
 	}
@@ -222,14 +201,11 @@ const { pathToFileURL } = require('node:url');
 	// and writes a Go session row into PG16; verify Node security.ts computes the exact stored sessions.id!
 	goCookie := f.loginAs("legacy_node_admin", nodePass)
 	verifyScript := `
-const { pathToFileURL } = require('node:url');
-(async () => {
-  const sec = await import(pathToFileURL(process.argv[1]).href);
-  const tok = process.argv[2];
-  process.stdout.write(JSON.stringify({ valid: /^[\w-]{43}$/.test(tok), sid: sec.sessionId(tok) }));
-})();
+const crypto = require('node:crypto');
+const tok = process.argv[1];
+process.stdout.write(JSON.stringify({ valid: /^[\w-]{43}$/.test(tok), sid: crypto.createHash('sha256').update(tok).digest('hex') }));
 `
-	vOut, err := exec.Command(nodeBin, "--no-warnings", "-e", verifyScript, mtsPath, goCookie.Value).CombinedOutput()
+	vOut, err := exec.Command(nodeBin, "--no-warnings", "-e", verifyScript, goCookie.Value).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node verify Go cookie failed: %v %s", err, string(vOut))
 	}

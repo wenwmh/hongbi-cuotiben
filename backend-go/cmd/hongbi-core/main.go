@@ -30,6 +30,7 @@ import (
 
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "probe local /api/health endpoint and exit")
+	migrateOnly := flag.Bool("migrate-only", false, "apply embedded SQL and River migrations and exit")
 	flag.Parse()
 	if *healthcheck {
 		if err := runHealthcheck(); err != nil {
@@ -40,10 +41,45 @@ func main() {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if *migrateOnly {
+		if err := runMigrateOnly(logger); err != nil {
+			logger.Error("hongbi-core migration failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(logger); err != nil {
 		logger.Error("hongbi-core terminated with error", "err", err)
 		os.Exit(1)
 	}
+}
+
+func runMigrateOnly(logger *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	pool, err := db.NewPool(ctx, db.PoolConfigFromConfig(cfg))
+	if err != nil {
+		return fmt.Errorf("init postgres pool: %w", err)
+	}
+	defer pool.Close()
+	applied, err := db.RunMigrations(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("run sql migrations: %w", err)
+	}
+	riverPool, err := db.NewPool(ctx, db.RiverPoolConfigFromConfig(cfg))
+	if err != nil {
+		return fmt.Errorf("init river postgres pool: %w", err)
+	}
+	defer riverPool.Close()
+	if _, err := queue.MigrateRiver(ctx, riverPool); err != nil {
+		return fmt.Errorf("run river migrations: %w", err)
+	}
+	logger.Info("migrations completed", "applied", applied)
+	return nil
 }
 
 func runHealthcheck() error {
@@ -96,6 +132,12 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		return fmt.Errorf("init postgres pool: %w", err)
 	}
 	defer pool.Close()
+
+	if applied, err := db.RunMigrations(ctx, pool); err != nil {
+		return fmt.Errorf("run sql migrations: %w", err)
+	} else if len(applied) > 0 {
+		logger.Info("applied embedded SQL migrations", "migrations", applied)
+	}
 
 	riverPool, err := db.NewPool(ctx, db.RiverPoolConfigFromConfig(cfg))
 	if err != nil {

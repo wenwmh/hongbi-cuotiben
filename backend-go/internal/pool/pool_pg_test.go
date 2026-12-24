@@ -292,19 +292,19 @@ func TestPoolCreateDedupVerifyAndErrataSyncWithRiverAndOptimisticLock(t *testing
 	var pqMax float64
 	var pqStem string
 	var pqUpdatedAt, paperUpdatedAfter time.Time
-	var paperFullLatex, teacherAna, studentAna string
+	var teacherAna, studentAna string
 	_ = env.pg.Pool.QueryRow(ctx, `SELECT max_score, stem_latex, updated_at FROM paper_questions WHERE id = $1`, slotIDs[0]).
 		Scan(&pqMax, &pqStem, &pqUpdatedAt)
-	_ = env.pg.Pool.QueryRow(ctx, `SELECT full_latex, updated_at FROM papers WHERE id = $1`, paperID).
-		Scan(&paperFullLatex, &paperUpdatedAfter)
+	_ = env.pg.Pool.QueryRow(ctx, `SELECT updated_at FROM papers WHERE id = $1`, paperID).
+		Scan(&paperUpdatedAfter)
 	_ = env.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id = $1`, teacherMisID).Scan(&teacherAna)
 	_ = env.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id = $1`, studentMisID).Scan(&studentAna)
 
 	if pqMax != 15 || !strings.Contains(pqStem, "x^2 - 6x + 8") {
 		t.Fatalf("slot override or stem sync failed: max=%v stem=%s", pqMax, pqStem)
 	}
-	if !paperUpdatedAfter.After(paperUpdatedBefore) || !strings.Contains(paperFullLatex, "x^2 - 6x + 8") {
-		t.Fatalf("paper full_latex or monotonic updated_at failed: after=%v before=%v", paperUpdatedAfter, paperUpdatedBefore)
+	if !paperUpdatedAfter.After(paperUpdatedBefore) {
+		t.Fatalf("paper monotonic updated_at failed: after=%v before=%v", paperUpdatedAfter, paperUpdatedBefore)
 	}
 	if teacherAna != "权威勘误解析" || studentAna != "" {
 		t.Fatalf("mistake sync showAnswers guard failed: teacher=%q student=%q", teacherAna, studentAna)

@@ -24,10 +24,10 @@ func TestMistakesOwnerIsolationNonNullPartsAndHeadMimeGuards(t *testing.T) {
 		`INSERT INTO classes (id, owner_id, name, code, created_at) VALUES ('c-iso', 't1', '隔离班', '333333', $1)`,
 		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, status, progress_text, created_at, updated_at) VALUES ('p-iso', 't1', '隔离卷', '数学', '[]'::jsonb, '[]'::jsonb, 'done', '完成', $1, $1)`,
 		`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, options_json, structured_options, option_layout, parts, answer_latex, analysis_latex, answer_source, figure_kind, figure_mode, knowledge_points, rubric, content_fingerprint, usage_count, normalized_text, embedding_space, created_at, updated_at)
-		 VALUES ('q-t1', 't1', 'verified', '数学', 'written', 5, '教师原题干', '[]'::jsonb, '[]'::jsonb, 'auto', '[]'::jsonb, 'A', '教师解析', 'teacher', 'none', 'auto', '[]'::jsonb, '[]'::jsonb, '', 1, '教师原题干', '', $1, $1),
+		 VALUES ('q-t1', 't1', 'verified', '数学', 'written', 5, '教师原题干', '[]'::jsonb, '[]'::jsonb, 'auto', 'null'::jsonb, 'A', '教师解析', 'teacher', 'none', 'auto', '[]'::jsonb, '[]'::jsonb, '', 1, '教师原题干', '', $1, $1),
 		        ('q-s1', 's1', 'verified', '数学', 'written', 5, '学生干扰题', '[]'::jsonb, '[]'::jsonb, 'auto', '[]'::jsonb, 'B', '学生解析', 'teacher', 'none', 'auto', '[]'::jsonb, '[]'::jsonb, '', 1, '学生干扰题', '', $1, $1)`,
-		`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, options_json, structured_options, option_layout, parts, answer_latex, analysis_latex, answer_source, figure_kind, figure_mode, knowledge_points, rubric, normalized_text, embedding_space, created_at, updated_at)
-		 VALUES ('pq-iso', 'p-iso', 't1', 'q-t1', 0, '1', 'written', 5, '教师原题干', '[]'::jsonb, '[]'::jsonb, 'auto', 'null'::jsonb, 'A', '教师解析', 'teacher', 'none', 'auto', '[]'::jsonb, '[]'::jsonb, '教师原题干', '', $1, $1)`,
+		`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
+		 VALUES ('pq-iso', 'p-iso', 'q-t1', 't1', 0, '1', 5, $1, $1)`,
 		`INSERT INTO batches (id, owner_id, paper_id, class_id, title, created_at) VALUES ('b-iso', 't1', 'p-iso', 'c-iso', '隔离批次', $1)`,
 		`INSERT INTO submissions (id, batch_id, label, student_id, source_files, status, created_at, updated_at) VALUES ('sub-iso', 'b-iso', '王五', 's1', '[]'::jsonb, 'done', $1, $1)`,
 		`INSERT INTO question_results (id, submission_id, paper_question_id, question_id, order_index, question_no, page, verdict, score, max_score, status, wrong_excerpt_latex, comment, updated_at) VALUES ('qr-iso', 'sub-iso', 'pq-iso', NULL, 0, '1', 1, 'wrong', 0, 5, 'ok', '摘录', '', $1)`,

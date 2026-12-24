@@ -156,8 +156,8 @@ func LoadStudentMistakesDocument(
 		}
 		for i := range pqs {
 			pqByID[pqs[i].ID] = &pqs[i]
-			if pqs[i].QuestionID != nil && *pqs[i].QuestionID != "" {
-				qIDs = append(qIDs, *pqs[i].QuestionID)
+			if pqs[i].QuestionID != "" {
+				qIDs = append(qIDs, pqs[i].QuestionID)
 			}
 		}
 	}

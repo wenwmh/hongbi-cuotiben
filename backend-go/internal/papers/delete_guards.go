@@ -80,8 +80,8 @@ func (s *Service) handleDeletePaper(w http.ResponseWriter, r *http.Request) erro
 			refQIDs = append(refQIDs, it.QuestionID)
 		}
 		for _, m := range mirrors {
-			if m.QuestionID != nil {
-				refQIDs = append(refQIDs, *m.QuestionID)
+			if m.QuestionID != "" {
+				refQIDs = append(refQIDs, m.QuestionID)
 			}
 			retiredFigKeys = append(retiredFigKeys, collectFigureKeys(m.FigureImageKey, parseStructuredOptions(m.StructuredOptions), parseQuestionParts(m.Parts))...)
 		}

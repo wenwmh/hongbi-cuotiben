@@ -96,10 +96,10 @@ const canStudentReadQuestionViaMistake = `-- name: CanStudentReadQuestionViaMist
 SELECT EXISTS (
   SELECT 1
   FROM mistakes m
-  LEFT JOIN paper_questions pq ON pq.id = m.paper_question_id
+  LEFT JOIN paper_items pi ON pi.id = m.paper_question_id
   WHERE m.owner_id = $1
     AND m.id <> $3
-    AND (m.question_id = $2 OR (m.question_id IS NULL AND pq.question_id = $2))
+    AND (m.question_id = $2 OR (m.question_id IS NULL AND pi.question_id = $2))
     AND (
       (m.question_result_id IS NULL AND jsonb_array_length(COALESCE(m.history_result_ids, '[]'::jsonb)) = 0)
       OR EXISTS (
@@ -151,7 +151,7 @@ SELECT EXISTS (
   FROM submissions s
   JOIN batches b ON b.id = s.batch_id
   JOIN question_results qr ON qr.submission_id = s.id
-  LEFT JOIN paper_questions pq ON pq.id = qr.paper_question_id
+  LEFT JOIN paper_items pi_pq ON pi_pq.id = qr.paper_question_id
   LEFT JOIN paper_items pi ON pi.id = qr.paper_item_id
   WHERE s.student_id = $1
     AND b.published = true
@@ -164,7 +164,7 @@ SELECT EXISTS (
     )
     AND (
       qr.question_id = $2
-      OR (qr.question_id IS NULL AND (pq.question_id = $2 OR pi.question_id = $2))
+      OR (qr.question_id IS NULL AND (pi_pq.question_id = $2 OR pi.question_id = $2))
     )
 ) AS allowed
 `
@@ -183,7 +183,7 @@ func (q *Queries) CanStudentReadQuestionViaVisibleSub(ctx context.Context, arg C
 
 const findPaperQuestionByPaperAndQuestion = `-- name: FindPaperQuestionByPaperAndQuestion :one
 SELECT id, paper_id
-FROM paper_questions
+FROM paper_items
 WHERE paper_id = $1 AND question_id = $2
 ORDER BY order_index ASC, id COLLATE "C" ASC
 LIMIT 1
@@ -191,7 +191,7 @@ LIMIT 1
 
 type FindPaperQuestionByPaperAndQuestionParams struct {
 	PaperID    string
-	QuestionID *string
+	QuestionID string
 }
 
 type FindPaperQuestionByPaperAndQuestionRow struct {
@@ -207,16 +207,16 @@ func (q *Queries) FindPaperQuestionByPaperAndQuestion(ctx context.Context, arg F
 }
 
 const findPrimaryPaperQuestionForPoolQuestion = `-- name: FindPrimaryPaperQuestionForPoolQuestion :one
-SELECT pq.id, pq.paper_id
-FROM paper_questions pq
-JOIN papers p ON p.id = pq.paper_id
-WHERE pq.question_id = $1 AND p.owner_id = $2 AND p.status = 'done'
-ORDER BY pq.updated_at DESC, pq.id COLLATE "C" ASC
+SELECT pi.id, pi.paper_id
+FROM paper_items pi
+JOIN papers p ON p.id = pi.paper_id
+WHERE pi.question_id = $1 AND p.owner_id = $2 AND p.status = 'done'
+ORDER BY pi.updated_at DESC, pi.id COLLATE "C" ASC
 LIMIT 1
 `
 
 type FindPrimaryPaperQuestionForPoolQuestionParams struct {
-	QuestionID *string
+	QuestionID string
 	OwnerID    string
 }
 
@@ -312,21 +312,23 @@ func (q *Queries) GetPaperByID(ctx context.Context, id string) (GetPaperByIDRow,
 
 const getPaperQuestionByID = `-- name: GetPaperQuestionByID :one
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  created_at, updated_at
-FROM paper_questions
-WHERE id = $1
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1
 `
 
 type GetPaperQuestionByIDRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -486,7 +488,6 @@ func (q *Queries) GetQuestionResultSourceByID(ctx context.Context, id string) (G
 const isFigureKeyStillReferenced = `-- name: IsFigureKeyStillReferenced :one
 SELECT (
   EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
-  OR EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
   OR EXISTS (
@@ -494,12 +495,6 @@ SELECT (
     WHERE q.structured_options @> $2::jsonb
        OR q.parts @> $2::jsonb
        OR q.parts @> $3::jsonb
-  )
-  OR EXISTS (
-    SELECT 1 FROM paper_questions pq
-    WHERE pq.structured_options @> $2::jsonb
-       OR pq.parts @> $2::jsonb
-       OR pq.parts @> $3::jsonb
   )
 ) AS referenced
 `
@@ -561,13 +556,11 @@ func (q *Queries) ListDocumentPagesByPaper(ctx context.Context, ownerID string) 
 }
 
 const listLinkedPaperIDsForQuestion = `-- name: ListLinkedPaperIDsForQuestion :many
-SELECT u.pid::text AS paper_id
-FROM (
-  SELECT pi.paper_id AS pid FROM paper_items pi WHERE pi.question_id = $1
-  UNION
-  SELECT pq.paper_id AS pid FROM paper_questions pq WHERE pq.question_id = $1
-) u
-ORDER BY u.pid COLLATE "C" ASC
+SELECT pi.paper_id::text AS paper_id
+FROM paper_items pi
+WHERE pi.question_id = $1
+GROUP BY pi.paper_id
+ORDER BY pi.paper_id COLLATE "C" ASC
 `
 
 func (q *Queries) ListLinkedPaperIDsForQuestion(ctx context.Context, questionID string) ([]string, error) {
@@ -719,22 +712,24 @@ func (q *Queries) ListOptionRegionsOnPaperByTargets(ctx context.Context, arg Lis
 
 const listPaperQuestionsByPaperID = `-- name: ListPaperQuestionsByPaperID :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  created_at, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, id COLLATE "C" ASC
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = $1
+ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC
 `
 
 type ListPaperQuestionsByPaperIDRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -810,20 +805,21 @@ func (q *Queries) ListPaperQuestionsByPaperID(ctx context.Context, paperID strin
 
 const listPaperQuestionsByQuestionID = `-- name: ListPaperQuestionsByQuestionID :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, created_at, updated_at
-FROM paper_questions
-WHERE question_id = $1
-ORDER BY id COLLATE "C" ASC
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.question_id = $1
+ORDER BY pi.id COLLATE "C" ASC
 `
 
 type ListPaperQuestionsByQuestionIDRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -844,7 +840,7 @@ type ListPaperQuestionsByQuestionIDRow struct {
 	UpdatedAt         time.Time
 }
 
-func (q *Queries) ListPaperQuestionsByQuestionID(ctx context.Context, questionID *string) ([]ListPaperQuestionsByQuestionIDRow, error) {
+func (q *Queries) ListPaperQuestionsByQuestionID(ctx context.Context, questionID string) ([]ListPaperQuestionsByQuestionIDRow, error) {
 	rows, err := q.db.Query(ctx, listPaperQuestionsByQuestionID, questionID)
 	if err != nil {
 		return nil, err

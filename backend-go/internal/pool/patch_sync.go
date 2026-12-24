@@ -32,97 +32,38 @@ func (s *Service) syncPoolQuestionToPapersAndMistakes(
 	if err != nil {
 		return err
 	}
-	qid := p.Updated.ID
-	linkedPQs, err := qtx.LockPaperQuestionsByQuestionID(ctx, &qid)
-	if err != nil {
-		return err
-	}
-
-	itemByID := make(map[string]sqlcgen.PaperItem, len(linkedItems))
-	for _, it := range linkedItems {
-		itemByID[it.ID] = it
-	}
-	keptKeys := make(map[string]struct{})
-	for _, k := range collectQuestionFigureKeys(p.Updated.FigureImageKey, p.Updated.StructuredOptions, p.Updated.Parts) {
-		keptKeys[k] = struct{}{}
-	}
 
 	affectedPapers := make(map[string]struct{})
-	linkedPQIDs := make([]string, 0, len(linkedPQs))
-	for _, pq := range linkedPQs {
-		linkedPQIDs = append(linkedPQIDs, pq.ID)
-		affectedPapers[pq.PaperID] = struct{}{}
+	linkedSlotIDs := make([]string, 0, len(linkedItems))
+	for _, slot := range linkedItems {
+		linkedSlotIDs = append(linkedSlotIDs, slot.ID)
+		affectedPapers[slot.PaperID] = struct{}{}
 
-		slot, hasSlot := itemByID[pq.ID]
-		effMax := pq.MaxScore
-		var effOverride map[string]float64
-		var rubricRaw = p.RubricRaw
-
-		if hasSlot {
-			slotOverride := parsePartScoresOverrideJSON(slot.PartScoresOverride)
-			reMax, reOverride, changed := ReconcileSlotAfterErrata(
-				p.Updated.Parts, p.Updated.DefaultMaxScore, p.PreviousDefaultMax, slot.MaxScore, slotOverride,
-			)
-			effMax = reMax
-			effOverride = reOverride
-			if changed {
-				if err := qtx.UpdatePaperItemScores(ctx, sqlcgen.UpdatePaperItemScoresParams{
-					ID:                 slot.ID,
-					MaxScore:           reMax,
-					PartScoresOverride: marshalOptionalJSON(reOverride),
-					UpdatedAt:          nextUpdatedAt(s.nowFn, slot.UpdatedAt, p.Stamp),
-				}); err != nil {
-					return err
-				}
-			}
-			if len(slot.RubricOverride) > 0 && string(slot.RubricOverride) != "null" {
-				rubricRaw = slot.RubricOverride
-			}
-		}
-
-		for _, prevKey := range collectQuestionFigureKeys(pq.FigureImageKey, parseStructuredOptionsJSON(pq.StructuredOptions), parsePartsJSON(pq.Parts)) {
-			if _, keep := keptKeys[prevKey]; !keep {
-				p.RetiredKeys[prevKey] = struct{}{}
-			}
-		}
-
-		effParts := applyPartScoresOverride(p.Updated.Parts, effOverride)
-		effPartsRaw := marshalJSONArray(effParts)
-		pqUpdatedAt := nextUpdatedAt(s.nowFn, pq.UpdatedAt, p.Stamp)
-
-		if !p.TextChanged {
-			if err := qtx.UpdatePaperQuestionSyncPreserveEmbed(ctx, sqlcgen.UpdatePaperQuestionSyncPreserveEmbedParams{
-				ID: pq.ID, Kind: p.Updated.Kind, MaxScore: effMax, StemLatex: p.Updated.StemLatex,
-				OptionsJson: p.OptionsJSONRaw, StructuredOptions: p.StructuredOptionsRaw,
-				OptionLayout: p.Updated.OptionLayout, Parts: effPartsRaw,
-				AnswerLatex: p.Updated.AnswerLatex, AnalysisLatex: p.Updated.AnalysisLatex,
-				AnswerSource: p.Updated.AnswerSource, FigureKind: p.Updated.FigureKind,
-				DiagramSpec: p.DiagramSpecRaw, FigureSvg: p.Updated.FigureSvg, FigureTikz: p.Updated.FigureTikz,
-				FigureCaption: p.Updated.FigureCaption, FigureImageKey: p.Updated.FigureImageKey,
-				FigureMode: p.Updated.FigureMode, KnowledgePoints: p.KnowledgePointsRaw,
-				Rubric: rubricRaw, NormalizedText: p.Updated.NormalizedText, UpdatedAt: pqUpdatedAt,
+		slotOverride := parsePartScoresOverrideJSON(slot.PartScoresOverride)
+		reMax, reOverride, changed := ReconcileSlotAfterErrata(
+			p.Updated.Parts, p.Updated.DefaultMaxScore, p.PreviousDefaultMax, slot.MaxScore, slotOverride,
+		)
+		slotUpdatedAt := nextUpdatedAt(s.nowFn, slot.UpdatedAt, p.Stamp)
+		if changed {
+			if err := qtx.UpdatePaperItemScores(ctx, sqlcgen.UpdatePaperItemScoresParams{
+				ID:                 slot.ID,
+				MaxScore:           reMax,
+				PartScoresOverride: marshalOptionalJSON(reOverride),
+				UpdatedAt:          slotUpdatedAt,
 			}); err != nil {
 				return err
 			}
 		} else {
-			if err := qtx.UpdatePaperQuestionSyncWithEmbed(ctx, sqlcgen.UpdatePaperQuestionSyncWithEmbedParams{
-				ID: pq.ID, QuestionID: &qid, Kind: p.Updated.Kind, MaxScore: effMax, StemLatex: p.Updated.StemLatex,
-				OptionsJson: p.OptionsJSONRaw, StructuredOptions: p.StructuredOptionsRaw,
-				OptionLayout: p.Updated.OptionLayout, Parts: effPartsRaw,
-				AnswerLatex: p.Updated.AnswerLatex, AnalysisLatex: p.Updated.AnalysisLatex,
-				AnswerSource: p.Updated.AnswerSource, FigureKind: p.Updated.FigureKind,
-				DiagramSpec: p.DiagramSpecRaw, FigureSvg: p.Updated.FigureSvg, FigureTikz: p.Updated.FigureTikz,
-				FigureCaption: p.Updated.FigureCaption, FigureImageKey: p.Updated.FigureImageKey,
-				FigureMode: p.Updated.FigureMode, KnowledgePoints: p.KnowledgePointsRaw,
-				Rubric: rubricRaw, NormalizedText: p.Updated.NormalizedText,
-				Column23: p.NextEmbedLit, EmbeddingSpace: p.NextEmbedSpace, UpdatedAt: pqUpdatedAt,
+			if err := qtx.TouchPaperItemUpdatedAt(ctx, sqlcgen.TouchPaperItemUpdatedAtParams{
+				ID:        slot.ID,
+				UpdatedAt: slotUpdatedAt,
 			}); err != nil {
 				return err
 			}
 		}
 	}
 
-	// Re-render full_latex and write monotonic updatedAt to every affected paper in COLLATE "C" order.
+	// Write monotonic updatedAt to every affected paper in COLLATE "C" order.
 	paperIDs := make([]string, 0, len(affectedPapers))
 	for pid := range affectedPapers {
 		paperIDs = append(paperIDs, pid)
@@ -132,13 +73,8 @@ func (s *Service) syncPoolQuestionToPapersAndMistakes(
 		if !ok {
 			continue
 		}
-		paperQs, err := qtx.ListPaperQuestionsForLatex(ctx, pid)
-		if err != nil {
-			return err
-		}
-		if err := qtx.UpdatePaperFullLatex(ctx, sqlcgen.UpdatePaperFullLatexParams{
+		if err := qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{
 			ID:        pid,
-			FullLatex: renderPaperFullLatex(paperRow.Title, paperQs),
 			UpdatedAt: nextUpdatedAt(s.nowFn, paperRow.UpdatedAt, p.Stamp),
 		}); err != nil {
 			return err
@@ -146,12 +82,12 @@ func (s *Service) syncPoolQuestionToPapersAndMistakes(
 	}
 
 	// Sync linked non-divergent mistakes in COLLATE "C" order, guarding student showAnswers.
-	if err := s.syncLinkedMistakesTx(ctx, qtx, p, linkedPQIDs); err != nil {
+	if err := s.syncLinkedMistakesTx(ctx, qtx, p, linkedSlotIDs); err != nil {
 		return err
 	}
 
 	// Prune stale spatial_regions whose crop key no longer matches.
-	targets := append([]string{p.Updated.ID}, linkedPQIDs...)
+	targets := append([]string{p.Updated.ID}, linkedSlotIDs...)
 	return pruneStaleSpatialRegionsTx(ctx, qtx, targets, "", p.Updated.FigureImageKey, p.Updated.StructuredOptions, p.Updated.Parts)
 }
 

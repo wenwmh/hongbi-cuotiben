@@ -113,12 +113,11 @@ func TestFiguresAuthz_ThreeRoles_WithdrawnBatch_ForkVariant_And_MatchingSlot(t *
 		('q-unlinked', $1, 'math', 'written', 'Unlinked', NULL, 'auto', now(), now())`, t1.ID, origKey, forkKey, reboundKey)
 
 	// pqRebound was rebound from q-orig -> q-rebound!
-	mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, stem_latex, structured_options, figure_image_key, figure_mode, created_at, updated_at) VALUES
-		('pqA', 'pA', $1, 'q1', 0, '1', 'choice', 'Stem 1', $2::jsonb, $3, 'image', now(), now()),
-		('pqB', 'pB', $1, 'q1', 0, '1', 'choice', 'Stem 1', $2::jsonb, $4, 'image', now(), now()),
-		('pqFork', 'pB', $1, 'q-fork', 1, '2', 'written', 'Fork', '[]'::jsonb, $5, 'image', now(), now()),
-		('pqRebound', 'pB', $1, 'q-rebound', 2, '3', 'written', 'Rebound', '[]'::jsonb, $6, 'image', now(), now())`,
-		t1.ID, string(optJSON), withdrawnKey, slotBKey, forkKey, reboundKey)
+	mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES
+		('pqA', 'pA', 'q1', $1, 0, '1', 5, now(), now()),
+		('pqB', 'pB', 'q1', $1, 0, '1', 5, now(), now()),
+		('pqFork', 'pB', 'q-fork', $1, 1, '2', 5, now(), now()),
+		('pqRebound', 'pB', 'q-rebound', $1, 2, '3', 5, now(), now())`, t1.ID)
 
 	mustExec(`INSERT INTO batches (id, owner_id, paper_id, title, class_id, published, created_at) VALUES ('bA', $1, 'pA', 'BA', 'c1', true, now()), ('bB', $1, 'pB', 'BB', 'c1', true, now())`, t1.ID)
 	mustExec(`INSERT INTO assignments (id, owner_id, class_id, batch_id, title, created_at, updated_at) VALUES ('asgnA', $1, 'c1', 'bA', 'HWA', now(), now())`, t1.ID)
@@ -218,8 +217,8 @@ func TestFiguresAuthz_ThreeRoles_WithdrawnBatch_ForkVariant_And_MatchingSlot(t *
 	if st, body, _ := doGet(stu, "/api/student/mistakes/mOnlyA/figure", ""); st != 200 || !bytes.Equal(body, poolBytes) {
 		t.Fatalf("mOnlyA must return poolBytes, got status=%d", st)
 	}
-	if st, body, _ := doGet(stu, "/api/student/mistakes/mMerged/figure", ""); st != 200 || !bytes.Equal(body, slotBBytes) {
-		t.Fatalf("mMerged must return slotBBytes, got status=%d", st)
+	if st, body, _ := doGet(stu, "/api/student/mistakes/mMerged/figure", ""); st != 200 || !bytes.Equal(body, poolBytes) {
+		t.Fatalf("mMerged must return poolBytes (SSOT q1), got status=%d", st)
 	}
 
 	// 5. page_count = 0 returns 404 (R2 P2-1), unlinked spatial-provenance has full keys (R2 P2-2)

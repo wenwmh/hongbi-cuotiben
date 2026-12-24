@@ -127,9 +127,9 @@ func (s *Service) handleGetPaper(w http.ResponseWriter, r *http.Request) error {
 	}
 	views := make([]PaperQuestionView, 0, len(qs))
 	for _, q := range qs {
-		views = append(views, toPaperQuestionView(
+		views = append(views, pqRowToView(
 			q.ID, q.PaperID, q.OwnerID, q.QuestionID, q.OrderIndex, q.No, q.Kind, q.MaxScore,
-			q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
+			q.PartScoresOverride, q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
 			q.AnswerLatex, q.AnalysisLatex, q.AnswerSource, q.FigureKind, q.DiagramSpec,
 			q.FigureSvg, q.FigureTikz, q.FigureCaption, q.FigureImageKey, q.FigureMode,
 			q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,
@@ -137,7 +137,7 @@ func (s *Service) handleGetPaper(w http.ResponseWriter, r *http.Request) error {
 		))
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, PaperDetailView{
-		PaperView: toPaperView(p),
+		PaperView: toPaperView(p, renderPaperFullLatex(p.Title, qs)),
 		Questions: views,
 	})
 	return nil
@@ -255,17 +255,12 @@ func (s *Service) handlePatchPaper(w http.ResponseWriter, r *http.Request) error
 		if hasPrompt {
 			ptID = promptVal
 		}
-		qs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), live.ID)
-		if err != nil {
-			return sqlcgen.Paper{}, err
-		}
 		uRow, err := qtx.UpdatePaperMeta(r.Context(), sqlcgen.UpdatePaperMetaParams{
 			ID:               live.ID,
 			Title:            title,
 			Subject:          subject,
 			SourceKind:       sourceKind,
 			PromptTemplateID: ptID,
-			FullLatex:        renderPaperFullLatex(title, qs),
 			UpdatedAt:        nextUpdatedAt(s.now(), live.UpdatedAt),
 		})
 		if err != nil {
@@ -279,6 +274,7 @@ func (s *Service) handlePatchPaper(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, toPaperView(updated))
+	qs, _ := s.q.ListPaperQuestionsByPaperID(r.Context(), updated.ID)
+	s.bridge.WriteJSON(w, http.StatusOK, toPaperView(updated, renderPaperFullLatex(updated.Title, qs)))
 	return nil
 }

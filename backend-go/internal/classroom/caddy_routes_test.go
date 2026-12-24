@@ -83,10 +83,10 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 	}
 
 	_, thisFile, _, _ := runtime.Caller(0)
-	caddyPath := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "deploy", "Caddyfile.m3-full"))
+	caddyPath := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "deploy", "Caddyfile.prod"))
 	raw, err := os.ReadFile(caddyPath)
 	if err != nil {
-		t.Fatalf("read Caddyfile.m3-full: %v", err)
+		t.Fatalf("read Caddyfile.prod: %v", err)
 	}
 	text := string(raw)
 
@@ -97,23 +97,16 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		"read_timeout 0",
 		"handle /api/*",
 		"{$GO_API_UPSTREAM:hongbi-core:8083}",
-		"FALLBACK ROLLBACK TO TS API",
 	}
 	for _, snip := range requiredSnippets {
 		if !strings.Contains(text, snip) {
-			t.Errorf("Caddyfile.m3-full missing required snippet %q", snip)
+			t.Errorf("Caddyfile.prod missing required snippet %q", snip)
 		}
 	}
 
-	// Verify active (uncommented) directives do NOT forward live /api/* traffic to legacy api:8082.
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if strings.Contains(trimmed, "api:8082") {
-			t.Fatalf("Caddyfile.m3-full contains active legacy TS upstream line: %s", trimmed)
-		}
+	// Verify Caddyfile.prod contains NO legacy TS upstream api:8082 reference.
+	if strings.Contains(text, "api:8082") {
+		t.Fatalf("Caddyfile.prod must not contain legacy TS upstream api:8082")
 	}
 
 	sseRe := regexp.MustCompile(`^/api/(papers|batches)/[^/]+/events$`)

@@ -180,31 +180,24 @@ type caddyMatcher struct {
 	proxy   string
 }
 
-func parseCaddyfileM2(t *testing.T) ([]caddyMatcher, string) {
+func parseCaddyfileProd(t *testing.T) ([]caddyMatcher, string) {
 	t.Helper()
 	_, thisFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")
 	}
-	caddyPath := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "deploy", "Caddyfile.m2-canary"))
+	caddyPath := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "deploy", "Caddyfile.prod"))
 	raw, err := os.ReadFile(caddyPath)
 	if err != nil {
-		t.Fatalf("read Caddyfile.m2-canary: %v", err)
+		t.Fatalf("read Caddyfile.prod: %v", err)
 	}
 	text := string(raw)
 
 	reMatcherBlock := regexp.MustCompile(`(?m)^\s*(@[a-z0-9_]+)\s*\{\n((?:.|\n)*?)^\s*\}`)
-	reHandleBlock := regexp.MustCompile(`(?m)^\s*handle\s+(@[a-z0-9_]+)\s*\{\n\s*import\s+([a-z0-9_]+)\n\s*\}`)
-
-	proxyByName := make(map[string]string)
-	for _, m := range reHandleBlock.FindAllStringSubmatch(text, -1) {
-		proxyByName[m[1]] = m[2]
-	}
-
 	var matchers []caddyMatcher
 	for _, m := range reMatcherBlock.FindAllStringSubmatch(text, -1) {
 		name, body := m[1], m[2]
-		cm := caddyMatcher{name: name, methods: make(map[string]bool), proxy: proxyByName[name]}
+		cm := caddyMatcher{name: name, methods: make(map[string]bool), proxy: "go_sse"}
 		for _, line := range strings.Split(body, "\n") {
 			fields := strings.Fields(strings.TrimSpace(line))
 			if len(fields) < 2 {
@@ -246,124 +239,24 @@ func matchCaddyGo(matchers []caddyMatcher, method, reqPath string) (matched bool
 	return false, ""
 }
 
-func TestCaddyfileM2CanaryPositiveAndNegativeRouting(t *testing.T) {
-	matchers, rawText := parseCaddyfileM2(t)
-	if !strings.Contains(rawText, "flush_interval -1") || !strings.Contains(rawText, "BEGIN M2 GO CANARY") {
-		t.Fatal("Caddyfile.m2-canary missing flush_interval -1 or M2 canary markers")
-	}
-
-	// Positive: M0 + M1-A + M1-B + M1-C + M2-A + M2-B + M2-C routes MUST route to Go
-	positives := []struct {
-		method, path, wantProxy string
-	}{
-		// M0 & M1
-		{"GET", "/api/health", "m2_go_proxy"},
-		{"POST", "/api/auth/login", "m2_go_proxy"},
-		{"PATCH", "/api/admin/users/u1", "m2_go_proxy"},
-		{"GET", "/api/providers", "m2_go_proxy"},
-		{"POST", "/api/providers/p1/test", "m2_go_proxy"},
-		{"POST", "/api/prompt-templates/t1/clone", "m2_go_proxy"},
-		{"POST", "/api/assets/upload", "m2_go_proxy"},
-		{"GET", "/api/papers/p1/pages/1", "m2_go_proxy"},
-		{"GET", "/api/papers/p1/export", "m2_go_proxy"},
-		{"GET", "/api/batches/b1/export-mistakes.zip", "m2_go_proxy"},
-		{"GET", "/api/mistakes/m1/figure", "m2_go_proxy"},
-		{"GET", "/api/student/mistakes/m1/figure", "m2_go_proxy"},
-		{"POST", "/api/student/mistakes/export", "m2_go_proxy"},
-		// M2-A (exact 5 routes)
-		{"POST", "/api/tools/parse-docx", "m2_go_proxy"},
-		{"POST", "/api/papers/import-docx", "m2_go_proxy"},
-		{"POST", "/api/tools/recognize-question", "m2_go_proxy"},
-		{"POST", "/api/papers/p1/questions/q1/redraw-figure", "m2_go_proxy"},
-		{"POST", "/api/questions/q1/redraw-figure", "m2_go_proxy"},
-		// M2-B (exact 13 routes)
-		{"GET", "/api/questions", "m2_go_proxy"},
-		{"POST", "/api/questions", "m2_go_proxy"},
-		{"GET", "/api/questions/q1", "m2_go_proxy"},
-		{"PATCH", "/api/questions/q1", "m2_go_proxy"},
-		{"DELETE", "/api/questions/q1", "m2_go_proxy"},
-		{"POST", "/api/questions/q1/verify", "m2_go_proxy"},
-		{"POST", "/api/questions/delete-preview", "m2_go_proxy"},
-		{"POST", "/api/questions/search", "m2_go_proxy"},
-		{"POST", "/api/search", "m2_go_proxy"},
-		{"GET", "/api/topics", "m2_go_proxy"},
-		{"POST", "/api/topics", "m2_go_proxy"},
-		{"PATCH", "/api/topics/tp1", "m2_go_proxy"},
-		{"DELETE", "/api/topics/tp1", "m2_go_proxy"},
-		// M2-C
-		{"GET", "/api/papers/summary", "m2_go_proxy"},
-		{"GET", "/api/papers", "m2_go_proxy"},
-		{"POST", "/api/papers", "m2_go_proxy"},
-		{"POST", "/api/papers/assemble", "m2_go_proxy"},
-		{"GET", "/api/papers/p1", "m2_go_proxy"},
-		{"PATCH", "/api/papers/p1", "m2_go_proxy"},
-		{"DELETE", "/api/papers/p1", "m2_go_proxy"},
-		{"POST", "/api/papers/p1/promote", "m2_go_proxy"},
-		{"POST", "/api/papers/p1/run", "m2_go_proxy"},
-		{"POST", "/api/papers/p1/index", "m2_go_proxy"},
-		{"GET", "/api/papers/p1/events", "m2_go_sse_proxy"},
-		{"POST", "/api/papers/p1/questions", "m2_go_proxy"},
-		{"PATCH", "/api/papers/p1/questions/q1", "m2_go_proxy"},
-		{"DELETE", "/api/papers/p1/questions/q1", "m2_go_proxy"},
-		{"POST", "/api/papers/p1/questions/q1/split", "m2_go_proxy"},
-		{"POST", "/api/papers/p1/questions/merge", "m2_go_proxy"},
-		{"POST", "/api/papers/p1/questions/sort", "m2_go_proxy"},
-		{"PATCH", "/api/paper-questions/pq1", "m2_go_proxy"},
-		{"DELETE", "/api/paper-questions/pq1", "m2_go_proxy"},
-		{"POST", "/api/paper-questions/pq1/split", "m2_go_proxy"},
-		{"GET", "/api/mistakes/overview", "m2_go_proxy"},
-		{"GET", "/api/mistakes", "m2_go_proxy"},
-		{"POST", "/api/mistakes", "m2_go_proxy"},
-		{"POST", "/api/mistakes/bulk", "m2_go_proxy"},
-		{"GET", "/api/mistakes/m1", "m2_go_proxy"},
-		{"PATCH", "/api/mistakes/m1", "m2_go_proxy"},
-		{"DELETE", "/api/mistakes/m1", "m2_go_proxy"},
-		{"POST", "/api/mistakes/m1/corrections", "m2_go_proxy"},
-		{"GET", "/api/mistakes/m1/corrections/0/image", "m2_go_proxy"},
-		{"HEAD", "/api/mistakes/m1/corrections/0/image", "m2_go_proxy"},
-	}
-	for _, tc := range positives {
-		ok, proxy := matchCaddyGo(matchers, tc.method, tc.path)
-		if !ok || proxy != tc.wantProxy {
-			t.Errorf("expected %s %s -> %s, got matched=%v proxy=%q", tc.method, tc.path, tc.wantProxy, ok, proxy)
+func TestCaddyfileProdFullCutoverAndSSERouting(t *testing.T) {
+	matchers, rawText := parseCaddyfileProd(t)
+	for _, want := range []string{"flush_interval -1", "read_timeout 0", "max_size 76MB", "handle /api/*", "hongbi-core:8083"} {
+		if !strings.Contains(rawText, want) {
+			t.Fatalf("Caddyfile.prod missing %q", want)
 		}
 	}
-
-	// Negative: Milestone 3 unmigrated routes MUST NOT be swallowed by Go matchers!
-	negatives := []struct{ method, path string }{
-		{"GET", "/api/batches"},
-		{"POST", "/api/batches"},
-		{"GET", "/api/batches/b1"},
-		{"POST", "/api/batches/b1/promote-paper"},
-		{"GET", "/api/batches/b1/events"},
-		{"GET", "/api/batches/b1/export/csv"},
-		{"GET", "/api/submissions/s1"},
-		{"POST", "/api/submissions/s1/run"},
-		{"GET", "/api/submissions/s1/export.pdf"},
-		{"PATCH", "/api/results/r1"},
-		{"POST", "/api/results/r1/regrade"},
-		{"GET", "/api/results/r1/slice"},
-		{"GET", "/api/classes"},
-		{"POST", "/api/classes"},
-		{"GET", "/api/classes/c1/students/s1/mistakes"},
-		{"GET", "/api/assignments"},
-		{"POST", "/api/assignments"},
-		{"GET", "/api/assignments/a1"},
-		{"GET", "/api/student/classes"},
-		{"GET", "/api/student/assignments"},
-		{"GET", "/api/student/assignments/a1"},
-		{"GET", "/api/student/mistakes"},
-		{"POST", "/api/student/mistakes/m1/hint"},
-		{"POST", "/api/mistakes/search"},
-		{"POST", "/api/mistakes/search-by-image"},
-		{"POST", "/api/mistakes/m1/hint"},
-		{"POST", "/api/mistakes/m1/similar"},
-		{"POST", "/api/mistakes/m1/corrections/check"},
-		{"POST", "/api/mistakes/m1/index"},
+	if strings.Contains(rawText, "api:8082") {
+		t.Fatal("Caddyfile.prod must not reference retired TS upstream api:8082")
 	}
-	for _, tc := range negatives {
-		if ok, proxy := matchCaddyGo(matchers, tc.method, tc.path); ok {
-			t.Errorf("Milestone 3 route %s %s MUST fall through to TS api:8082, but matched Go (%s)", tc.method, tc.path, proxy)
+	for _, ssePath := range []string{"/api/papers/p1/events", "/api/batches/b1/events"} {
+		if ok, _ := matchCaddyGo(matchers, "GET", ssePath); !ok {
+			t.Errorf("expected GET %s to match @go_sse", ssePath)
+		}
+	}
+	for _, nonSSE := range []string{"/api/papers", "/api/papers/p1", "/api/batches/b1/stats", "/api/student/mistakes"} {
+		if ok, _ := matchCaddyGo(matchers, "GET", nonSSE); ok {
+			t.Errorf("non-SSE path GET %s must not match @go_sse", nonSSE)
 		}
 	}
 }

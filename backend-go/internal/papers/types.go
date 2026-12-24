@@ -208,7 +208,11 @@ type PaperProgressEvent struct {
 	PageCount    *int32 `json:"pageCount,omitempty"`
 }
 
-func toPaperView(p sqlcgen.Paper) PaperView {
+func toPaperView(p sqlcgen.Paper, fullLatex ...string) PaperView {
+	fl := ""
+	if len(fullLatex) > 0 {
+		fl = fullLatex[0]
+	}
 	return PaperView{
 		ID:               p.ID,
 		OwnerID:          p.OwnerID,
@@ -219,13 +223,51 @@ func toPaperView(p sqlcgen.Paper) PaperView {
 		SourceFiles:      parseSourceAssets(p.SourceFiles),
 		AnswerFiles:      parseSourceAssets(p.AnswerFiles),
 		Status:           p.Status,
-		FullLatex:        p.FullLatex,
+		FullLatex:        fl,
 		PageCount:        p.PageCount,
 		ProgressText:     p.ProgressText,
 		Error:            p.Error,
 		CreatedAt:        formatTime(p.CreatedAt),
 		UpdatedAt:        formatTime(p.UpdatedAt),
 	}
+}
+
+func pqRowToView(
+	id, paperID, ownerID, questionID string,
+	orderIndex int32,
+	no, kind string,
+	maxScore float64,
+	partScoresOverRaw []byte,
+	stemLatex string,
+	optionsRaw, structuredRaw []byte,
+	optionLayout string,
+	partsRaw []byte,
+	answerLatex, analysisLatex, answerSource, figureKind string,
+	diagramSpecRaw []byte,
+	figureSvg, figureTikz, figureCaption, figureImageKey *string,
+	figureMode string,
+	kpRaw, rubricRaw []byte,
+	normalizedText string,
+	hasEmbedding bool,
+	embeddingSpace string,
+	createdAt, updatedAt time.Time,
+) PaperQuestionView {
+	var qidPtr *string
+	if questionID != "" {
+		qc := questionID
+		qidPtr = &qc
+	}
+	parts := applyPartScoresOverride(parseQuestionParts(partsRaw), parsePartScoreOverrideMap(partScoresOverRaw))
+	v := toPaperQuestionView(
+		id, paperID, ownerID, qidPtr, orderIndex, no, kind, maxScore,
+		stemLatex, optionsRaw, structuredRaw, optionLayout, partsRaw,
+		answerLatex, analysisLatex, answerSource, figureKind, diagramSpecRaw,
+		figureSvg, figureTikz, figureCaption, figureImageKey, figureMode,
+		kpRaw, rubricRaw, normalizedText, hasEmbedding, embeddingSpace,
+		createdAt, updatedAt,
+	)
+	v.Parts = parts
+	return v
 }
 
 func toPaperQuestionView(

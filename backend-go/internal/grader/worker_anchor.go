@@ -80,7 +80,7 @@ func hasFormalPaperRead(ctx context.Context, q *sqlcgen.Queries, paperID *string
 	return !IsAutoDraftPaper(p.SourceKind, p.SourceFiles)
 }
 
-func needsSolveBeforeGradeLive(ctx context.Context, q *sqlcgen.Queries, batch sqlcgen.GetBatchByIDRow) bool {
+func needsSolveBeforeGradeLive(ctx context.Context, q *sqlcgen.Queries, batch sqlcgen.Batch) bool {
 	if !batch.SolveBeforeGrade || strings.TrimSpace(batch.ReferenceText) != "" {
 		return false
 	}
@@ -96,8 +96,8 @@ func needsSolveBeforeGradeLive(ctx context.Context, q *sqlcgen.Queries, batch sq
 func ExecuteSolveAnchor(
 	ctx context.Context,
 	deps *WorkerDeps,
-	batch sqlcgen.GetBatchByIDRow,
-	sub sqlcgen.GetSubmissionByIDRow,
+	batch sqlcgen.Batch,
+	sub sqlcgen.Submission,
 	token string,
 	preRendered []agent.PageImage,
 	progressSink func(text string),
@@ -223,8 +223,8 @@ func ExecuteSolveAnchor(
 func loadSolveAnchorPages(
 	ctx context.Context,
 	deps *WorkerDeps,
-	batch sqlcgen.GetBatchByIDRow,
-	sub sqlcgen.GetSubmissionByIDRow,
+	batch sqlcgen.Batch,
+	sub sqlcgen.Submission,
 	preRendered []agent.PageImage,
 ) ([]agent.PageImage, map[int]string, []string, error) {
 	pageKeys := make(map[int]string)

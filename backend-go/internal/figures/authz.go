@@ -207,7 +207,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	if slotID != "" {
 		if pq, pqErr := s.q.GetPaperQuestionByID(ctx, slotID); pqErr == nil &&
 			pq.OwnerID == visible.BatchOwnerID &&
-			(resolvedQID == "" || derefTrim(pq.QuestionID) == resolvedQID) {
+			(resolvedQID == "" || strings.TrimSpace(pq.QuestionID) == resolvedQID) {
 			slotKey = derefTrim(pq.FigureImageKey)
 		}
 	}
@@ -278,7 +278,7 @@ func (s *Service) resolveTeacherMistakeFigureKey(ctx context.Context, actor asse
 	}
 
 	var matched *sqlcgen.GetPaperQuestionByIDRow
-	if slot != nil && (resolvedQID == "" || derefTrim(slot.QuestionID) == resolvedQID) {
+	if slot != nil && (resolvedQID == "" || strings.TrimSpace(slot.QuestionID) == resolvedQID) {
 		matched = slot
 	}
 
