@@ -1,0 +1,286 @@
+package grading
+
+import (
+	"context"
+	"net/http"
+	"sort"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+)
+
+func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) error {
+	actor, err := s.bridge.RequireTeacher(r)
+	if err != nil {
+		return err
+	}
+	rid, err := validateID(chi.URLParam(r, "resultId"))
+	if err != nil {
+		return err
+	}
+	var req resultPatchReq
+	if err := s.bridge.DecodeStrictJSON(w, r, 0, &req); err != nil {
+		return err
+	}
+	hasErrorTag, errorTagVal, err := validateResultPatchReq(&req)
+	if err != nil {
+		return err
+	}
+
+	origQR, err := s.q.GetQuestionResultByID(r.Context(), rid)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return errNotFound("记录不存在")
+		}
+		return err
+	}
+	_, b, err := s.readSub(r.Context(), actor, origQR.SubmissionID)
+	if err != nil {
+		return err
+	}
+
+	type patchOut struct {
+		row            sqlcgen.QuestionResult
+		oldExp         *string
+		oldExpDet      *string
+		prevResult     sqlcgen.QuestionResult
+		prevMistake    *MistakeRow
+		prevStuMistake *MistakeRow
+		afterMistake   *MistakeRow
+		retiredFigs    []string
+		retiredCorrs   []string
+		retiredSlice   *string
+	}
+	out, err := withTransientRetry(r.Context(), func() (patchOut, error) {
+		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if err != nil {
+			return patchOut{}, err
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		// Strict global lock order: batches -> submissions -> question_results -> users -> mistakes
+		liveBatch, err := qtx.LockBatchByID(r.Context(), b.ID)
+		if err != nil {
+			return patchOut{}, errNotFound("记录不存在")
+		}
+		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
+			return patchOut{}, err
+		}
+		sub, err := qtx.LockSubmissionByID(r.Context(), origQR.SubmissionID)
+		if err != nil {
+			return patchOut{}, errNotFound("记录不存在")
+		}
+		live, err := qtx.LockQuestionResultByID(r.Context(), origQR.ID)
+		if err != nil {
+			return patchOut{}, errNotFound("记录不存在")
+		}
+		if sub.Status != "done" || live.Status == "regrading" {
+			return patchOut{}, errConflict("本题正在处理中")
+		}
+		if req.ExpectedUpdatedAt != nil && !updatedAtEqual(*req.ExpectedUpdatedAt, live.UpdatedAt) {
+			return patchOut{}, errConflict("该题刚刚已在其他页面被修改，请刷新核对后再保存")
+		}
+
+		isReturnedStu := false
+		if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
+			if as, aErr := qtx.GetAssignmentSubmissionBySubmissionID(r.Context(), &sub.ID); aErr == nil && as.State == "returned" && as.StudentID == *sub.StudentID {
+				isReturnedStu = true
+			}
+		}
+		if isReturnedStu && sub.StudentID != nil {
+			if _, err := qtx.LockUserByID(r.Context(), *sub.StudentID); err != nil {
+				return patchOut{}, err
+			}
+		}
+		foundM, err := findMistakeForResultTx(r.Context(), qtx, liveBatch.OwnerID, live)
+		if err != nil {
+			return patchOut{}, err
+		}
+		var foundStuM *MistakeRow
+		if isReturnedStu && sub.StudentID != nil {
+			foundStuM, err = findMistakeForResultTx(r.Context(), qtx, *sub.StudentID, live)
+			if err != nil {
+				return patchOut{}, err
+			}
+		}
+		mIDs := make([]string, 0, 2)
+		if foundM != nil {
+			mIDs = append(mIDs, foundM.ID)
+		}
+		if foundStuM != nil && (foundM == nil || foundStuM.ID != foundM.ID) {
+			mIDs = append(mIDs, foundStuM.ID)
+		}
+		sort.Strings(mIDs)
+		lockedM := make(map[string]MistakeRow, len(mIDs))
+		if len(mIDs) > 0 {
+			rows, err := qtx.LockMistakesByIDs(r.Context(), mIDs)
+			if err != nil {
+				return patchOut{}, err
+			}
+			for _, m := range mistakeSliceFromAny(rows) {
+				lockedM[m.ID] = m
+			}
+		}
+		var prevM, prevStuM *MistakeRow
+		if foundM != nil {
+			if lm, ok := lockedM[foundM.ID]; ok {
+				cp := lm
+				prevM = &cp
+			}
+		}
+		if foundStuM != nil {
+			if lm, ok := lockedM[foundStuM.ID]; ok {
+				cp := lm
+				prevStuM = &cp
+			}
+		}
+		prevResult := live
+
+		comp, err := computePatchedGrade(live, &req, hasErrorTag, errorTagVal)
+		if err != nil {
+			return patchOut{}, err
+		}
+
+		nextPage, nextPages, nextAnchorY := int(live.Page), parseIntSlice(live.Pages), live.AnchorY
+		if req.Pages != nil {
+			var pErr error
+			nextPage, nextPages, nextAnchorY, pErr = normalizeResultPages(int(live.Page), *req.Pages, int(sub.PageCount), live.AnchorY)
+			if pErr != nil {
+				return patchOut{}, pErr
+			}
+		}
+		nextComment := live.Comment
+		if req.Comment != nil {
+			nextComment = *req.Comment
+		}
+		nextStuSteps := live.StudentSteps
+		if req.StudentSteps != nil {
+			nextStuSteps = mustJSON(*req.StudentSteps)
+		}
+
+		hasTeacherReg := false
+		for _, reg := range parseAnswerRegions(live.AnswerRegions) {
+			if reg.Source == "teacher" {
+				hasTeacherReg = true
+				break
+			}
+		}
+		preserveTeacherSlice := hasTeacherReg && live.Verdict == "correct" && live.Status == "ok" && comp.nextVerdict == "correct" && comp.nextStatus == "ok"
+		nextSliceKey := live.AnswerSliceKey
+		if !shouldPersistAnswerSlice(comp.nextVerdict, comp.nextStatus, extractResultPositionWarning(live) != "", preserveTeacherSlice) {
+			nextSliceKey = nil
+		}
+		var retiredSlice *string
+		if live.AnswerSliceKey != nil && derefStr(nextSliceKey) != *live.AnswerSliceKey {
+			retiredSlice = live.AnswerSliceKey
+		}
+
+		ts := nextUpdatedAt(s.now(), live.UpdatedAt)
+		nextRow := live
+		nextRow.Page = int32(nextPage)
+		nextRow.Pages = mustJSON(nextPages)
+		nextRow.AnchorY = nextAnchorY
+		nextRow.AnswerSliceKey = nextSliceKey
+		nextRow.StudentSteps = nextStuSteps
+		nextRow.StepScores = mustJSON(comp.nextSteps)
+		nextRow.StepScoresOverridden = comp.stepOverridden
+		nextRow.ErrorTag = comp.nextErrTag
+		nextRow.Score = comp.nextScore
+		nextRow.Verdict = comp.nextVerdict
+		nextRow.Status = comp.nextStatus
+		nextRow.Comment = nextComment
+		nextRow.Recheck = comp.nextRecheck
+		nextRow.TeacherOverridden = true
+		if comp.nextVerdict == "correct" {
+			nextRow.WrongExcerptLatex = nil
+		}
+		nextRow.UpdatedAt = ts
+		savedRow, err := upsertQuestionResultTx(r.Context(), qtx, nextRow)
+		if err != nil {
+			return patchOut{}, err
+		}
+
+		var slot *sourceQuestionInfo
+		slotID := savedRow.PaperQuestionID
+		if slotID == nil {
+			slotID = savedRow.PaperItemID
+		}
+		if slotID != nil {
+			if pq, pErr := qtx.GetPaperQuestionByID(r.Context(), *slotID); pErr == nil {
+				slot = fromPaperQuestionRow(pq)
+			}
+		}
+		var retiredFigs, retiredCorrs []string
+		if _, err := syncMistakeTx(r.Context(), qtx, syncMistakeOpts{
+			OwnerID: liveBatch.OwnerID, Result: savedRow, Slot: slot,
+			Now: ts, RetiredFigures: &retiredFigs, RetiredCorrs: &retiredCorrs,
+		}); err != nil {
+			return patchOut{}, err
+		}
+		if err := syncReturnedStudentMistakeTx(r.Context(), qtx, liveBatch, sub, savedRow, slot, ts, &retiredFigs, &retiredCorrs); err != nil {
+			return patchOut{}, err
+		}
+		afterM, err := findMistakeForResultTx(r.Context(), qtx, liveBatch.OwnerID, savedRow)
+		if err != nil {
+			return patchOut{}, err
+		}
+		_, oldExp, oldExpDet, err := recomputeSubmissionTx(r.Context(), qtx, sub, s.now())
+		if err != nil {
+			return patchOut{}, err
+		}
+		if err := publishResultEventTx(r.Context(), tx, liveBatch.ID, savedRow); err != nil {
+			return patchOut{}, err
+		}
+		if err := tx.Commit(r.Context()); err != nil {
+			return patchOut{}, err
+		}
+		return patchOut{
+			row: savedRow, oldExp: oldExp, oldExpDet: oldExpDet,
+			prevResult: prevResult, prevMistake: prevM, prevStuMistake: prevStuM,
+			afterMistake: afterM, retiredFigs: retiredFigs, retiredCorrs: retiredCorrs, retiredSlice: retiredSlice,
+		}, nil
+	})
+	if err != nil {
+		return err
+	}
+
+	undoToken := uuid.NewString()
+	var expMID, expMDigest *string
+	if out.afterMistake != nil {
+		id := out.afterMistake.ID
+		d := mistakeVersionDigest(out.afterMistake)
+		expMID, expMDigest = &id, &d
+	}
+	relUndo := s.undo.Save(UndoSnapshot{
+		Token:                  undoToken,
+		OwnerID:                actor.ID,
+		BatchID:                b.ID,
+		ResultID:               out.row.ID,
+		ExpectedResultDigest:   resultVersionDigest(out.row),
+		ExpectedMistakeID:      expMID,
+		ExpectedMistakeDigest:  expMDigest,
+		PreviousResult:         out.prevResult,
+		PreviousMistake:        out.prevMistake,
+		PreviousStudentMistake: out.prevStuMistake,
+		ExpiresAt:              s.now().Add(undoTTL),
+	})
+
+	bg := context.Background()
+	s.deleteStorageKeys(bg, out.oldExp, out.oldExpDet)
+	slices := append([]releasedSliceEntry(nil), relUndo.Slices...)
+	if out.retiredSlice != nil {
+		slices = append(slices, releasedSliceEntry{Key: *out.retiredSlice, ResultID: out.row.ID})
+	}
+	owners := []string{b.OwnerID}
+	if out.prevStuMistake != nil {
+		owners = append(owners, out.prevStuMistake.OwnerID)
+	}
+	s.cleanupRetiredAssets(bg, append(out.retiredFigs, relUndo.Figures...), append(out.retiredCorrs, relUndo.Corrections...), slices, owners)
+	w.Header().Set("X-Undo-Token", undoToken)
+	s.bridge.WriteJSON(w, http.StatusOK, toQuestionResultView(out.row))
+	return nil
+}
