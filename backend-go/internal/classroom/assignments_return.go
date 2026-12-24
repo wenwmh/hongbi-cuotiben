@@ -1,0 +1,256 @@
+package classroom
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+)
+
+// returnAssignmentInTx sets batch.published=true, assignment_submissions.state='returned',
+// deduplicates/merges student personal mistakes, and atomically enqueues index_vectors via InsertTx.
+// Global lock order: batches(2) -> assignments(6) -> submissions(7, asc) -> assignment_submissions(8, asc) -> users(12, asc) -> mistakes(13, asc).
+func (s *Service) returnAssignmentInTx(
+	ctx context.Context,
+	actor Actor,
+	asgn sqlcgen.Assignment,
+	body returnAssignmentRequest,
+	autoLocalByStu map[string]bool,
+	defAutoLocal bool,
+) ([]string, []ActionSkipEntry, []string, []string, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	qtx := s.q.WithTx(tx)
+
+	liveBatch, err := qtx.LockBatchByID(ctx, asgn.BatchID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil, nil, nil, nil, errNotFound("记录不存在")
+		}
+		return nil, nil, nil, nil, err
+	}
+	liveAsgn, err := qtx.LockAssignmentByID(ctx, asgn.ID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil, nil, nil, nil, errNotFound("记录不存在")
+		}
+		return nil, nil, nil, nil, err
+	}
+	if err := checkOwner(actor, liveAsgn.OwnerID); err != nil {
+		return nil, nil, nil, nil, err
+	}
+
+	allAs, err := qtx.ListAssignmentSubmissionsByAssignment(ctx, liveAsgn.ID)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	asByStu := make(map[string]sqlcgen.AssignmentSubmission, len(allAs))
+	for _, as := range allAs {
+		asByStu[as.StudentID] = as
+	}
+
+	var targetStudentIDs []string
+	if body.StudentIDs != nil {
+		targetStudentIDs = uniqueStrings(body.StudentIDs)
+	} else {
+		for _, as := range allAs {
+			if as.State != "returned" {
+				targetStudentIDs = append(targetStudentIDs, as.StudentID)
+			}
+		}
+		targetStudentIDs = uniqueStrings(targetStudentIDs)
+	}
+
+	batchHasFormal := false
+	pqByID := make(map[string]sqlcgen.ListPaperQuestionsLiteByIDsRow)
+	var allPoolQIDs []string
+	if liveBatch.PaperID != nil && *liveBatch.PaperID != "" {
+		if p, pErr := qtx.GetPaperByID(ctx, *liveBatch.PaperID); pErr == nil {
+			batchHasFormal = !isAutoDraftPaper(p.SourceKind, p.SourceFiles)
+		}
+		pqs, pErr := qtx.ListPaperQuestionsLiteByPaper(ctx, *liveBatch.PaperID)
+		if pErr != nil {
+			return nil, nil, nil, nil, pErr
+		}
+		for _, pq := range pqs {
+			pqByID[pq.ID] = sqlcgen.ListPaperQuestionsLiteByIDsRow(pq)
+			if pq.QuestionID != nil && *pq.QuestionID != "" {
+				allPoolQIDs = append(allPoolQIDs, *pq.QuestionID)
+			}
+		}
+	}
+	draftByNo := make(map[string]draftStandardQ)
+	if ds := parseDraftStandard(liveBatch.DraftStandard); ds != nil && ds.Status == "ready" {
+		for _, dq := range ds.Questions {
+			draftByNo[normalizeQuestionNo(dq.No)] = dq
+		}
+	}
+
+	// Lock submissions (7) -> assignment_submissions (8) -> users (12), each sorted COLLATE "C" ASC!
+	var subIDsToLock, asIDsToLock, userIDsToLock []string
+	for _, sid := range targetStudentIDs {
+		if as, ok := asByStu[sid]; ok {
+			asIDsToLock = append(asIDsToLock, as.ID)
+			userIDsToLock = append(userIDsToLock, sid)
+			if as.SubmissionID != nil && *as.SubmissionID != "" {
+				subIDsToLock = append(subIDsToLock, *as.SubmissionID)
+			}
+		}
+	}
+	lockedSubByID := make(map[string]sqlcgen.LockSubmissionByIDRow)
+	for _, subID := range uniqueStrings(subIDsToLock) {
+		if ls, lErr := qtx.LockSubmissionByID(ctx, subID); lErr == nil {
+			lockedSubByID[ls.ID] = ls
+		}
+	}
+	lockedAsByStu := make(map[string]sqlcgen.AssignmentSubmission)
+	for _, asID := range uniqueStrings(asIDsToLock) {
+		if las, lErr := qtx.LockAssignmentSubmissionByID(ctx, asID); lErr == nil {
+			lockedAsByStu[las.StudentID] = las
+		}
+	}
+	for _, uid := range uniqueStrings(userIDsToLock) {
+		if _, ok := lockedAsByStu[uid]; ok {
+			_, _ = qtx.LockUserByID(ctx, uid)
+		}
+	}
+
+	returnedIDs := []string{}
+	skipped := []ActionSkipEntry{}
+	var retiredFig, retiredCorr []string
+
+	for _, sid := range targetStudentIDs {
+		liveAs, ok := lockedAsByStu[sid]
+		if !ok {
+			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生尚未提交作业"})
+			continue
+		}
+		if liveAs.SubmissionID == nil || *liveAs.SubmissionID == "" {
+			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷尚未送批，无法发还"})
+			continue
+		}
+		if liveAs.State != "graded" && liveAs.State != "returned" {
+			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷当前版本尚未完成批改，请先送批"})
+			continue
+		}
+		liveSub, hasSub := lockedSubByID[*liveAs.SubmissionID]
+		if !hasSub || liveSub.Status != "done" {
+			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷尚未完成批改，暂不可发还"})
+			continue
+		}
+
+		qrs, qErr := qtx.ListQuestionResultsBySubmission(ctx, liveSub.ID)
+		if qErr != nil {
+			return nil, nil, nil, nil, qErr
+		}
+		hasRegrading := false
+		reviewCnt := int(liveSub.NeedsReviewCount)
+		actualReview := 0
+		var qrIDs []string
+		for _, qr := range qrs {
+			qrIDs = append(qrIDs, qr.ID)
+			if qr.QuestionID != nil && *qr.QuestionID != "" {
+				allPoolQIDs = append(allPoolQIDs, *qr.QuestionID)
+			}
+			if qr.Status == "regrading" {
+				hasRegrading = true
+			}
+			if qr.Status == "needs_review" {
+				actualReview++
+			}
+		}
+		if hasRegrading {
+			skipped = append(skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷存在题目正在重批中，请等待完成后再发还"})
+			continue
+		}
+		if actualReview > reviewCnt {
+			reviewCnt = actualReview
+		}
+		if reviewCnt > 0 {
+			skipped = append(skipped, ActionSkipEntry{
+				StudentID: sid,
+				Reason:    fmt.Sprintf("仍有 %d 道存疑题未核对，请先核清后再发还", reviewCnt),
+			})
+			continue
+		}
+
+		poolByID := make(map[string]sqlcgen.ListPoolQuestionsLiteByIDsRow)
+		if uq := uniqueStrings(allPoolQIDs); len(uq) > 0 {
+			if pRows, pErr := qtx.ListPoolQuestionsLiteByIDs(ctx, uq); pErr == nil {
+				for _, pq := range pRows {
+					poolByID[pq.ID] = pq
+				}
+			}
+		}
+		tmByQR := make(map[string]sqlcgen.GetMistakeLiteByIDRow)
+		if len(qrIDs) > 0 {
+			if tms, tErr := qtx.ListMistakesLiteByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesLiteByOwnerAndResultIDsParams{
+				OwnerID: liveBatch.OwnerID, Column2: qrIDs,
+			}); tErr == nil {
+				for _, tm := range tms {
+					tmByQR[deref(tm.QuestionResultID)] = sqlcgen.GetMistakeLiteByIDRow(tm)
+				}
+			}
+		}
+
+		ts := s.now()
+		tNote := liveAs.TeacherNote
+		if body.TeacherNote != nil {
+			tNote = *body.TeacherNote
+		}
+		if _, err := qtx.UpsertAssignmentSubmission(ctx, sqlcgen.UpsertAssignmentSubmissionParams{
+			ID: liveAs.ID, AssignmentID: liveAs.AssignmentID, StudentID: liveAs.StudentID,
+			SubmissionID: liveAs.SubmissionID, Files: liveAs.Files, Note: liveAs.Note,
+			Revision: liveAs.Revision, State: "returned", TeacherNote: tNote,
+			SubmittedAt: liveAs.SubmittedAt, ReturnedAt: &ts, UpdatedAt: ts,
+		}); err != nil {
+			return nil, nil, nil, nil, err
+		}
+
+		stuAutoLocal, ok := autoLocalByStu[sid]
+		if !ok {
+			stuAutoLocal = defAutoLocal
+		}
+		var mistakeIDsToIndex []string
+		for _, qr := range qrs {
+			var tmPtr *sqlcgen.GetMistakeLiteByIDRow
+			if tm, exists := tmByQR[qr.ID]; exists {
+				tmCopy := tm
+				tmPtr = &tmCopy
+			}
+			mID, needsIndex, sErr := syncStudentMistakeOnReturnTx(ctx, qtx, syncMistakeParams{
+				StudentID: sid, Batch: liveBatch, BatchHasFormal: batchHasFormal,
+				QR: qr, PQByID: pqByID, PoolByID: poolByID, DraftByNo: draftByNo,
+				TeacherMistake: tmPtr, AutoLocalEmbed: stuAutoLocal, Stamp: ts,
+				RetiredFigureKeys: &retiredFig, RetiredCorrImgKeys: &retiredCorr,
+			})
+			if sErr != nil {
+				return nil, nil, nil, nil, sErr
+			}
+			if mID != "" && needsIndex {
+				mistakeIDsToIndex = append(mistakeIDsToIndex, mID)
+			}
+		}
+		if len(mistakeIDsToIndex) > 0 {
+			if err := s.enqueueIndexMistakeVectorsTx(ctx, tx, mistakeIDsToIndex, sid); err != nil {
+				return nil, nil, nil, nil, err
+			}
+		}
+		returnedIDs = append(returnedIDs, sid)
+	}
+
+	if len(returnedIDs) > 0 && !liveBatch.Published {
+		if err := qtx.SetBatchPublished(ctx, liveBatch.ID); err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	return returnedIDs, skipped, retiredFig, retiredCorr, nil
+}
