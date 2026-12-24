@@ -31,9 +31,10 @@ type ProgressEvent struct {
 }
 
 // ExtractPaperArgs enqueues paper extraction on QueueDefault.
+// Accepts both camelCase (paperId/ownerId) and snake_case (paper_id/owner_id) JSON payloads.
 type ExtractPaperArgs struct {
 	PaperID string `json:"paperId"`
-	OwnerID string `json:"ownerId"`
+	OwnerID string `json:"ownerId,omitempty"`
 }
 
 func (ExtractPaperArgs) Kind() string { return "extract_paper" }
@@ -43,6 +44,91 @@ func (ExtractPaperArgs) InsertOpts() river.InsertOpts {
 		Queue:       QueueDefault,
 		MaxAttempts: 3,
 	}
+}
+
+func (a *ExtractPaperArgs) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		PaperID    string `json:"paperId"`
+		PaperIDAlt string `json:"paper_id"`
+		OwnerID    string `json:"ownerId"`
+		OwnerIDAlt string `json:"owner_id"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	a.PaperID = raw.PaperID
+	if a.PaperID == "" {
+		a.PaperID = raw.PaperIDAlt
+	}
+	a.OwnerID = raw.OwnerID
+	if a.OwnerID == "" {
+		a.OwnerID = raw.OwnerIDAlt
+	}
+	return nil
+}
+
+// IndexVectorsArgs enqueues vector indexing on QueueDefault.
+// Accepts questionIds, question_ids, single questionId/question_id, and paperId/paper_id.
+type IndexVectorsArgs struct {
+	QuestionIDs []string `json:"questionIds,omitempty"`
+	PaperID     string   `json:"paperId,omitempty"`
+	OwnerID     string   `json:"ownerId,omitempty"`
+	Force       bool     `json:"force,omitempty"`
+}
+
+func (IndexVectorsArgs) Kind() string { return "index_vectors" }
+
+func (IndexVectorsArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{
+		Queue:       QueueDefault,
+		MaxAttempts: 3,
+	}
+}
+
+func (a *IndexVectorsArgs) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		QuestionIDs    []string `json:"questionIds"`
+		QuestionIDsAlt []string `json:"question_ids"`
+		QuestionID     string   `json:"questionId"`
+		QuestionIDAlt  string   `json:"question_id"`
+		PaperID        string   `json:"paperId"`
+		PaperIDAlt     string   `json:"paper_id"`
+		OwnerID        string   `json:"ownerId"`
+		OwnerIDAlt     string   `json:"owner_id"`
+		Force          bool     `json:"force"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	seen := make(map[string]struct{})
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		a.QuestionIDs = append(a.QuestionIDs, id)
+	}
+	for _, id := range raw.QuestionIDs {
+		add(id)
+	}
+	for _, id := range raw.QuestionIDsAlt {
+		add(id)
+	}
+	add(raw.QuestionID)
+	add(raw.QuestionIDAlt)
+	a.PaperID = raw.PaperID
+	if a.PaperID == "" {
+		a.PaperID = raw.PaperIDAlt
+	}
+	a.OwnerID = raw.OwnerID
+	if a.OwnerID == "" {
+		a.OwnerID = raw.OwnerIDAlt
+	}
+	a.Force = raw.Force
+	return nil
 }
 
 // GradeSubmissionArgs enqueues submission grading on QueueDefault.

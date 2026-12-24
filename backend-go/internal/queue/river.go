@@ -22,6 +22,7 @@ type Options struct {
 	Logger             *slog.Logger
 	TestOnly           bool
 	ExtraWorkers       func(*river.Workers)
+	ErrorHandler       river.ErrorHandler
 }
 
 // Manager wraps River client lifecycle and atomic InsertTx helper.
@@ -95,6 +96,7 @@ func NewManager(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Manager
 		JobTimeout:          15 * time.Minute,
 		JobCleanerTimeout:   defaultJobCleanerTimeout,
 		ReindexerTimeout:    defaultReindexerTimeout,
+		ErrorHandler:        opts.ErrorHandler,
 	}
 	if opts.WorkersEnabled {
 		defConc := opts.DefaultConcurrency

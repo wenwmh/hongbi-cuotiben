@@ -1,0 +1,172 @@
+package agent
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path/filepath"
+
+	"github.com/google/uuid"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
+)
+
+const maxToolCropBytes = 8 * 1024 * 1024
+
+// PyToolsBridgeConfig binds runtime page storage keys and py-tools client for agent tools.
+type PyToolsBridgeConfig struct {
+	PyTools        *pytools.Client
+	WorkDir        string
+	PageSourceKeys map[int]string
+	Logger         *slog.Logger
+}
+
+// BuildPyToolsSet returns the standard tool definitions and executor backed by py-tools
+// (preferring UDS /v2/image/crop-slice zero-copy for crop_and_zoom, plus /math/* endpoints).
+func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
+	defs := []ToolDef{
+		{
+			Name:        "crop_and_zoom",
+			Description: "裁剪并高清放大原卷指定页的局部区域（0-1000 归一化坐标 [x1,y1,x2,y2]），仅在局部字迹或符号模糊时调用。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"page": map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+					"bbox": map[string]any{
+						"type":     "array",
+						"items":    map[string]any{"type": "number", "minimum": 0, "maximum": 1000},
+						"minItems": 4,
+						"maxItems": 4,
+					},
+				},
+				"required": []string{"page", "bbox"},
+			},
+		},
+		{
+			Name:        "verify_math",
+			Description: "使用 SymPy 验证两个 LaTeX 数学表达式是否代数等价。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"student_latex":   map[string]any{"type": "string"},
+					"reference_latex": map[string]any{"type": "string"},
+					"domain":          map[string]any{"type": "string", "enum": []string{"real", "complex"}},
+				},
+				"required": []string{"student_latex", "reference_latex"},
+			},
+		},
+		{
+			Name:        "verify_step_chain",
+			Description: "使用 SymPy 逐相邻步骤验算代数化简或方程变形链，定位首个出错步骤。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"steps": map[string]any{
+						"type":  "array",
+						"items": map[string]any{"type": "string"},
+					},
+				},
+				"required": []string{"steps"},
+			},
+		},
+		{
+			Name:        "run_python_math",
+			Description: "在受限 SymPy 沙箱中执行纯数学表达式求值或方程求解。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"script": map[string]any{"type": "string"},
+				},
+				"required": []string{"script"},
+			},
+		},
+	}
+
+	exec := func(ctx context.Context, name string, rawArgs json.RawMessage) (ToolOutput, error) {
+		if cfg.PyTools == nil {
+			return ToolOutput{}, errors.New("py-tools sidecar 未配置")
+		}
+		switch name {
+		case "crop_and_zoom":
+			return execCropAndZoom(ctx, cfg, rawArgs)
+		case "verify_math":
+			return execPyMathTool(ctx, cfg.PyTools, "/math/verify", rawArgs)
+		case "verify_step_chain":
+			return execPyMathTool(ctx, cfg.PyTools, "/math/step-chain", rawArgs)
+		case "run_python_math":
+			return execPyMathTool(ctx, cfg.PyTools, "/math/script", rawArgs)
+		default:
+			return ToolOutput{}, fmt.Errorf("未知工具: %s", name)
+		}
+	}
+	return defs, exec
+}
+
+func execCropAndZoom(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.RawMessage) (ToolOutput, error) {
+	var args struct {
+		Page int        `json:"page"`
+		BBox [4]float64 `json:"bbox"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return ToolOutput{}, fmt.Errorf("crop_and_zoom 参数无效: %w", err)
+	}
+	if args.Page < 1 || args.BBox[2] <= args.BBox[0]+5 || args.BBox[3] <= args.BBox[1]+5 {
+		return ToolOutput{}, errors.New("crop_and_zoom 页码或坐标范围无效")
+	}
+	srcKey, ok := cfg.PageSourceKeys[args.Page]
+	if !ok || srcKey == "" {
+		return ToolOutput{}, fmt.Errorf("未找到第 %d 页的高清原图", args.Page)
+	}
+	if cfg.WorkDir == "" {
+		return ToolOutput{}, errors.New("未配置零拷贝工作目录")
+	}
+
+	outRel := filepath.ToSlash(filepath.Join("tool-crops", uuid.NewString()+".jpg"))
+	defer assets.RemoveWorkPath(cfg.WorkDir, outRel, false, cfg.Logger)
+
+	cleanBg := false
+	stripEdges := false
+	bbox := args.BBox
+	resp, err := cfg.PyTools.ImageCropSlice(ctx, pytools.CropSliceRequest{
+		Operation:       "figure_crop",
+		SourceKey:       srcKey,
+		SourceRoot:      "data",
+		OutputRelKey:    outRel,
+		BBox:            &bbox,
+		Mode:            "raw_manual",
+		CleanBackground: &cleanBg,
+		StripStrayEdges: &stripEdges,
+	})
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	data, err := assets.ReadWorkFileLimited(cfg.WorkDir, outRel, resp.OutputRelPath, true, maxToolCropBytes)
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	return ToolOutput{
+		Text:      fmt.Sprintf("已返回第 %d 页局部高清放大切片（%dx%d）。", args.Page, resp.Width, resp.Height),
+		ImageData: base64.StdEncoding.EncodeToString(data),
+		ImageMime: "image/jpeg",
+		Summary:   fmt.Sprintf("第 %d 页高清放大", args.Page),
+	}, nil
+}
+
+func execPyMathTool(ctx context.Context, py *pytools.Client, path string, rawArgs json.RawMessage) (ToolOutput, error) {
+	var body any
+	if err := json.Unmarshal(rawArgs, &body); err != nil {
+		return ToolOutput{}, fmt.Errorf("数学工具参数无效: %w", err)
+	}
+	var out any
+	if err := py.PostJSON(ctx, path, body, &out); err != nil {
+		return ToolOutput{}, err
+	}
+	encoded, _ := json.Marshal(out)
+	return ToolOutput{
+		Text:    string(encoded),
+		Summary: "返回数学验算结果",
+	}, nil
+}
