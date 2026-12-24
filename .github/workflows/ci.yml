@@ -45,6 +45,38 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Install TeX Live (XeLaTeX + ctex/TikZ) and ImageMagick/WebP tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            texlive-xetex \
+            texlive-lang-chinese \
+            texlive-pictures \
+            texlive-latex-recommended \
+            texlive-latex-extra \
+            texlive-fonts-recommended \
+            lmodern \
+            fonts-noto-cjk \
+            imagemagick \
+            webp
+          if ! command -v magick >/dev/null 2>&1; then
+            sudo ln -s "$(command -v convert)" /usr/bin/magick
+          fi
+          which xelatex magick
+          python3 - <<'PY'
+          import struct, subprocess, zlib
+          c = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+          png = (
+              b"\x89PNG\r\n\x1a\n"
+              + c(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
+              + c(b"IDAT", zlib.compress((b"\x00" + b"\xff" * 12) * 4))
+              + c(b"IEND", b"")
+          )
+          assert subprocess.run(["magick", "png:-", "webp:-"], input=png, capture_output=True, check=True).stdout[:4] == b"RIFF"
+          assert subprocess.run(["magick", "png:-", "-colorspace", "CMYK", "jpg:-"], input=png, capture_output=True, check=True).stdout[:2] == b"\xff\xd8"
+          print("xelatex & magick (WebP + CMYK JPEG) smoke check OK")
+          PY
+
       - name: Install pinned sqlc
         run: go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
@@ -99,11 +131,37 @@ jobs:
           enable-cache: true
           cache-dependency-glob: services/py-tools/uv.lock
 
-      - name: Sync dependencies and run full pytest suite
+      - name: Install TeX Live (XeLaTeX + ctex/TikZ) for TikZ parity compilation gates
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            texlive-xetex \
+            texlive-lang-chinese \
+            texlive-pictures \
+            texlive-latex-recommended \
+            texlive-latex-extra \
+            texlive-fonts-recommended \
+            lmodern \
+            fonts-noto-cjk
+          which xelatex
+
+      - name: Sync dependencies and run full pytest suite (zero skips allowed)
         working-directory: services/py-tools
         run: |
           uv sync --frozen
-          uv run pytest -v
+          uv run pytest -v -rs --junitxml=/tmp/py-tools-junit.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("/tmp/py-tools-junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) + int(s.attrib.get("errors", 0)) for s in suites)
+          print(f"py-tools junit summary: tests={tests} failures={failures} skipped={skipped}")
+          assert failures == 0, f"expected 0 failures, got {failures}"
+          assert skipped == 0, f"silent pytest skip forbidden in CI, got {skipped} skipped"
+          assert tests >= 141, f"expected at least 141 tests, got {tests}"
+          PY
 
   web-and-schema:
     name: Web & Schema (Typecheck + Vitest + Production Build)
