@@ -33,7 +33,7 @@ WORKDIR /app
 USER 1000:1000
 EXPOSE 8083
 
-HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=10 \
+HEALTHCHECK --interval=5s --timeout=3s --start-period=30s --retries=10 \
   CMD ["/usr/local/bin/hongbi-core", "-healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/hongbi-core"]

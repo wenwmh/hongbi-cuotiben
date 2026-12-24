@@ -178,10 +178,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		if err := assertPaperIdleTx(r.Context(), qtx, livePaper, batches, "试卷存在已发布批次或待批/批改中作业，无法直接合并题目。请新建试卷或在无历史答卷/错题的新版本中再合并题目。"); err != nil {
 			return mergeOutcome{}, err
 		}
-		// Lock FULL paper paper_items (table 6) -> paper_questions (table 7) in COLLATE "C" order
-		if _, err := qtx.LockPaperItemsByPaper(r.Context(), sqlcgen.LockPaperItemsByPaperParams{PaperID: pid, Column2: ""}); err != nil {
-			return mergeOutcome{}, err
-		}
+		// Lock FULL paper paper_items (#10) once in global COLLATE "C" order.
 		if _, err := qtx.LockPaperQuestionsByPaper(r.Context(), sqlcgen.LockPaperQuestionsByPaperParams{PaperID: pid, Column2: ""}); err != nil {
 			return mergeOutcome{}, err
 		}

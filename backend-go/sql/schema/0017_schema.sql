@@ -131,38 +131,65 @@ CREATE TABLE paper_items (
   UNIQUE (paper_id, no)
 );
 
+CREATE FUNCTION hongbi_apply_part_scores_override(parts jsonb, part_scores_override jsonb)
+RETURNS jsonb
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT CASE
+    WHEN part_scores_override IS NOT NULL
+         AND jsonb_typeof(part_scores_override) = 'object'
+         AND parts IS NOT NULL
+         AND jsonb_typeof(parts) = 'array'
+    THEN COALESCE((
+      SELECT jsonb_agg(
+        CASE
+          WHEN (elem->>'id') IS NOT NULL
+               AND part_scores_override ? (elem->>'id')
+               AND jsonb_typeof(part_scores_override->(elem->>'id')) = 'number'
+          THEN jsonb_set(elem, '{maxScore}', part_scores_override->(elem->>'id'))
+          ELSE elem
+        END
+        ORDER BY ord
+      )
+      FROM jsonb_array_elements(parts) WITH ORDINALITY AS t(elem, ord)
+    ), '[]'::jsonb)
+    ELSE parts
+  END;
+$$;
+
 CREATE VIEW paper_questions AS
 SELECT
   pi.id,
   pi.paper_id,
   pi.owner_id,
-  pi.question_id,
   pi.order_index,
   pi.no,
   q.kind,
   pi.max_score,
   q.stem_latex,
   q.options_json,
-  q.structured_options,
-  q.option_layout,
-  q.parts,
   q.answer_latex,
   q.analysis_latex,
-  q.answer_source,
-  q.figure_kind,
-  q.diagram_spec,
   q.figure_svg,
   q.figure_tikz,
   q.figure_caption,
-  q.figure_image_key,
-  q.figure_mode,
   q.knowledge_points,
-  COALESCE(pi.rubric_override, q.rubric) AS rubric,
   q.normalized_text,
   q.embedding,
-  q.embedding_space,
   pi.created_at,
-  GREATEST(pi.updated_at, q.updated_at) AS updated_at
+  GREATEST(pi.updated_at, q.updated_at) AS updated_at,
+  q.embedding_space,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.figure_image_key,
+  q.figure_mode,
+  pi.question_id,
+  q.structured_options,
+  q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override) AS parts,
+  q.answer_source,
+  q.figure_kind,
+  q.diagram_spec
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id;
 

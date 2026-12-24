@@ -131,9 +131,6 @@ func (s *Service) addPoolReferenceToPaper(
 		if expectedVersion != "" && computeQuestionVersion(q) != expectedVersion {
 			return PaperQuestionView{}, errPrecondition("题库题目内容已变化，请重新核对原稿", nil)
 		}
-		if _, err := qtx.LockPaperItemsByPaper(ctx, sqlcgen.LockPaperItemsByPaperParams{PaperID: livePaper.ID, Column2: ""}); err != nil {
-			return PaperQuestionView{}, err
-		}
 		existingPQs, err := qtx.LockPaperQuestionsByPaper(ctx, sqlcgen.LockPaperQuestionsByPaperParams{PaperID: livePaper.ID, Column2: ""})
 		if err != nil {
 			return PaperQuestionView{}, err

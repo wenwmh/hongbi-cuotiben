@@ -176,18 +176,19 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			return splitOutcome{}, err
 		}
 
-		// Lock paper_items -> paper_questions in global COLLATE "C" order
-		lockedItems, err := qtx.LockPaperItemsByPaper(r.Context(), sqlcgen.LockPaperItemsByPaperParams{PaperID: pid, Column2: ""})
-		if err != nil {
-			return splitOutcome{}, err
-		}
-		itemByID := make(map[string]sqlcgen.PaperItem, len(lockedItems))
-		for _, it := range lockedItems {
-			itemByID[it.ID] = it
-		}
+		// Lock paper_items (#10) once in global COLLATE "C" order.
 		lockedPQs, err := qtx.LockPaperQuestionsByPaper(r.Context(), sqlcgen.LockPaperQuestionsByPaperParams{PaperID: pid, Column2: ""})
 		if err != nil {
 			return splitOutcome{}, err
+		}
+		itemByID := make(map[string]sqlcgen.PaperItem, len(lockedPQs))
+		for _, m := range lockedPQs {
+			itemByID[m.ID] = sqlcgen.PaperItem{
+				ID: m.ID, PaperID: m.PaperID, QuestionID: m.QuestionID, OwnerID: m.OwnerID,
+				OrderIndex: m.OrderIndex, No: m.No, MaxScore: m.MaxScore,
+				PartScoresOverride: m.PartScoresOverride, RubricOverride: m.RubricOverride,
+				CreatedAt: m.CreatedAt, UpdatedAt: m.ItemUpdatedAt,
+			}
 		}
 		sort.Slice(lockedPQs, func(i, j int) bool {
 			if lockedPQs[i].OrderIndex != lockedPQs[j].OrderIndex {

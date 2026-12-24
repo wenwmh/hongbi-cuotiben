@@ -183,7 +183,7 @@ func renderPaperFullLatex(title string, qs []sqlcgen.ListPaperQuestionsByPaperID
 	body := make([]string, 0, len(qs)*3)
 	answers := make([]string, 0, len(qs))
 	for _, q := range qs {
-		parts := parseQuestionParts(q.Parts)
+		parts := applyPartScoresOverride(parseQuestionParts(q.Parts), parsePartScoreOverrideMap(q.PartScoresOverride))
 		sOpts := parseStructuredOptions(q.StructuredOptions)
 		oLines := parseStringSlice(q.OptionsJson)
 		body = append(body, strings.TrimRight(fmt.Sprintf(`\paragraph{%s} %s`, esc(q.No), strings.TrimSpace(q.StemLatex)), " \t"))

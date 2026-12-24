@@ -135,6 +135,14 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		}
 
 		rows := ReconcileGrades(in.merged, activeStandards)
+
+		// Phase 1 (Table #9 question_results, COLLATE "C" ASC): lock ALL existing rows BEFORE
+		// touching Table #10 paper_items (ensureAutoDraftPaperTx), Table #11 users, or Table #12 mistakes!
+		prevRows, err := q.LockQuestionResultsBySubmissionID(ctx, s.ID)
+		if err != nil {
+			return err
+		}
+
 		pqByNorm := make(map[string]sqlcgen.ListPaperQuestionsByPaperIDRow, len(formalPQs))
 		for _, pq := range formalPQs {
 			pqByNorm[NormalizeQuestionNo(pq.No)] = pq
@@ -144,13 +152,6 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			if err != nil {
 				return err
 			}
-		}
-
-		// Phase 1 (Table #9 question_results, COLLATE "C" ASC): lock ALL existing rows BEFORE any mutation,
-		// and finish ALL question_results upserts/deletes BEFORE touching Table #12 users / #13 mistakes!
-		prevRows, err := q.LockQuestionResultsBySubmissionID(ctx, s.ID)
-		if err != nil {
-			return err
 		}
 		prevByNorm := make(map[string]sqlcgen.QuestionResult, len(prevRows))
 		prevResultIDs := make([]string, 0, len(prevRows))

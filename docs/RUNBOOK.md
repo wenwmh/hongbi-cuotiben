@@ -33,7 +33,7 @@ openssl rand -hex 32   # 填入 KEY_ENCRYPTION_KEY
 | `KEY_ENCRYPTION_KEY` | **64 位 hex（32 字节）**，AES-256-GCM 加密落库模型密钥（升级时必须保持不变） | `openssl rand -hex 32` |
 | `BOOTSTRAP_ADMIN_USERNAME` / `BOOTSTRAP_ADMIN_PASSWORD` | 首次启动自动引导管理员（密码 12–256 位）；已有可用管理员时自动忽略 | `admin` / 强随机密码 |
 | `GO_PORT` / `WEB_PORT` | `hongbi-core` 与 `web` 在宿主机回环网卡暴露端口 | 默认 `8083` / `8080` |
-| `PY_TOOLS_UDS` / `PY_TOOLS_URL` | `hongbi-core` 访问 `py-tools` 的 UDS 路径（优先）或 HTTP 回退地址 | Compose 默认 `/run/py-tools/py.sock` |
+| `PY_TOOLS_UDS` / `PY_TOOLS_URL` | 留空 `PY_TOOLS_UDS` 时直连 `PY_TOOLS_URL`（本地开发推荐）；非空时强制走 UDS（不自动回退 HTTP，Compose 默认注入 `/run/py-tools/py.sock`） | 本机：`PY_TOOLS_URL=http://127.0.0.1:8010`；Compose：`/run/py-tools/py.sock` |
 | `RIVER_WORKERS_ENABLED` / `RIVER_DEFAULT_CONCURRENCY` / `RIVER_ANCHOR_CONCURRENCY` | 内置 River 队列开关与并发槽位（默认启用，`default=3`、`anchor=2`） | `true` / `3` / `2` |
 | `STORAGE_ROOT` / `STORAGE_S3_*` | 本地文件存储根目录（容器内 `/app/data`）或可选 S3/MinIO/R2 | 留空 `STORAGE_S3_BUCKET` 使用本地存储 |
 | `PUBLIC_ORIGIN` | 浏览器访问的精确 Origin（严格同源校验） | 本地：`http://localhost:8080`；生产：`https://your-domain.example` |
@@ -112,21 +112,19 @@ docker run --rm -v "$PWD/backend-go/deploy/Caddyfile.prod:/etc/caddy/Caddyfile:r
 
 ## 5. 本地开发启动
 
-本地热迭代仅需 PostgreSQL 16（含 `pgvector`）与 `py-tools`（无需 Redis）：
+本地热迭代仅需 PostgreSQL 16（含 `pgvector`）与 `py-tools`（无需 Redis）。请先复制 `.env.example` 为 `.env`，保持 `PY_TOOLS_UDS` 与 `HONGBI_WORK_DIR` 处于注释状态（让本地直连 `127.0.0.1:8010` 并使用系统临时目录），并将 `PUBLIC_ORIGIN` 设为 `http://127.0.0.1:5173`、`COOKIE_SECURE=false`：
 
 ```bash
 # 终端 1：启动 Python 工具服务（默认 8010）
 (cd services/py-tools && uv sync && uv run uvicorn app:app --host 127.0.0.1 --port 8010)
 
-# 终端 2：启动 Go 后端核心（自动迁移 + River Worker + HTTP/SSE，默认 8083）
-(cd backend-go && go run ./cmd/hongbi-core)
+# 终端 2：显式导入 .env 后启动 Go 后端核心（hongbi-core 仅读取进程环境变量，不自动加载 .env）
+(set -a && source .env && set +a && cd backend-go && go run ./cmd/hongbi-core)
 
 # 终端 3：启动前端热重载（默认 5173，自动代理 /api -> http://127.0.0.1:8083）
 pnpm install --frozen-lockfile
 pnpm dev:web
 ```
-
-> 本地 Vite 开发模式请将 `.env` 中的 `PUBLIC_ORIGIN` 设为 `http://127.0.0.1:5173`，`COOKIE_SECURE=false`。
 
 ---
 

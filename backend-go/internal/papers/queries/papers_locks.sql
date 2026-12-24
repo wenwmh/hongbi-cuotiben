@@ -1,5 +1,5 @@
--- Global lock order (COLLATE "C"):
--- batches -> papers -> questions -> assignments -> submissions -> paper_items -> paper_questions -> mistakes
+-- Global 12-table lock order (COLLATE "C"):
+-- prompt_templates -> batches -> papers -> questions -> classes -> assignments -> submissions -> assignment_submissions -> question_results -> paper_items -> users -> mistakes
 
 -- name: LockPromptTemplateByID :one
 SELECT id, owner_id, scope
@@ -116,7 +116,7 @@ FOR UPDATE;
 -- name: LockPaperQuestionsByPaper :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override,
+  pi.part_scores_override, pi.rubric_override, pi.updated_at AS item_updated_at,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
@@ -134,7 +134,7 @@ FOR UPDATE OF pi;
 -- name: LockPaperQuestionsByIDs :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override,
+  pi.part_scores_override, pi.rubric_override, pi.updated_at AS item_updated_at,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,

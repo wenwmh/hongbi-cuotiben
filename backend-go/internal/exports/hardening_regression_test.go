@@ -236,7 +236,7 @@ func parseCaddyGoMatchers(t *testing.T, caddyText string) func(method, path stri
 		rules = append(rules, r)
 	}
 	if len(rules) == 0 {
-		t.Fatalf("no named matchers parsed from Caddyfile.m1-canary")
+		t.Fatalf("no named matchers parsed from Caddyfile.prod")
 	}
 	return func(method, path string) bool {
 		for _, r := range rules {

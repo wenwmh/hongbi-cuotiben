@@ -158,33 +158,33 @@ type PaperQuestion struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
 	MaxScore          float64
 	StemLatex         string
 	OptionsJson       []byte
-	StructuredOptions []byte
-	OptionLayout      string
-	Parts             []byte
 	AnswerLatex       string
 	AnalysisLatex     string
-	AnswerSource      string
-	FigureKind        string
-	DiagramSpec       []byte
 	FigureSvg         *string
 	FigureTikz        *string
 	FigureCaption     *string
-	FigureImageKey    *string
-	FigureMode        string
 	KnowledgePoints   []byte
-	Rubric            []byte
 	NormalizedText    string
 	Embedding         *pgvector.Vector
-	EmbeddingSpace    string
 	CreatedAt         time.Time
 	UpdatedAt         interface{}
+	EmbeddingSpace    string
+	Rubric            []byte
+	FigureImageKey    *string
+	FigureMode        string
+	QuestionID        string
+	StructuredOptions []byte
+	OptionLayout      string
+	Parts             []byte
+	AnswerSource      string
+	FigureKind        string
+	DiagramSpec       []byte
 }
 
 type PromptTemplate struct {

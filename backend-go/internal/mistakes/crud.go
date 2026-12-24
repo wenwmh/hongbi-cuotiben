@@ -201,8 +201,8 @@ func (s *Service) editMistakeTx(ctx context.Context, actor Actor, mid string, re
 		defer func() { _ = tx.Rollback(ctx) }()
 		qtx := s.q.WithTx(tx)
 
-		// Strict global eight-table lock order: lock paper_questions (table 7, FOR KEY SHARE)
-		// BEFORE locking mistakes (table 8, FOR UPDATE) to prevent implicit FK deadlock cycles.
+		// Strict global 12-table lock order: lock paper_items (table #10, FOR KEY SHARE)
+		// BEFORE locking mistakes (table #12, FOR UPDATE) to prevent implicit FK deadlock cycles.
 		var origPQ *sqlcgen.LockPaperQuestionKeyShareByIDRow
 		if setPQ && valPQ != nil {
 			pq, err := qtx.LockPaperQuestionKeyShareByID(ctx, *valPQ)
@@ -293,6 +293,18 @@ func (s *Service) editMistakeTx(ctx context.Context, actor Actor, mid string, re
 		}
 		if setPQ {
 			pqID = valPQ
+			if origPQ != nil {
+				if old != nil && old.ResultQuestionID != nil && *old.ResultQuestionID != "" && *old.ResultQuestionID != origPQ.QuestionID {
+					return mistakeRow{}, errConflict("该错题已关联历史考试母题，不可跨母题改绑")
+				}
+				boundQID := origPQ.QuestionID
+				qID = &boundQID
+			} else if old == nil || old.QuestionResultID == nil || old.ResultQuestionID == nil || *old.ResultQuestionID == "" {
+				qID = nil
+			} else {
+				histQID := *old.ResultQuestionID
+				qID = &histQID
+			}
 		}
 		if origPQ != nil {
 			stem = origPQ.StemLatex

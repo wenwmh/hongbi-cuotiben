@@ -30,10 +30,11 @@ func TestMain(m *testing.M) {
 }
 
 type paperFixture struct {
-	t      *testing.T
-	pg     *testpg.Harness
-	store  *storage.LocalFS
-	server *httpx.Server
+	t       *testing.T
+	pg      *testpg.Harness
+	dataDir string
+	store   *storage.LocalFS
+	server  *httpx.Server
 }
 
 func newPaperFixture(t *testing.T) *paperFixture {
@@ -65,7 +66,7 @@ func newPaperFixture(t *testing.T) *paperFixture {
 		t.Fatalf("NewServer: %v", err)
 	}
 	t.Cleanup(func() { httpx.CloseM2CHubs(srv) })
-	return &paperFixture{t: t, pg: pg, store: store, server: srv}
+	return &paperFixture{t: t, pg: pg, dataDir: dir, store: store, server: srv}
 }
 
 func (f *paperFixture) seedUser(id, username, role, password string) {

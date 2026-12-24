@@ -190,7 +190,7 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 			continue
 		}
 		if strings.Contains(trimmed, "api:8082") {
-			t.Fatalf("Caddyfile.m3-full contains active legacy TS upstream line: %s", trimmed)
+			t.Fatalf("Caddyfile.prod contains active legacy TS upstream line: %s", trimmed)
 		}
 		activeLines = append(activeLines, line)
 	}
@@ -200,7 +200,7 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 	reSSEMatcher := regexp.MustCompile(`(?m)^\s*@go_sse\s*\{\n((?:.|\n)*?)^\s*\}`)
 	sseMatch := reSSEMatcher.FindStringSubmatch(activeText)
 	if len(sseMatch) < 2 {
-		t.Fatal("Caddyfile.m3-full missing @go_sse named matcher block")
+		t.Fatal("Caddyfile.prod missing @go_sse named matcher block")
 	}
 	var sseRegex *regexp.Regexp
 	sseMethods := make(map[string]bool)
@@ -227,17 +227,17 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 	if len(sseHandle) < 2 || !strings.Contains(sseHandle[1], "flush_interval -1") ||
 		!strings.Contains(sseHandle[1], "read_timeout 0") ||
 		!strings.Contains(sseHandle[1], "{$GO_API_UPSTREAM:hongbi-core:8083}") {
-		t.Fatalf("Caddyfile.m3-full handle @go_sse missing zero-buffer or read_timeout 0 settings")
+		t.Fatalf("Caddyfile.prod handle @go_sse missing zero-buffer or read_timeout 0 settings")
 	}
 
 	reAPIHandle := regexp.MustCompile(`(?s)handle\s+/api/\*\s*\{(.*?)\n\t\}`)
 	apiHandle := reAPIHandle.FindStringSubmatch(activeText)
 	if len(apiHandle) < 2 || !strings.Contains(apiHandle[1], "flush_interval -1") ||
 		!strings.Contains(apiHandle[1], "{$GO_API_UPSTREAM:hongbi-core:8083}") {
-		t.Fatalf("Caddyfile.m3-full handle /api/* missing Go upstream or flush_interval -1")
+		t.Fatalf("Caddyfile.prod handle /api/* missing Go upstream or flush_interval -1")
 	}
 	if !strings.Contains(activeText, "max_size 76MB") {
-		t.Fatal("Caddyfile.m3-full missing max_size 76MB request_body limit")
+		t.Fatal("Caddyfile.prod missing max_size 76MB request_body limit")
 	}
 
 	// Verify 1:1 parity across all 186 registered routes: every route hits /api/* Go upstream,
@@ -246,7 +246,7 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 	var sseMatched []string
 	for _, rt := range routes {
 		if !strings.HasPrefix(rt.route, "/api/") {
-			t.Errorf("registered route %s %s does not live under /api/* in Caddyfile.m3-full", rt.method, rt.route)
+			t.Errorf("registered route %s %s does not live under /api/* in Caddyfile.prod", rt.method, rt.route)
 		}
 		sample := strings.ReplaceAll(rt.route, "{index}", "0")
 		sample = reParam.ReplaceAllString(sample, "id123")
@@ -258,6 +258,6 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 	sort.Strings(sseMatched)
 	wantSSE := []string{"GET /api/batches/{id}/events", "GET /api/papers/{id}/events"}
 	if strings.Join(sseMatched, ",") != strings.Join(wantSSE, ",") {
-		t.Fatalf("Caddyfile.m3-full @go_sse matched %v, want exact %v", sseMatched, wantSSE)
+		t.Fatalf("Caddyfile.prod @go_sse matched %v, want exact %v", sseMatched, wantSSE)
 	}
 }

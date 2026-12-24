@@ -71,18 +71,23 @@ curl -s http://127.0.0.1:8080/api/health
 ### 2. 本地开发与测试
 
 ```bash
-# 启动 Python 工具服务（默认 8010 或指定 HONGBI_PY_UDS）
+# 1. 复制环境变量并填写本地配置（PUBLIC_ORIGIN=http://127.0.0.1:5173，保持 PY_TOOLS_UDS 注释走本地 HTTP）
+cp .env.example .env
+
+# 2. 启动 Python 工具服务（默认监听 127.0.0.1:8010）
 (cd services/py-tools && uv sync && uv run uvicorn app:app --host 127.0.0.1 --port 8010)
 
-# 启动 Go 后端核心（内置自动迁移 + River 队列 + HTTP/SSE，默认 8083）
-(cd backend-go && go run ./cmd/hongbi-core)
+# 3. 导出 .env 后启动 Go 后端核心（hongbi-core 不自动读取 .env；启动内置迁移 + River 队列 + HTTP/SSE，默认 8083）
+(set -a && source .env && set +a && cd backend-go && go run ./cmd/hongbi-core)
 
-# 启动前端热重载（默认 5173，自动代理 /api -> http://127.0.0.1:8083）
+# 4. 启动前端热重载（默认 5173，自动代理 /api -> http://127.0.0.1:8083）
 pnpm install --frozen-lockfile
 pnpm dev:web
 
-# 运行全栈验证
-(cd backend-go && go vet ./... && go test -race ./...)
+# 运行全栈验证（真实 PG16 零跳过 -race + 离线 OpenAPI 契约 + 前端/Schema + py-tools）
+(cd backend-go && go vet ./... && go test ./internal/httpx -run TestOpenAPI && \
+  TEST_DATABASE_URL="postgres://hongbi:pass@127.0.0.1:5432/postgres?sslmode=disable" \
+  REQUIRE_PG_TESTS=1 go test -race -count=1 -timeout 300s ./...)
 pnpm typecheck && pnpm test && pnpm build
 (cd services/py-tools && uv run pytest)
 ```

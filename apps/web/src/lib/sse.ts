@@ -342,7 +342,9 @@ export function usePaperEvents(paperId: string | undefined) {
         prev.status !== snap.status ||
         prev.updatedAt !== snap.updatedAt;
 
-      queryClient.setQueryData<PaperDetail>(paperKey, (cur) => (cur ? { ...cur, ...snap } : cur));
+      queryClient.setQueryData<PaperDetail>(paperKey, (cur) =>
+        cur ? { ...cur, ...snap, fullLatex: snap.fullLatex || cur.fullLatex } : cur,
+      );
       queryClient.setQueryData<Paper[]>(['papers'], (list) =>
         list?.map((p) => (p.id === paperId ? { ...p, ...snap } : p)),
       );

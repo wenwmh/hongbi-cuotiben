@@ -421,7 +421,7 @@ func (q *Queries) LockPaperItemsByPaper(ctx context.Context, arg LockPaperItemsB
 const lockPaperQuestionsByIDs = `-- name: LockPaperQuestionsByIDs :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override,
+  pi.part_scores_override, pi.rubric_override, pi.updated_at AS item_updated_at,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
@@ -446,6 +446,8 @@ type LockPaperQuestionsByIDsRow struct {
 	Kind               string
 	MaxScore           float64
 	PartScoresOverride []byte
+	RubricOverride     []byte
+	ItemUpdatedAt      time.Time
 	StemLatex          string
 	OptionsJson        []byte
 	StructuredOptions  []byte
@@ -489,6 +491,8 @@ func (q *Queries) LockPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 			&i.Kind,
 			&i.MaxScore,
 			&i.PartScoresOverride,
+			&i.RubricOverride,
+			&i.ItemUpdatedAt,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
@@ -525,7 +529,7 @@ func (q *Queries) LockPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 const lockPaperQuestionsByPaper = `-- name: LockPaperQuestionsByPaper :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override,
+  pi.part_scores_override, pi.rubric_override, pi.updated_at AS item_updated_at,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
@@ -556,6 +560,8 @@ type LockPaperQuestionsByPaperRow struct {
 	Kind               string
 	MaxScore           float64
 	PartScoresOverride []byte
+	RubricOverride     []byte
+	ItemUpdatedAt      time.Time
 	StemLatex          string
 	OptionsJson        []byte
 	StructuredOptions  []byte
@@ -599,6 +605,8 @@ func (q *Queries) LockPaperQuestionsByPaper(ctx context.Context, arg LockPaperQu
 			&i.Kind,
 			&i.MaxScore,
 			&i.PartScoresOverride,
+			&i.RubricOverride,
+			&i.ItemUpdatedAt,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
@@ -799,8 +807,8 @@ type LockPromptTemplateByIDRow struct {
 	Scope   string
 }
 
-// Global lock order (COLLATE "C"):
-// batches -> papers -> questions -> assignments -> submissions -> paper_items -> paper_questions -> mistakes
+// Global 12-table lock order (COLLATE "C"):
+// prompt_templates -> batches -> papers -> questions -> classes -> assignments -> submissions -> assignment_submissions -> question_results -> paper_items -> users -> mistakes
 func (q *Queries) LockPromptTemplateByID(ctx context.Context, id string) (LockPromptTemplateByIDRow, error) {
 	row := q.db.QueryRow(ctx, lockPromptTemplateByID, id)
 	var i LockPromptTemplateByIDRow

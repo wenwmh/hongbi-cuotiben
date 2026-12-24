@@ -140,3 +140,82 @@ func TestMistakesOwnerIsolationNonNullPartsAndHeadMimeGuards(t *testing.T) {
 		t.Fatalf("shared JSONB option figure was wrongly deleted on mistake delete: %v", err)
 	}
 }
+
+// TestMistakesPaperQuestionBindRebindUnbindSyncsQuestionID verifies R2 P1-2:
+// binding, rebinding, and unbinding paperQuestionId keeps mistakes.question_id synchronized
+// so attachSources & GetMistakeOverview never wipe paperQuestionId to null or mix old/new question fields.
+func TestMistakesPaperQuestionBindRebindUnbindSyncsQuestionID(t *testing.T) {
+	f := newMistakeFixture(t)
+	f.seedUser("t1", "t_bind", "teacher", "StrongPass!1234")
+	tCookie := f.login("t_bind", "StrongPass!1234")
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+
+	stmts := []string{
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, status, created_at, updated_at)
+		 VALUES ('p-bind', 't1', '绑定测试卷', '数学', '[]'::jsonb, '[]'::jsonb, 'done', $1, $1)`,
+		`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, parts, answer_latex, analysis_latex, created_at, updated_at) VALUES
+		 ('q-a', 't1', 'verified', '数学', 'written', 10, '母题A题干', '[{"id":"pa","partNo":"(1)","maxScore":4,"stemLatex":"A小问"}]'::jsonb, 'A答', 'A解', $1, $1),
+		 ('q-b', 't1', 'verified', '数学', 'written', 12, '母题B题干', '[{"id":"pb","partNo":"(1)","maxScore":6,"stemLatex":"B小问"}]'::jsonb, 'B答', 'B解', $1, $1)`,
+		`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, created_at, updated_at) VALUES
+		 ('pq-a', 'p-bind', 'q-a', 't1', 0, '1', 10, NULL, $1, $1),
+		 ('pq-b', 'p-bind', 'q-b', 't1', 1, '2', 15, '{"pb":9}'::jsonb, $1, $1)`,
+		`INSERT INTO batches (id, owner_id, paper_id, title, created_at) VALUES ('b-bind', 't1', 'p-bind', '批次B', $1)`,
+		`INSERT INTO submissions (id, batch_id, label, source_files, status, created_at, updated_at) VALUES ('s-bind', 'b-bind', '学生', '[]'::jsonb, 'done', $1, $1)`,
+		`INSERT INTO question_results (id, submission_id, paper_question_id, question_id, order_index, question_no, page, verdict, score, max_score, status, updated_at)
+		 VALUES ('qr-pinned', 's-bind', 'pq-a', 'q-a', 0, '1', 1, 'wrong', 0, 10, 'ok', $1)`,
+		`INSERT INTO mistakes (id, owner_id, question_result_id, paper_question_id, question_id, title, stem_latex, analysis_latex, figure_mode, created_at, updated_at)
+		 VALUES ('m-pinned', 't1', 'qr-pinned', 'pq-a', 'q-a', '历史绑定错题', '母题A题干', 'A解', 'auto', $1, $1)`,
+	}
+	for i, s := range stmts {
+		if _, err := f.pg.Pool.Exec(ctx, s, now); err != nil {
+			t.Fatalf("seed step %d failed: %v", i, err)
+		}
+	}
+
+	// 1. POST manual mistake bound to pq-a -> mistakes.question_id MUST be set to 'q-a'
+	recCreate := f.doJSON(http.MethodPost, "/mistakes", map[string]any{
+		"title":           "手录绑定错题",
+		"stemLatex":       "手录占位",
+		"paperQuestionId": "pq-a",
+	}, tCookie)
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("POST /mistakes failed: %d %s", recCreate.Code, recCreate.Body.String())
+	}
+	var created mistakes.MistakeView
+	_ = json.Unmarshal(recCreate.Body.Bytes(), &created)
+	if created.PaperQuestionID == nil || *created.PaperQuestionID != "pq-a" || created.QuestionID == nil || *created.QuestionID != "q-a" {
+		t.Fatalf("expected created mistake bound to pq-a/q-a, got pq=%v q=%v", created.PaperQuestionID, created.QuestionID)
+	}
+
+	// 2. PATCH manual mistake rebinding pq-a -> pq-b -> MUST update question_id='q-b', keep paperQuestionId='pq-b', and apply part_scores_override (9)!
+	recRebind := f.doJSON(http.MethodPatch, "/mistakes/"+created.ID, map[string]any{"paperQuestionId": "pq-b"}, tCookie)
+	if recRebind.Code != http.StatusOK {
+		t.Fatalf("PATCH rebind failed: %d %s", recRebind.Code, recRebind.Body.String())
+	}
+	var rebound mistakes.MistakeView
+	_ = json.Unmarshal(recRebind.Body.Bytes(), &rebound)
+	if rebound.PaperQuestionID == nil || *rebound.PaperQuestionID != "pq-b" || rebound.QuestionID == nil || *rebound.QuestionID != "q-b" {
+		t.Fatalf("rebound mistake lost paperQuestionId or questionId: pq=%v q=%v", rebound.PaperQuestionID, rebound.QuestionID)
+	}
+	if rebound.StemLatex != "母题B题干" || !strings.Contains(string(rebound.Parts), `"maxScore":9`) {
+		t.Fatalf("rebound mistake mixed old/new fields or missed part_scores_override: stem=%q parts=%s", rebound.StemLatex, string(rebound.Parts))
+	}
+
+	// 3. PATCH manual mistake unbinding paperQuestionId=null -> clears question_id=NULL too
+	recUnbind := f.doJSON(http.MethodPatch, "/mistakes/"+created.ID, map[string]any{"paperQuestionId": nil}, tCookie)
+	if recUnbind.Code != http.StatusOK {
+		t.Fatalf("PATCH unbind failed: %d %s", recUnbind.Code, recUnbind.Body.String())
+	}
+	var dbQID *string
+	_ = f.pg.Pool.QueryRow(ctx, `SELECT question_id FROM mistakes WHERE id = $1`, created.ID).Scan(&dbQID)
+	if dbQID != nil {
+		t.Fatalf("expected unbind to clear mistakes.question_id, got %v", *dbQID)
+	}
+
+	// 4. PATCH exam-graded mistake pinned to qr.question_id='q-a' trying to cross-rebind to pq-b ('q-b') -> 409 Conflict!
+	rec409 := f.doJSON(http.MethodPatch, "/mistakes/m-pinned", map[string]any{"paperQuestionId": "pq-b"}, tCookie)
+	if rec409.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on cross-question rebind of exam mistake, got %d %s", rec409.Code, rec409.Body.String())
+	}
+}

@@ -80,7 +80,8 @@ RETURNING *;
 -- name: GetPaperQuestionByID :one
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,
@@ -94,7 +95,8 @@ WHERE pi.id = $1;
 -- name: ListPaperQuestionsByPaperID :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,
@@ -109,7 +111,8 @@ ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC;
 -- name: ListPaperQuestionsByPaperIDs :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,

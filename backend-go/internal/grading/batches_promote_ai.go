@@ -27,7 +27,7 @@ func (s *Service) promoteExtractWithAiTx(
 		defer func() { _ = tx.Rollback(ctx) }()
 		qtx := s.q.WithTx(tx)
 
-		// Global lock order: batches -> papers -> questions -> submissions -> question_results -> paper_items -> paper_questions -> users -> mistakes
+		// Global 12-table lock order: batches -> papers -> questions -> submissions -> question_results -> paper_items -> users -> mistakes
 		liveBatch, err := qtx.LockBatchByID(ctx, batchID)
 		if err != nil {
 			return nil, errConflict("批次不存在")

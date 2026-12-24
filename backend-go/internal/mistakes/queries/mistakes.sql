@@ -17,16 +17,18 @@ WHERE id = $1;
 
 -- name: LockMistakeByID :one
 SELECT
-  id, owner_id, question_result_id, paper_question_id, question_id,
-  title, stem_latex, student_wrong_latex, analysis_latex,
-  figure_svg, figure_image_key, figure_mode, topic_ids,
-  favorite, mastered, corrections, similar_items,
-  attempt_count, history_result_ids, normalized_text,
-  (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM mistakes
-WHERE id = $1
-FOR UPDATE;
+  m.id, m.owner_id, m.question_result_id, m.paper_question_id, m.question_id,
+  m.title, m.stem_latex, m.student_wrong_latex, m.analysis_latex,
+  m.figure_svg, m.figure_image_key, m.figure_mode, m.topic_ids,
+  m.favorite, m.mastered, m.corrections, m.similar_items,
+  m.attempt_count, m.history_result_ids, m.normalized_text,
+  (m.embedding IS NOT NULL)::boolean AS has_embedding,
+  m.embedding_space, m.created_at, m.updated_at,
+  qr.question_id AS result_question_id
+FROM mistakes m
+LEFT JOIN question_results qr ON qr.id = m.question_result_id
+WHERE m.id = $1
+FOR UPDATE OF m;
 
 -- name: LockMistakesByIDs :many
 SELECT
@@ -57,7 +59,8 @@ WHERE id = $1;
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, q.stem_latex, q.analysis_latex,
   q.figure_svg, q.figure_image_key, q.figure_mode, q.knowledge_points,
-  q.parts, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.options_json, q.structured_options, q.option_layout,
   q.figure_kind, q.answer_source
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
@@ -67,7 +70,8 @@ WHERE pi.id = $1;
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, q.stem_latex, q.analysis_latex,
   q.figure_svg, q.figure_image_key, q.figure_mode, q.knowledge_points,
-  q.parts, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.options_json, q.structured_options, q.option_layout,
   q.figure_kind, q.answer_source
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
@@ -236,7 +240,8 @@ WHERE id = ANY($1::text[]);
 -- name: ListPaperQuestionsByIDs :many
 SELECT
   pi.id, pi.owner_id, pi.question_id, q.stem_latex, q.analysis_latex, q.figure_svg, q.figure_image_key, q.figure_mode,
-  q.parts, q.options_json, q.structured_options, q.option_layout, q.figure_kind, q.answer_source, q.normalized_text
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.options_json, q.structured_options, q.option_layout, q.figure_kind, q.answer_source, q.normalized_text
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.id = ANY($1::text[]);
