@@ -278,11 +278,13 @@ func TestEvalDeterministicParitySuite(t *testing.T) {
 			SubmissionID: "parity-1", Split: "dev",
 			Questions: []EvalTruthQuestion{
 				{No: "19", VerdictTruth: "partial", EarnedTruth: 4, MaxScore: 6, StudentAnswerTruth: "x=2", MustReview: false},
+				{No: "20", VerdictTruth: "partial", EarnedTruth: 4, MaxScore: 10, StudentAnswerTruth: merged.StudentAnswerLatex, MustReview: true},
 				{No: "21", VerdictTruth: "partial", EarnedTruth: 8, MaxScore: 10, StudentAnswerTruth: folded.StudentAnswerLatex, MustReview: false},
 			},
 		},
 		Predictions: []EvalPrediction{
 			{GradedQuestion: gradeRes[0], PrimaryStatus: primaryStatus},
+			{GradedQuestion: merged, PrimaryStatus: merged.Status},
 			{GradedQuestion: folded, PrimaryStatus: "ok"},
 		},
 		DurationMs: 200,
@@ -290,7 +292,13 @@ func TestEvalDeterministicParitySuite(t *testing.T) {
 	if evalOut.Metrics.RecheckCaughtErrors != 1 || evalOut.Metrics.TotalInputTokens != 450 || evalOut.Metrics.TotalCostUsd != 0.006 {
 		t.Fatalf("parity eval metrics mismatch: %+v", evalOut.Metrics)
 	}
-	if evalOut.Outcome["parity-1/21"] != "ok" {
-		t.Fatalf("folded composite question should be ok, got %+v", evalOut.Outcome)
+	if evalOut.Metrics.QuestionRecall == nil || *evalOut.Metrics.QuestionRecall != 1.0 {
+		t.Fatalf("questionRecall = %v, want 1.0", evalOut.Metrics.QuestionRecall)
+	}
+	if evalOut.Metrics.MustReviewRecall == nil || *evalOut.Metrics.MustReviewRecall != 1.0 {
+		t.Fatalf("mustReviewRecall for cross-window conflict Q20 = %v, want 1.0", evalOut.Metrics.MustReviewRecall)
+	}
+	if evalOut.Outcome["parity-1/20"] != "ok" || evalOut.Outcome["parity-1/21"] != "ok" {
+		t.Fatalf("expected Q20 (cross-window) and Q21 (folded) ok, got %+v", evalOut.Outcome)
 	}
 }

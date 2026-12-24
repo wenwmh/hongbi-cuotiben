@@ -266,19 +266,32 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		}
 	}
 
-	// Unified graceful teardown: close M2-C SSE hubs first so long-lived /events streams exit immediately,
-	// then drain HTTP and River workers, and finally cancel runCtx for PG LISTEN bus.
+	// Unified graceful teardown with independent budgets so slow HTTP AI handlers never starve
+	// River worker draining or cut off terminal failure DB writes before pool.Close():
+	// 1. Close M2-C SSE hubs immediately so long-lived /events streams exit;
+	// 2. Drain HTTP server (10s budget);
+	// 3. Drain River workers gracefully (15s budget), falling back to StopAndCancel (5s) if still busy;
+	// 4. Cancel runCtx for PG LISTEN bus only after River workers have stopped.
 	httpx.CloseM2CHubs(apiServer)
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
 
 	var shutdownErr error
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+	httpShutdownCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := httpServer.Shutdown(httpShutdownCtx); err != nil {
 		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("http shutdown: %w", err))
 	}
-	if err := qMgr.Stop(shutdownCtx); err != nil {
-		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("river stop: %w", err))
+	httpCancel()
+
+	riverStopCtx, riverCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if err := qMgr.Stop(riverStopCtx); err != nil {
+		logger.Warn("river graceful stop timed out, issuing StopAndCancel to let workers flush cleanup", "err", err)
+		hardCtx, hardCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if hardErr := qMgr.Client.StopAndCancel(hardCtx); hardErr != nil {
+			shutdownErr = errors.Join(shutdownErr, fmt.Errorf("river stop: %w", err), fmt.Errorf("river stop-and-cancel: %w", hardErr))
+		}
+		hardCancel()
 	}
+	riverCancel()
+
 	cancelRun()
 	select {
 	case <-notifyErrCh:

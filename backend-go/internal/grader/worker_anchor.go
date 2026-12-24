@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
@@ -28,9 +28,11 @@ func (w *SolveAnchorWorker) Work(ctx context.Context, job *river.Job[queue.Solve
 	if w.Deps == nil || w.Deps.Pool == nil {
 		return errors.New("solve_anchor worker dependencies not configured")
 	}
-	err := w.RunAnchor(ctx, job.Args)
-	if err != nil {
-		return river.JobCancel(err)
+	if err := w.RunAnchor(ctx, job.Args); err != nil {
+		if isTerminalHandled(err) {
+			return river.JobCancel(err)
+		}
+		return err
 	}
 	return nil
 }
@@ -52,7 +54,14 @@ func (w *SolveAnchorWorker) RunAnchor(ctx context.Context, args queue.SolveAncho
 		return nil
 	}
 	sub, err := q.GetSubmissionByID(ctx, args.SubmissionID)
-	if err != nil || sub.BatchID != batch.ID {
+	if err != nil {
+		if db.IsNotFound(err) {
+			_ = FailSolveAnchorTx(ctx, w.Deps.Pool, batch.ID, args.Token, "源答卷不存在，无法生成草稿标准")
+			return nil
+		}
+		return err
+	}
+	if sub.BatchID != batch.ID {
 		_ = FailSolveAnchorTx(ctx, w.Deps.Pool, batch.ID, args.Token, "源答卷不存在，无法生成草稿标准")
 		return nil
 	}
@@ -100,6 +109,7 @@ func ExecuteSolveAnchor(
 
 	solveCtx, cancelSolve := context.WithCancel(ctx)
 	defer cancelSolve()
+	var leaseLost atomic.Bool
 
 	hbInterval := deps.SolveHeartbeatInterval
 	if hbInterval <= 0 {
@@ -127,6 +137,7 @@ func ExecuteSolveAnchor(
 				return
 			case <-t.C:
 				if !renewSolveLease(solveCtx, deps.Pool, batch.ID, token) {
+					leaseLost.Store(true)
 					cancelSolve()
 					return
 				}
@@ -135,19 +146,31 @@ func ExecuteSolveAnchor(
 	}()
 	defer stopHeartbeat()
 
-	pages, pageKeys, err := loadSolveAnchorPages(solveCtx, deps, batch, sub, preRendered)
+	pages, pageKeys, tempWritten, err := loadSolveAnchorPages(solveCtx, deps, batch, sub, preRendered)
+	defer func() {
+		if len(tempWritten) > 0 && deps.Store != nil {
+			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			for _, k := range tempWritten {
+				_ = deps.Store.Delete(cCtx, k)
+			}
+		}
+	}()
 	if err != nil {
 		stopHeartbeat()
-		return handleSolveAnchorErr(deps.Pool, batch.ID, token, err)
+		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err)
 	}
-	if solveCtx.Err() != nil {
+	if leaseLost.Load() {
 		return "superseded", nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 
 	modelCfg, err := ResolveModelConfig(solveCtx, q, deps.Box, batch.OwnerID, derefStr(batch.ProviderID), "grade", true)
 	if err != nil {
 		stopHeartbeat()
-		return handleSolveAnchorErr(deps.Pool, batch.ID, token, err)
+		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err)
 	}
 	promptBody := ResolveGradePromptBody(solveCtx, q, batch.OwnerID, batch.PromptTemplateID)
 	tools, execTool := agent.BuildPyToolsSet(agent.PyToolsBridgeConfig{
@@ -160,7 +183,7 @@ func ExecuteSolveAnchor(
 		Tools: tools, ExecuteTool: execTool,
 		OnProgress: func(text string) {
 			_ = PublishBatchEvent(solveCtx, deps.Pool, BatchEventPayload{
-				Type: "batch_draft", BatchID: batch.ID, Status: "generating", ProgressText: text,
+				Type: "batch_draft", BatchID: batch.ID, Status: "solving", ProgressText: text,
 			})
 			if progressSink != nil {
 				progressSink(text)
@@ -169,7 +192,7 @@ func ExecuteSolveAnchor(
 	})
 	if err != nil {
 		stopHeartbeat()
-		return handleSolveAnchorErr(deps.Pool, batch.ID, token, err)
+		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err)
 	}
 	if meta != nil && deps.RecordAuxUsage != nil {
 		var cost float64
@@ -203,7 +226,7 @@ func loadSolveAnchorPages(
 	batch sqlcgen.GetBatchByIDRow,
 	sub sqlcgen.GetSubmissionByIDRow,
 	preRendered []agent.PageImage,
-) ([]agent.PageImage, map[int]string, error) {
+) ([]agent.PageImage, map[int]string, []string, error) {
 	pageKeys := make(map[int]string)
 	setID := sub.ID
 	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
@@ -213,7 +236,7 @@ func loadSolveAnchorPages(
 		for _, p := range preRendered {
 			pageKeys[p.Page] = SubmissionPageKey(setID, p.Page, "full")
 		}
-		return preRendered, pageKeys, nil
+		return preRendered, pageKeys, nil, nil
 	}
 	if sub.PageCount > 0 {
 		tryRes := func(res string) ([]agent.PageImage, bool, error) {
@@ -240,26 +263,23 @@ func loadSolveAnchorPages(
 		}
 		pages, overflow, err := tryRes(pref)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if overflow && pref == "full" {
 			pages, overflow, err = tryRes("preview")
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		if overflow || len(pages) == 0 {
-			return nil, nil, errors.New("原卷超出渲染预算")
+			return nil, nil, nil, errors.New("原卷超出渲染预算")
 		}
-		return pages, pageKeys, nil
+		return pages, pageKeys, nil, nil
 	}
 	tmpSet := "anchor-" + sub.ID
 	rendered, written, err := RenderSourcesToSubmissionStore(ctx, deps.PyTools, deps.Store, deps.WorkDir, tmpSet, sub.SourceFiles, deps.Logger)
 	if err != nil {
-		for _, k := range written {
-			_ = deps.Store.Delete(context.Background(), k)
-		}
-		return nil, nil, err
+		return nil, nil, written, err
 	}
 	pages := make([]agent.PageImage, 0, len(rendered))
 	total := 0
@@ -270,125 +290,10 @@ func loadSolveAnchorPages(
 		}
 		total += len(data)
 		if total > SolveDocMaxBytes {
-			return nil, nil, errors.New("原卷超出渲染预算")
+			return nil, nil, written, errors.New("原卷超出渲染预算")
 		}
 		pageKeys[int(rp.PageIndex)] = rp.FullImageKey
 		pages = append(pages, agent.PageImage{Page: int(rp.PageIndex), Data: data, MimeType: "image/jpeg"})
 	}
-	return pages, pageKeys, nil
-}
-
-func renewSolveLease(ctx context.Context, pool *pgxpool.Pool, batchID, token string) bool {
-	renewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	tx, err := pool.Begin(renewCtx)
-	if err != nil {
-		return true
-	}
-	defer func() { _ = tx.Rollback(renewCtx) }()
-	q := sqlcgen.New(tx)
-	live, err := q.LockBatchByID(renewCtx, batchID)
-	if err != nil {
-		return false
-	}
-	if hasFormalPaperRead(renewCtx, q, live.PaperID) {
-		return false
-	}
-	ds := ParseDraftStandard(live.DraftStandard)
-	if ds == nil || ds.Status != "solving" || derefStr(ds.SolvingToken) != token {
-		return false
-	}
-	ts := NextUpdatedAtISO(ds.UpdatedAt)
-	ds.SolvingStartedAt = &ts
-	ds.UpdatedAt = ts
-	if err := q.UpdateBatchDraftStandard(renewCtx, sqlcgen.UpdateBatchDraftStandardParams{
-		ID: batchID, DraftStandard: mustMarshalNoEscape(ds),
-	}); err != nil {
-		return true
-	}
-	_ = tx.Commit(renewCtx)
-	return true
-}
-
-func finalizeSolveAnchorReady(ctx context.Context, pool *pgxpool.Pool, batchID, subID, token string, qs []DraftStandardQuestion) (bool, error) {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := sqlcgen.New(tx)
-	live, err := q.LockBatchByID(ctx, batchID)
-	if err != nil {
-		return false, err
-	}
-	if hasFormalPaperRead(ctx, q, live.PaperID) {
-		return false, nil
-	}
-	ds := ParseDraftStandard(live.DraftStandard)
-	if ds == nil || derefStr(ds.SolvingToken) != token {
-		return false, nil
-	}
-	ts := NextUpdatedAtISO(ds.UpdatedAt)
-	nextDS := DraftStandard{
-		Status: "ready", SourceSubmissionID: &subID, SolvingToken: nil, SolvingOwner: nil,
-		SolvingStartedAt: nil, GeneratedAt: &ts, UpdatedAt: ts, Error: nil, Questions: qs,
-	}
-	if err := q.UpdateBatchDraftStandard(ctx, sqlcgen.UpdateBatchDraftStandardParams{
-		ID: batchID, DraftStandard: mustMarshalNoEscape(nextDS),
-	}); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func handleSolveAnchorErr(pool *pgxpool.Pool, batchID, token string, runErr error) (string, error) {
-	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	safeErr := TruncateRunes(SanitizeDiagnosticText(runErr.Error()), 4000)
-	marked := FailSolveAnchorTx(cleanupCtx, pool, batchID, token, safeErr) == nil
-	if marked {
-		return "", errors.New(safeErr)
-	}
-	return "superseded", nil
-}
-
-// FailSolveAnchorTx marks an active solving draft_standard as failed and notifies waiting workers.
-func FailSolveAnchorTx(ctx context.Context, pool *pgxpool.Pool, batchID, expectedToken, reason string) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := sqlcgen.New(tx)
-	live, err := q.LockBatchByID(ctx, batchID)
-	if err != nil {
-		return err
-	}
-	ds := ParseDraftStandard(live.DraftStandard)
-	if ds == nil || ds.Status != "solving" || derefStr(ds.SolvingToken) != expectedToken {
-		return errors.New("solving token superseded")
-	}
-	safeReason := TruncateRunes(SanitizeDiagnosticText(reason), 4000)
-	ts := NextUpdatedAtISO(ds.UpdatedAt)
-	ds.Status = "failed"
-	ds.SolvingToken = nil
-	ds.SolvingOwner = nil
-	ds.SolvingStartedAt = nil
-	ds.UpdatedAt = ts
-	ds.Error = &safeReason
-	if err := q.UpdateBatchDraftStandard(ctx, sqlcgen.UpdateBatchDraftStandardParams{
-		ID: batchID, DraftStandard: mustMarshalNoEscape(ds),
-	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	_ = PublishBatchEvent(ctx, pool, BatchEventPayload{
-		Type: "batch_draft", BatchID: batchID, Status: "failed", ProgressText: "批次共享标准定锚失败",
-	})
-	return nil
+	return pages, pageKeys, written, nil
 }

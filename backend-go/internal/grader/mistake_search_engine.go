@@ -2,10 +2,10 @@ package grader
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
@@ -147,11 +147,15 @@ func (s *Service) resolveSearchEmbedTarget(ctx context.Context, ownerID string) 
 	u, err := s.q.GetUserByID(ctx, ownerID)
 	mode := "auto"
 	embPref := ""
+	hasPersonalProv := false
 	if err == nil {
 		prefs := parseUserPrefs(u.Prefs)
 		mode = prefs.EmbeddingMode
-		if prefs.EmbeddingProviderID != nil {
-			embPref = *prefs.EmbeddingProviderID
+		if prefs.EmbeddingProviderID != nil && strings.TrimSpace(*prefs.EmbeddingProviderID) != "" {
+			embPref = strings.TrimSpace(*prefs.EmbeddingProviderID)
+		} else if prefs.ProviderID != nil && strings.TrimSpace(*prefs.ProviderID) != "" {
+			embPref = strings.TrimSpace(*prefs.ProviderID)
+			hasPersonalProv = true
 		}
 	}
 	if mode == "off" {
@@ -167,11 +171,24 @@ func (s *Service) resolveSearchEmbedTarget(ctx context.Context, ownerID string) 
 	if err == nil && hasExt {
 		return "external", true
 	}
+	if hasPersonalProv {
+		return "local", false
+	}
+	if embPref != "" {
+		if hasAny, err2 := s.q.HasExternalEmbeddingProvider(ctx, sqlcgen.HasExternalEmbeddingProviderParams{
+			OwnerID: ownerID,
+			Column2: "",
+		}); err2 == nil && hasAny {
+			return "external", true
+		}
+	}
 	return "local", false
 }
 
 func (s *Service) searchMistakesScored(
 	ctx context.Context,
+	actorID string,
+	skipAILimit bool,
 	filter MistakeSearchFilter,
 	rawQ, mode string,
 	limit int,
@@ -179,6 +196,9 @@ func (s *Service) searchMistakesScored(
 	normQ := agent.NormalizeLatexForSearch(rawQ, nil)
 	if normQ == "" {
 		return nil, nil
+	}
+	if actorID == "" {
+		actorID = filter.OwnerID
 	}
 	depth := min(500, max(100, limit*3))
 	if mode == "keyword" {
@@ -207,11 +227,11 @@ func (s *Service) searchMistakesScored(
 	}
 
 	if mode == "rerank" {
-		return s.searchMistakesRerank(ctx, filter, rawQ, normQ, limit)
+		return s.searchMistakesRerank(ctx, actorID, skipAILimit, filter, rawQ, normQ, limit)
 	}
 
-	if usesExternal {
-		if err := s.bridge.TakeAILimit(filter.OwnerID); err != nil {
+	if usesExternal && !skipAILimit {
+		if err := s.bridge.TakeAILimit(actorID); err != nil {
 			return nil, err
 		}
 	}
@@ -234,12 +254,16 @@ func (s *Service) searchMistakesScored(
 
 func (s *Service) searchMistakesRerank(
 	ctx context.Context,
+	actorID string,
+	skipAILimit bool,
 	filter MistakeSearchFilter,
 	rawQ, normQ string,
 	limit int,
 ) ([]scoredMistakeRow, error) {
-	if err := s.bridge.TakeAILimit(filter.OwnerID); err != nil {
-		return nil, err
+	if !skipAILimit {
+		if err := s.bridge.TakeAILimit(actorID); err != nil {
+			return nil, err
+		}
 	}
 	vec, space, err := s.embedForOwner(ctx, filter.OwnerID, normQ)
 	if err != nil {
@@ -347,39 +371,4 @@ func (s *Service) searchMistakesRerank(
 		})
 	}
 	return out, nil
-}
-
-func (s *Service) rerankMistakes(
-	ctx context.Context,
-	ownerID, query string,
-	cands []extract.RerankItem,
-	limit int,
-) ([]string, error) {
-	if s.askOverride != nil {
-		cfg, err := ResolveModelConfig(ctx, s.q, s.box, ownerID, "", "helper", true)
-		if err != nil {
-			return nil, err
-		}
-		res, err := runAsk(ctx, s.askOverride, s.engine, agent.RunRequest{
-			Config: *cfg, SystemPrompt: "rerank mistakes", UserPrompt: query, MaxTokens: 1024, MaxTurns: 2,
-			OnMeta: func(m agent.AIMeta) { s.bridge.RecordAuxUsage(ownerID, m) },
-		})
-		if err != nil {
-			return nil, err
-		}
-		b, _ := json.Marshal(res.Data)
-		var out struct {
-			IDs []string `json:"ids"`
-		}
-		if err := json.Unmarshal(b, &out); err != nil {
-			return nil, err
-		}
-		if len(out.IDs) > limit {
-			return out.IDs[:limit], nil
-		}
-		return out.IDs, nil
-	}
-	return extract.ResolveAndRerank(ctx, s.pool, s.box, s.engine, ownerID, query, cands, limit, func(m agent.AIMeta) {
-		s.bridge.RecordAuxUsage(ownerID, m)
-	})
 }

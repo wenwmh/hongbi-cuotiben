@@ -253,7 +253,7 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 			return err
 		}
 		upd, err := qtx.UpdateMistakeCorrections(ctx, sqlcgen.UpdateMistakeCorrectionsParams{
-			ID: live.ID, Corrections: b, UpdatedAt: s.now(),
+			ID: live.ID, Corrections: b, UpdatedAt: NextMonotonicTime(live.UpdatedAt),
 		})
 		if err != nil {
 			return err

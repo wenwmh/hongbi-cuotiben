@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"strings"
@@ -44,8 +45,12 @@ func (c *Client) PDFAnnotate(
 	if len(input) == 0 || len(input) > MaxPDFInputBytes {
 		return nil, errors.New("pdf annotate input is empty or exceeds 50MB limit")
 	}
-	if strings.TrimSpace(mimeType) == "" {
+	mimeType = strings.TrimSpace(mimeType)
+	if mimeType == "" {
 		mimeType = "application/pdf"
+	}
+	if strings.ContainsAny(mimeType, "\r\n\x00") {
+		return nil, errors.New("pdf annotate mimeType contains invalid header characters")
 	}
 	if annotations == nil {
 		annotations = []PDFAnnotation{}
@@ -55,37 +60,40 @@ func (c *Client) PDFAnnotate(
 		return nil, fmt.Errorf("marshal pdf annotations: %w", err)
 	}
 
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	if err := mw.WriteField("mime", mimeType); err != nil {
-		return nil, err
-	}
-	if err := mw.WriteField("annotations", string(annJSON)); err != nil {
-		return nil, err
-	}
-	if header != nil {
-		if err := mw.WriteField("header", *header); err != nil {
-			return nil, err
+	buildBody := func() (string, io.Reader, error) {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		if err := mw.WriteField("mime", mimeType); err != nil {
+			return "", nil, err
 		}
+		if err := mw.WriteField("annotations", string(annJSON)); err != nil {
+			return "", nil, err
+		}
+		if header != nil {
+			if err := mw.WriteField("header", *header); err != nil {
+				return "", nil, err
+			}
+		}
+		pw, err := mw.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {`form-data; name="file"; filename="document"`},
+			"Content-Type":        {mimeType},
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		if _, err := pw.Write(input); err != nil {
+			return "", nil, err
+		}
+		if err := mw.Close(); err != nil {
+			return "", nil, err
+		}
+		return mw.FormDataContentType(), bytes.NewReader(body.Bytes()), nil
 	}
-	pw, err := mw.CreatePart(textproto.MIMEHeader{
-		"Content-Disposition": {`form-data; name="file"; filename="document"`},
-		"Content-Type":        {mimeType},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := pw.Write(input); err != nil {
-		return nil, err
-	}
-	if err := mw.Close(); err != nil {
-		return nil, err
-	}
-	return c.doMultipartPDF(ctx, "/pdf/annotate", mw.FormDataContentType(), body.Bytes())
+	return c.doMultipartPDF(ctx, "/pdf/annotate", buildBody)
 }
 
-// PDFMerge sends one or more PDF buffers via multipart POST /pdf/merge (<= 50 MiB each, <= 80 MiB total),
-// returning the merged PDF bytes (<= 90 MiB response stream limit) with bounded 503 retries.
+// PDFMerge streams one or more PDF buffers via multipart POST /pdf/merge (<= 50 MiB each, <= 80 MiB total),
+// using io.Pipe to avoid doubling memory consumption, returning merged PDF bytes (<= 90 MiB) with 503 retries.
 func (c *Client) PDFMerge(ctx context.Context, documents [][]byte) ([]byte, error) {
 	if len(documents) == 0 {
 		return nil, errors.New("pdf merge requires at least one document")
@@ -104,45 +112,79 @@ func (c *Client) PDFMerge(ctx context.Context, documents [][]byte) ([]byte, erro
 		}
 	}
 
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	for i, doc := range documents {
-		pw, err := mw.CreatePart(textproto.MIMEHeader{
-			"Content-Disposition": {fmt.Sprintf(`form-data; name="files"; filename="doc-%d.pdf"`, i+1)},
-			"Content-Type":        {"application/pdf"},
-		})
-		if err != nil {
-			return nil, err
-		}
-		if _, err := pw.Write(doc); err != nil {
-			return nil, err
-		}
+	buildBody := func() (string, io.Reader, error) {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		ct := mw.FormDataContentType()
+		go func() {
+			for i, doc := range documents {
+				part, err := mw.CreatePart(textproto.MIMEHeader{
+					"Content-Disposition": {fmt.Sprintf(`form-data; name="files"; filename="doc-%d.pdf"`, i+1)},
+					"Content-Type":        {"application/pdf"},
+				})
+				if err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+				if _, err := part.Write(doc); err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+			}
+			_ = pw.CloseWithError(mw.Close())
+		}()
+		return ct, pr, nil
 	}
-	if err := mw.Close(); err != nil {
-		return nil, err
-	}
-	return c.doMultipartPDF(ctx, "/pdf/merge", mw.FormDataContentType(), body.Bytes())
+	return c.doMultipartPDF(ctx, "/pdf/merge", buildBody)
 }
 
-func (c *Client) doMultipartPDF(ctx context.Context, path, contentType string, raw []byte) ([]byte, error) {
+// sanitizePDFTransportErr strips internal host/IP/port/UDS socket paths from transport errors
+// while preserving context.DeadlineExceeded and context.Canceled for upstream 504/499 mapping.
+func sanitizePDFTransportErr(path, stage string, ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled)) {
+		return fmt.Errorf("py-tools %s %s canceled: %w", path, stage, context.Canceled)
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Errorf("py-tools %s %s timeout: %w", path, stage, context.DeadlineExceeded)
+	}
+	return fmt.Errorf("py-tools %s %s unavailable", path, stage)
+}
+
+func (c *Client) doMultipartPDF(
+	ctx context.Context,
+	path string,
+	buildBody func() (contentType string, body io.Reader, err error),
+) ([]byte, error) {
 	maxResp := int64(MaxPDFResponseBytes)
 	if c.maxRespBytes > maxResp {
 		maxResp = c.maxRespBytes
 	}
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, sanitizePDFTransportErr(path, "request", ctx, err)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(raw))
+		contentType, bodyReader, err := buildBody()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("build py-tools %s multipart body: %w", path, err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bodyReader)
+		if err != nil {
+			if rc, ok := bodyReader.(io.Closer); ok {
+				_ = rc.Close()
+			}
+			return nil, fmt.Errorf("py-tools %s invalid request", path)
 		}
 		req.Header.Set("Content-Type", contentType)
 		req.Header.Set("Accept", "application/pdf")
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("py-tools %s: %w", path, err)
+			return nil, sanitizePDFTransportErr(path, "transport", ctx, err)
 		}
 		if resp.StatusCode == http.StatusServiceUnavailable && attempt < len(retry503Delays) {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -151,7 +193,7 @@ func (c *Client) doMultipartPDF(ctx context.Context, path, contentType string, r
 			select {
 			case <-ctx.Done():
 				t.Stop()
-				return nil, ctx.Err()
+				return nil, sanitizePDFTransportErr(path, "retry", ctx, ctx.Err())
 			case <-t.C:
 				continue
 			}
@@ -173,7 +215,7 @@ func (c *Client) doMultipartPDF(ctx context.Context, path, contentType string, r
 		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("read py-tools %s response: %w", path, readErr)
+			return nil, sanitizePDFTransportErr(path, "response read", ctx, readErr)
 		}
 		if int64(len(respBytes)) > limit {
 			return nil, fmt.Errorf("py-tools %s response exceeds %d bytes", path, limit)
@@ -189,7 +231,7 @@ func (c *Client) doMultipartPDF(ctx context.Context, path, contentType string, r
 		}
 		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(wrapped.PDF))
 		if err != nil || len(decoded) == 0 {
-			return nil, fmt.Errorf("decode py-tools %s base64 pdf: %w", path, err)
+			return nil, fmt.Errorf("decode py-tools %s base64 pdf: invalid payload", path)
 		}
 		return decoded, nil
 	}

@@ -196,59 +196,32 @@ func SyncMistakeTx(
 		locked = append(locked, snapFromLocked(lm))
 	}
 
+	if isStudent {
+		return syncStudentMistakeTx(ctx, q, ownerID, res, slot, effQID, locked, autoLocalEmbed, croppedFigureKey, hideAnalysis)
+	}
+
 	var existing *mistakeSnapshot
-	var absorbed *mistakeSnapshot
-	if !isStudent {
-		for i := range locked {
-			if derefStr(locked[i].QuestionResultID) == res.ID {
-				existing = &locked[i]
-				break
-			}
-		}
-	} else {
-		var qMatch, rMatch *mistakeSnapshot
-		for i := range locked {
-			if effQID != nil && derefStr(locked[i].QuestionID) == *effQID && qMatch == nil {
-				qMatch = &locked[i]
-			}
-			if derefStr(locked[i].QuestionResultID) == res.ID && rMatch == nil {
-				rMatch = &locked[i]
-			}
-		}
-		if qMatch != nil {
-			existing = qMatch
-			if rMatch != nil && rMatch.ID != qMatch.ID {
-				absorbed = rMatch
-			}
-		} else {
-			existing = rMatch
+	for i := range locked {
+		if derefStr(locked[i].QuestionResultID) == res.ID {
+			existing = &locked[i]
+			break
 		}
 	}
 
 	if !isWrongVerdict(res.Verdict) {
 		if res.Verdict == "correct" && existing != nil {
-			if !isStudent || len(existing.HistoryResultIDs) <= 1 {
-				if existing.FigureImageKey != nil && *existing.FigureImageKey != "" {
-					out.RetiredFigureKeys = append(out.RetiredFigureKeys, *existing.FigureImageKey)
-				}
-				out.RetiredCorrectionKeys = append(out.RetiredCorrectionKeys, collectCorrectionKeys(existing.Corrections)...)
-				if err := q.DeleteMistakeByID(ctx, existing.ID); err != nil {
-					return out, err
-				}
+			if existing.FigureImageKey != nil && *existing.FigureImageKey != "" {
+				out.RetiredFigureKeys = append(out.RetiredFigureKeys, *existing.FigureImageKey)
+			}
+			out.RetiredCorrectionKeys = append(out.RetiredCorrectionKeys, collectCorrectionKeys(existing.Corrections)...)
+			if err := q.DeleteMistakeByID(ctx, existing.ID); err != nil {
+				return out, err
 			}
 		}
 		return out, nil
 	}
 
 	src := resolveMistakeSourceTx(ctx, q, res, slot, existing)
-	if absorbed != nil {
-		if absorbed.FigureImageKey != nil && (existing == nil || derefStr(existing.FigureImageKey) != *absorbed.FigureImageKey) {
-			out.RetiredFigureKeys = append(out.RetiredFigureKeys, *absorbed.FigureImageKey)
-		}
-		if err := q.DeleteMistakeByID(ctx, absorbed.ID); err != nil {
-			return out, err
-		}
-	}
 
 	stem := src.StemLatex
 	if !src.HasOriginal {

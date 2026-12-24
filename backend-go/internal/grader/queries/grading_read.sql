@@ -171,6 +171,17 @@ FROM question_results
 WHERE submission_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC;
 
+-- name: LockQuestionResultsBySubmissionID :many
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no,
+       page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex,
+       selected_option, answer_regions, answer_slice_key, part_results, comment,
+       wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag,
+       teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+FROM question_results
+WHERE submission_id = $1
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE;
+
 -- name: ListQuestionResultsByIDs :many
 SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no,
        page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex,
@@ -263,17 +274,28 @@ FROM mistakes
 WHERE owner_id = $1 AND question_id = $2
 ORDER BY id COLLATE "C" ASC;
 
--- name: CountQuestionsByFigureKey :one
-SELECT COUNT(*)::bigint FROM questions WHERE figure_image_key = $1;
-
--- name: CountPaperQuestionsByFigureKey :one
-SELECT COUNT(*)::bigint FROM paper_questions WHERE figure_image_key = $1;
-
--- name: CountMistakesByFigureKey :one
-SELECT COUNT(*)::bigint FROM mistakes WHERE figure_image_key = $1;
-
--- name: IsFigureKeyReferencedInJsonb :one
+-- name: IsFigureKeyReferenced :one
 SELECT (
-  EXISTS (SELECT 1 FROM questions WHERE structured_options @> $1::jsonb OR parts @> $2::jsonb)
-  OR EXISTS (SELECT 1 FROM paper_questions WHERE structured_options @> $1::jsonb OR parts @> $2::jsonb)
+  EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
+  OR EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.figure_image_key = $1)
+  OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
+  OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
+  OR EXISTS (
+    SELECT 1 FROM questions q
+    WHERE q.structured_options @> $2::jsonb
+       OR q.parts @> $2::jsonb
+       OR q.parts @> $3::jsonb
+  )
+  OR EXISTS (
+    SELECT 1 FROM paper_questions pq
+    WHERE pq.structured_options @> $2::jsonb
+       OR pq.parts @> $2::jsonb
+       OR pq.parts @> $3::jsonb
+  )
+)::boolean AS referenced;
+
+-- name: IsAnswerSliceKeyReferenced :one
+SELECT (
+  EXISTS (SELECT 1 FROM question_results qr WHERE qr.answer_slice_key = $1)
+  OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
 )::boolean AS referenced;

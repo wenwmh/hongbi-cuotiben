@@ -3,6 +3,7 @@ package grader
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
@@ -66,7 +67,7 @@ func (s *Service) handleTeacherCorrectionCheck(w http.ResponseWriter, r *http.Re
 		mistake:             m,
 		input:               req,
 		hideReferenceAnswer: false,
-		allowFallback:       false,
+		allowFallback:       true,
 	})
 	if err != nil {
 		return s.mapAIError(r.Context(), opCtx, err, "AI 订正复批超时，请稍后重试")
@@ -139,16 +140,26 @@ func validateCorrectionCheckReq(req correctionCheckReq) error {
 	if req.CorrectionIndex != nil && *req.CorrectionIndex < 0 {
 		return errBadRequest("数据校验失败")
 	}
-	if req.ImageMime != nil && *req.ImageMime != "" {
-		if *req.ImageMime != "image/jpeg" && *req.ImageMime != "image/png" && *req.ImageMime != "image/webp" {
+	hasData := req.ImageData != nil && strings.TrimSpace(*req.ImageData) != ""
+	hasMime := req.ImageMime != nil && strings.TrimSpace(*req.ImageMime) != ""
+	if hasData != hasMime {
+		return errBadRequest("上传订正图片时必须同时提供 imageData 与 imageMime")
+	}
+	if hasMime {
+		m := strings.TrimSpace(*req.ImageMime)
+		if m != "image/jpeg" && m != "image/png" && m != "image/webp" {
 			return errBadRequest("图片文件格式无效，仅支持 JPEG / PNG / WebP")
 		}
 	}
-	if req.Answer != nil && len([]rune(*req.Answer)) > 12000 {
-		return errBadRequest("数据校验失败")
+	if req.Answer != nil {
+		if strings.ContainsRune(*req.Answer, 0) || len([]rune(*req.Answer)) > 100000 {
+			return errBadRequest("数据校验失败")
+		}
 	}
-	if req.Note != nil && len([]rune(*req.Note)) > 2000 {
-		return errBadRequest("数据校验失败")
+	if req.Note != nil {
+		if strings.ContainsRune(*req.Note, 0) || len([]rune(*req.Note)) > 4000 {
+			return errBadRequest("数据校验失败")
+		}
 	}
 	return nil
 }

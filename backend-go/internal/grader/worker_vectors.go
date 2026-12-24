@@ -2,15 +2,18 @@ package grader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pgvector/pgvector-go"
 	"github.com/riverqueue/river"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
@@ -44,16 +47,28 @@ func (w *VectorIndexWorker) Work(ctx context.Context, job *river.Job[queue.Index
 
 func (w *VectorIndexWorker) indexMistakes(ctx context.Context, ids []string, force bool) error {
 	q := sqlcgen.New(w.Pool)
+	var retryableErrs []error
 	for _, mid := range ids {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		m, err := q.GetMistakeByID(ctx, mid)
 		if err != nil {
+			if db.IsNotFound(err) {
+				continue
+			}
+			retryableErrs = append(retryableErrs, fmt.Errorf("get mistake %s: %w", mid, err))
 			continue
 		}
 		u, err := q.GetUserByID(ctx, m.OwnerID)
-		if err != nil || u.Disabled {
+		if err != nil {
+			if db.IsNotFound(err) {
+				continue
+			}
+			retryableErrs = append(retryableErrs, fmt.Errorf("get owner %s: %w", m.OwnerID, err))
+			continue
+		}
+		if u.Disabled {
 			continue
 		}
 		mode := parseUserPrefs(u.Prefs).EmbeddingMode
@@ -79,24 +94,33 @@ func (w *VectorIndexWorker) indexMistakes(ctx context.Context, ids []string, for
 		}
 		vec, space, err := agent.EmbedText(ctx, w.Gateway, w.PyTools, cfg, mode, firstNonEmpty(normText, m.StemLatex))
 		if err != nil {
+			if mode == "provider" && strings.Contains(err.Error(), "请先配置") {
+				continue
+			}
+			retryableErrs = append(retryableErrs, fmt.Errorf("embed mistake %s: %w", mid, err))
 			continue
 		}
 		pv := pgvector.NewVector(vec)
-		tx, err := w.Pool.Begin(ctx)
-		if err != nil {
-			continue
-		}
-		tq := sqlcgen.New(tx)
-		live, lerr := tq.LockMistakeByID(ctx, m.ID)
-		if lerr == nil && live.StemLatex == m.StemLatex && live.NormalizedText == m.NormalizedText {
-			_, _ = tq.UpdateMistakeVector(ctx, sqlcgen.UpdateMistakeVectorParams{
+		txErr := runTxWithLockRetry(ctx, w.Pool, func(_ pgx.Tx, tq *sqlcgen.Queries) error {
+			live, lerr := tq.LockMistakeByID(ctx, m.ID)
+			if lerr != nil {
+				if db.IsNotFound(lerr) {
+					return nil
+				}
+				return lerr
+			}
+			if live.StemLatex != m.StemLatex || live.NormalizedText != m.NormalizedText {
+				return nil
+			}
+			_, uerr := tq.UpdateMistakeVector(ctx, sqlcgen.UpdateMistakeVectorParams{
 				ID: live.ID, NormalizedText: normText, Column3: &pv, EmbeddingSpace: space,
 				UpdatedAt: NextMonotonicTime(live.UpdatedAt),
 			})
-			_ = tx.Commit(ctx)
-		} else {
-			_ = tx.Rollback(ctx)
+			return uerr
+		})
+		if txErr != nil {
+			retryableErrs = append(retryableErrs, fmt.Errorf("save vector mistake %s: %w", mid, txErr))
 		}
 	}
-	return nil
+	return errors.Join(retryableErrs...)
 }

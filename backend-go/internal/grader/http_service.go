@@ -23,7 +23,6 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	dbsqlcgen "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
@@ -319,9 +318,7 @@ func formatVectorLiteral(vec []float32) string {
 }
 
 func (s *Service) withTx(ctx context.Context, fn func(tx pgx.Tx, q *sqlcgen.Queries) error) error {
-	return db.WithTx(ctx, s.pool, func(tx pgx.Tx, _ *dbsqlcgen.Queries) error {
-		return fn(tx, sqlcgen.New(tx))
-	})
+	return runTxWithLockRetry(ctx, s.pool, fn)
 }
 
 func (s *Service) embedForOwner(ctx context.Context, ownerID, text string) ([]float32, string, error) {
@@ -330,7 +327,7 @@ func (s *Service) embedForOwner(ctx context.Context, ownerID, text string) ([]fl
 		mode = parseUserPrefs(u.Prefs).EmbeddingMode
 	}
 	if mode == "off" {
-		mode = "local"
+		return nil, "", errConflict("当前已关闭语义向量索引")
 	}
 	var cfg *agent.ModelConfig
 	if mode != "local" && s.box != nil {
@@ -338,5 +335,12 @@ func (s *Service) embedForOwner(ctx context.Context, ownerID, text string) ([]fl
 			cfg = mc
 		}
 	}
-	return agent.EmbedText(ctx, s.gw, s.py, cfg, mode, text)
+	if mode == "provider" && (cfg == nil || strings.TrimSpace(cfg.EmbeddingModel) == "") {
+		return nil, "", errConflict("请先配置 Embedding 模型")
+	}
+	vec, space, err := agent.EmbedText(ctx, s.gw, s.py, cfg, mode, text)
+	if err != nil && strings.Contains(err.Error(), "请先配置") {
+		return nil, "", errConflict(err.Error())
+	}
+	return vec, space, err
 }

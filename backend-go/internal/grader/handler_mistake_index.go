@@ -1,6 +1,7 @@
 package grader
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 
@@ -83,9 +84,11 @@ func (s *Service) handleMistakeIndex(w http.ResponseWriter, r *http.Request) err
 	if embedInput == "" {
 		embedInput = snap.StemLatex
 	}
-	vec, space, err := s.embedForOwner(r.Context(), snap.OwnerID, embedInput)
+	opCtx, cancel := context.WithTimeout(r.Context(), s.searchTimeout)
+	defer cancel()
+	vec, space, err := s.embedForOwner(opCtx, snap.OwnerID, embedInput)
 	if err != nil {
-		return s.mapAIError(r.Context(), r.Context(), err, "错题索引超时，请重试")
+		return s.mapAIError(r.Context(), opCtx, err, "错题索引超时，请重试")
 	}
 	if len(vec) != agent.EmbeddingDim {
 		return errConflict("错题已更新，请重新索引")

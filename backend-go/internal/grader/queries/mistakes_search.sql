@@ -68,11 +68,8 @@ SELECT EXISTS (
   JOIN users u ON u.id = p.owner_id
   WHERE u.disabled = false
     AND COALESCE(NULLIF(trim(p.embedding_model), ''), '') <> ''
-    AND (
-      p.owner_id = $1
-      OR p.shared = true
-      OR ($2::text <> '' AND p.id = $2::text)
-    )
+    AND (p.owner_id = $1 OR p.shared = true)
+    AND ($2::text = '' OR p.id = $2::text)
 )::boolean AS has_external;
 
 -- name: CanStudentReadPoolQuestionViaOtherBatch :one

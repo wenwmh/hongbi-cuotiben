@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
 )
 
 type imageSearchModelOut struct {
@@ -91,12 +92,12 @@ func (s *Service) searchMistakesByImageCore(
 	}
 
 	filter.OwnerID = ownerID
-	scored, err := s.searchMistakesScored(ctx, filter, out.QueryText, "hybrid", limit)
+	scored, err := s.searchMistakesScored(ctx, actorID, true, filter, out.QueryText, "hybrid", limit)
 	if err != nil {
 		return "", "", nil, err
 	}
 	if len(scored) == 0 {
-		scored, err = s.searchMistakesScored(ctx, filter, out.QueryText, "keyword", limit)
+		scored, err = s.searchMistakesScored(ctx, actorID, true, filter, out.QueryText, "keyword", limit)
 		if err != nil {
 			return "", "", nil, err
 		}
@@ -132,4 +133,39 @@ func parseImageSearchOut(raw []byte) (imageSearchModelOut, error) {
 		return out, fmt.Errorf("invalid summary")
 	}
 	return out, nil
+}
+
+func (s *Service) rerankMistakes(
+	ctx context.Context,
+	ownerID, query string,
+	cands []extract.RerankItem,
+	limit int,
+) ([]string, error) {
+	if s.askOverride != nil {
+		cfg, err := ResolveModelConfig(ctx, s.q, s.box, ownerID, "", "helper", true)
+		if err != nil {
+			return nil, err
+		}
+		res, err := runAsk(ctx, s.askOverride, s.engine, agent.RunRequest{
+			Config: *cfg, SystemPrompt: "rerank mistakes", UserPrompt: query, MaxTokens: 1024, MaxTurns: 2,
+			OnMeta: func(m agent.AIMeta) { s.bridge.RecordAuxUsage(ownerID, m) },
+		})
+		if err != nil {
+			return nil, err
+		}
+		b, _ := json.Marshal(res.Data)
+		var out struct {
+			IDs []string `json:"ids"`
+		}
+		if err := json.Unmarshal(b, &out); err != nil {
+			return nil, err
+		}
+		if len(out.IDs) > limit {
+			return out.IDs[:limit], nil
+		}
+		return out.IDs, nil
+	}
+	return extract.ResolveAndRerank(ctx, s.pool, s.box, s.engine, ownerID, query, cands, limit, func(m agent.AIMeta) {
+		s.bridge.RecordAuxUsage(ownerID, m)
+	})
 }

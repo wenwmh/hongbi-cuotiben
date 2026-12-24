@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
@@ -25,7 +26,10 @@ func (w *GradeSubmissionWorker) Work(ctx context.Context, job *river.Job[queue.G
 		return errors.New("grade_submission worker dependencies not configured")
 	}
 	if err := w.RunSubmission(ctx, job.Args); err != nil {
-		return river.JobCancel(err)
+		if isTerminalHandled(err) {
+			return river.JobCancel(err)
+		}
+		return err
 	}
 	return nil
 }
@@ -41,8 +45,14 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	q := sqlcgen.New(deps.Pool)
 	initBatch, err := q.GetBatchByID(ctx, claimed.BatchID)
 	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
 		return err
 	}
+	curPageCount := claimed.PageCount
+	curPageSetID := claimed.RenderedPageSetID
+
 	updateState := func(status, progress string, errPtr *string, pageCnt int32, pageSet *string) (*sqlcgen.UpdateSubmissionStateRow, error) {
 		return w.updateSubmissionState(ctx, claimed.ID, procToken, status, progress, errPtr, pageCnt, pageSet)
 	}
@@ -54,14 +64,22 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		for _, k := range append(writtenCropped, writtenSlices...) {
 			_ = deps.Store.Delete(cCtx, k)
 		}
-		errMsg := TruncateRunes(SanitizeDiagnosticText(runErr.Error()), 4000)
-		if saved, _ := w.updateSubmissionState(cCtx, claimed.ID, procToken, "failed", "", &errMsg, claimed.PageCount, claimed.RenderedPageSetID); saved != nil {
+		// Transient infrastructure/lock/context errors leave submission for River retry & ErrorHandler terminal fallback.
+		if pgTransientLockCode(runErr) != "" || errors.Is(runErr, context.Canceled) {
 			return runErr
+		}
+		errMsg := TruncateRunes(SanitizeDiagnosticText(runErr.Error()), 4000)
+		saved, uerr := w.updateSubmissionState(cCtx, claimed.ID, procToken, "failed", "", &errMsg, curPageCount, curPageSetID)
+		if uerr != nil {
+			return runErr
+		}
+		if saved != nil {
+			return wrapTerminalHandled(runErr)
 		}
 		return nil
 	}
 
-	_, _ = updateState("grading", "正在渲染原卷", nil, claimed.PageCount, claimed.RenderedPageSetID)
+	_, _ = updateState("grading", "正在渲染原卷", nil, curPageCount, curPageSetID)
 	rendered, renderedKeys, err := RenderSourcesToSubmissionStore(ctx, deps.PyTools, deps.Store, deps.WorkDir, procToken, claimed.SourceFiles, deps.Logger)
 	if err != nil {
 		for _, k := range renderedKeys {
@@ -72,14 +90,28 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 
 	docPageIDByPage, err := w.persistSubmissionPages(ctx, claimed.ID, procToken, rendered)
 	if err != nil {
+		for _, k := range renderedKeys {
+			_ = deps.Store.Delete(context.Background(), k)
+		}
 		return failAndCleanup(err)
 	}
 	subAfterRender, err := updateState("grading", "原卷渲染完成，准备批改", nil, int32(len(rendered)), &procToken)
-	if err != nil || subAfterRender == nil {
-		RemoveSubmissionPages(context.Background(), deps.Store, claimed.ID, &procToken, int32(len(rendered)))
-		return err
+	if err != nil {
+		for _, k := range renderedKeys {
+			_ = deps.Store.Delete(context.Background(), k)
+		}
+		return failAndCleanup(err)
 	}
-	RemoveSubmissionPages(ctx, deps.Store, claimed.ID, claimed.RenderedPageSetID, claimed.PageCount)
+	if subAfterRender == nil {
+		RemoveSubmissionPages(context.Background(), deps.Store, claimed.ID, &procToken, int32(len(rendered)))
+		return nil
+	}
+	// Commit succeeded with new page set; update mutable trackers BEFORE removing old pages!
+	oldPageSetID, oldPageCount := curPageSetID, curPageCount
+	curPageCount = int32(len(rendered))
+	newSetCopy := procToken
+	curPageSetID = &newSetCopy
+	RemoveSubmissionPages(ctx, deps.Store, claimed.ID, oldPageSetID, oldPageCount)
 
 	pages := make([]agent.PageImage, 0, len(rendered))
 	pageKeys := make(map[int]string, len(rendered))
@@ -211,91 +243,85 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 			_ = deps.Store.Delete(ctx, k)
 		}
 	}
-	for _, k := range saved.RetiredSliceKeys {
-		_ = deps.Store.Delete(ctx, k)
-	}
+	CleanupRetiredSliceKeys(ctx, q, deps.Store, saved.RetiredSliceKeys)
 	CleanupRetiredFigureKeys(ctx, q, deps.Store, saved.RetiredFigureKeys)
 	CleanupRetiredCorrectionKeys(ctx, deps.Store, saved.RetiredCorrectionKeys)
 	return nil
 }
 
 func (w *GradeSubmissionWorker) claimSubmission(ctx context.Context, subID, runID, procToken string) (*sqlcgen.UpdateSubmissionClaimRow, error) {
-	tx, err := w.Deps.Pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := sqlcgen.New(tx)
-	live, err := q.LockSubmissionByID(ctx, subID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return nil, nil
+	var out *sqlcgen.UpdateSubmissionClaimRow
+	err := runTxWithLockRetry(ctx, w.Deps.Pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+		out = nil
+		live, err := q.LockSubmissionByID(ctx, subID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return nil
+			}
+			return err
 		}
-		return nil, err
-	}
-	if (live.Status != "queued" && live.Status != "grading") || derefStr(live.GradingRunID) != runID {
-		return nil, nil
-	}
-	claimed, err := q.UpdateSubmissionClaim(ctx, sqlcgen.UpdateSubmissionClaimParams{
-		ID: live.ID, ProcessingToken: &procToken, UpdatedAt: NextMonotonicTime(live.UpdatedAt),
+		if (live.Status != "queued" && live.Status != "grading") || derefStr(live.GradingRunID) != runID {
+			return nil
+		}
+		claimed, err := q.UpdateSubmissionClaim(ctx, sqlcgen.UpdateSubmissionClaimParams{
+			ID: live.ID, ProcessingToken: &procToken, UpdatedAt: NextMonotonicTime(live.UpdatedAt),
+		})
+		if err != nil {
+			return err
+		}
+		out = &claimed
+		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return &claimed, nil
+	return out, err
 }
 
 func (w *GradeSubmissionWorker) updateSubmissionState(
 	ctx context.Context, subID, expectedToken, status, progress string, errPtr *string, pageCnt int32, pageSet *string,
 ) (*sqlcgen.UpdateSubmissionStateRow, error) {
-	tx, err := w.Deps.Pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := sqlcgen.New(tx)
-	live, err := q.LockSubmissionByID(ctx, subID)
-	if err != nil || derefStr(live.ProcessingToken) != expectedToken {
-		return nil, nil
-	}
-	nextToken := &expectedToken
-	if status == "failed" {
-		nextToken = nil
-	}
-	saved, err := q.UpdateSubmissionState(ctx, sqlcgen.UpdateSubmissionStateParams{
-		ID: live.ID, Status: status, ProgressText: progress, Error: errPtr,
-		PageCount: pageCnt, RenderedPageSetID: pageSet, ProcessingToken: nextToken,
-		UpdatedAt: NextMonotonicTime(live.UpdatedAt),
+	var out *sqlcgen.UpdateSubmissionStateRow
+	err := runTxWithLockRetry(ctx, w.Deps.Pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+		out = nil
+		live, err := q.LockSubmissionByID(ctx, subID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		if derefStr(live.ProcessingToken) != expectedToken {
+			return nil
+		}
+		nextToken := &expectedToken
+		if status == "failed" {
+			nextToken = nil
+		}
+		saved, err := q.UpdateSubmissionState(ctx, sqlcgen.UpdateSubmissionStateParams{
+			ID: live.ID, Status: status, ProgressText: progress, Error: errPtr,
+			PageCount: pageCnt, RenderedPageSetID: pageSet, ProcessingToken: nextToken,
+			UpdatedAt: NextMonotonicTime(live.UpdatedAt),
+		})
+		if err != nil {
+			return err
+		}
+		out = &saved
+		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil || out == nil {
 		return nil, err
 	}
 	_ = PublishBatchEvent(ctx, w.Deps.Pool, BatchEventPayload{
-		Type: "submission", BatchID: saved.BatchID, SubmissionID: saved.ID,
-		Status: saved.Status, ProgressText: saved.ProgressText, PageCount: saved.PageCount,
+		Type: "submission", BatchID: out.BatchID, SubmissionID: out.ID,
+		Status: out.Status, ProgressText: out.ProgressText, PageCount: out.PageCount,
 	})
-	return &saved, nil
+	return out, nil
 }
 
 func (w *GradeSubmissionWorker) persistSubmissionPages(ctx context.Context, subID, pageSetID string, pages []RenderedPageMeta) (map[int]string, error) {
-	tx, err := w.Deps.Pool.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := sqlcgen.New(tx)
-	idMap, err := UpsertSubmissionDocumentPagesTx(ctx, q, subID, pageSetID, pages, NextMonotonicTime())
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return idMap, nil
+	var idMap map[int]string
+	err := runTxWithLockRetry(ctx, w.Deps.Pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+		var uerr error
+		idMap, uerr = UpsertSubmissionDocumentPagesTx(ctx, q, subID, pageSetID, pages, NextMonotonicTime())
+		return uerr
+	})
+	return idMap, err
 }

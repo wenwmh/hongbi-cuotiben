@@ -10,39 +10,6 @@ import (
 	"time"
 )
 
-const countMistakesByFigureKey = `-- name: CountMistakesByFigureKey :one
-SELECT COUNT(*)::bigint FROM mistakes WHERE figure_image_key = $1
-`
-
-func (q *Queries) CountMistakesByFigureKey(ctx context.Context, figureImageKey *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countMistakesByFigureKey, figureImageKey)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const countPaperQuestionsByFigureKey = `-- name: CountPaperQuestionsByFigureKey :one
-SELECT COUNT(*)::bigint FROM paper_questions WHERE figure_image_key = $1
-`
-
-func (q *Queries) CountPaperQuestionsByFigureKey(ctx context.Context, figureImageKey *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countPaperQuestionsByFigureKey, figureImageKey)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const countQuestionsByFigureKey = `-- name: CountQuestionsByFigureKey :one
-SELECT COUNT(*)::bigint FROM questions WHERE figure_image_key = $1
-`
-
-func (q *Queries) CountQuestionsByFigureKey(ctx context.Context, figureImageKey *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countQuestionsByFigureKey, figureImageKey)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const getAssignmentSubmissionBySubmissionID = `-- name: GetAssignmentSubmissionBySubmissionID :one
 SELECT id, assignment_id, student_id, submission_id, files, note, revision, state,
        teacher_note, submitted_at, returned_at, updated_at
@@ -681,20 +648,49 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (GetUserByIDRow, e
 	return i, err
 }
 
-const isFigureKeyReferencedInJsonb = `-- name: IsFigureKeyReferencedInJsonb :one
+const isAnswerSliceKeyReferenced = `-- name: IsAnswerSliceKeyReferenced :one
 SELECT (
-  EXISTS (SELECT 1 FROM questions WHERE structured_options @> $1::jsonb OR parts @> $2::jsonb)
-  OR EXISTS (SELECT 1 FROM paper_questions WHERE structured_options @> $1::jsonb OR parts @> $2::jsonb)
+  EXISTS (SELECT 1 FROM question_results qr WHERE qr.answer_slice_key = $1)
+  OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
 )::boolean AS referenced
 `
 
-type IsFigureKeyReferencedInJsonbParams struct {
-	Column1 []byte
-	Column2 []byte
+func (q *Queries) IsAnswerSliceKeyReferenced(ctx context.Context, answerSliceKey *string) (bool, error) {
+	row := q.db.QueryRow(ctx, isAnswerSliceKeyReferenced, answerSliceKey)
+	var referenced bool
+	err := row.Scan(&referenced)
+	return referenced, err
 }
 
-func (q *Queries) IsFigureKeyReferencedInJsonb(ctx context.Context, arg IsFigureKeyReferencedInJsonbParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isFigureKeyReferencedInJsonb, arg.Column1, arg.Column2)
+const isFigureKeyReferenced = `-- name: IsFigureKeyReferenced :one
+SELECT (
+  EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
+  OR EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.figure_image_key = $1)
+  OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
+  OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
+  OR EXISTS (
+    SELECT 1 FROM questions q
+    WHERE q.structured_options @> $2::jsonb
+       OR q.parts @> $2::jsonb
+       OR q.parts @> $3::jsonb
+  )
+  OR EXISTS (
+    SELECT 1 FROM paper_questions pq
+    WHERE pq.structured_options @> $2::jsonb
+       OR pq.parts @> $2::jsonb
+       OR pq.parts @> $3::jsonb
+  )
+)::boolean AS referenced
+`
+
+type IsFigureKeyReferencedParams struct {
+	FigureImageKey *string
+	Column2        []byte
+	Column3        []byte
+}
+
+func (q *Queries) IsFigureKeyReferenced(ctx context.Context, arg IsFigureKeyReferencedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isFigureKeyReferenced, arg.FigureImageKey, arg.Column2, arg.Column3)
 	var referenced bool
 	err := row.Scan(&referenced)
 	return referenced, err
@@ -2006,6 +2002,102 @@ func (q *Queries) LockQuestionResultByID(ctx context.Context, id string) (LockQu
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const lockQuestionResultsBySubmissionID = `-- name: LockQuestionResultsBySubmissionID :many
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no,
+       page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex,
+       selected_option, answer_regions, answer_slice_key, part_results, comment,
+       wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag,
+       teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+FROM question_results
+WHERE submission_id = $1
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE
+`
+
+type LockQuestionResultsBySubmissionIDRow struct {
+	ID                   string
+	SubmissionID         string
+	PaperQuestionID      *string
+	QuestionID           *string
+	PaperItemID          *string
+	OrderIndex           int32
+	QuestionNo           string
+	Page                 int32
+	Pages                []byte
+	AnchorY              *float64
+	Verdict              string
+	Score                *float64
+	MaxScore             float64
+	Status               string
+	StudentAnswerLatex   string
+	SelectedOption       *string
+	AnswerRegions        []byte
+	AnswerSliceKey       *string
+	PartResults          []byte
+	Comment              string
+	WrongExcerptLatex    *string
+	StudentSteps         []byte
+	StepScores           []byte
+	StepScoresOverridden bool
+	ErrorTag             *string
+	TeacherOverridden    bool
+	AiMeta               []byte
+	RegradeOptions       []byte
+	Recheck              []byte
+	UpdatedAt            time.Time
+}
+
+func (q *Queries) LockQuestionResultsBySubmissionID(ctx context.Context, submissionID string) ([]LockQuestionResultsBySubmissionIDRow, error) {
+	rows, err := q.db.Query(ctx, lockQuestionResultsBySubmissionID, submissionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockQuestionResultsBySubmissionIDRow{}
+	for rows.Next() {
+		var i LockQuestionResultsBySubmissionIDRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SubmissionID,
+			&i.PaperQuestionID,
+			&i.QuestionID,
+			&i.PaperItemID,
+			&i.OrderIndex,
+			&i.QuestionNo,
+			&i.Page,
+			&i.Pages,
+			&i.AnchorY,
+			&i.Verdict,
+			&i.Score,
+			&i.MaxScore,
+			&i.Status,
+			&i.StudentAnswerLatex,
+			&i.SelectedOption,
+			&i.AnswerRegions,
+			&i.AnswerSliceKey,
+			&i.PartResults,
+			&i.Comment,
+			&i.WrongExcerptLatex,
+			&i.StudentSteps,
+			&i.StepScores,
+			&i.StepScoresOverridden,
+			&i.ErrorTag,
+			&i.TeacherOverridden,
+			&i.AiMeta,
+			&i.RegradeOptions,
+			&i.Recheck,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockSubmissionByID = `-- name: LockSubmissionByID :one

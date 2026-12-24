@@ -78,7 +78,9 @@ func (s *Service) handleMistakesSearch(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
-	scored, err := s.searchMistakesScored(r.Context(), MistakeSearchFilter{
+	opCtx, cancel := context.WithTimeout(r.Context(), s.searchTimeout)
+	defer cancel()
+	scored, err := s.searchMistakesScored(opCtx, actor.ID, false, MistakeSearchFilter{
 		OwnerID:   targetOwnerID,
 		TopicID:   topicID,
 		ClassID:   classID,
@@ -87,7 +89,7 @@ func (s *Service) handleMistakesSearch(w http.ResponseWriter, r *http.Request) e
 		Mastered:  req.Mastered,
 	}, qStr, req.Mode, limit)
 	if err != nil {
-		return s.mapAIError(r.Context(), r.Context(), err, "错题搜索超时，请重试")
+		return s.mapAIError(r.Context(), opCtx, err, "错题搜索超时，请重试")
 	}
 
 	rows := make([]mistakeDBRow, 0, len(scored))
@@ -132,7 +134,7 @@ func (s *Service) handleMistakesSearchByImage(w http.ResponseWriter, r *http.Req
 	defer cancel()
 	qText, summary, scored, err := s.searchMistakesByImageCore(opCtx, actor.ID, targetOwnerID, MistakeSearchFilter{
 		TopicID: topicID, ClassID: classID, StudentID: studentID, Favorite: req.Favorite,
-	}, req.ImageData, limit, false)
+	}, req.ImageData, limit, true)
 	if err != nil {
 		return s.mapAIError(r.Context(), opCtx, err, "拍照识别超时，请重试")
 	}
@@ -184,9 +186,15 @@ func (s *Service) handleStudentMistakesSearchByImage(w http.ResponseWriter, r *h
 	rows := make([]mistakeDBRow, 0, len(scored))
 	metaMap := make(map[string]*MistakeMatchMeta, len(scored))
 	for i := range scored {
-		rows = append(rows, scored[i].row)
+		// Strict student visibility filter matching readStudentMistake:
+		// never leak unpublished batches or unreturned assignment mistakes!
+		visRow, verr := s.readStudentMistake(r.Context(), actor.ID, scored[i].row.ID)
+		if verr != nil {
+			continue
+		}
+		rows = append(rows, visRow)
 		m := scored[i].matchMeta
-		metaMap[scored[i].row.ID] = &m
+		metaMap[visRow.ID] = &m
 	}
 	items, err := s.enrichStudentMistakes(r.Context(), actor.ID, rows, metaMap)
 	if err != nil {
@@ -205,9 +213,9 @@ func validateImageSearchReq(req mistakeImageSearchReq) (int, string, string, str
 	if req.ImageMime != "image/jpeg" && req.ImageMime != "image/png" && req.ImageMime != "image/webp" {
 		return 0, "", "", "", errBadRequest("图片文件格式无效，仅支持 JPEG / PNG / WebP")
 	}
-	limit := 12
+	limit := 20
 	if req.Limit != nil {
-		if *req.Limit < 1 || *req.Limit > 50 {
+		if *req.Limit < 1 || *req.Limit > 40 {
 			return 0, "", "", "", errBadRequest("数据校验失败")
 		}
 		limit = *req.Limit

@@ -53,7 +53,34 @@ func ensureAutoDraftPaperTx(
 	nextOrder := int32(len(existing))
 	for _, row := range rows {
 		key := NormalizeQuestionNo(row.QuestionNo)
-		if _, exists := pqByNorm[key]; exists {
+		if existingPQ, exists := pqByNorm[key]; exists {
+			dq := draftByNorm[key]
+			rawStem := strings.TrimSpace(firstNonEmpty(dq.StemLatex, derefStr(row.WrongExcerptLatex)))
+			if !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 && existingPQ.QuestionID != nil && *existingPQ.QuestionID != "" {
+				if poolQ, qerr := q.GetQuestionByID(ctx, *existingPQ.QuestionID); qerr == nil && poolQ.PoolStatus == "incomplete" {
+					normText := agent.NormalizeLatexForSearch(rawStem, nil)
+					fp := figures.ComputeQuestionFingerprint(poolQ.Kind, rawStem, nil, nil, nil)
+					vecLit, embSpace := "", ""
+					if autoLocalEmbed {
+						vecLit = pgvector.NewVector(agent.LocalTextEmbedding1536(firstNonEmpty(normText, rawStem))).String()
+						embSpace = agent.LocalEmbeddingSpace
+					}
+					if err := q.UpgradeIncompletePoolQuestion(ctx, sqlcgen.UpgradeIncompletePoolQuestionParams{
+						ID: poolQ.ID, StemLatex: rawStem, ContentFingerprint: fp, NormalizedText: normText,
+						Column5: vecLit, EmbeddingSpace: embSpace, UpdatedAt: NextMonotonicTime(poolQ.UpdatedAt),
+					}); err != nil {
+						return nil, err
+					}
+					if err := q.UpgradePaperQuestionStem(ctx, sqlcgen.UpgradePaperQuestionStemParams{
+						ID: existingPQ.ID, StemLatex: rawStem, NormalizedText: normText,
+						Column4: vecLit, EmbeddingSpace: embSpace, UpdatedAt: NextMonotonicTime(existingPQ.UpdatedAt),
+					}); err != nil {
+						return nil, err
+					}
+					existingPQ.StemLatex = rawStem
+					pqByNorm[key] = existingPQ
+				}
+			}
 			continue
 		}
 		dq, hasDQ := draftByNorm[key]

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
@@ -36,12 +37,12 @@ func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 		}
 		if action == "enqueued" {
 			_ = PublishBatchEvent(ctx, deps.Pool, BatchEventPayload{
-				Type: "batch_draft", BatchID: initBatch.ID, Status: "generating", ProgressText: "正在独立求解生成批次共享标准",
+				Type: "batch_draft", BatchID: initBatch.ID, Status: "solving", ProgressText: "正在独立求解生成批次共享标准",
 			})
 			_, _ = w.updateSubmissionState(ctx, sub.ID, procToken, "grading", "正在等待独立定锚完成", nil, sub.PageCount, sub.RenderedPageSetID)
 		} else if action == "inline" {
 			_ = PublishBatchEvent(ctx, deps.Pool, BatchEventPayload{
-				Type: "batch_draft", BatchID: initBatch.ID, Status: "generating", ProgressText: "正在独立求解生成批次共享标准",
+				Type: "batch_draft", BatchID: initBatch.ID, Status: "solving", ProgressText: "正在独立求解生成批次共享标准",
 			})
 			subRow, gerr := sqlcgen.New(deps.Pool).GetSubmissionByID(ctx, sub.ID)
 			if gerr != nil {
@@ -81,67 +82,65 @@ func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 }
 
 func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(ctx context.Context, batchID, subID string, leaseDur time.Duration) (string, string, sqlcgen.GetBatchByIDRow, error) {
-	tx, err := w.Deps.Pool.Begin(ctx)
-	if err != nil {
-		return "", "", sqlcgen.GetBatchByIDRow{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := sqlcgen.New(tx)
-	live, err := q.LockBatchByID(ctx, batchID)
-	if err != nil {
-		return "", "", sqlcgen.GetBatchByIDRow{}, err
-	}
-	asGet := sqlcgen.GetBatchByIDRow(live)
-	if !needsSolveBeforeGradeLive(ctx, q, asGet) {
-		return "done", "", asGet, nil
-	}
-	ds := ParseDraftStandard(live.DraftStandard)
-	if ds != nil && ds.Status == "ready" && len(ds.Questions) > 0 {
-		return "done", "", asGet, nil
-	}
-	if IsSolveLeaseActive(ds, time.Now().UTC(), leaseDur) {
-		return "wait", derefStr(ds.SolvingToken), asGet, nil
-	}
-	token := uuid.NewString()
-	prevTS := ""
-	if ds != nil {
-		prevTS = ds.UpdatedAt
-	}
-	ts := NextUpdatedAtISO(prevTS)
-	owner := "job"
-	if w.Deps.RiverClient == nil {
-		owner = "inline"
-	}
-	nextDS := DraftStandard{
-		Status: "solving", SourceSubmissionID: &subID, SolvingToken: &token, SolvingOwner: &owner,
-		SolvingStartedAt: &ts, UpdatedAt: ts, Questions: []DraftStandardQuestion{},
-	}
-	if ds != nil {
-		nextDS.GeneratedAt = ds.GeneratedAt
-		if len(ds.Questions) > 0 {
-			nextDS.Questions = ds.Questions
+	var action, token string
+	var asGet sqlcgen.GetBatchByIDRow
+	err := runTxWithLockRetry(ctx, w.Deps.Pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
+		live, err := q.LockBatchByID(ctx, batchID)
+		if err != nil {
+			return err
 		}
-	}
-	if err := q.UpdateBatchDraftStandard(ctx, sqlcgen.UpdateBatchDraftStandardParams{
-		ID: batchID, DraftStandard: mustMarshalNoEscape(nextDS),
-	}); err != nil {
-		return "", "", sqlcgen.GetBatchByIDRow{}, err
-	}
-	if w.Deps.RiverClient != nil {
-		if _, err := w.Deps.RiverClient.InsertTx(ctx, tx, queue.SolveAnchorArgs{
-			BatchID: batchID, SubmissionID: subID, Token: token,
-		}, nil); err != nil {
-			return "", "", sqlcgen.GetBatchByIDRow{}, err
+		asGet = sqlcgen.GetBatchByIDRow(live)
+		if !needsSolveBeforeGradeLive(ctx, q, asGet) {
+			action, token = "done", ""
+			return nil
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return "", "", sqlcgen.GetBatchByIDRow{}, err
+		ds := ParseDraftStandard(live.DraftStandard)
+		if ds != nil && ds.Status == "ready" && len(ds.Questions) > 0 {
+			action, token = "done", ""
+			return nil
 		}
-		return "enqueued", token, asGet, nil
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", "", sqlcgen.GetBatchByIDRow{}, err
-	}
-	return "inline", token, asGet, nil
+		if IsSolveLeaseActive(ds, time.Now().UTC(), leaseDur) {
+			action, token = "wait", derefStr(ds.SolvingToken)
+			return nil
+		}
+		token = uuid.NewString()
+		prevTS := ""
+		if ds != nil {
+			prevTS = ds.UpdatedAt
+		}
+		ts := NextUpdatedAtISO(prevTS)
+		owner := "job"
+		if w.Deps.RiverClient == nil {
+			owner = "inline"
+		}
+		nextDS := DraftStandard{
+			Status: "solving", SourceSubmissionID: &subID, SolvingToken: &token, SolvingOwner: &owner,
+			SolvingStartedAt: &ts, UpdatedAt: ts, Questions: []DraftStandardQuestion{},
+		}
+		if ds != nil {
+			nextDS.GeneratedAt = ds.GeneratedAt
+			if len(ds.Questions) > 0 {
+				nextDS.Questions = ds.Questions
+			}
+		}
+		if err := q.UpdateBatchDraftStandard(ctx, sqlcgen.UpdateBatchDraftStandardParams{
+			ID: batchID, DraftStandard: mustMarshalNoEscape(nextDS),
+		}); err != nil {
+			return err
+		}
+		if w.Deps.RiverClient != nil {
+			if _, err := w.Deps.RiverClient.InsertTx(ctx, tx, queue.SolveAnchorArgs{
+				BatchID: batchID, SubmissionID: subID, Token: token,
+			}, nil); err != nil {
+				return err
+			}
+			action = "enqueued"
+		} else {
+			action = "inline"
+		}
+		return nil
+	})
+	return action, token, asGet, err
 }
 
 func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchID string, leaseDur time.Duration) (sqlcgen.GetBatchByIDRow, error) {

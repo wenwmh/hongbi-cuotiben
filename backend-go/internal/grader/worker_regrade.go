@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 )
@@ -27,7 +28,10 @@ func (w *RegradeQuestionWorker) Work(ctx context.Context, job *river.Job[queue.R
 		return errors.New("regrade_question worker dependencies not configured")
 	}
 	if err := w.RunRegrade(ctx, job.Args); err != nil {
-		return river.JobCancel(err)
+		if isTerminalHandled(err) {
+			return river.JobCancel(err)
+		}
+		return err
 	}
 	return nil
 }
@@ -37,7 +41,13 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 	q := sqlcgen.New(deps.Pool)
 
 	row, err := q.GetQuestionResultByID(ctx, args.ResultID)
-	if err != nil || row.Status != "regrading" {
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if row.Status != "regrading" {
 		return nil
 	}
 	var opts RegradeOptions
@@ -51,11 +61,17 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 	}
 	sub, err := q.GetSubmissionByID(ctx, row.SubmissionID)
 	if err != nil {
-		return nil
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return err
 	}
 	batch, err := q.GetBatchByID(ctx, sub.BatchID)
 	if err != nil {
-		return nil
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return err
 	}
 
 	var writtenCropped, writtenSlice *string
@@ -68,7 +84,12 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		if writtenSlice != nil {
 			_ = deps.Store.Delete(cCtx, *writtenSlice)
 		}
-		_ = FailRegradeTx(cCtx, deps.Pool, deps.Store, row.ID, activeReqID, runErr.Error())
+		if pgTransientLockCode(runErr) != "" || errors.Is(runErr, context.Canceled) {
+			return runErr
+		}
+		if ferr := FailRegradeTx(cCtx, deps.Pool, deps.Store, row.ID, activeReqID, runErr.Error()); ferr == nil {
+			return wrapTerminalHandled(runErr)
+		}
 		return runErr
 	}
 

@@ -1,12 +1,14 @@
 package grader
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 )
@@ -80,10 +82,13 @@ func (s *Service) handleSortPages(w http.ResponseWriter, r *http.Request) error 
 		data  string
 	}
 	items := make([]normItem, 0, len(req.Pages))
-	for _, p := range req.Pages {
-		if p.Index < 0 || strings.TrimSpace(p.Name) == "" || len([]rune(p.Name)) > 200 {
+	seenIdx := make(map[int]bool, len(req.Pages))
+	for i := range req.Pages {
+		p := &req.Pages[i]
+		if p.Index < 0 || seenIdx[p.Index] || strings.TrimSpace(p.Name) == "" || len([]rune(p.Name)) > 200 {
 			return errBadRequest("数据校验失败")
 		}
+		seenIdx[p.Index] = true
 		if p.Mime != "image/jpeg" && p.Mime != "image/png" && p.Mime != "image/webp" {
 			return errBadRequest("排页图片格式无效，仅支持 JPEG / PNG / WebP")
 		}
@@ -91,6 +96,7 @@ func (s *Service) handleSortPages(w http.ResponseWriter, r *http.Request) error 
 			return errBadRequest("排页图片格式无效或超出单张大小上限")
 		}
 		buf, err := decodeBase64Strict(p.Data)
+		p.Data = "" // release raw base64 immediately to cap peak RAM on large batches
 		if err != nil || len(buf) < 12 || len(buf) > 3_000_000 {
 			return errBadRequest("排页图片格式无效或超出单张大小上限")
 		}
@@ -129,7 +135,9 @@ func (s *Service) handleSortPages(w http.ResponseWriter, r *http.Request) error 
 		Pages []sortPageEntry `json:"pages"`
 		Note  string          `json:"note"`
 	}
-	runRes, err := runAsk(r.Context(), s.askOverride, s.engine, agent.RunRequest{
+	opCtx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	runRes, err := runAsk(opCtx, s.askOverride, s.engine, agent.RunRequest{
 		Config: *modelCfg, SystemPrompt: sysPrompt, Pages: pages, OutputSchema: sortPagesModelSchema,
 		ImageDetail: agent.ImageDetailLow, MaxThinking: "low", MaxTokens: 2048, MaxTurns: 3,
 		OnMeta: func(m agent.AIMeta) { s.bridge.RecordAuxUsage(actor.ID, m) },
@@ -146,7 +154,7 @@ func (s *Service) handleSortPages(w http.ResponseWriter, r *http.Request) error 
 		},
 	})
 	if err != nil {
-		return s.mapAIError(r.Context(), r.Context(), err, "排页识别超时，请重试")
+		return s.mapAIError(r.Context(), opCtx, err, "排页识别超时，请重试")
 	}
 	parsed, ok := runRes.Data.(rawModelOut)
 	if !ok {

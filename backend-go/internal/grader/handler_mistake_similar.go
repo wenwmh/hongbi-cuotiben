@@ -58,7 +58,7 @@ func (s *Service) handleMistakeSimilar(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
-	modelCfg, err := ResolveModelConfig(r.Context(), s.q, s.box, mRow.OwnerID, "", "helper", false)
+	modelCfg, err := ResolveModelConfig(r.Context(), s.q, s.box, mRow.OwnerID, "", "helper", true)
 	if err != nil {
 		return s.mapAIError(r.Context(), r.Context(), err, "AI 生成变式题超时，请稍后重试")
 	}
@@ -127,7 +127,7 @@ func (s *Service) handleMistakeSimilar(w http.ResponseWriter, r *http.Request) e
 			return err
 		}
 		return qtx.UpdateMistakeSimilarItems(r.Context(), sqlcgen.UpdateMistakeSimilarItemsParams{
-			ID: live.ID, SimilarItems: allB, UpdatedAt: s.now(),
+			ID: live.ID, SimilarItems: allB, UpdatedAt: NextMonotonicTime(live.UpdatedAt),
 		})
 	}); err != nil {
 		return err

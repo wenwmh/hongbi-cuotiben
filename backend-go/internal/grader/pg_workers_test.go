@@ -74,30 +74,53 @@ func TestPGGradeSubmissionAndSolveAnchorWorkers(t *testing.T) {
 	defer stopBus()
 	go func() { _ = notifyBus.Run(busCtx) }()
 
-	// Observe batch events to verify payload <= 7500B and batch_draft / submission / result emitted
-	eventCh, unsub := notifyBus.Subscribe(queue.NotifyChannelBatchEvents, 32)
+	// Observe batch events to verify payload <= 7500B, exact "type" field, "solving" enum, and progressText presence
+	eventCh, unsub := notifyBus.Subscribe(queue.NotifyChannelBatchEvents, 64)
 	defer unsub()
-	var sawBatchDraft, sawSubDone atomic.Bool
+	var sawBatchSolving, sawBatchReady, sawSubDone atomic.Bool
 	go func() {
 		for n := range eventCh {
 			raw := n.Payload
 			if len(raw) > grader.MaxBatchNotifyBytes {
 				t.Errorf("NOTIFY payload exceeded %dB: len=%d", grader.MaxBatchNotifyBytes, len(raw))
 			}
-			var ev struct {
-				Kind   string `json:"kind"`
-				Status string `json:"status"`
+			var rawMap map[string]any
+			if err := json.Unmarshal([]byte(raw), &rawMap); err != nil {
+				t.Errorf("invalid NOTIFY JSON: %v", err)
+				continue
 			}
-			if json.Unmarshal([]byte(raw), &ev) == nil {
-				if ev.Kind == "batch_draft" && ev.Status == "ready" {
-					sawBatchDraft.Store(true)
+			evType, _ := rawMap["type"].(string)
+			evStatus, _ := rawMap["status"].(string)
+			switch evType {
+			case "batch_draft":
+				if evStatus == "generating" {
+					t.Errorf("batch_draft emitted invalid status 'generating' instead of 'solving': %s", raw)
 				}
-				if ev.Kind == "submission" && ev.Status == "done" {
+				if _, ok := rawMap["progressText"]; !ok {
+					t.Errorf("batch_draft missing required progressText field: %s", raw)
+				}
+				if evStatus == "solving" {
+					sawBatchSolving.Store(true)
+				}
+				if evStatus == "ready" {
+					sawBatchReady.Store(true)
+				}
+			case "submission":
+				if _, ok := rawMap["progressText"]; !ok {
+					t.Errorf("submission event missing required progressText field: %s", raw)
+				}
+				if evStatus == "done" {
 					sawSubDone.Store(true)
+				}
+			case "result":
+				if _, hasPT := rawMap["progressText"]; hasPT {
+					t.Errorf("result event must not include progressText: %s", raw)
 				}
 			}
 		}
 	}()
+	// Brief wait so LISTEN connection is subscribed before inserting job
+	time.Sleep(150 * time.Millisecond)
 
 	var solveCalls, gradeCalls atomic.Int32
 	askStub := func(_ context.Context, req agent.RunRequest) (*agent.RunResult, error) {
@@ -239,8 +262,13 @@ func TestPGGradeSubmissionAndSolveAnchorWorkers(t *testing.T) {
 	if mistakeID == "" || !hasEmb {
 		t.Fatalf("expected synced mistake with pgvector embedding, got id=%q hasEmb=%v", mistakeID, hasEmb)
 	}
-	if !sawBatchDraft.Load() || !sawSubDone.Load() {
-		t.Logf("notify flags: batchDraft=%v subDone=%v (listen race ok if bus connected after insert)", sawBatchDraft.Load(), sawSubDone.Load())
+	// Wait briefly for LISTEN events to drain and assert wire contract!
+	for i := 0; i < 20 && (!sawBatchReady.Load() || !sawSubDone.Load()); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !sawBatchSolving.Load() || !sawBatchReady.Load() || !sawSubDone.Load() {
+		t.Fatalf("missing expected hongbi_batch_events: solving=%v ready=%v subDone=%v",
+			sawBatchSolving.Load(), sawBatchReady.Load(), sawSubDone.Load())
 	}
 }
 
@@ -265,6 +293,9 @@ func TestPGRegradeQuestionAndErrorHandler(t *testing.T) {
 		VALUES ($1,$2,'重批测试',$3,'','[]'::jsonb,'',$4)`, batchID, teacherID, pid, now)
 	_, _ = env.pool.Exec(ctx, `INSERT INTO submissions (id, batch_id, label, source_files, page_count, status, total_score, max_score, export_key, export_detailed_key, rendered_page_set_id, created_at, updated_at)
 		VALUES ($1,$2,'学生乙','[]'::jsonb,1,'done',0,10,'old-exp.pdf','old-det.pdf',$3,$4,$4)`, subID, batchID, pageSetID, now)
+	docPageID := uuid.NewString()
+	_, _ = env.pool.Exec(ctx, `INSERT INTO document_pages (id, owner_type, owner_id, page_set_id, page_index, source_file_index, source_page_no, width_px, height_px, rotation_deg, full_image_key, preview_image_key, created_at)
+		VALUES ($1,'submission',$2,$3,1,0,1,200,200,0,$4,$5,$6)`, docPageID, subID, pageSetID, fullKey, previewKey, now)
 	reqID := "regrade-req-1"
 	regradeOptsB, _ := json.Marshal(map[string]any{"requestId": reqID, "instructions": "重新核查步骤"})
 	_, _ = env.pool.Exec(ctx, `INSERT INTO question_results (id, submission_id, order_index, question_no, page, pages, verdict, score, max_score, status, student_answer_latex, comment, regrade_options, updated_at)
@@ -274,9 +305,9 @@ func TestPGRegradeQuestionAndErrorHandler(t *testing.T) {
 		raw := map[string]any{
 			"results": []map[string]any{{
 				"question_no": "1", "page": 1, "pages": []int{1},
-				"verdict": "correct", "score": 10.0, "max_score": 10.0,
+				"verdict": "partial", "score": 6.0, "max_score": 10.0,
 				"needs_review": false, "student_answer_latex": "$x=2$",
-				"comment": "重批确认完全正确", "wrong_excerpt_latex": "",
+				"comment": "重批确认部分得分", "wrong_excerpt_latex": "漏写步骤",
 				"answer_regions": []map[string]any{{"page": 1, "bbox": []float64{100, 150, 850, 400}}},
 			}},
 		}
@@ -302,10 +333,12 @@ func TestPGRegradeQuestionAndErrorHandler(t *testing.T) {
 	var verdict, status string
 	var score float64
 	var expKey *string
+	var srCount int
 	_ = env.pool.QueryRow(ctx, `SELECT verdict, status, score FROM question_results WHERE id=$1`, qrID).Scan(&verdict, &status, &score)
 	_ = env.pool.QueryRow(ctx, `SELECT export_key FROM submissions WHERE id=$1`, subID).Scan(&expKey)
-	if verdict != "correct" || status != "ok" || score != 10 || expKey != nil {
-		t.Fatalf("after regrade: verdict=%s status=%s score=%v exportKey=%v, want correct/ok/10/nil", verdict, status, score, expKey)
+	_ = env.pool.QueryRow(ctx, `SELECT COUNT(*) FROM spatial_regions WHERE target_id=$1`, qrID).Scan(&srCount)
+	if verdict != "partial" || status != "ok" || score != 6 || expKey != nil || srCount < 1 {
+		t.Fatalf("after regrade: verdict=%s status=%s score=%v exportKey=%v srCount=%d, want partial/ok/6/nil/>=1", verdict, status, score, expKey, srCount)
 	}
 
 	// Test GraderErrorHandler terminal failure for all 3 job kinds

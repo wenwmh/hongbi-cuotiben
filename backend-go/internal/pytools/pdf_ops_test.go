@@ -188,4 +188,52 @@ func TestPDFOpsInputLimits(t *testing.T) {
 	if _, err := c.PDFMerge(context.Background(), [][]byte{big, big}); err == nil {
 		t.Fatal("expected error on >80MB PDFMerge total")
 	}
+	// CRLF injection in mimeType must be rejected (R1 P2-3)
+	if _, err := c.PDFAnnotate(context.Background(), []byte("%PDF-1.4"), "application/pdf\r\nX-Evil: 1", nil, nil); err == nil {
+		t.Fatal("expected error on CRLF mimeType")
+	}
+}
+
+func TestPDFOpsSanitizesTransportErrors(t *testing.T) {
+	closedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := closedSrv.URL
+	closedSrv.Close()
+
+	cli, err := NewClient(Config{BaseURL: deadURL})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer cli.Close()
+
+	_, err = cli.PDFAnnotate(context.Background(), []byte("%PDF-1.4"), "application/pdf", nil, nil)
+	if err == nil {
+		t.Fatal("expected error connecting to closed server")
+	}
+	if strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), "http://") {
+		t.Fatalf("transport error leaked internal address: %v", err)
+	}
+
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	defer slowSrv.Close()
+
+	slowCli, err := NewClient(Config{BaseURL: slowSrv.URL})
+	if err != nil {
+		t.Fatalf("NewClient slow: %v", err)
+	}
+	defer slowCli.Close()
+
+	tCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, err = slowCli.PDFMerge(tCtx, [][]byte{[]byte("%PDF-1.4")})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	if strings.Contains(err.Error(), "127.0.0.1") || strings.Contains(err.Error(), "http://") {
+		t.Fatalf("timeout error leaked internal address: %v", err)
+	}
 }

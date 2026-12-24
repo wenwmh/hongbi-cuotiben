@@ -59,41 +59,6 @@ type WorkerDeps struct {
 	SolveHeartbeatInterval time.Duration
 }
 
-// BatchEventPayload matches the locked PG LISTEN/NOTIFY wire contract on hongbi_batch_events (<= 7500B).
-type BatchEventPayload struct {
-	Type         string `json:"type"` // "submission" | "result" | "batch_draft"
-	BatchID      string `json:"batchId"`
-	SubmissionID string `json:"submissionId,omitempty"`
-	ResultID     string `json:"resultId,omitempty"`
-	Status       string `json:"status"`
-	ProgressText string `json:"progressText,omitempty"`
-	PageCount    int32  `json:"pageCount,omitempty"`
-}
-
-// PublishBatchEvent emits a lightweight JSON notification (strictly <= 7500B) on hongbi_batch_events.
-func PublishBatchEvent(ctx context.Context, exec queue.NotifyExec, ev BatchEventPayload) error {
-	if exec == nil {
-		return nil
-	}
-	ev.ProgressText = TruncateRunes(SanitizeDiagnosticText(ev.ProgressText), 400)
-	raw, err := MarshalJSONNoEscape(ev)
-	if err != nil {
-		return err
-	}
-	if len(raw) > MaxBatchNotifyBytes {
-		ev.ProgressText = TruncateRunes(ev.ProgressText, 80)
-		raw, err = MarshalJSONNoEscape(ev)
-		if err != nil {
-			return err
-		}
-		if len(raw) > MaxBatchNotifyBytes {
-			ev.ProgressText = ""
-			raw, _ = MarshalJSONNoEscape(ev)
-		}
-	}
-	return queue.PublishNotify(ctx, exec, queue.NotifyChannelBatchEvents, string(raw))
-}
-
 type userPrefs struct {
 	ProviderID          *string `json:"providerId"`
 	PaperProviderID     *string `json:"paperProviderId"`
@@ -178,6 +143,7 @@ func ResolveModelConfig(
 		add(prefs.ProviderID)
 	}
 	seen := make(map[string]bool, len(cands))
+	sawConfiguredWithoutEmbed := false
 	for _, pid := range cands {
 		if seen[pid] {
 			continue
@@ -197,6 +163,7 @@ func ResolveModelConfig(
 		}
 		emb := strings.TrimSpace(derefStr(p.EmbeddingModel))
 		if purpose == "embedding" && emb == "" {
+			sawConfiguredWithoutEmbed = true
 			continue
 		}
 		return &agent.ModelConfig{
@@ -205,7 +172,7 @@ func ResolveModelConfig(
 			EmbeddingModel: emb, Thinking: p.Thinking,
 		}, nil
 	}
-	if !fallbackShared {
+	if !fallbackShared || (purpose == "embedding" && sawConfiguredWithoutEmbed) {
 		return nil, ErrModelNotConfigured
 	}
 	shared, err := q.ListSharedProviders(ctx)

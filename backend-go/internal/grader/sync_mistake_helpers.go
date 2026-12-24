@@ -40,8 +40,10 @@ func RecomputeSubmissionTx(
 	return updated, sub.ExportKey, sub.ExportDetailedKey, err
 }
 
+// CleanupRetiredFigureKeys performs fail-closed reference checks across questions, paper_questions,
+// mistakes, spatial_regions.crop_image_key, and nested parts[].structuredOptions before deleting.
 func CleanupRetiredFigureKeys(ctx context.Context, q *sqlcgen.Queries, store storage.Store, keys []string) {
-	if store == nil || len(keys) == 0 {
+	if store == nil || q == nil || len(keys) == 0 {
 		return
 	}
 	seen := make(map[string]bool)
@@ -50,19 +52,37 @@ func CleanupRetiredFigureKeys(ctx context.Context, q *sqlcgen.Queries, store sto
 			continue
 		}
 		seen[k] = true
-		if c, err := q.CountQuestionsByFigureKey(ctx, &k); err == nil && c > 0 {
+		directProbe := mustMarshalNoEscape([]map[string]string{{"figureImageKey": k}})
+		nestedProbe := mustMarshalNoEscape([]map[string]any{
+			{"structuredOptions": []map[string]string{{"figureImageKey": k}}},
+		})
+		ref, err := q.IsFigureKeyReferenced(ctx, sqlcgen.IsFigureKeyReferencedParams{
+			FigureImageKey: &k,
+			Column2:        directProbe,
+			Column3:        nestedProbe,
+		})
+		// Fail-closed: if DB check errors or key is still referenced anywhere, never delete!
+		if err != nil || ref {
 			continue
 		}
-		if c, err := q.CountPaperQuestionsByFigureKey(ctx, &k); err == nil && c > 0 {
+		_ = store.Delete(ctx, k)
+	}
+}
+
+// CleanupRetiredSliceKeys performs fail-closed reference checks across question_results.answer_slice_key
+// and spatial_regions.crop_image_key before physically deleting retired answer slices.
+func CleanupRetiredSliceKeys(ctx context.Context, q *sqlcgen.Queries, store storage.Store, keys []string) {
+	if store == nil || q == nil || len(keys) == 0 {
+		return
+	}
+	seen := make(map[string]bool)
+	for _, k := range keys {
+		if k == "" || seen[k] {
 			continue
 		}
-		if c, err := q.CountMistakesByFigureKey(ctx, &k); err == nil && c > 0 {
-			continue
-		}
-		probe := mustMarshalNoEscape([]map[string]string{{"figureImageKey": k}})
-		if ref, err := q.IsFigureKeyReferencedInJsonb(ctx, sqlcgen.IsFigureKeyReferencedInJsonbParams{
-			Column1: probe, Column2: probe,
-		}); err == nil && ref {
+		seen[k] = true
+		ref, err := q.IsAnswerSliceKeyReferenced(ctx, &k)
+		if err != nil || ref {
 			continue
 		}
 		_ = store.Delete(ctx, k)

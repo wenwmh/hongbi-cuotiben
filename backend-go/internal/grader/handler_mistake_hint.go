@@ -85,16 +85,34 @@ func (s *Service) handleMistakeHint(w http.ResponseWriter, r *http.Request) erro
 		}
 		level = *req.Level
 	}
-	if len(req.PreviousHints) > 10 || len(req.History) > 16 || len(req.StudentImages) > 3 {
+	if len(req.PreviousHints) > 8 || len(req.History) > 16 || len(req.StudentImages) > 3 {
 		return errBadRequest("数据校验失败")
 	}
-	for _, h := range req.History {
-		if (h.Role != "student" && h.Role != "tutor") || len([]rune(h.Text)) > 4000 {
+	for i, ph := range req.PreviousHints {
+		if strings.ContainsRune(ph, 0) {
 			return errBadRequest("数据校验失败")
 		}
+		trimmed := strings.TrimSpace(ph)
+		if trimmed == "" || len([]rune(trimmed)) > 4000 {
+			return errBadRequest("数据校验失败")
+		}
+		req.PreviousHints[i] = trimmed
+	}
+	for i, h := range req.History {
+		if (h.Role != "student" && h.Role != "tutor") || strings.ContainsRune(h.Text, 0) {
+			return errBadRequest("数据校验失败")
+		}
+		trimmed := strings.TrimSpace(h.Text)
+		if trimmed == "" || len([]rune(trimmed)) > 4000 {
+			return errBadRequest("数据校验失败")
+		}
+		req.History[i].Text = trimmed
 	}
 	studentAttempt := ""
 	if req.StudentAttempt != nil {
+		if strings.ContainsRune(*req.StudentAttempt, 0) {
+			return errBadRequest("数据校验失败")
+		}
 		studentAttempt = strings.TrimSpace(*req.StudentAttempt)
 		if len([]rune(studentAttempt)) > 4000 {
 			return errBadRequest("数据校验失败")
@@ -116,7 +134,7 @@ func (s *Service) handleMistakeHint(w http.ResponseWriter, r *http.Request) erro
 	}
 
 	// Resolve model BEFORE acquiring concurrency slot or consuming AI rate limit (409 if unconfigured).
-	modelCfg, err := ResolveModelConfig(r.Context(), s.q, s.box, m.OwnerID, "", "helper", false)
+	modelCfg, err := ResolveModelConfig(r.Context(), s.q, s.box, m.OwnerID, "", "helper", true)
 	if err != nil {
 		return s.mapAIError(r.Context(), r.Context(), err, "AI 辅导响应超时，请稍后重试")
 	}
@@ -281,6 +299,9 @@ func decodeStudentHintImage(rawInput string) (string, int, error) {
 			return "", 0, errBadRequest("请上传有效的 JPEG / PNG / WebP 图片（单张不超过 4MB）")
 		}
 		b64Part = m[2]
+	}
+	if len(b64Part) > 6_000_000 {
+		return "", 0, errBadRequest("请上传有效的 JPEG / PNG / WebP 图片（单张不超过 4MB）")
 	}
 	buf, err := decodeBase64Strict(b64Part)
 	if err != nil || len(buf) < 12 || len(buf) > HintMaxImageBytes || detectAllowedRasterMime(buf) == "" {

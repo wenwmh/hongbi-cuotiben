@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 )
@@ -117,31 +119,35 @@ func (h *GraderErrorHandler) failTerminal(job *rivertype.JobRow, errMsg string) 
 }
 
 func (h *GraderErrorHandler) failSubmission(ctx context.Context, args queue.GradeSubmissionArgs, errMsg string) {
-	tx, err := h.pool.Begin(ctx)
-	if err != nil {
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	q := sqlcgen.New(tx)
-	sub, err := q.LockSubmissionByID(ctx, args.SubmissionID)
-	if err != nil {
-		return
-	}
-	if derefStr(sub.GradingRunID) != args.RunID {
-		return
-	}
-	if sub.Status != "queued" && sub.Status != "grading" {
-		return
-	}
-	updated, err := q.UpdateSubmissionState(ctx, sqlcgen.UpdateSubmissionStateParams{
-		ID: sub.ID, Status: "failed", ProgressText: "", Error: &errMsg,
-		PageCount: sub.PageCount, RenderedPageSetID: sub.RenderedPageSetID,
-		ProcessingToken: nil, UpdatedAt: NextMonotonicTime(sub.UpdatedAt),
+	var updated sqlcgen.UpdateSubmissionStateRow
+	var committed bool
+	err := runTxWithLockRetry(ctx, h.pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+		committed = false
+		sub, err := q.LockSubmissionByID(ctx, args.SubmissionID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		if derefStr(sub.GradingRunID) != args.RunID {
+			return nil
+		}
+		if sub.Status != "queued" && sub.Status != "grading" {
+			return nil
+		}
+		updated, err = q.UpdateSubmissionState(ctx, sqlcgen.UpdateSubmissionStateParams{
+			ID: sub.ID, Status: "failed", ProgressText: "", Error: &errMsg,
+			PageCount: sub.PageCount, RenderedPageSetID: sub.RenderedPageSetID,
+			ProcessingToken: nil, UpdatedAt: NextMonotonicTime(sub.UpdatedAt),
+		})
+		if err != nil {
+			return err
+		}
+		committed = true
+		return nil
 	})
-	if err != nil {
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if err != nil || !committed {
 		return
 	}
 	_ = PublishBatchEvent(ctx, h.pool, BatchEventPayload{

@@ -286,45 +286,33 @@ func (s *Service) attachTeacherSources(ctx context.Context, rows []mistakeDBRow,
 				authPool = &cp
 			}
 		}
-		var matchedSlot *sqlcgen.ListPaperQuestionsByIDsRow
+		var slotRow, matchedSlot *sqlcgen.ListPaperQuestionsByIDsRow
 		if effPQID != nil {
-			if p, ok := pqByID[*effPQID]; ok && p.OwnerID == m.OwnerID && (effQID == nil || derefStr(p.QuestionID) == *effQID) {
+			if p, ok := pqByID[*effPQID]; ok && p.OwnerID == m.OwnerID {
 				cp := p
-				matchedSlot = &cp
+				slotRow = &cp
+				if effQID == nil || derefStr(p.QuestionID) == *effQID {
+					matchedSlot = &cp
+				}
 			}
 		}
-		partsRaw, optsRaw, structRaw := json.RawMessage("[]"), json.RawMessage("[]"), json.RawMessage("[]")
-		optLayout, figKind, ansSrc := "auto", "none", "none"
-		if matchedSlot != nil && hasNonEmptyJSONArr(matchedSlot.Parts) {
-			partsRaw = nonEmptyJSONArr(matchedSlot.Parts)
-		} else if authPool != nil {
-			partsRaw = nonEmptyJSONArr(authPool.Parts)
+		// Historical rebind parity: if the slot was rebound to a different question, detach effPQID
+		// and fall back to the authoritative pool question snapshot.
+		stemLatex, analysisLatex := m.StemLatex, m.AnalysisLatex
+		figSvg, figKey, figMode := m.FigureSvg, m.FigureImageKey, m.FigureMode
+		if slotRow != nil && matchedSlot == nil {
+			effPQID = nil
+			if authPool != nil {
+				if authPool.StemLatex != "" {
+					stemLatex = authPool.StemLatex
+				}
+				if authPool.AnalysisLatex != "" {
+					analysisLatex = authPool.AnalysisLatex
+				}
+				figSvg, figKey, figMode = authPool.FigureSvg, authPool.FigureImageKey, authPool.FigureMode
+			}
 		}
-		if matchedSlot != nil && hasNonEmptyJSONArr(matchedSlot.OptionsJson) {
-			optsRaw = nonEmptyJSONArr(matchedSlot.OptionsJson)
-		} else if authPool != nil {
-			optsRaw = nonEmptyJSONArr(authPool.OptionsJson)
-		}
-		if matchedSlot != nil && hasNonEmptyJSONArr(matchedSlot.StructuredOptions) {
-			structRaw = nonEmptyJSONArr(matchedSlot.StructuredOptions)
-		} else if authPool != nil {
-			structRaw = nonEmptyJSONArr(authPool.StructuredOptions)
-		}
-		if matchedSlot != nil && matchedSlot.OptionLayout != "auto" {
-			optLayout = matchedSlot.OptionLayout
-		} else if authPool != nil {
-			optLayout = authPool.OptionLayout
-		}
-		if matchedSlot != nil && matchedSlot.FigureKind != "none" {
-			figKind = matchedSlot.FigureKind
-		} else if authPool != nil {
-			figKind = authPool.FigureKind
-		}
-		if matchedSlot != nil && matchedSlot.AnswerSource != "none" {
-			ansSrc = matchedSlot.AnswerSource
-		} else if authPool != nil {
-			ansSrc = authPool.AnswerSource
-		}
+		partsRaw, optsRaw, structRaw, optLayout, figKind, ansSrc := pickQuestionDisplayMeta(matchedSlot, authPool)
 		var src *MistakeSource
 		var sliceURL *string
 		if authRec != nil {
@@ -352,9 +340,9 @@ func (s *Service) attachTeacherSources(ctx context.Context, rows []mistakeDBRow,
 		}
 		out = append(out, MistakeView{
 			ID: m.ID, OwnerID: m.OwnerID, QuestionResultID: m.QuestionResultID, PaperQuestionID: effPQID,
-			QuestionID: effQID, Title: m.Title, StemLatex: m.StemLatex, StudentWrongLatex: m.StudentWrongLatex,
-			AnalysisLatex: m.AnalysisLatex, FigureSvg: m.FigureSvg, FigureImageKey: m.FigureImageKey,
-			FigureMode: m.FigureMode, TopicIDs: parseStringSliceJSON(m.TopicIDs), Favorite: m.Favorite,
+			QuestionID: effQID, Title: m.Title, StemLatex: stemLatex, StudentWrongLatex: m.StudentWrongLatex,
+			AnalysisLatex: analysisLatex, FigureSvg: figSvg, FigureImageKey: figKey,
+			FigureMode: figMode, TopicIDs: parseStringSliceJSON(m.TopicIDs), Favorite: m.Favorite,
 			Mastered: m.Mastered, Corrections: parseCorrectionsJSON(m.Corrections),
 			SimilarItems: nonEmptyJSONArr(m.SimilarItems), AttemptCount: m.AttemptCount,
 			HistoryResultIDs: parseStringSliceJSON(m.HistoryResultIDs), NormalizedText: m.NormalizedText,

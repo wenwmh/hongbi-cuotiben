@@ -1,14 +1,17 @@
 package grader
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
@@ -221,7 +224,9 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 		"完成后调用 submit_result 提交结果。",
 	}, "\n")
 
-	runRes, err := runAsk(r.Context(), s.askOverride, s.engine, agent.RunRequest{
+	opCtx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	runRes, err := runAsk(opCtx, s.askOverride, s.engine, agent.RunRequest{
 		Config: *modelCfg, SystemPrompt: sysPrompt, OutputSchema: batchSummaryModelSchema,
 		MaxThinking: "medium", MaxTokens: 4096, MaxTurns: 3,
 		OnMeta: func(m agent.AIMeta) { s.bridge.RecordAuxUsage(b.OwnerID, m) },
@@ -247,7 +252,7 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 		},
 	})
 	if err != nil {
-		return s.mapAIError(r.Context(), r.Context(), err, "生成全班讲评总结超时，请重试")
+		return s.mapAIError(r.Context(), opCtx, err, "生成全班讲评总结超时，请重试")
 	}
 	summary, ok := runRes.Data.(BatchAISummary)
 	if !ok {
@@ -255,25 +260,19 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 	}
 	summary.GeneratedAt = FormatISOTime(s.now())
 
-	tx, err := s.pool.Begin(r.Context())
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-	tq := sqlcgen.New(tx)
-	live, err := tq.LockBatchByID(r.Context(), b.ID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+	if err := s.withTx(r.Context(), func(_ pgx.Tx, tq *sqlcgen.Queries) error {
+		live, err := tq.LockBatchByID(r.Context(), b.ID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return errNotFound("记录不存在")
+			}
+			return err
 		}
+		_, err = tq.UpdateBatchAISummary(r.Context(), sqlcgen.UpdateBatchAISummaryParams{
+			ID: live.ID, AiSummary: mustMarshalNoEscape(summary),
+		})
 		return err
-	}
-	if _, err := tq.UpdateBatchAISummary(r.Context(), sqlcgen.UpdateBatchAISummaryParams{
-		ID: live.ID, AiSummary: mustMarshalNoEscape(summary),
 	}); err != nil {
-		return err
-	}
-	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, summary)
