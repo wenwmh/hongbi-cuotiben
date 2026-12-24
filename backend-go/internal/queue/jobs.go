@@ -18,6 +18,8 @@ const (
 
 	// NotifyChannelProgress is the PostgreSQL LISTEN/NOTIFY channel for real-time progress events.
 	NotifyChannelProgress = "hongbi_progress"
+	// NotifyChannelBatchEvents is the dedicated PostgreSQL LISTEN/NOTIFY channel for batch/grading SSE events.
+	NotifyChannelBatchEvents = "hongbi_batch_events"
 )
 
 // ProgressEvent mirrors the SSE progress payload shape used across papers/batches/submissions.
@@ -68,9 +70,10 @@ func (a *ExtractPaperArgs) UnmarshalJSON(data []byte) error {
 }
 
 // IndexVectorsArgs enqueues vector indexing on QueueDefault.
-// Accepts questionIds, question_ids, single questionId/question_id, and paperId/paper_id.
+// Accepts questionIds, question_ids, single questionId/question_id, mistakeIds/mistake_ids, and paperId/paper_id.
 type IndexVectorsArgs struct {
 	QuestionIDs []string `json:"questionIds,omitempty"`
+	MistakeIDs  []string `json:"mistakeIds,omitempty"`
 	PaperID     string   `json:"paperId,omitempty"`
 	OwnerID     string   `json:"ownerId,omitempty"`
 	Force       bool     `json:"force,omitempty"`
@@ -91,6 +94,10 @@ func (a *IndexVectorsArgs) UnmarshalJSON(data []byte) error {
 		QuestionIDsAlt []string `json:"question_ids"`
 		QuestionID     string   `json:"questionId"`
 		QuestionIDAlt  string   `json:"question_id"`
+		MistakeIDs     []string `json:"mistakeIds"`
+		MistakeIDsAlt  []string `json:"mistake_ids"`
+		MistakeID      string   `json:"mistakeId"`
+		MistakeIDAlt   string   `json:"mistake_id"`
 		PaperID        string   `json:"paperId"`
 		PaperIDAlt     string   `json:"paper_id"`
 		OwnerID        string   `json:"ownerId"`
@@ -101,25 +108,46 @@ func (a *IndexVectorsArgs) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	seen := make(map[string]struct{})
-	add := func(id string) {
+	seenQ := make(map[string]struct{})
+	addQ := func(id string) {
 		if id == "" {
 			return
 		}
-		if _, ok := seen[id]; ok {
+		if _, ok := seenQ[id]; ok {
 			return
 		}
-		seen[id] = struct{}{}
+		seenQ[id] = struct{}{}
 		a.QuestionIDs = append(a.QuestionIDs, id)
 	}
 	for _, id := range raw.QuestionIDs {
-		add(id)
+		addQ(id)
 	}
 	for _, id := range raw.QuestionIDsAlt {
-		add(id)
+		addQ(id)
 	}
-	add(raw.QuestionID)
-	add(raw.QuestionIDAlt)
+	addQ(raw.QuestionID)
+	addQ(raw.QuestionIDAlt)
+
+	seenM := make(map[string]struct{})
+	addM := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := seenM[id]; ok {
+			return
+		}
+		seenM[id] = struct{}{}
+		a.MistakeIDs = append(a.MistakeIDs, id)
+	}
+	for _, id := range raw.MistakeIDs {
+		addM(id)
+	}
+	for _, id := range raw.MistakeIDsAlt {
+		addM(id)
+	}
+	addM(raw.MistakeID)
+	addM(raw.MistakeIDAlt)
+
 	a.PaperID = raw.PaperID
 	if a.PaperID == "" {
 		a.PaperID = raw.PaperIDAlt
@@ -133,6 +161,7 @@ func (a *IndexVectorsArgs) UnmarshalJSON(data []byte) error {
 }
 
 // GradeSubmissionArgs enqueues submission grading on QueueDefault.
+// Accepts both camelCase and snake_case JSON payloads.
 type GradeSubmissionArgs struct {
 	SubmissionID string `json:"submissionId"`
 	BatchID      string `json:"batchId"`
@@ -148,10 +177,39 @@ func (GradeSubmissionArgs) InsertOpts() river.InsertOpts {
 	}
 }
 
+func (a *GradeSubmissionArgs) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		SubmissionID    string `json:"submissionId"`
+		SubmissionIDAlt string `json:"submission_id"`
+		BatchID         string `json:"batchId"`
+		BatchIDAlt      string `json:"batch_id"`
+		RunID           string `json:"runId"`
+		RunIDAlt        string `json:"run_id"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	a.SubmissionID = raw.SubmissionID
+	if a.SubmissionID == "" {
+		a.SubmissionID = raw.SubmissionIDAlt
+	}
+	a.BatchID = raw.BatchID
+	if a.BatchID == "" {
+		a.BatchID = raw.BatchIDAlt
+	}
+	a.RunID = raw.RunID
+	if a.RunID == "" {
+		a.RunID = raw.RunIDAlt
+	}
+	return nil
+}
+
 // SolveAnchorArgs enqueues Solve-Before-Grade anchor generation on QueueAnchor (isolated from QueueDefault).
+// Accepts both camelCase and snake_case JSON payloads.
 type SolveAnchorArgs struct {
-	BatchID string `json:"batchId"`
-	Token   string `json:"token,omitempty"`
+	BatchID      string `json:"batchId"`
+	SubmissionID string `json:"submissionId"`
+	Token        string `json:"token,omitempty"`
 }
 
 func (SolveAnchorArgs) Kind() string { return "solve_anchor" }
@@ -161,6 +219,90 @@ func (SolveAnchorArgs) InsertOpts() river.InsertOpts {
 		Queue:       QueueAnchor,
 		MaxAttempts: 2,
 	}
+}
+
+func (a *SolveAnchorArgs) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		BatchID         string `json:"batchId"`
+		BatchIDAlt      string `json:"batch_id"`
+		SubmissionID    string `json:"submissionId"`
+		SubmissionIDAlt string `json:"submission_id"`
+		Token           string `json:"token"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	a.BatchID = raw.BatchID
+	if a.BatchID == "" {
+		a.BatchID = raw.BatchIDAlt
+	}
+	a.SubmissionID = raw.SubmissionID
+	if a.SubmissionID == "" {
+		a.SubmissionID = raw.SubmissionIDAlt
+	}
+	a.Token = raw.Token
+	return nil
+}
+
+// RegradeQuestionArgs enqueues single-question regrading on QueueDefault.
+// Accepts both camelCase and snake_case JSON payloads.
+type RegradeQuestionArgs struct {
+	ResultID         string  `json:"resultId"`
+	BatchID          string  `json:"batchId"`
+	SubmissionID     string  `json:"submissionId"`
+	RequestID        string  `json:"requestId,omitempty"`
+	Instructions     string  `json:"instructions,omitempty"`
+	PromptTemplateID *string `json:"promptTemplateId"`
+}
+
+func (RegradeQuestionArgs) Kind() string { return "regrade_question" }
+
+func (RegradeQuestionArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{
+		Queue:       QueueDefault,
+		MaxAttempts: 2,
+	}
+}
+
+func (a *RegradeQuestionArgs) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ResultID            string  `json:"resultId"`
+		ResultIDAlt         string  `json:"result_id"`
+		BatchID             string  `json:"batchId"`
+		BatchIDAlt          string  `json:"batch_id"`
+		SubmissionID        string  `json:"submissionId"`
+		SubmissionIDAlt     string  `json:"submission_id"`
+		RequestID           string  `json:"requestId"`
+		RequestIDAlt        string  `json:"request_id"`
+		Instructions        string  `json:"instructions"`
+		PromptTemplateID    *string `json:"promptTemplateId"`
+		PromptTemplateIDAlt *string `json:"prompt_template_id"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	a.ResultID = raw.ResultID
+	if a.ResultID == "" {
+		a.ResultID = raw.ResultIDAlt
+	}
+	a.BatchID = raw.BatchID
+	if a.BatchID == "" {
+		a.BatchID = raw.BatchIDAlt
+	}
+	a.SubmissionID = raw.SubmissionID
+	if a.SubmissionID == "" {
+		a.SubmissionID = raw.SubmissionIDAlt
+	}
+	a.RequestID = raw.RequestID
+	if a.RequestID == "" {
+		a.RequestID = raw.RequestIDAlt
+	}
+	a.Instructions = raw.Instructions
+	a.PromptTemplateID = raw.PromptTemplateID
+	if a.PromptTemplateID == nil {
+		a.PromptTemplateID = raw.PromptTemplateIDAlt
+	}
+	return nil
 }
 
 // ProgressPulseArgs is a lightweight transactional job used by health/pipeline workflows

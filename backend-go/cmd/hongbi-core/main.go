@@ -21,6 +21,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
@@ -144,19 +145,21 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	defer httpx.CloseM2CHubs(apiServer)
 
 	agentGW := agent.NewModelGateway(agent.DefaultInfraNetguardOptions(cfg.PyToolsURL, cfg.Port))
-	extractWorker := &extract.ExtractPaperWorker{
-		Pool:    pool,
-		Box:     box,
-		Store:   store,
-		PyTools: pyClient,
-		Engine:  agent.NewReActEngine(agentGW),
-		WorkDir: cfg.WorkDir,
-		Logger:  logger,
-		RecordAuxUsage: func(ownerID string, meta agent.AIMeta) {
-			apiServer.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
-		},
+	reactEngine := agent.NewReActEngine(agentGW)
+	recordAuxUsage := func(ownerID string, meta agent.AIMeta) {
+		apiServer.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
 	}
-	vectorWorker := &extract.IndexVectorsWorker{
+	extractWorker := &extract.ExtractPaperWorker{
+		Pool:           pool,
+		Box:            box,
+		Store:          store,
+		PyTools:        pyClient,
+		Engine:         reactEngine,
+		WorkDir:        cfg.WorkDir,
+		Logger:         logger,
+		RecordAuxUsage: recordAuxUsage,
+	}
+	extractVectorWorker := &extract.IndexVectorsWorker{
 		Pool:    pool,
 		Box:     box,
 		PyTools: pyClient,
@@ -164,36 +167,70 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		Logger:  logger,
 	}
 
-	qMgr, err := queue.NewManager(ctx, riverPool, queue.Options{
-		WorkersEnabled:     cfg.RiverWorkersEnabled,
-		DefaultConcurrency: cfg.RiverDefaultConcurrency,
-		AnchorConcurrency:  cfg.RiverAnchorConcurrency,
-		Logger:             logger,
-		ErrorHandler:       extract.NewExtractErrorHandler(pool, logger),
-		ExtraWorkers: func(w *river.Workers) {
-			river.AddWorker(w, extractWorker)
-			river.AddWorker(w, vectorWorker)
-		},
-	})
+	notifyBus, err := queue.NewNotifyBus(
+		pool,
+		logger,
+		queue.NotifyChannelProgress,
+		extract.NotifyChannelPaperEvents,
+		queue.NotifyChannelBatchEvents,
+	)
 	if err != nil {
-		return fmt.Errorf("init river queue: %w", err)
-	}
-	extractWorker.RiverClient = qMgr.Client
-	if err := qMgr.Start(runCtx); err != nil {
-		return fmt.Errorf("start river worker: %w", err)
-	}
-
-	notifyBus, err := queue.NewNotifyBus(pool, logger, queue.NotifyChannelProgress, extract.NotifyChannelPaperEvents)
-	if err != nil {
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = qMgr.Stop(stopCtx)
-		stopCancel()
 		return fmt.Errorf("init pg notify bus: %w", err)
 	}
 	notifyErrCh := make(chan error, 1)
 	go func() {
 		notifyErrCh <- notifyBus.Run(runCtx)
 	}()
+
+	graderDeps := &grader.WorkerDeps{
+		Pool:           pool,
+		Box:            box,
+		Store:          store,
+		PyTools:        pyClient,
+		Engine:         reactEngine,
+		NotifyBus:      notifyBus,
+		WorkDir:        cfg.WorkDir,
+		Logger:         logger,
+		RecordAuxUsage: recordAuxUsage,
+	}
+	vectorWorker := &grader.VectorIndexWorker{
+		ExtractWorker: extractVectorWorker,
+		Pool:          pool,
+		Box:           box,
+		PyTools:       pyClient,
+		Gateway:       agentGW,
+		Logger:        logger,
+	}
+
+	qMgr, err := queue.NewManager(ctx, riverPool, queue.Options{
+		WorkersEnabled:     cfg.RiverWorkersEnabled,
+		DefaultConcurrency: cfg.RiverDefaultConcurrency,
+		AnchorConcurrency:  cfg.RiverAnchorConcurrency,
+		Logger:             logger,
+		ErrorHandler: grader.NewCompositeErrorHandler(
+			extract.NewExtractErrorHandler(pool, logger),
+			grader.NewGraderErrorHandler(pool, logger),
+		),
+		ExtraWorkers: func(w *river.Workers) {
+			river.AddWorker(w, extractWorker)
+			river.AddWorker(w, vectorWorker)
+			river.AddWorker(w, &grader.GradeSubmissionWorker{Deps: graderDeps})
+			river.AddWorker(w, &grader.SolveAnchorWorker{Deps: graderDeps})
+			river.AddWorker(w, &grader.RegradeQuestionWorker{Deps: graderDeps})
+		},
+	})
+	if err != nil {
+		cancelRun()
+		<-notifyErrCh
+		return fmt.Errorf("init river queue: %w", err)
+	}
+	extractWorker.RiverClient = qMgr.Client
+	graderDeps.RiverClient = qMgr.Client
+	if err := qMgr.Start(runCtx); err != nil {
+		cancelRun()
+		<-notifyErrCh
+		return fmt.Errorf("start river worker: %w", err)
+	}
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	httpServer := &http.Server{
