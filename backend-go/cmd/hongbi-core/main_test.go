@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/config"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/testpg"
 )
 
@@ -73,5 +78,124 @@ func TestRunWithConfigNoDeadlockOnPortConflictAndBootstrapFailFast(t *testing.T)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("runWithConfig deadlocked on port conflict instead of shutting down cleanly")
+	}
+}
+
+func TestRunWithConfigGracefulShutdownDrainsActiveM2CSSE(t *testing.T) {
+	h := testpg.Open(t)
+
+	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("find free port: %v", err)
+	}
+	freePort := probeLn.Addr().(*net.TCPAddr).Port
+	_ = probeLn.Close()
+
+	origin := fmt.Sprintf("http://127.0.0.1:%d", freePort)
+	cfg := &config.Config{
+		Host:                    "127.0.0.1",
+		Port:                    freePort,
+		DatabaseURL:             h.DBURL,
+		PGMaxConns:              8,
+		PGMinConns:              1,
+		PGStatementTimeoutMs:    15000,
+		PGLockTimeoutMs:         5000,
+		PGIdleInTxTimeoutMs:     10000,
+		KeyEncryptionKey:        "abababababababababababababababababababababababababababababababab",
+		PublicOrigin:            origin,
+		StorageDriver:           "local",
+		LocalStorageDir:         t.TempDir(),
+		WorkDir:                 t.TempDir(),
+		PyToolsURL:              "http://127.0.0.1:8010",
+		Brand:                   config.DefaultBrandConfig,
+		AllowRegistration:       true,
+		BootstrapAdminUsername:  "admin",
+		BootstrapAdminPassword:  "BootstrapAdminPass2026!",
+		RiverWorkersEnabled:     true,
+		RiverDefaultConcurrency: 1,
+		RiverAnchorConcurrency:  1,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runWithConfig(ctx, cfg, nil)
+	}()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if resp, herr := client.Get(origin + "/api/health"); herr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	loginReq, _ := http.NewRequest(http.MethodPost, origin+"/api/auth/login", bytes.NewBufferString(`{"username":"admin","password":"BootstrapAdminPass2026!"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("Origin", origin)
+	loginResp, err := client.Do(loginReq)
+	if err != nil {
+		t.Fatalf("login failed: %v", err)
+	}
+	defer loginResp.Body.Close()
+	var sessionCookie *http.Cookie
+	for _, c := range loginResp.Cookies() {
+		if c.Name == crypto.SessionCookieName {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatalf("expected session cookie on login, status=%d", loginResp.StatusCode)
+	}
+
+	_, err = h.Pool.Exec(context.Background(),
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, status, progress_text, created_at, updated_at)
+		 SELECT 'p-main-sse', id, '停机排水测试卷', '数学', '[]'::jsonb, '[]'::jsonb, 'done', '完成', now(), now()
+		 FROM users WHERE username = 'admin' LIMIT 1`,
+	)
+	if err != nil {
+		t.Fatalf("seed paper: %v", err)
+	}
+
+	sseClient := &http.Client{}
+	sseReq, _ := http.NewRequest(http.MethodGet, origin+"/api/papers/p-main-sse/events", nil)
+	sseReq.AddCookie(sessionCookie)
+	sseResp, err := sseClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	sc := bufio.NewScanner(sseResp.Body)
+	gotSnapshot := false
+	for sc.Scan() {
+		if strings.HasPrefix(sc.Text(), "event: snapshot") {
+			gotSnapshot = true
+			break
+		}
+	}
+	if !gotSnapshot {
+		t.Fatal("did not receive initial SSE snapshot")
+	}
+
+	// Cancel runWithConfig context while SSE stream is still open — CloseM2CHubs must release it immediately!
+	shutdownStart := time.Now()
+	cancel()
+
+	select {
+	case runErr := <-done:
+		if runErr != nil {
+			t.Fatalf("expected clean graceful shutdown with nil error, got: %v", runErr)
+		}
+		if elapsed := time.Since(shutdownStart); elapsed > 5*time.Second {
+			t.Fatalf("graceful shutdown took too long (%s); SSE stream blocked HTTP drain", elapsed)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runWithConfig hung during graceful shutdown with active M2-C SSE connection")
 	}
 }

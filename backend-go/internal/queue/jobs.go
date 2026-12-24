@@ -96,6 +96,7 @@ func (a *IndexVectorsArgs) UnmarshalJSON(data []byte) error {
 		OwnerID        string   `json:"ownerId"`
 		OwnerIDAlt     string   `json:"owner_id"`
 		Force          bool     `json:"force"`
+		All            bool     `json:"all"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -127,7 +128,7 @@ func (a *IndexVectorsArgs) UnmarshalJSON(data []byte) error {
 	if a.OwnerID == "" {
 		a.OwnerID = raw.OwnerIDAlt
 	}
-	a.Force = raw.Force
+	a.Force = raw.Force || raw.All
 	return nil
 }
 

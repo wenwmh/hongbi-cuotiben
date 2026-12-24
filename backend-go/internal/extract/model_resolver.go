@@ -102,9 +102,13 @@ func ResolveModelConfig(
 		}
 		seen[pid] = struct{}{}
 		cfg, ok := loadAccessibleProvider(ctx, q, box, ownerID, pid)
-		if ok {
-			return cfg, nil
+		if !ok {
+			continue
 		}
+		if purpose == "embedding" && cfg.EmbeddingModel == "" {
+			continue
+		}
+		return cfg, nil
 	}
 
 	if !fallbackShared {
@@ -114,7 +118,7 @@ func ResolveModelConfig(
 	if err != nil {
 		return nil, err
 	}
-	// If purpose is embedding, prefer shared providers that explicitly configure embedding_model.
+	// If purpose is embedding, only return shared providers that explicitly configure embedding_model.
 	if purpose == "embedding" {
 		for _, r := range sharedRows {
 			if r.EmbeddingModel == nil || strings.TrimSpace(*r.EmbeddingModel) == "" {
@@ -124,6 +128,7 @@ func ResolveModelConfig(
 				return cfg, nil
 			}
 		}
+		return nil, ErrModelNotConfigured
 	}
 	for _, r := range sharedRows {
 		if cfg, ok := decryptSharedRow(r, box); ok {

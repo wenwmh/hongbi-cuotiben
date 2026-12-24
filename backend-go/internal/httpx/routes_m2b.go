@@ -1,10 +1,11 @@
 package httpx
 
 import (
+	"context"
 	"net/http"
-	"net/url"
-	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool"
 )
@@ -14,24 +15,34 @@ func init() {
 }
 
 // MountM2BRoutes mounts the M2-B question pool, topics, and hybrid search endpoints onto /api
-// with strict production netguard SSRF defaults (AllowLoopbackForTest=false).
+// with strict production netguard SSRF defaults (AllowLoopbackForTest=false) and M2-A ReActEngine reranking.
 func MountM2BRoutes(s *Server) {
 	MountM2BRoutesWithOptions(netguard.Options{}, nil)(s)
 }
 
 // MountM2BRoutesWithOptions returns a RouteRegistrar allowing custom netguard / rerank hooks in tests
-// while always blocking internal infrastructure ports and PyToolsURL origin.
+// while always blocking internal infrastructure ports, serverPort, and PyToolsURL origin.
+// When rerank is nil, it wires M2-A's ReActEngine + helper provider resolution + AuxUsage accounting.
 func MountM2BRoutesWithOptions(netOpts netguard.Options, rerank pool.RerankFunc) RouteRegistrar {
 	return func(s *Server) {
 		if s.Pool() == nil {
 			return
 		}
-		mergedOpts := netOpts
-		mergedOpts.BlockedPorts = append(append([]uint16(nil), defaultBlockedInfraPorts...), netOpts.BlockedPorts...)
-		mergedOpts.BlockedOrigins = append([]string(nil), netOpts.BlockedOrigins...)
-		if s.Config() != nil && strings.TrimSpace(s.Config().PyToolsURL) != "" {
-			if u, err := url.Parse(strings.TrimSpace(s.Config().PyToolsURL)); err == nil && u.Scheme != "" && u.Host != "" {
-				mergedOpts.BlockedOrigins = append(mergedOpts.BlockedOrigins, netguard.CanonicalOrigin(u))
+		mergedOpts := mergeInfraNetguardOptions(s, netOpts)
+
+		rerankFn := rerank
+		if rerankFn == nil {
+			engine := agent.NewReActEngine(agent.NewModelGateway(mergedOpts))
+			rerankFn = func(ctx context.Context, ownerID, query string, candidates []pool.RerankCandidate, limit int) ([]string, error) {
+				items := make([]extract.RerankItem, len(candidates))
+				for i, c := range candidates {
+					items[i] = extract.RerankItem{ID: c.ID, Title: c.Title, Text: c.Text}
+				}
+				return extract.ResolveAndRerank(ctx, s.Pool(), s.SecretBox(), engine, ownerID, query, items, limit, func(meta agent.AIMeta) {
+					if s.AuxUsage() != nil {
+						s.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
+					}
+				})
 			}
 		}
 
@@ -44,7 +55,7 @@ func MountM2BRoutesWithOptions(netOpts netguard.Options, rerank pool.RerankFunc)
 			NowFunc: s.Now,
 			Logger:  s.Logger(),
 			Bridge:  &poolBridge{s: s},
-			Rerank:  rerank,
+			Rerank:  rerankFn,
 		})
 		if err != nil {
 			if s.Logger() != nil {

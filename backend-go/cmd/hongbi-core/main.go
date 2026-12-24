@@ -141,6 +141,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	if err != nil {
 		return fmt.Errorf("init http server: %w", err)
 	}
+	defer httpx.CloseM2CHubs(apiServer)
 
 	agentGW := agent.NewModelGateway(agent.DefaultInfraNetguardOptions(cfg.PyToolsURL, cfg.Port))
 	extractWorker := &extract.ExtractPaperWorker{
@@ -228,7 +229,9 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		}
 	}
 
-	// Unified graceful teardown: drain HTTP and River workers FIRST, then cancel runCtx for PG LISTEN bus.
+	// Unified graceful teardown: close M2-C SSE hubs first so long-lived /events streams exit immediately,
+	// then drain HTTP and River workers, and finally cancel runCtx for PG LISTEN bus.
+	httpx.CloseM2CHubs(apiServer)
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 

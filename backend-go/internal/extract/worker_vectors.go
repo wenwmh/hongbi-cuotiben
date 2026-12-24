@@ -120,7 +120,20 @@ func (w *IndexVectorsWorker) RunArgs(ctx context.Context, args queue.IndexVector
 
 		hasEmb, _ := row.HasEmbedding.(bool)
 		alreadyCurrent := hasEmb && row.EmbeddingSpace == expectedSpace && strings.TrimSpace(row.NormalizedText) != ""
-		if alreadyCurrent && !args.Force {
+
+		pqs, err := q.ListPaperQuestionsForVectorIndexByQuestionID(ctx, &row.ID)
+		if err != nil {
+			return err
+		}
+		pqsAllCurrent := true
+		for _, pq := range pqs {
+			pqHasEmb, _ := pq.HasEmbedding.(bool)
+			if !pqHasEmb || pq.EmbeddingSpace != expectedSpace || strings.TrimSpace(pq.NormalizedText) == "" {
+				pqsAllCurrent = false
+				break
+			}
+		}
+		if alreadyCurrent && pqsAllCurrent && !args.Force {
 			continue
 		}
 
@@ -132,27 +145,29 @@ func (w *IndexVectorsWorker) RunArgs(ctx context.Context, args queue.IndexVector
 			continue
 		}
 		vecLiteral := pgvector.NewVector(vec).String()
-		stamp := nextMonotonicTime(row.UpdatedAt)
 
-		// Update ONLY vector columns conditioned on unchanged stem_latex (never overwrites concurrent edits).
-		if _, err := q.UpdateQuestionVectorColumns(ctx, sqlcgen.UpdateQuestionVectorColumnsParams{
-			ID:                 row.ID,
-			NormalizedText:     normText,
-			ContentFingerprint: fp,
-			Column4:            vecLiteral,
-			EmbeddingSpace:     space,
-			UpdatedAt:          stamp,
-			StemLatex:          row.StemLatex,
-		}); err != nil {
-			return fmt.Errorf("update question vector %s: %w", row.ID, err)
+		if !alreadyCurrent || args.Force {
+			stamp := nextMonotonicTime(row.UpdatedAt)
+			// Update ONLY vector columns conditioned on unchanged stem_latex (never overwrites concurrent edits).
+			if _, err := q.UpdateQuestionVectorColumns(ctx, sqlcgen.UpdateQuestionVectorColumnsParams{
+				ID:                 row.ID,
+				NormalizedText:     normText,
+				ContentFingerprint: fp,
+				Column4:            vecLiteral,
+				EmbeddingSpace:     space,
+				UpdatedAt:          stamp,
+				StemLatex:          row.StemLatex,
+			}); err != nil {
+				return fmt.Errorf("update question vector %s: %w", row.ID, err)
+			}
 		}
 
 		// Sync transitional paper_questions referencing this pool question.
-		pqs, err := q.ListPaperQuestionsForVectorIndexByQuestionID(ctx, &row.ID)
-		if err != nil {
-			return err
-		}
 		for _, pq := range pqs {
+			pqHasEmb, _ := pq.HasEmbedding.(bool)
+			if pqHasEmb && pq.EmbeddingSpace == space && strings.TrimSpace(pq.NormalizedText) != "" && !args.Force {
+				continue
+			}
 			pqStamp := nextMonotonicTime(pq.UpdatedAt)
 			if _, err := q.UpdatePaperQuestionVectorColumns(ctx, sqlcgen.UpdatePaperQuestionVectorColumnsParams{
 				ID:             pq.ID,
@@ -179,6 +194,14 @@ func (w *IndexVectorsWorker) RunArgs(ctx context.Context, args queue.IndexVector
 			}
 			oc := resolveOwner(pq.OwnerID)
 			if oc.mode == "off" {
+				continue
+			}
+			expectedSpace := agent.LocalEmbeddingSpace
+			if oc.mode != "local" && oc.cfg != nil && oc.cfg.EmbeddingModel != "" {
+				expectedSpace = fmt.Sprintf("ext:%s:%s", oc.cfg.ProviderID, oc.cfg.EmbeddingModel)
+			}
+			pqHasEmb, _ := pq.HasEmbedding.(bool)
+			if pqHasEmb && pq.EmbeddingSpace == expectedSpace && strings.TrimSpace(pq.NormalizedText) != "" && !args.Force {
 				continue
 			}
 			normText := pq.NormalizedText

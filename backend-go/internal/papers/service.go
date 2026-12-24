@@ -52,6 +52,7 @@ type IndexVectorsJobArgs struct {
 	PaperID     string   `json:"paperId"`
 	OwnerID     string   `json:"ownerId"`
 	All         bool     `json:"all,omitempty"`
+	Force       bool     `json:"force,omitempty"`
 }
 
 func (IndexVectorsJobArgs) Kind() string { return "index_vectors" }
@@ -186,6 +187,7 @@ func (s *Service) enqueueIndexVectorsWithOptsTx(ctx context.Context, tx pgx.Tx, 
 		PaperID:     paperID,
 		OwnerID:     ownerID,
 		All:         all,
+		Force:       all,
 	}, nil); err != nil {
 		return fmt.Errorf("enqueue index_vectors: %w", err)
 	}
