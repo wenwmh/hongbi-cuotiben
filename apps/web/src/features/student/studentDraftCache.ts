@@ -1,4 +1,4 @@
-import { getSessionEpoch } from '@/lib/sessionChanges';
+import { getSessionEpoch, onSessionEpochBump } from '@/lib/sessionChanges';
 
 export interface StudentAssignmentDraft {
   files: File[];
@@ -152,3 +152,8 @@ export function clearAllStudentDrafts(): void {
   mistakeDrafts.clear();
   observedSessionEpoch = getSessionEpoch();
 }
+
+// 登出、401 失效、切号或跨标签页会话变更时，立即同步清空内存中的敏感答卷照片与草稿，绝不滞留内存
+onSessionEpochBump(() => {
+  clearAllStudentDrafts();
+});

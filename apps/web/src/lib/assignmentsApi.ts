@@ -12,7 +12,7 @@ import type {
   ReturnAssignmentResult,
   UpdateAssignmentInput,
 } from '@hongbi/schema';
-import { ApiError } from './api';
+import { ApiError, notifyUnauthorized } from './api';
 import { buildMultipartFormData, uploadMultipartJson } from './multipartUpload';
 import type { MultipartUploadItem, MultipartUploadOptions } from './multipartUpload';
 import { getSessionAbortSignal, getSessionEpoch, StaleSessionError } from './sessionChanges';
@@ -112,7 +112,10 @@ async function requestAssignmentsJson<T>(path: string, init: RequestInit = {}): 
       (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error
         : null) || `请求失败（HTTP ${response.status}）`;
-    throw new ApiError(response.status, message);
+    if (response.status === 401) {
+      notifyUnauthorized();
+    }
+    throw new ApiError(response.status, message, false, payload);
   }
 
   return payload as T;

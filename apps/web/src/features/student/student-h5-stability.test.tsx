@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -5,12 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StudentAssignmentDetailView, StudentMistakeView, User } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { ApiError } from '@/lib/api';
+import { prepareSingleQuestionPhoto } from '@/lib/files';
 import { bumpSessionEpoch } from '@/lib/sessionChanges';
 import { StudentShell } from './StudentShell';
+import { StudentAssignmentsPage } from './StudentAssignmentsPage';
 import { StudentAssignmentDetailPage } from './StudentAssignmentDetailPage';
 import { StudentMistakesPage } from './StudentMistakesPage';
 import { StudentProfilePage } from './StudentProfilePage';
-import { clearAllStudentDrafts } from './studentDraftCache';
+import {
+  clearAllStudentDrafts,
+  getStudentAssignmentDraft,
+  setStudentAssignmentDraft,
+} from './studentDraftCache';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
@@ -312,10 +319,12 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
       target: { files: [file1, file2] },
     });
 
-    // 触发一键扫描净底：扫描期间普通「提交作业」按钮禁用并展示处理进度
+    // 触发一键扫描净底：扫描期间普通「提交作业」按钮禁用并展示处理进度，且选图按钮也同步禁用防止数组漂移
     fireEvent.click(await screen.findByRole('button', { name: /一键扫描净底/ }));
     const scanningSubmitBtn = await screen.findByRole('button', { name: /扫描处理中 0\/2/ });
     expect(scanningSubmitBtn).toBeDisabled();
+    expect(screen.getByRole('button', { name: /拍照/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /相册选图/ })).toBeDisabled();
 
     // 第 1 页成功，第 2 页失败
     await act(async () => {
@@ -523,5 +532,259 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
       within(dialog).getByText(/退出后将无法再查看该班级的历史作业与成绩单，如需留存请先前往对应作业下载成绩单/),
     ).toBeInTheDocument();
     expect(within(dialog).getByText(/个人错题本的错题与订正记录仍会保留/)).toBeInTheDocument();
+  });
+
+  it('回归 R1-P1-2：bumpSessionEpoch 立即同步清空全部学生内存草稿缓存', () => {
+    const f = new File(['abc'], 'ans.jpg', { type: 'image/jpeg' });
+    setStudentAssignmentDraft('u-stu-1', 'asgn-1', {
+      files: [f],
+      note: '草稿',
+      scannedOriginals: new Map(),
+      failedScans: new Map(),
+      resubmitExpanded: false,
+    });
+    expect(getStudentAssignmentDraft('u-stu-1', 'asgn-1')?.files).toHaveLength(1);
+
+    bumpSessionEpoch();
+    expect(getStudentAssignmentDraft('u-stu-1', 'asgn-1')).toBeNull();
+  });
+
+  it('回归 R1-P1-3：React.StrictMode 下选择订正照片不触发 blob URL 提前吊销', async () => {
+    const revokedUrls: string[] = [];
+    let seq = 0;
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => `blob:strict-${++seq}`);
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const router = createMemoryRouter(
+        [{ path: '/student/mistakes', element: <StudentMistakesPage /> }],
+        { initialEntries: ['/student/mistakes'] },
+      );
+      const view = render(
+        <StrictMode>
+          <AppProviders client={client}>
+            <RouterProvider router={router} />
+          </AppProviders>
+        </StrictMode>,
+      );
+
+      expect(await screen.findByRole('heading', { name: '错题 A：二次方程漏根' })).toBeInTheDocument();
+      const photo = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'corr.jpg', {
+        type: 'image/jpeg',
+      });
+      fireEvent.change(screen.getByLabelText('选择订正照片'), { target: { files: [photo] } });
+
+      const preview = (await screen.findByAltText('待上传订正照片预览')) as HTMLImageElement;
+      expect(revokedUrls).not.toContain(preview.src);
+      view.unmount();
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it('回归 R2-P1-2：学生启发提示校验草稿图 MIME、对齐 4 MiB 压缩上限并限制最多 5 步', async () => {
+    mockStudentApi.getMyMistakeHint.mockImplementation(async (_id: string, body: { step?: number }) => ({
+      hint: `第 ${body.step} 步思路提示`,
+      step: body.step ?? 1,
+      remainingQuota: 10 - (body.step ?? 1),
+    }));
+
+    renderStudentApp('/student/mistakes');
+    expect(await screen.findByRole('heading', { name: '错题 A：二次方程漏根' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /卡住了，给我一点提示/ }));
+
+    // 1. 拒绝非法格式草稿图
+    const badFile = new File(['not an image'], 'doc.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByLabelText('上传启发提示草稿图'), {
+      target: { files: [badFile] },
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('草稿图仅支持 JPEG、PNG 或 WebP 格式');
+
+    // 2. 上传合法草稿图后，压缩参数 maxBytes 严格为 4 MiB
+    const validFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'draft.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(screen.getByLabelText('上传启发提示草稿图'), {
+      target: { files: [validFile] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /给我一步提示/ }));
+    await waitFor(() => {
+      expect(prepareSingleQuestionPhoto).toHaveBeenCalledWith(
+        validFile,
+        expect.objectContaining({ maxBytes: 4 * 1024 * 1024 }),
+      );
+    });
+
+    // 3. 连续获取至第 5 步后禁用按钮并展示上限提示
+    for (let s = 2; s <= 5; s++) {
+      fireEvent.click(await screen.findByRole('button', { name: /再给一步提示/ }));
+      expect(await screen.findByText(`第 ${s} 步思路提示`)).toBeInTheDocument();
+    }
+    const cappedBtn = screen.getByRole('button', { name: /已获取全部 5 步提示/ });
+    expect(cappedBtn).toBeDisabled();
+    expect(screen.getByText(/已获取全部 5 步提示，请先尝试在下方作答/)).toBeInTheDocument();
+  });
+
+  it('回归 R2-P1-4：StudentAssignmentsPage 列表页对齐逾期补交/截止与迟交标识', async () => {
+    const overdueOpen = {
+      id: 'asgn-open',
+      classId: 'cls-1',
+      className: '高一（1）班',
+      title: '逾期可补交作业',
+      dueAt: '2020-01-01T00:00:00.000Z',
+      status: 'open' as const,
+      allowLate: true,
+      showAnswers: true,
+      state: 'not_submitted' as const,
+      attachmentCount: 0,
+      fileCount: 0,
+      totalScore: null,
+      maxScore: null,
+      returnedAt: null,
+      teacherNote: null,
+      isLate: false,
+      createdAt: '2020-01-01T00:00:00.000Z',
+    };
+    const overdueClosed = {
+      id: 'asgn-closed',
+      classId: 'cls-1',
+      className: '高一（1）班',
+      title: '逾期不可补交作业',
+      dueAt: '2020-01-01T00:00:00.000Z',
+      status: 'open' as const,
+      allowLate: false,
+      showAnswers: true,
+      state: 'not_submitted' as const,
+      attachmentCount: 0,
+      fileCount: 0,
+      totalScore: null,
+      maxScore: null,
+      returnedAt: null,
+      teacherNote: null,
+      isLate: false,
+      createdAt: '2020-01-01T00:00:00.000Z',
+    };
+    const submittedLate = {
+      id: 'asgn-late',
+      classId: 'cls-1',
+      className: '高一（1）班',
+      title: '已迟交作业',
+      dueAt: '2020-01-01T00:00:00.000Z',
+      status: 'open' as const,
+      allowLate: true,
+      showAnswers: true,
+      state: 'returned' as const,
+      attachmentCount: 0,
+      fileCount: 1,
+      totalScore: 88,
+      maxScore: 100,
+      returnedAt: '2020-01-03T00:00:00.000Z',
+      teacherNote: null,
+      isLate: true,
+      createdAt: '2020-01-01T00:00:00.000Z',
+    };
+    mockStudentApi.listMyAssignments.mockResolvedValue([overdueOpen, overdueClosed, submittedLate]);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter(
+      [{ path: '/student/assignments', element: <StudentAssignmentsPage /> }],
+      { initialEntries: ['/student/assignments'] },
+    );
+    render(
+      <AppProviders client={client}>
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByText(/已逾期 · 仍可补交（将标为迟交）/)).toBeInTheDocument();
+    expect(screen.getByText('已截止')).toBeInTheDocument();
+    expect(screen.getByText('去交卷')).toBeInTheDocument();
+    expect(screen.getByText('查看详情')).toBeInTheDocument();
+
+    // 切到「已发还」标签查看迟交标识
+    fireEvent.click(screen.getByRole('button', { name: /已发还/ }));
+    expect(await screen.findByText('已迟交作业')).toBeInTheDocument();
+    expect(screen.getByText('迟交')).toBeInTheDocument();
+  });
+
+  it('回归 R1-P1-4：乱序到达的旧 AI 复批快照不覆写更新后的错题收藏与订正状态', async () => {
+    const m1Initial = makeMistake('m-1', '错题 A：二次方程漏根', {
+      corrected: true,
+      correctionCount: 1,
+      favorite: false,
+      updatedAt: '2026-04-01T01:00:00.000Z',
+      corrections: [
+        {
+          index: 0,
+          createdAt: '2026-04-01T01:00:00.000Z',
+          answer: '$x=\\pm 1$',
+          hasImage: false,
+          imageMime: null,
+          aiReview: null,
+        },
+      ],
+    });
+    const m1FavoritedNewer = {
+      ...m1Initial,
+      favorite: true,
+      updatedAt: '2026-04-01T03:00:00.000Z',
+    };
+    const m1StaleRecheck = {
+      ...m1Initial,
+      favorite: false,
+      updatedAt: '2026-04-01T02:00:00.000Z',
+    };
+
+    mockStudentApi.listMyMistakes.mockResolvedValue([m1Initial]);
+    mockStudentApi.patchMyMistake.mockResolvedValueOnce(m1FavoritedNewer);
+    let resolveRecheck!: (val: {
+      review: {
+        verdict: 'correct';
+        summary: string;
+        missingPoints: string[];
+        suggestMastered: boolean;
+        checkedAt: string;
+      };
+      mistake: StudentMistakeView;
+    }) => void;
+    mockMistakesApi.checkStudentMistakeCorrection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRecheck = resolve;
+        }),
+    );
+
+    renderStudentApp('/student/mistakes');
+    expect(await screen.findByRole('heading', { name: '错题 A：二次方程漏根' })).toBeInTheDocument();
+    const article = screen.getByRole('article');
+
+    // 1. 先触发 AI 复批（请求在途）
+    fireEvent.click(within(article).getByRole('button', { name: /AI 复批/ }));
+    // 2. 在途期间收藏该题（得到更新时间戳 03:00 的快照）
+    fireEvent.click(within(article).getByRole('button', { name: '收藏此错题' }));
+    await waitFor(() => expect(mockStudentApi.patchMyMistake).toHaveBeenCalledTimes(1));
+
+    // 3. 乱序迟到的旧复批快照（02:00，favorite=false）到达：不得覆写 03:00 的 favorite=true
+    mockStudentApi.listMyMistakes.mockResolvedValue([m1FavoritedNewer]);
+    await act(async () => {
+      resolveRecheck({
+        review: {
+          verdict: 'correct',
+          summary: '订正正确',
+          missingPoints: [],
+          suggestMastered: false,
+          checkedAt: '2026-04-01T02:00:00.000Z',
+        },
+        mistake: m1StaleRecheck,
+      });
+    });
+
+    expect(within(article).getByRole('button', { name: '取消收藏此错题' })).toBeInTheDocument();
   });
 });

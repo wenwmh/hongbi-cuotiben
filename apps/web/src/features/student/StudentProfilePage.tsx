@@ -292,7 +292,7 @@ export function StudentProfilePage() {
                           setLeaveError(null);
                           setLeavingClass(cls);
                         }}
-                        className="inline-flex min-h-[36px] items-center rounded-[3px] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] sm:min-h-[30px] cursor-pointer"
+                        className="inline-flex min-h-[40px] items-center rounded-[3px] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] sm:min-h-[30px] cursor-pointer"
                       >
                         退出班级
                       </button>

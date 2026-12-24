@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertCircle, Eye, EyeOff, Sparkles } from 'lucide-react';
-import type { RegisterStudentInput } from '@hongbi/schema';
+import type { RegisterStudentInput, User } from '@hongbi/schema';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import { resolvePostAuthPath } from '@/lib/authRouting';
 import { useBrand } from '@/lib/brand';
@@ -97,6 +97,15 @@ export function LoginPage() {
   const [showActPassword, setShowActPassword] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const activeSessionQuery = useQuery({
+    queryKey: ['me'],
+    queryFn: api.me,
+    enabled: mode === 'activate',
+    retry: false,
+    staleTime: 30_000,
+  });
+  const currentLoggedInUser =
+    activeSessionQuery.data ?? queryClient.getQueryData<User | null>(['me']) ?? null;
 
   useEffect(() => {
     if (urlWantsActivate) {
@@ -469,6 +478,18 @@ export function LoginPage() {
                   <p className="mb-4 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
                     输入老师分配的用户名和一次性激活码，设置自己的登录密码后即可直接进入班级作业中心。
                   </p>
+
+                  {currentLoggedInUser && (
+                    <div
+                      role="status"
+                      data-slot="activate-switch-session-notice"
+                      className="mb-4 rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-primary)]"
+                    >
+                      当前浏览器已登录账号「
+                      <strong className="font-mono-data font-semibold">{currentLoggedInUser.username}</strong>
+                      」，完成激活后将自动切换为该学生账号并进入作业中心。
+                    </div>
+                  )}
 
                   {errorMsg && (
                     <div

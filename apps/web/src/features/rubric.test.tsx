@@ -426,7 +426,15 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     expect(screen.getByRole('button', { name: /添加采分点/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: '删除采分点 2' })).toBeDisabled();
 
-    resolveSave(samplePaperDetail.questions[0]);
+    resolveSave({
+      ...samplePaperDetail.questions[0],
+      rubric: [
+        { id: 'r-1', step: '正确求得解析式', points: 3, rule: '系数正确即可得满分' },
+        { id: 'r-2', step: '分类讨论顶点与区间位置', points: 5, rule: '漏掉边界情况扣 2 分' },
+        { id: 'r-3', step: '写出最终结论并检验定义域', points: 2, rule: '未检验定义域扣 1 分' },
+      ],
+      updatedAt: '2026-04-01T00:01:00.000Z',
+    });
     await waitFor(() => {
       expect(screen.getByLabelText('采分点 3 步骤描述')).not.toBeDisabled();
     });

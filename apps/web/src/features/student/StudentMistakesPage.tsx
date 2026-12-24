@@ -28,7 +28,7 @@ import {
   type EnrichedStudentMistakeView,
   type StudentMistakeHintResponse,
 } from '@/lib/studentApi';
-import { StaleSessionError } from '@/lib/sessionChanges';
+import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import {
   prepareSingleQuestionPhoto,
   SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
@@ -60,6 +60,37 @@ import {
 } from './studentDraftCache';
 
 type MistakeFilter = 'all' | 'uncorrected' | 'corrected' | 'favorite';
+
+const STUDENT_HINT_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const STUDENT_HINT_MAX_STEPS = 5;
+
+function parseMistakeTs(updatedAt?: string): number {
+  if (!updatedAt) return 0;
+  const ms = Date.parse(updatedAt);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function isMistakeSnapshotStale(
+  incoming: StudentMistakeView,
+  current: StudentMistakeView,
+): boolean {
+  const inTs = parseMistakeTs(incoming.updatedAt);
+  const curTs = parseMistakeTs(current.updatedAt);
+  if (inTs && curTs && inTs !== curTs) {
+    return inTs < curTs;
+  }
+  if (incoming.corrections.length < current.corrections.length) {
+    return true;
+  }
+  if (incoming.corrections.length === current.corrections.length) {
+    const inReviewed = incoming.corrections.filter((c) => Boolean(c.aiReview)).length;
+    const curReviewed = current.corrections.filter((c) => Boolean(c.aiReview)).length;
+    if (inReviewed < curReviewed) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function renderHighlighted(text: string, terms?: readonly string[]) {
   const segments = splitHighlightSegments(text, terms);
@@ -186,6 +217,7 @@ export function StudentMistakesPage() {
   const runImageSearch = async (file: File) => {
     cancelInFlightImageSearch();
     const myGen = imageSearchGenRef.current;
+    const startedEpoch = getSessionEpoch();
     const controller = new AbortController();
     imageSearchAbortRef.current = controller;
     setImageSearchPending(true);
@@ -194,7 +226,13 @@ export function StudentMistakesPage() {
         maxBytes: MISTAKE_IMAGE_MAX_BYTES,
         compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
       });
-      if (imageSearchGenRef.current !== myGen || controller.signal.aborted) return;
+      if (
+        imageSearchGenRef.current !== myGen ||
+        controller.signal.aborted ||
+        getSessionEpoch() !== startedEpoch
+      ) {
+        return;
+      }
       const res = await mistakesApi.searchStudentMistakesByImage(
         {
           imageData: prepared.data,
@@ -203,7 +241,13 @@ export function StudentMistakesPage() {
         },
         { signal: controller.signal },
       );
-      if (imageSearchGenRef.current !== myGen || controller.signal.aborted) return;
+      if (
+        imageSearchGenRef.current !== myGen ||
+        controller.signal.aborted ||
+        getSessionEpoch() !== startedEpoch
+      ) {
+        return;
+      }
       setImageSearchState(res);
       resetFocus();
       push(
@@ -216,6 +260,7 @@ export function StudentMistakesPage() {
       if (
         imageSearchGenRef.current !== myGen ||
         controller.signal.aborted ||
+        getSessionEpoch() !== startedEpoch ||
         err instanceof StaleSessionError ||
         (err as { name?: string })?.name === 'AbortError'
       ) {
@@ -246,10 +291,14 @@ export function StudentMistakesPage() {
     if (!targetId) {
       return pinnedDetail ?? null;
     }
+    const listMatch = mistakes.find((m) => m.id === targetId) ?? null;
     if (pinnedDetail && pinnedDetail.id === targetId) {
+      if (listMatch && isMistakeSnapshotStale(pinnedDetail, listMatch)) {
+        return listMatch;
+      }
       return pinnedDetail;
     }
-    return mistakes.find((m) => m.id === targetId) ?? mistakes[0] ?? null;
+    return listMatch ?? mistakes[0] ?? null;
   }, [
     mistakes,
     selectedId,
@@ -271,7 +320,9 @@ export function StudentMistakesPage() {
         ? {
             ...prev,
             items: prev.items.map((m) =>
-              m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m,
+              m.id === updated.id && !isMistakeSnapshotStale(updated, m)
+                ? { ...updated, matchMeta: m.matchMeta }
+                : m,
             ),
           }
         : prev,
@@ -280,7 +331,11 @@ export function StudentMistakesPage() {
       { queryKey: ['student', 'mistakes'] },
       (prev) =>
         Array.isArray(prev)
-          ? prev.map((m) => (m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m))
+          ? prev.map((m) =>
+              m.id === updated.id && !isMistakeSnapshotStale(updated, m)
+                ? { ...updated, matchMeta: m.matchMeta }
+                : m,
+            )
           : prev,
     );
     void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
@@ -292,16 +347,28 @@ export function StudentMistakesPage() {
   ) => {
     syncMistakeCaches(updated);
     const stillOnSameMistake = activeMistakeIdRef.current === updated.id;
+    const currentSnapshot =
+      (pinnedDetail?.id === updated.id ? pinnedDetail : null) ??
+      mistakes.find((m) => m.id === updated.id) ??
+      null;
+    const incomingStale = currentSnapshot ? isMistakeSnapshotStale(updated, currentSnapshot) : false;
+
     if (stillOnSameMistake) {
       setSelectedId(updated.id);
-      setPinnedDetail(updated);
+      if (!incomingStale) {
+        setPinnedDetail(updated);
+      }
       if (meta?.isAsyncAiReview && meta.verdictLabel) {
         push(`AI 复批完成：${meta.verdictLabel}`, 'info');
       }
       return;
     }
     // 学生已切到其他题目：绝不抢占焦点或篡改 selectedId，仅更新缓存并展示轻量非抢焦提示
-    setPinnedDetail((cur) => (cur?.id === updated.id ? updated : cur));
+    if (!incomingStale) {
+      setPinnedDetail((cur) =>
+        cur?.id === updated.id && !isMistakeSnapshotStale(updated, cur) ? updated : cur,
+      );
+    }
     if (meta?.isAsyncAiReview) {
       setBgRecheckNotice({
         mistakeId: updated.id,
@@ -312,8 +379,16 @@ export function StudentMistakesPage() {
   };
 
   const recheckExistingMutation = useMutation({
-    mutationFn: ({ mistakeId, index }: { mistakeId: string; index: number }) =>
-      mistakesApi.checkStudentMistakeCorrection(mistakeId, { correctionIndex: index }),
+    mutationFn: async ({ mistakeId, index }: { mistakeId: string; index: number }) => {
+      const startedEpoch = getSessionEpoch();
+      const res = await mistakesApi.checkStudentMistakeCorrection(mistakeId, {
+        correctionIndex: index,
+      });
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      return res;
+    },
     onMutate: ({ mistakeId, index }) => {
       setRecheckingMap((prev) => ({ ...prev, [mistakeId]: index }));
     },
@@ -373,33 +448,35 @@ export function StudentMistakesPage() {
   }, [mobileDetailOpen, activeMistake]);
 
   const patchMutation = useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: { favorite?: boolean; mastered?: boolean } }) =>
-      studentApi.patchMyMistake(id, patch),
-    onSuccess: (updated) => {
-      if (activeMistake?.id === updated.id || selectedId === updated.id) {
-        setSelectedId(updated.id);
-        setPinnedDetail(updated);
-      } else {
-        setPinnedDetail((cur) => (cur?.id === updated.id ? updated : cur));
+    mutationFn: async ({
+      id,
+      patch,
+    }: {
+      id: string;
+      patch: { favorite?: boolean; mastered?: boolean };
+    }) => {
+      const startedEpoch = getSessionEpoch();
+      const updated = await studentApi.patchMyMistake(id, patch);
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
       }
-      setImageSearchState((prev) =>
-        prev
-          ? {
-              ...prev,
-              items: prev.items.map((m) =>
-                m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m,
-              ),
-            }
-          : prev,
-      );
-      queryClient.setQueryData<StudentMistakeView[]>(['student', 'mistakes', queryParams], (prev) =>
-        prev
-          ? prev.map((m) => (m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m))
-          : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
+      return updated;
+    },
+    onSuccess: (updated) => {
+      syncMistakeCaches(updated);
+      if (activeMistakeIdRef.current === updated.id || selectedId === updated.id) {
+        setSelectedId(updated.id);
+        setPinnedDetail((cur) =>
+          cur && cur.id === updated.id && isMistakeSnapshotStale(updated, cur) ? cur : updated,
+        );
+      } else {
+        setPinnedDetail((cur) =>
+          cur?.id === updated.id && !isMistakeSnapshotStale(updated, cur) ? updated : cur,
+        );
+      }
     },
     onError: (err) => {
+      if (err instanceof StaleSessionError) return;
       push(`操作失败：${(err as Error).message}`, 'error');
     },
     onSettled: () => {
@@ -814,9 +891,9 @@ export function StudentMistakesPage() {
           )}
 
           {activeMistake ? (
-            <ContentSoftSwap swapKey={activeMistake.id}>
+            <ContentSoftSwap swapKey={`${currentUserId ?? 'anon'}:${activeMistake.id}`}>
             <MistakeWorkbookSheet
-              key={activeMistake.id}
+              key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
               userId={currentUserId}
               mistake={activeMistake}
               pageIndex={activeIndex}
@@ -927,11 +1004,7 @@ function MistakeWorkbookSheet({
   const [answer, setAnswer] = useState(() => initialDraft?.answer ?? '');
   const [note, setNote] = useState(() => initialDraft?.note ?? '');
   const [imageFile, setImageFile] = useState<File | null>(() => initialDraft?.imageFile ?? null);
-  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(() =>
-    initialDraft?.imageFile && typeof URL.createObjectURL === 'function'
-      ? URL.createObjectURL(initialDraft.imageFile)
-      : null,
-  );
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [analysisExpanded, setAnalysisExpanded] = useState<boolean>(() => mistake.corrected);
 
@@ -957,20 +1030,14 @@ function MistakeWorkbookSheet({
     if (hydratedDraftKeyRef.current === key) return;
     hydratedDraftKeyRef.current = key;
     const cached = getStudentMistakeDraft(userId, mistake.id);
-    if (cached) {
-      setAnswer((prev) => (prev ? prev : cached.answer));
-      setNote((prev) => (prev ? prev : cached.note));
-      setImageFile((prev) => {
-        if (prev || !cached.imageFile) return prev;
-        if (typeof URL.createObjectURL === 'function') {
-          setImagePreviewUrl(URL.createObjectURL(cached.imageFile));
-        }
-        return cached.imageFile;
-      });
-    }
+    setAnswer(cached?.answer ?? '');
+    setNote(cached?.note ?? '');
+    setImageFile(cached?.imageFile ?? null);
   }, [userId, mistake.id]);
 
   useEffect(() => {
+    if (!userId) return;
+    if (hydratedDraftKeyRef.current !== `${userId}:${mistake.id}`) return;
     setStudentMistakeDraft(userId, mistake.id, { answer, note, imageFile });
   }, [userId, mistake.id, answer, note, imageFile]);
 
@@ -982,19 +1049,21 @@ function MistakeWorkbookSheet({
   }, []);
 
   useEffect(() => {
+    if (!imageFile || typeof URL.createObjectURL !== 'function') {
+      setImagePreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreviewUrl(url);
     return () => {
-      if (imagePreviewUrl && typeof URL.revokeObjectURL === 'function') {
-        URL.revokeObjectURL(imagePreviewUrl);
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
       }
     };
-  }, [imagePreviewUrl]);
+  }, [imageFile]);
 
   const clearSelectedImage = () => {
-    if (imagePreviewUrl && typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(imagePreviewUrl);
-    }
     setImageFile(null);
-    setImagePreviewUrl(null);
   };
 
   const applySelectedImage = (file: File) => {
@@ -1006,15 +1075,7 @@ function MistakeWorkbookSheet({
       setFormError('订正照片超过 30 MB 上限，请先裁剪后重试');
       return;
     }
-    if (imagePreviewUrl && typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(imagePreviewUrl);
-    }
     setImageFile(file);
-    if (typeof URL.createObjectURL === 'function') {
-      setImagePreviewUrl(URL.createObjectURL(file));
-    } else {
-      setImagePreviewUrl(null);
-    }
   };
 
   const handleSelectImage = (file: File | undefined) => {
@@ -1034,8 +1095,34 @@ function MistakeWorkbookSheet({
     });
   };
 
+  const handleSelectHintImage = (file: File | undefined) => {
+    if (!file) return;
+    setHintError(null);
+    if (file.size === 0) {
+      setHintError('所选草稿图为空文件');
+      return;
+    }
+    if (file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
+      setHintError('草稿图超过 30 MB 上限，请先裁剪后重试');
+      return;
+    }
+    const syncMime = resolveCorrectionImageMime(file);
+    if (syncMime) {
+      setHintDraftImage(file);
+      return;
+    }
+    void resolveCorrectionImageMimeAsync(file).then((asyncMime) => {
+      if (!asyncMime) {
+        setHintError('草稿图仅支持 JPEG、PNG 或 WebP 格式');
+        return;
+      }
+      setHintDraftImage(file);
+    });
+  };
+
   const correctionMutation = useMutation({
     mutationFn: async () => {
+      const startedEpoch = getSessionEpoch();
       const trimmedAnswer = answer.trim();
       const trimmedNote = note.trim();
       if (!trimmedAnswer && !imageFile) {
@@ -1047,11 +1134,18 @@ function MistakeWorkbookSheet({
             compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
           })
         : undefined;
-      return studentApi.addMyMistakeCorrection(mistake.id, {
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      const updated = await studentApi.addMyMistakeCorrection(mistake.id, {
         answer: trimmedAnswer,
         ...(trimmedNote ? { note: trimmedNote } : {}),
         ...(imagePayload ? { image: imagePayload } : {}),
       });
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      return updated;
     },
     onSuccess: (updated) => {
       clearStudentMistakeDraft(userId, mistake.id);
@@ -1063,6 +1157,7 @@ function MistakeWorkbookSheet({
       push('订正记录已保存', 'success');
     },
     onError: (err) => {
+      if (err instanceof StaleSessionError) return;
       setFormError((err as Error).message || '保存订正失败，请重试');
     },
     onSettled: () => {
@@ -1072,6 +1167,7 @@ function MistakeWorkbookSheet({
 
   const submitAndCheckMutation = useMutation({
     mutationFn: async () => {
+      const startedEpoch = getSessionEpoch();
       const trimmedAnswer = answer.trim();
       const trimmedNote = note.trim();
       if (!trimmedAnswer && !imageFile) {
@@ -1083,12 +1179,19 @@ function MistakeWorkbookSheet({
             compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
           })
         : undefined;
-      return mistakesApi.checkStudentMistakeCorrection(mistake.id, {
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      const res = await mistakesApi.checkStudentMistakeCorrection(mistake.id, {
         answer: trimmedAnswer || undefined,
         ...(trimmedNote ? { note: trimmedNote } : {}),
         ...(prepared ? { imageData: prepared.data, imageMime: prepared.mime } : {}),
         saveCorrection: true,
       });
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      return res;
     },
     onSuccess: (res) => {
       clearStudentMistakeDraft(userId, mistake.id);
@@ -1100,6 +1203,7 @@ function MistakeWorkbookSheet({
       onCorrected(res.mistake, { isAsyncAiReview: true, verdictLabel });
     },
     onError: (err) => {
+      if (err instanceof StaleSessionError) return;
       setFormError((err as Error).message || 'AI 检查订正失败，请重试');
     },
     onSettled: () => {
@@ -1107,22 +1211,25 @@ function MistakeWorkbookSheet({
     },
   });
 
+  const hintLimitReached = hintSteps.length >= STUDENT_HINT_MAX_STEPS;
+
   const handleRequestHint = async () => {
-    if (hintLoading) return;
+    if (hintLoading || hintLimitReached) return;
+    const startedEpoch = getSessionEpoch();
     setHintError(null);
     hintAbortRef.current?.abort();
     const controller = new AbortController();
     hintAbortRef.current = controller;
     setHintLoading(true);
     try {
-      const nextStep = hintSteps.length + 1;
+      const nextStep = Math.min(STUDENT_HINT_MAX_STEPS, hintSteps.length + 1);
       const draftImage = hintDraftImage
         ? await prepareSingleQuestionPhoto(hintDraftImage, {
-            maxBytes: MISTAKE_IMAGE_MAX_BYTES,
+            maxBytes: STUDENT_HINT_IMAGE_MAX_BYTES,
             compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
           })
         : undefined;
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || getSessionEpoch() !== startedEpoch) return;
       const res = await studentApi.getMyMistakeHint(
         mistake.id,
         {
@@ -1134,7 +1241,7 @@ function MistakeWorkbookSheet({
         },
         { signal: controller.signal },
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || getSessionEpoch() !== startedEpoch) return;
       setHintSteps((prev) => [...prev, res]);
       if (res.remainingQuota !== undefined && res.remainingQuota !== null) {
         setRemainingHintQuota(res.remainingQuota);
@@ -1142,6 +1249,7 @@ function MistakeWorkbookSheet({
     } catch (err) {
       if (
         controller.signal.aborted ||
+        getSessionEpoch() !== startedEpoch ||
         err instanceof StaleSessionError ||
         (err as { name?: string })?.name === 'AbortError'
       ) {
@@ -1150,7 +1258,7 @@ function MistakeWorkbookSheet({
       if (err instanceof ApiError) {
         if (err.status === 429) {
           setHintError(err.message || '今日启发提示额度已用完，请稍后再试，你仍可直接完成下方订正。');
-        } else if (err.status === 401 || err.status === 403) {
+        } else if (err.status === 403) {
           setHintError(err.message || '当前账号暂未开通启发提示功能，你仍可直接完成下方订正。');
         } else {
           setHintError(err.message || '启发辅导服务暂时不可用，不影响下方常规订正提交。');
@@ -1172,6 +1280,7 @@ function MistakeWorkbookSheet({
 
   const handleSubmitCorrection = (e: React.FormEvent) => {
     e.preventDefault();
+    if (recheckingIndex !== null) return;
     setFormError(null);
     if (!answer.trim() && !imageFile) {
       setFormError('请填写订正答案或拍摄上传订正照片');
@@ -1181,6 +1290,7 @@ function MistakeWorkbookSheet({
   };
 
   const handleSubmitAndAiCheck = () => {
+    if (recheckingIndex !== null) return;
     setFormError(null);
     if (!answer.trim() && !imageFile) {
       setFormError('请填写订正答案或拍摄上传订正照片');
@@ -1199,7 +1309,10 @@ function MistakeWorkbookSheet({
     [mistake.corrections],
   );
   const isSubmitting =
-    submitLock.locked || correctionMutation.isPending || submitAndCheckMutation.isPending;
+    submitLock.locked ||
+    correctionMutation.isPending ||
+    submitAndCheckMutation.isPending ||
+    recheckingIndex !== null;
 
   const sourceLine = useMemo(() => {
     const items: string[] = [];
@@ -1580,13 +1693,13 @@ function MistakeWorkbookSheet({
                 type="button"
                 aria-expanded={hintOpen}
                 onClick={() => setHintOpen((v) => !v)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-medium text-[var(--brand-ink)] hover:text-[var(--brand)] cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-[var(--brand-ink)] hover:text-[var(--brand)] sm:min-h-[32px] cursor-pointer"
               >
                 <Lightbulb className="h-3.5 w-3.5 text-[var(--brand)]" />
                 <span>卡住了，给我一点提示</span>
                 {hintSteps.length > 0 && (
                   <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-                    （已获取 {hintSteps.length} 步）
+                    （已获取 {hintSteps.length}/{STUDENT_HINT_MAX_STEPS} 步）
                   </span>
                 )}
                 {hintOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
@@ -1601,17 +1714,18 @@ function MistakeWorkbookSheet({
             {hintOpen && (
               <div className="mt-2.5 space-y-2.5 border-t border-[var(--border-default)] pt-2.5 text-xs">
                 <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
-                  按步骤给你启发式思路提示，不直接泄露完整答案；可简要写下当前卡点或附一张草稿照片。
+                  按步骤给你启发式思路提示，不直接泄露完整答案；可简要写下当前卡点或附一张草稿照片（最多 {STUDENT_HINT_MAX_STEPS} 步）。
                 </p>
 
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <Input
                     aria-label="当前思路或卡点"
-                    disabled={hintLoading}
+                    disabled={hintLoading || hintLimitReached}
+                    maxLength={4000}
                     value={hintDraftText}
                     onChange={(e) => setHintDraftText(e.target.value)}
                     placeholder="选填：写下你目前的思路或卡在哪一步…"
-                    className="min-h-[38px] flex-1 rounded-[3px] border-[var(--border-strong)] bg-white text-xs sm:h-8 sm:min-h-[32px]"
+                    className="min-h-[40px] flex-1 rounded-[3px] border-[var(--border-strong)] bg-white text-xs sm:h-8 sm:min-h-[32px]"
                   />
                   <input
                     ref={hintImageInputRef}
@@ -1620,8 +1734,7 @@ function MistakeWorkbookSheet({
                     aria-label="上传启发提示草稿图"
                     className="hidden"
                     onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) setHintDraftImage(file);
+                      handleSelectHintImage(e.target.files?.[0]);
                       e.target.value = '';
                     }}
                   />
@@ -1630,9 +1743,9 @@ function MistakeWorkbookSheet({
                       type="button"
                       size="sm"
                       variant="secondary"
-                      disabled={hintLoading}
+                      disabled={hintLoading || hintLimitReached}
                       onClick={() => hintImageInputRef.current?.click()}
-                      className="min-h-[36px] sm:min-h-[32px] text-xs"
+                      className="min-h-[40px] sm:min-h-[32px] text-xs"
                     >
                       <ImagePlus className="h-3.5 w-3.5" />
                       {hintDraftImage ? '已附草稿图' : '附草稿图'}
@@ -1642,15 +1755,25 @@ function MistakeWorkbookSheet({
                       size="sm"
                       variant="brand"
                       loading={hintLoading}
-                      disabled={hintLoading}
+                      disabled={hintLoading || hintLimitReached}
                       onClick={() => void handleRequestHint()}
-                      className="min-h-[36px] sm:min-h-[32px] text-xs"
+                      className="min-h-[40px] sm:min-h-[32px] text-xs"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      {hintSteps.length === 0 ? '给我一步提示' : '再给一步提示'}
+                      {hintLimitReached
+                        ? `已获取全部 ${STUDENT_HINT_MAX_STEPS} 步提示`
+                        : hintSteps.length === 0
+                          ? '给我一步提示'
+                          : '再给一步提示'}
                     </Button>
                   </div>
                 </div>
+
+                {hintLimitReached && (
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    已获取全部 {STUDENT_HINT_MAX_STEPS} 步提示，请先尝试在下方作答。
+                  </p>
+                )}
 
                 {hintDraftImage && (
                   <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-white px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]">

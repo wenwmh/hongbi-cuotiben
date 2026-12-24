@@ -44,7 +44,7 @@ import {
 } from '@/lib/files';
 import type { AllowedMime } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
-import { StaleSessionError } from '@/lib/sessionChanges';
+import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import {
   formatDateTime,
   formatScore,
@@ -186,11 +186,11 @@ export function StudentAssignmentDetailPage() {
     hydratedKeyRef.current = key;
     const cached = getStudentAssignmentDraft(currentUserId, assignmentId);
     if (cached) {
-      setDraftFiles((prev) => (prev.length > 0 ? prev : cached.files));
-      setNote((prev) => (prev ? prev : cached.note));
-      setScannedOriginals((prev) => (prev.size > 0 ? prev : cached.scannedOriginals));
-      setFailedScans((prev) => (prev.size > 0 ? prev : cached.failedScans));
-      setResubmitExpanded((prev) => prev || cached.resubmitExpanded);
+      setDraftFiles(cached.files);
+      setNote(cached.note);
+      setScannedOriginals(cached.scannedOriginals);
+      setFailedScans(cached.failedScans);
+      setResubmitExpanded(cached.resubmitExpanded);
     } else {
       setDraftFiles([]);
       setNote('');
@@ -246,6 +246,7 @@ export function StudentAssignmentDetailPage() {
 
   const submitMutation = useMutation({
     mutationFn: async () => {
+      const startedEpoch = getSessionEpoch();
       if (draftFiles.length === 0) {
         throw new Error('请先拍照或选择作业图片 / PDF');
       }
@@ -261,11 +262,14 @@ export function StudentAssignmentDetailPage() {
         signal: controller.signal,
         onProgress: (done, total) => setUploadStage({ phase: 'preparing', done, total }),
       });
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
       if (controller.signal.aborted) {
         throw new Error('上传已取消');
       }
       setUploadStage({ phase: 'uploading', percent: 0 });
-      return studentApi.submitMyAssignment(
+      const res = await studentApi.submitMyAssignment(
         assignmentId,
         {
           files: payloads,
@@ -276,6 +280,10 @@ export function StudentAssignmentDetailPage() {
           onUploadProgress: (percent) => setUploadStage({ phase: 'uploading', percent }),
         },
       );
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      return res;
     },
     onSuccess: (res) => {
       if (currentUserId) {
@@ -731,6 +739,7 @@ export function StudentAssignmentDetailPage() {
                   <Button
                     variant={resubmitExpanded ? 'ghost' : 'secondary'}
                     size="sm"
+                    disabled={isSubmitting || scanStatus.scanning}
                     onClick={() => {
                       setResubmitExpanded((v) => !v);
                       setFormError(null);
@@ -851,7 +860,7 @@ export function StudentAssignmentDetailPage() {
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                     <button
                       type="button"
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || scanStatus.scanning}
                       onClick={() => cameraInputRef.current?.click()}
                       className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-3 py-3 text-[var(--brand-ink)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] disabled:opacity-50 cursor-pointer"
                     >
@@ -862,7 +871,7 @@ export function StudentAssignmentDetailPage() {
 
                     <button
                       type="button"
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || scanStatus.scanning}
                       onClick={() => albumInputRef.current?.click()}
                       className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-3 text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer"
                     >
@@ -873,7 +882,7 @@ export function StudentAssignmentDetailPage() {
 
                     <button
                       type="button"
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || scanStatus.scanning}
                       onClick={() => pdfInputRef.current?.click()}
                       className="col-span-2 flex min-h-[48px] items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-2.5 text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer sm:col-span-1 sm:min-h-[76px] sm:flex-col sm:gap-1 sm:py-3"
                     >
@@ -1143,10 +1152,10 @@ export function StudentAssignmentDetailPage() {
                       loading={pdfDownloading === 'compact'}
                       disabled={pdfDownloading !== null}
                       onClick={() => void handleDownloadPdf('compact')}
-                      className="min-h-[44px] rounded-[3px] text-xs sm:min-h-[36px]"
+                      className="h-auto min-h-[44px] max-w-full rounded-[3px] py-2 text-left text-xs leading-snug whitespace-normal sm:min-h-[36px]"
                     >
-                      <Download className="h-3.5 w-3.5" />
-                      下载简版成绩单（仅含题号、得分与判定，教师未开放详细答案解析）
+                      <Download className="h-3.5 w-3.5 shrink-0" />
+                      <span>下载简版成绩单（仅含题号、得分与判定，教师未开放详细答案解析）</span>
                     </Button>
                   )}
                   {feedback.pageCount > 0 && (

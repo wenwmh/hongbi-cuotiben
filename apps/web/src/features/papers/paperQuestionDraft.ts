@@ -71,9 +71,18 @@ function summarizeText(raw: string | null | undefined, emptyLabel = '（空）')
   return t.length > 72 ? `${t.slice(0, 72)}…` : t;
 }
 
+function summarizeStructuredOptions(q: PaperQuestion): string {
+  const opts = q.structuredOptions ?? [];
+  if (opts.length === 0) return '（无独立选项图）';
+  const withFig = opts.filter((o) => Boolean(o.figureImageKey || o.figureSvg));
+  return `${opts.length} 项（含配图 ${withFig.length} 项）`;
+}
+
 /**
  * 构建仅包含脏字段（实际发生改动）的 PATCH 载荷，并携带 optimistic locking 的 expectedUpdatedAt。
- * 普通保存绝不把未修改的 ai_generated 参考答案静默提升为 teacher；仅当教师实质修改了参考答案文本时才标记 answerSource='teacher'。
+ * - 普通保存绝不把未修改的 ai_generated 参考答案静默提升为 teacher；
+ * - 仅当教师实质修改了参考答案文本时才标记 answerSource='teacher'（清空答案时同步重置为 'none'）；
+ * - 冲突覆盖提交时始终以本地基线快照 `base` 作为 diff 基线，仅替换 `expectedUpdatedAt`，绝不回滚远端其他未冲突字段。
  */
 export function buildDirtyQuestionPatch(
   base: PaperQuestion,
@@ -114,23 +123,37 @@ export function buildDirtyQuestionPatch(
 
   const nextLayout: OptionLayout = draft.kind === 'choice' ? draft.optionLayout : 'auto';
   const baseLayout: OptionLayout = base.optionLayout ?? 'auto';
-  if (nextLayout !== baseLayout) {
+  const layoutChanged = nextLayout !== baseLayout;
+  if (layoutChanged) {
     patch.optionLayout = nextLayout;
     dirtyFields.push('optionLayout');
   }
 
   if (draft.isGraphicChoiceMode) {
-    if ((base.optionsJson?.length ?? 0) > 0) {
+    // 切换进入 in_stem_figure 时无条件清空 optionsJson / structuredOptions，防止远端新增选项导致 400
+    if (layoutChanged || (base.optionsJson?.length ?? 0) > 0) {
       patch.optionsJson = [];
       dirtyFields.push('optionsJson');
     }
-    if ((base.structuredOptions?.length ?? 0) > 0) {
+    if (layoutChanged || (base.structuredOptions?.length ?? 0) > 0) {
       patch.structuredOptions = [];
       dirtyFields.push('structuredOptions');
     }
   } else if (!sameStringList(draft.optionsJson, base.optionsJson)) {
-    patch.optionsJson = draft.optionsJson;
-    dirtyFields.push('optionsJson');
+    const baseStruct = base.structuredOptions ?? [];
+    const baseHasOptionFigures = baseStruct.some((o) => Boolean(o.figureImageKey || o.figureSvg));
+    if (draft.kind === 'choice' && draft.optionsJson.length === 0 && baseHasOptionFigures) {
+      // 保留分选项独立配图，仅清空文字标签，避免后端落入清空全部选项图分支
+      patch.structuredOptions = baseStruct.map((o) => ({
+        ...o,
+        contentLatex: '',
+      }));
+      patch.optionsJson = [];
+      dirtyFields.push('structuredOptions', 'optionsJson');
+    } else {
+      patch.optionsJson = draft.optionsJson;
+      dirtyFields.push('optionsJson');
+    }
   }
 
   if (!sameParts(draft.parts, base.parts)) {
@@ -144,6 +167,9 @@ export function buildDirtyQuestionPatch(
     dirtyFields.push('answerLatex');
     if (draft.answerLatex) {
       patch.answerSource = 'teacher';
+      dirtyFields.push('answerSource');
+    } else if ((base.answerSource ?? 'none') !== 'none') {
+      patch.answerSource = 'none';
       dirtyFields.push('answerSource');
     }
   }
@@ -207,7 +233,7 @@ export function buildDirtyQuestionPatch(
 }
 
 /**
- * 对比基线快照、本地草稿与远端最新版本，生成并发冲突差异清单。
+ * 对比基线快照、本地草稿与远端最新版本，生成并发冲突差异清单（含全部配图与选项布局字段）。
  */
 export function computeQuestionConflictDiffs(
   base: PaperQuestion,
@@ -219,28 +245,24 @@ export function computeQuestionConflictDiffs(
   const checkField = (
     field: string,
     label: string,
-    baseVal: string,
     localVal: string,
     remoteVal: string,
     sameLocalRemote: boolean,
     sameBaseRemote: boolean,
   ) => {
     if (sameLocalRemote && sameBaseRemote) return;
-    if (!sameLocalRemote || !sameBaseRemote) {
-      diffs.push({
-        field,
-        label,
-        remoteSummary: remoteVal,
-        localSummary: localVal,
-        remoteChangedFromBase: !sameBaseRemote,
-      });
-    }
+    diffs.push({
+      field,
+      label,
+      remoteSummary: remoteVal,
+      localSummary: localVal,
+      remoteChangedFromBase: !sameBaseRemote,
+    });
   };
 
   checkField(
     'no',
     '题号',
-    base.no.trim(),
     draft.no,
     remote.no.trim(),
     draft.no === remote.no.trim(),
@@ -249,7 +271,6 @@ export function computeQuestionConflictDiffs(
   checkField(
     'kind',
     '题型',
-    base.kind,
     draft.kind,
     remote.kind,
     draft.kind === remote.kind,
@@ -258,7 +279,6 @@ export function computeQuestionConflictDiffs(
   checkField(
     'maxScore',
     '满分',
-    `${base.maxScore} 分`,
     `${draft.maxScore} 分`,
     `${remote.maxScore} 分`,
     Math.abs(draft.maxScore - remote.maxScore) <= 1e-6,
@@ -267,25 +287,39 @@ export function computeQuestionConflictDiffs(
   checkField(
     'stemLatex',
     '题干',
-    summarizeText(base.stemLatex),
     summarizeText(draft.stemLatex),
     summarizeText(remote.stemLatex),
     draft.stemLatex === remote.stemLatex.trim(),
     base.stemLatex.trim() === remote.stemLatex.trim(),
   );
   checkField(
+    'optionLayout',
+    '选项布局',
+    draft.kind === 'choice' ? draft.optionLayout : 'auto',
+    remote.optionLayout ?? 'auto',
+    (draft.kind === 'choice' ? draft.optionLayout : 'auto') === (remote.optionLayout ?? 'auto'),
+    (base.optionLayout ?? 'auto') === (remote.optionLayout ?? 'auto'),
+  );
+  checkField(
     'optionsJson',
     '选项',
-    summarizeText((base.optionsJson ?? []).join(' / ')),
     summarizeText(draft.optionsJson.join(' / ')),
     summarizeText((remote.optionsJson ?? []).join(' / ')),
     sameStringList(draft.optionsJson, remote.optionsJson),
     sameStringList(base.optionsJson, remote.optionsJson),
   );
+  if (JSON.stringify(base.structuredOptions ?? []) !== JSON.stringify(remote.structuredOptions ?? [])) {
+    diffs.push({
+      field: 'structuredOptions',
+      label: '选项配图',
+      remoteSummary: summarizeStructuredOptions(remote),
+      localSummary: draft.isGraphicChoiceMode ? '（已切换为题干图形选项）' : summarizeStructuredOptions(base),
+      remoteChangedFromBase: true,
+    });
+  }
   checkField(
     'parts',
     '小问结构',
-    `${(base.parts ?? []).length} 问`,
     `${draft.parts.length} 问`,
     `${(remote.parts ?? []).length} 问`,
     sameParts(draft.parts, remote.parts),
@@ -294,7 +328,6 @@ export function computeQuestionConflictDiffs(
   checkField(
     'answerLatex',
     '参考答案',
-    summarizeText(base.answerLatex),
     summarizeText(draft.answerLatex),
     summarizeText(remote.answerLatex),
     draft.answerLatex === remote.answerLatex.trim(),
@@ -303,16 +336,46 @@ export function computeQuestionConflictDiffs(
   checkField(
     'analysisLatex',
     '解析',
-    summarizeText(base.analysisLatex),
     summarizeText(draft.analysisLatex),
     summarizeText(remote.analysisLatex),
     draft.analysisLatex === remote.analysisLatex.trim(),
     base.analysisLatex.trim() === remote.analysisLatex.trim(),
   );
   checkField(
+    'figureSvg',
+    '矢量图 SVG',
+    draft.figureSvg ? `已编辑 SVG（${draft.figureSvg.length} 字符）` : '（空）',
+    normNullableStr(remote.figureSvg) ? `远端 SVG（${normNullableStr(remote.figureSvg)!.length} 字符）` : '（空）',
+    draft.figureSvg === normNullableStr(remote.figureSvg),
+    normNullableStr(base.figureSvg) === normNullableStr(remote.figureSvg),
+  );
+  checkField(
+    'figureTikz',
+    'TikZ 源码',
+    summarizeText(draft.figureTikz),
+    summarizeText(remote.figureTikz),
+    draft.figureTikz === normNullableStr(remote.figureTikz),
+    normNullableStr(base.figureTikz) === normNullableStr(remote.figureTikz),
+  );
+  checkField(
+    'figureCaption',
+    '配图说明',
+    summarizeText(draft.figureCaption),
+    summarizeText(remote.figureCaption),
+    draft.figureCaption === normNullableStr(remote.figureCaption),
+    normNullableStr(base.figureCaption) === normNullableStr(remote.figureCaption),
+  );
+  checkField(
+    'figureMode',
+    '配图显示模式',
+    draft.figureMode ?? 'auto',
+    remote.figureMode ?? 'auto',
+    (draft.figureMode ?? 'auto') === (remote.figureMode ?? 'auto'),
+    (base.figureMode ?? 'auto') === (remote.figureMode ?? 'auto'),
+  );
+  checkField(
     'knowledgePoints',
     '知识点',
-    summarizeText((base.knowledgePoints ?? []).join(', ')),
     summarizeText(draft.knowledgePoints.join(', ')),
     summarizeText((remote.knowledgePoints ?? []).join(', ')),
     sameStringList(draft.knowledgePoints, remote.knowledgePoints),
@@ -321,7 +384,6 @@ export function computeQuestionConflictDiffs(
   checkField(
     'rubric',
     '采分点',
-    `${(base.rubric ?? []).length} 步`,
     `${draft.rubric.length} 步`,
     `${(remote.rubric ?? []).length} 步`,
     sameRubric(draft.rubric, remote.rubric),

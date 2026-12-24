@@ -86,6 +86,7 @@ export function AdminEnginesPage() {
         textOk: boolean;
         visionOk?: boolean;
         visionError?: string | null;
+        testedAt?: string;
         durationMs: number;
         at: string;
       }
@@ -250,10 +251,35 @@ export function AdminEnginesPage() {
           textOk,
           visionOk,
           visionError: res.visionError ?? null,
+          testedAt: res.testedAt,
           durationMs,
           at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
         },
       }));
+      // 立即同步缓存中的探测字段，这样后续来自其他标签页的刷新若带回 probeStale=true 可无延迟生效
+      queryClient.setQueryData<AdminEngineSummary[]>(['admin', 'engines'], (prev) =>
+        prev
+          ? prev.map((e) =>
+              e.id === id
+                ? {
+                    ...e,
+                    lastTestStatus: !textOk
+                      ? 'failed'
+                      : visionOk === false
+                        ? 'vision_failed'
+                        : 'ok',
+                    lastTestedAt: res.testedAt ?? e.lastTestedAt ?? new Date().toISOString(),
+                    visionVerified: visionOk === true,
+                    visionTestedAt:
+                      visionOk !== undefined
+                        ? (res.testedAt ?? new Date().toISOString())
+                        : e.visionTestedAt,
+                    probeStale: res.probeStale ?? false,
+                  }
+                : e,
+            )
+          : prev,
+      );
       invalidateAdminEngineCaches();
       if (!textOk) {
         push('文本连通测试失败，请检查服务地址、模型标识或访问密钥', 'error');
@@ -280,8 +306,8 @@ export function AdminEnginesPage() {
         [id]: {
           ok: false,
           textOk: false,
-          visionOk: false,
-          visionError: (err as Error).message,
+          visionOk: undefined,
+          visionError: null,
           durationMs: 0,
           at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
         },
@@ -608,19 +634,46 @@ export function AdminEnginesPage() {
                 const result = testResults[eng.id];
                 const isToggling = togglingIds.has(eng.id);
                 const isTesting = testingIds.has(eng.id);
-                const isStale = Boolean(locallyStaleIds.has(eng.id) || (eng.probeStale && !result));
+                // 若后端明确标记 probeStale=true（例如另一管理员/标签页修改了配置），优先服从服务端过期态
+                const serverReportedStale =
+                  eng.probeStale === true &&
+                  (!result?.testedAt ||
+                    !eng.lastTestedAt ||
+                    eng.lastTestedAt === result.testedAt ||
+                    eng.lastTestedAt > result.testedAt);
+                const isStale = Boolean(locallyStaleIds.has(eng.id) || serverReportedStale);
                 const effectiveTextStatus: 'ok' | 'failed' | 'untested' = isStale
                   ? 'untested'
                   : result
                     ? result.textOk
                       ? 'ok'
                       : 'failed'
-                    : eng.lastTestStatus ?? 'untested';
+                    : eng.lastTestStatus === 'ok' || eng.lastTestStatus === 'vision_failed'
+                      ? 'ok'
+                      : eng.lastTestStatus === 'failed'
+                        ? 'failed'
+                        : 'untested';
+                const hasServerVisionProbe =
+                  eng.visionVerified === true ||
+                  eng.lastTestStatus === 'vision_failed' ||
+                  Boolean(eng.visionTestedAt);
                 const effectiveVisionVerified: boolean | null = isStale
                   ? null
-                  : result && result.visionOk !== undefined
-                    ? result.visionOk
-                    : eng.visionVerified ?? null;
+                  : result
+                    ? result.textOk && result.visionOk !== undefined
+                      ? result.visionOk
+                      : null
+                    : eng.visionVerified === true
+                      ? true
+                      : hasServerVisionProbe && eng.visionVerified === false
+                        ? false
+                        : null;
+                const isNeverTested =
+                  !isStale &&
+                  effectiveTextStatus === 'untested' &&
+                  effectiveVisionVerified === null &&
+                  !eng.lastTestedAt &&
+                  !eng.visionTestedAt;
                 return (
                   <Card key={eng.id} className="flex flex-col justify-between gap-4 p-5">
                     <div className="space-y-3">
@@ -651,6 +704,10 @@ export function AdminEnginesPage() {
                           {isStale ? (
                             <Badge tone="review" data-slot="engine-probe-stale-badge">
                               配置已修改，需重新测试
+                            </Badge>
+                          ) : isNeverTested ? (
+                            <Badge tone="neutral" data-slot="engine-untested-badge">
+                              待测试
                             </Badge>
                           ) : (
                             <>

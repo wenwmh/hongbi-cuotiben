@@ -1,12 +1,13 @@
 import { QueryClient } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PaperDetail, PaperQuestion } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { ApiError } from '@/lib/api';
 import { PageViewer } from '@/components/PageViewer';
 import { PaperEditorPage } from './PaperEditorPage';
+import { buildDirtyQuestionPatch, computeQuestionConflictDiffs } from './paperQuestionDraft';
 import { SubmissionGradePage } from '@/features/batches/SubmissionGradePage';
 
 const mockApi = vi.hoisted(() => ({
@@ -205,18 +206,18 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     });
     expect(await screen.findByDisplayValue(/求函数/)).toBeInTheDocument();
 
-    // 4. 在第 2 题做未保存改动后触发导出（从整卷 LaTeX 弹窗触发导出）-> 拦截导出并弹出确认框
+    // 4. 在第 2 题做未保存改动后点击「整卷 LaTeX」-> 立即拦截并提示未保存修改（防止整卷弹窗展示旧版或误导出旧版）
     const stem2 = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
     fireEvent.change(stem2, { target: { value: '求函数 $y=x^2+1$ 的最小值。' } });
     fireEvent.click(screen.getByRole('button', { name: /整卷 LaTeX/ }));
-    const fullLatexDialog = await screen.findByRole('dialog');
-    fireEvent.click(within(fullLatexDialog).getByRole('button', { name: /导出 LaTeX/ }));
     const exportGuardDialog = await screen.findByRole('dialog');
-    expect(within(exportGuardDialog).getByText(/直接导出将使用服务器旧版本/)).toBeInTheDocument();
+    expect(within(exportGuardDialog).getByText('当前题目有未保存的修改')).toBeInTheDocument();
     expect(mockExportApi.preflightPaperExport).not.toHaveBeenCalled();
 
-    // 点击「放弃修改」后继续导出
+    // 点击「放弃修改」后打开整卷 LaTeX 弹窗并可正常触发导出
     fireEvent.click(within(exportGuardDialog).getByRole('button', { name: '放弃修改' }));
+    const fullLatexDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(fullLatexDialog).getByRole('button', { name: /导出 LaTeX/ }));
     await waitFor(() => expect(mockExportApi.preflightPaperExport).toHaveBeenCalledWith('p-1', expect.anything()));
   });
 
@@ -398,6 +399,24 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
           anchorY: 200,
           score: 6,
           maxScore: 10,
+          status: 'confirmed',
+          verdict: 'correct',
+          comment: '解答正确',
+          studentSteps: [],
+          teacherOverridden: false,
+          updatedAt: '2026-04-01T00:00:00.000Z',
+          paperQuestion: null,
+        },
+        {
+          id: 'res-2',
+          submissionId: 'sub-1',
+          questionNo: '2',
+          orderIndex: 1,
+          page: 1,
+          pages: [1],
+          anchorY: 400,
+          score: 6,
+          maxScore: 10,
           status: 'needs_review',
           verdict: 'partial',
           comment: '缺少步骤二',
@@ -439,10 +458,10 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     window.dispatchEvent(unloadEvent);
     expect(unloadEvent.defaultPrevented).toBe(true);
 
-    // 2. 点击筛选 tab（如「存疑」）弹出未保存确认框，取消则停留在原筛选
+    // 2. 切到会隐藏第 1 题的「存疑（1）」时弹未保存确认框，取消则停留在原筛选
     fireEvent.click(screen.getByRole('button', { name: /存疑（1）/ }));
     const filterDialog = await screen.findByRole('alertdialog');
-    expect(within(filterDialog).getByText(/切换筛选标签可能会隐藏当前正在编辑的题目/)).toBeInTheDocument();
+    expect(within(filterDialog).getByText(/切换筛选标签会隐藏当前正在编辑的题目/)).toBeInTheDocument();
     fireEvent.click(within(filterDialog).getByRole('button', { name: '留在此处' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
@@ -452,5 +471,351 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     expect(within(leaveDialog).getByText('当前有未保存的改分或评语')).toBeInTheDocument();
     fireEvent.click(within(leaveDialog).getByRole('button', { name: '放弃改动并跳转' }));
     expect(await screen.findByText('批次详情页')).toBeInTheDocument();
+  });
+
+  it('回归 R1-P0-1 / R1-P0-2：412 覆盖提交仅发本页脏字段绝不回滚远端其他字段，且后台重拉冻结 baseQuestion', async () => {
+    const qV1 = makeQuestion({
+      id: 'pq-1',
+      stemLatex: '原题干 $x^2 - 4 = 0$',
+      answerLatex: '$x = \\pm 2$',
+      answerSource: 'ai_generated',
+      updatedAt: '2026-04-01T01:00:00.000Z',
+    });
+    const qV2Remote = makeQuestion({
+      id: 'pq-1',
+      stemLatex: '原题干 $x^2 - 4 = 0$',
+      answerLatex: '$x = \\pm 2$（远端 Tab A 修订答案）',
+      answerSource: 'teacher',
+      updatedAt: '2026-04-01T03:00:00.000Z',
+    });
+
+    mockApi.getPaper
+      .mockResolvedValueOnce(makePaper({ questions: [qV1] }))
+      .mockResolvedValueOnce(makePaper({ questions: [qV2Remote] }));
+
+    mockApi.updatePaperQuestion
+      .mockRejectedValueOnce(
+        new ApiError(412, '版本冲突', false, { question: qV2Remote }),
+      )
+      .mockResolvedValueOnce({
+        ...qV2Remote,
+        stemLatex: '本地 Tab B 修订题干',
+        updatedAt: '2026-04-01T03:05:00.000Z',
+      });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/papers/p-1']}>
+        <AppProviders client={client}>
+          <Routes>
+            <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+          </Routes>
+        </AppProviders>
+      </MemoryRouter>,
+    );
+
+    const stemInput = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    fireEvent.change(stemInput, { target: { value: '本地 Tab B 修订题干' } });
+
+    // 模拟后台重拉（如切回标签页触发 invalidateQueries）带回远端 T2 快照
+    await client.invalidateQueries({ queryKey: ['paper', 'p-1'] });
+    await waitFor(() => expect(mockApi.getPaper).toHaveBeenCalledTimes(2));
+
+    // 本地脏草稿冻结 baseQuestion=T1：点击保存仍必须携带原始 expectedUpdatedAt=T1 触发 412，不得静默绕过
+    fireEvent.click(screen.getByRole('button', { name: '保存本题' }));
+    await waitFor(() => expect(mockApi.updatePaperQuestion).toHaveBeenCalledTimes(1));
+    expect(mockApi.updatePaperQuestion.mock.calls[0][1]).toEqual({
+      stemLatex: '本地 Tab B 修订题干',
+      expectedUpdatedAt: '2026-04-01T01:00:00.000Z',
+    });
+
+    // 冲突弹窗选择「以本地草稿覆盖提交」：只提交本标签脏字段 stemLatex + 远端 T2 expectedUpdatedAt，
+    // 绝不把旧的 answerLatex / answerSource 回滚覆写远端 Tab A 的修订！
+    const conflictDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(conflictDialog).getByRole('button', { name: /以本地草稿覆盖提交/ }));
+    await waitFor(() => expect(mockApi.updatePaperQuestion).toHaveBeenCalledTimes(2));
+    expect(mockApi.updatePaperQuestion.mock.calls[1][1]).toEqual({
+      stemLatex: '本地 Tab B 修订题干',
+      expectedUpdatedAt: '2026-04-01T03:00:00.000Z',
+    });
+    expect(mockApi.updatePaperQuestion.mock.calls[1][1]).not.toHaveProperty('answerLatex');
+    expect(mockApi.updatePaperQuestion.mock.calls[1][1]).not.toHaveProperty('answerSource');
+  });
+
+  it('回归 R2-P1-3 / R2-P2-3 / R1-P2-1：确认答案保留未保存题干、清空答案置 none、配图选择保留配图、冲突 diff 覆盖配图', async () => {
+    const compositeQ = makeQuestion({
+      id: 'pq-comp',
+      no: '1',
+      answerLatex: '',
+      answerSource: 'ai_generated',
+      parts: [
+        {
+          id: 'p-1',
+          partNo: '(1)',
+          kind: 'written',
+          maxScore: 5,
+          stemLatex: '求 $a$ 的值',
+          answerLatex: '$a=2$',
+          analysisLatex: '',
+          rubric: [],
+          structuredOptions: [],
+          optionLayout: 'auto',
+          figureSvg: null,
+          figureImageKey: null,
+        },
+      ],
+      updatedAt: '2026-04-01T01:00:00.000Z',
+    });
+    mockApi.getPaper.mockResolvedValue(makePaper({ questions: [compositeQ] }));
+    mockApi.updatePaperQuestion.mockResolvedValueOnce({
+      ...compositeQ,
+      answerSource: 'teacher',
+      updatedAt: '2026-04-01T02:00:00.000Z',
+    });
+
+    renderPaperEditor();
+    const stemInput = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    // 修改题干但不保存
+    fireEvent.change(stemInput, { target: { value: '未保存的新题干草稿' } });
+
+    // 复合题仅小问有答案，仍可点击「确认参考答案」且确认后不抹掉未保存题干草稿
+    const confirmBtn = screen.getByRole('button', { name: /确认参考答案/ });
+    expect(confirmBtn).not.toBeDisabled();
+    fireEvent.click(confirmBtn);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toContain('a=2');
+    fireEvent.click(within(dialog).getByRole('button', { name: /确认设为教师审定答案/ }));
+    await waitFor(() => expect(mockApi.updatePaperQuestion).toHaveBeenCalledTimes(1));
+    expect(stemInput.value).toBe('未保存的新题干草稿');
+
+    // 纯函数回归：清空答案时显式置 answerSource: 'none'；图形选项题清空文字保留 structuredOptions 配图；冲突 diff 覆盖配图字段
+    const baseChoice = makeQuestion({
+      kind: 'choice',
+      optionsJson: ['A. 图A'],
+      answerLatex: 'A',
+      answerSource: 'teacher',
+      optionLayout: 'auto',
+      structuredOptions: [
+        { key: 'A', contentLatex: '图A', figureImageKey: 'opt-a.png', figureSvg: null },
+      ],
+      figureMode: 'image',
+      figureCaption: '原图注',
+    });
+    const clearAnswerRes = buildDirtyQuestionPatch(baseChoice, {
+      no: baseChoice.no,
+      kind: 'choice',
+      maxScore: baseChoice.maxScore,
+      stemLatex: baseChoice.stemLatex,
+      optionsJson: [],
+      isGraphicChoiceMode: false,
+      optionLayout: 'auto',
+      parts: [],
+      answerLatex: '',
+      analysisLatex: baseChoice.analysisLatex,
+      figureSvg: null,
+      figureTikz: null,
+      figureCaption: '原图注',
+      figureMode: 'image',
+      editedFigureFields: new Set(),
+      knowledgePoints: baseChoice.knowledgePoints,
+      rubric: [],
+    });
+    expect(clearAnswerRes.patch.answerSource).toBe('none');
+    expect(clearAnswerRes.patch.structuredOptions).toEqual([
+      { key: 'A', contentLatex: '', figureImageKey: 'opt-a.png', figureSvg: null },
+    ]);
+
+    const diffs = computeQuestionConflictDiffs(
+      baseChoice,
+      {
+        no: baseChoice.no,
+        kind: 'choice',
+        maxScore: baseChoice.maxScore,
+        stemLatex: baseChoice.stemLatex,
+        optionsJson: [],
+        isGraphicChoiceMode: true,
+        optionLayout: 'in_stem_figure',
+        parts: [],
+        answerLatex: 'A',
+        analysisLatex: baseChoice.analysisLatex,
+        figureSvg: '<svg/>',
+        figureTikz: null,
+        figureCaption: '本地图注',
+        figureMode: 'svg',
+        editedFigureFields: new Set(['figureSvg', 'figureCaption', 'figureMode']),
+        knowledgePoints: baseChoice.knowledgePoints,
+        rubric: [],
+      },
+      {
+        ...baseChoice,
+        optionLayout: 'auto',
+        figureMode: 'image',
+        figureCaption: '远端图注',
+      },
+    );
+    expect(diffs.map((d) => d.field)).toEqual(
+      expect.arrayContaining(['optionLayout', 'figureMode', 'figureCaption']),
+    );
+  });
+
+  it('回归 R1-P1-1 / R2-P1-5：PaperEditorPage DataRouter 路由跳转拦截与大纲小问切题拦截', async () => {
+    const q1 = makeQuestion({
+      id: 'pq-1',
+      no: '1',
+      parts: [
+        {
+          id: 'p-1',
+          partNo: '(1)',
+          kind: 'written',
+          maxScore: 5,
+          stemLatex: '小问一',
+          answerLatex: '1',
+          analysisLatex: '',
+          rubric: [],
+          structuredOptions: [],
+          optionLayout: 'auto',
+          figureSvg: null,
+          figureImageKey: null,
+        },
+      ],
+    });
+    const q2 = makeQuestion({ id: 'pq-2', orderIndex: 1, no: '2', stemLatex: '第二题' });
+    mockApi.getPaper.mockResolvedValue(makePaper({ questions: [q1, q2] }));
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter(
+      [
+        { path: '/papers/:paperId', element: <PaperEditorPage /> },
+        { path: '/other', element: <div>其他页面</div> },
+      ],
+      { initialEntries: ['/papers/p-1'] },
+    );
+    render(
+      <AppProviders client={client}>
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+
+    const stemInput = await screen.findByLabelText(/题干 LaTeX 源码/);
+    fireEvent.change(stemInput, { target: { value: '改了一半的题干' } });
+
+    // SPA 编程式导航（如快捷键 / 命令面板 / 浏览器后退）被 useBlocker 拦截
+    await router.navigate('/other');
+    const blockerDialog = await screen.findByRole('dialog');
+    expect(within(blockerDialog).getByText('当前题目有未保存的修改')).toBeInTheDocument();
+    fireEvent.click(within(blockerDialog).getByRole('button', { name: '留在当前题' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(router.state.location.pathname).toBe('/papers/p-1');
+
+    // 选择放弃修改后顺利放行跳转
+    await router.navigate('/other');
+    const blockerDialog2 = await screen.findByRole('dialog');
+    fireEvent.click(within(blockerDialog2).getByRole('button', { name: '放弃修改' }));
+    expect(await screen.findByText('其他页面')).toBeInTheDocument();
+  });
+
+  it('回归 R1-P1-1 / R1-P0-3：SubmissionGradePage 拦截 DataRouter 导航与隐藏脏题的筛选切换并真正重置草稿', async () => {
+    const sub = {
+      id: 'sub-1',
+      label: '张三',
+      batchId: 'b-1',
+      status: 'done',
+      pageCount: 1,
+      sourceFiles: [],
+      totalScore: 16,
+      maxScore: 20,
+      needsReviewCount: 1,
+      results: [
+        {
+          id: 'res-1',
+          submissionId: 'sub-1',
+          questionNo: '1',
+          orderIndex: 0,
+          page: 1,
+          pages: [1],
+          anchorY: 200,
+          score: 10,
+          maxScore: 10,
+          status: 'confirmed',
+          verdict: 'correct',
+          comment: '正确',
+          studentSteps: [],
+          teacherOverridden: false,
+          updatedAt: '2026-04-01T00:00:00.000Z',
+          paperQuestion: null,
+        },
+        {
+          id: 'res-2',
+          submissionId: 'sub-1',
+          questionNo: '2',
+          orderIndex: 1,
+          page: 1,
+          pages: [1],
+          anchorY: 400,
+          score: 6,
+          maxScore: 10,
+          status: 'needs_review',
+          verdict: 'partial',
+          comment: '缺少步骤二',
+          studentSteps: [],
+          teacherOverridden: false,
+          updatedAt: '2026-04-01T00:00:00.000Z',
+          paperQuestion: null,
+        },
+      ],
+    };
+    mockApi.getBatch.mockResolvedValue({
+      id: 'b-1',
+      title: '测试批次',
+      ownerId: 'u-1',
+      referenceText: '',
+      referenceFiles: [],
+      instructions: '',
+      submissions: [{ ...sub, results: undefined }],
+    });
+    mockApi.getSubmission.mockResolvedValue(sub);
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter(
+      [
+        { path: '/batches/:batchId/submissions/:submissionId', element: <SubmissionGradePage /> },
+        { path: '/settings', element: <div>系统设置页</div> },
+      ],
+      { initialEntries: ['/batches/b-1/submissions/sub-1?filter=all'] },
+    );
+    render(
+      <AppProviders client={client}>
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+
+    // 修改第 2 题（存疑且失分）-> 切到不隐藏第 2 题的「存疑（1）」不弹窗且保留草稿
+    const q2ScoreInput = (await screen.findByLabelText('第 2 题得分')) as HTMLInputElement;
+    fireEvent.change(q2ScoreInput, { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: /存疑（1）/ }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect((screen.getByLabelText('第 2 题得分') as HTMLInputElement).value).toBe('8');
+
+    // 切回「全部（2）」并修改第 1 题（已定分满分）-> 切到会隐藏第 1 题的「失分（1）」触发弹窗并确认放弃改动
+    fireEvent.click(screen.getByRole('button', { name: /全部（2）/ }));
+    const q1ScoreInput = (await screen.findByLabelText('第 1 题得分')) as HTMLInputElement;
+    fireEvent.change(q1ScoreInput, { target: { value: '9' } });
+    fireEvent.click(screen.getByRole('button', { name: /失分（1）/ }));
+    const discardFilterDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(discardFilterDialog).getByRole('button', { name: '放弃改动并切换' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    // 切回「全部（2）」后第 1 题已真正复位回 10 分，不再残留 9 分脏值
+    fireEvent.click(screen.getByRole('button', { name: /全部（2）/ }));
+    const resetScoreInput = (await screen.findByLabelText('第 1 题得分')) as HTMLInputElement;
+    expect(resetScoreInput.value).toBe('10');
+
+    // 2. 再次改脏后触发 SPA 编程式跳转被 useBlocker 拦截
+    fireEvent.change(resetScoreInput, { target: { value: '7' } });
+    await router.navigate('/settings');
+    const routeGuardDialog = await screen.findByRole('alertdialog');
+    expect(within(routeGuardDialog).getByText('当前有未保存的改分或评语')).toBeInTheDocument();
+    fireEvent.click(within(routeGuardDialog).getByRole('button', { name: '放弃改动并跳转' }));
+    expect(await screen.findByText('系统设置页')).toBeInTheDocument();
   });
 });

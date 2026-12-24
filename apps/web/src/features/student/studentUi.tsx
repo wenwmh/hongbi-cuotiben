@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { AssignmentRosterState } from '@hongbi/schema';
 import { api } from '@/lib/api';
+import { StaleSessionError } from '@/lib/sessionChanges';
 import {
   base64JpegToFile,
   isScannableRasterImage,
@@ -308,7 +309,7 @@ export function StudentUploadThumbList({
 }: {
   files: File[];
   onMove: (index: number, delta: -1 | 1) => void;
-  onReplaceFiles?: (nextFiles: File[]) => void;
+  onReplaceFiles?: (nextFilesOrUpdater: File[] | ((prev: File[]) => File[])) => void;
   onRemove: (index: number) => void;
   disabled?: boolean;
   scannedOriginals?: Map<File, File>;
@@ -455,7 +456,7 @@ export function StudentUploadThumbList({
       next.delete(src);
       return next;
     });
-    onReplaceFiles(filesRef.current.map((f) => (f === src ? nextFile : f)));
+    onReplaceFiles((prev) => prev.map((f) => (f === src ? nextFile : f)));
   };
 
   const restoreSingleOriginal = (scannedFile: File) => {
@@ -473,7 +474,7 @@ export function StudentUploadThumbList({
       next.delete(scannedFile);
       return next;
     });
-    onReplaceFiles(filesRef.current.map((f) => (f === scannedFile ? orig : f)));
+    onReplaceFiles((prev) => prev.map((f) => (f === scannedFile ? orig : f)));
   };
 
   const scanOneFile = async (src: File, signal: AbortSignal): Promise<File> => {
@@ -513,9 +514,14 @@ export function StudentUploadThumbList({
           if (controller.signal.aborted) break;
           applySingleScanned(src, nextFile);
         } catch (err) {
-          if (controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') {
+          if (
+            controller.signal.aborted ||
+            err instanceof StaleSessionError ||
+            (err as { name?: string })?.name === 'AbortError'
+          ) {
             break;
           }
+          if (!filesRef.current.includes(src)) continue;
           const msg = (err as Error)?.message || '扫描净底失败';
           setFailedScans((prev) => {
             const next = new Map(prev);
@@ -560,7 +566,12 @@ export function StudentUploadThumbList({
         applySingleScanned(src, nextFile);
       }
     } catch (err) {
-      if (!controller.signal.aborted && (err as { name?: string })?.name !== 'AbortError') {
+      if (
+        !controller.signal.aborted &&
+        !(err instanceof StaleSessionError) &&
+        (err as { name?: string })?.name !== 'AbortError' &&
+        filesRef.current.includes(src)
+      ) {
         const msg = (err as Error)?.message || '扫描净底失败';
         setFailedScans((prev) => {
           const next = new Map(prev);
@@ -597,7 +608,7 @@ export function StudentUploadThumbList({
       return next;
     });
     setFailedScans(() => new Map());
-    onReplaceFiles(live.map((f) => replacements.get(f) ?? f));
+    onReplaceFiles((prev) => prev.map((f) => replacements.get(f) ?? f));
   };
 
   return (

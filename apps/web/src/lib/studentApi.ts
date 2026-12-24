@@ -39,7 +39,7 @@ export type EnrichedStudentAssignmentFeedbackResult =
     figureKind?: FigureKind;
     selectedOption?: string | null;
   };
-import { ApiError, clearUndoTokens, downloadEndpoint } from './api';
+import { ApiError, clearUndoTokens, downloadEndpoint, notifyUnauthorized } from './api';
 import { buildMultipartFormData, uploadMultipartJson } from './multipartUpload';
 import type { MultipartUploadItem } from './multipartUpload';
 import {
@@ -206,6 +206,9 @@ async function studentRequestJson<T>(
       (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error
         : null) || `请求失败（HTTP ${response.status}）`;
+    if (response.status === 401 && !isAuthAttempt) {
+      notifyUnauthorized();
+    }
     throw new ApiError(response.status, message, isAuthAttempt, payload);
   }
 

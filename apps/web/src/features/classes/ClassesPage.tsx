@@ -1435,11 +1435,16 @@ export function ClassesPage() {
                     type="button"
                     variant="secondary"
                     onClick={() => {
-                      const origin = typeof window !== 'undefined' ? window.location.origin : '';
-                      const lines = bulkImportResult.activations.map(
-                        (item) =>
-                          `${item.username}\t激活码: ${item.activationCode}\t激活链接: ${origin}${item.activateUrlPath}`,
-                      );
+                      const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+                      const lines = bulkImportResult.activations.map((item) => {
+                        let fullUrl = item.activateUrlPath;
+                        try {
+                          fullUrl = new URL(item.activateUrlPath, origin).toString();
+                        } catch {
+                          fullUrl = `${origin}${item.activateUrlPath}`;
+                        }
+                        return `${item.username}\t激活码: ${item.activationCode}\t激活链接: ${fullUrl}`;
+                      });
                       void copyActivationText(
                         'all',
                         lines.join('\n'),
@@ -1507,9 +1512,13 @@ export function ClassesPage() {
                 </div>
                 <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
                   {bulkImportResult.activations.map((item) => {
-                    const fullUrl =
-                      (typeof window !== 'undefined' ? window.location.origin : '') +
-                      item.activateUrlPath;
+                    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+                    let fullUrl = item.activateUrlPath;
+                    try {
+                      fullUrl = new URL(item.activateUrlPath, origin).toString();
+                    } catch {
+                      fullUrl = `${origin}${item.activateUrlPath}`;
+                    }
                     const codeKey = `code:${item.username}`;
                     const linkKey = `link:${item.username}`;
                     return (
@@ -1604,14 +1613,26 @@ export function ClassesPage() {
                   导入失败（{bulkImportResult.failed.length} 人）
                 </div>
                 <ul className="space-y-0.5 text-[var(--verdict-wrong)]">
-                  {bulkImportResult.failed.map((f) => (
-                    <li key={f.username} className="font-mono-data">
+                  {bulkImportResult.failed.map((f, idx) => (
+                    <li key={`${f.username}-${idx}`} className="font-mono-data">
                       {f.username}：{f.reason}
                     </li>
                   ))}
                 </ul>
               </div>
             )}
+
+            {bulkImportResult.activations.length === 0 &&
+              bulkImportResult.addedExisting.length === 0 &&
+              bulkImportResult.alreadyInClass.length === 0 &&
+              bulkImportResult.failed.length === 0 && (
+                <p
+                  data-slot="bulk-import-empty-fallback"
+                  className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-center text-[var(--ink-secondary)]"
+                >
+                  本次导入未产生可处理的变更记录。
+                </p>
+              )}
           </div>
         ) : (
           <form

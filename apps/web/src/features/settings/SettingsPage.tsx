@@ -56,29 +56,48 @@ export function SettingsPage() {
   );
   const hasUsableEngine = usableEngines.length > 0;
   const hasExplicitlyVerifiedVision = usableEngines.some(
-    (p) => p.visionVerified === true && !p.probeStale && p.lastTestStatus !== 'failed',
+    (p) =>
+      p.visionVerified === true &&
+      !p.probeStale &&
+      p.lastTestStatus !== 'failed' &&
+      p.lastTestStatus !== 'vision_failed',
   );
   const hasLegacyReadyEngine = usableEngines.some(
     (p) =>
-      p.probeStale !== true &&
-      p.lastTestStatus !== 'failed' &&
-      p.visionVerified !== false,
+      p.lastTestStatus === undefined &&
+      p.visionVerified === undefined &&
+      p.probeStale === undefined,
+  );
+  const hasUntestedEngine = usableEngines.some(
+    (p) =>
+      !p.probeStale &&
+      (p.lastTestStatus == null || p.lastTestStatus === 'untested') &&
+      !p.visionTestedAt,
   );
   const allUsableStale =
     hasUsableEngine && usableEngines.every((p) => p.probeStale === true);
-  const engineStatusKind: 'loading' | 'error' | 'none' | 'vision_ready' | 'ready' | 'stale' | 'unverified_or_failed' =
-    providersQuery.isLoading
-      ? 'loading'
-      : providersQuery.isError
-        ? 'error'
-        : !hasUsableEngine
-          ? 'none'
-          : hasExplicitlyVerifiedVision
-            ? 'vision_ready'
-            : hasLegacyReadyEngine
-              ? 'ready'
-              : allUsableStale
-                ? 'stale'
+  const engineStatusKind:
+    | 'loading'
+    | 'error'
+    | 'none'
+    | 'vision_ready'
+    | 'ready'
+    | 'untested'
+    | 'stale'
+    | 'unverified_or_failed' = providersQuery.isLoading
+    ? 'loading'
+    : providersQuery.isError
+      ? 'error'
+      : !hasUsableEngine
+        ? 'none'
+        : hasExplicitlyVerifiedVision
+          ? 'vision_ready'
+          : hasLegacyReadyEngine
+            ? 'ready'
+            : allUsableStale
+              ? 'stale'
+              : hasUntestedEngine
+                ? 'untested'
                 : 'unverified_or_failed';
   const updatePrefsMutation = useMutation({
     mutationFn: (body: PrefsPatchInput) => api.updatePrefs(body),
@@ -275,11 +294,13 @@ export function SettingsPage() {
                   ? 'AI 阅卷服务已就绪（视觉读图已验证）· 由学校管理员统一接入与维护'
                   : engineStatusKind === 'ready'
                     ? 'AI 阅卷服务已就绪 · 由学校管理员统一接入与维护'
-                    : engineStatusKind === 'stale'
-                      ? 'AI 引擎配置已修改，需管理员重新测试验证后方可视为就绪'
-                      : engineStatusKind === 'unverified_or_failed'
-                        ? '当前 AI 引擎未通过视觉读图验证或连通异常，请联系管理员在管理后台检查'
-                        : '当前尚未配置全校 AI 引擎，请联系管理员在管理后台接入'}
+                    : engineStatusKind === 'untested'
+                      ? '已接入 AI 引擎，待管理员完成首次连通与视觉读图测试'
+                      : engineStatusKind === 'stale'
+                        ? 'AI 引擎配置已修改，需管理员重新测试验证后方可视为就绪'
+                        : engineStatusKind === 'unverified_or_failed'
+                          ? '当前 AI 引擎未通过视觉读图验证或连通异常，请联系管理员在管理后台检查'
+                          : '当前尚未配置全校 AI 引擎，请联系管理员在管理后台接入'}
           </p>
           {isAdmin && (
             <Link

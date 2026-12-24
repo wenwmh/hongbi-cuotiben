@@ -287,7 +287,7 @@ export const provider = storedProvider
   .omit({ encryptedKey: true })
   .extend({
     hasApiKey: z.boolean().default(true),
-    lastTestStatus: z.enum(['ok', 'failed', 'untested']).optional(),
+    lastTestStatus: z.enum(['ok', 'failed', 'vision_failed', 'untested']).nullable().optional(),
     lastTestedAt: z.string().nullable().optional(),
     visionVerified: z.boolean().nullable().optional(),
     visionTestedAt: z.string().nullable().optional(),

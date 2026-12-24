@@ -31,6 +31,15 @@ function readStoredMarker(): string | null {
 let observedMarker = readStoredMarker();
 let sessionEpoch = 0;
 let activeAbortController = new AbortController();
+const sessionEpochListeners = new Set<() => void>();
+
+/** Register a synchronous cleanup callback invoked whenever the session epoch advances. */
+export function onSessionEpochBump(listener: () => void): () => void {
+  sessionEpochListeners.add(listener);
+  return () => {
+    sessionEpochListeners.delete(listener);
+  };
+}
 
 /** Current in-tab session epoch; increments on login, logout, or 401 expiry. */
 export function getSessionEpoch(): number {
@@ -48,6 +57,13 @@ export function bumpSessionEpoch(): number {
   const previous = activeAbortController;
   activeAbortController = new AbortController();
   previous.abort();
+  for (const listener of sessionEpochListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors during session teardown
+    }
+  }
   return sessionEpoch;
 }
 

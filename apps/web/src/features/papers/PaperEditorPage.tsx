@@ -1,6 +1,13 @@
 import { refreshReferences, refreshSharedQuestion } from './libraryCache';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  Link,
+  UNSAFE_DataRouterContext,
+  useBlocker,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
@@ -144,8 +151,89 @@ const SOLID_FOCUS_RING =
 interface ActiveQuestionEditorHandle {
   questionId: string;
   isDirty: () => boolean;
+  discardDraft: () => void;
   saveBeforeMerge: () => Promise<PaperQuestion>;
   saveCurrent: () => Promise<PaperQuestion>;
+}
+
+function PaperDirtyRouteBlocker({
+  shouldBlock,
+  onSaveBeforeProceed,
+  activeQuestionNo,
+}: {
+  shouldBlock: () => boolean;
+  onSaveBeforeProceed: () => Promise<unknown>;
+  activeQuestionNo: string;
+}) {
+  const [saving, setSaving] = useState(false);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (
+      currentLocation.pathname === nextLocation.pathname &&
+      currentLocation.search === nextLocation.search
+    ) {
+      return false;
+    }
+    return shouldBlock();
+  });
+
+  return (
+    <ModalDialog
+      open={blocker.state === 'blocked'}
+      onOpenChange={(open) => {
+        if (!open && !saving && blocker.state === 'blocked') blocker.reset();
+      }}
+      title="当前题目有未保存的修改"
+      description="离开当前试卷校对页面将丢失尚未保存的修改。请选择处理方式："
+      widthClass="max-w-md"
+      footer={
+        <>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => {
+              if (blocker.state === 'blocked') blocker.reset();
+            }}
+          >
+            留在当前题
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={saving}
+            onClick={() => {
+              if (blocker.state === 'blocked') blocker.proceed();
+            }}
+          >
+            放弃修改
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={saving}
+            onClick={() => {
+              setSaving(true);
+              void onSaveBeforeProceed()
+                .then(() => {
+                  if (blocker.state === 'blocked') blocker.proceed();
+                })
+                .catch(() => {
+                  if (blocker.state === 'blocked') blocker.reset();
+                })
+                .finally(() => setSaving(false));
+            }}
+          >
+            <Save className="h-3.5 w-3.5" />
+            保存并继续
+          </Button>
+        </>
+      }
+    >
+      <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+        当前正在编辑第 {activeQuestionNo || '?'} 题，检测到尚未提交的表单改动。
+      </p>
+    </ModalDialog>
+  );
 }
 
 function estimateTextareaRows(
@@ -427,6 +515,11 @@ function QuestionEditorPane({
   const queryClient = useQueryClient();
   const { push } = useToast();
 
+  // 冻结当前表单所基于的快照版本，防止切回标签页触发 usePaperEvents 重拉后静默推进 updatedAt 绕过 412 乐观锁
+  const [baseQuestion, setBaseQuestion] = useState<PaperQuestion>(question);
+  const baseQuestionRef = useRef<PaperQuestion>(question);
+  baseQuestionRef.current = baseQuestion;
+
   const [no, setNo] = useState(question.no);
   const [kind, setKind] = useState<PaperQuestion['kind']>(question.kind);
   const [optionLayout, setOptionLayout] = useState<OptionLayout>(question.optionLayout ?? 'auto');
@@ -597,26 +690,41 @@ function QuestionEditorPane({
     };
   };
 
-  const applySavedQuestion = (updated: PaperQuestion) => {
-    if (updated.updatedAt) {
-      latestUpdatedAtRef.current = updated.updatedAt;
+  const toRubricDraftsFromQuestion = (rubric?: PaperQuestion['rubric']): RubricDraft[] =>
+    (rubric ?? []).map((item, idx) => ({
+      id: item.id || `r-${idx + 1}`,
+      step: item.step,
+      pointsText: String(item.points),
+      rule: item.rule ?? '',
+    }));
+
+  const syncFormToQuestionSnapshot = (snapshot: PaperQuestion) => {
+    if (snapshot.updatedAt) {
+      latestUpdatedAtRef.current = snapshot.updatedAt;
     }
-    setNo(updated.no);
-    setKind(updated.kind);
-    setOptionLayout(updated.optionLayout ?? 'auto');
-    setMaxScoreText(String(updated.maxScore));
-    setStemLatex(updated.stemLatex);
-    setOptionsText((updated.optionsJson ?? []).join('\n'));
-    setAnswerLatex(updated.answerLatex);
-    setAnalysisLatex(updated.analysisLatex);
+    baseQuestionRef.current = snapshot;
+    setBaseQuestion(snapshot);
+    setNo(snapshot.no);
+    setKind(snapshot.kind);
+    setOptionLayout(snapshot.optionLayout ?? 'auto');
+    setMaxScoreText(String(snapshot.maxScore));
+    setStemLatex(snapshot.stemLatex);
+    setOptionsText((snapshot.optionsJson ?? []).join('\n'));
+    setAnswerLatex(snapshot.answerLatex);
+    setAnalysisLatex(snapshot.analysisLatex);
     editedFigure.current.clear();
-    setFigureKind(updated.figureKind ?? 'none');
-    setFigureSvg(updated.figureSvg ?? '');
-    setFigureTikz(updated.figureTikz ?? '');
-    setFigureCaption(updated.figureCaption ?? '');
-    setFigureMode(updated.figureMode ?? 'auto');
-    setKpText((updated.knowledgePoints ?? []).join(', '));
-    setPartDrafts(toPartDrafts(updated.parts));
+    setFigureKind(snapshot.figureKind ?? 'none');
+    setFigureSvg(snapshot.figureSvg ?? '');
+    setFigureTikz(snapshot.figureTikz ?? '');
+    setFigureCaption(snapshot.figureCaption ?? '');
+    setFigureMode(snapshot.figureMode ?? 'auto');
+    setKpText((snapshot.knowledgePoints ?? []).join(', '));
+    setPartDrafts(toPartDrafts(snapshot.parts));
+    setRubricDrafts(toRubricDraftsFromQuestion(snapshot.rubric));
+  };
+
+  const applySavedQuestion = (updated: PaperQuestion) => {
+    syncFormToQuestionSnapshot(updated);
     queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
       prev
         ? {
@@ -640,7 +748,7 @@ function QuestionEditorPane({
     }
     if (!mountedRef.current) return;
     if (remote) {
-      const diffs = computeQuestionConflictDiffs(question, draft, remote);
+      const diffs = computeQuestionConflictDiffs(baseQuestionRef.current, draft, remote);
       setConflictState({
         remote,
         diffs,
@@ -654,13 +762,14 @@ function QuestionEditorPane({
   const saveMutation = useMutation({
     mutationFn: async (opts?: { forceRemote?: PaperQuestion }) => {
       const draft = buildNormalizedDraft();
-      const baseForPatch = opts?.forceRemote ?? question;
-      const expectedUpdatedAt = opts?.forceRemote?.updatedAt ?? question.updatedAt;
+      // 始终以本地基线快照 baseQuestionRef.current 计算脏字段；覆盖提交时仅替换 expectedUpdatedAt 为远端最新版本，绝不回滚远端未冲突字段
+      const baseSnap = baseQuestionRef.current;
+      const expectedUpdatedAt = opts?.forceRemote?.updatedAt ?? baseSnap.updatedAt;
       const { patch, dirtyFields, substantiveStemOrScoreChanged, answerEdited } =
-        buildDirtyQuestionPatch(baseForPatch, draft, { expectedUpdatedAt });
+        buildDirtyQuestionPatch(baseSnap, draft, { expectedUpdatedAt });
       if (dirtyFields.length === 0) {
         return {
-          updated: baseForPatch,
+          updated: opts?.forceRemote ?? baseSnap,
           noOp: true,
           substantiveStemOrScoreChanged: false,
           answerEdited: false,
@@ -705,16 +814,18 @@ function QuestionEditorPane({
   const confirmAnswerMutation = useMutation({
     mutationFn: async () => {
       const draft = buildNormalizedDraft();
-      if (!draft.answerLatex) {
+      const baseSnap = baseQuestionRef.current;
+      const hasPartAnswers = draft.parts.some((p) => (p.answerLatex ?? '').trim().length > 0);
+      if (!draft.answerLatex && !hasPartAnswers) {
         throw new Error('参考答案为空，请先填写后再确认');
       }
       const patch: Parameters<typeof api.updatePaperQuestion>[1] = {
         answerSource: 'teacher',
-        ...(draft.answerLatex !== question.answerLatex.trim() ? { answerLatex: draft.answerLatex } : {}),
-        ...(draft.analysisLatex !== question.analysisLatex.trim()
+        ...(draft.answerLatex !== baseSnap.answerLatex.trim() ? { answerLatex: draft.answerLatex } : {}),
+        ...(draft.analysisLatex !== baseSnap.analysisLatex.trim()
           ? { analysisLatex: draft.analysisLatex }
           : {}),
-        ...(question.updatedAt ? { expectedUpdatedAt: question.updatedAt } : {}),
+        ...(baseSnap.updatedAt ? { expectedUpdatedAt: baseSnap.updatedAt } : {}),
       };
       try {
         return await api.updatePaperQuestion(question.id, patch);
@@ -730,7 +841,32 @@ function QuestionEditorPane({
       setConfirmAnswerOpen(false);
       setConflictState(null);
       setReverifyNotice(null);
-      applySavedQuestion(updated);
+      // 仅同步答案/解析/来源与时间戳，绝不覆盖教师正在编辑但尚未保存的题干、分值、小问或采分点草稿
+      if (updated.updatedAt) {
+        latestUpdatedAtRef.current = updated.updatedAt;
+      }
+      setAnswerLatex(updated.answerLatex);
+      setAnalysisLatex(updated.analysisLatex);
+      setBaseQuestion((prev) => {
+        const next: PaperQuestion = {
+          ...prev,
+          answerLatex: updated.answerLatex,
+          analysisLatex: updated.analysisLatex,
+          answerSource: updated.answerSource,
+          updatedAt: updated.updatedAt ?? prev.updatedAt,
+        };
+        baseQuestionRef.current = next;
+        return next;
+      });
+      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+        prev
+          ? {
+              ...prev,
+              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+            }
+          : prev,
+      );
+      refreshSharedQuestion(queryClient);
       push(`已确认第 ${updated.no.trim()} 题参考答案（来源：教师审定）`, 'success');
     },
     onError: (err) => {
@@ -745,9 +881,14 @@ function QuestionEditorPane({
         throw new Error('本题还未关联题库原题，请点击「保存本题」');
       }
       const draft = buildNormalizedDraft();
-      const answerEdited = draft.answerLatex !== question.answerLatex.trim();
+      const baseSnap = baseQuestionRef.current;
+      const answerEdited = draft.answerLatex !== baseSnap.answerLatex.trim();
       const nextAnswerSource =
-        answerEdited && draft.answerLatex ? ('teacher' as const) : (question.answerSource ?? 'none');
+        answerEdited && draft.answerLatex
+          ? ('teacher' as const)
+          : answerEdited && !draft.answerLatex
+            ? ('none' as const)
+            : (baseSnap.answerSource ?? 'none');
       const forkedRes = await api.updatePoolQuestion(question.questionId, {
         editMode: 'fork_variant',
         rebindPaperItemId: question.id,
@@ -769,10 +910,10 @@ function QuestionEditorPane({
         rubric: draft.rubric,
       });
       let updatedPaperQuestion: PaperQuestion | null = null;
-      if (draft.no && draft.no !== question.no.trim()) {
+      if (draft.no && draft.no !== baseSnap.no.trim()) {
         updatedPaperQuestion = await api.updatePaperQuestion(question.id, {
           no: draft.no,
-          ...(question.updatedAt ? { expectedUpdatedAt: question.updatedAt } : {}),
+          ...(baseSnap.updatedAt ? { expectedUpdatedAt: baseSnap.updatedAt } : {}),
         });
       }
       return { forkedRes, updatedPaperQuestion, targetNo: draft.no };
@@ -780,58 +921,31 @@ function QuestionEditorPane({
     onSuccess: ({ forkedRes, updatedPaperQuestion, targetNo }) => {
       const forkedQ = 'question' in forkedRes ? forkedRes.question : forkedRes;
       const resolvedNo = updatedPaperQuestion?.no ?? (targetNo || question.no);
-      setNo(resolvedNo);
-      setKind(forkedQ.kind);
-      setOptionLayout(forkedQ.optionLayout ?? 'auto');
-      setMaxScoreText(String(forkedQ.defaultMaxScore));
-      setStemLatex(forkedQ.stemLatex);
-      setOptionsText((forkedQ.optionsJson ?? []).join('\n'));
-      setAnswerLatex(forkedQ.answerLatex);
-      setAnalysisLatex(forkedQ.analysisLatex);
-      editedFigure.current.clear();
-      setFigureKind(forkedQ.figureKind ?? 'none');
-      setFigureSvg(forkedQ.figureSvg ?? '');
-      setFigureTikz(forkedQ.figureTikz ?? '');
-      setFigureCaption(forkedQ.figureCaption ?? '');
-      setFigureMode(forkedQ.figureMode ?? 'auto');
-      setKpText((forkedQ.knowledgePoints ?? []).join(', '));
-      setPartDrafts(toPartDrafts(forkedQ.parts));
-      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
-        prev
-          ? {
-              ...prev,
-              questions: prev.questions.map((q) =>
-                q.id === question.id
-                  ? {
-                      ...q,
-                      ...(updatedPaperQuestion ?? {}),
-                      questionId: forkedQ.id,
-                      no: resolvedNo,
-                      kind: forkedQ.kind,
-                      maxScore: forkedQ.defaultMaxScore,
-                      stemLatex: forkedQ.stemLatex,
-                      optionsJson: forkedQ.optionsJson,
-                      structuredOptions: forkedQ.structuredOptions,
-                      optionLayout: forkedQ.optionLayout,
-                      parts: forkedQ.parts,
-                      answerLatex: forkedQ.answerLatex,
-                      analysisLatex: forkedQ.analysisLatex,
-                      answerSource: forkedQ.answerSource,
-                      figureKind: forkedQ.figureKind,
-                      figureSvg: forkedQ.figureSvg,
-                      figureTikz: forkedQ.figureTikz,
-                      figureCaption: forkedQ.figureCaption,
-                      figureMode: forkedQ.figureMode,
-                      figureImageKey: forkedQ.figureImageKey ?? q.figureImageKey,
-                      knowledgePoints: forkedQ.knowledgePoints,
-                      rubric: forkedQ.rubric,
-                    }
-                  : q,
-              ),
-            }
-          : prev,
-      );
-      refreshSharedQuestion(queryClient);
+      const mergedForked: PaperQuestion = {
+        ...baseQuestionRef.current,
+        ...(updatedPaperQuestion ?? {}),
+        questionId: forkedQ.id,
+        no: resolvedNo,
+        kind: forkedQ.kind,
+        maxScore: forkedQ.defaultMaxScore,
+        stemLatex: forkedQ.stemLatex,
+        optionsJson: forkedQ.optionsJson,
+        structuredOptions: forkedQ.structuredOptions,
+        optionLayout: forkedQ.optionLayout,
+        parts: forkedQ.parts,
+        answerLatex: forkedQ.answerLatex,
+        analysisLatex: forkedQ.analysisLatex,
+        answerSource: forkedQ.answerSource,
+        figureKind: forkedQ.figureKind,
+        figureSvg: forkedQ.figureSvg,
+        figureTikz: forkedQ.figureTikz,
+        figureCaption: forkedQ.figureCaption,
+        figureMode: forkedQ.figureMode,
+        figureImageKey: forkedQ.figureImageKey ?? baseQuestionRef.current.figureImageKey,
+        knowledgePoints: forkedQ.knowledgePoints,
+        rubric: forkedQ.rubric,
+      };
+      applySavedQuestion(mergedForked);
       push(`已在题库新建变式，本卷第 ${resolvedNo} 题已改用该变式`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
@@ -845,6 +959,19 @@ function QuestionEditorPane({
     setFigureTikz(updated.figureTikz ?? '');
     if (updated.figureKind) setFigureKind(updated.figureKind);
     if (updated.figureMode) setFigureMode(updated.figureMode);
+    if (updated.updatedAt) latestUpdatedAtRef.current = updated.updatedAt;
+    setBaseQuestion((prev) => {
+      const next: PaperQuestion = {
+        ...prev,
+        figureSvg: updated.figureSvg,
+        figureTikz: updated.figureTikz,
+        ...(updated.figureKind ? { figureKind: updated.figureKind } : {}),
+        ...(updated.figureMode ? { figureMode: updated.figureMode } : {}),
+        ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+      };
+      baseQuestionRef.current = next;
+      return next;
+    });
     queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
       prev
         ? {
@@ -870,22 +997,48 @@ function QuestionEditorPane({
 
   const figureModeMutation = useMutation({
     mutationFn: (nextMode: 'image' | 'svg') =>
-      api.updatePaperQuestion(question.id, { figureMode: nextMode }),
+      api.updatePaperQuestion(question.id, {
+        figureMode: nextMode,
+        ...(baseQuestionRef.current.updatedAt
+          ? { expectedUpdatedAt: baseQuestionRef.current.updatedAt }
+          : {}),
+      }),
     onSuccess: (updated) => {
       editedFigure.current.delete('figureMode');
       setFigureMode(updated.figureMode);
+      if (updated.updatedAt) latestUpdatedAtRef.current = updated.updatedAt;
+      setBaseQuestion((prev) => {
+        const next: PaperQuestion = {
+          ...prev,
+          figureMode: updated.figureMode,
+          ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+        };
+        baseQuestionRef.current = next;
+        return next;
+      });
       queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
         prev
           ? {
               ...prev,
-              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+              questions: prev.questions.map((q) =>
+                q.id === updated.id
+                  ? {
+                      ...q,
+                      figureMode: updated.figureMode,
+                      ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+                    }
+                  : q,
+              ),
             }
           : prev,
       );
       refreshSharedQuestion(queryClient);
       push(updated.figureMode === 'svg' ? '已切换为矢量配图显示' : '已切换为高清原图显示', 'info');
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => {
+      setFigureMode(baseQuestionRef.current.figureMode ?? 'auto');
+      push((err as Error).message, 'error');
+    },
   });
 
   const deleteMutation = useMutation({
@@ -959,6 +1112,22 @@ function QuestionEditorPane({
     if (updated.updatedAt > latestUpdatedAtRef.current) {
       latestUpdatedAtRef.current = updated.updatedAt;
     }
+    setBaseQuestion((prev) => {
+      const next: PaperQuestion = {
+        ...prev,
+        structuredOptions: updated.structuredOptions,
+        optionLayout: updated.optionLayout,
+        optionsJson: updated.optionsJson,
+        parts: updated.parts,
+        figureImageKey: updated.figureImageKey,
+        figureSvg: updated.figureSvg,
+        figureTikz: updated.figureTikz,
+        figureMode: updated.figureMode,
+        updatedAt: updated.updatedAt ?? prev.updatedAt,
+      };
+      baseQuestionRef.current = next;
+      return next;
+    });
     queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
       prev
         ? {
@@ -1256,53 +1425,46 @@ function QuestionEditorPane({
   );
 
   const isDirty = useMemo(() => {
-    const baseRubric = question.rubric ?? [];
-    const rubricChanged =
-      Boolean(rubricAnalysis.firstError) ||
-      rubricAnalysis.normalized.length !== baseRubric.length ||
-      rubricAnalysis.normalized.some((item, idx) => {
-        const orig = baseRubric[idx];
-        return (
-          !orig ||
-          item.step !== orig.step.trim() ||
-          Math.abs(item.points - orig.points) > 1e-6 ||
-          (item.rule ?? '') !== (orig.rule ?? '').trim()
-        );
-      });
-    const optionsChanged =
-      kind === 'choice' &&
-      !isGraphicChoiceMode &&
-      (previewOptions.length !== question.optionsJson.length ||
-        previewOptions.some((opt, idx) => opt !== question.optionsJson[idx]?.trim()));
-    return (
-      no.trim() !== question.no.trim() ||
-      kind !== question.kind ||
-      (kind === 'choice' && optionLayout !== (question.optionLayout ?? 'auto')) ||
-      figureKind !== (question.figureKind ?? 'none') ||
+    if (
       Boolean(partsAnalysis.firstError) ||
-      JSON.stringify(partsAnalysis.normalized) !== JSON.stringify(question.parts ?? []) ||
+      Boolean(rubricAnalysis.firstError) ||
       maxScoreText.trim() === '' ||
       !Number.isFinite(parsedMaxScore) ||
-      Math.abs(parsedMaxScore - question.maxScore) > 1e-6 ||
-      stemLatex.trim() !== question.stemLatex.trim() ||
-      optionsChanged ||
-      answerLatex.trim() !== question.answerLatex.trim() ||
-      analysisLatex.trim() !== question.analysisLatex.trim() ||
-      (figureSvg.trim() || null) !== (question.figureSvg?.trim() || null) ||
-      (figureTikz.trim() || null) !== (question.figureTikz?.trim() || null) ||
-      (figureCaption.trim() || null) !== (question.figureCaption?.trim() || null) ||
-      figureMode !== (question.figureMode ?? 'auto') ||
-      normalizedKps.length !== question.knowledgePoints.length ||
-      normalizedKps.some((kp, idx) => kp !== question.knowledgePoints[idx]?.trim()) ||
-      rubricChanged
-    );
+      parsedMaxScore < 0
+    ) {
+      return true;
+    }
+    const resolvedMaxScore = hasParts ? partsAnalysis.totalScore : parsedMaxScore;
+    const draft: NormalizedQuestionDraft = {
+      no: no.trim(),
+      kind,
+      maxScore: resolvedMaxScore,
+      stemLatex: stemLatex.trim(),
+      optionsJson: isGraphicChoiceMode ? [] : previewOptions,
+      isGraphicChoiceMode,
+      optionLayout: kind === 'choice' ? optionLayout : 'auto',
+      parts: partsAnalysis.normalized,
+      answerLatex: answerLatex.trim(),
+      analysisLatex: analysisLatex.trim(),
+      figureSvg: figureSvg.trim() || null,
+      figureTikz: figureTikz.trim() || null,
+      figureCaption: figureCaption.trim() || null,
+      figureMode,
+      editedFigureFields: editedFigure.current,
+      knowledgePoints: normalizedKps,
+      rubric: rubricAnalysis.normalized,
+    };
+    const { dirtyFields } = buildDirtyQuestionPatch(baseQuestion, draft, {
+      includeExpectedUpdatedAt: false,
+    });
+    return dirtyFields.length > 0;
   }, [
-    question,
+    baseQuestion,
     no,
     kind,
     optionLayout,
     isGraphicChoiceMode,
-    figureKind,
+    hasParts,
     partsAnalysis,
     maxScoreText,
     parsedMaxScore,
@@ -1318,10 +1480,22 @@ function QuestionEditorPane({
     rubricAnalysis,
   ]);
 
+  // 后台重拉（如切回标签页触发 usePaperEvents）带来更新时：
+  // 仅当本地无未保存改动时无感同步到最新快照；若已有本地脏草稿，则冻结 baseQuestion 确保保存时触发 412 冲突弹窗
+  useEffect(() => {
+    if (question.id !== baseQuestionRef.current.id) return;
+    if (question.updatedAt === baseQuestionRef.current.updatedAt) return;
+    if (!isDirty) {
+      syncFormToQuestionSnapshot(question);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [question.id, question.updatedAt]);
+
   if (editorHandleRef) {
     editorHandleRef.current = {
       questionId: question.id,
       isDirty: () => isDirty,
+      discardDraft: () => syncFormToQuestionSnapshot(baseQuestionRef.current),
       saveBeforeMerge: () => saveMutation.mutateAsync({}).then((res) => res.updated),
       saveCurrent: () => saveMutation.mutateAsync({}).then((res) => res.updated),
     };
@@ -2172,7 +2346,7 @@ function QuestionEditorPane({
               参考答案 LaTeX
             </label>
             <div className="flex flex-wrap items-center gap-1.5">
-              {question.answerSource === 'ai_generated' && (
+              {baseQuestion.answerSource === 'ai_generated' && (
                 <span
                   data-slot="ai-answer-source-badge"
                   className="inline-flex items-center rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--brand-ink)]"
@@ -2180,16 +2354,22 @@ function QuestionEditorPane({
                   AI 拟答 · 待确认
                 </span>
               )}
-              {(question.answerSource === 'ai_generated' ||
-                ((!question.answerSource || question.answerSource === 'none') &&
-                  Boolean(answerLatex.trim()))) && (
+              {(baseQuestion.answerSource === 'ai_generated' ||
+                ((!baseQuestion.answerSource || baseQuestion.answerSource === 'none') &&
+                  Boolean(
+                    answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()),
+                  ))) && (
                 <Button
                   type="button"
                   size="sm"
                   variant="secondary"
-                  disabled={confirmAnswerMutation.isPending || saveMutation.isPending || !answerLatex.trim()}
+                  disabled={
+                    confirmAnswerMutation.isPending ||
+                    saveMutation.isPending ||
+                    !(answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()))
+                  }
                   onClick={() => setConfirmAnswerOpen(true)}
-                  className={cn('sm:h-6 max-sm:min-h-[36px] px-2 text-[11px]', SOLID_FOCUS_RING)}
+                  className={cn('sm:h-6 max-sm:min-h-[40px] px-2 text-[11px]', SOLID_FOCUS_RING)}
                 >
                   <Check className="h-3 w-3 text-[var(--verdict-correct)]" />
                   确认参考答案
@@ -2871,6 +3051,17 @@ function QuestionEditorPane({
           onSaved={(updated) => {
             editedFigure.current.delete('figureMode');
             setFigureMode(updated.figureMode);
+            if (updated.updatedAt) latestUpdatedAtRef.current = updated.updatedAt;
+            setBaseQuestion((prev) => {
+              const next: PaperQuestion = {
+                ...prev,
+                figureMode: updated.figureMode,
+                figureImageKey: updated.figureImageKey,
+                ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+              };
+              baseQuestionRef.current = next;
+              return next;
+            });
             queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
               prev
                 ? {
@@ -2972,8 +3163,23 @@ function QuestionEditorPane({
         <div className="space-y-3 text-xs">
           <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3">
             <div className="mb-1 text-[11px] font-medium text-[var(--ink-secondary)]">当前参考答案</div>
-            <div className="text-[var(--ink-primary)]">
-              {answerLatex.trim() ? <MathText text={answerLatex.trim()} /> : '（空）'}
+            <div className="text-[var(--ink-primary)] space-y-1.5">
+              {answerLatex.trim() ? (
+                <MathText text={answerLatex.trim()} />
+              ) : partDrafts.some((p) => p.answerLatex.trim()) ? (
+                partDrafts
+                  .filter((p) => p.answerLatex.trim())
+                  .map((p) => (
+                    <div key={p.id}>
+                      <span className="font-mono-data font-medium text-[var(--ink-secondary)]">
+                        {p.partNo}{' '}
+                      </span>
+                      <MathText text={p.answerLatex.trim()} />
+                    </div>
+                  ))
+              ) : (
+                '（空）'
+              )}
             </div>
           </div>
           {analysisLatex.trim() && (
@@ -4001,13 +4207,18 @@ export function PaperEditorPage() {
   const [selectionAnchorQid, setSelectionAnchorQid] = useState<string | null>(null);
   const [mergeTargets, setMergeTargets] = useState<PaperQuestion[]>([]);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
-  const [pendingDirtyAction, setPendingDirtyAction] = useState<
-    | { kind: 'select_question'; qid: string; shiftKey: boolean }
+  type PendingPaperDirtyAction =
+    | { kind: 'select_question'; qid: string; shiftKey: boolean; focusPartId?: string }
     | { kind: 'navigate'; to: string }
     | { kind: 'export'; exportKind: 'tex' | 'md' | 'json'; showAnswers: boolean }
-    | null
-  >(null);
+    | { kind: 'add_question' }
+    | { kind: 'open_photo_capture' }
+    | { kind: 'reextract_paper' }
+    | { kind: 'open_full_latex' };
+  const [pendingDirtyAction, setPendingDirtyAction] = useState<PendingPaperDirtyAction | null>(null);
   const [savingBeforeAction, setSavingBeforeAction] = useState(false);
+  const hasDataRouter = Boolean(useContext(UNSAFE_DataRouterContext));
+  const bypassRouteBlockerRef = useRef(false);
   const lastAutoSortSigRef = useRef<string>('');
   const prevPaperIdRef = useRef(paperId);
   const activeEditorHandleRef = useRef<ActiveQuestionEditorHandle | null>(null);
@@ -4501,18 +4712,40 @@ export function PaperEditorPage() {
     setSelectionAnchorQid(qid);
   };
 
-  const executePendingDirtyAction = (
-    action:
-      | { kind: 'select_question'; qid: string; shiftKey: boolean }
-      | { kind: 'navigate'; to: string }
-      | { kind: 'export'; exportKind: 'tex' | 'md' | 'json'; showAnswers: boolean },
-  ) => {
+  const executePendingDirtyAction = (action: PendingPaperDirtyAction) => {
     if (action.kind === 'select_question') {
       performOutlineQuestionClick(action.qid, action.shiftKey);
+      if (action.focusPartId) {
+        const targetPartId = action.focusPartId;
+        setFocusPartRequest((prev) => ({
+          partId: targetPartId,
+          seq: (prev?.seq ?? 0) + 1,
+        }));
+      }
       return;
     }
     if (action.kind === 'navigate') {
+      bypassRouteBlockerRef.current = true;
       navigate(action.to);
+      queueMicrotask(() => {
+        bypassRouteBlockerRef.current = false;
+      });
+      return;
+    }
+    if (action.kind === 'add_question') {
+      addQuestionLock.trigger(() => addQuestionMutation.mutate());
+      return;
+    }
+    if (action.kind === 'open_photo_capture') {
+      setPhotoCaptureOpen(true);
+      return;
+    }
+    if (action.kind === 'reextract_paper') {
+      retryMutation.mutate();
+      return;
+    }
+    if (action.kind === 'open_full_latex') {
+      setShowFullLatex(true);
       return;
     }
     if (action.exportKind === 'json') {
@@ -4522,12 +4755,7 @@ export function PaperEditorPage() {
     }
   };
 
-  const guardDirtyAction = (
-    action:
-      | { kind: 'select_question'; qid: string; shiftKey: boolean }
-      | { kind: 'navigate'; to: string }
-      | { kind: 'export'; exportKind: 'tex' | 'md' | 'json'; showAnswers: boolean },
-  ) => {
+  const guardDirtyAction = (action: PendingPaperDirtyAction) => {
     if (activeEditorHandleRef.current?.isDirty()) {
       setPendingDirtyAction(action);
       return;
@@ -4761,7 +4989,7 @@ export function PaperEditorPage() {
                 size="sm"
                 variant="secondary"
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-                onClick={() => setPhotoCaptureOpen(true)}
+                onClick={() => guardDirtyAction({ kind: 'open_photo_capture' })}
               >
                 <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
                 拍照录题
@@ -4781,7 +5009,7 @@ export function PaperEditorPage() {
                 size="sm"
                 variant="secondary"
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-                onClick={() => setShowFullLatex(true)}
+                onClick={() => guardDirtyAction({ kind: 'open_full_latex' })}
               >
                 <Code2 className="h-3.5 w-3.5" />
                 整卷 LaTeX
@@ -4860,7 +5088,7 @@ export function PaperEditorPage() {
               className={cn('max-sm:min-h-[40px] max-sm:min-w-[40px]', SOLID_FOCUS_RING)}
               disabled={updateTemplateMutation.isPending}
               loading={retryMutation.isPending}
-              onClick={() => retryMutation.mutate()}
+              onClick={() => guardDirtyAction({ kind: 'reextract_paper' })}
             >
               <RotateCw className="h-3.5 w-3.5" />
             </Button>
@@ -5155,7 +5383,7 @@ export function PaperEditorPage() {
                         aria-label="手动加题"
                         tooltip="新增一道题目"
                         disabled={addQuestionMutation.isPending || addQuestionLock.locked}
-                        onClick={() => addQuestionLock.trigger(() => addQuestionMutation.mutate())}
+                        onClick={() => guardDirtyAction({ kind: 'add_question' })}
                         className={cn(
                           'sm:h-6 sm:w-6 max-sm:min-h-[40px] max-sm:min-w-[40px] text-[var(--verdict-info)]',
                           SOLID_FOCUS_RING,
@@ -5339,6 +5567,15 @@ export function PaperEditorPage() {
                                   key={part.id}
                                   type="button"
                                   onClick={() => {
+                                    if (q.id !== activeQ?.id && activeEditorHandleRef.current?.isDirty()) {
+                                      setPendingDirtyAction({
+                                        kind: 'select_question',
+                                        qid: q.id,
+                                        shiftKey: false,
+                                        focusPartId: part.id,
+                                      });
+                                      return;
+                                    }
                                     setSelectedQid(q.id);
                                     setSelectionAnchorQid(q.id);
                                     setFocusPartRequest((prev) => ({
@@ -5798,9 +6035,11 @@ export function PaperEditorPage() {
         }}
         title="当前题目有未保存的修改"
         description={
-          pendingDirtyAction?.kind === 'export'
-            ? '当前题目尚未保存，直接导出将使用服务器旧版本。建议先保存并继续导出，或放弃当前修改。'
-            : '切换题目或离开当前页面将丢失尚未保存的修改。请选择处理方式：'
+          pendingDirtyAction?.kind === 'export' || pendingDirtyAction?.kind === 'open_full_latex'
+            ? '当前题目尚未保存，直接查看或导出整卷将使用服务器旧版本。建议先保存并继续，或放弃当前修改。'
+            : pendingDirtyAction?.kind === 'reextract_paper'
+              ? '重新提取整卷将覆盖当前未保存修改。建议先保存当前题，或确认放弃修改后重新提取。'
+              : '切换题目、新增题目或离开当前页面将丢失尚未保存的修改。请选择处理方式：'
         }
         widthClass="max-w-md"
         footer={
@@ -5820,6 +6059,7 @@ export function PaperEditorPage() {
               onClick={() => {
                 const action = pendingDirtyAction;
                 setPendingDirtyAction(null);
+                activeEditorHandleRef.current?.discardDraft();
                 if (action) executePendingDirtyAction(action);
               }}
             >
@@ -5860,6 +6100,18 @@ export function PaperEditorPage() {
           当前正在编辑第 {activeQ?.no ?? '?'} 题，检测到尚未提交的表单改动。
         </p>
       </ModalDialog>
+
+      {hasDataRouter && (
+        <PaperDirtyRouteBlocker
+          shouldBlock={() =>
+            !bypassRouteBlockerRef.current && Boolean(activeEditorHandleRef.current?.isDirty())
+          }
+          onSaveBeforeProceed={() =>
+            activeEditorHandleRef.current?.saveCurrent() ?? Promise.resolve()
+          }
+          activeQuestionNo={activeQ?.no ?? '?'}
+        />
+      )}
     </div>
   );
 }

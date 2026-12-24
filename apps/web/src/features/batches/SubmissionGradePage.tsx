@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Link,
+  UNSAFE_DataRouterContext,
+  useBlocker,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
@@ -2430,6 +2437,37 @@ function QuestionResultCard({
   );
 }
 
+function GradeDirtyRouteBlocker({
+  shouldBlock,
+  onDiscardBeforeProceed,
+}: {
+  shouldBlock: () => boolean;
+  onDiscardBeforeProceed: () => void;
+}) {
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (currentLocation.pathname === nextLocation.pathname) return false;
+    return shouldBlock();
+  });
+
+  return (
+    <ConfirmDialog
+      open={blocker.state === 'blocked'}
+      onOpenChange={(open) => {
+        if (!open && blocker.state === 'blocked') blocker.reset();
+      }}
+      tone="primary"
+      title="当前有未保存的改分或评语"
+      description="离开本份答卷将丢失尚未提交的分数、步骤分、采分点或评语改动。你可以先留在当前卷保存，或放弃未保存改动并跳转。"
+      cancelLabel="留在此卷"
+      confirmLabel="放弃改动并跳转"
+      onConfirm={() => {
+        onDiscardBeforeProceed();
+        if (blocker.state === 'blocked') blocker.proceed();
+      }}
+    />
+  );
+}
+
 export function SubmissionGradePage() {
   const { batchId, submissionId } = useParams<{ batchId: string; submissionId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -2665,6 +2703,8 @@ export function SubmissionGradePage() {
   submissionIdRef.current = submissionId;
   const mountedRef = useRef(true);
 
+  const hasDataRouter = Boolean(useContext(UNSAFE_DataRouterContext));
+  const bypassRouteBlockerRef = useRef(false);
   const dirtyResultIdsRef = useRef<Set<string>>(new Set());
   const handleResultDirtyChange = useCallback((resultId: string, dirty: boolean) => {
     if (dirty) dirtyResultIdsRef.current.add(resultId);
@@ -2679,6 +2719,11 @@ export function SubmissionGradePage() {
     | {
         kind: 'filter';
         nextFilter: ResultFilter;
+      }
+    | {
+        kind: 'pdf';
+        action: 'preview' | 'download';
+        mode: ExportPdfMode;
       }
     | null
   >(null);
@@ -2936,23 +2981,52 @@ export function SubmissionGradePage() {
       }
       dirtyResultIdsRef.current.clear();
       sameQuestionFocusRef.current = focus ?? null;
+      bypassRouteBlockerRef.current = true;
       navigate(url, { flushSync: true });
+      queueMicrotask(() => {
+        bypassRouteBlockerRef.current = false;
+      });
     },
     [navigate],
   );
 
   const handleGuardedFilterChange = useCallback(
     (nextFilter: ResultFilter, bypassDirty = false) => {
-      if (!bypassDirty && nextFilter !== filter && dirtyResultIdsRef.current.size > 0) {
+      const nextVisibleIds = new Set(
+        results
+          .filter((r) => {
+            if (nextFilter === 'needs_review') {
+              return r.status === 'needs_review' || r.status === 'regrading';
+            }
+            if (nextFilter === 'wrong') {
+              return ['wrong', 'partial', 'blank'].includes(r.verdict);
+            }
+            return true;
+          })
+          .map((r) => r.id),
+      );
+      const hiddenDirtyIds = Array.from(dirtyResultIdsRef.current).filter(
+        (id) => !nextVisibleIds.has(id),
+      );
+      if (!bypassDirty && nextFilter !== filter && hiddenDirtyIds.length > 0) {
         setPendingLeaveTarget({ kind: 'filter', nextFilter });
         return;
       }
-      if (dirtyResultIdsRef.current.size > 0) {
-        dirtyResultIdsRef.current.clear();
+      if (bypassDirty && dirtyResultIdsRef.current.size > 0) {
+        // 真正还原每一个脏题卡的表单草稿，避免仍可见题卡保留未提交输入却被清出 dirtyResultIdsRef 沦为假守卫
+        const resultById = new Map(results.map((r) => [r.id, r]));
+        for (const id of Array.from(dirtyResultIdsRef.current)) {
+          const item = resultById.get(id);
+          const restorer = cardRestorersRef.current.get(id);
+          if (item && restorer) {
+            restorer(item);
+          }
+          dirtyResultIdsRef.current.delete(id);
+        }
       }
       setFilter(nextFilter);
     },
-    [filter, setFilter],
+    [filter, results, setFilter],
   );
 
   const buildSameQuestionUrl = useCallback(
@@ -3051,6 +3125,23 @@ export function SubmissionGradePage() {
       }
     };
   }, []);
+
+  const triggerGuardedPdf = (action: 'preview' | 'download', mode: ExportPdfMode) => {
+    if (!isCurrentSubmission || !submission) return;
+    if (dirtyResultIdsRef.current.size > 0) {
+      setPdfMenuOpen(false);
+      setPendingLeaveTarget({ kind: 'pdf', action, mode });
+      return;
+    }
+    if (action === 'preview') {
+      void openPdfPreview(mode);
+    } else {
+      setPdfMenuOpen(false);
+      void api
+        .downloadSubmissionPdf(submission.id, submission.label, mode)
+        .catch((err) => push((err as Error).message, 'error'));
+    }
+  };
 
   const openPdfPreview = async (mode: ExportPdfMode = 'compact') => {
     if (!isCurrentSubmission || !submission) return;
@@ -4002,7 +4093,7 @@ export function SubmissionGradePage() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-[240px]">
                 <DropdownMenuLabel>简洁版红笔批注</DropdownMenuLabel>
-                <DropdownMenuItem onSelect={() => void openPdfPreview('compact')}>
+                <DropdownMenuItem onSelect={() => triggerGuardedPdf('preview', 'compact')}>
                   <Eye className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
                   预览红笔批注 PDF（简洁版）
                 </DropdownMenuItem>
@@ -4011,11 +4102,7 @@ export function SubmissionGradePage() {
                     href={api.submissionPdfUrl(submission.id, 'compact')}
                     onClick={(e) => {
                       e.preventDefault();
-                      setPdfMenuOpen(false);
-                      if (!isCurrentSubmission) return;
-                      void api
-                        .downloadSubmissionPdf(submission.id, submission.label, 'compact')
-                        .catch((err) => push((err as Error).message, 'error'));
+                      triggerGuardedPdf('download', 'compact');
                     }}
                   >
                     <Download className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
@@ -4024,7 +4111,7 @@ export function SubmissionGradePage() {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuLabel>讲评版（附扣分理由与错因）</DropdownMenuLabel>
-                <DropdownMenuItem onSelect={() => void openPdfPreview('detailed')}>
+                <DropdownMenuItem onSelect={() => triggerGuardedPdf('preview', 'detailed')}>
                   <Eye className="h-3.5 w-3.5 text-[var(--brand)]" />
                   预览讲评批注 PDF（附扣分理由）
                 </DropdownMenuItem>
@@ -4033,11 +4120,7 @@ export function SubmissionGradePage() {
                     href={api.submissionPdfUrl(submission.id, 'detailed')}
                     onClick={(e) => {
                       e.preventDefault();
-                      setPdfMenuOpen(false);
-                      if (!isCurrentSubmission) return;
-                      void api
-                        .downloadSubmissionPdf(submission.id, submission.label, 'detailed')
-                        .catch((err) => push((err as Error).message, 'error'));
+                      triggerGuardedPdf('download', 'detailed');
                     }}
                   >
                     <Download className="h-3.5 w-3.5 text-[var(--brand)]" />
@@ -5444,7 +5527,7 @@ export function SubmissionGradePage() {
         />
       )}
 
-      {/* 未保存改分/评语/采分点切卷、离页与切换筛选保护确认 */}
+      {/* 未保存改分/评语/采分点切卷、离页、切换筛选与导出 PDF 保护确认 */}
       <ConfirmDialog
         open={Boolean(pendingLeaveTarget)}
         onOpenChange={(open) => {
@@ -5454,26 +5537,53 @@ export function SubmissionGradePage() {
         title={
           pendingLeaveTarget?.kind === 'filter'
             ? '当前有未保存的改分、评语或采分点'
-            : '当前有未保存的改分或评语'
+            : pendingLeaveTarget?.kind === 'pdf'
+              ? '当前有未保存的改分或评语，确认导出旧版 PDF？'
+              : '当前有未保存的改分或评语'
         }
         description={
           pendingLeaveTarget?.kind === 'filter'
-            ? '切换筛选标签可能会隐藏当前正在编辑的题目并丢失尚未提交的改分、步骤分、采分点或评语改动。你可以先留在当前筛选下保存，或放弃改动并切换。'
-            : '离开本份答卷将丢失尚未提交的分数、步骤分、采分点或评语改动。你可以先留在当前卷保存，或放弃未保存改动并跳转。'
+            ? '切换筛选标签会隐藏当前正在编辑的题目并丢失尚未提交的改分、步骤分、采分点或评语改动。你可以先留在当前筛选下保存，或放弃改动并切换。'
+            : pendingLeaveTarget?.kind === 'pdf'
+              ? '直接预览或下载批注 PDF 将基于服务器已保存的旧分数与评语生成。建议先留在此卷保存后再导出，或确认继续导出当前服务端版本。'
+              : '离开本份答卷将丢失尚未提交的分数、步骤分、采分点或评语改动。你可以先留在当前卷保存，或放弃未保存改动并跳转。'
         }
         cancelLabel={pendingLeaveTarget?.kind === 'filter' ? '留在此处' : '留在此卷'}
-        confirmLabel={pendingLeaveTarget?.kind === 'filter' ? '放弃改动并切换' : '放弃改动并跳转'}
+        confirmLabel={
+          pendingLeaveTarget?.kind === 'filter'
+            ? '放弃改动并切换'
+            : pendingLeaveTarget?.kind === 'pdf'
+              ? '仍导出旧版 PDF'
+              : '放弃改动并跳转'
+        }
         onConfirm={() => {
           const target = pendingLeaveTarget;
           setPendingLeaveTarget(null);
           if (!target) return;
           if (target.kind === 'filter') {
             handleGuardedFilterChange(target.nextFilter, true);
+          } else if (target.kind === 'pdf') {
+            if (target.action === 'preview') {
+              void openPdfPreview(target.mode);
+            } else if (submission) {
+              void api
+                .downloadSubmissionPdf(submission.id, submission.label, target.mode)
+                .catch((err) => push((err as Error).message, 'error'));
+            }
           } else {
             executeGuardedNavigation(target.url, target.focus, true);
           }
         }}
       />
+
+      {hasDataRouter && (
+        <GradeDirtyRouteBlocker
+          shouldBlock={() => !bypassRouteBlockerRef.current && dirtyResultIdsRef.current.size > 0}
+          onDiscardBeforeProceed={() => {
+            dirtyResultIdsRef.current.clear();
+          }}
+        />
+      )}
 
       {/* 红笔批注 PDF 在线预览侧抽屉 */}
       <Sheet
@@ -5491,11 +5601,7 @@ export function SubmissionGradePage() {
             <Button
               size="sm"
               variant="brand"
-              onClick={() =>
-                void api
-                  .downloadSubmissionPdf(submission.id, submission.label, pdfPreviewMode)
-                  .catch((e) => push((e as Error).message, 'error'))
-              }
+              onClick={() => triggerGuardedPdf('download', pdfPreviewMode)}
             >
               <Download className="h-3.5 w-3.5" />
               下载 PDF

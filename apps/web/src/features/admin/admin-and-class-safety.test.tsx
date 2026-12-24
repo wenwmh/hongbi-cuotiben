@@ -10,6 +10,7 @@ import { AdminUsersPage } from './AdminUsersPage';
 import { ClassesPage } from '@/features/classes/ClassesPage';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
+import { routes } from '@/app/router';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
@@ -288,20 +289,44 @@ describe('Group B: 班级安全闭环、引擎视觉探测与管理员角色确�
         outputCost: 1,
         hasApiKey: true,
         createdAt: '2026-04-01T00:00:00.000Z',
-        lastTestStatus: 'ok',
+        lastTestStatus: 'vision_failed',
         visionVerified: false,
+        visionTestedAt: '2026-04-01T00:10:00.000Z',
+        probeStale: false,
+      },
+      {
+        id: 'eng-3',
+        ownerId: 'u-admin',
+        ownerUsername: 'admin_root',
+        name: '新建未测模型',
+        api: 'openai-completions',
+        baseUrl: 'https://api.example.com/v1',
+        model: 'gpt-4.1',
+        thinking: 'off',
+        embeddingModel: null,
+        shared: true,
+        inputCost: 1,
+        outputCost: 4,
+        hasApiKey: true,
+        createdAt: '2026-04-01T00:00:00.000Z',
+        lastTestStatus: null,
+        visionVerified: false,
+        lastTestedAt: null,
+        visionTestedAt: null,
         probeStale: false,
       },
     ];
     mockAdminApi.listEngines.mockResolvedValue(engines);
-    mockApi.testProvider.mockResolvedValueOnce({
-      ok: true,
-      textOk: true,
-      visionOk: false,
-      visionError: '模型不支持 image_url',
-      testedAt: '2026-04-02T00:00:00.000Z',
-      probeStale: false,
-    });
+    mockApi.testProvider
+      .mockResolvedValueOnce({
+        ok: true,
+        textOk: true,
+        visionOk: false,
+        visionError: '模型不支持 image_url',
+        testedAt: '2026-04-02T00:00:00.000Z',
+        probeStale: false,
+      })
+      .mockRejectedValueOnce(new ApiError(502, '网关超时'));
     mockApi.updateProvider.mockResolvedValueOnce({
       ...engines[0],
       model: 'gpt-4.1-mini',
@@ -310,7 +335,10 @@ describe('Group B: 班级安全闭环、引擎视觉探测与管理员角色确�
 
     const enginesView = renderAt('/admin/engines');
     expect(await screen.findByText('视觉读图已验证')).toBeInTheDocument();
-    expect(screen.getByText('未支持视觉')).toBeInTheDocument();
+    // vision_failed 引擎同时展示文本连通与未支持视觉；新建未测引擎展示中性「待测试」而非误亮红色「未支持视觉」
+    expect(screen.getAllByText('文本连通')).toHaveLength(2);
+    expect(screen.getAllByText('未支持视觉')).toHaveLength(1);
+    expect(screen.getByText('待测试')).toBeInTheDocument();
 
     // 点击纯文本模型连通测试：传 { verifyVision: true }
     const testBtns = screen.getAllByRole('button', { name: '连通测试' });
@@ -319,6 +347,11 @@ describe('Group B: 班级安全闭环、引擎视觉探测与管理员角色确�
       expect(mockApi.testProvider).toHaveBeenCalledWith('eng-2', { verifyVision: true }),
     );
     expect((await screen.findAllByText(/模型不支持 image_url/)).length).toBeGreaterThan(0);
+
+    // 点击新建未测模型测试但返回 502 失败：仅显示「连通失败」，不得误标「未支持视觉」
+    fireEvent.click(testBtns[2]);
+    expect(await screen.findByText('连通失败')).toBeInTheDocument();
+    expect(screen.getAllByText('未支持视觉')).toHaveLength(1);
 
     // 编辑第一个引擎修改模型：弹窗展示待重测提醒，保存后卡片即时标为「配置已修改，需重新测试」
     const editBtns = screen.getAllByRole('button', { name: '编辑' });
@@ -330,14 +363,25 @@ describe('Group B: 班级安全闭环、引擎视觉探测与管理员角色确�
     expect(await screen.findByText('配置已修改，需重新测试')).toBeInTheDocument();
     enginesView.unmount();
 
-    // SettingsPage：当仅有未通过视觉验证的引擎时，绝不误导老师称“已就绪”
+    // SettingsPage：当仅有 vision_failed 引擎时，绝不误导老师称“已就绪”
     mockApi.listProviders.mockResolvedValueOnce([
-      { ...engines[1], visionVerified: false, lastTestStatus: 'ok', probeStale: false } as Provider,
+      {
+        ...engines[1],
+        visionVerified: false,
+        lastTestStatus: 'vision_failed',
+        probeStale: false,
+      } as Provider,
     ]);
     const settingsFail = renderAt('/settings');
     expect(await screen.findByText(/未通过视觉读图验证或连通异常/)).toBeInTheDocument();
     expect(screen.queryByText(/AI 阅卷服务已就绪/)).toBeNull();
     settingsFail.unmount();
+
+    // SettingsPage：当仅有从未测试的引擎时，展示中性待首次测试提示而非误报异常
+    mockApi.listProviders.mockResolvedValueOnce([engines[2] as Provider]);
+    const settingsUntested = renderAt('/settings');
+    expect(await screen.findByText(/待管理员完成首次连通与视觉读图测试/)).toBeInTheDocument();
+    settingsUntested.unmount();
 
     // SettingsPage：当仅有配置变更待重测引擎时，提示待管理员重新测试
     mockApi.listProviders.mockResolvedValueOnce([
@@ -413,5 +457,42 @@ describe('Group B: 班级安全闭环、引擎视觉探测与管理员角色确�
     fireEvent.click(within(dialog).getByRole('button', { name: '确认刷新班级码' }));
     await waitFor(() => expect(mockApi.refreshClassCode).toHaveBeenCalledWith('cls-1'));
     expect(await screen.findByText('987654')).toBeInTheDocument();
+  });
+
+  it('回归 R2-P1-1：已登录会话打开 /login?mode=activate 不被 PublicLoginRoute 静默跳走并展示切换提示', async () => {
+    mockApi.me.mockResolvedValue(teacherUser);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter(routes, {
+      initialEntries: ['/login?mode=activate&username=stu_chen&code=ACT-999'],
+    });
+    render(
+      <AppProviders client={client}>
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+
+    expect(await screen.findByDisplayValue('stu_chen')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('ACT-999')).toBeInTheDocument();
+    expect(await screen.findByText(/当前浏览器已登录账号/)).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/login');
+  });
+
+  it('回归 R2-P2-4：管理员角色变更遇 409 冲突时在确认弹窗内展示行内错误提示', async () => {
+    const users = [
+      { ...adminUser, stats: { batches: 0, submissions: 0, mistakes: 0, totalTokens: 0, estimatedCostUsd: 0 } },
+      { ...teacherUser, stats: { batches: 0, submissions: 0, mistakes: 0, totalTokens: 0, estimatedCostUsd: 0 } },
+    ];
+    mockApi.me.mockResolvedValue(adminUser);
+    mockApi.listUsers.mockResolvedValue(users);
+    mockApi.updateUser.mockRejectedValueOnce(new ApiError(409, '不能降级系统最后一位管理员'));
+
+    renderAt('/admin/users');
+    const teacherSelect = await screen.findByRole('combobox', { name: '账号 teacher_lin 角色' });
+    fireEvent.click(teacherSelect);
+    fireEvent.click(await screen.findByRole('option', { name: '学生' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认变更' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('不能降级系统最后一位管理员');
   });
 });

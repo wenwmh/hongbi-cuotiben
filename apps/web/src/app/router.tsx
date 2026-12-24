@@ -152,7 +152,8 @@ function RoleHomeRedirect() {
 function PublicLoginRoute() {
   const location = useLocation();
   const meQuery = useMeGateQuery();
-  if (meQuery.data) {
+  const isActivateMode = new URLSearchParams(location.search).get('mode') === 'activate';
+  if (meQuery.data && !isActivateMode) {
     const rawNext = new URLSearchParams(location.search).get('next');
     return <Navigate to={resolvePostAuthPath(meQuery.data.role, rawNext)} replace />;
   }

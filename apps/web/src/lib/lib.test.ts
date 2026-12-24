@@ -16,7 +16,10 @@ import {
   MAX_SINGLE_FILE_BYTES,
   MAX_SUBMISSION_BYTES,
 } from './files';
-import { api, safeRedirectTarget } from './api';
+import { api, ApiError, safeRedirectTarget, setUnauthorizedHandler } from './api';
+import { assignmentsApi } from './assignmentsApi';
+import { mistakesApi } from './mistakesApi';
+import { studentApi } from './studentApi';
 import { AGENT_FINAL_DIRECTIVES, splitComposedPrompt } from './prompts';
 import { useBatchEvents } from './sse';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
@@ -395,6 +398,47 @@ describe('prepareSingleQuestionPhoto 手机大照片自动压缩与安全回退'
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
       globalThis.Image = origImage;
+    }
+  });
+});
+
+describe('回归 R1-P1-2 & R1-P2-3：子客户端 401 统一触发登出清态且透传 ApiError.payload', () => {
+  it('studentApi / mistakesApi / assignmentsApi 收到 401 时触发 unauthorizedHandler 且保留错误 payload', async () => {
+    const unauthSpy = vi.fn();
+    setUnauthorizedHandler(unauthSpy);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ error: '登录已过期', code: 'SESSION_EXPIRED' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    try {
+      await expect(studentApi.getMyMistakeHint('m-1', { step: 1 })).rejects.toMatchObject({
+        status: 401,
+        data: { error: '登录已过期', code: 'SESSION_EXPIRED' },
+      });
+      await expect(
+        mistakesApi.searchStudentMistakesByImage({ imageData: 'AA==', imageMime: 'image/jpeg' }),
+      ).rejects.toBeInstanceOf(ApiError);
+      await expect(assignmentsApi.listAssignments()).rejects.toMatchObject({
+        status: 401,
+        data: { error: '登录已过期', code: 'SESSION_EXPIRED' },
+      });
+      expect(unauthSpy).toHaveBeenCalledTimes(3);
+
+      // 激活学生接口属于公开鉴权尝试，401 不应误触发全局登出通知
+      await expect(
+        studentApi.activateStudent({
+          username: 'stu_1',
+          activationCode: 'BAD',
+          password: 'Password123',
+        }),
+      ).rejects.toBeInstanceOf(ApiError);
+      expect(unauthSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      setUnauthorizedHandler(null);
+      fetchSpy.mockRestore();
     }
   });
 });

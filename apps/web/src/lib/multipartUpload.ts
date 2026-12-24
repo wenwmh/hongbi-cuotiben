@@ -294,7 +294,7 @@ export function uploadMultipartJson<T>(
       if (xhr.status === 401 && !skipUnauthorizedRedirect) {
         notifyUnauthorized();
       }
-      reject(new ApiError(xhr.status, resolveUploadErrorMessage(xhr.status, payload)));
+      reject(new ApiError(xhr.status, resolveUploadErrorMessage(xhr.status, payload), false, payload));
     };
 
     xhr.onerror = () => {
@@ -404,7 +404,7 @@ async function uploadMultipartFetchFallback<T>(
     if (response.status === 401 && !skipUnauthorizedRedirect) {
       notifyUnauthorized();
     }
-    throw new ApiError(response.status, resolveUploadErrorMessage(response.status, payload));
+    throw new ApiError(response.status, resolveUploadErrorMessage(response.status, payload), false, payload);
   }
 
   onProgress(100, 1, 1);

@@ -734,14 +734,17 @@ export async function downloadEndpoint(path: string, fallbackName: string): Prom
   }
   if (!response.ok) {
     let message = `导出失败（HTTP ${response.status}）`;
+    let payload: unknown = null;
     try {
-      const json = (await response.json()) as { error?: string };
-      if (json?.error) message = json.error;
+      payload = await response.json();
+      if (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string') {
+        message = payload.error;
+      }
     } catch {
       // ignore
     }
     if (response.status === 401) unauthorizedHandler?.();
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, false, payload);
   }
   const blob = await response.blob();
   const filename = parseContentDispositionFilename(
