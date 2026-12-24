@@ -2670,10 +2670,29 @@ export function SubmissionGradePage() {
     if (dirty) dirtyResultIdsRef.current.add(resultId);
     else dirtyResultIdsRef.current.delete(resultId);
   }, []);
-  const [pendingLeaveTarget, setPendingLeaveTarget] = useState<{
-    url: string;
-    focus?: { submissionId: string; resultId: string; editScore: boolean } | null;
-  } | null>(null);
+  const [pendingLeaveTarget, setPendingLeaveTarget] = useState<
+    | {
+        kind: 'navigate';
+        url: string;
+        focus?: { submissionId: string; resultId: string; editScore: boolean } | null;
+      }
+    | {
+        kind: 'filter';
+        nextFilter: ResultFilter;
+      }
+    | null
+  >(null);
+
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (dirtyResultIdsRef.current.size > 0) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
   const sameQuestionFocusRef = useRef<{ submissionId: string; resultId: string; editScore: boolean } | null>(null);
 
   const sameQuestionScope: SameQuestionScope = searchParams.get('sameQ') === 'issues' ? 'issues' : 'all';
@@ -2912,7 +2931,7 @@ export function SubmissionGradePage() {
       bypassDirty = false,
     ) => {
       if (!bypassDirty && dirtyResultIdsRef.current.size > 0) {
-        setPendingLeaveTarget({ url, focus: focus ?? null });
+        setPendingLeaveTarget({ kind: 'navigate', url, focus: focus ?? null });
         return;
       }
       dirtyResultIdsRef.current.clear();
@@ -2920,6 +2939,20 @@ export function SubmissionGradePage() {
       navigate(url, { flushSync: true });
     },
     [navigate],
+  );
+
+  const handleGuardedFilterChange = useCallback(
+    (nextFilter: ResultFilter, bypassDirty = false) => {
+      if (!bypassDirty && nextFilter !== filter && dirtyResultIdsRef.current.size > 0) {
+        setPendingLeaveTarget({ kind: 'filter', nextFilter });
+        return;
+      }
+      if (dirtyResultIdsRef.current.size > 0) {
+        dirtyResultIdsRef.current.clear();
+      }
+      setFilter(nextFilter);
+    },
+    [filter, setFilter],
   );
 
   const buildSameQuestionUrl = useCallback(
@@ -3806,6 +3839,12 @@ export function SubmissionGradePage() {
           <Link
             to={`/batches/${batchId}`}
             aria-label="返回批次"
+            onClick={(e) => {
+              if (dirtyResultIdsRef.current.size > 0) {
+                e.preventDefault();
+                executeGuardedNavigation(`/batches/${batchId}`);
+              }
+            }}
             className="inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:justify-center shrink-0 items-center gap-1 rounded-[4px] px-1.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -4154,7 +4193,7 @@ export function SubmissionGradePage() {
                 aria-label="题目筛选"
                 size="xs"
                 value={filter}
-                onValueChange={setFilter}
+                onValueChange={(next) => handleGuardedFilterChange(next)}
                 className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
                 options={[
                   { value: 'all', label: `全部（${results.length}）` },
@@ -5405,21 +5444,34 @@ export function SubmissionGradePage() {
         />
       )}
 
-      {/* 未保存改分/评语切卷保护确认 */}
+      {/* 未保存改分/评语/采分点切卷、离页与切换筛选保护确认 */}
       <ConfirmDialog
         open={Boolean(pendingLeaveTarget)}
         onOpenChange={(open) => {
           if (!open) setPendingLeaveTarget(null);
         }}
         tone="primary"
-        title="当前有未保存的改分或评语"
-        description="离开本份答卷将丢失尚未提交的分数、步骤分或评语改动。你可以先留在当前卷保存，或放弃未保存改动并跳转。"
-        cancelLabel="留在此卷"
-        confirmLabel="放弃改动并跳转"
+        title={
+          pendingLeaveTarget?.kind === 'filter'
+            ? '当前有未保存的改分、评语或采分点'
+            : '当前有未保存的改分或评语'
+        }
+        description={
+          pendingLeaveTarget?.kind === 'filter'
+            ? '切换筛选标签可能会隐藏当前正在编辑的题目并丢失尚未提交的改分、步骤分、采分点或评语改动。你可以先留在当前筛选下保存，或放弃改动并切换。'
+            : '离开本份答卷将丢失尚未提交的分数、步骤分、采分点或评语改动。你可以先留在当前卷保存，或放弃未保存改动并跳转。'
+        }
+        cancelLabel={pendingLeaveTarget?.kind === 'filter' ? '留在此处' : '留在此卷'}
+        confirmLabel={pendingLeaveTarget?.kind === 'filter' ? '放弃改动并切换' : '放弃改动并跳转'}
         onConfirm={() => {
           const target = pendingLeaveTarget;
           setPendingLeaveTarget(null);
-          if (target) executeGuardedNavigation(target.url, target.focus, true);
+          if (!target) return;
+          if (target.kind === 'filter') {
+            handleGuardedFilterChange(target.nextFilter, true);
+          } else {
+            executeGuardedNavigation(target.url, target.focus, true);
+          }
         }}
       />
 

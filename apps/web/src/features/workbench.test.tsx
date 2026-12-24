@@ -681,11 +681,14 @@ describe('工作台端到端交互测试', () => {
     expect(await screen.findByText('八年级期中卷')).toBeInTheDocument();
     expect(document.querySelector('svg circle')).not.toBeNull();
 
+    // 修改题号与满分后再保存，验证仅提交脏字段与乐观锁时间戳
+    fireEvent.change(screen.getByLabelText('题号'), { target: { value: '15' } });
+    fireEvent.change(screen.getByLabelText('满分'), { target: { value: '8' } });
     fireEvent.click(screen.getByRole('button', { name: '保存本题' }));
     await waitFor(() => {
       expect(mockApi.updatePaperQuestion).toHaveBeenCalledWith(
         'pq1',
-        expect.objectContaining({ no: '14', maxScore: 6 }),
+        expect.objectContaining({ no: '15', maxScore: 8 }),
       );
     });
   });

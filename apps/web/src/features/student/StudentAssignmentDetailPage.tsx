@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Link,
+  UNSAFE_DataRouterContext,
+  useBlocker,
+  useNavigate,
+  useParams,
+} from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookMarked,
   Camera,
@@ -46,6 +53,7 @@ import {
 } from '@/lib/format';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Button, FormError, Spinner, Textarea, cn } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { CollapseMotion, ContentSoftSwap } from '@/components/ui/motion';
 import { MathText } from '@/components/MathText';
 import { SafeImage } from '@/components/SafeImage';
@@ -60,7 +68,46 @@ import {
   StudentImageLightbox,
   StudentUploadThumbList,
   type LightboxImageItem,
+  type StudentScanStatus,
 } from './studentUi';
+import {
+  clearStudentAssignmentDraft,
+  getStudentAssignmentDraft,
+  setStudentAssignmentDraft,
+} from './studentDraftCache';
+
+function UploadLeaveBlocker({
+  active,
+  onAbortUpload,
+}: {
+  active: boolean;
+  onAbortUpload: () => void;
+}) {
+  const blocker = useBlocker(active);
+  useEffect(() => {
+    if (blocker.state === 'blocked' && !active) {
+      blocker.proceed();
+    }
+  }, [blocker, active]);
+
+  return (
+    <ConfirmDialog
+      open={blocker.state === 'blocked'}
+      onOpenChange={(open) => {
+        if (!open && blocker.state === 'blocked') blocker.reset();
+      }}
+      tone="primary"
+      title="作业正在上传中，确认离开？"
+      description="现在离开将中断本次上传，你已选择的照片与留言草稿仍会保留在本次会话中。"
+      cancelLabel="继续等待上传"
+      confirmLabel="中断上传并离开"
+      onConfirm={() => {
+        onAbortUpload();
+        if (blocker.state === 'blocked') blocker.proceed();
+      }}
+    />
+  );
+}
 
 type StudentAssignmentFeedbackResult = NonNullable<
   StudentAssignmentDetailView['feedback']
@@ -82,17 +129,101 @@ export function StudentAssignmentDetailPage() {
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const paperViewerTriggerRef = useRef<HTMLButtonElement>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const hasDataRouter = Boolean(useContext(UNSAFE_DataRouterContext));
+
+  const meQuery = useQuery({
+    queryKey: ['me'],
+    queryFn: api.me,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const currentUserId = meQuery.data?.id ?? null;
+
+  const initialCachedDraft = useMemo(
+    () => (currentUserId ? getStudentAssignmentDraft(currentUserId, assignmentId) : null),
+    // 仅在初始化/切换作业时读缓存快照
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [assignmentId, currentUserId],
+  );
 
   useEffect(() => () => {
     uploadAbortRef.current?.abort();
     uploadAbortRef.current = null;
   }, []);
 
-  const [draftFiles, setDraftFiles] = useState<File[]>([]);
-  const [note, setNote] = useState('');
+  const [draftFiles, setDraftFiles] = useState<File[]>(() => initialCachedDraft?.files ?? []);
+  const [note, setNote] = useState(() => initialCachedDraft?.note ?? '');
+  const [scannedOriginals, setScannedOriginals] = useState<Map<File, File>>(
+    () => initialCachedDraft?.scannedOriginals ?? new Map(),
+  );
+  const [failedScans, setFailedScans] = useState<Map<File, string>>(
+    () => initialCachedDraft?.failedScans ?? new Map(),
+  );
   const [formError, setFormError] = useState<string | null>(null);
-  const [resubmitExpanded, setResubmitExpanded] = useState(false);
+  const [resubmitExpanded, setResubmitExpanded] = useState(
+    () => initialCachedDraft?.resubmitExpanded ?? false,
+  );
   const [uploadStage, setUploadStage] = useState<UploadProgressStage | null>(null);
+  const [scanStatus, setScanStatus] = useState<StudentScanStatus>({
+    scanning: false,
+    completed: 0,
+    total: 0,
+    failedCount: 0,
+    failedPageNumbers: [],
+  });
+  const [rawSubmitConfirmMode, setRawSubmitConfirmMode] = useState<'scanning' | 'failed' | null>(null);
+  const [pendingUploadLeaveTo, setPendingUploadLeaveTo] = useState<string | null>(null);
+
+  const hydratedKeyRef = useRef<string | null>(
+    currentUserId ? `${currentUserId}:${assignmentId}` : null,
+  );
+
+  useEffect(() => {
+    if (!currentUserId || !assignmentId) return;
+    const key = `${currentUserId}:${assignmentId}`;
+    if (hydratedKeyRef.current === key) return;
+    hydratedKeyRef.current = key;
+    const cached = getStudentAssignmentDraft(currentUserId, assignmentId);
+    if (cached) {
+      setDraftFiles((prev) => (prev.length > 0 ? prev : cached.files));
+      setNote((prev) => (prev ? prev : cached.note));
+      setScannedOriginals((prev) => (prev.size > 0 ? prev : cached.scannedOriginals));
+      setFailedScans((prev) => (prev.size > 0 ? prev : cached.failedScans));
+      setResubmitExpanded((prev) => prev || cached.resubmitExpanded);
+    } else {
+      setDraftFiles([]);
+      setNote('');
+      setScannedOriginals(new Map());
+      setFailedScans(new Map());
+      setResubmitExpanded(false);
+    }
+  }, [currentUserId, assignmentId]);
+
+  useEffect(() => {
+    if (!currentUserId || !assignmentId) return;
+    const key = `${currentUserId}:${assignmentId}`;
+    if (hydratedKeyRef.current !== key) return;
+    setStudentAssignmentDraft(currentUserId, assignmentId, {
+      files: draftFiles,
+      note,
+      scannedOriginals,
+      failedScans,
+      resubmitExpanded,
+    });
+  }, [currentUserId, assignmentId, draftFiles, note, scannedOriginals, failedScans, resubmitExpanded]);
+
+  const handleScanStatusChange = useCallback((next: StudentScanStatus) => {
+    setScanStatus((prev) =>
+      prev.scanning === next.scanning &&
+      prev.completed === next.completed &&
+      prev.total === next.total &&
+      prev.failedCount === next.failedCount &&
+      prev.failedPageNumbers.join(',') === next.failedPageNumbers.join(',')
+        ? prev
+        : next,
+    );
+  }, []);
 
   const [questionFilter, setQuestionFilter] = useState<QuestionFilter>('all');
   const [paperViewerOpen, setPaperViewerOpen] = useState(false);
@@ -147,8 +278,13 @@ export function StudentAssignmentDetailPage() {
       );
     },
     onSuccess: (res) => {
+      if (currentUserId) {
+        clearStudentAssignmentDraft(currentUserId, assignmentId);
+      }
       setDraftFiles([]);
       setNote('');
+      setScannedOriginals(new Map());
+      setFailedScans(new Map());
       setFormError(null);
       setResubmitExpanded(false);
       void queryClient.invalidateQueries({ queryKey: ['student', 'assignment', assignmentId] });
@@ -261,6 +397,22 @@ export function StudentAssignmentDetailPage() {
       setFormError('请先拍照或选择至少一张作业图片 / PDF');
       return;
     }
+    if (scanStatus.scanning) {
+      setRawSubmitConfirmMode('scanning');
+      return;
+    }
+    if (scanStatus.failedCount > 0) {
+      setRawSubmitConfirmMode('failed');
+      return;
+    }
+    submitLock.trigger(() => submitMutation.mutate());
+  };
+
+  const confirmRawSubmit = () => {
+    setRawSubmitConfirmMode(null);
+    scanAbortRef.current?.abort();
+    scanAbortRef.current = null;
+    if (draftFiles.length === 0) return;
     submitLock.trigger(() => submitMutation.mutate());
   };
 
@@ -301,6 +453,18 @@ export function StudentAssignmentDetailPage() {
     );
   }, [feedback, questionFilter]);
 
+  const isSubmitting = submitLock.locked || submitMutation.isPending;
+
+  useEffect(() => {
+    if (!isSubmitting) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isSubmitting]);
+
   if (detailQuery.isLoading) {
     return (
       <div className="mx-auto flex max-w-4xl items-center justify-center py-20 text-sm text-[var(--ink-secondary)]">
@@ -337,8 +501,9 @@ export function StudentAssignmentDetailPage() {
   }
 
   const stateMeta = getStudentAssignmentStateMeta(detail.state);
-  const dueMeta = formatDueBadge(detail.dueAt, detail.state);
+  const dueMeta = formatDueBadge(detail.dueAt, detail.state, detail.canSubmit);
   const isReturnedWithFeedback = detail.state === 'returned' && Boolean(feedback);
+  const isLateSubmission = Boolean(detail.submission?.isLate || detail.isLate);
 
   const attachmentImageItems: LightboxImageItem[] = detail.attachments
     .filter((att) => att.mime.startsWith('image/'))
@@ -356,7 +521,6 @@ export function StudentAssignmentDetailPage() {
 
   const isResubmitMode = Boolean(detail.submission && detail.submission.revision >= 1);
   const showUploadForm = detail.canSubmit && (!isResubmitMode || resubmitExpanded);
-  const isSubmitting = submitLock.locked || submitMutation.isPending;
 
   return (
     <div className="mx-auto w-full max-w-4xl space-y-3">
@@ -364,6 +528,12 @@ export function StudentAssignmentDetailPage() {
       <div className="no-print hidden md:flex md:items-center md:justify-between">
         <Link
           to="/student/assignments"
+          onClick={(e) => {
+            if (isSubmitting && !hasDataRouter) {
+              e.preventDefault();
+              setPendingUploadLeaveTo('/student/assignments');
+            }
+          }}
           className="inline-flex min-h-[32px] items-center gap-1.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
@@ -387,6 +557,14 @@ export function StudentAssignmentDetailPage() {
                 </span>
               ) : (
                 <span className="text-[var(--brand-ink)]">{stateMeta.label}</span>
+              )}
+              {isLateSubmission && (
+                <span
+                  data-slot="late-submission-badge"
+                  className="rounded-[2px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0 text-[11px] font-medium text-[var(--verdict-review)]"
+                >
+                  迟交
+                </span>
               )}
               {detail.status === 'closed' && !isReturnedWithFeedback && <span>已截止关闭</span>}
             </div>
@@ -712,7 +890,26 @@ export function StudentAssignmentDetailPage() {
                     onReplaceFiles={setDraftFiles}
                     onRemove={removeDraftFile}
                     disabled={isSubmitting}
+                    scannedOriginals={scannedOriginals}
+                    onScannedOriginalsChange={setScannedOriginals}
+                    failedScans={failedScans}
+                    onFailedScansChange={setFailedScans}
+                    onScanStatusChange={handleScanStatusChange}
+                    scanAbortRef={scanAbortRef}
                   />
+
+                  {!scanStatus.scanning && scanStatus.failedCount > 0 && (
+                    <div
+                      role="alert"
+                      data-slot="scan-failure-banner"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-xs text-[var(--verdict-wrong)]"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        第 {scanStatus.failedPageNumbers.join('、')} 页扫描净底失败，请点击对应页「仅重试此页」，或确认后改用原图提交。
+                      </span>
+                    </div>
+                  )}
 
                   <div>
                     <label
@@ -742,25 +939,41 @@ export function StudentAssignmentDetailPage() {
                     onCancel={() => uploadAbortRef.current?.abort()}
                   />
 
-                  <Button
-                    type="submit"
-                    variant="brand"
-                    size="lg"
-                    loading={isSubmitting}
-                    disabled={isSubmitting}
-                    className="min-h-[44px] w-full rounded-[3px] text-sm font-semibold"
-                  >
-                    <Upload className="h-4 w-4" />
-                    {uploadStage
-                      ? uploadStage.phase === 'preparing'
-                        ? '正在预处理文件…'
-                        : uploadStage.percent >= 100
-                          ? '文件已发送，正在保存…'
-                          : `正在上传 ${uploadStage.percent}%`
-                      : isResubmitMode
-                        ? `重新提交（第 ${(detail.submission?.revision ?? 0) + 1} 次）`
-                        : '提交作业'}
-                  </Button>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Button
+                      type="submit"
+                      variant="brand"
+                      size="lg"
+                      loading={isSubmitting}
+                      disabled={isSubmitting || scanStatus.scanning}
+                      className="min-h-[44px] flex-1 rounded-[3px] text-sm font-semibold"
+                    >
+                      <Upload className="h-4 w-4" />
+                      {scanStatus.scanning
+                        ? `扫描处理中 ${scanStatus.completed}/${scanStatus.total}`
+                        : uploadStage
+                          ? uploadStage.phase === 'preparing'
+                            ? '正在预处理文件…'
+                            : uploadStage.percent >= 100
+                              ? '文件已发送，正在保存…'
+                              : `正在上传 ${uploadStage.percent}%`
+                          : isResubmitMode
+                            ? `重新提交（第 ${(detail.submission?.revision ?? 0) + 1} 次）`
+                            : '提交作业'}
+                    </Button>
+                    {scanStatus.scanning && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="lg"
+                        disabled={isSubmitting}
+                        onClick={() => setRawSubmitConfirmMode('scanning')}
+                        className="min-h-[44px] shrink-0 rounded-[3px] text-xs font-medium"
+                      >
+                        改用原图提交
+                      </Button>
+                    )}
+                  </div>
                 </form>
               </section>
             )}
@@ -898,28 +1111,44 @@ export function StudentAssignmentDetailPage() {
 
               <div className="no-print flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="primary"
-                    size="md"
-                    loading={pdfDownloading === 'compact'}
-                    disabled={pdfDownloading !== null}
-                    onClick={() => void handleDownloadPdf('compact')}
-                    className="min-h-[44px] rounded-[3px] text-xs sm:min-h-[36px]"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    下载红笔批注 PDF
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    loading={pdfDownloading === 'detailed'}
-                    disabled={pdfDownloading !== null}
-                    onClick={() => void handleDownloadPdf('detailed')}
-                    title="下载附带逐题讲评的详细红笔批注 PDF"
-                    className="min-h-[44px] rounded-[3px] px-3 text-xs sm:min-h-[36px]"
-                  >
-                    含讲评版
-                  </Button>
+                  {feedback.showAnswers ? (
+                    <>
+                      <Button
+                        variant="primary"
+                        size="md"
+                        loading={pdfDownloading === 'compact'}
+                        disabled={pdfDownloading !== null}
+                        onClick={() => void handleDownloadPdf('compact')}
+                        className="min-h-[44px] rounded-[3px] text-xs sm:min-h-[36px]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        下载简版成绩单
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        loading={pdfDownloading === 'detailed'}
+                        disabled={pdfDownloading !== null}
+                        onClick={() => void handleDownloadPdf('detailed')}
+                        title="下载附带参考答案与逐题讲评的详细红笔批注 PDF"
+                        className="min-h-[44px] rounded-[3px] px-3 text-xs sm:min-h-[36px]"
+                      >
+                        下载详细含讲评版 PDF
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      variant="primary"
+                      size="md"
+                      loading={pdfDownloading === 'compact'}
+                      disabled={pdfDownloading !== null}
+                      onClick={() => void handleDownloadPdf('compact')}
+                      className="min-h-[44px] rounded-[3px] text-xs sm:min-h-[36px]"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      下载简版成绩单（仅含题号、得分与判定，教师未开放详细答案解析）
+                    </Button>
+                  )}
                   {feedback.pageCount > 0 && (
                     <Button
                       ref={paperViewerTriggerRef}
@@ -1087,6 +1316,56 @@ export function StudentAssignmentDetailPage() {
         initialIndex={lightboxIndex}
         open={lightboxOpen}
         onClose={() => setLightboxOpen(false)}
+      />
+
+      {hasDataRouter && (
+        <UploadLeaveBlocker
+          active={isSubmitting}
+          onAbortUpload={() => {
+            uploadAbortRef.current?.abort();
+            uploadAbortRef.current = null;
+          }}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(pendingUploadLeaveTo)}
+        onOpenChange={(open) => {
+          if (!open) setPendingUploadLeaveTo(null);
+        }}
+        tone="primary"
+        title="作业正在上传中，确认离开？"
+        description="现在离开将中断本次上传，你已选择的照片与留言草稿仍会保留在本次会话中。"
+        cancelLabel="继续等待上传"
+        confirmLabel="中断上传并离开"
+        onConfirm={() => {
+          const target = pendingUploadLeaveTo;
+          setPendingUploadLeaveTo(null);
+          uploadAbortRef.current?.abort();
+          uploadAbortRef.current = null;
+          if (target) navigate(target);
+        }}
+      />
+
+      <ConfirmDialog
+        open={rawSubmitConfirmMode !== null}
+        onOpenChange={(open) => {
+          if (!open) setRawSubmitConfirmMode(null);
+        }}
+        tone="primary"
+        title={
+          rawSubmitConfirmMode === 'scanning'
+            ? '正在扫描净底，确认改用原图提交？'
+            : '部分页面扫描净底失败，确认改用原图提交？'
+        }
+        description={
+          rawSubmitConfirmMode === 'scanning'
+            ? `当前仍有页面正在进行扫描净底（已完成 ${scanStatus.completed}/${scanStatus.total}）。选择「改用原图提交」将中止未完成的扫描，直接提交尚未净底的原图；已扫描成功的页面会保留。`
+            : `第 ${scanStatus.failedPageNumbers.join('、')} 页扫描净底失败。建议先返回点击「仅重试此页」；若确认不需要净底，可直接改用原图提交（已扫描成功的页面会保留）。`
+        }
+        cancelLabel={rawSubmitConfirmMode === 'scanning' ? '继续等待扫描' : '返回重试扫描'}
+        confirmLabel="改用原图提交"
+        onConfirm={confirmRawSubmit}
       />
     </div>
   );

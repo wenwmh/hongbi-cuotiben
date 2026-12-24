@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import type { MutableRefObject } from 'react';
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   FileText,
+  RefreshCw,
   ScanLine,
   Undo2,
   X,
@@ -54,6 +57,7 @@ export function formatFileSize(bytes: number): string {
 export function formatDueBadge(
   dueAt: string | null | undefined,
   state: AssignmentRosterState,
+  canSubmit?: boolean,
 ): { label: string; tone: 'neutral' | 'review' | 'wrong' } | null {
   if (!dueAt) return null;
   const dueMs = Date.parse(dueAt);
@@ -62,7 +66,12 @@ export function formatDueBadge(
   const formatted = formatDateTime(dueAt);
   if (state === 'not_submitted') {
     if (diffMs < 0) {
-      return { label: `已逾期 · ${formatted}`, tone: 'wrong' };
+      return {
+        label: canSubmit
+          ? `已逾期 · 仍可补交（将标为迟交）· ${formatted}`
+          : `已逾期 · ${formatted}`,
+        tone: 'wrong',
+      };
     }
     if (diffMs <= 24 * 3600 * 1000) {
       return { label: `即将截止 · ${formatted}`, tone: 'review' };
@@ -275,28 +284,65 @@ export function StudentImageLightbox({
   );
 }
 
-/** 移动友好多页缩略图条：支持调整页序、删除重拍、显示页数，严格回收 ObjectURL */
+export interface StudentScanStatus {
+  scanning: boolean;
+  completed: number;
+  total: number;
+  failedCount: number;
+  failedPageNumbers: number[];
+}
+
+/** 移动友好多页缩略图条：支持调整页序、删除重拍、显示页数，严格回收 ObjectURL，并向父级同步扫描状态与单页失败重试 */
 export function StudentUploadThumbList({
   files,
   onMove,
   onReplaceFiles,
   onRemove,
   disabled = false,
+  scannedOriginals: controlledScannedOriginals,
+  onScannedOriginalsChange,
+  failedScans: controlledFailedScans,
+  onFailedScansChange,
+  onScanStatusChange,
+  scanAbortRef,
 }: {
   files: File[];
   onMove: (index: number, delta: -1 | 1) => void;
   onReplaceFiles?: (nextFiles: File[]) => void;
   onRemove: (index: number) => void;
   disabled?: boolean;
+  scannedOriginals?: Map<File, File>;
+  onScannedOriginalsChange?: (updater: (prev: Map<File, File>) => Map<File, File>) => void;
+  failedScans?: Map<File, string>;
+  onFailedScansChange?: (updater: (prev: Map<File, string>) => Map<File, string>) => void;
+  onScanStatusChange?: (status: StudentScanStatus) => void;
+  scanAbortRef?: MutableRefObject<AbortController | null>;
 }) {
   const urlCacheRef = useRef<Map<File, string>>(new Map());
   const [urlMap, setUrlMap] = useState<Map<File, string>>(() => new Map());
   const [failedFiles, setFailedFiles] = useState<Set<File>>(() => new Set());
-  const [scannedOriginals, setScannedOriginals] = useState<Map<File, File>>(() => new Map());
-  const [batchScanning, setBatchScanning] = useState(false);
+  const [internalScannedOriginals, setInternalScannedOriginals] = useState<Map<File, File>>(
+    () => new Map(),
+  );
+  const [internalFailedScans, setInternalFailedScans] = useState<Map<File, string>>(
+    () => new Map(),
+  );
+  const scannedOriginals = controlledScannedOriginals ?? internalScannedOriginals;
+  const setScannedOriginals = onScannedOriginalsChange ?? setInternalScannedOriginals;
+  const failedScans = controlledFailedScans ?? internalFailedScans;
+  const setFailedScans = onFailedScansChange ?? setInternalFailedScans;
+
+  const [scanProgress, setScanProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [retryingFiles, setRetryingFiles] = useState<Set<File>>(() => new Set());
   const [scanModalTarget, setScanModalTarget] = useState<File | null>(null);
   const filesRef = useRef(files);
   filesRef.current = files;
+  const scannedOriginalsRef = useRef(scannedOriginals);
+  scannedOriginalsRef.current = scannedOriginals;
+  const localAbortRef = useRef<AbortController | null>(null);
+  const activeAbortRef = scanAbortRef ?? localAbortRef;
+
+  const batchScanning = scanProgress !== null || retryingFiles.size > 0;
 
   useEffect(() => {
     const canBlob = typeof URL.createObjectURL === 'function';
@@ -342,6 +388,16 @@ export function StudentUploadThumbList({
       }
       return pruned ? next : prev;
     });
+    setFailedScans((prev) => {
+      if (prev.size === 0) return prev;
+      let pruned = false;
+      const next = new Map<File, string>();
+      for (const [f, msg] of prev) {
+        if (active.has(f)) next.set(f, msg);
+        else pruned = true;
+      }
+      return pruned ? next : prev;
+    });
     setScanModalTarget((prev) => (prev && !active.has(prev) ? null : prev));
     if (changed || urlMap.size !== cache.size) {
       setUrlMap(new Map(cache));
@@ -350,7 +406,23 @@ export function StudentUploadThumbList({
   }, [files]);
 
   useEffect(() => {
+    const failedPageNumbers: number[] = [];
+    files.forEach((f, idx) => {
+      if (failedScans.has(f)) failedPageNumbers.push(idx + 1);
+    });
+    onScanStatusChange?.({
+      scanning: batchScanning,
+      completed: scanProgress ? scanProgress.completed : 0,
+      total: scanProgress ? scanProgress.total : retryingFiles.size,
+      failedCount: failedPageNumbers.length,
+      failedPageNumbers,
+    });
+  }, [batchScanning, scanProgress, retryingFiles.size, files, failedScans, onScanStatusChange]);
+
+  useEffect(() => {
     return () => {
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
       const canRevoke = typeof URL.revokeObjectURL === 'function';
       const cache = urlCacheRef.current;
       if (canRevoke) {
@@ -358,6 +430,7 @@ export function StudentUploadThumbList({
       }
       cache.clear();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (files.length === 0) return null;
@@ -369,11 +442,17 @@ export function StudentUploadThumbList({
 
   const applySingleScanned = (src: File, nextFile: File) => {
     if (!onReplaceFiles) return;
-    const rootOrig = scannedOriginals.get(src) ?? src;
+    const rootOrig = scannedOriginalsRef.current.get(src) ?? src;
     setScannedOriginals((prev) => {
       const next = new Map(prev);
       next.delete(src);
       next.set(nextFile, rootOrig);
+      return next;
+    });
+    setFailedScans((prev) => {
+      if (!prev.has(src)) return prev;
+      const next = new Map(prev);
+      next.delete(src);
       return next;
     });
     onReplaceFiles(filesRef.current.map((f) => (f === src ? nextFile : f)));
@@ -381,9 +460,15 @@ export function StudentUploadThumbList({
 
   const restoreSingleOriginal = (scannedFile: File) => {
     if (!onReplaceFiles) return;
-    const orig = scannedOriginals.get(scannedFile);
+    const orig = scannedOriginalsRef.current.get(scannedFile);
     if (!orig) return;
     setScannedOriginals((prev) => {
+      const next = new Map(prev);
+      next.delete(scannedFile);
+      return next;
+    });
+    setFailedScans((prev) => {
+      if (!prev.has(scannedFile)) return prev;
       const next = new Map(prev);
       next.delete(scannedFile);
       return next;
@@ -391,34 +476,109 @@ export function StudentUploadThumbList({
     onReplaceFiles(filesRef.current.map((f) => (f === scannedFile ? orig : f)));
   };
 
+  const scanOneFile = async (src: File, signal: AbortSignal): Promise<File> => {
+    const b64 = await prepareImageForScan(src);
+    if (signal.aborted) {
+      throw new DOMException('扫描已取消', 'AbortError');
+    }
+    const res = await api.scanImage(
+      { data: b64, mode: 'shadow_clean', deskew: true },
+      { signal },
+    );
+    if (signal.aborted) {
+      throw new DOMException('扫描已取消', 'AbortError');
+    }
+    return base64JpegToFile(res.data, src.name);
+  };
+
   const handleBatchScan = async () => {
     if (!onReplaceFiles || disabled || batchScanning || unscannedRasterFiles.length === 0) return;
     const targets = [...unscannedRasterFiles];
-    setBatchScanning(true);
-    const replacements = new Map<File, File>();
-    const origPairs: Array<[File, File]> = [];
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    setScanProgress({ completed: 0, total: targets.length });
+    setFailedScans((prev) => {
+      const next = new Map(prev);
+      for (const src of targets) next.delete(src);
+      return next;
+    });
+
+    let completed = 0;
     try {
       for (const src of targets) {
+        if (controller.signal.aborted) break;
         try {
-          const b64 = await prepareImageForScan(src);
-          const res = await api.scanImage({ data: b64, mode: 'shadow_clean', deskew: true });
-          const nextFile = base64JpegToFile(res.data, src.name);
-          replacements.set(src, nextFile);
-          origPairs.push([nextFile, scannedOriginals.get(src) ?? src]);
-        } catch {
-          // 跳过单张失败，保留原图
+          const nextFile = await scanOneFile(src, controller.signal);
+          if (controller.signal.aborted) break;
+          applySingleScanned(src, nextFile);
+        } catch (err) {
+          if (controller.signal.aborted || (err as { name?: string })?.name === 'AbortError') {
+            break;
+          }
+          const msg = (err as Error)?.message || '扫描净底失败';
+          setFailedScans((prev) => {
+            const next = new Map(prev);
+            next.set(src, msg);
+            return next;
+          });
+        } finally {
+          completed += 1;
+          if (!controller.signal.aborted) {
+            setScanProgress({ completed, total: targets.length });
+          }
         }
       }
-      if (replacements.size > 0) {
-        setScannedOriginals((prev) => {
+    } finally {
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+      setScanProgress(null);
+    }
+  };
+
+  const handleRetrySingleScan = async (src: File) => {
+    if (!onReplaceFiles || disabled || batchScanning) return;
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    setRetryingFiles((prev) => {
+      const next = new Set(prev);
+      next.add(src);
+      return next;
+    });
+    setScanProgress({ completed: 0, total: 1 });
+    setFailedScans((prev) => {
+      if (!prev.has(src)) return prev;
+      const next = new Map(prev);
+      next.delete(src);
+      return next;
+    });
+    try {
+      const nextFile = await scanOneFile(src, controller.signal);
+      if (!controller.signal.aborted) {
+        applySingleScanned(src, nextFile);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted && (err as { name?: string })?.name !== 'AbortError') {
+        const msg = (err as Error)?.message || '扫描净底失败';
+        setFailedScans((prev) => {
           const next = new Map(prev);
-          for (const [sf, orig] of origPairs) next.set(sf, orig);
+          next.set(src, msg);
           return next;
         });
-        onReplaceFiles(filesRef.current.map((f) => replacements.get(f) ?? f));
       }
     } finally {
-      setBatchScanning(false);
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+      setRetryingFiles((prev) => {
+        if (!prev.has(src)) return prev;
+        const next = new Set(prev);
+        next.delete(src);
+        return next;
+      });
+      setScanProgress(null);
     }
   };
 
@@ -427,7 +587,7 @@ export function StudentUploadThumbList({
     const live = filesRef.current;
     const replacements = new Map<File, File>();
     for (const f of live) {
-      const orig = scannedOriginals.get(f);
+      const orig = scannedOriginalsRef.current.get(f);
       if (orig) replacements.set(f, orig);
     }
     if (replacements.size === 0) return;
@@ -436,6 +596,7 @@ export function StudentUploadThumbList({
       for (const k of replacements.keys()) next.delete(k);
       return next;
     });
+    setFailedScans(() => new Map());
     onReplaceFiles(live.map((f) => replacements.get(f) ?? f));
   };
 
@@ -464,12 +625,14 @@ export function StudentUploadThumbList({
                 size="sm"
                 variant="secondary"
                 loading={batchScanning}
-                disabled={disabled}
+                disabled={disabled || batchScanning}
                 onClick={() => void handleBatchScan()}
                 className="h-7 max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-2.5 text-xs text-[var(--brand)] hover:bg-[var(--brand-tint)]"
               >
                 <ScanLine className="h-3.5 w-3.5" />
-                {batchScanning ? '扫描中…' : '一键扫描净底'}
+                {scanProgress
+                  ? `处理中 ${scanProgress.completed}/${scanProgress.total}`
+                  : '一键扫描净底'}
               </Button>
             )}
           </div>
@@ -486,11 +649,20 @@ export function StudentUploadThumbList({
           const isHeic = mime === 'image/heic';
           const scannable = canScan && isScannableRasterImage(file);
           const isScanned = scannedOriginals.has(file);
+          const scanError = failedScans.get(file);
+          const isRetryingThis = retryingFiles.has(file);
 
           return (
             <div
               key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
-              className="group relative flex flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
+              data-slot="upload-thumb-card"
+              data-scan-failed={scanError ? 'true' : 'false'}
+              className={cn(
+                'group relative flex flex-col overflow-hidden rounded-[4px] border bg-[var(--bg-surface)]',
+                scanError
+                  ? 'border-[var(--verdict-wrong-border)]'
+                  : 'border-[var(--border-default)]',
+              )}
             >
               <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[var(--bg-subtle)]">
                 {previewUrl ? (
@@ -515,13 +687,22 @@ export function StudentUploadThumbList({
                     </span>
                   </div>
                 )}
-                <div className="absolute left-1.5 top-1.5 flex items-center gap-1">
+                <div className="absolute left-1.5 top-1.5 flex flex-wrap items-center gap-1">
                   <span className="font-mono-data rounded-[3px] bg-[var(--bg-stage)]/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
                     第 {idx + 1} 页
                   </span>
                   {isScanned && (
                     <span className="rounded-[3px] bg-[var(--brand)] px-1.5 py-0.5 text-[9px] font-medium text-white">
                       已扫描
+                    </span>
+                  )}
+                  {scanError && (
+                    <span
+                      data-slot="scan-failed-badge"
+                      className="inline-flex items-center gap-0.5 rounded-[3px] bg-[var(--verdict-wrong)] px-1.5 py-0.5 text-[9px] font-medium text-white"
+                    >
+                      <AlertTriangle className="h-2.5 w-2.5" />
+                      扫描失败
                     </span>
                   )}
                 </div>
@@ -549,6 +730,24 @@ export function StudentUploadThumbList({
                   </button>
                 </div>
               </div>
+
+              {scanError && scannable && (
+                <div className="flex items-center justify-between gap-1.5 border-t border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-1.5 text-[10.5px] text-[var(--verdict-wrong)]">
+                  <span className="truncate" title={scanError}>
+                    {scanError}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={disabled || batchScanning}
+                    aria-label={`仅重试第 ${idx + 1} 页扫描`}
+                    onClick={() => void handleRetrySingleScan(file)}
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-white px-1.5 py-0.5 font-medium text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong)] hover:text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    <RefreshCw className={cn('h-2.5 w-2.5', isRetryingThis && 'animate-spin')} />
+                    仅重试此页
+                  </button>
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5">
                 <div className="min-w-0 flex-1">

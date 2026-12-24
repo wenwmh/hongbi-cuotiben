@@ -186,10 +186,12 @@ export function checkStudentMistakeCorrection(
 
 export function searchStudentMistakesByImage(
   body: MistakeImageSearchInput,
+  options?: { signal?: AbortSignal },
 ): Promise<StudentMistakeImageSearchResult> {
   return requestMistakesJson<StudentMistakeImageSearchResult>('/student/mistakes/search-by-image', {
     method: 'POST',
     body: JSON.stringify(body),
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
 }
 

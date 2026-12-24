@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   ZoomIn,
   ZoomOut,
@@ -236,6 +237,10 @@ export interface PageViewerProps {
   focusAnchorSeq?: number;
   /** 前后相邻页原图 URL，后台静默预加载并去重 */
   preloadUrls?: string[];
+  /** 无可展示页图时的空态语义：waiting 表示后台渲染中，failed 表示渲染失败 */
+  emptyState?: 'waiting' | 'failed';
+  /** 渲染失败空态下的可选引导操作（如重新提取/重试按钮） */
+  emptyAction?: ReactNode;
   className?: string;
 }
 
@@ -253,6 +258,8 @@ export function PageViewer({
   onSelectRegion,
   focusAnchorSeq = 0,
   preloadUrls,
+  emptyState = 'waiting',
+  emptyAction,
   className,
 }: PageViewerProps) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -665,19 +672,19 @@ export function PageViewer({
             aria-label="上一页"
             tooltip="上一页"
             tone="dark"
-            disabled={documentPending || page <= 1}
+            disabled={documentPending || totalPages <= 0 || page <= 1}
             onClick={() => onPageChange(Math.max(1, page - 1))}
           >
             <ChevronLeft className="h-4 w-4" />
           </IconButton>
           <span className="font-mono-data px-1.5 text-white/90">
-            {documentPending ? '—' : page} / {Math.max(1, totalPages)}
+            {documentPending ? '—' : totalPages <= 0 ? 0 : page} / {Math.max(0, totalPages)}
           </span>
           <IconButton
             aria-label="下一页"
             tooltip="下一页"
             tone="dark"
-            disabled={documentPending || page >= totalPages}
+            disabled={documentPending || totalPages <= 0 || page >= totalPages}
             onClick={() => onPageChange(Math.min(totalPages, page + 1))}
           >
             <ChevronRight className="h-4 w-4" />
@@ -785,7 +792,25 @@ export function PageViewer({
         )}
       >
         {!effectiveSrc && !documentPending ? (
-          <p className="text-xs text-white/60">暂无可展示的原卷页面（等待后台渲染完成）</p>
+          emptyState === 'failed' ? (
+            <div
+              data-slot="page-viewer-render-failed"
+              className="flex max-w-xs flex-col items-center gap-3 text-center text-xs text-white/75"
+            >
+              <AlertTriangle className="h-6 w-6 text-amber-400" />
+              <div className="space-y-1">
+                <p className="font-medium text-white/90">原卷页面渲染失败</p>
+                <p className="text-[11px] leading-relaxed text-white/60">
+                  已上传源文件但未生成可用页图，可尝试重新提取整卷或检查源文件格式。
+                </p>
+              </div>
+              {emptyAction}
+            </div>
+          ) : (
+            <p data-slot="page-viewer-waiting" className="text-xs text-white/60">
+              暂无可展示的原卷页面（等待后台渲染完成）
+            </p>
+          )
         ) : imgStatus === 'error' ? (
           <div className="flex flex-col items-center gap-3 text-center text-xs text-white/75">
             <AlertTriangle className="h-6 w-6 text-amber-400" />

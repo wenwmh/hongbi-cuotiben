@@ -408,14 +408,12 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     expect(screen.getByText('写出最终结论并检验定义域')).toBeInTheDocument();
     expect(screen.getByText('未检验定义域扣 1 分')).toBeInTheDocument();
 
-    // 即使合计与满分不等也不阻塞保存：提交期间采分点编辑区锁定，防止保存竞态
+    // 即使合计与满分不等也不阻塞保存：提交期间采分点编辑区锁定，防止保存竞态；且仅提交脏字段 rubric 与 expectedUpdatedAt
     fireEvent.click(screen.getByRole('button', { name: '保存本题' }));
     await waitFor(() => {
       expect(mockApi.updatePaperQuestion).toHaveBeenCalledWith(
         'pq-written',
         expect.objectContaining({
-          no: '22',
-          maxScore: 8,
           rubric: [
             { id: 'r-1', step: '正确求得解析式', points: 3, rule: '系数正确即可得满分' },
             { id: 'r-2', step: '分类讨论顶点与区间位置', points: 5, rule: '漏掉边界情况扣 2 分' },
@@ -437,9 +435,13 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     fireEvent.click(screen.getByRole('button', { name: '删除采分点 2' }));
     expect(screen.getByText(/采分点合计 5 分 \/ 本题满分 8 分/)).toBeInTheDocument();
 
-    // 切换到客观题（第 1 题）默认折叠，点击「添加采分点」后按需展开
+    // 切换到客观题（第 1 题）：因删掉第 2 条采分点尚未保存，触发防丢草稿确认弹窗；放弃修改后切换并保持默认折叠
     fireEvent.click(screen.getByRole('button', { name: /第 1 题/ }));
-    expect(screen.queryByLabelText('采分点 1 步骤描述')).toBeNull();
+    const dirtyDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dirtyDialog).getByRole('button', { name: '放弃修改' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('采分点 1 步骤描述')).toBeNull();
+    });
     fireEvent.click(screen.getByRole('button', { name: /添加采分点/ }));
     expect(screen.getByLabelText('采分点 1 步骤描述')).toBeInTheDocument();
   });
@@ -956,16 +958,17 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     expect(await screen.findByDisplayValue('第二题采分点')).toBeInTheDocument();
     expect(screen.getByDisplayValue('第一题采分点')).toBeInTheDocument();
 
-    // 留在原题直接点击「保存本题」，PATCH 必须同时携带两条采分点
+    // 留在原题微调首条采分点后点击「保存本题」，脏字段 PATCH 必须同时保留合并后的两条采分点
+    fireEvent.change(screen.getByDisplayValue('第一题采分点'), {
+      target: { value: '第一题采分点（已核）' },
+    });
     fireEvent.click(screen.getByRole('button', { name: /保存本题/ }));
     await waitFor(() => {
       expect(mockApi.updatePaperQuestion).toHaveBeenCalledWith(
         'pq-m1',
         expect.objectContaining({
-          no: '22',
-          maxScore: 8,
           rubric: [
-            { id: 'a-1', step: '第一题采分点', points: 3, rule: '' },
+            { id: 'a-1', step: '第一题采分点（已核）', points: 3, rule: '' },
             { id: 'b-1', step: '第二题采分点', points: 5, rule: '' },
           ],
         }),

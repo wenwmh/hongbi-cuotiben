@@ -54,6 +54,30 @@ export type StudentPdfMode = 'compact' | 'detailed';
 
 export type RegisterStudentPayload = RegisterStudentInput;
 
+export interface ActivateStudentPayload {
+  username: string;
+  activationCode: string;
+  password: string;
+}
+
+export interface ActivateStudentResponse {
+  user: User;
+}
+
+export interface StudentMistakeHintRequest {
+  step?: number;
+  studentDraft?: string;
+  draftImageBase64?: string;
+  draftImageMime?: string;
+}
+
+export interface StudentMistakeHintResponse {
+  hint: string;
+  nextStepHint?: string | null;
+  step: number;
+  remainingQuota?: number | null;
+}
+
 export interface RegisterStudentResponse {
   user: User;
   joinedClass: {
@@ -182,7 +206,7 @@ async function studentRequestJson<T>(
       (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error
         : null) || `请求失败（HTTP ${response.status}）`;
-    throw new ApiError(response.status, message, isAuthAttempt);
+    throw new ApiError(response.status, message, isAuthAttempt, payload);
   }
 
   return payload as T;
@@ -205,6 +229,28 @@ export async function registerStudent(body: RegisterStudentPayload): Promise<Reg
   bumpSessionEpoch();
   announceSessionChange();
   return result;
+}
+
+export async function activateStudent(body: ActivateStudentPayload): Promise<ActivateStudentResponse> {
+  const payload = {
+    username: body.username.trim().toLowerCase(),
+    activationCode: body.activationCode.trim(),
+    password: body.password,
+  };
+  const raw = await studentRequestJson<{ user: User } | User>('/auth/activate-student', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    isAuthAttempt: true,
+    ignoreSessionEpoch: true,
+  });
+  clearUndoTokens();
+  bumpSessionEpoch();
+  announceSessionChange();
+  const user =
+    raw && typeof raw === 'object' && 'user' in raw && raw.user
+      ? raw.user
+      : (raw as User);
+  return { user };
 }
 
 export function listMyClasses(): Promise<StudentClassView[]> {
@@ -290,6 +336,21 @@ export function addMyMistakeCorrection(
   );
 }
 
+export function getMyMistakeHint(
+  id: string,
+  body: StudentMistakeHintRequest,
+  options?: { signal?: AbortSignal },
+): Promise<StudentMistakeHintResponse> {
+  return studentRequestJson<StudentMistakeHintResponse>(
+    `/student/mistakes/${encodeURIComponent(id)}/hint`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+      ...(options?.signal ? { signal: options.signal } : {}),
+    },
+  );
+}
+
 export function assignmentAttachmentUrl(assignmentId: string, index: number): string {
   return `/api/assignments/${encodeURIComponent(assignmentId)}/attachments/${index}`;
 }
@@ -334,6 +395,7 @@ export function downloadMyAssignmentPdf(
 
 export const studentApi = {
   registerStudent,
+  activateStudent,
   listMyClasses,
   joinClass,
   leaveClass,
@@ -344,6 +406,7 @@ export const studentApi = {
   getMyMistake,
   patchMyMistake,
   addMyMistakeCorrection,
+  getMyMistakeHint,
   assignmentAttachmentUrl,
   myAssignmentFileUrl,
   myAssignmentPageUrl,

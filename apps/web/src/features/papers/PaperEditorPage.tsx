@@ -72,6 +72,14 @@ import {
 } from '@/lib/paperExportApi';
 import { PaperExportPreflightDialog } from './PaperExportPreflightDialog';
 import {
+  buildDirtyQuestionPatch,
+  computeQuestionConflictDiffs,
+  extractConflictRemoteQuestion,
+  isQuestionVersionConflictError,
+  type NormalizedQuestionDraft,
+  type QuestionConflictDiffItem,
+} from './paperQuestionDraft';
+import {
   buildPromptSelectOptions,
   DEFAULT_EXTRACT_PROMPT_ID,
   filterTemplatesForOwner,
@@ -137,6 +145,7 @@ interface ActiveQuestionEditorHandle {
   questionId: string;
   isDirty: () => boolean;
   saveBeforeMerge: () => Promise<PaperQuestion>;
+  saveCurrent: () => Promise<PaperQuestion>;
 }
 
 function estimateTextareaRows(
@@ -485,6 +494,13 @@ function QuestionEditorPane({
   const [redrawOpen, setRedrawOpen] = useState(false);
   const redrawTrigger = useRef<HTMLButtonElement>(null);
   const saveButton = useRef<HTMLButtonElement>(null);
+  const [conflictState, setConflictState] = useState<{
+    remote: PaperQuestion;
+    diffs: QuestionConflictDiffItem[];
+    message: string;
+  } | null>(null);
+  const [confirmAnswerOpen, setConfirmAnswerOpen] = useState(false);
+  const [reverifyNotice, setReverifyNotice] = useState<string | null>(null);
   // 同题后台可能已更新；仅提交教师亲自编辑的图字段，不能靠与最新缓存的差异推断编辑。
   const editedFigure = useRef(new Set<'figureSvg' | 'figureTikz' | 'figureCaption' | 'figureMode'>());
 
@@ -534,7 +550,7 @@ function QuestionEditorPane({
     }
   }, [recropRequest, question.id, pageCount, onConsumeRecropRequest]);
 
-  const buildSavePayload = () => {
+  const buildNormalizedDraft = (): NormalizedQuestionDraft => {
     const rawMaxScore = Number(maxScoreText);
     if (!Number.isFinite(rawMaxScore) || rawMaxScore < 0) {
       throw new Error('分值必须为非负数字');
@@ -560,73 +576,167 @@ function QuestionEditorPane({
     if (rubricAnalysisNow.firstError) {
       throw new Error(rubricAnalysisNow.firstError);
     }
-    const nextAnswerLatex = answerLatex.trim();
-    const nextAnswerSource =
-      nextAnswerLatex &&
-      (question.answerSource === 'ai_generated' || nextAnswerLatex !== question.answerLatex.trim())
-        ? ('teacher' as const)
-        : question.answerSource;
-
     return {
       no: no.trim(),
       kind,
       maxScore: resolvedMaxScore,
       stemLatex: stemLatex.trim(),
       optionsJson,
-      ...(isGraphicChoiceMode ? { structuredOptions: [] } : {}),
+      isGraphicChoiceMode,
       optionLayout: kind === 'choice' ? optionLayout : ('auto' as const),
       parts: partsAnalysis.normalized,
-      answerLatex: nextAnswerLatex,
+      answerLatex: answerLatex.trim(),
       analysisLatex: analysisLatex.trim(),
-      ...(nextAnswerSource ? { answerSource: nextAnswerSource } : {}),
-      ...(editedFigure.current.has('figureSvg') ? { figureSvg: figureSvg.trim() || null } : {}),
-      ...(editedFigure.current.has('figureTikz') ? { figureTikz: figureTikz.trim() || null } : {}),
-      ...(editedFigure.current.has('figureCaption') ? { figureCaption: figureCaption.trim() || null } : {}),
-      ...(editedFigure.current.has('figureMode') ? { figureMode } : {}),
+      figureSvg: figureSvg.trim() || null,
+      figureTikz: figureTikz.trim() || null,
+      figureCaption: figureCaption.trim() || null,
+      figureMode,
+      editedFigureFields: editedFigure.current,
       knowledgePoints,
       rubric: rubricAnalysisNow.normalized,
     };
   };
 
+  const applySavedQuestion = (updated: PaperQuestion) => {
+    if (updated.updatedAt) {
+      latestUpdatedAtRef.current = updated.updatedAt;
+    }
+    setNo(updated.no);
+    setKind(updated.kind);
+    setOptionLayout(updated.optionLayout ?? 'auto');
+    setMaxScoreText(String(updated.maxScore));
+    setStemLatex(updated.stemLatex);
+    setOptionsText((updated.optionsJson ?? []).join('\n'));
+    setAnswerLatex(updated.answerLatex);
+    setAnalysisLatex(updated.analysisLatex);
+    editedFigure.current.clear();
+    setFigureKind(updated.figureKind ?? 'none');
+    setFigureSvg(updated.figureSvg ?? '');
+    setFigureTikz(updated.figureTikz ?? '');
+    setFigureCaption(updated.figureCaption ?? '');
+    setFigureMode(updated.figureMode ?? 'auto');
+    setKpText((updated.knowledgePoints ?? []).join(', '));
+    setPartDrafts(toPartDrafts(updated.parts));
+    queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
+      prev
+        ? {
+            ...prev,
+            questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+          }
+        : prev,
+    );
+    refreshSharedQuestion(queryClient);
+  };
+
+  const handleVersionConflict = async (err: unknown, draft: NormalizedQuestionDraft) => {
+    let remote = extractConflictRemoteQuestion(err);
+    if (!remote) {
+      try {
+        const latestPaper = await api.getPaper(paperId);
+        remote = latestPaper.questions.find((q) => q.id === question.id) ?? null;
+      } catch {
+        remote = null;
+      }
+    }
+    if (!mountedRef.current) return;
+    if (remote) {
+      const diffs = computeQuestionConflictDiffs(question, draft, remote);
+      setConflictState({
+        remote,
+        diffs,
+        message: (err as Error).message || '该题已被其他窗口修改，请选择保留本地草稿或重新加载远端版本',
+      });
+      return;
+    }
+    push((err as Error).message || '检测到版本冲突，请刷新后重试（本地草稿已保留）', 'error');
+  };
+
   const saveMutation = useMutation({
-    mutationFn: () => {
-      const payload = buildSavePayload();
-      return api.updatePaperQuestion(question.id, payload);
+    mutationFn: async (opts?: { forceRemote?: PaperQuestion }) => {
+      const draft = buildNormalizedDraft();
+      const baseForPatch = opts?.forceRemote ?? question;
+      const expectedUpdatedAt = opts?.forceRemote?.updatedAt ?? question.updatedAt;
+      const { patch, dirtyFields, substantiveStemOrScoreChanged, answerEdited } =
+        buildDirtyQuestionPatch(baseForPatch, draft, { expectedUpdatedAt });
+      if (dirtyFields.length === 0) {
+        return {
+          updated: baseForPatch,
+          noOp: true,
+          substantiveStemOrScoreChanged: false,
+          answerEdited: false,
+          draft,
+        };
+      }
+      try {
+        const updated = await api.updatePaperQuestion(question.id, patch);
+        return { updated, noOp: false, substantiveStemOrScoreChanged, answerEdited, draft };
+      } catch (err) {
+        if (isQuestionVersionConflictError(err)) {
+          await handleVersionConflict(err, draft);
+        }
+        throw err;
+      }
     },
-    onSuccess: (updated) => {
-      setNo(updated.no);
-      setKind(updated.kind);
-      setOptionLayout(updated.optionLayout ?? 'auto');
-      setMaxScoreText(String(updated.maxScore));
-      setStemLatex(updated.stemLatex);
-      setOptionsText((updated.optionsJson ?? []).join('\n'));
-      setAnswerLatex(updated.answerLatex);
-      setAnalysisLatex(updated.analysisLatex);
-      editedFigure.current.clear();
-      setFigureKind(updated.figureKind ?? 'none');
-      setFigureSvg(updated.figureSvg ?? '');
-      setFigureTikz(updated.figureTikz ?? '');
-      setFigureCaption(updated.figureCaption ?? '');
-      setFigureMode(updated.figureMode ?? 'auto');
-      setKpText((updated.knowledgePoints ?? []).join(', '));
-      setPartDrafts(toPartDrafts(updated.parts));
-      queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
-        prev
-          ? {
-              ...prev,
-              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
-            }
-          : prev,
-      );
-      refreshSharedQuestion(queryClient);
+    onSuccess: ({ updated, noOp, substantiveStemOrScoreChanged, answerEdited }) => {
+      setConflictState(null);
+      if (noOp) {
+        push('本题暂无未保存改动', 'info');
+        return;
+      }
+      applySavedQuestion(updated);
+      if (answerEdited) {
+        setReverifyNotice(null);
+      } else if (substantiveStemOrScoreChanged) {
+        setReverifyNotice('已修改题干、分值或采分点，请核对参考答案与解析是否仍与题目一致。');
+      }
       push(
-        question.answerSource === 'ai_generated'
-          ? `第 ${updated.no.trim()} 题已保存并确认参考答案`
+        substantiveStemOrScoreChanged && !answerEdited
+          ? `第 ${updated.no.trim()} 题已保存，请核对参考答案是否需要同步更新`
           : `第 ${updated.no.trim()} 题已保存并同步整卷 LaTeX`,
         'success',
       );
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onError: (err) => {
+      if (isQuestionVersionConflictError(err)) return;
+      push((err as Error).message, 'error');
+    },
+  });
+
+  const confirmAnswerMutation = useMutation({
+    mutationFn: async () => {
+      const draft = buildNormalizedDraft();
+      if (!draft.answerLatex) {
+        throw new Error('参考答案为空，请先填写后再确认');
+      }
+      const patch: Parameters<typeof api.updatePaperQuestion>[1] = {
+        answerSource: 'teacher',
+        ...(draft.answerLatex !== question.answerLatex.trim() ? { answerLatex: draft.answerLatex } : {}),
+        ...(draft.analysisLatex !== question.analysisLatex.trim()
+          ? { analysisLatex: draft.analysisLatex }
+          : {}),
+        ...(question.updatedAt ? { expectedUpdatedAt: question.updatedAt } : {}),
+      };
+      try {
+        return await api.updatePaperQuestion(question.id, patch);
+      } catch (err) {
+        if (isQuestionVersionConflictError(err)) {
+          setConfirmAnswerOpen(false);
+          await handleVersionConflict(err, draft);
+        }
+        throw err;
+      }
+    },
+    onSuccess: (updated) => {
+      setConfirmAnswerOpen(false);
+      setConflictState(null);
+      setReverifyNotice(null);
+      applySavedQuestion(updated);
+      push(`已确认第 ${updated.no.trim()} 题参考答案（来源：教师审定）`, 'success');
+    },
+    onError: (err) => {
+      if (isQuestionVersionConflictError(err)) return;
+      push((err as Error).message, 'error');
+    },
   });
 
   const forkVariantMutation = useMutation({
@@ -634,32 +744,38 @@ function QuestionEditorPane({
       if (!question.questionId) {
         throw new Error('本题还未关联题库原题，请点击「保存本题」');
       }
-      const payload = buildSavePayload();
+      const draft = buildNormalizedDraft();
+      const answerEdited = draft.answerLatex !== question.answerLatex.trim();
+      const nextAnswerSource =
+        answerEdited && draft.answerLatex ? ('teacher' as const) : (question.answerSource ?? 'none');
       const forkedRes = await api.updatePoolQuestion(question.questionId, {
         editMode: 'fork_variant',
         rebindPaperItemId: question.id,
-        kind: payload.kind,
-        defaultMaxScore: payload.maxScore,
-        stemLatex: payload.stemLatex,
-        optionsJson: payload.optionsJson,
-        ...(isGraphicChoiceMode ? { structuredOptions: [] } : {}),
-        optionLayout: payload.optionLayout,
-        parts: payload.parts,
-        answerLatex: payload.answerLatex,
-        analysisLatex: payload.analysisLatex,
-        answerSource: payload.answerSource ?? 'teacher',
-        figureSvg: payload.figureSvg,
-        figureTikz: payload.figureTikz,
-        figureCaption: payload.figureCaption,
-        figureMode: payload.figureMode,
-        knowledgePoints: payload.knowledgePoints,
-        rubric: payload.rubric,
+        kind: draft.kind,
+        defaultMaxScore: draft.maxScore,
+        stemLatex: draft.stemLatex,
+        optionsJson: draft.optionsJson,
+        ...(draft.isGraphicChoiceMode ? { structuredOptions: [] } : {}),
+        optionLayout: draft.optionLayout,
+        parts: draft.parts,
+        answerLatex: draft.answerLatex,
+        analysisLatex: draft.analysisLatex,
+        answerSource: nextAnswerSource,
+        ...(draft.editedFigureFields.has('figureSvg') ? { figureSvg: draft.figureSvg } : {}),
+        ...(draft.editedFigureFields.has('figureTikz') ? { figureTikz: draft.figureTikz } : {}),
+        ...(draft.editedFigureFields.has('figureCaption') ? { figureCaption: draft.figureCaption } : {}),
+        ...(draft.editedFigureFields.has('figureMode') ? { figureMode: draft.figureMode } : {}),
+        knowledgePoints: draft.knowledgePoints,
+        rubric: draft.rubric,
       });
       let updatedPaperQuestion: PaperQuestion | null = null;
-      if (payload.no && payload.no !== question.no.trim()) {
-        updatedPaperQuestion = await api.updatePaperQuestion(question.id, { no: payload.no });
+      if (draft.no && draft.no !== question.no.trim()) {
+        updatedPaperQuestion = await api.updatePaperQuestion(question.id, {
+          no: draft.no,
+          ...(question.updatedAt ? { expectedUpdatedAt: question.updatedAt } : {}),
+        });
       }
-      return { forkedRes, updatedPaperQuestion, targetNo: payload.no };
+      return { forkedRes, updatedPaperQuestion, targetNo: draft.no };
     },
     onSuccess: ({ forkedRes, updatedPaperQuestion, targetNo }) => {
       const forkedQ = 'question' in forkedRes ? forkedRes.question : forkedRes;
@@ -733,7 +849,18 @@ function QuestionEditorPane({
       prev
         ? {
             ...prev,
-            questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+            questions: prev.questions.map((q) =>
+              q.id === updated.id
+                ? {
+                    ...q,
+                    figureSvg: updated.figureSvg,
+                    figureTikz: updated.figureTikz,
+                    ...(updated.figureKind ? { figureKind: updated.figureKind } : {}),
+                    ...(updated.figureMode ? { figureMode: updated.figureMode } : {}),
+                    ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+                  }
+                : q,
+            ),
           }
         : prev,
     );
@@ -1195,7 +1322,8 @@ function QuestionEditorPane({
     editorHandleRef.current = {
       questionId: question.id,
       isDirty: () => isDirty,
-      saveBeforeMerge: () => saveMutation.mutateAsync(),
+      saveBeforeMerge: () => saveMutation.mutateAsync({}).then((res) => res.updated),
+      saveCurrent: () => saveMutation.mutateAsync({}).then((res) => res.updated),
     };
   }
   useEffect(() => {
@@ -1306,7 +1434,7 @@ function QuestionEditorPane({
                 ref={saveButton}
                 loading={saveMutation.isPending}
                 disabled={forkVariantMutation.isPending}
-                onClick={() => saveMutation.mutate()}
+                onClick={() => saveMutation.mutate({})}
               >
                 <Save className="h-3.5 w-3.5" />
                 保存本题
@@ -1329,7 +1457,7 @@ function QuestionEditorPane({
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="w-60">
-                    <DropdownMenuItem onSelect={() => saveMutation.mutate()}>
+                    <DropdownMenuItem onSelect={() => saveMutation.mutate({})}>
                       <Save className="h-3.5 w-3.5" />
                       <div className="flex flex-col">
                         <span>勘误同步（默认）</span>
@@ -2043,15 +2171,52 @@ function QuestionEditorPane({
             <label htmlFor={`q-${question.id}-answer`} className="block text-[11px] text-[var(--ink-secondary)]">
               参考答案 LaTeX
             </label>
-            {question.answerSource === 'ai_generated' && (
-              <span
-                data-slot="ai-answer-source-badge"
-                className="inline-flex items-center rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--brand-ink)]"
-              >
-                AI 拟答 · 保存即确认
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {question.answerSource === 'ai_generated' && (
+                <span
+                  data-slot="ai-answer-source-badge"
+                  className="inline-flex items-center rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--brand-ink)]"
+                >
+                  AI 拟答 · 待确认
+                </span>
+              )}
+              {(question.answerSource === 'ai_generated' ||
+                ((!question.answerSource || question.answerSource === 'none') &&
+                  Boolean(answerLatex.trim()))) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={confirmAnswerMutation.isPending || saveMutation.isPending || !answerLatex.trim()}
+                  onClick={() => setConfirmAnswerOpen(true)}
+                  className={cn('sm:h-6 max-sm:min-h-[36px] px-2 text-[11px]', SOLID_FOCUS_RING)}
+                >
+                  <Check className="h-3 w-3 text-[var(--verdict-correct)]" />
+                  确认参考答案
+                </Button>
+              )}
+            </div>
           </div>
+          {reverifyNotice && (
+            <div
+              role="status"
+              data-slot="answer-reverify-notice"
+              className="mb-1.5 flex items-center justify-between gap-2 rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-1.5 text-[11px] text-[var(--ink-primary)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--verdict-review)]" />
+                {reverifyNotice}
+              </span>
+              <button
+                type="button"
+                aria-label="关闭核对提醒"
+                onClick={() => setReverifyNotice(null)}
+                className="shrink-0 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
           <Textarea
             id={`q-${question.id}-answer`}
             rows={answerRows}
@@ -2775,6 +2940,145 @@ function QuestionEditorPane({
           }}
         />
       )}
+      {/* 显式确认参考答案弹窗（与普通保存解耦） */}
+      <ModalDialog
+        open={confirmAnswerOpen}
+        onOpenChange={setConfirmAnswerOpen}
+        title={`确认第 ${no || question.no} 题参考答案`}
+        description="确认后将把本题参考答案来源标记为「教师审定」，后续 AI 阅卷将以该答案作为正式标准。"
+        widthClass="max-w-xl"
+        footer={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={confirmAnswerMutation.isPending}
+              onClick={() => setConfirmAnswerOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={confirmAnswerMutation.isPending}
+              onClick={() => confirmAnswerMutation.mutate()}
+            >
+              <Check className="h-3.5 w-3.5" />
+              确认设为教师审定答案
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3">
+            <div className="mb-1 text-[11px] font-medium text-[var(--ink-secondary)]">当前参考答案</div>
+            <div className="text-[var(--ink-primary)]">
+              {answerLatex.trim() ? <MathText text={answerLatex.trim()} /> : '（空）'}
+            </div>
+          </div>
+          {analysisLatex.trim() && (
+            <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3">
+              <div className="mb-1 text-[11px] font-medium text-[var(--ink-secondary)]">当前解析</div>
+              <div className="text-[var(--ink-primary)]">
+                <MathText text={analysisLatex.trim()} />
+              </div>
+            </div>
+          )}
+        </div>
+      </ModalDialog>
+
+      {/* 乐观锁并发冲突处理弹窗（保留本地草稿不清空） */}
+      <ModalDialog
+        open={Boolean(conflictState)}
+        onOpenChange={(open) => {
+          if (!open) setConflictState(null);
+        }}
+        title="检测到并发编辑冲突"
+        description={
+          conflictState?.message ||
+          '该题已在其他标签页或窗口更新，本地草稿已完整保留。请核对以下差异并选择处理方式：'
+        }
+        widthClass="max-w-2xl"
+        footer={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={saveMutation.isPending}
+              onClick={() => setConflictState(null)}
+            >
+              取消继续编辑
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={saveMutation.isPending}
+              onClick={() => {
+                if (!conflictState) return;
+                const latestRemote = conflictState.remote;
+                setConflictState(null);
+                applySavedQuestion(latestRemote);
+                void onStaleReload();
+                push('已重新加载远端最新版本', 'info');
+              }}
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              重新加载远端版本
+            </Button>
+            <Button
+              size="sm"
+              variant="brand"
+              loading={saveMutation.isPending}
+              onClick={() => {
+                if (!conflictState) return;
+                saveMutation.mutate({ forceRemote: conflictState.remote });
+              }}
+            >
+              <Save className="h-3.5 w-3.5" />
+              以本地草稿覆盖提交
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2.5 text-xs">
+          <p className="text-[var(--ink-secondary)]">
+            远端更新时间：
+            <span className="font-mono-data text-[var(--ink-primary)]">
+              {conflictState?.remote.updatedAt || '未知'}
+            </span>
+          </p>
+          {conflictState && conflictState.diffs.length > 0 ? (
+            <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+              {conflictState.diffs.map((diff) => (
+                <div
+                  key={diff.field}
+                  data-slot="conflict-diff-item"
+                  className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-2.5 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[var(--ink-primary)]">{diff.label}</span>
+                    {diff.remoteChangedFromBase && <Badge tone="review">远端已修改</Badge>}
+                  </div>
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    <div className="rounded bg-[var(--bg-surface)] px-2 py-1">
+                      <div className="text-[10px] text-[var(--ink-muted)]">远端最新</div>
+                      <div className="break-words text-[var(--ink-primary)]">{diff.remoteSummary}</div>
+                    </div>
+                    <div className="rounded bg-[var(--brand-tint)]/60 px-2 py-1">
+                      <div className="text-[10px] text-[var(--brand-ink)]">本地草稿</div>
+                      <div className="break-words text-[var(--ink-primary)]">{diff.localSummary}</div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-3 text-[var(--ink-secondary)]">
+              远端版本时间已更新，建议先重新加载远端版本确认后再保存。
+            </p>
+          )}
+        </div>
+      </ModalDialog>
     </div>
   );
 }
@@ -3697,9 +4001,27 @@ export function PaperEditorPage() {
   const [selectionAnchorQid, setSelectionAnchorQid] = useState<string | null>(null);
   const [mergeTargets, setMergeTargets] = useState<PaperQuestion[]>([]);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
+  const [pendingDirtyAction, setPendingDirtyAction] = useState<
+    | { kind: 'select_question'; qid: string; shiftKey: boolean }
+    | { kind: 'navigate'; to: string }
+    | { kind: 'export'; exportKind: 'tex' | 'md' | 'json'; showAnswers: boolean }
+    | null
+  >(null);
+  const [savingBeforeAction, setSavingBeforeAction] = useState(false);
   const lastAutoSortSigRef = useRef<string>('');
   const prevPaperIdRef = useRef(paperId);
   const activeEditorHandleRef = useRef<ActiveQuestionEditorHandle | null>(null);
+
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (activeEditorHandleRef.current?.isDirty()) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, []);
 
   // 切换路由 /papers/:paperA -> :paperB 时彻底重置当卷 UI 局部状态，防跨卷串状态
   useEffect(() => {
@@ -4134,40 +4456,19 @@ export function PaperEditorPage() {
   const meta = getPaperStatusMeta(paper.status);
   const activeQ = questions.find((q) => q.id === selectedQid) ?? questions[0] ?? null;
   const pageUrl = paper.pageCount > 0 ? api.paperPageUrl(paper.id, page, 'full') : null;
+  const hasSourceFiles = (paper.sourceFiles?.length ?? 0) > 0;
   const isDocxOnly =
-    paper.sourceFiles.length > 0 &&
+    hasSourceFiles &&
     paper.sourceFiles.every((f) => f.mime === DOCX_MIME) &&
     paper.pageCount === 0;
-  const effectiveShowSourceViewer = !isDocxOnly && showSourceViewer;
+  const isSourceLessPaper =
+    paper.status === 'done' && paper.pageCount === 0 && !hasSourceFiles;
+  const hasVisualSourcePanel = !isDocxOnly && !isSourceLessPaper;
+  const isSourceRenderFailed =
+    hasVisualSourcePanel && paper.status === 'done' && paper.pageCount === 0;
+  const effectiveShowSourceViewer = hasVisualSourcePanel && showSourceViewer;
 
-  const openSmartMerge = (targets: PaperQuestion[]) => {
-    if (targets.length < 2) return;
-    const handle = activeEditorHandleRef.current;
-    if (handle && targets.some((q) => q.id === handle.questionId) && handle.isDirty()) {
-      void handle
-        .saveBeforeMerge()
-        .then((savedQuestion) => {
-          const updatedTargets = targets.map((q) =>
-            q.id === savedQuestion.id ? savedQuestion : q,
-          );
-          setMergeTargets(updatedTargets);
-          setMergeDialogOpen(true);
-        })
-        .catch(() => {
-          // saveMutation 已弹出具体错误提示，阻止打开合并弹窗以免静默丢失未保存改动
-        });
-      return;
-    }
-    setMergeTargets(targets);
-    setMergeDialogOpen(true);
-  };
-
-  const clearMultiSelect = () => {
-    setMultiSelectMode(false);
-    setSelectedQids([]);
-  };
-
-  const handleOutlineQuestionClick = (qid: string, shiftKey: boolean) => {
+  const performOutlineQuestionClick = (qid: string, shiftKey: boolean) => {
     setFocusPartRequest(null);
     if (shiftKey && questions.length > 1) {
       const validAnchorId =
@@ -4198,6 +4499,75 @@ export function PaperEditorPage() {
     }
     setSelectedQid(qid);
     setSelectionAnchorQid(qid);
+  };
+
+  const executePendingDirtyAction = (
+    action:
+      | { kind: 'select_question'; qid: string; shiftKey: boolean }
+      | { kind: 'navigate'; to: string }
+      | { kind: 'export'; exportKind: 'tex' | 'md' | 'json'; showAnswers: boolean },
+  ) => {
+    if (action.kind === 'select_question') {
+      performOutlineQuestionClick(action.qid, action.shiftKey);
+      return;
+    }
+    if (action.kind === 'navigate') {
+      navigate(action.to);
+      return;
+    }
+    if (action.exportKind === 'json') {
+      void executePaperExport(paper, 'json', action.showAnswers);
+    } else {
+      void handleRequestPaperExport(action.exportKind, { showAnswers: action.showAnswers });
+    }
+  };
+
+  const guardDirtyAction = (
+    action:
+      | { kind: 'select_question'; qid: string; shiftKey: boolean }
+      | { kind: 'navigate'; to: string }
+      | { kind: 'export'; exportKind: 'tex' | 'md' | 'json'; showAnswers: boolean },
+  ) => {
+    if (activeEditorHandleRef.current?.isDirty()) {
+      setPendingDirtyAction(action);
+      return;
+    }
+    executePendingDirtyAction(action);
+  };
+
+  const openSmartMerge = (targets: PaperQuestion[]) => {
+    if (targets.length < 2) return;
+    const handle = activeEditorHandleRef.current;
+    if (handle && targets.some((q) => q.id === handle.questionId) && handle.isDirty()) {
+      void handle
+        .saveBeforeMerge()
+        .then((savedQuestion) => {
+          const updatedTargets = targets.map((q) =>
+            q.id === savedQuestion.id ? savedQuestion : q,
+          );
+          setMergeTargets(updatedTargets);
+          setMergeDialogOpen(true);
+        })
+        .catch(() => {
+          // saveMutation 已弹出具体错误提示，阻止打开合并弹窗以免静默丢失未保存改动
+        });
+      return;
+    }
+    setMergeTargets(targets);
+    setMergeDialogOpen(true);
+  };
+
+  const clearMultiSelect = () => {
+    setMultiSelectMode(false);
+    setSelectedQids([]);
+  };
+
+  const handleOutlineQuestionClick = (qid: string, shiftKey: boolean) => {
+    if (qid !== activeQ?.id && activeEditorHandleRef.current?.isDirty()) {
+      setPendingDirtyAction({ kind: 'select_question', qid, shiftKey });
+      return;
+    }
+    performOutlineQuestionClick(qid, shiftKey);
   };
 
   const toggleGroupSelection = (groupChildIds: string[]) => {
@@ -4255,6 +4625,12 @@ export function PaperEditorPage() {
           <Link
             to="/papers?tab=papers"
             aria-label="返回试卷"
+            onClick={(e) => {
+              if (activeEditorHandleRef.current?.isDirty()) {
+                e.preventDefault();
+                setPendingDirtyAction({ kind: 'navigate', to: '/papers?tab=papers' });
+              }
+            }}
             className={cn(
               'inline-flex max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]',
               SOLID_FOCUS_RING,
@@ -4390,7 +4766,7 @@ export function PaperEditorPage() {
                 <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
                 拍照录题
               </Button>
-              {!isDocxOnly && (
+              {hasVisualSourcePanel && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -4426,25 +4802,25 @@ export function PaperEditorPage() {
                 <DropdownMenuContent align="end" className="w-64">
                   <DropdownMenuItem
                     disabled={Boolean(exportingFormat)}
-                    onSelect={() => void handleRequestPaperExport('tex', { showAnswers: true })}
+                    onSelect={() => guardDirtyAction({ kind: 'export', exportKind: 'tex', showAnswers: true })}
                   >
                     导出 LaTeX（含图打包 / 卷末答案）
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     disabled={Boolean(exportingFormat)}
-                    onSelect={() => void handleRequestPaperExport('md', { showAnswers: true })}
+                    onSelect={() => guardDirtyAction({ kind: 'export', exportKind: 'md', showAnswers: true })}
                   >
                     导出 Markdown（含图打包 / 卷末答案）
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     disabled={Boolean(exportingFormat)}
-                    onSelect={() => void handleRequestPaperExport('tex', { showAnswers: false })}
+                    onSelect={() => guardDirtyAction({ kind: 'export', exportKind: 'tex', showAnswers: false })}
                   >
                     导出纯试题 LaTeX（不含答案）
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     disabled={Boolean(exportingFormat)}
-                    onSelect={() => void executePaperExport(paper, 'json', true)}
+                    onSelect={() => guardDirtyAction({ kind: 'export', exportKind: 'json', showAnswers: true })}
                   >
                     导出结构化数据 (.json)
                   </DropdownMenuItem>
@@ -4468,7 +4844,7 @@ export function PaperEditorPage() {
                 size="sm"
                 variant="brand"
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-                onClick={() => navigate(`/batches?paperId=${paper.id}`)}
+                onClick={() => guardDirtyAction({ kind: 'navigate', to: `/batches?paperId=${paper.id}` })}
               >
                 <ClipboardCheck className="h-3.5 w-3.5" />
                 用此卷阅卷
@@ -4638,8 +5014,8 @@ export function PaperEditorPage() {
         )
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-narrow-pane={narrowPane}>
-          {/* 半屏/窄屏（<1024px）提供清晰的原卷对照 / 题目编辑切换条；纯 Word 卷无视觉原卷页图时自动隐藏 */}
-          {!isDocxOnly && (
+          {/* 半屏/窄屏（<1024px）提供清晰的原卷对照 / 题目编辑切换条；纯 Word 卷或无原卷题库组卷自动隐藏 */}
+          {hasVisualSourcePanel && (
             <div
               data-slot="paper-narrow-switcher"
               className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-4 py-2 lg:hidden"
@@ -4652,7 +5028,15 @@ export function PaperEditorPage() {
                 className="max-sm:[&_button]:min-h-[40px] max-sm:[&_button]:px-3 [&_button]:focus-visible:ring-[var(--brand)] [&_button]:focus-visible:ring-offset-1 [&_button]:focus-visible:ring-offset-[var(--bg-surface)]"
                 options={[
                   { value: 'editor', label: '题目编辑' },
-                  { value: 'viewer', label: `原卷对照（${Math.max(1, paper.pageCount)} 页）` },
+                  {
+                    value: 'viewer',
+                    label:
+                      paper.pageCount > 0
+                        ? `原卷对照（${paper.pageCount} 页）`
+                        : isSourceRenderFailed
+                          ? '原卷对照（渲染失败）'
+                          : '原卷对照（渲染中）',
+                  },
                 ]}
               />
               {activeQ && (
@@ -4672,14 +5056,14 @@ export function PaperEditorPage() {
               'min-h-0 flex-1 overflow-hidden',
               // react-resizable-panels v4 会把 Panel 的 className 挂在内层 div 上，外层 [data-panel] 仍占 flex-grow；
               // 在 <1024px 下直接控制外层 #paper-viewer / #paper-editor 的显隐，彻底避免出现空白分栏占位。
-              !isDocxOnly && narrowPane === 'viewer'
+              hasVisualSourcePanel && narrowPane === 'viewer'
                 ? 'max-lg:[&>#paper-editor]:!hidden max-lg:[&>#paper-viewer]:!flex'
                 : 'max-lg:[&>#paper-viewer]:!hidden max-lg:[&>#paper-editor]:!flex',
               !effectiveShowSourceViewer && narrowPane === 'viewer' && 'lg:[&>#paper-viewer]:!hidden',
             )}
           >
-            {/* 左：原试卷高清阅读（宽屏可一键收起，窄屏可通过顶部分段条切至原卷对照） */}
-            {!isDocxOnly && (effectiveShowSourceViewer || narrowPane === 'viewer') && (
+            {/* 左：原试卷高清阅读（宽屏可一键收起，窄屏可通过顶部分段条切至原卷对照；无原卷题库组卷不展示空白面板） */}
+            {hasVisualSourcePanel && (effectiveShowSourceViewer || narrowPane === 'viewer') && (
               <>
                 <Panel
                   id="paper-viewer"
@@ -4691,8 +5075,23 @@ export function PaperEditorPage() {
                     documentKey={paper.id}
                     imageUrl={pageUrl}
                     page={page}
-                    totalPages={Math.max(1, paper.pageCount)}
+                    totalPages={paper.pageCount}
                     onPageChange={setPage}
+                    emptyState={isSourceRenderFailed ? 'failed' : 'waiting'}
+                    emptyAction={
+                      isSourceRenderFailed ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={updateTemplateMutation.isPending}
+                          loading={retryMutation.isPending}
+                          onClick={() => retryMutation.mutate()}
+                        >
+                          <RotateCw className="h-3.5 w-3.5" />
+                          重新提取
+                        </Button>
+                      ) : undefined
+                    }
                   />
                 </Panel>
                 {effectiveShowSourceViewer && (
@@ -5340,7 +5739,10 @@ export function PaperEditorPage() {
               variant="primary"
               className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
               loading={Boolean(exportingFormat)}
-              onClick={() => void handleRequestPaperExport('tex', { showAnswers: true })}
+              onClick={() => {
+                setShowFullLatex(false);
+                guardDirtyAction({ kind: 'export', exportKind: 'tex', showAnswers: true });
+              }}
             >
               <Download className="h-3.5 w-3.5" />
               导出 LaTeX
@@ -5387,6 +5789,77 @@ export function PaperEditorPage() {
           void executePaperExport(paper, preflightDialog.format, preflightDialog.showAnswers);
         }}
       />
+
+      {/* 未保存草稿全路径保护弹窗（切题、返回列表、触发导出） */}
+      <ModalDialog
+        open={Boolean(pendingDirtyAction)}
+        onOpenChange={(open) => {
+          if (!open && !savingBeforeAction) setPendingDirtyAction(null);
+        }}
+        title="当前题目有未保存的修改"
+        description={
+          pendingDirtyAction?.kind === 'export'
+            ? '当前题目尚未保存，直接导出将使用服务器旧版本。建议先保存并继续导出，或放弃当前修改。'
+            : '切换题目或离开当前页面将丢失尚未保存的修改。请选择处理方式：'
+        }
+        widthClass="max-w-md"
+        footer={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={savingBeforeAction}
+              onClick={() => setPendingDirtyAction(null)}
+            >
+              留在当前题
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={savingBeforeAction}
+              onClick={() => {
+                const action = pendingDirtyAction;
+                setPendingDirtyAction(null);
+                if (action) executePendingDirtyAction(action);
+              }}
+            >
+              放弃修改
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={savingBeforeAction}
+              onClick={() => {
+                const action = pendingDirtyAction;
+                const handle = activeEditorHandleRef.current;
+                if (!action || !handle) {
+                  setPendingDirtyAction(null);
+                  return;
+                }
+                setSavingBeforeAction(true);
+                void handle
+                  .saveCurrent()
+                  .then(() => {
+                    setPendingDirtyAction(null);
+                    executePendingDirtyAction(action);
+                  })
+                  .catch(() => {
+                    // 保存失败或触发 412 并发冲突时关闭切题确认弹窗，保留本地草稿以便用户处理
+                    setPendingDirtyAction(null);
+                  })
+                  .finally(() => setSavingBeforeAction(false));
+              }}
+            >
+              <Save className="h-3.5 w-3.5" />
+              保存并继续
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+          当前正在编辑第 {activeQ?.no ?? '?'} 题，检测到尚未提交的表单改动。
+        </p>
+      </ModalDialog>
     </div>
   );
 }

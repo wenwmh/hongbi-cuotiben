@@ -51,9 +51,35 @@ export function SettingsPage() {
 
   const me = meQuery.data;
   const isAdmin = me?.role === 'admin';
-  const hasUsableEngine = (providersQuery.data ?? []).some(
+  const usableEngines = (providersQuery.data ?? []).filter(
     (p) => p.shared || (me ? p.ownerId === me.id : false),
   );
+  const hasUsableEngine = usableEngines.length > 0;
+  const hasExplicitlyVerifiedVision = usableEngines.some(
+    (p) => p.visionVerified === true && !p.probeStale && p.lastTestStatus !== 'failed',
+  );
+  const hasLegacyReadyEngine = usableEngines.some(
+    (p) =>
+      p.probeStale !== true &&
+      p.lastTestStatus !== 'failed' &&
+      p.visionVerified !== false,
+  );
+  const allUsableStale =
+    hasUsableEngine && usableEngines.every((p) => p.probeStale === true);
+  const engineStatusKind: 'loading' | 'error' | 'none' | 'vision_ready' | 'ready' | 'stale' | 'unverified_or_failed' =
+    providersQuery.isLoading
+      ? 'loading'
+      : providersQuery.isError
+        ? 'error'
+        : !hasUsableEngine
+          ? 'none'
+          : hasExplicitlyVerifiedVision
+            ? 'vision_ready'
+            : hasLegacyReadyEngine
+              ? 'ready'
+              : allUsableStale
+                ? 'stale'
+                : 'unverified_or_failed';
   const updatePrefsMutation = useMutation({
     mutationFn: (body: PrefsPatchInput) => api.updatePrefs(body),
     onSuccess: (updated) => {
@@ -223,27 +249,37 @@ export function SettingsPage() {
           <p
             className={cn(
               'inline-flex items-center gap-2 text-xs leading-relaxed',
-              hasUsableEngine ? 'text-[var(--ink-secondary)]' : 'text-[var(--ink-muted)]',
+              engineStatusKind === 'vision_ready' || engineStatusKind === 'ready'
+                ? 'text-[var(--ink-secondary)]'
+                : 'text-[var(--ink-muted)]',
             )}
           >
             <span
               aria-hidden="true"
               className={cn(
                 'h-1.5 w-1.5 shrink-0 rounded-full',
-                providersQuery.isLoading
+                engineStatusKind === 'loading'
                   ? 'bg-[var(--border-strong)]'
-                  : hasUsableEngine
+                  : engineStatusKind === 'vision_ready' || engineStatusKind === 'ready'
                     ? 'bg-[var(--verdict-correct)]'
-                    : 'bg-[var(--verdict-review)]',
+                    : engineStatusKind === 'unverified_or_failed'
+                      ? 'bg-[var(--verdict-wrong)]'
+                      : 'bg-[var(--verdict-review)]',
               )}
             />
-            {providersQuery.isLoading
+            {engineStatusKind === 'loading'
               ? '正在检测全校 AI 阅卷服务…'
-              : providersQuery.isError
+              : engineStatusKind === 'error'
                 ? '暂时无法获取 AI 阅卷服务状态，请稍后刷新'
-                : hasUsableEngine
-                  ? 'AI 阅卷服务已就绪 · 由学校管理员统一接入与维护'
-                  : '当前尚未配置全校 AI 引擎，请联系管理员在管理后台接入'}
+                : engineStatusKind === 'vision_ready'
+                  ? 'AI 阅卷服务已就绪（视觉读图已验证）· 由学校管理员统一接入与维护'
+                  : engineStatusKind === 'ready'
+                    ? 'AI 阅卷服务已就绪 · 由学校管理员统一接入与维护'
+                    : engineStatusKind === 'stale'
+                      ? 'AI 引擎配置已修改，需管理员重新测试验证后方可视为就绪'
+                      : engineStatusKind === 'unverified_or_failed'
+                        ? '当前 AI 引擎未通过视觉读图验证或连通异常，请联系管理员在管理后台检查'
+                        : '当前尚未配置全校 AI 引擎，请联系管理员在管理后台接入'}
           </p>
           {isAdmin && (
             <Link

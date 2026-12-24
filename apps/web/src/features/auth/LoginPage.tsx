@@ -16,7 +16,7 @@ import { EASE_EDITORIAL } from '@/components/ui/motion';
 import { BrandLockup } from '@/components/BrandLockup';
 import { useToast } from '@/app/providers';
 
-type AuthMode = 'login' | 'register';
+type AuthMode = 'login' | 'register' | 'activate';
 
 const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
 const CLASS_CODE_RE = /^\d{6}$/;
@@ -68,11 +68,18 @@ export function LoginPage() {
   const submitLock = useSubmitLock();
   const reduced = useReducedMotion();
 
-  const urlCode = parseClassCode(params.get('code'));
-  const hasPrefilledUrlCode = CLASS_CODE_RE.test(urlCode);
-  const urlWantsRegister = params.get('mode') === 'register' || hasPrefilledUrlCode;
+  const urlMode = params.get('mode');
+  const urlWantsActivate = urlMode === 'activate';
+  const urlActivateUsername = (params.get('username') ?? '').trim();
+  const urlActivateCode = urlWantsActivate ? (params.get('code') ?? '').trim() : '';
 
-  const [mode, setMode] = useState<AuthMode>(() => (urlWantsRegister ? 'register' : 'login'));
+  const urlCode = urlWantsActivate ? '' : parseClassCode(params.get('code'));
+  const hasPrefilledUrlCode = !urlWantsActivate && CLASS_CODE_RE.test(urlCode);
+  const urlWantsRegister = !urlWantsActivate && (urlMode === 'register' || hasPrefilledUrlCode);
+
+  const [mode, setMode] = useState<AuthMode>(() =>
+    urlWantsActivate ? 'activate' : urlWantsRegister ? 'register' : 'login',
+  );
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -83,16 +90,28 @@ export function LoginPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
 
+  const [actUsername, setActUsername] = useState(() => urlActivateUsername);
+  const [actCode, setActCode] = useState(() => urlActivateCode);
+  const [actPassword, setActPassword] = useState('');
+  const [actConfirmPassword, setActConfirmPassword] = useState('');
+  const [showActPassword, setShowActPassword] = useState(false);
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    if (urlWantsActivate) {
+      setMode('activate');
+      if (urlActivateUsername) setActUsername(urlActivateUsername);
+      if (urlActivateCode) setActCode(urlActivateCode);
+      return;
+    }
     if (urlWantsRegister) {
       setMode('register');
     }
     if (hasPrefilledUrlCode) {
       setClassCode(urlCode);
     }
-  }, [urlWantsRegister, hasPrefilledUrlCode, urlCode]);
+  }, [urlWantsActivate, urlActivateUsername, urlActivateCode, urlWantsRegister, hasPrefilledUrlCode, urlCode]);
 
   const clearSessionUi = () => {
     clearUndoTokens();
@@ -133,6 +152,34 @@ export function LoginPage() {
         setErrorMsg('注册尝试过于频繁，请稍后再试。');
       } else {
         setErrorMsg((err as Error).message || '注册失败，请检查填写信息');
+      }
+    },
+    onSettled: () => {
+      submitLock.release();
+    },
+  });
+
+  const activateMutation = useMutation({
+    mutationFn: (payload: { username: string; activationCode: string; password: string }) =>
+      studentApi.activateStudent(payload),
+    onSuccess: (res) => {
+      resetQueryClientForSession(queryClient, res.user, clearSessionUi);
+      push('账号已激活，欢迎进入学生作业中心', 'success');
+      navigate('/student/assignments', { replace: true });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError) {
+        if (err.status === 429) {
+          setErrorMsg('激活尝试过于频繁，请稍后再试。');
+        } else if (err.status === 410) {
+          setErrorMsg(err.message || '激活码已过期或已使用，请联系老师重新导入生成。');
+        } else if (err.status === 404 || err.status === 400) {
+          setErrorMsg(err.message || '用户名或激活码无效，请核对老师发送的激活信息。');
+        } else {
+          setErrorMsg(err.message || '账号激活失败，请稍后重试');
+        }
+      } else {
+        setErrorMsg((err as Error).message || '账号激活失败，请稍后重试');
       }
     },
     onSettled: () => {
@@ -186,7 +233,43 @@ export function LoginPage() {
     submitLock.trigger(() => registerMutation.mutate(payload));
   };
 
-  const isBusy = submitLock.locked || loginMutation.isPending || registerMutation.isPending;
+  const onActivateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    const normalizedUser = actUsername.trim().toLowerCase();
+    const cleanedActCode = actCode.trim();
+
+    if (!USERNAME_RE.test(normalizedUser)) {
+      setErrorMsg('用户名需为 3–64 位小写字母、数字或 _ . -');
+      return;
+    }
+    if (!cleanedActCode) {
+      setErrorMsg('请输入老师提供的一次性激活码');
+      return;
+    }
+    if (actPassword.length < 12) {
+      setErrorMsg('登录密码至少需要 12 位字符');
+      return;
+    }
+    if (actPassword !== actConfirmPassword) {
+      setErrorMsg('两次输入的密码不一致，请核对');
+      return;
+    }
+
+    submitLock.trigger(() =>
+      activateMutation.mutate({
+        username: normalizedUser,
+        activationCode: cleanedActCode,
+        password: actPassword,
+      }),
+    );
+  };
+
+  const isBusy =
+    submitLock.locked ||
+    loginMutation.isPending ||
+    registerMutation.isPending ||
+    activateMutation.isPending;
   const hasFullClassCode = CLASS_CODE_RE.test(parseClassCode(classCode));
   const mastheadMeta = resolveMastheadMeta();
 
@@ -339,16 +422,178 @@ export function LoginPage() {
                     </div>
                   </form>
 
-                  <div className="mt-5 flex items-center justify-between border-t border-[var(--border-default)] pt-4 text-[13px] text-[var(--ink-secondary)]">
-                    <span>学生首次使用？</span>
+                  <div className="mt-5 space-y-2 border-t border-[var(--border-default)] pt-4 text-[13px] text-[var(--ink-secondary)]">
+                    <div className="flex items-center justify-between">
+                      <span>学生首次使用？</span>
+                      <button
+                        type="button"
+                        onClick={() => switchMode('register')}
+                        className="cursor-pointer font-medium text-[var(--brand)] hover:underline"
+                      >
+                        注册学生账号 →
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>老师已批量导入并给了激活码？</span>
+                      <button
+                        type="button"
+                        onClick={() => switchMode('activate')}
+                        className="cursor-pointer font-medium text-[var(--brand)] hover:underline"
+                      >
+                        激活学生账号 →
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              ) : mode === 'activate' ? (
+                <motion.div
+                  key="activate"
+                  initial={reduced ? false : { opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={reduced ? undefined : { opacity: 0, y: -4 }}
+                  transition={reduced ? { duration: 0 } : { duration: 0.18, ease: EASE_EDITORIAL }}
+                >
+                  <div className="mb-6 flex items-baseline justify-between gap-3">
+                    <h2 className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                      激活学生账号
+                    </h2>
                     <button
                       type="button"
-                      onClick={() => switchMode('register')}
-                      className="cursor-pointer font-medium text-[var(--brand)] hover:underline"
+                      onClick={() => switchMode('login')}
+                      className="shrink-0 cursor-pointer text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--brand)]"
                     >
-                      注册学生账号 →
+                      ← 返回登录
                     </button>
                   </div>
+
+                  <p className="mb-4 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    输入老师分配的用户名和一次性激活码，设置自己的登录密码后即可直接进入班级作业中心。
+                  </p>
+
+                  {errorMsg && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex items-start gap-2 rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2.5 text-xs text-[var(--verdict-wrong)]"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{errorMsg}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={onActivateSubmit} className="space-y-4" noValidate>
+                    <div>
+                      <label
+                        className="mb-1.5 block text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="activate-username"
+                      >
+                        学生用户名
+                      </label>
+                      <Input
+                        id="activate-username"
+                        autoComplete="username"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        disabled={isBusy}
+                        value={actUsername}
+                        onChange={(e) => {
+                          setActUsername(e.target.value);
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        placeholder="请输入老师导入的用户名"
+                        className={SWISS_INPUT_CLS}
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        className="mb-1.5 flex items-baseline justify-between text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="activate-code"
+                      >
+                        <span>激活码</span>
+                        <span className="text-xs font-normal text-[var(--ink-muted)]">7 天内一次性有效</span>
+                      </label>
+                      <Input
+                        id="activate-code"
+                        autoComplete="one-time-code"
+                        disabled={isBusy}
+                        value={actCode}
+                        onChange={(e) => {
+                          setActCode(e.target.value);
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        placeholder="请输入一次性激活码"
+                        className={`${SWISS_INPUT_CLS} font-mono-data`}
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        className="mb-1.5 flex items-baseline justify-between text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="activate-password"
+                      >
+                        <span>设置登录密码</span>
+                        <span className="text-xs font-normal text-[var(--ink-muted)]">至少 12 位</span>
+                      </label>
+                      <div className="relative">
+                        <Input
+                          id="activate-password"
+                          type={showActPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          disabled={isBusy}
+                          value={actPassword}
+                          onChange={(e) => {
+                            setActPassword(e.target.value);
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          placeholder="请设置不少于 12 位的密码"
+                          className={`${SWISS_INPUT_CLS} pr-10`}
+                        />
+                        <button
+                          type="button"
+                          aria-label={showActPassword ? '隐藏激活密码' : '显示激活密码'}
+                          onClick={() => setShowActPassword((v) => !v)}
+                          className="absolute right-1.5 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                        >
+                          {showActPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        className="mb-1.5 block text-[13px] font-medium text-[var(--ink-primary)]"
+                        htmlFor="activate-confirm-password"
+                      >
+                        确认密码
+                      </label>
+                      <Input
+                        id="activate-confirm-password"
+                        type={showActPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        disabled={isBusy}
+                        value={actConfirmPassword}
+                        onChange={(e) => {
+                          setActConfirmPassword(e.target.value);
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        placeholder="请再次输入密码"
+                        className={SWISS_INPUT_CLS}
+                      />
+                    </div>
+
+                    <div className="pt-1.5">
+                      <Button
+                        type="submit"
+                        variant="brand"
+                        size="lg"
+                        className="h-11 w-full rounded-[4px] text-sm font-medium md:h-10"
+                        loading={activateMutation.isPending}
+                        disabled={isBusy}
+                      >
+                        设密并激活进入作业中心
+                      </Button>
+                    </div>
+                  </form>
                 </motion.div>
               ) : (
                 <motion.div
@@ -518,7 +763,9 @@ export function LoginPage() {
           className="swiss-rule-x pointer-events-none absolute inset-x-0 top-0 h-px bg-[var(--border-default)]"
         />
         <span className="truncate">{brand.name} · 教学与错题工作台</span>
-        <span className="font-mono-data shrink-0">{mode === 'login' ? '01 / 账号入口' : '02 / 学生注册'}</span>
+        <span className="font-mono-data shrink-0">
+          {mode === 'login' ? '01 / 账号入口' : mode === 'activate' ? '03 / 账号激活' : '02 / 学生注册'}
+        </span>
       </footer>
     </div>
   );

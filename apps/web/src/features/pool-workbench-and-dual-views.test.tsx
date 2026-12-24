@@ -362,21 +362,38 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       paper: assembledPaper,
       questions: sampleCompositePaperDetail.questions,
     });
-    mockApi.getPaper.mockResolvedValue(sampleCompositePaperDetail);
+    let liveCompositePaper = structuredClone(sampleCompositePaperDetail);
+    mockApi.getPaper.mockImplementation(async () => structuredClone(liveCompositePaper));
     mockApi.updatePaperQuestion.mockImplementation(async (qid: string, body: Record<string, unknown>) => {
-      const orig = sampleCompositePaperDetail.questions.find((q) => q.id === qid) ?? sampleCompositePaperDetail.questions[0];
-      return { ...orig, ...body };
+      const idx = liveCompositePaper.questions.findIndex((q) => q.id === qid);
+      const orig = idx >= 0 ? liveCompositePaper.questions[idx] : liveCompositePaper.questions[0];
+      const next = { ...orig, ...body };
+      if (idx >= 0) {
+        liveCompositePaper = {
+          ...liveCompositePaper,
+          questions: liveCompositePaper.questions.map((q) => (q.id === qid ? next : q)),
+        };
+      }
+      return next;
     });
     mockApi.updatePoolQuestion.mockResolvedValue({
       question: { ...samplePoolGeometry, id: 'pool-q-21-fork' },
       forked: true,
       sourceQuestionId: 'pool-q-21',
     });
-    mockApi.redrawPaperQuestionFigure.mockResolvedValue({
-      ...sampleCompositePaperDetail.questions[0],
-      figureSvg: redrawnSvg,
-      figureKind: 'geometry',
-      figureMode: 'svg',
+    mockApi.redrawPaperQuestionFigure.mockImplementation(async (_paperId: string, qid: string) => {
+      const orig = liveCompositePaper.questions.find((q) => q.id === qid) ?? liveCompositePaper.questions[0];
+      const next = {
+        ...orig,
+        figureSvg: redrawnSvg,
+        figureKind: 'geometry' as const,
+        figureMode: 'svg' as const,
+      };
+      liveCompositePaper = {
+        ...liveCompositePaper,
+        questions: liveCompositePaper.questions.map((q) => (q.id === qid ? next : q)),
+      };
+      return next;
     });
   });
 
@@ -858,7 +875,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(await save(3)).toMatchObject({ figureSvg: null, figureCaption: null });
   });
 
-  it('PaperEditorPage：支持复合小问自动汇总分值、AI 拟答保存即确认、图形选项无空壳、AI 矢量重绘与独立变式题分支', async () => {
+  it('PaperEditorPage：支持复合小问自动汇总分值、AI 拟答显式确认、图形选项无空壳、AI 矢量重绘与独立变式题分支', async () => {
     renderWithProviders(
       <Routes>
         <Route path="/papers/:paperId" element={<PaperEditorPage />} />
@@ -868,25 +885,37 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
 
     // 左侧大纲展示复合题的 2 问与 (1)/(2) 锚点
     expect(await screen.findByText('2问')).toBeInTheDocument();
-    expect(screen.getByText('AI 拟答 · 保存即确认')).toBeInTheDocument();
+    expect(screen.getByText('AI 拟答 · 待确认')).toBeInTheDocument();
 
     // 修改第 (2) 问分值 3 -> 5，母题总分自动变为 8
     const part2ScoreInput = screen.getByLabelText('小问 (2) 分值');
     fireEvent.change(part2ScoreInput, { target: { value: '5' } });
     expect(screen.getByLabelText(/母题总分/)).toHaveValue('8');
 
-    // 保存本题：提交 parts[]、maxScore: 8 与 answerSource: 'teacher'
+    // 普通保存本题：仅提交脏字段 parts[]、maxScore: 8 与 expectedUpdatedAt，不静默把 AI 拟答改成 teacher
     fireEvent.click(screen.getByRole('button', { name: '保存本题' }));
     await waitFor(() => {
       expect(mockApi.updatePaperQuestion).toHaveBeenCalledWith(
         'pq-21',
         expect.objectContaining({
           maxScore: 8,
-          answerSource: 'teacher',
           parts: expect.arrayContaining([
             expect.objectContaining({ partNo: '(1)', maxScore: 3 }),
             expect.objectContaining({ partNo: '(2)', maxScore: 5 }),
           ]),
+        }),
+      );
+    });
+    expect(mockApi.updatePaperQuestion.mock.calls.at(-1)?.[1]).not.toHaveProperty('answerSource');
+
+    // 显式点击「确认参考答案」后才将 answerSource 置为 teacher
+    fireEvent.click(screen.getByRole('button', { name: /确认参考答案/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /确认设为教师审定答案/ }));
+    await waitFor(() => {
+      expect(mockApi.updatePaperQuestion).toHaveBeenCalledWith(
+        'pq-21',
+        expect.objectContaining({
+          answerSource: 'teacher',
         }),
       );
     });
@@ -913,10 +942,8 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       expect(mockApi.updatePaperQuestion).toHaveBeenCalledWith(
         'pq-2',
         expect.objectContaining({
-          optionLayout: 'in_stem_figure',
-          optionsJson: [],
-          structuredOptions: [],
           answerLatex: 'B',
+          answerSource: 'teacher',
         }),
       );
     });

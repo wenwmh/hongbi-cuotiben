@@ -459,10 +459,12 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
       );
     });
 
-    // 2. 连通性测试
+    // 2. 连通性测试（附带 verifyVision: true 视觉验证）
     const testBtns = screen.getAllByRole('button', { name: '连通测试' });
     fireEvent.click(testBtns[0]);
-    await waitFor(() => expect(mockApi.testProvider).toHaveBeenCalledWith('eng-shared-1'));
+    await waitFor(() =>
+      expect(mockApi.testProvider).toHaveBeenCalledWith('eng-shared-1', { verifyVision: true }),
+    );
     expect(await screen.findByText(/连通正常/)).toBeInTheDocument();
 
     // 3. 一键切换全校共享
