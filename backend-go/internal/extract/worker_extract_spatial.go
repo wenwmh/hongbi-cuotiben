@@ -12,7 +12,11 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 )
 
-func (w *ExtractPaperWorker) persistDocumentPagesOnly(ctx context.Context, paperID string, pages []renderedPageAsset) error {
+func (w *ExtractPaperWorker) persistDocumentPagesOnlyForRun(
+	ctx context.Context,
+	paperID, runID, procToken string,
+	pages []renderedPageAsset,
+) error {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
@@ -20,8 +24,15 @@ func (w *ExtractPaperWorker) persistDocumentPagesOnly(ctx context.Context, paper
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	qtx := sqlcgen.New(tx)
 	live, err := qtx.LockPaperByID(ctx, paperID)
-	if err != nil || live.Status != "extracting" {
+	if err != nil {
 		return err
+	}
+	owned, oerr := checkPaperRunOwnershipTx(ctx, tx, live.ID, runID, procToken)
+	if oerr != nil {
+		return oerr
+	}
+	if !owned {
+		return errExtractRunSuperseded
 	}
 	if _, err := upsertPaperDocPagesTx(ctx, qtx, paperID, pages, nextMonotonicTime(live.UpdatedAt)); err != nil {
 		return err

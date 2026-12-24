@@ -11,30 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
-
-type resolveRecheckReq struct {
-	Choice            string          `json:"choice"`
-	ExpectedUpdatedAt *string         `json:"expectedUpdatedAt"`
-	Score             *float64        `json:"score"`
-	Verdict           *string         `json:"verdict"`
-	Comment           *string         `json:"comment"`
-	ErrorTag          json.RawMessage `json:"errorTag"`
-}
-
-func normalizeRecheckChoice(raw string) (string, bool) {
-	switch strings.TrimSpace(raw) {
-	case "primary", "keep_primary":
-		return "primary", true
-	case "recheck", "adopt_recheck":
-		return "recheck", true
-	case "custom":
-		return "custom", true
-	default:
-		return "", false
-	}
-}
 
 func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireTeacher(r)
@@ -167,6 +146,11 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 			}
 		}
 		slot := matchingSlotInfo(live.QuestionID, rawSlot)
+		liveParts := parsePartResults(live.PartResults)
+		var stdParts []grader.StandardPartItem
+		if slot != nil {
+			stdParts = parseStandardParts(slot.Parts)
+		}
 
 		nextRow := live
 		nextRow.UpdatedAt = ts
@@ -174,6 +158,12 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		case "primary":
 			if live.Score == nil || live.Verdict == "review" {
 				return rcOut{}, errBadRequest("主审尚未给出有效得分与明确判定，无法直接采纳主审，请手动输入得分或采纳复核")
+			}
+			if inv := grader.ValidateScoreVerdictInvariant(live.Verdict, live.Score, live.MaxScore); inv != nil {
+				return rcOut{}, errConflict("主审判定与分值矛盾，无法直接采纳：" + inv.Message)
+			}
+			if _, pErr := validateCompositePartAdoption(live.Verdict, live.Score, live.MaxScore, liveParts, liveParts, stdParts); pErr != nil {
+				return rcOut{}, pErr
 			}
 			rc.Status = "adopted_primary"
 			rc.ResolvedAt = &tsStr
@@ -192,6 +182,20 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 				v = "correct"
 			} else if sc == 0 {
 				v = "wrong"
+			}
+			if inv := grader.ValidateScoreVerdictInvariant(v, &sc, live.MaxScore); inv != nil {
+				return rcOut{}, errBadRequest("判定与分值矛盾：" + inv.Message)
+			}
+			candParts := liveParts
+			if req.PartResults != nil {
+				candParts = *req.PartResults
+			}
+			normParts, pErr := validateCompositePartAdoption(v, &sc, live.MaxScore, candParts, liveParts, stdParts)
+			if pErr != nil {
+				return rcOut{}, pErr
+			}
+			if len(normParts) > 0 {
+				nextRow.PartResults = mustJSON(normParts)
 			}
 			rc.Status = "adopted_primary"
 			rc.ResolvedAt = &tsStr
@@ -216,24 +220,17 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 			if math.Round(rc.MaxScore*100) != math.Round(live.MaxScore*100) {
 				return rcOut{}, errConflict("本题满分已变更，旧复核建议已失效，请重新批改或手动核对")
 			}
-			if (rc.Score == nil) != (rc.Verdict == "review") {
+			if inv := grader.ValidateScoreVerdictInvariant(rc.Verdict, rc.Score, live.MaxScore); inv != nil {
 				return rcOut{}, errConflict("复核结果判定与分值矛盾，请直接手动核对打分")
 			}
 			if rc.Score != nil {
 				sc := *rc.Score
-				switch rc.Verdict {
-				case "correct":
-					if math.Abs(sc-live.MaxScore) >= 1e-9 {
-						return rcOut{}, errConflict("复核结果判定与分值矛盾，请直接手动核对打分")
-					}
-				case "wrong", "blank":
-					if sc != 0 {
-						return rcOut{}, errConflict("复核结果判定与分值矛盾，请直接手动核对打分")
-					}
-				case "partial":
-					if !(live.MaxScore > 0 && sc > 0 && sc < live.MaxScore) {
-						return rcOut{}, errConflict("复核结果判定与分值矛盾，请直接手动核对打分")
-					}
+				normParts, pErr := validateCompositePartAdoption(rc.Verdict, rc.Score, live.MaxScore, rc.PartResults, liveParts, stdParts)
+				if pErr != nil {
+					return rcOut{}, pErr
+				}
+				if len(normParts) > 0 {
+					nextRow.PartResults = mustJSON(normParts)
 				}
 				adoptSteps := isRecheckRubricCompatibleTx(r.Context(), qtx, liveBatch, live, slot, rc)
 				rc.Status = "adopted_recheck"
@@ -378,6 +375,8 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 	}
 	s.cleanupRetiredAssets(bg, append(out.retiredFigs, relUndo.Figures...), append(out.retiredCorrs, relUndo.Corrections...), slices, owners)
 	w.Header().Set("X-Undo-Token", undoToken)
-	s.bridge.WriteJSON(w, http.StatusOK, toQuestionResultView(out.row))
+	view := toQuestionResultView(out.row)
+	enrichQuestionResultView(r.Context(), s.pool, &view)
+	s.bridge.WriteJSON(w, http.StatusOK, view)
 	return nil
 }

@@ -28,11 +28,17 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 	tools []agent.ToolDef,
 	execTool agent.ToolExecutor,
 	procToken string,
-) (map[string]recheckEntry, map[string][]*AIMeta) {
+) (map[string]recheckEntry, map[string][]*AIMeta, map[string]RecheckAuditRecord) {
 	byNorm := make(map[string]recheckEntry)
 	metasByNorm := make(map[string][]*AIMeta)
+	auditByNorm := make(map[string]RecheckAuditRecord, len(preRows))
 	if batch.RecheckMode != "smart" || len(preRows) == 0 {
-		return byNorm, metasByNorm
+		for _, r := range preRows {
+			auditByNorm[NormalizeQuestionNo(r.QuestionNo)] = RecheckAuditRecord{
+				Status: RecheckAuditNotRequested, Reason: "recheck_mode_off",
+			}
+		}
+		return byNorm, metasByNorm, auditByNorm
 	}
 	stdMap := make(map[string]*StandardItem, len(standards))
 	for i := range standards {
@@ -40,18 +46,47 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 	}
 	var eligible []GradedQuestion
 	for _, r := range preRows {
-		if !r.HasIncompletePages && !IsUnlocatedMissedResult(r.AIMeta, false, r.AnchorY, r.Score, r.Verdict, r.Pages, r.Comment) {
-			eligible = append(eligible, r)
+		k := NormalizeQuestionNo(r.QuestionNo)
+		if r.HasIncompletePages {
+			auditByNorm[k] = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "incomplete_pages"}
+			continue
 		}
+		if IsUnlocatedMissedResult(r.AIMeta, false, r.AnchorY, r.Score, r.Verdict, r.Pages, r.Comment) {
+			auditByNorm[k] = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "unlocated_missed"}
+			continue
+		}
+		if !ShouldAdversarialRecheck(r, stdMap[k]) {
+			auditByNorm[k] = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "low_risk_not_selected"}
+			continue
+		}
+		eligible = append(eligible, r)
 	}
 	targets := SelectRecheckCandidates(eligible, stdMap, MaxRecheckPerSubmission)
+	selectedSet := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		selectedSet[NormalizeQuestionNo(t.Row.QuestionNo)] = true
+	}
+	for _, r := range eligible {
+		k := NormalizeQuestionNo(r.QuestionNo)
+		if !selectedSet[k] {
+			auditByNorm[k] = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "budget_exceeded"}
+		}
+	}
 	if len(targets) == 0 {
-		return byNorm, metasByNorm
+		return byNorm, metasByNorm, auditByNorm
 	}
 	q := sqlcgen.New(w.Deps.Pool)
 	rcCfg, err := ResolveModelConfig(ctx, q, w.Deps.Box, batch.OwnerID, derefStr(batch.ProviderID), "recheck", true)
 	if err != nil {
-		return byNorm, metasByNorm
+		reason := SanitizeRecheckErrorReason(err)
+		status := RecheckAuditFailed
+		if reason == "provider_unavailable" {
+			status = RecheckAuditSkipped
+		}
+		for _, t := range targets {
+			auditByNorm[NormalizeQuestionNo(t.Row.QuestionNo)] = RecheckAuditRecord{Status: status, Reason: reason}
+		}
+		return byNorm, metasByNorm, auditByNorm
 	}
 	rcAsk := w.Deps.RecheckAskOverride
 	if rcAsk == nil {
@@ -83,38 +118,53 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 				}
 				sig := standardSignature(paperIDForSig, std)
 				qPages := loadRecheckPages(ctx, w.Deps, sub, row, batch.HighRes)
-				if len(qPages) > 0 {
-					rc, rcErr := RecheckSingleQuestion(ctx, RecheckQuestionInput{
-						Engine: w.Deps.Engine, Ask: rcAsk, Config: *rcCfg, ModelName: rcCfg.Model,
-						Pages: qPages, References: refImages, QuestionNo: row.QuestionNo,
-						ExpectedMaxScore: row.MaxScore, Standard: std,
-						Primary: RecheckPrimarySummary{
-							QuestionNo: row.QuestionNo, Verdict: row.Verdict, Score: row.Score,
-							MaxScore: row.MaxScore, Status: row.Status, StudentAnswerLatex: row.StudentAnswerLatex,
-							StudentSteps: row.StudentSteps, StepScores: row.StepScores, ErrorTag: row.ErrorTag, Comment: row.Comment,
-						},
-						TemplateBody: promptBody, Instructions: batch.Instructions, ReferenceText: batch.ReferenceText,
-						Tools: tools, ExecuteTool: execTool,
-						OnMeta: func(m *AIMeta) {
-							if m != nil {
-								mu.Lock()
-								metasByNorm[k] = append(metasByNorm[k], m)
-								mu.Unlock()
-							}
-						},
-					})
-					if rcErr == nil && rc != nil {
-						mu.Lock()
-						byNorm[k] = recheckEntry{Recheck: rc, StdSig: sig}
-						mu.Unlock()
+				if len(qPages) == 0 {
+					mu.Lock()
+					auditByNorm[k] = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "pages_unavailable"}
+					mu.Unlock()
+					completed.Add(1)
+					continue
+				}
+				rc, rcErr := RecheckSingleQuestion(ctx, RecheckQuestionInput{
+					Engine: w.Deps.Engine, Ask: rcAsk, Config: *rcCfg, ModelName: rcCfg.Model,
+					Pages: qPages, References: refImages, QuestionNo: row.QuestionNo,
+					ExpectedMaxScore: row.MaxScore, Standard: std,
+					Primary: RecheckPrimarySummary{
+						QuestionNo: row.QuestionNo, Verdict: row.Verdict, Score: row.Score,
+						MaxScore: row.MaxScore, Status: row.Status, StudentAnswerLatex: row.StudentAnswerLatex,
+						StudentSteps: row.StudentSteps, StepScores: row.StepScores, PartResults: row.PartResults,
+						ErrorTag: row.ErrorTag, Comment: row.Comment,
+					},
+					TemplateBody: promptBody, Instructions: batch.Instructions, ReferenceText: batch.ReferenceText,
+					Tools: tools, ExecuteTool: execTool,
+					OnMeta: func(m *AIMeta) {
+						if m != nil {
+							mu.Lock()
+							metasByNorm[k] = append(metasByNorm[k], m)
+							mu.Unlock()
+						}
+					},
+				})
+				mu.Lock()
+				if rcErr != nil || rc == nil {
+					auditByNorm[k] = RecheckAuditRecord{
+						Status: RecheckAuditFailed, Reason: SanitizeRecheckErrorReason(rcErr),
+					}
+				} else {
+					byNorm[k] = recheckEntry{Recheck: rc, StdSig: sig}
+					if rc.Agreed {
+						auditByNorm[k] = RecheckAuditRecord{Status: RecheckAuditAgreed, Reason: ""}
+					} else {
+						auditByNorm[k] = RecheckAuditRecord{Status: RecheckAuditDisagreed, Reason: rc.AuditReason}
 					}
 				}
+				mu.Unlock()
 				completed.Add(1)
 			}
 		}()
 	}
 	wg.Wait()
-	return byNorm, metasByNorm
+	return byNorm, metasByNorm, auditByNorm
 }
 
 func loadRecheckPages(ctx context.Context, deps *WorkerDeps, sub sqlcgen.UpdateSubmissionStateRow, row GradedQuestion, highRes bool) []agent.PageImage {

@@ -199,16 +199,17 @@ func ComposeSolveAnchorPrompt(templateBody, instructions string) string {
 
 // RecheckPrimarySummary is the primary grading summary embedded in Layer 3 of ComposeRecheckPrompt.
 type RecheckPrimarySummary struct {
-	QuestionNo         string          `json:"questionNo"`
-	Verdict            string          `json:"verdict"`
-	Score              *float64        `json:"score"`
-	MaxScore           float64         `json:"maxScore"`
-	Status             string          `json:"status"`
-	StudentAnswerLatex string          `json:"studentAnswerLatex"`
-	StudentSteps       []string        `json:"studentSteps,omitempty"`
-	StepScores         []StepScoreItem `json:"stepScores,omitempty"`
-	ErrorTag           *string         `json:"errorTag,omitempty"`
-	Comment            string          `json:"comment"`
+	QuestionNo         string             `json:"questionNo"`
+	Verdict            string             `json:"verdict"`
+	Score              *float64           `json:"score"`
+	MaxScore           float64            `json:"maxScore"`
+	Status             string             `json:"status"`
+	StudentAnswerLatex string             `json:"studentAnswerLatex"`
+	StudentSteps       []string           `json:"studentSteps,omitempty"`
+	StepScores         []StepScoreItem    `json:"stepScores,omitempty"`
+	PartResults        []GradedPartResult `json:"partResults,omitempty"`
+	ErrorTag           *string            `json:"errorTag,omitempty"`
+	Comment            string             `json:"comment"`
 }
 
 // ComposeRecheckPrompt constructs the 3-layer adversarial critic prompt matching packages/pi-grader/src/recheck.ts.

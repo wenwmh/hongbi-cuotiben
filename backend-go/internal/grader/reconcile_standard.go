@@ -34,6 +34,7 @@ func CheckStandard(row GradedQuestion, q *StandardItem) GradedQuestion {
 	if q != nil && len(q.Parts) > 0 {
 		next = checkCompositeParts(next, q)
 	}
+	next = EnforceGradedQuestionInvariants(next)
 	return next
 }
 

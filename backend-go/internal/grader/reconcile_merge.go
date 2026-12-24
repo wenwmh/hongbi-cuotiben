@@ -318,7 +318,7 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 	if len(mergedParts) > len(chosen.PartResults) {
 		allScored, sum := true, 0.0
 		for _, p := range mergedParts {
-			if p.Score == nil {
+			if p.Score == nil || p.Verdict == "review" {
 				allScored = false
 				break
 			}
@@ -329,6 +329,9 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 			sc := math.Min(chosen.MaxScore, sum)
 			chosen.Score = &sc
 			chosen.Verdict = aggregatePartVerdict(mergedParts, sc, chosen.MaxScore)
+		} else if !allScored {
+			chosen.Score = nil
+			chosen.Verdict = "review"
 		}
 	}
 	chosen.Pages, chosen.AnswerRegions, chosen.Status = finalPages, mergedRegions, "needs_review"

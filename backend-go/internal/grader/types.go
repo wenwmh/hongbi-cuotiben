@@ -103,19 +103,21 @@ type AIMeta struct {
 
 // QuestionRecheck matches @hongbi/schema questionRecheck (z.strictObject).
 type QuestionRecheck struct {
-	Status     string          `json:"status"` // "agreed" | "pending" | "kept_primary" | "adopted_recheck"
-	Model      string          `json:"model"`
-	Agreed     bool            `json:"agreed"`
-	Verdict    string          `json:"verdict"`
-	Score      *float64        `json:"score"`
-	MaxScore   float64         `json:"maxScore"`
-	StepScores []StepScoreItem `json:"stepScores"`
-	ErrorTag   *string         `json:"errorTag"`
-	Issues     []string        `json:"issues"`
-	Comment    string          `json:"comment"`
-	AIMeta     *AIMeta         `json:"aiMeta"`
-	CheckedAt  string          `json:"checkedAt"`
-	ResolvedAt *string         `json:"resolvedAt"`
+	Status      string             `json:"status"` // "agreed" | "pending" | "kept_primary" | "adopted_recheck"
+	Model       string             `json:"model"`
+	Agreed      bool               `json:"agreed"`
+	Verdict     string             `json:"verdict"`
+	Score       *float64           `json:"score"`
+	MaxScore    float64            `json:"maxScore"`
+	StepScores  []StepScoreItem    `json:"stepScores"`
+	PartResults []GradedPartResult `json:"partResults,omitempty"`
+	ErrorTag    *string            `json:"errorTag"`
+	Issues      []string           `json:"issues"`
+	Comment     string             `json:"comment"`
+	AIMeta      *AIMeta            `json:"aiMeta"`
+	CheckedAt   string             `json:"checkedAt"`
+	ResolvedAt  *string            `json:"resolvedAt"`
+	AuditReason string             `json:"-"`
 }
 
 // GradedQuestion is the in-memory graded result matching packages/pi-grader/src/grading.ts GradedQuestion.

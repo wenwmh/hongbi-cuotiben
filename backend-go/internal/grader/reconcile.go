@@ -54,8 +54,9 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 	}
 	allScored, rawSum, anyRev := true, 0.0, false
 	for _, pr := range partResults {
-		if pr.Score == nil {
+		if pr.Score == nil || pr.Verdict == "review" {
 			allScored = false
+			anyRev = true
 		} else {
 			rawSum += *pr.Score
 		}
@@ -68,7 +69,7 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 	rawSum = RoundScore2(rawSum)
 	var finalScore *float64
 	finalVerdict := "review"
-	if len(missing) == 0 && allScored {
+	if len(missing) == 0 && allScored && !anyRev {
 		finalScore = floatPtr(rawSum)
 		finalVerdict = aggregatePartVerdict(partResults, rawSum, std.MaxScore)
 	}
@@ -120,9 +121,15 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 }
 
 func AlignCompositeAndFlatGrades(merged map[string]GradedQuestion, standards []StandardItem) map[string]GradedQuestion {
+	aligned, _ := alignCompositeAndFlatGradesWithAudit(merged, standards)
+	return aligned
+}
+
+func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, standards []StandardItem) (map[string]GradedQuestion, []GradingAnomaly) {
 	if len(standards) == 0 || len(merged) == 0 {
-		return merged
+		return merged, nil
 	}
+	var anomalies []GradingAnomaly
 	working := make(map[string]GradedQuestion, len(merged))
 	for k, v := range merged {
 		working[k] = v
@@ -131,15 +138,12 @@ func AlignCompositeAndFlatGrades(merged map[string]GradedQuestion, standards []S
 		if len(std.Parts) == 0 {
 			continue
 		}
-		hasDirect := false
-		for _, row := range working {
+		var directKey string
+		for k, row := range working {
 			if MatchStandard(row.QuestionNo, []StandardItem{std}) != nil {
-				hasDirect = true
+				directKey = k
 				break
 			}
-		}
-		if hasDirect {
-			continue
 		}
 		var childKeys []string
 		var childRows []GradedQuestion
@@ -152,6 +156,28 @@ func AlignCompositeAndFlatGrades(merged map[string]GradedQuestion, standards []S
 				childKeys = append(childKeys, k)
 				childRows = append(childRows, row)
 			}
+		}
+		if directKey != "" {
+			if len(childRows) > 0 {
+				sort.Strings(childKeys)
+				droppedNos := make([]string, 0, len(childKeys))
+				for _, ck := range childKeys {
+					cr := working[ck]
+					droppedNos = append(droppedNos, cr.QuestionNo)
+					anomalies = append(anomalies, GradingAnomaly{
+						Kind: "composite_flat_mixed", QuestionNo: cr.QuestionNo,
+						Score: cr.Score, MaxScore: cr.MaxScore, Verdict: cr.Verdict,
+						Detail: fmt.Sprintf("模型同时返回母题 %s 与扁平小问 %s，已拦截小问重复计分", std.No, cr.QuestionNo),
+					})
+					delete(working, ck)
+				}
+				parent := working[directKey]
+				parent.Status = "needs_review"
+				note := fmt.Sprintf("检测到模型同时返回母题与扁平小问（%s），已拦截重复小问计分，请人工核对", strings.Join(droppedNos, "、"))
+				parent.Comment = joinNonEmptyLines(parent.Comment, note)
+				working[directKey] = parent
+			}
+			continue
 		}
 		if len(childRows) > 0 {
 			for _, k := range childKeys {
@@ -170,6 +196,7 @@ func AlignCompositeAndFlatGrades(merged map[string]GradedQuestion, standards []S
 	for k := range working {
 		keys = append(keys, k)
 	}
+	sort.Strings(keys)
 	for _, k := range keys {
 		row, ok := working[k]
 		if !ok || len(row.PartResults) == 0 || MatchStandard(row.QuestionNo, standards) != nil {
@@ -216,15 +243,39 @@ func AlignCompositeAndFlatGrades(merged map[string]GradedQuestion, standards []S
 			}
 		}
 	}
-	return working
+	return working, anomalies
 }
 
 // ReconcileGrades aligns composite/flat rows, enforces standards, adds missed questions, and applies 2D guardrails.
+// When standards is non-empty, unknown/extra question numbers outside the standard whitelist are rejected (#98).
 func ReconcileGrades(merged map[string]GradedQuestion, standards []StandardItem) []GradedQuestion {
-	aligned := AlignCompositeAndFlatGrades(merged, standards)
+	rows, _ := ReconcileGradesWithAudit(merged, standards, len(standards) > 0)
+	return rows
+}
+
+// ReconcileGradesWithAudit reconciles graded rows against standards and returns auditable anomalies (#98).
+// When strictFormal is true and standards is non-empty, ONLY questions matching standards are admitted to scoring.
+func ReconcileGradesWithAudit(merged map[string]GradedQuestion, standards []StandardItem, strictFormal bool) ([]GradedQuestion, []GradingAnomaly) {
+	aligned, anomalies := alignCompositeAndFlatGradesWithAudit(merged, standards)
+	alignedKeys := make([]string, 0, len(aligned))
+	for k := range aligned {
+		alignedKeys = append(alignedKeys, k)
+	}
+	sort.Slice(alignedKeys, func(i, j int) bool {
+		return CompareQuestionNos(aligned[alignedKeys[i]].QuestionNo, aligned[alignedKeys[j]].QuestionNo) < 0
+	})
 	normMerged := make(map[string]GradedQuestion, len(aligned))
-	for _, row := range aligned {
+	for _, ak := range alignedKeys {
+		row := aligned[ak]
 		std := MatchStandard(row.QuestionNo, standards)
+		if strictFormal && len(standards) > 0 && std == nil {
+			anomalies = append(anomalies, GradingAnomaly{
+				Kind: "unknown_question_no", QuestionNo: row.QuestionNo,
+				Score: row.Score, MaxScore: row.MaxScore, Verdict: row.Verdict,
+				Detail: fmt.Sprintf("正式试卷标准题单不存在题号「%s」，已拒绝计入总分与错题池", row.QuestionNo),
+			})
+			continue
+		}
 		canonNo := row.QuestionNo
 		if std != nil {
 			canonNo = std.No
@@ -232,6 +283,13 @@ func ReconcileGrades(merged map[string]GradedQuestion, standards []StandardItem)
 		}
 		key := NormalizeQuestionNo(canonNo)
 		if ex, ok := normMerged[key]; ok {
+			if strictFormal && len(standards) > 0 {
+				anomalies = append(anomalies, GradingAnomaly{
+					Kind: "duplicate_question_no", QuestionNo: row.QuestionNo,
+					Score: row.Score, MaxScore: row.MaxScore, Verdict: row.Verdict,
+					Detail: fmt.Sprintf("正式试卷题号「%s」存在重复输出，已归并并转人工复核", canonNo),
+				})
+			}
 			normMerged[key] = MergeDuplicateQuestion(ex, row)
 		} else {
 			normMerged[key] = row
@@ -263,7 +321,7 @@ func ReconcileGrades(merged map[string]GradedQuestion, standards []StandardItem)
 			StudentSteps: []string{}, StepScores: []StepScoreItem{},
 		})
 	}
-	return ApplyAnswerRegionGuardrails(rows)
+	return ApplyAnswerRegionGuardrails(rows), anomalies
 }
 
 func GradeSubmission(ctx context.Context, input GradingInput) ([]GradedQuestion, error) {

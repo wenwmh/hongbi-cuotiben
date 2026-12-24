@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
@@ -176,7 +177,11 @@ func (s *Service) handleRunPaper(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return sqlcgen.Paper{}, err
 		}
-		if err := s.enqueueExtractPaperTx(r.Context(), tx, sRow.ID, sRow.OwnerID); err != nil {
+		runID := uuid.NewString()
+		if _, err := tx.Exec(r.Context(), `UPDATE papers SET extract_run_id = $2, extract_token = NULL WHERE id = $1`, sRow.ID, runID); err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if err := s.enqueueExtractPaperTx(r.Context(), tx, sRow.ID, sRow.OwnerID, runID); err != nil {
 			return sqlcgen.Paper{}, err
 		}
 		if err := publishPaperEventTx(r.Context(), tx, sRow); err != nil {

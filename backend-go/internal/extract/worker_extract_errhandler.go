@@ -11,7 +11,6 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 )
 
@@ -68,15 +67,11 @@ func (h *ExtractErrorHandler) markExtractPaperFailed(job *rivertype.JobRow, errM
 	if err := json.Unmarshal(job.EncodedArgs, &args); err != nil || args.PaperID == "" {
 		return
 	}
+	runID := parseExtractJobRunID(job.EncodedArgs)
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	q := sqlcgen.New(h.pool)
-	failed, err := q.FailPaperIfExtracting(cleanupCtx, sqlcgen.FailPaperIfExtractingParams{
-		ID:        args.PaperID,
-		Error:     &errMsg,
-		UpdatedAt: nextMonotonicTime(),
-	})
-	if err != nil {
+	failed, owned, err := failPaperForRun(cleanupCtx, h.pool, args.PaperID, runID, "", errMsg)
+	if err != nil || !owned || failed == nil {
 		return
 	}
 	if perr := PublishPaperEvent(cleanupCtx, h.pool, PaperEventPayload{

@@ -348,12 +348,21 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 		diagSpec := clampDiagramSpec(rq.DiagramSpec)
 		normText := agent.NormalizeLatexForSearch(strings.Join(allText, " "), kps)
 
+		var evidencePages []int
+		if stemPage != nil {
+			evidencePages = []int{*stemPage}
+		} else if len(windowPages) > 0 {
+			for _, wp := range windowPages {
+				evidencePages = append(evidencePages, wp.Page)
+			}
+		}
+
 		out = append(out, ExtractedQuestionRow{
 			No: no, Kind: normalizeQuestionKind(rq.Kind, len(optsJson)), MaxScore: clampZodScore(score),
 			StemLatex: stem, OptionsJson: optsJson, StructuredOptions: structOpts,
 			OptionLayout: normalizeOptionLayout(rq.OptionLayout), Parts: parts,
 			AnswerLatex: strings.TrimSpace(rq.AnswerLatex), AnalysisLatex: strings.TrimSpace(rq.AnalysisLatex),
-			AnswerSource: ansSrc, FigureKind: figKind, DiagramSpec: diagSpec,
+			AnswerSource: ansSrc, AnswerEvidencePages: evidencePages, FigureKind: figKind, DiagramSpec: diagSpec,
 			FigureSvg: rq.FigureSvg, FigureTikz: rq.FigureTikz, FigureCaption: rq.FigureCaption,
 			FigureMode: figMode, KnowledgePoints: kps, Rubric: rubric, NormalizedText: normText,
 			StemPage: stemPage, FigureBBox: figBBox, FigurePage: figPage, RawReportedFigurePage: rawFigPage,

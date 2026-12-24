@@ -199,6 +199,11 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		if err != nil {
 			return err
 		}
+		if err := persistRecheckAuditTx(ctx, tx, upserted.ID, RecheckAuditRecord{
+			Status: RecheckAuditNotRequested, Reason: "single_regrade",
+		}); err != nil {
+			return err
+		}
 
 		// Sync spatial_regions with the new answer_regions & answer_slice_key so no dangling refs remain!
 		pageSetID := liveSub.ID

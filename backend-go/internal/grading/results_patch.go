@@ -139,6 +139,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		nextRow.AnswerSliceKey = nextSliceKey
 		nextRow.StudentSteps = nextStuSteps
 		nextRow.StepScores = mustJSON(comp.nextSteps)
+		nextRow.PartResults = comp.nextPartResults
 		nextRow.StepScoresOverridden = comp.stepOverridden
 		nextRow.ErrorTag = comp.nextErrTag
 		nextRow.Score = comp.nextScore
@@ -252,6 +253,8 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 	}
 	s.cleanupRetiredAssets(bg, append(out.retiredFigs, relUndo.Figures...), append(out.retiredCorrs, relUndo.Corrections...), slices, owners)
 	w.Header().Set("X-Undo-Token", undoToken)
-	s.bridge.WriteJSON(w, http.StatusOK, toQuestionResultView(out.row))
+	view := toQuestionResultView(out.row)
+	enrichQuestionResultView(r.Context(), s.pool, &view)
+	s.bridge.WriteJSON(w, http.StatusOK, view)
 	return nil
 }

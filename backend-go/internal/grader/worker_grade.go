@@ -180,8 +180,8 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		}
 	}
 
-	preRows := ReconcileGrades(merged, standards)
-	recheckByNorm, recheckMetasByNorm := w.runAdversarialRechecks(
+	preRows, _ := ReconcileGradesWithAudit(merged, standards, startedWithFormal)
+	recheckByNorm, recheckMetasByNorm, recheckAuditByNorm := w.runAdversarialRechecks(
 		ctx, batch, *subAfterRender, preRows, standards, startedWithFormal,
 		promptBody, refImages, tools, execTool, procToken,
 	)
@@ -211,7 +211,8 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		startedWithFormal: startedWithFormal, initPaperID: batch.PaperID,
 		initStandards: standards, merged: merged,
 		recheckByNorm: recheckByNorm, recheckMetasByNorm: recheckMetasByNorm,
-		croppedByNorm: croppedByNorm, sliceKeyByNorm: sliceKeyByNorm,
+		recheckAuditByNorm: recheckAuditByNorm,
+		croppedByNorm:      croppedByNorm, sliceKeyByNorm: sliceKeyByNorm,
 		docPageIDByPage: docPageIDByPage, answerSheetNotice: answerSheetNotice,
 	})
 	if err != nil {

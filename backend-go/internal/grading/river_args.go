@@ -96,6 +96,7 @@ func (IndexVectorsArgs) InsertOpts() river.InsertOpts {
 type ExtractPaperArgs struct {
 	PaperID string `json:"paperId"`
 	OwnerID string `json:"ownerId"`
+	RunID   string `json:"runId,omitempty"`
 }
 
 func (ExtractPaperArgs) Kind() string { return "extract_paper" }
@@ -140,10 +141,11 @@ func (s *Service) enqueueRegradeQuestionTx(
 	return nil
 }
 
-func (s *Service) enqueueExtractPaperTx(ctx context.Context, tx pgx.Tx, paperID, ownerID string) error {
+func (s *Service) enqueueExtractPaperTx(ctx context.Context, tx pgx.Tx, paperID, ownerID, runID string) error {
 	if _, err := s.riverClient.InsertTx(ctx, tx, ExtractPaperArgs{
 		PaperID: paperID,
 		OwnerID: ownerID,
+		RunID:   runID,
 	}, nil); err != nil {
 		return fmt.Errorf("enqueue extract_paper: %w", err)
 	}

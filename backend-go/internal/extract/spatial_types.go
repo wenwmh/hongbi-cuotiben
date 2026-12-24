@@ -64,6 +64,9 @@ type ExtractedQuestionRow struct {
 	AnswerLatex              string
 	AnalysisLatex            string
 	AnswerSource             string
+	AnswerEvidencePages      []int
+	AnswerConflict           bool
+	AnswerConflictNote       string
 	FigureKind               string
 	DiagramSpec              map[string]any
 	FigureSvg                *string

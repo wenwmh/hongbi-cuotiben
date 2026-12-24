@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"golang.org/x/text/unicode/norm"
 )
@@ -16,16 +17,17 @@ type stepScoreUpdateReq struct {
 }
 
 type resultPatchReq struct {
-	Score             *float64            `json:"score"`
-	Verdict           *string             `json:"verdict"`
-	Comment           *string             `json:"comment"`
-	Status            *string             `json:"status"`
-	StepScores        *[]StepScoreItem    `json:"stepScores"`
-	StepScoreUpdate   *stepScoreUpdateReq `json:"stepScoreUpdate"`
-	ExpectedUpdatedAt *string             `json:"expectedUpdatedAt"`
-	ErrorTag          json.RawMessage     `json:"errorTag"`
-	Pages             *[]int              `json:"pages"`
-	StudentSteps      *[]string           `json:"studentSteps"`
+	Score             *float64                   `json:"score"`
+	Verdict           *string                    `json:"verdict"`
+	Comment           *string                    `json:"comment"`
+	Status            *string                    `json:"status"`
+	StepScores        *[]StepScoreItem           `json:"stepScores"`
+	StepScoreUpdate   *stepScoreUpdateReq        `json:"stepScoreUpdate"`
+	PartResults       *[]grader.GradedPartResult `json:"partResults"`
+	ExpectedUpdatedAt *string                    `json:"expectedUpdatedAt"`
+	ErrorTag          json.RawMessage            `json:"errorTag"`
+	Pages             *[]int                     `json:"pages"`
+	StudentSteps      *[]string                  `json:"studentSteps"`
 }
 
 func normStepName(s string) string {
@@ -48,7 +50,7 @@ func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal 
 		return false, nil, errBadRequest("不可同时提交整组与单步步骤分")
 	}
 	hasMut := req.Score != nil || req.Verdict != nil || req.Comment != nil || req.Status != nil ||
-		req.StepScores != nil || req.StepScoreUpdate != nil || hasErrorTag || req.Pages != nil || req.StudentSteps != nil
+		req.StepScores != nil || req.StepScoreUpdate != nil || req.PartResults != nil || hasErrorTag || req.Pages != nil || req.StudentSteps != nil
 	if !hasMut {
 		return false, nil, errBadRequest("请提供至少一项需要修改的字段")
 	}
@@ -122,13 +124,14 @@ func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal 
 }
 
 type computedPatchGrade struct {
-	nextSteps      []StepScoreItem
-	nextScore      *float64
-	stepOverridden bool
-	nextVerdict    string
-	nextStatus     string
-	nextErrTag     *string
-	nextRecheck    []byte
+	nextSteps       []StepScoreItem
+	nextPartResults []byte
+	nextScore       *float64
+	stepOverridden  bool
+	nextVerdict     string
+	nextStatus      string
+	nextErrTag      *string
+	nextRecheck     []byte
 }
 
 func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasErrorTag bool, errorTagVal *string) (computedPatchGrade, error) {
@@ -262,6 +265,49 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 	if nextStatus == "ok" && (nextScore == nil || nextVerdict == "review") {
 		return computedPatchGrade{}, errBadRequest("请先给出有效得分与明确判定后再确认")
 	}
+	if req.Verdict != nil && *req.Verdict == "review" && req.Score == nil && !hasStep {
+		nextScore = nil
+	}
+	nextPartsRaw := live.PartResults
+	liveParts := parsePartResults(live.PartResults)
+	if req.PartResults != nil {
+		if partSum, allPartScored := compositePartScoreSum(*req.PartResults); allPartScored {
+			if !hasScore {
+				sc := partSum
+				nextScore = &sc
+				if req.Verdict == nil {
+					if sc == live.MaxScore {
+						nextVerdict = "correct"
+					} else if sc == 0 {
+						nextVerdict = "wrong"
+					} else {
+						nextVerdict = "partial"
+					}
+				}
+				if req.Status == nil {
+					nextStatus = "ok"
+				}
+			}
+			normParts, pErr := validateCompositePartAdoption(nextVerdict, nextScore, live.MaxScore, *req.PartResults, liveParts, nil)
+			if pErr != nil {
+				return computedPatchGrade{}, pErr
+			}
+			nextPartsRaw = mustJSON(normParts)
+		} else {
+			// Any child part unscored/review forces parent into review/needs_review (#102).
+			nextScore = nil
+			nextVerdict = "review"
+			nextStatus = "needs_review"
+			nextPartsRaw = mustJSON(*req.PartResults)
+		}
+	} else if len(liveParts) > 0 && (hasScore || hasStep || req.Verdict != nil) && nextVerdict != "review" {
+		if _, pErr := validateCompositePartAdoption(nextVerdict, nextScore, live.MaxScore, liveParts, liveParts, nil); pErr != nil {
+			return computedPatchGrade{}, pErr
+		}
+	}
+	if inv := grader.ValidateScoreVerdictInvariant(nextVerdict, nextScore, live.MaxScore); inv != nil {
+		return computedPatchGrade{}, errBadRequest("判定与分值矛盾：" + inv.Message)
+	}
 
 	nextErrTag := live.ErrorTag
 	if nextVerdict == "correct" {
@@ -274,7 +320,7 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 	if !isNullJSON(live.Recheck) {
 		var rc QuestionRecheck
 		if json.Unmarshal(live.Recheck, &rc) == nil {
-			gradeMut := hasScore || hasStep || req.Verdict != nil || req.Status != nil
+			gradeMut := hasScore || hasStep || req.PartResults != nil || req.Verdict != nil || req.Status != nil
 			outcomeDiv := (nextScore == nil) != (live.Score == nil) ||
 				(nextScore != nil && live.Score != nil && *nextScore != *live.Score) ||
 				nextVerdict != live.Verdict
@@ -285,12 +331,13 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 	}
 
 	return computedPatchGrade{
-		nextSteps:      nextSteps,
-		nextScore:      nextScore,
-		stepOverridden: stepOverridden,
-		nextVerdict:    nextVerdict,
-		nextStatus:     nextStatus,
-		nextErrTag:     nextErrTag,
-		nextRecheck:    nextRecheck,
+		nextSteps:       nextSteps,
+		nextPartResults: nextPartsRaw,
+		nextScore:       nextScore,
+		stepOverridden:  stepOverridden,
+		nextVerdict:     nextVerdict,
+		nextStatus:      nextStatus,
+		nextErrTag:      nextErrTag,
+		nextRecheck:     nextRecheck,
 	}, nil
 }

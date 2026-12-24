@@ -20,6 +20,7 @@ type sourceQuestionInfo struct {
 	KnowledgePoints []string
 	NormalizedText  string
 	Rubric          []RubricItem
+	Parts           []byte
 }
 
 func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInfo {
@@ -40,6 +41,7 @@ func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInf
 		KnowledgePoints: parseStringSlice(pq.KnowledgePoints),
 		NormalizedText:  pq.NormalizedText,
 		Rubric:          parseRubricItems(pq.Rubric),
+		Parts:           pq.Parts,
 	}
 }
 
@@ -61,6 +63,7 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 		KnowledgePoints: parseStringSlice(pq.KnowledgePoints),
 		NormalizedText:  pq.NormalizedText,
 		Rubric:          parseRubricItems(pq.Rubric),
+		Parts:           pq.Parts,
 	}
 }
 
@@ -77,6 +80,7 @@ func fromQuestionRow(q sqlcgen.GetQuestionByIDRow) *sourceQuestionInfo {
 		KnowledgePoints: parseStringSlice(q.KnowledgePoints),
 		NormalizedText:  q.NormalizedText,
 		Rubric:          parseRubricItems(q.Rubric),
+		Parts:           q.Parts,
 	}
 }
 

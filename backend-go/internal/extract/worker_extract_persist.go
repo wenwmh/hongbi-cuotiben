@@ -2,9 +2,9 @@ package extract
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
@@ -14,6 +14,7 @@ import (
 func (w *ExtractPaperWorker) persistExtractedPaperTx(
 	ctx context.Context,
 	claimed sqlcgen.Paper,
+	runID, procToken string,
 	pages []renderedPageAsset,
 	rows []ExtractedQuestionRow,
 	crops cropBundle,
@@ -21,7 +22,7 @@ func (w *ExtractPaperWorker) persistExtractedPaperTx(
 	var completed sqlcgen.Paper
 	var count int
 	err := runTxWithLockRetry(nil, ctx, "试卷提取落库超时", func() error {
-		c, n, txErr := w.persistExtractedPaperTxOnce(ctx, claimed, pages, rows, crops)
+		c, n, txErr := w.persistExtractedPaperTxOnce(ctx, claimed, runID, procToken, pages, rows, crops)
 		if txErr != nil {
 			return txErr
 		}
@@ -35,6 +36,7 @@ func (w *ExtractPaperWorker) persistExtractedPaperTx(
 func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	ctx context.Context,
 	claimed sqlcgen.Paper,
+	runID, procToken string,
 	pages []renderedPageAsset,
 	rows []ExtractedQuestionRow,
 	crops cropBundle,
@@ -46,13 +48,17 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	qtx := sqlcgen.New(tx)
 
-	// Stage 1 lock: papers.
+	// Stage 1 lock: papers + strict (extract_run_id, extract_token) ownership check (#103).
 	live, err := qtx.LockPaperByID(ctx, claimed.ID)
 	if err != nil {
 		return sqlcgen.Paper{}, 0, err
 	}
-	if live.Status != "extracting" {
-		return sqlcgen.Paper{}, 0, errors.New("paper is no longer in extracting state")
+	owned, oerr := checkPaperRunOwnershipTx(ctx, tx, live.ID, runID, procToken)
+	if oerr != nil {
+		return sqlcgen.Paper{}, 0, oerr
+	}
+	if !owned {
+		return sqlcgen.Paper{}, 0, errExtractRunSuperseded
 	}
 	stamp := nextMonotonicTime(live.UpdatedAt)
 
@@ -140,11 +146,22 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	savedQuestionIDs := make([]string, 0, len(plansByQID))
 	for _, pl := range plansByQID {
 		row := pl.row
+		rowPoolStatus := poolStatus
+		rowAnalysis := row.AnalysisLatex
+		if row.AnswerConflict {
+			rowPoolStatus = "candidate"
+			if row.AnswerConflictNote != "" && !strings.Contains(rowAnalysis, row.AnswerConflictNote) {
+				if strings.TrimSpace(rowAnalysis) != "" {
+					rowAnalysis += "\n"
+				}
+				rowAnalysis += row.AnswerConflictNote
+			}
+		}
 		savedQ, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
-			ID: pl.resolvedQID, OwnerID: live.OwnerID, PoolStatus: poolStatus, Subject: live.Subject,
+			ID: pl.resolvedQID, OwnerID: live.OwnerID, PoolStatus: rowPoolStatus, Subject: live.Subject,
 			Kind: row.Kind, DefaultMaxScore: row.MaxScore, StemLatex: row.StemLatex,
 			OptionsJson: pl.optsJSONRaw, StructuredOptions: pl.structOptsRaw, OptionLayout: pl.optLayout,
-			Parts: pl.partsRaw, AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex,
+			Parts: pl.partsRaw, AnswerLatex: row.AnswerLatex, AnalysisLatex: rowAnalysis,
 			AnswerSource: row.AnswerSource, FigureKind: row.FigureKind, DiagramSpec: pl.diagSpecRaw,
 			FigureSvg: row.FigureSvg, FigureTikz: row.FigureTikz, FigureCaption: row.FigureCaption,
 			FigureImageKey: pl.stemFigKey, FigureMode: pl.figMode, KnowledgePoints: pl.kpsRaw, Rubric: pl.rubricRaw,
@@ -202,9 +219,7 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 		}
 	}
 
-	completed, err := qtx.CompletePaperExtraction(ctx, sqlcgen.CompletePaperExtractionParams{
-		ID: live.ID, PageCount: int32(len(pages)), ProgressText: "提取完成", UpdatedAt: stamp,
-	})
+	completed, err := completePaperForRunTx(ctx, tx, live.ID, runID, procToken, int32(len(pages)), "提取完成", stamp)
 	if err != nil {
 		return sqlcgen.Paper{}, 0, err
 	}
