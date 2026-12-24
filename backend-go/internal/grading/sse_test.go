@@ -40,12 +40,13 @@ func TestBatchEventHubSingleConnSlowConsumerAndColdStartSSE(t *testing.T) {
 		if i == 5 {
 			st = "done"
 		}
+		pt := "step"
 		payload, _ := json.Marshal(grading.BatchEvent{
 			Type:         "submission",
 			BatchID:      batchID,
 			SubmissionID: subID,
 			Status:       st,
-			ProgressText: "step",
+			ProgressText: &pt,
 		})
 		if _, err := env.pool.Exec(context.Background(), "SELECT pg_notify($1, $2)", grading.NotifyChannelBatchEvents, string(payload)); err != nil {
 			t.Fatalf("pg_notify: %v", err)

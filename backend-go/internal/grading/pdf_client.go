@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"os"
 	"strings"
 	"time"
 )
@@ -136,7 +137,7 @@ func (c *PDFClient) Annotate(
 	return c.postMultipartPDF(ctx, "/pdf/annotate", mw.FormDataContentType(), body.Bytes())
 }
 
-// Merge sends PDF documents via multipart POST /pdf/merge and returns merged PDF bytes.
+// Merge streams PDF documents via io.Pipe multipart POST /pdf/merge and returns merged PDF bytes.
 func (c *PDFClient) Merge(ctx context.Context, docs [][]byte) ([]byte, error) {
 	if c == nil {
 		return nil, errors.New("pdf client not configured")
@@ -151,24 +152,71 @@ func (c *PDFClient) Merge(ctx context.Context, docs [][]byte) ([]byte, error) {
 	if total > pdfMaxResponseBytes {
 		return nil, errConflict("批注 PDF 超出大小限制")
 	}
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	for i, d := range docs {
-		pw, err := mw.CreatePart(textproto.MIMEHeader{
-			"Content-Disposition": {fmt.Sprintf(`form-data; name="files"; filename="doc-%d.pdf"`, i+1)},
-			"Content-Type":        {"application/pdf"},
-		})
-		if err != nil {
-			return nil, err
-		}
-		if _, err := pw.Write(d); err != nil {
-			return nil, err
-		}
+	return c.doMultipartStreamWithRetry(ctx, "/pdf/merge", "application/pdf", pdfMaxResponseBytes, func() (io.ReadCloser, string) {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		ct := mw.FormDataContentType()
+		go func() {
+			for i, d := range docs {
+				part, err := mw.CreatePart(textproto.MIMEHeader{
+					"Content-Disposition": {fmt.Sprintf(`form-data; name="files"; filename="doc-%d.pdf"`, i+1)},
+					"Content-Type":        {"application/pdf"},
+				})
+				if err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+				if _, err := part.Write(d); err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+			}
+			_ = pw.CloseWithError(mw.Close())
+		}()
+		return pr, ct
+	})
+}
+
+// MergeFiles streams on-disk PDF files directly via io.Pipe multipart POST /pdf/merge without
+// buffering all PDFs or the multipart envelope in RAM.
+func (c *PDFClient) MergeFiles(ctx context.Context, paths []string) ([]byte, error) {
+	if c == nil {
+		return nil, errors.New("pdf client not configured")
 	}
-	if err := mw.Close(); err != nil {
-		return nil, err
+	if len(paths) == 0 {
+		return nil, errBadRequest("没有可合并的 PDF 文档")
 	}
-	return c.postMultipartPDF(ctx, "/pdf/merge", mw.FormDataContentType(), body.Bytes())
+	return c.doMultipartStreamWithRetry(ctx, "/pdf/merge", "application/pdf", pdfMaxResponseBytes, func() (io.ReadCloser, string) {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		ct := mw.FormDataContentType()
+		go func() {
+			for i, p := range paths {
+				f, err := os.Open(p)
+				if err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+				part, err := mw.CreatePart(textproto.MIMEHeader{
+					"Content-Disposition": {fmt.Sprintf(`form-data; name="files"; filename="doc-%d.pdf"`, i+1)},
+					"Content-Type":        {"application/pdf"},
+				})
+				if err != nil {
+					_ = f.Close()
+					_ = pw.CloseWithError(err)
+					return
+				}
+				_, cpErr := io.Copy(part, f)
+				_ = f.Close()
+				if cpErr != nil {
+					_ = pw.CloseWithError(cpErr)
+					return
+				}
+			}
+			_ = pw.CloseWithError(mw.Close())
+		}()
+		return pr, ct
+	})
 }
 
 // PageCount queries POST /pdf/info for page_count of a source PDF.
@@ -224,12 +272,25 @@ func (c *PDFClient) doMultipartWithRetry(
 	payload []byte,
 	maxResp int64,
 ) ([]byte, error) {
+	return c.doMultipartStreamWithRetry(ctx, path, accept, maxResp, func() (io.ReadCloser, string) {
+		return io.NopCloser(bytes.NewReader(payload)), contentType
+	})
+}
+
+func (c *PDFClient) doMultipartStreamWithRetry(
+	ctx context.Context,
+	path, accept string,
+	maxResp int64,
+	bodyFn func() (io.ReadCloser, string),
+) ([]byte, error) {
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
+		body, contentType := bodyFn()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, body)
 		if err != nil {
+			_ = body.Close()
 			return nil, err
 		}
 		req.Header.Set("Content-Type", contentType)

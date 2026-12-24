@@ -26,9 +26,10 @@ func (s *Service) handleGetResultSlice(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	var regionIdx *int
-	if rawReg := strings.TrimSpace(r.URL.Query().Get("region")); rawReg != "" {
-		n, convErr := strconv.Atoi(rawReg)
-		if convErr != nil || n < 0 || n > 19 {
+	if r.URL.Query().Has("region") {
+		rawReg := r.URL.Query().Get("region")
+		n, ok := parseStrictUintIndex(rawReg, 19)
+		if !ok {
 			return errBadRequest("数据校验失败")
 		}
 		regionIdx = &n

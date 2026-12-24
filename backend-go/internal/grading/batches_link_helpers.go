@@ -89,24 +89,33 @@ func prelockBatchSyncUsersAndMistakesTx(
 			}
 		}
 	}
+	userSet := map[string]bool{ownerID: true}
 	stuIDs := make([]string, 0, len(stuSet))
 	for sid := range stuSet {
 		stuIDs = append(stuIDs, sid)
+		userSet[sid] = true
 	}
 	sort.Strings(stuIDs)
-	if len(stuIDs) > 0 {
-		if _, err := q.LockUsersByIDs(ctx, stuIDs); err != nil {
+	userIDs := make([]string, 0, len(userSet))
+	for uid := range userSet {
+		userIDs = append(userIDs, uid)
+	}
+	sort.Strings(userIDs)
+	if len(userIDs) > 0 {
+		if _, err := q.LockUsersByIDs(ctx, userIDs); err != nil {
 			return err
 		}
 	}
 	mIDSet := make(map[string]bool)
 	if len(allResIDs) > 0 {
-		if ms, err := q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
+		ms, err := q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
 			OwnerID: ownerID, Column2: allResIDs,
-		}); err == nil {
-			for _, m := range ms {
-				mIDSet[m.ID] = true
-			}
+		})
+		if err != nil {
+			return err
+		}
+		for _, m := range ms {
+			mIDSet[m.ID] = true
 		}
 	}
 	qidList := make([]string, 0, len(qidSet))
@@ -115,21 +124,25 @@ func prelockBatchSyncUsersAndMistakesTx(
 	}
 	for _, sid := range stuIDs {
 		if len(allResIDs) > 0 {
-			if ms, err := q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
+			ms, err := q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
 				OwnerID: sid, Column2: allResIDs,
-			}); err == nil {
-				for _, m := range ms {
-					mIDSet[m.ID] = true
-				}
+			})
+			if err != nil {
+				return err
+			}
+			for _, m := range ms {
+				mIDSet[m.ID] = true
 			}
 		}
 		if len(qidList) > 0 {
-			if ms, err := q.ListMistakesByOwnerAndQuestionIDs(ctx, sqlcgen.ListMistakesByOwnerAndQuestionIDsParams{
+			ms, err := q.ListMistakesByOwnerAndQuestionIDs(ctx, sqlcgen.ListMistakesByOwnerAndQuestionIDsParams{
 				OwnerID: sid, Column2: qidList,
-			}); err == nil {
-				for _, m := range ms {
-					mIDSet[m.ID] = true
-				}
+			})
+			if err != nil {
+				return err
+			}
+			for _, m := range ms {
+				mIDSet[m.ID] = true
 			}
 		}
 	}

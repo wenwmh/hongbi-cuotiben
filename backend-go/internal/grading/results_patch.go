@@ -3,7 +3,6 @@ package grading
 import (
 	"context"
 	"net/http"
-	"sort"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -43,16 +42,18 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 	}
 
 	type patchOut struct {
-		row            sqlcgen.QuestionResult
-		oldExp         *string
-		oldExpDet      *string
-		prevResult     sqlcgen.QuestionResult
-		prevMistake    *MistakeRow
-		prevStuMistake *MistakeRow
-		afterMistake   *MistakeRow
-		retiredFigs    []string
-		retiredCorrs   []string
-		retiredSlice   *string
+		row             sqlcgen.QuestionResult
+		oldExp          *string
+		oldExpDet       *string
+		studentOwnerID  *string
+		prevResult      sqlcgen.QuestionResult
+		prevMistake     *MistakeRow
+		prevStuMistake  *MistakeRow
+		afterMistake    *MistakeRow
+		afterStuMistake *MistakeRow
+		retiredFigs     []string
+		retiredCorrs    []string
+		retiredSlice    *string
 	}
 	out, err := withTransientRetry(r.Context(), func() (patchOut, error) {
 		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
@@ -85,58 +86,9 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 			return patchOut{}, errConflict("该题刚刚已在其他页面被修改，请刷新核对后再保存")
 		}
 
-		isReturnedStu := false
-		if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
-			if as, aErr := qtx.GetAssignmentSubmissionBySubmissionID(r.Context(), &sub.ID); aErr == nil && as.State == "returned" && as.StudentID == *sub.StudentID {
-				isReturnedStu = true
-			}
-		}
-		if isReturnedStu && sub.StudentID != nil {
-			if _, err := qtx.LockUserByID(r.Context(), *sub.StudentID); err != nil {
-				return patchOut{}, err
-			}
-		}
-		foundM, err := findMistakeForResultTx(r.Context(), qtx, liveBatch.OwnerID, live)
+		isReturnedStu, prevM, prevStuM, err := lockResultEditUsersAndMistakesTx(r.Context(), qtx, liveBatch, sub, live)
 		if err != nil {
 			return patchOut{}, err
-		}
-		var foundStuM *MistakeRow
-		if isReturnedStu && sub.StudentID != nil {
-			foundStuM, err = findMistakeForResultTx(r.Context(), qtx, *sub.StudentID, live)
-			if err != nil {
-				return patchOut{}, err
-			}
-		}
-		mIDs := make([]string, 0, 2)
-		if foundM != nil {
-			mIDs = append(mIDs, foundM.ID)
-		}
-		if foundStuM != nil && (foundM == nil || foundStuM.ID != foundM.ID) {
-			mIDs = append(mIDs, foundStuM.ID)
-		}
-		sort.Strings(mIDs)
-		lockedM := make(map[string]MistakeRow, len(mIDs))
-		if len(mIDs) > 0 {
-			rows, err := qtx.LockMistakesByIDs(r.Context(), mIDs)
-			if err != nil {
-				return patchOut{}, err
-			}
-			for _, m := range mistakeSliceFromAny(rows) {
-				lockedM[m.ID] = m
-			}
-		}
-		var prevM, prevStuM *MistakeRow
-		if foundM != nil {
-			if lm, ok := lockedM[foundM.ID]; ok {
-				cp := lm
-				prevM = &cp
-			}
-		}
-		if foundStuM != nil {
-			if lm, ok := lockedM[foundStuM.ID]; ok {
-				cp := lm
-				prevStuM = &cp
-			}
 		}
 		prevResult := live
 
@@ -228,6 +180,16 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return patchOut{}, err
 		}
+		var afterStuM *MistakeRow
+		var stuOwnerID *string
+		if isReturnedStu && sub.StudentID != nil {
+			sid := *sub.StudentID
+			stuOwnerID = &sid
+			afterStuM, err = findMistakeForResultTx(r.Context(), qtx, sid, savedRow)
+			if err != nil {
+				return patchOut{}, err
+			}
+		}
 		_, oldExp, oldExpDet, err := recomputeSubmissionTx(r.Context(), qtx, sub, s.now())
 		if err != nil {
 			return patchOut{}, err
@@ -240,8 +202,9 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		}
 		return patchOut{
 			row: savedRow, oldExp: oldExp, oldExpDet: oldExpDet,
-			prevResult: prevResult, prevMistake: prevM, prevStuMistake: prevStuM,
-			afterMistake: afterM, retiredFigs: retiredFigs, retiredCorrs: retiredCorrs, retiredSlice: retiredSlice,
+			studentOwnerID: stuOwnerID, prevResult: prevResult, prevMistake: prevM, prevStuMistake: prevStuM,
+			afterMistake: afterM, afterStuMistake: afterStuM,
+			retiredFigs: retiredFigs, retiredCorrs: retiredCorrs, retiredSlice: retiredSlice,
 		}, nil
 	})
 	if err != nil {
@@ -249,24 +212,32 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 	}
 
 	undoToken := uuid.NewString()
-	var expMID, expMDigest *string
+	var expMID, expMDigest, expStuMID, expStuMDigest *string
 	if out.afterMistake != nil {
 		id := out.afterMistake.ID
 		d := mistakeVersionDigest(out.afterMistake)
 		expMID, expMDigest = &id, &d
 	}
+	if out.afterStuMistake != nil {
+		id := out.afterStuMistake.ID
+		d := mistakeVersionDigest(out.afterStuMistake)
+		expStuMID, expStuMDigest = &id, &d
+	}
 	relUndo := s.undo.Save(UndoSnapshot{
-		Token:                  undoToken,
-		OwnerID:                actor.ID,
-		BatchID:                b.ID,
-		ResultID:               out.row.ID,
-		ExpectedResultDigest:   resultVersionDigest(out.row),
-		ExpectedMistakeID:      expMID,
-		ExpectedMistakeDigest:  expMDigest,
-		PreviousResult:         out.prevResult,
-		PreviousMistake:        out.prevMistake,
-		PreviousStudentMistake: out.prevStuMistake,
-		ExpiresAt:              s.now().Add(undoTTL),
+		Token:                        undoToken,
+		OwnerID:                      actor.ID,
+		BatchID:                      b.ID,
+		ResultID:                     out.row.ID,
+		StudentOwnerID:               out.studentOwnerID,
+		ExpectedResultDigest:         resultVersionDigest(out.row),
+		ExpectedMistakeID:            expMID,
+		ExpectedMistakeDigest:        expMDigest,
+		ExpectedStudentMistakeID:     expStuMID,
+		ExpectedStudentMistakeDigest: expStuMDigest,
+		PreviousResult:               out.prevResult,
+		PreviousMistake:              out.prevMistake,
+		PreviousStudentMistake:       out.prevStuMistake,
+		ExpiresAt:                    s.now().Add(undoTTL),
 	})
 
 	bg := context.Background()

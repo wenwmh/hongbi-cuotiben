@@ -1,6 +1,7 @@
 package grading
 
 import (
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -182,9 +183,13 @@ func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Reques
 	}
 	var rawReq struct {
 		Questions         []DraftStandardQuestion `json:"questions"`
-		ExpectedUpdatedAt *string                 `json:"expectedUpdatedAt"`
+		ExpectedUpdatedAt json.RawMessage         `json:"expectedUpdatedAt"`
 	}
 	if err := s.bridge.DecodeStrictJSON(w, r, 0, &rawReq); err != nil {
+		return err
+	}
+	hasExpUpd, expUpdVal, err := parseOptionalNullableString(rawReq.ExpectedUpdatedAt, 1, 64)
+	if err != nil {
 		return err
 	}
 	if len(rawReq.Questions) == 0 || len(rawReq.Questions) > 500 {
@@ -200,7 +205,8 @@ func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Reques
 		if q.Kind == "" {
 			q.Kind = "written"
 		}
-		if !allowedQuestionKinds[q.Kind] || !noNul(q.StemLatex) || !noNul(q.AnswerLatex) || !noNul(q.AnalysisLatex) {
+		if !allowedQuestionKinds[q.Kind] || !noNul(q.StemLatex) || !noNul(q.AnswerLatex) || !noNul(q.AnalysisLatex) ||
+			len([]rune(q.StemLatex)) > 100000 || len([]rune(q.AnswerLatex)) > 100000 || len([]rune(q.AnalysisLatex)) > 100000 {
 			return errBadRequest("数据校验失败")
 		}
 		nk := normalizeQuestionNo(q.No)
@@ -214,7 +220,8 @@ func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Reques
 		rawIDs := make([]string, len(q.Rubric))
 		for i, rb := range q.Rubric {
 			rb.Step = strings.TrimSpace(rb.Step)
-			if rb.Step == "" || !noNul(rb.Step) || !noNul(rb.Rule) || !isValidScore(rb.Points) {
+			if rb.Step == "" || len([]rune(rb.Step)) > 400 || !noNul(rb.Step) ||
+				!noNul(rb.Rule) || len([]rune(rb.Rule)) > 1000 || !isValidScore(rb.Points) {
 				return errBadRequest("数据校验失败")
 			}
 			q.Rubric[i] = rb
@@ -253,8 +260,12 @@ func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Reques
 			return sqlcgen.Batch{}, errConflict("正在自动求解批次草稿标准，请等待完成后再编辑")
 		}
 		oldDS := parseDraftStandard(live.DraftStandard)
-		if rawReq.ExpectedUpdatedAt != nil {
-			if oldDS == nil || oldDS.UpdatedAt != *rawReq.ExpectedUpdatedAt {
+		if hasExpUpd {
+			if expUpdVal == nil {
+				if oldDS != nil {
+					return sqlcgen.Batch{}, errConflict("批次草稿标准已由其他页面或自动定锚创建，请刷新核对后再保存")
+				}
+			} else if oldDS == nil || oldDS.UpdatedAt != *expUpdVal {
 				return sqlcgen.Batch{}, errConflict("批次草稿标准刚刚已在其他页面被修改，请刷新核对后再保存")
 			}
 		}

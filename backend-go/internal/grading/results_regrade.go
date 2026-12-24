@@ -131,10 +131,11 @@ func (s *Service) handleRegradeResult(w http.ResponseWriter, r *http.Request) er
 	}
 
 	reqID := uuid.NewString()
-	opts := RegradeOptions{RequestID: reqID, Instructions: req.Instructions}
+	var promptOpt *NullableString
 	if hasPrompt {
-		opts.PromptTemplateID = promptVal
+		promptOpt = &NullableString{Value: promptVal}
 	}
+	opts := RegradeOptions{RequestID: reqID, Instructions: req.Instructions, PromptTemplateID: promptOpt}
 
 	savedRow, err := withTransientRetry(r.Context(), func() (sqlcgen.QuestionResult, error) {
 		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
@@ -195,7 +196,7 @@ func (s *Service) handleRegradeResult(w http.ResponseWriter, r *http.Request) er
 			SubmissionID:     saved.SubmissionID,
 			RequestID:        reqID,
 			Instructions:     derefStr(req.Instructions),
-			PromptTemplateID: promptVal,
+			PromptTemplateID: promptOpt,
 		}); err != nil {
 			return sqlcgen.QuestionResult{}, err
 		}

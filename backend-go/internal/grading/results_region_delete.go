@@ -5,7 +5,6 @@ import (
 	"math"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -23,8 +22,8 @@ func (s *Service) handleDeleteAnswerRegion(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	targetIdx, err := strconv.Atoi(strings.TrimSpace(chi.URLParam(r, "regionIndex")))
-	if err != nil || targetIdx < 0 || targetIdx > 19 {
+	targetIdx, ok := parseStrictUintIndex(chi.URLParam(r, "regionIndex"), 19)
+	if !ok {
 		return errBadRequest("目标切片区域索引不存在")
 	}
 	expectedUpd := strings.TrimSpace(r.URL.Query().Get("expectedUpdatedAt"))

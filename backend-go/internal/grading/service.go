@@ -56,6 +56,7 @@ type Service struct {
 	sseMaxPerUser  int
 	sseConnMu      sync.Mutex
 	sseConnsByUser map[string]int
+	exportSem      chan struct{}
 }
 
 // NewService constructs a configured grading Service.
@@ -104,6 +105,7 @@ func NewService(deps Deps) (*Service, error) {
 		sseMaxDuration: defaultSSEMaxDuration,
 		sseMaxPerUser:  defaultSSEMaxPerUser,
 		sseConnsByUser: make(map[string]int),
+		exportSem:      make(chan struct{}, 2),
 	}, nil
 }
 

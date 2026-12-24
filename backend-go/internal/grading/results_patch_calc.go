@@ -68,9 +68,18 @@ func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal 
 		if len(*req.StepScores) > 30 {
 			return false, nil, errBadRequest("数据校验失败")
 		}
+		seenStepIDs := make(map[string]bool, len(*req.StepScores))
 		for i, st := range *req.StepScores {
 			st.Step = strings.TrimSpace(st.Step)
-			if st.Step == "" || !noNul(st.Step) || !noNul(st.Note) || !isValidScore(st.Score) || !isValidScore(st.MaxScore) || st.Score > st.MaxScore {
+			if st.StepID != "" {
+				if !validIDRe.MatchString(st.StepID) || seenStepIDs[st.StepID] {
+					return false, nil, errBadRequest("数据校验失败")
+				}
+				seenStepIDs[st.StepID] = true
+			}
+			if st.Step == "" || len([]rune(st.Step)) > 400 || !noNul(st.Step) ||
+				!noNul(st.Note) || len([]rune(st.Note)) > 1000 ||
+				!isValidScore(st.Score) || !isValidScore(st.MaxScore) || st.Score > st.MaxScore {
 				return false, nil, errBadRequest("数据校验失败")
 			}
 			(*req.StepScores)[i] = st
@@ -86,6 +95,12 @@ func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal 
 		if !hasID && !hasStep {
 			return false, nil, errBadRequest("必须提供 stepId 或步骤名称")
 		}
+		if hasID && !validIDRe.MatchString(*u.StepID) {
+			return false, nil, errBadRequest("数据校验失败")
+		}
+		if hasStep && (!noNul(*u.Step) || len([]rune(strings.TrimSpace(*u.Step))) > 400) {
+			return false, nil, errBadRequest("数据校验失败")
+		}
 	}
 	if req.StudentSteps != nil {
 		if len(*req.StudentSteps) > 60 {
@@ -93,10 +108,11 @@ func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal 
 		}
 		total := 0
 		for _, s := range *req.StudentSteps {
-			if !noNul(s) {
+			rc := len([]rune(s))
+			if !noNul(s) || rc > 4000 {
 				return false, nil, errBadRequest("数据校验失败")
 			}
-			total += len([]rune(s))
+			total += rc
 		}
 		if total > studentStepsMaxTotalChars {
 			return false, nil, errBadRequest("数据校验失败")

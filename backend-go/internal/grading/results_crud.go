@@ -65,6 +65,12 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 	if req.Verdict != nil && !allowedVerdicts[*req.Verdict] {
 		return errBadRequest("数据校验失败")
 	}
+	if req.StudentAnswerLatex != nil && (!noNul(*req.StudentAnswerLatex) || len([]rune(*req.StudentAnswerLatex)) > 100000) {
+		return errBadRequest("数据校验失败")
+	}
+	if req.Comment != nil && (!noNul(*req.Comment) || len([]rune(*req.Comment)) > 100000) {
+		return errBadRequest("数据校验失败")
+	}
 
 	_, b, err := s.readSub(r.Context(), actor, sid)
 	if err != nil {

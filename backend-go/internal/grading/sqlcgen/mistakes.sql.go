@@ -33,6 +33,20 @@ func (q *Queries) DeleteMistakeByID(ctx context.Context, id string) error {
 	return err
 }
 
+const isCorrectionImageKeyReferenced = `-- name: IsCorrectionImageKeyReferenced :one
+SELECT EXISTS (
+  SELECT 1 FROM mistakes m
+  WHERE m.corrections @> jsonb_build_array(jsonb_build_object('imageKey', $1::text))
+)::boolean AS referenced
+`
+
+func (q *Queries) IsCorrectionImageKeyReferenced(ctx context.Context, dollar_1 string) (bool, error) {
+	row := q.db.QueryRow(ctx, isCorrectionImageKeyReferenced, dollar_1)
+	var referenced bool
+	err := row.Scan(&referenced)
+	return referenced, err
+}
+
 const isFigureKeyReferenced = `-- name: IsFigureKeyReferenced :one
 SELECT (
   EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1::text)

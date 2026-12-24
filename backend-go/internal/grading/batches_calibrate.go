@@ -65,6 +65,7 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 		targetIDs         []string
 		exampleIDs        []string
 	}
+	aiLimitTaken := false
 	res, err := withTransientRetry(r.Context(), func() (calOutcome, error) {
 		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
 		if err != nil {
@@ -207,8 +208,11 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 		if !okRegrade {
 			return calOutcome{}, errConflict(inconsistentStandardMsg)
 		}
-		if err := s.bridge.TakeAILimit(actor.ID); err != nil {
-			return calOutcome{}, err
+		if !aiLimitTaken {
+			if err := s.bridge.TakeAILimit(actor.ID); err != nil {
+				return calOutcome{}, err
+			}
+			aiLimitTaken = true
 		}
 
 		extraInst := ""

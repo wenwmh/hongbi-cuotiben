@@ -44,6 +44,13 @@ FROM paper_items
 WHERE paper_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC;
 
+-- name: LockPaperItemsByPaperID :many
+SELECT *
+FROM paper_items
+WHERE paper_id = $1
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE;
+
 -- name: ListPaperItemsByPaperIDs :many
 SELECT *
 FROM paper_items
@@ -94,6 +101,20 @@ SELECT
 FROM paper_questions
 WHERE paper_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC;
+
+-- name: LockPaperQuestionsByPaperID :many
+SELECT
+  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
+  stem_latex, options_json, structured_options, option_layout, parts,
+  answer_latex, analysis_latex, answer_source,
+  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
+  figure_image_key, figure_mode, knowledge_points, rubric,
+  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
+  embedding_space, created_at, updated_at
+FROM paper_questions
+WHERE paper_id = $1
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE;
 
 -- name: ListPaperQuestionsByPaperIDs :many
 SELECT

@@ -281,6 +281,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		var stem, refAns string
 		var figSVG *string
 		var pqID *string
+		var draftStem string
 		if matchedPQ != nil {
 			id := matchedPQ.ID
 			pqID = &id
@@ -295,12 +296,15 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 			}
 		} else if v.slotID == nil {
 			if dq, ok := draftByNo[normalizeQuestionNo(v.questionNo)]; ok {
-				stem = strings.TrimSpace(dq.StemLatex)
+				draftStem = strings.TrimSpace(dq.StemLatex)
 				refAns = strings.TrimSpace(dq.AnswerLatex)
 			}
 		}
 		if stem == "" {
 			stem = v.firstWrongExcerpt
+		}
+		if stem == "" {
+			stem = draftStem
 		}
 		var avgScore, maxScore *float64
 		if v.scored > 0 {

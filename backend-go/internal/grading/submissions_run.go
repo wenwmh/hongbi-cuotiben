@@ -18,11 +18,6 @@ type retrySubmissionMeta struct {
 	SourceRevision *string `json:"sourceRevision"`
 }
 
-type retrySubmissionJSONReq struct {
-	retrySubmissionMeta
-	Files []uploadFileJSON `json:"files"`
-}
-
 func (s *Service) handleRunBatchFailed(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireTeacher(r)
 	if err != nil {
@@ -122,13 +117,27 @@ func (s *Service) handleRunSubmission(w http.ResponseWriter, r *http.Request) er
 		if err := s.bridge.DecodeOptionalStrictJSON(w, r, legacyUploadJSONBodyLimit, &req); err != nil {
 			return err
 		}
-		if err := validateRetryMeta(&req.retrySubmissionMeta); err != nil {
+		meta := req.toMeta()
+		if err := validateRetryMeta(&meta); err != nil {
 			return err
 		}
-		newLabel, newSourceRev = req.Label, req.SourceRevision
+		newLabel, newSourceRev = meta.Label, meta.SourceRevision
 		if len(req.Files) > 0 {
+			if sub.Status != "failed" {
+				return errConflict("只能修改提交失败的答卷")
+			}
+			cnt, _ := s.q.CountQuestionResultsBySubmissionID(r.Context(), sub.ID)
+			if sub.PageCount != 0 || cnt > 0 {
+				return errConflict("原答卷已生成批改数据，请另建任务以使用调整后的文件")
+			}
 			if len(req.Files) > assets.MaxUploadFiles {
 				return errBadRequest("上传文件数量无效")
+			}
+			if err := s.bridge.CheckAILimit(actor.ID); err != nil {
+				return err
+			}
+			if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
+				return err
 			}
 			persisted, _, err := decodeAndPersistJSONUploads(r.Context(), s.store, "originals/submission/"+sub.ID, req.Files)
 			if err != nil {

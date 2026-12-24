@@ -155,6 +155,7 @@ func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) err
 		mergedRow.AnchorY = md.anchorY
 		mergedRow.AnswerRegions = mustJSON(md.regs)
 		mergedRow.AnswerSliceKey = nil
+		mergedRow.PartResults = []byte("[]")
 		mergedRow.MaxScore = md.maxScore
 		mergedRow.Score = md.score
 		mergedRow.Verdict = md.verdict
@@ -229,10 +230,15 @@ func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) err
 			if err := removeStudentMistakesForResultTx(r.Context(), qtx, sub, liveBatch.OwnerID, rr, s.now(), &retiredFigs, &retiredCorrs); err != nil {
 				return mergeOut{}, err
 			}
-			_ = qtx.DeleteSpatialRegionsByTargetID(r.Context(), rr.ID)
+			if err := qtx.DeleteSpatialRegionsByTargetID(r.Context(), rr.ID); err != nil {
+				return mergeOut{}, err
+			}
 			if err := qtx.DeleteQuestionResultByID(r.Context(), rr.ID); err != nil {
 				return mergeOut{}, err
 			}
+		}
+		if err := qtx.DeleteSpatialRegionsByTargetID(r.Context(), first.ID); err != nil {
+			return mergeOut{}, err
 		}
 		if _, err := syncMistakeTx(r.Context(), qtx, syncMistakeOpts{
 			OwnerID: liveBatch.OwnerID, Result: savedMerged, Slot: matchedQ,

@@ -82,6 +82,10 @@ func (s *Service) handleBatchEvents(w http.ResponseWriter, r *http.Request) {
 		})(w, r)
 		return
 	}
+	if _, err := s.readBatch(r.Context(), actor, bid); err != nil {
+		s.bridge.Wrap(func(http.ResponseWriter, *http.Request) error { return err })(w, r)
+		return
+	}
 	if !s.acquireSSEConn(actor.ID) {
 		s.bridge.Wrap(func(http.ResponseWriter, *http.Request) error {
 			return errTooManyRequests("实时连接数已达上限，请关闭多余标签页后重试", 5)
@@ -190,17 +194,17 @@ func (s *Service) handleBatchEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ticker.C:
-			if !writeWithDeadline(func() error {
-				_, err := fmt.Fprint(w, ": ping\n\n")
-				return err
-			}) {
-				return
-			}
 			if time.Since(lastAuthAt) >= sseReauthInterval {
 				lastAuthAt = time.Now()
 				if _, _, err := authorize(); err != nil {
 					return
 				}
+			}
+			if !writeWithDeadline(func() error {
+				_, err := fmt.Fprint(w, ": ping\n\n")
+				return err
+			}) {
+				return
 			}
 			if !writeEvent("heartbeat", map[string]any{}) {
 				return

@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
@@ -45,11 +44,17 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 	var req promotePaperReq
 	var writtenKeys []string
 	var copiedSources []SourceAsset
+	committed := false
 	cleanupWritten := func() {
 		for _, k := range writtenKeys {
 			_ = s.store.Delete(context.Background(), k)
 		}
 	}
+	defer func() {
+		if !committed {
+			cleanupWritten()
+		}
+	}()
 
 	if isMultipartRequest(r) {
 		if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
@@ -101,49 +106,53 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 		}
 	}
 
+	hasOverrideFiles := len(copiedSources) > 0
+	if req.Title != nil {
+		tr := strings.TrimSpace(*req.Title)
+		if tr == "" || len([]rune(tr)) > 200 || !noNul(tr) {
+			return errBadRequest("数据校验失败")
+		}
+		req.Title = &tr
+	}
+	if !noNul(req.Subject) || len([]rune(req.Subject)) > 200 {
+		return errBadRequest("数据校验失败")
+	}
 	if req.SourceKind == "" {
 		req.SourceKind = "library"
 	}
 	if req.SourceKind != "library" && req.SourceKind != "draft" {
-		cleanupWritten()
 		return errBadRequest("数据校验失败")
 	}
 	if req.SubmissionID == nil && !req.FromDraft && !req.ExtractWithAi {
-		cleanupWritten()
 		return errBadRequest("请指定源答卷、选择从草稿标准固化，或启用高保真提取入库")
 	}
 	if req.SubmissionID != nil && !validIDRe.MatchString(*req.SubmissionID) {
-		cleanupWritten()
 		return errBadRequest("数据校验失败")
 	}
 	if req.ExtractWithAi {
 		if err := s.bridge.TakeAILimit(actor.ID); err != nil {
-			cleanupWritten()
 			return err
 		}
 	}
 
 	if b.PaperID != nil {
 		if pp, pErr := s.q.GetPaperByID(r.Context(), *b.PaperID); pErr == nil && !isAutoDraftPaper(&pp) {
-			cleanupWritten()
 			return errConflict("当前批次已关联结构化试卷，请勿重复固化")
 		}
 	}
 	if !req.ExtractWithAi && req.FromDraft {
 		ds := parseDraftStandard(b.DraftStandard)
 		if ds == nil || ds.Status != "ready" || len(ds.Questions) == 0 {
-			cleanupWritten()
 			return errConflict("请先生成或编辑好批次共享草稿标准后再固化为标准试卷")
 		}
 	}
 
 	var preSub *sqlcgen.Submission
 	copiedPageCount := 0
-	if len(copiedSources) == 0 {
+	if !hasOverrideFiles {
 		var err error
 		preSub, err = s.selectPromoteSeedSubmission(r.Context(), b, req.SubmissionID, req.ExtractWithAi)
 		if err != nil {
-			cleanupWritten()
 			return err
 		}
 		for i, f := range parseSourceAssets(preSub.SourceFiles) {
@@ -154,12 +163,10 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 			dstKey := fmt.Sprintf("originals/paper/%s/%d-%s%s", paperID, i, uuid.NewString(), ext)
 			data, gErr := s.store.Get(r.Context(), f.Key, assets.MaxPDFSingleFileBytes)
 			if gErr != nil {
-				cleanupWritten()
 				return gErr
 			}
 			writtenKeys = append(writtenKeys, dstKey)
 			if pErr := s.store.Put(r.Context(), dstKey, data); pErr != nil {
-				cleanupWritten()
 				return pErr
 			}
 			f.Key = dstKey
@@ -177,7 +184,6 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 				buf, gErr := s.store.Get(r.Context(), srcKey, 16*1024*1024)
 				if gErr != nil {
 					if !req.ExtractWithAi {
-						cleanupWritten()
 						return gErr
 					}
 					okPage = false
@@ -185,7 +191,6 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 				}
 				writtenKeys = append(writtenKeys, dstKey)
 				if pErr := s.store.Put(r.Context(), dstKey, buf); pErr != nil {
-					cleanupWritten()
 					return pErr
 				}
 			}
@@ -195,24 +200,38 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 			}
 			copiedPageCount = p
 		}
+	} else if !req.ExtractWithAi {
+		if !req.FromDraft || req.SubmissionID != nil {
+			var err error
+			preSub, err = s.selectPromoteSeedSubmission(r.Context(), b, req.SubmissionID, false)
+			if err != nil {
+				return err
+			}
+		} else {
+			preSub, _ = s.selectPromoteSeedSubmission(r.Context(), b, nil, false)
+		}
 	}
 
 	if req.ExtractWithAi {
-		out, retiredFigs, err := s.promoteExtractWithAiTx(r.Context(), b.ID, paperID, req, copiedSources, copiedPageCount)
+		out, retiredFigs, err := s.promoteExtractWithAiTx(r.Context(), b.ID, paperID, req, copiedSources, copiedPageCount, hasOverrideFiles)
 		if err != nil {
-			cleanupWritten()
 			return err
 		}
+		committed = true
 		s.cleanupRetiredAssets(context.Background(), retiredFigs, nil, nil, []string{b.OwnerID})
 		s.bridge.WriteJSON(w, http.StatusCreated, out)
 		return nil
 	}
 
-	out, retiredFigs, retiredCorrs, err := s.promoteFastTx(r.Context(), b.ID, paperID, preSub.ID, req, copiedSources, copiedPageCount)
+	seedSubID := ""
+	if preSub != nil {
+		seedSubID = preSub.ID
+	}
+	out, retiredFigs, retiredCorrs, err := s.promoteFastTx(r.Context(), b.ID, paperID, seedSubID, req, copiedSources, copiedPageCount)
 	if err != nil {
-		cleanupWritten()
 		return err
 	}
+	committed = true
 	s.cleanupRetiredAssets(context.Background(), retiredFigs, retiredCorrs, nil, []string{b.OwnerID})
 	s.bridge.WriteJSON(w, http.StatusCreated, out)
 	return nil
@@ -281,85 +300,4 @@ func (s *Service) selectPromoteSeedSubmission(
 		return nil, errConflict("请先上传空白原卷或至少 1 份答卷后再发起高保真提取入库")
 	}
 	return nil, errConflict("请先完成至少 1 份答卷批改作为原卷底图后再固化为标准试卷")
-}
-
-func (s *Service) promoteExtractWithAiTx(
-	ctx context.Context,
-	batchID, paperID string,
-	req promotePaperReq,
-	sources []SourceAsset,
-	pageCount int,
-) (map[string]any, []string, error) {
-	var retiredFigs []string
-	res, err := withTransientRetry(ctx, func() (map[string]any, error) {
-		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		qtx := s.q.WithTx(tx)
-
-		liveBatch, err := qtx.LockBatchByID(ctx, batchID)
-		if err != nil {
-			return nil, errConflict("批次不存在")
-		}
-		oldDraftID := liveBatch.PaperID
-		if oldDraftID != nil {
-			op, pErr := qtx.LockPaperByID(ctx, *oldDraftID)
-			if pErr == nil && !isAutoDraftPaper(&op) {
-				return nil, errConflict("当前批次已关联结构化试卷，请勿重复固化")
-			}
-		}
-		ts := s.now()
-		paperTitle := liveBatch.Title
-		if req.Title != nil && strings.TrimSpace(*req.Title) != "" {
-			paperTitle = strings.TrimSpace(*req.Title)
-		}
-		progressText := "等待高保真提取"
-		if len(req.OverrideSourceFiles) > 0 {
-			progressText = "已上传空白原卷，等待高保真提取"
-		}
-		paper, err := qtx.InsertPaper(ctx, sqlcgen.InsertPaperParams{
-			ID: paperID, OwnerID: liveBatch.OwnerID, Title: paperTitle, Subject: req.Subject,
-			SourceFiles: mustJSON(sources), AnswerFiles: []byte("[]"),
-			PageCount: int32(pageCount), Status: "queued", ProgressText: progressText,
-			FullLatex: "", SourceKind: req.SourceKind, CreatedAt: ts, UpdatedAt: ts,
-		})
-		if err != nil {
-			return nil, err
-		}
-		nextDraft := liveBatch.DraftStandard
-		if ds := parseDraftStandard(liveBatch.DraftStandard); ds != nil && (ds.Status == "solving" || ds.Status == "generating") {
-			nextDraft = nil
-		}
-		updatedBatch, err := qtx.UpdateBatch(ctx, sqlcgen.UpdateBatchParams{
-			ID: liveBatch.ID, Title: liveBatch.Title, PaperID: &paper.ID,
-			ProviderID: liveBatch.ProviderID, PromptTemplateID: liveBatch.PromptTemplateID,
-			HighRes: liveBatch.HighRes, SolveBeforeGrade: liveBatch.SolveBeforeGrade,
-			RecheckMode: liveBatch.RecheckMode, Instructions: liveBatch.Instructions,
-			Published: liveBatch.Published, ShowAnswers: liveBatch.ShowAnswers, DraftStandard: nextDraft,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if oldDraftID != nil {
-			_ = cleanupOrphanedAutoDraftPaperTx(ctx, qtx, oldDraftID, liveBatch.ID, ts, &retiredFigs)
-		}
-		if err := s.enqueueExtractPaperTx(ctx, tx, paper.ID, paper.OwnerID); err != nil {
-			return nil, err
-		}
-		if err := publishPaperEventTx(ctx, tx, paper); err != nil {
-			return nil, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"paper":         toPaperView(paper),
-			"questionCount": 0,
-			"batch":         toBatchView(updatedBatch, false),
-			"matched":       0,
-		}, nil
-	})
-	return res, retiredFigs, err
 }

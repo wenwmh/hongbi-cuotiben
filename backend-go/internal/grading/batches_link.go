@@ -95,7 +95,9 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 		}
 		allQIDs := collectPaperQuestionIDsTx(r.Context(), qtx, paperIDs)
 		if len(allQIDs) > 0 {
-			_, _ = qtx.LockQuestionsByIDs(r.Context(), allQIDs)
+			if _, err := qtx.LockQuestionsByIDs(r.Context(), allQIDs); err != nil {
+				return linkRes{}, err
+			}
 		}
 
 		pqs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), paperID)
@@ -128,6 +130,16 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 				return linkRes{}, err
 			}
 			rowsBySub[ls.ID] = qrs
+		}
+		if oldPaperID != nil {
+			if op, ok := paperByID[*oldPaperID]; ok && isAutoDraftPaper(&op) {
+				if _, err := qtx.LockPaperItemsByPaperID(r.Context(), op.ID); err != nil {
+					return linkRes{}, err
+				}
+				if _, err := qtx.LockPaperQuestionsByPaperID(r.Context(), op.ID); err != nil {
+					return linkRes{}, err
+				}
+			}
 		}
 		isReturned := buildReturnedStudentCheckerTx(r.Context(), qtx, live)
 		if err := prelockBatchSyncUsersAndMistakesTx(r.Context(), qtx, live.OwnerID, lockedSubs, rowsBySub, isReturned, allQIDs); err != nil {

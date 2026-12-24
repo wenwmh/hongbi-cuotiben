@@ -1172,6 +1172,145 @@ func (q *Queries) LockPaperByID(ctx context.Context, id string) (Paper, error) {
 	return i, err
 }
 
+const lockPaperItemsByPaperID = `-- name: LockPaperItemsByPaperID :many
+SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at
+FROM paper_items
+WHERE paper_id = $1
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE
+`
+
+func (q *Queries) LockPaperItemsByPaperID(ctx context.Context, paperID string) ([]PaperItem, error) {
+	rows, err := q.db.Query(ctx, lockPaperItemsByPaperID, paperID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PaperItem{}
+	for rows.Next() {
+		var i PaperItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.PaperID,
+			&i.QuestionID,
+			&i.OwnerID,
+			&i.OrderIndex,
+			&i.No,
+			&i.MaxScore,
+			&i.PartScoresOverride,
+			&i.RubricOverride,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockPaperQuestionsByPaperID = `-- name: LockPaperQuestionsByPaperID :many
+SELECT
+  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
+  stem_latex, options_json, structured_options, option_layout, parts,
+  answer_latex, analysis_latex, answer_source,
+  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
+  figure_image_key, figure_mode, knowledge_points, rubric,
+  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
+  embedding_space, created_at, updated_at
+FROM paper_questions
+WHERE paper_id = $1
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE
+`
+
+type LockPaperQuestionsByPaperIDRow struct {
+	ID                string
+	PaperID           string
+	OwnerID           string
+	QuestionID        *string
+	OrderIndex        int32
+	No                string
+	Kind              string
+	MaxScore          float64
+	StemLatex         string
+	OptionsJson       []byte
+	StructuredOptions []byte
+	OptionLayout      string
+	Parts             []byte
+	AnswerLatex       string
+	AnalysisLatex     string
+	AnswerSource      string
+	FigureKind        string
+	DiagramSpec       []byte
+	FigureSvg         *string
+	FigureTikz        *string
+	FigureCaption     *string
+	FigureImageKey    *string
+	FigureMode        string
+	KnowledgePoints   []byte
+	Rubric            []byte
+	NormalizedText    string
+	HasEmbedding      bool
+	EmbeddingSpace    string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+func (q *Queries) LockPaperQuestionsByPaperID(ctx context.Context, paperID string) ([]LockPaperQuestionsByPaperIDRow, error) {
+	rows, err := q.db.Query(ctx, lockPaperQuestionsByPaperID, paperID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockPaperQuestionsByPaperIDRow{}
+	for rows.Next() {
+		var i LockPaperQuestionsByPaperIDRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PaperID,
+			&i.OwnerID,
+			&i.QuestionID,
+			&i.OrderIndex,
+			&i.No,
+			&i.Kind,
+			&i.MaxScore,
+			&i.StemLatex,
+			&i.OptionsJson,
+			&i.StructuredOptions,
+			&i.OptionLayout,
+			&i.Parts,
+			&i.AnswerLatex,
+			&i.AnalysisLatex,
+			&i.AnswerSource,
+			&i.FigureKind,
+			&i.DiagramSpec,
+			&i.FigureSvg,
+			&i.FigureTikz,
+			&i.FigureCaption,
+			&i.FigureImageKey,
+			&i.FigureMode,
+			&i.KnowledgePoints,
+			&i.Rubric,
+			&i.NormalizedText,
+			&i.HasEmbedding,
+			&i.EmbeddingSpace,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockPapersByIDs = `-- name: LockPapersByIDs :many
 SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, full_latex, created_at, updated_at, prompt_template_id, source_kind
 FROM papers

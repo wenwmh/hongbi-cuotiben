@@ -64,6 +64,12 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 		if p.AnchorY != nil && (*p.AnchorY < 0 || *p.AnchorY > 1000) {
 			return errBadRequest("数据校验失败")
 		}
+		if p.StudentAnswerLatex != nil && (!noNul(*p.StudentAnswerLatex) || len([]rune(*p.StudentAnswerLatex)) > 100000) {
+			return errBadRequest("数据校验失败")
+		}
+		if p.Comment != nil && (!noNul(*p.Comment) || len([]rune(*p.Comment)) > 100000) {
+			return errBadRequest("数据校验失败")
+		}
 	}
 
 	target, err := s.q.GetQuestionResultByID(r.Context(), rid)
@@ -308,6 +314,9 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 			created = append(created, createdEntry{row: savedRow, matchedQ: matchedQ, reqID: partReqID})
 		}
 
+		if err := qtx.DeleteSpatialRegionsByTargetID(r.Context(), live.ID); err != nil {
+			return splitOut{}, err
+		}
 		resIDs := []string{live.ID}
 		qIDs := []*string{live.QuestionID}
 		for _, c := range created {

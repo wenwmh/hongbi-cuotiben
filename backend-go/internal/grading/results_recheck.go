@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -54,11 +53,27 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 	if !ok {
 		return errBadRequest("数据校验失败")
 	}
+	var hasErrorTag bool
+	var errorTagVal *string
+	if len(req.ErrorTag) > 0 {
+		hasErrorTag = true
+		t := strings.TrimSpace(string(req.ErrorTag))
+		if t != "null" {
+			var sv string
+			if uErr := json.Unmarshal(req.ErrorTag, &sv); uErr != nil || !allowedErrorTags[sv] {
+				return errBadRequest("数据校验失败")
+			}
+			errorTagVal = &sv
+		}
+	}
+	if req.Comment != nil && (!noNul(*req.Comment) || len([]rune(*req.Comment)) > 100000) {
+		return errBadRequest("数据校验失败")
+	}
 	if choice == "custom" {
 		if req.Score == nil || !isValidScore(*req.Score) {
 			return errBadRequest("请先给出有效得分与明确判定后再确认")
 		}
-		if req.Verdict != nil && !allowedVerdicts[*req.Verdict] {
+		if req.Verdict != nil && (!allowedVerdicts[*req.Verdict] || *req.Verdict == "review") {
 			return errBadRequest("数据校验失败")
 		}
 	}
@@ -76,16 +91,18 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 	}
 
 	type rcOut struct {
-		row            sqlcgen.QuestionResult
-		oldExp         *string
-		oldExpDet      *string
-		prevResult     sqlcgen.QuestionResult
-		prevMistake    *MistakeRow
-		prevStuMistake *MistakeRow
-		afterMistake   *MistakeRow
-		retiredFigs    []string
-		retiredCorrs   []string
-		retiredSlice   *string
+		row             sqlcgen.QuestionResult
+		oldExp          *string
+		oldExpDet       *string
+		studentOwnerID  *string
+		prevResult      sqlcgen.QuestionResult
+		prevMistake     *MistakeRow
+		prevStuMistake  *MistakeRow
+		afterMistake    *MistakeRow
+		afterStuMistake *MistakeRow
+		retiredFigs     []string
+		retiredCorrs    []string
+		retiredSlice    *string
 	}
 	out, err := withTransientRetry(r.Context(), func() (rcOut, error) {
 		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
@@ -124,53 +141,16 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		if err := json.Unmarshal(live.Recheck, &rc); err != nil || rc.Status != "pending" {
 			return rcOut{}, errConflict("该题当前没有待处理的挑刺复核分歧")
 		}
+		if rc.StepScores == nil {
+			rc.StepScores = []StepScoreItem{}
+		}
+		if rc.Issues == nil {
+			rc.Issues = []string{}
+		}
 
-		isReturnedStu := false
-		if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
-			if as, aErr := qtx.GetAssignmentSubmissionBySubmissionID(r.Context(), &sub.ID); aErr == nil && as.State == "returned" && as.StudentID == *sub.StudentID {
-				isReturnedStu = true
-			}
-		}
-		if isReturnedStu && sub.StudentID != nil {
-			if _, err := qtx.LockUserByID(r.Context(), *sub.StudentID); err != nil {
-				return rcOut{}, err
-			}
-		}
-		foundM, _ := findMistakeForResultTx(r.Context(), qtx, liveBatch.OwnerID, live)
-		var foundStuM *MistakeRow
-		if isReturnedStu && sub.StudentID != nil {
-			foundStuM, _ = findMistakeForResultTx(r.Context(), qtx, *sub.StudentID, live)
-		}
-		mIDs := make([]string, 0, 2)
-		if foundM != nil {
-			mIDs = append(mIDs, foundM.ID)
-		}
-		if foundStuM != nil && (foundM == nil || foundStuM.ID != foundM.ID) {
-			mIDs = append(mIDs, foundStuM.ID)
-		}
-		sort.Strings(mIDs)
-		lockedM := make(map[string]MistakeRow, len(mIDs))
-		if len(mIDs) > 0 {
-			rows, err := qtx.LockMistakesByIDs(r.Context(), mIDs)
-			if err != nil {
-				return rcOut{}, err
-			}
-			for _, m := range mistakeSliceFromAny(rows) {
-				lockedM[m.ID] = m
-			}
-		}
-		var prevM, prevStuM *MistakeRow
-		if foundM != nil {
-			if lm, ok := lockedM[foundM.ID]; ok {
-				cp := lm
-				prevM = &cp
-			}
-		}
-		if foundStuM != nil {
-			if lm, ok := lockedM[foundStuM.ID]; ok {
-				cp := lm
-				prevStuM = &cp
-			}
+		isReturnedStu, prevM, prevStuM, err := lockResultEditUsersAndMistakesTx(r.Context(), qtx, liveBatch, sub, live)
+		if err != nil {
+			return rcOut{}, err
 		}
 		prevResult := live
 
@@ -218,16 +198,18 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 			nextRow.Score = &sc
 			nextRow.Verdict = v
 			nextRow.Status = "ok"
-			if v == "review" {
-				nextRow.Status = "needs_review"
-			}
 			nextRow.TeacherOverridden = true
+			if len(parseStepScores(live.StepScores)) > 0 {
+				nextRow.StepScoresOverridden = true
+			}
 			if req.Comment != nil {
 				nextRow.Comment = *req.Comment
 			}
 			if v == "correct" {
 				nextRow.ErrorTag = nil
 				nextRow.WrongExcerptLatex = nil
+			} else if hasErrorTag {
+				nextRow.ErrorTag = errorTagVal
 			}
 			nextRow.Recheck = mustJSON(rc)
 		case "recheck":
@@ -321,7 +303,20 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		if err := syncReturnedStudentMistakeTx(r.Context(), qtx, liveBatch, sub, savedRow, slot, ts, &retiredFigs, &retiredCorrs); err != nil {
 			return rcOut{}, err
 		}
-		afterM, _ := findMistakeForResultTx(r.Context(), qtx, liveBatch.OwnerID, savedRow)
+		afterM, err := findMistakeForResultTx(r.Context(), qtx, liveBatch.OwnerID, savedRow)
+		if err != nil {
+			return rcOut{}, err
+		}
+		var afterStuM *MistakeRow
+		var stuOwnerID *string
+		if isReturnedStu && sub.StudentID != nil {
+			sid := *sub.StudentID
+			stuOwnerID = &sid
+			afterStuM, err = findMistakeForResultTx(r.Context(), qtx, sid, savedRow)
+			if err != nil {
+				return rcOut{}, err
+			}
+		}
 		_, oldExp, oldExpDet, err := recomputeSubmissionTx(r.Context(), qtx, sub, s.now())
 		if err != nil {
 			return rcOut{}, err
@@ -334,8 +329,9 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		}
 		return rcOut{
 			row: savedRow, oldExp: oldExp, oldExpDet: oldExpDet,
-			prevResult: prevResult, prevMistake: prevM, prevStuMistake: prevStuM,
-			afterMistake: afterM, retiredFigs: retiredFigs, retiredCorrs: retiredCorrs, retiredSlice: retiredSlice,
+			studentOwnerID: stuOwnerID, prevResult: prevResult, prevMistake: prevM, prevStuMistake: prevStuM,
+			afterMistake: afterM, afterStuMistake: afterStuM,
+			retiredFigs: retiredFigs, retiredCorrs: retiredCorrs, retiredSlice: retiredSlice,
 		}, nil
 	})
 	if err != nil {
@@ -343,24 +339,32 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 	}
 
 	undoToken := uuid.NewString()
-	var expMID, expMDigest *string
+	var expMID, expMDigest, expStuMID, expStuMDigest *string
 	if out.afterMistake != nil {
 		id := out.afterMistake.ID
 		d := mistakeVersionDigest(out.afterMistake)
 		expMID, expMDigest = &id, &d
 	}
+	if out.afterStuMistake != nil {
+		id := out.afterStuMistake.ID
+		d := mistakeVersionDigest(out.afterStuMistake)
+		expStuMID, expStuMDigest = &id, &d
+	}
 	relUndo := s.undo.Save(UndoSnapshot{
-		Token:                  undoToken,
-		OwnerID:                actor.ID,
-		BatchID:                b.ID,
-		ResultID:               out.row.ID,
-		ExpectedResultDigest:   resultVersionDigest(out.row),
-		ExpectedMistakeID:      expMID,
-		ExpectedMistakeDigest:  expMDigest,
-		PreviousResult:         out.prevResult,
-		PreviousMistake:        out.prevMistake,
-		PreviousStudentMistake: out.prevStuMistake,
-		ExpiresAt:              s.now().Add(undoTTL),
+		Token:                        undoToken,
+		OwnerID:                      actor.ID,
+		BatchID:                      b.ID,
+		ResultID:                     out.row.ID,
+		StudentOwnerID:               out.studentOwnerID,
+		ExpectedResultDigest:         resultVersionDigest(out.row),
+		ExpectedMistakeID:            expMID,
+		ExpectedMistakeDigest:        expMDigest,
+		ExpectedStudentMistakeID:     expStuMID,
+		ExpectedStudentMistakeDigest: expStuMDigest,
+		PreviousResult:               out.prevResult,
+		PreviousMistake:              out.prevMistake,
+		PreviousStudentMistake:       out.prevStuMistake,
+		ExpiresAt:                    s.now().Add(undoTTL),
 	})
 	bg := context.Background()
 	s.deleteStorageKeys(bg, out.oldExp, out.oldExpDet)

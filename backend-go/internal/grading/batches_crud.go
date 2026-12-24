@@ -124,13 +124,13 @@ func (s *Service) handleListBatches(w http.ResponseWriter, r *http.Request) erro
 }
 
 type batchPatchReq struct {
-	Title            *string         `json:"title"`
-	ProviderID       json.RawMessage `json:"providerId"`
-	PromptTemplateID json.RawMessage `json:"promptTemplateId"`
-	HighRes          *bool           `json:"highRes"`
-	SolveBeforeGrade *bool           `json:"solveBeforeGrade"`
-	RecheckMode      *string         `json:"recheckMode"`
-	Instructions     *string         `json:"instructions"`
+	Title            strictOptionalString `json:"title"`
+	ProviderID       json.RawMessage      `json:"providerId"`
+	PromptTemplateID json.RawMessage      `json:"promptTemplateId"`
+	HighRes          strictOptionalBool   `json:"highRes"`
+	SolveBeforeGrade strictOptionalBool   `json:"solveBeforeGrade"`
+	RecheckMode      strictOptionalString `json:"recheckMode"`
+	Instructions     strictOptionalString `json:"instructions"`
 }
 
 func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error {
@@ -154,20 +154,20 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	if req.Title == nil && !hasProv && !hasPrompt && req.HighRes == nil && req.SolveBeforeGrade == nil && req.RecheckMode == nil && req.Instructions == nil {
+	if !req.Title.Set && !hasProv && !hasPrompt && !req.HighRes.Set && !req.SolveBeforeGrade.Set && !req.RecheckMode.Set && !req.Instructions.Set {
 		return errBadRequest("请提供至少一项需要修改的字段")
 	}
-	if req.Title != nil {
-		tr := strings.TrimSpace(*req.Title)
+	if req.Title.Set {
+		tr := strings.TrimSpace(req.Title.Value)
 		if tr == "" || len([]rune(tr)) > 200 || !noNul(tr) {
 			return errBadRequest("数据校验失败")
 		}
-		req.Title = &tr
+		req.Title.Value = tr
 	}
-	if req.Instructions != nil && (!noNul(*req.Instructions) || len([]rune(*req.Instructions)) > 100000) {
+	if req.Instructions.Set && (!noNul(req.Instructions.Value) || len([]rune(req.Instructions.Value)) > 100000) {
 		return errBadRequest("数据校验失败")
 	}
-	if req.RecheckMode != nil && *req.RecheckMode != "off" && *req.RecheckMode != "smart" {
+	if req.RecheckMode.Set && req.RecheckMode.Value != "off" && req.RecheckMode.Value != "smart" {
 		return errBadRequest("数据校验失败")
 	}
 
@@ -221,8 +221,8 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 			RecheckMode: live.RecheckMode, Instructions: live.Instructions,
 			Published: live.Published, ShowAnswers: live.ShowAnswers, DraftStandard: live.DraftStandard,
 		}
-		if req.Title != nil {
-			params.Title = *req.Title
+		if req.Title.Set {
+			params.Title = req.Title.Value
 		}
 		if hasProv {
 			params.ProviderID = provVal
@@ -230,17 +230,17 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 		if hasPrompt {
 			params.PromptTemplateID = promptVal
 		}
-		if req.HighRes != nil {
-			params.HighRes = *req.HighRes
+		if req.HighRes.Set {
+			params.HighRes = req.HighRes.Value
 		}
-		if req.SolveBeforeGrade != nil {
-			params.SolveBeforeGrade = *req.SolveBeforeGrade
+		if req.SolveBeforeGrade.Set {
+			params.SolveBeforeGrade = req.SolveBeforeGrade.Value
 		}
-		if req.RecheckMode != nil {
-			params.RecheckMode = *req.RecheckMode
+		if req.RecheckMode.Set {
+			params.RecheckMode = req.RecheckMode.Value
 		}
-		if req.Instructions != nil {
-			params.Instructions = *req.Instructions
+		if req.Instructions.Set {
+			params.Instructions = req.Instructions.Value
 		}
 		saved, err := qtx.UpdateBatch(r.Context(), params)
 		if err != nil {
@@ -299,8 +299,8 @@ func (s *Service) handleGetBatch(w http.ResponseWriter, r *http.Request) error {
 }
 
 type publishPatchReq struct {
-	Published   *bool `json:"published"`
-	ShowAnswers *bool `json:"showAnswers"`
+	Published   strictOptionalBool `json:"published"`
+	ShowAnswers strictOptionalBool `json:"showAnswers"`
 }
 
 func (s *Service) handlePublishBatch(w http.ResponseWriter, r *http.Request) error {
@@ -332,12 +332,12 @@ func (s *Service) handlePublishBatch(w http.ResponseWriter, r *http.Request) err
 			return sqlcgen.Batch{}, err
 		}
 		pub := live.Published
-		if req.Published != nil {
-			pub = *req.Published
+		if req.Published.Set {
+			pub = req.Published.Value
 		}
 		show := live.ShowAnswers
-		if req.ShowAnswers != nil {
-			show = *req.ShowAnswers
+		if req.ShowAnswers.Set {
+			show = req.ShowAnswers.Value
 		}
 		saved, err := qtx.UpdateBatch(r.Context(), sqlcgen.UpdateBatchParams{
 			ID: live.ID, Title: live.Title, PaperID: live.PaperID,

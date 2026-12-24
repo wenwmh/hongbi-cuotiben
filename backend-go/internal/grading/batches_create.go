@@ -28,11 +28,6 @@ type createBatchMeta struct {
 	RecheckMode      *string         `json:"recheckMode"`
 }
 
-type createBatchJSONReq struct {
-	createBatchMeta
-	ReferenceFiles []uploadFileJSON `json:"referenceFiles"`
-}
-
 func (s *Service) handleCreateBatch(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireTeacher(r)
 	if err != nil {
@@ -89,7 +84,7 @@ func (s *Service) handleCreateBatch(w http.ResponseWriter, r *http.Request) erro
 		if err := s.bridge.DecodeStrictJSON(w, r, legacyUploadJSONBodyLimit, &req); err != nil {
 			return err
 		}
-		meta = req.createBatchMeta
+		meta = req.toMeta()
 		if err := validateCreateBatchMeta(&meta); err != nil {
 			return err
 		}

@@ -48,7 +48,9 @@ func (s *Service) promoteFastTx(
 					qids = append(qids, qid)
 				}
 				sort.Strings(qids)
-				_, _ = qtx.LockQuestionsByIDs(ctx, qids)
+				if _, err := qtx.LockQuestionsByIDs(ctx, qids); err != nil {
+					return nil, err
+				}
 			}
 		}
 
@@ -59,7 +61,7 @@ func (s *Service) promoteFastTx(
 		var liveSeed *sqlcgen.Submission
 		rowsBySub := make(map[string][]sqlcgen.QuestionResult, len(lockedSubs))
 		for i := range lockedSubs {
-			if lockedSubs[i].ID == seedSubID {
+			if seedSubID != "" && lockedSubs[i].ID == seedSubID {
 				liveSeed = &lockedSubs[i]
 			}
 			qrs, err := qtx.LockQuestionResultsBySubmissionID(ctx, lockedSubs[i].ID)
@@ -68,8 +70,16 @@ func (s *Service) promoteFastTx(
 			}
 			rowsBySub[lockedSubs[i].ID] = qrs
 		}
-		if liveSeed == nil || liveSeed.Status != "done" {
+		if (!req.FromDraft || seedSubID != "") && (liveSeed == nil || liveSeed.Status != "done") {
 			return nil, errConflict("源答卷状态已变更，请刷新后重试")
+		}
+		if oldDraftID != nil {
+			if _, err := qtx.LockPaperItemsByPaperID(ctx, *oldDraftID); err != nil {
+				return nil, err
+			}
+			if _, err := qtx.LockPaperQuestionsByPaperID(ctx, *oldDraftID); err != nil {
+				return nil, err
+			}
 		}
 		isRet := buildReturnedStudentCheckerTx(ctx, qtx, liveBatch)
 		oldQIDList := make([]string, 0, len(oldAutoDraftQIDs))
@@ -78,6 +88,17 @@ func (s *Service) promoteFastTx(
 		}
 		if err := prelockBatchSyncUsersAndMistakesTx(ctx, qtx, liveBatch.OwnerID, lockedSubs, rowsBySub, isRet, oldQIDList); err != nil {
 			return nil, err
+		}
+
+		ownerMistakesRaw, err := qtx.ListMistakesByOwner(ctx, liveBatch.OwnerID)
+		if err != nil {
+			return nil, err
+		}
+		mistakeByResultID := make(map[string]MistakeRow, len(ownerMistakesRaw))
+		for _, m := range mistakeSliceFromAny(ownerMistakesRaw) {
+			if m.QuestionResultID != nil && *m.QuestionResultID != "" {
+				mistakeByResultID[*m.QuestionResultID] = m
+			}
 		}
 
 		ts := s.now()
@@ -93,12 +114,34 @@ func (s *Service) promoteFastTx(
 			id, no, kind, stem, ans, analysis string
 			maxScore                          float64
 			rubric                            []RubricItem
+			figureImageKey                    *string
 		}
 		var drafts []draftQ
+		backfilledStepsByResultID := make(map[string][]StepScoreItem)
 		if req.FromDraft {
 			ds := parseDraftStandard(liveBatch.DraftStandard)
 			if ds == nil || ds.Status != "ready" || len(ds.Questions) == 0 {
 				return nil, errConflict("批次草稿标准已变更或尚未就绪，请刷新后重试")
+			}
+			mistakeByNormNo := make(map[string]MistakeRow)
+			if liveSeed != nil {
+				for _, r := range rowsBySub[liveSeed.ID] {
+					if m, ok := mistakeByResultID[r.ID]; ok && m.FigureImageKey != nil && *m.FigureImageKey != "" {
+						mistakeByNormNo[normalizeQuestionNo(r.QuestionNo)] = m
+					}
+				}
+			} else {
+				for _, ls := range lockedSubs {
+					for _, r := range rowsBySub[ls.ID] {
+						nk := normalizeQuestionNo(r.QuestionNo)
+						if _, exists := mistakeByNormNo[nk]; exists {
+							continue
+						}
+						if m, ok := mistakeByResultID[r.ID]; ok && m.FigureImageKey != nil && *m.FigureImageKey != "" {
+							mistakeByNormNo[nk] = m
+						}
+					}
+				}
 			}
 			for _, dq := range ds.Questions {
 				stem := strings.TrimSpace(dq.StemLatex)
@@ -115,9 +158,14 @@ func (s *Service) promoteFastTx(
 					rb.ID = alloc[i]
 					rubric[i] = rb
 				}
+				var figKey *string
+				if lm, ok := mistakeByNormNo[normalizeQuestionNo(dq.No)]; ok {
+					figKey = lm.FigureImageKey
+				}
 				drafts = append(drafts, draftQ{
 					id: uuid.NewString(), no: dq.No, kind: dq.Kind, maxScore: dq.MaxScore,
-					stem: stem, ans: dq.AnswerLatex, analysis: dq.AnalysisLatex, rubric: rubric,
+					stem: stem, ans: dq.AnswerLatex, analysis: dq.AnalysisLatex,
+					rubric: rubric, figureImageKey: figKey,
 				})
 			}
 		} else {
@@ -147,20 +195,40 @@ func (s *Service) promoteFastTx(
 						rawIDs[i] = st.StepID
 					}
 					alloc := allocateUniqueIDs(rawIDs, "r-")
+					changedID := false
+					nextSteps := make([]StepScoreItem, len(steps))
 					for i, st := range steps {
 						rubric = append(rubric, RubricItem{ID: alloc[i], Step: st.Step, Points: st.MaxScore})
+						if st.StepID != alloc[i] {
+							changedID = true
+						}
+						st.StepID = alloc[i]
+						nextSteps[i] = st
+					}
+					if changedID && len(nextSteps) > 0 {
+						backfilledStepsByResultID[r.ID] = nextSteps
 					}
 				}
 				if rubric == nil {
 					rubric = []RubricItem{}
 				}
+				var figKey *string
+				if lm, ok := mistakeByResultID[r.ID]; ok {
+					figKey = lm.FigureImageKey
+				}
 				drafts = append(drafts, draftQ{
 					id: uuid.NewString(), no: r.QuestionNo, kind: "written", maxScore: r.MaxScore,
-					stem: stem, analysis: r.Comment, rubric: rubric,
+					stem: stem, analysis: r.Comment, rubric: rubric, figureImageKey: figKey,
 				})
 			}
 		}
 
+		latexItems := make([]promotedPaperLatexItem, len(drafts))
+		for i, dq := range drafts {
+			latexItems[i] = promotedPaperLatexItem{
+				No: dq.no, StemLatex: dq.stem, AnswerLatex: dq.ans, AnalysisLatex: dq.analysis,
+			}
+		}
 		progressText := "已从批改结果固化"
 		if req.SourceKind == "draft" {
 			progressText = "已存为待入库草稿卷"
@@ -169,7 +237,8 @@ func (s *Service) promoteFastTx(
 			ID: paperID, OwnerID: liveBatch.OwnerID, Title: paperTitle, Subject: req.Subject,
 			SourceFiles: mustJSON(sources), AnswerFiles: []byte("[]"),
 			PageCount: int32(pageCount), Status: "done", ProgressText: progressText,
-			FullLatex: "", SourceKind: req.SourceKind, CreatedAt: ts, UpdatedAt: ts,
+			FullLatex:  renderPromotedPaperFullLatex(paperTitle, latexItems),
+			SourceKind: req.SourceKind, CreatedAt: ts, UpdatedAt: ts,
 		})
 		if err != nil {
 			return nil, err
@@ -187,7 +256,7 @@ func (s *Service) promoteFastTx(
 				Kind: dq.kind, DefaultMaxScore: dq.maxScore, StemLatex: dq.stem,
 				OptionsJson: []byte("[]"), StructuredOptions: []byte("[]"), OptionLayout: "auto",
 				Parts: []byte("[]"), AnswerLatex: dq.ans, AnalysisLatex: dq.analysis,
-				AnswerSource: "none", FigureKind: "none", FigureMode: "auto",
+				AnswerSource: "none", FigureKind: "none", FigureImageKey: dq.figureImageKey, FigureMode: "auto",
 				KnowledgePoints: []byte("[]"), Rubric: mustJSON(dq.rubric),
 				ContentFingerprint: fp, UsageCount: 1, NormalizedText: normText,
 				EmbeddingSpace: "", CreatedAt: ts, UpdatedAt: ts,
@@ -206,7 +275,7 @@ func (s *Service) promoteFastTx(
 				OrderIndex: int32(idx), No: dq.no, Kind: dq.kind, MaxScore: dq.maxScore,
 				StemLatex: dq.stem, OptionsJson: []byte("[]"), StructuredOptions: []byte("[]"),
 				OptionLayout: "auto", Parts: []byte("[]"), AnswerLatex: dq.ans, AnalysisLatex: dq.analysis,
-				AnswerSource: "none", FigureKind: "none", FigureMode: "auto",
+				AnswerSource: "none", FigureKind: "none", FigureImageKey: dq.figureImageKey, FigureMode: "auto",
 				KnowledgePoints: []byte("[]"), Rubric: mustJSON(dq.rubric),
 				NormalizedText: normText, EmbeddingSpace: "", CreatedAt: ts, UpdatedAt: ts,
 			}); err != nil {
@@ -214,7 +283,8 @@ func (s *Service) promoteFastTx(
 			}
 			pqByNo[normalizeQuestionNo(dq.no)] = &sourceQuestionInfo{
 				ID: dq.id, PaperID: paperID, QuestionID: &qid, StemLatex: dq.stem,
-				AnalysisLatex: dq.analysis, FigureMode: "auto", NormalizedText: normText, Rubric: dq.rubric,
+				AnalysisLatex: dq.analysis, FigureImageKey: dq.figureImageKey,
+				FigureMode: "auto", NormalizedText: normText, Rubric: dq.rubric,
 			}
 		}
 
@@ -229,6 +299,9 @@ func (s *Service) promoteFastTx(
 			for _, row := range rowsBySub[ls.ID] {
 				q := pqByNo[normalizeQuestionNo(row.QuestionNo)]
 				next := row
+				if bf, ok := backfilledStepsByResultID[row.ID]; ok {
+					next.StepScores = mustJSON(bf)
+				}
 				if q != nil {
 					id := q.ID
 					next.PaperQuestionID = &id
@@ -245,6 +318,9 @@ func (s *Service) promoteFastTx(
 				if err != nil {
 					return nil, err
 				}
+				if q == nil {
+					unbindDetachedQuestionOnMistakeTx(ctx, qtx, liveBatch.OwnerID, row, false, oldAutoDraftQIDs)
+				}
 				if _, err := syncMistakeTx(ctx, qtx, syncMistakeOpts{
 					OwnerID: liveBatch.OwnerID, Result: savedRow, Slot: q,
 					Now: ts, RetiredFigures: &retiredFigs, RetiredCorrs: &retiredCorrs,
@@ -252,6 +328,9 @@ func (s *Service) promoteFastTx(
 					return nil, err
 				}
 				if subRet && ls.StudentID != nil {
+					if q == nil {
+						unbindDetachedQuestionOnMistakeTx(ctx, qtx, *ls.StudentID, row, true, oldAutoDraftQIDs)
+					}
 					if _, err := syncMistakeTx(ctx, qtx, syncMistakeOpts{
 						OwnerID: *ls.StudentID, Result: savedRow, Slot: q,
 						HideAnalysis: !liveBatch.Published || !liveBatch.ShowAnswers,
@@ -278,7 +357,9 @@ func (s *Service) promoteFastTx(
 			return nil, err
 		}
 		if oldDraftID != nil {
-			_ = cleanupOrphanedAutoDraftPaperTx(ctx, qtx, oldDraftID, liveBatch.ID, ts, &retiredFigs)
+			if err := cleanupOrphanedAutoDraftPaperTx(ctx, qtx, oldDraftID, liveBatch.ID, ts, &retiredFigs); err != nil {
+				return nil, err
+			}
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err

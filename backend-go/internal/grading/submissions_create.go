@@ -19,11 +19,6 @@ type createSubmissionMeta struct {
 	RequestID *string `json:"requestId"`
 }
 
-type createSubmissionJSONReq struct {
-	createSubmissionMeta
-	Files []uploadFileJSON `json:"files"`
-}
-
 func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireTeacher(r)
 	if err != nil {
@@ -90,7 +85,7 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		if err := s.bridge.DecodeStrictJSON(w, r, legacyUploadJSONBodyLimit, &req); err != nil {
 			return err
 		}
-		meta = req.createSubmissionMeta
+		meta = req.toMeta()
 		if err := validateCreateSubMeta(&meta); err != nil {
 			return err
 		}
@@ -290,17 +285,49 @@ func validateCreateSubMeta(m *createSubmissionMeta) error {
 
 func (s *Service) replayExistingSubmission(ctx context.Context, existing sqlcgen.Submission) (sqlcgen.Submission, error) {
 	if existing.Status == "queued" {
-		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-		if err == nil {
-			defer func() { _ = tx.Rollback(ctx) }()
-			if s.enqueueGradeSubmissionTx(ctx, tx, existing) == nil {
-				_ = tx.Commit(ctx)
+		replayed, err := withTransientRetry(ctx, func() (sqlcgen.Submission, error) {
+			tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+			if err != nil {
+				return sqlcgen.Submission{}, err
 			}
-		}
-		if live, err := s.q.GetSubmissionByID(ctx, existing.ID); err == nil {
+			defer func() { _ = tx.Rollback(ctx) }()
+			qtx := s.q.WithTx(tx)
+			live, err := qtx.LockSubmissionByID(ctx, existing.ID)
+			if err != nil {
+				if db.IsNotFound(err) {
+					return existing, nil
+				}
+				return sqlcgen.Submission{}, err
+			}
+			if live.Status == "queued" {
+				var hasActiveJob bool
+				if qErr := tx.QueryRow(
+					ctx,
+					`SELECT EXISTS (
+						SELECT 1 FROM river_job
+						WHERE kind = 'grade_submission'
+						  AND state IN ('available', 'pending', 'running', 'retryable', 'scheduled')
+						  AND args->>'submissionId' = $1
+					)`,
+					live.ID,
+				).Scan(&hasActiveJob); qErr != nil {
+					return sqlcgen.Submission{}, qErr
+				}
+				if !hasActiveJob {
+					if err := s.enqueueGradeSubmissionTx(ctx, tx, live); err != nil {
+						return sqlcgen.Submission{}, err
+					}
+				}
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return sqlcgen.Submission{}, err
+			}
 			return live, nil
+		})
+		if err != nil {
+			return sqlcgen.Submission{}, err
 		}
-		return existing, nil
+		return replayed, nil
 	}
 	if existing.Status == "failed" && existing.PageCount == 0 {
 		cnt, _ := s.q.CountQuestionResultsBySubmissionID(ctx, existing.ID)

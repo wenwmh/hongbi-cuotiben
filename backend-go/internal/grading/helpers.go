@@ -23,7 +23,7 @@ const (
 	solveLeaseDuration            = 5 * time.Minute
 	anchorFallbackPositionWarning = "当前作答切片由题位纵坐标估算生成，建议核对原卷或手动重框"
 	inconsistentStandardMsg       = "原题与当前试卷不一致，请核对历史题目后手动改判"
-	studentStepsMaxTotalChars     = 20000
+	studentStepsMaxTotalChars     = 24000
 )
 
 var (

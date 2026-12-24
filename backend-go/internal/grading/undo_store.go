@@ -56,18 +56,21 @@ type releasedUndoAssets struct {
 
 // UndoSnapshot stores the exact previous QuestionResult and Mistake state for atomic rollback.
 type UndoSnapshot struct {
-	Token                  string
-	OwnerID                string
-	BatchID                string
-	ResultID               string
-	ExpectedResultDigest   string
-	ExpectedMistakeID      *string
-	ExpectedMistakeDigest  *string
-	PreviousResult         sqlcgen.QuestionResult
-	PreviousMistake        *MistakeRow
-	PreviousStudentMistake *MistakeRow
-	ApproxBytes            int
-	ExpiresAt              time.Time
+	Token                        string
+	OwnerID                      string
+	BatchID                      string
+	ResultID                     string
+	StudentOwnerID               *string
+	ExpectedResultDigest         string
+	ExpectedMistakeID            *string
+	ExpectedMistakeDigest        *string
+	ExpectedStudentMistakeID     *string
+	ExpectedStudentMistakeDigest *string
+	PreviousResult               sqlcgen.QuestionResult
+	PreviousMistake              *MistakeRow
+	PreviousStudentMistake       *MistakeRow
+	ApproxBytes                  int
+	ExpiresAt                    time.Time
 }
 
 // UndoStore is a thread-safe bounded LRU snapshot store (15m TTL, <=1000 entries, <=8MB).

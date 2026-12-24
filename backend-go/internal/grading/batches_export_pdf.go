@@ -53,35 +53,41 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 	if s.store == nil {
 		return nil, errConflict("存储服务未配置")
 	}
-	var sub sqlcgen.Submission
-	var results []sqlcgen.QuestionResult
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return nil, err
+	type subSnap struct {
+		sub     sqlcgen.Submission
+		results []sqlcgen.QuestionResult
 	}
-	func() {
+	snap, err := withTransientRetry(ctx, func() (subSnap, error) {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			return subSnap{}, err
+		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		qtx := s.q.WithTx(tx)
-		sub, err = qtx.LockSubmissionByID(ctx, subID)
+		sub, err := qtx.LockSubmissionByID(ctx, subID)
 		if err != nil {
 			if db.IsNotFound(err) {
-				err = errNotFound("记录不存在")
+				return subSnap{}, errNotFound("记录不存在")
 			}
-			return
+			return subSnap{}, err
 		}
 		if sub.Status != "done" {
-			err = errConflict("批改尚未完成")
-			return
+			return subSnap{}, errConflict("批改尚未完成")
 		}
-		results, err = qtx.ListQuestionResultsBySubmissionID(ctx, subID)
+		results, err := qtx.ListQuestionResultsBySubmissionID(ctx, subID)
 		if err != nil {
-			return
+			return subSnap{}, err
 		}
-		err = tx.Commit(ctx)
-	}()
+		if err := tx.Commit(ctx); err != nil {
+			return subSnap{}, err
+		}
+		return subSnap{sub: sub, results: results}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	sub := snap.sub
+	results := snap.results
 
 	cachedKey := sub.ExportKey
 	if mode == "detailed" {
@@ -213,31 +219,36 @@ func (s *Service) verifyExportCacheCurrent(
 	mode, cachedKey string,
 	results []sqlcgen.QuestionResult,
 ) (bool, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	qtx := s.q.WithTx(tx)
-	live, err := qtx.LockSubmissionByID(ctx, subID)
-	if err != nil {
-		return false, nil
-	}
-	liveKey := live.ExportKey
-	if mode == "detailed" {
-		liveKey = live.ExportDetailedKey
-	}
-	if live.Status != "done" || !live.UpdatedAt.Equal(expectedUpdatedAt) || derefStr(liveKey) != cachedKey {
-		return false, nil
-	}
-	cur, err := qtx.ListQuestionResultsBySubmissionID(ctx, subID)
-	if err != nil {
-		return false, err
-	}
-	if !resultsSnapshotEqual(cur, results) {
-		return false, nil
-	}
-	return true, tx.Commit(ctx)
+	return withTransientRetry(ctx, func() (bool, error) {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		qtx := s.q.WithTx(tx)
+		live, err := qtx.LockSubmissionByID(ctx, subID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		liveKey := live.ExportKey
+		if mode == "detailed" {
+			liveKey = live.ExportDetailedKey
+		}
+		if live.Status != "done" || !live.UpdatedAt.Equal(expectedUpdatedAt) || derefStr(liveKey) != cachedKey {
+			return false, nil
+		}
+		cur, err := qtx.ListQuestionResultsBySubmissionID(ctx, subID)
+		if err != nil {
+			return false, err
+		}
+		if !resultsSnapshotEqual(cur, results) {
+			return false, nil
+		}
+		return true, tx.Commit(ctx)
+	})
 }
 
 func (s *Service) commitExportCacheKey(
@@ -249,48 +260,53 @@ func (s *Service) commitExportCacheKey(
 	newKey string,
 	results []sqlcgen.QuestionResult,
 ) (string, error) {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	qtx := s.q.WithTx(tx)
-	live, err := qtx.LockSubmissionByID(ctx, subID)
-	if err != nil {
-		return "stale", nil
-	}
-	if live.Status != "done" || !live.UpdatedAt.Equal(expectedUpdatedAt) {
-		return "stale", nil
-	}
-	cur, err := qtx.ListQuestionResultsBySubmissionID(ctx, subID)
-	if err != nil {
-		return "", err
-	}
-	if !resultsSnapshotEqual(cur, results) {
-		return "stale", nil
-	}
-	liveKey := live.ExportKey
-	if mode == "detailed" {
-		liveKey = live.ExportDetailedKey
-	}
-	if derefStr(liveKey) != derefStr(prevKey) {
-		return "concurrent_same_version", tx.Commit(ctx)
-	}
-	if mode == "detailed" {
-		if err := qtx.SetSubmissionExportDetailedKey(ctx, sqlcgen.SetSubmissionExportDetailedKeyParams{
-			ID: subID, ExportDetailedKey: &newKey,
-		}); err != nil {
+	return withTransientRetry(ctx, func() (string, error) {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
 			return "", err
 		}
-	} else {
-		if err := qtx.SetSubmissionExportKey(ctx, sqlcgen.SetSubmissionExportKeyParams{
-			ID: subID, ExportKey: &newKey,
-		}); err != nil {
+		defer func() { _ = tx.Rollback(ctx) }()
+		qtx := s.q.WithTx(tx)
+		live, err := qtx.LockSubmissionByID(ctx, subID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return "stale", nil
+			}
 			return "", err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", err
-	}
-	return "saved", nil
+		if live.Status != "done" || !live.UpdatedAt.Equal(expectedUpdatedAt) {
+			return "stale", nil
+		}
+		cur, err := qtx.ListQuestionResultsBySubmissionID(ctx, subID)
+		if err != nil {
+			return "", err
+		}
+		if !resultsSnapshotEqual(cur, results) {
+			return "stale", nil
+		}
+		liveKey := live.ExportKey
+		if mode == "detailed" {
+			liveKey = live.ExportDetailedKey
+		}
+		if derefStr(liveKey) != derefStr(prevKey) {
+			return "concurrent_same_version", tx.Commit(ctx)
+		}
+		if mode == "detailed" {
+			if err := qtx.SetSubmissionExportDetailedKey(ctx, sqlcgen.SetSubmissionExportDetailedKeyParams{
+				ID: subID, ExportDetailedKey: &newKey,
+			}); err != nil {
+				return "", err
+			}
+		} else {
+			if err := qtx.SetSubmissionExportKey(ctx, sqlcgen.SetSubmissionExportKeyParams{
+				ID: subID, ExportKey: &newKey,
+			}); err != nil {
+				return "", err
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return "", err
+		}
+		return "saved", nil
+	})
 }

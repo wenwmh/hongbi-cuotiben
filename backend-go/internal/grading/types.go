@@ -136,11 +136,38 @@ type CalibrationExample struct {
 	Comment              string          `json:"comment"`
 }
 
+// NullableString serializes explicit null as JSON null (when pointer is non-nil with Value==nil)
+// while allowing omitempty to omit the key when the pointer itself is nil.
+type NullableString struct {
+	Value *string
+}
+
+func (n NullableString) MarshalJSON() ([]byte, error) {
+	if n.Value == nil {
+		return []byte("null"), nil
+	}
+	return json.Marshal(*n.Value)
+}
+
+func (n *NullableString) UnmarshalJSON(data []byte) error {
+	trimmed := string(data)
+	if trimmed == "null" {
+		n.Value = nil
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	n.Value = &s
+	return nil
+}
+
 // RegradeOptions mirrors @hongbi/schema regradeOptions.
 type RegradeOptions struct {
 	RequestID           string               `json:"requestId,omitempty"`
 	Instructions        *string              `json:"instructions,omitempty"`
-	PromptTemplateID    *string              `json:"promptTemplateId,omitempty"`
+	PromptTemplateID    *NullableString      `json:"promptTemplateId,omitempty"`
 	CalibrationExamples []CalibrationExample `json:"calibrationExamples,omitempty"`
 }
 
@@ -293,11 +320,11 @@ type QuestionResultView struct {
 
 // BatchEvent mirrors the 3 JSON event payloads published on hongbi_batch_events.
 type BatchEvent struct {
-	Type         string `json:"type"`
-	BatchID      string `json:"batchId"`
-	SubmissionID string `json:"submissionId,omitempty"`
-	ResultID     string `json:"resultId,omitempty"`
-	Status       string `json:"status"`
-	ProgressText string `json:"progressText,omitempty"`
-	PageCount    *int   `json:"pageCount,omitempty"`
+	Type         string  `json:"type"`
+	BatchID      string  `json:"batchId"`
+	SubmissionID string  `json:"submissionId,omitempty"`
+	ResultID     string  `json:"resultId,omitempty"`
+	Status       string  `json:"status"`
+	ProgressText *string `json:"progressText,omitempty"`
+	PageCount    *int    `json:"pageCount,omitempty"`
 }

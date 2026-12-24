@@ -2,6 +2,8 @@ package grading
 
 import (
 	"context"
+	"encoding/json"
+	"sort"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
@@ -54,7 +56,7 @@ func syncStudentMistakeLockedTx(
 	}
 	if absorbed != nil {
 		mergedTopics = mergeUniqueStringJSON(mergedTopics, absorbed.TopicIds)
-		mergedCorrs = mergeJSONArrays(mergedCorrs, absorbed.Corrections)
+		mergedCorrs = mergeSortedCorrectionsJSON(mergedCorrs, absorbed.Corrections)
 		mergedSim = mergeJSONArrays(mergedSim, absorbed.SimilarItems)
 		mergedFav = mergedFav || absorbed.Favorite
 		if absorbed.FigureImageKey != nil && (prev == nil || prev.FigureImageKey == nil || *absorbed.FigureImageKey != *prev.FigureImageKey) {
@@ -68,8 +70,13 @@ func syncStudentMistakeLockedTx(
 	}
 
 	prevHist := extractMistakeHistory(prev)
-	rawHist := append(append([]string(nil), prevHist...), absorbedHist...)
-	baseHist := normalizeHistoryResultIDs(rawHist)
+	orderedRawHist := append(append([]string(nil), prevHist...), absorbedHist...)
+	if prev != nil && absorbed != nil && prev.QuestionResultID != nil && *prev.QuestionResultID != res.ID {
+		if prevLatestQR, lErr := q.GetQuestionResultByID(ctx, *prev.QuestionResultID); lErr == nil && prevLatestQR.UpdatedAt.After(res.UpdatedAt) {
+			orderedRawHist = append(append([]string(nil), absorbedHist...), prevHist...)
+		}
+	}
+	baseHist := normalizeHistoryResultIDs(orderedRawHist)
 	isNew := true
 	for _, rid := range baseHist {
 		if rid == res.ID {
@@ -86,6 +93,29 @@ func syncStudentMistakeLockedTx(
 		nextMastered = prev.Mastered && !isNew
 	}
 
+	latestResultID := ""
+	if len(nextHist) > 0 {
+		latestResultID = nextHist[len(nextHist)-1]
+	}
+	preserveLatest := false
+	var latestQR sqlcgen.QuestionResult
+	latestHidesAnalysis := false
+	if prev != nil && !isNew && latestResultID != "" && latestResultID != res.ID {
+		if lqr, lErr := q.GetQuestionResultByID(ctx, latestResultID); lErr == nil && isWrongVerdict(lqr.Verdict) {
+			latestQR = lqr
+			preserveLatest = true
+			if lsub, sErr := q.GetSubmissionByID(ctx, lqr.SubmissionID); sErr == nil {
+				if lbatch, bErr := q.GetBatchByID(ctx, lsub.BatchID); bErr == nil {
+					latestHidesAnalysis = !lbatch.Published || !lbatch.ShowAnswers
+				} else {
+					latestHidesAnalysis = true
+				}
+			} else {
+				latestHidesAnalysis = true
+			}
+		}
+	}
+
 	stem := ""
 	if orig != nil {
 		stem = orig.StemLatex
@@ -94,14 +124,26 @@ func syncStudentMistakeLockedTx(
 	} else if res.WrongExcerptLatex != nil {
 		stem = *res.WrongExcerptLatex
 	}
+	effectiveHideAnalysis := opts.HideAnalysis
+	if preserveLatest {
+		effectiveHideAnalysis = effectiveHideAnalysis || latestHidesAnalysis
+	}
 	analysis := ""
-	if !opts.HideAnalysis {
-		if orig != nil && orig.AnalysisLatex != "" {
-			analysis = orig.AnalysisLatex
-		} else if prev != nil && prev.AnalysisLatex != "" {
-			analysis = prev.AnalysisLatex
+	if !effectiveHideAnalysis {
+		if preserveLatest {
+			if prev.AnalysisLatex != "" {
+				analysis = prev.AnalysisLatex
+			} else if orig != nil && orig.AnalysisLatex != "" {
+				analysis = orig.AnalysisLatex
+			}
 		} else {
-			analysis = res.Comment
+			if orig != nil && orig.AnalysisLatex != "" {
+				analysis = orig.AnalysisLatex
+			} else if prev != nil && prev.AnalysisLatex != "" {
+				analysis = prev.AnalysisLatex
+			} else {
+				analysis = res.Comment
+			}
 		}
 	}
 	figKey, figMode, figSvg := resolveMistakeFigure(orig, prev, opts.CroppedFigureKey, opts.RetiredFigures)
@@ -114,10 +156,17 @@ func syncStudentMistakeLockedTx(
 	updateEmb, embedLit, embSpace := resolveMistakeEmbedding(ctx, q, opts.OwnerID, stem, normText, textUnchanged, prev)
 
 	m := buildBaseMistakeRow(opts.OwnerID, res, paperQID, effQID, prev, opts.Now)
+	if preserveLatest {
+		lid := latestQR.ID
+		m.QuestionResultID = &lid
+		m.PaperQuestionID = prev.PaperQuestionID
+		m.StudentWrongLatex = prev.StudentWrongLatex
+	} else {
+		m.StudentWrongLatex = res.StudentAnswerLatex
+	}
 	m.AttemptCount = int32(max(1, len(nextHist)))
 	m.HistoryResultIds = mustJSON(nextHist)
 	m.StemLatex = stem
-	m.StudentWrongLatex = res.StudentAnswerLatex
 	m.AnalysisLatex = analysis
 	m.FigureSvg = figSvg
 	m.FigureImageKey = figKey
@@ -200,13 +249,53 @@ func handleStudentCorrectMistakeTx(
 		}
 		fbAnalysis := ""
 		if fbSub, sErr := q.GetSubmissionByID(ctx, fbQR.SubmissionID); sErr == nil {
-			if fbBatch, bErr := q.GetBatchByID(ctx, fbSub.BatchID); bErr == nil && fbBatch.Published && fbBatch.ShowAnswers {
-				if fbOrig != nil && fbOrig.AnalysisLatex != "" {
-					fbAnalysis = fbOrig.AnalysisLatex
-				} else if base.AnalysisLatex != "" {
-					fbAnalysis = base.AnalysisLatex
-				} else {
-					fbAnalysis = fbQR.Comment
+			if fbBatch, bErr := q.GetBatchByID(ctx, fbSub.BatchID); bErr == nil {
+				fbReturned := true
+				if fbAsgns, aErr := q.ListAssignmentsByBatchID(ctx, fbBatch.ID); aErr == nil && len(fbAsgns) > 0 {
+					aIDs := make([]string, len(fbAsgns))
+					for i, a := range fbAsgns {
+						aIDs[i] = a.ID
+					}
+					fbReturned = false
+					if asList, asErr := q.ListAssignmentSubmissionsByAssignmentIDsAndStudent(ctx, sqlcgen.ListAssignmentSubmissionsByAssignmentIDsAndStudentParams{
+						Column1: aIDs, StudentID: opts.OwnerID,
+					}); asErr == nil {
+						for _, as := range asList {
+							if as.State == "returned" && derefStr(as.SubmissionID) == fbSub.ID {
+								fbReturned = true
+								break
+							}
+						}
+					}
+				}
+				if fbBatch.Published && fbBatch.ShowAnswers && fbReturned {
+					fbHasFormal := false
+					if fbBatch.PaperID != nil {
+						if p, pErr := q.GetPaperByID(ctx, *fbBatch.PaperID); pErr == nil && !isAutoDraftPaper(&p) {
+							fbHasFormal = true
+						}
+					}
+					var fbDraftAnalysis string
+					if !fbHasFormal && fbQR.QuestionID == nil {
+						if ds := parseDraftStandard(fbBatch.DraftStandard); ds != nil && ds.Status == "ready" {
+							normNo := normalizeQuestionNo(fbQR.QuestionNo)
+							for _, dq := range ds.Questions {
+								if normalizeQuestionNo(dq.No) == normNo {
+									fbDraftAnalysis = dq.AnalysisLatex
+									break
+								}
+							}
+						}
+					}
+					if fbOrig != nil && fbOrig.AnalysisLatex != "" {
+						fbAnalysis = fbOrig.AnalysisLatex
+					} else if fbDraftAnalysis != "" {
+						fbAnalysis = fbDraftAnalysis
+					} else if base.AnalysisLatex != "" {
+						fbAnalysis = base.AnalysisLatex
+					} else {
+						fbAnalysis = fbQR.Comment
+					}
 				}
 			}
 		}
@@ -223,4 +312,34 @@ func handleStudentCorrectMistakeTx(
 		}
 	}
 	return nil
+}
+
+func mergeSortedCorrectionsJSON(a, b []byte) []byte {
+	var arrA, arrB []json.RawMessage
+	_ = json.Unmarshal(rawJSONOrEmptyArray(a), &arrA)
+	_ = json.Unmarshal(rawJSONOrEmptyArray(b), &arrB)
+	all := append(arrA, arrB...)
+	if len(all) == 0 {
+		return []byte("[]")
+	}
+	type item struct {
+		createdAt string
+		raw       json.RawMessage
+	}
+	items := make([]item, len(all))
+	for i, r := range all {
+		var meta struct {
+			CreatedAt string `json:"createdAt"`
+		}
+		_ = json.Unmarshal(r, &meta)
+		items[i] = item{createdAt: meta.CreatedAt, raw: r}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].createdAt < items[j].createdAt
+	})
+	out := make([]json.RawMessage, len(items))
+	for i, it := range items {
+		out[i] = it.raw
+	}
+	return mustJSON(out)
 }

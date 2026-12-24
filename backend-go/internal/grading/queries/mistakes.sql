@@ -203,3 +203,9 @@ SELECT (
        OR pq.parts @> jsonb_build_array(jsonb_build_object('structuredOptions', jsonb_build_array(jsonb_build_object('figureImageKey', $1::text))))
   )
 )::boolean AS referenced;
+
+-- name: IsCorrectionImageKeyReferenced :one
+SELECT EXISTS (
+  SELECT 1 FROM mistakes m
+  WHERE m.corrections @> jsonb_build_array(jsonb_build_object('imageKey', $1::text))
+)::boolean AS referenced;

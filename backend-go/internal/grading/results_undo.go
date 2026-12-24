@@ -3,6 +3,7 @@ package grading
 import (
 	"context"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -85,28 +86,75 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 		if resultVersionDigest(live) != snap.ExpectedResultDigest {
 			return undoOut{}, errConflict("该题之后已有新修改，不能撤销较早的操作")
 		}
-		if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
-			if _, err := qtx.LockUserByID(r.Context(), *sub.StudentID); err != nil {
-				return undoOut{}, err
-			}
+		userIDs := []string{liveBatch.OwnerID}
+		hasStudent := sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID
+		if hasStudent {
+			userIDs = append(userIDs, *sub.StudentID)
+		}
+		sort.Strings(userIDs)
+		if _, err := qtx.LockUsersByIDs(r.Context(), userIDs); err != nil {
+			return undoOut{}, err
 		}
 
 		curM, err := findMistakeForResultTx(r.Context(), qtx, liveBatch.OwnerID, live)
 		if err != nil {
 			return undoOut{}, err
 		}
+		var curStuM *MistakeRow
+		if hasStudent {
+			curStuM, err = findMistakeForResultTx(r.Context(), qtx, *sub.StudentID, live)
+			if err != nil {
+				return undoOut{}, err
+			}
+		}
+		mIDSet := make(map[string]bool)
+		if curM != nil {
+			mIDSet[curM.ID] = true
+		}
+		if snap.ExpectedMistakeID != nil {
+			mIDSet[*snap.ExpectedMistakeID] = true
+		}
+		if curStuM != nil {
+			mIDSet[curStuM.ID] = true
+		}
+		if snap.ExpectedStudentMistakeID != nil {
+			mIDSet[*snap.ExpectedStudentMistakeID] = true
+		}
+		lockedByID := make(map[string]MistakeRow, len(mIDSet))
+		if len(mIDSet) > 0 {
+			allMIDs := make([]string, 0, len(mIDSet))
+			for id := range mIDSet {
+				allMIDs = append(allMIDs, id)
+			}
+			sort.Strings(allMIDs)
+			lockedRows, lErr := qtx.LockMistakesByIDs(r.Context(), allMIDs)
+			if lErr != nil {
+				return undoOut{}, lErr
+			}
+			for _, m := range mistakeSliceFromAny(lockedRows) {
+				lockedByID[m.ID] = m
+			}
+		}
 		if snap.ExpectedMistakeID == nil {
 			if curM != nil {
 				return undoOut{}, errConflict("关联错题之后已有新变化，不能撤销该次改判")
 			}
 		} else {
-			lmRaw, lErr := qtx.LockMistakeByID(r.Context(), *snap.ExpectedMistakeID)
-			if lErr != nil {
+			lm, ok := lockedByID[*snap.ExpectedMistakeID]
+			if !ok || curM == nil || curM.ID != lm.ID || mistakeVersionDigest(&lm) != derefStr(snap.ExpectedMistakeDigest) {
 				return undoOut{}, errConflict("关联错题之后已有新订正或编辑，不能撤销该次改判")
 			}
-			lm := mistakeFromAny(lmRaw)
-			if curM == nil || lm.ID != *snap.ExpectedMistakeID || mistakeVersionDigest(&lm) != derefStr(snap.ExpectedMistakeDigest) {
-				return undoOut{}, errConflict("关联错题之后已有新订正或编辑，不能撤销该次改判")
+		}
+		if snap.StudentOwnerID != nil {
+			if snap.ExpectedStudentMistakeID == nil {
+				if curStuM != nil {
+					return undoOut{}, errConflict("关联学生错题之后已有新变化，不能撤销该次改判")
+				}
+			} else {
+				lsm, ok := lockedByID[*snap.ExpectedStudentMistakeID]
+				if !ok || curStuM == nil || curStuM.ID != lsm.ID || mistakeVersionDigest(&lsm) != derefStr(snap.ExpectedStudentMistakeDigest) {
+					return undoOut{}, errConflict("关联学生错题之后已有新订正或编辑，不能撤销该次改判")
+				}
 			}
 		}
 
@@ -141,8 +189,7 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 			_ = qtx.DeleteMistakeByID(r.Context(), curM.ID)
 		}
 
-		if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
-			curStuM, _ := findMistakeForResultTx(r.Context(), qtx, *sub.StudentID, live)
+		if hasStudent {
 			if snap.PreviousStudentMistake != nil {
 				restoredStuM, err := restoreMistakeSourceTx(r.Context(), qtx, *snap.PreviousStudentMistake, restoredRow)
 				if err != nil {
@@ -153,7 +200,9 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 						retiredFigs = append(retiredFigs, *curStuM.FigureImageKey)
 					}
 					retiredCorrs = append(retiredCorrs, collectMistakeCorrectionImageKeys(curStuM)...)
-					_ = qtx.DeleteMistakeByID(r.Context(), curStuM.ID)
+					if err := qtx.DeleteMistakeByID(r.Context(), curStuM.ID); err != nil {
+						return undoOut{}, err
+					}
 				}
 				restoredStuM.UpdatedAt = s.now()
 				if _, err := upsertMistakeRowTx(r.Context(), qtx, restoredStuM, false, ""); err != nil {
@@ -206,7 +255,7 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 	if snap.PreviousStudentMistake != nil {
 		owners = append(owners, snap.PreviousStudentMistake.OwnerID)
 	}
-	s.cleanupRetiredAssets(bg, append(out.retiredFigs, relUndo.Figures...), out.retiredCorrs, slices, owners)
+	s.cleanupRetiredAssets(bg, append(out.retiredFigs, relUndo.Figures...), append(out.retiredCorrs, relUndo.Corrections...), slices, owners)
 	s.bridge.WriteJSON(w, http.StatusOK, toQuestionResultView(out.row))
 	return nil
 }

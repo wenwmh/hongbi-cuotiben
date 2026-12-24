@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -229,9 +227,15 @@ func streamOneUploadPart(
 	if err := storage.ValidateKey(key); err != nil {
 		return streamedUploadFile{}, errBadRequest("存储路径无效")
 	}
+	dr := &deadlineReader{
+		r:           part,
+		rc:          rc,
+		timeout:     partReadIdleTimeout,
+		lastRefresh: time.Now(),
+	}
 	hasher := sha256.New()
 	counter := &countingReader{
-		r: io.TeeReader(io.MultiReader(bytes.NewReader(trimmedHead), part), hasher),
+		r: io.TeeReader(io.MultiReader(bytes.NewReader(trimmedHead), dr), hasher),
 	}
 	if err := store.PutStream(ctx, key, counter, effectiveLimit); err != nil {
 		_ = store.Delete(context.Background(), key)
@@ -284,105 +288,23 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func decodeAndPersistJSONUploads(
-	ctx context.Context,
-	store storage.Store,
-	prefix string,
-	files []uploadFileJSON,
-) ([]SourceAsset, []uploadFingerprintItem, error) {
-	if len(files) == 0 {
-		return []SourceAsset{}, []uploadFingerprintItem{}, nil
-	}
-	out := make([]SourceAsset, 0, len(files))
-	fps := make([]uploadFingerprintItem, 0, len(files))
-	var totalBytes int64
-	cleanup := func() {
-		for _, a := range out {
-			_ = store.Delete(context.Background(), a.Key)
-		}
-	}
-	for i, f := range files {
-		cleaned := strings.ReplaceAll(strings.ReplaceAll(f.Data, "\n", ""), "\r", "")
-		raw, err := base64.StdEncoding.DecodeString(cleaned)
-		if err != nil || len(raw) == 0 {
-			cleanup()
-			return nil, nil, errBadRequest("上传文件内容无效")
-		}
-		totalBytes += int64(len(raw))
-		if int64(len(raw)) > 20*1024*1024 || totalBytes > 32*1024*1024 {
-			cleanup()
-			return nil, nil, errBadRequest("上传超出单文件或整卷大小上限")
-		}
-		detMime, trimmed, ok := assets.SniffAllowedUpload(raw)
-		if !ok {
-			cleanup()
-			return nil, nil, errBadRequest("不支持的文件格式，仅支持 PDF / PNG / JPEG / WebP / HEIC")
-		}
-		if (f.Mime == "application/pdf") != (detMime == "application/pdf") {
-			cleanup()
-			return nil, nil, errBadRequest("文件内容与 MIME 不匹配")
-		}
-		ext := assets.DefaultExtForMime(detMime)
-		key := fmt.Sprintf("%s/%s.%s", strings.TrimRight(prefix, "/"), uuid.NewString(), ext)
-		if err := store.Put(ctx, key, trimmed); err != nil {
-			cleanup()
-			return nil, nil, err
-		}
-		sum := sha256.Sum256(trimmed)
-		name := assets.SanitizeFilename(f.Name, detMime, i+1)
-		out = append(out, SourceAsset{Key: key, Mime: detMime, Name: name, Bytes: int64(len(trimmed))})
-		fps = append(fps, uploadFingerprintItem{
-			Name:   name,
-			Mime:   detMime,
-			Bytes:  int64(len(trimmed)),
-			SHA256: hex.EncodeToString(sum[:]),
-		})
-	}
-	return out, fps, nil
+// deadlineReader refreshes the HTTP connection read deadline once per second during
+// sustained streaming reads so slow-but-active 50 MiB uploads do not hit a hard 30s cap.
+type deadlineReader struct {
+	r           io.Reader
+	rc          *http.ResponseController
+	timeout     time.Duration
+	lastRefresh time.Time
 }
 
-func jsonUploadFilesFingerprint(files []uploadFileJSON) []uploadFingerprintItem {
-	out := make([]uploadFingerprintItem, 0, len(files))
-	for _, f := range files {
-		sum := sha256.Sum256([]byte(f.Data))
-		out = append(out, uploadFingerprintItem{
-			Name:   f.Name,
-			Mime:   f.Mime,
-			Bytes:  int64(len(f.Data)),
-			SHA256: hex.EncodeToString(sum[:]),
-		})
+func (d *deadlineReader) Read(p []byte) (int, error) {
+	n, err := d.r.Read(p)
+	if n > 0 && d.rc != nil {
+		now := time.Now()
+		if now.Sub(d.lastRefresh) >= time.Second {
+			_ = d.rc.SetReadDeadline(now.Add(d.timeout))
+			d.lastRefresh = now
+		}
 	}
-	return out
-}
-
-func streamedFilesFingerprint(files []streamedUploadFile) []uploadFingerprintItem {
-	out := make([]uploadFingerprintItem, 0, len(files))
-	for _, f := range files {
-		out = append(out, uploadFingerprintItem{
-			Name:   f.Asset.Name,
-			Mime:   f.Asset.Mime,
-			Bytes:  f.Asset.Bytes,
-			SHA256: f.SHA256,
-		})
-	}
-	return out
-}
-
-func sha256JSON(v any) string {
-	raw, _ := json.Marshal(v)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
-func decodeStrictBytes(raw []byte, dst any) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return errBadRequest("数据校验失败")
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return errBadRequest("数据校验失败")
-	}
-	return nil
+	return n, err
 }

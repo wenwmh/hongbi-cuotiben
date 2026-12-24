@@ -143,20 +143,23 @@ func cleanupOrphanedAutoDraftPaperTx(
 			usageDec[it.QuestionID]++
 		}
 	}
-	if err := q.DeletePaperByID(ctx, *oldPaperID); err != nil {
-		return err
-	}
 	qids := make([]string, 0, len(usageDec))
 	for qid := range usageDec {
 		qids = append(qids, qid)
 	}
 	sort.Strings(qids)
-	if len(qids) == 0 {
-		return nil
+	var lockedQs []sqlcgen.LockQuestionsByIDsRow
+	if len(qids) > 0 {
+		lockedQs, err = q.LockQuestionsByIDs(ctx, qids)
+		if err != nil {
+			return err
+		}
 	}
-	lockedQs, err := q.LockQuestionsByIDs(ctx, qids)
-	if err != nil {
+	if err := q.DeletePaperByID(ctx, *oldPaperID); err != nil {
 		return err
+	}
+	if len(lockedQs) == 0 {
+		return nil
 	}
 	for _, lq := range lockedQs {
 		nextCnt := lq.UsageCount - usageDec[lq.ID]
@@ -164,27 +167,40 @@ func cleanupOrphanedAutoDraftPaperTx(
 			nextCnt = 0
 		}
 		if lq.PoolStatus == "incomplete" {
-			c1, _ := q.CountPaperItemsByQuestionID(ctx, lq.ID)
-			c2, _ := q.CountQuestionResultsByQuestionID(ctx, &lq.ID)
-			c3, _ := q.CountMistakesByQuestionID(ctx, &lq.ID)
+			c1, err := q.CountPaperItemsByQuestionID(ctx, lq.ID)
+			if err != nil {
+				return err
+			}
+			c2, err := q.CountQuestionResultsByQuestionID(ctx, &lq.ID)
+			if err != nil {
+				return err
+			}
+			c3, err := q.CountMistakesByQuestionID(ctx, &lq.ID)
+			if err != nil {
+				return err
+			}
 			if c1 == 0 && c2 == 0 && c3 == 0 {
 				if retiredFigures != nil {
 					*retiredFigures = append(*retiredFigures, collectFigureKeysFromJSON(lq.FigureImageKey, lq.StructuredOptions, lq.Parts)...)
 				}
-				_ = q.DeleteQuestionByID(ctx, lq.ID)
+				if err := q.DeleteQuestionByID(ctx, lq.ID); err != nil {
+					return err
+				}
 				continue
 			}
 		}
 		if nextCnt != lq.UsageCount {
-			_ = q.UpdateQuestionUsageCount(ctx, sqlcgen.UpdateQuestionUsageCountParams{
+			if err := q.UpdateQuestionUsageCount(ctx, sqlcgen.UpdateQuestionUsageCountParams{
 				ID: lq.ID, UsageCount: nextCnt, UpdatedAt: stamp,
-			})
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (s *Service) cleanupRetiredAssets(ctx context.Context, figures, corrections []string, slices []releasedSliceEntry, ownerIDs []string) {
+func (s *Service) cleanupRetiredAssets(ctx context.Context, figures, corrections []string, slices []releasedSliceEntry, _ []string) {
 	if s.store == nil {
 		return
 	}
@@ -200,22 +216,15 @@ func (s *Service) cleanupRetiredAssets(ctx context.Context, figures, corrections
 		}
 	}
 	if len(corrections) > 0 {
-		if len(ownerIDs) > 0 {
-			if ms, err := s.q.ListMistakesByOwners(ctx, ownerIDs); err == nil {
-				for _, m := range mistakeSliceFromAny(ms) {
-					for _, ck := range collectMistakeCorrectionImageKeys(&m) {
-						retCorrs[ck] = true
-					}
-				}
-			}
-		}
 		seenCorr := make(map[string]bool)
 		for _, k := range corrections {
 			if k == "" || seenCorr[k] || retCorrs[k] {
 				continue
 			}
 			seenCorr[k] = true
-			_ = s.store.Delete(ctx, k)
+			if ref, err := s.q.IsCorrectionImageKeyReferenced(ctx, k); err == nil && !ref {
+				_ = s.store.Delete(ctx, k)
+			}
 		}
 	}
 	seenSlice := make(map[string]bool)

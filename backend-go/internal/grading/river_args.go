@@ -57,12 +57,12 @@ func (SolveAnchorArgs) InsertOpts() river.InsertOpts {
 
 // RegradeQuestionArgs matches the pre-locked River wire contract (blueprint 2.1 A).
 type RegradeQuestionArgs struct {
-	ResultID         string  `json:"resultId"`
-	BatchID          string  `json:"batchId"`
-	SubmissionID     string  `json:"submissionId"`
-	RequestID        string  `json:"requestId,omitempty"`
-	Instructions     string  `json:"instructions,omitempty"`
-	PromptTemplateID *string `json:"promptTemplateId,omitempty"`
+	ResultID         string          `json:"resultId"`
+	BatchID          string          `json:"batchId"`
+	SubmissionID     string          `json:"submissionId"`
+	RequestID        string          `json:"requestId,omitempty"`
+	Instructions     string          `json:"instructions,omitempty"`
+	PromptTemplateID *NullableString `json:"promptTemplateId,omitempty"`
 }
 
 func (RegradeQuestionArgs) Kind() string { return "regrade_question" }
@@ -155,8 +155,9 @@ func publishBatchEventTx(ctx context.Context, tx pgx.Tx, ev BatchEvent) error {
 	if err != nil {
 		return err
 	}
-	if len(raw) > maxNotifyPayloadBytes {
-		ev.ProgressText = safeTruncateCodePoints(ev.ProgressText, 200)
+	if len(raw) > maxNotifyPayloadBytes && ev.ProgressText != nil {
+		trunc := safeTruncateCodePoints(*ev.ProgressText, 200)
+		ev.ProgressText = &trunc
 		raw, err = json.Marshal(ev)
 		if err != nil {
 			return err
@@ -168,12 +169,13 @@ func publishBatchEventTx(ctx context.Context, tx pgx.Tx, ev BatchEvent) error {
 
 func publishSubmissionEventTx(ctx context.Context, tx pgx.Tx, sub sqlcgen.Submission) error {
 	pc := int(sub.PageCount)
+	pt := sub.ProgressText
 	return publishBatchEventTx(ctx, tx, BatchEvent{
 		Type:         "submission",
 		BatchID:      sub.BatchID,
 		SubmissionID: sub.ID,
 		Status:       sub.Status,
-		ProgressText: sub.ProgressText,
+		ProgressText: &pt,
 		PageCount:    &pc,
 	})
 }
@@ -189,11 +191,12 @@ func publishResultEventTx(ctx context.Context, tx pgx.Tx, batchID string, row sq
 }
 
 func publishBatchDraftEventTx(ctx context.Context, tx pgx.Tx, batchID, status, progressText string) error {
+	pt := progressText
 	return publishBatchEventTx(ctx, tx, BatchEvent{
 		Type:         "batch_draft",
 		BatchID:      batchID,
 		Status:       status,
-		ProgressText: progressText,
+		ProgressText: &pt,
 	})
 }
 

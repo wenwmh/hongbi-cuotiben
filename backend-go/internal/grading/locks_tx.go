@@ -99,6 +99,12 @@ func syncReturnedStudentMistakeTx(
 		synced.FigureSvg = teacherMistake.FigureSvg
 		changed = true
 	}
+	if canUseDraft && teacherMistake != nil && teacherMistake.FigureImageKey != nil &&
+		(slot == nil || (slot.FigureImageKey == nil && slot.FigureSvg == nil)) &&
+		synced.FigureMode != teacherMistake.FigureMode {
+		synced.FigureMode = teacherMistake.FigureMode
+		changed = true
+	}
 	if changed {
 		synced.UpdatedAt = nowTime
 		_, err = upsertMistakeRowTx(ctx, q, *synced, false, "")
@@ -258,4 +264,69 @@ func prelockUsersAndMistakesTx(
 		}
 	}
 	return nil
+}
+
+// lockResultEditUsersAndMistakesTx enforces users(COLLATE "C" ASC) -> mistakes(COLLATE "C" ASC)
+// for single-result edits (PATCH /results/:id and POST /results/:id/resolve-recheck).
+func lockResultEditUsersAndMistakesTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	liveBatch sqlcgen.Batch,
+	sub sqlcgen.Submission,
+	live sqlcgen.QuestionResult,
+) (isReturnedStu bool, prevM *MistakeRow, prevStuM *MistakeRow, err error) {
+	userIDs := []string{liveBatch.OwnerID}
+	if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
+		if as, aErr := q.GetAssignmentSubmissionBySubmissionID(ctx, &sub.ID); aErr == nil &&
+			as.State == "returned" && as.StudentID == *sub.StudentID {
+			isReturnedStu = true
+			userIDs = append(userIDs, *sub.StudentID)
+		}
+	}
+	sort.Strings(userIDs)
+	if _, err = q.LockUsersByIDs(ctx, userIDs); err != nil {
+		return false, nil, nil, err
+	}
+	foundM, err := findMistakeForResultTx(ctx, q, liveBatch.OwnerID, live)
+	if err != nil {
+		return false, nil, nil, err
+	}
+	var foundStuM *MistakeRow
+	if isReturnedStu && sub.StudentID != nil {
+		foundStuM, err = findMistakeForResultTx(ctx, q, *sub.StudentID, live)
+		if err != nil {
+			return false, nil, nil, err
+		}
+	}
+	mIDs := make([]string, 0, 2)
+	if foundM != nil {
+		mIDs = append(mIDs, foundM.ID)
+	}
+	if foundStuM != nil && (foundM == nil || foundStuM.ID != foundM.ID) {
+		mIDs = append(mIDs, foundStuM.ID)
+	}
+	sort.Strings(mIDs)
+	lockedM := make(map[string]MistakeRow, len(mIDs))
+	if len(mIDs) > 0 {
+		rows, lErr := q.LockMistakesByIDs(ctx, mIDs)
+		if lErr != nil {
+			return false, nil, nil, lErr
+		}
+		for _, m := range mistakeSliceFromAny(rows) {
+			lockedM[m.ID] = m
+		}
+	}
+	if foundM != nil {
+		if lm, ok := lockedM[foundM.ID]; ok {
+			cp := lm
+			prevM = &cp
+		}
+	}
+	if foundStuM != nil {
+		if lm, ok := lockedM[foundStuM.ID]; ok {
+			cp := lm
+			prevStuM = &cp
+		}
+	}
+	return isReturnedStu, prevM, prevStuM, nil
 }
