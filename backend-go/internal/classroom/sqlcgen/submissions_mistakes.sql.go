@@ -12,15 +12,19 @@ import (
 
 const countFigureKeyReferences = `-- name: CountFigureKeyReferences :one
 SELECT (
-  (SELECT count(*) FROM questions q WHERE q.figure_image_key = $1::text
-    OR EXISTS (SELECT 1 FROM jsonb_array_elements(q.structured_options) o WHERE o->>'figureImageKey' = $1::text)
+  CASE WHEN (
+    EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1::text)
     OR EXISTS (
-      SELECT 1 FROM jsonb_array_elements(q.parts) p
-      WHERE p->>'figureImageKey' = $1::text
-         OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p->'structuredOptions', '[]'::jsonb)) po WHERE po->>'figureImageKey' = $1::text)
+      SELECT 1 FROM questions q
+      WHERE (jsonb_typeof(q.structured_options) = 'array' AND q.structured_options @> jsonb_build_array(jsonb_build_object('figureImageKey', $1::text)))
+         OR (jsonb_typeof(q.parts) = 'array' AND (
+           q.parts @> jsonb_build_array(jsonb_build_object('figureImageKey', $1::text))
+           OR q.parts @> jsonb_build_array(jsonb_build_object('structuredOptions', jsonb_build_array(jsonb_build_object('figureImageKey', $1::text))))
+         ))
     )
-  ) +
-  (SELECT count(*) FROM mistakes m WHERE m.figure_image_key = $1::text)
+    OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1::text)
+    OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1::text)
+  ) THEN 1 ELSE 0 END
 )::bigint
 `
 

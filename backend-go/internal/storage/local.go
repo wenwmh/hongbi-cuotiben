@@ -32,6 +32,12 @@ type Store interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// StreamReader is optionally implemented by storage backends that can stream objects
+// directly from disk without buffering large payloads (up to 50 MiB PDFs) in Go heap memory.
+type StreamReader interface {
+	OpenRead(ctx context.Context, key string, maxBytes int64) (io.ReadSeekCloser, int64, error)
+}
+
 // ValidateKey strictly mirrors packages/grading-core/src/storage.ts assetKey().
 func ValidateKey(key string) error {
 	if key == "" || len(key) > 480 {
@@ -179,13 +185,14 @@ func (s *LocalFS) PutStream(ctx context.Context, key string, r io.Reader, maxByt
 	})
 }
 
-// Get reads key via os.OpenRoot while verifying regular-file and symlink safety and maxBytes.
-func (s *LocalFS) Get(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
+// OpenRead opens key as a read-only seekable file handle via os.OpenRoot while verifying
+// regular-file, symlink safety, and maxBytes without reading the entire payload into heap memory.
+func (s *LocalFS) OpenRead(ctx context.Context, key string, maxBytes int64) (io.ReadSeekCloser, int64, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := ValidateKey(key); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
@@ -193,14 +200,14 @@ func (s *LocalFS) Get(ctx context.Context, key string, maxBytes int64) ([]byte, 
 
 	root, err := s.openRoot(false)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer root.Close()
 
 	parts := strings.Split(key, "/")
 	dirRoot, ownLeaf, base, err := openParentDirRoot(root, parts, false)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if ownLeaf {
 		defer dirRoot.Close()
@@ -209,30 +216,46 @@ func (s *LocalFS) Get(ctx context.Context, key string, maxBytes int64) ([]byte, 
 	lst, err := dirRoot.Lstat(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNotFound
+			return nil, 0, ErrNotFound
 		}
-		return nil, classifyRootErr(err)
+		return nil, 0, classifyRootErr(err)
 	}
 	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
-		return nil, ErrSymlinkViolation
+		return nil, 0, ErrSymlinkViolation
 	}
 
 	f, err := dirRoot.Open(base)
 	if err != nil {
-		return nil, classifyRootErr(err)
+		return nil, 0, classifyRootErr(err)
 	}
-	defer f.Close()
 
 	st, err := f.Stat()
 	if err != nil {
-		return nil, err
+		_ = f.Close()
+		return nil, 0, err
 	}
 	if !st.Mode().IsRegular() {
-		return nil, ErrSymlinkViolation
+		_ = f.Close()
+		return nil, 0, ErrSymlinkViolation
 	}
 	if st.Size() > maxBytes {
-		return nil, ErrByteBudget
+		_ = f.Close()
+		return nil, 0, ErrByteBudget
 	}
+	return f, st.Size(), nil
+}
+
+// Get reads key via os.OpenRoot while verifying regular-file and symlink safety and maxBytes.
+func (s *LocalFS) Get(ctx context.Context, key string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
+	f, _, err := s.OpenRead(ctx, key, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
 	data, err := io.ReadAll(io.LimitReader(&ctxReader{ctx: ctx, r: f}, maxBytes+1))
 	if err != nil {
 		return nil, err

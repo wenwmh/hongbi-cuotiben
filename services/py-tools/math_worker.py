@@ -8,10 +8,12 @@ import resource
 import sys
 
 resource.setrlimit(resource.RLIMIT_CPU, (3, 3))
-resource.setrlimit(resource.RLIMIT_AS, (128 * 1024**2, 128 * 1024**2))
+resource.setrlimit(resource.RLIMIT_AS, (256 * 1024**2, 256 * 1024**2))
 resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
 resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
 sys.dont_write_bytecode = True
+# Prevent SymPy from opportunistically loading NumPy/OpenBLAS inside the memory-capped math sandbox.
+sys.modules['numpy'] = None
 import sympy as s
 from sympy.parsing.latex import parse_latex
 

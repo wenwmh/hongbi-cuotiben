@@ -66,9 +66,10 @@ services:
     security_opt: ['no-new-privileges:true']
     tmpfs:
       - /tmp:noexec,nosuid,nodev,size=64m
-    mem_limit: 256m
+    mem_limit: 512m
     pids_limit: 128
     environment:
+      GOMEMLIMIT: ${GOMEMLIMIT:-420MiB}
       HOST: 0.0.0.0
       GO_PORT: '8083'
       PGHOST: postgres

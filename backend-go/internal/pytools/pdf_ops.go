@@ -1,7 +1,6 @@
 package pytools
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -61,33 +60,39 @@ func (c *Client) PDFAnnotate(
 	}
 
 	buildBody := func() (string, io.Reader, error) {
-		var body bytes.Buffer
-		mw := multipart.NewWriter(&body)
-		if err := mw.WriteField("mime", mimeType); err != nil {
-			return "", nil, err
-		}
-		if err := mw.WriteField("annotations", string(annJSON)); err != nil {
-			return "", nil, err
-		}
-		if header != nil {
-			if err := mw.WriteField("header", *header); err != nil {
-				return "", nil, err
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		ct := mw.FormDataContentType()
+		go func() {
+			if err := mw.WriteField("mime", mimeType); err != nil {
+				_ = pw.CloseWithError(err)
+				return
 			}
-		}
-		pw, err := mw.CreatePart(textproto.MIMEHeader{
-			"Content-Disposition": {`form-data; name="file"; filename="document"`},
-			"Content-Type":        {mimeType},
-		})
-		if err != nil {
-			return "", nil, err
-		}
-		if _, err := pw.Write(input); err != nil {
-			return "", nil, err
-		}
-		if err := mw.Close(); err != nil {
-			return "", nil, err
-		}
-		return mw.FormDataContentType(), bytes.NewReader(body.Bytes()), nil
+			if err := mw.WriteField("annotations", string(annJSON)); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			if header != nil {
+				if err := mw.WriteField("header", *header); err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+			}
+			part, err := mw.CreatePart(textproto.MIMEHeader{
+				"Content-Disposition": {`form-data; name="file"; filename="document"`},
+				"Content-Type":        {mimeType},
+			})
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			if _, err := part.Write(input); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_ = pw.CloseWithError(mw.Close())
+		}()
+		return ct, pr, nil
 	}
 	return c.doMultipartPDF(ctx, "/pdf/annotate", buildBody)
 }
