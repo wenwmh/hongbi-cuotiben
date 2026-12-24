@@ -1,13 +1,19 @@
 package classroom
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"image"
+	"image/jpeg"
+	"math"
 	"net/http"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
+	"golang.org/x/image/draw"
 )
 
 func buildSocraticStudentHintPrompts(hCtx studentHintContext, step int, draft string, hasImage bool) (string, string) {
@@ -177,15 +183,20 @@ func (s *Service) recordStudentAuxUsage(ownerID string, meta agent.AIMeta) {
 	}
 }
 
-func decodeHintDraftImage(rawInput string) (cleanB64 string, mime string, err error) {
+func decodeHintDraftImage(rawInput, declaredMime string) (cleanB64 string, mime string, err error) {
 	trimmed := strings.TrimSpace(rawInput)
 	b64 := trimmed
+	dataURLMime := ""
 	if strings.HasPrefix(trimmed, "data:") {
 		m := hintDataURLRe.FindStringSubmatch(trimmed)
 		if len(m) != 3 {
 			return "", "", errBadRequest("草稿图片格式无效，仅支持 JPEG / PNG / WebP（不超过 4MB）")
 		}
+		dataURLMime = strings.ToLower(m[1])
 		b64 = m[2]
+	}
+	if declaredMime != "" && dataURLMime != "" && declaredMime != dataURLMime {
+		return "", "", errBadRequest("草稿图片类型与实际内容不一致")
 	}
 	cleaned := strings.Map(func(r rune) rune {
 		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
@@ -193,16 +204,122 @@ func decodeHintDraftImage(rawInput string) (cleanB64 string, mime string, err er
 		}
 		return r
 	}, b64)
-	if len(cleaned) < 4 || len(cleaned) > 6_000_000 {
+	if len(cleaned) < 4 || len(cleaned) > 6_000_000 || len(cleaned)%4 == 1 {
 		return "", "", errBadRequest("草稿图片大小无效，单张不超过 4MB")
 	}
 	raw, dErr := base64.StdEncoding.DecodeString(cleaned)
-	if dErr != nil || len(raw) > studentHintMaxImageBytes {
+	if dErr != nil || len(raw) < 12 || len(raw) > studentHintMaxImageBytes {
 		return "", "", errBadRequest("草稿图片不能超过 4MB")
 	}
 	detMime, _, ok := detectCorrectionRasterMime(raw)
 	if !ok {
 		return "", "", errBadRequest("草稿图片格式无效，仅支持 JPEG / PNG / WebP")
 	}
-	return base64.StdEncoding.EncodeToString(raw), detMime, nil
+	if (declaredMime != "" && declaredMime != detMime) || (dataURLMime != "" && dataURLMime != detMime) {
+		return "", "", errBadRequest("草稿图片类型与实际内容不一致")
+	}
+	img, decErr := assets.DecodeImageBounded(raw, assets.MaxDecodeImageDim, assets.MaxAuditImagePixels)
+	if decErr != nil {
+		return "", "", errBadRequest("草稿图片已损坏或尺寸超限，请重新上传有效的 JPEG / PNG / WebP 图片")
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return "", "", errBadRequest("草稿图片已损坏或尺寸超限，请重新上传有效的 JPEG / PNG / WebP 图片")
+	}
+	outImg := img
+	const maxHintEdge = 1280
+	if w > maxHintEdge || h > maxHintEdge {
+		scale := float64(maxHintEdge) / float64(max(w, h))
+		nw := max(1, int(math.Round(float64(w)*scale)))
+		nh := max(1, int(math.Round(float64(h)*scale)))
+		dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+		draw.BiLinear.Scale(dst, dst.Bounds(), img, b, draw.Over, nil)
+		outImg = dst
+	}
+	var out bytes.Buffer
+	if encErr := jpeg.Encode(&out, outImg, &jpeg.Options{Quality: 82}); encErr != nil {
+		return "", "", errBadRequest("草稿图片无法编码，请更换图片后重试")
+	}
+	return base64.StdEncoding.EncodeToString(out.Bytes()), "image/jpeg", nil
+}
+
+func (s *Service) canStudentReadPoolQuestionViaOtherBatch(ctx context.Context, studentID, questionID, excludeMistakeID string) (bool, error) {
+	if strings.TrimSpace(questionID) == "" {
+		return false, nil
+	}
+	var allowed bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM question_results qr
+			JOIN submissions s ON s.id = qr.submission_id AND s.student_id = $1
+			JOIN batches b ON b.id = s.batch_id
+			LEFT JOIN assignments a ON a.batch_id = b.id
+			LEFT JOIN assignment_submissions asub ON asub.assignment_id = a.id AND asub.student_id = $1
+			LEFT JOIN paper_items pi ON pi.id = COALESCE(qr.paper_question_id, qr.paper_item_id)
+			WHERE COALESCE(qr.question_id, pi.question_id) = $2
+			  AND b.published IS TRUE
+			  AND (a.id IS NULL OR (asub.state = 'returned' AND asub.submission_id = s.id))
+			  AND NOT EXISTS (
+			    SELECT 1 FROM mistakes m
+			    WHERE m.id = $3
+			      AND (m.question_result_id = qr.id OR COALESCE(m.history_result_ids, '[]'::jsonb) @> jsonb_build_array(qr.id::text))
+			  )
+		)`, studentID, questionID, excludeMistakeID).Scan(&allowed)
+	return allowed, err
+}
+
+func (s *Service) resolveStudentSharedModel(ctx context.Context, studentID string) (*agent.ModelConfig, error) {
+	s.hookMu.RLock()
+	override := s.hintAskOverride
+	eng := s.engine
+	box := s.box
+	s.hookMu.RUnlock()
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT p.id, p.api, p.base_url, p.model, p.thinking, p.encrypted_key, p.input_cost, p.output_cost, u.role
+		FROM providers p
+		JOIN users u ON u.id = p.owner_id
+		WHERE (p.shared = true OR p.owner_id = $1) AND NOT u.disabled
+		ORDER BY (p.owner_id = $1) DESC, p.created_at ASC, p.id COLLATE "C" ASC`,
+		studentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, api, baseURL, model, thinking, encKey, ownerRole string
+		var inCost, outCost float64
+		if sErr := rows.Scan(&id, &api, &baseURL, &model, &thinking, &encKey, &inCost, &outCost, &ownerRole); sErr != nil {
+			return nil, sErr
+		}
+		plainKey := "stub-key"
+		if box != nil {
+			opened, oErr := box.Open(encKey, id)
+			if oErr != nil {
+				continue
+			}
+			plainKey = opened
+		} else if override == nil {
+			continue
+		}
+		if override == nil && eng == nil {
+			break
+		}
+		return &agent.ModelConfig{
+			ProviderID: id,
+			Model:      model,
+			API:        api,
+			BaseURL:    baseURL,
+			APIKey:     plainKey,
+			Admin:      ownerRole == "admin",
+			InputCost:  inCost,
+			OutputCost: outCost,
+			Thinking:   thinking,
+		}, nil
+	}
+	return nil, errServiceUnavailable("当前暂无可用的共享 AI 辅导引擎，请稍后再试或联系老师配置")
 }

@@ -1,0 +1,72 @@
+package classroom
+
+import "encoding/json"
+
+func sanitizePartsForStudent(raw json.RawMessage, showAnswers bool) json.RawMessage {
+	arr := nonEmptyJSONArray(raw)
+	if showAnswers || string(arr) == "[]" {
+		return arr
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(arr, &items); err != nil {
+		return json.RawMessage("[]")
+	}
+	for _, it := range items {
+		it["answerLatex"] = ""
+		it["analysisLatex"] = ""
+		it["rubric"] = []any{}
+		for _, k := range []string{"comment", "aiComment", "feedback", "note", "reason"} {
+			delete(it, k)
+		}
+	}
+	return mustJSON(items)
+}
+
+func sanitizePartResultsForStudent(raw []byte, showAnswers bool) json.RawMessage {
+	arr := nonEmptyJSONArray(raw)
+	if showAnswers || string(arr) == "[]" {
+		return arr
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(arr, &items); err != nil {
+		return json.RawMessage("[]")
+	}
+	for _, it := range items {
+		it["stepScores"] = []any{}
+		if _, has := it["comment"]; has {
+			it["comment"] = ""
+		}
+		for _, k := range []string{"aiComment", "feedback", "note", "reason", "answerLatex", "analysisLatex"} {
+			delete(it, k)
+		}
+	}
+	return mustJSON(items)
+}
+
+func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool) json.RawMessage {
+	if showAnswers || len(raw) == 0 {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	if m == nil {
+		return raw
+	}
+	out := map[string]any{
+		"verdict":         m["verdict"],
+		"summary":         "",
+		"missingPoints":   []string{},
+		"suggestMastered": false,
+		"model":           "",
+		"checkedAt":       m["checkedAt"],
+	}
+	if sm, ok := m["suggestMastered"].(bool); ok {
+		out["suggestMastered"] = sm
+	}
+	if mdl, ok := m["model"].(string); ok {
+		out["model"] = mdl
+	}
+	return mustJSON(out)
+}

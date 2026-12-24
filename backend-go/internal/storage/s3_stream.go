@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 )
 
 var (
@@ -62,13 +63,14 @@ func (s *S3Store) PutStream(ctx context.Context, key string, r io.Reader, maxByt
 		return nil
 	}
 
-	tmp, err := os.CreateTemp("", "hongbi-s3-put-*")
+	tmp, err := s.createTempFile("hongbi-s3-put-*")
 	if err != nil {
 		return fmt.Errorf("s3 create temp buffer: %w", err)
 	}
+	tmpPath := tmp.Name()
 	defer func() {
 		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
+		_ = os.Remove(tmpPath)
 	}()
 	if _, err := tmp.Write(memBuf.Bytes()); err != nil {
 		return err
@@ -95,6 +97,9 @@ func (s *S3Store) PutStream(ctx context.Context, key string, r io.Reader, maxByt
 	)
 	if err != nil {
 		return err
+	}
+	req.GetBody = func() (io.ReadCloser, error) {
+		return os.Open(tmpPath)
 	}
 	resp, err := s.do(req)
 	if err != nil {
@@ -142,25 +147,90 @@ func (s *S3Store) OpenRead(ctx context.Context, key string, maxBytes int64) (io.
 
 	if resp.ContentLength < 0 {
 		defer resp.Body.Close()
-		data, rErr := io.ReadAll(io.LimitReader(&ctxReader{ctx: ctx, r: resp.Body}, maxBytes+1))
-		if rErr != nil {
-			return nil, 0, rErr
-		}
-		if int64(len(data)) > maxBytes {
-			return nil, 0, ErrByteBudget
-		}
-		return &memReadSeekCloser{r: bytes.NewReader(data)}, int64(len(data)), nil
+		return s.openReadUnknownLength(ctx, resp.Body, maxBytes)
 	}
 
 	return &s3ReadSeekCloser{
 		ctx:          ctx,
 		store:        s,
 		key:          key,
+		etag:         strings.TrimSpace(resp.Header.Get("ETag")),
 		size:         resp.ContentLength,
 		maxBytes:     maxBytes,
 		body:         resp.Body,
 		streamOffset: 0,
 	}, resp.ContentLength, nil
+}
+
+func (s *S3Store) openReadUnknownLength(ctx context.Context, body io.Reader, maxBytes int64) (io.ReadSeekCloser, int64, error) {
+	cr := &ctxReader{ctx: ctx, r: body}
+	headLimit := min(maxBytes+1, int64(s3InMemoryPutThreshold+1))
+	var memBuf bytes.Buffer
+	nHead, err := io.Copy(&memBuf, io.LimitReader(cr, headLimit))
+	if err != nil {
+		return nil, 0, err
+	}
+	if nHead > maxBytes {
+		return nil, 0, ErrByteBudget
+	}
+	if nHead <= s3InMemoryPutThreshold {
+		data := memBuf.Bytes()
+		return &memReadSeekCloser{r: bytes.NewReader(data)}, int64(len(data)), nil
+	}
+	tmp, err := s.createTempFile("hongbi-s3-read-*")
+	if err != nil {
+		return nil, 0, err
+	}
+	tmpPath := tmp.Name()
+	cleanupErr := func(e error) (io.ReadSeekCloser, int64, error) {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return nil, 0, e
+	}
+	if _, err := tmp.Write(memBuf.Bytes()); err != nil {
+		return cleanupErr(err)
+	}
+	memBuf.Reset()
+	nTail, err := io.Copy(tmp, io.LimitReader(cr, (maxBytes+1)-nHead))
+	if err != nil {
+		return cleanupErr(err)
+	}
+	total := nHead + nTail
+	if total > maxBytes {
+		return cleanupErr(ErrByteBudget)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return cleanupErr(err)
+	}
+	return &tempFileReadSeekCloser{f: tmp, path: tmpPath}, total, nil
+}
+
+type tempFileReadSeekCloser struct {
+	f      *os.File
+	path   string
+	closed bool
+}
+
+func (t *tempFileReadSeekCloser) Read(p []byte) (int, error) {
+	if t.closed {
+		return 0, os.ErrClosed
+	}
+	return t.f.Read(p)
+}
+func (t *tempFileReadSeekCloser) Seek(offset int64, whence int) (int64, error) {
+	if t.closed {
+		return 0, os.ErrClosed
+	}
+	return t.f.Seek(offset, whence)
+}
+func (t *tempFileReadSeekCloser) Close() error {
+	if t.closed {
+		return nil
+	}
+	t.closed = true
+	err := t.f.Close()
+	_ = os.Remove(t.path)
+	return err
 }
 
 type memReadSeekCloser struct {
@@ -174,23 +244,19 @@ func (m *memReadSeekCloser) Read(p []byte) (int, error) {
 	}
 	return m.r.Read(p)
 }
-
 func (m *memReadSeekCloser) Seek(offset int64, whence int) (int64, error) {
 	if m.closed {
 		return 0, os.ErrClosed
 	}
 	return m.r.Seek(offset, whence)
 }
-
-func (m *memReadSeekCloser) Close() error {
-	m.closed = true
-	return nil
-}
+func (m *memReadSeekCloser) Close() error { m.closed = true; return nil }
 
 type s3ReadSeekCloser struct {
 	ctx          context.Context
 	store        *S3Store
 	key          string
+	etag         string
 	size         int64
 	maxBytes     int64
 	head         []byte
@@ -252,9 +318,12 @@ func (r *s3ReadSeekCloser) reopenAt(offset int64) error {
 		r.body = nil
 	}
 	rangeHdr := fmt.Sprintf("bytes=%d-%d", offset, r.size-1)
+	hdrs := map[string]string{"Range": rangeHdr}
+	if r.etag != "" {
+		hdrs["If-Match"] = r.etag
+	}
 	req, err := r.store.newSignedRequest(
-		r.ctx, http.MethodGet, r.key, nil, 0, emptyPayloadSHA256,
-		map[string]string{"Range": rangeHdr},
+		r.ctx, http.MethodGet, r.key, nil, 0, emptyPayloadSHA256, hdrs,
 	)
 	if err != nil {
 		return err
@@ -266,6 +335,10 @@ func (r *s3ReadSeekCloser) reopenAt(offset int64) error {
 	if resp.StatusCode == http.StatusNotFound {
 		drainAndClose(resp.Body)
 		return ErrNotFound
+	}
+	if resp.StatusCode == http.StatusPreconditionFailed {
+		drainAndClose(resp.Body)
+		return errors.New("s3 object modified concurrently during ranged read (HTTP 412)")
 	}
 	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
 		drainAndClose(resp.Body)

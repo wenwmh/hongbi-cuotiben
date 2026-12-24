@@ -26,7 +26,7 @@ jobs:
         ports:
           - 127.0.0.1:5432:5432
         options: >-
-          --health-cmd="pg_isready -U hongbi -d postgres"
+          --health-cmd="pg_isready -h 127.0.0.1 -U hongbi -d postgres"
           --health-interval=3s
           --health-timeout=3s
           --health-retries=20
@@ -144,7 +144,7 @@ jobs:
         ports:
           - 127.0.0.1:5432:5432
         options: >-
-          --health-cmd="pg_isready -U hongbi -d hongbi"
+          --health-cmd="pg_isready -h 127.0.0.1 -U hongbi -d hongbi"
           --health-interval=3s
           --health-timeout=3s
           --health-retries=20
@@ -171,9 +171,29 @@ jobs:
             sudo apt-get update && sudo apt-get install -y postgresql-client
           fi
 
-      - name: Build hongbi-core and start py-tools + hongbi-core services
+      - name: Build, start services, run zero-LLM cross-service E2E smoke check, and clean up
+        env:
+          PGPASSWORD: hongbi_e2e_password
         run: |
+          set -euo pipefail
           mkdir -p /tmp/hongbi-e2e/data /tmp/hongbi-e2e/work
+
+          cleanup() {
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "=== py-tools.log ==="
+              cat /tmp/hongbi-e2e/py-tools.log 2>/dev/null || true
+              echo "=== hongbi-core.log ==="
+              cat /tmp/hongbi-e2e/hongbi-core.log 2>/dev/null || true
+            fi
+            for pidfile in /tmp/hongbi-e2e/hongbi-core.pid /tmp/hongbi-e2e/py-tools.pid; do
+              if [ -f "$pidfile" ]; then
+                kill "$(cat "$pidfile")" >/dev/null 2>&1 || true
+              fi
+            done
+          }
+          trap cleanup EXIT
+
           (cd backend-go && CGO_ENABLED=0 go build -trimpath -o /tmp/hongbi-e2e/hongbi-core ./cmd/hongbi-core)
           (cd services/py-tools && uv sync --frozen --no-dev)
 
@@ -213,10 +233,6 @@ jobs:
           curl -fsS http://127.0.0.1:8083/api/health
           curl -fsS http://127.0.0.1:8083/api/ready
 
-      - name: Execute zero-LLM teacher-to-student HTTP lifecycle & anti-leak verification
-        env:
-          PGPASSWORD: hongbi_e2e_password
-        run: |
           python3 - <<'PY'
           import base64, http.cookiejar, json, struct, subprocess, urllib.request, uuid, zlib
 
@@ -331,9 +347,15 @@ jobs:
               check=True,
           )
 
-          # 6. Teacher returns assignment -> verify showAnswers=false blocks ALL comment/answer leaks + real py-tools PDF export works!
+          # 6. Teacher returns assignment -> seed aiReview on student mistake -> verify showAnswers=false blocks ALL leaks!
           st, ret = teacher("POST", f"/api/assignments/{asgn['id']}/return", {"teacherNote": "请先独立思考订正"})
           assert st == 200 and len(ret["returnedIds"]) == 1
+
+          subprocess.run(
+              ["psql", "-h", "127.0.0.1", "-U", "hongbi", "-d", "hongbi", "-v", "ON_ERROR_STOP=1", "-c",
+               """UPDATE mistakes SET corrections = '[{"createdAt":"2026-12-25T00:00:00.000Z","answer":"x=3","aiReview":{"verdict":"partial","summary":"TOP_SECRET_AIREVIEW_SUMMARY_77","missingPoints":["TOP_SECRET_MISSING_POINT_88"],"suggestMastered":false,"model":"m","checkedAt":"2026-12-25T00:00:01.000Z"}}]'::jsonb WHERE question_result_id = 'qr-ci-1';"""],
+              check=True,
+          )
 
           st, stu_det = student("GET", f"/api/student/assignments/{asgn['id']}")
           raw_det = json.dumps(stu_det, ensure_ascii=False)
@@ -345,29 +367,18 @@ jobs:
           raw_mis = json.dumps(stu_mistakes, ensure_ascii=False)
           assert st == 200 and len(stu_mistakes) == 1
           assert "TOP_SECRET_MAIN_ANSWER_42" not in raw_mis
+          assert "TOP_SECRET_AIREVIEW_SUMMARY_77" not in raw_mis, f"leaked aiReview.summary: {raw_mis}"
+          assert "TOP_SECRET_MISSING_POINT_88" not in raw_mis, f"leaked aiReview.missingPoints: {raw_mis}"
 
           st, pdf_bytes = student("GET", f"/api/student/assignments/{asgn['id']}/export.pdf?mode=detailed")
           assert st == 200 and pdf_bytes.startswith(b"%PDF-"), "expected valid annotated PDF from py-tools"
 
-          # 7. Teacher opens showAnswers=true -> student view immediately restores comment!
+          # 7. Teacher opens showAnswers=true -> student view immediately restores comment & aiReview!
           st, _ = teacher("PATCH", f"/api/assignments/{asgn['id']}", {"showAnswers": True})
           assert st == 200
           st, stu_shown = student("GET", f"/api/student/assignments/{asgn['id']}")
           assert "TOP_SECRET_MAIN_ANSWER_42" in json.dumps(stu_shown, ensure_ascii=False)
+          st, stu_mistakes_shown = student("GET", "/api/student/mistakes")
+          assert "TOP_SECRET_AIREVIEW_SUMMARY_77" in json.dumps(stu_mistakes_shown, ensure_ascii=False)
           print("Cross-service E2E smoke check PASSED!")
           PY
-
-      - name: Dump service logs on failure and stop background processes
-        if: always()
-        run: |
-          if [ "${{ job.status }}" != "success" ]; then
-            echo "=== py-tools.log ==="
-            cat /tmp/hongbi-e2e/py-tools.log || true
-            echo "=== hongbi-core.log ==="
-            cat /tmp/hongbi-e2e/hongbi-core.log || true
-          fi
-          for pidfile in /tmp/hongbi-e2e/hongbi-core.pid /tmp/hongbi-e2e/py-tools.pid; do
-            if [ -f "$pidfile" ]; then
-              kill "$(cat "$pidfile")" >/dev/null 2>&1 || true
-            fi
-          done

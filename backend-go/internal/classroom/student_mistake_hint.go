@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 )
 
@@ -114,20 +114,21 @@ func (s *Service) handleStudentMistakeHint(w http.ResponseWriter, r *http.Reques
 		return errBadRequest("数据校验失败")
 	}
 	if hasImgData {
+		declaredMime := ""
 		if hasImgMime {
-			mm := strings.ToLower(strings.TrimSpace(req.DraftImageMime.Value))
-			if mm != "image/jpeg" && mm != "image/png" && mm != "image/webp" {
+			declaredMime = strings.ToLower(strings.TrimSpace(req.DraftImageMime.Value))
+			if declaredMime != "image/jpeg" && declaredMime != "image/png" && declaredMime != "image/webp" {
 				return errBadRequest("草稿图片仅支持 JPEG / PNG / WebP")
 			}
 		}
-		imgB64, detMime, dErr := decodeHintDraftImage(req.DraftImageBase64.Value)
+		imgB64, outMime, dErr := decodeHintDraftImage(req.DraftImageBase64.Value, declaredMime)
 		if dErr != nil {
 			return dErr
 		}
 		draftPages = append(draftPages, agent.PageImage{
 			Page:     1,
 			Data:     imgB64,
-			MimeType: detMime,
+			MimeType: outMime,
 			Label:    "学生订正草稿图",
 		})
 	}
@@ -199,6 +200,23 @@ func (s *Service) handleStudentMistakeHint(w http.ResponseWriter, r *http.Reques
 	if modelCfg.Thinking != "" && modelCfg.Thinking != "off" {
 		maxTok = 2048
 	}
+	var metaRecorded atomic.Bool
+	recordMeta := func(meta agent.AIMeta) {
+		if meta.InputTokens <= 0 && meta.OutputTokens <= 0 && meta.CostUsd <= 0 {
+			return
+		}
+		metaRecorded.Store(true)
+		_ = RecordStudentAIUsage(
+			context.Background(),
+			s.pool,
+			actor.ID,
+			s.now(),
+			meta.InputTokens+meta.OutputTokens,
+			meta.CostUsd,
+		)
+		s.recordStudentAuxUsage(actor.ID, meta)
+	}
+
 	runReq := agent.RunRequest{
 		Config:          *modelCfg,
 		SystemPrompt:    sysPrompt,
@@ -211,19 +229,12 @@ func (s *Service) handleStudentMistakeHint(w http.ResponseWriter, r *http.Reques
 		MaxTokens:       maxTok,
 		MaxTurns:        2,
 		Validate:        validateFn,
+		OnMeta:          recordMeta,
 	}
 
 	runRes, runErr := s.executeStudentHintAsk(opCtx, runReq)
-	if runRes != nil && (runRes.Meta.InputTokens > 0 || runRes.Meta.OutputTokens > 0 || runRes.Meta.CostUsd > 0) {
-		_ = RecordStudentAIUsage(
-			context.Background(),
-			s.pool,
-			actor.ID,
-			s.now(),
-			runRes.Meta.InputTokens+runRes.Meta.OutputTokens,
-			runRes.Meta.CostUsd,
-		)
-		s.recordStudentAuxUsage(actor.ID, runRes.Meta)
+	if !metaRecorded.Load() && runRes != nil {
+		recordMeta(runRes.Meta)
 	}
 	if runErr != nil {
 		return mapStudentHintAIError(r.Context(), opCtx, runErr)
@@ -249,135 +260,4 @@ func (s *Service) handleStudentMistakeHint(w http.ResponseWriter, r *http.Reques
 		RemainingQuota: &rem,
 	})
 	return nil
-}
-
-type studentHintContext struct {
-	title         string
-	stemLatex     string
-	wrongLatex    string
-	secretAnswers []string
-}
-
-func (s *Service) loadStudentHintContext(ctx context.Context, studentID string, m sqlcgen.GetMistakeLiteByIDRow) (studentHintContext, error) {
-	views, err := s.queryStudentMistakes(ctx, studentMistakeQueryFilter{
-		StudentID: studentID,
-		MistakeID: m.ID,
-	})
-	if err != nil || len(views) == 0 {
-		return studentHintContext{}, firstErr(err, errNotFound("记录不存在"))
-	}
-	view := views[0]
-
-	// Verify unreturned / unpublished assignment protection when tied to a submission result.
-	if m.QuestionResultID != nil && *m.QuestionResultID != "" {
-		var subFound, canView bool
-		var qID *string
-		_ = s.pool.QueryRow(ctx, `
-			SELECT
-			  s.id IS NOT NULL,
-			  COALESCE(
-			    b.id IS NOT NULL AND b.published IS TRUE
-			    AND (a.id IS NULL OR (asub.state = 'returned' AND asub.submission_id = s.id)),
-			    false
-			  ),
-			  COALESCE(qr.question_id, pi.question_id)
-			FROM question_results qr
-			LEFT JOIN submissions s ON s.id = qr.submission_id AND s.student_id = $1
-			LEFT JOIN batches b ON b.id = s.batch_id
-			LEFT JOIN assignments a ON a.batch_id = b.id
-			LEFT JOIN assignment_submissions asub ON asub.assignment_id = a.id AND asub.student_id = $1
-			LEFT JOIN paper_items pi ON pi.id = COALESCE(qr.paper_question_id, qr.paper_item_id)
-			WHERE qr.id = $2`,
-			studentID, *m.QuestionResultID,
-		).Scan(&subFound, &canView, &qID)
-		if subFound && !canView {
-			return studentHintContext{}, errForbidden("作业尚未发还，暂不可获取 AI 启发提示")
-		}
-	}
-
-	var secrets []string
-	lookupQID := deref(view.QuestionID)
-	if lookupQID == "" {
-		lookupQID = deref(m.QuestionID)
-	}
-	if lookupQID != "" {
-		var ans string
-		var rawParts []byte
-		if qErr := s.pool.QueryRow(ctx, `SELECT answer_latex, parts FROM questions WHERE id = $1`, lookupQID).Scan(&ans, &rawParts); qErr == nil {
-			if strings.TrimSpace(ans) != "" {
-				secrets = append(secrets, strings.TrimSpace(ans))
-			}
-			var parts []struct {
-				AnswerLatex string `json:"answerLatex"`
-			}
-			if json.Unmarshal(rawParts, &parts) == nil {
-				for _, pt := range parts {
-					if strings.TrimSpace(pt.AnswerLatex) != "" {
-						secrets = append(secrets, strings.TrimSpace(pt.AnswerLatex))
-					}
-				}
-			}
-		}
-	}
-
-	return studentHintContext{
-		title:         view.Title,
-		stemLatex:     view.StemLatex,
-		wrongLatex:    view.StudentWrongLatex,
-		secretAnswers: secrets,
-	}, nil
-}
-
-func (s *Service) resolveStudentSharedModel(ctx context.Context, studentID string) (*agent.ModelConfig, error) {
-	s.hookMu.RLock()
-	override := s.hintAskOverride
-	eng := s.engine
-	box := s.box
-	s.hookMu.RUnlock()
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT p.id, p.api, p.base_url, p.model, p.thinking, p.encrypted_key, p.input_cost, p.output_cost, u.role
-		FROM providers p
-		JOIN users u ON u.id = p.owner_id
-		WHERE (p.shared = true OR p.owner_id = $1) AND NOT u.disabled
-		ORDER BY (p.owner_id = $1) DESC, p.created_at ASC, p.id COLLATE "C" ASC`,
-		studentID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var id, api, baseURL, model, thinking, encKey, ownerRole string
-		var inCost, outCost float64
-		if sErr := rows.Scan(&id, &api, &baseURL, &model, &thinking, &encKey, &inCost, &outCost, &ownerRole); sErr != nil {
-			return nil, sErr
-		}
-		plainKey := "stub-key"
-		if box != nil {
-			opened, oErr := box.Open(encKey, id)
-			if oErr != nil {
-				continue
-			}
-			plainKey = opened
-		} else if override == nil {
-			continue
-		}
-		if override == nil && eng == nil {
-			break
-		}
-		return &agent.ModelConfig{
-			ProviderID: id,
-			Model:      model,
-			API:        api,
-			BaseURL:    baseURL,
-			APIKey:     plainKey,
-			Admin:      ownerRole == "admin",
-			InputCost:  inCost,
-			OutputCost: outCost,
-			Thinking:   thinking,
-		}, nil
-	}
-	return nil, errServiceUnavailable("当前暂无可用的共享 AI 辅导引擎，请稍后再试或联系老师配置")
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ type S3Config struct {
 	AccessKeyID     string
 	SecretAccessKey string
 	SessionToken    string
+	TempDir         string
 	HTTPClient      *http.Client
 	NowFunc         func() time.Time
 }
@@ -48,6 +50,7 @@ type S3Store struct {
 	bucket    string
 	prefix    string
 	pathStyle bool
+	tempDir   string
 	creds     s3Credentials
 	client    *http.Client
 	nowFn     func() time.Time
@@ -94,6 +97,9 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 	}
 
 	client := cfg.HTTPClient
+	noRedirect := func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	if client == nil {
 		transport := &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
@@ -106,26 +112,31 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 			ExpectContinueTimeout: 2 * time.Second,
 		}
 		client = &http.Client{
-			Transport: transport,
-			Timeout:   120 * time.Second,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+			Transport:     transport,
+			Timeout:       120 * time.Second,
+			CheckRedirect: noRedirect,
 		}
+	} else {
+		copied := *client
+		copied.CheckRedirect = noRedirect
+		client = &copied
 	}
 
 	nowFn := cfg.NowFunc
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	scheme := strings.ToLower(u.Scheme)
+	normHost := normalizeS3EndpointHost(scheme, u.Host)
 
 	return &S3Store{
-		scheme:    strings.ToLower(u.Scheme),
-		host:      u.Host,
+		scheme:    scheme,
+		host:      normHost,
 		basePath:  strings.TrimRight(u.Path, "/"),
 		bucket:    bucket,
 		prefix:    prefix,
 		pathStyle: cfg.PathStyle,
+		tempDir:   strings.TrimSpace(cfg.TempDir),
 		creds: s3Credentials{
 			AccessKeyID:     ak,
 			SecretAccessKey: sk,
@@ -137,6 +148,20 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 	}, nil
 }
 
+func normalizeS3EndpointHost(scheme, rawHost string) string {
+	h, port, err := net.SplitHostPort(rawHost)
+	if err != nil {
+		return rawHost
+	}
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		if strings.Contains(h, ":") {
+			return "[" + h + "]"
+		}
+		return h
+	}
+	return rawHost
+}
+
 func (s *S3Store) sanitizeErr(err error) error {
 	if err == nil {
 		return nil
@@ -145,18 +170,25 @@ func (s *S3Store) sanitizeErr(err error) error {
 	return errors.New(clean)
 }
 
-func (s *S3Store) objectURL(key string) (rawURL string, hostHeader string) {
+func (s *S3Store) createTempFile(pattern string) (*os.File, error) {
+	if s.tempDir != "" {
+		if err := os.MkdirAll(s.tempDir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return os.CreateTemp(s.tempDir, pattern)
+}
+
+func (s *S3Store) objectTarget(key string) (objectPath string, hostHeader string) {
 	fullKey := key
 	if s.prefix != "" {
 		fullKey = s.prefix + "/" + key
 	}
 	if s.pathStyle {
-		p := s.basePath + "/" + s.bucket + "/" + fullKey
-		return s.scheme + "://" + s.host + p, s.host
+		return s.basePath + "/" + s.bucket + "/" + fullKey, s.host
 	}
 	vhHost := s.bucket + "." + s.host
-	p := s.basePath + "/" + fullKey
-	return s.scheme + "://" + vhHost + p, vhHost
+	return s.basePath + "/" + fullKey, vhHost
 }
 
 func (s *S3Store) newSignedRequest(
@@ -167,11 +199,13 @@ func (s *S3Store) newSignedRequest(
 	payloadHash string,
 	extraHeaders map[string]string,
 ) (*http.Request, error) {
-	targetURL, hostHeader := s.objectURL(key)
-	req, err := http.NewRequestWithContext(ctx, method, targetURL, body)
+	objPath, hostHeader := s.objectTarget(key)
+	req, err := http.NewRequestWithContext(ctx, method, s.scheme+"://"+hostHeader, body)
 	if err != nil {
 		return nil, s.sanitizeErr(err)
 	}
+	req.URL.Path = objPath
+	req.URL.RawPath = canonicalURIPath(objPath)
 	req.Host = hostHeader
 	if contentLen >= 0 {
 		req.ContentLength = contentLen

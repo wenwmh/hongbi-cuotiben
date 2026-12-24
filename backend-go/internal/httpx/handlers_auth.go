@@ -177,16 +177,24 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) error {
 	var createdUser sqlcgen.User
 	var joinedClass *JoinedClassView
 
-	err = db.WithTx(r.Context(), s.pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	err = db.WithTx(r.Context(), s.pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		var liveClass *sqlcgen.Class
 		if preClass != nil {
-			cls, clsErr := q.LockClassByIDForKeyShare(r.Context(), preClass.ID)
+			var cls sqlcgen.Class
+			clsErr := tx.QueryRow(r.Context(),
+				`SELECT id, owner_id, name, code, created_at FROM classes WHERE id = $1 FOR SHARE`,
+				preClass.ID,
+			).Scan(&cls.ID, &cls.OwnerID, &cls.Name, &cls.Code, &cls.CreatedAt)
 			if clsErr != nil {
 				if db.IsNotFound(clsErr) {
 					s.registerIPFailLimiter.RecordFailure(ipKey)
 					return ErrBadRequest("班级码无效，请核对后重试")
 				}
 				return clsErr
+			}
+			if cls.Code != classCode {
+				s.registerIPFailLimiter.RecordFailure(ipKey)
+				return ErrBadRequest("班级码无效，请核对后重试")
 			}
 			liveClass = &cls
 		}

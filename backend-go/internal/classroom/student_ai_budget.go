@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -249,6 +250,9 @@ func CheckAndConsumeStudentAIBudget(
 		}, nil
 	})
 	if txErr != nil {
+		if se, ok := IsStatusError(txErr); ok && se.Status == http.StatusConflict {
+			return StudentAIBudgetGrant{}, errTooMany("当前 AI 辅导请求繁忙，请稍后重试", 3)
+		}
 		return StudentAIBudgetGrant{}, txErr
 	}
 	return grant, nil

@@ -126,10 +126,10 @@ type ProviderView struct {
 	OutputCost     float64 `json:"outputCost"`
 	CreatedAt      string  `json:"createdAt"`
 	HasAPIKey      bool    `json:"hasApiKey"`
-	LastTestStatus *string `json:"lastTestStatus"`
-	LastTestedAt   *string `json:"lastTestedAt"`
-	VisionVerified bool    `json:"visionVerified"`
-	VisionTestedAt *string `json:"visionTestedAt"`
+	LastTestStatus *string `json:"lastTestStatus,omitempty"`
+	LastTestedAt   *string `json:"lastTestedAt,omitempty"`
+	VisionVerified *bool   `json:"visionVerified,omitempty"`
+	VisionTestedAt *string `json:"visionTestedAt,omitempty"`
 	ProbeStale     bool    `json:"probeStale"`
 }
 
@@ -137,7 +137,7 @@ type ProviderView struct {
 type TestProviderResponse struct {
 	OK          bool   `json:"ok"`
 	TextOK      bool   `json:"textOk"`
-	VisionOK    bool   `json:"visionOk"`
+	VisionOK    *bool  `json:"visionOk,omitempty"`
 	VisionError string `json:"visionError,omitempty"`
 	TestedAt    string `json:"testedAt"`
 	ProbeStale  bool   `json:"probeStale"`

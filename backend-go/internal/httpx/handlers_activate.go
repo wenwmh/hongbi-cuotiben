@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
@@ -78,6 +77,9 @@ func (s *Server) handleActivateStudent(w http.ResponseWriter, r *http.Request) e
 	if allowed, retry := s.loginIPBurstLimiter.Take(ipKey); !allowed {
 		return ErrTooManyRequests("激活尝试过于频繁，请稍后重试", retry)
 	}
+	if allowed, retry := s.activateUserLimiter.Take("activate-user:" + username); !allowed {
+		return ErrTooManyRequests("激活尝试过于频繁，请稍后重试", retry)
+	}
 
 	recordFail := func() error {
 		s.loginPairFailLimiter.RecordFailure(pairKey)
@@ -122,7 +124,7 @@ func (s *Server) handleActivateStudent(w http.ResponseWriter, r *http.Request) e
 		}
 		return err
 	}
-	if liveUser.Disabled || liveUser.Role != "student" {
+	if liveUser.Disabled || liveUser.Role != "student" || liveUser.AuthVersion != 1 {
 		return recordFail()
 	}
 
@@ -176,18 +178,13 @@ func (s *Server) handleActivateStudent(w http.ResponseWriter, r *http.Request) e
 
 	if tokClassID != nil && *tokClassID != "" {
 		var cls sqlcgen.Class
-		if clsErr := tx.QueryRow(r.Context(),
-			`SELECT id, owner_id, name, code, created_at FROM classes WHERE id = $1`,
-			*tokClassID,
+		if clsErr := tx.QueryRow(r.Context(), `
+			SELECT c.id, c.owner_id, c.name, c.code, c.created_at
+			FROM memberships m
+			JOIN classes c ON c.id = m.class_id
+			WHERE m.class_id = $1 AND m.student_id = $2`,
+			*tokClassID, liveUser.ID,
 		).Scan(&cls.ID, &cls.OwnerID, &cls.Name, &cls.Code, &cls.CreatedAt); clsErr == nil {
-			if _, mErr := tx.Exec(r.Context(), `
-				INSERT INTO memberships (id, class_id, student_id, joined_at)
-				VALUES ($1, $2, $3, $4)
-				ON CONFLICT (class_id, student_id) DO NOTHING`,
-				uuid.NewString(), cls.ID, liveUser.ID, now,
-			); mErr != nil {
-				return mErr
-			}
 			joinedClass = &JoinedClassView{
 				ID:   cls.ID,
 				Name: cls.Name,

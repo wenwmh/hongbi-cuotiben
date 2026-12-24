@@ -218,6 +218,26 @@ func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" {
+		if statter, ok := s.store.(interface {
+			Stat(ctx context.Context, key string) (storage.ObjectStat, error)
+		}); ok {
+			st, stErr := statter.Stat(r.Context(), key)
+			if stErr != nil {
+				return mapAssetStoreErr(stErr)
+			}
+			etag := ComputeETag(key, int(st.Size))
+			if MatchesIfNoneMatch(inm, etag) {
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.Header().Set("Cache-Control", "private, max-age=300")
+				w.Header().Set("Vary", "Cookie")
+				w.Header().Set("ETag", etag)
+				w.WriteHeader(http.StatusNotModified)
+				return nil
+			}
+		}
+	}
+
 	if sr, ok := s.store.(storage.StreamReader); ok {
 		rc, size, err := sr.OpenRead(r.Context(), key, MaxTotalUploadBytes)
 		if err != nil {

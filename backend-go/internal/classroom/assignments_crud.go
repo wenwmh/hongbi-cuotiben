@@ -224,6 +224,11 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 				return sqlcgen.Assignment{}, alErr
 			}
 		}
+		if hasDueAt {
+			if rErr := recalculateAssignmentSubmissionsIsLateTx(r.Context(), tx, liveAsgn.ID, dueAt); rErr != nil {
+				return sqlcgen.Assignment{}, rErr
+			}
+		}
 		if req.Title.Set || req.ShowAnswers.Set {
 			bTitle := liveBatch.Title
 			if req.Title.Set {

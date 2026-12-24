@@ -191,7 +191,7 @@ func (s *Server) handleAdminPatchUser(w http.ResponseWriter, r *http.Request) er
 	}
 
 	var saved sqlcgen.User
-	err = db.WithTx(r.Context(), s.pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	err = db.WithTx(r.Context(), s.pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		// Lock actor and target in ascending ID order to eliminate AB-BA deadlocks and
 		// serialize concurrent mutual admin disablement/demotion races.
 		var liveActor, live sqlcgen.User
@@ -277,6 +277,12 @@ func (s *Server) handleAdminPatchUser(w http.ResponseWriter, r *http.Request) er
 		}
 		if revoke {
 			if err := q.DeleteAllSessionsByUser(r.Context(), live.ID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(r.Context(),
+				`UPDATE student_activation_tokens SET used_at = $2 WHERE user_id = $1 AND used_at IS NULL`,
+				live.ID, s.nowFn(),
+			); err != nil {
 				return err
 			}
 		}

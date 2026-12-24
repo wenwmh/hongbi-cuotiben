@@ -145,6 +145,7 @@ type Server struct {
 	registerIPBurstLimiter *WindowLimiter
 	registerIPFailLimiter  *WindowLimiter
 	registerUserLimiter    *WindowLimiter
+	activateUserLimiter    *WindowLimiter
 	aiLimiter              *WindowLimiter
 	uploadLimiter          *WindowLimiter
 
@@ -216,6 +217,7 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		registerIPBurstLimiter: NewWindowLimiter(60, time.Minute),
 		registerIPFailLimiter:  NewWindowLimiter(8, time.Minute),
 		registerUserLimiter:    NewWindowLimiter(8, time.Minute),
+		activateUserLimiter:    NewWindowLimiter(15, time.Minute),
 		aiLimiter:              NewWindowLimiter(12, time.Minute),
 		uploadLimiter:          NewWindowLimiter(120, time.Minute),
 		auxUsage:               NewAuxUsageTracker(),

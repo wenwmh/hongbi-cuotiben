@@ -60,8 +60,11 @@ func TestProviders_VisionProbeAndConfigStaleness_PG16(t *testing.T) {
 		t.Fatalf("create provider: %d %s", cRec.Code, cRec.Body.String())
 	}
 	created := decode[providers.ProviderView](t, cRec)
-	if created.VisionVerified || created.ProbeStale || created.LastTestStatus != nil {
-		t.Fatalf("untested provider must start unverified & non-stale, got %+v", created)
+	if created.VisionVerified != nil || created.ProbeStale || created.LastTestStatus != nil {
+		t.Fatalf("untested provider must omit visionVerified & lastTestStatus and start non-stale, got %+v", created)
+	}
+	if strings.Contains(cRec.Body.String(), `"visionVerified"`) || strings.Contains(cRec.Body.String(), `"lastTestStatus"`) {
+		t.Fatalf("untested provider JSON must omit visionVerified & lastTestStatus (omitempty): %s", cRec.Body.String())
 	}
 
 	// 1. Default POST /providers/{id}/test verifies both text and 16x16 PNG vision.
@@ -70,7 +73,7 @@ func TestProviders_VisionProbeAndConfigStaleness_PG16(t *testing.T) {
 		t.Fatalf("test provider: %d %s", tRec.Code, tRec.Body.String())
 	}
 	tRes := decode[providers.TestProviderResponse](t, tRec)
-	if !tRes.OK || !tRes.TextOK || !tRes.VisionOK || tRes.VisionError != "" || tRes.ProbeStale || tRes.TestedAt == "" {
+	if !tRes.OK || !tRes.TextOK || tRes.VisionOK == nil || !*tRes.VisionOK || tRes.VisionError != "" || tRes.ProbeStale || tRes.TestedAt == "" {
 		t.Fatalf("unexpected vision probe response: %+v", tRes)
 	}
 	if !sawPNG16x16.Load() {
@@ -79,7 +82,7 @@ func TestProviders_VisionProbeAndConfigStaleness_PG16(t *testing.T) {
 
 	// GET /providers reflects persisted ok + visionVerified=true + probeStale=false.
 	list := decode[[]providers.ProviderView](t, f.doJSON(http.MethodGet, "/providers", nil, admin))
-	if len(list) != 1 || !list[0].VisionVerified || list[0].ProbeStale || list[0].LastTestStatus == nil || *list[0].LastTestStatus != "ok" || list[0].VisionTestedAt == nil {
+	if len(list) != 1 || list[0].VisionVerified == nil || !*list[0].VisionVerified || list[0].ProbeStale || list[0].LastTestStatus == nil || *list[0].LastTestStatus != "ok" || list[0].VisionTestedAt == nil {
 		t.Fatalf("unexpected GET /providers after vision probe: %+v", list)
 	}
 
@@ -88,16 +91,17 @@ func TestProviders_VisionProbeAndConfigStaleness_PG16(t *testing.T) {
 		"name":      "主批改引擎（重命名）",
 		"inputCost": 2.5,
 	}, admin))
-	if pMeta.ProbeStale || !pMeta.VisionVerified {
+	if pMeta.ProbeStale || pMeta.VisionVerified == nil || !*pMeta.VisionVerified {
 		t.Fatalf("renaming/pricing change must not invalidate vision verification: %+v", pMeta)
 	}
 
-	// 3. Changing model (or baseUrl / apiKey) MUST mark probeStale=true and invalidate visionVerified=false!
-	pStale := decode[providers.ProviderView](t, f.doJSON(http.MethodPatch, "/providers/"+created.ID, map[string]any{
+	// 3. Changing model (or baseUrl / apiKey) MUST mark probeStale=true and omit visionVerified (nil, never misleading false)!
+	staleRec := f.doJSON(http.MethodPatch, "/providers/"+created.ID, map[string]any{
 		"model": "custom-text-relay-v1",
-	}, admin))
-	if !pStale.ProbeStale || pStale.VisionVerified {
-		t.Fatalf("changing model must flip probeStale=true and visionVerified=false, got %+v", pStale)
+	}, admin)
+	pStale := decode[providers.ProviderView](t, staleRec)
+	if !pStale.ProbeStale || pStale.VisionVerified != nil || strings.Contains(staleRec.Body.String(), `"visionVerified"`) {
+		t.Fatalf("changing model must flip probeStale=true and omit visionVerified, got %+v (%s)", pStale, staleRec.Body.String())
 	}
 
 	// 4. Text succeeds, vision fails -> HTTP 200 with textOk=true, visionOk=false, ok=false, sanitized visionError.
@@ -110,25 +114,30 @@ func TestProviders_VisionProbeAndConfigStaleness_PG16(t *testing.T) {
 	if err := json.Unmarshal(vfRec.Body.Bytes(), &vfRes); err != nil {
 		t.Fatalf("unmarshal vfRes: %v", err)
 	}
-	if vfRes.OK || !vfRes.TextOK || vfRes.VisionOK || !strings.Contains(vfRes.VisionError, "不支持图像识别") || vfRes.ProbeStale {
+	if vfRes.OK || !vfRes.TextOK || vfRes.VisionOK == nil || *vfRes.VisionOK || !strings.Contains(vfRes.VisionError, "不支持图像识别") || vfRes.ProbeStale {
 		t.Fatalf("unexpected vision failure payload: %+v", vfRes)
 	}
 	gotVF := decode[providers.ProviderView](t, f.doJSON(http.MethodGet, "/providers/"+created.ID, nil, admin))
-	if gotVF.VisionVerified || gotVF.ProbeStale || gotVF.LastTestStatus == nil || *gotVF.LastTestStatus != "vision_failed" {
+	if gotVF.VisionVerified == nil || *gotVF.VisionVerified || gotVF.ProbeStale || gotVF.LastTestStatus == nil || *gotVF.LastTestStatus != "vision_failed" {
 		t.Fatalf("unexpected provider view after vision_failed: %+v", gotVF)
 	}
 
-	// 5. Explicit verifyVision=false skips vision probe even when vision is rejected upstream.
-	txtOnly := decode[providers.TestProviderResponse](t, f.doJSON(http.MethodPost, "/providers/"+created.ID+"/test", map[string]any{"verifyVision": false}, admin))
-	if !txtOnly.OK || !txtOnly.TextOK || txtOnly.VisionOK || txtOnly.VisionError != "" {
-		t.Fatalf("verifyVision=false expected ok=true textOk=true visionOk=false, got %+v", txtOnly)
+	// 5. Explicit verifyVision=false skips vision probe: visionOk is omitted (nil) and ProviderView.VisionVerified becomes nil.
+	txtRec := f.doJSON(http.MethodPost, "/providers/"+created.ID+"/test", map[string]any{"verifyVision": false}, admin)
+	txtOnly := decode[providers.TestProviderResponse](t, txtRec)
+	if !txtOnly.OK || !txtOnly.TextOK || txtOnly.VisionOK != nil || txtOnly.VisionError != "" || strings.Contains(txtRec.Body.String(), `"visionOk"`) {
+		t.Fatalf("verifyVision=false expected ok=true textOk=true visionOk omitted, got %+v (%s)", txtOnly, txtRec.Body.String())
+	}
+	gotTxt := decode[providers.ProviderView](t, f.doJSON(http.MethodGet, "/providers/"+created.ID, nil, admin))
+	if gotTxt.VisionVerified != nil || gotTxt.LastTestStatus == nil || *gotTxt.LastTestStatus != "ok" {
+		t.Fatalf("text-only tested provider must omit visionVerified and set lastTestStatus=ok, got %+v", gotTxt)
 	}
 
 	// 6. Changing apiKey also marks probeStale=true until re-tested.
 	pKeyStale := decode[providers.ProviderView](t, f.doJSON(http.MethodPatch, "/providers/"+created.ID, map[string]any{
 		"apiKey": "sk-vision-key-2",
 	}, admin))
-	if !pKeyStale.ProbeStale || pKeyStale.VisionVerified {
-		t.Fatalf("changing apiKey must flip probeStale=true, got %+v", pKeyStale)
+	if !pKeyStale.ProbeStale || pKeyStale.VisionVerified != nil {
+		t.Fatalf("changing apiKey must flip probeStale=true and omit visionVerified, got %+v", pKeyStale)
 	}
 }

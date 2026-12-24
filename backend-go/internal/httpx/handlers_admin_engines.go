@@ -54,7 +54,10 @@ func (s *Server) enrichAdminEnginesProbeState(ctx context.Context, list []AdminE
 			continue
 		}
 		list[i].HasAPIKey = strings.TrimSpace(st.encKey) != ""
-		list[i].LastTestStatus = st.lastStatus
+		if st.lastStatus != nil && strings.TrimSpace(*st.lastStatus) != "" {
+			statusCopy := strings.TrimSpace(*st.lastStatus)
+			list[i].LastTestStatus = &statusCopy
+		}
 		if st.lastTestedAt != nil {
 			v := FormatTime(*st.lastTestedAt)
 			list[i].LastTestedAt = &v
@@ -68,6 +71,7 @@ func (s *Server) enrichAdminEnginesProbeState(ctx context.Context, list []AdminE
 			fp = strings.TrimSpace(*st.testedFP)
 		}
 		if fp == "" {
+			list[i].VisionVerified = nil
 			continue
 		}
 		keySource := st.encKey
@@ -80,10 +84,15 @@ func (s *Server) enrichAdminEnginesProbeState(ctx context.Context, list []AdminE
 		curFP := providers.ComputeConfigFingerprint(list[i].API, list[i].BaseURL, list[i].Model, hex.EncodeToString(sum[:]))
 		if curFP != fp {
 			list[i].ProbeStale = true
-			list[i].VisionVerified = false
+			list[i].VisionVerified = nil
 		} else {
 			list[i].ProbeStale = false
-			list[i].VisionVerified = st.visionVerified
+			if st.visionTestedAt != nil {
+				vv := st.visionVerified
+				list[i].VisionVerified = &vv
+			} else {
+				list[i].VisionVerified = nil
+			}
 		}
 	}
 	return nil

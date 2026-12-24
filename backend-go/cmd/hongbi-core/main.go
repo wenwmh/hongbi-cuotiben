@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -33,15 +34,12 @@ func main() {
 	readycheck := flag.Bool("readycheck", false, "probe local /api/ready readiness endpoint and exit")
 	migrateOnly := flag.Bool("migrate-only", false, "apply embedded SQL and River migrations and exit")
 	flag.Parse()
-	if *healthcheck {
-		if err := runLocalProbe("/api/health"); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+	if *healthcheck || *readycheck {
+		probePath := "/api/health"
+		if *readycheck {
+			probePath = "/api/ready"
 		}
-		return
-	}
-	if *readycheck {
-		if err := runLocalProbe("/api/ready"); err != nil {
+		if err := runLocalProbe(probePath); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -98,8 +96,14 @@ func runLocalProbe(path string) error {
 	if port == "" {
 		port = "8083"
 	}
+	host := strings.TrimSpace(os.Getenv("HOST"))
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "[::]" {
+		host = "127.0.0.1"
+	} else {
+		host = strings.Trim(host, "[]")
+	}
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:" + port + path)
+	resp, err := client.Get("http://" + net.JoinHostPort(host, port) + path)
 	if err != nil {
 		return err
 	}
@@ -158,9 +162,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	}
 	defer riverPool.Close()
 
-	// LIFO guarantee: runCtx is cancelled BEFORE riverPool.Close() and pool.Close() execute.
-	// Derive from context.Background() so SIGTERM does not prematurely cancel in-flight River
-	// workers before qMgr.Stop(shutdownCtx) finishes draining them.
+	// LIFO guarantee: runCtx cancels BEFORE riverPool.Close() and pool.Close() execute.
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()
 
@@ -287,7 +289,13 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 			}
 		}
 		var n int
-		return riverPool.QueryRow(probeCtx, "SELECT count(*) FROM river_migration").Scan(&n)
+		if err := riverPool.QueryRow(probeCtx, "SELECT count(*) FROM river_migration").Scan(&n); err != nil {
+			return err
+		}
+		if n <= 0 {
+			return errors.New("river schema empty")
+		}
+		return nil
 	})
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
@@ -324,12 +332,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		}
 	}
 
-	// Unified graceful teardown with independent budgets so slow HTTP AI handlers never starve
-	// River worker draining or cut off terminal failure DB writes before pool.Close():
-	// 1. Close M2-C PaperEventHub and M3-B BatchEventHub immediately so long-lived /events streams exit;
-	// 2. Drain HTTP server (10s budget);
-	// 3. Drain River workers gracefully (15s budget), falling back to StopAndCancel (5s) if still busy;
-	// 4. Cancel runCtx for PG LISTEN bus only after River workers have stopped.
+	// Graceful teardown: close SSE hubs -> drain HTTP (10s) -> drain River (15s+5s) -> stop PG LISTEN.
 	httpx.CloseM2CHubs(apiServer)
 	httpx.CloseM3BHubs(apiServer)
 
@@ -382,6 +385,7 @@ func buildStorage(cfg *config.Config) (storage.Store, error) {
 			AccessKeyID:     cfg.S3AccessKeyID,
 			SecretAccessKey: cfg.S3SecretAccessKey,
 			SessionToken:    tok,
+			TempDir:         cfg.WorkDir,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("init s3 storage: %w", err)

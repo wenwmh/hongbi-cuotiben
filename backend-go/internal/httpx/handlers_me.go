@@ -56,7 +56,7 @@ func (s *Server) handlePatchPassword(w http.ResponseWriter, r *http.Request) err
 	now := s.nowFn()
 	expiresAt := now.Add(time.Duration(crypto.SessionTTLSeconds) * time.Second)
 
-	err = db.WithTx(r.Context(), s.pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	err = db.WithTx(r.Context(), s.pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		live, lockErr := q.LockUserByID(r.Context(), actor.ID)
 		if lockErr != nil {
 			return lockErr
@@ -73,6 +73,12 @@ func (s *Server) handlePatchPassword(w http.ResponseWriter, r *http.Request) err
 			return err
 		}
 		if err := q.DeleteAllSessionsByUser(r.Context(), live.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(),
+			`UPDATE student_activation_tokens SET used_at = $2 WHERE user_id = $1 AND used_at IS NULL`,
+			live.ID, now,
+		); err != nil {
 			return err
 		}
 		return q.CreateSession(r.Context(), sqlcgen.CreateSessionParams{

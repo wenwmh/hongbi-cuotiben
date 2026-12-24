@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 )
@@ -89,10 +91,23 @@ func (b *m3aBridge) TakeAILimit(userID string) error {
 	if b.s.Pool() == nil {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
 	var role string
-	if err := b.s.Pool().QueryRow(context.Background(), `SELECT role FROM users WHERE id = $1`, userID).Scan(&role); err == nil && role == "student" {
+	var disabled bool
+	if err := b.s.Pool().QueryRow(ctx, `SELECT role, disabled FROM users WHERE id = $1`, userID).Scan(&role, &disabled); err != nil {
+		if db.IsNotFound(err) {
+			return ErrForbidden("没有权限")
+		}
+		return &AppError{Status: http.StatusServiceUnavailable, Message: "数据库服务暂不可用，请稍后重试"}
+	}
+	if disabled {
+		return ErrForbidden("没有权限")
+	}
+	if role == "student" {
 		if _, bErr := classroom.CheckAndConsumeStudentAIBudget(
-			context.Background(),
+			ctx,
 			b.s.Pool(),
 			userID,
 			b.s.Now(),
@@ -101,7 +116,7 @@ func (b *m3aBridge) TakeAILimit(userID string) error {
 			if se, ok := classroom.IsStatusError(bErr); ok {
 				return &AppError{Status: se.Status, Message: se.Message, RetryAfterSec: se.RetryAfterSec}
 			}
-			return bErr
+			return &AppError{Status: http.StatusServiceUnavailable, Message: "数据库服务暂不可用，请稍后重试"}
 		}
 	}
 	return nil

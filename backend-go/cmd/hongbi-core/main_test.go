@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -266,9 +267,11 @@ func TestBuildStorageS3ValidationAndSecretRedaction(t *testing.T) {
 		})
 	}
 
-	// Valid S3 configuration constructs *storage.S3Store cleanly.
+	// Valid S3 configuration constructs *storage.S3Store cleanly with WorkDir wired as TempDir.
+	workTmp := t.TempDir()
 	store, err := buildStorage(&config.Config{
 		StorageDriver:     "s3",
+		WorkDir:           workTmp,
 		S3Bucket:          "hongbi-prod",
 		S3Region:          "auto",
 		S3Endpoint:        "https://acct.r2.cloudflarestorage.com",
@@ -279,5 +282,30 @@ func TestBuildStorageS3ValidationAndSecretRedaction(t *testing.T) {
 	})
 	if err != nil || store == nil {
 		t.Fatalf("expected valid S3Store, got store=%v err=%v", store, err)
+	}
+}
+
+func TestRunLocalProbe_CustomHostAndWildcardFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ready" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	parts := strings.Split(addr, ":")
+	host, port := parts[0], parts[1]
+
+	t.Setenv("HOST", host)
+	t.Setenv("GO_PORT", port)
+	if err := runLocalProbe("/api/ready"); err != nil {
+		t.Fatalf("runLocalProbe explicit HOST=%s: %v", host, err)
+	}
+	t.Setenv("HOST", "0.0.0.0")
+	if err := runLocalProbe("/api/ready"); err != nil {
+		t.Fatalf("runLocalProbe wildcard HOST=0.0.0.0: %v", err)
 	}
 }

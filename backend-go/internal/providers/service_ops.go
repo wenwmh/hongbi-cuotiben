@@ -157,7 +157,7 @@ func (s *Service) TestConnection(
 	res := TestProviderResponse{
 		OK:         true,
 		TextOK:     true,
-		VisionOK:   false,
+		VisionOK:   nil,
 		TestedAt:   now.Format(isoTimeMillis),
 		ProbeStale: false,
 	}
@@ -171,7 +171,8 @@ func (s *Service) TestConnection(
 	vNow := s.nowFn().UTC()
 	res.TestedAt = vNow.Format(isoTimeMillis)
 	if vErr != nil {
-		res.VisionOK = false
+		vFalse := false
+		res.VisionOK = &vFalse
 		res.VisionError = vErr.Error()
 		if explicitVision || DefaultShouldVerifyVision(p.Api, p.BaseUrl, p.Model) {
 			res.OK = false
@@ -182,7 +183,8 @@ func (s *Service) TestConnection(
 	if s.recordAuxUse != nil {
 		s.recordAuxUse(actor.ID, vCall)
 	}
-	res.VisionOK = true
+	vTrue := true
+	res.VisionOK = &vTrue
 	_ = s.persistProbeResult(ctx, p.ID, "ok", vNow, true, &vNow, fp)
 	return res, nil
 }

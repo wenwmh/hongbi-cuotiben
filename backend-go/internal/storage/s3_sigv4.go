@@ -153,7 +153,7 @@ func signS3Request(req *http.Request, creds s3Credentials, payloadHash string, n
 		"x-amz-content-sha256": collapseHeaderWhitespace(payloadHash),
 		"x-amz-date":           amzDate,
 	}
-	for _, opt := range []string{"Content-Type", "Range", "X-Amz-Security-Token"} {
+	for _, opt := range []string{"Content-Type", "If-Match", "Range", "X-Amz-Security-Token"} {
 		if v := req.Header.Get(opt); v != "" {
 			headerMap[strings.ToLower(opt)] = collapseHeaderWhitespace(v)
 		}

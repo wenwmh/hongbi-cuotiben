@@ -134,7 +134,13 @@ func (s *Server) probeRiverReady(ctx context.Context, fn func(context.Context) e
 		return errors.New("river schema not migrated")
 	}
 	var count int
-	return s.pool.QueryRow(ctx, "SELECT count(*) FROM river_migration").Scan(&count)
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM river_migration").Scan(&count); err != nil {
+		return err
+	}
+	if count <= 0 {
+		return errors.New("river schema empty")
+	}
+	return nil
 }
 
 func (s *Server) handleBrand(w http.ResponseWriter, _ *http.Request) error {

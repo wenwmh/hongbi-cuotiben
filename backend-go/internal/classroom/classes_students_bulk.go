@@ -1,16 +1,10 @@
 package classroom
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -47,102 +41,6 @@ type BulkImportStudentsResponse struct {
 	AddedExisting  []string                 `json:"addedExisting"`
 	AlreadyInClass []string                 `json:"alreadyInClass"`
 	Failed         []BulkImportFailure      `json:"failed"`
-}
-
-type bulkStudentsRequest struct {
-	Students  json.RawMessage `json:"students"`
-	Usernames json.RawMessage `json:"usernames"`
-}
-
-type bulkStudentItemObj struct {
-	Username optString `json:"username"`
-	Password optString `json:"password"`
-}
-
-func generateStudentActivationCode() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	b.Grow(19)
-	for i := 0; i < 16; i++ {
-		if i > 0 && i%4 == 0 {
-			b.WriteByte('-')
-		}
-		b.WriteByte(activationCodeAlphabet[int(raw[i])%len(activationCodeAlphabet)])
-	}
-	return b.String(), nil
-}
-
-func generateUnusableSecretPassword() (string, error) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(raw[:]), nil
-}
-
-func sha256HexToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
-func parseBulkStudentUsernames(req bulkStudentsRequest) (validNames []string, immediateFailed []BulkImportFailure, err error) {
-	hasStudents := len(bytes.TrimSpace(req.Students)) > 0
-	hasUsernames := len(bytes.TrimSpace(req.Usernames)) > 0
-	if hasStudents == hasUsernames {
-		return nil, nil, errBadRequest("数据校验失败")
-	}
-
-	rawArr := bytes.TrimSpace(req.Students)
-	if hasUsernames {
-		rawArr = bytes.TrimSpace(req.Usernames)
-	}
-	if bytes.Equal(rawArr, []byte("null")) {
-		return nil, nil, errBadRequest("数据校验失败")
-	}
-
-	var elems []json.RawMessage
-	if err := json.Unmarshal(rawArr, &elems); err != nil || len(elems) < 1 || len(elems) > maxBulkStudentImportItems {
-		return nil, nil, errBadRequest("数据校验失败")
-	}
-
-	seen := make(map[string]bool, len(elems))
-	for _, elem := range elems {
-		trimmed := bytes.TrimSpace(elem)
-		var rawName string
-		if len(trimmed) > 0 && trimmed[0] == '"' {
-			if err := json.Unmarshal(trimmed, &rawName); err != nil {
-				return nil, nil, errBadRequest("数据校验失败")
-			}
-		} else {
-			if hasUsernames {
-				return nil, nil, errBadRequest("数据校验失败")
-			}
-			var obj bulkStudentItemObj
-			if err := decodeStrictJSONBytes(trimmed, &obj); err != nil || !obj.Username.Set {
-				return nil, nil, errBadRequest("数据校验失败")
-			}
-			rawName = obj.Username.Value
-		}
-
-		norm := strings.ToLower(strings.TrimSpace(rawName))
-		if norm == "" {
-			immediateFailed = append(immediateFailed, BulkImportFailure{Username: rawName, Reason: "用户名不能为空"})
-			continue
-		}
-		if seen[norm] {
-			continue
-		}
-		seen[norm] = true
-		if !validUsernameRe.MatchString(norm) {
-			immediateFailed = append(immediateFailed, BulkImportFailure{Username: norm, Reason: "用户名格式无效（需 3-64 位小写字母、数字或 _.-）"})
-			continue
-		}
-		validNames = append(validNames, norm)
-	}
-	return validNames, immediateFailed, nil
 }
 
 func (s *Service) handleBulkAddClassStudents(w http.ResponseWriter, r *http.Request) error {
@@ -196,19 +94,19 @@ func (s *Service) handleBulkAddClassStudents(w http.ResponseWriter, r *http.Requ
 
 	// Precompute random unusable password hashes & one-time activation codes OUTSIDE TX.
 	var hashJobs []scryptHashJob
-	codeByUsername := make(map[string]string)
+	codeByUsername := make(map[string]string, len(candNames))
 	for _, uname := range candNames {
+		actCode, cErr := generateStudentActivationCode()
+		if cErr != nil {
+			return cErr
+		}
+		codeByUsername[uname] = actCode
 		if !existingSet[uname] {
 			unusablePw, gErr := generateUnusableSecretPassword()
 			if gErr != nil {
 				return gErr
 			}
-			actCode, cErr := generateStudentActivationCode()
-			if cErr != nil {
-				return cErr
-			}
 			hashJobs = append(hashJobs, scryptHashJob{username: uname, password: unusablePw})
-			codeByUsername[uname] = actCode
 		}
 	}
 	preHashed, err := precomputeScryptPool(hashJobs)
@@ -277,11 +175,41 @@ func (s *Service) bulkAddClassStudentsTx(
 	type pendingMembership struct {
 		studentID string
 		username  string
-		isNew     bool
 	}
 	var toJoin []pendingMembership
 	viewByName := make(map[string]UserView, len(candNames))
 	var orderedIncluded []string
+
+	handleExistingAccount := func(u sqlcgen.GetUserByUsernameRow, uname string) error {
+		if u.Role != "student" {
+			out.Failed = append(out.Failed, BulkImportFailure{Username: uname, Reason: "该用户名属于教师或管理员账号，不可作为学生导入"})
+			return nil
+		}
+		if u.Disabled {
+			out.Failed = append(out.Failed, BulkImportFailure{Username: uname, Reason: "该学生账号已停用"})
+			return nil
+		}
+		viewByName[uname] = toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt))
+		orderedIncluded = append(orderedIncluded, uname)
+		if memberSet[u.ID] {
+			out.AlreadyInClass = append(out.AlreadyInClass, uname)
+		} else {
+			out.AddedExisting = append(out.AddedExisting, uname)
+			toJoin = append(toJoin, pendingMembership{studentID: u.ID, username: uname})
+		}
+
+		// P2-1: If this account is strictly a pending unactivated bulk-imported student (auth_version == 1
+		// with prior student_activation_tokens and zero used tokens), rotate and issue a fresh 7-day code
+		// without touching password_hash, auth_version, or any activated/self-registered student.
+		rotated, rErr := maybeRotatePendingActivationToken(ctx, tx, u.ID, liveCls.ID, codeByUsername[uname], expiresAt, ts)
+		if rErr != nil {
+			return rErr
+		}
+		if rotated {
+			out.Activations = append(out.Activations, buildActivationGrant(uname, codeByUsername[uname], expiresISO))
+		}
+		return nil
+	}
 
 	for _, uname := range candNames {
 		u, gErr := qtx.GetUserByUsername(ctx, uname)
@@ -289,27 +217,12 @@ func (s *Service) bulkAddClassStudentsTx(
 			return out, gErr
 		}
 		if gErr == nil {
-			// Existing account: NEVER modify password_hash, auth_version, or sessions!
-			if u.Role != "student" {
-				out.Failed = append(out.Failed, BulkImportFailure{Username: uname, Reason: "该用户名属于教师或管理员账号，不可作为学生导入"})
-				continue
-			}
-			if u.Disabled {
-				out.Failed = append(out.Failed, BulkImportFailure{Username: uname, Reason: "该学生账号已停用"})
-				continue
-			}
-			viewByName[uname] = toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt))
-			orderedIncluded = append(orderedIncluded, uname)
-			if memberSet[u.ID] {
-				out.AlreadyInClass = append(out.AlreadyInClass, uname)
-			} else {
-				out.AddedExisting = append(out.AddedExisting, uname)
-				toJoin = append(toJoin, pendingMembership{studentID: u.ID, username: uname, isNew: false})
+			if err := handleExistingAccount(u, uname); err != nil {
+				return out, err
 			}
 			continue
 		}
 
-		// Brand-new username: create pending student account + SHA-256 hashed activation token.
 		ph := preHashed[uname]
 		actCode := codeByUsername[uname]
 		if ph == "" || actCode == "" {
@@ -322,49 +235,28 @@ func (s *Service) bulkAddClassStudentsTx(
 			if !db.IsNotFound(iErr) {
 				return out, iErr
 			}
-			// Concurrently created right before InsertStudentUser: re-read without overwriting password!
 			u, gErr = qtx.GetUserByUsername(ctx, uname)
 			if gErr != nil {
 				return out, gErr
 			}
-			if u.Role != "student" {
-				out.Failed = append(out.Failed, BulkImportFailure{Username: uname, Reason: "该用户名属于教师或管理员账号，不可作为学生导入"})
-				continue
-			}
-			if u.Disabled {
-				out.Failed = append(out.Failed, BulkImportFailure{Username: uname, Reason: "该学生账号已停用"})
-				continue
-			}
-			viewByName[uname] = toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt))
-			orderedIncluded = append(orderedIncluded, uname)
-			if memberSet[u.ID] {
-				out.AlreadyInClass = append(out.AlreadyInClass, uname)
-			} else {
-				out.AddedExisting = append(out.AddedExisting, uname)
-				toJoin = append(toJoin, pendingMembership{studentID: u.ID, username: uname, isNew: false})
+			if err := handleExistingAccount(u, uname); err != nil {
+				return out, err
 			}
 			continue
 		}
 
-		tokenHash := sha256HexToken(actCode)
 		if _, tErr := tx.Exec(ctx, `
 			INSERT INTO student_activation_tokens (id, user_id, class_id, token_hash, expires_at, created_at)
 			VALUES ($1, $2, $3, $4, $5, $6)`,
-			uuid.NewString(), ins.ID, liveCls.ID, tokenHash, expiresAt, ts,
+			uuid.NewString(), ins.ID, liveCls.ID, sha256HexToken(actCode), expiresAt, ts,
 		); tErr != nil {
 			return out, tErr
 		}
 
 		viewByName[uname] = toUserView(ins.ID, ins.Username, ins.Role, ins.Disabled, ins.Prefs, formatTime(ins.CreatedAt))
 		orderedIncluded = append(orderedIncluded, uname)
-		toJoin = append(toJoin, pendingMembership{studentID: ins.ID, username: uname, isNew: true})
-		out.Activations = append(out.Activations, StudentActivationGrant{
-			Username:       uname,
-			ActivationCode: actCode,
-			ExpiresAt:      expiresISO,
-			ActivateURLPath: "/login?mode=activate&username=" + url.QueryEscape(uname) +
-				"&code=" + url.QueryEscape(actCode),
-		})
+		toJoin = append(toJoin, pendingMembership{studentID: ins.ID, username: uname})
+		out.Activations = append(out.Activations, buildActivationGrant(uname, actCode, expiresISO))
 	}
 
 	sort.Slice(toJoin, func(i, j int) bool { return toJoin[i].studentID < toJoin[j].studentID })
@@ -379,18 +271,69 @@ func (s *Service) bulkAddClassStudentsTx(
 	for _, uname := range orderedIncluded {
 		out.Students = append(out.Students, viewByName[uname])
 	}
-
 	if err := tx.Commit(ctx); err != nil {
 		return out, err
 	}
 	return out, nil
 }
 
-func nonNilFailures(in []BulkImportFailure) []BulkImportFailure {
-	if len(in) == 0 {
-		return []BulkImportFailure{}
+func buildActivationGrant(uname, actCode, expiresISO string) StudentActivationGrant {
+	return StudentActivationGrant{
+		Username:       uname,
+		ActivationCode: actCode,
+		ExpiresAt:      expiresISO,
+		ActivateURLPath: "/login?mode=activate&username=" + url.QueryEscape(uname) +
+			"&code=" + url.QueryEscape(actCode),
 	}
-	out := make([]BulkImportFailure, len(in))
-	copy(out, in)
-	return out
+}
+
+func maybeRotatePendingActivationToken(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID, classID, freshCode string,
+	expiresAt, now time.Time,
+) (bool, error) {
+	if freshCode == "" {
+		return false, nil
+	}
+	var hasPending bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM student_activation_tokens WHERE user_id = $1 AND used_at IS NULL)`,
+		userID,
+	).Scan(&hasPending); err != nil || !hasPending {
+		return false, err
+	}
+	var authVer int32
+	var disabled bool
+	if err := tx.QueryRow(ctx, `SELECT auth_version, disabled FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&authVer, &disabled); err != nil {
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if disabled || authVer != 1 {
+		return false, nil
+	}
+	var totalTokens, usedTokens int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE used_at IS NOT NULL)
+		FROM student_activation_tokens
+		WHERE user_id = $1`, userID,
+	).Scan(&totalTokens, &usedTokens); err != nil {
+		return false, err
+	}
+	if totalTokens == 0 || usedTokens > 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM student_activation_tokens WHERE user_id = $1 AND used_at IS NULL`, userID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO student_activation_tokens (id, user_id, class_id, token_hash, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		uuid.NewString(), userID, classID, sha256HexToken(freshCode), expiresAt, now,
+	); err != nil {
+		return false, err
+	}
+	return true, nil
 }

@@ -54,7 +54,7 @@ openssl rand -hex 32   # 填入 KEY_ENCRYPTION_KEY
 
 - `postgres`（`pgvector/pgvector:pg16`，数据卷 `postgres_data`）
 - `py-tools`（只读根文件系统、`cap_drop: [ALL]`、`mem_limit: 1g`、`pids_limit: 64`，挂载 `assets_data:ro`、`py_tools_work`、`py_tools_uds`）
-- `hongbi-core`（Go Scratch 镜像、只读根文件系统、`cap_drop: [ALL]`、`mem_limit: 256m`、`pids_limit: 128`、`stop_grace_period: 30s`，启动自动运行内置 SQL + River 迁移与 `-healthcheck`）
+- `hongbi-core`（Go Scratch 镜像、只读根文件系统、`cap_drop: [ALL]`、`mem_limit: 512m`、`GOMEMLIMIT: 420MiB`、`pids_limit: 128`、`stop_grace_period: 30s`，启动自动运行内置 SQL + River 迁移与 `-healthcheck`）
 - `web`（Nginx 1.27 反代 `/api/` 与 `/api/(batches|papers)/:id/events` SSE 至 `http://hongbi-core:8083`，最大请求体 `76m`，SSE `proxy_read_timeout 3600s`）
 
 ```bash

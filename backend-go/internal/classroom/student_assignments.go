@@ -21,64 +21,6 @@ func assignmentPriority(status, state string) int {
 	return 2
 }
 
-func sanitizePartsForStudent(raw json.RawMessage, showAnswers bool) json.RawMessage {
-	arr := nonEmptyJSONArray(raw)
-	if showAnswers || string(arr) == "[]" {
-		return arr
-	}
-	var items []map[string]any
-	if err := json.Unmarshal(arr, &items); err != nil {
-		return json.RawMessage("[]")
-	}
-	for _, it := range items {
-		it["answerLatex"] = ""
-		it["analysisLatex"] = ""
-		it["rubric"] = []any{}
-		delete(it, "comment")
-		delete(it, "aiComment")
-		delete(it, "feedback")
-	}
-	return mustJSON(items)
-}
-
-func sanitizePartResultsForStudent(raw []byte, showAnswers bool) json.RawMessage {
-	arr := nonEmptyJSONArray(raw)
-	if showAnswers || string(arr) == "[]" {
-		return arr
-	}
-	var items []map[string]any
-	if err := json.Unmarshal(arr, &items); err != nil {
-		return json.RawMessage("[]")
-	}
-	for _, it := range items {
-		it["stepScores"] = []any{}
-		if _, has := it["comment"]; has {
-			it["comment"] = ""
-		}
-		delete(it, "aiComment")
-		delete(it, "feedback")
-		delete(it, "note")
-		delete(it, "reason")
-		delete(it, "answerLatex")
-		delete(it, "analysisLatex")
-	}
-	return mustJSON(items)
-}
-
-func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool) json.RawMessage {
-	if showAnswers || len(raw) == 0 {
-		return raw
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-		return raw
-	}
-	for _, k := range []string{"comment", "aiComment", "feedback", "answerLatex", "analysisLatex"} {
-		delete(m, k)
-	}
-	return mustJSON(m)
-}
-
 func (s *Service) handleStudentListAssignments(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireStudent(r)
 	if err != nil {

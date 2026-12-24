@@ -177,6 +177,10 @@ func (s *Service) handleRemoveClassStudent(w http.ResponseWriter, r *http.Reques
 	if n == 0 {
 		return errNotFound("记录不存在")
 	}
+	_, _ = s.pool.Exec(r.Context(),
+		`UPDATE student_activation_tokens SET class_id = NULL WHERE user_id = $1 AND class_id = $2 AND used_at IS NULL`,
+		sid, cls.ID,
+	)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

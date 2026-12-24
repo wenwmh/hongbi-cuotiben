@@ -248,6 +248,12 @@ func (s *Service) studentSubmitAssignmentTx(
 	if found, gErr := qtx.GetAssignmentSubmissionByStudent(ctx, sqlcgen.GetAssignmentSubmissionByStudentParams{
 		AssignmentID: liveAsgn.ID, StudentID: studentID,
 	}); gErr == nil {
+		// Enforce global lock order assignments(6) -> submissions(7) -> assignment_submissions(8).
+		if found.SubmissionID != nil && *found.SubmissionID != "" {
+			if _, lSubErr := tx.Exec(ctx, `SELECT id FROM submissions WHERE id = $1 FOR UPDATE`, *found.SubmissionID); lSubErr != nil {
+				return res, lSubErr
+			}
+		}
 		locked, lErr := qtx.LockAssignmentSubmissionByID(ctx, found.ID)
 		if lErr != nil {
 			return res, lErr
@@ -311,6 +317,11 @@ func (s *Service) studentSubmitAssignmentTx(
 	}
 	if err := setAssignmentSubmissionIsLate(ctx, tx, saved.ID, isLate); err != nil {
 		return res, err
+	}
+	if subID != nil && *subID != "" {
+		if err := setSubmissionIsLate(ctx, tx, *subID, isLate); err != nil {
+			return res, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return res, err

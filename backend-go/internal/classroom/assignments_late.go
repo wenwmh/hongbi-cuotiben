@@ -139,3 +139,43 @@ func setSubmissionIsLate(ctx context.Context, q pgQueryer, submissionID string, 
 	_, err := q.Exec(ctx, `UPDATE submissions SET is_late = $2 WHERE id = $1`, submissionID, isLate)
 	return err
 }
+
+// recalculateAssignmentSubmissionsIsLateTx atomically recomputes is_late across all existing
+// assignment_submissions and linked submissions whenever an assignment's dueAt changes (#109).
+// Enforces global lock order submissions(7, COLLATE "C" ASC) -> assignment_submissions(8, COLLATE "C" ASC).
+func recalculateAssignmentSubmissionsIsLateTx(ctx context.Context, tx pgx.Tx, assignmentID string, dueAt *time.Time) error {
+	if _, err := tx.Exec(ctx, `
+		SELECT s.id
+		FROM submissions s
+		WHERE s.id IN (
+			SELECT asub.submission_id
+			FROM assignment_submissions asub
+			WHERE asub.assignment_id = $1 AND asub.submission_id IS NOT NULL
+		)
+		ORDER BY s.id COLLATE "C" ASC
+		FOR UPDATE`, assignmentID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		SELECT id
+		FROM assignment_submissions
+		WHERE assignment_id = $1
+		ORDER BY id COLLATE "C" ASC
+		FOR UPDATE`, assignmentID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE assignment_submissions
+		SET is_late = ($2::timestamptz IS NOT NULL AND submitted_at > $2::timestamptz)
+		WHERE assignment_id = $1`, assignmentID, dueAt); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE submissions s
+		SET is_late = asub.is_late
+		FROM assignment_submissions asub
+		WHERE asub.assignment_id = $1
+		  AND asub.submission_id = s.id
+		  AND s.is_late IS DISTINCT FROM asub.is_late`, assignmentID)
+	return err
+}

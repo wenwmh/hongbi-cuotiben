@@ -139,7 +139,10 @@ func (s *Service) enrichProviderViews(ctx context.Context, models []sqlcgen.Prov
 		if !ok {
 			continue
 		}
-		out[i].LastTestStatus = st.LastTestStatus
+		if st.LastTestStatus != nil && strings.TrimSpace(*st.LastTestStatus) != "" {
+			statusCopy := strings.TrimSpace(*st.LastTestStatus)
+			out[i].LastTestStatus = &statusCopy
+		}
 		if st.LastTestedAt != nil {
 			ts := st.LastTestedAt.UTC().Format(isoTimeMillis)
 			out[i].LastTestedAt = &ts
@@ -154,16 +157,21 @@ func (s *Service) enrichProviderViews(ctx context.Context, models []sqlcgen.Prov
 		}
 		if testedFP == "" {
 			out[i].ProbeStale = false
-			out[i].VisionVerified = false
+			out[i].VisionVerified = nil
 			continue
 		}
 		currentFP := s.providerConfigFingerprint(m)
 		if currentFP != testedFP {
 			out[i].ProbeStale = true
-			out[i].VisionVerified = false
+			out[i].VisionVerified = nil
 		} else {
 			out[i].ProbeStale = false
-			out[i].VisionVerified = st.VisionVerified
+			if st.VisionTestedAt != nil {
+				vv := st.VisionVerified
+				out[i].VisionVerified = &vv
+			} else {
+				out[i].VisionVerified = nil
+			}
 		}
 	}
 	return out, nil
