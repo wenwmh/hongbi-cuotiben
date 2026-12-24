@@ -1,0 +1,380 @@
+package grader
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
+)
+
+// enrichStudentMistakes builds StudentMistakeView[] with strict anti-leak masking
+// matching apps/api/src/student.ts enrichStudentMistakes.
+func (s *Service) enrichStudentMistakes(
+	ctx context.Context,
+	studentID string,
+	rows []mistakeDBRow,
+	metaMap map[string]*MistakeMatchMeta,
+) ([]StudentMistakeView, error) {
+	if len(rows) == 0 {
+		return []StudentMistakeView{}, nil
+	}
+	var resIDs, qIDs, pqIDs []string
+	for _, m := range rows {
+		if m.QuestionResultID != nil && *m.QuestionResultID != "" {
+			resIDs = append(resIDs, *m.QuestionResultID)
+		}
+		if m.QuestionID != nil && *m.QuestionID != "" {
+			qIDs = append(qIDs, *m.QuestionID)
+		}
+		if m.PaperQuestionID != nil && *m.PaperQuestionID != "" {
+			pqIDs = append(pqIDs, *m.PaperQuestionID)
+		}
+	}
+
+	qrByID := make(map[string]sqlcgen.ListQuestionResultsByIDsRow)
+	subByID := make(map[string]sqlcgen.ListSubmissionsByIDsRow)
+	batchByID := make(map[string]sqlcgen.ListBatchesByIDsRow)
+	asgnByBatch := make(map[string]sqlcgen.ListAssignmentsByBatchIDsRow)
+	asByAsgn := make(map[string]sqlcgen.ListAssignmentSubmissionsByAssignmentAndStudentRow)
+	clsByID := make(map[string]sqlcgen.ListClassesByIDsRow)
+	paperByID := make(map[string]sqlcgen.ListPapersByIDsRow)
+	pqByID := make(map[string]sqlcgen.ListPaperQuestionsByIDsRow)
+	poolByID := make(map[string]sqlcgen.ListPoolQuestionsByIDsRow)
+
+	if uRes := uniqueSortedStrings(resIDs); len(uRes) > 0 {
+		qrs, _ := s.q.ListQuestionResultsByIDs(ctx, uRes)
+		var subIDs []string
+		for _, qr := range qrs {
+			qrByID[qr.ID] = qr
+			subIDs = append(subIDs, qr.SubmissionID)
+			if qr.PaperQuestionID != nil && *qr.PaperQuestionID != "" {
+				pqIDs = append(pqIDs, *qr.PaperQuestionID)
+			} else if qr.PaperItemID != nil && *qr.PaperItemID != "" {
+				pqIDs = append(pqIDs, *qr.PaperItemID)
+			}
+			if qr.QuestionID != nil && *qr.QuestionID != "" {
+				qIDs = append(qIDs, *qr.QuestionID)
+			}
+		}
+		subs, _ := s.q.ListSubmissionsByIDs(ctx, uniqueSortedStrings(subIDs))
+		var batchIDs []string
+		for _, sub := range subs {
+			if derefStr(sub.StudentID) != studentID {
+				continue
+			}
+			subByID[sub.ID] = sub
+			batchIDs = append(batchIDs, sub.BatchID)
+		}
+		uBatch := uniqueSortedStrings(batchIDs)
+		if len(uBatch) > 0 {
+			batches, _ := s.q.ListBatchesByIDs(ctx, uBatch)
+			var paperIDs []string
+			for _, b := range batches {
+				batchByID[b.ID] = b
+				if b.PaperID != nil && *b.PaperID != "" {
+					paperIDs = append(paperIDs, *b.PaperID)
+				}
+			}
+			asgns, _ := s.q.ListAssignmentsByBatchIDs(ctx, uBatch)
+			var clsIDs, asgnIDs []string
+			for _, a := range asgns {
+				asgnByBatch[a.BatchID] = a
+				clsIDs = append(clsIDs, a.ClassID)
+				asgnIDs = append(asgnIDs, a.ID)
+			}
+			if len(clsIDs) > 0 {
+				clsRows, _ := s.q.ListClassesByIDs(ctx, uniqueSortedStrings(clsIDs))
+				for _, c := range clsRows {
+					clsByID[c.ID] = c
+				}
+			}
+			if len(asgnIDs) > 0 {
+				asRows, _ := s.q.ListAssignmentSubmissionsByAssignmentAndStudent(ctx, sqlcgen.ListAssignmentSubmissionsByAssignmentAndStudentParams{
+					Column1:   uniqueSortedStrings(asgnIDs),
+					StudentID: studentID,
+				})
+				for _, as := range asRows {
+					asByAsgn[as.AssignmentID] = as
+				}
+			}
+			if len(paperIDs) > 0 {
+				pRows, _ := s.q.ListPapersByIDs(ctx, uniqueSortedStrings(paperIDs))
+				for _, p := range pRows {
+					paperByID[p.ID] = p
+				}
+			}
+		}
+	}
+	if uPQ := uniqueSortedStrings(pqIDs); len(uPQ) > 0 {
+		pqs, _ := s.q.ListPaperQuestionsByIDs(ctx, uPQ)
+		for _, pq := range pqs {
+			pqByID[pq.ID] = pq
+			if pq.QuestionID != nil && *pq.QuestionID != "" {
+				qIDs = append(qIDs, *pq.QuestionID)
+			}
+		}
+	}
+	if uQ := uniqueSortedStrings(qIDs); len(uQ) > 0 {
+		qs, _ := s.q.ListPoolQuestionsByIDs(ctx, uQ)
+		for _, q := range qs {
+			poolByID[q.ID] = q
+		}
+	}
+
+	out := make([]StudentMistakeView, 0, len(rows))
+	for _, m := range rows {
+		var qr *sqlcgen.ListQuestionResultsByIDsRow
+		if m.QuestionResultID != nil {
+			if r, ok := qrByID[*m.QuestionResultID]; ok {
+				cp := r
+				qr = &cp
+			}
+		}
+		var sub *sqlcgen.ListSubmissionsByIDsRow
+		if qr != nil {
+			if sRow, ok := subByID[qr.SubmissionID]; ok {
+				cp := sRow
+				sub = &cp
+			}
+		}
+		var batch *sqlcgen.ListBatchesByIDsRow
+		if sub != nil {
+			if bRow, ok := batchByID[sub.BatchID]; ok {
+				cp := bRow
+				batch = &cp
+			}
+		}
+		var asgn *sqlcgen.ListAssignmentsByBatchIDsRow
+		var myAs *sqlcgen.ListAssignmentSubmissionsByAssignmentAndStudentRow
+		var cls *sqlcgen.ListClassesByIDsRow
+		if batch != nil {
+			if aRow, ok := asgnByBatch[batch.ID]; ok {
+				cp := aRow
+				asgn = &cp
+				if asRow, ok := asByAsgn[aRow.ID]; ok {
+					asCp := asRow
+					myAs = &asCp
+				}
+				if cRow, ok := clsByID[aRow.ClassID]; ok {
+					cCp := cRow
+					cls = &cCp
+				}
+			}
+		}
+
+		pqID := m.PaperQuestionID
+		if pqID == nil && qr != nil {
+			if qr.PaperQuestionID != nil {
+				pqID = qr.PaperQuestionID
+			} else {
+				pqID = qr.PaperItemID
+			}
+		}
+		var slot *sqlcgen.ListPaperQuestionsByIDsRow
+		if pqID != nil && batch != nil {
+			if cand, ok := pqByID[*pqID]; ok && cand.OwnerID == batch.OwnerID {
+				cp := cand
+				slot = &cp
+			}
+		}
+		resolvedQID := m.QuestionID
+		if sub != nil && qr != nil && qr.QuestionID != nil && *qr.QuestionID != "" {
+			resolvedQID = qr.QuestionID
+		} else if resolvedQID == nil && slot != nil {
+			resolvedQID = slot.QuestionID
+		}
+		var matchedPQ *sqlcgen.ListPaperQuestionsByIDsRow
+		if slot != nil && (resolvedQID == nil || derefStr(slot.QuestionID) == *resolvedQID) {
+			matchedPQ = slot
+		}
+		var poolQ *sqlcgen.ListPoolQuestionsByIDsRow
+		if resolvedQID != nil {
+			if orig, ok := poolByID[*resolvedQID]; ok && (batch == nil || orig.OwnerID == batch.OwnerID) {
+				cp := orig
+				poolQ = &cp
+			}
+		}
+
+		canViewBatch := qr != nil && sub != nil && batch != nil && batch.Published &&
+			(asgn == nil || (myAs != nil && myAs.State == "returned" && derefStr(myAs.SubmissionID) == sub.ID))
+		isOrphan := batch == nil && (m.QuestionResultID != nil || m.PaperQuestionID != nil || m.QuestionID != nil)
+		showAnswers := !isOrphan
+		if batch != nil {
+			showAnswers = canViewBatch && batch.ShowAnswers
+		}
+
+		resolvedAnalysis := ""
+		if showAnswers {
+			if batch != nil && qr != nil {
+				resolvedAnalysis = firstNonEmpty(m.AnalysisLatex,
+					strFromPQ(matchedPQ, func(p *sqlcgen.ListPaperQuestionsByIDsRow) string { return p.AnalysisLatex }),
+					strFromPool(poolQ, func(p *sqlcgen.ListPoolQuestionsByIDsRow) string { return p.AnalysisLatex }),
+					draftAnalysisForQR(batch, paperByID, matchedPQ, pqID, resolvedQID, qr.QuestionNo),
+					qr.Comment)
+			} else {
+				resolvedAnalysis = firstNonEmpty(m.AnalysisLatex,
+					strFromPool(poolQ, func(p *sqlcgen.ListPoolQuestionsByIDsRow) string { return p.AnalysisLatex }))
+			}
+		}
+
+		var src *StudentMistakeSource
+		if qr != nil && sub != nil && batch != nil {
+			var pgPtr *int32
+			if qr.Page >= 1 {
+				p := qr.Page
+				pgPtr = &p
+			}
+			asgnTitle := batch.Title
+			var asgnID, clsID *string
+			clsName := ""
+			if asgn != nil {
+				asgnTitle = asgn.Title
+				idCp := asgn.ID
+				asgnID = &idCp
+			}
+			if cls != nil {
+				cID := cls.ID
+				clsID = &cID
+				clsName = cls.Name
+			}
+			src = &StudentMistakeSource{
+				ClassID: clsID, ClassName: clsName, AssignmentID: asgnID, AssignmentTitle: asgnTitle,
+				QuestionResultID: qr.ID, QuestionNo: qr.QuestionNo, Page: pgPtr, ShowAnswers: showAnswers,
+			}
+		}
+
+		rawParts, rawOpts, rawStruct, optLayout, figKind, ansSrc := pickQuestionDisplayMeta(matchedPQ, poolQ)
+		corrs := parseCorrectionsJSON(m.Corrections)
+		stuCorrs := make([]StudentCorrectionView, 0, len(corrs))
+		for i, c := range corrs {
+			stuCorrs = append(stuCorrs, StudentCorrectionView{
+				Index: i, CreatedAt: c.CreatedAt, Answer: c.Answer, Note: c.Note,
+				HasImage: c.ImageKey != nil && *c.ImageKey != "", ImageMime: c.ImageMime, AIReview: c.AIReview,
+			})
+		}
+
+		var sliceURL *string
+		if canViewBatch && qr != nil {
+			sliceURL = BuildAnswerSliceURL(qr.ID, qr.AnswerSliceKey, hasNonEmptyJSONArr(qr.AnswerRegions), qr.AnchorY, FormatISOTime(qr.UpdatedAt))
+		}
+		var mm *MistakeMatchMeta
+		if metaMap != nil {
+			mm = metaMap[m.ID]
+		}
+		out = append(out, StudentMistakeView{
+			ID: m.ID, QuestionID: resolvedQID, AttemptCount: m.AttemptCount, Title: m.Title,
+			StemLatex: m.StemLatex, StudentWrongLatex: m.StudentWrongLatex, AnalysisLatex: resolvedAnalysis,
+			FigureSvg: m.FigureSvg, HasFigureImage: m.FigureImageKey != nil && *m.FigureImageKey != "",
+			FigureMode: m.FigureMode, Parts: sanitizePartsForStudentJSON(rawParts, showAnswers),
+			OptionsJson: rawOpts, StructuredOptions: rawStruct, OptionLayout: optLayout,
+			FigureKind: figKind, AnswerSource: ansSrc, AnswerSliceURL: sliceURL,
+			Favorite: m.Favorite, Mastered: m.Mastered, CorrectionCount: len(corrs),
+			Corrected: len(corrs) > 0, Corrections: stuCorrs, Source: src, MatchMeta: mm,
+			CreatedAt: FormatISOTime(m.CreatedAt), UpdatedAt: FormatISOTime(m.UpdatedAt),
+		})
+	}
+	return out, nil
+}
+
+func pickQuestionDisplayMeta(
+	matchedPQ *sqlcgen.ListPaperQuestionsByIDsRow,
+	poolQ *sqlcgen.ListPoolQuestionsByIDsRow,
+) (json.RawMessage, json.RawMessage, json.RawMessage, string, string, string) {
+	parts, opts, structOpts := json.RawMessage("[]"), json.RawMessage("[]"), json.RawMessage("[]")
+	optLayout, figKind, ansSrc := "auto", "none", "none"
+	if matchedPQ != nil && hasNonEmptyJSONArr(matchedPQ.Parts) {
+		parts = nonEmptyJSONArr(matchedPQ.Parts)
+	} else if poolQ != nil {
+		parts = nonEmptyJSONArr(poolQ.Parts)
+	}
+	if matchedPQ != nil && hasNonEmptyJSONArr(matchedPQ.OptionsJson) {
+		opts = nonEmptyJSONArr(matchedPQ.OptionsJson)
+	} else if poolQ != nil {
+		opts = nonEmptyJSONArr(poolQ.OptionsJson)
+	}
+	if matchedPQ != nil && hasNonEmptyJSONArr(matchedPQ.StructuredOptions) {
+		structOpts = nonEmptyJSONArr(matchedPQ.StructuredOptions)
+	} else if poolQ != nil {
+		structOpts = nonEmptyJSONArr(poolQ.StructuredOptions)
+	}
+	if matchedPQ != nil && matchedPQ.OptionLayout != "auto" {
+		optLayout = matchedPQ.OptionLayout
+	} else if poolQ != nil {
+		optLayout = poolQ.OptionLayout
+	}
+	if matchedPQ != nil && matchedPQ.FigureKind != "none" {
+		figKind = matchedPQ.FigureKind
+	} else if poolQ != nil {
+		figKind = poolQ.FigureKind
+	}
+	if matchedPQ != nil && matchedPQ.AnswerSource != "none" {
+		ansSrc = matchedPQ.AnswerSource
+	} else if poolQ != nil {
+		ansSrc = poolQ.AnswerSource
+	}
+	return parts, opts, structOpts, optLayout, figKind, ansSrc
+}
+
+func sanitizePartsForStudentJSON(raw json.RawMessage, showAnswers bool) json.RawMessage {
+	if showAnswers || !hasNonEmptyJSONArr(raw) {
+		return nonEmptyJSONArr(raw)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+		return json.RawMessage("[]")
+	}
+	for i := range items {
+		items[i]["answerLatex"] = ""
+		items[i]["analysisLatex"] = ""
+		items[i]["rubric"] = []any{}
+	}
+	b, err := MarshalJSONNoEscape(items)
+	if err != nil {
+		return json.RawMessage("[]")
+	}
+	return json.RawMessage(b)
+}
+
+func strFromPQ(p *sqlcgen.ListPaperQuestionsByIDsRow, fn func(*sqlcgen.ListPaperQuestionsByIDsRow) string) string {
+	if p == nil {
+		return ""
+	}
+	return fn(p)
+}
+
+func strFromPool(p *sqlcgen.ListPoolQuestionsByIDsRow, fn func(*sqlcgen.ListPoolQuestionsByIDsRow) string) string {
+	if p == nil {
+		return ""
+	}
+	return fn(p)
+}
+
+func draftAnalysisForQR(
+	b *sqlcgen.ListBatchesByIDsRow,
+	paperByID map[string]sqlcgen.ListPapersByIDsRow,
+	pq *sqlcgen.ListPaperQuestionsByIDsRow,
+	pqID, qID *string,
+	qNo string,
+) string {
+	hasFormalPaper := false
+	if b.PaperID != nil && *b.PaperID != "" {
+		if p, ok := paperByID[*b.PaperID]; ok && p.SourceKind != "draft" {
+			hasFormalPaper = true
+		}
+	}
+	eligible := (pq == nil && pqID == nil && qID == nil) || (!hasFormalPaper && pq != nil)
+	if !eligible || len(b.DraftStandard) == 0 {
+		return ""
+	}
+	var ds DraftStandard
+	if err := json.Unmarshal(b.DraftStandard, &ds); err != nil || ds.Status != "ready" {
+		return ""
+	}
+	normNo := NormalizeQuestionNo(qNo)
+	for _, dq := range ds.Questions {
+		if NormalizeQuestionNo(dq.No) == normNo {
+			return dq.AnalysisLatex
+		}
+	}
+	return ""
+}
