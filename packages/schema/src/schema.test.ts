@@ -790,6 +790,7 @@ it('accepts Go backend provider probe statuses including vision_failed and null'
     baseUrl: 'https://api.example.com/v1',
     model: 'deepseek-chat',
     thinking: 'off' as const,
+    embeddingModel: null,
     shared: true,
     inputCost: 0.5,
     outputCost: 1.0,
