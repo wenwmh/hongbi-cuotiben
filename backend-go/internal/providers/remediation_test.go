@@ -119,8 +119,8 @@ func TestRemediation_TestConnectionRestrictedMaxAndRateLimitAfterLocalChecks(t *
 	if r := f.doJSON(http.MethodPost, "/providers/"+okProv.ID+"/test", nil, teacher); r.Code != http.StatusOK {
 		t.Fatalf("expected valid test after 400/404 calls to still pass 200, got %d %s", r.Code, r.Body.String())
 	}
-	if upstreamHits.Load() != 1 {
-		t.Fatalf("expected exactly 1 upstream hit, got %d", upstreamHits.Load())
+	if upstreamHits.Load() != 2 {
+		t.Fatalf("expected 2 upstream hits (text + 16x16 PNG vision probe for gpt-4o), got %d", upstreamHits.Load())
 	}
 }
 

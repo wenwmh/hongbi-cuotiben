@@ -24,6 +24,7 @@ type patchAssignmentPayload struct {
 	Title         optString       `json:"title"`
 	Description   optString       `json:"description"`
 	DueAt         json.RawMessage `json:"dueAt"`
+	AllowLate     optBool         `json:"allowLate"`
 	AllowResubmit optBool         `json:"allowResubmit"`
 	Status        optString       `json:"status"`
 	ShowAnswers   optBool         `json:"showAnswers"`
@@ -70,6 +71,10 @@ func validateCreateAssignmentPayload(p createAssignmentPayload) (validatedAssign
 		}
 		u := tm.UTC().Truncate(time.Millisecond)
 		out.DueAt = &u
+	}
+	out.AllowLate = true
+	if p.AllowLate.Set {
+		out.AllowLate = p.AllowLate.Value
 	}
 	out.AllowResubmit = true
 	if p.AllowResubmit.Set {
@@ -129,7 +134,7 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 	hasDueAt := len(req.DueAt) > 0
-	if !req.Title.Set && !req.Description.Set && !hasDueAt && !req.AllowResubmit.Set && !req.Status.Set && !req.ShowAnswers.Set {
+	if !req.Title.Set && !req.Description.Set && !hasDueAt && !req.AllowLate.Set && !req.AllowResubmit.Set && !req.Status.Set && !req.ShowAnswers.Set {
 		return errBadRequest("数据校验失败")
 	}
 
@@ -213,6 +218,11 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 		})
 		if uErr != nil {
 			return sqlcgen.Assignment{}, uErr
+		}
+		if req.AllowLate.Set {
+			if alErr := setAssignmentAllowLate(r.Context(), tx, liveAsgn.ID, req.AllowLate.Value); alErr != nil {
+				return sqlcgen.Assignment{}, alErr
+			}
 		}
 		if req.Title.Set || req.ShowAnswers.Set {
 			bTitle := liveBatch.Title

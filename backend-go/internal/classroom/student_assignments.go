@@ -34,6 +34,9 @@ func sanitizePartsForStudent(raw json.RawMessage, showAnswers bool) json.RawMess
 		it["answerLatex"] = ""
 		it["analysisLatex"] = ""
 		it["rubric"] = []any{}
+		delete(it, "comment")
+		delete(it, "aiComment")
+		delete(it, "feedback")
 	}
 	return mustJSON(items)
 }
@@ -49,8 +52,31 @@ func sanitizePartResultsForStudent(raw []byte, showAnswers bool) json.RawMessage
 	}
 	for _, it := range items {
 		it["stepScores"] = []any{}
+		if _, has := it["comment"]; has {
+			it["comment"] = ""
+		}
+		delete(it, "aiComment")
+		delete(it, "feedback")
+		delete(it, "note")
+		delete(it, "reason")
+		delete(it, "answerLatex")
+		delete(it, "analysisLatex")
 	}
 	return mustJSON(items)
+}
+
+func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool) json.RawMessage {
+	if showAnswers || len(raw) == 0 {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return raw
+	}
+	for _, k := range []string{"comment", "aiComment", "feedback", "answerLatex", "analysisLatex"} {
+		delete(m, k)
+	}
+	return mustJSON(m)
 }
 
 func (s *Service) handleStudentListAssignments(w http.ResponseWriter, r *http.Request) error {
@@ -59,6 +85,14 @@ func (s *Service) handleStudentListAssignments(w http.ResponseWriter, r *http.Re
 		return err
 	}
 	rows, err := s.q.ListStudentAssignments(r.Context(), actor.ID)
+	if err != nil {
+		return err
+	}
+	aIDs := make([]string, len(rows))
+	for i, row := range rows {
+		aIDs[i] = row.ID
+	}
+	allowByAsgn, lateByAsgn, err := loadStudentAssignmentsLateState(r.Context(), s.pool, actor.ID, aIDs)
 	if err != nil {
 		return err
 	}
@@ -74,11 +108,15 @@ func (s *Service) handleStudentListAssignments(w http.ResponseWriter, r *http.Re
 			noteCopy := row.RawTeacherNote
 			tNote = &noteCopy
 		}
+		allowLate := true
+		if v, ok := allowByAsgn[row.ID]; ok {
+			allowLate = v
+		}
 		items = append(items, StudentAssignmentListItem{
 			ID: row.ID, ClassID: row.ClassID, ClassName: row.ClassName,
 			Title: row.Title, Description: row.Description, DueAt: formatTimePtr(row.DueAt),
-			AllowResubmit: row.AllowResubmit, Status: row.Status, AttachmentCount: row.AttachmentCount,
-			CreatedAt: formatTime(row.CreatedAt), State: row.State, Revision: row.Revision,
+			AllowLate: allowLate, AllowResubmit: row.AllowResubmit, Status: row.Status, AttachmentCount: row.AttachmentCount,
+			CreatedAt: formatTime(row.CreatedAt), State: row.State, IsLate: lateByAsgn[row.ID], Revision: row.Revision,
 			FileCount: row.FileCount, SubmittedAt: formatTimePtr(row.SubmittedAt),
 			TotalScore: tot, MaxScore: mx, ReturnedAt: retAt, TeacherNote: tNote,
 		})
@@ -139,10 +177,20 @@ func (s *Service) handleStudentGetAssignment(w http.ResponseWriter, r *http.Requ
 		return gErr
 	}
 
+	now := s.now()
+	allowLate, err := readAssignmentAllowLate(r.Context(), s.pool, asgn.ID)
+	if err != nil {
+		return err
+	}
 	state := "not_submitted"
+	isLate := false
 	var subSummary *StudentSubmissionSummary
 	if asPtr != nil {
 		state = asPtr.State
+		isLate, err = readAssignmentSubmissionIsLate(r.Context(), s.pool, asPtr.ID)
+		if err != nil {
+			return err
+		}
 		asFiles := parseSourceAssets(asPtr.Files)
 		fMetas := make([]StudentAssetMeta, len(asFiles))
 		for i, f := range asFiles {
@@ -150,10 +198,11 @@ func (s *Service) handleStudentGetAssignment(w http.ResponseWriter, r *http.Requ
 		}
 		subSummary = &StudentSubmissionSummary{
 			ID: asPtr.ID, Revision: asPtr.Revision, State: asPtr.State,
-			Note: asPtr.Note, SubmittedAt: formatTime(asPtr.SubmittedAt), Files: fMetas,
+			Note: asPtr.Note, IsLate: isLate, SubmittedAt: formatTime(asPtr.SubmittedAt), Files: fMetas,
 		}
 	}
-	canSubmit := asgn.Status == "open" && (state == "not_submitted" || (state == "submitted" && asgn.AllowResubmit))
+	pastDueLocked := !allowLate && asgn.DueAt != nil && now.After(*asgn.DueAt)
+	canSubmit := asgn.Status == "open" && !pastDueLocked && (state == "not_submitted" || (state == "submitted" && asgn.AllowResubmit))
 
 	var feedback *StudentAssignmentFeedback
 	if asPtr != nil && asPtr.State == "returned" && asPtr.SubmissionID != nil && batch.Published {
@@ -170,9 +219,9 @@ func (s *Service) handleStudentGetAssignment(w http.ResponseWriter, r *http.Requ
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, StudentAssignmentDetailView{
 		ID: asgn.ID, ClassID: asgn.ClassID, ClassName: cls.Name, Title: asgn.Title,
-		Description: asgn.Description, DueAt: formatTimePtr(asgn.DueAt), AllowResubmit: asgn.AllowResubmit,
+		Description: asgn.Description, DueAt: formatTimePtr(asgn.DueAt), AllowLate: allowLate, AllowResubmit: asgn.AllowResubmit,
 		Status: asgn.Status, CreatedAt: formatTime(asgn.CreatedAt), UpdatedAt: formatTime(asgn.UpdatedAt),
-		Attachments: attMetas, State: state, CanSubmit: canSubmit, Submission: subSummary, Feedback: feedback,
+		Attachments: attMetas, State: state, IsLate: isLate, CanSubmit: canSubmit, Submission: subSummary, Feedback: feedback,
 	})
 	return nil
 }
@@ -301,11 +350,12 @@ func (s *Service) buildStudentAssignmentFeedback(
 			figURL = &u
 		}
 		stepScores := json.RawMessage("[]")
-		ansLatex, analLatex := "", ""
+		ansLatex, analLatex, comment := "", "", ""
 		if show {
 			stepScores = nonEmptyJSONArray(qr.StepScores)
 			ansLatex = firstNonEmpty(pqAns, poolAns, dqAns)
 			analLatex = firstNonEmpty(pqAnal, poolAnal, dqAnal)
+			comment = qr.Comment
 		} else {
 			rubric = json.RawMessage("[]")
 		}
@@ -315,7 +365,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 			Page: qr.Page, Pages: nonEmptyJSONArray(qr.Pages), AnchorY: qr.AnchorY,
 			SelectedOption: qr.SelectedOption, PartResults: sanitizePartResultsForStudent(qr.PartResults, show),
 			Verdict: qr.Verdict, Score: qr.Score, MaxScore: qr.MaxScore,
-			StudentAnswerLatex: qr.StudentAnswerLatex, Comment: qr.Comment,
+			StudentAnswerLatex: qr.StudentAnswerLatex, Comment: comment,
 			StepScores: stepScores, ErrorTag: qr.ErrorTag,
 			StemLatex:         firstNonEmpty(pqStem, poolStem, dqStem, deref(qr.WrongExcerptLatex)),
 			OptionsJson:       opts,

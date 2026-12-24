@@ -250,6 +250,14 @@ func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sql
 			nextSub = sqlcgen.ListSubmissionsByBatchRow(ins)
 		}
 
+		isLate, lErr := readAssignmentSubmissionIsLate(ctx, tx, liveAs.ID)
+		if lErr != nil {
+			return res, lErr
+		}
+		if err := setSubmissionIsLate(ctx, tx, nextSub.ID, isLate); err != nil {
+			return res, err
+		}
+
 		subIDCopy := nextSub.ID
 		if _, err := qtx.UpsertAssignmentSubmission(ctx, sqlcgen.UpsertAssignmentSubmissionParams{
 			ID: liveAs.ID, AssignmentID: liveAs.AssignmentID, StudentID: liveAs.StudentID,

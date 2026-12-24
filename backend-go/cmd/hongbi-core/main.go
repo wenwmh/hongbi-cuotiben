@@ -29,11 +29,19 @@ import (
 )
 
 func main() {
-	healthcheck := flag.Bool("healthcheck", false, "probe local /api/health endpoint and exit")
+	healthcheck := flag.Bool("healthcheck", false, "probe local /api/health liveness endpoint and exit")
+	readycheck := flag.Bool("readycheck", false, "probe local /api/ready readiness endpoint and exit")
 	migrateOnly := flag.Bool("migrate-only", false, "apply embedded SQL and River migrations and exit")
 	flag.Parse()
 	if *healthcheck {
-		if err := runHealthcheck(); err != nil {
+		if err := runLocalProbe("/api/health"); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *readycheck {
+		if err := runLocalProbe("/api/ready"); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -82,7 +90,7 @@ func runMigrateOnly(logger *slog.Logger) error {
 	return nil
 }
 
-func runHealthcheck() error {
+func runLocalProbe(path string) error {
 	port := strings.TrimSpace(os.Getenv("GO_PORT"))
 	if port == "" {
 		port = strings.TrimSpace(os.Getenv("PORT"))
@@ -91,14 +99,14 @@ func runHealthcheck() error {
 		port = "8083"
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:" + port + "/api/health")
+	resp, err := client.Get("http://127.0.0.1:" + port + path)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("healthcheck returned status %d", resp.StatusCode)
+		return fmt.Errorf("probe %s returned status %d", path, resp.StatusCode)
 	}
 	return nil
 }
@@ -127,6 +135,11 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		return fmt.Errorf("init secret box: %w", err)
 	}
 
+	store, err := buildStorage(cfg)
+	if err != nil {
+		return err
+	}
+
 	pool, err := db.NewPool(ctx, db.PoolConfigFromConfig(cfg))
 	if err != nil {
 		return fmt.Errorf("init postgres pool: %w", err)
@@ -153,15 +166,6 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 
 	if err := db.EnsureBootstrapAdmin(ctx, pool, cfg.BootstrapAdminUsername, cfg.BootstrapAdminPassword); err != nil {
 		return fmt.Errorf("bootstrap admin: %w", err)
-	}
-
-	var store storage.Store
-	if cfg.StorageDriver == "local" {
-		localStore, err := storage.NewLocalFS(cfg.LocalStorageDir)
-		if err != nil {
-			return fmt.Errorf("init local storage: %w", err)
-		}
-		store = localStore
 	}
 
 	pyClient, err := pytools.NewClient(pytools.Config{
@@ -274,6 +278,17 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		<-notifyErrCh
 		return fmt.Errorf("start river worker: %w", err)
 	}
+	apiServer.SetRiverReadyCheck(func(probeCtx context.Context) error {
+		if cfg.RiverWorkersEnabled {
+			select {
+			case <-qMgr.Client.Stopped():
+				return errors.New("river worker stopped")
+			default:
+			}
+		}
+		var n int
+		return riverPool.QueryRow(probeCtx, "SELECT count(*) FROM river_migration").Scan(&n)
+	})
 
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	httpServer := &http.Server{
@@ -343,4 +358,36 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		shutdownErr = errors.Join(shutdownErr, errors.New("pg notify bus shutdown timed out"))
 	}
 	return errors.Join(runErr, shutdownErr)
+}
+
+func buildStorage(cfg *config.Config) (storage.Store, error) {
+	switch cfg.StorageDriver {
+	case "", "local":
+		localStore, err := storage.NewLocalFS(cfg.LocalStorageDir)
+		if err != nil {
+			return nil, fmt.Errorf("init local storage: %w", err)
+		}
+		return localStore, nil
+	case "s3":
+		tok := strings.TrimSpace(os.Getenv("S3_SESSION_TOKEN"))
+		if tok == "" {
+			tok = strings.TrimSpace(os.Getenv("AWS_SESSION_TOKEN"))
+		}
+		s3Store, err := storage.NewS3Store(storage.S3Config{
+			Endpoint:        cfg.S3Endpoint,
+			Region:          cfg.S3Region,
+			Bucket:          cfg.S3Bucket,
+			Prefix:          cfg.S3Prefix,
+			PathStyle:       cfg.S3PathStyle,
+			AccessKeyID:     cfg.S3AccessKeyID,
+			SecretAccessKey: cfg.S3SecretAccessKey,
+			SessionToken:    tok,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("init s3 storage: %w", err)
+		}
+		return s3Store, nil
+	default:
+		return nil, fmt.Errorf("unsupported storage driver %q", cfg.StorageDriver)
+	}
 }

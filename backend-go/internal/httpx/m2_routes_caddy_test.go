@@ -74,11 +74,11 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 		t.Fatalf("chi.Walk: %v", err)
 	}
 
-	// Exact integrated M3 chi route count:
-	// 56 (M0+M1) + 5 (M2-A) + 13 (M2-B) + 30 (M2-C) = 104
-	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 36 (M3-C: 30 logical + 6 HEAD) = 186.
-	if len(routes) != 186 {
-		t.Fatalf("expected 186 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
+	// Exact integrated Go chi route count:
+	// 60 (M0+M1 incl. /livez, /ready, /readyz, /auth/activate-student) + 5 (M2-A) + 13 (M2-B) + 30 (M2-C) = 108
+	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 39 (M3-C: 33 logical + 6 HEAD) = 193.
+	if len(routes) != 193 {
+		t.Fatalf("expected 193 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
 	}
 
 	requiredM3Routes := []string{
@@ -130,11 +130,18 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 		"POST /api/results/{resultId}/split",
 		"POST /api/submissions/{id}/results/merge",
 		"DELETE /api/results/{resultId}",
-		// M3-C (30 + 6 HEAD = 36)
+		// M0/M1 Track I2 infra & auth additions
+		"GET /api/livez",
+		"GET /api/ready",
+		"GET /api/readyz",
+		"POST /api/auth/activate-student",
+		// M3-C (33 + 6 HEAD = 39)
 		"GET /api/classes",
 		"POST /api/classes",
+		"POST /api/classes/{id}/refresh-code",
 		"GET /api/classes/{id}/students",
 		"POST /api/classes/{id}/students",
+		"POST /api/classes/{id}/students/bulk",
 		"DELETE /api/classes/{id}/students/{studentId}",
 		"GET /api/classes/{id}/students/{studentId}/mistakes",
 		"GET /api/classes/{id}/students/{studentId}/mistakes/{resultId}/figure",
@@ -164,6 +171,7 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 		"GET /api/student/mistakes",
 		"GET /api/student/mistakes/{id}",
 		"PATCH /api/student/mistakes/{id}",
+		"POST /api/student/mistakes/{id}/hint",
 		"POST /api/student/mistakes/{id}/corrections",
 		"GET /api/student/mistakes/{id}/corrections/{index}/image",
 		"HEAD /api/student/mistakes/{id}/corrections/{index}/image",

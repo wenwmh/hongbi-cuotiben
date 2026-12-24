@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 )
 
 var (
@@ -29,14 +31,25 @@ func MountM3CRoutes(s *Server) {
 		pyURL = cfg.PyToolsURL
 		pyUDS = cfg.PyToolsUDS
 	}
+	mergedOpts := mergeInfraNetguardOptions(s, netguard.Options{})
+	gw := agent.NewModelGateway(mergedOpts)
+	engine := agent.NewReActEngine(gw)
+
 	svc, err := classroom.NewService(classroom.Deps{
 		Pool:       s.Pool(),
 		Store:      s.Storage(),
+		Box:        s.SecretBox(),
+		Engine:     engine,
 		Bridge:     &classroomBridge{s: s},
 		PyToolsURL: pyURL,
 		PyToolsUDS: pyUDS,
 		Logger:     s.Logger(),
 		NowFunc:    s.Now,
+		RecordAuxUsage: func(ownerID string, meta agent.AIMeta) {
+			if s.AuxUsage() != nil {
+				s.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
+			}
+		},
 	})
 	if err != nil {
 		if s.Logger() != nil {

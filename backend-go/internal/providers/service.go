@@ -136,9 +136,9 @@ func (s *Service) List(ctx context.Context, actor Actor) ([]ProviderView, error)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ProviderView, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, toProviderView(r))
+	out, err := s.enrichProviderViews(ctx, rows)
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -155,7 +155,11 @@ func (s *Service) Get(ctx context.Context, actor Actor, id string) (ProviderView
 	if !p.Shared && p.OwnerID != actor.ID && actor.Role != "admin" {
 		return ProviderView{}, errForbidden("没有权限")
 	}
-	return toProviderView(p), nil
+	views, err := s.enrichProviderViews(ctx, []sqlcgen.Provider{p})
+	if err != nil {
+		return ProviderView{}, err
+	}
+	return views[0], nil
 }
 
 // Create validates SSRF, max thinking capability, encrypts apiKey via SecretBox(AAD=id), and inserts.
@@ -299,7 +303,11 @@ func (s *Service) Patch(ctx context.Context, actor Actor, id string, patch Patch
 	if err != nil {
 		return ProviderView{}, err
 	}
-	return toProviderView(saved), nil
+	views, err := s.enrichProviderViews(ctx, []sqlcgen.Provider{saved})
+	if err != nil {
+		return ProviderView{}, err
+	}
+	return views[0], nil
 }
 
 func (s *Service) withTx(ctx context.Context, fn func(q *sqlcgen.Queries) error) error {

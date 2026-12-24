@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 )
@@ -177,5 +178,87 @@ func (s *Service) handleRemoveClassStudent(w http.ResponseWriter, r *http.Reques
 		return errNotFound("记录不存在")
 	}
 	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// RefreshClassCodeResponse matches POST /api/classes/{id}/refresh-code (#121).
+type RefreshClassCodeResponse struct {
+	Class    ClassView `json:"class"`
+	JoinCode string    `json:"joinCode"`
+}
+
+func (s *Service) handleRefreshClassCode(w http.ResponseWriter, r *http.Request) error {
+	actor, err := s.bridge.RequireTeacher(r)
+	if err != nil {
+		return err
+	}
+	cid, err := validateID(chi.URLParam(r, "id"))
+	if err != nil {
+		return err
+	}
+	var empty struct{}
+	if err := s.bridge.DecodeOptionalStrictJSON(w, r, defaultJSONBodyLimit, &empty); err != nil {
+		return err
+	}
+
+	updated, err := withTxRetry(r.Context(), func() (sqlcgen.Class, error) {
+		tx, bErr := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
+		if bErr != nil {
+			return sqlcgen.Class{}, bErr
+		}
+		defer func() { _ = tx.Rollback(r.Context()) }()
+		qtx := s.q.WithTx(tx)
+
+		liveCls, lErr := qtx.LockClassByID(r.Context(), cid)
+		if lErr != nil {
+			if db.IsNotFound(lErr) {
+				return sqlcgen.Class{}, errNotFound("记录不存在")
+			}
+			return sqlcgen.Class{}, lErr
+		}
+		if err := checkOwner(actor, liveCls.OwnerID); err != nil {
+			return sqlcgen.Class{}, err
+		}
+
+		for attempt := 0; attempt < 12; attempt++ {
+			nextCode, cErr := generateRandomClassCode()
+			if cErr != nil {
+				return sqlcgen.Class{}, cErr
+			}
+			if nextCode == liveCls.Code {
+				continue
+			}
+			if _, spErr := tx.Exec(r.Context(), "SAVEPOINT sp_refresh_code"); spErr != nil {
+				return sqlcgen.Class{}, spErr
+			}
+			var saved sqlcgen.Class
+			uErr := tx.QueryRow(r.Context(),
+				`UPDATE classes SET code = $2 WHERE id = $1 RETURNING id, owner_id, name, code, created_at`,
+				liveCls.ID, nextCode,
+			).Scan(&saved.ID, &saved.OwnerID, &saved.Name, &saved.Code, &saved.CreatedAt)
+			if uErr == nil {
+				_, _ = tx.Exec(r.Context(), "RELEASE SAVEPOINT sp_refresh_code")
+				if cErr := tx.Commit(r.Context()); cErr != nil {
+					return sqlcgen.Class{}, cErr
+				}
+				return saved, nil
+			}
+			_, _ = tx.Exec(r.Context(), "ROLLBACK TO SAVEPOINT sp_refresh_code")
+			if db.IsUniqueViolation(uErr) {
+				continue
+			}
+			return sqlcgen.Class{}, uErr
+		}
+		return sqlcgen.Class{}, errConflict("生成新班级码冲突，请重试")
+	})
+	if err != nil {
+		return err
+	}
+
+	view := toClassView(updated)
+	s.bridge.WriteJSON(w, http.StatusOK, RefreshClassCodeResponse{
+		Class:    view,
+		JoinCode: view.Code,
+	})
 	return nil
 }

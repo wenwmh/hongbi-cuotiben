@@ -345,6 +345,9 @@ func (s *Server) handleAdminListEngines(w http.ResponseWriter, r *http.Request) 
 			OwnerUsername:  row.OwnerUsername,
 		})
 	}
+	if err := s.enrichAdminEnginesProbeState(r.Context(), out); err != nil {
+		return err
+	}
 	WriteJSON(w, http.StatusOK, out)
 	return nil
 }

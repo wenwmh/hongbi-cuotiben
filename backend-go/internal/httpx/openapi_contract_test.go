@@ -284,8 +284,8 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 			len(undocumented), strings.Join(undocumented, "\n"),
 			len(phantom), strings.Join(phantom, "\n"))
 	}
-	if len(mounted) != 186 || len(documented) != 186 {
-		t.Fatalf("expected 186 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
+	if len(mounted) != 193 || len(documented) != 193 {
+		t.Fatalf("expected 193 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
 	}
 
 	// Verify all 24 JSON-array endpoints explicitly declare type: array with items (never stub type: object).

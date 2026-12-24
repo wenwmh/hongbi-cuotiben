@@ -77,48 +77,56 @@ func (s *Service) Delete(ctx context.Context, actor Actor, id string) error {
 	})
 }
 
-// TestConnection verifies connectivity against a saved provider and records auxiliary usage.
+// TestConnection verifies text and optional 16x16 PNG vision connectivity against a saved provider,
+// persists probe status + config fingerprint, and records auxiliary usage.
 // Local DB/auth/config validation runs before consuming AI rate limit quota, and takeLimit
 // executes before any outbound DNS lookup or HTTP request.
-func (s *Service) TestConnection(ctx context.Context, actor Actor, id string, takeLimit func(string) error) error {
+func (s *Service) TestConnection(
+	ctx context.Context,
+	actor Actor,
+	id string,
+	verifyVision *bool,
+	takeLimit func(string) error,
+) (TestProviderResponse, error) {
 	p, err := s.queries.GetProviderByID(ctx, id)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+			return TestProviderResponse{}, errNotFound("记录不存在")
 		}
-		return err
+		return TestProviderResponse{}, err
 	}
 	if !p.Shared && p.OwnerID != actor.ID && actor.Role != "admin" {
-		return errForbidden("没有权限")
+		return TestProviderResponse{}, errForbidden("没有权限")
 	}
 
 	creator, err := s.queries.GetUserRoleAndStatus(ctx, p.OwnerID)
 	if err != nil {
 		if db.IsNotFound(err) {
-			return errNotFound("记录不存在")
+			return TestProviderResponse{}, errNotFound("记录不存在")
 		}
-		return err
+		return TestProviderResponse{}, err
 	}
 	if creator.Disabled {
-		return errConflict("没有可用的 AI 引擎")
+		return TestProviderResponse{}, errConflict("没有可用的 AI 引擎")
 	}
 
 	if err := validateProbeThinkingCapability(p.Thinking, p.Api, p.BaseUrl, p.Model); err != nil {
-		return err
+		return TestProviderResponse{}, err
 	}
 
 	plainKey, err := s.box.Open(p.EncryptedKey, p.ID)
 	if err != nil {
-		return errConflict("没有可用的 AI 引擎")
+		return TestProviderResponse{}, errConflict("没有可用的 AI 引擎")
 	}
 
 	if takeLimit != nil {
 		if err := takeLimit(actor.ID); err != nil {
-			return err
+			return TestProviderResponse{}, err
 		}
 	}
 
-	call, err := ProbeProvider(ctx, ProbeTarget{
+	fp := ComputeConfigFingerprint(p.Api, p.BaseUrl, p.Model, sha256HexString(plainKey))
+	target := ProbeTarget{
 		API:        p.Api,
 		BaseURL:    p.BaseUrl,
 		Model:      p.Model,
@@ -127,14 +135,56 @@ func (s *Service) TestConnection(ctx context.Context, actor Actor, id string, ta
 		InputCost:  p.InputCost,
 		OutputCost: p.OutputCost,
 		Admin:      creator.Role == "admin",
-	}, s.netOpts)
+	}
+
+	call, err := ProbeProvider(ctx, target, s.netOpts)
+	now := s.nowFn().UTC()
 	if err != nil {
-		return err
+		_ = s.persistProbeResult(ctx, p.ID, "failed", now, false, nil, fp)
+		return TestProviderResponse{}, err
 	}
 	if s.recordAuxUse != nil {
 		s.recordAuxUse(actor.ID, call)
 	}
-	return nil
+
+	runVision := DefaultShouldVerifyVision(p.Api, p.BaseUrl, p.Model)
+	explicitVision := false
+	if verifyVision != nil {
+		runVision = *verifyVision
+		explicitVision = *verifyVision
+	}
+
+	res := TestProviderResponse{
+		OK:         true,
+		TextOK:     true,
+		VisionOK:   false,
+		TestedAt:   now.Format(isoTimeMillis),
+		ProbeStale: false,
+	}
+
+	if !runVision {
+		_ = s.persistProbeResult(ctx, p.ID, "ok", now, false, nil, fp)
+		return res, nil
+	}
+
+	vCall, vErr := ProbeProviderVision(ctx, target, s.netOpts)
+	vNow := s.nowFn().UTC()
+	res.TestedAt = vNow.Format(isoTimeMillis)
+	if vErr != nil {
+		res.VisionOK = false
+		res.VisionError = vErr.Error()
+		if explicitVision || DefaultShouldVerifyVision(p.Api, p.BaseUrl, p.Model) {
+			res.OK = false
+		}
+		_ = s.persistProbeResult(ctx, p.ID, "vision_failed", vNow, false, &vNow, fp)
+		return res, nil
+	}
+	if s.recordAuxUse != nil {
+		s.recordAuxUse(actor.ID, vCall)
+	}
+	res.VisionOK = true
+	_ = s.persistProbeResult(ctx, p.ID, "ok", vNow, true, &vNow, fp)
+	return res, nil
 }
 
 func validateProbeThinkingCapability(thinking, api, baseURL, model string) error {

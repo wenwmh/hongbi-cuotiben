@@ -1,0 +1,373 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-go:
+    name: Go Monolith (PG16 + Race + OpenAPI + sqlc)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hongbi
+          POSTGRES_PASSWORD: hongbi_ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U hongbi -d postgres"
+          --health-interval=3s
+          --health-timeout=3s
+          --health-retries=20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: backend-go/go.sum
+
+      - name: Set up Node.js 22 (for SecretBox crypto interop tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install pinned sqlc
+        run: go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
+
+      - name: Check gofmt formatting
+        working-directory: backend-go
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following Go files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Verify zero sqlc drift across all 13 sqlc configs
+        working-directory: backend-go
+        run: |
+          for cfg in $(find . -name sqlc.yaml | sort); do
+            echo "Checking sqlc diff for $cfg..."
+            sqlc diff -f "$cfg"
+          done
+
+      - name: Run go vet
+        working-directory: backend-go
+        run: go vet ./...
+
+      - name: Build static CGO_ENABLED=0 hongbi-core binary
+        working-directory: backend-go
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/hongbi-core ./cmd/hongbi-core
+
+      - name: Verify OpenAPI 3.1 bidirectional route & schema parity
+        working-directory: backend-go
+        run: go test -v -race -count=1 -run TestOpenAPI31ContractBidirectionalParity ./internal/httpx/...
+
+      - name: Run full Go PG16 test suite with -race (no silent skips)
+        working-directory: backend-go
+        env:
+          TEST_DATABASE_URL: postgres://hongbi:hongbi_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+          REQUIRE_PG_TESTS: '1'
+        run: go test -race -count=1 -timeout 420s ./...
+
+  py-tools:
+    name: Python Sidecar (Math Sandbox + SceneGraph IR)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: services/py-tools/uv.lock
+
+      - name: Sync dependencies and run full pytest suite
+        working-directory: services/py-tools
+        run: |
+          uv sync --frozen
+          uv run pytest -v
+
+  web-and-schema:
+    name: Web & Schema (Typecheck + Vitest + Production Build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies with frozen lockfile
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @hongbi/schema, typecheck, run Vitest, and build @hongbi/web
+        run: |
+          pnpm --filter @hongbi/schema build
+          pnpm typecheck
+          pnpm test
+          pnpm build
+
+  cross-service-e2e:
+    name: Cross-Service Real Binary Smoke E2E (PG16 + py-tools + hongbi-core)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: hongbi
+          POSTGRES_PASSWORD: hongbi_e2e_password
+          POSTGRES_DB: hongbi
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U hongbi -d hongbi"
+          --health-interval=3s
+          --health-timeout=3s
+          --health-retries=20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: backend-go/go.sum
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: services/py-tools/uv.lock
+
+      - name: Ensure postgresql-client is available
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y postgresql-client
+          fi
+
+      - name: Build hongbi-core and start py-tools + hongbi-core services
+        run: |
+          mkdir -p /tmp/hongbi-e2e/data /tmp/hongbi-e2e/work
+          (cd backend-go && CGO_ENABLED=0 go build -trimpath -o /tmp/hongbi-e2e/hongbi-core ./cmd/hongbi-core)
+          (cd services/py-tools && uv sync --frozen --no-dev)
+
+          HONGBI_DATA_DIR=/tmp/hongbi-e2e/data \
+          HONGBI_WORK_DIR=/tmp/hongbi-e2e/work \
+          PY_TOOLS_WORK_DIR=/tmp/hongbi-e2e/work \
+          services/py-tools/.venv/bin/python services/py-tools/server.py --host 127.0.0.1 --port 8010 \
+            >/tmp/hongbi-e2e/py-tools.log 2>&1 &
+          echo $! >/tmp/hongbi-e2e/py-tools.pid
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8010/health >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8010/health
+
+          HOST=127.0.0.1 \
+          GO_PORT=8083 \
+          DATABASE_URL="postgres://hongbi:hongbi_e2e_password@127.0.0.1:5432/hongbi?sslmode=disable" \
+          KEY_ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+          PUBLIC_ORIGIN="http://127.0.0.1:8083" \
+          COOKIE_SECURE="false" \
+          STORAGE_DRIVER="local" \
+          LOCAL_STORAGE_DIR="/tmp/hongbi-e2e/data" \
+          HONGBI_WORK_DIR="/tmp/hongbi-e2e/work" \
+          PY_TOOLS_URL="http://127.0.0.1:8010" \
+          BOOTSTRAP_ADMIN_USERNAME="admin" \
+          BOOTSTRAP_ADMIN_PASSWORD="CiBootstrapAdmin2026!" \
+          TEACHER_INVITE_CODE="CI-TEACHER-2026" \
+          /tmp/hongbi-e2e/hongbi-core >/tmp/hongbi-e2e/hongbi-core.log 2>&1 &
+          echo $! >/tmp/hongbi-e2e/hongbi-core.pid
+
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8083/api/ready >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:8083/api/health
+          curl -fsS http://127.0.0.1:8083/api/ready
+
+      - name: Execute zero-LLM teacher-to-student HTTP lifecycle & anti-leak verification
+        env:
+          PGPASSWORD: hongbi_e2e_password
+        run: |
+          python3 - <<'PY'
+          import base64, http.cookiejar, json, struct, subprocess, urllib.request, uuid, zlib
+
+          BASE = "http://127.0.0.1:8083"
+
+          def make_white_png(w=400, h=400):
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+              raw = b"".join(b"\x00" + b"\xff\xff\xff" * w for _ in range(h))
+              return (
+                  b"\x89PNG\r\n\x1a\n"
+                  + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                  + chunk(b"IDAT", zlib.compress(raw, 6))
+                  + chunk(b"IEND", b"")
+              )
+
+          VALID_PNG = make_white_png(400, 400)
+
+          def new_client():
+              cj = http.cookiejar.CookieJar()
+              opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+              def req(method, path, payload=None, raw_bytes=None, content_type=None):
+                  data = None
+                  headers = {"Origin": BASE}
+                  if payload is not None:
+                      data = json.dumps(payload).encode("utf-8")
+                      headers["Content-Type"] = "application/json"
+                  elif raw_bytes is not None:
+                      data = raw_bytes
+                      headers["Content-Type"] = content_type
+                  r = urllib.request.Request(BASE + path, data=data, headers=headers, method=method)
+                  with opener.open(r, timeout=15) as resp:
+                      body = resp.read()
+                      ct = resp.headers.get("Content-Type", "")
+                      if "application/json" in ct:
+                          return resp.status, json.loads(body.decode("utf-8"))
+                      return resp.status, body
+              return req
+
+          pub = new_client()
+          st, health = pub("GET", "/api/health")
+          assert st == 200 and health.get("ok") is True, f"health={health}"
+          st, ready = pub("GET", "/api/ready")
+          assert st == 200 and ready.get("ok") is True and ready["components"] == {
+              "postgres": "ok", "pyTools": "ok", "river": "ok"
+          }, f"ready={ready}"
+
+          # 1. Register teacher via invite code
+          teacher = new_client()
+          st, _ = teacher("POST", "/api/auth/register", {
+              "username": "ci_teacher",
+              "password": "CiTeacherPassword2026!",
+              "inviteCode": "CI-TEACHER-2026",
+          })
+          assert st == 201
+
+          # 2. Create class, rotate class code, and bulk-import new student
+          st, cls = teacher("POST", "/api/classes", {"name": "CI联调1班"})
+          assert st == 201
+          st, refreshed = teacher("POST", f"/api/classes/{cls['id']}/refresh-code")
+          assert st == 200 and refreshed["joinCode"] != cls["code"]
+          st, bulk = teacher("POST", f"/api/classes/{cls['id']}/students/bulk", {
+              "students": [{"username": "ci_student_1"}]
+          })
+          assert st == 200 and len(bulk["activations"]) == 1, f"bulk={bulk}"
+          act_code = bulk["activations"][0]["activationCode"]
+
+          # 3. Student activates account via single-use code -> receives session cookie
+          student = new_client()
+          st, act_res = student("POST", "/api/auth/activate-student", {
+              "username": "ci_student_1",
+              "activationCode": act_code,
+              "password": "CiStudentPassword2026!",
+          })
+          assert st == 200 and act_res["user"]["username"] == "ci_student_1", f"act={act_res}"
+
+          # 4. Teacher creates online assignment (showAnswers=false); student submits PNG answer
+          st, asgn = teacher("POST", "/api/assignments", {
+              "classId": cls["id"],
+              "title": "CI全栈防泄题作业",
+              "showAnswers": False,
+          })
+          assert st == 201
+          st, sub_res = student("POST", f"/api/student/assignments/{asgn['id']}/submit", {
+              "note": "CI交卷",
+              "files": [{
+                  "name": "ans.png",
+                  "mime": "image/png",
+                  "data": base64.b64encode(VALID_PNG).decode("ascii"),
+              }],
+          })
+          assert st == 201 and sub_res["isLate"] is False
+
+          # 5. Seed graded submission + question_result directly in PG16 (zero paid LLM call!)
+          sub_id = f"sub-{uuid.uuid4().hex[:12]}"
+          sql = f"""
+          WITH stu AS (SELECT id FROM users WHERE username = 'ci_student_1'),
+               asub AS (SELECT files FROM assignment_submissions WHERE assignment_id = '{asgn['id']}' AND student_id = (SELECT id FROM stu))
+          INSERT INTO submissions (id, batch_id, student_id, label, source_files, page_count, status, total_score, max_score, needs_review_count, created_at, updated_at)
+          SELECT '{sub_id}', '{asgn['batchId']}', stu.id, 'ci_student_1', asub.files, 1, 'done', 4, 10, 0, now(), now()
+          FROM stu, asub;
+          UPDATE assignment_submissions SET submission_id = '{sub_id}', state = 'graded'
+          WHERE assignment_id = '{asgn['id']}';
+          INSERT INTO question_results (id, submission_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, part_results, updated_at)
+          VALUES ('qr-ci-1', '{sub_id}', 0, '1', 1, '[1]'::jsonb, 300, 'partial', 4, 10, 'ok', 'x=2',
+                  'TOP_SECRET_MAIN_ANSWER_42',
+                  '[{{"partId":"p1","no":"(1)","score":4,"maxScore":5,"verdict":"partial","comment":"TOP_SECRET_PART_ANSWER_99"}}]'::jsonb,
+                  now());
+          """
+          subprocess.run(
+              ["psql", "-h", "127.0.0.1", "-U", "hongbi", "-d", "hongbi", "-v", "ON_ERROR_STOP=1", "-c", sql],
+              check=True,
+          )
+
+          # 6. Teacher returns assignment -> verify showAnswers=false blocks ALL comment/answer leaks + real py-tools PDF export works!
+          st, ret = teacher("POST", f"/api/assignments/{asgn['id']}/return", {"teacherNote": "请先独立思考订正"})
+          assert st == 200 and len(ret["returnedIds"]) == 1
+
+          st, stu_det = student("GET", f"/api/student/assignments/{asgn['id']}")
+          raw_det = json.dumps(stu_det, ensure_ascii=False)
+          assert st == 200
+          assert "TOP_SECRET_MAIN_ANSWER_42" not in raw_det, f"leaked main comment: {raw_det}"
+          assert "TOP_SECRET_PART_ANSWER_99" not in raw_det, f"leaked part comment: {raw_det}"
+
+          st, stu_mistakes = student("GET", "/api/student/mistakes")
+          raw_mis = json.dumps(stu_mistakes, ensure_ascii=False)
+          assert st == 200 and len(stu_mistakes) == 1
+          assert "TOP_SECRET_MAIN_ANSWER_42" not in raw_mis
+
+          st, pdf_bytes = student("GET", f"/api/student/assignments/{asgn['id']}/export.pdf?mode=detailed")
+          assert st == 200 and pdf_bytes.startswith(b"%PDF-"), "expected valid annotated PDF from py-tools"
+
+          # 7. Teacher opens showAnswers=true -> student view immediately restores comment!
+          st, _ = teacher("PATCH", f"/api/assignments/{asgn['id']}", {"showAnswers": True})
+          assert st == 200
+          st, stu_shown = student("GET", f"/api/student/assignments/{asgn['id']}")
+          assert "TOP_SECRET_MAIN_ANSWER_42" in json.dumps(stu_shown, ensure_ascii=False)
+          print("Cross-service E2E smoke check PASSED!")
+          PY
+
+      - name: Dump service logs on failure and stop background processes
+        if: always()
+        run: |
+          if [ "${{ job.status }}" != "success" ]; then
+            echo "=== py-tools.log ==="
+            cat /tmp/hongbi-e2e/py-tools.log || true
+            echo "=== hongbi-core.log ==="
+            cat /tmp/hongbi-e2e/hongbi-core.log || true
+          fi
+          for pidfile in /tmp/hongbi-e2e/hongbi-core.pid /tmp/hongbi-e2e/py-tools.pid; do
+            if [ -f "$pidfile" ]; then
+              kill "$(cat "$pidfile")" >/dev/null 2>&1 || true
+            fi
+          done

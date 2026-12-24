@@ -41,11 +41,13 @@ type StudentAssignmentListItem struct {
 	Title           string   `json:"title"`
 	Description     string   `json:"description"`
 	DueAt           *string  `json:"dueAt"`
+	AllowLate       bool     `json:"allowLate"`
 	AllowResubmit   bool     `json:"allowResubmit"`
 	Status          string   `json:"status"`
 	AttachmentCount int32    `json:"attachmentCount"`
 	CreatedAt       string   `json:"createdAt"`
 	State           string   `json:"state"`
+	IsLate          bool     `json:"isLate"`
 	Revision        int32    `json:"revision"`
 	FileCount       int32    `json:"fileCount"`
 	SubmittedAt     *string  `json:"submittedAt"`
@@ -61,6 +63,7 @@ type StudentSubmissionSummary struct {
 	Revision    int32              `json:"revision"`
 	State       string             `json:"state"`
 	Note        string             `json:"note"`
+	IsLate      bool               `json:"isLate"`
 	SubmittedAt string             `json:"submittedAt"`
 	Files       []StudentAssetMeta `json:"files"`
 }
@@ -72,6 +75,8 @@ type StudentSubmitResponse struct {
 	Revision     int32              `json:"revision"`
 	State        string             `json:"state"`
 	Note         string             `json:"note"`
+	IsLate       bool               `json:"isLate"`
+	AllowLate    bool               `json:"allowLate"`
 	SubmittedAt  string             `json:"submittedAt"`
 	Files        []StudentAssetMeta `json:"files"`
 }
@@ -127,12 +132,14 @@ type StudentAssignmentDetailView struct {
 	Title         string                     `json:"title"`
 	Description   string                     `json:"description"`
 	DueAt         *string                    `json:"dueAt"`
+	AllowLate     bool                       `json:"allowLate"`
 	AllowResubmit bool                       `json:"allowResubmit"`
 	Status        string                     `json:"status"`
 	CreatedAt     string                     `json:"createdAt"`
 	UpdatedAt     string                     `json:"updatedAt"`
 	Attachments   []StudentAssetMeta         `json:"attachments"`
 	State         string                     `json:"state"`
+	IsLate        bool                       `json:"isLate"`
 	CanSubmit     bool                       `json:"canSubmit"`
 	Submission    *StudentSubmissionSummary  `json:"submission"`
 	Feedback      *StudentAssignmentFeedback `json:"feedback"`

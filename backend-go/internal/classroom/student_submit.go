@@ -24,6 +24,8 @@ type studentSubmitMetaPayload struct {
 type studentSubmitTxOutcome struct {
 	saved            sqlcgen.AssignmentSubmission
 	isNew            bool
+	isLate           bool
+	allowLate        bool
 	oldFilesToDelete []SourceAsset
 }
 
@@ -115,6 +117,13 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 	if err := checkStudentCanSubmitState(asgn, preAs); err != nil {
 		return err
 	}
+	preAllowLate, err := readAssignmentAllowLate(r.Context(), s.pool, asgn.ID)
+	if err != nil {
+		return err
+	}
+	if _, err := evaluateDuePolicy(s.now(), asgn.DueAt, preAllowLate); err != nil {
+		return err
+	}
 
 	nextRevHint := int32(1)
 	if preAs != nil {
@@ -199,8 +208,9 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 	}
 	s.bridge.WriteJSON(w, status, StudentSubmitResponse{
 		ID: out.saved.ID, AssignmentID: out.saved.AssignmentID, Revision: out.saved.Revision,
-		State: out.saved.State, Note: out.saved.Note, SubmittedAt: formatTime(out.saved.SubmittedAt),
-		Files: fileMetas,
+		State: out.saved.State, Note: out.saved.Note, IsLate: out.isLate, AllowLate: out.allowLate,
+		SubmittedAt: formatTime(out.saved.SubmittedAt),
+		Files:       fileMetas,
 	})
 	return nil
 }
@@ -250,6 +260,18 @@ func (s *Service) studentSubmitAssignmentTx(
 		return res, err
 	}
 
+	ts := s.now()
+	allowLate, err := readAssignmentAllowLate(ctx, tx, liveAsgn.ID)
+	if err != nil {
+		return res, err
+	}
+	isLate, err := evaluateDuePolicy(ts, liveAsgn.DueAt, allowLate)
+	if err != nil {
+		return res, err
+	}
+	res.allowLate = allowLate
+	res.isLate = isLate
+
 	refKeys := make(map[string]bool)
 	if liveAs != nil && liveAs.SubmissionID != nil && *liveAs.SubmissionID != "" {
 		linkedSub, sErr := qtx.GetSubmissionByID(ctx, *liveAs.SubmissionID)
@@ -270,7 +292,6 @@ func (s *Service) studentSubmitAssignmentTx(
 		}
 	}
 
-	ts := s.now()
 	id := uuid.NewString()
 	var subID *string
 	rev := int32(1)
@@ -286,6 +307,9 @@ func (s *Service) studentSubmitAssignmentTx(
 		TeacherNote: tNote, SubmittedAt: ts, ReturnedAt: nil, UpdatedAt: ts,
 	})
 	if err != nil {
+		return res, err
+	}
+	if err := setAssignmentSubmissionIsLate(ctx, tx, saved.ID, isLate); err != nil {
 		return res, err
 	}
 	if err := tx.Commit(ctx); err != nil {

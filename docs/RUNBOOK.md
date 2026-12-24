@@ -35,7 +35,12 @@ openssl rand -hex 32   # 填入 KEY_ENCRYPTION_KEY
 | `GO_PORT` / `WEB_PORT` | `hongbi-core` 与 `web` 在宿主机回环网卡暴露端口 | 默认 `8083` / `8080` |
 | `PY_TOOLS_UDS` / `PY_TOOLS_URL` | 留空 `PY_TOOLS_UDS` 时直连 `PY_TOOLS_URL`（本地开发推荐）；非空时强制走 UDS（不自动回退 HTTP，Compose 默认注入 `/run/py-tools/py.sock`） | 本机：`PY_TOOLS_URL=http://127.0.0.1:8010`；Compose：`/run/py-tools/py.sock` |
 | `RIVER_WORKERS_ENABLED` / `RIVER_DEFAULT_CONCURRENCY` / `RIVER_ANCHOR_CONCURRENCY` | 内置 River 队列开关与并发槽位（默认启用，`default=3`、`anchor=2`） | `true` / `3` / `2` |
-| `STORAGE_ROOT` / `STORAGE_S3_*` | 本地文件存储根目录（容器内 `/app/data`）或可选 S3/MinIO/R2 | 留空 `STORAGE_S3_BUCKET` 使用本地存储 |
+| `STORAGE_DRIVER` / `STORAGE_ROOT` | 存储驱动（`local` 或 `s3`；留空且设置 `S3_BUCKET` 时自动启用 `s3`）与本地存储根目录 | 本地：`local` + `/app/data` |
+| `S3_BUCKET` / `S3_ENDPOINT` / `S3_REGION` / `S3_PATH_STYLE` / `S3_PREFIX` | 纯 Go AWS SigV4 对象存储配置（兼容 AWS S3 / MinIO / Cloudflare R2，同时兼容 `STORAGE_S3_*` 与 `AWS_REGION` 别名；缺参时启动前快速失败且零密钥泄漏） | R2：`S3_REGION=auto`、`S3_ENDPOINT=https://<acct>.r2.cloudflarestorage.com`；MinIO：`S3_PATH_STYLE=true` |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` / `S3_SESSION_TOKEN` | S3 访问凭证与可选临时会话令牌（兼容 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`） | 仅存入 `.env`，严禁提交 Git |
+| `STUDENT_AI_GLOBAL_DAILY_LIMIT` / `STUDENT_AI_GLOBAL_DAILY_BUDGET_USD` | 学生端调用共享 AI 模型的全校单日总次数与总美元预算上限（PG16 `ai_usage_quotas` 跨实例原子并发控制） | 默认 `2000` 次 / `$10` |
+| `STUDENT_AI_DAILY_LIMIT` / `STUDENT_AI_DAILY_BUDGET_USD` | 已入班学生单账号单日共享 AI 请求次数与美元限额（超限返回 `429`，不影响错题查看与手动订正） | 默认 `40` 次 / `$1` |
+| `STUDENT_AI_UNENROLLED_ENABLED` / `STUDENT_AI_UNENROLLED_DAILY_LIMIT` / `STUDENT_AI_UNENROLLED_DAILY_BUDGET_USD` | 无班级自助注册学生共享 AI 独立开关与低体验配额 | 默认 `true` / `5` 次 / `$0.15` |
 | `PUBLIC_ORIGIN` | 浏览器访问的精确 Origin（严格同源校验） | 本地：`http://localhost:8080`；生产：`https://your-domain.example` |
 | `COOKIE_SECURE` | 会话 Cookie 是否强制 HTTPS（`HttpOnly` + `SameSite=Strict` 始终启用） | 本机 HTTP 设 `false`，生产 HTTPS 必设 `true` |
 | `TRUST_PROXY` | 可信反向代理 IP/CIDR（Compose 内 `edge` 网段自动设为 `172.30.0.0/24`） | 直连设 `false` |
@@ -59,10 +64,15 @@ docker compose config -q
 # 2. 构建并后台启动 4 容器全栈
 docker compose up -d --build
 
-# 3. 检查服务健康状态与探活
+# 3. 检查服务存活（Liveness）与关键依赖就绪状态（Readiness）
 docker compose ps
-curl -s http://127.0.0.1:8080/api/health
+curl -s http://127.0.0.1:8080/api/health   # 轻量存活探针（别名 /api/livez，不因下游短暂抖动重启容器）
+curl -s http://127.0.0.1:8080/api/ready    # 2s 有界超时就绪探针（别名 /api/readyz，校验 PG16 + py-tools + River，异常返回 503 脱敏组件状态）
 ```
+
+> **存活探针 vs 就绪探针约定**：
+> - `GET /api/health`（及 `GET /api/livez`、`hongbi-core -healthcheck`）仅验证 `hongbi-core` 进程与 HTTP 服务存活，供容器存活检查使用，避免下游短暂抖动引发级联重启风暴；
+> - `GET /api/ready`（及 `GET /api/readyz`、`hongbi-core -readycheck`）在 `2s` 有界超时内并发检查 PostgreSQL 16（`SELECT 1`）、`py-tools`（`/health`）与 River 队列状态，任一不可用时返回 `503 Service Unavailable` 与 `{"ok":false,"status":"degraded","components":{...}}`，依赖恢复后自动恢复 `200 OK`。
 
 ### 3.1 存量 `hongbi-v3_*` 生产数据卷零迁移接管（含 Redis 退役）
 
@@ -153,6 +163,15 @@ pnpm typecheck && pnpm test && pnpm build
 # Python 工具服务
 (cd services/py-tools && uv run pytest)
 ```
+
+### 6.3 GitHub Actions 全栈自动化 CI 合并门（`.github/workflows/ci.yml`）
+
+仓库内置 `.github/workflows/ci.yml`，在每次 `push` 与 `pull_request` 自动触发 4 个独立检查任务：
+
+1. **`backend-go`**：Go 1.24 + `pgvector/pgvector:pg16` 服务容器，顺序执行 `gofmt` 格式检查、全仓 13 处 `sqlc diff` 零漂移校验、`go vet ./...`、`CGO_ENABLED=0 go build ./cmd/hongbi-core`、`TestOpenAPI31ContractBidirectionalParity` OpenAPI 3.1 双向路由契约校验与 `REQUIRE_PG_TESTS=1 go test -race -count=1 ./...`（禁止静默跳过 PG 测试）。
+2. **`py-tools`**：`uv sync --frozen` + `uv run pytest -v`（覆盖只读数学沙箱、PDF 渲染/批注与 SceneGraph IR）。
+3. **`web-and-schema`**：`pnpm install --frozen-lockfile` + `@hongbi/schema` 构建、`pnpm typecheck`、`pnpm test`（Vitest）与 `pnpm build`。
+4. **`cross-service-e2e`**：启动真实 `pgvector/pgvector:pg16`、`py-tools` 与编译后的 `hongbi-core` 静态二进制，通过真实 HTTP + Cookie + CSRF 校验 `/api/health`、`/api/ready`、教师建班/刷新班级码/批量导入学生签发一次性激活码 → 学生激活入班/交卷 → 教师发还与 `showAnswers=false` 防泄题/PDF 批注导出闭环（全程零付费大模型调用）。
 
 ---
 
