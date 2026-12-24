@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -173,6 +174,10 @@ func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) err
 
 		savedMerged, err := upsertQuestionResultTx(r.Context(), qtx, mergedRow)
 		if err != nil {
+			return mergeOut{}, err
+		}
+		st, rs := grader.RecheckAuditNotRequested, "teacher_overridden"
+		if err := updateRecheckAuditTx(r.Context(), tx, savedMerged.ID, recheckAuditState{Status: &st, Reason: &rs}); err != nil {
 			return mergeOut{}, err
 		}
 

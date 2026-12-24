@@ -290,10 +290,12 @@ func (s *Service) handleGetBatch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	subViews := toSubmissionViews(subs)
+	enrichSubmissionViews(r.Context(), s.pool, subViews)
 	s.bridge.WriteJSON(w, http.StatusOK, BatchDetailView{
 		BatchView:   toBatchView(b, hideAutoDraft),
 		Paper:       paperSummary,
-		Submissions: toSubmissionViews(subs),
+		Submissions: subViews,
 	})
 	return nil
 }

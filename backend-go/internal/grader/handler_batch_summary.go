@@ -148,7 +148,8 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 	var maxScoreRef *float64
 	stuScores := make([]batchSummaryStudentScore, 0, len(doneSubs))
 
-	anonymizer := newBatchStudentAnonymizer(r.Context(), s.q, doneSubs)
+	allBatchRoster := loadBatchRosterForRedaction(r.Context(), s.pool, b.ID)
+	anonymizer := newBatchStudentAnonymizer(r.Context(), s.q, doneSubs, allBatchRoster...)
 	for _, sub := range doneSubs {
 		if sub.TotalScore != nil {
 			totalScoreSum += *sub.TotalScore

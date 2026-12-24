@@ -185,12 +185,11 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 
 			var validRecheck *QuestionRecheck
 			auditRec, hasAudit := in.recheckAuditByNorm[key]
-			if !hasAudit {
-				if b.RecheckMode == "smart" {
-					auditRec = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "not_evaluated"}
-				} else {
-					auditRec = RecheckAuditRecord{Status: RecheckAuditNotRequested, Reason: "recheck_mode_off"}
-				}
+			if b.RecheckMode != "smart" {
+				// Live batch switched recheck_mode off before persist: force consistent not_requested audit (#99 P1-6).
+				auditRec = RecheckAuditRecord{Status: RecheckAuditNotRequested, Reason: "recheck_mode_off"}
+			} else if !hasAudit {
+				auditRec = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "not_evaluated"}
 			}
 			if rcEntry, ok := in.recheckByNorm[key]; ok && b.RecheckMode == "smart" {
 				liveSig := standardSignature(livePID, activeStdByNorm[key])
@@ -265,7 +264,11 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			if err != nil {
 				return err
 			}
-			if err := persistRecheckAuditTx(ctx, tx, upserted.ID, auditRec); err != nil {
+			var validRecheckParts []GradedPartResult
+			if validRecheck != nil {
+				validRecheckParts = validRecheck.PartResults
+			}
+			if err := persistRecheckAuditTx(ctx, tx, upserted.ID, auditRec, validRecheckParts); err != nil {
 				return err
 			}
 			if err := ReplaceAnswerSpatialRegionsTx(ctx, q, upserted.ID, in.docPageIDByPage, row.AnswerRegions, nextSliceKey, stamp); err != nil {

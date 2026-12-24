@@ -151,7 +151,7 @@ func enrichQuestionResultViews(ctx context.Context, pool *pgxpool.Pool, views []
 		ids[i] = views[i].ID
 	}
 	rows, err := pool.Query(ctx,
-		`SELECT id, recheck_status, recheck_reason FROM question_results WHERE id = ANY($1::text[])`, ids,
+		`SELECT id, recheck_status, recheck_reason, recheck_part_results FROM question_results WHERE id = ANY($1::text[])`, ids,
 	)
 	if err != nil {
 		return
@@ -160,19 +160,26 @@ func enrichQuestionResultViews(ctx context.Context, pool *pgxpool.Pool, views []
 	type auditPair struct {
 		status *string
 		reason *string
+		parts  json.RawMessage
 	}
 	byID := make(map[string]auditPair, len(ids))
 	for rows.Next() {
 		var id string
 		var st, rs *string
-		if rows.Scan(&id, &st, &rs) == nil {
-			byID[id] = auditPair{status: st, reason: rs}
+		var pr []byte
+		if rows.Scan(&id, &st, &rs, &pr) == nil {
+			var raw json.RawMessage
+			if !isNullJSON(pr) {
+				raw = json.RawMessage(pr)
+			}
+			byID[id] = auditPair{status: st, reason: rs, parts: raw}
 		}
 	}
 	for i := range views {
 		if ap, ok := byID[views[i].ID]; ok {
 			views[i].RecheckStatus = ap.status
 			views[i].RecheckReason = ap.reason
+			views[i].RecheckPartResults = ap.parts
 		}
 	}
 }
@@ -182,11 +189,15 @@ func enrichQuestionResultView(ctx context.Context, pool *pgxpool.Pool, view *Que
 		return
 	}
 	var st, rs *string
+	var pr []byte
 	if err := pool.QueryRow(ctx,
-		`SELECT recheck_status, recheck_reason FROM question_results WHERE id = $1`, view.ID,
-	).Scan(&st, &rs); err == nil {
+		`SELECT recheck_status, recheck_reason, recheck_part_results FROM question_results WHERE id = $1`, view.ID,
+	).Scan(&st, &rs, &pr); err == nil {
 		view.RecheckStatus = st
 		view.RecheckReason = rs
+		if !isNullJSON(pr) {
+			view.RecheckPartResults = json.RawMessage(pr)
+		}
 	}
 }
 

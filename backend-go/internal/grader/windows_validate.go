@@ -305,10 +305,15 @@ func convertRawPartResults(in []rawAIPartResult) []GradedPartResult {
 				errTag = &t
 			}
 		}
+		var roundedScore *float64
+		if p.Score != nil {
+			v := RoundScore2(*p.Score)
+			roundedScore = &v
+		}
 		out = append(out, GradedPartResult{
 			PartID:  strings.TrimSpace(firstNonEmpty(p.PartID, p.PartIDAlt)),
 			PartNo:  strings.TrimSpace(firstNonEmpty(p.PartNo, p.PartNoAlt)),
-			Verdict: p.Verdict, Score: p.Score, MaxScore: maxSc,
+			Verdict: p.Verdict, Score: roundedScore, MaxScore: RoundScore2(maxSc),
 			StudentAnswerLatex: StripNul(firstNonEmpty(p.StudentAnswerLatex, p.StudentAnswerAlt)),
 			StudentSteps:       cleanStringSlice(steps), StepScores: convertRawStepScores(ss),
 			ErrorTag: errTag, Comment: StripNul(p.Comment),

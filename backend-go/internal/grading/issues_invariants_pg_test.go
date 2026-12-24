@@ -107,19 +107,19 @@ func TestIssue100_And_102_CompositeRecheckAndPatchInvariantsPG(t *testing.T) {
 		t.Fatalf("parent score must remain 8 after rejected adoption, got %g", scoreAfterReject)
 	}
 
-	// 4. Issue #102 (Accept atomic): update recheck JSON with consistent partResults (4/5 + 2/5 = 6/10) -> 200 OK & atomic update!
+	// 4. Issue #102 (Accept atomic): store consistent recheck_part_results (4/5 + 2/5 = 6/10) in dedicated 0018 column (keeping strictObject recheck JSONB clean!) -> 200 OK & atomic update!
 	goodRecheck := map[string]any{
 		"status": "pending", "model": "critic", "agreed": false,
 		"verdict": "partial", "score": 6.0, "maxScore": 10.0,
 		"stepScores": []any{}, "errorTag": "calculation", "issues": []string{"各小问扣分"},
 		"comment": "更新小问", "aiMeta": nil, "checkedAt": "2026-12-25T00:00:00.000Z", "resolvedAt": nil,
-		"partResults": []grader.GradedPartResult{
-			{PartID: "p1", PartNo: "(1)", Verdict: "partial", Score: ptrF64(4), MaxScore: 5},
-			{PartID: "p2", PartNo: "(2)", Verdict: "partial", Score: ptrF64(2), MaxScore: 5},
-		},
 	}
 	goodRecheckRaw, _ := json.Marshal(goodRecheck)
-	_, err = env.pool.Exec(ctx, `UPDATE question_results SET recheck = $2::jsonb WHERE id = $1`, resID, goodRecheckRaw)
+	goodPartsRaw, _ := json.Marshal([]grader.GradedPartResult{
+		{PartID: "p1", PartNo: "(1)", Verdict: "partial", Score: ptrF64(4), MaxScore: 5},
+		{PartID: "p2", PartNo: "(2)", Verdict: "partial", Score: ptrF64(2), MaxScore: 5},
+	})
+	_, err = env.pool.Exec(ctx, `UPDATE question_results SET recheck = $2::jsonb, recheck_part_results = $3::jsonb WHERE id = $1`, resID, goodRecheckRaw, goodPartsRaw)
 	if err != nil {
 		t.Fatal(err)
 	}

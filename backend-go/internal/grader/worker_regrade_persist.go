@@ -201,7 +201,7 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		}
 		if err := persistRecheckAuditTx(ctx, tx, upserted.ID, RecheckAuditRecord{
 			Status: RecheckAuditNotRequested, Reason: "single_regrade",
-		}); err != nil {
+		}, nil); err != nil {
 			return err
 		}
 
@@ -257,7 +257,11 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 
 		nextWarn := liveSub.AnswerSheetWarning
 		if liveFormal {
-			nextWarn = nil
+			// Preserve formal-paper anomaly warning when grading_anomalies are recorded (#98 P1-5).
+			var hasAnomalies bool
+			if tx.QueryRow(ctx, `SELECT grading_anomalies IS NOT NULL FROM submissions WHERE id = $1`, liveSub.ID).Scan(&hasAnomalies) != nil || !hasAnomalies {
+				nextWarn = nil
+			}
 		} else if in.regradeNotice != nil {
 			nextWarn = in.regradeNotice
 		}

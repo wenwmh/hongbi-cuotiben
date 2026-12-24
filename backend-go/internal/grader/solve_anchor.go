@@ -86,6 +86,8 @@ var solveOutputJSONSchema = map[string]any{
 					"stemLatex":     map[string]any{"type": "string"},
 					"answerLatex":   map[string]any{"type": "string"},
 					"analysisLatex": map[string]any{"type": "string"},
+					"answerSource":  map[string]any{"type": "string", "enum": []string{"official", "ai_generated", "teacher", "none"}},
+					"evidencePages": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
 					"rubric":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 				},
 				"required": []string{"no"},

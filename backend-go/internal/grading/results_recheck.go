@@ -75,6 +75,7 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		oldExpDet       *string
 		studentOwnerID  *string
 		prevResult      sqlcgen.QuestionResult
+		prevAudit       recheckAuditState
 		prevMistake     *MistakeRow
 		prevStuMistake  *MistakeRow
 		afterMistake    *MistakeRow
@@ -131,6 +132,11 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		if err != nil {
 			return rcOut{}, err
 		}
+		prevAudit, err := loadRecheckAuditTx(r.Context(), tx, live.ID)
+		if err != nil {
+			return rcOut{}, err
+		}
+		rc.PartResults = parsePartResults(prevAudit.PartResults)
 		prevResult := live
 
 		ts := nextUpdatedAt(s.now(), live.UpdatedAt)
@@ -290,6 +296,10 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		if err != nil {
 			return rcOut{}, err
 		}
+		resolvedStatus := rc.Status
+		if err := updateRecheckAuditTx(r.Context(), tx, savedRow.ID, recheckAuditState{Status: &resolvedStatus}); err != nil {
+			return rcOut{}, err
+		}
 		var retiredFigs, retiredCorrs []string
 		if _, err := syncMistakeTx(r.Context(), qtx, syncMistakeOpts{
 			OwnerID: liveBatch.OwnerID, Result: savedRow, Slot: slot,
@@ -326,7 +336,7 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		}
 		return rcOut{
 			row: savedRow, oldExp: oldExp, oldExpDet: oldExpDet,
-			studentOwnerID: stuOwnerID, prevResult: prevResult, prevMistake: prevM, prevStuMistake: prevStuM,
+			studentOwnerID: stuOwnerID, prevResult: prevResult, prevAudit: prevAudit, prevMistake: prevM, prevStuMistake: prevStuM,
 			afterMistake: afterM, afterStuMistake: afterStuM,
 			retiredFigs: retiredFigs, retiredCorrs: retiredCorrs, retiredSlice: retiredSlice,
 		}, nil
@@ -359,6 +369,7 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		ExpectedStudentMistakeID:     expStuMID,
 		ExpectedStudentMistakeDigest: expStuMDigest,
 		PreviousResult:               out.prevResult,
+		PreviousRecheckAudit:         &out.prevAudit,
 		PreviousMistake:              out.prevMistake,
 		PreviousStudentMistake:       out.prevStuMistake,
 		ExpiresAt:                    s.now().Add(undoTTL),

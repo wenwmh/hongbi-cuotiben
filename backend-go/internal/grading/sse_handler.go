@@ -164,7 +164,9 @@ func (s *Service) handleBatchEvents(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if !writeEvent("snapshot", toSubmissionViews(initialSubs)) {
+	snapViews := toSubmissionViews(initialSubs)
+	enrichSubmissionViews(r.Context(), s.pool, snapViews)
+	if !writeEvent("snapshot", snapViews) {
 		return
 	}
 	lastAuthAt := time.Now()

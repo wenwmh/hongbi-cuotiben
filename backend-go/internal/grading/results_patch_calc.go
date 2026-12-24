@@ -120,6 +120,11 @@ func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal 
 			return false, nil, errBadRequest("数据校验失败")
 		}
 	}
+	if req.PartResults != nil {
+		if err := validatePatchPartResultsReq(*req.PartResults); err != nil {
+			return false, nil, err
+		}
+	}
 	return hasErrorTag, errorTagVal, nil
 }
 
@@ -134,7 +139,7 @@ type computedPatchGrade struct {
 	nextRecheck     []byte
 }
 
-func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasErrorTag bool, errorTagVal *string) (computedPatchGrade, error) {
+func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasErrorTag bool, errorTagVal *string, stdParts []grader.StandardPartItem) (computedPatchGrade, error) {
 	liveSteps := parseStepScores(live.StepScores)
 	nextSteps := liveSteps
 	if req.StepScores != nil {
@@ -262,16 +267,20 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 			nextStatus = "ok"
 		}
 	}
-	if nextStatus == "ok" && (nextScore == nil || nextVerdict == "review") {
-		return computedPatchGrade{}, errBadRequest("请先给出有效得分与明确判定后再确认")
-	}
 	if req.Verdict != nil && *req.Verdict == "review" && req.Score == nil && !hasStep {
 		nextScore = nil
 	}
 	nextPartsRaw := live.PartResults
 	liveParts := parsePartResults(live.PartResults)
+	isComposite := len(liveParts) > 0 || len(stdParts) > 0
 	if req.PartResults != nil {
-		if partSum, allPartScored := compositePartScoreSum(*req.PartResults); allPartScored {
+		if !isComposite {
+			if len(*req.PartResults) > 0 {
+				return computedPatchGrade{}, errBadRequest("非复合题不可提交小问明细（partResults）")
+			}
+		} else if len(*req.PartResults) == 0 {
+			return computedPatchGrade{}, errConflict("复合题不可清空小问明细（partResults）")
+		} else if partSum, allPartScored := compositePartScoreSum(*req.PartResults); allPartScored {
 			if !hasScore {
 				sc := partSum
 				nextScore = &sc
@@ -288,22 +297,32 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 					nextStatus = "ok"
 				}
 			}
-			normParts, pErr := validateCompositePartAdoption(nextVerdict, nextScore, live.MaxScore, *req.PartResults, liveParts, nil)
+			normParts, pErr := validateCompositePartAdoption(nextVerdict, nextScore, live.MaxScore, *req.PartResults, liveParts, stdParts)
 			if pErr != nil {
 				return computedPatchGrade{}, pErr
 			}
 			nextPartsRaw = mustJSON(normParts)
 		} else {
+			if req.Status != nil && *req.Status == "ok" {
+				return computedPatchGrade{}, errConflict("复合题存在待核小问时不可将母题确认为 ok")
+			}
+			normParts, pErr := validateCompositeIncompleteParts(*req.PartResults, liveParts, stdParts)
+			if pErr != nil {
+				return computedPatchGrade{}, pErr
+			}
 			// Any child part unscored/review forces parent into review/needs_review (#102).
 			nextScore = nil
 			nextVerdict = "review"
 			nextStatus = "needs_review"
-			nextPartsRaw = mustJSON(*req.PartResults)
+			nextPartsRaw = mustJSON(normParts)
 		}
-	} else if len(liveParts) > 0 && (hasScore || hasStep || req.Verdict != nil) && nextVerdict != "review" {
-		if _, pErr := validateCompositePartAdoption(nextVerdict, nextScore, live.MaxScore, liveParts, liveParts, nil); pErr != nil {
+	} else if isComposite && (hasScore || hasStep || req.Verdict != nil || nextStatus == "ok") && nextVerdict != "review" {
+		if _, pErr := validateCompositePartAdoption(nextVerdict, nextScore, live.MaxScore, liveParts, liveParts, stdParts); pErr != nil {
 			return computedPatchGrade{}, pErr
 		}
+	}
+	if nextStatus == "ok" && (nextScore == nil || nextVerdict == "review") {
+		return computedPatchGrade{}, errBadRequest("请先给出有效得分与明确判定后再确认")
 	}
 	if inv := grader.ValidateScoreVerdictInvariant(nextVerdict, nextScore, live.MaxScore); inv != nil {
 		return computedPatchGrade{}, errBadRequest("判定与分值矛盾：" + inv.Message)

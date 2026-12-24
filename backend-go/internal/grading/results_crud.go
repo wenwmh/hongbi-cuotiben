@@ -146,8 +146,10 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 		}
 		status := "ok"
 		if req.AutoRegrade {
+			score = nil
+			verdict = "review"
 			status = "regrading"
-		} else if verdict == "review" {
+		} else if verdict == "review" && req.Score == nil {
 			score = nil
 			status = "needs_review"
 		} else if inv := grader.ValidateScoreVerdictInvariant(verdict, score, maxScore); inv != nil {

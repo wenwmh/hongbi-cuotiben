@@ -7,38 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 )
-
-func (w *ExtractPaperWorker) persistDocumentPagesOnlyForRun(
-	ctx context.Context,
-	paperID, runID, procToken string,
-	pages []renderedPageAsset,
-) error {
-	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	qtx := sqlcgen.New(tx)
-	live, err := qtx.LockPaperByID(ctx, paperID)
-	if err != nil {
-		return err
-	}
-	owned, oerr := checkPaperRunOwnershipTx(ctx, tx, live.ID, runID, procToken)
-	if oerr != nil {
-		return oerr
-	}
-	if !owned {
-		return errExtractRunSuperseded
-	}
-	if _, err := upsertPaperDocPagesTx(ctx, qtx, paperID, pages, nextMonotonicTime(live.UpdatedAt)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
 
 func upsertPaperDocPagesTx(ctx context.Context, qtx *sqlcgen.Queries, paperID string, pages []renderedPageAsset, at time.Time) (map[int32]string, error) {
 	existing, err := qtx.ListDocumentPagesByPaper(ctx, paperID)

@@ -3,7 +3,6 @@ package grading
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/http"
 	"strings"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -184,35 +184,9 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 		for i, part := range req.Parts {
 			isFirst := i == 0
 			matchedQ := pqByNo[normalizeQuestionNo(part.QuestionNo)]
-			var score *float64
-			if part.Score != nil {
-				sc := *part.Score
-				score = &sc
-			} else if !req.AutoRegrade && isFirst {
-				base := 0.0
-				if live.Score != nil {
-					base = *live.Score
-				}
-				sc := math.Min(base, part.MaxScore)
-				score = &sc
-			}
-			verdict := "review"
-			if part.Verdict != nil {
-				verdict = *part.Verdict
-			} else if !req.AutoRegrade && score != nil {
-				if *score == part.MaxScore {
-					verdict = "correct"
-				} else if *score == 0 {
-					verdict = "wrong"
-				} else {
-					verdict = "partial"
-				}
-			}
-			status := "ok"
-			if req.AutoRegrade {
-				status = "regrading"
-			} else if verdict == "review" || score == nil {
-				status = "needs_review"
+			score, verdict, status, gErr := resolveSplitPartGrade(req.AutoRegrade, isFirst, live.Score, part.Score, part.Verdict, part.MaxScore)
+			if gErr != nil {
+				return splitOut{}, gErr
 			}
 
 			partPage := int(live.Page)
@@ -309,6 +283,10 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 				UpdatedAt:          updAt,
 			})
 			if err != nil {
+				return splitOut{}, err
+			}
+			st, rs := grader.RecheckAuditNotRequested, "teacher_overridden"
+			if err := updateRecheckAuditTx(r.Context(), tx, savedRow.ID, recheckAuditState{Status: &st, Reason: &rs}); err != nil {
 				return splitOut{}, err
 			}
 			created = append(created, createdEntry{row: savedRow, matchedQ: matchedQ, reqID: partReqID})

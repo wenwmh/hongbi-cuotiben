@@ -55,6 +55,8 @@ type renderedPageAsset struct {
 	PDFMatrix       []byte
 	FullImageKey    string
 	PreviewImageKey string
+	WorkFullKey     string
+	WorkPreviewKey  string
 	Base64Full      string
 }
 
@@ -67,11 +69,14 @@ type croppedFigureAsset struct {
 }
 
 func (w *ExtractPaperWorker) Work(ctx context.Context, job *river.Job[queue.ExtractPaperArgs]) error {
-	runID := parseExtractJobRunID(job.EncodedArgs)
+	runID := effectiveExtractJobRunID(job.EncodedArgs, job.ID)
 	if err := w.RunPaperWithRunID(ctx, job.Args.PaperID, runID); err != nil {
-		// RunPaperWithRunID has already transitioned the paper to terminal 'failed' state (if owned);
-		// cancel the River job cleanly so retries do not silently no-op on a failed paper.
-		return river.JobCancel(err)
+		// Only cancel the River job when this run definitively transitioned the paper to terminal 'failed' state;
+		// transient DB/claim/fail errors return raw err so River retries cleanly (#103 P0-2).
+		if isTerminalExtractErr(err) {
+			return river.JobCancel(err)
+		}
+		return err
 	}
 	return nil
 }
@@ -104,7 +109,18 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 	})
 
 	committed := false
-	var writtenPageKeys, writtenFigureKeys []string
+	var writtenRunPageKeys, writtenFigureKeys []string
+	// Pre-commit panic/early-return guard: cleans ONLY this run's private work pages & unreferenced figures (#106 P2-2).
+	defer func() {
+		if committed || (len(writtenRunPageKeys) == 0 && len(writtenFigureKeys) == 0) {
+			return
+		}
+		cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		w.cleanupPrivateRunKeys(cCtx, paperID, writtenRunPageKeys)
+		w.cleanupUnreferencedFigureKeys(cCtx, paperID, writtenFigureKeys)
+	}()
+
 	// Pre-commit rollback handler ONLY: strictly forbidden from running after main DB commit (#106).
 	failPreCommit := func(runErr error) error {
 		if committed {
@@ -113,27 +129,29 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
 
+		w.cleanupPrivateRunKeys(cleanupCtx, paperID, writtenRunPageKeys)
+		writtenRunPageKeys = nil
+		w.cleanupUnreferencedFigureKeys(cleanupCtx, paperID, writtenFigureKeys)
+		writtenFigureKeys = nil
+
 		if errors.Is(runErr, errExtractRunSuperseded) {
-			// Superseded by a newer run: NEVER touch paper status or shared page keys; only drop own unreferenced figures.
-			w.cleanupUnreferencedFigureKeys(cleanupCtx, paperID, writtenFigureKeys)
 			return nil
+		}
+		if isTransientExtractDBErr(runErr) {
+			return runErr
 		}
 
 		errMsg := truncateErrMsg(runErr.Error(), 500)
 		failed, owned, ferr := failPaperForRun(cleanupCtx, w.Pool, paperID, runID, procToken, errMsg, claimed.UpdatedAt)
-		if ferr != nil && w.Logger != nil {
-			w.Logger.Error("failed to mark paper as failed", "paperId", paperID, "runId", runID, "err", ferr)
-		}
-		if owned {
-			for _, k := range writtenPageKeys {
-				if derr := w.Store.Delete(cleanupCtx, k); derr != nil && w.Logger != nil {
-					w.Logger.Warn("failed to delete pre-commit page asset on extract failure", "paperId", paperID, "key", k, "err", derr)
-				}
+		if ferr != nil {
+			if w.Logger != nil {
+				w.Logger.Error("failed to mark paper as failed", "paperId", paperID, "runId", runID, "err", ferr)
 			}
+			// Never misclassify a DB failure as superseded: return raw runErr so River retries (#103 P0-2).
+			return runErr
 		}
-		w.cleanupUnreferencedFigureKeys(cleanupCtx, paperID, writtenFigureKeys)
 		if !owned {
-			// Superseded before failing: never publish stale failure event or fail a newer run.
+			// Genuinely superseded before failing: never publish stale failure event or fail a newer run.
 			return nil
 		}
 		if failed != nil {
@@ -145,7 +163,7 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 				w.Logger.Error("failed to publish paper failed event", "paperId", paperID, "err", perr)
 			}
 		}
-		return runErr
+		return wrapTerminalExtractErr(runErr)
 	}
 
 	visualSources := filterVisualSources(claimed.SourceFiles)
@@ -154,7 +172,7 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 	}
 	visualAnswers := filterVisualSources(claimed.AnswerFiles)
 
-	renderedPages, err := w.renderSourcesToStore(ctx, paperID, visualSources, false, &writtenPageKeys)
+	renderedPages, err := w.renderSourcesToStore(ctx, paperID, procToken, visualSources, false, &writtenRunPageKeys)
 	if err != nil {
 		return failPreCommit(fmt.Errorf("渲染原卷失败: %w", err))
 	}
@@ -164,7 +182,7 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 
 	var refImages []agent.PageImage
 	if len(visualAnswers) > 0 {
-		if ansPages, aerr := w.renderSourcesToStore(ctx, paperID, visualAnswers, true, nil); aerr == nil {
+		if ansPages, aerr := w.renderSourcesToStore(ctx, paperID, procToken, visualAnswers, true, nil); aerr == nil {
 			for _, ap := range ansPages {
 				refImages = append(refImages, agent.PageImage{
 					Page: int(ap.PageIndex), Data: ap.Base64Full, MimeType: "image/jpeg",
@@ -173,9 +191,6 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 		}
 	}
 
-	if err := w.persistDocumentPagesOnlyForRun(ctx, paperID, runID, procToken, renderedPages); err != nil {
-		return failPreCommit(err)
-	}
 	pageCount := int32(len(renderedPages))
 	w.updateProgressForRun(ctx, paperID, runID, procToken, pageCount, fmt.Sprintf("原卷渲染完成（共 %d 页），准备 AI 提取", pageCount), 20, "extract")
 
@@ -188,7 +203,7 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 	pageKeyByNum := make(map[int]string, len(renderedPages))
 	agentPages := make([]agent.PageImage, 0, len(renderedPages))
 	for _, rp := range renderedPages {
-		pageKeyByNum[int(rp.PageIndex)] = rp.FullImageKey
+		pageKeyByNum[int(rp.PageIndex)] = rp.WorkFullKey
 		agentPages = append(agentPages, agent.PageImage{
 			Page: int(rp.PageIndex), Data: rp.Base64Full, MimeType: "image/jpeg",
 		})
@@ -239,11 +254,11 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 
 	// Main transaction committed and paper is now 'done': strictly decoupled post-commit phase (#106).
 	committed = true
-	w.runPostCommit(ctx, savedPaper, qCount, writtenFigureKeys)
+	w.runPostCommit(ctx, savedPaper, qCount, writtenRunPageKeys, writtenFigureKeys)
 	return nil
 }
 
-func (w *ExtractPaperWorker) runPostCommit(ctx context.Context, savedPaper sqlcgen.Paper, qCount int, writtenFigureKeys []string) {
+func (w *ExtractPaperWorker) runPostCommit(ctx context.Context, savedPaper sqlcgen.Paper, qCount int, writtenRunPageKeys, writtenFigureKeys []string) {
 	if err := PublishPaperEvent(ctx, w.Pool, PaperEventPayload{
 		PaperID: savedPaper.ID, Status: "done", ProgressText: "提取完成",
 		Progress: 100, Stage: "done", PageCount: savedPaper.PageCount,
@@ -258,7 +273,8 @@ func (w *ExtractPaperWorker) runPostCommit(ctx context.Context, savedPaper sqlcg
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	// Only remove temporary figures with refcount == 0 (e.g. replaced strip before auto-split); never touch committed figures!
+	// Remove temporary per-run working pages (canonical pages already published) & zero-ref figures only.
+	w.cleanupPrivateRunKeys(cleanupCtx, savedPaper.ID, writtenRunPageKeys)
 	w.cleanupUnreferencedFigureKeys(cleanupCtx, savedPaper.ID, writtenFigureKeys)
 }
 
@@ -288,10 +304,10 @@ func (w *ExtractPaperWorker) prePlanPoolQuestionIDs(ctx context.Context, q *sqlc
 
 func (w *ExtractPaperWorker) renderSourcesToStore(
 	ctx context.Context,
-	paperID string,
+	paperID, procToken string,
 	sources []figures.SourceFile,
 	isAnswer bool,
-	writtenKeys *[]string,
+	writtenRunKeys *[]string,
 ) ([]renderedPageAsset, error) {
 	var all []renderedPageAsset
 	pageIdx := int32(0)
@@ -299,7 +315,7 @@ func (w *ExtractPaperWorker) renderSourcesToStore(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		pages, err := w.renderSingleSourceToStore(ctx, paperID, fileIdx, src, isAnswer, &pageIdx, writtenKeys)
+		pages, err := w.renderSingleSourceToStore(ctx, paperID, procToken, fileIdx, src, isAnswer, &pageIdx, writtenRunKeys)
 		if err != nil {
 			return nil, err
 		}
@@ -310,12 +326,12 @@ func (w *ExtractPaperWorker) renderSourcesToStore(
 
 func (w *ExtractPaperWorker) renderSingleSourceToStore(
 	ctx context.Context,
-	paperID string,
+	paperID, procToken string,
 	fileIdx int,
 	src figures.SourceFile,
 	isAnswer bool,
 	pageIdx *int32,
-	writtenKeys *[]string,
+	writtenRunKeys *[]string,
 ) ([]renderedPageAsset, error) {
 	outDirRel := filepath.ToSlash(filepath.Join("render", paperID, uuid.NewString()))
 	defer assets.RemoveWorkPath(w.WorkDir, outDirRel, true, w.Logger)
@@ -341,18 +357,20 @@ func (w *ExtractPaperWorker) renderSingleSourceToStore(
 		}
 		fullKey := fmt.Sprintf("papers/%s/pages/page-%d-full.jpg", paperID, *pageIdx)
 		prevKey := fmt.Sprintf("papers/%s/pages/page-%d-preview.jpg", paperID, *pageIdx)
+		workFullKey := fmt.Sprintf("papers/%s/pages/runs/%s/page-%d-full.jpg", paperID, procToken, *pageIdx)
+		workPrevKey := fmt.Sprintf("papers/%s/pages/runs/%s/page-%d-preview.jpg", paperID, procToken, *pageIdx)
 		if !isAnswer {
-			if err := w.Store.Put(ctx, fullKey, fullBytes); err != nil {
+			if err := w.Store.Put(ctx, workFullKey, fullBytes); err != nil {
 				return nil, err
 			}
-			if writtenKeys != nil {
-				*writtenKeys = append(*writtenKeys, fullKey)
+			if writtenRunKeys != nil {
+				*writtenRunKeys = append(*writtenRunKeys, workFullKey)
 			}
-			if err := w.Store.Put(ctx, prevKey, prevBytes); err != nil {
+			if err := w.Store.Put(ctx, workPrevKey, prevBytes); err != nil {
 				return nil, err
 			}
-			if writtenKeys != nil {
-				*writtenKeys = append(*writtenKeys, prevKey)
+			if writtenRunKeys != nil {
+				*writtenRunKeys = append(*writtenRunKeys, workPrevKey)
 			}
 		}
 		matRaw, _ := json.Marshal(pm.PDFMatrix)
@@ -361,6 +379,7 @@ func (w *ExtractPaperWorker) renderSingleSourceToStore(
 			PageIndex: *pageIdx, SourceFileIndex: int32(fileIdx), SourcePageNo: int32(max(1, pm.Page)),
 			WidthPx: int32(max(1, pm.WidthPx)), HeightPx: int32(max(1, pm.HeightPx)),
 			RotationDeg: rot, PDFMatrix: matRaw, FullImageKey: fullKey, PreviewImageKey: prevKey,
+			WorkFullKey: workFullKey, WorkPreviewKey: workPrevKey,
 			Base64Full: base64.StdEncoding.EncodeToString(fullBytes),
 		})
 	}

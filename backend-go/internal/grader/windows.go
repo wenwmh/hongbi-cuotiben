@@ -136,10 +136,18 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 		if meta != nil {
 			windowMetas = append(windowMetas, meta)
 		}
+		seenInWin := make(map[string]bool, len(rows))
 		for _, r := range rows {
 			key := NormalizeQuestionNo(r.QuestionNo)
+			dupInWin := seenInWin[key]
+			seenInWin[key] = true
 			if existing, ok := unique[key]; ok {
-				unique[key] = MergeDuplicateQuestion(existing, r)
+				merged := MergeDuplicateQuestion(existing, r)
+				merged.SameWindowDuplicateCount = existing.SameWindowDuplicateCount + r.SameWindowDuplicateCount
+				if dupInWin {
+					merged.SameWindowDuplicateCount++
+				}
+				unique[key] = merged
 			} else {
 				unique[key] = r
 				order = append(order, key)

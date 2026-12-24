@@ -54,7 +54,7 @@ func ValidateScoreVerdictInvariant(verdict string, score *float64, maxScore floa
 				Message: "得分不是有效数字",
 			}
 		}
-		if *score < 0 || *score > MaxScoreLimit || ToScoreCents(*score) < 0 || ToScoreCents(*score) > ToScoreCents(maxScore) {
+		if *score < -1e-9 || *score > MaxScoreLimit || *score > maxScore+1e-9 {
 			return &ScoreInvariantViolation{
 				Code:    "score_out_of_range",
 				Message: fmt.Sprintf("得分(%g)超出 [0, %g] 合法范围", *score, maxScore),
@@ -70,34 +70,33 @@ func ValidateScoreVerdictInvariant(verdict string, score *float64, maxScore floa
 	if score == nil {
 		return nil
 	}
-	sc := ToScoreCents(*score)
-	mx := ToScoreCents(maxScore)
+	scVal := *score
 	switch v {
 	case "correct":
-		if sc != mx {
+		if math.Abs(scVal-maxScore) > 1e-6 {
 			return &ScoreInvariantViolation{
 				Code:    "correct_not_full_score",
-				Message: fmt.Sprintf("判定为 correct 但得分(%g)不等于满分(%g)", *score, maxScore),
+				Message: fmt.Sprintf("判定为 correct 但得分(%g)不等于满分(%g)", scVal, maxScore),
 			}
 		}
 	case "wrong", "blank":
-		if mx > 0 && sc >= mx {
+		if maxScore > 1e-9 && scVal >= maxScore-1e-6 {
 			return &ScoreInvariantViolation{
 				Code:    "incorrect_full_score",
-				Message: fmt.Sprintf("判定为 %s 但得分(%g)达到或超过满分(%g)", verdict, *score, maxScore),
+				Message: fmt.Sprintf("判定为 %s 但得分(%g)达到或超过满分(%g)", verdict, scVal, maxScore),
 			}
 		}
-		if sc != 0 {
+		if scVal > 1e-9 {
 			return &ScoreInvariantViolation{
 				Code:    "wrong_nonzero_score",
-				Message: fmt.Sprintf("判定为 %s 时得分必须为 0（当前为 %g）", verdict, *score),
+				Message: fmt.Sprintf("判定为 %s 时得分必须为 0（当前为 %g）", verdict, scVal),
 			}
 		}
 	case "partial":
-		if !(mx > 0 && sc > 0 && sc < mx) {
+		if !(maxScore > 1e-9 && scVal > 1e-9 && scVal < maxScore-1e-6) {
 			return &ScoreInvariantViolation{
 				Code:    "partial_boundary_score",
-				Message: fmt.Sprintf("判定为 partial 时得分(%g)必须严格介于 0 与满分(%g)之间", *score, maxScore),
+				Message: fmt.Sprintf("判定为 partial 时得分(%g)必须严格介于 0 与满分(%g)之间", scVal, maxScore),
 			}
 		}
 	}

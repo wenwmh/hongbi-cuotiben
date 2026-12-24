@@ -165,6 +165,11 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 		if err != nil {
 			return undoOut{}, err
 		}
+		if snap.PreviousRecheckAudit != nil {
+			if err := updateRecheckAuditTx(r.Context(), tx, restoredRow.ID, *snap.PreviousRecheckAudit); err != nil {
+				return undoOut{}, err
+			}
+		}
 
 		var retiredFigs, retiredCorrs []string
 		if snap.PreviousMistake != nil {
@@ -256,7 +261,9 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 		owners = append(owners, snap.PreviousStudentMistake.OwnerID)
 	}
 	s.cleanupRetiredAssets(bg, append(out.retiredFigs, relUndo.Figures...), append(out.retiredCorrs, relUndo.Corrections...), slices, owners)
-	s.bridge.WriteJSON(w, http.StatusOK, toQuestionResultView(out.row))
+	view := toQuestionResultView(out.row)
+	enrichQuestionResultView(r.Context(), s.pool, &view)
+	s.bridge.WriteJSON(w, http.StatusOK, view)
 	return nil
 }
 

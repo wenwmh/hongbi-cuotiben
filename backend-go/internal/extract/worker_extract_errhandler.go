@@ -67,7 +67,7 @@ func (h *ExtractErrorHandler) markExtractPaperFailed(job *rivertype.JobRow, errM
 	if err := json.Unmarshal(job.EncodedArgs, &args); err != nil || args.PaperID == "" {
 		return
 	}
-	runID := parseExtractJobRunID(job.EncodedArgs)
+	runID := effectiveExtractJobRunID(job.EncodedArgs, job.ID)
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	failed, owned, err := failPaperForRun(cleanupCtx, h.pool, args.PaperID, runID, "", errMsg)

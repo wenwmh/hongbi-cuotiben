@@ -18,6 +18,12 @@ const (
 	RecheckAuditDisagreed    = "disagreed"
 )
 
+var errRecheckValidation = errors.New("recheck validation failed")
+
+func wrapRecheckValidationErr(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{errRecheckValidation}, args...)...)
+}
+
 // RecheckAuditRecord captures the persisted outcome & sanitized reason of smart recheck (#99).
 type RecheckAuditRecord struct {
 	Status string `json:"status"`
@@ -76,6 +82,9 @@ func CompareRecheckStepScores(primary, recheck []StepScoreItem) (bool, []string)
 func SanitizeRecheckErrorReason(err error) string {
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, errRecheckValidation) {
+		return "validation_error"
 	}
 	if errors.Is(err, ErrModelNotConfigured) {
 		return "provider_unavailable"
@@ -159,7 +168,7 @@ func validateRecheckPartResults(rawParts []rawAIPartResult, parentVerdict string
 	return normed, nil
 }
 
-func persistRecheckAuditTx(ctx context.Context, tx pgx.Tx, resultID string, audit RecheckAuditRecord) error {
+func persistRecheckAuditTx(ctx context.Context, tx pgx.Tx, resultID string, audit RecheckAuditRecord, partResults []GradedPartResult) error {
 	if audit.Status == "" {
 		audit.Status = RecheckAuditNotRequested
 	}
@@ -168,9 +177,13 @@ func persistRecheckAuditTx(ctx context.Context, tx pgx.Tx, resultID string, audi
 		r := TruncateRunes(strings.TrimSpace(audit.Reason), 120)
 		reasonPtr = &r
 	}
+	var partsParam any
+	if len(partResults) > 0 {
+		partsParam = mustMarshalNoEscape(partResults)
+	}
 	_, err := tx.Exec(ctx,
-		`UPDATE question_results SET recheck_status = $2, recheck_reason = $3 WHERE id = $1`,
-		resultID, audit.Status, reasonPtr,
+		`UPDATE question_results SET recheck_status = $2, recheck_reason = $3, recheck_part_results = $4 WHERE id = $1`,
+		resultID, audit.Status, reasonPtr, partsParam,
 	)
 	return err
 }

@@ -173,7 +173,8 @@ type RegradeOptions struct {
 	CalibrationExamples []CalibrationExample `json:"calibrationExamples,omitempty"`
 }
 
-// QuestionRecheck mirrors @hongbi/schema questionRecheck.
+// QuestionRecheck mirrors @hongbi/schema questionRecheck (z.strictObject).
+// PartResults is stored in dedicated 0018 column question_results.recheck_part_results so JSONB never emits unknown keys (#102 P0-4).
 type QuestionRecheck struct {
 	Status      string                    `json:"status"`
 	Model       string                    `json:"model"`
@@ -182,13 +183,13 @@ type QuestionRecheck struct {
 	Score       *float64                  `json:"score"`
 	MaxScore    float64                   `json:"maxScore"`
 	StepScores  []StepScoreItem           `json:"stepScores"`
-	PartResults []grader.GradedPartResult `json:"partResults,omitempty"`
 	ErrorTag    *string                   `json:"errorTag"`
 	Issues      []string                  `json:"issues"`
 	Comment     string                    `json:"comment"`
 	AIMeta      json.RawMessage           `json:"aiMeta"`
 	CheckedAt   string                    `json:"checkedAt"`
 	ResolvedAt  *string                   `json:"resolvedAt"`
+	PartResults []grader.GradedPartResult `json:"-"`
 }
 
 // BatchCounts mirrors @hongbi/schema batchCounts.
@@ -321,6 +322,7 @@ type QuestionResultView struct {
 	Recheck              json.RawMessage `json:"recheck"`
 	RecheckStatus        *string         `json:"recheckStatus,omitempty"`
 	RecheckReason        *string         `json:"recheckReason,omitempty"`
+	RecheckPartResults   json.RawMessage `json:"recheckPartResults,omitempty"`
 	UpdatedAt            string          `json:"updatedAt"`
 }
 

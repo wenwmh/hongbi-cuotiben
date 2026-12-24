@@ -60,6 +60,9 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	if !owned {
 		return sqlcgen.Paper{}, 0, errExtractRunSuperseded
 	}
+	if err := publishCanonicalPagesFromRun(ctx, w.Store, pages); err != nil {
+		return sqlcgen.Paper{}, 0, err
+	}
 	stamp := nextMonotonicTime(live.UpdatedAt)
 
 	docPageIDByIndex, err := upsertPaperDocPagesTx(ctx, qtx, live.ID, pages, stamp)

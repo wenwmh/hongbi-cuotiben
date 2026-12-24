@@ -282,6 +282,14 @@ func ReconcileGradesWithAudit(merged map[string]GradedQuestion, standards []Stan
 			row.QuestionNo = std.No
 		}
 		key := NormalizeQuestionNo(canonNo)
+		if strictFormal && len(standards) > 0 && row.SameWindowDuplicateCount > 0 {
+			anomalies = append(anomalies, GradingAnomaly{
+				Kind: "duplicate_question_no", QuestionNo: canonNo,
+				Score: row.Score, MaxScore: row.MaxScore, Verdict: row.Verdict,
+				Detail: fmt.Sprintf("正式试卷同窗题号「%s」重复输出 %d 次，已归并并转人工复核", canonNo, row.SameWindowDuplicateCount+1),
+			})
+			row.Status = "needs_review"
+		}
 		if ex, ok := normMerged[key]; ok {
 			if strictFormal && len(standards) > 0 {
 				anomalies = append(anomalies, GradingAnomaly{
@@ -340,16 +348,6 @@ func IsUnlocatedMissedResult(aiMeta *AIMeta, teacherOverridden bool, anchorY *fl
 		verdict == "review" && len(pages) == 1 && pages[0] == 1 && strings.Contains(comment, "AI 漏判本题")
 }
 
-func sameOptFloat(a, b *float64) bool {
-	if a == nil && b == nil {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return *a == *b
-}
-
 func aggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) string {
 	allCorrect, allBlank, allWrong := true, true, true
 	for _, p := range parts {
@@ -377,18 +375,4 @@ func aggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) strin
 	default:
 		return "wrong"
 	}
-}
-
-func uniqueJoinLines(lines []string) string {
-	seen := make(map[string]bool)
-	var out []string
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if t == "" || seen[t] {
-			continue
-		}
-		seen[t] = true
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
 }

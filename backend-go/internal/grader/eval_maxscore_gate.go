@@ -50,39 +50,43 @@ func DefaultEvalStrictGateThresholds() EvalStrictGateThresholds {
 	}
 }
 
-// EvalStrictGateResult holds the strict-gate pass/fail decision and human-readable failure reasons (#104).
+// EvalStrictGateResult holds the strict-gate pass/fail decision, failure reasons, and diagnostic deviations (#104).
 type EvalStrictGateResult struct {
-	Passed   bool     `json:"passed"`
-	Failures []string `json:"failures"`
+	Passed      bool     `json:"passed"`
+	Failures    []string `json:"failures"`
+	Diagnostics []string `json:"diagnostics,omitempty"`
 }
 
-// EvaluateStrictGate enforces strict offline eval quality gates including maxScoreExact and totalMaxScoreAccuracy (#104).
+// EvaluateStrictGate enforces offline eval quality gates including maxScoreExact and totalMaxScoreAccuracy (#104).
+// Custom thresholds < 1.0 are respected: per-item deviations only cause failure when the corresponding metric fails its threshold (#104 P1-8).
 func EvaluateStrictGate(res EvalResult, custom ...EvalStrictGateThresholds) EvalStrictGateResult {
 	th := DefaultEvalStrictGateThresholds()
 	if len(custom) > 0 {
 		th = custom[0]
 	}
 	m := res.Metrics
-	var failures []string
+	var failures, diagnostics []string
 
-	checkMin := func(name string, got *float64, minVal float64) {
+	checkMin := func(name string, got *float64, minVal float64) bool {
 		if minVal <= 0 {
-			return
+			return true
 		}
 		if got == nil {
 			failures = append(failures, fmt.Sprintf("%s 缺失（阈值 >= %.3f）", name, minVal))
-			return
+			return false
 		}
 		if *got+1e-9 < minVal {
 			failures = append(failures, fmt.Sprintf("%s = %.4f 低于严格门阈值 %.4f", name, *got, minVal))
+			return false
 		}
+		return true
 	}
 
 	checkMin("questionRecall", m.QuestionRecall, th.MinQuestionRecall)
 	checkMin("selectiveAccuracy", m.SelectiveAccuracy, th.MinSelectiveAccuracy)
 	checkMin("exactScoreAccuracy", m.ExactScoreAccuracy, th.MinExactScoreAccuracy)
-	checkMin("maxScoreExact", m.MaxScoreExact, th.MinMaxScoreExact)
-	checkMin("totalMaxScoreAccuracy", m.TotalMaxScoreAccuracy, th.MinTotalMaxScoreAccuracy)
+	maxExactOK := checkMin("maxScoreExact", m.MaxScoreExact, th.MinMaxScoreExact)
+	totalMaxOK := checkMin("totalMaxScoreAccuracy", m.TotalMaxScoreAccuracy, th.MinTotalMaxScoreAccuracy)
 
 	if m.Extra > th.MaxExtra {
 		failures = append(failures, fmt.Sprintf("extra = %d 超过上限 %d", m.Extra, th.MaxExtra))
@@ -91,16 +95,25 @@ func EvaluateStrictGate(res EvalResult, custom ...EvalStrictGateThresholds) Eval
 		failures = append(failures, fmt.Sprintf("duplicate = %d 超过上限 %d", m.Duplicate, th.MaxDuplicate))
 	}
 	for _, d := range res.MaxScoreDiffs {
-		failures = append(failures, fmt.Sprintf("单题满分偏差 %s: truth=%g pred=%g (delta=%+g)", d.Key, d.TruthMax, d.PredictedMax, d.Delta))
+		msg := fmt.Sprintf("单题满分偏差 %s: truth=%g pred=%g (delta=%+g)", d.Key, d.TruthMax, d.PredictedMax, roundDelta6(d.Delta))
+		diagnostics = append(diagnostics, msg)
+		if !maxExactOK {
+			failures = append(failures, msg)
+		}
 	}
 	for _, sd := range res.TotalMaxScoreDiffs {
 		if !sd.Exact {
-			failures = append(failures, fmt.Sprintf("整卷总满分偏差 %s: truth=%g pred=%g (delta=%+g)", sd.SubmissionID, sd.TruthTotalMax, sd.PredTotalMax, sd.Delta))
+			msg := fmt.Sprintf("整卷总满分偏差 %s: truth=%g pred=%g (delta=%+g)", sd.SubmissionID, sd.TruthTotalMax, sd.PredTotalMax, roundDelta6(sd.Delta))
+			diagnostics = append(diagnostics, msg)
+			if !totalMaxOK {
+				failures = append(failures, msg)
+			}
 		}
 	}
 	return EvalStrictGateResult{
-		Passed:   len(failures) == 0,
-		Failures: failures,
+		Passed:      len(failures) == 0,
+		Failures:    failures,
+		Diagnostics: diagnostics,
 	}
 }
 
@@ -110,7 +123,7 @@ func FormatMaxScoreDeviationSection(res EvalResult) string {
 	if len(res.MaxScoreDiffs) > 0 {
 		lines = append(lines, "", "### 单题满分偏差明细", "", "| 题目 | 真值满分 | 预测满分 | 偏差 (pred - truth) |", "|---|---:|---:|---:|")
 		for _, d := range res.MaxScoreDiffs {
-			lines = append(lines, fmt.Sprintf("| `%s` | %g | %g | %+g |", d.Key, d.TruthMax, d.PredictedMax, RoundScore2(d.Delta)))
+			lines = append(lines, fmt.Sprintf("| `%s` | %g | %g | %+g |", d.Key, roundDelta6(d.TruthMax), roundDelta6(d.PredictedMax), roundDelta6(d.Delta)))
 		}
 	}
 	var badSubs []EvalSubmissionMaxScoreDiff
@@ -122,7 +135,7 @@ func FormatMaxScoreDeviationSection(res EvalResult) string {
 	if len(badSubs) > 0 {
 		lines = append(lines, "", "### 整卷总满分偏差明细", "", "| 答卷 | 真值总满分 | 预测总满分 | 偏差 (pred - truth) |", "|---|---:|---:|---:|")
 		for _, sd := range badSubs {
-			lines = append(lines, fmt.Sprintf("| `%s` | %g | %g | %+g |", sd.SubmissionID, sd.TruthTotalMax, sd.PredTotalMax, RoundScore2(sd.Delta)))
+			lines = append(lines, fmt.Sprintf("| `%s` | %g | %g | %+g |", sd.SubmissionID, roundDelta6(sd.TruthTotalMax), roundDelta6(sd.PredTotalMax), roundDelta6(sd.Delta)))
 		}
 	}
 	if len(lines) == 0 {

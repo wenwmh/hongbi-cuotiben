@@ -221,7 +221,7 @@ func Evaluate(samples []EvalSample) EvalResult {
 			}
 			okFlag := same && maxExactQ
 			if q.MustReview {
-				okFlag = reviewed
+				okFlag = reviewed && maxExactQ
 			}
 			if okFlag {
 				outcome[s.Truth.SubmissionID+"/"+q.No] = "ok"
@@ -236,8 +236,8 @@ func Evaluate(samples []EvalSample) EvalResult {
 			exactTotalMax++
 		}
 		totalMaxDiffs = append(totalMaxDiffs, EvalSubmissionMaxScoreDiff{
-			SubmissionID: s.Truth.SubmissionID, TruthTotalMax: RoundScore2(truthTotalMax),
-			PredTotalMax: RoundScore2(predTotalMax), Delta: totalDelta, Exact: totalExact,
+			SubmissionID: s.Truth.SubmissionID, TruthTotalMax: roundDelta6(truthTotalMax),
+			PredTotalMax: roundDelta6(predTotalMax), Delta: totalDelta, Exact: totalExact,
 		})
 	}
 
