@@ -112,6 +112,21 @@ func NewService(deps Deps) (*Service, error) {
 // Hub exposes the multiplexed PostgreSQL LISTEN/NOTIFY batch event hub.
 func (s *Service) Hub() *BatchEventHub { return s.hub }
 
+// InvalidateUndoResults immediately evicts cached undo snapshots for resultIDs
+// and releases any unreferenced storage assets pinned solely by those snapshots.
+func (s *Service) InvalidateUndoResults(resultIDs []string) {
+	var rel releasedUndoAssets
+	for _, rid := range resultIDs {
+		if rid == "" {
+			continue
+		}
+		mergeReleased(&rel, s.undo.InvalidateResult(rid))
+	}
+	if len(rel.Figures) > 0 || len(rel.Corrections) > 0 || len(rel.Slices) > 0 {
+		s.cleanupRetiredAssets(context.Background(), rel.Figures, rel.Corrections, rel.Slices, nil)
+	}
+}
+
 // RegisterRoutes mounts all 34 Milestone 3-B grading routes (plus HEAD for media endpoints) onto /api.
 func (s *Service) RegisterRoutes(api chi.Router) {
 	// 1. Batches (18 routes, blueprint #11-#28)

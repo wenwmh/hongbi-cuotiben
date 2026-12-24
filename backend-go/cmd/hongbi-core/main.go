@@ -143,6 +143,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		return fmt.Errorf("init http server: %w", err)
 	}
 	defer httpx.CloseM2CHubs(apiServer)
+	defer httpx.CloseM3BHubs(apiServer)
 
 	agentGW := agent.NewModelGateway(agent.DefaultInfraNetguardOptions(cfg.PyToolsURL, cfg.Port))
 	reactEngine := agent.NewReActEngine(agentGW)
@@ -268,11 +269,12 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 
 	// Unified graceful teardown with independent budgets so slow HTTP AI handlers never starve
 	// River worker draining or cut off terminal failure DB writes before pool.Close():
-	// 1. Close M2-C SSE hubs immediately so long-lived /events streams exit;
+	// 1. Close M2-C PaperEventHub and M3-B BatchEventHub immediately so long-lived /events streams exit;
 	// 2. Drain HTTP server (10s budget);
 	// 3. Drain River workers gracefully (15s budget), falling back to StopAndCancel (5s) if still busy;
 	// 4. Cancel runCtx for PG LISTEN bus only after River workers have stopped.
 	httpx.CloseM2CHubs(apiServer)
+	httpx.CloseM3BHubs(apiServer)
 
 	var shutdownErr error
 	httpShutdownCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)
