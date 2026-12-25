@@ -23,10 +23,13 @@ import {
   FileText,
   ImagePlus,
   Lock,
+  MessageSquarePlus,
+  Paperclip,
+  Plus,
   RefreshCw,
   Upload,
 } from 'lucide-react';
-import type { StudentAssignmentDetailView } from '@hongbi/schema';
+import type { StudentAssignmentDetailView, StudentMistakeView } from '@hongbi/schema';
 import {
   studentApi,
   type EnrichedStudentAssignmentFeedbackResult,
@@ -64,6 +67,7 @@ import { useToast } from '@/app/providers';
 import {
   formatDueBadge,
   formatFileSize,
+  formatSelectedFilesSummary,
   getStudentAssignmentStateMeta,
   StudentImageLightbox,
   StudentUploadThumbList,
@@ -117,6 +121,20 @@ const MAX_STUDENT_FILES = 20;
 
 type QuestionFilter = 'all' | 'wrong';
 
+function isMistakeAlreadyCorrected(mistake: StudentMistakeView): boolean {
+  if (mistake.mastered) return true;
+  if (!mistake.corrected) return false;
+  const latestCorrection =
+    mistake.corrections.length > 0
+      ? mistake.corrections[mistake.corrections.length - 1]
+      : null;
+  const latestVerdict = latestCorrection?.aiReview?.verdict;
+  if (latestVerdict === 'wrong' || latestVerdict === 'partial') {
+    return false;
+  }
+  return true;
+}
+
 export function StudentAssignmentDetailPage() {
   const { assignmentId = '' } = useParams<{ assignmentId: string }>();
   const navigate = useNavigate();
@@ -127,7 +145,9 @@ export function StudentAssignmentDetailPage() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const albumInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
+  const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
   const paperViewerTriggerRef = useRef<HTMLButtonElement>(null);
+  const returnedSpecTriggerRef = useRef<HTMLButtonElement>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const scanAbortRef = useRef<AbortController | null>(null);
   const hasDataRouter = Boolean(useContext(UNSAFE_DataRouterContext));
@@ -154,6 +174,11 @@ export function StudentAssignmentDetailPage() {
 
   const [draftFiles, setDraftFiles] = useState<File[]>(() => initialCachedDraft?.files ?? []);
   const [note, setNote] = useState(() => initialCachedDraft?.note ?? '');
+  const [noteExpanded, setNoteExpanded] = useState(
+    () => Boolean(initialCachedDraft?.note?.trim()),
+  );
+  const [noteFocused, setNoteFocused] = useState(false);
+  const [softKeyboardOpen, setSoftKeyboardOpen] = useState(false);
   const [scannedOriginals, setScannedOriginals] = useState<Map<File, File>>(
     () => initialCachedDraft?.scannedOriginals ?? new Map(),
   );
@@ -188,12 +213,14 @@ export function StudentAssignmentDetailPage() {
     if (cached) {
       setDraftFiles(cached.files);
       setNote(cached.note);
+      setNoteExpanded(Boolean(cached.note.trim()));
       setScannedOriginals(cached.scannedOriginals);
       setFailedScans(cached.failedScans);
       setResubmitExpanded(cached.resubmitExpanded);
     } else {
       setDraftFiles([]);
       setNote('');
+      setNoteExpanded(false);
       setScannedOriginals(new Map());
       setFailedScans(new Map());
       setResubmitExpanded(false);
@@ -213,6 +240,21 @@ export function StudentAssignmentDetailPage() {
     });
   }, [currentUserId, assignmentId, draftFiles, note, scannedOriginals, failedScans, resubmitExpanded]);
 
+  // #132 移动端软键盘高度缩减监听：弹出输入法时自动退让底部固定阶段栏，防止遮挡输入区
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!vv) return;
+    const checkViewport = () => {
+      const heightShrink = window.innerHeight - vv.height;
+      setSoftKeyboardOpen(heightShrink > 120);
+    };
+    checkViewport();
+    vv.addEventListener('resize', checkViewport);
+    return () => {
+      vv.removeEventListener('resize', checkViewport);
+    };
+  }, []);
+
   const handleScanStatusChange = useCallback((next: StudentScanStatus) => {
     setScanStatus((prev) =>
       prev.scanning === next.scanning &&
@@ -225,14 +267,23 @@ export function StudentAssignmentDetailPage() {
     );
   }, []);
 
-  const [questionFilter, setQuestionFilter] = useState<QuestionFilter>('all');
+  // #133 有失分题时默认聚焦 wrong，满分时默认 all；用户手动切签后保持用户选择
+  const [userQuestionFilter, setUserQuestionFilter] = useState<QuestionFilter | null>(null);
   const [paperViewerOpen, setPaperViewerOpen] = useState(false);
+  const [returnedSpecOpen, setReturnedSpecOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pdfDownloading, setPdfDownloading] = useState<StudentPdfMode | null>(null);
 
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+
+  useEffect(() => {
+    setUserQuestionFilter(null);
+    setPaperViewerOpen(false);
+    setReturnedSpecOpen(false);
+    setCurrentPage(1);
+  }, [assignmentId]);
 
   const detailQuery = useQuery({
     queryKey: ['student', 'assignment', assignmentId],
@@ -243,6 +294,77 @@ export function StudentAssignmentDetailPage() {
       return st === 'submitted' || st === 'grading' || st === 'graded' ? 10_000 : false;
     },
   });
+
+  const detail = detailQuery.data;
+  const feedback = detail?.feedback ?? null;
+
+  const wrongResults = useMemo(() => {
+    if (!feedback) return [];
+    return feedback.results.filter(
+      (r) => r.verdict !== 'correct' || (r.score !== null && r.score < r.maxScore),
+    );
+  }, [feedback]);
+
+  const feedbackSummary = useMemo(() => {
+    if (!feedback) return { total: 0, correct: 0, wrongOrPartial: 0 };
+    const total = feedback.results.length;
+    const wrongOrPartial = wrongResults.length;
+    return { total, correct: total - wrongOrPartial, wrongOrPartial };
+  }, [feedback, wrongResults]);
+
+  const mistakesForScorecardQuery = useQuery({
+    queryKey: ['student', 'mistakes', 'scorecard', currentUserId, assignmentId],
+    queryFn: async () => (await studentApi.listMyMistakes()) ?? [],
+    enabled: Boolean(detail?.state === 'returned' && feedback && wrongResults.length > 0),
+    staleTime: 30_000,
+  });
+
+  const correctionPlan = useMemo(() => {
+    const allWrongIds = wrongResults.map((r) => r.id);
+    if (allWrongIds.length === 0) {
+      return {
+        pendingCount: 0,
+        allCorrected: false,
+        queueIds: [] as string[],
+        wrongQuestionNosLabel: '',
+      };
+    }
+
+    const mistakes = mistakesForScorecardQuery.data ?? [];
+    const correctedResultIds = new Set<string>();
+    for (const m of mistakes) {
+      const qrId = m.source?.questionResultId;
+      if (qrId && isMistakeAlreadyCorrected(m)) {
+        correctedResultIds.add(qrId);
+      }
+    }
+
+    const pendingWrongIds = allWrongIds.filter((id) => !correctedResultIds.has(id));
+    const allCorrected = pendingWrongIds.length === 0 && mistakes.length > 0;
+    const queueIds = pendingWrongIds.length > 0 ? pendingWrongIds : allWrongIds;
+
+    const previewNos = wrongResults.slice(0, 8).map((r) => r.questionNo);
+    const wrongQuestionNosLabel =
+      wrongResults.length > 8
+        ? `第 ${previewNos.join('、')} 等 ${wrongResults.length} 题`
+        : `第 ${previewNos.join('、')} 题`;
+
+    return {
+      pendingCount: pendingWrongIds.length,
+      allCorrected,
+      queueIds,
+      wrongQuestionNosLabel,
+    };
+  }, [wrongResults, mistakesForScorecardQuery.data]);
+
+  const questionFilter: QuestionFilter =
+    userQuestionFilter ?? (feedbackSummary.wrongOrPartial > 0 ? 'wrong' : 'all');
+
+  const visibleResults = useMemo(() => {
+    if (!feedback) return [];
+    if (questionFilter === 'all') return feedback.results;
+    return wrongResults;
+  }, [feedback, questionFilter, wrongResults]);
 
   const submitMutation = useMutation({
     mutationFn: async () => {
@@ -291,6 +413,7 @@ export function StudentAssignmentDetailPage() {
       }
       setDraftFiles([]);
       setNote('');
+      setNoteExpanded(false);
       setScannedOriginals(new Map());
       setFailedScans(new Map());
       setFormError(null);
@@ -398,8 +521,7 @@ export function StudentAssignmentDetailPage() {
     setFormError(null);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const triggerValidatedSubmit = () => {
     setFormError(null);
     if (draftFiles.length === 0) {
       setFormError('请先拍照或选择至少一张作业图片 / PDF');
@@ -414,6 +536,11 @@ export function StudentAssignmentDetailPage() {
       return;
     }
     submitLock.trigger(() => submitMutation.mutate());
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    triggerValidatedSubmit();
   };
 
   const confirmRawSubmit = () => {
@@ -436,32 +563,10 @@ export function StudentAssignmentDetailPage() {
     }
   };
 
-  const detail = detailQuery.data;
-  const feedback = detail?.feedback ?? null;
-
-  const feedbackSummary = useMemo(() => {
-    if (!feedback) return { total: 0, correct: 0, wrongOrPartial: 0 };
-    let correct = 0;
-    let wrongOrPartial = 0;
-    for (const r of feedback.results) {
-      if (r.verdict === 'correct' && (r.score === null || r.score >= r.maxScore)) {
-        correct += 1;
-      } else {
-        wrongOrPartial += 1;
-      }
-    }
-    return { total: feedback.results.length, correct, wrongOrPartial };
-  }, [feedback]);
-
-  const visibleResults = useMemo(() => {
-    if (!feedback) return [];
-    if (questionFilter === 'all') return feedback.results;
-    return feedback.results.filter(
-      (r) => r.verdict !== 'correct' || (r.score !== null && r.score < r.maxScore),
-    );
-  }, [feedback, questionFilter]);
-
+  const fileSummary = useMemo(() => formatSelectedFilesSummary(draftFiles), [draftFiles]);
   const isSubmitting = submitLock.locked || submitMutation.isPending;
+  const isNoteVisible = noteExpanded || Boolean(note.trim());
+  const isStageBarRetreated = noteFocused || softKeyboardOpen;
 
   useEffect(() => {
     if (!isSubmitting) return;
@@ -484,21 +589,21 @@ export function StudentAssignmentDetailPage() {
 
   if (detailQuery.isError || !detail) {
     return (
-      <div className="mx-auto max-w-4xl rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-6 py-8 text-center">
+      <div className="mx-auto max-w-4xl rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-6 py-8 text-center">
         <p className="text-sm text-[var(--verdict-wrong)]">
           无法加载作业详情：{(detailQuery.error as Error | undefined)?.message || '作业不存在'}
         </p>
         <div className="mt-4 flex justify-center gap-2">
           <Button
             variant="secondary"
-            className="min-h-[38px]"
+            className="min-h-[44px] rounded-[4px]"
             onClick={() => navigate('/student/assignments')}
           >
             返回作业列表
           </Button>
           <Button
-            variant="primary"
-            className="min-h-[38px]"
+            variant="brand"
+            className="min-h-[44px] rounded-[4px]"
             onClick={() => void detailQuery.refetch()}
           >
             重试
@@ -529,9 +634,101 @@ export function StudentAssignmentDetailPage() {
 
   const isResubmitMode = Boolean(detail.submission && detail.submission.revision >= 1);
   const showUploadForm = detail.canSubmit && (!isResubmitMode || resubmitExpanded);
+  const hasStageOneBar = showUploadForm && draftFiles.length > 0;
+  const hasAssignmentSpec = Boolean(detail.description || detail.attachments.length > 0);
+
+  const renderAssignmentSpecBlock = () => (
+    <div className="space-y-3.5">
+      {detail.description && (
+        <div>
+          <p className="text-[11px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
+            作业要求
+          </p>
+          <p className="mt-1 whitespace-pre-wrap text-[15px] leading-relaxed text-[var(--ink-primary)]">
+            {detail.description}
+          </p>
+        </div>
+      )}
+
+      {detail.attachments.length > 0 && (
+        <div>
+          <p className="mb-2 text-[11px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
+            老师附件（{detail.attachments.length}）
+          </p>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            {detail.attachments.map((att) => {
+              const url = studentApi.assignmentAttachmentUrl(detail.id, att.index);
+              const isImage = att.mime.startsWith('image/');
+              if (isImage) {
+                const imgIdx = attachmentImageItems.findIndex((x) => x.url === url);
+                return (
+                  <button
+                    key={att.index}
+                    type="button"
+                    aria-label={`放大查看附件：${att.name}`}
+                    onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
+                    className="group block overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] text-left transition-colors hover:border-[#16324F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] cursor-zoom-in"
+                  >
+                    <div className="aspect-[4/3] w-full overflow-hidden bg-[#F7F9FC] p-1">
+                      <SafeImage
+                        src={url}
+                        alt={att.name}
+                        compact
+                        fallbackLabel="附件加载失败"
+                        fallbackClassName="h-full w-full rounded-none border-0"
+                        className="h-full w-full object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                      />
+                    </div>
+                    <div className="border-t border-[var(--border-default)] px-2.5 py-1.5">
+                      <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]">
+                        {att.name}
+                      </p>
+                      <p className="font-mono-data tabular-nums text-[10px] text-[var(--ink-muted)]">
+                        {formatFileSize(att.bytes)} · 点击放大
+                      </p>
+                    </div>
+                  </button>
+                );
+              }
+              return (
+                <a
+                  key={att.index}
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-[48px] items-center gap-2.5 rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] p-3 transition-colors hover:border-[#16324F] hover:bg-[#F7F9FC]"
+                >
+                  <FileText className="h-5 w-5 shrink-0 text-[#16324F]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
+                      {att.name}
+                    </p>
+                    <p className="font-mono-data tabular-nums text-[10px] text-[var(--ink-muted)]">
+                      {formatFileSize(att.bytes)}
+                    </p>
+                  </div>
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                </a>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const correctionQueueHref =
+    correctionPlan.queueIds.length > 0
+      ? `/student/mistakes?assignmentId=${encodeURIComponent(detail.id)}&queue=${encodeURIComponent(correctionPlan.queueIds.join(','))}`
+      : `/student/mistakes?assignmentId=${encodeURIComponent(detail.id)}`;
 
   return (
-    <div className="mx-auto w-full max-w-4xl space-y-3">
+    <div
+      className={cn(
+        'mx-auto w-full max-w-4xl space-y-3',
+        hasStageOneBar && !isStageBarRetreated && 'pb-24 md:pb-4',
+      )}
+    >
       {/* 桌面 / 平板顶部轻返回条 */}
       <div className="no-print hidden md:flex md:items-center md:justify-between">
         <Link
@@ -542,19 +739,19 @@ export function StudentAssignmentDetailPage() {
               setPendingUploadLeaveTo('/student/assignments');
             }
           }}
-          className="inline-flex min-h-[32px] items-center gap-1.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+          className="inline-flex min-h-[36px] items-center gap-1.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           返回我的作业
         </Link>
       </div>
 
-      {/* 单张纯白作业书页 / 印刷校样红笔批阅单（#FFFFFF，1px 细线分段，零框套框） */}
+      {/* 单张冷瓷纯白作业书页 / 印刷校样红笔批阅单（#FFFFFF，微圆角封顶 6px） */}
       <article
         data-slot={isReturnedWithFeedback ? 'returned-proof-sheet' : 'assignment-workbook-sheet'}
-        className="rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-5 py-6 shadow-[0_1px_0_rgba(17,22,31,0.02),0_16px_40px_-34px_rgba(17,22,31,0.38)] sm:px-9 sm:py-8"
+        className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-4 py-5 shadow-[0_1px_0_rgba(17,22,31,0.02),0_16px_40px_-34px_rgba(17,22,31,0.34)] sm:px-9 sm:py-8"
       >
-        {/* ==================== 纸眉：作业标题与校样朱砂落款总分 ==================== */}
+        {/* ==================== 纸眉：作业标题与深墨大号 + 克制朱砂双线落款总分 ==================== */}
         <header className="flex items-start justify-between gap-4 sm:gap-8">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[var(--ink-muted)]">
@@ -569,7 +766,7 @@ export function StudentAssignmentDetailPage() {
               {isLateSubmission && (
                 <span
                   data-slot="late-submission-badge"
-                  className="rounded-[2px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0 text-[11px] font-medium text-[var(--verdict-review)]"
+                  className="rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0 text-[11px] font-medium text-[var(--verdict-review)]"
                 >
                   迟交
                 </span>
@@ -577,19 +774,13 @@ export function StudentAssignmentDetailPage() {
               {detail.status === 'closed' && !isReturnedWithFeedback && <span>已截止关闭</span>}
             </div>
 
-            <h1 className="mt-1.5 font-editorial-serif text-xl font-semibold leading-snug text-[var(--ink-primary)] sm:text-[23px]">
+            <h1 className="mt-1.5 font-editorial-serif text-xl font-semibold leading-snug text-[var(--ink-primary)] sm:text-[24px]">
               {detail.title}
             </h1>
 
             {isReturnedWithFeedback && feedback ? (
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-muted)]">
                 {feedback.returnedAt && <span>发还于 {formatDateTime(feedback.returnedAt)}</span>}
-                <span>满分 {feedbackSummary.correct} 题</span>
-                {feedbackSummary.wrongOrPartial > 0 && (
-                  <span className="font-medium text-[var(--verdict-wrong)]">
-                    扣分/错题 {feedbackSummary.wrongOrPartial} 题
-                  </span>
-                )}
               </div>
             ) : (
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--ink-muted)]">
@@ -608,15 +799,15 @@ export function StudentAssignmentDetailPage() {
             )}
           </div>
 
-          {/* 印刷校样落款风格总分（Opus 01 .stamp，朱砂细双线点睛） */}
+          {/* #133 深墨大号 tabular-nums 总分 + 克制朱砂双线落款（不用刺眼大红字惩罚低分） */}
           {isReturnedWithFeedback && feedback && (
             <div data-slot="proof-score-stamp" className="shrink-0 text-right">
               <div className="flex items-baseline justify-end gap-1.5">
-                <span className="font-mono-data text-3xl font-semibold leading-none tracking-tight text-[var(--verdict-wrong)] sm:text-[40px]">
+                <span className="font-mono-data tabular-nums text-[32px] font-semibold leading-none tracking-tight text-[var(--ink-primary)] sm:text-[38px]">
                   {formatScore(feedback.totalScore)}
                 </span>
                 {feedback.maxScore !== null && (
-                  <span className="font-mono-data text-sm text-[var(--ink-muted)]">
+                  <span className="font-mono-data tabular-nums text-sm text-[var(--ink-muted)]">
                     {' / '}
                     {formatScore(feedback.maxScore)}
                   </span>
@@ -634,90 +825,16 @@ export function StudentAssignmentDetailPage() {
         </header>
 
         {/* 深墨主横线 */}
-        <div aria-hidden="true" className="mt-5 h-px bg-[var(--ink-primary)]/80" />
+        <div aria-hidden="true" className="mt-4 h-px bg-[var(--ink-primary)]/80" />
 
-        {/* 老师作业说明与附件（直印纸面，1px 分隔） */}
-        {(detail.description || detail.attachments.length > 0) && (
-          <section className="space-y-3.5 border-b border-[var(--border-default)] py-4">
-            {detail.description && (
-              <div>
-                <p className="text-[11px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
-                  作业要求
-                </p>
-                <p className="mt-1 whitespace-pre-wrap text-[13.5px] leading-relaxed text-[var(--ink-primary)]">
-                  {detail.description}
-                </p>
-              </div>
-            )}
-
-            {detail.attachments.length > 0 && (
-              <div>
-                <p className="mb-2 text-[11px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
-                  老师附件（{detail.attachments.length}）
-                </p>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                  {detail.attachments.map((att) => {
-                    const url = studentApi.assignmentAttachmentUrl(detail.id, att.index);
-                    const isImage = att.mime.startsWith('image/');
-                    if (isImage) {
-                      const imgIdx = attachmentImageItems.findIndex((x) => x.url === url);
-                      return (
-                        <button
-                          key={att.index}
-                          type="button"
-                          aria-label={`放大查看附件：${att.name}`}
-                          onClick={() => openLightbox(attachmentImageItems, Math.max(0, imgIdx))}
-                          className="group block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
-                        >
-                          <div className="aspect-[4/3] w-full overflow-hidden bg-[var(--bg-subtle)]">
-                            <SafeImage
-                              src={url}
-                              alt={att.name}
-                              compact
-                              fallbackLabel="附件加载失败"
-                              fallbackClassName="h-full w-full rounded-none border-0"
-                              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
-                            />
-                          </div>
-                          <div className="border-t border-[var(--border-default)] px-2.5 py-1.5">
-                            <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]">
-                              {att.name}
-                            </p>
-                            <p className="font-mono-data text-[10px] text-[var(--ink-muted)]">
-                              {formatFileSize(att.bytes)} · 点击放大
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    }
-                    return (
-                      <a
-                        key={att.index}
-                        href={url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex min-h-[48px] items-center gap-2.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)]"
-                      >
-                        <FileText className="h-5 w-5 shrink-0 text-[var(--brand)]" />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
-                            {att.name}
-                          </p>
-                          <p className="font-mono-data text-[10px] text-[var(--ink-muted)]">
-                            {formatFileSize(att.bytes)}
-                          </p>
-                        </div>
-                        <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
-                      </a>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+        {/* 未发还交卷态：老师作业说明与附件直接展开；已发还成绩单态下沉至次级工具栏避免抢占首屏 */}
+        {hasAssignmentSpec && !isReturnedWithFeedback && (
+          <section className="border-b border-[var(--border-default)] py-4">
+            {renderAssignmentSpecBlock()}
           </section>
         )}
 
-        {/* ==================== 状态分支 1：未提交 / 交卷与改交态 ==================== */}
+        {/* ==================== 状态分支 1：未提交 / 交卷与改交态（#132） ==================== */}
         {detail.canSubmit && (
           <div>
             {isResubmitMode && detail.submission && (
@@ -744,7 +861,7 @@ export function StudentAssignmentDetailPage() {
                       setResubmitExpanded((v) => !v);
                       setFormError(null);
                     }}
-                    className="min-h-[38px] rounded-[3px] sm:min-h-[32px]"
+                    className="min-h-[44px] sm:min-h-[34px] rounded-[4px]"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     {resubmitExpanded ? '收起改交表单' : '重新上传并改交'}
@@ -769,16 +886,16 @@ export function StudentAssignmentDetailPage() {
                           type="button"
                           aria-label={`放大查看已交答卷：${f.name}`}
                           onClick={() => openLightbox(submittedImageItems, Math.max(0, imgIdx))}
-                          className="group block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
+                          className="group block overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] text-left transition-colors hover:border-[#16324F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] cursor-zoom-in"
                         >
-                          <div className="aspect-[4/3] w-full bg-[var(--bg-subtle)]">
+                          <div className="aspect-[4/3] w-full bg-[#F7F9FC] p-1">
                             <SafeImage
                               src={url}
                               alt={f.name}
                               compact
                               fallbackLabel="原卷加载失败"
                               fallbackClassName="h-full w-full rounded-none border-0"
-                              className="h-full w-full object-cover"
+                              className="h-full w-full object-contain"
                             />
                           </div>
                           <span className="block w-full truncate border-t border-[var(--border-default)] px-2.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
@@ -793,9 +910,9 @@ export function StudentAssignmentDetailPage() {
                         href={url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="flex min-h-[44px] items-center gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--ink-primary)] hover:border-[var(--brand)]"
+                        className="flex min-h-[44px] items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] p-2.5 text-xs text-[var(--ink-primary)] hover:border-[#16324F]"
                       >
-                        <FileText className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+                        <FileText className="h-4 w-4 shrink-0 text-[#16324F]" />
                         <span className="truncate">{f.name}</span>
                       </a>
                     );
@@ -814,7 +931,7 @@ export function StudentAssignmentDetailPage() {
                         : '拍照交作业'}
                     </h2>
                     <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                      保持纸面平整、光线充足，支持连续拍摄多页或上传 PDF（最多 20 个文件）
+                      保持纸面平整、四角完整入镜，可连续拍摄多页或上传 PDF
                     </p>
                   </div>
 
@@ -857,41 +974,73 @@ export function StudentAssignmentDetailPage() {
                     }}
                   />
 
-                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                    <button
-                      type="button"
-                      disabled={isSubmitting || scanStatus.scanning}
-                      onClick={() => cameraInputRef.current?.click()}
-                      className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-3 py-3 text-[var(--brand-ink)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] disabled:opacity-50 cursor-pointer"
-                    >
-                      <Camera className="h-5 w-5 text-[var(--brand)]" />
-                      <span className="text-sm font-semibold">拍照上传</span>
-                      <span className="text-[11px] text-[var(--ink-secondary)]">调用后置相机</span>
-                    </button>
+                  {draftFiles.length === 0 ? (
+                    /* #132 阶段 0（0 个文件）：突出唯一普鲁士蓝主按钮「拍照添加答卷」 + 紧凑双次级按钮 + 1 行限额轻提示 */
+                    <div data-slot="submit-stage-zero" className="space-y-2.5">
+                      <button
+                        type="button"
+                        disabled={isSubmitting || scanStatus.scanning}
+                        onClick={() => cameraInputRef.current?.click()}
+                        className="flex min-h-[54px] w-full items-center justify-center gap-2.5 rounded-[4px] bg-[#16324F] px-4 py-3 text-[15px] font-semibold text-white transition-colors hover:bg-[#0F253B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F]/40 disabled:opacity-50 cursor-pointer"
+                      >
+                        <Camera className="h-5 w-5 shrink-0" />
+                        <span>拍照添加答卷</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      disabled={isSubmitting || scanStatus.scanning}
-                      onClick={() => albumInputRef.current?.click()}
-                      className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-3 text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer"
-                    >
-                      <ImagePlus className="h-5 w-5 text-[var(--ink-secondary)]" />
-                      <span className="text-sm font-semibold">相册选图</span>
-                      <span className="text-[11px] text-[var(--ink-muted)]">支持多选自动压缩</span>
-                    </button>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          disabled={isSubmitting || scanStatus.scanning}
+                          onClick={() => albumInputRef.current?.click()}
+                          className="flex min-h-[44px] items-center justify-center gap-2 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[#16324F] hover:bg-[#F7F9FC] disabled:opacity-50 cursor-pointer"
+                        >
+                          <ImagePlus className="h-4 w-4 shrink-0 text-[var(--ink-secondary)]" />
+                          <span>相册选图</span>
+                        </button>
 
-                    <button
-                      type="button"
-                      disabled={isSubmitting || scanStatus.scanning}
-                      onClick={() => pdfInputRef.current?.click()}
-                      className="col-span-2 flex min-h-[48px] items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-2.5 text-[var(--ink-primary)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 cursor-pointer sm:col-span-1 sm:min-h-[76px] sm:flex-col sm:gap-1 sm:py-3"
-                    >
-                      <FileText className="h-5 w-5 shrink-0 text-[var(--brand)]" />
-                      <span className="text-sm font-semibold">上传 PDF</span>
+                        <button
+                          type="button"
+                          disabled={isSubmitting || scanStatus.scanning}
+                          onClick={() => pdfInputRef.current?.click()}
+                          className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-2 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[#16324F] hover:bg-[#F7F9FC] disabled:opacity-50 cursor-pointer"
+                        >
+                          <FileText className="h-4 w-4 shrink-0 text-[#16324F]" />
+                          <span>上传 PDF</span>
+                          <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+                            单文件 ≤ 50 MB
+                          </span>
+                        </button>
+                      </div>
+
+                      <p className="text-[11.5px] leading-relaxed text-[var(--ink-muted)]">
+                        <span>{UPLOAD_LIMIT_HINT}</span>
+                        <span className="sm:hidden"> · 单文件 ≤ 50 MB</span>
+                      </p>
+                    </div>
+                  ) : (
+                    /* 阶段 1 顶部紧凑补传次级入口（主按钮与「+ 继续拍照」常驻底部阶段栏） */
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isSubmitting || scanStatus.scanning}
+                        onClick={() => albumInputRef.current?.click()}
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[#16324F] hover:bg-[#F7F9FC] disabled:opacity-50 cursor-pointer"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+                        <span>相册选图</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSubmitting || scanStatus.scanning}
+                        onClick={() => pdfInputRef.current?.click()}
+                        className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[#16324F] hover:bg-[#F7F9FC] disabled:opacity-50 cursor-pointer"
+                      >
+                        <FileText className="h-3.5 w-3.5 text-[#16324F]" />
+                        <span>上传 PDF</span>
+                      </button>
                       <span className="text-[11px] text-[var(--ink-muted)]">单文件 ≤ 50 MB</span>
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-[var(--ink-muted)]">{UPLOAD_LIMIT_HINT}</p>
+                    </div>
+                  )}
 
                   <StudentUploadThumbList
                     files={draftFiles}
@@ -920,26 +1069,112 @@ export function StudentAssignmentDetailPage() {
                     </div>
                   )}
 
-                  <div>
-                    <label
-                      htmlFor="student-submit-note"
-                      className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]"
+                  {/* #132 默认折叠的可选留言（无内容时单行收拢，草稿已有留言时默认展开） */}
+                  <div className="border-t border-[var(--border-default)] pt-2.5">
+                    {!isNoteVisible && (
+                      <button
+                        type="button"
+                        data-slot="expand-submit-note"
+                        aria-expanded={false}
+                        disabled={isSubmitting}
+                        onClick={() => {
+                          setNoteExpanded(true);
+                          requestAnimationFrame(() => {
+                            noteTextareaRef.current?.focus();
+                          });
+                        }}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] px-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[#16324F] disabled:opacity-50 cursor-pointer"
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5 text-[#16324F]" />
+                        <span>+ 给老师留言（选填）</span>
+                      </button>
+                    )}
+
+                    <div
+                      data-slot="submit-note-panel"
+                      className={
+                        isNoteVisible
+                          ? 'space-y-1.5'
+                          : 'sr-only h-0 overflow-hidden pointer-events-none'
+                      }
                     >
-                      给老师留言（选填）
-                    </label>
-                    <Textarea
-                      id="student-submit-note"
-                      rows={2}
-                      maxLength={1000}
-                      disabled={isSubmitting}
-                      value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      placeholder="例如：第 14 题的第二问写了两种解法，请老师指正"
-                      className="rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:text-sm"
-                    />
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="student-submit-note"
+                          className="block text-xs font-medium text-[var(--ink-secondary)]"
+                        >
+                          给老师留言（选填）
+                        </label>
+                        {isNoteVisible && !note.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNoteFocused(false);
+                              setNoteExpanded(false);
+                            }}
+                            className="inline-flex min-h-[32px] items-center px-1.5 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                          >
+                            收起
+                          </button>
+                        )}
+                      </div>
+                      <Textarea
+                        ref={noteTextareaRef}
+                        id="student-submit-note"
+                        rows={2}
+                        maxLength={1000}
+                        tabIndex={isNoteVisible ? 0 : -1}
+                        disabled={isSubmitting}
+                        value={note}
+                        onFocus={() => {
+                          setNoteExpanded(true);
+                          setNoteFocused(true);
+                        }}
+                        onBlur={() => setNoteFocused(false)}
+                        onChange={(e) => {
+                          setNote(e.target.value);
+                          if (e.target.value) setNoteExpanded(true);
+                        }}
+                        placeholder="例如：第 14 题的第二问写了两种解法，请老师指正"
+                        className="rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] text-[16px] sm:text-sm"
+                      />
+                    </div>
                   </div>
 
-                  <FormError>{formError}</FormError>
+                  {/* #132 冷瓷纸面可恢复错误卡：上传失败完整保图并支持一键重试 */}
+                  {formError &&
+                    (draftFiles.length > 0 ? (
+                      <div
+                        role="alert"
+                        data-slot="upload-recoverable-error"
+                        className="rounded-[6px] border border-[var(--verdict-wrong-border)] border-l-2 border-l-[var(--verdict-wrong)] bg-[#FFFFFF] p-3.5"
+                      >
+                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="space-y-1">
+                            <p className="text-xs font-semibold text-[var(--verdict-wrong)]">
+                              {formError}
+                            </p>
+                            <p className="text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                              已准备的文件（{fileSummary.text.replace(/^已备\s*/, '')}）
+                              {note.trim() ? '与留言草稿' : ''}均完整保留，无需重新选图。
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={isSubmitting || scanStatus.scanning}
+                            onClick={triggerValidatedSubmit}
+                            className="min-h-[44px] sm:min-h-[36px] shrink-0 rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs font-medium"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            一键重试提交
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <FormError>{formError}</FormError>
+                    ))}
 
                   <UploadProgressBanner
                     stage={uploadStage}
@@ -948,41 +1183,80 @@ export function StudentAssignmentDetailPage() {
                     onCancel={() => uploadAbortRef.current?.abort()}
                   />
 
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <Button
-                      type="submit"
-                      variant="brand"
-                      size="lg"
-                      loading={isSubmitting}
-                      disabled={isSubmitting || scanStatus.scanning}
-                      className="min-h-[44px] flex-1 rounded-[3px] text-sm font-semibold"
+                  {/* #132 阶段 1（>= 1 个文件）：吸附 StudentShell 底部导航上方的固定阶段行动栏，软键盘聚焦时自动退让 */}
+                  {draftFiles.length > 0 && (
+                    <div
+                      data-slot="student-submit-stage-bar"
+                      data-keyboard-retreated={isStageBarRetreated ? 'true' : 'false'}
+                      className={cn(
+                        'no-print transition-colors',
+                        isStageBarRetreated
+                          ? 'relative z-10 border-t border-[var(--border-default)] bg-[#FFFFFF] pt-3'
+                          : 'fixed inset-x-0 bottom-[calc(58px+env(safe-area-inset-bottom))] z-20 border-t border-[var(--border-default)] bg-[#FFFFFF]/96 px-3.5 py-2.5 shadow-[0_-8px_24px_-16px_rgba(17,22,31,0.18)] backdrop-blur-md md:sticky md:bottom-0 md:mx-0 md:px-0 md:py-3 md:shadow-none',
+                      )}
                     >
-                      <Upload className="h-4 w-4" />
-                      {scanStatus.scanning
-                        ? `扫描处理中 ${scanStatus.completed}/${scanStatus.total}`
-                        : uploadStage
-                          ? uploadStage.phase === 'preparing'
-                            ? '正在预处理文件…'
-                            : uploadStage.percent >= 100
-                              ? '文件已发送，正在保存…'
-                              : `正在上传 ${uploadStage.percent}%`
-                          : isResubmitMode
-                            ? `重新提交（第 ${(detail.submission?.revision ?? 0) + 1} 次）`
-                            : '提交作业'}
-                    </Button>
-                    {scanStatus.scanning && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="lg"
-                        disabled={isSubmitting}
-                        onClick={() => setRawSubmitConfirmMode('scanning')}
-                        className="min-h-[44px] shrink-0 rounded-[3px] text-xs font-medium"
-                      >
-                        改用原图提交
-                      </Button>
-                    )}
-                  </div>
+                      <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <p
+                            data-slot="stage-bar-file-summary"
+                            className="font-mono-data tabular-nums text-xs font-semibold text-[var(--ink-primary)]"
+                          >
+                            {fileSummary.text}
+                          </p>
+                          <p className="hidden text-[11px] text-[var(--ink-muted)] sm:block">
+                            按缩略图排列顺序提交
+                          </p>
+                        </div>
+
+                        <div className="flex flex-1 items-center justify-end gap-2 sm:flex-initial">
+                          <button
+                            type="button"
+                            disabled={isSubmitting || scanStatus.scanning}
+                            onClick={() => cameraInputRef.current?.click()}
+                            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[#16324F] hover:bg-[#F7F9FC] disabled:opacity-50 cursor-pointer"
+                          >
+                            <Plus className="h-3.5 w-3.5 text-[#16324F]" />
+                            <span>+ 继续拍照</span>
+                          </button>
+
+                          {scanStatus.scanning && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="lg"
+                              disabled={isSubmitting}
+                              onClick={() => setRawSubmitConfirmMode('scanning')}
+                              className="min-h-[44px] shrink-0 rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs font-medium"
+                            >
+                              改用原图提交
+                            </Button>
+                          )}
+
+                          <Button
+                            type="submit"
+                            variant="brand"
+                            size="lg"
+                            loading={isSubmitting}
+                            disabled={isSubmitting || scanStatus.scanning}
+                            className="min-h-[44px] flex-1 rounded-[4px] bg-[#16324F] px-4 text-sm font-semibold text-white hover:bg-[#0F253B] sm:flex-initial sm:min-w-[144px]"
+                          >
+                            <Upload className="h-4 w-4" />
+                            {scanStatus.scanning
+                              ? `扫描处理中 ${scanStatus.completed}/${scanStatus.total}`
+                              : uploadStage
+                                ? uploadStage.phase === 'preparing'
+                                  ? '正在预处理文件…'
+                                  : uploadStage.percent >= 100
+                                    ? '文件已发送，正在保存…'
+                                    : `正在上传 ${uploadStage.percent}%`
+                                : isResubmitMode
+                                  ? `重新提交（第 ${(detail.submission?.revision ?? 0) + 1} 次）`
+                                  : '提交作业'}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </form>
               </section>
             )}
@@ -1006,9 +1280,9 @@ export function StudentAssignmentDetailPage() {
               </div>
             ) : (
               <div className="space-y-5">
-                <div className="flex flex-wrap items-start justify-between gap-4 border-l-2 border-[var(--brand)] bg-[var(--brand-tint)]/55 px-4 py-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-l-2 border-[#16324F] bg-[#F7F9FC] px-4 py-3.5">
                   <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                    <Clock3 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--brand)]" />
+                    <Clock3 className="mt-0.5 h-4 w-4 shrink-0 text-[#16324F]" />
                     <div>
                       <p className="text-sm font-semibold text-[var(--brand-ink)]">
                         {detail.state === 'submitted'
@@ -1030,7 +1304,7 @@ export function StudentAssignmentDetailPage() {
                     size="sm"
                     disabled={detailQuery.isFetching}
                     onClick={() => void detailQuery.refetch()}
-                    className="min-h-[38px] shrink-0 rounded-[3px] sm:min-h-[32px]"
+                    className="min-h-[44px] sm:min-h-[34px] shrink-0 rounded-[4px]"
                   >
                     <RefreshCw
                       className={cn('h-3.5 w-3.5', detailQuery.isFetching && 'animate-spin')}
@@ -1063,16 +1337,16 @@ export function StudentAssignmentDetailPage() {
                               onClick={() =>
                                 openLightbox(submittedImageItems, Math.max(0, imgIdx))
                               }
-                              className="group block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-left transition-colors hover:border-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
+                              className="group block overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] text-left transition-colors hover:border-[#16324F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] cursor-zoom-in"
                             >
-                              <div className="aspect-[4/3] w-full bg-[var(--bg-subtle)]">
+                              <div className="aspect-[4/3] w-full bg-[#F7F9FC] p-1">
                                 <SafeImage
                                   src={url}
                                   alt={f.name}
                                   compact
                                   fallbackLabel="原卷加载失败"
                                   fallbackClassName="h-full w-full rounded-none border-0"
-                                  className="h-full w-full object-cover"
+                                  className="h-full w-full object-contain"
                                 />
                               </div>
                               <span className="block w-full truncate border-t border-[var(--border-default)] px-2.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
@@ -1087,9 +1361,9 @@ export function StudentAssignmentDetailPage() {
                             href={url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="flex min-h-[44px] items-center gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--ink-primary)] hover:border-[var(--brand)]"
+                            className="flex min-h-[44px] items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] p-2.5 text-xs text-[var(--ink-primary)] hover:border-[#16324F]"
                           >
-                            <FileText className="h-4 w-4 shrink-0 text-[var(--brand)]" />
+                            <FileText className="h-4 w-4 shrink-0 text-[#16324F]" />
                             <span className="truncate">{f.name}</span>
                           </a>
                         );
@@ -1102,33 +1376,166 @@ export function StudentAssignmentDetailPage() {
           </section>
         )}
 
-        {/* ==================== 状态分支 3：已发还红笔批阅单态（Opus 01 校样美学） ==================== */}
+        {/* ==================== 状态分支 3：已发还成绩单（#133 聚焦失分理解与本次订正） ==================== */}
         {detail.state === 'returned' && feedback && (
           <div>
-            {/* 老师寄语 + 红笔批注 PDF 下载与原卷对照工具栏 */}
-            <section className="space-y-4 border-b border-[var(--border-default)] py-4">
+            {/* 首屏 3 秒读懂区：老师寄语 + 失分概览 + 唯一主行动「开始本次订正」 + showAnswers=false 温和锁态 */}
+            <section className="space-y-3.5 border-b border-[var(--border-default)] py-4">
               {feedback.teacherNote && (
                 <div className="border-l-2 border-[var(--verdict-wrong)]/60 pl-3.5">
                   <p className="text-[11px] font-medium tracking-[0.12em] text-[var(--ink-muted)]">
                     老师寄语
                   </p>
-                  <p className="mt-1 whitespace-pre-wrap font-editorial-serif text-[14.5px] leading-[1.8] text-[var(--ink-primary)]">
+                  <p className="mt-1 whitespace-pre-wrap font-editorial-serif text-[16px] leading-[1.75] text-[var(--ink-primary)]">
                     {feedback.teacherNote}
                   </p>
                 </div>
               )}
 
-              <div className="no-print flex flex-wrap items-center justify-between gap-2.5">
+              {/* 失分概览条 + 唯一普鲁士蓝主行动 */}
+              {feedbackSummary.wrongOrPartial > 0 ? (
+                <div
+                  data-slot="scorecard-loss-overview"
+                  className="flex flex-col gap-3 rounded-[6px] border border-[var(--border-default)] bg-[#F7F9FC] p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-4"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-[13.5px] leading-relaxed text-[var(--ink-primary)] tabular-nums">
+                      <span>共 {feedbackSummary.total} 题 · </span>
+                      <span>满分 {feedbackSummary.correct} 题 · </span>
+                      <strong className="font-semibold text-[var(--verdict-wrong)]">
+                        需理解与订正 {feedbackSummary.wrongOrPartial} 题：{correctionPlan.wrongQuestionNosLabel}
+                      </strong>
+                    </p>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      {correctionPlan.allCorrected
+                        ? '本次作业失分题均已提交订正，可随时回看解题思路'
+                        : '先看下方失分评语，再进入本次专属错题队列逐题完成重做'}
+                    </p>
+                  </div>
+
+                  <Link
+                    data-slot="start-assignment-correction-cta"
+                    to={correctionQueueHref}
+                    className="no-print inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-[4px] bg-[#16324F] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0F253B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F]/40"
+                  >
+                    <BookMarked className="h-4 w-4" />
+                    <span>
+                      {correctionPlan.allCorrected
+                        ? '回顾本次订正'
+                        : `开始本次订正（${correctionPlan.pendingCount > 0 ? correctionPlan.pendingCount : feedbackSummary.wrongOrPartial} 题）`}
+                    </span>
+                  </Link>
+                </div>
+              ) : (
+                <div
+                  data-slot="full-marks-banner"
+                  className="flex items-center gap-2.5 rounded-[6px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-4 py-3 text-xs text-[var(--verdict-correct)]"
+                >
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span className="font-medium tabular-nums">
+                    共 {feedbackSummary.total} 题 · 全卷满分，本次作业无需订正
+                  </span>
+                </div>
+              )}
+
+              {/* #133 showAnswers=false 2px 普鲁士蓝左强调线温和锁态说明块 */}
+              {!feedback.showAnswers && (
+                <div
+                  data-slot="answers-locked-gentle-notice"
+                  className="flex items-start gap-2.5 rounded-r-[4px] border-l-2 border-[#16324F] bg-[#F7F9FC] px-3.5 py-2.5"
+                >
+                  <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#16324F]" />
+                  <div className="space-y-0.5 text-xs leading-relaxed">
+                    <p className="font-semibold text-[var(--brand-ink)]">
+                      本次作业暂未公开参考答案
+                    </p>
+                    <p className="text-[var(--ink-secondary)]">
+                      老师暂未公开标准解析，不影响先独立重做与获取分步启发。
+                    </p>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* 逐题批阅明细（默认聚焦失分题，满分题收拢在「查看全部（N 题）」次级切签） */}
+            <section className="pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
+                <h2 className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+                  逐题批阅明细
+                </h2>
+
+                <div
+                  role="group"
+                  aria-label="筛选题目反馈"
+                  className="no-print inline-flex items-center gap-3 text-xs"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={questionFilter === 'wrong'}
+                    onClick={() => setUserQuestionFilter('wrong')}
+                    className={cn(
+                      'inline-flex min-h-[44px] sm:min-h-[34px] items-center border-b-2 py-1.5 font-medium tabular-nums transition-colors cursor-pointer',
+                      questionFilter === 'wrong'
+                        ? 'border-[var(--verdict-wrong)] text-[var(--verdict-wrong)] font-semibold'
+                        : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
+                    )}
+                  >
+                    仅错题与扣分 ({feedbackSummary.wrongOrPartial})
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={questionFilter === 'all'}
+                    onClick={() => setUserQuestionFilter('all')}
+                    className={cn(
+                      'inline-flex min-h-[44px] sm:min-h-[34px] items-center border-b-2 py-1.5 font-medium tabular-nums transition-colors cursor-pointer',
+                      questionFilter === 'all'
+                        ? 'border-[#16324F] text-[var(--brand-ink)] font-semibold'
+                        : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
+                    )}
+                  >
+                    查看全部（{feedbackSummary.total} 题）
+                  </button>
+                </div>
+              </div>
+
+              <ContentSoftSwap swapKey={questionFilter}>
+                {visibleResults.length === 0 ? (
+                  <div className="border-t border-[var(--border-default)] py-10 text-center">
+                    <CheckCircle2 className="mx-auto h-6 w-6 text-[var(--verdict-correct)]" />
+                    <p className="mt-2 font-editorial-serif text-sm font-medium text-[var(--ink-primary)]">
+                      本次作业全部满分，没有错题或扣分项
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
+                    {visibleResults.map((item) => (
+                      <FeedbackQuestionProofRow
+                        key={item.id}
+                        item={item}
+                        showAnswers={feedback.showAnswers}
+                      />
+                    ))}
+                  </div>
+                )}
+              </ContentSoftSwap>
+            </section>
+
+            {/* #133 次级工具栏下沉：PDF 下载（严格保留 #136 简版/详细版口径）、原卷翻页对照与作业附件，均采用低对比 secondary */}
+            <section
+              data-slot="scorecard-secondary-tools"
+              className="no-print mt-5 space-y-3.5 border-t border-[var(--border-default)] pt-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   {feedback.showAnswers ? (
                     <>
                       <Button
-                        variant="primary"
+                        variant="secondary"
                         size="md"
                         loading={pdfDownloading === 'compact'}
                         disabled={pdfDownloading !== null}
                         onClick={() => void handleDownloadPdf('compact')}
-                        className="min-h-[44px] rounded-[3px] text-xs sm:min-h-[36px]"
+                        className="min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs sm:min-h-[38px]"
                       >
                         <Download className="h-3.5 w-3.5" />
                         下载简版成绩单
@@ -1140,24 +1547,25 @@ export function StudentAssignmentDetailPage() {
                         disabled={pdfDownloading !== null}
                         onClick={() => void handleDownloadPdf('detailed')}
                         title="下载附带参考答案与逐题讲评的详细红笔批注 PDF"
-                        className="min-h-[44px] rounded-[3px] px-3 text-xs sm:min-h-[36px]"
+                        className="min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs sm:min-h-[38px]"
                       >
                         下载详细含讲评版 PDF
                       </Button>
                     </>
                   ) : (
                     <Button
-                      variant="primary"
+                      variant="secondary"
                       size="md"
                       loading={pdfDownloading === 'compact'}
                       disabled={pdfDownloading !== null}
                       onClick={() => void handleDownloadPdf('compact')}
-                      className="h-auto min-h-[44px] max-w-full rounded-[3px] py-2 text-left text-xs leading-snug whitespace-normal sm:min-h-[36px]"
+                      className="h-auto min-h-[44px] max-w-full rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-3 py-2 text-left text-xs leading-snug whitespace-normal sm:min-h-[38px]"
                     >
                       <Download className="h-3.5 w-3.5 shrink-0" />
                       <span>下载简版成绩单（仅含题号、得分与判定，教师未开放详细答案解析）</span>
                     </Button>
                   )}
+
                   {feedback.pageCount > 0 && (
                     <Button
                       ref={paperViewerTriggerRef}
@@ -1166,7 +1574,7 @@ export function StudentAssignmentDetailPage() {
                       size="md"
                       aria-expanded={paperViewerOpen}
                       onClick={() => setPaperViewerOpen((v) => !v)}
-                      className="min-h-[44px] rounded-[3px] px-3 text-xs sm:min-h-[36px]"
+                      className="min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs sm:min-h-[38px]"
                     >
                       {paperViewerOpen ? (
                         <ChevronUp className="h-3.5 w-3.5" />
@@ -1176,19 +1584,42 @@ export function StudentAssignmentDetailPage() {
                       原卷翻页对照（{feedback.pageCount} 页）
                     </Button>
                   )}
+
+                  {hasAssignmentSpec && (
+                    <Button
+                      ref={returnedSpecTriggerRef}
+                      type="button"
+                      variant="secondary"
+                      size="md"
+                      aria-expanded={returnedSpecOpen}
+                      onClick={() => setReturnedSpecOpen((v) => !v)}
+                      className="min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs sm:min-h-[38px]"
+                    >
+                      <Paperclip className="h-3.5 w-3.5" />
+                      作业要求与附件
+                    </Button>
+                  )}
                 </div>
 
                 <Link
                   to="/student/mistakes"
-                  className="inline-flex min-h-[38px] items-center gap-1.5 py-1.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:underline"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 py-1.5 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:underline sm:min-h-[38px]"
                 >
-                  <BookMarked className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  <span>查看我的错题</span>
+                  <BookMarked className="h-3.5 w-3.5 text-[#16324F]" />
+                  <span>查看全部错题本</span>
                   <span aria-hidden="true">→</span>
                 </Link>
               </div>
 
-              {/* 内联展开原卷翻页对照（不另起嵌套卡片） */}
+              {hasAssignmentSpec && (
+                <CollapseMotion open={returnedSpecOpen} triggerRef={returnedSpecTriggerRef}>
+                  <div className="border-t border-[var(--border-default)] pt-4">
+                    {renderAssignmentSpecBlock()}
+                  </div>
+                </CollapseMotion>
+              )}
+
+              {/* 内联展开原卷翻页对照 */}
               <CollapseMotion open={paperViewerOpen && feedback.pageCount > 0} triggerRef={paperViewerTriggerRef}>
                 <div className="border-t border-[var(--border-default)] pt-4">
                   <div className="flex items-center justify-between gap-2 pb-3">
@@ -1197,12 +1628,12 @@ export function StudentAssignmentDetailPage() {
                       size="sm"
                       disabled={currentPage <= 1}
                       onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                      className="min-h-[38px] rounded-[3px] sm:min-h-[32px]"
+                      className="min-h-[44px] sm:min-h-[34px] rounded-[4px]"
                     >
                       <ChevronLeft className="h-3.5 w-3.5" />
                       上一页
                     </Button>
-                    <span className="font-mono-data text-xs text-[var(--ink-secondary)]">
+                    <span className="font-mono-data tabular-nums text-xs text-[var(--ink-secondary)]">
                       答卷原卷 · 第 {currentPage} / {feedback.pageCount} 页
                     </span>
                     <Button
@@ -1210,7 +1641,7 @@ export function StudentAssignmentDetailPage() {
                       size="sm"
                       disabled={currentPage >= feedback.pageCount}
                       onClick={() => setCurrentPage((p) => Math.min(feedback.pageCount, p + 1))}
-                      className="min-h-[38px] rounded-[3px] sm:min-h-[32px]"
+                      className="min-h-[44px] sm:min-h-[34px] rounded-[4px]"
                     >
                       下一页
                       <ChevronRight className="h-3.5 w-3.5" />
@@ -1230,7 +1661,7 @@ export function StudentAssignmentDetailPage() {
                       );
                       openLightbox(pages, currentPage - 1);
                     }}
-                    className="block w-full overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
+                    className="block w-full overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#F7F9FC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] cursor-zoom-in"
                   >
                     <SafeImage
                       src={studentApi.myAssignmentPageUrl(detail.id, currentPage, 'preview')}
@@ -1245,76 +1676,6 @@ export function StudentAssignmentDetailPage() {
                   </p>
                 </div>
               </CollapseMotion>
-            </section>
-
-            {/* 逐题批阅明细（彻底拆掉多层嵌套灰框，纯 1px 细横线编排） */}
-            <section className="pt-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <h2 className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
-                    逐题批阅明细
-                  </h2>
-                  {!feedback.showAnswers && (
-                    <span className="text-xs text-[var(--ink-muted)]">
-                      本次作业暂未公开参考答案
-                    </span>
-                  )}
-                </div>
-
-                <div
-                  role="group"
-                  aria-label="筛选题目反馈"
-                  className="no-print inline-flex items-center gap-3 text-xs"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={questionFilter === 'all'}
-                    onClick={() => setQuestionFilter('all')}
-                    className={cn(
-                      'inline-flex min-h-[38px] items-center border-b-2 py-1.5 font-medium transition-colors sm:min-h-[32px] cursor-pointer',
-                      questionFilter === 'all'
-                        ? 'border-[var(--brand)] text-[var(--brand-ink)] font-semibold'
-                        : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
-                    )}
-                  >
-                    全部 ({feedbackSummary.total})
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={questionFilter === 'wrong'}
-                    onClick={() => setQuestionFilter('wrong')}
-                    className={cn(
-                      'inline-flex min-h-[38px] items-center border-b-2 py-1.5 font-medium transition-colors sm:min-h-[32px] cursor-pointer',
-                      questionFilter === 'wrong'
-                        ? 'border-[var(--verdict-wrong)] text-[var(--verdict-wrong)] font-semibold'
-                        : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
-                    )}
-                  >
-                    仅错题与扣分 ({feedbackSummary.wrongOrPartial})
-                  </button>
-                </div>
-              </div>
-
-              <ContentSoftSwap swapKey={questionFilter}>
-              {visibleResults.length === 0 ? (
-                <div className="border-t border-[var(--border-default)] py-10 text-center">
-                  <CheckCircle2 className="mx-auto h-6 w-6 text-[var(--verdict-correct)]" />
-                  <p className="mt-2 font-editorial-serif text-sm font-medium text-[var(--ink-primary)]">
-                    本次作业全部满分，没有错题或扣分项
-                  </p>
-                </div>
-              ) : (
-                <div className="divide-y divide-[var(--border-default)] border-t border-[var(--border-default)]">
-                  {visibleResults.map((item) => (
-                    <FeedbackQuestionProofRow
-                      key={item.id}
-                      item={item}
-                      showAnswers={feedback.showAnswers}
-                    />
-                  ))}
-                </div>
-              )}
-              </ContentSoftSwap>
             </section>
           </div>
         )}
@@ -1415,10 +1776,10 @@ function FeedbackQuestionProofRow({
       {/* 顶行：题号 + 满分/错因标记 + 右对齐朱砂批阅得分（+6 / 0） */}
       <div className="flex items-baseline justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-          <span className="font-editorial-serif text-[15.5px] font-semibold text-[var(--ink-primary)]">
+          <span className="font-editorial-serif text-[16px] font-semibold text-[var(--ink-primary)]">
             第 {item.questionNo} 题
           </span>
-          <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+          <span className="font-mono-data tabular-nums text-xs text-[var(--ink-muted)]">
             （满分 {formatScore(item.maxScore)} 分）
           </span>
           {isWrongOrPartial ? (
@@ -1432,25 +1793,30 @@ function FeedbackQuestionProofRow({
 
         <div data-slot="question-score" className="shrink-0 text-right">
           {item.score === null ? (
-            <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+            <span className="font-mono-data tabular-nums text-xs text-[var(--ink-muted)]">
               — / {formatScore(item.maxScore)}
             </span>
           ) : item.score === 0 ? (
             <span className="inline-flex items-baseline gap-1">
-              <span className="font-mono-data border-b border-[var(--verdict-wrong)]/70 pb-0.5 text-base font-semibold text-[var(--verdict-wrong)]">
+              <span className="font-mono-data tabular-nums border-b border-[var(--verdict-wrong)]/70 pb-0.5 text-base font-semibold text-[var(--verdict-wrong)]">
                 0
               </span>
-              <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+              <span className="font-mono-data tabular-nums text-xs text-[var(--ink-muted)]">
                 {' / '}
                 {formatScore(item.maxScore)}
               </span>
             </span>
           ) : (
             <span className="inline-flex items-baseline gap-1">
-              <span className="font-mono-data text-base font-semibold text-[var(--verdict-wrong)]">
+              <span
+                className={cn(
+                  'font-mono-data tabular-nums text-base font-semibold',
+                  isWrongOrPartial ? 'text-[var(--verdict-wrong)]' : 'text-[var(--verdict-correct)]',
+                )}
+              >
                 +{formatScore(item.score)}
               </span>
-              <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+              <span className="font-mono-data tabular-nums text-xs text-[var(--ink-muted)]">
                 {' / '}
                 {formatScore(item.maxScore)}
               </span>
@@ -1459,14 +1825,14 @@ function FeedbackQuestionProofRow({
         </div>
       </div>
 
-      {/* 原题题干、矢量配图、智能选项与复合小问（直印纸面，数理图优先干净矢量） */}
+      {/* 原题题干、矢量配图、智能选项与复合小问（16px 舒适阅读正文） */}
       {(item.stemLatex || item.figureSvg || item.figureImageUrl || (enrichedItem.parts && enrichedItem.parts.length > 0)) && (
         <div className="mt-2.5">
           <CompositeQuestionView
             questionId={(item as { questionId?: string | null }).questionId ?? null}
             stemLatex={item.stemLatex}
-            stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]"
-            contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"
+            stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[16px] leading-[1.8] text-[var(--ink-primary)]"
+            contentClassName="font-editorial-serif text-[16px] leading-[1.8] text-[var(--ink-primary)]"
             figureSvg={item.figureSvg}
             figureImageUrl={item.figureImageUrl}
             figureKind={enrichedItem.figureKind}
@@ -1517,7 +1883,7 @@ function FeedbackQuestionProofRow({
                     </div>
                   )}
                 </div>
-                <span className="shrink-0 font-mono-data font-semibold text-[var(--ink-primary)]">
+                <span className="shrink-0 font-mono-data tabular-nums font-semibold text-[var(--ink-primary)]">
                   {formatScore(pr.score)} / {formatScore(pr.maxScore)}
                 </span>
               </li>
@@ -1539,7 +1905,7 @@ function FeedbackQuestionProofRow({
           {item.studentAnswerLatex && (
             <div>
               <p className="text-[11px] tracking-[0.1em] text-[var(--ink-muted)]">我的作答</p>
-              <div className="mt-0.5 max-w-full overflow-x-auto font-editorial-serif text-[14.5px] leading-[1.9] text-[var(--ink-primary)]">
+              <div className="mt-0.5 max-w-full overflow-x-auto font-editorial-serif text-[15px] leading-[1.85] text-[var(--ink-primary)]">
                 <MathText text={item.studentAnswerLatex} />
               </div>
             </div>
@@ -1554,10 +1920,10 @@ function FeedbackQuestionProofRow({
         </div>
       )}
 
-      {/* 批改评语（错题浅朱砂点破，满分安静行文，无边框灰盒） */}
+      {/* 批改评语（错题浅朱砂点破，满分安静行文） */}
       {item.comment &&
         (isWrongOrPartial ? (
-          <div className="mt-2.5 max-w-full overflow-x-auto rounded-[2px] bg-[var(--verdict-wrong-tint)] px-3.5 py-2 text-[13px] leading-[1.8] text-[var(--ink-primary)]">
+          <div className="mt-2.5 max-w-full overflow-x-auto rounded-[3px] bg-[var(--verdict-wrong-tint)] px-3.5 py-2 text-[14px] leading-[1.75] text-[var(--ink-primary)]">
             <span className="mr-2 font-medium text-[var(--verdict-wrong)]">批改评语</span>
             <MathText text={item.comment} />
           </div>
@@ -1568,7 +1934,7 @@ function FeedbackQuestionProofRow({
           </div>
         ))}
 
-      {/* 步骤采分明细（平面细线对齐，步骤批注同步支持 LaTeX 渲染） */}
+      {/* 步骤采分明细 */}
       {item.stepScores.length > 0 && (
         <ul className="mt-3 space-y-1 border-t border-dashed border-[var(--border-default)] pt-2.5 text-xs">
           {item.stepScores.map((st, idx) => {
@@ -1593,7 +1959,7 @@ function FeedbackQuestionProofRow({
                 </div>
                 <span
                   className={cn(
-                    'font-mono-data shrink-0',
+                    'font-mono-data tabular-nums shrink-0',
                     lostPoints
                       ? 'font-semibold text-[var(--verdict-wrong)]'
                       : 'text-[var(--ink-secondary)]',
@@ -1607,7 +1973,7 @@ function FeedbackQuestionProofRow({
         </ul>
       )}
 
-      {/* 底行：参考答案折叠（严格受 showAnswers 控制） + 错题联动入口「去错题本订正 →」 */}
+      {/* 底行：参考答案折叠（严格受 showAnswers 控制） + 单题错题联动入口 */}
       {(hasReferenceContent || isWrongOrPartial) && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 pt-1">
           {hasReferenceContent ? (
@@ -1616,7 +1982,7 @@ function FeedbackQuestionProofRow({
               type="button"
               aria-expanded={answerOpen}
               onClick={() => setAnswerOpen((v) => !v)}
-              className="inline-flex min-h-[38px] items-center gap-1 py-1.5 text-xs font-medium text-[var(--brand-ink)] hover:underline sm:min-h-[32px] cursor-pointer"
+              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1 py-1.5 text-xs font-medium text-[var(--brand-ink)] hover:underline cursor-pointer"
             >
               {answerOpen ? (
                 <ChevronUp className="h-3.5 w-3.5" />
@@ -1632,7 +1998,7 @@ function FeedbackQuestionProofRow({
           {isWrongOrPartial && (
             <Link
               to={`/student/mistakes?questionResultId=${encodeURIComponent(item.id)}`}
-              className="no-print inline-flex min-h-[38px] items-center gap-1 py-1.5 text-xs font-medium text-[var(--verdict-wrong)] transition-colors hover:text-[var(--brand-ink)] hover:underline sm:min-h-[32px]"
+              className="no-print inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1 py-1.5 text-xs font-medium text-[var(--verdict-wrong)] transition-colors hover:text-[var(--brand-ink)] hover:underline"
             >
               <span>去错题本订正</span>
               <span aria-hidden="true">→</span>
@@ -1642,7 +2008,7 @@ function FeedbackQuestionProofRow({
       )}
 
       <CollapseMotion open={hasReferenceContent && answerOpen} triggerRef={answerTriggerRef}>
-        <div className="mt-2.5 space-y-2 border-l-2 border-[var(--verdict-correct-border)] pl-3.5 text-[13.5px] leading-[1.85]">
+        <div className="mt-2.5 space-y-2 border-l-2 border-[var(--verdict-correct-border)] pl-3.5 text-[14.5px] leading-[1.85]">
           {item.answerLatex && (
             <div>
               <p className="text-[11px] font-medium tracking-[0.08em] text-[var(--verdict-correct)]">
@@ -1674,7 +2040,7 @@ function FeedbackQuestionProofRow({
                     <span className="min-w-0 max-w-full flex-1 overflow-x-auto">
                       <MathText text={rb.step} />
                     </span>
-                    <span className="font-mono-data shrink-0 font-medium">
+                    <span className="font-mono-data tabular-nums shrink-0 font-medium">
                       {formatScore(rb.points)} 分
                     </span>
                   </li>
