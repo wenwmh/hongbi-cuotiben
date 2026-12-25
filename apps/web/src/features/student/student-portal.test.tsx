@@ -521,15 +521,23 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     guestView.unmount();
   });
 
-  it('作业册单页列表：3 态细线筛选（待完成 / 待发还 / 已发还）、逾期提示、去交卷引导及无班内联进班', async () => {
+  it('作业册单页列表：多班筛选条、四层分桶（首屏主任务 / 可补交 / 近期反馈 / 历史折叠）及无班内联进班', async () => {
     const listView = renderAt('/student/assignments');
 
-    // 默认在「待完成」：展示待完成作业、去交卷引导及逾期朱砂文字提示
+    // 默认在「待交」四层首页：首屏主任务展示「去拍照交卷」，逾期开放补交展示「去交卷」，历史已发还默认归档折叠
     expect(await screen.findByText('二次函数专题练习（一）')).toBeInTheDocument();
     expect(screen.getByText('集合与逻辑课后巩固')).toBeInTheDocument();
-    expect(screen.getAllByText('去交卷').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByRole('link', { name: /去拍照交卷/ })).toHaveAttribute(
+      'href',
+      '/student/assignments/asgn-todo',
+    );
+    expect(screen.getByText('去交卷')).toBeInTheDocument();
     expect(screen.getByText(/已逾期/)).toBeInTheDocument();
-    expect(screen.queryByText('期中模拟卷（A 卷）')).toBeNull();
+    expect(screen.getByText('期中模拟卷（A 卷）')).not.toBeVisible();
+    // #129 常驻无条件查询班级列表以渲染顶部多班切换条
+    await waitFor(() => {
+      expect(mockStudentApi.listMyClasses).toHaveBeenCalledTimes(1);
+    });
 
     // 切到「待发还」
     fireEvent.click(screen.getByRole('button', { name: /待发还/ }));
@@ -537,17 +545,17 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(screen.getByText('批改中')).toBeInTheDocument();
     expect(screen.queryByText('二次函数专题练习（一）')).toBeNull();
 
-    // 切到「已发还」：展示朱砂落款风得分 88 / 100 与老师寄语
+    // 切到「已发还」：展示落款风得分 88 / 100 与老师寄语
     fireEvent.click(screen.getByRole('button', { name: /已发还/ }));
     expect(await screen.findByText('期中模拟卷（A 卷）')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="assignments-workbook-sheet"]')).not.toBeNull();
     expect(screen.getByText('88')).toBeInTheDocument();
     expect(screen.getByText('/ 100')).toBeInTheDocument();
     expect(screen.getByText(/第 14 题注意定义域讨论/)).toBeInTheDocument();
-    // 有作业时直接展示，不额外拉取班级列表
-    expect(mockStudentApi.listMyClasses).not.toHaveBeenCalled();
     listView.unmount();
 
     // 无任何班级时可在作业页就地输入 6 位班级码直接加入（并拦截不足 6 位的输入）
+    mockStudentApi.listMyClasses.mockClear();
     mockStudentApi.listMyClasses.mockResolvedValueOnce([]);
     mockStudentApi.listMyAssignments.mockResolvedValueOnce([]);
     mockStudentApi.joinClass.mockResolvedValueOnce({
@@ -570,15 +578,21 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     });
   });
 
-  it('学生作业有内容时直接保持列表可见可点且跳过班级请求，空目录班级迟到时只展示班级同步态', async () => {
+  it('学生作业有内容时即使班级查询未返回也直接保持列表可见可点，空目录班级迟到时只展示班级同步态', async () => {
+    let resolvePendingClasses!: (classes: StudentClassView[]) => void;
     mockStudentApi.listMyAssignments.mockResolvedValueOnce([sampleAssignments[0]]);
+    mockStudentApi.listMyClasses.mockImplementationOnce(
+      () => new Promise((resolve) => { resolvePendingClasses = resolve; }),
+    );
 
     const view = renderAt('/student/assignments');
-    const assignment = await screen.findByRole('link', { name: /二次函数专题练习（一）/ });
-    expect(assignment).toHaveAttribute('href', '/student/assignments/asgn-todo');
+    const cta = await screen.findByRole('link', { name: /去拍照交卷/ });
+    expect(cta).toHaveAttribute('href', '/student/assignments/asgn-todo');
+    expect(screen.getByText('二次函数专题练习（一）')).toBeInTheDocument();
     expect(screen.queryByPlaceholderText('输入 6 位数字班级码')).toBeNull();
     expect(screen.queryByText('正在同步班级信息…')).toBeNull();
-    expect(mockStudentApi.listMyClasses).not.toHaveBeenCalled();
+    expect(mockStudentApi.listMyClasses).toHaveBeenCalledTimes(1);
+    await act(async () => resolvePendingClasses(sampleClasses));
     view.unmount();
 
     let resolveClasses!: (classes: StudentClassView[]) => void;
@@ -593,15 +607,18 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(await screen.findByPlaceholderText('输入 6 位数字班级码')).toBeInTheDocument();
   });
 
-  it('作业请求失败时计数保持未知，重试成功后保留筛选且只请求作业', async () => {
+  it('作业请求失败时计数保持未知，重试成功后保留筛选且不重复重拉已成功的班级查询', async () => {
     mockStudentApi.listMyAssignments.mockRejectedValueOnce(new ApiError(503, '作业暂不可用'));
     renderAt('/student/assignments');
     const retry = await screen.findByRole('button', { name: '重试作业列表' });
     expect(screen.getAllByText('—')).toHaveLength(3);
+    await waitFor(() => {
+      expect(mockStudentApi.listMyClasses).toHaveBeenCalledTimes(1);
+    });
     fireEvent.click(screen.getByRole('button', { name: /已发还/ }));
     fireEvent.click(retry);
     expect(await screen.findByText('期中模拟卷（A 卷）')).toBeInTheDocument();
-    expect(mockStudentApi.listMyClasses).not.toHaveBeenCalled();
+    expect(mockStudentApi.listMyClasses).toHaveBeenCalledTimes(1);
   });
 
   it('作业为空且班级信息缺失时暂缓入班与作业空态，单独重试后再判断', async () => {
@@ -700,11 +717,18 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(await screen.findByText('当前已交答卷（第 1 次提交）')).toBeInTheDocument();
     expect(screen.getByText('old-page.jpg')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '重新上传并改交' }));
+    expect(await screen.findByRole('button', { name: '拍照添加答卷' })).toBeInTheDocument();
+    const resubmitFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 'new-page.jpg', {
+      type: 'image/jpeg',
+    });
+    fireEvent.change(screen.getByLabelText('拍照上传文件选择'), {
+      target: { files: [resubmitFile] },
+    });
     expect(await screen.findByRole('button', { name: '重新提交（第 2 次）' })).toBeInTheDocument();
   });
 
-  it('已发还校样红笔批阅单：展示落款总分、逐题 +得分/0 分、PDF 下载、防泄题及「去错题本订正 →」深链直达', async () => {
-    // 1. showAnswers = false：禁止渲染参考答案折叠块，展示逐题朱砂得分与错题联动入口
+  it('已发还校样红笔批阅单：展示落款总分、默认聚焦失分题、逐题 +得分/0 分、PDF 下沉防泄题及「去错题本订正 →」深链直达', async () => {
+    // 1. showAnswers = false：禁止渲染参考答案折叠块，默认聚焦失分题，展示温和锁态与错题联动入口
     mockStudentApi.getMyAssignment.mockResolvedValueOnce(sampleReturnedDetail);
     mockStudentApi.downloadMyAssignmentPdf.mockResolvedValue(undefined);
 
@@ -712,14 +736,27 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(await hiddenView.findByText('批改成绩单')).toBeInTheDocument();
     expect(document.querySelector('[data-slot="proof-score-stamp"]')).not.toBeNull();
     expect(screen.getByText('88')).toBeInTheDocument();
-    const scoreSlots = Array.from(
+    // #133 有失分题时默认聚焦「仅错题与扣分」：满分第 1 题默认收拢，首屏立即展示第 14、18 题
+    expect(screen.queryByText('第 1 题')).toBeNull();
+    expect(screen.getByText('第 14 题')).toBeInTheDocument();
+    expect(screen.getByText('第 18 题')).toBeInTheDocument();
+    const initialScoreSlots = Array.from(
       document.querySelectorAll('[data-slot="question-score"]'),
     ).map((el) => el.textContent?.replace(/\s+/g, ' ').trim());
-    expect(scoreSlots).toEqual(['+10 / 10', '+4 / 10', '0 / 8']);
+    expect(initialScoreSlots).toEqual(['+4 / 10', '0 / 8']);
     expect(screen.getByText('本次作业暂未公开参考答案')).toBeInTheDocument();
+    expect(
+      screen.getByText('老师暂未公开标准解析，不影响先独立重做与获取分步启发。'),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '查看参考答案与解析' })).toBeNull();
 
-    // 筛选「仅错题与扣分」：满分第 1 题隐藏，扣分第 14 题与 0 分第 18 题保留
+    // 切到「查看全部（3 题）」可展开含满分第 1 题在内的全卷明细，再切回「仅错题与扣分」重新聚焦
+    fireEvent.click(screen.getByRole('button', { name: /查看全部（3 题）/ }));
+    const allScoreSlots = Array.from(
+      document.querySelectorAll('[data-slot="question-score"]'),
+    ).map((el) => el.textContent?.replace(/\s+/g, ' ').trim());
+    expect(allScoreSlots).toEqual(['+10 / 10', '+4 / 10', '0 / 8']);
+
     fireEvent.click(screen.getByRole('button', { name: /仅错题与扣分/ }));
     expect(screen.queryByText('第 1 题')).toBeNull();
     expect(screen.getByText('第 14 题')).toBeInTheDocument();
