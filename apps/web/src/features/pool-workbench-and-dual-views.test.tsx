@@ -1,3 +1,5 @@
+import { bumpSessionEpoch } from '@/lib/sessionChanges';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
@@ -801,7 +803,85 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     );
   });
 
-  it('重绘退出：试卷请求等待时可按 Esc 离开且不显示迟到错误', async () => {
+  it.each([1366, 1440, 1600])('校对台 %i px 自适应布局，窄轨展开并记住布局', async (width) => {
+    const original = window.matchMedia;
+    vi.stubGlobal('innerWidth', width);
+    vi.stubGlobal('matchMedia', (query: string) => ({ ...original(query), matches: query === '(min-width: 1024px)' }));
+    try {
+      renderWithProviders(
+        <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
+        ['/papers/paper-comp-1'],
+      );
+      await screen.findByRole('button', { name: '布置作业' });
+      if (width === 1600) {
+        expect(screen.queryByLabelText('题号速览')).toBeNull();
+        fireEvent.click(screen.getByText('专注两列'));
+      }
+      expect(screen.getByLabelText('题号速览')).toHaveClass('w-[48px]');
+      const outline = screen.getByLabelText('试卷题目树状大纲');
+      expect(outline).toHaveClass('hidden');
+      fireEvent.click(screen.getByLabelText('展开大纲'));
+      expect(outline).not.toHaveClass('hidden');
+      const summary = screen.getByText('实时预览与配图重绘');
+      expect(summary.parentElement).not.toHaveAttribute('open');
+      fireEvent.click(summary);
+      await waitFor(() => expect(summary.parentElement).toHaveAttribute('open'));
+      fireEvent.click(screen.getByText('展开大纲/预览四栏'));
+      expect(screen.queryByLabelText('题号速览')).toBeNull();
+      expect(localStorage.getItem('hb-paper-editor-layout')).toBe('full');
+    } finally {
+      vi.unstubAllGlobals();
+      useWorkbenchStore.setState({ paperLayout: undefined });
+      localStorage.removeItem('hb-paper-editor-layout');
+    }
+  });
+
+  it('后台配图跨题完成，只更新原题并提示', async () => {
+    let finish!: (value: PaperDetail['questions'][number]) => void;
+    mockApi.redrawPaperQuestionFigure.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    renderWithProviders(
+      <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
+      ['/papers/paper-comp-1'],
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /AI 矢量重绘/ }));
+    fireEvent.click(screen.getByRole('button', { name: /开始矢量重绘/ }));
+    fireEvent.click(screen.getByText('转入后台继续'));
+    expect(mockApi.redrawPaperQuestionFigure.mock.calls[0][3].signal.aborted).toBe(false);
+    expect(screen.getByText(/配图重绘中/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /第 2 题/ }));
+    const updated = structuredClone(sampleCompositePaperDetail);
+    updated.questions[0].figureSvg = redrawnSvg;
+    mockApi.getPaper.mockResolvedValue(updated);
+    await act(async () => finish(updated.questions[0]));
+    expect(await screen.findByText(/第 21 题 AI 矢量重绘完成/)).toBeInTheDocument();
+    expect(screen.queryByText(/配图重绘中/)).toBeNull();
+    expect(screen.getByLabelText(/SVG 矢量源码/)).not.toHaveValue(redrawnSvg);
+    fireEvent.click(screen.getByRole('button', { name: /^第 21 题/ }));
+    await waitFor(() => expect(screen.getByLabelText(/SVG 矢量源码/)).toHaveValue(redrawnSvg));
+  });
+
+  it.each(['切换账号', '离页'])('后台重绘在%s时中止，丢弃迟到结果', async (action) => {
+    let finish!: (value: PaperDetail['questions'][number]) => void;
+    mockApi.redrawPaperQuestionFigure.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const view = renderWithProviders(
+      <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
+      ['/papers/paper-comp-1'],
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /AI 矢量重绘/ }));
+    fireEvent.click(screen.getByRole('button', { name: /开始矢量重绘/ }));
+    fireEvent.click(screen.getByText('转入后台继续'));
+    if (action === '切换账号') act(() => { bumpSessionEpoch(); });
+    else view.unmount();
+    expect(mockApi.redrawPaperQuestionFigure.mock.calls[0][3].signal.aborted).toBe(true);
+    await act(async () => finish({ ...sampleCompositePaperDetail.questions[0], figureSvg: redrawnSvg }));
+    if (action === '切换账号') {
+      expect(screen.getByLabelText(/SVG 矢量源码/)).not.toHaveValue(redrawnSvg);
+      expect(screen.queryByText(/配图重绘中/)).toBeNull();
+    }
+    expect(mockApi.getPaper).toHaveBeenCalledOnce();
+  });
+
+  it('重绘退出：Esc 转入后台，失败提示不影响下一题', async () => {
     let fail!: (err: Error) => void;
     mockApi.redrawPaperQuestionFigure.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
     renderWithProviders(
@@ -813,15 +893,16 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     await waitFor(() => expect(mockApi.redrawPaperQuestionFigure).toHaveBeenCalledTimes(1));
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByLabelText(/微调说明/)).toBeNull());
-    expect(mockApi.redrawPaperQuestionFigure.mock.calls[0][3].signal.aborted).toBe(true);
+    expect(mockApi.redrawPaperQuestionFigure.mock.calls[0][3].signal.aborted).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: /第 2 题/ }));
     fireEvent.click(await screen.findByRole('button', { name: /AI 矢量重绘/ }));
     await act(async () => { fail(new Error('上一题错误')); });
     expect(screen.queryByText('上一题错误')).toBeNull();
+    expect(await screen.findByText(/后台配图重绘失败/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /开始矢量重绘/ })).toBeEnabled();
   });
 
-  it.each(['题池', '校题'])('重绘回焦：%s 等待可键盘退出，Esc 和成功都回原按钮', async (entry) => {
+  it.each(['题池', '校题'])('重绘回焦：%s 等待可中止，中止和成功都回原按钮', async (entry) => {
     const pool = entry === '题池';
     const redraw = pool ? mockApi.redrawPoolQuestionFigure : mockApi.redrawPaperQuestionFigure;
     redraw.mockReturnValueOnce(new Promise(() => {}))
@@ -840,7 +921,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       fireEvent.click(submit);
       if (stop) {
         expect(screen.getByRole('button', { name: /停止等待/ })).toHaveFocus();
-        fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.click(screen.getByRole('button', { name: /停止等待/ }));
       }
       await waitFor(() => expect(trigger).toHaveFocus());
     }

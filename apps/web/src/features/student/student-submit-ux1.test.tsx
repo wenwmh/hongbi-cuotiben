@@ -824,6 +824,70 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
     });
   });
 
+  it('交卷前直接读取题面快照，显示小问与选项，忽略意外返回的答案字段', async () => {
+    mockStudentApi.getMyAssignment.mockResolvedValue({
+      ...makeOpenDetail(),
+      questionSnapshot: [{
+        index: 0, orderIndex: 1, no: '7', stemLatex: '观察图形', optionsJson: ['A. 正方形', 'B. 长方形'],
+        answerLatex: '保密答案', figureImageUrl: '/api/student/assignments/a/snapshot-figures/0',
+        parts: [{
+          id: 'a', no: '(1)', stemLatex: '说明理由', analysisLatex: '保密解析',
+          figureImageUrl: '/api/student/assignments/a/snapshot-figures/0?partId=a',
+          structuredOptions: [{
+            key: 'A', text: '平行四边形', figureImageUrl: '/api/student/assignments/a/snapshot-figures/0?optionKey=A&partId=a',
+          }],
+        }],
+      }],
+    });
+    renderStudentRoute('/student/assignments/asgn-open-1');
+    const sheet = await screen.findByRole('region', { name: '在线题面' });
+    expect(sheet).toHaveTextContent('观察图形');
+    expect(sheet).toHaveTextContent('正方形');
+    expect(sheet).toHaveTextContent('说明理由');
+    expect(sheet).not.toHaveTextContent('保密');
+    expect(sheet).toHaveTextContent('平行四边形');
+    expect(Array.from(sheet.querySelectorAll('img'), (img) => img.getAttribute('src'))).toEqual([
+      '/api/student/assignments/a/snapshot-figures/0',
+      '/api/student/assignments/a/snapshot-figures/0?partId=a',
+      '/api/student/assignments/a/snapshot-figures/0?optionKey=A&partId=a',
+    ]);
+  });
+
+  it('未公开答案时匿名回顾、复制和打印共用公开字段，班级须主动选择', async () => {
+    const detail = make25QuestionScorecardDetail({ showAnswers: false });
+    Object.assign(detail.feedback!.results[17], {
+      answerLatex: '保密答案', analysisLatex: '保密解析', comment: '保密讲评', studentAnswerLatex: '保密作答',
+    });
+    mockStudentApi.getMyAssignment.mockResolvedValue({ ...detail, studentName: '保密姓名' });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {});
+    try {
+      renderStudentRoute('/student/assignments/asgn-score-25');
+      fireEvent.click(await screen.findByRole('button', { name: '生成 1 页学习回顾' }));
+      const modal = await screen.findByRole('dialog', { name: '1 页学习回顾' });
+      expect(modal).toHaveTextContent('本次需订正 2 题');
+      expect(modal).toHaveTextContent('分类讨论漏解');
+      expect(modal).not.toHaveTextContent(/保密|九（3）数学/);
+      fireEvent.click(screen.getByText('复制文字回顾'));
+      await screen.findByText('已复制文字回顾');
+      expect(writeText.mock.calls[0][0]).not.toMatch(/保密|九（3）数学/);
+      expect(writeText.mock.calls[0][0]).toContain('83 / 100');
+      fireEvent.click(screen.getByText('打印 / 存为 1 页 PDF'));
+      expect(print).toHaveBeenCalledOnce();
+      const printable = document.querySelector('.student-review-print')!;
+      expect(printable).not.toHaveTextContent(/保密|九（3）数学/);
+      expect(printable.querySelector('img')).toBeNull();
+      fireEvent.click(screen.getByRole('checkbox', { name: '显示班级名称' }));
+      expect(printable).toHaveTextContent(detail.className);
+    } finally {
+      print.mockRestore();
+      if (original) Object.defineProperty(navigator, 'clipboard', original);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   describe('#133 学生成绩单首页聚焦失分理解与开始本次订正（弱化 PDF，守住 #136/#110 红线）', () => {
     it('25 题仅错第 18、25 题时默认聚焦失分题、首屏唯一主 CTA 指向本作业错题队列、PDF 下沉次级且 showAnswers=false 温和锁态零泄密', async () => {
       mockStudentApi.getMyAssignment.mockResolvedValue(

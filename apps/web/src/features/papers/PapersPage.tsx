@@ -974,6 +974,16 @@ export function PapersPage() {
                           {p.status === 'done' && (
                             <Button
                               size="sm"
+                              variant="secondary"
+                              className="relative z-10 max-sm:min-h-[40px]"
+                              onClick={() => navigate(`/batches?create=assignment&paperId=${encodeURIComponent(p.id)}`)}
+                            >
+                              布置作业
+                            </Button>
+                          )}
+                          {p.status === 'done' && (
+                            <Button
+                              size="sm"
                               variant="ghost"
                               title="用此试卷发起阅卷"
                               className="relative z-10 max-sm:min-h-[40px]"
