@@ -59,10 +59,18 @@ type AssetPlan struct {
 	UniqueImageCount     int
 	UniqueSVGCount       int
 	FigureInstanceCount  int
+	MaxBytes             int64
 
 	usedPaths  map[string]struct{}
 	byDedupKey map[string]*PlannedAsset
 	statCache  map[string]*assetMeta
+}
+
+func (p *AssetPlan) maxBytes() int64 {
+	if p != nil && p.MaxBytes > 0 {
+		return p.MaxBytes
+	}
+	return MaxBundleBytes
 }
 
 type assetMeta struct {

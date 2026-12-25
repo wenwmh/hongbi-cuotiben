@@ -129,7 +129,7 @@ func (p *AssetPlan) registerRaster(
 			kind, ext = "raster_to_png", "png"
 		}
 	}
-	if p.TotalEstBytes+meta.info.Size >= MaxBundleBytes {
+	if p.TotalEstBytes+meta.info.Size >= p.maxBytes() {
 		return nil, ErrBundleBudgetExceeded
 	}
 	zipPath, err := p.allocatePath(SanitizeASCIIFigureSegment(label, "fig")+"_"+shortHash(k), ext)
@@ -184,7 +184,7 @@ func (p *AssetPlan) registerSVG(
 		kind, ext, mime, est = "svg_to_png", "png", "image/png", int64(len(pngBytes))
 		preRendered = pngBytes
 	}
-	if p.TotalEstBytes+est >= MaxBundleBytes {
+	if p.TotalEstBytes+est >= p.maxBytes() {
 		return nil, ErrBundleBudgetExceeded
 	}
 	zipPath, err := p.allocatePath(SanitizeASCIIFigureSegment(label, "fig")+"_"+h, ext)

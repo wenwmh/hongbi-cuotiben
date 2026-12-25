@@ -30,24 +30,30 @@ type Authenticator interface {
 
 // Deps configures the unified streaming export HTTP module.
 type Deps struct {
-	Pool       *pgxpool.Pool
-	Store      AssetStore
-	Transcoder Transcoder
-	Auth       Authenticator
-	Logger     *slog.Logger
-	NowFunc    func() time.Time
-	RateLimit  int
+	Pool                *pgxpool.Pool
+	Store               AssetStore
+	Transcoder          Transcoder
+	Auth                Authenticator
+	Logger              *slog.Logger
+	NowFunc             func() time.Time
+	RateLimit           int
+	SpoolDir            string
+	MaxBundleBytes      int64
+	MaxConcurrentSpools int
+	MaxSpoolTotalBytes  int64
 }
 
 // Handler serves all unified paper, worksheet, batch-mistake, and student-mistake export routes.
 type Handler struct {
-	queries    *sqlcgen.Queries
-	store      AssetStore
-	transcoder Transcoder
-	auth       Authenticator
-	logger     *slog.Logger
-	nowFn      func() time.Time
-	limiter    *exportWindowLimiter
+	queries        *sqlcgen.Queries
+	store          AssetStore
+	transcoder     Transcoder
+	auth           Authenticator
+	logger         *slog.Logger
+	nowFn          func() time.Time
+	limiter        *exportWindowLimiter
+	spool          *spoolManager
+	maxBundleBytes int64
 }
 
 // MountRoutes attaches all Milestone 1 Track C export routes onto r (expected to be the /api router).
@@ -68,14 +74,20 @@ func MountRoutes(r chi.Router, deps Deps) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	maxBundle := deps.MaxBundleBytes
+	if maxBundle <= 0 {
+		maxBundle = MaxBundleBytes
+	}
 	h := &Handler{
-		queries:    sqlcgen.New(deps.Pool),
-		store:      deps.Store,
-		transcoder: transcoder,
-		auth:       deps.Auth,
-		logger:     logger,
-		nowFn:      nowFn,
-		limiter:    newExportWindowLimiter(rate, time.Minute),
+		queries:        sqlcgen.New(deps.Pool),
+		store:          deps.Store,
+		transcoder:     transcoder,
+		auth:           deps.Auth,
+		logger:         logger,
+		nowFn:          nowFn,
+		limiter:        newExportWindowLimiter(rate, time.Minute),
+		spool:          newSpoolManager(deps.SpoolDir, maxBundle, deps.MaxConcurrentSpools, deps.MaxSpoolTotalBytes),
+		maxBundleBytes: maxBundle,
 	}
 
 	r.Get("/papers/{id}/export-preflight", h.wrap(h.handlePaperPreflight))
