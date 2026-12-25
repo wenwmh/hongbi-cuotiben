@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import {
@@ -14,20 +14,17 @@ import {
   ChevronUp,
   Clock,
   ImagePlus,
-  Lightbulb,
+  ListChecks,
   Search,
   Send,
+  SkipForward,
   Sparkles,
   Star,
   X,
 } from 'lucide-react';
 import type { StudentMistakeView } from '@hongbi/schema';
-import { api, ApiError } from '@/lib/api';
-import {
-  studentApi,
-  type EnrichedStudentMistakeView,
-  type StudentMistakeHintResponse,
-} from '@/lib/studentApi';
+import { api } from '@/lib/api';
+import { studentApi, type EnrichedStudentMistakeView } from '@/lib/studentApi';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import {
   prepareSingleQuestionPhoto,
@@ -47,6 +44,7 @@ import {
 } from '@/lib/mistakesApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Button, FormError, Input, Spinner, Textarea, cn } from '@/components/ui/primitives';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { ContentSoftSwap, TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
@@ -58,11 +56,22 @@ import {
   getStudentMistakeDraft,
   setStudentMistakeDraft,
 } from './studentDraftCache';
+import {
+  AI_PASS_DISCLAIMER,
+  buildAssignmentCorrectionQueue,
+  buildTodayReviewQueue,
+  deriveMistakeLearningState,
+  getMistakeLearningStateMeta,
+  isAssignmentCorrectionComplete,
+  isPendingReviewMistake,
+  MASTER_UNVERIFIED_CONFIRM_TEXT,
+  parseAssignmentQueueParams,
+  requiresMasteryConfirmation,
+  summarizeMistakeStates,
+} from './mistakeLearningState';
+import { StudentHintBottomSheet } from './StudentHintBottomSheet';
 
-type MistakeFilter = 'all' | 'uncorrected' | 'corrected' | 'favorite';
-
-const STUDENT_HINT_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
-const STUDENT_HINT_MAX_STEPS = 5;
+type MistakeFilter = 'all' | 'pending_review' | 'uncorrected' | 'mastered' | 'favorite';
 
 function parseMistakeTs(updatedAt?: string): number {
   if (!updatedAt) return 0;
@@ -111,8 +120,9 @@ function renderHighlighted(text: string, terms?: readonly string[]) {
 
 const FILTER_OPTIONS: Array<{ value: MistakeFilter; label: string }> = [
   { value: 'all', label: '全部' },
+  { value: 'pending_review', label: '待复习' },
   { value: 'uncorrected', label: '待订正' },
-  { value: 'corrected', label: '已订正' },
+  { value: 'mastered', label: '已掌握' },
   { value: 'favorite', label: '收藏' },
 ];
 
@@ -149,6 +159,19 @@ export function StudentMistakesPage() {
     title: string;
     verdictLabel: string;
   } | null>(null);
+
+  // 今日复习专注队列状态
+  const [todayFocusSession, setTodayFocusSession] = useState<{
+    ids: string[];
+    reasons: Record<string, string>;
+    index: number;
+    skippedIds: string[];
+  } | null>(null);
+
+  // 本次作业连续订正队列游标（与 URL ?assignmentId=&queue= 联动）
+  const [assignmentQueueIndex, setAssignmentQueueIndex] = useState(0);
+  const [assignmentSkippedIds, setAssignmentSkippedIds] = useState<string[]>([]);
+
   const imageSearchInputRef = useRef<HTMLInputElement>(null);
   const imageSearchAbortRef = useRef<AbortController | null>(null);
   const imageSearchGenRef = useRef(0);
@@ -178,8 +201,28 @@ export function StudentMistakesPage() {
     };
   }, []);
 
+  const assignmentQueueParam = useMemo(
+    () => parseAssignmentQueueParams(searchParams),
+    [searchParams],
+  );
+  const inAssignmentQueue = assignmentQueueParam.queueIds.length > 0;
+  const assignmentQueueSignature = `${assignmentQueueParam.assignmentId ?? ''}:${assignmentQueueParam.queueIds.join(',')}`;
+
   const deepLinkMistakeId = searchParams.get('id');
   const deepLinkQuestionResultId = searchParams.get('questionResultId');
+
+  useEffect(() => {
+    setAssignmentQueueIndex(0);
+    setAssignmentSkippedIds([]);
+    if (assignmentQueueParam.queueIds.length > 0) {
+      cancelInFlightImageSearch();
+      setTodayFocusSession(null);
+      setImageSearchState(null);
+      setFilter('all');
+      setSearchInput('');
+      setPinnedDetail(null);
+    }
+  }, [assignmentQueueSignature, assignmentQueueParam.queueIds.length]);
 
   const clearDeepLinkParams = () => {
     if (searchParams.has('id') || searchParams.has('questionResultId')) {
@@ -188,6 +231,17 @@ export function StudentMistakesPage() {
       next.delete('questionResultId');
       setSearchParams(next, { replace: true });
     }
+  };
+
+  const exitAssignmentQueue = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('assignmentId');
+    next.delete('queue');
+    setSearchParams(next, { replace: true });
+    setAssignmentQueueIndex(0);
+    setAssignmentSkippedIds([]);
+    setPinnedDetail(null);
+    setMobileDetailOpen(false);
   };
 
   const resetFocus = () => {
@@ -201,13 +255,15 @@ export function StudentMistakesPage() {
   };
 
   const queryParams = useMemo(() => {
+    if (inAssignmentQueue) {
+      return {};
+    }
     return {
       ...(filter === 'favorite' ? { favorite: true } : {}),
       ...(filter === 'uncorrected' ? { corrected: false } : {}),
-      ...(filter === 'corrected' ? { corrected: true } : {}),
       ...(searchInput.trim() ? { q: searchInput.trim() } : {}),
     };
-  }, [filter, searchInput]);
+  }, [filter, searchInput, inAssignmentQueue]);
 
   const mistakesQuery = useQuery({
     queryKey: ['student', 'mistakes', queryParams],
@@ -248,6 +304,7 @@ export function StudentMistakesPage() {
       ) {
         return;
       }
+      setTodayFocusSession(null);
       setImageSearchState(res);
       resetFocus();
       push(
@@ -275,9 +332,73 @@ export function StudentMistakesPage() {
     }
   };
 
-  const mistakes = imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
+  const rawMistakes =
+    !inAssignmentQueue && imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
+
+  const mistakes = useMemo(() => {
+    if (imageSearchState || inAssignmentQueue) return rawMistakes;
+    if (filter === 'pending_review') {
+      return rawMistakes.filter((m) => isPendingReviewMistake(m));
+    }
+    if (filter === 'mastered') {
+      return rawMistakes.filter((m) => deriveMistakeLearningState(m) === 'self_mastered');
+    }
+    return rawMistakes;
+  }, [rawMistakes, filter, imageSearchState, inAssignmentQueue]);
+
+  const stateSummary = useMemo(() => summarizeMistakeStates(rawMistakes), [rawMistakes]);
+  const todayReviewQueue = useMemo(() => buildTodayReviewQueue(rawMistakes), [rawMistakes]);
+
+  // 本次作业队列（按 URL queue 顺序排列）
+  const assignmentQueueMistakes = useMemo(
+    () =>
+      inAssignmentQueue
+        ? buildAssignmentCorrectionQueue(rawMistakes, assignmentQueueParam.queueIds)
+        : [],
+    [inAssignmentQueue, rawMistakes, assignmentQueueParam.queueIds],
+  );
+
+  // 今日复习专注队列实时映射（保留用户锁定顺序，同时同步最新状态）
+  const todaySessionMistakes = useMemo(() => {
+    if (!todayFocusSession) return [];
+    const byId = new Map<string, StudentMistakeView>();
+    for (const m of rawMistakes) byId.set(m.id, m);
+    if (pinnedDetail) {
+      const existing = byId.get(pinnedDetail.id);
+      if (!existing || !isMistakeSnapshotStale(pinnedDetail, existing)) {
+        byId.set(pinnedDetail.id, pinnedDetail);
+      }
+    }
+    return todayFocusSession.ids
+      .map((id) => byId.get(id))
+      .filter((item): item is StudentMistakeView => Boolean(item));
+  }, [todayFocusSession, rawMistakes, pinnedDetail]);
+
+  const resolveFreshSnapshot = (item: StudentMistakeView | null): StudentMistakeView | null => {
+    if (!item) return null;
+    if (pinnedDetail && pinnedDetail.id === item.id) {
+      return isMistakeSnapshotStale(pinnedDetail, item) ? item : pinnedDetail;
+    }
+    return item;
+  };
 
   const activeMistake = useMemo(() => {
+    if (inAssignmentQueue) {
+      if (assignmentQueueMistakes.length === 0) return null;
+      const safeIdx = Math.min(
+        Math.max(0, assignmentQueueIndex),
+        assignmentQueueMistakes.length - 1,
+      );
+      return resolveFreshSnapshot(assignmentQueueMistakes[safeIdx]);
+    }
+
+    if (todayFocusSession) {
+      if (todayFocusSession.index >= todaySessionMistakes.length) {
+        return null;
+      }
+      return resolveFreshSnapshot(todaySessionMistakes[todayFocusSession.index] ?? null);
+    }
+
     const deepMatchedId =
       (deepLinkMistakeId && mistakes.some((m) => m.id === deepLinkMistakeId)
         ? deepLinkMistakeId
@@ -299,7 +420,13 @@ export function StudentMistakesPage() {
       return pinnedDetail;
     }
     return listMatch ?? mistakes[0] ?? null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    inAssignmentQueue,
+    assignmentQueueMistakes,
+    assignmentQueueIndex,
+    todayFocusSession,
+    todaySessionMistakes,
     mistakes,
     selectedId,
     pinnedDetail,
@@ -309,8 +436,21 @@ export function StudentMistakesPage() {
 
   const activeIndex = useMemo(() => {
     if (!activeMistake) return -1;
+    if (inAssignmentQueue) {
+      return assignmentQueueMistakes.findIndex((m) => m.id === activeMistake.id);
+    }
+    if (todayFocusSession) {
+      return todaySessionMistakes.findIndex((m) => m.id === activeMistake.id);
+    }
     return mistakes.findIndex((m) => m.id === activeMistake.id);
-  }, [mistakes, activeMistake]);
+  }, [
+    activeMistake,
+    inAssignmentQueue,
+    assignmentQueueMistakes,
+    todayFocusSession,
+    todaySessionMistakes,
+    mistakes,
+  ]);
 
   activeMistakeIdRef.current = activeMistake?.id ?? null;
 
@@ -349,7 +489,7 @@ export function StudentMistakesPage() {
     const stillOnSameMistake = activeMistakeIdRef.current === updated.id;
     const currentSnapshot =
       (pinnedDetail?.id === updated.id ? pinnedDetail : null) ??
-      mistakes.find((m) => m.id === updated.id) ??
+      rawMistakes.find((m) => m.id === updated.id) ??
       null;
     const incomingStale = currentSnapshot ? isMistakeSnapshotStale(updated, currentSnapshot) : false;
 
@@ -410,8 +550,9 @@ export function StudentMistakesPage() {
     },
   });
 
-  // 一次性消费深链参数 ?id= / ?questionResultId=（未命中回退首题），消费后立即从 URL 清理以防后续刷新劫持焦点
+  // 一次性消费深链参数 ?id= / ?questionResultId=（仅在非本次作业队列模式时）
   useEffect(() => {
+    if (inAssignmentQueue) return;
     if (!deepLinkMistakeId && !deepLinkQuestionResultId) return;
     if (!imageSearchState && !mistakesQuery.isSuccess) return;
 
@@ -432,6 +573,7 @@ export function StudentMistakesPage() {
     next.delete('questionResultId');
     setSearchParams(next, { replace: true });
   }, [
+    inAssignmentQueue,
     deepLinkMistakeId,
     deepLinkQuestionResultId,
     mistakes,
@@ -492,20 +634,104 @@ export function StudentMistakesPage() {
     clearDeepLinkParams();
   };
 
-  const uncorrectedCount = useMemo(
-    () => mistakes.filter((m) => !m.corrected).length,
-    [mistakes],
-  );
+  const startTodayReviewQueue = () => {
+    if (todayReviewQueue.length === 0) return;
+    const reasons: Record<string, string> = {};
+    for (const item of todayReviewQueue) {
+      reasons[item.mistake.id] = item.reasonLabel;
+    }
+    setTodayFocusSession({
+      ids: todayReviewQueue.map((item) => item.mistake.id),
+      reasons,
+      index: 0,
+      skippedIds: [],
+    });
+    setPinnedDetail(null);
+    setMobileDetailOpen(true);
+  };
+
+  const exitTodayReviewQueue = () => {
+    setTodayFocusSession(null);
+    setPinnedDetail(null);
+    setMobileDetailOpen(false);
+  };
+
+  const advanceTodayReview = (skipCurrent: boolean) => {
+    setTodayFocusSession((prev) => {
+      if (!prev) return prev;
+      const currentId = prev.ids[prev.index];
+      const nextSkipped =
+        skipCurrent && currentId && !prev.skippedIds.includes(currentId)
+          ? [...prev.skippedIds, currentId]
+          : prev.skippedIds;
+      return {
+        ...prev,
+        index: prev.index + 1,
+        skippedIds: nextSkipped,
+      };
+    });
+    setPinnedDetail(null);
+  };
+
+  const reviewSkippedTodayItems = () => {
+    setTodayFocusSession((prev) => {
+      if (!prev || prev.skippedIds.length === 0) return prev;
+      return {
+        ...prev,
+        ids: [...prev.skippedIds],
+        index: 0,
+        skippedIds: [],
+      };
+    });
+    setPinnedDetail(null);
+  };
 
   const isLoading = mistakesQuery.isLoading || imageSearchPending;
+  const inFocusMode = inAssignmentQueue || todayFocusSession !== null;
+  const showTodayReviewCard =
+    !inFocusMode &&
+    !imageSearchState &&
+    filter === 'all' &&
+    !searchInput.trim() &&
+    !isLoading &&
+    !mistakesQuery.isError &&
+    rawMistakes.length > 0;
+
+  const todayBreakdownParts = useMemo(() => {
+    const parts: string[] = [];
+    if (stateSummary.needsRevisionCount > 0) {
+      parts.push(`${stateSummary.needsRevisionCount} 道仍需完善`);
+    }
+    if (stateSummary.unattemptedCount > 0) {
+      parts.push(`${stateSummary.unattemptedCount} 道未尝试`);
+    }
+    if (stateSummary.dueReviewCount > 0) {
+      parts.push(`${stateSummary.dueReviewCount} 道到期复盘`);
+    }
+    return parts;
+  }, [stateSummary]);
+
+  const assignmentCompletedCount = useMemo(
+    () => assignmentQueueMistakes.filter(isAssignmentCorrectionComplete).length,
+    [assignmentQueueMistakes],
+  );
+
+  const assignmentBackPath = assignmentQueueParam.assignmentId
+    ? `/student/assignments/${encodeURIComponent(assignmentQueueParam.assignmentId)}`
+    : '/student/assignments';
+
+  const todayTotal = todaySessionMistakes.length;
+  const todayDone = Boolean(todayFocusSession && todayFocusSession.index >= todayTotal);
+  const todayCurrentReason =
+    todayFocusSession && activeMistake ? todayFocusSession.reasons[activeMistake.id] : undefined;
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-4">
-      {/* 练习册题头（手机进入单页订正时退场让位于单页纸眉） */}
+      {/* 练习册题头（手机进入单页订正或专注队列时退场让位于单页纸眉/队列栏） */}
       <header
         className={cn(
           'flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-[var(--border-default)] pb-3',
-          mobileDetailOpen && 'hidden md:flex',
+          (mobileDetailOpen || inFocusMode) && 'hidden md:flex',
         )}
       >
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -518,439 +744,931 @@ export function StudentMistakesPage() {
         </div>
 
         {!isLoading && !mistakesQuery.isError && (
-          <p className="font-mono-data text-xs text-[var(--ink-secondary)]">
+          <p
+            data-slot="mistakes-header-summary"
+            className="font-mono-data text-xs text-[var(--ink-secondary)]"
+          >
             {imageSearchState ? (
               <>
-                同类检索 <strong className="font-semibold text-[var(--brand-ink)]">{mistakes.length}</strong> 题
+                同类检索{' '}
+                <strong className="font-semibold text-[var(--brand-ink)]">
+                  {mistakes.length}
+                </strong>{' '}
+                题
               </>
             ) : filter === 'all' && !searchInput.trim() ? (
               <>
-                共 <strong className="font-semibold text-[var(--ink-primary)]">{mistakes.length}</strong> 题
-                {' · '}
-                待订正 <strong className="font-semibold text-[var(--verdict-wrong)]">{uncorrectedCount}</strong>
+                共{' '}
+                <strong className="font-semibold text-[var(--ink-primary)]">
+                  {stateSummary.total}
+                </strong>{' '}
+                题{' · '}待复习 / 需完善{' '}
+                <strong
+                  data-slot="pending-review-count"
+                  className={cn(
+                    'font-semibold',
+                    stateSummary.pendingReviewCount > 0
+                      ? 'text-[var(--verdict-wrong)]'
+                      : 'text-[var(--verdict-correct)]',
+                  )}
+                >
+                  {stateSummary.pendingReviewCount}
+                </strong>
               </>
             ) : (
               <>
-                当前筛选 <strong className="font-semibold text-[var(--ink-primary)]">{mistakes.length}</strong> 题
+                当前筛选{' '}
+                <strong className="font-semibold text-[var(--ink-primary)]">
+                  {mistakes.length}
+                </strong>{' '}
+                题
               </>
             )}
           </p>
         )}
       </header>
 
-      {/* 主体：桌面/平板（>=768px）左活页索引 + 右纯白单页练习册；手机（<768px）1px 目录流与单页切换 */}
-      <div className="md:grid md:grid-cols-[288px_minmax(0,1fr)] md:items-start md:gap-6 lg:grid-cols-[312px_minmax(0,1fr)]">
-        {/* ==================== 左侧：活页夹索引目录栏 ==================== */}
-        <aside
-          aria-label="错题活页索引"
-          className={cn('min-w-0 space-y-3', mobileDetailOpen && 'hidden md:block')}
+      {/* 首屏轻量「今天建议复习 N 道」任务卡（冷瓷纯白 + 2px 普鲁士蓝左线 + 唯一普鲁士蓝 CTA；零打卡/排行榜施压） */}
+      {showTodayReviewCard && (
+        <section
+          aria-label="今日建议复习"
+          data-slot="today-review-card"
+          className={cn(
+            'rounded-[6px] border border-[var(--border-default)] border-l-2 border-l-[#16324F] bg-[#FFFFFF] px-4 py-3.5',
+            mobileDetailOpen && 'hidden md:block',
+          )}
         >
-          {/* 极简单一搜索框 + 拍照找同类题相机图标 */}
-          <div className="flex items-center gap-1.5">
-            <div className="relative min-w-0 flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
-              <Input
-                aria-label="搜索错题"
-                value={searchInput}
-                onChange={(e) => {
-                  cancelInFlightImageSearch();
-                  setSearchInput(e.target.value);
-                  setImageSearchState(null);
-                  resetFocus();
-                }}
-                placeholder="搜题号、知识点或公式…"
-                className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[var(--bg-surface)] pl-8 pr-9 max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-xs"
-              />
-              {searchInput && (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => {
-                    cancelInFlightImageSearch();
-                    setSearchInput('');
-                    setImageSearchState(null);
-                    resetFocus();
-                  }}
-                  className="absolute right-1 top-1/2 inline-flex min-h-[36px] min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:min-h-[28px] sm:min-w-[28px] cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            <input
-              ref={imageSearchInputRef}
-              type="file"
-              accept="image/*"
-              aria-label="拍照找同类错题文件选择"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void runImageSearch(file);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              aria-label="拍照找同类错题"
-              title="拍下题目照片，在错题本中找同类错题"
-              onClick={() => imageSearchInputRef.current?.click()}
-              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] cursor-pointer"
-            >
-              {imageSearchPending ? (
-                <Spinner className="h-3.5 w-3.5" />
-              ) : (
-                <Camera className="h-4 w-4" />
-              )}
-            </button>
-          </div>
-
-          {imageSearchPending && (
-            <div
-              role="status"
-              data-slot="image-search-pending-bar"
-              className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-2.5 py-2 text-xs text-[var(--brand-ink)]"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Spinner className="h-3.5 w-3.5" />
-                正在识别拍照题目…
-              </span>
-              <button
-                type="button"
-                onClick={cancelInFlightImageSearch}
-                className="shrink-0 rounded-[3px] border border-[var(--brand-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] hover:bg-[var(--bg-subtle)] cursor-pointer"
-              >
-                取消搜题
-              </button>
-            </div>
-          )}
-
-          {imageSearchState && (
-            <div className="flex items-start justify-between gap-2 border-l-2 border-[var(--brand)] bg-[var(--brand-tint)]/75 px-2.5 py-2 text-xs">
-              <div className="min-w-0 flex-1 leading-relaxed text-[var(--ink-primary)]">
-                <span className="font-medium text-[var(--brand-ink)]">拍照识别：</span>
-                <span>「{imageSearchState.extractedSummary}」</span>
-                <span className="font-mono-data ml-1 text-[11px] text-[var(--ink-secondary)]">
-                  · 命中 {imageSearchState.items.length} 道同类错题
-                </span>
+          {todayReviewQueue.length > 0 ? (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <ListChecks className="h-4 w-4 shrink-0 text-[#16324F]" />
+                  <h2 className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+                    今天建议复习 {todayReviewQueue.length} 道
+                  </h2>
+                </div>
+                <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  按「AI 复查仍需完善 → 未尝试 → 到期未掌握」排序
+                  {todayBreakdownParts.length > 0
+                    ? ` · ${todayBreakdownParts.join(' · ')}`
+                    : ''}
+                </p>
               </div>
-              <button
+              <Button
                 type="button"
-                aria-label="清除拍照找同类错题结果"
-                onClick={() => {
-                  cancelInFlightImageSearch();
-                  setImageSearchState(null);
-                  resetFocus();
-                }}
-                className="inline-flex min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                variant="brand"
+                onClick={startTodayReviewQueue}
+                className="min-h-[44px] w-full shrink-0 rounded-[4px] bg-[#16324F] px-4 text-xs font-semibold text-white hover:bg-[#0F253B] sm:w-auto"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
+                开始今日复习（{todayReviewQueue.length} 道）
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--verdict-correct)]" />
+                <p className="text-xs font-medium text-[var(--ink-primary)]">
+                  今天没有待复习错题，可随时在下方目录按需巩固。
+                </p>
+              </div>
+              <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                自评已掌握 {stateSummary.selfMasteredCount} / {stateSummary.total}
+              </span>
             </div>
           )}
+        </section>
+      )}
 
-          {/* 清爽 1px 细线切换栏：全部 / 待订正 / 已订正 / 收藏 */}
+      {/* ==================== 专注模式 A：本次作业连续订正队列（?assignmentId=...&queue=...） ==================== */}
+      {inAssignmentQueue ? (
+        <section
+          aria-label="本次作业订正队列"
+          data-slot="assignment-queue-view"
+          className="mx-auto w-full max-w-3xl space-y-3"
+        >
           <div
-            role="group"
-            aria-label="错题筛选"
-            className="flex items-center border-b border-[var(--border-default)]"
+            data-slot="assignment-queue-bar"
+            className="space-y-2.5 rounded-[6px] border border-[var(--border-default)] border-l-2 border-l-[#16324F] bg-[#FFFFFF] px-4 py-3"
           >
-            {FILTER_OPTIONS.map((opt) => {
-              const active = filter === opt.value && !imageSearchState;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    cancelInFlightImageSearch();
-                    setFilter(opt.value);
-                    setImageSearchState(null);
-                    resetFocus();
-                  }}
-                  className={cn(
-                    'relative inline-flex min-h-[42px] flex-1 items-center justify-center py-2 text-center text-xs font-medium transition-colors sm:min-h-[36px] cursor-pointer',
-                    active
-                      ? 'text-[var(--brand-ink)] font-semibold'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Link
+                to={assignmentBackPath}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[#F7F9FC] px-3 text-xs font-medium text-[var(--brand-ink)] transition-colors hover:border-[var(--border-strong)] sm:min-h-[34px]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                本次作业订正 · 返回成绩单
+              </Link>
+              <button
+                type="button"
+                onClick={exitAssignmentQueue}
+                className="inline-flex min-h-[44px] items-center rounded-[4px] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[#F7F9FC] hover:text-[var(--ink-primary)] sm:min-h-[34px] cursor-pointer"
+              >
+                查看全部错题
+              </button>
+            </div>
+
+            {assignmentQueueMistakes.length > 0 && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-mono-data font-semibold text-[var(--ink-primary)]">
+                    本次作业订正队列（
+                    {Math.min(assignmentQueueIndex + 1, assignmentQueueMistakes.length)} /{' '}
+                    {assignmentQueueMistakes.length}）
+                  </span>
+                  <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                    已处理 {assignmentCompletedCount} / {assignmentQueueMistakes.length} 题
+                  </span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label="本次作业订正队列进度"
+                  aria-valuemin={1}
+                  aria-valuemax={assignmentQueueMistakes.length}
+                  aria-valuenow={Math.min(
+                    assignmentQueueIndex + 1,
+                    assignmentQueueMistakes.length,
                   )}
+                  className="h-1.5 w-full overflow-hidden rounded-[3px] bg-[#F3F5F8]"
                 >
-                  <span>{opt.label}</span>
-                  {active && (
-                    <motion.span
-                      layoutId={reducedMotion ? undefined : 'student-mistakes-filter-indicator'}
-                      transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] bg-[var(--brand)]"
-                    />
-                  )}
-                </button>
-              );
-            })}
+                  <div
+                    className="h-full bg-[#16324F] transition-[width] duration-150"
+                    style={{
+                      width: `${Math.round(
+                        ((Math.min(assignmentQueueIndex + 1, assignmentQueueMistakes.length)) /
+                          assignmentQueueMistakes.length) *
+                          100,
+                      )}%`,
+                    }}
+                  />
+                </div>
+
+                {/* 队列内单题快速切换 + 下一题 / 跳过本题 */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {assignmentQueueMistakes.map((item, idx) => {
+                      const st = deriveMistakeLearningState(item);
+                      const active = idx === assignmentQueueIndex;
+                      const done = st === 'ai_passed' || st === 'self_mastered';
+                      const unchecked = st === 'submitted_unchecked';
+                      const skipped = !done && !unchecked && assignmentSkippedIds.includes(item.id);
+                      const label = item.source?.questionNo
+                        ? `第 ${item.source.questionNo} 题`
+                        : `第 ${idx + 1} 题`;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-current={active ? 'step' : undefined}
+                          onClick={() => {
+                            setAssignmentQueueIndex(idx);
+                            setPinnedDetail(null);
+                          }}
+                          className={cn(
+                            'inline-flex min-h-[34px] items-center gap-1 rounded-[3px] border px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                            'border-[var(--border-default)] bg-[#F7F9FC] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]',
+                            done && 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]',
+                            unchecked && getMistakeLearningStateMeta(st).badgeClass,
+                            active && 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]',
+                          )}
+                        >
+                          <span>{label}</span>
+                          {done && <CheckCircle2 className="h-3 w-3" />}
+                          {unchecked && <span>待 AI 复查</span>}
+                          {skipped && <span>已跳过</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={assignmentQueueIndex >= assignmentQueueMistakes.length - 1}
+                      onClick={() => {
+                        const cur = assignmentQueueMistakes[assignmentQueueIndex];
+                        if (cur && !assignmentSkippedIds.includes(cur.id)) {
+                          setAssignmentSkippedIds((prev) => [...prev, cur.id]);
+                        }
+                        setAssignmentQueueIndex((idx) =>
+                          Math.min(assignmentQueueMistakes.length - 1, idx + 1),
+                        );
+                        setPinnedDetail(null);
+                      }}
+                      className="min-h-[40px] rounded-[4px] px-2.5 text-xs sm:min-h-[34px]"
+                    >
+                      <SkipForward className="h-3.5 w-3.5" />
+                      跳过本题
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="brand"
+                      disabled={assignmentQueueIndex >= assignmentQueueMistakes.length - 1}
+                      onClick={() => {
+                        setAssignmentQueueIndex((idx) =>
+                          Math.min(assignmentQueueMistakes.length - 1, idx + 1),
+                        );
+                        setPinnedDetail(null);
+                      }}
+                      className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3 text-xs text-white hover:bg-[#0F253B]"
+                    >
+                      下一题
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
-          {/* 1px 细线目录列表（零卡片堆叠、零框套框） */}
-          <ContentSoftSwap swapKey={`${filter}:${imageSearchState ? 'img' : 'list'}`}>
           {isLoading ? (
-            <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-secondary)]">
+            <div className="flex items-center justify-center rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] py-12 text-xs text-[var(--ink-secondary)]">
               <Spinner className="mr-2 h-3.5 w-3.5" />
-              {imageSearchPending ? '正在识别题目并检索同类错题…' : '正在翻阅错题目录…'}
+              正在加载本次作业订正队列…
             </div>
-          ) : mistakesQuery.isError && !imageSearchState ? (
-            <div className="border-y border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-6 text-center">
+          ) : mistakesQuery.isError ? (
+            <div className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-4 py-8 text-center">
               <p className="text-xs text-[var(--verdict-wrong)]">
                 加载错题失败：{(mistakesQuery.error as Error).message}
               </p>
               <Button
                 variant="secondary"
                 size="sm"
-                className="mt-3 min-h-[36px]"
+                className="mt-3 min-h-[38px]"
                 onClick={() => void mistakesQuery.refetch()}
               >
                 重试
               </Button>
             </div>
-          ) : mistakes.length === 0 ? (
-            <div className="border-y border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-10 text-center">
+          ) : activeMistake ? (
+            <ContentSoftSwap swapKey={`${currentUserId ?? 'anon'}:asgn:${activeMistake.id}`}>
+              <MistakeWorkbookSheet
+                key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
+                userId={currentUserId}
+                mistake={activeMistake}
+                pageIndex={assignmentQueueIndex}
+                totalCount={assignmentQueueMistakes.length}
+                hideMobileBackBar
+                recheckingIndex={recheckingMap[activeMistake.id] ?? null}
+                onRecheckExisting={(mistakeId, index) => {
+                  if (mistakeId in recheckingMap) return;
+                  recheckExistingMutation.mutate({ mistakeId, index });
+                }}
+                onBack={exitAssignmentQueue}
+                onNavigatePrev={
+                  assignmentQueueIndex > 0
+                    ? () => {
+                        setAssignmentQueueIndex((idx) => Math.max(0, idx - 1));
+                        setPinnedDetail(null);
+                      }
+                    : undefined
+                }
+                onNavigateNext={
+                  assignmentQueueIndex < assignmentQueueMistakes.length - 1
+                    ? () => {
+                        setAssignmentQueueIndex((idx) =>
+                          Math.min(assignmentQueueMistakes.length - 1, idx + 1),
+                        );
+                        setPinnedDetail(null);
+                      }
+                    : undefined
+                }
+                onToggleFavorite={() =>
+                  patchLock.trigger(() =>
+                    patchMutation.mutate({
+                      id: activeMistake.id,
+                      patch: { favorite: !activeMistake.favorite },
+                    }),
+                  )
+                }
+                onToggleMastered={() =>
+                  patchLock.trigger(() =>
+                    patchMutation.mutate({
+                      id: activeMistake.id,
+                      patch: { mastered: !activeMistake.mastered },
+                    }),
+                  )
+                }
+                patching={patchLock.locked || patchMutation.isPending}
+                onCorrected={(updated, meta) => handleMistakeUpdated(updated, meta)}
+              />
+            </ContentSoftSwap>
+          ) : (
+            <div className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-6 py-12 text-center">
               <BookMarked className="mx-auto h-6 w-6 text-[var(--ink-muted)]" />
               <p className="mt-2.5 font-editorial-serif text-sm font-semibold text-[var(--ink-primary)]">
-                {imageSearchState || searchInput.trim() || filter !== 'all'
-                  ? '没有符合条件的错题'
-                  : '错题本还是空白页'}
+                暂未在错题本中找到该作业队列对应的题目
               </p>
-              <p className="mt-1 text-xs leading-relaxed text-[var(--ink-muted)]">
-                {imageSearchState
-                  ? '暂未在错题本中找到高度匹配的同类题，可清除拍照结果查看全部。'
-                  : searchInput.trim() || filter !== 'all'
-                    ? '可切换上方索引标签或清空搜索词。'
-                    : '老师批改并发还作业后，错题与扣分题会自动收入此处。'}
+              <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                可返回成绩单核对或切换查看全部错题。
               </p>
-              {(imageSearchState || searchInput.trim() || filter !== 'all') && (
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <Link
+                  to={assignmentBackPath}
+                  className="inline-flex min-h-[40px] items-center rounded-[4px] border border-[var(--border-default)] bg-[#FFFFFF] px-3.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[#F7F9FC]"
+                >
+                  返回成绩单
+                </Link>
                 <Button
-                  variant="secondary"
-                  size="sm"
-                  className="mt-3 min-h-[36px]"
-                  onClick={() => {
-                    setFilter('all');
-                    setSearchInput('');
-                    setImageSearchState(null);
-                    resetFocus();
-                  }}
+                  type="button"
+                  variant="brand"
+                  onClick={exitAssignmentQueue}
+                  className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3.5 text-xs text-white hover:bg-[#0F253B]"
                 >
                   查看全部错题
                 </Button>
-              )}
-            </div>
-          ) : (
-            <div
-              ref={listTopRef}
-              role="list"
-              aria-label="错题目录"
-              className="divide-y divide-[var(--border-default)] border-y border-[var(--border-default)] bg-[var(--bg-surface)] md:max-h-[calc(100dvh-220px)] md:overflow-y-auto md:rounded-[3px] md:border"
-            >
-              {mistakes.map((m) => {
-                const isSelected = activeMistake?.id === m.id;
-                const reviewReminder = getReviewReminder(m);
-                const matchedTerms = m.matchMeta?.matchedTerms;
-                const sourceSummary = formatSourceSummary(m.source);
-
-                return (
-                  <div key={m.id} role="listitem">
-                    <button
-                      type="button"
-                      data-active={isSelected ? 'true' : 'false'}
-                      onClick={() => openMistake(m.id)}
-                      className={cn(
-                        'group relative flex w-full items-start justify-between gap-2.5 px-3.5 py-3 text-left transition-colors cursor-pointer',
-                        isSelected
-                          ? 'md:bg-[var(--brand-tint)]/55'
-                          : 'hover:bg-[var(--bg-subtle)]/85',
-                      )}
-                    >
-                      {isSelected && (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-y-0 left-0 hidden w-[3px] bg-[var(--brand)] md:block"
-                        />
-                      )}
-
-                      <div className="min-w-0 flex-1 space-y-1">
-                        {/* 第一行：来源题号 · 订正状态 · 命中程度 · 复习节奏 */}
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
-                          <span className="truncate font-medium text-[var(--ink-muted)]">
-                            {sourceSummary}
-                          </span>
-
-                          {m.corrected ? (
-                            <span className="font-mono-data text-[var(--verdict-correct)]">
-                              已改 {m.correctionCount}
-                            </span>
-                          ) : (
-                            <span className="font-medium text-[var(--verdict-wrong)]">待订正</span>
-                          )}
-
-                          {m.mastered && (
-                            <span className="text-[var(--brand-ink)]">已掌握</span>
-                          )}
-
-                          {((m as EnrichedStudentMistakeView).attemptCount ?? 1) > 1 && (
-                            <span
-                              data-slot="student-attempt-count-badge"
-                              className="rounded-[2px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-1 py-0 font-mono-data text-[10px] font-semibold leading-4 text-[var(--verdict-wrong)]"
-                            >
-                              累计错 {(m as EnrichedStudentMistakeView).attemptCount} 次
-                            </span>
-                          )}
-
-                          {m.favorite && (
-                            <Star
-                              className="h-3 w-3 shrink-0 fill-[var(--brand)] text-[var(--brand)]"
-                              aria-label="已收藏"
-                            />
-                          )}
-
-                          {m.matchMeta && (
-                            <span
-                              className={cn(
-                                'font-mono-data inline-flex items-center rounded-[2px] border px-1 py-0 text-[10px] leading-4',
-                                matchTierBadgeClass(m.matchMeta.tier),
-                              )}
-                            >
-                              {m.matchMeta.label} {m.matchMeta.score}%
-                            </span>
-                          )}
-
-                          {reviewReminder && (
-                            <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[var(--verdict-review)]">
-                              <Clock className="h-2.5 w-2.5" aria-hidden="true" />
-                              {reviewReminder.label}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* 第二行：错题标题 */}
-                        <p
-                          className={cn(
-                            'line-clamp-1 text-[13.5px] font-medium leading-snug',
-                            isSelected
-                              ? 'text-[var(--brand-ink)] md:font-semibold'
-                              : 'text-[var(--ink-primary)] group-hover:text-[var(--brand-ink)]',
-                          )}
-                        >
-                          {renderHighlighted(m.title, matchedTerms)}
-                        </p>
-
-                        {/* 第三行：简明公式与题干摘要 */}
-                        <p className="line-clamp-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                          {renderHighlighted(formatMathSummaryText(m.stemLatex), matchedTerms)}
-                        </p>
-                      </div>
-
-                      <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[var(--ink-muted)] md:hidden" />
-                    </button>
-                  </div>
-                );
-              })}
+              </div>
             </div>
           )}
-          </ContentSoftSwap>
-        </aside>
+        </section>
+      ) : todayFocusSession ? (
+        /* ==================== 专注模式 B：今日建议复习队列 ==================== */
+        <section
+          aria-label="今日复习专注模式"
+          data-slot="today-review-focus-view"
+          className="mx-auto w-full max-w-3xl space-y-3"
+        >
+          <div
+            data-slot="today-review-focus-bar"
+            className="space-y-2.5 rounded-[6px] border border-[var(--border-default)] border-l-2 border-l-[#16324F] bg-[#FFFFFF] px-4 py-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono-data text-xs font-semibold text-[var(--ink-primary)]">
+                  {todayDone
+                    ? `今日复习 · 已完成 ${todayTotal} / ${todayTotal} 题`
+                    : `第 ${todayFocusSession.index + 1} / ${todayTotal} 题`}
+                </span>
+                {todayCurrentReason && !todayDone && (
+                  <span className="rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--brand-ink)]">
+                    {todayCurrentReason}
+                  </span>
+                )}
+              </div>
 
-        {/* ==================== 右侧：纯白练习册单页纸（#FFFFFF） ==================== */}
-        <div className={cn('min-w-0 space-y-2.5', !mobileDetailOpen && 'hidden md:block')}>
-          {bgRecheckNotice && (
-            <div
-              role="status"
-              data-slot="bg-recheck-notice"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/80 px-3.5 py-2 text-xs text-[var(--ink-primary)]"
-            >
-              <span>
-                「<strong className="font-medium">{bgRecheckNotice.title}</strong>」AI 复批已完成（
-                {bgRecheckNotice.verdictLabel}）
-              </span>
-              <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={exitTodayReviewQueue}
+                className="inline-flex min-h-[44px] items-center rounded-[4px] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[#F7F9FC] hover:text-[var(--ink-primary)] sm:min-h-[34px] cursor-pointer"
+              >
+                退出队列回到全部错题
+              </button>
+            </div>
+
+            {todayTotal > 0 && (
+              <div
+                role="progressbar"
+                aria-label="今日复习进度"
+                aria-valuemin={0}
+                aria-valuemax={todayTotal}
+                aria-valuenow={Math.min(todayFocusSession.index + (todayDone ? 0 : 1), todayTotal)}
+                className="h-1.5 w-full overflow-hidden rounded-[3px] bg-[#F3F5F8]"
+              >
+                <div
+                  className="h-full bg-[#16324F] transition-[width] duration-150"
+                  style={{
+                    width: `${Math.round(
+                      (Math.min(todayFocusSession.index + (todayDone ? 0 : 1), todayTotal) /
+                        todayTotal) *
+                        100,
+                    )}%`,
+                  }}
+                />
+              </div>
+            )}
+
+            {!todayDone && (
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
                 <Button
                   type="button"
                   size="sm"
                   variant="secondary"
-                  className="h-7 px-2.5 text-[11px]"
-                  onClick={() => openMistake(bgRecheckNotice.mistakeId)}
+                  onClick={() => advanceTodayReview(true)}
+                  className="min-h-[44px] rounded-[4px] px-3 text-xs sm:min-h-[34px]"
                 >
-                  查看该题
+                  <SkipForward className="h-3.5 w-3.5" />
+                  跳过本题
                 </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="brand"
+                  onClick={() => advanceTodayReview(false)}
+                  className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3.5 text-xs font-medium text-white hover:bg-[#0F253B]"
+                >
+                  {todayFocusSession.index + 1 >= todayTotal ? '完成本轮复习' : '下一题'}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {todayDone ? (
+            <div
+              data-slot="today-review-done-card"
+              className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-6 py-10 text-center"
+            >
+              <CheckCircle2 className="mx-auto h-7 w-7 text-[var(--verdict-correct)]" />
+              <h2 className="mt-2.5 font-editorial-serif text-lg font-semibold text-[var(--ink-primary)]">
+                本轮今日复习已过完
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                {todayFocusSession.skippedIds.length > 0
+                  ? `共跳过 ${todayFocusSession.skippedIds.length} 道暂未作答的题目，可现在回看或先回到全部错题。`
+                  : '你已完成本轮建议复习队列中的所有题目，可在全部错题目录中按需巩固。'}
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                {todayFocusSession.skippedIds.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={reviewSkippedTodayItems}
+                    className="min-h-[44px] rounded-[4px] px-4 text-xs sm:min-h-[38px]"
+                  >
+                    回看跳过的 {todayFocusSession.skippedIds.length} 道题
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="brand"
+                  onClick={exitTodayReviewQueue}
+                  className="min-h-[44px] rounded-[4px] bg-[#16324F] px-4 text-xs font-semibold text-white hover:bg-[#0F253B]"
+                >
+                  退出队列回到全部错题
+                </Button>
+              </div>
+            </div>
+          ) : activeMistake ? (
+            <ContentSoftSwap swapKey={`${currentUserId ?? 'anon'}:today:${activeMistake.id}`}>
+              <MistakeWorkbookSheet
+                key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
+                userId={currentUserId}
+                mistake={activeMistake}
+                pageIndex={todayFocusSession.index}
+                totalCount={todayTotal}
+                hideMobileBackBar
+                recheckingIndex={recheckingMap[activeMistake.id] ?? null}
+                onRecheckExisting={(mistakeId, index) => {
+                  if (mistakeId in recheckingMap) return;
+                  recheckExistingMutation.mutate({ mistakeId, index });
+                }}
+                onBack={exitTodayReviewQueue}
+                onNavigatePrev={
+                  todayFocusSession.index > 0
+                    ? () => {
+                        setTodayFocusSession((prev) =>
+                          prev ? { ...prev, index: Math.max(0, prev.index - 1) } : prev,
+                        );
+                        setPinnedDetail(null);
+                      }
+                    : undefined
+                }
+                onNavigateNext={() => advanceTodayReview(false)}
+                onToggleFavorite={() =>
+                  patchLock.trigger(() =>
+                    patchMutation.mutate({
+                      id: activeMistake.id,
+                      patch: { favorite: !activeMistake.favorite },
+                    }),
+                  )
+                }
+                onToggleMastered={() =>
+                  patchLock.trigger(() =>
+                    patchMutation.mutate({
+                      id: activeMistake.id,
+                      patch: { mastered: !activeMistake.mastered },
+                    }),
+                  )
+                }
+                patching={patchLock.locked || patchMutation.isPending}
+                onCorrected={(updated, meta) => handleMistakeUpdated(updated, meta)}
+              />
+            </ContentSoftSwap>
+          ) : null}
+        </section>
+      ) : (
+        /* ==================== 常规浏览区：桌面左活页索引 + 右纯白单页纸；手机目录流与单页切换 ==================== */
+        <div className="md:grid md:grid-cols-[288px_minmax(0,1fr)] md:items-start md:gap-6 lg:grid-cols-[312px_minmax(0,1fr)]">
+          {/* 左侧：活页夹索引目录栏 */}
+          <aside
+            aria-label="错题活页索引"
+            className={cn('min-w-0 space-y-3', mobileDetailOpen && 'hidden md:block')}
+          >
+            {/* 极简单一搜索框 + 拍照找同类题相机图标 */}
+            <div className="flex items-center gap-1.5">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+                <Input
+                  aria-label="搜索错题"
+                  value={searchInput}
+                  onChange={(e) => {
+                    cancelInFlightImageSearch();
+                    setSearchInput(e.target.value);
+                    setImageSearchState(null);
+                    resetFocus();
+                  }}
+                  placeholder="搜题号、知识点或公式…"
+                  className="min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[var(--bg-surface)] pl-8 pr-9 max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-xs"
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    onClick={() => {
+                      cancelInFlightImageSearch();
+                      setSearchInput('');
+                      setImageSearchState(null);
+                      resetFocus();
+                    }}
+                    className="absolute right-1 top-1/2 inline-flex min-h-[36px] min-w-[36px] -translate-y-1/2 items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] sm:min-h-[28px] sm:min-w-[28px] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <input
+                ref={imageSearchInputRef}
+                type="file"
+                accept="image/*"
+                aria-label="拍照找同类错题文件选择"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void runImageSearch(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                aria-label="拍照找同类错题"
+                title="拍下题目照片，在错题本中找同类错题"
+                onClick={() => imageSearchInputRef.current?.click()}
+                className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] cursor-pointer"
+              >
+                {imageSearchPending ? (
+                  <Spinner className="h-3.5 w-3.5" />
+                ) : (
+                  <Camera className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+
+            {imageSearchPending && (
+              <div
+                role="status"
+                data-slot="image-search-pending-bar"
+                className="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-2.5 py-2 text-xs text-[var(--brand-ink)]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Spinner className="h-3.5 w-3.5" />
+                  正在识别拍照题目…
+                </span>
                 <button
                   type="button"
-                  aria-label="关闭复批完成提示"
-                  onClick={() => setBgRecheckNotice(null)}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  onClick={cancelInFlightImageSearch}
+                  className="shrink-0 rounded-[4px] border border-[var(--brand-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                >
+                  取消搜题
+                </button>
+              </div>
+            )}
+
+            {imageSearchState && (
+              <div className="flex items-start justify-between gap-2 border-l-2 border-[var(--brand)] bg-[var(--brand-tint)]/75 px-2.5 py-2 text-xs">
+                <div className="min-w-0 flex-1 leading-relaxed text-[var(--ink-primary)]">
+                  <span className="font-medium text-[var(--brand-ink)]">拍照识别：</span>
+                  <span>「{imageSearchState.extractedSummary}」</span>
+                  <span className="font-mono-data ml-1 text-[11px] text-[var(--ink-secondary)]">
+                    · 命中 {imageSearchState.items.length} 道同类错题
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="清除拍照找同类错题结果"
+                  onClick={() => {
+                    cancelInFlightImageSearch();
+                    setImageSearchState(null);
+                    resetFocus();
+                  }}
+                  className="inline-flex min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-            </div>
-          )}
+            )}
 
-          {activeMistake ? (
-            <ContentSoftSwap swapKey={`${currentUserId ?? 'anon'}:${activeMistake.id}`}>
-            <MistakeWorkbookSheet
-              key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
-              userId={currentUserId}
-              mistake={activeMistake}
-              pageIndex={activeIndex}
-              totalCount={mistakes.length}
-              recheckingIndex={recheckingMap[activeMistake.id] ?? null}
-              onRecheckExisting={(mistakeId, index) => {
-                if (mistakeId in recheckingMap) return;
-                recheckExistingMutation.mutate({ mistakeId, index });
-              }}
-              onBack={() => {
-                setMobileDetailOpen(false);
-                setPinnedDetail(null);
-                clearDeepLinkParams();
-              }}
-              onNavigatePrev={
-                activeIndex > 0 ? () => openMistake(mistakes[activeIndex - 1].id) : undefined
-              }
-              onNavigateNext={
-                activeIndex < 0
-                  ? mistakes.length > 0
-                    ? () => openMistake(mistakes[0].id)
-                    : undefined
-                  : activeIndex < mistakes.length - 1
-                    ? () => openMistake(mistakes[activeIndex + 1].id)
-                    : undefined
-              }
-              onToggleFavorite={() =>
-                patchLock.trigger(() =>
-                  patchMutation.mutate({
-                    id: activeMistake.id,
-                    patch: { favorite: !activeMistake.favorite },
-                  }),
-                )
-              }
-              onToggleMastered={() =>
-                patchLock.trigger(() =>
-                  patchMutation.mutate({
-                    id: activeMistake.id,
-                    patch: { mastered: !activeMistake.mastered },
-                  }),
-                )
-              }
-              patching={patchLock.locked || patchMutation.isPending}
-              onCorrected={(updated, meta) => handleMistakeUpdated(updated, meta)}
-            />
+            {/* 清爽 1px 细线切换栏：全部 / 待复习 / 待订正 / 已掌握 / 收藏 */}
+            <div
+              role="group"
+              aria-label="错题筛选"
+              className="flex items-center border-b border-[var(--border-default)]"
+            >
+              {FILTER_OPTIONS.map((opt) => {
+                const active = filter === opt.value && !imageSearchState;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      cancelInFlightImageSearch();
+                      setFilter(opt.value);
+                      setImageSearchState(null);
+                      resetFocus();
+                    }}
+                    className={cn(
+                      'relative inline-flex min-h-[44px] min-w-0 flex-1 items-center justify-center whitespace-nowrap px-1 py-2 text-center text-xs font-medium transition-colors sm:min-h-[36px] cursor-pointer',
+                      active
+                        ? 'font-semibold text-[var(--brand-ink)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
+                    )}
+                  >
+                    <span>{opt.label}</span>
+                    {active && (
+                      <motion.span
+                        layoutId={reducedMotion ? undefined : 'student-mistakes-filter-indicator'}
+                        transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-1.5 -bottom-px h-[2px] bg-[var(--brand)]"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 1px 细线目录列表（零卡片堆叠、零框套框） */}
+            <ContentSoftSwap swapKey={`${filter}:${imageSearchState ? 'img' : 'list'}`}>
+              {isLoading ? (
+                <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-secondary)]">
+                  <Spinner className="mr-2 h-3.5 w-3.5" />
+                  {imageSearchPending ? '正在识别题目并检索同类错题…' : '正在翻阅错题目录…'}
+                </div>
+              ) : mistakesQuery.isError && !imageSearchState ? (
+                <div className="border-y border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-6 text-center">
+                  <p className="text-xs text-[var(--verdict-wrong)]">
+                    加载错题失败：{(mistakesQuery.error as Error).message}
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="mt-3 min-h-[36px]"
+                    onClick={() => void mistakesQuery.refetch()}
+                  >
+                    重试
+                  </Button>
+                </div>
+              ) : mistakes.length === 0 ? (
+                <div className="border-y border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-10 text-center">
+                  <BookMarked className="mx-auto h-6 w-6 text-[var(--ink-muted)]" />
+                  <p className="mt-2.5 font-editorial-serif text-sm font-semibold text-[var(--ink-primary)]">
+                    {imageSearchState || searchInput.trim() || filter !== 'all'
+                      ? '没有符合条件的错题'
+                      : '错题本还是空白页'}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--ink-muted)]">
+                    {imageSearchState
+                      ? '暂未在错题本中找到高度匹配的同类题，可清除拍照结果查看全部。'
+                      : searchInput.trim() || filter !== 'all'
+                        ? '可切换上方索引标签或清空搜索词。'
+                        : '老师批改并发还作业后，错题与扣分题会自动收入此处。'}
+                  </p>
+                  {(imageSearchState || searchInput.trim() || filter !== 'all') && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="mt-3 min-h-[36px]"
+                      onClick={() => {
+                        setFilter('all');
+                        setSearchInput('');
+                        setImageSearchState(null);
+                        resetFocus();
+                      }}
+                    >
+                      查看全部错题
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <div
+                  ref={listTopRef}
+                  role="list"
+                  aria-label="错题目录"
+                  className="divide-y divide-[var(--border-default)] border-y border-[var(--border-default)] bg-[var(--bg-surface)] md:max-h-[calc(100dvh-260px)] md:overflow-y-auto md:rounded-[6px] md:border"
+                >
+                  {mistakes.map((m) => {
+                    const isSelected = activeMistake?.id === m.id;
+                    const reviewReminder = getReviewReminder(m);
+                    const matchedTerms = m.matchMeta?.matchedTerms;
+                    const sourceSummary = formatSourceSummary(m.source);
+                    const learningState = deriveMistakeLearningState(m);
+                    const stateMeta = getMistakeLearningStateMeta(learningState);
+
+                    return (
+                      <div key={m.id} role="listitem">
+                        <button
+                          type="button"
+                          data-active={isSelected ? 'true' : 'false'}
+                          data-learning-state={learningState}
+                          onClick={() => openMistake(m.id)}
+                          className={cn(
+                            'group relative flex w-full items-start justify-between gap-2.5 px-3.5 py-3 text-left transition-colors cursor-pointer',
+                            isSelected
+                              ? 'md:bg-[var(--brand-tint)]/55'
+                              : 'hover:bg-[var(--bg-subtle)]/85',
+                          )}
+                        >
+                          {isSelected && (
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-y-0 left-0 hidden w-[3px] bg-[var(--brand)] md:block"
+                            />
+                          )}
+
+                          <div className="min-w-0 flex-1 space-y-1">
+                            {/* 第一行：来源题号 · 五态真掌握标识 · 命中程度 · 复习节奏 */}
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
+                              <span className="truncate font-medium text-[var(--ink-muted)]">
+                                {sourceSummary}
+                              </span>
+
+                              <span
+                                className={cn(
+                                  'inline-flex items-center rounded-[3px] border px-1.5 py-0 text-[10px] font-medium leading-4',
+                                  stateMeta.badgeClass,
+                                )}
+                              >
+                                {stateMeta.shortLabel}
+                              </span>
+
+                              {m.correctionCount > 0 && learningState !== 'unattempted' && (
+                                <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                                  改 {m.correctionCount} 次
+                                </span>
+                              )}
+
+                              {((m as EnrichedStudentMistakeView).attemptCount ?? 1) > 1 && (
+                                <span
+                                  data-slot="student-attempt-count-badge"
+                                  className="rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-1 py-0 font-mono-data text-[10px] font-semibold leading-4 text-[var(--verdict-wrong)]"
+                                >
+                                  累计错 {(m as EnrichedStudentMistakeView).attemptCount} 次
+                                </span>
+                              )}
+
+                              {m.favorite && (
+                                <Star
+                                  className="h-3 w-3 shrink-0 fill-[var(--brand)] text-[var(--brand)]"
+                                  aria-label="已收藏"
+                                />
+                              )}
+
+                              {m.matchMeta && (
+                                <span
+                                  className={cn(
+                                    'font-mono-data inline-flex items-center rounded-[3px] border px-1 py-0 text-[10px] leading-4',
+                                    matchTierBadgeClass(m.matchMeta.tier),
+                                  )}
+                                >
+                                  {m.matchMeta.label} {m.matchMeta.score}%
+                                </span>
+                              )}
+
+                              {reviewReminder && (
+                                <span className="inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[var(--verdict-review)]">
+                                  <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                                  {reviewReminder.label}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* 第二行：错题标题 */}
+                            <p
+                              className={cn(
+                                'line-clamp-1 text-[13.5px] font-medium leading-snug',
+                                isSelected
+                                  ? 'text-[var(--brand-ink)] md:font-semibold'
+                                  : 'text-[var(--ink-primary)] group-hover:text-[var(--brand-ink)]',
+                              )}
+                            >
+                              {renderHighlighted(m.title, matchedTerms)}
+                            </p>
+
+                            {/* 第三行：简明公式与题干摘要 */}
+                            <p className="line-clamp-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                              {renderHighlighted(formatMathSummaryText(m.stemLatex), matchedTerms)}
+                            </p>
+                          </div>
+
+                          <ChevronRight className="mt-1 h-4 w-4 shrink-0 text-[var(--ink-muted)] md:hidden" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </ContentSoftSwap>
-          ) : (
-            !isLoading && (
-              <div className="hidden rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-8 py-20 text-center md:block">
-                <p className="font-editorial-serif text-base text-[var(--ink-secondary)]">
-                  从左侧活页索引选择一道错题，即可在单页纸上专注复盘与订正
-                </p>
+          </aside>
+
+          {/* 右侧：纯白练习册单页纸（#FFFFFF） */}
+          <div className={cn('min-w-0 space-y-2.5', !mobileDetailOpen && 'hidden md:block')}>
+            {bgRecheckNotice && (
+              <div
+                role="status"
+                data-slot="bg-recheck-notice"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/80 px-3.5 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                <span>
+                  「<strong className="font-medium">{bgRecheckNotice.title}</strong>」AI 复批已完成（
+                  {bgRecheckNotice.verdictLabel}）
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2.5 text-[11px]"
+                    onClick={() => openMistake(bgRecheckNotice.mistakeId)}
+                  >
+                    查看该题
+                  </Button>
+                  <button
+                    type="button"
+                    aria-label="关闭复批完成提示"
+                    onClick={() => setBgRecheckNotice(null)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-[4px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-            )
-          )}
+            )}
+
+            {activeMistake ? (
+              <ContentSoftSwap swapKey={`${currentUserId ?? 'anon'}:${activeMistake.id}`}>
+                <MistakeWorkbookSheet
+                  key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
+                  userId={currentUserId}
+                  mistake={activeMistake}
+                  pageIndex={activeIndex}
+                  totalCount={mistakes.length}
+                  recheckingIndex={recheckingMap[activeMistake.id] ?? null}
+                  onRecheckExisting={(mistakeId, index) => {
+                    if (mistakeId in recheckingMap) return;
+                    recheckExistingMutation.mutate({ mistakeId, index });
+                  }}
+                  onBack={() => {
+                    setMobileDetailOpen(false);
+                    setPinnedDetail(null);
+                    clearDeepLinkParams();
+                  }}
+                  onNavigatePrev={
+                    activeIndex > 0 ? () => openMistake(mistakes[activeIndex - 1].id) : undefined
+                  }
+                  onNavigateNext={
+                    activeIndex < 0
+                      ? mistakes.length > 0
+                        ? () => openMistake(mistakes[0].id)
+                        : undefined
+                      : activeIndex < mistakes.length - 1
+                        ? () => openMistake(mistakes[activeIndex + 1].id)
+                        : undefined
+                  }
+                  onToggleFavorite={() =>
+                    patchLock.trigger(() =>
+                      patchMutation.mutate({
+                        id: activeMistake.id,
+                        patch: { favorite: !activeMistake.favorite },
+                      }),
+                    )
+                  }
+                  onToggleMastered={() =>
+                    patchLock.trigger(() =>
+                      patchMutation.mutate({
+                        id: activeMistake.id,
+                        patch: { mastered: !activeMistake.mastered },
+                      }),
+                    )
+                  }
+                  patching={patchLock.locked || patchMutation.isPending}
+                  onCorrected={(updated, meta) => handleMistakeUpdated(updated, meta)}
+                />
+              </ContentSoftSwap>
+            ) : (
+              !isLoading && (
+                <div className="hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-8 py-20 text-center md:block">
+                  <p className="font-editorial-serif text-base text-[var(--ink-secondary)]">
+                    从左侧活页索引选择一道错题，即可在单页纸上专注复盘与订正
+                  </p>
+                </div>
+              )
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -960,6 +1678,7 @@ function MistakeWorkbookSheet({
   mistake,
   pageIndex,
   totalCount,
+  hideMobileBackBar = false,
   recheckingIndex,
   onRecheckExisting,
   onBack,
@@ -974,6 +1693,7 @@ function MistakeWorkbookSheet({
   mistake: StudentMistakeView;
   pageIndex: number;
   totalCount: number;
+  hideMobileBackBar?: boolean;
   recheckingIndex: number | null;
   onRecheckExisting: (mistakeId: string, index: number) => void;
   onBack: () => void;
@@ -989,10 +1709,9 @@ function MistakeWorkbookSheet({
 }) {
   const { push } = useToast();
   const submitLock = useSubmitLock();
+  const questionRef = useRef<HTMLElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
-  const hintImageInputRef = useRef<HTMLInputElement>(null);
-  const hintAbortRef = useRef<AbortController | null>(null);
 
   const initialDraft = useMemo(
     () => getStudentMistakeDraft(userId, mistake.id),
@@ -1007,15 +1726,7 @@ function MistakeWorkbookSheet({
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [analysisExpanded, setAnalysisExpanded] = useState<boolean>(() => mistake.corrected);
-
-  // 订正前分步启发辅导状态 (#123)
-  const [hintOpen, setHintOpen] = useState(false);
-  const [hintDraftText, setHintDraftText] = useState('');
-  const [hintDraftImage, setHintDraftImage] = useState<File | null>(null);
-  const [hintSteps, setHintSteps] = useState<StudentMistakeHintResponse[]>([]);
-  const [hintError, setHintError] = useState<string | null>(null);
-  const [hintLoading, setHintLoading] = useState(false);
-  const [remainingHintQuota, setRemainingHintQuota] = useState<number | null>(null);
+  const [masterConfirmOpen, setMasterConfirmOpen] = useState(false);
 
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[]>([]);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -1040,13 +1751,6 @@ function MistakeWorkbookSheet({
     if (hydratedDraftKeyRef.current !== `${userId}:${mistake.id}`) return;
     setStudentMistakeDraft(userId, mistake.id, { answer, note, imageFile });
   }, [userId, mistake.id, answer, note, imageFile]);
-
-  useEffect(() => {
-    return () => {
-      hintAbortRef.current?.abort();
-      hintAbortRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     if (!imageFile || typeof URL.createObjectURL !== 'function') {
@@ -1092,31 +1796,6 @@ function MistakeWorkbookSheet({
         return;
       }
       applySelectedImage(file);
-    });
-  };
-
-  const handleSelectHintImage = (file: File | undefined) => {
-    if (!file) return;
-    setHintError(null);
-    if (file.size === 0) {
-      setHintError('所选草稿图为空文件');
-      return;
-    }
-    if (file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
-      setHintError('草稿图超过 30 MB 上限，请先裁剪后重试');
-      return;
-    }
-    const syncMime = resolveCorrectionImageMime(file);
-    if (syncMime) {
-      setHintDraftImage(file);
-      return;
-    }
-    void resolveCorrectionImageMimeAsync(file).then((asyncMime) => {
-      if (!asyncMime) {
-        setHintError('草稿图仅支持 JPEG、PNG 或 WebP 格式');
-        return;
-      }
-      setHintDraftImage(file);
     });
   };
 
@@ -1211,69 +1890,6 @@ function MistakeWorkbookSheet({
     },
   });
 
-  const hintLimitReached = hintSteps.length >= STUDENT_HINT_MAX_STEPS;
-
-  const handleRequestHint = async () => {
-    if (hintLoading || hintLimitReached) return;
-    const startedEpoch = getSessionEpoch();
-    setHintError(null);
-    hintAbortRef.current?.abort();
-    const controller = new AbortController();
-    hintAbortRef.current = controller;
-    setHintLoading(true);
-    try {
-      const nextStep = Math.min(STUDENT_HINT_MAX_STEPS, hintSteps.length + 1);
-      const draftImage = hintDraftImage
-        ? await prepareSingleQuestionPhoto(hintDraftImage, {
-            maxBytes: STUDENT_HINT_IMAGE_MAX_BYTES,
-            compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
-          })
-        : undefined;
-      if (controller.signal.aborted || getSessionEpoch() !== startedEpoch) return;
-      const res = await studentApi.getMyMistakeHint(
-        mistake.id,
-        {
-          step: nextStep,
-          ...(hintDraftText.trim() ? { studentDraft: hintDraftText.trim() } : {}),
-          ...(draftImage
-            ? { draftImageBase64: draftImage.data, draftImageMime: draftImage.mime }
-            : {}),
-        },
-        { signal: controller.signal },
-      );
-      if (controller.signal.aborted || getSessionEpoch() !== startedEpoch) return;
-      setHintSteps((prev) => [...prev, res]);
-      if (res.remainingQuota !== undefined && res.remainingQuota !== null) {
-        setRemainingHintQuota(res.remainingQuota);
-      }
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        getSessionEpoch() !== startedEpoch ||
-        err instanceof StaleSessionError ||
-        (err as { name?: string })?.name === 'AbortError'
-      ) {
-        return;
-      }
-      if (err instanceof ApiError) {
-        if (err.status === 429) {
-          setHintError(err.message || '今日启发提示额度已用完，请稍后再试，你仍可直接完成下方订正。');
-        } else if (err.status === 403) {
-          setHintError(err.message || '当前账号暂未开通启发提示功能，你仍可直接完成下方订正。');
-        } else {
-          setHintError(err.message || '启发辅导服务暂时不可用，不影响下方常规订正提交。');
-        }
-      } else {
-        setHintError((err as Error).message || '启发辅导服务暂时不可用，不影响下方常规订正提交。');
-      }
-    } finally {
-      if (hintAbortRef.current === controller) {
-        hintAbortRef.current = null;
-        setHintLoading(false);
-      }
-    }
-  };
-
   const triggerRecheckExisting = (index: number) => {
     onRecheckExisting(mistake.id, index);
   };
@@ -1297,6 +1913,18 @@ function MistakeWorkbookSheet({
       return;
     }
     submitLock.trigger(() => submitAndCheckMutation.mutate());
+  };
+
+  const learningState = deriveMistakeLearningState(mistake);
+  const stateMeta = getMistakeLearningStateMeta(learningState);
+  const needConfirmToMaster = requiresMasteryConfirmation(learningState);
+
+  const handleMasterActionClick = () => {
+    if (mistake.mastered || !needConfirmToMaster) {
+      onToggleMastered();
+      return;
+    }
+    setMasterConfirmOpen(true);
   };
 
   const enrichedMistake = mistake as EnrichedStudentMistakeView;
@@ -1326,32 +1954,35 @@ function MistakeWorkbookSheet({
   return (
     <div className="space-y-2.5">
       {/* 手机竖屏返回目录顶条（< 768px） */}
-      <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-1.5 md:hidden">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[3px] px-2 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          返回错题目录
-        </button>
-        {pageIndex >= 0 && totalCount > 0 ? (
-          <span className="font-mono-data text-xs text-[var(--ink-muted)]">
-            {pageIndex + 1} / {totalCount}
-          </span>
-        ) : pageIndex < 0 ? (
-          <span className="font-mono-data text-xs text-[var(--ink-muted)]">
-            剩余 {totalCount} 题
-          </span>
-        ) : null}
-      </div>
+      {!hideMobileBackBar && (
+        <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-1.5 md:hidden">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] px-2 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            返回错题目录
+          </button>
+          {pageIndex >= 0 && totalCount > 0 ? (
+            <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+              {pageIndex + 1} / {totalCount}
+            </span>
+          ) : pageIndex < 0 ? (
+            <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+              剩余 {totalCount} 题
+            </span>
+          ) : null}
+        </div>
+      )}
 
       {/* 单张纯白练习册书页（#FFFFFF）：全部认知环节用 1px 细线排在同一张纸上，零框套框 */}
       <article
         data-slot="mistake-workbook-sheet"
-        className="rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-5 py-6 shadow-[0_1px_0_rgba(17,22,31,0.02),0_16px_40px_-34px_rgba(17,22,31,0.38)] sm:px-9 sm:py-8"
+        data-learning-state={learningState}
+        className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-5 py-6 shadow-[0_1px_0_rgba(17,22,31,0.02),0_16px_40px_-34px_rgba(17,22,31,0.38)] sm:px-9 sm:py-8"
       >
-        {/* ==================== 1. 纸眉（题源与状态） ==================== */}
+        {/* ==================== 1. 纸眉（题源、五态真掌握语义与克制操作） ==================== */}
         <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
           <div className="min-w-0 sm:flex-1">
             <p className="text-[11px] tracking-[0.04em] text-[var(--ink-muted)]">
@@ -1368,22 +1999,37 @@ function MistakeWorkbookSheet({
                 </span>
               )}
             </h2>
-            <p className="mt-1.5 text-xs text-[var(--ink-secondary)]">
-              {mistake.mastered ? (
-                <span className="text-[var(--verdict-correct)]">复习状态：已稳固掌握</span>
-              ) : reviewReminder ? (
-                <span className="text-[var(--verdict-review)]">
-                  复习提醒：距上次练习已 {reviewReminder.days} 天，建议独立重做一遍
+
+            {/* 精细五态徽标 + 状态说明 + AI 复查非教师确认显式免责标示 */}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span
+                data-slot="mistake-learning-state-badge"
+                className={cn(
+                  'inline-flex items-center rounded-[3px] border px-2 py-0.5 text-[11px] font-semibold',
+                  stateMeta.badgeClass,
+                )}
+              >
+                {stateMeta.label}
+              </span>
+              {learningState === 'ai_passed' && (
+                <span
+                  data-slot="ai-pass-disclaimer"
+                  className="rounded-[3px] border border-[var(--border-default)] bg-[#F7F9FC] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
+                >
+                  {AI_PASS_DISCLAIMER}
                 </span>
-              ) : mistake.corrected ? (
-                <span>已完成 {mistake.correctionCount} 次订正 · 可随时复盘巩固</span>
-              ) : (
-                <span className="text-[var(--verdict-wrong)]">待完成首次订正</span>
               )}
-            </p>
+              {reviewReminder && learningState !== 'self_mastered' && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--verdict-review)]">
+                  <Clock className="h-3 w-3" aria-hidden="true" />
+                  距上次练习已 {reviewReminder.days} 天，建议重做巩固
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-xs text-[var(--ink-secondary)]">{stateMeta.description}</p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={patching}
@@ -1391,7 +2037,7 @@ function MistakeWorkbookSheet({
               aria-pressed={mistake.favorite}
               onClick={onToggleFavorite}
               className={cn(
-                'inline-flex min-h-[38px] items-center gap-1.5 rounded-[3px] border px-3 text-xs font-medium transition-colors disabled:opacity-50 sm:min-h-[34px] sm:px-2.5 cursor-pointer',
+                'inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] border px-3 text-xs font-medium transition-colors disabled:opacity-50 sm:min-h-[34px] sm:px-2.5 cursor-pointer',
                 mistake.favorite
                   ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                   : 'border-[var(--border-default)] bg-[#FFFFFF] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
@@ -1406,21 +2052,41 @@ function MistakeWorkbookSheet({
               <span>{mistake.favorite ? '已收藏' : '收藏'}</span>
             </button>
 
-            <button
-              type="button"
-              disabled={patching}
-              aria-pressed={mistake.mastered}
-              onClick={onToggleMastered}
-              className={cn(
-                'inline-flex min-h-[38px] items-center gap-1.5 rounded-[3px] border px-3 text-xs font-medium transition-colors disabled:opacity-50 sm:min-h-[34px] sm:px-2.5 cursor-pointer',
-                mistake.mastered
-                  ? 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
-                  : 'border-[var(--border-default)] bg-[#FFFFFF] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
-              )}
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>{mistake.mastered ? '待继续攻克' : '标为已掌握'}</span>
-            </button>
+            {learningState === 'ai_passed' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="brand"
+                disabled={patching}
+                onClick={handleMasterActionClick}
+                className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3 text-xs font-semibold text-white hover:bg-[#0F253B]"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                确认已掌握
+              </Button>
+            ) : learningState === 'self_mastered' ? (
+              <button
+                type="button"
+                disabled={patching}
+                aria-pressed={true}
+                onClick={handleMasterActionClick}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-3 text-xs font-medium text-[var(--verdict-correct)] transition-colors hover:border-[var(--verdict-correct)] disabled:opacity-50 sm:min-h-[34px] sm:px-2.5 cursor-pointer"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>待继续攻克</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={patching}
+                aria-pressed={false}
+                onClick={handleMasterActionClick}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] border border-dashed border-[var(--border-default)] bg-[#F7F9FC] px-3 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-secondary)] disabled:opacity-50 sm:min-h-[34px] sm:px-2.5 cursor-pointer"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>自评已掌握</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -1428,7 +2094,7 @@ function MistakeWorkbookSheet({
         <div aria-hidden="true" className="mt-5 h-px bg-[var(--ink-primary)]/80" />
 
         {/* ==================== 2. 原题（直接印在白纸上，零外框；数理图优先干净矢量） ==================== */}
-        <section className="border-b border-[var(--border-default)] py-5">
+        <section ref={questionRef} className="border-b border-[var(--border-default)] py-5">
           <div className="mb-2.5 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             原题
           </div>
@@ -1457,7 +2123,7 @@ function MistakeWorkbookSheet({
         <section className="border-b border-[var(--border-default)] py-5">
           <div className="mb-2.5 flex items-center gap-2 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             <span>我的作答与批改点破</span>
-            <span className="rounded-[2px] border border-[var(--verdict-wrong-border)] px-1.5 py-0 text-[10px] tracking-normal text-[var(--verdict-wrong)]">
+            <span className="rounded-[3px] border border-[var(--verdict-wrong-border)] px-1.5 py-0 text-[10px] tracking-normal text-[var(--verdict-wrong)]">
               原卷错解
             </span>
           </div>
@@ -1487,7 +2153,7 @@ function MistakeWorkbookSheet({
           ) : hasVisibleAnalysis ? (
             <div
               data-slot="mistake-diagnostic-tint"
-              className="mt-3.5 rounded-[2px] bg-[var(--verdict-wrong-tint)] px-3.5 py-2.5"
+              className="mt-3.5 rounded-[4px] bg-[var(--verdict-wrong-tint)] px-3.5 py-2.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-[var(--verdict-wrong)]">
@@ -1558,7 +2224,7 @@ function MistakeWorkbookSheet({
                           type="button"
                           size="sm"
                           variant="secondary"
-                          className="min-h-[36px] rounded-[3px] px-2.5 text-[11px] sm:min-h-[30px]"
+                          className="min-h-[36px] rounded-[4px] px-2.5 text-[11px] sm:min-h-[30px]"
                           loading={recheckingIndex === corr.index}
                           disabled={recheckingIndex !== null}
                           onClick={() => triggerRecheckExisting(corr.index)}
@@ -1594,7 +2260,7 @@ function MistakeWorkbookSheet({
                           ]);
                           setLightboxOpen(true);
                         }}
-                        className="group inline-block overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
+                        className="group inline-block overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
                       >
                         <SafeImage
                           src={imgUrl}
@@ -1610,7 +2276,7 @@ function MistakeWorkbookSheet({
                     {corr.aiReview && verdictUi && (
                       <div
                         className={cn(
-                          'space-y-2 rounded-[2px] px-3.5 py-2.5 text-xs',
+                          'space-y-2 rounded-[4px] px-3.5 py-2.5 text-xs',
                           corr.aiReview.verdict === 'correct'
                             ? 'bg-[var(--verdict-correct-tint)]'
                             : corr.aiReview.verdict === 'partial'
@@ -1622,7 +2288,7 @@ function MistakeWorkbookSheet({
                           <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={cn(
-                                'inline-flex items-center rounded-[2px] border px-1.5 py-0.5 text-[11px] font-semibold',
+                                'inline-flex items-center rounded-[3px] border px-1.5 py-0.5 text-[11px] font-semibold',
                                 verdictUi.badgeClass,
                               )}
                             >
@@ -1631,16 +2297,21 @@ function MistakeWorkbookSheet({
                             <span className="font-mono-data text-[10.5px] text-[var(--ink-muted)]">
                               AI 复批 · {formatDateTime(corr.aiReview.checkedAt)}
                             </span>
+                            {corr.aiReview.verdict === 'correct' && (
+                              <span className="text-[10.5px] text-[var(--ink-secondary)]">
+                                （{AI_PASS_DISCLAIMER}）
+                              </span>
+                            )}
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
                             {corr.aiReview.suggestMastered && !mistake.mastered && (
                               <Button
                                 type="button"
                                 size="sm"
-                                variant="brand"
+                                variant="secondary"
                                 disabled={patching}
-                                className="min-h-[36px] rounded-[3px] px-2.5 text-[11px] sm:min-h-[30px]"
-                                onClick={onToggleMastered}
+                                className="min-h-[44px] rounded-[4px] px-2.5 text-[11px]"
+                                onClick={handleMasterActionClick}
                               >
                                 <CheckCheck className="h-3 w-3" />
                                 一键标为已掌握
@@ -1683,148 +2354,8 @@ function MistakeWorkbookSheet({
             </ol>
           )}
 
-          {/* 订正前轻量分步启发辅导入口（#123） */}
-          <div
-            data-slot="student-hint-panel"
-            className="mb-4 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 px-3.5 py-2.5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                aria-expanded={hintOpen}
-                onClick={() => setHintOpen((v) => !v)}
-                className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-[var(--brand-ink)] hover:text-[var(--brand)] sm:min-h-[32px] cursor-pointer"
-              >
-                <Lightbulb className="h-3.5 w-3.5 text-[var(--brand)]" />
-                <span>卡住了，给我一点提示</span>
-                {hintSteps.length > 0 && (
-                  <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-                    （已获取 {hintSteps.length}/{STUDENT_HINT_MAX_STEPS} 步）
-                  </span>
-                )}
-                {hintOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-              </button>
-              {remainingHintQuota !== null && (
-                <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
-                  剩余提示次数：{remainingHintQuota}
-                </span>
-              )}
-            </div>
-
-            {hintOpen && (
-              <div className="mt-2.5 space-y-2.5 border-t border-[var(--border-default)] pt-2.5 text-xs">
-                <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
-                  按步骤给你启发式思路提示，不直接泄露完整答案；可简要写下当前卡点或附一张草稿照片（最多 {STUDENT_HINT_MAX_STEPS} 步）。
-                </p>
-
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <Input
-                    aria-label="当前思路或卡点"
-                    disabled={hintLoading || hintLimitReached}
-                    maxLength={4000}
-                    value={hintDraftText}
-                    onChange={(e) => setHintDraftText(e.target.value)}
-                    placeholder="选填：写下你目前的思路或卡在哪一步…"
-                    className="min-h-[40px] flex-1 rounded-[3px] border-[var(--border-strong)] bg-white text-xs sm:h-8 sm:min-h-[32px]"
-                  />
-                  <input
-                    ref={hintImageInputRef}
-                    type="file"
-                    accept="image/*"
-                    aria-label="上传启发提示草稿图"
-                    className="hidden"
-                    onChange={(e) => {
-                      handleSelectHintImage(e.target.files?.[0]);
-                      e.target.value = '';
-                    }}
-                  />
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={hintLoading || hintLimitReached}
-                      onClick={() => hintImageInputRef.current?.click()}
-                      className="min-h-[40px] sm:min-h-[32px] text-xs"
-                    >
-                      <ImagePlus className="h-3.5 w-3.5" />
-                      {hintDraftImage ? '已附草稿图' : '附草稿图'}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="brand"
-                      loading={hintLoading}
-                      disabled={hintLoading || hintLimitReached}
-                      onClick={() => void handleRequestHint()}
-                      className="min-h-[40px] sm:min-h-[32px] text-xs"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {hintLimitReached
-                        ? `已获取全部 ${STUDENT_HINT_MAX_STEPS} 步提示`
-                        : hintSteps.length === 0
-                          ? '给我一步提示'
-                          : '再给一步提示'}
-                    </Button>
-                  </div>
-                </div>
-
-                {hintLimitReached && (
-                  <p className="text-[11px] text-[var(--ink-muted)]">
-                    已获取全部 {STUDENT_HINT_MAX_STEPS} 步提示，请先尝试在下方作答。
-                  </p>
-                )}
-
-                {hintDraftImage && (
-                  <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-white px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]">
-                    <span className="truncate">草稿图：{hintDraftImage.name}</span>
-                    <button
-                      type="button"
-                      aria-label="移除启发提示草稿图"
-                      onClick={() => setHintDraftImage(null)}
-                      className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-
-                {hintError && (
-                  <div
-                    role="alert"
-                    data-slot="student-hint-error"
-                    className="rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-2 text-[11.5px] text-[var(--ink-primary)]"
-                  >
-                    {hintError}
-                  </div>
-                )}
-
-                {hintSteps.length > 0 && (
-                  <ol className="space-y-2">
-                    {hintSteps.map((item, idx) => (
-                      <li
-                        key={`${item.step}-${idx}`}
-                        data-slot="student-hint-step"
-                        className="rounded-[3px] border border-[var(--brand-border)]/70 bg-white px-3 py-2 space-y-1"
-                      >
-                        <div className="font-mono-data text-[10.5px] font-semibold text-[var(--brand-ink)]">
-                          第 {item.step || idx + 1} 步启发提示
-                        </div>
-                        <div className="leading-relaxed text-[var(--ink-primary)]">
-                          <MathText text={item.hint} />
-                        </div>
-                        {item.nextStepHint && (
-                          <p className="text-[11px] text-[var(--ink-muted)]">
-                            下一步思考方向：{item.nextStepHint}
-                          </p>
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </div>
-            )}
-          </div>
+          {/* 订正前分步启发抽屉（#123 + 手机端 <=44dvh 限高底抽屉） */}
+          <StudentHintBottomSheet mistakeId={mistake.id} questionRef={questionRef} />
 
           {/* 底部订正书写与拍照提交区（同纸流式排布，零外层灰盒） */}
           <form onSubmit={handleSubmitCorrection} className="space-y-3.5">
@@ -1845,11 +2376,10 @@ function MistakeWorkbookSheet({
                   if (formError) setFormError(null);
                 }}
                 placeholder="在纸页写下正确的推导步骤，或直接拍下手写订正过程…"
-                className="rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:text-sm"
+                className="rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:text-sm"
               />
             </div>
 
-            {/* 反思笔记独立占满一行，避免在 768px / 1440px 下被右侧按钮挤压截断占位符 */}
             <div>
               <label
                 htmlFor={`corr-note-${mistake.id}`}
@@ -1863,7 +2393,7 @@ function MistakeWorkbookSheet({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="例如：含参二次方程第一步先检验首项系数非零"
-                className="min-h-[42px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-xs"
+                className="min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-xs"
               />
             </div>
 
@@ -1897,7 +2427,7 @@ function MistakeWorkbookSheet({
                 size="md"
                 disabled={isSubmitting}
                 onClick={() => cameraRef.current?.click()}
-                className="min-h-[40px] rounded-[3px] text-xs sm:min-h-[36px]"
+                className="min-h-[44px] rounded-[4px] text-xs sm:min-h-[36px]"
               >
                 <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
                 拍订正照片
@@ -1908,7 +2438,7 @@ function MistakeWorkbookSheet({
                 size="md"
                 disabled={isSubmitting}
                 onClick={() => albumRef.current?.click()}
-                className="min-h-[40px] rounded-[3px] text-xs sm:min-h-[36px]"
+                className="min-h-[44px] rounded-[4px] text-xs sm:min-h-[36px]"
               >
                 <ImagePlus className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
                 从相册选图
@@ -1916,15 +2446,15 @@ function MistakeWorkbookSheet({
             </div>
 
             {imageFile && (
-              <div className="relative inline-flex max-w-full items-center gap-3 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2 pr-10">
+              <div className="relative inline-flex max-w-full items-center gap-3 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-2 pr-10">
                 {imagePreviewUrl ? (
                   <img
                     src={imagePreviewUrl}
                     alt="待上传订正照片预览"
-                    className="h-14 w-14 shrink-0 rounded-[2px] border border-[var(--border-default)] object-cover"
+                    className="h-14 w-14 shrink-0 rounded-[3px] border border-[var(--border-default)] object-cover"
                   />
                 ) : (
-                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[2px] bg-[var(--bg-canvas)] text-[var(--ink-muted)]">
+                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[3px] bg-[var(--bg-canvas)] text-[var(--ink-muted)]">
                     <Camera className="h-4 w-4" />
                   </div>
                 )}
@@ -1941,7 +2471,7 @@ function MistakeWorkbookSheet({
                   aria-label="清除订正照片"
                   disabled={isSubmitting}
                   onClick={clearSelectedImage}
-                  className="absolute right-1 top-1 inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-[2px] text-[var(--ink-muted)] hover:bg-[var(--verdict-wrong)] hover:text-white cursor-pointer"
+                  className="absolute right-1 top-1 inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:bg-[var(--verdict-wrong)] hover:text-white cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1957,7 +2487,7 @@ function MistakeWorkbookSheet({
                 size="lg"
                 loading={correctionMutation.isPending}
                 disabled={isSubmitting}
-                className="min-h-[44px] w-full rounded-[3px] text-xs font-medium sm:min-h-[40px] sm:text-sm"
+                className="min-h-[44px] w-full rounded-[4px] text-xs font-medium sm:min-h-[40px] sm:text-sm"
               >
                 <Send className="h-3.5 w-3.5" />
                 提交本次订正
@@ -1969,7 +2499,7 @@ function MistakeWorkbookSheet({
                 loading={submitAndCheckMutation.isPending}
                 disabled={isSubmitting}
                 onClick={handleSubmitAndAiCheck}
-                className="min-h-[44px] w-full rounded-[3px] text-xs font-semibold sm:min-h-[40px] sm:text-sm"
+                className="min-h-[44px] w-full rounded-[4px] bg-[#16324F] text-xs font-semibold text-white hover:bg-[#0F253B] sm:text-sm"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 AI 检查订正
@@ -1992,7 +2522,7 @@ function MistakeWorkbookSheet({
                   type="button"
                   disabled={!onNavigatePrev}
                   onClick={onNavigatePrev}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-35 sm:min-h-[32px] cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[#FFFFFF] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-35 sm:min-h-[32px] cursor-pointer"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                   上一题
@@ -2001,7 +2531,7 @@ function MistakeWorkbookSheet({
                   type="button"
                   disabled={!onNavigateNext}
                   onClick={onNavigateNext}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-35 sm:min-h-[32px] cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[#FFFFFF] px-2.5 py-1 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-35 sm:min-h-[32px] cursor-pointer"
                 >
                   下一题
                   <ChevronRight className="h-3.5 w-3.5" />
@@ -2011,6 +2541,22 @@ function MistakeWorkbookSheet({
           </footer>
         )}
       </article>
+
+      {/* 未通过订正复查时，点击自评已掌握弹出二次确认弹窗（防误点假清零） */}
+      <ConfirmDialog
+        open={masterConfirmOpen}
+        onOpenChange={setMasterConfirmOpen}
+        title="确认先自评为已掌握？"
+        description={MASTER_UNVERIFIED_CONFIRM_TEXT}
+        cancelLabel="先继续订正"
+        confirmLabel="确认自评已掌握"
+        tone="brand"
+        loading={patching}
+        onConfirm={() => {
+          setMasterConfirmOpen(false);
+          onToggleMastered();
+        }}
+      />
 
       <StudentImageLightbox
         items={lightboxItems}

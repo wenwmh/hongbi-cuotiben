@@ -1,11 +1,12 @@
 import { createBrowserRouter, createMemoryRouter, Navigate, Outlet, RouterProvider, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api';
-import { defaultHomeForRole, resolvePostAuthPath } from '@/lib/authRouting';
+import { buildJoinPath, defaultHomeForRole, resolvePostAuthPath } from '@/lib/authRouting';
 import { Button, Spinner } from '@/components/ui/primitives';
 import { RouteErrorFallback } from '@/components/AppErrorBoundary';
 import { AppShell } from './AppShell';
 import { LoginPage } from '@/features/auth/LoginPage';
+import { ClassInviteJoinPage } from '@/features/auth/ClassInviteJoinPage';
 import { BatchesPage } from '@/features/batches/BatchesPage';
 import { BatchLayout } from '@/features/batches/BatchLayout';
 import { BatchDetailPage } from '@/features/batches/BatchDetailPage';
@@ -149,10 +150,9 @@ function RoleHomeRedirect() {
   return <Navigate to={defaultHomeForRole(user.role)} replace />;
 }
 
-function PublicLoginRoute() {
+function PublicLoginGate({ isActivateMode }: { isActivateMode: boolean }) {
   const location = useLocation();
   const meQuery = useMeGateQuery();
-  const isActivateMode = new URLSearchParams(location.search).get('mode') === 'activate';
   if (meQuery.data && !isActivateMode) {
     const rawNext = new URLSearchParams(location.search).get('next');
     return <Navigate to={resolvePostAuthPath(meQuery.data.role, rawNext)} replace />;
@@ -160,8 +160,20 @@ function PublicLoginRoute() {
   return <LoginPage />;
 }
 
+function PublicLoginRoute() {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const isActivateMode = params.get('mode') === 'activate';
+  const rawLegacyCode = isActivateMode ? '' : (params.get('code') ?? '').trim();
+  if (rawLegacyCode.length > 0) {
+    return <Navigate to={buildJoinPath(rawLegacyCode)} replace />;
+  }
+  return <PublicLoginGate isActivateMode={isActivateMode} />;
+}
+
 export const routes = [
   { path: '/login', element: <PublicLoginRoute />, errorElement: <RouteErrorFallback /> },
+  { path: '/join', element: <ClassInviteJoinPage />, errorElement: <RouteErrorFallback /> },
   {
     path: '/admin',
     element: <AdminAuthGate />,

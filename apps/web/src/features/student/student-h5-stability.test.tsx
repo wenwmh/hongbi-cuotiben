@@ -477,7 +477,7 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     expect(screen.getByLabelText('反思笔记（选填）')).toHaveValue('记得写正负号');
   });
 
-  it('#125 StudentMistakesPage：拍照搜题迟到响应在切换关键词/筛选或取消后被中断丢弃，绝不覆写当前检索模式', async () => {
+  it.each(['关键词搜索', '作业订正队列'])('#125 拍照搜题迟到响应在切换到%s后被中断丢弃', async (destination) => {
     let capturedSignal: AbortSignal | undefined;
     let resolveLateImageSearch!: (val: {
       extractedQuery: string;
@@ -493,7 +493,7 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
       },
     );
 
-    renderStudentApp('/student/mistakes');
+    const app = renderStudentApp('/student/mistakes');
     expect(await screen.findByRole('heading', { name: '错题 A：二次方程漏根' })).toBeInTheDocument();
 
     // 发起拍照搜题（挂起中）
@@ -504,12 +504,18 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     expect(await screen.findByRole('button', { name: '取消搜题' })).toBeInTheDocument();
     await waitFor(() => expect(mockMistakesApi.searchStudentMistakesByImage).toHaveBeenCalledTimes(1));
 
-    // 学生不等拍照搜题返回，直接改用关键词搜索
-    fireEvent.change(screen.getByLabelText('搜索错题'), { target: { value: '三角' } });
+    if (destination === '作业订正队列') {
+      await act(async () => {
+        await app.router.navigate('/student/mistakes?assignmentId=asgn-1&queue=qr-m-2,qr-m-1');
+      });
+      expect(await screen.findByText('本次作业订正队列（1 / 2）')).toBeInTheDocument();
+    } else {
+      fireEvent.change(screen.getByLabelText('搜索错题'), { target: { value: '三角' } });
+    }
     expect(capturedSignal?.aborted).toBe(true);
     expect(screen.queryByRole('button', { name: '取消搜题' })).toBeNull();
 
-    // 模拟迟到响应晚到：必须被丢弃，绝不覆盖当前关键词模式，也不展示拍照识别结果条
+    // 模拟迟到响应晚到：必须被丢弃，绝不覆盖当前检索模式，也不展示拍照识别结果条
     await act(async () => {
       resolveLateImageSearch({
         extractedQuery: '过期拍照题',
@@ -519,7 +525,15 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     });
 
     expect(screen.queryByText(/过期拍照识别结果/)).toBeNull();
-    expect(screen.getByLabelText('搜索错题')).toHaveValue('三角');
+    if (destination === '作业订正队列') {
+      expect(screen.getByRole('heading', { name: '错题 B：三角恒等变换' })).toBeInTheDocument();
+      expect(screen.getByText('本次作业订正队列（1 / 2）')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '查看全部错题' }));
+      expect(await screen.findByRole('list', { name: '错题目录' })).toBeInTheDocument();
+      expect(screen.queryByText(/过期拍照识别结果/)).toBeNull();
+    } else {
+      expect(screen.getByLabelText('搜索错题')).toHaveValue('三角');
+    }
   });
 
   it('#137 StudentProfilePage：退出班级确认弹窗明确告知历史作业与成绩单将无法查看及个人错题本保留', async () => {
@@ -786,5 +800,323 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     });
 
     expect(within(article).getByRole('button', { name: '取消收藏此错题' })).toBeInTheDocument();
+  });
+
+  it('UX1-C 五态真掌握：上传错解不归零待复习、未通过复查自评掌握须二次确认、ai_passed 明确标注非教师确认', async () => {
+    const wrongCorrected = makeMistake('m-wrong', '错题 W：传错图仍需完善', {
+      corrected: true,
+      mastered: false,
+      correctionCount: 1,
+      createdAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+      corrections: [
+        {
+          index: 0,
+          createdAt: new Date(Date.now() - 3600 * 1000).toISOString(),
+          answer: '明显错误的步骤',
+          hasImage: true,
+          imageMime: 'image/jpeg',
+          aiReview: {
+            verdict: 'wrong',
+            summary: '公式套用错误，请重新推导。',
+            missingPoints: ['遗漏首项系数不为零'],
+            suggestMastered: false,
+            model: 'mock',
+            checkedAt: new Date(Date.now() - 1800 * 1000).toISOString(),
+          },
+        },
+      ],
+    });
+    const aiPassed = makeMistake('m-pass', '错题 P：AI 复查通过', {
+      corrected: true,
+      mastered: false,
+      correctionCount: 1,
+      createdAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+      corrections: [
+        {
+          index: 0,
+          createdAt: new Date(Date.now() - 3600 * 1000).toISOString(),
+          answer: '$x = \\pm 1$',
+          hasImage: false,
+          imageMime: null,
+          aiReview: {
+            verdict: 'correct',
+            summary: '推导严谨完整。',
+            missingPoints: [],
+            suggestMastered: true,
+            model: 'mock',
+            checkedAt: new Date(Date.now() - 1800 * 1000).toISOString(),
+          },
+        },
+      ],
+    });
+
+    mockStudentApi.listMyMistakes.mockResolvedValue([wrongCorrected, aiPassed]);
+    mockStudentApi.patchMyMistake.mockImplementation(async (id: string, patch: { mastered?: boolean }) => {
+      const target = id === 'm-wrong' ? wrongCorrected : aiPassed;
+      return { ...target, ...patch, updatedAt: new Date().toISOString() };
+    });
+
+    renderStudentApp('/student/mistakes');
+    expect(await screen.findByRole('heading', { name: '错题 W：传错图仍需完善' })).toBeInTheDocument();
+
+    // 即使 corrected=true，只要最新 verdict 非通过，归为 needs_revision 且待复习计数绝不归零
+    const sheet = screen.getByRole('article');
+    expect(sheet).toHaveAttribute('data-learning-state', 'needs_revision');
+    expect(within(sheet).getByText('AI 复查仍需完善')).toBeInTheDocument();
+    expect(document.querySelector('[data-slot="pending-review-count"]')).toHaveTextContent('1');
+
+    // 切到「待复习」筛选仍保留该题
+    fireEvent.click(screen.getByRole('button', { name: '待复习' }));
+    const dirList = await screen.findByRole('list', { name: '错题目录' });
+    expect(within(dirList).getByText('错题 W：传错图仍需完善')).toBeInTheDocument();
+
+    // 未通过复查时点击「自评已掌握」绝不裸调掌握接口，必须先弹出二次确认提示
+    fireEvent.click(within(screen.getByRole('article')).getByRole('button', { name: '自评已掌握' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(
+      within(confirmDialog).getByText('尚未通过订正复查，确认先自评为已掌握吗？'),
+    ).toBeInTheDocument();
+    expect(mockStudentApi.patchMyMistake).not.toHaveBeenCalled();
+
+    // 点取消仍不调用接口
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '先继续订正' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(mockStudentApi.patchMyMistake).not.toHaveBeenCalled();
+
+    // 再次点击并明确确认后才调用掌握接口
+    fireEvent.click(within(screen.getByRole('article')).getByRole('button', { name: '自评已掌握' }));
+    const confirmDialog2 = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirmDialog2).getByRole('button', { name: '确认自评已掌握' }));
+    await waitFor(() => {
+      expect(mockStudentApi.patchMyMistake).toHaveBeenCalledWith('m-wrong', { mastered: true });
+    });
+
+    // 切回「全部」并打开 ai_passed 题：必须显式标注「AI 复查参考，非教师批改确认」，点「确认已掌握」直接生效
+    fireEvent.click(screen.getByRole('button', { name: '全部' }));
+    const allList = await screen.findByRole('list', { name: '错题目录' });
+    fireEvent.click(within(allList).getByText('错题 P：AI 复查通过'));
+    expect(await screen.findByRole('heading', { name: '错题 P：AI 复查通过' })).toBeInTheDocument();
+
+    const passSheet = screen.getByRole('article');
+    expect(passSheet).toHaveAttribute('data-learning-state', 'ai_passed');
+    expect(within(passSheet).getByText('AI 复查参考，非教师批改确认')).toBeInTheDocument();
+
+    fireEvent.click(within(passSheet).getByRole('button', { name: '确认已掌握' }));
+    await waitFor(() => {
+      expect(mockStudentApi.patchMyMistake).toHaveBeenCalledWith('m-pass', { mastered: true });
+    });
+  });
+
+  it('UX1-C 今日复习队列：2 未订正 + 2 到期未掌握 + 2 已掌握 → 精准推荐前 4 道并支持跳过、下一题与退出', async () => {
+    const sixDaysAgo = new Date(Date.now() - 6 * 86_400_000).toISOString();
+    const fourDaysAgo = new Date(Date.now() - 4 * 86_400_000).toISOString();
+    const oneHourAgo = new Date(Date.now() - 3600 * 1000).toISOString();
+
+    const un1 = makeMistake('u-1', '未订正题 1', { createdAt: fourDaysAgo });
+    const un2 = makeMistake('u-2', '未订正题 2', { createdAt: oneHourAgo });
+    const due1 = makeMistake('d-1', '到期未掌握 1', {
+      corrected: true,
+      mastered: false,
+      createdAt: sixDaysAgo,
+      correctionCount: 1,
+      corrections: [
+        {
+          index: 0,
+          createdAt: sixDaysAgo,
+          answer: 'ok',
+          hasImage: false,
+          imageMime: null,
+          aiReview: {
+            verdict: 'correct',
+            summary: '正确',
+            missingPoints: [],
+            suggestMastered: true,
+            model: 'mock',
+            checkedAt: sixDaysAgo,
+          },
+        },
+      ],
+    });
+    const due2 = makeMistake('d-2', '到期未掌握 2', {
+      corrected: true,
+      mastered: false,
+      createdAt: fourDaysAgo,
+      correctionCount: 1,
+      corrections: [
+        {
+          index: 0,
+          createdAt: fourDaysAgo,
+          answer: '待查',
+          hasImage: false,
+          imageMime: null,
+          aiReview: null,
+        },
+      ],
+    });
+    const mas1 = makeMistake('ms-1', '已掌握题 1', { mastered: true, createdAt: sixDaysAgo });
+    const mas2 = makeMistake('ms-2', '已掌握题 2', { mastered: true, createdAt: sixDaysAgo });
+
+    mockStudentApi.listMyMistakes.mockResolvedValue([mas1, due2, un2, mas2, due1, un1]);
+
+    renderStudentApp('/student/mistakes');
+    const reviewCard = await screen.findByLabelText('今日建议复习');
+    expect(within(reviewCard).getByText('今天建议复习 4 道')).toBeInTheDocument();
+    // 绝不做打卡/排行榜施压文案
+    expect(reviewCard.textContent).not.toMatch(/连续打卡|排行榜/);
+
+    // 点击唯一普鲁士蓝 CTA 进入专注模式
+    fireEvent.click(within(reviewCard).getByRole('button', { name: '开始今日复习（4 道）' }));
+
+    expect(await screen.findByText('第 1 / 4 题')).toBeInTheDocument();
+    const focusBar = document.querySelector('[data-slot="today-review-focus-bar"]');
+    expect(focusBar).not.toBeNull();
+    expect(await screen.findByRole('heading', { name: '未订正题 1' })).toBeInTheDocument();
+
+    // 跳过第 1 题 → 进入第 2 题（未订正题 2）
+    fireEvent.click(screen.getByRole('button', { name: '跳过本题' }));
+    expect(screen.getByText('第 2 / 4 题')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '未订正题 2' })).toBeInTheDocument();
+
+    // 下一题 → 进入第 3 题（到期未掌握 1，6 天优先于 4 天）
+    fireEvent.click(within(focusBar as HTMLElement).getByRole('button', { name: '下一题' }));
+    expect(screen.getByText('第 3 / 4 题')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '到期未掌握 1' })).toBeInTheDocument();
+
+    // 下一题 → 进入第 4 题（到期未掌握 2，绝不含已掌握题）
+    fireEvent.click(within(focusBar as HTMLElement).getByRole('button', { name: '下一题' }));
+    expect(screen.getByText('第 4 / 4 题')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '到期未掌握 2' })).toBeInTheDocument();
+
+    // 退出队列回到全部错题
+    fireEvent.click(screen.getByRole('button', { name: '退出队列回到全部错题' }));
+    expect(await screen.findByRole('list', { name: '错题目录' })).toBeInTheDocument();
+  });
+
+  it('UX1-C 本次作业连续订正队列：解析 ?assignmentId=...&queue=...、展示返回成绩单、已订正项可翻看不阻挡继续下一题', async () => {
+    const q1Passed = makeMistake('m-q1', '作业第 14 题（已通过）', {
+      corrected: true,
+      correctionCount: 1,
+      source: {
+        classId: 'cls-1',
+        assignmentId: 'asgn-88',
+        assignmentTitle: '期中测试卷',
+        className: '高一（1）班',
+        questionNo: '14',
+        questionResultId: 'qr-14',
+        page: 2,
+        showAnswers: true,
+      },
+      corrections: [
+        {
+          index: 0,
+          createdAt: '2026-04-10T10:00:00.000Z',
+          answer: '已订正',
+          hasImage: false,
+          imageMime: null,
+          aiReview: {
+            verdict: 'correct',
+            summary: '正确',
+            missingPoints: [],
+            suggestMastered: true,
+            model: 'mock',
+            checkedAt: '2026-04-10T10:01:00.000Z',
+          },
+        },
+      ],
+    });
+    const q2Unattempted = makeMistake('m-q2', '作业第 18 题（未订正）', {
+      source: {
+        classId: 'cls-1',
+        assignmentId: 'asgn-88',
+        assignmentTitle: '期中测试卷',
+        className: '高一（1）班',
+        questionNo: '18',
+        questionResultId: 'qr-18',
+        page: 2,
+        showAnswers: true,
+      },
+    });
+    const otherMistake = makeMistake('m-other', '其他作业错题', {
+      source: {
+        classId: 'cls-1',
+        assignmentId: 'asgn-other',
+        assignmentTitle: '其他练习',
+        className: '高一（1）班',
+        questionNo: '3',
+        questionResultId: 'qr-other',
+        page: 1,
+        showAnswers: true,
+      },
+    });
+
+    mockStudentApi.listMyMistakes.mockResolvedValue([otherMistake, q2Unattempted, q1Passed]);
+
+    const app = renderStudentApp('/student/mistakes?assignmentId=asgn-88&queue=qr-14,qr-18');
+    expect(await screen.findByText('本次作业订正队列（1 / 2）')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '作业第 14 题（已通过）' })).toBeInTheDocument();
+
+    const backLink = screen.getByRole('link', { name: /本次作业订正 · 返回成绩单/ });
+    expect(backLink).toHaveAttribute('href', '/student/assignments/asgn-88');
+
+    // 首题虽已通过，仍可翻看且不阻挡点击「下一题」进入第 2 题
+    const queueBar = document.querySelector('[data-slot="assignment-queue-bar"]') as HTMLElement;
+    fireEvent.click(within(queueBar).getByRole('button', { name: '下一题' }));
+    expect(screen.getByText('本次作业订正队列（2 / 2）')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '作业第 18 题（未订正）' })).toBeInTheDocument();
+
+    // 点击「查看全部错题」退出本次作业队列并清理 URL 参数
+    fireEvent.click(within(queueBar).getByRole('button', { name: '查看全部错题' }));
+    expect(await screen.findByRole('list', { name: '错题目录' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(app.router.state.location.search).toBe('');
+    });
+  });
+
+  it('作业队列标明已跳过题，待 AI 复查计入已处理且使用中性蓝态', async () => {
+    const pending = makeMistake('m-1', '待订正题');
+    const submitted = makeMistake('m-2', '已交订正题', { corrected: true });
+    mockStudentApi.listMyMistakes.mockResolvedValue([pending, submitted]);
+    renderStudentApp('/student/mistakes?assignmentId=asgn-1&queue=qr-m-1,qr-m-2');
+    expect(await screen.findByText('已处理 1 / 2 题')).toBeInTheDocument();
+    const bar = within(document.querySelector<HTMLElement>('[data-slot="assignment-queue-bar"]')!);
+    expect(bar.getByRole('button', { name: /待 AI 复查/ })).toHaveClass('bg-[var(--verdict-info-tint)]');
+    fireEvent.click(bar.getByRole('button', { name: '跳过本题' }));
+    expect(bar.getByText('已处理 1 / 2 题')).toBeInTheDocument();
+    expect(bar.getByRole('button', { name: /待 AI 复查/ })).toHaveAttribute('aria-current', 'step');
+    fireEvent.click(bar.getByRole('button', { name: /已跳过/ }));
+    expect(screen.getByRole('heading', { name: pending.title })).toBeInTheDocument();
+  });
+
+  it('UX1-C StudentHintBottomSheet：渲染 <=44dvh 限高与 rounded-t-[8px] 顶角并支持 1→2→3 级渐进启发', async () => {
+    mockStudentApi.getMyMistakeHint
+      .mockResolvedValueOnce({ hint: '第一步：先移项整理方程。', step: 1, remainingQuota: 5 })
+      .mockResolvedValueOnce({ hint: '第二步：注意正负两个平方根。', step: 2, remainingQuota: 4 })
+      .mockResolvedValueOnce({ hint: '第三步：回代原方程验根。', step: 3, remainingQuota: 3 });
+
+    renderStudentApp('/student/mistakes');
+    expect(await screen.findByRole('heading', { name: '错题 A：二次方程漏根' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /卡住了，给我一点提示/ }));
+    const sheet = screen.getByRole('region', { name: '分步启发提示抽屉' });
+    expect(sheet.className).toContain('max-h-[44dvh]');
+    expect(sheet.className).toContain('rounded-t-[8px]');
+    expect(sheet.className).toContain('overflow-y-auto');
+    expect(sheet.className).not.toMatch(/rounded-(xl|2xl|3xl)/);
+
+    // 1 → 2 → 3 级渐进解锁
+    fireEvent.click(within(sheet).getByRole('button', { name: /给我一步提示/ }));
+    expect(await within(sheet).findByText('第一步：先移项整理方程。')).toBeInTheDocument();
+
+    fireEvent.click(within(sheet).getByRole('button', { name: /再给一步提示/ }));
+    expect(await within(sheet).findByText('第二步：注意正负两个平方根。')).toBeInTheDocument();
+
+    fireEvent.click(within(sheet).getByRole('button', { name: /再给一步提示/ }));
+    expect(await within(sheet).findByText('第三步：回代原方程验根。')).toBeInTheDocument();
+
+    expect(screen.getByText(/剩余提示次数：3/)).toBeInTheDocument();
+
+    // 收起启发抽屉
+    fireEvent.click(within(sheet).getByRole('button', { name: '收起启发提示' }));
+    expect(screen.queryByRole('region', { name: '分步启发提示抽屉' })).toBeNull();
   });
 });

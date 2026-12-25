@@ -381,14 +381,14 @@ export function ClassesPage() {
   };
 
   const copyRegisterLink = async (code: string) => {
-    const registerUrl = `${window.location.origin}/login?mode=register&code=${encodeURIComponent(code)}`;
+    const inviteUrl = `${window.location.origin}/join?code=${encodeURIComponent(code)}`;
     try {
-      await navigator.clipboard.writeText(registerUrl);
+      await navigator.clipboard.writeText(inviteUrl);
       setCopiedLinkCode(code);
-      push('已复制学生一键注册链接，可直接发到班级群', 'success');
+      push('已复制班级邀请链接，新生注册与老生加入均可使用', 'success');
       window.setTimeout(() => setCopiedLinkCode((cur) => (cur === code ? null : cur)), 2000);
     } catch {
-      push(`请手动复制学生注册链接：${registerUrl}`, 'info');
+      push(`请手动复制班级邀请链接：${inviteUrl}`, 'info');
     }
   };
 
@@ -640,7 +640,7 @@ export function ClassesPage() {
                     </span>
                   </div>
                   <p className="text-[13px] text-[var(--ink-secondary)]">
-                    发到班级群，学生凭码自助注册并加入本班
+                    发到班级群，新生注册或老生登录均可自助加入本班
                   </p>
                 </div>
 
@@ -672,12 +672,12 @@ export function ClassesPage() {
                     {copiedLinkCode === activeClass.code ? (
                       <>
                         <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
-                        已复制注册链接
+                        已复制邀请链接
                       </>
                     ) : (
                       <>
                         <Link2 className="h-3.5 w-3.5 text-[var(--brand)]" />
-                        复制学生注册链接
+                        复制班级邀请链接
                       </>
                     )}
                   </Button>
@@ -745,7 +745,7 @@ export function ClassesPage() {
                 </div>
               ) : students.length === 0 ? (
                 <p className="px-5 py-10 text-center text-[13.5px] text-[var(--ink-muted)]">
-                  尚无学生记录。可将 6 位班级码或注册链接发到班级群，或点击上方「批量录入学生」快速建立花名册。
+                  尚无学生记录。可将 6 位班级码或班级邀请链接发到班级群，或点击上方「批量录入学生」快速建立花名册。
                 </p>
               ) : filteredStudents.length === 0 ? (
                 <p className="px-5 py-8 text-center text-[13.5px] text-[var(--ink-muted)]">

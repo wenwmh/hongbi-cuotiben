@@ -1,18 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   ChevronLeft,
   ChevronRight,
   FileText,
   RefreshCw,
   ScanLine,
+  Trash2,
   Undo2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { AssignmentRosterState } from '@hongbi/schema';
+import type { AssignmentRosterState, StudentAssignmentListItem } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import { StaleSessionError } from '@/lib/sessionChanges';
 import {
@@ -48,11 +51,182 @@ export function getStudentAssignmentStateMeta(state: string | null | undefined):
   return { label: state || '未知状态', tone: 'neutral' };
 }
 
+export const RECENT_FEEDBACK_WINDOW_MS = 14 * 24 * 3600 * 1000;
+
+export type StudentAssignmentBucket =
+  | 'due_today'
+  | 'open_upcoming'
+  | 'open_makeup'
+  | 'in_progress'
+  | 'recent_feedback'
+  | 'archived';
+
+export function isSameLocalCalendarDay(aMs: number, bMs: number): boolean {
+  const a = new Date(aMs);
+  const b = new Date(bMs);
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+export function isStudentAssignmentSubmittable(
+  item: Pick<StudentAssignmentListItem, 'status' | 'dueAt' | 'allowLate'>,
+  nowMs: number = Date.now(),
+): boolean {
+  if (item.status !== 'open') return false;
+  if (!item.dueAt) return true;
+  const dueMs = Date.parse(item.dueAt);
+  if (!Number.isFinite(dueMs)) return true;
+  const isPastDue = dueMs < nowMs;
+  return !(item.allowLate === false && isPastDue);
+}
+
+/**
+ * #129 纯函数精确分桶：
+ * - 严格切分「真实可交开放作业（due_today / open_upcoming / open_makeup）」与「历史已关闭/已过期不可交（archived）」，
+ *   绝不让不可交历史作业污染待交计数。
+ * - 已发还作业按时间客观分入「近期收到老师反馈（recent_feedback）」或「历史已归档（archived）」，无已读表时绝不伪造未读红点。
+ */
+export function classifyStudentAssignmentBucket(
+  item: Pick<
+    StudentAssignmentListItem,
+    'state' | 'status' | 'dueAt' | 'allowLate' | 'returnedAt'
+  >,
+  nowMs: number = Date.now(),
+): StudentAssignmentBucket {
+  const dueMs = item.dueAt ? Date.parse(item.dueAt) : Number.NaN;
+  const hasValidDue = Number.isFinite(dueMs);
+  const isPastDue = hasValidDue && dueMs < nowMs;
+  const canSubmitNow = item.status === 'open' && !(item.allowLate === false && isPastDue);
+
+  if (item.state === 'not_submitted') {
+    if (!canSubmitNow) return 'archived';
+    if (isPastDue) return 'open_makeup';
+    if (hasValidDue && isSameLocalCalendarDay(dueMs, nowMs)) return 'due_today';
+    return 'open_upcoming';
+  }
+
+  if (item.state === 'returned') {
+    const retMs = item.returnedAt ? Date.parse(item.returnedAt) : Number.NaN;
+    if (Number.isFinite(retMs) && nowMs - retMs <= RECENT_FEEDBACK_WINDOW_MS) {
+      return 'recent_feedback';
+    }
+    return 'archived';
+  }
+
+  return 'in_progress';
+}
+
+export function isActionableStudentAssignmentBucket(bucket: StudentAssignmentBucket): boolean {
+  return bucket === 'due_today' || bucket === 'open_upcoming' || bucket === 'open_makeup';
+}
+
+export function formatRecentReturnedHint(
+  returnedAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): string {
+  if (!returnedAt) return '已发还';
+  const retMs = Date.parse(returnedAt);
+  if (!Number.isFinite(retMs)) return '已发还';
+  const elapsedMs = Math.max(0, nowMs - retMs);
+  if (elapsedMs < 60 * 60 * 1000) return '刚刚发还';
+  if (isSameLocalCalendarDay(retMs, nowMs) || elapsedMs < 24 * 3600 * 1000) return '今日发还';
+  if (elapsedMs <= 7 * 24 * 3600 * 1000) return '7 天内发还';
+  return '近期发还';
+}
+
+export function formatPrimaryDueCountdown(
+  dueAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): { eyebrow: string; deadlineText: string; urgent: boolean } {
+  if (!dueAt) {
+    return {
+      eyebrow: '当前待交',
+      deadlineText: '开放交卷中 · 请按任课老师要求及时提交',
+      urgent: false,
+    };
+  }
+  const dueMs = Date.parse(dueAt);
+  if (!Number.isFinite(dueMs)) {
+    return {
+      eyebrow: '最近截止',
+      deadlineText: `截止 ${dueAt}`,
+      urgent: false,
+    };
+  }
+  const formatted = formatDateTime(dueAt);
+  const diffMs = dueMs - nowMs;
+  if (isSameLocalCalendarDay(dueMs, nowMs)) {
+    if (diffMs <= 3600 * 1000) {
+      const mins = Math.max(1, Math.ceil(diffMs / 60_000));
+      return {
+        eyebrow: '今天待交',
+        deadlineText: `距截止仅剩约 ${mins} 分钟 · ${formatted}`,
+        urgent: true,
+      };
+    }
+    const hours = Math.max(1, Math.ceil(diffMs / (3600 * 1000)));
+    return {
+      eyebrow: '今天待交',
+      deadlineText: `距截止还有约 ${hours} 小时 · ${formatted}`,
+      urgent: true,
+    };
+  }
+  if (diffMs > 0 && diffMs <= 36 * 3600 * 1000) {
+    const hours = Math.max(1, Math.ceil(diffMs / (3600 * 1000)));
+    return {
+      eyebrow: '最近截止',
+      deadlineText: `即将截止（约 ${hours} 小时后）· ${formatted}`,
+      urgent: true,
+    };
+  }
+  return {
+    eyebrow: '最近截止',
+    deadlineText: `${formatted} 截止`,
+    urgent: false,
+  };
+}
+
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function isPdfUploadFile(file: Pick<File, 'name' | 'type'>): boolean {
+  const mime = resolveAllowedMime(file);
+  if (mime === 'application/pdf') return true;
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+}
+
+/**
+ * #132 精确区分图片与 PDF 计数：
+ * 多页 PDF 绝不臆猜页数或混入「页」计数，统一输出如「已备 4 张图 + 1 个 PDF」。
+ */
+export function formatSelectedFilesSummary(files: readonly Pick<File, 'name' | 'type'>[]): {
+  text: string;
+  imageCount: number;
+  pdfCount: number;
+  totalCount: number;
+} {
+  let pdfCount = 0;
+  let imageCount = 0;
+  for (const f of files) {
+    if (isPdfUploadFile(f)) pdfCount += 1;
+    else imageCount += 1;
+  }
+  const parts: string[] = [];
+  if (imageCount > 0) parts.push(`${imageCount} 张图`);
+  if (pdfCount > 0) parts.push(`${pdfCount} 个 PDF`);
+  return {
+    text: parts.length > 0 ? `已备 ${parts.join(' + ')}` : '尚未选择文件',
+    imageCount,
+    pdfCount,
+    totalCount: files.length,
+  };
 }
 
 export function formatDueBadge(
@@ -84,37 +258,61 @@ export function formatDueBadge(
 export interface LightboxImageItem {
   url: string;
   title?: string;
+  kind?: 'image' | 'pdf' | 'file';
+  meta?: string;
 }
 
 const LIGHTBOX_FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/85 focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-stage)]';
 
-/** 移动端友好的深墨全屏图片检视器：支持缩放、多图切换、Esc、Tab 焦点陷阱、关闭恢复焦点与 >= 44px 硬像素热区 */
+/**
+ * 移动端友好的深墨全页核对检视器：
+ * 支持缩放（放大/还原）、左右逐页核对、Esc、Tab 焦点陷阱、关闭恢复焦点与 >= 44px 硬像素热区；
+ * 当传入 onMove / onRemove 时（#132 交卷草稿核对态），支持在模态内直接左移/右移调序与删除重拍。
+ */
 export function StudentImageLightbox({
   items,
   initialIndex = 0,
   open,
   onClose,
+  onMove,
+  onRemove,
+  editDisabled = false,
 }: {
   items: LightboxImageItem[];
   initialIndex?: number;
   open: boolean;
   onClose: () => void;
+  onMove?: (index: number, delta: -1 | 1) => void;
+  onRemove?: (index: number) => void;
+  editDisabled?: boolean;
 }) {
   const [index, setIndex] = useState(initialIndex);
   const [zoom, setZoom] = useState<1 | 1.5 | 2>(1);
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   const isActive = open && items.length > 0;
+  const isEditable = Boolean(onMove || onRemove);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setIndex(Math.min(Math.max(0, initialIndex), Math.max(0, items.length - 1)));
       setZoom(1);
     }
+    wasOpenRef.current = open;
   }, [open, initialIndex, items.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (items.length === 0) {
+      onClose();
+      return;
+    }
+    setIndex((cur) => Math.min(Math.max(0, cur), items.length - 1));
+  }, [open, items.length, onClose]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -174,9 +372,12 @@ export function StudentImageLightbox({
   }, [isActive, items.length, onClose]);
 
   if (!isActive) return null;
-  const current = items[Math.min(index, items.length - 1)];
+  const safeIndex = Math.min(Math.max(0, index), items.length - 1);
+  const current = items[safeIndex];
+  const hasRasterPreview = Boolean(current.url) && current.kind !== 'pdf' && current.kind !== 'file';
 
   const cycleZoom = () => {
+    if (!hasRasterPreview) return;
     setZoom((z) => (z === 1 ? 1.5 : z === 1.5 ? 2 : 1));
   };
 
@@ -193,25 +394,41 @@ export function StudentImageLightbox({
           <p className="truncate text-xs font-medium tracking-wide text-white/92">
             {current.title || '图片预览'}
           </p>
-          {items.length > 1 && (
-            <p className="font-mono-data mt-0.5 text-[11px] text-white/60">
-              {index + 1} / {items.length}
+          {(items.length > 1 || isEditable) && (
+            <p className="font-mono-data tabular-nums mt-0.5 text-[11px] text-white/60">
+              {safeIndex + 1} / {items.length}
+              {current.meta ? ` · ${current.meta}` : ''}
             </p>
           )}
         </div>
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            aria-label={zoom === 1 ? '放大图片' : '切换缩放比例'}
-            onClick={cycleZoom}
-            className={cn(
-              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.06] px-3 text-xs text-white/92 transition-colors hover:bg-white/14 cursor-pointer',
-              LIGHTBOX_FOCUS_RING,
-            )}
-          >
-            {zoom > 1 ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
-            <span className="font-mono-data">{Math.round(zoom * 100)}%</span>
-          </button>
+          {hasRasterPreview && (
+            <button
+              type="button"
+              aria-label={zoom === 1 ? '放大图片' : '切换缩放比例'}
+              onClick={cycleZoom}
+              className={cn(
+                'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.06] px-3 text-xs text-white/92 transition-colors hover:bg-white/14 cursor-pointer',
+                LIGHTBOX_FOCUS_RING,
+              )}
+            >
+              {zoom > 1 ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+              <span className="font-mono-data tabular-nums">{Math.round(zoom * 100)}%</span>
+            </button>
+          )}
+          {isEditable && hasRasterPreview && zoom > 1 && (
+            <button
+              type="button"
+              aria-label="还原缩放"
+              onClick={() => setZoom(1)}
+              className={cn(
+                'inline-flex min-h-[44px] items-center justify-center rounded-[4px] border border-white/12 bg-white/[0.06] px-3 text-xs text-white/90 transition-colors hover:bg-white/14 cursor-pointer',
+                LIGHTBOX_FOCUS_RING,
+              )}
+            >
+              还原
+            </button>
+          )}
           <button
             ref={closeBtnRef}
             type="button"
@@ -233,52 +450,142 @@ export function StudentImageLightbox({
           if (e.target === e.currentTarget) onClose();
         }}
       >
-        <SafeImage
-          src={current.url}
-          alt={current.title || '大图预览'}
-          dark
-          fallbackLabel="图片加载失败"
-          onClick={cycleZoom}
-          style={{
-            transform: `scale(${zoom})`,
-            transformOrigin: 'center center',
-          }}
-          className="max-h-full max-w-full rounded-[3px] object-contain shadow-2xl transition-transform duration-150 cursor-zoom-in"
-        />
+        {hasRasterPreview ? (
+          <SafeImage
+            src={current.url}
+            alt={current.title || '大图预览'}
+            dark
+            fallbackLabel="图片加载失败"
+            onClick={cycleZoom}
+            style={{
+              transform: `scale(${zoom})`,
+              transformOrigin: 'center center',
+            }}
+            className="max-h-full max-w-full rounded-[4px] object-contain shadow-2xl transition-transform duration-150 cursor-zoom-in"
+          />
+        ) : (
+          <div className="mx-auto flex max-w-sm flex-col items-center rounded-[6px] border border-white/14 bg-white/[0.06] px-6 py-8 text-center">
+            <FileText className="h-10 w-10 text-white/85" />
+            <p className="mt-3 break-all text-sm font-semibold text-white">
+              {current.title || '文档附件'}
+            </p>
+            {current.meta && (
+              <p className="font-mono-data mt-1 text-xs text-white/65">{current.meta}</p>
+            )}
+            <p className="mt-2.5 text-xs leading-relaxed text-white/70">
+              {current.kind === 'pdf'
+                ? 'PDF 文档将按原文件完整提交，不裁切页面与边角。'
+                : '该照片格式暂不支持浏览器内缩略解码，提交时将原样上传。'}
+            </p>
+          </div>
+        )}
       </div>
 
-      {items.length > 1 && (
-        <div className="flex shrink-0 items-center justify-center gap-3 border-t border-white/10 px-4 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))]">
-          <button
-            type="button"
-            aria-label="上一张"
-            onClick={() => {
-              setIndex((cur) => (cur > 0 ? cur - 1 : items.length - 1));
-              setZoom(1);
-            }}
-            className={cn(
-              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.08] px-4 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer',
-              LIGHTBOX_FOCUS_RING,
-            )}
-          >
-            <ChevronLeft className="h-4 w-4" />
-            上一张
-          </button>
-          <button
-            type="button"
-            aria-label="下一张"
-            onClick={() => {
-              setIndex((cur) => (cur < items.length - 1 ? cur + 1 : 0));
-              setZoom(1);
-            }}
-            className={cn(
-              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.08] px-4 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer',
-              LIGHTBOX_FOCUS_RING,
-            )}
-          >
-            下一张
-            <ChevronRight className="h-4 w-4" />
-          </button>
+      {(items.length > 1 || isEditable) && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/10 px-3.5 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))]">
+          {items.length > 1 ? (
+            <div className={cn('flex items-center gap-2', !isEditable && 'mx-auto gap-3')}>
+              <button
+                type="button"
+                aria-label="上一张"
+                onClick={() => {
+                  setIndex((cur) => (cur > 0 ? cur - 1 : items.length - 1));
+                  setZoom(1);
+                }}
+                className={cn(
+                  'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/12 bg-white/[0.08] px-3.5 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer',
+                  LIGHTBOX_FOCUS_RING,
+                )}
+              >
+                <ChevronLeft className="h-4 w-4" />
+                上一张
+              </button>
+              <button
+                type="button"
+                aria-label="下一张"
+                onClick={() => {
+                  setIndex((cur) => (cur < items.length - 1 ? cur + 1 : 0));
+                  setZoom(1);
+                }}
+                className={cn(
+                  'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/12 bg-white/[0.08] px-3.5 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer',
+                  LIGHTBOX_FOCUS_RING,
+                )}
+              >
+                下一张
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <span className="text-xs text-white/65">单页全幅核对</span>
+          )}
+
+          {isEditable && (
+            <div className="flex flex-wrap items-center gap-2">
+              {onMove && items.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={editDisabled || safeIndex === 0}
+                    aria-label="左移调序"
+                    onClick={() => {
+                      if (safeIndex <= 0) return;
+                      onMove(safeIndex, -1);
+                      setIndex(safeIndex - 1);
+                    }}
+                    className={cn(
+                      'inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/14 bg-white/[0.07] px-3 text-xs font-medium text-white transition-colors hover:bg-white/16 disabled:opacity-35 cursor-pointer',
+                      LIGHTBOX_FOCUS_RING,
+                    )}
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    左移
+                  </button>
+                  <button
+                    type="button"
+                    disabled={editDisabled || safeIndex >= items.length - 1}
+                    aria-label="右移调序"
+                    onClick={() => {
+                      if (safeIndex >= items.length - 1) return;
+                      onMove(safeIndex, 1);
+                      setIndex(safeIndex + 1);
+                    }}
+                    className={cn(
+                      'inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/14 bg-white/[0.07] px-3 text-xs font-medium text-white transition-colors hover:bg-white/16 disabled:opacity-35 cursor-pointer',
+                      LIGHTBOX_FOCUS_RING,
+                    )}
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                    右移
+                  </button>
+                </>
+              )}
+              {onRemove && (
+                <button
+                  type="button"
+                  disabled={editDisabled}
+                  aria-label="删除重拍"
+                  onClick={() => {
+                    const nextLen = items.length - 1;
+                    onRemove(safeIndex);
+                    setZoom(1);
+                    if (nextLen <= 0) {
+                      onClose();
+                    } else {
+                      setIndex(Math.min(safeIndex, nextLen - 1));
+                    }
+                  }}
+                  className={cn(
+                    'inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[4px] border border-[var(--verdict-wrong-border)]/45 bg-[var(--verdict-wrong)]/85 px-3 text-xs font-medium text-white transition-colors hover:bg-[var(--verdict-wrong)] disabled:opacity-40 cursor-pointer',
+                    LIGHTBOX_FOCUS_RING,
+                  )}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除重拍
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -293,7 +600,13 @@ export interface StudentScanStatus {
   failedPageNumbers: number[];
 }
 
-/** 移动友好多页缩略图条：支持调整页序、删除重拍、显示页数，严格回收 ObjectURL，并向父级同步扫描状态与单页失败重试 */
+/**
+ * 移动友好多页不裁边核对缩略图条（#132 + #122）：
+ * - 缩略图统一使用 object-contain + #F7F9FC 冷瓷纸底完整露出试卷四角与页码；
+ * - 精确区分图片与 PDF，绝不将多页 PDF 误标为「第 N 页」；
+ * - 点击任意缩略图打开全页核对模态，支持缩放、逐页核对、模态内直接左移/右移调序与删除重拍；
+ * - 完整保留一键扫描净底互锁、单页失败「仅重试此页」与 ObjectURL 严格回收。
+ */
 export function StudentUploadThumbList({
   files,
   onMove,
@@ -336,6 +649,8 @@ export function StudentUploadThumbList({
   const [scanProgress, setScanProgress] = useState<{ completed: number; total: number } | null>(null);
   const [retryingFiles, setRetryingFiles] = useState<Set<File>>(() => new Set());
   const [scanModalTarget, setScanModalTarget] = useState<File | null>(null);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+
   const filesRef = useRef(files);
   filesRef.current = files;
   const scannedOriginalsRef = useRef(scannedOriginals);
@@ -400,6 +715,9 @@ export function StudentUploadThumbList({
       return pruned ? next : prev;
     });
     setScanModalTarget((prev) => (prev && !active.has(prev) ? null : prev));
+    if (files.length === 0) {
+      setPreviewIndex(null);
+    }
     if (changed || urlMap.size !== cache.size) {
       setUrlMap(new Map(cache));
     }
@@ -433,6 +751,36 @@ export function StudentUploadThumbList({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const fileSummary = useMemo(() => formatSelectedFilesSummary(files), [files]);
+
+  const imageOrdinals = useMemo(() => {
+    let imgSeq = 0;
+    return files.map((file) => {
+      if (isPdfUploadFile(file)) return null;
+      imgSeq += 1;
+      return imgSeq;
+    });
+  }, [files]);
+
+  const lightboxItems = useMemo<LightboxImageItem[]>(() => {
+    return files.map((file, idx) => {
+      const isPdf = isPdfUploadFile(file);
+      const previewUrl = failedFiles.has(file) ? '' : (urlMap.get(file) ?? '');
+      const imgOrd = imageOrdinals[idx];
+      const labelPrefix = isPdf
+        ? 'PDF 文档'
+        : fileSummary.pdfCount === 0
+          ? `第 ${idx + 1} 页`
+          : `第 ${imgOrd ?? idx + 1} 张图`;
+      return {
+        url: previewUrl,
+        title: `${labelPrefix} · ${file.name}`,
+        kind: isPdf ? 'pdf' : previewUrl ? 'image' : 'file',
+        meta: formatFileSize(file.size),
+      };
+    });
+  }, [files, failedFiles, urlMap, imageOrdinals, fileSummary.pdfCount]);
 
   if (files.length === 0) return null;
 
@@ -614,8 +962,11 @@ export function StudentUploadThumbList({
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
-        <span>
-          已选 <strong className="font-mono-data text-[var(--ink-primary)]">{files.length}</strong> 个文件（按顺序提交）
+        <span data-slot="thumb-list-summary" className="tabular-nums">
+          <strong className="font-mono-data font-semibold text-[var(--ink-primary)]">
+            {fileSummary.text}
+          </strong>
+          <span className="ml-1.5 text-[var(--ink-muted)]">（点击缩略图可全页核对与调序）</span>
         </span>
         {canScan && scannableFiles.length > 0 ? (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -625,7 +976,7 @@ export function StudentUploadThumbList({
                 variant="ghost"
                 disabled={disabled || batchScanning}
                 onClick={handleRestoreAll}
-                className="h-7 max-sm:min-h-[40px] px-2 text-xs text-[var(--ink-secondary)]"
+                className="min-h-[44px] sm:min-h-[34px] rounded-[4px] px-2.5 text-xs text-[var(--ink-secondary)]"
               >
                 <Undo2 className="h-3.5 w-3.5" />
                 还原原图
@@ -638,9 +989,9 @@ export function StudentUploadThumbList({
                 loading={batchScanning}
                 disabled={disabled || batchScanning}
                 onClick={() => void handleBatchScan()}
-                className="h-7 max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-2.5 text-xs text-[var(--brand)] hover:bg-[var(--brand-tint)]"
+                className="min-h-[44px] sm:min-h-[34px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-2.5 text-xs text-[var(--brand-ink)] hover:border-[var(--brand)] hover:bg-[#F7F9FC]"
               >
-                <ScanLine className="h-3.5 w-3.5" />
+                <ScanLine className="h-3.5 w-3.5 text-[var(--brand)]" />
                 {scanProgress
                   ? `处理中 ${scanProgress.completed}/${scanProgress.total}`
                   : '一键扫描净底'}
@@ -648,7 +999,7 @@ export function StudentUploadThumbList({
             )}
           </div>
         ) : (
-          <span className="text-[11px] text-[var(--ink-muted)]">可调整页序或删除重拍</span>
+          <span className="text-[11px] text-[var(--ink-muted)]">完整露出四角，不裁切页码</span>
         )}
       </div>
 
@@ -656,54 +1007,46 @@ export function StudentUploadThumbList({
         {files.map((file, idx) => {
           const previewUrl = failedFiles.has(file) ? undefined : urlMap.get(file);
           const mime = resolveAllowedMime(file);
-          const isPdf = mime === 'application/pdf';
+          const isPdf = isPdfUploadFile(file);
           const isHeic = mime === 'image/heic';
           const scannable = canScan && isScannableRasterImage(file);
           const isScanned = scannedOriginals.has(file);
           const scanError = failedScans.get(file);
           const isRetryingThis = retryingFiles.has(file);
+          const imgOrd = imageOrdinals[idx];
+          const badgeText = isPdf
+            ? 'PDF 文档'
+            : fileSummary.pdfCount === 0
+              ? `第 ${idx + 1} 页`
+              : `第 ${imgOrd ?? idx + 1} 张图`;
+          const imgAlt =
+            fileSummary.pdfCount === 0
+              ? `第 ${idx + 1} 页：${file.name}`
+              : `第 ${imgOrd ?? idx + 1} 张图：${file.name}`;
 
           return (
             <div
               key={`${file.name}-${file.size}-${file.lastModified}-${idx}`}
               data-slot="upload-thumb-card"
+              data-file-kind={isPdf ? 'pdf' : 'image'}
               data-scan-failed={scanError ? 'true' : 'false'}
               className={cn(
-                'group relative flex flex-col overflow-hidden rounded-[4px] border bg-[var(--bg-surface)]',
+                'flex min-w-0 flex-col overflow-hidden rounded-[6px] border bg-[#FFFFFF]',
                 scanError
                   ? 'border-[var(--verdict-wrong-border)]'
                   : 'border-[var(--border-default)]',
               )}
             >
-              <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[var(--bg-subtle)]">
-                {previewUrl ? (
-                  <img
-                    src={previewUrl}
-                    alt={`第 ${idx + 1} 页：${file.name}`}
-                    onError={() =>
-                      setFailedFiles((prev) => {
-                        if (prev.has(file)) return prev;
-                        const next = new Set(prev);
-                        next.add(file);
-                        return next;
-                      })
-                    }
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex flex-col items-center gap-1 px-2 text-center text-[var(--ink-muted)]">
-                    <FileText className="h-7 w-7 text-[var(--brand)]" />
-                    <span className="text-[11px] font-medium">
-                      {isPdf ? 'PDF 文档' : isHeic ? 'HEIC 照片' : '图片文件'}
-                    </span>
-                  </div>
-                )}
-                <div className="absolute left-1.5 top-1.5 flex flex-wrap items-center gap-1">
-                  <span className="font-mono-data rounded-[3px] bg-[var(--bg-stage)]/80 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                    第 {idx + 1} 页
+              <div className="flex min-h-[44px] flex-wrap items-center justify-between sm:min-h-[36px]">
+                <div className="flex min-w-0 flex-wrap items-center gap-1 pl-1.5">
+                  <span
+                    data-slot="upload-thumb-badge"
+                    className="tabular-nums text-[11px] font-semibold text-[var(--ink-secondary)]"
+                  >
+                    {badgeText}
                   </span>
                   {isScanned && (
-                    <span className="rounded-[3px] bg-[var(--brand)] px-1.5 py-0.5 text-[9px] font-medium text-white">
+                    <span className="rounded-[3px] bg-[#16324F] px-1.5 py-0.5 text-[9px] font-medium text-white">
                       已扫描
                     </span>
                   )}
@@ -717,7 +1060,8 @@ export function StudentUploadThumbList({
                     </span>
                   )}
                 </div>
-                <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
+
+                <div className="flex shrink-0 items-center">
                   {scannable && (
                     <button
                       type="button"
@@ -725,7 +1069,7 @@ export function StudentUploadThumbList({
                       aria-label={`扫描裁边第 ${idx + 1} 页`}
                       title="扫描裁边"
                       onClick={() => setScanModalTarget(file)}
-                      className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] border border-white/25 bg-[var(--bg-stage)]/80 text-white transition-colors hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-secondary)] transition-colors hover:text-white hover:bg-[#16324F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
                     >
                       <ScanLine className="h-4 w-4" />
                     </button>
@@ -735,11 +1079,46 @@ export function StudentUploadThumbList({
                     disabled={disabled || batchScanning}
                     aria-label={`删除第 ${idx + 1} 页`}
                     onClick={() => onRemove(idx)}
-                    className="inline-flex min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] border border-white/25 bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-secondary)] transition-colors hover:text-white hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
+              </div>
+
+              <div className="flex aspect-[5/3] sm:aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[#F7F9FC]">
+                <button
+                  type="button"
+                  aria-label={`全页核对预览：${file.name}`}
+                  onClick={() => setPreviewIndex(idx)}
+                  className="flex h-full w-full items-center justify-center p-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#16324F] cursor-zoom-in"
+                >
+                  {previewUrl ? (
+                    <img
+                      src={previewUrl}
+                      alt={imgAlt}
+                      onError={() =>
+                        setFailedFiles((prev) => {
+                          if (prev.has(file)) return prev;
+                          const next = new Set(prev);
+                          next.add(file);
+                          return next;
+                        })
+                      }
+                      className="h-full w-full object-contain"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center gap-1 px-2 text-center text-[var(--ink-muted)]">
+                      <FileText className="h-7 w-7 text-[var(--brand)]" />
+                      <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                        {isPdf ? 'PDF 文档' : isHeic ? 'HEIC 照片' : '图片文件'}
+                      </span>
+                      {isPdf && (
+                        <span className="text-[10px] text-[var(--ink-muted)]">按原文件完整提交</span>
+                      )}
+                    </div>
+                  )}
+                </button>
               </div>
 
               {scanError && scannable && (
@@ -752,7 +1131,7 @@ export function StudentUploadThumbList({
                     disabled={disabled || batchScanning}
                     aria-label={`仅重试第 ${idx + 1} 页扫描`}
                     onClick={() => void handleRetrySingleScan(file)}
-                    className="inline-flex shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-white px-1.5 py-0.5 font-medium text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong)] hover:text-white disabled:opacity-40 cursor-pointer"
+                    className="inline-flex min-h-[32px] shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[#FFFFFF] px-2 py-0.5 font-medium text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong)] hover:text-white disabled:opacity-40 cursor-pointer"
                   >
                     <RefreshCw className={cn('h-2.5 w-2.5', isRetryingThis && 'animate-spin')} />
                     仅重试此页
@@ -760,24 +1139,24 @@ export function StudentUploadThumbList({
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-                <div className="min-w-0 flex-1">
+              <div className="flex flex-col gap-1 border-t border-[var(--border-default)] bg-[#FFFFFF] p-1.5">
+                <div className="flex min-w-0 items-center justify-between gap-1">
                   <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]" title={file.name}>
                     {file.name}
                   </p>
-                  <p className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                  <p className="shrink-0 font-mono-data tabular-nums text-[10px] text-[var(--ink-muted)]">
                     {formatFileSize(file.size)}
                   </p>
                 </div>
                 {files.length > 1 && (
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="grid grid-cols-2 gap-1">
                     <button
                       type="button"
                       disabled={disabled || batchScanning || idx === 0}
                       aria-label={`将第 ${idx + 1} 页前移`}
                       onClick={() => onMove(idx, -1)}
                       className={cn(
-                        'inline-flex min-h-[36px] min-w-[36px] max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                        'inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-[4px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[#F7F9FC] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronLeft className="h-4 w-4" />
@@ -788,7 +1167,7 @@ export function StudentUploadThumbList({
                       aria-label={`将第 ${idx + 1} 页后移`}
                       onClick={() => onMove(idx, 1)}
                       className={cn(
-                        'inline-flex min-h-[36px] min-w-[36px] max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[3px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer',
+                        'inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-[4px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[#F7F9FC] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronRight className="h-4 w-4" />
@@ -800,6 +1179,16 @@ export function StudentUploadThumbList({
           );
         })}
       </div>
+
+      <StudentImageLightbox
+        items={lightboxItems}
+        initialIndex={previewIndex ?? 0}
+        open={previewIndex !== null}
+        onClose={() => setPreviewIndex(null)}
+        onMove={onMove}
+        onRemove={onRemove}
+        editDisabled={disabled || batchScanning}
+      />
 
       {canScan && (
         <ScanDocumentModal
