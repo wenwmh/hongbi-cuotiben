@@ -29,7 +29,7 @@ import {
   RefreshCw,
   Upload,
 } from 'lucide-react';
-import type { StudentAssignmentDetailView, StudentMistakeView } from '@hongbi/schema';
+import type { StudentAssignmentDetailView } from '@hongbi/schema';
 import {
   studentApi,
   type EnrichedStudentAssignmentFeedbackResult,
@@ -56,6 +56,7 @@ import {
 } from '@/lib/format';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { Button, FormError, Spinner, Textarea, cn } from '@/components/ui/primitives';
+import { RecoverableErrorCard } from '@/components/ui/recoverable-error';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { CollapseMotion, ContentSoftSwap } from '@/components/ui/motion';
 import { MathText } from '@/components/MathText';
@@ -64,6 +65,7 @@ import { AnswerSlicePreview, CompositeQuestionView } from '@/components/Composit
 import { UploadProgressBanner } from '@/components/UploadProgressBanner';
 import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import { useToast } from '@/app/providers';
+import { isAssignmentCorrectionComplete } from './mistakeLearningState';
 import {
   formatDueBadge,
   formatFileSize,
@@ -120,20 +122,6 @@ type StudentAssignmentFeedbackResult = NonNullable<
 const MAX_STUDENT_FILES = 20;
 
 type QuestionFilter = 'all' | 'wrong';
-
-function isMistakeAlreadyCorrected(mistake: StudentMistakeView): boolean {
-  if (mistake.mastered) return true;
-  if (!mistake.corrected) return false;
-  const latestCorrection =
-    mistake.corrections.length > 0
-      ? mistake.corrections[mistake.corrections.length - 1]
-      : null;
-  const latestVerdict = latestCorrection?.aiReview?.verdict;
-  if (latestVerdict === 'wrong' || latestVerdict === 'partial') {
-    return false;
-  }
-  return true;
-}
 
 export function StudentAssignmentDetailPage() {
   const { assignmentId = '' } = useParams<{ assignmentId: string }>();
@@ -334,7 +322,7 @@ export function StudentAssignmentDetailPage() {
     const correctedResultIds = new Set<string>();
     for (const m of mistakes) {
       const qrId = m.source?.questionResultId;
-      if (qrId && isMistakeAlreadyCorrected(m)) {
+      if (qrId && isAssignmentCorrectionComplete(m)) {
         correctedResultIds.add(qrId);
       }
     }
@@ -1144,34 +1132,21 @@ export function StudentAssignmentDetailPage() {
                   {/* #132 冷瓷纸面可恢复错误卡：上传失败完整保图并支持一键重试 */}
                   {formError &&
                     (draftFiles.length > 0 ? (
-                      <div
-                        role="alert"
-                        data-slot="upload-recoverable-error"
-                        className="rounded-[6px] border border-[var(--verdict-wrong-border)] border-l-2 border-l-[var(--verdict-wrong)] bg-[#FFFFFF] p-3.5"
-                      >
-                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="space-y-1">
-                            <p className="text-xs font-semibold text-[var(--verdict-wrong)]">
-                              {formError}
-                            </p>
-                            <p className="text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                              已准备的文件（{fileSummary.text.replace(/^已备\s*/, '')}）
-                              {note.trim() ? '与留言草稿' : ''}均完整保留，无需重新选图。
-                            </p>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            size="sm"
-                            disabled={isSubmitting || scanStatus.scanning}
-                            onClick={triggerValidatedSubmit}
-                            className="min-h-[44px] sm:min-h-[36px] shrink-0 rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs font-medium"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            一键重试提交
-                          </Button>
-                        </div>
-                      </div>
+                      <RecoverableErrorCard
+                        compact
+                        title={formError}
+                        description={
+                          <>
+                            已准备的文件（{fileSummary.text.replace(/^已备\s*/, '')}）
+                            {note.trim() ? '与留言草稿' : ''}均完整保留，无需重新选图。
+                          </>
+                        }
+                        secondaryAction={{
+                          label: '一键重试提交',
+                          disabled: isSubmitting || scanStatus.scanning,
+                          onClick: triggerValidatedSubmit,
+                        }}
+                      />
                     ) : (
                       <FormError>{formError}</FormError>
                     ))}
@@ -1192,7 +1167,7 @@ export function StudentAssignmentDetailPage() {
                         'no-print transition-colors',
                         isStageBarRetreated
                           ? 'relative z-10 border-t border-[var(--border-default)] bg-[#FFFFFF] pt-3'
-                          : 'fixed inset-x-0 bottom-[calc(58px+env(safe-area-inset-bottom))] z-20 border-t border-[var(--border-default)] bg-[#FFFFFF]/96 px-3.5 py-2.5 shadow-[0_-8px_24px_-16px_rgba(17,22,31,0.18)] backdrop-blur-md md:sticky md:bottom-0 md:mx-0 md:px-0 md:py-3 md:shadow-none',
+                          : 'fixed inset-x-0 bottom-[calc(59px+env(safe-area-inset-bottom))] z-20 border-t border-[var(--border-default)] bg-[#FFFFFF]/96 px-3.5 py-2.5 shadow-[0_-8px_24px_-16px_rgba(17,22,31,0.18)] backdrop-blur-md md:sticky md:bottom-0 md:mx-0 md:px-0 md:py-3 md:shadow-none',
                       )}
                     >
                       <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2.5">

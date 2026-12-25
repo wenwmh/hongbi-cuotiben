@@ -62,6 +62,7 @@ import {
   buildTodayReviewQueue,
   deriveMistakeLearningState,
   getMistakeLearningStateMeta,
+  isAssignmentCorrectionComplete,
   isPendingReviewMistake,
   MASTER_UNVERIFIED_CONFIRM_TEXT,
   parseAssignmentQueueParams,
@@ -709,11 +710,7 @@ export function StudentMistakesPage() {
   }, [stateSummary]);
 
   const assignmentCompletedCount = useMemo(
-    () =>
-      assignmentQueueMistakes.filter((m) => {
-        const s = deriveMistakeLearningState(m);
-        return s === 'ai_passed' || s === 'self_mastered' || s === 'submitted_unchecked';
-      }).length,
+    () => assignmentQueueMistakes.filter(isAssignmentCorrectionComplete).length,
     [assignmentQueueMistakes],
   );
 
@@ -819,7 +816,7 @@ export function StudentMistakesPage() {
                 type="button"
                 variant="brand"
                 onClick={startTodayReviewQueue}
-                className="min-h-[44px] w-full shrink-0 rounded-[4px] bg-[#16324F] px-4 text-xs font-semibold text-white hover:bg-[#0F253B] sm:min-h-[38px] sm:w-auto"
+                className="min-h-[44px] w-full shrink-0 rounded-[4px] bg-[#16324F] px-4 text-xs font-semibold text-white hover:bg-[#0F253B] sm:w-auto"
               >
                 开始今日复习（{todayReviewQueue.length} 道）
               </Button>
@@ -925,7 +922,7 @@ export function StudentMistakesPage() {
                           className={cn(
                             'inline-flex min-h-[34px] items-center gap-1 rounded-[3px] border px-2 text-[11px] font-medium transition-colors cursor-pointer',
                             active
-                              ? 'border-[#16324F] bg-[#16324F] text-white'
+                              ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                               : done
                                 ? 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
                                 : 'border-[var(--border-default)] bg-[#F7F9FC] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]',
@@ -970,7 +967,7 @@ export function StudentMistakesPage() {
                         );
                         setPinnedDetail(null);
                       }}
-                      className="min-h-[40px] rounded-[4px] bg-[#16324F] px-3 text-xs text-white hover:bg-[#0F253B] sm:min-h-[34px]"
+                      className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3 text-xs text-white hover:bg-[#0F253B]"
                     >
                       下一题
                       <ChevronRight className="h-3.5 w-3.5" />
@@ -1073,7 +1070,7 @@ export function StudentMistakesPage() {
                   type="button"
                   variant="brand"
                   onClick={exitAssignmentQueue}
-                  className="min-h-[40px] rounded-[4px] bg-[#16324F] px-3.5 text-xs text-white hover:bg-[#0F253B]"
+                  className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3.5 text-xs text-white hover:bg-[#0F253B]"
                 >
                   查看全部错题
                 </Button>
@@ -1154,7 +1151,7 @@ export function StudentMistakesPage() {
                   size="sm"
                   variant="brand"
                   onClick={() => advanceTodayReview(false)}
-                  className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3.5 text-xs font-medium text-white hover:bg-[#0F253B] sm:min-h-[34px]"
+                  className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3.5 text-xs font-medium text-white hover:bg-[#0F253B]"
                 >
                   {todayFocusSession.index + 1 >= todayTotal ? '完成本轮复习' : '下一题'}
                   <ChevronRight className="h-3.5 w-3.5" />
@@ -1192,7 +1189,7 @@ export function StudentMistakesPage() {
                   type="button"
                   variant="brand"
                   onClick={exitTodayReviewQueue}
-                  className="min-h-[44px] rounded-[4px] bg-[#16324F] px-4 text-xs font-semibold text-white hover:bg-[#0F253B] sm:min-h-[38px]"
+                  className="min-h-[44px] rounded-[4px] bg-[#16324F] px-4 text-xs font-semibold text-white hover:bg-[#0F253B]"
                 >
                   退出队列回到全部错题
                 </Button>
@@ -1707,6 +1704,7 @@ function MistakeWorkbookSheet({
 }) {
   const { push } = useToast();
   const submitLock = useSubmitLock();
+  const questionRef = useRef<HTMLElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
 
@@ -2056,7 +2054,7 @@ function MistakeWorkbookSheet({
                 variant="brand"
                 disabled={patching}
                 onClick={handleMasterActionClick}
-                className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3 text-xs font-semibold text-white hover:bg-[#0F253B] sm:min-h-[34px]"
+                className="min-h-[44px] rounded-[4px] bg-[#16324F] px-3 text-xs font-semibold text-white hover:bg-[#0F253B]"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 确认已掌握
@@ -2091,7 +2089,7 @@ function MistakeWorkbookSheet({
         <div aria-hidden="true" className="mt-5 h-px bg-[var(--ink-primary)]/80" />
 
         {/* ==================== 2. 原题（直接印在白纸上，零外框；数理图优先干净矢量） ==================== */}
-        <section className="border-b border-[var(--border-default)] py-5">
+        <section ref={questionRef} className="border-b border-[var(--border-default)] py-5">
           <div className="mb-2.5 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             原题
           </div>
@@ -2305,9 +2303,9 @@ function MistakeWorkbookSheet({
                               <Button
                                 type="button"
                                 size="sm"
-                                variant="brand"
+                                variant="secondary"
                                 disabled={patching}
-                                className="min-h-[36px] rounded-[4px] bg-[#16324F] px-2.5 text-[11px] text-white hover:bg-[#0F253B] sm:min-h-[30px]"
+                                className="min-h-[44px] rounded-[4px] px-2.5 text-[11px]"
                                 onClick={handleMasterActionClick}
                               >
                                 <CheckCheck className="h-3 w-3" />
@@ -2352,7 +2350,7 @@ function MistakeWorkbookSheet({
           )}
 
           {/* 订正前分步启发抽屉（#123 + 手机端 <=44dvh 限高底抽屉） */}
-          <StudentHintBottomSheet mistakeId={mistake.id} />
+          <StudentHintBottomSheet mistakeId={mistake.id} questionRef={questionRef} />
 
           {/* 底部订正书写与拍照提交区（同纸流式排布，零外层灰盒） */}
           <form onSubmit={handleSubmitCorrection} className="space-y-3.5">
@@ -2496,7 +2494,7 @@ function MistakeWorkbookSheet({
                 loading={submitAndCheckMutation.isPending}
                 disabled={isSubmitting}
                 onClick={handleSubmitAndAiCheck}
-                className="min-h-[44px] w-full rounded-[4px] bg-[#16324F] text-xs font-semibold text-white hover:bg-[#0F253B] sm:min-h-[40px] sm:text-sm"
+                className="min-h-[44px] w-full rounded-[4px] bg-[#16324F] text-xs font-semibold text-white hover:bg-[#0F253B] sm:text-sm"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 AI 检查订正

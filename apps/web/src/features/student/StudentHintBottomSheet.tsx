@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, ImagePlus, Lightbulb, Sparkles, X } from 'lucide-react';
 import { ApiError } from '@/lib/api';
 import { studentApi, type StudentMistakeHintResponse } from '@/lib/studentApi';
@@ -22,6 +22,7 @@ const PROGRESSIVE_STAGE_LABELS = ['1 · 审题切入', '2 · 关键突破', '3 �
 
 export interface StudentHintBottomSheetProps {
   mistakeId: string;
+  questionRef: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -31,7 +32,8 @@ export interface StudentHintBottomSheetProps {
  * - 桌面宽屏（>=768px）：在单页纸内联展开展示，结构清爽不拥挤；
  * - 100% 保留 #123 / R2-P1-2 稳定性防线：MIME 校验、4 MiB 压缩上限、remainingQuota、429 降级与 5 步上限。
  */
-export function StudentHintBottomSheet({ mistakeId }: StudentHintBottomSheetProps) {
+export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBottomSheetProps) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const hintImageInputRef = useRef<HTMLInputElement>(null);
   const hintAbortRef = useRef<AbortController | null>(null);
 
@@ -52,14 +54,24 @@ export function StudentHintBottomSheet({ mistakeId }: StudentHintBottomSheetProp
 
   useEffect(() => {
     if (!open) return;
+    // 手机端从订正区打开抽屉时，将原题滚回顶部，留出下半屏给提示。
+    if (window.matchMedia?.('(max-width: 767px)').matches) {
+      questionRef.current?.scrollIntoView?.({ block: 'start' });
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open]);
+    const trigger = triggerRef.current;
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (trigger?.isConnected && window.matchMedia?.('(max-width: 767px)').matches) {
+        trigger.scrollIntoView?.({ block: 'center' });
+      }
+    };
+  }, [open, questionRef]);
 
   const hintLimitReached = hintSteps.length >= STUDENT_HINT_MAX_STEPS;
 
@@ -163,6 +175,7 @@ export function StudentHintBottomSheet({ mistakeId }: StudentHintBottomSheetProp
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
+          ref={triggerRef}
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
           className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium text-[var(--brand-ink)] hover:text-[var(--brand)] sm:min-h-[34px] cursor-pointer"
@@ -195,7 +208,7 @@ export function StudentHintBottomSheet({ mistakeId }: StudentHintBottomSheetProp
           data-slot="student-hint-bottom-sheet"
           className={cn(
             // 手机竖屏（<768px）：下半屏 <=44dvh 限高底抽屉，顶角严格封顶 8px，无全屏黑遮罩以免遮挡题干与配图
-            'max-md:fixed max-md:inset-x-0 max-md:bottom-[calc(58px+env(safe-area-inset-bottom))] max-md:z-40 max-md:max-h-[44dvh] max-md:overflow-y-auto max-md:overscroll-contain max-md:rounded-t-[8px] max-md:border-x max-md:border-t max-md:border-[var(--border-strong)] max-md:bg-[#FFFFFF] max-md:px-4 max-md:pb-4 max-md:pt-2 max-md:shadow-[0_-14px_34px_-12px_rgba(17,22,31,0.24)]',
+            'max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:max-h-[44dvh] max-md:overflow-y-auto max-md:overscroll-contain max-md:rounded-t-[8px] max-md:border-x max-md:border-t max-md:border-[var(--border-strong)] max-md:bg-[#FFFFFF] max-md:px-4 max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] max-md:pt-2 max-md:shadow-[0_-14px_34px_-12px_rgba(17,22,31,0.24)]',
             // 桌面宽屏（>=768px）：单页纸内联清晰展开
             'md:mt-2.5 md:rounded-[6px] md:border md:border-[var(--border-default)] md:bg-[#FFFFFF] md:p-3.5',
           )}
@@ -314,7 +327,7 @@ export function StudentHintBottomSheet({ mistakeId }: StudentHintBottomSheetProp
                   loading={hintLoading}
                   disabled={hintLoading || hintLimitReached}
                   onClick={() => void handleRequestHint()}
-                  className="min-h-[44px] flex-1 rounded-[4px] bg-[#16324F] px-3 text-xs text-white hover:bg-[#0F253B] sm:min-h-[36px] sm:flex-none"
+                  className="min-h-[44px] flex-1 rounded-[4px] bg-[#16324F] px-3 text-xs text-white hover:bg-[#0F253B] sm:flex-none"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   {hintLimitReached

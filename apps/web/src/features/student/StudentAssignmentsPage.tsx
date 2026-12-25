@@ -366,7 +366,7 @@ export function StudentAssignmentsPage() {
               className={cn(
                 'inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[4px] border px-3 text-xs font-medium transition-colors cursor-pointer',
                 selectedClassId === 'all'
-                  ? 'border-[#16324F] bg-[#16324F] text-white'
+                  ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                   : 'border-[var(--border-default)] bg-[#FFFFFF] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
               )}
             >
@@ -374,7 +374,7 @@ export function StudentAssignmentsPage() {
               <span
                 className={cn(
                   'font-mono-data tabular-nums text-[11px]',
-                  selectedClassId === 'all' ? 'text-white/85' : 'text-[var(--ink-muted)]',
+                  selectedClassId === 'all' ? 'text-[var(--brand)]' : 'text-[var(--ink-muted)]',
                 )}
               >
                 {allItems.length}
@@ -392,7 +392,7 @@ export function StudentAssignmentsPage() {
                   className={cn(
                     'inline-flex min-h-[44px] shrink-0 items-center rounded-[4px] border px-3 text-xs font-medium transition-colors cursor-pointer',
                     active
-                      ? 'border-[#16324F] bg-[#16324F] text-white'
+                      ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
                       : 'border-[var(--border-default)] bg-[#FFFFFF] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
                   )}
                 >

@@ -122,6 +122,12 @@ export function deriveMistakeLearningState(
   return 'needs_revision';
 }
 
+// 作业队列统计本次是否已处理，三天后的复习提醒只影响今日复习队列。
+export function isAssignmentCorrectionComplete(mistake: MistakeStateInput): boolean {
+  const state = deriveMistakeLearningState(mistake);
+  return state === 'ai_passed' || state === 'self_mastered' || state === 'submitted_unchecked';
+}
+
 /**
  * 是否需要二次确认后才允许自评为已掌握：
  * unattempted / submitted_unchecked / needs_revision 严禁顶部无门槛一键裸点标为已掌握。
@@ -375,9 +381,9 @@ export function buildAssignmentCorrectionQueue<
   const addedMistakeIds = new Set<string>();
 
   for (const qid of queueIds) {
-    const hit = mistakes.find(
-      (m) => m.source?.questionResultId === qid || m.id === qid,
-    );
+    const hit =
+      mistakes.find((m) => m.source?.questionResultId === qid) ??
+      mistakes.find((m) => m.id === qid);
     if (hit && !addedMistakeIds.has(hit.id)) {
       addedMistakeIds.add(hit.id);
       matched.push(hit);

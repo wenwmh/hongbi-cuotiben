@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
-  Maximize2,
   RefreshCw,
   ScanLine,
   Trash2,
@@ -1031,13 +1030,62 @@ export function StudentUploadThumbList({
               data-file-kind={isPdf ? 'pdf' : 'image'}
               data-scan-failed={scanError ? 'true' : 'false'}
               className={cn(
-                'group relative flex flex-col overflow-hidden rounded-[6px] border bg-[#FFFFFF]',
+                'flex min-w-0 flex-col overflow-hidden rounded-[6px] border bg-[#FFFFFF]',
                 scanError
                   ? 'border-[var(--verdict-wrong-border)]'
                   : 'border-[var(--border-default)]',
               )}
             >
-              <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[#F7F9FC]">
+              <div className="flex min-h-[44px] flex-wrap items-center justify-between sm:min-h-[36px]">
+                <div className="flex min-w-0 flex-wrap items-center gap-1 pl-1.5">
+                  <span
+                    data-slot="upload-thumb-badge"
+                    className="tabular-nums text-[11px] font-semibold text-[var(--ink-secondary)]"
+                  >
+                    {badgeText}
+                  </span>
+                  {isScanned && (
+                    <span className="rounded-[3px] bg-[#16324F] px-1.5 py-0.5 text-[9px] font-medium text-white">
+                      已扫描
+                    </span>
+                  )}
+                  {scanError && (
+                    <span
+                      data-slot="scan-failed-badge"
+                      className="inline-flex items-center gap-0.5 rounded-[3px] bg-[var(--verdict-wrong)] px-1.5 py-0.5 text-[9px] font-medium text-white"
+                    >
+                      <AlertTriangle className="h-2.5 w-2.5" />
+                      扫描失败
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center">
+                  {scannable && (
+                    <button
+                      type="button"
+                      disabled={disabled || batchScanning}
+                      aria-label={`扫描裁边第 ${idx + 1} 页`}
+                      title="扫描裁边"
+                      onClick={() => setScanModalTarget(file)}
+                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-secondary)] transition-colors hover:text-white hover:bg-[#16324F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
+                    >
+                      <ScanLine className="h-4 w-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={disabled || batchScanning}
+                    aria-label={`删除第 ${idx + 1} 页`}
+                    onClick={() => onRemove(idx)}
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-secondary)] transition-colors hover:text-white hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex aspect-[5/3] sm:aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[#F7F9FC]">
                 <button
                   type="button"
                   aria-label={`全页核对预览：${file.name}`}
@@ -1070,61 +1118,6 @@ export function StudentUploadThumbList({
                     </div>
                   )}
                 </button>
-
-                <div className="pointer-events-none absolute left-1.5 top-1.5 flex flex-wrap items-center gap-1">
-                  <span
-                    data-slot="upload-thumb-badge"
-                    className="font-mono-data tabular-nums rounded-[3px] bg-[var(--bg-stage)]/82 px-1.5 py-0.5 text-[10px] font-medium text-white"
-                  >
-                    {badgeText}
-                  </span>
-                  {isScanned && (
-                    <span className="rounded-[3px] bg-[#16324F] px-1.5 py-0.5 text-[9px] font-medium text-white">
-                      已扫描
-                    </span>
-                  )}
-                  {scanError && (
-                    <span
-                      data-slot="scan-failed-badge"
-                      className="inline-flex items-center gap-0.5 rounded-[3px] bg-[var(--verdict-wrong)] px-1.5 py-0.5 text-[9px] font-medium text-white"
-                    >
-                      <AlertTriangle className="h-2.5 w-2.5" />
-                      扫描失败
-                    </span>
-                  )}
-                </div>
-
-                <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
-                  {scannable && (
-                    <button
-                      type="button"
-                      disabled={disabled || batchScanning}
-                      aria-label={`扫描裁边第 ${idx + 1} 页`}
-                      title="扫描裁边"
-                      onClick={() => setScanModalTarget(file)}
-                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] border border-white/25 bg-[var(--bg-stage)]/80 text-white transition-colors hover:bg-[#16324F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
-                    >
-                      <ScanLine className="h-4 w-4" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={disabled || batchScanning}
-                    aria-label={`删除第 ${idx + 1} 页`}
-                    onClick={() => onRemove(idx)}
-                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] border border-white/25 bg-[var(--bg-stage)]/75 text-white transition-colors hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF]/90 px-1.5 py-0.5 text-[10px] text-[var(--ink-secondary)] shadow-2xs"
-                >
-                  <Maximize2 className="h-2.5 w-2.5" />
-                  核对
-                </span>
               </div>
 
               {scanError && scannable && (
@@ -1145,17 +1138,17 @@ export function StudentUploadThumbList({
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[#FFFFFF] px-2.5 py-1.5">
-                <div className="min-w-0 flex-1">
+              <div className="flex flex-col gap-1 border-t border-[var(--border-default)] bg-[#FFFFFF] p-1.5">
+                <div className="flex min-w-0 items-center justify-between gap-1">
                   <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]" title={file.name}>
                     {file.name}
                   </p>
-                  <p className="font-mono-data tabular-nums text-[10px] text-[var(--ink-muted)]">
+                  <p className="shrink-0 font-mono-data tabular-nums text-[10px] text-[var(--ink-muted)]">
                     {formatFileSize(file.size)}
                   </p>
                 </div>
                 {files.length > 1 && (
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="grid grid-cols-2 gap-1">
                     <button
                       type="button"
                       disabled={disabled || batchScanning || idx === 0}

@@ -729,7 +729,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       // 首次点击提交失败：呈现冷瓷纸面可恢复错误卡，保留全部 2 张图与留言，支持一键重试
       fireEvent.click(screen.getByRole('button', { name: '提交作业' }));
       const errCard = await screen.findByRole('alert');
-      expect(errCard).toHaveAttribute('data-slot', 'upload-recoverable-error');
+      expect(errCard).toHaveAttribute('data-slot', 'recoverable-error-card');
       expect(errCard).toHaveTextContent('移动网络波动中断');
       expect(document.querySelectorAll('[data-slot="upload-thumb-card"]')).toHaveLength(2);
 

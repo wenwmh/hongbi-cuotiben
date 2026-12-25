@@ -392,7 +392,7 @@ function renderAt(path: string) {
 
 describe('学生端练习册与活页错题本完整闭环测试', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     mockApi.me.mockResolvedValue(sampleStudent);
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
@@ -874,6 +874,50 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     ).toBeInTheDocument();
   });
 
+  it('从成绩单按失分题顺序进入队列，已订正题可继续翻页并返回原成绩单', async () => {
+    const assignmentId = '期中 A+B';
+    const resultId = 'qr-14&补题';
+    const feedback = sampleReturnedDetail.feedback!;
+    mockStudentApi.getMyAssignment.mockResolvedValue({
+      ...sampleReturnedDetail,
+      id: assignmentId,
+      feedback: {
+        ...feedback,
+        results: feedback.results.map((r) => r.id === 'qr-2' ? { ...r, id: resultId } : r),
+      },
+    });
+    const [first, second] = sampleMistakes.map((m) => ({
+      ...m,
+      source: {
+        ...m.source!,
+        assignmentId,
+        questionResultId: m.id === 'mis-1' ? resultId : 'qr-3',
+      },
+    }));
+    // 题库返回顺序与成绩单相反，进入错题本时第一题已在另一端提交订正。
+    mockStudentApi.listMyMistakes
+      .mockResolvedValueOnce([second, first])
+      .mockResolvedValue([second, { ...first, corrected: true }]);
+
+    const path = `/student/assignments/${encodeURIComponent(assignmentId)}`;
+    const { router } = renderAt(path);
+    fireEvent.click(await screen.findByRole('link', { name: '开始本次订正（2 题）' }));
+    expect(await screen.findByRole('heading', { name: first.title })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe('/student/mistakes');
+    const params = new URLSearchParams(router.state.location.search);
+    expect(params.get('assignmentId')).toBe(assignmentId);
+    expect(params.get('queue')).toBe(`${resultId},qr-3`);
+    expect(screen.getByText('已处理 1 / 2 题')).toBeInTheDocument();
+    const queueBar = document.querySelector<HTMLElement>('[data-slot="assignment-queue-bar"]')!;
+    fireEvent.click(within(queueBar).getByRole('button', { name: '下一题' }));
+    expect(await screen.findByRole('heading', { name: second.title })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('link', { name: /返回成绩单/ }));
+    expect(await screen.findByRole('link', { name: /开始本次订正/ })).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(path);
+    expect(router.state.location.search).toBe('');
+    expect(mockStudentApi.getMyAssignment).toHaveBeenLastCalledWith(assignmentId);
+  });
+
   it('单页错题订正与复批：支持收藏/掌握切换、拍照+文字订正、手写照片灯箱检视与 AI 复批', async () => {
     mockStudentApi.patchMyMistake
       .mockResolvedValueOnce({ ...sampleMistakes[0], favorite: true })
@@ -931,7 +975,10 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
       expect(mockStudentApi.patchMyMistake).toHaveBeenCalledWith('mis-1', { favorite: true });
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '标为已掌握' }));
+    fireEvent.click(screen.getByRole('button', { name: '自评已掌握' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(mockStudentApi.patchMyMistake).not.toHaveBeenCalledWith('mis-1', { mastered: true });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认自评已掌握' }));
     await waitFor(() => {
       expect(mockStudentApi.patchMyMistake).toHaveBeenCalledWith('mis-1', { mastered: true });
     });
@@ -1030,7 +1077,10 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
       screen.getByRole('heading', { name: '含参一元二次方程根的讨论' }),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: '标为已掌握' }));
+    fireEvent.click(screen.getByRole('button', { name: '自评已掌握' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(mockStudentApi.patchMyMistake).not.toHaveBeenCalledWith('mis-1', { mastered: true });
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认自评已掌握' }));
     await waitFor(() => {
       expect(mockStudentApi.patchMyMistake).toHaveBeenCalledWith('mis-1', { mastered: true });
     });
