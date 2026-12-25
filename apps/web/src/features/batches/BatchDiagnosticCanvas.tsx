@@ -4,6 +4,7 @@ import { normalizeQuestionNo, type ErrorTag, type Submission } from '@hongbi/sch
 import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, Presentation, Send } from 'lucide-react';
 import type { BatchQuestionPartStat, BatchQuestionStat } from '@/lib/api';
 import type { EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
+import type { BatchRemediation } from './BatchDetailPage';
 
 export interface OptionDistEntry {
   option: string;
@@ -358,6 +359,7 @@ export function BatchTriageCallout({
 
 export function BatchDiagnosticOverview({
   batchId,
+  remediation,
   submissions,
   stats,
   hasClassId,
@@ -380,6 +382,7 @@ export function BatchDiagnosticOverview({
   onTogglePublish: () => void;
   onToggleShowAnswers: () => void;
   onOpenLecture: (questionKey: string | null) => void;
+  remediation: BatchRemediation;
 }) {
   const navigate = useNavigate();
 
@@ -534,20 +537,38 @@ export function BatchDiagnosticOverview({
     };
   }, [doneSubs, clearCount]);
 
-  // 严格过滤掉失分人数 === 0 或失分率 === 0 的满分题，绝不用 0% 满分题充数
-  const missedStats = useMemo(() => {
-    const enriched = stats as readonly EnrichedBatchQuestionStat[];
-    return enriched.filter((row) => {
-      const wrongCount = row.wrongCount ?? Math.round(row.errorRate * row.count);
-      return wrongCount > 0 && row.errorRate > 0;
-    });
-  }, [stats]);
-
-  const topMissed = useMemo(() => {
-    return [...missedStats]
-      .sort((a, b) => b.errorRate - a.errorRate || (b.wrongCount ?? 0) - (a.wrongCount ?? 0))
-      .slice(0, 4);
-  }, [missedStats]);
+  const { missed: missedStats, keys, defaultCount } = remediation;
+  const remediationControls = missedStats.length > 0 && (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <label className="flex items-center gap-1 text-xs text-[var(--ink-secondary)]">
+        预选
+        <select
+          aria-label="二练预选数量"
+          value={defaultCount}
+          onChange={(event) => remediation.selectTop(Number(event.target.value))}
+          className="h-7 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1"
+        >
+          {missedStats.slice(0, 200).map((row, index) => (
+            <option key={row.key} value={index + 1}>前 {index + 1} 题</option>
+          ))}
+        </select>
+      </label>
+      <Button size="sm" variant="secondary" onClick={remediation.confirm}>
+        {remediation.customized && keys.length > 0
+          ? `去确认二练（已选 ${keys.length} 题）`
+          : '本次高频错题生成二练'}
+      </Button>
+    </div>
+  );
+  const selectQuestion = (row: BatchRemediation['missed'][number]) => (
+    <input
+      type="checkbox"
+      aria-label={`二练选入${formatQuestionHeading(row.questionNo)}`}
+      checked={keys.includes(row.key)}
+      onChange={() => remediation.toggle(row.key)}
+      className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--brand)]"
+    />
+  );
 
   const hasPendingReview = useMemo(() => {
     if (doneSubs.some((s) => s.needsReviewCount > 0)) return true;
@@ -642,6 +663,7 @@ export function BatchDiagnosticOverview({
                 : `答卷批改速览（${doneSubs.length} 份）`}
           </h2>
           <div className="flex flex-wrap items-center gap-2">
+            {remediationControls}
             {missedStats.length > 0 && (
               <button
                 type="button"
@@ -786,7 +808,7 @@ export function BatchDiagnosticOverview({
                   {doneSubs.length === 1 ? '本卷失分题速览：' : '失分题速览：'}
                 </span>
                 {missedStats.slice(0, 8).map((row) => {
-                  const rowKey = row.paperQuestionId ?? row.questionNo;
+                  const rowKey = row.key;
                   const sample =
                     singleSub
                       ? row.samples?.find((sp) => sp.submissionId === singleSub.id && sp.resultId)
@@ -797,28 +819,29 @@ export function BatchDiagnosticOverview({
                       : ''
                   }`;
 
-                  if (sample?.resultId && singleSub) {
-                    const params = new URLSearchParams({ resultId: sample.resultId });
-                    if (sample.page && sample.page >= 1) params.set('page', String(sample.page));
-                    return (
-                      <Link
-                        key={rowKey}
-                        to={`/batches/${batchId}/submissions/${singleSub.id}?${params.toString()}`}
-                        className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[12.5px] font-semibold text-[var(--verdict-wrong)] transition-colors hover:bg-[var(--verdict-wrong-tint)]"
-                      >
-                        {chipLabel}
-                      </Link>
-                    );
-                  }
+                  const params = new URLSearchParams();
+                  if (sample?.resultId) params.set('resultId', sample.resultId);
+                  if (sample?.page && sample.page >= 1) params.set('page', String(sample.page));
                   return (
-                    <button
-                      key={rowKey}
-                      type="button"
-                      onClick={() => onOpenLecture(rowKey)}
-                      className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[12.5px] font-semibold text-[var(--verdict-wrong)] transition-colors hover:bg-[var(--verdict-wrong-tint)] cursor-pointer"
-                    >
-                      {chipLabel}
-                    </button>
+                    <span key={rowKey} className="inline-flex items-center gap-1">
+                      {selectQuestion(row)}
+                      {sample?.resultId && singleSub ? (
+                        <Link
+                          to={`/batches/${batchId}/submissions/${singleSub.id}?${params.toString()}`}
+                          className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[12.5px] font-semibold text-[var(--verdict-wrong)] transition-colors hover:bg-[var(--verdict-wrong-tint)]"
+                        >
+                          {chipLabel}
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLecture(rowKey)}
+                          className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[12.5px] font-semibold text-[var(--verdict-wrong)] transition-colors hover:bg-[var(--verdict-wrong-tint)] cursor-pointer"
+                        >
+                          {chipLabel}
+                        </button>
+                      )}
+                    </span>
                   );
                 })}
                 {missedStats.length > 8 && (
@@ -1077,7 +1100,7 @@ export function BatchDiagnosticOverview({
               <p className="py-10 text-center text-[13px] text-[var(--ink-muted)]">
                 正在汇总逐题失分情况…
               </p>
-            ) : topMissed.length === 0 ? (
+            ) : missedStats.length === 0 ? (
               hasPendingReview ? (
                 <div className="flex flex-col items-center justify-center gap-1.5 py-10 text-center">
                   <AlertCircle className="h-5 w-5 text-[var(--verdict-review)]" />
@@ -1096,95 +1119,102 @@ export function BatchDiagnosticOverview({
                 </div>
               )
             ) : (
-              <div className="mt-3 divide-y divide-[var(--border-default)]/70">
-                {topMissed.map((row) => {
-                  const rowKey = row.paperQuestionId ?? row.questionNo;
-                  const topTag = (
-                    Object.entries(row.errorTagCounts ?? {}) as Array<[ErrorTag, number]>
-                  )
-                    .filter(([tag, cnt]) => Boolean(ERROR_TAG_META[tag]) && cnt > 0)
-                    .sort((a, b) => b[1] - a[1])[0];
-                  const lossPct = Math.min(100, Math.max(0, Math.round(row.errorRate * 100)));
-                  const hasStem = Boolean(row.stemLatex && row.stemLatex.trim());
-                  const optDist = computeOptionDistribution(row);
-                  const partDist = computePartBreakdown(row);
+              <div className="mt-3 space-y-2">
+                {remediationControls}
+                <div className="max-h-[400px] divide-y divide-[var(--border-default)]/70 overflow-y-auto pr-1">
+                  {missedStats.map((row) => {
+                    const rowKey = row.key;
+                    const topTag = (
+                      Object.entries(row.errorTagCounts ?? {}) as Array<[ErrorTag, number]>
+                    )
+                      .filter(([tag, cnt]) => Boolean(ERROR_TAG_META[tag]) && cnt > 0)
+                      .sort((a, b) => b[1] - a[1])[0];
+                    const lossPct = Math.min(100, Math.max(0, Math.round(row.errorRate * 100)));
+                    const hasStem = Boolean(row.stemLatex && row.stemLatex.trim());
+                    const optDist = computeOptionDistribution(row);
+                    const partDist = computePartBreakdown(row);
 
-                  return (
-                    <button
-                      key={rowKey}
-                      type="button"
-                      aria-label={`讲评${formatQuestionHeading(row.questionNo)}（失分 ${formatPercent(row.errorRate)}，均分 ${formatScore(row.averageScore)} / ${formatScore(row.maxScore)}）`}
-                      onClick={() => onOpenLecture(rowKey)}
-                      className="group block w-full rounded-[3px] py-2.5 text-left first:pt-1 last:pb-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] cursor-pointer"
-                    >
-                      <div className="flex items-start justify-between gap-2.5">
-                        <div className="line-clamp-2 min-w-0 flex-1 text-[13.5px] leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
-                          {hasStem ? (
-                            <>
-                              <span className="mr-1.5 font-mono-data font-semibold text-[var(--ink-secondary)] group-hover:text-[var(--brand)]">
-                                {formatQuestionHashLabel(row.questionNo)}
+                    return (
+                      <div key={rowKey} className="flex items-start gap-2 py-2.5">
+                        <label className="flex cursor-pointer items-center py-0.5">
+                          {selectQuestion(row)}
+                        </label>
+                        <button
+                          type="button"
+                          aria-label={`讲评${formatQuestionHeading(row.questionNo)}（失分 ${formatPercent(row.errorRate)}，均分 ${formatScore(row.averageScore)} / ${formatScore(row.maxScore)}）`}
+                          onClick={() => onOpenLecture(rowKey)}
+                          className="group min-w-0 flex-1 cursor-pointer rounded-[3px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]"
+                        >
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="line-clamp-2 min-w-0 flex-1 text-[13.5px] leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
+                              {hasStem ? (
+                                <>
+                                  <span className="mr-1.5 font-mono-data font-semibold text-[var(--ink-secondary)] group-hover:text-[var(--brand)]">
+                                    {formatQuestionHashLabel(row.questionNo)}
+                                  </span>
+                                  <span className="text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
+                                    <MathText text={row.stemLatex!} />
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
+                                  {formatQuestionHeading(row.questionNo)}
+                                </span>
+                              )}
+                            </div>
+                            <span className="shrink-0 font-mono-data text-[15.5px] font-bold tabular-nums text-[var(--verdict-wrong)]">
+                              <span className="mr-0.5 font-sans text-[11px] font-medium text-[var(--ink-muted)]">
+                                失分
                               </span>
-                              <span className="text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                                <MathText text={row.stemLatex!} />
-                              </span>
-                            </>
-                          ) : (
-                            <span className="font-semibold text-[var(--ink-primary)] group-hover:text-[var(--brand)]">
-                              {formatQuestionHeading(row.questionNo)}
+                              {formatPercent(row.errorRate)}
                             </span>
+                          </div>
+
+                          <div className="my-1.5 h-[2px] w-full bg-[var(--border-default)]/75">
+                            <div
+                              className="h-full bg-[var(--brand)] transition-[width] duration-300"
+                              style={{ width: `${lossPct}%` }}
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--ink-muted)]">
+                            <span>
+                              均分 {formatScore(row.averageScore)}
+                              {row.maxScore != null ? ` / ${formatScore(row.maxScore)}` : ''}
+                            </span>
+                            {topTag ? (
+                              <span>
+                                高频错因：{ERROR_TAG_META[topTag[0]].label}（{topTag[1]} 人）
+                              </span>
+                            ) : (
+                              <span>失分 {row.wrongCount ?? Math.round(row.errorRate * row.count)} 人</span>
+                            )}
+                          </div>
+
+                          {optDist.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[11px] text-[var(--ink-secondary)]">
+                              {optDist.map((entry) => (
+                                <span key={entry.option}>
+                                  {entry.option} {Math.round(entry.rate * 100)}%
+                                </span>
+                              ))}
+                            </div>
                           )}
-                        </div>
-                        <span className="shrink-0 font-mono-data text-[15.5px] font-bold tabular-nums text-[var(--verdict-wrong)]">
-                          <span className="mr-0.5 font-sans text-[11px] font-medium text-[var(--ink-muted)]">
-                            失分
-                          </span>
-                          {formatPercent(row.errorRate)}
-                        </span>
+
+                          {partDist.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[11px] text-[var(--ink-secondary)]">
+                              {partDist.map((pt) => (
+                                <span key={pt.partNo}>
+                                  {pt.partNo} 失分 {formatPercent(pt.lossRate)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </button>
                       </div>
-
-                      <div className="my-1.5 h-[2px] w-full bg-[var(--border-default)]/75">
-                        <div
-                          className="h-full bg-[var(--brand)] transition-[width] duration-300"
-                          style={{ width: `${lossPct}%` }}
-                        />
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--ink-muted)]">
-                        <span>
-                          均分 {formatScore(row.averageScore)}
-                          {row.maxScore != null ? ` / ${formatScore(row.maxScore)}` : ''}
-                        </span>
-                        {topTag ? (
-                          <span>
-                            高频错因：{ERROR_TAG_META[topTag[0]].label}（{topTag[1]} 人）
-                          </span>
-                        ) : (
-                          <span>失分 {row.wrongCount ?? Math.round(row.errorRate * row.count)} 人</span>
-                        )}
-                      </div>
-
-                      {optDist.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[11px] text-[var(--ink-secondary)]">
-                          {optDist.map((entry) => (
-                            <span key={entry.option}>
-                              {entry.option} {Math.round(entry.rate * 100)}%
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {partDist.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[11px] text-[var(--ink-secondary)]">
-                          {partDist.map((pt) => (
-                            <span key={pt.partNo}>
-                              {pt.partNo} 失分 {formatPercent(pt.lossRate)}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
