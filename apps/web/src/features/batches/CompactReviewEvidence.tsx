@@ -278,31 +278,34 @@ function stepDifferences(steps: StepScoreItem[], suggestions: StepScoreItem[], p
       differences.push({ label: `${prefix}第 ${index + 1} 步`, name: step.step, primary: step, suggestion: match });
     }
   });
-  return differences;
+  return { differences, unmatchedSteps: Array.from(unmatched, (step) => ({ prefix, step })) };
 }
 
-function reviewDifferences(item: ReviewItem): Difference[] {
+function compareReview(item: ReviewItem) {
   const review = item.recheck;
-  if (review?.status === 'adopted_primary' || review?.status === 'adopted_recheck') return [];
-  if (item.teacherOverridden && review?.status !== 'pending') return [];
-  if (!review?.stepScores?.length && !item.recheckPartResults?.length) return [];
-  const differences = stepDifferences(item.stepScores ?? [], review?.stepScores ?? []);
+  if (review?.status === 'adopted_primary' || review?.status === 'adopted_recheck' ||
+      (item.teacherOverridden && review?.status !== 'pending') ||
+      (!review?.stepScores?.length && !item.recheckPartResults?.length)) {
+    return { differences: [], unmatchedSteps: [] };
+  }
+  const { differences, unmatchedSteps } = stepDifferences(item.stepScores ?? [], review?.stepScores ?? []);
   for (const part of item.partResults ?? []) {
     const other = item.recheckPartResults?.find((p) => part.partId && p.partId === part.partId)
       ?? item.recheckPartResults?.find((p) => normalizedName(p.partNo) === normalizedName(part.partNo));
     if (!other) continue;
     const nested = stepDifferences(part.stepScores ?? [], other.stepScores ?? [], `${part.partNo} · `);
-    if (nested.length) differences.push(...nested);
+    unmatchedSteps.push(...nested.unmatchedSteps);
+    if (nested.differences.length) differences.push(...nested.differences);
     else if (part.score !== other.score || part.verdict !== other.verdict || part.maxScore !== other.maxScore) {
       differences.push({ label: `小问 ${part.partNo}`, name: '', primary: part, suggestion: other });
     }
   }
-  return differences;
+  return { differences, unmatchedSteps };
 }
 
 export function requiresReview(item: ReviewItem): boolean {
   return item.status === 'needs_review' ||
-    (item.status === 'ok' && (item.recheck?.status === 'pending' || reviewDifferences(item).length > 0));
+    (item.status === 'ok' && (item.recheck?.status === 'pending' || compareReview(item).differences.length > 0));
 }
 
 // 服务端单步改分会结束整题复核。逐步裁定先在本地选择，最后一次写入完整结果。
@@ -327,14 +330,14 @@ function mixedReviewPatch(item: ReviewItem, differences: Difference[], choices: 
       const stepScores = mergeSteps(part.stepScores);
       const score = Math.round(stepScores.reduce((sum, step) => sum + step.score, 0) * 100) / 100;
       const verdict = score === part.maxScore ? 'correct' : score === 0 ? 'wrong' : 'partial';
-      return { ...part, stepScores, score, verdict };
+      return { ...part, stepScores, score, verdict, errorTag: verdict === 'correct' ? null : part.errorTag };
     });
   }
   return patch;
 }
 
 export function useReviewChoices(item: ReviewItem) {
-  const differences = useMemo(() => reviewDifferences(item), [item]);
+  const { differences, unmatchedSteps } = useMemo(() => compareReview(item), [item]);
   const [draft, setDraft] = useState<{ version: string; choices: ReviewChoice[] } | null>(null);
   const choices = draft && draft.version === item.updatedAt ? draft.choices : [];
   const count = choices.filter(Boolean).length;
@@ -354,7 +357,7 @@ export function useReviewChoices(item: ReviewItem) {
     }
     return mixedReviewPatch(item, differences, whole ? differences.map(() => whole) : choices);
   };
-  return { differences, choices, count, choose, clear, decision, stale: !!draft && draft.version !== item.updatedAt };
+  return { differences, unmatchedSteps, choices, count, choose, clear, decision, stale: !!draft && draft.version !== item.updatedAt };
 }
 
 type Choices = ReturnType<typeof useReviewChoices>;
@@ -378,7 +381,11 @@ export function ReviewDisputes({ item, review, disabled, onResolve, focus }: {
   const notes = [...(pending?.issues ?? []), pending?.comment].filter((text): text is string =>
     !!text && text.trim().replace(/[。！？]+$/, '') !== focus?.trim().replace(/[。！？]+$/, ''),
   );
-  const showReviewSteps = !differences.length && !!pending?.stepScores?.length;
+  // 有分歧时只补充无法配对的步骤。没有可对照的分歧时仍可查阅整题复核过程。
+  const reviewSteps = differences.length ? review.unmatchedSteps : [
+    ...(pending?.stepScores ?? []).map((step) => ({ prefix: '', step })),
+    ...review.unmatchedSteps.filter(({ prefix }) => prefix),
+  ];
   const canMix = differences.length > 1 && !item.stepScoresOverridden && differences.every(({ primary, suggestion }) =>
     primary.maxScore === suggestion.maxScore && primary.score !== null && suggestion.score !== null);
   return (
@@ -425,12 +432,12 @@ export function ReviewDisputes({ item, review, disabled, onResolve, focus }: {
           )}
         </div>
       ))}
-      {(notes.length > 0 || showReviewSteps) && (
+      {(notes.length > 0 || reviewSteps.length > 0) && (
         <details className="text-[var(--ink-secondary)]">
           <summary className="cursor-pointer">复核说明</summary>
-          {showReviewSteps && pending?.stepScores.map((step, index) => (
-            <div className="flex justify-between gap-2 tabular-nums" key={step.stepId ?? index}>
-              <MathText text={step.step} />
+          {reviewSteps.map(({ prefix, step }, index) => (
+            <div className="flex justify-between gap-2 tabular-nums" key={index}>
+              <MathText text={prefix + step.step} />
               <span>{scoreLabel(step)}</span>
             </div>
           ))}

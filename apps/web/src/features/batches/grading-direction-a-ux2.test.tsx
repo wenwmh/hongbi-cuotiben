@@ -129,6 +129,41 @@ it('多处分歧分步选择，单次提交保留无争议步骤，未确认时�
   expect(api.patchResult).toHaveBeenCalledTimes(1);
 });
 
+it('复核额外步骤列在复核说明里，不参与逐步裁定', async () => {
+  const extra = { stepId: 'd', step: '说明增根的取舍', score: 0, maxScore: 1, note: '' };
+  openGrade({ ...first, recheck: { ...recheck, stepScores: [...recheck.stepScores, extra], issues: [] } });
+  const summary = await screen.findByText('复核说明');
+  fireEvent.click(summary);
+  const details = summary.closest('details')!;
+  expect(details).toHaveTextContent('说明增根的取舍');
+  expect(details).toHaveTextContent('0 / 1 分');
+  expect(details).not.toHaveTextContent('列出等式');
+  expect(document.querySelectorAll('[data-slot="review-difference"]')).toHaveLength(1);
+});
+
+it('小问混合采纳后只清除满分小问的错因，保留未配对复核步骤供查阅', async () => {
+  const part = { partId: 'p1', partNo: '(1)', score: 1, maxScore: 2, verdict: 'partial',
+    errorTag: 'calculation', stepScores: [steps[1]], comment: '' };
+  const other = { ...part, partId: 'p2', partNo: '(2)', stepScores: [{ ...steps[1] }] };
+  const fullStep = { ...steps[1], score: 2 };
+  const extra = { ...steps[2], step: '补充说明' };
+  openGrade({ ...first, stepScores: [], partResults: [part, other], recheckPartResults: [
+    { ...part, stepScores: [fullStep, extra] }, { ...other, stepScores: [fullStep] },
+  ] });
+  api.patchResult.mockResolvedValue({ ...first, status: 'ok', teacherOverridden: true });
+  fireEvent.click(await screen.findByText('复核说明'));
+  expect(screen.getByText(/补充说明/)).toHaveTextContent('(1) · 补充说明');
+  const lines = document.querySelectorAll<HTMLElement>('[data-slot="review-difference"]');
+  expect(lines).toHaveLength(2);
+  fireEvent.click(within(lines[0]).getByRole('button', { name: /采纳复核/ }));
+  fireEvent.click(within(lines[1]).getByRole('button', { name: /保留主审/ }));
+  fireEvent.click(screen.getByRole('button', { name: '确认本题并下一待核' }));
+  await waitFor(() => expect(api.patchResult).toHaveBeenCalledWith('r1', {
+    expectedUpdatedAt: first.updatedAt,
+    partResults: [{ ...part, score: 2, verdict: 'correct', errorTag: null, stepScores: [fullStep] }, other],
+  }));
+});
+
 it('复合题即使仅附小问复核结果，也只浮出不同的小问', async () => {
   const part = { partId: 'p1', partNo: '(1)', score: 1, maxScore: 3, verdict: 'partial', comment: '第一问过程' };
   const other = { ...part, partId: 'p2', partNo: '(2)', score: 2, comment: '第二问过程' };
@@ -170,6 +205,24 @@ it('满分、部分、零分三色可扫读，R 和点击共用展开状态，�
   expect(screen.getByAltText('原卷第 4 页')).toBeInTheDocument();
   fireEvent.keyDown(window, { key: 'k' });
   expect(screen.getByAltText('原卷第 3 页')).toBeInTheDocument();
+});
+
+it('没有 ariaExpanded 反射属性时 R 仍能统一过程分与小问的展开状态', async () => {
+  const part = { partId: 'p1', partNo: '(1)', score: 1, maxScore: 3, verdict: 'partial', comment: '' };
+  openGrade({ ...first, partResults: [part] });
+  const process = await screen.findByRole('button', { name: /过程分.*3 步/ });
+  const parts = document.querySelector<HTMLButtonElement>('[data-slot="part-score-toggle"]')!;
+  for (const toggle of [process, parts]) Object.defineProperty(toggle, 'ariaExpanded', { value: undefined });
+  fireEvent.click(process);
+  expect(process).toHaveAttribute('aria-expanded', 'true');
+  expect(parts).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.keyDown(window, { key: 'R' });
+  expect(process).toHaveAttribute('aria-expanded', 'false');
+  expect(parts).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(parts);
+  fireEvent.keyDown(window, { key: 'r' });
+  expect(process).toHaveAttribute('aria-expanded', 'true');
+  expect(parts).toHaveAttribute('aria-expanded', 'true');
 });
 
 it('确认保留主审时使用版本校验，409 留在原题，未保存的改分禁止确认和切卷', async () => {

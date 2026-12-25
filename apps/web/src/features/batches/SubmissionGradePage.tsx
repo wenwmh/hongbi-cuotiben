@@ -3313,9 +3313,9 @@ export function SubmissionGradePage() {
         const toggles = card?.querySelectorAll<HTMLButtonElement>('[data-slot="process-score-toggle"], [data-slot="part-score-toggle"]');
         if (!toggles?.length) return;
         e.preventDefault();
-        const open = toggles[0].ariaExpanded === 'true';
+        const open = toggles[0].getAttribute('aria-expanded') === 'true';
         for (const toggle of toggles) {
-          if ((toggle.ariaExpanded === 'true') === open) toggle.click();
+          if ((toggle.getAttribute('aria-expanded') === 'true') === open) toggle.click();
         }
         return;
       }

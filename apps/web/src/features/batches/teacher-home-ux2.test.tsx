@@ -24,7 +24,7 @@ vi.mock('@/lib/assignmentsApi', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/assignmentsApi')>(), assignmentsApi,
 }));
 
-function desk(url = '/batches') {
+function desk(url = '/batches', client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const router = createMemoryRouter([{
     element: <AppShell />,
     children: [
@@ -33,7 +33,6 @@ function desk(url = '/batches') {
       { path: '*', element: <div>目标页面</div> },
     ],
   }], { initialEntries: [url] });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<AppProviders client={client}><RouterProvider router={router} /></AppProviders>);
   return router;
 }
@@ -156,6 +155,23 @@ describe('教师首页按教学任务创建', () => {
     expect(await screen.findByDisplayValue('几何测验 · 阅卷')).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '关联结构化试卷' })).toHaveTextContent('几何测验');
     await waitFor(() => expect(router.state.location.search).toBe(''));
+  });
+
+  it('传卷深链等待旧缓存重拉命中新卷后再预填阅卷标题', async () => {
+    const client = new QueryClient();
+    client.setQueryData(['papers', 'summary', { userId: 'teacher', role: 'teacher' }], [
+      { id: 'old', ownerId: 'teacher', title: '旧卷', status: 'done' },
+    ]);
+    let resolvePapers!: (rows: unknown[]) => void;
+    api.listPaperSummaries.mockImplementationOnce(() => new Promise((resolve) => { resolvePapers = resolve; }));
+    const router = desk('/batches?paperId=new-paper', client);
+    await waitFor(() => expect(api.listPaperSummaries).toHaveBeenCalledOnce());
+    expect(router.state.location.search).toBe('?paperId=new-paper');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => resolvePapers([{ id: 'new-paper', ownerId: 'teacher', title: '几何二练', status: 'done' }]));
+    expect(await screen.findByDisplayValue('几何二练 · 阅卷')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '关联结构化试卷' })).toHaveTextContent('几何二练');
+    expect(router.state.location.search).toBe('');
   });
 
   it('二次练习同时指定试卷和班级，卷名迟到后仍保留布置作业与已填标题', async () => {

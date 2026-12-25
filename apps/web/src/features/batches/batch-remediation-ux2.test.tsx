@@ -9,7 +9,7 @@ import { BatchDetailPage } from './BatchDetailPage';
 const batchTitle = '九年级几何周测';
 const rates = [0.3, 0, 0.8, 0.2, 0.7, 0.9, 0.6];
 
-function renderBatch({ linked = false, missing = 0, noSample = 0 } = {}) {
+function renderBatch({ linked = false, missing = 0, noSample = 0, extraSamples = false } = {}) {
   const stats = rates.map((errorRate, index) => {
     const no = index + 1;
     return {
@@ -24,6 +24,13 @@ function renderBatch({ linked = false, missing = 0, noSample = 0 } = {}) {
       }],
     };
   });
+  if (extraSamples) {
+    const samples = stats[5].samples;
+    samples.push(
+      { ...samples[0], submissionId: 'sub-2', resultId: ' result-6b ' },
+      { ...samples[0], submissionId: 'sub-3', resultId: 'result-6c' },
+    );
+  }
   const batch = {
     id: 'batch-1', title: batchTitle, ownerId: 'teacher', createdAt: '2026-12-25T00:00:00Z',
     paperId: linked ? 'original' : null, classId: linked ? 'class-1' : null,
@@ -132,7 +139,8 @@ describe('从本批次讲评生成二次练习', () => {
   it('映射正式卷题目，按调整后的顺序组卷，生成后可打印、导出、校对和进入布置表单', async () => {
     const { fetchMock, writes, print, download } = renderBatch({ linked: true });
     const modal = await openConfirmation();
-    expect(await modal.findByText(/九年级一班/)).toHaveTextContent('批次编号 batch-1');
+    expect(await modal.findByText(`${batchTitle} · 九年级一班`)).toBeVisible();
+    expect(modal.queryByText(/批次编号|batch-1|class-1/)).toBeNull();
     expect(fetchMock).toHaveBeenCalledWith('/api/papers/original', expect.anything());
     expect(modal.getByLabelText('练习卷名称')).toHaveValue(`${batchTitle} · 二次巩固练习`);
     fireEvent.change(modal.getByLabelText('练习卷名称'), { target: { value: '相似三角形二练' } });
@@ -164,6 +172,39 @@ describe('从本批次讲评生成二次练习', () => {
     expect(sheet.querySelector('[data-slot="worksheet-answers-section"]')).toHaveTextContent('几何解析');
     expect(sheet.querySelector('[data-slot="worksheet-questions-section"]')).not.toHaveTextContent('标准答案');
     expect(writes()).toHaveLength(1);
+  });
+
+  it('班级名无法解析时副标题仅显示批次标题', async () => {
+    vi.spyOn(apiModule.api, 'listClasses').mockResolvedValue([]);
+    renderBatch({ linked: true });
+    const modal = await openConfirmation();
+    expect(modal.getByText(batchTitle)).toBeVisible();
+    expect(modal.queryByText(/批次编号|batch-1|class-1/)).toBeNull();
+  });
+
+  it('首个样本缺少记录时选用同题后续的首个有效样本', async () => {
+    const { writes, download } = renderBatch({ noSample: 6, extraSamples: true });
+    const modal = await openConfirmation();
+    expect(modal.queryByText(/缺少可用批改记录/)).toBeNull();
+    fireEvent.click(modal.getByRole('button', { name: '导出无答案练习卷' }));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(writes()[0].body.questionResultIds).toEqual(['result-6b', 'result-3', 'result-5', 'result-7', 'result-1']);
+  });
+
+  it.each([
+    [true, 400, '题号「2」重复', '题号「2」重复'],
+    [false, 409, '配图资源缺失，请重新上传', '配图资源缺失，请重新上传'],
+    [false, 500, '内部错误', '导出失败，请检查网络后重试。'],
+    [false, 404, '', '导出失败，请检查网络后重试。'],
+  ] as const)('组卷或导出只透传明确的中文业务提示（关联卷 %s，状态 %i）', async (linked, status, error, message) => {
+    const { fetchMock } = renderBatch({ linked });
+    const modal = await openConfirmation();
+    const submit = await modal.findByRole('button', { name: linked ? '生成巩固练习卷' : '导出无答案练习卷' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fetchMock.mockResolvedValueOnce(Response.json({ error }, { status }));
+    fireEvent.click(submit);
+    expect(await modal.findByRole('alert')).toHaveTextContent(message);
+    expect(submit).toBeEnabled();
   });
 
   it('自由直批跳过无效记录，按题单顺序导出，默认无答案且不附学生错解', async () => {

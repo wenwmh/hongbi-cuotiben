@@ -7,7 +7,7 @@ import { ArrowDown, ArrowUp, Printer, Trash2 } from 'lucide-react';
 import { MathText } from '@/components/MathText';
 import { Button, Input, ModalDialog, buttonVariants } from '@/components/ui/primitives';
 import { WorksheetPrintBody, type PrintableWorksheetItem } from '@/features/mistakes/WorksheetPrintBody';
-import { api, WECHAT_DOWNLOAD_GUIDE, type AssemblePaperResponse } from '@/lib/api';
+import { api, ApiError, WECHAT_DOWNLOAD_GUIDE, type AssemblePaperResponse } from '@/lib/api';
 import { formatPercent, formatQuestionHeading } from '@/lib/format';
 import { paperExportApi, type WorksheetExportFormat } from '@/lib/paperExportApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
@@ -47,7 +47,7 @@ export function BatchRemediationModal({
     enabled: Boolean(batch.classId && !className),
     retry: false,
   });
-  const classLabel = className || classes.data?.find((c) => c.id === batch.classId)?.name || batch.classId;
+  const classLabel = className || classes.data?.find((c) => c.id === batch.classId)?.name;
   const paper = useQuery({
     queryKey: ['paper', batch.paperId],
     queryFn: () => api.getPaper(batch.paperId!),
@@ -62,7 +62,7 @@ export function BatchRemediationModal({
   const rows = selected.map((row) => {
     const question = row.paperQuestionId ? questions.get(row.paperQuestionId) : undefined;
     const draft = batch.paperId ? undefined : drafts.get(normalizeQuestionNo(row.questionNo));
-    const resultId = row.samples?.[0]?.resultId?.trim();
+    const resultId = row.samples?.find((sample) => sample.resultId?.trim())?.resultId?.trim();
     const item = question ? paperItem(question) : {
       key: row.key,
       title: `原卷${formatQuestionHeading(row.questionNo)}`,
@@ -138,7 +138,9 @@ export function BatchRemediationModal({
       }
     } catch (cause) {
       const message = assembled || direct ? '导出失败，请检查网络后重试。' : '组卷失败，请核对原卷题目后重试。';
-      setError(cause instanceof Error && cause.message === WECHAT_DOWNLOAD_GUIDE ? cause.message : message);
+      const businessError = cause instanceof ApiError && cause.status >= 400 && cause.status < 500
+        && /\p{Script=Han}/u.test(cause.message) && !/HTTP \d{3}/i.test(cause.message);
+      setError(cause instanceof Error && (businessError || cause.message === WECHAT_DOWNLOAD_GUIDE) ? cause.message : message);
     }
   }
 
@@ -151,7 +153,7 @@ export function BatchRemediationModal({
       onClose={() => remediation.setOpen(false)}
       preventClose={lock.locked}
       title={assembled ? '已生成二次巩固练习卷' : '确认二练题单'}
-      description={`${batch.title} · 批次编号 ${batch.id}${classLabel ? ` · 班级 ${classLabel}` : ''}`}
+      description={`${batch.title}${classLabel ? ` · ${classLabel}` : ''}`}
       widthClass="max-w-2xl break-words"
       footer={
         <>

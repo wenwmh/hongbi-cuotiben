@@ -401,24 +401,23 @@ export function BatchesPage() {
   useEffect(() => {
     if (!urlCreateParam && !urlPaperId) return;
     const requestedMode: CreateMode = urlCreateParam === 'assignment' ? 'assignment' : 'upload';
-    if (urlPaperId && requestedMode === 'upload' && !papersQuery.isSuccess) return;
+    if (urlPaperId && requestedMode === 'upload') {
+      const hit = usablePapers.find((paper) => paper.id === urlPaperId);
+      // 题库刚组出的新卷可能尚未出现在旧缓存中，等重拉结束后再消费深链。
+      if (!papersQuery.isSuccess || (papersQuery.isFetching && !hit)) return;
+      setPaperId(urlPaperId);
+      if (hit) setTitle((current) => current || `${hit.title} · 阅卷`);
+    }
 
     setTaskCreate(false);
     setCreateMode(requestedMode);
     setCreateAdvancedOpen(false);
     setClassId(filterClassId);
     setAsgnClassId(filterClassId || assignmentClasses[0]?.id || '');
-    if (urlPaperId) {
-      setAsgnPaperId(urlPaperId);
-      if (requestedMode === 'upload') {
-        setPaperId(urlPaperId);
-        const hit = usablePapers.find((paper) => paper.id === urlPaperId);
-        if (hit) setTitle((current) => current || `${hit.title} · 阅卷`);
-      }
-    }
+    if (urlPaperId) setAsgnPaperId(urlPaperId);
     setCreateOpen(true);
     patchSearchParams(setSearchParams, { create: null, paperId: null });
-  }, [urlCreateParam, urlPaperId, filterClassId, assignmentClasses, papersQuery.isSuccess, usablePapers, setSearchParams]);
+  }, [urlCreateParam, urlPaperId, filterClassId, assignmentClasses, papersQuery.isSuccess, papersQuery.isFetching, usablePapers, setSearchParams]);
 
   // 班级列表异步到达后，若在线作业班级尚未预填则自动选中首个班级
   useEffect(() => {
