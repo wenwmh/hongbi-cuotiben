@@ -1,0 +1,285 @@
+package grading
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+)
+
+type sourceQuestionInfo struct {
+	ID              string
+	PaperID         string
+	QuestionID      *string
+	StemLatex       string
+	AnalysisLatex   string
+	FigureSvg       *string
+	FigureImageKey  *string
+	FigureMode      string
+	KnowledgePoints []string
+	NormalizedText  string
+	Rubric          []RubricItem
+}
+
+func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInfo {
+	return &sourceQuestionInfo{
+		ID:              pq.ID,
+		PaperID:         pq.PaperID,
+		QuestionID:      pq.QuestionID,
+		StemLatex:       pq.StemLatex,
+		AnalysisLatex:   pq.AnalysisLatex,
+		FigureSvg:       pq.FigureSvg,
+		FigureImageKey:  pq.FigureImageKey,
+		FigureMode:      pq.FigureMode,
+		KnowledgePoints: parseStringSlice(pq.KnowledgePoints),
+		NormalizedText:  pq.NormalizedText,
+		Rubric:          parseRubricItems(pq.Rubric),
+	}
+}
+
+func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *sourceQuestionInfo {
+	return &sourceQuestionInfo{
+		ID:              pq.ID,
+		PaperID:         pq.PaperID,
+		QuestionID:      pq.QuestionID,
+		StemLatex:       pq.StemLatex,
+		AnalysisLatex:   pq.AnalysisLatex,
+		FigureSvg:       pq.FigureSvg,
+		FigureImageKey:  pq.FigureImageKey,
+		FigureMode:      pq.FigureMode,
+		KnowledgePoints: parseStringSlice(pq.KnowledgePoints),
+		NormalizedText:  pq.NormalizedText,
+		Rubric:          parseRubricItems(pq.Rubric),
+	}
+}
+
+func fromQuestionRow(q sqlcgen.GetQuestionByIDRow) *sourceQuestionInfo {
+	qid := q.ID
+	return &sourceQuestionInfo{
+		ID:              q.ID,
+		QuestionID:      &qid,
+		StemLatex:       q.StemLatex,
+		AnalysisLatex:   q.AnalysisLatex,
+		FigureSvg:       q.FigureSvg,
+		FigureImageKey:  q.FigureImageKey,
+		FigureMode:      q.FigureMode,
+		KnowledgePoints: parseStringSlice(q.KnowledgePoints),
+		NormalizedText:  q.NormalizedText,
+		Rubric:          parseRubricItems(q.Rubric),
+	}
+}
+
+func mistakeFromAny(v any) MistakeRow {
+	var m MistakeRow
+	raw, _ := json.Marshal(v)
+	_ = json.Unmarshal(raw, &m)
+	return m
+}
+
+func mistakeSliceFromAny[T any](rows []T) []MistakeRow {
+	out := make([]MistakeRow, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, mistakeFromAny(r))
+	}
+	return out
+}
+
+func normalizeHistoryResultIDs(raw []string) []string {
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, id := range raw {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) > 100 {
+		return out[len(out)-100:]
+	}
+	return out
+}
+
+func extractMistakeHistory(m *MistakeRow) []string {
+	if m == nil {
+		return nil
+	}
+	hist := parseStringSlice(m.HistoryResultIds)
+	if len(hist) > 0 {
+		if m.QuestionResultID != nil && *m.QuestionResultID != "" {
+			hist = append(hist, *m.QuestionResultID)
+		}
+		return normalizeHistoryResultIDs(hist)
+	}
+	if m.QuestionResultID != nil && *m.QuestionResultID != "" {
+		return []string{*m.QuestionResultID}
+	}
+	return nil
+}
+
+func matchingSlotInfo(questionID *string, slot *sourceQuestionInfo) *sourceQuestionInfo {
+	if slot == nil {
+		return nil
+	}
+	if questionID != nil && *questionID != "" {
+		if slot.QuestionID == nil || *slot.QuestionID != *questionID {
+			return nil
+		}
+	}
+	return slot
+}
+
+func withHistoricalIDsTx(ctx context.Context, q *sqlcgen.Queries, results []sqlcgen.QuestionResult) ([]sqlcgen.QuestionResult, error) {
+	missingIDs := make([]string, 0)
+	for _, r := range results {
+		if r.QuestionID == nil || *r.QuestionID == "" {
+			missingIDs = append(missingIDs, r.ID)
+		}
+	}
+	if len(missingIDs) == 0 {
+		return results, nil
+	}
+	ms, err := q.ListMistakesByResultIDs(ctx, missingIDs)
+	if err != nil {
+		return nil, err
+	}
+	byRes := make(map[string]*string)
+	hasKey := make(map[string]bool)
+	for _, m := range ms {
+		if m.QuestionResultID == nil || m.QuestionID == nil || *m.QuestionID == "" {
+			continue
+		}
+		rid := *m.QuestionResultID
+		if !hasKey[rid] {
+			hasKey[rid] = true
+			qid := *m.QuestionID
+			byRes[rid] = &qid
+		} else if byRes[rid] != nil && *byRes[rid] != *m.QuestionID {
+			byRes[rid] = nil
+		}
+	}
+	out := make([]sqlcgen.QuestionResult, len(results))
+	copy(out, results)
+	for i := range out {
+		if out[i].QuestionID != nil && *out[i].QuestionID != "" {
+			continue
+		}
+		if !hasKey[out[i].ID] {
+			continue
+		}
+		if qid := byRes[out[i].ID]; qid != nil {
+			out[i].QuestionID = qid
+		} else {
+			out[i].PaperQuestionID = nil
+			out[i].PaperItemID = nil
+		}
+	}
+	return out, nil
+}
+
+func historicalMistakeRow(
+	m MistakeRow,
+	res *sqlcgen.QuestionResult,
+	slot *sourceQuestionInfo,
+	pool *sourceQuestionInfo,
+) MistakeRow {
+	id := m.QuestionID
+	if res != nil && res.QuestionID != nil && *res.QuestionID != "" {
+		id = res.QuestionID
+	}
+	matched := matchingSlotInfo(id, slot)
+	conflict := id != nil && m.QuestionID != nil && *id != *m.QuestionID
+	lostIdentity := m.QuestionID == nil && slot != nil && matched == nil
+	if !conflict && !lostIdentity {
+		if slot != nil && matched == nil {
+			m.PaperQuestionID = nil
+		}
+		return m
+	}
+	src := matched
+	if src == nil && pool != nil && id != nil && pool.ID == *id {
+		src = pool
+	}
+	m.QuestionID = id
+	if matched != nil {
+		mid := matched.ID
+		m.PaperQuestionID = &mid
+	} else {
+		m.PaperQuestionID = nil
+	}
+	if src != nil {
+		m.StemLatex = src.StemLatex
+		m.AnalysisLatex = src.AnalysisLatex
+		m.FigureImageKey = src.FigureImageKey
+		m.FigureSvg = src.FigureSvg
+		m.FigureMode = src.FigureMode
+		m.NormalizedText = src.NormalizedText
+	} else {
+		if res != nil && res.WrongExcerptLatex != nil {
+			m.StemLatex = *res.WrongExcerptLatex
+		} else {
+			m.StemLatex = ""
+		}
+		m.AnalysisLatex = ""
+		m.FigureImageKey = nil
+		m.FigureSvg = nil
+		m.FigureMode = "auto"
+		m.NormalizedText = ""
+	}
+	m.HasEmbedding = false
+	m.EmbeddingSpace = ""
+	return m
+}
+
+func resolveMistakeSourceTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	res sqlcgen.QuestionResult,
+	slot *sourceQuestionInfo,
+	prev *MistakeRow,
+) (orig *sourceQuestionInfo, paperQID *string, reconciledPrev *MistakeRow, err error) {
+	qid := res.QuestionID
+	if qid == nil && prev != nil {
+		qid = prev.QuestionID
+	}
+	slotID := res.PaperQuestionID
+	if slotID == nil {
+		slotID = res.PaperItemID
+	}
+	if slotID == nil && prev != nil {
+		slotID = prev.PaperQuestionID
+	}
+	cand := slot
+	if cand == nil && slotID != nil && *slotID != "" {
+		pq, gErr := q.GetPaperQuestionByID(ctx, *slotID)
+		if gErr == nil {
+			cand = fromPaperQuestionRow(pq)
+		} else if !db.IsNotFound(gErr) {
+			return nil, nil, nil, gErr
+		}
+	}
+	matched := matchingSlotInfo(qid, cand)
+	var pool *sourceQuestionInfo
+	if matched == nil && qid != nil && *qid != "" {
+		pq, gErr := q.GetQuestionByID(ctx, *qid)
+		if gErr == nil {
+			pool = fromQuestionRow(pq)
+		} else if !db.IsNotFound(gErr) {
+			return nil, nil, nil, gErr
+		}
+	}
+	orig = matched
+	if orig == nil {
+		orig = pool
+	}
+	if matched != nil {
+		id := matched.ID
+		paperQID = &id
+	}
+	if prev != nil {
+		r := historicalMistakeRow(*prev, &res, cand, pool)
+		reconciledPrev = &r
+	}
+	return orig, paperQID, reconciledPrev, nil
+}

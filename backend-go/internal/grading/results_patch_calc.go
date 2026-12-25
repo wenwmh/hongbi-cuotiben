@@ -1,0 +1,296 @@
+package grading
+
+import (
+	"encoding/json"
+	"math"
+	"strings"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"golang.org/x/text/unicode/norm"
+)
+
+type stepScoreUpdateReq struct {
+	StepID *string `json:"stepId"`
+	Step   *string `json:"step"`
+	Score  float64 `json:"score"`
+}
+
+type resultPatchReq struct {
+	Score             *float64            `json:"score"`
+	Verdict           *string             `json:"verdict"`
+	Comment           *string             `json:"comment"`
+	Status            *string             `json:"status"`
+	StepScores        *[]StepScoreItem    `json:"stepScores"`
+	StepScoreUpdate   *stepScoreUpdateReq `json:"stepScoreUpdate"`
+	ExpectedUpdatedAt *string             `json:"expectedUpdatedAt"`
+	ErrorTag          json.RawMessage     `json:"errorTag"`
+	Pages             *[]int              `json:"pages"`
+	StudentSteps      *[]string           `json:"studentSteps"`
+}
+
+func normStepName(s string) string {
+	return strings.ToLower(strings.Join(strings.Fields(norm.NFKC.String(s)), ""))
+}
+
+func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal *string, err error) {
+	if len(req.ErrorTag) > 0 {
+		hasErrorTag = true
+		t := strings.TrimSpace(string(req.ErrorTag))
+		if t != "null" {
+			var sv string
+			if uErr := json.Unmarshal(req.ErrorTag, &sv); uErr != nil || !allowedErrorTags[sv] {
+				return false, nil, errBadRequest("数据校验失败")
+			}
+			errorTagVal = &sv
+		}
+	}
+	if req.StepScores != nil && req.StepScoreUpdate != nil {
+		return false, nil, errBadRequest("不可同时提交整组与单步步骤分")
+	}
+	hasMut := req.Score != nil || req.Verdict != nil || req.Comment != nil || req.Status != nil ||
+		req.StepScores != nil || req.StepScoreUpdate != nil || hasErrorTag || req.Pages != nil || req.StudentSteps != nil
+	if !hasMut {
+		return false, nil, errBadRequest("请提供至少一项需要修改的字段")
+	}
+	if req.Score != nil && !isValidScore(*req.Score) {
+		return false, nil, errBadRequest("数据校验失败")
+	}
+	if req.Verdict != nil && !allowedVerdicts[*req.Verdict] {
+		return false, nil, errBadRequest("数据校验失败")
+	}
+	if req.Status != nil && *req.Status != "ok" && *req.Status != "needs_review" {
+		return false, nil, errBadRequest("数据校验失败")
+	}
+	if req.Comment != nil && (!noNul(*req.Comment) || len([]rune(*req.Comment)) > 100000) {
+		return false, nil, errBadRequest("数据校验失败")
+	}
+	if req.StepScores != nil {
+		if len(*req.StepScores) > 30 {
+			return false, nil, errBadRequest("数据校验失败")
+		}
+		seenStepIDs := make(map[string]bool, len(*req.StepScores))
+		for i, st := range *req.StepScores {
+			st.Step = strings.TrimSpace(st.Step)
+			if st.StepID != "" {
+				if !validIDRe.MatchString(st.StepID) || seenStepIDs[st.StepID] {
+					return false, nil, errBadRequest("数据校验失败")
+				}
+				seenStepIDs[st.StepID] = true
+			}
+			if st.Step == "" || len([]rune(st.Step)) > 400 || !noNul(st.Step) ||
+				!noNul(st.Note) || len([]rune(st.Note)) > 1000 ||
+				!isValidScore(st.Score) || !isValidScore(st.MaxScore) || st.Score > st.MaxScore {
+				return false, nil, errBadRequest("数据校验失败")
+			}
+			(*req.StepScores)[i] = st
+		}
+	}
+	if req.StepScoreUpdate != nil {
+		u := req.StepScoreUpdate
+		if !isValidScore(u.Score) {
+			return false, nil, errBadRequest("数据校验失败")
+		}
+		hasID := u.StepID != nil && strings.TrimSpace(*u.StepID) != ""
+		hasStep := u.Step != nil && strings.TrimSpace(*u.Step) != ""
+		if !hasID && !hasStep {
+			return false, nil, errBadRequest("必须提供 stepId 或步骤名称")
+		}
+		if hasID && !validIDRe.MatchString(*u.StepID) {
+			return false, nil, errBadRequest("数据校验失败")
+		}
+		if hasStep && (!noNul(*u.Step) || len([]rune(strings.TrimSpace(*u.Step))) > 400) {
+			return false, nil, errBadRequest("数据校验失败")
+		}
+	}
+	if req.StudentSteps != nil {
+		if len(*req.StudentSteps) > 60 {
+			return false, nil, errBadRequest("数据校验失败")
+		}
+		total := 0
+		for _, s := range *req.StudentSteps {
+			rc := len([]rune(s))
+			if !noNul(s) || rc > 4000 {
+				return false, nil, errBadRequest("数据校验失败")
+			}
+			total += rc
+		}
+		if total > studentStepsMaxTotalChars {
+			return false, nil, errBadRequest("数据校验失败")
+		}
+	}
+	return hasErrorTag, errorTagVal, nil
+}
+
+type computedPatchGrade struct {
+	nextSteps      []StepScoreItem
+	nextScore      *float64
+	stepOverridden bool
+	nextVerdict    string
+	nextStatus     string
+	nextErrTag     *string
+	nextRecheck    []byte
+}
+
+func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasErrorTag bool, errorTagVal *string) (computedPatchGrade, error) {
+	liveSteps := parseStepScores(live.StepScores)
+	nextSteps := liveSteps
+	if req.StepScores != nil {
+		nextSteps = *req.StepScores
+	} else if req.StepScoreUpdate != nil {
+		upd := req.StepScoreUpdate
+		targetIdx := -1
+		if upd.StepID != nil && strings.TrimSpace(*upd.StepID) != "" {
+			for i, st := range liveSteps {
+				if st.StepID == *upd.StepID {
+					targetIdx = i
+					break
+				}
+			}
+			if targetIdx < 0 {
+				return computedPatchGrade{}, errConflict("目标采分点已变更或不存在，请刷新后再试")
+			}
+		} else {
+			wanted := normStepName(*upd.Step)
+			var matches []int
+			for i, st := range liveSteps {
+				if normStepName(st.Step) == wanted {
+					matches = append(matches, i)
+				}
+			}
+			if len(matches) == 0 {
+				return computedPatchGrade{}, errConflict("目标采分点已变更或不存在，请刷新后再试")
+			}
+			if len(matches) > 1 {
+				return computedPatchGrade{}, errConflict("存在同名采分点，请刷新后重试")
+			}
+			targetIdx = matches[0]
+		}
+		if upd.Score > liveSteps[targetIdx].MaxScore {
+			return computedPatchGrade{}, errBadRequest("步骤得分不得大于步骤满分")
+		}
+		nextSteps = append([]StepScoreItem(nil), liveSteps...)
+		nextSteps[targetIdx].Score = upd.Score
+	}
+	var stepSum float64
+	for _, st := range nextSteps {
+		stepSum += st.Score
+	}
+	stepSum = round2(stepSum)
+
+	hasStep := req.StepScores != nil || req.StepScoreUpdate != nil
+	hasScore := req.Score != nil
+	var nextScore *float64
+	var stepOverridden bool
+	switch {
+	case hasStep && !hasScore:
+		if len(nextSteps) > 0 {
+			if stepSum > live.MaxScore {
+				return computedPatchGrade{}, errBadRequest("步骤得分合计不得大于本题满分")
+			}
+			sc := stepSum
+			nextScore = &sc
+		} else if req.Verdict != nil && *req.Verdict == "correct" {
+			sc := live.MaxScore
+			nextScore = &sc
+		} else if req.Verdict != nil && (*req.Verdict == "blank" || *req.Verdict == "wrong") {
+			sc := 0.0
+			nextScore = &sc
+		} else {
+			nextScore = live.Score
+		}
+		stepOverridden = false
+	case hasScore && !hasStep:
+		if *req.Score > live.MaxScore {
+			return computedPatchGrade{}, errBadRequest("得分不得大于满分")
+		}
+		sc := *req.Score
+		nextScore = &sc
+		stepOverridden = len(liveSteps) > 0
+	case hasScore && hasStep:
+		if *req.Score > live.MaxScore {
+			return computedPatchGrade{}, errBadRequest("得分不得大于满分")
+		}
+		sc := *req.Score
+		nextScore = &sc
+		stepOverridden = len(nextSteps) > 0 && math.Abs(sc-stepSum) > 0.01
+	default:
+		if req.Verdict != nil && *req.Verdict == "correct" {
+			sc := live.MaxScore
+			nextScore = &sc
+		} else if req.Verdict != nil && (*req.Verdict == "blank" || *req.Verdict == "wrong") {
+			sc := 0.0
+			nextScore = &sc
+		} else {
+			nextScore = live.Score
+		}
+		if nextScore != nil && *nextScore > live.MaxScore {
+			return computedPatchGrade{}, errBadRequest("得分不得大于满分")
+		}
+		scoreDiffer := (nextScore == nil) != (live.Score == nil) || (nextScore != nil && live.Score != nil && *nextScore != *live.Score)
+		if scoreDiffer && len(liveSteps) > 0 {
+			stepOverridden = nextScore == nil || math.Abs(*nextScore-stepSum) > 0.01
+		} else {
+			stepOverridden = live.StepScoresOverridden
+		}
+	}
+
+	scoreChangedByInput := hasScore || (hasStep && len(nextSteps) > 0)
+	nextVerdict := live.Verdict
+	if req.Verdict != nil {
+		nextVerdict = *req.Verdict
+	} else if scoreChangedByInput {
+		if nextScore == nil {
+			nextVerdict = "review"
+		} else if *nextScore == live.MaxScore {
+			nextVerdict = "correct"
+		} else if *nextScore == 0 {
+			nextVerdict = "wrong"
+		} else {
+			nextVerdict = "partial"
+		}
+	}
+	nextStatus := live.Status
+	if req.Status != nil {
+		nextStatus = *req.Status
+	} else if scoreChangedByInput || req.Verdict != nil {
+		if nextVerdict == "review" {
+			nextStatus = "needs_review"
+		} else {
+			nextStatus = "ok"
+		}
+	}
+	if nextStatus == "ok" && (nextScore == nil || nextVerdict == "review") {
+		return computedPatchGrade{}, errBadRequest("请先给出有效得分与明确判定后再确认")
+	}
+
+	nextErrTag := live.ErrorTag
+	if nextVerdict == "correct" {
+		nextErrTag = nil
+	} else if hasErrorTag {
+		nextErrTag = errorTagVal
+	}
+
+	nextRecheck := live.Recheck
+	if !isNullJSON(live.Recheck) {
+		var rc QuestionRecheck
+		if json.Unmarshal(live.Recheck, &rc) == nil {
+			gradeMut := hasScore || hasStep || req.Verdict != nil || req.Status != nil
+			outcomeDiv := (nextScore == nil) != (live.Score == nil) ||
+				(nextScore != nil && live.Score != nil && *nextScore != *live.Score) ||
+				nextVerdict != live.Verdict
+			if (rc.Status == "pending" && gradeMut) || (rc.Status != "pending" && outcomeDiv) {
+				nextRecheck = nil
+			}
+		}
+	}
+
+	return computedPatchGrade{
+		nextSteps:      nextSteps,
+		nextScore:      nextScore,
+		stepOverridden: stepOverridden,
+		nextVerdict:    nextVerdict,
+		nextStatus:     nextStatus,
+		nextErrTag:     nextErrTag,
+		nextRecheck:    nextRecheck,
+	}, nil
+}
