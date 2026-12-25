@@ -1,3 +1,4 @@
+import { AssignmentContent, AssignmentGradingHeading, AssignmentStudentPreview } from '@/features/classes/AssignmentStudentPreview';
 import { RuleChoice } from '@/features/settings/RuleChoice';
 import { newRequestId } from '@/lib/requestId';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -152,9 +153,10 @@ export function BatchesPage() {
   // 方式 B：班级在线作业表单状态
   const asgnSubmitLock = useSubmitLock();
   const [asgnClassId, setAsgnClassId] = useState('');
-  const [asgnTitle, setAsgnTitle] = useState('');
+  const [asgnTitleDraft, setAsgnTitle] = useState<string | null>('');
   const [asgnDescription, setAsgnDescription] = useState('');
   const [asgnDueAtLocal, setAsgnDueAtLocal] = useState('');
+  const [includeQuestions, setIncludeQuestions] = useState(true);
   const [asgnPaperId, setAsgnPaperId] = useState('');
   const [asgnAttachments, setAsgnAttachments] = useState<File[]>([]);
   const [asgnAllowResubmit, setAsgnAllowResubmit] = useState(true);
@@ -265,13 +267,24 @@ export function BatchesPage() {
       ),
     [papersQuery.data, me],
   );
-  const asgnPapers = useMemo(
-    () =>
-      (Array.isArray(papersQuery.data) ? papersQuery.data : []).filter(
-        (p) => p.status === 'done' && (!asgnTargetOwnerId || p.ownerId === asgnTargetOwnerId),
-      ),
-    [papersQuery.data, asgnTargetOwnerId],
-  );
+  const linkedPaper = Array.isArray(papersQuery.data)
+    ? papersQuery.data.find((p) => p.id === asgnPaperId)
+    : undefined;
+  const fallbackPaper = useQuery({
+    queryKey: ['paper', asgnPaperId],
+    queryFn: () => api.getPaper(asgnPaperId),
+    enabled: createOpen && createMode === 'assignment' && Boolean(asgnPaperId) &&
+      !linkedPaper && !papersQuery.isFetching && Boolean(me),
+  });
+  const selectedPaper = linkedPaper ?? fallbackPaper.data;
+  // 深链标题随试卷异步到达。老师一旦输入（包括清空），不再用缓存刷新覆盖。
+  const asgnTitle = asgnTitleDraft ?? selectedPaper?.title ?? '';
+
+  const asgnPapers = useMemo(() => {
+    const summaries = Array.isArray(papersQuery.data) ? papersQuery.data : [];
+    const papers = !linkedPaper && fallbackPaper.data ? [...summaries, fallbackPaper.data] : summaries;
+    return papers.filter((p) => p.status === 'done' && (!asgnTargetOwnerId || p.ownerId === asgnTargetOwnerId));
+  }, [papersQuery.data, asgnTargetOwnerId, linkedPaper, fallbackPaper.data]);
   const usableProviders = useMemo(
     () =>
       (Array.isArray(providersQuery.data) ? providersQuery.data : []).filter(
@@ -414,7 +427,11 @@ export function BatchesPage() {
     setCreateAdvancedOpen(false);
     setClassId(filterClassId);
     setAsgnClassId(filterClassId || assignmentClasses[0]?.id || '');
-    if (urlPaperId) setAsgnPaperId(urlPaperId);
+    if (urlPaperId && requestedMode === 'assignment') {
+      setAsgnTitle(null);
+      setAsgnPaperId(urlPaperId);
+      setIncludeQuestions(true);
+    }
     setCreateOpen(true);
     patchSearchParams(setSearchParams, { create: null, paperId: null });
   }, [urlCreateParam, urlPaperId, filterClassId, assignmentClasses, papersQuery.isSuccess, papersQuery.isFetching, usablePapers, setSearchParams]);
@@ -426,12 +443,9 @@ export function BatchesPage() {
     }
   }, [asgnClassId, filterClassId, assignmentClasses]);
 
-  // 切换在线作业目标班级后，若原先选中的试卷或私有模型/模板不属于该班级任课教师则自动重置
+  // 切换班级后重置不属于该任课教师的私有模型和模板。
   useEffect(() => {
     if (!selectedAsgnClass) return;
-    if (asgnPaperId && papersQuery.isSuccess && !papersQuery.isFetching && !asgnPapers.some((p) => p.id === asgnPaperId)) {
-      setAsgnPaperId('');
-    }
     if (providerId && providersQuery.isSuccess && createMode === 'assignment' && !asgnProviders.some((p) => p.id === providerId)) {
       setProviderId('');
     }
@@ -447,10 +461,6 @@ export function BatchesPage() {
     }
   }, [
     selectedAsgnClass,
-    asgnPaperId,
-    papersQuery.isSuccess,
-    papersQuery.isFetching,
-    asgnPapers,
     providerId,
     providersQuery.isSuccess,
     createMode,
@@ -992,6 +1002,7 @@ export function BatchesPage() {
       allowResubmit: asgnAllowResubmit,
       showAnswers: asgnShowAnswers,
       paperId: asgnPaperId || null,
+      ...(asgnPaperId ? { includePaperQuestions: includeQuestions } : {}),
       providerId: providerId || null,
       ...(omitPromptTemplate ? {} : { promptTemplateId: asgnPromptTemplateId || null }),
       highRes,
@@ -1809,6 +1820,10 @@ export function BatchesPage() {
                   取消
                 </Button>
               )}
+              {createMode === 'assignment' && !isCreateSubmitting && (
+                <AssignmentStudentPreview title={asgnTitle} description={asgnDescription} due={asgnDueAtLocal}
+                  paperId={includeQuestions ? asgnPaperId : ''} attachments={asgnAttachments} allowResubmit={asgnAllowResubmit} />
+              )}
               {createMode === 'upload' ? (
                 <Button
                   type="submit"
@@ -2078,6 +2093,9 @@ export function BatchesPage() {
                       aria-label="目标班级"
                       value={asgnClassId}
                       onValueChange={(val) => {
+                        if (selectedPaper && assignmentClasses.find((c) => c.id === val)?.ownerId !== selectedPaper.ownerId) {
+                          setAsgnPaperId('');
+                        }
                         setAsgnClassId(val);
                         if (asgnClassError) setAsgnClassError(undefined);
                       }}
@@ -2095,7 +2113,7 @@ export function BatchesPage() {
                     <Select
                       aria-label="关联题库试卷"
                       value={asgnPaperId}
-                      onValueChange={setAsgnPaperId}
+                      onValueChange={(id) => { setAsgnPaperId(id); setIncludeQuestions(true); }}
                       options={[
                         { value: '', label: '不关联试卷（AI 自动识题批改）' },
                         ...asgnPapers.map((p) => ({
@@ -2108,6 +2126,12 @@ export function BatchesPage() {
                 </div>
               )}
 
+              {asgnPaperId && !assignmentReady && (
+                <p role="status" className="text-xs text-[var(--ink-secondary)]">
+                  {fallbackPaper.isError || selectedPaper ? '请确认试卷与班级属于同一位老师，或重新选择试卷。' : '正在读取关联试卷…'}
+                </p>
+              )}
+              <AssignmentContent paperId={asgnPaperId} include={includeQuestions} onChange={setIncludeQuestions} />
               <Field id="assignment-title" label="作业标题" required error={asgnTitleError}>
                 <Input
                   value={asgnTitle}
@@ -2289,6 +2313,7 @@ export function BatchesPage() {
                 </div>
               </div>
 
+              <AssignmentGradingHeading />
               {renderAdvancedGradingSection('create-asgn')}
             </form>
           )}

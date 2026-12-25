@@ -1,3 +1,4 @@
+import { useBackgroundRedraw } from './useBackgroundRedraw';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -886,6 +887,7 @@ export function QuestionPoolView({
   const [photoCaptureOpen, setPhotoCaptureOpen] = useState(false);
   const redrawTrigger = useRef<HTMLButtonElement>(null);
   const poolSearch = useRef<HTMLInputElement>(null);
+  const redraws = useBackgroundRedraw<PoolQuestionView>('pool');
   const [redrawTarget, setRedrawTarget] = useState<PoolQuestionView | null>(null);
   const [openRefIds, setOpenRefIds] = useState<Set<string>>(() => new Set());
   const toggleReferences = (questionId: string) => {
@@ -1240,7 +1242,7 @@ export function QuestionPoolView({
                           <Button
                             size="sm"
                             variant="ghost"
-                            disabled={busy}
+                            disabled={busy || redraws.pending.includes(q.id)}
                             title={q.usageCount > 0 ? '重绘会同步更新题库、引用试卷和关联错题中的配图' : 'AI 矢量重绘配图'}
                             className="h-7 max-sm:min-h-[40px] px-2 text-xs"
                             onClick={(event) => {
@@ -1249,7 +1251,7 @@ export function QuestionPoolView({
                             }}
                           >
                             <Sparkles className="h-3 w-3 text-[var(--brand)]" />
-                            AI 矢量重绘
+                            {redraws.pending.includes(q.id) ? '配图重绘中…' : 'AI 矢量重绘'}
                           </Button>
                         )}
                       </div>
@@ -1349,6 +1351,7 @@ export function QuestionPoolView({
         }}
         initialFigureKind={redrawTarget?.figureKind}
         onSubmit={(id, input, signal) => api.redrawPoolQuestionFigure(id, input, { signal })}
+        onBackgroundStart={(task) => redraws.start(task, applyRedraw)}
         onSuccess={applyRedraw}
       />
 

@@ -1,3 +1,4 @@
+import { getSessionEpoch } from '@/lib/sessionChanges';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Sparkles } from 'lucide-react';
 import type { FigureKind } from '@hongbi/schema';
@@ -34,7 +35,15 @@ function inferInitialRedrawKind(kind?: FigureKind | null): RedrawFigureKind {
   return 'geometry';
 }
 
+export interface RedrawTask<T> {
+  id: string;
+  epoch: number;
+  controller: AbortController;
+  promise: Promise<T>;
+}
+
 export interface RedrawFigureModalProps<T> {
+  onBackgroundStart?: (task: RedrawTask<T>) => void;
   targetId: string | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -53,12 +62,13 @@ export function RedrawFigureModal<T>({
   initialFigureKind,
   onSubmit,
   onSuccess,
+  onBackgroundStart,
   returnFocus,
 }: RedrawFigureModalProps<T>) {
   const stopButton = useRef<HTMLButtonElement>(null);
   const instructionsRef = useRef<HTMLTextAreaElement>(null);
   const focusInstructionsPending = useRef(false);
-  const activeRequest = useRef<AbortController | null>(null);
+  const activeRequest = useRef<RedrawTask<T> | null>(null);
   const [pending, setPending] = useState(false);
   const [stageIndex, setStageIndex] = useState<0 | 1>(0);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -71,7 +81,7 @@ export function RedrawFigureModal<T>({
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const stopWaiting = () => {
-    activeRequest.current?.abort();
+    activeRequest.current?.controller.abort();
     activeRequest.current = null;
   };
 
@@ -124,7 +134,12 @@ export function RedrawFigureModal<T>({
   }, [open, pending]);
 
   const close = () => {
-    stopWaiting();
+    if (activeRequest.current && onBackgroundStart) {
+      onBackgroundStart(activeRequest.current);
+      activeRequest.current = null;
+    } else {
+      stopWaiting();
+    }
     onOpenChange(false);
   };
 
@@ -138,29 +153,38 @@ export function RedrawFigureModal<T>({
 
   const submit = async () => {
     if (!open || !targetId || activeRequest.current) return;
-    const request = new AbortController();
-    activeRequest.current = request;
+    const controller = new AbortController();
+    const epoch = getSessionEpoch();
     setPending(true);
     setStageIndex(0);
     setElapsedSec(0);
     setAbortedInPlace(false);
     setError(undefined);
     const trimmed = instructions.trim();
+    let promise: Promise<T>;
     try {
-      const updated = await onSubmit(
+      promise = onSubmit(
         targetId,
         { figureKind, ...(trimmed ? { instructions: trimmed } : {}) },
-        request.signal,
+        controller.signal,
       );
+    } catch (err) {
+      promise = Promise.reject(err);
+    }
+    const task = { id: targetId, controller, epoch, promise };
+    activeRequest.current = task;
+    const isCurrent = () => activeRequest.current === task && epoch === getSessionEpoch();
+    try {
+      const updated = await promise;
       // 已中止的旧请求绝不写缓存、关窗或弹提示；后端同步基于 clientSignal 阻止覆盖原图。
-      if (activeRequest.current !== request) return;
+      if (!isCurrent()) return;
       onSuccess(updated);
       onOpenChange(false);
     } catch (err) {
-      if (activeRequest.current !== request) return;
+      if (!isCurrent()) return;
       setError(err instanceof Error && err.message ? err.message : 'AI 矢量重绘失败，请重试');
     } finally {
-      if (activeRequest.current === request) {
+      if (activeRequest.current === task) {
         activeRequest.current = null;
         setPending(false);
       }
@@ -185,7 +209,9 @@ export function RedrawFigureModal<T>({
         if (!next) close();
       }}
       title={title}
-      description="点击停止将立即中止本次 HTTP 请求并阻止服务端写库覆盖原图；若底层模型调用刚刚发出仍在收尾，停止等待不代表取消后台重绘计费，但原图安全不受覆盖。"
+      description={onBackgroundStart
+        ? '关闭窗口后继续重绘，可切换题目。中止会保留原图，停止等待不代表取消后台重绘计费。'
+        : '中止会保留原图，停止等待不代表取消后台重绘计费。'}
       widthClass="max-w-lg"
       footer={
         <DialogActionBar error={error}>
@@ -193,10 +219,16 @@ export function RedrawFigureModal<T>({
             ref={stopButton}
             variant="secondary"
             className="max-sm:min-h-[40px]"
-            onClick={close}
+            onClick={() => {
+              stopWaiting();
+              onOpenChange(false);
+            }}
           >
             {pending ? '停止等待并取消重绘' : '取消'}
           </Button>
+          {pending && onBackgroundStart && (
+            <Button variant="secondary" onClick={close}>转入后台继续</Button>
+          )}
           {pending && (
             <Button
               variant="ghost"

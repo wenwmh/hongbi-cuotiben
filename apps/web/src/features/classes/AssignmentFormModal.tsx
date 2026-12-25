@@ -1,3 +1,4 @@
+import { AssignmentContent, AssignmentGradingHeading, AssignmentStudentPreview } from '@/features/classes/AssignmentStudentPreview';
 import { RuleChoice } from '@/features/settings/RuleChoice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -92,6 +93,7 @@ export function AssignmentFormModal({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [dueAtLocal, setDueAtLocal] = useState('');
+  const [includeQuestions, setIncludeQuestions] = useState(true);
   const [paperId, setPaperId] = useState('');
   const [attachmentFiles, setAttachmentFiles] = useState<File[]>([]);
   const [allowResubmit, setAllowResubmit] = useState(true);
@@ -186,6 +188,7 @@ export function AssignmentFormModal({
       setDescription('');
       setDueAtLocal('');
       setPaperId('');
+      setIncludeQuestions(true);
       setAttachmentFiles([]);
       setAllowResubmit(true);
       setShowAnswers(false);
@@ -350,6 +353,7 @@ export function AssignmentFormModal({
       allowResubmit,
       showAnswers,
       paperId: paperId || null,
+      ...(paperId ? { includePaperQuestions: includeQuestions } : {}),
       providerId: providerId || null,
       ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
       highRes,
@@ -396,6 +400,10 @@ export function AssignmentFormModal({
               >
                 取消
               </Button>
+            )}
+            {mode === 'create' && !isPending && (
+              <AssignmentStudentPreview title={title} description={description} due={dueAtLocal}
+                paperId={includeQuestions ? paperId : ''} attachments={attachmentFiles} allowResubmit={allowResubmit} />
             )}
             <Button
               type="submit"
@@ -475,7 +483,7 @@ export function AssignmentFormModal({
             >
               <Select
                 value={paperId}
-                onValueChange={setPaperId}
+                onValueChange={(id) => { setPaperId(id); setIncludeQuestions(true); }}
                 options={[
                   { value: '', label: '不关联试卷（AI 自动识题批改）' },
                   ...usablePapers.map((p) => ({
@@ -503,9 +511,12 @@ export function AssignmentFormModal({
           )}
         </div>
 
+        {mode === 'create' && (
+          <AssignmentContent paperId={paperId} include={includeQuestions} onChange={setIncludeQuestions} />
+        )}
         {/* 作业题目附件（发布时） */}
         {mode === 'create' && (
-          <div className="space-y-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/65 p-3.5">
+          <div className="space-y-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/65 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
                 <Paperclip className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
@@ -577,7 +588,7 @@ export function AssignmentFormModal({
         )}
 
         {/* 两枚核心业务开关 */}
-        <div className="space-y-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5">
+        <div className="space-y-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <label
@@ -619,9 +630,10 @@ export function AssignmentFormModal({
           </div>
         </div>
 
+        {mode === 'create' && <AssignmentGradingHeading />}
         {/* 可折叠批改口径与模型设置（发布时） */}
         {mode === 'create' && (
-          <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)]/50">
+          <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/50">
             <button
               type="button"
               aria-expanded={gradingOptionsOpen}

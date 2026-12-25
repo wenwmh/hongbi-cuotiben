@@ -2,7 +2,20 @@ import { create } from 'zustand';
 
 export type CanvasTool = 'select' | 'draw' | 'pan';
 
+type PaperLayout = 'focus' | 'full';
+
+function readPaperLayout() {
+  try {
+    const saved = window.localStorage.getItem('hb-paper-editor-layout');
+    if (saved === 'focus' || saved === 'full') return saved;
+  } catch {
+    return undefined;
+  }
+}
+
 interface WorkbenchState {
+  paperLayout?: PaperLayout;
+  setPaperLayout: (layout: PaperLayout) => void;
   sidebarCollapsed: boolean;
   setSidebarCollapsed: (v: boolean) => void;
   toggleSidebar: () => void;
@@ -31,6 +44,16 @@ interface WorkbenchState {
 }
 
 export const useWorkbenchStore = create<WorkbenchState>((set) => ({
+  paperLayout: readPaperLayout(),
+  setPaperLayout: (paperLayout) => {
+    set({ paperLayout });
+    try {
+      window.localStorage.setItem('hb-paper-editor-layout', paperLayout);
+    } catch {
+      // 禁用存储时仅在当前窗口生效。
+    }
+  },
+
   sidebarCollapsed: false,
   setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),

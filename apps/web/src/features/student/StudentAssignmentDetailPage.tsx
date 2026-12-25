@@ -1,3 +1,5 @@
+import { StudentSnapshotQuestions, type StudentAssignmentQuestionSnapshot } from './StudentSnapshotQuestions';
+import { StudentStudyReviewModal } from './StudentStudyReviewModal';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link,
@@ -283,7 +285,9 @@ export function StudentAssignmentDetailPage() {
     },
   });
 
-  const detail = detailQuery.data;
+  const detail: (StudentAssignmentDetailView & {
+    questionSnapshot?: StudentAssignmentQuestionSnapshot[] | null;
+  }) | undefined = detailQuery.data;
   const feedback = detail?.feedback ?? null;
 
   const wrongResults = useMemo(() => {
@@ -820,6 +824,10 @@ export function StudentAssignmentDetailPage() {
           <section className="border-b border-[var(--border-default)] py-4">
             {renderAssignmentSpecBlock()}
           </section>
+        )}
+
+        {detail.state !== 'returned' && detail.questionSnapshot && detail.questionSnapshot.length > 0 && (
+          <StudentSnapshotQuestions questions={detail.questionSnapshot} />
         )}
 
         {/* ==================== 状态分支 1：未提交 / 交卷与改交态（#132） ==================== */}
@@ -1508,6 +1516,7 @@ export function StudentAssignmentDetailPage() {
             >
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2">
+                  <StudentStudyReviewModal key={detail.id} detail={detail} />
                   {feedback.showAnswers ? (
                     <>
                       <Button
