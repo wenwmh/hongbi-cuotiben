@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
+import { FloatingBulkBar } from '@/components/FloatingBulkBar';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { Checkbox } from '@/components/ui/controls';
 import { Button } from '@/components/ui/primitives';
@@ -52,75 +53,47 @@ export function BatchBulkBar({
   const succeededCount = jobs.filter((job) => job.state === '成功').length;
   const failedCount = failedJobs.length;
   const isFinished = jobs.length > 0 && doneCount === jobs.length;
-  const hasActiveState = selected.length > 0 || jobs.length > 0;
 
   return (
     <div
       data-slot="batches-bulk-bar"
-      className={cn(
-        'sticky top-0 z-20 rounded-[6px] border px-3.5 py-2.5 text-xs transition-colors',
-        hasActiveState
-          ? 'border-[var(--brand-border)] bg-[var(--brand-tint)]'
-          : 'border-[var(--border-default)] bg-[var(--bg-surface)]',
-      )}
+      className="sticky top-0 z-20 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs"
     >
       {totalVisible > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex min-h-8 max-sm:min-h-[40px] cursor-pointer select-none items-center gap-2 font-medium text-[var(--ink-primary)]">
-              <Checkbox
-                aria-label="全选当前列表"
-                disabled={available.length === 0}
-                className="data-[state=indeterminate]:bg-[var(--brand)] data-[state=indeterminate]:[&_svg]:hidden data-[state=indeterminate]:after:h-0.5 data-[state=indeterminate]:after:w-2 data-[state=indeterminate]:after:bg-white"
-                checked={
-                  selected.length > 0 && selected.length < available.length
-                    ? 'indeterminate'
-                    : selected.length > 0 && available.length > 0
-                }
-                onCheckedChange={toggleAll}
-              />
-              <span>全选当前列表（{available.length}）</span>
-            </label>
-            <span aria-live="polite" className="text-[var(--ink-secondary)]">
-              已选 <strong className="font-mono-data text-[var(--ink-primary)]">{selected.length}</strong> 项
-            </span>
-            {available.length < totalVisible && (
-              <span className="text-[var(--ink-muted)]">
-                {totalVisible - available.length} 项删除中
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {selected.length > 0 && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="max-sm:min-h-[40px] text-[var(--ink-secondary)]"
-                onClick={clearSelection}
-              >
-                取消选择
-              </Button>
-            )}
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={selected.length === 0}
-              className={cn(
-                'max-sm:min-h-[40px]',
-                selected.length > 0 &&
-                  'border-[var(--verdict-wrong-border)] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)]',
-              )}
-              onClick={(event) => prepare(selected, event.currentTarget)}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              批量删除{selected.length > 0 ? `（${selected.length}）` : ''}
-            </Button>
-          </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex min-h-8 max-sm:min-h-[40px] cursor-pointer select-none items-center gap-2 font-medium text-[var(--ink-primary)]">
+            <Checkbox
+              aria-label="全选当前列表"
+              disabled={available.length === 0}
+              className="data-[state=indeterminate]:bg-[var(--brand)] data-[state=indeterminate]:[&_svg]:hidden data-[state=indeterminate]:after:h-0.5 data-[state=indeterminate]:after:w-2 data-[state=indeterminate]:after:bg-white"
+              checked={
+                selected.length > 0 && selected.length < available.length
+                  ? 'indeterminate'
+                  : selected.length > 0 && available.length > 0
+              }
+              onCheckedChange={toggleAll}
+            />
+            <span>全选当前列表（{available.length}）</span>
+          </label>
+          {selected.length === 0 && (
+            <span aria-live="polite" className="text-[var(--ink-muted)]">已选 0 项</span>
+          )}
+          {available.length < totalVisible && (
+            <span className="text-[var(--ink-muted)]">{totalVisible - available.length} 项删除中</span>
+          )}
         </div>
       )}
+      <FloatingBulkBar count={selected.length} unit="项" clearLabel="取消选择" onClear={clearSelection}>
+        <Button
+          size="sm"
+          variant="secondary"
+          className="text-[var(--verdict-wrong)] max-sm:min-h-[40px]"
+          onClick={(event) => prepare(selected, event.currentTarget)}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          批量删除（{selected.length}）
+        </Button>
+      </FloatingBulkBar>
 
       {jobs.length > 0 && (
         <div
@@ -142,7 +115,7 @@ export function BatchBulkBar({
                   size="sm"
                   variant="secondary"
                   disabled={hasRunningJobs}
-                  className="max-sm:min-h-[40px] border-[var(--verdict-wrong-border)] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)]"
+                  className="max-sm:min-h-[40px] border-[var(--verdict-wrong-border)] text-[var(--verdict-wrong)] hover:bg-[var(--bg-subtle)]"
                   onClick={retryFailed}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -174,7 +147,7 @@ export function BatchBulkBar({
                   className={cn(
                     'break-words rounded-[4px] px-2 py-1',
                     job.state === '失败'
-                      ? 'border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
+                      ? 'border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] text-[var(--verdict-wrong)]'
                       : 'bg-[var(--bg-surface)]/80 text-[var(--ink-secondary)]',
                   )}
                 >
@@ -220,7 +193,7 @@ export function BatchDeleteDialog({ management }: { management: Management }) {
     >
       <div className="space-y-2.5">
         {protectedCount > 0 && (
-          <p className="rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-3 py-2 text-[11px] leading-relaxed text-[var(--verdict-review)]">
+          <p className="rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--verdict-review)]">
             注意：所选范围中有 {protectedCount} 项仍处于开放收卷或批改进行中，系统会保护跳过并保留在列表，请先关闭作业或等待批改完成后重试。
           </p>
         )}
