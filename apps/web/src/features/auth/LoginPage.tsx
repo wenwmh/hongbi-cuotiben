@@ -5,7 +5,12 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertCircle, Eye, EyeOff, Sparkles } from 'lucide-react';
 import type { RegisterStudentInput, User } from '@hongbi/schema';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
-import { resolvePostAuthPath } from '@/lib/authRouting';
+import {
+  buildJoinPath,
+  extractJoinCodeFromNext,
+  resolvePostAuthPath,
+  sanitizeClassCode,
+} from '@/lib/authRouting';
 import { useBrand } from '@/lib/brand';
 import { studentApi } from '@/lib/studentApi';
 import { resetQueryClientForSession } from '@/lib/sessionChanges';
@@ -29,7 +34,7 @@ const CORE_MODULES = [
 ] as const;
 
 function parseClassCode(raw: string | null): string {
-  return (raw ?? '').replace(/\D/g, '').slice(0, 6);
+  return sanitizeClassCode(raw);
 }
 
 function resolveMastheadMeta(): string {
@@ -74,6 +79,8 @@ export function LoginPage() {
   const urlActivateCode = urlWantsActivate ? (params.get('code') ?? '').trim() : '';
 
   const urlCode = urlWantsActivate ? '' : parseClassCode(params.get('code'));
+  const nextJoinCode = extractJoinCodeFromNext(params.get('next'));
+  const prefilledCode = urlCode || nextJoinCode;
   const hasPrefilledUrlCode = !urlWantsActivate && CLASS_CODE_RE.test(urlCode);
   const urlWantsRegister = !urlWantsActivate && (urlMode === 'register' || hasPrefilledUrlCode);
 
@@ -84,7 +91,10 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  const [classCode, setClassCode] = useState(() => (hasPrefilledUrlCode ? urlCode : ''));
+  const [classCode, setClassCode] = useState(() =>
+    CLASS_CODE_RE.test(prefilledCode) ? prefilledCode : '',
+  );
+  const [preservedJoinCode, setPreservedJoinCode] = useState(() => nextJoinCode);
   const [regUsername, setRegUsername] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -120,18 +130,25 @@ export function LoginPage() {
     if (hasPrefilledUrlCode) {
       setClassCode(urlCode);
     }
-  }, [urlWantsActivate, urlActivateUsername, urlActivateCode, urlWantsRegister, hasPrefilledUrlCode, urlCode]);
+    if (nextJoinCode) {
+      setPreservedJoinCode(nextJoinCode);
+      setClassCode((prev) => prev || nextJoinCode);
+    }
+  }, [urlWantsActivate, urlActivateUsername, urlActivateCode, urlWantsRegister, hasPrefilledUrlCode, urlCode, nextJoinCode]);
 
   const clearSessionUi = () => {
     clearUndoTokens();
     useWorkbenchStore.getState().resetSessionTransientUi();
   };
 
+  const effectiveLoginNext =
+    params.get('next') || (CLASS_CODE_RE.test(preservedJoinCode) ? buildJoinPath(preservedJoinCode) : null);
+
   const loginMutation = useMutation({
     mutationFn: () => api.login({ username: username.trim(), password }),
     onSuccess: (user) => {
       resetQueryClientForSession(queryClient, user, clearSessionUi);
-      navigate(resolvePostAuthPath(user.role, params.get('next')), { replace: true });
+      navigate(resolvePostAuthPath(user.role, effectiveLoginNext), { replace: true });
     },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 429) {
@@ -197,6 +214,13 @@ export function LoginPage() {
   });
 
   const switchMode = (next: AuthMode) => {
+    const cleaned = parseClassCode(classCode);
+    if (next === 'login' && CLASS_CODE_RE.test(cleaned)) {
+      setPreservedJoinCode(cleaned);
+    }
+    if (next === 'register' && CLASS_CODE_RE.test(preservedJoinCode) && !cleaned) {
+      setClassCode(preservedJoinCode);
+    }
     setMode(next);
     setErrorMsg(null);
   };
@@ -351,6 +375,16 @@ export function LoginPage() {
                       登录
                     </h2>
                   </div>
+
+                  {CLASS_CODE_RE.test(preservedJoinCode) && (
+                    <div
+                      role="status"
+                      className="mb-4 flex items-start gap-2 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-2 text-xs text-[var(--brand-ink)]"
+                    >
+                      <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>登录后将自动回到加入班级确认页（班级码 {preservedJoinCode}）</span>
+                    </div>
+                  )}
 
                   {errorMsg && (
                     <div

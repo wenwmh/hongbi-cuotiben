@@ -1,5 +1,5 @@
 :root {
-  /* 普鲁士深群青 · 深墨 · 冷瓷纸面（Prussian Blue & Cold Porcelain） */
+  /* 冷瓷红笔校样（Cold Porcelain & Red Margin）——严格锁死 R <= G <= B 冷瓷纯白色域，禁止暖黄/米白底配蓝 */
   --bg-canvas: #F3F5F8;
   --bg-sidebar: #ECEFF4;
   --bg-surface: #FFFFFF;
@@ -13,7 +13,7 @@
   --ink-secondary: #435063;
   --ink-muted: #556378;
 
-  /* 普鲁士深群青品牌色（沉静印刷质感，与批改朱砂彻底解耦） */
+  /* 普鲁士深群青品牌色与单屏唯一主 CTA（不恢复旧钴蓝 #1D4ED8，与批改朱砂彻底解耦） */
   --brand: #16324F;
   --brand-hover: #0F253B;
   --brand-accent: #1F456E;
@@ -21,11 +21,13 @@
   --brand-ink: #10273F;
   --brand-border: #C5D4E6;
 
-  /* 日常主操作采用沉稳深墨色，告别刺眼正蓝大色块 */
-  --action-primary: #141922;
-  --action-primary-hover: #232B3A;
+  /* 主操作令牌统一对齐普鲁士深群青，单屏仅用于唯一主 CTA；次级操作退回纯白底+冷灰边线 */
+  --action-primary: #16324F;
+  --action-primary-hover: #0F253B;
+  --action-ink: #141922;
+  --action-ink-hover: #232B3A;
 
-  /* 批改语义色（朱砂仅用于错题批改标记、扣分与危险操作） */
+  /* 批改语义色（朱砂克制用于错题批注、失分标记、错误左强调线与危险操作，绝不用大红惩罚学生） */
   --verdict-correct: #1E6B4B;
   --verdict-correct-tint: #EFF6F2;
   --verdict-correct-bg: #EFF6F2;
@@ -51,26 +53,52 @@
   --font-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif;
   --font-mono: "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* 克制微圆角尺度体系（全站统一，彻底杜绝大圆角泡泡） */
+  /* 锐利微圆角纪律（印章/标签 3px · 按钮/输入 4px · 卡片封顶 6px · 弹窗与底抽屉顶角封顶 8px） */
   --radius-seal: 3px;
   --radius-tag: 3px;
   --radius-control: 4px;
   --radius-card: 6px;
   --radius-modal: 8px;
+  --radius-sheet-top: 8px;
 
+  /* 120–180ms 克制编辑部微动效（无弹跳、严格服从 prefers-reduced-motion） */
   --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
-  --duration-fast: 150ms;
-  --duration-normal: 180ms;
-  --duration-slow: 220ms;
+  --duration-instant: 120ms;
+  --duration-fast: 140ms;
+  --duration-normal: 160ms;
+  --duration-slow: 180ms;
 
-  /* 5 级注意力字号阶梯（保持 html 14px 基线不变，用显式像素跨度拉开视觉焦点） */
+  /* 大胆注意力字号阶梯（冷瓷红笔校样：拉开页首标题/KPI数字/学习阅读正文/元数据视觉重心） */
+  --type-display-size: 28px;
+  --type-display-line-height: 1.25;
+  --type-kpi-size: 32px;
+  --type-kpi-line-height: 1.1;
+  --type-reading-size: 16px;
+  --type-reading-line-height: 1.7;
+  --type-body-size: 14px;
+  --type-body-line-height: 1.6;
+  --type-meta-size: 12px;
+  --type-meta-line-height: 1.5;
+
+  /* 向后兼容既有字号 Token，确保现役页面零破坏 */
   --type-title-size: 24px;
   --type-metric-size: 24px;
   --type-hero-size: 16px;
-  --type-body-size: 14px;
-  --type-meta-size: 12px;
 
   --shadow-popover: 0 10px 28px -8px rgba(17, 22, 31, 0.14), 0 2px 8px -2px rgba(17, 22, 31, 0.06);
   --shadow-dialog: 0 24px 64px -20px rgba(17, 22, 31, 0.28), 0 8px 24px -12px rgba(17, 22, 31, 0.12);
   --shadow-sheet: -18px 0 48px -24px rgba(17, 22, 31, 0.32);
+}
+
+@media (min-width: 768px) {
+  :root {
+    --type-display-size: 30px;
+    --type-kpi-size: 36px;
+  }
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --type-display-size: 32px;
+  }
 }

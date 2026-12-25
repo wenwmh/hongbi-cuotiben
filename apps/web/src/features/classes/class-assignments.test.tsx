@@ -606,7 +606,7 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
 
     const { router } = renderAt('/classes');
     expect(await screen.findByRole('heading', { name: '八年级 3 班' })).toBeInTheDocument();
-    expect(screen.getByText('发到班级群，学生凭码自助注册并加入本班')).toBeInTheDocument();
+    expect(screen.getByText('发到班级群，新生注册或老生登录均可自助加入本班')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /批量录入学生/ })).toBeInTheDocument();
 
     // 已彻底移除旧版「班级作业 / 学生花名册」双轨嵌套 Tab
@@ -620,9 +620,9 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     fireEvent.click(screen.getByRole('button', { name: '复制班级码' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('382914'));
 
-    fireEvent.click(screen.getByRole('button', { name: '复制学生注册链接' }));
+    fireEvent.click(screen.getByRole('button', { name: '复制班级邀请链接' }));
     await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/login?mode=register&code=382914`),
+      expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/join?code=382914`),
     );
 
     // 首屏直接呈现花名册，支持移出学生（ConfirmDialog 失败常驻重试、成功关闭）
