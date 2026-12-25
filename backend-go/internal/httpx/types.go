@@ -228,4 +228,9 @@ type AdminEngineSummary struct {
 	CreatedAt      string  `json:"createdAt"`
 	HasAPIKey      bool    `json:"hasApiKey"`
 	OwnerUsername  *string `json:"ownerUsername"`
+	LastTestStatus *string `json:"lastTestStatus,omitempty"`
+	LastTestedAt   *string `json:"lastTestedAt,omitempty"`
+	VisionVerified *bool   `json:"visionVerified,omitempty"`
+	VisionTestedAt *string `json:"visionTestedAt,omitempty"`
+	ProbeStale     bool    `json:"probeStale"`
 }

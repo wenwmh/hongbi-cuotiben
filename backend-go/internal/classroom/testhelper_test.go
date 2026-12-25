@@ -52,10 +52,12 @@ type recordedAnnotateCall struct {
 type classroomFixture struct {
 	t          *testing.T
 	pg         *testpg.Harness
+	box        *crypto.SecretBox
 	store      *storage.LocalFS
 	storeDir   string
 	srv        *httpx.Server
 	mu         sync.Mutex
+	clockNow   time.Time
 	annotates  []recordedAnnotateCall
 	merges     int
 	onAnnotate func()
@@ -74,7 +76,7 @@ func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
 		t.Fatalf("NewSecretBox: %v", err)
 	}
 
-	f := &classroomFixture{t: t, pg: pg, store: store, storeDir: storeDir}
+	f := &classroomFixture{t: t, pg: pg, box: box, store: store, storeDir: storeDir}
 	pyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/pdf/info":
@@ -152,6 +154,7 @@ func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
 		Box:     box,
 		Storage: store,
 		PyTools: pyClient,
+		NowFunc: f.now,
 	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
@@ -162,6 +165,22 @@ func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
 	})
 	f.srv = srv
 	return f
+}
+
+func (f *classroomFixture) now() time.Time {
+	f.mu.Lock()
+	c := f.clockNow
+	f.mu.Unlock()
+	if !c.IsZero() {
+		return c.UTC().Truncate(time.Millisecond)
+	}
+	return time.Now().UTC().Truncate(time.Millisecond)
+}
+
+func (f *classroomFixture) setClock(ts time.Time) {
+	f.mu.Lock()
+	f.clockNow = ts
+	f.mu.Unlock()
 }
 
 func (f *classroomFixture) mustExec(sql string, args ...any) {

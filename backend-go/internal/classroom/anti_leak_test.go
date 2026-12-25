@@ -161,8 +161,8 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 	if strings.Contains(string(fbQ1.Parts), "2x-4") || strings.Contains(string(fbQ1.Parts), "幂函数求导") {
 		t.Fatalf("showAnswers=false leaked parts answerLatex/analysisLatex: %s", string(fbQ1.Parts))
 	}
-	if fbQ1.Score == nil || *fbQ1.Score != 4 || fbQ1.Comment != "配方符号错" {
-		t.Fatalf("expected score=4 and comment preserved, got %+v", fbQ1)
+	if fbQ1.Score == nil || *fbQ1.Score != 4 || fbQ1.Comment != "" {
+		t.Fatalf("expected score=4 and main comment masked when showAnswers=false, got %+v", fbQ1)
 	}
 
 	stuMistakes := decodeRec[[]classroom.StudentMistakeView](t, f.doJSON(http.MethodGet, "/api/student/mistakes", nil, cStuA, nil))
@@ -213,8 +213,8 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 	_, _ = f.pg.Pool.Exec(ctx, `UPDATE batches SET published = true WHERE id = $1`, asgn.BatchID)
 	f.doJSON(http.MethodPatch, "/api/assignments/"+asgn.ID, map[string]any{"showAnswers": true}, cT1, nil)
 	detShown := decodeRec[classroom.StudentAssignmentDetailView](t, f.doJSON(http.MethodGet, "/api/student/assignments/"+asgn.ID, nil, cStuA, nil))
-	if detShown.Feedback.Results[0].AnswerLatex == "" || detShown.Feedback.Results[0].AnalysisLatex == "" || string(detShown.Feedback.Results[0].StepScores) == "[]" {
-		t.Fatalf("showAnswers=true should reveal answer/analysis/stepScores: %+v", detShown.Feedback.Results[0])
+	if detShown.Feedback.Results[0].AnswerLatex == "" || detShown.Feedback.Results[0].AnalysisLatex == "" || detShown.Feedback.Results[0].Comment != "配方符号错" || string(detShown.Feedback.Results[0].StepScores) == "[]" {
+		t.Fatalf("showAnswers=true should reveal answer/analysis/comment/stepScores: %+v", detShown.Feedback.Results[0])
 	}
 
 	// Add photo correction for Student A so we can test cross-student correction image isolation.

@@ -248,9 +248,20 @@ func (s *Service) enrichStudentMistakes(
 		corrs := parseCorrectionsJSON(m.Corrections)
 		stuCorrs := make([]StudentCorrectionView, 0, len(corrs))
 		for i, c := range corrs {
+			aiRev := c.AIReview
+			if !showAnswers && aiRev != nil {
+				aiRev = &CorrectionAIReview{
+					Verdict:         aiRev.Verdict,
+					Summary:         "",
+					MissingPoints:   []string{},
+					SuggestMastered: aiRev.SuggestMastered,
+					Model:           aiRev.Model,
+					CheckedAt:       aiRev.CheckedAt,
+				}
+			}
 			stuCorrs = append(stuCorrs, StudentCorrectionView{
 				Index: i, CreatedAt: c.CreatedAt, Answer: c.Answer, Note: c.Note,
-				HasImage: c.ImageKey != nil && *c.ImageKey != "", ImageMime: c.ImageMime, AIReview: c.AIReview,
+				HasImage: c.ImageKey != nil && *c.ImageKey != "", ImageMime: c.ImageMime, AIReview: aiRev,
 			})
 		}
 
@@ -328,6 +339,9 @@ func sanitizePartsForStudentJSON(raw json.RawMessage, showAnswers bool) json.Raw
 		items[i]["answerLatex"] = ""
 		items[i]["analysisLatex"] = ""
 		items[i]["rubric"] = []any{}
+		for _, k := range []string{"comment", "aiComment", "feedback", "note", "reason"} {
+			delete(items[i], k)
+		}
 	}
 	b, err := MarshalJSONNoEscape(items)
 	if err != nil {

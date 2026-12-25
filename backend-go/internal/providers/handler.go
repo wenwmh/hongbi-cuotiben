@@ -323,6 +323,10 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type testProviderReq struct {
+	VerifyVision optionalBool `json:"verifyVision"`
+}
+
 func (h *Handler) handleTest(w http.ResponseWriter, r *http.Request) error {
 	actor, err := h.bridge.RequireTeacher(r)
 	if err != nil {
@@ -332,9 +336,19 @@ func (h *Handler) handleTest(w http.ResponseWriter, r *http.Request) error {
 	if !validIDRe.MatchString(id) {
 		return errBad("数据校验失败")
 	}
-	if err := h.svc.TestConnection(r.Context(), actor, id, h.bridge.TakeAILimit); err != nil {
+	var req testProviderReq
+	if err := h.bridge.DecodeOptionalStrictJSON(w, r, &req); err != nil {
 		return err
 	}
-	h.bridge.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	var verifyVision *bool
+	if req.VerifyVision.Set {
+		v := req.VerifyVision.Value
+		verifyVision = &v
+	}
+	res, err := h.svc.TestConnection(r.Context(), actor, id, verifyVision, h.bridge.TakeAILimit)
+	if err != nil {
+		return err
+	}
+	h.bridge.WriteJSON(w, http.StatusOK, res)
 	return nil
 }

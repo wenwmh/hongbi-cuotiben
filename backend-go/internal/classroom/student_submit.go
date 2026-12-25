@@ -24,6 +24,8 @@ type studentSubmitMetaPayload struct {
 type studentSubmitTxOutcome struct {
 	saved            sqlcgen.AssignmentSubmission
 	isNew            bool
+	isLate           bool
+	allowLate        bool
 	oldFilesToDelete []SourceAsset
 }
 
@@ -115,6 +117,13 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 	if err := checkStudentCanSubmitState(asgn, preAs); err != nil {
 		return err
 	}
+	preAllowLate, err := readAssignmentAllowLate(r.Context(), s.pool, asgn.ID)
+	if err != nil {
+		return err
+	}
+	if _, err := evaluateDuePolicy(s.now(), asgn.DueAt, preAllowLate); err != nil {
+		return err
+	}
 
 	nextRevHint := int32(1)
 	if preAs != nil {
@@ -199,8 +208,9 @@ func (s *Service) handleStudentSubmitAssignment(w http.ResponseWriter, r *http.R
 	}
 	s.bridge.WriteJSON(w, status, StudentSubmitResponse{
 		ID: out.saved.ID, AssignmentID: out.saved.AssignmentID, Revision: out.saved.Revision,
-		State: out.saved.State, Note: out.saved.Note, SubmittedAt: formatTime(out.saved.SubmittedAt),
-		Files: fileMetas,
+		State: out.saved.State, Note: out.saved.Note, IsLate: out.isLate, AllowLate: out.allowLate,
+		SubmittedAt: formatTime(out.saved.SubmittedAt),
+		Files:       fileMetas,
 	})
 	return nil
 }
@@ -238,6 +248,12 @@ func (s *Service) studentSubmitAssignmentTx(
 	if found, gErr := qtx.GetAssignmentSubmissionByStudent(ctx, sqlcgen.GetAssignmentSubmissionByStudentParams{
 		AssignmentID: liveAsgn.ID, StudentID: studentID,
 	}); gErr == nil {
+		// Enforce global lock order assignments(6) -> submissions(7) -> assignment_submissions(8).
+		if found.SubmissionID != nil && *found.SubmissionID != "" {
+			if _, lSubErr := tx.Exec(ctx, `SELECT id FROM submissions WHERE id = $1 FOR UPDATE`, *found.SubmissionID); lSubErr != nil {
+				return res, lSubErr
+			}
+		}
 		locked, lErr := qtx.LockAssignmentSubmissionByID(ctx, found.ID)
 		if lErr != nil {
 			return res, lErr
@@ -249,6 +265,18 @@ func (s *Service) studentSubmitAssignmentTx(
 	if err := checkStudentCanSubmitState(liveAsgn, liveAs); err != nil {
 		return res, err
 	}
+
+	ts := s.now()
+	allowLate, err := readAssignmentAllowLate(ctx, tx, liveAsgn.ID)
+	if err != nil {
+		return res, err
+	}
+	isLate, err := evaluateDuePolicy(ts, liveAsgn.DueAt, allowLate)
+	if err != nil {
+		return res, err
+	}
+	res.allowLate = allowLate
+	res.isLate = isLate
 
 	refKeys := make(map[string]bool)
 	if liveAs != nil && liveAs.SubmissionID != nil && *liveAs.SubmissionID != "" {
@@ -270,7 +298,6 @@ func (s *Service) studentSubmitAssignmentTx(
 		}
 	}
 
-	ts := s.now()
 	id := uuid.NewString()
 	var subID *string
 	rev := int32(1)
@@ -287,6 +314,14 @@ func (s *Service) studentSubmitAssignmentTx(
 	})
 	if err != nil {
 		return res, err
+	}
+	if err := setAssignmentSubmissionIsLate(ctx, tx, saved.ID, isLate); err != nil {
+		return res, err
+	}
+	if subID != nil && *subID != "" {
+		if err := setSubmissionIsLate(ctx, tx, *subID, isLate); err != nil {
+			return res, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return res, err

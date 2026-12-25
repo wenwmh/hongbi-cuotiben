@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -116,6 +117,8 @@ type ServerDeps struct {
 	Logger                 *slog.Logger
 	BrandResolver          func() config.BrandConfig
 	NowFunc                func() time.Time
+	ReadyTimeout           time.Duration
+	RiverReadyCheck        func(ctx context.Context) error
 	RouteModules           []RouteRegistrar
 	SkipGlobalRouteModules bool
 }
@@ -131,6 +134,9 @@ type Server struct {
 	logger        *slog.Logger
 	brandResolver func() config.BrandConfig
 	nowFn         func() time.Time
+	readyTimeout  time.Duration
+	riverMu       sync.RWMutex
+	riverCheck    func(ctx context.Context) error
 	dummyHash     string
 
 	loginPairFailLimiter   *WindowLimiter
@@ -139,6 +145,7 @@ type Server struct {
 	registerIPBurstLimiter *WindowLimiter
 	registerIPFailLimiter  *WindowLimiter
 	registerUserLimiter    *WindowLimiter
+	activateUserLimiter    *WindowLimiter
 	aiLimiter              *WindowLimiter
 	uploadLimiter          *WindowLimiter
 
@@ -201,6 +208,8 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		logger:                 logger,
 		brandResolver:          brandResolver,
 		nowFn:                  nowFn,
+		readyTimeout:           deps.ReadyTimeout,
+		riverCheck:             deps.RiverReadyCheck,
 		dummyHash:              dummyHash,
 		loginPairFailLimiter:   NewWindowLimiter(8, time.Minute),
 		loginIPFailLimiter:     NewWindowLimiter(60, time.Minute),
@@ -208,6 +217,7 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		registerIPBurstLimiter: NewWindowLimiter(60, time.Minute),
 		registerIPFailLimiter:  NewWindowLimiter(8, time.Minute),
 		registerUserLimiter:    NewWindowLimiter(8, time.Minute),
+		activateUserLimiter:    NewWindowLimiter(15, time.Minute),
 		aiLimiter:              NewWindowLimiter(12, time.Minute),
 		uploadLimiter:          NewWindowLimiter(120, time.Minute),
 		auxUsage:               NewAuxUsageTracker(),
@@ -222,6 +232,13 @@ func NewServer(deps ServerDeps) (*Server, error) {
 // AuxUsage exposes the auxiliary AI usage tracker for recording non-DB runtime usage.
 func (s *Server) AuxUsage() *AuxUsageTracker {
 	return s.auxUsage
+}
+
+// SetRiverReadyCheck registers a runtime River queue health callback used by /api/ready and /api/readyz.
+func (s *Server) SetRiverReadyCheck(fn func(ctx context.Context) error) {
+	s.riverMu.Lock()
+	s.riverCheck = fn
+	s.riverMu.Unlock()
 }
 
 // Handler returns the root http.Handler ready for http.Server or httptest.
@@ -245,13 +262,17 @@ func (s *Server) buildRouter() chi.Router {
 	r.Route(apiPrefix, func(api chi.Router) {
 		s.apiRouter = api
 
-		// 1. Health & Brand (2 routes)
+		// 1. Liveness, Readiness & Brand
 		api.Get("/health", s.wrap(s.handleHealth))
+		api.Get("/livez", s.wrap(s.handleHealth))
+		api.Get("/ready", s.wrap(s.handleReady))
+		api.Get("/readyz", s.wrap(s.handleReady))
 		api.Get("/brand", s.wrap(s.handleBrand))
 
-		// 2. Auth & Profile (6 routes)
+		// 2. Auth & Profile (7 routes)
 		api.Post("/auth/login", s.wrap(s.handleLogin))
 		api.Post("/auth/register", s.wrap(s.handleRegister))
+		api.Post("/auth/activate-student", s.wrap(s.handleActivateStudent))
 		api.Post("/auth/logout", s.wrap(s.handleLogout))
 		api.Get("/me", s.wrap(s.handleGetMe))
 		api.Patch("/me/password", s.wrap(s.handlePatchPassword))

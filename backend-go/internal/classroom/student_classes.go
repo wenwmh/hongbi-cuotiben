@@ -60,12 +60,19 @@ func (s *Service) handleStudentJoinClass(w http.ResponseWriter, r *http.Request)
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		qtx := s.q.WithTx(tx)
 
-		liveCls, gErr := qtx.GetClassByID(r.Context(), cls.ID)
+		var liveCls sqlcgen.Class
+		gErr := tx.QueryRow(r.Context(),
+			`SELECT id, owner_id, name, code, created_at FROM classes WHERE id = $1 FOR SHARE`,
+			cls.ID,
+		).Scan(&liveCls.ID, &liveCls.OwnerID, &liveCls.Name, &liveCls.Code, &liveCls.CreatedAt)
 		if gErr != nil {
 			if db.IsNotFound(gErr) {
 				return JoinClassResponse{}, errLiveClassGone
 			}
 			return JoinClassResponse{}, gErr
+		}
+		if liveCls.Code != code {
+			return JoinClassResponse{}, errLiveClassGone
 		}
 		_, mErr := qtx.GetMembershipByClassAndStudent(r.Context(), sqlcgen.GetMembershipByClassAndStudentParams{
 			ClassID: liveCls.ID, StudentID: actor.ID,

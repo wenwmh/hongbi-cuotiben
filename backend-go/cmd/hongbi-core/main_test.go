@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -226,5 +227,85 @@ func TestRunWithConfigGracefulShutdownDrainsActiveM2CSSE(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("runWithConfig hung during graceful shutdown with active M2-C SSE connection")
+	}
+}
+
+func TestBuildStorageS3ValidationAndSecretRedaction(t *testing.T) {
+	const secret = "super-secret-r2-access-key-never-leak"
+
+	for _, tc := range []struct {
+		name string
+		cfg  config.Config
+	}{
+		{
+			name: "missing-bucket",
+			cfg:  config.Config{StorageDriver: "s3", S3AccessKeyID: "ak", S3SecretAccessKey: secret},
+		},
+		{
+			name: "missing-credentials",
+			cfg:  config.Config{StorageDriver: "s3", S3Bucket: "hongbi-prod"},
+		},
+		{
+			name: "embedded-credentials-in-endpoint",
+			cfg: config.Config{
+				StorageDriver:     "s3",
+				S3Bucket:          "hongbi-prod",
+				S3Endpoint:        "https://ak:" + secret + "@s3.example.com",
+				S3AccessKeyID:     "ak",
+				S3SecretAccessKey: secret,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := buildStorage(&tc.cfg)
+			if err == nil {
+				t.Fatalf("expected error for incomplete/invalid s3 config %s", tc.name)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Fatalf("buildStorage error leaked secret key: %v", err)
+			}
+		})
+	}
+
+	// Valid S3 configuration constructs *storage.S3Store cleanly with WorkDir wired as TempDir.
+	workTmp := t.TempDir()
+	store, err := buildStorage(&config.Config{
+		StorageDriver:     "s3",
+		WorkDir:           workTmp,
+		S3Bucket:          "hongbi-prod",
+		S3Region:          "auto",
+		S3Endpoint:        "https://acct.r2.cloudflarestorage.com",
+		S3PathStyle:       true,
+		S3Prefix:          "v4/assets",
+		S3AccessKeyID:     "AKIAEXAMPLE",
+		S3SecretAccessKey: secret,
+	})
+	if err != nil || store == nil {
+		t.Fatalf("expected valid S3Store, got store=%v err=%v", store, err)
+	}
+}
+
+func TestRunLocalProbe_CustomHostAndWildcardFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/ready" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	parts := strings.Split(addr, ":")
+	host, port := parts[0], parts[1]
+
+	t.Setenv("HOST", host)
+	t.Setenv("GO_PORT", port)
+	if err := runLocalProbe("/api/ready"); err != nil {
+		t.Fatalf("runLocalProbe explicit HOST=%s: %v", host, err)
+	}
+	t.Setenv("HOST", "0.0.0.0")
+	if err := runLocalProbe("/api/ready"); err != nil {
+		t.Fatalf("runLocalProbe wildcard HOST=0.0.0.0: %v", err)
 	}
 }

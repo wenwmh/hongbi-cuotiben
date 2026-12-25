@@ -1,10 +1,14 @@
 package httpx
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 )
@@ -80,7 +84,43 @@ func (b *m3aBridge) RequireStudent(r *http.Request) (grader.Actor, error) {
 	return grader.Actor{ID: a.ID, Username: a.Username, Role: a.Role}, nil
 }
 
-func (b *m3aBridge) TakeAILimit(userID string) error     { return b.s.TakeAILimit(userID) }
+func (b *m3aBridge) TakeAILimit(userID string) error {
+	if err := b.s.TakeAILimit(userID); err != nil {
+		return err
+	}
+	if b.s.Pool() == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var role string
+	var disabled bool
+	if err := b.s.Pool().QueryRow(ctx, `SELECT role, disabled FROM users WHERE id = $1`, userID).Scan(&role, &disabled); err != nil {
+		if db.IsNotFound(err) {
+			return ErrForbidden("没有权限")
+		}
+		return &AppError{Status: http.StatusServiceUnavailable, Message: "数据库服务暂不可用，请稍后重试"}
+	}
+	if disabled {
+		return ErrForbidden("没有权限")
+	}
+	if role == "student" {
+		if _, bErr := classroom.CheckAndConsumeStudentAIBudget(
+			ctx,
+			b.s.Pool(),
+			userID,
+			b.s.Now(),
+			classroom.LoadStudentAIBudgetConfigFromEnv(),
+		); bErr != nil {
+			if se, ok := classroom.IsStatusError(bErr); ok {
+				return &AppError{Status: se.Status, Message: se.Message, RetryAfterSec: se.RetryAfterSec}
+			}
+			return &AppError{Status: http.StatusServiceUnavailable, Message: "数据库服务暂不可用，请稍后重试"}
+		}
+	}
+	return nil
+}
 func (b *m3aBridge) TakeUploadLimit(userID string) error { return b.s.TakeUploadLimit(userID) }
 
 func (b *m3aBridge) DecodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
@@ -116,5 +156,11 @@ func (b *m3aBridge) Wrap(fn func(http.ResponseWriter, *http.Request) error) http
 func (b *m3aBridge) RecordAuxUsage(ownerID string, meta agent.AIMeta) {
 	if b.s.AuxUsage() != nil {
 		b.s.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
+	}
+	if b.s.Pool() != nil {
+		var role string
+		if err := b.s.Pool().QueryRow(context.Background(), `SELECT role FROM users WHERE id = $1`, ownerID).Scan(&role); err == nil && role == "student" {
+			_ = classroom.RecordStudentAIUsage(context.Background(), b.s.Pool(), ownerID, b.s.Now(), meta.InputTokens+meta.OutputTokens, meta.CostUsd)
+		}
 	}
 }

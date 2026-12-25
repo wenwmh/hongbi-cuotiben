@@ -81,10 +81,11 @@ func TestProviders_ProbeAllFourProtocolsAndAuxUsage(t *testing.T) {
 		})
 	}
 
-	// Verify AuxUsage accumulated across all 4 probes: (100+20)+(50+10)+(80+15)+(60+12) = 347 tokens
+	// Verify AuxUsage accumulated across all 4 text + default 16x16 PNG vision probes:
+	// 2 * ((100+20)+(50+10)+(80+15)+(60+12)) = 694 tokens
 	snap := f.server.AuxUsage().Snapshot()
-	if got := snap["u-adm-probe"].TotalTokens; got != 347 {
-		t.Fatalf("expected AuxUsage totalTokens=347, got %d", got)
+	if got := snap["u-adm-probe"].TotalTokens; got != 694 {
+		t.Fatalf("expected AuxUsage totalTokens=694 across text+vision probes, got %d", got)
 	}
 
 	// Upstream 429 maps to 429; upstream 401 maps to 502 and never leaks API key

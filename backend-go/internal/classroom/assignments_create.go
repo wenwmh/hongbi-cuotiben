@@ -19,6 +19,7 @@ type createAssignmentPayload struct {
 	Description      optString       `json:"description"`
 	Attachments      optUploadFiles  `json:"attachments"`
 	DueAt            json.RawMessage `json:"dueAt"`
+	AllowLate        optBool         `json:"allowLate"`
 	AllowResubmit    optBool         `json:"allowResubmit"`
 	PaperID          json.RawMessage `json:"paperId"`
 	ProviderID       json.RawMessage `json:"providerId"`
@@ -36,6 +37,7 @@ type validatedAssignmentMeta struct {
 	Title             string
 	Description       string
 	DueAt             *time.Time
+	AllowLate         bool
 	AllowResubmit     bool
 	PaperID           *string
 	ProviderID        *string
@@ -319,6 +321,10 @@ func (s *Service) createAssignmentInTx(
 			CreatedAt: ts, UpdatedAt: ts,
 		})
 		if err != nil {
+			_ = tx.Rollback(ctx)
+			return sqlcgen.Assignment{}, err
+		}
+		if err := setAssignmentAllowLate(ctx, tx, created.ID, meta.AllowLate); err != nil {
 			_ = tx.Rollback(ctx)
 			return sqlcgen.Assignment{}, err
 		}

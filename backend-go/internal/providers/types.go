@@ -126,6 +126,21 @@ type ProviderView struct {
 	OutputCost     float64 `json:"outputCost"`
 	CreatedAt      string  `json:"createdAt"`
 	HasAPIKey      bool    `json:"hasApiKey"`
+	LastTestStatus *string `json:"lastTestStatus,omitempty"`
+	LastTestedAt   *string `json:"lastTestedAt,omitempty"`
+	VisionVerified *bool   `json:"visionVerified,omitempty"`
+	VisionTestedAt *string `json:"visionTestedAt,omitempty"`
+	ProbeStale     bool    `json:"probeStale"`
+}
+
+// TestProviderResponse matches POST /api/providers/{id}/test response (#119).
+type TestProviderResponse struct {
+	OK          bool   `json:"ok"`
+	TextOK      bool   `json:"textOk"`
+	VisionOK    *bool  `json:"visionOk,omitempty"`
+	VisionError string `json:"visionError,omitempty"`
+	TestedAt    string `json:"testedAt"`
+	ProbeStale  bool   `json:"probeStale"`
 }
 
 // CapabilityResult matches POST /api/providers/capabilities response.

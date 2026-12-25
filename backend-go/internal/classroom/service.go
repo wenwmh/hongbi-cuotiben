@@ -19,8 +19,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -102,6 +104,8 @@ type Bridge interface {
 type Deps struct {
 	Pool                 *pgxpool.Pool
 	Store                storage.Store
+	Box                  *crypto.SecretBox
+	Engine               *agent.ReActEngine
 	Bridge               Bridge
 	PyToolsURL           string
 	PyToolsUDS           string
@@ -111,6 +115,9 @@ type Deps struct {
 	MultipartIdleTimeout time.Duration
 	PDFMaxConcurrent     int
 	OnInvalidateUndo     func(resultIDs []string)
+	HintAskOverride      HintAskFunc
+	BudgetConfig         *StudentAIBudgetConfig
+	RecordAuxUsage       func(ownerID string, meta agent.AIMeta)
 }
 
 // Service implements Milestone 3-C classes, assignments, and student H5 portal routes.
@@ -118,6 +125,8 @@ type Service struct {
 	pool                 *pgxpool.Pool
 	q                    *sqlcgen.Queries
 	store                storage.Store
+	box                  *crypto.SecretBox
+	engine               *agent.ReActEngine
 	bridge               Bridge
 	riverClient          *river.Client[pgx.Tx]
 	pdfClient            *pdfClient
@@ -131,6 +140,11 @@ type Service struct {
 	pdfFlights           *pdfFlightGroup
 	hookMu               sync.RWMutex
 	OnInvalidateUndo     func(resultIDs []string)
+	hintAskOverride      HintAskFunc
+	budgetCfgOverride    *StudentAIBudgetConfig
+	recordAuxUsage       func(ownerID string, meta agent.AIMeta)
+	hintMu               sync.Mutex
+	activeHints          map[string]int
 }
 
 // NewService constructs a configured classroom Service.
@@ -166,6 +180,8 @@ func NewService(deps Deps) (*Service, error) {
 		pool:                 deps.Pool,
 		q:                    sqlcgen.New(deps.Pool),
 		store:                deps.Store,
+		box:                  deps.Box,
+		engine:               deps.Engine,
 		bridge:               deps.Bridge,
 		riverClient:          rc,
 		pdfClient:            pc,
@@ -178,6 +194,10 @@ func NewService(deps Deps) (*Service, error) {
 		pdfExportLimiter:     newFixedWindowLimiter(20, time.Minute, nowFn),
 		pdfFlights:           newPDFFlightGroup(),
 		OnInvalidateUndo:     deps.OnInvalidateUndo,
+		hintAskOverride:      deps.HintAskOverride,
+		budgetCfgOverride:    deps.BudgetConfig,
+		recordAuxUsage:       deps.RecordAuxUsage,
+		activeHints:          make(map[string]int),
 	}, nil
 }
 
@@ -245,12 +265,28 @@ func (s *Service) currentMultipartIdleTimeout() time.Duration {
 	return to
 }
 
-// RegisterRoutes mounts all 30 M3-C routes (+ 6 HEAD media routes = 36 chi registrations) onto /api.
+// SetStudentHintHooks configures optional AI gateway/ask/budget overrides for deterministic PG16 tests.
+func (s *Service) SetStudentHintHooks(box *crypto.SecretBox, eng *agent.ReActEngine, askFn HintAskFunc, budget *StudentAIBudgetConfig) {
+	s.hookMu.Lock()
+	if box != nil {
+		s.box = box
+	}
+	if eng != nil {
+		s.engine = eng
+	}
+	s.hintAskOverride = askFn
+	s.budgetCfgOverride = budget
+	s.hookMu.Unlock()
+}
+
+// RegisterRoutes mounts all 33 M3-C routes (+ 6 HEAD media routes = 39 chi registrations) onto /api.
 func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Get("/classes", s.bridge.Wrap(s.handleListClasses))
 	api.Post("/classes", s.bridge.Wrap(s.handleCreateClass))
+	api.Post("/classes/{id}/refresh-code", s.bridge.Wrap(s.handleRefreshClassCode))
 	api.Get("/classes/{id}/students", s.bridge.Wrap(s.handleListClassStudents))
 	api.Post("/classes/{id}/students", s.bridge.Wrap(s.handleAddClassStudents))
+	api.Post("/classes/{id}/students/bulk", s.bridge.Wrap(s.handleBulkAddClassStudents))
 	api.Delete("/classes/{id}/students/{studentId}", s.bridge.Wrap(s.handleRemoveClassStudent))
 	api.Get("/classes/{id}/students/{studentId}/mistakes", s.bridge.Wrap(s.handleClassStudentMistakes))
 	api.Get("/classes/{id}/students/{studentId}/mistakes/{resultId}/figure", s.bridge.Wrap(s.handleClassStudentMistakeFigure))
@@ -282,6 +318,7 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Get("/student/mistakes", s.bridge.Wrap(s.handleStudentListMistakes))
 	api.Get("/student/mistakes/{id}", s.bridge.Wrap(s.handleStudentGetMistake))
 	api.Patch("/student/mistakes/{id}", s.bridge.Wrap(s.handleStudentPatchMistake))
+	api.Post("/student/mistakes/{id}/hint", s.bridge.Wrap(s.handleStudentMistakeHint))
 	api.Post("/student/mistakes/{id}/corrections", s.bridge.Wrap(s.handleStudentAddCorrection))
 	api.Get("/student/mistakes/{id}/corrections/{index}/image", s.bridge.Wrap(s.handleStudentGetCorrectionImage))
 	api.Head("/student/mistakes/{id}/corrections/{index}/image", s.bridge.Wrap(s.handleStudentGetCorrectionImage))

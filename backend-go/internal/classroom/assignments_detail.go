@@ -46,6 +46,18 @@ func (s *Service) buildAssignmentDetail(ctx context.Context, asgn sqlcgen.Assign
 	if err != nil {
 		return AssignmentDetailView{}, err
 	}
+	allowLate, err := readAssignmentAllowLate(ctx, s.pool, asgn.ID)
+	if err != nil {
+		return AssignmentDetailView{}, err
+	}
+	asIDs := make([]string, len(asList))
+	for i, as := range asList {
+		asIDs[i] = as.ID
+	}
+	lateByAsID, err := loadAssignmentSubmissionsIsLateMap(ctx, s.pool, asIDs)
+	if err != nil {
+		return AssignmentDetailView{}, err
+	}
 
 	autoDraft := false
 	if batch.PaperID != nil && *batch.PaperID != "" {
@@ -119,6 +131,7 @@ func (s *Service) buildAssignmentDetail(ctx context.Context, asgn sqlcgen.Assign
 			row.Revision = as.Revision
 			row.FileCount = len(files)
 			row.Note = as.Note
+			row.IsLate = lateByAsID[as.ID]
 			row.SubmittedAt = formatTimePtr(&as.SubmittedAt)
 			row.ReturnedAt = formatTimePtr(as.ReturnedAt)
 			row.TeacherNote = as.TeacherNote
@@ -150,7 +163,7 @@ func (s *Service) buildAssignmentDetail(ctx context.Context, asgn sqlcgen.Assign
 	return AssignmentDetailView{
 		ID: asgn.ID, OwnerID: asgn.OwnerID, ClassID: asgn.ClassID, BatchID: asgn.BatchID,
 		Title: asgn.Title, Description: asgn.Description, Attachments: parseSourceAssets(asgn.Attachments),
-		DueAt: formatTimePtr(asgn.DueAt), AllowResubmit: asgn.AllowResubmit, Status: asgn.Status,
+		DueAt: formatTimePtr(asgn.DueAt), AllowLate: allowLate, AllowResubmit: asgn.AllowResubmit, Status: asgn.Status,
 		CreatedAt: formatTime(asgn.CreatedAt), UpdatedAt: formatTime(asgn.UpdatedAt),
 		ClassName: cls.Name, ShowAnswers: batch.ShowAnswers,
 		Batch: AssignmentBatchSummary{
@@ -206,16 +219,28 @@ func (s *Service) handleListAssignments(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
+	aIDs := make([]string, len(rows))
+	for i, row := range rows {
+		aIDs[i] = row.ID
+	}
+	allowByID, err := loadAssignmentsAllowLateMap(r.Context(), s.pool, aIDs)
+	if err != nil {
+		return err
+	}
 	out := make([]AssignmentSummaryView, 0, len(rows))
 	for _, row := range rows {
 		paperID := row.PaperID
 		if row.IsAutoDraftPaper {
 			paperID = nil
 		}
+		allowLate := true
+		if v, ok := allowByID[row.ID]; ok {
+			allowLate = v
+		}
 		out = append(out, AssignmentSummaryView{
 			ID: row.ID, OwnerID: row.OwnerID, ClassID: row.ClassID, BatchID: row.BatchID,
 			Title: row.Title, Description: row.Description, Attachments: parseSourceAssets(row.Attachments),
-			DueAt: formatTimePtr(row.DueAt), AllowResubmit: row.AllowResubmit, Status: row.Status,
+			DueAt: formatTimePtr(row.DueAt), AllowLate: allowLate, AllowResubmit: row.AllowResubmit, Status: row.Status,
 			CreatedAt: formatTime(row.CreatedAt), UpdatedAt: formatTime(row.UpdatedAt),
 			ClassName: row.ClassName, PaperID: paperID, ShowAnswers: row.ShowAnswers,
 			Counts: AssignmentCounts{

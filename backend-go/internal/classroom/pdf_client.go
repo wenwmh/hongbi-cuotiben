@@ -223,10 +223,6 @@ func buildZeroCopyMultipart(fields []multipartFieldPart, files []multipartFilePa
 		hb.WriteString("\r\n")
 		fileHeaders[i] = hb.Bytes()
 	}
-	if len(prefixBytes) > 0 && len(fileHeaders) > 0 {
-		// mw.WriteField leaves probe without trailing boundary but with trailing \r\n already written!
-		fileHeaders[0] = bytes.TrimPrefix(fileHeaders[0], []byte("\r\n"))
-	}
 	closingBytes := []byte(fmt.Sprintf("\r\n--%s--\r\n", boundary))
 	if len(files) == 0 {
 		_ = mw.Close()

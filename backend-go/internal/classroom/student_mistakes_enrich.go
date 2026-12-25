@@ -368,7 +368,8 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 		for i, c := range corrs {
 			corrViews[i] = StudentCorrectionView{
 				Index: i, CreatedAt: c.CreatedAt, Answer: c.Answer, Note: c.Note,
-				HasImage: deref(c.ImageKey) != "", ImageMime: c.ImageMime, AiReview: c.AiReview,
+				HasImage: deref(c.ImageKey) != "", ImageMime: c.ImageMime,
+				AiReview: sanitizeCorrectionAiReviewForStudent(c.AiReview, showAnswers),
 			}
 		}
 

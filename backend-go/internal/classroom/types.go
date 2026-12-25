@@ -213,6 +213,7 @@ type AssignmentSummaryView struct {
 	Description   string           `json:"description"`
 	Attachments   []SourceAsset    `json:"attachments"`
 	DueAt         *string          `json:"dueAt"`
+	AllowLate     bool             `json:"allowLate"`
 	AllowResubmit bool             `json:"allowResubmit"`
 	Status        string           `json:"status"`
 	CreatedAt     string           `json:"createdAt"`
@@ -231,6 +232,7 @@ type AssignmentRosterRow struct {
 	Revision         int32    `json:"revision"`
 	FileCount        int      `json:"fileCount"`
 	Note             string   `json:"note"`
+	IsLate           bool     `json:"isLate"`
 	SubmittedAt      *string  `json:"submittedAt"`
 	ReturnedAt       *string  `json:"returnedAt"`
 	TeacherNote      string   `json:"teacherNote"`
@@ -252,6 +254,7 @@ type AssignmentDetailView struct {
 	Description   string                 `json:"description"`
 	Attachments   []SourceAsset          `json:"attachments"`
 	DueAt         *string                `json:"dueAt"`
+	AllowLate     bool                   `json:"allowLate"`
 	AllowResubmit bool                   `json:"allowResubmit"`
 	Status        string                 `json:"status"`
 	CreatedAt     string                 `json:"createdAt"`

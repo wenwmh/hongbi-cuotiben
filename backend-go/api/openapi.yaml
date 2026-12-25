@@ -1096,6 +1096,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/auth/activate-student:
+    post:
+      operationId: postAuthActivateStudent
+      summary: "Activate a bulk-imported student account with a single-use activation code"
+      tags:
+        - Auth
+      x-roles:
+        - public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivateStudentRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActivateStudentResponse'
+        '400':
+          description: "Bad Request / invalid or expired activation code"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: "Too Many Requests (rate limit exceeded)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/batches:
     get:
       operationId: getBatches
@@ -2316,6 +2350,106 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/classes/{id}/refresh-code:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postClassesByIdRefreshCode
+      summary: "Atomically rotate a class 6-digit join code and invalidate the previous code"
+      tags:
+        - Classroom
+      x-roles:
+        - admin
+        - teacher
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshClassCodeResponse'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/classes/{id}/students/bulk:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postClassesByIdStudentsBulk
+      summary: "Bulk enroll existing students and issue single-use 7-day activation codes for new usernames"
+      tags:
+        - Classroom
+      x-roles:
+        - admin
+        - teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkImportStudentsRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkImportStudentsResponse'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/classes/{id}/students/{studentId}:
     parameters:
       - name: id
@@ -2567,7 +2701,7 @@ paths:
   /api/health:
     get:
       operationId: getHealth
-      summary: "Check API and PostgreSQL health"
+      summary: "Lightweight process liveness probe"
       tags:
         - System
       x-roles:
@@ -2580,12 +2714,66 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
-        '400':
-          description: "Bad Request / validation error"
+  /api/livez:
+    get:
+      operationId: getLivez
+      summary: "Lightweight process liveness probe alias"
+      tags:
+        - System
+      x-roles:
+        - public
+      security: []
+      responses:
+        '200':
+          description: Success
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                $ref: '#/components/schemas/HealthResponse'
+  /api/ready:
+    get:
+      operationId: getReady
+      summary: "Bounded-timeout readiness probe verifying PostgreSQL 16, py-tools, and River queue"
+      tags:
+        - System
+      x-roles:
+        - public
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+        '503':
+          description: "Service Unavailable (one or more critical dependencies degraded)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+  /api/readyz:
+    get:
+      operationId: getReadyz
+      summary: "Bounded-timeout readiness probe alias"
+      tags:
+        - System
+      x-roles:
+        - public
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
+        '503':
+          description: "Service Unavailable (one or more critical dependencies degraded)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadyResponse'
   /api/me:
     get:
       operationId: getMe
@@ -7757,12 +7945,18 @@ paths:
             schema:
               $ref: '#/components/schemas/SubmitAssignmentRequest'
       responses:
-        '201':
-          description: Success
+        '200':
+          description: Resubmission updated
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StudentAssignmentDetailView'
+                $ref: '#/components/schemas/StudentSubmitResponse'
+        '201':
+          description: Initial submission created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudentSubmitResponse'
         '400':
           description: "Bad Request / validation error"
           content:
@@ -8204,6 +8398,70 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/student/mistakes/{id}/hint:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: postStudentMistakesByIdHint
+      summary: "Generate a step-by-step Socratic hint for a student's own mistake without leaking answers"
+      tags:
+        - StudentPortal
+      x-roles:
+        - student
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudentMistakeHintRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudentMistakeHintResponse'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (ownership, unreturned assignment, or unenrolled policy)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: "Too Many Requests (student or global AI quota exceeded)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: "Service Unavailable (no shared AI engine available)"
           content:
             application/json:
               schema:
@@ -9194,12 +9452,32 @@ components:
           type: string
     HealthResponse:
       type: object
-      required: [ok]
+      required: [ok, status]
       properties:
         ok:
           type: boolean
-        db:
+        status:
+          type: string
+    ReadyComponents:
+      type: object
+      required: [postgres, pyTools, river]
+      properties:
+        postgres:
+          type: string
+        pyTools:
+          type: string
+        river:
+          type: string
+    ReadyResponse:
+      type: object
+      required: [ok, status, components]
+      properties:
+        ok:
           type: boolean
+        status:
+          type: string
+        components:
+          $ref: '#/components/schemas/ReadyComponents'
     BrandConfig:
       type: object
       required: [name, mark, slogan, subtitle]
@@ -9322,7 +9600,7 @@ components:
           type: integer
     AdminEngineView:
       type: object
-      required: [id, name, api, model]
+      required: [id, ownerId, name, api, baseUrl, model, thinking, embeddingModel, shared, inputCost, outputCost, createdAt, hasApiKey, ownerUsername, probeStale]
       properties:
         id:
           type: string
@@ -9336,7 +9614,32 @@ components:
           type: string
         model:
           type: string
+        thinking:
+          type: string
+        embeddingModel:
+          type: [string, 'null']
         shared:
+          type: boolean
+        inputCost:
+          type: number
+        outputCost:
+          type: number
+        createdAt:
+          type: string
+        hasApiKey:
+          type: boolean
+        ownerUsername:
+          type: [string, 'null']
+        lastTestStatus:
+          type: string
+          enum: [ok, vision_failed, failed]
+        lastTestedAt:
+          type: string
+        visionVerified:
+          type: boolean
+        visionTestedAt:
+          type: string
+        probeStale:
           type: boolean
     SyncCatalogRequest:
       type: object
@@ -9374,7 +9677,7 @@ components:
           type: string
     ProviderView:
       type: object
-      required: [id, name, api, baseUrl, model]
+      required: [id, ownerId, name, api, baseUrl, model, thinking, embeddingModel, shared, inputCost, outputCost, createdAt, hasApiKey, probeStale]
       properties:
         id:
           type: string
@@ -9388,14 +9691,31 @@ components:
           type: string
         model:
           type: string
-        embeddingModel:
-          type: string
         thinking:
           type: string
+        embeddingModel:
+          type: [string, 'null']
         shared:
           type: boolean
+        inputCost:
+          type: number
+        outputCost:
+          type: number
         createdAt:
           type: string
+        hasApiKey:
+          type: boolean
+        lastTestStatus:
+          type: string
+          enum: [ok, vision_failed, failed]
+        lastTestedAt:
+          type: string
+        visionVerified:
+          type: boolean
+        visionTestedAt:
+          type: string
+        probeStale:
+          type: boolean
     ProviderCreate:
       type: object
       required: [name, api, baseUrl, model, apiKey]
@@ -9470,18 +9790,24 @@ components:
     ProviderTestRequest:
       type: object
       properties:
-        mode:
-          type: string
+        verifyVision:
+          type: boolean
     ProviderTestResult:
       type: object
-      required: [ok]
+      required: [ok, textOk, testedAt, probeStale]
       properties:
         ok:
           type: boolean
-        latencyMs:
-          type: integer
-        model:
+        textOk:
+          type: boolean
+        visionOk:
+          type: boolean
+        visionError:
           type: string
+        testedAt:
+          type: string
+        probeStale:
+          type: boolean
     PromptTemplateView:
       type: object
       required: [id, scope, name, body, builtin]
@@ -11118,33 +11444,93 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/MistakeView'
-    AssignmentSummaryView:
+    AssignmentCounts:
       type: object
-      required: [id, classId, title, status]
+      required: [studentCount, submittedCount, gradingCount, gradedCount, needsReviewCount, returnedCount]
       properties:
-        id:
-          type: string
-        classId:
-          type: string
-        batchId:
-          type: string
-        title:
-          type: string
-        status:
-          type: string
-        showAnswers:
-          type: boolean
+        studentCount:
+          type: integer
         submittedCount:
+          type: integer
+        gradingCount:
+          type: integer
+        gradedCount:
+          type: integer
+        needsReviewCount:
           type: integer
         returnedCount:
           type: integer
-        createdAt:
-          type: string
-    AssignmentDetailView:
+    AssignmentBatchSummary:
       type: object
-      required: [id, classId, title, status, attachments]
+      required: [id, title, paperId, providerId, promptTemplateId, highRes, solveBeforeGrade, recheckMode, published, showAnswers, referenceText, instructions]
       properties:
         id:
+          type: string
+        title:
+          type: string
+        paperId:
+          type: [string, 'null']
+        providerId:
+          type: [string, 'null']
+        promptTemplateId:
+          type: [string, 'null']
+        highRes:
+          type: boolean
+        solveBeforeGrade:
+          type: boolean
+        recheckMode:
+          type: string
+        published:
+          type: boolean
+        showAnswers:
+          type: boolean
+        referenceText:
+          type: string
+        instructions:
+          type: string
+    AssignmentRosterRow:
+      type: object
+      required: [studentId, username, state, revision, fileCount, note, isLate, submittedAt, returnedAt, teacherNote, submissionId, submissionStatus, totalScore, maxScore, needsReviewCount, submissionError]
+      properties:
+        studentId:
+          type: string
+        username:
+          type: string
+        state:
+          type: string
+        revision:
+          type: integer
+        fileCount:
+          type: integer
+        note:
+          type: string
+        isLate:
+          type: boolean
+        submittedAt:
+          type: [string, 'null']
+        returnedAt:
+          type: [string, 'null']
+        teacherNote:
+          type: string
+        submissionId:
+          type: [string, 'null']
+        submissionStatus:
+          type: [string, 'null']
+        totalScore:
+          type: [number, 'null']
+        maxScore:
+          type: [number, 'null']
+        needsReviewCount:
+          type: integer
+        submissionError:
+          type: [string, 'null']
+    AssignmentSummaryView:
+      type: object
+      required: [id, ownerId, classId, batchId, title, description, attachments, dueAt, allowLate, allowResubmit, status, createdAt, updatedAt, className, paperId, showAnswers, counts]
+      properties:
+        id:
+          type: string
+        ownerId:
           type: string
         classId:
           type: string
@@ -11154,24 +11540,74 @@ components:
           type: string
         description:
           type: string
-        status:
-          type: string
-        showAnswers:
-          type: boolean
-        allowResubmit:
-          type: boolean
         attachments:
           type: array
           items:
             $ref: '#/components/schemas/SourceAsset'
-        submissions:
-          type: array
-          items:
-            type: object
+        dueAt:
+          type: [string, 'null']
+        allowLate:
+          type: boolean
+        allowResubmit:
+          type: boolean
+        status:
+          type: string
         createdAt:
           type: string
         updatedAt:
           type: string
+        className:
+          type: string
+        paperId:
+          type: [string, 'null']
+        showAnswers:
+          type: boolean
+        counts:
+          $ref: '#/components/schemas/AssignmentCounts'
+    AssignmentDetailView:
+      type: object
+      required: [id, ownerId, classId, batchId, title, description, attachments, dueAt, allowLate, allowResubmit, status, createdAt, updatedAt, className, showAnswers, batch, counts, roster]
+      properties:
+        id:
+          type: string
+        ownerId:
+          type: string
+        classId:
+          type: string
+        batchId:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        attachments:
+          type: array
+          items:
+            $ref: '#/components/schemas/SourceAsset'
+        dueAt:
+          type: [string, 'null']
+        allowLate:
+          type: boolean
+        allowResubmit:
+          type: boolean
+        status:
+          type: string
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+        className:
+          type: string
+        showAnswers:
+          type: boolean
+        batch:
+          $ref: '#/components/schemas/AssignmentBatchSummary'
+        counts:
+          $ref: '#/components/schemas/AssignmentCounts'
+        roster:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssignmentRosterRow'
     CreateAssignmentRequest:
       type: object
       required: [classId, title]
@@ -11183,13 +11619,15 @@ components:
         description:
           type: string
         paperId:
-          type: string
+          type: [string, 'null']
         showAnswers:
+          type: boolean
+        allowLate:
           type: boolean
         allowResubmit:
           type: boolean
         dueAt:
-          type: string
+          type: [string, 'null']
     PatchAssignmentRequest:
       type: object
       properties:
@@ -11201,10 +11639,12 @@ components:
           type: string
         showAnswers:
           type: boolean
+        allowLate:
+          type: boolean
         allowResubmit:
           type: boolean
         dueAt:
-          type: string
+          type: [string, 'null']
     GradeAssignmentRequest:
       type: object
       properties:
@@ -11239,9 +11679,85 @@ components:
       properties:
         classCode:
           type: string
+    StudentAssetMeta:
+      type: object
+      required: [index, name, mime, bytes]
+      properties:
+        index:
+          type: integer
+        name:
+          type: string
+        mime:
+          type: string
+        bytes:
+          type: integer
+    StudentSubmissionSummary:
+      type: object
+      required: [id, revision, state, note, isLate, submittedAt, files]
+      properties:
+        id:
+          type: string
+        revision:
+          type: integer
+        state:
+          type: string
+        note:
+          type: string
+        isLate:
+          type: boolean
+        submittedAt:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/StudentAssetMeta'
+    StudentSubmitResponse:
+      type: object
+      required: [id, assignmentId, revision, state, note, isLate, allowLate, submittedAt, files]
+      properties:
+        id:
+          type: string
+        assignmentId:
+          type: string
+        revision:
+          type: integer
+        state:
+          type: string
+        note:
+          type: string
+        isLate:
+          type: boolean
+        allowLate:
+          type: boolean
+        submittedAt:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/StudentAssetMeta'
+    StudentAssignmentFeedback:
+      type: object
+      required: [totalScore, maxScore, teacherNote, returnedAt, pageCount, showAnswers, results]
+      properties:
+        totalScore:
+          type: [number, 'null']
+        maxScore:
+          type: [number, 'null']
+        teacherNote:
+          type: string
+        returnedAt:
+          type: [string, 'null']
+        pageCount:
+          type: integer
+        showAnswers:
+          type: boolean
+        results:
+          type: array
+          items:
+            type: object
     StudentAssignmentSummaryView:
       type: object
-      required: [id, classId, title, state]
+      required: [id, classId, className, title, description, dueAt, allowLate, allowResubmit, status, attachmentCount, createdAt, state, isLate, revision, fileCount, submittedAt, totalScore, maxScore, returnedAt, teacherNote]
       properties:
         id:
           type: string
@@ -11251,48 +11767,82 @@ components:
           type: string
         title:
           type: string
+        description:
+          type: string
+        dueAt:
+          type: [string, 'null']
+        allowLate:
+          type: boolean
+        allowResubmit:
+          type: boolean
         status:
+          type: string
+        attachmentCount:
+          type: integer
+        createdAt:
           type: string
         state:
           type: string
-        score:
-          type: number
+        isLate:
+          type: boolean
+        revision:
+          type: integer
+        fileCount:
+          type: integer
+        submittedAt:
+          type: [string, 'null']
+        totalScore:
+          type: [number, 'null']
         maxScore:
-          type: number
-        createdAt:
-          type: string
+          type: [number, 'null']
+        returnedAt:
+          type: [string, 'null']
+        teacherNote:
+          type: [string, 'null']
     StudentAssignmentDetailView:
       type: object
-      required: [id, classId, title, state, attachments]
+      required: [id, classId, className, title, description, dueAt, allowLate, allowResubmit, status, createdAt, updatedAt, attachments, state, isLate, canSubmit, submission, feedback]
       properties:
         id:
           type: string
         classId:
           type: string
+        className:
+          type: string
         title:
           type: string
         description:
           type: string
+        dueAt:
+          type: [string, 'null']
+        allowLate:
+          type: boolean
+        allowResubmit:
+          type: boolean
         status:
           type: string
-        state:
+        createdAt:
           type: string
-        showAnswers:
-          type: boolean
+        updatedAt:
+          type: string
         attachments:
           type: array
           items:
-            $ref: '#/components/schemas/SourceAsset'
-        files:
-          type: array
-          items:
-            $ref: '#/components/schemas/SourceAsset'
-        results:
-          type: array
-          items:
-            $ref: '#/components/schemas/QuestionResultView'
-        createdAt:
+            $ref: '#/components/schemas/StudentAssetMeta'
+        state:
           type: string
+        isLate:
+          type: boolean
+        canSubmit:
+          type: boolean
+        submission:
+          oneOf:
+            - $ref: '#/components/schemas/StudentSubmissionSummary'
+            - type: 'null'
+        feedback:
+          oneOf:
+            - $ref: '#/components/schemas/StudentAssignmentFeedback'
+            - type: 'null'
     SubmitAssignmentRequest:
       type: object
       properties:
@@ -11351,3 +11901,119 @@ components:
           type: boolean
         note:
           type: string
+    ActivateStudentRequest:
+      type: object
+      required: [username, activationCode, password]
+      properties:
+        username:
+          type: string
+        activationCode:
+          type: string
+        password:
+          type: string
+    ActivateStudentResponse:
+      type: object
+      required: [id, username, role, user]
+      properties:
+        id:
+          type: string
+        username:
+          type: string
+        role:
+          type: string
+        disabled:
+          type: boolean
+        prefs:
+          type: object
+        createdAt:
+          type: string
+        user:
+          $ref: '#/components/schemas/UserView'
+        joinedClass:
+          type: [object, 'null']
+    RefreshClassCodeResponse:
+      type: object
+      required: [class, joinCode]
+      properties:
+        class:
+          $ref: '#/components/schemas/ClassView'
+        joinCode:
+          type: string
+    BulkImportStudentsRequest:
+      type: object
+      properties:
+        students:
+          type: array
+          items:
+            type: [object, string]
+        usernames:
+          type: array
+          items:
+            type: string
+    StudentActivationGrant:
+      type: object
+      required: [username, activationCode, expiresAt, activateUrlPath]
+      properties:
+        username:
+          type: string
+        activationCode:
+          type: string
+        expiresAt:
+          type: string
+        activateUrlPath:
+          type: string
+    BulkImportFailure:
+      type: object
+      required: [username, reason]
+      properties:
+        username:
+          type: string
+        reason:
+          type: string
+    BulkImportStudentsResponse:
+      type: object
+      required: [students, activations, addedExisting, alreadyInClass, failed]
+      properties:
+        students:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserView'
+        activations:
+          type: array
+          items:
+            $ref: '#/components/schemas/StudentActivationGrant'
+        addedExisting:
+          type: array
+          items:
+            type: string
+        alreadyInClass:
+          type: array
+          items:
+            type: string
+        failed:
+          type: array
+          items:
+            $ref: '#/components/schemas/BulkImportFailure'
+    StudentMistakeHintRequest:
+      type: object
+      properties:
+        step:
+          type: integer
+        studentDraft:
+          type: string
+        draftImageBase64:
+          type: string
+        draftImageMime:
+          type: string
+    StudentMistakeHintResponse:
+      type: object
+      required: [hint, step]
+      properties:
+        hint:
+          type: string
+        nextStepHint:
+          type: string
+        step:
+          type: integer
+        remainingQuota:
+          type: integer

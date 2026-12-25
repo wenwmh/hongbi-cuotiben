@@ -28,12 +28,14 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		t.Fatalf("chi.Walk: %v", err)
 	}
 
-	// Exact 30 M3-C logical routes + 6 HEAD media routes = 36 chi registrations (#45-#74).
+	// Exact 33 M3-C logical routes + 6 HEAD media routes = 39 chi registrations.
 	wantM3CRoutes := []string{
 		"GET /api/classes",
 		"POST /api/classes",
+		"POST /api/classes/{id}/refresh-code",
 		"GET /api/classes/{id}/students",
 		"POST /api/classes/{id}/students",
+		"POST /api/classes/{id}/students/bulk",
 		"DELETE /api/classes/{id}/students/{studentId}",
 		"GET /api/classes/{id}/students/{studentId}/mistakes",
 		"GET /api/classes/{id}/students/{studentId}/mistakes/{resultId}/figure",
@@ -65,21 +67,22 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		"GET /api/student/mistakes",
 		"GET /api/student/mistakes/{id}",
 		"PATCH /api/student/mistakes/{id}",
+		"POST /api/student/mistakes/{id}/hint",
 		"POST /api/student/mistakes/{id}/corrections",
 		"GET /api/student/mistakes/{id}/corrections/{index}/image",
 		"HEAD /api/student/mistakes/{id}/corrections/{index}/image",
 	}
-	if len(wantM3CRoutes) != 36 {
-		t.Fatalf("expected 36 M3-C method+path expectations, got %d", len(wantM3CRoutes))
+	if len(wantM3CRoutes) != 39 {
+		t.Fatalf("expected 39 M3-C method+path expectations, got %d", len(wantM3CRoutes))
 	}
 	for _, want := range wantM3CRoutes {
 		if !registered[want] {
 			t.Errorf("missing M3-C route registration: %s", want)
 		}
 	}
-	// M0+M1+M2 (104) + M3-A (10) + M3-B (36) + M3-C (36) = 186 registrations on integrated M3 server.
-	if len(registered) != 186 {
-		t.Fatalf("expected 186 total chi registrations on integrated M3 server (104 + 10 + 36 + 36), got %d", len(registered))
+	// M0+M1+M2 (108) + M3-A (10) + M3-B (36) + M3-C (39) = 193 registrations on integrated M3 server.
+	if len(registered) != 193 {
+		t.Fatalf("expected 193 total chi registrations on integrated M3 server (108 + 10 + 36 + 39), got %d", len(registered))
 	}
 
 	_, thisFile, _, _ := runtime.Caller(0)

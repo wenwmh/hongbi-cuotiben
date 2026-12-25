@@ -284,8 +284,8 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 			len(undocumented), strings.Join(undocumented, "\n"),
 			len(phantom), strings.Join(phantom, "\n"))
 	}
-	if len(mounted) != 186 || len(documented) != 186 {
-		t.Fatalf("expected 186 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
+	if len(mounted) != 193 || len(documented) != 193 {
+		t.Fatalf("expected 193 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
 	}
 
 	// Verify all 24 JSON-array endpoints explicitly declare type: array with items (never stub type: object).
@@ -340,6 +340,41 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 		}
 		if !hasQ {
 			t.Errorf("%s must declare query parameters", qKey)
+		}
+	}
+
+	// Verify #109 / #119 OpenAPI 3.1 schema property parity with Go JSON structs.
+	subOp := opsByKey["POST /api/student/assignments/{id}/submit"]
+	for _, code := range []string{"200", "201"} {
+		r, ok := subOp.Responses[code]
+		if !ok || r.Content["application/json"].Schema.Ref != "#/components/schemas/StudentSubmitResponse" {
+			t.Errorf("POST /api/student/assignments/{id}/submit %s must $ref StudentSubmitResponse, got %+v", code, r)
+		}
+	}
+	wantSchemaProps := map[string][]string{
+		"ProviderView":                 {"id", "ownerId", "name", "api", "baseUrl", "model", "thinking", "embeddingModel", "shared", "inputCost", "outputCost", "createdAt", "hasApiKey", "lastTestStatus", "lastTestedAt", "visionVerified", "visionTestedAt", "probeStale"},
+		"AdminEngineView":              {"id", "ownerId", "name", "api", "baseUrl", "model", "thinking", "embeddingModel", "shared", "inputCost", "outputCost", "createdAt", "hasApiKey", "ownerUsername", "lastTestStatus", "lastTestedAt", "visionVerified", "visionTestedAt", "probeStale"},
+		"ProviderTestResult":           {"ok", "textOk", "visionOk", "visionError", "testedAt", "probeStale"},
+		"AssignmentSummaryView":        {"id", "ownerId", "classId", "batchId", "title", "description", "attachments", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "className", "paperId", "showAnswers", "counts"},
+		"AssignmentDetailView":         {"id", "ownerId", "classId", "batchId", "title", "description", "attachments", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "className", "showAnswers", "batch", "counts", "roster"},
+		"AssignmentRosterRow":          {"studentId", "username", "state", "revision", "fileCount", "note", "isLate", "submittedAt", "returnedAt", "teacherNote", "submissionId", "submissionStatus", "totalScore", "maxScore", "needsReviewCount", "submissionError"},
+		"StudentAssignmentSummaryView": {"id", "classId", "className", "title", "description", "dueAt", "allowLate", "allowResubmit", "status", "attachmentCount", "createdAt", "state", "isLate", "revision", "fileCount", "submittedAt", "totalScore", "maxScore", "returnedAt", "teacherNote"},
+		"StudentAssignmentDetailView":  {"id", "classId", "className", "title", "description", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "attachments", "state", "isLate", "canSubmit", "submission", "feedback"},
+		"StudentSubmitResponse":        {"id", "assignmentId", "revision", "state", "note", "isLate", "allowLate", "submittedAt", "files"},
+	}
+	for scName, wantKeys := range wantSchemaProps {
+		sc, ok := doc.Components.Schemas[scName]
+		if !ok {
+			t.Errorf("missing components.schemas.%s", scName)
+			continue
+		}
+		if len(sc.Properties) != len(wantKeys) {
+			t.Errorf("schema %s property count = %d, want %d (%v)", scName, len(sc.Properties), len(wantKeys), sc.Properties)
+		}
+		for _, k := range wantKeys {
+			if _, has := sc.Properties[k]; !has {
+				t.Errorf("schema %s missing property %q", scName, k)
+			}
 		}
 	}
 }
