@@ -303,6 +303,7 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     expect(screen.getByText('2 题待裁')).toBeInTheDocument();
     expectTarget('a1', 3);
     fireEvent.click(screen.getByText('全部（3）'));
+    fireEvent.click(await screen.findByRole('button', { name: /展开第 1 题.*4 \/ 5 分/ }));
     expect(await screen.findByLabelText('第 1 题得分')).toHaveValue('4');
   });
 
@@ -368,7 +369,7 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
 
     // 3. 修改得分产生未保存草稿后点击顶栏「下一份待核卷」，必须触发脏草稿保护确认框而非静默丢失草稿
     fireEvent.change(scoreInput, { target: { value: '3' } });
-    const nextReviewBtn = screen.getByRole('button', { name: /下一份待核卷|下一待核/ });
+    const nextReviewBtn = within(screen.getByRole('banner')).getByRole('button', { name: /下一份待核卷|下一待核/ });
     fireEvent.click(nextReviewBtn);
     expect(await screen.findByText('当前有未保存的改分或评语')).toBeInTheDocument();
     expectTarget('a0', 2);

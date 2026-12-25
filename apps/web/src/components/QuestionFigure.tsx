@@ -231,6 +231,8 @@ export function QuestionFigure({
             className="block w-full overflow-hidden rounded-[4px] bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
           >
             <div
+              role="img"
+              aria-label={caption ? `矢量配图：${caption}` : '原题矢量配图'}
               className={cn(
                 'w-full overflow-hidden [&>svg]:mx-auto [&>svg]:max-w-full [&>svg]:h-auto',
                 compact ? 'max-h-36 [&>svg]:max-h-32' : 'max-h-56 [&>svg]:max-h-52',
@@ -259,7 +261,7 @@ export function QuestionFigure({
       <ModalDialog
         open={expanded}
         onOpenChange={setExpanded}
-        title={caption || (activeKind === 'image' ? '原题高清配图预览' : '矢量配图预览')}
+        title={activeKind === 'image' ? '原题高清配图预览' : '矢量配图预览'}
         widthClass="max-w-3xl"
       >
         {activeKind === 'image' && resolvedImageUrl ? (
@@ -273,6 +275,8 @@ export function QuestionFigure({
           </div>
         ) : (
           <div
+            role="img"
+            aria-label={caption ? `矢量配图：${caption}` : '原题矢量配图'}
             className="flex justify-center rounded-[6px] border border-[var(--border-default)] bg-white p-6 [&>svg]:max-h-[65dvh] [&>svg]:max-w-full [&>svg]:h-auto"
             dangerouslySetInnerHTML={{ __html: modalSafeSvg || safeSvg }}
           />
