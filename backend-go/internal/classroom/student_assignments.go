@@ -216,7 +216,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 		for _, pq := range pqs {
 			pqByID[pq.ID] = sqlcgen.ListPaperQuestionsLiteByIDsRow(pq)
-			poolQIDs = append(poolQIDs, deref(pq.QuestionID))
+			poolQIDs = append(poolQIDs, pq.QuestionID)
 		}
 	}
 	for _, qr := range results {
@@ -251,7 +251,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 		resQID := deref(qr.QuestionID)
 		if resQID == "" && slotPtr != nil {
-			resQID = deref(slotPtr.QuestionID)
+			resQID = slotPtr.QuestionID
 		}
 		pq := matchingSlot(qr.QuestionID, slotPtr)
 		var poolQ *sqlcgen.ListPoolQuestionsLiteByIDsRow

@@ -70,7 +70,7 @@ func matchingPaperSlot(questionID string, slot *sqlcgen.ListPaperQuestionsByIDsR
 	if slot == nil {
 		return nil
 	}
-	if questionID != "" && ptrStr(slot.QuestionID) != questionID {
+	if questionID != "" && slot.QuestionID != questionID {
 		return nil
 	}
 	return slot

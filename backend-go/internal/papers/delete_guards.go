@@ -80,8 +80,8 @@ func (s *Service) handleDeletePaper(w http.ResponseWriter, r *http.Request) erro
 			refQIDs = append(refQIDs, it.QuestionID)
 		}
 		for _, m := range mirrors {
-			if m.QuestionID != nil {
-				refQIDs = append(refQIDs, *m.QuestionID)
+			if m.QuestionID != "" {
+				refQIDs = append(refQIDs, m.QuestionID)
 			}
 			retiredFigKeys = append(retiredFigKeys, collectFigureKeys(m.FigureImageKey, parseStructuredOptions(m.StructuredOptions), parseQuestionParts(m.Parts))...)
 		}
@@ -213,21 +213,23 @@ func guardPaperDeletionTx(
 		}
 	}
 
-	// Lock ALL paper_items (table 6) -> paper_questions (table 7) for this paper in global COLLATE "C" order
-	// so subsequent deletion & remaining-slot order compaction never acquire out-of-order locks.
-	allItems, err := qtx.LockPaperItemsByPaper(ctx, sqlcgen.LockPaperItemsByPaperParams{
-		PaperID: paperID,
-		Column2: "",
-	})
-	if err != nil {
-		return nil, nil, err
-	}
+	// Lock ALL paper_items (#10) for this paper once in global COLLATE "C" order
+	// so subsequent deletion & remaining-slot order compaction never acquire out-of-order or duplicate locks.
 	allMirrors, err := qtx.LockPaperQuestionsByPaper(ctx, sqlcgen.LockPaperQuestionsByPaperParams{
 		PaperID: paperID,
 		Column2: "",
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	allItems := make([]sqlcgen.PaperItem, len(allMirrors))
+	for i, m := range allMirrors {
+		allItems[i] = sqlcgen.PaperItem{
+			ID: m.ID, PaperID: m.PaperID, QuestionID: m.QuestionID, OwnerID: m.OwnerID,
+			OrderIndex: m.OrderIndex, No: m.No, MaxScore: m.MaxScore,
+			PartScoresOverride: m.PartScoresOverride, RubricOverride: m.RubricOverride,
+			CreatedAt: m.CreatedAt, UpdatedAt: m.ItemUpdatedAt,
+		}
 	}
 	items := allItems
 	mirrors := allMirrors

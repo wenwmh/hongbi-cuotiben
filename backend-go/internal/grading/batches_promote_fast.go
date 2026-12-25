@@ -77,9 +77,6 @@ func (s *Service) promoteFastTx(
 			if _, err := qtx.LockPaperItemsByPaperID(ctx, *oldDraftID); err != nil {
 				return nil, err
 			}
-			if _, err := qtx.LockPaperQuestionsByPaperID(ctx, *oldDraftID); err != nil {
-				return nil, err
-			}
 		}
 		isRet := buildReturnedStudentCheckerTx(ctx, qtx, liveBatch)
 		oldQIDList := make([]string, 0, len(oldAutoDraftQIDs))
@@ -233,11 +230,11 @@ func (s *Service) promoteFastTx(
 		if req.SourceKind == "draft" {
 			progressText = "已存为待入库草稿卷"
 		}
+		renderedFullLatex := renderPromotedPaperFullLatex(paperTitle, latexItems)
 		paper, err := qtx.InsertPaper(ctx, sqlcgen.InsertPaperParams{
 			ID: paperID, OwnerID: liveBatch.OwnerID, Title: paperTitle, Subject: req.Subject,
 			SourceFiles: mustJSON(sources), AnswerFiles: []byte("[]"),
 			PageCount: int32(pageCount), Status: "done", ProgressText: progressText,
-			FullLatex:  renderPromotedPaperFullLatex(paperTitle, latexItems),
 			SourceKind: req.SourceKind, CreatedAt: ts, UpdatedAt: ts,
 		})
 		if err != nil {
@@ -270,17 +267,6 @@ func (s *Service) promoteFastTx(
 				return nil, err
 			}
 			qid := dq.id
-			if _, err := qtx.InsertPaperQuestion(ctx, sqlcgen.InsertPaperQuestionParams{
-				ID: dq.id, PaperID: paperID, OwnerID: liveBatch.OwnerID, QuestionID: &qid,
-				OrderIndex: int32(idx), No: dq.no, Kind: dq.kind, MaxScore: dq.maxScore,
-				StemLatex: dq.stem, OptionsJson: []byte("[]"), StructuredOptions: []byte("[]"),
-				OptionLayout: "auto", Parts: []byte("[]"), AnswerLatex: dq.ans, AnalysisLatex: dq.analysis,
-				AnswerSource: "none", FigureKind: "none", FigureImageKey: dq.figureImageKey, FigureMode: "auto",
-				KnowledgePoints: []byte("[]"), Rubric: mustJSON(dq.rubric),
-				NormalizedText: normText, EmbeddingSpace: "", CreatedAt: ts, UpdatedAt: ts,
-			}); err != nil {
-				return nil, err
-			}
 			pqByNo[normalizeQuestionNo(dq.no)] = &sourceQuestionInfo{
 				ID: dq.id, PaperID: paperID, QuestionID: &qid, StemLatex: dq.stem,
 				AnalysisLatex: dq.analysis, FigureImageKey: dq.figureImageKey,
@@ -365,7 +351,7 @@ func (s *Service) promoteFastTx(
 			return nil, err
 		}
 		return map[string]any{
-			"paper":         toPaperView(paper),
+			"paper":         toPaperView(paper, renderedFullLatex),
 			"questionCount": len(drafts),
 			"batch":         toBatchView(updatedBatch, false),
 			"matched":       matched,

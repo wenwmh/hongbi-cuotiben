@@ -71,8 +71,9 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 	uniqueQIDs = uniqueNonEmptySorted(uniqueQIDs)
 
 	type assembleOutcome struct {
-		paper sqlcgen.Paper
-		views []PaperQuestionView
+		paper     sqlcgen.Paper
+		views     []PaperQuestionView
+		fullLatex string
 	}
 	out, err := withLockOrderRetry(r.Context(), func() (assembleOutcome, error) {
 		pid := uuid.NewString()
@@ -134,7 +135,7 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 			ID: pid, OwnerID: actor.ID, Title: title, Subject: strings.TrimSpace(req.Subject),
 			SourceFiles: json.RawMessage("[]"), AnswerFiles: json.RawMessage("[]"),
 			PageCount: 0, Status: "done", ProgressText: "已从题池组卷",
-			FullLatex: "", SourceKind: "library", CreatedAt: at, UpdatedAt: at,
+			SourceKind: "library", CreatedAt: at, UpdatedAt: at,
 		})
 		if err != nil {
 			return assembleOutcome{}, err
@@ -163,22 +164,16 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 			return assembleOutcome{}, err
 		}
 		fullLatex := renderPaperFullLatex(paperRow.Title, allPQs)
-		if err := qtx.UpdatePaperFullLatex(r.Context(), sqlcgen.UpdatePaperFullLatexParams{
-			ID: paperRow.ID, FullLatex: fullLatex, UpdatedAt: at,
-		}); err != nil {
-			return assembleOutcome{}, err
-		}
-		paperRow.FullLatex = fullLatex
 		if err := tx.Commit(r.Context()); err != nil {
 			return assembleOutcome{}, err
 		}
-		return assembleOutcome{paper: paperRow, views: savedViews}, nil
+		return assembleOutcome{paper: paperRow, views: savedViews, fullLatex: fullLatex}, nil
 	})
 	if err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusCreated, map[string]any{
-		"paper":     toPaperView(out.paper),
+		"paper":     toPaperView(out.paper, out.fullLatex),
 		"questions": out.views,
 	})
 	return nil
@@ -214,11 +209,8 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 		if livePaper.Status != "done" {
 			return nil, errConflict("试卷尚未完成")
 		}
-		// Strict global lock order: paper_items(COLLATE "C") -> paper_questions(COLLATE "C")
+		// Strict global lock order: paper_items(COLLATE "C")
 		if _, err := qtx.LockPaperItemsByPaper(r.Context(), sqlcgen.LockPaperItemsByPaperParams{PaperID: livePaper.ID, Column2: ""}); err != nil {
-			return nil, err
-		}
-		if _, err := qtx.LockPaperQuestionsByPaper(r.Context(), sqlcgen.LockPaperQuestionsByPaperParams{PaperID: livePaper.ID, Column2: ""}); err != nil {
 			return nil, err
 		}
 		cur, err := qtx.ListPaperQuestionsByPaperID(r.Context(), livePaper.ID)
@@ -247,19 +239,11 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 				ordered[i].OrderIndex = int32(i)
 				ordered[i].UpdatedAt = stamp
 			}
-			// Update paper_items (table 6) BEFORE paper_questions (table 7)
 			if err := syncPaperItemOrderTx(r.Context(), qtx, livePaper.ID, ordered, stamp); err != nil {
 				return nil, err
 			}
-			for _, row := range ordered {
-				if err := qtx.UpdatePaperQuestionOrder(r.Context(), sqlcgen.UpdatePaperQuestionOrderParams{
-					ID: row.ID, OrderIndex: row.OrderIndex, UpdatedAt: stamp,
-				}); err != nil {
-					return nil, err
-				}
-			}
-			if err := qtx.UpdatePaperFullLatex(r.Context(), sqlcgen.UpdatePaperFullLatexParams{
-				ID: livePaper.ID, FullLatex: renderPaperFullLatex(livePaper.Title, ordered), UpdatedAt: stamp,
+			if err := qtx.TouchPaperUpdatedAt(r.Context(), sqlcgen.TouchPaperUpdatedAtParams{
+				ID: livePaper.ID, UpdatedAt: stamp,
 			}); err != nil {
 				return nil, err
 			}
@@ -274,9 +258,9 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 	}
 	views := make([]PaperQuestionView, 0, len(sorted))
 	for _, q := range sorted {
-		views = append(views, toPaperQuestionView(
+		views = append(views, pqRowToView(
 			q.ID, q.PaperID, q.OwnerID, q.QuestionID, q.OrderIndex, q.No, q.Kind, q.MaxScore,
-			q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
+			q.PartScoresOverride, q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
 			q.AnswerLatex, q.AnalysisLatex, q.AnswerSource, q.FigureKind, q.DiagramSpec,
 			q.FigureSvg, q.FigureTikz, q.FigureCaption, q.FigureImageKey, q.FigureMode,
 			q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,

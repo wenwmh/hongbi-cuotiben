@@ -74,20 +74,18 @@ func writeSplitSlotsTx(
 	inserted := make([]PaperQuestionView, 0, len(prepared))
 	var firstInPlacePool *sqlcgen.UpsertQuestionRow
 	var indexQIDs, affectedQIDs []string
-	if live.QuestionID != nil && *live.QuestionID != "" {
-		affectedQIDs = append(affectedQIDs, *live.QuestionID)
+	if live.QuestionID != "" {
+		affectedQIDs = append(affectedQIDs, live.QuestionID)
 	}
 	for i, pp := range prepared {
 		slotID := uuid.NewString()
-		slotCreated := stamp
 		if pp.isFirst {
 			slotID = live.ID
-			slotCreated = live.CreatedAt
 		}
 		var syncedPool sqlcgen.LockQuestionsByIDsRow
 		var reused bool
-		if pp.isFirst && live.QuestionID != nil && *live.QuestionID != "" {
-			if oldPool, ok := lockedQsMap[*live.QuestionID]; ok && oldPool.UsageCount <= 1 {
+		if pp.isFirst && live.QuestionID != "" {
+			if oldPool, ok := lockedQsMap[live.QuestionID]; ok && oldPool.UsageCount <= 1 {
 				for _, k := range collectFigureKeys(oldPool.FigureImageKey, parseStructuredOptions(oldPool.StructuredOptions), parseQuestionParts(oldPool.Parts)) {
 					retired[k] = struct{}{}
 				}
@@ -158,32 +156,14 @@ func writeSplitSlotsTx(
 		}); err != nil {
 			return nil, nil, nil, nil, err
 		}
-		pqRow, err := qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
-			ID: slotID, PaperID: livePaper.ID, OwnerID: livePaper.OwnerID, QuestionID: &syncedPool.ID,
-			OrderIndex: int32(targetIdx + i), No: pp.no, Kind: syncedPool.Kind, MaxScore: slotMax,
-			StemLatex: syncedPool.StemLatex, OptionsJson: syncedPool.OptionsJson, StructuredOptions: syncedPool.StructuredOptions,
-			OptionLayout: syncedPool.OptionLayout, Parts: mustJSON(applyPartScoresOverride(parseQuestionParts(syncedPool.Parts), slotOver)),
-			AnswerLatex: syncedPool.AnswerLatex, AnalysisLatex: syncedPool.AnalysisLatex, AnswerSource: syncedPool.AnswerSource,
-			FigureKind: syncedPool.FigureKind, DiagramSpec: syncedPool.DiagramSpec, FigureSvg: syncedPool.FigureSvg,
-			FigureTikz: syncedPool.FigureTikz, FigureCaption: syncedPool.FigureCaption, FigureImageKey: syncedPool.FigureImageKey,
-			FigureMode: syncedPool.FigureMode, KnowledgePoints: syncedPool.KnowledgePoints, Rubric: syncedPool.Rubric,
-			NormalizedText: syncedPool.NormalizedText, Column27: "", EmbeddingSpace: syncedPool.EmbeddingSpace,
-			CreatedAt: slotCreated, UpdatedAt: stamp, Column31: false,
-		})
+		pqRow, err := qtx.GetPaperQuestionByID(ctx, slotID)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
 		for _, k := range collectFigureKeys(pqRow.FigureImageKey, parseStructuredOptions(pqRow.StructuredOptions), parseQuestionParts(pqRow.Parts)) {
 			delete(retired, k)
 		}
-		inserted = append(inserted, toPaperQuestionView(
-			pqRow.ID, pqRow.PaperID, pqRow.OwnerID, pqRow.QuestionID, pqRow.OrderIndex, pqRow.No, pqRow.Kind, pqRow.MaxScore,
-			pqRow.StemLatex, pqRow.OptionsJson, pqRow.StructuredOptions, pqRow.OptionLayout, pqRow.Parts,
-			pqRow.AnswerLatex, pqRow.AnalysisLatex, pqRow.AnswerSource, pqRow.FigureKind, pqRow.DiagramSpec,
-			pqRow.FigureSvg, pqRow.FigureTikz, pqRow.FigureCaption, pqRow.FigureImageKey, pqRow.FigureMode,
-			pqRow.KnowledgePoints, pqRow.Rubric, pqRow.NormalizedText, pqRow.HasEmbedding, pqRow.EmbeddingSpace,
-			pqRow.CreatedAt, pqRow.UpdatedAt,
-		))
+		inserted = append(inserted, getRowToPQView(pqRow))
 	}
 	return inserted, firstInPlacePool, indexQIDs, affectedQIDs, nil
 }

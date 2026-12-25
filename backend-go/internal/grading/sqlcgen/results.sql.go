@@ -81,7 +81,7 @@ func (q *Queries) ExistsQuestionResultBySliceKey(ctx context.Context, answerSlic
 }
 
 const getQuestionResultByID = `-- name: GetQuestionResultByID :one
-SELECT id, submission_id, paper_question_id, order_index, question_no, page, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, wrong_excerpt_latex, teacher_overridden, ai_meta, updated_at, regrade_options, pages, student_steps, step_scores, step_scores_overridden, error_tag, recheck, question_id, paper_item_id, selected_option, answer_regions, answer_slice_key, part_results
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
 FROM question_results
 WHERE id = $1
 `
@@ -93,33 +93,33 @@ func (q *Queries) GetQuestionResultByID(ctx context.Context, id string) (Questio
 		&i.ID,
 		&i.SubmissionID,
 		&i.PaperQuestionID,
+		&i.QuestionID,
+		&i.PaperItemID,
 		&i.OrderIndex,
 		&i.QuestionNo,
 		&i.Page,
+		&i.Pages,
 		&i.AnchorY,
 		&i.Verdict,
 		&i.Score,
 		&i.MaxScore,
 		&i.Status,
 		&i.StudentAnswerLatex,
-		&i.Comment,
-		&i.WrongExcerptLatex,
-		&i.TeacherOverridden,
-		&i.AiMeta,
-		&i.UpdatedAt,
-		&i.RegradeOptions,
-		&i.Pages,
-		&i.StudentSteps,
-		&i.StepScores,
-		&i.StepScoresOverridden,
-		&i.ErrorTag,
-		&i.Recheck,
-		&i.QuestionID,
-		&i.PaperItemID,
 		&i.SelectedOption,
 		&i.AnswerRegions,
 		&i.AnswerSliceKey,
 		&i.PartResults,
+		&i.Comment,
+		&i.WrongExcerptLatex,
+		&i.StudentSteps,
+		&i.StepScores,
+		&i.StepScoresOverridden,
+		&i.ErrorTag,
+		&i.TeacherOverridden,
+		&i.AiMeta,
+		&i.RegradeOptions,
+		&i.Recheck,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -188,7 +188,7 @@ func (q *Queries) ListDocumentPagesByOwnerSet(ctx context.Context, arg ListDocum
 }
 
 const listQuestionResultsByIDs = `-- name: ListQuestionResultsByIDs :many
-SELECT id, submission_id, paper_question_id, order_index, question_no, page, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, wrong_excerpt_latex, teacher_overridden, ai_meta, updated_at, regrade_options, pages, student_steps, step_scores, step_scores_overridden, error_tag, recheck, question_id, paper_item_id, selected_option, answer_regions, answer_slice_key, part_results
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
 FROM question_results
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -207,33 +207,33 @@ func (q *Queries) ListQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 			&i.ID,
 			&i.SubmissionID,
 			&i.PaperQuestionID,
+			&i.QuestionID,
+			&i.PaperItemID,
 			&i.OrderIndex,
 			&i.QuestionNo,
 			&i.Page,
+			&i.Pages,
 			&i.AnchorY,
 			&i.Verdict,
 			&i.Score,
 			&i.MaxScore,
 			&i.Status,
 			&i.StudentAnswerLatex,
-			&i.Comment,
-			&i.WrongExcerptLatex,
-			&i.TeacherOverridden,
-			&i.AiMeta,
-			&i.UpdatedAt,
-			&i.RegradeOptions,
-			&i.Pages,
-			&i.StudentSteps,
-			&i.StepScores,
-			&i.StepScoresOverridden,
-			&i.ErrorTag,
-			&i.Recheck,
-			&i.QuestionID,
-			&i.PaperItemID,
 			&i.SelectedOption,
 			&i.AnswerRegions,
 			&i.AnswerSliceKey,
 			&i.PartResults,
+			&i.Comment,
+			&i.WrongExcerptLatex,
+			&i.StudentSteps,
+			&i.StepScores,
+			&i.StepScoresOverridden,
+			&i.ErrorTag,
+			&i.TeacherOverridden,
+			&i.AiMeta,
+			&i.RegradeOptions,
+			&i.Recheck,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -246,7 +246,7 @@ func (q *Queries) ListQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 }
 
 const listQuestionResultsBySubmissionID = `-- name: ListQuestionResultsBySubmissionID :many
-SELECT id, submission_id, paper_question_id, order_index, question_no, page, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, wrong_excerpt_latex, teacher_overridden, ai_meta, updated_at, regrade_options, pages, student_steps, step_scores, step_scores_overridden, error_tag, recheck, question_id, paper_item_id, selected_option, answer_regions, answer_slice_key, part_results
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
 FROM question_results
 WHERE submission_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC
@@ -265,33 +265,33 @@ func (q *Queries) ListQuestionResultsBySubmissionID(ctx context.Context, submiss
 			&i.ID,
 			&i.SubmissionID,
 			&i.PaperQuestionID,
+			&i.QuestionID,
+			&i.PaperItemID,
 			&i.OrderIndex,
 			&i.QuestionNo,
 			&i.Page,
+			&i.Pages,
 			&i.AnchorY,
 			&i.Verdict,
 			&i.Score,
 			&i.MaxScore,
 			&i.Status,
 			&i.StudentAnswerLatex,
-			&i.Comment,
-			&i.WrongExcerptLatex,
-			&i.TeacherOverridden,
-			&i.AiMeta,
-			&i.UpdatedAt,
-			&i.RegradeOptions,
-			&i.Pages,
-			&i.StudentSteps,
-			&i.StepScores,
-			&i.StepScoresOverridden,
-			&i.ErrorTag,
-			&i.Recheck,
-			&i.QuestionID,
-			&i.PaperItemID,
 			&i.SelectedOption,
 			&i.AnswerRegions,
 			&i.AnswerSliceKey,
 			&i.PartResults,
+			&i.Comment,
+			&i.WrongExcerptLatex,
+			&i.StudentSteps,
+			&i.StepScores,
+			&i.StepScoresOverridden,
+			&i.ErrorTag,
+			&i.TeacherOverridden,
+			&i.AiMeta,
+			&i.RegradeOptions,
+			&i.Recheck,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -304,7 +304,7 @@ func (q *Queries) ListQuestionResultsBySubmissionID(ctx context.Context, submiss
 }
 
 const listQuestionResultsBySubmissionIDs = `-- name: ListQuestionResultsBySubmissionIDs :many
-SELECT id, submission_id, paper_question_id, order_index, question_no, page, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, wrong_excerpt_latex, teacher_overridden, ai_meta, updated_at, regrade_options, pages, student_steps, step_scores, step_scores_overridden, error_tag, recheck, question_id, paper_item_id, selected_option, answer_regions, answer_slice_key, part_results
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
 FROM question_results
 WHERE submission_id = ANY($1::text[])
 ORDER BY submission_id COLLATE "C" ASC, order_index ASC, id COLLATE "C" ASC
@@ -323,33 +323,33 @@ func (q *Queries) ListQuestionResultsBySubmissionIDs(ctx context.Context, dollar
 			&i.ID,
 			&i.SubmissionID,
 			&i.PaperQuestionID,
+			&i.QuestionID,
+			&i.PaperItemID,
 			&i.OrderIndex,
 			&i.QuestionNo,
 			&i.Page,
+			&i.Pages,
 			&i.AnchorY,
 			&i.Verdict,
 			&i.Score,
 			&i.MaxScore,
 			&i.Status,
 			&i.StudentAnswerLatex,
-			&i.Comment,
-			&i.WrongExcerptLatex,
-			&i.TeacherOverridden,
-			&i.AiMeta,
-			&i.UpdatedAt,
-			&i.RegradeOptions,
-			&i.Pages,
-			&i.StudentSteps,
-			&i.StepScores,
-			&i.StepScoresOverridden,
-			&i.ErrorTag,
-			&i.Recheck,
-			&i.QuestionID,
-			&i.PaperItemID,
 			&i.SelectedOption,
 			&i.AnswerRegions,
 			&i.AnswerSliceKey,
 			&i.PartResults,
+			&i.Comment,
+			&i.WrongExcerptLatex,
+			&i.StudentSteps,
+			&i.StepScores,
+			&i.StepScoresOverridden,
+			&i.ErrorTag,
+			&i.TeacherOverridden,
+			&i.AiMeta,
+			&i.RegradeOptions,
+			&i.Recheck,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -406,7 +406,7 @@ func (q *Queries) ListSpatialRegionsByTargetID(ctx context.Context, targetID str
 }
 
 const lockQuestionResultByID = `-- name: LockQuestionResultByID :one
-SELECT id, submission_id, paper_question_id, order_index, question_no, page, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, wrong_excerpt_latex, teacher_overridden, ai_meta, updated_at, regrade_options, pages, student_steps, step_scores, step_scores_overridden, error_tag, recheck, question_id, paper_item_id, selected_option, answer_regions, answer_slice_key, part_results
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
 FROM question_results
 WHERE id = $1
 FOR UPDATE
@@ -419,39 +419,39 @@ func (q *Queries) LockQuestionResultByID(ctx context.Context, id string) (Questi
 		&i.ID,
 		&i.SubmissionID,
 		&i.PaperQuestionID,
+		&i.QuestionID,
+		&i.PaperItemID,
 		&i.OrderIndex,
 		&i.QuestionNo,
 		&i.Page,
+		&i.Pages,
 		&i.AnchorY,
 		&i.Verdict,
 		&i.Score,
 		&i.MaxScore,
 		&i.Status,
 		&i.StudentAnswerLatex,
-		&i.Comment,
-		&i.WrongExcerptLatex,
-		&i.TeacherOverridden,
-		&i.AiMeta,
-		&i.UpdatedAt,
-		&i.RegradeOptions,
-		&i.Pages,
-		&i.StudentSteps,
-		&i.StepScores,
-		&i.StepScoresOverridden,
-		&i.ErrorTag,
-		&i.Recheck,
-		&i.QuestionID,
-		&i.PaperItemID,
 		&i.SelectedOption,
 		&i.AnswerRegions,
 		&i.AnswerSliceKey,
 		&i.PartResults,
+		&i.Comment,
+		&i.WrongExcerptLatex,
+		&i.StudentSteps,
+		&i.StepScores,
+		&i.StepScoresOverridden,
+		&i.ErrorTag,
+		&i.TeacherOverridden,
+		&i.AiMeta,
+		&i.RegradeOptions,
+		&i.Recheck,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const lockQuestionResultsByIDs = `-- name: LockQuestionResultsByIDs :many
-SELECT id, submission_id, paper_question_id, order_index, question_no, page, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, wrong_excerpt_latex, teacher_overridden, ai_meta, updated_at, regrade_options, pages, student_steps, step_scores, step_scores_overridden, error_tag, recheck, question_id, paper_item_id, selected_option, answer_regions, answer_slice_key, part_results
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
 FROM question_results
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -471,33 +471,33 @@ func (q *Queries) LockQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 			&i.ID,
 			&i.SubmissionID,
 			&i.PaperQuestionID,
+			&i.QuestionID,
+			&i.PaperItemID,
 			&i.OrderIndex,
 			&i.QuestionNo,
 			&i.Page,
+			&i.Pages,
 			&i.AnchorY,
 			&i.Verdict,
 			&i.Score,
 			&i.MaxScore,
 			&i.Status,
 			&i.StudentAnswerLatex,
-			&i.Comment,
-			&i.WrongExcerptLatex,
-			&i.TeacherOverridden,
-			&i.AiMeta,
-			&i.UpdatedAt,
-			&i.RegradeOptions,
-			&i.Pages,
-			&i.StudentSteps,
-			&i.StepScores,
-			&i.StepScoresOverridden,
-			&i.ErrorTag,
-			&i.Recheck,
-			&i.QuestionID,
-			&i.PaperItemID,
 			&i.SelectedOption,
 			&i.AnswerRegions,
 			&i.AnswerSliceKey,
 			&i.PartResults,
+			&i.Comment,
+			&i.WrongExcerptLatex,
+			&i.StudentSteps,
+			&i.StepScores,
+			&i.StepScoresOverridden,
+			&i.ErrorTag,
+			&i.TeacherOverridden,
+			&i.AiMeta,
+			&i.RegradeOptions,
+			&i.Recheck,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -510,7 +510,7 @@ func (q *Queries) LockQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 }
 
 const lockQuestionResultsBySubmissionID = `-- name: LockQuestionResultsBySubmissionID :many
-SELECT id, submission_id, paper_question_id, order_index, question_no, page, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, wrong_excerpt_latex, teacher_overridden, ai_meta, updated_at, regrade_options, pages, student_steps, step_scores, step_scores_overridden, error_tag, recheck, question_id, paper_item_id, selected_option, answer_regions, answer_slice_key, part_results
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
 FROM question_results
 WHERE submission_id = $1
 ORDER BY id COLLATE "C" ASC
@@ -530,33 +530,33 @@ func (q *Queries) LockQuestionResultsBySubmissionID(ctx context.Context, submiss
 			&i.ID,
 			&i.SubmissionID,
 			&i.PaperQuestionID,
+			&i.QuestionID,
+			&i.PaperItemID,
 			&i.OrderIndex,
 			&i.QuestionNo,
 			&i.Page,
+			&i.Pages,
 			&i.AnchorY,
 			&i.Verdict,
 			&i.Score,
 			&i.MaxScore,
 			&i.Status,
 			&i.StudentAnswerLatex,
-			&i.Comment,
-			&i.WrongExcerptLatex,
-			&i.TeacherOverridden,
-			&i.AiMeta,
-			&i.UpdatedAt,
-			&i.RegradeOptions,
-			&i.Pages,
-			&i.StudentSteps,
-			&i.StepScores,
-			&i.StepScoresOverridden,
-			&i.ErrorTag,
-			&i.Recheck,
-			&i.QuestionID,
-			&i.PaperItemID,
 			&i.SelectedOption,
 			&i.AnswerRegions,
 			&i.AnswerSliceKey,
 			&i.PartResults,
+			&i.Comment,
+			&i.WrongExcerptLatex,
+			&i.StudentSteps,
+			&i.StepScores,
+			&i.StepScoresOverridden,
+			&i.ErrorTag,
+			&i.TeacherOverridden,
+			&i.AiMeta,
+			&i.RegradeOptions,
+			&i.Recheck,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -690,7 +690,7 @@ ON CONFLICT (id) DO UPDATE SET
   regrade_options = EXCLUDED.regrade_options,
   recheck = EXCLUDED.recheck,
   updated_at = EXCLUDED.updated_at
-RETURNING id, submission_id, paper_question_id, order_index, question_no, page, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, wrong_excerpt_latex, teacher_overridden, ai_meta, updated_at, regrade_options, pages, student_steps, step_scores, step_scores_overridden, error_tag, recheck, question_id, paper_item_id, selected_option, answer_regions, answer_slice_key, part_results
+RETURNING id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
 `
 
 type UpsertQuestionResultParams struct {
@@ -764,33 +764,33 @@ func (q *Queries) UpsertQuestionResult(ctx context.Context, arg UpsertQuestionRe
 		&i.ID,
 		&i.SubmissionID,
 		&i.PaperQuestionID,
+		&i.QuestionID,
+		&i.PaperItemID,
 		&i.OrderIndex,
 		&i.QuestionNo,
 		&i.Page,
+		&i.Pages,
 		&i.AnchorY,
 		&i.Verdict,
 		&i.Score,
 		&i.MaxScore,
 		&i.Status,
 		&i.StudentAnswerLatex,
-		&i.Comment,
-		&i.WrongExcerptLatex,
-		&i.TeacherOverridden,
-		&i.AiMeta,
-		&i.UpdatedAt,
-		&i.RegradeOptions,
-		&i.Pages,
-		&i.StudentSteps,
-		&i.StepScores,
-		&i.StepScoresOverridden,
-		&i.ErrorTag,
-		&i.Recheck,
-		&i.QuestionID,
-		&i.PaperItemID,
 		&i.SelectedOption,
 		&i.AnswerRegions,
 		&i.AnswerSliceKey,
 		&i.PartResults,
+		&i.Comment,
+		&i.WrongExcerptLatex,
+		&i.StudentSteps,
+		&i.StepScores,
+		&i.StepScoresOverridden,
+		&i.ErrorTag,
+		&i.TeacherOverridden,
+		&i.AiMeta,
+		&i.RegradeOptions,
+		&i.Recheck,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

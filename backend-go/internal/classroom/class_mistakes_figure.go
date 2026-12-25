@@ -132,7 +132,7 @@ func (s *Service) handleClassStudentMistakeFigure(w http.ResponseWriter, r *http
 		qid = deref(smPtr.QuestionID)
 	}
 	if qid == "" && slotPtr != nil {
-		qid = deref(slotPtr.QuestionID)
+		qid = slotPtr.QuestionID
 	}
 
 	// Fallback by (studentId, questionId) when returned (e.g. >100 attempts rolled off history_result_ids).

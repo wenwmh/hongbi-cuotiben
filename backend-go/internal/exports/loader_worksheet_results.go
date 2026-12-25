@@ -100,8 +100,8 @@ func loadWorksheetFromResults(
 		}
 		for i := range pqs {
 			pqByID[pqs[i].ID] = &pqs[i]
-			if pqs[i].QuestionID != nil && *pqs[i].QuestionID != "" {
-				poolQIDs = append(poolQIDs, *pqs[i].QuestionID)
+			if pqs[i].QuestionID != "" {
+				poolQIDs = append(poolQIDs, pqs[i].QuestionID)
 			}
 		}
 	}
@@ -201,7 +201,7 @@ func loadWorksheetFromResults(
 		}
 		slotQID := ""
 		if ownedSlot != nil {
-			slotQID = ptrStr(ownedSlot.QuestionID)
+			slotQID = ownedSlot.QuestionID
 		}
 		resolvedQID := firstNonEmpty(qrQID, storedQID, slotQID)
 		safePQ := matchingPaperSlot(resolvedQID, ownedSlot)

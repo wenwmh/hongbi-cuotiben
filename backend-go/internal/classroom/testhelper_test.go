@@ -156,7 +156,10 @@ func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	t.Cleanup(func() { httpx.CloseM2CHubs(srv) })
+	t.Cleanup(func() {
+		httpx.CloseM2CHubs(srv)
+		httpx.CloseM3BHubs(srv)
+	})
 	f.srv = srv
 	return f
 }

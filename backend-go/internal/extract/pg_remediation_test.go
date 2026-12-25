@@ -81,8 +81,8 @@ func TestPG16_ExtractRemediation_CanceledFailCleanup_UsageCount_PanicHandler_Doc
 	sfRaw, _ := json.Marshal([]map[string]any{{"key": srcKey, "mime": "application/pdf", "name": "cancel.pdf", "bytes": 8}})
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	_, err = h.Pool.Exec(ctx,
-		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at)
-		 VALUES ($1, $2, '取消测试卷', '数学', $3, '[]'::jsonb, 0, 'queued', '', '', 'library', $4, $4)`,
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at)
+		 VALUES ($1, $2, '取消测试卷', '数学', $3, '[]'::jsonb, 0, 'queued', '', 'library', $4, $4)`,
 		paperID, teacherID, sfRaw, now,
 	)
 	if err != nil {
@@ -112,8 +112,8 @@ func TestPG16_ExtractRemediation_CanceledFailCleanup_UsageCount_PanicHandler_Doc
 	// 2. Verify ExtractErrorHandler.HandlePanic transitions stuck 'extracting' paper to 'failed'.
 	panicPaperID := uuid.NewString()
 	_, err = h.Pool.Exec(ctx,
-		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at)
-		 VALUES ($1, $2, 'Panic卷', '数学', '[]'::jsonb, '[]'::jsonb, 0, 'extracting', 'running', '', 'library', $3, $3)`,
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at)
+		 VALUES ($1, $2, 'Panic卷', '数学', '[]'::jsonb, '[]'::jsonb, 0, 'extracting', 'running', 'library', $3, $3)`,
 		panicPaperID, teacherID, now,
 	)
 	if err != nil {
@@ -137,8 +137,8 @@ func TestPG16_ExtractRemediation_CanceledFailCleanup_UsageCount_PanicHandler_Doc
 	sharedQID := uuid.NewString()
 	oldSlotID := uuid.NewString()
 	_, err = h.Pool.Exec(ctx,
-		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at)
-		 VALUES ($1, $2, '重提卷', '数学', '[]'::jsonb, '[]'::jsonb, 1, 'extracting', '', '', 'library', $3, $3)`,
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at)
+		 VALUES ($1, $2, '重提卷', '数学', '[]'::jsonb, '[]'::jsonb, 1, 'extracting', '', 'library', $3, $3)`,
 		rePaperID, teacherID, now,
 	)
 	if err != nil {
@@ -160,17 +160,9 @@ func TestPG16_ExtractRemediation_CanceledFailCleanup_UsageCount_PanicHandler_Doc
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = h.Pool.Exec(ctx,
-		`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, 0, '99', 'written', 5, '旧题', $5, $5)`,
-		oldSlotID, rePaperID, teacherID, sharedQID, now,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	claimedRow, _, err := ew.persistExtractedPaperTx(ctx,
-		sqlcgen.ClaimPaperForExtractionRow{
+		sqlcgen.Paper{
 			ID: rePaperID, OwnerID: teacherID, Title: "重提卷", Subject: "数学",
 			SourceKind: "library", UpdatedAt: now,
 		},

@@ -53,7 +53,6 @@ type editWriteArgs struct {
 }
 
 func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editWriteArgs) (PaperQuestionView, []string, error) {
-	var savedRow sqlcgen.UpsertPaperQuestionRow
 	var indexQIDs []string
 	if a.mode == "fork_variant" {
 		hist, err := qtx.CheckPaperPositionHistory(ctx, sqlcgen.CheckPaperPositionHistoryParams{
@@ -110,32 +109,18 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 				return PaperQuestionView{}, nil, err
 			}
 		}
-		savedRow, err = qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
-			ID: a.old.ID, PaperID: a.old.PaperID, OwnerID: a.old.OwnerID, QuestionID: &newPool.ID,
-			OrderIndex: a.old.OrderIndex, No: a.nextNo, Kind: a.nextKind, MaxScore: a.nextSlotMax,
-			StemLatex: a.normStem, OptionsJson: mustJSON(a.normJSON), StructuredOptions: mustJSON(a.normStruct),
-			OptionLayout: a.normLayout, Parts: mustJSON(forkedParts), AnswerLatex: a.nextAns, AnalysisLatex: a.nextAna,
-			AnswerSource: a.nextAnsSrc, FigureKind: a.nextFigKind, DiagramSpec: a.nextDiagram,
-			FigureSvg: a.cleanSvg, FigureTikz: a.nextTikz, FigureCaption: a.nextCap, FigureImageKey: a.baseFigKey,
-			FigureMode: a.nextFigMode, KnowledgePoints: mustJSON(nonNilStrings(a.nextKP)), Rubric: mustJSON(nonNilRubric(a.nextSlotRubric)),
-			NormalizedText: a.normText, Column27: a.embVec, EmbeddingSpace: a.embSpace,
-			CreatedAt: a.old.CreatedAt, UpdatedAt: a.stamp, Column31: false,
-		})
+		saved, err := qtx.GetPaperQuestionByID(ctx, a.old.ID)
 		if err != nil {
 			return PaperQuestionView{}, nil, err
 		}
-		view := rowToPQView(savedRow)
-		if NormalizeQuestionNo(a.old.No) != NormalizeQuestionNo(savedRow.No) {
+		view := getRowToPQView(saved)
+		if NormalizeQuestionNo(a.old.No) != NormalizeQuestionNo(saved.No) {
 			if err := reindexNaturalOrderIfApplicableTx(ctx, qtx, a.pid, a.stamp, &view); err != nil {
 				return PaperQuestionView{}, nil, err
 			}
 		}
-		finalPQs, err := qtx.ListPaperQuestionsByPaperID(ctx, a.pid)
-		if err != nil {
-			return PaperQuestionView{}, nil, err
-		}
-		if err := qtx.UpdatePaperFullLatex(ctx, sqlcgen.UpdatePaperFullLatexParams{
-			ID: a.pid, FullLatex: renderPaperFullLatex(a.livePaper.Title, finalPQs), UpdatedAt: a.stamp,
+		if err := qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{
+			ID: a.pid, UpdatedAt: a.stamp,
 		}); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
@@ -145,7 +130,7 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 		return view, indexQIDs, nil
 	}
 
-	// Strict write order: questions(3) -> ALL paper_items(6) -> ALL paper_questions(7) -> reindex(6->7) -> papers.full_latex -> mistakes(8)
+	// Strict write order: questions -> paper_items -> reindex -> papers.updated_at -> mistakes
 	var updatedPool *sqlcgen.UpsertQuestionRow
 	var prevDef float64
 	if a.livePoolQ != nil {
@@ -171,7 +156,6 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 		}
 	}
 
-	// Write current slot paper_item (table 6)
 	if a.existingItem != nil {
 		var overJSON []byte
 		if a.nextSlotOver != nil {
@@ -187,7 +171,6 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 		}
 	}
 
-	// Sync all other paper_items (table 6) BEFORE any paper_questions (table 7) writes!
 	var syncPlan *poolSyncPlan
 	if updatedPool != nil {
 		var err error
@@ -197,23 +180,6 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 		}
 	}
 
-	// Write current slot paper_question (table 7)
-	effParts := applyPartScoresOverride(a.nextPoolParts, a.nextSlotOver)
-	var err error
-	savedRow, err = qtx.UpsertPaperQuestion(ctx, sqlcgen.UpsertPaperQuestionParams{
-		ID: a.old.ID, PaperID: a.old.PaperID, OwnerID: a.old.OwnerID, QuestionID: a.old.QuestionID,
-		OrderIndex: a.old.OrderIndex, No: a.nextNo, Kind: a.nextKind, MaxScore: a.nextSlotMax,
-		StemLatex: a.normStem, OptionsJson: mustJSON(a.normJSON), StructuredOptions: mustJSON(a.normStruct),
-		OptionLayout: a.normLayout, Parts: mustJSON(effParts), AnswerLatex: a.nextAns, AnalysisLatex: a.nextAna,
-		AnswerSource: a.nextAnsSrc, FigureKind: a.nextFigKind, DiagramSpec: a.nextDiagram,
-		FigureSvg: a.cleanSvg, FigureTikz: a.nextTikz, FigureCaption: a.nextCap, FigureImageKey: a.baseFigKey,
-		FigureMode: a.nextFigMode, KnowledgePoints: mustJSON(nonNilStrings(a.nextKP)), Rubric: mustJSON(nonNilRubric(a.nextSlotRubric)),
-		NormalizedText: a.normText, Column27: a.embVec, EmbeddingSpace: a.embSpace,
-		CreatedAt: a.old.CreatedAt, UpdatedAt: a.stamp, Column31: a.textUnchanged,
-	})
-	if err != nil {
-		return PaperQuestionView{}, nil, err
-	}
 	keptSet := make(map[string]bool)
 	for _, k := range collectFigureKeys(a.baseFigKey, a.normStruct, a.nextPoolParts) {
 		keptSet[k] = true
@@ -224,22 +190,17 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 		}
 	}
 
-	// Sync all other paper_questions (table 7)
-	if updatedPool != nil && syncPlan != nil {
-		if err := writeOtherPoolQuestionsTx(ctx, qtx, *updatedPool, syncPlan, a.stamp, a.autoEmbed); err != nil {
-			return PaperQuestionView{}, nil, err
-		}
+	saved, err := qtx.GetPaperQuestionByID(ctx, a.old.ID)
+	if err != nil {
+		return PaperQuestionView{}, nil, err
 	}
-
-	// Reindex current paper BEFORE touching mistakes (table 8)!
-	view := rowToPQView(savedRow)
-	if NormalizeQuestionNo(a.old.No) != NormalizeQuestionNo(savedRow.No) {
+	view := getRowToPQView(saved)
+	if NormalizeQuestionNo(a.old.No) != NormalizeQuestionNo(saved.No) {
 		if err := reindexNaturalOrderIfApplicableTx(ctx, qtx, a.pid, a.stamp, &view); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
 	}
 
-	// Refresh papers.full_latex for all affected papers
 	affectedPIDs := map[string]bool{a.pid: true}
 	if syncPlan != nil {
 		for pid := range syncPlan.affectedPIDs {
@@ -255,18 +216,14 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 		if !ok {
 			continue
 		}
-		pQs, err := qtx.ListPaperQuestionsByPaperID(ctx, pid)
-		if err != nil {
-			return PaperQuestionView{}, nil, err
-		}
-		if err := qtx.UpdatePaperFullLatex(ctx, sqlcgen.UpdatePaperFullLatexParams{
-			ID: pid, FullLatex: renderPaperFullLatex(pRow.Title, pQs), UpdatedAt: nextUpdatedAt(a.stamp, pRow.UpdatedAt),
+		if err := qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{
+			ID: pid, UpdatedAt: nextUpdatedAt(a.stamp, pRow.UpdatedAt),
 		}); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
 	}
 
-	// Table 8 (mistakes) ALWAYS LAST!
+	// Table mistakes ALWAYS LAST!
 	if updatedPool != nil && syncPlan != nil {
 		if err := syncLinkedMistakesTx(ctx, qtx, *updatedPool, syncPlan.linkedPQIDs, a.stamp, a.retired, a.autoEmbed); err != nil {
 			return PaperQuestionView{}, nil, err
@@ -275,17 +232,17 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 			return PaperQuestionView{}, nil, err
 		}
 	} else {
-		if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{a.old.ID, derefStr(a.old.QuestionID)}, a.pid, a.baseFigKey, a.normStruct, a.nextPoolParts); err != nil {
+		if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{a.old.ID, a.old.QuestionID}, a.pid, a.baseFigKey, a.normStruct, a.nextPoolParts); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
 	}
 	return view, indexQIDs, nil
 }
 
-func rowToPQView(r sqlcgen.UpsertPaperQuestionRow) PaperQuestionView {
-	return toPaperQuestionView(
+func getRowToPQView(r sqlcgen.GetPaperQuestionByIDRow) PaperQuestionView {
+	return pqRowToView(
 		r.ID, r.PaperID, r.OwnerID, r.QuestionID, r.OrderIndex, r.No, r.Kind, r.MaxScore,
-		r.StemLatex, r.OptionsJson, r.StructuredOptions, r.OptionLayout, r.Parts,
+		r.PartScoresOverride, r.StemLatex, r.OptionsJson, r.StructuredOptions, r.OptionLayout, r.Parts,
 		r.AnswerLatex, r.AnalysisLatex, r.AnswerSource, r.FigureKind, r.DiagramSpec,
 		r.FigureSvg, r.FigureTikz, r.FigureCaption, r.FigureImageKey, r.FigureMode,
 		r.KnowledgePoints, r.Rubric, r.NormalizedText, r.HasEmbedding, r.EmbeddingSpace,

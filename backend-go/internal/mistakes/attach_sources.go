@@ -177,7 +177,7 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 		}
 		// matchingSlot & historicalMistake protection against slot rebind!
 		var matchedSlot *sqlcgen.ListPaperQuestionsByIDsRow
-		if slot != nil && (histQID == "" || derefStr(slot.QuestionID) == histQID) {
+		if slot != nil && (histQID == "" || slot.QuestionID == histQID) {
 			matchedSlot = slot
 		}
 		effQID := m.QuestionID

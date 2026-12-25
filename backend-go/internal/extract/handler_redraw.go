@@ -207,8 +207,8 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 		Parts: decodePartsJSON(existingPQ.Parts), FigureKind: existingPQ.FigureKind,
 		FigureImageKey: existingPQ.FigureImageKey,
 	}
-	if existingPQ.QuestionID != nil && *existingPQ.QuestionID != "" {
-		if poolQ, qerr := s.q.GetQuestionByID(r.Context(), *existingPQ.QuestionID); qerr == nil {
+	if existingPQ.QuestionID != "" {
+		if poolQ, qerr := s.q.GetQuestionByID(r.Context(), existingPQ.QuestionID); qerr == nil {
 			target.StemLatex = poolQ.StemLatex
 			target.Parts = decodePartsJSON(poolQ.Parts)
 			target.FigureKind = poolQ.FigureKind
@@ -220,8 +220,8 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 	defer cancel()
 	fallbackRef := func(c context.Context) ([]byte, error) {
 		targets := []string{existingPQ.ID}
-		if existingPQ.QuestionID != nil && *existingPQ.QuestionID != "" {
-			targets = append(targets, *existingPQ.QuestionID)
+		if existingPQ.QuestionID != "" {
+			targets = append(targets, existingPQ.QuestionID)
 		}
 		sr, serr := s.q.FindPreferredSpatialRegionForQuestion(c, sqlcgen.FindPreferredSpatialRegionForQuestionParams{
 			OwnerID: p.ID, Column2: targets,
@@ -251,6 +251,6 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	assets.WriteJSON(w, http.StatusOK, pqRedrawRowToView(updatedPQ))
+	assets.WriteJSON(w, http.StatusOK, pqViewFromRow(updatedPQ))
 	return nil
 }

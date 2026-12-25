@@ -18,10 +18,10 @@ import (
 func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 	ctx context.Context,
 	sub sqlcgen.UpdateSubmissionStateRow,
-	initBatch sqlcgen.GetBatchByIDRow,
+	initBatch sqlcgen.Batch,
 	pages []agent.PageImage,
 	procToken string,
-) (sqlcgen.GetBatchByIDRow, error) {
+) (sqlcgen.Batch, error) {
 	deps := w.Deps
 	leaseDur := deps.SolveLeaseDuration
 	if leaseDur <= 0 {
@@ -81,15 +81,15 @@ func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 	return initBatch, errors.New("批次共享标准定锚尚未就绪，请稍后重试")
 }
 
-func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(ctx context.Context, batchID, subID string, leaseDur time.Duration) (string, string, sqlcgen.GetBatchByIDRow, error) {
+func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(ctx context.Context, batchID, subID string, leaseDur time.Duration) (string, string, sqlcgen.Batch, error) {
 	var action, token string
-	var asGet sqlcgen.GetBatchByIDRow
+	var asGet sqlcgen.Batch
 	err := runTxWithLockRetry(ctx, w.Deps.Pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		live, err := q.LockBatchByID(ctx, batchID)
 		if err != nil {
 			return err
 		}
-		asGet = sqlcgen.GetBatchByIDRow(live)
+		asGet = sqlcgen.Batch(live)
 		if !needsSolveBeforeGradeLive(ctx, q, asGet) {
 			action, token = "done", ""
 			return nil
@@ -143,7 +143,7 @@ func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(ctx context.Context, bat
 	return action, token, asGet, err
 }
 
-func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchID string, leaseDur time.Duration) (sqlcgen.GetBatchByIDRow, error) {
+func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchID string, leaseDur time.Duration) (sqlcgen.Batch, error) {
 	waitTimeout := w.Deps.SolveWaitTimeout
 	if waitTimeout <= 0 {
 		waitTimeout = SolveWaitTimeout
@@ -163,7 +163,7 @@ func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchI
 	for {
 		live, err := q.GetBatchByID(ctx, batchID)
 		if err != nil {
-			return sqlcgen.GetBatchByIDRow{}, err
+			return sqlcgen.Batch{}, err
 		}
 		if !needsSolveBeforeGradeLive(ctx, q, live) {
 			return live, nil

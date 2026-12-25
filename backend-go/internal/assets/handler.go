@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -216,15 +218,41 @@ func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	if sr, ok := s.store.(storage.StreamReader); ok {
+		rc, size, err := sr.OpenRead(r.Context(), key, MaxTotalUploadBytes)
+		if err != nil {
+			return mapAssetStoreErr(err)
+		}
+		defer rc.Close()
+
+		etag := ComputeETag(key, int(size))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		w.Header().Set("Vary", "Cookie")
+		w.Header().Set("ETag", etag)
+		if MatchesIfNoneMatch(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return nil
+		}
+
+		var sniff [512]byte
+		n, readErr := io.ReadFull(rc, sniff[:])
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+			return readErr
+		}
+		if _, seekErr := rc.Seek(0, io.SeekStart); seekErr != nil {
+			return seekErr
+		}
+		w.Header().Set("Content-Type", DetectServingMime(sniff[:n]))
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, io.LimitReader(rc, size))
+		return nil
+	}
+
 	data, err := s.store.Get(r.Context(), key, MaxTotalUploadBytes)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return ErrNotFound("资源不存在")
-		}
-		if errors.Is(err, storage.ErrInvalidKey) || errors.Is(err, storage.ErrSymlinkViolation) {
-			return ErrBadRequest("无效的资源路径")
-		}
-		return err
+		return mapAssetStoreErr(err)
 	}
 
 	etag := ComputeETag(key, len(data))
@@ -242,4 +270,14 @@ func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) error {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
 	return nil
+}
+
+func mapAssetStoreErr(err error) error {
+	if errors.Is(err, storage.ErrNotFound) {
+		return ErrNotFound("资源不存在")
+	}
+	if errors.Is(err, storage.ErrInvalidKey) || errors.Is(err, storage.ErrSymlinkViolation) {
+		return ErrBadRequest("无效的资源路径")
+	}
+	return err
 }

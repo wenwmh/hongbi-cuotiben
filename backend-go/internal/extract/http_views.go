@@ -65,15 +65,12 @@ func poolQRowToView(q sqlcgen.UpdateQuestionRedrawFieldsRow) poolQuestionView {
 	}
 }
 
-func pqRowToView(pq sqlcgen.UpsertPaperQuestionRow) figures.PaperQuestionView {
-	return pqRedrawRowToView(sqlcgen.UpdatePaperQuestionRedrawFieldsRow(pq))
-}
-
-func pqRedrawRowToView(pq sqlcgen.UpdatePaperQuestionRedrawFieldsRow) figures.PaperQuestionView {
+func pqViewFromRow(pq sqlcgen.GetPaperQuestionByIDRow) figures.PaperQuestionView {
 	hasEmb, _ := pq.HasEmbedding.(bool)
 	hasFig := pq.FigureImageKey != nil && strings.TrimSpace(*pq.FigureImageKey) != ""
+	qid := pq.QuestionID
 	return figures.PaperQuestionView{
-		ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: pq.QuestionID,
+		ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: &qid,
 		OrderIndex: pq.OrderIndex, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore,
 		StemLatex: pq.StemLatex, OptionsJson: decodeStringSliceJSON(pq.OptionsJson),
 		StructuredOptions: decodeStructuredOptsJSON(pq.StructuredOptions),

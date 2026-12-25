@@ -144,7 +144,12 @@ def math_child(payload, fallback, timeout=3):
             input=raw,
             capture_output=True,
             timeout=timeout,
-            env={'PATH': '/usr/bin:/bin'},
+            env={
+                'PATH': '/usr/bin:/bin',
+                'OPENBLAS_NUM_THREADS': '1',
+                'OMP_NUM_THREADS': '1',
+                'MALLOC_ARENA_MAX': '2',
+            },
             check=True,
         )
         result = json.loads(process.stdout.decode('utf-8'))

@@ -278,14 +278,14 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 		figKeyByImgID[pq.FigureImageID] = figKey
 	}
 
-	savedPaper, savedPQs, err := s.persistDocxPaperTx(r.Context(), opCtx, actor.ID, paperID, title, strings.TrimSpace(req.Subject), effectivePromptTemplateID, sourceFiles, answerFiles, parsedQs, figKeyByImgID)
+	savedPaper, savedPQs, fullLatex, err := s.persistDocxPaperTx(r.Context(), opCtx, actor.ID, paperID, title, strings.TrimSpace(req.Subject), effectivePromptTemplateID, sourceFiles, answerFiles, parsedQs, figKeyByImgID)
 	if err != nil {
 		cleanupWritten()
 		return err
 	}
 
 	assets.WriteJSON(w, http.StatusCreated, map[string]any{
-		"paper":     toPaperView(savedPaper),
+		"paper":     toPaperView(savedPaper, fullLatex),
 		"questions": savedPQs,
 		"stats": map[string]any{
 			"questionCount":            len(savedPQs),

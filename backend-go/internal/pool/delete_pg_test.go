@@ -203,7 +203,7 @@ func TestDeleteDetachUnusedConcurrencyEmbeddingPreservationAndFigureRefCount(t *
 
 	var sibOrder int
 	var sibHasEmb bool
-	var paperLatex string
+	var remainingCount int
 	if err := env.pg.Pool.QueryRow(ctx, `SELECT order_index, (embedding IS NOT NULL) FROM paper_questions WHERE id = $1`, slotIDs[1]).
 		Scan(&sibOrder, &sibHasEmb); err != nil {
 		t.Fatalf("read sibling pq: %v", err)
@@ -211,9 +211,9 @@ func TestDeleteDetachUnusedConcurrencyEmbeddingPreservationAndFigureRefCount(t *
 	if sibOrder != 0 || !sibHasEmb {
 		t.Fatalf("expected sibling orderIndex=0 and embedding preserved, got order=%d hasEmb=%v", sibOrder, sibHasEmb)
 	}
-	_ = env.pg.Pool.QueryRow(ctx, `SELECT full_latex FROM papers WHERE id = $1`, paperID).Scan(&paperLatex)
-	if strings.Contains(paperLatex, "可移出母题") || !strings.Contains(paperLatex, "保留兄弟题") {
-		t.Fatalf("paper full_latex not refreshed cleanly: %s", paperLatex)
+	_ = env.pg.Pool.QueryRow(ctx, `SELECT count(*)::int FROM paper_items WHERE paper_id = $1`, paperID).Scan(&remainingCount)
+	if remainingCount != 1 {
+		t.Fatalf("expected 1 remaining paper_item after detach, got %d", remainingCount)
 	}
 
 	// 2. Concurrent multi-goroutine DELETE ?detachUnused=true on the same paper -> zero deadlock / zero 500!

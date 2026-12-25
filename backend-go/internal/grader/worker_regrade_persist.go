@@ -30,7 +30,7 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		committed       bool
 		batchID         string
 		subID           string
-		upserted        sqlcgen.UpsertQuestionResultRow
+		upserted        sqlcgen.QuestionResult
 		updatedSiblings []sqlcgen.UpdateQuestionResultGuardrailRow
 		oldExp          *string
 		oldExpDet       *string
@@ -62,7 +62,7 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		if err != nil {
 			return err
 		}
-		var liveRow *sqlcgen.LockQuestionResultsBySubmissionIDRow
+		var liveRow *sqlcgen.QuestionResult
 		for i := range siblings {
 			if siblings[i].ID == in.rowID {
 				cp := siblings[i]
@@ -166,7 +166,11 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		var pqID, qID, piID *string
 		if slot != nil {
 			idCopy := slot.ID
-			pqID, qID = &idCopy, slot.QuestionID
+			pqID = &idCopy
+			if slot.QuestionID != "" {
+				qCopy := slot.QuestionID
+				qID = &qCopy
+			}
 			if _, perr := tq.GetPaperItemByID(ctx, slot.ID); perr == nil {
 				piCopy := slot.ID
 				piID = &piCopy

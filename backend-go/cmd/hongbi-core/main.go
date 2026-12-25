@@ -30,6 +30,7 @@ import (
 
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "probe local /api/health endpoint and exit")
+	migrateOnly := flag.Bool("migrate-only", false, "apply embedded SQL and River migrations and exit")
 	flag.Parse()
 	if *healthcheck {
 		if err := runHealthcheck(); err != nil {
@@ -40,10 +41,45 @@ func main() {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	if *migrateOnly {
+		if err := runMigrateOnly(logger); err != nil {
+			logger.Error("hongbi-core migration failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(logger); err != nil {
 		logger.Error("hongbi-core terminated with error", "err", err)
 		os.Exit(1)
 	}
+}
+
+func runMigrateOnly(logger *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	pool, err := db.NewPool(ctx, db.PoolConfigFromConfig(cfg))
+	if err != nil {
+		return fmt.Errorf("init postgres pool: %w", err)
+	}
+	defer pool.Close()
+	applied, err := db.RunMigrations(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("run sql migrations: %w", err)
+	}
+	riverPool, err := db.NewPool(ctx, db.RiverPoolConfigFromConfig(cfg))
+	if err != nil {
+		return fmt.Errorf("init river postgres pool: %w", err)
+	}
+	defer riverPool.Close()
+	if _, err := queue.MigrateRiver(ctx, riverPool); err != nil {
+		return fmt.Errorf("run river migrations: %w", err)
+	}
+	logger.Info("migrations completed", "applied", applied)
+	return nil
 }
 
 func runHealthcheck() error {
@@ -97,6 +133,12 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	}
 	defer pool.Close()
 
+	if applied, err := db.RunMigrations(ctx, pool); err != nil {
+		return fmt.Errorf("run sql migrations: %w", err)
+	} else if len(applied) > 0 {
+		logger.Info("applied embedded SQL migrations", "migrations", applied)
+	}
+
 	riverPool, err := db.NewPool(ctx, db.RiverPoolConfigFromConfig(cfg))
 	if err != nil {
 		return fmt.Errorf("init river postgres pool: %w", err)
@@ -143,6 +185,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		return fmt.Errorf("init http server: %w", err)
 	}
 	defer httpx.CloseM2CHubs(apiServer)
+	defer httpx.CloseM3BHubs(apiServer)
 
 	agentGW := agent.NewModelGateway(agent.DefaultInfraNetguardOptions(cfg.PyToolsURL, cfg.Port))
 	reactEngine := agent.NewReActEngine(agentGW)
@@ -268,11 +311,12 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 
 	// Unified graceful teardown with independent budgets so slow HTTP AI handlers never starve
 	// River worker draining or cut off terminal failure DB writes before pool.Close():
-	// 1. Close M2-C SSE hubs immediately so long-lived /events streams exit;
+	// 1. Close M2-C PaperEventHub and M3-B BatchEventHub immediately so long-lived /events streams exit;
 	// 2. Drain HTTP server (10s budget);
 	// 3. Drain River workers gracefully (15s budget), falling back to StopAndCancel (5s) if still busy;
 	// 4. Cancel runCtx for PG LISTEN bus only after River workers have stopped.
 	httpx.CloseM2CHubs(apiServer)
+	httpx.CloseM3BHubs(apiServer)
 
 	var shutdownErr error
 	httpShutdownCtx, httpCancel := context.WithTimeout(context.Background(), 10*time.Second)

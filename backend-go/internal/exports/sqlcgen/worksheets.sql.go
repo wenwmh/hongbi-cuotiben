@@ -87,20 +87,23 @@ func (q *Queries) ListMistakesByIDs(ctx context.Context, dollar_1 []string) ([]L
 
 const listPaperQuestionsByIDs = `-- name: ListPaperQuestionsByIDs :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source, figure_kind, diagram_spec,
-  figure_svg, figure_tikz, figure_caption, figure_image_key, figure_mode,
-  knowledge_points, rubric, created_at, updated_at
-FROM paper_questions
-WHERE id = ANY($1::text[])
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.diagram_spec,
+  q.figure_svg, q.figure_tikz, q.figure_caption, q.figure_image_key, q.figure_mode,
+  q.knowledge_points, COALESCE(pi.rubric_override, q.rubric) AS rubric, pi.created_at,
+  GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = ANY($1::text[])
 `
 
 type ListPaperQuestionsByIDsRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string

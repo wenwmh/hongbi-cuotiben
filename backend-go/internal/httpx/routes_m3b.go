@@ -11,15 +11,25 @@ import (
 )
 
 var (
-	m3bHubsMu sync.Mutex
-	m3bHubs   = make(map[*Server]*grading.BatchEventHub)
+	m3bHubsMu   sync.Mutex
+	m3bHubs     = make(map[*Server]*grading.BatchEventHub)
+	m3bServices = make(map[*Server]*grading.Service)
 )
+
+// GradingService returns the mounted M3-B grading.Service for s (if mounted).
+func GradingService(s *Server) *grading.Service {
+	m3bHubsMu.Lock()
+	svc := m3bServices[s]
+	m3bHubsMu.Unlock()
+	return svc
+}
 
 // CloseM3BHubs closes and unregisters any M3-B BatchEventHub attached to s.
 func CloseM3BHubs(s *Server) {
 	m3bHubsMu.Lock()
 	hub := m3bHubs[s]
 	delete(m3bHubs, s)
+	delete(m3bServices, s)
 	m3bHubsMu.Unlock()
 	if hub != nil {
 		hub.Close()
@@ -68,7 +78,9 @@ func MountM3BRoutes(s *Server) {
 	svc.RegisterRoutes(api)
 	m3bHubsMu.Lock()
 	m3bHubs[s] = svc.Hub()
+	m3bServices[s] = svc
 	m3bHubsMu.Unlock()
+	wireM3UndoInvalidator(s)
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
@@ -81,6 +93,7 @@ func MountM3BRoutes(s *Server) {
 			m3bHubsMu.Lock()
 			if m3bHubs[s] == svc.Hub() {
 				delete(m3bHubs, s)
+				delete(m3bServices, s)
 			}
 			m3bHubsMu.Unlock()
 		}

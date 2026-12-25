@@ -25,12 +25,12 @@ FOR UPDATE;
 -- name: InsertPaper :one
 INSERT INTO papers (
   id, owner_id, title, subject, source_files, answer_files,
-  page_count, status, progress_text, error, full_latex,
+  page_count, status, progress_text, error,
   prompt_template_id, source_kind, created_at, updated_at
 ) VALUES (
   $1, $2, $3, $4, $5, $6,
-  $7, $8, $9, $10, $11,
-  $12, $13, $14, $15
+  $7, $8, $9, $10,
+  $11, $12, $13, $14
 )
 RETURNING *;
 
@@ -79,80 +79,50 @@ RETURNING *;
 
 -- name: GetPaperQuestionByID :one
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE id = $1;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1;
 
 -- name: ListPaperQuestionsByPaperID :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, id COLLATE "C" ASC;
-
--- name: LockPaperQuestionsByPaperID :many
-SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = $1
+ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC;
 
 -- name: ListPaperQuestionsByPaperIDs :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE paper_id = ANY($1::text[])
-ORDER BY id COLLATE "C" ASC;
-
--- name: InsertPaperQuestion :one
-INSERT INTO paper_questions (
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, embedding, embedding_space, created_at, updated_at
-) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8,
-  $9, $10, $11, $12, $13,
-  $14, $15, $16,
-  $17, $18, $19, $20, $21,
-  $22, $23, $24, $25,
-  $26, NULL, $27, $28, $29
-)
-RETURNING
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding,
+  q.embedding_space, pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = ANY($1::text[])
+ORDER BY pi.id COLLATE "C" ASC;
 
 -- name: GetQuestionByID :one
 SELECT

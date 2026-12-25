@@ -77,10 +77,10 @@ func (q *Queries) FailQuestionResultRegrade(ctx context.Context, arg FailQuestio
 const insertDraftPaper = `-- name: InsertDraftPaper :exec
 INSERT INTO papers (
   id, owner_id, title, subject, source_files, answer_files, page_count, status,
-  progress_text, error, full_latex, prompt_template_id, source_kind, created_at, updated_at
+  progress_text, error, prompt_template_id, source_kind, created_at, updated_at
 ) VALUES (
   $1, $2, $3, '', '[]'::jsonb, '[]'::jsonb, 0, 'done',
-  $4, NULL, '', NULL, 'draft', $5, $5
+  $4, NULL, NULL, 'draft', $5, $5
 )
 `
 
@@ -133,67 +133,6 @@ func (q *Queries) InsertPaperItem(ctx context.Context, arg InsertPaperItemParams
 		arg.OrderIndex,
 		arg.No,
 		arg.MaxScore,
-		arg.CreatedAt,
-	)
-	return err
-}
-
-const insertPaperQuestion = `-- name: InsertPaperQuestion :exec
-INSERT INTO paper_questions (
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source, figure_kind, diagram_spec,
-  figure_svg, figure_tikz, figure_caption, figure_image_key, figure_mode,
-  knowledge_points, rubric, normalized_text, embedding, embedding_space,
-  created_at, updated_at
-) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8,
-  $9, '[]'::jsonb, '[]'::jsonb, 'auto', '[]'::jsonb,
-  $10, $11, $12, 'none', NULL,
-  NULL, NULL, NULL, NULL, 'auto',
-  '[]'::jsonb, $13, $14, CASE WHEN $15::text = '' THEN NULL ELSE $15::vector END, $16,
-  $17, $17
-)
-`
-
-type InsertPaperQuestionParams struct {
-	ID             string
-	PaperID        string
-	OwnerID        string
-	QuestionID     *string
-	OrderIndex     int32
-	No             string
-	Kind           string
-	MaxScore       float64
-	StemLatex      string
-	AnswerLatex    string
-	AnalysisLatex  string
-	AnswerSource   string
-	Rubric         []byte
-	NormalizedText string
-	Column15       string
-	EmbeddingSpace string
-	CreatedAt      time.Time
-}
-
-func (q *Queries) InsertPaperQuestion(ctx context.Context, arg InsertPaperQuestionParams) error {
-	_, err := q.db.Exec(ctx, insertPaperQuestion,
-		arg.ID,
-		arg.PaperID,
-		arg.OwnerID,
-		arg.QuestionID,
-		arg.OrderIndex,
-		arg.No,
-		arg.Kind,
-		arg.MaxScore,
-		arg.StemLatex,
-		arg.AnswerLatex,
-		arg.AnalysisLatex,
-		arg.AnswerSource,
-		arg.Rubric,
-		arg.NormalizedText,
-		arg.Column15,
-		arg.EmbeddingSpace,
 		arg.CreatedAt,
 	)
 	return err
@@ -366,6 +305,22 @@ func (q *Queries) ListSpatialRegionsByTargetID(ctx context.Context, targetID str
 		return nil, err
 	}
 	return items, nil
+}
+
+const touchPaperItemUpdatedAt = `-- name: TouchPaperItemUpdatedAt :exec
+UPDATE paper_items
+SET updated_at = $2
+WHERE id = $1
+`
+
+type TouchPaperItemUpdatedAtParams struct {
+	ID        string
+	UpdatedAt time.Time
+}
+
+func (q *Queries) TouchPaperItemUpdatedAt(ctx context.Context, arg TouchPaperItemUpdatedAtParams) error {
+	_, err := q.db.Exec(ctx, touchPaperItemUpdatedAt, arg.ID, arg.UpdatedAt)
+	return err
 }
 
 const updateAssignmentSubmissionGraded = `-- name: UpdateAssignmentSubmissionGraded :exec
@@ -618,23 +573,6 @@ func (q *Queries) UpdateMistakeVector(ctx context.Context, arg UpdateMistakeVect
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const updatePaperFullLatex = `-- name: UpdatePaperFullLatex :exec
-UPDATE papers
-SET full_latex = $2, updated_at = $3
-WHERE id = $1
-`
-
-type UpdatePaperFullLatexParams struct {
-	ID        string
-	FullLatex string
-	UpdatedAt time.Time
-}
-
-func (q *Queries) UpdatePaperFullLatex(ctx context.Context, arg UpdatePaperFullLatexParams) error {
-	_, err := q.db.Exec(ctx, updatePaperFullLatex, arg.ID, arg.FullLatex, arg.UpdatedAt)
-	return err
 }
 
 const updateQuestionResultGuardrail = `-- name: UpdateQuestionResultGuardrail :one
@@ -950,37 +888,6 @@ func (q *Queries) UpgradeIncompletePoolQuestion(ctx context.Context, arg Upgrade
 	return err
 }
 
-const upgradePaperQuestionStem = `-- name: UpgradePaperQuestionStem :exec
-UPDATE paper_questions
-SET stem_latex = $2,
-    normalized_text = $3,
-    embedding = CASE WHEN $4::text = '' THEN NULL ELSE $4::vector END,
-    embedding_space = $5,
-    updated_at = $6
-WHERE id = $1
-`
-
-type UpgradePaperQuestionStemParams struct {
-	ID             string
-	StemLatex      string
-	NormalizedText string
-	Column4        string
-	EmbeddingSpace string
-	UpdatedAt      time.Time
-}
-
-func (q *Queries) UpgradePaperQuestionStem(ctx context.Context, arg UpgradePaperQuestionStemParams) error {
-	_, err := q.db.Exec(ctx, upgradePaperQuestionStem,
-		arg.ID,
-		arg.StemLatex,
-		arg.NormalizedText,
-		arg.Column4,
-		arg.EmbeddingSpace,
-		arg.UpdatedAt,
-	)
-	return err
-}
-
 const upsertDocumentPage = `-- name: UpsertDocumentPage :one
 INSERT INTO document_pages (
   id, owner_type, owner_id, page_set_id, page_index, source_file_index, source_page_no,
@@ -1287,40 +1194,7 @@ type UpsertQuestionResultParams struct {
 	UpdatedAt            time.Time
 }
 
-type UpsertQuestionResultRow struct {
-	ID                   string
-	SubmissionID         string
-	PaperQuestionID      *string
-	QuestionID           *string
-	PaperItemID          *string
-	OrderIndex           int32
-	QuestionNo           string
-	Page                 int32
-	Pages                []byte
-	AnchorY              *float64
-	Verdict              string
-	Score                *float64
-	MaxScore             float64
-	Status               string
-	StudentAnswerLatex   string
-	SelectedOption       *string
-	AnswerRegions        []byte
-	AnswerSliceKey       *string
-	PartResults          []byte
-	Comment              string
-	WrongExcerptLatex    *string
-	StudentSteps         []byte
-	StepScores           []byte
-	StepScoresOverridden bool
-	ErrorTag             *string
-	TeacherOverridden    bool
-	AiMeta               []byte
-	RegradeOptions       []byte
-	Recheck              []byte
-	UpdatedAt            time.Time
-}
-
-func (q *Queries) UpsertQuestionResult(ctx context.Context, arg UpsertQuestionResultParams) (UpsertQuestionResultRow, error) {
+func (q *Queries) UpsertQuestionResult(ctx context.Context, arg UpsertQuestionResultParams) (QuestionResult, error) {
 	row := q.db.QueryRow(ctx, upsertQuestionResult,
 		arg.ID,
 		arg.SubmissionID,
@@ -1353,7 +1227,7 @@ func (q *Queries) UpsertQuestionResult(ctx context.Context, arg UpsertQuestionRe
 		arg.Recheck,
 		arg.UpdatedAt,
 	)
-	var i UpsertQuestionResultRow
+	var i QuestionResult
 	err := row.Scan(
 		&i.ID,
 		&i.SubmissionID,

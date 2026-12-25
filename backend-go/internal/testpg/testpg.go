@@ -5,9 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
-	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +18,7 @@ import (
 )
 
 // Harness provides an isolated real PostgreSQL 16 database migrated with
-// packages/db/migrations/0000..0014*.sql + River migrations — zero MemoryRepositories.
+// embedded backend-go/internal/db/migrations (0000..0017+) + River migrations.
 type Harness struct {
 	Pool   *pgxpool.Pool
 	DBURL  string
@@ -135,16 +132,16 @@ func ensureTemplate(ctx context.Context, baseURL string) (string, error) {
 			return
 		}
 
-		if err := ApplyRepoMigrations(ctx, tplURL); err != nil {
-			_, _ = adminConn.Exec(ctx, "DROP DATABASE IF EXISTS "+quoteIdent(name)+" WITH (FORCE)")
-			tplErr = err
-			return
-		}
-
 		pool, err := pgxpool.New(ctx, tplURL)
 		if err != nil {
 			_, _ = adminConn.Exec(ctx, "DROP DATABASE IF EXISTS "+quoteIdent(name)+" WITH (FORCE)")
-			tplErr = fmt.Errorf("open template pool for river migrate: %w", err)
+			tplErr = fmt.Errorf("open template pool: %w", err)
+			return
+		}
+		if _, err := db.RunMigrations(ctx, pool); err != nil {
+			pool.Close()
+			_, _ = adminConn.Exec(ctx, "DROP DATABASE IF EXISTS "+quoteIdent(name)+" WITH (FORCE)")
+			tplErr = fmt.Errorf("apply embedded migrations on template db: %w", err)
 			return
 		}
 		if _, err := queue.MigrateRiver(ctx, pool); err != nil {
@@ -159,71 +156,15 @@ func ensureTemplate(ctx context.Context, baseURL string) (string, error) {
 	return tplName, tplErr
 }
 
-// ApplyRepoMigrations applies packages/db/migrations/0000..0014*.sql in lexical order inside a transaction.
+// ApplyRepoMigrations applies all embedded SQL migrations to databaseURL.
 func ApplyRepoMigrations(ctx context.Context, databaseURL string) error {
-	migDir, err := findMigrationsDir()
+	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
-		return err
+		return fmt.Errorf("open db pool for migrations: %w", err)
 	}
-	entries, err := os.ReadDir(migDir)
-	if err != nil {
-		return fmt.Errorf("read migrations dir %s: %w", migDir, err)
-	}
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
-			files = append(files, e.Name())
-		}
-	}
-	sort.Strings(files)
-	if len(files) < 15 {
-		return fmt.Errorf("expected at least 15 migration files in %s, found %d", migDir, len(files))
-	}
-
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		return fmt.Errorf("connect db for migrations: %w", err)
-	}
-	defer conn.Close(ctx)
-
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, "CREATE TABLE IF NOT EXISTS hongbi_migrations (name text PRIMARY KEY)"); err != nil {
-		return err
-	}
-	for _, f := range files {
-		raw, err := os.ReadFile(filepath.Join(migDir, f))
-		if err != nil {
-			return fmt.Errorf("read migration %s: %w", f, err)
-		}
-		if _, err := tx.Exec(ctx, string(raw)); err != nil {
-			return fmt.Errorf("apply migration %s: %w", f, err)
-		}
-		name := strings.TrimSuffix(f, ".sql")
-		if _, err := tx.Exec(ctx, "INSERT INTO hongbi_migrations(name) VALUES ($1) ON CONFLICT DO NOTHING", name); err != nil {
-			return fmt.Errorf("record migration %s: %w", name, err)
-		}
-	}
-	return tx.Commit(ctx)
-}
-
-func findMigrationsDir() (string, error) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", fmt.Errorf("cannot locate testpg source file")
-	}
-	// backend-go/internal/testpg/testpg.go -> repo root -> packages/db/migrations
-	repoRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", ".."))
-	dir := filepath.Join(repoRoot, "packages", "db", "migrations")
-	st, err := os.Stat(dir)
-	if err != nil || !st.IsDir() {
-		return "", fmt.Errorf("migrations directory not found at %s", dir)
-	}
-	return dir, nil
+	defer pool.Close()
+	_, err = db.RunMigrations(ctx, pool)
+	return err
 }
 
 func replaceDatabaseName(rawURL, dbName string) (string, error) {

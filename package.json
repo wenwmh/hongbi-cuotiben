@@ -5,17 +5,11 @@
   "description": "红笔错题本（Hongbi）：AI 整卷阅卷、试卷数字化、班级作业与错题管理平台",
   "scripts": {
     "build": "tsc -b && pnpm build:web",
-    "build:backend": "tsc -b",
     "build:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web build",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json && pnpm --filter @hongbi/web typecheck",
     "test:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web test",
     "test": "tsc -b && vitest run && pnpm test:web",
-    "eval": "tsc -b && node evals/dist/cli.js",
-    "dev:api": "tsc -b && node --env-file-if-exists=.env apps/api/dist/main.js",
-    "dev:worker": "tsc -b && node --env-file-if-exists=.env apps/worker/dist/main.js",
-    "dev:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web dev",
-    "db:migrate": "tsc -b && node --env-file-if-exists=.env packages/db/dist/migrate.js",
-    "index:vectors": "tsc -b && node --env-file-if-exists=.env apps/worker/dist/index-vectors.js"
+    "dev:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web dev"
   },
   "engines": {
     "node": ">=22.19.0"

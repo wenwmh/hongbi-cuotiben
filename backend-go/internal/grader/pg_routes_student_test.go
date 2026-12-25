@@ -41,9 +41,16 @@ func TestPGStudentM3ARoutesIsolationAndAntiLeak(t *testing.T) {
 	_, _ = env.pool.Exec(ctx, `INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, created_at, updated_at)
 		VALUES ($1,$2,'三角函数卷','math','[]'::jsonb,'[]'::jsonb,1,'done',$3,$3)`, paperID, teacherID, now)
 	partsJSON := `[{"label":"(1)","maxScore":5,"answerLatex":"SECRET_PART_ANSWER","analysisLatex":"SECRET_PART_ANALYSIS","rubric":[{"id":"r1","step":"secret","points":5}]}]`
-	_, _ = env.pool.Exec(ctx, `INSERT INTO paper_questions (id, paper_id, owner_id, order_index, no, kind, max_score, stem_latex, parts, answer_latex, analysis_latex, normalized_text, created_at, updated_at)
-		VALUES ($1,$2,$3,0,'1','written',10,'求 $\sin 30^\circ$ 的值',$4,'SECRET_ANS','SECRET_ANALYSIS','三角函数 sin 30',$5,$5)`,
-		pqID, paperID, teacherID, partsJSON, now)
+	if _, err := env.pool.Exec(ctx, `INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, parts, answer_latex, analysis_latex, normalized_text, created_at, updated_at)
+		VALUES ($1,$2,'verified','math','written',10,'求 $\sin 30^\circ$ 的值',$3,'SECRET_ANS','SECRET_ANALYSIS','三角函数 sin 30',$4,$4)`,
+		pqID, teacherID, partsJSON, now); err != nil {
+		t.Fatalf("seed question: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
+		VALUES ($1,$2,$1,$3,0,'1',10,$4,$4)`,
+		pqID, paperID, teacherID, now); err != nil {
+		t.Fatalf("seed paper_item: %v", err)
+	}
 
 	// Batch 1: published=true, show_answers=false, returned -> student A can access, but answers MUST be masked!
 	_, _ = env.pool.Exec(ctx, `INSERT INTO batches (id, owner_id, title, class_id, paper_id, reference_text, reference_files, instructions, published, show_answers, created_at)

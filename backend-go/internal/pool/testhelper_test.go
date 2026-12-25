@@ -204,8 +204,8 @@ func seedPaperWithSlots(
 	paperID = uuid.NewString()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	_, err := dbPool.Exec(ctx,
-		`INSERT INTO papers (id, owner_id, title, subject, source_kind, status, source_files, answer_files, page_count, full_latex, created_at, updated_at)
-		 VALUES ($1, $2, $3, '数学', 'library', $4, '[]'::jsonb, '[]'::jsonb, 1, '', $5, $5)`,
+		`INSERT INTO papers (id, owner_id, title, subject, source_kind, status, source_files, answer_files, page_count, created_at, updated_at)
+		 VALUES ($1, $2, $3, '数学', 'library', $4, '[]'::jsonb, '[]'::jsonb, 1, $5, $5)`,
 		paperID, ownerID, title, status, now,
 	)
 	if err != nil {
@@ -217,18 +217,8 @@ func seedPaperWithSlots(
 		if idx >= 9 {
 			no = uuid.NewString()[:6]
 		}
-		var (
-			kind, stem, ans, ana, normText, embSpace string
-			maxScore                                 float64
-			optJSON, structOpts, parts, kps, rubric  []byte
-			figKey                                   *string
-		)
-		err := dbPool.QueryRow(ctx,
-			`SELECT kind, default_max_score, stem_latex, options_json, structured_options, parts,
-			        answer_latex, analysis_latex, figure_image_key, knowledge_points, rubric, normalized_text, embedding_space
-			 FROM questions WHERE id = $1`, qid,
-		).Scan(&kind, &maxScore, &stem, &optJSON, &structOpts, &parts, &ans, &ana, &figKey, &kps, &rubric, &normText, &embSpace)
-		if err != nil {
+		var maxScore float64
+		if err := dbPool.QueryRow(ctx, `SELECT default_max_score FROM questions WHERE id = $1`, qid).Scan(&maxScore); err != nil {
 			t.Fatalf("read question %s: %v", qid, err)
 		}
 		_, err = dbPool.Exec(ctx,
@@ -238,27 +228,6 @@ func seedPaperWithSlots(
 		)
 		if err != nil {
 			t.Fatalf("insert paper_item: %v", err)
-		}
-		vecLit := pool.FormatVectorLiteral(pool.LocalTextEmbedding1536(normText))
-		_, err = dbPool.Exec(ctx,
-			`INSERT INTO paper_questions (
-			   id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-			   stem_latex, options_json, structured_options, option_layout, parts,
-			   answer_latex, analysis_latex, answer_source, figure_kind, figure_image_key, figure_mode,
-			   knowledge_points, rubric, normalized_text, embedding, embedding_space, created_at, updated_at
-			 ) VALUES (
-			   $1, $2, $3, $4, $5, $6, $7, $8,
-			   $9, $10, $11, 'auto', $12,
-			   $13, $14, 'none', 'none', $15, 'auto',
-			   $16, $17, $18, $19::vector, $20, $21, $21
-			 )`,
-			slotID, paperID, ownerID, qid, idx, no, kind, maxScore,
-			stem, optJSON, structOpts, parts,
-			ans, ana, figKey,
-			kps, rubric, normText, vecLit, pool.LocalEmbeddingSpace, now,
-		)
-		if err != nil {
-			t.Fatalf("insert paper_question: %v", err)
 		}
 		slotIDs = append(slotIDs, slotID)
 	}

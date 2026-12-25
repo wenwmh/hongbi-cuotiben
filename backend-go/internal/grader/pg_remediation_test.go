@@ -189,7 +189,7 @@ func TestPGRemediationCleanupAndStudentSyncMistake(t *testing.T) {
 		t.Fatalf("begin tx: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = grader.SyncMistakeTx(ctx, sqlcgen.New(tx), stuID, sqlcgen.UpsertQuestionResultRow{
+	_, err = grader.SyncMistakeTx(ctx, sqlcgen.New(tx), stuID, sqlcgen.QuestionResult{
 		ID: "qr-other", QuestionID: &qID, QuestionNo: "1", Verdict: "correct",
 	}, nil, false, nil, false)
 	if err != nil {
@@ -227,7 +227,7 @@ func TestPGRemediationCleanupAndStudentSyncMistake(t *testing.T) {
 
 	// Regrade older qr1 (still wrong) -> absorbs mAbs (preserving its correction & favorite!), AND preserveLatest keeps qr2 & hides analysis!
 	tx2, _ := env.pool.Begin(ctx)
-	_, err = grader.SyncMistakeTx(ctx, sqlcgen.New(tx2), stuID, sqlcgen.UpsertQuestionResultRow{
+	_, err = grader.SyncMistakeTx(ctx, sqlcgen.New(tx2), stuID, sqlcgen.QuestionResult{
 		ID: qr1, SubmissionID: s1, QuestionID: &q2ID, QuestionNo: "1", Verdict: "wrong",
 		StudentAnswerLatex: "old-wrong", Comment: "旧评语", UpdatedAt: now,
 	}, nil, false, nil, false)
@@ -247,7 +247,7 @@ func TestPGRemediationCleanupAndStudentSyncMistake(t *testing.T) {
 
 	// Now mark qr2 correct -> MUST roll back attempt_count=1, question_result_id=qr1, analysis from b1 (published+showAnswers=true)!
 	tx3, _ := env.pool.Begin(ctx)
-	_, err = grader.SyncMistakeTx(ctx, sqlcgen.New(tx3), stuID, sqlcgen.UpsertQuestionResultRow{
+	_, err = grader.SyncMistakeTx(ctx, sqlcgen.New(tx3), stuID, sqlcgen.QuestionResult{
 		ID: qr2, SubmissionID: s2, QuestionID: &q2ID, QuestionNo: "1", Verdict: "correct",
 	}, nil, false, nil, false)
 	if err != nil {

@@ -52,7 +52,6 @@ type Batch struct {
 	Instructions       string
 	Published          bool
 	ShowAnswers        bool
-	CreatedAt          time.Time
 	AiSummary          []byte
 	PromptTemplateID   *string
 	HighRes            bool
@@ -61,6 +60,7 @@ type Batch struct {
 	RecheckMode        string
 	RequestID          *string
 	RequestFingerprint *string
+	CreatedAt          time.Time
 }
 
 type Class struct {
@@ -101,26 +101,26 @@ type Mistake struct {
 	OwnerID           string
 	QuestionResultID  *string
 	PaperQuestionID   *string
+	QuestionID        *string
 	Title             string
 	StemLatex         string
 	StudentWrongLatex string
 	AnalysisLatex     string
 	FigureSvg         *string
-	TopicIds          []byte
-	Favorite          bool
-	Corrections       []byte
-	NormalizedText    string
-	Embedding         *pgvector.Vector
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-	EmbeddingSpace    string
-	Mastered          bool
-	SimilarItems      []byte
 	FigureImageKey    *string
 	FigureMode        string
-	QuestionID        *string
+	TopicIds          []byte
+	Favorite          bool
+	Mastered          bool
+	Corrections       []byte
+	SimilarItems      []byte
 	AttemptCount      int32
 	HistoryResultIds  []byte
+	NormalizedText    string
+	Embedding         *pgvector.Vector
+	EmbeddingSpace    string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 type Paper struct {
@@ -134,11 +134,10 @@ type Paper struct {
 	Status           string
 	ProgressText     string
 	Error            *string
-	FullLatex        string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
 	PromptTemplateID *string
 	SourceKind       string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 type PaperItem struct {
@@ -174,12 +173,12 @@ type PaperQuestion struct {
 	NormalizedText    string
 	Embedding         *pgvector.Vector
 	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	UpdatedAt         interface{}
 	EmbeddingSpace    string
 	Rubric            []byte
 	FigureImageKey    *string
 	FigureMode        string
-	QuestionID        *string
+	QuestionID        string
 	StructuredOptions []byte
 	OptionLayout      string
 	Parts             []byte
@@ -253,33 +252,33 @@ type QuestionResult struct {
 	ID                   string
 	SubmissionID         string
 	PaperQuestionID      *string
+	QuestionID           *string
+	PaperItemID          *string
 	OrderIndex           int32
 	QuestionNo           string
 	Page                 int32
+	Pages                []byte
 	AnchorY              *float64
 	Verdict              string
 	Score                *float64
 	MaxScore             float64
 	Status               string
 	StudentAnswerLatex   string
-	Comment              string
-	WrongExcerptLatex    *string
-	TeacherOverridden    bool
-	AiMeta               []byte
-	UpdatedAt            time.Time
-	RegradeOptions       []byte
-	Pages                []byte
-	StudentSteps         []byte
-	StepScores           []byte
-	StepScoresOverridden bool
-	ErrorTag             *string
-	Recheck              []byte
-	QuestionID           *string
-	PaperItemID          *string
 	SelectedOption       *string
 	AnswerRegions        []byte
 	AnswerSliceKey       *string
 	PartResults          []byte
+	Comment              string
+	WrongExcerptLatex    *string
+	StudentSteps         []byte
+	StepScores           []byte
+	StepScoresOverridden bool
+	ErrorTag             *string
+	TeacherOverridden    bool
+	AiMeta               []byte
+	RegradeOptions       []byte
+	Recheck              []byte
+	UpdatedAt            time.Time
 }
 
 type Session struct {
@@ -322,8 +321,6 @@ type Submission struct {
 	MaxScore           *float64
 	NeedsReviewCount   int32
 	ExportKey          *string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
 	ExportDetailedKey  *string
 	RequestID          *string
 	RequestFingerprint *string
@@ -332,6 +329,8 @@ type Submission struct {
 	RenderedPageSetID  *string
 	SourceRevision     *string
 	AnswerSheetWarning *string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 type Topic struct {

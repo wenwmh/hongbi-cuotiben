@@ -154,8 +154,8 @@ func TestMistakesOverviewScopeIsolationSlotMismatchAndBulkCRUD(t *testing.T) {
 		`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, analysis_latex, normalized_text, created_at, updated_at) VALUES
 		  ('q-orig', 't1', 'verified', '数学', 'written', 5, '历史原题干 $a+b=1$', '历史原解析', '历史原题干 a+b=1', $1, $1),
 		  ('q-new',  't1', 'verified', '数学', 'written', 5, '新变式题干 $c+d=2$', '新变式解析', '新变式题干 c+d=2', $1, $1)`,
-		`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, analysis_latex, normalized_text, created_at, updated_at) VALUES
-		  ('pq-m1', 'p-m1', 't1', 'q-orig', 0, '1', 'written', 5, '历史原题干 $a+b=1$', '历史原解析', '历史原题干 a+b=1', $1, $1)`,
+		`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES
+		  ('pq-m1', 'p-m1', 'q-orig', 't1', 0, '1', 5, $1, $1)`,
 		`INSERT INTO batches (id, owner_id, title, class_id, paper_id, created_at) VALUES
 		  ('bat-a', 't1', '一班测验', 'cls-a', 'p-m1', $1),
 		  ('bat-b', 't1', '二班测验', 'cls-b', 'p-m1', $1)`,
@@ -201,7 +201,7 @@ func TestMistakesOverviewScopeIsolationSlotMismatchAndBulkCRUD(t *testing.T) {
 
 	// 3. Slot rebind historicalMistake protection: rebind pq-m1 to q-new while qr-a stays on q-orig & m-a was overwritten!
 	rebindStmts := []string{
-		`UPDATE paper_questions SET question_id = 'q-new', stem_latex = '新变式题干 $c+d=2$' WHERE id = 'pq-m1'`,
+		`UPDATE paper_items SET question_id = 'q-new' WHERE id = 'pq-m1'`,
 		`UPDATE question_results SET question_id = 'q-new' WHERE id = 'qr-b'`,
 		`UPDATE mistakes SET question_id = 'q-new', stem_latex = '被污染的新变式' WHERE id = 'm-a'`,
 		`UPDATE mistakes SET question_id = 'q-new' WHERE id = 'm-b'`,

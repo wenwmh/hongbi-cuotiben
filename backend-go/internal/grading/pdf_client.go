@@ -1,7 +1,6 @@
 package grading
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,8 @@ const (
 	pdfMaxSingleFileBytes int64 = 50 * 1024 * 1024
 	pdfMaxResponseBytes   int64 = 90 * 1024 * 1024
 	pdfClientTimeout            = 180 * time.Second
+	pdfSemaphoreWait            = 20 * time.Second
+	defaultPDFMaxConc           = 4
 )
 
 var pdfRetry503Delays = []time.Duration{
@@ -36,10 +37,12 @@ type PDFAnnotation struct {
 }
 
 // PDFClient directly calls py-tools /pdf/annotate, /pdf/merge, and /pdf/info
-// over Unix Domain Socket (PY_TOOLS_UDS) or TCP HTTP (PY_TOOLS_URL), zero-overlap with internal/pytools.
+// over Unix Domain Socket (PY_TOOLS_UDS) or TCP HTTP (PY_TOOLS_URL), streaming
+// multipart request bodies via io.Pipe and bounding concurrent requests via semaphore.
 type PDFClient struct {
 	baseURL    string
 	httpClient *http.Client
+	sem        chan struct{}
 }
 
 // NewPDFClient constructs a PDFClient targeting udsPath (if non-empty) or baseURL.
@@ -77,6 +80,7 @@ func NewPDFClient(baseURL, udsPath string) (*PDFClient, error) {
 	}
 	return &PDFClient{
 		baseURL: rawURL,
+		sem:     make(chan struct{}, defaultPDFMaxConc),
 		httpClient: &http.Client{
 			Transport: transport,
 			Timeout:   pdfClientTimeout,
@@ -87,7 +91,8 @@ func NewPDFClient(baseURL, udsPath string) (*PDFClient, error) {
 	}, nil
 }
 
-// Annotate sends a single document + annotations via multipart POST /pdf/annotate and returns PDF bytes.
+// Annotate streams a single document + annotations via io.Pipe multipart POST /pdf/annotate
+// (avoiding 50 MiB bytes.Buffer heap duplication) and returns annotated PDF bytes.
 func (c *PDFClient) Annotate(
 	ctx context.Context,
 	input []byte,
@@ -108,33 +113,41 @@ func (c *PDFClient) Annotate(
 	if err != nil {
 		return nil, err
 	}
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	if err := mw.WriteField("mime", mimeType); err != nil {
-		return nil, err
-	}
-	if err := mw.WriteField("annotations", string(annRaw)); err != nil {
-		return nil, err
-	}
-	if header != nil {
-		if err := mw.WriteField("header", *header); err != nil {
-			return nil, err
-		}
-	}
-	pw, err := mw.CreatePart(textproto.MIMEHeader{
-		"Content-Disposition": {`form-data; name="file"; filename="document"`},
-		"Content-Type":        {mimeType},
+	return c.doMultipartStreamWithRetry(ctx, "/pdf/annotate", "application/pdf", pdfMaxResponseBytes, func() (io.ReadCloser, string) {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		ct := mw.FormDataContentType()
+		go func() {
+			if err := mw.WriteField("mime", mimeType); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			if err := mw.WriteField("annotations", string(annRaw)); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			if header != nil {
+				if err := mw.WriteField("header", *header); err != nil {
+					_ = pw.CloseWithError(err)
+					return
+				}
+			}
+			part, err := mw.CreatePart(textproto.MIMEHeader{
+				"Content-Disposition": {`form-data; name="file"; filename="document"`},
+				"Content-Type":        {mimeType},
+			})
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			if _, err := part.Write(input); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_ = pw.CloseWithError(mw.Close())
+		}()
+		return pr, ct
 	})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := pw.Write(input); err != nil {
-		return nil, err
-	}
-	if err := mw.Close(); err != nil {
-		return nil, err
-	}
-	return c.postMultipartPDF(ctx, "/pdf/annotate", mw.FormDataContentType(), body.Bytes())
 }
 
 // Merge streams PDF documents via io.Pipe multipart POST /pdf/merge and returns merged PDF bytes.
@@ -219,7 +232,7 @@ func (c *PDFClient) MergeFiles(ctx context.Context, paths []string) ([]byte, err
 	})
 }
 
-// PageCount queries POST /pdf/info for page_count of a source PDF.
+// PageCount streams a source PDF via io.Pipe to POST /pdf/info and returns its page count.
 func (c *PDFClient) PageCount(ctx context.Context, input []byte, mimeType string) (int, error) {
 	if c == nil {
 		return 0, errors.New("pdf client not configured")
@@ -227,25 +240,31 @@ func (c *PDFClient) PageCount(ctx context.Context, input []byte, mimeType string
 	if len(input) == 0 || int64(len(input)) > pdfMaxSingleFileBytes {
 		return 0, errBadRequest("源文档大小超出 50 MB 限制")
 	}
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	if err := mw.WriteField("mime", mimeType); err != nil {
-		return 0, err
-	}
-	pw, err := mw.CreatePart(textproto.MIMEHeader{
-		"Content-Disposition": {`form-data; name="file"; filename="document"`},
-		"Content-Type":        {mimeType},
+	raw, err := c.doMultipartStreamWithRetry(ctx, "/pdf/info", "application/json", 4*1024*1024, func() (io.ReadCloser, string) {
+		pr, pw := io.Pipe()
+		mw := multipart.NewWriter(pw)
+		ct := mw.FormDataContentType()
+		go func() {
+			if err := mw.WriteField("mime", mimeType); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			part, err := mw.CreatePart(textproto.MIMEHeader{
+				"Content-Disposition": {`form-data; name="file"; filename="document"`},
+				"Content-Type":        {mimeType},
+			})
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			if _, err := part.Write(input); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			_ = pw.CloseWithError(mw.Close())
+		}()
+		return pr, ct
 	})
-	if err != nil {
-		return 0, err
-	}
-	if _, err := pw.Write(input); err != nil {
-		return 0, err
-	}
-	if err := mw.Close(); err != nil {
-		return 0, err
-	}
-	raw, err := c.doMultipartWithRetry(ctx, "/pdf/info", mw.FormDataContentType(), "application/json", body.Bytes(), 4*1024*1024)
 	if err != nil {
 		return 0, err
 	}
@@ -262,19 +281,25 @@ func (c *PDFClient) PageCount(ctx context.Context, input []byte, mimeType string
 	return out.Pages, nil
 }
 
-func (c *PDFClient) postMultipartPDF(ctx context.Context, path, contentType string, payload []byte) ([]byte, error) {
-	return c.doMultipartWithRetry(ctx, path, contentType, "application/pdf", payload, pdfMaxResponseBytes)
-}
-
-func (c *PDFClient) doMultipartWithRetry(
-	ctx context.Context,
-	path, contentType, accept string,
-	payload []byte,
-	maxResp int64,
-) ([]byte, error) {
-	return c.doMultipartStreamWithRetry(ctx, path, accept, maxResp, func() (io.ReadCloser, string) {
-		return io.NopCloser(bytes.NewReader(payload)), contentType
-	})
+func (c *PDFClient) acquire(ctx context.Context) (func(), error) {
+	if c.sem == nil {
+		return func() {}, nil
+	}
+	select {
+	case c.sem <- struct{}{}:
+		return func() { <-c.sem }, nil
+	default:
+	}
+	timer := time.NewTimer(pdfSemaphoreWait)
+	defer timer.Stop()
+	select {
+	case c.sem <- struct{}{}:
+		return func() { <-c.sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, errors.New("pdf export concurrency saturated")
+	}
 }
 
 func (c *PDFClient) doMultipartStreamWithRetry(
@@ -283,6 +308,11 @@ func (c *PDFClient) doMultipartStreamWithRetry(
 	maxResp int64,
 	bodyFn func() (io.ReadCloser, string),
 ) ([]byte, error) {
+	release, err := c.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err

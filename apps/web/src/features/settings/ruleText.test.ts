@@ -1,6 +1,27 @@
 import { expect, it } from 'vitest';
-import { BUILTIN_PROMPT_TEMPLATES } from '../../../../../packages/pi-grader/src/prompts';
 import { createRuleDraft, editRuleDraft, ruleBody } from './ruleText';
+
+const BUILTIN_PROMPT_TEMPLATES = [
+  {
+    name: '中高考严格过程版',
+    body: [
+      '请严格按照中高考正式阅卷口径批改每一道题，既看最终结论，更严审关键推导过程：',
+      '4. 存疑绝不臆测且禁止对涂改作有罪推定：须先调用 crop_and_zoom 放大核实，仍略有残留时优先保留合理得分并标注 needs_review 供教师人工一眼确认，严禁一刀切扣光或直接判 0 分。',
+    ].join('\n'),
+  },
+  {
+    name: '常规作业版',
+    body: '请按日常作业与随堂练习口径批改，聚焦核心思路与关键错因。',
+  },
+  {
+    name: '高保真试卷提取版',
+    body: [
+      '1. 含 (1)(2)(3) 小问的大题应原生输出为单一复合母题（stemLatex 仅填公共条件，各小问依次放入 parts 数组）。',
+      '3. 若附带参考答案或解析页，精准匹配并标 answerSource 为 official；若原卷未提供参考答案，填入 answerLatex、analysisLatex 与解答题 rubric，并标 answerSource 为 ai_generated。',
+      '4. 按图形类别分流程序化矢量绘图与高清原图保底：准确标注 figureKind（none / geometry / function_plot / chart / circuit / illustration），优先输出精确声明式 diagramSpec 交由矢量引擎编译为干净无手写污染的 SVG+TikZ，同时标出紧贴原图区域的 figure_bbox 与 figure_page 作为高清原图保底；实物/艺术插图（illustration）直接保留高清原图裁切。',
+    ].join('\n'),
+  },
+];
 
 const zoom = '调用 crop_and_zoom 放大核实';
 const review = '标注 needs_review 供教师人工一眼确认';

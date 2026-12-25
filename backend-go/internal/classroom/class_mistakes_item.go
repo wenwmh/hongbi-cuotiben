@@ -62,7 +62,7 @@ func buildClassStudentMistakeItem(
 		resQID = deref(stuRow.QuestionID)
 	}
 	if resQID == "" && slot != nil {
-		resQID = deref(slot.QuestionID)
+		resQID = slot.QuestionID
 	}
 	pq := matchingSlot(strPtrOrNil(resQID), slot)
 	var poolQ *sqlcgen.ListPoolQuestionsLiteByIDsRow

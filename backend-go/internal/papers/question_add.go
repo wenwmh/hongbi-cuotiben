@@ -94,7 +94,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		return err
 	}
 
-	var uploadedFigKey, uploadedPoolFigKey, figSha string
+	var uploadedPoolFigKey, figSha string
 	var uploadedExtra []string
 	optKeyMap := make(map[string]string)
 	optShaByKey := make(map[string]string)
@@ -111,7 +111,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	cleanupUploads := func() {
-		cleanupKeys(append([]string{uploadedFigKey, uploadedPoolFigKey}, uploadedExtra...))
+		cleanupKeys(append([]string{uploadedPoolFigKey}, uploadedExtra...))
 	}
 
 	if req.FigureImage != nil || len(req.OptionFigureImages) > 0 {
@@ -127,14 +127,9 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 				if err != nil {
 					return err
 				}
-				uploadedFigKey = fmt.Sprintf("papers/%s/figures/photo-%s.%s", paperID, uuid.NewString(), ext)
 				uploadedPoolFigKey = fmt.Sprintf("questions/%s/figures/photo-%s.%s", prefPoolID, uuid.NewString(), ext)
 				sum := sha256.Sum256(raw)
 				figSha = hex.EncodeToString(sum[:])
-				if err := s.store.Put(r.Context(), uploadedFigKey, raw); err != nil {
-					cleanupUploads()
-					return err
-				}
 				if err := s.store.Put(r.Context(), uploadedPoolFigKey, raw); err != nil {
 					cleanupUploads()
 					return err
@@ -179,7 +174,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	cleanSvg := SanitizeSVG(req.FigureSvg)
-	hasFig := uploadedFigKey != "" || cleanSvg != nil || derefStr(req.FigureTikz) != "" || req.FigureKind != "none"
+	hasFig := uploadedPoolFigKey != "" || cleanSvg != nil || derefStr(req.FigureTikz) != "" || req.FigureKind != "none"
 	normStem, normOptsJSON, normStructOpts, normLayout := NormalizeChoiceOptions(req.Kind, req.StemLatex, req.OptionsJson, structOpts, req.OptionLayout, hasFig)
 	normText := buildNormalizedSearchText(normStem, normOptsJSON, normStructOpts, parts, kps)
 	fp := ComputeQuestionFingerprint(req.Kind, normStem, normStructOpts, normOptsJSON, parts)
@@ -190,9 +185,6 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		embSpace = LocalEmbeddingSpace
 	}
 	poolFig := strPtr(uploadedPoolFigKey)
-	if poolFig == nil {
-		poolFig = strPtr(uploadedFigKey)
-	}
 	probe := directFigureProbe{
 		figImgKey: poolFig, figSvg: cleanSvg, figTikz: req.FigureTikz, figSha: figSha,
 		structOpts: normStructOpts, parts: parts, optShaByKey: optShaByKey,
@@ -224,7 +216,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 			return createOutcome{}, errConflict("试卷尚未完成")
 		}
 
-		// Lock candidate verified questions by fingerprint in COLLATE "C" order (table 3) BEFORE paper_items (6) & paper_questions (7).
+		// Lock candidate verified questions by fingerprint in COLLATE "C" order (table #4) BEFORE paper_items (#10).
 		var lockedCands []sqlcgen.LockQuestionsByIDsRow
 		if fp != "" {
 			cands, err := qtx.ListVerifiedQuestionsByFingerprint(r.Context(), sqlcgen.ListVerifiedQuestionsByFingerprintParams{
@@ -244,10 +236,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 				}
 			}
 		}
-		// Pre-lock full paper paper_items (6) -> paper_questions (7) in COLLATE "C" order for natural-order reindexing.
-		if _, err := qtx.LockPaperItemsByPaper(r.Context(), sqlcgen.LockPaperItemsByPaperParams{PaperID: livePaper.ID, Column2: ""}); err != nil {
-			return createOutcome{}, err
-		}
+		// Pre-lock full paper paper_items (#10) in COLLATE "C" order for natural-order reindexing.
 		existingPQs, err := qtx.LockPaperQuestionsByPaper(r.Context(), sqlcgen.LockPaperQuestionsByPaperParams{PaperID: livePaper.ID, Column2: ""})
 		if err != nil {
 			return createOutcome{}, err
@@ -275,7 +264,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 			for _, k := range collectFigureKeys(matched.FigureImageKey, parseStructuredOptions(matched.StructuredOptions), parseQuestionParts(matched.Parts)) {
 				kept[k] = true
 			}
-			for _, k := range append([]string{uploadedFigKey, uploadedPoolFigKey}, uploadedExtra...) {
+			for _, k := range append([]string{uploadedPoolFigKey}, uploadedExtra...) {
 				if k != "" && !kept[k] {
 					unused = append(unused, k)
 				}
@@ -308,11 +297,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 			if err != nil {
 				return createOutcome{}, err
 			}
-			slotFig := strPtr(uploadedFigKey)
-			if slotFig == nil {
-				slotFig = createdPool.FigureImageKey
-			}
-			savedView, err = writeSlotFromUpsertedTx(r.Context(), qtx, livePaper.ID, livePaper.OwnerID, createdPool, no, maxOrder+1, effMax, nil, slotFig, embVec, stamp)
+			savedView, err = writeSlotFromUpsertedTx(r.Context(), qtx, livePaper.ID, livePaper.OwnerID, createdPool, no, maxOrder+1, effMax, nil, createdPool.FigureImageKey, embVec, stamp)
 			if err != nil {
 				return createOutcome{}, err
 			}
@@ -324,12 +309,8 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		if err := reindexNaturalOrderIfApplicableTx(r.Context(), qtx, livePaper.ID, stamp, &savedView); err != nil {
 			return createOutcome{}, err
 		}
-		finalPQs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), livePaper.ID)
-		if err != nil {
-			return createOutcome{}, err
-		}
-		if err := qtx.UpdatePaperFullLatex(r.Context(), sqlcgen.UpdatePaperFullLatexParams{
-			ID: livePaper.ID, FullLatex: renderPaperFullLatex(livePaper.Title, finalPQs), UpdatedAt: stamp,
+		if err := qtx.TouchPaperUpdatedAt(r.Context(), sqlcgen.TouchPaperUpdatedAtParams{
+			ID: livePaper.ID, UpdatedAt: stamp,
 		}); err != nil {
 			return createOutcome{}, err
 		}

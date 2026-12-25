@@ -230,8 +230,8 @@ func (w *ExtractPaperWorker) prePlanPoolQuestionIDs(ctx context.Context, q *sqlc
 	oldByNorm := make(map[string]string, len(oldPQs))
 	if err == nil {
 		for _, pq := range oldPQs {
-			if pq.QuestionID != nil && *pq.QuestionID != "" {
-				if existing, gerr := q.GetQuestionByID(ctx, *pq.QuestionID); gerr == nil && existing.UsageCount <= 1 {
+			if pq.QuestionID != "" {
+				if existing, gerr := q.GetQuestionByID(ctx, pq.QuestionID); gerr == nil && existing.UsageCount <= 1 {
 					oldByNorm[NormalizeQuestionNo(pq.No)] = existing.ID
 				}
 			}

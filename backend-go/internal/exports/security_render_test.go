@@ -28,20 +28,27 @@ func TestMarkdownZipAndPrintableHTMLXSSAndTeXInjectionHardening(t *testing.T) {
 	hostileSVG := `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60" onload="alert(1)"><script>alert('xss')</script><foreignObject><body onload="alert(2)">bad</body></foreignObject><a href="javascript:alert(3)"><rect x="0" y="0" width="80" height="60" fill="url(https://evil.test/x)" stroke="#1D4ED8"/></a><circle cx="40" cy="30" r="12" fill="#2563EB" onclick="evil()"/></svg>`
 
 	_, err := f.pg.Pool.Exec(ctx, `
-		INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at)
-		VALUES ('p_sec', 't_sec', '<script>alert(1)</script> ^^5cinput{/etc/hostname} 试卷', '数学', '[]'::jsonb, '[]'::jsonb, 1, 'done', '', '', 'library', $1, $1)
+		INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at)
+		VALUES ('p_sec', 't_sec', '<script>alert(1)</script> ^^5cinput{/etc/hostname} 试卷', '数学', '[]'::jsonb, '[]'::jsonb, 1, 'done', '', 'library', $1, $1)
 	`, now)
 	if err != nil {
 		t.Fatalf("insert paper: %v", err)
 	}
 	_, err = f.pg.Pool.Exec(ctx, `
-		INSERT INTO paper_questions (id, paper_id, owner_id, order_index, no, kind, max_score, stem_latex, answer_latex, analysis_latex, figure_kind, figure_svg, figure_image_key, figure_mode, created_at, updated_at)
-		VALUES ('pq_sec1', 'p_sec', 't_sec', 0, '1', 'written', 10,
+		INSERT INTO questions (id, owner_id, pool_status, kind, default_max_score, stem_latex, answer_latex, analysis_latex, figure_kind, figure_svg, figure_image_key, figure_mode, created_at, updated_at)
+		VALUES ('q_sec1', 't_sec', 'verified', 'written', 10,
 			'题目含 <img src=x onerror=alert(1)> 与 ^^5cinput{/etc/passwd} 以及 \write18{id} 测试。',
 			'答案 <b>0</b> \immediate\openout1=evil.txt',
 			'解析 <script>evil()</script>',
 			'geometry', $1, 'papers/p_sec/fig.png', 'svg', $2, $2)
 	`, hostileSVG, now)
+	if err != nil {
+		t.Fatalf("insert q_sec1: %v", err)
+	}
+	_, err = f.pg.Pool.Exec(ctx, `
+		INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
+		VALUES ('pq_sec1', 'p_sec', 'q_sec1', 't_sec', 0, '1', 10, $1, $1)
+	`, now)
 	if err != nil {
 		t.Fatalf("insert pq_sec1: %v", err)
 	}

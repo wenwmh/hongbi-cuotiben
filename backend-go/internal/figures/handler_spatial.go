@@ -98,7 +98,8 @@ func (s *Service) handleGetPaperQuestionSpatialProvenance(w http.ResponseWriter,
 		return assets.ErrNotFound("题目不存在")
 	}
 
-	return s.writeQuestionSpatialProvenance(w, r, paper.ID, pq.ID, pq.QuestionID)
+	qid := pq.QuestionID
+	return s.writeQuestionSpatialProvenance(w, r, paper.ID, pq.ID, &qid)
 }
 
 func (s *Service) handleGetPoolQuestionSpatialProvenance(w http.ResponseWriter, r *http.Request) error {
@@ -120,7 +121,7 @@ func (s *Service) handleGetPoolQuestionSpatialProvenance(w http.ResponseWriter, 
 		return err
 	}
 	row, err := s.q.FindPrimaryPaperQuestionForPoolQuestion(r.Context(), sqlcgen.FindPrimaryPaperQuestionForPoolQuestionParams{
-		QuestionID: &q.ID,
+		QuestionID: q.ID,
 		OwnerID:    q.OwnerID,
 	})
 	if err != nil {

@@ -33,7 +33,6 @@ func (s *Service) execForkVariantTx(
 	stamp time.Time,
 ) (patchTxOutcome, error) {
 	var reboundItem *sqlcgen.PaperItem
-	var mirrorPQ *sqlcgen.LockPaperQuestionByIDRow
 
 	if rebindPaperItemID != "" {
 		candPI, err := qtx.GetPaperItemByID(ctx, rebindPaperItemID)
@@ -72,12 +71,10 @@ func (s *Service) execForkVariantTx(
 		if pi.QuestionID != live.ID {
 			return patchTxOutcome{}, errBad("指定试卷槽位未绑定当前题目")
 		}
-		mirror, err := lockUnusedMirrorTx(ctx, qtx, pi)
-		if err != nil {
+		if err := checkLockedItemUnused(ctx, qtx, pi); err != nil {
 			return patchTxOutcome{}, err
 		}
 		reboundItem = &pi
-		mirrorPQ = mirror
 	}
 
 	embedLit, embedSpace := nextEmbedLit, nextEmbedSpace
@@ -135,36 +132,16 @@ func (s *Service) execForkVariantTx(
 		}); err != nil {
 			return patchTxOutcome{}, err
 		}
-		if mirrorPQ != nil {
-			newQID := created.ID
-			if err := qtx.UpdatePaperQuestionSyncWithEmbed(ctx, sqlcgen.UpdatePaperQuestionSyncWithEmbedParams{
-				ID: mirrorPQ.ID, QuestionID: &newQID, Kind: created.Kind, MaxScore: created.DefaultMaxScore,
-				StemLatex: created.StemLatex, OptionsJson: optJSONRaw, StructuredOptions: structOptsRaw,
-				OptionLayout: norm.OptionLayout, Parts: partsRaw, AnswerLatex: nextAns, AnalysisLatex: nextAna,
-				AnswerSource: nextAnsSrc, FigureKind: nextFigKind, DiagramSpec: nextDiagSpec,
-				FigureSvg: norm.FigureSvg, FigureTikz: nextFigTikz, FigureCaption: nextFigCaption,
-				FigureImageKey: nextFigKey, FigureMode: nextFigMode, KnowledgePoints: kpRaw, Rubric: rubricRaw,
-				NormalizedText: norm.NormalizedText, Column23: embedLit, EmbeddingSpace: embedSpace,
-				UpdatedAt: nextUpdatedAt(s.nowFn, mirrorPQ.UpdatedAt, stamp),
+		if lp, ok := lockedPapers[reboundItem.PaperID]; ok {
+			if err := qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{
+				ID: lp.ID, UpdatedAt: nextUpdatedAt(s.nowFn, lp.UpdatedAt, stamp),
 			}); err != nil {
 				return patchTxOutcome{}, err
 			}
-			if lp, ok := lockedPapers[reboundItem.PaperID]; ok {
-				paperQs, err := qtx.ListPaperQuestionsForLatex(ctx, lp.ID)
-				if err != nil {
-					return patchTxOutcome{}, err
-				}
-				if err := qtx.UpdatePaperFullLatex(ctx, sqlcgen.UpdatePaperFullLatexParams{
-					ID: lp.ID, FullLatex: renderPaperFullLatex(lp.Title, paperQs),
-					UpdatedAt: nextUpdatedAt(s.nowFn, lp.UpdatedAt, stamp),
-				}); err != nil {
-					return patchTxOutcome{}, err
-				}
-			}
-			if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{mirrorPQ.ID}, reboundItem.PaperID,
-				nextFigKey, norm.StructuredOptions, norm.Parts); err != nil {
-				return patchTxOutcome{}, err
-			}
+		}
+		if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{reboundItem.ID}, reboundItem.PaperID,
+			nextFigKey, norm.StructuredOptions, norm.Parts); err != nil {
+			return patchTxOutcome{}, err
 		}
 	}
 
@@ -253,47 +230,18 @@ func assertPaperIdleForRebindTx(
 	return nil
 }
 
-func lockUnusedMirrorTx(ctx context.Context, qtx *sqlcgen.Queries, item sqlcgen.PaperItem) (*sqlcgen.LockPaperQuestionByIDRow, error) {
-	var targetID string
-	if direct, err := qtx.LockPaperQuestionByID(ctx, item.ID); err == nil {
-		return checkLockedMirrorUnused(ctx, qtx, item, direct)
-	} else if !db.IsNotFound(err) {
-		return nil, err
-	}
-	byNo, err := qtx.FindPaperQuestionByPaperAndNo(ctx, sqlcgen.FindPaperQuestionByPaperAndNoParams{
-		PaperID: item.PaperID,
-		No:      item.No,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(byNo) != 1 {
-		return nil, errConflict("卷内题目关联异常。" + copyInsteadMsg)
-	}
-	targetID = byNo[0].ID
-	mirror, err := qtx.LockPaperQuestionByID(ctx, targetID)
-	if err != nil {
-		return nil, errConflict("卷内题目关联异常。" + copyInsteadMsg)
-	}
-	return checkLockedMirrorUnused(ctx, qtx, item, mirror)
-}
-
-func checkLockedMirrorUnused(
-	ctx context.Context, qtx *sqlcgen.Queries, item sqlcgen.PaperItem, mirror sqlcgen.LockPaperQuestionByIDRow,
-) (*sqlcgen.LockPaperQuestionByIDRow, error) {
-	if mirror.PaperID != item.PaperID || mirror.OwnerID != item.OwnerID ||
-		(mirror.QuestionID != nil && *mirror.QuestionID != item.QuestionID) {
-		return nil, errConflict("卷内题目关联异常。" + copyInsteadMsg)
-	}
+func checkLockedItemUnused(
+	ctx context.Context, qtx *sqlcgen.Queries, item sqlcgen.PaperItem,
+) error {
 	hist, err := qtx.HasPositionHistory(ctx, sqlcgen.HasPositionHistoryParams{
 		ItemIds: []string{item.ID},
-		PqIds:   []string{mirror.ID},
+		PqIds:   []string{item.ID},
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if hist.HasResults || hist.HasMistakes {
-		return nil, errConflict("该位置已关联答卷或错题，无法替换原题。" + copyInsteadMsg)
+		return errConflict("该位置已关联答卷或错题，无法替换原题。" + copyInsteadMsg)
 	}
-	return &mirror, nil
+	return nil
 }

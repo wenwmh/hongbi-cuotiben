@@ -106,8 +106,6 @@ func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *t
 		VALUES ('p-dedup', 'teacher-1', '立体几何卷', '数学', '[{"key":"p.pdf","name":"p.pdf","mime":"application/pdf","bytes":50}]'::jsonb, 'done', 'library', $1, $1)`, now)
 	f.mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
 		VALUES ('pq-dedup', 'p-dedup', 'q-dedup', 'teacher-1', 0, '1', 5, $1, $1)`, now)
-	f.mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, answer_latex, analysis_latex, figure_image_key, figure_mode, created_at, updated_at)
-		VALUES ('pq-dedup', 'p-dedup', 'teacher-1', 'q-dedup', 0, '1', 'written', 5, '立体几何外接球体积计算', '36\pi', '球半径 R=3', $2, 'image', $1, $1)`, now, figKey)
 
 	// 4. Create Assignment 1 (multipart) + Attachment GET/HEAD/304 + Student multipart submit & resubmit orphan cleanup
 	asgn1 := decodeRec[classroom.AssignmentDetailView](t, f.doMultipart("/api/assignments", map[string]any{
@@ -254,7 +252,6 @@ func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *t
 	stuCropKey := "figures/stu-crop.png"
 	_ = f.store.Put(ctx, stuCropKey, tinyPNG)
 	f.mustExec(`UPDATE questions SET figure_image_key = NULL WHERE id = 'q-dedup'`)
-	f.mustExec(`UPDATE paper_questions SET figure_image_key = NULL WHERE id = 'pq-dedup'`)
 	f.mustExec(`UPDATE mistakes SET figure_image_key = $1 WHERE id = $2`, stuCropKey, mID)
 	for _, meth := range []string{http.MethodGet, http.MethodHead} {
 		if r := f.doJSON(meth, "/api/classes/"+cls.ID+"/students/stu-join/mistakes/qr-j2/figure", nil, cT1, nil); r.Code != http.StatusOK {

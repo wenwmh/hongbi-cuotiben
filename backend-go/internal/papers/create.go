@@ -168,7 +168,6 @@ func (s *Service) handleCreatePaper(w http.ResponseWriter, r *http.Request) erro
 		Status:           "queued",
 		ProgressText:     "",
 		Error:            nil,
-		FullLatex:        "",
 		PromptTemplateID: promptVal,
 		SourceKind:       "library",
 		CreatedAt:        at,

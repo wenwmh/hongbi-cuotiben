@@ -39,10 +39,12 @@ func TestAssetsAuthorizeRead_ThreeRoles_And_FourBypassesClosed(t *testing.T) {
 	}
 
 	qID := "q-" + uuid.NewString()[:8]
+	qSlotID := "q-slot-" + uuid.NewString()[:8]
 	qReboundID := "q-reb-" + uuid.NewString()[:8]
 	pID := "p-" + uuid.NewString()[:8]
 	pOtherID := "p-oth-" + uuid.NewString()[:8]
 	pqID := "pq-" + uuid.NewString()[:8]
+	pqSlotID := "pq-slot-" + uuid.NewString()[:8]
 	pqOtherID := "pq-oth-" + uuid.NewString()[:8]
 	cID := "c-" + uuid.NewString()[:8]
 	bID := "b-" + uuid.NewString()[:8]
@@ -52,6 +54,7 @@ func TestAssetsAuthorizeRead_ThreeRoles_And_FourBypassesClosed(t *testing.T) {
 	sWithdrawnID := "s-wd-" + uuid.NewString()[:8]
 	asID := "as-" + uuid.NewString()[:8]
 	qrID := "qr-" + uuid.NewString()[:8]
+	qrSlotID := "qr-slot-" + uuid.NewString()[:8]
 	qrWithdrawnID := "qr-wd-" + uuid.NewString()[:8]
 	mWithdrawnID := "m-wd-" + uuid.NewString()[:8]
 	mVisibleID := "m-vis-" + uuid.NewString()[:8]
@@ -60,8 +63,8 @@ func TestAssetsAuthorizeRead_ThreeRoles_And_FourBypassesClosed(t *testing.T) {
 	qWithdrawnCropKey := "questions/" + qID + "/figures/withdrawn-secret.png"
 	qReboundFigKey := "questions/" + qReboundID + "/figures/rebound.png"
 	paperPDFKey := "papers/" + pID + "/source.pdf"
-	pqFigKey := "papers/" + pID + "/questions/" + pqID + "/figures/slot.png"
-	pqUnrefKey := "papers/" + pID + "/questions/" + pqID + "/figures/unreferenced.png"
+	pqFigKey := "papers/" + pID + "/questions/" + pqSlotID + "/figures/slot.png"
+	pqUnrefKey := "papers/" + pID + "/questions/" + pqSlotID + "/figures/unreferenced.png"
 	subOrigKey := "submissions/" + sID + "/orig-upload.png"
 	subSliceKey := "submissions/" + sID + "/slices/1-abc.png"
 	subPageKey := "submissions/" + sID + "/pages/page-1-full.png"
@@ -82,15 +85,18 @@ func TestAssetsAuthorizeRead_ThreeRoles_And_FourBypassesClosed(t *testing.T) {
 		($1, $3, 'P1', 'math', '[]'::jsonb, 1, 'done', now(), now()),
 		($2, $3, 'P2', 'math', '[]'::jsonb, 1, 'done', now(), now())`, pID, pOtherID, t1.ID)
 	mustExec(`INSERT INTO questions (id, owner_id, subject, kind, stem_latex, figure_image_key, figure_mode, created_at, updated_at) VALUES
-		($1, $3, 'math', 'written', 'Q1', $4, 'image', now(), now()),
-		($2, $3, 'math', 'written', 'QRebound', $5, 'image', now(), now())`,
-		qID, qReboundID, t1.ID, qFigKey, qReboundFigKey)
+		($1, $4, 'math', 'written', 'Q1', $5, 'image', now(), now()),
+		($2, $4, 'math', 'written', 'QSlot', $6, 'image', now(), now()),
+		($3, $4, 'math', 'written', 'QRebound', $7, 'image', now(), now())`,
+		qID, qSlotID, qReboundID, t1.ID, qFigKey, pqFigKey, qReboundFigKey)
 
 	// pqID is currently rebound to qReboundID while historical qrID records qr.question_id = qID!
-	mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, stem_latex, figure_image_key, figure_mode, created_at, updated_at) VALUES
-		($1, $2, $3, $4, 0, '1', 'written', 'Q1', $5, 'image', now(), now()),
-		($6, $7, $3, $8, 0, '1', 'written', 'Q1-wd', $9, 'image', now(), now())`,
-		pqID, pID, t1.ID, qReboundID, pqFigKey, pqOtherID, pOtherID, qID, qWithdrawnCropKey)
+	// pqSlotID references qSlotID whose authoritative figure_image_key is pqFigKey.
+	mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES
+		($1, $2, $3, $4, 0, '1', 5, now(), now()),
+		($5, $2, $6, $4, 1, '2', 5, now(), now()),
+		($7, $8, $9, $4, 0, '1', 5, now(), now())`,
+		pqID, pID, qReboundID, t1.ID, pqSlotID, qSlotID, pqOtherID, pOtherID, qID)
 
 	// bID: online published+returned; bWithdrawnID: unpublished offline batch
 	mustExec(`INSERT INTO batches (id, owner_id, paper_id, title, class_id, published, created_at) VALUES
@@ -102,10 +108,11 @@ func TestAssetsAuthorizeRead_ThreeRoles_And_FourBypassesClosed(t *testing.T) {
 		($5, $6, $3, 'S-WD', '[]'::jsonb, 'done', now(), now())`,
 		sID, bID, stu.ID, `[{"key":"`+subOrigKey+`"}]`, sWithdrawnID, bWithdrawnID)
 	mustExec(`INSERT INTO assignment_submissions (id, assignment_id, student_id, submission_id, state, submitted_at, updated_at) VALUES ($1, $2, $3, $4, 'returned', now(), now())`, asID, aID, stu.ID, sID)
-	mustExec(`INSERT INTO question_results (id, submission_id, paper_question_id, question_id, order_index, question_no, verdict, score, max_score, status, updated_at) VALUES
-		($1, $2, $3, $4, 0, '1', 'correct', 5, 5, 'ok', now()),
-		($5, $6, $7, $4, 0, '1', 'wrong', 0, 5, 'ok', now())`,
-		qrID, sID, pqID, qID, qrWithdrawnID, sWithdrawnID, pqOtherID)
+	mustExec(`INSERT INTO question_results (id, submission_id, paper_question_id, paper_item_id, question_id, order_index, question_no, verdict, score, max_score, status, updated_at) VALUES
+		($1, $2, $3, $3, $4, 0, '1', 'correct', 5, 5, 'ok', now()),
+		($5, $2, $6, $6, $7, 1, '2', 'correct', 5, 5, 'ok', now()),
+		($8, $9, $10, $10, $4, 0, '1', 'wrong', 0, 5, 'ok', now())`,
+		qrID, sID, pqID, qID, qrSlotID, pqSlotID, qSlotID, qrWithdrawnID, sWithdrawnID, pqOtherID)
 
 	// mWithdrawnID belongs to withdrawn bWithdrawnID; mVisibleID belongs to visible bID (both share qID!)
 	mustExec(`INSERT INTO mistakes (id, owner_id, question_result_id, paper_question_id, question_id, title, stem_latex, figure_image_key, figure_mode, created_at, updated_at) VALUES
@@ -203,7 +210,7 @@ func TestAssetsAuthorizeRead_ThreeRoles_And_FourBypassesClosed(t *testing.T) {
 	} else {
 		r.Body.Close()
 	}
-	if r := get(stu, "/api/assets/papers/"+pOtherID+"/questions/"+pqID+"/figures/slot.png", ""); r.StatusCode != 403 {
+	if r := get(stu, "/api/assets/papers/"+pOtherID+"/questions/"+pqSlotID+"/figures/slot.png", ""); r.StatusCode != 403 {
 		r.Body.Close()
 		t.Fatalf("mismatched paperId/pqId MUST be 403, got %d", r.StatusCode)
 	} else {

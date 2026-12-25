@@ -47,6 +47,7 @@ func MountM3CRoutes(s *Server) {
 	m3cRegistryMu.Lock()
 	m3cServices[s] = svc
 	m3cRegistryMu.Unlock()
+	wireM3UndoInvalidator(s)
 	svc.RegisterRoutes(s.APIRouter())
 }
 

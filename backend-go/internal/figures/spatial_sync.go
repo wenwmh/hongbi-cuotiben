@@ -17,13 +17,13 @@ func syncSpatialRegionsTx(
 	ctx context.Context,
 	qtx *sqlcgen.Queries,
 	paperID string,
-	updatedPQ sqlcgen.UpdatePaperQuestionFigureFieldsRow,
+	updatedPQ sqlcgen.GetPaperQuestionViewRowRow,
 	lockedPQs []sqlcgen.LockPaperQuestionsByIDsRow,
 	req figureMutationReq,
 	stamp time.Time,
 ) (*SpatialRegionView, *QualityAudit, error) {
 	cleanupTargets := []string{updatedPQ.ID}
-	if qid := derefTrim(updatedPQ.QuestionID); qid != "" && qid != updatedPQ.ID {
+	if qid := strings.TrimSpace(updatedPQ.QuestionID); qid != "" && qid != updatedPQ.ID {
 		cleanupTargets = append(cleanupTargets, qid)
 	}
 
@@ -155,7 +155,7 @@ func syncSpatialRegionsTx(
 	}
 
 	// Remove legacy pool-question-keyed spatial_regions on this paper (M0-B R2 P0-4).
-	if qid := derefTrim(updatedPQ.QuestionID); qid != "" && qid != updatedPQ.ID {
+	if qid := strings.TrimSpace(updatedPQ.QuestionID); qid != "" && qid != updatedPQ.ID {
 		if err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{
 			OwnerID:    paperID,
 			Column2:    []string{qid},
@@ -202,7 +202,7 @@ func syncSpatialRegionsTx(
 	return &srView, &audit, nil
 }
 
-// pruneSiblingPaperSpatialRegionsTx clears stale spatial_regions on sibling paper_questions
+// pruneSiblingPaperSpatialRegionsTx clears stale spatial_regions on sibling paper_items
 // whose crops were replaced or cleared by a shared pool-question update.
 func pruneSiblingPaperSpatialRegionsTx(
 	ctx context.Context,
@@ -218,7 +218,7 @@ func pruneSiblingPaperSpatialRegionsTx(
 			continue
 		}
 		targets := []string{pqRow.ID}
-		if qid := derefTrim(pqRow.QuestionID); qid != "" && qid != pqRow.ID {
+		if qid := strings.TrimSpace(pqRow.QuestionID); qid != "" && qid != pqRow.ID {
 			targets = append(targets, qid)
 		}
 		if err := qtx.DeleteSpatialRegionsOnPaper(ctx, sqlcgen.DeleteSpatialRegionsOnPaperParams{

@@ -1,12 +1,12 @@
 -- name: InsertPaper :one
 INSERT INTO papers (
   id, owner_id, title, subject, source_files, answer_files,
-  page_count, status, progress_text, error, full_latex,
+  page_count, status, progress_text, error,
   prompt_template_id, source_kind, created_at, updated_at
 ) VALUES (
   $1, $2, $3, $4, $5, $6,
-  $7, $8, $9, $10, $11,
-  $12, $13, $14, $15
+  $7, $8, $9, $10,
+  $11, $12, $13, $14
 )
 RETURNING *;
 
@@ -17,14 +17,13 @@ SET
   subject = $3,
   source_kind = $4,
   prompt_template_id = $5,
-  full_latex = $6,
-  updated_at = $7
+  updated_at = $6
 WHERE id = $1
 RETURNING *;
 
--- name: UpdatePaperFullLatex :exec
+-- name: TouchPaperUpdatedAt :exec
 UPDATE papers
-SET full_latex = $2, updated_at = $3
+SET updated_at = $2
 WHERE id = $1;
 
 -- name: UpdatePaperForRun :one
@@ -146,74 +145,13 @@ UPDATE paper_items
 SET order_index = $2, updated_at = $3
 WHERE id = $1;
 
--- name: DeletePaperItemByID :exec
-DELETE FROM paper_items WHERE id = $1;
-
--- name: UpsertPaperQuestion :one
-INSERT INTO paper_questions (
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, embedding, embedding_space, created_at, updated_at
-) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8,
-  $9, $10, $11, $12, $13,
-  $14, $15, $16,
-  $17, $18, $19, $20, $21,
-  $22, $23, $24, $25,
-  $26, NULLIF($27::text, '')::vector, $28, $29, $30
-)
-ON CONFLICT (id) DO UPDATE SET
-  question_id = EXCLUDED.question_id,
-  order_index = EXCLUDED.order_index,
-  no = EXCLUDED.no,
-  kind = EXCLUDED.kind,
-  max_score = EXCLUDED.max_score,
-  stem_latex = EXCLUDED.stem_latex,
-  options_json = EXCLUDED.options_json,
-  structured_options = EXCLUDED.structured_options,
-  option_layout = EXCLUDED.option_layout,
-  parts = EXCLUDED.parts,
-  answer_latex = EXCLUDED.answer_latex,
-  analysis_latex = EXCLUDED.analysis_latex,
-  answer_source = EXCLUDED.answer_source,
-  figure_kind = EXCLUDED.figure_kind,
-  diagram_spec = EXCLUDED.diagram_spec,
-  figure_svg = EXCLUDED.figure_svg,
-  figure_tikz = EXCLUDED.figure_tikz,
-  figure_caption = EXCLUDED.figure_caption,
-  figure_image_key = EXCLUDED.figure_image_key,
-  figure_mode = EXCLUDED.figure_mode,
-  knowledge_points = EXCLUDED.knowledge_points,
-  rubric = EXCLUDED.rubric,
-  normalized_text = EXCLUDED.normalized_text,
-  embedding = CASE
-    WHEN $31::boolean THEN paper_questions.embedding
-    ELSE NULLIF($27::text, '')::vector
-  END,
-  embedding_space = CASE
-    WHEN $31::boolean THEN paper_questions.embedding_space
-    ELSE EXCLUDED.embedding_space
-  END,
-  updated_at = EXCLUDED.updated_at
-RETURNING
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at;
-
--- name: UpdatePaperQuestionOrder :exec
-UPDATE paper_questions
-SET order_index = $2, updated_at = $3
+-- name: TouchPaperItemUpdatedAt :exec
+UPDATE paper_items
+SET updated_at = $2
 WHERE id = $1;
 
--- name: DeletePaperQuestionByID :exec
-DELETE FROM paper_questions WHERE id = $1;
+-- name: DeletePaperItemByID :exec
+DELETE FROM paper_items WHERE id = $1;
 
 -- name: UpdateLinkedMistakeContent :exec
 UPDATE mistakes

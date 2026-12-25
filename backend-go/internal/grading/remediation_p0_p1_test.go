@@ -279,10 +279,15 @@ func TestRemediation_R2P1_StudentMistakePreserveLatestNoLeak(t *testing.T) {
 
 	// Seed formal paper + question with secret analysis.
 	paperID, qID := uuid.NewString(), uuid.NewString()
-	_, _ = env.pool.Exec(ctx, `INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at) VALUES ($1,$2,'P','math','[{"key":"k","mime":"application/pdf","name":"a.pdf","bytes":1}]'::jsonb,'[]'::jsonb,1,'done','','','library',now(),now())`, paperID, tID)
-	_, _ = env.pool.Exec(ctx, `INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, options_json, structured_options, option_layout, parts, answer_latex, analysis_latex, answer_source, figure_kind, figure_mode, knowledge_points, rubric, content_fingerprint, usage_count, normalized_text, embedding_space, created_at, updated_at) VALUES ($1,$2,'verified','math','written',10,'stem','[]'::jsonb,'[]'::jsonb,'auto','[]'::jsonb,'ans','SECRET_ANALYSIS','none','none','auto','[]'::jsonb,'[]'::jsonb,'fp1',1,'stem','',now(),now())`, qID, tID)
-	_, _ = env.pool.Exec(ctx, `INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES ($1,$2,$3,$4,0,'1',10,now(),now())`, qID, paperID, qID, tID)
-	_, _ = env.pool.Exec(ctx, `INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, options_json, structured_options, option_layout, parts, answer_latex, analysis_latex, answer_source, figure_kind, figure_mode, knowledge_points, rubric, normalized_text, embedding_space, created_at, updated_at) VALUES ($1,$2,$3,$4,0,'1','written',10,'stem','[]'::jsonb,'[]'::jsonb,'auto','[]'::jsonb,'ans','SECRET_ANALYSIS','none','none','auto','[]'::jsonb,'[]'::jsonb,'stem','',now(),now())`, qID, paperID, tID, qID)
+	if _, err := env.pool.Exec(ctx, `INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at) VALUES ($1,$2,'P','math','[{"key":"k","mime":"application/pdf","name":"a.pdf","bytes":1}]'::jsonb,'[]'::jsonb,1,'done','','library',now(),now())`, paperID, tID); err != nil {
+		t.Fatalf("seed paper: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, options_json, structured_options, option_layout, parts, answer_latex, analysis_latex, answer_source, figure_kind, figure_mode, knowledge_points, rubric, content_fingerprint, usage_count, normalized_text, embedding_space, created_at, updated_at) VALUES ($1,$2,'verified','math','written',10,'stem','[]'::jsonb,'[]'::jsonb,'auto','[]'::jsonb,'ans','SECRET_ANALYSIS','none','none','auto','[]'::jsonb,'[]'::jsonb,'fp1',1,'stem','',now(),now())`, qID, tID); err != nil {
+		t.Fatalf("seed question: %v", err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES ($1,$2,$3,$4,0,'1',10,now(),now())`, qID, paperID, qID, tID); err != nil {
+		t.Fatalf("seed paper_item: %v", err)
+	}
 
 	classID := uuid.NewString()
 	_, _ = env.pool.Exec(ctx, `INSERT INTO classes (id, owner_id, name, code, created_at) VALUES ($1,$2,'C','222333',now())`, classID, tID)

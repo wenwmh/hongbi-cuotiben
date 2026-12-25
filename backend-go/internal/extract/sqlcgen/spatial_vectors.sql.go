@@ -175,108 +175,12 @@ func (q *Queries) ListDocumentPagesByPaper(ctx context.Context, ownerID string) 
 	return items, nil
 }
 
-const listPaperQuestionsForVectorIndexByPaperID = `-- name: ListPaperQuestionsForVectorIndexByPaperID :many
-SELECT id, owner_id, question_id, stem_latex, normalized_text, embedding_space,
-       (embedding IS NOT NULL) AS has_embedding, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY id COLLATE "C" ASC
-`
-
-type ListPaperQuestionsForVectorIndexByPaperIDRow struct {
-	ID             string
-	OwnerID        string
-	QuestionID     *string
-	StemLatex      string
-	NormalizedText string
-	EmbeddingSpace string
-	HasEmbedding   interface{}
-	UpdatedAt      time.Time
-}
-
-func (q *Queries) ListPaperQuestionsForVectorIndexByPaperID(ctx context.Context, paperID string) ([]ListPaperQuestionsForVectorIndexByPaperIDRow, error) {
-	rows, err := q.db.Query(ctx, listPaperQuestionsForVectorIndexByPaperID, paperID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListPaperQuestionsForVectorIndexByPaperIDRow{}
-	for rows.Next() {
-		var i ListPaperQuestionsForVectorIndexByPaperIDRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.OwnerID,
-			&i.QuestionID,
-			&i.StemLatex,
-			&i.NormalizedText,
-			&i.EmbeddingSpace,
-			&i.HasEmbedding,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPaperQuestionsForVectorIndexByQuestionID = `-- name: ListPaperQuestionsForVectorIndexByQuestionID :many
-SELECT id, owner_id, stem_latex, normalized_text, embedding_space,
-       (embedding IS NOT NULL) AS has_embedding, updated_at
-FROM paper_questions
-WHERE question_id = $1
-ORDER BY id COLLATE "C" ASC
-`
-
-type ListPaperQuestionsForVectorIndexByQuestionIDRow struct {
-	ID             string
-	OwnerID        string
-	StemLatex      string
-	NormalizedText string
-	EmbeddingSpace string
-	HasEmbedding   interface{}
-	UpdatedAt      time.Time
-}
-
-func (q *Queries) ListPaperQuestionsForVectorIndexByQuestionID(ctx context.Context, questionID *string) ([]ListPaperQuestionsForVectorIndexByQuestionIDRow, error) {
-	rows, err := q.db.Query(ctx, listPaperQuestionsForVectorIndexByQuestionID, questionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListPaperQuestionsForVectorIndexByQuestionIDRow{}
-	for rows.Next() {
-		var i ListPaperQuestionsForVectorIndexByQuestionIDRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.OwnerID,
-			&i.StemLatex,
-			&i.NormalizedText,
-			&i.EmbeddingSpace,
-			&i.HasEmbedding,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listQuestionIDsForPaper = `-- name: ListQuestionIDsForPaper :many
-SELECT t.qid
-FROM (
-  SELECT pi.question_id AS qid FROM paper_items pi WHERE pi.paper_id = $1
-  UNION
-  SELECT pq.question_id AS qid FROM paper_questions pq WHERE pq.paper_id = $1 AND pq.question_id IS NOT NULL
-) t
-ORDER BY t.qid COLLATE "C" ASC
+SELECT pi.question_id AS qid
+FROM paper_items pi
+WHERE pi.paper_id = $1
+GROUP BY pi.question_id
+ORDER BY pi.question_id COLLATE "C" ASC
 `
 
 func (q *Queries) ListQuestionIDsForPaper(ctx context.Context, paperID string) ([]string, error) {
@@ -415,21 +319,22 @@ func (q *Queries) SearchSimilarMistakesByVector(ctx context.Context, arg SearchS
 }
 
 const searchSimilarPaperQuestionsByVector = `-- name: SearchSimilarPaperQuestionsByVector :many
-SELECT pq.id, pq.paper_id, p.title AS paper_title, pq.no, pq.stem_latex,
-       pq.normalized_text,
-       (1.0 - (pq.embedding <=> $3::text::vector))::double precision AS vec_sim,
-       similarity(pq.normalized_text, $2)::double precision AS kw_sim
-FROM paper_questions pq
-JOIN papers p ON p.id = pq.paper_id
-WHERE pq.owner_id = $1
+SELECT pi.id, pi.paper_id, p.title AS paper_title, pi.no, q.stem_latex,
+       q.normalized_text,
+       (1.0 - (q.embedding <=> $3::text::vector))::double precision AS vec_sim,
+       similarity(q.normalized_text, $2)::double precision AS kw_sim
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+JOIN papers p ON p.id = pi.paper_id
+WHERE pi.owner_id = $1
   AND (
-    (pq.embedding IS NOT NULL AND pq.embedding_space = $4)
-    OR similarity(pq.normalized_text, $2) > 0.15
+    (q.embedding IS NOT NULL AND q.embedding_space = $4)
+    OR similarity(q.normalized_text, $2) > 0.15
   )
 ORDER BY GREATEST(
-  CASE WHEN pq.embedding IS NOT NULL AND pq.embedding_space = $4
-       THEN (1.0 - (pq.embedding <=> $3::text::vector)) ELSE 0 END,
-  similarity(pq.normalized_text, $2)
+  CASE WHEN q.embedding IS NOT NULL AND q.embedding_space = $4
+       THEN (1.0 - (q.embedding <=> $3::text::vector)) ELSE 0 END,
+  similarity(q.normalized_text, $2)
 ) DESC
 LIMIT $5
 `
@@ -486,40 +391,6 @@ func (q *Queries) SearchSimilarPaperQuestionsByVector(ctx context.Context, arg S
 		return nil, err
 	}
 	return items, nil
-}
-
-const updatePaperQuestionVectorColumns = `-- name: UpdatePaperQuestionVectorColumns :execrows
-UPDATE paper_questions
-SET normalized_text = $2,
-    embedding = NULLIF($3::text, '')::vector,
-    embedding_space = $4,
-    updated_at = $5
-WHERE id = $1
-  AND stem_latex = $6
-`
-
-type UpdatePaperQuestionVectorColumnsParams struct {
-	ID             string
-	NormalizedText string
-	Column3        string
-	EmbeddingSpace string
-	UpdatedAt      time.Time
-	StemLatex      string
-}
-
-func (q *Queries) UpdatePaperQuestionVectorColumns(ctx context.Context, arg UpdatePaperQuestionVectorColumnsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updatePaperQuestionVectorColumns,
-		arg.ID,
-		arg.NormalizedText,
-		arg.Column3,
-		arg.EmbeddingSpace,
-		arg.UpdatedAt,
-		arg.StemLatex,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const updateQuestionVectorColumns = `-- name: UpdateQuestionVectorColumns :execrows

@@ -132,7 +132,7 @@ func matchingSlot(questionID *string, slot *sqlcgen.ListPaperQuestionsLiteByIDsR
 	if slot == nil {
 		return nil
 	}
-	if questionID != nil && *questionID != "" && deref(slot.QuestionID) != *questionID {
+	if questionID != nil && *questionID != "" && slot.QuestionID != *questionID {
 		return nil
 	}
 	return slot

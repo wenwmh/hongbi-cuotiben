@@ -45,32 +45,9 @@ FROM batches
 WHERE id = $1
 `
 
-type GetBatchByIDRow struct {
-	ID                 string
-	OwnerID            string
-	Title              string
-	ClassID            *string
-	PaperID            *string
-	ProviderID         *string
-	ReferenceText      string
-	ReferenceFiles     []byte
-	Instructions       string
-	Published          bool
-	ShowAnswers        bool
-	AiSummary          []byte
-	PromptTemplateID   *string
-	HighRes            bool
-	SolveBeforeGrade   bool
-	DraftStandard      []byte
-	RecheckMode        string
-	RequestID          *string
-	RequestFingerprint *string
-	CreatedAt          time.Time
-}
-
-func (q *Queries) GetBatchByID(ctx context.Context, id string) (GetBatchByIDRow, error) {
+func (q *Queries) GetBatchByID(ctx context.Context, id string) (Batch, error) {
 	row := q.db.QueryRow(ctx, getBatchByID, id)
-	var i GetBatchByIDRow
+	var i Batch
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,
@@ -186,32 +163,14 @@ func (q *Queries) GetMistakeByID(ctx context.Context, id string) (GetMistakeByID
 
 const getPaperByID = `-- name: GetPaperByID :one
 SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status,
-       progress_text, error, full_latex, prompt_template_id, source_kind, created_at, updated_at
+       progress_text, error, prompt_template_id, source_kind, created_at, updated_at
 FROM papers
 WHERE id = $1
 `
 
-type GetPaperByIDRow struct {
-	ID               string
-	OwnerID          string
-	Title            string
-	Subject          string
-	SourceFiles      []byte
-	AnswerFiles      []byte
-	PageCount        int32
-	Status           string
-	ProgressText     string
-	Error            *string
-	FullLatex        string
-	PromptTemplateID *string
-	SourceKind       string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-}
-
-func (q *Queries) GetPaperByID(ctx context.Context, id string) (GetPaperByIDRow, error) {
+func (q *Queries) GetPaperByID(ctx context.Context, id string) (Paper, error) {
 	row := q.db.QueryRow(ctx, getPaperByID, id)
-	var i GetPaperByIDRow
+	var i Paper
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,
@@ -223,7 +182,6 @@ func (q *Queries) GetPaperByID(ctx context.Context, id string) (GetPaperByIDRow,
 		&i.Status,
 		&i.ProgressText,
 		&i.Error,
-		&i.FullLatex,
 		&i.PromptTemplateID,
 		&i.SourceKind,
 		&i.CreatedAt,
@@ -259,20 +217,25 @@ func (q *Queries) GetPaperItemByID(ctx context.Context, id string) (PaperItem, e
 }
 
 const getPaperQuestionByID = `-- name: GetPaperQuestionByID :one
-SELECT id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex,
-       options_json, structured_options, option_layout, parts, answer_latex, analysis_latex,
-       answer_source, figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-       figure_image_key, figure_mode, knowledge_points, rubric, normalized_text,
-       (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE id = $1
+SELECT pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.stem_latex,
+       q.options_json, q.structured_options, q.option_layout,
+       hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+       q.answer_latex, q.analysis_latex,
+       q.answer_source, q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+       q.figure_image_key, q.figure_mode, q.knowledge_points,
+       COALESCE(pi.rubric_override, q.rubric) AS rubric, q.normalized_text,
+       (q.embedding IS NOT NULL)::boolean AS has_embedding, q.embedding_space,
+       pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1
 `
 
 type GetPaperQuestionByIDRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -482,42 +445,9 @@ FROM question_results
 WHERE id = $1
 `
 
-type GetQuestionResultByIDRow struct {
-	ID                   string
-	SubmissionID         string
-	PaperQuestionID      *string
-	QuestionID           *string
-	PaperItemID          *string
-	OrderIndex           int32
-	QuestionNo           string
-	Page                 int32
-	Pages                []byte
-	AnchorY              *float64
-	Verdict              string
-	Score                *float64
-	MaxScore             float64
-	Status               string
-	StudentAnswerLatex   string
-	SelectedOption       *string
-	AnswerRegions        []byte
-	AnswerSliceKey       *string
-	PartResults          []byte
-	Comment              string
-	WrongExcerptLatex    *string
-	StudentSteps         []byte
-	StepScores           []byte
-	StepScoresOverridden bool
-	ErrorTag             *string
-	TeacherOverridden    bool
-	AiMeta               []byte
-	RegradeOptions       []byte
-	Recheck              []byte
-	UpdatedAt            time.Time
-}
-
-func (q *Queries) GetQuestionResultByID(ctx context.Context, id string) (GetQuestionResultByIDRow, error) {
+func (q *Queries) GetQuestionResultByID(ctx context.Context, id string) (QuestionResult, error) {
 	row := q.db.QueryRow(ctx, getQuestionResultByID, id)
-	var i GetQuestionResultByIDRow
+	var i QuestionResult
 	err := row.Scan(
 		&i.ID,
 		&i.SubmissionID,
@@ -562,35 +492,9 @@ FROM submissions
 WHERE id = $1
 `
 
-type GetSubmissionByIDRow struct {
-	ID                 string
-	BatchID            string
-	StudentID          *string
-	Label              string
-	SourceFiles        []byte
-	PageCount          int32
-	Status             string
-	ProgressText       string
-	Error              *string
-	TotalScore         *float64
-	MaxScore           *float64
-	NeedsReviewCount   int32
-	ExportKey          *string
-	ExportDetailedKey  *string
-	RequestID          *string
-	RequestFingerprint *string
-	ProcessingToken    *string
-	GradingRunID       *string
-	RenderedPageSetID  *string
-	SourceRevision     *string
-	AnswerSheetWarning *string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-}
-
-func (q *Queries) GetSubmissionByID(ctx context.Context, id string) (GetSubmissionByIDRow, error) {
+func (q *Queries) GetSubmissionByID(ctx context.Context, id string) (Submission, error) {
 	row := q.db.QueryRow(ctx, getSubmissionByID, id)
-	var i GetSubmissionByIDRow
+	var i Submission
 	err := row.Scan(
 		&i.ID,
 		&i.BatchID,
@@ -665,7 +569,6 @@ func (q *Queries) IsAnswerSliceKeyReferenced(ctx context.Context, answerSliceKey
 const isFigureKeyReferenced = `-- name: IsFigureKeyReferenced :one
 SELECT (
   EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
-  OR EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
   OR EXISTS (
@@ -673,12 +576,6 @@ SELECT (
     WHERE q.structured_options @> $2::jsonb
        OR q.parts @> $2::jsonb
        OR q.parts @> $3::jsonb
-  )
-  OR EXISTS (
-    SELECT 1 FROM paper_questions pq
-    WHERE pq.structured_options @> $2::jsonb
-       OR pq.parts @> $2::jsonb
-       OR pq.parts @> $3::jsonb
   )
 )::boolean AS referenced
 `
@@ -1126,21 +1023,26 @@ func (q *Queries) ListMistakesByOwnerAndResultIDs(ctx context.Context, arg ListM
 }
 
 const listPaperQuestionsByPaperID = `-- name: ListPaperQuestionsByPaperID :many
-SELECT id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex,
-       options_json, structured_options, option_layout, parts, answer_latex, analysis_latex,
-       answer_source, figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-       figure_image_key, figure_mode, knowledge_points, rubric, normalized_text,
-       (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space, created_at, updated_at
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, id COLLATE "C" ASC
+SELECT pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.stem_latex,
+       q.options_json, q.structured_options, q.option_layout,
+       hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+       q.answer_latex, q.analysis_latex,
+       q.answer_source, q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+       q.figure_image_key, q.figure_mode, q.knowledge_points,
+       COALESCE(pi.rubric_override, q.rubric) AS rubric, q.normalized_text,
+       (q.embedding IS NOT NULL)::boolean AS has_embedding, q.embedding_space,
+       pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = $1
+ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC
 `
 
 type ListPaperQuestionsByPaperIDRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	OrderIndex        int32
 	No                string
 	Kind              string
@@ -1270,48 +1172,15 @@ FROM question_results
 WHERE id = ANY($1::text[])
 `
 
-type ListQuestionResultsByIDsRow struct {
-	ID                   string
-	SubmissionID         string
-	PaperQuestionID      *string
-	QuestionID           *string
-	PaperItemID          *string
-	OrderIndex           int32
-	QuestionNo           string
-	Page                 int32
-	Pages                []byte
-	AnchorY              *float64
-	Verdict              string
-	Score                *float64
-	MaxScore             float64
-	Status               string
-	StudentAnswerLatex   string
-	SelectedOption       *string
-	AnswerRegions        []byte
-	AnswerSliceKey       *string
-	PartResults          []byte
-	Comment              string
-	WrongExcerptLatex    *string
-	StudentSteps         []byte
-	StepScores           []byte
-	StepScoresOverridden bool
-	ErrorTag             *string
-	TeacherOverridden    bool
-	AiMeta               []byte
-	RegradeOptions       []byte
-	Recheck              []byte
-	UpdatedAt            time.Time
-}
-
-func (q *Queries) ListQuestionResultsByIDs(ctx context.Context, dollar_1 []string) ([]ListQuestionResultsByIDsRow, error) {
+func (q *Queries) ListQuestionResultsByIDs(ctx context.Context, dollar_1 []string) ([]QuestionResult, error) {
 	rows, err := q.db.Query(ctx, listQuestionResultsByIDs, dollar_1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListQuestionResultsByIDsRow{}
+	items := []QuestionResult{}
 	for rows.Next() {
-		var i ListQuestionResultsByIDsRow
+		var i QuestionResult
 		if err := rows.Scan(
 			&i.ID,
 			&i.SubmissionID,
@@ -1365,48 +1234,15 @@ WHERE submission_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC
 `
 
-type ListQuestionResultsBySubmissionIDRow struct {
-	ID                   string
-	SubmissionID         string
-	PaperQuestionID      *string
-	QuestionID           *string
-	PaperItemID          *string
-	OrderIndex           int32
-	QuestionNo           string
-	Page                 int32
-	Pages                []byte
-	AnchorY              *float64
-	Verdict              string
-	Score                *float64
-	MaxScore             float64
-	Status               string
-	StudentAnswerLatex   string
-	SelectedOption       *string
-	AnswerRegions        []byte
-	AnswerSliceKey       *string
-	PartResults          []byte
-	Comment              string
-	WrongExcerptLatex    *string
-	StudentSteps         []byte
-	StepScores           []byte
-	StepScoresOverridden bool
-	ErrorTag             *string
-	TeacherOverridden    bool
-	AiMeta               []byte
-	RegradeOptions       []byte
-	Recheck              []byte
-	UpdatedAt            time.Time
-}
-
-func (q *Queries) ListQuestionResultsBySubmissionID(ctx context.Context, submissionID string) ([]ListQuestionResultsBySubmissionIDRow, error) {
+func (q *Queries) ListQuestionResultsBySubmissionID(ctx context.Context, submissionID string) ([]QuestionResult, error) {
 	rows, err := q.db.Query(ctx, listQuestionResultsBySubmissionID, submissionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListQuestionResultsBySubmissionIDRow{}
+	items := []QuestionResult{}
 	for rows.Next() {
-		var i ListQuestionResultsBySubmissionIDRow
+		var i QuestionResult
 		if err := rows.Scan(
 			&i.ID,
 			&i.SubmissionID,
@@ -1667,32 +1503,9 @@ WHERE id = $1
 FOR UPDATE
 `
 
-type LockBatchByIDRow struct {
-	ID                 string
-	OwnerID            string
-	Title              string
-	ClassID            *string
-	PaperID            *string
-	ProviderID         *string
-	ReferenceText      string
-	ReferenceFiles     []byte
-	Instructions       string
-	Published          bool
-	ShowAnswers        bool
-	AiSummary          []byte
-	PromptTemplateID   *string
-	HighRes            bool
-	SolveBeforeGrade   bool
-	DraftStandard      []byte
-	RecheckMode        string
-	RequestID          *string
-	RequestFingerprint *string
-	CreatedAt          time.Time
-}
-
-func (q *Queries) LockBatchByID(ctx context.Context, id string) (LockBatchByIDRow, error) {
+func (q *Queries) LockBatchByID(ctx context.Context, id string) (Batch, error) {
 	row := q.db.QueryRow(ctx, lockBatchByID, id)
-	var i LockBatchByIDRow
+	var i Batch
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,
@@ -1790,33 +1603,15 @@ func (q *Queries) LockMistakeByID(ctx context.Context, id string) (LockMistakeBy
 
 const lockPaperByID = `-- name: LockPaperByID :one
 SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status,
-       progress_text, error, full_latex, prompt_template_id, source_kind, created_at, updated_at
+       progress_text, error, prompt_template_id, source_kind, created_at, updated_at
 FROM papers
 WHERE id = $1
 FOR UPDATE
 `
 
-type LockPaperByIDRow struct {
-	ID               string
-	OwnerID          string
-	Title            string
-	Subject          string
-	SourceFiles      []byte
-	AnswerFiles      []byte
-	PageCount        int32
-	Status           string
-	ProgressText     string
-	Error            *string
-	FullLatex        string
-	PromptTemplateID *string
-	SourceKind       string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-}
-
-func (q *Queries) LockPaperByID(ctx context.Context, id string) (LockPaperByIDRow, error) {
+func (q *Queries) LockPaperByID(ctx context.Context, id string) (Paper, error) {
 	row := q.db.QueryRow(ctx, lockPaperByID, id)
-	var i LockPaperByIDRow
+	var i Paper
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,
@@ -1828,7 +1623,6 @@ func (q *Queries) LockPaperByID(ctx context.Context, id string) (LockPaperByIDRo
 		&i.Status,
 		&i.ProgressText,
 		&i.Error,
-		&i.FullLatex,
 		&i.PromptTemplateID,
 		&i.SourceKind,
 		&i.CreatedAt,
@@ -1933,42 +1727,9 @@ WHERE id = $1
 FOR UPDATE
 `
 
-type LockQuestionResultByIDRow struct {
-	ID                   string
-	SubmissionID         string
-	PaperQuestionID      *string
-	QuestionID           *string
-	PaperItemID          *string
-	OrderIndex           int32
-	QuestionNo           string
-	Page                 int32
-	Pages                []byte
-	AnchorY              *float64
-	Verdict              string
-	Score                *float64
-	MaxScore             float64
-	Status               string
-	StudentAnswerLatex   string
-	SelectedOption       *string
-	AnswerRegions        []byte
-	AnswerSliceKey       *string
-	PartResults          []byte
-	Comment              string
-	WrongExcerptLatex    *string
-	StudentSteps         []byte
-	StepScores           []byte
-	StepScoresOverridden bool
-	ErrorTag             *string
-	TeacherOverridden    bool
-	AiMeta               []byte
-	RegradeOptions       []byte
-	Recheck              []byte
-	UpdatedAt            time.Time
-}
-
-func (q *Queries) LockQuestionResultByID(ctx context.Context, id string) (LockQuestionResultByIDRow, error) {
+func (q *Queries) LockQuestionResultByID(ctx context.Context, id string) (QuestionResult, error) {
 	row := q.db.QueryRow(ctx, lockQuestionResultByID, id)
-	var i LockQuestionResultByIDRow
+	var i QuestionResult
 	err := row.Scan(
 		&i.ID,
 		&i.SubmissionID,
@@ -2016,48 +1777,15 @@ ORDER BY id COLLATE "C" ASC
 FOR UPDATE
 `
 
-type LockQuestionResultsBySubmissionIDRow struct {
-	ID                   string
-	SubmissionID         string
-	PaperQuestionID      *string
-	QuestionID           *string
-	PaperItemID          *string
-	OrderIndex           int32
-	QuestionNo           string
-	Page                 int32
-	Pages                []byte
-	AnchorY              *float64
-	Verdict              string
-	Score                *float64
-	MaxScore             float64
-	Status               string
-	StudentAnswerLatex   string
-	SelectedOption       *string
-	AnswerRegions        []byte
-	AnswerSliceKey       *string
-	PartResults          []byte
-	Comment              string
-	WrongExcerptLatex    *string
-	StudentSteps         []byte
-	StepScores           []byte
-	StepScoresOverridden bool
-	ErrorTag             *string
-	TeacherOverridden    bool
-	AiMeta               []byte
-	RegradeOptions       []byte
-	Recheck              []byte
-	UpdatedAt            time.Time
-}
-
-func (q *Queries) LockQuestionResultsBySubmissionID(ctx context.Context, submissionID string) ([]LockQuestionResultsBySubmissionIDRow, error) {
+func (q *Queries) LockQuestionResultsBySubmissionID(ctx context.Context, submissionID string) ([]QuestionResult, error) {
 	rows, err := q.db.Query(ctx, lockQuestionResultsBySubmissionID, submissionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []LockQuestionResultsBySubmissionIDRow{}
+	items := []QuestionResult{}
 	for rows.Next() {
-		var i LockQuestionResultsBySubmissionIDRow
+		var i QuestionResult
 		if err := rows.Scan(
 			&i.ID,
 			&i.SubmissionID,
@@ -2110,35 +1838,9 @@ WHERE id = $1
 FOR UPDATE
 `
 
-type LockSubmissionByIDRow struct {
-	ID                 string
-	BatchID            string
-	StudentID          *string
-	Label              string
-	SourceFiles        []byte
-	PageCount          int32
-	Status             string
-	ProgressText       string
-	Error              *string
-	TotalScore         *float64
-	MaxScore           *float64
-	NeedsReviewCount   int32
-	ExportKey          *string
-	ExportDetailedKey  *string
-	RequestID          *string
-	RequestFingerprint *string
-	ProcessingToken    *string
-	GradingRunID       *string
-	RenderedPageSetID  *string
-	SourceRevision     *string
-	AnswerSheetWarning *string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-}
-
-func (q *Queries) LockSubmissionByID(ctx context.Context, id string) (LockSubmissionByIDRow, error) {
+func (q *Queries) LockSubmissionByID(ctx context.Context, id string) (Submission, error) {
 	row := q.db.QueryRow(ctx, lockSubmissionByID, id)
-	var i LockSubmissionByIDRow
+	var i Submission
 	err := row.Scan(
 		&i.ID,
 		&i.BatchID,

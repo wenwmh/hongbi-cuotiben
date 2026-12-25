@@ -44,10 +44,10 @@ func TestXeLaTeXEndToEndPaperAndWorksheetCompilationGate(t *testing.T) {
 	f.putAsset("papers/p1/opt_c.webp", makeWebPBytes(t, 80, 60, color.RGBA{60, 150, 60, 255}))
 	f.putAsset("papers/p1/part2_fig.webp", makeWebPBytes(t, 100, 70, color.RGBA{120, 40, 180, 255}))
 
-	// Seed paper + SSOT questions + paper_items (no paper_questions needed for SSOT!)
+	// Seed paper + SSOT questions + paper_items
 	_, err := f.pg.Pool.Exec(ctx, `
-		INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at)
-		VALUES ('p1', 't1', '2026春季数学期中全要素测试卷', '数学', '[]'::jsonb, '[]'::jsonb, 2, 'done', '', 'STALE_FULL_LATEX_SHOULD_NOT_BE_USED', 'library', $1, $1)
+		INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at)
+		VALUES ('p1', 't1', '2026春季数学期中全要素测试卷', '数学', '[]'::jsonb, '[]'::jsonb, 2, 'done', '', 'library', $1, $1)
 	`, now)
 	if err != nil {
 		t.Fatalf("insert paper: %v", err)

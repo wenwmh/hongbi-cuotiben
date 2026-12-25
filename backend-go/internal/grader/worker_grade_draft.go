@@ -15,7 +15,7 @@ import (
 )
 
 func ensureAutoDraftPaperTx(
-	ctx context.Context, q *sqlcgen.Queries, b sqlcgen.LockBatchByIDRow, lockedPaper *sqlcgen.LockPaperByIDRow,
+	ctx context.Context, q *sqlcgen.Queries, b sqlcgen.Batch, lockedPaper *sqlcgen.Paper,
 	rows []GradedQuestion, hasAnswerSheetNotice, autoLocalEmbed bool,
 ) (map[string]sqlcgen.ListPaperQuestionsByPaperIDRow, error) {
 	stamp := NextMonotonicTime()
@@ -56,8 +56,8 @@ func ensureAutoDraftPaperTx(
 		if existingPQ, exists := pqByNorm[key]; exists {
 			dq := draftByNorm[key]
 			rawStem := strings.TrimSpace(firstNonEmpty(dq.StemLatex, derefStr(row.WrongExcerptLatex)))
-			if !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 && existingPQ.QuestionID != nil && *existingPQ.QuestionID != "" {
-				if poolQ, qerr := q.GetQuestionByID(ctx, *existingPQ.QuestionID); qerr == nil && poolQ.PoolStatus == "incomplete" {
+			if !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 && existingPQ.QuestionID != "" {
+				if poolQ, qerr := q.GetQuestionByID(ctx, existingPQ.QuestionID); qerr == nil && poolQ.PoolStatus == "incomplete" {
 					normText := agent.NormalizeLatexForSearch(rawStem, nil)
 					fp := figures.ComputeQuestionFingerprint(poolQ.Kind, rawStem, nil, nil, nil)
 					vecLit, embSpace := "", ""
@@ -71,9 +71,8 @@ func ensureAutoDraftPaperTx(
 					}); err != nil {
 						return nil, err
 					}
-					if err := q.UpgradePaperQuestionStem(ctx, sqlcgen.UpgradePaperQuestionStemParams{
-						ID: existingPQ.ID, StemLatex: rawStem, NormalizedText: normText,
-						Column4: vecLit, EmbeddingSpace: embSpace, UpdatedAt: NextMonotonicTime(existingPQ.UpdatedAt),
+					if err := q.TouchPaperItemUpdatedAt(ctx, sqlcgen.TouchPaperItemUpdatedAtParams{
+						ID: existingPQ.ID, UpdatedAt: NextMonotonicTime(existingPQ.UpdatedAt),
 					}); err != nil {
 						return nil, err
 					}
@@ -133,17 +132,9 @@ func ensureAutoDraftPaperTx(
 		}); err != nil {
 			return nil, err
 		}
-		if err := q.InsertPaperQuestion(ctx, sqlcgen.InsertPaperQuestionParams{
-			ID: slotID, PaperID: draftPaperID, OwnerID: b.OwnerID, QuestionID: &slotID,
-			OrderIndex: nextOrder, No: row.QuestionNo, Kind: kind, MaxScore: maxSc,
-			StemLatex: stemLatex, AnswerLatex: ansLatex, AnalysisLatex: anaLatex, AnswerSource: ansSrc,
-			Rubric: rubricBytes, NormalizedText: normText, Column15: vecLit, EmbeddingSpace: embSpace, CreatedAt: stamp,
-		}); err != nil {
-			return nil, err
-		}
 		nextOrder++
 		pqByNorm[key] = sqlcgen.ListPaperQuestionsByPaperIDRow{
-			ID: slotID, PaperID: draftPaperID, OwnerID: b.OwnerID, QuestionID: &slotID,
+			ID: slotID, PaperID: draftPaperID, OwnerID: b.OwnerID, QuestionID: slotID,
 			No: row.QuestionNo, Kind: kind, MaxScore: maxSc, StemLatex: stemLatex,
 			AnswerLatex: ansLatex, AnalysisLatex: anaLatex, FigureMode: "auto",
 		}
@@ -151,7 +142,7 @@ func ensureAutoDraftPaperTx(
 	return pqByNorm, nil
 }
 
-func loadBatchStandards(ctx context.Context, q *sqlcgen.Queries, batch sqlcgen.GetBatchByIDRow, hasFormal bool) ([]StandardItem, error) {
+func loadBatchStandards(ctx context.Context, q *sqlcgen.Queries, batch sqlcgen.Batch, hasFormal bool) ([]StandardItem, error) {
 	var pqs []sqlcgen.ListPaperQuestionsByPaperIDRow
 	if hasFormal && batch.PaperID != nil {
 		var err error

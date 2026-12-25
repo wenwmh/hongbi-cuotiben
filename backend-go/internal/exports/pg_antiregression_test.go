@@ -168,8 +168,6 @@ func TestSSOTPriorityEmptyRubricOverrideTeacherMistakeEditsAndBudgets(t *testing
 		('q_ss1', 't_ss', 'verified', 'written', 10, '母题题干1', '[]'::jsonb, 'auto', $1::jsonb, '母题答案', '母题解析', 'illustration', 'ssot/q_new.png', 'image', $2::jsonb, $3, $3),
 		('q_ss2', 't_ss', 'verified', 'choice',  5,  '图内选项题', $4::jsonb, 'in_stem_figure', $5::jsonb, 'A', '', 'illustration', 'ssot/q_new.png', 'image', '[]'::jsonb, $3, $3)`,
 		string(partsNoSlice), string(rubricJSON), now, string(residualOpts), string(partsBadTikZ))
-	f.mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, figure_image_key, created_at, updated_at)
-		VALUES ('pi_ss1', 'p_ss', 't_ss', 'q_ss1', 0, '1', 'written', 10, '旧镜像题干', 'ssot/pq_stale.png', $1, $1)`, now)
 	f.mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, rubric_override, created_at, updated_at) VALUES
 		('pi_ss1', 'p_ss', 'q_ss1', 't_ss', 0, '1', 10, '[]'::jsonb, $1, $1),
 		('pi_ss2', 'p_ss', 'q_ss2', 't_ss', 1, '2', 5,  NULL,        $1, $1)`, now)

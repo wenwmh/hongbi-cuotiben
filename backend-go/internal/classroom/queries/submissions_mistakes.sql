@@ -25,22 +25,28 @@ WHERE paper_id = $1;
 
 -- name: ListPaperQuestionsLiteByPaper :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source, figure_kind, figure_svg,
-  figure_image_key, figure_mode, knowledge_points, rubric, normalized_text
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, id COLLATE "C" ASC;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
+  q.figure_image_key, q.figure_mode, q.knowledge_points, COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.paper_id = $1
+ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC;
 
 -- name: ListPaperQuestionsLiteByIDs :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source, figure_kind, figure_svg,
-  figure_image_key, figure_mode, knowledge_points, rubric, normalized_text
-FROM paper_questions
-WHERE id = ANY($1::text[]);
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
+  q.figure_image_key, q.figure_mode, q.knowledge_points, COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = ANY($1::text[]);
 
 -- name: ListPoolQuestionsLiteByIDs :many
 SELECT
@@ -277,7 +283,7 @@ SELECT EXISTS (
 
 -- name: PaperQuestionExistsByID :one
 SELECT EXISTS (
-  SELECT 1 FROM paper_questions WHERE id = $1
+  SELECT 1 FROM paper_items WHERE id = $1
 )::boolean;
 
 -- name: ListMistakesLiteByOwnerAndQuestionIDs :many
@@ -353,21 +359,17 @@ WHERE id = $1;
 
 -- name: CountFigureKeyReferences :one
 SELECT (
-  (SELECT count(*) FROM questions q WHERE q.figure_image_key = sqlc.arg(fig_key)::text
-    OR EXISTS (SELECT 1 FROM jsonb_array_elements(q.structured_options) o WHERE o->>'figureImageKey' = sqlc.arg(fig_key)::text)
+  CASE WHEN (
+    EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = sqlc.arg(fig_key)::text)
     OR EXISTS (
-      SELECT 1 FROM jsonb_array_elements(q.parts) p
-      WHERE p->>'figureImageKey' = sqlc.arg(fig_key)::text
-         OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p->'structuredOptions', '[]'::jsonb)) po WHERE po->>'figureImageKey' = sqlc.arg(fig_key)::text)
+      SELECT 1 FROM questions q
+      WHERE (jsonb_typeof(q.structured_options) = 'array' AND q.structured_options @> jsonb_build_array(jsonb_build_object('figureImageKey', sqlc.arg(fig_key)::text)))
+         OR (jsonb_typeof(q.parts) = 'array' AND (
+           q.parts @> jsonb_build_array(jsonb_build_object('figureImageKey', sqlc.arg(fig_key)::text))
+           OR q.parts @> jsonb_build_array(jsonb_build_object('structuredOptions', jsonb_build_array(jsonb_build_object('figureImageKey', sqlc.arg(fig_key)::text))))
+         ))
     )
-  ) +
-  (SELECT count(*) FROM paper_questions pq WHERE pq.figure_image_key = sqlc.arg(fig_key)::text
-    OR EXISTS (SELECT 1 FROM jsonb_array_elements(pq.structured_options) o WHERE o->>'figureImageKey' = sqlc.arg(fig_key)::text)
-    OR EXISTS (
-      SELECT 1 FROM jsonb_array_elements(pq.parts) p
-      WHERE p->>'figureImageKey' = sqlc.arg(fig_key)::text
-         OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p->'structuredOptions', '[]'::jsonb)) po WHERE po->>'figureImageKey' = sqlc.arg(fig_key)::text)
-    )
-  ) +
-  (SELECT count(*) FROM mistakes m WHERE m.figure_image_key = sqlc.arg(fig_key)::text)
+    OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = sqlc.arg(fig_key)::text)
+    OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = sqlc.arg(fig_key)::text)
+  ) THEN 1 ELSE 0 END
 )::bigint;

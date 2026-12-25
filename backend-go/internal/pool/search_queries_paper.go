@@ -10,13 +10,14 @@ import (
 )
 
 const paperQuestionSelectLite = `
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-  created_at, updated_at`
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points, COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, (q.embedding IS NOT NULL)::boolean AS has_embedding, q.embedding_space,
+  pi.created_at, GREATEST(pi.updated_at, q.updated_at) AS updated_at`
 
 func scanPaperQuestionRow(rows pgx.Rows, extraDst ...any) (PaperQuestionView, error) {
 	var (
@@ -59,16 +60,16 @@ func (s *Service) queryPaperQuestionKeywordScored(ctx context.Context, ownerID, 
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
-	clauses := []string{"owner_id = " + add(ownerID)}
+	clauses := []string{"pi.owner_id = " + add(ownerID)}
 	if paperID != "" {
-		clauses = append(clauses, "paper_id = "+add(paperID))
+		clauses = append(clauses, "pi.paper_id = "+add(paperID))
 	}
-	matchExpr, scoreExpr := buildKeywordSQL("normalized_text", cleaned, add)
+	matchExpr, scoreExpr := buildKeywordSQL("q.normalized_text", cleaned, add)
 	clauses = append(clauses, matchExpr)
 	limitParam := add(limit)
 
 	sql := fmt.Sprintf(
-		`SELECT %s, (%s) AS _score FROM paper_questions WHERE %s ORDER BY _score DESC, id COLLATE "C" ASC LIMIT %s`,
+		`SELECT %s, (%s) AS _score FROM paper_items pi JOIN questions q ON q.id = pi.question_id WHERE %s ORDER BY _score DESC, pi.id COLLATE "C" ASC LIMIT %s`,
 		paperQuestionSelectLite, scoreExpr, strings.Join(clauses, " AND "), limitParam,
 	)
 	rows, err := s.pool.Query(ctx, sql, args...)
@@ -103,18 +104,18 @@ func (s *Service) queryPaperQuestionNearestScored(ctx context.Context, ownerID, 
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
-	clauses := []string{"owner_id = " + add(ownerID), "embedding IS NOT NULL"}
+	clauses := []string{"pi.owner_id = " + add(ownerID), "q.embedding IS NOT NULL"}
 	if paperID != "" {
-		clauses = append(clauses, "paper_id = "+add(paperID))
+		clauses = append(clauses, "pi.paper_id = "+add(paperID))
 	}
 	if space != "" {
-		clauses = append(clauses, "embedding_space = "+add(space))
+		clauses = append(clauses, "q.embedding_space = "+add(space))
 	}
 	vecParam := add(vecLit)
 	limitParam := add(limit)
 
 	sql := fmt.Sprintf(
-		`SELECT %s, (1 - (embedding <=> %s::vector)) AS _sim FROM paper_questions WHERE %s ORDER BY embedding <=> %s::vector, id COLLATE "C" ASC LIMIT %s`,
+		`SELECT %s, (1 - (q.embedding <=> %s::vector)) AS _sim FROM paper_items pi JOIN questions q ON q.id = pi.question_id WHERE %s ORDER BY q.embedding <=> %s::vector, pi.id COLLATE "C" ASC LIMIT %s`,
 		paperQuestionSelectLite, vecParam, strings.Join(clauses, " AND "), vecParam, limitParam,
 	)
 	rows, err := s.pool.Query(ctx, sql, args...)
@@ -145,13 +146,13 @@ func (s *Service) queryPaperQuestionsRecent(ctx context.Context, ownerID, paperI
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
-	clauses := []string{"owner_id = " + add(ownerID)}
+	clauses := []string{"pi.owner_id = " + add(ownerID)}
 	if paperID != "" {
-		clauses = append(clauses, "paper_id = "+add(paperID))
+		clauses = append(clauses, "pi.paper_id = "+add(paperID))
 	}
 	limitParam := add(limit)
 	sql := fmt.Sprintf(
-		`SELECT %s FROM paper_questions WHERE %s ORDER BY updated_at DESC, id COLLATE "C" ASC LIMIT %s`,
+		`SELECT %s FROM paper_items pi JOIN questions q ON q.id = pi.question_id WHERE %s ORDER BY GREATEST(pi.updated_at, q.updated_at) DESC, pi.id COLLATE "C" ASC LIMIT %s`,
 		paperQuestionSelectLite, strings.Join(clauses, " AND "), limitParam,
 	)
 	rows, err := s.pool.Query(ctx, sql, args...)

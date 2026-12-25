@@ -90,7 +90,7 @@ func FailRegradeTx(ctx context.Context, pool *pgxpool.Pool, store storage.Store,
 	return nil
 }
 
-func canRegradeRow(ctx context.Context, q *sqlcgen.Queries, paperID *string, row sqlcgen.GetQuestionResultByIDRow) bool {
+func canRegradeRow(ctx context.Context, q *sqlcgen.Queries, paperID *string, row sqlcgen.QuestionResult) bool {
 	effQID := derefStr(row.QuestionID)
 	if effQID == "" {
 		if hist, err := q.ListHistoricalMistakeQIDsByResultIDs(ctx, sqlcgen.ListHistoricalMistakeQIDsByResultIDsParams{
@@ -118,7 +118,7 @@ func canRegradeRow(ctx context.Context, q *sqlcgen.Queries, paperID *string, row
 	slotID := firstNonEmpty(derefStr(row.PaperQuestionID), derefStr(row.PaperItemID))
 	for _, s := range slots {
 		if NormalizeQuestionNo(s.No) == targetNorm {
-			return derefStr(s.QuestionID) == effQID && (slotID == "" || s.ID == slotID)
+			return s.QuestionID == effQID && (slotID == "" || s.ID == slotID)
 		}
 	}
 	return false

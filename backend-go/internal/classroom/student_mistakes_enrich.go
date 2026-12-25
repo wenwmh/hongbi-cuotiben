@@ -32,7 +32,7 @@ WITH base AS (
     qr.answer_slice_key, qr.updated_at AS qr_updated_at,
     COALESCE(
       qr.id IS NOT NULL
-      AND (qr.answer_slice_key IS NOT NULL OR jsonb_array_length(qr.answer_regions) > 0 OR qr.anchor_y IS NOT NULL),
+      AND (qr.answer_slice_key IS NOT NULL OR (CASE WHEN jsonb_typeof(qr.answer_regions) = 'array' THEN jsonb_array_length(qr.answer_regions) ELSE 0 END) > 0 OR qr.anchor_y IS NOT NULL),
       false
     ) AS has_slice_evidence,
     CASE
@@ -57,7 +57,7 @@ WITH base AS (
     b.draft_standard AS batch_draft_standard,
     COALESCE(
       b.id IS NOT NULL AND b.paper_id IS NOT NULL
-      AND NOT COALESCE(p.id IS NOT NULL AND p.source_kind = 'draft' AND jsonb_array_length(p.source_files) = 0, false),
+      AND NOT COALESCE(p.id IS NOT NULL AND p.source_kind = 'draft' AND (CASE WHEN jsonb_typeof(p.source_files) = 'array' THEN jsonb_array_length(p.source_files) ELSE 0 END) = 0, false),
       false
     ) AS batch_has_formal_paper,
     a.id AS asgn_id, a.title AS asgn_title,
@@ -83,14 +83,17 @@ WITH base AS (
   SELECT
     base.*,
     COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id) AS slot_lookup_id,
-    COALESCE(pq.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pq.owner_id = base.batch_owner_id, false) AS slot_valid,
-    pq.id AS pq_id, pq.question_id AS pq_qid, pq.stem_latex AS pq_stem, pq.analysis_latex AS pq_analysis,
-    pq.figure_svg AS pq_fig_svg, pq.figure_image_key AS pq_fig_key, pq.figure_mode AS pq_fig_mode,
-    pq.parts AS pq_parts, pq.options_json AS pq_options_json, pq.structured_options AS pq_structured_options,
-    pq.option_layout AS pq_option_layout, pq.figure_kind AS pq_figure_kind, pq.answer_source AS pq_answer_source
+    COALESCE(pi.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pi.owner_id = base.batch_owner_id, false) AS slot_valid,
+    pi.id AS pq_id, pi.question_id AS pq_qid, pq_q.stem_latex AS pq_stem, pq_q.analysis_latex AS pq_analysis,
+    pq_q.figure_svg AS pq_fig_svg, pq_q.figure_image_key AS pq_fig_key, pq_q.figure_mode AS pq_fig_mode,
+    hongbi_apply_part_scores_override(pq_q.parts, pi.part_scores_override) AS pq_parts,
+    pq_q.options_json AS pq_options_json, pq_q.structured_options AS pq_structured_options,
+    pq_q.option_layout AS pq_option_layout, pq_q.figure_kind AS pq_figure_kind, pq_q.answer_source AS pq_answer_source
   FROM base
-  LEFT JOIN paper_questions pq
-    ON pq.id = COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id)
+  LEFT JOIN paper_items pi
+    ON pi.id = COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id)
+  LEFT JOIN questions pq_q
+    ON pq_q.id = pi.question_id
 ), resolved AS (
   SELECT
     j.*,
@@ -217,9 +220,9 @@ SELECT
   c.content_fig_svg AS figure_svg,
   c.has_figure_image,
   c.content_fig_mode AS figure_mode,
-  COALESCE(CASE WHEN c.pq_matched AND jsonb_array_length(c.pq_parts) > 0 THEN c.pq_parts WHEN c.pool_valid THEN c.q_parts END, '[]'::jsonb) AS parts,
-  COALESCE(CASE WHEN c.pq_matched AND jsonb_array_length(c.pq_options_json) > 0 THEN c.pq_options_json WHEN c.pool_valid THEN c.q_options_json END, '[]'::jsonb) AS options_json,
-  COALESCE(CASE WHEN c.pq_matched AND jsonb_array_length(c.pq_structured_options) > 0 THEN c.pq_structured_options WHEN c.pool_valid THEN c.q_structured_options END, '[]'::jsonb) AS structured_options,
+  COALESCE(CASE WHEN c.pq_matched AND (CASE WHEN jsonb_typeof(c.pq_parts) = 'array' THEN jsonb_array_length(c.pq_parts) ELSE 0 END) > 0 THEN c.pq_parts WHEN c.pool_valid AND jsonb_typeof(c.q_parts) = 'array' THEN c.q_parts END, '[]'::jsonb) AS parts,
+  COALESCE(CASE WHEN c.pq_matched AND (CASE WHEN jsonb_typeof(c.pq_options_json) = 'array' THEN jsonb_array_length(c.pq_options_json) ELSE 0 END) > 0 THEN c.pq_options_json WHEN c.pool_valid AND jsonb_typeof(c.q_options_json) = 'array' THEN c.q_options_json END, '[]'::jsonb) AS options_json,
+  COALESCE(CASE WHEN c.pq_matched AND (CASE WHEN jsonb_typeof(c.pq_structured_options) = 'array' THEN jsonb_array_length(c.pq_structured_options) ELSE 0 END) > 0 THEN c.pq_structured_options WHEN c.pool_valid AND jsonb_typeof(c.q_structured_options) = 'array' THEN c.q_structured_options END, '[]'::jsonb) AS structured_options,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_option_layout <> 'auto' THEN c.pq_option_layout WHEN c.pool_valid THEN c.q_option_layout WHEN c.pq_matched THEN c.pq_option_layout END, ''), 'auto') AS option_layout,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_figure_kind <> 'none' THEN c.pq_figure_kind WHEN c.pool_valid THEN c.q_figure_kind WHEN c.pq_matched THEN c.pq_figure_kind END, ''), 'none') AS figure_kind,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_answer_source <> 'none' THEN c.pq_answer_source WHEN c.pool_valid THEN c.q_answer_source WHEN c.pq_matched THEN c.pq_answer_source END, ''), 'none') AS answer_source,
@@ -245,7 +248,7 @@ SELECT
 FROM content c
 ORDER BY c.updated_at DESC, c.id COLLATE "C" ASC`
 
-// queryStudentMistakes executes the 6-CTE SQL pushdown query matching packages/db/src/index.ts:studentMistakes.
+// queryStudentMistakes executes the 6-CTE SQL pushdown query for student mistakes with anti-leak rules.
 func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistakeQueryFilter) ([]StudentMistakeView, error) {
 	if filter.HasIDs && len(filter.IDs) == 0 {
 		return []StudentMistakeView{}, nil
@@ -260,7 +263,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 		where = append(where, "m.favorite = "+param(filter.Favorite))
 	}
 	if filter.HasCorrected {
-		where = append(where, "(jsonb_array_length(m.corrections) > 0) = "+param(filter.Corrected))
+		where = append(where, "((CASE WHEN jsonb_typeof(m.corrections) = 'array' THEN jsonb_array_length(m.corrections) ELSE 0 END) > 0) = "+param(filter.Corrected))
 	}
 	if filter.HasIDs {
 		where = append(where, "m.id = ANY("+param(uniqueStrings(filter.IDs))+"::text[])")

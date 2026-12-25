@@ -21,8 +21,8 @@ func collectPaperQuestionIDsTx(ctx context.Context, q *sqlcgen.Queries, paperIDs
 	}
 	if pqs, err := q.ListPaperQuestionsByPaperIDs(ctx, paperIDs); err == nil {
 		for _, pq := range pqs {
-			if pq.QuestionID != nil && *pq.QuestionID != "" {
-				set[*pq.QuestionID] = true
+			if pq.QuestionID != "" {
+				set[pq.QuestionID] = true
 			}
 		}
 	}

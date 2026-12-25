@@ -11,8 +11,6 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
-	figsql "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
 )
 
 func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Request) error {
@@ -62,7 +60,7 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		lockedPapers := make(map[string]sqlcgen.LockPaperByIDRow, len(linkedPapers))
+		lockedPapers := make(map[string]sqlcgen.Paper, len(linkedPapers))
 		var times []time.Time
 		for _, pid := range linkedPapers {
 			p, perr := qtx.LockPaperByID(opCtx, pid)
@@ -130,11 +128,11 @@ func syncRedrawToPapersAndMistakesTx(
 	ctx context.Context,
 	qtx *sqlcgen.Queries,
 	qid string,
-	lockedPapers map[string]sqlcgen.LockPaperByIDRow,
+	lockedPapers map[string]sqlcgen.Paper,
 	redrawn *redrawnOutput,
 	stamp time.Time,
 ) error {
-	pqs, err := qtx.ListPaperQuestionsByQuestionID(ctx, &qid)
+	pqs, err := qtx.ListPaperQuestionsByQuestionID(ctx, qid)
 	if err != nil {
 		return err
 	}
@@ -146,7 +144,7 @@ func syncRedrawToPapersAndMistakesTx(
 		pqIDs = append(pqIDs, pq.ID)
 	}
 	sort.Strings(pqIDs)
-	svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
+	svg := redrawn.FigureSvg
 	if len(pqIDs) > 0 {
 		lockedPQs, err := qtx.LockPaperQuestionsByIDs(ctx, pqIDs)
 		if err != nil {
@@ -156,9 +154,8 @@ func syncRedrawToPapersAndMistakesTx(
 			if _, ok := lockedPapers[pq.PaperID]; !ok {
 				return errLockOrderRetry
 			}
-			if _, err := qtx.UpdatePaperQuestionRedrawFields(ctx, sqlcgen.UpdatePaperQuestionRedrawFieldsParams{
-				ID: pq.ID, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
-				FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp,
+			if err := qtx.TouchPaperItemUpdatedAt(ctx, sqlcgen.TouchPaperItemUpdatedAtParams{
+				ID: pq.ID, UpdatedAt: stamp,
 			}); err != nil {
 				return err
 			}
@@ -170,7 +167,9 @@ func syncRedrawToPapersAndMistakesTx(
 	}
 	sort.Strings(paperIDs)
 	for _, pid := range paperIDs {
-		if err := rerenderPaperLatexTx(ctx, qtx, lockedPapers[pid], stamp); err != nil {
+		if err := qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{
+			ID: pid, UpdatedAt: stamp,
+		}); err != nil {
 			return err
 		}
 	}
@@ -191,32 +190,13 @@ func syncRedrawToPapersAndMistakesTx(
 	return nil
 }
 
-func rerenderPaperLatexTx(ctx context.Context, qtx *sqlcgen.Queries, p sqlcgen.LockPaperByIDRow, stamp time.Time) error {
-	qs, err := qtx.ListPaperQuestionsByPaperID(ctx, p.ID)
-	if err != nil {
-		return err
-	}
-	rows := make([]figsql.ListPaperQuestionsByPaperIDRow, len(qs))
-	for i, q := range qs {
-		rows[i] = figsql.ListPaperQuestionsByPaperIDRow{
-			ID: q.ID, OrderIndex: q.OrderIndex, No: q.No, StemLatex: q.StemLatex,
-			OptionsJson: q.OptionsJson, StructuredOptions: q.StructuredOptions,
-			OptionLayout: q.OptionLayout, Parts: q.Parts, AnswerLatex: q.AnswerLatex,
-			AnalysisLatex: q.AnalysisLatex, FigureTikz: q.FigureTikz, FigureCaption: q.FigureCaption,
-		}
-	}
-	return qtx.UpdatePaperFullLatex(ctx, sqlcgen.UpdatePaperFullLatexParams{
-		ID: p.ID, FullLatex: figures.RenderPaperFullLatex(p.Title, rows), UpdatedAt: stamp,
-	})
-}
-
 func (s *Service) commitRedrawPaperQuestionTx(
 	reqCtx, opCtx context.Context,
 	actor assets.Actor,
 	paperID, pqID string,
 	redrawn *redrawnOutput,
-) (sqlcgen.UpdatePaperQuestionRedrawFieldsRow, error) {
-	var updatedPQ sqlcgen.UpdatePaperQuestionRedrawFieldsRow
+) (sqlcgen.GetPaperQuestionByIDRow, error) {
+	var updatedPQ sqlcgen.GetPaperQuestionByIDRow
 	err := runTxWithLockRetry(reqCtx, opCtx, "AI 矢量重绘超时，请重试", func() error {
 		tx, txErr := s.pool.BeginTx(opCtx, pgx.TxOptions{})
 		if txErr != nil {
@@ -238,7 +218,7 @@ func (s *Service) commitRedrawPaperQuestionTx(
 		if prePQ.PaperID != paperID {
 			return assets.ErrNotFound("题目不存在")
 		}
-		qid := derefTrim(prePQ.QuestionID)
+		qid := prePQ.QuestionID
 
 		paperSet := map[string]struct{}{paperID: {}}
 		if qid != "" {
@@ -250,7 +230,7 @@ func (s *Service) commitRedrawPaperQuestionTx(
 				paperSet[pid] = struct{}{}
 			}
 		}
-		lockedPapers := make(map[string]sqlcgen.LockPaperByIDRow, len(paperSet))
+		lockedPapers := make(map[string]sqlcgen.Paper, len(paperSet))
 		var times []time.Time
 		for _, pid := range sortedSetKeys(paperSet) {
 			lp, perr := qtx.LockPaperByID(opCtx, pid)
@@ -274,23 +254,21 @@ func (s *Service) commitRedrawPaperQuestionTx(
 			return assets.ErrConflict("试卷尚未完成")
 		}
 
-		if qid != "" {
-			lq, lerr := qtx.LockQuestionByID(opCtx, qid)
-			if lerr != nil {
-				if db.IsNotFound(lerr) {
-					return errLockOrderRetry
-				}
-				return lerr
+		lq, lerr := qtx.LockQuestionByID(opCtx, qid)
+		if lerr != nil {
+			if db.IsNotFound(lerr) {
+				return errLockOrderRetry
 			}
-			times = append(times, lq.UpdatedAt)
-			recheckLinked, rerr := qtx.ListLinkedPaperIDsForQuestion(opCtx, qid)
-			if rerr != nil {
-				return rerr
-			}
-			for _, pid := range recheckLinked {
-				if _, ok := lockedPapers[pid]; !ok {
-					return errLockOrderRetry
-				}
+			return lerr
+		}
+		times = append(times, lq.UpdatedAt)
+		recheckLinked, rerr := qtx.ListLinkedPaperIDsForQuestion(opCtx, qid)
+		if rerr != nil {
+			return rerr
+		}
+		for _, pid := range recheckLinked {
+			if _, ok := lockedPapers[pid]; !ok {
+				return errLockOrderRetry
 			}
 		}
 
@@ -301,55 +279,25 @@ func (s *Service) commitRedrawPaperQuestionTx(
 		if len(lockedTarget) == 0 || lockedTarget[0].PaperID != livePaper.ID {
 			return assets.ErrNotFound("题目不存在")
 		}
-		if derefTrim(lockedTarget[0].QuestionID) != qid {
+		if lockedTarget[0].QuestionID != qid {
 			return errLockOrderRetry
 		}
 		times = append(times, lockedTarget[0].UpdatedAt)
 		stamp := nextMonotonicTime(times...)
 		svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
 
-		var savedRow sqlcgen.UpdatePaperQuestionRedrawFieldsRow
-		if qid != "" {
-			if _, err := qtx.UpdateQuestionRedrawFields(opCtx, sqlcgen.UpdateQuestionRedrawFieldsParams{
-				ID: qid, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
-				FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp,
-			}); err != nil {
-				return err
-			}
-			if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, qid, lockedPapers, redrawn, stamp); err != nil {
-				return err
-			}
-			refreshed, err := qtx.GetPaperQuestionByID(opCtx, pqID)
-			if err != nil {
-				return err
-			}
-			savedRow = sqlcgen.UpdatePaperQuestionRedrawFieldsRow(refreshed)
-		} else {
-			saved, err := qtx.UpdatePaperQuestionRedrawFields(opCtx, sqlcgen.UpdatePaperQuestionRedrawFieldsParams{
-				ID: pqID, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
-				FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp,
-			})
-			if err != nil {
-				return err
-			}
-			savedRow = saved
-			if err := rerenderPaperLatexTx(opCtx, qtx, livePaper, stamp); err != nil {
-				return err
-			}
-			emptyQ := ""
-			mistakes, merr := qtx.LockLinkedMistakesByQuestionAndPQs(opCtx, sqlcgen.LockLinkedMistakesByQuestionAndPQsParams{
-				QuestionID: &emptyQ, Column2: []string{pqID},
-			})
-			if merr != nil {
-				return merr
-			}
-			for _, m := range mistakes {
-				if err := qtx.UpdateMistakeRedrawFigure(opCtx, sqlcgen.UpdateMistakeRedrawFigureParams{
-					ID: m.ID, FigureSvg: &svg, FigureMode: "svg", UpdatedAt: stamp,
-				}); err != nil {
-					return err
-				}
-			}
+		if _, err := qtx.UpdateQuestionRedrawFields(opCtx, sqlcgen.UpdateQuestionRedrawFieldsParams{
+			ID: qid, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
+			FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp,
+		}); err != nil {
+			return err
+		}
+		if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, qid, lockedPapers, redrawn, stamp); err != nil {
+			return err
+		}
+		savedRow, err := qtx.GetPaperQuestionByID(opCtx, pqID)
+		if err != nil {
+			return err
 		}
 
 		if err := assertNotAborted(reqCtx, opCtx, "AI 矢量重绘超时，请重试"); err != nil {

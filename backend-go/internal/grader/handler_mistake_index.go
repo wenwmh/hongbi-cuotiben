@@ -149,8 +149,9 @@ func (s *Service) handleMistakeIndex(w http.ResponseWriter, r *http.Request) err
 		if len(pq.DiagramSpec) > 0 && string(pq.DiagramSpec) != "null" {
 			diag = json.RawMessage(pq.DiagramSpec)
 		}
+		qidCopy := pq.QuestionID
 		candidates = append(candidates, PaperQuestionCandidate{
-			ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: pq.QuestionID,
+			ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: &qidCopy,
 			OrderIndex: pq.OrderIndex, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore,
 			StemLatex: pq.StemLatex, OptionsJson: nonEmptyJSONArr(pq.OptionsJson),
 			StructuredOptions: nonEmptyJSONArr(pq.StructuredOptions), OptionLayout: pq.OptionLayout,

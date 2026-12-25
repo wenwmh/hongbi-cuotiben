@@ -246,7 +246,7 @@ WITH base AS (
   LEFT JOIN question_results qr ON qr.id = m.question_result_id
   LEFT JOIN submissions s ON s.id = qr.submission_id
   LEFT JOIN batches b ON b.id = s.batch_id AND b.owner_id = m.owner_id
-  LEFT JOIN paper_questions pq ON pq.id = m.paper_question_id AND pq.owner_id = m.owner_id
+  LEFT JOIN paper_items pq ON pq.id = m.paper_question_id AND pq.owner_id = m.owner_id
   WHERE m.owner_id = $1
 ), facts AS (
   SELECT
@@ -347,19 +347,21 @@ func (q *Queries) GetMistakeOverview(ctx context.Context, arg GetMistakeOverview
 
 const getPaperQuestionByID = `-- name: GetPaperQuestionByID :one
 SELECT
-  id, paper_id, owner_id, question_id, stem_latex, analysis_latex,
-  figure_svg, figure_image_key, figure_mode, knowledge_points,
-  parts, options_json, structured_options, option_layout,
-  figure_kind, answer_source
-FROM paper_questions
-WHERE id = $1
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, q.stem_latex, q.analysis_latex,
+  q.figure_svg, q.figure_image_key, q.figure_mode, q.knowledge_points,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.options_json, q.structured_options, q.option_layout,
+  q.figure_kind, q.answer_source
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1
 `
 
 type GetPaperQuestionByIDRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	StemLatex         string
 	AnalysisLatex     string
 	FigureSvg         *string
@@ -458,7 +460,6 @@ func (q *Queries) HasExternalEmbeddingProvider(ctx context.Context, arg HasExter
 const isMistakeFigureKeyReferenced = `-- name: IsMistakeFigureKeyReferenced :one
 SELECT (
   EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
-  OR EXISTS (SELECT 1 FROM paper_questions pq WHERE pq.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
   OR EXISTS (
@@ -466,12 +467,6 @@ SELECT (
     WHERE q.structured_options @> $2::jsonb
        OR q.parts @> $2::jsonb
        OR q.parts @> $3::jsonb
-  )
-  OR EXISTS (
-    SELECT 1 FROM paper_questions pq
-    WHERE pq.structured_options @> $2::jsonb
-       OR pq.parts @> $2::jsonb
-       OR pq.parts @> $3::jsonb
   )
 )::boolean AS referenced
 `
@@ -626,16 +621,18 @@ func (q *Queries) ListMistakeSourcesByResultIDs(ctx context.Context, arg ListMis
 
 const listPaperQuestionsByIDs = `-- name: ListPaperQuestionsByIDs :many
 SELECT
-  id, owner_id, question_id, stem_latex, analysis_latex, figure_svg, figure_image_key, figure_mode,
-  parts, options_json, structured_options, option_layout, figure_kind, answer_source, normalized_text
-FROM paper_questions
-WHERE id = ANY($1::text[])
+  pi.id, pi.owner_id, pi.question_id, q.stem_latex, q.analysis_latex, q.figure_svg, q.figure_image_key, q.figure_mode,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.options_json, q.structured_options, q.option_layout, q.figure_kind, q.answer_source, q.normalized_text
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = ANY($1::text[])
 `
 
 type ListPaperQuestionsByIDsRow struct {
 	ID                string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	StemLatex         string
 	AnalysisLatex     string
 	FigureSvg         *string
@@ -748,16 +745,18 @@ func (q *Queries) ListPoolQuestionsByIDs(ctx context.Context, dollar_1 []string)
 
 const lockMistakeByID = `-- name: LockMistakeByID :one
 SELECT
-  id, owner_id, question_result_id, paper_question_id, question_id,
-  title, stem_latex, student_wrong_latex, analysis_latex,
-  figure_svg, figure_image_key, figure_mode, topic_ids,
-  favorite, mastered, corrections, similar_items,
-  attempt_count, history_result_ids, normalized_text,
-  (embedding IS NOT NULL)::boolean AS has_embedding,
-  embedding_space, created_at, updated_at
-FROM mistakes
-WHERE id = $1
-FOR UPDATE
+  m.id, m.owner_id, m.question_result_id, m.paper_question_id, m.question_id,
+  m.title, m.stem_latex, m.student_wrong_latex, m.analysis_latex,
+  m.figure_svg, m.figure_image_key, m.figure_mode, m.topic_ids,
+  m.favorite, m.mastered, m.corrections, m.similar_items,
+  m.attempt_count, m.history_result_ids, m.normalized_text,
+  (m.embedding IS NOT NULL)::boolean AS has_embedding,
+  m.embedding_space, m.created_at, m.updated_at,
+  qr.question_id AS result_question_id
+FROM mistakes m
+LEFT JOIN question_results qr ON qr.id = m.question_result_id
+WHERE m.id = $1
+FOR UPDATE OF m
 `
 
 type LockMistakeByIDRow struct {
@@ -785,6 +784,7 @@ type LockMistakeByIDRow struct {
 	EmbeddingSpace    string
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	ResultQuestionID  *string
 }
 
 func (q *Queries) LockMistakeByID(ctx context.Context, id string) (LockMistakeByIDRow, error) {
@@ -815,6 +815,7 @@ func (q *Queries) LockMistakeByID(ctx context.Context, id string) (LockMistakeBy
 		&i.EmbeddingSpace,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ResultQuestionID,
 	)
 	return i, err
 }
@@ -908,20 +909,22 @@ func (q *Queries) LockMistakesByIDs(ctx context.Context, dollar_1 []string) ([]L
 
 const lockPaperQuestionKeyShareByID = `-- name: LockPaperQuestionKeyShareByID :one
 SELECT
-  id, paper_id, owner_id, question_id, stem_latex, analysis_latex,
-  figure_svg, figure_image_key, figure_mode, knowledge_points,
-  parts, options_json, structured_options, option_layout,
-  figure_kind, answer_source
-FROM paper_questions
-WHERE id = $1
-FOR KEY SHARE
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, q.stem_latex, q.analysis_latex,
+  q.figure_svg, q.figure_image_key, q.figure_mode, q.knowledge_points,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.options_json, q.structured_options, q.option_layout,
+  q.figure_kind, q.answer_source
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1
+FOR KEY SHARE OF pi
 `
 
 type LockPaperQuestionKeyShareByIDRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
-	QuestionID        *string
+	QuestionID        string
 	StemLatex         string
 	AnalysisLatex     string
 	FigureSvg         *string

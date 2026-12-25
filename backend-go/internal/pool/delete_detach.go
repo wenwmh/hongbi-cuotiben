@@ -118,7 +118,7 @@ func (s *Service) deleteQuestionDetachTx(ctx context.Context, actor Actor, qid, 
 		}
 	}
 
-	var lockedItemIDsForQ, lockedPQIDsForQ []string
+	var lockedItemIDsForQ []string
 	retired := collectQuestionFigureKeys(live.FigureImageKey, parseStructuredOptionsJSON(live.StructuredOptions), parsePartsJSON(live.Parts))
 
 	if len(livePaperIDs) > 0 {
@@ -126,19 +126,9 @@ func (s *Service) deleteQuestionDetachTx(ctx context.Context, actor Actor, qid, 
 		if err != nil {
 			return nil, err
 		}
-		allPQs, err := qtx.LockPaperQuestionsByPaperIDs(ctx, livePaperIDs)
-		if err != nil {
-			return nil, err
-		}
 		for _, it := range allItems {
 			if it.QuestionID == live.ID {
 				lockedItemIDsForQ = append(lockedItemIDsForQ, it.ID)
-			}
-		}
-		for _, pq := range allPQs {
-			if pq.QuestionID != nil && *pq.QuestionID == live.ID {
-				lockedPQIDsForQ = append(lockedPQIDsForQ, pq.ID)
-				retired = append(retired, collectQuestionFigureKeys(pq.FigureImageKey, parseStructuredOptionsJSON(pq.StructuredOptions), parsePartsJSON(pq.Parts))...)
 			}
 		}
 	}
@@ -163,10 +153,10 @@ func (s *Service) deleteQuestionDetachTx(ctx context.Context, actor Actor, qid, 
 	if directHist.HasMistakes {
 		return nil, errConflict("该题目仍关联错题记录，删除会影响历史记录")
 	}
-	if len(lockedItemIDsForQ) > 0 || len(lockedPQIDsForQ) > 0 {
+	if len(lockedItemIDsForQ) > 0 {
 		posHist, err := qtx.HasPositionHistory(ctx, sqlcgen.HasPositionHistoryParams{
 			ItemIds: lockedItemIDsForQ,
-			PqIds:   lockedPQIDsForQ,
+			PqIds:   lockedItemIDsForQ,
 		})
 		if err != nil {
 			return nil, err
@@ -181,11 +171,6 @@ func (s *Service) deleteQuestionDetachTx(ctx context.Context, actor Actor, qid, 
 
 	if len(lockedItemIDsForQ) > 0 {
 		if err := qtx.DeletePaperItemsByIDs(ctx, sortedUnique(lockedItemIDsForQ)); err != nil {
-			return nil, err
-		}
-	}
-	if len(lockedPQIDsForQ) > 0 {
-		if err := qtx.DeletePaperQuestionsByIDs(ctx, sortedUnique(lockedPQIDsForQ)); err != nil {
 			return nil, err
 		}
 	}
@@ -208,7 +193,7 @@ func (s *Service) deleteQuestionDetachTx(ctx context.Context, actor Actor, qid, 
 		}
 	}
 
-	spatialTargets := append([]string{live.ID}, lockedPQIDsForQ...)
+	spatialTargets := append([]string{live.ID}, lockedItemIDsForQ...)
 	if err := qtx.DeleteSpatialRegionsByTargetIDs(ctx, sortedUnique(spatialTargets)); err != nil {
 		return nil, err
 	}
@@ -284,31 +269,13 @@ func guardDetachBatchesTx(ctx context.Context, qtx *sqlcgen.Queries, liveBatchID
 func (s *Service) reindexAndRefreshPaperTx(
 	ctx context.Context, qtx *sqlcgen.Queries, paper sqlcgen.LockPapersByIDsRow, stamp time.Time,
 ) error {
-	remPQs, err := qtx.ListRemainingPaperQuestionsOrder(ctx, paper.ID)
-	if err != nil {
-		return err
-	}
-	pqOrderByID := make(map[string]int32, len(remPQs))
-	for idx, pq := range remPQs {
-		targetIdx := int32(idx)
-		pqOrderByID[pq.ID] = targetIdx
-		if pq.OrderIndex != targetIdx {
-			// Explicit column update preserves sibling embedding 100%.
-			if err := qtx.UpdatePaperQuestionOrderIndex(ctx, sqlcgen.UpdatePaperQuestionOrderIndexParams{
-				ID:         pq.ID,
-				OrderIndex: targetIdx,
-				UpdatedAt:  nextUpdatedAt(s.nowFn, pq.UpdatedAt, stamp),
-			}); err != nil {
-				return err
-			}
-		}
-	}
 	remItems, err := qtx.ListRemainingPaperItemsOrder(ctx, paper.ID)
 	if err != nil {
 		return err
 	}
-	for _, pi := range remItems {
-		if targetIdx, ok := pqOrderByID[pi.ID]; ok && pi.OrderIndex != targetIdx {
+	for idx, pi := range remItems {
+		targetIdx := int32(idx)
+		if pi.OrderIndex != targetIdx {
 			if err := qtx.UpdatePaperItemOrderIndex(ctx, sqlcgen.UpdatePaperItemOrderIndexParams{
 				ID:         pi.ID,
 				OrderIndex: targetIdx,
@@ -318,13 +285,8 @@ func (s *Service) reindexAndRefreshPaperTx(
 			}
 		}
 	}
-	latexQs, err := qtx.ListPaperQuestionsForLatex(ctx, paper.ID)
-	if err != nil {
-		return err
-	}
-	return qtx.UpdatePaperFullLatex(ctx, sqlcgen.UpdatePaperFullLatexParams{
+	return qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{
 		ID:        paper.ID,
-		FullLatex: renderPaperFullLatex(paper.Title, latexQs),
 		UpdatedAt: nextUpdatedAt(s.nowFn, paper.UpdatedAt, stamp),
 	})
 }

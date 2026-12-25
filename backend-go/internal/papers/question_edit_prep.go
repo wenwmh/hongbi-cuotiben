@@ -61,8 +61,8 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		}
 		livePaper = lp
 		lockedPapers = map[string]sqlcgen.Paper{lp.ID: lp}
-		if prePQ.QuestionID != nil && *prePQ.QuestionID != "" {
-			qs, err := qtx.LockQuestionsByIDs(ctx, []string{*prePQ.QuestionID})
+		if prePQ.QuestionID != "" {
+			qs, err := qtx.LockQuestionsByIDs(ctx, []string{prePQ.QuestionID})
 			if err != nil {
 				return editWriteArgs{}, err
 			}
@@ -73,8 +73,8 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		if err := assertPaperIdleTx(ctx, qtx, livePaper, batches, "试卷正在使用中，无法替换原题。请在题库另存为独立变式，保留原卷，再用变式新建试卷。"); err != nil {
 			return editWriteArgs{}, err
 		}
-	} else if prePQ.QuestionID != nil && *prePQ.QuestionID != "" {
-		lq, lpMap, err := lockPapersAndQuestionTx(ctx, qtx, *prePQ.QuestionID, []string{in.pid})
+	} else if prePQ.QuestionID != "" {
+		lq, lpMap, err := lockPapersAndQuestionTx(ctx, qtx, prePQ.QuestionID, []string{in.pid})
 		if err != nil {
 			return editWriteArgs{}, err
 		}
@@ -101,9 +101,8 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		return editWriteArgs{}, errConflict("试卷尚未完成")
 	}
 
-	// Collect ALL paper_items and paper_questions IDs that may be touched in this transaction,
-	// then lock ALL paper_items (table 6) BEFORE ALL paper_questions (table 7) in COLLATE "C" order.
-	itemIDsToLock := []string{in.qid}
+	// Collect ALL paper_items IDs that may be touched in this transaction,
+	// then lock ALL paper_items (#10) once in global COLLATE "C" order.
 	pqIDsToLock := []string{in.qid}
 	if in.req.No != nil {
 		pItems, err := qtx.ListPaperItemsByPaperID(ctx, in.pid)
@@ -111,14 +110,7 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 			return editWriteArgs{}, err
 		}
 		for _, it := range pItems {
-			itemIDsToLock = append(itemIDsToLock, it.ID)
-		}
-		pPQs, err := qtx.ListPaperQuestionsByPaperID(ctx, in.pid)
-		if err != nil {
-			return editWriteArgs{}, err
-		}
-		for _, pq := range pPQs {
-			pqIDsToLock = append(pqIDsToLock, pq.ID)
+			pqIDsToLock = append(pqIDsToLock, it.ID)
 		}
 	}
 	if livePoolQ != nil && in.mode == "errata" {
@@ -127,55 +119,47 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 			return editWriteArgs{}, err
 		}
 		for _, it := range qItems {
-			itemIDsToLock = append(itemIDsToLock, it.ID)
-		}
-		qPQs, err := qtx.ListPaperQuestionsByQuestionID(ctx, &livePoolQ.ID)
-		if err != nil {
-			return editWriteArgs{}, err
-		}
-		for _, pq := range qPQs {
-			pqIDsToLock = append(pqIDsToLock, pq.ID)
+			pqIDsToLock = append(pqIDsToLock, it.ID)
 		}
 	}
 
-	lockedItems, err := qtx.LockPaperItemsByIDs(ctx, uniqueNonEmptySorted(itemIDsToLock))
-	if err != nil {
-		return editWriteArgs{}, err
-	}
-	lockedItemByID := make(map[string]sqlcgen.PaperItem, len(lockedItems))
-	var existingItem *sqlcgen.PaperItem
-	for i := range lockedItems {
-		lockedItemByID[lockedItems[i].ID] = lockedItems[i]
-		if lockedItems[i].ID == in.qid {
-			cp := lockedItems[i]
-			existingItem = &cp
-		}
-	}
 	lockedPQs, err := qtx.LockPaperQuestionsByIDs(ctx, uniqueNonEmptySorted(pqIDsToLock))
 	if err != nil {
 		return editWriteArgs{}, err
 	}
+	lockedItemByID := make(map[string]sqlcgen.PaperItem, len(lockedPQs))
+	var existingItem *sqlcgen.PaperItem
 	var old sqlcgen.LockPaperQuestionsByIDsRow
 	foundOld := false
 	for _, row := range lockedPQs {
+		it := sqlcgen.PaperItem{
+			ID: row.ID, PaperID: row.PaperID, QuestionID: row.QuestionID, OwnerID: row.OwnerID,
+			OrderIndex: row.OrderIndex, No: row.No, MaxScore: row.MaxScore,
+			PartScoresOverride: row.PartScoresOverride, RubricOverride: row.RubricOverride,
+			CreatedAt: row.CreatedAt, UpdatedAt: row.ItemUpdatedAt,
+		}
+		lockedItemByID[row.ID] = it
+		if row.ID == in.qid {
+			cp := it
+			existingItem = &cp
+		}
 		if row.ID == in.qid && row.PaperID == in.pid {
 			old = row
 			foundOld = true
-			break
 		}
 	}
 	if !foundOld {
 		return editWriteArgs{}, errNotFound("题目不存在")
 	}
-	if derefStr(old.QuestionID) != derefStr(prePQ.QuestionID) {
+	if old.QuestionID != prePQ.QuestionID {
 		return editWriteArgs{}, errLockOrderRetry
 	}
 	if in.hasExp && !updatedAtMatches(in.expTime, old.UpdatedAt) {
 		return editWriteArgs{}, errPrecondition("试卷题目已发生变化，请刷新后重试", map[string]any{
 			"paper": toPaperView(livePaper),
-			"question": toPaperQuestionView(
+			"question": pqRowToView(
 				old.ID, old.PaperID, old.OwnerID, old.QuestionID, old.OrderIndex, old.No, old.Kind, old.MaxScore,
-				old.StemLatex, old.OptionsJson, old.StructuredOptions, old.OptionLayout, old.Parts,
+				old.PartScoresOverride, old.StemLatex, old.OptionsJson, old.StructuredOptions, old.OptionLayout, old.Parts,
 				old.AnswerLatex, old.AnalysisLatex, old.AnswerSource, old.FigureKind, old.DiagramSpec,
 				old.FigureSvg, old.FigureTikz, old.FigureCaption, old.FigureImageKey, old.FigureMode,
 				old.KnowledgePoints, old.Rubric, old.NormalizedText, old.HasEmbedding, old.EmbeddingSpace,

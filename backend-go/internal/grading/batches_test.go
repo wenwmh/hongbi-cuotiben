@@ -93,8 +93,8 @@ func TestBatchesCRUDIdempotencyIsolationLinkStatsAndDeleteGuards(t *testing.T) {
 	paperID := uuid.NewString()
 	qid := uuid.NewString()
 	_, err := env.pool.Exec(context.Background(),
-		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, full_latex, source_kind, created_at, updated_at)
-		 VALUES ($1, $2, '标准试卷A', '数学', '[{"key":"k","mime":"application/pdf","name":"a.pdf","bytes":10}]'::jsonb, '[]'::jsonb, 1, 'done', '', '', 'library', now(), now())`,
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, source_kind, created_at, updated_at)
+		 VALUES ($1, $2, '标准试卷A', '数学', '[{"key":"k","mime":"application/pdf","name":"a.pdf","bytes":10}]'::jsonb, '[]'::jsonb, 1, 'done', '', 'library', now(), now())`,
 		paperID, teacherA,
 	)
 	if err != nil {
@@ -108,11 +108,6 @@ func TestBatchesCRUDIdempotencyIsolationLinkStatsAndDeleteGuards(t *testing.T) {
 	_, _ = env.pool.Exec(context.Background(),
 		`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
 		 VALUES ($1, $2, $1, $3, 0, '1', 10, now(), now())`,
-		qid, paperID, teacherA,
-	)
-	_, _ = env.pool.Exec(context.Background(),
-		`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, answer_latex, analysis_latex, created_at, updated_at)
-		 VALUES ($1, $2, $3, $1, 0, '1', 'written', 10, '求 x+1=2', 'x=1', '移项即得', now(), now())`,
 		qid, paperID, teacherA,
 	)
 	subID := env.seedSubmission(batchID, "张三", "done", 1, nil)

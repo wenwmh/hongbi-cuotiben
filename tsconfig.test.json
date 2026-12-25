@@ -5,9 +5,7 @@
     "composite": false
   },
   "include": [
-    "packages/**/*.test.ts",
-    "apps/**/*.test.ts",
-    "evals/**/*.test.ts"
+    "packages/schema/**/*.test.ts"
   ],
   "exclude": [
     "apps/web/**"

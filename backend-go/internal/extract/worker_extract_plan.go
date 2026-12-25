@@ -117,8 +117,8 @@ func buildPlannedExtractRows(
 		}
 		var resolvedQID string
 		prevCreatedAt := stamp
-		if hadPrev && prevPQ.QuestionID != nil && *prevPQ.QuestionID != "" {
-			if lq, ok := lockedPoolByID[*prevPQ.QuestionID]; ok && lq.UsageCount <= 1 {
+		if hadPrev && prevPQ.QuestionID != "" {
+			if lq, ok := lockedPoolByID[prevPQ.QuestionID]; ok && lq.UsageCount <= 1 {
 				resolvedQID = lq.ID
 				prevCreatedAt = lq.CreatedAt
 			} else if ok {
@@ -133,8 +133,8 @@ func buildPlannedExtractRows(
 			} else {
 				resolvedQID = uuid.NewString()
 			}
-			if *prevPQ.QuestionID != slotID {
-				dropSpatialSet[*prevPQ.QuestionID] = struct{}{}
+			if prevPQ.QuestionID != slotID {
+				dropSpatialSet[prevPQ.QuestionID] = struct{}{}
 			}
 		} else if plannedID != "" {
 			resolvedQID = plannedID

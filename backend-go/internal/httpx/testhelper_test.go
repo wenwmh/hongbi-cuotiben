@@ -61,7 +61,10 @@ func newFixture(t *testing.T, tweak func(*config.Config)) *apiFixture {
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
-	t.Cleanup(func() { httpx.CloseM2CHubs(srv) })
+	t.Cleanup(func() {
+		httpx.CloseM2CHubs(srv)
+		httpx.CloseM3BHubs(srv)
+	})
 	return &apiFixture{t: t, pg: pg, cfg: cfg, box: box, server: srv}
 }
 

@@ -18,7 +18,7 @@ type recheckEntry struct {
 
 func (w *GradeSubmissionWorker) runAdversarialRechecks(
 	ctx context.Context,
-	batch sqlcgen.GetBatchByIDRow,
+	batch sqlcgen.Batch,
 	sub sqlcgen.UpdateSubmissionStateRow,
 	preRows []GradedQuestion,
 	standards []StandardItem,

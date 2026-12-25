@@ -183,8 +183,8 @@ func TestBatchMistakesZipHistoricalProtectionAndInlineHTML(t *testing.T) {
 	f.mustExec(`INSERT INTO questions (id, owner_id, pool_status, kind, default_max_score, stem_latex, answer_latex, figure_kind, figure_image_key, figure_mode, created_at, updated_at) VALUES
 		('q_orig', 't_b', 'verified', 'written', 10, '历史原题题干 ORIG_STEM', '历史原答案 ORIG_ANS', 'illustration', 'figs/orig.png', 'image', $1, $1),
 		('q_var',  't_b', 'verified', 'written', 10, '变式新题 VARIANT_LEAK', '变式答案 VARIANT_ANS', 'none', NULL, 'auto', $1, $1)`, now)
-	f.mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, answer_latex, created_at, updated_at)
-		VALUES ('pq_rebound', 'p_b', 't_b', 'q_var', 0, '1', 'written', 10, '变式新题 VARIANT_LEAK', '变式答案 VARIANT_ANS', $1, $1)`, now)
+	f.mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
+		VALUES ('pq_rebound', 'p_b', 'q_var', 't_b', 0, '1', 10, $1, $1)`, now)
 	f.mustExec(`INSERT INTO batches (id, owner_id, title, paper_id, published, show_answers, created_at)
 		VALUES ('b_hist', 't_b', '高二一班期中批改', 'p_b', true, true, $1)`, now)
 	f.mustExec(`INSERT INTO submissions (id, batch_id, label, source_files, page_count, status, total_score, max_score, created_at, updated_at)
@@ -236,11 +236,16 @@ func TestPaperExportPreflightParityAndZeroFalsePositivesOnM0ATikZ(t *testing.T) 
 		VALUES ('p_pf', 't_pf', '预检契约测试卷', '数学', '[]'::jsonb, '[]'::jsonb, 1, 'done', $1, $1)`, now)
 	f.mustExec(`INSERT INTO document_pages (id, owner_type, owner_id, page_set_id, page_index, width_px, height_px, full_image_key, preview_image_key, created_at)
 		VALUES ('dp_pf1', 'paper', 'p_pf', 'p_pf', 1, 1000, 1400, 'pf/p1.jpg', 'pf/p1_prev.jpg', $1)`, now)
-	f.mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, order_index, no, kind, max_score, stem_latex, figure_kind, figure_tikz, figure_image_key, figure_mode, created_at, updated_at) VALUES
-		('pq_ok_tikz',  'p_pf', 't_pf', 0, '1', 'written', 10, '如图所示求面积。', 'geometry', $2, NULL, 'auto', $1, $1),
-		('pq_bad_tikz', 'p_pf', 't_pf', 1, '2', 'written', 10, '如图所示求周长。', 'geometry', $3, NULL, 'auto', $1, $1),
-		('pq_missing',  'p_pf', 't_pf', 2, '3', 'written', 10, '如图所示，缺少配图。', 'geometry', NULL, NULL, 'auto', $1, $1),
-		('pq_spatial',  'p_pf', 't_pf', 3, '4', 'written', 10, '如图所示，带空间告警。', 'illustration', NULL, 'pf/warn_crop.png', 'image', $1, $1)`, now, validAdjacentM0ATikZ, badTikZ)
+	f.mustExec(`INSERT INTO questions (id, owner_id, pool_status, kind, default_max_score, stem_latex, figure_kind, figure_tikz, figure_image_key, figure_mode, created_at, updated_at) VALUES
+		('q_ok_tikz',  't_pf', 'verified', 'written', 10, '如图所示求面积。', 'geometry', $2, NULL, 'auto', $1, $1),
+		('q_bad_tikz', 't_pf', 'verified', 'written', 10, '如图所示求周长。', 'geometry', $3, NULL, 'auto', $1, $1),
+		('q_missing',  't_pf', 'verified', 'written', 10, '如图所示，缺少配图。', 'geometry', NULL, NULL, 'auto', $1, $1),
+		('q_spatial',  't_pf', 'verified', 'written', 10, '如图所示，带空间告警。', 'illustration', NULL, 'pf/warn_crop.png', 'image', $1, $1)`, now, validAdjacentM0ATikZ, badTikZ)
+	f.mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES
+		('pq_ok_tikz',  'p_pf', 'q_ok_tikz',  't_pf', 0, '1', 10, $1, $1),
+		('pq_bad_tikz', 'p_pf', 'q_bad_tikz', 't_pf', 1, '2', 10, $1, $1),
+		('pq_missing',  'p_pf', 'q_missing',  't_pf', 2, '3', 10, $1, $1),
+		('pq_spatial',  'p_pf', 'q_spatial',  't_pf', 3, '4', 10, $1, $1)`, now)
 	f.mustExec(`INSERT INTO spatial_regions (id, document_page_id, target_type, target_id, sub_key, bbox_norm, crop_image_key, verification_status, verification_note, created_at, updated_at)
 		VALUES ('sr_pf1', 'dp_pf1', 'question_stem_figure', 'pq_spatial', '', '[100,100,400,400]'::jsonb, 'pf/warn_crop.png', 'page_mismatch_warning', '疑似第2页', $1, $1)`, now)
 

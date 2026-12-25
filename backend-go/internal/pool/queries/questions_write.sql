@@ -44,13 +44,11 @@ WHERE id = $1
 FOR UPDATE;
 
 -- name: ListLinkedPaperIDsForQuestion :many
-SELECT u.pid::text AS paper_id
-FROM (
-  SELECT pi.paper_id AS pid FROM paper_items pi WHERE pi.question_id = $1
-  UNION
-  SELECT pq.paper_id AS pid FROM paper_questions pq WHERE pq.question_id = $1
-) u
-ORDER BY u.pid COLLATE "C" ASC;
+SELECT pi.paper_id::text AS paper_id
+FROM paper_items pi
+WHERE pi.question_id = $1
+GROUP BY pi.paper_id
+ORDER BY pi.paper_id COLLATE "C" ASC;
 
 -- name: LockPaperByID :one
 SELECT id, owner_id, title, status, updated_at
@@ -63,20 +61,6 @@ SELECT
   id, paper_id, question_id, owner_id, order_index, no, max_score,
   part_scores_override, rubric_override, created_at, updated_at
 FROM paper_items
-WHERE question_id = $1
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE;
-
--- name: LockPaperQuestionsByQuestionID :many
-SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, (embedding IS NOT NULL) AS has_embedding, embedding_space,
-  created_at, updated_at
-FROM paper_questions
 WHERE question_id = $1
 ORDER BY id COLLATE "C" ASC
 FOR UPDATE;
@@ -152,33 +136,14 @@ UPDATE paper_items
 SET question_id = $2, max_score = $3, part_scores_override = NULL, rubric_override = NULL, updated_at = $4
 WHERE id = $1;
 
--- name: UpdatePaperQuestionSyncPreserveEmbed :exec
-UPDATE paper_questions
-SET
-  kind = $2, max_score = $3, stem_latex = $4, options_json = $5,
-  structured_options = $6, option_layout = $7, parts = $8,
-  answer_latex = $9, analysis_latex = $10, answer_source = $11,
-  figure_kind = $12, diagram_spec = $13, figure_svg = $14, figure_tikz = $15,
-  figure_caption = $16, figure_image_key = $17, figure_mode = $18,
-  knowledge_points = $19, rubric = $20, normalized_text = $21, updated_at = $22
+-- name: TouchPaperItemUpdatedAt :exec
+UPDATE paper_items
+SET updated_at = $2
 WHERE id = $1;
 
--- name: UpdatePaperQuestionSyncWithEmbed :exec
-UPDATE paper_questions
-SET
-  question_id = $2, kind = $3, max_score = $4, stem_latex = $5, options_json = $6,
-  structured_options = $7, option_layout = $8, parts = $9,
-  answer_latex = $10, analysis_latex = $11, answer_source = $12,
-  figure_kind = $13, diagram_spec = $14, figure_svg = $15, figure_tikz = $16,
-  figure_caption = $17, figure_image_key = $18, figure_mode = $19,
-  knowledge_points = $20, rubric = $21, normalized_text = $22,
-  embedding = CASE WHEN $23::text = '' THEN NULL ELSE $23::text::vector END,
-  embedding_space = $24, updated_at = $25
-WHERE id = $1;
-
--- name: UpdatePaperFullLatex :exec
+-- name: TouchPaperUpdatedAt :exec
 UPDATE papers
-SET full_latex = $2, updated_at = $3
+SET updated_at = $2
 WHERE id = $1;
 
 -- name: LockLinkedMistakesForSync :many

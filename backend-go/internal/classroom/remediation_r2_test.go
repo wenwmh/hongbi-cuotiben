@@ -66,8 +66,6 @@ func TestR2_HistoryLookup_FallbackAnalysis_6CTEPushdown_Embed_UndoHook_And_Stric
 		VALUES ('p-r2', 'teacher-1', 'R2综合卷', '数学', '[{"key":"p.pdf","name":"p.pdf","mime":"application/pdf","bytes":50}]'::jsonb, 'done', 'library', $1, $1)`, now)
 	f.mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
 		VALUES ('pq-r2', 'p-r2', 'q-r2', 'teacher-1', 0, '1', 10, $1, $1)`, now)
-	f.mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, question_id, order_index, no, kind, max_score, stem_latex, answer_latex, analysis_latex, created_at, updated_at)
-		VALUES ('pq-r2', 'p-r2', 'teacher-1', 'q-r2', 0, '1', 'written', 10, '外接球与导数综合题 $x < 2$', 'x=1', $1, $2, $2)`, authAnalysis, now)
 
 	// Exam 1 (showAnswers = true) with 1 attachment -> verify R2 P2-1 SourceAsset JSON omits "sha256"!
 	asgn1Rec := f.doMultipart("/api/assignments", map[string]any{
@@ -172,7 +170,6 @@ func TestR2_HistoryLookup_FallbackAnalysis_6CTEPushdown_Embed_UndoHook_And_Stric
 	f.mustExec(`UPDATE question_results SET verdict = 'wrong', score = 0 WHERE id = 'qr-chat-2'`)
 	f.doJSON(http.MethodPost, "/api/assignments/"+asgn2.ID+"/return", map[string]any{"studentIds": []string{"stu-chat"}}, cT1, nil)
 	f.mustExec(`DELETE FROM paper_items WHERE id = 'pq-r2'`)
-	f.mustExec(`DELETE FROM paper_questions WHERE id = 'pq-r2'`)
 	f.mustExec(`DELETE FROM questions WHERE id = 'q-r2'`)
 	f.mustExec(`UPDATE question_results SET verdict = 'correct', score = 10 WHERE id = 'qr-chat-1'`)
 	if r := f.doJSON(http.MethodPost, "/api/assignments/"+asgn1.ID+"/return", map[string]any{"studentIds": []string{"stu-chat"}}, cT1, nil); r.Code != http.StatusOK {

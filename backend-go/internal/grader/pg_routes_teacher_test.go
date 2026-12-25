@@ -36,9 +36,12 @@ func TestPGTeacherM3ARoutes(t *testing.T) {
 		VALUES ($1,$2,'二次函数专题','math','[]'::jsonb,'[]'::jsonb,1,'done',$3,$3)`, paperID, teacherID, now)
 	localVec := agent.LocalTextEmbedding1536("二次函数 抛物线 顶点坐标")
 	pv := pgvector.NewVector(localVec)
-	mustExec(`INSERT INTO paper_questions (id, paper_id, owner_id, order_index, no, kind, max_score, stem_latex, answer_latex, analysis_latex, normalized_text, embedding, embedding_space, created_at, updated_at)
-		VALUES ($1,$2,$3,0,'1','written',10,'求二次函数 $y=x^2-2x+3$ 的顶点坐标','(1,2)','配方法','二次函数 抛物线 顶点坐标',$4,$5,$6,$6)`,
-		pqID, paperID, teacherID, &pv, agent.LocalEmbeddingSpace, now)
+	mustExec(`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, answer_latex, analysis_latex, normalized_text, embedding, embedding_space, created_at, updated_at)
+		VALUES ($1,$2,'verified','math','written',10,'求二次函数 $y=x^2-2x+3$ 的顶点坐标','(1,2)','配方法','二次函数 抛物线 顶点坐标',$3,$4,$5,$5)`,
+		pqID, teacherID, &pv, agent.LocalEmbeddingSpace, now)
+	mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
+		VALUES ($1,$2,$1,$3,0,'1',10,$4,$4)`,
+		pqID, paperID, teacherID, now)
 	mustExec(`INSERT INTO batches (id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, created_at)
 		VALUES ($1,$2,'二次函数测验',$3,$4,$5,'','[]'::jsonb,'',$6)`, batchID, teacherID, clsID, paperID, pid, now)
 	mustExec(`INSERT INTO submissions (id, batch_id, label, source_files, page_count, status, total_score, max_score, created_at, updated_at)

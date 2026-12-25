@@ -136,8 +136,8 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		var pickedQIDs []string
 		for _, q := range picked {
 			pickedNoSet[q.No] = true
-			if q.QuestionID != nil && *q.QuestionID != "" {
-				pickedQIDs = append(pickedQIDs, *q.QuestionID)
+			if q.QuestionID != "" {
+				pickedQIDs = append(pickedQIDs, q.QuestionID)
 			}
 		}
 		var relatedItemIDs []string
@@ -153,7 +153,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 			relatedItemIDs = append(relatedItemIDs, q.ID)
 		}
 		qIDsToLock := append([]string(nil), pickedQIDs...)
-		if first.QuestionID != nil && *first.QuestionID != "" && fp != "" {
+		if first.QuestionID != "" && fp != "" {
 			cands, err := qtx.ListVerifiedQuestionsByFingerprint(r.Context(), sqlcgen.ListVerifiedQuestionsByFingerprintParams{
 				OwnerID: livePaper.OwnerID, ContentFingerprint: fp,
 			})
@@ -178,10 +178,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		if err := assertPaperIdleTx(r.Context(), qtx, livePaper, batches, "试卷存在已发布批次或待批/批改中作业，无法直接合并题目。请新建试卷或在无历史答卷/错题的新版本中再合并题目。"); err != nil {
 			return mergeOutcome{}, err
 		}
-		// Lock FULL paper paper_items (table 6) -> paper_questions (table 7) in COLLATE "C" order
-		if _, err := qtx.LockPaperItemsByPaper(r.Context(), sqlcgen.LockPaperItemsByPaperParams{PaperID: pid, Column2: ""}); err != nil {
-			return mergeOutcome{}, err
-		}
+		// Lock FULL paper paper_items (#10) once in global COLLATE "C" order.
 		if _, err := qtx.LockPaperQuestionsByPaper(r.Context(), sqlcgen.LockPaperQuestionsByPaperParams{PaperID: pid, Column2: ""}); err != nil {
 			return mergeOutcome{}, err
 		}
@@ -206,8 +203,8 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		mergedQID := first.QuestionID
 		var mergedPoolUp *sqlcgen.UpsertQuestionRow
 		var indexQIDs []string
-		if mergedQID != nil && *mergedQID != "" {
-			oldPool, ok := lockedQsMap[*mergedQID]
+		if mergedQID != "" {
+			oldPool, ok := lockedQsMap[mergedQID]
 			var qHist sqlcgen.CheckQuestionHistoryRow
 			if ok {
 				qHist, err = qtx.CheckQuestionHistory(r.Context(), &oldPool.ID)
@@ -246,8 +243,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 				if err != nil {
 					return mergeOutcome{}, err
 				}
-				idCopy := createdQ.ID
-				mergedQID = &idCopy
+				mergedQID = createdQ.ID
 				if !reused {
 					indexQIDs = append(indexQIDs, createdQ.ID)
 				}
@@ -266,24 +262,18 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 				}
 			}
 		}
-		// Delete rest paper_items (table 6) BEFORE paper_questions (table 7)
 		for _, rq := range rest {
-			restTargets = append(restTargets, rq.ID, derefStr(rq.QuestionID))
+			restTargets = append(restTargets, rq.ID, rq.QuestionID)
 			if err := qtx.DeletePaperItemByID(r.Context(), rq.ID); err != nil {
 				return mergeOutcome{}, err
 			}
 		}
-		if mergedQID != nil && *mergedQID != "" {
+		if mergedQID != "" {
 			if _, err := qtx.UpsertPaperItem(r.Context(), sqlcgen.UpsertPaperItemParams{
-				ID: first.ID, PaperID: pid, QuestionID: *mergedQID, OwnerID: livePaper.OwnerID,
+				ID: first.ID, PaperID: pid, QuestionID: mergedQID, OwnerID: livePaper.OwnerID,
 				OrderIndex: first.OrderIndex, No: targetNo, MaxScore: resolvedMaxScore,
 				PartScoresOverride: nil, RubricOverride: nil, CreatedAt: first.CreatedAt, UpdatedAt: stamp,
 			}); err != nil {
-				return mergeOutcome{}, err
-			}
-		}
-		for _, rq := range rest {
-			if err := qtx.DeletePaperQuestionByID(r.Context(), rq.ID); err != nil {
 				return mergeOutcome{}, err
 			}
 		}
@@ -291,30 +281,19 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 			return mergeOutcome{}, err
 		}
 
-		savedPQ, err := qtx.UpsertPaperQuestion(r.Context(), sqlcgen.UpsertPaperQuestionParams{
-			ID: first.ID, PaperID: pid, OwnerID: livePaper.OwnerID, QuestionID: mergedQID,
-			OrderIndex: first.OrderIndex, No: targetNo, Kind: first.Kind, MaxScore: resolvedMaxScore,
-			StemLatex: normStem, OptionsJson: mustJSON(normJSON), StructuredOptions: mustJSON(normStruct),
-			OptionLayout: normLayout, Parts: mustJSON(mergedParts), AnswerLatex: mergedAns, AnalysisLatex: mergedAna,
-			AnswerSource: ansSrc, FigureKind: figKind, DiagramSpec: diagramSpec, FigureSvg: cleanSvg,
-			FigureTikz: figTikz, FigureCaption: figCap, FigureImageKey: figImg, FigureMode: figMode,
-			KnowledgePoints: mustJSON(nonNilStrings(mergedKP)), Rubric: mustJSON(nonNilRubric(combinedRubric)),
-			NormalizedText: normText, Column27: embVec, EmbeddingSpace: embSpace,
-			CreatedAt: first.CreatedAt, UpdatedAt: stamp, Column31: textUnchanged,
-		})
+		savedPQ, err := qtx.GetPaperQuestionByID(r.Context(), first.ID)
 		if err != nil {
 			return mergeOutcome{}, err
 		}
-		if err := pruneStaleSpatialRegionsTx(r.Context(), qtx, []string{savedPQ.ID, derefStr(first.QuestionID), derefStr(mergedQID)}, pid, figImg, normStruct, mergedParts); err != nil {
+		if err := pruneStaleSpatialRegionsTx(r.Context(), qtx, []string{savedPQ.ID, first.QuestionID, mergedQID}, pid, figImg, normStruct, mergedParts); err != nil {
 			return mergeOutcome{}, err
 		}
-		allAffectedQIDs := append(pickedQIDs, derefStr(mergedQID))
+		allAffectedQIDs := append(pickedQIDs, mergedQID)
 		if err := refreshUsageFromLockMapTx(r.Context(), qtx, allAffectedQIDs, stamp, lockedQsMap); err != nil {
 			return mergeOutcome{}, err
 		}
 
-		view := rowToPQView(savedPQ)
-		// Reorder remaining slots (paper_items FIRST, paper_questions SECOND) STRICTLY BEFORE mistakes (table 8)!
+		view := getRowToPQView(savedPQ)
 		remaining, err := qtx.ListPaperQuestionsByPaperID(r.Context(), pid)
 		if err != nil {
 			return mergeOutcome{}, err
@@ -331,10 +310,8 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 				return ComparePaperQuestionNos(remaining[i].No, remaining[j].No) < 0
 			})
 		}
-		changed := make([]bool, len(remaining))
 		for i, row := range remaining {
 			if row.OrderIndex != int32(i) {
-				changed[i] = true
 				remaining[i].OrderIndex = int32(i)
 				if row.ID == view.ID {
 					view.OrderIndex = int32(i)
@@ -344,17 +321,8 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		if err := syncPaperItemOrderTx(r.Context(), qtx, pid, remaining, stamp); err != nil {
 			return mergeOutcome{}, err
 		}
-		for i, row := range remaining {
-			if changed[i] {
-				if err := qtx.UpdatePaperQuestionOrder(r.Context(), sqlcgen.UpdatePaperQuestionOrderParams{
-					ID: row.ID, OrderIndex: row.OrderIndex, UpdatedAt: stamp,
-				}); err != nil {
-					return mergeOutcome{}, err
-				}
-			}
-		}
-		if err := qtx.UpdatePaperFullLatex(r.Context(), sqlcgen.UpdatePaperFullLatexParams{
-			ID: pid, FullLatex: renderPaperFullLatex(livePaper.Title, remaining), UpdatedAt: stamp,
+		if err := qtx.TouchPaperUpdatedAt(r.Context(), sqlcgen.TouchPaperUpdatedAtParams{
+			ID: pid, UpdatedAt: stamp,
 		}); err != nil {
 			return mergeOutcome{}, err
 		}

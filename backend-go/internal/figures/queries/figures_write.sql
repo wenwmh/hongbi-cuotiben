@@ -16,16 +16,19 @@ FOR UPDATE;
 
 -- name: LockPaperQuestionsByIDs :many
 SELECT
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  created_at, updated_at
-FROM paper_questions
-WHERE id = ANY($1::text[])
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE;
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = ANY($1::text[])
+ORDER BY pi.id COLLATE "C" ASC
+FOR UPDATE OF pi;
 
 -- name: LockLinkedMistakes :many
 SELECT
@@ -62,35 +65,30 @@ SET
   updated_at = $14
 WHERE id = $1;
 
--- name: UpdatePaperQuestionFigureFields :one
-UPDATE paper_questions
-SET
-  figure_kind = $2,
-  diagram_spec = $3,
-  figure_svg = $4,
-  figure_tikz = $5,
-  figure_caption = $6,
-  figure_image_key = $7,
-  figure_mode = $8,
-  structured_options = $9,
-  options_json = $10,
-  option_layout = $11,
-  parts = $12,
-  updated_at = $13
-WHERE id = $1
-RETURNING
-  id, paper_id, owner_id, question_id, order_index, no, kind, max_score,
-  stem_latex, options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, answer_source,
-  figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
-  figure_image_key, figure_mode, knowledge_points, rubric,
-  normalized_text, embedding_space,
-  (embedding IS NOT NULL OR embedding_space <> '') AS has_embedding,
-  created_at, updated_at;
+-- name: TouchPaperItemUpdatedAt :exec
+UPDATE paper_items
+SET updated_at = $2
+WHERE id = $1;
 
--- name: UpdatePaperFullLatexAndUpdatedAt :exec
+-- name: GetPaperQuestionViewRow :one
+SELECT
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  q.stem_latex, q.options_json, q.structured_options, q.option_layout,
+  hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
+  q.answer_latex, q.analysis_latex, q.answer_source,
+  q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
+  q.figure_image_key, q.figure_mode, q.knowledge_points,
+  COALESCE(pi.rubric_override, q.rubric) AS rubric,
+  q.normalized_text, q.embedding_space,
+  (q.embedding IS NOT NULL OR q.embedding_space <> '') AS has_embedding,
+  pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
+FROM paper_items pi
+JOIN questions q ON q.id = pi.question_id
+WHERE pi.id = $1;
+
+-- name: TouchPaperUpdatedAt :exec
 UPDATE papers
-SET full_latex = $2, updated_at = $3
+SET updated_at = $2
 WHERE id = $1;
 
 -- name: UpdateMistakeFigureFields :exec

@@ -161,13 +161,21 @@ func TestRunWithConfigGracefulShutdownDrainsActiveM2CSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seed paper: %v", err)
 	}
+	_, err = h.Pool.Exec(context.Background(),
+		`INSERT INTO batches (id, owner_id, title, reference_text, reference_files, instructions, published, show_answers, high_res, solve_before_grade, recheck_mode, created_at)
+		 SELECT 'b-main-sse', id, '停机排水测试批次', '', '[]'::jsonb, '', false, false, false, false, 'off', now()
+		 FROM users WHERE username = 'admin' LIMIT 1`,
+	)
+	if err != nil {
+		t.Fatalf("seed batch: %v", err)
+	}
 
 	sseClient := &http.Client{}
 	sseReq, _ := http.NewRequest(http.MethodGet, origin+"/api/papers/p-main-sse/events", nil)
 	sseReq.AddCookie(sessionCookie)
 	sseResp, err := sseClient.Do(sseReq)
 	if err != nil {
-		t.Fatalf("connect SSE: %v", err)
+		t.Fatalf("connect paper SSE: %v", err)
 	}
 	defer sseResp.Body.Close()
 
@@ -180,10 +188,31 @@ func TestRunWithConfigGracefulShutdownDrainsActiveM2CSSE(t *testing.T) {
 		}
 	}
 	if !gotSnapshot {
-		t.Fatal("did not receive initial SSE snapshot")
+		t.Fatal("did not receive initial paper SSE snapshot")
 	}
 
-	// Cancel runWithConfig context while SSE stream is still open — CloseM2CHubs must release it immediately!
+	batchSSEReq, _ := http.NewRequest(http.MethodGet, origin+"/api/batches/b-main-sse/events", nil)
+	batchSSEReq.AddCookie(sessionCookie)
+	batchSSEResp, err := sseClient.Do(batchSSEReq)
+	if err != nil {
+		t.Fatalf("connect batch SSE: %v", err)
+	}
+	defer batchSSEResp.Body.Close()
+
+	batchSC := bufio.NewScanner(batchSSEResp.Body)
+	gotBatchSnapshot := false
+	for batchSC.Scan() {
+		if strings.HasPrefix(batchSC.Text(), "event: snapshot") {
+			gotBatchSnapshot = true
+			break
+		}
+	}
+	if !gotBatchSnapshot {
+		t.Fatal("did not receive initial batch SSE snapshot")
+	}
+
+	// Cancel runWithConfig context while both M2-C Paper SSE and M3-B Batch SSE are open —
+	// CloseM2CHubs + CloseM3BHubs must release both immediately!
 	shutdownStart := time.Now()
 	cancel()
 

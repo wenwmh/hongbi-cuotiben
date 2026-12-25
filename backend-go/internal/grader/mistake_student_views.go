@@ -31,7 +31,7 @@ func (s *Service) enrichStudentMistakes(
 		}
 	}
 
-	qrByID := make(map[string]sqlcgen.ListQuestionResultsByIDsRow)
+	qrByID := make(map[string]sqlcgen.QuestionResult)
 	subByID := make(map[string]sqlcgen.ListSubmissionsByIDsRow)
 	batchByID := make(map[string]sqlcgen.ListBatchesByIDsRow)
 	asgnByBatch := make(map[string]sqlcgen.ListAssignmentsByBatchIDsRow)
@@ -109,8 +109,8 @@ func (s *Service) enrichStudentMistakes(
 		pqs, _ := s.q.ListPaperQuestionsByIDs(ctx, uPQ)
 		for _, pq := range pqs {
 			pqByID[pq.ID] = pq
-			if pq.QuestionID != nil && *pq.QuestionID != "" {
-				qIDs = append(qIDs, *pq.QuestionID)
+			if pq.QuestionID != "" {
+				qIDs = append(qIDs, pq.QuestionID)
 			}
 		}
 	}
@@ -123,7 +123,7 @@ func (s *Service) enrichStudentMistakes(
 
 	out := make([]StudentMistakeView, 0, len(rows))
 	for _, m := range rows {
-		var qr *sqlcgen.ListQuestionResultsByIDsRow
+		var qr *sqlcgen.QuestionResult
 		if m.QuestionResultID != nil {
 			if r, ok := qrByID[*m.QuestionResultID]; ok {
 				cp := r
@@ -180,11 +180,12 @@ func (s *Service) enrichStudentMistakes(
 		resolvedQID := m.QuestionID
 		if sub != nil && qr != nil && qr.QuestionID != nil && *qr.QuestionID != "" {
 			resolvedQID = qr.QuestionID
-		} else if resolvedQID == nil && slot != nil {
-			resolvedQID = slot.QuestionID
+		} else if resolvedQID == nil && slot != nil && slot.QuestionID != "" {
+			qidCopy := slot.QuestionID
+			resolvedQID = &qidCopy
 		}
 		var matchedPQ *sqlcgen.ListPaperQuestionsByIDsRow
-		if slot != nil && (resolvedQID == nil || derefStr(slot.QuestionID) == *resolvedQID) {
+		if slot != nil && (resolvedQID == nil || slot.QuestionID == *resolvedQID) {
 			matchedPQ = slot
 		}
 		var poolQ *sqlcgen.ListPoolQuestionsByIDsRow

@@ -41,7 +41,7 @@ func canRegradeTx(ctx context.Context, q *sqlcgen.Queries, paperID *string, resu
 			continue
 		}
 		sl, ok := byNo[normalizeQuestionNo(r.QuestionNo)]
-		if !ok || sl.QuestionID == nil || *sl.QuestionID != *r.QuestionID {
+		if !ok || sl.QuestionID != *r.QuestionID {
 			return false, nil
 		}
 		slotID := r.PaperQuestionID
@@ -134,8 +134,8 @@ func cleanupOrphanedAutoDraftPaperTx(
 		if retiredFigures != nil {
 			*retiredFigures = append(*retiredFigures, collectFigureKeysFromJSON(pq.FigureImageKey, pq.StructuredOptions, pq.Parts)...)
 		}
-		if len(oldItems) == 0 && pq.QuestionID != nil && *pq.QuestionID != "" {
-			usageDec[*pq.QuestionID]++
+		if len(oldItems) == 0 && pq.QuestionID != "" {
+			usageDec[pq.QuestionID]++
 		}
 	}
 	for _, it := range oldItems {

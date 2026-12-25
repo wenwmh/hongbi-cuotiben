@@ -217,7 +217,6 @@ func (q *Queries) GetUserPrefsAndRole(ctx context.Context, id string) (GetUserPr
 const isFigureKeyReferenced = `-- name: IsFigureKeyReferenced :one
 SELECT (
   EXISTS (SELECT 1 FROM questions q1 WHERE q1.figure_image_key = $1::text)
-  OR EXISTS (SELECT 1 FROM paper_questions pq1 WHERE pq1.figure_image_key = $1::text)
   OR EXISTS (SELECT 1 FROM mistakes m1 WHERE m1.figure_image_key = $1::text)
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1::text)
   OR EXISTS (
@@ -225,12 +224,6 @@ SELECT (
     WHERE q2.structured_options @> $2::jsonb
        OR q2.parts @> $2::jsonb
        OR q2.parts @> $3::jsonb
-  )
-  OR EXISTS (
-    SELECT 1 FROM paper_questions pq2
-    WHERE pq2.structured_options @> $2::jsonb
-       OR pq2.parts @> $2::jsonb
-       OR pq2.parts @> $3::jsonb
   )
 ) AS referenced
 `
@@ -311,94 +304,20 @@ func (q *Queries) ListActiveSharedProviders(ctx context.Context) ([]ListActiveSh
 	return items, nil
 }
 
-const listPaperQuestionsForLatex = `-- name: ListPaperQuestionsForLatex :many
-SELECT
-  id, no, order_index, kind, max_score, stem_latex,
-  options_json, structured_options, option_layout, parts,
-  answer_latex, analysis_latex, figure_tikz, figure_caption
-FROM paper_questions
-WHERE paper_id = $1
-ORDER BY order_index ASC, id COLLATE "C" ASC
-`
-
-type ListPaperQuestionsForLatexRow struct {
-	ID                string
-	No                string
-	OrderIndex        int32
-	Kind              string
-	MaxScore          float64
-	StemLatex         string
-	OptionsJson       []byte
-	StructuredOptions []byte
-	OptionLayout      string
-	Parts             []byte
-	AnswerLatex       string
-	AnalysisLatex     string
-	FigureTikz        *string
-	FigureCaption     *string
-}
-
-func (q *Queries) ListPaperQuestionsForLatex(ctx context.Context, paperID string) ([]ListPaperQuestionsForLatexRow, error) {
-	rows, err := q.db.Query(ctx, listPaperQuestionsForLatex, paperID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListPaperQuestionsForLatexRow{}
-	for rows.Next() {
-		var i ListPaperQuestionsForLatexRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.No,
-			&i.OrderIndex,
-			&i.Kind,
-			&i.MaxScore,
-			&i.StemLatex,
-			&i.OptionsJson,
-			&i.StructuredOptions,
-			&i.OptionLayout,
-			&i.Parts,
-			&i.AnswerLatex,
-			&i.AnalysisLatex,
-			&i.FigureTikz,
-			&i.FigureCaption,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPaperSlotsForQuestion = `-- name: ListPaperSlotsForQuestion :many
 SELECT
-  s.slot_id::text AS slot_id,
-  s.paper_id::text AS paper_id,
-  s.no::text AS no,
-  s.max_score::double precision AS max_score,
-  s.order_index::int AS order_index,
-  s.created_at::timestamptz AS created_at,
+  pi.id::text AS slot_id,
+  pi.paper_id::text AS paper_id,
+  pi.no::text AS no,
+  pi.max_score::double precision AS max_score,
+  pi.order_index::int AS order_index,
+  pi.created_at::timestamptz AS created_at,
   p.owner_id::text AS paper_owner_id,
   p.title::text AS paper_title
-FROM (
-  SELECT DISTINCT ON (id)
-    id AS slot_id, paper_id, no, max_score, order_index, created_at
-  FROM (
-    SELECT pi.id, pi.paper_id, pi.no, pi.max_score, pi.order_index, pi.created_at, 0 AS src
-    FROM paper_items pi
-    WHERE pi.question_id = $1
-    UNION ALL
-    SELECT pq.id, pq.paper_id, pq.no, pq.max_score, pq.order_index, pq.created_at, 1 AS src
-    FROM paper_questions pq
-    WHERE pq.question_id = $1
-  ) raw_slots
-  ORDER BY id, src ASC
-) s
-JOIN papers p ON p.id = s.paper_id
-ORDER BY s.created_at ASC, s.order_index ASC, s.slot_id COLLATE "C" ASC
+FROM paper_items pi
+JOIN papers p ON p.id = pi.paper_id
+WHERE pi.question_id = $1
+ORDER BY pi.created_at ASC, pi.order_index ASC, pi.id COLLATE "C" ASC
 `
 
 type ListPaperSlotsForQuestionRow struct {
@@ -548,17 +467,10 @@ func (q *Queries) ListQuestionsByOwnerFingerprint(ctx context.Context, arg ListQ
 }
 
 const questionUsageCounts = `-- name: QuestionUsageCounts :many
-SELECT u.question_id::text AS question_id, count(*)::int AS uses
-FROM (
-  SELECT question_id, paper_id, id
-  FROM paper_items
-  WHERE question_id = ANY($1::text[])
-  UNION
-  SELECT question_id, paper_id, id
-  FROM paper_questions
-  WHERE question_id = ANY($1::text[])
-) u
-GROUP BY u.question_id
+SELECT question_id::text AS question_id, count(*)::int AS uses
+FROM paper_items
+WHERE question_id = ANY($1::text[])
+GROUP BY question_id
 `
 
 type QuestionUsageCountsRow struct {

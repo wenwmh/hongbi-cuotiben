@@ -287,7 +287,7 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 		mp := matchingSlot(qr.QuestionID, sp)
 		qid := deref(qr.QuestionID)
 		if qid == "" && mp != nil {
-			qid = deref(mp.QuestionID)
+			qid = mp.QuestionID
 		}
 		if qid != "" {
 			wrongCountByQID[qid]++

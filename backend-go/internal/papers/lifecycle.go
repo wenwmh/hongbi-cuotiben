@@ -98,17 +98,12 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 		if req.Subject != nil {
 			subject = strings.TrimSpace(*req.Subject)
 		}
-		qs, err := qtx.ListPaperQuestionsByPaperID(r.Context(), live.ID)
-		if err != nil {
-			return promoteOutcome{}, err
-		}
 		updated, err := qtx.UpdatePaperMeta(r.Context(), sqlcgen.UpdatePaperMetaParams{
 			ID:               live.ID,
 			Title:            title,
 			Subject:          subject,
 			SourceKind:       "library",
 			PromptTemplateID: live.PromptTemplateID,
-			FullLatex:        renderPaperFullLatex(title, qs),
 			UpdatedAt:        stamp,
 		})
 		if err != nil {
@@ -122,8 +117,9 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
+	qs, _ := s.q.ListPaperQuestionsByPaperID(r.Context(), out.paper.ID)
 	s.bridge.WriteJSON(w, http.StatusOK, map[string]any{
-		"paper":                 toPaperView(out.paper),
+		"paper":                 toPaperView(out.paper, renderPaperFullLatex(out.paper.Title, qs)),
 		"promotedQuestionCount": out.promoted,
 	})
 	return nil
@@ -265,11 +261,11 @@ func (s *Service) handleIndexPaper(w http.ResponseWriter, r *http.Request) error
 	}
 	qids := []string{}
 	for _, pq := range pqs {
-		if pq.QuestionID != nil && *pq.QuestionID != "" {
+		if pq.QuestionID != "" {
 			if !req.All && pq.HasEmbedding {
 				continue
 			}
-			qids = append(qids, *pq.QuestionID)
+			qids = append(qids, pq.QuestionID)
 		}
 	}
 	qids = uniqueNonEmptySorted(qids)
