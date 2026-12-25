@@ -450,6 +450,8 @@ describe('阅卷结果卡深度重构、常用评语短语、课堂讲评模式�
   it('BatchDetailPage：导出菜单支持批量导出个人错题巩固卷，课堂讲评模式支持按错率排题、键盘切题、隐藏答案与匿名模式', async () => {
     renderAt('/batches/b-lect');
     expect(await screen.findByText('九年级二次函数期中评讲')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: '二练选入第 14 题' })).toBeChecked();
+    expect(screen.queryByRole('checkbox', { name: '二练选入第 15 题' })).toBeNull();
 
     // 1. 导出菜单包含「批量导出个人错题巩固卷 (.zip)」并调用新客户端方法
     const exportMenuBtn = screen.getByRole('button', { name: /导出成绩与批注/ });
@@ -490,6 +492,13 @@ describe('阅卷结果卡深度重构、常用评语短语、课堂讲评模式�
     expect(within(dialog).queryByText('李四')).toBeNull();
     expect(within(dialog).getByText('同学 A')).toBeInTheDocument();
     expect(within(dialog).getByText('同学 B')).toBeInTheDocument();
+
+    // 少量答卷从速览预选失分题，取消与再次加入均保留老师当前的匿名与亮答状态。
+    fireEvent.click(within(dialog).getByRole('button', { name: '已加入二练（共 1 题）' }));
+    expect(within(dialog).queryByRole('button', { name: /确认二练题单/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '加入二练' }));
+    expect(within(dialog).getByRole('button', { name: '隐藏答案' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByRole('button', { name: '课堂匿名模式' })).toHaveAttribute('aria-pressed', 'true');
 
     // 按错因筛选「计算/符号笔误」仅保留同学 B（李四）
     fireEvent.click(within(dialog).getByRole('button', { name: /计算\/符号笔误（1）/ }));

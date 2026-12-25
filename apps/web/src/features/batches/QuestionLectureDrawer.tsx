@@ -13,7 +13,8 @@ import {
   UserX,
 } from 'lucide-react';
 import { api } from '@/lib/api';
-import type { EnrichedBatchQuestionStat, EnrichedBatchStatSample } from '@/lib/batchReviewApi';
+import type { EnrichedBatchStatSample } from '@/lib/batchReviewApi';
+import type { BatchRemediation } from './BatchDetailPage';
 import { ERROR_TAG_META, formatPercent, formatScore, VERDICT_META } from '@/lib/format';
 import { isEditableShortcutTarget } from '@/lib/shortcuts';
 import { MathText } from '@/components/MathText';
@@ -201,27 +202,17 @@ export function QuestionLectureDrawer({
   onOpenChange,
   batchId,
   batchTitle,
-  stats,
+  remediation,
   initialQuestionKey,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   batchId: string;
   batchTitle: string;
-  stats: EnrichedBatchQuestionStat[];
+  remediation: BatchRemediation;
   initialQuestionKey?: string | null;
 }) {
-  // 按失分率从高到低排列，便于课堂优先讲评高频错题
-  const sortedStats = useMemo(
-    () =>
-      [...stats].sort(
-        (a, b) =>
-          b.errorRate - a.errorRate ||
-          (b.wrongCount ?? 0) - (a.wrongCount ?? 0) ||
-          a.questionNo.localeCompare(b.questionNo, 'zh-CN', { numeric: true }),
-      ),
-    [stats],
-  );
+  const { ranked: sortedStats, keys, open: confirming } = remediation;
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [anonymous, setAnonymous] = useState(false);
@@ -235,7 +226,7 @@ export function QuestionLectureDrawer({
     if (!open || sortedStats.length === 0) return;
     if (initialQuestionKey) {
       const hitIdx = sortedStats.findIndex(
-        (row) => (row.paperQuestionId ?? row.questionNo) === initialQuestionKey || row.questionNo === initialQuestionKey,
+        (row) => row.key === initialQuestionKey,
       );
       setActiveIndex(hitIdx >= 0 ? hitIdx : 0);
     } else {
@@ -247,6 +238,7 @@ export function QuestionLectureDrawer({
   }, [open, initialQuestionKey, sortedStats]);
 
   const currentStat = sortedStats[Math.min(activeIndex, Math.max(0, sortedStats.length - 1))] ?? null;
+  const selected = currentStat && keys.includes(currentStat.key);
 
   // 切题时重置答案开关、错因筛选与焦点样本
   const selectQuestionIndex = (idx: number) => {
@@ -259,7 +251,7 @@ export function QuestionLectureDrawer({
 
   // 支持键盘 ← / → 快速切题
   useEffect(() => {
-    if (!open || sortedStats.length <= 1) return;
+    if (!open || confirming || sortedStats.length <= 1) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableShortcutTarget(e.target) || isEditableShortcutTarget(document.activeElement)) return;
@@ -289,7 +281,7 @@ export function QuestionLectureDrawer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, sortedStats.length]);
+  }, [open, confirming, sortedStats.length]);
 
   const allSamples = currentStat?.samples ?? [];
   const wrongSamples = useMemo(
@@ -378,6 +370,21 @@ export function QuestionLectureDrawer({
               {showAnswer ? <Eye className="h-3.5 w-3.5 shrink-0" /> : <EyeOff className="h-3.5 w-3.5 shrink-0" />}
               {showAnswer ? '隐藏答案' : '显示答案'}
             </button>
+            {currentStat && remediation.missed.includes(currentStat) && (
+              <Button
+                size="sm"
+                variant="secondary"
+                aria-pressed={selected}
+                onClick={() => remediation.toggle(currentStat.key)}
+              >
+                {selected ? `已加入二练（共 ${keys.length} 题）` : '加入二练'}
+              </Button>
+            )}
+            {keys.length > 0 && (
+              <Button size="sm" variant="ghost" onClick={remediation.confirm}>
+                确认二练题单（{keys.length}）
+              </Button>
+            )}
           </div>
         }
       >
@@ -393,7 +400,7 @@ export function QuestionLectureDrawer({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
                   {sortedStats.map((row, idx) => {
-                    const key = row.paperQuestionId ?? row.questionNo;
+                    const key = row.key;
                     const active = idx === activeIndex;
                     return (
                       <button
