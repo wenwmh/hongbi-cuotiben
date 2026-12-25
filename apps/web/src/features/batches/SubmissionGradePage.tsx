@@ -142,6 +142,7 @@ import {
   CollapseMotion,
   EASE_EDITORIAL,
 } from '@/components/ui/motion';
+import { SameQuestionSpeedGrader } from './SameQuestionSpeedGrader';
 import {
   buildSameQuestionEntries,
   findSameQuestionNeighbors,
@@ -2676,6 +2677,13 @@ export function SubmissionGradePage() {
   }, []);
   const sameQuestionFocusRef = useRef<{ submissionId: string; resultId: string; editScore: boolean } | null>(null);
 
+  const [speedSession, setSpeedSession] = useState<{
+    batchId: string;
+    questionNo: string;
+    entries: SameQuestionEntry[];
+  } | null>(null);
+  const speedActive = speedSession && speedSession.batchId === batchId &&
+    speedSession.entries.some((entry) => entry.submissionId === submissionId);
   const sameQuestionScope: SameQuestionScope = searchParams.get('sameQ') === 'issues' ? 'issues' : 'all';
   const setSameQuestionScope = useCallback(
     (next: SameQuestionScope) => {
@@ -3193,7 +3201,7 @@ export function SubmissionGradePage() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       // 跨批次不匹配或加载失败渲染错误页时彻底禁用全局快捷键，绝不可改判不可见答卷
-      if (batchMismatch || subQuery.isError || !submission) return;
+      if (speedActive || batchMismatch || subQuery.isError || !submission) return;
       if (
         regradeTarget ||
         splitTarget ||
@@ -3350,6 +3358,7 @@ export function SubmissionGradePage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    speedActive,
     filteredResults,
     selectedResultId,
     selectResult,
@@ -3703,6 +3712,44 @@ export function SubmissionGradePage() {
     if (safePage < submission.pageCount) urls.push(api.submissionPageUrl(submission.id, safePage + 1, 'full'));
     return urls;
   }, [isCurrentSubmission, submission?.id, submission?.pageCount, safePage]);
+
+  const dirtyRouteBlocker = hasDataRouter && (
+    <GradeDirtyRouteBlocker
+      shouldBlock={() => !bypassRouteBlockerRef.current && dirtyResultIdsRef.current.size > 0}
+      onDiscardBeforeProceed={() => dirtyResultIdsRef.current.clear()}
+    />
+  );
+
+  if (speedActive && submissionId && !batchMismatch) {
+    return (
+      <>
+        <SameQuestionSpeedGrader
+          {...speedSession}
+          submissionId={submissionId}
+          submission={isCurrentSubmission ? submission : undefined}
+          failed={subQuery.isError}
+          retry={() => void subQuery.refetch()}
+          initialScope={sameQuestionScope}
+          onJump={jumpToSameQuestion}
+          onExit={(entry) => {
+            setSpeedSession(null);
+            selectResult(entry.resultId);
+            jumpToSameQuestion(entry);
+            setSelectionScrollSeq((n) => n + 1);
+          }}
+          onDirty={handleResultDirtyChange}
+          onSaved={(updated) => {
+            clearUndoIfMatches(updated.id);
+            void queryClient.cancelQueries({ queryKey: ['submission', submissionId], exact: true });
+            mergeResultIntoSubmissionCache(queryClient, submissionId, updated, batchId);
+            invalidateBatchAndAssignmentCaches(queryClient, batchId);
+            void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+          }}
+        />
+        {dirtyRouteBlocker}
+      </>
+    );
+  }
 
   if (subQuery.isPending) {
     return (
@@ -4327,6 +4374,13 @@ export function SubmissionGradePage() {
                 currentSubmissionId={submission.id}
                 scope={sameQuestionScope}
                 onScopeChange={setSameQuestionScope}
+                onStartSpeedGrading={() => {
+                  if (dirtyResultIdsRef.current.size || queryClient.isMutating({ mutationKey: ['grade-result'] })) {
+                    push('请先保存当前改动，等待保存完成后再快判', 'info');
+                    return;
+                  }
+                  setSpeedSession({ batchId: submission.batchId, questionNo: selectedResult.questionNo, entries: sameQuestionEntries });
+                }}
                 onJump={(entry) => jumpToSameQuestion(entry, false)}
               />
             )}
@@ -5565,14 +5619,7 @@ export function SubmissionGradePage() {
         }}
       />
 
-      {hasDataRouter && (
-        <GradeDirtyRouteBlocker
-          shouldBlock={() => !bypassRouteBlockerRef.current && dirtyResultIdsRef.current.size > 0}
-          onDiscardBeforeProceed={() => {
-            dirtyResultIdsRef.current.clear();
-          }}
-        />
-      )}
+      {dirtyRouteBlocker}
 
       {/* 红笔批注 PDF 在线预览侧抽屉 */}
       <Sheet

@@ -14,6 +14,7 @@ export interface SameQuestionEntry {
   maxScore: number;
   verdict: string;
   status: string;
+  confirmed?: boolean;
   page: number | null;
 }
 
@@ -21,6 +22,7 @@ export function isSameQuestionIssue(entry: Pick<SameQuestionEntry, 'status' | 'v
   return (
     entry.status === 'needs_review' ||
     entry.status === 'regrading' ||
+    entry.verdict === 'review' ||
     entry.verdict === 'wrong' ||
     entry.verdict === 'partial' ||
     entry.verdict === 'blank'
@@ -75,6 +77,7 @@ export function buildSameQuestionEntries(
         maxScore: ext.maxScore,
         verdict: ext.verdict,
         status: ext.status ?? 'ok',
+        confirmed: ext.teacherOverridden && (!ext.status || ext.status === 'ok') && ext.verdict !== 'review',
         page: resolveSamplePage(ext),
         _order: orderIndexBySubId.get(ext.submissionId) ?? Number.MAX_SAFE_INTEGER,
       });
@@ -151,6 +154,7 @@ export function SameQuestionNav({
   scope,
   onScopeChange,
   onJump,
+  onStartSpeedGrading,
   disabled = false,
 }: {
   questionNo: string;
@@ -158,6 +162,7 @@ export function SameQuestionNav({
   currentSubmissionId: string;
   scope: SameQuestionScope;
   onScopeChange: (scope: SameQuestionScope) => void;
+  onStartSpeedGrading?: () => void;
   onJump: (entry: SameQuestionEntry) => void;
   disabled?: boolean;
 }) {
@@ -192,6 +197,16 @@ export function SameQuestionNav({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
+        {onStartSpeedGrading && entries.some((entry) => entry.submissionId === currentSubmissionId) && (
+          <button
+            type="button"
+            disabled={disabled}
+            className="cursor-pointer rounded-[4px] border border-[var(--border-strong)] bg-white px-2 py-1 font-medium text-[var(--brand)] transition-colors duration-150 hover:bg-[var(--bg-subtle)] max-sm:min-h-10"
+            onClick={onStartSpeedGrading}
+          >
+            同题快判
+          </button>
+        )}
         <div
           role="group"
           aria-label="同题跨卷范围"
