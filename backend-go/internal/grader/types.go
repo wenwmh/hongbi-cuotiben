@@ -102,51 +102,55 @@ type AIMeta struct {
 }
 
 // QuestionRecheck matches @hongbi/schema questionRecheck (z.strictObject).
+// PartResults & AuditReason are persisted in dedicated 0018 columns so recheck JSONB never emits unknown keys (#102 P0-4).
 type QuestionRecheck struct {
-	Status     string          `json:"status"` // "agreed" | "pending" | "kept_primary" | "adopted_recheck"
-	Model      string          `json:"model"`
-	Agreed     bool            `json:"agreed"`
-	Verdict    string          `json:"verdict"`
-	Score      *float64        `json:"score"`
-	MaxScore   float64         `json:"maxScore"`
-	StepScores []StepScoreItem `json:"stepScores"`
-	ErrorTag   *string         `json:"errorTag"`
-	Issues     []string        `json:"issues"`
-	Comment    string          `json:"comment"`
-	AIMeta     *AIMeta         `json:"aiMeta"`
-	CheckedAt  string          `json:"checkedAt"`
-	ResolvedAt *string         `json:"resolvedAt"`
+	Status      string             `json:"status"` // "agreed" | "pending" | "kept_primary" | "adopted_recheck"
+	Model       string             `json:"model"`
+	Agreed      bool               `json:"agreed"`
+	Verdict     string             `json:"verdict"`
+	Score       *float64           `json:"score"`
+	MaxScore    float64            `json:"maxScore"`
+	StepScores  []StepScoreItem    `json:"stepScores"`
+	ErrorTag    *string            `json:"errorTag"`
+	Issues      []string           `json:"issues"`
+	Comment     string             `json:"comment"`
+	AIMeta      *AIMeta            `json:"aiMeta"`
+	CheckedAt   string             `json:"checkedAt"`
+	ResolvedAt  *string            `json:"resolvedAt"`
+	PartResults []GradedPartResult `json:"-"`
+	AuditReason string             `json:"-"`
 }
 
 // GradedQuestion is the in-memory graded result matching packages/pi-grader/src/grading.ts GradedQuestion.
 type GradedQuestion struct {
-	AIMeta               *AIMeta            `json:"aiMeta"`
-	QuestionNo           string             `json:"questionNo"`
-	Page                 int                `json:"page"`
-	Pages                []int              `json:"pages,omitempty"`
-	AnchorY              *float64           `json:"anchorY"`
-	AnswerRegions        []AnswerRegion     `json:"answerRegions,omitempty"`
-	SelectedOption       *string            `json:"selectedOption,omitempty"`
-	PartResults          []GradedPartResult `json:"partResults,omitempty"`
-	Verdict              string             `json:"verdict"`
-	Score                *float64           `json:"score"`
-	MaxScore             float64            `json:"maxScore"`
-	Status               string             `json:"status"` // "ok" | "needs_review"
-	PrimaryStatus        string             `json:"primaryStatus,omitempty"`
-	StudentAnswerLatex   string             `json:"studentAnswerLatex"`
-	StudentSteps         []string           `json:"studentSteps,omitempty"`
-	StepScores           []StepScoreItem    `json:"stepScores,omitempty"`
-	StepScoresOverridden bool               `json:"stepScoresOverridden"`
-	ErrorTag             *string            `json:"errorTag"`
-	Comment              string             `json:"comment"`
-	WrongExcerptLatex    *string            `json:"wrongExcerptLatex"`
-	FigureBBox           *[4]float64        `json:"figureBbox,omitempty"`
-	FigurePage           *int               `json:"figurePage,omitempty"`
-	Recheck              *QuestionRecheck   `json:"recheck,omitempty"`
-	HasIncompletePages   bool               `json:"-"`
-	PageOverflowed       bool               `json:"-"`
-	DroppedPages         []int              `json:"-"`
-	PositionWarning      string             `json:"-"`
+	AIMeta                   *AIMeta            `json:"aiMeta"`
+	QuestionNo               string             `json:"questionNo"`
+	Page                     int                `json:"page"`
+	Pages                    []int              `json:"pages,omitempty"`
+	AnchorY                  *float64           `json:"anchorY"`
+	AnswerRegions            []AnswerRegion     `json:"answerRegions,omitempty"`
+	SelectedOption           *string            `json:"selectedOption,omitempty"`
+	PartResults              []GradedPartResult `json:"partResults,omitempty"`
+	Verdict                  string             `json:"verdict"`
+	Score                    *float64           `json:"score"`
+	MaxScore                 float64            `json:"maxScore"`
+	Status                   string             `json:"status"` // "ok" | "needs_review"
+	PrimaryStatus            string             `json:"primaryStatus,omitempty"`
+	StudentAnswerLatex       string             `json:"studentAnswerLatex"`
+	StudentSteps             []string           `json:"studentSteps,omitempty"`
+	StepScores               []StepScoreItem    `json:"stepScores,omitempty"`
+	StepScoresOverridden     bool               `json:"stepScoresOverridden"`
+	ErrorTag                 *string            `json:"errorTag"`
+	Comment                  string             `json:"comment"`
+	WrongExcerptLatex        *string            `json:"wrongExcerptLatex"`
+	FigureBBox               *[4]float64        `json:"figureBbox,omitempty"`
+	FigurePage               *int               `json:"figurePage,omitempty"`
+	Recheck                  *QuestionRecheck   `json:"recheck,omitempty"`
+	HasIncompletePages       bool               `json:"-"`
+	PageOverflowed           bool               `json:"-"`
+	DroppedPages             []int              `json:"-"`
+	PositionWarning          string             `json:"-"`
+	SameWindowDuplicateCount int                `json:"-"`
 }
 
 // DraftStandardQuestion matches @hongbi/schema draftStandardQuestion (z.strictObject).

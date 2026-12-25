@@ -34,6 +34,7 @@ func CheckStandard(row GradedQuestion, q *StandardItem) GradedQuestion {
 	if q != nil && len(q.Parts) > 0 {
 		next = checkCompositeParts(next, q)
 	}
+	next = EnforceGradedQuestionInvariants(next)
 	return next
 }
 
@@ -109,6 +110,9 @@ func checkCompositeParts(next GradedQuestion, q *StandardItem) GradedQuestion {
 	next.PartResults = normParts
 	if len(issues) > 0 {
 		note := fmt.Sprintf("复合小问评分与标准不一致（%s），请人工核对", issues[0])
+		// Ghost/duplicate/missing/out-of-range sub-parts must NEVER inflate submission totals (#98 P1-5).
+		next.Score = nil
+		next.Verdict = "review"
 		next.Status = "needs_review"
 		if !strings.Contains(next.Comment, note) {
 			next.Comment = joinNonEmptyLines(next.Comment, note)

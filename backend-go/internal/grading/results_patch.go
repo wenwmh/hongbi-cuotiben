@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -47,6 +48,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		oldExpDet       *string
 		studentOwnerID  *string
 		prevResult      sqlcgen.QuestionResult
+		prevAudit       recheckAuditState
 		prevMistake     *MistakeRow
 		prevStuMistake  *MistakeRow
 		afterMistake    *MistakeRow
@@ -90,9 +92,29 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return patchOut{}, err
 		}
+		prevAudit, err := loadRecheckAuditTx(r.Context(), tx, live.ID)
+		if err != nil {
+			return patchOut{}, err
+		}
 		prevResult := live
 
-		comp, err := computePatchedGrade(live, &req, hasErrorTag, errorTagVal)
+		var rawSlot *sourceQuestionInfo
+		slotID := live.PaperQuestionID
+		if slotID == nil {
+			slotID = live.PaperItemID
+		}
+		if slotID != nil {
+			if pq, pErr := qtx.GetPaperQuestionByID(r.Context(), *slotID); pErr == nil {
+				rawSlot = fromPaperQuestionRow(pq)
+			}
+		}
+		slot := matchingSlotInfo(live.QuestionID, rawSlot)
+		var stdParts []grader.StandardPartItem
+		if slot != nil {
+			stdParts = parseStandardParts(slot.Parts)
+		}
+
+		comp, err := computePatchedGrade(live, &req, hasErrorTag, errorTagVal, stdParts)
 		if err != nil {
 			return patchOut{}, err
 		}
@@ -139,6 +161,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		nextRow.AnswerSliceKey = nextSliceKey
 		nextRow.StudentSteps = nextStuSteps
 		nextRow.StepScores = mustJSON(comp.nextSteps)
+		nextRow.PartResults = comp.nextPartResults
 		nextRow.StepScoresOverridden = comp.stepOverridden
 		nextRow.ErrorTag = comp.nextErrTag
 		nextRow.Score = comp.nextScore
@@ -155,17 +178,13 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return patchOut{}, err
 		}
-
-		var slot *sourceQuestionInfo
-		slotID := savedRow.PaperQuestionID
-		if slotID == nil {
-			slotID = savedRow.PaperItemID
-		}
-		if slotID != nil {
-			if pq, pErr := qtx.GetPaperQuestionByID(r.Context(), *slotID); pErr == nil {
-				slot = fromPaperQuestionRow(pq)
+		if isNullJSON(comp.nextRecheck) && !isNullJSON(live.Recheck) {
+			st, rs := grader.RecheckAuditNotRequested, "teacher_overridden"
+			if err := updateRecheckAuditTx(r.Context(), tx, savedRow.ID, recheckAuditState{Status: &st, Reason: &rs}); err != nil {
+				return patchOut{}, err
 			}
 		}
+
 		var retiredFigs, retiredCorrs []string
 		if _, err := syncMistakeTx(r.Context(), qtx, syncMistakeOpts{
 			OwnerID: liveBatch.OwnerID, Result: savedRow, Slot: slot,
@@ -202,7 +221,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		}
 		return patchOut{
 			row: savedRow, oldExp: oldExp, oldExpDet: oldExpDet,
-			studentOwnerID: stuOwnerID, prevResult: prevResult, prevMistake: prevM, prevStuMistake: prevStuM,
+			studentOwnerID: stuOwnerID, prevResult: prevResult, prevAudit: prevAudit, prevMistake: prevM, prevStuMistake: prevStuM,
 			afterMistake: afterM, afterStuMistake: afterStuM,
 			retiredFigs: retiredFigs, retiredCorrs: retiredCorrs, retiredSlice: retiredSlice,
 		}, nil
@@ -235,6 +254,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		ExpectedStudentMistakeID:     expStuMID,
 		ExpectedStudentMistakeDigest: expStuMDigest,
 		PreviousResult:               out.prevResult,
+		PreviousRecheckAudit:         &out.prevAudit,
 		PreviousMistake:              out.prevMistake,
 		PreviousStudentMistake:       out.prevStuMistake,
 		ExpiresAt:                    s.now().Add(undoTTL),
@@ -252,6 +272,8 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 	}
 	s.cleanupRetiredAssets(bg, append(out.retiredFigs, relUndo.Figures...), append(out.retiredCorrs, relUndo.Corrections...), slices, owners)
 	w.Header().Set("X-Undo-Token", undoToken)
-	s.bridge.WriteJSON(w, http.StatusOK, toQuestionResultView(out.row))
+	view := toQuestionResultView(out.row)
+	enrichQuestionResultView(r.Context(), s.pool, &view)
+	s.bridge.WriteJSON(w, http.StatusOK, view)
 	return nil
 }

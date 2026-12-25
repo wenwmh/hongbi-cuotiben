@@ -84,12 +84,40 @@ func havePartResultsDisagreement(a, b []GradedPartResult) bool {
 	}
 	for _, pa := range a {
 		pb, ok := mapB[NormalizeQuestionNo(pa.PartNo)]
-		if !ok || !sameOptFloat(pa.Score, pb.Score) || pa.Verdict != pb.Verdict ||
-			math.Abs(pa.MaxScore-pb.MaxScore) > 0.001 || haveStepScoreDisagreement(pa.StepScores, pb.StepScores) {
+		if !ok || !sameOptScore(pa.Score, pb.Score) || pa.Verdict != pb.Verdict ||
+			!SameScore(pa.MaxScore, pb.MaxScore) || haveStepScoreDisagreement(pa.StepScores, pb.StepScores) {
 			return true
 		}
 	}
 	return false
+}
+
+func sameOptScore(a, b *float64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return SameScore(*a, *b)
+}
+
+func sameOptFloat(a, b *float64) bool {
+	return sameOptScore(a, b)
+}
+
+func uniqueJoinLines(lines []string) string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, l := range lines {
+		t := strings.TrimSpace(l)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
 }
 
 func partEvidenceScore(pr GradedPartResult) int {
@@ -318,7 +346,7 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 	if len(mergedParts) > len(chosen.PartResults) {
 		allScored, sum := true, 0.0
 		for _, p := range mergedParts {
-			if p.Score == nil {
+			if p.Score == nil || p.Verdict == "review" {
 				allScored = false
 				break
 			}
@@ -329,6 +357,9 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 			sc := math.Min(chosen.MaxScore, sum)
 			chosen.Score = &sc
 			chosen.Verdict = aggregatePartVerdict(mergedParts, sc, chosen.MaxScore)
+		} else if !allScored {
+			chosen.Score = nil
+			chosen.Verdict = "review"
 		}
 	}
 	chosen.Pages, chosen.AnswerRegions, chosen.Status = finalPages, mergedRegions, "needs_review"

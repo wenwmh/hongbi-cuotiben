@@ -148,6 +148,8 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 	var maxScoreRef *float64
 	stuScores := make([]batchSummaryStudentScore, 0, len(doneSubs))
 
+	allBatchRoster := loadBatchRosterForRedaction(r.Context(), s.pool, b.ID)
+	anonymizer := newBatchStudentAnonymizer(r.Context(), s.q, doneSubs, allBatchRoster...)
 	for _, sub := range doneSubs {
 		if sub.TotalScore != nil {
 			totalScoreSum += *sub.TotalScore
@@ -158,7 +160,7 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 			maxScoreRef = &v
 		}
 		stuScores = append(stuScores, batchSummaryStudentScore{
-			Label: sub.Label, TotalScore: sub.TotalScore, MaxScore: sub.MaxScore, NeedsReviewCount: sub.NeedsReviewCount,
+			Label: anonymizer.AliasFor(sub.ID), TotalScore: sub.TotalScore, MaxScore: sub.MaxScore, NeedsReviewCount: sub.NeedsReviewCount,
 		})
 		qrs, err := s.q.ListQuestionResultsBySubmissionID(r.Context(), sub.ID)
 		if err != nil {
@@ -179,11 +181,13 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 			if isWrongVerdict(qr.Verdict) {
 				acc.wrong++
 				if strings.TrimSpace(qr.Comment) != "" && len(acc.comments) < 4 {
-					acc.comments = append(acc.comments, TruncateRunes(qr.Comment, 120))
+					acc.comments = append(acc.comments, TruncateRunes(anonymizer.RedactText(qr.Comment), 120))
 				}
 			}
 		}
 	}
+	// Sort studentScores by anonymized alias so submission order does not leak original roster order.
+	sort.Slice(stuScores, func(i, j int) bool { return stuScores[i].Label < stuScores[j].Label })
 
 	qStats := make([]batchSummaryQuestionStat, 0, len(qMap))
 	for _, acc := range qMap {
@@ -209,15 +213,15 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 		avgScore = &v
 	}
 	payload := batchSummaryInputPayload{
-		BatchTitle: b.Title, DoneCount: len(doneSubs), AverageScore: avgScore, MaxScore: maxScoreRef,
+		BatchTitle: anonymizer.RedactText(b.Title), DoneCount: len(doneSubs), AverageScore: avgScore, MaxScore: maxScoreRef,
 		QuestionStats: qStats, StudentScores: stuScores,
 	}
 
 	sysPrompt := strings.Join([]string{
-		"你是资深中学数学教研员。请基于本次全班阅卷聚合数据，生成简洁、务实、可直接用于课堂讲评的结构化总结：",
+		"你是资深中学数学教研员。请基于本次全班阅卷聚合数据（学生已匿名化为「学生1」「学生2」等代号），生成简洁、务实、可直接用于课堂讲评的结构化总结：",
 		"1. overview：2–4 句整体考情综述（均分、分化程度、共性优势与短板）；",
 		"2. weakQuestions：挑选最需重点讲评的 3–6 道高失分题，写清题号、errorRate（0..1）、典型错因 issue 和针对性讲评切入点 advice；",
-		"3. attentionStudents：列出得分偏低或存疑题偏多、需要个别辅导的学生 label 及原因（最多 8 人）；",
+		"3. attentionStudents：列出得分偏低或存疑题偏多、需要个别辅导的学生匿名代号 label（原样使用输入中的学生代号）及原因（最多 8 人）；",
 		"4. teachingAdvice：给出 3–5 条可落地的下节课讲评与变式巩固建议。",
 		"数据如下（JSON）：",
 		serializeBoundedBatchSummary(payload, 24000),
@@ -258,6 +262,7 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 	if !ok {
 		return errBadGateway("AI 未返回有效的讲评总结，请重试")
 	}
+	anonymizer.RestoreSummary(&summary)
 	summary.GeneratedAt = FormatISOTime(s.now())
 
 	if err := s.withTx(r.Context(), func(_ pgx.Tx, tq *sqlcgen.Queries) error {

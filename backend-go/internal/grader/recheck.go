@@ -3,7 +3,6 @@ package grader
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -89,14 +88,15 @@ type RecheckQuestionInput struct {
 }
 
 type rawRecheckOutput struct {
-	Agreed     bool             `json:"agreed"`
-	Verdict    string           `json:"verdict"`
-	Score      *float64         `json:"score"`
-	MaxScore   float64          `json:"max_score"`
-	StepScores []rawAIStepScore `json:"step_scores"`
-	ErrorTag   *string          `json:"error_tag"`
-	Issues     []string         `json:"issues"`
-	Comment    string           `json:"comment"`
+	Agreed      bool              `json:"agreed"`
+	Verdict     string            `json:"verdict"`
+	Score       *float64          `json:"score"`
+	MaxScore    float64           `json:"max_score"`
+	StepScores  []rawAIStepScore  `json:"step_scores"`
+	PartResults []rawAIPartResult `json:"part_results"`
+	ErrorTag    *string           `json:"error_tag"`
+	Issues      []string          `json:"issues"`
+	Comment     string            `json:"comment"`
 }
 
 var recheckOutputJSONSchema = map[string]any{
@@ -110,6 +110,10 @@ var recheckOutputJSONSchema = map[string]any{
 			"type":  "array",
 			"items": map[string]any{"type": "object"},
 		},
+		"part_results": map[string]any{
+			"type":  "array",
+			"items": map[string]any{"type": "object"},
+		},
 		"error_tag": map[string]any{"type": []string{"string", "null"}},
 		"issues":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"comment":   map[string]any{"type": "string"},
@@ -117,41 +121,31 @@ var recheckOutputJSONSchema = map[string]any{
 	"required": []string{"agreed", "verdict", "score", "max_score"},
 }
 
-func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem) (*rawRecheckOutput, error) {
+func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, std *StandardItem) (*rawRecheckOutput, error) {
 	b, err := json.Marshal(raw)
 	if err != nil {
 		return nil, err
 	}
 	var out rawRecheckOutput
 	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("复核结果 JSON 结构不合法: %w", err)
+		return nil, wrapRecheckValidationErr("复核结果 JSON 结构不合法: %v", err)
 	}
-	if !reValidVerdict[out.Verdict] {
-		return nil, fmt.Errorf("复核 verdict(%q) 无效", out.Verdict)
-	}
-	expectedCents := ToScoreCents(expectedMax)
 	if !SameScore(out.MaxScore, expectedMax) {
-		return nil, fmt.Errorf("复核满分(%g)必须严格等于本题满分(%g)", out.MaxScore, expectedMax)
+		return nil, wrapRecheckValidationErr("复核满分(%g)必须严格等于本题满分(%g)", out.MaxScore, expectedMax)
 	}
-	if out.Score != nil && (ToScoreCents(*out.Score) < 0 || ToScoreCents(*out.Score) > expectedCents) {
-		return nil, fmt.Errorf("复核得分(%g)不在 [0, %g] 范围内", *out.Score, expectedMax)
+	if v := ValidateScoreVerdictInvariant(out.Verdict, out.Score, expectedMax); v != nil {
+		return nil, wrapRecheckValidationErr("复核结果违反计分不变量：%s", v.Message)
 	}
-	if (out.Score == nil) != (out.Verdict == "review") {
-		return nil, errors.New("复核判定为 review 时 score 必须为 null；给出明确数值分时 verdict 不可为 review")
+	if out.Score == nil && len(out.StepScores) > 0 {
+		return nil, wrapRecheckValidationErr("复核总分为 null（待人工判分）时 step_scores 必须留空数组 []")
 	}
-	if out.Score != nil {
-		sc := ToScoreCents(*out.Score)
-		if out.Verdict == "correct" && sc != expectedCents {
-			return nil, fmt.Errorf("复核判定为 correct 时得分(%g)必须等于满分(%g)", *out.Score, expectedMax)
+	if std != nil && len(std.Parts) > 0 && out.Score != nil && len(out.PartResults) == 0 {
+		return nil, wrapRecheckValidationErr("本题为复合大题（共 %d 个标准小问），复核给出明确总分时必须在 part_results 中提供完整且守恒的小问明细", len(std.Parts))
+	}
+	if len(out.PartResults) > 0 {
+		if _, err := validateRecheckPartResults(out.PartResults, out.Verdict, out.Score, expectedMax, std); err != nil {
+			return nil, wrapRecheckValidationErr("%v", err)
 		}
-		if (out.Verdict == "blank" || out.Verdict == "wrong") && sc != 0 {
-			return nil, fmt.Errorf("复核判定为 %s 时得分必须为 0", out.Verdict)
-		}
-		if out.Verdict == "partial" && !(expectedCents > 0 && sc > 0 && sc < expectedCents) {
-			return nil, fmt.Errorf("复核判定为 partial 时得分(%g)必须严格介于 0 与满分(%g)之间", *out.Score, expectedMax)
-		}
-	} else if len(out.StepScores) > 0 {
-		return nil, errors.New("复核总分为 null（待人工判分）时 step_scores 必须留空数组 []")
 	}
 
 	var rubricByID map[string]RubricItem
@@ -165,33 +159,33 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem) (*
 	var sumCents int64
 	for _, st := range out.StepScores {
 		if strings.TrimSpace(StripNul(st.Step)) == "" {
-			return nil, errors.New("步骤描述不能为空或仅包含非法控制字符")
+			return nil, wrapRecheckValidationErr("步骤描述不能为空或仅包含非法控制字符")
 		}
 		if st.Score < 0 || st.MaxScore < 0 || ToScoreCents(st.Score) > ToScoreCents(st.MaxScore) {
-			return nil, fmt.Errorf("步骤「%s」得分(%g)不得超过该步满分(%g)", st.Step, st.Score, st.MaxScore)
+			return nil, wrapRecheckValidationErr("步骤「%s」得分(%g)不得超过该步满分(%g)", st.Step, st.Score, st.MaxScore)
 		}
 		if st.StepID != "" {
 			if seenIDs[st.StepID] {
-				return nil, fmt.Errorf("步骤分 stepId(%s) 不可重复", st.StepID)
+				return nil, wrapRecheckValidationErr("步骤分 stepId(%s) 不可重复", st.StepID)
 			}
 			seenIDs[st.StepID] = true
 		}
 		if rubricByID != nil {
 			target, ok := rubricByID[st.StepID]
 			if !ok {
-				return nil, fmt.Errorf("本题提供标准采分点，步骤「%s」的 stepId 必须匹配标准 rubric.id", st.Step)
+				return nil, wrapRecheckValidationErr("本题提供标准采分点，步骤「%s」的 stepId 必须匹配标准 rubric.id", st.Step)
 			}
 			if !SameScore(st.MaxScore, target.Points) {
-				return nil, fmt.Errorf("采分点 %s 的 maxScore(%g) 必须等于标准分值(%g)", st.StepID, st.MaxScore, target.Points)
+				return nil, wrapRecheckValidationErr("采分点 %s 的 maxScore(%g) 必须等于标准分值(%g)", st.StepID, st.MaxScore, target.Points)
 			}
 		}
 		sumCents += ToScoreCents(st.Score)
 	}
 	if rubricByID != nil && len(out.StepScores) > 0 && len(seenIDs) != len(rubricByID) {
-		return nil, fmt.Errorf("本题有 %d 个标准采分点，step_scores 须完整覆盖全部采分点", len(rubricByID))
+		return nil, wrapRecheckValidationErr("本题有 %d 个标准采分点，step_scores 须完整覆盖全部采分点", len(rubricByID))
 	}
 	if len(out.StepScores) > 0 && out.Score != nil && sumCents != ToScoreCents(*out.Score) {
-		return nil, fmt.Errorf("复核步骤分合计(%g)与复核总分(%g)不一致", float64(sumCents)/100.0, *out.Score)
+		return nil, wrapRecheckValidationErr("复核步骤分合计(%g)与复核总分(%g)不一致", float64(sumCents)/100.0, *out.Score)
 	}
 	if !out.Agreed {
 		hasIssue := false
@@ -202,7 +196,7 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem) (*
 			}
 		}
 		if !hasIssue && strings.TrimSpace(StripNul(out.Comment)) == "" {
-			return nil, errors.New("标记与主审存在分歧（agreed=false）时，请在 issues 或 comment 中写明具体疑点")
+			return nil, wrapRecheckValidationErr("标记与主审存在分歧（agreed=false）时，请在 issues 或 comment 中写明具体疑点")
 		}
 	}
 	return &out, nil
@@ -246,7 +240,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 			}
 		},
 		Validate: func(raw any) (any, error) {
-			return validateRecheckOutput(raw, input.ExpectedMaxScore, rubric)
+			return validateRecheckOutput(raw, input.ExpectedMaxScore, rubric, input.Standard)
 		},
 	})
 	if err != nil {
@@ -257,7 +251,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 	}
 	parsed, ok := runRes.Data.(*rawRecheckOutput)
 	if !ok {
-		parsed, err = validateRecheckOutput(runRes.Data, input.ExpectedMaxScore, rubric)
+		parsed, err = validateRecheckOutput(runRes.Data, input.ExpectedMaxScore, rubric, input.Standard)
 		if err != nil {
 			return nil, err
 		}
@@ -300,6 +294,13 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 			}
 		}
 	}
+	var cleanParts []GradedPartResult
+	if len(parsed.PartResults) > 0 {
+		cleanParts, err = validateRecheckPartResults(parsed.PartResults, parsed.Verdict, parsed.Score, input.ExpectedMaxScore, input.Standard)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var finalScore *float64
 	if parsed.Score != nil {
 		v := RoundScore2(*parsed.Score)
@@ -307,10 +308,35 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 	}
 	scoreMatches := (input.Primary.Score == nil && finalScore == nil) ||
 		(input.Primary.Score != nil && finalScore != nil && SameScore(*input.Primary.Score, *finalScore))
-	agreed := parsed.Agreed && scoreMatches && parsed.Verdict == input.Primary.Verdict && len(cleanIssues) == 0
-	if !agreed && len(cleanIssues) == 0 {
-		cleanIssues = append(cleanIssues, fmt.Sprintf("主审（%s / %s分）与复核建议（%s / %s分）不一致",
-			input.Primary.Verdict, fmtScore(input.Primary.Score), parsed.Verdict, fmtScore(finalScore)))
+	stepDisagreed, stepDiffs := CompareRecheckStepScores(input.Primary.StepScores, cleanSteps)
+	if !stepDisagreed && parsed.Agreed && len(rubric) > 0 && len(input.Primary.StepScores) > 0 && len(cleanSteps) == 0 {
+		stepDisagreed = true
+		stepDiffs = []string{"复核未返回标准采分点明细，无法确认与主审逐点一致"}
+	}
+	partDisagreed := len(cleanParts) > 0 && havePartResultsDisagreement(input.Primary.PartResults, cleanParts)
+	agreed := parsed.Agreed && scoreMatches && parsed.Verdict == input.Primary.Verdict && len(cleanIssues) == 0 && !stepDisagreed && !partDisagreed
+	auditReason := ""
+	if !agreed {
+		switch {
+		case stepDisagreed:
+			auditReason = "rubric_step_mismatch"
+			if len(cleanIssues) < 10 {
+				cleanIssues = append(cleanIssues, TruncateRunes("采分点得分分布存在分歧："+strings.Join(stepDiffs, "；"), 500))
+			}
+		case partDisagreed:
+			auditReason = "composite_part_mismatch"
+			if len(cleanIssues) < 10 {
+				cleanIssues = append(cleanIssues, "复合题各小问判分与主审不一致，请人工核对小问明细")
+			}
+		case !scoreMatches || parsed.Verdict != input.Primary.Verdict:
+			auditReason = "score_or_verdict_mismatch"
+		default:
+			auditReason = "recheck_issues_flagged"
+		}
+		if len(cleanIssues) == 0 {
+			cleanIssues = append(cleanIssues, fmt.Sprintf("主审（%s / %s分）与复核建议（%s / %s分）不一致",
+				input.Primary.Verdict, fmtScore(input.Primary.Score), parsed.Verdict, fmtScore(finalScore)))
+		}
 	}
 	var errTag *string
 	if parsed.Verdict != "correct" && parsed.ErrorTag != nil && reValidErrorTag[*parsed.ErrorTag] {
@@ -329,18 +355,20 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		modelName = "recheck"
 	}
 	return &QuestionRecheck{
-		Status:     status,
-		Model:      TruncateRunes(modelName, 200),
-		Agreed:     agreed,
-		Verdict:    parsed.Verdict,
-		Score:      finalScore,
-		MaxScore:   RoundScore2(input.ExpectedMaxScore),
-		StepScores: cleanSteps,
-		ErrorTag:   errTag,
-		Issues:     cleanIssues,
-		Comment:    TruncateRunes(parsed.Comment, 4000),
-		AIMeta:     SanitizeAIMeta(capturedMeta),
-		CheckedAt:  FormatISOTime(time.Now()),
-		ResolvedAt: nil,
+		Status:      status,
+		Model:       TruncateRunes(modelName, 200),
+		Agreed:      agreed,
+		Verdict:     parsed.Verdict,
+		Score:       finalScore,
+		MaxScore:    RoundScore2(input.ExpectedMaxScore),
+		StepScores:  cleanSteps,
+		PartResults: cleanParts,
+		ErrorTag:    errTag,
+		Issues:      cleanIssues,
+		Comment:     TruncateRunes(parsed.Comment, 4000),
+		AIMeta:      SanitizeAIMeta(capturedMeta),
+		CheckedAt:   FormatISOTime(time.Now()),
+		ResolvedAt:  nil,
+		AuditReason: auditReason,
 	}, nil
 }

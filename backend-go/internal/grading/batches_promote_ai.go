@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
@@ -229,7 +230,11 @@ func (s *Service) promoteExtractWithAiTx(
 				return nil, err
 			}
 		}
-		if err := s.enqueueExtractPaperTx(ctx, tx, paper.ID, paper.OwnerID); err != nil {
+		runID := uuid.NewString()
+		if _, err := tx.Exec(ctx, `UPDATE papers SET extract_run_id = $2, extract_token = NULL WHERE id = $1`, paper.ID, runID); err != nil {
+			return nil, err
+		}
+		if err := s.enqueueExtractPaperTx(ctx, tx, paper.ID, paper.OwnerID, runID); err != nil {
 			return nil, err
 		}
 		if err := publishPaperEventTx(ctx, tx, paper); err != nil {

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -145,9 +146,14 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 		}
 		status := "ok"
 		if req.AutoRegrade {
+			score = nil
+			verdict = "review"
 			status = "regrading"
-		} else if verdict == "review" {
+		} else if verdict == "review" && req.Score == nil {
+			score = nil
 			status = "needs_review"
+		} else if inv := grader.ValidateScoreVerdictInvariant(verdict, score, maxScore); inv != nil {
+			return createOut{}, errBadRequest("判定与分值矛盾：" + inv.Message)
 		}
 
 		var matchedQ *sourceQuestionInfo

@@ -199,8 +199,10 @@ func (s *Service) handleGetSubmission(w http.ResponseWriter, r *http.Request) er
 			MistakeID:          mid,
 		})
 	}
+	subView := toSubmissionView(sub)
+	enrichSubmissionDetail(r.Context(), s.pool, &subView, enriched)
 	s.bridge.WriteJSON(w, http.StatusOK, submissionDetailView{
-		SubmissionView: toSubmissionView(sub),
+		SubmissionView: subView,
 		Results:        enriched,
 	})
 	return nil

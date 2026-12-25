@@ -138,10 +138,10 @@ func TestMigrate0017LosslessSSOTRetirementAndIdempotency(t *testing.T) {
 		}
 	}
 
-	// 3. Run full Go migrator: must skip 0000..0015 and apply ONLY 0016 + 0017.
-	appliedUpgrade, err := RunMigrations(ctx, pool)
+	// 3. Upgrade from 0015 up to 0017: must skip 0000..0015 and apply ONLY 0016 + 0017.
+	appliedUpgrade, err := runMigrationsUpTo(ctx, pool, "0017_retire_paper_questions_mirror")
 	if err != nil {
-		t.Fatalf("RunMigrations upgrade 0016+0017 failed: %v", err)
+		t.Fatalf("runMigrationsUpTo 0017 failed: %v", err)
 	}
 	wantUpgrade := []string{
 		"0016_m3_grading_and_classroom_indexes",
@@ -281,7 +281,31 @@ func TestMigrate0017LosslessSSOTRetirementAndIdempotency(t *testing.T) {
 		t.Fatalf("expected papers.full_latex column to be dropped")
 	}
 
-	// 10. Verify idempotency (second RunMigrations applies 0 migrations) & unknown migration guard.
+	// 10. Apply any post-0017 migrations (0018, 0019, ...), verify 0018 columns & statement idempotency, then full RunMigrations idempotency & unknown migration guard.
+	if _, err := RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("full RunMigrations after 0017 failed: %v", err)
+	}
+	for _, tc := range [][2]string{
+		{"papers", "extract_run_id"},
+		{"papers", "extract_token"},
+		{"question_results", "recheck_status"},
+		{"question_results", "recheck_reason"},
+		{"question_results", "recheck_part_results"},
+		{"submissions", "grading_anomalies"},
+	} {
+		var cnt int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2`,
+			tc[0], tc[1],
+		).Scan(&cnt); err != nil || cnt != 1 {
+			t.Fatalf("expected 0018 column %s.%s to exist (cnt=%d, err=%v)", tc[0], tc[1], cnt, err)
+		}
+	}
+	if raw0018, err := embeddedMigrations.ReadFile("migrations/0018_extract_run_and_recheck_audit.sql"); err != nil {
+		t.Fatalf("read 0018 migration: %v", err)
+	} else if _, err := pool.Exec(ctx, string(raw0018)); err != nil {
+		t.Fatalf("re-executing raw 0018 SQL must be idempotent: %v", err)
+	}
 	again, err := RunMigrations(ctx, pool)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)

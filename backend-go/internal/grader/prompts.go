@@ -199,16 +199,17 @@ func ComposeSolveAnchorPrompt(templateBody, instructions string) string {
 
 // RecheckPrimarySummary is the primary grading summary embedded in Layer 3 of ComposeRecheckPrompt.
 type RecheckPrimarySummary struct {
-	QuestionNo         string          `json:"questionNo"`
-	Verdict            string          `json:"verdict"`
-	Score              *float64        `json:"score"`
-	MaxScore           float64         `json:"maxScore"`
-	Status             string          `json:"status"`
-	StudentAnswerLatex string          `json:"studentAnswerLatex"`
-	StudentSteps       []string        `json:"studentSteps,omitempty"`
-	StepScores         []StepScoreItem `json:"stepScores,omitempty"`
-	ErrorTag           *string         `json:"errorTag,omitempty"`
-	Comment            string          `json:"comment"`
+	QuestionNo         string             `json:"questionNo"`
+	Verdict            string             `json:"verdict"`
+	Score              *float64           `json:"score"`
+	MaxScore           float64            `json:"maxScore"`
+	Status             string             `json:"status"`
+	StudentAnswerLatex string             `json:"studentAnswerLatex"`
+	StudentSteps       []string           `json:"studentSteps,omitempty"`
+	StepScores         []StepScoreItem    `json:"stepScores,omitempty"`
+	PartResults        []GradedPartResult `json:"partResults,omitempty"`
+	ErrorTag           *string            `json:"errorTag,omitempty"`
+	Comment            string             `json:"comment"`
 }
 
 // ComposeRecheckPrompt constructs the 3-layer adversarial critic prompt matching packages/pi-grader/src/recheck.ts.
@@ -225,7 +226,7 @@ func ComposeRecheckPrompt(
 		fmt.Sprintf("角色与任务：你是独立的第三方挑刺复核专家，仅复核【结构化上下文】中 questionNo 指定的目标题目（本题满分严格为 %g 分）。不要盲从主审 AI 的初判结论。", expectedMaxScore),
 		"独立审查流程：先直接阅读原卷高清图片，核实学生真实手写过程与涂改，对照标准答案独立判断得分，再逐项批判性挑刺主审是否存在以下典型偏差：① 盲从学生错误推导；② 漏看负号、小数点、定义域、分类讨论或漏解；③ 漏看涂改后的正确作答或误杀等价正确解法；④ 因学生正常涂改痕迹、涂改边缘存疑作有罪推定，或因题干已含 %/单位而重复书写符号等纯格式微瑕而过度扣分、误杀正确作答或误标 concept（公式/概念错误）；⑤ 步骤分相加算错或套错采分点；⑥ 盲目给满分或漏给过程分。若发现主审过度苛刻误杀正确作答或误标错因（如误标 concept），挑刺复核须置 agreed=false 并建议恢复合理分数与正确错因。",
 		"工具核验：仅当原图局部字迹模糊、微小下标/符号难以辨认时，才针对该局部小区域调用 crop_and_zoom（看清内容时不要多余裁图，本题尽量不超过 2 次）；计算或等价变形请调用 verify_math / run_python_math；多步推导链请调用 verify_step_chain 逐相邻步验算。",
-		"输出要求：若主审判定与得分完全准确，置 agreed=true 并保持一致的 verdict 与 score，issues 留空；若发现任何实质性给分或判定偏差，置 agreed=false、在 issues 中逐条列出具体问题并给出你的独立建议 verdict、score、step_scores（若标准提供 rubric 且给出步骤分须逐项对齐且各步得分之和严格等于 score；若总分为 null 则 verdict 须为 review 且 step_scores 为 []）、error_tag（满分正确题置 null）与简明复核评语 comment。",
+		"输出要求：若主审判定与得分完全准确，置 agreed=true 并保持一致的 verdict 与 score，issues 留空；若发现任何实质性给分或判定偏差，置 agreed=false、在 issues 中逐条列出具体问题并给出你的独立建议 verdict、score、step_scores（若标准提供 rubric 且给出步骤分须逐项对齐且各步得分之和严格等于 score；若总分为 null 则 verdict 须为 review 且 step_scores 为 []）、error_tag（满分正确题置 null）与简明复核评语 comment。若本题为含多个小问（parts）的复合大题且给出明确数值总分，必须在 part_results 中完整返回全部标准小问的独立 verdict、score、maxScore，且各小问得分之和严格等于母题总分 score。",
 	}, "\n")
 
 	resolvedBody := strings.TrimSpace(templateBody)

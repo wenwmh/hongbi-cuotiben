@@ -22,6 +22,7 @@ type persistGradeInput struct {
 	merged             map[string]GradedQuestion
 	recheckByNorm      map[string]recheckEntry
 	recheckMetasByNorm map[string][]*AIMeta
+	recheckAuditByNorm map[string]RecheckAuditRecord
 	croppedByNorm      map[string]string
 	sliceKeyByNorm     map[string]string
 	docPageIDByPage    map[int]string
@@ -134,7 +135,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			return errors.New("评分标准在批改期间发生变化，本次结果未采纳，请按最新标准重新批改")
 		}
 
-		rows := ReconcileGrades(in.merged, activeStandards)
+		rows, anomalies := ReconcileGradesWithAudit(in.merged, activeStandards, liveHasFormal)
 
 		// Phase 1 (Table #9 question_results, COLLATE "C" ASC): lock ALL existing rows BEFORE
 		// touching Table #10 paper_items (ensureAutoDraftPaperTx), Table #11 users, or Table #12 mistakes!
@@ -183,10 +184,19 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			delete(prevByNorm, key)
 
 			var validRecheck *QuestionRecheck
+			auditRec, hasAudit := in.recheckAuditByNorm[key]
+			if b.RecheckMode != "smart" {
+				// Live batch switched recheck_mode off before persist: force consistent not_requested audit (#99 P1-6).
+				auditRec = RecheckAuditRecord{Status: RecheckAuditNotRequested, Reason: "recheck_mode_off"}
+			} else if !hasAudit {
+				auditRec = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "not_evaluated"}
+			}
 			if rcEntry, ok := in.recheckByNorm[key]; ok && b.RecheckMode == "smart" {
 				liveSig := standardSignature(livePID, activeStdByNorm[key])
 				if rcEntry.StdSig == liveSig && SameScore(rcEntry.Recheck.MaxScore, row.MaxScore) {
 					validRecheck = rcEntry.Recheck
+				} else {
+					auditRec = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "standard_changed"}
 				}
 			}
 			nextStatus := row.Status
@@ -254,6 +264,13 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			if err != nil {
 				return err
 			}
+			var validRecheckParts []GradedPartResult
+			if validRecheck != nil {
+				validRecheckParts = validRecheck.PartResults
+			}
+			if err := persistRecheckAuditTx(ctx, tx, upserted.ID, auditRec, validRecheckParts); err != nil {
+				return err
+			}
 			if err := ReplaceAnswerSpatialRegionsTx(ctx, q, upserted.ID, in.docPageIDByPage, row.AnswerRegions, nextSliceKey, stamp); err != nil {
 				return err
 			}
@@ -288,10 +305,22 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		var warnPtr *string
 		if !liveHasFormal {
 			warnPtr = in.answerSheetNotice
+		} else if len(anomalies) > 0 {
+			wMsg := FormatGradingAnomaliesWarning(anomalies)
+			warnPtr = &wMsg
+		}
+		if err := persistSubmissionAnomaliesTx(ctx, tx, s.ID, anomalies); err != nil {
+			return err
 		}
 		subSaved, oldExp, oldExpDet, err := RecomputeSubmissionTx(ctx, q, s, "done", "批改完成", nil, warnPtr)
 		if err != nil {
 			return err
+		}
+		if len(anomalies) > 0 && subSaved.NeedsReviewCount == 0 {
+			if _, err := tx.Exec(ctx, `UPDATE submissions SET needs_review_count = $2 WHERE id = $1`, s.ID, int32(len(anomalies))); err != nil {
+				return err
+			}
+			subSaved.NeedsReviewCount = int32(len(anomalies))
 		}
 		resOut.Submission, resOut.OldExportKey, resOut.OldExportDetailedKey = subSaved, oldExp, oldExpDet
 

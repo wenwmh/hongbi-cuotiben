@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 )
 
 // Actor represents the authenticated caller passed from httpx.
@@ -171,21 +173,23 @@ type RegradeOptions struct {
 	CalibrationExamples []CalibrationExample `json:"calibrationExamples,omitempty"`
 }
 
-// QuestionRecheck mirrors @hongbi/schema questionRecheck.
+// QuestionRecheck mirrors @hongbi/schema questionRecheck (z.strictObject).
+// PartResults is stored in dedicated 0018 column question_results.recheck_part_results so JSONB never emits unknown keys (#102 P0-4).
 type QuestionRecheck struct {
-	Status     string          `json:"status"`
-	Model      string          `json:"model"`
-	Agreed     bool            `json:"agreed"`
-	Verdict    string          `json:"verdict"`
-	Score      *float64        `json:"score"`
-	MaxScore   float64         `json:"maxScore"`
-	StepScores []StepScoreItem `json:"stepScores"`
-	ErrorTag   *string         `json:"errorTag"`
-	Issues     []string        `json:"issues"`
-	Comment    string          `json:"comment"`
-	AIMeta     json.RawMessage `json:"aiMeta"`
-	CheckedAt  string          `json:"checkedAt"`
-	ResolvedAt *string         `json:"resolvedAt"`
+	Status      string                    `json:"status"`
+	Model       string                    `json:"model"`
+	Agreed      bool                      `json:"agreed"`
+	Verdict     string                    `json:"verdict"`
+	Score       *float64                  `json:"score"`
+	MaxScore    float64                   `json:"maxScore"`
+	StepScores  []StepScoreItem           `json:"stepScores"`
+	ErrorTag    *string                   `json:"errorTag"`
+	Issues      []string                  `json:"issues"`
+	Comment     string                    `json:"comment"`
+	AIMeta      json.RawMessage           `json:"aiMeta"`
+	CheckedAt   string                    `json:"checkedAt"`
+	ResolvedAt  *string                   `json:"resolvedAt"`
+	PartResults []grader.GradedPartResult `json:"-"`
 }
 
 // BatchCounts mirrors @hongbi/schema batchCounts.
@@ -259,29 +263,30 @@ type BatchDetailView struct {
 
 // SubmissionView mirrors @hongbi/schema submission.
 type SubmissionView struct {
-	ID                 string        `json:"id"`
-	ProcessingToken    *string       `json:"processingToken,omitempty"`
-	GradingRunID       *string       `json:"gradingRunId,omitempty"`
-	RenderedPageSetID  *string       `json:"renderedPageSetId,omitempty"`
-	SourceRevision     *string       `json:"sourceRevision,omitempty"`
-	RequestID          *string       `json:"requestId,omitempty"`
-	RequestFingerprint *string       `json:"requestFingerprint,omitempty"`
-	BatchID            string        `json:"batchId"`
-	StudentID          *string       `json:"studentId"`
-	Label              string        `json:"label"`
-	SourceFiles        []SourceAsset `json:"sourceFiles"`
-	PageCount          int           `json:"pageCount"`
-	Status             string        `json:"status"`
-	ProgressText       string        `json:"progressText"`
-	Error              *string       `json:"error"`
-	TotalScore         *float64      `json:"totalScore"`
-	MaxScore           *float64      `json:"maxScore"`
-	NeedsReviewCount   int           `json:"needsReviewCount"`
-	ExportKey          *string       `json:"exportKey"`
-	ExportDetailedKey  *string       `json:"exportDetailedKey"`
-	AnswerSheetWarning *string       `json:"answerSheetWarning"`
-	CreatedAt          string        `json:"createdAt"`
-	UpdatedAt          string        `json:"updatedAt"`
+	ID                 string          `json:"id"`
+	ProcessingToken    *string         `json:"processingToken,omitempty"`
+	GradingRunID       *string         `json:"gradingRunId,omitempty"`
+	RenderedPageSetID  *string         `json:"renderedPageSetId,omitempty"`
+	SourceRevision     *string         `json:"sourceRevision,omitempty"`
+	RequestID          *string         `json:"requestId,omitempty"`
+	RequestFingerprint *string         `json:"requestFingerprint,omitempty"`
+	BatchID            string          `json:"batchId"`
+	StudentID          *string         `json:"studentId"`
+	Label              string          `json:"label"`
+	SourceFiles        []SourceAsset   `json:"sourceFiles"`
+	PageCount          int             `json:"pageCount"`
+	Status             string          `json:"status"`
+	ProgressText       string          `json:"progressText"`
+	Error              *string         `json:"error"`
+	TotalScore         *float64        `json:"totalScore"`
+	MaxScore           *float64        `json:"maxScore"`
+	NeedsReviewCount   int             `json:"needsReviewCount"`
+	ExportKey          *string         `json:"exportKey"`
+	ExportDetailedKey  *string         `json:"exportDetailedKey"`
+	AnswerSheetWarning *string         `json:"answerSheetWarning"`
+	GradingAnomalies   json.RawMessage `json:"gradingAnomalies,omitempty"`
+	CreatedAt          string          `json:"createdAt"`
+	UpdatedAt          string          `json:"updatedAt"`
 }
 
 // QuestionResultView mirrors @hongbi/schema questionResult.
@@ -315,6 +320,9 @@ type QuestionResultView struct {
 	AIMeta               json.RawMessage `json:"aiMeta"`
 	RegradeOptions       json.RawMessage `json:"regradeOptions,omitempty"`
 	Recheck              json.RawMessage `json:"recheck"`
+	RecheckStatus        *string         `json:"recheckStatus,omitempty"`
+	RecheckReason        *string         `json:"recheckReason,omitempty"`
+	RecheckPartResults   json.RawMessage `json:"recheckPartResults,omitempty"`
 	UpdatedAt            string          `json:"updatedAt"`
 }
 

@@ -177,7 +177,12 @@ func (s *Service) handleCreatePaper(w http.ResponseWriter, r *http.Request) erro
 		cleanupAll()
 		return err
 	}
-	if err := s.enqueueExtractPaperTx(r.Context(), tx, saved.ID, saved.OwnerID); err != nil {
+	runID := uuid.NewString()
+	if _, err := tx.Exec(r.Context(), `UPDATE papers SET extract_run_id = $2, extract_token = NULL WHERE id = $1`, saved.ID, runID); err != nil {
+		cleanupAll()
+		return err
+	}
+	if err := s.enqueueExtractPaperTx(r.Context(), tx, saved.ID, saved.OwnerID, runID); err != nil {
 		cleanupAll()
 		return err
 	}

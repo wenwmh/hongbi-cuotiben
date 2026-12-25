@@ -67,6 +67,7 @@ type UndoSnapshot struct {
 	ExpectedStudentMistakeID     *string
 	ExpectedStudentMistakeDigest *string
 	PreviousResult               sqlcgen.QuestionResult
+	PreviousRecheckAudit         *recheckAuditState
 	PreviousMistake              *MistakeRow
 	PreviousStudentMistake       *MistakeRow
 	ApproxBytes                  int

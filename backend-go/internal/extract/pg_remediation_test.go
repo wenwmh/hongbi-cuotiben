@@ -166,6 +166,7 @@ func TestPG16_ExtractRemediation_CanceledFailCleanup_UsageCount_PanicHandler_Doc
 			ID: rePaperID, OwnerID: teacherID, Title: "重提卷", Subject: "数学",
 			SourceKind: "library", UpdatedAt: now,
 		},
+		"", "",
 		[]renderedPageAsset{{PageIndex: 1, SourcePageNo: 1, WidthPx: 64, HeightPx: 48, PDFMatrix: []byte("[]"), FullImageKey: "k1", PreviewImageKey: "k2"}},
 		[]ExtractedQuestionRow{{
 			No: "1", Kind: "written", MaxScore: 5, StemLatex: "新题", OptionsJson: []string{},

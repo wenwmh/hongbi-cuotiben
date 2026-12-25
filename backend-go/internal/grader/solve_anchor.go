@@ -42,6 +42,10 @@ type solvedCandidate struct {
 	StemLatex       string
 	AnswerLatex     string
 	AnalysisLatex   string
+	AnswerSource    string
+	EvidencePages   []int
+	AnswerConflict  bool
+	ConflictNote    string
 	Rubric          []RubricItem
 }
 
@@ -59,6 +63,8 @@ type rawSolvedQuestion struct {
 	StemLatex     string                `json:"stemLatex"`
 	AnswerLatex   string                `json:"answerLatex"`
 	AnalysisLatex string                `json:"analysisLatex"`
+	AnswerSource  string                `json:"answerSource"`
+	EvidencePages []int                 `json:"evidencePages"`
 	Rubric        []rawSolvedRubricItem `json:"rubric"`
 }
 
@@ -80,6 +86,8 @@ var solveOutputJSONSchema = map[string]any{
 					"stemLatex":     map[string]any{"type": "string"},
 					"answerLatex":   map[string]any{"type": "string"},
 					"analysisLatex": map[string]any{"type": "string"},
+					"answerSource":  map[string]any{"type": "string", "enum": []string{"official", "ai_generated", "teacher", "none"}},
+					"evidencePages": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
 					"rubric":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 				},
 				"required": []string{"no"},
@@ -138,7 +146,7 @@ func validateSolvedWindow(raw any) (*rawSolvedWindow, error) {
 	return &out, nil
 }
 
-func normalizeSolvedCandidate(raw rawSolvedQuestion) solvedCandidate {
+func normalizeSolvedCandidate(raw rawSolvedQuestion, windowPages ...int) solvedCandidate {
 	type cleanedR struct {
 		id     string
 		step   string
@@ -176,93 +184,20 @@ func normalizeSolvedCandidate(raw rawSolvedQuestion) solvedCandidate {
 		v := RoundScore2(*raw.MaxScore)
 		expMax = &v
 	}
+	ansLatex := strings.TrimSpace(StripNul(raw.AnswerLatex))
+	anaLatex := strings.TrimSpace(StripNul(raw.AnalysisLatex))
+	evPages := unionSolvedPages(raw.EvidencePages, windowPages)
 	return solvedCandidate{
 		No:              strings.TrimSpace(StripNul(raw.No)),
 		Kind:            kind,
 		HasExplicitKind: hasExplicitKind,
 		MaxScore:        expMax,
 		StemLatex:       strings.TrimSpace(StripNul(raw.StemLatex)),
-		AnswerLatex:     strings.TrimSpace(StripNul(raw.AnswerLatex)),
-		AnalysisLatex:   strings.TrimSpace(StripNul(raw.AnalysisLatex)),
+		AnswerLatex:     ansLatex,
+		AnalysisLatex:   anaLatex,
+		AnswerSource:    normalizeSolvedAnswerSource(raw.AnswerSource, ansLatex),
+		EvidencePages:   evPages,
 		Rubric:          rubric,
-	}
-}
-
-func rubricPointsSum(rubric []RubricItem) float64 {
-	var cents int64
-	for _, r := range rubric {
-		cents += ToScoreCents(r.Points)
-	}
-	return float64(cents) / 100.0
-}
-
-func hasAnchoredRubric(q solvedCandidate) bool {
-	return len(q.Rubric) > 0 && q.MaxScore != nil && SameScore(rubricPointsSum(q.Rubric), *q.MaxScore)
-}
-
-func mergeSolvedQuestions(existing, incoming solvedCandidate) solvedCandidate {
-	chosenMax := existing.MaxScore
-	chosenRubric := existing.Rubric
-	switch {
-	case len(existing.Rubric) > 0 && len(incoming.Rubric) > 0:
-		exA, inA := hasAnchoredRubric(existing), hasAnchoredRubric(incoming)
-		if (inA && !exA) || (inA == exA && len(incoming.Rubric) > len(existing.Rubric)) {
-			chosenMax = incoming.MaxScore
-			chosenRubric = incoming.Rubric
-		}
-	case len(incoming.Rubric) > 0:
-		if incoming.MaxScore != nil {
-			chosenMax = incoming.MaxScore
-			chosenRubric = incoming.Rubric
-		} else {
-			inSum := rubricPointsSum(incoming.Rubric)
-			if existing.MaxScore == nil || SameScore(*existing.MaxScore, inSum) {
-				chosenMax = existing.MaxScore
-				chosenRubric = incoming.Rubric
-			}
-		}
-	case len(existing.Rubric) > 0:
-		if existing.MaxScore == nil && incoming.MaxScore != nil {
-			if SameScore(*incoming.MaxScore, rubricPointsSum(existing.Rubric)) {
-				chosenMax = incoming.MaxScore
-				chosenRubric = existing.Rubric
-			} else {
-				chosenMax = incoming.MaxScore
-				chosenRubric = []RubricItem{}
-			}
-		}
-	default:
-		if (existing.MaxScore == nil && incoming.MaxScore != nil) ||
-			(existing.MaxScore != nil && *existing.MaxScore == 0 && incoming.MaxScore != nil && *incoming.MaxScore > 0) {
-			chosenMax = incoming.MaxScore
-		}
-	}
-	pickRicher := func(a, b string) string {
-		if a == "" {
-			return b
-		}
-		if b == "" {
-			return a
-		}
-		if len(b) > len(a) {
-			return b
-		}
-		return a
-	}
-	chosenKind := existing.Kind
-	if (!existing.HasExplicitKind && incoming.HasExplicitKind) ||
-		(existing.Kind == "written" && incoming.Kind != "written" && len(existing.Rubric) == 0) {
-		chosenKind = incoming.Kind
-	}
-	return solvedCandidate{
-		No:              existing.No,
-		Kind:            chosenKind,
-		HasExplicitKind: existing.HasExplicitKind || incoming.HasExplicitKind,
-		MaxScore:        chosenMax,
-		StemLatex:       pickRicher(existing.StemLatex, incoming.StemLatex),
-		AnswerLatex:     pickRicher(existing.AnswerLatex, incoming.AnswerLatex),
-		AnalysisLatex:   pickRicher(existing.AnalysisLatex, incoming.AnalysisLatex),
-		Rubric:          chosenRubric,
 	}
 }
 
@@ -337,8 +272,12 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 				return nil, nil, err
 			}
 		}
+		winPageNums := make([]int, len(pages))
+		for i, p := range pages {
+			winPageNums[i] = p.Page
+		}
 		for _, rq := range parsed.Questions {
-			cand := normalizeSolvedCandidate(rq)
+			cand := normalizeSolvedCandidate(rq, winPageNums...)
 			k := NormalizeQuestionNo(cand.No)
 			if ex, exists := merged[k]; exists {
 				merged[k] = mergeSolvedQuestions(ex, cand)
@@ -362,9 +301,13 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 		if len(c.Rubric) > 0 && SameScore(rubricPointsSum(c.Rubric), finalMax) {
 			finalRubric = c.Rubric
 		}
+		analysis := c.AnalysisLatex
+		if c.AnswerConflict && c.ConflictNote != "" && !strings.Contains(analysis, c.ConflictNote) {
+			analysis = joinNonEmptyLines(analysis, c.ConflictNote)
+		}
 		questions = append(questions, DraftStandardQuestion{
 			No: c.No, Kind: c.Kind, MaxScore: finalMax,
-			StemLatex: c.StemLatex, AnswerLatex: c.AnswerLatex, AnalysisLatex: c.AnalysisLatex,
+			StemLatex: c.StemLatex, AnswerLatex: c.AnswerLatex, AnalysisLatex: analysis,
 			Rubric: finalRubric,
 		})
 	}
