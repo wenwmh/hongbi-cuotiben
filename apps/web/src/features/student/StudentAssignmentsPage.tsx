@@ -300,7 +300,9 @@ export function StudentAssignmentsPage() {
             <div className="divide-y divide-[var(--border-default)]">
               {filteredItems.map((item, idx) => {
                 const stateMeta = getStudentAssignmentStateMeta(item.state);
-                const dueMeta = formatDueBadge(item.dueAt, item.state);
+                const isPastDue = Boolean(item.dueAt && Date.parse(item.dueAt) < Date.now());
+                const canSubmitNow = item.status === 'open' && !(item.allowLate === false && isPastDue);
+                const dueMeta = formatDueBadge(item.dueAt, item.state, canSubmitNow);
                 const isReturned = item.state === 'returned';
                 const isTodo = item.state === 'not_submitted';
 
@@ -325,7 +327,18 @@ export function StudentAssignmentsPage() {
                           <span className="text-[var(--brand-ink)]">{stateMeta.label}</span>
                         )}
 
-                        {item.status === 'closed' && !isReturned && <span>已截止</span>}
+                        {item.isLate && (
+                          <span
+                            data-slot="late-submission-badge"
+                            className="rounded-[2px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0 text-[11px] font-medium text-[var(--verdict-review)]"
+                          >
+                            迟交
+                          </span>
+                        )}
+
+                        {(item.status === 'closed' || (isTodo && !canSubmitNow)) && !isReturned && (
+                          <span>已截止</span>
+                        )}
 
                         {dueMeta && !isReturned && (
                           <span
@@ -378,7 +391,7 @@ export function StudentAssignmentsPage() {
                           )}
                         </div>
                       </div>
-                    ) : isTodo && item.status === 'open' ? (
+                    ) : isTodo && canSubmitNow ? (
                       <span className="inline-flex shrink-0 items-center gap-1 text-[13px] font-medium text-[var(--brand-ink)] transition-transform duration-150 group-hover:translate-x-0.5">
                         <span>去交卷</span>
                         <span aria-hidden="true">→</span>

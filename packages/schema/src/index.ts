@@ -285,7 +285,14 @@ export const storedProvider = providerFields.extend({
 });
 export const provider = storedProvider
   .omit({ encryptedKey: true })
-  .extend({ hasApiKey: z.boolean().default(true) });
+  .extend({
+    hasApiKey: z.boolean().default(true),
+    lastTestStatus: z.enum(['ok', 'failed', 'vision_failed', 'untested']).nullable().optional(),
+    lastTestedAt: z.string().nullable().optional(),
+    visionVerified: z.boolean().nullable().optional(),
+    visionTestedAt: z.string().nullable().optional(),
+    probeStale: z.boolean().optional(),
+  });
 export const pricingCatalogSource = z.enum(['models_dev', 'openrouter', 'litellm', 'custom']);
 export const modelCatalogEntry = z.object({
   id: z.string().min(1),
@@ -1597,6 +1604,8 @@ export const studentAssignmentListItem = z.object({
   maxScore: z.number().nullable(),
   returnedAt: date.nullable(),
   teacherNote: z.string().nullable(),
+  allowLate: z.boolean().optional(),
+  isLate: z.boolean().optional(),
 });
 export const studentAssignmentFeedbackResult = z.object({
   id,
@@ -1651,6 +1660,8 @@ export const studentAssignmentDetailView = z.object({
   attachments: z.array(studentAssetMeta),
   state: assignmentRosterState,
   canSubmit: z.boolean(),
+  allowLate: z.boolean().optional(),
+  isLate: z.boolean().optional(),
   submission: z
     .object({
       id,
@@ -1658,6 +1669,7 @@ export const studentAssignmentDetailView = z.object({
       state: assignmentSubmissionState,
       note: z.string(),
       submittedAt: date,
+      isLate: z.boolean().optional(),
       files: z.array(studentAssetMeta),
     })
     .nullable(),

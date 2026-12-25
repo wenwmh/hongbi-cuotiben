@@ -77,8 +77,20 @@ export function AdminEnginesPage() {
 
   const [testingIds, setTestingIds] = useState<Set<string>>(() => new Set());
   const [togglingIds, setTogglingIds] = useState<Set<string>>(() => new Set());
+  const [locallyStaleIds, setLocallyStaleIds] = useState<Set<string>>(() => new Set());
   const [testResults, setTestResults] = useState<
-    Record<string, { ok: boolean; durationMs: number; at: string }>
+    Record<
+      string,
+      {
+        ok: boolean;
+        textOk: boolean;
+        visionOk?: boolean;
+        visionError?: string | null;
+        testedAt?: string;
+        durationMs: number;
+        at: string;
+      }
+    >
   >({});
 
   const [deletingEngine, setDeletingEngine] = useState<AdminEngineSummary | null>(null);
@@ -220,29 +232,87 @@ export function AdminEnginesPage() {
         return next;
       });
       const started = performance.now();
-      const res = await api.testProvider(id);
+      const res = await api.testProvider(id, { verifyVision: true });
       return { id, res, durationMs: Math.round(performance.now() - started) };
     },
-    onSuccess: ({ id, durationMs }) => {
+    onSuccess: ({ id, res, durationMs }) => {
+      const textOk = res.textOk ?? res.ok;
+      const visionOk = res.visionOk;
+      setLocallyStaleIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       setTestResults((prev) => ({
         ...prev,
         [id]: {
-          ok: true,
+          ok: res.ok,
+          textOk,
+          visionOk,
+          visionError: res.visionError ?? null,
+          testedAt: res.testedAt,
           durationMs,
           at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
         },
       }));
-      push(`连通性测试通过（${durationMs} ms），批改模型可正常响应`, 'success');
+      // 立即同步缓存中的探测字段，这样后续来自其他标签页的刷新若带回 probeStale=true 可无延迟生效
+      queryClient.setQueryData<AdminEngineSummary[]>(['admin', 'engines'], (prev) =>
+        prev
+          ? prev.map((e) =>
+              e.id === id
+                ? {
+                    ...e,
+                    lastTestStatus: !textOk
+                      ? 'failed'
+                      : visionOk === false
+                        ? 'vision_failed'
+                        : 'ok',
+                    lastTestedAt: res.testedAt ?? e.lastTestedAt ?? new Date().toISOString(),
+                    visionVerified: visionOk === true,
+                    visionTestedAt:
+                      visionOk !== undefined
+                        ? (res.testedAt ?? new Date().toISOString())
+                        : e.visionTestedAt,
+                    probeStale: res.probeStale ?? false,
+                  }
+                : e,
+            )
+          : prev,
+      );
+      invalidateAdminEngineCaches();
+      if (!textOk) {
+        push('文本连通测试失败，请检查服务地址、模型标识或访问密钥', 'error');
+      } else if (visionOk === false) {
+        push(
+          `文本连通正常（${durationMs} ms），但视觉读图验证未通过${res.visionError ? `：${res.visionError}` : ''}`,
+          'error',
+        );
+      } else if (visionOk === true) {
+        push(`连通与视觉读图测试通过（${durationMs} ms），可用于整卷阅卷`, 'success');
+      } else {
+        push(`连通性测试通过（${durationMs} ms），批改模型可正常响应`, 'success');
+      }
     },
     onError: (err, id) => {
+      setLocallyStaleIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
       setTestResults((prev) => ({
         ...prev,
         [id]: {
           ok: false,
+          textOk: false,
+          visionOk: undefined,
+          visionError: null,
           durationMs: 0,
           at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
         },
       }));
+      invalidateAdminEngineCaches();
       push(`连通测试失败：${(err as Error).message}`, 'error');
     },
     onSettled: (_data, _err, id) => {
@@ -564,6 +634,46 @@ export function AdminEnginesPage() {
                 const result = testResults[eng.id];
                 const isToggling = togglingIds.has(eng.id);
                 const isTesting = testingIds.has(eng.id);
+                // 若后端明确标记 probeStale=true（例如另一管理员/标签页修改了配置），优先服从服务端过期态
+                const serverReportedStale =
+                  eng.probeStale === true &&
+                  (!result?.testedAt ||
+                    !eng.lastTestedAt ||
+                    eng.lastTestedAt === result.testedAt ||
+                    eng.lastTestedAt > result.testedAt);
+                const isStale = Boolean(locallyStaleIds.has(eng.id) || serverReportedStale);
+                const effectiveTextStatus: 'ok' | 'failed' | 'untested' = isStale
+                  ? 'untested'
+                  : result
+                    ? result.textOk
+                      ? 'ok'
+                      : 'failed'
+                    : eng.lastTestStatus === 'ok' || eng.lastTestStatus === 'vision_failed'
+                      ? 'ok'
+                      : eng.lastTestStatus === 'failed'
+                        ? 'failed'
+                        : 'untested';
+                const hasServerVisionProbe =
+                  eng.visionVerified === true ||
+                  eng.lastTestStatus === 'vision_failed' ||
+                  Boolean(eng.visionTestedAt);
+                const effectiveVisionVerified: boolean | null = isStale
+                  ? null
+                  : result
+                    ? result.textOk && result.visionOk !== undefined
+                      ? result.visionOk
+                      : null
+                    : eng.visionVerified === true
+                      ? true
+                      : hasServerVisionProbe && eng.visionVerified === false
+                        ? false
+                        : null;
+                const isNeverTested =
+                  !isStale &&
+                  effectiveTextStatus === 'untested' &&
+                  effectiveVisionVerified === null &&
+                  !eng.lastTestedAt &&
+                  !eng.visionTestedAt;
                 return (
                   <Card key={eng.id} className="flex flex-col justify-between gap-4 p-5">
                     <div className="space-y-3">
@@ -590,6 +700,38 @@ export function AdminEnginesPage() {
                               <Lock className="h-3 w-3" />
                               仅私有
                             </Badge>
+                          )}
+                          {isStale ? (
+                            <Badge tone="review" data-slot="engine-probe-stale-badge">
+                              配置已修改，需重新测试
+                            </Badge>
+                          ) : isNeverTested ? (
+                            <Badge tone="neutral" data-slot="engine-untested-badge">
+                              待测试
+                            </Badge>
+                          ) : (
+                            <>
+                              {effectiveTextStatus === 'ok' && (
+                                <Badge tone="correct" data-slot="engine-text-ok-badge">
+                                  文本连通
+                                </Badge>
+                              )}
+                              {effectiveTextStatus === 'failed' && (
+                                <Badge tone="wrong" data-slot="engine-text-fail-badge">
+                                  连通失败
+                                </Badge>
+                              )}
+                              {effectiveVisionVerified === true && (
+                                <Badge tone="correct" data-slot="engine-vision-ok-badge">
+                                  视觉读图已验证
+                                </Badge>
+                              )}
+                              {effectiveVisionVerified === false && (
+                                <Badge tone="wrong" data-slot="engine-vision-fail-badge">
+                                  未支持视觉
+                                </Badge>
+                              )}
+                            </>
                           )}
                           {eng.thinking && eng.thinking !== 'off' && (
                             <Badge tone="review">推理: {eng.thinking}</Badge>
@@ -629,18 +771,26 @@ export function AdminEnginesPage() {
                         )}
                       </div>
 
-                      {result && (
+                      {result && !isStale && (
                         <div
                           className={cn(
-                            'inline-flex items-center gap-2 rounded-[4px] border px-2.5 py-1 font-mono-data text-[11px]',
-                            result.ok
+                            'inline-flex flex-wrap items-center gap-2 rounded-[4px] border px-2.5 py-1 font-mono-data text-[11px]',
+                            result.textOk && result.visionOk !== false
                               ? 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
-                              : 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]',
+                              : result.textOk && result.visionOk === false
+                                ? 'border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] text-[var(--verdict-review)]'
+                                : 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]',
                           )}
                         >
                           <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
                           最近测试（{result.at}）：
-                          {result.ok ? `连通正常 · ${result.durationMs} ms` : '连通失败'}
+                          {!result.textOk
+                            ? '连通失败'
+                            : result.visionOk === true
+                              ? `连通正常 · 视觉读图已验证 · ${result.durationMs} ms`
+                              : result.visionOk === false
+                                ? `文本连通正常 · 未支持视觉${result.visionError ? `（${result.visionError}）` : ''}`
+                                : `连通正常 · ${result.durationMs} ms`}
                         </div>
                       )}
                     </div>
@@ -702,6 +852,21 @@ export function AdminEnginesPage() {
         editingEngine={editingEngine}
         isAdmin
         defaultShared
+        onSaved={(saved, isEdit, configChanged) => {
+          if (isEdit && configChanged) {
+            setLocallyStaleIds((prev) => {
+              const next = new Set(prev);
+              next.add(saved.id);
+              return next;
+            });
+            setTestResults((prev) => {
+              if (!(saved.id in prev)) return prev;
+              const next = { ...prev };
+              delete next[saved.id];
+              return next;
+            });
+          }
+        }}
       />
 
       <ConfirmDialog

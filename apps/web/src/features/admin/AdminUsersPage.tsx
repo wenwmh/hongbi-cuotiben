@@ -25,6 +25,34 @@ import { useToast } from '@/app/providers';
 type Role = User['role'];
 type RoleFilter = 'all' | Role;
 
+const ROLE_LABELS: Record<Role, string> = {
+  admin: '管理员',
+  teacher: '教师',
+  student: '学生',
+};
+
+function buildRoleChangeConfirmation(username: string, fromRole: Role, toRole: Role): {
+  title: string;
+  description: string;
+} {
+  const transition = `${ROLE_LABELS[fromRole]} → ${ROLE_LABELS[toRole]}`;
+  let impactDetail = '';
+  if (toRole === 'admin') {
+    impactDetail = '管理员拥有账号治理与全校 AI 引擎配置权限。';
+  } else if (fromRole === 'admin') {
+    impactDetail = '撤销管理员身份后，该账号将无法继续访问系统管理后台与全校 AI 引擎配置。';
+  } else if (fromRole === 'teacher' && toRole === 'student') {
+    impactDetail =
+      '降级为学生后将失去教师阅卷、试卷/题库与班级管理权限；其名下既有班级、作业与试卷资源将保留在系统中，但本人无法再以教师身份管理。';
+  } else if (fromRole === 'student' && toRole === 'teacher') {
+    impactDetail = '升级为教师后将获得创建班级、布置作业与整卷阅卷权限，默认进入教师工作台。';
+  }
+  return {
+    title: `确认变更「${username}」的角色（${transition}）？`,
+    description: `${impactDetail}变更角色后该账号现有登录会话将立即吊销，需重新登录生效。`,
+  };
+}
+
 export function AdminUsersPage() {
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -281,28 +309,20 @@ export function AdminUsersPage() {
                           <td className="px-5 py-3">
                             <Select
                               aria-label={`账号 ${u.username} 角色`}
-                              disabled={isSelf || patchUserMutation.isPending}
+                              disabled={isSelf || patchUserMutation.isPending || pendingUserActionLock.locked}
                               value={u.role}
                               onValueChange={(nextRole) => {
                                 const roleVal = nextRole as Role;
                                 if (roleVal === u.role) return;
-                                if (roleVal === 'admin') {
-                                  setPendingUserActionError(undefined);
-                                  setPendingUserAction({
-                                    id: u.id,
-                                    username: u.username,
-                                    title: `确认将「${u.username}」提升为系统管理员？`,
-                                    description:
-                                      '管理员拥有账号治理与全校 AI 引擎配置权限；变更角色后该账号现有登录会话将立即吊销。',
-                                    body: { role: roleVal },
-                                  });
-                                } else {
-                                  patchUserMutation.mutate({
-                                    id: u.id,
-                                    body: { role: roleVal },
-                                    source: 'inline',
-                                  });
-                                }
+                                const copy = buildRoleChangeConfirmation(u.username, u.role, roleVal);
+                                setPendingUserActionError(undefined);
+                                setPendingUserAction({
+                                  id: u.id,
+                                  username: u.username,
+                                  title: copy.title,
+                                  description: copy.description,
+                                  body: { role: roleVal },
+                                });
                               }}
                               className="h-7 w-28 text-xs"
                             >

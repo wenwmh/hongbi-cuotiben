@@ -54,6 +54,7 @@ import {
   resultStatus,
   paperStatus,
   toolInputs,
+  provider,
   providerPatch,
 } from './index.js';
 it('exposes the v3 entity, status and tool vocabulary', () => {
@@ -778,4 +779,47 @@ it('validates registerStudentInput with optional classCode (omitted, undefined, 
       ],
     }).success,
   ).toBe(false);
+});
+
+it('accepts Go backend provider probe statuses including vision_failed and null', () => {
+  const baseProvider = {
+    id: 'eng-1',
+    ownerId: 'u-admin',
+    name: 'DeepSeek Text',
+    api: 'openai-completions' as const,
+    baseUrl: 'https://api.example.com/v1',
+    model: 'deepseek-chat',
+    thinking: 'off' as const,
+    embeddingModel: null,
+    shared: true,
+    inputCost: 0.5,
+    outputCost: 1.0,
+    hasApiKey: true,
+    createdAt: '2026-04-01T00:00:00.000Z',
+  };
+
+  for (const status of ['ok', 'vision_failed', 'failed', 'untested', null] as const) {
+    expect(
+      provider.safeParse({
+        ...baseProvider,
+        lastTestStatus: status,
+        visionVerified: status === 'ok',
+        lastTestedAt: status ? '2026-04-01T01:00:00.000Z' : null,
+        visionTestedAt: status === 'ok' || status === 'vision_failed' ? '2026-04-01T01:00:00.000Z' : null,
+        probeStale: false,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      adminEngineSummary.safeParse({
+        ...baseProvider,
+        ownerUsername: 'admin_root',
+        lastTestStatus: status,
+        visionVerified: status === 'ok',
+        lastTestedAt: status ? '2026-04-01T01:00:00.000Z' : null,
+        visionTestedAt: status === 'ok' || status === 'vision_failed' ? '2026-04-01T01:00:00.000Z' : null,
+        probeStale: false,
+      }).success,
+    ).toBe(true);
+  }
 });

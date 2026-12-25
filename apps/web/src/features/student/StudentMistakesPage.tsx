@@ -14,6 +14,7 @@ import {
   ChevronUp,
   Clock,
   ImagePlus,
+  Lightbulb,
   Search,
   Send,
   Sparkles,
@@ -21,7 +22,13 @@ import {
   X,
 } from 'lucide-react';
 import type { StudentMistakeView } from '@hongbi/schema';
-import { studentApi, type EnrichedStudentMistakeView } from '@/lib/studentApi';
+import { api, ApiError } from '@/lib/api';
+import {
+  studentApi,
+  type EnrichedStudentMistakeView,
+  type StudentMistakeHintResponse,
+} from '@/lib/studentApi';
+import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import {
   prepareSingleQuestionPhoto,
   SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
@@ -46,8 +53,44 @@ import { AnswerSlicePreview, CompositeQuestionView } from '@/components/Composit
 import { SafeImage } from '@/components/SafeImage';
 import { useToast } from '@/app/providers';
 import { formatFileSize, StudentImageLightbox, type LightboxImageItem } from './studentUi';
+import {
+  clearStudentMistakeDraft,
+  getStudentMistakeDraft,
+  setStudentMistakeDraft,
+} from './studentDraftCache';
 
 type MistakeFilter = 'all' | 'uncorrected' | 'corrected' | 'favorite';
+
+const STUDENT_HINT_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const STUDENT_HINT_MAX_STEPS = 5;
+
+function parseMistakeTs(updatedAt?: string): number {
+  if (!updatedAt) return 0;
+  const ms = Date.parse(updatedAt);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function isMistakeSnapshotStale(
+  incoming: StudentMistakeView,
+  current: StudentMistakeView,
+): boolean {
+  const inTs = parseMistakeTs(incoming.updatedAt);
+  const curTs = parseMistakeTs(current.updatedAt);
+  if (inTs && curTs && inTs !== curTs) {
+    return inTs < curTs;
+  }
+  if (incoming.corrections.length < current.corrections.length) {
+    return true;
+  }
+  if (incoming.corrections.length === current.corrections.length) {
+    const inReviewed = incoming.corrections.filter((c) => Boolean(c.aiReview)).length;
+    const curReviewed = current.corrections.filter((c) => Boolean(c.aiReview)).length;
+    if (inReviewed < curReviewed) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function renderHighlighted(text: string, terms?: readonly string[]) {
   const segments = splitHighlightSegments(text, terms);
@@ -99,8 +142,41 @@ export function StudentMistakesPage() {
     extractedSummary: string;
     items: StudentMistakeView[];
   } | null>(null);
+  const [imageSearchPending, setImageSearchPending] = useState(false);
+  const [recheckingMap, setRecheckingMap] = useState<Record<string, number>>({});
+  const [bgRecheckNotice, setBgRecheckNotice] = useState<{
+    mistakeId: string;
+    title: string;
+    verdictLabel: string;
+  } | null>(null);
   const imageSearchInputRef = useRef<HTMLInputElement>(null);
+  const imageSearchAbortRef = useRef<AbortController | null>(null);
+  const imageSearchGenRef = useRef(0);
   const listTopRef = useRef<HTMLDivElement>(null);
+  const activeMistakeIdRef = useRef<string | null>(null);
+
+  const meQuery = useQuery({
+    queryKey: ['me'],
+    queryFn: api.me,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const currentUserId = meQuery.data?.id ?? null;
+
+  const cancelInFlightImageSearch = () => {
+    imageSearchGenRef.current += 1;
+    imageSearchAbortRef.current?.abort();
+    imageSearchAbortRef.current = null;
+    setImageSearchPending(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      imageSearchGenRef.current += 1;
+      imageSearchAbortRef.current?.abort();
+      imageSearchAbortRef.current = null;
+    };
+  }, []);
 
   const deepLinkMistakeId = searchParams.get('id');
   const deepLinkQuestionResultId = searchParams.get('questionResultId');
@@ -138,19 +214,40 @@ export function StudentMistakesPage() {
     queryFn: () => studentApi.listMyMistakes(queryParams),
   });
 
-  const imageSearchMutation = useMutation({
-    mutationFn: async (file: File) => {
+  const runImageSearch = async (file: File) => {
+    cancelInFlightImageSearch();
+    const myGen = imageSearchGenRef.current;
+    const startedEpoch = getSessionEpoch();
+    const controller = new AbortController();
+    imageSearchAbortRef.current = controller;
+    setImageSearchPending(true);
+    try {
       const prepared = await prepareSingleQuestionPhoto(file, {
         maxBytes: MISTAKE_IMAGE_MAX_BYTES,
         compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
       });
-      return mistakesApi.searchStudentMistakesByImage({
-        imageData: prepared.data,
-        imageMime: prepared.mime,
-        limit: 20,
-      });
-    },
-    onSuccess: (res) => {
+      if (
+        imageSearchGenRef.current !== myGen ||
+        controller.signal.aborted ||
+        getSessionEpoch() !== startedEpoch
+      ) {
+        return;
+      }
+      const res = await mistakesApi.searchStudentMistakesByImage(
+        {
+          imageData: prepared.data,
+          imageMime: prepared.mime,
+          limit: 20,
+        },
+        { signal: controller.signal },
+      );
+      if (
+        imageSearchGenRef.current !== myGen ||
+        controller.signal.aborted ||
+        getSessionEpoch() !== startedEpoch
+      ) {
+        return;
+      }
       setImageSearchState(res);
       resetFocus();
       push(
@@ -159,11 +256,24 @@ export function StudentMistakesPage() {
           : '已识别题目，暂未在错题本中找到高度匹配的同类题',
         res.items.length > 0 ? 'success' : 'info',
       );
-    },
-    onError: (err) => {
+    } catch (err) {
+      if (
+        imageSearchGenRef.current !== myGen ||
+        controller.signal.aborted ||
+        getSessionEpoch() !== startedEpoch ||
+        err instanceof StaleSessionError ||
+        (err as { name?: string })?.name === 'AbortError'
+      ) {
+        return;
+      }
       push((err as Error).message || '拍照找同类错题失败，请重试', 'error');
-    },
-  });
+    } finally {
+      if (imageSearchGenRef.current === myGen) {
+        imageSearchAbortRef.current = null;
+        setImageSearchPending(false);
+      }
+    }
+  };
 
   const mistakes = imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
 
@@ -181,10 +291,14 @@ export function StudentMistakesPage() {
     if (!targetId) {
       return pinnedDetail ?? null;
     }
+    const listMatch = mistakes.find((m) => m.id === targetId) ?? null;
     if (pinnedDetail && pinnedDetail.id === targetId) {
+      if (listMatch && isMistakeSnapshotStale(pinnedDetail, listMatch)) {
+        return listMatch;
+      }
       return pinnedDetail;
     }
-    return mistakes.find((m) => m.id === targetId) ?? mistakes[0] ?? null;
+    return listMatch ?? mistakes[0] ?? null;
   }, [
     mistakes,
     selectedId,
@@ -197,6 +311,104 @@ export function StudentMistakesPage() {
     if (!activeMistake) return -1;
     return mistakes.findIndex((m) => m.id === activeMistake.id);
   }, [mistakes, activeMistake]);
+
+  activeMistakeIdRef.current = activeMistake?.id ?? null;
+
+  const syncMistakeCaches = (updated: StudentMistakeView) => {
+    setImageSearchState((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((m) =>
+              m.id === updated.id && !isMistakeSnapshotStale(updated, m)
+                ? { ...updated, matchMeta: m.matchMeta }
+                : m,
+            ),
+          }
+        : prev,
+    );
+    queryClient.setQueriesData<StudentMistakeView[]>(
+      { queryKey: ['student', 'mistakes'] },
+      (prev) =>
+        Array.isArray(prev)
+          ? prev.map((m) =>
+              m.id === updated.id && !isMistakeSnapshotStale(updated, m)
+                ? { ...updated, matchMeta: m.matchMeta }
+                : m,
+            )
+          : prev,
+    );
+    void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
+  };
+
+  const handleMistakeUpdated = (
+    updated: StudentMistakeView,
+    meta?: { isAsyncAiReview?: boolean; verdictLabel?: string },
+  ) => {
+    syncMistakeCaches(updated);
+    const stillOnSameMistake = activeMistakeIdRef.current === updated.id;
+    const currentSnapshot =
+      (pinnedDetail?.id === updated.id ? pinnedDetail : null) ??
+      mistakes.find((m) => m.id === updated.id) ??
+      null;
+    const incomingStale = currentSnapshot ? isMistakeSnapshotStale(updated, currentSnapshot) : false;
+
+    if (stillOnSameMistake) {
+      setSelectedId(updated.id);
+      if (!incomingStale) {
+        setPinnedDetail(updated);
+      }
+      if (meta?.isAsyncAiReview && meta.verdictLabel) {
+        push(`AI 复批完成：${meta.verdictLabel}`, 'info');
+      }
+      return;
+    }
+    // 学生已切到其他题目：绝不抢占焦点或篡改 selectedId，仅更新缓存并展示轻量非抢焦提示
+    if (!incomingStale) {
+      setPinnedDetail((cur) =>
+        cur?.id === updated.id && !isMistakeSnapshotStale(updated, cur) ? updated : cur,
+      );
+    }
+    if (meta?.isAsyncAiReview) {
+      setBgRecheckNotice({
+        mistakeId: updated.id,
+        title: updated.title,
+        verdictLabel: meta.verdictLabel ?? '已完成',
+      });
+    }
+  };
+
+  const recheckExistingMutation = useMutation({
+    mutationFn: async ({ mistakeId, index }: { mistakeId: string; index: number }) => {
+      const startedEpoch = getSessionEpoch();
+      const res = await mistakesApi.checkStudentMistakeCorrection(mistakeId, {
+        correctionIndex: index,
+      });
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      return res;
+    },
+    onMutate: ({ mistakeId, index }) => {
+      setRecheckingMap((prev) => ({ ...prev, [mistakeId]: index }));
+    },
+    onSuccess: (res) => {
+      const verdictLabel = reviewVerdictMeta(res.review.verdict).label;
+      handleMistakeUpdated(res.mistake, { isAsyncAiReview: true, verdictLabel });
+    },
+    onError: (err) => {
+      if (err instanceof StaleSessionError) return;
+      push((err as Error).message || 'AI 复批失败，请重试', 'error');
+    },
+    onSettled: (_data, _err, vars) => {
+      setRecheckingMap((prev) => {
+        if (!(vars.mistakeId in prev)) return prev;
+        const next = { ...prev };
+        delete next[vars.mistakeId];
+        return next;
+      });
+    },
+  });
 
   // 一次性消费深链参数 ?id= / ?questionResultId=（未命中回退首题），消费后立即从 URL 清理以防后续刷新劫持焦点
   useEffect(() => {
@@ -236,33 +448,35 @@ export function StudentMistakesPage() {
   }, [mobileDetailOpen, activeMistake]);
 
   const patchMutation = useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: { favorite?: boolean; mastered?: boolean } }) =>
-      studentApi.patchMyMistake(id, patch),
-    onSuccess: (updated) => {
-      if (activeMistake?.id === updated.id || selectedId === updated.id) {
-        setSelectedId(updated.id);
-        setPinnedDetail(updated);
-      } else {
-        setPinnedDetail((cur) => (cur?.id === updated.id ? updated : cur));
+    mutationFn: async ({
+      id,
+      patch,
+    }: {
+      id: string;
+      patch: { favorite?: boolean; mastered?: boolean };
+    }) => {
+      const startedEpoch = getSessionEpoch();
+      const updated = await studentApi.patchMyMistake(id, patch);
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
       }
-      setImageSearchState((prev) =>
-        prev
-          ? {
-              ...prev,
-              items: prev.items.map((m) =>
-                m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m,
-              ),
-            }
-          : prev,
-      );
-      queryClient.setQueryData<StudentMistakeView[]>(['student', 'mistakes', queryParams], (prev) =>
-        prev
-          ? prev.map((m) => (m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m))
-          : prev,
-      );
-      void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
+      return updated;
+    },
+    onSuccess: (updated) => {
+      syncMistakeCaches(updated);
+      if (activeMistakeIdRef.current === updated.id || selectedId === updated.id) {
+        setSelectedId(updated.id);
+        setPinnedDetail((cur) =>
+          cur && cur.id === updated.id && isMistakeSnapshotStale(updated, cur) ? cur : updated,
+        );
+      } else {
+        setPinnedDetail((cur) =>
+          cur?.id === updated.id && !isMistakeSnapshotStale(updated, cur) ? updated : cur,
+        );
+      }
     },
     onError: (err) => {
+      if (err instanceof StaleSessionError) return;
       push(`操作失败：${(err as Error).message}`, 'error');
     },
     onSettled: () => {
@@ -274,6 +488,7 @@ export function StudentMistakesPage() {
     setSelectedId(id);
     setPinnedDetail(null);
     setMobileDetailOpen(true);
+    setBgRecheckNotice((cur) => (cur?.mistakeId === id ? null : cur));
     clearDeepLinkParams();
   };
 
@@ -282,7 +497,7 @@ export function StudentMistakesPage() {
     [mistakes],
   );
 
-  const isLoading = mistakesQuery.isLoading || imageSearchMutation.isPending;
+  const isLoading = mistakesQuery.isLoading || imageSearchPending;
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-4">
@@ -338,6 +553,7 @@ export function StudentMistakesPage() {
                 aria-label="搜索错题"
                 value={searchInput}
                 onChange={(e) => {
+                  cancelInFlightImageSearch();
                   setSearchInput(e.target.value);
                   setImageSearchState(null);
                   resetFocus();
@@ -350,6 +566,7 @@ export function StudentMistakesPage() {
                   type="button"
                   aria-label="清空搜索"
                   onClick={() => {
+                    cancelInFlightImageSearch();
                     setSearchInput('');
                     setImageSearchState(null);
                     resetFocus();
@@ -369,7 +586,7 @@ export function StudentMistakesPage() {
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) imageSearchMutation.mutate(file);
+                if (file) void runImageSearch(file);
                 e.target.value = '';
               }}
             />
@@ -377,17 +594,36 @@ export function StudentMistakesPage() {
               type="button"
               aria-label="拍照找同类错题"
               title="拍下题目照片，在错题本中找同类错题"
-              disabled={imageSearchMutation.isPending}
               onClick={() => imageSearchInputRef.current?.click()}
-              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] disabled:opacity-50 sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] cursor-pointer"
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--brand)] transition-colors hover:border-[var(--brand)] hover:bg-[var(--brand-tint)] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] cursor-pointer"
             >
-              {imageSearchMutation.isPending ? (
+              {imageSearchPending ? (
                 <Spinner className="h-3.5 w-3.5" />
               ) : (
                 <Camera className="h-4 w-4" />
               )}
             </button>
           </div>
+
+          {imageSearchPending && (
+            <div
+              role="status"
+              data-slot="image-search-pending-bar"
+              className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/75 px-2.5 py-2 text-xs text-[var(--brand-ink)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Spinner className="h-3.5 w-3.5" />
+                正在识别拍照题目…
+              </span>
+              <button
+                type="button"
+                onClick={cancelInFlightImageSearch}
+                className="shrink-0 rounded-[3px] border border-[var(--brand-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--brand-ink)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                取消搜题
+              </button>
+            </div>
+          )}
 
           {imageSearchState && (
             <div className="flex items-start justify-between gap-2 border-l-2 border-[var(--brand)] bg-[var(--brand-tint)]/75 px-2.5 py-2 text-xs">
@@ -402,6 +638,7 @@ export function StudentMistakesPage() {
                 type="button"
                 aria-label="清除拍照找同类错题结果"
                 onClick={() => {
+                  cancelInFlightImageSearch();
                   setImageSearchState(null);
                   resetFocus();
                 }}
@@ -426,6 +663,7 @@ export function StudentMistakesPage() {
                   type="button"
                   aria-pressed={active}
                   onClick={() => {
+                    cancelInFlightImageSearch();
                     setFilter(opt.value);
                     setImageSearchState(null);
                     resetFocus();
@@ -456,7 +694,7 @@ export function StudentMistakesPage() {
           {isLoading ? (
             <div className="flex items-center justify-center py-12 text-xs text-[var(--ink-secondary)]">
               <Spinner className="mr-2 h-3.5 w-3.5" />
-              {imageSearchMutation.isPending ? '正在识别题目并检索同类错题…' : '正在翻阅错题目录…'}
+              {imageSearchPending ? '正在识别题目并检索同类错题…' : '正在翻阅错题目录…'}
             </div>
           ) : mistakesQuery.isError && !imageSearchState ? (
             <div className="border-y border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-6 text-center">
@@ -619,14 +857,52 @@ export function StudentMistakesPage() {
         </aside>
 
         {/* ==================== 右侧：纯白练习册单页纸（#FFFFFF） ==================== */}
-        <div className={cn('min-w-0', !mobileDetailOpen && 'hidden md:block')}>
+        <div className={cn('min-w-0 space-y-2.5', !mobileDetailOpen && 'hidden md:block')}>
+          {bgRecheckNotice && (
+            <div
+              role="status"
+              data-slot="bg-recheck-notice"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/80 px-3.5 py-2 text-xs text-[var(--ink-primary)]"
+            >
+              <span>
+                「<strong className="font-medium">{bgRecheckNotice.title}</strong>」AI 复批已完成（
+                {bgRecheckNotice.verdictLabel}）
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 px-2.5 text-[11px]"
+                  onClick={() => openMistake(bgRecheckNotice.mistakeId)}
+                >
+                  查看该题
+                </Button>
+                <button
+                  type="button"
+                  aria-label="关闭复批完成提示"
+                  onClick={() => setBgRecheckNotice(null)}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeMistake ? (
-            <ContentSoftSwap swapKey={activeMistake.id}>
+            <ContentSoftSwap swapKey={`${currentUserId ?? 'anon'}:${activeMistake.id}`}>
             <MistakeWorkbookSheet
-              key={activeMistake.id}
+              key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
+              userId={currentUserId}
               mistake={activeMistake}
               pageIndex={activeIndex}
               totalCount={mistakes.length}
+              recheckingIndex={recheckingMap[activeMistake.id] ?? null}
+              onRecheckExisting={(mistakeId, index) => {
+                if (mistakeId in recheckingMap) return;
+                recheckExistingMutation.mutate({ mistakeId, index });
+              }}
               onBack={() => {
                 setMobileDetailOpen(false);
                 setPinnedDetail(null);
@@ -661,30 +937,7 @@ export function StudentMistakesPage() {
                 )
               }
               patching={patchLock.locked || patchMutation.isPending}
-              onCorrected={(updated) => {
-                setSelectedId(updated.id);
-                setPinnedDetail(updated);
-                setImageSearchState((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        items: prev.items.map((m) =>
-                          m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m,
-                        ),
-                      }
-                    : prev,
-                );
-                queryClient.setQueryData<StudentMistakeView[]>(
-                  ['student', 'mistakes', queryParams],
-                  (prev) =>
-                    prev
-                      ? prev.map((m) =>
-                          m.id === updated.id ? { ...updated, matchMeta: m.matchMeta } : m,
-                        )
-                      : prev,
-                );
-                void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
-              }}
+              onCorrected={(updated, meta) => handleMistakeUpdated(updated, meta)}
             />
             </ContentSoftSwap>
           ) : (
@@ -703,9 +956,12 @@ export function StudentMistakesPage() {
 }
 
 function MistakeWorkbookSheet({
+  userId,
   mistake,
   pageIndex,
   totalCount,
+  recheckingIndex,
+  onRecheckExisting,
   onBack,
   onNavigatePrev,
   onNavigateNext,
@@ -714,48 +970,100 @@ function MistakeWorkbookSheet({
   patching,
   onCorrected,
 }: {
+  userId: string | null;
   mistake: StudentMistakeView;
   pageIndex: number;
   totalCount: number;
+  recheckingIndex: number | null;
+  onRecheckExisting: (mistakeId: string, index: number) => void;
   onBack: () => void;
   onNavigatePrev?: () => void;
   onNavigateNext?: () => void;
   onToggleFavorite: () => void;
   onToggleMastered: () => void;
   patching: boolean;
-  onCorrected: (updated: StudentMistakeView) => void;
+  onCorrected: (
+    updated: StudentMistakeView,
+    meta?: { isAsyncAiReview?: boolean; verdictLabel?: string },
+  ) => void;
 }) {
   const { push } = useToast();
   const submitLock = useSubmitLock();
-  const recheckLock = useSubmitLock();
   const cameraRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
+  const hintImageInputRef = useRef<HTMLInputElement>(null);
+  const hintAbortRef = useRef<AbortController | null>(null);
 
-  const [answer, setAnswer] = useState('');
-  const [note, setNote] = useState('');
-  const [imageFile, setImageFile] = useState<File | null>(null);
+  const initialDraft = useMemo(
+    () => getStudentMistakeDraft(userId, mistake.id),
+    // 仅按题目与用户初始化草稿
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [userId, mistake.id],
+  );
+
+  const [answer, setAnswer] = useState(() => initialDraft?.answer ?? '');
+  const [note, setNote] = useState(() => initialDraft?.note ?? '');
+  const [imageFile, setImageFile] = useState<File | null>(() => initialDraft?.imageFile ?? null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [checkingIndex, setCheckingIndex] = useState<number | null>(null);
   const [analysisExpanded, setAnalysisExpanded] = useState<boolean>(() => mistake.corrected);
+
+  // 订正前分步启发辅导状态 (#123)
+  const [hintOpen, setHintOpen] = useState(false);
+  const [hintDraftText, setHintDraftText] = useState('');
+  const [hintDraftImage, setHintDraftImage] = useState<File | null>(null);
+  const [hintSteps, setHintSteps] = useState<StudentMistakeHintResponse[]>([]);
+  const [hintError, setHintError] = useState<string | null>(null);
+  const [hintLoading, setHintLoading] = useState(false);
+  const [remainingHintQuota, setRemainingHintQuota] = useState<number | null>(null);
 
   const [lightboxItems, setLightboxItems] = useState<LightboxImageItem[]>([]);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
+  const hydratedDraftKeyRef = useRef<string | null>(
+    userId ? `${userId}:${mistake.id}` : null,
+  );
+
+  useEffect(() => {
+    if (!userId) return;
+    const key = `${userId}:${mistake.id}`;
+    if (hydratedDraftKeyRef.current === key) return;
+    hydratedDraftKeyRef.current = key;
+    const cached = getStudentMistakeDraft(userId, mistake.id);
+    setAnswer(cached?.answer ?? '');
+    setNote(cached?.note ?? '');
+    setImageFile(cached?.imageFile ?? null);
+  }, [userId, mistake.id]);
+
+  useEffect(() => {
+    if (!userId) return;
+    if (hydratedDraftKeyRef.current !== `${userId}:${mistake.id}`) return;
+    setStudentMistakeDraft(userId, mistake.id, { answer, note, imageFile });
+  }, [userId, mistake.id, answer, note, imageFile]);
+
   useEffect(() => {
     return () => {
-      if (imagePreviewUrl && typeof URL.revokeObjectURL === 'function') {
-        URL.revokeObjectURL(imagePreviewUrl);
+      hintAbortRef.current?.abort();
+      hintAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!imageFile || typeof URL.createObjectURL !== 'function') {
+      setImagePreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreviewUrl(url);
+    return () => {
+      if (typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
       }
     };
-  }, [imagePreviewUrl]);
+  }, [imageFile]);
 
   const clearSelectedImage = () => {
-    if (imagePreviewUrl && typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(imagePreviewUrl);
-    }
     setImageFile(null);
-    setImagePreviewUrl(null);
   };
 
   const applySelectedImage = (file: File) => {
@@ -767,15 +1075,7 @@ function MistakeWorkbookSheet({
       setFormError('订正照片超过 30 MB 上限，请先裁剪后重试');
       return;
     }
-    if (imagePreviewUrl && typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(imagePreviewUrl);
-    }
     setImageFile(file);
-    if (typeof URL.createObjectURL === 'function') {
-      setImagePreviewUrl(URL.createObjectURL(file));
-    } else {
-      setImagePreviewUrl(null);
-    }
   };
 
   const handleSelectImage = (file: File | undefined) => {
@@ -795,8 +1095,34 @@ function MistakeWorkbookSheet({
     });
   };
 
+  const handleSelectHintImage = (file: File | undefined) => {
+    if (!file) return;
+    setHintError(null);
+    if (file.size === 0) {
+      setHintError('所选草稿图为空文件');
+      return;
+    }
+    if (file.size > SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES) {
+      setHintError('草稿图超过 30 MB 上限，请先裁剪后重试');
+      return;
+    }
+    const syncMime = resolveCorrectionImageMime(file);
+    if (syncMime) {
+      setHintDraftImage(file);
+      return;
+    }
+    void resolveCorrectionImageMimeAsync(file).then((asyncMime) => {
+      if (!asyncMime) {
+        setHintError('草稿图仅支持 JPEG、PNG 或 WebP 格式');
+        return;
+      }
+      setHintDraftImage(file);
+    });
+  };
+
   const correctionMutation = useMutation({
     mutationFn: async () => {
+      const startedEpoch = getSessionEpoch();
       const trimmedAnswer = answer.trim();
       const trimmedNote = note.trim();
       if (!trimmedAnswer && !imageFile) {
@@ -808,13 +1134,21 @@ function MistakeWorkbookSheet({
             compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
           })
         : undefined;
-      return studentApi.addMyMistakeCorrection(mistake.id, {
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      const updated = await studentApi.addMyMistakeCorrection(mistake.id, {
         answer: trimmedAnswer,
         ...(trimmedNote ? { note: trimmedNote } : {}),
         ...(imagePayload ? { image: imagePayload } : {}),
       });
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      return updated;
     },
     onSuccess: (updated) => {
+      clearStudentMistakeDraft(userId, mistake.id);
       setAnswer('');
       setNote('');
       clearSelectedImage();
@@ -823,6 +1157,7 @@ function MistakeWorkbookSheet({
       push('订正记录已保存', 'success');
     },
     onError: (err) => {
+      if (err instanceof StaleSessionError) return;
       setFormError((err as Error).message || '保存订正失败，请重试');
     },
     onSettled: () => {
@@ -832,6 +1167,7 @@ function MistakeWorkbookSheet({
 
   const submitAndCheckMutation = useMutation({
     mutationFn: async () => {
+      const startedEpoch = getSessionEpoch();
       const trimmedAnswer = answer.trim();
       const trimmedNote = note.trim();
       if (!trimmedAnswer && !imageFile) {
@@ -843,23 +1179,31 @@ function MistakeWorkbookSheet({
             compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
           })
         : undefined;
-      return mistakesApi.checkStudentMistakeCorrection(mistake.id, {
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      const res = await mistakesApi.checkStudentMistakeCorrection(mistake.id, {
         answer: trimmedAnswer || undefined,
         ...(trimmedNote ? { note: trimmedNote } : {}),
         ...(prepared ? { imageData: prepared.data, imageMime: prepared.mime } : {}),
         saveCorrection: true,
       });
+      if (getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      return res;
     },
     onSuccess: (res) => {
+      clearStudentMistakeDraft(userId, mistake.id);
       setAnswer('');
       setNote('');
       clearSelectedImage();
       setFormError(null);
-      onCorrected(res.mistake);
       const verdictLabel = reviewVerdictMeta(res.review.verdict).label;
-      push(`AI 检查完成：${verdictLabel}`, res.review.verdict === 'correct' ? 'success' : 'info');
+      onCorrected(res.mistake, { isAsyncAiReview: true, verdictLabel });
     },
     onError: (err) => {
+      if (err instanceof StaleSessionError) return;
       setFormError((err as Error).message || 'AI 检查订正失败，请重试');
     },
     onSettled: () => {
@@ -867,32 +1211,76 @@ function MistakeWorkbookSheet({
     },
   });
 
-  const recheckExistingMutation = useMutation({
-    mutationFn: (index: number) =>
-      mistakesApi.checkStudentMistakeCorrection(mistake.id, { correctionIndex: index }),
-    onMutate: (index) => {
-      setCheckingIndex(index);
-    },
-    onSuccess: (res) => {
-      onCorrected(res.mistake);
-      const verdictLabel = reviewVerdictMeta(res.review.verdict).label;
-      push(`AI 复批完成：${verdictLabel}`, res.review.verdict === 'correct' ? 'success' : 'info');
-    },
-    onError: (err) => {
-      push((err as Error).message || 'AI 复批失败，请重试', 'error');
-    },
-    onSettled: () => {
-      setCheckingIndex(null);
-      recheckLock.release();
-    },
-  });
+  const hintLimitReached = hintSteps.length >= STUDENT_HINT_MAX_STEPS;
+
+  const handleRequestHint = async () => {
+    if (hintLoading || hintLimitReached) return;
+    const startedEpoch = getSessionEpoch();
+    setHintError(null);
+    hintAbortRef.current?.abort();
+    const controller = new AbortController();
+    hintAbortRef.current = controller;
+    setHintLoading(true);
+    try {
+      const nextStep = Math.min(STUDENT_HINT_MAX_STEPS, hintSteps.length + 1);
+      const draftImage = hintDraftImage
+        ? await prepareSingleQuestionPhoto(hintDraftImage, {
+            maxBytes: STUDENT_HINT_IMAGE_MAX_BYTES,
+            compressOverBytes: UPLOAD_COMPRESS_THRESHOLD_BYTES,
+          })
+        : undefined;
+      if (controller.signal.aborted || getSessionEpoch() !== startedEpoch) return;
+      const res = await studentApi.getMyMistakeHint(
+        mistake.id,
+        {
+          step: nextStep,
+          ...(hintDraftText.trim() ? { studentDraft: hintDraftText.trim() } : {}),
+          ...(draftImage
+            ? { draftImageBase64: draftImage.data, draftImageMime: draftImage.mime }
+            : {}),
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted || getSessionEpoch() !== startedEpoch) return;
+      setHintSteps((prev) => [...prev, res]);
+      if (res.remainingQuota !== undefined && res.remainingQuota !== null) {
+        setRemainingHintQuota(res.remainingQuota);
+      }
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        getSessionEpoch() !== startedEpoch ||
+        err instanceof StaleSessionError ||
+        (err as { name?: string })?.name === 'AbortError'
+      ) {
+        return;
+      }
+      if (err instanceof ApiError) {
+        if (err.status === 429) {
+          setHintError(err.message || '今日启发提示额度已用完，请稍后再试，你仍可直接完成下方订正。');
+        } else if (err.status === 403) {
+          setHintError(err.message || '当前账号暂未开通启发提示功能，你仍可直接完成下方订正。');
+        } else {
+          setHintError(err.message || '启发辅导服务暂时不可用，不影响下方常规订正提交。');
+        }
+      } else {
+        setHintError((err as Error).message || '启发辅导服务暂时不可用，不影响下方常规订正提交。');
+      }
+    } finally {
+      if (hintAbortRef.current === controller) {
+        hintAbortRef.current = null;
+        setHintLoading(false);
+      }
+    }
+  };
 
   const triggerRecheckExisting = (index: number) => {
-    recheckLock.trigger(() => recheckExistingMutation.mutate(index));
+    onRecheckExisting(mistake.id, index);
   };
 
   const handleSubmitCorrection = (e: React.FormEvent) => {
     e.preventDefault();
+    if (recheckingIndex !== null) return;
     setFormError(null);
     if (!answer.trim() && !imageFile) {
       setFormError('请填写订正答案或拍摄上传订正照片');
@@ -902,6 +1290,7 @@ function MistakeWorkbookSheet({
   };
 
   const handleSubmitAndAiCheck = () => {
+    if (recheckingIndex !== null) return;
     setFormError(null);
     if (!answer.trim() && !imageFile) {
       setFormError('请填写订正答案或拍摄上传订正照片');
@@ -920,7 +1309,10 @@ function MistakeWorkbookSheet({
     [mistake.corrections],
   );
   const isSubmitting =
-    submitLock.locked || correctionMutation.isPending || submitAndCheckMutation.isPending;
+    submitLock.locked ||
+    correctionMutation.isPending ||
+    submitAndCheckMutation.isPending ||
+    recheckingIndex !== null;
 
   const sourceLine = useMemo(() => {
     const items: string[] = [];
@@ -1167,8 +1559,8 @@ function MistakeWorkbookSheet({
                           size="sm"
                           variant="secondary"
                           className="min-h-[36px] rounded-[3px] px-2.5 text-[11px] sm:min-h-[30px]"
-                          loading={checkingIndex === corr.index}
-                          disabled={checkingIndex !== null || recheckLock.locked}
+                          loading={recheckingIndex === corr.index}
+                          disabled={recheckingIndex !== null}
                           onClick={() => triggerRecheckExisting(corr.index)}
                         >
                           <Sparkles className="h-3 w-3 text-[var(--brand)]" />
@@ -1256,11 +1648,11 @@ function MistakeWorkbookSheet({
                             )}
                             <button
                               type="button"
-                              disabled={checkingIndex !== null || recheckLock.locked}
+                              disabled={recheckingIndex !== null}
                               onClick={() => triggerRecheckExisting(corr.index)}
                               className="inline-flex min-h-[36px] items-center px-1.5 py-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-50 sm:min-h-[30px] cursor-pointer"
                             >
-                              {checkingIndex === corr.index ? '复批中…' : '重新复批'}
+                              {recheckingIndex === corr.index ? '复批中…' : '重新复批'}
                             </button>
                           </div>
                         </div>
@@ -1290,6 +1682,149 @@ function MistakeWorkbookSheet({
               })}
             </ol>
           )}
+
+          {/* 订正前轻量分步启发辅导入口（#123） */}
+          <div
+            data-slot="student-hint-panel"
+            className="mb-4 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 px-3.5 py-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                aria-expanded={hintOpen}
+                onClick={() => setHintOpen((v) => !v)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-[var(--brand-ink)] hover:text-[var(--brand)] sm:min-h-[32px] cursor-pointer"
+              >
+                <Lightbulb className="h-3.5 w-3.5 text-[var(--brand)]" />
+                <span>卡住了，给我一点提示</span>
+                {hintSteps.length > 0 && (
+                  <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                    （已获取 {hintSteps.length}/{STUDENT_HINT_MAX_STEPS} 步）
+                  </span>
+                )}
+                {hintOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+              {remainingHintQuota !== null && (
+                <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+                  剩余提示次数：{remainingHintQuota}
+                </span>
+              )}
+            </div>
+
+            {hintOpen && (
+              <div className="mt-2.5 space-y-2.5 border-t border-[var(--border-default)] pt-2.5 text-xs">
+                <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                  按步骤给你启发式思路提示，不直接泄露完整答案；可简要写下当前卡点或附一张草稿照片（最多 {STUDENT_HINT_MAX_STEPS} 步）。
+                </p>
+
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    aria-label="当前思路或卡点"
+                    disabled={hintLoading || hintLimitReached}
+                    maxLength={4000}
+                    value={hintDraftText}
+                    onChange={(e) => setHintDraftText(e.target.value)}
+                    placeholder="选填：写下你目前的思路或卡在哪一步…"
+                    className="min-h-[40px] flex-1 rounded-[3px] border-[var(--border-strong)] bg-white text-xs sm:h-8 sm:min-h-[32px]"
+                  />
+                  <input
+                    ref={hintImageInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="上传启发提示草稿图"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleSelectHintImage(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={hintLoading || hintLimitReached}
+                      onClick={() => hintImageInputRef.current?.click()}
+                      className="min-h-[40px] sm:min-h-[32px] text-xs"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      {hintDraftImage ? '已附草稿图' : '附草稿图'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="brand"
+                      loading={hintLoading}
+                      disabled={hintLoading || hintLimitReached}
+                      onClick={() => void handleRequestHint()}
+                      className="min-h-[40px] sm:min-h-[32px] text-xs"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {hintLimitReached
+                        ? `已获取全部 ${STUDENT_HINT_MAX_STEPS} 步提示`
+                        : hintSteps.length === 0
+                          ? '给我一步提示'
+                          : '再给一步提示'}
+                    </Button>
+                  </div>
+                </div>
+
+                {hintLimitReached && (
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    已获取全部 {STUDENT_HINT_MAX_STEPS} 步提示，请先尝试在下方作答。
+                  </p>
+                )}
+
+                {hintDraftImage && (
+                  <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-white px-2.5 py-1 text-[11px] text-[var(--ink-secondary)]">
+                    <span className="truncate">草稿图：{hintDraftImage.name}</span>
+                    <button
+                      type="button"
+                      aria-label="移除启发提示草稿图"
+                      onClick={() => setHintDraftImage(null)}
+                      className="text-[var(--ink-muted)] hover:text-[var(--verdict-wrong)] cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )}
+
+                {hintError && (
+                  <div
+                    role="alert"
+                    data-slot="student-hint-error"
+                    className="rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-2 text-[11.5px] text-[var(--ink-primary)]"
+                  >
+                    {hintError}
+                  </div>
+                )}
+
+                {hintSteps.length > 0 && (
+                  <ol className="space-y-2">
+                    {hintSteps.map((item, idx) => (
+                      <li
+                        key={`${item.step}-${idx}`}
+                        data-slot="student-hint-step"
+                        className="rounded-[3px] border border-[var(--brand-border)]/70 bg-white px-3 py-2 space-y-1"
+                      >
+                        <div className="font-mono-data text-[10.5px] font-semibold text-[var(--brand-ink)]">
+                          第 {item.step || idx + 1} 步启发提示
+                        </div>
+                        <div className="leading-relaxed text-[var(--ink-primary)]">
+                          <MathText text={item.hint} />
+                        </div>
+                        {item.nextStepHint && (
+                          <p className="text-[11px] text-[var(--ink-muted)]">
+                            下一步思考方向：{item.nextStepHint}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* 底部订正书写与拍照提交区（同纸流式排布，零外层灰盒） */}
           <form onSubmit={handleSubmitCorrection} className="space-y-3.5">

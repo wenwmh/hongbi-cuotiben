@@ -9,7 +9,7 @@ import type {
   MistakeSource,
   StudentMistakeView,
 } from '@hongbi/schema';
-import { ApiError } from './api';
+import { ApiError, notifyUnauthorized } from './api';
 import { resolveAllowedMime, resolveAllowedMimeAsync } from './files';
 import { getSessionAbortSignal, getSessionEpoch, StaleSessionError } from './sessionChanges';
 
@@ -126,7 +126,10 @@ async function requestMistakesJson<T>(path: string, init: RequestInit = {}): Pro
       (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error
         : null) || `请求失败（HTTP ${response.status}）`;
-    throw new ApiError(response.status, message);
+    if (response.status === 401) {
+      notifyUnauthorized();
+    }
+    throw new ApiError(response.status, message, false, payload);
   }
 
   return payload as T;
@@ -186,10 +189,12 @@ export function checkStudentMistakeCorrection(
 
 export function searchStudentMistakesByImage(
   body: MistakeImageSearchInput,
+  options?: { signal?: AbortSignal },
 ): Promise<StudentMistakeImageSearchResult> {
   return requestMistakesJson<StudentMistakeImageSearchResult>('/student/mistakes/search-by-image', {
     method: 'POST',
     body: JSON.stringify(body),
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
 }
 

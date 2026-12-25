@@ -17,13 +17,14 @@ import {
   Link2,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   UserMinus,
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { ClassStudentMistakeItem, User } from '@hongbi/schema';
-import { api } from '@/lib/api';
+import type { ClassRoom, ClassStudentMistakeItem, User } from '@hongbi/schema';
+import { api, type BulkAddClassStudentsResponse, type ClassStudentActivation } from '@/lib/api';
 import { assignmentsApi } from '@/lib/assignmentsApi';
 import { formatDateTime, formatQuestionHeading, formatScore } from '@/lib/format';
 import { reviewVerdictMeta } from '@/lib/mistakesApi';
@@ -105,7 +106,17 @@ export function ClassesPage() {
   const [studentsText, setStudentsText] = useState('');
   const [studentsFieldError, setStudentsFieldError] = useState<string>();
   const [addStudentsFormError, setAddStudentsFormError] = useState<string>();
+  const [bulkImportResult, setBulkImportResult] = useState<{
+    activations: ClassStudentActivation[];
+    addedExisting: string[];
+    alreadyInClass: string[];
+    failed: Array<{ username: string; reason: string }>;
+  } | null>(null);
+  const [copiedActivationKey, setCopiedActivationKey] = useState<string | null>(null);
   const addStudentsLock = useSubmitLock();
+  const [refreshCodeOpen, setRefreshCodeOpen] = useState(false);
+  const [refreshCodeError, setRefreshCodeError] = useState<string | null>(null);
+  const refreshCodeLock = useSubmitLock();
   const [studentSearch, setStudentSearch] = useState('');
 
   // 移出班级学生确认框（单人保留 + 锁定目标班级 + 焦点恢复）
@@ -249,19 +260,92 @@ export function ClassesPage() {
       api.addClassStudents(selectedId!, {
         students: validUsernames.map((username) => ({ username })),
       }),
-    onSuccess: (added) => {
+    onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['class', selectedId, 'students'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
-      setAddStudentsOpen(false);
       setStudentsText('');
       setStudentsFieldError(undefined);
       setAddStudentsFormError(undefined);
-      push(`已向班级花名册录入 ${added.length} 名学生`, 'success');
+
+      if (Array.isArray(res)) {
+        setBulkImportResult(null);
+        setAddStudentsOpen(false);
+        push(`已向班级花名册录入 ${res.length} 名学生`, 'success');
+        return;
+      }
+
+      const structured = res as BulkAddClassStudentsResponse;
+      const activations = structured.activations ?? [];
+      const addedExisting = structured.addedExisting ?? [];
+      const alreadyInClass = structured.alreadyInClass ?? [];
+      const failed = structured.failed ?? [];
+      const hasStructuredBreakdown =
+        structured.activations !== undefined ||
+        structured.addedExisting !== undefined ||
+        structured.alreadyInClass !== undefined ||
+        structured.failed !== undefined;
+
+      if (hasStructuredBreakdown) {
+        setBulkImportResult({ activations, addedExisting, alreadyInClass, failed });
+        const summaryParts: string[] = [];
+        if (activations.length > 0) summaryParts.push(`新建待激活 ${activations.length} 人`);
+        if (addedExisting.length > 0) summaryParts.push(`已有账号直接入班 ${addedExisting.length} 人`);
+        if (alreadyInClass.length > 0) summaryParts.push(`已在班 ${alreadyInClass.length} 人`);
+        if (failed.length > 0) summaryParts.push(`失败 ${failed.length} 人`);
+        push(
+          summaryParts.length > 0 ? `批量导入完成：${summaryParts.join('，')}` : '批量导入处理完成',
+          failed.length > 0 && activations.length === 0 && addedExisting.length === 0 ? 'error' : 'success',
+        );
+        return;
+      }
+
+      const count = structured.students?.length ?? 0;
+      setBulkImportResult(null);
+      setAddStudentsOpen(false);
+      push(`已向班级花名册录入 ${count} 名学生`, 'success');
     },
     onError: (err) => setAddStudentsFormError((err as Error).message),
     onSettled: () => addStudentsLock.release(),
   });
+
+  const refreshClassCodeMutation = useMutation({
+    mutationFn: (classId: string) => api.refreshClassCode(classId),
+    onSuccess: (res, classId) => {
+      const nextCode = res.joinCode || res.class?.code;
+      if (nextCode) {
+        queryClient.setQueryData<ClassRoom[]>(['classes'], (prev) =>
+          prev
+            ? prev.map((c) =>
+                c.id === classId ? { ...(res.class ?? c), code: nextCode } : c,
+              )
+            : prev,
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: ['classes'] });
+      setCopiedCode(null);
+      setCopiedLinkCode(null);
+      setRefreshCodeOpen(false);
+      setRefreshCodeError(null);
+      push(`班级码已刷新为 ${nextCode ?? ''}，旧班级码与旧注册链接已失效`, 'success');
+    },
+    onError: (err) => setRefreshCodeError((err as Error).message),
+    onSettled: () => refreshCodeLock.release(),
+  });
+
+  const copyActivationText = async (key: string, text: string, successMsg: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedActivationKey(key);
+      push(successMsg, 'success');
+      window.setTimeout(
+        () => setCopiedActivationKey((cur) => (cur === key ? null : cur)),
+        2000,
+      );
+    } catch {
+      push(`请手动复制：${text}`, 'info');
+    }
+  };
 
   const removeStudentMutation = useMutation({
     mutationFn: (target: { classId: string; className: string; student: User }) =>
@@ -596,6 +680,18 @@ export function ClassesPage() {
                         复制学生注册链接
                       </>
                     )}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+                    onClick={() => {
+                      setRefreshCodeError(null);
+                      setRefreshCodeOpen(true);
+                    }}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    刷新班级码
                   </Button>
                 </div>
               </div>
@@ -1304,100 +1400,330 @@ export function ClassesPage() {
           if (!open && (addStudentsMutation.isPending || addStudentsLock.locked)) return;
           setAddStudentsOpen(open);
           if (!open) {
+            setBulkImportResult(null);
             setStudentsFieldError(undefined);
             setAddStudentsFormError(undefined);
           }
         }}
-        title={`向「${activeClass?.name ?? ''}」录入学生`}
-        description="每行输入一个学生标识（3–64 位小写字母/数字/下划线/点/短横线，如 zhang_san、stu_001），不存在的账号会自动创建并加入班级。"
+        title={
+          bulkImportResult
+            ? `「${activeClass?.name ?? ''}」批量导入结果`
+            : `向「${activeClass?.name ?? ''}」录入学生`
+        }
+        description={
+          bulkImportResult
+            ? '新建账号需由学生凭一次性激活码或激活链接自主设密（7 天内有效），请勿让学生前往普通注册页重复注册。'
+            : '每行输入一个学生标识（3–64 位小写字母/数字/下划线/点/短横线，如 zhang_san、stu_001），不存在的账号会自动创建待激活账号并生成一次性激活码。'
+        }
+        widthClass={bulkImportResult ? 'max-w-2xl' : 'max-w-lg'}
         footer={
-          <DialogActionBar error={addStudentsFormError}>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={addStudentsMutation.isPending || addStudentsLock.locked}
-              onClick={() => {
-                setAddStudentsOpen(false);
-                setStudentsFieldError(undefined);
-                setAddStudentsFormError(undefined);
-              }}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="add-class-students-form"
-              variant="primary"
-              loading={addStudentsMutation.isPending || addStudentsLock.locked}
-            >
-              确认录入（{parsedBatchStudents.valid.length} 人）
-            </Button>
-          </DialogActionBar>
+          bulkImportResult ? (
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setBulkImportResult(null);
+                  setStudentsText('');
+                }}
+              >
+                继续录入
+              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {bulkImportResult.activations.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+                      const lines = bulkImportResult.activations.map((item) => {
+                        let fullUrl = item.activateUrlPath;
+                        try {
+                          fullUrl = new URL(item.activateUrlPath, origin).toString();
+                        } catch {
+                          fullUrl = `${origin}${item.activateUrlPath}`;
+                        }
+                        return `${item.username}\t激活码: ${item.activationCode}\t激活链接: ${fullUrl}`;
+                      });
+                      void copyActivationText(
+                        'all',
+                        lines.join('\n'),
+                        `已复制 ${bulkImportResult.activations.length} 名学生的激活码与链接`,
+                      );
+                    }}
+                  >
+                    {copiedActivationKey === 'all' ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    复制全部激活信息
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={() => {
+                    setBulkImportResult(null);
+                    setAddStudentsOpen(false);
+                  }}
+                >
+                  完成
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <DialogActionBar error={addStudentsFormError}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={addStudentsMutation.isPending || addStudentsLock.locked}
+                onClick={() => {
+                  setAddStudentsOpen(false);
+                  setStudentsFieldError(undefined);
+                  setAddStudentsFormError(undefined);
+                }}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                form="add-class-students-form"
+                variant="primary"
+                loading={addStudentsMutation.isPending || addStudentsLock.locked}
+              >
+                确认录入（{parsedBatchStudents.valid.length} 人）
+              </Button>
+            </DialogActionBar>
+          )
         }
       >
-        <form
-          id="add-class-students-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (addStudentsLock.lockedRef.current || !selectedId) return;
-            if (!parsedBatchStudents.valid.length && parsedBatchStudents.invalid.length === 0) {
-              setStudentsFieldError('请输入至少一个合法学生用户名');
-              setAddStudentsFormError(undefined);
-              window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
-              return;
-            }
-            if (parsedBatchStudents.invalid.length > 0) {
-              setStudentsFieldError(
-                `用户名「${parsedBatchStudents.invalid[0]}」格式不合法（需 3–64 位小写字母、数字或 _ . -）`,
-              );
-              setAddStudentsFormError(undefined);
-              window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
-              return;
-            }
-            setStudentsFieldError(undefined);
-            setAddStudentsFormError(undefined);
-            addStudentsLock.trigger(() => addStudentsMutation.mutate(parsedBatchStudents.valid));
-          }}
-          className="space-y-3"
-        >
-          <Field id="add-class-students-text" label="学生用户名列表" required error={studentsFieldError}>
-            <Textarea
-              rows={6}
-              value={studentsText}
-              onChange={(e) => {
-                setStudentsText(e.target.value);
-                if (studentsFieldError) setStudentsFieldError(undefined);
-              }}
-              placeholder={'zhang_san\nli_si\nwang_wu'}
-              className="font-mono-data sm:text-xs max-sm:text-[16px]"
-              autoFocus
-            />
-          </Field>
-          {studentsText.trim() && (
-            <div className="space-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px]">
-              <div className="flex flex-wrap items-center gap-3 font-mono-data">
-                <span className="text-[var(--verdict-correct)]">有效 {parsedBatchStudents.valid.length} 人</span>
-                {parsedBatchStudents.duplicates.length > 0 && (
-                  <span className="text-[var(--verdict-review)]">
-                    去重 {parsedBatchStudents.duplicates.length} 行
+        {bulkImportResult ? (
+          <div data-slot="bulk-import-result" className="space-y-4 text-xs">
+            {bulkImportResult.activations.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--ink-primary)]">
+                    新建待激活（{bulkImportResult.activations.length} 人）
                   </span>
-                )}
-                {parsedBatchStudents.invalid.length > 0 && (
-                  <span className="text-[var(--verdict-wrong)]">
-                    格式不合法 {parsedBatchStudents.invalid.length} 行
+                  <span className="text-[11px] text-[var(--verdict-review)]">
+                    7 天内一次性有效 · 请发给对应学生设密激活，切勿走普通注册
                   </span>
-                )}
+                </div>
+                <div className="max-h-60 space-y-2 overflow-y-auto pr-1">
+                  {bulkImportResult.activations.map((item) => {
+                    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+                    let fullUrl = item.activateUrlPath;
+                    try {
+                      fullUrl = new URL(item.activateUrlPath, origin).toString();
+                    } catch {
+                      fullUrl = `${origin}${item.activateUrlPath}`;
+                    }
+                    const codeKey = `code:${item.username}`;
+                    const linkKey = `link:${item.username}`;
+                    return (
+                      <div
+                        key={item.username}
+                        data-slot="student-activation-row"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono-data font-semibold text-[var(--ink-primary)]">
+                              {item.username}
+                            </span>
+                            <Badge tone="brand">激活码 {item.activationCode}</Badge>
+                          </div>
+                          <p className="text-[11px] text-[var(--ink-muted)]">
+                            有效期至 {formatDateTime(item.expiresAt)}（一次性有效）
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              void copyActivationText(
+                                codeKey,
+                                item.activationCode,
+                                `已复制 ${item.username} 的激活码`,
+                              )
+                            }
+                          >
+                            {copiedActivationKey === codeKey ? (
+                              <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            复制激活码
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              void copyActivationText(
+                                linkKey,
+                                fullUrl,
+                                `已复制 ${item.username} 的专属激活链接`,
+                              )
+                            }
+                          >
+                            {copiedActivationKey === linkKey ? (
+                              <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
+                            ) : (
+                              <Link2 className="h-3.5 w-3.5 text-[var(--brand)]" />
+                            )}
+                            复制激活链接
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              {parsedBatchStudents.invalid.length > 0 && (
-                <p className="text-[var(--verdict-wrong)]">
-                  不合法标识：{parsedBatchStudents.invalid.slice(0, 5).join('、')}
-                  {parsedBatchStudents.invalid.length > 5 ? ' 等' : ''}（须 3–64 位小写字母/数字/._-）
+            )}
+
+            {bulkImportResult.addedExisting.length > 0 && (
+              <div className="rounded-[6px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)]/60 p-3 space-y-1">
+                <div className="font-semibold text-[var(--verdict-correct)]">
+                  已有账号直接入班（{bulkImportResult.addedExisting.length} 人）
+                </div>
+                <p className="font-mono-data text-[var(--ink-primary)] break-all">
+                  {bulkImportResult.addedExisting.join('、')}
+                </p>
+              </div>
+            )}
+
+            {bulkImportResult.alreadyInClass.length > 0 && (
+              <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 space-y-1">
+                <div className="font-semibold text-[var(--ink-secondary)]">
+                  已在班（{bulkImportResult.alreadyInClass.length} 人）
+                </div>
+                <p className="font-mono-data text-[var(--ink-muted)] break-all">
+                  {bulkImportResult.alreadyInClass.join('、')}
+                </p>
+              </div>
+            )}
+
+            {bulkImportResult.failed.length > 0 && (
+              <div className="rounded-[6px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] p-3 space-y-1">
+                <div className="font-semibold text-[var(--verdict-wrong)]">
+                  导入失败（{bulkImportResult.failed.length} 人）
+                </div>
+                <ul className="space-y-0.5 text-[var(--verdict-wrong)]">
+                  {bulkImportResult.failed.map((f, idx) => (
+                    <li key={`${f.username}-${idx}`} className="font-mono-data">
+                      {f.username}：{f.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {bulkImportResult.activations.length === 0 &&
+              bulkImportResult.addedExisting.length === 0 &&
+              bulkImportResult.alreadyInClass.length === 0 &&
+              bulkImportResult.failed.length === 0 && (
+                <p
+                  data-slot="bulk-import-empty-fallback"
+                  className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-center text-[var(--ink-secondary)]"
+                >
+                  本次导入未产生可处理的变更记录。
                 </p>
               )}
-            </div>
-          )}
-        </form>
+          </div>
+        ) : (
+          <form
+            id="add-class-students-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (addStudentsLock.lockedRef.current || !selectedId) return;
+              if (!parsedBatchStudents.valid.length && parsedBatchStudents.invalid.length === 0) {
+                setStudentsFieldError('请输入至少一个合法学生用户名');
+                setAddStudentsFormError(undefined);
+                window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
+                return;
+              }
+              if (parsedBatchStudents.invalid.length > 0) {
+                setStudentsFieldError(
+                  `用户名「${parsedBatchStudents.invalid[0]}」格式不合法（需 3–64 位小写字母、数字或 _ . -）`,
+                );
+                setAddStudentsFormError(undefined);
+                window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
+                return;
+              }
+              setStudentsFieldError(undefined);
+              setAddStudentsFormError(undefined);
+              addStudentsLock.trigger(() => addStudentsMutation.mutate(parsedBatchStudents.valid));
+            }}
+            className="space-y-3"
+          >
+            <Field id="add-class-students-text" label="学生用户名列表" required error={studentsFieldError}>
+              <Textarea
+                rows={6}
+                value={studentsText}
+                onChange={(e) => {
+                  setStudentsText(e.target.value);
+                  if (studentsFieldError) setStudentsFieldError(undefined);
+                }}
+                placeholder={'zhang_san\nli_si\nwang_wu'}
+                className="font-mono-data sm:text-xs max-sm:text-[16px]"
+                autoFocus
+              />
+            </Field>
+            {studentsText.trim() && (
+              <div className="space-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-3 font-mono-data">
+                  <span className="text-[var(--verdict-correct)]">有效 {parsedBatchStudents.valid.length} 人</span>
+                  {parsedBatchStudents.duplicates.length > 0 && (
+                    <span className="text-[var(--verdict-review)]">
+                      去重 {parsedBatchStudents.duplicates.length} 行
+                    </span>
+                  )}
+                  {parsedBatchStudents.invalid.length > 0 && (
+                    <span className="text-[var(--verdict-wrong)]">
+                      格式不合法 {parsedBatchStudents.invalid.length} 行
+                    </span>
+                  )}
+                </div>
+                {parsedBatchStudents.invalid.length > 0 && (
+                  <p className="text-[var(--verdict-wrong)]">
+                    不合法标识：{parsedBatchStudents.invalid.slice(0, 5).join('、')}
+                    {parsedBatchStudents.invalid.length > 5 ? ' 等' : ''}（须 3–64 位小写字母/数字/._-）
+                  </p>
+                )}
+              </div>
+            )}
+          </form>
+        )}
       </ModalDialog>
+
+      {/* 刷新班级码确认弹窗 */}
+      <ConfirmDialog
+        open={refreshCodeOpen && Boolean(activeClass)}
+        onOpenChange={(open) => {
+          if (!open && (refreshClassCodeMutation.isPending || refreshCodeLock.locked)) return;
+          setRefreshCodeOpen(open);
+          if (!open) setRefreshCodeError(null);
+        }}
+        title={activeClass ? `确认刷新「${activeClass.name}」的班级码？` : '确认刷新班级码'}
+        description={
+          activeClass
+            ? `刷新后，旧班级码（${activeClass.code}）与旧注册链接将立即失效；已加入学生及历史作业、成绩与错题记录不受影响。`
+            : '刷新后，旧班级码与旧注册链接将立即失效，已加入学生及历史作业成绩不受影响。'
+        }
+        confirmLabel="确认刷新班级码"
+        tone="primary"
+        loading={refreshClassCodeMutation.isPending || refreshCodeLock.locked}
+        error={refreshCodeError}
+        onConfirm={() => {
+          if (!activeClass || refreshCodeLock.lockedRef.current) return;
+          setRefreshCodeError(null);
+          refreshCodeLock.trigger(() => refreshClassCodeMutation.mutate(activeClass.id));
+        }}
+      />
 
       {/* 移出班级确认弹窗（单人） */}
       <ConfirmDialog

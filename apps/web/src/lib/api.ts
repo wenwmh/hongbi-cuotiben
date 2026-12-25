@@ -117,6 +117,39 @@ import type {
 } from '@hongbi/schema';
 
 export type ProviderCreateInput = z.input<typeof providerInput>;
+export interface TestProviderOptions {
+  verifyVision?: boolean;
+}
+
+export interface TestProviderResponse {
+  ok: boolean;
+  textOk?: boolean;
+  visionOk?: boolean;
+  visionError?: string | null;
+  testedAt?: string;
+  probeStale?: boolean;
+}
+
+export interface ClassStudentActivation {
+  username: string;
+  activationCode: string;
+  expiresAt: string;
+  activateUrlPath: string;
+}
+
+export interface BulkAddClassStudentsResponse {
+  students?: User[];
+  activations?: ClassStudentActivation[];
+  addedExisting?: string[];
+  alreadyInClass?: string[];
+  failed?: Array<{ username: string; reason: string }>;
+}
+
+export interface RefreshClassCodeResponse {
+  class: ClassRoom;
+  joinCode: string;
+}
+
 export type ProviderPatchInput = z.input<typeof providerPatch>;
 export interface InlineOptionFigureImageInput {
   optionKey: string;
@@ -129,7 +162,9 @@ export type QuestionCreateInput = z.input<typeof questionInput> & {
   figureImage?: InlineFigureImageInput | null;
   optionFigureImages?: InlineOptionFigureImageInput[];
 };
-export type QuestionPatchInput = Partial<z.input<typeof questionFields>>;
+export type QuestionPatchInput = Partial<z.input<typeof questionFields>> & {
+  expectedUpdatedAt?: string;
+};
 export type MistakePatchInput = Partial<z.input<typeof mistakeFields>>;
 export type PrefsPatchInput = z.input<typeof prefsPatch>;
 export type CreateResultInput = z.input<typeof createQuestionResult>;
@@ -487,6 +522,7 @@ export class ApiError extends Error {
     public readonly status: number,
     message: string,
     public readonly isAuthAttempt = false,
+    public readonly data?: unknown,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -593,7 +629,7 @@ export async function requestJson<T>(
     if (response.status === 401 && !skipUnauthorizedRedirect && !isAuthAttempt) {
       unauthorizedHandler?.();
     }
-    throw new ApiError(response.status, message, isAuthAttempt);
+    throw new ApiError(response.status, message, isAuthAttempt, payload);
   }
 
   return payload as T;
@@ -698,14 +734,17 @@ export async function downloadEndpoint(path: string, fallbackName: string): Prom
   }
   if (!response.ok) {
     let message = `导出失败（HTTP ${response.status}）`;
+    let payload: unknown = null;
     try {
-      const json = (await response.json()) as { error?: string };
-      if (json?.error) message = json.error;
+      payload = await response.json();
+      if (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string') {
+        message = payload.error;
+      }
     } catch {
       // ignore
     }
     if (response.status === 401) unauthorizedHandler?.();
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, message, false, payload);
   }
   const blob = await response.blob();
   const filename = parseContentDispositionFilename(
@@ -824,8 +863,11 @@ export const api = {
     }),
   deleteProvider: (id: string) =>
     requestJson<void>(`/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  testProvider: (id: string) =>
-    requestJson<{ ok: boolean }>(`/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+  testProvider: (id: string, opts?: TestProviderOptions) =>
+    requestJson<TestProviderResponse>(`/providers/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      ...(opts ? { body: JSON.stringify(opts) } : {}),
+    }),
   getModelCatalog: (params?: { q?: string; provider?: string }) => {
     const sp = new URLSearchParams();
     if (params?.q) sp.set('q', params.q);
@@ -883,10 +925,18 @@ export const api = {
     classId: string,
     body: { students: Array<{ username: string; password?: string }> },
   ) =>
-    requestJson<User[]>(`/classes/${encodeURIComponent(classId)}/students`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    requestJson<BulkAddClassStudentsResponse | User[]>(
+      `/classes/${encodeURIComponent(classId)}/students/bulk`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+  refreshClassCode: (classId: string) =>
+    requestJson<RefreshClassCodeResponse>(
+      `/classes/${encodeURIComponent(classId)}/refresh-code`,
+      { method: 'POST' },
+    ),
 
   // Papers (独立试卷 LaTeX 结构化提取 & 题库)
   listPapers: () => requestJson<Paper[]>('/papers'),

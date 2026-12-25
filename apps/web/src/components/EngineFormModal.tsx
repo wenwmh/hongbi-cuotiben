@@ -47,7 +47,7 @@ export interface EngineFormModalProps {
   editingEngine: Provider | null;
   isAdmin: boolean;
   defaultShared?: boolean;
-  onSaved?: (saved: Provider, isEdit: boolean) => void;
+  onSaved?: (saved: Provider, isEdit: boolean, configChanged?: boolean) => void;
 }
 
 const MULTIPLIER_PRESETS = [
@@ -468,6 +468,14 @@ function EngineFormModalInner({
     }));
   };
 
+  const probeSensitiveChanged = Boolean(
+    editingEngine &&
+      (form.api !== editingEngine.api ||
+        form.baseUrl.trim() !== editingEngine.baseUrl ||
+        form.model.trim() !== editingEngine.model ||
+        Boolean(form.apiKey.trim())),
+  );
+
   const saveMutation = useMutation({
     mutationFn: async () => {
       const inputCost = Number(form.inputCost || 0);
@@ -486,9 +494,16 @@ function EngineFormModalInner({
         if (form.shared !== editingEngine.shared) patch.shared = form.shared;
         if (inputCost !== editingEngine.inputCost) patch.inputCost = inputCost;
         if (outputCost !== editingEngine.outputCost) patch.outputCost = outputCost;
-        return api.updateProvider(editingEngine.id, patch);
+        const configChanged = Boolean(
+          patch.api !== undefined ||
+            patch.baseUrl !== undefined ||
+            patch.model !== undefined ||
+            patch.apiKey !== undefined,
+        );
+        const saved = await api.updateProvider(editingEngine.id, patch);
+        return { saved, configChanged };
       }
-      return api.createProvider({
+      const saved = await api.createProvider({
         name: form.name.trim(),
         api: form.api,
         baseUrl: form.baseUrl.trim(),
@@ -500,14 +515,22 @@ function EngineFormModalInner({
         inputCost,
         outputCost,
       });
+      return { saved, configChanged: false };
     },
-    onSuccess: (saved) => {
+    onSuccess: ({ saved, configChanged }) => {
       void queryClient.invalidateQueries({ queryKey: ['providers'] });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'engines'] });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
       onOpenChange(false);
-      push(editingEngine ? 'AI 引擎配置已更新' : '已接入新 AI 引擎', 'success');
-      onSaved?.(saved, Boolean(editingEngine));
+      push(
+        editingEngine
+          ? configChanged
+            ? 'AI 引擎配置已更新，请重新执行连通与视觉读图测试'
+            : 'AI 引擎配置已更新'
+          : '已接入新 AI 引擎',
+        'success',
+      );
+      onSaved?.(saved, Boolean(editingEngine), configChanged);
     },
     onError: (err) => setFormError((err as Error).message),
     onSettled: () => saveLock.release(),
@@ -599,6 +622,16 @@ function EngineFormModalInner({
       }
     >
       <form id={formId} onSubmit={handleSubmit} className="space-y-3.5">
+        {probeSensitiveChanged && (
+          <div
+            role="status"
+            data-slot="engine-probe-stale-warning"
+            className="flex items-start gap-2 rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--verdict-review)]" />
+            <span>已修改模型、服务地址、协议或密钥，保存后该引擎将标为「待重新测试」，需重新校验文本连通与视觉读图能力。</span>
+          </div>
+        )}
         {/* 1. 分组服务商预设下拉（仅新增模式显示，只填协议/地址/默认名，绝不塞入旧模型 ID） */}
         {!editingEngine && (
           <Field id="engine-form-preset" label="接入方式 / 服务商预设">

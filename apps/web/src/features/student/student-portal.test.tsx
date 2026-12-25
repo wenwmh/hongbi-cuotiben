@@ -725,21 +725,18 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(screen.getByText('第 14 题')).toBeInTheDocument();
     expect(screen.getByText('第 18 题')).toBeInTheDocument();
 
-    // 下载红笔批注 PDF（精简版 + 含讲评版）
-    fireEvent.click(screen.getByRole('button', { name: '下载红笔批注 PDF' }));
+    // 下载简版成绩单（showAnswers = false 时绝不渲染误导性的「含讲评版」按钮）
+    expect(screen.queryByRole('button', { name: /含讲评版/ })).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /下载简版成绩单（仅含题号、得分与判定，教师未开放详细答案解析）/,
+      }),
+    );
     await waitFor(() => {
       expect(mockStudentApi.downloadMyAssignmentPdf).toHaveBeenCalledWith(
         'asgn-returned',
         '期中模拟卷（A 卷）',
         'compact',
-      );
-    });
-    fireEvent.click(screen.getByRole('button', { name: '含讲评版' }));
-    await waitFor(() => {
-      expect(mockStudentApi.downloadMyAssignmentPdf).toHaveBeenCalledWith(
-        'asgn-returned',
-        '期中模拟卷（A 卷）',
-        'detailed',
       );
     });
 
@@ -779,6 +776,15 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     const toggleBtn = await screen.findByRole('button', { name: '查看参考答案与解析' });
     fireEvent.click(toggleBtn);
     expect(await screen.findByText(/二次方程要求首项系数非零/)).toBeInTheDocument();
+    // showAnswers = true 时同时提供简版与详细含讲评版 PDF
+    fireEvent.click(screen.getByRole('button', { name: /下载详细含讲评版 PDF/ }));
+    await waitFor(() => {
+      expect(mockStudentApi.downloadMyAssignmentPdf).toHaveBeenCalledWith(
+        'asgn-returned',
+        '期中模拟卷（A 卷）',
+        'detailed',
+      );
+    });
   });
 
   it('活页索引错题本：搜索词与筛选切换严格调用 resetFocus 重置选中焦点，并严格遵守 showAnswers 防泄题与防偷看折叠', async () => {

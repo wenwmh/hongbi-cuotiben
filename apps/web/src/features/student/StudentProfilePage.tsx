@@ -292,7 +292,7 @@ export function StudentProfilePage() {
                           setLeaveError(null);
                           setLeavingClass(cls);
                         }}
-                        className="inline-flex min-h-[36px] items-center rounded-[3px] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] sm:min-h-[30px] cursor-pointer"
+                        className="inline-flex min-h-[40px] items-center rounded-[3px] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] sm:min-h-[30px] cursor-pointer"
                       >
                         退出班级
                       </button>
@@ -467,7 +467,7 @@ export function StudentProfilePage() {
           }
         }}
         title={leavingClass ? `退出「${leavingClass.name}」？` : '退出班级'}
-        description="退出后将不再接收该班新作业，你已归集到个人错题本的错题与订正记录仍会保留，后续可随时凭班级码重新加入。"
+        description="退出后将无法再查看该班级的历史作业与成绩单，如需留存请先前往对应作业下载成绩单；退出后将不再接收该班新作业，你已归集到个人错题本的错题与订正记录仍会保留，后续可随时凭班级码重新加入。"
         confirmLabel="确认退出"
         cancelLabel="取消"
         tone="danger"
