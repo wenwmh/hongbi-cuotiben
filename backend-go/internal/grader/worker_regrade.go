@@ -1,0 +1,230 @@
+package grader
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/riverqueue/river"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
+)
+
+// RegradeQuestionWorker executes "regrade_question" River jobs on QueueDefault.
+type RegradeQuestionWorker struct {
+	river.WorkerDefaults[queue.RegradeQuestionArgs]
+	Deps *WorkerDeps
+}
+
+func (w *RegradeQuestionWorker) Work(ctx context.Context, job *river.Job[queue.RegradeQuestionArgs]) error {
+	if w.Deps == nil || w.Deps.Pool == nil {
+		return errors.New("regrade_question worker dependencies not configured")
+	}
+	if err := w.RunRegrade(ctx, job.Args); err != nil {
+		if isTerminalHandled(err) {
+			return river.JobCancel(err)
+		}
+		return err
+	}
+	return nil
+}
+
+func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.RegradeQuestionArgs) error {
+	deps := w.Deps
+	q := sqlcgen.New(deps.Pool)
+
+	row, err := q.GetQuestionResultByID(ctx, args.ResultID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if row.Status != "regrading" {
+		return nil
+	}
+	var opts RegradeOptions
+	hasOpts := len(row.RegradeOptions) > 0 && string(row.RegradeOptions) != "null"
+	if hasOpts {
+		_ = json.Unmarshal(row.RegradeOptions, &opts)
+	}
+	activeReqID := derefStr(opts.RequestID)
+	if args.RequestID != activeReqID {
+		return nil
+	}
+	sub, err := q.GetSubmissionByID(ctx, row.SubmissionID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	batch, err := q.GetBatchByID(ctx, sub.BatchID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+
+	var writtenCropped, writtenSlice *string
+	failRegrade := func(runErr error) error {
+		cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if writtenCropped != nil {
+			_ = deps.Store.Delete(cCtx, *writtenCropped)
+		}
+		if writtenSlice != nil {
+			_ = deps.Store.Delete(cCtx, *writtenSlice)
+		}
+		if pgTransientLockCode(runErr) != "" || errors.Is(runErr, context.Canceled) {
+			return runErr
+		}
+		if ferr := FailRegradeTx(cCtx, deps.Pool, deps.Store, row.ID, activeReqID, runErr.Error()); ferr == nil {
+			return wrapTerminalHandled(runErr)
+		}
+		return runErr
+	}
+
+	if !canRegradeRow(ctx, q, batch.PaperID, row) {
+		return failRegrade(errors.New(InconsistentStandardMsg))
+	}
+
+	var rowPages []int
+	_ = json.Unmarshal(row.Pages, &rowPages)
+	var rowAIMeta *AIMeta
+	if len(row.AiMeta) > 0 && string(row.AiMeta) != "null" {
+		var am AIMeta
+		if json.Unmarshal(row.AiMeta, &am) == nil {
+			rowAIMeta = &am
+		}
+	}
+	pageKnown := !IsUnlocatedMissedResult(rowAIMeta, row.TeacherOverridden, row.AnchorY, row.Score, row.Verdict, rowPages, row.Comment)
+	effInstr, effTplID := args.Instructions, args.PromptTemplateID
+	if hasOpts {
+		effInstr, effTplID = opts.Instructions, opts.PromptTemplateID
+	}
+
+	anchorPages := make(map[int]bool)
+	if pageKnown {
+		anchorPages[int(row.Page)] = true
+		for _, p := range rowPages {
+			anchorPages[p] = true
+		}
+	}
+	cumulativeBytes := 0
+	loadPages := func(lctx context.Context, pageNums []int) ([]agent.PageImage, error) {
+		windowBytes := 0
+		loaded := make([]agent.PageImage, 0, len(pageNums))
+		for _, n := range pageNums {
+			if err := lctx.Err(); err != nil {
+				return nil, err
+			}
+			wantsFull := batch.HighRes || anchorPages[n]
+			preferFull := wantsFull && windowBytes < RegradeWindowFullBudget && cumulativeBytes < RegradeTotalFullBudget
+			res := "preview"
+			if preferFull {
+				res = "full"
+			}
+			buf, err := ReadSubmissionPageBytes(lctx, deps.Store, sub.ID, sub.RenderedPageSetID, n, res)
+			if err != nil {
+				return nil, err
+			}
+			if preferFull && (windowBytes+len(buf) > RegradeWindowFullBudget || cumulativeBytes+len(buf) > RegradeTotalFullBudget) {
+				if prev, perr := ReadSubmissionPageBytes(lctx, deps.Store, sub.ID, sub.RenderedPageSetID, n, "preview"); perr == nil && len(prev) < len(buf) {
+					buf = prev
+				}
+			}
+			if windowBytes+len(buf) > RegradeWindowHardMaxBytes {
+				return nil, errors.New("单题重批单次加载原卷图片超出 20MB 安全上限，已转人工复核")
+			}
+			windowBytes += len(buf)
+			cumulativeBytes += len(buf)
+			loaded = append(loaded, agent.PageImage{Page: n, Data: base64.StdEncoding.EncodeToString(buf), MimeType: "image/jpeg"})
+		}
+		return loaded, nil
+	}
+
+	hasFormal := hasFormalPaperRead(ctx, q, batch.PaperID)
+	standards, err := loadBatchStandards(ctx, q, batch, hasFormal)
+	if err != nil {
+		return failRegrade(err)
+	}
+	modelCfg, err := ResolveModelConfig(ctx, q, deps.Box, batch.OwnerID, derefStr(batch.ProviderID), "grade", true)
+	if err != nil {
+		return failRegrade(err)
+	}
+	tplID := batch.PromptTemplateID
+	if effTplID != nil {
+		tplID = effTplID
+	}
+	promptBody := ResolveGradePromptBody(ctx, q, batch.OwnerID, tplID)
+	combinedInstr := joinNonEmptyLines(strings.TrimSpace(batch.Instructions), strings.TrimSpace(effInstr))
+	setID := sub.ID
+	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
+		setID = *sub.RenderedPageSetID
+	}
+	pageKeys := make(map[int]string, sub.PageCount)
+	for p := 1; p <= int(sub.PageCount); p++ {
+		pageKeys[p] = SubmissionPageKey(setID, p, "full")
+	}
+	tools, execTool := agent.BuildPyToolsSet(agent.PyToolsBridgeConfig{
+		PyTools: deps.PyTools, WorkDir: deps.WorkDir, PageSourceKeys: pageKeys, Logger: deps.Logger,
+	})
+	refImages := renderBatchReferences(ctx, deps, batch.ReferenceFiles, batch.HighRes)
+
+	var regradeNotice *string
+	pageCount := int(sub.PageCount)
+	expMax := row.MaxScore
+	graded, err := RegradeSingleQuestion(ctx, GradingInput{
+		Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
+		References: refImages, Questions: standards, CalibrationExamples: opts.CalibrationExamples,
+		ReferenceText: batch.ReferenceText, Instructions: combinedInstr, PromptBody: promptBody,
+		HighRes: true, Tools: tools, ExecuteTool: execTool,
+		OnAnswerSheetDetected: func(n string) {
+			if regradeNotice == nil && n != "" {
+				cp := n
+				regradeNotice = &cp
+			}
+		},
+	}, RegradeTarget{
+		QuestionNo: row.QuestionNo, Page: int(row.Page), Pages: rowPages,
+		PageKnown: &pageKnown, PageCount: &pageCount, ExpectedMaxScore: &expMax, LoadPages: loadPages,
+	})
+	if err != nil {
+		return failRegrade(err)
+	}
+
+	if !hasFormal && graded.Verdict != "correct" && graded.FigureBBox != nil {
+		pg := graded.Page
+		if graded.FigurePage != nil {
+			pg = *graded.FigurePage
+		}
+		figKey := fmt.Sprintf("mistakes/cropped/%s-%s-%s.jpg", sub.ID, safeKeySegment(row.QuestionNo), uuid.NewString())
+		if ok, _ := CropFigureZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys[pg], *graded.FigureBBox, figKey, deps.Logger); ok {
+			writtenCropped = &figKey
+		}
+	}
+	if ShouldPersistAnswerSlice(graded.Verdict, graded.Status, ExtractResultPositionWarning(*graded) != "", false) &&
+		(len(graded.AnswerRegions) > 0 || graded.AnchorY != nil) {
+		sk := BuildAnswerSliceKey(sub.ID, row.QuestionNo)
+		if ok, _ := CropAnswerSliceZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys, graded.AnswerRegions, graded.Page, graded.AnchorY, sk, deps.Logger); ok {
+			writtenSlice = &sk
+		}
+	}
+
+	if err := w.commitRegradeTx(ctx, regradeCommitInput{
+		batchID: batch.ID, subID: sub.ID, rowID: row.ID, activeReqID: activeReqID,
+		graded: graded, writtenCropped: writtenCropped, writtenSlice: writtenSlice, regradeNotice: regradeNotice,
+	}); err != nil {
+		return failRegrade(err)
+	}
+	return nil
+}

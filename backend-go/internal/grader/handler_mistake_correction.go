@@ -1,0 +1,165 @@
+package grader
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+)
+
+type correctionCheckReq struct {
+	CorrectionIndex *int    `json:"correctionIndex"`
+	Answer          *string `json:"answer"`
+	Note            *string `json:"note"`
+	ImageData       *string `json:"imageData"`
+	ImageMime       *string `json:"imageMime"`
+	SaveCorrection  *bool   `json:"saveCorrection"`
+}
+
+type correctionCheckModelOut struct {
+	Verdict         string   `json:"verdict"`
+	Summary         string   `json:"summary"`
+	MissingPoints   []string `json:"missingPoints"`
+	SuggestMastered bool     `json:"suggestMastered"`
+}
+
+type correctionCheckResp struct {
+	Review  CorrectionAIReview `json:"review"`
+	Mistake any                `json:"mistake"`
+}
+
+// Route #6: POST /api/mistakes/{id}/corrections/check
+func (s *Service) handleTeacherCorrectionCheck(w http.ResponseWriter, r *http.Request) error {
+	actor, err := s.bridge.RequireTeacher(r)
+	if err != nil {
+		return err
+	}
+	id, err := validateIDParam(chi.URLParam(r, "id"))
+	if err != nil {
+		return err
+	}
+	var req correctionCheckReq
+	if err := s.bridge.DecodeStrictJSON(w, r, ImageJSONBodyLimit, &req); err != nil {
+		return err
+	}
+	if err := validateCorrectionCheckReq(req); err != nil {
+		return err
+	}
+	mRow, err := s.q.GetMistakeByID(r.Context(), id)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return errNotFound("记录不存在")
+		}
+		return err
+	}
+	if err := checkOwner(actor, mRow.OwnerID); err != nil {
+		return err
+	}
+	m := rowFromGetMistake(mRow)
+
+	opCtx, cancel := context.WithTimeout(r.Context(), s.checkTimeout)
+	defer cancel()
+	review, updated, err := s.reviewMistakeCorrection(opCtx, reviewCorrectionParams{
+		actorID:             actor.ID,
+		modelOwnerID:        m.OwnerID,
+		mistake:             m,
+		input:               req,
+		hideReferenceAnswer: false,
+		allowFallback:       true,
+	})
+	if err != nil {
+		return s.mapAIError(r.Context(), opCtx, err, "AI 订正复批超时，请稍后重试")
+	}
+	enriched, err := s.attachTeacherSources(r.Context(), []mistakeDBRow{updated}, nil)
+	if err != nil {
+		return err
+	}
+	s.bridge.WriteJSON(w, http.StatusOK, correctionCheckResp{Review: review, Mistake: enriched[0]})
+	return nil
+}
+
+// Route #10: POST /api/student/mistakes/{id}/corrections/check
+func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Request) error {
+	actor, err := s.bridge.RequireStudent(r)
+	if err != nil {
+		return err
+	}
+	id, err := validateIDParam(chi.URLParam(r, "id"))
+	if err != nil {
+		return err
+	}
+	var req correctionCheckReq
+	if err := s.bridge.DecodeStrictJSON(w, r, ImageJSONBodyLimit, &req); err != nil {
+		return err
+	}
+	if err := validateCorrectionCheckReq(req); err != nil {
+		return err
+	}
+
+	m, err := s.readStudentMistake(r.Context(), actor.ID, id)
+	if err != nil {
+		return err
+	}
+	preEnriched, err := s.enrichStudentMistakes(r.Context(), actor.ID, []mistakeDBRow{m}, nil)
+	if err != nil {
+		return err
+	}
+	hideRef := m.QuestionResultID != nil || m.PaperQuestionID != nil || m.QuestionID != nil
+	if len(preEnriched) > 0 && preEnriched[0].Source != nil {
+		hideRef = !preEnriched[0].Source.ShowAnswers
+	}
+	effMistake := m
+	if !hideRef && len(preEnriched) > 0 && preEnriched[0].AnalysisLatex != "" {
+		effMistake.AnalysisLatex = preEnriched[0].AnalysisLatex
+	}
+
+	opCtx, cancel := context.WithTimeout(r.Context(), s.checkTimeout)
+	defer cancel()
+	review, updated, err := s.reviewMistakeCorrection(opCtx, reviewCorrectionParams{
+		actorID:             actor.ID,
+		modelOwnerID:        actor.ID,
+		mistake:             effMistake,
+		input:               req,
+		hideReferenceAnswer: hideRef,
+		allowFallback:       true,
+	})
+	if err != nil {
+		return s.mapAIError(r.Context(), opCtx, err, "AI 订正复批超时，请稍后重试")
+	}
+	enriched, err := s.enrichStudentMistakes(r.Context(), actor.ID, []mistakeDBRow{updated}, nil)
+	if err != nil {
+		return err
+	}
+	s.bridge.WriteJSON(w, http.StatusOK, correctionCheckResp{Review: review, Mistake: enriched[0]})
+	return nil
+}
+
+func validateCorrectionCheckReq(req correctionCheckReq) error {
+	if req.CorrectionIndex != nil && *req.CorrectionIndex < 0 {
+		return errBadRequest("数据校验失败")
+	}
+	hasData := req.ImageData != nil && strings.TrimSpace(*req.ImageData) != ""
+	hasMime := req.ImageMime != nil && strings.TrimSpace(*req.ImageMime) != ""
+	if hasData != hasMime {
+		return errBadRequest("上传订正图片时必须同时提供 imageData 与 imageMime")
+	}
+	if hasMime {
+		m := strings.TrimSpace(*req.ImageMime)
+		if m != "image/jpeg" && m != "image/png" && m != "image/webp" {
+			return errBadRequest("图片文件格式无效，仅支持 JPEG / PNG / WebP")
+		}
+	}
+	if req.Answer != nil {
+		if strings.ContainsRune(*req.Answer, 0) || len([]rune(*req.Answer)) > 100000 {
+			return errBadRequest("数据校验失败")
+		}
+	}
+	if req.Note != nil {
+		if strings.ContainsRune(*req.Note, 0) || len([]rune(*req.Note)) > 4000 {
+			return errBadRequest("数据校验失败")
+		}
+	}
+	return nil
+}
