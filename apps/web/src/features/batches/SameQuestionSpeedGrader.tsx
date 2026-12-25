@@ -172,6 +172,12 @@ function Decision({ result, onDirty, onSaved, onBusy, locked }: Pick<Props, 'onD
         <label className="flex items-center gap-2 text-sm font-medium">
           得分
           <Input type="number" aria-label="本题得分" className="w-24 text-lg tabular-nums" min={0} max={item.maxScore}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void confirm(retryChoice);
+              }
+            }}
             step="0.01" value={value} disabled={disabled || !!review.count} onChange={(e) => change(e.target.value)} />
           / {formatScore(item.maxScore)} 分
         </label>

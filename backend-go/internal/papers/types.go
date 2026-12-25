@@ -108,6 +108,8 @@ type RubricItem struct {
 
 // QuestionPart matches @hongbi/schema questionPart.
 type QuestionPart struct {
+	OptionsJson       []string           `json:"optionsJson,omitempty"`
+	FigureKind        string             `json:"figureKind,omitempty"`
 	ID                string             `json:"id"`
 	PartNo            string             `json:"partNo"`
 	Kind              string             `json:"kind"`

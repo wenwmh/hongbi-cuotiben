@@ -56,9 +56,12 @@ function previewQuestion(q: PaperQuestion, index: number): StudentAssignmentQues
     figureImageUrl: imageUrl(q) ?? (q.figureImageKey ? api.paperQuestionFigureUrl(q.paperId, q.id, q.figureImageKey) : null),
     parts: q.parts?.map((part) => ({
       id: part.id, no: part.partNo, stemLatex: part.stemLatex,
-      optionsJson: [], figureKind: 'none',
+      optionsJson: part.optionsJson ?? [], figureKind: part.figureKind ?? 'none',
       optionLayout: part.optionLayout ?? 'auto', structuredOptions: choices(part.structuredOptions, part.id),
-      figureSvg: part.figureSvg ?? null, figureImageUrl: imageUrl(part),
+      figureSvg: part.figureSvg ?? null,
+      figureImageUrl: imageUrl(part) ?? (part.figureImageKey
+        ? api.paperQuestionPartFigureUrl(q.paperId, q.id, part.id, part.figureImageKey)
+        : null),
     })) ?? [],
   };
 }

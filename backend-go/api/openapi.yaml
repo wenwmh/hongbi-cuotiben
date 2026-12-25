@@ -4927,6 +4927,12 @@ paths:
     get:
       operationId: getPapersByIdQuestionsByQidFigure
       summary: "Stream paper slot authoritative stem figure image"
+      parameters:
+        - name: partId
+          in: query
+          description: "Select the stem figure of a composite question part"
+          schema:
+            type: string
       tags:
         - Papers
       x-roles:
@@ -10043,6 +10049,13 @@ components:
       type: object
       required: [id, partNo, maxScore, stemLatex]
       properties:
+        optionsJson:
+          type: array
+          maxItems: 40
+          items: {type: string}
+        figureKind:
+          type: string
+          enum: [none, geometry, function_plot, chart, circuit, illustration]
         id:
           type: string
         partNo:

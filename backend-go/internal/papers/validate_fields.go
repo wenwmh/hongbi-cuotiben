@@ -263,6 +263,12 @@ func normalizeAndValidateParts(in []QuestionPart) ([]QuestionPart, error) {
 			}
 		}
 
+		if err := validateOptionsJSON(p.OptionsJson); err != nil {
+			return nil, err
+		}
+		if p.FigureKind != "" && !isValidFigureKind(p.FigureKind) {
+			return nil, errBadRequest("数据校验失败")
+		}
 		optLayout := p.OptionLayout
 		if optLayout == "" {
 			optLayout = "auto"
@@ -292,6 +298,8 @@ func normalizeAndValidateParts(in []QuestionPart) ([]QuestionPart, error) {
 		}
 
 		out[i] = QuestionPart{
+			OptionsJson:       p.OptionsJson,
+			FigureKind:        p.FigureKind,
 			ID:                p.ID,
 			PartNo:            partNo,
 			Kind:              kind,

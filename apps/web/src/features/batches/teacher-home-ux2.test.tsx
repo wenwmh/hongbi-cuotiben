@@ -150,6 +150,32 @@ describe('教师首页按教学任务创建', () => {
     expect(screen.getByText(/学生0.pdf、/)).toHaveTextContent('学生40.pdf');
   });
 
+  it('学生预览保留子问题图、纯文本选项和独立选项图', async () => {
+    api.getPaper.mockResolvedValue({
+      id: 'p1', title: '几何测验', ownerId: 'teacher', status: 'done',
+      questions: [{
+        id: 'q1', paperId: 'p1', no: '1', orderIndex: 0, stemLatex: '观察图形',
+        parts: [
+          { id: 'a+1', partNo: '(1)', stemLatex: '判断形状', optionsJson: ['A. 矩形', 'B. 菱形'],
+            figureKind: 'geometry', figureImageKey: 'parts/stem' },
+          { id: 'b', partNo: '(2)', stemLatex: '选择图示', structuredOptions: [
+            { key: 'A', contentLatex: '图甲', figureImageKey: 'parts/option' },
+          ] },
+        ],
+      }],
+    });
+    desk('/batches?create=assignment&paperId=p1');
+    await waitFor(() => expect(screen.getByLabelText(/作业标题/)).toHaveValue('几何测验'));
+    fireEvent.click(button('预览学生视角'));
+    const dialog = await screen.findByRole('dialog', { name: /学生视角/ });
+    await within(dialog).findByText('判断形状');
+    expect(dialog).toHaveTextContent('矩形');
+    expect(dialog).toHaveTextContent('菱形');
+    const images = Array.from(dialog.querySelectorAll('img'), (img) => img.getAttribute('src'));
+    expect(images).toContain('/api/papers/p1/questions/q1/figure?partId=a%2B1&v=parts%2Fstem');
+    expect(images).toContain('/api/papers/p1/questions/q1/options/A/figure?partId=b&v=parts%2Foption');
+  });
+
   it.each([true, false])('布置已校试卷，预览脱敏，发布 includePaperQuestions=%s', async (include) => {
     api.getPaper.mockResolvedValue({
       id: 'p1', title: '几何测验', ownerId: 'teacher', status: 'done',

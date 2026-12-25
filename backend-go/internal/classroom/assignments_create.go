@@ -249,6 +249,7 @@ func (s *Service) createAssignmentInTx(
 			}
 		}
 		var snapshot []byte
+		var figureKeys []string
 		if meta.PaperID != nil {
 			lp, pErr := qtx.LockPaperByID(ctx, *meta.PaperID)
 			if pErr != nil {
@@ -263,7 +264,7 @@ func (s *Service) createAssignmentInTx(
 				return sqlcgen.Assignment{}, errForbidden("没有权限")
 			}
 			if meta.IncludePaperQuestions {
-				snapshot, err = buildQuestionSnapshot(ctx, qtx, *meta.PaperID, ownerID)
+				snapshot, figureKeys, err = buildQuestionSnapshot(ctx, qtx, *meta.PaperID, ownerID)
 				if err != nil {
 					_ = tx.Rollback(ctx)
 					return sqlcgen.Assignment{}, err
@@ -325,8 +326,9 @@ func (s *Service) createAssignmentInTx(
 			return sqlcgen.Assignment{}, err
 		}
 		created, err := qtx.InsertAssignment(ctx, sqlcgen.InsertAssignmentParams{
-			QuestionSnapshot: snapshot,
-			ID:               assignmentID, OwnerID: ownerID, ClassID: meta.ClassID, BatchID: batchID,
+			QuestionSnapshot:           snapshot,
+			QuestionSnapshotFigureKeys: figureKeys,
+			ID:                         assignmentID, OwnerID: ownerID, ClassID: meta.ClassID, BatchID: batchID,
 			Title: meta.Title, Description: meta.Description, Attachments: mustJSON(attachments),
 			DueAt: meta.DueAt, AllowResubmit: meta.AllowResubmit, Status: "open",
 			CreatedAt: ts, UpdatedAt: ts,

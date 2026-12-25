@@ -39,7 +39,7 @@ func (q *Queries) DeleteBatchByID(ctx context.Context, id string) error {
 }
 
 const getAssignmentByID = `-- name: GetAssignmentByID :one
-SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot
+SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 FROM assignments
 WHERE id = $1
 `
@@ -61,6 +61,7 @@ func (q *Queries) GetAssignmentByID(ctx context.Context, id string) (Assignment,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.QuestionSnapshot,
+		&i.QuestionSnapshotFigureKeys,
 	)
 	return i, err
 }
@@ -174,28 +175,29 @@ func (q *Queries) GetPromptTemplateByID(ctx context.Context, id string) (GetProm
 const insertAssignment = `-- name: InsertAssignment :one
 INSERT INTO assignments (
   id, owner_id, class_id, batch_id, title, description, attachments,
-  due_at, allow_resubmit, status, created_at, updated_at, question_snapshot
+  due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7,
-  $8, $9, $10, $11, $12, $13
+  $8, $9, $10, $11, $12, $13, $14
 )
-RETURNING id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot
+RETURNING id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 `
 
 type InsertAssignmentParams struct {
-	ID               string
-	OwnerID          string
-	ClassID          string
-	BatchID          string
-	Title            string
-	Description      string
-	Attachments      []byte
-	DueAt            *time.Time
-	AllowResubmit    bool
-	Status           string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	QuestionSnapshot []byte
+	ID                         string
+	OwnerID                    string
+	ClassID                    string
+	BatchID                    string
+	Title                      string
+	Description                string
+	Attachments                []byte
+	DueAt                      *time.Time
+	AllowResubmit              bool
+	Status                     string
+	CreatedAt                  time.Time
+	UpdatedAt                  time.Time
+	QuestionSnapshot           []byte
+	QuestionSnapshotFigureKeys []string
 }
 
 func (q *Queries) InsertAssignment(ctx context.Context, arg InsertAssignmentParams) (Assignment, error) {
@@ -213,6 +215,7 @@ func (q *Queries) InsertAssignment(ctx context.Context, arg InsertAssignmentPara
 		arg.CreatedAt,
 		arg.UpdatedAt,
 		arg.QuestionSnapshot,
+		arg.QuestionSnapshotFigureKeys,
 	)
 	var i Assignment
 	err := row.Scan(
@@ -229,6 +232,7 @@ func (q *Queries) InsertAssignment(ctx context.Context, arg InsertAssignmentPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.QuestionSnapshot,
+		&i.QuestionSnapshotFigureKeys,
 	)
 	return i, err
 }
@@ -489,7 +493,7 @@ func (q *Queries) ListAssignmentSummaries(ctx context.Context, arg ListAssignmen
 }
 
 const listAssignmentsByBatchIDs = `-- name: ListAssignmentsByBatchIDs :many
-SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot
+SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 FROM assignments
 WHERE batch_id = ANY($1::text[])
 `
@@ -517,6 +521,7 @@ func (q *Queries) ListAssignmentsByBatchIDs(ctx context.Context, dollar_1 []stri
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.QuestionSnapshot,
+			&i.QuestionSnapshotFigureKeys,
 		); err != nil {
 			return nil, err
 		}
@@ -809,7 +814,7 @@ func (q *Queries) ListStudentAssignments(ctx context.Context, studentID string) 
 }
 
 const lockAssignmentByID = `-- name: LockAssignmentByID :one
-SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot
+SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 FROM assignments
 WHERE id = $1
 FOR UPDATE
@@ -832,6 +837,7 @@ func (q *Queries) LockAssignmentByID(ctx context.Context, id string) (Assignment
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.QuestionSnapshot,
+		&i.QuestionSnapshotFigureKeys,
 	)
 	return i, err
 }
@@ -961,7 +967,7 @@ SET
   status = $6,
   updated_at = $7
 WHERE id = $1
-RETURNING id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot
+RETURNING id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 `
 
 type UpdateAssignmentParams struct {
@@ -999,6 +1005,7 @@ func (q *Queries) UpdateAssignment(ctx context.Context, arg UpdateAssignmentPara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.QuestionSnapshot,
+		&i.QuestionSnapshotFigureKeys,
 	)
 	return i, err
 }

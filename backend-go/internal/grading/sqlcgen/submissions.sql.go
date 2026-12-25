@@ -636,7 +636,7 @@ func (q *Queries) ListAssignmentSubmissionsByAssignmentIDsAndStudent(ctx context
 }
 
 const listAssignmentsByBatchID = `-- name: ListAssignmentsByBatchID :many
-SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot
+SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 FROM assignments
 WHERE batch_id = $1
 ORDER BY id COLLATE "C" ASC
@@ -665,6 +665,7 @@ func (q *Queries) ListAssignmentsByBatchID(ctx context.Context, batchID string) 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.QuestionSnapshot,
+			&i.QuestionSnapshotFigureKeys,
 		); err != nil {
 			return nil, err
 		}
@@ -811,7 +812,7 @@ func (q *Queries) LockAssignmentSubmissionByID(ctx context.Context, id string) (
 }
 
 const lockAssignmentsByBatchID = `-- name: LockAssignmentsByBatchID :many
-SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot
+SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 FROM assignments
 WHERE batch_id = $1
 ORDER BY id COLLATE "C" ASC
@@ -841,6 +842,7 @@ func (q *Queries) LockAssignmentsByBatchID(ctx context.Context, batchID string) 
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.QuestionSnapshot,
+			&i.QuestionSnapshotFigureKeys,
 		); err != nil {
 			return nil, err
 		}

@@ -502,6 +502,8 @@ export const structuredOption = z.strictObject({
 export const questionPart = z.strictObject({
   id,
   partNo: questionNo,
+  optionsJson: z.array(latex).max(40).optional(),
+  figureKind: figureKind.optional(),
   kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
   maxScore: score,
   stemLatex: latex.min(1),

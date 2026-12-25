@@ -184,6 +184,16 @@ func TestFiguresAuthz_ThreeRoles_WithdrawnBatch_ForkVariant_And_MatchingSlot(t *
 	}
 
 	// 2. Teacher-only routes reject student with 403 (R1 P2-2 / R2 P1-6)
+	mustExec(`UPDATE questions SET parts = jsonb_build_array(jsonb_build_object('id','sub','figureImageKey',$1::text)) WHERE id='q1'`, optAKey)
+	if st, body, _ := doGet(t1, "/api/papers/pA/questions/pqA/figure?partId=sub", ""); st != 200 || !bytes.Equal(body, optABytes) {
+		t.Fatalf("part figure: %d %x", st, body)
+	}
+	if st, _, _ := doGet(t1, "/api/papers/pA/questions/pqA/figure?partId=missing", ""); st != 404 {
+		t.Fatalf("unknown part must not fall back to main figure: %d", st)
+	}
+	if st, _, _ := doGet(stu, "/api/papers/pA/questions/pqA/figure?partId=sub", ""); st != 403 {
+		t.Fatalf("teacher part figure accessible to student: %d", st)
+	}
 	if st, _, _ := doGet(stu, "/api/papers/pA/questions/pqA/figure", ""); st != 403 {
 		t.Fatalf("teacher-only paper question figure MUST reject student with 403, got %d", st)
 	}

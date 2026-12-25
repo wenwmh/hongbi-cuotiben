@@ -106,10 +106,34 @@ func projectBody(body snapshotText, options []sourceOption, key string) storedBo
 	return out
 }
 
-func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, ownerID string) ([]byte, error) {
+func snapshotFigureKeys(questions []storedQuestion) []string {
+	var keys []string
+	seen := make(map[string]bool)
+	add := func(key string) {
+		if key != "" && !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	collect := func(body storedBody) {
+		add(body.FigureKey)
+		for _, option := range body.StructuredOptions {
+			add(option.FigureKey)
+		}
+	}
+	for _, question := range questions {
+		collect(question.storedBody)
+		for _, part := range question.Parts {
+			collect(part.storedBody)
+		}
+	}
+	return keys
+}
+
+func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, ownerID string) ([]byte, []string, error) {
 	rows, err := q.ListSnapshotQuestions(ctx, sqlcgen.ListSnapshotQuestionsParams{PaperID: paperID, OwnerID: ownerID})
 	if err != nil || len(rows) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]storedQuestion, 0, len(rows))
 	for i, row := range rows {
@@ -117,13 +141,13 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 		var opts []sourceOption
 		var parts []sourcePart
 		if err := json.Unmarshal(row.OptionsJson, &body.OptionsJSON); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := json.Unmarshal(row.StructuredOptions, &opts); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := json.Unmarshal(row.Parts, &parts); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		question := storedQuestion{Index: i, OrderIndex: row.OrderIndex,
 			storedBody: projectBody(body, opts, deref(row.FigureImageKey)), Parts: make([]storedPart, 0, len(parts))}
@@ -133,7 +157,8 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 		}
 		out = append(out, question)
 	}
-	return json.Marshal(out)
+	raw, err := json.Marshal(out)
+	return raw, snapshotFigureKeys(out), err
 }
 
 func readQuestionSnapshot(raw []byte) ([]storedQuestion, error) {

@@ -166,71 +166,77 @@ async function studentRequestJson<T>(
     mergedHeaders.set('Content-Type', 'application/json');
   }
 
-  let response: Response;
   try {
-    response = await fetch('/api' + path, {
-      credentials: 'include',
-      headers: mergedHeaders,
-      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
-      ...rest,
-    });
-  } catch (err) {
+    let response: Response;
+    try {
+      response = await fetch('/api' + path, {
+        credentials: 'include',
+        headers: mergedHeaders,
+        ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+        ...rest,
+      });
+    } catch (err) {
+      if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
+        throw new StaleSessionError();
+      }
+      if (signal?.aborted) {
+        throw err instanceof Error ? err : new ApiError(0, '请求已取消', isAuthAttempt);
+      }
+      throw new ApiError(0, '无法连接到服务器，请检查网络连接', isAuthAttempt);
+    }
+
     if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
       throw new StaleSessionError();
     }
-    if (signal?.aborted) {
-      throw err instanceof Error ? err : new ApiError(0, '请求已取消', isAuthAttempt);
+
+    // downloadEndpoint 直接触发下载。学生归档要在读取完文件后再次校验会话。
+    if (downloadName && response.ok) {
+      effectiveSignal?.throwIfAborted();
+      const blob = await response.blob().catch(() => {
+        if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
+        effectiveSignal?.throwIfAborted();
+        throw new ApiError(0, '下载中断，请检查网络连接');
+      });
+      if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
+      effectiveSignal?.throwIfAborted();
+      if (!blob.size) throw new ApiError(0, '成绩单压缩包为空');
+      const filename = parseContentDispositionFilename(response.headers.get('content-disposition'), downloadName);
+      triggerBlobDownload(blob, filename);
+      return { filename } as T;
     }
-    throw new ApiError(0, '无法连接到服务器，请检查网络连接', isAuthAttempt);
+
+    if (response.status === 204) return undefined as T;
+
+    let payload: unknown = null;
+    const ct = response.headers.get('content-type') || '';
+    if (downloadName || ct.includes('application/json')) {
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+    }
+
+    if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
+      throw new StaleSessionError();
+    }
+
+    if (downloadName) effectiveSignal?.throwIfAborted();
+    if (!response.ok) {
+      const message =
+        (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+          ? payload.error
+          : null) || (downloadName ? '成绩单打包失败' : `请求失败（HTTP ${response.status}）`);
+      if (response.status === 401 && !isAuthAttempt) {
+        notifyUnauthorized();
+      }
+      throw new ApiError(response.status, message, isAuthAttempt, payload);
+    }
+
+    return payload as T;
   } finally {
     cleanupCombined?.();
   }
-
-  if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
-    throw new StaleSessionError();
-  }
-
-  // downloadEndpoint 直接触发下载。学生归档要在读取完文件后再次校验会话。
-  if (downloadName && response.ok) {
-    const blob = await response.blob().catch(() => {
-      if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
-      throw new ApiError(0, '下载中断，请检查网络连接');
-    });
-    if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
-    if (!blob.size) throw new ApiError(0, '成绩单压缩包为空');
-    const filename = parseContentDispositionFilename(response.headers.get('content-disposition'), downloadName);
-    triggerBlobDownload(blob, filename);
-    return { filename } as T;
-  }
-
-  if (response.status === 204) return undefined as T;
-
-  let payload: unknown = null;
-  const ct = response.headers.get('content-type') || '';
-  if (downloadName || ct.includes('application/json')) {
-    try {
-      payload = await response.json();
-    } catch {
-      payload = null;
-    }
-  }
-
-  if (!ignoreSessionEpoch && getSessionEpoch() !== startedEpoch) {
-    throw new StaleSessionError();
-  }
-
-  if (!response.ok) {
-    const message =
-      (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
-        ? payload.error
-        : null) || (downloadName ? '成绩单打包失败' : `请求失败（HTTP ${response.status}）`);
-    if (response.status === 401 && !isAuthAttempt) {
-      notifyUnauthorized();
-    }
-    throw new ApiError(response.status, message, isAuthAttempt, payload);
-  }
-
-  return payload as T;
 }
 
 export async function registerStudent(body: RegisterStudentPayload): Promise<RegisterStudentResponse> {
@@ -416,13 +422,13 @@ export function downloadMyAssignmentPdf(
 
 export async function downloadClassFeedbackArchive(
   classId: string,
-  options?: { mode?: 'compact' },
+  options?: { mode?: 'compact'; signal?: AbortSignal },
 ): Promise<{ filename: string }> {
   if (isWeChatBrowser()) throw new ApiError(0, WECHAT_DOWNLOAD_GUIDE);
   const query = options?.mode === 'compact' ? '?mode=compact' : '';
   return studentRequestJson<{ filename: string }>(
     `/student/classes/${encodeURIComponent(classId)}/feedback-archive.zip${query}`,
-    { downloadName: '班级成绩单.zip' },
+    { downloadName: '班级成绩单.zip', signal: options?.signal },
   );
 }
 

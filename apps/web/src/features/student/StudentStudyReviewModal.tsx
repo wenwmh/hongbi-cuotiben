@@ -63,8 +63,8 @@ export function StudentStudyReviewModal({ detail }: { detail: StudentAssignmentD
         footer={
           <div className="flex flex-wrap items-center gap-2">
             <span role="status" className="text-xs">{notice}</span>
-            <Button variant="secondary" onClick={copy}>复制文字回顾</Button>
-            <Button variant="brand" onClick={() => window.print()}>打印 / 存为 1 页 PDF</Button>
+            <Button variant="secondary" className="max-sm:min-h-[44px]" onClick={copy}>复制文字回顾</Button>
+            <Button variant="brand" className="max-sm:min-h-[44px]" onClick={() => window.print()}>打印 / 存为 1 页 PDF</Button>
           </div>
         }>
         {sheet}

@@ -103,6 +103,22 @@ it('聚焦输入时禁用快键，改分草稿拦截切生，确认期间锁定�
   expect(button('确认并下一位')).toBeEnabled();
 });
 
+it('得分框输入小数后按 Enter 只确认一次并跳到下一位，输入法和空格不提交', async () => {
+  api.patchResult.mockResolvedValueOnce({ ...saved, score: 3.5 });
+  await open();
+  const input = screen.getByLabelText('本题得分');
+  input.focus();
+  fireEvent.change(input, { target: { value: '3.5' } });
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  for (const key of [' ', '3', '.']) fireEvent.keyDown(input, { key });
+  expect(api.patchResult).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await screen.findByText('B');
+  expect(api.patchResult).toHaveBeenCalledOnce();
+  expect(api.patchResult).toHaveBeenCalledWith('r0', { score: 3.5, expectedUpdatedAt: saved.updatedAt });
+  expect(button(/乙/)).toHaveAttribute('aria-current', 'true');
+});
+
 it('空格保存失败保留草稿，原地重试后跳过筛选外学生', async () => {
   api.patchResult.mockRejectedValueOnce(new Error('保存超时')).mockResolvedValueOnce(saved);
   await open();

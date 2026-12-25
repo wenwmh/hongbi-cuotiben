@@ -1617,12 +1617,12 @@ function QuestionEditorPane({
                   <DropdownMenuTrigger asChild>
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant="secondary"
                       aria-label="更多保存方式"
                       title="切换原地勘误同步或另存为本卷独立变式题"
                       disabled={saveMutation.isPending || forkVariantMutation.isPending}
                       className={cn(
-                        'max-sm:min-h-[40px] rounded-l-none border-l border-white/20 px-1.5',
+                        'max-sm:min-h-[40px] rounded-l-none border-l-0 px-1.5',
                         SOLID_FOCUS_RING,
                       )}
                     >
@@ -1747,7 +1747,7 @@ function QuestionEditorPane({
                   className={cn(
                     'rounded-[3px] px-2 py-0.5 max-sm:min-h-[36px] font-medium transition-colors cursor-pointer',
                     !isGraphicChoiceMode
-                      ? 'bg-[var(--brand)] text-white'
+                      ? 'bg-[var(--brand-tint)] text-[var(--brand)] ring-1 ring-inset ring-[var(--brand-border)]'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                   )}
                 >
@@ -1760,7 +1760,7 @@ function QuestionEditorPane({
                   className={cn(
                     'rounded-[3px] px-2 py-0.5 max-sm:min-h-[36px] font-medium transition-colors cursor-pointer',
                     isGraphicChoiceMode
-                      ? 'bg-[var(--brand)] text-white'
+                      ? 'bg-[var(--brand-tint)] text-[var(--brand)] ring-1 ring-inset ring-[var(--brand-border)]'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                   )}
                 >
@@ -1791,7 +1791,7 @@ function QuestionEditorPane({
                           'inline-flex h-7 w-9 max-sm:min-h-[40px] max-sm:w-11 items-center justify-center rounded-[4px] border font-mono-data text-xs font-bold transition-colors cursor-pointer',
                           SOLID_FOCUS_RING,
                           active
-                            ? 'border-[var(--brand)] bg-[var(--brand)] text-white'
+                            ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
                             : 'border-[var(--border-default)] bg-white text-[var(--ink-primary)] hover:border-[var(--brand)]',
                         )}
                       >
@@ -1911,7 +1911,7 @@ function QuestionEditorPane({
                               className={cn(
                                 'inline-flex items-center justify-center rounded-[3px] px-2 py-0.5 max-sm:min-h-[40px] max-sm:px-2.5 max-sm:text-xs font-medium transition-colors cursor-pointer',
                                 optionLayout === val
-                                  ? 'bg-[var(--brand)] text-white'
+                                  ? 'bg-[var(--brand-tint)] text-[var(--brand)]'
                                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                               )}
                             >
@@ -2189,7 +2189,7 @@ function QuestionEditorPane({
                                     className={cn(
                                       'inline-flex items-center justify-center rounded-[3px] px-2 py-0.5 max-sm:min-h-[40px] max-sm:px-2.5 max-sm:text-xs font-medium transition-colors cursor-pointer',
                                       part.optionLayout === val
-                                        ? 'bg-[var(--brand)] text-white'
+                                        ? 'bg-[var(--brand-tint)] text-[var(--brand)]'
                                         : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                                     )}
                                   >
@@ -4972,7 +4972,7 @@ export function PaperEditorPage() {
                   if (val === currentPaperTemplateId) return;
                   updateTemplateMutation.mutate(val);
                 }}
-                className={cn('w-44 max-sm:min-h-[40px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                className={cn('w-44 xl:min-w-[224px] max-sm:min-h-[40px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
               {extractTemplatesQuery.isError && (
                 <Button
@@ -5084,7 +5084,7 @@ export function PaperEditorPage() {
               </Button>
               <Button
                 size="sm"
-                variant="brand"
+                variant="secondary"
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                 onClick={() => guardDirtyAction({ kind: 'navigate', to: `/batches?paperId=${paper.id}` })}
               >

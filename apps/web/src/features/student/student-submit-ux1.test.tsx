@@ -622,6 +622,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
         '[data-slot="student-submit-stage-bar"]',
       ) as HTMLElement;
       expect(stageBar1).not.toBeNull();
+      expect(stageBar1).toHaveClass('bottom-[calc(63px+env(safe-area-inset-bottom))]', 'border-y');
       expect(within(stageBar1).getByText('已备 1 张图')).toBeInTheDocument();
       expect(within(stageBar1).getByRole('button', { name: '继续拍照' })).toBeInTheDocument();
       expect(within(stageBar1).getByRole('button', { name: '提交作业' })).toBeInTheDocument();
@@ -874,6 +875,9 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       await screen.findByText('已复制文字回顾');
       expect(writeText.mock.calls[0][0]).not.toMatch(/保密|九（3）数学/);
       expect(writeText.mock.calls[0][0]).toContain('83 / 100');
+      for (const label of ['复制文字回顾', '打印 / 存为 1 页 PDF']) {
+        expect(screen.getByRole('button', { name: label })).toHaveClass('max-sm:min-h-[44px]');
+      }
       fireEvent.click(screen.getByText('打印 / 存为 1 页 PDF'));
       expect(print).toHaveBeenCalledOnce();
       const printable = document.querySelector('.student-review-print')!;

@@ -200,10 +200,22 @@ func (s *Service) handleGetPaperQuestionFigure(w http.ResponseWriter, r *http.Re
 	if pq.PaperID != paper.ID {
 		return assets.ErrNotFound("题目不存在")
 	}
-	figKey := derefTrim(pq.FigureImageKey)
+	partID := strings.TrimSpace(r.URL.Query().Get("partId"))
+	stemKey := func(main *string, parts []byte) string {
+		if partID == "" {
+			return derefTrim(main)
+		}
+		for _, part := range parseParts(parts) {
+			if part.ID == partID {
+				return derefTrim(part.FigureImageKey)
+			}
+		}
+		return ""
+	}
+	figKey := stemKey(pq.FigureImageKey, pq.Parts)
 	if figKey == "" && pq.QuestionID != "" {
 		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), pq.QuestionID); qErr == nil && poolQ.OwnerID == paper.OwnerID {
-			figKey = derefTrim(poolQ.FigureImageKey)
+			figKey = stemKey(poolQ.FigureImageKey, poolQ.Parts)
 		}
 	}
 	if figKey == "" {

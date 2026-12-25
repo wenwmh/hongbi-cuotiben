@@ -90,8 +90,8 @@ SELECT (
   OR EXISTS (SELECT 1 FROM mistakes m1 WHERE m1.figure_image_key = sqlc.arg(figure_key)::text)
   OR EXISTS (
     SELECT 1 FROM assignments a
-    WHERE jsonb_path_exists(a.question_snapshot, '$.**.figureKey ? (@ == $key)',
-                            jsonb_build_object('key', sqlc.arg(figure_key)::text))
+    WHERE a.question_snapshot_figure_keys IS NOT NULL
+      AND a.question_snapshot_figure_keys @> ARRAY[sqlc.arg(figure_key)::text]
   )
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = sqlc.arg(figure_key)::text)
   OR EXISTS (

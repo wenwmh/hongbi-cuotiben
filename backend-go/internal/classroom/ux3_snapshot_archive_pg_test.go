@@ -13,6 +13,11 @@ import (
 	"testing"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom"
+	figuresdb "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
+	graderdb "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
+	gradingdb "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	mistakesdb "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakes/sqlcgen"
+	papersdb "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 	pooldb "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
 
@@ -65,7 +70,7 @@ func TestUX3Snapshot_PG16(t *testing.T) {
 	u.mustExec(`INSERT INTO questions(id,owner_id,stem_latex,options_json,structured_options,parts,figure_image_key,
  figure_svg,answer_latex,analysis_latex,figure_tikz,created_at,updated_at)
  VALUES('q','teacher_one','题干','["选项"]',
- '[{"key":"A+","contentLatex":"正文","figureImageKey":"private/opt","answerLatex":"SECRET"}]',
+ '[{"key":"A+","contentLatex":"正文","figureImageKey":"private/opt","answerLatex":"SECRET"},{"key":"C","figureImageKey":"private/main"}]',
  '[{"id":"p1","partNo":"(1)","stemLatex":"子问","maxScore":5,"answerLatex":"SECRET",
  "analysisLatex":"SECRET","rubric":[{"step":"SECRET"}],"figureImageKey":"private/part",
  "structuredOptions":[{"key":"B","text":"子选项","figureImageKey":"private/nested","diagramSpec":"SECRET"}]}]',
@@ -111,6 +116,18 @@ func TestUX3Snapshot_PG16(t *testing.T) {
 			t.Fatal(item)
 		}
 	}
+	var indexed bool
+	if err := u.pg.Pool.QueryRow(ctx, `SELECT cardinality(question_snapshot_figure_keys)=4 AND
+ question_snapshot_figure_keys @> ARRAY['private/main','private/part','private/opt','private/nested']
+ FROM assignments WHERE id=$1`, a.ID).Scan(&indexed); err != nil || !indexed {
+		t.Fatalf("missing or duplicate snapshot keys: %v", err)
+	}
+	u.mustExec("DELETE FROM paper_items WHERE id='a'")
+	plain := create(false)
+	var noKeys bool
+	if err := u.pg.Pool.QueryRow(ctx, "SELECT question_snapshot_figure_keys IS NULL FROM assignments WHERE id=$1", plain.ID).Scan(&noKeys); err != nil || !noKeys || plain.QuestionSnapshotCount != 1 {
+		t.Fatalf("plain snapshot must use NULL keys: %v", err)
+	}
 	detail := "/api/student/assignments/" + a.ID
 	base := detail + "/snapshot-figures/0"
 	before := u.get(detail, u.student, 200)
@@ -141,15 +158,37 @@ func TestUX3Snapshot_PG16(t *testing.T) {
 	if got := u.get(detail, u.student, 200); !bytes.Equal(before.Body.Bytes(), got.Body.Bytes()) {
 		t.Fatalf("snapshot changed %s", got.Body)
 	}
+	// With the source rows gone, only the frozen snapshots can protect these keys.
+	checkReferences := func(key string, want bool) {
+		t.Helper()
+		check := func(module string, found bool, err error) {
+			t.Helper()
+			if err != nil || found != want {
+				t.Fatalf("%s reference for %s: got %v, want %v, err=%v", module, key, found, want, err)
+			}
+		}
+		empty := []byte("[]")
+		pool := u.pg.Pool
+		ref, err := pooldb.New(pool).IsFigureKeyReferenced(ctx, pooldb.IsFigureKeyReferencedParams{FigureKey: key, OptNeedle: empty, PartOptNeedle: empty})
+		check("pool", ref != nil && *ref, err)
+		ref, err = figuresdb.New(pool).IsFigureKeyStillReferenced(ctx, figuresdb.IsFigureKeyStillReferencedParams{FigureImageKey: &key, Column2: empty, Column3: empty})
+		check("figures", ref != nil && *ref, err)
+		found, err := gradingdb.New(pool).IsFigureKeyReferenced(ctx, key)
+		check("grading", found, err)
+		found, err = graderdb.New(pool).IsFigureKeyReferenced(ctx, graderdb.IsFigureKeyReferencedParams{FigureImageKey: &key, Column2: empty, Column3: empty})
+		check("grader", found, err)
+		found, err = papersdb.New(pool).IsFigureKeyReferenced(ctx, papersdb.IsFigureKeyReferencedParams{FigureImageKey: &key, Column2: empty, Column3: empty})
+		check("papers", found, err)
+		found, err = mistakesdb.New(pool).IsMistakeFigureKeyReferenced(ctx, mistakesdb.IsMistakeFigureKeyReferencedParams{FigureImageKey: &key, Column2: empty, Column3: empty})
+		check("mistakes", found, err)
+	}
+	checkReferences("private/absent", false)
 	for _, path := range urls {
 		name := images[strings.TrimPrefix(path, base)]
 		if name == "" {
 			t.Fatalf("unexpected url %s", path)
 		}
-		ref, err := pooldb.New(u.pg.Pool).IsFigureKeyReferenced(ctx, pooldb.IsFigureKeyReferencedParams{FigureKey: "private/" + name, OptNeedle: []byte("[]"), PartOptNeedle: []byte("[]")})
-		if err != nil || ref == nil || !*ref {
-			t.Fatalf("unprotected %s %v", name, err)
-		}
+		checkReferences("private/"+name, true)
 		r := u.get(path, u.student, 200)
 		if !bytes.Equal(r.Body.Bytes(), append(bytes.Clone(tinyPNG), name...)) || r.Header().Get("Cache-Control") != "private, no-store" {
 			t.Fatalf("wrong image %s", path)
