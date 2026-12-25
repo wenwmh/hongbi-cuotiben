@@ -126,23 +126,24 @@ type StudentAssignmentFeedback struct {
 
 // StudentAssignmentDetailView matches @hongbi/schema studentAssignmentDetailView.
 type StudentAssignmentDetailView struct {
-	ID            string                     `json:"id"`
-	ClassID       string                     `json:"classId"`
-	ClassName     string                     `json:"className"`
-	Title         string                     `json:"title"`
-	Description   string                     `json:"description"`
-	DueAt         *string                    `json:"dueAt"`
-	AllowLate     bool                       `json:"allowLate"`
-	AllowResubmit bool                       `json:"allowResubmit"`
-	Status        string                     `json:"status"`
-	CreatedAt     string                     `json:"createdAt"`
-	UpdatedAt     string                     `json:"updatedAt"`
-	Attachments   []StudentAssetMeta         `json:"attachments"`
-	State         string                     `json:"state"`
-	IsLate        bool                       `json:"isLate"`
-	CanSubmit     bool                       `json:"canSubmit"`
-	Submission    *StudentSubmissionSummary  `json:"submission"`
-	Feedback      *StudentAssignmentFeedback `json:"feedback"`
+	QuestionSnapshot []snapshotQuestion         `json:"questionSnapshot,omitempty"`
+	ID               string                     `json:"id"`
+	ClassID          string                     `json:"classId"`
+	ClassName        string                     `json:"className"`
+	Title            string                     `json:"title"`
+	Description      string                     `json:"description"`
+	DueAt            *string                    `json:"dueAt"`
+	AllowLate        bool                       `json:"allowLate"`
+	AllowResubmit    bool                       `json:"allowResubmit"`
+	Status           string                     `json:"status"`
+	CreatedAt        string                     `json:"createdAt"`
+	UpdatedAt        string                     `json:"updatedAt"`
+	Attachments      []StudentAssetMeta         `json:"attachments"`
+	State            string                     `json:"state"`
+	IsLate           bool                       `json:"isLate"`
+	CanSubmit        bool                       `json:"canSubmit"`
+	Submission       *StudentSubmissionSummary  `json:"submission"`
+	Feedback         *StudentAssignmentFeedback `json:"feedback"`
 }
 
 // CorrectionRecord matches persisted JSONB items in mistakes.corrections.

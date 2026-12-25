@@ -88,6 +88,11 @@ WHERE id = $1;
 SELECT (
   EXISTS (SELECT 1 FROM questions q1 WHERE q1.figure_image_key = sqlc.arg(figure_key)::text)
   OR EXISTS (SELECT 1 FROM mistakes m1 WHERE m1.figure_image_key = sqlc.arg(figure_key)::text)
+  OR EXISTS (
+    SELECT 1 FROM assignments a
+    WHERE jsonb_path_exists(a.question_snapshot, '$.**.figureKey ? (@ == $key)',
+                            jsonb_build_object('key', sqlc.arg(figure_key)::text))
+  )
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = sqlc.arg(figure_key)::text)
   OR EXISTS (
     SELECT 1 FROM questions q2

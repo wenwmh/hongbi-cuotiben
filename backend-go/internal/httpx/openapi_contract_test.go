@@ -81,7 +81,7 @@ func normalizeChiPathForOpenAPI(route string) string {
 }
 
 // newOfflineLazyPool creates a pgxpool.Pool with MinConns=0 that never dials PostgreSQL,
-// allowing httpx.NewServer to mount all 186 routes and verify OpenAPI parity completely offline.
+// allowing httpx.NewServer to mount all 196 routes and verify OpenAPI parity completely offline.
 func newOfflineLazyPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig("postgres://offline:offline@127.0.0.1:1/offline?sslmode=disable")
@@ -284,8 +284,8 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 			len(undocumented), strings.Join(undocumented, "\n"),
 			len(phantom), strings.Join(phantom, "\n"))
 	}
-	if len(mounted) != 193 || len(documented) != 193 {
-		t.Fatalf("expected 193 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
+	if len(mounted) != 196 || len(documented) != 196 {
+		t.Fatalf("expected 196 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
 	}
 
 	// Verify all 24 JSON-array endpoints explicitly declare type: array with items (never stub type: object).
@@ -352,15 +352,18 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 		}
 	}
 	wantSchemaProps := map[string][]string{
-		"ProviderView":                 {"id", "ownerId", "name", "api", "baseUrl", "model", "thinking", "embeddingModel", "shared", "inputCost", "outputCost", "createdAt", "hasApiKey", "lastTestStatus", "lastTestedAt", "visionVerified", "visionTestedAt", "probeStale"},
-		"AdminEngineView":              {"id", "ownerId", "name", "api", "baseUrl", "model", "thinking", "embeddingModel", "shared", "inputCost", "outputCost", "createdAt", "hasApiKey", "ownerUsername", "lastTestStatus", "lastTestedAt", "visionVerified", "visionTestedAt", "probeStale"},
-		"ProviderTestResult":           {"ok", "textOk", "visionOk", "visionError", "testedAt", "probeStale"},
-		"AssignmentSummaryView":        {"id", "ownerId", "classId", "batchId", "title", "description", "attachments", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "className", "paperId", "showAnswers", "counts"},
-		"AssignmentDetailView":         {"id", "ownerId", "classId", "batchId", "title", "description", "attachments", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "className", "showAnswers", "batch", "counts", "roster"},
-		"AssignmentRosterRow":          {"studentId", "username", "state", "revision", "fileCount", "note", "isLate", "submittedAt", "returnedAt", "teacherNote", "submissionId", "submissionStatus", "totalScore", "maxScore", "needsReviewCount", "submissionError"},
-		"StudentAssignmentSummaryView": {"id", "classId", "className", "title", "description", "dueAt", "allowLate", "allowResubmit", "status", "attachmentCount", "createdAt", "state", "isLate", "revision", "fileCount", "submittedAt", "totalScore", "maxScore", "returnedAt", "teacherNote"},
-		"StudentAssignmentDetailView":  {"id", "classId", "className", "title", "description", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "attachments", "state", "isLate", "canSubmit", "submission", "feedback"},
-		"StudentSubmitResponse":        {"id", "assignmentId", "revision", "state", "note", "isLate", "allowLate", "submittedAt", "files"},
+		"ProviderView":                          {"id", "ownerId", "name", "api", "baseUrl", "model", "thinking", "embeddingModel", "shared", "inputCost", "outputCost", "createdAt", "hasApiKey", "lastTestStatus", "lastTestedAt", "visionVerified", "visionTestedAt", "probeStale"},
+		"AdminEngineView":                       {"id", "ownerId", "name", "api", "baseUrl", "model", "thinking", "embeddingModel", "shared", "inputCost", "outputCost", "createdAt", "hasApiKey", "ownerUsername", "lastTestStatus", "lastTestedAt", "visionVerified", "visionTestedAt", "probeStale"},
+		"ProviderTestResult":                    {"ok", "textOk", "visionOk", "visionError", "testedAt", "probeStale"},
+		"AssignmentSummaryView":                 {"id", "ownerId", "classId", "batchId", "title", "description", "attachments", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "className", "paperId", "showAnswers", "counts", "hasQuestionSnapshot", "questionSnapshotCount"},
+		"AssignmentDetailView":                  {"id", "ownerId", "classId", "batchId", "title", "description", "attachments", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "className", "showAnswers", "batch", "counts", "roster", "hasQuestionSnapshot", "questionSnapshotCount"},
+		"AssignmentRosterRow":                   {"studentId", "username", "state", "revision", "fileCount", "note", "isLate", "submittedAt", "returnedAt", "teacherNote", "submissionId", "submissionStatus", "totalScore", "maxScore", "needsReviewCount", "submissionError"},
+		"StudentAssignmentSummaryView":          {"id", "classId", "className", "title", "description", "dueAt", "allowLate", "allowResubmit", "status", "attachmentCount", "createdAt", "state", "isLate", "revision", "fileCount", "submittedAt", "totalScore", "maxScore", "returnedAt", "teacherNote"},
+		"StudentAssignmentDetailView":           {"id", "classId", "className", "title", "description", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "attachments", "state", "isLate", "canSubmit", "submission", "feedback", "questionSnapshot"},
+		"StudentAssignmentQuestionSnapshot":     {"index", "orderIndex", "no", "stemLatex", "optionsJson", "structuredOptions", "optionLayout", "figureKind", "figureSvg", "figureImageUrl", "parts"},
+		"StudentAssignmentQuestionPartSnapshot": {"id", "no", "stemLatex", "optionsJson", "structuredOptions", "optionLayout", "figureKind", "figureSvg", "figureImageUrl"},
+		"StudentSnapshotOption":                 {"key", "label", "text", "figureSvg", "figureImageUrl"},
+		"StudentSubmitResponse":                 {"id", "assignmentId", "revision", "state", "note", "isLate", "allowLate", "submittedAt", "files"},
 	}
 	for scName, wantKeys := range wantSchemaProps {
 		sc, ok := doc.Components.Schemas[scName]

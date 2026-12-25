@@ -2,6 +2,23 @@ package classroom
 
 import "encoding/json"
 
+// Returned feedback still reads the live question bank. Its parts and
+// options must not reintroduce private storage keys next to the snapshot.
+func withoutFigureKeys(raw json.RawMessage) json.RawMessage {
+	var items []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+		return json.RawMessage("[]")
+	}
+	for _, item := range items {
+		delete(item, "figureKey")
+		delete(item, "figureImageKey")
+		if opts, ok := item["structuredOptions"]; ok {
+			item["structuredOptions"] = withoutFigureKeys(opts)
+		}
+	}
+	return mustJSON(items)
+}
+
 func sanitizePartsForStudent(raw json.RawMessage, showAnswers bool) json.RawMessage {
 	arr := nonEmptyJSONArray(raw)
 	if showAnswers || string(arr) == "[]" {

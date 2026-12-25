@@ -7586,6 +7586,70 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/student/classes/{id}/feedback-archive.zip:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getStudentFeedbackArchive
+      summary: Download up to 50 published returned reports for the current class member
+      tags: [Exports]
+      x-roles: [student]
+      parameters:
+        - name: mode
+          in: query
+          description: Force compact reports. Defaults to detailed only where answers are visible.
+          schema: {type: string, enum: [compact]}
+      responses:
+        '200':
+          description: ZIP containing a UTF-8 manifest and PDFs
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid mode}
+        '401': {description: Authentication required}
+        '403': {description: Active membership required}
+        '404':
+          description: 该班级暂无已发还的成绩单可供下载
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '409': {description: Reports changed during export}
+        '429': {description: Export rate limit reached}
+  /api/student/assignments/{id}/snapshot-figures/{index}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: index, in: path, required: true, schema: {type: integer, minimum: 0}}
+      - {name: partId, in: query, schema: {type: string}}
+      - {name: optionKey, in: query, schema: {type: string}}
+    get:
+      operationId: getStudentSnapshotFigure
+      summary: Read an enrolled student's assignment figure before or after submission
+      tags: [StudentPortal]
+      x-roles: [student]
+      responses:
+        '200':
+          description: Private snapshot image
+          content:
+            image/*:
+              schema: {type: string, format: binary}
+        '304': {description: Not modified}
+        '400': {description: Invalid selector}
+        '401': {description: Authentication required}
+        '403': {description: Active membership required}
+        '404': {description: Figure not found}
+    head:
+      operationId: headStudentSnapshotFigure
+      summary: Read an enrolled student's assignment figure before or after submission
+      tags: [StudentPortal]
+      x-roles: [student]
+      responses:
+        '200':
+          description: Private snapshot image
+        '304': {description: Not modified}
+        '400': {description: Invalid selector}
+        '401': {description: Authentication required}
+        '403': {description: Active membership required}
+        '404': {description: Figure not found}
   /api/student/assignments/{id}/export.pdf:
     parameters:
       - name: id
@@ -11528,6 +11592,8 @@ components:
       type: object
       required: [id, ownerId, classId, batchId, title, description, attachments, dueAt, allowLate, allowResubmit, status, createdAt, updatedAt, className, paperId, showAnswers, counts]
       properties:
+        hasQuestionSnapshot: {type: boolean}
+        questionSnapshotCount: {type: integer, minimum: 0}
         id:
           type: string
         ownerId:
@@ -11568,6 +11634,8 @@ components:
       type: object
       required: [id, ownerId, classId, batchId, title, description, attachments, dueAt, allowLate, allowResubmit, status, createdAt, updatedAt, className, showAnswers, batch, counts, roster]
       properties:
+        hasQuestionSnapshot: {type: boolean}
+        questionSnapshotCount: {type: integer, minimum: 0}
         id:
           type: string
         ownerId:
@@ -11612,6 +11680,7 @@ components:
       type: object
       required: [classId, title]
       properties:
+        includePaperQuestions: {type: boolean, default: false}
         classId:
           type: string
         title:
@@ -11799,10 +11868,63 @@ components:
           type: [string, 'null']
         teacherNote:
           type: [string, 'null']
+    StudentSnapshotOption:
+      type: object
+      additionalProperties: false
+      required: [key, label, text, figureSvg, figureImageUrl]
+      properties:
+        key: {type: string}
+        label: {type: string}
+        text: {type: string}
+        figureSvg: {type: [string, 'null']}
+        figureImageUrl: {type: [string, 'null']}
+    StudentAssignmentQuestionPartSnapshot:
+      type: object
+      additionalProperties: false
+      required: [id, no, stemLatex, optionsJson, structuredOptions, optionLayout, figureKind, figureSvg, figureImageUrl]
+      properties:
+        id: {type: string}
+        no: {type: string}
+        stemLatex: {type: string}
+        optionsJson: {type: array, items: {type: string}}
+        structuredOptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/StudentSnapshotOption'
+        optionLayout: {type: string, enum: [auto, inline-4, grid-2, list, in_stem_figure]}
+        figureKind: {type: string, enum: [none, geometry, function_plot, chart, circuit, illustration]}
+        figureSvg: {type: [string, 'null']}
+        figureImageUrl: {type: [string, 'null']}
+    StudentAssignmentQuestionSnapshot:
+      type: object
+      additionalProperties: false
+      required: [index, orderIndex, parts, no, stemLatex, optionsJson, structuredOptions, optionLayout, figureKind, figureSvg, figureImageUrl]
+      properties:
+        index: {type: integer, minimum: 0}
+        orderIndex: {type: integer}
+        parts:
+          type: array
+          items:
+            $ref: '#/components/schemas/StudentAssignmentQuestionPartSnapshot'
+        no: {type: string}
+        stemLatex: {type: string}
+        optionsJson: {type: array, items: {type: string}}
+        structuredOptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/StudentSnapshotOption'
+        optionLayout: {type: string, enum: [auto, inline-4, grid-2, list, in_stem_figure]}
+        figureKind: {type: string, enum: [none, geometry, function_plot, chart, circuit, illustration]}
+        figureSvg: {type: [string, 'null']}
+        figureImageUrl: {type: [string, 'null']}
     StudentAssignmentDetailView:
       type: object
       required: [id, classId, className, title, description, dueAt, allowLate, allowResubmit, status, createdAt, updatedAt, attachments, state, isLate, canSubmit, submission, feedback]
       properties:
+        questionSnapshot:
+          type: [array, 'null']
+          items:
+            $ref: '#/components/schemas/StudentAssignmentQuestionSnapshot'
         id:
           type: string
         classId:

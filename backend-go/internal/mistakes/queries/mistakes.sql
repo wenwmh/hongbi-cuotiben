@@ -303,6 +303,11 @@ DELETE FROM mistakes WHERE id = $1;
 SELECT (
   EXISTS (SELECT 1 FROM questions q WHERE q.figure_image_key = $1)
   OR EXISTS (SELECT 1 FROM mistakes m WHERE m.figure_image_key = $1)
+  OR EXISTS (
+    SELECT 1 FROM assignments a
+    WHERE jsonb_path_exists(a.question_snapshot, '$.**.figureKey ? (@ == $key)',
+                            jsonb_build_object('key', $1))
+  )
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1)
   OR EXISTS (
     SELECT 1 FROM questions q

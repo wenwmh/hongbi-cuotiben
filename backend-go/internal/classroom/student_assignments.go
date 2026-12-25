@@ -159,8 +159,13 @@ func (s *Service) handleStudentGetAssignment(w http.ResponseWriter, r *http.Requ
 	for i, att := range atts {
 		attMetas[i] = StudentAssetMeta{Index: i, Name: att.Name, Mime: att.Mime, Bytes: att.Bytes}
 	}
+	snapshot, err := studentQuestionSnapshot(asgn)
+	if err != nil {
+		return err
+	}
 	s.bridge.WriteJSON(w, http.StatusOK, StudentAssignmentDetailView{
-		ID: asgn.ID, ClassID: asgn.ClassID, ClassName: cls.Name, Title: asgn.Title,
+		QuestionSnapshot: snapshot,
+		ID:               asgn.ID, ClassID: asgn.ClassID, ClassName: cls.Name, Title: asgn.Title,
 		Description: asgn.Description, DueAt: formatTimePtr(asgn.DueAt), AllowLate: allowLate, AllowResubmit: asgn.AllowResubmit,
 		Status: asgn.Status, CreatedAt: formatTime(asgn.CreatedAt), UpdatedAt: formatTime(asgn.UpdatedAt),
 		Attachments: attMetas, State: state, IsLate: isLate, CanSubmit: canSubmit, Submission: subSummary, Feedback: feedback,
@@ -311,9 +316,9 @@ func (s *Service) buildStudentAssignmentFeedback(
 			StepScores: stepScores, ErrorTag: qr.ErrorTag,
 			StemLatex:         firstNonEmpty(pqStem, poolStem, dqStem, deref(qr.WrongExcerptLatex)),
 			OptionsJson:       opts,
-			StructuredOptions: structOpts,
+			StructuredOptions: withoutFigureKeys(structOpts),
 			OptionLayout:      optLayout,
-			Parts:             sanitizePartsForStudent(rawParts, show),
+			Parts:             withoutFigureKeys(sanitizePartsForStudent(rawParts, show)),
 			FigureKind:        figKind,
 			AnswerSource:      ansSrc,
 			FigureSvg:         figSvg,

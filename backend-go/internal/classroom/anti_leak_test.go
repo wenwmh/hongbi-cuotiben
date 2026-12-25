@@ -147,7 +147,17 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 		t.Fatalf("DB student mistake leaked analysis_latex when showAnswers=false: %q", dbStuAnalysis)
 	}
 
-	detReturned := decodeRec[classroom.StudentAssignmentDetailView](t, f.doJSON(http.MethodGet, "/api/student/assignments/"+asgn.ID, nil, cStuA, nil))
+	f.mustExec(`UPDATE questions SET structured_options='[{"key":"A","contentLatex":"option","figureImageKey":"private/opt"}]',
+ parts=jsonb_set(parts, '{0}', (parts->0) || '{"figureImageKey":"private/part",
+ "structuredOptions":[{"key":"B","contentLatex":"配图","figureImageKey":"private/nested"}]}'::jsonb) WHERE id='pool-q1'`)
+	readReturned := func() classroom.StudentAssignmentDetailView {
+		rec := f.doJSON(http.MethodGet, "/api/student/assignments/"+asgn.ID, nil, cStuA, nil)
+		if strings.Contains(rec.Body.String(), "private/") || !strings.Contains(rec.Body.String(), "配图") || !strings.Contains(rec.Body.String(), `"option"`) {
+			t.Fatalf("returned feedback figure projection: %s", rec.Body)
+		}
+		return decodeRec[classroom.StudentAssignmentDetailView](t, rec)
+	}
+	detReturned := readReturned()
 	if detReturned.Feedback == nil || detReturned.Feedback.ShowAnswers || len(detReturned.Feedback.Results) != 1 {
 		t.Fatalf("unexpected returned feedback: %+v", detReturned.Feedback)
 	}
@@ -212,7 +222,7 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 	// Re-publish and enable showAnswers = true -> answers & detailed PDF unlock cleanly!
 	_, _ = f.pg.Pool.Exec(ctx, `UPDATE batches SET published = true WHERE id = $1`, asgn.BatchID)
 	f.doJSON(http.MethodPatch, "/api/assignments/"+asgn.ID, map[string]any{"showAnswers": true}, cT1, nil)
-	detShown := decodeRec[classroom.StudentAssignmentDetailView](t, f.doJSON(http.MethodGet, "/api/student/assignments/"+asgn.ID, nil, cStuA, nil))
+	detShown := readReturned()
 	if detShown.Feedback.Results[0].AnswerLatex == "" || detShown.Feedback.Results[0].AnalysisLatex == "" || detShown.Feedback.Results[0].Comment != "配方符号错" || string(detShown.Feedback.Results[0].StepScores) == "[]" {
 		t.Fatalf("showAnswers=true should reveal answer/analysis/comment/stepScores: %+v", detShown.Feedback.Results[0])
 	}
