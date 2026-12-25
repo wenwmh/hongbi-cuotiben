@@ -286,7 +286,8 @@ export function PageViewer({
   const manualViewRef = useRef(false);
   const lastPulseKeyRef = useRef<string | null>(null);
   const preloadedUrlsRef = useRef<Set<string>>(new Set());
-  const currentPageKey = `${documentKey ?? ''}:${imageUrl ?? ''}:${page}`;
+  const source = documentPending ? null : imageUrl;
+  const currentPageKey = JSON.stringify([documentKey, source, page]);
 
   const [stageSize, setStageSize] = useState<PageViewerDimensions | null>(null);
   const [naturalSize, setNaturalSize] = useState<PageViewerDimensions | null>(null);
@@ -294,6 +295,14 @@ export function PageViewer({
   const [imgStatus, setImgStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [retry, setRetry] = useState({ key: currentPageKey, seq: 0 });
   const retrySeq = retry.key === currentPageKey ? retry.seq : 0;
+  const imageKey = `${currentPageKey}:${retrySeq}`;
+  // 同一份卷子只保留最后成功解码的一页，作为短暂的切页底图。
+  const [painted, setPainted] = useState<{
+    documentKey: string;
+    key: string;
+    src: string;
+    size: PageViewerDimensions | null;
+  } | null>(null);
 
   const visibleAnswerRegions = useMemo(
     () =>
@@ -384,6 +393,7 @@ export function PageViewer({
   useLayoutEffect(() => {
     const documentChanged = prevDocumentKeyRef.current !== documentKey;
     prevDocumentKeyRef.current = documentKey;
+    if (documentChanged || !source) setPainted(null);
     loadedPageKeyRef.current = null;
     manualViewRef.current = false;
     setSmoothTransform(false);
@@ -398,9 +408,17 @@ export function PageViewer({
     setRotation(0);
     setOffset({ x: 0, y: 0 });
     setRetry({ key: currentPageKey, seq: 0 });
-    setNaturalSize(null);
-    setImgStatus(imageUrl ? 'loading' : 'idle');
-  }, [documentKey, imageUrl, page, currentPageKey]);
+    // A 已解码、B 仍在等待就切回 A 时，浏览器复用底图节点，不会再派发 load。
+    if (painted?.key === imageKey) {
+      loadedPageKeyRef.current = currentPageKey;
+      setNaturalSize(painted.size);
+      setImgStatus('loaded');
+    } else {
+      setNaturalSize(null);
+      setImgStatus(source ? 'loading' : 'idle');
+    }
+    // 仅由新页面触发复位，解码成功更新底图和重试次数变化时保留当前视图。
+  }, [documentKey, source, page, currentPageKey]);
 
   const fittedSize = useMemo(
     () => computeFittedPageSize(stageSize, naturalSize, rotation),
@@ -459,7 +477,7 @@ export function PageViewer({
   }, [anchorPulseSeq]);
 
   // 相邻页原图静默预加载并去重
-  const preloadKey = preloadUrls?.filter(Boolean).join('|') ?? '';
+  const preloadKey = documentPending ? '' : preloadUrls?.filter(Boolean).join('|') ?? '';
   useLayoutEffect(() => {
     if (!preloadKey || typeof Image === 'undefined') return;
     for (const url of preloadKey.split('|')) {
@@ -479,6 +497,22 @@ export function PageViewer({
   // 接口没有页图尺寸，先按 A4 占位，再按实际宽高适配。
   const paperSize = fittedSize ?? computeFittedPageSize(stageSize, { width: 210, height: 297 }, rotation);
   const loading = documentPending || imgStatus === 'loading';
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const previousPage = source && painted && painted.documentKey === documentKey && painted.key !== imageKey
+    ? painted : null;
+  // 计时涵盖图片解码，切页、重试和取消均在绘制前撤掉上一张纸面的计时器。
+  useLayoutEffect(() => {
+    setShowSkeleton(false);
+    if (!loading) {
+      if (imgStatus === 'error') setPainted(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPainted(null);
+      setShowSkeleton(true);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [loading, imgStatus, currentPageKey, retrySeq]);
 
   // 放大态若页宽超出舞台可视区，动态把右侧题号锚点内收到舞台右缘内侧，避免高倍率下文字被舞台右边界裁切
   const anchorRightPx = useMemo(() => {
@@ -625,11 +659,7 @@ export function PageViewer({
     const img = e.currentTarget;
     if (img !== imageRef.current) return;
     const { naturalWidth, naturalHeight } = img;
-    if (naturalWidth > 0 && naturalHeight > 0) {
-      setNaturalSize({ width: naturalWidth, height: naturalHeight });
-    } else {
-      setNaturalSize(null);
-    }
+    const size = naturalWidth > 0 && naturalHeight > 0 ? { width: naturalWidth, height: naturalHeight } : null;
     // 用节点身份而非 URL 拦截 A → B → A 及重试时迟到的解码结果。
     if (img.decode) {
       try {
@@ -641,13 +671,15 @@ export function PageViewer({
     }
     if (imageRef.current !== img) return;
     loadedPageKeyRef.current = currentPageKey;
+    setNaturalSize(size);
+    if (documentKey && effectiveSrc) setPainted({ documentKey, key: imageKey, src: effectiveSrc, size });
     setImgStatus('loaded');
   };
 
   const effectiveSrc =
-    imageUrl && retrySeq > 0
-      ? `${imageUrl}${imageUrl.includes('?') ? '&' : '?'}r=${retrySeq}`
-      : imageUrl;
+    source && retrySeq > 0
+      ? `${source}${source.includes('?') ? '&' : '?'}r=${retrySeq}`
+      : source;
 
   const isAnchorFocusedZoomed = useMemo(() => {
     if (activeAnchorY === null || scale <= 1.05) return false;
@@ -841,17 +873,41 @@ export function PageViewer({
             }}
             className={cn(
               'relative flex items-center justify-center origin-center will-change-transform',
+              imgStatus === 'loaded' && 'rounded-[4px] bg-[var(--bg-subtle)]',
               paperSize ? 'shrink-0 max-h-none max-w-none' : 'max-h-full max-w-full',
             )}
           >
             {loading && (
-              <div aria-live="polite" className="absolute inset-0 grid place-items-center rounded-[4px] bg-[#F1F3F6] text-xs text-[var(--ink-secondary)] shadow-2xl">
+              <span aria-live="polite" className="sr-only">
                 {documentPending ? '正在加载答卷…' : `正在加载第 ${page} 页…`}
+              </span>
+            )}
+            {loading && showSkeleton && (
+              <div
+                data-slot="page-paper-skeleton"
+                aria-hidden="true"
+                className="absolute inset-0 overflow-hidden rounded-[4px] bg-[var(--bg-subtle)] shadow-2xl"
+              >
+                <div className="absolute inset-x-[10%] top-[12%] space-y-[8%] motion-safe:animate-pulse">
+                  {[72, 92, 60, 84, 66].map((width) => (
+                    <div key={width} className="h-2 rounded-[3px] bg-[var(--border-default)]" style={{ width: `${width}%` }} />
+                  ))}
+                </div>
               </div>
+            )}
+            {previousPage && (
+              <img
+                key={previousPage.key}
+                aria-hidden="true"
+                alt=""
+                src={previousPage.src}
+                draggable={false}
+                className="pointer-events-none absolute inset-0 h-full w-full rounded-[4px] object-contain"
+              />
             )}
             {effectiveSrc && (
               <img
-                key={currentPageKey + ':' + retrySeq}
+                key={imageKey}
                 ref={imageRef}
                 src={effectiveSrc}
                 alt={`原卷第 ${page} 页`}
@@ -862,10 +918,10 @@ export function PageViewer({
                   if (imageRef.current === e.currentTarget) setImgStatus('error');
                 }}
                 className={cn(
-                  'relative rounded-[4px] bg-white object-contain shadow-2xl',
+                  'relative rounded-[4px] bg-white object-contain shadow-2xl motion-safe:transition-opacity motion-safe:duration-150',
                   paperSize ? 'h-full w-full' : 'max-h-full max-w-full',
                   highContrast && 'contrast-125 brightness-105',
-                  imgStatus === 'loaded' ? 'opacity-100 motion-safe:transition-opacity motion-safe:duration-150' : 'opacity-0',
+                  imgStatus === 'loaded' ? 'opacity-100' : 'opacity-0',
                 )}
               />
             )}

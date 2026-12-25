@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
+import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Button } from '@/components/ui/primitives';
 import { ChevronDown, ChevronRight, FileText } from 'lucide-react';
 import { extractResultPositionWarning } from '@hongbi/schema';
-import type { PaperQuestion, PartResult, QuestionResult } from '@hongbi/schema';
+import type { PaperQuestion, PartResult, QuestionResult, ResultPatch, StepScoreItem } from '@hongbi/schema';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { CollapseMotion } from '@/components/ui/motion';
@@ -247,6 +249,314 @@ export function buildCompactJudgmentModel(opts: {
   };
 }
 
+type ReviewItem = QuestionResult & { recheckPartResults?: PartResult[] | null };
+export type ReviewChoice = 'primary' | 'recheck';
+type ReviewPatch = ResultPatch & { partResults?: PartResult[] };
+
+type Difference = {
+  label: string;
+  name: string;
+  primary: StepScoreItem | PartResult;
+  suggestion: StepScoreItem | PartResult;
+};
+
+function normalizedName(value: string) {
+  return value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
+}
+
+// 分歧只按同一个采分点比较。旧卷可能没有 ID，同名重复步骤按出现次序配对。
+function stepDifferences(steps: StepScoreItem[], suggestions: StepScoreItem[], prefix = '') {
+  const unmatched = new Set(suggestions);
+  const differences: Difference[] = [];
+  steps.forEach((step, index) => {
+    const match = suggestions.find((other) => unmatched.has(other) && step.stepId && step.stepId === other.stepId)
+      ?? suggestions.find((other) => unmatched.has(other) &&
+        (!step.stepId || !other.stepId) && normalizedName(step.step) === normalizedName(other.step));
+    if (!match) return;
+    unmatched.delete(match);
+    if (step.score !== match.score || step.maxScore !== match.maxScore) {
+      differences.push({ label: `${prefix}第 ${index + 1} 步`, name: step.step, primary: step, suggestion: match });
+    }
+  });
+  return differences;
+}
+
+function reviewDifferences(item: ReviewItem): Difference[] {
+  const review = item.recheck;
+  if (review?.status === 'adopted_primary' || review?.status === 'adopted_recheck') return [];
+  if (item.teacherOverridden && review?.status !== 'pending') return [];
+  if (!review?.stepScores?.length && !item.recheckPartResults?.length) return [];
+  const differences = stepDifferences(item.stepScores ?? [], review?.stepScores ?? []);
+  for (const part of item.partResults ?? []) {
+    const other = item.recheckPartResults?.find((p) => part.partId && p.partId === part.partId)
+      ?? item.recheckPartResults?.find((p) => normalizedName(p.partNo) === normalizedName(part.partNo));
+    if (!other) continue;
+    const nested = stepDifferences(part.stepScores ?? [], other.stepScores ?? [], `${part.partNo} · `);
+    if (nested.length) differences.push(...nested);
+    else if (part.score !== other.score || part.verdict !== other.verdict || part.maxScore !== other.maxScore) {
+      differences.push({ label: `小问 ${part.partNo}`, name: '', primary: part, suggestion: other });
+    }
+  }
+  return differences;
+}
+
+export function requiresReview(item: ReviewItem): boolean {
+  return item.status === 'needs_review' ||
+    (item.status === 'ok' && (item.recheck?.status === 'pending' || reviewDifferences(item).length > 0));
+}
+
+// 服务端单步改分会结束整题复核。逐步裁定先在本地选择，最后一次写入完整结果。
+function mixedReviewPatch(item: ReviewItem, differences: Difference[], choices: ReviewChoice[]): ReviewPatch {
+  const selected = new Map<Difference['primary'], Difference['suggestion']>();
+  differences.forEach(({ primary, suggestion }, index) => {
+    if (choices[index] === 'recheck') selected.set(primary, suggestion);
+  });
+  function mergeSteps(steps: StepScoreItem[]) {
+    return steps.map((step) => {
+      const other = selected.get(step);
+      return other && 'step' in other ? { ...step, score: other.score, note: other.note } : step;
+    });
+  }
+  const patch: ReviewPatch = { expectedUpdatedAt: item.updatedAt };
+  if (item.stepScores?.some((step) => selected.has(step))) patch.stepScores = mergeSteps(item.stepScores);
+  if (item.partResults?.length) {
+    patch.partResults = item.partResults.map((part) => {
+      const other = selected.get(part);
+      if (other && 'partNo' in other) return { ...other, partNo: part.partNo, partId: part.partId };
+      if (!part.stepScores?.some((step) => selected.has(step))) return part;
+      const stepScores = mergeSteps(part.stepScores);
+      const score = Math.round(stepScores.reduce((sum, step) => sum + step.score, 0) * 100) / 100;
+      const verdict = score === part.maxScore ? 'correct' : score === 0 ? 'wrong' : 'partial';
+      return { ...part, stepScores, score, verdict };
+    });
+  }
+  return patch;
+}
+
+export function useReviewChoices(item: ReviewItem) {
+  const differences = useMemo(() => reviewDifferences(item), [item]);
+  const [draft, setDraft] = useState<{ version: string; choices: ReviewChoice[] } | null>(null);
+  const choices = draft && draft.version === item.updatedAt ? draft.choices : [];
+  const count = choices.filter(Boolean).length;
+  const clear = useCallback(() => setDraft(null), []);
+  const choose = (index: number, choice: ReviewChoice) => {
+    const next = choices.slice();
+    next[index] = choice;
+    setDraft({ version: item.updatedAt, choices: next });
+  };
+  const decision = (whole?: ReviewChoice): ReviewChoice | ReviewPatch => {
+    const unanimous = whole ?? (new Set(choices).size === 1 ? choices[0] : undefined);
+    if (item.recheck?.status === 'pending' && unanimous) return unanimous;
+    if (unanimous === 'primary' || !differences.length) {
+      return item.verdict === 'review' && item.score !== null
+        ? { score: item.score, expectedUpdatedAt: item.updatedAt }
+        : { status: 'ok', expectedUpdatedAt: item.updatedAt };
+    }
+    return mixedReviewPatch(item, differences, whole ? differences.map(() => whole) : choices);
+  };
+  return { differences, choices, count, choose, clear, decision, stale: !!draft && draft.version !== item.updatedAt };
+}
+
+type Choices = ReturnType<typeof useReviewChoices>;
+
+function scoreLabel(result: StepScoreItem | PartResult) {
+  if (result.score === null) return '待核';
+  const verdict = 'verdict' in result ? `${getVerdictMeta(result.verdict).label} · ` : '';
+  return `${verdict}${formatScore(result.score)} / ${formatScore(result.maxScore)} 分`;
+}
+
+export function ReviewDisputes({ item, review, disabled, onResolve, focus }: {
+  item: ReviewItem;
+  review: Choices;
+  disabled: boolean;
+  onResolve: (choice: ReviewChoice) => void;
+  focus: string | null;
+}) {
+  const pending = item.recheck?.status === 'pending' ? item.recheck : null;
+  const { differences, choices, choose, count, clear } = review;
+  if (!pending && !differences.length) return null;
+  const notes = [...(pending?.issues ?? []), pending?.comment].filter((text): text is string =>
+    !!text && text.trim().replace(/[。！？]+$/, '') !== focus?.trim().replace(/[。！？]+$/, ''),
+  );
+  const showReviewSteps = !differences.length && !!pending?.stepScores?.length;
+  const canMix = differences.length > 1 && !item.stepScoresOverridden && differences.every(({ primary, suggestion }) =>
+    primary.maxScore === suggestion.maxScore && primary.score !== null && suggestion.score !== null);
+  return (
+    <section
+      data-slot="review-disputes"
+      className="space-y-1.5 border-l-2 border-[var(--verdict-review)] pl-3 text-xs"
+      onClick={(event) => event.stopPropagation()}
+    >
+      <div className="flex items-center justify-between gap-2 font-medium text-[var(--ink-primary)]">
+        <span>自动复核存在分歧</span>
+        {pending && (
+          <span className="tabular-nums text-[var(--verdict-review)]">
+            建议 {getVerdictMeta(pending.verdict).label} · {pending.score === null ? '待人工判分' : `${formatScore(pending.score)} / ${formatScore(pending.maxScore)} 分`}
+          </span>
+        )}
+      </div>
+      {differences.map(({ label, name, primary, suggestion }, index) => (
+        <div key={index} data-slot="review-difference" className="space-y-1 border-t border-[var(--border-default)] py-1.5">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-semibold text-[var(--ink-primary)]">{label}</span>
+            {name && <MathText text={name} />}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+            {(['primary', 'recheck'] as const).map((choice) => {
+              const original = choice === 'primary';
+              const text = `${original ? '主审' : '复核'} ${scoreLabel(original ? primary : suggestion)}`;
+              if (!canMix) return <span key={choice}>{text}</span>;
+              return (
+                <Button
+                  key={choice}
+                  size="sm"
+                  disabled={disabled}
+                  aria-pressed={choices[index] === choice}
+                  className="aria-pressed:border-[var(--brand)] aria-pressed:bg-[var(--brand-tint)]"
+                  onClick={() => choose(index, choice)}
+                >
+                  {original ? '保留' : '采纳'}{text}
+                </Button>
+              );
+            })}
+          </div>
+          {'note' in suggestion && suggestion.note && ('note' in primary && suggestion.note !== primary.note) && (
+            <MathText text={sanitizeGradingDisplayText(suggestion.note)} />
+          )}
+        </div>
+      ))}
+      {(notes.length > 0 || showReviewSteps) && (
+        <details className="text-[var(--ink-secondary)]">
+          <summary className="cursor-pointer">复核说明</summary>
+          {showReviewSteps && pending?.stepScores.map((step, index) => (
+            <div className="flex justify-between gap-2 tabular-nums" key={step.stepId ?? index}>
+              <MathText text={step.step} />
+              <span>{scoreLabel(step)}</span>
+            </div>
+          ))}
+          {notes.map((text, index) => <MathText key={index} text={sanitizeGradingDisplayText(text)} />)}
+        </details>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-1.5 tabular-nums">
+        {count > 0 ? (
+          <>
+            <span>已裁定 {count} / {differences.length}，确认本题后保存</span>
+            <Button size="sm" disabled={disabled} onClick={clear}>重新选择</Button>
+          </>
+        ) : (
+          <>
+            {item.score !== null && item.verdict !== 'review' && (
+              <Button size="sm" disabled={disabled} onClick={() => onResolve('primary')}>
+                采纳主审（{formatScore(item.score)} 分）
+              </Button>
+            )}
+            <Button size="sm" disabled={disabled} onClick={() => onResolve('recheck')}>
+              采纳复核{pending ? `（${pending.score === null ? '转人工判分' : formatScore(pending.score) + ' 分'}）` : '建议'}
+            </Button>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function ProcessScoreBar({ steps, maxScore, overridden, dirty, busy, open, onToggle, children }: {
+  steps: readonly StepScoreItem[];
+  maxScore: number;
+  overridden: boolean;
+  dirty: boolean;
+  busy: boolean;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const sum = Math.round(steps.reduce((total, step) => total + step.score, 0) * 100) / 100;
+  return (
+    <div onClick={(event) => event.stopPropagation()} className="border-t border-[var(--border-default)]/65 pt-1 text-xs">
+      <button
+        ref={trigger}
+        type="button"
+        data-slot="process-score-toggle"
+        aria-expanded={open}
+        aria-keyshortcuts="R"
+        onClick={onToggle}
+        className="flex min-h-8 w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 py-1 text-left text-[var(--brand-ink)] hover:text-[var(--brand)] max-sm:min-h-10"
+      >
+        <ChevronRight className={cn('size-3.5 motion-safe:transition-transform', open && 'rotate-90')} />
+        <span className="font-semibold">过程分</span>
+        <span>{steps.length} 步</span>
+        <span data-slot="score-segments" className="flex min-w-16 max-w-40 flex-1 gap-0.5">
+          {steps.map((step, index) => {
+            const color = step.score <= 0 ? '#A83A2A' : step.score >= step.maxScore ? '#236B46' : '#B4690E';
+            const label = `第 ${index + 1} 步 ${scoreLabel(step)}`;
+            return (
+              <span
+                key={index}
+                role="img"
+                aria-label={label}
+                title={label}
+                className="h-1.5 flex-1 rounded-[2px]"
+                style={{ backgroundColor: color }}
+              />
+            );
+          })}
+        </span>
+        {overridden && <span className="text-[var(--ink-muted)]">已由人工总分覆盖</span>}
+        {dirty && <span className="text-[var(--verdict-review)]">{busy ? '保存中' : '未保存'}</span>}
+        <span className="ml-auto font-mono-data tabular-nums text-[var(--ink-secondary)]">
+          合计 {formatScore(sum)} / {formatScore(maxScore)} 分
+        </span>
+      </button>
+      {/* 共享折叠组件负责焦点和卸载，外层网格单独控制审卷区可见过渡。 */}
+      <div
+        inert={!open}
+        aria-hidden={!open}
+        className={cn(
+          'grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-[160ms] motion-safe:ease-[var(--ease-editorial)]',
+          open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0',
+        )}
+      >
+        <CollapseMotion open={open} triggerRef={trigger} className="min-h-0 !h-auto !opacity-100">
+          {children}
+        </CollapseMotion>
+      </div>
+    </div>
+  );
+}
+
+export function ReviewActions({ host, title, summary, busy, disabled, onEdit, onConfirm, advance }: {
+  host: HTMLElement;
+  title: string;
+  summary: string;
+  busy: boolean;
+  disabled: boolean;
+  onEdit: () => void;
+  onConfirm: () => void;
+  advance: boolean;
+}) {
+  return createPortal(
+    <div
+      className="flex h-16 items-center gap-2 border-t border-[var(--border-default)] bg-white px-4"
+      onClick={(event) => event.stopPropagation()}
+    >
+      <span className="min-w-0 flex-1 truncate text-xs font-medium tabular-nums" title={summary}>
+        {title} · {summary}
+      </span>
+      <Button variant="secondary" disabled={busy} onClick={onEdit} className="max-sm:min-h-10">改分</Button>
+      <Button
+        variant="primary"
+        className="shrink-0 whitespace-nowrap max-sm:min-h-10"
+        disabled={disabled}
+        onClick={onConfirm}
+      >
+        {advance ? '确认本题并下一待核' : '确认本题'}
+      </Button>
+    </div>,
+    host,
+  );
+}
+
 export function CompactPartResultsBar({
   partResults,
 }: {
@@ -266,6 +576,7 @@ export function CompactPartResultsBar({
       <button
         ref={triggerRef}
         type="button"
+        data-slot="part-score-toggle"
         aria-expanded={expanded}
         aria-label={`分小问判分明细（共 ${partResults.length} 问）`}
         onClick={() => setExpanded((v) => !v)}
@@ -276,10 +587,10 @@ export function CompactPartResultsBar({
             const pMeta = getVerdictMeta(pr.verdict);
             const toneClass =
               pMeta.tone === 'correct'
-                ? 'border-[var(--verdict-correct)]/35 bg-[var(--verdict-correct-tint)]/75 text-[var(--verdict-correct)]'
+                ? 'border-[var(--verdict-correct)]/35 bg-[var(--bg-subtle)] text-[var(--verdict-correct)]'
                 : pMeta.tone === 'wrong'
-                  ? 'border-[var(--verdict-wrong)]/35 bg-[var(--verdict-wrong-tint)]/75 text-[var(--verdict-wrong)]'
-                  : 'border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/85 text-[var(--verdict-review)]';
+                  ? 'border-[var(--verdict-wrong)]/35 bg-[var(--bg-subtle)] text-[var(--verdict-wrong)]'
+                  : 'border-[var(--verdict-review-border)] bg-[var(--bg-subtle)] text-[var(--verdict-review)]';
             return (
               <span
                 key={pr.partId ?? `${pr.partNo}-${idx}`}
@@ -342,6 +653,12 @@ export function CompactPartResultsBar({
                     <MathText text={pr.studentAnswerLatex} />
                   </div>
                 )}
+                {pr.stepScores?.map((step, index) => (
+                  <div key={step.stepId ?? index} className="flex items-baseline justify-between gap-2 tabular-nums">
+                    <MathText text={step.step} />
+                    <span className="shrink-0">{scoreLabel(step)}</span>
+                  </div>
+                ))}
                 {pr.comment && (
                   <div className="text-[11.5px] leading-snug text-[var(--ink-muted)]">
                     <MathText text={sanitizeGradingDisplayText(pr.comment)} />
