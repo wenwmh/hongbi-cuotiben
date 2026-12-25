@@ -216,6 +216,11 @@ export function normalizeDisplayChoiceOptions(params: {
     return { options: [], layout: 'none' };
   }
 
+  // 旧题可能带有纯文字选项的列表设置。四幅独立选图至少并排两列。
+  if (optionLayout === 'list' && normalized.length === 4 &&
+      normalized.every((option) => option.figureSvg?.trim() || option.figureImageKey?.trim())) {
+    return { options: normalized, layout: 'grid-2' };
+  }
   if (optionLayout === 'inline-4' || optionLayout === 'grid-2' || optionLayout === 'list') {
     return { options: normalized, layout: optionLayout };
   }

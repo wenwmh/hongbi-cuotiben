@@ -90,6 +90,13 @@
   --shadow-sheet: -18px 0 48px -24px rgba(17, 22, 31, 0.32);
 }
 
+/* 教师诊断、讲评、审卷和题库用文字及边线标示判定，标签底色沿用冷瓷纸面。 */
+.teacher-assessment {
+  --verdict-correct-tint: var(--bg-subtle);
+  --verdict-wrong-tint: var(--bg-subtle);
+  --verdict-review-tint: var(--bg-subtle);
+}
+
 @media (min-width: 768px) {
   :root {
     --type-display-size: 30px;

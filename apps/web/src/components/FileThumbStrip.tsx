@@ -89,6 +89,7 @@ export function FileThumbStrip({
   const silentSorting = sortState === 'auto';
   const [hints, setHints] = useState<Map<File, PageHint>>(() => new Map());
   const [sortNote, setSortNote] = useState<string | null>(null);
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [highlightKey, setHighlightKey] = useState<string | null>(null);
   const undoOrderRef = useRef<File[] | null>(null);
   const [canUndo, setCanUndo] = useState(false);
@@ -316,7 +317,7 @@ export function FileThumbStrip({
   useLayoutEffect(() => {
     const failed = awaitingSubmit && sortState === 'failed' && activeSig === fileSetSig;
     onSortFailedChange?.(failed);
-    if (failed && !batchScanning) {
+    if (failed && !batchScanning && !document.activeElement?.closest('[data-thumb-preview]')) {
       retryButton.current?.focus({ preventScroll: true });
       retryButton.current?.closest('[data-slot="thumb-sort-status"]')?.scrollIntoView({ block: 'center' });
     }
@@ -630,7 +631,8 @@ export function FileThumbStrip({
             const mime = resolveAllowedMime(file);
             const hint = hints.get(file);
             const k = fileKey(file);
-            const highlighted = highlightKey === k;
+            const previewing = previewKey === k;
+            const highlighted = highlightKey === k || previewing;
             const scannable = canScan && isScannableRasterImage(file);
             const isScanned = scannedOriginals.has(file);
             return (
@@ -648,19 +650,29 @@ export function FileThumbStrip({
               >
                 <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden bg-[var(--bg-subtle)]">
                   {url ? (
-                    <img
-                      src={url}
-                      alt={`第 ${idx + 1} 页`}
-                      onError={() =>
-                        setFailedPreviewFiles((prev) => {
-                          if (prev.has(file)) return prev;
-                          const next = new Set(prev);
-                          next.add(file);
-                          return next;
-                        })
-                      }
-                      className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-150 motion-safe:group-hover:scale-[1.02]"
-                    />
+                    <button
+                      type="button"
+                      data-thumb-preview
+                      aria-pressed={previewing}
+                      aria-label={`查看第 ${idx + 1} 页全图`}
+                      onClick={() => setPreviewKey(previewing ? null : k)}
+                      className="h-full w-full cursor-pointer focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]"
+                    >
+                      <img
+                        src={url}
+                        alt={`第 ${idx + 1} 页`}
+                        decoding="async"
+                        onError={() =>
+                          setFailedPreviewFiles((prev) => {
+                            if (prev.has(file)) return prev;
+                            const next = new Set(prev);
+                            next.add(file);
+                            return next;
+                          })
+                        }
+                        className={previewing ? 'h-full w-full object-contain' : 'h-full w-full object-cover'}
+                      />
+                    </button>
                   ) : (
                     <div className="flex w-full min-w-0 flex-col items-center gap-1 px-2 text-center text-[10px] text-[var(--ink-muted)]">
                       <FileText className="h-6 w-6 text-[var(--brand)]" />
@@ -676,7 +688,7 @@ export function FileThumbStrip({
                       </span>
                     </div>
                   )}
-                  <div className="absolute left-1.5 top-1.5 flex items-center gap-1">
+                  <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1">
                     <span className="rounded-[3px] bg-black/75 px-1.5 py-0.5 font-mono-data text-[10px] font-medium text-white">
                       P{idx + 1}
                     </span>
@@ -697,7 +709,7 @@ export function FileThumbStrip({
                         tone="dark"
                         disabled={batchScanning}
                         onClick={() => setScanModalTarget(file)}
-                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full border border-white/25 bg-black/75 hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
                         <ScanLine className="h-3.5 w-3.5" />
                       </IconButton>
@@ -709,7 +721,7 @@ export function FileThumbStrip({
                         tone="dark"
                         disabled={batchScanning}
                         onClick={() => onDetachPage(idx)}
-                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full border border-white/25 bg-black/75 hover:bg-[var(--verdict-info)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--verdict-info)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
                         <Scissors className="h-3.5 w-3.5" />
                       </IconButton>
@@ -721,15 +733,15 @@ export function FileThumbStrip({
                         tone="dark"
                         disabled={batchScanning && !onUpdateFiles}
                         onClick={() => onRemove(idx)}
-                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-full border border-white/25 bg-black/75 hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
                         <X className="h-3.5 w-3.5" />
                       </IconButton>
                     )}
                   </div>
-                  {hint && (hint.pageLabel || hint.questionRange) && (
+                  {!previewing && hint && (hint.pageLabel || hint.questionRange) && (
                     <div
-                      className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/55 to-transparent px-1.5 pb-1 pt-3 text-[10px] leading-tight text-white"
+                      className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/55 to-transparent px-1.5 pb-1 pt-3 text-[10px] leading-tight text-white"
                       title={hint.reason}
                     >
                       <p className="truncate font-medium">

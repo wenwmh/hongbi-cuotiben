@@ -3,7 +3,6 @@ import { newRequestId } from '@/lib/requestId';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { BatchFeedSummary } from '@/lib/api';
 import {
   ArrowRight,
   CalendarClock,
@@ -11,7 +10,6 @@ import {
   ChevronRight,
   ClipboardCheck,
   Paperclip,
-  Plus,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -33,11 +31,11 @@ import {
 } from '@/lib/prompts';
 import { formatDateTime } from '@/lib/format';
 import {
-  extractClipboardImageFiles,
   fileToBase64,
   isDocxFile,
   mergeReorderedItems,
   UPLOAD_LIMIT_HINT,
+  validateFileGroup,
   validateIncomingFiles,
 } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
@@ -49,7 +47,6 @@ import { ListSyncError } from '@/components/ListSyncError';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import {
   Button,
-  buttonVariants,
   DialogActionBar,
   EmptyState,
   Field,
@@ -66,6 +63,8 @@ import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { parseEnumParam, parseIdParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
+import { TeacherTaskActionBar, ClassAnswerDialog } from './TeacherTaskActionBar';
+import { TeacherAttentionSummary, useAssessmentRows, type UnifiedAssessmentRow } from './TeacherAttentionSummary';
 import { BatchBulkBar, BatchDeleteDialog } from './BatchBulkBar';
 import { useBatchManagement, type BatchManageRow } from './useBatchManagement';
 
@@ -77,16 +76,6 @@ const MODE_FILTERS: readonly ModeFilter[] = ['all', 'assignment', 'upload', 'fre
 const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'running', 'review', 'done', 'failed'];
 const MAX_ASSIGNMENT_ATTACHMENTS = 20;
 
-interface UnifiedAssessmentRow {
-  batchId: string;
-  title: string;
-  classId: string | null;
-  paperId: string | null;
-  createdAt: string;
-  batch: BatchFeedSummary | null;
-  assignment: AssignmentSummaryView | null;
-}
-
 /** 兜底清洗历史异常空标题或纯标点标题（如孤立逗号 `,`），避免列表裸露残缺字符 */
 export function formatAssessmentDisplayTitle(rawTitle: string | null | undefined, createdAt: string): string {
   const trimmed = (rawTitle ?? '').trim();
@@ -95,124 +84,6 @@ export function formatAssessmentDisplayTitle(rawTitle: string | null | undefined
     return `未命名批改 · ${formatDateTime(createdAt)}`;
   }
   return trimmed;
-}
-
-interface RowAttentionMeta {
-  needsAttention: boolean;
-  tone: 'danger' | 'brand' | 'none';
-  actionLabel: string | null;
-  reviewTopics: number;
-  reviewPapers: number;
-  runningCount: number;
-  failedCount: number;
-  ungradedCount: number;
-  returnableCount: number;
-}
-
-function resolveRowAttention(row: UnifiedAssessmentRow): RowAttentionMeta {
-  const bc = row.batch?.counts;
-  const ac = row.assignment?.counts;
-  const runningCount = Math.max(bc?.running ?? 0, ac?.gradingCount ?? 0);
-  const reviewTopics = bc?.needsReview ?? 0;
-  const reviewPapers = ac?.needsReviewCount ?? 0;
-  const failedCount = bc?.failed ?? 0;
-  const ungradedCount = ac
-    ? Math.max(0, ac.submittedCount - ac.gradedCount - ac.gradingCount)
-    : 0;
-  const returnableCount =
-    ac && reviewTopics === 0 && reviewPapers === 0 && runningCount === 0
-      ? Math.max(0, ac.gradedCount - ac.returnedCount)
-      : 0;
-
-  if (reviewTopics > 0) {
-    return {
-      needsAttention: true,
-      tone: 'danger',
-      actionLabel: `${reviewTopics} 题待裁定`,
-      reviewTopics,
-      reviewPapers,
-      runningCount,
-      failedCount,
-      ungradedCount,
-      returnableCount,
-    };
-  }
-  if (reviewPapers > 0) {
-    return {
-      needsAttention: true,
-      tone: 'danger',
-      actionLabel: `${reviewPapers} 份待裁定`,
-      reviewTopics,
-      reviewPapers,
-      runningCount,
-      failedCount,
-      ungradedCount,
-      returnableCount,
-    };
-  }
-  if (failedCount > 0) {
-    return {
-      needsAttention: true,
-      tone: 'danger',
-      actionLabel: `失败 ${failedCount}`,
-      reviewTopics,
-      reviewPapers,
-      runningCount,
-      failedCount,
-      ungradedCount,
-      returnableCount,
-    };
-  }
-  if (runningCount > 0) {
-    return {
-      needsAttention: true,
-      tone: 'brand',
-      actionLabel: `批改中 ${runningCount}`,
-      reviewTopics,
-      reviewPapers,
-      runningCount,
-      failedCount,
-      ungradedCount,
-      returnableCount,
-    };
-  }
-  if (ungradedCount > 0) {
-    return {
-      needsAttention: true,
-      tone: 'brand',
-      actionLabel: `${ungradedCount} 份待送批`,
-      reviewTopics,
-      reviewPapers,
-      runningCount,
-      failedCount,
-      ungradedCount,
-      returnableCount,
-    };
-  }
-  if (returnableCount > 0) {
-    return {
-      needsAttention: true,
-      tone: 'brand',
-      actionLabel: '去发还',
-      reviewTopics,
-      reviewPapers,
-      runningCount,
-      failedCount,
-      ungradedCount,
-      returnableCount,
-    };
-  }
-  return {
-    needsAttention: false,
-    tone: 'none',
-    actionLabel: null,
-    reviewTopics,
-    reviewPapers,
-    runningCount,
-    failedCount,
-    ungradedCount,
-    returnableCount,
-  };
 }
 
 export function BatchesPage() {
@@ -295,8 +166,8 @@ export function BatchesPage() {
   const [asgnFormError, setAsgnFormError] = useState<string>();
 
   // 1 步快速整卷直批状态
-  const [quickDragOver, setQuickDragOver] = useState(false);
-  const quickDragDepthRef = useRef(0);
+  const [taskCreate, setTaskCreate] = useState(false);
+  const [classUpload, setClassUpload] = useState<{ batchId: string; classId: string } | null>(null);
   const [quickFiles, setQuickFiles] = useState<File[]>([]);
   const [waitingForOrder, setWaitingForOrder] = useState(false);
   const [orderFailed, setOrderFailed] = useState(false);
@@ -503,6 +374,7 @@ export function BatchesPage() {
 
   // 打开新建弹窗辅助函数
   const openCreateModal = (initialMode?: CreateMode, presetClassId?: string) => {
+    setTaskCreate(Boolean(initialMode));
     const resolvedMode = initialMode ?? (modeFilter === 'assignment' ? 'assignment' : 'upload');
     const defaultCls = presetClassId ?? filterClassId ?? '';
     setCreateMode(resolvedMode);
@@ -523,23 +395,29 @@ export function BatchesPage() {
     setCreateOpen(true);
   };
 
-  // 支持从班级页点击「+ 给本班布置作业」（/batches?create=assignment&classId=xxx）直达
+  // 班级页、题库与二次练习共用入口。一次消费创建意图与卷号，避免卷名迟到时重开弹窗。
   const urlCreateParam = searchParams.get('create');
+  const urlPaperId = parseIdParam(searchParams.get('paperId'));
   useEffect(() => {
-    if (!urlCreateParam) return;
+    if (!urlCreateParam && !urlPaperId) return;
     const requestedMode: CreateMode = urlCreateParam === 'assignment' ? 'assignment' : 'upload';
-    const targetCls = parseIdParam(searchParams.get('classId')) ?? '';
+    if (urlPaperId && requestedMode === 'upload') {
+      const hit = usablePapers.find((paper) => paper.id === urlPaperId);
+      // 题库刚组出的新卷可能尚未出现在旧缓存中，等重拉结束后再消费深链。
+      if (!papersQuery.isSuccess || (papersQuery.isFetching && !hit)) return;
+      setPaperId(urlPaperId);
+      if (hit) setTitle((current) => current || `${hit.title} · 阅卷`);
+    }
+
+    setTaskCreate(false);
     setCreateMode(requestedMode);
     setCreateAdvancedOpen(false);
-    setClassId(targetCls);
-    if (targetCls) {
-      setAsgnClassId(targetCls);
-    } else if (assignmentClasses[0]?.id) {
-      setAsgnClassId(assignmentClasses[0].id);
-    }
+    setClassId(filterClassId);
+    setAsgnClassId(filterClassId || assignmentClasses[0]?.id || '');
+    if (urlPaperId) setAsgnPaperId(urlPaperId);
     setCreateOpen(true);
-    patchSearchParams(setSearchParams, { create: null });
-  }, [urlCreateParam, searchParams, assignmentClasses, setSearchParams]);
+    patchSearchParams(setSearchParams, { create: null, paperId: null });
+  }, [urlCreateParam, urlPaperId, filterClassId, assignmentClasses, papersQuery.isSuccess, papersQuery.isFetching, usablePapers, setSearchParams]);
 
   // 班级列表异步到达后，若在线作业班级尚未预填则自动选中首个班级
   useEffect(() => {
@@ -551,7 +429,7 @@ export function BatchesPage() {
   // 切换在线作业目标班级后，若原先选中的试卷或私有模型/模板不属于该班级任课教师则自动重置
   useEffect(() => {
     if (!selectedAsgnClass) return;
-    if (asgnPaperId && papersQuery.isSuccess && !asgnPapers.some((p) => p.id === asgnPaperId)) {
+    if (asgnPaperId && papersQuery.isSuccess && !papersQuery.isFetching && !asgnPapers.some((p) => p.id === asgnPaperId)) {
       setAsgnPaperId('');
     }
     if (providerId && providersQuery.isSuccess && createMode === 'assignment' && !asgnProviders.some((p) => p.id === providerId)) {
@@ -571,6 +449,7 @@ export function BatchesPage() {
     selectedAsgnClass,
     asgnPaperId,
     papersQuery.isSuccess,
+    papersQuery.isFetching,
     asgnPapers,
     providerId,
     providersQuery.isSuccess,
@@ -582,19 +461,6 @@ export function BatchesPage() {
     assigningForAnotherTeacher,
     asgnPromptTemplateOverride,
   ]);
-
-  // 支持从试卷详情页点击“用此卷发起阅卷”（/batches?paperId=xxx）直接弹出预填
-  const urlPaperId = searchParams.get('paperId');
-  useEffect(() => {
-    if (!urlPaperId || !papersQuery.isSuccess) return;
-    const hit = usablePapers.find((p) => p.id === urlPaperId);
-    setPaperId(urlPaperId);
-    setAsgnPaperId(urlPaperId);
-    if (hit && !title) setTitle(`${hit.title} · 阅卷`);
-    setCreateMode('upload');
-    setCreateOpen(true);
-    patchSearchParams(setSearchParams, { paperId: null });
-  }, [urlPaperId, papersQuery.isSuccess, usablePapers, title, setSearchParams]);
 
   const classMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -611,9 +477,9 @@ export function BatchesPage() {
     return map;
   }, [batchesQuery.data, papersQuery.data]);
 
-  const openQuickFiles = (raw: FileList | File[], append = quickOpen) => {
+  const openQuickFiles = (raw: File[], append = quickOpen) => {
     if (quickGradePendingRef.current) return 0;
-    const { valid, error } = validateIncomingFiles(Array.from(raw), append ? quickFiles : []);
+    const { valid, error } = validateIncomingFiles(raw, append ? quickFiles : []);
     if (error) push(error, 'error');
     if (!valid.length) return 0;
     if (append) {
@@ -636,20 +502,13 @@ export function BatchesPage() {
     return valid.length;
   };
 
-  // 支持直接 Ctrl/⌘+V 粘贴截图作为整卷直批试卷页
-  useEffect(() => {
-    const onPaste = (e: ClipboardEvent) => {
-      if (createOpen || quickGradePendingRef.current) return;
-      const imgs = extractClipboardImageFiles(e.clipboardData);
-      if (!imgs.length) return;
-      e.preventDefault();
-      const accepted = openQuickFiles(imgs, quickOpen);
-      if (accepted) push(`已从剪贴板${quickOpen ? '追加' : '读取'} ${accepted} 页截图`, 'success');
-    };
-    window.addEventListener('paste', onPaste);
-    return () => window.removeEventListener('paste', onPaste);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [createOpen, quickOpen]);
+  const openClassFiles = (files: File[]) => {
+    if (quickGradePendingRef.current || createBatchPendingRef.current) return;
+    setWaitingForOrder(false);
+    setQuickOpen(false);
+    setQuickFiles(files);
+    openCreateModal('upload', quickOpen && taskCreate ? classId : filterClassId);
+  };
 
   const quickGradeMutation = useMutation({
     mutationFn: async (quickFiles: File[]) => {
@@ -942,7 +801,11 @@ export function BatchesPage() {
       setCreateAdvancedOpen(false);
       createRequestId.current = newRequestId();
       push(`已创建阅卷任务「${created.title}」`, 'success');
-      navigate(`/batches/${created.id}`);
+      if (quickFiles.length > 0) {
+        setClassUpload({ batchId: created.id, classId: created.classId ?? classId });
+      } else {
+        navigate(`/batches/${created.id}`);
+      }
     },
     onError: (err) => {
       if (err instanceof StaleSessionError) return;
@@ -1038,6 +901,8 @@ export function BatchesPage() {
   const closeCreateDialog = () => {
     if (createBatchPendingRef.current || asgnSubmitLock.lockedRef.current || isCreateSubmitting) return;
     setCreateOpen(false);
+    setQuickFiles([]);
+    setTaskCreate(false);
     setCreateAdvancedOpen(false);
     resetCreateOverrides();
     setCreateTitleError(undefined);
@@ -1052,6 +917,7 @@ export function BatchesPage() {
   const closeQuickDialog = () => {
     if (quickGradePendingRef.current) return;
     setWaitingForOrder(false);
+    setTaskCreate(false);
     setQuickOpen(false);
     setQuickFiles([]);
     setQuickInstructions('');
@@ -1080,9 +946,11 @@ export function BatchesPage() {
     if (asgnFileInputRef.current) asgnFileInputRef.current.value = '';
   };
 
+  const assignmentReady = classesQuery.isSuccess && (!asgnPaperId || asgnPapers.some((paper) => paper.id === asgnPaperId));
+
   const handleSubmitAssignment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (asgnSubmitLock.lockedRef.current || !classesQuery.isSuccess) return;
+    if (asgnSubmitLock.lockedRef.current || !assignmentReady) return;
 
     if (!selectedAsgnClass) {
       setAsgnClassError('请选择要发布作业的目标班级');
@@ -1248,20 +1116,12 @@ export function BatchesPage() {
   const searchMetadataFailed = Boolean(search) && (classesQuery.isError || papersQuery.isError);
   const resultsComplete = listSourcesComplete && !searchMetadataPending && !searchMetadataFailed;
 
-  const { attentionRows, recentRows } = useMemo(() => {
-    const attention: Array<{ row: UnifiedAssessmentRow; meta: RowAttentionMeta }> = [];
-    const recent: Array<{ row: UnifiedAssessmentRow; meta: RowAttentionMeta }> = [];
-    for (const row of filtered) {
-      const meta = resolveRowAttention(row);
-      if (meta.needsAttention) attention.push({ row, meta });
-      else recent.push({ row, meta });
-    }
-    return { attentionRows: attention, recentRows: recent };
-  }, [filtered]);
+  const items = useAssessmentRows(filtered);
+  const attentionRows = items.filter(({ meta }) => meta.needsAttention);
+  const recentRows = items.filter(({ meta }) => !meta.needsAttention);
 
   const manageRows = useMemo<BatchManageRow[]>(() => {
-    return filtered.map((row) => {
-      const meta = resolveRowAttention(row);
+    return items.map(({ row, meta }) => {
       const bc = row.batch?.counts;
       const ac = row.assignment?.counts;
       return {
@@ -1281,7 +1141,7 @@ export function BatchesPage() {
         returnedCount: ac?.returnedCount ?? 0,
       };
     });
-  }, [filtered, classMap, paperMap]);
+  }, [items, classMap, paperMap]);
 
   const manageRowById = useMemo(
     () => new Map(manageRows.map((item) => [item.batchId, item])),
@@ -1299,23 +1159,16 @@ export function BatchesPage() {
     if (!previous || previous.isConnected || document.activeElement !== document.body) return;
     focusedLink.current = null;
     document.getElementById(previous.id)?.focus();
-  }, [attentionRows, recentRows]);
+  }, [items]);
 
-  const renderLedgerRow = (row: UnifiedAssessmentRow, meta: RowAttentionMeta) => {
+  const renderLedgerRow = ({ row, meta }: (typeof items)[number]) => {
     const displayTitle = formatAssessmentDisplayTitle(row.title, row.createdAt);
     const clsName =
       (row.classId ? classMap.get(row.classId) : null) ?? row.assignment?.className ?? null;
     const pName = row.paperId ? paperMap.get(row.paperId) : null;
     const bc = row.batch?.counts;
     const ac = row.assignment?.counts;
-    const { runningCount, reviewTopics, reviewPapers, failedCount, returnableCount, ungradedCount } = meta;
-
-    const totalForProgress = bc ? Math.max(1, bc.total) : Math.max(1, ac?.submittedCount ?? 1);
-    const doneForProgress = bc ? bc.done : (ac?.gradedCount ?? 0);
-    const runningPercent =
-      runningCount > 0
-        ? Math.min(95, Math.max(12, Math.round((doneForProgress / totalForProgress) * 100)))
-        : 100;
+    const { reviewTopics, reviewPapers, failedCount, returnableCount, ungradedCount } = meta;
 
     const isDuePast =
       Boolean(row.assignment?.dueAt) &&
@@ -1332,8 +1185,8 @@ export function BatchesPage() {
         data-attention={meta.needsAttention ? 'true' : 'false'}
         className={cn(
           'group relative px-4 py-4 sm:px-5 transition-colors hover:bg-[var(--bg-subtle)]/80 focus-within:bg-[var(--bg-subtle)]/80 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]',
-          meta.tone === 'danger' && 'shadow-[inset_3px_0_0_var(--verdict-wrong)]',
-          meta.tone === 'brand' && 'shadow-[inset_3px_0_0_var(--brand)]',
+          (meta.review || failedCount > 0) && 'shadow-[inset_3px_0_0_var(--verdict-wrong)]',
+          meta.needsAttention && !meta.review && !failedCount && 'shadow-[inset_3px_0_0_var(--brand)]',
           isChecked && 'bg-[var(--brand-tint)]/45',
           isDeleting && 'opacity-60',
         )}
@@ -1440,35 +1293,29 @@ export function BatchesPage() {
           {/* 右侧：核心行动标签 + 等宽数字锚点 + 单条删除入口 */}
           <div className="flex min-h-[24px] shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 sm:justify-end">
             {reviewTopics > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
+              <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
                 {reviewTopics} 题待裁定 →
               </span>
             ) : reviewPapers > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
+              <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
                 {reviewPapers} 份待裁定 →
               </span>
             ) : null}
 
             {failedCount > 0 && (
-              <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
+              <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
                 失败 {failedCount}
               </span>
             )}
 
-            {runningCount > 0 && (
-              <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-info-border)] bg-[var(--verdict-info-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-info)]">
-                批改中 {runningCount}
-              </span>
-            )}
-
-            {reviewTopics === 0 && reviewPapers === 0 && failedCount === 0 && runningCount === 0 && ungradedCount > 0 && (
+            {ungradedCount > 0 && (
               <span className="inline-flex items-center rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--brand-ink)]">
                 {ungradedCount} 份待送批
               </span>
             )}
 
             {batchesQuery.isSuccess && returnableCount > 0 && (
-              <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] px-2 py-0.5 text-[13px] font-semibold text-[var(--verdict-correct)]">
+              <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-correct-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[13px] font-semibold text-[var(--verdict-correct)]">
                 去发还
               </span>
             )}
@@ -1524,7 +1371,7 @@ export function BatchesPage() {
                     event.stopPropagation();
                     batchManagement.prepare([manageRow], event.currentTarget);
                   }}
-                  className="inline-flex h-8 w-8 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  className="inline-flex h-8 w-8 max-sm:min-h-[40px] max-sm:min-w-[40px] items-center justify-center rounded-[4px] text-[var(--ink-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -1534,27 +1381,6 @@ export function BatchesPage() {
             <ArrowRight className="h-4 w-4 text-[var(--ink-muted)] transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-[var(--brand)]" />
           </div>
         </div>
-
-        {runningCount > 0 && (
-          <div data-slot="batch-running-progress" className="mt-2.5 flex items-center gap-3">
-            <div
-              role="progressbar"
-              aria-label={`${displayTitle} 批改进度`}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={runningPercent}
-              className="h-[2px] flex-1 overflow-hidden bg-[var(--border-default)]"
-            >
-              <div
-                className="hb-progress-shimmer h-full bg-[var(--brand)] transition-[width] duration-300 ease-[var(--ease-editorial)]"
-                style={{ width: `${runningPercent}%` }}
-              />
-            </div>
-            <span className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-              {runningPercent}%
-            </span>
-          </div>
-        )}
       </article>
     );
   };
@@ -1718,54 +1544,26 @@ export function BatchesPage() {
   );
 
   return (
-    <div
-      className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]"
-      onDragEnter={(e) => {
-        if (!e.dataTransfer?.types?.includes('Files')) return;
-        e.preventDefault();
-        quickDragDepthRef.current += 1;
-        setQuickDragOver(true);
-      }}
-      onDragOver={(e) => {
-        if (!e.dataTransfer?.types?.includes('Files')) return;
-        e.preventDefault();
-      }}
-      onDragLeave={(e) => {
-        if (!e.dataTransfer?.types?.includes('Files')) return;
-        quickDragDepthRef.current = Math.max(0, quickDragDepthRef.current - 1);
-        if (quickDragDepthRef.current === 0) setQuickDragOver(false);
-      }}
-      onDrop={(e) => {
-        if (!e.dataTransfer?.files?.length) return;
-        e.preventDefault();
-        quickDragDepthRef.current = 0;
-        setQuickDragOver(false);
-        openQuickFiles(e.dataTransfer.files);
-      }}
-    >
-      {/* 统一 max-w-[1120px] 居中案头轴线：页头 + 筛选搜索 + 紧凑快批槽 + 分组任务流刀切对齐 */}
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <div className="flex-1 overflow-y-auto">
         <div
           data-slot="batches-centered-desk"
-          className="mx-auto w-full max-w-[1120px] space-y-5 px-4 py-6 sm:px-6 sm:py-8"
+          className={cn(
+            'mx-auto w-full max-w-[1120px] space-y-5 px-4 py-6 sm:px-6 sm:py-8',
+            batchManagement.selected.length > 0 && 'pb-32 sm:pb-24',
+          )}
         >
-          {/* 1. 一级页面主标与主行动 */}
-          <header className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <h1 className="font-serif text-[22px] sm:text-[24px] font-semibold tracking-tight text-[var(--ink-primary)]">
-                作业与阅卷
-              </h1>
-              <p className="mt-1 text-[13.5px] sm:text-[14px] text-[var(--ink-secondary)]">
-                拖入答卷即刻整卷直批，或发布班级在线作业统一收卷、裁定与发还
-              </p>
-            </div>
-            <Button variant="primary" className="max-sm:min-h-[40px]" onClick={() => openCreateModal()}>
-              <Plus className="h-4 w-4" />
-              新建作业 / 阅卷
-            </Button>
-          </header>
+          <TeacherTaskActionBar
+            quickOpen={quickOpen}
+            busy={createOpen || Boolean(classUpload) || Boolean(batchManagement.confirmTargets)}
+            onSingle={openQuickFiles}
+            onClass={openClassFiles}
+            onAssignment={() => openCreateModal('assignment')}
+            onCreate={() => openCreateModal()}
+          />
+          <TeacherAttentionSummary items={items} complete={resultsComplete} />
 
-          {/* 2. 筛选与搜索栏（与下方列表完全同宽对齐） */}
+          {/* 筛选与搜索 */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] pb-4">
             <div className="flex flex-wrap items-center gap-2">
               <SegmentedControl
@@ -1836,7 +1634,7 @@ export function BatchesPage() {
           {showSetupBanner && (
             <div
               data-slot="empty-engine-banner"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-4 py-3 text-[13px] text-[var(--verdict-review)]"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[13px] text-[var(--verdict-review)]"
             >
               <div className="flex min-w-0 items-center gap-2.5">
                 <Sparkles className="h-4 w-4 shrink-0" />
@@ -1850,7 +1648,7 @@ export function BatchesPage() {
                 {me?.role === 'admin' && (
                   <Button
                     size="sm"
-                    variant="brand"
+                    variant="secondary"
                     className="max-sm:min-h-[40px]"
                     onClick={() => navigate('/admin/engines')}
                   >
@@ -1869,60 +1667,7 @@ export function BatchesPage() {
             </div>
           )}
 
-          {/* 3. 紧凑利落的一行式内嵌快批投递槽（与列表同宽，拖入全页响应高亮） */}
-          <div
-            data-slot="quick-grade-dropbar"
-            className={cn(
-              'flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-dashed px-4 py-2.5 transition-colors duration-150',
-              quickDragOver
-                ? 'border-[var(--brand)] bg-[var(--brand-tint)] ring-2 ring-[var(--brand)]/20'
-                : 'border-[var(--border-strong)] bg-[var(--bg-surface)]',
-            )}
-          >
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] bg-[var(--brand-tint)] text-[var(--brand)]">
-                <Upload className="h-3.5 w-3.5" />
-              </div>
-              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                <span className="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                  {quickDragOver
-                    ? '松开以添加整卷文件'
-                    : '快速整卷直批 · 拖入答卷图片 / PDF 即刻整卷直批'}
-                </span>
-                <span className="text-[12px] text-[var(--ink-muted)]">
-                  支持 Ctrl/⌘+V 贴图，多页自动理顺页序
-                </span>
-              </div>
-            </div>
-
-            <div className="relative inline-flex shrink-0">
-              <input
-                type="file"
-                multiple
-                aria-label="选择整套试卷文件"
-                accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
-                className="peer absolute inset-0 z-10 size-full cursor-pointer opacity-0"
-                onChange={(e) => {
-                  if (e.currentTarget.files?.length) openQuickFiles(e.currentTarget.files);
-                  e.currentTarget.value = '';
-                }}
-              />
-              <span
-                aria-hidden="true"
-                className={buttonVariants({
-                  variant: 'secondary',
-                  size: 'sm',
-                  className:
-                    'max-sm:min-h-[40px] peer-hover:border-[var(--border-strong)] peer-hover:bg-[var(--bg-subtle)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--brand)]/75',
-                })}
-              >
-                <Upload aria-hidden="true" className="h-3.5 w-3.5" />
-                选择整套试卷文件
-              </span>
-            </div>
-          </div>
-
-          {/* 4. 批量管理与进度栏 + 主次分明分组任务流 */}
+          {/* 批量管理与分组任务流 */}
           {(filtered.length > 0 || batchManagement.jobs.length > 0) && (
             <BatchBulkBar management={batchManagement} totalVisible={filtered.length} />
           )}
@@ -1975,13 +1720,7 @@ export function BatchesPage() {
               <EmptyState
                 icon={<ClipboardCheck className="h-6 w-6" />}
                 title="还没有作业或阅卷记录"
-                description="可直接拖入答卷至上方整卷直批，或点击右上角新建教师传卷批改 / 班级在线作业。"
-                action={
-                  <Button variant="primary" onClick={() => openCreateModal()}>
-                    <Plus className="h-4 w-4" />
-                    新建作业 / 阅卷
-                  </Button>
-                }
+                description="拖入答卷图片或 PDF 开始批改，也可以给班级布置作业。"
               />
             )
           ) : (
@@ -1996,12 +1735,9 @@ export function BatchesPage() {
                     <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-secondary)]">
                       待处理{resultsComplete ? `（${attentionRows.length}）` : ''}
                     </h2>
-                    <span className="text-[12px] text-[var(--ink-muted)]">
-                      优先展示待裁定、批改中、待送批与可发还任务
-                    </span>
                   </div>
                   <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
-                    {attentionRows.map(({ row, meta }) => renderLedgerRow(row, meta))}
+                    {attentionRows.map(renderLedgerRow)}
                   </div>
                 </section>
               )}
@@ -2016,7 +1752,7 @@ export function BatchesPage() {
                     </div>
                   )}
                   <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
-                    {recentRows.map(({ row, meta }) => renderLedgerRow(row, meta))}
+                    {recentRows.map(renderLedgerRow)}
                   </div>
                 </section>
               )}
@@ -2048,7 +1784,7 @@ export function BatchesPage() {
           if (open) setCreateOpen(true);
           else closeCreateDialog();
         }}
-        title="新建作业 / 阅卷"
+        title={taskCreate ? (createMode === 'upload' ? '批全班答卷' : '布置作业') : '新建作业 / 阅卷'}
         description={
           createMode === 'upload'
             ? '由老师上传整叠扫描件或答卷照片，AI 自动完成逐题批改与全班学情诊断。'
@@ -2080,14 +1816,14 @@ export function BatchesPage() {
                   variant="primary"
                   loading={createBatchMutation.isPending}
                 >
-                  创建并进入阅卷
+                  {quickFiles.length ? '创建并核对答卷' : '创建并进入阅卷'}
                 </Button>
               ) : (
                 <Button
                   type="submit"
                   form="create-assignment-form"
                   variant="brand"
-                  disabled={!classesQuery.isSuccess}
+                  disabled={!assignmentReady}
                   loading={createAssignmentMutation.isPending || asgnSubmitLock.locked}
                 >
                   发布班级作业
@@ -2098,22 +1834,43 @@ export function BatchesPage() {
         }
       >
         <div className="space-y-4">
-          <SegmentedControl<CreateMode>
-            aria-label="选择收卷方式"
-            value={createMode}
-            onValueChange={(next) => {
-              if (isCreateSubmitting) return;
-              setCreateMode(next);
-              setCreateFormError(undefined);
-              setAsgnFormError(undefined);
-            }}
-            size="md"
-            fullWidth
-            options={[
-              { value: 'upload', label: '教师传卷批改' },
-              { value: 'assignment', label: '发布班级在线作业' },
-            ]}
-          />
+          {!taskCreate && (
+            <SegmentedControl<CreateMode>
+              aria-label="选择收卷方式"
+              value={createMode}
+              onValueChange={(next) => {
+                if (isCreateSubmitting) return;
+                setCreateMode(next);
+                setCreateFormError(undefined);
+                setAsgnFormError(undefined);
+              }}
+              size="md"
+              fullWidth
+              options={[
+                { value: 'upload', label: '教师传卷批改' },
+                { value: 'assignment', label: '发布班级在线作业' },
+              ]}
+            />
+          )}
+          {quickFiles.length > 0 && (
+            <div className="space-y-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong>学生答卷 · {quickFiles.length} 个文件，创建后逐份核对</strong>
+                <Button size="sm" disabled={isCreateSubmitting} onClick={() => {
+                  const check = validateFileGroup(quickFiles);
+                  if (!check.ok) {
+                    setCreateFormError(check.error);
+                    return;
+                  }
+                  setCreateOpen(false);
+                  openQuickFiles(quickFiles, false);
+                }}>改为批一份答卷</Button>
+              </div>
+              <p className="max-h-20 overflow-y-auto break-all text-[var(--ink-secondary)]">
+                {quickFiles.map((file) => file.name).join('、')}
+              </p>
+            </div>
+          )}
 
           <ListSyncError query={providersQuery} label="批改模型" />
           <ListSyncError query={papersQuery} label="试卷信息" />
@@ -2154,6 +1911,7 @@ export function BatchesPage() {
                   <Select
                     aria-label="归属班级"
                     value={classId}
+                    disabled={isCreateSubmitting}
                     onValueChange={setClassId}
                     options={[
                       { value: '', label: '自由批改（不绑定班级）' },
@@ -2299,7 +2057,7 @@ export function BatchesPage() {
                   <Skeleton className="h-9 w-full" />
                 </div>
               ) : assignmentClasses.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--verdict-review-border)] bg-[var(--bg-surface)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)]">
                   <span>你还没有创建班级，请先新建班级后再发布在线作业。</span>
                   <Button
                     type="button"
@@ -2537,6 +2295,8 @@ export function BatchesPage() {
         </div>
       </ModalDialog>
 
+      {classUpload && <ClassAnswerDialog {...classUpload} files={quickFiles} />}
+
       {/* 1 步快速整卷直批确认弹窗 */}
       <ModalDialog
         open={quickOpen}
@@ -2545,7 +2305,7 @@ export function BatchesPage() {
           if (open) setQuickOpen(true);
           else closeQuickDialog();
         }}
-        title={`快速整卷直批（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
+        title={`批一份答卷（共 ${quickFiles.length} 个文件合并为 1 份整卷）`}
         description="确认或调整页面顺序后提交，默认沿用教学偏好，可单独调整本次要求。"
         widthClass="max-w-3xl"
         footer={
@@ -2586,6 +2346,10 @@ export function BatchesPage() {
           className="space-y-4"
         >
           <ListSyncError query={providersQuery} label="批改模型" />
+          {!quickCreatedBatchId && !quickCreatePayload.current && (
+            <Button size="sm" onClick={() => openClassFiles(quickFiles)}
+              disabled={quickGradeMutation.isPending || waitingForOrder}>改为批全班答卷</Button>
+          )}
           {quickOpen && quickFiles.length > 0 && (
             <FileThumbStrip
               files={quickFiles}

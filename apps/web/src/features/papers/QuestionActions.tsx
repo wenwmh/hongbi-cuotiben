@@ -4,6 +4,7 @@ import { FileText } from 'lucide-react';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import { formatScore } from '@/lib/format';
+import { FloatingBulkBar } from '@/components/FloatingBulkBar';
 import { Button } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import { BatchProgress, SelectVisible } from './LibraryBatch';
@@ -94,29 +95,27 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
   const incomplete = selected.filter((q) => q.poolStatus === 'incomplete').length;
   const deleting = selected.some((q) => manage.batch.busy(q.id) && manage.batch.byId.get(q.id)?.action === '删除题目');
   return (
-    <div data-slot="pool-assemble-bar" className="sticky top-0 z-20 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-2 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-x-3">
-          <label className="flex min-h-8 max-sm:min-h-[40px] cursor-pointer items-center gap-2 font-medium">
-            <SelectVisible label="全选本页" count={count} total={items.length} toggle={manage.togglePage} />
-            全选本页（{items.length} 题）
-          </label>
-          <span aria-live="polite">已选 {selected.length} 题 · 合计 {formatScore(score)} 分</span>
-          {selected.length > 0 && <button type="button" className="min-h-8 max-sm:min-h-[40px] max-sm:px-1 underline cursor-pointer" onClick={manage.clear}>清空全部</button>}
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          <Button size="sm" variant="secondary" className="px-2 max-sm:min-h-[40px]"
-            disabled={!manage.verifyCount} onClick={(e) => manage.prepare('verify', e.currentTarget)}>
-            批量入库（{manage.verifyCount}）
-          </Button>
-          <Button size="sm" variant="secondary" className="px-2 text-[var(--verdict-wrong)] max-sm:min-h-[40px]"
-            disabled={!manage.deleteCount} onClick={(e) => manage.prepare('delete', e.currentTarget)}>
-            删除（{manage.deleteCount}）
-          </Button>
-          <Button size="sm" variant="brand" className="px-2 max-sm:min-h-[40px]"
-            disabled={selected.length === incomplete || deleting} onClick={assemble}>一键组卷</Button>
-        </div>
-      </div>
+    <div data-slot="pool-assemble-bar" className={cn(
+      'sticky top-0 z-20 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2 text-xs',
+      selected.length > 0 && '[&~:last-child]:mb-16 max-sm:[&~:last-child]:mb-32',
+    )}>
+      <label className="inline-flex min-h-8 cursor-pointer items-center gap-2 font-medium max-sm:min-h-[40px]">
+        <SelectVisible label="全选本页" count={count} total={items.length} toggle={manage.togglePage} />
+        全选本页（{items.length} 题）
+      </label>
+      <FloatingBulkBar count={selected.length} unit="题" detail={` · 合计 ${formatScore(score)} 分`}
+        clearLabel="清空全部" onClear={manage.clear}>
+        <Button size="sm" className="px-2 max-sm:min-h-[40px]"
+          disabled={!manage.verifyCount} onClick={(e) => manage.prepare('verify', e.currentTarget)}>
+          批量入库（{manage.verifyCount}）
+        </Button>
+        <Button size="sm" className="px-2 text-[var(--verdict-wrong)] max-sm:min-h-[40px]"
+          disabled={!manage.deleteCount} onClick={(e) => manage.prepare('delete', e.currentTarget)}>
+          删除（{manage.deleteCount}）
+        </Button>
+        <Button size="sm" variant="brand" className="border border-[var(--brand-border)] px-2 max-sm:min-h-[40px]"
+          disabled={selected.length === incomplete || deleting} onClick={assemble}>一键组卷</Button>
+      </FloatingBulkBar>
       {hidden > 0 && <p className="mt-1">本页已选 {count} 题，入库和删除仅限本页。另 {hidden} 题仅参与组卷。</p>}
       {incomplete > 0 && <p className="mt-1">{incomplete} 道待补全题将跳过入库和组卷，可组卷 {selected.length - incomplete} 题。</p>}
       <BatchProgress batch={manage.batch} />

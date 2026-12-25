@@ -108,6 +108,7 @@ import { useToast } from '@/app/providers';
 import { formatAssessmentDisplayTitle } from './BatchesPage';
 import { useBatchStream } from './BatchLayout';
 import { QuestionLectureDrawer } from './QuestionLectureDrawer';
+import { BatchRemediationModal } from './BatchRemediationModal';
 import { PromotePaperModal } from './PromotePaperModal';
 import {
   BatchDiagnosticOverview,
@@ -200,6 +201,67 @@ function defaultMergedLabel(files: File[]): string {
 
 type BatchDetailTab = 'submissions' | 'matrix' | 'stats';
 const BATCH_DETAIL_TABS: readonly BatchDetailTab[] = ['submissions', 'matrix', 'stats'];
+
+function useBatchRemediation(batchId: string | undefined, stats?: BatchQuestionStat[]) {
+  const [open, setOpen] = useState(false);
+  const [topN, setTopN] = useState(5);
+  const [manualKeys, setManualKeys] = useState<string[] | null>(null);
+  useEffect(() => {
+    setOpen(false);
+    setTopN(5);
+    setManualKeys(null);
+  }, [batchId]);
+
+  const ranked = useMemo(() => {
+    const rows = (stats ?? []) as EnrichedBatchQuestionStat[];
+    // 历史批次可能有同号的不同原题，单独区分，避免勾选一题却收进两题。
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      if (!row.paperQuestionId) counts.set(row.questionNo, (counts.get(row.questionNo) ?? 0) + 1);
+    }
+    return rows
+      .map((row, index) => {
+        let key = row.paperQuestionId || row.questionNo;
+        if (!row.paperQuestionId && (counts.get(row.questionNo) ?? 0) > 1) {
+          key = `${row.questionNo}:${row.samples?.[0]?.resultId || index}`;
+        }
+        return { ...row, key };
+      })
+      .sort((a, b) =>
+        b.errorRate - a.errorRate ||
+        (b.wrongCount ?? 0) - (a.wrongCount ?? 0) ||
+        a.questionNo.localeCompare(b.questionNo, 'zh-CN', { numeric: true }),
+      );
+  }, [stats]);
+  const missed = ranked.filter((row) =>
+    row.errorRate > 0 && (row.wrongCount ?? Math.round(row.errorRate * row.count)) > 0,
+  );
+  const byKey = new Map(missed.map((row) => [row.key, row]));
+  const defaultCount = Math.min(topN, missed.length);
+  const defaults = missed.slice(0, defaultCount).map((row) => row.key);
+  const keys = manualKeys?.filter((key) => byKey.has(key)) ?? defaults;
+
+  return {
+    ranked, missed, keys, defaultCount, open, setOpen,
+    customized: manualKeys !== null,
+    selected: keys.map((key) => byKey.get(key)!),
+    setKeys: setManualKeys,
+    selectTop(count: number) {
+      setTopN(count);
+      setManualKeys(missed.slice(0, count).map((row) => row.key));
+    },
+    toggle(key: string) {
+      setManualKeys(keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]);
+    },
+    confirm() {
+      // 预览期间保持教师确认的顺序，避免新增答卷改变题单。
+      setManualKeys(keys.length ? keys : defaults);
+      setOpen(true);
+    },
+  };
+}
+
+export type BatchRemediation = ReturnType<typeof useBatchRemediation>;
 
 export function BatchDetailPage() {
   const { batchId } = useParams<{ batchId: string }>();
@@ -354,6 +416,7 @@ export function BatchDetailPage() {
     queryFn: () => api.getBatchStats(batchId!),
     enabled: Boolean(batchId),
   });
+  const remediation = useBatchRemediation(batchId, statsQuery.data);
   const association = useBatchAssignment(batchId, meQuery.data, batchQuery.data?.classId);
   const { assignmentDetail, isUploadBatch, errorQuery } = association;
   const assignmentReady = isUploadBatch || Boolean(assignmentDetail);
@@ -784,6 +847,7 @@ export function BatchDetailPage() {
       Boolean(deleteSubTarget) ||
       exportMenuOpen ||
       lectureOpen ||
+      remediation.open ||
       assignmentActions.editOpen ||
       assignmentActions.deleteOpen ||
       assignmentActions.returnModalOpen ||
@@ -1628,7 +1692,7 @@ export function BatchDetailPage() {
   const showUploadDropzone = isUploadBatch || manualUploadExpanded || uploading;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="teacher-assessment flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
       {/* 顶部任务栏（与下方 max-w-[1120px] 内容体严格同轴对齐） */}
       <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
         <div className="mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
@@ -1940,6 +2004,7 @@ export function BatchDetailPage() {
         {summary.done > 0 ? (
           <BatchDiagnosticOverview
             batchId={batch.id}
+            remediation={remediation}
             submissions={submissions}
             stats={statsQuery.data ?? []}
             hasClassId={Boolean(batch.classId) && isUploadBatch}
@@ -2650,10 +2715,8 @@ export function BatchDetailPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-default)]">
-                    {[...(statsQuery.data ?? [])]
-                      .sort((a, b) => b.errorRate - a.errorRate)
-                      .map((row) => {
-                        const rowKey = row.paperQuestionId ?? row.questionNo;
+                    {remediation.ranked.map((row) => {
+                        const rowKey = row.key;
                         const rowHeading = formatQuestionHeading(row.questionNo);
                         const expanded = expandedStatKey === rowKey;
                         const sortedErrorTags = (
@@ -2666,7 +2729,6 @@ export function BatchDetailPage() {
                         );
                         const optionDistribution = computeOptionDistribution(row);
                         const partBreakdown = computePartBreakdown(row);
-                        const enrichedRow = row as EnrichedBatchQuestionStat;
                         return (
                           <Fragment key={rowKey}>
                             <tr className="transition-colors hover:bg-[var(--bg-subtle)]/70">
@@ -2701,9 +2763,9 @@ export function BatchDetailPage() {
                               </td>
                               <td className="whitespace-nowrap px-3 py-2.5 sm:px-4">
                                 <div className="flex items-center gap-2">
-                                  <div className="h-2 w-24 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                  <div className="h-2 w-24 overflow-hidden rounded-[3px] bg-[var(--bg-subtle)]">
                                     <div
-                                      className="h-full rounded-full bg-[var(--verdict-wrong)]"
+                                      className="h-full rounded-[3px] bg-[var(--verdict-wrong)]"
                                       style={{ width: `${Math.round(row.errorRate * 100)}%` }}
                                     />
                                   </div>
@@ -2769,7 +2831,7 @@ export function BatchDetailPage() {
                                     </p>
                                     <OptionDistributionStrip
                                       entries={optionDistribution}
-                                      correctOption={enrichedRow.referenceAnswerLatex}
+                                      correctOption={row.referenceAnswerLatex}
                                     />
                                   </div>
                                 </td>
@@ -2807,9 +2869,9 @@ export function BatchDetailPage() {
                                             <span className="text-[var(--ink-secondary)]">
                                               均分 {formatScore(st.avgScore)}/{formatScore(st.maxScore)}
                                             </span>
-                                            <div className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                            <div className="h-1.5 w-14 overflow-hidden rounded-[3px] bg-[var(--bg-subtle)]">
                                               <div
-                                                className="h-full rounded-full bg-[var(--verdict-wrong)]"
+                                                className="h-full rounded-[3px] bg-[var(--verdict-wrong)]"
                                                 style={{
                                                   width: `${Math.min(100, Math.max(0, Math.round(st.lossRate * 100)))}%`,
                                                 }}
@@ -4002,9 +4064,17 @@ export function BatchDetailPage() {
         onOpenChange={setLectureOpen}
         batchId={batch.id}
         batchTitle={batch.title}
-        stats={(statsQuery.data ?? []) as EnrichedBatchQuestionStat[]}
+        remediation={remediation}
         initialQuestionKey={lectureInitialKey}
       />
+      {remediation.open && (
+        <BatchRemediationModal
+          key={batch.id}
+          batch={batch}
+          remediation={remediation}
+          className={assignmentDetail?.className}
+        />
+      )}
     </div>
   );
 }

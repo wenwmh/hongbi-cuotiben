@@ -44,7 +44,6 @@ import {
   FileText,
   ListChecks,
   Scale,
-  ShieldAlert,
   ShieldCheck,
   Rows3,
   ExternalLink,
@@ -98,6 +97,12 @@ import {
   classifyObjectiveQuestion,
   CompactPartResultsBar,
   CompactStemSection,
+  ProcessScoreBar,
+  requiresReview,
+  ReviewActions,
+  ReviewDisputes,
+  useReviewChoices,
+  type ReviewChoice,
   extractCompactTriageFocus,
   shouldDeferAnswerSlice,
 } from './CompactReviewEvidence';
@@ -272,7 +277,7 @@ function mergeResultIntoSubmissionCache(
       ...prev,
       totalScore: Math.round(nextResults.reduce((sum, r) => sum + (r.score ?? 0), 0) * 100) / 100,
       maxScore: Math.round(nextResults.reduce((sum, r) => sum + r.maxScore, 0) * 100) / 100,
-      needsReviewCount: nextResults.filter((r) => r.status === 'needs_review').length,
+      needsReviewCount: nextResults.filter(requiresReview).length,
       updatedAt: updated.updatedAt,
       results: nextResults,
     };
@@ -392,6 +397,8 @@ function QuestionResultCard({
   nextItem,
   selected,
   compact,
+  actionHost,
+  advance,
   currentPage,
   aiCallScope,
   regradingPending,
@@ -424,6 +431,8 @@ function QuestionResultCard({
   nextItem: ResultItem | null;
   selected: boolean;
   compact: boolean;
+  actionHost: HTMLElement | null;
+  advance: boolean;
   currentPage: number;
   aiCallScope: 'whole_paper' | 'single_regrade';
   regradingPending: boolean;
@@ -435,7 +444,7 @@ function QuestionResultCard({
   deletingRegionIndex?: number | null;
   onSelect: () => void;
   onJumpPage: (page: number) => void;
-  onAfterReview: (itemId: string, targetSubmissionId?: string) => void;
+  onAfterReview: (itemId: string, targetSubmissionId: string, includeDisputes?: boolean) => void;
   onRegisterRestorer: (resultId: string, fn: ((restored: QuestionResult) => void) | null) => void;
   onBeginSave: (write: GradeWrite) => Promise<number>;
   onGradeSaved: GradeSaved;
@@ -486,7 +495,8 @@ function QuestionResultCard({
   const commentTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [stepsOpen, setStepsOpen] = useState(false);
   const [scoresOpen, setScoresOpen] = useState(false);
-  const scoresTrigger = useRef<HTMLButtonElement>(null);
+  const review = useReviewChoices(item);
+  const clearReview = review.clear;
   const [inkOpen, setInkOpen] = useState(false);
   const inkTrigger = useRef<HTMLButtonElement>(null);
   const [stemOpen, setStemOpen] = useState(false);
@@ -600,6 +610,7 @@ function QuestionResultCard({
   }, [item.score, item.comment, item.teacherOverridden, item.updatedAt, scoreDirty, commentDirty]);
 
   const applyRestoredResult = useCallback((restored: QuestionResult) => {
+    clearReview();
     const restoredSteps = restored.stepScores ?? [];
     latestServerStepsRef.current = restoredSteps;
     latestUpdatedAtRef.current = restored.updatedAt;
@@ -623,7 +634,7 @@ function QuestionResultCard({
     setCommentInput(
       restored.teacherOverridden ? restored.comment : sanitizeGradingDisplayText(restored.comment),
     );
-  }, []);
+  }, [clearReview]);
 
   useEffect(() => {
     onRegisterRestorer(item.id, applyRestoredResult);
@@ -631,9 +642,8 @@ function QuestionResultCard({
   }, [item.id, applyRestoredResult, onRegisterRestorer]);
 
   // 仅标记“尚未提交”的本地草稿（已按 Enter/保存发往服务端的在途请求不阻止慢网切卷）
-  const hasUnsavedDraft =
-    !savePending &&
-    (scoreDirty || commentDirty || Object.keys(stepDirty).length > 0 || rubricDrafts !== null);
+  const hasUnsavedEdits = scoreDirty || commentDirty || Object.keys(stepDirty).length > 0 || rubricDrafts !== null;
+  const hasUnsavedDraft = !savePending && (hasUnsavedEdits || review.count > 0);
   useEffect(() => {
     onDirtyChange?.(item.id, hasUnsavedDraft);
     return () => onDirtyChange?.(item.id, false);
@@ -650,6 +660,7 @@ function QuestionResultCard({
       stepKey?: string;
       allowUndo?: boolean;
       wasNeedsReview?: boolean;
+      includeDisputes?: boolean;
       label?: string | ((updated: QuestionResult) => string);
     }) => {
       const updated = await api.patchResult(vars.targetResultId, vars.body);
@@ -657,6 +668,7 @@ function QuestionResultCard({
       return { updated, undoToken };
     },
     onSuccess: ({ updated, undoToken }, vars, order) => {
+      clearReview();
       const nextSteps = updated.stepScores ?? [];
       latestServerStepsRef.current = nextSteps;
       latestUpdatedAtRef.current = updated.updatedAt;
@@ -694,7 +706,7 @@ function QuestionResultCard({
       onGradeSaved(vars, order, resolvedLabel || '', vars.allowUndo ? undoToken : null,
         `已撤销${resolvedHeading}改判并恢复原状态`);
       if (vars.wasNeedsReview && updated.status === 'ok') {
-        onAfterReview(vars.targetResultId, vars.targetSubmissionId);
+        onAfterReview(vars.targetResultId, vars.targetSubmissionId, vars.includeDisputes);
       }
     },
     onError: (err, vars) => {
@@ -725,6 +737,7 @@ function QuestionResultCard({
     },
     onMutate: onBeginSave,
     onSuccess: ({ updated, undoToken }, vars, order) => {
+      clearReview();
       const nextSteps = updated.stepScores ?? [];
       latestServerStepsRef.current = nextSteps;
       latestUpdatedAtRef.current = updated.updatedAt;
@@ -760,7 +773,7 @@ function QuestionResultCard({
           : `${resolvedHeading}已采纳主审原判`;
       onGradeSaved(vars, order, toastLabel, undoToken, `已撤销${resolvedHeading}复核裁定并恢复分歧状态`);
       if (vars.wasNeedsReview && updated.status === 'ok') {
-        onAfterReview(vars.targetResultId, vars.targetSubmissionId);
+        onAfterReview(vars.targetResultId, vars.targetSubmissionId, true);
       }
     },
     onError: (err, vars) => {
@@ -780,15 +793,22 @@ function QuestionResultCard({
   }, [patchMutation.isError, patchMutation.isPending, selected]);
 
   const isRegrading = item.status === 'regrading' || regradingPending;
-  const busy =
+  const saving =
     savePending ||
     patchMutation.isPending ||
     resolveRecheckMutation.isPending ||
     undoPendingExternal ||
     isRegrading ||
     !submissionDone;
-  const hasUnsavedEdits =
-    scoreDirty || commentDirty || Object.keys(stepDirty).length > 0 || rubricDrafts !== null;
+  const deciding = review.count > 0;
+  const busy = saving || deciding;
+
+  useEffect(() => {
+    if (!review.stale) return;
+    clearReview();
+    setStepConflictNotice('本题评分已更新，请核对最新分歧后重新选择。');
+  }, [review.stale, clearReview]);
+
   const wasSelected = useRef(selected);
   useEffect(() => {
     const leaving = wasSelected.current && !selected;
@@ -797,6 +817,7 @@ function QuestionResultCard({
     setStepsOpen(false);
     setRefStepsOpen(false);
     setInkOpen(false);
+    setStemOpen(false);
     if (!Object.keys(stepDirtyRef.current).length) setScoresOpen(false);
   }, [selected]);
   const vMeta = getVerdictMeta(item.verdict);
@@ -804,6 +825,7 @@ function QuestionResultCard({
   const showCompactRow =
     compact &&
     !hasUnsavedEdits &&
+    !review.differences.length &&
     !savePending &&
     !patchMutation.isPending &&
     !resolveRecheckMutation.isPending &&
@@ -824,7 +846,7 @@ function QuestionResultCard({
       questionNo: item.questionNo,
       body: { verdict, score },
       allowUndo: true,
-      wasNeedsReview: item.status === 'needs_review',
+      wasNeedsReview: requiresReview(item),
       label: `${questionTitle}已标为${label}`,
     });
   };
@@ -854,7 +876,7 @@ function QuestionResultCard({
       questionNo: item.questionNo,
       body: { score: num },
       allowUndo: true,
-      wasNeedsReview: item.status === 'needs_review',
+      wasNeedsReview: requiresReview(item),
       label: `${questionTitle}得分已改为 ${formatScore(num)} 分`,
     });
   };
@@ -914,7 +936,7 @@ function QuestionResultCard({
             : { step: target.step, score: rounded },
         },
         allowUndo: true,
-        wasNeedsReview: item.status === 'needs_review',
+        wasNeedsReview: requiresReview(item),
         label: (updated) =>
           `${questionTitle}步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
       });
@@ -939,7 +961,7 @@ function QuestionResultCard({
       stepKey,
       body: { stepScores: updatedSteps, expectedUpdatedAt: latestUpdatedAtRef.current },
       allowUndo: true,
-      wasNeedsReview: item.status === 'needs_review',
+      wasNeedsReview: requiresReview(item),
       label: (updated) =>
         `${questionTitle}步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
     });
@@ -1063,16 +1085,12 @@ function QuestionResultCard({
       questionNo: item.questionNo,
       body: { stepScores, expectedUpdatedAt: rubricDraftBaseUpdatedAt ?? latestUpdatedAtRef.current },
       allowUndo: true,
-      wasNeedsReview: item.status === 'needs_review',
+      wasNeedsReview: requiresReview(item),
       label: (updated) =>
         `${questionTitle}步骤分已保存（合计 ${formatScore(updated.score)} 分）`,
     });
   };
 
-  const stepScoresSum = useMemo(
-    () => Math.round(serverStepScores.reduce((acc, s) => acc + s.score, 0) * 100) / 100,
-    [serverStepScores],
-  );
   // 满分正确题隐藏错因编辑，与后端「verdict === 'correct' 强制清空 errorTag」保持严格一致
   const showErrorTagSelector = item.verdict !== 'correct';
   const activeErrorTag = item.errorTag && getErrorTagMeta(item.errorTag) ? item.errorTag : '';
@@ -1088,10 +1106,11 @@ function QuestionResultCard({
   const objectiveCls = useMemo(() => classifyObjectiveQuestion(item), [item]);
   const isChoice = objectiveCls.isChoice;
   const isObjective = objectiveCls.isObjective;
-  const needsReview = item.status === 'needs_review' || item.verdict === 'review' || item.recheck?.status === 'pending';
+  const needsReview = item.status === 'needs_review' || item.verdict === 'review' ||
+    item.recheck?.status === 'pending' || review.differences.length > 0;
   const positionWarning = useMemo(() => extractResultPositionWarning(item), [item]);
   const hasInk = Boolean(item.answerSliceKey || item.answerRegions?.length);
-  const deferInk = useMemo(() => shouldDeferAnswerSlice(item, objectiveCls), [item, objectiveCls]);
+  const deferInk = !needsReview && shouldDeferAnswerSlice(item, objectiveCls);
   const regionActionsDisabled = busy || !submissionDone || item.status === 'regrading';
   const recropDisabled = regionActionsDisabled || deletingRegionIndex !== null;
   const recrop = submissionPageCount > 0 && onRequestRecropSlice
@@ -1141,7 +1160,6 @@ function QuestionResultCard({
       }),
     [needsReview, triageFocusSummary, sanitizedCommentDisplay, item.recheck?.status, item.teacherOverridden],
   );
-  const otherIssues = item.recheck?.issues.filter((issue) => !sameReading(issue, triageFocusSummary ?? '')) ?? [];
   const hasStemBlock = Boolean(item.paperQuestion || recognizedStemLatex);
   const paperFigureImageUrl = item.paperQuestion?.figureImageKey
     ? item.paperQuestion.fromPool
@@ -1176,6 +1194,33 @@ function QuestionResultCard({
     window.setTimeout(() => commentTextareaRef.current?.focus(), 0);
   };
 
+  const pendingReview = item.recheck?.status === 'pending';
+  const alreadyConfirmed = item.status === 'ok' && item.teacherOverridden && !pendingReview && !review.differences.length;
+  const needsScore = item.score === null || (pendingReview && item.verdict === 'review');
+  const canConfirm = !saving && !hasUnsavedEdits && (!alreadyConfirmed || advance) &&
+    (!deciding || review.count === review.differences.length);
+  const confirm = (whole?: ReviewChoice) => {
+    if (!canConfirm || isResultSaving(queryClient, item.submissionId, item.id)) return;
+    if (!whole && !deciding && needsScore) {
+      scoreRef.current?.focus();
+      return;
+    }
+    const write = {
+      targetResultId: item.id,
+      targetSubmissionId: item.submissionId,
+      questionNo: item.questionNo,
+      wasNeedsReview: advance || requiresReview(item),
+    };
+    const decision = review.decision(whole ?? (deciding ? undefined : 'primary'));
+    if (typeof decision === 'string') {
+      resolveRecheckMutation.mutate({ ...write, choice: decision, expectedUpdatedAt: item.updatedAt });
+    } else if (alreadyConfirmed) {
+      onAfterReview(item.id, item.submissionId, true);
+    } else {
+      patchMutation.mutate({ ...write, body: decision, allowUndo: true, includeDisputes: true, label: `${questionTitle}已确认` });
+    }
+  };
+
   if (showCompactRow) {
     const pageLabel =
       distinctPages.length > 1
@@ -1198,15 +1243,15 @@ function QuestionResultCard({
         className="group flex min-w-0 items-center justify-between gap-2 px-5 py-2.5 text-xs transition-colors hover:bg-[var(--bg-subtle)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] cursor-pointer"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-          <span className="shrink-0 font-serif text-[14.5px] font-semibold text-[var(--ink-primary)]">
+          <span title={questionTitle} className="w-24 shrink-0 truncate whitespace-nowrap font-serif text-[14.5px] font-semibold tabular-nums text-[var(--ink-primary)]">
             {questionTitle}
           </span>
-          <span className="shrink-0 font-mono-data text-[12px] text-[var(--ink-muted)]">
+          <span className="shrink-0 whitespace-nowrap font-mono-data text-[12px] tabular-nums text-[var(--ink-muted)]">
             {pageLabel}
           </span>
           <span
             className={cn(
-              'shrink-0 text-[12px] font-medium',
+              'truncate whitespace-nowrap text-[12px] font-medium',
               vMeta.tone === 'correct'
                 ? 'text-[var(--verdict-correct)]'
                 : vMeta.tone === 'wrong'
@@ -1216,14 +1261,9 @@ function QuestionResultCard({
           >
             {vMeta.symbol} {vMeta.label}
           </span>
-          {positionWarning && (
-            <span className="shrink-0 rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--verdict-review)]">
-              定位待确认
-            </span>
-          )}
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className="whitespace-nowrap font-mono-data text-[13.5px] font-semibold text-[var(--ink-primary)]">
+          <span className="min-w-16 whitespace-nowrap text-right font-mono-data text-[13.5px] font-semibold tabular-nums text-[var(--ink-primary)]">
             {scoreMaxPending ? '分值待定' : `${formatScore(item.score)} / ${formatScore(item.maxScore)}`}
           </span>
           <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-[12px] text-[var(--ink-muted)] group-hover:text-[var(--brand)]">
@@ -1254,8 +1294,8 @@ function QuestionResultCard({
         'relative space-y-2 px-3.5 py-2.5 transition-colors duration-150 cursor-pointer',
         selected
           ? 'bg-[var(--brand-tint)]/35 shadow-[inset_3px_0_0_var(--brand)]'
-          : item.status === 'needs_review'
-            ? 'bg-[var(--verdict-review-tint)]/28 shadow-[inset_3px_0_0_var(--verdict-review)] hover:bg-[var(--verdict-review-tint)]/45'
+          : needsReview
+            ? 'bg-[var(--bg-subtle)] shadow-[inset_3px_0_0_var(--verdict-review)] hover:bg-[var(--bg-canvas)]'
             : 'hover:bg-[var(--bg-subtle)]/40',
       )}
     >
@@ -1321,22 +1361,13 @@ function QuestionResultCard({
           {item.teacherOverridden && (
             <span className="text-[12px] text-[var(--ink-muted)]">已人工改判</span>
           )}
-          {item.recheck?.status === 'agreed' && (
+          {item.recheck?.status === 'agreed' && !review.differences.length && (
             <span
               title="自动复核核验一致"
               className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--verdict-correct)]"
             >
               <ShieldCheck className="h-3 w-3" />
               复核一致
-            </span>
-          )}
-          {item.recheck?.status === 'pending' && (
-            <span
-              title="自动复核发现分歧，待裁定"
-              className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--verdict-review)]"
-            >
-              <ShieldAlert className="h-3 w-3" />
-              复核分歧
             </span>
           )}
           {item.recheck?.status === 'adopted_primary' && (
@@ -1376,7 +1407,7 @@ function QuestionResultCard({
                 className={cn(
                   'h-6 max-sm:min-h-[40px] w-auto min-w-[92px] max-w-[144px] rounded-[3px] px-2 text-[12px] font-medium',
                   activeErrorTag
-                    ? 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)]/75 text-[var(--verdict-wrong)]'
+                    ? 'border-[var(--verdict-wrong-border)] bg-[var(--bg-subtle)] text-[var(--verdict-wrong)]'
                     : 'border-[var(--border-default)] bg-transparent text-[var(--ink-secondary)]',
                 )}
               />
@@ -1405,7 +1436,7 @@ function QuestionResultCard({
             className={cn(
               'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
               item.verdict === 'correct'
-                ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct)] text-white'
+                ? 'border-[var(--verdict-correct)] bg-white text-[var(--verdict-correct)]'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-correct)] hover:text-[var(--verdict-correct)]',
             )}
           >
@@ -1427,7 +1458,7 @@ function QuestionResultCard({
             className={cn(
               'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
               item.verdict === 'wrong'
-                ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong)] text-white'
+                ? 'border-[var(--verdict-wrong)] bg-white text-[var(--verdict-wrong)]'
                 : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)]',
             )}
           >
@@ -1486,7 +1517,7 @@ function QuestionResultCard({
             {scoreMaxPending ? (
               <span
                 data-slot="score-max-pending"
-                className="whitespace-nowrap rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--verdict-review)]"
+                className="whitespace-nowrap rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--verdict-review)]"
               >
                 分值待定
               </span>
@@ -1635,7 +1666,7 @@ function QuestionResultCard({
         onClick={(e) => e.stopPropagation()}
         className={cn(
           needsReview && !commentEditing && !commentDirty
-            ? 'rounded-[4px] border border-[var(--verdict-review-border)] border-l-[3px] border-l-[var(--verdict-review)] bg-[var(--verdict-review-tint)]/80 px-2.5 py-1.5 space-y-1'
+            ? 'rounded-[4px] border border-[var(--verdict-review-border)] border-l-[3px] border-l-[var(--verdict-review)] bg-[var(--bg-subtle)] px-2.5 py-1.5 space-y-1'
             : 'border-t border-[var(--border-default)]/55 pt-1.5 space-y-1',
         )}
         data-slot={needsReview && !commentEditing && !commentDirty ? 'needs-review-focus' : undefined}
@@ -1677,7 +1708,7 @@ function QuestionResultCard({
             {commentDirty && (
               <Button
                 size="sm"
-                variant="primary"
+                variant="secondary"
                 loading={patchMutation.isPending}
                 onClick={commitComment}
                 className="h-6 max-sm:min-h-[40px] px-2 text-[11px]"
@@ -1776,6 +1807,27 @@ function QuestionResultCard({
         )}
       </div>
 
+      {actionHost && (
+        <ReviewActions
+          host={actionHost}
+          title={questionTitle}
+          summary={deciding ? `已裁定 ${review.count} / ${review.differences.length}`
+            : needsScore ? '请先判分' : `${pendingReview ? '保留主审 ' : ''}${formatScore(item.score)} / ${formatScore(item.maxScore)} 分`}
+          busy={busy}
+          disabled={!canConfirm}
+          onEdit={() => scoreRef.current?.focus()}
+          onConfirm={() => confirm()}
+          advance={advance && (!needsScore || deciding)}
+        />
+      )}
+      <ReviewDisputes
+        item={item}
+        review={review}
+        disabled={saving || hasUnsavedEdits}
+        focus={triageFocusSummary}
+        onResolve={confirm}
+      />
+
       {/* 过程分与单步改分 */}
       {stepConflictNotice && (
         <div
@@ -1798,135 +1850,116 @@ function QuestionResultCard({
       )}
 
       {serverStepScores.length > 0 ? (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="border-t border-[var(--border-default)]/65 pt-1 text-xs"
+        <ProcessScoreBar
+          steps={serverStepScores}
+          maxScore={item.maxScore}
+          overridden={item.stepScoresOverridden}
+          busy={busy}
+          dirty={Object.keys(stepDirty).length > 0}
+          open={scoresOpen}
+          onToggle={() => setScoresOpen((value) => !value)}
         >
-          <button
-            ref={scoresTrigger}
-            type="button"
-            aria-expanded={scoresOpen}
-            onClick={() => setScoresOpen((open) => !open)}
-            className="flex min-h-8 w-full cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 py-1 text-left text-[var(--brand-ink)] hover:text-[var(--brand)] max-sm:min-h-10"
-          >
-            <ChevronRight className={cn('size-3.5 motion-safe:transition-transform', scoresOpen && 'rotate-90')} />
-            <span className="font-semibold">过程分</span>
-            <span>{serverStepScores.length} 步</span>
-            {item.stepScoresOverridden && (
-              <span className="text-[11px] text-[var(--ink-muted)]">已由人工总分覆盖</span>
-            )}
-            {Object.keys(stepDirty).length > 0 && (
-              <span className="text-[var(--verdict-review)]">{busy ? '保存中' : '未保存'}</span>
-            )}
-            <span className="ml-auto font-mono-data text-[var(--ink-secondary)]">
-              合计 {formatScore(stepScoresSum)} / {formatScore(item.maxScore)} 分
-            </span>
-          </button>
-          <div inert={!scoresOpen} aria-hidden={!scoresOpen}>
-            <CollapseMotion open={scoresOpen} triggerRef={scoresTrigger}>
-              <ul className="divide-y divide-[var(--border-default)]/55 px-0.5 py-1">
-                {serverStepScores.map((st, idx) => {
-                  const stepKey = serverStepKeys[idx];
-                  return (
-                    <li
-                      key={stepKey}
-                      className="flex flex-wrap items-center justify-between gap-2 py-1.5"
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex items-start gap-1.5 text-xs text-[var(--ink-primary)]">
-                          <span className="mt-0.5 shrink-0 font-mono-data text-[10.5px] text-[var(--ink-muted)]">
-                            {idx + 1}.
-                          </span>
-                          <div className="min-w-0 flex-1 font-serif text-[13px] leading-relaxed">
-                            <MathText text={st.step} />
-                          </div>
-                        </div>
-                        {st.note && !sameReading(st.note, st.step) && !sameReading(st.note, sanitizedCommentDisplay) && (
-                          <p className="pl-4 text-[11px] leading-snug text-[var(--ink-muted)]">
-                            <MathText text={st.note} />
-                          </p>
-                        )}
+          <ul className="divide-y divide-[var(--border-default)]/55 px-0.5 py-1">
+            {serverStepScores.map((st, idx) => {
+              const stepKey = serverStepKeys[idx];
+              return (
+                <li
+                  key={stepKey}
+                  className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-start gap-1.5 text-xs text-[var(--ink-primary)]">
+                      <span className="mt-0.5 shrink-0 font-mono-data text-[10.5px] text-[var(--ink-muted)]">
+                        {idx + 1}.
+                      </span>
+                      <div className="min-w-0 flex-1 font-serif text-[13px] leading-relaxed">
+                        <MathText text={st.step} />
                       </div>
-                      <div className="flex shrink-0 items-center gap-1 max-sm:[&>button]:min-h-9 max-sm:[&>button]:min-w-10">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={`${questionTitle}步骤 ${idx + 1} 满分`}
-                          title={`给步骤 ${idx + 1} 满分（${formatScore(st.maxScore)} 分）`}
-                          onClick={() => submitStepScoreByKey(stepKey, st.maxScore)}
-                          className={cn(
-                            'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
-                            st.score >= st.maxScore && !item.stepScoresOverridden
-                              ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
-                              : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-correct)] hover:text-[var(--verdict-correct)]',
-                          )}
-                        >
-                          满分
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={`${questionTitle}步骤 ${idx + 1} 0分`}
-                          title={`给步骤 ${idx + 1} 0 分`}
-                          onClick={() => submitStepScoreByKey(stepKey, 0)}
-                          className={cn(
-                            'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
-                            st.score === 0 && !item.stepScoresOverridden
-                              ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
-                              : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)]',
-                          )}
-                        >
-                          0分
-                        </button>
-                        <Input
-                          aria-label={`${questionTitle}步骤 ${idx + 1} 得分`}
-                          readOnly={busy}
-                          aria-busy={busy}
-                          inputMode="decimal"
-                          value={stepInputs[stepKey] ?? String(st.score)}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setStepInputs((prev) => ({ ...prev, [stepKey]: val }));
-                            setStepDirty((prev) => ({ ...prev, [stepKey]: 'editing' }));
-                          }}
-                          onBlur={() => {
-                            if (stepDirty[stepKey] === 'editing') commitStepInputByKey(stepKey);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              commitStepInputByKey(stepKey);
-                            }
-                          }}
-                          className="h-6 max-sm:min-h-[36px] w-12 max-sm:w-14 rounded-[3px] px-1.5 text-right font-mono-data sm:text-[11px] max-sm:text-[16px] font-semibold"
-                        />
-                        <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
-                          /{formatScore(st.maxScore)}
-                        </span>
-                      </div>
-                      {stepDirty[stepKey] === 'unsaved' && !busy && (
-                        <div role="alert" className="flex w-full items-center justify-between text-[var(--verdict-wrong)]">
-                          步骤 {idx + 1} 未保存，已保留输入
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={(event) => {
-                              event.currentTarget.closest('li')?.querySelector('input')?.focus({ preventScroll: true });
-                              commitStepInputByKey(stepKey);
-                            }}
-                          >
-                            重试保存
-                          </Button>
-                        </div>
+                    </div>
+                    {st.note && !sameReading(st.note, st.step) && !sameReading(st.note, sanitizedCommentDisplay) && (
+                      <p className="pl-4 text-[11px] leading-snug text-[var(--ink-muted)]">
+                        <MathText text={st.note} />
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1 max-sm:[&>button]:min-h-9 max-sm:[&>button]:min-w-10">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`${questionTitle}步骤 ${idx + 1} 满分`}
+                      title={`给步骤 ${idx + 1} 满分（${formatScore(st.maxScore)} 分）`}
+                      onClick={() => submitStepScoreByKey(stepKey, st.maxScore)}
+                      className={cn(
+                        'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
+                        st.score >= st.maxScore && !item.stepScoresOverridden
+                          ? 'border-[var(--verdict-correct)] bg-[var(--bg-subtle)] text-[var(--verdict-correct)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-correct)] hover:text-[var(--verdict-correct)]',
                       )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </CollapseMotion>
-          </div>
-        </div>
+                    >
+                      满分
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`${questionTitle}步骤 ${idx + 1} 0分`}
+                      title={`给步骤 ${idx + 1} 0 分`}
+                      onClick={() => submitStepScoreByKey(stepKey, 0)}
+                      className={cn(
+                        'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
+                        st.score === 0 && !item.stepScoresOverridden
+                          ? 'border-[var(--verdict-wrong)] bg-[var(--bg-subtle)] text-[var(--verdict-wrong)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)]',
+                      )}
+                    >
+                      0分
+                    </button>
+                    <Input
+                      aria-label={`${questionTitle}步骤 ${idx + 1} 得分`}
+                      readOnly={busy}
+                      aria-busy={busy}
+                      inputMode="decimal"
+                      value={stepInputs[stepKey] ?? String(st.score)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStepInputs((prev) => ({ ...prev, [stepKey]: val }));
+                        setStepDirty((prev) => ({ ...prev, [stepKey]: 'editing' }));
+                      }}
+                      onBlur={() => {
+                        if (stepDirty[stepKey] === 'editing') commitStepInputByKey(stepKey);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitStepInputByKey(stepKey);
+                        }
+                      }}
+                      className="h-6 max-sm:min-h-[36px] w-12 max-sm:w-14 rounded-[3px] px-1.5 text-right font-mono-data sm:text-[11px] max-sm:text-[16px] font-semibold"
+                    />
+                    <span className="font-mono-data text-[10px] text-[var(--ink-muted)]">
+                      /{formatScore(st.maxScore)}
+                    </span>
+                  </div>
+                  {stepDirty[stepKey] === 'unsaved' && !busy && (
+                    <div role="alert" className="flex w-full items-center justify-between text-[var(--verdict-wrong)]">
+                      步骤 {idx + 1} 未保存，已保留输入
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.currentTarget.closest('li')?.querySelector('input')?.focus({ preventScroll: true });
+                          commitStepInputByKey(stepKey);
+                        }}
+                      >
+                        重试保存
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </ProcessScoreBar>
       ) : rubricDrafts && draftAllocationSummary ? (
         <div
           onClick={(e) => e.stopPropagation()}
@@ -1993,7 +2026,7 @@ function QuestionResultCard({
                     className={cn(
                       'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
                       st.value.trim() !== '' && Number(st.value) === st.maxScore
-                        ? 'border-[var(--verdict-correct)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
+                        ? 'border-[var(--verdict-correct)] bg-[var(--bg-subtle)] text-[var(--verdict-correct)]'
                         : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-correct)] hover:text-[var(--verdict-correct)]',
                     )}
                   >
@@ -2007,7 +2040,7 @@ function QuestionResultCard({
                     className={cn(
                       'rounded-[3px] border px-1.5 py-0.5 text-[11px] font-medium transition disabled:opacity-40 cursor-pointer',
                       st.value.trim() === '0'
-                        ? 'border-[var(--verdict-wrong)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)]'
+                        ? 'border-[var(--verdict-wrong)] bg-[var(--bg-subtle)] text-[var(--verdict-wrong)]'
                         : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong)] hover:text-[var(--verdict-wrong)]',
                     )}
                   >
@@ -2045,7 +2078,7 @@ function QuestionResultCard({
             </Button>
             <Button
               size="sm"
-              variant="brand"
+              variant="secondary"
               disabled={busy || !draftAllocationSummary.allValid}
               onClick={commitRubricAllocation}
               className="h-6 px-2.5 text-[11px]"
@@ -2093,6 +2126,7 @@ function QuestionResultCard({
       {/* 5. 学生原卷作答切片（大题/存疑题/定位待确认题紧凑展示；清晰选择/填空题默认收起至下方轻按钮） */}
       {hasInk && !deferInk ? (
         <div onClick={(e) => e.stopPropagation()} className="space-y-1.5 border-t border-[var(--border-default)]/55 pt-1.5">
+          {isObjective && <p className="text-xs text-[var(--ink-muted)]">正常涂改不扣分</p>}
           <AnswerSlicePreview
             src={api.resultSliceUrl(item.id, { cacheBust: item.answerSliceKey || item.updatedAt })}
             label="学生原卷作答与辅助线切片"
@@ -2152,14 +2186,12 @@ function QuestionResultCard({
               <button
                 ref={inkTrigger}
                 type="button"
+                aria-label={inkOpen ? '收起原卷切片' : '查看原卷切片'}
                 aria-expanded={inkOpen}
                 onClick={() => setInkOpen((open) => !open)}
                 className="inline-flex min-h-7 items-center gap-1 text-[11.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--brand)] max-sm:min-h-10 cursor-pointer"
               >
-                <ChevronRight
-                  className={cn('size-3.5 motion-safe:transition-transform', inkOpen && 'rotate-90')}
-                />
-                {inkOpen ? '收起原卷切片' : '查看原卷切片'}
+                {inkOpen ? '收起原卷笔迹 ▾' : '按需查看原卷笔迹 ▸'}
               </button>
             )}
           </div>
@@ -2211,109 +2243,6 @@ function QuestionResultCard({
           expanded={stemOpen}
           onToggle={() => setStemOpen((v) => !v)}
         />
-      )}
-
-      {/* 5. 自动复核分歧（左竖线边批引文，无套框） */}
-      {item.recheck?.status === 'pending' && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="space-y-2 border-t border-[var(--border-default)]/65 pt-2.5 text-xs"
-        >
-          <div className="border-l-2 border-[var(--verdict-review)] pl-3 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 font-medium text-[var(--ink-primary)]">
-                <ShieldAlert className="h-3.5 w-3.5 text-[var(--verdict-review)]" />
-                <span>自动复核存在分歧</span>
-              </div>
-              <span className="font-mono-data text-[11px] font-semibold text-[var(--verdict-review)]">
-                建议 {getVerdictMeta(item.recheck.verdict).label} ·{' '}
-                {item.recheck.score !== null
-                  ? `${formatScore(item.recheck.score)} / ${formatScore(item.recheck.maxScore)} 分`
-                  : '待人工判分'}
-              </span>
-            </div>
-            {otherIssues.length > 0 && (
-              <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-[var(--ink-primary)]">
-                {otherIssues.map((issue, idx) => (
-                  <li key={idx}>
-                    <MathText text={issue} />
-                  </li>
-                ))}
-              </ul>
-            )}
-            {item.recheck.comment && !sameReading(item.recheck.comment, triageFocusSummary ?? '') && (
-              <p className="text-[11px] text-[var(--ink-secondary)]">
-                <MathText text={item.recheck.comment} />
-              </p>
-            )}
-            {item.recheck.stepScores.length > 0 && (
-              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono-data text-[11px] text-[var(--ink-secondary)]">
-                {item.recheck.stepScores.map((st, idx) => (
-                  <span key={st.stepId ?? `${st.step}-${idx}`}>
-                    <MathText text={st.step} />：{formatScore(st.score)}/{formatScore(st.maxScore)}
-                  </span>
-                ))}
-              </div>
-            )}
-            <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
-              {item.score !== null && item.verdict !== 'review' && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={busy || hasUnsavedEdits}
-                  title={
-                    hasUnsavedEdits
-                      ? '请先保存或取消当前未提交的手动修改与采分点草稿'
-                      : '保留主审原判并关闭分歧'
-                  }
-                  loading={
-                    resolveRecheckMutation.isPending &&
-                    resolveRecheckMutation.variables?.choice === 'primary'
-                  }
-                  onClick={() =>
-                    resolveRecheckMutation.mutate({
-                      targetResultId: item.id,
-                      targetSubmissionId: item.submissionId,
-                      questionNo: item.questionNo,
-                      choice: 'primary',
-                      expectedUpdatedAt: latestUpdatedAtRef.current,
-                      wasNeedsReview: item.status === 'needs_review',
-                    })
-                  }
-                >
-                  采纳主审（{formatScore(item.score)} 分）
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="brand"
-                disabled={busy || hasUnsavedEdits}
-                title={
-                  hasUnsavedEdits
-                    ? '请先保存或取消当前未提交的手动修改与采分点草稿'
-                    : '采纳自动复核建议并更新得分与评语'
-                }
-                loading={
-                  resolveRecheckMutation.isPending &&
-                  resolveRecheckMutation.variables?.choice === 'recheck'
-                }
-                onClick={() =>
-                  resolveRecheckMutation.mutate({
-                    targetResultId: item.id,
-                    targetSubmissionId: item.submissionId,
-                    questionNo: item.questionNo,
-                    choice: 'recheck',
-                    expectedUpdatedAt: latestUpdatedAtRef.current,
-                    wasNeedsReview: item.status === 'needs_review',
-                  })
-                }
-              >
-                采纳复核（
-                {item.recheck.score !== null ? `${formatScore(item.recheck.score)} 分` : '转人工判分'}）
-              </Button>
-            </div>
-          </div>
-        </div>
       )}
 
       {/* 9. 低频动作底栏：克制安静，彻底移除 Token/费用账单与原始模型 ID */}
@@ -2505,7 +2434,9 @@ export function SubmissionGradePage() {
     [setSearchParams],
   );
   const selectedIdRef = useRef<string | null>(null);
-  const [compactConfirmed, setCompactConfirmed] = useState(false);
+  const [actionHost, setActionHost] = useState<HTMLDivElement | null>(null);
+  // 默认只收拢已由老师改判或裁定的题。手动开启后覆盖全部无争议的定分题。
+  const [compactConfirmed, setCompactConfirmed] = useState<boolean | null>(null);
   const [undoPendingResultId, setUndoPendingResultId] = useState<string | null>(null);
   const undoSeqRef = useRef(0);
   const lastSavedBySubmission = useRef(new Map<string, number>());
@@ -2717,6 +2648,11 @@ export function SubmissionGradePage() {
         focus?: { submissionId: string; resultId: string; editScore: boolean } | null;
       }
     | {
+        kind: 'question';
+        currentId: string;
+        nextId: string;
+      }
+    | {
         kind: 'filter';
         nextFilter: ResultFilter;
       }
@@ -2851,7 +2787,7 @@ export function SubmissionGradePage() {
   const filteredResults = useMemo(() => {
     if (deepTarget) return results;
     if (filter === 'needs_review') {
-      return results.filter((r) => r.status === 'needs_review' || r.status === 'regrading');
+      return results.filter((r) => requiresReview(r) || r.status === 'regrading');
     }
     if (filter === 'wrong') return results.filter((r) => ['wrong', 'partial', 'blank'].includes(r.verdict));
     return results;
@@ -2894,13 +2830,20 @@ export function SubmissionGradePage() {
   const pinnedPage = requestedPage && requestedPage <= pageCount &&
     (!current || positions.get(current.id)?.pages.includes(requestedPage)) ? requestedPage : undefined;
   const candidates = pinnedPage ? filteredResults.filter((r) => positions.get(r.id)?.pages.includes(pinnedPage)) : filteredResults;
-  const selectedResult = current ?? candidates.find((r) => r.status === 'needs_review') ?? candidates[0];
+  const selectedResult = current ?? candidates.find(requiresReview) ?? candidates[0];
   const selectedResultId = selectedResult?.id ?? null;
   const position = selectedResult && positions.get(selectedResult.id);
   const clickedRegion = !entering && current
     ? position?.regions.find((region) => region.regionIndex === selection.regionIndex)
     : undefined;
-  const safePage = clickedRegion?.page ?? pinnedPage ?? position?.defaultPage ?? 1;
+  // 筛选内最后一道题确认后仍留在本卷当前页，避免题单清空时又请求第一页。
+  const lastPage = useRef<{ submissionId?: string; page: number } | null>(null);
+  const fallbackPage = lastPage.current && lastPage.current.submissionId === submissionId
+    ? Math.min(lastPage.current.page, Math.max(1, pageCount)) : 1;
+  const safePage = clickedRegion?.page ?? pinnedPage ?? position?.defaultPage ?? fallbackPage;
+  useLayoutEffect(() => {
+    if (isCurrentSubmission) lastPage.current = { submissionId, page: safePage };
+  }, [isCurrentSubmission, submissionId, safePage]);
   const activeRegion = clickedRegion ?? position?.regions.find((region) => region.page === safePage);
   const selectResult = useCallback((id: string | null, page?: number, regionIndex?: number) => {
     setSelection({ key: selectionKey, id, page, regionIndex });
@@ -2996,7 +2939,7 @@ export function SubmissionGradePage() {
         results
           .filter((r) => {
             if (nextFilter === 'needs_review') {
-              return r.status === 'needs_review' || r.status === 'regrading';
+              return requiresReview(r) || r.status === 'regrading';
             }
             if (nextFilter === 'wrong') {
               return ['wrong', 'partial', 'blank'].includes(r.verdict);
@@ -3180,7 +3123,7 @@ export function SubmissionGradePage() {
   };
 
   const advanceToNextReview = useCallback(
-    (justReviewedId: string, targetSubmissionId?: string) => {
+    (justReviewedId: string, targetSubmissionId: string, includeDisputes = false) => {
       if (!autoAdvanceOnReview || selectedIdRef.current !== justReviewedId) return;
       if (!targetSubmissionId || activeSubmissionIdRef.current !== targetSubmissionId) return;
       const latest = queryClient.getQueryData<SubmissionDetail>(['submission', targetSubmissionId]);
@@ -3190,7 +3133,8 @@ export function SubmissionGradePage() {
       if (!visible) return;
       const curIdx = visible.findIndex((r) => r.id === justReviewedId);
       const remaining = [...visible.slice(curIdx + 1), ...visible.slice(0, Math.max(0, curIdx))]
-        .find((r) => r.id !== justReviewedId && r.status === 'needs_review');
+        // 确认按钮同时推进未裁定分歧。快捷改分仍遵循原有存疑队列。
+        .find((r) => r.id !== justReviewedId && (includeDisputes ? requiresReview(r) : r.status === 'needs_review'));
       if (remaining) {
         if (cardRefs.current.get(justReviewedId)?.contains(document.activeElement)) {
           keyboardFocusResultRef.current = {
@@ -3303,16 +3247,24 @@ export function SubmissionGradePage() {
         return;
       }
 
-      if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && filteredResults.length) {
+      const lower = e.key.toLowerCase();
+      const singleKey = !e.altKey && !e.metaKey && !e.ctrlKey &&
+        !isEditableShortcutTarget(e.target) && !isEditableShortcutTarget(document.activeElement);
+      const arrows = e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp');
+      if ((arrows || (singleKey && (lower === 'j' || lower === 'k'))) && filteredResults.length) {
         if (!isCurrentSubmission) return;
         e.preventDefault();
         const idx = filteredResults.findIndex((r) => r.id === selectedResultId);
         const nextIdx =
-          e.key === 'ArrowDown'
+          e.key === 'ArrowDown' || lower === 'j'
             ? Math.min(filteredResults.length - 1, Math.max(0, idx + 1))
             : Math.max(0, idx - 1);
         const next = filteredResults[nextIdx];
         if (next) {
+          if (singleKey && selectedResultId && next.id !== selectedResultId && dirtyResultIdsRef.current.has(selectedResultId)) {
+            setPendingLeaveTarget({ kind: 'question', currentId: selectedResultId, nextId: next.id });
+            return;
+          }
           // 从题内按钮切题后焦点跟到新题卡，保留 C/W 连续改分；输入态才进入得分框。
           const editScore = isTextEntryShortcutTarget(e.target);
           keyboardFocusResultRef.current =
@@ -3356,10 +3308,21 @@ export function SubmissionGradePage() {
       // 严禁改判被筛选隐藏的题目：始终只从当前可见的 filteredResults 查找目标题
       const selected = filteredResults.find((r) => r.id === selectedResultId);
       if (!selected || submission?.status !== 'done' || selected.status === 'regrading') return;
-      const lower = e.key.toLowerCase();
+      if (lower === 'r') {
+        const card = cardRefs.current.get(selected.id)?.querySelector('article[aria-current=true]');
+        const toggles = card?.querySelectorAll<HTMLButtonElement>('[data-slot="process-score-toggle"], [data-slot="part-score-toggle"]');
+        if (!toggles?.length) return;
+        e.preventDefault();
+        const open = toggles[0].getAttribute('aria-expanded') === 'true';
+        for (const toggle of toggles) {
+          if ((toggle.getAttribute('aria-expanded') === 'true') === open) toggle.click();
+        }
+        return;
+      }
       if (lower === 'c' || lower === 'w') {
         // 选题切换、紧凑行或旧卷控件仍持有焦点时，绝不能把快捷键写到另一题。
         const currentCard = cardRefs.current.get(selected.id)?.querySelector('article[aria-current=true]');
+        if (dirtyResultIdsRef.current.has(selected.id)) return;
         if (!currentCard || selectedIdRef.current !== selected.id || selected.submissionId !== submission.id ||
             activeSubmissionIdRef.current !== submission.id || pendingRegradeIds[selected.id] ||
             isResultSaving(queryClient, submission.id, selected.id)) return;
@@ -3380,7 +3343,7 @@ export function SubmissionGradePage() {
           body: lower === 'c' ? { verdict: 'correct', score: selected.maxScore } : { verdict: 'wrong', score: 0 },
           questionNo: selected.questionNo,
           label: lower === 'c' ? '满分' : '0 分',
-          wasNeedsReview: selected.status === 'needs_review',
+          wasNeedsReview: requiresReview(selected),
         });
       }
     };
@@ -3668,7 +3631,7 @@ export function SubmissionGradePage() {
       const onPage = filteredResults.filter((r) => positions.get(r.id)?.pages.includes(nextPage));
       const target = current && onPage.includes(current)
         ? current
-        : onPage.find((r) => r.status === 'needs_review') ?? onPage[0];
+        : onPage.find(requiresReview) ?? onPage[0];
       selectionOriginRef.current = 'page_sync';
       selectResult(target?.id ?? null, nextPage);
       if (target && target !== current) {
@@ -3911,16 +3874,17 @@ export function SubmissionGradePage() {
   }
 
   const isLiveGrading = submission.status === 'queued' || submission.status === 'grading';
+  const remainingCount = isCurrentSubmission ? results.filter(requiresReview).length : submission.needsReviewCount;
   const regradingCount = results.filter((r) => r.status === 'regrading').length;
   // 必须同时排除仍在单题重批（regrading）的题目，避免拆题自动重批尚未出分就提前显示“本卷已核清”
   const isVerifiedClear =
     isCurrentSubmission && submission.status === 'done' &&
     results.length > 0 &&
-    submission.needsReviewCount === 0 &&
+    remainingCount === 0 &&
     regradingCount === 0;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-surface)]" data-narrow-pane={narrowPane}>
+    <div className="teacher-assessment flex h-full flex-col overflow-hidden bg-[var(--bg-surface)]" data-narrow-pane={narrowPane}>
       {/* 顶栏极简文档条（高 48px，单行清爽，零 Token/费用账单与冗长快捷键说明） */}
       <header
         data-slot="proof-docbar"
@@ -3944,10 +3908,15 @@ export function SubmissionGradePage() {
 
           <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-[var(--border-default)]" />
 
-          <h1 className="max-w-[96px] truncate font-serif text-sm font-semibold text-[var(--ink-primary)] sm:max-w-[260px] sm:text-[15px]">
+          <h1 className="min-w-0 max-w-[96px] truncate font-serif text-sm font-semibold text-[var(--ink-primary)] sm:max-w-[260px] sm:text-[15px]">
             {submission.label}
           </h1>
 
+          {isCurrentSubmission && submission.status === 'done' && results.length > 0 && (
+            <span data-slot="grade-review-progress" className="shrink-0 whitespace-nowrap text-[11px] tabular-nums text-[var(--ink-secondary)] sm:text-xs">
+              已核 {results.length - remainingCount - regradingCount}/{results.length}
+            </span>
+          )}
           <span
             className={cn(
               'shrink-0 whitespace-nowrap rounded-[3px] px-0.5 font-mono-data text-[11px] font-semibold tabular-nums text-[var(--brand)] transition-colors sm:px-1 sm:text-sm',
@@ -3957,13 +3926,14 @@ export function SubmissionGradePage() {
             {formatScore(submission.totalScore)} / {formatScore(submission.maxScore)} 分
           </span>
 
-          {regradingCount > 0 ? (
-            <span className="shrink-0 whitespace-nowrap text-[11px] font-medium text-[var(--verdict-info)] sm:text-xs">
+          {regradingCount > 0 && (
+            <span className="shrink-0 whitespace-nowrap text-[11px] font-medium tabular-nums text-[var(--verdict-info)] sm:text-xs">
               {regradingCount} 题重批中
             </span>
-          ) : submission.needsReviewCount > 0 ? (
-            <span className="shrink-0 whitespace-nowrap font-mono-data text-[11px] font-semibold text-[var(--verdict-wrong)] sm:text-xs">
-              {submission.needsReviewCount} 题待裁
+          )}
+          {remainingCount > 0 ? (
+            <span className="shrink-0 whitespace-nowrap font-mono-data text-[11px] font-semibold tabular-nums text-[var(--verdict-review)] sm:text-xs">
+              {remainingCount} 题待裁
             </span>
           ) : isVerifiedClear ? (
             <ClearCelebration>
@@ -4011,7 +3981,7 @@ export function SubmissionGradePage() {
           {(isVerifiedClear || filter === 'needs_review') && nextReviewSub && (
             <Button
               size="sm"
-              variant="brand"
+              variant="secondary"
               onClick={() =>
                 executeGuardedNavigation(`/batches/${batchId}/submissions/${nextReviewSub.id}?filter=review`)
               }
@@ -4162,7 +4132,7 @@ export function SubmissionGradePage() {
         <div
           role="alert"
           data-slot="answer-sheet-warning-banner"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)]/80 px-5 py-2.5 text-xs"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--verdict-review-border)] bg-[var(--bg-subtle)] px-5 py-2.5 text-xs"
         >
           <div className="flex min-w-0 items-center gap-2 text-[var(--ink-primary)]">
             <AlertCircle className="h-4 w-4 shrink-0 text-[var(--verdict-review)]" />
@@ -4171,7 +4141,7 @@ export function SubmissionGradePage() {
           </div>
           <Button
             size="sm"
-            variant="brand"
+            variant="secondary"
             disabled={!isCurrentSubmission}
             onClick={() => {
               if (!isCurrentSubmission) return;
@@ -4264,6 +4234,7 @@ export function SubmissionGradePage() {
 
         <Panel
           id="cards"
+          style={{ overflow: 'hidden' }}
           defaultSize="44%"
           minSize="28%"
           className="flex min-w-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-surface)] lg:min-w-[340px]"
@@ -4282,7 +4253,7 @@ export function SubmissionGradePage() {
                   { value: 'all', label: `全部（${results.length}）` },
                   {
                     value: 'needs_review',
-                    label: `存疑（${results.filter((r) => r.status === 'needs_review').length}）`,
+                    label: `存疑（${remainingCount}）`,
                   },
                   {
                     value: 'wrong',
@@ -4293,7 +4264,7 @@ export function SubmissionGradePage() {
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  aria-pressed={compactConfirmed}
+                  aria-pressed={compactConfirmed ?? false}
                   title={
                     compactConfirmed
                       ? '关闭紧凑已核题，恢复全部题目完整展开'
@@ -4335,14 +4306,18 @@ export function SubmissionGradePage() {
               className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] leading-snug text-[var(--ink-muted)]"
             >
               <label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[var(--ink-secondary)] cursor-pointer select-none">
-                <Switch checked={autoAdvanceOnReview} onCheckedChange={setAutoAdvanceOnReview} />
+                <Switch
+                  className="rounded-[4px] [&>span]:rounded-[3px]"
+                  checked={autoAdvanceOnReview}
+                  onCheckedChange={setAutoAdvanceOnReview}
+                />
                 <span>改判后自动跳下一道存疑题</span>
               </label>
               <span
                 data-slot="grade-shortcut-hint"
                 className="hidden xl:inline font-mono-data text-[10.5px] whitespace-nowrap text-[var(--ink-muted)]"
               >
-                Alt+↑/↓ 切题 · Alt+←/→ 同题跨卷 · C/W 改分 · ⌘Z 撤销
+                J/K 切题 · R 过程分 · C/W 改分 · ⌘Z 撤销
               </span>
             </div>
             {isCurrentSubmission && selectedResult && sameQuestionEntries.length > 1 && (
@@ -4362,7 +4337,7 @@ export function SubmissionGradePage() {
             ref={cardsScrollRef}
             data-slot="grade-cards-scroll"
             className={cn(
-              'flex-1 overflow-y-auto bg-[var(--bg-surface)]',
+              'min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-surface)]',
               isLiveGrading && results.length === 0
                 ? 'flex items-center justify-center p-5'
                 : submission.status === 'failed' || filteredResults.length === 0
@@ -4416,7 +4391,7 @@ export function SubmissionGradePage() {
                   data-slot="cross-submission-review-clear"
                   className="mx-auto max-w-sm space-y-4 py-12 text-center"
                 >
-                  <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]">
+                  <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-[6px] bg-[var(--bg-subtle)] text-[var(--verdict-correct)]">
                     <CheckCircle2 className="h-5 w-5" />
                   </div>
                   <div className="space-y-1">
@@ -4480,7 +4455,8 @@ export function SubmissionGradePage() {
                   const isSelected = item.id === selectedResultId;
                   const isRegradingPending = Boolean(pendingRegradeIds[item.id]);
                   const shouldCompact =
-                    compactConfirmed &&
+                    (compactConfirmed ?? (item.teacherOverridden || item.recheck?.status === 'adopted_primary' ||
+                      item.recheck?.status === 'adopted_recheck')) &&
                     !isSelected &&
                     item.status === 'ok' &&
                     !isRegradingPending &&
@@ -4514,7 +4490,9 @@ export function SubmissionGradePage() {
                       item={item}
                       nextItem={canMergeNext}
                       selected={isSelected}
-                      compact={shouldCompact}
+                      compact={Boolean(shouldCompact)}
+                      actionHost={isSelected && isCurrentSubmission && submission.status === 'done' ? actionHost : null}
+                      advance={isSelected && autoAdvanceOnReview && filteredResults.some((r) => r.id !== item.id && requiresReview(r))}
                       currentPage={safePage}
                       aiCallScope={aiCallScope}
                       regradingPending={isRegradingPending}
@@ -4604,6 +4582,7 @@ export function SubmissionGradePage() {
               </>
             )}
           </div>
+          <div ref={setActionHost} data-slot="grade-confirm-anchor" className="shrink-0 empty:hidden" />
         </Panel>
       </Group>
       )}
@@ -5542,15 +5521,17 @@ export function SubmissionGradePage() {
               : '当前有未保存的改分或评语'
         }
         description={
-          pendingLeaveTarget?.kind === 'filter'
-            ? '切换筛选标签会隐藏当前正在编辑的题目并丢失尚未提交的改分、步骤分、采分点或评语改动。你可以先留在当前筛选下保存，或放弃改动并切换。'
-            : pendingLeaveTarget?.kind === 'pdf'
-              ? '直接预览或下载批注 PDF 将基于服务器已保存的旧分数与评语生成。建议先留在此卷保存后再导出，或确认继续导出当前服务端版本。'
-              : '离开本份答卷将丢失尚未提交的分数、步骤分、采分点或评语改动。你可以先留在当前卷保存，或放弃未保存改动并跳转。'
+          pendingLeaveTarget?.kind === 'question'
+            ? '切题会放弃本题尚未保存的改动，可以先留在本题继续编辑。'
+            : pendingLeaveTarget?.kind === 'filter'
+              ? '切换筛选标签会隐藏当前正在编辑的题目并丢失尚未提交的改分、步骤分、采分点或评语改动。你可以先留在当前筛选下保存，或放弃改动并切换。'
+              : pendingLeaveTarget?.kind === 'pdf'
+                ? '直接预览或下载批注 PDF 将基于服务器已保存的旧分数与评语生成。建议先留在此卷保存后再导出，或确认继续导出当前服务端版本。'
+                : '离开本份答卷将丢失尚未提交的分数、步骤分、采分点或评语改动。你可以先留在当前卷保存，或放弃未保存改动并跳转。'
         }
-        cancelLabel={pendingLeaveTarget?.kind === 'filter' ? '留在此处' : '留在此卷'}
+        cancelLabel={pendingLeaveTarget?.kind === 'question' ? '留在本题' : pendingLeaveTarget?.kind === 'filter' ? '留在此处' : '留在此卷'}
         confirmLabel={
-          pendingLeaveTarget?.kind === 'filter'
+          pendingLeaveTarget?.kind === 'filter' || pendingLeaveTarget?.kind === 'question'
             ? '放弃改动并切换'
             : pendingLeaveTarget?.kind === 'pdf'
               ? '仍导出旧版 PDF'
@@ -5560,7 +5541,15 @@ export function SubmissionGradePage() {
           const target = pendingLeaveTarget;
           setPendingLeaveTarget(null);
           if (!target) return;
-          if (target.kind === 'filter') {
+          if (target.kind === 'question') {
+            const current = results.find((item) => item.id === target.currentId);
+            if (!current || !filteredResults.some((item) => item.id === target.nextId)) return;
+            cardRestorersRef.current.get(current.id)?.(current);
+            selectionOriginRef.current = 'keyboard';
+            selectResult(target.nextId);
+            setSelectionScrollSeq((n) => n + 1);
+            setFocusAnchorSeq((n) => n + 1);
+          } else if (target.kind === 'filter') {
             handleGuardedFilterChange(target.nextFilter, true);
           } else if (target.kind === 'pdf') {
             if (target.action === 'preview') {

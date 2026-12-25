@@ -1,0 +1,292 @@
+import { QueryClient } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppShell } from '@/app/AppShell';
+import { AppProviders } from '@/app/providers';
+import { PapersPage } from '@/features/papers/PapersPage';
+import { BatchesPage } from './BatchesPage';
+
+const api = vi.hoisted(() => ({
+  me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
+  listPaperSummaries: vi.fn(), listPapers: vi.fn(), listPoolQuestions: vi.fn(),
+  listProviders: vi.fn(), listPromptTemplates: vi.fn(), createBatch: vi.fn(), createSubmission: vi.fn(),
+}));
+const assignmentsApi = vi.hoisted(() => ({
+  listAssignments: vi.fn(), getAssignment: vi.fn(), gradeAssignment: vi.fn(), returnAssignment: vi.fn(),
+}));
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>();
+  return { ...actual, api: { ...actual.api, ...api } };
+});
+vi.mock('@/lib/assignmentsApi', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/lib/assignmentsApi')>(), assignmentsApi,
+}));
+
+function desk(url = '/batches', client = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
+  const router = createMemoryRouter([{
+    element: <AppShell />,
+    children: [
+      { path: '/batches', element: <BatchesPage /> },
+      { path: '/papers', element: <PapersPage /> },
+      { path: '*', element: <div>目标页面</div> },
+    ],
+  }], { initialEntries: [url] });
+  render(<AppProviders client={client}><RouterProvider router={router} /></AppProviders>);
+  return router;
+}
+
+const createdAt = '2026-10-01T00:00:00Z';
+function batch(id: string, counts = {}) {
+  return { id, title: `测验 ${id}`, createdAt, classId: null, paperId: null,
+    counts: { total: 1, done: 1, failed: 0, needsReview: 0, running: 0, ...counts } };
+}
+function assignment(id: string, counts = {}, dueInHours = 48) {
+  return {
+    id, batchId: `b-${id}`, title: `作业 ${id}`, className: '一班', classId: 'c1', status: 'open', createdAt,
+    dueAt: new Date(Date.now() + dueInHours * 3600_000).toISOString(),
+    counts: { studentCount: 3, submittedCount: 1, gradingCount: 0, gradedCount: 1, needsReviewCount: 0, returnedCount: 1, ...counts },
+  };
+}
+const pdf = (name: string) => new File(['%PDF-1.4'], `${name}.pdf`, { type: 'application/pdf' });
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const drop = (...files: File[]) => fireEvent.drop(document.body, { dataTransfer: { files, types: ['Files'] } });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  api.me.mockResolvedValue({ id: 'teacher', username: '张老师', role: 'teacher', prefs: {} });
+  api.listClasses.mockResolvedValue(['一班', '二班'].map((name, index) => ({
+    id: `c${index + 1}`, ownerId: 'teacher', name, code: `10000${index}`,
+  })));
+  api.listClassStudents.mockResolvedValue([{ id: 's1', username: '小明' }, { id: 's2', username: '小红' }]);
+  api.listPaperSummaries.mockResolvedValue([{ id: 'p1', title: '几何测验', ownerId: 'teacher', status: 'done' }]);
+  api.listProviders.mockResolvedValue([]);
+  api.listPapers.mockResolvedValue([]);
+  api.listPromptTemplates.mockResolvedValue([]);
+  api.listBatchSummaries.mockResolvedValue([]);
+  assignmentsApi.listAssignments.mockResolvedValue([]);
+  api.createBatch.mockResolvedValue({ id: 'created', title: '课堂小测' });
+  api.createSubmission.mockResolvedValue({ id: 'answer', status: 'queued' });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('教师首页按教学任务创建', () => {
+  it('三项动作直接打开对应表单或文件选择器', async () => {
+    desk();
+    await screen.findByText('还没有作业或阅卷记录');
+    const tasks = screen.getByRole('group', { name: '教学任务' });
+    expect(within(tasks).getAllByRole('button').map((item) => item.textContent))
+      .toEqual(['批一份答卷', '批全班答卷', '布置作业']);
+    const picker = vi.spyOn(screen.getByLabelText('选择整套试卷文件'), 'click');
+    fireEvent.click(button('批一份答卷'));
+    expect(picker).toHaveBeenCalledOnce();
+    fireEvent.click(button('批全班答卷'));
+    const dialog = await screen.findByRole('dialog', { name: '批全班答卷' });
+    expect(within(dialog).getByLabelText(/任务标题/)).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('选择收卷方式')).toBeNull();
+    fireEvent.click(button('取消'));
+    fireEvent.click(button('布置作业'));
+    expect(await screen.findByRole('dialog', { name: '布置作业' })).toHaveTextContent('发布班级作业');
+  });
+
+  it('多文件先确认，再往返切换，按学生提交原始文件，第二份失败只重试第二份', async () => {
+    const router = desk('/batches?classId=c1');
+    await screen.findByRole('combobox', { name: '按班级筛选' });
+    const files = [pdf('小明'), pdf('小红')];
+    drop(...files);
+    const intent = await screen.findByRole('dialog', { name: /同一位学生的多页答卷/ });
+    fireEvent.click(within(intent).getByRole('button', { name: '批全班答卷' }));
+    expect(await screen.findByText('小明.pdf、小红.pdf')).toBeInTheDocument();
+    fireEvent.click(button('改为批一份答卷'));
+    expect(await screen.findByRole('dialog', { name: /批一份答卷/ })).toHaveTextContent('共 2 个文件');
+    fireEvent.click(button('改为批全班答卷'));
+    expect(api.createBatch).not.toHaveBeenCalled();
+    expect(api.createSubmission).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/任务标题/), { target: { value: '课堂小测' } });
+    fireEvent.click(button('创建并核对答卷'));
+    await screen.findByRole('dialog', { name: '确认全班答卷' });
+    expect(api.createBatch).toHaveBeenCalledWith(expect.objectContaining({ referenceFiles: [], classId: 'c1' }));
+    api.createSubmission.mockResolvedValueOnce({ status: 'queued' }).mockRejectedValueOnce(new Error('连接中断'));
+    fireEvent.click(await screen.findByRole('button', { name: '提交批改（2 份）' }));
+    await screen.findByText('连接中断');
+    fireEvent.click(button('提交批改（1 份）'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
+    expect(api.createBatch).toHaveBeenCalledOnce();
+    const calls = api.createSubmission.mock.calls.map(([, payload]) => payload);
+    expect(calls.map((payload) => payload.studentId)).toEqual(['s1', 's2', 's2']);
+    expect(calls[0].files[0].file).toBe(files[0]);
+    expect(calls[1].files[0].file).toBe(files[1]);
+    expect(calls[2].requestId).toBe(calls[1].requestId);
+  });
+
+  it('单文件直接进单份，可切全班，取消后新拖入的多页合成一次提交', async () => {
+    const router = desk();
+    await screen.findByText('还没有作业或阅卷记录');
+    drop(pdf('第一份'));
+    fireEvent.click(await screen.findByRole('button', { name: '改为批全班答卷' }));
+    expect(await screen.findByText('第一份.pdf')).toBeInTheDocument();
+    fireEvent.click(button('取消'));
+    const pages = [pdf('正面'), pdf('反面')];
+    drop(...pages);
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '批一份答卷' }));
+    fireEvent.click(await screen.findByRole('button', { name: /立即整卷批改/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created/submissions/answer'));
+    expect(api.createSubmission).toHaveBeenCalledOnce();
+    const files = api.createSubmission.mock.calls[0][1].files;
+    expect(files).toHaveLength(2);
+    expect(files[0].file).toBe(pages[0]);
+    expect(files[1].file).toBe(pages[1]);
+  });
+
+  it('全班超过单卷文件上限时保留每一份', async () => {
+    desk();
+    drop(...Array.from({ length: 41 }, (_, i) => pdf(`学生${i}`)));
+    const intent = within(await screen.findByRole('dialog'));
+    expect(intent.getByRole('button', { name: '批一份答卷' })).toBeDisabled();
+    fireEvent.click(intent.getByRole('button', { name: '批全班答卷' }));
+    expect(await screen.findByText(/学生答卷 · 41 个文件/)).toBeInTheDocument();
+    expect(screen.getByText(/学生0.pdf、/)).toHaveTextContent('学生40.pdf');
+  });
+
+  it('保留试卷预填深链', async () => {
+    const router = desk('/batches?paperId=p1');
+    expect(await screen.findByDisplayValue('几何测验 · 阅卷')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '关联结构化试卷' })).toHaveTextContent('几何测验');
+    await waitFor(() => expect(router.state.location.search).toBe(''));
+  });
+
+  it('传卷深链等待旧缓存重拉命中新卷后再预填阅卷标题', async () => {
+    const client = new QueryClient();
+    client.setQueryData(['papers', 'summary', { userId: 'teacher', role: 'teacher' }], [
+      { id: 'old', ownerId: 'teacher', title: '旧卷', status: 'done' },
+    ]);
+    let resolvePapers!: (rows: unknown[]) => void;
+    api.listPaperSummaries.mockImplementationOnce(() => new Promise((resolve) => { resolvePapers = resolve; }));
+    const router = desk('/batches?paperId=new-paper', client);
+    await waitFor(() => expect(api.listPaperSummaries).toHaveBeenCalledOnce());
+    expect(router.state.location.search).toBe('?paperId=new-paper');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await act(async () => resolvePapers([{ id: 'new-paper', ownerId: 'teacher', title: '几何二练', status: 'done' }]));
+    expect(await screen.findByDisplayValue('几何二练 · 阅卷')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: '关联结构化试卷' })).toHaveTextContent('几何二练');
+    expect(router.state.location.search).toBe('');
+  });
+
+  it('二次练习同时指定试卷和班级，卷名迟到后仍保留布置作业与已填标题', async () => {
+    let resolvePapers!: (rows: unknown[]) => void;
+    api.listPaperSummaries.mockImplementationOnce(() => new Promise((resolve) => { resolvePapers = resolve; }));
+    const router = desk('/batches?paperId=new-paper&create=assignment&classId=c2');
+    const title = await screen.findByLabelText(/作业标题/);
+    fireEvent.change(title, { target: { value: '二次练习' } });
+    expect(button('发布班级作业')).toBeDisabled();
+    await act(async () => resolvePapers([{ id: 'new-paper', ownerId: 'teacher', title: '新练习卷', status: 'done' }]));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '关联题库试卷' })).toHaveTextContent('新练习卷'));
+    expect(screen.getByRole('combobox', { name: '目标班级' })).toHaveTextContent('二班');
+    expect(button('发布班级在线作业')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText(/作业标题/)).toHaveValue('二次练习');
+    expect(button('发布班级作业')).toBeEnabled();
+    expect(router.state.location.search).toBe('?classId=c2');
+  });
+
+  it('保留班级布置作业深链和班级筛选', async () => {
+    const router = desk('/batches?create=assignment&classId=c2');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: '目标班级' })).toHaveTextContent('二班'));
+    expect(router.state.location.search).toBe('?classId=c2');
+  });
+});
+
+describe('今日需我处理', () => {
+  beforeEach(() => {
+    const due = assignment('soon', {}, 24);
+    const send = assignment('send', { gradedCount: 0, returnedCount: 0 });
+    api.listBatchSummaries.mockResolvedValue([
+      batch('review', { needsReview: 3 }), batch('run', { running: 2, done: 1, total: 3 }),
+    ]);
+    assignmentsApi.listAssignments.mockResolvedValue([
+      due, send, assignment('ready', { returnedCount: 0 }), assignment('past', {}, -1),
+      assignment('later', {}, 25), { ...assignment('closed', {}, 1), status: 'closed' },
+      assignment('all', { studentCount: 1 }, 1),
+    ]);
+    assignmentsApi.getAssignment.mockImplementation(async (id) => id === 'send'
+      ? { ...send, roster: [{ state: 'submitted', username: '甲' }] }
+      : { ...due, roster: [
+        { state: 'not_submitted', username: '小明' }, { state: 'returned', username: '小红' },
+        { state: 'not_submitted', username: '小林' },
+      ] });
+  });
+
+  it.each([['待核分', '/batches/review'], ['可发还', '/batches/b-ready']])('%s 一键直达批次人工处理区', async (label, target) => {
+    const router = desk();
+    const summary = screen.getByRole('region', { name: '今日需我处理' });
+    await waitFor(() => expect(within(summary).getAllByRole('button', { name: /1 项/ })).toHaveLength(4));
+    expect(within(summary).queryByRole('progressbar')).toBeNull();
+    const running = screen.getByRole('region', { name: 'AI 正在批改中' });
+    expect(running).toHaveTextContent('1/3');
+    expect(within(running).getByRole('progressbar', { name: '测验 run' })).toHaveValue(1);
+    expect(document.querySelector('[data-slot="assessment-attention-group"]')).not.toHaveTextContent('测验 run');
+    fireEvent.click(within(summary).getByRole('button', { name: new RegExp(label) }));
+    expect(router.state.location.pathname).toBe(target);
+    expect(assignmentsApi.returnAssignment).not.toHaveBeenCalled();
+  });
+
+  it('先核对送批范围，再通过原有送批接口提交', async () => {
+    assignmentsApi.gradeAssignment.mockResolvedValue({ queuedIds: ['s1'], skipped: [] });
+    desk();
+    fireEvent.click(await screen.findByRole('button', { name: /待送批 1 项/ }));
+    const send = await screen.findByRole('button', { name: '送批新交答卷（1）' });
+    expect(assignmentsApi.gradeAssignment).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    await waitFor(() => expect(assignmentsApi.gradeAssignment).toHaveBeenCalledWith('send'));
+  });
+
+  it('仅按需读取临期作业，复制每行一个未交姓名', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    desk();
+    const missing = await screen.findByRole('button', { name: /24h 内临近截止未交 1 项/ });
+    expect(assignmentsApi.getAssignment).not.toHaveBeenCalled();
+    fireEvent.click(missing);
+    fireEvent.click(await screen.findByRole('button', { name: '一键复制未交名单' }));
+    expect(assignmentsApi.getAssignment).toHaveBeenCalledWith('soon');
+    expect(writeText).toHaveBeenCalledWith('小明\n小林');
+    expect(assignmentsApi.gradeAssignment).not.toHaveBeenCalled();
+    expect(assignmentsApi.returnAssignment).not.toHaveBeenCalled();
+  });
+});
+
+describe('教师桌面版心与底部批量操作', () => {
+  it.each(['/batches', '/classes', '/mistakes', '/papers'])('%s 顶栏与正文同宽', (url) => {
+    api.listPoolQuestions.mockResolvedValue({ items: [], total: 0 });
+    desk(url);
+    const header = document.querySelector('[data-slot="teacher-desk-bar"]')!;
+    expect(header.firstElementChild).toHaveClass('mx-auto', 'max-w-[1120px]', 'sm:px-6');
+  });
+
+  it.each(['/papers/p1', '/batches/b1/submissions/s1'])('%s 专注页隐藏顶栏', (url) => {
+    desk(url);
+    expect(document.querySelector('[data-slot="teacher-desk-bar"]')).toBeNull();
+  });
+
+  it.each(['/batches', '/papers'])('%s 保留页首全选，选择后才浮出底栏，清除选择后消失', async (url) => {
+    api.listBatchSummaries.mockResolvedValue([batch('one')]);
+    api.listPoolQuestions.mockResolvedValue({ items: [{
+      id: 'q1', defaultMaxScore: 5, usageCount: 0, kind: 'fill', stemLatex: '计算 2+3', poolStatus: 'candidate',
+      parts: [], options: [], knowledgePoints: [], updatedAt: createdAt,
+    }], total: 1 });
+    desk(url);
+    const papers = url === '/papers';
+    const select = await screen.findByRole('checkbox', { name: papers ? '全选本页' : '全选当前列表' });
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(screen.queryByRole('group', { name: '批量操作' })).toBeNull();
+    fireEvent.click(select);
+    const bar = await screen.findByRole('group', { name: '批量操作' });
+    expect(bar).toHaveClass('fixed', 'bottom-5', 'rounded-[6px]', 'bg-[var(--action-ink)]');
+    expect(bar).toHaveTextContent(papers ? '已选 1 题 · 合计 5 分' : '已选 1 项');
+    expect(within(bar).getByRole('button', { name: papers ? '一键组卷' : '批量删除（1）' })).toBeEnabled();
+    fireEvent.click(within(bar).getByRole('button', { name: papers ? '清空全部' : '取消选择' }));
+    expect(select).not.toBeChecked();
+    await waitFor(() => expect(bar).not.toBeInTheDocument());
+  });
+});
