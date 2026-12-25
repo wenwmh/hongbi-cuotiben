@@ -4923,7 +4923,7 @@ export function PaperEditorPage() {
                   </button>
                 </h1>
                 {paper.subject && <Badge tone="neutral">{paper.subject}</Badge>}
-                <Badge tone={meta.tone} pulse={meta.pulse}>
+                <Badge tone={meta.tone} pulse={meta.pulse} className="bg-[var(--bg-subtle)]">
                   {meta.label}
                 </Badge>
                 {connection === 'reconnecting' && (

@@ -15,6 +15,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = '确认',
+  confirmClassName,
   cancelLabel = '取消',
   tone = 'danger',
   loading = false,
@@ -28,6 +29,7 @@ export function ConfirmDialog({
   title: string;
   description?: string;
   confirmLabel?: string;
+  confirmClassName?: string;
   cancelLabel?: string;
   tone?: 'danger' | 'brand' | 'primary';
   loading?: boolean;
@@ -97,7 +99,7 @@ export function ConfirmDialog({
                 {cancelLabel}
               </Button>
             </AlertDialogPrimitive.Cancel>
-            <Button variant={tone} loading={loading} onClick={onConfirm}>
+            <Button variant={tone} className={confirmClassName} loading={loading} onClick={onConfirm}>
               {confirmLabel}
             </Button>
           </div>

@@ -590,6 +590,11 @@
   display: none;
 }
 
+/* 分享匿名回顾截图时，遮住弹窗背后的姓名、班级与逐题评语。 */
+body:has(> .student-review-print) > #root {
+  visibility: hidden;
+}
+
 @media print {
   html body:has(> .student-review-print) > #root,
   html body:has(> .student-review-print) > :not(.student-review-print) {

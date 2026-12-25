@@ -1,40 +1,15 @@
-import type { FigureKind, OptionLayout, StructuredOption } from '@hongbi/schema';
+import type { StudentAssignmentQuestionSnapshot, StructuredOption } from '@hongbi/schema';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 
-// 题库预览与学生快照共用题面，后者只返回授权图片地址。
-interface SnapshotOption {
-  key: string;
-  label?: string;
-  text: string;
-  figureSvg?: string | null;
-  figureImageUrl?: string | null;
-}
+type QuestionBody = Omit<StudentAssignmentQuestionSnapshot, 'index' | 'orderIndex' | 'parts'>;
 
-function displayOption(option: StructuredOption | SnapshotOption): StructuredOption {
-  if ('contentLatex' in option) return option;
+function displayOption(option: QuestionBody['structuredOptions'][number]): StructuredOption {
   return {
-    key: option.key || option.label || '',
+    key: option.key || option.label,
     contentLatex: option.text,
-    figureSvg: option.figureSvg ?? null,
-    figureImageKey: option.figureImageUrl ?? null,
+    figureSvg: option.figureSvg,
+    figureImageKey: option.figureImageUrl,
   };
-}
-
-interface QuestionBody {
-  no: string;
-  stemLatex: string;
-  optionsJson?: string[];
-  structuredOptions?: Array<StructuredOption | SnapshotOption>;
-  optionLayout?: OptionLayout;
-  figureKind?: FigureKind;
-  figureSvg?: string | null;
-  figureImageUrl?: string | null;
-}
-
-export interface StudentAssignmentQuestionSnapshot extends QuestionBody {
-  index: number;
-  orderIndex: number;
-  parts?: Array<QuestionBody & { id: string }>;
 }
 
 function QuestionContent({ item }: { item: QuestionBody }) {

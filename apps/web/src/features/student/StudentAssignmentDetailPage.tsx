@@ -1,4 +1,4 @@
-import { StudentSnapshotQuestions, type StudentAssignmentQuestionSnapshot } from './StudentSnapshotQuestions';
+import { StudentSnapshotQuestions } from './StudentSnapshotQuestions';
 import { StudentStudyReviewModal } from './StudentStudyReviewModal';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -285,9 +285,7 @@ export function StudentAssignmentDetailPage() {
     },
   });
 
-  const detail: (StudentAssignmentDetailView & {
-    questionSnapshot?: StudentAssignmentQuestionSnapshot[] | null;
-  }) | undefined = detailQuery.data;
+  const detail = detailQuery.data;
   const feedback = detail?.feedback ?? null;
 
   const wrongResults = useMemo(() => {

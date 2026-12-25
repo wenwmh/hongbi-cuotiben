@@ -487,6 +487,7 @@ export function StudentProfilePage() {
         confirmLabel="确认退出"
         cancelLabel="取消"
         tone="danger"
+        confirmClassName="bg-white hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)]"
         loading={leaveLock.locked || leaveMutation.isPending || archive.isPending}
         error={leaveError}
         onConfirm={() => {

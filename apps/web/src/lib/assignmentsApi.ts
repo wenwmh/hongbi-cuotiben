@@ -5,7 +5,7 @@ import type {
   AssignmentRosterState,
   AssignmentStatus,
   AssignmentSummaryView,
-  CreateAssignmentInput as SchemaCreateAssignmentInput,
+  CreateAssignmentInput,
   GradeAssignmentInput,
   GradeAssignmentResult,
   ReturnAssignmentInput,
@@ -16,8 +16,6 @@ import { ApiError, notifyUnauthorized } from './api';
 import { buildMultipartFormData, uploadMultipartJson } from './multipartUpload';
 import type { MultipartUploadItem, MultipartUploadOptions } from './multipartUpload';
 import { getSessionAbortSignal, getSessionEpoch, StaleSessionError } from './sessionChanges';
-
-type CreateAssignmentInput = SchemaCreateAssignmentInput & { includePaperQuestions?: boolean };
 
 export type CreateAssignmentUploadInput = Omit<CreateAssignmentInput, 'attachments'> & {
   attachments?: readonly MultipartUploadItem[];
