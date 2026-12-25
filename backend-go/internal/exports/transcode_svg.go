@@ -55,6 +55,7 @@ func (t *PureGoTranscoder) SVGToPNG(ctx context.Context, cleanSVG string) ([]byt
 	defer cancel()
 
 	relKey := "exports-svg/" + uuid.NewString() + ".png"
+	defer removeWorkFile(t.workDir, relKey)
 	req := pyToolsCropSliceRequest{
 		Operation:    "transcode_for_latex",
 		SVGText:      cleanSVG,
@@ -68,14 +69,14 @@ func (t *PureGoTranscoder) SVGToPNG(ctx context.Context, cleanSVG string) ([]byt
 	}
 
 	outRel := strings.TrimSpace(resp.OutputRelPath)
-	if outRel == "" {
-		outRel = relKey
+	if outRel != "" && outRel != relKey {
+		return nil, fmt.Errorf("py-tools output path mismatch: got %q want %q", outRel, relKey)
 	}
-	if err := storage.ValidateKey(outRel); err != nil {
+	if err := storage.ValidateKey(relKey); err != nil {
 		return nil, fmt.Errorf("invalid py-tools output path: %w", err)
 	}
 
-	pngBytes, err := readAndRemoveWorkFile(t.workDir, outRel, MaxFigureBytes)
+	pngBytes, err := readAndRemoveWorkFile(t.workDir, relKey, MaxFigureBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read py-tools png output: %w", err)
 	}
@@ -152,4 +153,44 @@ func readAndRemoveWorkFile(workDir, relKey string, maxBytes int64) ([]byte, erro
 		return nil, storage.ErrByteBudget
 	}
 	return data, nil
+}
+
+func removeWorkFile(workDir, relKey string) {
+	if strings.TrimSpace(workDir) == "" || storage.ValidateKey(relKey) != nil {
+		return
+	}
+	root, err := os.OpenRoot(workDir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+
+	parts := strings.Split(relKey, "/")
+	cur := root
+	owned := false
+	for _, seg := range parts[:len(parts)-1] {
+		st, statErr := cur.Lstat(seg)
+		if statErr != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			if owned {
+				_ = cur.Close()
+			}
+			return
+		}
+		next, openErr := cur.OpenRoot(seg)
+		if owned {
+			_ = cur.Close()
+		}
+		if openErr != nil {
+			return
+		}
+		cur = next
+		owned = true
+	}
+	if owned {
+		defer cur.Close()
+	}
+	base := parts[len(parts)-1]
+	if lst, err := cur.Lstat(base); err == nil && lst.Mode()&os.ModeSymlink == 0 && lst.Mode().IsRegular() {
+		_ = cur.Remove(base)
+	}
 }

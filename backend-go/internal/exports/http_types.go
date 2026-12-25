@@ -61,13 +61,41 @@ func errTooManyRequests(msg string, retryAfterSec int) *StatusError {
 	return &StatusError{Status: http.StatusTooManyRequests, Message: msg, RetryAfter: retryAfterSec}
 }
 
+func errServiceUnavailable(msg string, retryAfterSec int) *StatusError {
+	return &StatusError{Status: http.StatusServiceUnavailable, Message: msg, RetryAfter: retryAfterSec}
+}
+
+func errBadGateway(msg string) *StatusError {
+	return &StatusError{Status: http.StatusBadGateway, Message: msg}
+}
+
+func errGatewayTimeout(msg string) *StatusError {
+	return &StatusError{Status: http.StatusGatewayTimeout, Message: msg}
+}
+
+func errClientClosed(msg string) *StatusError {
+	return &StatusError{Status: 499, Message: msg}
+}
+
 func writeExportJSON(w http.ResponseWriter, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		w.Header().Del("Content-Disposition")
+		raw = []byte(`{"error":"服务器内部错误"}`)
+		status = http.StatusInternalServerError
+	} else {
+		raw = append(raw, '\n')
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(raw)
 }
 
 func writeExportError(w http.ResponseWriter, logger *slog.Logger, err error) {
+	err = classifyExportStreamError(err)
 	var se *StatusError
 	if errors.As(err, &se) {
 		if se.RetryAfter > 0 {

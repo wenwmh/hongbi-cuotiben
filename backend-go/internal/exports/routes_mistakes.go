@@ -1,9 +1,10 @@
 package exports
 
 import (
-	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -26,25 +27,21 @@ func (h *Handler) handleBatchMistakesZip(w http.ResponseWriter, r *http.Request)
 	}
 
 	now := h.nowFn()
-	pkg, err := LoadBatchMistakePackage(r.Context(), h.queries, h.store, actor, batchID, now)
+	pkg, err := LoadBatchMistakePackageWithLimit(r.Context(), h.queries, h.store, actor, batchID, now, h.maxBundleBytes)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return errNotFound("记录不存在")
 		}
-		if errors.Is(err, ErrBundleBudgetExceeded) {
-			return errConflict(err.Error())
-		}
-		return err
+		return classifyExportStreamError(err)
 	}
 
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", ContentDispositionAttachment(pkg.BatchTitle+"-错题巩固包.zip", "mistake-worksheets.zip"))
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	if err := StreamBatchMistakesZip(r.Context(), w, pkg, h.store, now); err != nil {
-		h.logger.Error("stream batch mistakes zip failed", "batchId", batchID, "err", err)
+	headers := map[string]string{
+		"Content-Type":        "application/zip",
+		"Content-Disposition": ContentDispositionAttachment(pkg.BatchTitle+"-错题巩固包.zip", "mistake-worksheets.zip"),
 	}
-	return nil
+	return h.spoolAndServe(w, r, actor.ID, headers, func(dst io.Writer) error {
+		return StreamBatchMistakesZipWithLimit(r.Context(), dst, h.maxBundleBytes, pkg, h.store, now)
+	})
 }
 
 func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Request) error {
@@ -144,7 +141,7 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return err
 	}
-	return h.streamSingleDocument(w, r, doc, format, "worksheet", doc.Title, RenderOptions{
+	return h.streamSingleDocument(w, r, actor.ID, doc, format, "worksheet", doc.Title, RenderOptions{
 		ShowAnswers:         wantAnswers,
 		IncludeAnalysis:     wantAnalysis,
 		IncludeAnswerSpace:  true,
@@ -155,6 +152,7 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 func (h *Handler) streamSingleDocument(
 	w http.ResponseWriter,
 	r *http.Request,
+	userKey string,
 	doc *ExportDocument,
 	format, baseKind, title string,
 	opts RenderOptions,
@@ -164,11 +162,9 @@ func (h *Handler) streamSingleDocument(
 	case "tex_zip", "md_zip":
 		forLaTeX := format == "tex_zip"
 		plan := NewAssetPlan()
+		plan.MaxBytes = h.maxBundleBytes
 		if err := plan.PlanDocumentAssets(r.Context(), h.store, h.transcoder, doc, forLaTeX); err != nil {
-			if errors.Is(err, ErrBundleBudgetExceeded) {
-				return errConflict(err.Error())
-			}
-			return err
+			return classifyExportStreamError(err)
 		}
 		opts.Plan = plan
 		opts.IncludeGraphicx = forLaTeX
@@ -179,58 +175,85 @@ func (h *Handler) streamSingleDocument(
 			entryName = baseKind + ".md"
 			suffix = "markdown"
 		}
-		w.Header().Set("Content-Type", "application/zip")
-		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+"-"+suffix+".zip", baseKind+"-"+suffix+".zip"))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
-		if err := StreamDocumentZip(r.Context(), w, entryName, doc, forLaTeX, opts, h.store, h.transcoder, now); err != nil {
-			h.logger.Error("stream export zip failed", "format", format, "err", err)
+		headers := map[string]string{
+			"Content-Type":        "application/zip",
+			"Content-Disposition": ContentDispositionAttachment(title+"-"+suffix+".zip", baseKind+"-"+suffix+".zip"),
 		}
-		return nil
+		return h.spoolAndServe(w, r, userKey, headers, func(dst io.Writer) error {
+			return StreamDocumentZipWithLimit(r.Context(), dst, h.maxBundleBytes, entryName, doc, forLaTeX, opts, h.store, h.transcoder, now)
+		})
 
 	case "html":
 		plan := NewAssetPlan()
+		plan.MaxBytes = h.maxBundleBytes
 		if err := plan.PlanDocumentAssets(r.Context(), h.store, nil, doc, false); err != nil {
-			if errors.Is(err, ErrBundleBudgetExceeded) {
-				return errConflict(err.Error())
-			}
-			return err
+			return classifyExportStreamError(err)
 		}
-		if plan.TotalInlineHTMLBytes >= MaxBundleBytes {
+		if plan.TotalInlineHTMLBytes >= h.maxBundleBytes {
 			return errConflict(ErrBundleBudgetExceeded.Error())
 		}
 		opts.Plan = plan
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".html", baseKind+".html"))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", printableHTMLCSP)
-		w.WriteHeader(http.StatusOK)
-		cw := &countingWriter{w: w, limit: MaxBundleBytes}
-		if err := EmitHTML(r.Context(), cw, doc, HTMLRenderOptions{RenderOptions: opts, Store: h.store}); err != nil {
-			h.logger.Error("stream html export failed", "err", err)
+		headers := map[string]string{
+			"Content-Type":            "text/html; charset=utf-8",
+			"Content-Disposition":     ContentDispositionAttachment(title+".html", baseKind+".html"),
+			"Content-Security-Policy": printableHTMLCSP,
 		}
-		return nil
+		return h.spoolAndServe(w, r, userKey, headers, func(dst io.Writer) error {
+			return EmitHTML(r.Context(), dst, doc, HTMLRenderOptions{RenderOptions: opts, Store: h.store})
+		})
 
 	case "md":
-		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".md", baseKind+".md"))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
-		cw := &countingWriter{w: w, limit: MaxBundleBytes}
-		if err := EmitMarkdown(cw, doc, opts); err != nil {
-			h.logger.Error("stream markdown export failed", "err", err)
+		headers := map[string]string{
+			"Content-Type":        "text/markdown; charset=utf-8",
+			"Content-Disposition": ContentDispositionAttachment(title+".md", baseKind+".md"),
 		}
-		return nil
+		return h.spoolAndServe(w, r, userKey, headers, func(dst io.Writer) error {
+			return EmitMarkdown(dst, doc, opts)
+		})
 
 	default: // "tex"
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", ContentDispositionAttachment(title+".tex", baseKind+".tex"))
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusOK)
-		cw := &countingWriter{w: w, limit: MaxBundleBytes}
-		if err := EmitLaTeX(cw, doc, opts); err != nil {
-			h.logger.Error("stream tex export failed", "err", err)
+		headers := map[string]string{
+			"Content-Type":        "text/plain; charset=utf-8",
+			"Content-Disposition": ContentDispositionAttachment(title+".tex", baseKind+".tex"),
 		}
-		return nil
+		return h.spoolAndServe(w, r, userKey, headers, func(dst io.Writer) error {
+			return EmitLaTeX(dst, doc, opts)
+		})
 	}
+}
+
+func (h *Handler) spoolAndServe(
+	w http.ResponseWriter,
+	r *http.Request,
+	userKey string,
+	headers map[string]string,
+	writeFn func(dst io.Writer) error,
+) error {
+	sf, err := h.spool.Open(r.Context(), userKey)
+	if err != nil {
+		return classifyExportStreamError(err)
+	}
+	defer sf.Cleanup()
+
+	if err := writeFn(sf); err != nil {
+		classified := classifyExportStreamError(err)
+		if se, ok := IsStatusError(classified); ok && se.Status >= http.StatusInternalServerError && h.logger != nil {
+			h.logger.Warn("export spool build failed before HTTP 200", "status", se.Status, "path", r.URL.Path, "err", err)
+		}
+		return classified
+	}
+	size, err := sf.Finalize(r.Context())
+	if err != nil {
+		return classifyExportStreamError(err)
+	}
+
+	for k, v := range headers {
+		w.Header().Set(k, v)
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	streamSpoolToHTTP(r.Context(), w, sf.file, size, h.logger)
+	return nil
 }

@@ -46,6 +46,19 @@ func LoadBatchMistakePackage(
 	batchID string,
 	now time.Time,
 ) (*BatchMistakePackage, error) {
+	return LoadBatchMistakePackageWithLimit(ctx, q, store, actor, batchID, now, MaxBundleBytes)
+}
+
+// LoadBatchMistakePackageWithLimit is LoadBatchMistakePackage with an explicit bundle budget ceiling.
+func LoadBatchMistakePackageWithLimit(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	store AssetStore,
+	actor Actor,
+	batchID string,
+	now time.Time,
+	maxBundleBytes int64,
+) (*BatchMistakePackage, error) {
 	batch, err := q.GetBatchByID(ctx, batchID)
 	if err != nil {
 		return nil, err
@@ -163,6 +176,9 @@ func LoadBatchMistakePackage(
 	generatedDate := now.UTC().Format("2006-01-02")
 	lossMap := make(map[string]*questionLossStat)
 	plan := NewAssetPlan()
+	if maxBundleBytes > 0 {
+		plan.MaxBytes = maxBundleBytes
+	}
 	var bundles []StudentMistakeBundle
 	totalLost := 0
 
@@ -266,7 +282,7 @@ func LoadBatchMistakePackage(
 		if err := plan.PlanDocumentAssets(ctx, store, nil, doc, false); err != nil {
 			return nil, err
 		}
-		if plan.TotalEstBytes+plan.TotalInlineHTMLBytes >= MaxBundleBytes {
+		if plan.TotalEstBytes+plan.TotalInlineHTMLBytes >= plan.maxBytes() {
 			return nil, ErrBundleBudgetExceeded
 		}
 		bundles = append(bundles, StudentMistakeBundle{

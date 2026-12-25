@@ -30,24 +30,32 @@ type Authenticator interface {
 
 // Deps configures the unified streaming export HTTP module.
 type Deps struct {
-	Pool       *pgxpool.Pool
-	Store      AssetStore
-	Transcoder Transcoder
-	Auth       Authenticator
-	Logger     *slog.Logger
-	NowFunc    func() time.Time
-	RateLimit  int
+	Pool                *pgxpool.Pool
+	Store               AssetStore
+	Transcoder          Transcoder
+	Auth                Authenticator
+	Logger              *slog.Logger
+	NowFunc             func() time.Time
+	RateLimit           int
+	SpoolDir            string
+	MaxBundleBytes      int64
+	MaxConcurrentSpools int
+	MaxPerUserSpools    int
+	MaxSpoolTotalBytes  int64
+	SpoolWaitTimeout    time.Duration
 }
 
 // Handler serves all unified paper, worksheet, batch-mistake, and student-mistake export routes.
 type Handler struct {
-	queries    *sqlcgen.Queries
-	store      AssetStore
-	transcoder Transcoder
-	auth       Authenticator
-	logger     *slog.Logger
-	nowFn      func() time.Time
-	limiter    *exportWindowLimiter
+	queries        *sqlcgen.Queries
+	store          AssetStore
+	transcoder     Transcoder
+	auth           Authenticator
+	logger         *slog.Logger
+	nowFn          func() time.Time
+	limiter        *exportWindowLimiter
+	spool          *spoolManager
+	maxBundleBytes int64
 }
 
 // MountRoutes attaches all Milestone 1 Track C export routes onto r (expected to be the /api router).
@@ -68,6 +76,10 @@ func MountRoutes(r chi.Router, deps Deps) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	maxBundle := deps.MaxBundleBytes
+	if maxBundle <= 0 {
+		maxBundle = MaxBundleBytes
+	}
 	h := &Handler{
 		queries:    sqlcgen.New(deps.Pool),
 		store:      deps.Store,
@@ -76,6 +88,15 @@ func MountRoutes(r chi.Router, deps Deps) *Handler {
 		logger:     logger,
 		nowFn:      nowFn,
 		limiter:    newExportWindowLimiter(rate, time.Minute),
+		spool: newSpoolManager(spoolConfig{
+			dir:            deps.SpoolDir,
+			maxBundleBytes: maxBundle,
+			maxConcurrent:  deps.MaxConcurrentSpools,
+			maxPerUser:     deps.MaxPerUserSpools,
+			maxTotalBytes:  deps.MaxSpoolTotalBytes,
+			waitTimeout:    deps.SpoolWaitTimeout,
+		}),
+		maxBundleBytes: maxBundle,
 	}
 
 	r.Get("/papers/{id}/export-preflight", h.wrap(h.handlePaperPreflight))
@@ -218,7 +239,7 @@ func (h *Handler) handlePaperExport(w http.ResponseWriter, r *http.Request) erro
 		return nil
 	}
 
-	return h.streamSingleDocument(w, r, lp.Doc, format, "paper", lp.Paper.Title, RenderOptions{
+	return h.streamSingleDocument(w, r, actor.ID, lp.Doc, format, "paper", lp.Paper.Title, RenderOptions{
 		ShowAnswers:        showAnswers,
 		IncludeAnalysis:    showAnswers && includeAnalysis,
 		IncludeAnswerSpace: true,
@@ -284,7 +305,7 @@ func (h *Handler) handleWorksheetExport(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
-	return h.streamSingleDocument(w, r, doc, format, "worksheet", doc.Title, RenderOptions{
+	return h.streamSingleDocument(w, r, actor.ID, doc, format, "worksheet", doc.Title, RenderOptions{
 		ShowAnswers:         includeAnswers,
 		IncludeAnalysis:     includeAnalysis,
 		IncludeAnswerSpace:  true,

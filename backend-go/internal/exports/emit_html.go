@@ -2,7 +2,6 @@ package exports
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"html"
 	"io"
@@ -358,38 +357,4 @@ func writeHTMLStudentRecord(bw *errWriter, sr *StudentWrongRecord) {
 		}
 		bw.writeStr("</div>\n")
 	}
-}
-
-func streamInlineImg(
-	ctx context.Context,
-	bw *errWriter,
-	store AssetStore,
-	key, mime, alt string,
-	copyBuf []byte,
-) {
-	if bw.err != nil || store == nil || key == "" {
-		return
-	}
-	rc, _, err := store.OpenStream(ctx, key, MaxFigureBytes)
-	if err != nil {
-		return
-	}
-	defer rc.Close()
-
-	bw.writeStr("<img src=\"data:" + html.EscapeString(mime) + ";base64,")
-	if bw.err != nil {
-		return
-	}
-	enc := base64.NewEncoder(base64.StdEncoding, bw.w)
-	_, copyErr := io.CopyBuffer(enc, io.LimitReader(rc, MaxFigureBytes), copyBuf)
-	closeErr := enc.Close()
-	if copyErr != nil {
-		bw.err = copyErr
-		return
-	}
-	if closeErr != nil {
-		bw.err = closeErr
-		return
-	}
-	bw.writeStr("\" alt=\"" + html.EscapeString(alt) + "\" />")
 }

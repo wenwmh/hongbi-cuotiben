@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 func base64EncodedSize(rawBytes int64) int64 {
@@ -44,28 +46,42 @@ func (p *AssetPlan) allocatePath(base, ext string) (string, error) {
 
 func (p *AssetPlan) inspectRaster(ctx context.Context, store AssetStore, key string, checkJPEG bool) *assetMeta {
 	k := strings.TrimSpace(key)
-	if k == "" || store == nil {
+	if k == "" {
 		return &assetMeta{}
+	}
+	if err := ctx.Err(); err != nil {
+		return &assetMeta{err: err}
+	}
+	if store == nil {
+		return &assetMeta{err: fmt.Errorf("%w (%s): asset store unavailable", ErrAssetReadFailed, k)}
 	}
 	if cached, ok := p.statCache[k]; ok {
 		return cached
 	}
 	info, err := store.StatAndSniff(ctx, k, MaxFigureBytes)
 	if err != nil {
-		m := &assetMeta{ok: false}
+		m := &assetMeta{ok: false, err: wrapAssetReadErr(k, err)}
 		p.statCache[k] = m
 		return m
 	}
 
 	rc, _, openErr := store.OpenStream(ctx, k, MaxFigureBytes)
 	if openErr != nil {
-		m := &assetMeta{ok: false}
+		m := &assetMeta{ok: false, err: wrapAssetReadErr(k, openErr)}
 		p.statCache[k] = m
 		return m
 	}
-	head := make([]byte, maxRasterHeaderRead)
-	n, _ := io.ReadFull(rc, head)
-	headSlice := head[:n]
+	if len(p.headBuf) < maxRasterHeaderRead {
+		p.headBuf = make([]byte, maxRasterHeaderRead)
+	}
+	n, readErr := io.ReadFull(rc, p.headBuf)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		_ = rc.Close()
+		m := &assetMeta{ok: false, err: wrapAssetReadErr(k, readErr)}
+		p.statCache[k] = m
+		return m
+	}
+	headSlice := p.headBuf[:n]
 
 	// Validate raster dimensions via DecodeConfig BEFORE any decoding to defeat pixel bombs.
 	cfgReader := io.MultiReader(
@@ -75,7 +91,16 @@ func (p *AssetPlan) inspectRaster(ctx context.Context, store AssetStore, key str
 	_, _, cfgErr := CheckRasterConfig(cfgReader)
 	_ = rc.Close()
 	if cfgErr != nil {
-		m := &assetMeta{ok: false}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return &assetMeta{ok: false, err: ctxErr}
+		}
+		if errors.Is(cfgErr, ErrRasterPixelBomb) {
+			// Pixel bombs are intentionally skipped in Phase A (guarded by transcode_test.go).
+			m := &assetMeta{ok: false}
+			p.statCache[k] = m
+			return m
+		}
+		m := &assetMeta{ok: false, err: wrapAssetReadErr(k, cfgErr)}
 		p.statCache[k] = m
 		return m
 	}
@@ -107,7 +132,7 @@ func (p *AssetPlan) registerRaster(
 	}
 	meta := p.inspectRaster(ctx, store, k, forLaTeX)
 	if !meta.ok {
-		return nil, nil
+		return nil, meta.err
 	}
 	inlineAdd := base64EncodedSize(meta.info.Size)
 	dedupKey := "md_img:" + k
@@ -129,7 +154,7 @@ func (p *AssetPlan) registerRaster(
 			kind, ext = "raster_to_png", "png"
 		}
 	}
-	if p.TotalEstBytes+meta.info.Size >= MaxBundleBytes {
+	if p.TotalEstBytes+meta.info.Size >= p.maxBytes() {
 		return nil, ErrBundleBudgetExceeded
 	}
 	zipPath, err := p.allocatePath(SanitizeASCIIFigureSegment(label, "fig")+"_"+shortHash(k), ext)
@@ -177,14 +202,20 @@ func (p *AssetPlan) registerSVG(
 			return nil, nil
 		}
 		pngBytes, err := transcoder.SVGToPNG(ctx, clean)
-		if err != nil || len(pngBytes) == 0 {
-			// Gracefully allow caller to fall back to raster image before HTTP 200.
-			return nil, nil
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+				errors.Is(err, storage.ErrByteBudget) || errors.Is(err, ErrRasterPixelBomb) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w (%s): %v", ErrAssetTranscodeFailed, label, err)
+		}
+		if len(pngBytes) == 0 {
+			return nil, fmt.Errorf("%w (%s): empty svg raster output", ErrAssetTranscodeFailed, label)
 		}
 		kind, ext, mime, est = "svg_to_png", "png", "image/png", int64(len(pngBytes))
 		preRendered = pngBytes
 	}
-	if p.TotalEstBytes+est >= MaxBundleBytes {
+	if p.TotalEstBytes+est >= p.maxBytes() {
 		return nil, ErrBundleBudgetExceeded
 	}
 	zipPath, err := p.allocatePath(SanitizeASCIIFigureSegment(label, "fig")+"_"+h, ext)

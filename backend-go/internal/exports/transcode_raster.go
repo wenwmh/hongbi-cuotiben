@@ -171,11 +171,3 @@ func downscaleIfNeeded(src *image.RGBA, maxEdge int) *image.RGBA {
 	xdraw.BiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Src, nil)
 	return dst
 }
-
-func fallback1x1WhitePNG() []byte {
-	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
-	img.SetRGBA(0, 0, color.RGBA{255, 255, 255, 255})
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	return buf.Bytes()
-}

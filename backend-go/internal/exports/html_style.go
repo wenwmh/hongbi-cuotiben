@@ -1,5 +1,15 @@
 package exports
 
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"html"
+	"io"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
+)
+
 const printableHTMLCSS = `<style>
   :root {
     --ink: #0F172A; --ink-2: #475569; --ink-3: #64748B;
@@ -71,3 +81,54 @@ const printableHTMLCSS = `<style>
     .answer-appendix { break-before: page; page-break-before: always; }
   }
 </style>`
+
+func streamInlineImg(
+	ctx context.Context,
+	bw *errWriter,
+	store AssetStore,
+	key, mime, alt string,
+	copyBuf []byte,
+) {
+	if bw.err != nil || key == "" {
+		return
+	}
+	if store == nil {
+		bw.err = fmt.Errorf("%w (%s): asset store unavailable", ErrAssetReadFailed, key)
+		return
+	}
+	rc, expectedSize, err := store.OpenStream(ctx, key, MaxFigureBytes)
+	if err != nil {
+		bw.err = wrapAssetReadErr(key, err)
+		return
+	}
+	bw.writeStr("<img src=\"data:" + html.EscapeString(mime) + ";base64,")
+	if bw.err != nil {
+		_ = rc.Close()
+		return
+	}
+	enc := base64.NewEncoder(base64.StdEncoding, bw.w)
+	n, copyErr := io.CopyBuffer(enc, io.LimitReader(rc, MaxFigureBytes+1), copyBuf)
+	encCloseErr := enc.Close()
+	rcCloseErr := rc.Close()
+	if copyErr != nil {
+		bw.err = wrapAssetReadErr(key, copyErr)
+		return
+	}
+	if encCloseErr != nil {
+		bw.err = encCloseErr
+		return
+	}
+	if rcCloseErr != nil {
+		bw.err = wrapAssetReadErr(key, rcCloseErr)
+		return
+	}
+	if n > MaxFigureBytes {
+		bw.err = storage.ErrByteBudget
+		return
+	}
+	if expectedSize > 0 && n != expectedSize {
+		bw.err = fmt.Errorf("%w (%s): truncated read %d/%d", ErrAssetReadFailed, key, n, expectedSize)
+		return
+	}
+	bw.writeStr("\" alt=\"" + html.EscapeString(alt) + "\" />")
+}
