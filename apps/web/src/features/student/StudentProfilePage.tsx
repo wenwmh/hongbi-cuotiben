@@ -56,6 +56,21 @@ export function StudentProfilePage() {
     enabled: Boolean(meQuery.data),
   });
 
+  const archiveQuery = useQuery({
+    queryKey: ['student', 'assignments', meQuery.data?.id],
+    staleTime: 0,
+    queryFn: studentApi.listMyAssignments,
+    enabled: Boolean(leavingClass),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const returnedCount = archiveQuery.data?.filter(
+    (a) => a.classId === leavingClass?.id && a.state === 'returned',
+  ).length ?? 0;
+  const archive = useMutation({
+    mutationFn: (id: string) => studentApi.downloadClassFeedbackArchive(id),
+  });
+
   const clearSessionUi = () => {
     clearUndoTokens();
     useWorkbenchStore.getState().resetSessionTransientUi();
@@ -290,6 +305,7 @@ export function StudentProfilePage() {
                         type="button"
                         onClick={() => {
                           setLeaveError(null);
+                          archive.reset();
                           setLeavingClass(cls);
                         }}
                         className="inline-flex min-h-[40px] items-center rounded-[3px] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)] transition-colors hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)] sm:min-h-[30px] cursor-pointer"
@@ -471,12 +487,36 @@ export function StudentProfilePage() {
         confirmLabel="确认退出"
         cancelLabel="取消"
         tone="danger"
-        loading={leaveLock.locked || leaveMutation.isPending}
+        loading={leaveLock.locked || leaveMutation.isPending || archive.isPending}
         error={leaveError}
         onConfirm={() => {
-          if (leavingClass) leaveLock.trigger(() => leaveMutation.mutate(leavingClass));
+          if (leavingClass && !archive.isPending) leaveLock.trigger(() => leaveMutation.mutate(leavingClass));
         }}
-      />
+      >
+        {archiveQuery.isError ? (
+          <div role="alert">
+            无法获取成绩单数量
+            <Button size="sm" onClick={() => void archiveQuery.refetch()}>重新查询</Button>
+          </div>
+        ) : archiveQuery.isPending || archiveQuery.isFetching ? (
+          <p role="status">正在查询已发还成绩单…</p>
+        ) : returnedCount ? (
+          <div className="space-y-3">
+            <p>该班当前有 {returnedCount} 份已发还成绩单</p>
+            <Button
+              variant="primary"
+              className="min-h-11 w-full"
+              aria-busy={archive.isPending}
+              disabled={archive.isPending || leaveLock.locked || leaveMutation.isPending}
+              onClick={() => leavingClass && archive.mutate(leavingClass.id)}
+            >
+              {archive.isPending ? '正在打包下载…' : '先打包下载全部成绩单（ZIP）'}
+            </Button>
+            {archive.isSuccess && <p role="status">已下载 {returnedCount} 份成绩单压缩包</p>}
+            {archive.isError && <p role="alert">下载失败：{archive.error.message}，请重试</p>}
+          </div>
+        ) : <p>该班目前暂无已发还的历史成绩单</p>}
+      </ConfirmDialog>
     </div>
   );
 }

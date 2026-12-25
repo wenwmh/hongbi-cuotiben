@@ -39,7 +39,10 @@ export type EnrichedStudentAssignmentFeedbackResult =
     figureKind?: FigureKind;
     selectedOption?: string | null;
   };
-import { ApiError, clearUndoTokens, downloadEndpoint, notifyUnauthorized } from './api';
+import {
+  ApiError, clearUndoTokens, downloadEndpoint, isWeChatBrowser, notifyUnauthorized,
+  parseContentDispositionFilename, triggerBlobDownload, WECHAT_DOWNLOAD_GUIDE,
+} from './api';
 import { buildMultipartFormData, uploadMultipartJson } from './multipartUpload';
 import type { MultipartUploadItem } from './multipartUpload';
 import {
@@ -125,11 +128,13 @@ async function studentRequestJson<T>(
   init: RequestInit & {
     isAuthAttempt?: boolean;
     ignoreSessionEpoch?: boolean;
+    downloadName?: string;
   } = {},
 ): Promise<T> {
   const {
     isAuthAttempt = false,
     ignoreSessionEpoch = false,
+    downloadName,
     headers,
     signal,
     ...rest
@@ -185,11 +190,24 @@ async function studentRequestJson<T>(
     throw new StaleSessionError();
   }
 
+  // downloadEndpoint 直接触发下载。学生归档要在读取完文件后再次校验会话。
+  if (downloadName && response.ok) {
+    const blob = await response.blob().catch(() => {
+      if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
+      throw new ApiError(0, '下载中断，请检查网络连接');
+    });
+    if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
+    if (!blob.size) throw new ApiError(0, '成绩单压缩包为空');
+    const filename = parseContentDispositionFilename(response.headers.get('content-disposition'), downloadName);
+    triggerBlobDownload(blob, filename);
+    return { filename } as T;
+  }
+
   if (response.status === 204) return undefined as T;
 
   let payload: unknown = null;
   const ct = response.headers.get('content-type') || '';
-  if (ct.includes('application/json')) {
+  if (downloadName || ct.includes('application/json')) {
     try {
       payload = await response.json();
     } catch {
@@ -205,7 +223,7 @@ async function studentRequestJson<T>(
     const message =
       (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error
-        : null) || `请求失败（HTTP ${response.status}）`;
+        : null) || (downloadName ? '成绩单打包失败' : `请求失败（HTTP ${response.status}）`);
     if (response.status === 401 && !isAuthAttempt) {
       notifyUnauthorized();
     }
@@ -396,7 +414,20 @@ export function downloadMyAssignmentPdf(
   );
 }
 
+export async function downloadClassFeedbackArchive(
+  classId: string,
+  options?: { mode?: 'compact' },
+): Promise<{ filename: string }> {
+  if (isWeChatBrowser()) throw new ApiError(0, WECHAT_DOWNLOAD_GUIDE);
+  const query = options?.mode === 'compact' ? '?mode=compact' : '';
+  return studentRequestJson<{ filename: string }>(
+    `/student/classes/${encodeURIComponent(classId)}/feedback-archive.zip${query}`,
+    { downloadName: '班级成绩单.zip' },
+  );
+}
+
 export const studentApi = {
+  downloadClassFeedbackArchive,
   registerStudent,
   activateStudent,
   listMyClasses,
