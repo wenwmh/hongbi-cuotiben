@@ -80,6 +80,7 @@ func errClientClosed(msg string) *StatusError {
 func writeExportJSON(w http.ResponseWriter, status int, v any) {
 	raw, err := json.Marshal(v)
 	if err != nil {
+		w.Header().Del("Content-Disposition")
 		raw = []byte(`{"error":"服务器内部错误"}`)
 		status = http.StatusInternalServerError
 	} else {
@@ -94,6 +95,7 @@ func writeExportJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeExportError(w http.ResponseWriter, logger *slog.Logger, err error) {
+	err = classifyExportStreamError(err)
 	var se *StatusError
 	if errors.As(err, &se) {
 		if se.RetryAfter > 0 {

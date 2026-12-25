@@ -3,6 +3,7 @@ package exports
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -35,6 +36,9 @@ func StreamBatchMistakesZipWithLimit(
 	store AssetStore,
 	now time.Time,
 ) error {
+	if pkg == nil {
+		return errors.New("batch mistake package is nil")
+	}
 	if limit <= 0 {
 		limit = MaxBundleBytes
 	}

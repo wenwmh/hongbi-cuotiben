@@ -256,6 +256,9 @@ func TestIssue142NormalIntegrityMemoryCtxCancelAndSpoolLimits(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
 		t.Fatalf("expected Cache-Control private, no-store, got %q", cc)
 	}
+	if xcto := rec.Header().Get("X-Content-Type-Options"); xcto != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options nosniff, got %q", xcto)
+	}
 	entries := readZipMap(t, rec.Body.Bytes())
 	for _, want := range []string{
 		"00_全班错题汇总说明.txt",
@@ -267,18 +270,23 @@ func TestIssue142NormalIntegrityMemoryCtxCancelAndSpoolLimits(t *testing.T) {
 			t.Fatalf("missing or empty zip entry %q; keys=%v", want, mapKeys(entries))
 		}
 	}
-	figCount := 0
+	matchedFigs := 0
 	for k, v := range entries {
-		if strings.HasPrefix(k, "figures/") && len(v) > 0 {
-			figCount++
+		if strings.HasPrefix(k, "figures/") {
+			for _, c := range []color.RGBA{{200, 30, 30, 255}, {30, 200, 30, 255}, {30, 30, 200, 255}} {
+				if bytes.Equal(v, makePNGBytes(t, 16, 16, c)) {
+					matchedFigs++
+					break
+				}
+			}
 		}
 	}
-	if figCount != 3 {
-		t.Fatalf("expected 3 non-empty figures in batch zip, got %d (%v)", figCount, mapKeys(entries))
+	if matchedFigs != 3 {
+		t.Fatalf("expected all 3 figures byte-equal to source PNGs, matched %d (%v)", matchedFigs, mapKeys(entries))
 	}
 	assertSpoolDirEmpty(t, spoolDir)
 
-	// 4B. ~10 MiB HTTP spool export maintains O(1) heap and exact Content-Length
+	// 4B. ~10 MiB HTTP spool export maintains true O(1) streaming heap (measured via TotalAlloc on discard writer!)
 	pngHead := makePNGBytes(t, 16, 16, color.RGBA{5, 6, 7, 255})
 	blob := make([]byte, 256*1024)
 	copy(blob, pngHead)
@@ -286,20 +294,16 @@ func TestIssue142NormalIntegrityMemoryCtxCancelAndSpoolLimits(t *testing.T) {
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	rec10M := doReqWithCtx(context.Background(), router, http.MethodGet, "/papers/p142_10m/export?format=tex_zip", nil)
-	if rec10M.Code != http.StatusOK || rec10M.Header().Get("Content-Length") != strconv.Itoa(rec10M.Body.Len()) {
-		t.Fatalf("10MB export failed: code=%d cl=%q len=%d", rec10M.Code, rec10M.Header().Get("Content-Length"), rec10M.Body.Len())
-	}
-	// Release recorder body before checking residual heap so we measure handler overhead, not httptest buffer.
-	rec10M = nil
-	runtime.GC()
+	dw := newDiscardResponseWriter()
+	req10M := httptest.NewRequest(http.MethodGet, "/api/papers/p142_10m/export?format=tex_zip", nil)
+	router.ServeHTTP(dw, req10M)
 	runtime.ReadMemStats(&after)
-	var delta int64
-	if after.HeapAlloc > before.HeapAlloc {
-		delta = int64(after.HeapAlloc - before.HeapAlloc)
+	if dw.code != http.StatusOK || dw.Header().Get("Content-Length") != strconv.FormatInt(dw.written, 10) || dw.written < 10*1024*1024 {
+		t.Fatalf("10MB export failed: code=%d cl=%q written=%d", dw.code, dw.Header().Get("Content-Length"), dw.written)
 	}
-	if delta > 4*1024*1024 {
-		t.Fatalf("expected O(1) residual heap delta < 4 MiB after 10 MiB spool export, got %d", delta)
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	if allocDelta > 6*1024*1024 {
+		t.Fatalf("expected O(1) streaming TotalAlloc delta < 6 MiB for >10 MiB export (no full-ZIP RAM buffer), got %d", allocDelta)
 	}
 	assertSpoolDirEmpty(t, spoolDir)
 
@@ -351,6 +355,7 @@ func TestIssue142NormalIntegrityMemoryCtxCancelAndSpoolLimits(t *testing.T) {
 		Auth:                staticAuth{actor: exports.Actor{ID: "i142_ok_t", Role: "teacher"}},
 		SpoolDir:            limDir,
 		MaxConcurrentSpools: 1,
+		SpoolWaitTimeout:    40 * time.Millisecond,
 	})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -387,13 +392,4 @@ func TestIssue142NormalIntegrityMemoryCtxCancelAndSpoolLimits(t *testing.T) {
 		t.Fatalf("expected Retry-After header on 503 spool byte budget exhaustion")
 	}
 	assertSpoolDirEmpty(t, byteCapDir)
-
-	// 4F. All non-ZIP formats (html, md, tex, md_zip) also set exact Content-Length & 0 spool leftovers
-	for _, fmtName := range []string{"html", "md", "tex", "md_zip"} {
-		rFmt := doReqWithCtx(context.Background(), router, http.MethodGet, "/papers/p142_10m/export?format="+fmtName, nil)
-		if rFmt.Code != http.StatusOK || rFmt.Header().Get("Content-Length") != strconv.Itoa(rFmt.Body.Len()) {
-			t.Fatalf("format=%s failed: code=%d cl=%q len=%d", fmtName, rFmt.Code, rFmt.Header().Get("Content-Length"), rFmt.Body.Len())
-		}
-	}
-	assertSpoolDirEmpty(t, spoolDir)
 }

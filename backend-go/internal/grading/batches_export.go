@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,22 +160,18 @@ func (s *Service) handleExportBatch(w http.ResponseWriter, r *http.Request) erro
 		return nil
 	}
 
-	// format == "zip": stream one submission PDF at a time into a temp ZIP file to cap RAM to O(1 PDF).
+	// format == "zip": stream one submission PDF at a time into a workDir temp ZIP file to cap RAM to O(1 PDF).
 	release, err := s.acquireExportSlot(r.Context())
 	if err != nil {
 		return err
 	}
 	defer release()
 
-	tmpFile, err := os.CreateTemp("", "hongbi-batch-zip-*.zip")
+	tmpFile, _, cleanupZip, err := s.createGradingSpoolFile("hongbi-batch-zip-", ".zip")
 	if err != nil {
 		return err
 	}
-	tmpPath := tmpFile.Name()
-	defer func() {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-	}()
+	defer cleanupZip()
 
 	zw := zip.NewWriter(tmpFile)
 	writeEntry := func(name string, data []byte) error {
@@ -217,6 +212,9 @@ func (s *Service) handleExportBatch(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
+	if st.Size() > maxBatchZipBytes {
+		return errConflict("批量导出超出大小限制，请分卷下载")
+	}
 	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -224,8 +222,9 @@ func (s *Service) handleExportBatch(w http.ResponseWriter, r *http.Request) erro
 	w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
 	w.Header().Set("Content-Disposition", contentDispositionAttachment(b.Title+"-成绩.zip", "grades.zip"))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, tmpFile)
+	streamGradingSpoolToHTTP(r.Context(), w, tmpFile, st.Size())
 	return nil
 }
 
@@ -236,9 +235,10 @@ func (s *Service) spoolBatchPDFsToTemp(
 	maxTotal int64,
 ) ([]string, func(), error) {
 	paths := make([]string, 0, len(doneSubs))
+	cleanups := make([]func(), 0, len(doneSubs))
 	cleanup := func() {
-		for _, p := range paths {
-			_ = os.Remove(p)
+		for _, fn := range cleanups {
+			fn()
 		}
 	}
 	var totalBytes int64
@@ -253,13 +253,13 @@ func (s *Service) spoolBatchPDFsToTemp(
 			cleanup()
 			return nil, nil, errConflict("批量导出超出大小限制，请分卷下载")
 		}
-		f, err := os.CreateTemp("", "hongbi-batch-pdf-*.pdf")
+		f, p, fn, err := s.createGradingSpoolFile("hongbi-batch-pdf-", ".pdf")
 		if err != nil {
 			cleanup()
 			return nil, nil, err
 		}
-		p := f.Name()
 		paths = append(paths, p)
+		cleanups = append(cleanups, fn)
 		_, wErr := f.Write(pdf)
 		cErr := f.Close()
 		if wErr != nil {

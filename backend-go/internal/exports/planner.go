@@ -64,6 +64,7 @@ type AssetPlan struct {
 	usedPaths  map[string]struct{}
 	byDedupKey map[string]*PlannedAsset
 	statCache  map[string]*assetMeta
+	headBuf    []byte
 }
 
 func (p *AssetPlan) maxBytes() int64 {
@@ -77,6 +78,7 @@ type assetMeta struct {
 	ok            bool
 	info          AssetInfo
 	jpegTranscode bool
+	err           error
 }
 
 // NewAssetPlan constructs an empty AssetPlan ready for planning one or more documents.
@@ -172,6 +174,16 @@ func (p *AssetPlan) PlanDocumentAssets(
 	return nil
 }
 
+func isFatalFigureErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrAssetMissing) || errors.Is(err, ErrAssetTranscodeFailed) {
+		return false
+	}
+	return true
+}
+
 func (p *AssetPlan) resolveSingleFigure(
 	ctx context.Context, store AssetStore, transcoder Transcoder,
 	label, figMode string, isMathVec bool,
@@ -183,33 +195,75 @@ func (p *AssetPlan) resolveSingleFigure(
 			if cleanTikZ != "" {
 				return nil, cleanTikZ, "", nil
 			}
-			if a, err := p.registerSVG(ctx, transcoder, cleanSVG, label, true); err != nil || a != nil {
-				return a, "", "", err
+			a, svgErr := p.registerSVG(ctx, transcoder, cleanSVG, label, true)
+			if a != nil {
+				return a, "", "", nil
 			}
-			a, err := p.registerRaster(ctx, store, transcoder, imageKey, label, true)
-			return a, "", "", err
+			if isFatalFigureErr(svgErr) {
+				return nil, "", "", svgErr
+			}
+			if figMode != "svg" || svgErr == nil {
+				ra, rErr := p.registerRaster(ctx, store, transcoder, imageKey, label, true)
+				if ra != nil {
+					return ra, "", "", nil
+				}
+				if rErr != nil {
+					return nil, "", "", rErr
+				}
+			}
+			return nil, "", "", svgErr
 		}
-		if a, err := p.registerRaster(ctx, store, transcoder, imageKey, label, true); err != nil || a != nil {
-			return a, "", "", err
+		a, rErr := p.registerRaster(ctx, store, transcoder, imageKey, label, true)
+		if a != nil {
+			return a, "", "", nil
+		}
+		if isFatalFigureErr(rErr) {
+			return nil, "", "", rErr
+		}
+		if rErr != nil && figMode == "image" {
+			return nil, "", "", rErr
 		}
 		if cleanTikZ != "" {
 			return nil, cleanTikZ, "", nil
 		}
-		a, err := p.registerSVG(ctx, transcoder, cleanSVG, label, true)
-		return a, "", "", err
+		sa, svgErr := p.registerSVG(ctx, transcoder, cleanSVG, label, true)
+		if sa != nil {
+			return sa, "", "", nil
+		}
+		if svgErr != nil {
+			return nil, "", "", svgErr
+		}
+		return nil, "", "", rErr
 	}
 	if figMode == "svg" || (figMode == "auto" && isMathVec && cleanSVG != "") {
-		if a, err := p.registerSVG(ctx, transcoder, cleanSVG, label, false); err != nil || a != nil {
-			return a, "", cleanSVG, err
+		a, svgErr := p.registerSVG(ctx, transcoder, cleanSVG, label, false)
+		if a != nil {
+			return a, "", cleanSVG, nil
 		}
-		a, err := p.registerRaster(ctx, store, transcoder, imageKey, label, false)
-		return a, "", "", err
+		if svgErr != nil {
+			return nil, "", "", svgErr
+		}
+		ra, rErr := p.registerRaster(ctx, store, transcoder, imageKey, label, false)
+		return ra, "", "", rErr
 	}
-	if a, err := p.registerRaster(ctx, store, transcoder, imageKey, label, false); err != nil || a != nil {
-		return a, "", "", err
+	a, rErr := p.registerRaster(ctx, store, transcoder, imageKey, label, false)
+	if a != nil {
+		return a, "", "", nil
 	}
-	a, err := p.registerSVG(ctx, transcoder, cleanSVG, label, false)
-	return a, "", cleanSVG, err
+	if isFatalFigureErr(rErr) {
+		return nil, "", "", rErr
+	}
+	if rErr != nil && figMode == "image" {
+		return nil, "", "", rErr
+	}
+	sa, svgErr := p.registerSVG(ctx, transcoder, cleanSVG, label, false)
+	if sa != nil {
+		return sa, "", cleanSVG, nil
+	}
+	if svgErr != nil {
+		return nil, "", "", svgErr
+	}
+	return nil, "", "", rErr
 }
 
 func (p *AssetPlan) resolveOptionGroup(

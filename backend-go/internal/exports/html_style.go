@@ -96,7 +96,7 @@ func streamInlineImg(
 		bw.err = fmt.Errorf("%w (%s): asset store unavailable", ErrAssetReadFailed, key)
 		return
 	}
-	rc, _, err := store.OpenStream(ctx, key, MaxFigureBytes)
+	rc, expectedSize, err := store.OpenStream(ctx, key, MaxFigureBytes)
 	if err != nil {
 		bw.err = wrapAssetReadErr(key, err)
 		return
@@ -124,6 +124,10 @@ func streamInlineImg(
 	}
 	if n > MaxFigureBytes {
 		bw.err = storage.ErrByteBudget
+		return
+	}
+	if expectedSize > 0 && n != expectedSize {
+		bw.err = fmt.Errorf("%w (%s): truncated read %d/%d", ErrAssetReadFailed, key, n, expectedSize)
 		return
 	}
 	bw.writeStr("\" alt=\"" + html.EscapeString(alt) + "\" />")

@@ -40,7 +40,9 @@ type Deps struct {
 	SpoolDir            string
 	MaxBundleBytes      int64
 	MaxConcurrentSpools int
+	MaxPerUserSpools    int
 	MaxSpoolTotalBytes  int64
+	SpoolWaitTimeout    time.Duration
 }
 
 // Handler serves all unified paper, worksheet, batch-mistake, and student-mistake export routes.
@@ -79,14 +81,21 @@ func MountRoutes(r chi.Router, deps Deps) *Handler {
 		maxBundle = MaxBundleBytes
 	}
 	h := &Handler{
-		queries:        sqlcgen.New(deps.Pool),
-		store:          deps.Store,
-		transcoder:     transcoder,
-		auth:           deps.Auth,
-		logger:         logger,
-		nowFn:          nowFn,
-		limiter:        newExportWindowLimiter(rate, time.Minute),
-		spool:          newSpoolManager(deps.SpoolDir, maxBundle, deps.MaxConcurrentSpools, deps.MaxSpoolTotalBytes),
+		queries:    sqlcgen.New(deps.Pool),
+		store:      deps.Store,
+		transcoder: transcoder,
+		auth:       deps.Auth,
+		logger:     logger,
+		nowFn:      nowFn,
+		limiter:    newExportWindowLimiter(rate, time.Minute),
+		spool: newSpoolManager(spoolConfig{
+			dir:            deps.SpoolDir,
+			maxBundleBytes: maxBundle,
+			maxConcurrent:  deps.MaxConcurrentSpools,
+			maxPerUser:     deps.MaxPerUserSpools,
+			maxTotalBytes:  deps.MaxSpoolTotalBytes,
+			waitTimeout:    deps.SpoolWaitTimeout,
+		}),
 		maxBundleBytes: maxBundle,
 	}
 
@@ -230,7 +239,7 @@ func (h *Handler) handlePaperExport(w http.ResponseWriter, r *http.Request) erro
 		return nil
 	}
 
-	return h.streamSingleDocument(w, r, lp.Doc, format, "paper", lp.Paper.Title, RenderOptions{
+	return h.streamSingleDocument(w, r, actor.ID, lp.Doc, format, "paper", lp.Paper.Title, RenderOptions{
 		ShowAnswers:        showAnswers,
 		IncludeAnalysis:    showAnswers && includeAnalysis,
 		IncludeAnswerSpace: true,
@@ -296,7 +305,7 @@ func (h *Handler) handleWorksheetExport(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
-	return h.streamSingleDocument(w, r, doc, format, "worksheet", doc.Title, RenderOptions{
+	return h.streamSingleDocument(w, r, actor.ID, doc, format, "worksheet", doc.Title, RenderOptions{
 		ShowAnswers:         includeAnswers,
 		IncludeAnalysis:     includeAnalysis,
 		IncludeAnswerSpace:  true,

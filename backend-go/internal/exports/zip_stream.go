@@ -82,7 +82,7 @@ func writeOnePlannedAsset(
 		if store == nil {
 			return fmt.Errorf("%w (%s): asset store unavailable", ErrAssetReadFailed, asset.ZipPath)
 		}
-		rc, _, err := store.OpenStream(ctx, asset.StorageKey, MaxFigureBytes)
+		rc, expectedSize, err := store.OpenStream(ctx, asset.StorageKey, MaxFigureBytes)
 		if err != nil {
 			return wrapAssetReadErr(asset.ZipPath, err)
 		}
@@ -113,6 +113,9 @@ func writeOnePlannedAsset(
 			}
 			return storage.ErrByteBudget
 		}
+		if expectedSize > 0 && n != expectedSize {
+			return fmt.Errorf("%w (%s): truncated read %d/%d", ErrAssetReadFailed, asset.ZipPath, n, expectedSize)
+		}
 		if writtenBytes != nil {
 			*writtenBytes += n
 		}
@@ -125,7 +128,7 @@ func writeOnePlannedAsset(
 		if transcoder == nil {
 			return fmt.Errorf("%w (%s): transcoder unavailable", ErrAssetTranscodeFailed, asset.ZipPath)
 		}
-		rc, _, err := store.OpenStream(ctx, asset.StorageKey, MaxFigureBytes)
+		rc, expectedSize, err := store.OpenStream(ctx, asset.StorageKey, MaxFigureBytes)
 		if err != nil {
 			return wrapAssetReadErr(asset.ZipPath, err)
 		}
@@ -139,6 +142,9 @@ func writeOnePlannedAsset(
 		}
 		if int64(len(raw)) > MaxFigureBytes {
 			return storage.ErrByteBudget
+		}
+		if expectedSize > 0 && int64(len(raw)) != expectedSize {
+			return fmt.Errorf("%w (%s): truncated read %d/%d", ErrAssetReadFailed, asset.ZipPath, len(raw), expectedSize)
 		}
 		pngBytes, err := transcoder.RasterToPNG(ctx, raw, asset.MIME)
 		if err != nil {
@@ -176,8 +182,9 @@ func writeOnePlannedAsset(
 			}
 		}
 		return writeZipBytes(zw, asset.ZipPath, zip.Store, modTime, pngBytes, remaining, writtenBytes)
+	default:
+		return fmt.Errorf("%w (%s): unknown asset kind %q", ErrAssetReadFailed, asset.ZipPath, asset.Kind)
 	}
-	return nil
 }
 
 func writeZipBytes(

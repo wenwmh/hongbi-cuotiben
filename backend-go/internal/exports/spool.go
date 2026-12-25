@@ -5,88 +5,225 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 const (
-	// DefaultMaxConcurrentSpools caps simultaneous on-disk export spools.
+	// DefaultMaxConcurrentSpools caps simultaneous on-disk export spools globally.
 	DefaultMaxConcurrentSpools = 4
+	// DefaultMaxPerUserSpools caps simultaneous active spools per authenticated actor.
+	DefaultMaxPerUserSpools = 2
 	// DefaultMaxSpoolTotalBytes caps aggregate in-flight spool bytes across all exports (256 MiB).
 	DefaultMaxSpoolTotalBytes int64 = 256 * 1024 * 1024
-	spoolRetryAfterSec              = 5
+	// DefaultSpoolWaitTimeout absorbs brief concurrent export bursts before returning 503.
+	DefaultSpoolWaitTimeout = 1500 * time.Millisecond
+
+	spoolRetryAfterSec       = 5
+	spoolChunkWriteTimeout   = 20 * time.Second
+	spoolMaxTransferDuration = 5 * time.Minute
+	orphanSpoolMaxAge        = 30 * time.Minute
+	orphanSweepInterval      = 15 * time.Minute
 )
 
-type bundleTooLargeError struct{}
-
-func (bundleTooLargeError) Error() string {
-	return "导出文件总大小超出限制，请分卷导出"
+type spoolConfig struct {
+	dir            string
+	maxBundleBytes int64
+	maxConcurrent  int
+	maxPerUser     int
+	maxTotalBytes  int64
+	waitTimeout    time.Duration
 }
-
-// Is preserves backward compatibility for callers matching ErrBundleBudgetExceeded.
-func (bundleTooLargeError) Is(target error) bool { return target == ErrBundleBudgetExceeded }
-
-var (
-	// ErrBundleTooLarge indicates the actual written export payload exceeded MaxBundleBytes (HTTP 413).
-	ErrBundleTooLarge error = bundleTooLargeError{}
-	// ErrSpoolBudgetExhausted indicates concurrent export spool slots or disk budget is saturated (HTTP 503).
-	ErrSpoolBudgetExhausted = errors.New("当前导出任务繁忙，请稍后重试")
-	// ErrAssetMissing indicates a planned figure vanished from storage before streaming completed (HTTP 409).
-	ErrAssetMissing = errors.New("导出配图资源已缺失或发生变更，请刷新后重试")
-	// ErrAssetReadFailed indicates a storage I/O error while streaming a planned figure (HTTP 502).
-	ErrAssetReadFailed = errors.New("读取导出配图资源失败，请稍后重试")
-	// ErrAssetTranscodeFailed indicates raster or SVG transcoding failed mid-export (HTTP 502).
-	ErrAssetTranscodeFailed = errors.New("导出配图转码处理失败，请检查图片后重试")
-)
 
 type spoolManager struct {
 	dir            string
 	maxBundleBytes int64
 	maxConcurrent  int
+	maxPerUser     int
 	maxTotalBytes  int64
+	waitTimeout    time.Duration
 	sem            chan struct{}
 
 	mu            sync.Mutex
 	inFlightBytes int64
+	byUser        map[string]int
+	lastSweep     time.Time
 }
 
-func newSpoolManager(dir string, maxBundleBytes int64, maxConcurrent int, maxTotalBytes int64) *spoolManager {
-	cleanDir := strings.TrimSpace(dir)
+func newSpoolManager(cfg spoolConfig) *spoolManager {
+	cleanDir := strings.TrimSpace(cfg.dir)
 	if cleanDir == "" {
 		cleanDir = filepath.Join(os.TempDir(), "hongbi-exports-spool")
 	}
-	if maxBundleBytes <= 0 {
-		maxBundleBytes = MaxBundleBytes
+	if abs, err := filepath.Abs(cleanDir); err == nil {
+		cleanDir = abs
 	}
-	if maxConcurrent <= 0 {
-		maxConcurrent = DefaultMaxConcurrentSpools
+	maxBundle := cfg.maxBundleBytes
+	if maxBundle <= 0 {
+		maxBundle = MaxBundleBytes
 	}
-	if maxTotalBytes <= 0 {
-		maxTotalBytes = DefaultMaxSpoolTotalBytes
+	maxConc := cfg.maxConcurrent
+	if maxConc <= 0 {
+		maxConc = DefaultMaxConcurrentSpools
 	}
+	maxPerUser := cfg.maxPerUser
+	if maxPerUser <= 0 {
+		maxPerUser = DefaultMaxPerUserSpools
+	}
+	if maxPerUser > maxConc {
+		maxPerUser = maxConc
+	}
+	maxTotal := cfg.maxTotalBytes
+	if maxTotal <= 0 {
+		maxTotal = DefaultMaxSpoolTotalBytes
+	}
+	waitTimeout := cfg.waitTimeout
+	if waitTimeout == 0 {
+		waitTimeout = DefaultSpoolWaitTimeout
+	}
+	if waitTimeout < 0 {
+		waitTimeout = 0
+	}
+
+	now := time.Now()
+	sweepOrphanFiles(cleanDir, "export-", ".tmp", orphanSpoolMaxAge, now)
 	return &spoolManager{
 		dir:            cleanDir,
-		maxBundleBytes: maxBundleBytes,
-		maxConcurrent:  maxConcurrent,
-		maxTotalBytes:  maxTotalBytes,
-		sem:            make(chan struct{}, maxConcurrent),
+		maxBundleBytes: maxBundle,
+		maxConcurrent:  maxConc,
+		maxPerUser:     maxPerUser,
+		maxTotalBytes:  maxTotal,
+		waitTimeout:    waitTimeout,
+		sem:            make(chan struct{}, maxConc),
+		byUser:         make(map[string]int),
+		lastSweep:      now,
 	}
 }
 
-func (m *spoolManager) Open(ctx context.Context) (*spoolFile, error) {
+func openSpoolRoot(dir string) (*os.Root, error) {
+	if st, err := os.Lstat(dir); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return nil, storage.ErrSymlinkViolation
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(dir, 0o750); mkErr != nil {
+			return nil, fmt.Errorf("create export spool dir: %w", mkErr)
+		}
+		st, stErr := os.Lstat(dir)
+		if stErr != nil {
+			return nil, stErr
+		}
+		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			return nil, storage.ErrSymlinkViolation
+		}
+	} else {
+		return nil, err
+	}
+	return os.OpenRoot(dir)
+}
+
+// sweepOrphanFiles deletes stale files matching prefix/suffix inside dir using os.OpenRoot
+// so symlink traps inside a shared work volume cannot escape dir.
+func sweepOrphanFiles(dir, prefix, suffix string, maxAge time.Duration, now time.Time) {
+	st, err := os.Lstat(dir)
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-maxAge)
+	for _, entry := range entries {
+		name := entry.Name()
+		if (prefix != "" && !strings.HasPrefix(name, prefix)) || (suffix != "" && !strings.HasSuffix(name, suffix)) {
+			continue
+		}
+		lst, lErr := root.Lstat(name)
+		if lErr != nil || lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
+			continue
+		}
+		if maxAge <= 0 || lst.ModTime().Before(cutoff) {
+			_ = root.Remove(name)
+		}
+	}
+}
+
+func (m *spoolManager) maybeSweep() {
+	now := time.Now()
+	m.mu.Lock()
+	due := now.Sub(m.lastSweep) >= orphanSweepInterval
+	if due {
+		m.lastSweep = now
+	}
+	m.mu.Unlock()
+	if due {
+		sweepOrphanFiles(m.dir, "export-", ".tmp", orphanSpoolMaxAge, now)
+	}
+}
+
+func (m *spoolManager) Open(ctx context.Context, userKey string) (*spoolFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	m.maybeSweep()
+
+	if userKey != "" && m.maxPerUser > 0 {
+		m.mu.Lock()
+		if m.byUser[userKey] >= m.maxPerUser {
+			m.mu.Unlock()
+			return nil, ErrSpoolBudgetExhausted
+		}
+		m.byUser[userKey]++
+		m.mu.Unlock()
+	}
+	rollbackUser := func() {
+		if userKey == "" || m.maxPerUser <= 0 {
+			return
+		}
+		m.mu.Lock()
+		if m.byUser[userKey] <= 1 {
+			delete(m.byUser, userKey)
+		} else {
+			m.byUser[userKey]--
+		}
+		m.mu.Unlock()
+	}
+
+	acquired := false
 	select {
 	case m.sem <- struct{}{}:
+		acquired = true
 	default:
-		return nil, ErrSpoolBudgetExhausted
+	}
+	if !acquired {
+		if m.waitTimeout <= 0 {
+			rollbackUser()
+			return nil, ErrSpoolBudgetExhausted
+		}
+		timer := time.NewTimer(m.waitTimeout)
+		defer timer.Stop()
+		select {
+		case m.sem <- struct{}{}:
+		case <-ctx.Done():
+			rollbackUser()
+			return nil, ctx.Err()
+		case <-timer.C:
+			rollbackUser()
+			return nil, ErrSpoolBudgetExhausted
+		}
 	}
 
 	m.mu.Lock()
@@ -94,32 +231,42 @@ func (m *spoolManager) Open(ctx context.Context) (*spoolFile, error) {
 	m.mu.Unlock()
 	if saturated {
 		<-m.sem
+		rollbackUser()
 		return nil, ErrSpoolBudgetExhausted
 	}
 
-	if err := os.MkdirAll(m.dir, 0o750); err != nil {
-		<-m.sem
-		return nil, fmt.Errorf("create export spool dir: %w", err)
-	}
-	f, err := os.CreateTemp(m.dir, "export-*.tmp")
+	root, err := openSpoolRoot(m.dir)
 	if err != nil {
 		<-m.sem
+		rollbackUser()
+		return nil, err
+	}
+	name := "export-" + uuid.NewString() + ".tmp"
+	f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		_ = root.Close()
+		<-m.sem
+		rollbackUser()
 		return nil, fmt.Errorf("create export spool file: %w", err)
 	}
 	return &spoolFile{
-		ctx:   ctx,
-		mgr:   m,
-		file:  f,
-		path:  f.Name(),
-		limit: m.maxBundleBytes,
+		ctx:     ctx,
+		mgr:     m,
+		root:    root,
+		name:    name,
+		userKey: userKey,
+		file:    f,
+		limit:   m.maxBundleBytes,
 	}, nil
 }
 
 type spoolFile struct {
 	ctx      context.Context
 	mgr      *spoolManager
+	root     *os.Root
+	name     string
+	userKey  string
 	file     *os.File
-	path     string
 	limit    int64
 	written  int64
 	reserved int64
@@ -149,7 +296,10 @@ func (sf *spoolFile) Write(p []byte) (int, error) {
 
 	n, err := sf.file.Write(p)
 	sf.written += int64(n)
-	return n, err
+	if err != nil {
+		return n, fmt.Errorf("%w: %v", errSpoolWriteFailed, err)
+	}
+	return n, nil
 }
 
 func (sf *spoolFile) Finalize(ctx context.Context) (int64, error) {
@@ -179,110 +329,27 @@ func (sf *spoolFile) Cleanup() {
 		_ = sf.file.Close()
 		sf.file = nil
 	}
-	if sf.path != "" {
-		_ = os.Remove(sf.path)
-		sf.path = ""
+	if sf.root != nil {
+		if sf.name != "" {
+			_ = sf.root.Remove(sf.name)
+			sf.name = ""
+		}
+		_ = sf.root.Close()
+		sf.root = nil
 	}
 	sf.mgr.mu.Lock()
 	sf.mgr.inFlightBytes -= sf.reserved
 	if sf.mgr.inFlightBytes < 0 {
 		sf.mgr.inFlightBytes = 0
 	}
+	if sf.userKey != "" && sf.mgr.maxPerUser > 0 {
+		if sf.mgr.byUser[sf.userKey] <= 1 {
+			delete(sf.mgr.byUser, sf.userKey)
+		} else {
+			sf.mgr.byUser[sf.userKey]--
+		}
+	}
 	sf.mgr.mu.Unlock()
 	sf.reserved = 0
 	<-sf.mgr.sem
-}
-
-func streamSpoolToHTTP(
-	ctx context.Context,
-	w http.ResponseWriter,
-	r io.Reader,
-	expectedSize int64,
-	logger *slog.Logger,
-) {
-	buf := make([]byte, streamCopyBufSize)
-	var sent int64
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		nr, readErr := r.Read(buf)
-		if nr > 0 {
-			nw, writeErr := w.Write(buf[:nr])
-			sent += int64(nw)
-			if writeErr != nil {
-				if logger != nil {
-					logger.Warn("export response write interrupted", "sent", sent, "expected", expectedSize, "err", writeErr)
-				}
-				return
-			}
-			if nw != nr {
-				if logger != nil {
-					logger.Error("export response short write", "sent", sent, "expected", expectedSize)
-				}
-				panic(http.ErrAbortHandler)
-			}
-		}
-		if readErr != nil {
-			if errors.Is(readErr, io.EOF) {
-				if sent != expectedSize {
-					if logger != nil {
-						logger.Error("export spool truncated during response", "sent", sent, "expected", expectedSize)
-					}
-					panic(http.ErrAbortHandler)
-				}
-				return
-			}
-			if logger != nil {
-				logger.Error("export spool read failed after HTTP 200", "sent", sent, "expected", expectedSize, "err", readErr)
-			}
-			panic(http.ErrAbortHandler)
-		}
-	}
-}
-
-func wrapAssetReadErr(ref string, err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrBundleTooLarge) || errors.Is(err, ErrSpoolBudgetExhausted) ||
-		errors.Is(err, storage.ErrByteBudget) || errors.Is(err, ErrRasterPixelBomb) {
-		return err
-	}
-	if errors.Is(err, storage.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w (%s): %v", ErrAssetMissing, ref, err)
-	}
-	return fmt.Errorf("%w (%s): %v", ErrAssetReadFailed, ref, err)
-}
-
-func classifyExportStreamError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if _, ok := IsStatusError(err); ok {
-		return err
-	}
-	switch {
-	case errors.Is(err, ErrBundleTooLarge):
-		return errPayloadTooLarge(ErrBundleTooLarge.Error())
-	case errors.Is(err, ErrBundleBudgetExceeded):
-		return errConflict(ErrBundleBudgetExceeded.Error())
-	case errors.Is(err, ErrSpoolBudgetExhausted):
-		return errServiceUnavailable(ErrSpoolBudgetExhausted.Error(), spoolRetryAfterSec)
-	case errors.Is(err, context.Canceled):
-		return errClientClosed("客户端已取消导出请求")
-	case errors.Is(err, context.DeadlineExceeded):
-		return errGatewayTimeout("导出处理超时，请稍后重试")
-	case errors.Is(err, storage.ErrByteBudget), errors.Is(err, ErrRasterPixelBomb):
-		return errPayloadTooLarge("单个导出配图超出安全大小限制")
-	case errors.Is(err, ErrAssetMissing), errors.Is(err, storage.ErrNotFound), errors.Is(err, os.ErrNotExist):
-		return errConflict(ErrAssetMissing.Error())
-	case errors.Is(err, ErrAssetTranscodeFailed):
-		return errBadGateway(ErrAssetTranscodeFailed.Error())
-	case errors.Is(err, ErrAssetReadFailed):
-		return errBadGateway(ErrAssetReadFailed.Error())
-	default:
-		return err
-	}
 }

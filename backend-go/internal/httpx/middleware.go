@@ -17,12 +17,17 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// RecoveryMiddleware catches panics and returns a clean 500 JSON envelope.
+// RecoveryMiddleware catches panics and returns a clean 500 JSON envelope,
+// while re-panicking http.ErrAbortHandler per net/http contract so committed
+// streaming responses abort the connection instead of appending 500 JSON.
 func RecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if rec := recover(); rec != nil {
+					if rec == http.ErrAbortHandler {
+						panic(http.ErrAbortHandler)
+					}
 					if logger != nil {
 						logger.Error("panic recovered", "panic", rec, "method", r.Method, "path", r.URL.Path)
 					}

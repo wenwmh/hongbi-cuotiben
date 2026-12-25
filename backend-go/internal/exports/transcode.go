@@ -8,6 +8,7 @@ import (
 	"image"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -57,6 +58,7 @@ func NewTranscoder(pyClient *pytools.Client, workDir string) *PureGoTranscoder {
 	if wd == "" {
 		wd = "/tmp/hongbi-work"
 	}
+	sweepOrphanFiles(filepath.Join(wd, "exports-svg"), "", ".png", orphanSpoolMaxAge, time.Now())
 	return &PureGoTranscoder{
 		pyTools: pyClient,
 		workDir: wd,

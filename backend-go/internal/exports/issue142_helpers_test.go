@@ -36,6 +36,7 @@ type faultAssetStore struct {
 	base   exports.AssetStore
 	mu     sync.Mutex
 	opens  map[string]int
+	onStat func(ctx context.Context, key string) error
 	onOpen func(ctx context.Context, key string, callNum int) error
 }
 
@@ -48,6 +49,11 @@ func newFaultAssetStore(base exports.AssetStore, onOpen func(ctx context.Context
 }
 
 func (s *faultAssetStore) StatAndSniff(ctx context.Context, key string, maxBytes int64) (exports.AssetInfo, error) {
+	if s.onStat != nil {
+		if err := s.onStat(ctx, key); err != nil {
+			return exports.AssetInfo{}, err
+		}
+	}
 	return s.base.StatAndSniff(ctx, key, maxBytes)
 }
 
@@ -66,17 +72,39 @@ func (s *faultAssetStore) OpenStream(ctx context.Context, key string, maxBytes i
 
 type stubTranscoder struct {
 	rasterFn func(ctx context.Context, data []byte, srcMIME string) ([]byte, error)
+	svgFn    func(ctx context.Context, cleanSVG string) ([]byte, error)
+	canSVG   bool
 }
 
 func (s stubTranscoder) RasterToPNG(ctx context.Context, data []byte, srcMIME string) ([]byte, error) {
 	return s.rasterFn(ctx, data, srcMIME)
 }
 
-func (s stubTranscoder) SVGToPNG(_ context.Context, _ string) ([]byte, error) {
+func (s stubTranscoder) SVGToPNG(ctx context.Context, cleanSVG string) ([]byte, error) {
+	if s.svgFn != nil {
+		return s.svgFn(ctx, cleanSVG)
+	}
 	return nil, errors.New("svg transcode not implemented in stub")
 }
 
-func (s stubTranscoder) CanRasterizeSVG() bool { return false }
+func (s stubTranscoder) CanRasterizeSVG() bool { return s.canSVG }
+
+type discardResponseWriter struct {
+	header  http.Header
+	code    int
+	written int64
+}
+
+func newDiscardResponseWriter() *discardResponseWriter {
+	return &discardResponseWriter{header: make(http.Header)}
+}
+
+func (d *discardResponseWriter) Header() http.Header        { return d.header }
+func (d *discardResponseWriter) WriteHeader(statusCode int) { d.code = statusCode }
+func (d *discardResponseWriter) Write(p []byte) (int, error) {
+	d.written += int64(len(p))
+	return len(p), nil
+}
 
 func assertSpoolDirEmpty(t *testing.T, dir string) {
 	t.Helper()

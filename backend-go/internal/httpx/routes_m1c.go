@@ -3,6 +3,7 @@ package httpx
 import (
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -27,9 +28,16 @@ func MountM1CRoutes(s *Server) {
 			localRoot = strings.TrimSpace(cfg.LocalStorageDir)
 		}
 		workDir = strings.TrimSpace(cfg.WorkDir)
-		if workDir != "" {
-			spoolDir = filepath.Join(workDir, "exports-spool")
+	}
+	if workDir == "" {
+		if st, err := os.Lstat("/var/lib/hongbi-work"); err == nil && st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
+			workDir = "/var/lib/hongbi-work"
 		}
+	}
+	if workDir != "" {
+		spoolDir = filepath.Join(workDir, "exports-spool")
+	} else if s.Logger() != nil {
+		s.Logger().Warn("exports spool falling back to os.TempDir; set HONGBI_WORK_DIR to avoid /tmp tmpfs exhaustion")
 	}
 	exports.MountRoutes(s.APIRouter(), exports.Deps{
 		Pool:       s.Pool(),
