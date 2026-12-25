@@ -477,7 +477,7 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     expect(screen.getByLabelText('反思笔记（选填）')).toHaveValue('记得写正负号');
   });
 
-  it('#125 StudentMistakesPage：拍照搜题迟到响应在切换关键词/筛选或取消后被中断丢弃，绝不覆写当前检索模式', async () => {
+  it.each(['关键词搜索', '作业订正队列'])('#125 拍照搜题迟到响应在切换到%s后被中断丢弃', async (destination) => {
     let capturedSignal: AbortSignal | undefined;
     let resolveLateImageSearch!: (val: {
       extractedQuery: string;
@@ -493,7 +493,7 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
       },
     );
 
-    renderStudentApp('/student/mistakes');
+    const app = renderStudentApp('/student/mistakes');
     expect(await screen.findByRole('heading', { name: '错题 A：二次方程漏根' })).toBeInTheDocument();
 
     // 发起拍照搜题（挂起中）
@@ -504,12 +504,18 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     expect(await screen.findByRole('button', { name: '取消搜题' })).toBeInTheDocument();
     await waitFor(() => expect(mockMistakesApi.searchStudentMistakesByImage).toHaveBeenCalledTimes(1));
 
-    // 学生不等拍照搜题返回，直接改用关键词搜索
-    fireEvent.change(screen.getByLabelText('搜索错题'), { target: { value: '三角' } });
+    if (destination === '作业订正队列') {
+      await act(async () => {
+        await app.router.navigate('/student/mistakes?assignmentId=asgn-1&queue=qr-m-2,qr-m-1');
+      });
+      expect(await screen.findByText('本次作业订正队列（1 / 2）')).toBeInTheDocument();
+    } else {
+      fireEvent.change(screen.getByLabelText('搜索错题'), { target: { value: '三角' } });
+    }
     expect(capturedSignal?.aborted).toBe(true);
     expect(screen.queryByRole('button', { name: '取消搜题' })).toBeNull();
 
-    // 模拟迟到响应晚到：必须被丢弃，绝不覆盖当前关键词模式，也不展示拍照识别结果条
+    // 模拟迟到响应晚到：必须被丢弃，绝不覆盖当前检索模式，也不展示拍照识别结果条
     await act(async () => {
       resolveLateImageSearch({
         extractedQuery: '过期拍照题',
@@ -519,7 +525,15 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     });
 
     expect(screen.queryByText(/过期拍照识别结果/)).toBeNull();
-    expect(screen.getByLabelText('搜索错题')).toHaveValue('三角');
+    if (destination === '作业订正队列') {
+      expect(screen.getByRole('heading', { name: '错题 B：三角恒等变换' })).toBeInTheDocument();
+      expect(screen.getByText('本次作业订正队列（1 / 2）')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '查看全部错题' }));
+      expect(await screen.findByRole('list', { name: '错题目录' })).toBeInTheDocument();
+      expect(screen.queryByText(/过期拍照识别结果/)).toBeNull();
+    } else {
+      expect(screen.getByLabelText('搜索错题')).toHaveValue('三角');
+    }
   });
 
   it('#137 StudentProfilePage：退出班级确认弹窗明确告知历史作业与成绩单将无法查看及个人错题本保留', async () => {
@@ -1056,6 +1070,21 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     await waitFor(() => {
       expect(app.router.state.location.search).toBe('');
     });
+  });
+
+  it('作业队列标明已跳过题，待 AI 复查计入已处理且使用中性蓝态', async () => {
+    const pending = makeMistake('m-1', '待订正题');
+    const submitted = makeMistake('m-2', '已交订正题', { corrected: true });
+    mockStudentApi.listMyMistakes.mockResolvedValue([pending, submitted]);
+    renderStudentApp('/student/mistakes?assignmentId=asgn-1&queue=qr-m-1,qr-m-2');
+    expect(await screen.findByText('已处理 1 / 2 题')).toBeInTheDocument();
+    const bar = within(document.querySelector<HTMLElement>('[data-slot="assignment-queue-bar"]')!);
+    expect(bar.getByRole('button', { name: /待 AI 复查/ })).toHaveClass('bg-[var(--verdict-info-tint)]');
+    fireEvent.click(bar.getByRole('button', { name: '跳过本题' }));
+    expect(bar.getByText('已处理 1 / 2 题')).toBeInTheDocument();
+    expect(bar.getByRole('button', { name: /待 AI 复查/ })).toHaveAttribute('aria-current', 'step');
+    fireEvent.click(bar.getByRole('button', { name: /已跳过/ }));
+    expect(screen.getByRole('heading', { name: pending.title })).toBeInTheDocument();
   });
 
   it('UX1-C StudentHintBottomSheet：渲染 <=44dvh 限高与 rounded-t-[8px] 顶角并支持 1→2→3 级渐进启发', async () => {

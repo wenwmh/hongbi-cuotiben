@@ -66,7 +66,7 @@ const SWISS_INPUT_CLS =
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
   const brand = useBrand();
@@ -79,7 +79,8 @@ export function LoginPage() {
   const urlActivateCode = urlWantsActivate ? (params.get('code') ?? '').trim() : '';
 
   const urlCode = urlWantsActivate ? '' : parseClassCode(params.get('code'));
-  const nextJoinCode = extractJoinCodeFromNext(params.get('next'));
+  const loginNext = params.get('next');
+  const nextJoinCode = extractJoinCodeFromNext(loginNext);
   const prefilledCode = urlCode || nextJoinCode;
   const hasPrefilledUrlCode = !urlWantsActivate && CLASS_CODE_RE.test(urlCode);
   const urlWantsRegister = !urlWantsActivate && (urlMode === 'register' || hasPrefilledUrlCode);
@@ -141,8 +142,9 @@ export function LoginPage() {
     useWorkbenchStore.getState().resetSessionTransientUi();
   };
 
-  const effectiveLoginNext =
-    params.get('next') || (CLASS_CODE_RE.test(preservedJoinCode) ? buildJoinPath(preservedJoinCode) : null);
+  const canReturnToJoin = !loginNext || /^\/join(?:[?#]|$)/.test(loginNext);
+  const shouldUsePreservedJoinCode = canReturnToJoin && CLASS_CODE_RE.test(preservedJoinCode);
+  const effectiveLoginNext = shouldUsePreservedJoinCode ? buildJoinPath(preservedJoinCode) : loginNext;
 
   const loginMutation = useMutation({
     mutationFn: () => api.login({ username: username.trim(), password }),
@@ -217,6 +219,13 @@ export function LoginPage() {
     const cleaned = parseClassCode(classCode);
     if (next === 'login' && CLASS_CODE_RE.test(cleaned)) {
       setPreservedJoinCode(cleaned);
+      // 登录后路由守卫也会读取 next，切回登录时同步更新，避免旧码覆盖用户的修改。
+      if (mode === 'register' && canReturnToJoin && cleaned !== nextJoinCode) {
+        const updated = new URLSearchParams(params);
+        updated.delete('mode');
+        updated.set('next', buildJoinPath(cleaned));
+        setParams(updated, { replace: true });
+      }
     }
     if (next === 'register' && CLASS_CODE_RE.test(preservedJoinCode) && !cleaned) {
       setClassCode(preservedJoinCode);
@@ -376,7 +385,7 @@ export function LoginPage() {
                     </h2>
                   </div>
 
-                  {CLASS_CODE_RE.test(preservedJoinCode) && (
+                  {shouldUsePreservedJoinCode && (
                     <div
                       role="status"
                       className="mb-4 flex items-start gap-2 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-3 py-2 text-xs text-[var(--brand-ink)]"

@@ -290,6 +290,27 @@ describe('#135 统一班级邀请链接（/join）与 #138 可恢复错误卡', 
     expect(await screen.findByRole('heading', { name: '确认加入该班级' })).toBeInTheDocument();
   });
 
+  it('注册页修改邀请码后，登录提示和确认入班页均使用新码', async () => {
+    mockApi.login.mockResolvedValueOnce(STUDENT_USER);
+    const { router } = renderAt('/login?next=%2Fjoin%3Fcode%3D382914');
+    fireEvent.click(await screen.findByRole('button', { name: /注册学生账号/ }));
+    const code = await screen.findByLabelText(/班级码/);
+    expect(code).toHaveValue('382914');
+    fireEvent.change(code, { target: { value: '999888' } });
+    fireEvent.click(screen.getByRole('button', { name: /返回登录/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/登录后将自动回到加入班级确认页（班级码 999888）/)).toBeVisible();
+    });
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'lin_xiao' } });
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'student-pass-1234' } });
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
+    expect(await screen.findByRole('heading', { name: '确认加入该班级' })).toBeInTheDocument();
+    expect(router.state.location.search).toBe('?code=999888');
+    expect(screen.getByLabelText(/6 位班级码/)).toHaveValue('999888');
+    expect(mockStudentApi.joinClass).not.toHaveBeenCalled();
+  });
+
   it('访问者 4（未登录新生）：预填 6 位码一步注册入班；遇重名冲突一键切至登录并保留邀请码与用户名', async () => {
     mockStudentApi.registerStudent
       .mockRejectedValueOnce(new ApiError(409, '该用户名已存在', true))

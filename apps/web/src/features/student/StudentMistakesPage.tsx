@@ -215,6 +215,7 @@ export function StudentMistakesPage() {
     setAssignmentQueueIndex(0);
     setAssignmentSkippedIds([]);
     if (assignmentQueueParam.queueIds.length > 0) {
+      cancelInFlightImageSearch();
       setTodayFocusSession(null);
       setImageSearchState(null);
       setFilter('all');
@@ -331,7 +332,8 @@ export function StudentMistakesPage() {
     }
   };
 
-  const rawMistakes = imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
+  const rawMistakes =
+    !inAssignmentQueue && imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
 
   const mistakes = useMemo(() => {
     if (imageSearchState || inAssignmentQueue) return rawMistakes;
@@ -907,6 +909,8 @@ export function StudentMistakesPage() {
                       const st = deriveMistakeLearningState(item);
                       const active = idx === assignmentQueueIndex;
                       const done = st === 'ai_passed' || st === 'self_mastered';
+                      const unchecked = st === 'submitted_unchecked';
+                      const skipped = !done && !unchecked && assignmentSkippedIds.includes(item.id);
                       const label = item.source?.questionNo
                         ? `第 ${item.source.questionNo} 题`
                         : `第 ${idx + 1} 题`;
@@ -921,15 +925,16 @@ export function StudentMistakesPage() {
                           }}
                           className={cn(
                             'inline-flex min-h-[34px] items-center gap-1 rounded-[3px] border px-2 text-[11px] font-medium transition-colors cursor-pointer',
-                            active
-                              ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
-                              : done
-                                ? 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]'
-                                : 'border-[var(--border-default)] bg-[#F7F9FC] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]',
+                            'border-[var(--border-default)] bg-[#F7F9FC] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]',
+                            done && 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-tint)] text-[var(--verdict-correct)]',
+                            unchecked && getMistakeLearningStateMeta(st).badgeClass,
+                            active && 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]',
                           )}
                         >
                           <span>{label}</span>
                           {done && <CheckCircle2 className="h-3 w-3" />}
+                          {unchecked && <span>待 AI 复查</span>}
+                          {skipped && <span>已跳过</span>}
                         </button>
                       );
                     })}

@@ -1074,7 +1074,7 @@ export function StudentAssignmentDetailPage() {
                         className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] px-1 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[#16324F] disabled:opacity-50 cursor-pointer"
                       >
                         <MessageSquarePlus className="h-3.5 w-3.5 text-[#16324F]" />
-                        <span>+ 给老师留言（选填）</span>
+                        <span>给老师留言（选填）</span>
                       </button>
                     )}
 
@@ -1162,6 +1162,12 @@ export function StudentAssignmentDetailPage() {
                   {draftFiles.length > 0 && (
                     <div
                       data-slot="student-submit-stage-bar"
+                      onMouseDown={(event) => {
+                        // 按钮按下到点击之间保持留言框焦点，避免操作栏提前切回固定定位。
+                        if (noteFocused && event.target instanceof Element && event.target.closest('button')) {
+                          event.preventDefault();
+                        }
+                      }}
                       data-keyboard-retreated={isStageBarRetreated ? 'true' : 'false'}
                       className={cn(
                         'no-print transition-colors',
@@ -1191,7 +1197,7 @@ export function StudentAssignmentDetailPage() {
                             className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-strong)] bg-[#FFFFFF] px-3 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[#16324F] hover:bg-[#F7F9FC] disabled:opacity-50 cursor-pointer"
                           >
                             <Plus className="h-3.5 w-3.5 text-[#16324F]" />
-                            <span>+ 继续拍照</span>
+                            <span>继续拍照</span>
                           </button>
 
                           {scanStatus.scanning && (

@@ -530,7 +530,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       expect(screen.getByText('明日欧姆定律课后卷')).toBeInTheDocument();
       expect(screen.queryByText('今日圆的切线限时练')).toBeNull();
 
-      fireEvent.click(within(classBar).getByRole('button', { name: /\+ 班级码/ }));
+      fireEvent.click(within(classBar).getByRole('button', { name: '班级码' }));
       const joinDrawer = document.querySelector(
         '[data-slot="inline-class-code-drawer"]',
       ) as HTMLElement;
@@ -544,6 +544,19 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       });
 
       assertColdPorcelainMicroRadius(view.container);
+    });
+
+    it('多份可补交作业按截止时间从早到晚排列', async () => {
+      mockStudentApi.listMyAssignments.mockResolvedValue([
+        makeAssignmentItem('later', '第二次补交', { dueAt: '2020-01-02T12:00:00Z' }),
+        makeAssignmentItem('earlier', '第一次补交', { dueAt: '2020-01-01T12:00:00Z' }),
+      ]);
+      renderStudentRoute('/student/assignments');
+      const links = await screen.findAllByRole('link', { name: /第[一二]次补交/ });
+      expect(links.map((link) => link.getAttribute('href'))).toEqual([
+        '/student/assignments/earlier',
+        '/student/assignments/later',
+      ]);
     });
 
     it('三套诚实空态精准区分：① 未入班 ② 已入班但老师尚未发布作业 ③ 当前开放作业已全部提交', async () => {
@@ -597,7 +610,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       // 阶段 0（0 个文件）：突出「拍照添加答卷」，无底部阶段栏，可选留言默认单行折叠
       expect(await screen.findByRole('button', { name: '拍照添加答卷' })).toBeInTheDocument();
       expect(document.querySelector('[data-slot="student-submit-stage-bar"]')).toBeNull();
-      expect(document.querySelector('[data-slot="expand-submit-note"]')).not.toBeNull();
+      expect(screen.getByRole('button', { name: '给老师留言（选填）' })).toBeInTheDocument();
 
       const cameraInput = screen.getByLabelText('拍照上传文件选择');
       const pdfInput = screen.getByLabelText('上传PDF文件选择');
@@ -610,7 +623,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       ) as HTMLElement;
       expect(stageBar1).not.toBeNull();
       expect(within(stageBar1).getByText('已备 1 张图')).toBeInTheDocument();
-      expect(within(stageBar1).getByRole('button', { name: /\+ 继续拍照/ })).toBeInTheDocument();
+      expect(within(stageBar1).getByRole('button', { name: '继续拍照' })).toBeInTheDocument();
       expect(within(stageBar1).getByRole('button', { name: '提交作业' })).toBeInTheDocument();
 
       // 补齐到 4 张图 + 1 个多页 PDF（共 5 个文件）
@@ -695,8 +708,16 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       expect(stageBar).toHaveAttribute('data-keyboard-retreated', 'true');
       expect(stageBar.className).not.toContain('fixed');
 
+      // 按下图标也要阻止按钮抢焦，文本选区和操作栏空白处仍可正常响应。
+      const camera = within(stageBar).getByRole('button', { name: '继续拍照' });
+      const submit = within(stageBar).getByRole('button', { name: '提交作业' });
+      expect(fireEvent.mouseDown(camera.querySelector('svg')!)).toBe(false);
+      expect(fireEvent.mouseDown(submit)).toBe(false);
+      expect(fireEvent.mouseDown(noteInput)).toBe(true);
+      expect(fireEvent.mouseDown(stageBar)).toBe(true);
       fireEvent.blur(noteInput);
       expect(stageBar).toHaveAttribute('data-keyboard-retreated', 'false');
+      expect(fireEvent.mouseDown(submit)).toBe(true);
 
       // 点击第 1 张缩略图打开全页核对预览模态：测试缩放、模态内右移调序与删除重拍
       fireEvent.click(screen.getByRole('button', { name: '全页核对预览：first.jpg' }));
@@ -707,6 +728,11 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       expect(within(dialog).getByText('150%')).toBeInTheDocument();
       fireEvent.click(within(dialog).getByRole('button', { name: '还原缩放' }));
       expect(within(dialog).getByText('100%')).toBeInTheDocument();
+
+      expect(within(dialog).getByRole('button', { name: '左移调序' }).querySelector('svg'))
+        .toHaveClass('lucide-arrow-left');
+      expect(within(dialog).getByRole('button', { name: '右移调序' }).querySelector('svg'))
+        .toHaveClass('lucide-arrow-right');
 
       // 在模态内将 first.jpg 右移到第 2 顺位（顺序变为 second.jpg, first.jpg, third.jpg）
       fireEvent.click(within(dialog).getByRole('button', { name: '右移调序' }));

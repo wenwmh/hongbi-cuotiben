@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import {
   AlertTriangle,
-  ArrowLeftRight,
+  ArrowLeft,
+  ArrowRight,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -537,7 +538,7 @@ export function StudentImageLightbox({
                       LIGHTBOX_FOCUS_RING,
                     )}
                   >
-                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <ArrowLeft className="h-3.5 w-3.5" />
                     左移
                   </button>
                   <button
@@ -554,7 +555,7 @@ export function StudentImageLightbox({
                       LIGHTBOX_FOCUS_RING,
                     )}
                   >
-                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <ArrowRight className="h-3.5 w-3.5" />
                     右移
                   </button>
                 </>

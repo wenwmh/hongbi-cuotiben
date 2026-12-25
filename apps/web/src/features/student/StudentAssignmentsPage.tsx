@@ -183,6 +183,7 @@ export function StudentAssignmentsPage() {
     }
 
     nonOverdueOpen.sort(compareOpenUrgency);
+    makeupOpen.sort(compareOpenUrgency);
     recentFeedback.sort(compareReturnedDesc);
     allReturned.sort(compareReturnedDesc);
 
@@ -416,7 +417,7 @@ export function StudentAssignmentsPage() {
               )}
             >
               {quickJoinOpen ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-              <span>+ 班级码</span>
+              <span>班级码</span>
             </button>
           </div>
 
