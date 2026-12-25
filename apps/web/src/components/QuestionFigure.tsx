@@ -92,6 +92,8 @@ export function QuestionFigure({
         data-figure-kind={activeKind}
         className={cn(
           'group relative inline-flex max-w-full flex-col items-center rounded-[6px] border border-[var(--border-default)] bg-white p-3',
+          // 只有 viewBox 的 SVG 没有固有宽度，内层百分比宽度会让外框收缩到零。
+          activeKind === 'svg' && (compact ? 'w-40' : 'w-64'),
           className,
         )}
       >

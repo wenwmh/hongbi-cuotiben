@@ -99,7 +99,7 @@ export function AppShell() {
           data-slot="teacher-desk-bar"
           className="no-print relative z-30 flex h-[52px] shrink-0 items-center border-b border-[var(--border-default)] bg-[var(--bg-surface)]"
         >
-          <div className="mx-auto flex w-full min-w-0 max-w-[1120px] items-center gap-1.5 sm:gap-4 px-2.5 sm:px-6">
+          <div className="mx-auto flex w-full min-w-0 max-w-[1120px] items-center gap-1.5 sm:gap-4 px-4 sm:px-6">
             <div className="flex min-w-0 shrink-0 items-center">
               <BrandLockup size="sm" compactBelow="md" />
             </div>
@@ -244,7 +244,7 @@ export function AppShell() {
           aria-label="题库与错题子导航"
           className="no-print flex min-h-9 max-sm:min-h-[44px] shrink-0 items-center border-b border-[var(--border-default)] bg-[var(--bg-subtle)] py-0.5"
         >
-          <div className="mx-auto flex w-full min-w-0 max-w-[1120px] items-center gap-1.5 px-2.5 sm:px-6">
+          <div className="mx-auto flex w-full min-w-0 max-w-[1120px] items-center gap-1.5 px-4 sm:px-6">
             {[
               {
                 to: '/papers',

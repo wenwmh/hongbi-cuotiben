@@ -1692,7 +1692,7 @@ export function BatchDetailPage() {
   const showUploadDropzone = isUploadBatch || manualUploadExpanded || uploading;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="teacher-assessment flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
       {/* 顶部任务栏（与下方 max-w-[1120px] 内容体严格同轴对齐） */}
       <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
         <div className="mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
@@ -2763,9 +2763,9 @@ export function BatchDetailPage() {
                               </td>
                               <td className="whitespace-nowrap px-3 py-2.5 sm:px-4">
                                 <div className="flex items-center gap-2">
-                                  <div className="h-2 w-24 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                  <div className="h-2 w-24 overflow-hidden rounded-[3px] bg-[var(--bg-subtle)]">
                                     <div
-                                      className="h-full rounded-full bg-[var(--verdict-wrong)]"
+                                      className="h-full rounded-[3px] bg-[var(--verdict-wrong)]"
                                       style={{ width: `${Math.round(row.errorRate * 100)}%` }}
                                     />
                                   </div>
@@ -2869,9 +2869,9 @@ export function BatchDetailPage() {
                                             <span className="text-[var(--ink-secondary)]">
                                               均分 {formatScore(st.avgScore)}/{formatScore(st.maxScore)}
                                             </span>
-                                            <div className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                            <div className="h-1.5 w-14 overflow-hidden rounded-[3px] bg-[var(--bg-subtle)]">
                                               <div
-                                                className="h-full rounded-full bg-[var(--verdict-wrong)]"
+                                                className="h-full rounded-[3px] bg-[var(--verdict-wrong)]"
                                                 style={{
                                                   width: `${Math.min(100, Math.max(0, Math.round(st.lossRate * 100)))}%`,
                                                 }}

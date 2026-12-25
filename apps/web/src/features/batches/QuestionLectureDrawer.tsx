@@ -335,6 +335,7 @@ export function QuestionLectureDrawer({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        className="teacher-assessment"
         widthClass="max-w-5xl"
         title={`课堂讲评模式 · ${batchTitle}`}
         description={
@@ -530,9 +531,9 @@ export function QuestionLectureDrawer({
                       失分 {currentStat.wrongCount ?? wrongSamples.length} / {currentStat.count} 人
                     </span>
                   </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                  <div className="h-2 w-full overflow-hidden rounded-[3px] bg-[var(--bg-subtle)]">
                     <div
-                      className="h-full rounded-full bg-[var(--verdict-wrong)] transition-all duration-300"
+                      className="h-full rounded-[3px] bg-[var(--verdict-wrong)] transition-all duration-300"
                       style={{ width: `${Math.min(100, Math.round(currentStat.errorRate * 100))}%` }}
                     />
                   </div>

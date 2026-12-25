@@ -3884,7 +3884,7 @@ export function SubmissionGradePage() {
     regradingCount === 0;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-surface)]" data-narrow-pane={narrowPane}>
+    <div className="teacher-assessment flex h-full flex-col overflow-hidden bg-[var(--bg-surface)]" data-narrow-pane={narrowPane}>
       {/* 顶栏极简文档条（高 48px，单行清爽，零 Token/费用账单与冗长快捷键说明） */}
       <header
         data-slot="proof-docbar"
@@ -4306,7 +4306,11 @@ export function SubmissionGradePage() {
               className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] leading-snug text-[var(--ink-muted)]"
             >
               <label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[var(--ink-secondary)] cursor-pointer select-none">
-                <Switch checked={autoAdvanceOnReview} onCheckedChange={setAutoAdvanceOnReview} />
+                <Switch
+                  className="rounded-[4px] [&>span]:rounded-[3px]"
+                  checked={autoAdvanceOnReview}
+                  onCheckedChange={setAutoAdvanceOnReview}
+                />
                 <span>改判后自动跳下一道存疑题</span>
               </label>
               <span
@@ -4387,7 +4391,7 @@ export function SubmissionGradePage() {
                   data-slot="cross-submission-review-clear"
                   className="mx-auto max-w-sm space-y-4 py-12 text-center"
                 >
-                  <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--verdict-correct)]">
+                  <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-[6px] bg-[var(--bg-subtle)] text-[var(--verdict-correct)]">
                     <CheckCircle2 className="h-5 w-5" />
                   </div>
                   <div className="space-y-1">

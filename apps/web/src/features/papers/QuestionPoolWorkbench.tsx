@@ -987,7 +987,7 @@ export function QuestionPoolView({
   return (
     <div
       data-slot="question-pool-workbench"
-      className="space-y-3 pb-8"
+      className="teacher-assessment space-y-3 pb-8"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
@@ -997,7 +997,7 @@ export function QuestionPoolView({
         <div className="flex items-center gap-2">
           <Button
             size="sm"
-            variant="brand"
+            variant={selectedList.length ? 'secondary' : 'brand'}
             className="h-8 max-sm:min-h-[40px]"
             onClick={() => setPhotoCaptureOpen(true)}
           >

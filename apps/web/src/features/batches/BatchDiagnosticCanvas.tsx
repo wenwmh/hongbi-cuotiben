@@ -878,11 +878,11 @@ export function BatchDiagnosticOverview({
                   </h2>
                   <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--ink-muted)]">
                     <span className="inline-flex items-center gap-1.5">
-                      <i className="inline-block h-2.5 w-2.5 rounded-full bg-[var(--ink-primary)]" />
+                      <i className="inline-block h-2.5 w-2.5 rounded-[4px] bg-[var(--ink-primary)]" />
                       已核清
                     </span>
                     <span className="inline-flex items-center gap-1.5 font-medium text-[var(--verdict-wrong)]">
-                      <i className="inline-block h-2.5 w-2.5 rounded-full bg-[var(--verdict-wrong)] ring-2 ring-[var(--verdict-wrong-border)]" />
+                      <i className="inline-block h-2.5 w-2.5 rounded-[4px] bg-[var(--verdict-wrong)] ring-2 ring-[var(--verdict-wrong-border)]" />
                       有待裁定
                     </span>
                     <span>每颗圆点代表 1 名学生</span>
@@ -942,7 +942,7 @@ export function BatchDiagnosticOverview({
                             bottom: `${dot.row * 13 + 5}px`,
                           }}
                           className={cn(
-                            "absolute h-2.5 w-2.5 -translate-x-1/2 rounded-full transition-transform duration-150 hover:z-20 hover:scale-125 focus-visible:z-20 focus-visible:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] after:content-[''] after:absolute after:-inset-2 max-sm:after:-inset-3.5 cursor-pointer",
+                            "absolute h-2.5 w-2.5 -translate-x-1/2 rounded-[4px] transition-transform duration-150 hover:z-20 hover:scale-125 focus-visible:z-20 focus-visible:scale-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-surface)] after:content-[''] after:absolute after:-inset-2 max-sm:after:-inset-3.5 cursor-pointer",
                             dot.needsReview
                               ? 'z-10 bg-[var(--verdict-wrong)] ring-2 ring-[var(--verdict-wrong-border)]'
                               : 'bg-[var(--ink-primary)] hover:bg-[var(--brand)]',
