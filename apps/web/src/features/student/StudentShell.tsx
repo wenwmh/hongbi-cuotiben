@@ -36,6 +36,7 @@ function resolveMobileMeta(pathname: string): { title: string; isDetail: boolean
 
 export function StudentShell() {
   const location = useLocation();
+  const inMistakes = location.pathname.startsWith('/student/mistakes');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -197,7 +198,9 @@ export function StudentShell() {
       <main className="print-flow flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-clip scroll-pb-20">
         <RouteSoftTransition
           swapKey={location.pathname}
-          className="print-flow mx-auto w-full max-w-4xl flex-1 px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] md:max-w-5xl md:px-8 md:py-7"
+          className={inMistakes
+            ? 'print-flow min-h-0 flex-1 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0'
+            : 'print-flow mx-auto w-full max-w-4xl flex-1 px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] md:max-w-5xl md:px-8 md:py-7'}
         >
           <Outlet />
         </RouteSoftTransition>

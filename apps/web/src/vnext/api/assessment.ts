@@ -103,6 +103,8 @@ const card = z.object({
 });
 
 export const workspace = z.object({
+  delivery_mode: z.enum(['online_submit', 'teacher_upload']).optional(),
+  available_students: z.array(z.object({ id, name: id })).optional(),
   input_revision: revision,
   collection_state: z.enum(['draft', 'open', 'sealed', 'reopened', 'archived']),
   report_state: z.enum(['dirty', 'building', 'ready', 'failed']),

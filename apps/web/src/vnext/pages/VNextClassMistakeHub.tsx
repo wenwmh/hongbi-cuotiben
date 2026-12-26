@@ -29,7 +29,7 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
     <main className="vn-workspace">
       <header className="vn-toolbar">
         <div>
-          <Link to="/batches" aria-label="返回阅卷列表"><ArrowLeft size={18} /></Link>
+          <Link to="/assessments" aria-label="返回阅卷列表"><ArrowLeft size={18} /></Link>
           <strong>{className ? `${className} · 错题中心` : '班级错题中心'}</strong>
         </div>
         <nav aria-label="错题视图">

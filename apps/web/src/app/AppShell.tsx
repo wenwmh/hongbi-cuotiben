@@ -23,17 +23,17 @@ import { useToast } from './providers';
 
 /** 教师端三个一级栏目：案头态只保留这三条清晰路径。 */
 const PRIMARY_NAV = [
-  { to: '/batches', label: '作业与阅卷', matches: (p: string) => p === '/batches' || p.startsWith('/batches/') },
+  { to: '/assessments', label: '作业与阅卷', matches: (p: string) => p === '/assessments' || p.startsWith('/assessments/') },
   {
-    to: '/papers',
+    to: '/library',
     label: '题库与错题',
     matches: (p: string) =>
-      p === '/papers' || p.startsWith('/papers/') || p === '/mistakes' || p.startsWith('/mistakes/'),
+      p === '/library' || p.startsWith('/library/') || p === '/mistakes' || p.startsWith('/mistakes/'),
   },
   { to: '/classes', label: '班级', matches: (p: string) => p === '/classes' || p.startsWith('/classes/') },
 ] as const;
 
-const FULLSCREEN_ROUTE_PATTERNS = [/^\/batches\/[^/]+\/submissions\/[^/]+$/, /^\/papers\/[^/]+$/];
+const FULLSCREEN_ROUTE_PATTERNS = [/^\/assessments\/[^/]+\/?$/];
 
 export function AppShell() {
   const location = useLocation();
@@ -79,18 +79,8 @@ export function AppShell() {
   const isAdmin = user?.role === 'admin';
 
   const isFullscreenWorkbench = FULLSCREEN_ROUTE_PATTERNS.some((re) => re.test(location.pathname));
-  const libraryTab = new URLSearchParams(location.search).get('tab');
-  const showPapers = libraryTab === 'papers' || libraryTab === 'search';
-
-  const showLibrarySwitch =
-    location.pathname === '/papers' ||
-    location.pathname.startsWith('/papers/') ||
-    location.pathname === '/mistakes' ||
-    location.pathname.startsWith('/mistakes/');
-
-  // 同批次内详情与单卷审阅共享 BatchLayout 的单一 SSE 连接，切换时不卸载 BatchLayout。
-  const batchRouteMatch = location.pathname.match(/^\/batches\/[^/]+/);
-  const routeSwapKey = batchRouteMatch ? batchRouteMatch[0] : location.pathname;
+  const showLibrarySwitch = PRIMARY_NAV[1].matches(location.pathname);
+  const routeSwapKey = location.pathname;
 
   return (
     <div className="print-flow flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
@@ -247,14 +237,9 @@ export function AppShell() {
           <div className="mx-auto flex w-full min-w-0 max-w-[1120px] items-center gap-1.5 px-4 sm:px-6">
             {[
               {
-                to: '/papers',
+                to: '/library',
                 label: '题库',
-                active: location.pathname === '/papers' && !showPapers,
-              },
-              {
-                to: '/papers?tab=papers',
-                label: '试卷',
-                active: location.pathname === '/papers' && showPapers,
+                active: location.pathname === '/library',
               },
               {
                 to: '/mistakes',

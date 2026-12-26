@@ -6,7 +6,7 @@ import type { Payload, Workspace } from '../api/assessment';
 import type { AssessmentChoice, Decision } from '../components/decisions';
 
 export type View = 'review' | 'report' | 'returns';
-type Action = 'undo' | 'visibility' | 'withdraw' | 'return' | 'grades';
+type Action = 'participants' | 'submissions' | 'collection' | 'undo' | 'visibility' | 'withdraw' | 'return' | 'grades';
 
 export function nextGrade(data: Workspace) {
   const leaves = paperOrder(data);
@@ -46,7 +46,10 @@ export function useAssessment(client: AssessmentClient) {
       const count = next.cards.length;
       setTotal(last => reason === 'open' ? count : Math.max(count, last));
       if (reason === 'open' || reason === 'decide' || reason === 'undo' || reason === 'cardConflict') {
-        setView(count || nextGrade(next) ? 'review' : 'report');
+        const collecting = next.delivery_mode === 'teacher_upload' &&
+          (next.collection_state === 'open' || next.collection_state === 'reopened');
+        if (count || nextGrade(next)) setView('review');
+        else setView(collecting ? 'returns' : 'report');
       }
       if (reason === 'conflict' || reason === 'cardConflict') {
         setUndo(undefined);
@@ -117,7 +120,7 @@ export function useAssessment(client: AssessmentClient) {
           expected_version: receipt.version, reason: '撤销上次判分',
         } : undefined);
       }
-      await refresh(name === 'undo' ? 'undo' : name === 'grades' ? 'decide' : 'update');
+      await refresh(name === 'undo' ? 'undo' : name === 'grades' || name === 'collection' ? 'decide' : 'update');
       if (name === 'undo') setNotice('已撤销上次判分。');
     } catch (error) {
       if (error instanceof VersionConflict) {

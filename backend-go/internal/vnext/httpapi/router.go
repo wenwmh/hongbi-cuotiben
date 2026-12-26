@@ -62,6 +62,7 @@ func NewWithEngine(s *service.Service, auth Authenticate, engine *aiengine.Engin
 	handle("POST /api/vnext/taxonomy", create(s.CreateNode))
 	handle("POST /api/vnext/questions", create(s.SaveQuestion))
 	handle("POST /api/vnext/papers", create(s.SavePaper))
+	handle("GET /api/vnext/assessments", func(r *http.Request, a service.Actor) (any, error) { return s.Assessments(r.Context(), a) })
 	handle("POST /api/vnext/assessments", create(s.CreateAssessment))
 	const postPath = "POST /api/vnext/assessments/{id}/"
 	const getPath = "GET /api/vnext/assessments/{id}/"

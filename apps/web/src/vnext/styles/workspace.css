@@ -1,5 +1,7 @@
 .vn-workspace {
-  height: 100dvh;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -146,3 +148,8 @@
 @media (prefers-reduced-motion: reduce) {
   .vn-workspace :is(button,select,input,a), .vn-deck button { transition: none; }
 }
+.vn-collection { padding-block: 24px; border-bottom: 1px solid var(--border-default); }
+.vn-collection form { max-width: 480px; }
+.vn-collection button { margin: 4px 8px 4px 0; }
+.vn-collection input[type="file"] { padding: 10px; }
+.vn-collection [role="alert"] { color: var(--verdict-wrong); }

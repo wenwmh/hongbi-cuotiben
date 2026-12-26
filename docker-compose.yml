@@ -75,6 +75,7 @@ services:
       HOST: 0.0.0.0
       GO_PORT: '8083'
       PGHOST: postgres
+      VNEXT_DATABASE_URL: ${VNEXT_DATABASE_URL:-}
       PGPORT: '5432'
       PGUSER: hongbi
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}

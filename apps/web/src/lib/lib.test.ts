@@ -1,7 +1,5 @@
-import { createElement } from 'react';
+
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, act } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   computeNaturalFileOrder,
   computeSafePhotoTargetSize,
@@ -14,14 +12,12 @@ import {
   IOS_SAFARI_CANVAS_MAX_PIXELS,
   MAX_PDF_SINGLE_FILE_BYTES,
   MAX_SINGLE_FILE_BYTES,
-  MAX_SUBMISSION_BYTES,
 } from './files';
 import { api, ApiError, safeRedirectTarget, setUnauthorizedHandler } from './api';
 import { assignmentsApi } from './assignmentsApi';
 import { mistakesApi } from './mistakesApi';
 import { studentApi } from './studentApi';
 import { AGENT_FINAL_DIRECTIVES, splitComposedPrompt } from './prompts';
-import { useBatchEvents } from './sse';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
 
 describe('files 上传校验与完整边界学生匹配', () => {
@@ -154,69 +150,6 @@ describe('useBatchEvents SSE 重连、10s 阈值与卸载清理', () => {
   afterEach(() => {
     vi.useRealTimers();
     (globalThis as unknown as { EventSource: unknown }).EventSource = originalES;
-  });
-
-  it('首次快照在批次摘要为 done 但详情仍为 grading 时失效对应答卷详情；断线超过 10s 才提示 reconnecting', () => {
-    const qc = new QueryClient();
-    const subDone = {
-      id: 's1',
-      batchId: 'b1',
-      status: 'done',
-      updatedAt: '2026-04-01T00:01:00Z',
-    };
-    qc.setQueryData(['batch', 'b1'], { id: 'b1', submissions: [subDone] });
-    qc.setQueryData(['submission', 's1'], { ...subDone, status: 'grading', results: [] });
-    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
-    let state = 'idle';
-
-    function Harness() {
-      state = useBatchEvents('b1').connection;
-      return null;
-    }
-
-    const { unmount } = render(createElement(QueryClientProvider, { client: qc }, createElement(Harness)));
-    expect(instances).toHaveLength(1);
-    expect(instances[0].url).toBe('/api/batches/b1/events');
-
-    act(() => {
-      instances[0].emit('snapshot', [subDone]);
-    });
-    expect(state).toBe('connected');
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['submission', 's1'] });
-
-    // 非终态 progress 到达时，若对应详情有在途请求，必须先 cancelQueries 再刷新
-    const cancelSpy = vi.spyOn(qc, 'cancelQueries').mockResolvedValue();
-    const fetchingSpy = vi.spyOn(qc, 'isFetching').mockReturnValue(1);
-    act(() => {
-      instances[0].emit('progress', {
-        type: 'submission',
-        batchId: 'b1',
-        submissionId: 's2',
-        status: 'grading',
-        progressText: '正在批改',
-      });
-    });
-    expect(cancelSpy).toHaveBeenCalledWith({ queryKey: ['submission', 's2'] });
-    fetchingSpy.mockRestore();
-    cancelSpy.mockRestore();
-
-    act(() => {
-      instances[0].onerror?.();
-      vi.advanceTimersByTime(3000);
-    });
-    expect(state).toBe('connected');
-
-    act(() => {
-      vi.advanceTimersByTime(8000);
-    });
-    expect(state).toBe('reconnecting');
-
-    const countBeforeUnmount = instances.length;
-    unmount();
-    act(() => {
-      vi.advanceTimersByTime(30000);
-    });
-    expect(instances).toHaveLength(countBeforeUnmount);
   });
 
   it('computeNaturalFileOrder 优先按显式中文/英文页码及自然数字序整理多页试卷', () => {

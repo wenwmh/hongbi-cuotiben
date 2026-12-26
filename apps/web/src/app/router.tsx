@@ -7,19 +7,11 @@ import { RouteErrorFallback } from '@/components/AppErrorBoundary';
 import { AppShell } from './AppShell';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { ClassInviteJoinPage } from '@/features/auth/ClassInviteJoinPage';
-import { BatchesPage } from '@/features/batches/BatchesPage';
-import { BatchLayout } from '@/features/batches/BatchLayout';
-import { BatchDetailPage } from '@/features/batches/BatchDetailPage';
-import { SubmissionGradePage } from '@/features/batches/SubmissionGradePage';
-import { PapersPage } from '@/features/papers/PapersPage';
-import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
 import { ClassesPage } from '@/features/classes/ClassesPage';
-import { MistakesPage } from '@/features/mistakes/MistakesPage';
 import { SettingsPage } from '@/features/settings/SettingsPage';
 import { StudentShell } from '@/features/student/StudentShell';
 import { StudentAssignmentsPage } from '@/features/student/StudentAssignmentsPage';
 import { StudentAssignmentDetailPage } from '@/features/student/StudentAssignmentDetailPage';
-import { StudentMistakesPage } from '@/features/student/StudentMistakesPage';
 import { StudentProfilePage } from '@/features/student/StudentProfilePage';
 import { AdminShell } from '@/features/admin/AdminShell';
 import { AdminOverviewPage } from '@/features/admin/AdminOverviewPage';
@@ -82,7 +74,7 @@ function AdminAuthGate() {
   }
 
   if (user.role !== 'admin') {
-    return <Navigate to="/batches" replace />;
+    return <Navigate to="/assessments" replace />;
   }
 
   return <Outlet />;
@@ -171,7 +163,13 @@ function PublicLoginRoute() {
   return <PublicLoginGate isActivateMode={isActivateMode} />;
 }
 
+function LegacyBatchRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: '/assessments', search }} replace />;
+}
+
 export const routes = [
+  { path: '/vnext/student/mistakes', element: <Navigate to="/student/mistakes" replace /> },
   { path: '/login', element: <PublicLoginRoute />, errorElement: <RouteErrorFallback /> },
   { path: '/join', element: <ClassInviteJoinPage />, errorElement: <RouteErrorFallback /> },
   {
@@ -198,7 +196,6 @@ export const routes = [
     element: <StudentAuthGate />,
     errorElement: <RouteErrorFallback />,
     children: [
-      { path: '/vnext/student/mistakes', lazy: () => import('@/vnext/pages/VNextStudentMistakesPage') },
       {
         path: '/student',
         element: <StudentShell />,
@@ -207,7 +204,7 @@ export const routes = [
           { index: true, element: <Navigate to="/student/assignments" replace /> },
           { path: 'assignments', element: <StudentAssignmentsPage /> },
           { path: 'assignments/:assignmentId', element: <StudentAssignmentDetailPage /> },
-          { path: 'mistakes', element: <StudentMistakesPage /> },
+          { path: 'mistakes', lazy: () => import('@/vnext/pages/VNextStudentMistakesPage') },
           { path: 'profile', element: <StudentProfilePage /> },
           { path: '*', element: <Navigate to="/student/assignments" replace /> },
         ],
@@ -219,26 +216,18 @@ export const routes = [
     errorElement: <RouteErrorFallback />,
     children: [
       { path: '/', element: <RoleHomeRedirect /> },
-      { path: '/vnext/assessments/:assessmentId', lazy: () => import('@/vnext/pages/VNextAssessmentWorkspace') },
-      { path: '/vnext/library', lazy: () => import('@/vnext/pages/VNextLibraryWorkspace') },
-      { path: '/vnext/mistakes', lazy: () => import('@/vnext/pages/VNextClassMistakeHub') },
+      { path: '/batches/*', element: <LegacyBatchRedirect /> },
+      { path: '/papers/*', element: <Navigate to="/library" replace /> },
+      { path: '/vnext/library', element: <Navigate to="/library" replace /> },
+      { path: '/vnext/mistakes', element: <Navigate to="/mistakes" replace /> },
       {
         element: <AppShell />,
         errorElement: <RouteErrorFallback />,
         children: [
-          { path: '/batches', element: <BatchesPage /> },
-          {
-            path: '/batches/:batchId',
-            element: <BatchLayout />,
-            errorElement: <RouteErrorFallback />,
-            children: [
-              { index: true, element: <BatchDetailPage /> },
-              { path: 'submissions/:submissionId', element: <SubmissionGradePage /> },
-            ],
-          },
-          { path: '/papers', element: <PapersPage /> },
-          { path: '/papers/:paperId', element: <PaperEditorPage /> },
-          { path: '/mistakes', element: <MistakesPage /> },
+          { path: '/assessments', lazy: () => import('@/vnext/pages/VNextAssessmentsHomePage') },
+          { path: '/assessments/:assessmentId', lazy: () => import('@/vnext/pages/VNextAssessmentWorkspace') },
+          { path: '/library', lazy: () => import('@/vnext/pages/VNextLibraryWorkspace') },
+          { path: '/mistakes', lazy: () => import('@/vnext/pages/VNextClassMistakeHub') },
           { path: '/classes', element: <ClassesPage /> },
           { path: '/settings', element: <SettingsPage /> },
           { path: '*', element: <RoleHomeRedirect /> },

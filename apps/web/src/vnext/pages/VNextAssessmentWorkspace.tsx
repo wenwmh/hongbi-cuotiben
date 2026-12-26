@@ -28,7 +28,7 @@ export function VNextAssessmentWorkspace({ client }: { client: AssessmentClient 
             ? <button type="button" aria-label="撤销" disabled={busy} onClick={() => void change('undo', undo)}>
                 <Undo2 size={16} /><span>撤销</span>
               </button>
-            : <Link to="/batches" aria-label="返回阅卷列表"><ArrowLeft size={18} /></Link>}
+            : <Link to="/assessments" aria-label="返回阅卷列表"><ArrowLeft size={18} /></Link>}
           <strong>测评工作台</strong>
         </div>
         <nav aria-label="测评视图">
