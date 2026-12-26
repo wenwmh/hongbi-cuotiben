@@ -21,18 +21,10 @@ func MountM1CRoutes(s *Server) {
 		return
 	}
 	localRoot := ""
-	workDir := ""
+	workDir := exportWorkDir(s)
 	spoolDir := ""
-	if cfg := s.Config(); cfg != nil {
-		if cfg.StorageDriver == "" || cfg.StorageDriver == "local" {
-			localRoot = strings.TrimSpace(cfg.LocalStorageDir)
-		}
-		workDir = strings.TrimSpace(cfg.WorkDir)
-	}
-	if workDir == "" {
-		if st, err := os.Lstat("/var/lib/hongbi-work"); err == nil && st.Mode()&os.ModeSymlink == 0 && st.IsDir() {
-			workDir = "/var/lib/hongbi-work"
-		}
+	if cfg := s.Config(); cfg != nil && (cfg.StorageDriver == "" || cfg.StorageDriver == "local") {
+		localRoot = strings.TrimSpace(cfg.LocalStorageDir)
 	}
 	if workDir != "" {
 		spoolDir = filepath.Join(workDir, "exports-spool")
@@ -48,6 +40,19 @@ func MountM1CRoutes(s *Server) {
 		NowFunc:    s.Now,
 		SpoolDir:   spoolDir,
 	})
+}
+
+func exportWorkDir(s *Server) string {
+	if cfg := s.Config(); cfg != nil {
+		if dir := strings.TrimSpace(cfg.WorkDir); dir != "" {
+			return dir
+		}
+	}
+	const volume = "/var/lib/hongbi-work"
+	if st, err := os.Lstat(volume); err == nil && st.IsDir() {
+		return volume
+	}
+	return ""
 }
 
 type exportsAuthBridge struct {

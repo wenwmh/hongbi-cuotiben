@@ -160,8 +160,8 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 	})
 }
 
-func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode string) ([]byte, error) {
-	snap, err := withTxRetry(ctx, func() (pdfSnapshot, error) {
+func (s *Service) loadPDFSnapshot(ctx context.Context, subID string) (pdfSnapshot, error) {
+	return withTxRetry(ctx, func() (pdfSnapshot, error) {
 		tx, bErr := s.pool.BeginTx(ctx, pgx.TxOptions{})
 		if bErr != nil {
 			return pdfSnapshot{}, bErr
@@ -187,17 +187,15 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 		}
 		return pdfSnapshot{sub: subRow, results: resRows}, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	sub, results := snap.sub, snap.results
-	snapJSON := mustJSON(results)
+}
 
+func (snap pdfSnapshot) cacheKey(mode string) (string, bool) {
+	sub, results := snap.sub, snap.results
 	cachedKey := deref(sub.ExportKey)
 	if mode == "detailed" {
 		cachedKey = deref(sub.ExportDetailedKey)
 	}
-	cachePrefix := "exports/" + subID + "/"
+	cachePrefix := "exports/" + sub.ID + "/"
 	hasUnlocated := false
 	for _, r := range results {
 		if isUnlocatedMissedResult(r) {
@@ -205,17 +203,36 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 			break
 		}
 	}
-	if cachedKey != "" && (strings.HasPrefix(cachedKey, cachePrefix+mode+"-") || !hasUnlocated) {
+	return cachedKey, cachedKey != "" && (strings.HasPrefix(cachedKey, cachePrefix+mode+"-") || !hasUnlocated)
+}
+
+func (s *Service) checkCachedPDF(ctx context.Context, sub sqlcgen.LockSubmissionByIDRow, cachedKey, mode string, snapJSON []byte) error {
+	stillOK, vErr := withTxRetry(ctx, func() (bool, error) {
+		return s.verifySubmissionPDFSnapshot(ctx, sub, cachedKey, mode, snapJSON)
+	})
+	if vErr != nil {
+		return vErr
+	}
+	if !stillOK {
+		return errConflict("答卷已更新，请重新导出")
+	}
+	return nil
+}
+
+func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode string) ([]byte, error) {
+	snap, err := s.loadPDFSnapshot(ctx, subID)
+	if err != nil {
+		return nil, err
+	}
+	sub, results := snap.sub, snap.results
+	snapJSON := mustJSON(results)
+
+	cachedKey, usable := snap.cacheKey(mode)
+	if usable {
 		cached, gErr := s.store.Get(ctx, cachedKey, maxPDFResponseBytes)
 		if gErr == nil {
-			stillOK, vErr := withTxRetry(ctx, func() (bool, error) {
-				return s.verifySubmissionPDFSnapshot(ctx, sub, cachedKey, mode, snapJSON)
-			})
-			if vErr != nil {
-				return nil, vErr
-			}
-			if !stillOK {
-				return nil, errConflict("答卷已更新，请重新导出")
+			if err := s.checkCachedPDF(ctx, sub, cachedKey, mode, snapJSON); err != nil {
+				return nil, err
 			}
 			return cached, nil
 		}
@@ -292,7 +309,7 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 			return nil, err
 		}
 	}
-	newKey := fmt.Sprintf("%s%s-%s.pdf", cachePrefix, mode, uuid.NewString())
+	newKey := fmt.Sprintf("exports/%s/%s-%s.pdf", subID, mode, uuid.NewString())
 	if err := s.store.Put(ctx, newKey, output); err != nil {
 		return nil, err
 	}
