@@ -6,12 +6,25 @@ import { useToast } from '@/app/providers';
 import { IconButton } from '@/components/ui/icon-button';
 import { Button, DialogActionBar, ModalDialog } from '@/components/ui/primitives';
 import { api, ApiError } from '@/lib/api';
+import {
+  analyzeClassAnswerImport,
+  getClassAnswerImportPath,
+  matchRosterStudent,
+  readClassAnswerDataTransfer,
+} from '@/lib/classAnswerImport';
 import { extractClipboardImageFiles, MAX_UPLOAD_FILENAME_LENGTH, validateFileGroup, validateUploadFile } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
 import { newRequestId } from '@/lib/requestId';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { useSubmitLock } from '@/lib/useSubmitLock';
-import { answerStudent, confirmAnswer, createAnswerRow, pendingAnswer, type AnswerRow } from './classAnswerUploadQueue';
+import {
+  answerStudent,
+  confirmAnswer,
+  createAnswerRow,
+  pendingAnswer,
+  retryRequestOn429,
+  type AnswerRow,
+} from './classAnswerUploadQueue';
 
 interface TaskProps {
   quickOpen: boolean;
@@ -20,6 +33,27 @@ interface TaskProps {
   onClass: (files: File[]) => void;
   onAssignment: () => void;
   onCreate: () => void;
+}
+
+function buildAnswerRows(
+  files: File[],
+  students: Array<{ id: string; username: string }>,
+): AnswerRow[] {
+  const analysis = analyzeClassAnswerImport(
+    files.map((file) => ({ file, path: getClassAnswerImportPath(file) })),
+    students,
+  );
+  if (!analysis.groups.length) return files.map((file, index) => createAnswerRow(file, index + 1));
+  return analysis.groups.map((group, index) =>
+    createAnswerRow(
+      group.files.map((entry) => entry.file),
+      index + 1,
+      {
+        sourceName: group.sourceName,
+        blockedReason: group.blockedReasons.join('；') || undefined,
+      },
+    ),
+  );
 }
 
 export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAssignment, onCreate }: TaskProps) {
@@ -48,10 +82,34 @@ export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAss
     const drop = (event: DragEvent) => {
       depth.current = 0;
       setDragging(false);
-      if (!event.dataTransfer?.files.length) return;
+      if (!event.dataTransfer) return;
       event.preventDefault();
       if (busy || pending.length) return;
+      const hasDirectoryOrZip =
+        Array.from(event.dataTransfer.items ?? []).some((item) => {
+          const entry = (item as DataTransferItem & {
+            webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
+          }).webkitGetAsEntry?.();
+          return Boolean(entry?.isDirectory);
+        }) ||
+        Array.from(event.dataTransfer.files).some((file) => file.name.toLowerCase().endsWith('.zip'));
       const files = Array.from(event.dataTransfer.files);
+      if (hasDirectoryOrZip) {
+        void readClassAnswerDataTransfer(event.dataTransfer)
+          .then((read) => {
+            if (read.errors.length) push(read.errors[0], 'error');
+            if (read.skippedFiles > 0) push(`已跳过 ${read.skippedFiles} 个损坏、不支持或系统垃圾文件`, 'info');
+            const imported = read.files.map((entry) => entry.file);
+            if (!imported.length) {
+              if (!read.errors.length) push('没有可导入的 JPG、PNG 或 PDF 答卷', 'error');
+              return;
+            }
+            onClass(imported);
+          })
+          .catch((error) => push((error as Error).message, 'error'));
+        return;
+      }
+      if (!files.length) return;
       if (quickOpen || files.length === 1) {
         onSingle(files);
         return;
@@ -133,20 +191,33 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
     queryFn: () => api.listClassStudents(classId),
     enabled: Boolean(classId),
   });
-  const [rows, setRows] = useState(() => files.map(createAnswerRow));
+  const [rows, setRows] = useState(() => buildAnswerRows(files, []));
+  const rosterGrouped = useRef(false);
   const [error, setError] = useState('');
   const upload = useSubmitLock();
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   const students = roster.data ?? [];
+  useEffect(() => {
+    if (!roster.data || rosterGrouped.current) return;
+    rosterGrouped.current = true;
+    setRows((previous) => {
+      const untouched = previous.every(
+        (row) => row.state.status === 'unsent' && !row.state.studentId,
+      );
+      return untouched ? buildAnswerRows(files, roster.data ?? []) : previous;
+    });
+  }, [files, roster.data]);
   const bindings = rows.map((row) => answerStudent(row, students, classId));
+  const rosterMatches = rows.map((row) => matchRosterStudent(row.sourceName, students));
   const assigned = bindings.map((student) => student?.id).filter(Boolean);
   const duplicate = assigned.length !== new Set(assigned).size;
   const unnamed = rows.some((row) => !row.name.trim());
   const done = rows.filter(({ state }) => state.status === 'confirmed').length;
   const retryGrading = rows.some(({ state }) => state.status === 'confirmed' && state.needsRun);
   const pending = rows.some(({ state }) => state.status === 'pending_ack');
-  const canSubmit = !unnamed && !duplicate && !bindings.includes(undefined);
+  const blocked = rows.find((row) => row.blockedReason);
+  const canSubmit = !blocked && !unnamed && !duplicate && !bindings.includes(undefined);
   const action = retryGrading ? '继续批改' : `提交批改（${rows.length - done} 份）`;
   const update = (row: AnswerRow) => {
     setRows((previous) => previous.map((item) => item.key === row.key ? row : item));
@@ -166,9 +237,17 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
       for (const [index, row] of rows.entries()) {
         let state = row.state;
         if (state.status === 'unsent') {
-          const filename = row.name.trim() + row.extension;
-          const file = filename === row.file.name ? row.file : new File([row.file], filename, { type: row.file.type });
-          const prepared = await prepareMultipartFiles([file], { signal });
+          const uploadFiles =
+            row.files.length === 1
+              ? (() => {
+                  const filename = row.name.trim() + row.extension;
+                  const file = row.files[0];
+                  return filename === file.name || row.name.trim() === row.originalName
+                    ? row.files
+                    : [new File([file], filename, { type: file.type })];
+                })()
+              : row.files;
+          const prepared = await prepareMultipartFiles(uploadFiles, { signal });
           if (stopped()) return;
           const latest = client.getQueryData<typeof students>(rosterKey) ?? [];
           const student = answerStudent(row, latest, classId);
@@ -181,9 +260,19 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
           update({ ...row, state });
         }
         if (state.status === 'pending_ack') {
+          const pendingRequest = state.request;
           let submission;
           try {
-            submission = await api.createSubmission(batchId, state.request, { signal });
+            submission = await retryRequestOn429(
+              () => api.createSubmission(batchId, pendingRequest, { signal }),
+              {
+                signal,
+                onRetry: (retry, delayMs) => {
+                  if (!stopped()) setError(`上传遇到限流，${delayMs} ms 后自动重试（第 ${retry} 次）`);
+                },
+              },
+            );
+            if (!stopped()) setError('');
           } catch (err) {
             // 重放被拒绝也不能排除前一次已落库。仅首次明确拒收时退回可编辑状态。
             const rejected = err instanceof ApiError && [400, 403, 413, 415, 422].includes(err.status);
@@ -222,7 +311,7 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
   };
   return (
     <ModalDialog open preventClose={upload.locked || pending} onOpenChange={(open) => { if (!open) finish(); }}
-      title="确认全班答卷" description="每个文件按一份独立答卷批改，请核对文件与学生的对应关系。"
+      title="确认全班答卷" description="每个学生组按一份多页答卷批改；ZIP 或文件夹已按父目录自动聚合，请核对页序与学生归属。"
       footer={
         <DialogActionBar error={error}>
           {upload.locked ? (
@@ -238,12 +327,14 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
         </DialogActionBar>
       }>
       {roster.isError && <Button onClick={() => void roster.refetch()}>重新加载学生名单</Button>}
+      {blocked && <p role="alert" className="border-l-2 border-[var(--verdict-wrong)] pl-2 text-sm text-[var(--verdict-wrong)]">{blocked.blockedReason}</p>}
       {duplicate && <p role="alert">一位学生只能绑定一份答卷，请检查重复选择。</p>}
       {unnamed && <p role="alert">请填写答卷文件名。</p>}
       <ol className="divide-y divide-[var(--border-default)] text-sm text-[#12161F]">
         {rows.map((row, index) => {
           const { state } = row;
           const number = index + 1;
+          const rosterMatch = rosterMatches[index];
           return (
             <li key={row.key} className="flex flex-wrap items-center gap-2 py-2">
               {state.status === 'unsent' ? (
@@ -257,15 +348,29 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
               ) : (
                 <span className="min-w-28 flex-1 break-all">{row.name.trim()}{row.extension}</span>
               )}
+              {row.files.length > 1 && (
+                <span className="inline-flex items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-data text-[11px] text-[var(--ink-secondary)]">
+                  {row.files.length} 页
+                </span>
+              )}
               {classId && state.status === 'unsent' && (
                 <select aria-label={`第 ${number} 份答卷对应学生`} disabled={upload.locked || roster.isPending}
-                  className="max-w-[45%] rounded-[4px] border border-[var(--border-strong)] bg-white p-2 transition-colors"
+                  className={`max-w-[45%] rounded-[4px] border bg-white p-2 transition-colors ${
+                    rosterMatch?.kind === 'confirm'
+                      ? 'border-[var(--verdict-review)] bg-[var(--verdict-review-tint)]/40'
+                      : 'border-[var(--border-strong)]'
+                  }`}
                   value={bindings[index]?.id ?? 'pending'}
                   onChange={(event) => update({ ...row, state: { status: 'unsent', studentId: event.target.value } })}>
                   <option disabled value="pending">选择学生</option>
                   <option value="">不绑定学生</option>
                   {students.map((student) => <option key={student.id} value={student.id}>{student.username}</option>)}
                 </select>
+              )}
+              {rosterMatch?.kind === 'confirm' && state.status === 'unsent' && (
+                <p className="w-full border-l-2 border-[var(--verdict-review)] pl-2 text-xs text-[var(--verdict-review)]">
+                  歧义高亮 · 候选：{rosterMatch.candidates.map((student) => student.username).join('、')}；请手动确认，不会自动绑定
+                </p>
               )}
               {state.status === 'unsent' && (
                 <IconButton aria-label={`移除第 ${number} 份答卷`} tooltip="移除答卷" tone="danger" disabled={upload.locked}
@@ -290,6 +395,61 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
                   已提交 · {state.student.username}{state.needsRun && ' · 待重新批改'}
                   <p className="text-xs text-[var(--ink-muted)]">答卷编号 {state.submissionId}</p>
                 </div>
+              )}
+              {row.files.length > 1 && state.status === 'unsent' && (
+                <details className="w-full border-t border-[var(--border-default)] pt-1.5 text-xs">
+                  <summary className="cursor-pointer text-[var(--ink-secondary)]">
+                    查看页序与删页（{row.files.length} 页）
+                  </summary>
+                  <ol className="mt-1.5 space-y-1">
+                    {row.files.map((file, pageIndex) => (
+                      <li key={`${file.name}-${file.size}-${pageIndex}`} className="flex min-w-0 items-center gap-2">
+                        <span className="w-5 shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
+                          {pageIndex + 1}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 max-sm:min-h-[40px]"
+                          disabled={pageIndex === 0 || upload.locked}
+                          aria-label={`第 ${number} 份答卷第 ${pageIndex + 1} 页上移`}
+                          onClick={() => {
+                            const next = [...row.files];
+                            [next[pageIndex - 1], next[pageIndex]] = [next[pageIndex], next[pageIndex - 1]];
+                            update({ ...row, files: next });
+                          }}
+                        >
+                          上移
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 max-sm:min-h-[40px]"
+                          disabled={pageIndex === row.files.length - 1 || upload.locked}
+                          aria-label={`第 ${number} 份答卷第 ${pageIndex + 1} 页下移`}
+                          onClick={() => {
+                            const next = [...row.files];
+                            [next[pageIndex], next[pageIndex + 1]] = [next[pageIndex + 1], next[pageIndex]];
+                            update({ ...row, files: next });
+                          }}
+                        >
+                          下移
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 px-2 text-[var(--verdict-wrong)] max-sm:min-h-[40px]"
+                          disabled={row.files.length <= 1 || upload.locked}
+                          aria-label={`删除第 ${number} 份答卷第 ${pageIndex + 1} 页`}
+                          onClick={() => update({ ...row, files: row.files.filter((_, index) => index !== pageIndex) })}
+                        >
+                          删页
+                        </Button>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
               )}
             </li>
           );
