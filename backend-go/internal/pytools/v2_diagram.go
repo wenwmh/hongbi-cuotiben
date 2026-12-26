@@ -222,8 +222,11 @@ func (c *Client) RenderSVGToVectorPDF(ctx context.Context, req PDFRenderSVGReque
 }
 
 // RenderApprovedSVGToVectorPDF compiles an approved candidate SVG into formal vector PDF,
-// requiring a server-signed Gate1Receipt and verified SVG SHA-256 digest (R3-P1-01).
+// requiring trusted tenant_id, job_id, and a server-signed Gate1Receipt (R3-P1-01 & R4-P1-01).
 func (c *Client) RenderApprovedSVGToVectorPDF(ctx context.Context, req PDFRenderSVGRequest) (*PDFRenderSVGResponse, error) {
+	if req.TenantID == "" || req.JobID == "" {
+		return nil, errors.New("py-tools /v2/pdf/render-svg: tenant_id and job_id are required for formal export")
+	}
 	if req.Gate1Receipt == "" {
 		return nil, errors.New("py-tools /v2/pdf/render-svg: gate1_receipt is required for formal export")
 	}

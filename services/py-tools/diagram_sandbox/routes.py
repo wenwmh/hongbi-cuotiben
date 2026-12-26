@@ -8,7 +8,7 @@ import time
 from typing import Annotated, Any
 
 import anyio.to_thread
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -204,12 +204,16 @@ def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCo
             policy_version=str(gate1["policy_version"]),
             expected_labels=body.expected_labels,
             expected_panels=body.expected_panels,
+            tenant_id=body.tenant_id,
+            job_id=body.job_id,
         )
     else:
         record_failed_candidate(
             sha,
             expected_labels=body.expected_labels,
             expected_panels=body.expected_panels,
+            tenant_id=body.tenant_id,
+            job_id=body.job_id,
         )
     warnings = list(gate1["warnings"]) + list(gate1["blocking_errors"])
 
@@ -292,7 +296,9 @@ def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGRespo
     merged_panels = list(body.expected_panels)
     if body.gate1_receipt:
         try:
-            receipt_data = verify_gate1_receipt(body.gate1_receipt)
+            receipt_data = verify_gate1_receipt(
+                body.gate1_receipt, tenant_id=body.tenant_id, job_id=body.job_id
+            )
         except Gate1ReceiptError as exc:
             return _err(422, "INVALID_GATE1_RECEIPT", str(exc))
         if receipt_data.get("policy_version") != GATE1_POLICY_VERSION:
@@ -319,8 +325,8 @@ def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGRespo
     glyph_cov = verified["glyph_coverage"]
     actual_sha = str(gate1["sanitized_sha256"])
 
-    # R3-P1-01: Block failed candidates even if caller omits expected_labels / expected_panels
-    failed_record = lookup_failed_candidate(actual_sha)
+    # R3-P1-01 & R4-P1-01: Block failed candidates scoped strictly to (tenant_id, job_id, sha256)
+    failed_record = lookup_failed_candidate(actual_sha, tenant_id=body.tenant_id, job_id=body.job_id)
     if failed_record is not None:
         union_labels = sorted(set(merged_labels) | set(failed_record["expected_labels"]))
         union_panels = sorted(set(merged_panels) | set(failed_record["expected_panels"]))
@@ -385,27 +391,41 @@ def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGRespo
     )
 
 
+async def _run_tracked_sandbox_task(request: Request, fn: Any, body: Any) -> Any:
+    """Run sync sandbox/PDF worker with cancel-safe deferred slot release (R4-P1-03)."""
+    busy = await _acquire_slot()
+    if busy is not None:
+        return busy
+    task = asyncio.create_task(anyio.to_thread.run_sync(fn, body))
+    request.scope.setdefault("_pdf_pending_tasks", []).append(task)
+    deferred = False
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if not task.done():
+            deferred = True
+            released = False
+
+            def _release_once(_fut: object) -> None:
+                nonlocal released
+                if not released:
+                    released = True
+                    _SANDBOX_SEMAPHORE.release()
+
+            task.add_done_callback(_release_once)
+        if not deferred:
+            _SANDBOX_SEMAPHORE.release()
+
+
 def create_diagram_sandbox_router() -> APIRouter:
     router = APIRouter()
 
     @router.post("/v2/diagram/render-code", response_model=DiagramRenderCodeResponse, responses=_ERROR_RESPONSES)
-    async def v2_diagram_render_code(body: DiagramRenderCodeRequest) -> Any:
-        busy = await _acquire_slot()
-        if busy is not None:
-            return busy
-        try:
-            return await anyio.to_thread.run_sync(_execute_render_code_sync, body)
-        finally:
-            _SANDBOX_SEMAPHORE.release()
+    async def v2_diagram_render_code(request: Request, body: DiagramRenderCodeRequest) -> Any:
+        return await _run_tracked_sandbox_task(request, _execute_render_code_sync, body)
 
     @router.post("/v2/pdf/render-svg", response_model=PDFRenderSVGResponse, responses=_ERROR_RESPONSES)
-    async def v2_pdf_render_svg(body: PDFRenderSVGRequest) -> Any:
-        busy = await _acquire_slot()
-        if busy is not None:
-            return busy
-        try:
-            return await anyio.to_thread.run_sync(_execute_render_svg_pdf_sync, body)
-        finally:
-            _SANDBOX_SEMAPHORE.release()
+    async def v2_pdf_render_svg(request: Request, body: PDFRenderSVGRequest) -> Any:
+        return await _run_tracked_sandbox_task(request, _execute_render_svg_pdf_sync, body)
 
     return router

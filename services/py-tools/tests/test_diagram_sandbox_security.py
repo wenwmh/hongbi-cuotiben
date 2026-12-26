@@ -241,6 +241,71 @@ def test_p0_05_scoped_output_ownership_and_no_overwrite(tmp_path: Path, monkeypa
         compute_fs.resolve_sandboxed_path(tmp_path, "tenants/t1/jobs/j1/q1.png", must_exist=True)
     assert exc_read.value.status_code == 403
 
+    # R4-P1-04: Symlink alias inside work_root pointing into reserved tenants/ namespace is ALSO blocked (403)
+    alias_dir = tmp_path / "alias"
+    alias_dir.mkdir(exist_ok=True)
+    alias_link = alias_dir / "leak.png"
+    alias_link.symlink_to(tmp_path / "tenants/t1/jobs/j1/q1.png")
+    with pytest.raises(HTTPException) as exc_alias:
+        compute_fs.resolve_sandboxed_path(tmp_path, "alias/leak.png", must_exist=True)
+    assert exc_alias.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("route_path", "sync_attr", "payload"),
+    [
+        ("/v2/diagram/render-code", "_execute_render_code_sync", {"code": "c = Canvas()\nc.circle((0, 0), 1)"}),
+        ("/v2/pdf/render-svg", "_execute_render_svg_pdf_sync", {"svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="10"/></svg>'}),
+    ],
+    ids=["render_code", "pdf_render_svg"],
+)
+def test_r4_p1_03_v2_sandbox_routes_defer_global_and_local_slots_on_cancel(
+    route_path: str, sync_attr: str, payload: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R4-P1-03: Cancelling ASGI requests to both v2 sandbox routes holds BOTH global and local slots until worker finishes."""
+    import asyncio
+    from threading import Event
+    import httpx
+    from diagram_sandbox.heavy_quota import get_global_heavy_semaphore
+
+    started, release_bg = Event(), Event()
+
+    def _blocking_sync(_body):
+        started.set()
+        assert release_bg.wait(5.0)
+        return routes._err(422, "SVG_SANITIZE_ERROR", "cancelled-test-sentinel")
+
+    monkeypatch.setattr(routes, sync_attr, _blocking_sync)
+
+    async def _exercise() -> None:
+        global_sem = get_global_heavy_semaphore()
+        local_sem = routes._SANDBOX_SEMAPHORE
+        g0, l0 = global_sem._value, local_sem._value
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            req_task = asyncio.create_task(client.post(route_path, json=payload))
+            assert await asyncio.to_thread(started.wait, 3.0)
+            assert global_sem._value == g0 - 1
+            assert local_sem._value == l0 - 1
+
+            req_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await req_task
+
+            # BOTH global and sandbox slots MUST remain held while worker thread is still running!
+            assert global_sem._value == g0 - 1
+            assert local_sem._value == l0 - 1
+
+            release_bg.set()
+            for _ in range(80):
+                if global_sem._value == g0 and local_sem._value == l0:
+                    break
+                await asyncio.sleep(0.02)
+            assert global_sem._value == g0
+            assert local_sem._value == l0
+
+    asyncio.run(_exercise())
+
 
 def test_r3_p1_03_global_heavy_slot_held_until_shielded_task_completes() -> None:
     """R3-P1-03: Cancelling a request with a running shielded thread MUST NOT release global slot early."""

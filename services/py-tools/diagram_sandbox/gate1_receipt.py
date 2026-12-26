@@ -1,12 +1,12 @@
-"""HMAC-signed Gate 1 audit receipts and failed-candidate audit registry (R3-P1-01).
+"""HMAC-signed Gate 1 audit receipts and tenant/job-scoped failed-candidate registry.
 
-Prevents a candidate SVG that failed Gate 1 (e.g. missing_label:A) from sneaking
-into /v2/pdf/render-svg by omitting expected_labels or expected_panels:
-1. Passing Gate 1 candidates receive an HMAC-SHA256 signed `gate1_receipt` binding
-   `(sha256, policy_version, expected_labels, expected_panels, passed, zero_tofu)`.
-2. Failed Gate 1 candidates have their `(sha256 -> expected_labels, expected_panels)`
-   recorded in a bounded LRU registry so subsequent /v2/pdf/render-svg calls for the
-   same SVG inherit the original audit requirements even if omitted by the caller.
+Fixes R3-P1-01 & R4-P1-01:
+- Receipts bind `(tenant_id, job_id, sha256, policy_version, expected_labels,
+  expected_panels, passed, zero_tofu)` via HMAC-SHA256 so a receipt issued for one
+  tenant/job cannot be replayed under another tenant/job.
+- Failed-candidate audit entries are keyed strictly by `(tenant_id, job_id, sha256)`
+  with hard caps on per-entry labels (32), panels (12), entry bytes (2048), and
+  total entries (2048), eliminating cross-tenant pollution on identical SVGs.
 """
 
 from __future__ import annotations
@@ -21,16 +21,36 @@ import secrets
 from threading import Lock
 from typing import Any
 
-_MAX_FAILED_REGISTRY = 4096
+_MAX_FAILED_REGISTRY = 2048
+_MAX_ENTRY_LABELS = 32
+_MAX_ENTRY_PANELS = 12
+_MAX_ENTRY_BYTES = 2048
 _SIGNING_KEY: bytes = (
     os.environ.get("HONGBI_GATE1_RECEIPT_SECRET", "").encode("utf-8") or secrets.token_bytes(32)
 )
 _FAILED_LOCK = Lock()
-_FAILED_REGISTRY: OrderedDict[str, dict[str, list[str]]] = OrderedDict()
+_FAILED_REGISTRY: OrderedDict[tuple[str, str, str], dict[str, list[str]]] = OrderedDict()
 
 
 class Gate1ReceiptError(ValueError):
-    """Raised when a Gate 1 receipt is malformed, forged, or mismatched."""
+    """Raised when a Gate 1 receipt is malformed, forged, or ownership-mismatched."""
+
+
+def _norm_owner(val: str | None) -> str:
+    return (val or "").strip()
+
+
+def _cap_items(items: list[str], max_count: int) -> list[str]:
+    cleaned = sorted({s.strip()[:64] for s in items if s and s.strip()})
+    out: list[str] = []
+    used = 0
+    for item in cleaned[:max_count]:
+        b = len(item.encode("utf-8"))
+        if used + b > _MAX_ENTRY_BYTES // 2:
+            break
+        out.append(item)
+        used += b
+    return out
 
 
 def issue_gate1_receipt(
@@ -39,12 +59,16 @@ def issue_gate1_receipt(
     policy_version: str,
     expected_labels: list[str],
     expected_panels: list[str],
+    tenant_id: str | None = None,
+    job_id: str | None = None,
 ) -> str:
     payload = {
+        "tenant_id": _norm_owner(tenant_id),
+        "job_id": _norm_owner(job_id),
         "sha256": sanitized_sha256.lower(),
         "policy_version": policy_version,
-        "expected_labels": sorted({s.strip() for s in expected_labels if s.strip()}),
-        "expected_panels": sorted({s.strip() for s in expected_panels if s.strip()}),
+        "expected_labels": _cap_items(expected_labels, _MAX_ENTRY_LABELS),
+        "expected_panels": _cap_items(expected_panels, _MAX_ENTRY_PANELS),
         "passed": True,
         "zero_tofu": True,
     }
@@ -54,7 +78,12 @@ def issue_gate1_receipt(
     return f"v1.{b64_body}.{sig}"
 
 
-def verify_gate1_receipt(receipt: str) -> dict[str, Any]:
+def verify_gate1_receipt(
+    receipt: str,
+    *,
+    tenant_id: str | None = None,
+    job_id: str | None = None,
+) -> dict[str, Any]:
     parts = receipt.strip().split(".")
     if len(parts) != 3 or parts[0] != "v1":
         raise Gate1ReceiptError("Malformed gate1_receipt format")
@@ -71,6 +100,8 @@ def verify_gate1_receipt(receipt: str) -> dict[str, Any]:
         raise Gate1ReceiptError("Invalid JSON in gate1_receipt") from exc
     if not parsed.get("passed") or not parsed.get("zero_tofu"):
         raise Gate1ReceiptError("gate1_receipt does not attest passing Gate 1 and zero tofu")
+    if parsed.get("tenant_id", "") != _norm_owner(tenant_id) or parsed.get("job_id", "") != _norm_owner(job_id):
+        raise Gate1ReceiptError("gate1_receipt tenant_id/job_id ownership mismatch")
     return parsed
 
 
@@ -79,21 +110,29 @@ def record_failed_candidate(
     *,
     expected_labels: list[str],
     expected_panels: list[str],
+    tenant_id: str | None = None,
+    job_id: str | None = None,
 ) -> None:
-    key = sanitized_sha256.lower()
+    key = (_norm_owner(tenant_id), _norm_owner(job_id), sanitized_sha256.lower())
     with _FAILED_LOCK:
         existing = _FAILED_REGISTRY.get(key) or {"expected_labels": [], "expected_panels": []}
-        merged_labels = sorted(set(existing["expected_labels"]) | {s.strip() for s in expected_labels if s.strip()})
-        merged_panels = sorted(set(existing["expected_panels"]) | {s.strip() for s in expected_panels if s.strip()})
+        merged_labels = _cap_items(existing["expected_labels"] + expected_labels, _MAX_ENTRY_LABELS)
+        merged_panels = _cap_items(existing["expected_panels"] + expected_panels, _MAX_ENTRY_PANELS)
         _FAILED_REGISTRY[key] = {"expected_labels": merged_labels, "expected_panels": merged_panels}
         _FAILED_REGISTRY.move_to_end(key)
         while len(_FAILED_REGISTRY) > _MAX_FAILED_REGISTRY:
             _FAILED_REGISTRY.popitem(last=False)
 
 
-def lookup_failed_candidate(sanitized_sha256: str) -> dict[str, list[str]] | None:
+def lookup_failed_candidate(
+    sanitized_sha256: str,
+    *,
+    tenant_id: str | None = None,
+    job_id: str | None = None,
+) -> dict[str, list[str]] | None:
+    key = (_norm_owner(tenant_id), _norm_owner(job_id), sanitized_sha256.lower())
     with _FAILED_LOCK:
-        entry = _FAILED_REGISTRY.get(sanitized_sha256.lower())
+        entry = _FAILED_REGISTRY.get(key)
         if entry is None:
             return None
         return {

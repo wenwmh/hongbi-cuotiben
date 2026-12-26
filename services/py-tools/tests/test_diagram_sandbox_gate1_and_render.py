@@ -328,6 +328,67 @@ def test_r3_p1_02_inherited_paint_zero_path_invisible_label_and_bezier_oob() -> 
         )
 
 
+def test_r4_p1_01_receipt_ownership_and_cross_tenant_failure_isolation() -> None:
+    """R4-P1-01: Same SVG across two tenants MUST stay isolated; receipt cannot cross tenants."""
+    client = TestClient(app)
+    code = "c = Canvas()\nc.circle((0, 0), 1.5)"
+
+    # Tenant A renders valid circle (no label required) -> passes & gets signed receipt
+    r_a = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "tenant_a", "job_id": "job_a"})
+    assert r_a.status_code == 200 and r_a.json()["gate1"]["passed"] is True
+    svg = r_a.json()["svg"]
+    rcpt_a = r_a.json()["gate1_receipt"]
+    assert rcpt_a
+
+    # Tenant B renders SAME SVG requiring label "A" -> fails for tenant_b
+    r_b = client.post(
+        "/v2/diagram/render-code",
+        json={"code": code, "render_png": False, "tenant_id": "tenant_b", "job_id": "job_b", "expected_labels": ["A"]},
+    )
+    assert r_b.status_code == 200 and r_b.json()["gate1"]["passed"] is False and r_b.json()["gate1_receipt"] is None
+
+    # Tenant A's receipt MUST be rejected under Tenant B (ownership mismatch)
+    r_cross = client.post(
+        "/v2/pdf/render-svg",
+        json={"svg": svg, "tenant_id": "tenant_b", "job_id": "job_b", "gate1_receipt": rcpt_a, "require_receipt": True},
+    )
+    assert r_cross.status_code == 422 and r_cross.json()["error_code"] == "INVALID_GATE1_RECEIPT"
+
+    # Tenant B omitting expected_labels is STILL blocked for tenant_b
+    r_b_omit = client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "tenant_b", "job_id": "job_b"})
+    assert r_b_omit.status_code == 422 and r_b_omit.json()["error_code"] == "GATE1_FAILED"
+
+    # Tenant A's valid candidate is NOT polluted by Tenant B's failure -> formal PDF succeeds!
+    r_a_pdf = client.post(
+        "/v2/pdf/render-svg",
+        json={"svg": svg, "tenant_id": "tenant_a", "job_id": "job_a", "gate1_receipt": rcpt_a, "require_receipt": True},
+    )
+    assert r_a_pdf.status_code == 200
+
+
+def test_r4_p1_02_collinear_path_invisible_tspan_and_alpha_zero_hex() -> None:
+    """R4-P1-02: All 3 Astra resvg pixel-diff counterexamples MUST fail Gate 1 and /v2/pdf/render-svg."""
+    client = TestClient(app)
+
+    # A. Zero-area single line path with no stroke
+    svg_a = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10"/></svg>'
+    g_a = svg_sanitize.run_gate1_checks(svg_a)
+    assert g_a["passed"] is False and "empty_geometry" in g_a["blocking_errors"]
+    assert client.post("/v2/pdf/render-svg", json={"svg": svg_a}).status_code == 422
+
+    # B. Invisible <tspan fill="none">A</tspan> cannot satisfy expected_labels=["A"]
+    svg_b = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="20" cy="20" r="10"/><text x="50" y="60"><tspan fill="none">A</tspan></text></svg>'
+    g_b = svg_sanitize.run_gate1_checks(svg_b, expected_labels=["A"])
+    assert g_b["passed"] is False and "missing_label:A" in g_b["blocking_errors"]
+    assert client.post("/v2/pdf/render-svg", json={"svg": svg_b, "expected_labels": ["A"]}).status_code == 422
+
+    # C. Embedded alpha-zero hex color #00000000
+    svg_c = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="20" cy="20" r="10" fill="#00000000"/></svg>'
+    g_c = svg_sanitize.run_gate1_checks(svg_c)
+    assert g_c["passed"] is False and "empty_geometry" in g_c["blocking_errors"]
+    assert client.post("/v2/pdf/render-svg", json={"svg": svg_c}).status_code == 422
+
+
 def test_p1_08_canvas_equal_aspect_invariants() -> None:
     """P1-08: Default Canvas uses uniform equal-aspect scaling so circles stay <circle>."""
     c = hb_draw.Canvas(width=420, height=320, xmin=-5, xmax=5, ymin=-4, ymax=4)

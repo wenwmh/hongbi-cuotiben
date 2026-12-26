@@ -90,9 +90,9 @@ def resolve_sandboxed_path(
             if not target_resolved.is_relative_to(root_resolved):
                 raise HTTPException(403, 'path escapes sandbox root via symlink')
 
-    resolved = (root_resolved / posix_rel).resolve(strict=False)
-    if resolved == root_resolved or not resolved.is_relative_to(root_resolved):
-        raise HTTPException(403, 'path escapes sandbox root')
+    resolved, work_tenants = (root_resolved / posix_rel).resolve(strict=False), get_work_dir().resolve(strict=False) / 'tenants'
+    if resolved == root_resolved or not resolved.is_relative_to(root_resolved) or resolved == work_tenants or resolved.is_relative_to(work_tenants):
+        raise HTTPException(403, 'path escapes sandbox root or targets reserved tenant namespace')
 
     if must_exist:
         if not resolved.exists():
