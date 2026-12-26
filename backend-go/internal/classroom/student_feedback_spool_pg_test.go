@@ -22,9 +22,14 @@ func (u uxClass) archivePath() string {
 
 func (u uxClass) checkClean() {
 	u.t.Helper()
-	files, err := os.ReadDir(filepath.Join(u.storeDir, "feedback-spool"))
+	checkSpoolClean(u.t, u.storeDir)
+}
+
+func checkSpoolClean(t *testing.T, dir string) {
+	t.Helper()
+	files, err := os.ReadDir(filepath.Join(dir, "feedback-spool"))
 	if err != nil || len(files) != 0 {
-		u.t.Fatalf("feedback spool: %v %v", files, err)
+		t.Fatalf("feedback spool: %v %v", files, err)
 	}
 }
 
@@ -79,6 +84,8 @@ func TestArchiveBusyCancelAndRetry_PG16(t *testing.T) {
 		close(started)
 		<-release
 	})
+	u.join(u.other)
+	u.report("练习", "student_two", "returned", true, false, 0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req := newRawJSONReq("GET", u.archivePath(), "", u.student).WithContext(ctx)
@@ -92,6 +99,7 @@ func TestArchiveBusyCancelAndRetry_PG16(t *testing.T) {
 		t.Fatal("render did not start")
 	}
 	busy := u.get(u.archivePath(), u.student, 503)
+	u.get(u.archivePath()+"?part=start", u.other, 503)
 	if busy.Header().Get("Retry-After") == "" || busy.Header().Get("Content-Disposition") != "" {
 		t.Fatal(busy.Header())
 	}
@@ -106,20 +114,33 @@ func TestArchiveBusyCancelAndRetry_PG16(t *testing.T) {
 	}
 	u.checkClean()
 	unblock()
+	// Only the cancelled render consumed a start. Both busy requests failed
+	// before admission, including the other student's first attempt.
+	u.get(u.archivePath()+"?part=start", u.student, 200)
 	u.get(u.archivePath(), u.student, 200)
 	u.checkClean()
 	u.get(u.archivePath(), u.student, 429)
+	u.checkStartQuota(u.other)
+}
+
+func (u uxClass) checkStartQuota(student *http.Cookie) {
+	u.t.Helper()
+	for _, suffix := range []string{"?part=start", "", "?part=start"} {
+		u.get(u.archivePath()+suffix, student, 200)
+	}
+	u.get(u.archivePath(), student, 429)
 }
 
 func TestArchivePartsAndSizeLimit_PG16(t *testing.T) {
 	u := newUXClass(t)
-	// Sparse cached files avoid a large fixture in memory. The first pair
-	// straddles the 48 MiB threshold without splitting a PDF.
-	for age := range 2 {
+	// Six sparse PDFs straddle the 48 MiB threshold at each boundary.
+	const parts = 6
+	u.setClock(u.now())
+	for age := range parts {
 		u.report(fmt.Sprintf("作业%d", age), "student_one", "returned", true, false, age)
 	}
 	files, err := filepath.Glob(filepath.Join(u.storeDir, "exports", "*", "compact-cached.pdf"))
-	if err != nil || len(files) != 2 {
+	if err != nil || len(files) != parts {
 		t.Fatal(files, err)
 	}
 	for _, name := range files {
@@ -146,18 +167,38 @@ func TestArchivePartsAndSizeLimit_PG16(t *testing.T) {
 		}
 		defer manifest.Close()
 		data, err := io.ReadAll(manifest)
-		if err != nil || !strings.Contains(string(data), fmt.Sprintf("%02d\t作业%d", index+1, index)) || strings.Contains(string(data), fmt.Sprintf("作业%d", 1-index)) {
+		if err != nil || !strings.Contains(string(data), fmt.Sprintf("%02d\t作业%d", index+1, index)) || strings.Count(string(data), "\tcompact\n") != 1 {
 			t.Fatalf("manifest: %s %v", data, err)
 		}
 		u.checkClean()
 		return rec.Header().Get("X-Archive-Next")
 	}
-	next := readPart("start", 0)
-	if next == "" || readPart(next, 1) != "" {
-		t.Fatal("wrong continuation")
+	token := "start"
+	for i := range parts {
+		next := readPart(token, i)
+		if (next == "") != (i == parts-1) {
+			t.Fatalf("part %d: unexpected continuation %q", i, next)
+		}
+		if next != "" {
+			token = next
+		}
 	}
+	// Replaying the last continuation still counts. Use tiny cache entries
+	// for these retries while retaining the same ordered snapshot.
+	for _, name := range files {
+		if err := os.Truncate(name, 32); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := parts - 1; i < 60; i++ {
+		u.get(path+token, u.student, 200)
+	}
+	u.get(path+token, u.student, 429)
+	u.get(path+"start", u.student, 200)
+	u.get(u.archivePath(), u.student, 200)
+	u.get(path+"start", u.student, 429)
 	u.mustExec("UPDATE batches SET show_answers=true")
-	u.get(path+next, u.student, 409)
+	u.get(path+token, u.student, 409)
 }
 
 // Cancel during transfer, after authorization, while the spool is still held.

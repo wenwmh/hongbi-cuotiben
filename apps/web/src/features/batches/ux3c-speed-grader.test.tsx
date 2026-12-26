@@ -271,6 +271,28 @@ it('连续两次 409 分别核对 V2、V3，筛选中满分仍留在当前人，
   expect(screen.queryByRole('button', { name: overwrite })).toBeNull();
 });
 
+it.each(['读取失败', '重批中'])('409 后%s时可放弃草稿，恢复筛选和切生且不重复写入', async (reason) => {
+  await open();
+  api.patchResult.mockRejectedValueOnce(conflict);
+  if (reason === '读取失败') api.getSubmission.mockRejectedValueOnce(new Error('读取超时'));
+  else api.getSubmission.mockResolvedValueOnce({ ...submissions[0], status: 'grading' });
+  editScore();
+  fireEvent.click(button('确认并下一位'));
+  await screen.findByText(/读取最新裁定失败/);
+  expect(button('刷新最新裁定')).toBeEnabled();
+  expect(screen.queryByRole('button', { name: adopt })).toBeNull();
+  expect(screen.queryByRole('button', { name: overwrite })).toBeNull();
+  expect(draft()).toHaveTextContent('3.5 / 5 分');
+  fireEvent.click(button('放弃草稿'));
+  expect(screen.queryByRole('region', { name: '本地待保存草稿' })).toBeNull();
+  fireEvent.click(button('仅存疑与失分'));
+  expect(strip().getAllByRole('button')).toHaveLength(2);
+  fireEvent.click(button(/丙/));
+  await waitFor(() => expect(screen.getByLabelText('本题得分')).toHaveValue(0));
+  expect(button(/丙/)).toHaveAttribute('aria-current', 'true');
+  expect(api.patchResult).toHaveBeenCalledOnce();
+});
+
 it('刷新失败或返回其他学生时只重试读取，保留原草稿和焦点，恢复后显式以 V2 覆盖', async () => {
   const write = versionedSubmission();
   await open();

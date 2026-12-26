@@ -167,10 +167,11 @@ describe('教师首页按教学任务创建', () => {
     fireEvent.click(button('提交批改（2 份）'));
     await waitFor(() => expect(saved.size).toBe(1));
     expect(button('已提交 0/2')).toBeDisabled();
-    expect(binding(1)).toBeDisabled();
+    expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
+    expect(button('暂停上传')).toHaveClass('max-sm:min-h-[44px]');
     fireEvent.click(button('暂停上传'));
     await waitFor(() => expect(binding(2)).toBeEnabled());
-    expect(binding(1)).toBeDisabled();
+    expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
     expect(screen.getByText(/待确认/)).toBeInTheDocument();
     expect(screen.queryByLabelText('第 1 份答卷文件名')).toBeNull();
     expect(screen.queryByLabelText('移除第 1 份答卷')).toBeNull();
@@ -180,12 +181,10 @@ describe('教师首页按教学任务创建', () => {
     ]);
     await act(async () => { await client.invalidateQueries({ queryKey: ['class', 'c1', 'students'] }); });
     await waitFor(() => expect(binding(2)).toHaveValue('s4'));
-    expect(binding(1)).toHaveValue('s1');
-    expect(binding(1)).toHaveDisplayValue('小明');
-    fireEvent.change(binding(1), { target: { value: 's3' } });
+    expect(screen.getByText('小明', { selector: 'span' })).toBeVisible();
     fireEvent.change(binding(2), { target: { value: 's5' } });
     fireEvent.change(screen.getByLabelText('第 2 份答卷文件名'), { target: { value: '补交' } });
-    expect(binding(1)).toHaveValue('s1');
+    expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
     fireEvent.click(button('提交批改（2 份）'));
     await screen.findByText(/answer-1/);
     expect(screen.getByText(/已提交.*小明/)).toBeInTheDocument();
@@ -236,13 +235,31 @@ describe('教师首页按教学任务创建', () => {
     expect(calls[1].files[0].file).toBe(calls[0].files[0].file);
   });
 
+  it('待确认长姓名可换行，窄屏保留底部操作和移除按钮的触控空间', async () => {
+    const name = '欧阳轩逸同学2026班';
+    api.listClassStudents.mockResolvedValue([{ id: 's1', username: name }, { id: 's2', username: '小红' }]);
+    api.createSubmission.mockRejectedValueOnce(new ApiError(503, '响应超时'));
+    await openClassAnswers([pdf(name), pdf('小红')]);
+    fireEvent.click(button('提交批改（2 份）'));
+    const status = await screen.findByText('待确认 · 继续时按原信息核对');
+    expect(status.parentElement).toHaveClass('flex-wrap');
+    expect(status).not.toHaveClass('shrink-0');
+    expect(screen.getByText(name, { selector: 'span' })).toHaveClass('break-all');
+    expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
+    expect(binding(2)).toBeEnabled();
+    expect(button('移除第 2 份答卷')).toHaveClass('max-sm:min-h-[44px]', 'max-sm:min-w-[44px]');
+    expect(button('进入阅卷核对，跳过剩余文件')).toHaveClass('max-sm:min-h-[44px]');
+    expect(button('提交批改（2 份）')).toHaveClass('max-sm:min-h-[44px]');
+  });
+
   it('超时、服务异常、冲突及重放校验失败都不能解锁最初结果未知的一份', async () => {
     const { router } = await openClassAnswers();
     for (const status of [408, 503, 409, 400]) {
       api.createSubmission.mockRejectedValueOnce(new ApiError(status, `上传异常 ${status}`));
       fireEvent.click(button('提交批改（2 份）'));
       await screen.findByText(`上传异常 ${status}`);
-      expect(binding(1)).toBeDisabled();
+      expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
+      expect(screen.getByText('小明', { selector: 'span' })).toBeVisible();
       expect(binding(2)).toBeEnabled();
     }
     fireEvent.change(binding(2), { target: { value: 's1' } });

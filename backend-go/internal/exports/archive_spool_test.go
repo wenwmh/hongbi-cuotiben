@@ -3,12 +3,36 @@ package exports
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"syscall"
 	"testing"
 )
+
+func TestArchiveSpoolErrorOrigin(t *testing.T) {
+	dial := os.NewSyscallError("connect", syscall.ECONNREFUSED)
+	for _, err := range []error{
+		&os.PathError{Op: "open", Path: "cached.pdf", Err: os.ErrNotExist},
+		&os.PathError{Op: "write", Path: "cache", Err: syscall.ENOSPC},
+		dial, &net.OpError{Op: "dial", Net: "tcp", Err: dial},
+		context.Canceled, ErrSpoolBudgetExhausted,
+	} {
+		if IsSpoolIOError(err) || IsSpaceError(err) {
+			t.Fatalf("misclassified external error: %v", err)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := NewArchiveSpool(file).Open(context.Background(), "student")
+	if !IsSpoolIOError(fmt.Errorf("open: %w", err)) || !errors.Is(err, ErrSpoolUnavailable) {
+		t.Fatalf("missing spool error marker: %v", err)
+	}
+}
 
 func TestArchiveSpoolCapacityAndCleanup(t *testing.T) {
 	ctx := context.Background()
@@ -60,7 +84,7 @@ func TestArchiveSpoolCapacityAndCleanup(t *testing.T) {
 	}
 	defer retry.Cleanup()
 	retry.checkSpace = func(*os.File, int64) error { return syscall.ENOSPC }
-	if _, err := retry.Write([]byte("payload")); !IsSpaceError(err) || retry.written != 0 {
+	if _, err := retry.Write([]byte("payload")); !IsSpaceError(err) || !IsSpoolIOError(err) || retry.written != 0 {
 		t.Fatalf("space check: %v", err)
 	}
 	if runtime.GOOS == "linux" {

@@ -226,12 +226,12 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
       footer={
         <DialogActionBar error={error}>
           {upload.locked ? (
-            <Button onClick={() => controller.current?.abort()}>暂停上传</Button>
+            <Button className="max-sm:min-h-[44px]" onClick={() => controller.current?.abort()}>暂停上传</Button>
           ) : (
-            <Button onClick={finish}>{pending ? '进入阅卷核对，跳过剩余文件' : '跳过剩余文件，进入阅卷'}</Button>
+            <Button className="max-sm:min-h-[44px]" onClick={finish}>{pending ? '进入阅卷核对，跳过剩余文件' : '跳过剩余文件，进入阅卷'}</Button>
           )}
           {(done < rows.length || retryGrading) && (
-            <Button variant="primary" disabled={upload.locked || !canSubmit} onClick={() => void upload.run(submit)}>
+            <Button className="max-sm:min-h-[44px]" variant="primary" disabled={upload.locked || !canSubmit} onClick={() => void upload.run(submit)}>
               {upload.locked ? `已提交 ${done}/${rows.length}` : action}
             </Button>
           )}
@@ -269,19 +269,20 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
               )}
               {state.status === 'unsent' && (
                 <IconButton aria-label={`移除第 ${number} 份答卷`} tooltip="移除答卷" tone="danger" disabled={upload.locked}
+                  className="max-sm:min-h-[44px] max-sm:min-w-[44px]"
                   onClick={() => setRows((previous) => previous.filter((item) => item.key !== row.key))}>
                   <X className="size-4" />
                 </IconButton>
               )}
               {state.status === 'pending_ack' && (
-                <div className="flex max-w-full items-center gap-2 rounded-[4px] bg-[var(--brand-tint)] px-2 py-1 text-[var(--brand)]">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[4px] bg-[var(--brand-tint)] px-2 py-1 text-[var(--brand)]">
                   {classId && (
-                    <select aria-label={`第 ${number} 份答卷对应学生`} disabled value={state.student.id}
-                      className="min-w-0 appearance-none bg-transparent opacity-100">
-                      <option value={state.student.id}>{state.student.username}</option>
-                    </select>
+                    <span className="min-w-0 break-all">
+                      <span className="sr-only">第 {number} 份答卷对应学生：</span>
+                      {state.student.username}
+                    </span>
                   )}
-                  <span role="status" className="shrink-0 text-xs">{upload.locked ? '待确认' : '待确认 · 继续时按原信息核对'}</span>
+                  <span role="status" className="text-xs">{upload.locked ? '待确认' : '待确认 · 继续时按原信息核对'}</span>
                 </div>
               )}
               {state.status === 'confirmed' && (

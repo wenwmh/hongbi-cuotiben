@@ -290,7 +290,7 @@ func (sf *spoolFile) Write(p []byte) (int, error) {
 	if sf.checkSpace != nil && sf.written+want > sf.nextSpaceCheck {
 		const interval = 4 << 20
 		if err := sf.checkSpace(sf.file, max(want, interval)); err != nil {
-			return 0, err
+			return 0, fmt.Errorf("%w: %w", errSpoolWriteFailed, err)
 		}
 		sf.nextSpaceCheck = sf.written + max(want, interval)
 	}
@@ -322,7 +322,7 @@ func (sf *spoolFile) Finalize(ctx context.Context) (int64, error) {
 	}
 	st, err := sf.file.Stat()
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", errSpoolWriteFailed, err)
 	}
 	size := st.Size()
 	if size > sf.limit {
@@ -332,7 +332,7 @@ func (sf *spoolFile) Finalize(ctx context.Context) (int64, error) {
 		return 0, errSpoolWriteFailed
 	}
 	if _, err := sf.file.Seek(0, io.SeekStart); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", errSpoolWriteFailed, err)
 	}
 	return size, nil
 }

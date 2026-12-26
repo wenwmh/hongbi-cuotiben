@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +18,6 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 func (s *Service) archiveRows(ctx context.Context, filter sqlcgen.ListStudentFeedbackArchiveParams) ([]sqlcgen.ListStudentFeedbackArchiveRow, error) {
@@ -64,6 +64,8 @@ func archiveMode(row sqlcgen.ListStudentFeedbackArchiveRow, requested string) st
 	return "compact"
 }
 
+var archiveVersionPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 // A continuation is only a position in the current authorized set. Bind it
 // to the exact ordered rows so edits between downloads cannot shift reports.
 func archivePart(query url.Values, rows []sqlcgen.ListStudentFeedbackArchiveRow) (int, string, error) {
@@ -77,7 +79,7 @@ func archivePart(query url.Values, rows []sqlcgen.ListStudentFeedbackArchiveRow)
 	}
 	raw, previous, ok := strings.Cut(token, ".")
 	offset, err := strconv.Atoi(raw)
-	if !ok || err != nil || strconv.Itoa(offset) != raw || offset < 1 || offset >= 50 || len(previous) != len(version) {
+	if !ok || err != nil || strconv.Itoa(offset) != raw || offset < 1 || offset >= 50 || !archiveVersionPattern.MatchString(previous) {
 		return 0, "", errBadRequest("分批参数无效")
 	}
 	if offset >= len(rows) || previous != version {
@@ -98,7 +100,7 @@ func archiveError(err error) error {
 		return errServiceUnavailable("正在打包其他成绩单，请稍后重试")
 	case exports.IsSpaceError(err):
 		return errServiceUnavailable(exports.ErrSpoolSpace.Error())
-	case exports.IsSpoolIOError(err), errors.Is(err, storage.ErrSymlinkViolation):
+	case exports.IsSpoolIOError(err):
 		return errServiceUnavailable(exports.ErrSpoolUnavailable.Error())
 	default:
 		return err
@@ -131,8 +133,9 @@ func (s *Service) handleStudentFeedbackArchive(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return err
 	}
-	if ok, retry := s.archiveLimiter.take(actor.ID); !ok {
-		return errTooMany(fmt.Sprintf("导出请求过于频繁，请 %d 秒后重试", retry), retry)
+	limiter := s.archiveLimiter
+	if offset > 0 {
+		limiter = s.archiveResumeLimiter
 	}
 
 	// Leave time to return an error before the proxy's 180 s header timeout.
@@ -143,12 +146,19 @@ func (s *Service) handleStudentFeedbackArchive(w http.ResponseWriter, r *http.Re
 		return archiveError(err)
 	}
 	defer spool.Cleanup()
-	end, err := s.writeFeedbackArchive(ctx, spool, rows, mode, offset, version != "")
-	if err != nil {
-		return archiveError(err)
+	if ok, retry := limiter.take(actor.ID); !ok {
+		return errTooMany(fmt.Sprintf("导出请求过于频繁，请 %d 秒后重试", retry), retry)
 	}
-	size, err := spool.Finalize(ctx)
+	end, err := s.writeFeedbackArchive(ctx, spool, rows, mode, offset, version != "")
+	var size int64
+	if err == nil {
+		size, err = spool.Finalize(ctx)
+	}
 	if err != nil {
+		// A volume may run out of space after admission, including during Sync.
+		if exports.IsSpoolIOError(err) || errors.Is(err, exports.ErrSpoolBudgetExhausted) {
+			limiter.refund(actor.ID)
+		}
 		return archiveError(err)
 	}
 

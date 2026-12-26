@@ -109,6 +109,19 @@ func (l *fixedWindowLimiter) take(key string) (bool, int) {
 	return false, max(1, int(math.Ceil(b.until.Sub(now).Seconds())))
 }
 
+// refund runs before releasing the exclusive archive slot, so a later
+// request cannot have started a new window for this key.
+func (l *fixedWindowLimiter) refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if b := l.buckets[key]; b != nil {
+		b.count--
+		if b.count == 0 {
+			l.deleteLocked(b)
+		}
+	}
+}
+
 // recordFailure evicts the oldest bucket when at capacity instead of failing open.
 func (l *fixedWindowLimiter) recordFailure(key string) int {
 	l.mu.Lock()

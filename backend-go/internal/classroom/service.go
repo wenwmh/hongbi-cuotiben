@@ -139,6 +139,7 @@ type Service struct {
 	joinIPFailLimiter    *fixedWindowLimiter
 	joinUserLimiter      *fixedWindowLimiter
 	archiveLimiter       *fixedWindowLimiter
+	archiveResumeLimiter *fixedWindowLimiter
 	archiveSpool         *exports.ArchiveSpool
 	pdfExportLimiter     *fixedWindowLimiter
 	pdfFlights           *pdfFlightGroup
@@ -197,6 +198,7 @@ func NewService(deps Deps) (*Service, error) {
 		joinUserLimiter:      newFixedWindowLimiter(8, time.Minute, nowFn),
 		archiveSpool:         exports.NewArchiveSpool(deps.WorkDir),
 		archiveLimiter:       newFixedWindowLimiter(3, time.Minute, nowFn),
+		archiveResumeLimiter: newFixedWindowLimiter(60, time.Minute, nowFn),
 		pdfExportLimiter:     newFixedWindowLimiter(20, time.Minute, nowFn),
 		pdfFlights:           newPDFFlightGroup(),
 		OnInvalidateUndo:     deps.OnInvalidateUndo,

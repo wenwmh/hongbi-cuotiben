@@ -3,7 +3,7 @@ package exports
 import (
 	"context"
 	"errors"
-	"os"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -46,33 +46,33 @@ func (a *ArchiveSpool) Open(ctx context.Context, user string) (*spoolFile, error
 	}
 	sf, err := a.manager.Open(ctx, user)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrSpoolBudgetExhausted) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrSpoolUnavailable, err)
 	}
 	// Keep only the descriptor, so even SIGKILL frees the archive. On
 	// Windows retain the manager's normal close/remove and stale sweep.
 	if runtime.GOOS != "windows" {
 		if err := sf.root.Remove(sf.name); err != nil {
 			sf.Cleanup()
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrSpoolUnavailable, err)
 		}
 		sf.name = ""
 	}
 	sf.checkSpace = checkArchiveSpace
 	if err := sf.checkSpace(sf.file, 0); err != nil {
 		sf.Cleanup()
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrSpoolUnavailable, err)
 	}
 	return sf, nil
 }
 
 func IsSpaceError(err error) bool {
-	return errors.Is(err, ErrSpoolSpace) || errors.Is(err, syscall.ENOSPC) ||
-		errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EFBIG)
+	return errors.Is(err, ErrSpoolSpace) || IsSpoolIOError(err) &&
+		(errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) || errors.Is(err, syscall.EFBIG))
 }
 
 func IsSpoolIOError(err error) bool {
-	var pathErr *os.PathError
-	var sysErr *os.SyscallError
-	return errors.As(err, &pathErr) || errors.As(err, &sysErr) || errors.Is(err, errSpoolWriteFailed) ||
-		errors.Is(err, ErrSpoolUnavailable)
+	return errors.Is(err, errSpoolWriteFailed) || errors.Is(err, ErrSpoolUnavailable)
 }

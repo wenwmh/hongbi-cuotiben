@@ -91,7 +91,7 @@ it('超过上限时展示实际总数并只回执最近 50 份', async () => {
   list.mockResolvedValueOnce(Array.from({ length: 53 }, () => returned));
   fetchMock.mockResolvedValueOnce(file());
   await open();
-  await screen.findByText('该班当前有 53 份已发还成绩单（单次最多打包最近 50 份）');
+  await screen.findByText('该班当前有 53 份已发还成绩单（最多打包最近 50 份）');
   const download = screen.getByRole('button', { name: '打包下载最近 50 份成绩单（ZIP）' });
   expect(download).toHaveClass('min-h-[44px]');
   fireEvent.click(download);

@@ -7608,7 +7608,7 @@ paths:
         - name: part
           in: query
           description: Use start for a batch of up to 48 MiB of PDFs (or one larger report), then pass X-Archive-Next until absent. Omit for a single ZIP up to 384 MiB.
-          schema: {type: string, pattern: '^(start|[1-9][0-9]?[.][0-9a-f]{64})$'}
+          schema: {type: string, pattern: '^(start|([1-9]|[1-4][0-9])[.][0-9a-f]{64})$'}
       responses:
         '200':
           description: ZIP containing a UTF-8 manifest and PDFs
@@ -7632,7 +7632,7 @@ paths:
               schema: {$ref: '#/components/schemas/ErrorResponse'}
         '409': {description: Reports changed during export or between batches}
         '413': {description: ZIP exceeded 384 MiB. Retry with part=start}
-        '429': {description: Export rate limit reached}
+        '429': {description: Up to 3 archive starts and 60 validated continuations per student per minute}
         '503': {description: Archive busy or insufficient work volume space. Retry later}
   /api/student/assignments/{id}/snapshot-figures/{index}:
     parameters:

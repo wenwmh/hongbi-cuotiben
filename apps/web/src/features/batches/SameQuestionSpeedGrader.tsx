@@ -250,9 +250,9 @@ function Decision({
         {error && <p role="alert">保存失败：{error}。请重试</p>}
         {conflict ? (
           <>
-            {latest && (
-              <Button className="w-full" disabled={locked} onClick={() => change(null)}>采用服务器最新结果</Button>
-            )}
+            <Button className="w-full" disabled={locked} onClick={() => change(null)}>
+              {latest ? '采用服务器最新结果' : '放弃草稿'}
+            </Button>
             {latest && !blocked ? (
               <Button className="w-full" variant="primary" loading={locked}
                 onClick={() => void save(conflict.decision, latest.updatedAt)}>
