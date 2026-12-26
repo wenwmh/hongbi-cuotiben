@@ -226,11 +226,14 @@ func panelRect(p Panel) image.Rectangle {
 }
 
 func addPanel(ctx context.Context, tx pgx.Tx, a service.Actor, batch, rev string, p Panel) error {
-	var w, h int
-	err := tx.QueryRow(ctx, `SELECT width_px,height_px FROM ai_sources JOIN document_pages USING(tenant_id,page_id)
-  WHERE tenant_id=$1 AND page_id=$2 AND owner_id=$3 AND batch=$4`, a.Tenant, p.Page, a.User, batch).Scan(&w, &h)
+	var w, h, angle int
+	err := tx.QueryRow(ctx, `SELECT width_px,height_px,rotation_applied FROM ai_sources JOIN document_pages USING(tenant_id,page_id)
+  WHERE tenant_id=$1 AND page_id=$2 AND owner_id=$3 AND batch=$4`, a.Tenant, p.Page, a.User, batch).Scan(&w, &h, &angle)
 	if err != nil {
 		return err
+	}
+	if angle == 90 || angle == 270 {
+		w, h = h, w
 	}
 	if !valid(p.Bounds, w, h) {
 		return ErrEvidence

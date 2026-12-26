@@ -2,12 +2,14 @@ package aiengine
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"image/png"
 	"strings"
 	"testing"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/vnext/service"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/vnext/sqlcgen"
 )
 
 func decide(in PanelTask, r FigureResult, option string) FigureCommand {
@@ -258,4 +260,71 @@ func TestCompleteOptionAssembly(t *testing.T) {
 	}
 	count(t, e, "SELECT count(*) FROM question_figures JOIN published_questions USING(tenant_id,revision_id) WHERE carrier='svg'", 5)
 	count(t, e, "SELECT count(*) FROM question_figures JOIN published_questions USING(tenant_id,revision_id) WHERE scope='option'", 4)
+}
+
+func TestExactLabelsNestedText(t *testing.T) {
+	if exactLabels(`<svg><text>1<tspan>X</tspan></text></svg>`, Panel{}) {
+		t.Fatal("unexpected point in direct text child")
+	}
+	p := Panel{Label: "图1", Labels: []string{"A", "B"}}
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"valid", `<text>A<tspan>1</tspan></text><text>B</text><text>图<tspan>1</tspan></text>`, true},
+		{"extra point", `<text>A</text><g><text>X</text></g>`, false},
+		{"wrong caption", `<text>图2</text>`, false},
+		{"split caption", `<text>图<tspan>2</tspan></text>`, false},
+		{"nested point", `<text>1<tspan>X</tspan></text>`, false},
+		{"raw math", `<text>1<tspan>\frac</tspan></text>`, false},
+		{"malformed", `<text>A</g>`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svg := `<svg xmlns="http://www.w3.org/2000/svg"><g><text>A</text></g><g transform="translate(20,0)">` + tc.body + `</g></svg>`
+			if got := exactLabels(svg, p); got != tc.want {
+				t.Fatalf("exactLabels=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRotatedPanelBounds(t *testing.T) {
+	ctx := t.Context()
+	e := fixture(t, Config{})
+	data := picture(12)
+	sum := sha256.Sum256(data)
+	for _, tc := range []struct {
+		id     string
+		angle  int16
+		matrix []float64
+	}{
+		{"cw", 90, []float64{0, -1, 240, 1, 0, 0, 0, 0, 1}},
+		{"ccw", 270, []float64{0, 1, 0, -1, 0, 320, 0, 0, 1}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			must(t, sqlcgen.New(e.pool).CreatePage(ctx, sqlcgen.CreatePageParams{
+				TenantID: owner.Tenant, PageID: tc.id, FileID: tc.id, FilePage: 1, LogicalOrder: 1,
+				WidthPx: 320, HeightPx: 240, RotationApplied: tc.angle, Transform: tc.matrix,
+				AlgorithmVersion: "rotate", OriginalSha256: sum[:], PageSha256: sum[:],
+			}))
+			_, err := e.pool.Exec(ctx, "INSERT INTO ai_sources VALUES($1,$2,$3,'batch')", owner.Tenant, tc.id, owner.User)
+			must(t, err)
+			_, err = e.pool.Exec(ctx, "INSERT INTO restricted_pages VALUES($1,$2,$3)", owner.Tenant, tc.id, data)
+			must(t, err)
+			plan := Plan{Batch: "batch", Run: "run", Question: service.Question{ID: tc.id, Subject: "math", Type: "geometry", Stem: "圆心O", Answer: "O", Tags: []string{"tag"}},
+				Panels: []Panel{{Unit: "u", Group: "g", Scope: "stem", Index: 1, Region: Region{tc.id, [4]int{0, 0, 241, 240}, "geometry"}}}}
+			if _, err = e.Plan(ctx, owner, plan); !errors.Is(err, ErrEvidence) {
+				t.Fatalf("accepted out-of-view width: %v", err)
+			}
+			region := Region{tc.id, [4]int{0, 0, 240, 320}, "geometry"}
+			plan.Panels[0].Region = region
+			rev, err := e.Plan(ctx, owner, plan)
+			must(t, err)
+			_, err = e.domain.AICommand(ctx, owner, "", func(c service.AITransaction) error {
+				_, err := readSlice(ctx, c.Tx(), owner.Tenant, "", rev, "u", region)
+				return err
+			})
+			must(t, err)
+		})
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"slices"
 	"strings"
 
@@ -64,28 +65,63 @@ func expectedPanels(p Panel) []string {
 	return []string{p.Label}
 }
 
-// Reject extra printed points/captions as well as omissions. py-tools owns
-// SVG sanitation, ink, geometric bounds, glyph and collision checks.
+// py-tools checks omissions. Check extra points and captions across group
+// boundaries and join all spans of each printed label before matching.
 func exactLabels(svg string, p Panel) bool {
-	var doc struct {
-		Text []string `xml:"text"`
-	}
-	if xml.Unmarshal([]byte(svg), &doc) != nil {
-		return false
-	}
-	for _, s := range doc.Text {
-		if strings.ContainsAny(s, "\\^_") {
+	decoder := xml.NewDecoder(strings.NewReader(svg))
+	var text strings.Builder
+	textDepth := 0
+	seenSVG := false
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return seenSVG && textDepth == 0
+		}
+		if err != nil {
 			return false
 		}
-		for _, point := range printedPoint.FindAllString(s, -1) {
-			if !slices.Contains(p.Labels, point) && !slices.Contains(p.Labels, s) {
+		switch node := token.(type) {
+		case xml.StartElement:
+			if !seenSVG {
+				if node.Name.Local != "svg" {
+					return false
+				}
+				seenSVG = true
+			}
+			if node.Name.Local == "text" {
+				if textDepth == 0 {
+					text.Reset()
+				}
+				textDepth++
+			}
+		case xml.CharData:
+			if textDepth > 0 {
+				text.Write(node)
+			}
+		case xml.EndElement:
+			if node.Name.Local != "text" {
+				continue
+			}
+			textDepth--
+			if textDepth == 0 && !validLabelText(text.String(), p) {
 				return false
 			}
 		}
-		for _, title := range caption.FindAllString(s, -1) {
-			if normalize(p.Label) != normalize(title) {
-				return false
-			}
+	}
+}
+
+func validLabelText(s string, p Panel) bool {
+	if strings.ContainsAny(s, "\\^_") {
+		return false
+	}
+	for _, point := range printedPoint.FindAllString(s, -1) {
+		if !slices.Contains(p.Labels, point) && !slices.Contains(p.Labels, s) {
+			return false
+		}
+	}
+	for _, title := range caption.FindAllString(s, -1) {
+		if normalize(p.Label) != normalize(title) {
+			return false
 		}
 	}
 	return true
