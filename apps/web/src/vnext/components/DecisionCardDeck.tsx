@@ -99,7 +99,6 @@ function Judgment<K extends Choice>({
           await conflict();
         } catch {
           setError('内容已变化，暂时无法更新。请刷新后核对。');
-          return;
         }
       } else {
         setError('尚未确认保存，请重试。');

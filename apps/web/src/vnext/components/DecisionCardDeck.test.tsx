@@ -158,3 +158,17 @@ it('配图对照只加载当前证据，切卡撤销原卷地址', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it('冲突刷新失败时重置忙碌态，允许教师继续操作重试', async () => {
+  const p = props();
+  p.onDecide.mockRejectedValueOnce(new VersionConflict()).mockResolvedValueOnce(undefined);
+  p.onConflict.mockRejectedValueOnce(new Error('network'));
+  render(<DecisionCardDeck {...p} />);
+  const yes = screen.getByRole('button', { name: /^是/ });
+  fireEvent.click(yes);
+  expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法更新');
+  await waitFor(() => expect(yes).not.toBeDisabled());
+  fireEvent.click(yes);
+  await screen.findByText(next.question);
+  expect(p.onDecide).toHaveBeenCalledTimes(2);
+});
