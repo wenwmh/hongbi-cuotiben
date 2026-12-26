@@ -306,7 +306,7 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 			if req.Status != nil && *req.Status == "ok" {
 				return computedPatchGrade{}, errConflict("复合题存在待核小问时不可将母题确认为 ok")
 			}
-			normParts, pErr := validateCompositeIncompleteParts(*req.PartResults, liveParts, stdParts)
+			normParts, pErr := validateCompositeParts(*req.PartResults, liveParts, stdParts)
 			if pErr != nil {
 				return computedPatchGrade{}, pErr
 			}

@@ -352,6 +352,7 @@ const sampleMistakes: StudentMistakeView[] = [
   },
   {
     id: 'mis-2',
+    historyResultIds: ['old-3'],
     title: '二次函数闭区间最小值反求端点',
     stemLatex: '已知函数 $f(x) = x^2 - 4x + 3$ 在 $[0, a]$ 上最小值为 $-1$，求实数 $a$ 的范围。',
     studentWrongLatex: '只写了 $a \\ge 2$',
@@ -874,6 +875,19 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     ).toBeInTheDocument();
   });
 
+  it('合并错题已订正时，旧成绩单按同一条进度回顾且队列去重', async () => {
+    mockStudentApi.getMyAssignment.mockResolvedValue(sampleReturnedDetail);
+    mockStudentApi.listMyMistakes.mockResolvedValue([{
+      ...sampleMistakes[0],
+      historyResultIds: ['qr-2', 'qr-3'],
+      source: { ...sampleMistakes[0].source!, questionResultId: 'latest' },
+      corrected: true,
+    }]);
+    renderAt('/student/assignments/asgn-returned');
+    const review = await screen.findByRole('link', { name: '回顾本次订正' });
+    expect(new URL((review as HTMLAnchorElement).href).searchParams.get('queue')).toBe('qr-2');
+  });
+
   it('从成绩单按失分题顺序进入队列，已订正题可继续翻页并返回原成绩单', async () => {
     const assignmentId = '期中 A+B';
     const resultId = 'qr-14&补题';
@@ -888,10 +902,11 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     });
     const [first, second] = sampleMistakes.map((m) => ({
       ...m,
+      historyResultIds: m.id === 'mis-1' ? [resultId] : [],
       source: {
         ...m.source!,
         assignmentId,
-        questionResultId: m.id === 'mis-1' ? resultId : 'qr-3',
+        questionResultId: m.id === 'mis-1' ? 'latest' : 'qr-3',
       },
     }));
     // 题库返回顺序与成绩单相反，进入错题本时第一题已在另一端提交订正。
@@ -1047,12 +1062,12 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(screen.getByText(/分类严谨，首项系数限制已补齐/)).toBeInTheDocument();
   });
 
-  it('回归 1：通过 ?questionResultId=qr-3 深链进入错题本后切到另一题并点击收藏/掌握，焦点保持在新题不跳回旧深链，未命中深链回退首题', async () => {
+  it('回归 1：通过 ?questionResultId=qr-3 深链进入错题本后切到另一题并点击收藏/掌握，焦点保持在新题不跳回旧深链，未命中时保留链接并提示', async () => {
     mockStudentApi.patchMyMistake
       .mockResolvedValueOnce({ ...sampleMistakes[0], favorite: true })
       .mockResolvedValueOnce({ ...sampleMistakes[0], favorite: true, mastered: true });
 
-    const deepView = renderAt('/student/mistakes?questionResultId=qr-3');
+    const deepView = renderAt('/student/mistakes?questionResultId=old-3');
     expect(
       await screen.findByRole('heading', { name: '二次函数闭区间最小值反求端点' }),
     ).toBeInTheDocument();
@@ -1090,14 +1105,10 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(await screen.findByRole('button', { name: '待继续攻克' })).toBeInTheDocument();
     deepView.unmount();
 
-    // 未命中任何条目的深链参数平滑回退首题并清理 URL
     const missView = renderAt('/student/mistakes?questionResultId=qr-non-existent');
-    expect(
-      await screen.findByRole('heading', { name: '含参一元二次方程根的讨论' }),
-    ).toBeInTheDocument();
-    await waitFor(() => {
-      expect(missView.router.state.location.search).toBe('');
-    });
+    expect(await screen.findByText(/未找到对应的错题/)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '含参一元二次方程根的讨论' })).toBeNull();
+    expect(missView.router.state.location.search).toBe('?questionResultId=qr-non-existent');
   });
 
   it('回归 2：在「待订正」筛选下直接对默认首题（selectedId=null）提交 AI 检查订正，列表重拉移除该题后复批结果稳固驻留且不出现「第 0 题」', async () => {

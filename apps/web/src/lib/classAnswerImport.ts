@@ -1,3 +1,4 @@
+import { cleanRosterToken, displayStem, matchRosterStudent } from './answerRoster';
 import {
   formatLimitMb,
   MAX_SUBMISSION_BYTES,
@@ -7,6 +8,8 @@ import {
   validateUploadFile,
 } from './files';
 
+export { matchRosterStudent };
+
 export const ZIP_MAX_ENTRIES = 10_000;
 export const ZIP_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
 export const ZIP_MAX_SINGLE_ENTRY_BYTES = 80 * 1024 * 1024;
@@ -15,7 +18,10 @@ export const ZIP_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 const IMPORT_PATH_KEY = '__classAnswerImportPath';
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
+let sourceSequence = 0;
 export interface ImportedAnswerFile {
+  source?: string;
+  originalPath?: string;
   file: File;
   path: string;
 }
@@ -247,6 +253,7 @@ export async function readZipArchive(
   if (archive.size > maxArchiveBytes) {
     throw new Error(`ZIP 原文件超过 ${formatLimitMb(maxArchiveBytes)} MB 保护上限`);
   }
+  const source = `第${++sourceSequence}批 · ${getClassAnswerImportPath(archive)}`;
   const bytes = await readFileBytes(archive);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
@@ -366,7 +373,7 @@ export async function readZipArchive(
     const fileBytes = new Uint8Array(uncompressed.byteLength);
     fileBytes.set(uncompressed);
     const file = new File([fileBytes], basename, { type: mimeType });
-    files.push({ file: withImportPath(file, path), path });
+    files.push({ file: withImportPath(file, path), source, path });
   }
   files.sort((left, right) => collator.compare(left.path, right.path));
   return { files, skippedFiles, archiveCount: 1, warnings, errors: [] };
@@ -431,6 +438,7 @@ async function expandSourceFiles(
   const warnings: string[] = [];
   const errors: string[] = [];
   let skippedFiles = 0;
+  let source: string | undefined;
   let archiveCount = 0;
   for (const entry of rawFiles) {
     if (entry.path.toLowerCase().endsWith('.zip')) {
@@ -449,7 +457,8 @@ async function expandSourceFiles(
       skippedFiles += 1;
       continue;
     }
-    files.push(entry);
+    if (!entry.source) source ??= `第${++sourceSequence}批`;
+    files.push({ ...entry, source: entry.source ?? source });
   }
   return { files, skippedFiles, archiveCount, warnings, errors };
 }
@@ -475,7 +484,12 @@ export async function readClassAnswerDataTransfer(
     const entry = (item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntryLike | null })
       .webkitGetAsEntry?.();
     if (entry) {
+      const start = rawFiles.length;
       await walkFileSystemEntry(entry, '', rawFiles);
+      if (entry.isDirectory) {
+        const source = `第${++sourceSequence}批`;
+        for (const file of rawFiles.slice(start)) file.source = source;
+      }
       continue;
     }
     const file = item.getAsFile();
@@ -499,95 +513,6 @@ export function defaultMergedLabel(files: File[]): string {
   if (files.length === 1) return firstStem;
   if (looksLikeHashName(firstStem)) return `整卷答卷（${files.length}个文件）`;
   return `${firstStem}（共${files.length}个文件）`;
-}
-
-function displayStem(value: string): string {
-  const dot = value.lastIndexOf('.');
-  return (dot > 0 ? value.slice(0, dot) : value).trim();
-}
-
-function cleanRosterToken(value: string): string {
-  let token = displayStem(value).normalize('NFKC').trim().toLowerCase();
-  let previous = '';
-  while (previous !== token) {
-    previous = token;
-    token = token
-      .replace(/^[\[【(（]?\d{1,6}[\]】)）]?[\s._-]+/, '')
-      .replace(/^(?:班级|姓名|学生|学号|作业|答卷|答案|扫描件|拍照|照片|收卷)[\s:_-]*/i, '')
-      .replace(/^(?:周[末六日]|星期[一二三四五六日天])(?:作业|答卷)?[\s:_-]*/i, '');
-  }
-  token = token.replace(/(?:[\s._-]*[（(]\d{1,3}[)）]|[\s._-]+\d{1,3})$/, '');
-  return token.replace(/[\s\u3000·•,，、:：;；_\-().（）[\]【】]+/g, '').trim();
-}
-
-function bareRosterName(value: string): string {
-  return value.normalize('NFKC').trim().toLowerCase();
-}
-
-function codePoints(value: string): string[] {
-  return Array.from(value);
-}
-
-function editDistance(left: string, right: string, stopAfter = 2): number {
-  const a = codePoints(left);
-  const b = codePoints(right);
-  if (Math.abs(a.length - b.length) > stopAfter) return stopAfter + 1;
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= a.length; i++) {
-    const current = [i];
-    let rowMin = i;
-    for (let j = 1; j <= b.length; j++) {
-      const value = Math.min(
-        previous[j] + 1,
-        current[j - 1] + 1,
-        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
-      );
-      current.push(value);
-      rowMin = Math.min(rowMin, value);
-    }
-    if (rowMin > stopAfter) return stopAfter + 1;
-    previous = current;
-  }
-  return previous[b.length];
-}
-
-export function matchRosterStudent<T extends { id: string; username: string }>(
-  sourceName: string,
-  students: readonly T[],
-): RosterMatch<T> {
-  const raw = bareRosterName(sourceName);
-  const exact = students.filter((student) => bareRosterName(student.username) === raw);
-  if (exact.length === 1) return { kind: 'unique', student: exact[0], basis: 'exact' };
-  if (exact.length > 1) return { kind: 'confirm', candidates: exact, reason: 'ambiguous' };
-
-  const cleaned = cleanRosterToken(sourceName);
-  if (!cleaned) return { kind: 'none' };
-  const cleanedExact = students.filter((student) => cleanRosterToken(student.username) === cleaned);
-  if (cleanedExact.length === 1) {
-    return { kind: 'unique', student: cleanedExact[0], basis: 'cleaned' };
-  }
-  if (cleanedExact.length > 1) {
-    return { kind: 'confirm', candidates: cleanedExact, reason: 'ambiguous' };
-  }
-
-  const bounded = students.filter((student) => {
-    const username = cleanRosterToken(student.username);
-    if (!username) return false;
-    const index = cleaned.indexOf(username);
-    if (index < 0) return false;
-    const before = cleaned[index - 1];
-    const after = cleaned[index + username.length];
-    return (!before || !/[a-z0-9]/i.test(before)) && (!after || !/[a-z0-9]/i.test(after));
-  });
-  if (bounded.length === 1) return { kind: 'unique', student: bounded[0], basis: 'cleaned' };
-  if (bounded.length > 1) return { kind: 'confirm', candidates: bounded, reason: 'ambiguous' };
-
-  const fuzzy = students.filter((student) => {
-    const username = cleanRosterToken(student.username);
-    return username.length >= 2 && cleaned.length >= 2 && editDistance(cleaned, username, 1) === 1;
-  });
-  if (fuzzy.length) return { kind: 'confirm', candidates: fuzzy, reason: 'fuzzy' };
-  return { kind: 'none' };
 }
 
 function isFlatWrapper(
@@ -618,14 +543,18 @@ function normalizeRelativePaths(
   while (paths[0]?.[depth]) {
     const directory = paths[0][depth];
     const shared = paths.every((parts) =>
-      parts.length >= depth + 2 && parts[depth].toLowerCase() === directory.toLowerCase(),
+      parts.length >= depth + 2 && parts[depth] === directory,
     );
-    if (!shared) break;
+    if (!shared || matchRosterStudent(directory, students).kind !== 'none') break;
     const hasSubdirectory = paths.some((parts) => parts.length >= depth + 3);
     if (!hasSubdirectory && !isFlatWrapper(directory, files, students)) break;
     depth++;
   }
-  return files.map(({ file }, index) => ({ file, path: paths[index].slice(depth).join('/') }));
+  return files.map((entry, index) => ({
+    ...entry,
+    originalPath: entry.originalPath ?? entry.path,
+    path: paths[index].slice(depth).join('/'),
+  }));
 }
 
 function groupFlatFiles<T extends { id: string; username: string }>(
@@ -693,28 +622,50 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
     };
   }
 
-  const directories = new Map<string, ImportedAnswerFile[]>();
-  const flatFiles: ImportedAnswerFile[] = [];
-  for (const entry of normalizeRelativePaths(supported, students)) {
-    const directory = splitImportPath(entry.path).at(-2);
-    if (!directory) {
-      flatFiles.push(entry);
-      continue;
-    }
-    const pages = directories.get(directory) ?? [];
-    pages.push(entry);
-    directories.set(directory, pages);
+  const batches = new Map<string, ImportedAnswerFile[]>();
+  for (const entry of supported) {
+    const source = entry.source ?? '';
+    const batch = batches.get(source) ?? [];
+    batch.push(entry);
+    batches.set(source, batch);
   }
+  const rawGroups = [...batches.values()].flatMap((batch) => {
+    const directories = new Map<string, ImportedAnswerFile[]>();
+    const flatFiles: ImportedAnswerFile[] = [];
+    for (const entry of normalizeRelativePaths(batch, students)) {
+      const directory = splitImportPath(entry.path).slice(0, -1).join('/');
+      if (!directory) {
+        flatFiles.push(entry);
+        continue;
+      }
+      const pages = directories.get(directory) ?? [];
+      pages.push(entry);
+      directories.set(directory, pages);
+    }
 
-  const rawGroups = [
-    ...Array.from(directories, ([sourceName, files]) => ({
-      sourceName,
-      sourceKind: 'directory' as const,
-      files,
-      match: matchRosterStudent(sourceName, students),
-    })),
-    ...groupFlatFiles(flatFiles, students).map((group) => ({ ...group, sourceKind: 'file' as const })),
-  ];
+    // 同生不同子目录也分别确认，祖先匹配只决定建议归属。
+    const folders = Array.from(directories, ([path, files]) => {
+      const names = path.split('/');
+      const matches = names.map((name) => matchRosterStudent(name, students))
+        .filter((match) => match.kind !== 'none');
+      const candidates = new Map<string, T>();
+      for (const match of matches) {
+        for (const student of match.kind === 'unique' ? [match.student] : match.candidates) {
+          candidates.set(student.id, student);
+        }
+      }
+      const match: RosterMatch<T> = candidates.size > 1
+        ? { kind: 'confirm', candidates: [...candidates.values()], reason: 'ambiguous' }
+        : matches.find((item) => item.kind === 'unique') ?? matches[0] ?? { kind: 'none' };
+      const sourceName = match.kind === 'unique' ? match.student.username : names[names.length - 1];
+      return { sourceName, sourceKind: 'directory' as const, files, match };
+    });
+    const flat = groupFlatFiles(flatFiles, students).map((group) => ({
+      ...group,
+      sourceKind: 'file' as const,
+    }));
+    return [...folders, ...flat];
+  });
 
   const groups: ClassAnswerImportGroup<T>[] = rawGroups.map((group) => {
       const files = [...group.files].sort((left, right) =>
@@ -740,7 +691,7 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
         }
       }
       return {
-        id: `g_${group.sourceKind}_${group.sourceName}_${files[0]?.path ?? ''}`,
+        id: `g_${files[0]?.source ?? ''}_${group.sourceKind}_${group.sourceName}_${files[0]?.path ?? ''}`,
         sourceName: group.sourceName,
         sourceKind: group.sourceKind,
         files,
@@ -749,7 +700,7 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
         blockedReasons,
       };
     });
-  if (directories.size) {
+  if (groups.some((group) => group.sourceKind === 'directory')) {
     groups.sort((left, right) => collator.compare(left.sourceName, right.sourceName));
   }
 

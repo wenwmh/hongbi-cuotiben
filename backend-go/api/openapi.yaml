@@ -12086,6 +12086,11 @@ components:
       properties:
         id:
           type: string
+        historyResultIds:
+          description: 仍可查看的本人历史成绩条目，订正进度按合并后的错题共享
+          type: array
+          items:
+            type: string
         questionResultId:
           type: string
         paperQuestionId:

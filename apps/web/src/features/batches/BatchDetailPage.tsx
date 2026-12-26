@@ -732,12 +732,12 @@ export function BatchDetailPage() {
       }
       return 0;
     }
-
     const drafts: PendingSubmissionDraft[] = analysis.groups.map((group) => {
       const groupFiles = group.files.map((entry) => entry.file);
       const entries: DraftFileEntry[] = group.files.map((entry) => ({
         sourceId: `f_${draftSeq++}`,
         file: entry.file,
+        origin: [entry.source, entry.originalPath ?? entry.path].filter(Boolean).join(' · '),
       }));
       const localId = `d_${draftSeq++}`;
       const blockedReason = group.blockedReasons.join('；') || undefined;

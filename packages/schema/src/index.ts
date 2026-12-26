@@ -1727,6 +1727,7 @@ export const studentMistakeSource = z.object({
   showAnswers: z.boolean(),
 });
 export const studentMistakeView = z.object({
+  historyResultIds: z.array(id).optional(),
   id,
   questionId: id.nullable().optional(),
   attemptCount: count.positive().optional(),
@@ -1896,7 +1897,6 @@ export type QuestionPart = z.output<typeof questionPart>;
 export type DiagramSpec = z.output<typeof diagramSpec>;
 export const ANCHOR_FALLBACK_POSITION_WARNING =
   '当前作答切片由题位纵坐标估算生成，建议核对原卷或手动重框';
-
 export function extractResultPositionWarning(
   result: {
     positionWarning?: string | null;

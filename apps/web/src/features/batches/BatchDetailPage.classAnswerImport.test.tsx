@@ -62,6 +62,18 @@ afterEach(() => {
 });
 
 describe('BatchDetailPage ZIP / 文件夹多页导入确认', () => {
+  it('同名扫描件显示批次和完整路径，并分别绑定两名学生', async () => {
+    renderBatch(['alice', 'bob'].map((username) => ({ id: username, username })));
+    const input = await screen.findByLabelText('选择全班答卷文件夹');
+    const paths = ['作业/alice/扫描件/1.jpg', '作业/bob/扫描件/1.jpg'];
+    fireEvent.change(input, { target: { files: paths.map((path) => image(path)) } });
+    const modal = within(await screen.findByRole('dialog', { name: /确认上传并自动批改/ }));
+    for (const student of ['alice', 'bob']) {
+      expect(modal.getByText(new RegExp(`第[0-9]+批 · 作业/${student}/扫描件/1.jpg`))).toBeVisible();
+      expect(modal.getByLabelText(`答卷 ${student} 绑定学生`)).toHaveTextContent(student);
+    }
+  });
+
   it('按父目录聚合多页、显示摘要与页数，并把近形姓名高亮为待确认', async () => {
     renderBatch();
     await screen.findByText('周六全班作业');
@@ -88,8 +100,8 @@ describe('BatchDetailPage ZIP / 文件夹多页导入确认', () => {
     expect(modal.getByLabelText('答卷 刘子涵 绑定学生')).toHaveValue('');
     expect(modal.getByRole('button', { name: /确认上传并自动批改/ })).toBeDisabled();
     fireEvent.click(modal.getByText('展开页序 / 删页'));
-    expect(modal.getAllByText('1.jpg').length).toBeGreaterThanOrEqual(1);
-    expect(modal.getAllByText('2.jpg').length).toBeGreaterThanOrEqual(1);
+    expect(modal.getAllByText(/周六10点作业.*小明.*1.jpg/).length).toBeGreaterThanOrEqual(1);
+    expect(modal.getAllByText(/周六10点作业.*小明.*2.jpg/).length).toBeGreaterThanOrEqual(1);
   });
 
   it('41 页整组完整保留并阻断提交，不静默截断成 40 页', async () => {

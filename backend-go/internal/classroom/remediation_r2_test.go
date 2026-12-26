@@ -144,6 +144,25 @@ func TestR2_HistoryLookup_FallbackAnalysis_6CTEPushdown_Embed_UndoHook_And_Stric
 	f.doJSON(http.MethodPost, "/api/assignments/"+asgn2.ID+"/return", nil, cT1, nil)
 
 	// R2 P1-1(a): After Exam 2 merge, question_result_id='qr-chat-2' and old 'qr-chat-1' lives ONLY in history_result_ids.
+	assertHistory := func(want int) {
+		t.Helper()
+		list := decodeRec[[]classroom.StudentMistakeView](t, f.doJSON(http.MethodGet, "/api/student/mistakes", nil, cStuChat, nil))
+		if len(list) != 1 || len(list[0].HistoryResultIDs) != want || (want == 1 && list[0].HistoryResultIDs[0] != "qr-chat-1") || list[0].AnalysisLatex != "" || list[0].Source == nil || list[0].Source.ShowAnswers {
+			t.Fatalf("unexpected history or hidden answers: %+v", list)
+		}
+	}
+	f.mustExec(`UPDATE mistakes SET history_result_ids = history_result_ids || '["qr-off-1","qr-chat-1"]'::jsonb WHERE id=$1`, mChatID)
+	assertHistory(1)
+	f.mustExec(`UPDATE assignment_submissions SET state='graded' WHERE assignment_id=$1 AND student_id='stu-chat'`, asgn1.ID)
+	assertHistory(0)
+	f.mustExec(`UPDATE assignment_submissions SET state='returned' WHERE assignment_id=$1 AND student_id='stu-chat'`, asgn1.ID)
+	f.mustExec(`DELETE FROM memberships WHERE student_id='stu-chat' AND class_id=$1`, cls.ID)
+	revoked := decodeRec[[]classroom.StudentMistakeView](t, f.doJSON(http.MethodGet, "/api/student/mistakes?questionResultId=qr-chat-1", nil, cStuChat, nil))
+	if len(revoked) != 0 {
+		t.Fatal("history visible after leaving class")
+	}
+	f.mustExec(`INSERT INTO memberships (id,class_id,student_id,joined_at) VALUES ('rejoin',$1,'stu-chat',now())`, cls.ID)
+	f.mustExec(`UPDATE mistakes SET history_result_ids='["qr-chat-1","qr-chat-2"]'::jsonb WHERE id=$1`, mChatID)
 	// Attach student-only figure to M1; teacher figure endpoint for OLD result qr-chat-1 MUST return 200 OK (not 404)!
 	cropKey := "figures/r2-stu-crop.png"
 	_ = f.store.Put(ctx, cropKey, tinyPNG)

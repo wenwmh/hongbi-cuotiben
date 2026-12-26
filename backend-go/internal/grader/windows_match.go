@@ -68,6 +68,9 @@ func SelectStandardsForOnly(only string, standards []StandardItem) []StandardIte
 }
 
 func MatchStepScoresToRubric(qNo string, stepScores []StepScoreItem, rubric []RubricItem) ([]StepScoreItem, []string) {
+	if err := validateSteps(stepScores, nil); err != nil {
+		return stepScores, []string{err.Error()}
+	}
 	if len(rubric) == 0 {
 		return append([]StepScoreItem(nil), stepScores...), nil
 	}
@@ -77,6 +80,9 @@ func MatchStepScoresToRubric(qNo string, stepScores []StepScoreItem, rubric []Ru
 	byID := make(map[string]RubricItem, len(rubric))
 	byStep := make(map[string][]RubricItem)
 	for _, item := range rubric {
+		if _, exists := byID[item.ID]; exists || !validPoints(0, item.Points) {
+			return stepScores, []string{"标准采分点重复或满分无效"}
+		}
 		byID[item.ID] = item
 		k := NormalizeRubricStep(item.Step)
 		byStep[k] = append(byStep[k], item)

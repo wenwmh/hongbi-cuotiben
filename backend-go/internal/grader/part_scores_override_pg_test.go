@@ -80,4 +80,27 @@ func TestPartScoresOverrideInStandardsAndReconcilePG16(t *testing.T) {
 		t.Fatalf("overridden composite grade should be full-credit ok/correct (15/15), got status=%q verdict=%q score=%v max=%v comment=%q",
 			got.Status, got.Verdict, got.Score, got.MaxScore, got.Comment)
 	}
+
+	// Persistence must enforce part scoring even when optional recheck is off.
+	mustExec(`INSERT INTO batches (id,owner_id,title,paper_id,recheck_mode,created_at)
+ VALUES ('batch',$1,'复合题',$2,'off',$3)`, tID, paperID, now)
+	mustExec(`INSERT INTO submissions (id,batch_id,label,source_files,page_count,status,processing_token,created_at,updated_at)
+ VALUES ('sub','batch','答卷','[]',1,'grading','run',$1,$1)`, now)
+	grade.PartResults[0].StepScores = []StepScoreItem{
+		{StepID: "s1", Step: "A", Score: 6, MaxScore: 2},
+		{StepID: "s2", Step: "B", Score: -1, MaxScore: 3},
+	}
+	worker := GradeSubmissionWorker{Deps: &WorkerDeps{Pool: pg.Pool}}
+	saved, err := worker.persistGradedSubmissionTx(ctx, persistGradeInput{
+		batchID: "batch", subID: "sub", procToken: "run", startedWithFormal: true, initPaperID: &paperID,
+		initStandards: stds, merged: map[string]GradedQuestion{"18": grade},
+	})
+	if err != nil || saved == nil || saved.Submission.NeedsReviewCount != 1 {
+		t.Fatalf("persist invalid steps: %+v, %v", saved, err)
+	}
+	var pending bool
+	err = pg.Pool.QueryRow(ctx, `SELECT status='needs_review' AND score IS NULL FROM question_results WHERE submission_id='sub'`).Scan(&pending)
+	if err != nil || !pending {
+		t.Fatalf("invalid steps counted: pending=%v, err=%v", pending, err)
+	}
 }

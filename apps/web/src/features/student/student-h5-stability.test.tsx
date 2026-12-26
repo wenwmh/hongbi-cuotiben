@@ -991,8 +991,18 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     expect(await screen.findByRole('list', { name: '错题目录' })).toBeInTheDocument();
   });
 
+  it('旧成绩条目在手机上直接打开对应错题', async () => {
+    mockStudentApi.listMyMistakes.mockResolvedValue([
+      makeMistake('other', '另一道题'),
+      makeMistake('merged', '合并的题目', { historyResultIds: ['old-result'] }),
+    ]);
+    renderStudentApp('/student/mistakes?questionResultId=old-result');
+    expect(await screen.findByRole('heading', { name: '合并的题目' })).toBeInTheDocument();
+  });
+
   it('UX1-C 本次作业连续订正队列：解析 ?assignmentId=...&queue=...、展示返回成绩单、已订正项可翻看不阻挡继续下一题', async () => {
     const q1Passed = makeMistake('m-q1', '作业第 14 题（已通过）', {
+      historyResultIds: ['qr-14'],
       corrected: true,
       correctionCount: 1,
       source: {
@@ -1001,7 +1011,7 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
         assignmentTitle: '期中测试卷',
         className: '高一（1）班',
         questionNo: '14',
-        questionResultId: 'qr-14',
+        questionResultId: 'new-14',
         page: 2,
         showAnswers: true,
       },

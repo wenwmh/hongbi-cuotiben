@@ -117,6 +117,9 @@ func ValidateCompositePartResultsInvariant(parentVerdict string, parentScore *fl
 	anyReview := false
 	var partSumCents int64
 	for _, pr := range parts {
+		if err := ValidatePartScoring(pr); err != nil {
+			violations = append(violations, ScoreInvariantViolation{Code: "part_invariant_violation", Message: err.Error()})
+		}
 		label := firstNonEmpty(pr.PartNo, pr.PartID, "(未命名小问)")
 		if pr.Score == nil || strings.TrimSpace(pr.Verdict) == "review" {
 			allScored = false
@@ -169,7 +172,15 @@ func EnforceGradedQuestionInvariants(row GradedQuestion) GradedQuestion {
 		for i := range updatedParts {
 			pr := &updatedParts[i]
 			label := firstNonEmpty(pr.PartNo, pr.PartID, fmt.Sprintf("#%d", i+1))
-			if pv := ValidateScoreVerdictInvariant(pr.Verdict, pr.Score, pr.MaxScore); pv != nil {
+			pv := ValidateScoreVerdictInvariant(pr.Verdict, pr.Score, pr.MaxScore)
+			if err := ValidatePartScoring(*pr); err != nil {
+				pv = &ScoreInvariantViolation{Message: err.Error()}
+				pr.StepScores = nil
+				if !validPoints(0, pr.MaxScore) {
+					pr.MaxScore = 0
+				}
+			}
+			if pv != nil {
 				rawNote := fmt.Sprintf("小问 %s 计分不自洽（原始 %s %s/%g：%s），已强转待核",
 					label, pr.Verdict, fmtScore(pr.Score), pr.MaxScore, pv.Message)
 				reasons = append(reasons, rawNote)

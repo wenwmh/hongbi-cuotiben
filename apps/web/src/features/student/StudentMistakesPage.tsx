@@ -58,7 +58,6 @@ import {
 } from './studentDraftCache';
 import {
   AI_PASS_DISCLAIMER,
-  buildAssignmentCorrectionQueue,
   buildTodayReviewQueue,
   deriveMistakeLearningState,
   getMistakeLearningStateMeta,
@@ -69,6 +68,7 @@ import {
   requiresMasteryConfirmation,
   summarizeMistakeStates,
 } from './mistakeLearningState';
+import { resolveAssignmentQueue, resultIdsForMistake } from './mistakeResults';
 import { StudentHintBottomSheet } from './StudentHintBottomSheet';
 
 type MistakeFilter = 'all' | 'pending_review' | 'uncorrected' | 'mastered' | 'favorite';
@@ -350,13 +350,11 @@ export function StudentMistakesPage() {
   const todayReviewQueue = useMemo(() => buildTodayReviewQueue(rawMistakes), [rawMistakes]);
 
   // 本次作业队列（按 URL queue 顺序排列）
-  const assignmentQueueMistakes = useMemo(
-    () =>
-      inAssignmentQueue
-        ? buildAssignmentCorrectionQueue(rawMistakes, assignmentQueueParam.queueIds)
-        : [],
-    [inAssignmentQueue, rawMistakes, assignmentQueueParam.queueIds],
+  const { items: assignmentQueueMistakes, missing: missingQueueItem } = useMemo(
+    () => resolveAssignmentQueue(rawMistakes, assignmentQueueParam.queueIds),
+    [rawMistakes, assignmentQueueParam.queueIds],
   );
+  const partialQueue = missingQueueItem && assignmentQueueMistakes.length > 0;
 
   // 今日复习专注队列实时映射（保留用户锁定顺序，同时同步最新状态）
   const todaySessionMistakes = useMemo(() => {
@@ -382,6 +380,13 @@ export function StudentMistakesPage() {
     return item;
   };
 
+  const linkedMistake = mistakes.find((m) =>
+    m.id === deepLinkMistakeId ||
+    (deepLinkQuestionResultId && resultIdsForMistake(m).includes(deepLinkQuestionResultId)),
+  );
+  const missingLink = !inAssignmentQueue && (deepLinkMistakeId || deepLinkQuestionResultId)
+    && mistakesQuery.isSuccess && !linkedMistake;
+
   const activeMistake = useMemo(() => {
     if (inAssignmentQueue) {
       if (assignmentQueueMistakes.length === 0) return null;
@@ -399,15 +404,8 @@ export function StudentMistakesPage() {
       return resolveFreshSnapshot(todaySessionMistakes[todayFocusSession.index] ?? null);
     }
 
-    const deepMatchedId =
-      (deepLinkMistakeId && mistakes.some((m) => m.id === deepLinkMistakeId)
-        ? deepLinkMistakeId
-        : null) ??
-      (deepLinkQuestionResultId
-        ? mistakes.find((m) => m.source?.questionResultId === deepLinkQuestionResultId)?.id ?? null
-        : null);
-
-    const targetId = selectedId ?? deepMatchedId ?? mistakes[0]?.id ?? null;
+    if (deepLinkMistakeId || deepLinkQuestionResultId) return linkedMistake ?? null;
+    const targetId = selectedId ?? mistakes[0]?.id ?? null;
 
     if (!targetId) {
       return pinnedDetail ?? null;
@@ -556,22 +554,11 @@ export function StudentMistakesPage() {
     if (!deepLinkMistakeId && !deepLinkQuestionResultId) return;
     if (!imageSearchState && !mistakesQuery.isSuccess) return;
 
-    const matched = mistakes.find(
-      (m) =>
-        (deepLinkMistakeId && m.id === deepLinkMistakeId) ||
-        (deepLinkQuestionResultId && m.source?.questionResultId === deepLinkQuestionResultId),
-    );
-    if (matched) {
-      setSelectedId(matched.id);
-      setMobileDetailOpen(true);
-    } else if (mistakes.length > 0) {
-      setSelectedId(mistakes[0].id);
-    }
+    if (!linkedMistake) return;
+    setSelectedId(linkedMistake.id);
+    setMobileDetailOpen(true);
 
-    const next = new URLSearchParams(searchParams);
-    next.delete('id');
-    next.delete('questionResultId');
-    setSearchParams(next, { replace: true });
+    clearDeepLinkParams();
   }, [
     inAssignmentQueue,
     deepLinkMistakeId,
@@ -727,6 +714,10 @@ export function StudentMistakesPage() {
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-4">
+      {partialQueue && <p role="alert">部分题目暂时找不到对应错题，已列出可订正的题目。</p>}
+      {missingLink && (
+        <p role="alert">未找到对应的错题，请返回成绩单核对或从目录重新选择。</p>
+      )}
       {/* 练习册题头（手机进入单页订正或专注队列时退场让位于单页纸眉/队列栏） */}
       <header
         className={cn(

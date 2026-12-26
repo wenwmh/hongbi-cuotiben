@@ -115,9 +115,9 @@ func validatePatchPartResultsReq(parts []grader.GradedPartResult) error {
 	return nil
 }
 
-// validateCompositeIncompleteParts validates a PATCH partResults payload containing >= 1 review/nil part (#100/#102 P0-1).
+// validateCompositeParts validates complete and pending part results (#100/#102 P0-1).
 // Rejects ghost/duplicate parts, mismatched maxScores, and any scoring-invariant violation on scored or review parts.
-func validateCompositeIncompleteParts(
+func validateCompositeParts(
 	candidateParts []grader.GradedPartResult,
 	liveParts []grader.GradedPartResult,
 	stdParts []grader.StandardPartItem,
@@ -125,60 +125,45 @@ func validateCompositeIncompleteParts(
 	if len(candidateParts) == 0 {
 		return nil, errConflict("复合题不可清空小问明细")
 	}
-	type expectedSpec struct {
-		id       string
-		partNo   string
-		maxScore float64
-	}
-	var expected []expectedSpec
-	if len(stdParts) > 0 {
-		for _, sp := range stdParts {
-			expected = append(expected, expectedSpec{id: sp.ID, partNo: sp.PartNo, maxScore: sp.MaxScore})
-		}
-	} else {
+	expected := stdParts
+	if len(expected) == 0 {
 		for _, lp := range liveParts {
-			expected = append(expected, expectedSpec{id: lp.PartID, partNo: lp.PartNo, maxScore: lp.MaxScore})
+			expected = append(expected, grader.StandardPartItem{ID: lp.PartID, PartNo: lp.PartNo, MaxScore: lp.MaxScore})
 		}
 	}
-	byID := make(map[string]expectedSpec, len(expected))
-	byNorm := make(map[string]expectedSpec, len(expected))
-	for _, ex := range expected {
-		if ex.id != "" {
-			byID[ex.id] = ex
-		}
-		byNorm[normalizeQuestionNo(ex.partNo)] = ex
-	}
-
 	seen := make(map[string]bool, len(candidateParts))
 	normed := make([]grader.GradedPartResult, 0, len(candidateParts))
 	for _, pr := range candidateParts {
-		var ex expectedSpec
-		var ok bool
-		if pr.PartID != "" {
-			ex, ok = byID[pr.PartID]
-		}
-		if !ok {
-			ex, ok = byNorm[normalizeQuestionNo(pr.PartNo)]
-		}
+		ex, ok := grader.ResolvePart(expected, pr.PartID, pr.PartNo)
 		if !ok {
 			return nil, errConflict(fmt.Sprintf("复合题小问明细包含未知小问「%s」，请核对后重试", strings.TrimSpace(pr.PartNo)))
 		}
-		nk := normalizeQuestionNo(ex.partNo)
+		nk := normalizeQuestionNo(ex.PartNo)
 		if seen[nk] {
-			return nil, errConflict(fmt.Sprintf("复合题小问「%s」重复提交，请核对后重试", ex.partNo))
+			return nil, errConflict(fmt.Sprintf("复合题小问「%s」重复提交，请核对后重试", ex.PartNo))
 		}
 		seen[nk] = true
-		if math.Abs(pr.MaxScore-ex.maxScore) > 0.01 {
-			return nil, errConflict(fmt.Sprintf("复合题小问「%s」满分(%g)与标准满分(%g)不一致", ex.partNo, pr.MaxScore, ex.maxScore))
+		if math.Abs(pr.MaxScore-ex.MaxScore) > 0.01 {
+			return nil, errConflict(fmt.Sprintf("复合题小问「%s」满分(%g)与标准满分(%g)不一致", ex.PartNo, pr.MaxScore, ex.MaxScore))
 		}
-		if v := grader.ValidateScoreVerdictInvariant(pr.Verdict, pr.Score, ex.maxScore); v != nil {
-			return nil, errBadRequest(fmt.Sprintf("复合题小问「%s」计分不自洽：%s", ex.partNo, v.Message))
+		if v := grader.ValidateScoreVerdictInvariant(pr.Verdict, pr.Score, ex.MaxScore); v != nil {
+			return nil, errBadRequest(fmt.Sprintf("复合题小问「%s」计分不自洽：%s", ex.PartNo, v.Message))
 		}
-		if ex.id != "" {
-			pr.PartID = ex.id
+		if err := grader.ValidatePartScoring(pr); err != nil {
+			return nil, errConflict(err.Error())
 		}
-		pr.PartNo = ex.partNo
-		pr.MaxScore = ex.maxScore
+		if pr.Score != nil || len(pr.StepScores) > 0 {
+			matched, issues := grader.MatchStepScoresToRubric(ex.PartNo, pr.StepScores, ex.Rubric)
+			if len(issues) > 0 {
+				return nil, errConflict(issues[0])
+			}
+			pr.StepScores = matched
+		}
+		if ex.ID != "" {
+			pr.PartID = ex.ID
+		}
+		pr.PartNo = ex.PartNo
+		pr.MaxScore = ex.MaxScore
 		if pr.StudentSteps == nil {
 			pr.StudentSteps = []string{}
 		}

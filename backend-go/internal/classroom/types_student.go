@@ -190,6 +190,7 @@ type MistakeMatchMeta struct {
 
 // StudentMistakeView matches @hongbi/schema studentMistakeView.
 type StudentMistakeView struct {
+	HistoryResultIDs  []string                `json:"historyResultIds,omitempty"`
 	ID                string                  `json:"id"`
 	QuestionID        *string                 `json:"questionId"`
 	AttemptCount      int32                   `json:"attemptCount"`

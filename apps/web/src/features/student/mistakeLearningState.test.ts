@@ -360,7 +360,8 @@ describe('mistakeLearningState 纯函数全分支单测', () => {
     const m2 = makeMistake('m-2', { source: { ...makeMistake('m-2').source!, questionResultId: 'qr-other' } });
     const m3 = makeMistake('3', { source: { ...makeMistake('3').source!, questionResultId: 'qr-3' } });
 
-    const ordered = buildAssignmentCorrectionQueue([m1, m2, m3], parsed.queueIds);
+    const merged = { ...m3, historyResultIds: ['old', 'old'] };
+    const ordered = buildAssignmentCorrectionQueue([m1, m2, merged], ['old', ...parsed.queueIds]);
     expect(ordered.map((m) => m.id)).toEqual(['3', '1', 'm-2']);
 
     expect(parseAssignmentQueueParams(new URLSearchParams(''))).toEqual({

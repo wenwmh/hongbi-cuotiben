@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,73 +53,14 @@ func validateCompositePartAdoption(
 		return nil, errConflict("复合题采纳复核或修改总分必须同时提供与母题总分一致的各小问明细（partResults），请核对各小问得分后再保存")
 	}
 
-	type expectedSpec struct {
-		id       string
-		partNo   string
-		maxScore float64
+	normed, err := validateCompositeParts(candidateParts, liveParts, stdParts)
+	if err != nil {
+		return nil, err
 	}
-	var expected []expectedSpec
-	if len(stdParts) > 0 {
-		for _, sp := range stdParts {
-			expected = append(expected, expectedSpec{id: sp.ID, partNo: sp.PartNo, maxScore: sp.MaxScore})
-		}
-	} else {
-		for _, lp := range liveParts {
-			expected = append(expected, expectedSpec{id: lp.PartID, partNo: lp.PartNo, maxScore: lp.MaxScore})
-		}
-	}
-	byID := make(map[string]expectedSpec, len(expected))
-	byNorm := make(map[string]expectedSpec, len(expected))
-	for _, ex := range expected {
-		if ex.id != "" {
-			byID[ex.id] = ex
-		}
-		byNorm[normalizeQuestionNo(ex.partNo)] = ex
-	}
-
-	seen := make(map[string]bool, len(candidateParts))
-	normed := make([]grader.GradedPartResult, 0, len(candidateParts))
-	for _, pr := range candidateParts {
-		var ex expectedSpec
-		var ok bool
-		if pr.PartID != "" {
-			ex, ok = byID[pr.PartID]
-		}
-		if !ok {
-			ex, ok = byNorm[normalizeQuestionNo(pr.PartNo)]
-		}
-		if !ok {
-			return nil, errConflict(fmt.Sprintf("复合题小问明细包含未知小问「%s」，请核对后重试", strings.TrimSpace(pr.PartNo)))
-		}
-		nk := normalizeQuestionNo(ex.partNo)
-		if seen[nk] {
-			return nil, errConflict(fmt.Sprintf("复合题小问「%s」重复提交，请核对后重试", ex.partNo))
-		}
-		seen[nk] = true
-		if math.Abs(pr.MaxScore-ex.maxScore) > 0.01 {
-			return nil, errConflict(fmt.Sprintf("复合题小问「%s」满分(%g)与标准满分(%g)不一致", ex.partNo, pr.MaxScore, ex.maxScore))
-		}
+	for _, pr := range normed {
 		if pr.Score == nil || strings.TrimSpace(pr.Verdict) == "review" {
-			return nil, errConflict(fmt.Sprintf("复合题小问「%s」仍处于待核状态，母题不能直接采纳为确定成绩", ex.partNo))
+			return nil, errConflict(fmt.Sprintf("复合题小问「%s」仍处于待核状态，母题不能直接采纳为确定成绩", pr.PartNo))
 		}
-		if v := grader.ValidateScoreVerdictInvariant(pr.Verdict, pr.Score, ex.maxScore); v != nil {
-			return nil, errConflict(fmt.Sprintf("复合题小问「%s」计分不自洽：%s", ex.partNo, v.Message))
-		}
-		if ex.id != "" {
-			pr.PartID = ex.id
-		}
-		pr.PartNo = ex.partNo
-		pr.MaxScore = ex.maxScore
-		if pr.StudentSteps == nil {
-			pr.StudentSteps = []string{}
-		}
-		if pr.StepScores == nil {
-			pr.StepScores = []grader.StepScoreItem{}
-		}
-		normed = append(normed, pr)
-	}
-	if len(seen) != len(expected) {
-		return nil, errConflict(fmt.Sprintf("复合题小问明细不完整（仅覆盖 %d/%d 个小问），请核对全部小问得分", len(seen), len(expected)))
 	}
 	if violations := grader.ValidateCompositePartResultsInvariant(parentVerdict, parentScore, parentMax, normed); len(violations) > 0 {
 		return nil, errConflict("复合题母题总分与小问明细不守恒：" + violations[0].Message)

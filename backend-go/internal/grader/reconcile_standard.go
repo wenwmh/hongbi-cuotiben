@@ -47,26 +47,11 @@ func checkCompositeParts(next GradedQuestion, q *StandardItem) GradedQuestion {
 		}
 		return next
 	}
-	byID := make(map[string]StandardPartItem)
-	byNorm := make(map[string]StandardPartItem)
-	for _, p := range q.Parts {
-		if p.ID != "" {
-			byID[p.ID] = p
-		}
-		byNorm[NormalizeQuestionNo(p.PartNo)] = p
-	}
 	matchedKeys := make(map[string]bool)
 	var issues []string
 	normParts := make([]GradedPartResult, 0, len(next.PartResults))
 	for _, pr := range next.PartResults {
-		var sp StandardPartItem
-		var ok bool
-		if pr.PartID != "" {
-			sp, ok = byID[pr.PartID]
-		}
-		if !ok {
-			sp, ok = byNorm[NormalizeQuestionNo(pr.PartNo)]
-		}
+		sp, ok := ResolvePart(q.Parts, pr.PartID, pr.PartNo)
 		if !ok {
 			issues = append(issues, fmt.Sprintf("存在标准卷未定义的幽灵小问 %s", firstNonEmpty(pr.PartNo, "(空)")))
 			normParts = append(normParts, pr)

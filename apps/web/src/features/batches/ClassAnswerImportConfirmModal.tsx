@@ -18,9 +18,9 @@ import { isScannableRasterImage, mergeReorderedItems, validateFileGroup } from '
 
 export interface DraftFileEntry {
   sourceId: string;
+  origin?: string;
   file: File;
 }
-
 export interface PendingSubmissionDraft {
   localId: string;
   /** 每个文件携带独立稳定的 sourceId，随调序、合并、拆分、删页一起流转，确保失败重试精确剔除 */
@@ -448,11 +448,11 @@ export function ClassAnswerImportConfirmModal({
                 >
                   <div
                     className="min-w-0 font-mono-data text-[11px]"
-                    title={row.entries.map((e) => e.file.name).join(', ')}
+                    title={row.entries.map((e) => e.origin ?? e.file.name).join(', ')}
                   >
                     <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="min-w-0 flex-1 truncate">
-                        {row.entries[0].file.name}
+                      <span className="min-w-0 flex-1 break-all">
+                        {row.entries[0].origin ?? row.entries[0].file.name}
                       </span>
                       {row.entries.length > 1 && (
                         <span className="shrink-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-data text-[10px] text-[var(--ink-secondary)]">
@@ -628,8 +628,8 @@ export function ClassAnswerImportConfirmModal({
                             <span className="w-4 shrink-0 text-right font-mono-data text-[10px] text-[var(--ink-muted)]">
                               {pageIndex + 1}
                             </span>
-                            <span className="min-w-0 flex-1 truncate font-mono-data" title={entry.file.name}>
-                              {entry.file.name}
+                            <span className="min-w-0 flex-1 break-all font-mono-data" title={entry.origin ?? entry.file.name}>
+                              {entry.origin ?? entry.file.name}
                             </span>
                             <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
                               <button

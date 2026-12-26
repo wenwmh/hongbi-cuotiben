@@ -26,7 +26,7 @@ type studentMistakeQueryFilter struct {
 const studentMistakes6CTEBaseSQL = `
 WITH base AS (
   SELECT
-    m.id, m.attempt_count, m.title, m.question_result_id, m.paper_question_id, m.question_id AS m_qid,
+    authorized.result_ids, m.id, m.attempt_count, m.title, m.question_result_id, m.paper_question_id, m.question_id AS m_qid,
     m.stem_latex AS m_stem, m.student_wrong_latex, m.analysis_latex AS m_analysis,
     m.figure_svg AS m_fig_svg, m.figure_image_key AS m_fig_key, m.figure_mode AS m_fig_mode,
     m.favorite, m.mastered, m.corrections, m.created_at, m.updated_at,
@@ -70,6 +70,28 @@ WITH base AS (
     c.id AS class_id, c.name AS class_name,
     asub.state AS my_as_state, asub.submission_id AS my_as_sub_id
   FROM mistakes m
+  CROSS JOIN LATERAL (
+    SELECT ARRAY(
+      SELECT DISTINCT old_qr.id
+      FROM jsonb_array_elements_text(m.history_result_ids) h(result_id)
+      JOIN question_results old_qr ON old_qr.id = h.result_id
+      JOIN submissions old_s ON old_s.id = old_qr.submission_id AND old_s.student_id = $1
+      JOIN batches old_b ON old_b.id = old_s.batch_id AND old_b.published
+      LEFT JOIN assignments old_a ON old_a.batch_id = old_b.id
+      WHERE old_qr.id IS DISTINCT FROM m.question_result_id
+        AND (old_b.class_id IS NULL OR EXISTS (
+          SELECT 1 FROM memberships mem WHERE mem.class_id = old_b.class_id AND mem.student_id = $1
+        ))
+        AND (old_a.id IS NULL OR (
+          old_a.class_id = old_b.class_id AND old_a.owner_id = old_b.owner_id AND EXISTS (
+            SELECT 1 FROM assignment_submissions returned
+            WHERE returned.assignment_id = old_a.id AND returned.student_id = $1
+              AND returned.submission_id = old_s.id AND returned.state = 'returned'
+          )
+        ))
+      ORDER BY old_qr.id
+    ) AS result_ids
+  ) authorized
   LEFT JOIN question_results qr ON qr.id = m.question_result_id
   LEFT JOIN LATERAL (
     SELECT
@@ -249,7 +271,7 @@ SELECT
   c.qr_id,
   c.question_no,
   c.qr_page,
-  c.created_at,
+  c.result_ids, c.created_at,
   c.updated_at
 FROM content c
 ORDER BY c.updated_at DESC, c.id COLLATE "C" ASC`
@@ -279,7 +301,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 	}
 	if filter.QuestionResultID != "" {
 		p := param(filter.QuestionResultID)
-		where = append(where, "(m.question_result_id = "+p+" OR m.history_result_ids @> jsonb_build_array("+p+"::text))")
+		where = append(where, "(m.question_result_id = "+p+" OR "+p+" = ANY(authorized.result_ids))")
 	}
 
 	sqlStr := strings.Replace(studentMistakes6CTEBaseSQL, "__WHERE_CLAUSE__", strings.Join(where, " AND "), 1)
@@ -305,6 +327,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			qrUpdatedAt                                      *time.Time
 			createdAt, updatedAt                             time.Time
 		)
+		var history []string
 		var orphaned bool
 		if err := rows.Scan(
 			&id, &qID, &attemptCnt, &title, &stem, &wrongLatex,
@@ -313,7 +336,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			&canViewRes, &orphaned, &hasSliceEv, &sliceKey, &qrUpdatedAt,
 			&fav, &mast, &rawCorr, &showAnswers, &hasSource,
 			&clsID, &clsName, &asgnID, &asgnTitle, &batchTitle, &qrID, &qNo, &qrPage,
-			&createdAt, &updatedAt,
+			&history, &createdAt, &updatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -391,7 +414,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 		}
 
 		out = append(out, StudentMistakeView{
-			ID: id, QuestionID: qID, AttemptCount: max(int32(1), attemptCnt),
+			HistoryResultIDs: history, ID: id, QuestionID: qID, AttemptCount: max(int32(1), attemptCnt),
 			Title: title, StemLatex: stem, StudentWrongLatex: wrongLatex,
 			AnalysisLatex: anal, FigureSvg: figSvg, HasFigureImage: hasFigImg, FigureMode: figMode,
 			Parts: withoutFigureKeys(sanitizePartsForStudent(rawParts, showAnswers)), OptionsJson: nonEmptyJSONArray(rawOpts),

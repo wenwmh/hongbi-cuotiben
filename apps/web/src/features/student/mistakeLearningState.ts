@@ -370,24 +370,4 @@ export function parseAssignmentQueueParams(
   return { assignmentId: rawAssignmentId, queueIds };
 }
 
-/**
- * 按 URL queue 顺序匹配本次作业错题队列（同时兼容 questionResultId 与 mistake.id）。
- */
-export function buildAssignmentCorrectionQueue<
-  T extends Pick<StudentMistakeView, 'id' | 'source'>,
->(mistakes: readonly T[], queueIds: readonly string[]): T[] {
-  if (queueIds.length === 0 || mistakes.length === 0) return [];
-  const matched: T[] = [];
-  const addedMistakeIds = new Set<string>();
-
-  for (const qid of queueIds) {
-    const hit =
-      mistakes.find((m) => m.source?.questionResultId === qid) ??
-      mistakes.find((m) => m.id === qid);
-    if (hit && !addedMistakeIds.has(hit.id)) {
-      addedMistakeIds.add(hit.id);
-      matched.push(hit);
-    }
-  }
-  return matched;
-}
+export { buildAssignmentCorrectionQueue } from './mistakeResults';

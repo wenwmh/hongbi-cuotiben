@@ -200,16 +200,11 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem) error {
 func validateGradePartResults(r *rawGradeRow, std *StandardItem) error {
 	partSum, allScored := 0.0, true
 	seenPart := make(map[string]bool)
-	stdPartByID := make(map[string]StandardPartItem)
-	stdPartByNorm := make(map[string]StandardPartItem)
+	var parts []StandardPartItem
 	if std != nil {
-		for _, sp := range std.Parts {
-			if sp.ID != "" {
-				stdPartByID[sp.ID] = sp
-			}
-			stdPartByNorm[NormalizeQuestionNo(sp.PartNo)] = sp
-		}
+		parts = std.Parts
 	}
+	seenIDs := map[string]bool{}
 	for pi, pr := range r.PartResults {
 		pNo := strings.TrimSpace(firstNonEmpty(pr.PartNo, pr.PartNoAlt))
 		if pNo == "" {
@@ -226,33 +221,29 @@ func validateGradePartResults(r *rawGradeRow, std *StandardItem) error {
 		} else if pr.MaxScoreAlt != nil {
 			pMax = *pr.MaxScoreAlt
 		}
-		if pMax < 0 || pMax > MaxScoreLimit || (pr.Score != nil && (*pr.Score < 0 || *pr.Score > pMax || *pr.Score > MaxScoreLimit)) {
-			return fmt.Errorf("第 %s 题小问 %s 得分不在合法范围内", r.QuestionNo, pNo)
-		}
 		rawPSS := pr.StepScores
 		if len(rawPSS) == 0 {
 			rawPSS = pr.StepScoresAlt
 		}
-		if len(rawPSS) > 0 && pr.Score != nil {
-			ps := 0.0
-			for _, st := range rawPSS {
-				ps += st.Score
-			}
-			if math.Abs(ps-*pr.Score) > 0.01 {
-				return fmt.Errorf("第 %s 题小问 %s 过程分合计(%g)与小问得分(%g)不一致", r.QuestionNo, pNo, RoundScore2(ps), *pr.Score)
-			}
-		}
 		pID := strings.TrimSpace(firstNonEmpty(pr.PartID, pr.PartIDAlt))
-		var sp StandardPartItem
-		var hasSP bool
-		if pID != "" {
-			sp, hasSP = stdPartByID[pID]
+		if (pr.PartID != "" && pr.PartIDAlt != "") ||
+			(pr.PartNo != "" && pr.PartNoAlt != "") ||
+			(pr.MaxScore != nil && pr.MaxScoreAlt != nil) ||
+			(pr.StepScores != nil && pr.StepScoresAlt != nil) ||
+			(pID != "" && seenIDs[pID]) {
+			return fmt.Errorf("小问 %s 重复提交评分字段或标识", pNo)
 		}
-		if !hasSP {
-			sp, hasSP = stdPartByNorm[nk]
+		seenIDs[pID] = true
+		sp, hasSP := ResolvePart(parts, pID, pNo)
+		if std != nil && (!hasSP || math.Abs(sp.MaxScore-pMax) > 0.001) {
+			return fmt.Errorf("小问 %s 标识、编号或满分与标准不一致", pNo)
+		}
+		steps := convertRawStepScores(rawPSS)
+		if err := ValidatePartScoring(GradedPartResult{PartNo: pNo, Score: pr.Score, MaxScore: pMax, StepScores: steps}); err != nil {
+			return err
 		}
 		if hasSP && len(sp.Rubric) > 0 && !(pr.Score == nil && pr.Verdict == "review" && len(rawPSS) == 0) {
-			if _, rErrs := MatchStepScoresToRubric(r.QuestionNo+pNo, convertRawStepScores(rawPSS), sp.Rubric); len(rErrs) > 0 {
+			if _, rErrs := MatchStepScoresToRubric(r.QuestionNo+pNo, steps, sp.Rubric); len(rErrs) > 0 {
 				return errors.New(rErrs[0])
 			}
 		}

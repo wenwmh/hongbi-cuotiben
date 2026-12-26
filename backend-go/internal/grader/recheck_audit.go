@@ -115,49 +115,18 @@ func validateRecheckPartResults(rawParts []rawAIPartResult, parentVerdict string
 	if parentScore == nil || parentVerdict == "review" {
 		return nil, errors.New("复核总分为 null（待人工判分）时 part_results 必须留空数组 []")
 	}
-	converted := convertRawPartResults(rawParts)
-	stdByID := make(map[string]StandardPartItem)
-	stdByNorm := make(map[string]StandardPartItem)
-	if std != nil {
-		for _, sp := range std.Parts {
-			if sp.ID != "" {
-				stdByID[sp.ID] = sp
-			}
-			stdByNorm[NormalizeQuestionNo(sp.PartNo)] = sp
-		}
+	if err := validateGradePartResults(&rawGradeRow{PartResults: rawParts, Score: parentScore}, std); err != nil {
+		return nil, err
 	}
-	seen := make(map[string]bool, len(converted))
-	normed := make([]GradedPartResult, 0, len(converted))
-	for i, pr := range converted {
-		if strings.TrimSpace(pr.PartNo) == "" {
-			return nil, fmt.Errorf("复核第 %d 个小问缺少 partNo", i+1)
-		}
-		nk := NormalizeQuestionNo(pr.PartNo)
-		if seen[nk] {
-			return nil, fmt.Errorf("复核小问 %s 重复", pr.PartNo)
-		}
-		seen[nk] = true
-		if std != nil && len(std.Parts) > 0 {
-			var sp StandardPartItem
-			var ok bool
-			if pr.PartID != "" {
-				sp, ok = stdByID[pr.PartID]
-			}
+	normed := convertRawPartResults(rawParts)
+	if std != nil {
+		for i, part := range normed {
+			sp, ok := ResolvePart(std.Parts, part.PartID, part.PartNo)
 			if !ok {
-				sp, ok = stdByNorm[nk]
+				return nil, fmt.Errorf("复核包含未定义的标准小问 %s", part.PartNo)
 			}
-			if !ok {
-				return nil, fmt.Errorf("复核包含未定义的标准小问 %s", pr.PartNo)
-			}
-			if !SameScore(pr.MaxScore, sp.MaxScore) {
-				return nil, fmt.Errorf("复核小问 %s 满分(%g)必须等于标准分值(%g)", sp.PartNo, pr.MaxScore, sp.MaxScore)
-			}
-			if sp.ID != "" {
-				pr.PartID = sp.ID
-			}
-			pr.PartNo = sp.PartNo
+			normed[i].PartID, normed[i].PartNo = sp.ID, sp.PartNo
 		}
-		normed = append(normed, pr)
 	}
 	if std != nil && len(std.Parts) > 0 && len(normed) != len(std.Parts) {
 		return nil, fmt.Errorf("复核小问数量(%d)必须完整覆盖全部 %d 个标准小问", len(normed), len(std.Parts))

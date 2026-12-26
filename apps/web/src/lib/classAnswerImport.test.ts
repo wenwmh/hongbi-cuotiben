@@ -434,3 +434,18 @@ describe('本地 ZIP 与文件夹导入', () => {
     ).rejects.toThrow('校验失败');
   });
 });
+
+it('按来源与完整目录隔离同名扫描件，并检查全部学生祖先', async () => {
+  const roster = ['alice', 'bob'].map((id) => ({ id, username: id }));
+  const read = async (...paths: string[]) => (await readZipArchive(zipFile(paths.map(jpegPath => jpeg(jpegPath))))).files;
+  const pair = await read('作业/alice/扫描件/1.jpg', '作业/bob/扫描件/1.jpg');
+  expect(analyzeClassAnswerImport(pair, roster).groups.map(g => [g.sourceName, g.files.length]))
+    .toEqual([['alice', 1], ['bob', 1]]);
+  expect(analyzeClassAnswerImport(pair, []).groups).toHaveLength(2);
+  const pages = await read('alice/a/1.jpg', 'alice/a/2.jpg', 'alice/b/1.jpg');
+  expect(analyzeClassAnswerImport(pages, roster).groups.map(g => g.files.length)).toEqual([2, 1]);
+  const other = await read('作业/alice/扫描件/1.jpg');
+  expect(analyzeClassAnswerImport([...pair, ...other], roster).groups).toHaveLength(3);
+  const ambiguous = await read('alice/bob/1.jpg');
+  expect(analyzeClassAnswerImport(ambiguous, roster).groups[0].match.kind).toBe('confirm');
+});

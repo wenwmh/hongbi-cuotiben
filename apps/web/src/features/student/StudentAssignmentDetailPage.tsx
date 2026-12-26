@@ -68,6 +68,7 @@ import { UploadProgressBanner } from '@/components/UploadProgressBanner';
 import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import { useToast } from '@/app/providers';
 import { isAssignmentCorrectionComplete } from './mistakeLearningState';
+import { scorecardQueueIds } from './mistakeResults';
 import {
   formatDueBadge,
   formatFileSize,
@@ -321,18 +322,6 @@ export function StudentAssignmentDetailPage() {
     }
 
     const mistakes = mistakesForScorecardQuery.data ?? [];
-    const correctedResultIds = new Set<string>();
-    for (const m of mistakes) {
-      const qrId = m.source?.questionResultId;
-      if (qrId && isAssignmentCorrectionComplete(m)) {
-        correctedResultIds.add(qrId);
-      }
-    }
-
-    const pendingWrongIds = allWrongIds.filter((id) => !correctedResultIds.has(id));
-    const allCorrected = pendingWrongIds.length === 0 && mistakes.length > 0;
-    const queueIds = pendingWrongIds.length > 0 ? pendingWrongIds : allWrongIds;
-
     const previewNos = wrongResults.slice(0, 8).map((r) => r.questionNo);
     const wrongQuestionNosLabel =
       wrongResults.length > 8
@@ -340,9 +329,7 @@ export function StudentAssignmentDetailPage() {
         : `第 ${previewNos.join('、')} 题`;
 
     return {
-      pendingCount: pendingWrongIds.length,
-      allCorrected,
-      queueIds,
+      ...scorecardQueueIds(mistakes, allWrongIds, isAssignmentCorrectionComplete),
       wrongQuestionNosLabel,
     };
   }, [wrongResults, mistakesForScorecardQuery.data]);
