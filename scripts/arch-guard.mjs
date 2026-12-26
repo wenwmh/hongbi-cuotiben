@@ -6,11 +6,11 @@ import { productionFiles } from './source-files.mjs';
 const warmClass = /\bbg-(?:amber|yellow|orange|stone|rose|red)-[\w-]*/g;
 const hex = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})(?![\da-f])/gi;
 const jargon = /独立题池|已入池|未入池|Prompt\s*模板|Token\s*(?:账单|用量|消耗)|模型\s*ID\b|像素分辨率/gi;
-const technicalPages = /\/(?:[Aa]dmin|[Ss]ettings|[Ee]ngine)(?=[A-Z./_-])/;
+const technicalPages = /\/(?:features\/admin\/|Admin[A-Z]|EngineFormModal\.)/;
 const mathFiles = /\/(?:math|latex|katex)\/|\/(?:MathText|MathFormula|KaTeX)\.tsx?$/i;
 const mathContent = /^(?:stem|stemLatex|latex|formula|math|questionText|answerLatex|solutionLatex)$/i;
 const inlineMath = /\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/g;
-const verdictColors = new Set(['#fdf3f2', '#faf4ef', '#a83a2a', '#9a4d18']);
+const verdictColors = new Set(['#fdf3f2', '#faf4ef', '#a83a2a', '#9a4d18', '#1e6b4b', '#eff6f2']);
 
 function cold(color) {
   const rgb = color.length <= 5
@@ -63,41 +63,41 @@ export function inspect(path, source) {
         report(match.index, match[1] + ' 应为不透明冷瓷底色 (R <= G <= B)');
       }
     }
-    if (path !== 'apps/web/src/styles/tokens.css') checkStyles(css, 0);
+    checkStyles(css, 0);
     return errors;
   }
 
   // Inspect JSX and literals, never comments, identifiers or regular expressions.
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
-  function visit(node, background = false) {
+  function visit(node, background = false, skipCopy = false) {
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
       const element = ts.isJsxElement(node) ? node.openingElement : node;
-      if (/^(?:MathText|KaTeX|Formula|MathJax)$/.test(element.tagName.getText(file))) return;
+      skipCopy ||= /^(?:MathText|KaTeX|Formula|MathJax)$/.test(element.tagName.getText(file));
     }
     if (ts.isPropertyAssignment(node) || ts.isJsxAttribute(node) || ts.isVariableDeclaration(node)) {
       const key = node.name.getText(file).replace(/['"]/g, '');
-      if (mathContent.test(key)) return;
+      skipCopy ||= mathContent.test(key);
       background = /^(?:background|backgroundColor|background-color)$/.test(key);
     }
     const jsx = ts.isJsxText(node);
     if (jsx || ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
       const offset = jsx ? node.pos : node.getStart(file) + 1;
-      const text = node.text.replace(inlineMath, mask);
-      if (!jsx) checkStyles(text, offset);
-      if (background) checkBackground(text, offset);
-      if (checkCopy) {
+      if (!jsx) checkStyles(node.text, offset);
+      if (background) checkBackground(node.text, offset);
+      if (checkCopy && !skipCopy) {
+        const text = node.text.replace(inlineMath, mask);
         for (const match of text.matchAll(jargon)) {
           report(offset + match.index, '日常界面请使用教学用语，移除「' + match[0] + '」');
         }
       }
     }
-    ts.forEachChild(node, child => visit(child, background));
+    ts.forEachChild(node, child => visit(child, background, skipCopy));
   }
   visit(file);
   return errors;
 }
 
-if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const errors = [];
   for (const { path, source } of productionFiles('apps/web/src')) {
     errors.push(...inspect(path, source));

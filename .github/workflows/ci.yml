@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # The checked-out merge commit's first parent is available at depth two.
+  BASE_REV: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD' }}
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -101,9 +105,7 @@ jobs:
       - name: Report complexity in changed Go files
         if: github.event_name == 'pull_request'
         working-directory: backend-go
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: golangci-lint run --enable-only=cyclop,funlen --issues-exit-code=0 --new-from-rev="$BASE_SHA" --whole-files ./...
+        run: golangci-lint run --enable-only=cyclop,funlen --issues-exit-code=0 --new-from-rev="$BASE_REV" --whole-files ./...
 
       - name: Check gofmt formatting
         working-directory: backend-go
@@ -220,11 +222,9 @@ jobs:
           bash scripts/__tests__/lint.sh web
 
       - name: Check size ratchet and DESIGN.md rules
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           node --test scripts/__tests__/arch-guard.test.mjs
-          node scripts/size-ratchet.mjs --base "${BASE_SHA:-HEAD}"
+          node scripts/size-ratchet.mjs --base "$BASE_REV"
           node scripts/arch-guard.mjs
 
       - name: Build @hongbi/schema, typecheck, run Vitest, and build @hongbi/web

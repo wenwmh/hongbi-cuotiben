@@ -14,13 +14,14 @@ const css = 'apps/web/src/styles/globals.css';
 const ledger = '.size-ratchet.json';
 
 function fixture(t, baseline = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), 'hongbi-guard-'));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const root = mkdtempSync(join(tmpdir(), 'hongbi-guard-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let cwd = root;
   const env = { ...process.env };
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
   function git(...args) {
-    execFileSync('git', args, { cwd, env });
+    return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   }
   function write(path, value) {
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
@@ -33,9 +34,15 @@ function fixture(t, baseline = {}) {
     return result.stderr;
   }
   git('init', '-q');
+  git('config', 'user.name', 'Guard');
+  git('config', 'user.email', 'guard@example.org');
   write(ledger, JSON.stringify(baseline));
   return {
     git, write, run,
+    shallowCheckout() {
+      git('clone', '-q', '--no-local', '--depth=2', '.', 'checkout');
+      cwd = join(root, 'checkout');
+    },
     read: () => JSON.parse(readFileSync(join(cwd, ledger), 'utf8')),
     size: (...args) => run('size-ratchet', ...args),
   };
@@ -78,6 +85,18 @@ test('canvas tokens enforce all channels independently from legal marking colors
   assert.deepEqual(inspect(css, '/* background: #ffa */ .mark { color: #faf7f0; }'), []);
 });
 
+test('tokens.css checks ordinary backgrounds while allowing verdict declarations and correct colors', () => {
+  const source = [
+    ':root { --verdict-wrong-bg: #FDF3F2; --verdict-review-bg: #FAF4EF; }',
+    '.correct { background-color: #1E6B4B; background: #EFF6F2; }',
+    'body { background: #FAF7F0; }',
+  ].join('\n');
+  const errors = inspect(tokens, source);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /tokens\.css:3: .*#faf7f0/);
+  assert.deepEqual(inspect(page, '<div className="bg-[#1e6b4b]" style={{background: "#eff6f2"}} />'), []);
+});
+
 test('daily user copy includes JSX, attributes, helper strings and template text', () => {
   for (const path of [page, student, 'apps/web/src/features/auth/Login.tsx']) {
     for (const copy of ['独立题池', '已入池', '未入池', 'Prompt 模板', 'Token 账单', '模型 ID', '像素分辨率']) {
@@ -89,13 +108,45 @@ test('daily user copy includes JSX, attributes, helper strings and template text
   assert.equal(inspect(page, 'const label = \x60状态：已入池\x60').length, 1);
 });
 
-test('technical UI exceptions apply only to copy, not colors or similarly named pages', () => {
-  for (const path of ['features/admin/Bills', 'AdminShell', 'settings/Rules', 'SettingsPage', 'EngineFormModal']) {
+test('teacher settings and similarly named engine pages enforce daily copy rules', () => {
+  for (const path of ['features/settings/SettingsPage', 'features/settings/Rules', 'EngineStatus', 'StudentAdminister']) {
+    const file = 'apps/web/src/' + path + '.tsx';
+    const errors = inspect(file, '\n<span>Token 账单</span>');
+    assert.equal(errors.length, 1, file);
+    assert.ok(errors[0].startsWith(file + ':2:'));
+    assert.match(errors[0], /Token 账单/);
+  }
+});
+
+test('technical UI exceptions apply only to copy, not colors', () => {
+  for (const path of ['features/admin/Bills', 'AdminShell', 'components/EngineFormModal']) {
     const errors = inspect('apps/web/src/' + path + '.tsx', '<span className="bg-orange-200">Token 账单</span>');
     assert.equal(errors.length, 1);
     assert.match(errors[0], /bg-orange/);
   }
-  assert.equal(inspect('apps/web/src/StudentAdminister.tsx', '<b>未入池</b>').length, 1);
+});
+
+test('math components and formula fields exempt copy but still check nested styles', () => {
+  const source = [
+    'const formula = <MathText className="bg-amber-50" text="已入池" />;',
+    'const item = { stemLatex: <span style={{backgroundColor: "#FBF9F4"}}>未入池</span> };',
+    '<MathText style={{background: "#FAF7F0"}}>Token 账单</MathText>;',
+  ].join('\n');
+  const errors = inspect(page, source);
+  assert.equal(errors.length, 3);
+  assert.match(errors[0], /:1: .*bg-amber-50/);
+  assert.match(errors[1], /:2: .*#fbf9f4/);
+  assert.match(errors[2], /:3: .*#faf7f0/);
+});
+
+test('ES module imports without a CLI entry point do not run guards', () => {
+  for (const script of ['arch-guard', 'size-ratchet']) {
+    const url = new URL('../' + script + '.mjs', import.meta.url);
+    const output = execFileSync(process.execPath, [
+      '--input-type=module', '--eval', 'await import(' + JSON.stringify(url.href) + ')',
+    ], { encoding: 'utf8' });
+    assert.equal(output, '');
+  }
 });
 
 test('comments, math content and raw problem fields do not suppress adjacent UI', () => {
@@ -166,11 +217,34 @@ test('a PR cannot grant itself a higher or new ceiling by editing the ledger', t
   const { write, git, size } = fixture(t, { [page]: 350 });
   write(page, 'x\n'.repeat(350));
   git('add', '.');
-  git('-c', 'user.name=Guard', '-c', 'user.email=guard@example.org', 'commit', '-qm', 'base');
+  git('commit', '-qm', 'base');
   write(ledger, JSON.stringify({ [page]: 351, [student]: 350 }));
   write(page, 'x\n'.repeat(351));
   write(student, 'x\n'.repeat(350));
   const errors = size(1, '--base', 'HEAD');
   assert.match(errors, /351 lines > 350/);
   assert.match(errors, /350 lines > 300/);
+});
+
+test('depth-two checkout compares against the merge first parent after the base advances', t => {
+  const { git, write, shallowCheckout, size } = fixture(t, { [page]: 350 });
+  write(page, 'x\n'.repeat(350));
+  git('add', '.');
+  git('commit', '-qm', 'original base');
+  const stale = git('rev-parse', 'HEAD');
+  git('branch', 'topic');
+  write(page, 'x\n'.repeat(349));
+  git('commit', '-qam', 'base shrinks');
+  const current = git('rev-parse', 'HEAD');
+  git('switch', '-q', 'topic');
+  git('commit', '--allow-empty', '-qm', 'topic change');
+  git('switch', '-q', '-');
+  git('merge', '--no-ff', '-qm', 'synthetic PR merge', 'topic');
+  shallowCheckout();
+  assert.equal(git('rev-parse', 'HEAD^1'), current);
+  assert.equal(git('rev-list', 'HEAD').includes(stale), false);
+  size(0, '--base', 'HEAD');
+  size(0, '--base', 'HEAD^1');
+  write(page, 'x\n'.repeat(350));
+  assert.match(size(1, '--base', 'HEAD^1'), /350 lines > 349/);
 });
