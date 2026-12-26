@@ -25,6 +25,8 @@ type Card struct {
 }
 
 type Workspace struct {
+	Delivery     string          `json:"delivery_mode"`
+	Students     json.RawMessage `json:"available_students,omitempty"`
 	Revision     int64           `json:"input_revision"`
 	Collection   string          `json:"collection_state"`
 	Report       string          `json:"report_state"`
@@ -59,7 +61,12 @@ func (s *Service) Workspace(ctx context.Context, actor Actor, id string) (Worksp
 		if err := c.root(id, false); err != nil {
 			return err
 		}
-		w = Workspace{Revision: c.a.InputRevision, Collection: c.a.CollectionState, Report: c.a.ReportState, Show: c.a.ShowAnswers}
+		w = Workspace{Delivery: c.a.DeliveryMode, Revision: c.a.InputRevision, Collection: c.a.CollectionState, Report: c.a.ReportState, Show: c.a.ShowAnswers}
+		if c.a.ClassID != nil && c.a.DeliveryMode == "teacher_upload" && c.collecting() {
+			if err := c.row(availableStudents, c.Tenant, c.a.ClassID, id).Scan(&w.Students); err != nil {
+				return err
+			}
+		}
 		if err := c.row(rosterSQL, c.Tenant, id).Scan(&w.Participants); err != nil {
 			return err
 		}
@@ -117,3 +124,11 @@ func (s *Service) Evidence(ctx context.Context, actor Actor, id, pageID string) 
 	}
 	return data, nil
 }
+
+const availableStudents = `SELECT coalesce(jsonb_agg(jsonb_build_object('id',u.user_id,'name',u.display_name)
+ ORDER BY u.display_name,u.user_id),'[]')
+ FROM memberships m JOIN users u USING(tenant_id,user_id)
+ WHERE m.tenant_id=$1 AND m.class_id=$2 AND m.role='student' AND u.role='student' AND u.disabled_at IS NULL
+ AND m.valid_from<=statement_timestamp() AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())
+ AND NOT EXISTS(SELECT FROM assessment_participants p WHERE p.tenant_id=$1 AND p.assessment_id=$3
+ AND p.student_id=u.user_id AND p.retired_at IS NULL)`

@@ -105,9 +105,8 @@ export function CommandPalette() {
               )}
               <Command.Group heading="教师工作台" className="px-1 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
                 {[
-                  { label: '作业与阅卷 · 整卷直批与批次管理', to: '/batches', icon: ClipboardCheck },
-                  { label: '题库 · 找题与组卷', to: '/papers', icon: FileCode2 },
-                  { label: '试卷 · 上传、编辑与查重', to: '/papers?tab=papers', icon: FileCode2 },
+                  { label: '作业与阅卷', to: '/assessments', icon: ClipboardCheck },
+                  { label: '题库 · 找题与组卷', to: '/library', icon: FileCode2 },
                   { label: '班级高频错题 · 查看共性失分与练习', to: '/mistakes', icon: BookmarkCheck },
                   { label: '班级 · 花名册与班级码', to: '/classes', icon: Users },
                   { label: '教学偏好 · 批改要求、读图复核与试卷提取', to: '/settings', icon: SlidersHorizontal },
@@ -152,12 +151,8 @@ export function ShortcutsHelpDialog() {
   const rows = [
     { keys: 'Ctrl / ⌘ + K', desc: '打开全局命令面板' },
     { keys: '?', desc: '打开快捷键速查表' },
-    { keys: 'Alt + ↑ / ↓', desc: '批改台：切换上一题 / 下一题并联动原卷页码' },
-    { keys: 'C', desc: '批改台：当前题一键判满分（支持 6 秒撤销）' },
-    { keys: 'W', desc: '批改台：当前题一键判 0 分（支持 6 秒撤销）' },
-    { keys: 'Ctrl / ⌘ + Z', desc: '批改台：撤销最近一次改判（输入框内保留原生撤销）' },
-    { keys: '[ / ]', desc: '批改台：切换同批次上一份 / 下一份答卷' },
-    { keys: 'Ctrl / ⌘ + V', desc: '上传区 / 弹窗：直接粘贴剪贴板截图作为试卷页' },
+    { keys: '1 – 4', desc: '选择当前裁决卡上的对应选项' },
+    { keys: 'Esc', desc: '收起裁决卡详情' },
   ];
   return (
     <DialogPrimitive.Root open={shortcutsHelpOpen} onOpenChange={setShortcutsHelpOpen}>

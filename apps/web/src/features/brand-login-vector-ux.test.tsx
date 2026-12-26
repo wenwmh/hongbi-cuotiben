@@ -1,14 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, RouterProvider } from 'react-router-dom';
+import { RouterProvider } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { DEFAULT_BRAND_CONFIG, type PaperDetail, type User } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
 import { ApiError } from '@/lib/api';
 import { SegmentedControl } from '@/components/ui/segmented-control';
-import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
 
 const mockApi = vi.hoisted(() => ({
   brand: vi.fn(),
@@ -396,35 +395,6 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     const studentView = renderRouterAt('/student/assignments');
     expect((await screen.findAllByText('知行学社')).length).toBeGreaterThan(0);
     studentView.unmount();
-  });
-
-  it('PaperEditorPage 顶栏移除独立「建立向量索引」按钮，收纳进「导出 / 更多」菜单并可触发重建检索索引', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <MemoryRouter initialEntries={['/papers/paper-1']}>
-        <AppProviders client={client}>
-          <Routes>
-            <Route path="/papers/:paperId" element={<PaperEditorPage />} />
-          </Routes>
-        </AppProviders>
-      </MemoryRouter>,
-    );
-
-    expect(await screen.findByText('九年级数学阶段测')).toBeInTheDocument();
-    // 顶栏不再有独立的「建立向量索引」主按钮
-    expect(screen.queryByRole('button', { name: /建立向量索引/ })).toBeNull();
-
-    // 打开「导出 / 更多」下拉菜单，找到「重建检索索引」与静默索引说明
-    const moreBtn = screen.getByRole('button', { name: /导出 \/ 更多/ });
-    fireEvent.keyDown(moreBtn, { key: 'Enter' });
-
-    const rebuildItem = await screen.findByRole('menuitem', { name: /重建检索索引/ });
-    expect(rebuildItem).toHaveTextContent('系统已自动建立检索索引，题库变更后可按需手动刷新');
-    fireEvent.click(rebuildItem);
-
-    await waitFor(() => {
-      expect(mockApi.indexPaper).toHaveBeenCalledWith('paper-1', true);
-    });
   });
 
   it('管理员端 AdminEnginesPage 提供分组「模力方舟」预设（不硬塞过时模型 ID），教师端教学偏好不再暴露引擎接入', async () => {

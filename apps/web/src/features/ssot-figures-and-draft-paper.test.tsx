@@ -1,15 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, } from 'react-router-dom';
 import type { BatchDetail, Paper, PaperDetail, SubmissionDetail, User } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { QuestionFigure } from '@/components/QuestionFigure';
-import { PromotePaperModal } from '@/features/batches/PromotePaperModal';
-import { BatchLayout } from '@/features/batches/BatchLayout';
-import { SubmissionGradePage } from '@/features/batches/SubmissionGradePage';
-import { PapersPage } from '@/features/papers/PapersPage';
-import { PaperEditorPage } from '@/features/papers/PaperEditorPage';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
@@ -269,109 +264,5 @@ describe('一期收口：QuestionFigure + 纯答题卡横幅 + 沉淀进题库�
       </MemoryRouter>,
     );
     expect(document.querySelector('[data-slot="question-figure"]')).toHaveAttribute('data-figure-kind', 'svg');
-  });
-
-  it('SubmissionGradePage：检测到纯答题卡时显示防呆横幅并一键打开关联题库试卷弹窗', async () => {
-    wrap(
-      <Routes>
-        <Route path="/batches/:batchId" element={<BatchLayout />}>
-          <Route path="submissions/:submissionId" element={<SubmissionGradePage />} />
-        </Route>
-      </Routes>,
-      ['/batches/b-ans/submissions/s-ans'],
-    );
-
-    const banner = await screen.findByRole('alert');
-    expect(banner).toHaveTextContent('检测到纯答题卡');
-    expect(banner).toHaveTextContent('缺少原题题干与图形条件');
-
-    fireEvent.click(screen.getByRole('button', { name: /关联题库试卷/ }));
-    const trigger = await screen.findByRole('combobox', { name: '选择目标试卷' });
-    fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole('option', { name: '高二期中正式试卷' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认关联试卷' }));
-
-    await waitFor(() => {
-      expect(mockApi.linkBatchPaper).toHaveBeenCalledWith('b-ans', 'p-lib-1');
-    });
-  });
-
-  it('PromotePaperModal：默认选中高保真结构化提取入库，支持切换快速存为待入库草稿卷', async () => {
-    const onOpenChange = vi.fn();
-    wrap(
-      <PromotePaperModal
-        open={true}
-        onOpenChange={onOpenChange}
-        batchId="b-ans"
-        batchTitle="高二数学测验"
-        submissionId="s-ans"
-        questionCountHint={5}
-      />,
-    );
-
-    const extractOption = screen.getByRole('radio', { name: /高保真结构化提取入库/ });
-    expect(extractOption).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByText(/补传空白原卷/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: '开始高保真提取入库' }));
-    await waitFor(() => {
-      expect(mockApi.promoteBatchPaper).toHaveBeenCalledWith('b-ans', {
-        submissionId: 's-ans',
-        title: '高二数学测验 · 标准试卷',
-        subject: '',
-        extractWithAi: true,
-        sourceKind: 'library',
-      });
-    });
-
-    // 切换为快速草稿卷模式
-    mockApi.promoteBatchPaper.mockClear();
-    fireEvent.click(screen.getByRole('radio', { name: /快速存为待入库草稿卷/ }));
-    fireEvent.click(screen.getByRole('button', { name: '存为待入库草稿卷' }));
-    await waitFor(() => {
-      expect(mockApi.promoteBatchPaper).toHaveBeenCalledWith('b-ans', {
-        submissionId: 's-ans',
-        title: '高二数学测验 · 标准试卷',
-        subject: '',
-        extractWithAi: false,
-        sourceKind: 'draft',
-      });
-    });
-  });
-
-  it('PapersPage 与 PaperEditorPage：草稿卷分组筛选、琥珀徽标与一键转为正式卷', async () => {
-    wrap(<PapersPage />, ['/papers?tab=papers']);
-
-    expect(await screen.findByText('高二数学周测 · 草稿卷')).toBeInTheDocument();
-    expect(screen.getByText('高二期中正式试卷')).toBeInTheDocument();
-    expect(screen.getByText('草稿卷')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '草稿卷 (1)' })).toBeInTheDocument();
-
-    // 筛选仅看待入库草稿
-    fireEvent.click(screen.getByRole('button', { name: '草稿卷 (1)' }));
-    expect(screen.queryByText('高二期中正式试卷')).not.toBeInTheDocument();
-    expect(screen.getByText('高二数学周测 · 草稿卷')).toBeInTheDocument();
-
-    // 一键转为正式卷
-    fireEvent.click(screen.getByRole('button', { name: /转为正式卷/ }));
-    await waitFor(() => {
-      expect(mockApi.updatePaper).toHaveBeenCalledWith('p-draft-1', { sourceKind: 'library' });
-    });
-
-    cleanup();
-
-    // PaperEditorPage 顶部展示草稿横幅 + 一键转为正式卷
-    wrap(
-      <Routes>
-        <Route path="/papers/:paperId" element={<PaperEditorPage />} />
-      </Routes>,
-      ['/papers/p-draft-1'],
-    );
-
-    expect(await screen.findByText('草稿试卷')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /转为正式卷/ }));
-    await waitFor(() => {
-      expect(mockApi.updatePaper).toHaveBeenCalledWith('p-draft-1', { sourceKind: 'library' });
-    });
   });
 });

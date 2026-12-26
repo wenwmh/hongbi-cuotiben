@@ -1,4 +1,5 @@
 import { paperLabel, paperOrder } from '../api/paperOrder';
+import { AnswerCollection } from './AnswerCollection';
 import { useState } from 'react';
 import { Eye, EyeOff, Send, Undo2 } from 'lucide-react';
 import type { Participant, Workspace } from '../api/assessment';
@@ -56,6 +57,8 @@ export function ReturnsPanel({ data, change, busy }: Props) {
   const [selected, setSelected] = useState('');
   const people = data.participants;
   const person = people.find(p => p.participant_id === selected) ?? people[0];
+  const collecting = data.delivery_mode === 'teacher_upload' &&
+    (data.collection_state === 'open' || data.collection_state === 'reopened');
   const released = people.filter(p => p.return_no).length;
   const ready = person?.student_id && person.attempt_id && person.state === 'graded' &&
     data.collection_state === 'sealed';
@@ -78,7 +81,9 @@ export function ReturnsPanel({ data, change, busy }: Props) {
           {data.show_answers ? '全班答案已公开' : '全班答案已隐藏'}
         </button>
       </header>
-      {!person ? <p className="vn-empty">暂无学生</p> : (
+      {collecting && <AnswerCollection data={data} change={change} busy={busy} />}
+      {!person && !collecting && <p className="vn-empty">暂无学生</p>}
+      {person && (
         <div className="vn-releases">
           <section>
             <h2>已返还 {released} / {people.length}</h2>
@@ -91,10 +96,10 @@ export function ReturnsPanel({ data, change, busy }: Props) {
                 </option>
               ))}
             </select>
-            <button type="button" className="vn-primary" disabled={busy || (!person.return_no && !ready)} onClick={publish}>
+            {!collecting && <button type="button" className="vn-primary" disabled={busy || (!person.return_no && !ready)} onClick={publish}>
               {person.return_no ? <Undo2 size={16} /> : <Send size={16} />}
               {person.return_no ? '撤回返还' : `返还给${person.label || '该生'}`}
-            </button>
+            </button>}
           </section>
           <ResultPreview person={person} data={data} />
         </div>

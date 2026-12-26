@@ -281,7 +281,9 @@
 }
 
 .vn-student-shell {
-  min-height: 100vh;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
   background: var(--bg-canvas);
   color: var(--ink-primary);
   display: flex;
@@ -349,9 +351,21 @@
 @media (max-width: 860px) {
   .vn-library-grid,
   .vn-drill-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .vn-page-body {
     padding: 12px;
+  }
+}
+
+@media (max-width: 760px) {
+  .vn-workspace:not(.teacher-assessment) > .vn-toolbar {
+    display: flex;
+    justify-content: space-between;
+    height: auto;
+    flex-wrap: wrap;
+  }
+  .vn-workspace > .vn-toolbar nav:has([aria-current]) {
+    flex-wrap: wrap;
   }
 }

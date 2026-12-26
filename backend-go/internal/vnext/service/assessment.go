@@ -22,6 +22,8 @@ type Item struct {
 }
 
 type Assessment struct {
+	Title    string  `json:"title"`
+	ClassID  string  `json:"class_id"`
 	ID       string  `json:"id"`
 	Scope    string  `json:"scope_id"`
 	Term     string  `json:"term_id"`
@@ -34,7 +36,7 @@ type Assessment struct {
 }
 
 func (s *Service) CreateAssessment(ctx context.Context, actor Actor, in Assessment) (Receipt, error) {
-	if in.ID == "" || in.Category == "drill" || (in.Binding == "free") != (in.Paper == nil) {
+	if in.Binding != "" && (in.ID == "" || in.Category == "drill" || (in.Binding == "free") != (in.Paper == nil)) {
 		return Receipt{}, ErrInvalid
 	}
 	return s.run(ctx, actor, func(c *command) error { return c.createAssessment(in) })
@@ -43,6 +45,15 @@ func (s *Service) CreateAssessment(ctx context.Context, actor Actor, in Assessme
 func (c *command) createAssessment(in Assessment) error {
 	if err := c.teacher(); err != nil {
 		return err
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Binding == "" {
+		if err := c.quickStart(&in); err != nil {
+			return err
+		}
+	}
+	if in.Title == "" {
+		in.Title = "未命名测评"
 	}
 	kind, err := c.scope(in.Scope)
 	if err != nil {
@@ -64,6 +75,9 @@ func (c *command) createAssessment(in Assessment) error {
 		AuthorizationScopeID: in.Scope, ScopeKind: kind, ClassID: class, TermID: in.Term, Category: in.Category,
 		DeliveryMode: in.Delivery, BindingMode: in.Binding, PaperRevisionID: in.Paper, ScoringMode: in.Mode})
 	if err != nil {
+		return err
+	}
+	if err = c.exec("INSERT INTO assessment_details(tenant_id,assessment_id,title) VALUES($1,$2,$3)", c.Tenant, in.ID, in.Title); err != nil {
 		return err
 	}
 	if err = c.freezeItems(in); err != nil {

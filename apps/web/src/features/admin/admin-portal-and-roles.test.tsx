@@ -278,7 +278,7 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     setViewportWidth(1440);
   });
 
-  it('三角色登录后默认分流与跨端 next 防护（admin→/admin/overview, teacher→/batches, student→/student/assignments）', async () => {
+  it('三角色登录后默认分流与跨端 next 防护（admin→/admin/overview, teacher→/assessments, student→/student/assignments）', async () => {
     // 1. 管理员登录：默认落点 /admin/overview
     mockApi.me.mockRejectedValueOnce(new ApiError(401, '请登录'));
     mockApi.login.mockResolvedValueOnce(adminUser);
@@ -305,7 +305,7 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     });
     adminNextStudent.unmount();
 
-    // 3. 教师登录携带 ?next=/admin/users 自动拦截并回落 /batches
+    // 3. 教师登录携带 ?next=/admin/users 自动拦截并回落 /assessments
     mockApi.me.mockRejectedValueOnce(new ApiError(401, '请登录'));
     mockApi.login.mockResolvedValueOnce(teacherUser);
     const teacherLogin = renderAt('/login?next=%2Fadmin%2Fusers');
@@ -313,7 +313,7 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'teacher-pass-1234' } });
     fireEvent.click(screen.getByRole('button', { name: '登录' }));
     await waitFor(() => {
-      expect(teacherLogin.router.state.location.pathname).toBe('/batches');
+      expect(teacherLogin.router.state.location.pathname).toBe('/assessments');
     });
     teacherLogin.unmount();
 
@@ -331,11 +331,11 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
   });
 
   it('三角色路由双向隔离 + 管理员按需切入教师工作台并返回管理后台', async () => {
-    // 1. 教师访问 /admin/overview 和 /admin/engines 回落 /batches
+    // 1. 教师访问 /admin/overview 和 /admin/engines 回落 /assessments
     mockApi.me.mockResolvedValue(teacherUser);
     const teacherBlocked = renderAt('/admin/overview');
     await waitFor(() => {
-      expect(teacherBlocked.router.state.location.pathname).toBe('/batches');
+      expect(teacherBlocked.router.state.location.pathname).toBe('/assessments');
     });
     // 教师端只剩 3 个一级栏目；教学偏好收纳进账号下拉菜单
     expect(await screen.findByRole('navigation', { name: '教师端主导航' })).toBeInTheDocument();
@@ -369,7 +369,7 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     });
     guestRedirect.unmount();
 
-    // 4. 管理员访问根路径 / 落到 /admin/overview；可点击「进入教学视图」进入 /batches 再切回管理后台
+    // 4. 管理员访问根路径 / 落到 /admin/overview；可点击「进入教学视图」进入 /assessments 再切回管理后台
     mockApi.me.mockResolvedValue(adminUser);
     const adminFlow = renderAt('/');
     await waitFor(() => {
@@ -379,7 +379,7 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
 
     fireEvent.click(screen.getByRole('button', { name: '进入教学视图' }));
     await waitFor(() => {
-      expect(adminFlow.router.state.location.pathname).toBe('/batches');
+      expect(adminFlow.router.state.location.pathname).toBe('/assessments');
     });
     expect(await screen.findByRole('button', { name: '管理后台' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '用户与配额' })).toBeNull();

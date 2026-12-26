@@ -4,7 +4,7 @@ import { safeRedirectTarget } from './api';
 export function defaultHomeForRole(role: User['role']): string {
   if (role === 'admin') return '/admin/overview';
   if (role === 'student') return '/student/assignments';
-  return '/batches';
+  return '/assessments';
 }
 
 export function sanitizeClassCode(raw: string | null | undefined): string {
@@ -46,7 +46,7 @@ export function extractJoinCodeFromNext(rawNext: string | null | undefined): str
 /**
  * 严格三角色登录后分流：
  * - admin：默认 /admin/overview；放行 /admin/* 及显式深链，拦截 /student/* 与根路径 /
- * - teacher：默认 /batches；自动拦截 /admin/*、/student/* 与根路径 /
+ * - teacher：默认 /assessments；自动拦截 /admin/*、/student/* 与根路径 /
  * - student：严格锁在 /student/* 与安全的 /join（含合法 code query），默认 /student/assignments
  */
 export function resolvePostAuthPath(role: User['role'], rawNext: string | null | undefined): string {
@@ -67,6 +67,6 @@ export function resolvePostAuthPath(role: User['role'], rawNext: string | null |
     return safeJoinPath ?? candidate;
   }
   // teacher
-  if (isRoot || isStudentPath || isAdminPath) return '/batches';
+  if (isRoot || isStudentPath || isAdminPath) return '/assessments';
   return safeJoinPath ?? candidate;
 }

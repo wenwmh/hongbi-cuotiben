@@ -1,12 +1,9 @@
-import { createElement } from 'react';
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+
+import { describe, expect, it, vi, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppErrorBoundary } from '@/components/AppErrorBoundary';
 import { QuestionFigure } from '@/components/QuestionFigure';
-import { FileThumbStrip } from '@/components/FileThumbStrip';
-import { StudentUploadThumbList, getStudentAssignmentStateMeta } from '@/features/student/studentUi';
-import { QuickCommentChips, getQuickCommentStorageKey } from '@/features/batches/QuickCommentChips';
+import { getStudentAssignmentStateMeta } from '@/features/student/studentUi';
 import { AppProviders, createAppQueryClient } from '@/app/providers';
 import {
   api,
@@ -31,7 +28,6 @@ import {
   getSubmissionStatusMeta,
   getVerdictMeta,
 } from '@/lib/format';
-import { SSE_WATCHDOG_MS, useBatchEvents, usePaperEvents } from '@/lib/sse';
 
 describe('PR-4 #1: AppErrorBoundary 与 状态字典安全 fallback', () => {
   it('捕获渲染异常并展示中文兜底卡片、支持复制错误摘要与重载/回首页回调', async () => {
@@ -257,107 +253,6 @@ describe('PR-4 #3: 微信内置浏览器下载引导、RFC 5987 中文文件名�
   });
 });
 
-describe('PR-4 #4: SSE 35s 心跳看门狗与 visibilitychange / online 恢复同步', () => {
-  const originalES = globalThis.EventSource;
-  let instances: MockEventSource[] = [];
-
-  class MockEventSource {
-    url: string;
-    closed = false;
-    listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
-    onerror: (() => void) | null = null;
-    constructor(url: string) {
-      this.url = url;
-      instances.push(this);
-    }
-    addEventListener(type: string, cb: (ev: MessageEvent) => void) {
-      const list = this.listeners.get(type) ?? [];
-      list.push(cb);
-      this.listeners.set(type, list);
-    }
-    emit(type: string, data: unknown = {}) {
-      for (const cb of this.listeners.get(type) ?? []) {
-        cb({ data: JSON.stringify(data) } as MessageEvent);
-      }
-    }
-    close() {
-      this.closed = true;
-    }
-  }
-
-  beforeEach(() => {
-    instances = [];
-    vi.useFakeTimers();
-    (globalThis as unknown as { EventSource: unknown }).EventSource = MockEventSource;
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    (globalThis as unknown as { EventSource: unknown }).EventSource = originalES;
-  });
-
-  it('heartbeat 事件持续刷新 35s 看门狗；静默超时主动关闭并重连；visibilitychange 与 online 立即重连并同步快照', () => {
-    const qc = new QueryClient();
-    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
-
-    function Harness() {
-      useBatchEvents('b-wd');
-      usePaperEvents('p-wd');
-      return null;
-    }
-
-    const { unmount } = render(
-      createElement(QueryClientProvider, { client: qc }, createElement(Harness)),
-    );
-    expect(instances).toHaveLength(2);
-    const batchEs = instances[0];
-    const paperEs = instances[1];
-
-    // 20s 收到 heartbeat 刷新看门狗 -> 再过 20s（总 40s > 35s）仍未断线
-    act(() => {
-      vi.advanceTimersByTime(20_000);
-      batchEs.emit('heartbeat', {});
-      paperEs.emit('heartbeat', {});
-      vi.advanceTimersByTime(20_000);
-    });
-    expect(batchEs.closed).toBe(false);
-    expect(paperEs.closed).toBe(false);
-
-    // 继续静默超过 35s -> 看门狗触发关闭并经 1s 退避重连
-    act(() => {
-      vi.advanceTimersByTime(SSE_WATCHDOG_MS);
-    });
-    expect(batchEs.closed).toBe(true);
-    expect(paperEs.closed).toBe(true);
-
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(instances.length).toBe(4);
-
-    // 锁屏切回前台（visibilitychange -> visible）立即重连并刷新查询
-    invalidateSpy.mockClear();
-    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
-    act(() => {
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
-    expect(instances.length).toBe(6);
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['batch', 'b-wd'] });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['paper', 'p-wd'] });
-
-    // 网络恢复（online）同样立即重连并刷新
-    invalidateSpy.mockClear();
-    act(() => {
-      window.dispatchEvent(new Event('online'));
-    });
-    expect(instances.length).toBe(8);
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['batch', 'b-wd'] });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['paper', 'p-wd'] });
-
-    unmount();
-  });
-});
-
 describe('PR-4 #5: 全链路图片压缩、空 MIME/魔数识别、文件名截断与 HEIC 缩略图回退', () => {
   it('MIME 归一化、文件头魔数兜底识别与超长/空文件名安全截断', async () => {
     expect(resolveAllowedMime({ name: 'a', type: 'image/jpg' })).toBe('image/jpeg');
@@ -508,39 +403,6 @@ describe('PR-4 #5: 全链路图片压缩、空 MIME/魔数识别、文件名截�
       globalThis.Image = origImage;
     }
   });
-
-  it('StudentUploadThumbList 与 FileThumbStrip 对 HEIC 及图片解码失败优雅回退为文件卡片占位', () => {
-    const origCreateObjectURL = URL.createObjectURL;
-    const origRevokeObjectURL = URL.revokeObjectURL;
-    URL.createObjectURL = vi.fn(() => 'blob:preview');
-    URL.revokeObjectURL = vi.fn();
-
-    try {
-      const heic = new File(['heic-bytes'], 'iphone.heic', { type: 'image/heic' });
-      const brokenJpg = new File(['broken'], 'broken.jpg', { type: 'image/jpeg' });
-
-      const { unmount } = render(
-        <StudentUploadThumbList files={[heic, brokenJpg]} onMove={vi.fn()} onRemove={vi.fn()} />,
-      );
-      expect(screen.getByText('HEIC 照片')).toBeInTheDocument();
-      const img = screen.getByAltText('第 2 页：broken.jpg');
-      fireEvent.error(img);
-      expect(screen.getByText('图片文件')).toBeInTheDocument();
-      unmount();
-
-      render(
-        <AppProviders>
-          <FileThumbStrip files={[heic, brokenJpg]} onMove={vi.fn()} />
-        </AppProviders>,
-      );
-      expect(screen.getByText('HEIC 照片')).toBeInTheDocument();
-      fireEvent.error(screen.getByAltText('第 2 页'));
-      expect(screen.getByText('图片文件')).toBeInTheDocument();
-    } finally {
-      URL.createObjectURL = origCreateObjectURL;
-      URL.revokeObjectURL = origRevokeObjectURL;
-    }
-  });
 });
 
 describe('PR-4 #6: QuestionFigure 失败占位重试与 QuickCommentChips 账号隔离', () => {
@@ -557,35 +419,5 @@ describe('PR-4 #6: QuestionFigure 失败占位重试与 QuickCommentChips 账号
 
     const retriedImg = screen.getByAltText('图 1') as HTMLImageElement;
     expect(retriedImg.getAttribute('src')).toBe('/api/papers/p1/questions/q1/figure?_retry=1');
-  });
-
-  it('QuickCommentChips 按当前登录用户 ID 隔离 localStorage，避免公用电脑串评语', () => {
-    window.localStorage.clear();
-    expect(getQuickCommentStorageKey('teacher-a')).not.toBe(getQuickCommentStorageKey('teacher-b'));
-
-    const qc = new QueryClient();
-    qc.setQueryData(['me'], { id: 'teacher-a', username: 'alice' });
-
-    const { rerender } = render(
-      <QueryClientProvider client={qc}>
-        <QuickCommentChips onPick={vi.fn()} />
-      </QueryClientProvider>,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: /自定义/ }));
-    fireEvent.change(screen.getByLabelText('自定义常用评语'), {
-      target: { value: 'A老师专属评语' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '添加' }));
-    expect(screen.getByText('+ A老师专属评语')).toBeInTheDocument();
-
-    // 切换到另一位教师账号 B，不应看到 A 的自定义评语
-    qc.setQueryData(['me'], { id: 'teacher-b', username: 'bob' });
-    rerender(
-      <QueryClientProvider client={qc}>
-        <QuickCommentChips userId="teacher-b" onPick={vi.fn()} />
-      </QueryClientProvider>,
-    );
-    expect(screen.queryByText('+ A老师专属评语')).toBeNull();
   });
 });

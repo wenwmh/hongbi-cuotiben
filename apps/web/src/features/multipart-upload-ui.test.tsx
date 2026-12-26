@@ -1,15 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import { AppProviders } from '@/app/providers';
-import { PapersPage } from '@/features/papers/PapersPage';
-import { PromotePaperModal } from '@/features/batches/PromotePaperModal';
-import { BatchDetailPage } from '@/features/batches/BatchDetailPage';
 import { StudentAssignmentDetailPage } from '@/features/student/StudentAssignmentDetailPage';
 import { UploadProgressBanner } from '@/components/UploadProgressBanner';
 import { MAX_PDF_SINGLE_FILE_BYTES, UPLOAD_LIMIT_HINT } from '@/lib/files';
-import { bumpSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
@@ -27,9 +23,6 @@ const mockApi = vi.hoisted(() => ({
   sortPages: vi.fn(),
 }));
 
-const mockBatchReviewApi = vi.hoisted(() => ({
-  getBatchReview: vi.fn(),
-}));
 
 const mockAssignmentsApi = vi.hoisted(() => ({
   listAssignments: vi.fn(),
@@ -50,10 +43,6 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return { ...actual, api: { ...actual.api, ...mockApi } };
 });
 
-vi.mock('@/lib/batchReviewApi', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/batchReviewApi')>();
-  return { ...actual, batchReviewApi: { ...actual.batchReviewApi, ...mockBatchReviewApi } };
-});
 
 vi.mock('@/lib/assignmentsApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/assignmentsApi')>();
@@ -85,56 +74,6 @@ describe('50 MB PDF UI pre-check, hints, and upload progress with cancel', () =>
     mockApi.listPapers.mockResolvedValue([]);
     mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.listPoolQuestions.mockResolvedValue({ items: [], total: 0 });
-  });
-
-  it('PapersPage 展示 50 MB PDF 上限提示、选文件即时预检拦截 >50 MB PDF 并支持进度条与取消', async () => {
-    let capturedOptions: { onProgress?: (pct: number) => void; signal?: AbortSignal } | undefined;
-    mockApi.createPaper.mockImplementation((_body, opts) => {
-      capturedOptions = opts;
-      return new Promise((_resolve, reject) => {
-        opts?.signal?.addEventListener('abort', () => reject(new Error('上传已取消')));
-      });
-    });
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <MemoryRouter initialEntries={['/papers?tab=papers']}>
-        <AppProviders client={qc}>
-          <PapersPage />
-        </AppProviders>
-      </MemoryRouter>,
-    );
-
-    fireEvent.click(await screen.findByRole('button', { name: '提取新试卷' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(UPLOAD_LIMIT_HINT)).toBeInTheDocument();
-
-    const inputs = dialog.querySelectorAll('input[type="file"]');
-    const sourceInput = inputs[0] as HTMLInputElement;
-
-    // 1. >50 MiB PDF immediately shows Chinese 50 MB error on pick
-    fireEvent.change(sourceInput, {
-      target: { files: [fakePdf(MAX_PDF_SINGLE_FILE_BYTES + 1, 'too-big.pdf')] },
-    });
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('50 MB');
-
-    // 2. Exact 50 MiB PDF passes pre-check, shows upload progress bar, and supports Cancel
-    fireEvent.change(within(dialog).getByPlaceholderText(/2026 春八年级下/), {
-      target: { value: '50MB大试卷' },
-    });
-    fireEvent.change(sourceInput, {
-      target: { files: [fakePdf(MAX_PDF_SINGLE_FILE_BYTES, 'exact-50m.pdf')] },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: /上传并开始提取/ }));
-
-    await waitFor(() => expect(mockApi.createPaper).toHaveBeenCalledTimes(1));
-    capturedOptions?.onProgress?.(65);
-    const bar = await within(dialog).findByRole('progressbar', { name: '试卷上传进度' });
-    expect(bar).toHaveAttribute('aria-valuenow', '65');
-
-    fireEvent.click(within(dialog).getByRole('button', { name: '取消上传' }));
-    expect(capturedOptions?.signal?.aborted).toBe(true);
-    expect(await within(dialog).findByText('上传已取消')).toBeInTheDocument();
   });
 
   it('StudentAssignmentDetailPage 展示 50 MB PDF 上限、允许 50 MiB PDF、拦截 >50 MiB PDF 并支持上传取消', async () => {
@@ -218,162 +157,5 @@ describe('50 MB PDF UI pre-check, hints, and upload progress with cancel', () =>
     expect(screen.getByRole('status')).toHaveTextContent('文件已发送，正在保存');
     expect(screen.getByText('文件已发送，正在保存…')).toBeInTheDocument();
     expect(screen.queryByText(/正在上传 100%/)).toBeNull();
-  });
-
-  it('PromotePaperModal 上传期间锁定模式切换、输入框与文件区，进度条常驻底栏且不渲染双重取消按钮', async () => {
-    let capturedOpts: { onProgress?: (pct: number) => void; signal?: AbortSignal } | undefined;
-    mockApi.promoteBatchPaper.mockImplementation((_batchId, _body, opts) => {
-      capturedOpts = opts;
-      return new Promise((_resolve, reject) => {
-        opts?.signal?.addEventListener('abort', () => reject(new Error('上传已取消')));
-      });
-    });
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <MemoryRouter>
-        <AppProviders client={qc}>
-          <PromotePaperModal
-            open
-            onOpenChange={() => {}}
-            batchId="b-1"
-            batchTitle="期中测试"
-          />
-        </AppProviders>
-      </MemoryRouter>,
-    );
-
-    const dialog = await screen.findByRole('dialog');
-    const fileInput = within(dialog).getByLabelText('补传空白原卷文件') as HTMLInputElement;
-    fireEvent.change(fileInput, {
-      target: { files: [fakePdf(4 * 1024 * 1024, 'blank.pdf')] },
-    });
-    fireEvent.click(within(dialog).getByRole('button', { name: '开始高保真提取入库' }));
-
-    await waitFor(() => expect(mockApi.promoteBatchPaper).toHaveBeenCalledTimes(1));
-    capturedOpts?.onProgress?.(55);
-
-    // 两个 radio 模式按钮与输入框必须全部禁用
-    const radios = within(dialog).getAllByRole('radio');
-    expect(radios).toHaveLength(2);
-    for (const r of radios) {
-      expect(r).toBeDisabled();
-    }
-    // 只有进度条里的 1 枚「取消上传」按钮，不再渲染底栏置灰的第二枚「取消」按钮
-    expect(within(dialog).getByRole('button', { name: '取消上传' })).toBeEnabled();
-    expect(within(dialog).queryByRole('button', { name: '取消' })).toBeNull();
-
-    fireEvent.click(within(dialog).getByRole('button', { name: '取消上传' }));
-    expect(capturedOpts?.signal?.aborted).toBe(true);
-  });
-
-  it('BatchDetailPage 队列上传支持中途取消并阻断后续答卷，切号时静默中止不弹跨号提示', async () => {
-    mockApi.getBatch.mockResolvedValue({
-      id: 'b-queue',
-      ownerId: 't-1',
-      title: '队列取消测试批次',
-      classId: null,
-      paperId: null,
-      providerId: null,
-      promptTemplateId: null,
-      highRes: false,
-      solveBeforeGrade: false,
-      recheckMode: 'off',
-      published: false,
-      showAnswers: false,
-      referenceText: '',
-      referenceFiles: [],
-      instructions: '',
-      draftStandard: null,
-      createdAt: '2026-04-01T00:00:00.000Z',
-      submissions: [],
-    });
-    mockApi.batchStats.mockResolvedValue({
-      batchId: 'b-queue',
-      submissionCount: 0,
-      doneCount: 0,
-      avgScore: null,
-      maxScore: null,
-      questions: [],
-    });
-    mockApi.listProviders.mockResolvedValue([]);
-    mockBatchReviewApi.getBatchReview.mockResolvedValue({
-      batchId: 'b-queue',
-      totalSubmissions: 0,
-      doneSubmissions: 0,
-      questions: [],
-      students: [],
-    });
-    mockAssignmentsApi.listAssignments.mockResolvedValue([]);
-
-    let firstOpts: { onProgress?: (pct: number) => void; signal?: AbortSignal } | undefined;
-    mockApi.createSubmission.mockImplementation((_batchId, _body, opts) => {
-      firstOpts = opts;
-      return new Promise((_resolve, reject) => {
-        opts?.signal?.addEventListener('abort', () => reject(new Error('上传已取消')));
-      });
-    });
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <MemoryRouter initialEntries={['/batches/b-queue']}>
-        <AppProviders client={qc}>
-          <Routes>
-            <Route path="/batches/:batchId" element={<BatchDetailPage />} />
-          </Routes>
-        </AppProviders>
-      </MemoryRouter>,
-    );
-
-    await screen.findByText('队列取消测试批次');
-    const fileInputs = document.querySelectorAll('input[type="file"]');
-    // multiFileInputRef is the second file input in the upload dropzone
-    const multiInput = fileInputs[1] as HTMLInputElement;
-    fireEvent.change(multiInput, {
-      target: {
-        files: [
-          fakePdf(2 * 1024 * 1024, 'student-a.pdf'),
-          fakePdf(2 * 1024 * 1024, 'student-b.pdf'),
-        ],
-      },
-    });
-
-    const confirmBtn = await screen.findByRole('button', { name: /确认上传并自动批改/ });
-    fireEvent.click(confirmBtn);
-
-    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
-    firstOpts?.onProgress?.(35);
-    const bar = await screen.findByRole('progressbar', { name: '答卷上传进度' });
-    expect(bar).toHaveAttribute('aria-valuenow', '35');
-
-    // 点击取消后，第 1 份 abort 且不会继续发第 2 份
-    fireEvent.click(screen.getByRole('button', { name: '取消上传' }));
-    expect(firstOpts?.signal?.aborted).toBe(true);
-    await waitFor(() => expect(screen.queryByRole('progressbar', { name: '答卷上传进度' })).toBeNull());
-    expect(mockApi.createSubmission).toHaveBeenCalledTimes(1);
-
-    // 测试切号（StaleSessionError）：不继续发第 2 份且不弹上传完成/失败 Toast
-    mockApi.createSubmission.mockReset();
-    mockApi.createSubmission.mockImplementation(() => {
-      return new Promise((_resolve, reject) => {
-        window.setTimeout(() => {
-          bumpSessionEpoch();
-          reject(new StaleSessionError());
-        }, 10);
-      });
-    });
-    fireEvent.change(multiInput, {
-      target: {
-        files: [
-          fakePdf(2 * 1024 * 1024, 'student-c.pdf'),
-          fakePdf(2 * 1024 * 1024, 'student-d.pdf'),
-        ],
-      },
-    });
-    fireEvent.click(await screen.findByRole('button', { name: /确认上传并自动批改/ }));
-    await waitFor(() => expect(mockApi.createSubmission).toHaveBeenCalledTimes(1));
-    await new Promise((r) => setTimeout(r, 40));
-    expect(mockApi.createSubmission).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/上传完成/)).toBeNull();
   });
 });

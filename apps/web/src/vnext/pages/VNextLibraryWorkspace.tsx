@@ -140,7 +140,7 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
     <main className="vn-workspace">
       <header className="vn-toolbar">
         <div>
-          <Link to="/batches" aria-label="返回阅卷列表"><ArrowLeft size={18} /></Link>
+          <Link to="/assessments" aria-label="返回阅卷列表"><ArrowLeft size={18} /></Link>
           <strong>题库与考点审校</strong>
         </div>
         <span />

@@ -61,8 +61,14 @@ func TestVNextSessionBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO tenants VALUES ('t','first'),('x','second');
- INSERT INTO users VALUES ('t','owner','teacher','teacher'),('t','s','student','student'),('x','other','teacher','other')`)
+	f.seedUser("blocked", "blocked4", "student", "BlockedPass!2026", true, time.Time{})
+	f.seedUser("owner", "teacher4", "teacher", "TeacherPass!2026", false, time.Time{})
+	f.seedUser("a4", "admin4", "admin", "TeacherPass!2026", false, time.Time{})
+	f.seedUser("s", "student4", "student", "StudentPass!2026", false, time.Time{})
+	if _, err = f.pg.Pool.Exec(ctx, `INSERT INTO classes VALUES('c','owner','一班','123456',now());
+ INSERT INTO memberships VALUES('m','c','s',now())`); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := httpx.NewServer(httpx.ServerDeps{Config: f.cfg, Box: f.box, Pool: f.pg.Pool, VNext: v})
 	if err != nil {
 		t.Fatal(err)
@@ -72,8 +78,15 @@ func TestVNextSessionBoundary(t *testing.T) {
 	local := *f
 	local.server = srv
 	f = &local
-	f.seedUser("owner", "teacher4", "teacher", "TeacherPass!2026", false, time.Time{})
-	f.seedUser("s", "student4", "student", "StudentPass!2026", false, time.Time{})
+	var ready bool
+	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM users WHERE user_id IN ('owner','a4','s') AND disabled_at IS NULL)=3
+ AND EXISTS(SELECT FROM users WHERE user_id='blocked' AND disabled_at IS NOT NULL)
+ AND EXISTS(SELECT FROM academic_terms WHERE is_current AND term_id=to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-"Q"Q'))`).Scan(&ready); err != nil || !ready {
+		t.Fatalf("startup bridge: %v %v", ready, err)
+	}
+	f.seedUser("late", "late4", "teacher", "TeacherPass!2026", false, time.Time{})
+	admin := f.loginAs("admin4", "TeacherPass!2026")
+	late := f.loginAs("late4", "TeacherPass!2026")
 	teacher := f.loginAs("teacher4", "TeacherPass!2026")
 	student := f.loginAs("student4", "StudentPass!2026")
 	check := func(cookie *http.Cookie, path string, status int) {
@@ -89,8 +102,65 @@ func TestVNextSessionBoundary(t *testing.T) {
 	check(teacher, "/vnext/student/mistakes", 403)
 	check(teacher, "/vnext/library", 200)
 	check(teacher, "/health", 200)
-	exec("INSERT INTO users VALUES ('x','owner','teacher','duplicate')")
+	for _, cookie := range []*http.Cookie{teacher, admin, late} {
+		for _, path := range []string{"/vnext/assessments", "/vnext/library", "/vnext/mistakes/hub"} {
+			check(cookie, path, 200)
+		}
+	}
+	check(student, "/vnext/assessments", 403)
+	var term string
+	if err := conn.QueryRow(ctx, `SELECT term_id FROM academic_terms WHERE is_current AND
+ (SELECT count(*) FROM academic_terms)=2 AND (SELECT count(*) FROM memberships WHERE valid_until IS NULL)=1`).Scan(&term); err != nil {
+		t.Fatal(err)
+	}
+	for _, class := range []string{"", "c"} {
+		body := map[string]string{"id": "test" + class, "title": "随堂练习", "term_id": term, "class_id": class, "category": "homework"}
+		rec := f.do("POST", "/vnext/assessments", body, teacher, nil)
+		if rec.Code != 200 {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		check(teacher, "/vnext/assessments/test"+class+"/workspace", 200)
+	}
+	testFirstSubmission(t, f, teacher)
+	for _, cookie := range []*http.Cookie{teacher, admin} {
+		rec := f.do("GET", "/vnext/assessments", nil, cookie, nil)
+		if strings.Contains(rec.Body.String(), "随堂练习") != (cookie == teacher) {
+			t.Fatal(rec.Body.String())
+		}
+	}
+	if _, err = f.pg.Pool.Exec(ctx, "DELETE FROM memberships WHERE id='m'"); err != nil {
+		t.Fatal(err)
+	}
+	check(student, "/vnext/student/mistakes", 200)
+	if err := conn.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM memberships WHERE valid_until IS NULL)`).Scan(&ready); err != nil || !ready {
+		t.Fatalf("membership retirement: %v %v", ready, err)
+	}
+	exec("INSERT INTO tenants VALUES ('x','second')")
 	check(teacher, "/vnext/library", 403)
-	exec("UPDATE users SET role='teacher' WHERE user_id='s'")
-	check(student, "/vnext/library", 403)
+	check(admin, "/vnext/assessments", 403)
+	check(student, "/vnext/student/mistakes", 403)
+}
+
+func testFirstSubmission(t *testing.T, f *apiFixture, teacher *http.Cookie) {
+	t.Helper()
+	const base = "/vnext/assessments/testc/"
+	post := func(path string, body map[string]any) {
+		t.Helper()
+		body["request_id"] = path
+		rec := f.do("POST", base+path, body, teacher, nil)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	post("participants", map[string]any{"participant_id": "p", "student_id": "s", "label": "student4"})
+	post("submissions", map[string]any{"participant_id": "p", "pages": [][]byte{makeSmallValidPNG(t)}})
+	post("collection", map[string]any{"input_revision": 4, "state": "sealed"})
+	rec := f.do("GET", base+"workspace", nil, teacher, nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"grading"`) {
+		t.Fatal(rec.Body.String())
+	}
+	rec = f.do("GET", "/vnext/assessments", nil, teacher, nil)
+	if !strings.Contains(rec.Body.String(), `"submission_count":1`) || !strings.Contains(rec.Body.String(), `"class_name":"一班"`) {
+		t.Fatal(rec.Body.String())
+	}
 }
