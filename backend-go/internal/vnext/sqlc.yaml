@@ -1,7 +1,7 @@
 version: "2"
 sql:
   - engine: postgresql
-    schema: schema/0001_vnext_clean.sql
+    schema: schema/
     queries: queries
     gen:
       go:
