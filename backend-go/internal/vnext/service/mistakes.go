@@ -20,17 +20,26 @@ func (f MistakeFilter) valid() bool {
 
 // Use frozen revision identities for assembly: two editions of one question
 // can carry different statements, diagrams and standards in the same quarter.
-const mistakeSQL = `WITH visible AS (
+const mistakeSQL = `WITH actor_visible AS (
  SELECT * FROM visible_mistakes WHERE tenant_id=$1
  AND (CASE WHEN $2 THEN student_id=$3 ELSE owner_id=$3 END)
- AND ($4='' OR student_id=$4) AND ($5='all' OR category=$5)
+ AND ($4='' OR student_id=$4)
+), target AS (
+ SELECT display_name FROM actor_visible WHERE student_id=$4
+ UNION
+ SELECT u.display_name FROM users u JOIN memberships m USING(tenant_id,user_id)
+ JOIN classes c USING(tenant_id,class_id)
+ JOIN authorization_scopes a ON a.tenant_id=m.tenant_id AND a.scope_id=m.class_id AND a.kind='class'
+ WHERE m.tenant_id=$1 AND m.user_id=$4 AND a.owner_id=$3 AND u.disabled_at IS NULL AND u.role='student'
+ AND m.role='student' AND c.archived_at IS NULL AND m.valid_from<=statement_timestamp()
+ AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())
 ), terms AS (
  SELECT term_id,code,is_current,starts_on FROM academic_terms t WHERE t.tenant_id=$1 AND granularity='quarter'
- AND EXISTS(SELECT FROM visible v WHERE v.term_id=t.term_id)
+ AND EXISTS(SELECT FROM actor_visible v WHERE v.term_id=t.term_id)
 ), selected AS (
  SELECT coalesce(nullif($6,''),(SELECT term_id FROM terms ORDER BY is_current DESC,starts_on DESC,term_id LIMIT 1)) AS term
 ), filtered AS (
- SELECT * FROM visible JOIN selected ON term_id=term
+ SELECT * FROM actor_visible JOIN selected ON term_id=term WHERE $5='all' OR category=$5
 ), grouped AS (
  SELECT question_key,revision_id,free_stem,CASE WHEN $2 OR $4<>'' THEN mistake_id END mid,
  max(mastery) mastery,count(*) wrong,count(DISTINCT student_id) students,max(occurred_at) recent,
@@ -64,11 +73,12 @@ SELECT jsonb_strip_nulls(jsonb_build_object('term_id',term,'terms',(SELECT coale
  jsonb_build_object('id',term_id,'name',code,'is_current',is_current) ORDER BY starts_on DESC,term_id),'[]') FROM terms)))
  || CASE WHEN $2 THEN jsonb_build_object('student_name',(SELECT display_name FROM users WHERE tenant_id=$1 AND user_id=$3),
  'show_answers',reveal,'items',entries)
- WHEN $4<>'' THEN jsonb_build_object('student_id',$4,'student_name',(SELECT student_name FROM people),'mistakes',entries)
+ WHEN $4<>'' THEN jsonb_build_object('student_id',$4,'student_name',(SELECT display_name FROM target),'mistakes',entries)
  ELSE jsonb_build_object('class_name','所授班级','class_mistakes',entries,
  'students',(SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY student_id),'[]') FROM people p)) END
  FROM selected CROSS JOIN payload CROSS JOIN policy
- WHERE $4='' OR EXISTS(SELECT FROM people)`
+ WHERE $4='' OR (EXISTS(SELECT FROM target) AND EXISTS(SELECT FROM academic_terms
+ WHERE tenant_id=$1 AND term_id=term AND granularity='quarter'))`
 
 func (s *Service) Mistakes(ctx context.Context, a Actor, f MistakeFilter, student string, self bool) (json.RawMessage, error) {
 	var out json.RawMessage

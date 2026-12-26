@@ -170,10 +170,37 @@ func TestBankVersionAndRedraw(t *testing.T) {
 	d.Option = "approve_svg"
 	post("figure-decisions", d, 409)
 	d.Option = "defer"
-	if len(post("figure-decisions", d, 200).Cards) != 0 {
-		t.Fatal("card still pending")
+	paused := post("figure-decisions", d, 200)
+	if len(paused.Cards) != 1 || !paused.Cards[0].Deferred || paused.Cards[0].Options[0]["key"] != "resume" {
+		t.Fatal(paused.Cards)
 	}
 	post("figure-decisions", d, 409)
+	change.Expected = paused.Version
+	change.Primary = "topic"
+	change.Secondary = nil
+	tagged := post("tags", change, 200)
+	if tagged.Version != 5 || !tagged.Cards[0].Deferred {
+		t.Fatal(tagged)
+	}
+	post("tags", change, 409)
+	d.Request = request()
+	d.Option = "resume"
+	resumed := post("figure-decisions", d, 200)
+	if len(resumed.Cards) != 1 || resumed.Cards[0].Deferred || resumed.Cards[0].ID == d.Card {
+		t.Fatal(resumed.Cards)
+	}
+	post("figure-decisions", d, 409)
+	d.Request = request()
+	d.Card = resumed.Cards[0].ID
+	d.Option = "defer"
+	post("figure-decisions", d, 200)
+	target.ID = ""
+	target.Expected = 5
+	redrawn := post("figure-redraw", target, 200)
+	if len(redrawn.Cards) != 1 || redrawn.Cards[0].Deferred || redrawn.Cards[0].Version <= d.Expected {
+		t.Fatal(redrawn.Cards)
+	}
+	b.count(t, "SELECT count(*) FROM decision_cards WHERE state='superseded'", 2)
 }
 
 func TestAssemblyRejectsIncompletePart(t *testing.T) {
@@ -199,4 +226,38 @@ func TestAssemblyRejectsIncompletePart(t *testing.T) {
 	b.api(t, teacher, "POST", "mistakes/review-papers", v.Review{MistakeFilter: f, Questions: []string{rev.ID}}, 404)
 	b.api(t, teacher, "POST", "mistakes/personal-drills", v.Personal{MistakeFilter: f, Student: "s", Mistakes: []string{id}}, 404)
 	b.count(t, "SELECT count(*) FROM papers", 1)
+}
+
+func TestQuarterListSurvivesSourceFilter(t *testing.T) {
+	b := courseDB(t)
+	b.exec(t, `INSERT INTO academic_terms(tenant_id,term_id,calendar_id,granularity,code,starts_on,ends_on)
+ VALUES ('t','second','school','quarter','q2','2026-04-01','2026-07-01')`)
+	empty := func() {
+		raw := b.api(t, teacher, "GET", "mistakes/students/s?term_id=term&source=exit_ticket", nil, 200)
+		if !bytes.Contains(raw, []byte(`"mistakes":[]`)) || !bytes.Contains(raw, []byte(`"student_name":"same"`)) {
+			t.Fatal(string(raw))
+		}
+	}
+	empty()
+	b.api(t, teacher, "GET", "mistakes/students/s2?term_id=term", nil, 404)
+	for term, category := range map[string]string{"term": "homework", "second": "exit_ticket"} {
+		b.id = term
+		b.post(t, "assessments", v.Assessment{ID: b.id, Scope: "c", Term: term, Category: category, Delivery: "teacher_upload",
+			Mode: "mastery_only", Binding: "free", Items: []v.Item{{ID: "i", Stem: term, Leaves: []v.Leaf{{ID: "l", Standard: "A"}}}}})
+		attempt := b.add(t, "p", value("s"), 23)
+		b.collect(t, "sealed")
+		b.grade(t, mark(attempt, "l", 0, "wrong", nil))
+		b.post(t, "assessments/"+term+"/return", v.Release{Request: request(), Revision: b.workspace(t).Revision, Participant: "p", Attempt: attempt.ID})
+	}
+	empty()
+	for _, source := range []string{"homework", "exit_ticket"} {
+		for path, actor := range map[string]v.Actor{"mistakes/hub": teacher, "student/mistakes": student} {
+			raw := b.api(t, actor, "GET", path+"?term_id=term&source="+source, nil, 200)
+			var result struct{ Terms []struct{ ID string } }
+			must(t, json.Unmarshal(raw, &result))
+			if len(result.Terms) != 2 || result.Terms[0].ID != "second" || result.Terms[1].ID != "term" {
+				t.Fatal(string(raw))
+			}
+		}
+	}
 }

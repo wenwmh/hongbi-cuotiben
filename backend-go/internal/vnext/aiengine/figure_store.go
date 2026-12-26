@@ -13,21 +13,21 @@ import (
 )
 
 func loadPanel(ctx context.Context, c service.AITransaction, in PanelTask) (panelData, error) {
-	p := panelData{PanelTask: in, Tenant: c.Tenant, ID: hash(c.Tenant, in.Revision, in.Unit)}
+	p := panelData{PanelTask: in, Tenant: c.Tenant}
 	if in.Run == "" || in.Unit == "" || in.Revision == "" {
 		return p, ErrInvalid
 	}
 	var raw, proposal []byte
-	err := c.Tx().QueryRow(ctx, `SELECT d.batch,d.question_id,r.stem_latex||coalesce(E'\n'||s.stem_latex,''),
+	err := c.Tx().QueryRow(ctx, `SELECT f.figure_id,d.batch,d.question_id,r.stem_latex||coalesce(E'\n'||s.stem_latex,''),
   p.spec,p.version,p.state,p.candidate,coalesce(p.approval,''),coalesce(d.published_id,'')
   FROM ai_drafts d JOIN ai_panels p USING(tenant_id,revision_id)
   JOIN question_revisions r USING(tenant_id,revision_id,question_id)
   JOIN questions q USING(tenant_id,question_id)
   JOIN question_figures f USING(tenant_id,revision_id,figure_id)
   LEFT JOIN question_parts s USING(tenant_id,revision_id,part_id)
-  WHERE d.tenant_id=$1 AND d.revision_id=$2 AND d.run_id=$3 AND p.figure_id=$4
+  WHERE d.tenant_id=$1 AND d.revision_id=$2 AND d.run_id=$3 AND f.evidence_unit_id=$4
     AND q.owner_id=$5 AND q.archived_at IS NULL FOR UPDATE OF d`,
-		c.Tenant, in.Revision, in.Run, p.ID, c.User).Scan(&p.Batch, &p.Question, &p.Text, &raw, &p.Version, &p.State, &proposal, &p.Approval, &p.Published)
+		c.Tenant, in.Revision, in.Run, in.Unit, c.User).Scan(&p.ID, &p.Batch, &p.Question, &p.Text, &raw, &p.Version, &p.State, &proposal, &p.Approval, &p.Published)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, ErrStale
 	}
@@ -125,21 +125,23 @@ func (t *task) publish(ctx context.Context, c service.AITransaction, p panelData
 	if err != nil || missing {
 		return "", err
 	}
-	rows, err := db.New(tx).ListQuestionFigures(ctx, db.ListQuestionFiguresParams{TenantID: p.Tenant, RevisionID: p.Revision})
+	rows, err := tx.Query(ctx, `SELECT f.evidence_unit_id FROM ai_panels p JOIN question_figures f USING(tenant_id,revision_id,figure_id)
+ WHERE p.tenant_id=$1 AND p.revision_id=$2 ORDER BY f.figure_id`, p.Tenant, p.Revision)
 	if err != nil {
 		return "", err
 	}
-	figures := make([]db.AddQuestionFigureParams, 0, len(rows))
-	for _, f := range rows {
-		if f.Carrier != "pending" {
-			continue
-		}
-		item, err := loadPanel(ctx, c, PanelTask{p.Revision, p.Run, f.EvidenceUnitID})
+	units, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", err
+	}
+	figures := make([]db.AddQuestionFigureParams, 0, len(units))
+	for _, unit := range units {
+		item, err := loadPanel(ctx, c, PanelTask{p.Revision, p.Run, unit})
 		if err != nil {
 			return "", err
 		}
 		v := item.Candidate
-		if item.State != "approved" || !t.verified(item, v) || item.ID != f.FigureID {
+		if item.State != "approved" || !t.verified(item, v) {
 			return "", ErrReview
 		}
 		approval := "manual"
@@ -153,9 +155,9 @@ func (t *task) publish(ctx context.Context, c service.AITransaction, p panelData
 		if err != nil {
 			return "", err
 		}
-		figures = append(figures, db.AddQuestionFigureParams{FigureID: f.FigureID, Scope: f.Scope, PartID: f.PartID,
-			OptionKey: f.OptionKey, PanelIndex: f.PanelIndex, PanelLabel: f.PanelLabel, FigureKind: f.FigureKind, Carrier: "svg",
-			SvgContent: &v.SVG, PythonSource: &v.Source, EvidenceUnitID: f.EvidenceUnitID, Provenance: prov})
+		figures = append(figures, db.AddQuestionFigureParams{FigureID: item.ID, Scope: item.Spec.Scope, PartID: optional(item.Spec.Part),
+			OptionKey: optional(item.Spec.Option), PanelIndex: item.Spec.Index, PanelLabel: item.Spec.Label, FigureKind: item.Spec.Kind, Carrier: "svg",
+			SvgContent: &v.SVG, PythonSource: &v.Source, EvidenceUnitID: unit, Provenance: prov})
 	}
 	id, err := c.PublishDraft(p.Revision, figures)
 	if err != nil {

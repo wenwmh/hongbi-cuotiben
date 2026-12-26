@@ -125,6 +125,15 @@ func (a AITransaction) PublishDraft(draft string, figures []db.AddQuestionFigure
 	if r.EditorID != a.User || len(figures) == 0 {
 		return "", ErrForbidden
 	}
+	var nodes []string
+	var prior *string
+	if err = a.row(`SELECT q.current_revision_id FROM questions q WHERE q.tenant_id=$1 AND q.question_id=$2 AND q.owner_id=$3 FOR UPDATE`, a.Tenant, r.QuestionID, a.User).Scan(&prior); err != nil {
+		return "", err
+	}
+	if err = a.row(`SELECT h.bank_version,t.nodes FROM review_heads h LEFT JOIN draft_tag_sets t USING(tenant_id,revision_id)
+ WHERE tenant_id=$1 AND revision_id=$2`, a.Tenant, draft).Scan(&r.RevisionNo, &nodes); err != nil {
+		return "", err
+	}
 	id := uuid.NewString()
 	err = a.q.CreateQuestionRevision(a, db.CreateQuestionRevisionParams{TenantID: a.Tenant, RevisionID: id,
 		QuestionID: r.QuestionID, Subject: r.Subject, RevisionNo: r.RevisionNo + 1, EditorID: a.User, QuestionType: r.QuestionType,
@@ -133,8 +142,13 @@ func (a AITransaction) PublishDraft(draft string, figures []db.AddQuestionFigure
 	if err != nil {
 		return "", err
 	}
-	if err = a.copyContent(draft, id, Question{Figures: []Figure{}}); err != nil {
+	if err = a.copyContent(draft, id, Question{Figures: []Figure{}, Tags: nodes}); err != nil {
 		return "", err
+	}
+	if nodes != nil {
+		if err = a.writeContent(id, Question{Subject: r.Subject, Tags: nodes}, nil); err != nil {
+			return "", err
+		}
 	}
 	err = a.exec(`INSERT INTO evidence_units SELECT tenant_id,$3,evidence_unit_id,page_id,region_id,segment_no,bounds
   FROM evidence_units WHERE tenant_id=$1 AND revision_id=$2`, a.Tenant, draft, id)
@@ -171,10 +185,6 @@ func (a AITransaction) PublishDraft(draft string, figures []db.AddQuestionFigure
 			return "", err
 		}
 	}
-	var prior *string
-	if err = a.row(`SELECT current_revision_id FROM questions WHERE tenant_id=$1 AND question_id=$2 AND owner_id=$3 FOR UPDATE`, a.Tenant, r.QuestionID, a.User).Scan(&prior); err != nil {
-		return "", err
-	}
 	if prior != nil {
 		// Only immutable siblings inherited from a published revision bypass generation.
 		err = a.exec(`INSERT INTO question_figures(tenant_id,revision_id,figure_id,scope,part_id,option_key,panel_index,panel_label,figure_kind,
@@ -182,7 +192,8 @@ func (a AITransaction) PublishDraft(draft string, figures []db.AddQuestionFigure
  SELECT f.tenant_id,$3,f.figure_id,f.scope,f.part_id,f.option_key,f.panel_index,f.panel_label,f.figure_kind,
  f.carrier,f.svg_content,f.raster_asset_key,f.python_source,f.evidence_unit_id,f.provenance
  FROM question_figures f JOIN question_figures d USING(tenant_id,figure_id)
- WHERE f.tenant_id=$1 AND f.revision_id=$2 AND d.revision_id=$4 AND d.carrier<>'pending'`, a.Tenant, prior, id, draft)
+ WHERE f.tenant_id=$1 AND f.revision_id=$2 AND d.revision_id=$4 AND NOT EXISTS(SELECT FROM ai_panels p
+ WHERE (p.tenant_id,p.revision_id,p.figure_id)=(d.tenant_id,d.revision_id,d.figure_id))`, a.Tenant, prior, id, draft)
 		if err != nil {
 			return "", err
 		}

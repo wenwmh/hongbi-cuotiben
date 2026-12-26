@@ -29,7 +29,7 @@ func (e *Engine) cardTask(ctx context.Context, a service.Actor, id, card string,
  JOIN question_figures USING(tenant_id,revision_id,figure_id)
  JOIN bank_heads h USING(tenant_id,revision_id)
  WHERE tenant_id=$1 AND h.owner_id=$2 AND h.question_id=$3 AND card_id=$4
- AND expected_version=$5 AND domain='extract_figure' AND state='pending'`, a.Tenant, a.User, id, card, version).Scan(&task.Revision, &task.Run, &task.Unit)
+ AND expected_version=$5 AND domain='extract_figure' AND state IN ('pending','deferred')`, a.Tenant, a.User, id, card, version).Scan(&task.Revision, &task.Run, &task.Unit)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrStale
 		}
@@ -41,6 +41,9 @@ func (e *Engine) cardTask(ctx context.Context, a service.Actor, id, card string,
 func (e *Engine) Decorate(ctx context.Context, a service.Actor, q *service.BankQuestion) error {
 	for i := range q.Cards {
 		card := &q.Cards[i]
+		if card.Deferred {
+			continue
+		}
 		task, err := e.cardTask(ctx, a, q.ID, card.ID, card.Version)
 		if err != nil {
 			return err
@@ -67,7 +70,7 @@ func (e *Engine) Resolve(ctx context.Context, a service.Actor, id string, in ser
 	if err != nil {
 		return err
 	}
-	if in.Option != "defer" && in.Option != "approve_svg" {
+	if in.Option != "defer" && in.Option != "approve_svg" && in.Option != "resume" {
 		return ErrInvalid
 	}
 	_, err = e.runPanelOnce(ctx, a, FigureCommand{PanelTask: task, Decision: in}, true)
@@ -80,23 +83,23 @@ func (e *Engine) Resolve(ctx context.Context, a service.Actor, id string, in ser
 // A redraw of a published panel forks a draft and preserves every sibling.
 // The frozen page and owner tuple are read from the server, never the request.
 func (e *Engine) Redraw(ctx context.Context, a service.Actor, id string, in RedrawTarget) error {
-	if in.ID == "" || in.Scope == "" || in.Index < 1 || strings.TrimSpace(in.Instruction) == "" || len(in.Instruction) > 1024 {
+	if in.Scope == "" || in.Index < 1 || strings.TrimSpace(in.Instruction) == "" || len(in.Instruction) > 1024 {
 		return ErrInvalid
 	}
 	var cmd FigureCommand
 	_, err := e.domain.AICommand(ctx, a, "", func(c service.AITransaction) error {
 		tx := c.Tx()
 		var p Panel
-		var old, source, svg string
+		var old, source, svg, figure string
 		var current bool
-		err := tx.QueryRow(ctx, `SELECT h.revision_id,h.current_revision_id IS NOT DISTINCT FROM h.revision_id,
+		err := tx.QueryRow(ctx, `SELECT f.figure_id,h.revision_id,h.current_revision_id IS NOT DISTINCT FROM h.revision_id,
  f.evidence_unit_id,f.scope,f.owner_key,coalesce(f.option_key,''),f.panel_index,f.panel_label,f.figure_kind,
  e.page_id,e.bounds,e.region_id,e.segment_no,coalesce(f.python_source,''),coalesce(f.svg_content,'')
- FROM bank_heads h JOIN questions q USING(tenant_id,question_id)
+ FROM review_heads h
  JOIN question_figures f USING(tenant_id,revision_id) JOIN evidence_units e USING(tenant_id,revision_id,evidence_unit_id)
- WHERE h.tenant_id=$1 AND h.owner_id=$2 AND h.question_id=$3 AND h.revision_no=$4 AND f.figure_id=$5
+ WHERE h.tenant_id=$1 AND h.owner_id=$2 AND h.question_id=$3 AND h.bank_version=$4 AND ($5='' OR f.figure_id=$5)
  AND f.scope=$6 AND f.part_id IS NOT DISTINCT FROM $7 AND f.option_key IS NOT DISTINCT FROM $8 AND f.panel_index=$9
- FOR UPDATE OF q`, a.Tenant, a.User, id, in.Expected, in.ID, in.Scope, in.Part, in.Option, in.Index).Scan(&old, &current, &p.Unit, &p.Scope, &p.Part, &p.Option, &p.Index, &p.Label, &p.Kind, &p.Page, &p.Bounds, &p.Group, &p.Segment, &source, &svg)
+ `, a.Tenant, a.User, id, in.Expected, in.ID, in.Scope, in.Part, in.Option, in.Index).Scan(&figure, &old, &current, &p.Unit, &p.Scope, &p.Part, &p.Option, &p.Index, &p.Label, &p.Kind, &p.Page, &p.Bounds, &p.Group, &p.Segment, &source, &svg)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrStale
 		}
@@ -105,16 +108,56 @@ func (e *Engine) Redraw(ctx context.Context, a service.Actor, id string, in Redr
 		}
 		cmd = FigureCommand{PanelTask: PanelTask{Revision: old, Unit: p.Unit}, Instruction: in.Instruction,
 			Decision: service.Decision{Request: service.Request{RequestID: uuid.NewString()}, Option: "redraw"}}
-		figure := in.ID
+
+		createPanel := current
 		if current {
-			cmd.Revision, cmd.Run, cmd.Card, cmd.Expected = uuid.NewString(), uuid.NewString(), uuid.NewString(), 1
+			cmd.Revision, cmd.Run, cmd.Expected = uuid.NewString(), uuid.NewString(), 1
+			original := figure
 			figure = hash(a.Tenant, cmd.Revision, p.Unit)
-			if err = c.RedrawDraft(old, cmd.Revision, in.ID, figure); err != nil {
+			if err = c.RedrawDraft(old, cmd.Revision, original, figure); err != nil {
 				return err
 			}
 			if _, err = tx.Exec(ctx, `INSERT INTO ai_drafts VALUES($1,$2,$3,$4,$5,$6,NULL)`, a.Tenant, cmd.Revision, old, id, cmd.Run, hash(in)); err != nil {
 				return err
 			}
+		} else {
+			// Serialize sibling activation against final publication.
+			err = tx.QueryRow(ctx, `SELECT run_id FROM ai_drafts WHERE tenant_id=$1 AND revision_id=$2
+ AND published_id IS NULL FOR UPDATE`, a.Tenant, old).Scan(&cmd.Run)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrStale
+			}
+			if err != nil {
+				return err
+			}
+			var version int32
+			if err = tx.QueryRow(ctx, `SELECT question_id FROM questions WHERE tenant_id=$1 AND question_id=$2 AND owner_id=$3 FOR UPDATE`, a.Tenant, id, a.User).Scan(&id); err != nil {
+				return err
+			}
+			err = tx.QueryRow(ctx, `SELECT bank_version FROM review_heads WHERE tenant_id=$1 AND revision_id=$2`, a.Tenant, old).Scan(&version)
+			if err != nil {
+				return err
+			}
+			if version != in.Expected {
+				return ErrStale
+			}
+			var state string
+			err = tx.QueryRow(ctx, `SELECT card_id,expected_version,state FROM decision_cards WHERE tenant_id=$1
+ AND revision_id=$2 AND figure_id=$3 AND run_id=$4 AND state IN ('pending','deferred') FOR UPDATE`,
+				a.Tenant, old, figure, cmd.Run).Scan(&cmd.Card, &cmd.Expected, &state)
+			if errors.Is(err, pgx.ErrNoRows) {
+				createPanel = true
+				cmd.Expected = 1
+			} else if err != nil {
+				return err
+			} else if state == "deferred" {
+				if _, err = tx.Exec(ctx, `UPDATE decision_cards SET state='superseded' WHERE tenant_id=$1 AND card_id=$2`, a.Tenant, cmd.Card); err != nil {
+					return err
+				}
+				cmd.Card = ""
+			}
+		}
+		if createPanel {
 			if svg != "" && !visitLabels(svg, func(text string) bool {
 				p.Labels = append(p.Labels, printedPoint.FindAllString(text, -1)...)
 				return true
@@ -127,14 +170,11 @@ func (e *Engine) Redraw(ctx context.Context, a service.Actor, id string, in Redr
  VALUES($1,$2,$3,$4,'pending',$5)`, a.Tenant, cmd.Revision, figure, p, candidate{Source: source}); err != nil {
 				return err
 			}
+		}
+		if cmd.Card == "" {
+			cmd.Card = uuid.NewString()
 			err = db.New(tx).CreateCard(ctx, db.CreateCardParams{TenantID: a.Tenant, CardID: cmd.Card, RevisionID: &cmd.Revision,
-				FigureID: &figure, Domain: "extract_figure", RunID: cmd.Run, ExpectedVersion: 1, DedupKey: hash(cmd.Revision, figure)})
-		} else {
-			err = tx.QueryRow(ctx, `SELECT card_id,run_id,expected_version FROM decision_cards WHERE tenant_id=$1
- AND revision_id=$2 AND figure_id=$3 AND state='pending' FOR UPDATE`, a.Tenant, old, figure).Scan(&cmd.Card, &cmd.Run, &cmd.Expected)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrStale
-			}
+				FigureID: &figure, Domain: "extract_figure", RunID: cmd.Run, ExpectedVersion: cmd.Expected, DedupKey: hash(cmd.Revision, figure)})
 		}
 		if err != nil {
 			return err

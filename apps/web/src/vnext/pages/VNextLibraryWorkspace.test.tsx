@@ -358,3 +358,23 @@ describe('VNextLibraryWorkspace', () => {
     expect(client.load).toHaveBeenCalledTimes(2);
   });
 });
+
+it('暂挂后同一卡片可继续核对，恢复后展示新卡', async () => {
+  const client = mockClient();
+  const q = baseQuestions[0];
+  const card = { ...q.figure_cards[0], affirmative: undefined };
+  client.load = vi.fn(async () => ({ ...snapshot, questions: [{ ...q, figure_cards: [card] }] }));
+  client.decideFigure = vi.fn()
+    .mockResolvedValueOnce({ ...q, figure_cards: [
+      { ...card, deferred: true, options: [{ key: 'resume', label: '继续核对' }] },
+    ] })
+    .mockResolvedValueOnce({ ...q, figure_cards: [{ ...card, card_id: 'fc-2' }] });
+  render(<MemoryRouter><VNextLibraryWorkspace client={client} /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '审校待确认配图' }));
+  fireEvent.click(await screen.findByRole('button', { name: /暂挂/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /继续核对/ }));
+  expect(await screen.findByRole('button', { name: /核准矢量图/ })).toBeVisible();
+  expect(client.decideFigure).toHaveBeenLastCalledWith(q.id, expect.objectContaining({
+    option_key: 'resume', card_id: card.card_id, expected_version: card.expected_version,
+  }));
+});

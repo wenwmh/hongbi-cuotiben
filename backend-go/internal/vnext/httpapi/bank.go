@@ -22,7 +22,13 @@ func registerBank(handle func(string, endpoint), s *service.Service, engine *aie
 	}
 	handle("GET /api/vnext/library", get(library))
 	handle("GET /api/vnext/pages/{id}", get(s.LibraryPage))
-	handle("POST /api/vnext/questions/{id}/tags", post(s.ChangeTags))
+	handle("POST /api/vnext/questions/{id}/tags", post(func(ctx context.Context, a service.Actor, id string, in service.TagChange) (service.BankQuestion, error) {
+		q, err := s.ChangeTags(ctx, a, id, in)
+		if err == nil && engine != nil {
+			err = engine.Decorate(ctx, a, &q)
+		}
+		return q, err
+	}))
 	change := func(ctx context.Context, a service.Actor, id string, apply func() error) (service.BankQuestion, error) {
 		if engine == nil {
 			return service.BankQuestion{}, service.ErrConflict
