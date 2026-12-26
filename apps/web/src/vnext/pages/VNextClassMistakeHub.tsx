@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import {
@@ -23,9 +23,10 @@ const sourceOptions: [SourceFilter, string][] = [
 
 export function VNextClassMistakeHub({ client = classMistakeClient }: { client?: ClassMistakeClient }) {
   const [view, setView] = useState<HubView>('class');
-  const [termId, setTermId] = useState<string>('');
+  const [selectedTermId, setSelectedTermId] = useState<string>('');
   const [source, setSource] = useState<SourceFilter>('all');
   const [data, setData] = useState<ClassMistakeHubData>();
+  const [loadingHub, setLoadingHub] = useState(true);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [studentId, setStudentId] = useState<string | null>(null);
   const [ledger, setLedger] = useState<StudentTermLedger>();
@@ -34,48 +35,101 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
   const [failed, setFailed] = useState(false);
   const [notice, setNotice] = useState('');
 
-  const loadHub = useCallback(async (signal?: AbortSignal) => {
+  const hubSeqRef = useRef(0);
+  const hubAbortRef = useRef<AbortController | null>(null);
+  const ledgerSeqRef = useRef(0);
+  const ledgerAbortRef = useRef<AbortController | null>(null);
+
+  const loadHub = useCallback(async (targetTermId: string, targetSource: SourceFilter) => {
+    const seq = ++hubSeqRef.current;
+    hubAbortRef.current?.abort();
+    const controller = new AbortController();
+    hubAbortRef.current = controller;
+
+    // Invalidate selections and any active student ledger on filter/term reload.
+    ledgerSeqRef.current += 1;
+    ledgerAbortRef.current?.abort();
+    setLoadingHub(true);
     setFailed(false);
+    setSelectedIds(new Set());
+    setLedger(undefined);
+    setLoadingLedger(false);
+
     try {
-      const next = await client.loadHub({ termId: termId || undefined, source }, signal);
+      const next = await client.loadHub(
+        { termId: targetTermId || undefined, source: targetSource },
+        controller.signal,
+      );
+      if (seq !== hubSeqRef.current || controller.signal.aborted) return;
       setData(next);
       setSelectedIds(new Set());
-      if (!termId && next.terms.length) {
-        const active = next.terms.find(t => t.is_current) ?? next.terms[0];
-        setTermId(active.id);
-      }
       setStudentId(prev => (prev && next.students.some(s => s.student_id === prev)
         ? prev
         : next.students[0]?.student_id ?? null));
     } catch {
-      if (!signal?.aborted) setFailed(true);
+      if (seq !== hubSeqRef.current || controller.signal.aborted) return;
+      setFailed(true);
+    } finally {
+      if (seq === hubSeqRef.current && !controller.signal.aborted) {
+        setLoadingHub(false);
+      }
     }
-  }, [client, termId, source]);
+  }, [client]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadHub(controller.signal);
-    return () => controller.abort();
-  }, [loadHub]);
+    void loadHub(selectedTermId, source);
+    return () => {
+      hubSeqRef.current += 1;
+      hubAbortRef.current?.abort();
+    };
+  }, [loadHub, selectedTermId, source]);
 
-  const effectiveTermId = termId || data?.terms.find(t => t.is_current)?.id || data?.terms[0]?.id || '';
+  const effectiveTermId = selectedTermId || data?.terms.find(t => t.is_current)?.id || data?.terms[0]?.id || '';
 
   useEffect(() => {
-    if (view !== 'student' || !studentId || !effectiveTermId) return;
+    const seq = ++ledgerSeqRef.current;
+    ledgerAbortRef.current?.abort();
+    setLedger(undefined);
+
+    if (view !== 'student' || !studentId || !effectiveTermId) {
+      setLoadingLedger(false);
+      return;
+    }
+
     const controller = new AbortController();
+    ledgerAbortRef.current = controller;
     setLoadingLedger(true);
+
     client.loadStudentLedger(studentId, { termId: effectiveTermId, source }, controller.signal)
       .then(next => {
-        if (!controller.signal.aborted) setLedger(next);
+        if (seq !== ledgerSeqRef.current || controller.signal.aborted) return;
+        if (next.student_id !== studentId || next.term_id !== effectiveTermId) return;
+        setLedger(next);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setNotice('读取学生错题档案失败，请重试。');
+        if (seq !== ledgerSeqRef.current || controller.signal.aborted) return;
+        setNotice('读取学生错题档案失败，请重试。');
       })
       .finally(() => {
-        if (!controller.signal.aborted) setLoadingLedger(false);
+        if (seq === ledgerSeqRef.current && !controller.signal.aborted) {
+          setLoadingLedger(false);
+        }
       });
-    return () => controller.abort();
+
+    return () => {
+      ledgerSeqRef.current += 1;
+      controller.abort();
+    };
   }, [client, view, studentId, effectiveTermId, source]);
+
+  function handleSelectStudent(nextStudentId: string) {
+    if (nextStudentId === studentId) return;
+    ledgerSeqRef.current += 1;
+    ledgerAbortRef.current?.abort();
+    setLedger(undefined);
+    setNotice('');
+    setStudentId(nextStudentId);
+  }
 
   function toggleQuestion(questionId: string) {
     setSelectedIds(prev => {
@@ -87,7 +141,8 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
   }
 
   async function handleAssemble() {
-    if (!selectedIds.size || !effectiveTermId) return;
+    if (loadingHub || !selectedIds.size || !effectiveTermId) return;
+    const seq = hubSeqRef.current;
     setBusy(true);
     setNotice('');
     try {
@@ -96,31 +151,44 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
         source,
         question_ids: Array.from(selectedIds),
       });
+      if (seq !== hubSeqRef.current) return;
       setNotice(`已生成讲评卷「${res.title}」（共 ${res.count} 题）`);
       setSelectedIds(new Set());
     } catch {
+      if (seq !== hubSeqRef.current) return;
       setNotice('生成讲评卷失败，请重试。');
     } finally {
-      setBusy(false);
+      if (seq === hubSeqRef.current) setBusy(false);
     }
   }
 
+  const ledgerReady = Boolean(
+    !loadingHub && !loadingLedger && studentId && effectiveTermId &&
+    ledger && ledger.student_id === studentId && ledger.term_id === effectiveTermId &&
+    ledger.mistakes.length > 0,
+  );
+
   async function handlePersonalDrill() {
-    if (!studentId || !ledger || !ledger.mistakes.length || !effectiveTermId) return;
+    if (!ledgerReady || !studentId || !ledger || !effectiveTermId) return;
+    const seq = ledgerSeqRef.current;
+    const targetStudentId = studentId;
+    const targetLedger = ledger;
     setBusy(true);
     setNotice('');
     try {
       const res = await client.generatePersonalDrill({
-        student_id: studentId,
+        student_id: targetStudentId,
         term_id: effectiveTermId,
         source,
-        mistake_ids: ledger.mistakes.map(m => m.mistake_id),
+        mistake_ids: targetLedger.mistakes.map(m => m.mistake_id),
       });
-      setNotice(`已为 ${ledger.student_name} 生成个人二刷卷「${res.title}」（共 ${res.count} 题）`);
+      if (seq !== ledgerSeqRef.current) return;
+      setNotice(`已为 ${targetLedger.student_name} 生成个人二刷卷「${res.title}」（共 ${res.count} 题）`);
     } catch {
+      if (seq !== ledgerSeqRef.current) return;
       setNotice('生成个人二刷卷失败，请重试。');
     } finally {
-      setBusy(false);
+      if (seq === ledgerSeqRef.current) setBusy(false);
     }
   }
 
@@ -147,7 +215,7 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
           <button
             type="button"
             className="vn-primary vn-btn"
-            disabled={busy || selectedIds.size === 0}
+            disabled={busy || loadingHub || selectedIds.size === 0}
             onClick={() => void handleAssemble()}
           >
             一键组讲评卷{selectedIds.size > 0 ? ` (${selectedIds.size})` : ''}
@@ -156,7 +224,7 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
           <button
             type="button"
             className="vn-primary vn-btn"
-            disabled={busy || !ledger || ledger.mistakes.length === 0}
+            disabled={busy || !ledgerReady}
             onClick={() => void handlePersonalDrill()}
           >
             生成个人二刷卷
@@ -169,7 +237,9 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
         {failed && (
           <div role="alert" className="vn-alert">
             暂时无法加载班级错题。
-            <button type="button" className="vn-btn" onClick={() => void loadHub()}>重试</button>
+            <button type="button" className="vn-btn" onClick={() => void loadHub(selectedTermId, source)}>
+              重试
+            </button>
           </div>
         )}
         {!failed && !data && <p className="vn-empty" role="status">正在加载班级错题…</p>}
@@ -181,7 +251,7 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
                 className="vn-select"
                 aria-label="选择季度或学期"
                 value={effectiveTermId}
-                onChange={e => setTermId(e.target.value)}
+                onChange={e => setSelectedTermId(e.target.value)}
               >
                 {data.terms.map(t => (
                   <option key={t.id} value={t.id}>{t.name}</option>
@@ -214,7 +284,7 @@ export function VNextClassMistakeHub({ client = classMistakeClient }: { client?:
                 selectedStudentId={studentId}
                 ledger={ledger}
                 loading={loadingLedger}
-                onSelectStudent={setStudentId}
+                onSelectStudent={handleSelectStudent}
               />
             )}
           </>

@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { parseStudentMistakeFeed, type StudentMistakeClient } from '../api/mistakes';
+import { parseStudentMistakeFeed, type StudentMistakeClient, type StudentMistakeFeed } from '../api/mistakes';
 import { VNextStudentMistakesPage } from './VNextStudentMistakesPage';
 
 const safeSvg = '<svg viewBox="0 0 40 40"><path d="M2 30 L20 4 L38 30 Z"/></svg>';
@@ -113,5 +113,67 @@ describe('VNextStudentMistakesPage', () => {
       figure_kind: 'geometry',
     } as unknown as { scope: 'stem'; panel_index: number; panel_label: string; svg: string }];
     expect(() => parseStudentMistakeFeed(bad)).toThrow();
+  });
+
+  it('防泄题竞态：切季度瞬间清空旧答案，且旧季度慢响应(show_answers=true)绝不覆盖新季度(show_answers=false)', async () => {
+    let resolveSlowTerm1!: (value: StudentMistakeFeed) => void;
+    let resolveTerm2!: (value: StudentMistakeFeed) => void;
+
+    const term1Visible = parseStudentMistakeFeed(rawFeed(true));
+    const term2HiddenRaw = {
+      ...rawFeed(false),
+      items: [{
+        ...rawFeed(false).items[0],
+        mistake_id: 'sm-term2',
+        term_id: 't-final',
+        stem: '期末二刷题：隐藏答案态。',
+      }],
+    };
+
+    const load = vi.fn()
+      // 1st call: initial load shows term 1 with answers visible
+      .mockResolvedValueOnce(term1Visible)
+      // 2nd call: switch to homework in term 1 (slow, returns show_answers=true)
+      .mockImplementationOnce(() => new Promise<StudentMistakeFeed>(r => { resolveSlowTerm1 = r; }))
+      // 3rd call: switch to term 2 (returns unstripped raw with show_answers=false)
+      .mockImplementationOnce(() => new Promise<StudentMistakeFeed>(r => { resolveTerm2 = r; }));
+
+    const client: StudentMistakeClient = {
+      load,
+      updateMastery: vi.fn(async (id, state) => ({ mistake_id: id, mastery_state: state })),
+    };
+
+    const { container } = render(<VNextStudentMistakesPage client={client} />);
+    expect(await screen.findByText('SECRET_ANSWER_40_DEG')).toBeVisible();
+
+    // Trigger slow request on term 1 (homework)
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'homework' } });
+    // Immediately cleared while loading — zero residual answers
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+    expect(container.innerHTML).not.toContain('SECRET_ANALYSIS_TEXT');
+    expect(container.innerHTML).not.toContain('SECRET_RUBRIC_STEP');
+    expect(container.innerHTML).not.toContain('SECRET_TEACHER_COMMENT');
+
+    // Switch to term 2 while term 1 slow request is still in flight
+    fireEvent.change(screen.getByLabelText('选择季度'), { target: { value: 't-final' } });
+
+    // Resolve term 2 first (even with raw unstripped fields, page enforces parseStudentMistakeFeed)
+    await act(async () => {
+      resolveTerm2(term2HiddenRaw as unknown as StudentMistakeFeed);
+    });
+    expect(await screen.findByText('期末二刷题：隐藏答案态。')).toBeVisible();
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+
+    // Now resolve the stale slow term 1 response (show_answers=true)
+    await act(async () => {
+      resolveSlowTerm1(term1Visible);
+    });
+
+    // Must NOT overwrite term 2 or leak any answer/analysis/rubric/comment
+    expect(screen.getByText('期末二刷题：隐藏答案态。')).toBeVisible();
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+    expect(container.innerHTML).not.toContain('SECRET_ANALYSIS_TEXT');
+    expect(container.innerHTML).not.toContain('SECRET_RUBRIC_STEP');
+    expect(container.innerHTML).not.toContain('SECRET_TEACHER_COMMENT');
   });
 });

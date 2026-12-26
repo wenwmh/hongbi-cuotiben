@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { ClassMistakeClient, ClassMistakeHubData, StudentTermLedger } from '../api/mistakes';
@@ -136,5 +136,58 @@ describe('VNextClassMistakeHub', () => {
       mistake_ids: ['m-1'],
     }));
     expect(await screen.findByRole('status')).toHaveTextContent('已为 林思远 生成个人二刷卷');
+  });
+
+  it('跨生串题竞态：切换学生立即清空旧列表并禁用提交，旧生慢响应绝不回写新生或串题提交', async () => {
+    let resolveStu1!: (ledger: StudentTermLedger) => void;
+    let resolveStu2!: (ledger: StudentTermLedger) => void;
+
+    const stu2Ledger: StudentTermLedger = {
+      student_id: 'stu-2',
+      student_name: '周明哲',
+      term_id: 't-fall',
+      mistakes: [{
+        ...studentLedger.mistakes[0],
+        mistake_id: 'm-stu2',
+        stem: '周明哲专属错题：全等三角形判定。',
+      }],
+    };
+
+    const client = mockClient();
+    client.loadStudentLedger = vi.fn((sid: string) => {
+      if (sid === 'stu-1') return new Promise<StudentTermLedger>(r => { resolveStu1 = r; });
+      return new Promise<StudentTermLedger>(r => { resolveStu2 = r; });
+    });
+
+    render(<MemoryRouter><VNextClassMistakeHub client={client} /></MemoryRouter>);
+    await screen.findByText(/14 人/);
+
+    // Switch to student drilldown -> starts slow stu-1 load
+    fireEvent.click(screen.getByRole('button', { name: '按学生穿透' }));
+    const drillBtn = screen.getByRole('button', { name: '生成个人二刷卷' });
+    expect(drillBtn).toBeDisabled();
+
+    // Immediately switch to stu-2 before stu-1 resolves
+    fireEvent.click(screen.getByRole('button', { name: /周明哲/ }));
+    expect(drillBtn).toBeDisabled();
+
+    // Resolve stu-2 first
+    await act(async () => { resolveStu2(stu2Ledger); });
+    expect(await screen.findByText('周明哲专属错题：全等三角形判定。')).toBeVisible();
+    expect(drillBtn).not.toBeDisabled();
+
+    // Now resolve stale stu-1 response -> must be ignored
+    await act(async () => { resolveStu1(studentLedger); });
+    expect(screen.getByText('周明哲专属错题：全等三角形判定。')).toBeVisible();
+    expect(screen.queryByText('已知抛物线顶点在 x 轴上，求参数 m。')).toBeNull();
+
+    // Submitting personal drill must strictly submit stu-2's mistake_ids
+    fireEvent.click(drillBtn);
+    await waitFor(() => expect(client.generatePersonalDrill).toHaveBeenCalledWith({
+      student_id: 'stu-2',
+      term_id: 't-fall',
+      source: 'all',
+      mistake_ids: ['m-stu2'],
+    }));
   });
 });

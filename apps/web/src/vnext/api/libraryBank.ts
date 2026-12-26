@@ -71,13 +71,19 @@ export type LibrarySnapshot = z.output<typeof librarySnapshotSchema>;
 export interface TagUpdateInput {
   primary_node_id: string | null;
   secondary_node_ids: string[];
+  expected_version?: number;
 }
 
 export interface LibraryClient {
   load(signal?: AbortSignal): Promise<LibrarySnapshot>;
   updateTags(questionId: string, input: TagUpdateInput): Promise<LibraryQuestion>;
   decideFigure(questionId: string, input: Decision<FigureChoice>): Promise<LibraryQuestion>;
-  redrawFigure(questionId: string, panelIndex: number, instruction: string): Promise<LibraryQuestion>;
+  redrawFigure(
+    questionId: string,
+    panelIndex: number,
+    instruction: string,
+    expectedVersion?: number,
+  ): Promise<LibraryQuestion>;
   loadEvidence(pageId: string, signal?: AbortSignal): Promise<Blob>;
 }
 
@@ -142,13 +148,14 @@ export function createLibraryClient(send: typeof fetch = (...args) => fetch(...a
         await request(`questions/${segment(questionId)}/figure-decisions`, input),
       );
     },
-    async redrawFigure(questionId: string, panelIndex: number, instruction: string) {
+    async redrawFigure(questionId: string, panelIndex: number, instruction: string, expectedVersion?: number) {
       const text = instruction.trim();
       if (!text) throw new RequestError(400);
       return libraryQuestionSchema.parse(
         await request(`questions/${segment(questionId)}/figure-redraw`, {
           panel_index: panelIndex,
           instruction: text,
+          ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
         }),
       );
     },

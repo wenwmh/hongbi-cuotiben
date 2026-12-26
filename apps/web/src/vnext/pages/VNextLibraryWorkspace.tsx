@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { MathText } from '@/components/MathText';
@@ -32,20 +32,31 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
   const [layoutOverride, setLayoutOverride] = useState<OptionLayout>('auto');
   const [activeId, setActiveId] = useState<string | null>(null);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+
+  const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setFailed(false);
     try {
-      const next = await client.load(signal);
+      const next = await client.load(controller.signal);
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       setData(next);
     } catch {
-      if (!signal?.aborted) setFailed(true);
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      setFailed(true);
     }
   }, [client]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
+    void load();
+    return () => {
+      loadSeqRef.current += 1;
+      loadAbortRef.current?.abort();
+    };
   }, [load]);
 
   const filtered = useMemo(() => {
@@ -81,12 +92,20 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
     [data],
   );
 
-  function handleUpdated(next: LibraryQuestion) {
-    setData(prev => prev && {
-      ...prev,
-      questions: prev.questions.map(q => (q.id === next.id ? next : q)),
+  const handleUpdated = useCallback((next: LibraryQuestion) => {
+    // Invalidate any older in-flight snapshot load so it cannot revert this update.
+    loadSeqRef.current += 1;
+    loadAbortRef.current?.abort();
+    setData(prev => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        questions: prev.questions.map(q =>
+          q.id === next.id && next.version >= q.version ? next : q,
+        ),
+      };
     });
-  }
+  }, []);
 
   return (
     <main className="vn-workspace">
@@ -193,7 +212,7 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
           taxonomy={data.taxonomy}
           client={client}
           onUpdated={handleUpdated}
-          onReload={() => load()}
+          onReload={load}
           onClose={() => setActiveId(null)}
         />
       )}

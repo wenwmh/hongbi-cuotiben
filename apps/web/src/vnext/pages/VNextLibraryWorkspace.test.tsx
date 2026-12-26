@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
+import { VersionConflict } from '../api/client';
 import type { LibraryClient, LibraryQuestion, LibrarySnapshot } from '../api/libraryBank';
 import { VNextLibraryWorkspace } from './VNextLibraryWorkspace';
 
@@ -152,6 +153,7 @@ describe('VNextLibraryWorkspace', () => {
     await waitFor(() => expect(client.updateTags).toHaveBeenCalledWith('q1', {
       primary_node_id: 'n-func',
       secondary_node_ids: ['n-angle'],
+      expected_version: 1,
     }));
 
     // Approve figure via DecisionCardDeck
@@ -165,6 +167,46 @@ describe('VNextLibraryWorkspace', () => {
     fireEvent.change(screen.getByLabelText('选择修图面板'), { target: { value: '2' } });
     fireEvent.change(screen.getByLabelText('增量修图指令'), { target: { value: '把角 B 标为 60 度' } });
     fireEvent.click(screen.getByRole('button', { name: '发起增量重绘' }));
-    await waitFor(() => expect(client.redrawFigure).toHaveBeenCalledWith('q1', 2, '把角 B 标为 60 度'));
+    await waitFor(() => expect(client.redrawFigure).toHaveBeenCalledWith('q1', 2, '把角 B 标为 60 度', 2));
+  });
+
+  it('版本覆盖防护：切题后旧修图迟到响应不覆盖，409 冲突自动刷新最新快照', async () => {
+    let resolveSlowRedraw!: (q: LibraryQuestion) => void;
+    const v3Question: LibraryQuestion = {
+      ...baseQuestions[0],
+      version: 3,
+      stem: '最新版题干（v3）',
+    };
+
+    const client = mockClient();
+    client.redrawFigure = vi.fn(() => new Promise<LibraryQuestion>(r => { resolveSlowRedraw = r; }));
+    client.updateTags = vi.fn().mockRejectedValueOnce(new VersionConflict());
+    client.load = vi.fn()
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce({ ...snapshot, questions: [v3Question, baseQuestions[1]] });
+
+    render(<MemoryRouter><VNextLibraryWorkspace client={client} /></MemoryRouter>);
+    await screen.findByText(/如图1与图2/);
+
+    // Open q1 drawer and trigger slow redraw
+    fireEvent.click(screen.getByRole('button', { name: '审校待确认配图' }));
+    fireEvent.change(screen.getByLabelText('增量修图指令'), { target: { value: '调大顶点标签' } });
+    fireEvent.click(screen.getByRole('button', { name: '发起增量重绘' }));
+
+    // Close q1 drawer before redraw resolves
+    fireEvent.click(screen.getByRole('button', { name: '关闭抽屉' }));
+
+    // Stale redraw resolves after drawer closed -> must NOT overwrite
+    await act(async () => {
+      resolveSlowRedraw({ ...baseQuestions[0], version: 2, stem: '旧迟到修图结果' });
+    });
+    expect(screen.queryByText('旧迟到修图结果')).toBeNull();
+
+    // Reopen q1 drawer and trigger 409 VersionConflict on saveTags -> triggers reload to v3
+    fireEvent.click(screen.getByRole('button', { name: '审校待确认配图' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存考点标签' }));
+
+    expect(await screen.findByText('最新版题干（v3）')).toBeVisible();
+    expect(client.load).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { VersionConflict } from '../api/client';
 import {
   toFigureReviewCards,
   type FigureChoice,
@@ -38,6 +39,17 @@ export function LibraryQuestionDrawer({
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
 
+  const mountedRef = useRef(true);
+  const mutationSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      mutationSeqRef.current += 1;
+    };
+  }, []);
+
   const reviewCards = useMemo(() => toFigureReviewCards(question), [question]);
   const panelIndexes = useMemo(() => {
     const unique = Array.from(new Set(question.figures.map(f => f.panel_index))).sort((a, b) => a - b);
@@ -48,29 +60,53 @@ export function LibraryQuestionDrawer({
     setSecondaryIds(prev => (prev.includes(nodeId) ? prev.filter(id => id !== nodeId) : [...prev, nodeId]));
   }
 
+  async function handleConflict(seq: number) {
+    setError('题目版本已更新，请按最新内容重新操作。');
+    try {
+      await onReload();
+    } catch {
+      if (mountedRef.current && seq === mutationSeqRef.current) {
+        setError('题目版本已更新，但刷新失败，请重试。');
+      }
+    }
+  }
+
   async function saveTags() {
+    const seq = ++mutationSeqRef.current;
+    const targetId = question.id;
+    const baseVersion = question.version;
     setBusy(true);
     setError('');
     setFeedback('');
     try {
       const cleanedSecondary = secondaryIds.filter(id => id !== primaryId);
-      const next = await client.updateTags(question.id, {
+      const next = await client.updateTags(targetId, {
         primary_node_id: primaryId || null,
         secondary_node_ids: cleanedSecondary,
+        expected_version: baseVersion,
       });
+      if (!mountedRef.current || seq !== mutationSeqRef.current) return;
+      if (next.id !== targetId || next.version < baseVersion) return;
       onUpdated(next);
       setFeedback('考点标签已保存');
-    } catch {
-      setError('保存标签失败，请重试。');
+    } catch (err) {
+      if (!mountedRef.current || seq !== mutationSeqRef.current) return;
+      if (err instanceof VersionConflict) await handleConflict(seq);
+      else setError('保存标签失败，请重试。');
     } finally {
-      setBusy(false);
+      if (mountedRef.current && seq === mutationSeqRef.current) setBusy(false);
     }
   }
 
   async function handleDecide(input: Decision<FigureChoice>) {
+    const seq = ++mutationSeqRef.current;
+    const targetId = question.id;
+    const baseVersion = question.version;
     setError('');
     setFeedback('');
-    const next = await client.decideFigure(question.id, input);
+    const next = await client.decideFigure(targetId, input);
+    if (!mountedRef.current || seq !== mutationSeqRef.current) return;
+    if (next.id !== targetId || next.version < baseVersion) return;
     onUpdated(next);
     setFeedback('配图审校已更新');
   }
@@ -79,18 +115,25 @@ export function LibraryQuestionDrawer({
     event.preventDefault();
     const text = instruction.trim();
     if (!text) return;
+    const seq = ++mutationSeqRef.current;
+    const targetId = question.id;
+    const baseVersion = question.version;
     setBusy(true);
     setError('');
     setFeedback('');
     try {
-      const next = await client.redrawFigure(question.id, panelIndex, text);
+      const next = await client.redrawFigure(targetId, panelIndex, text, baseVersion);
+      if (!mountedRef.current || seq !== mutationSeqRef.current) return;
+      if (next.id !== targetId || next.version < baseVersion) return;
       onUpdated(next);
       setInstruction('');
       setFeedback('已提交定向重绘指令');
-    } catch {
-      setError('发起增量重绘失败，请重试。');
+    } catch (err) {
+      if (!mountedRef.current || seq !== mutationSeqRef.current) return;
+      if (err instanceof VersionConflict) await handleConflict(seq);
+      else setError('发起增量重绘失败，请重试。');
     } finally {
-      setBusy(false);
+      if (mountedRef.current && seq === mutationSeqRef.current) setBusy(false);
     }
   }
 

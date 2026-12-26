@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  parseStudentMistakeFeed,
   studentMistakeClient,
+  type AcademicTerm,
   type MasteryState,
   type SourceFilter,
   type StudentMistakeClient,
@@ -30,35 +32,64 @@ export function VNextStudentMistakesPage({
 }: {
   client?: StudentMistakeClient;
 }) {
-  const [termId, setTermId] = useState('');
+  const [selectedTermId, setSelectedTermId] = useState('');
   const [source, setSource] = useState<SourceFilter>('all');
   const [masteryFilter, setMasteryFilter] = useState<MasteryFilter>('all');
+  const [terms, setTerms] = useState<AcademicTerm[]>([]);
+  const [studentName, setStudentName] = useState('');
   const [feed, setFeed] = useState<StudentMistakeFeed>();
   const [pageIndex, setPageIndex] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [notice, setNotice] = useState('');
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const load = useCallback(async (targetTermId: string, targetSource: SourceFilter) => {
+    const seq = ++loadSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    // Immediately clear current feed & answer visibility before awaiting new data
+    // so previous-term answers/analysis/rubric/comments never linger or flash.
+    setFeed(undefined);
+    setPageIndex(0);
+    setLoading(true);
+    setBusy(false);
     setFailed(false);
+    setNotice('');
+
     try {
-      const next = await client.load({ termId: termId || undefined, source }, signal);
-      setFeed(next);
+      const raw = await client.load(
+        { termId: targetTermId || undefined, source: targetSource },
+        controller.signal,
+      );
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      const safe = parseStudentMistakeFeed(raw);
+      setFeed(safe);
+      setTerms(safe.terms);
+      setStudentName(safe.student_name);
       setPageIndex(0);
-      if (!termId && next.terms.length) {
-        const active = next.terms.find(t => t.is_current) ?? next.terms[0];
-        setTermId(active.id);
-      }
     } catch {
-      if (!signal?.aborted) setFailed(true);
+      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      setFailed(true);
+    } finally {
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  }, [client, termId, source]);
+  }, [client]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+    void load(selectedTermId, source);
+    return () => {
+      loadSeqRef.current += 1;
+      abortRef.current?.abort();
+    };
+  }, [load, selectedTermId, source]);
 
   const visibleItems = useMemo(() => {
     if (!feed) return [];
@@ -68,13 +99,17 @@ export function VNextStudentMistakesPage({
 
   const safeIndex = visibleItems.length ? Math.min(pageIndex, visibleItems.length - 1) : 0;
   const current = visibleItems[safeIndex];
+  const displayTermId = selectedTermId || terms.find(t => t.is_current)?.id || terms[0]?.id || '';
 
   async function handleUpdateMastery(nextState: MasteryState) {
-    if (!current) return;
+    if (!current || loading) return;
+    const seq = loadSeqRef.current;
+    const targetId = current.mistake_id;
     setBusy(true);
     setNotice('');
     try {
-      const updated = await client.updateMastery(current.mistake_id, nextState);
+      const updated = await client.updateMastery(targetId, nextState);
+      if (seq !== loadSeqRef.current) return;
       setFeed(prev => prev && {
         ...prev,
         items: prev.items.map(item =>
@@ -85,9 +120,10 @@ export function VNextStudentMistakesPage({
       });
       setNotice('练习状态已更新');
     } catch {
+      if (seq !== loadSeqRef.current) return;
       setNotice('保存状态失败，请重试。');
     } finally {
-      setBusy(false);
+      if (seq === loadSeqRef.current) setBusy(false);
     }
   }
 
@@ -96,90 +132,94 @@ export function VNextStudentMistakesPage({
       <div className="vn-student-column">
         <header className="vn-qcard-head">
           <strong>我的季度错题二刷本</strong>
-          {feed?.student_name && <span>{feed.student_name}</span>}
+          {studentName && <span>{studentName}</span>}
         </header>
 
         {notice && <p className="vn-notice" role="status">{notice}</p>}
         {failed && (
           <div role="alert" className="vn-alert">
             暂时无法打开错题本。
-            <button type="button" className="vn-btn" onClick={() => void load()}>重试</button>
+            <button type="button" className="vn-btn" onClick={() => void load(selectedTermId, source)}>
+              重试
+            </button>
           </div>
         )}
-        {!failed && !feed && <p className="vn-empty" role="status">正在加载错题本…</p>}
 
-        {feed && (
-          <>
-            <div className="vn-filter-row" role="region" aria-label="错题筛选">
-              <select
-                className="vn-select"
-                aria-label="选择季度"
-                value={termId || feed.terms[0]?.id || ''}
-                onChange={e => setTermId(e.target.value)}
-              >
-                {feed.terms.map(t => (
-                  <option key={t.id} value={t.id}>{t.name}</option>
-                ))}
-              </select>
-              <select
-                className="vn-select"
-                aria-label="选择来源"
-                value={source}
-                onChange={e => setSource(e.target.value as SourceFilter)}
-              >
-                {sourceOptions.map(([key, label]) => (
-                  <option key={key} value={key}>{label}</option>
-                ))}
-              </select>
-              <select
-                className="vn-select"
-                aria-label="选择掌握状态"
-                value={masteryFilter}
-                onChange={e => {
-                  setMasteryFilter(e.target.value as MasteryFilter);
-                  setPageIndex(0);
-                }}
-              >
-                {masteryOptions.map(([key, label]) => (
-                  <option key={key} value={key}>{label}</option>
-                ))}
-              </select>
-            </div>
+        {terms.length > 0 && (
+          <div className="vn-filter-row" role="region" aria-label="错题筛选">
+            <select
+              className="vn-select"
+              aria-label="选择季度"
+              value={displayTermId}
+              onChange={e => setSelectedTermId(e.target.value)}
+            >
+              {terms.map(t => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </select>
+            <select
+              className="vn-select"
+              aria-label="选择来源"
+              value={source}
+              onChange={e => setSource(e.target.value as SourceFilter)}
+            >
+              {sourceOptions.map(([key, label]) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
+            </select>
+            <select
+              className="vn-select"
+              aria-label="选择掌握状态"
+              value={masteryFilter}
+              onChange={e => {
+                setMasteryFilter(e.target.value as MasteryFilter);
+                setPageIndex(0);
+              }}
+            >
+              {masteryOptions.map(([key, label]) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
-            {current ? (
-              <>
-                <StudentPracticeCard
-                  item={current}
-                  showAnswers={feed.show_answers}
-                  index={safeIndex}
-                  total={visibleItems.length}
-                  busy={busy}
-                  onUpdateMastery={next => void handleUpdateMastery(next)}
-                />
-                <nav className="vn-student-nav" aria-label="切换题目">
-                  <button
-                    type="button"
-                    className="vn-btn"
-                    disabled={safeIndex === 0}
-                    onClick={() => setPageIndex(i => Math.max(0, i - 1))}
-                  >
-                    上一题
-                  </button>
-                  <span>{safeIndex + 1} / {visibleItems.length}</span>
-                  <button
-                    type="button"
-                    className="vn-btn"
-                    disabled={safeIndex >= visibleItems.length - 1}
-                    onClick={() => setPageIndex(i => Math.min(visibleItems.length - 1, i + 1))}
-                  >
-                    下一题
-                  </button>
-                </nav>
-              </>
-            ) : (
-              <p className="vn-empty">当前筛选条件下暂无需要二刷的错题。</p>
-            )}
-          </>
+        {loading && !failed && <p className="vn-empty" role="status">正在加载错题本…</p>}
+
+        {!loading && feed && (
+          current ? (
+            <>
+              <StudentPracticeCard
+                key={`${current.mistake_id}:${current.term_id}:${feed.show_answers ? '1' : '0'}`}
+                item={current}
+                showAnswers={feed.show_answers}
+                index={safeIndex}
+                total={visibleItems.length}
+                busy={busy}
+                onUpdateMastery={next => void handleUpdateMastery(next)}
+              />
+              <nav className="vn-student-nav" aria-label="切换题目">
+                <button
+                  type="button"
+                  className="vn-btn"
+                  disabled={safeIndex === 0}
+                  onClick={() => setPageIndex(i => Math.max(0, i - 1))}
+                >
+                  上一题
+                </button>
+                <span>{safeIndex + 1} / {visibleItems.length}</span>
+                <button
+                  type="button"
+                  className="vn-btn"
+                  disabled={safeIndex >= visibleItems.length - 1}
+                  onClick={() => setPageIndex(i => Math.min(visibleItems.length - 1, i + 1))}
+                >
+                  下一题
+                </button>
+              </nav>
+            </>
+          ) : (
+            <p className="vn-empty">当前筛选条件下暂无需要二刷的错题。</p>
+          )
         )}
       </div>
     </main>
