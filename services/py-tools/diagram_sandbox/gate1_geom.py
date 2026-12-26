@@ -116,13 +116,20 @@ def _append_nonzero(segs: list[tuple[float, float, float, float]], x1: float, y1
         segs.append((x1, y1, x2, y2))
 
 
-def extract_path_segments(d_str: str, ox: float, oy: float) -> list[tuple[float, float, float, float]]:
-    """Parse M/m/L/l/H/h/V/v/C/c/Q/q/Z/z into non-zero absolute segments (with Bezier subdivision)."""
+def extract_path_subpaths(d_str: str, ox: float, oy: float) -> list[list[tuple[float, float, float, float]]]:
+    """Parse M/m/L/l/H/h/V/v/C/c/Q/q/Z/z into per-subpath non-zero segments (with Bezier subdivision)."""
     tokens = _PATH_TOKEN_RE.findall(d_str)
-    segs: list[tuple[float, float, float, float]] = []
+    subpaths: list[list[tuple[float, float, float, float]]] = []
+    cur_segs: list[tuple[float, float, float, float]] = []
     cx = cy = sx = sy = 0.0
     cmd = ""
     i = 0
+
+    def _flush() -> None:
+        nonlocal cur_segs
+        if cur_segs:
+            subpaths.append(cur_segs)
+            cur_segs = []
 
     def _is_num(idx: int) -> bool:
         return idx < len(tokens) and not tokens[idx].isalpha()
@@ -143,10 +150,12 @@ def extract_path_segments(d_str: str, ox: float, oy: float) -> list[tuple[float,
             raise SVGSanitizeError("Malformed SVG path: coordinates before initial command")
 
         if cmd in ("Z", "z"):
-            _append_nonzero(segs, cx + ox, cy + oy, sx + ox, sy + oy)
+            _append_nonzero(cur_segs, cx + ox, cy + oy, sx + ox, sy + oy)
             cx, cy = sx, sy
+            _flush()
             cmd = ""
         elif cmd in ("M", "m"):
+            _flush()
             x, y = _take(2)
             nx, ny = (cx + x, cy + y) if cmd == "m" else (x, y)
             sx, sy = nx, ny
@@ -155,17 +164,17 @@ def extract_path_segments(d_str: str, ox: float, oy: float) -> list[tuple[float,
         elif cmd in ("L", "l"):
             x, y = _take(2)
             nx, ny = (cx + x, cy + y) if cmd == "l" else (x, y)
-            _append_nonzero(segs, cx + ox, cy + oy, nx + ox, ny + oy)
+            _append_nonzero(cur_segs, cx + ox, cy + oy, nx + ox, ny + oy)
             cx, cy = nx, ny
         elif cmd in ("H", "h"):
             (x,) = _take(1)
             nx = cx + x if cmd == "h" else x
-            _append_nonzero(segs, cx + ox, cy + oy, nx + ox, cy + oy)
+            _append_nonzero(cur_segs, cx + ox, cy + oy, nx + ox, cy + oy)
             cx = nx
         elif cmd in ("V", "v"):
             (y,) = _take(1)
             ny = cy + y if cmd == "v" else y
-            _append_nonzero(segs, cx + ox, cy + oy, cx + ox, ny + oy)
+            _append_nonzero(cur_segs, cx + ox, cy + oy, cx + ox, ny + oy)
             cy = ny
         elif cmd in ("Q", "q"):
             x1, y1, x2, y2 = _take(4)
@@ -177,7 +186,7 @@ def extract_path_segments(d_str: str, ox: float, oy: float) -> list[tuple[float,
                 mt = 1.0 - t
                 nx = mt * mt * cx + 2.0 * mt * t * x1 + t * t * x2
                 ny = mt * mt * cy + 2.0 * mt * t * y1 + t * t * y2
-                _append_nonzero(segs, px + ox, py + oy, nx + ox, ny + oy)
+                _append_nonzero(cur_segs, px + ox, py + oy, nx + ox, ny + oy)
                 px, py = nx, ny
             cx, cy = x2, y2
         elif cmd in ("C", "c"):
@@ -190,7 +199,7 @@ def extract_path_segments(d_str: str, ox: float, oy: float) -> list[tuple[float,
                 mt = 1.0 - t
                 nx = mt**3 * cx + 3.0 * mt**2 * t * x1 + 3.0 * mt * t**2 * x2 + t**3 * x3
                 ny = mt**3 * cy + 3.0 * mt**2 * t * y1 + 3.0 * mt * t**2 * y2 + t**3 * y3
-                _append_nonzero(segs, px + ox, py + oy, nx + ox, ny + oy)
+                _append_nonzero(cur_segs, px + ox, py + oy, nx + ox, ny + oy)
                 px, py = nx, ny
             cx, cy = x3, y3
         else:
@@ -198,4 +207,5 @@ def extract_path_segments(d_str: str, ox: float, oy: float) -> list[tuple[float,
 
         if cmd and i < len(tokens) and not _is_num(i):
             cmd = ""
-    return segs
+    _flush()
+    return subpaths

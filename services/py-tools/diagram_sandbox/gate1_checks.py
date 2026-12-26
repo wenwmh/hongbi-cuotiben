@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from diagram_sandbox.gate1_geom import (
     PaintState,
     collect_visible_text,
-    extract_path_segments,
+    extract_path_subpaths,
     has_visible_fill,
     has_visible_stroke,
     inherit_paint,
@@ -143,14 +143,19 @@ def run_gate1_checks(
                         if math.hypot(x2 - x1, y2 - y1) >= 18.0:
                             _add_seg(x1, y1, x2, y2)
         elif tag == "path":
-            path_segs = extract_path_segments(el.attrib.get("d", ""), tx, ty)
-            if path_segs and (has_visible_stroke(paint) or (has_visible_fill(paint) and segs_have_fill_area(path_segs))):
+            subpaths = extract_path_subpaths(el.attrib.get("d", ""), tx, ty)
+            vis_subpaths = [
+                sp for sp in subpaths
+                if sp and (has_visible_stroke(paint) or (has_visible_fill(paint) and segs_have_fill_area(sp)))
+            ]
+            if vis_subpaths:
                 vis_geom += 1
-                for x1, y1, x2, y2 in path_segs:
-                    _expand(x1, y1)
-                    _expand(x2, y2)
-                    if math.hypot(x2 - x1, y2 - y1) >= 10.0:
-                        _add_seg(x1, y1, x2, y2)
+                for sp in vis_subpaths:
+                    for x1, y1, x2, y2 in sp:
+                        _expand(x1, y1)
+                        _expand(x2, y2)
+                        if math.hypot(x2 - x1, y2 - y1) >= 10.0:
+                            _add_seg(x1, y1, x2, y2)
         elif tag == "circle":
             r = pfloat(el.attrib.get("r"))
             if r > 0.1 and is_paint_visible(paint):

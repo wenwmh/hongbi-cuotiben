@@ -139,3 +139,25 @@ def lookup_failed_candidate(
             "expected_labels": list(entry["expected_labels"]),
             "expected_panels": list(entry["expected_panels"]),
         }
+
+
+def resolve_effective_requirements(
+    sanitized_sha256: str,
+    *,
+    tenant_id: str | None,
+    job_id: str | None,
+    expected_labels: list[str],
+    expected_panels: list[str],
+    receipt_data: dict[str, Any] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Single source of truth for effective Gate 1 requirements across render-code & pdf/render-svg."""
+    labels = list(expected_labels)
+    panels = list(expected_panels)
+    if receipt_data is not None:
+        labels.extend(receipt_data.get("expected_labels") or [])
+        panels.extend(receipt_data.get("expected_panels") or [])
+    failed = lookup_failed_candidate(sanitized_sha256, tenant_id=tenant_id, job_id=job_id)
+    if failed is not None:
+        labels.extend(failed["expected_labels"])
+        panels.extend(failed["expected_panels"])
+    return _cap_items(labels, _MAX_ENTRY_LABELS), _cap_items(panels, _MAX_ENTRY_PANELS)

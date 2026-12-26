@@ -389,6 +389,74 @@ def test_r4_p1_02_collinear_path_invisible_tspan_and_alpha_zero_hex() -> None:
     assert client.post("/v2/pdf/render-svg", json={"svg": svg_c}).status_code == 422
 
 
+def test_r5_p1_01_same_job_audit_state_never_contradicts_issued_receipt() -> None:
+    """R5-P1-01: Same (tenant, job, svg) uses unified effective requirements on both render-code and pdf/render-svg."""
+    client = TestClient(app)
+    code = "c = Canvas()\nc.circle((0, 0), 1.2)"
+
+    # 1-2. Initial pass without label requirement -> receipt exports 200
+    r1 = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r5", "job_id": "j_r5"})
+    assert r1.status_code == 200 and r1.json()["gate1"]["passed"] is True and r1.json()["gate1_receipt"]
+    svg = r1.json()["svg"]
+    rcpt1 = r1.json()["gate1_receipt"]
+    assert client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "t_r5", "job_id": "j_r5", "gate1_receipt": rcpt1, "require_receipt": True}).status_code == 200
+
+    # 3. Same (tenant, job) adds requirement expected_labels=["A"] -> fails
+    r3 = client.post(
+        "/v2/diagram/render-code",
+        json={"code": code, "render_png": False, "tenant_id": "t_r5", "job_id": "j_r5", "expected_labels": ["A"]},
+    )
+    assert r3.status_code == 200 and r3.json()["gate1"]["passed"] is False and r3.json()["gate1_receipt"] is None
+
+    # 4-5. Re-running render-code on SAME (tenant, job) without expected_labels MUST NOT issue a contradictory passing receipt!
+    r5 = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r5", "job_id": "j_r5"})
+    assert r5.status_code == 200 and r5.json()["gate1"]["passed"] is False and r5.json()["gate1_receipt"] is None
+    assert "missing_label:A" in r5.json()["gate1"]["blocking_errors"]
+
+    # 6. A fresh job_id under the same tenant is an independent audit scope -> passes & exports cleanly
+    r6 = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r5", "job_id": "j_r5_new"})
+    assert r6.status_code == 200 and r6.json()["gate1"]["passed"] is True and r6.json()["gate1_receipt"]
+    assert client.post(
+        "/v2/pdf/render-svg",
+        json={"svg": r6.json()["svg"], "tenant_id": "t_r5", "job_id": "j_r5_new", "gate1_receipt": r6.json()["gate1_receipt"], "require_receipt": True},
+    ).status_code == 200
+
+
+def test_r5_p1_02_per_subpath_fill_area_and_resvg_ink_pixel_guard() -> None:
+    """R5-P1-02: Multi-subpath zero-area unstroked paths & all-white renders are rejected by Gate 1 + resvg ink check."""
+    client = TestClient(app)
+
+    # 1. Two independent unstroked line subpaths -> REJECTED (no cross-subpath fake area!)
+    svg_two_lines = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 M 10 30 L 90 30"/></svg>'
+    g1 = svg_sanitize.run_gate1_checks(svg_two_lines)
+    assert g1["passed"] is False and "empty_geometry" in g1["blocking_errors"]
+    assert client.post("/v2/pdf/render-svg", json={"svg": svg_two_lines}).status_code == 422
+
+    # 2. Three independent unstroked line subpaths -> REJECTED
+    svg_three_lines = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 M 10 30 L 90 30 M 10 50 L 90 50"/></svg>'
+    assert svg_sanitize.run_gate1_checks(svg_three_lines)["passed"] is False
+    assert client.post("/v2/pdf/render-svg", json={"svg": svg_three_lines}).status_code == 422
+
+    # 3. Two independent STROKED line subpaths -> PASSED
+    svg_stroked = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 M 10 30 L 90 30" stroke="#111827" fill="none"/></svg>'
+    assert svg_sanitize.run_gate1_checks(svg_stroked)["passed"] is True
+    assert client.post("/v2/pdf/render-svg", json={"svg": svg_stroked}).status_code == 200
+
+    # 4. Single triangle subpath with fill area -> PASSED
+    svg_tri = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 L 50 80 Z" fill="#111827"/></svg>'
+    assert svg_sanitize.run_gate1_checks(svg_tri)["passed"] is True
+    assert client.post("/v2/pdf/render-svg", json={"svg": svg_tri}).status_code == 200
+
+    # 5. Mixed valid filled triangle + degenerate line subpath -> PASSED
+    svg_mixed = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 M 10 20 L 90 20 L 50 80 Z" fill="#111827"/></svg>'
+    assert svg_sanitize.run_gate1_checks(svg_mixed)["passed"] is True
+
+    # 6. Pure-white circle on white background (empirically 0 non-white ink pixels in resvg) -> REJECTED (blank_render)!
+    svg_white_on_white = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" fill="#ffffff"/></svg>'
+    r_blank = client.post("/v2/pdf/render-svg", json={"svg": svg_white_on_white})
+    assert r_blank.status_code == 422 and "blank_render" in r_blank.json()["detail"]
+
+
 def test_p1_08_canvas_equal_aspect_invariants() -> None:
     """P1-08: Default Canvas uses uniform equal-aspect scaling so circles stay <circle>."""
     c = hb_draw.Canvas(width=420, height=320, xmin=-5, xmax=5, ymin=-4, ymax=4)

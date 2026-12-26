@@ -16,8 +16,8 @@ from compute_fs import get_work_dir
 from diagram_sandbox.gate1_receipt import (
     Gate1ReceiptError,
     issue_gate1_receipt,
-    lookup_failed_candidate,
     record_failed_candidate,
+    resolve_effective_requirements,
     verify_gate1_receipt,
 )
 from diagram_sandbox.render_pipeline import (
@@ -159,6 +159,45 @@ def _map_sandbox_error(err_type: str, err_msg: str) -> JSONResponse:
     return _err(500, "SANDBOX_INTERNAL_ERROR", err_msg)
 
 
+def _verify_with_effective_requirements(
+    svg_str: str,
+    *,
+    zoom: float,
+    extra_text: str,
+    tenant_id: str | None,
+    job_id: str | None,
+    expected_labels: list[str],
+    expected_panels: list[str],
+    receipt_data: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[str], list[str]] | JSONResponse:
+    try:
+        verified = verify_svg_and_gate1_isolated(
+            svg_str, zoom=zoom, extra_text=extra_text,
+            expected_labels=expected_labels, expected_panels=expected_panels,
+        )
+    except SVGSanitizeError as exc:
+        return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+    except NativeRenderError as exc:
+        return _err(exc.status_code, exc.error_code, exc.detail)
+
+    sha = str(verified["gate1"]["sanitized_sha256"])
+    eff_labels, eff_panels = resolve_effective_requirements(
+        sha, tenant_id=tenant_id, job_id=job_id,
+        expected_labels=expected_labels, expected_panels=expected_panels, receipt_data=receipt_data,
+    )
+    if eff_labels != sorted({s.strip() for s in expected_labels if s.strip()}) or eff_panels != sorted({s.strip() for s in expected_panels if s.strip()}):
+        try:
+            verified = verify_svg_and_gate1_isolated(
+                str(verified["svg"]), zoom=zoom, extra_text=extra_text,
+                expected_labels=eff_labels, expected_panels=eff_panels,
+            )
+        except SVGSanitizeError as exc:
+            return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+        except NativeRenderError as exc:
+            return _err(exc.status_code, exc.error_code, exc.detail)
+    return verified, eff_labels, eff_panels
+
+
 def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCodeResponse | JSONResponse:
     t0 = time.perf_counter()
     if len(body.code.encode("utf-8")) > 32_768:
@@ -180,38 +219,39 @@ def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCo
     if landlock != "enforced_zero_fs":
         return _err(503, "SANDBOX_ISOLATION_UNAVAILABLE", f"landlock not enforced: {landlock}")
 
-    # R2-P0-01: Run independent SVG sanitization + Gate 1 + glyph check in isolated worker
-    try:
-        verified = verify_svg_and_gate1_isolated(
-            str(res["svg"]),
-            zoom=body.zoom if body.render_png else 1.0,
-            expected_labels=body.expected_labels,
-            expected_panels=body.expected_panels,
-        )
-    except SVGSanitizeError as exc:
-        return _err(422, "SVG_SANITIZE_ERROR", str(exc))
-    except NativeRenderError as exc:
-        return _err(exc.status_code, exc.error_code, exc.detail)
-
+    # R2-P0-01 & R5-P1-01: Isolated Gate 1 with unified effective requirements
+    vr = _verify_with_effective_requirements(
+        str(res["svg"]),
+        zoom=body.zoom if body.render_png else 1.0,
+        extra_text="",
+        tenant_id=body.tenant_id,
+        job_id=body.job_id,
+        expected_labels=body.expected_labels,
+        expected_panels=body.expected_panels,
+    )
+    if isinstance(vr, JSONResponse):
+        return vr
+    verified, eff_labels, eff_panels = vr
     clean_svg = str(verified["svg"])
     gate1 = verified["gate1"]
     glyph_cov = verified["glyph_coverage"]
     sha = str(gate1["sanitized_sha256"])
+
     receipt: str | None = None
     if gate1["passed"] and glyph_cov["zero_tofu"]:
         receipt = issue_gate1_receipt(
             sanitized_sha256=sha,
             policy_version=str(gate1["policy_version"]),
-            expected_labels=body.expected_labels,
-            expected_panels=body.expected_panels,
+            expected_labels=eff_labels,
+            expected_panels=eff_panels,
             tenant_id=body.tenant_id,
             job_id=body.job_id,
         )
     else:
         record_failed_candidate(
             sha,
-            expected_labels=body.expected_labels,
-            expected_panels=body.expected_panels,
+            expected_labels=eff_labels,
+            expected_panels=eff_panels,
             tenant_id=body.tenant_id,
             job_id=body.job_id,
         )
@@ -306,45 +346,24 @@ def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGRespo
         merged_labels = sorted(set(merged_labels) | set(receipt_data.get("expected_labels") or []))
         merged_panels = sorted(set(merged_panels) | set(receipt_data.get("expected_panels") or []))
 
-    # R2-P0-01: Execute SVG sanitization + Gate 1 + glyph coverage in isolated worker
-    try:
-        verified = verify_svg_and_gate1_isolated(
-            body.svg,
-            zoom=1.0,
-            extra_text=body.title,
-            expected_labels=merged_labels,
-            expected_panels=merged_panels,
-        )
-    except SVGSanitizeError as exc:
-        return _err(422, "SVG_SANITIZE_ERROR", str(exc))
-    except NativeRenderError as exc:
-        return _err(exc.status_code, exc.error_code, exc.detail)
-
+    # R2-P0-01 & R5-P1-01: Isolated Gate 1 with unified effective requirements
+    vr = _verify_with_effective_requirements(
+        body.svg,
+        zoom=1.0,
+        extra_text=body.title,
+        tenant_id=body.tenant_id,
+        job_id=body.job_id,
+        expected_labels=merged_labels,
+        expected_panels=merged_panels,
+        receipt_data=receipt_data,
+    )
+    if isinstance(vr, JSONResponse):
+        return vr
+    verified, _, _ = vr
     clean_svg = str(verified["svg"])
     gate1 = verified["gate1"]
     glyph_cov = verified["glyph_coverage"]
     actual_sha = str(gate1["sanitized_sha256"])
-
-    # R3-P1-01 & R4-P1-01: Block failed candidates scoped strictly to (tenant_id, job_id, sha256)
-    failed_record = lookup_failed_candidate(actual_sha, tenant_id=body.tenant_id, job_id=body.job_id)
-    if failed_record is not None:
-        union_labels = sorted(set(merged_labels) | set(failed_record["expected_labels"]))
-        union_panels = sorted(set(merged_panels) | set(failed_record["expected_panels"]))
-        if union_labels != sorted(set(merged_labels)) or union_panels != sorted(set(merged_panels)):
-            try:
-                verified = verify_svg_and_gate1_isolated(
-                    clean_svg,
-                    zoom=1.0,
-                    extra_text=body.title,
-                    expected_labels=union_labels,
-                    expected_panels=union_panels,
-                )
-            except SVGSanitizeError as exc:
-                return _err(422, "SVG_SANITIZE_ERROR", str(exc))
-            except NativeRenderError as exc:
-                return _err(exc.status_code, exc.error_code, exc.detail)
-            gate1 = verified["gate1"]
-            glyph_cov = verified["glyph_coverage"]
 
     if receipt_data is not None and actual_sha != str(receipt_data.get("sha256", "")):
         return _err(422, "SVG_DIGEST_MISMATCH", "sanitized SVG digest does not match gate1_receipt")

@@ -80,6 +80,17 @@ def _render_typst(svg_str: str, title: str, fonts_dir: str) -> bytes:
     return out
 
 
+def _has_visible_ink_pixels(svg_str: str, fonts_dir: str) -> bool:
+    """Rasterize at zoom=1 via resvg and verify at least one non-white ink pixel exists (R5-P1-02)."""
+    from io import BytesIO
+    from PIL import Image, ImageChops
+
+    png_bytes = _render_resvg(svg_str, fonts_dir, 1.0)
+    with Image.open(BytesIO(png_bytes)) as img:
+        rgb = img.convert("RGB")
+        return ImageChops.invert(rgb).getbbox() is not None
+
+
 def _run_gate1_in_worker(req: dict[str, Any]) -> dict[str, Any]:
     pkg_parent = str(Path(__file__).resolve().parents[1])
     if pkg_parent not in sys.path:
@@ -100,6 +111,10 @@ def _run_gate1_in_worker(req: dict[str, Any]) -> dict[str, Any]:
         expected_panels=req.get("expected_panels") or [],
         missing_glyphs=list(glyph_cov.get("missing_chars") or []),
     )
+    # R5-P1-02: Empirical resvg ink-pixel verification — blank/all-white renders can NEVER pass Gate 1
+    if gate1["passed"] and not _has_visible_ink_pixels(clean_svg, req["fonts_dir"]):
+        gate1["passed"] = False
+        gate1["blocking_errors"].append("blank_render")
     return {"svg": clean_svg, "gate1": gate1, "glyph_coverage": glyph_cov}
 
 
