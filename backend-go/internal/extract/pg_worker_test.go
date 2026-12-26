@@ -260,7 +260,7 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 			dpCount, srCount, piCount, pqEmbCount, qEmbCount)
 	}
 
-	// Verify Q1 has SVG, while Q2 hit UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE with ZERO retries and kept original crop!
+	// Verify Q1 has SVG, while Q2 hit UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE with ZERO retries and retained only spatial evidence.
 	if gotCalls := atomic.LoadInt32(&q2DiagramCalls); gotCalls != 1 {
 		t.Fatalf("expected ZERO retries on UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE (1 call total), got %d", gotCalls)
 	}
@@ -271,10 +271,14 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 	if q1Svg == nil || !strings.Contains(*q1Svg, "<circle") || q1Mode != "svg" {
 		t.Fatalf("expected Q1 SVG synthesized, got svg=%v mode=%s", q1Svg, q1Mode)
 	}
-	if q2Svg != nil || q2Img == nil || *q2Img == "" || q2Mode == "svg" {
-		t.Fatalf("expected Q2 clean fallback to original crop, got svg=%v img=%v mode=%s", q2Svg, q2Img, q2Mode)
+	if q2Svg != nil || q2Img != nil || q2Mode != "svg" {
+		t.Fatalf("expected Q2 pending without original crop, got svg=%v img=%v mode=%s", q2Svg, q2Img, q2Mode)
 	}
 
+	var pending int
+	if err := h.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM questions q JOIN paper_items pi ON pi.question_id=q.id JOIN spatial_regions r ON r.target_id=pi.id WHERE pi.paper_id=$1 AND pi.no='2' AND q.pool_status='incomplete' AND r.verification_status='rejected' AND r.crop_mode='default' AND r.crop_image_key IS NULL`, paperID).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("missing pending evidence: %d, %v", pending, err)
+	}
 	// Verify pg_notify('hongbi_paper_events') delivered done notification.
 	sawDone := false
 	for len(notifs) > 0 {

@@ -75,10 +75,10 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 	}
 
 	// Exact integrated Go chi route count:
-	// 60 (M0+M1 incl. /livez, /ready, /readyz, /auth/activate-student) + 5 (M2-A) + 13 (M2-B) + 30 (M2-C) = 108
-	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 42 (M3-C: 35 logical + 7 HEAD) = 196.
-	if len(routes) != 196 {
-		t.Fatalf("expected 196 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
+	// 60 (M0+M1 incl. /livez, /ready, /readyz, /auth/activate-student) + 5 (M2-A) + 13 (M2-B) + 31 (M2-C) = 109
+	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 44 (M3-C: 35 logical + 9 HEAD) = 199.
+	if len(routes) != 199 {
+		t.Fatalf("expected 199 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
 	}
 
 	requiredM3Routes := []string{
@@ -135,7 +135,7 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 		"GET /api/ready",
 		"GET /api/readyz",
 		"POST /api/auth/activate-student",
-		// M3-C (35 + 7 HEAD = 42)
+		// M3-C (35 + 9 HEAD = 44)
 		"GET /api/classes",
 		"POST /api/classes",
 		"POST /api/classes/{id}/refresh-code",
@@ -172,7 +172,9 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 		"GET /api/student/assignments/{id}/snapshot-figures/{index}",
 		"HEAD /api/student/assignments/{id}/snapshot-figures/{index}",
 		"GET /api/student/mistakes",
+		"HEAD /api/student/mistakes",
 		"GET /api/student/mistakes/{id}",
+		"HEAD /api/student/mistakes/{id}",
 		"PATCH /api/student/mistakes/{id}",
 		"POST /api/student/mistakes/{id}/hint",
 		"POST /api/student/mistakes/{id}/corrections",

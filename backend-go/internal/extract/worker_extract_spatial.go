@@ -9,6 +9,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 )
 
 func upsertPaperDocPagesTx(ctx context.Context, qtx *sqlcgen.Queries, paperID string, pages []renderedPageAsset, at time.Time) (map[int32]string, error) {
@@ -104,7 +105,7 @@ func persistQuestionSpatialRegionsTx(
 		}
 		_, err := qtx.UpsertSpatialRegion(ctx, sqlcgen.UpsertSpatialRegionParams{
 			ID: id, DocumentPageID: dpID, TargetType: targetType, TargetID: slotID, SubKey: subKey,
-			BboxNorm: bboxRaw, RawReportedPage: rp, CropImageKey: cropKey, CropMode: cropMode,
+			BboxNorm: bboxRaw, RawReportedPage: rp, CropImageKey: cropKey, CropMode: figures.SpatialCropMode(cropMode),
 			Origin: origin, VerificationStatus: status, VerificationNote: truncateErrMsg(note, 1000),
 			DiagramIrVersion: irVer, CreatedAt: stamp, UpdatedAt: stamp,
 		})
@@ -119,7 +120,7 @@ func persistQuestionSpatialRegionsTx(
 			pg = int32(*row.StemPage)
 		}
 		st, note := combineVerification(row.FigureVerificationStatus, row.FigureVerificationNote, stemAudit)
-		if err := upsertOne("question_stem_figure", "", pg, *row.FigureBBox, row.RawReportedFigurePage, stemFigKey, "default", "ai", st, note, len(row.DiagramSpec) > 0); err != nil {
+		if err := upsertOne("question_stem_figure", "", pg, *row.FigureBBox, row.RawReportedFigurePage, stemFigKey, pytools.CropStem, "ai", st, note, len(row.DiagramSpec) > 0); err != nil {
 			return err
 		}
 	}
@@ -144,7 +145,7 @@ func persistQuestionSpatialRegionsTx(
 			qa = &a
 		}
 		st, note := combineVerification(pf.VerificationStatus, pf.VerificationNote, qa)
-		if err := upsertOne("part_figure", sub, pg, *pf.FigureBBox, pf.RawReportedPage, ck, "default", "ai", st, note, false); err != nil {
+		if err := upsertOne("part_figure", sub, pg, *pf.FigureBBox, pf.RawReportedPage, ck, pytools.CropStem, "ai", st, note, false); err != nil {
 			return err
 		}
 	}
@@ -178,7 +179,7 @@ func persistQuestionSpatialRegionsTx(
 			}
 		}
 		st, note := combineVerification(om.VerificationStatus, om.VerificationNote, qa)
-		if err := upsertOne(tt, sub, pg, *om.FigureBBox, om.RawReportedPage, ck, "option", origin, st, note, false); err != nil {
+		if err := upsertOne(tt, sub, pg, *om.FigureBBox, om.RawReportedPage, ck, pytools.CropOption, origin, st, note, false); err != nil {
 			return err
 		}
 	}
@@ -196,7 +197,7 @@ func persistQuestionSpatialRegionsTx(
 		k := ca.Key
 		a := ca.Audit
 		st, note := combineVerification("", "", &a)
-		if err := upsertOne("option_figure", optKey, ca.Page, *ca.BBox, nil, &k, "option", "auto_split", st, note, false); err != nil {
+		if err := upsertOne("option_figure", optKey, ca.Page, *ca.BBox, nil, &k, pytools.CropOption, "auto_split", st, note, false); err != nil {
 			return err
 		}
 	}

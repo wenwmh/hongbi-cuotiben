@@ -52,6 +52,7 @@ func SanitizeSVG(input string) string {
 	var out bytes.Buffer
 	var stack []bool
 	sawRoot := false
+	hasDrawing := false
 
 	for {
 		tok, err := dec.Token()
@@ -82,6 +83,11 @@ func SanitizeSVG(input string) string {
 			stack = append(stack, allowed)
 			if !allowed {
 				continue
+			}
+			// A stripped raster or script alone leaves an empty SVG shell.
+			switch name {
+			case "path", "circle", "ellipse", "line", "polyline", "polygon", "rect", "text":
+				hasDrawing = true
 			}
 			out.WriteByte('<')
 			out.WriteString(name)
@@ -127,7 +133,7 @@ func SanitizeSVG(input string) string {
 			}
 		}
 	}
-	if !sawRoot || len(stack) != 0 {
+	if !sawRoot || !hasDrawing || len(stack) != 0 {
 		return ""
 	}
 	return out.String()

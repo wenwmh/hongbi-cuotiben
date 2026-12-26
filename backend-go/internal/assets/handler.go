@@ -229,7 +229,7 @@ func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) error {
 			etag := ComputeETag(key, int(st.Size))
 			if MatchesIfNoneMatch(inm, etag) {
 				w.Header().Set("X-Content-Type-Options", "nosniff")
-				w.Header().Set("Cache-Control", "private, max-age=300")
+				w.Header().Set("Cache-Control", "private, no-store")
 				w.Header().Set("Vary", "Cookie")
 				w.Header().Set("ETag", etag)
 				w.WriteHeader(http.StatusNotModified)
@@ -247,7 +247,7 @@ func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) error {
 
 		etag := ComputeETag(key, int(size))
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, max-age=300")
+		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("Vary", "Cookie")
 		w.Header().Set("ETag", etag)
 		if MatchesIfNoneMatch(r.Header.Get("If-None-Match"), etag) {
@@ -277,7 +277,7 @@ func (s *Service) handleGetAsset(w http.ResponseWriter, r *http.Request) error {
 
 	etag := ComputeETag(key, len(data))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Vary", "Cookie")
 	w.Header().Set("ETag", etag)
 

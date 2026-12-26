@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
@@ -202,7 +201,7 @@ func (s *Service) cropAnswerSlice(
 	minPadPx *int,
 ) ([]byte, error) {
 	if s.store == nil || s.pyTools == nil || s.workDir == "" {
-		return nil, nil
+		return nil, &pytools.APIError{Status: 503, Detail: "作答切片服务未配置"}
 	}
 	effective := regions
 	if regionIndex != nil {
@@ -229,7 +228,7 @@ func (s *Service) cropAnswerSlice(
 	for _, reg := range effective {
 		srcKey, ok := s.resolveExistingPageKey(ctx, setID, reg.Page)
 		if !ok {
-			continue
+			return nil, &pytools.APIError{Status: 404, Detail: fmt.Sprintf("第 %d 页原卷页图缺失", reg.Page)}
 		}
 		kind := reg.Kind
 		if kind == "" {
@@ -242,37 +241,10 @@ func (s *Service) cropAnswerSlice(
 			Kind:       kind,
 		})
 	}
-	if len(pyRegs) == 0 {
-		return nil, nil
-	}
-	outRel := fmt.Sprintf("slices/%s-%s.webp", sub.ID, uuid.NewString())
-	defer assets.RemoveWorkPath(s.workDir, outRel, false, s.logger)
-	quality := 84
-	maxW := 1600
-	maxRegs := 20
-	resp, err := s.pyTools.ImageCropSlice(ctx, pytools.CropSliceRequest{
-		Operation:    "answer_slice",
-		SourceRoot:   "data",
-		OutputRelKey: outRel,
-		Regions:      pyRegs,
-		PaddingRatio: padRatio,
-		MinPadPx:     minPadPx,
-		MaxWidth:     &maxW,
-		MaxRegions:   &maxRegs,
-		OutputFormat: "webp",
-		Quality:      &quality,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if resp.OutputRelPath == "" {
-		return nil, nil
-	}
-	data, err := assets.ReadWorkFileLimited(s.workDir, outRel, resp.OutputRelPath, true, maxSliceBytes)
-	if err != nil {
-		return nil, err
-	}
-	return data, nil
+	quality, maxW := 84, 1600
+	return assets.BuildAnswerSlice(ctx, s.pyTools, s.workDir, pytools.CropSliceRequest{
+		Regions: pyRegs, PaddingRatio: padRatio, MinPadPx: minPadPx, MaxWidth: &maxW, Quality: &quality,
+	}, maxSliceBytes, s.logger)
 }
 
 func (s *Service) resolveExistingPageKey(ctx context.Context, setID string, pageNum int) (string, bool) {

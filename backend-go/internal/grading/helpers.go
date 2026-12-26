@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
@@ -248,7 +249,7 @@ func buildAnswerSliceKey(submissionID, questionNo string) string {
 	if seg == "" {
 		seg = "q"
 	}
-	return fmt.Sprintf("submissions/%s/slices/%s-%s.webp", submissionID, seg, uuid.NewString())
+	return fmt.Sprintf("submissions/%s/slices/%s-%s"+assets.CoveredSliceSuffix, submissionID, seg, uuid.NewString())
 }
 
 func buildAnswerSliceURL(r sqlcgen.QuestionResult) *string {

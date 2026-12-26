@@ -7,8 +7,8 @@ import type {
   QuestionPart,
   StructuredOption,
 } from '@hongbi/schema';
-import { api } from '@/lib/api';
-import { formatScore } from '@/lib/format';
+import { resolveOptionFigureUrl, type OptionFigureUrlResolver } from './optionFigureUrl';
+import { formatScore, isMathVectorFigureKind } from '@/lib/format';
 import { MathText } from './MathText';
 import { QuestionFigure } from './QuestionFigure';
 import { SafeImage } from './SafeImage';
@@ -21,83 +21,7 @@ export interface NormalizedChoiceOption {
   figureImageKey?: string | null;
 }
 
-export type OptionFigureUrlResolver = (
-  optionKey: string,
-  figureImageKey: string,
-  partId?: string,
-) => string | null;
-
-const PAPER_FIGURE_URL_RE = /\/api\/papers\/([^/?#]+)\/questions\/([^/?#]+)\/figure(?:\?|$)/;
-const POOL_FIGURE_URL_RE = /\/api\/questions\/([^/?#]+)\/figure(?:\?|$)/;
-const POOL_KEY_RE = /^questions\/([^/]+)\/figures\//;
-const PAPER_Q_KEY_RE = /^papers\/([^/]+)\/questions\/([^/]+)\/figures\//;
-
-export function resolveOptionFigureUrl(params: {
-  optionKey: string;
-  figureImageKey?: string | null;
-  partId?: string;
-  questionId?: string | null;
-  paperId?: string | null;
-  paperQuestionId?: string | null;
-  figureImageUrl?: string | null;
-  optionFigureUrlResolver?: OptionFigureUrlResolver;
-}): string | null {
-  const key = params.figureImageKey?.trim();
-  if (!key) return null;
-  const optKey = params.optionKey.trim().toUpperCase();
-  if (!optKey) return null;
-  if (params.optionFigureUrlResolver) {
-    return params.optionFigureUrlResolver(optKey, key, params.partId);
-  }
-  if (params.paperId && params.paperQuestionId) {
-    return api.paperQuestionOptionFigureUrl(
-      params.paperId,
-      params.paperQuestionId,
-      optKey,
-      key,
-      params.partId,
-    );
-  }
-  if (params.questionId) {
-    return api.poolQuestionOptionFigureUrl(params.questionId, optKey, key, params.partId);
-  }
-  if (params.figureImageUrl) {
-    const paperMatch = params.figureImageUrl.match(PAPER_FIGURE_URL_RE);
-    if (paperMatch) {
-      return api.paperQuestionOptionFigureUrl(
-        decodeURIComponent(paperMatch[1]),
-        decodeURIComponent(paperMatch[2]),
-        optKey,
-        key,
-        params.partId,
-      );
-    }
-    const poolMatch = params.figureImageUrl.match(POOL_FIGURE_URL_RE);
-    if (poolMatch) {
-      return api.poolQuestionOptionFigureUrl(
-        decodeURIComponent(poolMatch[1]),
-        optKey,
-        key,
-        params.partId,
-      );
-    }
-  }
-  const poolKeyMatch = key.match(POOL_KEY_RE);
-  if (poolKeyMatch) {
-    return api.poolQuestionOptionFigureUrl(poolKeyMatch[1], optKey, key, params.partId);
-  }
-  const paperKeyMatch = key.match(PAPER_Q_KEY_RE);
-  if (paperKeyMatch) {
-    return api.paperQuestionOptionFigureUrl(
-      paperKeyMatch[1],
-      paperKeyMatch[2],
-      optKey,
-      key,
-      params.partId,
-    );
-  }
-  return null;
-}
+export { resolveOptionFigureUrl, type OptionFigureUrlResolver };
 
 const OPTION_PREFIX_PUNCT_RE = /^\s*(?:\(?([A-H])\)?)\s*[.．、:：)\）]\s*(.*)$/s;
 const OPTION_PREFIX_SPACE_RE = /^\s*([A-H])\s+(.+)$/s;
@@ -257,6 +181,7 @@ export function ChoiceOptionsView({
   paperQuestionId,
   partId,
   figureImageUrl,
+  figureKind,
   optionFigureUrlResolver,
   compact = false,
   contentClassName,
@@ -271,6 +196,7 @@ export function ChoiceOptionsView({
   paperQuestionId?: string | null;
   partId?: string;
   figureImageUrl?: string | null;
+  figureKind?: FigureKind;
   optionFigureUrlResolver?: OptionFigureUrlResolver;
   compact?: boolean;
   contentClassName?: string;
@@ -352,6 +278,7 @@ export function ChoiceOptionsView({
                   <QuestionFigure
                     imageUrl={opt.optImageUrl}
                     svg={opt.figureSvg}
+                    figureKind={figureKind}
                     mode={opt.figureSvg?.trim() ? 'svg' : 'image'}
                     caption={
                       opt.contentLatex ? `${opt.key}. ${opt.contentLatex}` : `选项 ${opt.key} 配图`
@@ -408,6 +335,7 @@ export function QuestionPartsView({
   paperId,
   paperQuestionId,
   figureImageUrl,
+  figureKind,
   optionFigureUrlResolver,
   showAnswers = false,
   showRubric = false,
@@ -420,6 +348,7 @@ export function QuestionPartsView({
   paperId?: string | null;
   paperQuestionId?: string | null;
   figureImageUrl?: string | null;
+  figureKind?: FigureKind;
   optionFigureUrlResolver?: OptionFigureUrlResolver;
   showAnswers?: boolean;
   showRubric?: boolean;
@@ -439,7 +368,8 @@ export function QuestionPartsView({
       )}
     >
       {parts.map((part) => {
-        const hasPartFigure = Boolean(part.figureSvg?.trim());
+        const partKind = isMathVectorFigureKind(figureKind) ? figureKind : part.figureKind;
+        const hasPartFigure = Boolean(part.figureSvg?.trim() || (part.figureImageKey && isMathVectorFigureKind(partKind)));
         return (
           <li
             key={part.id}
@@ -468,6 +398,7 @@ export function QuestionPartsView({
               <div className="pl-1">
                 <QuestionFigure
                   svg={part.figureSvg}
+                  figureKind={partKind}
                   mode="svg"
                   compact={compact}
                   className="border-0 bg-transparent p-0"
@@ -477,6 +408,7 @@ export function QuestionPartsView({
 
             <div className="pl-1">
               <ChoiceOptionsView
+                figureKind={partKind}
                 structuredOptions={part.structuredOptions}
                 optionLayout={part.optionLayout}
                 hasFigure={hasPartFigure}
@@ -585,7 +517,8 @@ export function CompositeQuestionView({
   contentClassName,
   className,
 }: CompositeQuestionViewProps) {
-  const hasFigure = Boolean(figureImageUrl || figureSvg?.trim());
+  const hasFigure = Boolean(figureImageUrl || figureSvg?.trim()) ||
+    (isMathVectorFigureKind(figureKind) && !structuredOptions?.length && !parts?.length);
   const effectiveContentClass = contentClassName ?? stemClassName;
 
   return (
@@ -620,6 +553,7 @@ export function CompositeQuestionView({
       )}
 
       <ChoiceOptionsView
+        figureKind={figureKind}
         structuredOptions={structuredOptions}
         optionsJson={optionsJson}
         optionLayout={optionLayout}
@@ -634,6 +568,7 @@ export function CompositeQuestionView({
       />
 
       <QuestionPartsView
+        figureKind={figureKind}
         parts={parts}
         questionId={questionId}
         paperId={paperId}

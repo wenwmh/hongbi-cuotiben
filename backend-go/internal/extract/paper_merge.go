@@ -11,11 +11,15 @@ import (
 
 func normalizeFigureKind(raw string, hasFig bool) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "none", "geometry", "function_plot", "chart", "circuit", "illustration":
+	case "statistical_chart":
+		return "chart"
+	case "number_line", "coordinate", "solid_geometry":
+		return "geometry"
+	case "geometry", "function_plot", "chart", "circuit", "illustration":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		if hasFig {
-			return "illustration"
+			return "geometry"
 		}
 		return "none"
 	}

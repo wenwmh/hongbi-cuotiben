@@ -123,7 +123,8 @@ export function isMathVectorFigureKind(kind: FigureKind | null | undefined): boo
     kind === 'geometry' ||
     kind === 'function_plot' ||
     kind === 'chart' ||
-    kind === 'circuit'
+    kind === 'circuit' ||
+    ['number_line', 'coordinate', 'solid_geometry', 'statistical_chart'].includes(kind ?? '')
   );
 }
 

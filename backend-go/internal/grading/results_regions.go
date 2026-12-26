@@ -14,9 +14,11 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 )
 
 func (s *Service) handleGetResultSlice(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "private, no-store")
 	actor, err := s.bridge.Authenticate(r)
 	if err != nil {
 		return err
@@ -28,7 +30,7 @@ func (s *Service) handleGetResultSlice(w http.ResponseWriter, r *http.Request) e
 	var regionIdx *int
 	if r.URL.Query().Has("region") {
 		rawReg := r.URL.Query().Get("region")
-		n, ok := parseStrictUintIndex(rawReg, 19)
+		n, ok := parseStrictUintIndex(rawReg, assets.MaxAnswerRegions-1)
 		if !ok {
 			return errBadRequest("数据校验失败")
 		}
@@ -61,70 +63,62 @@ func (s *Service) handleGetResultSlice(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
-	if actor.Role == "student" {
-		if derefStr(sub.StudentID) != actor.ID || !batch.Published {
-			return errForbidden("没有权限")
+	checkAccess := func() error {
+		if actor.Role != "student" {
+			return checkOwner(actor, batch.OwnerID)
 		}
-		asgns, err := s.q.ListAssignmentsByBatchID(r.Context(), batch.ID)
+		allowed, err := s.q.CanStudentReadResultSlice(r.Context(), sqlcgen.CanStudentReadResultSliceParams{ID: rid, Column2: actor.ID, UpdatedAt: qr.UpdatedAt})
 		if err != nil {
 			return err
 		}
-		if len(asgns) > 0 {
-			aIDs := make([]string, 0, len(asgns))
-			for _, a := range asgns {
-				aIDs = append(aIDs, a.ID)
-			}
-			asSubs, err := s.q.ListAssignmentSubmissionsByAssignmentIDsAndStudent(r.Context(), sqlcgen.ListAssignmentSubmissionsByAssignmentIDsAndStudentParams{
-				Column1: aIDs, StudentID: actor.ID,
-			})
-			if err != nil {
-				return err
-			}
-			hasReturned := false
-			for _, as := range asSubs {
-				if as.State == "returned" && derefStr(as.SubmissionID) == sub.ID {
-					hasReturned = true
-					break
-				}
-			}
-			if !hasReturned {
-				return errForbidden("没有权限")
-			}
+		if !allowed {
+			return errForbidden("没有权限")
 		}
-	} else {
-		if err := checkOwner(actor, batch.OwnerID); err != nil {
-			return err
-		}
+		return nil
 	}
-
-	cacheControl := "private, no-cache"
-	if version != "" {
-		cacheControl = "private, max-age=300"
+	if err := checkAccess(); err != nil {
+		return err
 	}
-	etag := `"slice-` + formatTime(qr.UpdatedAt) + `"`
+	regions := parseAnswerRegions(qr.AnswerRegions)
+	storedKey := derefStr(qr.AnswerSliceKey)
+	if len(regions) > 3 && !strings.HasSuffix(storedKey, assets.CoveredSliceSuffix) {
+		storedKey = ""
+	}
+	variant := "all"
+	if regionIdx != nil {
+		variant = strconv.Itoa(*regionIdx)
+	}
+	etag := `"slice-v2-` + variant + "-" + formatTime(qr.UpdatedAt) + `"`
 	if assets.MatchesIfNoneMatch(r.Header.Get("If-None-Match"), etag) {
-		w.Header().Set("Cache-Control", cacheControl)
 		w.Header().Set("ETag", etag)
 		w.WriteHeader(http.StatusNotModified)
 		return nil
 	}
 
 	var data []byte
-	if regionIdx == nil && qr.AnswerSliceKey != nil && *qr.AnswerSliceKey != "" && s.store != nil {
-		if stored, gErr := s.store.Get(r.Context(), *qr.AnswerSliceKey, maxSliceBytes); gErr == nil && len(stored) > 0 {
+	if regionIdx == nil && storedKey != "" && s.store != nil {
+		if stored, gErr := s.store.Get(r.Context(), storedKey, maxSliceBytes); gErr == nil && len(stored) > 0 {
 			data = stored
 		}
 	}
 	if len(data) == 0 {
-		cropped, cErr := s.cropAnswerSlice(r.Context(), sub, parseAnswerRegions(qr.AnswerRegions), regionIdx, qr.AnchorY, int(qr.Page), nil, nil)
-		if cErr != nil || len(cropped) == 0 {
+		cropped, cErr := s.cropAnswerSlice(r.Context(), sub, regions, regionIdx, qr.AnchorY, int(qr.Page), nil, nil)
+		if cErr != nil {
+			return sliceError(cErr)
+		}
+		if len(cropped) == 0 {
 			return errNotFound("该题暂无可裁切的作答切片")
 		}
 		data = cropped
 	}
 
+	if actor.Role == "student" {
+		if err := checkAccess(); err != nil {
+			return err
+		}
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", cacheControl)
+
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Content-Type", "image/webp")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
@@ -194,7 +188,7 @@ func (s *Service) handleRecropSlice(w http.ResponseWriter, r *http.Request) erro
 	if err := validateFigureBBox(req.BBox); err != nil {
 		return err
 	}
-	if req.RegionIndex != nil && (*req.RegionIndex < 0 || *req.RegionIndex > 19) {
+	if req.RegionIndex != nil && (*req.RegionIndex < 0 || *req.RegionIndex >= assets.MaxAnswerRegions) {
 		return errBadRequest("目标切片区域索引不存在")
 	}
 
@@ -222,7 +216,7 @@ func (s *Service) handleRecropSlice(w http.ResponseWriter, r *http.Request) erro
 		return errBadRequest("目标页码超出答卷总页数")
 	}
 	existingRegs := parseAnswerRegions(qr.AnswerRegions)
-	if req.RegionIndex != nil && (*req.RegionIndex > len(existingRegs) || *req.RegionIndex >= 20) {
+	if req.RegionIndex != nil && (*req.RegionIndex > len(existingRegs) || *req.RegionIndex >= assets.MaxAnswerRegions) {
 		return errBadRequest("目标切片区域索引不存在")
 	}
 	if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
@@ -249,7 +243,7 @@ func (s *Service) handleRecropSlice(w http.ResponseWriter, r *http.Request) erro
 			}
 			return out
 		}
-		if idx == len(regs) && len(regs) < 20 {
+		if idx == len(regs) && len(regs) < assets.MaxAnswerRegions {
 			out := make([]AnswerRegion, 0, len(regs)+1)
 			for _, reg := range regs {
 				out = append(out, stripRegionWarning(reg))
@@ -265,8 +259,11 @@ func (s *Service) handleRecropSlice(w http.ResponseWriter, r *http.Request) erro
 	zeroPad := 0.0
 	zeroMin := 0
 	cropped, err := s.cropAnswerSlice(r.Context(), sub, candRegs, nil, nil, req.Page, &zeroPad, &zeroMin)
-	if err != nil || len(cropped) == 0 {
-		return errBadRequest("框选区域过小或原卷页图不存在，请适当放大选区后重试")
+	if err != nil {
+		return sliceError(err)
+	}
+	if len(cropped) == 0 {
+		return errConflict("未生成有效作答切片")
 	}
 
 	nextSliceKey := buildAnswerSliceKey(sub.ID, qr.QuestionNo)
@@ -369,4 +366,12 @@ func (s *Service) handleRecropSlice(w http.ResponseWriter, r *http.Request) erro
 	s.cleanupRetiredAssets(bg, relUndo.Figures, relUndo.Corrections, slices, []string{b.OwnerID})
 	s.bridge.WriteJSON(w, http.StatusOK, toQuestionResultView(out.row))
 	return nil
+}
+
+func sliceError(err error) error {
+	status := pytools.StatusCode(err)
+	if status == 0 {
+		status = http.StatusBadGateway
+	}
+	return &StatusError{Status: status, Message: pytools.CropErrorMessage(err)}
 }

@@ -118,6 +118,9 @@ func (p *AssetPlan) PlanDocumentAssets(
 			figMode = "auto"
 		}
 		isMathVec := IsMathVectorKind(q.FigureKind)
+		if missing := q.vectorProblem(); missing != "" {
+			return fmt.Errorf("%w: %s %s", ErrAssetMissing, qLabel, missing)
+		}
 		res := &ResolvedQuestionMedia{}
 		var err error
 		res.Asset, res.FigureTikZ, res.FigureSVG, err = p.resolveSingleFigure(
@@ -138,9 +141,13 @@ func (p *AssetPlan) PlanDocumentAssets(
 			return err
 		}
 		for pIdx, part := range q.Parts {
+			partKind := q.FigureKind
+			if IsMathVectorKind(part.FigureKind) {
+				partKind = part.FigureKind
+			}
 			pLabel := fmt.Sprintf("%s_p%d", qLabel, pIdx+1)
 			pAsset, pTikZ, pSVG, perr := p.resolveSingleFigure(
-				ctx, store, transcoder, pLabel, figMode, isMathVec,
+				ctx, store, transcoder, pLabel, figMode, IsMathVectorKind(partKind),
 				ptrStr(part.FigureImageKey), SanitizeTikZBlock(ptrStr(part.FigureTikZ)),
 				SanitizeSVG(ptrStr(part.FigureSVG)), forLaTeX,
 			)
@@ -149,7 +156,7 @@ func (p *AssetPlan) PlanDocumentAssets(
 			}
 			pOpts, oerr := p.resolveOptionGroup(
 				ctx, store, transcoder, pLabel, part.OptionLayout, part.StructuredOptions,
-				figMode, q.FigureKind, forLaTeX,
+				figMode, partKind, forLaTeX,
 			)
 			if oerr != nil {
 				return oerr
@@ -189,9 +196,24 @@ func (p *AssetPlan) resolveSingleFigure(
 	label, figMode string, isMathVec bool,
 	imageKey, cleanTikZ, cleanSVG string, forLaTeX bool,
 ) (*PlannedAsset, string, string, error) {
+	if isMathVec {
+		if forLaTeX && cleanTikZ != "" {
+			return nil, cleanTikZ, "", nil
+		}
+		if cleanSVG == "" && (imageKey != "" || cleanTikZ != "") {
+			return nil, "", "", ErrAssetMissing
+		}
+		a, err := p.registerSVG(ctx, transcoder, cleanSVG, label, forLaTeX)
+		if err == nil && cleanSVG != "" && a == nil {
+			err = ErrAssetTranscodeFailed
+		}
+		if forLaTeX {
+			return a, "", "", err
+		}
+		return a, "", cleanSVG, err
+	}
 	if forLaTeX {
-		preferVec := figMode == "svg" || (figMode == "auto" && isMathVec && (cleanTikZ != "" || cleanSVG != ""))
-		if preferVec {
+		if figMode == "svg" {
 			if cleanTikZ != "" {
 				return nil, cleanTikZ, "", nil
 			}
@@ -235,7 +257,7 @@ func (p *AssetPlan) resolveSingleFigure(
 		}
 		return nil, "", "", rErr
 	}
-	if figMode == "svg" || (figMode == "auto" && isMathVec && cleanSVG != "") {
+	if figMode == "svg" {
 		a, svgErr := p.registerSVG(ctx, transcoder, cleanSVG, label, false)
 		if a != nil {
 			return a, "", cleanSVG, nil
@@ -296,7 +318,7 @@ func (p *AssetPlan) resolveOptionGroup(
 		optKey := strings.ToUpper(strings.TrimSpace(opt.Key))
 		optLabel := qLabel + "_opt" + SanitizeASCIIFigureSegment(optKey, "X")
 		asset, tikz, svg, err := p.resolveSingleFigure(
-			ctx, store, transcoder, optLabel, optMode, true,
+			ctx, store, transcoder, optLabel, optMode, IsMathVectorKind(figKind),
 			strings.TrimSpace(ptrStr(opt.FigureImageKey)),
 			SanitizeTikZBlock(ptrStr(opt.FigureTikZ)),
 			SanitizeSVG(ptrStr(opt.FigureSVG)), forLaTeX,

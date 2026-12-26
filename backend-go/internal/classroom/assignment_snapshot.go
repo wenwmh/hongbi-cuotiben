@@ -10,6 +10,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -130,6 +132,47 @@ func snapshotFigureKeys(questions []storedQuestion) []string {
 	return keys
 }
 
+// Apply the same policy to old snapshots on every read, including direct
+// figure URLs. Old evidence keys must never be reachable through a snapshot.
+func snapshotVector(svg *string) *string {
+	if safe := exports.SanitizeSVG(deref(svg)); safe != "" {
+		return &safe
+	}
+	return nil
+}
+
+func (q *storedQuestion) enforceVectorPolicy() error {
+	vectorOnly := figurepolicy.VectorOnly(q.FigureKind)
+	check := func(b *storedBody, required bool) error {
+		if !vectorOnly && !figurepolicy.VectorOnly(b.FigureKind) {
+			return nil
+		}
+		b.FigureSVG = snapshotVector(b.FigureSVG)
+		if (required || b.FigureKey != "" || b.OptionLayout == "in_stem_figure") && deref(b.FigureSVG) == "" {
+			return errConflict("数理配图缺失，请先完成矢量重绘")
+		}
+		b.FigureKey = ""
+		for i := range b.StructuredOptions {
+			o := &b.StructuredOptions[i]
+			o.FigureSVG = snapshotVector(o.FigureSVG)
+			if b.OptionLayout != "in_stem_figure" && (o.FigureKey != "" || o.Text == "") && deref(o.FigureSVG) == "" {
+				return errConflict("选项矢量图缺失，请先完成重绘")
+			}
+			o.FigureKey = ""
+		}
+		return nil
+	}
+	if err := check(&q.storedBody, len(q.Parts) == 0 && len(q.StructuredOptions) == 0); err != nil {
+		return err
+	}
+	for i := range q.Parts {
+		if err := check(&q.Parts[i].storedBody, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, ownerID string) ([]byte, []string, error) {
 	rows, err := q.ListSnapshotQuestions(ctx, sqlcgen.ListSnapshotQuestionsParams{PaperID: paperID, OwnerID: ownerID})
 	if err != nil || len(rows) == 0 {
@@ -137,6 +180,9 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 	}
 	out := make([]storedQuestion, 0, len(rows))
 	for i, row := range rows {
+		if row.PoolStatus == "incomplete" {
+			return nil, nil, errConflict("题目内容或矢量配图缺失，请先完成审校")
+		}
 		body := snapshotText{No: row.No, StemLatex: row.StemLatex, OptionLayout: row.OptionLayout, FigureKind: row.FigureKind, FigureSVG: row.FigureSvg}
 		var opts []sourceOption
 		var parts []sourcePart
@@ -155,6 +201,9 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 			part.No = firstNonEmpty(part.No, part.PartNo)
 			question.Parts = append(question.Parts, storedPart{part.ID, projectBody(part.snapshotText, part.StructuredOptions, part.FigureImageKey)})
 		}
+		if err := question.enforceVectorPolicy(); err != nil {
+			return nil, nil, err
+		}
 		out = append(out, question)
 	}
 	raw, err := json.Marshal(out)
@@ -167,6 +216,11 @@ func readQuestionSnapshot(raw []byte) ([]storedQuestion, error) {
 	}
 	var questions []storedQuestion
 	err := json.Unmarshal(raw, &questions)
+	for i := range questions {
+		if e := questions[i].enforceVectorPolicy(); e != nil {
+			return nil, e
+		}
+	}
 	return questions, err
 }
 

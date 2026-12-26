@@ -17,18 +17,17 @@ SELECT EXISTS (
   JOIN question_results qr ON qr.submission_id = s.id
   WHERE s.student_id = $1
     AND b.published = true
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+    ))
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
-      OR (
-        EXISTS (
-          SELECT 1 FROM assignment_submissions asub
-          WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
-        )
-        AND EXISTS (
-          SELECT 1 FROM assignments a
-          JOIN memberships mem ON mem.class_id = a.class_id
-          WHERE a.batch_id = b.id AND mem.student_id = $1
-        )
+      OR EXISTS (
+        SELECT 1 FROM assignments a
+        JOIN memberships mem ON mem.class_id = a.class_id
+        JOIN assignment_submissions asub ON asub.assignment_id = a.id
+        WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+          AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
@@ -67,11 +66,17 @@ SELECT EXISTS (
         AND s.student_id = $1
         AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
         AND b.published = true
+        AND (b.class_id IS NULL OR EXISTS (
+          SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+        ))
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
-            SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+            SELECT 1 FROM assignments a
+            JOIN memberships mem ON mem.class_id = a.class_id
+            JOIN assignment_submissions asub ON asub.assignment_id = a.id
+            WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+              AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -118,11 +123,17 @@ SELECT EXISTS (
         )
         AND s.student_id = $1
         AND b.published = true
+        AND (b.class_id IS NULL OR EXISTS (
+          SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+        ))
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
-            SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+            SELECT 1 FROM assignments a
+            JOIN memberships mem ON mem.class_id = a.class_id
+            JOIN assignment_submissions asub ON asub.assignment_id = a.id
+            WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+              AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -159,18 +170,17 @@ SELECT EXISTS (
   LEFT JOIN paper_items pi ON pi.id = qr.paper_item_id
   WHERE s.student_id = $1
     AND b.published = true
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+    ))
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
-      OR (
-        EXISTS (
-          SELECT 1 FROM assignment_submissions asub
-          WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
-        )
-        AND EXISTS (
-          SELECT 1 FROM assignments a
-          JOIN memberships mem ON mem.class_id = a.class_id
-          WHERE a.batch_id = b.id AND mem.student_id = $1
-        )
+      OR EXISTS (
+        SELECT 1 FROM assignments a
+        JOIN memberships mem ON mem.class_id = a.class_id
+        JOIN assignment_submissions asub ON asub.assignment_id = a.id
+        WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+          AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (
@@ -282,7 +292,7 @@ func (q *Queries) GetPaperOwnerByID(ctx context.Context, id string) (GetPaperOwn
 }
 
 const getPaperQuestionAuthByID = `-- name: GetPaperQuestionAuthByID :one
-SELECT pi.id, pi.paper_id, pi.owner_id, q.figure_image_key, q.structured_options, q.parts
+SELECT pi.id, pi.paper_id, pi.owner_id, q.figure_kind, q.figure_image_key, q.structured_options, q.parts
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.id = $1
@@ -292,6 +302,7 @@ type GetPaperQuestionAuthByIDRow struct {
 	ID                string
 	PaperID           string
 	OwnerID           string
+	FigureKind        string
 	FigureImageKey    *string
 	StructuredOptions []byte
 	Parts             []byte
@@ -304,6 +315,7 @@ func (q *Queries) GetPaperQuestionAuthByID(ctx context.Context, id string) (GetP
 		&i.ID,
 		&i.PaperID,
 		&i.OwnerID,
+		&i.FigureKind,
 		&i.FigureImageKey,
 		&i.StructuredOptions,
 		&i.Parts,
@@ -312,7 +324,7 @@ func (q *Queries) GetPaperQuestionAuthByID(ctx context.Context, id string) (GetP
 }
 
 const getQuestionOwnerByID = `-- name: GetQuestionOwnerByID :one
-SELECT id, owner_id, figure_image_key, structured_options, parts
+SELECT id, owner_id, figure_kind, figure_image_key, structured_options, parts
 FROM questions
 WHERE id = $1
 `
@@ -320,6 +332,7 @@ WHERE id = $1
 type GetQuestionOwnerByIDRow struct {
 	ID                string
 	OwnerID           string
+	FigureKind        string
 	FigureImageKey    *string
 	StructuredOptions []byte
 	Parts             []byte
@@ -331,6 +344,7 @@ func (q *Queries) GetQuestionOwnerByID(ctx context.Context, id string) (GetQuest
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,
+		&i.FigureKind,
 		&i.FigureImageKey,
 		&i.StructuredOptions,
 		&i.Parts,
@@ -346,9 +360,14 @@ SELECT
   s.source_files,
   b.owner_id AS batch_owner_id,
   b.published AS batch_published,
+  b.show_answers AS batch_show_answers,
+  (b.class_id IS NULL OR EXISTS (
+    SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = s.student_id
+  ))::boolean AS current_member,
   EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id) AS is_online_batch,
   EXISTS (
     SELECT 1 FROM assignment_submissions asub
+    JOIN assignments linked ON linked.id = asub.assignment_id AND linked.batch_id = b.id AND linked.class_id = b.class_id
     WHERE asub.submission_id = s.id AND asub.student_id = s.student_id AND asub.state = 'returned'
   ) AS is_returned,
   EXISTS (
@@ -362,15 +381,17 @@ WHERE s.id = $1
 `
 
 type GetSubmissionAuthByIDRow struct {
-	ID             string
-	BatchID        string
-	StudentID      *string
-	SourceFiles    []byte
-	BatchOwnerID   string
-	BatchPublished bool
-	IsOnlineBatch  bool
-	IsReturned     bool
-	IsEnrolled     bool
+	ID               string
+	BatchID          string
+	StudentID        *string
+	SourceFiles      []byte
+	BatchOwnerID     string
+	BatchPublished   bool
+	BatchShowAnswers bool
+	CurrentMember    bool
+	IsOnlineBatch    bool
+	IsReturned       bool
+	IsEnrolled       bool
 }
 
 func (q *Queries) GetSubmissionAuthByID(ctx context.Context, id string) (GetSubmissionAuthByIDRow, error) {
@@ -383,6 +404,8 @@ func (q *Queries) GetSubmissionAuthByID(ctx context.Context, id string) (GetSubm
 		&i.SourceFiles,
 		&i.BatchOwnerID,
 		&i.BatchPublished,
+		&i.BatchShowAnswers,
+		&i.CurrentMember,
 		&i.IsOnlineBatch,
 		&i.IsReturned,
 		&i.IsEnrolled,
@@ -413,9 +436,14 @@ SELECT
   qr.id AS result_id,
   s.student_id,
   b.published AS batch_published,
+  b.show_answers AS batch_show_answers,
+  (b.class_id IS NULL OR EXISTS (
+    SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = s.student_id
+  ))::boolean AS current_member,
   EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id) AS is_online_batch,
   EXISTS (
     SELECT 1 FROM assignment_submissions asub
+    JOIN assignments linked ON linked.id = asub.assignment_id AND linked.batch_id = b.id AND linked.class_id = b.class_id
     WHERE asub.submission_id = s.id AND asub.student_id = s.student_id AND asub.state = 'returned'
   ) AS is_returned,
   EXISTS (
@@ -430,12 +458,14 @@ WHERE qr.id = ANY($1::text[])
 `
 
 type ListMistakeOwnAttemptsRow struct {
-	ResultID       string
-	StudentID      *string
-	BatchPublished bool
-	IsOnlineBatch  bool
-	IsReturned     bool
-	IsEnrolled     bool
+	ResultID         string
+	StudentID        *string
+	BatchPublished   bool
+	BatchShowAnswers bool
+	CurrentMember    bool
+	IsOnlineBatch    bool
+	IsReturned       bool
+	IsEnrolled       bool
 }
 
 func (q *Queries) ListMistakeOwnAttempts(ctx context.Context, dollar_1 []string) ([]ListMistakeOwnAttemptsRow, error) {
@@ -451,6 +481,8 @@ func (q *Queries) ListMistakeOwnAttempts(ctx context.Context, dollar_1 []string)
 			&i.ResultID,
 			&i.StudentID,
 			&i.BatchPublished,
+			&i.BatchShowAnswers,
+			&i.CurrentMember,
 			&i.IsOnlineBatch,
 			&i.IsReturned,
 			&i.IsEnrolled,

@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -83,11 +84,11 @@ func computeMergedResultData(picked []sqlcgen.QuestionResult, subPageCount int, 
 			retiredSlices = append(retiredSlices, releasedSliceEntry{Key: *p.AnswerSliceKey, ResultID: p.ID})
 		}
 		for _, reg := range parseAnswerRegions(p.AnswerRegions) {
-			if len(mergedRegs) >= 20 {
-				break
-			}
 			rk := fmt.Sprintf("%d:%v:%s", reg.Page, reg.BBox, reg.Kind)
 			if !seenReg[rk] {
+				if len(mergedRegs) >= assets.MaxAnswerRegions {
+					return mergedResultData{}, errBadRequest("合并后作答区域超过 24 个，请分组合并")
+				}
 				seenReg[rk] = true
 				mergedRegs = append(mergedRegs, reg)
 			}

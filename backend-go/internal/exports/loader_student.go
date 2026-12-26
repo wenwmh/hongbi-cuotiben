@@ -3,6 +3,7 @@ package exports
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
@@ -114,8 +115,15 @@ func LoadStudentMistakesDocument(
 	}
 
 	batchByID := make(map[string]sqlcgen.ListBatchesByIDsRow)
-	asgnByBatch := make(map[string]sqlcgen.ListAssignmentsByBatchIDsRow)
-	myAsByAsgn := make(map[string]sqlcgen.ListAssignmentSubmissionsByStudentRow)
+	sourceArgs := sqlcgen.ListStudentExportSourcesParams{Column1: actor.ID, Column2: uniqueStrings(subIDs)}
+	sources, err := q.ListStudentExportSources(ctx, sourceArgs)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[string]bool, len(sources))
+	for _, src := range sources {
+		visible[src.ID] = src.ShowAnswers
+	}
 	if len(batchIDs) > 0 {
 		uBatches := uniqueStrings(batchIDs)
 		batches, err := q.ListBatchesByIDs(ctx, uBatches)
@@ -124,27 +132,6 @@ func LoadStudentMistakesDocument(
 		}
 		for _, b := range batches {
 			batchByID[b.ID] = b
-		}
-		asgns, err := q.ListAssignmentsByBatchIDs(ctx, uBatches)
-		if err != nil {
-			return nil, err
-		}
-		var asgnIDs []string
-		for _, a := range asgns {
-			asgnByBatch[a.BatchID] = a
-			asgnIDs = append(asgnIDs, a.ID)
-		}
-		if len(asgnIDs) > 0 {
-			asSubs, err := q.ListAssignmentSubmissionsByStudent(ctx, sqlcgen.ListAssignmentSubmissionsByStudentParams{
-				StudentID: actor.ID,
-				Column2:   uniqueStrings(asgnIDs),
-			})
-			if err != nil {
-				return nil, err
-			}
-			for _, as := range asSubs {
-				myAsByAsgn[as.AssignmentID] = as
-			}
 		}
 	}
 
@@ -172,17 +159,6 @@ func LoadStudentMistakesDocument(
 		}
 	}
 
-	isSubVisible := func(sub sqlcgen.ListSubmissionsByIDsRow, batch sqlcgen.ListBatchesByIDsRow) bool {
-		if !batch.Published {
-			return false
-		}
-		if asgn, hasAsgn := asgnByBatch[batch.ID]; hasAsgn {
-			myAs, ok := myAsByAsgn[asgn.ID]
-			return ok && myAs.State == "returned" && ptrStr(myAs.SubmissionID) == sub.ID
-		}
-		return true
-	}
-
 	items := make([]ExportQuestion, 0, len(rows))
 	for idx, m := range rows {
 		orderedCands := orderedResultCandidates(ptrStr(m.QuestionResultID), histByMistake[idx])
@@ -203,7 +179,15 @@ func LoadStudentMistakesDocument(
 			if !ok {
 				continue
 			}
-			if isSubVisible(sub, batch) {
+			// A merged mistake may only use history from the same class.
+			if current, ok := qrByID[ptrStr(m.QuestionResultID)]; ok && current.ID != rid {
+				origin, ok := batchByID[subByID[current.SubmissionID].BatchID]
+				if !ok || origin.OwnerID != batch.OwnerID || ptrStr(origin.ClassID) != ptrStr(batch.ClassID) {
+					continue
+				}
+			}
+			if show, ok := visible[sub.ID]; ok && batch.Published {
+				batch.ShowAnswers = show && batch.ShowAnswers
 				qrCopy, bCopy := qr, batch
 				visQR, visBatch = &qrCopy, &bCopy
 				break
@@ -265,8 +249,8 @@ func LoadStudentMistakesDocument(
 				mistakeFirst = false
 			}
 			if fellBackToHistory {
-				// Prevent a withdrawn newer attempt's crop stored on m.FigureImageKey from leaking.
-				mImgKey = ""
+				// Only use media and analysis from the authorized attempt.
+				mImgKey, mSVG, mAna = "", "", ""
 				mistakeFirst = false
 			}
 		} else if !isOrphanGraded {
@@ -289,7 +273,7 @@ func LoadStudentMistakesDocument(
 			safePQ, safePool, mStem, mAna, mSVG, mImgKey, mMode,
 			nil, 5, effectiveAnswers, effectiveAnalysis, mistakeFirst,
 		)
-		if !canViewBatchResult && isOrphanGraded {
+		if isOrphanGraded || !allowAnswers {
 			stripAllQuestionRasterAndUnreleasedMedia(&eq, true)
 		}
 		if wantWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {
@@ -308,6 +292,16 @@ func LoadStudentMistakesDocument(
 		Title:     title,
 		Subtitle:  fmt.Sprintf("共 %d 题 · 学生：%s", len(items), actor.Username),
 		Questions: items,
+		verifyAccess: func() error {
+			live, err := q.ListStudentExportSources(ctx, sourceArgs)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(sources, live) {
+				return errForbidden("作业可见范围已变化，请刷新后重试")
+			}
+			return nil
+		},
 	}, nil
 }
 

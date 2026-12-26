@@ -150,11 +150,20 @@ func TestFiguresAuthz_WithdrawnStudent_OnlineVsMistakeVsOffline_PG16(t *testing.
 		expect(stu, p, http.StatusForbidden)
 	}
 	for _, p := range onlineMistakePaths {
-		expect(stu, p, http.StatusOK)
+		expect(stu, p, http.StatusForbidden)
 	}
 	for _, p := range offlinePaths {
-		expect(stu, p, http.StatusOK)
+		expect(stu, p, http.StatusForbidden)
 	}
-	expect(stu, "/api/student/mistakes/m-mistake/figure", http.StatusOK)
+	expect(stu, "/api/student/mistakes/m-mistake/figure", http.StatusForbidden)
 	expect(teacher, "/api/questions/q-plain/figure", http.StatusOK)
+
+	mustExec("UPDATE batches SET class_id=NULL WHERE id='b-online'")
+	for _, p := range onlineMistakePaths {
+		expect(stu, p, http.StatusForbidden)
+	}
+	mustExec("INSERT INTO memberships (id,class_id,student_id,joined_at) VALUES ('mem-a','c1',$1,now())", stu.ID)
+	for _, p := range onlineMistakePaths {
+		expect(stu, p, http.StatusForbidden)
+	}
 }

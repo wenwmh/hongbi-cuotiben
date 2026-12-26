@@ -6,18 +6,21 @@ import (
 )
 
 func (p *preflightCtx) inspectPart(q ExportQuestion, qidPtr *string, part QuestionPart, hasAnyMain bool) {
+	if IsMathVectorKind(part.FigureKind) {
+		old := p.vectorOnly
+		p.vectorOnly = true
+		defer func() { p.vectorOnly = old }()
+		q.FigureKind = part.FigureKind
+	}
 	pLabel := FormatPartNo(part.PartNo)
 	pRaster := p.hasRaster(ptrStr(part.FigureImageKey))
 	pSVG := SanitizeSVG(ptrStr(part.FigureSVG)) != ""
-	pTikZ := strings.TrimSpace(ptrStr(part.FigureTikZ)) != ""
+	pTikZ := SanitizeTikZBlock(ptrStr(part.FigureTikZ)) != ""
 	hasPartFig := pRaster || pSVG || pTikZ
 	if pRaster {
 		p.rasterCount++
-	} else if pSVG || pTikZ {
-		p.vectorCount++
-		if !pTikZ && pSVG {
-			p.hasNonTikZVec = true
-		}
+	} else {
+		p.countVector(pSVG, pTikZ)
 	}
 	pOpts := OrderStructuredOptions(part.StructuredOptions)
 	var pStats []optPresence

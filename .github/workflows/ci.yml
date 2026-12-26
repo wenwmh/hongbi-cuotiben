@@ -46,6 +46,11 @@ jobs:
           go-version: '1.24.x'
           cache-dependency-path: backend-go/go.sum
 
+      - name: Set up uv for the Go / FastAPI contract tests
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+
       - name: Set up Node.js 22 (for SecretBox crypto interop tests)
         uses: actions/setup-node@v4
         with:

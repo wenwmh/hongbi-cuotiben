@@ -208,14 +208,18 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 			pg = *graded.FigurePage
 		}
 		figKey := fmt.Sprintf("mistakes/cropped/%s-%s-%s.jpg", sub.ID, safeKeySegment(row.QuestionNo), uuid.NewString())
-		if ok, _ := CropFigureZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys[pg], *graded.FigureBBox, figKey, deps.Logger); ok {
+		if ok, cropErr := CropFigureZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys[pg], *graded.FigureBBox, figKey, deps.Logger); cropErr != nil {
+			return failRegrade(cropErr)
+		} else if ok {
 			writtenCropped = &figKey
 		}
 	}
 	if ShouldPersistAnswerSlice(graded.Verdict, graded.Status, ExtractResultPositionWarning(*graded) != "", false) &&
 		(len(graded.AnswerRegions) > 0 || graded.AnchorY != nil) {
 		sk := BuildAnswerSliceKey(sub.ID, row.QuestionNo)
-		if ok, _ := CropAnswerSliceZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys, graded.AnswerRegions, graded.Page, graded.AnchorY, sk, deps.Logger); ok {
+		if ok, cropErr := CropAnswerSliceZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys, graded.AnswerRegions, graded.Page, graded.AnchorY, sk, deps.Logger); cropErr != nil {
+			return failRegrade(cropErr)
+		} else if ok {
 			writtenSlice = &sk
 		}
 	}

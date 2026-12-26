@@ -11,7 +11,16 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 )
+
+// SpatialCropMode maps the v2 stem mode to the spatial_regions CHECK enum.
+func SpatialCropMode(mode string) string {
+	if mode == pytools.CropStem {
+		return "default"
+	}
+	return mode
+}
 
 func syncSpatialRegionsTx(
 	ctx context.Context,

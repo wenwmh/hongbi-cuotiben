@@ -50,6 +50,7 @@ type StructuredOption struct {
 // QuestionPart strictly matches @hongbi/schema questionPart = z.strictObject({...}).
 // No omitempty on required fields (preserving maxScore: 0!) and NO unknown fields.
 type QuestionPart struct {
+	FigureKind        string             `json:"figureKind,omitempty"`
 	ID                string             `json:"id"`
 	PartNo            string             `json:"partNo"`
 	Kind              string             `json:"kind"`

@@ -10,12 +10,14 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"golang.org/x/text/unicode/norm"
 )
 
 // ExportDocument is the single canonical immutable AST consumed by all three
 // thin renderers (LaTeX, Markdown, Printable HTML) and the streaming ZIP packer.
 type ExportDocument struct {
+	verifyAccess   func() error
 	Title          string
 	Subtitle       string
 	Subject        string
@@ -49,6 +51,7 @@ type ExportQuestion struct {
 	AnswerLatex       string
 	AnalysisLatex     string
 	AnswerSource      string
+	FigurePending     bool
 	FigureKind        string // none | geometry | function_plot | chart | circuit | illustration
 	HasDiagramSpec    bool
 	FigureSVG         string
@@ -86,6 +89,7 @@ type StructuredOption struct {
 
 // QuestionPart mirrors packages/schema QuestionPart JSONB items.
 type QuestionPart struct {
+	FigureKind        string             `json:"figureKind,omitempty"`
 	ID                string             `json:"id"`
 	PartNo            string             `json:"partNo"`
 	Kind              string             `json:"kind"`
@@ -300,12 +304,7 @@ func OrderStructuredOptions(opts []StructuredOption) []StructuredOption {
 
 // IsMathVectorKind returns true for vector-first diagram kinds.
 func IsMathVectorKind(kind string) bool {
-	switch kind {
-	case "geometry", "function_plot", "chart", "circuit":
-		return true
-	default:
-		return false
-	}
+	return figurepolicy.VectorOnly(kind)
 }
 
 func formatRubricSummary(rubric []RubricItem) []string {

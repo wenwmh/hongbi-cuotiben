@@ -2,12 +2,12 @@
 SELECT id, owner_id FROM papers WHERE id = $1;
 
 -- name: GetQuestionOwnerByID :one
-SELECT id, owner_id, figure_image_key, structured_options, parts
+SELECT id, owner_id, figure_kind, figure_image_key, structured_options, parts
 FROM questions
 WHERE id = $1;
 
 -- name: GetPaperQuestionAuthByID :one
-SELECT pi.id, pi.paper_id, pi.owner_id, q.figure_image_key, q.structured_options, q.parts
+SELECT pi.id, pi.paper_id, pi.owner_id, q.figure_kind, q.figure_image_key, q.structured_options, q.parts
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 WHERE pi.id = $1;
@@ -20,9 +20,14 @@ SELECT
   s.source_files,
   b.owner_id AS batch_owner_id,
   b.published AS batch_published,
+  b.show_answers AS batch_show_answers,
+  (b.class_id IS NULL OR EXISTS (
+    SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = s.student_id
+  ))::boolean AS current_member,
   EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id) AS is_online_batch,
   EXISTS (
     SELECT 1 FROM assignment_submissions asub
+    JOIN assignments linked ON linked.id = asub.assignment_id AND linked.batch_id = b.id AND linked.class_id = b.class_id
     WHERE asub.submission_id = s.id AND asub.student_id = s.student_id AND asub.state = 'returned'
   ) AS is_returned,
   EXISTS (
@@ -52,9 +57,14 @@ SELECT
   qr.id AS result_id,
   s.student_id,
   b.published AS batch_published,
+  b.show_answers AS batch_show_answers,
+  (b.class_id IS NULL OR EXISTS (
+    SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = s.student_id
+  ))::boolean AS current_member,
   EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id) AS is_online_batch,
   EXISTS (
     SELECT 1 FROM assignment_submissions asub
+    JOIN assignments linked ON linked.id = asub.assignment_id AND linked.batch_id = b.id AND linked.class_id = b.class_id
     WHERE asub.submission_id = s.id AND asub.student_id = s.student_id AND asub.state = 'returned'
   ) AS is_returned,
   EXISTS (
@@ -77,18 +87,17 @@ SELECT EXISTS (
   LEFT JOIN paper_items pi ON pi.id = qr.paper_item_id
   WHERE s.student_id = $1
     AND b.published = true
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+    ))
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
-      OR (
-        EXISTS (
-          SELECT 1 FROM assignment_submissions asub
-          WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
-        )
-        AND EXISTS (
-          SELECT 1 FROM assignments a
-          JOIN memberships mem ON mem.class_id = a.class_id
-          WHERE a.batch_id = b.id AND mem.student_id = $1
-        )
+      OR EXISTS (
+        SELECT 1 FROM assignments a
+        JOIN memberships mem ON mem.class_id = a.class_id
+        JOIN assignment_submissions asub ON asub.assignment_id = a.id
+        WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+          AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (
@@ -117,11 +126,17 @@ SELECT EXISTS (
         )
         AND s.student_id = $1
         AND b.published = true
+        AND (b.class_id IS NULL OR EXISTS (
+          SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+        ))
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
-            SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+            SELECT 1 FROM assignments a
+            JOIN memberships mem ON mem.class_id = a.class_id
+            JOIN assignment_submissions asub ON asub.assignment_id = a.id
+            WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+              AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -143,18 +158,17 @@ SELECT EXISTS (
   JOIN question_results qr ON qr.submission_id = s.id
   WHERE s.student_id = $1
     AND b.published = true
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+    ))
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
-      OR (
-        EXISTS (
-          SELECT 1 FROM assignment_submissions asub
-          WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
-        )
-        AND EXISTS (
-          SELECT 1 FROM assignments a
-          JOIN memberships mem ON mem.class_id = a.class_id
-          WHERE a.batch_id = b.id AND mem.student_id = $1
-        )
+      OR EXISTS (
+        SELECT 1 FROM assignments a
+        JOIN memberships mem ON mem.class_id = a.class_id
+        JOIN assignment_submissions asub ON asub.assignment_id = a.id
+        WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+          AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
@@ -180,11 +194,17 @@ SELECT EXISTS (
         AND s.student_id = $1
         AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
         AND b.published = true
+        AND (b.class_id IS NULL OR EXISTS (
+          SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+        ))
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
-            SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+            SELECT 1 FROM assignments a
+            JOIN memberships mem ON mem.class_id = a.class_id
+            JOIN assignment_submissions asub ON asub.assignment_id = a.id
+            WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+              AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )

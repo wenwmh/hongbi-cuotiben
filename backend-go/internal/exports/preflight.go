@@ -78,6 +78,9 @@ func formatSpatialWarningReason(status, note string) string {
 }
 
 func shouldPreferOriginalForOptions(opts []StructuredOption, figureMode, figureKind string) bool {
+	if IsMathVectorKind(figureKind) {
+		return false
+	}
 	if figureMode == "image" {
 		return true
 	}
@@ -115,12 +118,14 @@ func shouldPreferOriginalForOptions(opts []StructuredOption, figureMode, figureK
 type preflightCtx struct {
 	ctx             context.Context
 	store           AssetStore
+	vectorOnly      bool
 	rasterCache     map[string]bool
 	regionsByTarget map[string][]sqlcgen.SpatialRegion
 	issues          []PaperExportPreflightIssue
 	rasterCount     int
 	vectorCount     int
 	hasNonTikZVec   bool
+	tikZOnly        bool
 }
 
 type optPresence struct {
@@ -131,6 +136,9 @@ type optPresence struct {
 }
 
 func (p *preflightCtx) hasRaster(key string) bool {
+	if p.vectorOnly {
+		return false
+	}
 	k := strings.TrimSpace(key)
 	if k == "" {
 		return false
@@ -144,6 +152,14 @@ func (p *preflightCtx) hasRaster(key string) bool {
 	return ok
 }
 
+func (p *preflightCtx) countVector(svg, tikz bool) {
+	if svg || tikz {
+		p.vectorCount++
+		p.hasNonTikZVec = p.hasNonTikZVec || !tikz
+		p.tikZOnly = p.tikZOnly || !svg
+	}
+}
+
 func (p *preflightCtx) scanOptions(opts []StructuredOption) (stats []optPresence, anyFig, allFig, anyKey, allEmptyText, hasText bool) {
 	allFig = len(opts) >= 2
 	allEmptyText = len(opts) >= 2
@@ -151,14 +167,11 @@ func (p *preflightCtx) scanOptions(opts []StructuredOption) (stats []optPresence
 	for _, o := range opts {
 		or := p.hasRaster(ptrStr(o.FigureImageKey))
 		osvg := SanitizeSVG(ptrStr(o.FigureSVG)) != ""
-		otikz := strings.TrimSpace(ptrStr(o.FigureTikZ)) != ""
+		otikz := SanitizeTikZBlock(ptrStr(o.FigureTikZ)) != ""
 		if or {
 			p.rasterCount++
-		} else if osvg || otikz {
-			p.vectorCount++
-			if !otikz && osvg {
-				p.hasNonTikZVec = true
-			}
+		} else {
+			p.countVector(osvg, otikz)
 		}
 		if or || osvg || otikz {
 			anyFig = true
@@ -237,7 +250,21 @@ func InspectPaperPreflight(
 		p.regionsByTarget[reg.TargetID] = append(p.regionsByTarget[reg.TargetID], reg)
 	}
 	for _, q := range questions {
+		p.vectorOnly = IsMathVectorKind(q.FigureKind)
+		p.tikZOnly = false
+		before := len(p.issues)
 		p.inspectQuestion(q)
+		if len(p.issues) == before {
+			reason := q.vectorProblem()
+			if reason == "" && p.tikZOnly {
+				reason = "仅有 TikZ 配图，HTML / Markdown 导出缺少 SVG"
+			}
+			if reason != "" {
+				p.issues = append(p.issues, PaperExportPreflightIssue{
+					PaperQuestionID: q.ID, No: q.No, OrderIndex: q.OrderIndex, Target: "stem", Reason: reason,
+				})
+			}
+		}
 	}
 	recTex := "tex"
 	if p.rasterCount > 0 || p.hasNonTikZVec {
@@ -270,16 +297,13 @@ func (p *preflightCtx) inspectQuestion(q ExportQuestion) {
 	}
 	hasMainRaster := p.hasRaster(q.FigureImageKey)
 	hasMainSVG := SanitizeSVG(q.FigureSVG) != ""
-	hasMainTikZ := strings.TrimSpace(q.FigureTikZ) != ""
+	hasMainTikZ := SanitizeTikZBlock(q.FigureTikZ) != ""
 	hasMainVec := hasMainSVG || hasMainTikZ
 	hasAnyMain := hasMainRaster || hasMainVec
 	if hasMainRaster {
 		p.rasterCount++
-	} else if hasMainVec {
-		p.vectorCount++
-		if !hasMainTikZ && hasMainSVG {
-			p.hasNonTikZVec = true
-		}
+	} else {
+		p.countVector(hasMainSVG, hasMainTikZ)
 	}
 
 	orderedOpts := OrderStructuredOptions(q.StructuredOptions)

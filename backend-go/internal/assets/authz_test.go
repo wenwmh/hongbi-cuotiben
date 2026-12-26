@@ -99,9 +99,9 @@ func TestAssetsAuthorizeRead_ThreeRoles_And_FourBypassesClosed(t *testing.T) {
 		pqID, pID, qReboundID, t1.ID, pqSlotID, qSlotID, pqOtherID, pOtherID, qID)
 
 	// bID: online published+returned; bWithdrawnID: unpublished offline batch
-	mustExec(`INSERT INTO batches (id, owner_id, paper_id, title, class_id, published, created_at) VALUES
-		($1, $3, $4, 'B1', $5, true, now()),
-		($2, $3, $6, 'B-WD', $5, false, now())`, bID, bWithdrawnID, t1.ID, pID, cID, pOtherID)
+	mustExec(`INSERT INTO batches (id, owner_id, paper_id, title, class_id, published, show_answers, created_at) VALUES
+		($1, $3, $4, 'B1', $5, true, true, now()),
+		($2, $3, $6, 'B-WD', $5, false, true, now())`, bID, bWithdrawnID, t1.ID, pID, cID, pOtherID)
 	mustExec(`INSERT INTO assignments (id, owner_id, class_id, batch_id, title, created_at, updated_at) VALUES ($1, $2, $3, $4, 'HW1', now(), now())`, aID, t1.ID, cID, bID)
 	mustExec(`INSERT INTO submissions (id, batch_id, student_id, label, source_files, status, created_at, updated_at) VALUES
 		($1, $2, $3, 'S1', $4::jsonb, 'done', now(), now()),

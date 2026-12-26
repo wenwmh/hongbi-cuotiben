@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
@@ -111,7 +112,7 @@ func (s *Service) serveFigureKey(w http.ResponseWriter, r *http.Request, key, mi
 	}
 	etag := assets.ComputeETag(key, len(data))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Vary", "Cookie")
 	w.Header().Set("ETag", etag)
 	if assets.MatchesIfNoneMatch(r.Header.Get("If-None-Match"), etag) {
@@ -145,6 +146,17 @@ func (s *Service) handleGetQuestionFigure(w http.ResponseWriter, r *http.Request
 	return s.serveFigureKey(w, r, *q.FigureImageKey, "原图配图不存在")
 }
 
+func vectorPart(raw []byte, partID string) bool {
+	if partID != "" {
+		for _, part := range parseParts(raw) {
+			if part.ID == partID {
+				return figurepolicy.VectorOnly(part.FigureKind)
+			}
+		}
+	}
+	return false
+}
+
 func (s *Service) handleGetQuestionOptionFigure(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.auth(r)
 	if err != nil {
@@ -164,7 +176,11 @@ func (s *Service) handleGetQuestionOptionFigure(w http.ResponseWriter, r *http.R
 	if err := s.authorizeQuestionRead(r.Context(), actor, q); err != nil {
 		return err
 	}
-	figKey := findOptionFigureKey(q.StructuredOptions, q.Parts, optKey, strings.TrimSpace(r.URL.Query().Get("partId")))
+	partID := strings.TrimSpace(r.URL.Query().Get("partId"))
+	if actor.Role == "student" && vectorPart(q.Parts, partID) {
+		return assets.ErrForbidden("数理原图仅供教师核对")
+	}
+	figKey := findOptionFigureKey(q.StructuredOptions, q.Parts, optKey, partID)
 	if figKey == "" {
 		return assets.ErrNotFound("该选项没有独立配图")
 	}
@@ -255,6 +271,9 @@ func (s *Service) handleGetPaperQuestionOptionFigure(w http.ResponseWriter, r *h
 		return err
 	}
 	partID := strings.TrimSpace(r.URL.Query().Get("partId"))
+	if actor.Role == "student" && vectorPart(pq.Parts, partID) {
+		return assets.ErrForbidden("数理原图仅供教师核对")
+	}
 	figKey := findOptionFigureKey(pq.StructuredOptions, pq.Parts, optKey, partID)
 	if figKey == "" && pq.QuestionID != "" {
 		if poolQ, qErr := s.q.GetQuestionByID(r.Context(), pq.QuestionID); qErr == nil && poolQ.OwnerID == paper.OwnerID {
@@ -343,7 +362,7 @@ func (s *Service) handleGetPaperPage(w http.ResponseWriter, r *http.Request) err
 	}
 	etag := assets.ComputeETag(pageRes.Key, len(pageRes.Bytes))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Vary", "Cookie")
 	w.Header().Set("ETag", etag)
 	if assets.MatchesIfNoneMatch(r.Header.Get("If-None-Match"), etag) {

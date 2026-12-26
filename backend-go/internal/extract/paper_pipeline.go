@@ -2,7 +2,6 @@ package extract
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -51,6 +50,7 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 		}
 	}
 
+	sourcePages := numberLogicalPages(pages)
 	systemPrompt := prompts.ComposeExtractPrompt(in.PromptBody, "")
 	schema := extractPaperOutputSchema()
 	hasOfficialRefs := len(in.References) > 0
@@ -126,10 +126,105 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 	}
 	finalQs := AuditExtractedQuestionsSpatial(SortExtractedQuestionsNaturally(assembled), len(pages))
 
+	// The spatial audit uses logical neighbors. From this point all callbacks,
+	// stored boxes and page keys refer to the original render, including subpanels.
+	for i := range finalQs {
+		sourcePages.restore(&finalQs[i])
+	}
+	// Mark required panels before the bounded worker pool starts. Timeouts and
+	// exhausted budgets must leave a recoverable, explicitly incomplete question.
+	for i := range finalQs {
+		prepareVectorPanels(&finalQs[i])
+	}
 	if in.PyTools != nil {
 		runStage2DiagramSynthesis(ctx, in, finalQs)
 	}
+	for i := range finalQs {
+		finalQs[i].protectNestedPanels()
+	}
 	return finalQs, nil
+}
+
+// Legacy option panels have no persisted figure kind. Preserve the strictest
+// panel policy on the parent after Stage 2, without inventing a stem diagram.
+func (q *ExtractedQuestionRow) protectNestedPanels() {
+	mixed := q.FigureKind == "illustration"
+	include := func(kind string) {
+		if kind == "illustration" {
+			mixed = true
+		}
+		if IsProgrammaticDiagramKind(kind) && !IsProgrammaticDiagramKind(q.FigureKind) {
+			q.FigureKind, q.FigureMode = kind, "svg"
+		}
+	}
+	for _, p := range q.PartFigures {
+		include(p.FigureKind)
+	}
+	for _, o := range q.OptionFigures {
+		include(o.FigureKind)
+	}
+	if mixed && IsProgrammaticDiagramKind(q.FigureKind) {
+		q.FigureVerificationStatus, q.FigureVerificationNote = "rejected", "混合配图需分开核对，待审"
+	}
+}
+
+func prepareVectorPanels(q *ExtractedQuestionRow) {
+	const pending = "矢量图缺失，待审"
+	mark := func(status, note *string) {
+		if *status != "page_mismatch_warning" {
+			*status, *note = "rejected", pending
+		}
+	}
+	if IsProgrammaticDiagramKind(q.FigureKind) {
+		q.FigureSvg, q.FigureTikz, q.FigureMode = nil, nil, "svg"
+		mark(&q.FigureVerificationStatus, &q.FigureVerificationNote)
+	}
+	for i := range q.PartFigures {
+		p := &q.PartFigures[i]
+		if IsProgrammaticDiagramKind(p.FigureKind) {
+			for j := range q.Parts {
+				if q.Parts[j].ID == p.PartID || NormalizeQuestionNo(q.Parts[j].PartNo) == NormalizeQuestionNo(p.PartNo) {
+					q.Parts[j].FigureSvg = nil
+				}
+			}
+			mark(&p.VerificationStatus, &p.VerificationNote)
+		}
+	}
+	for i := range q.OptionFigures {
+		o := &q.OptionFigures[i]
+		if IsProgrammaticDiagramKind(o.FigureKind) {
+			applyOptionSVG(q, o.PartID, o.PartNo, o.OptionKey, nil)
+			mark(&o.VerificationStatus, &o.VerificationNote)
+		}
+	}
+}
+
+func (q ExtractedQuestionRow) missingFigure() bool {
+	failed := func(status string) bool { return status == "rejected" || status == "page_mismatch_warning" }
+	if failed(q.FigureVerificationStatus) {
+		return true
+	}
+	for _, p := range q.PartFigures {
+		if failed(p.VerificationStatus) {
+			return true
+		}
+	}
+	for _, o := range q.OptionFigures {
+		if failed(o.VerificationStatus) {
+			return true
+		}
+	}
+	return false
+}
+
+// Automatic redraw requires a source crop even when the model supplied a spec.
+func (in ExtractPaperInput) referenceLoader(page *int, box *[4]float64) func(context.Context) (*agent.PageImage, error) {
+	return func(ctx context.Context) (*agent.PageImage, error) {
+		if in.CropReferenceImage == nil || page == nil || box == nil || *page < 1 {
+			return nil, errors.New("缺少配图原页或裁框，待审")
+		}
+		return in.CropReferenceImage(ctx, *page, *box)
+	}
 }
 
 func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questions []ExtractedQuestionRow) {
@@ -145,14 +240,16 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 		q := &questions[i]
 		stemNeeds := IsProgrammaticDiagramKind(q.FigureKind) || (q.DiagramSpec != nil && q.FigureKind != "illustration" && q.FigureKind != "none")
 		optNeeds := false
-		for _, om := range q.OptionFigures {
+		for j := range q.OptionFigures {
+			om := q.OptionFigures[j]
 			if needsOpt(om) {
 				optNeeds = true
 				break
 			}
 		}
 		partNeeds := false
-		for _, pf := range q.PartFigures {
+		for j := range q.PartFigures {
+			pf := q.PartFigures[j]
 			if needsPart(pf) {
 				partNeeds = true
 				break
@@ -195,23 +292,17 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 
 				// 1. Stem diagram
 				stemNeeds := IsProgrammaticDiagramKind(q.FigureKind) || (q.DiagramSpec != nil && q.FigureKind != "illustration" && q.FigureKind != "none")
-				if stemNeeds && remTime() > 0 {
+				if stemNeeds && remTime() > 0 && q.FigureVerificationStatus != "page_mismatch_warning" {
 					var partRefs []DiagramPartRef
 					for _, p := range q.Parts {
 						partRefs = append(partRefs, DiagramPartRef{PartNo: p.PartNo, StemLatex: p.StemLatex})
 					}
-					var loadRef func(context.Context) (*agent.PageImage, error)
-					if in.CropReferenceImage != nil && q.FigureBBox != nil && q.FigurePage != nil && q.FigureVerificationStatus != "page_mismatch_warning" {
-						pg, box := *q.FigurePage, *q.FigureBBox
-						loadRef = func(c context.Context) (*agent.PageImage, error) {
-							return in.CropReferenceImage(c, pg, box)
-						}
-					}
+					loadRef := in.referenceLoader(q.FigurePage, q.FigureBBox)
 					fk := q.FigureKind
 					if fk == "none" {
 						fk = "geometry"
 					}
-					synth, _ := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
+					synth, synthErr := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
 						Engine: in.Engine, Config: in.Config, PyTools: in.PyTools,
 						StemLatex: q.StemLatex, Parts: partRefs, FigureKind: fk,
 						LoadReferenceImage: loadRef,
@@ -224,26 +315,22 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 						q.FigureTikz = &tikz
 						q.DiagramSpec = synth.DiagramSpec
 						q.FigureMode = "svg"
+						q.FigureVerificationStatus, q.FigureVerificationNote = "unverified", ""
 					} else {
 						q.DiagramSpec = nil
-						if q.FigureBBox != nil && q.FigureMode == "svg" {
-							q.FigureMode = "auto"
+						if synthErr != nil {
+							q.FigureVerificationNote = synthErr.Error()
 						}
 					}
 				}
 
 				// 2. Subquestion (part) diagrams
-				for _, pf := range q.PartFigures {
-					if !needsPart(pf) || remTime() <= 0 {
+				for j := range q.PartFigures {
+					pf := q.PartFigures[j]
+					if pf.VerificationStatus == "page_mismatch_warning" || !needsPart(pf) || remTime() <= 0 {
 						continue
 					}
-					var loadRef func(context.Context) (*agent.PageImage, error)
-					if in.CropReferenceImage != nil && pf.FigureBBox != nil && pf.FigurePage != nil && pf.VerificationStatus != "page_mismatch_warning" {
-						pg, box := *pf.FigurePage, *pf.FigureBBox
-						loadRef = func(c context.Context) (*agent.PageImage, error) {
-							return in.CropReferenceImage(c, pg, box)
-						}
-					}
+					loadRef := in.referenceLoader(pf.FigurePage, pf.FigureBBox)
 					fk := pf.FigureKind
 					if !IsProgrammaticDiagramKind(fk) {
 						fk = "geometry"
@@ -252,7 +339,7 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 						if q.Parts[pIdx].ID != pf.PartID && NormalizeQuestionNo(q.Parts[pIdx].PartNo) != NormalizeQuestionNo(pf.PartNo) {
 							continue
 						}
-						synth, _ := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
+						synth, synthErr := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
 							Engine: in.Engine, Config: in.Config, PyTools: in.PyTools,
 							StemLatex:  q.StemLatex + "\n" + q.Parts[pIdx].PartNo + " " + q.Parts[pIdx].StemLatex,
 							FigureKind: fk, LoadReferenceImage: loadRef,
@@ -262,27 +349,25 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 						if synth != nil && synth.FigureSvg != "" {
 							svg := synth.FigureSvg
 							q.Parts[pIdx].FigureSvg = &svg
+							q.PartFigures[j].VerificationStatus, q.PartFigures[j].VerificationNote = "unverified", ""
+						} else if synthErr != nil {
+							q.PartFigures[j].VerificationNote = synthErr.Error()
 						}
 					}
 				}
 
 				// 3. Option diagrams
-				for _, om := range q.OptionFigures {
-					if !needsOpt(om) || remTime() <= 0 {
+				for j := range q.OptionFigures {
+					om := q.OptionFigures[j]
+					if om.VerificationStatus == "page_mismatch_warning" || !needsOpt(om) || remTime() <= 0 {
 						continue
 					}
-					var loadRef func(context.Context) (*agent.PageImage, error)
-					if in.CropReferenceImage != nil && om.FigureBBox != nil && om.FigurePage != nil && om.VerificationStatus != "page_mismatch_warning" {
-						pg, box := *om.FigurePage, *om.FigureBBox
-						loadRef = func(c context.Context) (*agent.PageImage, error) {
-							return in.CropReferenceImage(c, pg, box)
-						}
-					}
+					loadRef := in.referenceLoader(om.FigurePage, om.FigureBBox)
 					fk := om.FigureKind
 					if !IsProgrammaticDiagramKind(fk) {
 						fk = "geometry"
 					}
-					synth, _ := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
+					synth, synthErr := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
 						Engine: in.Engine, Config: in.Config, PyTools: in.PyTools,
 						StemLatex:  q.StemLatex + "\n选项 " + om.OptionKey,
 						FigureKind: fk, LoadReferenceImage: loadRef,
@@ -292,6 +377,9 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 					if synth != nil && synth.FigureSvg != "" {
 						svg := synth.FigureSvg
 						applyOptionSVG(q, om.PartID, om.PartNo, om.OptionKey, &svg)
+						q.OptionFigures[j].VerificationStatus, q.OptionFigures[j].VerificationNote = "unverified", ""
+					} else if synthErr != nil {
+						q.OptionFigures[j].VerificationNote = synthErr.Error()
 					}
 				}
 
@@ -325,52 +413,4 @@ func applyOptionSVG(q *ExtractedQuestionRow, partID, partNo, optKey string, svg 
 			return
 		}
 	}
-}
-
-func sortExamPagesSilently(ctx context.Context, engine *agent.ReActEngine, cfg agent.ModelConfig, pages []agent.PageImage, onMeta func(agent.AIMeta)) ([]agent.PageImage, bool) {
-	if engine == nil || len(pages) <= 1 || len(pages) > 12 {
-		return pages, false
-	}
-	sys := "你是试卷页序识别助手。请根据卷头标题、页脚页码与题号连续性，对全部输入图像返回逻辑页序 order（0-based 原始下标排列）。完成后调用 submit_result 提交。"
-	schema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"order": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
-		},
-		"required": []string{"order"},
-	}
-	sortCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	res, err := engine.Run(sortCtx, agent.RunRequest{
-		Config:       cfg,
-		SystemPrompt: sys,
-		Pages:        pages,
-		OutputSchema: schema,
-		ImageDetail:  agent.ImageDetailLow,
-		MaxThinking:  "low",
-		MaxTokens:    1024,
-		OnMeta:       onMeta,
-	})
-	if err != nil {
-		return pages, false
-	}
-	b, _ := json.Marshal(res.Data)
-	var parsed struct {
-		Order []int `json:"order"`
-	}
-	if err := json.Unmarshal(b, &parsed); err != nil || len(parsed.Order) != len(pages) {
-		return pages, false
-	}
-	seen := make(map[int]bool, len(pages))
-	reordered := make([]agent.PageImage, 0, len(pages))
-	for i, idx := range parsed.Order {
-		if idx < 0 || idx >= len(pages) || seen[idx] {
-			return pages, false
-		}
-		seen[idx] = true
-		p := pages[idx]
-		p.Page = i + 1
-		reordered = append(reordered, p)
-	}
-	return reordered, true
 }

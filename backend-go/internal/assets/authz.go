@@ -7,6 +7,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -84,7 +85,7 @@ func (s *Service) authorizeQuestionAsset(ctx context.Context, actor Actor, quest
 	}
 	// Student access MUST verify the exact requested key is currently referenced on the pool question
 	// (rejecting withdrawn paper_questions recrops stored under questions/{qid}/figures/*).
-	if !entityReferencesKey(row.FigureImageKey, row.StructuredOptions, row.Parts, key) {
+	if figurepolicy.VectorOnly(row.FigureKind) || !entityReferencesKey(row.FigureImageKey, row.StructuredOptions, row.Parts, key) {
 		return ErrForbidden("没有权限")
 	}
 
@@ -138,7 +139,7 @@ func (s *Service) authorizePaperAsset(ctx context.Context, actor Actor, parts []
 			}
 			return pqErr
 		}
-		if pq.PaperID != paperID || !entityReferencesKey(pq.FigureImageKey, pq.StructuredOptions, pq.Parts, key) {
+		if figurepolicy.VectorOnly(pq.FigureKind) || pq.PaperID != paperID || !entityReferencesKey(pq.FigureImageKey, pq.StructuredOptions, pq.Parts, key) {
 			return ErrForbidden("没有权限")
 		}
 		okSub, err := s.q.CanStudentReadPaperQuestionFigure(ctx, sqlcgen.CanStudentReadPaperQuestionFigureParams{
@@ -182,7 +183,7 @@ func (s *Service) authorizeSubmissionAsset(ctx context.Context, actor Actor, sub
 	if row.StudentID == nil || *row.StudentID != actor.ID {
 		return ErrForbidden("没有权限")
 	}
-	if row.IsOnlineBatch && !row.IsEnrolled {
+	if !row.CurrentMember || (row.IsOnlineBatch && !row.IsEnrolled) {
 		return ErrForbidden("没有权限")
 	}
 
@@ -193,7 +194,7 @@ func (s *Service) authorizeSubmissionAsset(ctx context.Context, actor Actor, sub
 
 	// All derived/teacher-scanned submission files (slices/, pages/, scans, exports, annotated)
 	// strictly require the batch to be published (and returned for online assignments).
-	if !row.BatchPublished || (row.IsOnlineBatch && !row.IsReturned) {
+	if !row.BatchPublished || !row.BatchShowAnswers || (row.IsOnlineBatch && !row.IsReturned) {
 		return ErrForbidden("没有权限")
 	}
 	return nil
@@ -298,7 +299,7 @@ func (s *Service) authorizeMistakeAsset(ctx context.Context, actor Actor, mistak
 		if !ok {
 			continue
 		}
-		if !a.BatchPublished {
+		if !a.CurrentMember || !a.BatchShowAnswers || !a.BatchPublished {
 			continue
 		}
 		if a.IsOnlineBatch && (!a.IsReturned || !a.IsEnrolled) {
@@ -328,6 +329,7 @@ type optionKeyRef struct {
 }
 
 type partKeyRef struct {
+	FigureKind        string         `json:"figureKind"`
 	FigureImageKey    *string        `json:"figureImageKey"`
 	StructuredOptions []optionKeyRef `json:"structuredOptions"`
 }
@@ -350,6 +352,9 @@ func entityReferencesKey(figureImageKey *string, structuredOptsRaw, partsRaw []b
 		var parts []partKeyRef
 		if json.Unmarshal(partsRaw, &parts) == nil {
 			for _, p := range parts {
+				if figurepolicy.VectorOnly(p.FigureKind) {
+					continue
+				}
 				if p.FigureImageKey != nil && strings.TrimSpace(*p.FigureImageKey) == targetKey {
 					return true
 				}

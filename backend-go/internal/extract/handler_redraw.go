@@ -158,13 +158,13 @@ func (s *Service) runRedrawCore(
 		if aerr := assertNotAborted(reqCtx, opCtx, "AI 矢量重绘超时，请重试"); aerr != nil {
 			return nil, aerr
 		}
-		return nil, &assets.StatusError{Status: http.StatusBadGateway, Message: "AI 矢量重绘未成功，请补充重绘说明后重试或保留原图配图"}
+		return nil, &assets.StatusError{Status: http.StatusBadGateway, Message: "AI 矢量重绘未成功，请补充重绘说明后重试，配图待审"}
 	}
 	if err := assertNotAborted(reqCtx, opCtx, "AI 矢量重绘超时，请重试"); err != nil {
 		return nil, err
 	}
 	if synth == nil {
-		return nil, &assets.StatusError{Status: http.StatusBadGateway, Message: "AI 矢量重绘未成功，请补充重绘说明后重试或保留原图配图"}
+		return nil, &assets.StatusError{Status: http.StatusBadGateway, Message: "AI 矢量重绘未成功，请补充重绘说明后重试，配图待审"}
 	}
 	specRaw, _ := json.Marshal(synth.DiagramSpec)
 	return &redrawnOutput{

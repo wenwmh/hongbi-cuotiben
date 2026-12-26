@@ -253,6 +253,53 @@ func (q *Queries) ListMistakesByQuestionResultIDs(ctx context.Context, dollar_1 
 	return items, nil
 }
 
+const listStudentExportSources = `-- name: ListStudentExportSources :many
+SELECT s.id, b.show_answers
+FROM submissions s
+JOIN batches b ON b.id = s.batch_id
+LEFT JOIN assignments a ON a.batch_id = b.id
+WHERE s.student_id = $1::text AND s.id = ANY($2::text[]) AND b.published
+  AND (b.class_id IS NULL OR EXISTS (
+    SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = s.student_id
+  ))
+  AND (a.id IS NULL OR (a.class_id = b.class_id AND a.owner_id = b.owner_id AND EXISTS (
+    SELECT 1 FROM assignment_submissions h
+    WHERE h.assignment_id = a.id AND h.student_id = s.student_id
+      AND h.submission_id = s.id AND h.state = 'returned'
+  )))
+ORDER BY s.id
+`
+
+type ListStudentExportSourcesParams struct {
+	Column1 string
+	Column2 []string
+}
+
+type ListStudentExportSourcesRow struct {
+	ID          string
+	ShowAnswers bool
+}
+
+func (q *Queries) ListStudentExportSources(ctx context.Context, arg ListStudentExportSourcesParams) ([]ListStudentExportSourcesRow, error) {
+	rows, err := q.db.Query(ctx, listStudentExportSources, arg.Column1, arg.Column2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStudentExportSourcesRow{}
+	for rows.Next() {
+		var i ListStudentExportSourcesRow
+		if err := rows.Scan(&i.ID, &i.ShowAnswers); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStudentMistakesByOwner = `-- name: ListStudentMistakesByOwner :many
 SELECT
   id, owner_id, question_result_id, paper_question_id, question_id,

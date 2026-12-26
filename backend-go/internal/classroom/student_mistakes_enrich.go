@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 )
 
 type studentMistakeQueryFilter struct {
@@ -55,6 +57,10 @@ WITH base AS (
     b.id AS batch_id, b.owner_id AS batch_owner_id, b.title AS batch_title,
     b.paper_id AS batch_paper_id, b.published AS batch_published, b.show_answers AS batch_show_answers,
     b.draft_standard AS batch_draft_standard,
+    (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mem WHERE mem.class_id = b.class_id AND mem.student_id = $1
+    )) AND (a.id IS NULL OR (a.class_id = b.class_id AND a.owner_id = b.owner_id)) AS current_member,
+    jsonb_array_length(COALESCE(m.history_result_ids, '[]'::jsonb)) > 0 AS has_history,
     COALESCE(
       b.id IS NOT NULL AND b.paper_id IS NOT NULL
       AND NOT COALESCE(p.id IS NOT NULL AND p.source_kind = 'draft' AND (CASE WHEN jsonb_typeof(p.source_files) = 'array' THEN jsonb_array_length(p.source_files) ELSE 0 END) = 0, false),
@@ -123,13 +129,13 @@ WITH base AS (
     ) AS use_hist_source,
     COALESCE(
       r.qr_id IS NOT NULL AND r.sub_id IS NOT NULL AND r.batch_id IS NOT NULL
-      AND r.batch_published IS TRUE
+      AND r.batch_published IS TRUE AND r.current_member IS TRUE
       AND (r.asgn_id IS NULL OR COALESCE(r.my_as_state = 'returned' AND r.my_as_sub_id = r.sub_id, false)),
       false
     ) AS can_view_batch_result,
     COALESCE(
       r.batch_id IS NULL
-      AND (r.question_result_id IS NOT NULL OR r.paper_question_id IS NOT NULL OR r.m_qid IS NOT NULL),
+      AND (r.has_history OR r.question_result_id IS NOT NULL OR r.paper_question_id IS NOT NULL OR r.m_qid IS NOT NULL),
       false
     ) AS is_orphaned
   FROM resolved r
@@ -144,7 +150,7 @@ WITH base AS (
       false
     ) AS show_answers,
     CASE
-      WHEN f.use_hist_source IS NOT TRUE THEN f.m_stem
+      WHEN NOT f.can_view_batch_result OR NOT f.use_hist_source THEN f.m_stem
       WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_stem, '')
       WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_stem, '')
       ELSE COALESCE(CASE WHEN f.sub_id IS NOT NULL THEN f.wrong_excerpt_latex END, '')
@@ -226,7 +232,7 @@ SELECT
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_option_layout <> 'auto' THEN c.pq_option_layout WHEN c.pool_valid THEN c.q_option_layout WHEN c.pq_matched THEN c.pq_option_layout END, ''), 'auto') AS option_layout,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_figure_kind <> 'none' THEN c.pq_figure_kind WHEN c.pool_valid THEN c.q_figure_kind WHEN c.pq_matched THEN c.pq_figure_kind END, ''), 'none') AS figure_kind,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_answer_source <> 'none' THEN c.pq_answer_source WHEN c.pool_valid THEN c.q_answer_source WHEN c.pq_matched THEN c.pq_answer_source END, ''), 'none') AS answer_source,
-  c.can_view_batch_result,
+  c.can_view_batch_result, c.is_orphaned,
   c.has_slice_evidence,
   c.answer_slice_key,
   c.qr_updated_at,
@@ -299,11 +305,12 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			qrUpdatedAt                                      *time.Time
 			createdAt, updatedAt                             time.Time
 		)
+		var orphaned bool
 		if err := rows.Scan(
 			&id, &qID, &attemptCnt, &title, &stem, &wrongLatex,
 			&baseAnal, &fbDraftQs, &fbComment, &figSvg, &hasFigImg, &figMode,
 			&rawParts, &rawOpts, &rawStruct, &optLayout, &figKind, &ansSrc,
-			&canViewRes, &hasSliceEv, &sliceKey, &qrUpdatedAt,
+			&canViewRes, &orphaned, &hasSliceEv, &sliceKey, &qrUpdatedAt,
 			&fav, &mast, &rawCorr, &showAnswers, &hasSource,
 			&clsID, &clsName, &asgnID, &asgnTitle, &batchTitle, &qrID, &qNo, &qrPage,
 			&createdAt, &updatedAt,
@@ -311,6 +318,16 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			return nil, err
 		}
 
+		if !canViewRes && (hasSource || orphaned) {
+			// Retain personal text and corrections, never refill from a revoked source.
+			srcEmpty := []byte("[]")
+			rawParts, rawOpts, rawStruct = srcEmpty, srcEmpty, srcEmpty
+			qID, figSvg, hasFigImg, hasSource = nil, nil, false, false
+			figKind, ansSrc, optLayout, figMode = "none", "none", "auto", "auto"
+		}
+		if !showAnswers || figurepolicy.VectorOnly(figKind) {
+			hasFigImg = false
+		}
 		anal := ""
 		if showAnswers {
 			anal = baseAnal
@@ -332,7 +349,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 		}
 
 		var sliceURL *string
-		if canViewRes && hasSliceEv && qrID != nil && *qrID != "" {
+		if showAnswers && canViewRes && hasSliceEv && qrID != nil && *qrID != "" {
 			ver := deref(sliceKey)
 			if ver == "" && qrUpdatedAt != nil {
 				ver = formatTime(*qrUpdatedAt)

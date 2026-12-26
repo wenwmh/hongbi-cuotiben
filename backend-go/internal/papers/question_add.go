@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -115,6 +116,9 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 	}
 
 	if req.FigureImage != nil || len(req.OptionFigureImages) > 0 {
+		if figurepolicy.VectorOnly(req.FigureKind) {
+			return errBadRequest("数理配图仅允许矢量图")
+		}
 		if _, err := s.readPaper(r.Context(), actor, paperID); err != nil {
 			return err
 		}
@@ -136,6 +140,12 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 				}
 			}
 			for _, oi := range req.OptionFigureImages {
+				for _, part := range parts {
+					if part.ID == derefStr(oi.PartID) && figurepolicy.VectorOnly(part.FigureKind) {
+						cleanupUploads()
+						return errBadRequest("数理配图仅允许矢量图")
+					}
+				}
 				raw, ext, err := decodeInlineImage(oi.Data)
 				if err != nil {
 					cleanupUploads()

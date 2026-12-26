@@ -92,7 +92,12 @@ func setupPGEnv(t *testing.T) *pgTestEnv {
 			_ = os.MkdirAll(filepath.Dir(outAbs), 0o755)
 			_ = os.WriteFile(outAbs, jpegBytes, 0o644)
 			w.Header().Set("Content-Type", "application/json")
+			coverage := make([][]int, len(req.Regions))
+			for i := range coverage {
+				coverage[i] = []int{i}
+			}
 			_ = json.NewEncoder(w).Encode(pytools.CropSliceResponse{
+				Coverage: coverage, RegionCount: len(coverage),
 				Operation: req.Operation, OutputRelPath: req.OutputRelKey,
 				Width: 100, Height: 80, Mime: "image/jpeg", Bytes: int64(len(jpegBytes)),
 			})

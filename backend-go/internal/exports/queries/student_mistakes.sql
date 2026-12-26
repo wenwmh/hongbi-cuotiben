@@ -42,3 +42,19 @@ SELECT
 FROM assignment_submissions
 WHERE student_id = $1
   AND assignment_id = ANY($2::text[]);
+
+-- name: ListStudentExportSources :many
+SELECT s.id, b.show_answers
+FROM submissions s
+JOIN batches b ON b.id = s.batch_id
+LEFT JOIN assignments a ON a.batch_id = b.id
+WHERE s.student_id = $1::text AND s.id = ANY($2::text[]) AND b.published
+  AND (b.class_id IS NULL OR EXISTS (
+    SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = s.student_id
+  ))
+  AND (a.id IS NULL OR (a.class_id = b.class_id AND a.owner_id = b.owner_id AND EXISTS (
+    SELECT 1 FROM assignment_submissions h
+    WHERE h.assignment_id = a.id AND h.student_id = s.student_id
+      AND h.submission_id = s.id AND h.state = 'returned'
+  )))
+ORDER BY s.id;

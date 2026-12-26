@@ -873,3 +873,59 @@ def test_r2_p2_1_to_3_dangling_symlink_svg_extreme_dims_and_connection_close_hea
     )
     assert r_embed_413.status_code == 413
     assert r_embed_413.headers.get('connection', '').lower() == 'close'
+
+
+@pytest.mark.parametrize('count', [1, 3, 4, 6, 7, 8, 9, 12, 13, 20, 21, 24])
+def test_answer_slice_coverage_and_annotation_priority(fs_roots: tuple[Path, Path], count: int):
+    data, work = fs_roots
+    regions = []
+    for i in range(count):
+        key = f'page{i}.png'
+        annotated = i == count - 1
+        Image.new('RGB', (64, 64), 'red' if annotated else 'white').save(data / key)
+        regions.append({'source_key': key, 'bbox': [0, 0, 1000, 1000],
+                        'kind': 'annotated_figure' if annotated else 'work'})
+
+    def request(batch, **kwargs):
+        return client.post('/v2/image/crop-slice', json={
+            'operation': 'answer_slice', 'regions': batch, 'output_rel_key': 'test.png',
+            'output_format': 'png', **kwargs,
+        })
+
+    direct = request(regions)
+    if count > 12:
+        assert direct.status_code == 422
+    else:
+        assert direct.status_code == 200
+        assert direct.json()['region_count'] == min(count, 8)
+        assert direct.json()['coverage'][-1] == [count - 1]
+        assert direct.json()['omitted_indices'] == list(range(7, count - 1))
+        with Image.open(work / 'test.png') as image:
+            assert image.getpixel((0, image.height - 1)) == (255, 0, 0)
+        annotated = [dict(r, kind='annotated_figure') for r in regions]
+        assert request(annotated, max_regions=1).json()['region_count'] == count
+        assert request(regions, max_regions=20).status_code == 422
+
+    for start in range(0, count, 6):
+        batch = regions[start:start + 6]
+        result = request(batch, max_regions=len(batch)).json()
+        assert result['coverage'] == [[i] for i in range(len(batch))]
+        assert not result['omitted_indices']
+    duplicate = dict(regions[0], kind='annotated_figure')
+    assert request([regions[0], duplicate]).json()['coverage'] == [[0, 1]]
+
+
+def test_crop_contract_openapi():
+    schemas = app.openapi()['components']['schemas']
+    crop = schemas['CropSliceInput']['properties']
+    assert crop['operation']['enum'] == ['figure_crop', 'answer_slice', 'crop_and_zoom', 'transcode_for_latex']
+    assert crop['mode']['enum'] == ['stem', 'option', 'raw']
+    assert crop['source_root']['enum'] == ['data', 'work']
+    assert crop['output_format']['anyOf'][0]['enum'] == ['jpeg', 'png', 'webp']
+    assert schemas['AnswerSliceRegion']['properties']['kind']['enum'] == ['work', 'annotated_figure']
+    assert crop['regions']['anyOf'][0]['maxItems'] == 12
+    for key, limits in [('max_regions', (1, 12, 8)), ('scale', (1, 3, 2)), ('max_width', (64, 4096, 1400))]:
+        assert tuple(crop[key][k] for k in ('minimum', 'maximum', 'default')) == limits
+    for mode in ('default', 'raw_manual'):
+        with pytest.raises(ValueError):
+            compute_fs.CropSliceInput(output_rel_key='test.jpg', mode=mode)

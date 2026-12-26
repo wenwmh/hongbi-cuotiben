@@ -74,11 +74,12 @@ type PDFInfoFileResponse struct {
 	PageCount int `json:"page_count"`
 }
 type PDFRenderToDirRequest struct {
-	SourceKey string `json:"source_key"`
-	OutputDir string `json:"output_dir"`
-	Mime      string `json:"mime,omitempty"`
-	StartPage *int   `json:"start_page,omitempty"`
-	EndPage   *int   `json:"end_page,omitempty"`
+	SourceKey    string `json:"source_key"`
+	OutputDir    string `json:"output_dir,omitempty"`
+	OutputRelDir string `json:"output_rel_dir,omitempty"`
+	Mime         string `json:"mime,omitempty"`
+	StartPage    *int   `json:"start_page,omitempty"`
+	EndPage      *int   `json:"end_page,omitempty"`
 }
 type RenderedPageMeta struct {
 	Page           int        `json:"page"`
@@ -93,6 +94,22 @@ type PDFRenderToDirResponse struct {
 	PageCount int                `json:"page_count"`
 	Pages     []RenderedPageMeta `json:"pages"`
 }
+
+const (
+	CropStem            = "stem"
+	CropOption          = "option"
+	CropRaw             = "raw"
+	FigureCrop          = "figure_crop"
+	AnswerSlice         = "answer_slice"
+	CropAndZoom         = "crop_and_zoom"
+	TranscodeForLaTeX   = "transcode_for_latex"
+	MaxSliceRegions     = 12
+	DefaultSliceRegions = 8
+	MinZoom             = 1.0
+	MaxZoom             = 3.0
+	DefaultZoom         = 2.0
+)
+
 type AnswerSliceRegion struct {
 	SourceKey  string     `json:"source_key"`
 	SourceRoot string     `json:"source_root,omitempty"`
@@ -128,6 +145,7 @@ type CropSliceResponse struct {
 	Bytes             int64   `json:"bytes"`
 	TrimmedEdges      bool    `json:"trimmed_edges,omitempty"`
 	CleanedBackground bool    `json:"cleaned_background,omitempty"`
+	Coverage          [][]int `json:"coverage,omitempty"`
 	RegionCount       int     `json:"region_count,omitempty"`
 	ScaleApplied      float64 `json:"scale_applied,omitempty"`
 }
@@ -185,10 +203,21 @@ func (c *Client) PDFRenderToDir(ctx context.Context, req PDFRenderToDirRequest) 
 }
 func (c *Client) ImageCropSlice(ctx context.Context, req CropSliceRequest) (*CropSliceResponse, error) {
 	if req.Operation == "" {
-		req.Operation = "figure_crop"
+		req.Operation = FigureCrop
 	}
 	var out CropSliceResponse
-	return &out, c.postJSONWithRetry(ctx, "/v2/image/crop-slice", req, &out)
+	const path = "/v2/image/crop-slice"
+	if err := req.validate(); err != nil {
+		return nil, &APIError{Path: path, Status: 422, Detail: err.Error()}
+	}
+	if err := c.postJSONWithRetry(ctx, path, req, &out); err != nil {
+		return nil, fmt.Errorf("%s: %w", CropErrorMessage(err), err)
+	}
+	if out.Operation != req.Operation || out.OutputRelPath != req.OutputRelKey || out.Width <= 0 || out.Height <= 0 || out.Bytes <= 0 ||
+		(out.Mime != "image/jpeg" && out.Mime != "image/png" && out.Mime != "image/webp") {
+		return nil, errors.New("裁图服务返回的操作、文件路径或图像信息无效")
+	}
+	return &out, nil
 }
 func (c *Client) DetectDocumentCorners(ctx context.Context, imageData []byte) (*DetectCornersResponse, error) {
 	if len(imageData) == 0 || len(imageData) > maxScanInputBytes {

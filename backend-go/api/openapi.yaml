@@ -8205,6 +8205,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
   /api/student/mistakes:
+    head:
+      operationId: headStudentMistakes
+      summary: Check student mistake access
+      tags: [Student]
+      x-roles: [student]
+      responses:
+        '200':
+          description: Authorized, empty body
+        '403':
+          description: Forbidden
     get:
       operationId: getStudentMistakes
       summary: "List student personal mistakes with 6-CTE pushdown filters and anti-leak masking"
@@ -8271,6 +8281,16 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
   /api/student/mistakes/export:
+    head:
+      operationId: headStudentMistakesExport
+      summary: Check student mistake access
+      tags: [Exports]
+      x-roles: [student]
+      responses:
+        '200':
+          description: Authorized, empty body
+        '403':
+          description: Forbidden
     get:
       operationId: getStudentMistakesExport
       summary: "Export student personal mistake booklet via query filters"
@@ -8403,6 +8423,16 @@ paths:
         description: "Path parameter `id`"
         schema:
           type: string
+    head:
+      operationId: headStudentMistakesById
+      summary: Check student mistake access
+      tags: [Student]
+      x-roles: [student]
+      responses:
+        '200':
+          description: Authorized, empty body
+        '403':
+          description: Forbidden
     get:
       operationId: getStudentMistakesById
       summary: "Get student personal mistake detail with anti-leak masking"

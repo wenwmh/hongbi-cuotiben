@@ -230,6 +230,9 @@ func TestPaperExportPreflightParityAndZeroFalsePositivesOnM0ATikZ(t *testing.T) 
 
 	validAdjacentM0ATikZ := m0aSampleTikZ + "\n% extra check\n" +
 		`\begin{tikzpicture}\node {$A$}; \node {时间(s)}; \node {$B$}; \node at (1,1) {$A(0, 120)$};\end{tikzpicture}`
+	if issue := exports.InspectTikZQualityIssue(validAdjacentM0ATikZ); issue != "" {
+		t.Fatal(issue)
+	}
 	badTikZ := `\begin{tikzpicture}\draw (0,0) -- (3,0);\node at (1,1) {$面积=5$};\end{tikzpicture}`
 
 	f.mustExec(`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, created_at, updated_at)
@@ -241,6 +244,8 @@ func TestPaperExportPreflightParityAndZeroFalsePositivesOnM0ATikZ(t *testing.T) 
 		('q_bad_tikz', 't_pf', 'verified', 'written', 10, '如图所示求周长。', 'geometry', $3, NULL, 'auto', $1, $1),
 		('q_missing',  't_pf', 'verified', 'written', 10, '如图所示，缺少配图。', 'geometry', NULL, NULL, 'auto', $1, $1),
 		('q_spatial',  't_pf', 'verified', 'written', 10, '如图所示，带空间告警。', 'illustration', NULL, 'pf/warn_crop.png', 'image', $1, $1)`, now, validAdjacentM0ATikZ, badTikZ)
+	// Adjacent blocks pass the quality lint but require a standalone SVG fallback.
+	f.mustExec(`UPDATE questions SET figure_svg=$1 WHERE id='q_ok_tikz'`, cleanOptionSVG)
 	f.mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES
 		('pq_ok_tikz',  'p_pf', 'q_ok_tikz',  't_pf', 0, '1', 10, $1, $1),
 		('pq_bad_tikz', 'p_pf', 'q_bad_tikz', 't_pf', 1, '2', 10, $1, $1),

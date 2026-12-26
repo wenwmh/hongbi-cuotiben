@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
@@ -193,9 +194,12 @@ func (s *Service) cropFigureZeroCopy(
 	ctx context.Context,
 	page *pageImageResult,
 	bbox [4]float64,
-	cropMode string,
+	cropMode, figureKind string,
 	cleanBackground bool,
 ) ([]byte, error) {
+	if figurepolicy.VectorOnly(figureKind) {
+		return nil, assets.ErrConflict("数理配图仅允许矢量重绘，原卷裁片仅供核对")
+	}
 	v2Mode := "stem"
 	switch cropMode {
 	case "option":

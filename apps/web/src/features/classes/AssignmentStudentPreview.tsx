@@ -4,7 +4,7 @@ import type { PaperQuestion, StudentAssignmentQuestionSnapshot, StructuredOption
 import { Switch } from '@/components/ui/controls';
 import { Button, ModalDialog } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, isMathVectorFigureKind } from '@/lib/format';
 import { StudentSnapshotQuestions } from '../student/StudentSnapshotQuestions';
 
 export function AssignmentContent({ paperId, include, onChange }: {
@@ -40,6 +40,7 @@ export function AssignmentGradingHeading() {
 }
 
 function previewQuestion(q: PaperQuestion, index: number): StudentAssignmentQuestionSnapshot {
+  const kind = q.figureKind ?? 'none';
   const choices = (options?: StructuredOption[], partId?: string) =>
     options?.map(({ key, contentLatex, figureSvg, figureImageKey }) => ({
       key, label: key, text: contentLatex, figureSvg: figureSvg ?? null,
@@ -52,11 +53,13 @@ function previewQuestion(q: PaperQuestion, index: number): StudentAssignmentQues
   return {
     index, no: q.no, orderIndex: q.orderIndex, stemLatex: q.stemLatex,
     optionsJson: q.optionsJson ?? [], structuredOptions: choices(q.structuredOptions),
-    optionLayout: q.optionLayout ?? 'auto', figureKind: q.figureKind ?? 'none', figureSvg: q.figureSvg ?? null,
+    optionLayout: q.optionLayout ?? 'auto', figureKind: kind, figureSvg: q.figureSvg ?? null,
     figureImageUrl: imageUrl(q) ?? (q.figureImageKey ? api.paperQuestionFigureUrl(q.paperId, q.id, q.figureImageKey) : null),
     parts: q.parts?.map((part) => ({
       id: part.id, no: part.partNo, stemLatex: part.stemLatex,
-      optionsJson: part.optionsJson ?? [], figureKind: part.figureKind ?? 'none',
+      optionsJson: part.optionsJson ?? [],
+      figureKind: isMathVectorFigureKind(kind) && (part.figureImageKey || part.structuredOptions?.some((o) => o.figureImageKey))
+        ? kind : part.figureKind ?? 'none',
       optionLayout: part.optionLayout ?? 'auto', structuredOptions: choices(part.structuredOptions, part.id),
       figureSvg: part.figureSvg ?? null,
       figureImageUrl: imageUrl(part) ?? (part.figureImageKey

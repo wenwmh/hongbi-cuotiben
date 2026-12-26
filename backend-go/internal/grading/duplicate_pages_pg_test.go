@@ -452,3 +452,29 @@ func sha256Hex(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
+
+func TestPGDuplicatePagesResolveActiveSource(t *testing.T) {
+	env := newTestEnv(t)
+	teacher, cookie := env.createUserSession("sort-teacher", "teacher")
+	batch, a, b := seedDuplicatePageBatch(t, env, teacher)
+	imageB := append(append([]byte{}, sampleJPEGBytes...), 1)
+	imageA := append(append([]byte{}, sampleJPEGBytes...), 2)
+	sub := createJSONSubmission(t, env, cookie, batch, a, "甲", [][]byte{imageB, imageA}, uuid.NewString(), false)
+	createJSONSubmission(t, env, cookie, batch, b, "乙", [][]byte{imageB}, uuid.NewString(), false)
+	ctx := context.Background()
+	if _, err := env.pool.Exec(ctx, `UPDATE submissions SET rendered_page_set_id='sorted' WHERE id=$1`, sub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(ctx, `INSERT INTO document_pages(id,owner_type,owner_id,page_set_id,page_index,source_file_index,width_px,height_px,full_image_key,preview_image_key)
+ VALUES ('old','submission',$1,'stale',1,0,10,10,'B','B'),('pa','submission',$1,'sorted',1,1,10,10,'A','A'),('pb','submission',$1,'sorted',2,0,10,10,'B','B')`, sub); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range fetchDuplicateGroups(t, env, cookie, batch) {
+		for _, e := range group.Entries {
+			if e.SubmissionID == sub && e.SHA256Prefix == sha256Hex(imageB)[:12] && e.PageIndex == 2 {
+				return
+			}
+		}
+	}
+	t.Fatal("upload B was not mapped to displayed page 2")
+}

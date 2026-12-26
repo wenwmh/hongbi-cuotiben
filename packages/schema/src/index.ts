@@ -121,7 +121,7 @@ export type RedrawQuestionFigureInput = z.input<typeof redrawQuestionFigureInput
 export const recropAnswerSliceInput = z.strictObject({
   page,
   bbox: figureBbox,
-  regionIndex: z.number().int().min(0).max(19).optional(),
+  regionIndex: z.number().int().min(0).max(23).optional(),
   expectedUpdatedAt: z.string().min(1).max(64).optional(),
 });
 export type RecropAnswerSliceInput = z.input<typeof recropAnswerSliceInput>;
@@ -1060,7 +1060,7 @@ export const questionResult = z.object({
   pages: z.array(page).max(40).default([]),
   anchorY: coord.nullable().default(null),
   selectedOption: compatDefault(safeText(64).nullable(), null),
-  answerRegions: compatDefault(z.array(answerRegion).max(20), () => []),
+  answerRegions: compatDefault(z.array(answerRegion).max(24), () => []),
   answerSliceKey: compatDefault(z.string().nullable(), null),
   partResults: compatDefault(z.array(partResult).max(20), () => []),
   verdict,

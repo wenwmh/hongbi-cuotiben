@@ -78,7 +78,9 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 			return kErr
 		}
 		if len(orderedIDs) == 0 {
-			s.bridge.WriteJSON(w, http.StatusOK, []StudentMistakeView{})
+			if r.Method != http.MethodHead {
+				s.bridge.WriteJSON(w, http.StatusOK, []StudentMistakeView{})
+			}
 			return nil
 		}
 		filter.HasIDs = true
@@ -98,7 +100,9 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 				ordered = append(ordered, v)
 			}
 		}
-		s.bridge.WriteJSON(w, http.StatusOK, ordered)
+		if r.Method != http.MethodHead {
+			s.bridge.WriteJSON(w, http.StatusOK, ordered)
+		}
 		return nil
 	}
 
@@ -106,7 +110,9 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, views)
+	if r.Method != http.MethodHead {
+		s.bridge.WriteJSON(w, http.StatusOK, views)
+	}
 	return nil
 }
 
@@ -135,7 +141,9 @@ func (s *Service) handleStudentGetMistake(w http.ResponseWriter, r *http.Request
 	if err != nil || len(views) == 0 {
 		return firstErr(err, errNotFound("记录不存在"))
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, views[0])
+	if r.Method != http.MethodHead {
+		s.bridge.WriteJSON(w, http.StatusOK, views[0])
+	}
 	return nil
 }
 

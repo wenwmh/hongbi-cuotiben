@@ -81,7 +81,7 @@ func normalizeChiPathForOpenAPI(route string) string {
 }
 
 // newOfflineLazyPool creates a pgxpool.Pool with MinConns=0 that never dials PostgreSQL,
-// allowing httpx.NewServer to mount all 196 routes and verify OpenAPI parity completely offline.
+// allowing httpx.NewServer to mount all 199 routes and verify OpenAPI parity completely offline.
 func newOfflineLazyPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig("postgres://offline:offline@127.0.0.1:1/offline?sslmode=disable")
@@ -284,8 +284,8 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 			len(undocumented), strings.Join(undocumented, "\n"),
 			len(phantom), strings.Join(phantom, "\n"))
 	}
-	if len(mounted) != 196 || len(documented) != 196 {
-		t.Fatalf("expected 196 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
+	if len(mounted) != 199 || len(documented) != 199 {
+		t.Fatalf("expected 199 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
 	}
 
 	// Verify all 24 JSON-array endpoints explicitly declare type: array with items (never stub type: object).

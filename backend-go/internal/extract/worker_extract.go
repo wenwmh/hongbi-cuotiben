@@ -200,10 +200,10 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 	}
 	promptBody := ResolveExtractPromptBody(ctx, q, claimed.OwnerID, claimed.PromptTemplateID)
 
-	pageKeyByNum := make(map[int]string, len(renderedPages))
+	pageKeyBySourcePage := make(map[int]string, len(renderedPages))
 	agentPages := make([]agent.PageImage, 0, len(renderedPages))
 	for _, rp := range renderedPages {
-		pageKeyByNum[int(rp.PageIndex)] = rp.WorkFullKey
+		pageKeyBySourcePage[int(rp.PageIndex)] = rp.WorkFullKey
 		agentPages = append(agentPages, agent.PageImage{
 			Page: int(rp.PageIndex), Data: rp.Base64Full, MimeType: "image/jpeg",
 		})
@@ -211,23 +211,14 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 	isMultiImageUpload := len(visualSources) > 1 && allImageSources(visualSources)
 
 	extractedRows, err := ExtractPaperPages(ctx, ExtractPaperInput{
-		Engine:        w.Engine,
-		Config:        *modelCfg,
-		PyTools:       w.PyTools,
-		Pages:         agentPages,
-		References:    refImages,
-		PromptBody:    promptBody,
-		AutoSortPages: isMultiImageUpload,
-		CropReferenceImage: func(c context.Context, page int, box [4]float64) (*agent.PageImage, error) {
-			raw, cerr := w.cropPageBoxZeroCopy(c, pageKeyByNum[page], box, "raw_manual", false)
-			if cerr != nil || len(raw) == 0 {
-				return nil, cerr
-			}
-			return &agent.PageImage{
-				Page: page, Data: base64.StdEncoding.EncodeToString(raw),
-				MimeType: "image/jpeg", Label: "原题局部配图参考",
-			}, nil
-		},
+		Engine:             w.Engine,
+		Config:             *modelCfg,
+		PyTools:            w.PyTools,
+		Pages:              agentPages,
+		References:         refImages,
+		PromptBody:         promptBody,
+		AutoSortPages:      isMultiImageUpload,
+		CropReferenceImage: w.cropReference(pageKeyBySourcePage),
 		OnMeta: func(m agent.AIMeta) {
 			if w.RecordAuxUsage != nil {
 				w.RecordAuxUsage(claimed.OwnerID, m)
@@ -243,7 +234,7 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 
 	w.updateProgressForRun(ctx, paperID, runID, procToken, pageCount, "正在裁剪配图并校验空间质量…", 80, "crop")
 	plannedPoolQIDs := w.prePlanPoolQuestionIDs(ctx, q, paperID, extractedRows)
-	crops, cropKeys := w.cropExtractedFigures(ctx, paperID, extractedRows, pageKeyByNum, plannedPoolQIDs)
+	crops, cropKeys := w.cropExtractedFigures(ctx, paperID, extractedRows, pageKeyBySourcePage, plannedPoolQIDs)
 	writtenFigureKeys = append(writtenFigureKeys, cropKeys...)
 
 	w.updateProgressForRun(ctx, paperID, runID, procToken, pageCount, "正在整理题单并生成整卷 LaTeX", 92, "persist")
@@ -256,6 +247,19 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 	committed = true
 	w.runPostCommit(ctx, savedPaper, qCount, writtenRunPageKeys, writtenFigureKeys)
 	return nil
+}
+
+func (w *ExtractPaperWorker) cropReference(pageKeyBySourcePage map[int]string) func(context.Context, int, [4]float64) (*agent.PageImage, error) {
+	return func(c context.Context, page int, box [4]float64) (*agent.PageImage, error) {
+		raw, cerr := w.cropPageBoxZeroCopy(c, pageKeyBySourcePage[page], box, pytools.CropRaw, false)
+		if cerr != nil || len(raw) == 0 {
+			return nil, cerr
+		}
+		return &agent.PageImage{
+			Page: page, Data: base64.StdEncoding.EncodeToString(raw),
+			MimeType: "image/jpeg", Label: "原题局部配图参考",
+		}, nil
+	}
 }
 
 func (w *ExtractPaperWorker) runPostCommit(ctx context.Context, savedPaper sqlcgen.Paper, qCount int, writtenRunPageKeys, writtenFigureKeys []string) {

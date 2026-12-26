@@ -139,10 +139,7 @@ func buildGradedRowsFromPayload(
 		var parsedRegions []AnswerRegion
 		seenReg := make(map[string]bool)
 		var invalidRegPages []int
-		for idx, item := range r.AnswerRegions {
-			if idx >= 24 {
-				break
-			}
+		for _, item := range r.AnswerRegions {
 			m, ok := item.(map[string]any)
 			if !ok {
 				continue

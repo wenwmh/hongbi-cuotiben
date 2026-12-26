@@ -73,6 +73,7 @@ func normalizeQuestionContent(in normalizeQuestionInput) normalizedQuestionConte
 			rubric = []RubricItem{}
 		}
 		normParts[i] = QuestionPart{
+			FigureKind:        p.FigureKind,
 			ID:                p.ID,
 			PartNo:            p.PartNo,
 			Kind:              p.Kind,

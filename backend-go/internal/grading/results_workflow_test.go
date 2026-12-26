@@ -34,7 +34,7 @@ func TestResultsSliceRegionsPatchUndoRecheckRegradeSplitMergeAndDelete(t *testin
 		t.Fatalf("head slice failed: %d", rrSliceHead.Code)
 	}
 	// Publish batch (no linked assignments -> student allowed)
-	_, _ = env.pool.Exec(context.Background(), `UPDATE batches SET published = true WHERE id = $1`, batchID)
+	_, _ = env.pool.Exec(context.Background(), `UPDATE batches SET published = true, show_answers=true WHERE id = $1`, batchID)
 	if rr := env.doJSON(http.MethodGet, "/api/results/"+res1+"/slice", stuCookie, nil); rr.Code != http.StatusOK {
 		t.Fatalf("published student slice expected 200, got %d", rr.Code)
 	}

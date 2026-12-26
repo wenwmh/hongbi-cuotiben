@@ -116,7 +116,15 @@ func TestMarkdownZipAndPrintableHTMLXSSAndTeXInjectionHardening(t *testing.T) {
 	}
 
 	// 3. TeX injection blocking + REAL xelatex compilation on hostile input!
-	texRec := f.do(http.MethodGet, "/papers/p_sec/export?format=tex_zip&showAnswers=true", nil, cookie)
+	// A TeX export now needs a vector renderer even if a legacy raster key exists.
+	renderer := stubTranscoder{canSVG: true, svgFn: func(_ context.Context, svg string) ([]byte, error) {
+		if !strings.Contains(svg, "<circle") || strings.Contains(svg, "<script") {
+			t.Fatal("expected sanitized vector input")
+		}
+		return makePNGBytes(t, 80, 60, color.RGBA{50, 60, 70, 255}), nil
+	}}
+	router := mountTestExportsRouter(t, f.pg, exports.Deps{Store: f.assetStore, Transcoder: renderer, Auth: staticAuth{actor: exports.Actor{ID: "t_sec", Role: "teacher"}}, SpoolDir: t.TempDir()})
+	texRec := doReqWithCtx(ctx, router, http.MethodGet, "/papers/p_sec/export?format=tex_zip&showAnswers=true", nil)
 	if texRec.Code != http.StatusOK {
 		t.Fatalf("tex_zip hostile export failed: %d %s", texRec.Code, texRec.Body.String())
 	}

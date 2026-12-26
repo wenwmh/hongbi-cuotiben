@@ -10,7 +10,7 @@ export interface QuestionFigureProps {
   imageUrl?: string | null;
   svg?: string | null;
   mode?: MistakeFigureMode;
-  /** 图形类型：数理图形（geometry/function_plot/chart/circuit）在 auto 模式下默认优先高清矢量 SVG */
+  /** 数理图形在所有模式下仅展示净化后的矢量图。 */
   figureKind?: FigureKind;
   caption?: string | null;
   onModeChange?: (mode: 'image' | 'svg') => void;
@@ -46,31 +46,19 @@ export function QuestionFigure({
     setLocalMode(null);
   }, [imageUrl, safeSvg, mode, figureKind]);
 
-  const hasImageSource = Boolean(imageUrl);
+  const vectorOnly = isMathVectorFigureKind(figureKind);
+  const hasImageSource = Boolean(imageUrl) && !vectorOnly;
   const hasHealthyImage = hasImageSource && !imgFailed;
   const hasSvg = Boolean(safeSvg);
-  const preferVectorInAuto = isMathVectorFigureKind(figureKind);
+
+  if (vectorOnly && !hasSvg) return <span role="status">矢量图缺失，待审</span>;
 
   if (!hasImageSource && !hasSvg) return null;
 
   const effectiveMode: MistakeFigureMode = onModeChange ? mode : (localMode ?? mode);
 
-  const activeKind: 'image' | 'svg' =
-    effectiveMode === 'svg'
-      ? hasSvg
-        ? 'svg'
-        : 'image'
-      : effectiveMode === 'image'
-        ? hasImageSource
-          ? 'image'
-          : 'svg'
-        : preferVectorInAuto && hasSvg
-          ? 'svg'
-          : hasHealthyImage
-            ? 'image'
-            : hasSvg
-              ? 'svg'
-              : 'image';
+  const useImage = effectiveMode === 'image' ? hasImageSource : effectiveMode === 'auto' && hasHealthyImage;
+  const activeKind = useImage || !hasSvg ? 'image' : 'svg';
 
   const isImageErrorOnly = activeKind === 'image' && imgFailed;
   const canSwitch = hasImageSource && hasSvg;
@@ -103,77 +91,38 @@ export function QuestionFigure({
             aria-label="配图显示方式"
             className="no-print absolute right-2 top-2 z-10 inline-flex items-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 p-0.5 text-[11px] shadow-xs backdrop-blur-xs"
           >
-            {preferVectorInAuto ? (
-              <>
-                <button
-                  type="button"
-                  aria-pressed={activeKind === 'svg'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSelectMode('svg');
-                  }}
-                  className={cn(
-                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
-                    activeKind === 'svg'
-                      ? 'bg-[var(--brand)] text-white'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-                  )}
-                >
-                  矢量
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={activeKind === 'image'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSelectMode('image');
-                  }}
-                  className={cn(
-                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
-                    activeKind === 'image'
-                      ? 'bg-[var(--brand)] text-white'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-                  )}
-                >
-                  原图
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  aria-pressed={activeKind === 'image'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSelectMode('image');
-                  }}
-                  className={cn(
-                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
-                    activeKind === 'image'
-                      ? 'bg-[var(--brand)] text-white'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-                  )}
-                >
-                  原图
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={activeKind === 'svg'}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSelectMode('svg');
-                  }}
-                  className={cn(
-                    'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
-                    activeKind === 'svg'
-                      ? 'bg-[var(--brand)] text-white'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
-                  )}
-                >
-                  矢量
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              aria-pressed={activeKind === 'image'}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleSelectMode('image');
+              }}
+              className={cn(
+                'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
+                activeKind === 'image'
+                  ? 'bg-[var(--brand)] text-white'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+              )}
+            >
+              原图
+            </button>
+            <button
+              type="button"
+              aria-pressed={activeKind === 'svg'}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleSelectMode('svg');
+              }}
+              className={cn(
+                'rounded-[3px] px-2 py-0.5 font-medium transition-colors cursor-pointer max-sm:inline-flex max-sm:min-h-[36px] max-sm:min-w-[40px] max-sm:items-center max-sm:justify-center max-sm:px-2.5 max-sm:text-xs',
+                activeKind === 'svg'
+                  ? 'bg-[var(--brand)] text-white'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
+              )}
+            >
+              矢量
+            </button>
           </div>
         )}
 

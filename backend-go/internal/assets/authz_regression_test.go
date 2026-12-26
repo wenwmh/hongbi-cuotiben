@@ -243,9 +243,19 @@ func TestAssetsAuthorizeRead_WithdrawnStudentQuestionFigures_PG16(t *testing.T) 
 
 	f.expectStatus(stuA, qVisPlainKey, http.StatusForbidden)
 	f.expectStatus(stuA, qPqPlainKey, http.StatusForbidden)
-	f.expectStatus(stuA, qVisMistakeKey, http.StatusOK)
-	f.expectStatus(stuA, qPqMistakeKey, http.StatusOK)
-	f.expectStatus(stuA, qOfflineKey, http.StatusOK)
-	f.expectStatus(stuA, qPqOfflineKey, http.StatusOK)
+	f.expectStatus(stuA, qVisMistakeKey, http.StatusForbidden)
+	f.expectStatus(stuA, qPqMistakeKey, http.StatusForbidden)
+	f.expectStatus(stuA, qOfflineKey, http.StatusForbidden)
+	f.expectStatus(stuA, qPqOfflineKey, http.StatusForbidden)
 	f.expectStatus(teacher, qVisPlainKey, http.StatusOK)
+
+	// A returned submission survives class detachment and withdrawal.
+	f.mustExec("UPDATE batches SET class_id=NULL WHERE id='b-online'")
+	for _, key := range []string{qVisMistakeKey, qPqMistakeKey} {
+		f.expectStatus(stuA, key, http.StatusForbidden)
+	}
+	f.mustExec("INSERT INTO memberships (id,class_id,student_id,joined_at) VALUES ('mem-a','c1',$1,now())", stuA.ID)
+	for _, key := range []string{qVisMistakeKey, qPqMistakeKey} {
+		f.expectStatus(stuA, key, http.StatusForbidden)
+	}
 }

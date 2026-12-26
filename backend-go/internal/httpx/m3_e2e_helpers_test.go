@@ -115,7 +115,12 @@ func newM3MockPyTools(workDir string, validJPG []byte) *httptest.Server {
 			outAbs := filepath.Join(workDir, filepath.FromSlash(req.OutputRelKey))
 			_ = os.MkdirAll(filepath.Dir(outAbs), 0o750)
 			_ = os.WriteFile(outAbs, validJPG, 0o640)
+			coverage := make([][]int, len(req.Regions))
+			for i := range coverage {
+				coverage[i] = []int{i}
+			}
 			_ = json.NewEncoder(w).Encode(pytools.CropSliceResponse{
+				Coverage: coverage, RegionCount: len(coverage),
 				Operation: req.Operation, OutputRelPath: req.OutputRelKey,
 				Width: 160, Height: 160, Mime: "image/jpeg", Bytes: int64(len(validJPG)),
 			})

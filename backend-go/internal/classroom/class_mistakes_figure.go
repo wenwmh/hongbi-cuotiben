@@ -195,7 +195,7 @@ func (s *Service) handleClassStudentMistakeFigure(w http.ResponseWriter, r *http
 	if !strings.HasPrefix(mimeType, "image/") {
 		mimeType = "image/jpeg"
 	}
-	return serveBinary(w, r, figKey, mimeType, "private, max-age=300", "", data)
+	return serveBinary(w, r, figKey, mimeType, "private, no-store", "", data)
 }
 
 func (s *Service) isSubmissionReturnedToStudent(ctx context.Context, batchID, subID, studentID string) (bool, error) {

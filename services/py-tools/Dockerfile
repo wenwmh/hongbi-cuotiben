@@ -5,7 +5,7 @@ WORKDIR /app
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --compile-bytecode
-COPY app.py math_worker.py diagram.py scene_ir.py emit_svg.py emit_tikz.py compute_fs.py server.py ./
+COPY app.py math_worker.py diagram.py scene_ir.py emit_svg.py emit_tikz.py compute_fs.py answer_regions.py server.py ./
 RUN /app/.venv/bin/python -m compileall -q /app
 RUN install -d -o 1000 -g 1000 -m 0750 /run/py-tools /app/data /var/lib/hongbi-work
 USER 1000:1000

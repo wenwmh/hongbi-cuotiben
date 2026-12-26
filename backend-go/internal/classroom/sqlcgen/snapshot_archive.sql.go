@@ -12,7 +12,7 @@ import (
 
 const listSnapshotQuestions = `-- name: ListSnapshotQuestions :many
 SELECT pi.no, pi.order_index, q.stem_latex, q.options_json, q.structured_options,
-       q.option_layout, q.figure_kind, q.figure_svg, q.figure_image_key, q.parts
+       q.pool_status, q.option_layout, q.figure_kind, q.figure_svg, q.figure_image_key, q.parts
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id AND q.owner_id = pi.owner_id
 WHERE pi.paper_id = $1 AND pi.owner_id = $2
@@ -30,6 +30,7 @@ type ListSnapshotQuestionsRow struct {
 	StemLatex         string
 	OptionsJson       []byte
 	StructuredOptions []byte
+	PoolStatus        string
 	OptionLayout      string
 	FigureKind        string
 	FigureSvg         *string
@@ -52,6 +53,7 @@ func (q *Queries) ListSnapshotQuestions(ctx context.Context, arg ListSnapshotQue
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
+			&i.PoolStatus,
 			&i.OptionLayout,
 			&i.FigureKind,
 			&i.FigureSvg,

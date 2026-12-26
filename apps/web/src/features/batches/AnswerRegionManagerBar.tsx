@@ -291,7 +291,7 @@ export interface RecropModeToggleProps {
 
 /**
  * 重框弹窗保存模式切换器（多区域或单区域跨页追加时展示）：
- * 支持 WAI-ARIA radiogroup 方向键导航与 roving tabIndex，20 区域上限时禁用追加。
+ * 支持 WAI-ARIA radiogroup 方向键导航与 roving tabIndex，24 区域上限时禁用追加。
  */
 export function RecropModeToggle({
   mode,
@@ -307,14 +307,14 @@ export function RecropModeToggle({
   const shouldShow = existingRegionCount >= 2 || (existingRegionCount >= 1 && isAppending);
   if (!shouldShow) return null;
 
-  const reachedMaxRegions = isAppending && regionIndex >= 20;
+  const reachedMaxRegions = isAppending && regionIndex >= 24;
   const singleDisabled = disabled || reachedMaxRegions;
   const effectiveMode: RecropSaveMode = reachedMaxRegions ? 'replace_all' : mode;
 
   const singleLabel = !isAppending
     ? `仅替换当前选中区域（区域 ${regionIndex + 1}）`
     : reachedMaxRegions
-      ? '追加为新区域（已达 20 框上限）'
+      ? '追加为新区域（已达 24 框上限）'
       : '追加为新区域（保留旧框）';
   const replaceAllLabel = existingRegionCount >= 2 ? '整组替换为本次单框' : '替换为本次单框';
 

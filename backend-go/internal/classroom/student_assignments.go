@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 )
 
 func assignmentPriority(status, state string) int {
@@ -292,13 +293,15 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 
 		var figURL *string
-		if hasFigImg {
+		if hasFigImg && !figurepolicy.VectorOnly(figKind) {
 			u := "/api/student/assignments/" + url.PathEscape(asgn.ID) + "/results/" + url.PathEscape(qr.ID) + "/figure"
 			figURL = &u
 		}
 		stepScores := json.RawMessage("[]")
+		var sliceURL *string
 		ansLatex, analLatex, comment := "", "", ""
 		if show {
+			sliceURL = buildAnswerSliceURL(qr)
 			stepScores = nonEmptyJSONArray(qr.StepScores)
 			ansLatex = firstNonEmpty(pqAns, poolAns, dqAns)
 			analLatex = firstNonEmpty(pqAnal, poolAnal, dqAnal)
@@ -326,7 +329,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 			AnswerLatex:       ansLatex,
 			AnalysisLatex:     analLatex,
 			Rubric:            rubric,
-			AnswerSliceURL:    buildAnswerSliceURL(qr),
+			AnswerSliceURL:    sliceURL,
 		})
 	}
 	return &StudentAssignmentFeedback{

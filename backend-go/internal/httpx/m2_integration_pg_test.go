@@ -212,6 +212,7 @@ func TestM2CrossModuleEndToEnd_AssembleIndexAllRerankRedrawAndSSE(t *testing.T) 
 		rec := f.do(http.MethodPost, "/questions", map[string]any{
 			"poolStatus": "verified", "subject": "数学", "kind": "written", "defaultMaxScore": 5,
 			"stemLatex": stem, "answerLatex": "4", "figureKind": "geometry",
+			"figureSvg": `<svg viewBox="0 0 10 10"><rect width="8" height="8"/></svg>`,
 		}, tCookie, nil)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("POST /questions failed: %d %s", rec.Code, rec.Body.String())

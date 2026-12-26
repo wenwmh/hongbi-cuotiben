@@ -56,6 +56,9 @@ func (s *Service) loadStudentHintContext(ctx context.Context, studentID string, 
 			  qr.id,
 			  COALESCE(
 			    s.id IS NOT NULL AND b.id IS NOT NULL AND b.published IS TRUE
+                AND (b.class_id IS NULL OR EXISTS (
+                  SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = $1
+                ))
 			    AND (a.id IS NULL OR (asub.state = 'returned' AND asub.submission_id = s.id)),
 			    false
 			  ) AS can_view,
