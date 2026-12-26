@@ -151,6 +151,26 @@ def record_failed_candidate(
             _FAILED_REGISTRY.popitem(last=False)
 
 
+def mark_candidate_overflowed(
+    sanitized_sha256: str,
+    *,
+    tenant_id: str | None = None,
+    job_id: str | None = None,
+) -> None:
+    """Latch overflowed=True for (tenant_id, job_id, sha256) while preserving prior items."""
+    key = (_norm_owner(tenant_id), _norm_owner(job_id), sanitized_sha256.lower())
+    with _FAILED_LOCK:
+        existing = _FAILED_REGISTRY.get(key) or {"expected_labels": [], "expected_panels": [], "overflowed": False}
+        _FAILED_REGISTRY[key] = {
+            "expected_labels": list(existing["expected_labels"]),
+            "expected_panels": list(existing["expected_panels"]),
+            "overflowed": True,
+        }
+        _FAILED_REGISTRY.move_to_end(key)
+        while len(_FAILED_REGISTRY) > _MAX_FAILED_REGISTRY:
+            _FAILED_REGISTRY.popitem(last=False)
+
+
 def lookup_failed_candidate(
     sanitized_sha256: str,
     *,

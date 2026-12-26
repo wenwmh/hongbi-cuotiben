@@ -494,6 +494,40 @@ def test_r6_p1_01_requirements_overflow_never_silently_drops_panels() -> None:
     assert r_after.status_code == 422 and r_after.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
 
 
+def test_r7_p1_01_route_overflow_latches_and_blocks_subsequent_empty_calls() -> None:
+    """R7-P1-01: Overflow on real FastAPI route latches overflowed=True without manual helper calls."""
+    client = TestClient(app)
+    code = "c = Canvas()\nc.circle((0, 0), 1.3)"
+
+    # 1. Fail candidate on panel '图1' via real route
+    r1 = client.post(
+        "/v2/diagram/render-code",
+        json={"code": code, "render_png": False, "tenant_id": "t_r7", "job_id": "j_r7", "expected_panels": ["图1"]},
+    )
+    assert r1.status_code == 200 and r1.json()["gate1"]["passed"] is False
+    svg = r1.json()["svg"]
+
+    # 2. Trigger merged overflow (>12 panels) via real /v2/pdf/render-svg route -> 422 & latches overflowed=True
+    ascii_12 = [f"p{i:02d}" for i in range(1, 13)]
+    r_ovf = client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "t_r7", "job_id": "j_r7", "expected_panels": ascii_12})
+    assert r_ovf.status_code == 422 and r_ovf.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
+
+    # 3. Subsequent empty-panel calls to BOTH /v2/diagram/render-code AND /v2/pdf/render-svg MUST stay 422!
+    r_code_after = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r7", "job_id": "j_r7"})
+    assert r_code_after.status_code == 422 and r_code_after.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
+    r_pdf_after = client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "t_r7", "job_id": "j_r7"})
+    assert r_pdf_after.status_code == 422 and r_pdf_after.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
+
+    # 4. Fresh job_id under same tenant is unaffected -> passes & exports PDF
+    r_new = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r7", "job_id": "j_r7_fresh"})
+    assert r_new.status_code == 200 and r_new.json()["gate1"]["passed"] is True and r_new.json()["gate1_receipt"]
+    r_new_pdf = client.post(
+        "/v2/pdf/render-svg",
+        json={"svg": r_new.json()["svg"], "tenant_id": "t_r7", "job_id": "j_r7_fresh", "gate1_receipt": r_new.json()["gate1_receipt"], "require_receipt": True},
+    )
+    assert r_new_pdf.status_code == 200
+
+
 def test_p1_08_canvas_equal_aspect_invariants() -> None:
     """P1-08: Default Canvas uses uniform equal-aspect scaling so circles stay <circle>."""
     c = hb_draw.Canvas(width=420, height=320, xmin=-5, xmax=5, ymin=-4, ymax=4)
