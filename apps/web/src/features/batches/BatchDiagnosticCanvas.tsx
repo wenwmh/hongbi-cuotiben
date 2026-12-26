@@ -1,10 +1,12 @@
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { normalizeQuestionNo, type ErrorTag, type Submission } from '@hongbi/schema';
 import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, Presentation, Send } from 'lucide-react';
-import type { BatchQuestionPartStat, BatchQuestionStat } from '@/lib/api';
+import { api, type BatchQuestionPartStat, type BatchQuestionStat } from '@/lib/api';
 import type { EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
 import type { BatchRemediation } from './BatchDetailPage';
+import { BatchDuplicatePagesNotice } from './BatchDuplicatePagesNotice';
 
 export interface OptionDistEntry {
   option: string;
@@ -390,6 +392,12 @@ export function BatchDiagnosticOverview({
     () => submissions.filter((s) => s.status === 'done'),
     [submissions],
   );
+  const duplicatePagesQuery = useQuery({
+    queryKey: ['batch', batchId],
+    queryFn: () => api.getBatch(batchId),
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+  });
   const clearCount = useMemo(
     () => doneSubs.filter((s) => s.needsReviewCount === 0).length,
     [doneSubs],
@@ -866,6 +874,12 @@ export function BatchDiagnosticOverview({
       data-slot="batch-diagnostic-overview"
       className="overflow-hidden rounded-[6px] border border-[var(--border-default)] border-t-[var(--ink-primary)] bg-[var(--bg-surface)]"
     >
+      {duplicatePagesQuery.data?.duplicatePages?.groups.length ? (
+        <BatchDuplicatePagesNotice
+          batchId={batchId}
+          duplicatePages={duplicatePagesQuery.data.duplicatePages}
+        />
+      ) : null}
       <div className="grid grid-cols-1 divide-y divide-[var(--border-default)] lg:grid-cols-[1fr_360px] lg:divide-x lg:divide-y-0">
         {/* 左栏：分数分布点阵 + 核心统计行（仅 done >= 3 时展开） */}
         <div data-slot="student-dot-plot" className="flex flex-col justify-between p-5">

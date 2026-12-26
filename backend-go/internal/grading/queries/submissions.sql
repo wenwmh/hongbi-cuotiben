@@ -106,6 +106,37 @@ WHERE id = $1;
 DELETE FROM submissions
 WHERE id = $1;
 
+-- name: DeleteSubmissionAssetHashesBySubmissionID :exec
+DELETE FROM submission_asset_hashes
+WHERE submission_id = $1;
+
+-- name: InsertSubmissionAssetHash :exec
+INSERT INTO submission_asset_hashes (
+  batch_id, submission_id, page_index, sha256, asset_key, created_at
+) VALUES (
+  $1, $2, $3, $4, $5, $6
+)
+ON CONFLICT (submission_id, page_index) DO UPDATE SET
+  batch_id = EXCLUDED.batch_id,
+  sha256 = EXCLUDED.sha256,
+  asset_key = EXCLUDED.asset_key,
+  created_at = EXCLUDED.created_at;
+
+-- name: ListSubmissionAssetHashesByBatchID :many
+SELECT
+  h.submission_id,
+  h.page_index,
+  h.sha256,
+  h.asset_key,
+  s.student_id,
+  s.label,
+  COALESCE(NULLIF(BTRIM(s.label), ''), NULLIF(BTRIM(u.username), ''), '')::text AS student_name
+FROM submission_asset_hashes h
+JOIN submissions s ON s.id = h.submission_id
+LEFT JOIN users u ON u.id = s.student_id
+WHERE h.batch_id = $1 AND s.student_id IS NOT NULL
+ORDER BY h.sha256 ASC, h.submission_id ASC, h.page_index ASC;
+
 -- name: GetUserByID :one
 SELECT id, username, role, disabled, prefs, created_at
 FROM users

@@ -375,6 +375,7 @@ export const sourceAsset = z.object({
   mime: z.enum(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/heic']),
   name: title,
   bytes: count.positive(),
+  orderConfirmed: z.boolean().optional(),
 });
 export const paperSourceAsset = z.object({
   key: z.string().min(1),
@@ -1983,6 +1984,28 @@ export const batchDetail = batch.extend({
     .extend({ sourceKind: paperSourceKind.optional() })
     .nullable(),
   submissions: z.array(submission),
+  duplicatePages: z
+    .object({
+      groups: z
+        .array(
+          z.object({
+            id: z.string().min(1),
+            kind: z.enum(['full_duplicate', 'partial_duplicate']),
+            entries: z.array(
+              z.object({
+                submissionId: id,
+                studentId: id,
+                studentName: title,
+                label: title,
+                pageIndex: z.number().int().positive(),
+                sha256Prefix: z.string().regex(/^[a-f0-9]{12}$/),
+              }),
+            ),
+          }),
+        )
+        .default([]),
+    })
+    .optional(),
 });
 export const submissionDetail = submission.extend({
   results: z.array(questionResult.extend({

@@ -9967,6 +9967,8 @@ components:
           type: string
         bytes:
           type: integer
+        orderConfirmed:
+          type: boolean
     AssetUploadRequest:
       type: object
       properties:
@@ -11138,8 +11140,50 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SubmissionView'
+        duplicatePages:
+          $ref: '#/components/schemas/BatchDuplicatePages'
         createdAt:
           type: string
+    BatchDuplicatePages:
+      type: object
+      required: [groups]
+      properties:
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/DuplicatePageGroup'
+    DuplicatePageGroup:
+      type: object
+      required: [id, kind, entries]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [full_duplicate, partial_duplicate]
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/DuplicatePageEntry'
+    DuplicatePageEntry:
+      type: object
+      required: [submissionId, studentId, studentName, label, pageIndex, sha256Prefix]
+      properties:
+        submissionId:
+          type: string
+        studentId:
+          type: string
+        studentName:
+          type: string
+        label:
+          type: string
+        pageIndex:
+          type: integer
+          minimum: 1
+        sha256Prefix:
+          type: string
+          minLength: 12
+          maxLength: 12
     CreateBatchRequest:
       type: object
       required: [title]
@@ -11205,6 +11249,8 @@ components:
             type: object
         requestId:
           type: string
+        pageOrderConfirmed:
+          type: boolean
     RunBatchRequest:
       type: object
       properties:
@@ -11398,6 +11444,8 @@ components:
           type: array
           items:
             type: object
+        pageOrderConfirmed:
+          type: boolean
     CreateQuestionResultRequest:
       type: object
       required: [questionNo, maxScore]

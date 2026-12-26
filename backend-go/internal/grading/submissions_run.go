@@ -14,8 +14,9 @@ import (
 )
 
 type retrySubmissionMeta struct {
-	Label          *string `json:"label"`
-	SourceRevision *string `json:"sourceRevision"`
+	Label              *string `json:"label"`
+	SourceRevision     *string `json:"sourceRevision"`
+	PageOrderConfirmed *bool   `json:"pageOrderConfirmed"`
 }
 
 func (s *Service) handleRunBatchFailed(w http.ResponseWriter, r *http.Request) error {
@@ -42,7 +43,7 @@ func (s *Service) handleRunBatchFailed(w http.ResponseWriter, r *http.Request) e
 	}
 	queued := 0
 	for _, sub := range failedSubs {
-		requeued, err := s.queueSubmission(r.Context(), sub.ID, true, nil, nil, nil)
+		requeued, err := s.queueSubmission(r.Context(), sub.ID, true, nil, nil, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -73,6 +74,7 @@ func (s *Service) handleRunSubmission(w http.ResponseWriter, r *http.Request) er
 
 	var newLabel, newSourceRev *string
 	var newFiles []SourceAsset
+	var newHashes []submissionAssetHashInput
 	if isMultipartRequest(r) {
 		if sub.Status != "failed" {
 			return errConflict("只能修改提交失败的答卷")
@@ -110,8 +112,11 @@ func (s *Service) handleRunSubmission(w http.ResponseWriter, r *http.Request) er
 		}
 		newLabel, newSourceRev = meta.Label, meta.SourceRevision
 		for _, f := range up.Files {
-			newFiles = append(newFiles, f.Asset)
+			asset := f.Asset
+			asset.OrderConfirmed = meta.PageOrderConfirmed != nil && *meta.PageOrderConfirmed
+			newFiles = append(newFiles, asset)
 		}
+		newHashes = streamedUploadHashes(up.Files)
 	} else {
 		var req retrySubmissionJSONReq
 		if err := s.bridge.DecodeOptionalStrictJSON(w, r, legacyUploadJSONBodyLimit, &req); err != nil {
@@ -139,11 +144,16 @@ func (s *Service) handleRunSubmission(w http.ResponseWriter, r *http.Request) er
 			if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
 				return err
 			}
-			persisted, _, err := decodeAndPersistJSONUploads(r.Context(), s.store, "originals/submission/"+sub.ID, req.Files)
+			persisted, fingerprints, err := decodeAndPersistJSONUploads(r.Context(), s.store, "originals/submission/"+sub.ID, req.Files)
 			if err != nil {
 				return err
 			}
+			orderConfirmed := meta.PageOrderConfirmed != nil && *meta.PageOrderConfirmed
+			for i := range persisted {
+				persisted[i].OrderConfirmed = orderConfirmed
+			}
 			newFiles = persisted
+			newHashes = persistedUploadHashes(persisted, fingerprints)
 		}
 	}
 
@@ -151,7 +161,7 @@ func (s *Service) handleRunSubmission(w http.ResponseWriter, r *http.Request) er
 		s.removeAssets(context.Background(), newFiles)
 		return err
 	}
-	queued, err := s.queueSubmission(r.Context(), sub.ID, false, newLabel, newSourceRev, newFiles)
+	queued, err := s.queueSubmission(r.Context(), sub.ID, false, newLabel, newSourceRev, newFiles, newHashes)
 	if err != nil {
 		s.removeAssets(context.Background(), newFiles)
 		return err
@@ -180,6 +190,7 @@ func (s *Service) queueSubmission(
 	failedOnly bool,
 	newLabel, newSourceRev *string,
 	newFiles []SourceAsset,
+	newHashes []submissionAssetHashInput,
 ) (*sqlcgen.Submission, error) {
 	type qRes struct {
 		sub        *sqlcgen.Submission
@@ -243,16 +254,22 @@ func (s *Service) queueSubmission(
 			}
 		}
 		runID := uuid.NewString()
+		at := s.now()
 		updated, err := qtx.UpdateSubmissionForRun(ctx, sqlcgen.UpdateSubmissionForRunParams{
 			ID:             live.ID,
 			Label:          label,
 			SourceFiles:    srcFilesRaw,
 			SourceRevision: srcRev,
 			GradingRunID:   &runID,
-			UpdatedAt:      s.now(),
+			UpdatedAt:      at,
 		})
 		if err != nil {
 			return qRes{}, err
+		}
+		if len(newFiles) > 0 {
+			if err := replaceSubmissionAssetHashesTx(ctx, qtx, live.BatchID, live.ID, newHashes, at); err != nil {
+				return qRes{}, err
+			}
 		}
 		if err := s.enqueueGradeSubmissionTx(ctx, tx, updated); err != nil {
 			return qRes{}, err
