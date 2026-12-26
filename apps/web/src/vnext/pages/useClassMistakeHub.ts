@@ -5,12 +5,29 @@ import {
   type AcademicTerm,
   type ClassMistakeClient,
   type ClassMistakeHubData,
+  type MistakeSource,
   type SourceFilter,
   type StudentTermLedger,
 } from '../api/mistakes';
 
 export type HubView = 'class' | 'student';
 type ScopedHub = { termId: string; source: SourceFilter; data: ClassMistakeHubData };
+
+function itemsMatchScope(
+  items: { term_id: string; sources: MistakeSource[] }[],
+  expectedTermId: string,
+  source: SourceFilter,
+): boolean {
+  if (!expectedTermId && items.length > 1) {
+    const uniqueTerms = new Set(items.map(i => i.term_id));
+    if (uniqueTerms.size > 1) return false;
+  }
+  for (const item of items) {
+    if (expectedTermId && item.term_id !== expectedTermId) return false;
+    if (source !== 'all' && !item.sources.includes(source)) return false;
+  }
+  return true;
+}
 
 export function useClassMistakeHub(client: ClassMistakeClient = classMistakeClient) {
   const [view, setView] = useState<HubView>('class');
@@ -63,9 +80,21 @@ export function useClassMistakeHub(client: ClassMistakeClient = classMistakeClie
       if (seq !== hubSeqRef.current || controller.signal.aborted) return;
       if (next.terms.length) setTerms(next.terms);
       if (next.class_name) setClassName(next.class_name);
-      const resolvedTerm =
-        targetTermId || next.term_id || next.terms.find(t => t.is_current)?.id || next.terms[0]?.id || '';
-      setScopedHub({ termId: resolvedTerm, source: targetSource, data: next });
+
+      const defaultTerm = next.terms.find(t => t.is_current)?.id || next.terms[0]?.id || '';
+      const expectedTerm = targetTermId || defaultTerm || next.term_id || '';
+      const termMismatch =
+        (Boolean(targetTermId) && Boolean(next.term_id) && next.term_id !== targetTermId) ||
+        (Boolean(expectedTerm) && Boolean(next.term_id) && next.term_id !== expectedTerm);
+      if (termMismatch || !itemsMatchScope(next.class_mistakes, expectedTerm, targetSource)) {
+        setScopedHub(undefined);
+        setSelectedIds(new Set());
+        setLedger(undefined);
+        setFailed(true);
+        return;
+      }
+
+      setScopedHub({ termId: expectedTerm, source: targetSource, data: next });
       setStudentId(prev => (prev && next.students.some(s => s.student_id === prev)
         ? prev : next.students[0]?.student_id ?? null));
     } catch {
@@ -107,7 +136,15 @@ export function useClassMistakeHub(client: ClassMistakeClient = classMistakeClie
     client.loadStudentLedger(studentId, { termId: effectiveTermId, source }, controller.signal)
       .then(next => {
         if (seq !== ledgerSeqRef.current || controller.signal.aborted) return;
-        if (next.student_id !== studentId || next.term_id !== effectiveTermId) return;
+        if (
+          next.student_id !== studentId ||
+          next.term_id !== effectiveTermId ||
+          !itemsMatchScope(next.mistakes, effectiveTermId, source)
+        ) {
+          setLedger(undefined);
+          setNotice('学生错题档案季度或来源与当前筛选不一致，请重试。');
+          return;
+        }
         setLedger(next);
       })
       .catch(() => {
@@ -126,16 +163,19 @@ export function useClassMistakeHub(client: ClassMistakeClient = classMistakeClie
   const eligibleClassIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of activeHub?.class_mistakes ?? []) {
-      if (isPaperEligible(item)) ids.add(item.question_id);
+      const inScope = item.term_id === effectiveTermId && (source === 'all' || item.sources.includes(source));
+      if (inScope && isPaperEligible(item)) ids.add(item.question_id);
     }
     return ids;
-  }, [activeHub]);
+  }, [activeHub, effectiveTermId, source]);
 
   const eligibleDrillMistakes = useMemo(() => {
     if (!hubValid || loadingLedger || !studentId || !ledger) return [];
     if (ledger.student_id !== studentId || ledger.term_id !== effectiveTermId) return [];
-    return ledger.mistakes.filter(isPaperEligible);
-  }, [hubValid, loadingLedger, studentId, ledger, effectiveTermId]);
+    return ledger.mistakes.filter(
+      m => m.term_id === effectiveTermId && (source === 'all' || m.sources.includes(source)) && isPaperEligible(m),
+    );
+  }, [hubValid, loadingLedger, studentId, ledger, effectiveTermId, source]);
 
   function handleSwitchView(nextView: HubView) {
     if (nextView === view) return;

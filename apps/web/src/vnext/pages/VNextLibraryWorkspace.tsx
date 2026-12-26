@@ -32,10 +32,24 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
   const [search, setSearch] = useState('');
   const [layoutOverride, setLayoutOverride] = useState<OptionLayout>('auto');
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [lockedQuestions, setLockedQuestions] = useState<Set<string>>(new Set());
 
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const versionMapRef = useRef<Map<string, number>>(new Map());
+  const lockedRef = useRef<Set<string>>(new Set());
+
+  const acquireLock = useCallback((questionId: string): boolean => {
+    if (lockedRef.current.has(questionId)) return false;
+    lockedRef.current.add(questionId);
+    setLockedQuestions(new Set(lockedRef.current));
+    return true;
+  }, []);
+
+  const releaseLock = useCallback((questionId: string) => {
+    if (!lockedRef.current.delete(questionId)) return;
+    setLockedQuestions(new Set(lockedRef.current));
+  }, []);
 
   const load = useCallback(async (propagateError = false) => {
     const seq = ++loadSeqRef.current;
@@ -45,11 +59,17 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
     setFailed(false);
     try {
       const next = await client.load(controller.signal);
-      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      if (seq !== loadSeqRef.current || controller.signal.aborted) {
+        if (propagateError) throw new Error('reload_superseded');
+        return;
+      }
       versionMapRef.current = new Map(next.questions.map(q => [q.id, q.version]));
       setData(next);
     } catch (err) {
-      if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      if (seq !== loadSeqRef.current || controller.signal.aborted) {
+        if (propagateError) throw new Error('reload_superseded');
+        return;
+      }
       if (!propagateError) {
         setFailed(true);
         return;
@@ -220,6 +240,9 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
           question={activeQuestion}
           taxonomy={data.taxonomy}
           client={client}
+          locked={lockedQuestions.has(activeQuestion.id)}
+          acquireLock={acquireLock}
+          releaseLock={releaseLock}
           onUpdated={handleUpdated}
           onReload={reloadOrThrow}
           onClose={() => setActiveId(null)}

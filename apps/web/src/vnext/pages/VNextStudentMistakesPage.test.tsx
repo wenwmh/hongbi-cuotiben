@@ -199,10 +199,57 @@ describe('VNextStudentMistakesPage', () => {
     expect(await screen.findByText('求等腰三角形顶角的大小。')).toBeVisible();
 
     fireEvent.change(screen.getByLabelText('选择季度'), { target: { value: 't-final' } });
-    expect(await screen.findByRole('alert')).toHaveTextContent('季度与当前选择不一致');
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度或来源与当前筛选不一致');
     expect(screen.queryByText('求等腰三角形顶角的大小。')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(await screen.findByText('期末正确季度题')).toBeVisible();
+  });
+
+  it('R3-P1-02：默认首屏季度错配、仅切来源错配、混合季度响应均物理清空 feed 且不泄题', async () => {
+    const initialMismatch = parseStudentMistakeFeed({
+      ...rawFeed(true),
+      term_id: 't-final', // mismatches current term t-fall
+      items: [{ ...rawFeed(true).items[0], term_id: 't-final' }],
+    });
+    const sourceMismatch = parseStudentMistakeFeed({
+      ...rawFeed(true),
+      term_id: 't-fall',
+      items: [{ ...rawFeed(true).items[0], term_id: 't-fall', sources: ['homework'] }],
+    });
+    const mixedTerms = parseStudentMistakeFeed({
+      ...rawFeed(true),
+      term_id: 't-fall',
+      items: [
+        { ...rawFeed(true).items[0], mistake_id: 'm-a', term_id: 't-fall', sources: ['exit_ticket'] },
+        { ...rawFeed(true).items[1], mistake_id: 'm-b', term_id: 't-final', sources: ['exit_ticket'] },
+      ],
+    });
+
+    const load = vi.fn()
+      .mockResolvedValueOnce(initialMismatch)
+      .mockResolvedValueOnce(sourceMismatch)
+      .mockResolvedValueOnce(mixedTerms);
+
+    const client: StudentMistakeClient = {
+      load,
+      updateMastery: vi.fn(async (id, state) => ({ mistake_id: id, mastery_state: state })),
+    };
+
+    const { container } = render(<VNextStudentMistakesPage client={client} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度或来源与当前筛选不一致');
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+    expect(screen.queryByRole('button', { name: '标记已掌握' })).toBeNull();
+
+    // Switch source only (no explicit term change) -> server returns homework for exit_ticket filter
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'exit_ticket' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度或来源与当前筛选不一致');
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+
+    // Retry returns mixed terms -> still rejected & zero leakage
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度或来源与当前筛选不一致');
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+    expect(client.updateMastery).not.toHaveBeenCalled();
   });
 });

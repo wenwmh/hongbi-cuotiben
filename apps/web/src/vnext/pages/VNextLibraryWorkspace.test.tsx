@@ -277,6 +277,47 @@ describe('VNextLibraryWorkspace', () => {
     expect(screen.getByText(/如图1与图2/)).toBeVisible();
   });
 
+  it('R3-P1-03：409 冲突刷新期间保持题目级锁（含关闭重开），且未变更原卡返回不被误判成功', async () => {
+    let resolveReload!: (s: LibrarySnapshot) => void;
+    const client = mockClient();
+    client.decideFigure = vi.fn()
+      // 1st call: returns unchanged card (same card_id + expected_version still in figure_cards)
+      .mockResolvedValueOnce({ ...baseQuestions[0], version: 2 })
+      // 2nd call: triggers 409 VersionConflict
+      .mockRejectedValueOnce(new VersionConflict());
+    client.load = vi.fn()
+      .mockResolvedValueOnce(snapshot)
+      .mockImplementationOnce(() => new Promise<LibrarySnapshot>(r => { resolveReload = r; }));
+
+    render(<MemoryRouter><VNextLibraryWorkspace client={client} /></MemoryRouter>);
+    await screen.findByText(/如图1与图2/);
+    fireEvent.click(screen.getByRole('button', { name: '审校待确认配图' }));
+
+    // 1. Unchanged card returned -> rejected, must NOT advance to "本轮核对完成"
+    fireEvent.click(screen.getByRole('button', { name: /^是/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('尚未确认保存');
+    expect(screen.queryByText('本轮核对完成')).toBeNull();
+    expect(screen.getByText('这张矢量几何图准确吗？')).toBeVisible();
+
+    // 2. 409 triggers delayed reload -> lock stays held across close + reopen
+    fireEvent.click(screen.getByRole('button', { name: /^是/ }));
+    await waitFor(() => expect(client.load).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('button', { name: '保存考点标签' })).toBeDisabled();
+    expect(screen.getByLabelText('增量修图指令')).toBeDisabled();
+
+    // Close and immediately reopen same question while 409 reload is still pending -> STILL locked!
+    fireEvent.click(screen.getByRole('button', { name: '关闭抽屉' }));
+    fireEvent.click(screen.getByRole('button', { name: '审校待确认配图' }));
+    expect(screen.getByRole('button', { name: '保存考点标签' })).toBeDisabled();
+    expect(client.updateTags).not.toHaveBeenCalled();
+
+    // Finish delayed reload -> lock releases cleanly
+    await act(async () => {
+      resolveReload({ ...snapshot, questions: [{ ...baseQuestions[0], version: 3 }, baseQuestions[1]] });
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '保存考点标签' })).not.toBeDisabled());
+  });
+
   it('版本覆盖防护：切题后旧修图迟到响应不覆盖，409 冲突自动刷新最新快照', async () => {
     let resolveSlowRedraw!: (q: LibraryQuestion) => void;
     const v3Question: LibraryQuestion = {

@@ -118,4 +118,60 @@ describe('vNext default API clients contract (/api/vnext/*)', () => {
       }],
     })).toThrow();
   });
+
+  it('R3-P2-01：严格校验 JSON media type（接受 application/json; charset=utf-8，拒绝 application/jsonp 与伪装 text/plain）', async () => {
+    const send = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('t-ok')) {
+        return jsonResponse({ class_name: '班', terms: [], class_mistakes: [], students: [] }, 200, 'application/json; charset=utf-8');
+      }
+      if (url.includes('t-jsonp')) {
+        return jsonResponse({ class_name: '班', terms: [], class_mistakes: [], students: [] }, 200, 'application/jsonp; charset=utf-8');
+      }
+      return jsonResponse({ class_name: '班', terms: [], class_mistakes: [], students: [] }, 200, 'text/plain; note="application/json"');
+    });
+
+    const hub = createClassMistakeClient(send as unknown as typeof fetch);
+    expect((await hub.loadHub({ termId: 't-ok' })).class_name).toBe('班');
+    await expect(hub.loadHub({ termId: 't-jsonp' })).rejects.toMatchObject({ status: 422 });
+    await expect(hub.loadHub({ termId: 't-plain' })).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('R3-P1-04：按小问独立 option_media_mode 校验出卷资格（顶层有图+小问纯文字放行，小问缺图拦截）', async () => {
+    const { isPaperEligible } = await import('./figureEligibility');
+    const validSvg = '<svg viewBox="0 0 40 40"><path d="M2 30 L20 4 L38 30 Z"/></svg>';
+    const fig = (key: string, partId?: string) => ({
+      scope: 'option' as const,
+      option_key: key,
+      part_id: partId ?? null,
+      panel_index: 1,
+      panel_label: '',
+      carrier: 'svg' as const,
+      figure_kind: 'geometry' as const,
+      svg_content: validSvg,
+    });
+
+    // Positive: top-level per_option_figures has valid figures + part p1 is text_only => eligible
+    expect(isPaperEligible({
+      option_media_mode: 'per_option_figures',
+      parts: [{ id: 'p1', stem: '第一小问', option_media_mode: 'text_only' }],
+      options: [
+        { key: 'A', text: '顶层A' },
+        { key: 'B', text: '顶层B' },
+        { part_id: 'p1', key: 'A', text: '小问纯文字A' },
+      ],
+      figures: [fig('A'), fig('B')],
+    })).toBe(true);
+
+    // Negative: part p2 is per_option_figures but missing option figure => ineligible
+    expect(isPaperEligible({
+      option_media_mode: 'text_only',
+      parts: [{ id: 'p2', stem: '第二小问', option_media_mode: 'per_option_figures' }],
+      options: [
+        { key: 'A', text: '顶层纯文字A' },
+        { part_id: 'p2', key: 'A', text: '小问缺图A' },
+      ],
+      figures: [],
+    })).toBe(false);
+  });
 });

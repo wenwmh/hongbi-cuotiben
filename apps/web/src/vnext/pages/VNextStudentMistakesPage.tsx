@@ -71,16 +71,20 @@ export function VNextStudentMistakesPage({
       if (safe.terms.length) setTerms(safe.terms);
       if (safe.student_name) setStudentName(safe.student_name);
 
-      // Explicit term selection must match response scope and every item.term_id.
-      if (targetTermId) {
-        const scopeMismatch =
-          (safe.term_id && safe.term_id !== targetTermId) ||
-          safe.items.some(item => item.term_id !== targetTermId);
-        if (scopeMismatch) {
-          setFeed(undefined);
-          setErrorMessage('返回的错题季度与当前选择不一致，请重试。');
-          return;
-        }
+      // Validate term & source scope on ALL load paths (initial, source-only, term switch, retry).
+      const defaultTerm = safe.terms.find(t => t.is_current)?.id || safe.terms[0]?.id || '';
+      const expectedTerm = targetTermId || defaultTerm || safe.term_id || '';
+      const termMismatch =
+        (Boolean(targetTermId) && Boolean(safe.term_id) && safe.term_id !== targetTermId) ||
+        (Boolean(expectedTerm) && Boolean(safe.term_id) && safe.term_id !== expectedTerm) ||
+        (Boolean(expectedTerm) && safe.items.some(item => item.term_id !== expectedTerm)) ||
+        (!expectedTerm && new Set(safe.items.map(item => item.term_id)).size > 1);
+      const sourceMismatch =
+        targetSource !== 'all' && safe.items.some(item => !item.sources.includes(targetSource));
+      if (termMismatch || sourceMismatch) {
+        setFeed(undefined);
+        setErrorMessage('返回的错题季度或来源与当前筛选不一致，请重试。');
+        return;
       }
 
       setFeed(safe);

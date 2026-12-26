@@ -30,8 +30,8 @@ export async function vnextFetchJson(
   signal?.throwIfAborted();
   if (res.status === 409) throw new VersionConflict();
   if (!res.ok) throw new RequestError(res.status);
-  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-  if (!contentType.includes('application/json')) {
+  const mediaType = (res.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
+  if (mediaType !== 'application/json') {
     throw new RequestError(422);
   }
   const data: unknown = await res.json();

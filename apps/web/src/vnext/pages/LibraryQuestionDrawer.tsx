@@ -16,6 +16,9 @@ interface Props {
   question: LibraryQuestion;
   taxonomy: TaxonomyNode[];
   client: LibraryClient;
+  locked: boolean;
+  acquireLock: (questionId: string) => boolean;
+  releaseLock: (questionId: string) => void;
   onUpdated: (next: LibraryQuestion) => boolean;
   onReload: () => Promise<void>;
   onClose: () => void;
@@ -25,6 +28,9 @@ export function LibraryQuestionDrawer({
   question,
   taxonomy,
   client,
+  locked,
+  acquireLock,
+  releaseLock,
   onUpdated,
   onReload,
   onClose,
@@ -40,22 +46,24 @@ export function LibraryQuestionDrawer({
   const [secondaryIds, setSecondaryIds] = useState<string[]>(initialSecondary);
   const [targetKey, setTargetKey] = useState(targets[0]?.key ?? '');
   const [instruction, setInstruction] = useState('');
-  const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
 
   const mountedRef = useRef(true);
-  const opLockRef = useRef(false);
   const mutationSeqRef = useRef(0);
+  const pendingConflictRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      opLockRef.current = false;
       mutationSeqRef.current += 1;
+      if (pendingConflictRef.current) {
+        pendingConflictRef.current = false;
+        releaseLock(question.id);
+      }
     };
-  }, []);
+  }, [question.id, releaseLock]);
 
   const reviewCards = useMemo(() => toFigureReviewCards(question), [question]);
   const selectedTarget = targets.find(t => t.key === targetKey) ?? targets[0];
@@ -76,12 +84,10 @@ export function LibraryQuestionDrawer({
   }
 
   async function saveTags() {
-    if (opLockRef.current) return;
-    opLockRef.current = true;
-    const seq = ++mutationSeqRef.current;
     const targetId = question.id;
+    if (!acquireLock(targetId)) return;
+    const seq = ++mutationSeqRef.current;
     const baseVersion = question.version;
-    setBusy(true);
     setError('');
     setFeedback('');
     try {
@@ -99,20 +105,16 @@ export function LibraryQuestionDrawer({
       if (err instanceof VersionConflict) await handleConflict(seq);
       else setError('保存标签失败，请重试。');
     } finally {
-      if (mountedRef.current && seq === mutationSeqRef.current) {
-        opLockRef.current = false;
-        setBusy(false);
-      }
+      releaseLock(targetId);
     }
   }
 
   async function handleDecide(input: Decision<FigureChoice>) {
-    if (opLockRef.current) throw new Error('operation_in_progress');
-    opLockRef.current = true;
-    const seq = ++mutationSeqRef.current;
     const targetId = question.id;
+    if (!acquireLock(targetId)) throw new Error('operation_in_progress');
+    const seq = ++mutationSeqRef.current;
     const baseVersion = question.version;
-    setBusy(true);
+    let handoffToConflict = false;
     setError('');
     setFeedback('');
     try {
@@ -120,27 +122,42 @@ export function LibraryQuestionDrawer({
       if (!mountedRef.current || seq !== mutationSeqRef.current) {
         throw new Error('stale_decision_context');
       }
-      if (next.id !== targetId || next.version < baseVersion || !onUpdated(next)) {
-        throw new Error('stale_decision_version');
+      const unchangedCard = next.figure_cards.some(
+        c => c.card_id === input.card_id && c.expected_version === input.expected_version,
+      );
+      if (next.id !== targetId || next.version < baseVersion || unchangedCard || !onUpdated(next)) {
+        throw new Error('decision_not_applied');
       }
       setFeedback('配图审校已更新');
-    } finally {
-      if (mountedRef.current && seq === mutationSeqRef.current) {
-        opLockRef.current = false;
-        setBusy(false);
+    } catch (err) {
+      if (err instanceof VersionConflict && mountedRef.current) {
+        // Keep the question lock held across DecisionCardDeck's onConflict reload.
+        handoffToConflict = true;
+        pendingConflictRef.current = true;
       }
+      throw err;
+    } finally {
+      if (!handoffToConflict) releaseLock(targetId);
+    }
+  }
+
+  async function handleConflictReload() {
+    const targetId = question.id;
+    pendingConflictRef.current = false;
+    try {
+      await onReload();
+    } finally {
+      releaseLock(targetId);
     }
   }
 
   async function handleRedraw(event: React.FormEvent) {
     event.preventDefault();
     const text = instruction.trim();
-    if (!text || !selectedTarget || opLockRef.current) return;
-    opLockRef.current = true;
-    const seq = ++mutationSeqRef.current;
     const targetId = question.id;
+    if (!text || !selectedTarget || !acquireLock(targetId)) return;
+    const seq = ++mutationSeqRef.current;
     const baseVersion = question.version;
-    setBusy(true);
     setError('');
     setFeedback('');
     try {
@@ -164,10 +181,7 @@ export function LibraryQuestionDrawer({
       if (err instanceof VersionConflict) await handleConflict(seq);
       else setError('发起增量重绘失败，请重试。');
     } finally {
-      if (mountedRef.current && seq === mutationSeqRef.current) {
-        opLockRef.current = false;
-        setBusy(false);
-      }
+      releaseLock(targetId);
     }
   }
 
@@ -191,7 +205,7 @@ export function LibraryQuestionDrawer({
             <select
               className="vn-select"
               aria-label="主考点"
-              disabled={busy}
+              disabled={locked}
               value={primaryId}
               onChange={e => setPrimaryId(e.target.value)}
             >
@@ -204,7 +218,7 @@ export function LibraryQuestionDrawer({
               <label key={n.id} className="vn-check-label">
                 <input
                   type="checkbox"
-                  disabled={busy}
+                  disabled={locked}
                   checked={secondaryIds.includes(n.id)}
                   onChange={() => toggleSecondary(n.id)}
                 />
@@ -213,7 +227,7 @@ export function LibraryQuestionDrawer({
             ))}
           </div>
           <div>
-            <button type="button" className="vn-primary vn-btn" disabled={busy} onClick={() => void saveTags()}>
+            <button type="button" className="vn-primary vn-btn" disabled={locked} onClick={() => void saveTags()}>
               保存考点标签
             </button>
           </div>
@@ -226,8 +240,8 @@ export function LibraryQuestionDrawer({
               cards={reviewCards}
               loadPage={client.loadEvidence}
               onDecide={handleDecide}
-              onConflict={onReload}
-              disabled={busy}
+              onConflict={handleConflictReload}
+              disabled={locked}
             />
           </section>
         )}
@@ -241,7 +255,7 @@ export function LibraryQuestionDrawer({
               <select
                 className="vn-select"
                 aria-label="选择修图面板"
-                disabled={busy}
+                disabled={locked}
                 value={selectedTarget?.key ?? ''}
                 onChange={e => setTargetKey(e.target.value)}
               >
@@ -253,12 +267,12 @@ export function LibraryQuestionDrawer({
                 type="text"
                 className="vn-input"
                 aria-label="增量修图指令"
-                disabled={busy}
+                disabled={locked}
                 placeholder="输入一句话说明修改点，如：把角 B 标为 60°"
                 value={instruction}
                 onChange={e => setInstruction(e.target.value)}
               />
-              <button type="submit" className="vn-btn" disabled={busy || !instruction.trim()}>
+              <button type="submit" className="vn-btn" disabled={locked || !instruction.trim()}>
                 发起增量重绘
               </button>
             </form>

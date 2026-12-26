@@ -250,12 +250,17 @@ describe('VNextClassMistakeHub', () => {
   });
 
   it('R2-P1-03：季度切换失败与来源切换失败立即清空旧班级数据，失败后重试可恢复', async () => {
+    const midRetryHub: ClassMistakeHubData = {
+      ...hubData,
+      term_id: 't-mid',
+      class_mistakes: [{ ...hubData.class_mistakes[0], term_id: 't-mid' }],
+    };
     const client = mockClient();
     client.loadHub = vi.fn()
       .mockResolvedValueOnce(hubData)
       .mockRejectedValueOnce(new Error('term fail'))
       .mockRejectedValueOnce(new Error('source fail'))
-      .mockResolvedValueOnce(hubData);
+      .mockResolvedValueOnce(midRetryHub);
 
     render(<MemoryRouter><VNextClassMistakeHub client={client} /></MemoryRouter>);
     await screen.findByText(/14 人/);
@@ -300,5 +305,45 @@ describe('VNextClassMistakeHub', () => {
     fireEvent.click(screen.getByRole('button', { name: '按学生穿透' }));
     expect(await screen.findByText('含待确认数理图，暂不可出卷')).toBeVisible();
     expect(screen.getByRole('button', { name: '生成个人二刷卷' })).toBeDisabled();
+  });
+
+  it('R3-P1-01：HTTP 200 返回错误季度、错误来源或混合季度条目时清空候选且组卷 POST 次数为 0', async () => {
+    const wrongTermHub: ClassMistakeHubData = {
+      ...hubData,
+      term_id: 't-mid', // mismatches current t-fall
+      class_mistakes: [{ ...hubData.class_mistakes[0], term_id: 't-mid' }],
+    };
+    const mixedTermHub: ClassMistakeHubData = {
+      ...hubData,
+      class_mistakes: [
+        hubData.class_mistakes[0],
+        { ...hubData.class_mistakes[0], question_id: 'q-mixed', term_id: 't-mid' },
+      ],
+    };
+    const wrongSourceHub: ClassMistakeHubData = {
+      ...hubData,
+      class_mistakes: [{ ...hubData.class_mistakes[0], sources: ['homework'] }],
+    };
+
+    const client = mockClient();
+    client.loadHub = vi.fn()
+      .mockResolvedValueOnce(wrongTermHub)
+      .mockResolvedValueOnce(mixedTermHub)
+      .mockResolvedValueOnce(wrongSourceHub);
+
+    render(<MemoryRouter><VNextClassMistakeHub client={client} /></MemoryRouter>);
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法加载班级错题');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByRole('button', { name: '一键组讲评卷' })).toBeDisabled();
+
+    // Retry returns mixed terms -> still rejected
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法加载班级错题');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+
+    // Switch source to exit_ticket, server returns homework-only item -> rejected
+    fireEvent.click(screen.getByRole('button', { name: '出门考' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法加载班级错题');
+    expect(client.assembleReviewPaper).not.toHaveBeenCalled();
   });
 });

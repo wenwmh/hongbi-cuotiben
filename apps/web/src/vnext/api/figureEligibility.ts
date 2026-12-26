@@ -32,12 +32,26 @@ export function paperEligibilityReason(item: EligibilitySubject): string | null 
     if (!figureSource(fig)) return '含无效或未确认配图，暂不可出卷';
   }
 
-  if (item.option_media_mode === 'per_option_figures' && item.options.length > 0) {
+  if (item.options.length > 0) {
+    const partMap = new Map(item.parts.map(p => [p.id, p]));
+    const groups = new Map<string | null, Option[]>();
     for (const opt of item.options) {
-      const hasFig = item.figures.some(
-        f => f.scope === 'option' && f.option_key === opt.key && (f.part_id ?? null) === (opt.part_id ?? null),
-      );
-      if (!hasFig) return '选项配图不完整，暂不可出卷';
+      const key = opt.part_id ?? null;
+      const bucket = groups.get(key);
+      if (bucket) bucket.push(opt);
+      else groups.set(key, [opt]);
+    }
+    for (const [partId, opts] of groups) {
+      const partObj = partId ? partMap.get(partId) : undefined;
+      if (partId && !partObj) return '选项归属小问不存在，暂不可出卷';
+      const mode = partObj ? partObj.option_media_mode : item.option_media_mode;
+      if (mode !== 'per_option_figures') continue;
+      for (const opt of opts) {
+        const hasFig = item.figures.some(
+          f => f.scope === 'option' && f.option_key === opt.key && (f.part_id ?? null) === partId,
+        );
+        if (!hasFig) return '选项配图不完整，暂不可出卷';
+      }
     }
   }
   return null;
