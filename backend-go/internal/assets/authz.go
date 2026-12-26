@@ -14,6 +14,9 @@ import (
 // access control on storage asset keys, preventing cross-tenant access and withdrawn-batch leaks.
 func (s *Service) AuthorizeRead(ctx context.Context, actor Actor, key string) error {
 	if err := storage.ValidateKey(key); err != nil {
+		if strings.HasPrefix(key, "assignments/") {
+			return ErrForbidden("没有权限")
+		}
 		return ErrBadRequest("无效的资源路径")
 	}
 	if actor.Role == "admin" {
@@ -42,7 +45,7 @@ func (s *Service) AuthorizeRead(ctx context.Context, actor Actor, key string) er
 		return s.authorizeSubmissionAsset(ctx, actor, parts[1], key)
 
 	case "assignments":
-		return s.authorizeAssignmentAsset(ctx, actor, parts[1])
+		return s.authorizeAssignmentAsset(ctx, actor, parts)
 
 	case "mistakes":
 		return s.authorizeMistakeAsset(ctx, actor, parts[1], key)
@@ -196,8 +199,11 @@ func (s *Service) authorizeSubmissionAsset(ctx context.Context, actor Actor, sub
 	return nil
 }
 
-func (s *Service) authorizeAssignmentAsset(ctx context.Context, actor Actor, assignmentID string) error {
-	row, err := s.q.GetAssignmentAuthByID(ctx, assignmentID)
+func (s *Service) authorizeAssignmentAsset(ctx context.Context, actor Actor, parts []string) error {
+	if len(parts) < 2 {
+		return ErrForbidden("没有权限")
+	}
+	row, err := s.q.GetAssignmentAuthByID(ctx, parts[1])
 	if err != nil {
 		if db.IsNotFound(err) {
 			return ErrNotFound("记录不存在")
@@ -220,7 +226,13 @@ func (s *Service) authorizeAssignmentAsset(ctx context.Context, actor Actor, ass
 	if !enrolled {
 		return ErrForbidden("没有权限")
 	}
-	return nil
+	if len(parts) >= 3 && parts[2] == "attachments" {
+		return nil
+	}
+	if len(parts) >= 4 && parts[2] == "students" && parts[3] == actor.ID {
+		return nil
+	}
+	return ErrForbidden("没有权限")
 }
 
 func (s *Service) authorizeMistakeAsset(ctx context.Context, actor Actor, mistakeID, key string) error {
