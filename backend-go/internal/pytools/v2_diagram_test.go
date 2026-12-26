@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -88,7 +89,7 @@ func TestRenderDiagramCode_SuccessAndDigestVerification(t *testing.T) {
 		t.Fatalf("PNGBytes mismatch: err=%v", err)
 	}
 
-	// File output mode requires tenant_id + job_id
+	// File output mode requires tenant_id + job_id and validates exact scoped path
 	if _, err := client.RenderDiagramCode(context.Background(), DiagramRenderCodeRequest{
 		Code: "c = Canvas()", OutputRelKey: "q1.png",
 	}); err == nil {
@@ -97,8 +98,15 @@ func TestRenderDiagramCode_SuccessAndDigestVerification(t *testing.T) {
 	fileResp, err := client.RenderDiagramCode(context.Background(), DiagramRenderCodeRequest{
 		Code: "c = Canvas()", TenantID: "t1", JobID: "j1", OutputRelKey: "q1.png",
 	})
-	if err != nil || fileResp.PNGBase64 != "" || fileResp.OutputRelKey == "" {
+	if err != nil || fileResp.PNGBase64 != "" || fileResp.OutputRelKey != "tenants/t1/jobs/j1/q1.png" {
 		t.Fatalf("file mode failed: err=%v resp=%+v", err, fileResp)
+	}
+
+	// FastAPI array detail parsing (R2-P1-04)
+	arrErr := parseStructuredAPIError("/v2/diagram/render-code", http.StatusUnprocessableEntity,
+		strings.NewReader(`{"detail":[{"type":"missing","loc":["body","code"],"msg":"Field required"}]}`))
+	if arrErr.Detail != "Field required" {
+		t.Fatalf("expected parsed array detail, got %q", arrErr.Detail)
 	}
 
 	// Forged SHA-256 rejected by Go client

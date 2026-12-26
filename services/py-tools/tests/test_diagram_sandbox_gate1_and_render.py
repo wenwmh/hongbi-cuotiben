@@ -161,35 +161,42 @@ diagram = c
 
 
 def test_p1_03_gate1_zero_false_greens() -> None:
-    """P1-03: Blank Canvas, substring label fake-pass, out-of-viewBox, path collision, nested LaTeX."""
+    """R2-P0-01 & R2-P1-01: bounded Gate 1 diagnostics, invisible/degenerate geom, relative paths, panels, collisions."""
     # 1. Blank Canvas has only background rect -> empty_geometry blocking error
     blank_svg = hb_draw.Canvas().to_svg()
     g_blank = svg_sanitize.run_gate1_checks(blank_svg)
-    assert g_blank["visible_geometry_count"] == 0
-    assert g_blank["passed"] is False
+    assert g_blank["visible_geometry_count"] == 0 and g_blank["passed"] is False
     assert "empty_geometry" in g_blank["blocking_errors"]
 
-    # 2. Label 'AB' must NOT satisfy expected_labels=['A', 'B']
-    svg_ab = (
+    # 2. Invisible opacity=0 circle & zero-radius circle rejected as empty_geometry
+    for bad_geom in (
+        '<circle cx="50" cy="50" r="20" opacity="0" fill="#111827"/>',
+        '<circle cx="50" cy="50" r="0" fill="#111827"/>',
+    ):
+        g = svg_sanitize.run_gate1_checks(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">{bad_geom}</svg>')
+        assert g["passed"] is False and "empty_geometry" in g["blocking_errors"]
+
+    # 3. Relative path completely out of viewBox -> out_of_viewbox blocking error
+    svg_rel_oob = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 200 200 l 50 0" stroke="#111827"/></svg>'
+    g_oob = svg_sanitize.run_gate1_checks(svg_rel_oob)
+    assert g_oob["passed"] is False and "out_of_viewbox" in g_oob["blocking_errors"]
+
+    # 4. Label 'AB' must NOT satisfy ['A', 'B']; panel '图10' must NOT satisfy ['图1']
+    svg_lbl = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 150">'
         '<line x1="10" y1="10" x2="180" y2="10" stroke="#111827"/>'
         '<text x="50" y="60" font-size="14">AB</text>'
+        '<text x="100" y="120" font-size="14">图10</text>'
         "</svg>"
     )
-    g_ab = svg_sanitize.run_gate1_checks(svg_ab, expected_labels=["A", "B"])
-    assert g_ab["missing_labels"] == ["A", "B"]
-    assert g_ab["passed"] is False
+    g_lbl = svg_sanitize.run_gate1_checks(svg_lbl, expected_labels=["A", "B"], expected_panels=["图1"])
+    assert g_lbl["missing_labels"] == ["A", "B"] and g_lbl["missing_panels"] == ["图1"] and g_lbl["passed"] is False
 
-    # 3. Geometry outside viewBox -> out_of_viewbox blocking error
-    svg_oob = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
-        '<line x1="120" y1="10" x2="180" y2="10" stroke="#111827"/>'
-        "</svg>"
-    )
-    g_oob = svg_sanitize.run_gate1_checks(svg_oob)
-    assert "out_of_viewbox" in g_oob["blocking_errors"]
+    # 5. Spaced bare LaTeX 'x ^ 2' rejected
+    with pytest.raises(svg_sanitize.SVGSanitizeError):
+        svg_sanitize.run_gate1_checks('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><line x1="10" y1="10" x2="90" y2="10" stroke="#111827"/><text x="50" y="50">x ^ 2</text></svg>')
 
-    # 4. Horizontal <path> crossing text triggers collision warning
+    # 6. Horizontal <path> crossing text -> blocking collision (passed=False!)
     svg_path_col = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 150">'
         '<path d="M 10 80 L 190 80" fill="none" stroke="#111827"/>'
@@ -197,9 +204,41 @@ def test_p1_03_gate1_zero_false_greens() -> None:
         "</svg>"
     )
     g_col = svg_sanitize.run_gate1_checks(svg_path_col)
-    assert "text_segment_collision:P" in g_col["warnings"]
+    assert g_col["passed"] is False and "text_segment_collision:P" in g_col["blocking_errors"]
 
-    # 5. Nested unsupported LaTeX fails explicitly instead of silently stripping backslash
+    # 7. R2-P0-01: Many overlapping texts capped cleanly at 16 details (no quadratic blowup)
+    overlap_texts = "".join(f'<text x="50" y="50" font-size="14">T{i}</text>' for i in range(15))
+    g_cap = svg_sanitize.run_gate1_checks(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 150"><line x1="10" y1="10" x2="90" y2="10" stroke="#111827"/>{overlap_texts}</svg>')
+    assert g_cap["passed"] is False and g_cap["collision_count"] == 105
+    assert len(g_cap["text_collisions"]) <= 17 and any(c.startswith("collisions_truncated:") for c in g_cap["text_collisions"])
+
+    # 8. R2-P1-01: Round-1 original dual-parabola colliding code fails Gate 1 (passed=False)
+    client = TestClient(app)
+    r1_orig_p2 = """
+mp = MultiPanel(cols=2, rows=1, panel_width=290, panel_height=240, gap=18)
+p2 = mp.add_panel(title="图2", xmin=-3.2, xmax=4.8, ymin=-2.0, ymax=4.4, equal_aspect=False)
+p2.axes(x_label="x", y_label="y", origin_label="O")
+p2.point(1.0, 3.2, "M", pos="N")
+p2.math_text(2.8, 3.5, "y = ax^2 + bx + c", size=12)
+diagram = mp
+"""
+    r_orig = client.post("/v2/diagram/render-code", json={"code": r1_orig_p2, "render_png": False})
+    assert r_orig.status_code == 200 and r_orig.json()["gate1"]["passed"] is False
+
+    # 9. R2-P1-01 & R2-P1-04: PDF route enforces expected_labels/expected_sha256, non-numeric viewBox -> 422, missing code -> structured 422
+    svg_circle = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" stroke="#111827" fill="none"/></svg>'
+    r_pdf_lbl = client.post("/v2/pdf/render-svg", json={"svg": svg_circle, "expected_labels": ["A"]})
+    assert r_pdf_lbl.status_code == 422 and r_pdf_lbl.json()["error_code"] == "GATE1_FAILED"
+    r_pdf_sha = client.post("/v2/pdf/render-svg", json={"svg": svg_circle, "expected_sha256": "0" * 64})
+    assert r_pdf_sha.status_code == 422 and r_pdf_sha.json()["error_code"] == "SVG_DIGEST_MISMATCH"
+    r_bad_vb = client.post("/v2/pdf/render-svg", json={"svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="a b c d"><line x1="1" y1="1" x2="9" y2="9"/></svg>'})
+    assert r_bad_vb.status_code == 422 and r_bad_vb.json()["error_code"] == "SVG_SANITIZE_ERROR"
+    r_val = client.post("/v2/diagram/render-code", json={})
+    assert r_val.status_code == 422 and r_val.json()["error_code"] == "VALIDATION_ERROR" and isinstance(r_val.json()["detail"], str)
+    r_idx = client.post("/v2/diagram/render-code", json={"code": "a = [1]\nx = a[5]\nc = Canvas()"})
+    assert r_idx.status_code == 422 and r_idx.json()["error_code"] == "SANDBOX_EXEC_ERROR"
+
+    # 10. Nested unsupported LaTeX fails explicitly
     c = hb_draw.Canvas()
     with pytest.raises(ValueError, match="Unsupported or nested LaTeX"):
         c.math_text(0, 0, r"\frac{1}{\sqrt{2}}")
@@ -288,13 +327,17 @@ def test_five_geometry_problems_end_to_end_and_vector_pdf(prob: dict[str, object
     pdf_bytes = base64.b64decode(pdf_data["pdf_b64"])
     assert pdf_bytes.startswith(b"%PDF-") and pdf_data["pdf_bytes"] == len(pdf_bytes)
 
-    # P2-03: Parse PDF in memory and verify single page, valid rect, vector drawings
+    # R2-P2-03: Parse PDF in memory and verify single page, valid rect, non-background vector drawings
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
         assert len(doc) == 1
         page = doc[0]
         assert page.rect.width > 50 and page.rect.height > 50
-        assert len(page.get_drawings()) > 0
+        non_bg = [
+            d for d in page.get_drawings()
+            if not (abs(d["rect"].width - page.rect.width) < 2 and abs(d["rect"].height - page.rect.height) < 2)
+        ]
+        assert len(non_bg) >= 3, f"Expected >=3 non-background vector drawings, got {len(non_bg)}"
     finally:
         doc.close()
 

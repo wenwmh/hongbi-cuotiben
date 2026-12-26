@@ -115,18 +115,18 @@ def write_scoped_output_no_overwrite(
             dir_fd=cur_fd,
         )
         try:
-            view = memoryview(data)
-            written = 0
-            while written < len(view):
-                n = os.write(tmp_fd, view[written:])
-                if n <= 0:
-                    raise OSError("short write to temp output")
-                written += n
-            os.fsync(tmp_fd)
-        finally:
-            os.close(tmp_fd)
+            try:
+                view = memoryview(data)
+                written = 0
+                while written < len(view):
+                    n = os.write(tmp_fd, view[written:])
+                    if n <= 0:
+                        raise OSError("short write to temp output")
+                    written += n
+                os.fsync(tmp_fd)
+            finally:
+                os.close(tmp_fd)
 
-        try:
             # os.link fails with EEXIST if filename already exists (never overwrites!)
             os.link(tmp_name, filename, src_dir_fd=cur_fd, dst_dir_fd=cur_fd)
         except FileExistsError as exc:

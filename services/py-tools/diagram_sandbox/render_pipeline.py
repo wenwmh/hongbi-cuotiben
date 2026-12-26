@@ -1,10 +1,9 @@
-"""Lock-free SVG -> PNG (resvg-py) and SVG -> Vector PDF (Typst) pipeline.
+"""Lock-free SVG -> PNG (resvg-py), SVG -> Vector PDF (Typst), and isolated Gate 1 pipeline.
 
 - Enforces SVG pixel budget (`width * height * zoom^2 <= 16 MP`) before native render.
-- Executes native resvg/Typst inside an isolated, wall-clock-bounded subprocess
-  (`render_worker.py` via `proc_runner.py`).
-- Verifies deterministic dual-font bundle (`NotoSansCJKSC-Subset.otf` +
-  `STIXTwoMath-Regular.otf`) against `manifest.json` SHA-256 and internal family names.
+- Executes Gate 1 verification and native resvg/Typst inside an isolated,
+  wall-clock- and memory-bounded subprocess (`render_worker.py` via `proc_runner.py`).
+- Requires deterministic font bundle `manifest.json` and verifies SHA-256 + families.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from typing import Any
 import xml.etree.ElementTree as ET
 
 from diagram_sandbox.proc_runner import run_bounded_subprocess
-from diagram_sandbox.svg_sanitize import check_render_pixel_budget
+from diagram_sandbox.svg_sanitize import SVGSanitizeError, check_render_pixel_budget
 
 _PKG_FONTS_DIR = Path(__file__).resolve().parent / "fonts"
 MAX_RENDER_STDOUT_BYTES = 6 * 1024 * 1024
@@ -56,7 +55,7 @@ def _png_dimensions(png_bytes: bytes) -> tuple[int, int]:
     return 0, 0
 
 
-def _invoke_render_worker(payload: dict[str, Any], *, timeout: float) -> bytes:
+def _invoke_worker_json(payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
     worker_path = str(Path(__file__).resolve().parent / "render_worker.py")
     raw_in = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     env = {
@@ -79,14 +78,42 @@ def _invoke_render_worker(payload: dict[str, Any], *, timeout: float) -> bytes:
     if not raw_out:
         err = res.stderr.decode("utf-8", errors="replace")[:300]
         raise NativeRenderError("RENDER_INTERNAL_ERROR", f"Render worker exited {res.returncode}: {err}", 500)
-    parsed = json.loads(raw_out)
+    parsed: dict[str, Any] = json.loads(raw_out)
     if not parsed.get("ok"):
-        raise NativeRenderError(
-            "RENDER_INTERNAL_ERROR",
-            f"{parsed.get('error_type', 'Error')}: {parsed.get('error', 'native render failed')}",
-            500,
-        )
-    return base64.b64decode(parsed["data_b64"])
+        err_type = str(parsed.get("error_type") or "Error")
+        err_msg = str(parsed.get("error") or "native render failed")
+        if err_type == "SVGSanitizeError":
+            raise SVGSanitizeError(err_msg)
+        if err_type == "WorkerIsolationError":
+            raise NativeRenderError("SANDBOX_ISOLATION_UNAVAILABLE", err_msg, 503)
+        raise NativeRenderError("RENDER_INTERNAL_ERROR", f"{err_type}: {err_msg}", 500)
+    return parsed
+
+
+def verify_svg_and_gate1_isolated(
+    svg_str: str,
+    *,
+    zoom: float = 1.0,
+    extra_text: str = "",
+    expected_labels: list[str] | None = None,
+    expected_panels: list[str] | None = None,
+    fonts_dir: str | None = None,
+    timeout: float = DEFAULT_RENDER_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    """Run SVG sanitization + bounded Gate 1 + glyph check in an isolated worker."""
+    fdir = resolve_fonts_dir(fonts_dir)
+    return _invoke_worker_json(
+        {
+            "op": "gate1",
+            "svg": svg_str,
+            "zoom": float(zoom),
+            "extra_text": extra_text,
+            "expected_labels": expected_labels or [],
+            "expected_panels": expected_panels or [],
+            "fonts_dir": fdir,
+        },
+        timeout=timeout,
+    )
 
 
 def rasterize_svg_resvg(
@@ -100,10 +127,11 @@ def rasterize_svg_resvg(
     check_render_pixel_budget(svg_str, zoom)
     fdir = resolve_fonts_dir(fonts_dir)
     t0 = time.perf_counter()
-    png_bytes = _invoke_render_worker(
+    parsed = _invoke_worker_json(
         {"op": "resvg", "svg": svg_str, "fonts_dir": fdir, "zoom": float(zoom)},
         timeout=timeout,
     )
+    png_bytes = base64.b64decode(parsed["data_b64"])
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     width, height = _png_dimensions(png_bytes)
     return png_bytes, width, height, elapsed_ms
@@ -120,54 +148,48 @@ def compile_svg_to_vector_pdf_typst(
     check_render_pixel_budget(svg_str, 1.0)
     fdir = resolve_fonts_dir(fonts_dir)
     t0 = time.perf_counter()
-    pdf_bytes = _invoke_render_worker(
+    parsed = _invoke_worker_json(
         {"op": "typst", "svg": svg_str, "title": title, "fonts_dir": fdir},
         timeout=timeout,
     )
+    pdf_bytes = base64.b64decode(parsed["data_b64"])
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     return pdf_bytes, elapsed_ms
 
 
 @lru_cache(maxsize=8)
 def verify_and_load_font_coverage(fonts_dir: str) -> tuple[frozenset[int], tuple[str, ...]]:
-    """Verify bundled fonts against manifest.json (if present) and return covered codepoints."""
+    """Require manifest.json, verify bundled fonts SHA-256 + families, and return codepoints."""
     from fontTools.ttLib import TTFont
 
     fdir = Path(fonts_dir)
     manifest_path = fdir / "manifest.json"
-    expected: dict[str, dict[str, str]] = {}
-    if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for entry in manifest.get("fonts", []):
-            expected[entry["filename"]] = entry
+    if not manifest_path.is_file():
+        raise RuntimeError(f"Bundled font manifest missing: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected: dict[str, dict[str, str]] = {entry["filename"]: entry for entry in manifest.get("fonts", [])}
+    if not expected:
+        raise RuntimeError(f"Bundled font manifest is empty: {manifest_path}")
 
     covered: set[int] = set()
     loaded_fonts: list[str] = []
-    if fdir.is_dir():
-        for fp in sorted(fdir.iterdir()):
-            if fp.suffix.lower() not in (".otf", ".ttf"):
-                continue
-            if fp.name in expected:
-                actual_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
-                if actual_sha != expected[fp.name]["sha256"]:
-                    raise RuntimeError(f"Font SHA-256 mismatch for {fp.name}")
-            font = TTFont(str(fp))
-            try:
-                if fp.name in expected:
-                    family = font["name"].getDebugName(1) or ""
-                    if family != expected[fp.name]["family"]:
-                        raise RuntimeError(
-                            f"Font family mismatch for {fp.name}: got {family!r}, want {expected[fp.name]['family']!r}"
-                        )
-                cmap = font.getBestCmap() or {}
-                covered.update(cmap.keys())
-                loaded_fonts.append(fp.name)
-            finally:
-                font.close()
-
-    for fname in expected:
-        if fname not in loaded_fonts:
+    for fname, meta in sorted(expected.items()):
+        fp = fdir / fname
+        if not fp.is_file():
             raise RuntimeError(f"Required bundled font missing from {fonts_dir}: {fname}")
+        actual_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
+        if actual_sha != meta["sha256"]:
+            raise RuntimeError(f"Font SHA-256 mismatch for {fname}")
+        font = TTFont(str(fp))
+        try:
+            family = font["name"].getDebugName(1) or ""
+            if family != meta["family"]:
+                raise RuntimeError(f"Font family mismatch for {fname}: got {family!r}, want {meta['family']!r}")
+            cmap = font.getBestCmap() or {}
+            covered.update(cmap.keys())
+            loaded_fonts.append(fname)
+        finally:
+            font.close()
 
     return frozenset(covered), tuple(loaded_fonts)
 

@@ -35,6 +35,7 @@ import numpy as np
 import pymupdf as pdf
 
 from compute_fs import create_compute_fs_router
+from diagram_sandbox.heavy_quota import GlobalHeavyQuotaMiddleware
 from diagram_sandbox.routes import create_diagram_sandbox_router
 from diagram import (
     DegenerateGeometryError,
@@ -90,10 +91,11 @@ async def handle_validation_error(request: Request, exc: RequestValidationError)
     # 对其他路由亦防御孤立 UTF-16 代理项触发 Starlette 序列化 UnicodeEncodeError 500
     if request.url.path.startswith('/math/'):
         return JSONResponse({'detail': 'invalid mathematical input'}, status_code=422)
-    try:
-        return await request_validation_exception_handler(request, exc)
-    except UnicodeError:
-        return JSONResponse({'detail': 'invalid request payload'}, status_code=422)
+    if request.url.path in ('/v2/diagram/render-code', '/v2/pdf/render-svg'):
+        errs = exc.errors()
+        return JSONResponse({'detail': str(errs[0].get('msg', 'invalid request payload')) if errs else 'invalid request payload', 'error_code': 'VALIDATION_ERROR'}, status_code=422)
+    try: return await request_validation_exception_handler(request, exc)
+    except UnicodeError: return JSONResponse({'detail': 'invalid request payload'}, status_code=422)
 
 
 class MathInput(BaseModel):
@@ -236,6 +238,7 @@ class MathBodyBudget:
             self.admitted -= 1
 
 
+app.add_middleware(GlobalHeavyQuotaMiddleware)
 app.add_middleware(MathBodyBudget)
 
 
@@ -496,20 +499,16 @@ class DiagramAndImageBodyBudget:
         self._ensure_loop_slots()
         headers = dict(scope['headers'])
         length = headers.get(b'content-length')
-        if is_diagram:
-            limit, label = DIAGRAM_BODY_BYTES, 'Diagram'
-        elif is_sandbox:
-            limit, label = (96_000 if path == '/v2/diagram/render-code' else 160_000), 'Sandbox'
-        elif is_embed:
-            limit, label = EMBED_BODY_BYTES, 'Embed'
-        elif is_v2_image:
-            limit, label = V2_IMAGE_BODY_BYTES, 'Image'
-        else:
-            limit, label = IMAGE_BODY_BYTES, 'Image'
+        if is_diagram: limit, label = DIAGRAM_BODY_BYTES, 'Diagram'
+        elif is_sandbox: limit, label = (96_000 if path == '/v2/diagram/render-code' else 160_000), 'Sandbox'
+        elif is_embed: limit, label = EMBED_BODY_BYTES, 'Embed'
+        elif is_v2_image: limit, label = V2_IMAGE_BODY_BYTES, 'Image'
+        else: limit, label = IMAGE_BODY_BYTES, 'Image'
 
         async def reject(code, message):
             hdrs = {'Connection': 'close'} if code in (408, 413) else None
-            await JSONResponse({'detail': message}, code, headers=hdrs)(scope, receive, send)
+            err_code = 'REQUEST_TOO_LARGE' if code == 413 else ('SANDBOX_BUSY' if code == 503 else 'REQUEST_ERROR')
+            await JSONResponse({'detail': message, 'error_code': err_code} if is_sandbox else {'detail': message}, code, headers=hdrs)(scope, receive, send)
 
         if length is not None and (not length.isdigit() or int(length) > limit):
             return await reject(413, f'{label} request exceeds byte budget')

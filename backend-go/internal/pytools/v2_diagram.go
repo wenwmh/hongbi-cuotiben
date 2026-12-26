@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 )
 
 const (
@@ -17,6 +19,7 @@ const (
 	MaxDiagramOutputRelKeyLen          = 256
 	MaxDiagramLabels                   = 32
 	MaxDiagramPanels                   = 12
+	MaxDiagramPolicyVersionLen         = 32
 	MinDiagramZoom                     = 1.0
 	MaxDiagramZoom                     = 4.0
 	DefaultDiagramZoom                 = 2.0
@@ -25,6 +28,10 @@ const (
 	DefaultDiagramTimeout              = 4.0
 	ErrCodeSandboxSecurity             = "SANDBOX_SECURITY_ERROR"
 	ErrCodeSVGSanitize                 = "SVG_SANITIZE_ERROR"
+	ErrCodeSVGDigestMismatch           = "SVG_DIGEST_MISMATCH"
+	ErrCodePolicyVersionMismatch       = "POLICY_VERSION_MISMATCH"
+	ErrCodeValidationError             = "VALIDATION_ERROR"
+	ErrCodeRequestTooLarge             = "REQUEST_TOO_LARGE"
 	ErrCodeSandboxTimeout              = "SANDBOX_TIMEOUT"
 	ErrCodeSandboxResourceLimit        = "SANDBOX_RESOURCE_LIMIT"
 	ErrCodeSandboxIsolationUnavailable = "SANDBOX_ISOLATION_UNAVAILABLE"
@@ -67,6 +74,7 @@ type Gate1Summary struct {
 	VisibleGeometryCount int       `json:"visible_geometry_count"`
 	ContentBounds        []float64 `json:"content_bounds"`
 	TextCollisions       []string  `json:"text_collisions"`
+	CollisionCount       int       `json:"collision_count"`
 	MissingGlyphs        []string  `json:"missing_glyphs"`
 	PolicyVersion        string    `json:"policy_version"`
 }
@@ -98,11 +106,15 @@ func (r *DiagramRenderCodeResponse) PNGBytes() ([]byte, error) {
 
 // PDFRenderSVGRequest is the request payload for POST /v2/pdf/render-svg.
 type PDFRenderSVGRequest struct {
-	SVG          string `json:"svg"`
-	Title        string `json:"title,omitempty"`
-	TenantID     string `json:"tenant_id,omitempty"`
-	JobID        string `json:"job_id,omitempty"`
-	OutputRelKey string `json:"output_rel_key,omitempty"`
+	SVG                   string   `json:"svg"`
+	Title                 string   `json:"title,omitempty"`
+	TenantID              string   `json:"tenant_id,omitempty"`
+	JobID                 string   `json:"job_id,omitempty"`
+	OutputRelKey          string   `json:"output_rel_key,omitempty"`
+	ExpectedSHA256        string   `json:"expected_sha256,omitempty"`
+	ExpectedLabels        []string `json:"expected_labels,omitempty"`
+	ExpectedPanels        []string `json:"expected_panels,omitempty"`
+	ExpectedPolicyVersion string   `json:"expected_policy_version,omitempty"`
 }
 
 // PDFRenderSVGResponse is the response payload for POST /v2/pdf/render-svg.
@@ -132,6 +144,10 @@ func isValidSHA256Hex(s string) bool {
 	return err == nil
 }
 
+func expectedScopedKey(tenantID, jobID, relKey string) string {
+	return fmt.Sprintf("tenants/%s/jobs/%s/%s", tenantID, jobID, path.Clean(strings.TrimSpace(relKey)))
+}
+
 // RenderDiagramCode executes a restricted hb_draw geometry script in the py-tools sandbox.
 func (c *Client) RenderDiagramCode(ctx context.Context, req DiagramRenderCodeRequest) (*DiagramRenderCodeResponse, error) {
 	if req.Code == "" {
@@ -155,8 +171,9 @@ func (c *Client) RenderDiagramCode(ctx context.Context, req DiagramRenderCodeReq
 	wantPNG := req.RenderPNG == nil || *req.RenderPNG
 	if wantPNG {
 		if req.OutputRelKey != "" {
-			if resp.PNGBase64 != "" || resp.OutputRelKey == "" || !isValidSHA256Hex(resp.OutputSHA256) || resp.OutputBytes <= 0 {
-				return nil, errors.New("py-tools /v2/diagram/render-code invalid file output response")
+			wantKey := expectedScopedKey(req.TenantID, req.JobID, req.OutputRelKey)
+			if resp.PNGBase64 != "" || resp.OutputRelKey != wantKey || !isValidSHA256Hex(resp.OutputSHA256) || resp.OutputBytes <= 0 {
+				return nil, fmt.Errorf("py-tools /v2/diagram/render-code invalid scoped file output: got %q want %q", resp.OutputRelKey, wantKey)
 			}
 		} else if resp.PNGBase64 == "" || resp.OutputRelKey != "" {
 			return nil, errors.New("py-tools /v2/diagram/render-code invalid inline png response")
@@ -183,9 +200,13 @@ func (c *Client) RenderSVGToVectorPDF(ctx context.Context, req PDFRenderSVGReque
 	if !isValidSHA256Hex(resp.SanitizedSHA256) {
 		return nil, fmt.Errorf("py-tools /v2/pdf/render-svg returned invalid sanitized_sha256=%q", resp.SanitizedSHA256)
 	}
+	if req.ExpectedSHA256 != "" && !strings.EqualFold(resp.SanitizedSHA256, req.ExpectedSHA256) {
+		return nil, fmt.Errorf("py-tools /v2/pdf/render-svg sha256 mismatch: got %q want %q", resp.SanitizedSHA256, req.ExpectedSHA256)
+	}
 	if req.OutputRelKey != "" {
-		if resp.PDFBase64 != "" || resp.OutputRelKey == "" || !isValidSHA256Hex(resp.OutputSHA256) {
-			return nil, errors.New("py-tools /v2/pdf/render-svg invalid file output response")
+		wantKey := expectedScopedKey(req.TenantID, req.JobID, req.OutputRelKey)
+		if resp.PDFBase64 != "" || resp.OutputRelKey != wantKey || !isValidSHA256Hex(resp.OutputSHA256) {
+			return nil, fmt.Errorf("py-tools /v2/pdf/render-svg invalid scoped file output: got %q want %q", resp.OutputRelKey, wantKey)
 		}
 	} else if resp.PDFBase64 == "" || resp.OutputRelKey != "" {
 		return nil, errors.New("py-tools /v2/pdf/render-svg invalid inline pdf response")

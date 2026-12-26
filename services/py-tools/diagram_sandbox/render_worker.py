@@ -1,11 +1,11 @@
-"""Isolated, resource-bounded subprocess worker for native resvg-py and Typst rendering.
+"""Isolated, resource-bounded subprocess worker for Gate 1, resvg-py, and Typst.
 
-Fixes P0-02 & P0-03:
-- Runs native Rust engines (`resvg-py`, `typst`) outside the FastAPI process so any
-  crash, hang, or memory spike is cleanly bounded and killable via `proc_runner`.
-- Uses a 100% static constant Typst template with `sys_inputs={"title": title}` and
-  `root=str(wdir)` — zero string interpolation into Typst markup (immune to template
-  or path injection).
+Fixes R2-P0-01, P0-02, P0-03:
+- Enforces strict CPU, FSIZE, and address-space (`RLIMIT_AS`) limits and fails closed
+  if any required resource limit cannot be applied.
+- Runs SVG sanitization + Gate 1 + glyph check + Typst/resvg inside this isolated,
+  wall-clock-bounded subprocess so heavy parsing/rendering stays out of FastAPI.
+- Uses a 100% static Typst template with `sys_inputs={"title": title}` and `root=str(wdir)`.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ MAX_WORKER_INPUT_BYTES = 200 * 1024
 MAX_OUTPUT_ARTIFACT_BYTES = 4 * 1024 * 1024
 WORKER_RLIMIT_CPU = 6
 WORKER_RLIMIT_FSIZE = 16 * 1024 * 1024
+WORKER_RLIMIT_AS = 640 * 1024 * 1024
 
-# 100% static Typst template: user title is passed strictly as data via `sys.inputs`.
 _STATIC_TYPST_TEMPLATE = """\
 #set page(width: auto, height: auto, margin: 14pt, fill: white)
 #set text(font: ("Noto Sans CJK SC", "STIX Math", "DejaVu Sans"))
@@ -61,7 +61,6 @@ def _render_resvg(svg_str: str, fonts_dir: str, zoom: float) -> bytes:
 def _render_typst(svg_str: str, title: str, fonts_dir: str) -> bytes:
     import typst
 
-    # Strip control characters from title while preserving literal punctuation/markup chars
     clean_title = "".join(ch for ch in title if ch >= " " or ch == "\t").strip()
     with tempfile.TemporaryDirectory(prefix="hb-typst-") as tmp:
         wdir = Path(tmp)
@@ -81,17 +80,48 @@ def _render_typst(svg_str: str, title: str, fonts_dir: str) -> bytes:
     return out
 
 
+def _run_gate1_in_worker(req: dict[str, Any]) -> dict[str, Any]:
+    pkg_parent = str(Path(__file__).resolve().parents[1])
+    if pkg_parent not in sys.path:
+        sys.path.insert(0, pkg_parent)
+    from diagram_sandbox.render_pipeline import check_glyph_coverage
+    from diagram_sandbox.svg_sanitize import check_render_pixel_budget, run_gate1_checks, sanitize_svg
+
+    clean_svg = sanitize_svg(str(req["svg"]))
+    check_render_pixel_budget(clean_svg, float(req.get("zoom", 1.0)))
+    glyph_cov = check_glyph_coverage(
+        clean_svg,
+        extra_text=str(req.get("extra_text", "")),
+        fonts_dir=req["fonts_dir"],
+    )
+    gate1 = run_gate1_checks(
+        clean_svg,
+        expected_labels=req.get("expected_labels") or [],
+        expected_panels=req.get("expected_panels") or [],
+        missing_glyphs=list(glyph_cov.get("missing_chars") or []),
+    )
+    return {"svg": clean_svg, "gate1": gate1, "glyph_coverage": glyph_cov}
+
+
 def _worker_main() -> None:
     sys.dont_write_bytecode = True
     try:
         _set_clamped_rlimit(resource.RLIMIT_CPU, WORKER_RLIMIT_CPU)
         _set_clamped_rlimit(resource.RLIMIT_FSIZE, WORKER_RLIMIT_FSIZE)
-    except (ValueError, OSError):
-        pass
+        _set_clamped_rlimit(resource.RLIMIT_AS, WORKER_RLIMIT_AS)
+    except (ValueError, OSError) as exc:
+        out: dict[str, Any] = {
+            "ok": False,
+            "error_type": "WorkerIsolationError",
+            "error": f"Failed to enforce render worker rlimits: {exc}",
+        }
+        sys.stdout.write(json.dumps(out))
+        sys.stdout.flush()
+        return
 
     raw = sys.stdin.buffer.read(MAX_WORKER_INPUT_BYTES + 1)
     if len(raw) > MAX_WORKER_INPUT_BYTES:
-        out: dict[str, Any] = {"ok": False, "error_type": "InputTooLarge", "error": "Render input exceeds cap"}
+        out = {"ok": False, "error_type": "InputTooLarge", "error": "Render input exceeds cap"}
         sys.stdout.write(json.dumps(out))
         sys.stdout.flush()
         return
@@ -99,19 +129,20 @@ def _worker_main() -> None:
     try:
         req = json.loads(raw.decode("utf-8"))
         op = req["op"]
-        svg_str = req["svg"]
-        fonts_dir = req["fonts_dir"]
         if op == "resvg":
-            data = _render_resvg(svg_str, fonts_dir, float(req.get("zoom", 2.0)))
+            data = _render_resvg(req["svg"], req["fonts_dir"], float(req.get("zoom", 2.0)))
+            out = {"ok": True, "data_b64": base64.b64encode(data).decode("ascii")}
         elif op == "typst":
-            data = _render_typst(svg_str, str(req.get("title", "")), fonts_dir)
+            data = _render_typst(req["svg"], str(req.get("title", "")), req["fonts_dir"])
+            out = {"ok": True, "data_b64": base64.b64encode(data).decode("ascii")}
+        elif op == "gate1":
+            out = {"ok": True, **_run_gate1_in_worker(req)}
         else:
             raise ValueError(f"Unknown render op: {op!r}")
-        out = {"ok": True, "data_b64": base64.b64encode(data).decode("ascii")}
     except Exception as exc:
         out = {"ok": False, "error_type": type(exc).__name__, "error": str(exc)[:400]}
 
-    sys.stdout.write(json.dumps(out))
+    sys.stdout.write(json.dumps(out, ensure_ascii=False))
     sys.stdout.flush()
 
 

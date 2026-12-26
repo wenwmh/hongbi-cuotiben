@@ -15,13 +15,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from compute_fs import get_work_dir
 from diagram_sandbox.render_pipeline import (
     NativeRenderError,
-    check_glyph_coverage,
     compile_svg_to_vector_pdf_typst,
     rasterize_svg_resvg,
+    verify_svg_and_gate1_isolated,
 )
 from diagram_sandbox.safe_output import SafeOutputError, write_scoped_output_no_overwrite
 from diagram_sandbox.sandbox_worker import run_in_sandbox
-from diagram_sandbox.svg_sanitize import SVGSanitizeError, run_gate1_checks, sanitize_svg
+from diagram_sandbox.svg_sanitize import GATE1_POLICY_VERSION, SVGSanitizeError
 
 MAX_CONCURRENT_SANDBOX_JOBS = 2
 SEMAPHORE_ACQUIRE_TIMEOUT_SEC = 15.0
@@ -53,6 +53,10 @@ class PDFRenderSVGRequest(BaseModel):
     tenant_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, min_length=1, max_length=64)
     output_rel_key: str | None = Field(default=None, min_length=1, max_length=256)
+    expected_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    expected_labels: list[LabelItem] = Field(default_factory=list, max_length=32)
+    expected_panels: list[LabelItem] = Field(default_factory=list, max_length=12)
+    expected_policy_version: str | None = Field(default=None, min_length=1, max_length=32)
 
 
 class GlyphCoverageResponse(BaseModel):
@@ -71,6 +75,7 @@ class Gate1SummaryResponse(BaseModel):
     visible_geometry_count: int
     content_bounds: list[float] | None
     text_collisions: list[str]
+    collision_count: int
     missing_glyphs: list[str]
     policy_version: str
 
@@ -108,6 +113,7 @@ class SandboxErrorResponse(BaseModel):
 
 _ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     409: {"model": SandboxErrorResponse},
+    413: {"model": SandboxErrorResponse},
     422: {"model": SandboxErrorResponse},
     500: {"model": SandboxErrorResponse},
     503: {"model": SandboxErrorResponse},
@@ -138,7 +144,7 @@ def _map_sandbox_error(err_type: str, err_msg: str) -> JSONResponse:
         return _err(422, "SANDBOX_SECURITY_ERROR", err_msg)
     if err_type == "SVGSanitizeError":
         return _err(422, "SVG_SANITIZE_ERROR", err_msg)
-    if err_type in ("ValueError", "ZeroDivisionError", "TypeError"):
+    if err_type in ("ValueError", "ZeroDivisionError", "TypeError", "IndexError", "KeyError", "ArithmeticError"):
         return _err(422, "SANDBOX_EXEC_ERROR", err_msg)
     return _err(500, "SANDBOX_INTERNAL_ERROR", err_msg)
 
@@ -164,20 +170,24 @@ def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCo
     if landlock != "enforced_zero_fs":
         return _err(503, "SANDBOX_ISOLATION_UNAVAILABLE", f"landlock not enforced: {landlock}")
 
-    # P0-02: Parent independently re-sanitizes and re-runs Gate 1 on child SVG.
+    # R2-P0-01: Run independent SVG sanitization + Gate 1 + glyph check in isolated worker
     try:
-        clean_svg = sanitize_svg(str(res["svg"]))
-        glyph_cov = check_glyph_coverage(clean_svg)
-        gate1 = run_gate1_checks(
-            clean_svg,
+        verified = verify_svg_and_gate1_isolated(
+            str(res["svg"]),
+            zoom=body.zoom if body.render_png else 1.0,
             expected_labels=body.expected_labels,
             expected_panels=body.expected_panels,
-            missing_glyphs=list(glyph_cov.get("missing_chars") or []),
         )
     except SVGSanitizeError as exc:
         return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+    except NativeRenderError as exc:
+        return _err(exc.status_code, exc.error_code, exc.detail)
 
+    clean_svg = str(verified["svg"])
+    gate1 = verified["gate1"]
+    glyph_cov = verified["glyph_coverage"]
     warnings = list(gate1["warnings"]) + list(gate1["blocking_errors"])
+
     png_b64: str | None = None
     written_rel_key: str | None = None
     output_sha256: str | None = None
@@ -228,6 +238,7 @@ def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCo
             visible_geometry_count=int(gate1["visible_geometry_count"]),
             content_bounds=gate1["content_bounds"],
             text_collisions=list(gate1["text_collisions"]),
+            collision_count=int(gate1["collision_count"]),
             missing_glyphs=list(gate1["missing_glyphs"]),
             policy_version=str(gate1["policy_version"]),
         ),
@@ -241,17 +252,33 @@ def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGRespo
     t0 = time.perf_counter()
     if len(body.svg.encode("utf-8")) > 100_000:
         return _err(422, "SVG_SANITIZE_ERROR", "svg exceeds 100000 UTF-8 bytes")
+    if body.expected_policy_version and body.expected_policy_version != GATE1_POLICY_VERSION:
+        return _err(
+            422,
+            "POLICY_VERSION_MISMATCH",
+            f"expected policy {body.expected_policy_version!r} != {GATE1_POLICY_VERSION!r}",
+        )
 
+    # R2-P0-01: Execute SVG sanitization + Gate 1 + glyph coverage in isolated worker
     try:
-        clean_svg = sanitize_svg(body.svg)
-        glyph_cov = check_glyph_coverage(clean_svg, extra_text=body.title)
-        gate1 = run_gate1_checks(
-            clean_svg,
-            missing_glyphs=list(glyph_cov.get("missing_chars") or []),
+        verified = verify_svg_and_gate1_isolated(
+            body.svg,
+            zoom=1.0,
+            extra_text=body.title,
+            expected_labels=body.expected_labels,
+            expected_panels=body.expected_panels,
         )
     except SVGSanitizeError as exc:
         return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+    except NativeRenderError as exc:
+        return _err(exc.status_code, exc.error_code, exc.detail)
 
+    clean_svg = str(verified["svg"])
+    gate1 = verified["gate1"]
+    glyph_cov = verified["glyph_coverage"]
+
+    if body.expected_sha256 and str(gate1["sanitized_sha256"]) != body.expected_sha256.lower():
+        return _err(422, "SVG_DIGEST_MISMATCH", "sanitized SVG digest does not match expected_sha256")
     if not glyph_cov["zero_tofu"]:
         return _err(422, "MISSING_GLYPHS", f"Missing glyphs in bundled fonts: {''.join(glyph_cov['missing_chars'])}")
     if not gate1["passed"]:

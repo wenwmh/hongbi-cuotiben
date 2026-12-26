@@ -42,7 +42,7 @@ def write_manifest(fonts_dir: Path) -> None:
     from fontTools.ttLib import TTFont
 
     entries: list[dict[str, str]] = []
-    for fp in sorted(fonts_dir.glob("*.otf")):
+    for fp in sorted(p for p in fonts_dir.iterdir() if p.suffix.lower() in (".otf", ".ttf")):
         font = TTFont(str(fp))
         try:
             family = font["name"].getDebugName(1) or ""

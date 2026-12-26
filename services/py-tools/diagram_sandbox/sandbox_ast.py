@@ -338,7 +338,7 @@ class _Interpreter:
     def _eval(self, node: ast.AST, env: dict[str, Any]) -> Any:
         self._tick()
         if isinstance(node, ast.Constant):
-            return node.value
+            return self._check_value(node.value)
         if isinstance(node, ast.Name):
             if node.id in env:
                 return env[node.id]
@@ -388,7 +388,7 @@ class _Interpreter:
                 hi = self._eval(node.slice.upper, env) if node.slice.upper else None
                 st = self._eval(node.slice.step, env) if node.slice.step else None
                 return self._check_value(obj[lo:hi:st])
-            return obj[self._eval(node.slice, env)]
+            return self._check_value(obj[self._eval(node.slice, env)])
         if isinstance(node, ast.Lambda):
             params = [a.arg for a in node.args.args]
             defaults = [self._eval(d, env) for d in node.args.defaults]

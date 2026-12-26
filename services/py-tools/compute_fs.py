@@ -113,8 +113,8 @@ def atomic_write_bytes(work_root: Path, target: Path, data: bytes) -> int:
             rel_target = target.relative_to(work_root)
         except ValueError as exc:
             raise HTTPException(403, 'output parent escapes work root') from exc
-    if not rel_target.parts or any(p in ('', '.', '..') for p in rel_target.parts):
-        raise HTTPException(403, 'output parent escapes work root')
+    if not rel_target.parts or any(p in ('', '.', '..') for p in rel_target.parts) or rel_target.parts[0] == 'tenants':
+        raise HTTPException(403, 'output parent escapes work root or targets reserved tenant namespace')
 
     root_resolved.mkdir(parents=True, exist_ok=True)
     cursor = root_resolved

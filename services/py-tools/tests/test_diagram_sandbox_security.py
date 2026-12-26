@@ -42,6 +42,9 @@ AST_ESCAPE_CASES: list[tuple[str, str]] = [
     ("seq_concat_bomb", "x = list(range(300)) + list(range(300))\nc = Canvas()"),
     ("raw_svg_string_bypass", "svg = '<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><line x1=\"0\" y1=\"0\" x2=\"5\" y2=\"5\"/></svg>'"),
     ("plot_curve_security_propagation", "c = Canvas()\nc.plot_curve(lambda x: x._bad, 0, 1)"),
+    # R2-P2-01 constant budget regressions
+    ("const_str_over_500", "s = '" + ("A" * 501) + "'\nc = Canvas()"),
+    ("const_int_over_128bit", "x = 1" + ("0" * 50) + "\nc = Canvas()"),
 ]
 
 SVG_REJECT_CASES: list[tuple[str, str]] = [
@@ -225,6 +228,14 @@ def test_p0_05_scoped_output_ownership_and_no_overwrite(tmp_path: Path, monkeypa
     )
     assert r_dup.status_code == 409
     assert r_dup.json()["error_code"] == "OUTPUT_ALREADY_EXISTS"
+
+    # R2-P1-02: Legacy compute_fs atomic_write_bytes cannot write into reserved tenants/ namespace
+    from fastapi import HTTPException
+    import compute_fs
+
+    with pytest.raises(HTTPException) as exc_info:
+        compute_fs.atomic_write_bytes(tmp_path, tmp_path / "tenants/t1/jobs/j1/q1.png", b"overwrite")
+    assert exc_info.value.status_code == 403
 
 
 def test_p2_01_svg_node_counter_not_double_counted() -> None:
