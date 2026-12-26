@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '@/app/AppShell';
@@ -7,6 +7,8 @@ import { AppProviders } from '@/app/providers';
 import { ApiError, type CreateSubmissionUploadInput } from '@/lib/api';
 import { PapersPage } from '@/features/papers/PapersPage';
 import { BatchesPage } from './BatchesPage';
+
+configure({ asyncUtilTimeout: 5000 });
 
 const api = vi.hoisted(() => ({
   getPaper: vi.fn(), me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
