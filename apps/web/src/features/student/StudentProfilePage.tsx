@@ -541,7 +541,7 @@ export function StudentProfilePage() {
         ) : (archiveQuery.isPending || archiveQuery.isFetching) && !archive.isPending ? (
           <p role="status">正在查询已发还成绩单…</p>
         ) : returnedCount || archive.isPending ? (
-          <div className="space-y-3">
+          <div className="space-y-3 text-[#12161F]">
             <p>该班当前有 {returnedCount} 份已发还成绩单{returnedCount > ARCHIVE_LIMIT && `（单次最多打包最近 ${ARCHIVE_LIMIT} 份）`}</p>
             <Button
               variant="primary"
