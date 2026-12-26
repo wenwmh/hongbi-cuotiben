@@ -125,6 +125,7 @@ type preflightCtx struct {
 	rasterCount     int
 	vectorCount     int
 	hasNonTikZVec   bool
+	tikZOnly        bool
 }
 
 type optPresence struct {
@@ -151,6 +152,14 @@ func (p *preflightCtx) hasRaster(key string) bool {
 	return ok
 }
 
+func (p *preflightCtx) countVector(svg, tikz bool) {
+	if svg || tikz {
+		p.vectorCount++
+		p.hasNonTikZVec = p.hasNonTikZVec || !tikz
+		p.tikZOnly = p.tikZOnly || !svg
+	}
+}
+
 func (p *preflightCtx) scanOptions(opts []StructuredOption) (stats []optPresence, anyFig, allFig, anyKey, allEmptyText, hasText bool) {
 	allFig = len(opts) >= 2
 	allEmptyText = len(opts) >= 2
@@ -158,14 +167,11 @@ func (p *preflightCtx) scanOptions(opts []StructuredOption) (stats []optPresence
 	for _, o := range opts {
 		or := p.hasRaster(ptrStr(o.FigureImageKey))
 		osvg := SanitizeSVG(ptrStr(o.FigureSVG)) != ""
-		otikz := strings.TrimSpace(ptrStr(o.FigureTikZ)) != ""
+		otikz := SanitizeTikZBlock(ptrStr(o.FigureTikZ)) != ""
 		if or {
 			p.rasterCount++
-		} else if osvg || otikz {
-			p.vectorCount++
-			if !otikz && osvg {
-				p.hasNonTikZVec = true
-			}
+		} else {
+			p.countVector(osvg, otikz)
 		}
 		if or || osvg || otikz {
 			anyFig = true
@@ -245,12 +251,15 @@ func InspectPaperPreflight(
 	}
 	for _, q := range questions {
 		p.vectorOnly = IsMathVectorKind(q.FigureKind)
+		p.tikZOnly = false
 		before := len(p.issues)
 		p.inspectQuestion(q)
-		// inspectQuestion checks legacy TikZ quality. Rendering separately
-		// enforces the stricter standalone-block sanitizer.
-		if len(p.issues) == before && (q.FigurePending || strings.TrimSpace(q.FigureTikZ) == "") {
-			if reason := q.vectorProblem(); reason != "" {
+		if len(p.issues) == before {
+			reason := q.vectorProblem()
+			if reason == "" && p.tikZOnly {
+				reason = "仅有 TikZ 配图，HTML / Markdown 导出缺少 SVG"
+			}
+			if reason != "" {
 				p.issues = append(p.issues, PaperExportPreflightIssue{
 					PaperQuestionID: q.ID, No: q.No, OrderIndex: q.OrderIndex, Target: "stem", Reason: reason,
 				})
@@ -280,46 +289,6 @@ func InspectPaperPreflight(
 	}
 }
 
-// A missing panel must fail before any raster lookup, including forced image
-// mode, legacy keys, and incomplete groups with an empty final choice.
-func (q ExportQuestion) vectorProblem() string {
-	if q.FigurePending {
-		return "题目内容或矢量配图缺失，待审"
-	}
-	vectorOnly := IsMathVectorKind(q.FigureKind)
-	hasVector := func(svg, tikz string) bool { return SanitizeSVG(svg) != "" || SanitizeTikZBlock(tikz) != "" }
-	checkOptions := func(opts []StructuredOption) string {
-		for _, o := range opts {
-			if (ptrStr(o.FigureImageKey) != "" || strings.TrimSpace(o.ContentLatex) == "") && !hasVector(ptrStr(o.FigureSVG), ptrStr(o.FigureTikZ)) {
-				return "选项 " + o.Key + " 缺少矢量图"
-			}
-		}
-		return ""
-	}
-	if vectorOnly && !hasVector(q.FigureSVG, q.FigureTikZ) && (q.FigureImageKey != "" || q.OptionLayout == "in_stem_figure" || q.HasDiagramSpec || (len(q.StructuredOptions) == 0 && len(q.Parts) == 0)) {
-		return "题干缺少矢量图"
-	}
-	if vectorOnly && q.OptionLayout != "in_stem_figure" {
-		if msg := checkOptions(q.StructuredOptions); msg != "" {
-			return msg
-		}
-	}
-	for _, part := range q.Parts {
-		if !vectorOnly && !IsMathVectorKind(part.FigureKind) {
-			continue
-		}
-		if (ptrStr(part.FigureImageKey) != "" || part.OptionLayout == "in_stem_figure") && !hasVector(ptrStr(part.FigureSVG), ptrStr(part.FigureTikZ)) {
-			return "小问缺少矢量图"
-		}
-		if part.OptionLayout != "in_stem_figure" {
-			if msg := checkOptions(part.StructuredOptions); msg != "" {
-				return msg
-			}
-		}
-	}
-	return ""
-}
-
 func (p *preflightCtx) inspectQuestion(q ExportQuestion) {
 	var qidPtr *string
 	if q.QuestionID != "" {
@@ -328,16 +297,13 @@ func (p *preflightCtx) inspectQuestion(q ExportQuestion) {
 	}
 	hasMainRaster := p.hasRaster(q.FigureImageKey)
 	hasMainSVG := SanitizeSVG(q.FigureSVG) != ""
-	hasMainTikZ := strings.TrimSpace(q.FigureTikZ) != ""
+	hasMainTikZ := SanitizeTikZBlock(q.FigureTikZ) != ""
 	hasMainVec := hasMainSVG || hasMainTikZ
 	hasAnyMain := hasMainRaster || hasMainVec
 	if hasMainRaster {
 		p.rasterCount++
-	} else if hasMainVec {
-		p.vectorCount++
-		if !hasMainTikZ && hasMainSVG {
-			p.hasNonTikZVec = true
-		}
+	} else {
+		p.countVector(hasMainSVG, hasMainTikZ)
 	}
 
 	orderedOpts := OrderStructuredOptions(q.StructuredOptions)

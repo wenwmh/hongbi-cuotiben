@@ -78,7 +78,9 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 			return kErr
 		}
 		if len(orderedIDs) == 0 {
-			s.bridge.WriteJSON(w, http.StatusOK, []StudentMistakeView{})
+			if r.Method != http.MethodHead {
+				s.bridge.WriteJSON(w, http.StatusOK, []StudentMistakeView{})
+			}
 			return nil
 		}
 		filter.HasIDs = true

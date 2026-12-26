@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -27,6 +27,18 @@ type assemblePaperRequest struct {
 	Title   string              `json:"title"`
 	Subject string              `json:"subject"`
 	Items   []assembleItemInput `json:"items"`
+}
+
+func canAssembleFigures(q sqlcgen.LockQuestionsByIDsRow) bool {
+	media := exports.ExportQuestion{
+		FigureKind: q.FigureKind, StemLatex: q.StemLatex, OptionLayout: q.OptionLayout,
+		FigureImageKey: derefStr(q.FigureImageKey), FigureSVG: derefStr(q.FigureSvg),
+		FigureTikZ: derefStr(q.FigureTikz), HasDiagramSpec: hasNonNullJSON(q.DiagramSpec),
+	}
+	if json.Unmarshal(q.StructuredOptions, &media.StructuredOptions) != nil || json.Unmarshal(q.Parts, &media.Parts) != nil {
+		return false
+	}
+	return media.AssemblyVectorProblem() == ""
 }
 
 func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) error {
@@ -96,7 +108,7 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 			if q.OwnerID != actor.ID {
 				return assembleOutcome{}, errForbidden("没有权限")
 			}
-			if q.PoolStatus == "incomplete" || (figurepolicy.VectorOnly(q.FigureKind) && q.FigureImageKey != nil && derefStr(q.FigureSvg) == "") {
+			if q.PoolStatus == "incomplete" || !canAssembleFigures(q) {
 				return assembleOutcome{}, errConflict("题目内容或矢量配图缺失，请先完成审校")
 			}
 			qByID[q.ID] = q

@@ -263,7 +263,7 @@ func (s *Service) runPatchTx(
 	if uploadedKey != nil && (figurepolicy.VectorOnly(live.FigureKind) || figurepolicy.VectorOnly(nextFigKind)) {
 		return patchTxOutcome{}, errBad("数理配图仅允许矢量图")
 	}
-	if figurepolicy.VectorOnly(live.FigureKind) && !figurepolicy.VectorOnly(nextFigKind) && nextFigKey != nil {
+	if figurepolicy.VectorOnly(live.FigureKind) && !figurepolicy.VectorOnly(nextFigKind) && len(collectQuestionFigureKeys(live.FigureImageKey, liveOpts, liveParts)) > 0 {
 		return patchTxOutcome{}, errBad("请先清除原卷裁片")
 	}
 	if patch.HasFigureSvg {
@@ -305,6 +305,9 @@ func (s *Service) runPatchTx(
 		return patchTxOutcome{}, err
 	}
 
+	if figurepolicy.ExposesPartCrop(partMedia(liveParts), partMedia(nextParts), collectQuestionFigureKeys(nil, resolvedOpts, nil)) {
+		return patchTxOutcome{}, errBad("请先清除原卷裁片")
+	}
 	nextStem := live.StemLatex
 	if patch.HasStemLatex {
 		nextStem = patch.StemLatex
@@ -373,4 +376,15 @@ func (s *Service) runPatchTx(
 		nextAns, nextAna, nextAnsSrc, nextFigKind, nextDiagSpec, nextFigTikz, nextFigCaption,
 		nextFigKey, nextFigMode, optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw,
 		textChanged, fpChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp)
+}
+
+func partMedia(parts []QuestionPart) []figurepolicy.PartMedia {
+	media := make([]figurepolicy.PartMedia, len(parts))
+	for i, part := range parts {
+		media[i] = figurepolicy.PartMedia{
+			ID: part.ID, Kind: part.FigureKind,
+			Keys: collectQuestionFigureKeys(part.FigureImageKey, part.StructuredOptions, nil),
+		}
+	}
+	return media
 }

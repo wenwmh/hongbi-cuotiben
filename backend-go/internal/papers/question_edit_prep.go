@@ -286,7 +286,7 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	nextFigKind, nextFigMode, nextDiagram := baseFigKind, baseFigMode, baseDiagram
 	if in.req.FigureKind != nil {
 		nextFigKind = *in.req.FigureKind
-		if figurepolicy.VectorOnly(baseFigKind) && !figurepolicy.VectorOnly(nextFigKind) && baseFigKey != nil {
+		if figurepolicy.VectorOnly(baseFigKind) && !figurepolicy.VectorOnly(nextFigKind) && len(collectFigureKeys(baseFigKey, baseStruct, baseParts)) > 0 {
 			return editWriteArgs{}, errBadRequest("请先清除原卷裁片")
 		}
 	}
@@ -337,6 +337,9 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	if err != nil {
 		return editWriteArgs{}, err
 	}
+	if figurepolicy.ExposesPartCrop(partMedia(baseParts), partMedia(nextPoolParts), collectFigureKeys(nil, rStruct, nil)) {
+		return editWriteArgs{}, errBadRequest("请先清除原卷裁片")
+	}
 	normStem, normJSON, normStruct, normLayout := NormalizeChoiceOptions(nextKind, nextStemRaw, rJSON, rStruct, rLayout, hasFig)
 	normText := buildNormalizedSearchText(normStem, normJSON, normStruct, nextPoolParts, nextKP)
 	fp := ComputeQuestionFingerprint(nextKind, normStem, normStruct, normJSON, nextPoolParts)
@@ -366,4 +369,15 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		textUnchanged: textUnchanged, embVec: embVec, embSpace: embSpace,
 		stamp: stamp, autoEmbed: in.autoEmbed, retired: make(map[string]struct{}),
 	}, nil
+}
+
+func partMedia(parts []QuestionPart) []figurepolicy.PartMedia {
+	media := make([]figurepolicy.PartMedia, len(parts))
+	for i, part := range parts {
+		media[i] = figurepolicy.PartMedia{
+			ID: part.ID, Kind: part.FigureKind,
+			Keys: collectFigureKeys(part.FigureImageKey, part.StructuredOptions, nil),
+		}
+	}
+	return media
 }

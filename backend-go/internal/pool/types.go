@@ -43,6 +43,7 @@ type RubricItem struct {
 // QuestionPart strictly matches @hongbi/schema questionPart = z.strictObject({...}).
 // Required fields omit omitempty so maxScore: 0 and empty arrays serialize explicitly.
 type QuestionPart struct {
+	FigureKind        string             `json:"figureKind,omitempty"`
 	ID                string             `json:"id"`
 	PartNo            string             `json:"partNo"`
 	Kind              string             `json:"kind"`

@@ -271,6 +271,7 @@ func parseAndValidateParts(raw json.RawMessage) ([]QuestionPart, error) {
 			AnswerLatex       OptRaw `json:"answerLatex"`
 			AnalysisLatex     OptRaw `json:"analysisLatex"`
 			Rubric            OptRaw `json:"rubric"`
+			FigureKind        OptRaw `json:"figureKind"`
 			FigureSvg         OptRaw `json:"figureSvg"`
 			FigureImageKey    OptRaw `json:"figureImageKey"`
 		}
@@ -312,6 +313,10 @@ func parseAndValidateParts(raw json.RawMessage) ([]QuestionPart, error) {
 			return nil, err
 		}
 		if stemLen, ok := utf16Len(stemLatex); !ok || stemLen < 1 || stemLen > 100000 || strings.ContainsRune(stemLatex, 0) {
+			return nil, errBad("数据校验失败")
+		}
+		figureKind, err := parseOptString(item.FigureKind, "")
+		if err != nil || (item.FigureKind.Set && !validFigureKind(figureKind)) {
 			return nil, errBad("数据校验失败")
 		}
 		kind, err := parseOptString(item.Kind, "written")
@@ -360,7 +365,7 @@ func parseAndValidateParts(raw json.RawMessage) ([]QuestionPart, error) {
 			ID: id, PartNo: partNo, Kind: kind, MaxScore: maxScore,
 			StemLatex: stemLatex, StructuredOptions: opts, OptionLayout: layout,
 			AnswerLatex: ans, AnalysisLatex: ana, Rubric: rubric,
-			FigureSvg: figSvg, FigureImageKey: figKey,
+			FigureKind: figureKind, FigureSvg: figSvg, FigureImageKey: figKey,
 		})
 	}
 	return out, nil

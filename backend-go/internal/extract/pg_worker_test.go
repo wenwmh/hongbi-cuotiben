@@ -276,7 +276,7 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 	}
 
 	var pending int
-	if err := h.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM questions q JOIN paper_items pi ON pi.question_id=q.id JOIN spatial_regions r ON r.target_id=pi.id WHERE pi.paper_id=$1 AND pi.no='2' AND q.pool_status='incomplete' AND r.verification_status='rejected' AND r.crop_image_key IS NULL`, paperID).Scan(&pending); err != nil || pending != 1 {
+	if err := h.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM questions q JOIN paper_items pi ON pi.question_id=q.id JOIN spatial_regions r ON r.target_id=pi.id WHERE pi.paper_id=$1 AND pi.no='2' AND q.pool_status='incomplete' AND r.verification_status='rejected' AND r.crop_mode='default' AND r.crop_image_key IS NULL`, paperID).Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("missing pending evidence: %d, %v", pending, err)
 	}
 	// Verify pg_notify('hongbi_paper_events') delivered done notification.

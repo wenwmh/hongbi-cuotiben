@@ -22,16 +22,12 @@ SELECT EXISTS (
     ))
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
-      OR (
-        EXISTS (
-          SELECT 1 FROM assignment_submissions asub
-          WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
-        )
-        AND EXISTS (
-          SELECT 1 FROM assignments a
-          JOIN memberships mem ON mem.class_id = a.class_id
-          WHERE a.batch_id = b.id AND mem.student_id = $1
-        )
+      OR EXISTS (
+        SELECT 1 FROM assignments a
+        JOIN memberships mem ON mem.class_id = a.class_id
+        JOIN assignment_submissions asub ON asub.assignment_id = a.id
+        WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+          AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
@@ -70,14 +66,17 @@ SELECT EXISTS (
         AND s.student_id = $1
         AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
         AND b.published = true
-    AND (b.class_id IS NULL OR EXISTS (
-      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
-    ))
+        AND (b.class_id IS NULL OR EXISTS (
+          SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+        ))
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
-            SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+            SELECT 1 FROM assignments a
+            JOIN memberships mem ON mem.class_id = a.class_id
+            JOIN assignment_submissions asub ON asub.assignment_id = a.id
+            WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+              AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -124,14 +123,17 @@ SELECT EXISTS (
         )
         AND s.student_id = $1
         AND b.published = true
-    AND (b.class_id IS NULL OR EXISTS (
-      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
-    ))
+        AND (b.class_id IS NULL OR EXISTS (
+          SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+        ))
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
-            SELECT 1 FROM assignment_submissions asub
-            WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+            SELECT 1 FROM assignments a
+            JOIN memberships mem ON mem.class_id = a.class_id
+            JOIN assignment_submissions asub ON asub.assignment_id = a.id
+            WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+              AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
           )
         )
       )
@@ -173,16 +175,12 @@ SELECT EXISTS (
     ))
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
-      OR (
-        EXISTS (
-          SELECT 1 FROM assignment_submissions asub
-          WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
-        )
-        AND EXISTS (
-          SELECT 1 FROM assignments a
-          JOIN memberships mem ON mem.class_id = a.class_id
-          WHERE a.batch_id = b.id AND mem.student_id = $1
-        )
+      OR EXISTS (
+        SELECT 1 FROM assignments a
+        JOIN memberships mem ON mem.class_id = a.class_id
+        JOIN assignment_submissions asub ON asub.assignment_id = a.id
+        WHERE a.batch_id = b.id AND a.class_id = b.class_id AND mem.student_id = $1
+          AND asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
       )
     )
     AND (

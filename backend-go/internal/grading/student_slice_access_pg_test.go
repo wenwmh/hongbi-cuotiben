@@ -55,6 +55,13 @@ func TestPGStudentDerivedReadsReauthorize(t *testing.T) {
 	if got := get(http.MethodHead, path, etag); got.Code != 304 {
 		t.Fatalf("authorized conditional HEAD: %d", got.Code)
 	}
+	emptySearch := "/api/student/mistakes?q=nomatch987654"
+	if rr := get(http.MethodGet, emptySearch, ""); rr.Code != 200 || strings.TrimSpace(rr.Body.String()) != "[]" {
+		t.Fatalf("empty GET %d %s", rr.Code, rr.Body)
+	}
+	if rr := get(http.MethodHead, emptySearch, ""); rr.Code != 200 || rr.Body.Len() != 0 {
+		t.Fatalf("empty HEAD %d %s", rr.Code, rr.Body)
+	}
 	mistake := "/api/student/mistakes/mist"
 	export := "/api/student/mistakes/export?format=md&mistakeIds=mist&includeAnswers=true"
 	for _, url := range []string{mistake, export} {
