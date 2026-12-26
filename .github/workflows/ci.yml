@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # The checked-out merge commit's first parent is available at depth two.
+  BASE_REV: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD' }}
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -33,6 +37,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Set up Go 1.24
         uses: actions/setup-go@v5
@@ -85,6 +91,27 @@ jobs:
       - name: Install pinned sqlc
         run: go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
+      - name: Install pinned golangci-lint
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=golangci-lint-2.6.2-linux-amd64
+          curl -fsSL --retry 3 "https://github.com/golangci/golangci-lint/releases/download/v2.6.2/$archive.tar.gz" -o lint.tar.gz
+          echo "499c864b5fd9841c4fa8e80b5e2be30f73f085cf186f1b111ff81a2783b7de12  lint.tar.gz" | sha256sum -c -
+          tar -xzf lint.tar.gz --strip-components=1 "$archive/golangci-lint"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Verify Go lint fixtures
+        run: bash scripts/__tests__/lint.sh go
+
+      - name: Run golangci-lint
+        working-directory: backend-go
+        run: golangci-lint run ./...
+
+      - name: Report complexity in changed Go files
+        if: github.event_name == 'pull_request'
+        working-directory: backend-go
+        run: golangci-lint run --enable-only=cyclop,funlen --issues-exit-code=0 --new-from-rev="$BASE_REV" --whole-files ./...
+
       - name: Check gofmt formatting
         working-directory: backend-go
         run: |
@@ -136,6 +163,11 @@ jobs:
           enable-cache: true
           cache-dependency-glob: services/py-tools/uv.lock
 
+      - name: Run Ruff and verify lint fixtures
+        run: |
+          uvx ruff@0.14.10 check services/py-tools
+          bash scripts/__tests__/lint.sh python
+
       - name: Install TeX Live (XeLaTeX + ctex/TikZ) for TikZ parity compilation gates
         run: |
           sudo apt-get update
@@ -174,6 +206,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -186,6 +220,17 @@ jobs:
 
       - name: Install dependencies with frozen lockfile
         run: pnpm install --frozen-lockfile
+
+      - name: Run Biome and verify lint fixtures
+        run: |
+          pnpm --filter @hongbi/web lint
+          bash scripts/__tests__/lint.sh web
+
+      - name: Check size ratchet and DESIGN.md rules
+        run: |
+          node --test scripts/__tests__/arch-guard.test.mjs
+          node scripts/size-ratchet.mjs --base "$BASE_REV"
+          node scripts/arch-guard.mjs
 
       - name: Build @hongbi/schema, typecheck, run Vitest, and build @hongbi/web
         run: |
