@@ -337,4 +337,67 @@ describe('VNextStudentMistakesPage', () => {
     fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'homework' } });
     expect(await screen.findByText('已固化 t1 季度切来源正常题')).toBeVisible();
   });
+
+  it('R5-P1-01：响应非空 terms 不含已确认季度 t1 时拒收并保持 select=t1；省略 terms 或 terms 含 t1 时正常展示', async () => {
+    const t1Initial = parseStudentMistakeFeed(rawFeed(false));
+    const missingT1InTerms = parseStudentMistakeFeed({
+      student_name: '林思远',
+      term_id: 't-fall',
+      show_answers: true,
+      terms: [{ id: 't-final', name: '2026 期末', is_current: true }],
+      items: [{ ...rawFeed(true).items[0], mistake_id: 'sm-x1', term_id: 't-fall', sources: ['homework'] }],
+    });
+    const omittedTermsT1 = parseStudentMistakeFeed({
+      student_name: '林思远',
+      term_id: 't-fall',
+      show_answers: false,
+      items: [{ ...rawFeed(false).items[0], mistake_id: 'sm-x2', term_id: 't-fall', stem: '省略 terms 的 t1 题', sources: ['exit_ticket'] }],
+    });
+    const reorderedTermsWithT1 = parseStudentMistakeFeed({
+      student_name: '林思远',
+      term_id: 't-fall',
+      show_answers: false,
+      terms: [
+        { id: 't-final', name: '2026 期末', is_current: true },
+        { id: 't-fall', name: '2026 秋季', is_current: false },
+      ],
+      items: [{ ...rawFeed(false).items[0], mistake_id: 'sm-x3', term_id: 't-fall', stem: '重排 terms 含 t1 题', sources: ['homework'] }],
+    });
+
+    const load = vi.fn()
+      .mockResolvedValueOnce(t1Initial)
+      .mockResolvedValueOnce(missingT1InTerms)
+      .mockResolvedValueOnce(omittedTermsT1)
+      .mockResolvedValueOnce(reorderedTermsWithT1);
+    const updateMastery = vi.fn(async (id: string, state: 'pending' | 'practicing' | 'mastered') => ({
+      mistake_id: id,
+      mastery_state: state,
+    }));
+
+    const { container } = render(<VNextStudentMistakesPage client={{ load, updateMastery }} />);
+    expect(await screen.findByText('求等腰三角形顶角的大小。')).toBeVisible();
+    const termSelect = screen.getByLabelText('选择季度') as HTMLSelectElement;
+    expect(termSelect.value).toBe('t-fall');
+
+    // 1) Non-empty terms=[t-final] missing confirmed t-fall, with show_answers=true -> rejected, zero leakage, select stays t-fall, zero updateMastery
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'homework' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度或来源与当前筛选不一致');
+    expect(termSelect.value).toBe('t-fall');
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+    expect(container.innerHTML).not.toContain('SECRET_ANALYSIS_TEXT');
+    expect(container.innerHTML).not.toContain('SECRET_RUBRIC_STEP');
+    expect(container.innerHTML).not.toContain('SECRET_TEACHER_COMMENT');
+    expect(screen.queryByRole('button', { name: '标记已掌握' })).toBeNull();
+    expect(updateMastery).not.toHaveBeenCalled();
+
+    // 2) Omitted terms with t-fall item -> renders normally
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'exit_ticket' } });
+    expect(await screen.findByText('省略 terms 的 t1 题')).toBeVisible();
+    expect(termSelect.value).toBe('t-fall');
+
+    // 3) Non-empty terms=[t-final, t-fall] containing t-fall -> renders normally and keeps select.value=t-fall
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'homework' } });
+    expect(await screen.findByText('重排 terms 含 t1 题')).toBeVisible();
+    expect(termSelect.value).toBe('t-fall');
+  });
 });

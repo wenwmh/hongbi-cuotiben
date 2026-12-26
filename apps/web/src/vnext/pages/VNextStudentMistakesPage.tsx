@@ -76,8 +76,11 @@ export function VNextStudentMistakesPage({
       const responseDefaultTerm = safe.terms.find(t => t.is_current)?.id || safe.terms[0]?.id || '';
       const expectedTerm = requestedTerm || responseDefaultTerm || safe.term_id || '';
       const missingScopeWithItems = !expectedTerm && safe.items.length > 0;
+      const termNotInReturnedTerms =
+        safe.terms.length > 0 && Boolean(expectedTerm) && !safe.terms.some(t => t.id === expectedTerm);
       const termMismatch =
         missingScopeWithItems ||
+        termNotInReturnedTerms ||
         (Boolean(requestedTerm) && Boolean(safe.term_id) && safe.term_id !== requestedTerm) ||
         (Boolean(expectedTerm) && Boolean(safe.term_id) && safe.term_id !== expectedTerm) ||
         (Boolean(expectedTerm) && safe.items.some(item => item.term_id !== expectedTerm)) ||
