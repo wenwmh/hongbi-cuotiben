@@ -6,9 +6,9 @@ import math
 import re
 
 MAX_PRIMITIVES = 2000
-MAX_SVG_BYTES = 256_000
+MAX_SVG_BYTES = 100_000
 MAX_CANVAS_DIM = 2400
-DEFAULT_FONT_FAMILY = "Noto Sans CJK SC, STIX Two Math, sans-serif"
+DEFAULT_FONT_FAMILY = "Noto Sans CJK SC, STIX Math, DejaVu Sans, sans-serif"
 
 _LATEX_SYMBOL_MAP = {
     r"\angle": "∠",

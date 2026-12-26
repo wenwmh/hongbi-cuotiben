@@ -1,0 +1,19 @@
+{
+  "fonts": [
+    {
+      "filename": "DejaVuSans-MathSub.ttf",
+      "family": "DejaVu Sans",
+      "sha256": "48cb68f2a19f5c0919af7f02d4a5eaee2b1191d425742076b0c04a71977a3d1b"
+    },
+    {
+      "filename": "NotoSansCJKSC-Subset.otf",
+      "family": "Noto Sans CJK SC",
+      "sha256": "99d54c03a2397fdb6eb64efdbf52d8d9fc24c35a644cc99d71a2e3286351126a"
+    },
+    {
+      "filename": "STIXTwoMath-Regular.otf",
+      "family": "STIX Math",
+      "sha256": "ffa86ff85660f452fe916ada2805026bde5b9b0d1e6ffafb5f73972675ecfd40"
+    }
+  ]
+}

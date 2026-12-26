@@ -19,6 +19,12 @@ _FRAC_FULL_RE = re.compile(r"([^\\]*)\\frac\{([^{}]+)\}\{([^{}]+)\}([^\\]*)")
 _SQRT_FULL_RE = re.compile(r"([^\\]*)\\sqrt\{([^{}]+)\}([^\\]*)")
 
 
+def _reject_unresolved_latex(text: str, original: str) -> str:
+    if "\\" in text or "{" in text or "}" in text:
+        raise ValueError(f"Unsupported or nested LaTeX expression: {original!r}")
+    return text
+
+
 def emit_raw_text(
     add_elem: Callable[[str], None],
     text_boxes: list[tuple[float, float, float, float]],
@@ -33,15 +39,15 @@ def emit_raw_text(
     italic: bool = False,
     weight: str = "normal",
 ) -> None:
+    _ = italic  # P1-04: font-style excluded from strict 3-tier SVG subset
     if "\\" in s:
-        s = normalize_math_symbols(s).replace("\\", "")
+        s = _reject_unresolved_latex(normalize_math_symbols(s), s)
     anc = anchor if anchor in ("start", "middle", "end") else "middle"
     wt = weight if weight in ("normal", "bold") else "normal"
-    fs = ' font-style="italic"' if italic else ""
     fw = f' font-weight="{wt}"' if wt != "normal" else ""
     add_elem(
         f'<text x="{fmt_num(px)}" y="{fmt_num(py)}" font-family="{DEFAULT_FONT_FAMILY}" '
-        f'font-size="{fmt_num(size)}" text-anchor="{anc}" fill="{safe_color(color)}"{fs}{fw}>'
+        f'font-size="{fmt_num(size)}" text-anchor="{anc}" fill="{safe_color(color)}"{fw}>'
         f"{xml_escape(s)}</text>"
     )
     text_boxes.append(estimate_text_box(px, py, s, size, anc))
@@ -69,12 +75,10 @@ def emit_math_px(
 
     fm = _FRAC_FULL_RE.fullmatch(norm)
     if fm:
-        prefix, num, den, suffix = (
-            fm.group(1),
-            normalize_math_symbols(fm.group(2)),
-            normalize_math_symbols(fm.group(3)),
-            fm.group(4),
-        )
+        prefix = _reject_unresolved_latex(fm.group(1), expr)
+        num = _reject_unresolved_latex(normalize_math_symbols(fm.group(2)), expr)
+        den = _reject_unresolved_latex(normalize_math_symbols(fm.group(3)), expr)
+        suffix = _reject_unresolved_latex(fm.group(4), expr)
         sub_size = size * 0.80
         bar_w = max(len(num), len(den), 1) * sub_size * 0.72 + 4.0
         pre_w = len(prefix) * size * 0.56
@@ -97,7 +101,9 @@ def emit_math_px(
 
     sm = _SQRT_FULL_RE.fullmatch(norm)
     if sm:
-        prefix, radicand, suffix = sm.group(1), normalize_math_symbols(sm.group(2)), sm.group(3)
+        prefix = _reject_unresolved_latex(sm.group(1), expr)
+        radicand = _reject_unresolved_latex(normalize_math_symbols(sm.group(2)), expr)
+        suffix = _reject_unresolved_latex(sm.group(3), expr)
         rad_w = max(1, len(radicand)) * size * 0.65 + 3.0
         pre_w = sum(size * (0.32 if ch == " " else 0.56) for ch in prefix)
         suf_w = len(suffix) * size * 0.56
@@ -131,11 +137,12 @@ def emit_math_px(
         plain_len = ""
         for m in _SUP_SUB_RE.finditer(norm):
             if m.start() > idx:
-                seg = norm[idx:m.start()].replace("\\", "")
+                seg = _reject_unresolved_latex(norm[idx:m.start()], expr)
                 parts.append(xml_escape(seg))
                 plain_len += seg
             kind = m.group(1)
-            val = (m.group(2) if m.group(2) is not None else m.group(3)).replace("\\", "")
+            raw_val = m.group(2) if m.group(2) is not None else m.group(3)
+            val = _reject_unresolved_latex(raw_val, expr)
             plain_len += val
             dy = f"-{fmt_num(size * 0.36)}" if kind == "^" else f"{fmt_num(size * 0.24)}"
             reset_dy = f"{fmt_num(size * 0.36)}" if kind == "^" else f"-{fmt_num(size * 0.24)}"
@@ -145,7 +152,7 @@ def emit_math_px(
             )
             idx = m.end()
         if idx < len(norm):
-            tail = norm[idx:].replace("\\", "")
+            tail = _reject_unresolved_latex(norm[idx:], expr)
             parts.append(xml_escape(tail))
             plain_len += tail
         add_elem(
@@ -156,4 +163,4 @@ def emit_math_px(
         labels.append(plain_len)
         return
 
-    _raw(px, py, norm.replace("\\", ""), size, anc)
+    _raw(px, py, _reject_unresolved_latex(norm, expr), size, anc)

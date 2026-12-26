@@ -12,50 +12,19 @@ import re
 from xml.sax.saxutils import escape as xml_escape
 
 from diagram_sandbox.hb_geom import (
-    DEFAULT_FONT_FAMILY,
-    MAX_CANVAS_DIM,
-    MAX_PRIMITIVES,
-    MAX_SVG_BYTES,
-    arrowhead_polygon,
-    boxes_overlap_area,
-    estimate_text_box,
-    fmt_num as _fmt,
-    foot_of_perpendicular,
-    lerp,
-    midpoint,
-    normalize_math_symbols,
-    point_to_seg_dist,
-    proj3d,
-    rotate,
-    safe_color as _safe_color,
+    DEFAULT_FONT_FAMILY, MAX_CANVAS_DIM, MAX_PRIMITIVES, MAX_SVG_BYTES,
+    arrowhead_polygon, boxes_overlap_area, estimate_text_box, fmt_num as _fmt,
+    foot_of_perpendicular, lerp, midpoint, normalize_math_symbols,
+    point_to_seg_dist, proj3d, rotate, safe_color as _safe_color,
 )
-from diagram_sandbox.hb_marks import (
-    draw_angle_arc,
-    draw_parallel_arrows,
-    draw_right_angle_mark,
-    draw_tick_marks,
-)
+from diagram_sandbox.hb_marks import draw_angle_arc, draw_parallel_arrows, draw_right_angle_mark, draw_tick_marks
 from diagram_sandbox.hb_text import emit_math_px, emit_raw_text
 
-__all__ = [
-    "Canvas",
-    "MultiPanel",
-    "foot_of_perpendicular",
-    "lerp",
-    "midpoint",
-    "proj3d",
-    "rotate",
-]
+__all__ = ["Canvas", "MultiPanel", "foot_of_perpendicular", "lerp", "midpoint", "proj3d", "rotate"]
 
 _DIR_MAP = {
-    "N": (0.0, -1.0),
-    "NE": (0.72, -0.72),
-    "E": (1.0, 0.0),
-    "SE": (0.72, 0.72),
-    "S": (0.0, 1.0),
-    "SW": (-0.72, 0.72),
-    "W": (-1.0, 0.0),
-    "NW": (-0.72, -0.72),
+    "N": (0.0, -1.0), "NE": (0.72, -0.72), "E": (1.0, 0.0), "SE": (0.72, 0.72),
+    "S": (0.0, 1.0), "SW": (-0.72, 0.72), "W": (-1.0, 0.0), "NW": (-0.72, -0.72),
 }
 
 
@@ -73,6 +42,7 @@ class Canvas:
         padding: float = 24.0,
         title: str = "",
         background: str = "#ffffff",
+        equal_aspect: bool = True,
     ) -> None:
         if not (40 <= width <= MAX_CANVAS_DIM and 40 <= height <= MAX_CANVAS_DIM):
             raise ValueError("Canvas dimensions out of bounds")
@@ -84,6 +54,7 @@ class Canvas:
         self.padding = float(padding)
         self.title = str(title)
         self.background = _safe_color(background)
+        self.equal_aspect = bool(equal_aspect)
         self._elements: list[str] = []
         self._segments_px: list[tuple[float, float, float, float]] = []
         self._text_boxes_px: list[tuple[float, float, float, float]] = []
@@ -91,8 +62,17 @@ class Canvas:
         self._bottom_pad = self.padding + (22.0 if self.title else 0.0)
         usable_w = max(10.0, self.width - 2.0 * self.padding)
         usable_h = max(10.0, self.height - self.padding - self._bottom_pad)
-        self._sx = usable_w / (self.xmax - self.xmin)
-        self._sy = usable_h / (self.ymax - self.ymin)
+        if self.equal_aspect:
+            scale = min(usable_w / (self.xmax - self.xmin), usable_h / (self.ymax - self.ymin))
+            self._sx = scale
+            self._sy = scale
+            self._ox = self.padding + (usable_w - (self.xmax - self.xmin) * scale) * 0.5
+            self._oy = self.padding + (usable_h - (self.ymax - self.ymin) * scale) * 0.5
+        else:
+            self._sx = usable_w / (self.xmax - self.xmin)
+            self._sy = usable_h / (self.ymax - self.ymin)
+            self._ox = self.padding
+            self._oy = self.padding
 
     def _add(self, elem: str) -> None:
         if len(self._elements) >= MAX_PRIMITIVES:
@@ -101,8 +81,8 @@ class Canvas:
             self._elements.append(elem)
 
     def to_px(self, p: tuple[float, float]) -> tuple[float, float]:
-        px = self.padding + (float(p[0]) - self.xmin) * self._sx
-        py = self.padding + (self.ymax - float(p[1])) * self._sy
+        px = self._ox + (float(p[0]) - self.xmin) * self._sx
+        py = self._oy + (self.ymax - float(p[1])) * self._sy
         return (px, py)
 
     def _dash_attr(self, dashed: bool | str) -> str:
@@ -269,7 +249,7 @@ class Canvas:
             x = x0 + (x1 - x0) * (i / steps)
             try:
                 y = float(fn(x))
-            except Exception:
+            except (ValueError, ZeroDivisionError, OverflowError, ArithmeticError):
                 y = math.nan
             if math.isfinite(y) and y_lo <= y <= y_hi:
                 cur.append(self.to_px((x, y)))
@@ -279,6 +259,8 @@ class Canvas:
                 cur = []
         if len(cur) >= 2:
             chunks.append(cur)
+        if not chunks:
+            raise ValueError("plot_curve produced no finite points in domain")
         c = _safe_color(color)
         for ch in chunks:
             d = "M " + " L ".join(f"{_fmt(px)} {_fmt(py)}" for px, py in ch)
@@ -417,13 +399,14 @@ class MultiPanel:
 
     def add_panel(
         self, title: str = "", xmin: float = -5.0, xmax: float = 5.0, ymin: float = -4.0,
-        ymax: float = 4.0, padding: float = 20.0,
+        ymax: float = 4.0, padding: float = 20.0, equal_aspect: bool = True,
     ) -> Canvas:
         if len(self.panels) >= self.cols * self.rows:
             raise ValueError("MultiPanel capacity exceeded")
         c = Canvas(
             width=self.panel_width, height=self.panel_height, xmin=xmin, xmax=xmax,
             ymin=ymin, ymax=ymax, padding=padding, title=title, background="none",
+            equal_aspect=equal_aspect,
         )
         self.panels.append(c)
         return c

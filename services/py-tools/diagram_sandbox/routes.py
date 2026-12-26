@@ -5,19 +5,21 @@ from __future__ import annotations
 import asyncio
 import base64
 import time
-from typing import Any
+from typing import Annotated, Any
 
 import anyio.to_thread
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from compute_fs import atomic_write_bytes, get_work_dir, resolve_sandboxed_path
+from compute_fs import get_work_dir
 from diagram_sandbox.render_pipeline import (
+    NativeRenderError,
     check_glyph_coverage,
     compile_svg_to_vector_pdf_typst,
     rasterize_svg_resvg,
 )
+from diagram_sandbox.safe_output import SafeOutputError, write_scoped_output_no_overwrite
 from diagram_sandbox.sandbox_worker import run_in_sandbox
 from diagram_sandbox.svg_sanitize import SVGSanitizeError, run_gate1_checks, sanitize_svg
 
@@ -26,6 +28,8 @@ SEMAPHORE_ACQUIRE_TIMEOUT_SEC = 15.0
 
 _SANDBOX_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_SANDBOX_JOBS)
 
+LabelItem = Annotated[str, Field(min_length=1, max_length=64)]
+
 
 class DiagramRenderCodeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -33,18 +37,86 @@ class DiagramRenderCodeRequest(BaseModel):
     code: str = Field(min_length=1, max_length=32768)
     render_png: bool = True
     zoom: float = Field(default=2.0, ge=1.0, le=4.0)
-    output_rel_key: str | None = Field(default=None, min_length=1, max_length=512)
-    expected_labels: list[str] = Field(default_factory=list, max_length=32)
-    expected_panels: list[str] = Field(default_factory=list, max_length=12)
+    tenant_id: str | None = Field(default=None, min_length=1, max_length=64)
+    job_id: str | None = Field(default=None, min_length=1, max_length=64)
+    output_rel_key: str | None = Field(default=None, min_length=1, max_length=256)
+    expected_labels: list[LabelItem] = Field(default_factory=list, max_length=32)
+    expected_panels: list[LabelItem] = Field(default_factory=list, max_length=12)
     timeout_sec: float = Field(default=4.0, ge=0.5, le=10.0)
 
 
 class PDFRenderSVGRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    svg: str = Field(min_length=1, max_length=256000)
+    svg: str = Field(min_length=1, max_length=100000)
     title: str = Field(default="", max_length=200)
-    output_rel_key: str | None = Field(default=None, min_length=1, max_length=512)
+    tenant_id: str | None = Field(default=None, min_length=1, max_length=64)
+    job_id: str | None = Field(default=None, min_length=1, max_length=64)
+    output_rel_key: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class GlyphCoverageResponse(BaseModel):
+    loaded_fonts: list[str]
+    unique_chars: int
+    missing_chars: list[str]
+    zero_tofu: bool
+
+
+class Gate1SummaryResponse(BaseModel):
+    passed: bool
+    blocking_errors: list[str]
+    warnings: list[str]
+    missing_labels: list[str]
+    missing_panels: list[str]
+    visible_geometry_count: int
+    content_bounds: list[float] | None
+    text_collisions: list[str]
+    missing_glyphs: list[str]
+    policy_version: str
+
+
+class DiagramRenderCodeResponse(BaseModel):
+    svg: str
+    sanitized_sha256: str
+    png_b64: str | None = None
+    output_rel_key: str | None = None
+    output_sha256: str | None = None
+    output_bytes: int = 0
+    width: int = 0
+    height: int = 0
+    glyph_coverage: GlyphCoverageResponse
+    gate1: Gate1SummaryResponse
+    warnings: list[str]
+    landlock: str
+    elapsed_ms: float
+
+
+class PDFRenderSVGResponse(BaseModel):
+    pdf_b64: str | None = None
+    output_rel_key: str | None = None
+    output_sha256: str | None = None
+    pdf_bytes: int
+    sanitized_sha256: str
+    glyph_coverage: GlyphCoverageResponse
+    elapsed_ms: float
+
+
+class SandboxErrorResponse(BaseModel):
+    detail: str
+    error_code: str
+
+
+_ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    409: {"model": SandboxErrorResponse},
+    422: {"model": SandboxErrorResponse},
+    500: {"model": SandboxErrorResponse},
+    503: {"model": SandboxErrorResponse},
+    504: {"model": SandboxErrorResponse},
+}
+
+
+def _err(status_code: int, error_code: str, detail: str) -> JSONResponse:
+    return JSONResponse({"detail": detail, "error_code": error_code}, status_code=status_code)
 
 
 async def _acquire_slot() -> JSONResponse | None:
@@ -52,14 +124,30 @@ async def _acquire_slot() -> JSONResponse | None:
         await asyncio.wait_for(_SANDBOX_SEMAPHORE.acquire(), timeout=SEMAPHORE_ACQUIRE_TIMEOUT_SEC)
         return None
     except TimeoutError:
-        return JSONResponse(
-            {"detail": "diagram sandbox concurrency slots busy", "error_code": "SANDBOX_BUSY"},
-            status_code=503,
-        )
+        return _err(503, "SANDBOX_BUSY", "diagram sandbox concurrency slots busy")
 
 
-def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> dict[str, Any] | JSONResponse:
+def _map_sandbox_error(err_type: str, err_msg: str) -> JSONResponse:
+    if err_type == "SandboxIsolationUnavailable":
+        return _err(503, "SANDBOX_ISOLATION_UNAVAILABLE", err_msg)
+    if err_type == "TimeoutError":
+        return _err(504, "SANDBOX_TIMEOUT", err_msg)
+    if err_type == "ResourceLimitError":
+        return _err(504, "SANDBOX_RESOURCE_LIMIT", err_msg)
+    if err_type == "SandboxSecurityError":
+        return _err(422, "SANDBOX_SECURITY_ERROR", err_msg)
+    if err_type == "SVGSanitizeError":
+        return _err(422, "SVG_SANITIZE_ERROR", err_msg)
+    if err_type in ("ValueError", "ZeroDivisionError", "TypeError"):
+        return _err(422, "SANDBOX_EXEC_ERROR", err_msg)
+    return _err(500, "SANDBOX_INTERNAL_ERROR", err_msg)
+
+
+def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCodeResponse | JSONResponse:
     t0 = time.perf_counter()
+    if len(body.code.encode("utf-8")) > 32_768:
+        return _err(422, "SANDBOX_SECURITY_ERROR", "code exceeds 32768 UTF-8 bytes")
+
     res = run_in_sandbox(
         body.code,
         timeout=body.timeout_sec,
@@ -67,94 +155,148 @@ def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> dict[str, Any] 
         expected_panels=body.expected_panels,
     )
     if not res.get("ok"):
-        err_type = str(res.get("error_type") or "SandboxError")
-        err_msg = str(res.get("error") or "diagram execution failed")
-        code_map = {
-            "SandboxSecurityError": "SANDBOX_SECURITY_ERROR",
-            "SVGSanitizeError": "SVG_SANITIZE_ERROR",
-            "TimeoutError": "SANDBOX_TIMEOUT",
-        }
-        error_code = code_map.get(err_type, "SANDBOX_EXEC_ERROR")
-        return JSONResponse({"detail": err_msg, "error_code": error_code}, status_code=422)
+        return _map_sandbox_error(
+            str(res.get("error_type") or "SandboxError"),
+            str(res.get("error") or "diagram execution failed"),
+        )
 
-    svg_str = str(res["svg"])
-    gate1 = res.get("gate1") or run_gate1_checks(
-        svg_str,
-        expected_labels=body.expected_labels,
-        expected_panels=body.expected_panels,
-    )
-    warnings = list(gate1.get("warnings") or [])
-    glyph_coverage = check_glyph_coverage(svg_str)
-    if not glyph_coverage.get("zero_tofu", True):
-        missing = "".join(glyph_coverage.get("missing_chars") or [])
-        warnings.append(f"missing_glyphs:{missing}")
+    landlock = str(res.get("landlock") or "")
+    if landlock != "enforced_zero_fs":
+        return _err(503, "SANDBOX_ISOLATION_UNAVAILABLE", f"landlock not enforced: {landlock}")
 
+    # P0-02: Parent independently re-sanitizes and re-runs Gate 1 on child SVG.
+    try:
+        clean_svg = sanitize_svg(str(res["svg"]))
+        glyph_cov = check_glyph_coverage(clean_svg)
+        gate1 = run_gate1_checks(
+            clean_svg,
+            expected_labels=body.expected_labels,
+            expected_panels=body.expected_panels,
+            missing_glyphs=list(glyph_cov.get("missing_chars") or []),
+        )
+    except SVGSanitizeError as exc:
+        return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+
+    warnings = list(gate1["warnings"]) + list(gate1["blocking_errors"])
     png_b64: str | None = None
     written_rel_key: str | None = None
+    output_sha256: str | None = None
+    output_bytes = 0
     width = 0
     height = 0
+
     if body.render_png:
-        png_bytes, width, height, _ = rasterize_svg_resvg(svg_str, zoom=body.zoom)
+        try:
+            png_bytes, width, height, _ = rasterize_svg_resvg(clean_svg, zoom=body.zoom)
+        except SVGSanitizeError as exc:
+            return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+        except NativeRenderError as exc:
+            return _err(exc.status_code, exc.error_code, exc.detail)
+
         if body.output_rel_key:
-            work_root = get_work_dir()
-            target, rel_key = resolve_sandboxed_path(work_root, body.output_rel_key, forbid_symlinks=True)
-            atomic_write_bytes(work_root, target, png_bytes)
-            written_rel_key = rel_key
+            try:
+                written_rel_key, output_sha256, output_bytes = write_scoped_output_no_overwrite(
+                    get_work_dir(),
+                    tenant_id=body.tenant_id,
+                    job_id=body.job_id,
+                    output_rel_key=body.output_rel_key,
+                    expected_ext=".png",
+                    data=png_bytes,
+                )
+            except SafeOutputError as exc:
+                return _err(exc.status_code, exc.error_code, exc.detail)
         else:
             png_b64 = base64.b64encode(png_bytes).decode("ascii")
+            output_bytes = len(png_bytes)
 
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    return {
-        "svg": svg_str,
-        "sanitized_sha256": str(gate1["sanitized_sha256"]),
-        "png_b64": png_b64,
-        "output_rel_key": written_rel_key,
-        "width": width,
-        "height": height,
-        "glyph_coverage": glyph_coverage,
-        "warnings": warnings,
-        "landlock": str(res.get("landlock") or "unknown"),
-        "elapsed_ms": round(elapsed_ms, 2),
-    }
+    return DiagramRenderCodeResponse(
+        svg=clean_svg,
+        sanitized_sha256=str(gate1["sanitized_sha256"]),
+        png_b64=png_b64,
+        output_rel_key=written_rel_key,
+        output_sha256=output_sha256,
+        output_bytes=output_bytes,
+        width=width,
+        height=height,
+        glyph_coverage=GlyphCoverageResponse(**glyph_cov),
+        gate1=Gate1SummaryResponse(
+            passed=bool(gate1["passed"]),
+            blocking_errors=list(gate1["blocking_errors"]),
+            warnings=list(gate1["warnings"]),
+            missing_labels=list(gate1["missing_labels"]),
+            missing_panels=list(gate1["missing_panels"]),
+            visible_geometry_count=int(gate1["visible_geometry_count"]),
+            content_bounds=gate1["content_bounds"],
+            text_collisions=list(gate1["text_collisions"]),
+            missing_glyphs=list(gate1["missing_glyphs"]),
+            policy_version=str(gate1["policy_version"]),
+        ),
+        warnings=warnings,
+        landlock=landlock,
+        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+    )
 
 
-def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> dict[str, Any] | JSONResponse:
+def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGResponse | JSONResponse:
     t0 = time.perf_counter()
+    if len(body.svg.encode("utf-8")) > 100_000:
+        return _err(422, "SVG_SANITIZE_ERROR", "svg exceeds 100000 UTF-8 bytes")
+
     try:
         clean_svg = sanitize_svg(body.svg)
-        gate1 = run_gate1_checks(clean_svg)
+        glyph_cov = check_glyph_coverage(clean_svg, extra_text=body.title)
+        gate1 = run_gate1_checks(
+            clean_svg,
+            missing_glyphs=list(glyph_cov.get("missing_chars") or []),
+        )
     except SVGSanitizeError as exc:
-        return JSONResponse({"detail": str(exc), "error_code": "SVG_SANITIZE_ERROR"}, status_code=422)
+        return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+
+    if not glyph_cov["zero_tofu"]:
+        return _err(422, "MISSING_GLYPHS", f"Missing glyphs in bundled fonts: {''.join(glyph_cov['missing_chars'])}")
+    if not gate1["passed"]:
+        return _err(422, "GATE1_FAILED", f"Gate 1 blocking errors: {', '.join(gate1['blocking_errors'])}")
 
     try:
         pdf_bytes, _ = compile_svg_to_vector_pdf_typst(clean_svg, title=body.title)
-    except Exception as exc:
-        return JSONResponse({"detail": str(exc)[:400], "error_code": "TYPST_COMPILE_ERROR"}, status_code=422)
+    except SVGSanitizeError as exc:
+        return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+    except NativeRenderError as exc:
+        return _err(exc.status_code, exc.error_code, exc.detail)
 
     pdf_b64: str | None = None
     written_rel_key: str | None = None
+    output_sha256: str | None = None
     if body.output_rel_key:
-        work_root = get_work_dir()
-        target, rel_key = resolve_sandboxed_path(work_root, body.output_rel_key, forbid_symlinks=True)
-        atomic_write_bytes(work_root, target, pdf_bytes)
-        written_rel_key = rel_key
+        try:
+            written_rel_key, output_sha256, _ = write_scoped_output_no_overwrite(
+                get_work_dir(),
+                tenant_id=body.tenant_id,
+                job_id=body.job_id,
+                output_rel_key=body.output_rel_key,
+                expected_ext=".pdf",
+                data=pdf_bytes,
+            )
+        except SafeOutputError as exc:
+            return _err(exc.status_code, exc.error_code, exc.detail)
     else:
         pdf_b64 = base64.b64encode(pdf_bytes).decode("ascii")
 
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    return {
-        "pdf_b64": pdf_b64,
-        "output_rel_key": written_rel_key,
-        "pdf_bytes": len(pdf_bytes),
-        "sanitized_sha256": str(gate1["sanitized_sha256"]),
-        "elapsed_ms": round(elapsed_ms, 2),
-    }
+    return PDFRenderSVGResponse(
+        pdf_b64=pdf_b64,
+        output_rel_key=written_rel_key,
+        output_sha256=output_sha256,
+        pdf_bytes=len(pdf_bytes),
+        sanitized_sha256=str(gate1["sanitized_sha256"]),
+        glyph_coverage=GlyphCoverageResponse(**glyph_cov),
+        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+    )
 
 
 def create_diagram_sandbox_router() -> APIRouter:
     router = APIRouter()
 
-    @router.post("/v2/diagram/render-code")
+    @router.post("/v2/diagram/render-code", response_model=DiagramRenderCodeResponse, responses=_ERROR_RESPONSES)
     async def v2_diagram_render_code(body: DiagramRenderCodeRequest) -> Any:
         busy = await _acquire_slot()
         if busy is not None:
@@ -164,7 +306,7 @@ def create_diagram_sandbox_router() -> APIRouter:
         finally:
             _SANDBOX_SEMAPHORE.release()
 
-    @router.post("/v2/pdf/render-svg")
+    @router.post("/v2/pdf/render-svg", response_model=PDFRenderSVGResponse, responses=_ERROR_RESPONSES)
     async def v2_pdf_render_svg(body: PDFRenderSVGRequest) -> Any:
         busy = await _acquire_slot()
         if busy is not None:

@@ -1,17 +1,18 @@
 """Isolated subprocess runner for hb_draw geometry scripts.
 
-Double-layer sandbox:
-1. Parent spawns `python -I -S sandbox_worker.py --worker` with `env={}`, `close_fds=True`,
-   own process group (`start_new_session=True`), bounded wall-clock timeout,
-   streaming stdout byte cap (512 KiB), and guaranteed process-group SIGKILL + wait()
-   (zero zombie processes).
-2. Child applies OS resource limits before executing any user AST:
-   - RLIMIT_CPU = (4, 4), RLIMIT_AS = (192 MiB, 192 MiB), RLIMIT_FSIZE = (0, 0),
-     RLIMIT_NOFILE = (16, 16), RLIMIT_NPROC = (16, 16)
-   - Explicitly blocks numpy & matplotlib in sys.modules
-   - Applies Linux Landlock v1 empty-path ruleset (`enforced_zero_fs`) AFTER pre-importing
-     trusted modules, revoking ALL filesystem open/read/write access (including /app/data)
-   - Interprets AST strictly via sandbox_ast (never calls exec/eval/compile).
+Double-layer fail-closed sandbox:
+1. Parent spawns `python -I -S sandbox_worker.py --worker` via `proc_runner`
+   with absolute wall-clock deadline (before spawn/stdin write), non-blocking
+   stdin/stdout/stderr, hard byte caps, and unconditional process-group SIGKILL.
+2. Child applies OS isolation BEFORE reading/executing ANY user code:
+   - Blocks numpy & matplotlib in sys.modules
+   - Pre-imports trusted stdlib-only modules
+   - Applies Linux Landlock v1 empty-path ruleset (`enforced_zero_fs`), revoking ALL
+     filesystem & Unix Domain Socket access (including /app/data, /var/lib/hongbi-work,
+     /run/py-tools). If Landlock is NOT `enforced_zero_fs`, child FAILS CLOSED immediately
+     with `SandboxIsolationUnavailable` (never interprets user code).
+   - Applies strict RLIMIT_CPU / RLIMIT_AS / RLIMIT_FSIZE / RLIMIT_NOFILE / RLIMIT_NPROC
+     (clamping to current hard limit and failing closed on error).
 """
 
 from __future__ import annotations
@@ -20,11 +21,10 @@ import json
 import os
 import resource
 import signal
-import subprocess
 import sys
-import time
 from typing import Any
 
+MAX_IPC_INPUT_BYTES = 128 * 1024
 MAX_STDOUT_BYTES = 512 * 1024
 DEFAULT_TIMEOUT_SEC = 4.0
 CHILD_RLIMIT_CPU = 4
@@ -34,11 +34,52 @@ CHILD_RLIMIT_NOFILE = 16
 CHILD_RLIMIT_NPROC = 16
 
 
-def _apply_landlock_deny_data() -> str:
-    """Apply Linux Landlock v1 zero-path ruleset revoking all filesystem access.
+def _apply_seccomp_deny_sockets() -> str:
+    """Install minimal seccomp-BPF filter returning EPERM on socket()/connect() syscalls."""
+    try:
+        import ctypes
+        import errno
 
-    Returns status string: 'enforced_zero_fs', 'unsupported', or 'error:<msg>'.
-    """
+        arch = os.uname().machine.lower()
+        if arch in ("x86_64", "amd64"):
+            nr_socket, nr_connect = 41, 42
+        elif arch in ("aarch64", "arm64"):
+            nr_socket, nr_connect = 198, 203
+        else:
+            return "unsupported_arch"
+
+        class SockFilter(ctypes.Structure):
+            _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
+
+        class SockFprog(ctypes.Structure):
+            _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(SockFilter))]
+
+        bpf_ld_w_abs = 0x20
+        bpf_jmp_jeq_k = 0x15
+        bpf_ret_k = 0x06
+        seccomp_ret_allow = 0x7FFF0000
+        seccomp_ret_errno = 0x00050000 | errno.EPERM
+        pr_set_seccomp = 22
+        seccomp_mode_filter = 2
+
+        insns = (SockFilter * 5)(
+            SockFilter(bpf_ld_w_abs, 0, 0, 0),  # load syscall nr (offsetof(seccomp_data, nr) == 0)
+            SockFilter(bpf_jmp_jeq_k, 2, 0, nr_socket),
+            SockFilter(bpf_jmp_jeq_k, 1, 0, nr_connect),
+            SockFilter(bpf_ret_k, 0, 0, seccomp_ret_allow),
+            SockFilter(bpf_ret_k, 0, 0, seccomp_ret_errno),
+        )
+        prog = SockFprog(len=len(insns), filter=insns)
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        if libc.prctl(pr_set_seccomp, seccomp_mode_filter, ctypes.byref(prog), 0, 0) != 0:
+            return f"error:seccomp:{ctypes.get_errno()}"
+        return "enforced_no_sockets"
+    except Exception as exc:
+        return f"error:{exc}"
+
+
+def _apply_landlock_deny_data() -> str:
+    """Apply Linux Landlock v1 zero-path ruleset revoking all filesystem & UDS access."""
     try:
         import ctypes
         import errno
@@ -47,8 +88,7 @@ def _apply_landlock_deny_data() -> str:
         sys_landlock_create_ruleset = 444
         sys_landlock_restrict_self = 446
         pr_set_no_new_privs = 38
-
-        all_fs = (1 << 13) - 1  # Landlock ABI v1 access rights bits 0..12
+        all_fs = (1 << 13) - 1
 
         class RulesetAttr(ctypes.Structure):
             _fields_ = [("handled_access_fs", ctypes.c_uint64)]
@@ -62,13 +102,13 @@ def _apply_landlock_deny_data() -> str:
             return f"error:create_ruleset:{err}"
 
         try:
-            # All trusted modules are already imported in memory. Adding ZERO path_beneath
-            # rules revokes ALL filesystem open/read/write access (including /app/data,
-            # /var/lib/hongbi-work, /run/py-tools, /etc, /tmp), creating a pure compute jail.
             if libc.prctl(pr_set_no_new_privs, 1, 0, 0, 0) != 0:
                 return f"error:prctl:{ctypes.get_errno()}"
             if libc.syscall(sys_landlock_restrict_self, ruleset_fd, 0) != 0:
                 return f"error:restrict_self:{ctypes.get_errno()}"
+            seccomp_st = _apply_seccomp_deny_sockets()
+            if seccomp_st != "enforced_no_sockets":
+                return f"error:seccomp:{seccomp_st}"
             return "enforced_zero_fs"
         finally:
             os.close(ruleset_fd)
@@ -76,34 +116,70 @@ def _apply_landlock_deny_data() -> str:
         return f"error:{exc}"
 
 
+def _set_clamped_rlimit(res_const: int, limit: int) -> None:
+    _, cur_hard = resource.getrlimit(res_const)
+    target = limit if cur_hard == resource.RLIM_INFINITY else min(limit, cur_hard)
+    resource.setrlimit(res_const, (target, target))
+
+
+def _apply_strict_rlimits() -> None:
+    _set_clamped_rlimit(resource.RLIMIT_CPU, CHILD_RLIMIT_CPU)
+    _set_clamped_rlimit(resource.RLIMIT_AS, CHILD_RLIMIT_AS)
+    _set_clamped_rlimit(resource.RLIMIT_FSIZE, CHILD_RLIMIT_FSIZE)
+    _set_clamped_rlimit(resource.RLIMIT_NOFILE, CHILD_RLIMIT_NOFILE)
+    _set_clamped_rlimit(resource.RLIMIT_NPROC, CHILD_RLIMIT_NPROC)
+
+
 def _child_main() -> None:
     sys.dont_write_bytecode = True
-    # Explicitly block heavy numeric/plotting stacks inside the sandbox child
     sys.modules["numpy"] = None  # type: ignore[assignment]
     sys.modules["matplotlib"] = None  # type: ignore[assignment]
 
-    # Add services/py-tools root so `diagram_sandbox.*` imports work under `python -I -S`
     pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if pkg_parent not in sys.path:
         sys.path.insert(0, pkg_parent)
 
-    # Pre-import trusted stdlib-only modules BEFORE tightening NOFILE & Landlock
     from diagram_sandbox import hb_draw, sandbox_ast, svg_sanitize  # noqa: F401
 
     landlock_status = _apply_landlock_deny_data()
+    if landlock_status != "enforced_zero_fs":
+        out: dict[str, Any] = {
+            "ok": False,
+            "error_type": "SandboxIsolationUnavailable",
+            "error": f"Landlock zero-fs isolation required, got: {landlock_status}",
+            "landlock": landlock_status,
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False))
+        sys.stdout.flush()
+        return
 
-    resource.setrlimit(resource.RLIMIT_CPU, (CHILD_RLIMIT_CPU, CHILD_RLIMIT_CPU))
-    resource.setrlimit(resource.RLIMIT_AS, (CHILD_RLIMIT_AS, CHILD_RLIMIT_AS))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (CHILD_RLIMIT_FSIZE, CHILD_RLIMIT_FSIZE))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (CHILD_RLIMIT_NOFILE, CHILD_RLIMIT_NOFILE))
     try:
-        resource.setrlimit(resource.RLIMIT_NPROC, (CHILD_RLIMIT_NPROC, CHILD_RLIMIT_NPROC))
-    except (ValueError, OSError):
-        pass
+        _apply_strict_rlimits()
+    except (ValueError, OSError) as exc:
+        out = {
+            "ok": False,
+            "error_type": "SandboxIsolationUnavailable",
+            "error": f"Failed to enforce child rlimits: {exc}",
+            "landlock": landlock_status,
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False))
+        sys.stdout.flush()
+        return
 
-    raw_in = sys.stdin.read(64 * 1024)
+    raw_bytes = sys.stdin.buffer.read(MAX_IPC_INPUT_BYTES + 1)
+    if len(raw_bytes) > MAX_IPC_INPUT_BYTES:
+        out = {
+            "ok": False,
+            "error_type": "SandboxSecurityError",
+            "error": f"Sandbox IPC input exceeds {MAX_IPC_INPUT_BYTES} bytes",
+            "landlock": landlock_status,
+        }
+        sys.stdout.write(json.dumps(out, ensure_ascii=False))
+        sys.stdout.flush()
+        return
+
     try:
-        payload = json.loads(raw_in)
+        payload = json.loads(raw_bytes.decode("utf-8"))
         source = payload["source"]
         expected_labels = payload.get("expected_labels") or []
         expected_panels = payload.get("expected_panels") or []
@@ -114,7 +190,7 @@ def _child_main() -> None:
             expected_labels=expected_labels,
             expected_panels=expected_panels,
         )
-        out: dict[str, Any] = {
+        out = {
             "ok": True,
             "svg": clean_svg,
             "gate1": gate1,
@@ -132,15 +208,6 @@ def _child_main() -> None:
     sys.stdout.flush()
 
 
-def _reap_proc_group(proc: subprocess.Popen[bytes]) -> None:
-    if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
-
-
 def run_in_sandbox(
     source: str,
     *,
@@ -149,8 +216,6 @@ def run_in_sandbox(
     expected_panels: list[str] | None = None,
 ) -> dict[str, Any]:
     """Execute restricted geometry script in an isolated `python -I -S` child process."""
-    worker_path = os.path.abspath(__file__)
-    cmd = [sys.executable, "-I", "-S", worker_path, "--worker"]
     payload = json.dumps(
         {
             "source": source,
@@ -159,72 +224,67 @@ def run_in_sandbox(
         },
         ensure_ascii=False,
     ).encode("utf-8")
+    if len(payload) > MAX_IPC_INPUT_BYTES:
+        return {
+            "ok": False,
+            "error_type": "SandboxSecurityError",
+            "error": f"Encoded IPC payload exceeds {MAX_IPC_INPUT_BYTES} bytes",
+            "elapsed_ms": 0.0,
+        }
 
-    t0 = time.perf_counter()
-    proc = subprocess.Popen(
+    from diagram_sandbox.proc_runner import run_bounded_subprocess
+
+    worker_path = os.path.abspath(__file__)
+    cmd = [sys.executable, "-I", "-S", worker_path, "--worker"]
+    res = run_bounded_subprocess(
         cmd,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        payload,
+        timeout=timeout,
+        max_stdout_bytes=MAX_STDOUT_BYTES,
         env={},
-        close_fds=True,
-        start_new_session=True,
     )
-    try:
-        if proc.stdin is None or proc.stdout is None or proc.stderr is None:
-            raise RuntimeError("Sandbox stdio pipe unavailable")
-        proc.stdin.write(payload)
-        proc.stdin.close()
-
-        deadline = time.monotonic() + timeout
-        stdout_chunks: list[bytes] = []
-        total_bytes = 0
-        while True:
-            rem = deadline - time.monotonic()
-            if rem <= 0:
-                raise subprocess.TimeoutExpired(cmd, timeout)
-            chunk = proc.stdout.read(65536)
-            if not chunk:
-                break
-            total_bytes += len(chunk)
-            if total_bytes > MAX_STDOUT_BYTES:
-                raise ValueError(f"Sandbox stdout exceeded {MAX_STDOUT_BYTES} bytes")
-            stdout_chunks.append(chunk)
-
-        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
-        stderr_data = proc.stderr.read(8192).decode("utf-8", errors="replace")
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-
-        raw_out = b"".join(stdout_chunks).decode("utf-8", errors="replace").strip()
-        if not raw_out:
-            return {
-                "ok": False,
-                "error_type": "ChildCrash",
-                "error": f"exit={proc.returncode} stderr={stderr_data[:300]}",
-                "elapsed_ms": elapsed_ms,
-            }
-        res: dict[str, Any] = json.loads(raw_out)
-        res["elapsed_ms"] = elapsed_ms
-        res["returncode"] = proc.returncode
-        return res
-    except subprocess.TimeoutExpired:
-        _reap_proc_group(proc)
+    if res.timed_out:
         return {
             "ok": False,
             "error_type": "TimeoutError",
-            "error": f"Sandbox exceeded {timeout}s timeout",
-            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+            "error": f"Sandbox exceeded {timeout}s wall-clock timeout",
+            "elapsed_ms": res.elapsed_ms,
         }
-    except Exception as exc:
-        _reap_proc_group(proc)
+    if res.stdout_overflow or res.stderr_overflow:
         return {
             "ok": False,
-            "error_type": type(exc).__name__,
-            "error": str(exc)[:400],
-            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+            "error_type": "ResourceLimitError",
+            "error": "Sandbox output exceeded byte cap",
+            "elapsed_ms": res.elapsed_ms,
         }
-    finally:
-        _reap_proc_group(proc)
+    raw_out = res.stdout.decode("utf-8", errors="replace").strip()
+    if not raw_out:
+        if res.returncode in (-signal.SIGXCPU, -signal.SIGKILL, -signal.SIGXFSZ):
+            return {
+                "ok": False,
+                "error_type": "ResourceLimitError",
+                "error": f"Sandbox terminated by resource limit signal ({res.returncode})",
+                "elapsed_ms": res.elapsed_ms,
+            }
+        stderr_txt = res.stderr.decode("utf-8", errors="replace")[:300]
+        return {
+            "ok": False,
+            "error_type": "ChildCrash",
+            "error": f"exit={res.returncode} stderr={stderr_txt}",
+            "elapsed_ms": res.elapsed_ms,
+        }
+    try:
+        parsed: dict[str, Any] = json.loads(raw_out)
+    except json.JSONDecodeError as exc:
+        return {
+            "ok": False,
+            "error_type": "MalformedIPC",
+            "error": f"Invalid JSON from sandbox child: {exc}",
+            "elapsed_ms": res.elapsed_ms,
+        }
+    parsed["elapsed_ms"] = res.elapsed_ms
+    parsed["returncode"] = res.returncode
+    return parsed
 
 
 if __name__ == "__main__":

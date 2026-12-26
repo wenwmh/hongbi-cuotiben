@@ -316,7 +316,7 @@ class PdfBodyBudget:
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http' or not (
             scope['path'].startswith('/pdf/')
-            or scope['path'].startswith('/v2/pdf/')
+            or (scope['path'].startswith('/v2/pdf/') and scope['path'] != '/v2/pdf/render-svg')
             or scope['path'] == '/annotate'
             or scope['path'] == '/docx/extract'
         ):
@@ -486,8 +486,9 @@ class DiagramAndImageBodyBudget:
             return await self.app(scope, receive, send)
         path = scope['path']
         is_diagram = path == '/diagram/render'
+        is_sandbox = path in ('/v2/diagram/render-code', '/v2/pdf/render-svg')
         is_v2_image = path.startswith('/v2/image/')
-        is_image = path.startswith('/image/') or is_v2_image
+        is_image = path.startswith('/image/') or is_v2_image or is_sandbox
         is_embed = path == '/embed/local'
         if not (is_diagram or is_image or is_embed):
             return await self.app(scope, receive, send)
@@ -497,6 +498,8 @@ class DiagramAndImageBodyBudget:
         length = headers.get(b'content-length')
         if is_diagram:
             limit, label = DIAGRAM_BODY_BYTES, 'Diagram'
+        elif is_sandbox:
+            limit, label = (96_000 if path == '/v2/diagram/render-code' else 160_000), 'Sandbox'
         elif is_embed:
             limit, label = EMBED_BODY_BYTES, 'Embed'
         elif is_v2_image:

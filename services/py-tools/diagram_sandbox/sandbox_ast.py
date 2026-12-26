@@ -2,11 +2,11 @@
 
 Security model:
 - NEVER calls exec(), eval(), or compile() on untrusted code.
-- Parses with ast.parse() and validates every AST node against a strict allowlist.
-- Forbids Import/ImportFrom, While, Try, With, ClassDef, Global/Nonlocal, Yield/Await,
-  any dunder/private identifier (_*), and any builtin outside a tiny pure-math subset.
-- Enforces hard bounds on source bytes, AST node count, AST depth, execution steps,
-  loop iterations, recursion depth, exponentiation, and collection size.
+- NEVER allows returning raw untrusted SVG strings (must produce Canvas or MultiPanel).
+- Enforces hard bounds on source UTF-8 bytes, AST node count, AST depth, execution steps,
+  loop iterations, recursion depth, exponentiation, integer bit length, finite floats,
+  symmetric sequence multiplication/concatenation, and cumulative allocation budget.
+- Forbids string `%` formatting (Mod is numeric-only).
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ MAX_AST_DEPTH = 30
 MAX_EXEC_STEPS = 20_000
 MAX_RECURSION_DEPTH = 16
 MAX_COLLECTION_LEN = 500
+MAX_ALLOC_UNITS = 50_000
 MAX_EXPONENT = 64
+MAX_INT_BITS = 128
 
 _SAFE_MATH_ATTRS = frozenset({
     "pi", "e", "tau", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
@@ -62,6 +64,13 @@ class _ReturnSignal(Exception):
         self.value = value
 
 
+def _bounded_seq(ctor, seq=(), name: str = "seq"):
+    out = ctor(seq)
+    if len(out) > MAX_COLLECTION_LEN:
+        raise SandboxSecurityError(f"{name} length exceeds {MAX_COLLECTION_LEN}")
+    return out
+
+
 def _safe_range(*args: Any) -> list[int]:
     r = range(*args)
     if len(r) > MAX_COLLECTION_LEN:
@@ -70,12 +79,13 @@ def _safe_range(*args: Any) -> list[int]:
 
 
 _SAFE_BUILTINS: dict[str, Any] = {
-    "abs": abs, "min": min, "max": max, "round": round, "len": len,
-    "range": _safe_range,
-    "enumerate": lambda seq, start=0: list(enumerate(seq, start)),
-    "zip": lambda *seqs: list(zip(*seqs)),
-    "sum": sum, "int": int, "float": float, "str": str,
-    "bool": bool, "list": list, "tuple": tuple,
+    "abs": abs, "min": min, "max": max, "round": round, "len": len, "range": _safe_range,
+    "enumerate": lambda seq, start=0: _bounded_seq(list, enumerate(seq, start), "enumerate"),
+    "zip": lambda *seqs: _bounded_seq(list, zip(*seqs), "zip"),
+    "sum": sum, "int": int, "float": float, "bool": bool,
+    "str": lambda v="": _bounded_seq(str, v, "str"),
+    "list": lambda seq=(): _bounded_seq(list, seq, "list"),
+    "tuple": lambda seq=(): _bounded_seq(tuple, seq, "tuple"),
 }
 _BIN_OPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -173,6 +183,7 @@ class _Interpreter:
     def __init__(self) -> None:
         self.steps = 0
         self.depth = 0
+        self.alloc_units = 0
         self.globals: dict[str, Any] = {
             "math": _MATH_NS, "hb_draw": _HBDRAW_NS,
             "Canvas": hb_draw.Canvas, "MultiPanel": hb_draw.MultiPanel,
@@ -189,10 +200,25 @@ class _Interpreter:
         if self.steps > MAX_EXEC_STEPS:
             raise SandboxSecurityError(f"Execution step limit exceeded ({MAX_EXEC_STEPS})")
 
+    def _check_value(self, val: Any) -> Any:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, int) and val.bit_length() > MAX_INT_BITS:
+            raise SandboxSecurityError(f"Integer exceeds {MAX_INT_BITS}-bit bound")
+        if isinstance(val, float) and not math.isfinite(val):
+            raise SandboxSecurityError("Non-finite float result")
+        if isinstance(val, (str, list, tuple, dict)):
+            n = len(val)
+            if n > MAX_COLLECTION_LEN:
+                raise SandboxSecurityError(f"Collection/string length exceeds {MAX_COLLECTION_LEN}")
+            self.alloc_units += n
+            if self.alloc_units > MAX_ALLOC_UNITS:
+                raise SandboxSecurityError(f"Cumulative allocation budget exceeded ({MAX_ALLOC_UNITS})")
+        return val
+
     def run(self, tree: ast.Module) -> str:
         self._exec_block(tree.body, self.globals)
-        if "svg" in self.globals and isinstance(self.globals["svg"], str):
-            return self.globals["svg"]
+        # P0-02: Never accept arbitrary raw `svg` strings; must produce trusted Canvas/MultiPanel.
         for key in ("diagram", "canvas", "fig", "mp", "panel", "c"):
             obj = self.globals.get(key)
             if isinstance(obj, (hb_draw.Canvas, hb_draw.MultiPanel)):
@@ -200,7 +226,7 @@ class _Interpreter:
         for obj in reversed(list(self.globals.values())):
             if isinstance(obj, (hb_draw.Canvas, hb_draw.MultiPanel)):
                 return obj.to_svg()
-        raise SandboxSecurityError("Script did not produce a Canvas, MultiPanel, or svg string")
+        raise SandboxSecurityError("Script must produce a Canvas or MultiPanel object")
 
     def _exec_block(self, stmts: list[ast.stmt], env: dict[str, Any]) -> None:
         for stmt in stmts:
@@ -286,18 +312,28 @@ class _Interpreter:
             self.depth -= 1
 
     def _apply_binop(self, op: ast.operator, left: Any, right: Any) -> Any:
+        if isinstance(op, ast.Mod):
+            if not (isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)) and not isinstance(right, bool)):
+                raise SandboxSecurityError("Modulo operator is only allowed on numbers (string % formatting forbidden)")
         if isinstance(op, ast.Pow):
             if isinstance(right, (int, float)) and abs(right) > MAX_EXPONENT:
                 raise SandboxSecurityError(f"Exponent exceeds safe bound ({MAX_EXPONENT})")
             if isinstance(left, (int, float)) and abs(left) > 1e6:
                 raise SandboxSecurityError("Power base out of safe bounds")
-        if isinstance(op, ast.Mult) and isinstance(left, (str, list, tuple)) and isinstance(right, int):
-            if right > MAX_COLLECTION_LEN:
-                raise SandboxSecurityError("Sequence repetition too large")
+        if isinstance(op, ast.Mult):
+            if isinstance(left, (str, list, tuple)) and isinstance(right, int):
+                if right < 0 or len(left) * right > MAX_COLLECTION_LEN:
+                    raise SandboxSecurityError("Sequence repetition too large")
+            elif isinstance(right, (str, list, tuple)) and isinstance(left, int):
+                if left < 0 or len(right) * left > MAX_COLLECTION_LEN:
+                    raise SandboxSecurityError("Sequence repetition too large")
+        if isinstance(op, ast.Add) and isinstance(left, (str, list, tuple)) and isinstance(right, (str, list, tuple)):
+            if len(left) + len(right) > MAX_COLLECTION_LEN:
+                raise SandboxSecurityError("Sequence concatenation exceeds safe bound")
         fn = _BIN_OPS.get(type(op))
         if fn is None:
             raise SandboxSecurityError(f"Disallowed binary operator: {type(op).__name__}")
-        return fn(left, right)
+        return self._check_value(fn(left, right))
 
     def _eval(self, node: ast.AST, env: dict[str, Any]) -> Any:
         self._tick()
@@ -313,16 +349,16 @@ class _Interpreter:
             if len(node.elts) > MAX_COLLECTION_LEN:
                 raise SandboxSecurityError("Sequence literal too large")
             vals = [self._eval(e, env) for e in node.elts]
-            return tuple(vals) if isinstance(node, ast.Tuple) else vals
+            return self._check_value(tuple(vals) if isinstance(node, ast.Tuple) else vals)
         if isinstance(node, ast.Dict):
             if len(node.keys) > MAX_COLLECTION_LEN:
                 raise SandboxSecurityError("Dict too large")
-            return {self._eval(k, env): self._eval(v, env) for k, v in zip(node.keys, node.values) if k is not None}
+            return self._check_value({self._eval(k, env): self._eval(v, env) for k, v in zip(node.keys, node.values) if k is not None})
         if isinstance(node, ast.UnaryOp):
             fn = _UNARY_OPS.get(type(node.op))
             if fn is None:
                 raise SandboxSecurityError(f"Disallowed unary operator: {type(node.op).__name__}")
-            return fn(self._eval(node.operand, env))
+            return self._check_value(fn(self._eval(node.operand, env)))
         if isinstance(node, ast.BinOp):
             return self._apply_binop(node.op, self._eval(node.left, env), self._eval(node.right, env))
         if isinstance(node, ast.BoolOp):
@@ -351,7 +387,7 @@ class _Interpreter:
                 lo = self._eval(node.slice.lower, env) if node.slice.lower else None
                 hi = self._eval(node.slice.upper, env) if node.slice.upper else None
                 st = self._eval(node.slice.step, env) if node.slice.step else None
-                return obj[lo:hi:st]
+                return self._check_value(obj[lo:hi:st])
             return obj[self._eval(node.slice, env)]
         if isinstance(node, ast.Lambda):
             params = [a.arg for a in node.args.args]
@@ -388,16 +424,16 @@ class _Interpreter:
         args = tuple(self._eval(a, env) for a in node.args)
         kwargs = {kw.arg: self._eval(kw.value, env) for kw in node.keywords if kw.arg is not None}
         if isinstance(fn, _UserFunc):
-            return fn(*args, **kwargs)
+            return self._check_value(fn(*args, **kwargs))
         if fn in _SAFE_BUILTINS.values() or fn in (
             hb_draw.Canvas, hb_draw.MultiPanel, hb_draw.proj3d, hb_draw.lerp,
             hb_draw.midpoint, hb_draw.rotate, hb_draw.foot_of_perpendicular,
         ):
-            return fn(*args, **kwargs)
+            return self._check_value(fn(*args, **kwargs))
         if getattr(fn, "__module__", "") == "math" and getattr(fn, "__name__", "") in _SAFE_MATH_ATTRS:
-            return fn(*args, **kwargs)
+            return self._check_value(fn(*args, **kwargs))
         if hasattr(fn, "__self__") and isinstance(fn.__self__, (hb_draw.Canvas, hb_draw.MultiPanel)):
-            return fn(*args, **kwargs)
+            return self._check_value(fn(*args, **kwargs))
         raise SandboxSecurityError(f"Disallowed call target: {fn!r}")
 
 

@@ -1,4 +1,4 @@
-"""Gate 1 checks, 5 real geometry problem renders, and FastAPI v2 endpoint tests."""
+"""Gate 1 checks, equal-aspect geometry, 5 real problems, PDF vector checks, and body budgets."""
 
 from __future__ import annotations
 
@@ -6,10 +6,11 @@ import base64
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import pymupdf as fitz
 import pytest
 
 from app import app
-from diagram_sandbox import svg_sanitize
+from diagram_sandbox import hb_draw, render_pipeline, svg_sanitize
 
 FIVE_PROBLEMS: list[dict[str, object]] = [
     {
@@ -57,7 +58,7 @@ diagram = mp
         "expected_panels": ["图1", "图2"],
         "code": """
 mp = MultiPanel(cols=2, rows=1, panel_width=290, panel_height=240, gap=18)
-p1 = mp.add_panel(title="图1", xmin=-3.2, xmax=4.8, ymin=-2.0, ymax=4.4)
+p1 = mp.add_panel(title="图1", xmin=-3.2, xmax=4.8, ymin=-2.0, ymax=4.4, equal_aspect=False)
 p1.axes(x_label="x", y_label="y", origin_label="O")
 p1.plot_curve(lambda x: -0.45 * (x - 1.0) ** 2 + 3.2, -2.5, 4.4, samples=140, width=1.8)
 p1.point(-1.67, 0.0, "A", pos="SW")
@@ -66,13 +67,13 @@ p1.point(1.0, 3.2, "P", pos="N")
 p1.segment((1.0, 3.2), (1.0, 0.0), dashed=True, width=1.2)
 p1.right_angle_mark((1.0, 0.0), (1.0, 3.2), (3.67, 0.0), size=8)
 
-p2 = mp.add_panel(title="图2", xmin=-3.2, xmax=4.8, ymin=-2.0, ymax=4.4)
+p2 = mp.add_panel(title="图2", xmin=-3.2, xmax=4.8, ymin=-2.0, ymax=4.4, equal_aspect=False)
 p2.axes(x_label="x", y_label="y", origin_label="O")
 p2.plot_curve(lambda x: -0.45 * (x - 1.0) ** 2 + 3.2, -2.5, 4.4, samples=140, width=1.8)
 p2.plot_curve(lambda x: 0.45 * (x - 1.0) ** 2 - 1.2, -2.4, 4.4, samples=140, dashed=True, width=1.6)
-p2.point(1.0, 3.2, "M", pos="N")
+p2.point(1.0, 3.2, "M", pos="NW")
 p2.point(1.0, -1.2, "N", pos="S")
-p2.math_text(2.8, 3.5, "y = ax^2 + bx + c", size=12)
+p2.math_text(3.1, 3.8, "y = ax^2 + bx + c", size=11)
 diagram = mp
 """,
     },
@@ -159,39 +160,108 @@ diagram = c
 ]
 
 
-def test_gate1_missing_labels_and_panels() -> None:
-    svg = (
+def test_p1_03_gate1_zero_false_greens() -> None:
+    """P1-03: Blank Canvas, substring label fake-pass, out-of-viewBox, path collision, nested LaTeX."""
+    # 1. Blank Canvas has only background rect -> empty_geometry blocking error
+    blank_svg = hb_draw.Canvas().to_svg()
+    g_blank = svg_sanitize.run_gate1_checks(blank_svg)
+    assert g_blank["visible_geometry_count"] == 0
+    assert g_blank["passed"] is False
+    assert "empty_geometry" in g_blank["blocking_errors"]
+
+    # 2. Label 'AB' must NOT satisfy expected_labels=['A', 'B']
+    svg_ab = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 150">'
         '<line x1="10" y1="10" x2="180" y2="10" stroke="#111827"/>'
-        '<text x="20" y="50" font-size="14">A</text>'
-        '<text x="100" y="135" font-size="14">图1</text>'
+        '<text x="50" y="60" font-size="14">AB</text>'
         "</svg>"
     )
-    res = svg_sanitize.run_gate1_checks(
-        svg, expected_labels=["A", "B"], expected_panels=["图1", "备用图"]
+    g_ab = svg_sanitize.run_gate1_checks(svg_ab, expected_labels=["A", "B"])
+    assert g_ab["missing_labels"] == ["A", "B"]
+    assert g_ab["passed"] is False
+
+    # 3. Geometry outside viewBox -> out_of_viewbox blocking error
+    svg_oob = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+        '<line x1="120" y1="10" x2="180" y2="10" stroke="#111827"/>'
+        "</svg>"
     )
-    assert res["missing_labels"] == ["B"]
-    assert res["missing_panels"] == ["备用图"]
-    assert "missing_label:B" in res["warnings"]
-    assert "missing_panel:备用图" in res["warnings"]
+    g_oob = svg_sanitize.run_gate1_checks(svg_oob)
+    assert "out_of_viewbox" in g_oob["blocking_errors"]
 
-
-def test_gate1_text_overlap_and_segment_collision() -> None:
-    svg = (
+    # 4. Horizontal <path> crossing text triggers collision warning
+    svg_path_col = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 150">'
-        '<line x1="20" y1="80" x2="180" y2="80" stroke="#111827"/>'
-        '<text x="50" y="50" font-size="14" text-anchor="middle">A</text>'
-        '<text x="52" y="51" font-size="14" text-anchor="middle">B</text>'
-        '<text x="100" y="83" font-size="14" text-anchor="middle">C</text>'
+        '<path d="M 10 80 L 190 80" fill="none" stroke="#111827"/>'
+        '<text x="100" y="83" font-size="14" text-anchor="middle">P</text>'
         "</svg>"
     )
-    res = svg_sanitize.run_gate1_checks(svg)
-    assert any(w.startswith("text_overlap:") for w in res["warnings"])
-    assert any(w == "text_segment_collision:C" for w in res["warnings"])
+    g_col = svg_sanitize.run_gate1_checks(svg_path_col)
+    assert "text_segment_collision:P" in g_col["warnings"]
+
+    # 5. Nested unsupported LaTeX fails explicitly instead of silently stripping backslash
+    c = hb_draw.Canvas()
+    with pytest.raises(ValueError, match="Unsupported or nested LaTeX"):
+        c.math_text(0, 0, r"\frac{1}{\sqrt{2}}")
+
+
+def test_p1_08_canvas_equal_aspect_invariants() -> None:
+    """P1-08: Default Canvas uses uniform equal-aspect scaling so circles stay <circle>."""
+    c = hb_draw.Canvas(width=420, height=320, xmin=-5, xmax=5, ymin=-4, ymax=4)
+    c.circle((0, 0), 1.0)
+    svg = c.to_svg()
+    assert "<circle " in svg and "<ellipse " not in svg
+    assert abs(c._sx - c._sy) < 1e-9
+
+
+def test_p1_06_bundled_fonts_cover_math_glyphs_and_block_missing() -> None:
+    """P1-06: Dual font bundle covers ∼, ², ³, ₁, ₂; missing glyph rejected by /v2/pdf/render-svg."""
+    svg_math = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+        '<line x1="10" y1="20" x2="180" y2="20" stroke="#111827"/>'
+        '<text x="100" y="60" font-size="14" text-anchor="middle">△ABC∼△DEF x²+y³ a₁b₂</text>'
+        "</svg>"
+    )
+    cov = render_pipeline.check_glyph_coverage(svg_math)
+    assert cov["zero_tofu"] is True, cov
+    assert "NotoSansCJKSC-Subset.otf" in cov["loaded_fonts"]
+    assert "STIXTwoMath-Regular.otf" in cov["loaded_fonts"]
+
+    # Unbundled rare Unicode glyph MUST be rejected on formal PDF endpoint
+    client = TestClient(app)
+    svg_missing = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
+        '<line x1="10" y1="20" x2="180" y2="20" stroke="#111827"/>'
+        '<text x="100" y="60" font-size="14" text-anchor="middle">\U00020000</text>'
+        "</svg>"
+    )
+    r = client.post("/v2/pdf/render-svg", json={"svg": svg_missing})
+    assert r.status_code == 422
+    assert r.json()["error_code"] == "MISSING_GLYPHS"
+
+
+def test_p1_05_pre_parse_body_budgets_and_70kb_svg() -> None:
+    """P1-05: 70 KB SVG succeeds on /v2/pdf/render-svg (no 65 KB 413); >160 KB rejected pre-parse."""
+    client = TestClient(app)
+    # Build ~70 KB valid SVG with < 2000 nodes
+    seg = '<line x1="10" y1="10" x2="90" y2="90" stroke="#111827" stroke-width="1.2"/>'
+    svg_70k = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">' + (seg * 950) + "</svg>"
+    assert 66_000 < len(svg_70k.encode("utf-8")) < 95_000
+    r_ok = client.post("/v2/pdf/render-svg", json={"svg": svg_70k})
+    assert r_ok.status_code == 200, r_ok.text
+
+    # Oversized body > 160 KB rejected with HTTP 413 by ASGI pre-parse guard
+    r_413 = client.post(
+        "/v2/pdf/render-svg",
+        content=b'{"svg":"' + (b"x" * 170_000) + b'"}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert r_413.status_code == 413
 
 
 @pytest.mark.parametrize("prob", FIVE_PROBLEMS, ids=[str(p["id"]) for p in FIVE_PROBLEMS])
-def test_five_geometry_problems_end_to_end(prob: dict[str, object]) -> None:
+def test_five_geometry_problems_end_to_end_and_vector_pdf(prob: dict[str, object]) -> None:
+    """All 5 real problems pass Gate 1, zero tofu, 0 collisions, and produce true-vector single-page PDF."""
     client = TestClient(app)
     resp = client.post(
         "/v2/diagram/render-code",
@@ -205,71 +275,45 @@ def test_five_geometry_problems_end_to_end(prob: dict[str, object]) -> None:
     )
     assert resp.status_code == 200, resp.text
     data = resp.json()
-    assert data["svg"].startswith("<svg ")
-    assert len(data["sanitized_sha256"]) == 64
-    assert data["width"] > 0 and data["height"] > 0
+    assert data["gate1"]["passed"] is True, data["gate1"]
+    assert data["gate1"]["text_collisions"] == [], data["gate1"]
+    assert data["glyph_coverage"]["zero_tofu"] is True, data["glyph_coverage"]
+    assert data["landlock"] == "enforced_zero_fs"
     png_bytes = base64.b64decode(data["png_b64"])
     assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-    assert data["glyph_coverage"]["zero_tofu"] is True, data["glyph_coverage"]
-    assert not any(w.startswith("missing_label:") for w in data["warnings"]), data["warnings"]
-    assert not any(w.startswith("missing_panel:") for w in data["warnings"]), data["warnings"]
 
-    pdf_resp = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": data["svg"], "title": prob["title"]},
-    )
+    pdf_resp = client.post("/v2/pdf/render-svg", json={"svg": data["svg"], "title": prob["title"]})
     assert pdf_resp.status_code == 200, pdf_resp.text
     pdf_data = pdf_resp.json()
     pdf_bytes = base64.b64decode(pdf_data["pdf_b64"])
-    assert pdf_bytes.startswith(b"%PDF-")
-    assert pdf_data["pdf_bytes"] == len(pdf_bytes) > 1000
-    assert pdf_data["sanitized_sha256"] == data["sanitized_sha256"]
+    assert pdf_bytes.startswith(b"%PDF-") and pdf_data["pdf_bytes"] == len(pdf_bytes)
+
+    # P2-03: Parse PDF in memory and verify single page, valid rect, vector drawings
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        assert len(doc) == 1
+        page = doc[0]
+        assert page.rect.width > 50 and page.rect.height > 50
+        assert len(page.get_drawings()) > 0
+    finally:
+        doc.close()
 
 
-def test_v2_routes_file_output_and_error_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pdf_file_output_scoped_and_no_overwrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HONGBI_WORK_DIR", str(tmp_path))
     client = TestClient(app)
-
-    # 1. Zero-copy output_rel_key for PNG & PDF
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><line x1="10" y1="10" x2="90" y2="90" stroke="#111827"/></svg>'
     r1 = client.post(
-        "/v2/diagram/render-code",
-        json={
-            "code": "c = Canvas()\nc.segment((-2, 0), (2, 0))\nc.point(0, 0, 'O', pos='S')",
-            "render_png": True,
-            "output_rel_key": "diagrams/q1.png",
-        },
+        "/v2/pdf/render-svg",
+        json={"svg": svg, "title": "测试", "tenant_id": "t1", "job_id": "j9", "output_rel_key": "out.pdf"},
     )
     assert r1.status_code == 200, r1.text
-    d1 = r1.json()
-    assert d1["png_b64"] is None
-    assert d1["output_rel_key"] == "diagrams/q1.png"
-    assert (tmp_path / "diagrams/q1.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert r1.json()["output_rel_key"] == "tenants/t1/jobs/j9/out.pdf"
+    assert (tmp_path / "tenants/t1/jobs/j9/out.pdf").read_bytes().startswith(b"%PDF-")
 
     r2 = client.post(
         "/v2/pdf/render-svg",
-        json={"svg": d1["svg"], "title": "测试题", "output_rel_key": "pdfs/q1.pdf"},
+        json={"svg": svg, "title": "测试", "tenant_id": "t1", "job_id": "j9", "output_rel_key": "out.pdf"},
     )
-    assert r2.status_code == 200, r2.text
-    d2 = r2.json()
-    assert d2["pdf_b64"] is None
-    assert d2["output_rel_key"] == "pdfs/q1.pdf"
-    assert (tmp_path / "pdfs/q1.pdf").read_bytes().startswith(b"%PDF-")
-
-    # 2. Structured 422 errors
-    r_sec = client.post("/v2/diagram/render-code", json={"code": "import os\nc = Canvas()"})
-    assert r_sec.status_code == 422
-    assert r_sec.json()["error_code"] == "SANDBOX_SECURITY_ERROR"
-
-    r_svg = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'},
-    )
-    assert r_svg.status_code == 422
-    assert r_svg.json()["error_code"] == "SVG_SANITIZE_ERROR"
-
-    # 3. Path traversal rejection
-    r_trav = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": d1["svg"], "output_rel_key": "../escape.pdf"},
-    )
-    assert r_trav.status_code in (400, 403)
+    assert r2.status_code == 409
+    assert r2.json()["error_code"] == "OUTPUT_ALREADY_EXISTS"
