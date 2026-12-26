@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { VersionConflict } from '../api/client';
+import { buildFigureTargets, type TargetPanel } from '../api/figureEligibility';
 import {
   toFigureReviewCards,
   type FigureChoice,
@@ -15,7 +16,7 @@ interface Props {
   question: LibraryQuestion;
   taxonomy: TaxonomyNode[];
   client: LibraryClient;
-  onUpdated: (next: LibraryQuestion) => void;
+  onUpdated: (next: LibraryQuestion) => boolean;
   onReload: () => Promise<void>;
   onClose: () => void;
 }
@@ -31,30 +32,33 @@ export function LibraryQuestionDrawer({
   const initialPrimary = question.tags.find(t => t.is_primary)?.node_id ?? '';
   const initialSecondary = question.tags.filter(t => !t.is_primary).map(t => t.node_id);
 
+  const targets = useMemo(
+    () => buildFigureTargets(question.figures as TargetPanel[], question.parts),
+    [question.figures, question.parts],
+  );
   const [primaryId, setPrimaryId] = useState(initialPrimary);
   const [secondaryIds, setSecondaryIds] = useState<string[]>(initialSecondary);
-  const [panelIndex, setPanelIndex] = useState(question.figures[0]?.panel_index ?? 1);
+  const [targetKey, setTargetKey] = useState(targets[0]?.key ?? '');
   const [instruction, setInstruction] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
 
   const mountedRef = useRef(true);
+  const opLockRef = useRef(false);
   const mutationSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      opLockRef.current = false;
       mutationSeqRef.current += 1;
     };
   }, []);
 
   const reviewCards = useMemo(() => toFigureReviewCards(question), [question]);
-  const panelIndexes = useMemo(() => {
-    const unique = Array.from(new Set(question.figures.map(f => f.panel_index))).sort((a, b) => a - b);
-    return unique.length ? unique : [1];
-  }, [question.figures]);
+  const selectedTarget = targets.find(t => t.key === targetKey) ?? targets[0];
 
   function toggleSecondary(nodeId: string) {
     setSecondaryIds(prev => (prev.includes(nodeId) ? prev.filter(id => id !== nodeId) : [...prev, nodeId]));
@@ -72,6 +76,8 @@ export function LibraryQuestionDrawer({
   }
 
   async function saveTags() {
+    if (opLockRef.current) return;
+    opLockRef.current = true;
     const seq = ++mutationSeqRef.current;
     const targetId = question.id;
     const baseVersion = question.version;
@@ -87,34 +93,22 @@ export function LibraryQuestionDrawer({
       });
       if (!mountedRef.current || seq !== mutationSeqRef.current) return;
       if (next.id !== targetId || next.version < baseVersion) return;
-      onUpdated(next);
-      setFeedback('考点标签已保存');
+      if (onUpdated(next)) setFeedback('考点标签已保存');
     } catch (err) {
       if (!mountedRef.current || seq !== mutationSeqRef.current) return;
       if (err instanceof VersionConflict) await handleConflict(seq);
       else setError('保存标签失败，请重试。');
     } finally {
-      if (mountedRef.current && seq === mutationSeqRef.current) setBusy(false);
+      if (mountedRef.current && seq === mutationSeqRef.current) {
+        opLockRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
   async function handleDecide(input: Decision<FigureChoice>) {
-    const seq = ++mutationSeqRef.current;
-    const targetId = question.id;
-    const baseVersion = question.version;
-    setError('');
-    setFeedback('');
-    const next = await client.decideFigure(targetId, input);
-    if (!mountedRef.current || seq !== mutationSeqRef.current) return;
-    if (next.id !== targetId || next.version < baseVersion) return;
-    onUpdated(next);
-    setFeedback('配图审校已更新');
-  }
-
-  async function handleRedraw(event: React.FormEvent) {
-    event.preventDefault();
-    const text = instruction.trim();
-    if (!text) return;
+    if (opLockRef.current) throw new Error('operation_in_progress');
+    opLockRef.current = true;
     const seq = ++mutationSeqRef.current;
     const targetId = question.id;
     const baseVersion = question.version;
@@ -122,18 +116,58 @@ export function LibraryQuestionDrawer({
     setError('');
     setFeedback('');
     try {
-      const next = await client.redrawFigure(targetId, panelIndex, text, baseVersion);
+      const next = await client.decideFigure(targetId, input);
+      if (!mountedRef.current || seq !== mutationSeqRef.current) {
+        throw new Error('stale_decision_context');
+      }
+      if (next.id !== targetId || next.version < baseVersion || !onUpdated(next)) {
+        throw new Error('stale_decision_version');
+      }
+      setFeedback('配图审校已更新');
+    } finally {
+      if (mountedRef.current && seq === mutationSeqRef.current) {
+        opLockRef.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
+  async function handleRedraw(event: React.FormEvent) {
+    event.preventDefault();
+    const text = instruction.trim();
+    if (!text || !selectedTarget || opLockRef.current) return;
+    opLockRef.current = true;
+    const seq = ++mutationSeqRef.current;
+    const targetId = question.id;
+    const baseVersion = question.version;
+    setBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const next = await client.redrawFigure(targetId, {
+        figure_id: selectedTarget.figure_id,
+        scope: selectedTarget.scope,
+        part_id: selectedTarget.part_id,
+        option_key: selectedTarget.option_key,
+        panel_index: selectedTarget.panel_index,
+        instruction: text,
+        expected_version: baseVersion,
+      });
       if (!mountedRef.current || seq !== mutationSeqRef.current) return;
       if (next.id !== targetId || next.version < baseVersion) return;
-      onUpdated(next);
-      setInstruction('');
-      setFeedback('已提交定向重绘指令');
+      if (onUpdated(next)) {
+        setInstruction('');
+        setFeedback('已提交定向重绘指令');
+      }
     } catch (err) {
       if (!mountedRef.current || seq !== mutationSeqRef.current) return;
       if (err instanceof VersionConflict) await handleConflict(seq);
       else setError('发起增量重绘失败，请重试。');
     } finally {
-      if (mountedRef.current && seq === mutationSeqRef.current) setBusy(false);
+      if (mountedRef.current && seq === mutationSeqRef.current) {
+        opLockRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -157,13 +191,12 @@ export function LibraryQuestionDrawer({
             <select
               className="vn-select"
               aria-label="主考点"
+              disabled={busy}
               value={primaryId}
               onChange={e => setPrimaryId(e.target.value)}
             >
               <option value="">未指定</option>
-              {taxonomy.map(n => (
-                <option key={n.id} value={n.id}>{n.name}</option>
-              ))}
+              {taxonomy.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
             </select>
           </label>
           <div className="vn-tags" role="group" aria-label="副考点选择">
@@ -171,6 +204,7 @@ export function LibraryQuestionDrawer({
               <label key={n.id} className="vn-check-label">
                 <input
                   type="checkbox"
+                  disabled={busy}
                   checked={secondaryIds.includes(n.id)}
                   onChange={() => toggleSecondary(n.id)}
                 />
@@ -200,29 +234,35 @@ export function LibraryQuestionDrawer({
 
         <section className="vn-section-box" aria-label="一句话定向增量修图">
           <h3>一句话增量修图</h3>
-          <form className="vn-filter-row" onSubmit={e => void handleRedraw(e)}>
-            <select
-              className="vn-select"
-              aria-label="选择修图面板"
-              value={panelIndex}
-              onChange={e => setPanelIndex(Number(e.target.value))}
-            >
-              {panelIndexes.map(idx => (
-                <option key={idx} value={idx}>图 {idx}</option>
-              ))}
-            </select>
-            <input
-              type="text"
-              className="vn-input"
-              aria-label="增量修图指令"
-              placeholder="输入一句话说明修改点，如：把角 B 标为 60°"
-              value={instruction}
-              onChange={e => setInstruction(e.target.value)}
-            />
-            <button type="submit" className="vn-btn" disabled={busy || !instruction.trim()}>
-              发起增量重绘
-            </button>
-          </form>
+          {targets.length === 0 ? (
+            <p className="vn-empty">当前题目暂无配图，无需修图。</p>
+          ) : (
+            <form className="vn-filter-row" onSubmit={e => void handleRedraw(e)}>
+              <select
+                className="vn-select"
+                aria-label="选择修图面板"
+                disabled={busy}
+                value={selectedTarget?.key ?? ''}
+                onChange={e => setTargetKey(e.target.value)}
+              >
+                {targets.map(t => (
+                  <option key={t.key} value={t.key}>{t.label}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                className="vn-input"
+                aria-label="增量修图指令"
+                disabled={busy}
+                placeholder="输入一句话说明修改点，如：把角 B 标为 60°"
+                value={instruction}
+                onChange={e => setInstruction(e.target.value)}
+              />
+              <button type="submit" className="vn-btn" disabled={busy || !instruction.trim()}>
+                发起增量重绘
+              </button>
+            </form>
+          )}
         </section>
       </div>
     </div>

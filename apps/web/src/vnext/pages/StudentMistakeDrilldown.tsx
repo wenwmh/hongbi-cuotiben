@@ -1,4 +1,5 @@
 import { MathText } from '@/components/MathText';
+import { paperEligibilityReason } from '../api/figureEligibility';
 import {
   masteryLabel,
   sourceLabel,
@@ -62,35 +63,41 @@ export function StudentMistakeDrilldown({
         {!loading && ledger && ledger.mistakes.length === 0 && (
           <p className="vn-empty">{ledger.student_name} 在当前季度与来源下暂无错题。</p>
         )}
-        {!loading && ledger && ledger.mistakes.map(item => (
-          <article
-            key={item.mistake_id}
-            className={item.mastery_state === 'pending' ? 'vn-qcard vn-qcard-accent' : 'vn-qcard'}
-          >
-            <header className="vn-qcard-head">
-              <div className="vn-tags">
-                <span className="vn-tag vn-tag-primary">{item.primary_tag_name}</span>
-                {item.sources.map(src => (
-                  <span key={src} className="vn-tag">{sourceLabel[src]}</span>
-                ))}
-                <span className={badgeClass[item.mastery_state]}>
-                  {masteryLabel[item.mastery_state]}
-                </span>
-              </div>
-              <div className="vn-metrics-inline">
-                <span>原错次数 <strong>{item.wrong_count} 次</strong></span>
-              </div>
-            </header>
-            <div><MathText text={item.stem} /></div>
-            <QuestionFigureRenderer
-              figures={item.figures as RenderPanel[]}
-              options={item.options}
-              parts={item.parts}
-              option_layout={item.option_layout}
-              option_media_mode={item.option_media_mode}
-            />
-          </article>
-        ))}
+        {!loading && ledger && ledger.mistakes.map(item => {
+          const ineligibleReason = paperEligibilityReason(item);
+          return (
+            <article
+              key={item.mistake_id}
+              className={item.mastery_state === 'pending' ? 'vn-qcard vn-qcard-accent' : 'vn-qcard'}
+            >
+              <header className="vn-qcard-head">
+                <div className="vn-tags">
+                  <span className="vn-tag vn-tag-primary">{item.primary_tag_name}</span>
+                  {item.sources.map(src => (
+                    <span key={src} className="vn-tag">{sourceLabel[src]}</span>
+                  ))}
+                  <span className={badgeClass[item.mastery_state]}>
+                    {masteryLabel[item.mastery_state]}
+                  </span>
+                  {ineligibleReason && (
+                    <span className="vn-tag vn-badge-practicing">{ineligibleReason}</span>
+                  )}
+                </div>
+                <div className="vn-metrics-inline">
+                  <span>原错次数 <strong>{item.wrong_count} 次</strong></span>
+                </div>
+              </header>
+              <div><MathText text={item.stem} /></div>
+              <QuestionFigureRenderer
+                figures={item.figures as RenderPanel[]}
+                options={item.options}
+                parts={item.parts}
+                option_layout={item.option_layout}
+                option_media_mode={item.option_media_mode}
+              />
+            </article>
+          );
+        })}
       </section>
     </div>
   );

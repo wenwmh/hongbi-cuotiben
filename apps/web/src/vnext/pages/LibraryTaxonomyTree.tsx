@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+import { buildTaxonomyChildrenMap } from '../api/figureEligibility';
 import type { TaxonomyNode } from '../api/libraryBank';
 
 export type TagScope = 'all' | 'primary' | 'secondary';
@@ -25,8 +27,34 @@ export function LibraryTaxonomyTree({
   onSelectNode,
   onChangeScope,
 }: Props) {
-  const roots = nodes.filter(n => !n.parent_id);
-  const childrenOf = (parentId: string) => nodes.filter(n => n.parent_id === parentId);
+  const byParent = useMemo(() => buildTaxonomyChildrenMap(nodes), [nodes]);
+
+  function renderBranch(parentId: string | null, depth: number, visited: Set<string>): React.ReactNode {
+    const children = byParent.get(parentId) ?? [];
+    return children.map(node => {
+      if (visited.has(node.id)) return null;
+      const nextVisited = new Set(visited).add(node.id);
+      return (
+        <li key={node.id}>
+          <button
+            type="button"
+            className="vn-tree-node"
+            style={depth > 0 ? { paddingLeft: 10 + depth * 14 } : undefined}
+            aria-current={selectedNodeId === node.id ? 'true' : undefined}
+            onClick={() => onSelectNode(node.id)}
+          >
+            <span>{node.name}</span>
+            <span className="vn-tree-count">{node.question_count}</span>
+          </button>
+          {(byParent.get(node.id)?.length ?? 0) > 0 && (
+            <ul className="vn-tree">
+              {renderBranch(node.id, depth + 1, nextVisited)}
+            </ul>
+          )}
+        </li>
+      );
+    });
+  }
 
   return (
     <aside className="vn-sidebar" aria-label="考点分类树">
@@ -56,31 +84,7 @@ export function LibraryTaxonomyTree({
             <span className="vn-tree-count">{totalCount}</span>
           </button>
         </li>
-        {roots.map(root => (
-          <li key={root.id}>
-            <button
-              type="button"
-              className="vn-tree-node"
-              aria-current={selectedNodeId === root.id ? 'true' : undefined}
-              onClick={() => onSelectNode(root.id)}
-            >
-              <span>{root.name}</span>
-              <span className="vn-tree-count">{root.question_count}</span>
-            </button>
-            {childrenOf(root.id).map(child => (
-              <button
-                key={child.id}
-                type="button"
-                className="vn-tree-node vn-tree-child"
-                aria-current={selectedNodeId === child.id ? 'true' : undefined}
-                onClick={() => onSelectNode(child.id)}
-              >
-                <span>{child.name}</span>
-                <span className="vn-tree-count">{child.question_count}</span>
-              </button>
-            ))}
-          </li>
-        ))}
+        {renderBranch(null, 0, new Set())}
       </ul>
     </aside>
   );

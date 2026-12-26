@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { MathText } from '@/components/MathText';
+import { collectDescendantIds } from '../api/figureEligibility';
 import type { OptionLayout } from '../api/library';
 import {
   libraryClient,
@@ -34,8 +35,9 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
 
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
+  const versionMapRef = useRef<Map<string, number>>(new Map());
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (propagateError = false) => {
     const seq = ++loadSeqRef.current;
     loadAbortRef.current?.abort();
     const controller = new AbortController();
@@ -44,15 +46,22 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
     try {
       const next = await client.load(controller.signal);
       if (seq !== loadSeqRef.current || controller.signal.aborted) return;
+      versionMapRef.current = new Map(next.questions.map(q => [q.id, q.version]));
       setData(next);
-    } catch {
+    } catch (err) {
       if (seq !== loadSeqRef.current || controller.signal.aborted) return;
-      setFailed(true);
+      if (!propagateError) {
+        setFailed(true);
+        return;
+      }
+      throw err;
     }
   }, [client]);
 
+  const reloadOrThrow = useCallback(() => load(true), [load]);
+
   useEffect(() => {
-    void load();
+    void load(false);
     return () => {
       loadSeqRef.current += 1;
       loadAbortRef.current?.abort();
@@ -62,22 +71,19 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
   const filtered = useMemo(() => {
     if (!data) return [];
     const term = search.trim().toLowerCase();
-    const descendantIds = new Set<string>();
-    if (selectedNodeId) {
-      descendantIds.add(selectedNodeId);
-      for (const n of data.taxonomy) {
-        if (n.parent_id === selectedNodeId) descendantIds.add(n.id);
-      }
-    }
+    const descendantIds = selectedNodeId
+      ? collectDescendantIds(data.taxonomy, selectedNodeId)
+      : null;
+
     return data.questions.filter(q => {
-      if (selectedNodeId) {
-        const hit = q.tags.some(t => {
-          if (!descendantIds.has(t.node_id)) return false;
-          if (tagScope === 'primary') return t.is_primary;
-          if (tagScope === 'secondary') return !t.is_primary;
-          return true;
-        });
-        if (!hit) return false;
+      const scopeMatch = (t: { node_id: string; is_primary: boolean }) => {
+        if (descendantIds && !descendantIds.has(t.node_id)) return false;
+        if (tagScope === 'primary') return t.is_primary;
+        if (tagScope === 'secondary') return !t.is_primary;
+        return true;
+      };
+      if (descendantIds || tagScope !== 'all') {
+        if (!q.tags.some(scopeMatch)) return false;
       }
       if (!term) return true;
       const inStem = q.stem.toLowerCase().includes(term);
@@ -92,8 +98,10 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
     [data],
   );
 
-  const handleUpdated = useCallback((next: LibraryQuestion) => {
-    // Invalidate any older in-flight snapshot load so it cannot revert this update.
+  const handleUpdated = useCallback((next: LibraryQuestion): boolean => {
+    const currentVersion = versionMapRef.current.get(next.id);
+    if (currentVersion === undefined || next.version < currentVersion) return false;
+    versionMapRef.current.set(next.id, next.version);
     loadSeqRef.current += 1;
     loadAbortRef.current?.abort();
     setData(prev => {
@@ -105,6 +113,7 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
         ),
       };
     });
+    return true;
   }, []);
 
   return (
@@ -129,7 +138,7 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
         {failed && (
           <div role="alert" className="vn-alert">
             暂时无法打开题库。
-            <button type="button" className="vn-btn" onClick={() => void load()}>重试</button>
+            <button type="button" className="vn-btn" onClick={() => void load(false)}>重试</button>
           </div>
         )}
         {!failed && !data && <p className="vn-empty" role="status">正在加载题库…</p>}
@@ -212,7 +221,7 @@ export function VNextLibraryWorkspace({ client = libraryClient }: { client?: Lib
           taxonomy={data.taxonomy}
           client={client}
           onUpdated={handleUpdated}
-          onReload={load}
+          onReload={reloadOrThrow}
           onClose={() => setActiveId(null)}
         />
       )}

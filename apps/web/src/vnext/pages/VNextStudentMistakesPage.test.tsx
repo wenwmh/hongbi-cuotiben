@@ -176,4 +176,33 @@ describe('VNextStudentMistakesPage', () => {
     expect(container.innerHTML).not.toContain('SECRET_RUBRIC_STEP');
     expect(container.innerHTML).not.toContain('SECRET_TEACHER_COMMENT');
   });
+
+  it('R2-P1-04：显式切换季度收到错误季度响应时清空结果并展示可恢复错误，重试后恢复', async () => {
+    const wrongTermFeed = parseStudentMistakeFeed(rawFeed(false)); // items have term_id: 't-fall'
+    const rightTermFeed = parseStudentMistakeFeed({
+      ...rawFeed(false),
+      term_id: 't-final',
+      items: [{ ...rawFeed(false).items[0], mistake_id: 'sm-final', term_id: 't-final', stem: '期末正确季度题' }],
+    });
+
+    const load = vi.fn()
+      .mockResolvedValueOnce(wrongTermFeed)
+      .mockResolvedValueOnce(wrongTermFeed) // mismatch when requesting t-final
+      .mockResolvedValueOnce(rightTermFeed); // retry succeeds
+
+    const client: StudentMistakeClient = {
+      load,
+      updateMastery: vi.fn(async (id, state) => ({ mistake_id: id, mastery_state: state })),
+    };
+
+    render(<VNextStudentMistakesPage client={client} />);
+    expect(await screen.findByText('求等腰三角形顶角的大小。')).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText('选择季度'), { target: { value: 't-final' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度与当前选择不一致');
+    expect(screen.queryByText('求等腰三角形顶角的大小。')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('期末正确季度题')).toBeVisible();
+  });
 });

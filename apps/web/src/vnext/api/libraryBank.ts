@@ -1,14 +1,15 @@
 import { z } from 'zod';
-import { getSessionAbortSignal } from '@/lib/sessionChanges';
 import type { Decision, ReviewCard } from '../components/decisions';
 import type { RenderPanel } from '../components/figureSource';
-import { RequestError, VersionConflict } from './client';
+import { RequestError } from './client';
 import { id, kind, layout, media, option, panel, part, validOwner } from './library';
+import { pathSegment, vnextFetchBlob, vnextFetchJson } from './vnextHttp';
 
 export const figureChoice = z.enum(['approve_svg', 'redraw', 'upload_svg', 'defer']);
 export type FigureChoice = z.infer<typeof figureChoice>;
 
 const renderPanelSchema = panel.extend({
+  figure_id: z.string().min(1).optional(),
   figure_kind: kind.optional(),
   carrier: z.enum(['svg', 'pending', 'raster']),
   svg_content: z.string().nullish(),
@@ -74,16 +75,21 @@ export interface TagUpdateInput {
   expected_version?: number;
 }
 
+export interface RedrawTargetInput {
+  figure_id?: string;
+  scope: 'stem' | 'part' | 'option';
+  part_id?: string | null;
+  option_key?: string | null;
+  panel_index: number;
+  instruction: string;
+  expected_version?: number;
+}
+
 export interface LibraryClient {
   load(signal?: AbortSignal): Promise<LibrarySnapshot>;
   updateTags(questionId: string, input: TagUpdateInput): Promise<LibraryQuestion>;
   decideFigure(questionId: string, input: Decision<FigureChoice>): Promise<LibraryQuestion>;
-  redrawFigure(
-    questionId: string,
-    panelIndex: number,
-    instruction: string,
-    expectedVersion?: number,
-  ): Promise<LibraryQuestion>;
+  redrawFigure(questionId: string, input: RedrawTargetInput): Promise<LibraryQuestion>;
   loadEvidence(pageId: string, signal?: AbortSignal): Promise<Blob>;
 }
 
@@ -108,63 +114,38 @@ export function toFigureReviewCards(q: LibraryQuestion): ReviewCard<FigureChoice
   }));
 }
 
-function segment(value: string) {
-  if (!value || value === '.' || value === '..') throw new RequestError(400);
-  return encodeURIComponent(value);
-}
-
 export function createLibraryClient(send: typeof fetch = (...args) => fetch(...args)): LibraryClient {
-  async function request(path: string, body?: object, signal?: AbortSignal, binary = false) {
-    const session = getSessionAbortSignal();
-    const res = await send('/vnext/' + path, {
-      method: body ? 'POST' : 'GET',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body && JSON.stringify(body),
-      credentials: 'same-origin',
-      cache: 'no-store',
-      signal: signal ? AbortSignal.any([signal, session]) : session,
-    });
-    session.throwIfAborted();
-    signal?.throwIfAborted();
-    if (res.status === 409) throw new VersionConflict();
-    if (!res.ok) throw new RequestError(res.status);
-    const data: unknown = binary ? await res.blob() : await res.json();
-    session.throwIfAborted();
-    signal?.throwIfAborted();
-    return data;
-  }
-
   return {
     async load(signal?: AbortSignal) {
-      return librarySnapshotSchema.parse(await request('library', undefined, signal));
+      return librarySnapshotSchema.parse(await vnextFetchJson(send, 'library', undefined, signal));
     },
     async updateTags(questionId: string, input: TagUpdateInput) {
       return libraryQuestionSchema.parse(
-        await request(`questions/${segment(questionId)}/tags`, input),
+        await vnextFetchJson(send, `questions/${pathSegment(questionId)}/tags`, input),
       );
     },
     async decideFigure(questionId: string, input: Decision<FigureChoice>) {
       return libraryQuestionSchema.parse(
-        await request(`questions/${segment(questionId)}/figure-decisions`, input),
+        await vnextFetchJson(send, `questions/${pathSegment(questionId)}/figure-decisions`, input),
       );
     },
-    async redrawFigure(questionId: string, panelIndex: number, instruction: string, expectedVersion?: number) {
-      const text = instruction.trim();
+    async redrawFigure(questionId: string, input: RedrawTargetInput) {
+      const text = input.instruction.trim();
       if (!text) throw new RequestError(400);
       return libraryQuestionSchema.parse(
-        await request(`questions/${segment(questionId)}/figure-redraw`, {
-          panel_index: panelIndex,
+        await vnextFetchJson(send, `questions/${pathSegment(questionId)}/figure-redraw`, {
+          ...(input.figure_id ? { figure_id: input.figure_id } : {}),
+          scope: input.scope,
+          ...(input.part_id ? { part_id: input.part_id } : {}),
+          ...(input.option_key ? { option_key: input.option_key } : {}),
+          panel_index: input.panel_index,
           instruction: text,
-          ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+          ...(input.expected_version !== undefined ? { expected_version: input.expected_version } : {}),
         }),
       );
     },
     async loadEvidence(pageId: string, signal?: AbortSignal) {
-      const blob = await request(`pages/${segment(pageId)}`, undefined, signal, true);
-      if (!(blob instanceof Blob) || !blob.size || !['image/png', 'image/jpeg'].includes(blob.type)) {
-        throw new RequestError(422);
-      }
-      return blob;
+      return vnextFetchBlob(send, `pages/${pathSegment(pageId)}`, signal);
     },
   };
 }

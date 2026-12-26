@@ -19,6 +19,7 @@ const hubData: ClassMistakeHubData = {
       sources: ['homework', 'exit_ticket'],
       wrong_student_count: 14,
       wrong_count: 23,
+      pending_review_count: 0,
       option_layout: 'auto',
       option_media_mode: 'text_only',
       parts: [],
@@ -60,6 +61,7 @@ const studentLedger: StudentTermLedger = {
       sources: ['homework', 'exit_ticket'],
       wrong_count: 3,
       mastery_state: 'pending',
+      pending_review_count: 0,
       last_wrong_at: '2026-12-20',
       option_layout: 'auto',
       option_media_mode: 'text_only',
@@ -189,5 +191,114 @@ describe('VNextClassMistakeHub', () => {
       source: 'all',
       mistake_ids: ['m-stu2'],
     }));
+  });
+
+  it('R2-P1-02：个人二刷卷与班级讲评卷进行中切学生/切季度不锁死 busy，新上下文可立即组卷', async () => {
+    let resolveStu1Drill!: (v: { assessment_id: string; title: string; count: number }) => void;
+    let resolveFallAssemble!: (v: { paper_id: string; title: string; count: number }) => void;
+
+    const midHub: ClassMistakeHubData = {
+      ...hubData,
+      term_id: 't-mid',
+      class_mistakes: [{ ...hubData.class_mistakes[0], question_id: 'q-mid', term_id: 't-mid', stem: '期中错题' }],
+    };
+    const stu2Ledger: StudentTermLedger = {
+      student_id: 'stu-2', student_name: '周明哲', term_id: 't-fall',
+      mistakes: [{ ...studentLedger.mistakes[0], mistake_id: 'm-stu2', stem: '周明哲题' }],
+    };
+
+    const client = mockClient();
+    client.loadHub = vi.fn(async ({ termId }) => (termId === 't-mid' ? midHub : hubData));
+    client.loadStudentLedger = vi.fn(async sid => (sid === 'stu-2' ? stu2Ledger : studentLedger));
+    client.assembleReviewPaper = vi.fn()
+      .mockImplementationOnce(() => new Promise(r => { resolveFallAssemble = r; }))
+      .mockResolvedValueOnce({ paper_id: 'p-mid', title: '期中讲评卷', count: 1 });
+    client.generatePersonalDrill = vi.fn()
+      .mockImplementationOnce(() => new Promise(r => { resolveStu1Drill = r; }))
+      .mockResolvedValueOnce({ assessment_id: 'a-stu2', title: '周明哲二刷卷', count: 1 });
+
+    render(<MemoryRouter><VNextClassMistakeHub client={client} /></MemoryRouter>);
+    await screen.findByText(/14 人/);
+
+    // 1. Class assemble in-flight -> switch term -> busy resets -> assemble in new term succeeds
+    fireEvent.click(screen.getByRole('checkbox', { name: /勾选讲评题/ }));
+    fireEvent.click(screen.getByRole('button', { name: '一键组讲评卷 (1)' }));
+    fireEvent.change(screen.getByLabelText('选择季度或学期'), { target: { value: 't-mid' } });
+    expect(await screen.findByText('期中错题')).toBeVisible();
+    fireEvent.click(screen.getByRole('checkbox', { name: /勾选讲评题/ }));
+    const midBtn = screen.getByRole('button', { name: '一键组讲评卷 (1)' });
+    expect(midBtn).not.toBeDisabled();
+    fireEvent.click(midBtn);
+    expect(await screen.findByRole('status')).toHaveTextContent('期中讲评卷');
+    await act(async () => { resolveFallAssemble({ paper_id: 'p-old', title: '旧秋季卷', count: 1 }); });
+    expect(screen.getByRole('status')).toHaveTextContent('期中讲评卷');
+
+    // 2. Personal drill in-flight -> switch student -> busy resets -> stu-2 submits cleanly
+    fireEvent.change(screen.getByLabelText('选择季度或学期'), { target: { value: 't-fall' } });
+    await screen.findByText(/14 人/);
+    fireEvent.click(screen.getByRole('button', { name: '按学生穿透' }));
+    await screen.findByText('待二刷');
+    fireEvent.click(screen.getByRole('button', { name: '生成个人二刷卷' }));
+    fireEvent.click(screen.getByRole('button', { name: /周明哲/ }));
+    expect(await screen.findByText('周明哲题')).toBeVisible();
+    const stu2Btn = screen.getByRole('button', { name: '生成个人二刷卷' });
+    expect(stu2Btn).not.toBeDisabled();
+    fireEvent.click(stu2Btn);
+    expect(await screen.findByRole('status')).toHaveTextContent('周明哲二刷卷');
+    await act(async () => { resolveStu1Drill({ assessment_id: 'a-old', title: '旧林思远卷', count: 1 }); });
+    expect(screen.getByRole('status')).toHaveTextContent('周明哲二刷卷');
+  });
+
+  it('R2-P1-03：季度切换失败与来源切换失败立即清空旧班级数据，失败后重试可恢复', async () => {
+    const client = mockClient();
+    client.loadHub = vi.fn()
+      .mockResolvedValueOnce(hubData)
+      .mockRejectedValueOnce(new Error('term fail'))
+      .mockRejectedValueOnce(new Error('source fail'))
+      .mockResolvedValueOnce(hubData);
+
+    render(<MemoryRouter><VNextClassMistakeHub client={client} /></MemoryRouter>);
+    await screen.findByText(/14 人/);
+
+    // Term switch fails -> old class mistakes cleared, button disabled
+    fireEvent.change(screen.getByLabelText('选择季度或学期'), { target: { value: 't-mid' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法加载班级错题');
+    expect(screen.queryByText(/已知抛物线顶点/)).toBeNull();
+    expect(screen.getByRole('button', { name: '一键组讲评卷' })).toBeDisabled();
+
+    // Source switch fails -> stays cleared
+    fireEvent.click(screen.getByRole('button', { name: '出门考' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法加载班级错题');
+    expect(screen.queryByText(/已知抛物线顶点/)).toBeNull();
+
+    // Retry recovers cleanly
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText(/已知抛物线顶点/)).toBeVisible();
+  });
+
+  it('R2-P1-07：含 pending 待确认数理图的题目禁止勾选与组卷（讲评卷与个人二刷卷均拦截）', async () => {
+    const pendingFig = {
+      scope: 'stem' as const, panel_index: 1, panel_label: '图1',
+      carrier: 'pending' as const, figure_kind: 'geometry' as const,
+    };
+    const client = mockClient();
+    client.loadHub = vi.fn(async () => ({
+      ...hubData,
+      class_mistakes: [{ ...hubData.class_mistakes[0], figures: [pendingFig] }],
+    }));
+    client.loadStudentLedger = vi.fn(async () => ({
+      ...studentLedger,
+      mistakes: [{ ...studentLedger.mistakes[0], figures: [pendingFig] }],
+    }));
+
+    render(<MemoryRouter><VNextClassMistakeHub client={client} /></MemoryRouter>);
+    const checkbox = await screen.findByRole('checkbox', { name: /勾选讲评题/ });
+    expect(checkbox).toBeDisabled();
+    expect(screen.getByText('含待确认数理图，暂不可出卷')).toBeVisible();
+    expect(screen.getByRole('button', { name: '一键组讲评卷' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: '按学生穿透' }));
+    expect(await screen.findByText('含待确认数理图，暂不可出卷')).toBeVisible();
+    expect(screen.getByRole('button', { name: '生成个人二刷卷' })).toBeDisabled();
   });
 });

@@ -132,7 +132,8 @@ describe('VNextLibraryWorkspace', () => {
     expect(screen.getByText(/如图1与图2/)).toBeVisible();
     expect(screen.queryByText(/二次函数最值问题/)).toBeNull();
 
-    // Search filter
+    // Search filter (reset tag scope to 主+副考点 first)
+    fireEvent.click(screen.getByRole('button', { name: '主+副考点' }));
     fireEvent.click(screen.getByRole('button', { name: /全部考点/ }));
     fireEvent.change(screen.getByLabelText('搜索题干或考点'), { target: { value: '二次函数' } });
     expect(screen.getByText(/二次函数最值问题/)).toBeVisible();
@@ -163,11 +164,117 @@ describe('VNextLibraryWorkspace', () => {
       expect.objectContaining({ card_id: 'fc-1', option_key: 'approve_svg' }),
     ));
 
-    // One-sentence incremental redraw
-    fireEvent.change(screen.getByLabelText('选择修图面板'), { target: { value: '2' } });
+    // One-sentence incremental redraw targeting 题干 · 图2
+    fireEvent.change(screen.getByLabelText('选择修图面板'), { target: { value: 'stem:::2' } });
     fireEvent.change(screen.getByLabelText('增量修图指令'), { target: { value: '把角 B 标为 60 度' } });
     fireEvent.click(screen.getByRole('button', { name: '发起增量重绘' }));
-    await waitFor(() => expect(client.redrawFigure).toHaveBeenCalledWith('q1', 2, '把角 B 标为 60 度', 2));
+    await waitFor(() => expect(client.redrawFigure).toHaveBeenCalledWith('q1', {
+      figure_id: undefined,
+      scope: 'stem',
+      part_id: null,
+      option_key: null,
+      panel_index: 2,
+      instruction: '把角 B 标为 60 度',
+      expected_version: 2,
+    }));
+  });
+
+  it('R2-P1-05：7 幅图（图1/图2/备用图 + A–D 选项图）生成 7 个独立目标，单选项修图不串归属；无图不虚构图1', async () => {
+    const noFigQ: LibraryQuestion = {
+      ...baseQuestions[1], id: 'q-no-fig', stem: '纯文字无配图题目', figures: [],
+    };
+    const client = mockClient();
+    client.load = vi.fn(async () => ({ ...snapshot, questions: [baseQuestions[0], noFigQ] }));
+
+    render(<MemoryRouter><VNextLibraryWorkspace client={client} /></MemoryRouter>);
+    await screen.findByText(/如图1与图2/);
+
+    fireEvent.click(screen.getByRole('button', { name: '审校待确认配图' }));
+    const select = screen.getByLabelText('选择修图面板') as HTMLSelectElement;
+    const optionTexts = Array.from(select.options).map(o => o.text);
+    expect(optionTexts).toEqual([
+      '题干 · 图1', '题干 · 图2', '题干 · 备用图',
+      '选项 A · 图1', '选项 B · 图1', '选项 C · 图1', '选项 D · 图1',
+    ]);
+
+    fireEvent.change(select, { target: { value: 'option::B:1' } });
+    fireEvent.change(screen.getByLabelText('增量修图指令'), { target: { value: '修改选项 B 箭头' } });
+    fireEvent.click(screen.getByRole('button', { name: '发起增量重绘' }));
+    await waitFor(() => expect(client.redrawFigure).toHaveBeenCalledWith('q1', {
+      figure_id: undefined,
+      scope: 'option',
+      part_id: null,
+      option_key: 'B',
+      panel_index: 1,
+      instruction: '修改选项 B 箭头',
+      expected_version: 1,
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: '关闭抽屉' }));
+    const editButtons = screen.getAllByRole('button', { name: '编辑标签与配图' });
+    fireEvent.click(editButtons[1]);
+    expect(screen.getByText('当前题目暂无配图，无需修图。')).toBeVisible();
+    expect(screen.queryByLabelText('选择修图面板')).toBeNull();
+  });
+
+  it('R2-P1-06：配图审校与标签保存/修图互斥，409 刷新失败仅报失败不误报已更新', async () => {
+    let resolveDecide!: (q: LibraryQuestion) => void;
+    const client = mockClient();
+    client.decideFigure = vi.fn()
+      .mockImplementationOnce(() => new Promise<LibraryQuestion>(r => { resolveDecide = r; }))
+      .mockRejectedValueOnce(new VersionConflict());
+    client.load = vi.fn()
+      .mockResolvedValueOnce(snapshot)
+      .mockRejectedValueOnce(new Error('reload network fail'));
+
+    render(<MemoryRouter><VNextLibraryWorkspace client={client} /></MemoryRouter>);
+    await screen.findByText(/如图1与图2/);
+
+    fireEvent.click(screen.getByRole('button', { name: '审校待确认配图' }));
+    // Start figure review -> locks tags & redraw concurrently
+    fireEvent.click(screen.getByRole('button', { name: /^是/ }));
+    expect(screen.getByRole('button', { name: '保存考点标签' })).toBeDisabled();
+    expect(screen.getByLabelText('增量修图指令')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '保存考点标签' }));
+    expect(client.updateTags).not.toHaveBeenCalled();
+
+    // Resolve with stale version (0 < 1) -> rejected, card must NOT disappear
+    await act(async () => { resolveDecide({ ...baseQuestions[0], version: 0 }); });
+    expect(screen.getByText('这张矢量几何图准确吗？')).toBeVisible();
+
+    // Next decide triggers 409 -> reload fails -> must show error and NEVER show '这项判断已更新'
+    fireEvent.click(screen.getByRole('button', { name: /^是/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法更新');
+    expect(screen.queryByText(/这项判断已更新/)).toBeNull();
+  });
+
+  it('R2-P2-01：全部考点下「仅副考点」筛选生效，且支持 3 层及以上考点分类树', async () => {
+    const deepSnapshot: LibrarySnapshot = {
+      taxonomy: [
+        { id: 'l1', parent_id: null, name: '平面几何', question_count: 1 },
+        { id: 'l2', parent_id: 'l1', name: '三角形', question_count: 1 },
+        { id: 'l3', parent_id: 'l2', name: '全等三角形判定', question_count: 1 },
+      ],
+      questions: [
+        { ...baseQuestions[0], tags: [{ node_id: 'l3', name: '全等三角形判定', is_primary: false }] },
+        { ...baseQuestions[1], tags: [{ node_id: 'l1', name: '平面几何', is_primary: true }] },
+      ],
+    };
+    const client = mockClient();
+    client.load = vi.fn(async () => deepSnapshot);
+
+    render(<MemoryRouter><VNextLibraryWorkspace client={client} /></MemoryRouter>);
+    expect(await screen.findByRole('button', { name: /全等三角形判定/ })).toBeVisible();
+
+    // Under "全部考点", clicking "仅副考点" keeps only q1 (secondary tag) and hides q2 (only primary tag)
+    fireEvent.click(screen.getByRole('button', { name: '仅副考点' }));
+    expect(screen.getByText(/如图1与图2/)).toBeVisible();
+    expect(screen.queryByText(/二次函数最值问题/)).toBeNull();
+
+    // Selecting level-1 node matches level-3 descendant question
+    fireEvent.click(screen.getByRole('button', { name: '主+副考点' }));
+    fireEvent.click(screen.getByRole('button', { name: /平面几何/ }));
+    expect(screen.getByText(/如图1与图2/)).toBeVisible();
   });
 
   it('版本覆盖防护：切题后旧修图迟到响应不覆盖，409 冲突自动刷新最新快照', async () => {

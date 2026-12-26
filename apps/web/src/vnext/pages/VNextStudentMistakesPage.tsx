@@ -41,7 +41,7 @@ export function VNextStudentMistakesPage({
   const [pageIndex, setPageIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
   const [notice, setNotice] = useState('');
 
   const loadSeqRef = useRef(0);
@@ -53,13 +53,12 @@ export function VNextStudentMistakesPage({
     const controller = new AbortController();
     abortRef.current = controller;
 
-    // Immediately clear current feed & answer visibility before awaiting new data
-    // so previous-term answers/analysis/rubric/comments never linger or flash.
+    // Immediately clear current feed & answer visibility before awaiting new data.
     setFeed(undefined);
     setPageIndex(0);
     setLoading(true);
     setBusy(false);
-    setFailed(false);
+    setErrorMessage('');
     setNotice('');
 
     try {
@@ -69,13 +68,27 @@ export function VNextStudentMistakesPage({
       );
       if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       const safe = parseStudentMistakeFeed(raw);
+      if (safe.terms.length) setTerms(safe.terms);
+      if (safe.student_name) setStudentName(safe.student_name);
+
+      // Explicit term selection must match response scope and every item.term_id.
+      if (targetTermId) {
+        const scopeMismatch =
+          (safe.term_id && safe.term_id !== targetTermId) ||
+          safe.items.some(item => item.term_id !== targetTermId);
+        if (scopeMismatch) {
+          setFeed(undefined);
+          setErrorMessage('返回的错题季度与当前选择不一致，请重试。');
+          return;
+        }
+      }
+
       setFeed(safe);
-      setTerms(safe.terms);
-      setStudentName(safe.student_name);
       setPageIndex(0);
     } catch {
       if (seq !== loadSeqRef.current || controller.signal.aborted) return;
-      setFailed(true);
+      setFeed(undefined);
+      setErrorMessage('暂时无法打开错题本。');
     } finally {
       if (seq === loadSeqRef.current && !controller.signal.aborted) {
         setLoading(false);
@@ -136,9 +149,9 @@ export function VNextStudentMistakesPage({
         </header>
 
         {notice && <p className="vn-notice" role="status">{notice}</p>}
-        {failed && (
+        {errorMessage && (
           <div role="alert" className="vn-alert">
-            暂时无法打开错题本。
+            {errorMessage}
             <button type="button" className="vn-btn" onClick={() => void load(selectedTermId, source)}>
               重试
             </button>
@@ -183,9 +196,9 @@ export function VNextStudentMistakesPage({
           </div>
         )}
 
-        {loading && !failed && <p className="vn-empty" role="status">正在加载错题本…</p>}
+        {loading && !errorMessage && <p className="vn-empty" role="status">正在加载错题本…</p>}
 
-        {!loading && feed && (
+        {!loading && !errorMessage && feed && (
           current ? (
             <>
               <StudentPracticeCard
