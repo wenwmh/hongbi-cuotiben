@@ -389,9 +389,9 @@ func parseStructuredAPIError(path string, status int, r io.Reader) *APIError {
 		return apiErr
 	}
 	var parsed struct {
-		Detail    *string `json:"detail"`
-		ErrorCode *string `json:"error_code"`
-		Fallback  *string `json:"fallback"`
+		Detail    json.RawMessage `json:"detail"`
+		ErrorCode *string         `json:"error_code"`
+		Fallback  *string         `json:"fallback"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return apiErr
@@ -402,8 +402,18 @@ func parseStructuredAPIError(path string, status int, r io.Reader) *APIError {
 	if parsed.Fallback != nil && len(strings.TrimSpace(*parsed.Fallback)) <= 64 {
 		apiErr.Fallback = strings.TrimSpace(*parsed.Fallback)
 	}
-	if parsed.Detail != nil {
-		apiErr.Detail = sanitizeDetailString(*parsed.Detail)
+	if len(parsed.Detail) > 0 && string(parsed.Detail) != "null" {
+		var detailStr string
+		if err := json.Unmarshal(parsed.Detail, &detailStr); err == nil {
+			apiErr.Detail = sanitizeDetailString(detailStr)
+		} else {
+			var detailArr []struct {
+				Msg string `json:"msg"`
+			}
+			if err := json.Unmarshal(parsed.Detail, &detailArr); err == nil && len(detailArr) > 0 {
+				apiErr.Detail = sanitizeDetailString(detailArr[0].Msg)
+			}
+		}
 	}
 	return apiErr
 }

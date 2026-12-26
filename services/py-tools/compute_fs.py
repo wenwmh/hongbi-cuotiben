@@ -73,8 +73,8 @@ def resolve_sandboxed_path(
         raise HTTPException(400, 'invalid path: absolute paths are forbidden')
 
     parts = raw.split('/')
-    if any(p in ('', '.', '..') for p in parts):
-        raise HTTPException(400, 'invalid path: directory traversal is forbidden')
+    if any(p in ('', '.', '..') for p in parts): raise HTTPException(400, 'invalid path: directory traversal is forbidden')
+    if parts[0] == 'tenants' and root.resolve(strict=False) == get_work_dir().resolve(strict=False): raise HTTPException(403, 'reserved tenant namespace')
 
     posix_rel = str(PurePosixPath(*parts))
     root_resolved = root.resolve(strict=False)
@@ -90,9 +90,9 @@ def resolve_sandboxed_path(
             if not target_resolved.is_relative_to(root_resolved):
                 raise HTTPException(403, 'path escapes sandbox root via symlink')
 
-    resolved = (root_resolved / posix_rel).resolve(strict=False)
-    if resolved == root_resolved or not resolved.is_relative_to(root_resolved):
-        raise HTTPException(403, 'path escapes sandbox root')
+    resolved, work_tenants = (root_resolved / posix_rel).resolve(strict=False), get_work_dir().resolve(strict=False) / 'tenants'
+    if resolved == root_resolved or not resolved.is_relative_to(root_resolved) or resolved == work_tenants or resolved.is_relative_to(work_tenants):
+        raise HTTPException(403, 'path escapes sandbox root or targets reserved tenant namespace')
 
     if must_exist:
         if not resolved.exists():
@@ -113,8 +113,8 @@ def atomic_write_bytes(work_root: Path, target: Path, data: bytes) -> int:
             rel_target = target.relative_to(work_root)
         except ValueError as exc:
             raise HTTPException(403, 'output parent escapes work root') from exc
-    if not rel_target.parts or any(p in ('', '.', '..') for p in rel_target.parts):
-        raise HTTPException(403, 'output parent escapes work root')
+    if not rel_target.parts or any(p in ('', '.', '..') for p in rel_target.parts) or rel_target.parts[0] == 'tenants':
+        raise HTTPException(403, 'output parent escapes work root or targets reserved tenant namespace')
 
     root_resolved.mkdir(parents=True, exist_ok=True)
     cursor = root_resolved

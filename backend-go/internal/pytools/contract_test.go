@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Derive the contract from the actual FastAPI routes, including nullable types.
+// Derive the contract from the actual FastAPI routes, including request & 200 response models.
 // No checked-in schema copy can silently drift away from Pydantic.
 func TestPyToolsContractParity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -20,12 +20,16 @@ import json
 from app import app
 api = app.openapi()
 schemas = api['components']['schemas']
-models = {'AnswerSliceRegion': 'AnswerSliceRegion'}
-for path in ('/v2/image/crop-slice','/v2/pdf/info-file','/v2/pdf/render-to-dir'):
+req_models = {'AnswerSliceRegion': 'AnswerSliceRegion'}
+resp_models = {}
+for path in ('/v2/image/crop-slice','/v2/pdf/info-file','/v2/pdf/render-to-dir','/v2/diagram/render-code','/v2/pdf/render-svg'):
     body = api['paths'][path]['post']['requestBody']['content']['application/json']['schema']
-    models[path] = body['$ref'].split('/')[-1]
+    req_models[path] = body['$ref'].split('/')[-1]
+for path in ('/v2/diagram/render-code','/v2/pdf/render-svg'):
+    r200 = api['paths'][path]['post']['responses']['200']['content']['application/json']['schema']
+    resp_models[path + ':200'] = r200['$ref'].split('/')[-1]
 out = {}
-for path, name in models.items():
+for path, name in {**req_models, **resp_models}.items():
     out[path] = {}
     for field, spec in schemas[name]['properties'].items():
         t = spec.get('anyOf', [spec])[0]
@@ -45,6 +49,8 @@ print(json.dumps(out))
 		t.Fatal(err)
 	}
 	key := fields{"minLength": 1, "maxLength": 512}
+	ownerKey := fields{"minLength": 1, "maxLength": MaxDiagramOwnerIDLen}
+	outRelKey := fields{"minLength": 1, "maxLength": MaxDiagramOutputRelKeyLen}
 	bbox := fields{"minItems": 4, "maxItems": 4}
 	mime := fields{"enum": []string{"application/pdf", "image/png", "image/jpeg", "image/webp", "image/heic"}}
 	page := fields{"minimum": 1, "maximum": 200}
@@ -66,6 +72,40 @@ print(json.dumps(out))
 			"scale":    fields{"minimum": MinZoom, "maximum": MaxZoom, "default": DefaultZoom},
 			"svg_text": fields{"maxLength": 512000}, "quality": fields{"minimum": 40, "maximum": 100}, "output_format": fields{"enum": outputFormats},
 		}},
+		{"/v2/diagram/render-code", DiagramRenderCodeRequest{}, fields{
+			"code":            fields{"minLength": 1, "maxLength": MaxDiagramCodeBytes},
+			"render_png":      fields{"default": true},
+			"zoom":            fields{"minimum": MinDiagramZoom, "maximum": MaxDiagramZoom, "default": DefaultDiagramZoom},
+			"tenant_id":       ownerKey,
+			"job_id":          ownerKey,
+			"output_rel_key":  outRelKey,
+			"expected_labels": fields{"maxItems": MaxDiagramLabels},
+			"expected_panels": fields{"maxItems": MaxDiagramPanels},
+			"timeout_sec":     fields{"minimum": MinDiagramTimeoutSec, "maximum": MaxDiagramTimeoutSec, "default": DefaultDiagramTimeout},
+		}},
+		{"/v2/pdf/render-svg", PDFRenderSVGRequest{}, fields{
+			"svg":                     fields{"minLength": 1, "maxLength": MaxDiagramSVGBytes},
+			"title":                   fields{"maxLength": MaxDiagramPDFTitleLen, "default": ""},
+			"tenant_id":               ownerKey,
+			"job_id":                  ownerKey,
+			"output_rel_key":          outRelKey,
+			"expected_sha256":         fields{"minLength": 64, "maxLength": 64},
+			"expected_labels":         fields{"maxItems": MaxDiagramLabels},
+			"expected_panels":         fields{"maxItems": MaxDiagramPanels},
+			"expected_policy_version": fields{"minLength": 1, "maxLength": MaxDiagramPolicyVersionLen},
+			"gate1_receipt":           fields{"minLength": MinDiagramGate1ReceiptLen, "maxLength": MaxDiagramGate1ReceiptLen},
+			"require_receipt":         fields{"default": false},
+		}},
+		{"/v2/diagram/render-code:200", DiagramRenderCodeResponse{}, fields{
+			"svg": fields{}, "sanitized_sha256": fields{}, "png_b64": fields{}, "output_rel_key": fields{},
+			"output_sha256": fields{}, "output_bytes": fields{"default": 0}, "width": fields{"default": 0},
+			"height": fields{"default": 0}, "glyph_coverage": fields{}, "gate1": fields{}, "gate1_receipt": fields{},
+			"warnings": fields{}, "landlock": fields{}, "elapsed_ms": fields{},
+		}},
+		{"/v2/pdf/render-svg:200", PDFRenderSVGResponse{}, fields{
+			"pdf_b64": fields{}, "output_rel_key": fields{}, "output_sha256": fields{},
+			"pdf_bytes": fields{}, "sanitized_sha256": fields{}, "glyph_coverage": fields{}, "elapsed_ms": fields{},
+		}},
 	}
 	for _, tc := range cases {
 		typ := reflect.TypeOf(tc.request)
@@ -83,6 +123,46 @@ print(json.dumps(out))
 		if string(actual) != string(expected) {
 			t.Errorf("%s OpenAPI %s; Go %s", tc.path, actual, expected)
 		}
+	}
+}
+
+// Cross-language real FastAPI + Go extract.SanitizeSVG parity check (P1-04 & P1-07).
+func TestDiagramSandboxCrossTierSVGParity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "uv", "run", "--frozen", "python", "-c", `
+import json
+from fastapi.testclient import TestClient
+from app import app
+c = TestClient(app)
+r = c.post('/v2/diagram/render-code', json={
+    'code': 'c = Canvas()\nc.circle((0, 0), 1.5)\nc.segment((-2, 0), (2, 0))\nc.point(0, 0, "O", pos="S")\nc.math_text(1, 1, r"\\angle AOB = 30^\\circ, \\sim")',
+    'render_png': True,
+    'expected_labels': ['O'],
+})
+assert r.status_code == 200, r.text
+print(r.text)
+`)
+	cmd.Dir = "../../../services/py-tools"
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("FastAPI render-code failed: %v", err)
+	}
+	var resp DiagramRenderCodeResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if !resp.Gate1.Passed || !resp.GlyphCoverage.ZeroTofu || resp.Landlock != "enforced_zero_fs" {
+		t.Fatalf("unexpected sandbox response: %+v", resp)
+	}
+	if !isValidSHA256Hex(resp.SanitizedSHA256) || resp.SanitizedSHA256 != sha256Hex([]byte(resp.SVG)) {
+		t.Fatalf("sha256 mismatch: %s", resp.SanitizedSHA256)
+	}
+	if len(resp.SVG) > MaxDiagramSVGBytes {
+		t.Fatalf("SVG exceeds 100KB Go extract limit: %d", len(resp.SVG))
+	}
+	if !strings.Contains(resp.SVG, "<circle ") || strings.Contains(resp.SVG, "font-style=") {
+		t.Fatalf("expected equal-aspect <circle> and zero font-style, got: %s", resp.SVG)
 	}
 }
 

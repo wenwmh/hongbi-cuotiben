@@ -35,6 +35,8 @@ import numpy as np
 import pymupdf as pdf
 
 from compute_fs import create_compute_fs_router
+from diagram_sandbox.heavy_quota import GlobalHeavyQuotaMiddleware
+from diagram_sandbox.routes import create_diagram_sandbox_router
 from diagram import (
     DegenerateGeometryError,
     DiagramSpecError,
@@ -89,10 +91,11 @@ async def handle_validation_error(request: Request, exc: RequestValidationError)
     # 对其他路由亦防御孤立 UTF-16 代理项触发 Starlette 序列化 UnicodeEncodeError 500
     if request.url.path.startswith('/math/'):
         return JSONResponse({'detail': 'invalid mathematical input'}, status_code=422)
-    try:
-        return await request_validation_exception_handler(request, exc)
-    except UnicodeError:
-        return JSONResponse({'detail': 'invalid request payload'}, status_code=422)
+    if request.url.path in ('/v2/diagram/render-code', '/v2/pdf/render-svg'):
+        errs = exc.errors()
+        return JSONResponse({'detail': str(errs[0].get('msg', 'invalid request payload')) if errs else 'invalid request payload', 'error_code': 'VALIDATION_ERROR'}, status_code=422)
+    try: return await request_validation_exception_handler(request, exc)
+    except UnicodeError: return JSONResponse({'detail': 'invalid request payload'}, status_code=422)
 
 
 class MathInput(BaseModel):
@@ -235,6 +238,7 @@ class MathBodyBudget:
             self.admitted -= 1
 
 
+app.add_middleware(GlobalHeavyQuotaMiddleware)
 app.add_middleware(MathBodyBudget)
 
 
@@ -315,7 +319,7 @@ class PdfBodyBudget:
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http' or not (
             scope['path'].startswith('/pdf/')
-            or scope['path'].startswith('/v2/pdf/')
+            or (scope['path'].startswith('/v2/pdf/') and scope['path'] != '/v2/pdf/render-svg')
             or scope['path'] == '/annotate'
             or scope['path'] == '/docx/extract'
         ):
@@ -485,8 +489,9 @@ class DiagramAndImageBodyBudget:
             return await self.app(scope, receive, send)
         path = scope['path']
         is_diagram = path == '/diagram/render'
+        is_sandbox = path in ('/v2/diagram/render-code', '/v2/pdf/render-svg')
         is_v2_image = path.startswith('/v2/image/')
-        is_image = path.startswith('/image/') or is_v2_image
+        is_image = path.startswith('/image/') or is_v2_image or is_sandbox
         is_embed = path == '/embed/local'
         if not (is_diagram or is_image or is_embed):
             return await self.app(scope, receive, send)
@@ -494,18 +499,16 @@ class DiagramAndImageBodyBudget:
         self._ensure_loop_slots()
         headers = dict(scope['headers'])
         length = headers.get(b'content-length')
-        if is_diagram:
-            limit, label = DIAGRAM_BODY_BYTES, 'Diagram'
-        elif is_embed:
-            limit, label = EMBED_BODY_BYTES, 'Embed'
-        elif is_v2_image:
-            limit, label = V2_IMAGE_BODY_BYTES, 'Image'
-        else:
-            limit, label = IMAGE_BODY_BYTES, 'Image'
+        if is_diagram: limit, label = DIAGRAM_BODY_BYTES, 'Diagram'
+        elif is_sandbox: limit, label = (96_000 if path == '/v2/diagram/render-code' else 160_000), 'Sandbox'
+        elif is_embed: limit, label = EMBED_BODY_BYTES, 'Embed'
+        elif is_v2_image: limit, label = V2_IMAGE_BODY_BYTES, 'Image'
+        else: limit, label = IMAGE_BODY_BYTES, 'Image'
 
         async def reject(code, message):
             hdrs = {'Connection': 'close'} if code in (408, 413) else None
-            await JSONResponse({'detail': message}, code, headers=hdrs)(scope, receive, send)
+            err_code = 'REQUEST_TOO_LARGE' if code == 413 else ('SANDBOX_BUSY' if code == 503 else 'REQUEST_ERROR')
+            await JSONResponse({'detail': message, 'error_code': err_code} if is_sandbox else {'detail': message}, code, headers=hdrs)(scope, receive, send)
 
         if length is not None and (not length.isdigit() or int(length) > limit):
             return await reject(413, f'{label} request exceeds byte budget')
@@ -3581,11 +3584,5 @@ def split_option_strip(body: SplitOptionStripInput):
         raise HTTPException(422, 'cannot split option strip') from e
 
 
-app.include_router(
-    create_compute_fs_router(
-        pdf_lock=pdf_lock,
-        open_document_path=open_document_path,
-        clean_illustration_crop=_clean_illustration_crop,
-        run_pdf_thread=_run_pdf_thread,
-    )
-)
+app.include_router(create_compute_fs_router(pdf_lock=pdf_lock, open_document_path=open_document_path, clean_illustration_crop=_clean_illustration_crop, run_pdf_thread=_run_pdf_thread))
+app.include_router(create_diagram_sandbox_router())
