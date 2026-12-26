@@ -21,8 +21,8 @@ export function studentPanels(item: Assignment['items'][number]): RenderPanel[] 
 }
 
 const tags = new Set([
-  'svg', 'g', 'defs', 'path', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
-  'rect', 'text', 'tspan', 'marker', 'clipPath', 'linearGradient', 'radialGradient', 'stop',
+  'svg', 'g', 'path', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+  'rect', 'text', 'tspan',
 ]);
 const geometry = 'path,line,polyline,polygon,rect,circle,ellipse';
 const attributes = new Set([
@@ -30,9 +30,7 @@ const attributes = new Set([
   'cx', 'cy', 'r', 'rx', 'ry', 'dx', 'dy', 'points', 'd', 'fill', 'stroke',
   'stroke-width', 'stroke-dasharray', 'stroke-linecap', 'stroke-linejoin', 'fill-rule',
   'transform', 'opacity', 'fill-opacity', 'stroke-opacity', 'text-anchor', 'dominant-baseline',
-  'font-size', 'font-weight', 'font-family', 'offset', 'stop-color', 'stop-opacity',
-  'marker-width', 'marker-height', 'markerWidth', 'markerHeight', 'refX', 'refY',
-  'orient', 'marker-end', 'marker-start', 'clip-path',
+  'font-size', 'font-weight', 'font-family',
 ]);
 
 // Recheck the passive subset and serialize only the root. The SVG is never
