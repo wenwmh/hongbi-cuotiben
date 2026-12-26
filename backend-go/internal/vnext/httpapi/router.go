@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/vnext/aiengine"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/vnext/service"
 )
 
@@ -16,6 +17,9 @@ type Authenticate func(*http.Request) (service.Actor, bool)
 type endpoint func(*http.Request, service.Actor) (any, error)
 
 func New(s *service.Service, auth Authenticate) http.Handler {
+	return NewWithEngine(s, auth, nil)
+}
+func NewWithEngine(s *service.Service, auth Authenticate, engine *aiengine.Engine) http.Handler {
 	mux := http.NewServeMux()
 	handle := func(pattern string, f endpoint) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -54,12 +58,13 @@ func New(s *service.Service, auth Authenticate) http.Handler {
 			}
 		})
 	}
-	handle("POST /vnext/taxonomy", create(s.CreateNode))
-	handle("POST /vnext/questions", create(s.SaveQuestion))
-	handle("POST /vnext/papers", create(s.SavePaper))
-	handle("POST /vnext/assessments", create(s.CreateAssessment))
-	const postPath = "POST /vnext/assessments/{id}/"
-	const getPath = "GET /vnext/assessments/{id}/"
+	registerBank(handle, s, engine)
+	handle("POST /api/vnext/taxonomy", create(s.CreateNode))
+	handle("POST /api/vnext/questions", create(s.SaveQuestion))
+	handle("POST /api/vnext/papers", create(s.SavePaper))
+	handle("POST /api/vnext/assessments", create(s.CreateAssessment))
+	const postPath = "POST /api/vnext/assessments/{id}/"
+	const getPath = "GET /api/vnext/assessments/{id}/"
 	handle(postPath+"participants", post(s.AddParticipant))
 	handle(postPath+"submissions", post(s.Submit))
 	handle(postPath+"collection", post(s.Collect))

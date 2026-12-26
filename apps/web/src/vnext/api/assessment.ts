@@ -69,7 +69,7 @@ export const report = z.object({
     order_index: version, assessment_item_id: id, applicable: units, correct_rate: rate,
   })).nullish().transform(rows => rows ?? []),
   weak_tags: z.array(z.object({
-    node_id: id, people: units, mistakes: units,
+    node_id: id, display_name: z.string().min(1), people: units, mistakes: units,
   })).nullish().transform(rows => rows ?? []),
 });
 
@@ -109,6 +109,7 @@ export const workspace = z.object({
   show_answers: z.boolean().nullish().transform(show => show === true),
   participants: z.array(participant),
   leaves: z.array(z.object({
+    order_index: version, display_no: z.string().optional(), part_label: z.string().optional(),
     scoring_leaf_id: id, item_id: id, standard: z.string().nullish(), max_units: units.nullish(),
   })).nullish().transform(rows => rows ?? []),
   // A malformed queue must never be treated as completed.

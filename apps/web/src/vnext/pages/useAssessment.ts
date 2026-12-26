@@ -1,3 +1,4 @@
+import { paperOrder } from '../api/paperOrder';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onSessionEpochBump } from '@/lib/sessionChanges';
 import { requestId, VersionConflict, type AssessmentClient } from '../api/client';
@@ -8,13 +9,14 @@ export type View = 'review' | 'report' | 'returns';
 type Action = 'undo' | 'visibility' | 'withdraw' | 'return' | 'grades';
 
 export function nextGrade(data: Workspace) {
+  const leaves = paperOrder(data);
   for (const person of data.participants) {
     if (person.state !== 'grading' || !person.attempt_id || !person.run_id || person.exemption) continue;
     const results = new Map(person.results.map(result => [result.scoring_leaf_id, result]));
-    for (const [index, leaf] of data.leaves.entries()) {
+    for (const leaf of leaves) {
       const result = results.get(leaf.scoring_leaf_id);
       if (!result || ['ungraded', 'missing', 'unreadable'].includes(result.outcome)) {
-        return { person, leaf, index, version: result?.version ?? 0 };
+        return { person, leaf, version: result?.version ?? 0 };
       }
     }
   }

@@ -179,7 +179,16 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	}
 	defer pyClient.Close()
 
+	var vnext *httpx.VNext
+	if cfg.VNextDatabaseURL != "" {
+		vnext, err = httpx.OpenVNext(ctx, cfg, pyClient)
+		if err != nil {
+			return fmt.Errorf("open vNext: %w", err)
+		}
+		defer vnext.Close()
+	}
 	apiServer, err := httpx.NewServer(httpx.ServerDeps{
+		VNext:   vnext,
 		Config:  cfg,
 		Pool:    pool,
 		Box:     box,

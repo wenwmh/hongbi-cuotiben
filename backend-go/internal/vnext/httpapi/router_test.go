@@ -25,9 +25,9 @@ func TestIsolatedContract(t *testing.T) {
 		}
 	}
 	for _, root := range []string{"taxonomy", "questions", "papers", "assessments"} {
-		check("POST", "/vnext/"+root, "", 401)
+		check("POST", "/api/vnext/"+root, "", 401)
 	}
-	const base = "/vnext/assessments/test/"
+	const base = "/api/vnext/assessments/test/"
 	for _, cmd := range []string{"participants", "submissions", "collection", "claim", "grades", "proposals", "undo",
 		"decisions", "report", "return", "withdraw", "visibility", "drills"} {
 		check("POST", base+cmd, "", 401)

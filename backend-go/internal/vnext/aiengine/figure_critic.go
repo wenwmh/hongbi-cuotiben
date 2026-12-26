@@ -68,6 +68,10 @@ func expectedPanels(p Panel) []string {
 // py-tools checks omissions. Check extra points and captions across group
 // boundaries and join all spans of each printed label before matching.
 func exactLabels(svg string, p Panel) bool {
+	return visitLabels(svg, func(s string) bool { return validLabelText(s, p) })
+}
+
+func visitLabels(svg string, accept func(string) bool) bool {
 	decoder := xml.NewDecoder(strings.NewReader(svg))
 	var text strings.Builder
 	textDepth := 0
@@ -103,7 +107,7 @@ func exactLabels(svg string, p Panel) bool {
 				continue
 			}
 			textDepth--
-			if textDepth == 0 && !validLabelText(text.String(), p) {
+			if textDepth == 0 && !accept(text.String()) {
 				return false
 			}
 		}

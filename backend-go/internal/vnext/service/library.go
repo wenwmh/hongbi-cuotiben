@@ -223,54 +223,56 @@ func (s *Service) SavePaper(ctx context.Context, actor Actor, in Paper) (Receipt
 	if in.ID == "" || in.Expected < 0 || len(in.Slots) == 0 || in.Title == "" {
 		return Receipt{}, ErrInvalid
 	}
-	return s.run(ctx, actor, func(c *command) error {
-		if err := c.teacher(); err != nil {
+	return s.run(ctx, actor, func(c *command) error { return c.savePaper(in) })
+}
+
+func (c *command) savePaper(in Paper) error {
+	if err := c.teacher(); err != nil {
+		return err
+	}
+	var old *string
+	if in.Expected == 0 {
+		if err := c.q.CreatePaper(c, db.CreatePaperParams{TenantID: c.Tenant, PaperID: in.ID, OwnerID: c.User}); err != nil {
 			return err
 		}
-		var old *string
-		if in.Expected == 0 {
-			if err := c.q.CreatePaper(c, db.CreatePaperParams{TenantID: c.Tenant, PaperID: in.ID, OwnerID: c.User}); err != nil {
-				return err
-			}
-		} else {
-			var version int32
-			err := c.row(`SELECT p.current_revision_id,r.revision_no FROM papers p JOIN paper_revisions r
+	} else {
+		var version int32
+		err := c.row(`SELECT p.current_revision_id,r.revision_no FROM papers p JOIN paper_revisions r
                 ON p.tenant_id=r.tenant_id AND p.current_revision_id=r.paper_revision_id
                 WHERE p.tenant_id=$1 AND p.paper_id=$2 AND p.owner_id=$3 AND p.archived_at IS NULL FOR UPDATE OF p`,
-				c.Tenant, in.ID, c.User).Scan(&old, &version)
-			if err != nil {
-				return err
-			}
-			if version != in.Expected {
-				return ErrConflict
-			}
-		}
-		revision := uuid.NewString()
-		if err := c.q.CreatePaperRevision(c, db.CreatePaperRevisionParams{TenantID: c.Tenant, PaperID: in.ID,
-			PaperRevisionID: revision, RevisionNo: in.Expected + 1, Title: in.Title}); err != nil {
+			c.Tenant, in.ID, c.User).Scan(&old, &version)
+		if err != nil {
 			return err
 		}
-		for i, slot := range in.Slots {
-			if slot.ID == "" {
-				return ErrInvalid
-			}
-			if slot.Source == "" {
-				slot.Source = "unknown"
-			}
-			err := checkTag(c.tx.Exec(c, `INSERT INTO paper_items
+		if version != in.Expected {
+			return ErrConflict
+		}
+	}
+	revision := uuid.NewString()
+	if err := c.q.CreatePaperRevision(c, db.CreatePaperRevisionParams{TenantID: c.Tenant, PaperID: in.ID,
+		PaperRevisionID: revision, RevisionNo: in.Expected + 1, Title: in.Title}); err != nil {
+		return err
+	}
+	for i, slot := range in.Slots {
+		if slot.ID == "" {
+			return ErrInvalid
+		}
+		if slot.Source == "" {
+			slot.Source = "unknown"
+		}
+		err := checkTag(c.tx.Exec(c, `INSERT INTO paper_items
                 SELECT $1,$2,$3,$4,$5,$6,r.revision_id,$8,$9 FROM published_questions r
                 JOIN questions q USING(tenant_id,question_id)
                 WHERE r.tenant_id=$1 AND r.revision_id=$7 AND q.owner_id=$10 AND q.archived_at IS NULL`,
-				c.Tenant, revision, slot.ID, i+1, slot.Section, slot.Number, slot.Revision, slot.Max, slot.Source, c.User))
-			if err != nil {
-				return err
-			}
-		}
-		if err := c.q.PublishPaper(c, db.PublishPaperParams{TenantID: c.Tenant, PaperID: in.ID, PaperRevisionID: revision}); err != nil {
+			c.Tenant, revision, slot.ID, i+1, slot.Section, slot.Number, slot.Revision, slot.Max, slot.Source, c.User))
+		if err != nil {
 			return err
 		}
-		c.out = Receipt{ID: revision, Version: in.Expected + 1}
-		return check(c.q.AdvancePaper(c, db.AdvancePaperParams{TenantID: c.Tenant, PaperID: in.ID,
-			CurrentRevisionID: &revision, PreviousRevisionID: old}))
-	})
+	}
+	if err := c.q.PublishPaper(c, db.PublishPaperParams{TenantID: c.Tenant, PaperID: in.ID, PaperRevisionID: revision}); err != nil {
+		return err
+	}
+	c.out = Receipt{ID: revision, Version: in.Expected + 1}
+	return check(c.q.AdvancePaper(c, db.AdvancePaperParams{TenantID: c.Tenant, PaperID: in.ID,
+		CurrentRevisionID: &revision, PreviousRevisionID: old}))
 }

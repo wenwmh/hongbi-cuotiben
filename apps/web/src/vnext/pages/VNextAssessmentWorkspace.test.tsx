@@ -9,7 +9,7 @@ import { ReportPaper } from './AnalysisReport';
 function roster(): Workspace {
   return {
     input_revision: 4, collection_state: 'sealed', report_state: 'dirty', show_answers: true,
-    leaves: [{ item_id: 'x', scoring_leaf_id: 'leaf', standard: 'PRIVATE_RUBRIC', max_units: null }],
+    leaves: [{ order_index: 1, item_id: 'x', scoring_leaf_id: 'leaf', standard: 'PRIVATE_RUBRIC', max_units: null }],
     participants: [{
       participant_id: 'p', student_id: 's', label: '学生甲', attempt_id: 'attempt', run_id: 'run', pages: [],
       state: 'graded', results: [{ scoring_leaf_id: 'leaf', version: 2, outcome: 'wrong', teacher_locked: true }],
@@ -31,7 +31,7 @@ function waiting(): Workspace {
 const report: Report = {
   input_revision: 4, scoring_mode: 'mastery_only', applicable: 4, correct_rate: 0.75, average_units: null,
   items: [{ assessment_item_id: 'x', order_index: 1, applicable: 4, correct_rate: 0.5 }],
-  weak_tags: [{ node_id: '圆', people: 1, mistakes: 1 }, { node_id: '相似三角形', people: 2, mistakes: 3 }],
+  weak_tags: [{ node_id: 'geo.circle', display_name: '圆', people: 1, mistakes: 1 }, { node_id: 'geo.similar-triangles', display_name: '相似三角形', people: 2, mistakes: 3 }],
 };
 
 function mount(...responses: unknown[]) {
@@ -64,7 +64,7 @@ it('裁决完成自动生成无分值报告，撤销使用已确认的新版本�
   expect(screen.getByText('50%')).toBeVisible();
   expect(screen.queryByText('班级均分')).toBeNull();
   expect(screen.getByText('最薄弱考点').nextSibling).toHaveTextContent('相似三角形');
-  expect(send.mock.calls[3][0]).toBe('/vnext/assessments/exam/report');
+  expect(send.mock.calls[3][0]).toBe('/api/vnext/assessments/exam/report');
   expect(JSON.parse(String(send.mock.calls[3][1]?.body))).toEqual({ input_revision: 4 });
   expect(screen.getByRole('navigation')).toBe(nav);
   budget();
@@ -199,4 +199,37 @@ it('报告拒绝旧快照，重新获取输入版本，同一版本出错也能�
   expect(screen.queryByText('90%')).toBeNull();
   expect(send).toHaveBeenCalledTimes(5);
   expect(JSON.parse(String(send.mock.calls[4][1]?.body))).toEqual({ input_revision: 5 });
+});
+
+it('判分、返还和报告按原卷区分重号及分问，写入仍用真实评分项和版本', async () => {
+  const data = roster();
+  data.leaves = [
+    { item_id: 'a', scoring_leaf_id: 'a-leaf', standard: '依据二', order_index: 2,
+      display_no: '1.', part_label: '填空', max_units: 100 },
+    { item_id: 'z', scoring_leaf_id: 'z-leaf', standard: '依据一', order_index: 1,
+      display_no: '1.', part_label: '计算 · 第 1 小问', max_units: 100 },
+    { item_id: 'z', scoring_leaf_id: 'b-leaf', standard: '补充', order_index: 1,
+      display_no: '1.', part_label: '计算 · 第 2 小问', max_units: 100 },
+  ];
+  const person = data.participants[0];
+  person.results = data.leaves.map<(typeof person.results)[number]>(leaf => ({
+    scoring_leaf_id: leaf.scoring_leaf_id, version: 3, teacher_locked: true,
+    outcome: leaf.order_index === 1 ? 'correct' : 'wrong', earned_units: leaf.order_index === 1 ? 100 : 0,
+  })).reverse();
+  const pending = structuredClone(data);
+  pending.participants[0].state = 'grading';
+  pending.participants[0].results = [];
+  const { send } = mount(pending, { input_revision: 5, version: 1 }, data, report);
+  expect(await screen.findByText(/第 1 题 · 1\. · 计算 · 第 1 小问/)).toBeVisible();
+  expect(screen.getByText('依据一')).toBeVisible();
+  fireEvent.click(screen.getByText('确认判分'));
+  await waitFor(() => expect(send.mock.calls.length).toBeGreaterThanOrEqual(3));
+  expect(JSON.parse(String(send.mock.calls[1][1]?.body))).toMatchObject({
+    scoring_leaf_id: 'z-leaf', expected_version: 0, earned_units: 100,
+  });
+  fireEvent.click(screen.getByText('返还给学生'));
+  const rows = within(await screen.findByRole('table')).getAllByRole('row');
+  expect(rows[1]).toHaveTextContent('第 1 题 · 1. · 计算 · 第 1 小问正确1 / 1');
+  expect(rows[2]).toHaveTextContent('计算 · 第 2 小问正确1 / 1');
+  expect(rows[3]).toHaveTextContent('第 2 题 · 1. · 填空错误0 / 1');
 });

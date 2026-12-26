@@ -59,7 +59,9 @@ WITH slots AS (
     FROM assessment_items i LEFT JOIN slots s USING(assessment_item_id)
     WHERE i.tenant_id=$1 AND i.assessment_id=$2 GROUP BY i.order_index,i.assessment_item_id
 ), tags AS (
-    SELECT t.node_id,count(DISTINCT s.participant_id) AS people,count(*) AS mistakes
+    SELECT t.node_id,(array_agg(regexp_replace(t.path_snapshot[array_upper(t.path_snapshot,1)],'^[^:]*:','')
+           ORDER BY i.order_index))[1] AS display_name,
+        count(DISTINCT s.participant_id) AS people,count(*) AS mistakes
     FROM assessment_items i JOIN question_tags t USING(tenant_id,revision_id)
     JOIN slots s USING(assessment_item_id)
     WHERE i.tenant_id=$1 AND i.assessment_id=$2 AND NOT s.correct GROUP BY t.node_id
@@ -74,7 +76,21 @@ FROM assessments a WHERE a.tenant_id=$1 AND a.assessment_id=$2 AND a.input_revis
 const reportKind = "class"
 
 func (c *command) snapshot() (json.RawMessage, error) {
-	return c.q.GetCurrentReport(c, db.GetCurrentReportParams{TenantID: c.Tenant, AssessmentID: c.a.AssessmentID, ReportKind: reportKind})
+	body, err := c.q.GetCurrentReport(c, db.GetCurrentReportParams{TenantID: c.Tenant, AssessmentID: c.a.AssessmentID, ReportKind: reportKind})
+	if err != nil {
+		return nil, err
+	}
+	// Older immutable snapshots only contain node IDs. Enrich the read projection
+	// from the paper's frozen paths without touching counts or saved JSON.
+	var result json.RawMessage
+	err = c.row(`SELECT jsonb_set($3::jsonb,'{weak_tags}',coalesce(jsonb_agg(
+ CASE WHEN tag ? 'display_name' THEN tag ELSE tag || jsonb_build_object('display_name',coalesce((
+ SELECT regexp_replace(t.path_snapshot[cardinality(t.path_snapshot)],'^[^:]*:','')
+ FROM assessment_items i JOIN question_tags t USING(tenant_id,revision_id)
+ WHERE i.tenant_id=$1 AND i.assessment_id=$2 AND t.node_id=tag->>'node_id'
+ ORDER BY i.order_index LIMIT 1),'未分类')) END ORDER BY pos),'[]'))
+ FROM jsonb_array_elements($3::jsonb->'weak_tags') WITH ORDINALITY AS tags(tag,pos)`, c.Tenant, c.a.AssessmentID, body).Scan(&result)
+	return result, err
 }
 
 func (s *Service) Report(ctx context.Context, actor Actor, id string) (json.RawMessage, error) {

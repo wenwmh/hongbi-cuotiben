@@ -131,6 +131,9 @@ func (t *task) publish(ctx context.Context, c service.AITransaction, p panelData
 	}
 	figures := make([]db.AddQuestionFigureParams, 0, len(rows))
 	for _, f := range rows {
+		if f.Carrier != "pending" {
+			continue
+		}
 		item, err := loadPanel(ctx, c, PanelTask{p.Revision, p.Run, f.EvidenceUnitID})
 		if err != nil {
 			return "", err

@@ -37,7 +37,7 @@ type Transport = typeof fetch;
 export function createClient(send: Transport = (...args) => fetch(...args)) {
   async function read(path: string, body?: object, signal?: AbortSignal, binary = false) {
     const session = getSessionAbortSignal();
-    const response = await send('/vnext/' + path, {
+    const response = await send('/api/vnext/' + path, {
       method: body ? 'POST' : 'GET',
       headers: body ? { 'Content-Type': 'application/json' } : undefined,
       body: body && JSON.stringify(body),

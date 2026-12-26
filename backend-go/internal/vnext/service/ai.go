@@ -171,8 +171,41 @@ func (a AITransaction) PublishDraft(draft string, figures []db.AddQuestionFigure
 			return "", err
 		}
 	}
+	var prior *string
+	if err = a.row(`SELECT current_revision_id FROM questions WHERE tenant_id=$1 AND question_id=$2 AND owner_id=$3 FOR UPDATE`, a.Tenant, r.QuestionID, a.User).Scan(&prior); err != nil {
+		return "", err
+	}
+	if prior != nil {
+		// Only immutable siblings inherited from a published revision bypass generation.
+		err = a.exec(`INSERT INTO question_figures(tenant_id,revision_id,figure_id,scope,part_id,option_key,panel_index,panel_label,figure_kind,
+ carrier,svg_content,raster_asset_key,python_source,evidence_unit_id,provenance)
+ SELECT f.tenant_id,$3,f.figure_id,f.scope,f.part_id,f.option_key,f.panel_index,f.panel_label,f.figure_kind,
+ f.carrier,f.svg_content,f.raster_asset_key,f.python_source,f.evidence_unit_id,f.provenance
+ FROM question_figures f JOIN question_figures d USING(tenant_id,figure_id)
+ WHERE f.tenant_id=$1 AND f.revision_id=$2 AND d.revision_id=$4 AND d.carrier<>'pending'`, a.Tenant, prior, id, draft)
+		if err != nil {
+			return "", err
+		}
+	}
 	if err = a.q.PublishQuestion(a, db.PublishQuestionParams{TenantID: a.Tenant, QuestionID: r.QuestionID, RevisionID: id}); err != nil {
 		return "", err
 	}
-	return id, check(a.q.AdvanceQuestion(a, db.AdvanceQuestionParams{TenantID: a.Tenant, QuestionID: r.QuestionID, CurrentRevisionID: &id}))
+	return id, check(a.q.AdvanceQuestion(a, db.AdvanceQuestionParams{TenantID: a.Tenant, QuestionID: r.QuestionID, CurrentRevisionID: &id, PreviousRevisionID: prior}))
+}
+
+func (a AITransaction) RedrawDraft(old, next, target, replacement string) error {
+	if err := a.cloneRevision(old, next, Question{Figures: []Figure{}}); err != nil {
+		return err
+	}
+	if err := a.exec(`INSERT INTO evidence_units SELECT tenant_id,$3,evidence_unit_id,page_id,region_id,segment_no,bounds
+ FROM evidence_units WHERE tenant_id=$1 AND revision_id=$2`, a.Tenant, old, next); err != nil {
+		return err
+	}
+	return a.exec(`INSERT INTO question_figures(tenant_id,revision_id,figure_id,scope,part_id,option_key,panel_index,panel_label,figure_kind,
+ carrier,svg_content,raster_asset_key,python_source,evidence_unit_id,provenance)
+ SELECT tenant_id,$3,CASE WHEN figure_id=$4 THEN $5 ELSE figure_id END,scope,part_id,option_key,panel_index,panel_label,figure_kind,
+ CASE WHEN figure_id=$4 THEN 'pending' ELSE carrier END,CASE WHEN figure_id<>$4 THEN svg_content END,
+ CASE WHEN figure_id<>$4 THEN raster_asset_key END,python_source,evidence_unit_id,
+ CASE WHEN figure_id=$4 THEN '{}'::jsonb ELSE provenance END
+ FROM question_figures WHERE tenant_id=$1 AND revision_id=$2`, a.Tenant, old, next, target, replacement)
 }

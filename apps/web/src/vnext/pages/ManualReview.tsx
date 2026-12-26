@@ -1,3 +1,4 @@
+import { paperLabel } from '../api/paperOrder';
 import { useState } from 'react';
 import type { AssessmentClient } from '../api/client';
 import type { Outcome, Participant, Workspace } from '../api/assessment';
@@ -8,14 +9,13 @@ import type { Change } from './useAssessment';
 interface Props {
   person: Participant;
   version: number;
-  index: number;
   leaf: Workspace['leaves'][number];
   client: AssessmentClient;
   busy: boolean;
   change: Change;
 }
 
-export function ManualReview({ person, version, index, leaf, client, busy, change }: Props) {
+export function ManualReview({ person, version, leaf, client, busy, change }: Props) {
   const [outcome, setOutcome] = useState<Outcome>('correct');
   const [points, setPoints] = useState('');
   const max = leaf.max_units;
@@ -36,7 +36,7 @@ export function ManualReview({ person, version, index, leaf, client, busy, chang
         pages={person.pages.map((id, i) => ({ id, caption: `第 ${i + 1} 页` }))} />
       <form className="vn-judgment" onSubmit={event => { event.preventDefault(); save(); }}>
         <div className="vn-focus">
-          <p className="vn-caption">{person.label} · 第 {index + 1} 个评分项</p>
+          <p className="vn-caption">{person.label} · {paperLabel(leaf)}</p>
           <h1>{version ? '请重新判分' : '请判分'}</h1>
           <div className="vn-standard"><span>评分依据</span><MathText text={leaf.standard} /></div>
           <select aria-label="判定" value={outcome} disabled={busy} onChange={e => setOutcome(e.target.value as Outcome)}>

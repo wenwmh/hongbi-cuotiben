@@ -27,7 +27,7 @@ it('题版、试卷、考点与自由测评精确映射根路径，创建时不�
     items: [{ id: 'one', stem: '题干', leaves: [{ id: 'leaf', standard: '依据' }] }],
   });
   expect(send.mock.calls.map(([url]) => url)).toEqual([
-    '/vnext/taxonomy', '/vnext/questions', '/vnext/papers', '/vnext/assessments',
+    '/api/vnext/taxonomy', '/api/vnext/questions', '/api/vnext/papers', '/api/vnext/assessments',
   ]);
   for (const [, init] of send.mock.calls) expect(init?.body).not.toContain('request_id');
 });
@@ -53,7 +53,7 @@ it('所有变更命令使用限定字段，并允许指定相同请求号安全�
     const extra = { ...payloads[name], patch: 'forged' };
     await api.command(name, extra, 'fixed');
     const [url, init] = send.mock.calls.at(-1) ?? [];
-    expect(url).toBe('/vnext/assessments/' + encodeURIComponent('试卷 1') + '/' + name);
+    expect(url).toBe('/api/vnext/assessments/' + encodeURIComponent('试卷 1') + '/' + name);
     expect(init?.method).toBe('POST');
     expect(JSON.parse(String(init?.body))).toEqual({ ...payloads[name], request_id: 'fixed' });
   }

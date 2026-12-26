@@ -1,3 +1,4 @@
+import { paperLabel, paperOrder } from '../api/paperOrder';
 import { useState } from 'react';
 import { Eye, EyeOff, Send, Undo2 } from 'lucide-react';
 import type { Participant, Workspace } from '../api/assessment';
@@ -13,11 +14,14 @@ interface Props {
 // The teacher endpoint has no student session or released item body.
 // Project only the scoring fields permitted on the student side.
 function ResultPreview({ person, data }: { person: Participant; data: Workspace }) {
-  const results = person.results.map(row => ({
-    outcome: outcomeText[row.outcome],
-    earned: row.earned_units,
-    max: data.leaves.find(leaf => leaf.scoring_leaf_id === row.scoring_leaf_id)?.max_units,
-  }));
+  const byLeaf = new Map(person.results.map(row => [row.scoring_leaf_id, row]));
+  const results = paperOrder(data).flatMap(leaf => {
+    const row = byLeaf.get(leaf.scoring_leaf_id);
+    return row ? [{
+      key: leaf.scoring_leaf_id, label: paperLabel(leaf), outcome: outcomeText[row.outcome],
+      earned: row.earned_units, max: leaf.max_units,
+    }] : [];
+  });
   return (
     <section className="vn-preview" aria-label="学生预览">
       <h2>学生预览</h2>
@@ -26,9 +30,9 @@ function ResultPreview({ person, data }: { person: Participant; data: Workspace 
         <table>
           <thead><tr><th>评分项</th><th>判定</th><th>得分</th></tr></thead>
           <tbody>
-            {results.map((row, index) => (
-              <tr key={person.results[index].scoring_leaf_id}>
-                <td>{index + 1}</td>
+            {results.map((row) => (
+              <tr key={row.key}>
+                <td>{row.label}</td>
                 <td>{row.outcome}</td>
                 <td>{row.earned == null || row.max == null ? '—' : `${row.earned / 100} / ${row.max / 100}`}</td>
               </tr>
