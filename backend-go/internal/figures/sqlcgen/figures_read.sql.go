@@ -71,9 +71,16 @@ SELECT EXISTS (
     AND b.published = true
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
-      OR EXISTS (
-        SELECT 1 FROM assignment_submissions asub
-        WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+      OR (
+        EXISTS (
+          SELECT 1 FROM assignment_submissions asub
+          WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+        )
+        AND EXISTS (
+          SELECT 1 FROM assignments a
+          JOIN memberships mem ON mem.class_id = a.class_id
+          WHERE a.batch_id = b.id AND mem.student_id = $1
+        )
       )
     )
     AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
@@ -157,9 +164,16 @@ SELECT EXISTS (
     AND b.published = true
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
-      OR EXISTS (
-        SELECT 1 FROM assignment_submissions asub
-        WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+      OR (
+        EXISTS (
+          SELECT 1 FROM assignment_submissions asub
+          WHERE asub.submission_id = s.id AND asub.student_id = $1 AND asub.state = 'returned'
+        )
+        AND EXISTS (
+          SELECT 1 FROM assignments a
+          JOIN memberships mem ON mem.class_id = a.class_id
+          WHERE a.batch_id = b.id AND mem.student_id = $1
+        )
       )
     )
     AND (
