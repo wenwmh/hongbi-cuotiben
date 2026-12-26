@@ -91,11 +91,9 @@ func (s *Service) Grade(ctx context.Context, actor Actor, id string, in Score) (
 	})
 }
 
-// WorkerScore is intentionally absent from the HTTP surface.
+// A raw worker has no independent review receipt. Route it to teacher review.
 func (s *Service) WorkerScore(ctx context.Context, actor Actor, id string, in Score) (Receipt, error) {
-	return s.change(ctx, actor, id, "worker", in.RequestID, in, func(c *command) error {
-		return c.score(in, "worker", false)
-	})
+	return s.Propose(ctx, actor, id, in)
 }
 
 // Propose records a candidate alongside a non-scoring version. Until a
@@ -142,6 +140,12 @@ func (c *command) score(in Score, action string, propose bool) error {
 	}
 	if !validScore(in.Outcome, in.Earned, t.max) {
 		return ErrInvalid
+	}
+	if action == "reviewed" {
+		if t.locked || (t.state != "grading" && (t.state != "awaiting_decision" || t.version != 0)) {
+			return ErrConflict
+		}
+		action = "worker"
 	}
 	candidate := in
 	if propose {

@@ -97,6 +97,18 @@ func (s *Service) SaveQuestion(ctx context.Context, actor Actor, in Question) (R
 			if version != in.Expected {
 				return ErrConflict
 			}
+			if in.Figures == nil {
+				var changed bool
+				err = c.row(`SELECT EXISTS(SELECT FROM question_figures f JOIN question_revisions r USING(tenant_id,revision_id)
+      WHERE f.tenant_id=$1 AND f.revision_id=$2 AND f.provenance ? 'gate2'
+      AND (r.stem_latex<>$3 OR $4))`, c.Tenant, old, in.Stem, in.Parts != nil || in.Options != nil || in.Media != "" && in.Media != previousMedia).Scan(&changed)
+				if err != nil {
+					return err
+				}
+				if changed {
+					return ErrConflict
+				}
+			}
 			if in.Media == "" {
 				in.Media = previousMedia
 			}
