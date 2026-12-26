@@ -188,10 +188,10 @@ const sessionId = (tok) => crypto.createHash('sha256').update(tok).digest('hex')
   process.exit(1);
 });
 `
-	cmd := exec.Command(nodeBin, "--no-warnings", "-e", nodeScript, string(inputJSON))
-	out, err := cmd.CombinedOutput()
+	cmd := exec.Command(nodeBin, "--no-warnings", "-e", nodeScript, "--", string(inputJSON))
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("node interop execution failed: %v\noutput: %s", err, string(out))
+		t.Fatalf("node interop execution failed: %v", err)
 	}
 
 	var res struct {
@@ -212,19 +212,20 @@ const sessionId = (tok) => crypto.createHash('sha256').update(tok).digest('hex')
 		NodeSessionID      string `json:"nodeSessionID"`
 	}
 	if err := json.Unmarshal(out, &res); err != nil {
-		t.Fatalf("parse node interop json: %v\nraw: %s", err, string(out))
+		t.Fatalf("parse node interop json: %v", err)
 	}
 
 	// Assert Go -> Node direction
 	if !res.VerifyGoASCII || res.VerifyGoWrong || !res.VerifyGoUTF8 {
-		t.Fatalf("Go->Node password verification failed: %+v", res)
+		t.Fatalf("Go->Node password verification failed: ASCII=%t wrong=%t UTF8=%t",
+			res.VerifyGoASCII, res.VerifyGoWrong, res.VerifyGoUTF8)
 	}
 	if res.NodeOpenedGoSecret != goSecretPlain {
-		t.Fatalf("Go->Node SecretBox mismatch: got %q want %q", res.NodeOpenedGoSecret, goSecretPlain)
+		t.Fatal("Go->Node SecretBox plaintext mismatch")
 	}
 	if !res.NodeTokenRegexOK || res.NodeComputedGoSID != goSessionID {
-		t.Fatalf("Go->Node session token mismatch: regex=%v got=%s want=%s",
-			res.NodeTokenRegexOK, res.NodeComputedGoSID, goSessionID)
+		t.Fatalf("Go->Node session token mismatch: regex=%t sessionIDMatch=%t",
+			res.NodeTokenRegexOK, res.NodeComputedGoSID == goSessionID)
 	}
 
 	// Assert Node -> Go direction
@@ -238,17 +239,20 @@ const sessionId = (tok) => crypto.createHash('sha256').update(tok).digest('hex')
 		t.Fatalf("Node->Go UTF8 password failed: ok=%v err=%v", ok, err)
 	}
 	goOpenedNodeSecret, err := box.Open(res.NodeSealed, res.NodeSecretAAD)
-	if err != nil || goOpenedNodeSecret != res.NodeSecretPlain {
-		t.Fatalf("Node->Go SecretBox failed: plain=%q err=%v", goOpenedNodeSecret, err)
+	if err != nil {
+		t.Fatalf("Node->Go SecretBox open failed: %v", err)
+	}
+	if goOpenedNodeSecret != res.NodeSecretPlain {
+		t.Fatal("Node->Go SecretBox plaintext mismatch")
 	}
 	if _, err := box.Open(res.NodeSealed, "wrong-aad"); err == nil {
 		t.Fatal("Node->Go SecretBox with wrong AAD must fail")
 	}
 	if !IsValidSessionToken(res.NodeToken) {
-		t.Fatalf("Node session token failed Go validation: %q", res.NodeToken)
+		t.Fatalf("Node session token failed Go validation: length=%d", len(res.NodeToken))
 	}
 	if got := SessionID(res.NodeToken); got != res.NodeSessionID {
-		t.Fatalf("Node->Go sessionId mismatch: got %s want %s", got, res.NodeSessionID)
+		t.Fatal("Node->Go session ID mismatch")
 	}
 }
 
