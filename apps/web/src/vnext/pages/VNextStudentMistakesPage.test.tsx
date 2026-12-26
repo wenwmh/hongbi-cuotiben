@@ -252,4 +252,89 @@ describe('VNextStudentMistakesPage', () => {
     expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
     expect(client.updateMastery).not.toHaveBeenCalled();
   });
+
+  it('R4-P1-01：首屏固化 t1 后，切来源/重试省略 terms（或同时省略 term_id）返回 t2 含答案均拒收且禁止标记掌握，同 t1 正常展示', async () => {
+    const t1Initial = parseStudentMistakeFeed(rawFeed(false));
+    const t2NoTermsWithTermId = parseStudentMistakeFeed({
+      student_name: '林思远',
+      term_id: 't-final',
+      show_answers: true,
+      items: [{ ...rawFeed(true).items[0], mistake_id: 'sm-t2-a', term_id: 't-final', sources: ['homework'] }],
+    });
+    const t2NoTermsNoTermId = parseStudentMistakeFeed({
+      student_name: '林思远',
+      show_answers: true,
+      items: [{ ...rawFeed(true).items[0], mistake_id: 'sm-t2-b', term_id: 't-final', sources: ['exit_ticket'] }],
+    });
+    const t2RetryNoTerms = parseStudentMistakeFeed({
+      student_name: '林思远',
+      term_id: 't-final',
+      show_answers: true,
+      items: [{ ...rawFeed(true).items[0], mistake_id: 'sm-t2-c', term_id: 't-final', sources: ['exit_ticket'] }],
+    });
+    const t1NoTermsValid = parseStudentMistakeFeed({
+      student_name: '林思远',
+      show_answers: false,
+      items: [{
+        ...rawFeed(false).items[0],
+        mistake_id: 'sm-t1-ok',
+        term_id: 't-fall',
+        stem: '已固化 t1 季度切来源正常题',
+        sources: ['homework'],
+      }],
+    });
+
+    const load = vi.fn()
+      .mockResolvedValueOnce(t1Initial)
+      .mockResolvedValueOnce(t2NoTermsWithTermId)
+      .mockResolvedValueOnce(t2NoTermsNoTermId)
+      .mockResolvedValueOnce(t2RetryNoTerms)
+      .mockResolvedValueOnce(t1NoTermsValid);
+    const updateMastery = vi.fn(async (id: string, state: 'pending' | 'practicing' | 'mastered') => ({
+      mistake_id: id,
+      mastery_state: state,
+    }));
+
+    const { container } = render(<VNextStudentMistakesPage client={{ load, updateMastery }} />);
+    expect(await screen.findByText('求等腰三角形顶角的大小。')).toBeVisible();
+
+    // 1) Switch source -> request explicitly carries confirmed term t-fall; response omits terms & returns t-final + show_answers=true -> rejected, zero leakage
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'homework' } });
+    await waitFor(() => expect(load).toHaveBeenNthCalledWith(
+      2,
+      { termId: 't-fall', source: 'homework' },
+      expect.any(AbortSignal),
+    ));
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度或来源与当前筛选不一致');
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+    expect(container.innerHTML).not.toContain('SECRET_ANALYSIS_TEXT');
+    expect(container.innerHTML).not.toContain('SECRET_RUBRIC_STEP');
+    expect(container.innerHTML).not.toContain('SECRET_TEACHER_COMMENT');
+    expect(screen.queryByRole('button', { name: '标记已掌握' })).toBeNull();
+
+    // 2) Switch source -> response omits BOTH terms and term_id, item is t-final -> rejected
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'exit_ticket' } });
+    await waitFor(() => expect(load).toHaveBeenNthCalledWith(
+      3,
+      { termId: 't-fall', source: 'exit_ticket' },
+      expect.any(AbortSignal),
+    ));
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度或来源与当前筛选不一致');
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+
+    // 3) Retry -> carries confirmed term t-fall; response omits terms & returns t-final -> rejected & updateMastery never called
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(load).toHaveBeenNthCalledWith(
+      4,
+      { termId: 't-fall', source: 'exit_ticket' },
+      expect.any(AbortSignal),
+    ));
+    expect(await screen.findByRole('alert')).toHaveTextContent('季度或来源与当前筛选不一致');
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+    expect(updateMastery).not.toHaveBeenCalled();
+
+    // 4) Switch source -> response omits terms, item is still t-fall -> renders normally
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'homework' } });
+    expect(await screen.findByText('已固化 t1 季度切来源正常题')).toBeVisible();
+  });
 });

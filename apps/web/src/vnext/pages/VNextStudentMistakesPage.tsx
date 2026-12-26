@@ -46,12 +46,15 @@ export function VNextStudentMistakesPage({
 
   const loadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const confirmedTermRef = useRef('');
 
   const load = useCallback(async (targetTermId: string, targetSource: SourceFilter) => {
     const seq = ++loadSeqRef.current;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+
+    const requestedTerm = targetTermId || confirmedTermRef.current || '';
 
     // Immediately clear current feed & answer visibility before awaiting new data.
     setFeed(undefined);
@@ -63,19 +66,19 @@ export function VNextStudentMistakesPage({
 
     try {
       const raw = await client.load(
-        { termId: targetTermId || undefined, source: targetSource },
+        { termId: requestedTerm || undefined, source: targetSource },
         controller.signal,
       );
       if (seq !== loadSeqRef.current || controller.signal.aborted) return;
       const safe = parseStudentMistakeFeed(raw);
-      if (safe.terms.length) setTerms(safe.terms);
-      if (safe.student_name) setStudentName(safe.student_name);
 
-      // Validate term & source scope on ALL load paths (initial, source-only, term switch, retry).
-      const defaultTerm = safe.terms.find(t => t.is_current)?.id || safe.terms[0]?.id || '';
-      const expectedTerm = targetTermId || defaultTerm || safe.term_id || '';
+      // Validate term & source scope on ALL load paths before updating terms/feed/confirmedTermRef.
+      const responseDefaultTerm = safe.terms.find(t => t.is_current)?.id || safe.terms[0]?.id || '';
+      const expectedTerm = requestedTerm || responseDefaultTerm || safe.term_id || '';
+      const missingScopeWithItems = !expectedTerm && safe.items.length > 0;
       const termMismatch =
-        (Boolean(targetTermId) && Boolean(safe.term_id) && safe.term_id !== targetTermId) ||
+        missingScopeWithItems ||
+        (Boolean(requestedTerm) && Boolean(safe.term_id) && safe.term_id !== requestedTerm) ||
         (Boolean(expectedTerm) && Boolean(safe.term_id) && safe.term_id !== expectedTerm) ||
         (Boolean(expectedTerm) && safe.items.some(item => item.term_id !== expectedTerm)) ||
         (!expectedTerm && new Set(safe.items.map(item => item.term_id)).size > 1);
@@ -87,6 +90,9 @@ export function VNextStudentMistakesPage({
         return;
       }
 
+      if (safe.terms.length) setTerms(safe.terms);
+      if (safe.student_name) setStudentName(safe.student_name);
+      if (expectedTerm) confirmedTermRef.current = expectedTerm;
       setFeed(safe);
       setPageIndex(0);
     } catch {
@@ -116,10 +122,15 @@ export function VNextStudentMistakesPage({
 
   const safeIndex = visibleItems.length ? Math.min(pageIndex, visibleItems.length - 1) : 0;
   const current = visibleItems[safeIndex];
-  const displayTermId = selectedTermId || terms.find(t => t.is_current)?.id || terms[0]?.id || '';
+  const displayTermId =
+    selectedTermId || confirmedTermRef.current || terms.find(t => t.is_current)?.id || terms[0]?.id || '';
 
   async function handleUpdateMastery(nextState: MasteryState) {
-    if (!current || loading) return;
+    if (
+      !current || loading || !displayTermId ||
+      current.term_id !== displayTermId ||
+      (source !== 'all' && !current.sources.includes(source))
+    ) return;
     const seq = loadSeqRef.current;
     const targetId = current.mistake_id;
     setBusy(true);
@@ -162,8 +173,8 @@ export function VNextStudentMistakesPage({
           </div>
         )}
 
-        {terms.length > 0 && (
-          <div className="vn-filter-row" role="region" aria-label="错题筛选">
+        <div className="vn-filter-row" role="region" aria-label="错题筛选">
+          {terms.length > 0 && (
             <select
               className="vn-select"
               aria-label="选择季度"
@@ -174,31 +185,31 @@ export function VNextStudentMistakesPage({
                 <option key={t.id} value={t.id}>{t.name}</option>
               ))}
             </select>
-            <select
-              className="vn-select"
-              aria-label="选择来源"
-              value={source}
-              onChange={e => setSource(e.target.value as SourceFilter)}
-            >
-              {sourceOptions.map(([key, label]) => (
-                <option key={key} value={key}>{label}</option>
-              ))}
-            </select>
-            <select
-              className="vn-select"
-              aria-label="选择掌握状态"
-              value={masteryFilter}
-              onChange={e => {
-                setMasteryFilter(e.target.value as MasteryFilter);
-                setPageIndex(0);
-              }}
-            >
-              {masteryOptions.map(([key, label]) => (
-                <option key={key} value={key}>{label}</option>
-              ))}
-            </select>
-          </div>
-        )}
+          )}
+          <select
+            className="vn-select"
+            aria-label="选择来源"
+            value={source}
+            onChange={e => setSource(e.target.value as SourceFilter)}
+          >
+            {sourceOptions.map(([key, label]) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
+          </select>
+          <select
+            className="vn-select"
+            aria-label="选择掌握状态"
+            value={masteryFilter}
+            onChange={e => {
+              setMasteryFilter(e.target.value as MasteryFilter);
+              setPageIndex(0);
+            }}
+          >
+            {masteryOptions.map(([key, label]) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
+          </select>
+        </div>
 
         {loading && !errorMessage && <p className="vn-empty" role="status">正在加载错题本…</p>}
 
