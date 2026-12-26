@@ -123,7 +123,8 @@ export function LibraryQuestionDrawer({
         throw new Error('stale_decision_context');
       }
       const unchangedCard = next.figure_cards.some(
-        c => c.card_id === input.card_id && c.expected_version === input.expected_version,
+        c => c.card_id === input.card_id && c.expected_version === input.expected_version
+          && !(input.option_key === 'defer' && c.deferred),
       );
       if (next.id !== targetId || next.version < baseVersion || unchangedCard || !onUpdated(next)) {
         throw new Error('decision_not_applied');

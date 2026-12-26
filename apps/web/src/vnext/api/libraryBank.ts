@@ -5,7 +5,7 @@ import { RequestError } from './client';
 import { id, kind, layout, media, option, panel, part, validOwner } from './library';
 import { pathSegment, vnextFetchBlob, vnextFetchJson } from './vnextHttp';
 
-export const figureChoice = z.enum(['approve_svg', 'redraw', 'upload_svg', 'defer']);
+export const figureChoice = z.enum(['approve_svg', 'redraw', 'upload_svg', 'defer', 'resume']);
 export type FigureChoice = z.infer<typeof figureChoice>;
 
 const renderPanelSchema = panel.extend({
@@ -31,6 +31,7 @@ export const questionTagSchema = z.object({
 });
 
 const figureCardSchema = z.object({
+  deferred: z.boolean().optional(),
   card_id: id,
   expected_version: z.int().nonnegative(),
   panel_index: z.int().min(1).max(12),
@@ -95,6 +96,7 @@ export interface LibraryClient {
 
 export function toFigureReviewCards(q: LibraryQuestion): ReviewCard<FigureChoice>[] {
   return q.figure_cards.map(c => ({
+    deferred: c.deferred,
     card_id: c.card_id,
     expected_version: c.expected_version,
     domain: 'extract_figure',

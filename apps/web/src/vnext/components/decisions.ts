@@ -1,3 +1,4 @@
+import { paperLabel } from '../api/paperOrder';
 import type { FigureGroup } from './QuestionFigureRenderer';
 import type { AssessmentCard, Outcome, Payload, Workspace } from '../api/assessment';
 
@@ -43,7 +44,7 @@ export function identity(card: Pick<ReviewCard, 'card_id' | 'expected_version'>)
 export function toReviewCard(card: AssessmentCard, data: Workspace): ReviewCard<AssessmentChoice> {
   const person = data.participants.find(p => p.participant_id === card.participant_id);
   const pages = card.page_ids.length ? card.page_ids : person?.pages ?? [];
-  const slot = data.leaves.findIndex(l => l.scoring_leaf_id === card.scoring_leaf_id);
+  const leaf = data.leaves.find(l => l.scoring_leaf_id === card.scoring_leaf_id);
   const candidate = card.candidate_student_id
     ? data.participants.find(p => p.student_id === card.candidate_student_id) : undefined;
   const deferred = card.state === 'deferred';
@@ -63,10 +64,10 @@ export function toReviewCard(card: AssessmentCard, data: Workspace): ReviewCard<
     const points = card.earned_units == null ? '' : `，得 ${card.earned_units / 100} 分`;
     return {
       ...common, domain: 'review_result',
-      subject: slot < 0 ? who : `${who} · 第 ${slot + 1} 个评分项`,
+      subject: leaf ? `${who} · ${paperLabel(leaf)}` : who,
       question: suggestion && card.options.includes('confirm')
         ? `这份作答判为「${suggestion}」${points}，合适吗？` : '这份作答需要怎样处理？',
-      detail: data.leaves[slot]?.standard ?? undefined,
+      detail: leaf?.standard ?? undefined,
       affirmative: 'confirm',
     };
   }

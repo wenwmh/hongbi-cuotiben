@@ -37,39 +37,41 @@ func (s *Service) CreateAssessment(ctx context.Context, actor Actor, in Assessme
 	if in.ID == "" || in.Category == "drill" || (in.Binding == "free") != (in.Paper == nil) {
 		return Receipt{}, ErrInvalid
 	}
-	return s.run(ctx, actor, func(c *command) error {
-		if err := c.teacher(); err != nil {
-			return err
-		}
-		kind, err := c.scope(in.Scope)
-		if err != nil {
-			return err
-		}
-		var class *string
-		if kind == "class" {
-			class = &in.Scope
-		}
-		var quarter bool
-		if err = c.row("SELECT granularity='quarter' FROM academic_terms WHERE tenant_id=$1 AND term_id=$2",
-			c.Tenant, in.Term).Scan(&quarter); err != nil {
-			return err
-		}
-		if !quarter {
-			return ErrInvalid
-		}
-		err = c.q.CreateAssessment(c, db.CreateAssessmentParams{TenantID: c.Tenant, AssessmentID: in.ID, OwnerID: c.User,
-			AuthorizationScopeID: in.Scope, ScopeKind: kind, ClassID: class, TermID: in.Term, Category: in.Category,
-			DeliveryMode: in.Delivery, BindingMode: in.Binding, PaperRevisionID: in.Paper, ScoringMode: in.Mode})
-		if err != nil {
-			return err
-		}
-		if err = c.freezeItems(in); err != nil {
-			return err
-		}
-		c.out = Receipt{ID: in.ID, State: "open", Revision: 2}
-		return check(c.q.ChangeCollectionState(c, db.ChangeCollectionStateParams{TenantID: c.Tenant, AssessmentID: in.ID,
-			CollectionState: "open", InputRevision: 1}))
-	})
+	return s.run(ctx, actor, func(c *command) error { return c.createAssessment(in) })
+}
+
+func (c *command) createAssessment(in Assessment) error {
+	if err := c.teacher(); err != nil {
+		return err
+	}
+	kind, err := c.scope(in.Scope)
+	if err != nil {
+		return err
+	}
+	var class *string
+	if kind == "class" {
+		class = &in.Scope
+	}
+	var quarter bool
+	if err = c.row("SELECT granularity='quarter' FROM academic_terms WHERE tenant_id=$1 AND term_id=$2",
+		c.Tenant, in.Term).Scan(&quarter); err != nil {
+		return err
+	}
+	if !quarter {
+		return ErrInvalid
+	}
+	err = c.q.CreateAssessment(c, db.CreateAssessmentParams{TenantID: c.Tenant, AssessmentID: in.ID, OwnerID: c.User,
+		AuthorizationScopeID: in.Scope, ScopeKind: kind, ClassID: class, TermID: in.Term, Category: in.Category,
+		DeliveryMode: in.Delivery, BindingMode: in.Binding, PaperRevisionID: in.Paper, ScoringMode: in.Mode})
+	if err != nil {
+		return err
+	}
+	if err = c.freezeItems(in); err != nil {
+		return err
+	}
+	c.out = Receipt{ID: in.ID, State: "open", Revision: 2}
+	return check(c.q.ChangeCollectionState(c, db.ChangeCollectionStateParams{TenantID: c.Tenant, AssessmentID: in.ID,
+		CollectionState: "open", InputRevision: 1}))
 }
 
 func (c *command) freezeItems(in Assessment) error {
@@ -141,7 +143,7 @@ func (c *command) freezeItems(in Assessment) error {
 			return err
 		}
 		var total int64
-		for _, leaf := range item.Leaves {
+		for pos, leaf := range item.Leaves {
 			if leaf.ID == "" || strings.TrimSpace(leaf.Standard) == "" || (in.Mode == "points") != (leaf.Max != nil) {
 				return ErrInvalid
 			}
@@ -153,6 +155,9 @@ func (c *command) freezeItems(in Assessment) error {
 			if err := c.q.AddScoringLeaf(c, db.AddScoringLeafParams{TenantID: c.Tenant, AssessmentID: in.ID,
 				AssessmentItemID: item.ID, ScoringLeafID: leaf.ID, ScoringMode: in.Mode, StandardRevision: 1,
 				Standard: leaf.Standard, MaxUnits: leaf.Max, ScoreSource: leaf.Source}); err != nil {
+				return err
+			}
+			if err := c.exec("INSERT INTO leaf_positions VALUES($1,$2,$3,$4)", c.Tenant, in.ID, leaf.ID, pos+1); err != nil {
 				return err
 			}
 		}

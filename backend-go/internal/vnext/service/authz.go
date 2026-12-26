@@ -80,16 +80,12 @@ const publicItems = `SELECT coalesce(jsonb_agg(
     'options',(SELECT coalesce(jsonb_agg(jsonb_build_object('part_id',part_id,'key',option_key,
         'text',content_latex) ORDER BY owner_key,option_key),'[]')
         FROM question_options WHERE tenant_id=i.tenant_id AND revision_id=i.revision_id),
-    'figures',(SELECT coalesce(jsonb_agg(jsonb_build_object('scope',g.scope,'part_id',g.part_id,
-        'option_key',g.option_key,'panel_index',g.panel_index,'panel_label',g.panel_label,
-        'svg',g.svg_content,'png',encode(pic.contents,'base64')) ORDER BY g.scope,g.owner_key,g.option_key,g.panel_index),'[]')
-        FROM question_figures g LEFT JOIN clean_illustrations pic
-        ON pic.tenant_id=g.tenant_id AND pic.asset_key=g.raster_asset_key
-        WHERE g.tenant_id=i.tenant_id AND g.revision_id=i.revision_id AND g.provenance->>'approval' IN ('manual','reviewed')))
+    'figures',coalesce(face.student,'[]'))
     || CASE WHEN $3 THEN jsonb_build_object('answer',q.answer_latex,'analysis',q.analysis_latex) ELSE '{}' END
     ORDER BY i.order_index),'[]')
     FROM assessment_items i LEFT JOIN paper_items b USING(tenant_id,paper_revision_id,paper_item_id,revision_id)
     LEFT JOIN question_revisions q ON q.tenant_id=i.tenant_id AND q.revision_id=i.revision_id
+    LEFT JOIN question_faces face ON face.tenant_id=i.tenant_id AND face.revision_id=i.revision_id
     LEFT JOIN free_items f ON f.tenant_id=i.tenant_id AND f.free_item_id=i.free_item_id
     WHERE i.tenant_id=$1 AND i.assessment_id=$2`
 
@@ -155,9 +151,11 @@ func (s *Service) studentView(ctx context.Context, actor Actor, id string, feedb
 
 func (c *command) feedback(v *StudentView) error {
 	err := c.row(`SELECT jsonb_agg(jsonb_build_object('item_id',r.assessment_item_id,'leaf_id',r.scoring_leaf_id,
-        'outcome',e.outcome,'earned_units',e.earned_units,'max_units',e.max_units) ORDER BY r.scoring_leaf_id)
+        'order_index',o.order_index,'display_no',o.display_no,'part_label',o.part_label,
+        'outcome',e.outcome,'earned_units',e.earned_units,'max_units',e.max_units) ORDER BY o.order_index,o.part_index)
         FROM returned_results rr JOIN result_events e USING(tenant_id,assessment_id,result_id)
         JOIN question_results r USING(tenant_id,assessment_id,result_id)
+        JOIN paper_order o ON (o.tenant_id,o.assessment_id,o.scoring_leaf_id)=(r.tenant_id,r.assessment_id,r.scoring_leaf_id)
         WHERE rr.tenant_id=$1 AND rr.assessment_id=$2 AND rr.participant_id=$3 AND rr.return_no=$4
         AND e.version=rr.result_version`, c.Tenant, c.a.AssessmentID, v.Participant, v.Version).Scan(&v.Results)
 	if err != nil {
@@ -178,8 +176,8 @@ func (c *command) feedback(v *StudentView) error {
     SELECT coalesce(jsonb_agg(jsonb_build_object('item_id',s.assessment_item_id,
         'mistake_id',s.mistake_id,'event_id',s.event_id,'term_id',s.term_id,
         'wrong_count',t.wrong_count,'last_wrong_at',t.last_wrong_at,'mastered',d.mastered)
-        ORDER BY s.assessment_item_id),'[]')
-    FROM current_slots s JOIN totals t USING(mistake_id)
+        ORDER BY i.order_index),'[]')
+    FROM current_slots s JOIN assessment_items i USING(tenant_id,assessment_id,assessment_item_id) JOIN totals t USING(mistake_id)
     LEFT JOIN LATERAL (SELECT mastered FROM drill_attempts WHERE tenant_id=$1
         AND origin_mistake_id=s.mistake_id AND target_student_id=s.student_id
         ORDER BY drill_attempt DESC LIMIT 1) d ON true`,

@@ -31,6 +31,7 @@ type Config struct {
 	Port int
 
 	DatabaseURL          string
+	VNextDatabaseURL     string
 	PGMaxConns           int32
 	PGMinConns           int32
 	PGStatementTimeoutMs int
@@ -168,6 +169,7 @@ func LoadFrom(lookup LookupFunc) (*Config, error) {
 		Host:                    host,
 		Port:                    port,
 		DatabaseURL:             dbURL,
+		VNextDatabaseURL:        get("VNEXT_DATABASE_URL"),
 		PGMaxConns:              int32(parseIntDefault(lookup, "PG_MAX_CONNS", 20, 4, 200)),
 		PGMinConns:              int32(parseIntDefault(lookup, "PG_MIN_CONNS", 2, 0, 50)),
 		PGStatementTimeoutMs:    parseIntDefault(lookup, "PG_STATEMENT_TIMEOUT_MS", 30000, 500, 600000),

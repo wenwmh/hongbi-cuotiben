@@ -54,7 +54,7 @@ func (b course) api(t *testing.T, actor v.Actor, method, path string, payload an
 	t.Helper()
 	raw, err := json.Marshal(payload)
 	must(t, err)
-	r := httptest.NewRequestWithContext(t.Context(), method, "/vnext/"+path, bytes.NewReader(raw))
+	r := httptest.NewRequestWithContext(t.Context(), method, "/api/vnext/"+path, bytes.NewReader(raw))
 	r.Header.Set("If-None-Match", "*")
 	r.Header.Set("Range", "bytes=0-9")
 	recorder := httptest.NewRecorder()

@@ -25,7 +25,7 @@ export function ReportPaper({ report }: { report: Report }) {
           <dd>{qualitative ? percent(report.correct_rate)
             : report.average_units == null ? '暂无数据' : (report.average_units / 100).toFixed(2)}</dd>
         </div>
-        <div><dt>最薄弱考点</dt><dd>{tags[0]?.node_id ?? '暂无'}</dd></div>
+        <div><dt>最薄弱考点</dt><dd>{tags[0]?.display_name ?? '暂无'}</dd></div>
       </dl>
       <div className="vn-analysis">
         <section>
@@ -33,8 +33,8 @@ export function ReportPaper({ report }: { report: Report }) {
           {tags.length === 0 && <p>暂无错题记录</p>}
           {tags.map(tag => (
             <div className="vn-bar" key={tag.node_id}>
-              <span>{tag.node_id}</span><span>{tag.people} 人 · {tag.mistakes} 次</span>
-              <meter min={0} max={Math.max(1, tags[0].mistakes)} value={tag.mistakes} aria-label={tag.node_id} />
+              <span>{tag.display_name}</span><span>{tag.people} 人 · {tag.mistakes} 次</span>
+              <meter min={0} max={Math.max(1, tags[0].mistakes)} value={tag.mistakes} aria-label={tag.display_name} />
             </div>
           ))}
         </section>

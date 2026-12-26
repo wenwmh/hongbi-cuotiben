@@ -182,13 +182,11 @@ func (e *Engine) Plan(ctx context.Context, a service.Actor, in Plan) (string, er
 		if err != nil {
 			return err
 		}
-		var existing, prev string
-		err = tx.QueryRow(ctx, `SELECT revision_id,plan_digest FROM ai_drafts JOIN questions USING(tenant_id,question_id)
-    WHERE tenant_id=$1 AND question_id=$2 AND owner_id=$3 AND archived_at IS NULL`, a.Tenant, in.Question.ID, a.User).Scan(&existing, &prev)
+		var existing string
+		err = tx.QueryRow(ctx, `SELECT revision_id FROM ai_drafts JOIN questions USING(tenant_id,question_id)
+    WHERE tenant_id=$1 AND question_id=$2 AND owner_id=$3 AND archived_at IS NULL AND plan_digest=$4`, a.Tenant, in.Question.ID, a.User, fp).Scan(&existing)
 		if err == nil {
-			if prev != fp {
-				return ErrStale
-			}
+
 			rev = existing
 			return nil
 		}

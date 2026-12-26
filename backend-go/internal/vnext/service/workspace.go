@@ -19,6 +19,9 @@ type Card struct {
 	Earned      *int32   `json:"earned_units,omitempty"`
 	Pages       []string `json:"page_ids"`
 	Options     []string `json:"options"`
+	OrderIndex  int32    `json:"order_index"`
+	DisplayNo   string   `json:"display_no,omitempty"`
+	PartLabel   string   `json:"part_label,omitempty"`
 }
 
 type Workspace struct {
@@ -39,8 +42,8 @@ SELECT coalesce(jsonb_agg(jsonb_build_object(
         WHERE d.tenant_id=$1 AND d.assessment_id=$2 AND d.attempt_id=s.attempt_id),
     'results',(SELECT coalesce(jsonb_agg(jsonb_build_object('scoring_leaf_id',r.scoring_leaf_id,
         'version',r.version,'outcome',r.outcome,'earned_units',r.earned_units,'teacher_locked',r.teacher_locked,
-        'origin_event_id',m.event_id) ORDER BY r.scoring_leaf_id),'[]')
-        FROM question_results r LEFT JOIN student_mistake_occurrences m ON m.tenant_id=r.tenant_id
+        'origin_event_id',m.event_id,'order_index',o.order_index,'display_no',o.display_no,'part_label',o.part_label) ORDER BY o.order_index,o.part_index),'[]')
+        FROM question_results r JOIN paper_order o USING(tenant_id,assessment_id,scoring_leaf_id) LEFT JOIN student_mistake_occurrences m ON m.tenant_id=r.tenant_id
             AND m.assessment_id=r.assessment_id AND m.result_id=r.result_id AND m.reversed_at IS NULL
         WHERE r.tenant_id=$1 AND r.assessment_id=$2 AND r.attempt_id=s.attempt_id)
     ) ORDER BY p.participant_id),'[]')
@@ -60,9 +63,11 @@ func (s *Service) Workspace(ctx context.Context, actor Actor, id string) (Worksp
 		if err := c.row(rosterSQL, c.Tenant, id).Scan(&w.Participants); err != nil {
 			return err
 		}
-		err := c.row(`SELECT jsonb_agg(jsonb_build_object('scoring_leaf_id',scoring_leaf_id,
-            'item_id',assessment_item_id,'standard',standard,'max_units',max_units) ORDER BY scoring_leaf_id)
-            FROM scoring_leaves WHERE tenant_id=$1 AND assessment_id=$2`, c.Tenant, id).Scan(&w.Leaves)
+		err := c.row(`SELECT coalesce(jsonb_agg(jsonb_build_object('scoring_leaf_id',l.scoring_leaf_id,
+            'item_id',l.assessment_item_id,'standard',l.standard,'max_units',l.max_units,
+            'order_index',l.order_index,'display_no',l.display_no,
+            'part_label',l.part_label) ORDER BY l.order_index,l.part_index), '[]')
+            FROM paper_order l WHERE l.tenant_id=$1 AND l.assessment_id=$2`, c.Tenant, id).Scan(&w.Leaves)
 		if err != nil {
 			return err
 		}
@@ -70,18 +75,19 @@ func (s *Service) Workspace(ctx context.Context, actor Actor, id string) (Worksp
             coalesce(b.participant_id,s.participant_id),coalesce(i.candidate_student_id,''),
             coalesce(r.scoring_leaf_id,''),coalesce(i.outcome,''),i.earned_units,
             ARRAY(SELECT page_id FROM duplicate_pages d WHERE d.tenant_id=$1 AND d.assessment_id=$2
-                AND d.card_id=b.card_id ORDER BY page_id)
+                AND d.card_id=b.card_id ORDER BY page_id), coalesce(o.order_index,0), coalesce(o.display_no,''),coalesce(o.part_label,'')
             FROM decision_cards b JOIN decision_inputs i USING(tenant_id,assessment_id,card_id)
             LEFT JOIN question_results r USING(tenant_id,assessment_id,result_id)
+            LEFT JOIN paper_order o ON (o.tenant_id,o.assessment_id,o.scoring_leaf_id)=(r.tenant_id,r.assessment_id,r.scoring_leaf_id)
             LEFT JOIN submissions s ON (s.tenant_id,s.assessment_id,s.attempt_id)=(r.tenant_id,r.assessment_id,r.attempt_id)
-            WHERE b.tenant_id=$1 AND b.assessment_id=$2 AND b.state IN ('pending','deferred') ORDER BY b.card_id`, c.Tenant, id)
+            WHERE b.tenant_id=$1 AND b.assessment_id=$2 AND b.state IN ('pending','deferred') ORDER BY o.order_index,o.part_index,b.card_id`, c.Tenant, id)
 		if err != nil {
 			return err
 		}
 		w.Cards, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Card, error) {
 			var card Card
 			err := row.Scan(&card.ID, &card.Version, &card.Kind, &card.State, &card.Participant, &card.Candidate,
-				&card.Leaf, &card.Outcome, &card.Earned, &card.Pages)
+				&card.Leaf, &card.Outcome, &card.Earned, &card.Pages, &card.OrderIndex, &card.DisplayNo, &card.PartLabel)
 			card.Options = options(card.Kind, card.State, card.Outcome)
 			return card, err
 		})

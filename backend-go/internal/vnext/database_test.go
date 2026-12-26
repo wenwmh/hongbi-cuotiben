@@ -103,7 +103,7 @@ func TestMigrationAndReset(t *testing.T) {
 	for range 2 {
 		must(t, migrate.RunMigrations(ctx, d.Pool))
 	}
-	d.count(t, "SELECT count(*) FROM hongbi_vnext_migrations", 2)
+	d.count(t, "SELECT count(*) FROM hongbi_vnext_migrations", 4)
 	d.exec(t, "INSERT INTO tenants (tenant_id,name) VALUES ('test','test')")
 	t.Setenv("HONGBI_ALLOW_DESTRUCTIVE_RESET", "")
 	if migrate.ResetVNextSchema(ctx, d.dsn) == nil {
@@ -114,12 +114,12 @@ func TestMigrationAndReset(t *testing.T) {
 	must(t, migrate.ResetVNextSchema(ctx, d.dsn))
 	d.Reset()
 	d.count(t, "SELECT count(*) FROM tenants", 0)
-	d.count(t, "SELECT count(*) FROM hongbi_vnext_migrations", 2)
+	d.count(t, "SELECT count(*) FROM hongbi_vnext_migrations", 4)
 	d.exec(t, "INSERT INTO hongbi_vnext_migrations(name,digest) VALUES ('9999_future','?')")
 	if migrate.RunMigrations(ctx, d.Pool) == nil || migrate.ResetVNextSchema(ctx, d.dsn) == nil {
 		t.Fatal("unknown migration accepted")
 	}
-	d.count(t, "SELECT count(*) FROM hongbi_vnext_migrations", 3)
+	d.count(t, "SELECT count(*) FROM hongbi_vnext_migrations", 5)
 }
 
 func TestRefuseLegacy(t *testing.T) {

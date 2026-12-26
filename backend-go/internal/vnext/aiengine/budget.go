@@ -32,6 +32,7 @@ type Limits struct{ Batch, Question, Task int }
 type Config struct {
 	Tools             *pytools.Client
 	Generator, Critic Model
+	ResolveModel      func(context.Context, string, string) Model
 	Limits            Limits
 	// Supplied by the embedding process, stable across worker restarts.
 	ReviewKey []byte
@@ -82,7 +83,7 @@ func Open(ctx context.Context, pool *pgxpool.Pool, cfg Config) (*Engine, error) 
 				return err
 			}
 			_, err = tx.Exec(ctx, "INSERT INTO ai_schema VALUES(1,$1)", digest([]byte(schema)))
-			return err
+			actual = digest([]byte(schema))
 		}
 		if err != nil {
 			return err
@@ -90,7 +91,10 @@ func Open(ctx context.Context, pool *pgxpool.Pool, cfg Config) (*Engine, error) 
 		if actual != digest([]byte(schema)) {
 			return ErrStale
 		}
-		return nil
+		// Keep completed drafts as immutable evidence across subsequent redraws.
+		_, err = tx.Exec(ctx, `ALTER TABLE ai_drafts DROP CONSTRAINT IF EXISTS ai_drafts_tenant_id_question_id_key;
+  CREATE UNIQUE INDEX IF NOT EXISTS one_open_draft ON ai_drafts(tenant_id,question_id) WHERE published_id IS NULL`)
+		return err
 	})
 	if err != nil {
 		return nil, err

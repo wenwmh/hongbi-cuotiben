@@ -61,6 +61,9 @@ func (e *Engine) DecideFigure(ctx context.Context, a service.Actor, in FigureCom
 }
 
 func (e *Engine) runPanel(ctx context.Context, a service.Actor, in FigureCommand) (FigureResult, error) {
+	return e.runPanelOnce(ctx, a, in, false)
+}
+func (e *Engine) runPanelOnce(ctx context.Context, a service.Actor, in FigureCommand, strict bool) (FigureResult, error) {
 	var p panelData
 	var t *task
 	var done bool
@@ -99,6 +102,9 @@ func (e *Engine) runPanel(ctx context.Context, a service.Actor, in FigureCommand
 		}
 		return nil
 	})
+	if done && strict {
+		return FigureResult{}, ErrStale
+	}
 	if err != nil || done {
 		return out, err
 	}
