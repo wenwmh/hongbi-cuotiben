@@ -85,7 +85,7 @@ const publicItems = `SELECT coalesce(jsonb_agg(
         'svg',g.svg_content,'png',encode(pic.contents,'base64')) ORDER BY g.scope,g.owner_key,g.option_key,g.panel_index),'[]')
         FROM question_figures g LEFT JOIN clean_illustrations pic
         ON pic.tenant_id=g.tenant_id AND pic.asset_key=g.raster_asset_key
-        WHERE g.tenant_id=i.tenant_id AND g.revision_id=i.revision_id AND g.provenance->>'approval'='manual'))
+        WHERE g.tenant_id=i.tenant_id AND g.revision_id=i.revision_id AND g.provenance->>'approval' IN ('manual','reviewed')))
     || CASE WHEN $3 THEN jsonb_build_object('answer',q.answer_latex,'analysis',q.analysis_latex) ELSE '{}' END
     ORDER BY i.order_index),'[]')
     FROM assessment_items i LEFT JOIN paper_items b USING(tenant_id,paper_revision_id,paper_item_id,revision_id)
