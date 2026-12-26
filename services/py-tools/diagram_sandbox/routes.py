@@ -13,19 +13,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from compute_fs import get_work_dir
-from diagram_sandbox.gate1_receipt import (
-    Gate1ReceiptError,
-    issue_gate1_receipt,
-    record_failed_candidate,
-    resolve_effective_requirements,
-    verify_gate1_receipt,
-)
-from diagram_sandbox.render_pipeline import (
-    NativeRenderError,
-    compile_svg_to_vector_pdf_typst,
-    rasterize_svg_resvg,
-    verify_svg_and_gate1_isolated,
-)
+from diagram_sandbox.gate1_receipt import Gate1ReceiptError, Gate1RequirementsOverflowError, issue_gate1_receipt, record_failed_candidate, resolve_effective_requirements, verify_gate1_receipt
+from diagram_sandbox.render_pipeline import NativeRenderError, compile_svg_to_vector_pdf_typst, rasterize_svg_resvg, verify_svg_and_gate1_isolated
 from diagram_sandbox.safe_output import SafeOutputError, write_scoped_output_no_overwrite
 from diagram_sandbox.sandbox_worker import run_in_sandbox
 from diagram_sandbox.svg_sanitize import GATE1_POLICY_VERSION, SVGSanitizeError
@@ -181,10 +170,13 @@ def _verify_with_effective_requirements(
         return _err(exc.status_code, exc.error_code, exc.detail)
 
     sha = str(verified["gate1"]["sanitized_sha256"])
-    eff_labels, eff_panels = resolve_effective_requirements(
-        sha, tenant_id=tenant_id, job_id=job_id,
-        expected_labels=expected_labels, expected_panels=expected_panels, receipt_data=receipt_data,
-    )
+    try:
+        eff_labels, eff_panels = resolve_effective_requirements(
+            sha, tenant_id=tenant_id, job_id=job_id,
+            expected_labels=expected_labels, expected_panels=expected_panels, receipt_data=receipt_data,
+        )
+    except Gate1RequirementsOverflowError as exc:
+        return _err(422, "GATE1_REQUIREMENTS_OVERFLOW", str(exc))
     if eff_labels != sorted({s.strip() for s in expected_labels if s.strip()}) or eff_panels != sorted({s.strip() for s in expected_panels if s.strip()}):
         try:
             verified = verify_svg_and_gate1_isolated(

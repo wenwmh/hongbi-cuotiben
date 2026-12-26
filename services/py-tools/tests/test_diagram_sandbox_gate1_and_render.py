@@ -457,6 +457,43 @@ def test_r5_p1_02_per_subpath_fill_area_and_resvg_ink_pixel_guard() -> None:
     assert r_blank.status_code == 422 and "blank_render" in r_blank.json()["detail"]
 
 
+def test_r6_p1_01_requirements_overflow_never_silently_drops_panels() -> None:
+    """R6-P1-01: Merging >12 panels (pushing Chinese '图1' past cap) MUST return 422 GATE1_REQUIREMENTS_OVERFLOW."""
+    from diagram_sandbox.gate1_receipt import record_failed_candidate
+
+    client = TestClient(app)
+    code = "c = Canvas()\nc.circle((0, 0), 1.2)"
+
+    # 1. Fail candidate on required Chinese panel '图1'
+    r_fail = client.post(
+        "/v2/diagram/render-code",
+        json={"code": code, "render_png": False, "tenant_id": "t_r6", "job_id": "j_r6", "expected_panels": ["图1"]},
+    )
+    assert r_fail.status_code == 200 and r_fail.json()["gate1"]["passed"] is False and r_fail.json()["gate1_receipt"] is None
+    svg = r_fail.json()["svg"]
+    sha = r_fail.json()["sanitized_sha256"]
+
+    # 2. Try to stuff 12 ASCII panels ('a01'..'a12', which sort BEFORE '图1') on /v2/pdf/render-svg -> MUST reject 422!
+    ascii_12 = [f"a{i:02d}" for i in range(1, 13)]
+    r_pdf_stuff = client.post(
+        "/v2/pdf/render-svg",
+        json={"svg": svg, "tenant_id": "t_r6", "job_id": "j_r6", "expected_panels": ascii_12},
+    )
+    assert r_pdf_stuff.status_code == 422 and r_pdf_stuff.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
+
+    # 3. Same stuffing on /v2/diagram/render-code -> MUST reject 422 (no receipt issued)!
+    r_code_stuff = client.post(
+        "/v2/diagram/render-code",
+        json={"code": code, "render_png": False, "tenant_id": "t_r6", "job_id": "j_r6", "expected_panels": ascii_12},
+    )
+    assert r_code_stuff.status_code == 422 and r_code_stuff.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
+
+    # 4. Latching overflow in record_failed_candidate permanently blocks even empty-panel PDF export
+    record_failed_candidate(sha, expected_labels=[], expected_panels=ascii_12, tenant_id="t_r6", job_id="j_r6")
+    r_after = client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "t_r6", "job_id": "j_r6"})
+    assert r_after.status_code == 422 and r_after.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
+
+
 def test_p1_08_canvas_equal_aspect_invariants() -> None:
     """P1-08: Default Canvas uses uniform equal-aspect scaling so circles stay <circle>."""
     c = hb_draw.Canvas(width=420, height=320, xmin=-5, xmax=5, ymin=-4, ymax=4)

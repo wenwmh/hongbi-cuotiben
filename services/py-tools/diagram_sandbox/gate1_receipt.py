@@ -1,12 +1,12 @@
 """HMAC-signed Gate 1 audit receipts and tenant/job-scoped failed-candidate registry.
 
-Fixes R3-P1-01 & R4-P1-01:
+Fixes R3-P1-01, R4-P1-01, R5-P1-01, and R6-P1-01:
 - Receipts bind `(tenant_id, job_id, sha256, policy_version, expected_labels,
-  expected_panels, passed, zero_tofu)` via HMAC-SHA256 so a receipt issued for one
-  tenant/job cannot be replayed under another tenant/job.
-- Failed-candidate audit entries are keyed strictly by `(tenant_id, job_id, sha256)`
-  with hard caps on per-entry labels (32), panels (12), entry bytes (2048), and
-  total entries (2048), eliminating cross-tenant pollution on identical SVGs.
+  expected_panels, passed, zero_tofu)` via HMAC-SHA256.
+- Failed-candidate audit entries are keyed strictly by `(tenant_id, job_id, sha256)`.
+- Zero silent truncation: any item > 64 chars, unique count > limit (32 labels / 12 panels),
+  or UTF-8 byte budget overflow raises `Gate1RequirementsOverflowError` (HTTP 422), and
+  overflows on `record_failed_candidate` latch `overflowed=True` without dropping prior items.
 """
 
 from __future__ import annotations
@@ -24,33 +24,45 @@ from typing import Any
 _MAX_FAILED_REGISTRY = 2048
 _MAX_ENTRY_LABELS = 32
 _MAX_ENTRY_PANELS = 12
+_MAX_ITEM_CHARS = 64
 _MAX_ENTRY_BYTES = 2048
 _SIGNING_KEY: bytes = (
     os.environ.get("HONGBI_GATE1_RECEIPT_SECRET", "").encode("utf-8") or secrets.token_bytes(32)
 )
 _FAILED_LOCK = Lock()
-_FAILED_REGISTRY: OrderedDict[tuple[str, str, str], dict[str, list[str]]] = OrderedDict()
+_FAILED_REGISTRY: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
 
 
 class Gate1ReceiptError(ValueError):
     """Raised when a Gate 1 receipt is malformed, forged, or ownership-mismatched."""
 
 
+class Gate1RequirementsOverflowError(ValueError):
+    """Raised when merged audit requirements exceed hard count/length/byte budgets."""
+
+
 def _norm_owner(val: str | None) -> str:
     return (val or "").strip()
 
 
-def _cap_items(items: list[str], max_count: int) -> list[str]:
-    cleaned = sorted({s.strip()[:64] for s in items if s and s.strip()})
-    out: list[str] = []
-    used = 0
-    for item in cleaned[:max_count]:
-        b = len(item.encode("utf-8"))
-        if used + b > _MAX_ENTRY_BYTES // 2:
-            break
-        out.append(item)
-        used += b
-    return out
+def _validate_items(items: list[str], max_count: int, kind: str) -> list[str]:
+    unique: set[str] = set()
+    for raw in items:
+        if not raw:
+            continue
+        s = raw.strip()
+        if not s:
+            continue
+        if len(s) > _MAX_ITEM_CHARS:
+            raise Gate1RequirementsOverflowError(f"{kind} item exceeds {_MAX_ITEM_CHARS} chars")
+        unique.add(s)
+    cleaned = sorted(unique)
+    if len(cleaned) > max_count:
+        raise Gate1RequirementsOverflowError(f"{kind} count {len(cleaned)} exceeds limit {max_count}")
+    total_bytes = sum(len(s.encode("utf-8")) for s in cleaned)
+    if total_bytes > _MAX_ENTRY_BYTES // 2:
+        raise Gate1RequirementsOverflowError(f"{kind} total UTF-8 bytes ({total_bytes}) exceed {_MAX_ENTRY_BYTES // 2}")
+    return cleaned
 
 
 def issue_gate1_receipt(
@@ -67,8 +79,8 @@ def issue_gate1_receipt(
         "job_id": _norm_owner(job_id),
         "sha256": sanitized_sha256.lower(),
         "policy_version": policy_version,
-        "expected_labels": _cap_items(expected_labels, _MAX_ENTRY_LABELS),
-        "expected_panels": _cap_items(expected_panels, _MAX_ENTRY_PANELS),
+        "expected_labels": _validate_items(expected_labels, _MAX_ENTRY_LABELS, "expected_labels"),
+        "expected_panels": _validate_items(expected_panels, _MAX_ENTRY_PANELS, "expected_panels"),
         "passed": True,
         "zero_tofu": True,
     }
@@ -115,10 +127,25 @@ def record_failed_candidate(
 ) -> None:
     key = (_norm_owner(tenant_id), _norm_owner(job_id), sanitized_sha256.lower())
     with _FAILED_LOCK:
-        existing = _FAILED_REGISTRY.get(key) or {"expected_labels": [], "expected_panels": []}
-        merged_labels = _cap_items(existing["expected_labels"] + expected_labels, _MAX_ENTRY_LABELS)
-        merged_panels = _cap_items(existing["expected_panels"] + expected_panels, _MAX_ENTRY_PANELS)
-        _FAILED_REGISTRY[key] = {"expected_labels": merged_labels, "expected_panels": merged_panels}
+        existing = _FAILED_REGISTRY.get(key) or {"expected_labels": [], "expected_panels": [], "overflowed": False}
+        if existing.get("overflowed"):
+            _FAILED_REGISTRY.move_to_end(key)
+            return
+        try:
+            merged_labels = _validate_items(existing["expected_labels"] + expected_labels, _MAX_ENTRY_LABELS, "expected_labels")
+            merged_panels = _validate_items(existing["expected_panels"] + expected_panels, _MAX_ENTRY_PANELS, "expected_panels")
+            _FAILED_REGISTRY[key] = {
+                "expected_labels": merged_labels,
+                "expected_panels": merged_panels,
+                "overflowed": False,
+            }
+        except Gate1RequirementsOverflowError:
+            # Never drop existing required items; latch overflowed=True so candidate is permanently fail-closed
+            _FAILED_REGISTRY[key] = {
+                "expected_labels": list(existing["expected_labels"]),
+                "expected_panels": list(existing["expected_panels"]),
+                "overflowed": True,
+            }
         _FAILED_REGISTRY.move_to_end(key)
         while len(_FAILED_REGISTRY) > _MAX_FAILED_REGISTRY:
             _FAILED_REGISTRY.popitem(last=False)
@@ -129,7 +156,7 @@ def lookup_failed_candidate(
     *,
     tenant_id: str | None = None,
     job_id: str | None = None,
-) -> dict[str, list[str]] | None:
+) -> dict[str, Any] | None:
     key = (_norm_owner(tenant_id), _norm_owner(job_id), sanitized_sha256.lower())
     with _FAILED_LOCK:
         entry = _FAILED_REGISTRY.get(key)
@@ -138,6 +165,7 @@ def lookup_failed_candidate(
         return {
             "expected_labels": list(entry["expected_labels"]),
             "expected_panels": list(entry["expected_panels"]),
+            "overflowed": bool(entry.get("overflowed", False)),
         }
 
 
@@ -158,6 +186,11 @@ def resolve_effective_requirements(
         panels.extend(receipt_data.get("expected_panels") or [])
     failed = lookup_failed_candidate(sanitized_sha256, tenant_id=tenant_id, job_id=job_id)
     if failed is not None:
+        if failed.get("overflowed"):
+            raise Gate1RequirementsOverflowError("audit requirements overflowed for this candidate")
         labels.extend(failed["expected_labels"])
         panels.extend(failed["expected_panels"])
-    return _cap_items(labels, _MAX_ENTRY_LABELS), _cap_items(panels, _MAX_ENTRY_PANELS)
+    return (
+        _validate_items(labels, _MAX_ENTRY_LABELS, "expected_labels"),
+        _validate_items(panels, _MAX_ENTRY_PANELS, "expected_panels"),
+    )
