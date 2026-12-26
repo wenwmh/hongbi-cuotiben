@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Files, FileText, Plus } from 'lucide-react';
+import { BookOpen, Files, FileText, Plus, X } from 'lucide-react';
 import { useToast } from '@/app/providers';
 import { IconButton } from '@/components/ui/icon-button';
 import { Button, DialogActionBar, ModalDialog } from '@/components/ui/primitives';
-import { api } from '@/lib/api';
-import { extractClipboardImageFiles, matchStudentFromFilename, stripExtension, validateFileGroup, validateUploadFile } from '@/lib/files';
+import { api, ApiError } from '@/lib/api';
+import { extractClipboardImageFiles, MAX_UPLOAD_FILENAME_LENGTH, validateFileGroup, validateUploadFile } from '@/lib/files';
 import { prepareMultipartFiles } from '@/lib/multipartUpload';
 import { newRequestId } from '@/lib/requestId';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { useSubmitLock } from '@/lib/useSubmitLock';
+import { answerStudent, confirmAnswer, createAnswerRow, pendingAnswer, type AnswerRow } from './classAnswerUploadQueue';
 
 interface TaskProps {
   quickOpen: boolean;
@@ -126,28 +127,32 @@ export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAss
 export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string; classId: string; files: File[] }) {
   const navigate = useNavigate();
   const client = useQueryClient();
+  const rosterKey = ['class', classId, 'students'];
   const roster = useQuery({
-    queryKey: ['class', classId, 'students'],
+    queryKey: rosterKey,
     queryFn: () => api.listClassStudents(classId),
     enabled: Boolean(classId),
   });
-  const [requests] = useState(() => files.map(() => newRequestId()));
-  const [bindings, setBindings] = useState<Record<number, string>>({});
-  const [done, setDone] = useState(0);
+  const [rows, setRows] = useState(() => files.map(createAnswerRow));
   const [error, setError] = useState('');
   const upload = useSubmitLock();
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   const students = roster.data ?? [];
-  const ids = files.map((file, index) => {
-    if (!classId) return '';
-    if (bindings[index] !== undefined) return bindings[index];
-    const match = matchStudentFromFilename(file.name, students);
-    return match.kind === 'unique' ? match.student.id : undefined;
-  });
-  const assigned = ids.filter(Boolean);
+  const bindings = rows.map((row) => answerStudent(row, students, classId));
+  const assigned = bindings.map((student) => student?.id).filter(Boolean);
   const duplicate = assigned.length !== new Set(assigned).size;
+  const unnamed = rows.some((row) => !row.name.trim());
+  const done = rows.filter(({ state }) => state.status === 'confirmed').length;
+  const retryGrading = rows.some(({ state }) => state.status === 'confirmed' && state.needsRun);
+  const pending = rows.some(({ state }) => state.status === 'pending_ack');
+  const canSubmit = !unnamed && !duplicate && !bindings.includes(undefined);
+  const action = retryGrading ? '继续批改' : `提交批改（${rows.length - done} 份）`;
+  const update = (row: AnswerRow) => {
+    setRows((previous) => previous.map((item) => item.key === row.key ? row : item));
+  };
   const finish = () => {
+    void client.invalidateQueries({ queryKey: ['batch', batchId] });
     void client.invalidateQueries({ queryKey: ['batches'] });
     navigate(`/batches/${batchId}`);
   };
@@ -156,66 +161,138 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
     const epoch = getSessionEpoch();
     controller.current = new AbortController();
     const { signal } = controller.current;
+    const stopped = () => signal.aborted || getSessionEpoch() !== epoch;
     try {
-      // 保留已成功的进度和每份请求号，网络中断后从当前答卷继续。
-      for (let index = done; index < files.length; index++) {
-        const file = files[index];
-        const payload = await prepareMultipartFiles([file], { signal });
-        if (signal.aborted || getSessionEpoch() !== epoch) return;
-        const submission = await api.createSubmission(batchId, {
-          requestId: requests[index],
-          label: stripExtension(file.name) || `答卷 ${index + 1}`,
-          studentId: ids[index] || null,
-          files: payload,
-        }, { signal });
-        if (signal.aborted || getSessionEpoch() !== epoch) return;
-        if (submission.status === 'failed') await api.runSubmission(submission.id, undefined, { signal });
-        if (signal.aborted || getSessionEpoch() !== epoch) return;
-        // 名册刷新后仍按实际提交的学生判断重复归属。
-        setBindings((previous) => ({ ...previous, [index]: ids[index] ?? '' }));
-        setDone(index + 1);
+      for (const [index, row] of rows.entries()) {
+        let state = row.state;
+        if (state.status === 'unsent') {
+          const filename = row.name.trim() + row.extension;
+          const file = filename === row.file.name ? row.file : new File([row.file], filename, { type: row.file.type });
+          const prepared = await prepareMultipartFiles([file], { signal });
+          if (stopped()) return;
+          const latest = client.getQueryData<typeof students>(rosterKey) ?? [];
+          const student = answerStudent(row, latest, classId);
+          if (!student || student.id !== bindings[index]?.id || student.username !== bindings[index]?.username) {
+            setError('学生名单已更新，请核对剩余答卷后继续。');
+            return;
+          }
+          // 首次发送时保存实际上传的文件（含压缩结果），重放不再匹配名单或处理文件。
+          state = pendingAnswer(row, student, prepared, newRequestId());
+          update({ ...row, state });
+        }
+        if (state.status === 'pending_ack') {
+          let submission;
+          try {
+            submission = await api.createSubmission(batchId, state.request, { signal });
+          } catch (err) {
+            // 重放被拒绝也不能排除前一次已落库。仅首次明确拒收时退回可编辑状态。
+            const rejected = err instanceof ApiError && [400, 403, 413, 415, 422].includes(err.status);
+            if (row.state.status === 'unsent' && rejected && !stopped()) update(row);
+            throw err;
+          }
+          if (stopped()) return;
+          if (!submission?.id) throw new Error('未收到答卷编号，请再次确认上传。');
+          state = confirmAnswer(state, submission, students);
+          update({ ...row, state });
+          if (state.student.id !== bindings[index]?.id) {
+            setError('已提交答卷的学生有变化，请进入阅卷核对归属。');
+            return;
+          }
+        } else if (state.needsRun) {
+          // 上次启动批改的响应可能丢失，先核对已创建答卷的状态。
+          const current = await api.getSubmission(state.submissionId);
+          if (stopped()) return;
+          if (current.status !== 'failed') {
+            update({ ...row, state: { ...state, needsRun: false } });
+            continue;
+          }
+        }
+        if (state.needsRun) {
+          await api.runSubmission(state.submissionId, undefined, { signal });
+          if (stopped()) return;
+          update({ ...row, state: { ...state, needsRun: false } });
+        }
       }
       finish();
     } catch (err) {
-      if (!signal.aborted && !(err instanceof StaleSessionError)) {
+      if (!stopped() && !(err instanceof StaleSessionError)) {
         setError((err as Error).message);
       }
     }
   };
   return (
-    <ModalDialog open preventClose={upload.locked} onOpenChange={(open) => { if (!open && !upload.locked) finish(); }}
+    <ModalDialog open preventClose={upload.locked || pending} onOpenChange={(open) => { if (!open) finish(); }}
       title="确认全班答卷" description="每个文件按一份独立答卷批改，请核对文件与学生的对应关系。"
       footer={
         <DialogActionBar error={error}>
           {upload.locked ? (
             <Button onClick={() => controller.current?.abort()}>暂停上传</Button>
           ) : (
-            <Button onClick={finish}>跳过剩余文件，进入阅卷</Button>
+            <Button onClick={finish}>{pending ? '进入阅卷核对，跳过剩余文件' : '跳过剩余文件，进入阅卷'}</Button>
           )}
-          <Button variant="primary" disabled={upload.locked || duplicate || ids.includes(undefined)}
-            onClick={() => void upload.run(submit)}>
-            {upload.locked ? `已提交 ${done}/${files.length}` : `提交批改（${files.length - done} 份）`}
-          </Button>
+          {(done < rows.length || retryGrading) && (
+            <Button variant="primary" disabled={upload.locked || !canSubmit} onClick={() => void upload.run(submit)}>
+              {upload.locked ? `已提交 ${done}/${rows.length}` : action}
+            </Button>
+          )}
         </DialogActionBar>
       }>
       {roster.isError && <Button onClick={() => void roster.refetch()}>重新加载学生名单</Button>}
       {duplicate && <p role="alert">一位学生只能绑定一份答卷，请检查重复选择。</p>}
-      <ol className="divide-y divide-[var(--border-default)] text-sm">
-        {files.map((file, index) => (
-          <li key={requests[index]} className="flex items-center justify-between gap-3 py-2">
-            <span className="break-all">{file.name}</span>
-            {index < done ? <span className="shrink-0">已提交</span> : classId && (
-              <select aria-label={`第 ${index + 1} 份答卷对应学生`} disabled={upload.locked || roster.isPending}
-                className="max-w-[50%] rounded-[4px] border border-[var(--border-strong)] bg-white p-2"
-                value={ids[index] ?? 'pending'}
-                onChange={(event) => setBindings({ ...bindings, [index]: event.target.value })}>
-                <option disabled value="pending">选择学生</option>
-                <option value="">不绑定学生</option>
-                {students.map((student) => <option key={student.id} value={student.id}>{student.username}</option>)}
-              </select>
-            )}
-          </li>
-        ))}
+      {unnamed && <p role="alert">请填写答卷文件名。</p>}
+      <ol className="divide-y divide-[var(--border-default)] text-sm text-[#12161F]">
+        {rows.map((row, index) => {
+          const { state } = row;
+          const number = index + 1;
+          return (
+            <li key={row.key} className="flex flex-wrap items-center gap-2 py-2">
+              {state.status === 'unsent' ? (
+                <label className="flex min-w-28 flex-1 items-center rounded-[4px] border border-[var(--border-default)] bg-white px-2 transition-colors focus-within:border-[var(--brand)]">
+                  <input aria-label={`第 ${number} 份答卷文件名`} disabled={upload.locked}
+                    className="min-w-0 flex-1 bg-transparent py-2 outline-none" value={row.name}
+                    maxLength={MAX_UPLOAD_FILENAME_LENGTH - row.extension.length}
+                    onChange={(event) => update({ ...row, name: event.target.value })} />
+                  <span className="text-[var(--ink-muted)]">{row.extension}</span>
+                </label>
+              ) : (
+                <span className="min-w-28 flex-1 break-all">{row.name.trim()}{row.extension}</span>
+              )}
+              {classId && state.status === 'unsent' && (
+                <select aria-label={`第 ${number} 份答卷对应学生`} disabled={upload.locked || roster.isPending}
+                  className="max-w-[45%] rounded-[4px] border border-[var(--border-strong)] bg-white p-2 transition-colors"
+                  value={bindings[index]?.id ?? 'pending'}
+                  onChange={(event) => update({ ...row, state: { status: 'unsent', studentId: event.target.value } })}>
+                  <option disabled value="pending">选择学生</option>
+                  <option value="">不绑定学生</option>
+                  {students.map((student) => <option key={student.id} value={student.id}>{student.username}</option>)}
+                </select>
+              )}
+              {state.status === 'unsent' && (
+                <IconButton aria-label={`移除第 ${number} 份答卷`} tooltip="移除答卷" tone="danger" disabled={upload.locked}
+                  onClick={() => setRows((previous) => previous.filter((item) => item.key !== row.key))}>
+                  <X className="size-4" />
+                </IconButton>
+              )}
+              {state.status === 'pending_ack' && (
+                <div className="flex max-w-full items-center gap-2 rounded-[4px] bg-[var(--brand-tint)] px-2 py-1 text-[var(--brand)]">
+                  {classId && (
+                    <select aria-label={`第 ${number} 份答卷对应学生`} disabled value={state.student.id}
+                      className="min-w-0 appearance-none bg-transparent opacity-100">
+                      <option value={state.student.id}>{state.student.username}</option>
+                    </select>
+                  )}
+                  <span role="status" className="shrink-0 text-xs">{upload.locked ? '待确认' : '待确认 · 继续时按原信息核对'}</span>
+                </div>
+              )}
+              {state.status === 'confirmed' && (
+                <div className="max-w-full break-all text-right text-[var(--brand)]">
+                  已提交 · {state.student.username}{state.needsRun && ' · 待重新批改'}
+                  <p className="text-xs text-[var(--ink-muted)]">答卷编号 {state.submissionId}</p>
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ol>
     </ModalDialog>
   );

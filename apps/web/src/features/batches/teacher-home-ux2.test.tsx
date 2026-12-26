@@ -4,6 +4,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '@/app/AppShell';
 import { AppProviders } from '@/app/providers';
+import { ApiError, type CreateSubmissionUploadInput } from '@/lib/api';
 import { PapersPage } from '@/features/papers/PapersPage';
 import { BatchesPage } from './BatchesPage';
 
@@ -11,6 +12,7 @@ const api = vi.hoisted(() => ({
   getPaper: vi.fn(), me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
   listPaperSummaries: vi.fn(), listPapers: vi.fn(), listPoolQuestions: vi.fn(),
   listProviders: vi.fn(), listPromptTemplates: vi.fn(), createBatch: vi.fn(), createSubmission: vi.fn(),
+  getSubmission: vi.fn(), runSubmission: vi.fn(),
 }));
 const assignmentsApi = vi.hoisted(() => ({
   createAssignment: vi.fn(), listAssignments: vi.fn(), getAssignment: vi.fn(), gradeAssignment: vi.fn(), returnAssignment: vi.fn(),
@@ -52,6 +54,22 @@ function assignment(id: string, counts = {}, dueInHours = 48) {
 const pdf = (name: string) => new File(['%PDF-1.4'], `${name}.pdf`, { type: 'application/pdf' });
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const drop = (...files: File[]) => fireEvent.drop(document.body, { dataTransfer: { files, types: ['Files'] } });
+
+async function openClassAnswers(files = [pdf('小明'), pdf('小红')]) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = desk('/batches?classId=c1', client);
+  await screen.findByRole('combobox', { name: '按班级筛选' });
+  drop(...files);
+  const intent = await screen.findByRole('dialog', { name: /同一位学生的多页答卷/ });
+  fireEvent.click(within(intent).getByRole('button', { name: '批全班答卷' }));
+  fireEvent.change(await screen.findByLabelText(/任务标题/), { target: { value: '课堂小测' } });
+  fireEvent.click(button('创建并核对答卷'));
+  await screen.findByRole('dialog', { name: '确认全班答卷' });
+  await waitFor(() => expect(button(`提交批改（${files.length} 份）`)).toBeEnabled());
+  return { client, router };
+}
+
+const binding = (number: number) => screen.getByLabelText(`第 ${number} 份答卷对应学生`);
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -108,7 +126,7 @@ describe('教师首页按教学任务创建', () => {
     fireEvent.click(button('创建并核对答卷'));
     await screen.findByRole('dialog', { name: '确认全班答卷' });
     expect(api.createBatch).toHaveBeenCalledWith(expect.objectContaining({ referenceFiles: [], classId: 'c1' }));
-    api.createSubmission.mockResolvedValueOnce({ status: 'queued' }).mockRejectedValueOnce(new Error('连接中断'));
+    api.createSubmission.mockResolvedValueOnce({ id: 'first', status: 'queued' }).mockRejectedValueOnce(new Error('连接中断'));
     fireEvent.click(await screen.findByRole('button', { name: '提交批改（2 份）' }));
     await screen.findByText('连接中断');
     fireEvent.click(button('提交批改（1 份）'));
@@ -119,6 +137,158 @@ describe('教师首页按教学任务创建', () => {
     expect(calls[0].files[0].file).toBe(files[0]);
     expect(calls[1].files[0].file).toBe(files[1]);
     expect(calls[2].requestId).toBe(calls[1].requestId);
+  });
+
+  it('首份已落库但暂停丢失响应，名单刷新后按原学生确认，再提交修改过的下一份', async () => {
+    const files = [pdf('小明'), pdf('小红')];
+    const saved = new Map<string, { fingerprint: string; id: string; studentId: string | null }>();
+    let finishSecond!: () => void;
+    api.createSubmission.mockImplementation(async (_, body: CreateSubmissionUploadInput, { signal }) => {
+      const { requestId, studentId, label, files } = body;
+      if (!requestId) throw new Error('缺少提交标识');
+      const fingerprint = JSON.stringify({ studentId, label, files });
+      const existing = saved.get(requestId);
+      if (existing) {
+        if (existing.fingerprint !== fingerprint) throw new ApiError(409, '此次提交内容已变更，请重新发起上传');
+        return { ...existing, status: 'queued' };
+      }
+      const entry = { fingerprint, id: `answer-${saved.size + 1}`, studentId: studentId ?? null };
+      saved.set(requestId, entry);
+      if (saved.size === 1) {
+        await new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new ApiError(0, '上传已取消')), { once: true });
+        });
+      }
+      await new Promise<void>((resolve) => { finishSecond = resolve; });
+      return { ...entry, status: 'queued' };
+    });
+    const { client, router } = await openClassAnswers(files);
+    client.setQueryData(['batch', 'created'], { submissions: [] });
+    fireEvent.click(button('提交批改（2 份）'));
+    await waitFor(() => expect(saved.size).toBe(1));
+    expect(button('已提交 0/2')).toBeDisabled();
+    expect(binding(1)).toBeDisabled();
+    fireEvent.click(button('暂停上传'));
+    await waitFor(() => expect(binding(2)).toBeEnabled());
+    expect(binding(1)).toBeDisabled();
+    expect(screen.getByText(/待确认/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('第 1 份答卷文件名')).toBeNull();
+    expect(screen.queryByLabelText('移除第 1 份答卷')).toBeNull();
+
+    api.listClassStudents.mockResolvedValue([
+      { id: 's3', username: '小明' }, { id: 's4', username: '小红' }, { id: 's5', username: '小林' },
+    ]);
+    await act(async () => { await client.invalidateQueries({ queryKey: ['class', 'c1', 'students'] }); });
+    await waitFor(() => expect(binding(2)).toHaveValue('s4'));
+    expect(binding(1)).toHaveValue('s1');
+    expect(binding(1)).toHaveDisplayValue('小明');
+    fireEvent.change(binding(1), { target: { value: 's3' } });
+    fireEvent.change(binding(2), { target: { value: 's5' } });
+    fireEvent.change(screen.getByLabelText('第 2 份答卷文件名'), { target: { value: '补交' } });
+    expect(binding(1)).toHaveValue('s1');
+    fireEvent.click(button('提交批改（2 份）'));
+    await screen.findByText(/answer-1/);
+    expect(screen.getByText(/已提交.*小明/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
+    const [first, replay, next] = api.createSubmission.mock.calls.map(([, body]) => body);
+    expect(first).toMatchObject({ requestId: expect.any(String), studentId: 's1', label: '小明' });
+    expect(replay).toEqual(first);
+    expect(replay.files).toBe(first.files);
+    expect(replay.files[0].file).toBe(files[0]);
+    expect(next).toMatchObject({ studentId: 's5', label: '补交', files: [{ name: '补交.pdf' }] });
+    expect(next.requestId).not.toBe(first.requestId);
+    await act(async () => finishSecond());
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
+    expect([...saved.values()].map((entry) => entry.studentId)).toEqual(['s1', 's5']);
+    expect(api.createSubmission).toHaveBeenCalledTimes(3);
+    expect(client.getQueryState(['batch', 'created'])?.isInvalidated).toBe(true);
+  });
+
+  it('文件预处理完成前暂停，尚未发送的第一份仍可改名和移除', async () => {
+    const { router } = await openClassAnswers();
+    fireEvent.click(button('提交批改（2 份）'));
+    fireEvent.click(button('暂停上传'));
+    await waitFor(() => expect(binding(1)).toBeEnabled());
+    expect(api.createSubmission).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('第 1 份答卷文件名')).toBeEnabled();
+    fireEvent.click(button('移除第 1 份答卷'));
+    expect(binding(1)).toHaveValue('s2');
+    fireEvent.click(button('提交批改（1 份）'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
+    expect(api.createSubmission).toHaveBeenCalledOnce();
+    expect(api.createSubmission.mock.calls[0][1]).toMatchObject({ studentId: 's2', label: '小红' });
+  });
+
+  it.each([400, 422])('首次明确拒收（%i）后可改绑并重新发起，移除未发送行不影响其他答卷', async (status) => {
+    const { router } = await openClassAnswers();
+    api.createSubmission.mockRejectedValueOnce(new ApiError(status, '数据校验失败'));
+    fireEvent.click(button('提交批改（2 份）'));
+    await screen.findByText('数据校验失败');
+    expect(binding(1)).toBeEnabled();
+    fireEvent.change(binding(1), { target: { value: 's2' } });
+    expect(button('提交批改（2 份）')).toBeDisabled();
+    fireEvent.click(button('移除第 2 份答卷'));
+    fireEvent.click(button('提交批改（1 份）'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
+    const calls = api.createSubmission.mock.calls.map(([, body]) => body);
+    expect(calls.map((body) => body.studentId)).toEqual(['s1', 's2']);
+    expect(calls[1].requestId).not.toBe(calls[0].requestId);
+    expect(calls[1].files[0].file).toBe(calls[0].files[0].file);
+  });
+
+  it('超时、服务异常、冲突及重放校验失败都不能解锁最初结果未知的一份', async () => {
+    const { router } = await openClassAnswers();
+    for (const status of [408, 503, 409, 400]) {
+      api.createSubmission.mockRejectedValueOnce(new ApiError(status, `上传异常 ${status}`));
+      fireEvent.click(button('提交批改（2 份）'));
+      await screen.findByText(`上传异常 ${status}`);
+      expect(binding(1)).toBeDisabled();
+      expect(binding(2)).toBeEnabled();
+    }
+    fireEvent.change(binding(2), { target: { value: 's1' } });
+    expect(button('提交批改（2 份）')).toBeDisabled();
+    fireEvent.click(button('移除第 2 份答卷'));
+    fireEvent.click(button('提交批改（1 份）'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
+    expect(api.createSubmission).toHaveBeenCalledTimes(5);
+    for (const [, body] of api.createSubmission.mock.calls) {
+      expect(body).toBe(api.createSubmission.mock.calls[0][1]);
+    }
+  });
+
+  it('上传中名单变化时暂停核对，已移出班级的手选学生必须重新选择', async () => {
+    const { router, client } = await openClassAnswers();
+    fireEvent.change(binding(2), { target: { value: 's2' } });
+    api.createSubmission.mockImplementationOnce(async () => {
+      client.setQueryData(['class', 'c1', 'students'], [{ id: 's3', username: '小红' }]);
+      return { id: 'first', status: 'queued', studentId: 's1' };
+    });
+    fireEvent.click(button('提交批改（2 份）'));
+    await screen.findByText('学生名单已更新，请核对剩余答卷后继续。');
+    expect(api.createSubmission).toHaveBeenCalledOnce();
+    expect(screen.getByText(/已提交.*小明/)).toBeInTheDocument();
+    expect(binding(2)).toHaveDisplayValue('选择学生');
+    expect(button('提交批改（1 份）')).toBeDisabled();
+    fireEvent.change(binding(2), { target: { value: 's3' } });
+    fireEvent.click(button('提交批改（1 份）'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
+    expect(api.createSubmission.mock.calls.map(([, body]) => body.studentId)).toEqual(['s1', 's3']);
+  });
+
+  it('已确认答卷启动批改时丢失响应，继续时核对原记录，避免重复送批', async () => {
+    const { router } = await openClassAnswers();
+    api.createSubmission.mockResolvedValueOnce({ id: 'existing', studentId: 's1', status: 'failed' });
+    api.runSubmission.mockRejectedValueOnce(new ApiError(408, '批改请求超时'));
+    api.getSubmission.mockResolvedValueOnce({ id: 'existing', status: 'done' });
+    fireEvent.click(button('提交批改（2 份）'));
+    await screen.findByText('批改请求超时');
+    expect(screen.getByText(/已提交.*小明/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
+    fireEvent.click(button(/继续批改/));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
+    expect(api.getSubmission).toHaveBeenCalledWith('existing');
+    expect(api.runSubmission).toHaveBeenCalledOnce();
+    expect(api.createSubmission.mock.calls.map(([, body]) => body.studentId)).toEqual(['s1', 's2']);
   });
 
   it('单文件直接进单份，可切全班，取消后新拖入的多页合成一次提交', async () => {
