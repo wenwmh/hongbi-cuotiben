@@ -118,6 +118,27 @@ describe('全班答卷受控并发队列', () => {
     expect(result.failed.map(({ item }) => item)).toEqual(['普通失败学生']);
   });
 
+  it.each(['单请求', '并发队列'])('%s 的 429 退避取服务端提示与指数延迟的较大值并封顶', async (mode) => {
+    const hints = [80, 5, -10, Infinity, NaN, '900', 10_000];
+    const delays: number[] = [];
+    const options = {
+      baseDelayMs: 10,
+      maxDelayMs: 800,
+      maxRetries: hints.length,
+      sleep: async (delayMs: number) => { delays.push(delayMs); },
+    };
+    const request = async () => {
+      if (hints.length) throw { status: 429, retryAfterMs: hints.shift() };
+    };
+    if (mode === '单请求') {
+      await retryRequestOn429(request, options);
+    } else {
+      const result = await runClassAnswerUploadQueue(['小明'], request, { retry429: options });
+      expect(result.succeeded).toEqual(['小明']);
+    }
+    expect(delays).toEqual([80, 20, 40, 80, 160, 320, 800]);
+  });
+
   it('HTTP 429 超过重试上限后标记该组失败，其他组继续完成', async () => {
     let limitedAttempts = 0;
     const result = await runClassAnswerUploadQueue(

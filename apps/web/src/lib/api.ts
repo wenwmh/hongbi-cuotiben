@@ -1254,7 +1254,7 @@ export const api = {
     requestJson<BatchAiSummary>(`/batches/${encodeURIComponent(batchId)}/summary`, { method: 'POST' }),
   createSubmission: (batchId: string, body: CreateSubmissionUploadInput, options?: MultipartUploadOptions) => {
     const { files, ...metadata } = body;
-    const form = buildMultipartFormData(metadata, { files });
+    const form = buildMultipartFormData({ ...metadata, pageOrderConfirmed: true }, { files });
     return uploadMultipartJson<Submission>(
       `/batches/${encodeURIComponent(batchId)}/submissions`,
       form,
@@ -1287,7 +1287,7 @@ export const api = {
   runSubmission: (id: string, body?: RetrySubmissionUploadInput, options?: MultipartUploadOptions) => {
     if (body?.files && body.files.length > 0) {
       const { files, ...metadata } = body;
-      const form = buildMultipartFormData(metadata, { files });
+      const form = buildMultipartFormData({ ...metadata, pageOrderConfirmed: true }, { files });
       return uploadMultipartJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, form, options);
     }
     return requestJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, {

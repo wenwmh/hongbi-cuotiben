@@ -173,6 +173,14 @@ function httpStatus(error: unknown): number | null {
   return typeof status === 'number' ? status : null;
 }
 
+function retryDelayMs(error: unknown, retryIndex: number, options: QueueRetry429Options = {}): number {
+  const baseDelayMs = Math.max(0, options.baseDelayMs ?? 500);
+  const maxDelayMs = Math.max(0, options.maxDelayMs ?? 5_000);
+  const hint = error && typeof error === 'object' && 'retryAfterMs' in error ? error.retryAfterMs : undefined;
+  const retryAfterMs = typeof hint === 'number' && Number.isFinite(hint) && hint > 0 ? hint : 0;
+  return Math.min(maxDelayMs, Math.max(baseDelayMs * 2 ** retryIndex, retryAfterMs));
+}
+
 function abortableSleep(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (!delayMs) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -194,25 +202,19 @@ function abortableSleep(delayMs: number, signal?: AbortSignal): Promise<void> {
 
 export async function retryRequestOn429<T>(
   request: () => Promise<T>,
-  options: {
+  options: QueueRetry429Options & {
     signal?: AbortSignal;
-    maxRetries?: number;
-    baseDelayMs?: number;
-    maxDelayMs?: number;
-    sleep?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
     onRetry?: (retry: number, delayMs: number) => void;
   } = {},
 ): Promise<T> {
   const maxRetries = Math.max(0, options.maxRetries ?? 3);
-  const baseDelayMs = Math.max(0, options.baseDelayMs ?? 500);
-  const maxDelayMs = Math.max(baseDelayMs, options.maxDelayMs ?? 5_000);
   const sleep = options.sleep ?? abortableSleep;
   for (let retry = 0; ; retry++) {
     try {
       return await request();
     } catch (error) {
       if (httpStatus(error) !== 429 || retry >= maxRetries) throw error;
-      const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** retry);
+      const delayMs = retryDelayMs(error, retry, options);
       options.onRetry?.(retry + 1, delayMs);
       await sleep(delayMs, options.signal);
     }
@@ -238,8 +240,6 @@ export async function runClassAnswerUploadQueue<T>(
   const controller = options.controller ?? new UploadQueueController();
   const signal = options.signal;
   const maxRetries = Math.max(0, options.retry429?.maxRetries ?? 3);
-  const baseDelayMs = Math.max(0, options.retry429?.baseDelayMs ?? 500);
-  const maxDelayMs = Math.max(baseDelayMs, options.retry429?.maxDelayMs ?? 5_000);
   const sleep = options.retry429?.sleep ?? abortableSleep;
   const statuses: Array<'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled'> =
     items.map(() => 'pending');
@@ -267,7 +267,7 @@ export async function runClassAnswerUploadQueue<T>(
         }
         if (httpStatus(error) === 429 && retry < maxRetries) {
           retry += 1;
-          const delayMs = Math.min(maxDelayMs, baseDelayMs * 2 ** (retry - 1));
+          const delayMs = retryDelayMs(error, retry - 1, options.retry429);
           options.onRetry?.(item, index, retry, delayMs, error);
           try {
             await controller.waitUntilRunnable(signal);

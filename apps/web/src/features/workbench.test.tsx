@@ -826,7 +826,7 @@ describe('工作台端到端交互测试', () => {
     expect(confirmBtn.disabled).toBe(true);
   });
 
-  it('多轮上传失败后经合并-调序-拆分-剔除 A-仅重传 B 成功，失败池精确保留 A 且不残留 B', async () => {
+  it('首次上传明确拒收后经合并-调序-拆分-剔除 A-仅重传 B 成功，失败池精确保留 A 且不残留 B', async () => {
     mockApi.getBatch.mockResolvedValue({
       ...sampleBatchDetail,
       classId: null,
@@ -834,8 +834,8 @@ describe('工作台端到端交互测试', () => {
     });
     // 第一轮 A、B 均失败；第二轮仅上传 B 成功
     mockApi.createSubmission
-      .mockRejectedValueOnce(new Error('429 限流 A'))
-      .mockRejectedValueOnce(new Error('429 限流 B'))
+      .mockRejectedValueOnce(new ApiError(422, '答卷 A 校验失败'))
+      .mockRejectedValueOnce(new ApiError(422, '答卷 B 校验失败'))
       .mockResolvedValueOnce(sampleBatchDetail.submissions[0]);
 
     const { container } = renderAt('/batches/b1');

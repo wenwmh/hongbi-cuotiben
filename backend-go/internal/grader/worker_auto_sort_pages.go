@@ -1,0 +1,225 @@
+package grader
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
+)
+
+const (
+	defaultAutoSortTimeout = 30 * time.Second
+	maxAutoSortPages       = 12
+)
+
+type autoSortSourceAsset struct {
+	Name           string `json:"name"`
+	Mime           string `json:"mime"`
+	OrderConfirmed bool   `json:"orderConfirmed"`
+}
+
+func (w *GradeSubmissionWorker) maybeAutoSortRenderedPages(
+	ctx context.Context,
+	claimed *sqlcgen.UpdateSubmissionClaimRow,
+	batch sqlcgen.Batch,
+	pageSetID string,
+	rendered []RenderedPageMeta,
+) ([]RenderedPageMeta, error) {
+	deps := w.Deps
+	if deps == nil || !autoSortEnabled(deps) || len(rendered) < 2 || len(rendered) > maxAutoSortPages {
+		return rendered, nil
+	}
+	var sources []autoSortSourceAsset
+	if err := json.Unmarshal(claimed.SourceFiles, &sources); err != nil ||
+		len(sources) != len(rendered) || !autoSortEligibleSources(sources) {
+		return rendered, nil
+	}
+	if deps.Engine == nil && deps.AskOverride == nil {
+		return rendered, nil
+	}
+
+	q := sqlcgen.New(deps.Pool)
+	modelCfg, err := ResolveModelConfig(
+		ctx, q, deps.Box, batch.OwnerID, derefStr(batch.ProviderID), "helper", true,
+	)
+	if err != nil {
+		w.logAutoSortFailure(batch.ID, "resolve model", err)
+		return rendered, nil
+	}
+	items := make([]sortablePageItem, 0, len(rendered))
+	for i, page := range rendered {
+		raw := page.Base64Preview
+		if raw == "" {
+			raw = page.Base64Full
+		}
+		decoded, decodeErr := decodeBase64Strict(raw)
+		if decodeErr != nil {
+			w.logAutoSortFailure(batch.ID, "decode render", decodeErr)
+			return rendered, nil
+		}
+		normalized, normErr := normalizeVisionImageJPEG(decoded, 768, 75)
+		if normErr != nil {
+			w.logAutoSortFailure(batch.ID, "normalize render", normErr)
+			return rendered, nil
+		}
+		items = append(items, sortablePageItem{Index: i, Name: sources[i].Name, Data: normalized})
+	}
+
+	timeout := autoSortTimeout(deps)
+	sortCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var onMeta func(agent.AIMeta)
+	if deps.RecordAuxUsage != nil {
+		onMeta = func(meta agent.AIMeta) { deps.RecordAuxUsage(batch.OwnerID, meta) }
+	}
+	parsed, err := askSortPagesModel(sortCtx, deps.Engine, deps.AskOverride, *modelCfg, items, onMeta)
+	if err != nil {
+		w.logAutoSortFailure(batch.ID, "model", err)
+		return rendered, nil
+	}
+	response := finalizeSortPagesResponse(items, parsed)
+	if !validSortOrder(response.Order, len(rendered)) {
+		w.logAutoSortFailure(batch.ID, "validate order", errors.New("返回页序不是完整排列"))
+		return rendered, nil
+	}
+	if samePageOrder(response.Order) {
+		return rendered, nil
+	}
+	reordered, err := rewriteSortedRenderedPages(ctx, deps.Store, pageSetID, rendered, response.Order)
+	if err != nil {
+		return nil, err
+	}
+	return reordered, nil
+}
+
+func autoSortEligibleSources(sources []autoSortSourceAsset) bool {
+	for _, source := range sources {
+		if source.OrderConfirmed || !strings.HasPrefix(source.Mime, "image/") {
+			return false
+		}
+	}
+	return true
+}
+
+func validSortOrder(order []int, n int) bool {
+	if len(order) != n {
+		return false
+	}
+	seen := make([]bool, n)
+	for _, index := range order {
+		if index < 0 || index >= n || seen[index] {
+			return false
+		}
+		seen[index] = true
+	}
+	return true
+}
+
+func samePageOrder(order []int) bool {
+	for i, index := range order {
+		if i != index {
+			return false
+		}
+	}
+	return true
+}
+
+func autoSortEnabled(deps *WorkerDeps) bool {
+	if deps.AutoSortPages {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GRADE_AUTO_SORT_PAGES"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func autoSortTimeout(deps *WorkerDeps) time.Duration {
+	if deps.AutoSortTimeout > 0 {
+		return deps.AutoSortTimeout
+	}
+	raw := strings.TrimSpace(os.Getenv("GRADE_AUTO_SORT_TIMEOUT_MS"))
+	if raw == "" {
+		return defaultAutoSortTimeout
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil {
+		return defaultAutoSortTimeout
+	}
+	if ms < 5000 {
+		ms = 5000
+	}
+	if ms > 90000 {
+		ms = 90000
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+type sortedRenderedPayload struct {
+	page    RenderedPageMeta
+	full    []byte
+	preview []byte
+}
+
+func rewriteSortedRenderedPages(
+	ctx context.Context,
+	store interface {
+		Put(context.Context, string, []byte) error
+	},
+	pageSetID string,
+	rendered []RenderedPageMeta,
+	order []int,
+) ([]RenderedPageMeta, error) {
+	payloads := make([]sortedRenderedPayload, len(order))
+	for newPosition, oldIndex := range order {
+		page := rendered[oldIndex]
+		full, err := base64.StdEncoding.DecodeString(page.Base64Full)
+		if err != nil || len(full) == 0 {
+			return nil, fmt.Errorf("排页后第 %d 页原图解码失败", oldIndex+1)
+		}
+		preview := full
+		if page.Base64Preview != "" {
+			preview, err = base64.StdEncoding.DecodeString(page.Base64Preview)
+			if err != nil || len(preview) == 0 {
+				preview = full
+			}
+		}
+		payloads[newPosition] = sortedRenderedPayload{page: page, full: full, preview: preview}
+	}
+	out := make([]RenderedPageMeta, len(order))
+	for newPosition, payload := range payloads {
+		pageIndex := int32(newPosition + 1)
+		fullKey := SubmissionPageKey(pageSetID, int(pageIndex), "full")
+		previewKey := SubmissionPageKey(pageSetID, int(pageIndex), "preview")
+		if err := store.Put(ctx, fullKey, payload.full); err != nil {
+			return nil, err
+		}
+		if err := store.Put(ctx, previewKey, payload.preview); err != nil {
+			return nil, err
+		}
+		page := payload.page
+		page.PageIndex = pageIndex
+		page.FullImageKey = fullKey
+		page.PreviewImageKey = previewKey
+		out[newPosition] = page
+	}
+	return out, nil
+}
+
+func (w *GradeSubmissionWorker) logAutoSortFailure(batchID, stage string, err error) {
+	if w.Deps.Logger == nil {
+		return
+	}
+	w.Deps.Logger.Warn("auto sort pages skipped",
+		"batch_id", batchID, "stage", stage, "error", err)
+}

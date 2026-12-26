@@ -14,9 +14,20 @@ import (
 )
 
 type createSubmissionMeta struct {
-	Label     string  `json:"label"`
-	StudentID *string `json:"studentId"`
-	RequestID *string `json:"requestId"`
+	Label              string  `json:"label"`
+	StudentID          *string `json:"studentId"`
+	RequestID          *string `json:"requestId"`
+	PageOrderConfirmed *bool   `json:"pageOrderConfirmed"`
+}
+
+func (m createSubmissionMeta) fingerprintView() any {
+	return struct {
+		Label     string  `json:"label"`
+		StudentID *string `json:"studentId"`
+		RequestID *string `json:"requestId"`
+	}{
+		Label: m.Label, StudentID: m.StudentID, RequestID: m.RequestID,
+	}
 }
 
 func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request) error {
@@ -43,6 +54,7 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 	var uploadLimitConsumed bool
 	var fileCount int
 	var jsonUploads []uploadFileJSON
+	var assetHashes []submissionAssetHashInput
 
 	if isMultipartRequest(r) {
 		if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
@@ -73,11 +85,14 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 			return err
 		}
 		for _, f := range up.Files {
-			subFiles = append(subFiles, f.Asset)
+			asset := f.Asset
+			asset.OrderConfirmed = meta.PageOrderConfirmed != nil && *meta.PageOrderConfirmed
+			subFiles = append(subFiles, asset)
 		}
+		assetHashes = streamedUploadHashes(up.Files)
 		fileCount = len(subFiles)
 		if meta.RequestID != nil {
-			fp := sha256JSON(map[string]any{"meta": meta, "files": streamedFilesFingerprint(up.Files)})
+			fp := sha256JSON(map[string]any{"meta": meta.fingerprintView(), "files": streamedFilesFingerprint(up.Files)})
 			reqFingerprint = &fp
 		}
 	} else {
@@ -95,7 +110,7 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		jsonUploads = req.Files
 		fileCount = len(jsonUploads)
 		if meta.RequestID != nil {
-			fp := sha256JSON(map[string]any{"meta": meta, "files": jsonUploadFilesFingerprint(jsonUploads)})
+			fp := sha256JSON(map[string]any{"meta": meta.fingerprintView(), "files": jsonUploadFilesFingerprint(jsonUploads)})
 			reqFingerprint = &fp
 		}
 	}
@@ -165,12 +180,17 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 	}
 
 	if len(jsonUploads) > 0 {
-		persisted, _, err := decodeAndPersistJSONUploads(r.Context(), s.store, "originals/submission/"+sid, jsonUploads)
+		persisted, fingerprints, err := decodeAndPersistJSONUploads(r.Context(), s.store, "originals/submission/"+sid, jsonUploads)
 		if err != nil {
 			cleanupFiles()
 			return err
 		}
+		orderConfirmed := meta.PageOrderConfirmed != nil && *meta.PageOrderConfirmed
+		for i := range persisted {
+			persisted[i].OrderConfirmed = orderConfirmed
+		}
 		subFiles = persisted
+		assetHashes = persistedUploadHashes(persisted, fingerprints)
 	}
 
 	saved, err := withTransientRetry(r.Context(), func() (sqlcgen.Submission, error) {
@@ -230,6 +250,9 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 			CreatedAt: at, UpdatedAt: at,
 		})
 		if err != nil {
+			return sqlcgen.Submission{}, err
+		}
+		if err := replaceSubmissionAssetHashesTx(r.Context(), qtx, b.ID, sid, assetHashes, at); err != nil {
 			return sqlcgen.Submission{}, err
 		}
 		if linkedAsgn != nil && meta.StudentID != nil {
@@ -332,7 +355,7 @@ func (s *Service) replayExistingSubmission(ctx context.Context, existing sqlcgen
 	if existing.Status == "failed" && existing.PageCount == 0 {
 		cnt, _ := s.q.CountQuestionResultsBySubmissionID(ctx, existing.ID)
 		if cnt == 0 {
-			requeued, err := s.queueSubmission(ctx, existing.ID, true, nil, nil, nil)
+			requeued, err := s.queueSubmission(ctx, existing.ID, true, nil, nil, nil, nil)
 			if err == nil && requeued != nil {
 				return *requeued, nil
 			}

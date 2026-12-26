@@ -442,7 +442,11 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
                           className="h-7 px-2 text-[var(--verdict-wrong)] max-sm:min-h-[40px]"
                           disabled={row.files.length <= 1 || upload.locked}
                           aria-label={`删除第 ${number} 份答卷第 ${pageIndex + 1} 页`}
-                          onClick={() => update({ ...row, files: row.files.filter((_, index) => index !== pageIndex) })}
+                          onClick={() => {
+                            const nextFiles = row.files.filter((_, index) => index !== pageIndex);
+                            const validation = validateFileGroup(nextFiles);
+                            update({ ...row, files: nextFiles, blockedReason: validation.ok ? undefined : validation.error });
+                          }}
                         >
                           删页
                         </Button>

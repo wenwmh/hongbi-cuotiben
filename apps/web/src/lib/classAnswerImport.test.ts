@@ -172,6 +172,14 @@ describe('本地 ZIP 与文件夹导入', () => {
     expect(read.skippedFiles).toBe(0);
   });
 
+  it.each([false, true])('非法名称字节仅替换坏字符，继续读取后续条目（utf8=%s）', async (utf8) => {
+    const bad = jpeg('x.jpg');
+    bad.name[0] = 0xff;
+    const read = await readZipArchive(zipFile([{ ...bad, utf8 }, jpeg('小明.jpg')]));
+    expect(read.errors).toEqual([]);
+    expect(read.files.map(({ path }) => path).sort()).toEqual(['小明.jpg', '\uFFFD.jpg']);
+  });
+
   it('拖放目录通过 webkitGetAsEntry 递归读取并保留相对路径', async () => {
     const fileEntry = (name: string, file: File) => ({
       isFile: true,
@@ -216,6 +224,77 @@ describe('本地 ZIP 与文件夹导入', () => {
     const read = await readClassAnswerDataTransfer(transfer);
     expect(read.files.map((entry) => entry.path)).toEqual(['周六作业/小明/1.jpg']);
     expect(read.files[0].file).toBe(page);
+  });
+
+  const students = ['小明', '小红', '小刚'].map((username) => ({ id: username, username }));
+
+  it('单层平铺文件夹剥离共同目录，按文件名匹配并聚合学生的多页答卷', () => {
+    const files = ['小明.jpg', '小红_2.jpg', '小红_1.jpg'].map((name) => ({
+      path: `收集箱/${name}`,
+      file: new File(['image'], name, { type: 'image/jpeg' }),
+    }));
+    const { groups } = analyzeClassAnswerImport(files, students);
+    expect(groups.map(({ sourceKind, sourceName, files }) =>
+      [sourceKind, sourceName, files.map(({ path }) => path)],
+    )).toEqual([
+      ['file', '小明', ['小明.jpg']],
+      ['file', '小红', ['小红_1.jpg', '小红_2.jpg']],
+    ]);
+  });
+
+  it.each(['周六作业', '收集箱'])('无名册的平铺 ZIP 也能识别包装目录 %s', async (root) => {
+    const read = await readZipArchive(zipFile([jpeg(`${root}/小明.jpg`), jpeg(`${root}/小红.jpg`)]));
+    const { groups } = analyzeClassAnswerImport(read.files, []);
+    expect(groups.map((group) => group.sourceName).sort()).toEqual(['小明', '小红']);
+    expect(groups.every((group) => group.sourceKind === 'file')).toBe(true);
+  });
+
+  it('无名册时显式作业包装中的单个姓名文件也按平铺处理', async () => {
+    const read = await readZipArchive(zipFile([jpeg('周六作业/小明.jpg')]));
+    expect(analyzeClassAnswerImport(read.files, []).groups).toMatchObject([
+      { sourceKind: 'file', sourceName: '小明' },
+    ]);
+  });
+
+  it.each(['周六作业', '根目录/周六作业'])('混合导入 %s 独立聚合子目录和顶层散图', async (root) => {
+    const paths = ['小明/2.jpg', '小明/1.jpg', '小红.jpg', '小红_2.jpg', '小刚.jpg'];
+    const read = await readZipArchive(zipFile(paths.map((path) => jpeg(`${root}/${path}`))));
+    const { groups } = analyzeClassAnswerImport(read.files, students);
+    expect(groups).toHaveLength(3);
+    expect(groups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceKind: 'directory', sourceName: '小明' }),
+      expect.objectContaining({ sourceKind: 'file', sourceName: '小红' }),
+      expect.objectContaining({ sourceKind: 'file', sourceName: '小刚' }),
+    ]));
+    expect(Object.fromEntries(groups.map((group) =>
+      [group.sourceName, group.files.map(({ path }) => path)],
+    ))).toEqual({
+      小明: ['小明/1.jpg', '小明/2.jpg'],
+      小红: expect.arrayContaining(['小红.jpg', '小红_2.jpg']),
+      小刚: ['小刚.jpg'],
+    });
+  });
+
+  it('不同姓名的顶层散图即使只有同一位近形候选人也不合并', async () => {
+    const read = await readZipArchive(zipFile([
+      jpeg('周六作业/小明/1.jpg'), jpeg('周六作业/小红.jpg'), jpeg('周六作业/小刚.jpg'),
+    ]));
+    const { groups } = analyzeClassAnswerImport(read.files, students.slice(0, 1));
+    expect(groups.filter((group) => group.match.kind === 'confirm')).toHaveLength(2);
+    expect(groups).toHaveLength(3);
+  });
+
+  it('有无名册均保留单生目录及其数字页码，已匹配目录优先于文件名', async () => {
+    const read = await readZipArchive(zipFile([jpeg('小明/1.jpg'), jpeg('小明/2.jpg')]));
+    for (const roster of [students, []]) {
+      const { groups } = analyzeClassAnswerImport(read.files, roster);
+      expect(groups).toMatchObject([{ sourceName: '小明', sourceKind: 'directory' }]);
+      expect(groups[0].files).toHaveLength(2);
+    }
+    const named = await readZipArchive(zipFile([jpeg('小明/小红.jpg'), jpeg('小明/小刚.jpg')]));
+    expect(analyzeClassAnswerImport(named.files, students).groups).toMatchObject([
+      { sourceName: '小明', sourceKind: 'directory' },
+    ]);
   });
 
   it('将单层包装目录下的 31 名学生 90 页完整聚合，不丢一页', async () => {

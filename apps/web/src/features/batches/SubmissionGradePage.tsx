@@ -59,6 +59,7 @@ import {
   RecropModeToggle,
   type RecropSaveMode,
 } from './AnswerRegionManagerBar';
+import { SubmissionDuplicatePageNotice } from './BatchDuplicatePagesNotice';
 import { ListSyncError } from '@/components/ListSyncError';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
 import { QuickCommentChips, appendQuickCommentPhrase } from './QuickCommentChips';
@@ -4207,6 +4208,14 @@ export function SubmissionGradePage() {
         <div className="shrink-0 border-b border-[var(--border-default)] px-3 py-2 sm:px-5">
           <ListSyncError query={batchQuery} label="批次信息" slot="batch-sync-error" />
         </div>
+      )}
+
+      {isCurrentSubmission && (
+        <SubmissionDuplicatePageNotice
+          batchId={submission.batchId}
+          currentSubmissionId={submission.id}
+          duplicatePages={batch?.duplicatePages}
+        />
       )}
 
       {batch && submission.answerSheetWarning && !batch.paperId && (

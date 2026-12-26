@@ -87,6 +87,13 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		}
 		return failAndCleanup(err)
 	}
+	rendered, err = w.maybeAutoSortRenderedPages(ctx, claimed, initBatch, procToken, rendered)
+	if err != nil {
+		for _, k := range renderedKeys {
+			_ = deps.Store.Delete(context.Background(), k)
+		}
+		return failAndCleanup(err)
+	}
 
 	docPageIDByPage, err := w.persistSubmissionPages(ctx, claimed.ID, procToken, rendered)
 	if err != nil {

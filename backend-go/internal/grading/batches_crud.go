@@ -292,10 +292,15 @@ func (s *Service) handleGetBatch(w http.ResponseWriter, r *http.Request) error {
 	}
 	subViews := toSubmissionViews(subs)
 	enrichSubmissionViews(r.Context(), s.pool, subViews)
+	hashRows, err := s.q.ListSubmissionAssetHashesByBatchID(r.Context(), b.ID)
+	if err != nil {
+		return err
+	}
 	s.bridge.WriteJSON(w, http.StatusOK, BatchDetailView{
-		BatchView:   toBatchView(b, hideAutoDraft),
-		Paper:       paperSummary,
-		Submissions: subViews,
+		BatchView:      toBatchView(b, hideAutoDraft),
+		Paper:          paperSummary,
+		Submissions:    subViews,
+		DuplicatePages: buildBatchDuplicatePages(hashRows),
 	})
 	return nil
 }

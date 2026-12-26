@@ -15,7 +15,10 @@ function image(path: string): File {
   return file;
 }
 
-function renderBatch() {
+function renderBatch(students = [
+  { id: 's1', username: '小明' },
+  { id: 's2', username: '刘梓涵' },
+]) {
   const batch = {
     id: 'batch-zip',
     title: '周六全班作业',
@@ -36,10 +39,7 @@ function renderBatch() {
     if (path === '/api/classes') return Response.json([{ id: 'class-1', name: '周六班' }]);
     if (path === '/api/batches/batch-zip') return Response.json(batch);
     if (path === '/api/classes/class-1/students') {
-      return Response.json([
-        { id: 's1', username: '小明' },
-        { id: 's2', username: '刘梓涵' },
-      ]);
+      return Response.json(students);
     }
     return Response.json([]);
   }));
@@ -187,10 +187,57 @@ describe('BatchDetailPage ZIP / 文件夹多页导入确认', () => {
     expect(runSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('首次结果未知冻结后，重放被 400 拒收也不能解锁改绑', async () => {
+  it('取消上传后，在途行锁定学生与页序并原样重放，尚未派发的行可以编辑', async () => {
+    const students = ['Alice', 'Bob', 'Carol', 'David'].map((username) => ({ id: username, username }));
+    const createSpy = vi.spyOn(api, 'createSubmission').mockImplementation(
+      (_batchId, _payload, options) => new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new DOMException('已取消', 'AbortError')));
+      }),
+    );
+    renderBatch(students);
+    const folderInput = await screen.findByLabelText('选择全班答卷文件夹');
+    const files = students.flatMap(({ username }) =>
+      [image(`作业/${username}/1.jpg`), image(`作业/${username}/2.jpg`)],
+    );
+    fireEvent.change(folderInput, { target: { files } });
+    fireEvent.click(await screen.findByRole('button', { name: /确认上传并自动批改/ }));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(3));
+    const original = createSpy.mock.calls.map(([, body]) => body);
+    expect(original.map((body) => body.studentId).sort()).toEqual(['Alice', 'Bob', 'Carol']);
+    fireEvent.click(screen.getByRole('button', { name: '取消上传' }));
+    fireEvent.click(await screen.findByRole('button', { name: '重试失败项（4）' }));
+
+    const modal = within(await screen.findByRole('dialog', { name: /确认上传并自动批改/ }));
+    expect(modal.getAllByText('已锁定重试')).toHaveLength(3);
+    expect(modal.getByLabelText('答卷 Alice 绑定学生')).toBeDisabled();
+    expect(modal.getAllByRole('textbox')[0]).toBeDisabled();
+    expect(modal.getByLabelText('第 Alice 卷第 1 页下移')).toBeDisabled();
+    expect(modal.getByLabelText('删除第 Alice 卷第 1 页')).toBeDisabled();
+    expect(modal.getByLabelText('答卷 David 绑定学生')).toBeEnabled();
+    const move = modal.getByLabelText('第 David 卷第 1 页下移');
+    expect(move).toBeEnabled();
+    fireEvent.click(move);
+
+    createSpy.mockResolvedValue({ id: 'replayed', status: 'queued' } as never);
+    fireEvent.click(modal.getByRole('button', { name: /确认上传并自动批改/ }));
+    await screen.findByText(/已上传 4 份答卷/);
+    const replayed = createSpy.mock.calls.slice(3).map(([, body]) => body);
+    expect(replayed).toHaveLength(4);
+    for (const body of original) {
+      expect(body.requestId).toBeTruthy();
+      expect(replayed.find((next) => next.requestId === body.requestId)).toBe(body);
+    }
+    const queued = replayed.find((body) => body.studentId === 'David');
+    expect(queued?.files.map((file) => file.name)).toEqual(['2.jpg', '1.jpg']);
+  });
+
+  it.each([
+    new ApiError(503, '服务暂不可用'),
+    new Error('网络中断'),
+  ])('首次结果未知（%s）冻结后，重放被 400 拒收也不能解锁改绑', async (error) => {
     const createSpy = vi
       .spyOn(api, 'createSubmission')
-      .mockRejectedValueOnce(new ApiError(503, '服务暂不可用'))
+      .mockRejectedValueOnce(error)
       .mockRejectedValueOnce(new ApiError(400, '重放校验失败'))
       .mockResolvedValueOnce({ id: 'sub-replayed', status: 'queued' } as never);
     renderBatch();
@@ -203,7 +250,7 @@ describe('BatchDetailPage ZIP / 文件夹多页导入确认', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: /确认上传并自动批改/ }));
     await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
-    await screen.findByText('服务暂不可用');
+    await screen.findByText(error.message);
 
     fireEvent.click(await screen.findByRole('button', { name: /重试失败项（1）/ }));
     fireEvent.click(await screen.findByRole('button', { name: /确认上传并自动批改/ }));

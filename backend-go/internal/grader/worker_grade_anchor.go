@@ -28,9 +28,18 @@ func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 		leaseDur = SolveLeaseDuration
 	}
 	for attempt := 0; attempt < 4; attempt++ {
-		action, token, liveBatch, err := w.acquireOrWaitSolveLease(ctx, initBatch.ID, sub.ID, leaseDur)
+		action, token, liveBatch, err := w.acquireOrWaitSolveLease(ctx, initBatch.ID, sub.ID, leaseDur, false)
 		if err != nil {
 			return initBatch, err
+		}
+		if action == "yield" {
+			_, _ = w.updateSubmissionState(ctx, sub.ID, procToken, "grading", "正在等待同批页数更完整的答卷优先定锚", nil, sub.PageCount, sub.RenderedPageSetID)
+			action, token, liveBatch, err = w.waitForPrioritizedSolveLease(
+				ctx, initBatch.ID, sub.ID, leaseDur, deps.AnchorYieldTimeout,
+			)
+			if err != nil {
+				return initBatch, err
+			}
 		}
 		if action == "done" {
 			return liveBatch, nil
@@ -81,7 +90,12 @@ func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 	return initBatch, errors.New("批次共享标准定锚尚未就绪，请稍后重试")
 }
 
-func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(ctx context.Context, batchID, subID string, leaseDur time.Duration) (string, string, sqlcgen.Batch, error) {
+func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(
+	ctx context.Context,
+	batchID, subID string,
+	leaseDur time.Duration,
+	allowLowPageAnchor bool,
+) (string, string, sqlcgen.Batch, error) {
 	var action, token string
 	var asGet sqlcgen.Batch
 	err := runTxWithLockRetry(ctx, w.Deps.Pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
@@ -102,6 +116,16 @@ func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(ctx context.Context, bat
 		if IsSolveLeaseActive(ds, time.Now().UTC(), leaseDur) {
 			action, token = "wait", derefStr(ds.SolvingToken)
 			return nil
+		}
+		if !allowLowPageAnchor {
+			shouldDefer, err := shouldDeferAnchorToFullerSubmission(ctx, q, batchID, subID)
+			if err != nil {
+				return err
+			}
+			if shouldDefer {
+				action = "yield"
+				return nil
+			}
 		}
 		token = uuid.NewString()
 		prevTS := ""

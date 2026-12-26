@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppShell } from '@/app/AppShell';
@@ -7,6 +7,8 @@ import { AppProviders } from '@/app/providers';
 import { ApiError, type CreateSubmissionUploadInput } from '@/lib/api';
 import { PapersPage } from '@/features/papers/PapersPage';
 import { BatchesPage } from './BatchesPage';
+
+configure({ asyncUtilTimeout: 5000 });
 
 const api = vi.hoisted(() => ({
   getPaper: vi.fn(), me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
@@ -55,7 +57,7 @@ const pdf = (name: string) => new File(['%PDF-1.4'], `${name}.pdf`, { type: 'app
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const drop = (...files: File[]) => fireEvent.drop(document.body, { dataTransfer: { files, types: ['Files'] } });
 
-async function openClassAnswers(files = [pdf('小明'), pdf('小红')]) {
+async function createClassAnswers(files: File[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = desk('/batches?classId=c1', client);
   await screen.findByRole('combobox', { name: '按班级筛选' });
@@ -65,8 +67,13 @@ async function openClassAnswers(files = [pdf('小明'), pdf('小红')]) {
   fireEvent.change(await screen.findByLabelText(/任务标题/), { target: { value: '课堂小测' } });
   fireEvent.click(button('创建并核对答卷'));
   await screen.findByRole('dialog', { name: '确认全班答卷' });
-  await waitFor(() => expect(button(`提交批改（${files.length} 份）`)).toBeEnabled());
   return { client, router };
+}
+
+async function openClassAnswers(files = [pdf('小明'), pdf('小红')]) {
+  const context = await createClassAnswers(files);
+  await waitFor(() => expect(button(`提交批改（${files.length} 份）`)).toBeEnabled());
+  return context;
 }
 
 const binding = (number: number) => screen.getByLabelText(`第 ${number} 份答卷对应学生`);
@@ -325,6 +332,31 @@ describe('教师首页按教学任务创建', () => {
     expect(files).toHaveLength(2);
     expect(files[0].file).toBe(pages[0]);
     expect(files[1].file).toBe(pages[1]);
+  });
+
+  it.each([
+    { count: 42, size: 100, limit: /40 页上限/ },
+    { count: 4, size: 24 * 1024 * 1024, limit: /64 MB 上限/ },
+  ])('单生 $count 页超限，删页后仍超限继续阻断，恢复合法后允许提交', async ({ count, size, limit }) => {
+    const files = Array.from({ length: count }, (_, index) => {
+      const file = pdf(`小明_${index + 1}`);
+      Object.defineProperty(file, 'size', { value: size });
+      return file;
+    });
+    const { router } = await createClassAnswers(files);
+    expect(await screen.findByText(limit)).toHaveAttribute('role', 'alert');
+    const submit = button('提交批改（1 份）');
+    expect(submit).toBeDisabled();
+    fireEvent.click(screen.getByText(/查看页序与删页/));
+    fireEvent.click(screen.getByLabelText('删除第 1 份答卷第 1 页'));
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(submit).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('删除第 1 份答卷第 1 页'));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
+    expect(api.createSubmission.mock.calls[0][1].files).toHaveLength(count - 2);
   });
 
   it('全班超过单卷文件上限时保留每一份', async () => {

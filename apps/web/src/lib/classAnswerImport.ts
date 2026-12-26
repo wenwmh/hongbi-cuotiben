@@ -3,6 +3,7 @@ import {
   MAX_SUBMISSION_BYTES,
   MAX_SUBMISSION_FILES,
   resolveAllowedMime,
+  stripExtension,
   validateUploadFile,
 } from './files';
 
@@ -138,12 +139,15 @@ function mimeForZipName(name: string): string {
 }
 
 function decodeZipName(bytes: Uint8Array, utf8Flag: boolean): string {
-  if (utf8Flag) return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  try {
-    return new TextDecoder('gb18030', { fatal: true }).decode(bytes);
-  } catch {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  const encodings = utf8Flag ? ['utf-8'] : ['gb18030', 'utf-8'];
+  for (const encoding of encodings) {
+    try {
+      return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    } catch {
+      // 继续尝试下一种编码，最后仅替换无法解码的字节。
+    }
   }
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
 }
 
 let crcTable: Uint32Array | null = null;
@@ -485,6 +489,18 @@ export async function readClassAnswerDataTransfer(
   return expandSourceFiles(rawFiles, options);
 }
 
+/** 识别类似微信/相册导出的纯随机哈希文件名（如 6BCC3B8D...），合并为整卷时改用更易读的默认名称 */
+function looksLikeHashName(stem: string): boolean {
+  return /^[0-9a-f]{16,}$/i.test(stem.replace(/[-_]/g, '')) || /^img[_-]?\d{6,}$/i.test(stem);
+}
+
+export function defaultMergedLabel(files: File[]): string {
+  const firstStem = stripExtension(files[0].name);
+  if (files.length === 1) return firstStem;
+  if (looksLikeHashName(firstStem)) return `整卷答卷（${files.length}个文件）`;
+  return `${firstStem}（共${files.length}个文件）`;
+}
+
 function displayStem(value: string): string {
   const dot = value.lastIndexOf('.');
   return (dot > 0 ? value.slice(0, dot) : value).trim();
@@ -574,37 +590,42 @@ export function matchRosterStudent<T extends { id: string; username: string }>(
   return { kind: 'none' };
 }
 
-function normalizeRelativePaths(files: readonly ImportedAnswerFile[]): ImportedAnswerFile[] {
-  const segmented = files.map((entry) => ({
-    entry,
-    parts: splitImportPath(entry.path || entry.file.name),
-  }));
-  let common = true;
-  while (
-    segmented.every(({ parts }) => parts.length >= 3) &&
-    segmented.every(({ parts }) => parts[0].toLowerCase() === segmented[0].parts[0].toLowerCase())
-  ) {
-    for (const item of segmented) item.parts.shift();
-    common = true;
+function isFlatWrapper(
+  directory: string,
+  files: readonly ImportedAnswerFile[],
+  students: readonly { id: string; username: string }[],
+): boolean {
+  if (matchRosterStudent(directory, students).kind !== 'none') return false;
+
+  // 无名册或名册不全时，识别显式作业包装及不同姓名，保留单生目录中的数字页码。
+  if (/(?:作业|答卷|收卷|homework)$/i.test(directory)) return true;
+  const names = new Set<string>();
+  for (const { file } of files) {
+    if (students.length && matchRosterStudent(file.name, students).kind !== 'none') return true;
+    const name = cleanRosterToken(file.name);
+    if (/^\p{L}+$/u.test(name)) names.add(name);
+    if (names.size > 1) return true;
   }
-  if (!common) return files.map((entry) => ({ ...entry }));
-  return segmented.map(({ entry, parts }) => ({
-    file: entry.file,
-    path: parts.join('/'),
-  }));
+  return false;
 }
 
-function groupByDirectory(files: readonly ImportedAnswerFile[]): Map<string, ImportedAnswerFile[]> {
-  const grouped = new Map<string, ImportedAnswerFile[]>();
-  for (const entry of files) {
-    const parts = splitImportPath(entry.path);
-    const directory = parts.length >= 2 ? parts[parts.length - 2] : '';
-    const key = directory || `__single__:${entry.path}`;
-    const list = grouped.get(key) ?? [];
-    list.push(entry);
-    grouped.set(key, list);
+function normalizeRelativePaths(
+  files: readonly ImportedAnswerFile[],
+  students: readonly { id: string; username: string }[],
+): ImportedAnswerFile[] {
+  const paths = files.map(({ path, file }) => splitImportPath(path || file.name));
+  let depth = 0;
+  while (paths[0]?.[depth]) {
+    const directory = paths[0][depth];
+    const shared = paths.every((parts) =>
+      parts.length >= depth + 2 && parts[depth].toLowerCase() === directory.toLowerCase(),
+    );
+    if (!shared) break;
+    const hasSubdirectory = paths.some((parts) => parts.length >= depth + 3);
+    if (!hasSubdirectory && !isFlatWrapper(directory, files, students)) break;
+    depth++;
   }
-  return grouped;
+  return files.map(({ file }, index) => ({ file, path: paths[index].slice(depth).join('/') }));
 }
 
 function groupFlatFiles<T extends { id: string; username: string }>(
@@ -621,19 +642,14 @@ function groupFlatFiles<T extends { id: string; username: string }>(
     if (match.kind === 'unique') {
       key = `student:${match.student.id}`;
     } else if (match.kind === 'confirm' && match.candidates.length) {
-      key = `confirm:${match.candidates.map((candidate) => candidate.id).sort().join(',')}`;
+      key = `confirm:${cleanRosterToken(entry.file.name)}`;
     }
     const existing = grouped.get(key);
     if (existing) {
       existing.files.push(entry);
     } else {
       grouped.set(key, {
-        sourceName:
-          match.kind === 'unique'
-            ? match.student.username
-            : match.kind === 'confirm'
-              ? displayStem(entry.file.name)
-              : displayStem(entry.file.name),
+        sourceName: match.kind === 'unique' ? match.student.username : displayStem(entry.file.name),
         files: [entry],
         match,
       });
@@ -677,33 +693,28 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
     };
   }
 
-  const normalized = normalizeRelativePaths(supported);
-  const hasDirectories = normalized.some((entry) => splitImportPath(entry.path).length > 1);
-  const rawGroups: Array<{
-    sourceName: string;
-    sourceKind: 'directory' | 'file';
-    files: ImportedAnswerFile[];
-    match: RosterMatch<T>;
-  }> = [];
-
-  if (hasDirectories) {
-    for (const [key, files] of groupByDirectory(normalized)) {
-      const isDirectory = !key.startsWith('__single__:');
-      const sourceName = isDirectory ? key : displayStem(files[0].file.name);
-      rawGroups.push({
-        sourceName,
-        sourceKind: isDirectory ? 'directory' : 'file',
-        files,
-        match: isDirectory
-          ? matchRosterStudent(sourceName, students)
-          : matchRosterStudent(files[0].file.name, students),
-      });
+  const directories = new Map<string, ImportedAnswerFile[]>();
+  const flatFiles: ImportedAnswerFile[] = [];
+  for (const entry of normalizeRelativePaths(supported, students)) {
+    const directory = splitImportPath(entry.path).at(-2);
+    if (!directory) {
+      flatFiles.push(entry);
+      continue;
     }
-  } else {
-    for (const group of groupFlatFiles(normalized, students)) {
-      rawGroups.push({ ...group, sourceKind: 'file' });
-    }
+    const pages = directories.get(directory) ?? [];
+    pages.push(entry);
+    directories.set(directory, pages);
   }
+
+  const rawGroups = [
+    ...Array.from(directories, ([sourceName, files]) => ({
+      sourceName,
+      sourceKind: 'directory' as const,
+      files,
+      match: matchRosterStudent(sourceName, students),
+    })),
+    ...groupFlatFiles(flatFiles, students).map((group) => ({ ...group, sourceKind: 'file' as const })),
+  ];
 
   const groups: ClassAnswerImportGroup<T>[] = rawGroups.map((group) => {
       const files = [...group.files].sort((left, right) =>
@@ -738,7 +749,7 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
         blockedReasons,
       };
     });
-  if (hasDirectories) {
+  if (directories.size) {
     groups.sort((left, right) => collator.compare(left.sourceName, right.sourceName));
   }
 
