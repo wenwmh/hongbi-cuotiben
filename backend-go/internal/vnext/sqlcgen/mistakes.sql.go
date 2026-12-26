@@ -60,6 +60,40 @@ func (q *Queries) EnsureMistake(ctx context.Context, arg EnsureMistakeParams) er
 	return err
 }
 
+const getMistakeByKey = `-- name: GetMistakeByKey :one
+SELECT tenant_id, mistake_id, authorization_scope_id, student_id, term_id, learning_item_id, created_at FROM student_mistakes
+WHERE tenant_id=$1 AND authorization_scope_id=$2 AND student_id=$3 AND term_id=$4 AND learning_item_id=$5
+`
+
+type GetMistakeByKeyParams struct {
+	TenantID             string
+	AuthorizationScopeID string
+	StudentID            string
+	TermID               string
+	LearningItemID       string
+}
+
+func (q *Queries) GetMistakeByKey(ctx context.Context, arg GetMistakeByKeyParams) (StudentMistake, error) {
+	row := q.db.QueryRow(ctx, getMistakeByKey,
+		arg.TenantID,
+		arg.AuthorizationScopeID,
+		arg.StudentID,
+		arg.TermID,
+		arg.LearningItemID,
+	)
+	var i StudentMistake
+	err := row.Scan(
+		&i.TenantID,
+		&i.MistakeID,
+		&i.AuthorizationScopeID,
+		&i.StudentID,
+		&i.TermID,
+		&i.LearningItemID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const latestDrill = `-- name: LatestDrill :one
 SELECT drill_attempt, mastered FROM drill_attempts
 WHERE tenant_id=$1 AND origin_mistake_id=$2 ORDER BY drill_attempt DESC LIMIT 1

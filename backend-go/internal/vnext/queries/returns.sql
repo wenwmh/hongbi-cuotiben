@@ -11,7 +11,7 @@ AND r.student_id=p.student_id AND r.attempt_id=p.current_attempt_id AND r.return
 AND (p.current_return_no IS NULL OR p.current_return_no < $4);
 
 -- name: WithdrawReturn :execrows
-UPDATE participant_returns SET withdrawn_at=now()
+UPDATE participant_returns SET withdrawn_at=GREATEST(clock_timestamp(), returned_at)
 WHERE tenant_id=$1 AND assessment_id=$2 AND participant_id=$3 AND return_no=$4 AND withdrawn_at IS NULL;
 
 -- name: GetAuthorizedReturn :one

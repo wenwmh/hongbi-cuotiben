@@ -206,7 +206,10 @@ CREATE TABLE evidence_units (
     page_id text NOT NULL,
     region_id text NOT NULL,
     segment_no smallint NOT NULL CHECK (segment_no >= 0),
-    bounds integer[] NOT NULL CHECK (array_length(bounds, 1) = 4 AND cardinality(bounds) = 4),
+    bounds integer[] NOT NULL CHECK (
+        array_ndims(bounds) = 1 AND array_lower(bounds, 1) = 1 AND cardinality(bounds) = 4
+        AND array_position(bounds, NULL) IS NULL AND bounds[1] < bounds[3] AND bounds[2] < bounds[4]
+    ),
     PRIMARY KEY (tenant_id, revision_id, evidence_unit_id),
     UNIQUE (tenant_id, revision_id, page_id, bounds),
     UNIQUE (tenant_id, revision_id, page_id, region_id, segment_no),
@@ -329,7 +332,7 @@ BEGIN
         WHERE (o.option_media_mode = 'per_option_figures') <>
               EXISTS (SELECT FROM panels p WHERE p.owner_key = o.owner_key AND p.scope = 'option')
            OR (o.option_media_mode = 'shared_stem_diagram' AND NOT EXISTS
-              (SELECT FROM panels p WHERE p.owner_key = o.owner_key AND p.scope <> 'option'))
+              (SELECT FROM panels p WHERE p.owner_key IN ('', o.owner_key) AND p.scope <> 'option'))
            OR EXISTS (
               SELECT FROM question_options q WHERE q.tenant_id = NEW.tenant_id AND q.revision_id = NEW.revision_id
               AND q.owner_key = o.owner_key AND btrim(q.content_latex) = '' AND NOT EXISTS
@@ -449,7 +452,7 @@ CREATE INDEX assessments_paper ON assessments (tenant_id, paper_revision_id);
 CREATE INDEX assessments_term ON assessments (tenant_id, term_id);
 CREATE INDEX assessments_class ON assessments (tenant_id, class_id);
 CREATE TRIGGER stable_assessment BEFORE UPDATE OF tenant_id, assessment_id, authorization_scope_id,
-    scope_kind, class_id, term_id, category, binding_mode, paper_revision_id, scoring_mode ON assessments
+    scope_kind, class_id, term_id, category, delivery_mode, binding_mode, paper_revision_id, scoring_mode ON assessments
     FOR EACH ROW WHEN (OLD.collection_state <> 'draft') EXECUTE FUNCTION reject_history_change();
 
 CREATE TABLE report_snapshots (
@@ -920,7 +923,7 @@ CREATE TRIGGER reverse_withdrawal AFTER UPDATE OF withdrawn_at ON participant_re
 CREATE FUNCTION replace_return() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.current_return_no IS NOT NULL AND (
-        NEW.current_return_no <= OLD.current_return_no OR NOT EXISTS (
+        NEW.retired_at IS NOT NULL OR NEW.current_return_no <= OLD.current_return_no OR NOT EXISTS (
             SELECT FROM participant_returns r WHERE r.tenant_id = NEW.tenant_id
               AND r.assessment_id = NEW.assessment_id AND r.participant_id = NEW.participant_id
               AND r.return_no = NEW.current_return_no AND r.withdrawn_at IS NULL
@@ -929,13 +932,21 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'invalid return pointer' USING ERRCODE = '23514';
     END IF;
-    UPDATE participant_returns SET withdrawn_at = clock_timestamp()
+    UPDATE participant_returns SET withdrawn_at = GREATEST(clock_timestamp(), returned_at)
     WHERE tenant_id = OLD.tenant_id AND assessment_id = OLD.assessment_id
       AND participant_id = OLD.participant_id AND return_no = OLD.current_return_no AND withdrawn_at IS NULL;
     RETURN NEW;
 END $$;
-CREATE TRIGGER replace_participant_return BEFORE UPDATE OF current_return_no ON assessment_participants
-    FOR EACH ROW WHEN (OLD.current_return_no IS DISTINCT FROM NEW.current_return_no)
+-- An unchanged return number cannot follow a reassignment, retirement or new attempt.
+CREATE TRIGGER replace_participant_return BEFORE UPDATE OF student_id, retired_at, current_attempt_id, current_return_no
+    ON assessment_participants FOR EACH ROW WHEN (
+        OLD.current_return_no IS DISTINCT FROM NEW.current_return_no
+        OR (OLD.current_return_no IS NOT NULL AND (
+            OLD.student_id IS DISTINCT FROM NEW.student_id
+            OR OLD.retired_at IS DISTINCT FROM NEW.retired_at
+            OR OLD.current_attempt_id IS DISTINCT FROM NEW.current_attempt_id
+        ))
+    )
     EXECUTE FUNCTION replace_return();
 
 CREATE TABLE drill_attempts (

@@ -3,6 +3,10 @@ INSERT INTO student_mistakes (tenant_id,mistake_id,authorization_scope_id,studen
 VALUES ($1,$2,$3,$4,$5,$6)
 ON CONFLICT (tenant_id,authorization_scope_id,student_id,term_id,learning_item_id) DO NOTHING;
 
+-- name: GetMistakeByKey :one
+SELECT * FROM student_mistakes
+WHERE tenant_id=$1 AND authorization_scope_id=$2 AND student_id=$3 AND term_id=$4 AND learning_item_id=$5;
+
 -- name: LockMistakes :many
 SELECT * FROM student_mistakes WHERE tenant_id=$1 AND mistake_id=ANY(sqlc.arg(ids)::text[])
 ORDER BY mistake_id FOR UPDATE;

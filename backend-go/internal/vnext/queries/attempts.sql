@@ -14,7 +14,8 @@ INSERT INTO submissions (tenant_id,assessment_id,participant_id,attempt_id,attem
 VALUES ($1,$2,$3,$4,$5,$6);
 
 -- name: SetCurrentAttempt :execrows
-UPDATE assessment_participants SET current_attempt_id=$4
+UPDATE assessment_participants SET current_attempt_id=$4,
+    current_return_no=CASE WHEN current_attempt_id IS NOT DISTINCT FROM $4 THEN current_return_no ELSE NULL END
 WHERE tenant_id=$1 AND assessment_id=$2 AND participant_id=$3 AND retired_at IS NULL
 AND current_attempt_id IS NOT DISTINCT FROM sqlc.narg(previous_attempt_id)::text;
 

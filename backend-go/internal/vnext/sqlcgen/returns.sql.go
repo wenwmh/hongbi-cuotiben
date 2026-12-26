@@ -101,7 +101,7 @@ func (q *Queries) RecordReturn(ctx context.Context, arg RecordReturnParams) erro
 }
 
 const withdrawReturn = `-- name: WithdrawReturn :execrows
-UPDATE participant_returns SET withdrawn_at=now()
+UPDATE participant_returns SET withdrawn_at=GREATEST(clock_timestamp(), returned_at)
 WHERE tenant_id=$1 AND assessment_id=$2 AND participant_id=$3 AND return_no=$4 AND withdrawn_at IS NULL
 `
 

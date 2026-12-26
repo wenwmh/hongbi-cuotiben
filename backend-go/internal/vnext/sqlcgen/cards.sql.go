@@ -150,3 +150,23 @@ func (q *Queries) SupersedeCards(ctx context.Context, arg SupersedeCardsParams) 
 	}
 	return result.RowsAffected(), nil
 }
+
+const supersedeFigureCards = `-- name: SupersedeFigureCards :execrows
+UPDATE decision_cards SET state='superseded'
+WHERE tenant_id=$1 AND domain='extract_figure' AND revision_id=$2 AND run_id=$3
+AND state IN ('pending','deferred')
+`
+
+type SupersedeFigureCardsParams struct {
+	TenantID   string
+	RevisionID *string
+	RunID      string
+}
+
+func (q *Queries) SupersedeFigureCards(ctx context.Context, arg SupersedeFigureCardsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeFigureCards, arg.TenantID, arg.RevisionID, arg.RunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

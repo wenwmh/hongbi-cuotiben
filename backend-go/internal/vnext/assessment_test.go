@@ -27,6 +27,12 @@ func freeAssessment(t *testing.T, d database) {
     `)
 }
 
+func TestPublishedDeliveryModeIsFrozen(t *testing.T) {
+	d := setup(t)
+	freeAssessment(t, d)
+	d.rejects(t, "23514", "UPDATE assessments SET delivery_mode='online_submit' WHERE assessment_id='a'")
+}
+
 func TestAnonymousPages(t *testing.T) {
 	d := setup(t)
 	freeAssessment(t, d)
@@ -204,6 +210,26 @@ func TestReturnedMistakeLedger(t *testing.T) {
 	d.exec(t, "UPDATE memberships SET valid_until=clock_timestamp()")
 	if _, err = d.q.GetAuthorizedReturn(ctx, auth); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("revocation failed: %v", err)
+	}
+}
+
+func TestGetMistakeByKeyAfterConflict(t *testing.T) {
+	d := setup(t)
+	ctx := t.Context()
+	for _, id := range []string{"first", "retry"} {
+		must(t, d.q.EnsureMistake(ctx, sqlcgen.EnsureMistakeParams{TenantID: "t", MistakeID: id,
+			AuthorizationScopeID: "c", StudentID: "s", TermID: "term", LearningItemID: "free:item"}))
+	}
+	key := sqlcgen.GetMistakeByKeyParams{TenantID: "t", AuthorizationScopeID: "c", StudentID: "s",
+		TermID: "term", LearningItemID: "free:item"}
+	existing, err := d.q.GetMistakeByKey(ctx, key)
+	must(t, err)
+	if existing.MistakeID != "first" {
+		t.Fatalf("unexpected mistake ID %q", existing.MistakeID)
+	}
+	key.AuthorizationScopeID = "offline"
+	if _, err = d.q.GetMistakeByKey(ctx, key); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("lookup crossed authorization scopes: %v", err)
 	}
 }
 

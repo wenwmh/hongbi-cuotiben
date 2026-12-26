@@ -79,6 +79,17 @@ func TestFigureOwnership(t *testing.T) {
 	d.rejects(t, "23514", "UPDATE question_figures SET panel_index=9")
 }
 
+func TestEvidenceBounds(t *testing.T) {
+	d := setup(t)
+	question(t, d, "text_only")
+	d.exec(t, `INSERT INTO document_pages(tenant_id,page_id,file_id,file_page,original_sha256,page_sha256,
+        algorithm_version,width_px,height_px,logical_order)
+        VALUES ('t','p','file',1,sha256('file'),sha256('page'),'v1',800,600,1)`)
+	for _, bounds := range []string{"{0,NULL,4,5}", "{3,0,3,4}", "{0,3,4,2}", "[0:3]={0,1,2,3}", "{{0},{1},{2},{3}}"} {
+		d.rejects(t, "23514", `INSERT INTO evidence_units VALUES ('t','r','e','p','region',0,$1::text::integer[])`, bounds)
+	}
+}
+
 func TestMultiPagePanels(t *testing.T) {
 	d := setup(t)
 	question(t, d, "shared_stem_diagram")
@@ -88,7 +99,8 @@ func TestMultiPagePanels(t *testing.T) {
         SELECT 't','p'||i,'pdf',i,sha256('pdf'),sha256(i::text::bytea),'v1',800,600,i FROM generate_series(1,2) i;
         INSERT INTO evidence_units SELECT 't','r','e'||i,CASE WHEN i=1 THEN 'p1' ELSE 'p2' END,
             'region'||i,0,ARRAY[i,0,i+1,5] FROM generate_series(1,4) i;
-        INSERT INTO question_parts(tenant_id,revision_id,part_id,position,stem_latex) VALUES ('t','r','part',1,'part');
+        INSERT INTO question_parts(tenant_id,revision_id,part_id,position,stem_latex,option_media_mode)
+        VALUES ('t','r','part',1,'part','shared_stem_diagram');
         INSERT INTO question_figures(tenant_id,revision_id,figure_id,scope,panel_index,panel_label,
             figure_kind,carrier,svg_content,evidence_unit_id)
         SELECT 't','r','f'||i,'stem',i,label,'geometry','svg','<svg/>','e'||i
@@ -162,4 +174,54 @@ func TestPaperSlotsAndFrozenQuestion(t *testing.T) {
 	d.rejects(t, "23503", "DELETE FROM academic_terms")
 	d.rejects(t, "23503", "DELETE FROM users WHERE user_id='owner'")
 	d.count(t, "SELECT count(*) FROM paper_items", 3)
+}
+
+func TestSupersedeFigureCards(t *testing.T) {
+	d := setup(t)
+	question(t, d, "text_only")
+	ctx := t.Context()
+	d.exec(t, `
+        INSERT INTO document_pages(tenant_id,page_id,file_id,file_page,original_sha256,page_sha256,
+            algorithm_version,width_px,height_px,logical_order)
+        VALUES ('t','p','file',1,sha256('file'),sha256('page'),'v1',800,600,1);
+        INSERT INTO evidence_units VALUES ('t','r','e','p','region',0,ARRAY[0,0,100,100]);
+        INSERT INTO question_figures(tenant_id,revision_id,figure_id,scope,figure_kind,carrier,evidence_unit_id)
+        VALUES ('t','r','f','stem','geometry','pending','e');
+    `)
+	revision, figure := "r", "f"
+	card := sqlcgen.CreateCardParams{TenantID: "t", CardID: "original", Domain: "extract_figure",
+		RevisionID: &revision, FigureID: &figure, RunID: "run1", ExpectedVersion: 1, DedupKey: "redraw"}
+	must(t, d.q.CreateCard(ctx, card))
+	request, teacher, choice := "defer-request", "owner", "defer"
+	n, err := d.q.ResolveCard(ctx, sqlcgen.ResolveCardParams{TenantID: "t", CardID: "original",
+		RunID: "run1", ExpectedVersion: 1, RequestID: &request, DecidedBy: &teacher, Choice: &choice})
+	must(t, err)
+	if n != 1 {
+		t.Fatal("figure card was not deferred")
+	}
+	card.CardID, card.RunID = "replacement", "run2"
+	requireCode(t, d.q.CreateCard(ctx, card), "23505")
+
+	otherRevision := "other"
+	for _, tc := range []struct {
+		revision *string
+		run      string
+		want     int64
+	}{
+		{&otherRevision, "run1", 0},
+		{&revision, "other", 0},
+		{&revision, "run1", 1},
+		{&revision, "run1", 0},
+	} {
+		n, err := d.q.SupersedeFigureCards(ctx, sqlcgen.SupersedeFigureCardsParams{
+			TenantID: "t", RevisionID: tc.revision, RunID: tc.run})
+		must(t, err)
+		if n != tc.want {
+			t.Fatalf("superseded %d cards, want %d", n, tc.want)
+		}
+	}
+	must(t, d.q.CreateCard(ctx, card))
+	d.count(t, `SELECT count(*) FROM decision_cards WHERE card_id='original' AND state='superseded'
+        AND option_key='defer' AND request_id='defer-request' AND decided_by='owner'`, 1)
+	d.count(t, "SELECT count(*) FROM decision_cards WHERE dedup_key='redraw' AND state='pending'", 1)
 }

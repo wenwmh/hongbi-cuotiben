@@ -20,3 +20,8 @@ AND (c.domain <> 'review_result' OR EXISTS (
 -- name: SupersedeCards :execrows
 UPDATE decision_cards SET state='superseded'
 WHERE tenant_id=$1 AND assessment_id=$2 AND run_id=$3 AND state IN ('pending','deferred');
+
+-- name: SupersedeFigureCards :execrows
+UPDATE decision_cards SET state='superseded'
+WHERE tenant_id=$1 AND domain='extract_figure' AND revision_id=$2 AND run_id=$3
+AND state IN ('pending','deferred');

@@ -195,7 +195,8 @@ func (q *Queries) LockParticipants(ctx context.Context, arg LockParticipantsPara
 }
 
 const setCurrentAttempt = `-- name: SetCurrentAttempt :execrows
-UPDATE assessment_participants SET current_attempt_id=$4
+UPDATE assessment_participants SET current_attempt_id=$4,
+    current_return_no=CASE WHEN current_attempt_id IS NOT DISTINCT FROM $4 THEN current_return_no ELSE NULL END
 WHERE tenant_id=$1 AND assessment_id=$2 AND participant_id=$3 AND retired_at IS NULL
 AND current_attempt_id IS NOT DISTINCT FROM $5::text
 `
