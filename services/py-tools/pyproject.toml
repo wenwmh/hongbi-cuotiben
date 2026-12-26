@@ -13,6 +13,9 @@ dependencies = [
     "pillow-heif>=1.1,<2",
     "opencv-python-headless>=4.10,<5",
     "numpy>=1.26,<3",
+    "resvg-py>=0.6,<1",
+    "typst>=0.15,<1",
+    "fonttools>=4.58,<5",
 ]
 
 [dependency-groups]

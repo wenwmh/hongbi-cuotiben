@@ -21,7 +21,7 @@ from app import app
 api = app.openapi()
 schemas = api['components']['schemas']
 models = {'AnswerSliceRegion': 'AnswerSliceRegion'}
-for path in ('/v2/image/crop-slice','/v2/pdf/info-file','/v2/pdf/render-to-dir'):
+for path in ('/v2/image/crop-slice','/v2/pdf/info-file','/v2/pdf/render-to-dir','/v2/diagram/render-code','/v2/pdf/render-svg'):
     body = api['paths'][path]['post']['requestBody']['content']['application/json']['schema']
     models[path] = body['$ref'].split('/')[-1]
 out = {}
@@ -65,6 +65,20 @@ print(json.dumps(out))
 			"regions": fields{"maxItems": MaxSliceRegions}, "max_regions": fields{"minimum": 1, "maximum": MaxSliceRegions, "default": DefaultSliceRegions},
 			"scale":    fields{"minimum": MinZoom, "maximum": MaxZoom, "default": DefaultZoom},
 			"svg_text": fields{"maxLength": 512000}, "quality": fields{"minimum": 40, "maximum": 100}, "output_format": fields{"enum": outputFormats},
+		}},
+		{"/v2/diagram/render-code", DiagramRenderCodeRequest{}, fields{
+			"code":            fields{"minLength": 1, "maxLength": MaxDiagramCodeBytes},
+			"render_png":      fields{"default": true},
+			"zoom":            fields{"minimum": MinDiagramZoom, "maximum": MaxDiagramZoom, "default": DefaultDiagramZoom},
+			"output_rel_key":  key,
+			"expected_labels": fields{"maxItems": MaxDiagramLabels},
+			"expected_panels": fields{"maxItems": MaxDiagramPanels},
+			"timeout_sec":     fields{"minimum": MinDiagramTimeoutSec, "maximum": MaxDiagramTimeoutSec, "default": DefaultDiagramTimeout},
+		}},
+		{"/v2/pdf/render-svg", PDFRenderSVGRequest{}, fields{
+			"svg":            fields{"minLength": 1, "maxLength": MaxDiagramSVGBytes},
+			"title":          fields{"maxLength": MaxDiagramPDFTitleLen, "default": ""},
+			"output_rel_key": key,
 		}},
 	}
 	for _, tc := range cases {

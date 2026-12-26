@@ -35,6 +35,8 @@ services:
       HONGBI_PY_UDS: ${PY_TOOLS_UDS:-/run/py-tools/py.sock}
       HONGBI_PY_UDS_MODE: ${HONGBI_PY_UDS_MODE:-0660}
       PY_TOOLS_UDS: ${PY_TOOLS_UDS:-/run/py-tools/py.sock}
+      HONGBI_FONTS_DIR: /app/fonts
+      RAYON_NUM_THREADS: '2'
     volumes:
       - assets_data:/app/data:ro
       - py_tools_work:/var/lib/hongbi-work

@@ -35,6 +35,7 @@ import numpy as np
 import pymupdf as pdf
 
 from compute_fs import create_compute_fs_router
+from diagram_sandbox.routes import create_diagram_sandbox_router
 from diagram import (
     DegenerateGeometryError,
     DiagramSpecError,
@@ -3581,11 +3582,5 @@ def split_option_strip(body: SplitOptionStripInput):
         raise HTTPException(422, 'cannot split option strip') from e
 
 
-app.include_router(
-    create_compute_fs_router(
-        pdf_lock=pdf_lock,
-        open_document_path=open_document_path,
-        clean_illustration_crop=_clean_illustration_crop,
-        run_pdf_thread=_run_pdf_thread,
-    )
-)
+app.include_router(create_compute_fs_router(pdf_lock=pdf_lock, open_document_path=open_document_path, clean_illustration_crop=_clean_illustration_crop, run_pdf_thread=_run_pdf_thread))
+app.include_router(create_diagram_sandbox_router())
