@@ -218,6 +218,7 @@ export const routes = [
     errorElement: <RouteErrorFallback />,
     children: [
       { path: '/', element: <RoleHomeRedirect /> },
+      { path: '/vnext/assessments/:assessmentId', lazy: () => import('@/vnext/pages/VNextAssessmentWorkspace') },
       {
         element: <AppShell />,
         errorElement: <RouteErrorFallback />,
