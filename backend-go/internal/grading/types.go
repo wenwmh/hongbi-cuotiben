@@ -67,10 +67,11 @@ func errRequestTimeout(msg string) error {
 
 // SourceAsset mirrors @hongbi/schema sourceAsset.
 type SourceAsset struct {
-	Key   string `json:"key"`
-	Mime  string `json:"mime"`
-	Name  string `json:"name"`
-	Bytes int64  `json:"bytes"`
+	Key            string `json:"key"`
+	Mime           string `json:"mime"`
+	Name           string `json:"name"`
+	Bytes          int64  `json:"bytes"`
+	OrderConfirmed bool   `json:"orderConfirmed,omitempty"`
 }
 
 // RubricItem mirrors @hongbi/schema rubricItem.
@@ -257,8 +258,28 @@ type BatchPaperSummary struct {
 // BatchDetailView is returned by GET /api/batches/:id.
 type BatchDetailView struct {
 	BatchView
-	Paper       *BatchPaperSummary `json:"paper"`
-	Submissions []SubmissionView   `json:"submissions"`
+	Paper          *BatchPaperSummary      `json:"paper"`
+	Submissions    []SubmissionView        `json:"submissions"`
+	DuplicatePages BatchDuplicatePagesView `json:"duplicatePages"`
+}
+
+type DuplicatePageEntryView struct {
+	SubmissionID string `json:"submissionId"`
+	StudentID    string `json:"studentId"`
+	StudentName  string `json:"studentName"`
+	Label        string `json:"label"`
+	PageIndex    int    `json:"pageIndex"`
+	SHA256Prefix string `json:"sha256Prefix"`
+}
+
+type DuplicatePageGroupView struct {
+	ID      string                   `json:"id"`
+	Kind    string                   `json:"kind"`
+	Entries []DuplicatePageEntryView `json:"entries"`
+}
+
+type BatchDuplicatePagesView struct {
+	Groups []DuplicatePageGroupView `json:"groups"`
 }
 
 // SubmissionView mirrors @hongbi/schema submission.

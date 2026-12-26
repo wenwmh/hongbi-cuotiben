@@ -45,6 +45,16 @@ func (q *Queries) ClearSubmissionExports(ctx context.Context, arg ClearSubmissio
 	return err
 }
 
+const deleteSubmissionAssetHashesBySubmissionID = `-- name: DeleteSubmissionAssetHashesBySubmissionID :exec
+DELETE FROM submission_asset_hashes
+WHERE submission_id = $1
+`
+
+func (q *Queries) DeleteSubmissionAssetHashesBySubmissionID(ctx context.Context, submissionID string) error {
+	_, err := q.db.Exec(ctx, deleteSubmissionAssetHashesBySubmissionID, submissionID)
+	return err
+}
+
 const deleteSubmissionByID = `-- name: DeleteSubmissionByID :exec
 DELETE FROM submissions
 WHERE id = $1
@@ -469,6 +479,40 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 	return i, err
 }
 
+const insertSubmissionAssetHash = `-- name: InsertSubmissionAssetHash :exec
+INSERT INTO submission_asset_hashes (
+  batch_id, submission_id, page_index, sha256, asset_key, created_at
+) VALUES (
+  $1, $2, $3, $4, $5, $6
+)
+ON CONFLICT (submission_id, page_index) DO UPDATE SET
+  batch_id = EXCLUDED.batch_id,
+  sha256 = EXCLUDED.sha256,
+  asset_key = EXCLUDED.asset_key,
+  created_at = EXCLUDED.created_at
+`
+
+type InsertSubmissionAssetHashParams struct {
+	BatchID      string
+	SubmissionID string
+	PageIndex    int32
+	Sha256       string
+	AssetKey     string
+	CreatedAt    time.Time
+}
+
+func (q *Queries) InsertSubmissionAssetHash(ctx context.Context, arg InsertSubmissionAssetHashParams) error {
+	_, err := q.db.Exec(ctx, insertSubmissionAssetHash,
+		arg.BatchID,
+		arg.SubmissionID,
+		arg.PageIndex,
+		arg.Sha256,
+		arg.AssetKey,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const listActiveSharedProviders = `-- name: ListActiveSharedProviders :many
 SELECT p.id, p.owner_id, p.embedding_model, p.created_at, u.role AS owner_role
 FROM providers p
@@ -666,6 +710,60 @@ func (q *Queries) ListAssignmentsByBatchID(ctx context.Context, batchID string) 
 			&i.UpdatedAt,
 			&i.QuestionSnapshot,
 			&i.QuestionSnapshotFigureKeys,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubmissionAssetHashesByBatchID = `-- name: ListSubmissionAssetHashesByBatchID :many
+SELECT
+  h.submission_id,
+  h.page_index,
+  h.sha256,
+  h.asset_key,
+  s.student_id,
+  s.label,
+  COALESCE(NULLIF(BTRIM(s.label), ''), NULLIF(BTRIM(u.username), ''), '')::text AS student_name
+FROM submission_asset_hashes h
+JOIN submissions s ON s.id = h.submission_id
+LEFT JOIN users u ON u.id = s.student_id
+WHERE h.batch_id = $1 AND s.student_id IS NOT NULL
+ORDER BY h.sha256 ASC, h.submission_id ASC, h.page_index ASC
+`
+
+type ListSubmissionAssetHashesByBatchIDRow struct {
+	SubmissionID string
+	PageIndex    int32
+	Sha256       string
+	AssetKey     string
+	StudentID    *string
+	Label        string
+	StudentName  string
+}
+
+func (q *Queries) ListSubmissionAssetHashesByBatchID(ctx context.Context, batchID string) ([]ListSubmissionAssetHashesByBatchIDRow, error) {
+	rows, err := q.db.Query(ctx, listSubmissionAssetHashesByBatchID, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSubmissionAssetHashesByBatchIDRow{}
+	for rows.Next() {
+		var i ListSubmissionAssetHashesByBatchIDRow
+		if err := rows.Scan(
+			&i.SubmissionID,
+			&i.PageIndex,
+			&i.Sha256,
+			&i.AssetKey,
+			&i.StudentID,
+			&i.Label,
+			&i.StudentName,
 		); err != nil {
 			return nil, err
 		}

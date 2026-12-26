@@ -335,6 +335,15 @@ type Submission struct {
 	UpdatedAt          time.Time
 }
 
+type SubmissionAssetHash struct {
+	BatchID      string
+	SubmissionID string
+	PageIndex    int32
+	Sha256       string
+	AssetKey     string
+	CreatedAt    time.Time
+}
+
 type Topic struct {
 	ID        string
 	OwnerID   string

@@ -120,22 +120,30 @@ func (r createBatchJSONReq) toMeta() createBatchMeta {
 }
 
 type createSubmissionJSONReq struct {
-	Label     string           `json:"label"`
-	StudentID *string          `json:"studentId"`
-	RequestID *string          `json:"requestId"`
-	Files     []uploadFileJSON `json:"files"`
+	Label              string           `json:"label"`
+	StudentID          *string          `json:"studentId"`
+	RequestID          *string          `json:"requestId"`
+	PageOrderConfirmed *bool            `json:"pageOrderConfirmed"`
+	Files              []uploadFileJSON `json:"files"`
 }
 
 func (r createSubmissionJSONReq) toMeta() createSubmissionMeta {
-	return createSubmissionMeta{Label: r.Label, StudentID: r.StudentID, RequestID: r.RequestID}
+	return createSubmissionMeta{
+		Label: r.Label, StudentID: r.StudentID, RequestID: r.RequestID,
+		PageOrderConfirmed: r.PageOrderConfirmed,
+	}
 }
 
 type retrySubmissionJSONReq struct {
-	Label          *string          `json:"label"`
-	SourceRevision *string          `json:"sourceRevision"`
-	Files          []uploadFileJSON `json:"files"`
+	Label              *string          `json:"label"`
+	SourceRevision     *string          `json:"sourceRevision"`
+	PageOrderConfirmed *bool            `json:"pageOrderConfirmed"`
+	Files              []uploadFileJSON `json:"files"`
 }
 
 func (r retrySubmissionJSONReq) toMeta() retrySubmissionMeta {
-	return retrySubmissionMeta{Label: r.Label, SourceRevision: r.SourceRevision}
+	return retrySubmissionMeta{
+		Label: r.Label, SourceRevision: r.SourceRevision,
+		PageOrderConfirmed: r.PageOrderConfirmed,
+	}
 }

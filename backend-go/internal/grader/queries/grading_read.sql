@@ -96,6 +96,19 @@ SELECT id, batch_id, student_id, label, status, created_at, updated_at
 FROM submissions
 WHERE id = ANY($1::text[]);
 
+-- name: ListAnchorPrioritySubmissions :many
+SELECT
+  id,
+  status,
+  CASE
+    WHEN page_count > 0 THEN page_count
+    WHEN jsonb_typeof(source_files) = 'array' THEN jsonb_array_length(source_files)
+    ELSE 0
+  END::int AS page_count
+FROM submissions
+WHERE batch_id = $1 AND status <> 'failed'
+ORDER BY created_at ASC, id COLLATE "C" ASC;
+
 -- name: ListPaperQuestionsByPaperID :many
 SELECT pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.stem_latex,
        q.options_json, q.structured_options, q.option_layout,

@@ -56,7 +56,10 @@ type WorkerDeps struct {
 	RecheckAskOverride     AskFunc
 	SolveLeaseDuration     time.Duration
 	SolveWaitTimeout       time.Duration
+	AnchorYieldTimeout     time.Duration
 	SolveHeartbeatInterval time.Duration
+	AutoSortPages          bool
+	AutoSortTimeout        time.Duration
 }
 
 type userPrefs struct {

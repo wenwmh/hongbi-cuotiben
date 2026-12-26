@@ -598,6 +598,46 @@ func (q *Queries) IsFigureKeyReferenced(ctx context.Context, arg IsFigureKeyRefe
 	return referenced, err
 }
 
+const listAnchorPrioritySubmissions = `-- name: ListAnchorPrioritySubmissions :many
+SELECT
+  id,
+  status,
+  CASE
+    WHEN page_count > 0 THEN page_count
+    WHEN jsonb_typeof(source_files) = 'array' THEN jsonb_array_length(source_files)
+    ELSE 0
+  END::int AS page_count
+FROM submissions
+WHERE batch_id = $1 AND status <> 'failed'
+ORDER BY created_at ASC, id COLLATE "C" ASC
+`
+
+type ListAnchorPrioritySubmissionsRow struct {
+	ID        string
+	Status    string
+	PageCount int32
+}
+
+func (q *Queries) ListAnchorPrioritySubmissions(ctx context.Context, batchID string) ([]ListAnchorPrioritySubmissionsRow, error) {
+	rows, err := q.db.Query(ctx, listAnchorPrioritySubmissions, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAnchorPrioritySubmissionsRow{}
+	for rows.Next() {
+		var i ListAnchorPrioritySubmissionsRow
+		if err := rows.Scan(&i.ID, &i.Status, &i.PageCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAssignmentSubmissionsByAssignmentAndStudent = `-- name: ListAssignmentSubmissionsByAssignmentAndStudent :many
 SELECT id, assignment_id, student_id, submission_id, state
 FROM assignment_submissions
