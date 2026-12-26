@@ -73,8 +73,8 @@ def resolve_sandboxed_path(
         raise HTTPException(400, 'invalid path: absolute paths are forbidden')
 
     parts = raw.split('/')
-    if any(p in ('', '.', '..') for p in parts):
-        raise HTTPException(400, 'invalid path: directory traversal is forbidden')
+    if any(p in ('', '.', '..') for p in parts): raise HTTPException(400, 'invalid path: directory traversal is forbidden')
+    if parts[0] == 'tenants' and root.resolve(strict=False) == get_work_dir().resolve(strict=False): raise HTTPException(403, 'reserved tenant namespace')
 
     posix_rel = str(PurePosixPath(*parts))
     root_resolved = root.resolve(strict=False)

@@ -20,6 +20,8 @@ const (
 	MaxDiagramLabels                   = 32
 	MaxDiagramPanels                   = 12
 	MaxDiagramPolicyVersionLen         = 32
+	MinDiagramGate1ReceiptLen          = 16
+	MaxDiagramGate1ReceiptLen          = 4096
 	MinDiagramZoom                     = 1.0
 	MaxDiagramZoom                     = 4.0
 	DefaultDiagramZoom                 = 2.0
@@ -38,6 +40,8 @@ const (
 	ErrCodeSandboxBusy                 = "SANDBOX_BUSY"
 	ErrCodeSandboxInternal             = "SANDBOX_INTERNAL_ERROR"
 	ErrCodeGate1Failed                 = "GATE1_FAILED"
+	ErrCodeInvalidGate1Receipt         = "INVALID_GATE1_RECEIPT"
+	ErrCodeGate1ReceiptRequired        = "GATE1_RECEIPT_REQUIRED"
 	ErrCodeMissingGlyphs               = "MISSING_GLYPHS"
 	ErrCodeOutputAlreadyExists         = "OUTPUT_ALREADY_EXISTS"
 	ErrCodeRenderTimeout               = "RENDER_TIMEOUT"
@@ -91,6 +95,7 @@ type DiagramRenderCodeResponse struct {
 	Height          int           `json:"height"`
 	GlyphCoverage   GlyphCoverage `json:"glyph_coverage"`
 	Gate1           Gate1Summary  `json:"gate1"`
+	Gate1Receipt    string        `json:"gate1_receipt,omitempty"`
 	Warnings        []string      `json:"warnings"`
 	Landlock        string        `json:"landlock"`
 	ElapsedMs       float64       `json:"elapsed_ms"`
@@ -115,6 +120,8 @@ type PDFRenderSVGRequest struct {
 	ExpectedLabels        []string `json:"expected_labels,omitempty"`
 	ExpectedPanels        []string `json:"expected_panels,omitempty"`
 	ExpectedPolicyVersion string   `json:"expected_policy_version,omitempty"`
+	Gate1Receipt          string   `json:"gate1_receipt,omitempty"`
+	RequireReceipt        bool     `json:"require_receipt,omitempty"`
 }
 
 // PDFRenderSVGResponse is the response payload for POST /v2/pdf/render-svg.
@@ -212,4 +219,14 @@ func (c *Client) RenderSVGToVectorPDF(ctx context.Context, req PDFRenderSVGReque
 		return nil, errors.New("py-tools /v2/pdf/render-svg invalid inline pdf response")
 	}
 	return &resp, nil
+}
+
+// RenderApprovedSVGToVectorPDF compiles an approved candidate SVG into formal vector PDF,
+// requiring a server-signed Gate1Receipt and verified SVG SHA-256 digest (R3-P1-01).
+func (c *Client) RenderApprovedSVGToVectorPDF(ctx context.Context, req PDFRenderSVGRequest) (*PDFRenderSVGResponse, error) {
+	if req.Gate1Receipt == "" {
+		return nil, errors.New("py-tools /v2/pdf/render-svg: gate1_receipt is required for formal export")
+	}
+	req.RequireReceipt = true
+	return c.RenderSVGToVectorPDF(ctx, req)
 }

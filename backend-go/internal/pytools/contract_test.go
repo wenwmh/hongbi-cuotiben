@@ -93,11 +93,13 @@ print(json.dumps(out))
 			"expected_labels":         fields{"maxItems": MaxDiagramLabels},
 			"expected_panels":         fields{"maxItems": MaxDiagramPanels},
 			"expected_policy_version": fields{"minLength": 1, "maxLength": MaxDiagramPolicyVersionLen},
+			"gate1_receipt":           fields{"minLength": MinDiagramGate1ReceiptLen, "maxLength": MaxDiagramGate1ReceiptLen},
+			"require_receipt":         fields{"default": false},
 		}},
 		{"/v2/diagram/render-code:200", DiagramRenderCodeResponse{}, fields{
 			"svg": fields{}, "sanitized_sha256": fields{}, "png_b64": fields{}, "output_rel_key": fields{},
 			"output_sha256": fields{}, "output_bytes": fields{"default": 0}, "width": fields{"default": 0},
-			"height": fields{"default": 0}, "glyph_coverage": fields{}, "gate1": fields{},
+			"height": fields{"default": 0}, "glyph_coverage": fields{}, "gate1": fields{}, "gate1_receipt": fields{},
 			"warnings": fields{}, "landlock": fields{}, "elapsed_ms": fields{},
 		}},
 		{"/v2/pdf/render-svg:200", PDFRenderSVGResponse{}, fields{

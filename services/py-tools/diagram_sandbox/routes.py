@@ -13,6 +13,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from compute_fs import get_work_dir
+from diagram_sandbox.gate1_receipt import (
+    Gate1ReceiptError,
+    issue_gate1_receipt,
+    lookup_failed_candidate,
+    record_failed_candidate,
+    verify_gate1_receipt,
+)
 from diagram_sandbox.render_pipeline import (
     NativeRenderError,
     compile_svg_to_vector_pdf_typst,
@@ -57,6 +64,8 @@ class PDFRenderSVGRequest(BaseModel):
     expected_labels: list[LabelItem] = Field(default_factory=list, max_length=32)
     expected_panels: list[LabelItem] = Field(default_factory=list, max_length=12)
     expected_policy_version: str | None = Field(default=None, min_length=1, max_length=32)
+    gate1_receipt: str | None = Field(default=None, min_length=16, max_length=4096)
+    require_receipt: bool = False
 
 
 class GlyphCoverageResponse(BaseModel):
@@ -91,6 +100,7 @@ class DiagramRenderCodeResponse(BaseModel):
     height: int = 0
     glyph_coverage: GlyphCoverageResponse
     gate1: Gate1SummaryResponse
+    gate1_receipt: str | None = None
     warnings: list[str]
     landlock: str
     elapsed_ms: float
@@ -186,6 +196,21 @@ def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCo
     clean_svg = str(verified["svg"])
     gate1 = verified["gate1"]
     glyph_cov = verified["glyph_coverage"]
+    sha = str(gate1["sanitized_sha256"])
+    receipt: str | None = None
+    if gate1["passed"] and glyph_cov["zero_tofu"]:
+        receipt = issue_gate1_receipt(
+            sanitized_sha256=sha,
+            policy_version=str(gate1["policy_version"]),
+            expected_labels=body.expected_labels,
+            expected_panels=body.expected_panels,
+        )
+    else:
+        record_failed_candidate(
+            sha,
+            expected_labels=body.expected_labels,
+            expected_panels=body.expected_panels,
+        )
     warnings = list(gate1["warnings"]) + list(gate1["blocking_errors"])
 
     png_b64: str | None = None
@@ -242,6 +267,7 @@ def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCo
             missing_glyphs=list(gate1["missing_glyphs"]),
             policy_version=str(gate1["policy_version"]),
         ),
+        gate1_receipt=receipt,
         warnings=warnings,
         landlock=landlock,
         elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
@@ -258,6 +284,21 @@ def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGRespo
             "POLICY_VERSION_MISMATCH",
             f"expected policy {body.expected_policy_version!r} != {GATE1_POLICY_VERSION!r}",
         )
+    if body.require_receipt and not body.gate1_receipt:
+        return _err(422, "GATE1_RECEIPT_REQUIRED", "formal PDF export requires a signed gate1_receipt")
+
+    receipt_data: dict[str, Any] | None = None
+    merged_labels = list(body.expected_labels)
+    merged_panels = list(body.expected_panels)
+    if body.gate1_receipt:
+        try:
+            receipt_data = verify_gate1_receipt(body.gate1_receipt)
+        except Gate1ReceiptError as exc:
+            return _err(422, "INVALID_GATE1_RECEIPT", str(exc))
+        if receipt_data.get("policy_version") != GATE1_POLICY_VERSION:
+            return _err(422, "POLICY_VERSION_MISMATCH", "gate1_receipt policy_version is stale")
+        merged_labels = sorted(set(merged_labels) | set(receipt_data.get("expected_labels") or []))
+        merged_panels = sorted(set(merged_panels) | set(receipt_data.get("expected_panels") or []))
 
     # R2-P0-01: Execute SVG sanitization + Gate 1 + glyph coverage in isolated worker
     try:
@@ -265,8 +306,8 @@ def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGRespo
             body.svg,
             zoom=1.0,
             extra_text=body.title,
-            expected_labels=body.expected_labels,
-            expected_panels=body.expected_panels,
+            expected_labels=merged_labels,
+            expected_panels=merged_panels,
         )
     except SVGSanitizeError as exc:
         return _err(422, "SVG_SANITIZE_ERROR", str(exc))
@@ -276,8 +317,32 @@ def _execute_render_svg_pdf_sync(body: PDFRenderSVGRequest) -> PDFRenderSVGRespo
     clean_svg = str(verified["svg"])
     gate1 = verified["gate1"]
     glyph_cov = verified["glyph_coverage"]
+    actual_sha = str(gate1["sanitized_sha256"])
 
-    if body.expected_sha256 and str(gate1["sanitized_sha256"]) != body.expected_sha256.lower():
+    # R3-P1-01: Block failed candidates even if caller omits expected_labels / expected_panels
+    failed_record = lookup_failed_candidate(actual_sha)
+    if failed_record is not None:
+        union_labels = sorted(set(merged_labels) | set(failed_record["expected_labels"]))
+        union_panels = sorted(set(merged_panels) | set(failed_record["expected_panels"]))
+        if union_labels != sorted(set(merged_labels)) or union_panels != sorted(set(merged_panels)):
+            try:
+                verified = verify_svg_and_gate1_isolated(
+                    clean_svg,
+                    zoom=1.0,
+                    extra_text=body.title,
+                    expected_labels=union_labels,
+                    expected_panels=union_panels,
+                )
+            except SVGSanitizeError as exc:
+                return _err(422, "SVG_SANITIZE_ERROR", str(exc))
+            except NativeRenderError as exc:
+                return _err(exc.status_code, exc.error_code, exc.detail)
+            gate1 = verified["gate1"]
+            glyph_cov = verified["glyph_coverage"]
+
+    if receipt_data is not None and actual_sha != str(receipt_data.get("sha256", "")):
+        return _err(422, "SVG_DIGEST_MISMATCH", "sanitized SVG digest does not match gate1_receipt")
+    if body.expected_sha256 and actual_sha != body.expected_sha256.lower():
         return _err(422, "SVG_DIGEST_MISMATCH", "sanitized SVG digest does not match expected_sha256")
     if not glyph_cov["zero_tofu"]:
         return _err(422, "MISSING_GLYPHS", f"Missing glyphs in bundled fonts: {''.join(glyph_cov['missing_chars'])}")

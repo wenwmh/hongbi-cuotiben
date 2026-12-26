@@ -229,13 +229,60 @@ def test_p0_05_scoped_output_ownership_and_no_overwrite(tmp_path: Path, monkeypa
     assert r_dup.status_code == 409
     assert r_dup.json()["error_code"] == "OUTPUT_ALREADY_EXISTS"
 
-    # R2-P1-02: Legacy compute_fs atomic_write_bytes cannot write into reserved tenants/ namespace
+    # R2-P1-02 & R3-P1-04: Legacy compute_fs CANNOT write OR read inside reserved tenants/ namespace
     from fastapi import HTTPException
     import compute_fs
 
     with pytest.raises(HTTPException) as exc_info:
         compute_fs.atomic_write_bytes(tmp_path, tmp_path / "tenants/t1/jobs/j1/q1.png", b"overwrite")
     assert exc_info.value.status_code == 403
+
+    with pytest.raises(HTTPException) as exc_read:
+        compute_fs.resolve_sandboxed_path(tmp_path, "tenants/t1/jobs/j1/q1.png", must_exist=True)
+    assert exc_read.value.status_code == 403
+
+
+def test_r3_p1_03_global_heavy_slot_held_until_shielded_task_completes() -> None:
+    """R3-P1-03: Cancelling a request with a running shielded thread MUST NOT release global slot early."""
+    import asyncio
+    from threading import Event
+    from diagram_sandbox.heavy_quota import GlobalHeavyQuotaMiddleware, get_global_heavy_semaphore
+
+    started, release_bg = Event(), Event()
+
+    def _blocking_work() -> None:
+        started.set()
+        assert release_bg.wait(5.0)
+
+    async def _exercise() -> None:
+        async def _inner_app(scope, _receive, _send) -> None:
+            task = asyncio.create_task(asyncio.to_thread(_blocking_work))
+            scope["_pdf_pending_tasks"].append(task)
+            await asyncio.shield(task)
+
+        mw = GlobalHeavyQuotaMiddleware(_inner_app)
+        sem = get_global_heavy_semaphore()
+        initial = sem._value
+
+        req_task = asyncio.create_task(mw({"type": "http", "path": "/pdf/render"}, None, None))
+        assert await asyncio.to_thread(started.wait, 2.0)
+        assert sem._value == initial - 1
+
+        req_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await req_task
+
+        # Slot MUST STILL be held while background thread is running!
+        assert sem._value == initial - 1
+
+        release_bg.set()
+        for _ in range(50):
+            if sem._value == initial:
+                break
+            await asyncio.sleep(0.02)
+        assert sem._value == initial
+
+    asyncio.run(_exercise())
 
 
 def test_p2_01_svg_node_counter_not_double_counted() -> None:

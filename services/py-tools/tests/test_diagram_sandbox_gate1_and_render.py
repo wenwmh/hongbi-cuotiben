@@ -244,6 +244,90 @@ diagram = mp
         c.math_text(0, 0, r"\frac{1}{\sqrt{2}}")
 
 
+def test_r3_p1_01_failed_candidate_cannot_enter_pdf_when_labels_omitted() -> None:
+    """R3-P1-01: Failed Gate 1 candidate is blocked on /v2/pdf/render-svg even if labels/panels are omitted."""
+    client = TestClient(app)
+    r = client.post(
+        "/v2/diagram/render-code",
+        json={"code": "c = Canvas()\nc.circle((0, 0), 1.5)", "render_png": False, "expected_labels": ["A"]},
+    )
+    assert r.status_code == 200
+    d = r.json()
+    assert d["gate1"]["passed"] is False and d["gate1_receipt"] is None
+
+    # 1. Omitting expected_labels -> STILL blocked (422 GATE1_FAILED)!
+    r_omit = client.post("/v2/pdf/render-svg", json={"svg": d["svg"]})
+    assert r_omit.status_code == 422 and r_omit.json()["error_code"] == "GATE1_FAILED"
+
+    # 2. Providing sha256 + policy_version while omitting expected_labels -> STILL blocked!
+    r_sha = client.post(
+        "/v2/pdf/render-svg",
+        json={"svg": d["svg"], "expected_sha256": d["sanitized_sha256"], "expected_policy_version": d["gate1"]["policy_version"]},
+    )
+    assert r_sha.status_code == 422 and r_sha.json()["error_code"] == "GATE1_FAILED"
+
+    # 3. Missing panel failure -> omitting expected_panels STILL blocked!
+    rp = client.post(
+        "/v2/diagram/render-code",
+        json={"code": "c = Canvas(title='图1')\nc.segment((-2, 0), (2, 0))", "render_png": False, "expected_panels": ["图1", "图2"]},
+    )
+    assert rp.status_code == 200 and rp.json()["gate1"]["passed"] is False
+    rp_pdf = client.post("/v2/pdf/render-svg", json={"svg": rp.json()["svg"], "expected_panels": []})
+    assert rp_pdf.status_code == 422 and rp_pdf.json()["error_code"] == "GATE1_FAILED"
+
+    # 4. Passing candidate receives signed gate1_receipt; tampered receipt rejected; valid receipt succeeds
+    ok = client.post(
+        "/v2/diagram/render-code",
+        json={"code": "c = Canvas()\nc.circle((0, 0), 1.5)\nc.point(0, 0, 'O', pos='S')", "render_png": False, "expected_labels": ["O"]},
+    )
+    assert ok.status_code == 200 and ok.json()["gate1_receipt"]
+    bad_rcpt = client.post(
+        "/v2/pdf/render-svg",
+        json={"svg": ok.json()["svg"], "gate1_receipt": ok.json()["gate1_receipt"][:-4] + "0000", "require_receipt": True},
+    )
+    assert bad_rcpt.status_code == 422 and bad_rcpt.json()["error_code"] == "INVALID_GATE1_RECEIPT"
+    good_pdf = client.post(
+        "/v2/pdf/render-svg",
+        json={"svg": ok.json()["svg"], "gate1_receipt": ok.json()["gate1_receipt"], "require_receipt": True},
+    )
+    assert good_pdf.status_code == 200
+
+
+def test_r3_p1_02_inherited_paint_zero_path_invisible_label_and_bezier_oob() -> None:
+    """R3-P1-02: All 4 Astra counterexamples MUST fail Gate 1."""
+    # A. Inherited fill="none" from <g> makes circle invisible
+    g_a = svg_sanitize.run_gate1_checks(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g fill="none"><circle cx="20" cy="20" r="10"/></g></svg>'
+    )
+    assert g_a["passed"] is False and "empty_geometry" in g_a["blocking_errors"]
+
+    # B. Zero-length path is not visible geometry
+    g_b = svg_sanitize.run_gate1_checks(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 20 20 L 20 20" stroke="black"/></svg>'
+    )
+    assert g_b["passed"] is False and "empty_geometry" in g_b["blocking_errors"]
+
+    # C. Invisible <text fill="none"> cannot satisfy expected_labels=["A"]
+    g_c = svg_sanitize.run_gate1_checks(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="20" cy="20" r="10"/><text x="50" y="60" fill="none">A</text></svg>',
+        expected_labels=["A"],
+    )
+    assert g_c["passed"] is False and "missing_label:A" in g_c["blocking_errors"]
+
+    # D. Quadratic Bezier curve bulging to y=125 outside viewBox (0..100) -> out_of_viewbox
+    g_d = svg_sanitize.run_gate1_checks(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 50 Q 50 200 90 50" fill="none" stroke="black"/></svg>'
+    )
+    assert g_d["passed"] is False and "out_of_viewbox" in g_d["blocking_errors"]
+    assert g_d["content_bounds"] is not None and g_d["content_bounds"][3] >= 124.0
+
+    # E. Incomplete path arguments rejected deterministically with SVGSanitizeError
+    with pytest.raises(svg_sanitize.SVGSanitizeError):
+        svg_sanitize.run_gate1_checks(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 50 Q 50 200" stroke="black"/></svg>'
+        )
+
+
 def test_p1_08_canvas_equal_aspect_invariants() -> None:
     """P1-08: Default Canvas uses uniform equal-aspect scaling so circles stay <circle>."""
     c = hb_draw.Canvas(width=420, height=320, xmin=-5, xmax=5, ymin=-4, ymax=4)

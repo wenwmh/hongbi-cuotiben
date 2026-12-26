@@ -1,8 +1,10 @@
 """Process-wide global heavy-load concurrency quota for 1 GiB py-tools container.
 
-Guards all compute-heavy endpoints (PDF, DOCX, image, legacy diagram, math,
-diagram sandbox, and Typst SVG->PDF) under a single shared semaphore so concurrent
-heavy workloads stay strictly within 1 GiB RAM and 64 PID limits.
+Fixes R3-P1-03:
+- Shares the exact `_pdf_pending_tasks` lifecycle with `PdfBodyBudget` and
+  `_run_pdf_thread`: if a request coroutine is cancelled while an `asyncio.shield`
+  compute thread is still executing, the global heavy slot is held until ALL
+  underlying compute tasks actually finish (guaranteed single release).
 """
 
 from __future__ import annotations
@@ -49,7 +51,31 @@ class GlobalHeavyQuotaMiddleware:
                 status_code=503,
             )(scope, receive, send)
             return
+
+        owns_pending_list = "_pdf_pending_tasks" not in scope
+        if owns_pending_list:
+            scope["_pdf_pending_tasks"] = []
+        deferred = False
         try:
             await self.app(scope, receive, send)
         finally:
-            sem.release()
+            pending_ref = scope.get("_pdf_pending_tasks") or []
+            pending = [t for t in pending_ref if not t.done()]
+            if owns_pending_list:
+                scope.pop("_pdf_pending_tasks", None)
+            if pending:
+                deferred = True
+                remaining = len(pending)
+                released = False
+
+                def _on_done(_fut: object) -> None:
+                    nonlocal remaining, released
+                    remaining -= 1
+                    if remaining <= 0 and not released:
+                        released = True
+                        sem.release()
+
+                for task in pending:
+                    task.add_done_callback(_on_done)
+            if not deferred:
+                sem.release()
