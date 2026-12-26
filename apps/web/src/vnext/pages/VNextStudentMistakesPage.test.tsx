@@ -1,0 +1,117 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { parseStudentMistakeFeed, type StudentMistakeClient } from '../api/mistakes';
+import { VNextStudentMistakesPage } from './VNextStudentMistakesPage';
+
+const safeSvg = '<svg viewBox="0 0 40 40"><path d="M2 30 L20 4 L38 30 Z"/></svg>';
+
+function rawFeed(showAnswers: boolean) {
+  return {
+    student_name: '林思远',
+    show_answers: showAnswers,
+    terms: [
+      { id: 't-fall', name: '2026 秋季', is_current: true },
+      { id: 't-final', name: '2026 期末', is_current: false },
+    ],
+    items: [
+      {
+        mistake_id: 'sm-1',
+        term_id: 't-fall',
+        stem: '求等腰三角形顶角的大小。',
+        primary_tag_name: '等腰三角形',
+        sources: ['homework'],
+        wrong_count: 2,
+        mastery_state: 'pending',
+        last_wrong_at: '2026-12-20',
+        option_layout: 'auto',
+        option_media_mode: 'text_only',
+        parts: [],
+        options: [],
+        figures: [{ scope: 'stem', panel_index: 1, panel_label: '图1', svg: safeSvg }],
+        answer: 'SECRET_ANSWER_40_DEG',
+        analysis: 'SECRET_ANALYSIS_TEXT',
+        rubric: ['SECRET_RUBRIC_STEP'],
+        teacher_comment: 'SECRET_TEACHER_COMMENT',
+      },
+      {
+        mistake_id: 'sm-2',
+        term_id: 't-fall',
+        stem: '出门考二次函数开口方向判定。',
+        primary_tag_name: '二次函数',
+        sources: ['exit_ticket'],
+        wrong_count: 1,
+        mastery_state: 'mastered',
+        last_wrong_at: '2026-12-22',
+        option_layout: 'auto',
+        option_media_mode: 'text_only',
+        parts: [],
+        options: [],
+        figures: [],
+        answer: 'a > 0',
+        analysis: '开口向上',
+        rubric: ['写出判定条件'],
+        teacher_comment: '已掌握',
+      },
+    ],
+  };
+}
+
+describe('VNextStudentMistakesPage', () => {
+  it('show_answers=false 时物理不渲染答案、解析、评分要点与教师评语，且安全渲染题图', async () => {
+    const client: StudentMistakeClient = {
+      load: vi.fn(async () => parseStudentMistakeFeed(rawFeed(false))),
+      updateMastery: vi.fn(async (id, state) => ({ mistake_id: id, mastery_state: state })),
+    };
+
+    const { container } = render(<VNextStudentMistakesPage client={client} />);
+    expect(await screen.findByText('求等腰三角形顶角的大小。')).toBeVisible();
+    expect(within(screen.getByRole('article')).getByText('待二刷')).toBeVisible();
+    expect(screen.getByRole('img', { name: '图1' })).toBeVisible();
+
+    // Strict anti-leakage assertion: none of the secret strings exist anywhere in DOM
+    expect(container.innerHTML).not.toContain('SECRET_ANSWER_40_DEG');
+    expect(container.innerHTML).not.toContain('SECRET_ANALYSIS_TEXT');
+    expect(container.innerHTML).not.toContain('SECRET_RUBRIC_STEP');
+    expect(container.innerHTML).not.toContain('SECRET_TEACHER_COMMENT');
+
+    // One-question-per-page navigation
+    expect(screen.queryByText('出门考二次函数开口方向判定。')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '下一题' }));
+    expect(screen.getByText('出门考二次函数开口方向判定。')).toBeVisible();
+    expect(within(screen.getByRole('article')).getByText('已掌握')).toBeVisible();
+
+    // Source and term filter triggers reload
+    fireEvent.change(screen.getByLabelText('选择来源'), { target: { value: 'exit_ticket' } });
+    await waitFor(() => expect(client.load).toHaveBeenCalledWith(
+      expect.objectContaining({ source: 'exit_ticket' }),
+      expect.any(AbortSignal),
+    ));
+  });
+
+  it('show_answers=true 时展示答案与评语，并支持更新二刷掌握状态', async () => {
+    const client: StudentMistakeClient = {
+      load: vi.fn(async () => parseStudentMistakeFeed(rawFeed(true))),
+      updateMastery: vi.fn(async (id, state) => ({ mistake_id: id, mastery_state: state })),
+    };
+
+    render(<VNextStudentMistakesPage client={client} />);
+    expect(await screen.findByText('SECRET_ANSWER_40_DEG')).toBeVisible();
+    expect(screen.getByText('SECRET_ANALYSIS_TEXT')).toBeVisible();
+    expect(screen.getByText('SECRET_RUBRIC_STEP')).toBeVisible();
+    expect(screen.getByText('SECRET_TEACHER_COMMENT')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '标记已掌握' }));
+    await waitFor(() => expect(client.updateMastery).toHaveBeenCalledWith('sm-1', 'mastered'));
+    expect(await within(screen.getByRole('article')).findByText('已掌握')).toBeVisible();
+  });
+
+  it('拒绝学生端混入恶意 SVG 或带数学 figure_kind 的位图', () => {
+    const bad = rawFeed(false);
+    bad.items[0].figures = [{
+      scope: 'stem', panel_index: 1, panel_label: '图1',
+      png: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      figure_kind: 'geometry',
+    } as unknown as { scope: 'stem'; panel_index: number; panel_label: string; svg: string }];
+    expect(() => parseStudentMistakeFeed(bad)).toThrow();
+  });
+});

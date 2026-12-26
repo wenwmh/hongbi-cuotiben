@@ -92,6 +92,15 @@ describe('QuestionFigureRenderer', () => {
     expect(screen.getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,' + png);
     expect(screen.getAllByText('矢量配图待确认')).toHaveLength(3);
   });
+
+  it('拒绝已精简的冗余引用标签与属性（defs/marker/clipPath/linearGradient）', () => {
+    render(<QuestionFigureRenderer figures={[
+      { ...main, panel_index: 1, svg_content: '<svg viewBox="0 0 50 50"><defs><clipPath id="c"/></defs><path d="M1 1 L10 10"/></svg>' },
+      { ...main, panel_index: 2, svg_content: '<svg viewBox="0 0 50 50"><path d="M1 1 L10 10" marker-end="none"/></svg>' },
+    ]} />);
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.getAllByText('矢量配图待确认')).toHaveLength(2);
+  });
 });
 
 it('学生题单适配已审核矢量与实物插画，拒绝混入带数学类别的位图', () => {
