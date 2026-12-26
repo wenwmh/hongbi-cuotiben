@@ -254,6 +254,6 @@ func (h *Handler) spoolAndServe(
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
-	streamSpoolToHTTP(r.Context(), w, sf.file, size, h.logger)
+	sf.StreamToHTTP(r.Context(), w, h.logger)
 	return nil
 }

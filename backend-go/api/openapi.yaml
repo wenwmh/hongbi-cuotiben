@@ -7605,13 +7605,24 @@ paths:
           in: query
           description: Force compact reports. Defaults to detailed only where answers are visible.
           schema: {type: string, enum: [compact]}
+        - name: part
+          in: query
+          description: Use start for a batch of up to 48 MiB of PDFs (or one larger report), then pass X-Archive-Next until absent. Omit for a single ZIP up to 384 MiB.
+          schema: {type: string, pattern: '^(start|([1-9]|[1-4][0-9])[.][0-9a-f]{64})$'}
       responses:
         '200':
           description: ZIP containing a UTF-8 manifest and PDFs
+          headers:
+            X-Archive-Count:
+              description: Reports in this ZIP
+              schema: {type: integer, minimum: 1, maximum: 50}
+            X-Archive-Next:
+              description: Continuation for the next batch of the same report list
+              schema: {type: string}
           content:
             application/zip:
               schema: {type: string, format: binary}
-        '400': {description: Invalid mode}
+        '400': {description: Invalid mode or batch parameter}
         '401': {description: Authentication required}
         '403': {description: Active membership required}
         '404':
@@ -7619,8 +7630,10 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorResponse'}
-        '409': {description: Reports changed during export}
-        '429': {description: Export rate limit reached}
+        '409': {description: Reports changed during export or between batches}
+        '413': {description: ZIP exceeded 384 MiB. Retry with part=start}
+        '429': {description: Up to 3 archive starts and 60 validated continuations per student per minute}
+        '503': {description: Archive busy or insufficient work volume space. Retry later}
   /api/student/assignments/{id}/snapshot-figures/{index}:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}

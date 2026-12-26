@@ -43,9 +43,9 @@ c.setAAD(Buffer.from(process.argv[3]));
 const out = Buffer.concat([c.update(process.argv[2], 'utf8'), c.final()]);
 process.stdout.write(Buffer.concat([iv, c.getAuthTag(), out]).toString('base64url'));
 `
-	nodeSealedBytes, err := exec.Command("node", "-e", sealScript, testEncKey, nodePlain, nodeProvID).CombinedOutput()
+	nodeSealedBytes, err := exec.Command("node", "-e", sealScript, "--", testEncKey, nodePlain, nodeProvID).Output()
 	if err != nil {
-		t.Fatalf("node seal failed: %v (%s)", err, string(nodeSealedBytes))
+		t.Fatalf("node seal failed: %v", err)
 	}
 	nodeSealed := strings.TrimSpace(string(nodeSealedBytes))
 
@@ -63,7 +63,7 @@ process.stdout.write(Buffer.concat([iv, c.getAuthTag(), out]).toString('base64ur
 		t.Fatalf("Go probe of Node-sealed provider failed: %d %s", probeRec.Code, probeRec.Body.String())
 	}
 	if receivedAuth != "Bearer "+nodePlain {
-		t.Fatalf("Go decrypted wrong key: got %q, want %q", receivedAuth, "Bearer "+nodePlain)
+		t.Fatal("Go decrypted wrong provider key")
 	}
 
 	// Direction 2: Go creates a provider via POST /api/providers -> read encrypted_key from PG
@@ -95,11 +95,11 @@ d.setAAD(Buffer.from(process.argv[3]));
 d.setAuthTag(b.subarray(12, 28));
 process.stdout.write(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
 `
-	nodeOpenedBytes, err := exec.Command("node", "-e", openScript, testEncKey, goSealed, goProv.ID).CombinedOutput()
+	nodeOpenedBytes, err := exec.Command("node", "-e", openScript, "--", testEncKey, goSealed, goProv.ID).Output()
 	if err != nil {
-		t.Fatalf("node open failed: %v (%s)", err, string(nodeOpenedBytes))
+		t.Fatalf("node open failed: %v", err)
 	}
 	if string(nodeOpenedBytes) != goPlain {
-		t.Fatalf("Node decrypted wrong key: got %q, want %q", string(nodeOpenedBytes), goPlain)
+		t.Fatal("Node decrypted wrong provider key")
 	}
 }

@@ -130,6 +130,49 @@ func TestPatchPrefsValidationAndTOCTOUSerialization(t *testing.T) {
 	}
 }
 
+func nodeSessionID(t *testing.T, nodeBin, token string) string {
+	t.Helper()
+	const verifyScript = `
+const crypto = require('node:crypto');
+const tok = process.argv[1];
+process.stdout.write(JSON.stringify({ valid: /^[\w-]{43}$/.test(tok), sid: crypto.createHash('sha256').update(tok).digest('hex') }));
+`
+	// A base64url token can start with '-'. Node may echo it to stderr on option errors.
+	out, err := exec.Command(nodeBin, "--no-warnings", "-e", verifyScript, "--", token).Output()
+	if err != nil {
+		t.Fatalf("node verify session token failed: %v", err)
+	}
+	var verified struct {
+		Valid bool   `json:"valid"`
+		SID   string `json:"sid"`
+	}
+	if err := json.Unmarshal(out, &verified); err != nil {
+		t.Fatalf("parse verify output: %v", err)
+	}
+	if !verified.Valid {
+		t.Fatalf("session token failed Node regex: length=%d", len(token))
+	}
+	return verified.SID
+}
+
+func TestNodeSessionTokenArgv(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node binary not found")
+	}
+	for _, prefix := range []string{"-", "_", "A", "0"} {
+		t.Run("prefix="+prefix, func(t *testing.T) {
+			token := prefix + strings.Repeat("0", 42)
+			if !crypto.IsValidSessionToken(token) {
+				t.Fatal("synthetic session token failed Go validation")
+			}
+			if nodeSessionID(t, nodeBin, token) != crypto.SessionID(token) {
+				t.Fatal("Node SHA-256 of argv[1] differs from Go session ID")
+			}
+		})
+	}
+}
+
 // TestCrossStackNodeGoPG16SessionInterop proves zero-relogin upgrade compatibility:
 // 1) A legacy Node scrypt user & SHA-256 session directly in PG16 authenticates against Go GET /api/me & /api/admin/*.
 // 2) A session created by Go POST /api/auth/login matches the legacy Node SHA-256 session ID format in PG16.
@@ -154,9 +197,9 @@ const crypto = require('node:crypto');
   process.stdout.write(JSON.stringify({ passwordHash, token, sid }));
 })();
 `
-	out, err := exec.Command(nodeBin, "--no-warnings", "-e", genScript, nodePass).CombinedOutput()
+	out, err := exec.Command(nodeBin, "--no-warnings", "-e", genScript, "--", nodePass).Output()
 	if err != nil {
-		t.Fatalf("node mint session failed: %v %s", err, string(out))
+		t.Fatalf("node mint session failed: %v", err)
 	}
 	var minted struct {
 		PasswordHash string `json:"passwordHash"`
@@ -200,32 +243,14 @@ const crypto = require('node:crypto');
 	// Step 2: Same legacy Node user logs in through Go POST /api/auth/login -> Go verifies Node scrypt hash
 	// and writes a Go session row into PG16; verify Node security.ts computes the exact stored sessions.id!
 	goCookie := f.loginAs("legacy_node_admin", nodePass)
-	verifyScript := `
-const crypto = require('node:crypto');
-const tok = process.argv[1];
-process.stdout.write(JSON.stringify({ valid: /^[\w-]{43}$/.test(tok), sid: crypto.createHash('sha256').update(tok).digest('hex') }));
-`
-	vOut, err := exec.Command(nodeBin, "--no-warnings", "-e", verifyScript, goCookie.Value).CombinedOutput()
-	if err != nil {
-		t.Fatalf("node verify Go cookie failed: %v %s", err, string(vOut))
-	}
-	var verified struct {
-		Valid bool   `json:"valid"`
-		SID   string `json:"sid"`
-	}
-	if err := json.Unmarshal(vOut, &verified); err != nil {
-		t.Fatalf("parse verify output: %v", err)
-	}
-	if !verified.Valid {
-		t.Fatalf("Go cookie token failed Node regex: %q", goCookie.Value)
-	}
+	sid := nodeSessionID(t, nodeBin, goCookie.Value)
 	var storedUserID string
 	var storedAuthVer int
 	if err := f.pg.Pool.QueryRow(ctx,
 		`SELECT user_id, auth_version FROM sessions WHERE id = $1 AND expires_at > now()`,
-		verified.SID,
+		sid,
 	).Scan(&storedUserID, &storedAuthVer); err != nil {
-		t.Fatalf("Node sessionId(%q) lookup in PG16 failed: %v", goCookie.Value, err)
+		t.Fatalf("Node session ID lookup in PG16 failed: %v", err)
 	}
 	if storedUserID != "u-node-admin" || storedAuthVer != 1 {
 		t.Fatalf("unexpected PG session row for Go cookie: uid=%s ver=%d", storedUserID, storedAuthVer)
@@ -248,9 +273,9 @@ process.stdout.write(JSON.stringify({ valid: /^[\w-]{43}$/.test(tok), sid: crypt
 	).Scan(&pgIsoText); err != nil {
 		t.Fatalf("query created_at microseconds: %v", err)
 	}
-	nodeDateOut, err := exec.Command(nodeBin, "-e", `process.stdout.write(new Date(process.argv[1]).toISOString())`, pgIsoText).CombinedOutput()
+	nodeDateOut, err := exec.Command(nodeBin, "-e", `process.stdout.write(new Date(process.argv[1]).toISOString())`, "--", pgIsoText).Output()
 	if err != nil {
-		t.Fatalf("node Date.toISOString failed: %v %s", err, string(nodeDateOut))
+		t.Fatalf("node Date.toISOString failed: %v", err)
 	}
 	if string(nodeDateOut) != regResp.User.CreatedAt {
 		t.Fatalf("Node Date.toISOString(%q) = %q != Go createdAt %q", pgIsoText, string(nodeDateOut), regResp.User.CreatedAt)

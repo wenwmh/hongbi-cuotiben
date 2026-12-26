@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"net/http"
+	"strconv"
 	"sync"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
@@ -37,6 +38,7 @@ func MountM3CRoutes(s *Server) {
 
 	svc, err := classroom.NewService(classroom.Deps{
 		Pool:       s.Pool(),
+		WorkDir:    exportWorkDir(s),
 		Store:      s.Storage(),
 		Box:        s.SecretBox(),
 		Engine:     engine,
@@ -148,6 +150,9 @@ func (b *classroomBridge) Wrap(fn func(http.ResponseWriter, *http.Request) error
 	return b.s.Wrap(func(w http.ResponseWriter, r *http.Request) error {
 		err := fn(w, r)
 		if se, ok := classroom.IsStatusError(err); ok {
+			if se.Status == http.StatusServiceUnavailable && se.RetryAfterSec > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(se.RetryAfterSec))
+			}
 			return &AppError{Status: se.Status, Message: se.Message, RetryAfterSec: se.RetryAfterSec}
 		}
 		return err

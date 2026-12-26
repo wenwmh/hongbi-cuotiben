@@ -68,18 +68,31 @@ export function StudentProfilePage() {
   const returnedCount = archiveQuery.data?.filter(
     (a) => a.classId === leavingClass?.id && a.state === 'returned' && Boolean(a.returnedAt),
   ).length ?? 0;
+  const [batch, setBatch] = useState<{ next: string; saved: number } | null>(null);
   const archiveLabel = returnedCount > ARCHIVE_LIMIT
     ? `打包下载最近 ${ARCHIVE_LIMIT} 份成绩单（ZIP）`
     : '先打包下载全部成绩单（ZIP）';
   const archiveController = useRef<AbortController | null>(null);
   useEffect(() => () => archiveController.current?.abort(), []);
   const archive = useMutation({
-    mutationFn: ({ id, signal }: { id: string; signal: AbortSignal }) =>
-      studentApi.downloadClassFeedbackArchive(id, { signal }),
+    mutationFn: async ({ id, signal }: { id: string; signal: AbortSignal }) => {
+      const { next, count } = await studentApi.downloadClassFeedbackArchive(id, { signal, part: batch?.next });
+      const saved = (batch?.saved ?? 0) + (count ?? Math.min(returnedCount, ARCHIVE_LIMIT));
+      return { next, saved };
+    },
+    onSuccess: ({ next, saved }, { signal }) => {
+      if (!signal.aborted) setBatch(next ? { next, saved } : null);
+    },
+    onError: (err, { signal }) => {
+      if (!signal.aborted && err instanceof ApiError && err.status === 409) setBatch(null);
+    },
     onSettled: (_, __, { signal }) => {
       if (archiveController.current?.signal === signal) archiveController.current = null;
     },
   });
+
+  const archiveError = archive.error?.message;
+  const needsRetryHint = archiveError && !/重试|重新|下载|管理员/.test(archiveError);
 
   function cancelArchive() {
     archiveController.current?.abort();
@@ -328,6 +341,7 @@ export function StudentProfilePage() {
                         type="button"
                         onClick={() => {
                           setLeaveError(null);
+                          setBatch(null);
                           archive.reset();
                           setLeavingClass(cls);
                         }}
@@ -507,7 +521,7 @@ export function StudentProfilePage() {
           }
         }}
         title={leavingClass ? `退出「${leavingClass.name}」？` : '退出班级'}
-        description="退出后将无法再查看该班级的历史作业与成绩单，如需留存可先一键打包下载该班历史成绩单。退出后不再接收该班新作业，你已归集到个人错题本的错题与订正记录仍会保留，后续可随时凭班级码重新加入。"
+        description="退出后将无法再查看该班级的历史作业与成绩单，可先下载成绩单，大文件将分批打包。退出后不再接收该班新作业，你已归集到个人错题本的错题与订正记录仍会保留，后续可随时凭班级码重新加入。"
         confirmLabel="确认退出"
         cancelLabel="取消"
         tone="danger"
@@ -527,8 +541,8 @@ export function StudentProfilePage() {
         ) : (archiveQuery.isPending || archiveQuery.isFetching) && !archive.isPending ? (
           <p role="status">正在查询已发还成绩单…</p>
         ) : returnedCount || archive.isPending ? (
-          <div className="space-y-3">
-            <p>该班当前有 {returnedCount} 份已发还成绩单{returnedCount > ARCHIVE_LIMIT && `（单次最多打包最近 ${ARCHIVE_LIMIT} 份）`}</p>
+          <div className="space-y-3 text-[#12161F]">
+            <p>该班当前有 {returnedCount} 份已发还成绩单{returnedCount > ARCHIVE_LIMIT && `（最多打包最近 ${ARCHIVE_LIMIT} 份）`}</p>
             <Button
               variant="primary"
               className="min-h-[44px] w-full"
@@ -536,13 +550,14 @@ export function StudentProfilePage() {
               disabled={archive.isPending || leaveLock.locked || leaveMutation.isPending}
               onClick={startArchive}
             >
-              {archive.isPending ? '正在打包下载…' : archiveLabel}
+              {archive.isPending ? '正在打包下载…' : (batch ? '下载下一批成绩单（ZIP）' : archiveLabel)}
             </Button>
             {archive.isPending && (
               <Button variant="secondary" className="min-h-[44px] w-full" onClick={cancelArchive}>取消下载</Button>
             )}
-            {archive.isSuccess && <p role="status">已下载 {Math.min(returnedCount, ARCHIVE_LIMIT)} 份成绩单压缩包</p>}
-            {archive.isError && <p role="alert">下载失败：{archive.error.message}，请重试</p>}
+            {batch && <p role="status">已下载 {batch.saved} 份，还有成绩单待下载</p>}
+            {archive.isSuccess && !batch && <p role="status">已下载 {archive.data.saved} 份成绩单压缩包</p>}
+            {archiveError && <p role="alert">下载失败：{archiveError}{needsRetryHint && '，请重试'}</p>}
           </div>
         ) : <p>该班目前暂无已发还的历史成绩单</p>}
       </ConfirmDialog>

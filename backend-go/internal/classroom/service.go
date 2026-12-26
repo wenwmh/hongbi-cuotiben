@@ -23,6 +23,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -102,6 +103,7 @@ type Bridge interface {
 
 // Deps groups dependencies for the classroom service.
 type Deps struct {
+	WorkDir              string
 	Pool                 *pgxpool.Pool
 	Store                storage.Store
 	Box                  *crypto.SecretBox
@@ -137,6 +139,8 @@ type Service struct {
 	joinIPFailLimiter    *fixedWindowLimiter
 	joinUserLimiter      *fixedWindowLimiter
 	archiveLimiter       *fixedWindowLimiter
+	archiveResumeLimiter *fixedWindowLimiter
+	archiveSpool         *exports.ArchiveSpool
 	pdfExportLimiter     *fixedWindowLimiter
 	pdfFlights           *pdfFlightGroup
 	hookMu               sync.RWMutex
@@ -192,7 +196,9 @@ func NewService(deps Deps) (*Service, error) {
 		multipartIdleTimeout: idleTO,
 		joinIPFailLimiter:    newFixedWindowLimiter(30, time.Minute, nowFn),
 		joinUserLimiter:      newFixedWindowLimiter(8, time.Minute, nowFn),
+		archiveSpool:         exports.NewArchiveSpool(deps.WorkDir),
 		archiveLimiter:       newFixedWindowLimiter(3, time.Minute, nowFn),
+		archiveResumeLimiter: newFixedWindowLimiter(60, time.Minute, nowFn),
 		pdfExportLimiter:     newFixedWindowLimiter(20, time.Minute, nowFn),
 		pdfFlights:           newPDFFlightGroup(),
 		OnInvalidateUndo:     deps.OnInvalidateUndo,

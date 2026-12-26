@@ -2368,14 +2368,21 @@ function QuestionResultCard({
 }
 
 function GradeDirtyRouteBlocker({
+  speedResultId,
   shouldBlock,
   onDiscardBeforeProceed,
 }: {
+  speedResultId?: string;
   shouldBlock: () => boolean;
-  onDiscardBeforeProceed: () => void;
+  onDiscardBeforeProceed: (nextResultId: string | null) => void;
 }) {
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    if (currentLocation.pathname === nextLocation.pathname) return false;
+    if (currentLocation.pathname === nextLocation.pathname) {
+      // 同卷深链切题只改变查询参数，仍需先处理快判草稿。
+      const target = new URLSearchParams(nextLocation.search).get('resultId');
+      if (!speedResultId || !target || target === speedResultId ||
+          target === new URLSearchParams(currentLocation.search).get('resultId')) return false;
+    }
     return shouldBlock();
   });
 
@@ -2391,8 +2398,9 @@ function GradeDirtyRouteBlocker({
       cancelLabel="留在此卷"
       confirmLabel="放弃改动并跳转"
       onConfirm={() => {
-        onDiscardBeforeProceed();
-        if (blocker.state === 'blocked') blocker.proceed();
+        if (blocker.state !== 'blocked') return;
+        onDiscardBeforeProceed(new URLSearchParams(blocker.location.search).get('resultId'));
+        blocker.proceed();
       }}
     />
   );
@@ -2682,8 +2690,8 @@ export function SubmissionGradePage() {
     questionNo: string;
     entries: SameQuestionEntry[];
   } | null>(null);
-  const speedActive = speedSession && speedSession.batchId === batchId &&
-    speedSession.entries.some((entry) => entry.submissionId === submissionId);
+  const speedEntry = speedSession?.entries.find((entry) => entry.submissionId === submissionId);
+  const speedActive = speedSession && speedSession.batchId === batchId && !!speedEntry;
   const sameQuestionScope: SameQuestionScope = searchParams.get('sameQ') === 'issues' ? 'issues' : 'all';
   const setSameQuestionScope = useCallback(
     (next: SameQuestionScope) => {
@@ -2711,7 +2719,18 @@ export function SubmissionGradePage() {
 
   const subQuery = useQuery({
     queryKey: ['submission', submissionId],
-    queryFn: () => api.getSubmission(submissionId!),
+    queryFn: async () => {
+      const detail = await api.getSubmission(submissionId!);
+      // 快判刷新失败时保留缓存中的题卡，避免卸载仍有草稿的编辑器。
+      if (speedActive) {
+        if (detail.id !== submissionId || detail.batchId !== batchId ||
+            detail.results.some((row) => row.submissionId !== submissionId) ||
+            !detail.results.some((row) => row.id === speedEntry.resultId && Number.isFinite(Date.parse(row.updatedAt)))) {
+          throw new Error('未读取到当前答卷的最新裁定');
+        }
+      }
+      return detail;
+    },
     enabled: Boolean(submissionId),
     // 只使用目标卷自己的批次摘要维持外壳，绝不复用上一位学生的题卡、分数或页图。
     placeholderData: () => {
@@ -3715,8 +3734,14 @@ export function SubmissionGradePage() {
 
   const dirtyRouteBlocker = hasDataRouter && (
     <GradeDirtyRouteBlocker
+      speedResultId={speedActive ? speedEntry.resultId : undefined}
       shouldBlock={() => !bypassRouteBlockerRef.current && dirtyResultIdsRef.current.size > 0}
-      onDiscardBeforeProceed={() => dirtyResultIdsRef.current.clear()}
+      onDiscardBeforeProceed={(nextResultId) => {
+        dirtyResultIdsRef.current.clear();
+        if (speedActive && nextResultId && !speedSession.entries.some((entry) => entry.resultId === nextResultId)) {
+          setSpeedSession(null);
+        }
+      }}
     />
   );
 
@@ -3729,6 +3754,15 @@ export function SubmissionGradePage() {
           submission={isCurrentSubmission ? submission : undefined}
           failed={subQuery.isError}
           retry={() => void subQuery.refetch()}
+          refreshConflict={async (resultId) => {
+            const { data } = await subQuery.refetch({ throwOnError: true });
+            const latest = data?.results.find((row) => row.id === resultId && row.submissionId === submissionId);
+            if (data?.status !== 'done' || !latest) throw new Error('当前答卷暂不可用');
+            clearUndoIfMatches(resultId);
+            invalidateBatchAndAssignmentCaches(queryClient, batchId);
+            void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
+            return latest.updatedAt;
+          }}
           initialScope={sameQuestionScope}
           onJump={jumpToSameQuestion}
           onExit={(entry) => {

@@ -65,8 +65,12 @@ type classroomFixture struct {
 
 func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
 	t.Helper()
+	return classroomFixtureAt(t, useUDS, t.TempDir(), "")
+}
+
+func classroomFixtureAt(t *testing.T, useUDS bool, storeDir, pyURL string) *classroomFixture {
+	t.Helper()
 	pg := testpg.Open(t)
-	storeDir := t.TempDir()
 	store, err := storage.NewLocalFS(storeDir)
 	if err != nil {
 		t.Fatalf("NewLocalFS: %v", err)
@@ -108,7 +112,7 @@ func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
 		}
 	})
 
-	var pyURL, pyUDS string
+	var pyUDS string
 	if useUDS {
 		// Use short /tmp path so Unix socket path stays under 108 bytes on Linux.
 		sockDir, sErr := os.MkdirTemp("", "hb-py-*")
@@ -125,7 +129,7 @@ func newClassroomFixture(t *testing.T, useUDS bool) *classroomFixture {
 		go func() { _ = hs.Serve(ln) }()
 		t.Cleanup(func() { _ = hs.Close() })
 		pyUDS = "unix://" + sockPath
-	} else {
+	} else if pyURL == "" {
 		ts := httptest.NewServer(pyHandler)
 		t.Cleanup(ts.Close)
 		pyURL = ts.URL

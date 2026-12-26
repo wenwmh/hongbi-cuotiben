@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { QuestionResult, SubmissionDetail } from '@hongbi/schema';
 import { MathText } from '@/components/MathText';
+import { CollapseMotion } from '@/components/ui/motion';
 import { Button, cn, Input } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
@@ -13,6 +14,7 @@ import {
 import {
   findSameQuestionNeighbors, isSameQuestionIssue, type SameQuestionEntry, type SameQuestionScope,
 } from './SameQuestionNav';
+import { overwriteBlock, SpeedGraderConflict, type Conflict, type SpeedDecision } from './SpeedGraderConflict';
 
 interface Props {
   questionNo: string;
@@ -21,6 +23,7 @@ interface Props {
   submission?: SubmissionDetail;
   failed: boolean;
   retry: () => void;
+  refreshConflict: (resultId: string) => Promise<string>;
   initialScope: SameQuestionScope;
   onJump: (entry: SameQuestionEntry) => void;
   onExit: (entry: SameQuestionEntry) => void;
@@ -80,8 +83,11 @@ function Evidence({ item, pages }: { item: EnrichedSubmissionResult; pages: numb
   );
 }
 
-function Decision({ result, onDirty, onSaved, onBusy, locked }: Pick<Props, 'onDirty' | 'onSaved'> & {
+function Decision({
+  result, onDirty, onSaved, onBusy, locked, refreshConflict, onSync,
+}: Pick<Props, 'onDirty' | 'onSaved' | 'refreshConflict'> & {
   result: EnrichedSubmissionResult;
+  onSync: (latest: QuestionResult) => void;
   locked: boolean;
   onBusy: (busy: boolean) => void;
 }) {
@@ -92,18 +98,29 @@ function Decision({ result, onDirty, onSaved, onBusy, locked }: Pick<Props, 'onD
   const [score, setScore] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [retryChoice, setRetryChoice] = useState<ReviewChoice>();
+  const [conflict, setConflict] = useState<Conflict | null>(null);
+  const conflictPanel = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
   const mounted = useRef(true);
-  const dirty = score !== null || review.count > 0 || !!error || locked;
+  const dirty = score !== null || review.count > 0 || !!error || locked || !!conflict;
   const value = score ?? String(item.score ?? '');
   const valid = value.trim() !== '' && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= item.maxScore;
   const incomplete = review.count > 0 && review.count < review.differences.length;
-  const disabled = locked || result.status === 'regrading';
+  const disabled = locked || result.status === 'regrading' || !!conflict;
+  // 等缓存通知到达后才允许操作。对比、采用和覆盖共用当前渲染的同一版裁定。
+  const latest = conflict?.refreshedAt && Date.parse(result.updatedAt) >= Date.parse(conflict.refreshedAt)
+    ? result : undefined;
+  const blocked = conflict && latest ? overwriteBlock(item, latest, conflict) : '';
+  useLayoutEffect(() => {
+    if (conflict) conflictPanel.current?.focus();
+    if (latest) onSync(latest);
+  }, [conflict, latest, onSync]);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      if (saving.current) onBusy(false);
+      onBusy(false);
     };
   }, [onBusy]);
   useLayoutEffect(() => {
@@ -119,21 +136,45 @@ function Decision({ result, onDirty, onSaved, onBusy, locked }: Pick<Props, 'onD
     if (next === null) {
       review.clear();
       setBase(null);
+      setConflict(null);
     }
   }
 
-  async function confirm(whole?: ReviewChoice) {
-    if (disabled || saving.current || incomplete || (!whole && !valid && !review.count)) return;
+  async function refresh({ decision, rejectedAt, message }: Conflict) {
+    const pending = { decision, rejectedAt, message };
+    setConflict(pending);
+    setError('');
+    onBusy(true);
+    try {
+      const refreshedAt = await refreshConflict(item.id);
+      if (!mounted.current) return;
+      if (Date.parse(refreshedAt) < Date.parse(rejectedAt)) throw new Error('版本过旧');
+      setConflict({ ...pending, refreshedAt });
+    } catch {
+      if (mounted.current) setConflict({ ...pending, refreshFailed: true });
+    } finally {
+      if (mounted.current) onBusy(false);
+    }
+  }
+
+  function confirm(whole?: ReviewChoice) {
+    if (disabled || incomplete || (!whole && !valid && !review.count)) return;
+    const decision = score === null
+      ? review.decision(whole ?? (review.count ? undefined : 'primary'))
+      : { score: Number(score) };
+    void save(decision, item.updatedAt, whole);
+  }
+
+  async function save(decision: SpeedDecision, expectedUpdatedAt: string, whole?: ReviewChoice) {
+    if (saving.current || locked) return;
     saving.current = true;
+    setBase(item);
     onBusy(true);
     setError('');
     try {
-      const decision = score === null
-        ? review.decision(whole ?? (review.count ? undefined : 'primary'))
-        : { score: Number(score), expectedUpdatedAt: item.updatedAt };
       const updated = typeof decision === 'string'
-        ? await api.resolveRecheck(item.id, { choice: decision, expectedUpdatedAt: item.updatedAt })
-        : await api.patchResult(item.id, decision);
+        ? await api.resolveRecheck(item.id, { choice: decision, expectedUpdatedAt })
+        : await api.patchResult(item.id, { ...decision, expectedUpdatedAt });
       if (!mounted.current) return;
       if (updated.id !== item.id || updated.submissionId !== item.submissionId) throw new Error('返回的答卷与当前学生不符');
       change(null);
@@ -142,6 +183,11 @@ function Decision({ result, onDirty, onSaved, onBusy, locked }: Pick<Props, 'onD
       onSaved(updated);
     } catch (err) {
       if (!mounted.current) return;
+      if ((err as { status?: number } | null)?.status === 409) {
+        const message = err instanceof Error ? err.message : '本题暂时无法保存，请刷新核对。';
+        await refresh({ decision, rejectedAt: expectedUpdatedAt, message });
+        return;
+      }
       onBusy(false);
       setRetryChoice(whole);
       setError(err instanceof Error ? err.message : '请检查网络连接');
@@ -156,7 +202,7 @@ function Decision({ result, onDirty, onSaved, onBusy, locked }: Pick<Props, 'onD
       if (event.key === 'Enter' || event.key === ' ') {
         if (event.target instanceof Element && event.target.closest('button,summary,a')) return;
         event.preventDefault();
-        void confirm(retryChoice);
+        confirm(retryChoice);
       } else if (/^[1-9]$/.test(event.key) && Number(event.key) <= item.maxScore && !review.count) {
         event.preventDefault();
         change(event.key);
@@ -169,36 +215,63 @@ function Decision({ result, onDirty, onSaved, onBusy, locked }: Pick<Props, 'onD
   return (
     <aside className="flex min-h-0 flex-col border-[var(--border-default)] bg-[var(--bg-subtle)] sm:border-l">
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
-        <label className="flex items-center gap-2 text-sm font-medium">
-          得分
-          <Input type="number" aria-label="本题得分" className="w-24 text-lg tabular-nums" min={0} max={item.maxScore}
+        <div ref={conflictPanel} tabIndex={-1} className="outline-none empty:hidden">
+          <CollapseMotion open={!!conflict} triggerRef={input}>
+            {conflict && <SpeedGraderConflict base={item} latest={latest} conflict={conflict} blocked={blocked} />}
+          </CollapseMotion>
+        </div>
+        <label className={cn('flex items-center gap-2 text-sm font-medium', conflict && score === null && 'hidden')}>
+          {conflict ? '草稿得分' : '得分'}
+          <Input ref={input} type="number" aria-label="本题得分" className="w-24 text-lg tabular-nums" min={0} max={item.maxScore}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                void confirm(retryChoice);
+                confirm(retryChoice);
               }
             }}
             step="0.01" value={value} disabled={disabled || !!review.count} onChange={(e) => change(e.target.value)} />
           / {formatScore(item.maxScore)} 分
         </label>
-        <div className="flex gap-2">
-          <Button disabled={disabled || !!review.count} onClick={() => change(String(item.maxScore))}>满分</Button>
-          <Button disabled={disabled || !!review.count} onClick={() => change('0')}>零分</Button>
-          {dirty && <Button disabled={locked} variant="ghost" onClick={() => change(null)}>还原</Button>}
-        </div>
-        {!valid && <p className="text-xs">请输入 0 至 {formatScore(item.maxScore)} 分</p>}
-        <ReviewDisputes item={item} review={review} disabled={disabled || score !== null} focus={null}
-          onResolve={(choice) => void confirm(choice)} />
-        {item.comment && <div className="text-sm text-[var(--ink-secondary)]"><MathText text={item.comment} /></div>}
+        {!conflict && (
+          <>
+            <div className="flex gap-2">
+              <Button disabled={disabled || !!review.count} onClick={() => change(String(item.maxScore))}>满分</Button>
+              <Button disabled={disabled || !!review.count} onClick={() => change('0')}>零分</Button>
+              {dirty && <Button disabled={locked} variant="ghost" onClick={() => change(null)}>还原</Button>}
+            </div>
+            {!valid && <p className="text-xs">请输入 0 至 {formatScore(item.maxScore)} 分</p>}
+            <ReviewDisputes item={item} review={review} disabled={disabled || score !== null} focus={null}
+              onResolve={confirm} />
+            {item.comment && <div className="text-sm text-[var(--ink-secondary)]"><MathText text={item.comment} /></div>}
+          </>
+        )}
       </div>
       <div className="space-y-2 border-t border-[var(--border-default)] bg-white p-4 text-xs">
         {error && <p role="alert">保存失败：{error}。请重试</p>}
-        <Button variant="primary" className="w-full" loading={locked}
-          disabled={disabled || incomplete || (!valid && !review.count && !retryChoice)}
-          onClick={() => void confirm(retryChoice)}>
-          {error ? '重试保存' : '确认并下一位'}
-        </Button>
-        <p className="text-center text-[var(--ink-muted)]">1–9 赋分 · Enter / 空格确认 · ← → 切换</p>
+        {conflict ? (
+          <>
+            <Button className="w-full" disabled={locked} onClick={() => change(null)}>
+              {latest ? '采用服务器最新结果' : '放弃草稿'}
+            </Button>
+            {latest && !blocked ? (
+              <Button className="w-full" variant="primary" loading={locked}
+                onClick={() => void save(conflict.decision, latest.updatedAt)}>
+                确认复核并覆盖保存
+              </Button>
+            ) : (
+              <Button className="w-full" loading={locked} onClick={() => void refresh(conflict)}>刷新最新裁定</Button>
+            )}
+          </>
+        ) : (
+          <>
+            <Button variant="primary" className="w-full" loading={locked}
+              disabled={disabled || incomplete || (!valid && !review.count && !retryChoice)}
+              onClick={() => confirm(retryChoice)}>
+              {error ? '重试保存' : '确认并下一位'}
+            </Button>
+            <p className="text-center text-[var(--ink-muted)]">1–9 赋分 · Enter / 空格确认 · ← → 切换</p>
+          </>
+        )}
       </div>
     </aside>
   );
@@ -217,22 +290,27 @@ export function SameQuestionSpeedGrader(props: Props) {
       ? props.initialScope : 'all',
   );
   const [busy, setBusy] = useState(false);
+  const [refreshedId, setRefreshedId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [blocked, setBlocked] = useState(false);
-  const dirty = useRef(false);
+  const dirty = useRef<string | null>(null);
   const card = useRef<HTMLButtonElement>(null);
   const current = entries.find((entry) => entry.submissionId === submissionId)!;
   const item: EnrichedSubmissionResult | undefined = submission?.results.find(
     (r) => r.id === current.resultId && r.submissionId === submissionId,
   );
-  const { activeList, prev, next } = findSameQuestionNeighbors(entries, submissionId, scope);
+  // 刷新后即使当前卷已满分，也留在原位供教师核对，切生后再按筛选范围移出。
+  const pinCurrent = scope === 'issues' && refreshedId === current.resultId && !isSameQuestionIssue(current);
+  const { activeList, prev, next } = pinCurrent
+    ? findSameQuestionNeighbors(entries.filter((entry) => entry === current || isSameQuestionIssue(entry)), submissionId, 'all')
+    : findSameQuestionNeighbors(entries, submissionId, scope);
   const remaining = activeList.filter((entry) => !entry.confirmed);
   const trackDirty = useCallback((id: string, changed: boolean) => {
-    dirty.current = changed;
+    dirty.current = changed ? id : null;
     if (!changed) setBlocked(false);
     onDirty(id, changed);
   }, [onDirty]);
-  const canEdit = submission?.status === 'done' && (!props.failed || dirty.current);
+  const canEdit = submission && (dirty.current === current.resultId || (submission.status === 'done' && !props.failed));
   useLayoutEffect(() => {
     card.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [submissionId, scope]);
@@ -247,14 +325,20 @@ export function SameQuestionSpeedGrader(props: Props) {
     action();
   }
 
-  function save(updated: QuestionResult) {
-    props.onSaved(updated);
+  const syncEntry = useCallback((updated: QuestionResult, saved = false) => {
     const needsReview = requiresReview(updated) || updated.verdict === 'review' || updated.score === null;
-    setEntries(entries.map((entry) => entry === current ? {
+    setRefreshedId(saved ? null : updated.id);
+    setEntries((rows) => rows.map((entry) => entry.resultId === updated.id ? {
       ...entry, score: updated.score, maxScore: updated.maxScore, verdict: updated.verdict,
-      confirmed: !needsReview,
+      confirmed: !needsReview && (saved || (updated.status === 'ok' && updated.teacherOverridden)),
       status: needsReview ? 'needs_review' : updated.status,
     } : entry));
+    return needsReview;
+  }, []);
+
+  function save(updated: QuestionResult) {
+    props.onSaved(updated);
+    const needsReview = syncEntry(updated, true);
     if (needsReview) {
       setNotice('仍需人工核对，请继续判分');
       return;
@@ -303,8 +387,8 @@ export function SameQuestionSpeedGrader(props: Props) {
         ) : item && canEdit ? (
           <>
             <Evidence key={item.id} item={item} pages={submission.pageCount} />
-            <Decision key={'decision-' + item.id} result={item} locked={busy} onBusy={setBusy} onSaved={save}
-              onDirty={trackDirty} />
+            <Decision key={`${submissionId}:${props.questionNo}:${item.id}`} result={item} locked={busy} onBusy={setBusy}
+              onSaved={save} onSync={syncEntry} refreshConflict={props.refreshConflict} onDirty={trackDirty} />
           </>
         ) : (
           <div className="col-span-full m-auto p-5 text-sm">

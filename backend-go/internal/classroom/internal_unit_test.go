@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +12,40 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/testpg"
 )
+
+// Change only the storage volume between synchronous requests, keeping
+// the same student's admission counters.
+func (s *Service) SetArchiveWorkDirForTest(dir string) {
+	s.archiveSpool = exports.NewArchiveSpool(dir)
+}
+
+func TestArchivePartValidation(t *testing.T) {
+	rows := make([]sqlcgen.ListStudentFeedbackArchiveRow, 50)
+	parse := func(part string) (int, string, error) {
+		return archivePart(url.Values{"part": {part}}, rows)
+	}
+	_, version, err := parse("start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"50." + version, "01." + version, "1." + strings.Repeat("g", 64), "1." + strings.Repeat("A", 64)} {
+		_, _, err := parse(part)
+		if se, ok := IsStatusError(err); !ok || se.Status != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %q, got %v", part, err)
+		}
+	}
+	if offset, _, err := parse("49." + version); err != nil || offset != 49 {
+		t.Fatalf("last continuation: offset=%d err=%v", offset, err)
+	}
+	_, _, err = parse("1." + strings.Repeat("a", 64))
+	if se, ok := IsStatusError(err); !ok || se.Status != http.StatusConflict {
+		t.Fatalf("expected 409 for stale snapshot, got %v", err)
+	}
+}
 
 func TestInternal_WithTxRetry_TransientPgErrors(t *testing.T) {
 	ctx := context.Background()
