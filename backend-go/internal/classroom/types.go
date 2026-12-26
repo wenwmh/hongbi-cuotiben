@@ -205,23 +205,25 @@ type AssignmentBatchSummary struct {
 
 // AssignmentSummaryView matches @hongbi/schema assignmentSummaryView.
 type AssignmentSummaryView struct {
-	ID            string           `json:"id"`
-	OwnerID       string           `json:"ownerId"`
-	ClassID       string           `json:"classId"`
-	BatchID       string           `json:"batchId"`
-	Title         string           `json:"title"`
-	Description   string           `json:"description"`
-	Attachments   []SourceAsset    `json:"attachments"`
-	DueAt         *string          `json:"dueAt"`
-	AllowLate     bool             `json:"allowLate"`
-	AllowResubmit bool             `json:"allowResubmit"`
-	Status        string           `json:"status"`
-	CreatedAt     string           `json:"createdAt"`
-	UpdatedAt     string           `json:"updatedAt"`
-	ClassName     string           `json:"className"`
-	PaperID       *string          `json:"paperId"`
-	ShowAnswers   bool             `json:"showAnswers"`
-	Counts        AssignmentCounts `json:"counts"`
+	HasQuestionSnapshot   bool             `json:"hasQuestionSnapshot"`
+	QuestionSnapshotCount int              `json:"questionSnapshotCount"`
+	ID                    string           `json:"id"`
+	OwnerID               string           `json:"ownerId"`
+	ClassID               string           `json:"classId"`
+	BatchID               string           `json:"batchId"`
+	Title                 string           `json:"title"`
+	Description           string           `json:"description"`
+	Attachments           []SourceAsset    `json:"attachments"`
+	DueAt                 *string          `json:"dueAt"`
+	AllowLate             bool             `json:"allowLate"`
+	AllowResubmit         bool             `json:"allowResubmit"`
+	Status                string           `json:"status"`
+	CreatedAt             string           `json:"createdAt"`
+	UpdatedAt             string           `json:"updatedAt"`
+	ClassName             string           `json:"className"`
+	PaperID               *string          `json:"paperId"`
+	ShowAnswers           bool             `json:"showAnswers"`
+	Counts                AssignmentCounts `json:"counts"`
 }
 
 // AssignmentRosterRow matches @hongbi/schema assignmentRosterRow.
@@ -246,24 +248,26 @@ type AssignmentRosterRow struct {
 
 // AssignmentDetailView matches @hongbi/schema assignmentDetailView.
 type AssignmentDetailView struct {
-	ID            string                 `json:"id"`
-	OwnerID       string                 `json:"ownerId"`
-	ClassID       string                 `json:"classId"`
-	BatchID       string                 `json:"batchId"`
-	Title         string                 `json:"title"`
-	Description   string                 `json:"description"`
-	Attachments   []SourceAsset          `json:"attachments"`
-	DueAt         *string                `json:"dueAt"`
-	AllowLate     bool                   `json:"allowLate"`
-	AllowResubmit bool                   `json:"allowResubmit"`
-	Status        string                 `json:"status"`
-	CreatedAt     string                 `json:"createdAt"`
-	UpdatedAt     string                 `json:"updatedAt"`
-	ClassName     string                 `json:"className"`
-	ShowAnswers   bool                   `json:"showAnswers"`
-	Batch         AssignmentBatchSummary `json:"batch"`
-	Counts        AssignmentCounts       `json:"counts"`
-	Roster        []AssignmentRosterRow  `json:"roster"`
+	HasQuestionSnapshot   bool                   `json:"hasQuestionSnapshot"`
+	QuestionSnapshotCount int                    `json:"questionSnapshotCount"`
+	ID                    string                 `json:"id"`
+	OwnerID               string                 `json:"ownerId"`
+	ClassID               string                 `json:"classId"`
+	BatchID               string                 `json:"batchId"`
+	Title                 string                 `json:"title"`
+	Description           string                 `json:"description"`
+	Attachments           []SourceAsset          `json:"attachments"`
+	DueAt                 *string                `json:"dueAt"`
+	AllowLate             bool                   `json:"allowLate"`
+	AllowResubmit         bool                   `json:"allowResubmit"`
+	Status                string                 `json:"status"`
+	CreatedAt             string                 `json:"createdAt"`
+	UpdatedAt             string                 `json:"updatedAt"`
+	ClassName             string                 `json:"className"`
+	ShowAnswers           bool                   `json:"showAnswers"`
+	Batch                 AssignmentBatchSummary `json:"batch"`
+	Counts                AssignmentCounts       `json:"counts"`
+	Roster                []AssignmentRosterRow  `json:"roster"`
 }
 
 // ActionSkipEntry matches @hongbi/schema assignmentActionSkip.

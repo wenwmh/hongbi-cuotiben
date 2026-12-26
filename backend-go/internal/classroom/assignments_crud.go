@@ -90,6 +90,7 @@ func validateCreateAssignmentPayload(p createAssignmentPayload) (validatedAssign
 	if out.HasPromptTemplate, out.PromptTemplateID, err = parseOptionalNullableID(p.PromptTemplateID); err != nil {
 		return out, err
 	}
+	out.IncludePaperQuestions = p.IncludePaperQuestions.Value
 	out.HighRes = p.HighRes.Ptr()
 	out.SolveBeforeGrade = p.SolveBeforeGrade.Ptr()
 	if p.RecheckMode.Set {

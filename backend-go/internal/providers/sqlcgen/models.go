@@ -11,18 +11,20 @@ import (
 )
 
 type Assignment struct {
-	ID            string
-	OwnerID       string
-	ClassID       string
-	BatchID       string
-	Title         string
-	Description   string
-	Attachments   []byte
-	DueAt         *time.Time
-	AllowResubmit bool
-	Status        string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID                         string
+	OwnerID                    string
+	ClassID                    string
+	BatchID                    string
+	Title                      string
+	Description                string
+	Attachments                []byte
+	DueAt                      *time.Time
+	AllowResubmit              bool
+	Status                     string
+	CreatedAt                  time.Time
+	UpdatedAt                  time.Time
+	QuestionSnapshot           []byte
+	QuestionSnapshotFigureKeys []string
 }
 
 type AssignmentSubmission struct {

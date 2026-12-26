@@ -221,6 +221,23 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     await waitFor(() => expect(mockExportApi.preflightPaperExport).toHaveBeenCalledWith('p-1', expect.anything()));
   });
 
+  it('校对台保留保存本题为主操作，阅卷与选项模式使用浅底', async () => {
+    mockApi.getPaper.mockResolvedValue(makePaper({
+      questions: [makeQuestion({ kind: 'choice', optionsJson: ['A. 甲', 'B. 乙'] })],
+    }));
+    renderPaperEditor();
+    expect(await screen.findByRole('button', { name: '保存本题' })).toHaveClass('bg-[var(--action-primary)]');
+    for (const name of ['用此卷阅卷', '更多保存方式']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('bg-[var(--bg-surface)]');
+    }
+    for (const name of ['文字/公式选项', '选项已在配图中']) {
+      const mode = screen.getByRole('button', { name });
+      fireEvent.click(mode);
+      expect(mode).toHaveAttribute('aria-pressed', 'true');
+      expect(mode).toHaveClass('bg-[var(--brand-tint)]');
+    }
+  });
+
   it('#116 PaperEditorPage：仅提交脏字段与 expectedUpdatedAt，遇到 412 冲突不清空本地草稿并支持加载远端或覆盖提交', async () => {
     const paper = makePaper();
     mockApi.getPaper.mockResolvedValue(paper);

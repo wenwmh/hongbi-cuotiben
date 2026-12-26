@@ -1016,6 +1016,10 @@ export const api = {
     `/api/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/figure${
       cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
     }`,
+  paperQuestionPartFigureUrl: (paperId: string, questionId: string, partId: string, cacheBust: string) => {
+    const query = new URLSearchParams({ partId, v: cacheBust });
+    return `/api/papers/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}/figure?${query}`;
+  },
   paperQuestionOptionFigureUrl: (
     paperId: string,
     questionId: string,

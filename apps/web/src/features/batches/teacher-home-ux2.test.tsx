@@ -8,12 +8,12 @@ import { PapersPage } from '@/features/papers/PapersPage';
 import { BatchesPage } from './BatchesPage';
 
 const api = vi.hoisted(() => ({
-  me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
+  getPaper: vi.fn(), me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
   listPaperSummaries: vi.fn(), listPapers: vi.fn(), listPoolQuestions: vi.fn(),
   listProviders: vi.fn(), listPromptTemplates: vi.fn(), createBatch: vi.fn(), createSubmission: vi.fn(),
 }));
 const assignmentsApi = vi.hoisted(() => ({
-  listAssignments: vi.fn(), getAssignment: vi.fn(), gradeAssignment: vi.fn(), returnAssignment: vi.fn(),
+  createAssignment: vi.fn(), listAssignments: vi.fn(), getAssignment: vi.fn(), gradeAssignment: vi.fn(), returnAssignment: vi.fn(),
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -148,6 +148,78 @@ describe('教师首页按教学任务创建', () => {
     fireEvent.click(intent.getByRole('button', { name: '批全班答卷' }));
     expect(await screen.findByText(/学生答卷 · 41 个文件/)).toBeInTheDocument();
     expect(screen.getByText(/学生0.pdf、/)).toHaveTextContent('学生40.pdf');
+  });
+
+  it('学生预览保留子问题图、纯文本选项和独立选项图', async () => {
+    api.getPaper.mockResolvedValue({
+      id: 'p1', title: '几何测验', ownerId: 'teacher', status: 'done',
+      questions: [{
+        id: 'q1', paperId: 'p1', no: '1', orderIndex: 0, stemLatex: '观察图形',
+        parts: [
+          { id: 'a+1', partNo: '(1)', stemLatex: '判断形状', optionsJson: ['A. 矩形', 'B. 菱形'],
+            figureKind: 'geometry', figureImageKey: 'parts/stem' },
+          { id: 'b', partNo: '(2)', stemLatex: '选择图示', structuredOptions: [
+            { key: 'A', contentLatex: '图甲', figureImageKey: 'parts/option' },
+          ] },
+        ],
+      }],
+    });
+    desk('/batches?create=assignment&paperId=p1');
+    await waitFor(() => expect(screen.getByLabelText(/作业标题/)).toHaveValue('几何测验'));
+    fireEvent.click(button('预览学生视角'));
+    const dialog = await screen.findByRole('dialog', { name: /学生视角/ });
+    await within(dialog).findByText('判断形状');
+    expect(dialog).toHaveTextContent('矩形');
+    expect(dialog).toHaveTextContent('菱形');
+    const images = Array.from(dialog.querySelectorAll('img'), (img) => img.getAttribute('src'));
+    expect(images).toContain('/api/papers/p1/questions/q1/figure?partId=a%2B1&v=parts%2Fstem');
+    expect(images).toContain('/api/papers/p1/questions/q1/options/A/figure?partId=b&v=parts%2Foption');
+  });
+
+  it.each([true, false])('布置已校试卷，预览脱敏，发布 includePaperQuestions=%s', async (include) => {
+    api.getPaper.mockResolvedValue({
+      id: 'p1', title: '几何测验', ownerId: 'teacher', status: 'done',
+      questions: [{
+        no: '1', orderIndex: 1, stemLatex: '已知三角形', answerLatex: '保密答案', analysisLatex: '保密解析',
+        parts: [{ id: 'a', partNo: '(1)', stemLatex: '求周长', answerLatex: '保密小问' }],
+      }],
+    });
+    assignmentsApi.createAssignment.mockResolvedValue(assignment('created'));
+    desk('/batches?create=assignment&paperId=p1');
+    await waitFor(() => expect(screen.getByLabelText(/作业标题/)).toHaveValue('几何测验'));
+    expect(screen.getByText('发给学生的题目内容')).toBeInTheDocument();
+    expect(screen.getByText('AI 阅卷评分依据')).toBeInTheDocument();
+    const toggle = screen.getByRole('switch', { name: /附带无答案/ });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    if (!include) fireEvent.click(toggle);
+    fireEvent.click(button('预览学生视角'));
+    const preview = await screen.findByRole('dialog', { name: /学生视角/ });
+    expect(preview).toHaveTextContent('批改前允许修改重交');
+    if (include) {
+      await within(preview).findByText('求周长');
+      expect(preview).toHaveTextContent('标准答案与解析已隐藏');
+      expect(preview).toHaveTextContent('已知三角形');
+      expect(preview).not.toHaveTextContent('保密');
+    } else {
+      expect(preview).not.toHaveTextContent('已知三角形');
+    }
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(await screen.findByRole('button', { name: '发布班级作业' }));
+    await waitFor(() => expect(assignmentsApi.createAssignment).toHaveBeenCalledOnce());
+    expect(assignmentsApi.createAssignment.mock.calls[0][0]).toMatchObject({
+      paperId: 'p1', title: '几何测验', includePaperQuestions: include, attachments: [],
+    });
+  });
+
+  it('校对台跳转时列表未含新卷，详情缓存仍可预填并发布', async () => {
+    const client = new QueryClient();
+    const paper = { id: 'fresh', ownerId: 'teacher', title: '刚校对的卷', status: 'done', questions: [] };
+    client.setQueryData(['paper', paper.id], paper);
+    api.getPaper.mockResolvedValue(paper);
+    desk('/batches?create=assignment&paperId=fresh', client);
+    await waitFor(() => expect(button('发布班级作业')).toBeEnabled());
+    expect(screen.getByLabelText(/作业标题/)).toHaveValue(paper.title);
+    expect(screen.getByRole('combobox', { name: '关联题库试卷' })).toHaveTextContent(paper.title);
   });
 
   it('保留试卷预填深链', async () => {

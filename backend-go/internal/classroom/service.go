@@ -136,6 +136,7 @@ type Service struct {
 	multipartIdleTimeout time.Duration
 	joinIPFailLimiter    *fixedWindowLimiter
 	joinUserLimiter      *fixedWindowLimiter
+	archiveLimiter       *fixedWindowLimiter
 	pdfExportLimiter     *fixedWindowLimiter
 	pdfFlights           *pdfFlightGroup
 	hookMu               sync.RWMutex
@@ -191,6 +192,7 @@ func NewService(deps Deps) (*Service, error) {
 		multipartIdleTimeout: idleTO,
 		joinIPFailLimiter:    newFixedWindowLimiter(30, time.Minute, nowFn),
 		joinUserLimiter:      newFixedWindowLimiter(8, time.Minute, nowFn),
+		archiveLimiter:       newFixedWindowLimiter(3, time.Minute, nowFn),
 		pdfExportLimiter:     newFixedWindowLimiter(20, time.Minute, nowFn),
 		pdfFlights:           newPDFFlightGroup(),
 		OnInvalidateUndo:     deps.OnInvalidateUndo,
@@ -314,6 +316,9 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Head("/student/assignments/{id}/results/{resultId}/figure", s.bridge.Wrap(s.handleStudentGetResultFigure))
 	api.Get("/student/assignments/{id}/pages/{page}", s.bridge.Wrap(s.handleStudentGetPage))
 	api.Head("/student/assignments/{id}/pages/{page}", s.bridge.Wrap(s.handleStudentGetPage))
+	api.Get("/student/classes/{id}/feedback-archive.zip", s.bridge.Wrap(s.handleStudentFeedbackArchive))
+	api.Get("/student/assignments/{id}/snapshot-figures/{index}", s.bridge.Wrap(s.handleStudentSnapshotFigure))
+	api.Head("/student/assignments/{id}/snapshot-figures/{index}", s.bridge.Wrap(s.handleStudentSnapshotFigure))
 	api.Get("/student/assignments/{id}/export.pdf", s.bridge.Wrap(s.handleStudentExportPDF))
 	api.Get("/student/mistakes", s.bridge.Wrap(s.handleStudentListMistakes))
 	api.Get("/student/mistakes/{id}", s.bridge.Wrap(s.handleStudentGetMistake))

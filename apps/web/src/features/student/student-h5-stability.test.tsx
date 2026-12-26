@@ -543,7 +543,7 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     fireEvent.click(screen.getByRole('button', { name: '退出班级' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(
-      within(dialog).getByText(/退出后将无法再查看该班级的历史作业与成绩单，如需留存请先前往对应作业下载成绩单/),
+      within(dialog).getByText(/退出后将无法再查看该班级的历史作业与成绩单，如需留存可先一键打包下载该班历史成绩单/),
     ).toBeInTheDocument();
     expect(within(dialog).getByText(/个人错题本的错题与订正记录仍会保留/)).toBeInTheDocument();
   });

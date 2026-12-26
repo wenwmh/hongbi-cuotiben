@@ -1,3 +1,5 @@
+import { useBackgroundRedraw } from './useBackgroundRedraw';
+import { EditorPreview, PaperEditorFocusRail, usePaperLayout } from './PaperEditorFocusRail';
 import { refreshReferences, refreshSharedQuestion } from './libraryCache';
 import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
@@ -477,6 +479,8 @@ function OptionFigureThumbnail({
 
 /** 按 question.id 强隔离的单题 LaTeX & 矢量配图编辑器（含复合小问、图形选项、AI 矢量重绘与原地拆合题） */
 function QuestionEditorPane({
+  focusLayout,
+  redraws,
   paperId,
   pageCount,
   currentPage,
@@ -491,6 +495,8 @@ function QuestionEditorPane({
   onRequestMerge,
   editorHandleRef,
 }: {
+  focusLayout: boolean;
+  redraws: ReturnType<typeof useBackgroundRedraw<PaperQuestion>>;
   paperId: string;
   pageCount: number;
   currentPage: number;
@@ -951,46 +957,39 @@ function QuestionEditorPane({
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  const applyRedraw = (updated: PaperQuestion) => {
-    editedFigure.current.delete('figureSvg');
-    editedFigure.current.delete('figureTikz');
-    editedFigure.current.delete('figureMode');
-    setFigureSvg(updated.figureSvg ?? '');
-    setFigureTikz(updated.figureTikz ?? '');
-    if (updated.figureKind) setFigureKind(updated.figureKind);
-    if (updated.figureMode) setFigureMode(updated.figureMode);
-    if (updated.updatedAt) latestUpdatedAtRef.current = updated.updatedAt;
-    setBaseQuestion((prev) => {
-      const next: PaperQuestion = {
-        ...prev,
-        figureSvg: updated.figureSvg,
-        figureTikz: updated.figureTikz,
-        ...(updated.figureKind ? { figureKind: updated.figureKind } : {}),
-        ...(updated.figureMode ? { figureMode: updated.figureMode } : {}),
-        ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
-      };
-      baseQuestionRef.current = next;
-      return next;
-    });
-    queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) =>
-      prev
-        ? {
-            ...prev,
-            questions: prev.questions.map((q) =>
-              q.id === updated.id
-                ? {
-                    ...q,
-                    figureSvg: updated.figureSvg,
-                    figureTikz: updated.figureTikz,
-                    ...(updated.figureKind ? { figureKind: updated.figureKind } : {}),
-                    ...(updated.figureMode ? { figureMode: updated.figureMode } : {}),
-                    ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
-                  }
-                : q,
-            ),
-          }
-        : prev,
-    );
+  const applyRedraw = (updated: PaperQuestion, background = false) => {
+    const current = queryClient.getQueryData<PaperDetail>(['paper', paperId])?.questions.find((q) => q.id === question.id);
+    if (!current || updated.id !== question.id || current.questionId !== question.questionId ||
+        current.updatedAt > updated.updatedAt) return;
+
+    const patch = {
+      figureSvg: updated.figureSvg,
+      figureTikz: updated.figureTikz,
+      ...(updated.figureKind ? { figureKind: updated.figureKind } : {}),
+      ...(updated.figureMode ? { figureMode: updated.figureMode } : {}),
+      ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+    };
+    // 切题后只合并配图字段。后台期间若改过配图，保留草稿及原版本交给保存冲突检查。
+    if (mountedRef.current && (!background || (editedFigure.current.size === 0 &&
+        current.updatedAt === question.updatedAt && baseQuestionRef.current.updatedAt === question.updatedAt))) {
+      editedFigure.current.delete('figureSvg');
+      editedFigure.current.delete('figureTikz');
+      editedFigure.current.delete('figureMode');
+      setFigureSvg(updated.figureSvg ?? '');
+      setFigureTikz(updated.figureTikz ?? '');
+      if (updated.figureKind) setFigureKind(updated.figureKind);
+      if (updated.figureMode) setFigureMode(updated.figureMode);
+      if (updated.updatedAt) latestUpdatedAtRef.current = updated.updatedAt;
+      setBaseQuestion((prev) => {
+        const next = { ...prev, ...patch };
+        baseQuestionRef.current = next;
+        return next;
+      });
+    }
+    queryClient.setQueryData<PaperDetail>(['paper', paperId], (prev) => prev && ({
+      ...prev,
+      questions: prev.questions.map((q) => q.id === updated.id ? { ...q, ...patch } : q),
+    }));
     refreshSharedQuestion(queryClient);
     push(`第 ${no.trim() || question.no} 题 AI 矢量重绘完成`, 'success');
   };
@@ -1528,9 +1527,9 @@ function QuestionEditorPane({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto xl:grid xl:grid-cols-2 xl:overflow-hidden">
+    <div className={cn('flex min-h-0 flex-1 flex-col overflow-y-auto', !focusLayout && 'lg:grid lg:grid-cols-2 lg:overflow-hidden')}>
       {/* 中栏：LaTeX / SVG 源码编辑 */}
-      <div className="border-b border-[var(--border-default)] bg-[var(--bg-surface)] p-4 space-y-3 xl:overflow-y-auto xl:border-r xl:border-b-0">
+      <div className={cn('shrink-0 min-w-0 border-b border-[var(--border-default)] bg-white p-4 space-y-3', !focusLayout && 'lg:overflow-y-auto lg:border-r lg:border-b-0')}>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] pb-2.5">
           <div className="flex items-baseline gap-2 min-w-0">
             <h2
@@ -1618,12 +1617,12 @@ function QuestionEditorPane({
                   <DropdownMenuTrigger asChild>
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant="secondary"
                       aria-label="更多保存方式"
                       title="切换原地勘误同步或另存为本卷独立变式题"
                       disabled={saveMutation.isPending || forkVariantMutation.isPending}
                       className={cn(
-                        'max-sm:min-h-[40px] rounded-l-none border-l border-white/20 px-1.5',
+                        'max-sm:min-h-[40px] rounded-l-none border-l-0 px-1.5',
                         SOLID_FOCUS_RING,
                       )}
                     >
@@ -1748,7 +1747,7 @@ function QuestionEditorPane({
                   className={cn(
                     'rounded-[3px] px-2 py-0.5 max-sm:min-h-[36px] font-medium transition-colors cursor-pointer',
                     !isGraphicChoiceMode
-                      ? 'bg-[var(--brand)] text-white'
+                      ? 'bg-[var(--brand-tint)] text-[var(--brand)] ring-1 ring-inset ring-[var(--brand-border)]'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                   )}
                 >
@@ -1761,7 +1760,7 @@ function QuestionEditorPane({
                   className={cn(
                     'rounded-[3px] px-2 py-0.5 max-sm:min-h-[36px] font-medium transition-colors cursor-pointer',
                     isGraphicChoiceMode
-                      ? 'bg-[var(--brand)] text-white'
+                      ? 'bg-[var(--brand-tint)] text-[var(--brand)] ring-1 ring-inset ring-[var(--brand-border)]'
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                   )}
                 >
@@ -1792,7 +1791,7 @@ function QuestionEditorPane({
                           'inline-flex h-7 w-9 max-sm:min-h-[40px] max-sm:w-11 items-center justify-center rounded-[4px] border font-mono-data text-xs font-bold transition-colors cursor-pointer',
                           SOLID_FOCUS_RING,
                           active
-                            ? 'border-[var(--brand)] bg-[var(--brand)] text-white'
+                            ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand)]'
                             : 'border-[var(--border-default)] bg-white text-[var(--ink-primary)] hover:border-[var(--brand)]',
                         )}
                       >
@@ -1912,7 +1911,7 @@ function QuestionEditorPane({
                               className={cn(
                                 'inline-flex items-center justify-center rounded-[3px] px-2 py-0.5 max-sm:min-h-[40px] max-sm:px-2.5 max-sm:text-xs font-medium transition-colors cursor-pointer',
                                 optionLayout === val
-                                  ? 'bg-[var(--brand)] text-white'
+                                  ? 'bg-[var(--brand-tint)] text-[var(--brand)]'
                                   : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                               )}
                             >
@@ -2190,7 +2189,7 @@ function QuestionEditorPane({
                                     className={cn(
                                       'inline-flex items-center justify-center rounded-[3px] px-2 py-0.5 max-sm:min-h-[40px] max-sm:px-2.5 max-sm:text-xs font-medium transition-colors cursor-pointer',
                                       part.optionLayout === val
-                                        ? 'bg-[var(--brand)] text-white'
+                                        ? 'bg-[var(--brand-tint)] text-[var(--brand)]'
                                         : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
                                     )}
                                   >
@@ -2649,7 +2648,7 @@ function QuestionEditorPane({
       </div>
 
       {/* 右栏：单页纸面 KaTeX + 矢量图实时预览（无框套框） */}
-      <div className="bg-[var(--bg-canvas)] p-4 sm:p-5 space-y-4 xl:overflow-y-auto">
+      <EditorPreview focus={focusLayout}>
         <Card className="divide-y divide-[var(--border-default)]">
           <div className="space-y-3 p-5">
             <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-2.5">
@@ -2705,6 +2704,7 @@ function QuestionEditorPane({
                     size="sm"
                     variant="secondary"
                     ref={redrawTrigger}
+                    disabled={redraws.pending.includes(question.id)}
                     onClick={() => setRedrawOpen(true)}
                     className={cn(
                       'max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--bg-surface)] text-[var(--brand-ink)] hover:border-[var(--brand)] hover:bg-[var(--brand-tint)]',
@@ -2783,7 +2783,7 @@ function QuestionEditorPane({
             </div>
           )}
         </Card>
-      </div>
+      </EditorPreview>
 
       <ConfirmDialog
         open={deleteOpen}
@@ -3036,6 +3036,7 @@ function QuestionEditorPane({
         title={`AI 矢量重绘 · 第 ${no || question.no} 题`}
         initialFigureKind={figureKind}
         onSubmit={(id, input, signal) => api.redrawPaperQuestionFigure(paperId, id, input, { signal })}
+        onBackgroundStart={(task) => redraws.start(task, (updated) => applyRedraw(updated, true))}
         onSuccess={applyRedraw}
       />
 
@@ -4156,6 +4157,8 @@ export function PaperEditorPage() {
     typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
       ? window.localStorage
       : undefined;
+  const layout = usePaperLayout();
+  const redraws = useBackgroundRedraw<PaperQuestion>(paperId);
   const editorLayout = useDefaultLayout({ id: 'hb-paper-editor-split', storage: safeStorage });
 
   const { connection } = usePaperEvents(paperId);
@@ -4920,7 +4923,7 @@ export function PaperEditorPage() {
                   </button>
                 </h1>
                 {paper.subject && <Badge tone="neutral">{paper.subject}</Badge>}
-                <Badge tone={meta.tone} pulse={meta.pulse}>
+                <Badge tone={meta.tone} pulse={meta.pulse} className="bg-[var(--bg-subtle)]">
                   {meta.label}
                 </Badge>
                 {connection === 'reconnecting' && (
@@ -4969,7 +4972,7 @@ export function PaperEditorPage() {
                   if (val === currentPaperTemplateId) return;
                   updateTemplateMutation.mutate(val);
                 }}
-                className={cn('w-44 max-sm:min-h-[40px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
+                className={cn('w-44 xl:min-w-[224px] max-sm:min-h-[40px] max-sm:text-[16px]', SOLID_FOCUS_RING)}
               />
               {extractTemplatesQuery.isError && (
                 <Button
@@ -4985,6 +4988,10 @@ export function PaperEditorPage() {
           )}
           {paper.status === 'done' && (
             <>
+              {redraws.pending.length > 0 && (
+                <Badge tone="neutral">配图重绘中… {redraws.pending.length}</Badge>
+              )}
+              {layout.switcher}
               <Button
                 size="sm"
                 variant="secondary"
@@ -5070,7 +5077,14 @@ export function PaperEditorPage() {
               </DropdownMenu>
               <Button
                 size="sm"
-                variant="brand"
+                variant="secondary"
+                onClick={() => guardDirtyAction({ kind: 'navigate', to: `/batches?create=assignment&paperId=${encodeURIComponent(paper.id)}` })}
+              >
+                布置作业
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
                 onClick={() => guardDirtyAction({ kind: 'navigate', to: `/batches?paperId=${paper.id}` })}
               >
@@ -5335,10 +5349,14 @@ export function PaperEditorPage() {
               minSize="40%"
               className="flex min-w-0 flex-col sm:flex-row overflow-hidden"
             >
+              {layout.focus && (
+                <PaperEditorFocusRail questions={questions} activeId={activeQ?.id}
+                  expanded={layout.expanded} onToggle={layout.toggleOutline} onSelect={handleOutlineQuestionClick} />
+              )}
               <aside
                 data-slot="paper-question-outline"
                 aria-label="试卷题目树状大纲"
-                className="flex shrink-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-sidebar)]/60 sm:w-[216px] sm:border-b-0 sm:border-r lg:w-[248px] overflow-hidden"
+                className={cn('flex shrink-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-sidebar)]/60 sm:w-[216px] sm:border-b-0 sm:border-r lg:w-[248px] overflow-hidden', layout.focus && !layout.expanded && 'hidden')}
               >
                 {/* 顶部常驻：整卷总分与题量看板 */}
                 <div
@@ -5852,6 +5870,8 @@ export function PaperEditorPage() {
                   className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
                 >
                 <QuestionEditorPane
+                  focusLayout={layout.focus}
+                  redraws={redraws}
                   key={`${activeQ.id}:${editorRevision}`}
                   paperId={paper.id}
                   pageCount={paper.pageCount}

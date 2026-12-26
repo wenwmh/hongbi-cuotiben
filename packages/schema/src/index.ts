@@ -502,6 +502,8 @@ export const structuredOption = z.strictObject({
 export const questionPart = z.strictObject({
   id,
   partNo: questionNo,
+  optionsJson: z.array(latex).max(40).optional(),
+  figureKind: figureKind.optional(),
   kind: z.enum(['choice', 'boolean', 'fill', 'written']).default('written'),
   maxScore: score,
   stemLatex: latex.min(1),
@@ -1454,6 +1456,7 @@ export const assignmentSubmission = z.object({
   updatedAt: date,
 });
 export const createAssignmentInput = z.strictObject({
+  includePaperQuestions: z.boolean().optional(),
   classId: id,
   title,
   description: safeText(4000).default(''),
@@ -1538,6 +1541,8 @@ export const assignmentBatchSummary = z.object({
   instructions: latex,
 });
 export const assignmentSummaryView = assignment.extend({
+  hasQuestionSnapshot: z.boolean().optional(),
+  questionSnapshotCount: z.number().int().nonnegative().optional(),
   className: z.string(),
   paperId: id.nullable(),
   showAnswers: z.boolean(),
@@ -1561,6 +1566,8 @@ export const assignmentRosterRow = z.object({
   submissionError: z.string().nullable(),
 });
 export const assignmentDetailView = assignment.extend({
+  hasQuestionSnapshot: z.boolean().optional(),
+  questionSnapshotCount: z.number().int().nonnegative().optional(),
   className: z.string(),
   showAnswers: z.boolean(),
   batch: assignmentBatchSummary,
@@ -1646,7 +1653,31 @@ export const studentAssignmentFeedback = z.object({
   showAnswers: z.boolean(),
   results: z.array(studentAssignmentFeedbackResult),
 });
+const snapshotOption = z.strictObject({
+  key: z.string(),
+  label: z.string(),
+  text: z.string(),
+  figureSvg: z.string().nullable(),
+  figureImageUrl: z.string().nullable(),
+});
+const snapshotBody = z.strictObject({
+  no: z.string(),
+  stemLatex: z.string(),
+  optionsJson: z.array(z.string()),
+  structuredOptions: z.array(snapshotOption),
+  optionLayout,
+  figureKind,
+  figureSvg: z.string().nullable(),
+  figureImageUrl: z.string().nullable(),
+});
+export const studentAssignmentQuestionPartSnapshot = snapshotBody.extend({ id });
+export const studentAssignmentQuestionSnapshot = snapshotBody.extend({
+  index: z.number().int().nonnegative(),
+  orderIndex: z.number().int(),
+  parts: z.array(studentAssignmentQuestionPartSnapshot),
+});
 export const studentAssignmentDetailView = z.object({
+  questionSnapshot: z.array(studentAssignmentQuestionSnapshot).nullable().optional(),
   id,
   classId: id,
   className: z.string(),
@@ -1936,6 +1967,8 @@ export type AssignmentDetailView = z.output<typeof assignmentDetailView>;
 export type GradeAssignmentResult = z.output<typeof gradeAssignmentResult>;
 export type ReturnAssignmentResult = z.output<typeof returnAssignmentResult>;
 export type StudentAssignmentListItem = z.output<typeof studentAssignmentListItem>;
+export type StudentAssignmentQuestionPartSnapshot = z.output<typeof studentAssignmentQuestionPartSnapshot>;
+export type StudentAssignmentQuestionSnapshot = z.output<typeof studentAssignmentQuestionSnapshot>;
 export type StudentAssignmentDetailView = z.output<typeof studentAssignmentDetailView>;
 export type StudentMistakeView = z.output<typeof studentMistakeView>;
 export type User = z.output<typeof user>;

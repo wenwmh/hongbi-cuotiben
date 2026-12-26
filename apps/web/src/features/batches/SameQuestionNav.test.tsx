@@ -101,6 +101,7 @@ describe('SameQuestionNav 同题跨卷连续复核', () => {
     );
     const onScopeChange = vi.fn();
     const onJump = vi.fn();
+    const start = vi.fn();
 
     render(
       <SameQuestionNav
@@ -109,6 +110,7 @@ describe('SameQuestionNav 同题跨卷连续复核', () => {
         currentSubmissionId="sub-2"
         scope="all"
         onScopeChange={onScopeChange}
+        onStartSpeedGrading={start}
         onJump={onJump}
       />,
     );
@@ -124,6 +126,8 @@ describe('SameQuestionNav 同题跨卷连续复核', () => {
       expect(btn.className).toContain('max-sm:min-h-[40px]');
     }
 
+    fireEvent.click(screen.getByRole('button', { name: '同题快判' }));
+    expect(start).toHaveBeenCalledOnce();
     fireEvent.click(prevBtn);
     expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ submissionId: 'sub-1', resultId: 'r-1-12' }));
 
@@ -265,4 +269,11 @@ describe('SameQuestionNav 同题跨卷连续复核', () => {
     );
     expect(entries.map((e) => e.submissionId)).toEqual(['sub-1', 'sub-3']);
   });
+});
+
+it('只有一份答卷时隐藏同题快判', () => {
+  const entries = buildSameQuestionEntries(stats, { questionNo: '12' }, siblingSubs).slice(0, 1);
+  render(<SameQuestionNav entries={entries} questionNo="12" currentSubmissionId={entries[0].submissionId}
+    scope="all" onScopeChange={vi.fn()} onJump={vi.fn()} onStartSpeedGrading={vi.fn()} />);
+  expect(screen.queryByText('同题快判')).toBeNull();
 });

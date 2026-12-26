@@ -585,3 +585,32 @@
     animation: none !important;
   }
 }
+
+.student-review-print {
+  display: none;
+}
+
+/* 分享匿名回顾截图时，遮住弹窗背后的姓名、班级与逐题评语。 */
+body:has(> .student-review-print) > #root {
+  visibility: hidden;
+}
+
+@media print {
+  html body:has(> .student-review-print) > #root,
+  html body:has(> .student-review-print) > :not(.student-review-print) {
+    display: none !important;
+  }
+
+  body > .student-review-print {
+    display: block !important;
+  }
+
+  .student-review-print article {
+    font-size: 10pt;
+    line-height: 1.45;
+  }
+
+  .student-review-print article > p {
+    margin-block: 8pt;
+  }
+}

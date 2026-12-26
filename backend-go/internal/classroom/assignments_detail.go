@@ -160,7 +160,12 @@ func (s *Service) buildAssignmentDetail(ctx context.Context, asgn sqlcgen.Assign
 	if autoDraft {
 		effPaperID = nil
 	}
+	snapshot, err := readQuestionSnapshot(asgn.QuestionSnapshot)
+	if err != nil {
+		return AssignmentDetailView{}, err
+	}
 	return AssignmentDetailView{
+		HasQuestionSnapshot: len(snapshot) > 0, QuestionSnapshotCount: len(snapshot),
 		ID: asgn.ID, OwnerID: asgn.OwnerID, ClassID: asgn.ClassID, BatchID: asgn.BatchID,
 		Title: asgn.Title, Description: asgn.Description, Attachments: parseSourceAssets(asgn.Attachments),
 		DueAt: formatTimePtr(asgn.DueAt), AllowLate: allowLate, AllowResubmit: asgn.AllowResubmit, Status: asgn.Status,
@@ -238,6 +243,7 @@ func (s *Service) handleListAssignments(w http.ResponseWriter, r *http.Request) 
 			allowLate = v
 		}
 		out = append(out, AssignmentSummaryView{
+			HasQuestionSnapshot: row.QuestionSnapshotCount > 0, QuestionSnapshotCount: int(row.QuestionSnapshotCount),
 			ID: row.ID, OwnerID: row.OwnerID, ClassID: row.ClassID, BatchID: row.BatchID,
 			Title: row.Title, Description: row.Description, Attachments: parseSourceAssets(row.Attachments),
 			DueAt: formatTimePtr(row.DueAt), AllowLate: allowLate, AllowResubmit: row.AllowResubmit, Status: row.Status,

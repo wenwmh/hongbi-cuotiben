@@ -39,8 +39,8 @@ func TestStage2_StudentMistakesPartScoresOverride_NullJSONB_And_SpatialCropProte
 		VALUES ('p-s2', 't-s2', 'Stage2卷', '数学', '[{"key":"p.pdf","name":"p.pdf","mime":"application/pdf","bytes":50}]'::jsonb, 'done', 'library', $1, $1)`, now)
 	f.mustExec(`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, parts, options_json, structured_options, answer_latex, analysis_latex, created_at, updated_at) VALUES
 		('q-s2-ovr',  't-s2', 'verified', '数学', 'written', 10, '复合大题',
-		  '[{"id":"p1","partNo":"(1)","maxScore":4,"stemLatex":"小问1"},{"id":"p2","partNo":"(2)","maxScore":6,"stemLatex":"小问2"}]'::jsonb,
-		  '[]'::jsonb, '[]'::jsonb, '答1', '解1', $1, $1),
+		  '[{"id":"p1","partNo":"(1)","maxScore":4,"stemLatex":"小问1","figureImageKey":"private/part","structuredOptions":[{"key":"A","figureKey":"private/nested","contentLatex":"子问选项"}]},{"id":"p2","partNo":"(2)","maxScore":6,"stemLatex":"小问2"}]'::jsonb,
+		  '[]'::jsonb, '[{"key":"B","contentLatex":"主选项","figureImageKey":"private/option","figureKey":"private/legacy"}]'::jsonb, '答1', '解1', $1, $1),
 		('q-s2-null', 't-s2', 'verified', '数学', 'written', 5, '历史空JSONB题',
 		  'null'::jsonb, 'null'::jsonb, 'null'::jsonb, '答2', '解2', $1, $1)`, now)
 	f.mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, created_at, updated_at) VALUES
@@ -77,6 +77,17 @@ func TestStage2_StudentMistakesPartScoresOverride_NullJSONB_And_SpatialCropProte
 	recList := f.doJSON(http.MethodGet, "/api/student/mistakes?corrected=false", nil, cStu, nil)
 	if recList.Code != http.StatusOK {
 		t.Fatalf("GET /api/student/mistakes failed (PG 22023 regression?): %d %s", recList.Code, recList.Body.String())
+	}
+	var mistakeID string
+	if err := f.pg.Pool.QueryRow(ctx, "SELECT id FROM mistakes WHERE question_result_id='qr-s2-1' AND owner_id='stu-s2'").Scan(&mistakeID); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/student/mistakes", "/api/student/mistakes/" + mistakeID} {
+		rec := f.doJSON(http.MethodGet, path, nil, cStu, nil)
+		data := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(data, "主选项") || !strings.Contains(data, "子问选项") || strings.Contains(data, "figureImageKey") || strings.Contains(data, "figureKey") || strings.Contains(data, "private/") {
+			t.Fatalf("unexpected student options at %s: %d %s", path, rec.Code, data)
+		}
 	}
 	body := recList.Body.String()
 	if !strings.Contains(body, `"maxScore":5`) || !strings.Contains(body, `"maxScore":10`) {

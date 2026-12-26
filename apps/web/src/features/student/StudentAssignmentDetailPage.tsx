@@ -1,3 +1,5 @@
+import { StudentSnapshotQuestions } from './StudentSnapshotQuestions';
+import { StudentStudyReviewModal } from './StudentStudyReviewModal';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link,
@@ -822,6 +824,10 @@ export function StudentAssignmentDetailPage() {
           </section>
         )}
 
+        {detail.state !== 'returned' && detail.questionSnapshot && detail.questionSnapshot.length > 0 && (
+          <StudentSnapshotQuestions questions={detail.questionSnapshot} />
+        )}
+
         {/* ==================== 状态分支 1：未提交 / 交卷与改交态（#132） ==================== */}
         {detail.canSubmit && (
           <div>
@@ -1173,7 +1179,7 @@ export function StudentAssignmentDetailPage() {
                         'no-print transition-colors',
                         isStageBarRetreated
                           ? 'relative z-10 border-t border-[var(--border-default)] bg-[#FFFFFF] pt-3'
-                          : 'fixed inset-x-0 bottom-[calc(59px+env(safe-area-inset-bottom))] z-20 border-t border-[var(--border-default)] bg-[#FFFFFF]/96 px-3.5 py-2.5 shadow-[0_-8px_24px_-16px_rgba(17,22,31,0.18)] backdrop-blur-md md:sticky md:bottom-0 md:mx-0 md:px-0 md:py-3 md:shadow-none',
+                          : 'fixed inset-x-0 bottom-[calc(63px+env(safe-area-inset-bottom))] z-20 border-y md:border-b-0 border-[var(--border-default)] bg-[#FFFFFF]/96 px-3.5 py-2.5 shadow-[0_4px_0_#F3F5F8,0_-8px_24px_-16px_rgba(17,22,31,0.18)] backdrop-blur-md md:sticky md:bottom-0 md:mx-0 md:px-0 md:py-3 md:shadow-none',
                       )}
                     >
                       <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-2.5">
@@ -1508,6 +1514,7 @@ export function StudentAssignmentDetailPage() {
             >
               <div className="flex flex-wrap items-center justify-between gap-2.5">
                 <div className="flex flex-wrap items-center gap-2">
+                  <StudentStudyReviewModal key={detail.id} detail={detail} />
                   {feedback.showAnswers ? (
                     <>
                       <Button

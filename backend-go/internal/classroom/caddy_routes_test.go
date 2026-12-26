@@ -28,7 +28,7 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		t.Fatalf("chi.Walk: %v", err)
 	}
 
-	// Exact 33 M3-C logical routes + 6 HEAD media routes = 39 chi registrations.
+	// Exact 35 M3-C logical routes + 7 HEAD media routes = 42 chi registrations.
 	wantM3CRoutes := []string{
 		"GET /api/classes",
 		"POST /api/classes",
@@ -63,6 +63,9 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		"HEAD /api/student/assignments/{id}/results/{resultId}/figure",
 		"GET /api/student/assignments/{id}/pages/{page}",
 		"HEAD /api/student/assignments/{id}/pages/{page}",
+		"GET /api/student/classes/{id}/feedback-archive.zip",
+		"GET /api/student/assignments/{id}/snapshot-figures/{index}",
+		"HEAD /api/student/assignments/{id}/snapshot-figures/{index}",
 		"GET /api/student/assignments/{id}/export.pdf",
 		"GET /api/student/mistakes",
 		"GET /api/student/mistakes/{id}",
@@ -72,17 +75,17 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		"GET /api/student/mistakes/{id}/corrections/{index}/image",
 		"HEAD /api/student/mistakes/{id}/corrections/{index}/image",
 	}
-	if len(wantM3CRoutes) != 39 {
-		t.Fatalf("expected 39 M3-C method+path expectations, got %d", len(wantM3CRoutes))
+	if len(wantM3CRoutes) != 42 {
+		t.Fatalf("expected 42 M3-C method+path expectations, got %d", len(wantM3CRoutes))
 	}
 	for _, want := range wantM3CRoutes {
 		if !registered[want] {
 			t.Errorf("missing M3-C route registration: %s", want)
 		}
 	}
-	// M0+M1+M2 (108) + M3-A (10) + M3-B (36) + M3-C (39) = 193 registrations on integrated M3 server.
-	if len(registered) != 193 {
-		t.Fatalf("expected 193 total chi registrations on integrated M3 server (108 + 10 + 36 + 39), got %d", len(registered))
+	// M0+M1+M2 (108) + M3-A (10) + M3-B (36) + M3-C (42) = 196 registrations on integrated M3 server.
+	if len(registered) != 196 {
+		t.Fatalf("expected 196 total chi registrations on integrated M3 server (108 + 10 + 36 + 42), got %d", len(registered))
 	}
 
 	_, thisFile, _, _ := runtime.Caller(0)

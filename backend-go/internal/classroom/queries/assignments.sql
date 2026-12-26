@@ -12,6 +12,7 @@ SELECT
   a.status,
   a.created_at,
   a.updated_at,
+  COALESCE(jsonb_array_length(a.question_snapshot), 0)::int AS question_snapshot_count,
   COALESCE(c.name, '')::text AS class_name,
   COALESCE(b.show_answers, false)::boolean AS show_answers,
   b.paper_id,
@@ -37,30 +38,30 @@ GROUP BY a.id, c.id, b.id, p.id
 ORDER BY a.created_at DESC, a.id COLLATE "C" ASC;
 
 -- name: GetAssignmentByID :one
-SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at
+SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 FROM assignments
 WHERE id = $1;
 
 -- name: LockAssignmentByID :one
-SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at
+SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 FROM assignments
 WHERE id = $1
 FOR UPDATE;
 
 -- name: ListAssignmentsByBatchIDs :many
-SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at
+SELECT id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 FROM assignments
 WHERE batch_id = ANY($1::text[]);
 
 -- name: InsertAssignment :one
 INSERT INTO assignments (
   id, owner_id, class_id, batch_id, title, description, attachments,
-  due_at, allow_resubmit, status, created_at, updated_at
+  due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7,
-  $8, $9, $10, $11, $12
+  $8, $9, $10, $11, $12, $13, $14
 )
-RETURNING id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at;
+RETURNING id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys;
 
 -- name: UpdateAssignment :one
 UPDATE assignments
@@ -72,7 +73,7 @@ SET
   status = $6,
   updated_at = $7
 WHERE id = $1
-RETURNING id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at;
+RETURNING id, owner_id, class_id, batch_id, title, description, attachments, due_at, allow_resubmit, status, created_at, updated_at, question_snapshot, question_snapshot_figure_keys;
 
 -- name: ListAssignmentSubmissionsByAssignment :many
 SELECT id, assignment_id, student_id, submission_id, files, note, revision, state, teacher_note, submitted_at, returned_at, updated_at

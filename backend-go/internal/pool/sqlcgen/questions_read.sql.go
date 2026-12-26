@@ -218,6 +218,11 @@ const isFigureKeyReferenced = `-- name: IsFigureKeyReferenced :one
 SELECT (
   EXISTS (SELECT 1 FROM questions q1 WHERE q1.figure_image_key = $1::text)
   OR EXISTS (SELECT 1 FROM mistakes m1 WHERE m1.figure_image_key = $1::text)
+  OR EXISTS (
+    SELECT 1 FROM assignments a
+    WHERE a.question_snapshot_figure_keys IS NOT NULL
+      AND a.question_snapshot_figure_keys @> ARRAY[$1::text]
+  )
   OR EXISTS (SELECT 1 FROM spatial_regions sr WHERE sr.crop_image_key = $1::text)
   OR EXISTS (
     SELECT 1 FROM questions q2

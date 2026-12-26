@@ -29,7 +29,7 @@ func TestPaperGetFullLatexPartScoresOverrideAndModeBFigureNoLeakPG16(t *testing.
 		 VALUES ('p-ovr', 't1', '分值覆写卷', '数学', '[]'::jsonb, '[]'::jsonb, 1, 'done', 'library', $1, $1)`,
 		`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, parts, answer_latex, analysis_latex, created_at, updated_at)
 		 VALUES ('q-ovr', 't1', 'verified', '数学', 'written', 10, '综合大题公共条件',
-		   '[{"id":"p1","partNo":"(1)","maxScore":4,"stemLatex":"第一小问"},{"id":"p2","partNo":"(2)","maxScore":6,"stemLatex":"第二小问"}]'::jsonb,
+		   '[{"id":"p1","partNo":"(1)","maxScore":4,"stemLatex":"第一小问","figureKind":"geometry","optionsJson":["A. AB","B. AC"],"figureImageKey":"parts/stem"},{"id":"p2","partNo":"(2)","maxScore":6,"stemLatex":"第二小问"}]'::jsonb,
 		   '', '', $1, $1)`,
 		`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, created_at, updated_at)
 		 VALUES ('pi-ovr', 'p-ovr', 'q-ovr', 't1', 0, '18', 15, '{"p1":5,"p2":10}'::jsonb, $1, $1)`,
@@ -48,6 +48,10 @@ func TestPaperGetFullLatexPartScoresOverrideAndModeBFigureNoLeakPG16(t *testing.
 	det := decodeBody[papers.PaperDetailView](t, recGet)
 	if len(det.Questions) != 1 || len(det.Questions[0].Parts) != 2 {
 		t.Fatalf("unexpected questions/parts: %+v", det.Questions)
+	}
+	part := det.Questions[0].Parts[0]
+	if part.FigureKind != "geometry" || part.FigureImageKey == nil || *part.FigureImageKey != "parts/stem" || len(part.OptionsJson) != 2 || part.OptionsJson[0] != "A. AB" {
+		t.Fatalf("paper preview lost part options or figure: %+v", part)
 	}
 	if det.Questions[0].Parts[0].MaxScore != 5 || det.Questions[0].Parts[1].MaxScore != 10 {
 		t.Fatalf("expected overridden parts [5,10], got [%v,%v]", det.Questions[0].Parts[0].MaxScore, det.Questions[0].Parts[1].MaxScore)

@@ -15,6 +15,8 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel = '确认',
+  confirmClassName,
+  confirmDisabled = false,
   cancelLabel = '取消',
   tone = 'danger',
   loading = false,
@@ -28,6 +30,8 @@ export function ConfirmDialog({
   title: string;
   description?: string;
   confirmLabel?: string;
+  confirmClassName?: string;
+  confirmDisabled?: boolean;
   cancelLabel?: string;
   tone?: 'danger' | 'brand' | 'primary';
   loading?: boolean;
@@ -93,11 +97,11 @@ export function ConfirmDialog({
             className="flex shrink-0 items-center justify-end gap-2 rounded-b-[8px] border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
           >
             <AlertDialogPrimitive.Cancel asChild>
-              <Button variant="secondary" disabled={loading} autoFocus>
+              <Button variant="secondary" className="max-sm:min-h-[44px]" disabled={loading} autoFocus>
                 {cancelLabel}
               </Button>
             </AlertDialogPrimitive.Cancel>
-            <Button variant={tone} loading={loading} onClick={onConfirm}>
+            <Button variant={tone} className={cn('max-sm:min-h-[44px]', confirmClassName)} disabled={confirmDisabled || loading} loading={loading} onClick={onConfirm}>
               {confirmLabel}
             </Button>
           </div>

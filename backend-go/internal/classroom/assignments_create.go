@@ -14,41 +14,43 @@ import (
 )
 
 type createAssignmentPayload struct {
-	ClassID          optString       `json:"classId"`
-	Title            optString       `json:"title"`
-	Description      optString       `json:"description"`
-	Attachments      optUploadFiles  `json:"attachments"`
-	DueAt            json.RawMessage `json:"dueAt"`
-	AllowLate        optBool         `json:"allowLate"`
-	AllowResubmit    optBool         `json:"allowResubmit"`
-	PaperID          json.RawMessage `json:"paperId"`
-	ProviderID       json.RawMessage `json:"providerId"`
-	PromptTemplateID json.RawMessage `json:"promptTemplateId"`
-	HighRes          optBool         `json:"highRes"`
-	SolveBeforeGrade optBool         `json:"solveBeforeGrade"`
-	RecheckMode      optString       `json:"recheckMode"`
-	ReferenceText    optString       `json:"referenceText"`
-	Instructions     optString       `json:"instructions"`
-	ShowAnswers      optBool         `json:"showAnswers"`
+	ClassID               optString       `json:"classId"`
+	Title                 optString       `json:"title"`
+	Description           optString       `json:"description"`
+	Attachments           optUploadFiles  `json:"attachments"`
+	DueAt                 json.RawMessage `json:"dueAt"`
+	AllowLate             optBool         `json:"allowLate"`
+	AllowResubmit         optBool         `json:"allowResubmit"`
+	PaperID               json.RawMessage `json:"paperId"`
+	ProviderID            json.RawMessage `json:"providerId"`
+	PromptTemplateID      json.RawMessage `json:"promptTemplateId"`
+	HighRes               optBool         `json:"highRes"`
+	SolveBeforeGrade      optBool         `json:"solveBeforeGrade"`
+	RecheckMode           optString       `json:"recheckMode"`
+	ReferenceText         optString       `json:"referenceText"`
+	Instructions          optString       `json:"instructions"`
+	IncludePaperQuestions optBool         `json:"includePaperQuestions"`
+	ShowAnswers           optBool         `json:"showAnswers"`
 }
 
 type validatedAssignmentMeta struct {
-	ClassID           string
-	Title             string
-	Description       string
-	DueAt             *time.Time
-	AllowLate         bool
-	AllowResubmit     bool
-	PaperID           *string
-	ProviderID        *string
-	HasPromptTemplate bool
-	PromptTemplateID  *string
-	HighRes           *bool
-	SolveBeforeGrade  *bool
-	RecheckMode       *string
-	ReferenceText     string
-	Instructions      string
-	ShowAnswers       bool
+	ClassID               string
+	Title                 string
+	Description           string
+	DueAt                 *time.Time
+	AllowLate             bool
+	AllowResubmit         bool
+	PaperID               *string
+	ProviderID            *string
+	HasPromptTemplate     bool
+	PromptTemplateID      *string
+	HighRes               *bool
+	SolveBeforeGrade      *bool
+	RecheckMode           *string
+	ReferenceText         string
+	Instructions          string
+	IncludePaperQuestions bool
+	ShowAnswers           bool
 }
 
 type userGradePrefs struct {
@@ -246,6 +248,8 @@ func (s *Service) createAssignmentInTx(
 				lockedCand = &lt
 			}
 		}
+		var snapshot []byte
+		var figureKeys []string
 		if meta.PaperID != nil {
 			lp, pErr := qtx.LockPaperByID(ctx, *meta.PaperID)
 			if pErr != nil {
@@ -258,6 +262,13 @@ func (s *Service) createAssignmentInTx(
 			if lp.OwnerID != ownerID {
 				_ = tx.Rollback(ctx)
 				return sqlcgen.Assignment{}, errForbidden("没有权限")
+			}
+			if meta.IncludePaperQuestions {
+				snapshot, figureKeys, err = buildQuestionSnapshot(ctx, qtx, *meta.PaperID, ownerID)
+				if err != nil {
+					_ = tx.Rollback(ctx)
+					return sqlcgen.Assignment{}, err
+				}
 			}
 		}
 		lc, cErr := qtx.LockClassByID(ctx, meta.ClassID)
@@ -315,7 +326,9 @@ func (s *Service) createAssignmentInTx(
 			return sqlcgen.Assignment{}, err
 		}
 		created, err := qtx.InsertAssignment(ctx, sqlcgen.InsertAssignmentParams{
-			ID: assignmentID, OwnerID: ownerID, ClassID: meta.ClassID, BatchID: batchID,
+			QuestionSnapshot:           snapshot,
+			QuestionSnapshotFigureKeys: figureKeys,
+			ID:                         assignmentID, OwnerID: ownerID, ClassID: meta.ClassID, BatchID: batchID,
 			Title: meta.Title, Description: meta.Description, Attachments: mustJSON(attachments),
 			DueAt: meta.DueAt, AllowResubmit: meta.AllowResubmit, Status: "open",
 			CreatedAt: ts, UpdatedAt: ts,
