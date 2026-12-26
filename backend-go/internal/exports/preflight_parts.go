@@ -6,6 +6,12 @@ import (
 )
 
 func (p *preflightCtx) inspectPart(q ExportQuestion, qidPtr *string, part QuestionPart, hasAnyMain bool) {
+	if IsMathVectorKind(part.FigureKind) {
+		old := p.vectorOnly
+		p.vectorOnly = true
+		defer func() { p.vectorOnly = old }()
+		q.FigureKind = part.FigureKind
+	}
 	pLabel := FormatPartNo(part.PartNo)
 	pRaster := p.hasRaster(ptrStr(part.FigureImageKey))
 	pSVG := SanitizeSVG(ptrStr(part.FigureSVG)) != ""

@@ -147,7 +147,7 @@ describe('AnswerRegionManagerBar & PositionWarningBanner & shouldDeferAnswerSlic
     expect(onReplaceAll).toHaveBeenCalledTimes(1);
   });
 
-  it('renders PositionWarningBanner, RecropModeToggle arrow-key radiogroup nav, single-region append & 20-limit guard', () => {
+  it('renders PositionWarningBanner, RecropModeToggle arrow-key radiogroup nav, single-region append & 24-limit guard', () => {
     const onLocate = vi.fn();
     const onRecrop = vi.fn();
     const onModeChange = vi.fn();
@@ -195,16 +195,16 @@ describe('AnswerRegionManagerBar & PositionWarningBanner & shouldDeferAnswerSlic
     expect(screen.getByRole('radio', { name: /追加为新区域/ })).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /替换为本次单框/ })).toHaveAttribute('aria-checked', 'true');
 
-    // 达到 20 区域上限时，禁用 single 追加选项
+    // 达到 24 区域上限时，禁用 single 追加选项
     rerender(
       <RecropModeToggle
         mode="replace_all"
         onModeChange={onModeChange}
-        regionIndex={20}
-        existingRegionCount={20}
+        regionIndex={24}
+        existingRegionCount={24}
       />,
     );
-    expect(screen.getByRole('radio', { name: /已达 20 框上限/ })).toBeDisabled();
+    expect(screen.getByRole('radio', { name: /已达 24 框上限/ })).toBeDisabled();
   });
 
   it('resets delete confirmation on Escape key and when regions reference changes (P2-3)', () => {

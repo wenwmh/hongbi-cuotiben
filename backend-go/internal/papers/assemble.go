@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -94,6 +95,9 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 		for _, q := range lockedQs {
 			if q.OwnerID != actor.ID {
 				return assembleOutcome{}, errForbidden("没有权限")
+			}
+			if q.PoolStatus == "incomplete" || (figurepolicy.VectorOnly(q.FigureKind) && q.FigureImageKey != nil && derefStr(q.FigureSvg) == "") {
+				return assembleOutcome{}, errConflict("题目内容或矢量配图缺失，请先完成审校")
 			}
 			qByID[q.ID] = q
 		}

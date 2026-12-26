@@ -99,7 +99,7 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 	rec := runRes.Data.(recognizedSingleQ)
 	// Stage-2 vector synthesis for programmatic diagrams (stem + option diagrams, bounded budget).
 	stage2Deadline := time.Now().Add(32 * time.Second)
-	if s.py != nil && time.Until(stage2Deadline) > time.Second && IsProgrammaticDiagramKind(rec.FigureKind) {
+	if s.py != nil && rec.FigureBBox != nil && time.Until(stage2Deadline) > time.Second && IsProgrammaticDiagramKind(rec.FigureKind) {
 		var partRefs []DiagramPartRef
 		for _, p := range rec.Parts {
 			partRefs = append(partRefs, DiagramPartRef{PartNo: p.PartNo, StemLatex: p.StemLatex})
@@ -145,7 +145,7 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 
 	var croppedFigure map[string]string
 	var croppedFigureBuf []byte
-	if rec.FigureBBox != nil {
+	if rec.FigureBBox != nil && rec.FigureKind == "illustration" {
 		cropped := cropImageInMemory(srcImg, *rec.FigureBBox)
 		if len(cropped) > 0 && rec.FigureKind == "illustration" && s.py != nil {
 			if cleaned, cerr := s.py.CleanIllustrationCrop(opCtx, cropped, "default", true); cerr == nil && cleaned.Data != "" {
@@ -162,7 +162,7 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 
 	croppedOptionFigures := make([]map[string]any, 0)
 	for _, om := range rec.OptionFigures {
-		if om.FigureBBox == nil {
+		if om.FigureBBox == nil || om.FigureKind != "illustration" || IsProgrammaticDiagramKind(rec.FigureKind) {
 			continue
 		}
 		cropped := cropImageInMemory(srcImg, *om.FigureBBox)
@@ -345,6 +345,8 @@ func validateSingleQuestionRaw(raw any) (any, error) {
 		return nil, err
 	}
 	row := rows[0]
+	prepareVectorPanels(&row)
+	row.protectNestedPanels()
 	title := strings.TrimSpace(extra.Title)
 	if title == "" {
 		if len(row.KnowledgePoints) > 0 {

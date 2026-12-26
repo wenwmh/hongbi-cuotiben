@@ -223,7 +223,7 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 			if len(structOpts) >= maxZodStructuredOpts {
 				break
 			}
-			normOpt, ok := normalizeStructuredOptionItem(ro.Key, ro.ContentLatex, ro.FigureSvg, ro.FigureImageKey)
+			normOpt, ok := normalizeStructuredOptionItem(ro.Key, ro.ContentLatex, ro.FigureSvg, nil)
 			if !ok {
 				continue
 			}
@@ -280,7 +280,7 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 				if len(pStructOpts) >= maxZodStructuredOpts {
 					break
 				}
-				normOpt, ok := normalizeStructuredOptionItem(ro.Key, ro.ContentLatex, ro.FigureSvg, ro.FigureImageKey)
+				normOpt, ok := normalizeStructuredOptionItem(ro.Key, ro.ContentLatex, ro.FigureSvg, nil)
 				if !ok {
 					continue
 				}
@@ -311,7 +311,7 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 				MaxScore: clampZodScore(rp.MaxScore), StemLatex: strings.TrimSpace(rp.StemLatex),
 				StructuredOptions: pStructOpts, OptionLayout: normalizeOptionLayout(rp.OptionLayout),
 				AnswerLatex: strings.TrimSpace(rp.AnswerLatex), AnalysisLatex: strings.TrimSpace(rp.AnalysisLatex),
-				Rubric: normalizeRubricJSON(rp.Rubric), FigureSvg: rp.FigureSvg, FigureImageKey: rp.FigureImageKey,
+				Rubric: normalizeRubricJSON(rp.Rubric), FigureSvg: rp.FigureSvg,
 			})
 		}
 		parts := normalizeQuestionPartsSlice(rawParts)

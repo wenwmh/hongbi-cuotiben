@@ -78,6 +78,9 @@ func formatSpatialWarningReason(status, note string) string {
 }
 
 func shouldPreferOriginalForOptions(opts []StructuredOption, figureMode, figureKind string) bool {
+	if IsMathVectorKind(figureKind) {
+		return false
+	}
 	if figureMode == "image" {
 		return true
 	}
@@ -115,6 +118,7 @@ func shouldPreferOriginalForOptions(opts []StructuredOption, figureMode, figureK
 type preflightCtx struct {
 	ctx             context.Context
 	store           AssetStore
+	vectorOnly      bool
 	rasterCache     map[string]bool
 	regionsByTarget map[string][]sqlcgen.SpatialRegion
 	issues          []PaperExportPreflightIssue
@@ -131,6 +135,9 @@ type optPresence struct {
 }
 
 func (p *preflightCtx) hasRaster(key string) bool {
+	if p.vectorOnly {
+		return false
+	}
 	k := strings.TrimSpace(key)
 	if k == "" {
 		return false
@@ -237,7 +244,18 @@ func InspectPaperPreflight(
 		p.regionsByTarget[reg.TargetID] = append(p.regionsByTarget[reg.TargetID], reg)
 	}
 	for _, q := range questions {
+		p.vectorOnly = IsMathVectorKind(q.FigureKind)
+		before := len(p.issues)
 		p.inspectQuestion(q)
+		// inspectQuestion checks legacy TikZ quality. Rendering separately
+		// enforces the stricter standalone-block sanitizer.
+		if len(p.issues) == before && (q.FigurePending || strings.TrimSpace(q.FigureTikZ) == "") {
+			if reason := q.vectorProblem(); reason != "" {
+				p.issues = append(p.issues, PaperExportPreflightIssue{
+					PaperQuestionID: q.ID, No: q.No, OrderIndex: q.OrderIndex, Target: "stem", Reason: reason,
+				})
+			}
+		}
 	}
 	recTex := "tex"
 	if p.rasterCount > 0 || p.hasNonTikZVec {
@@ -260,6 +278,46 @@ func InspectPaperPreflight(
 		MissingCount:         len(p.issues),
 		Issues:               p.issues,
 	}
+}
+
+// A missing panel must fail before any raster lookup, including forced image
+// mode, legacy keys, and incomplete groups with an empty final choice.
+func (q ExportQuestion) vectorProblem() string {
+	if q.FigurePending {
+		return "题目内容或矢量配图缺失，待审"
+	}
+	vectorOnly := IsMathVectorKind(q.FigureKind)
+	hasVector := func(svg, tikz string) bool { return SanitizeSVG(svg) != "" || SanitizeTikZBlock(tikz) != "" }
+	checkOptions := func(opts []StructuredOption) string {
+		for _, o := range opts {
+			if (ptrStr(o.FigureImageKey) != "" || strings.TrimSpace(o.ContentLatex) == "") && !hasVector(ptrStr(o.FigureSVG), ptrStr(o.FigureTikZ)) {
+				return "选项 " + o.Key + " 缺少矢量图"
+			}
+		}
+		return ""
+	}
+	if vectorOnly && !hasVector(q.FigureSVG, q.FigureTikZ) && (q.FigureImageKey != "" || q.OptionLayout == "in_stem_figure" || q.HasDiagramSpec || (len(q.StructuredOptions) == 0 && len(q.Parts) == 0)) {
+		return "题干缺少矢量图"
+	}
+	if vectorOnly && q.OptionLayout != "in_stem_figure" {
+		if msg := checkOptions(q.StructuredOptions); msg != "" {
+			return msg
+		}
+	}
+	for _, part := range q.Parts {
+		if !vectorOnly && !IsMathVectorKind(part.FigureKind) {
+			continue
+		}
+		if (ptrStr(part.FigureImageKey) != "" || part.OptionLayout == "in_stem_figure") && !hasVector(ptrStr(part.FigureSVG), ptrStr(part.FigureTikZ)) {
+			return "小问缺少矢量图"
+		}
+		if part.OptionLayout != "in_stem_figure" {
+			if msg := checkOptions(part.StructuredOptions); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
 }
 
 func (p *preflightCtx) inspectQuestion(q ExportQuestion) {

@@ -210,6 +210,7 @@ INSERT INTO questions (
   $27, $28, $29, $30
 )
 ON CONFLICT (id) DO UPDATE SET
+  pool_status = CASE WHEN EXCLUDED.pool_status = 'incomplete' OR questions.pool_status = 'incomplete' THEN EXCLUDED.pool_status ELSE questions.pool_status END,
   subject = EXCLUDED.subject,
   kind = EXCLUDED.kind,
   default_max_score = EXCLUDED.default_max_score,

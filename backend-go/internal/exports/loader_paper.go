@@ -117,6 +117,7 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 			AnswerLatex:       row.AnswerLatex,
 			AnalysisLatex:     row.AnalysisLatex,
 			AnswerSource:      row.AnswerSource,
+			FigurePending:     row.PoolStatus == "incomplete",
 			FigureKind:        row.FigureKind,
 			HasDiagramSpec:    isNonNullJSON(row.DiagramSpec),
 			FigureSVG:         ptrStr(row.FigureSvg),
@@ -146,11 +147,45 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 	return &LoadedPaper{Paper: paper, Doc: doc, Questions: jsonQs}, nil
 }
 
+func exportVector(svg *string) *string {
+	if clean := SanitizeSVG(ptrStr(svg)); clean != "" {
+		return &clean
+	}
+	return nil
+}
+
+func vectorOptions(options []StructuredOption) []StructuredOption {
+	out := append([]StructuredOption{}, options...)
+	for i := range out {
+		out[i].FigureImageKey = nil
+		out[i].FigureSVG = exportVector(out[i].FigureSVG)
+	}
+	return out
+}
+
 // BuildPaperExportJSON constructs the JSON export payload, strictly stripping answers
 // and regenerating fullLatex without answers when showAnswers is false.
 func BuildPaperExportJSON(lp *LoadedPaper, showAnswers bool) PaperExportJSON {
 	qs := make([]PaperQuestionJSON, len(lp.Questions))
 	copy(qs, lp.Questions)
+	for i := range qs {
+		q := &qs[i]
+		vectorOnly := IsMathVectorKind(q.FigureKind)
+		if vectorOnly {
+			q.FigureImageKey, q.FigureMode = nil, "svg"
+			q.FigureSVG = exportVector(q.FigureSVG)
+			q.StructuredOptions = vectorOptions(q.StructuredOptions)
+		}
+		q.Parts = append([]QuestionPart{}, q.Parts...)
+		for j := range q.Parts {
+			if !vectorOnly && !IsMathVectorKind(q.Parts[j].FigureKind) {
+				continue
+			}
+			q.Parts[j].FigureImageKey = nil
+			q.Parts[j].FigureSVG = exportVector(q.Parts[j].FigureSVG)
+			q.Parts[j].StructuredOptions = vectorOptions(q.Parts[j].StructuredOptions)
+		}
+	}
 	if !showAnswers {
 		for i := range qs {
 			qs[i].AnswerLatex = ""

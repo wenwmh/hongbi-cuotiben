@@ -9,6 +9,7 @@ import (
 	"github.com/pgvector/pgvector-go"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
 
@@ -106,7 +107,7 @@ func resolveMistakeSourceTx(
 		id := matchedSlot.ID
 		return mistakeSourceInfo{
 			StemLatex: matchedSlot.StemLatex, AnalysisLatex: matchedSlot.AnalysisLatex,
-			FigureSvg: matchedSlot.FigureSvg, FigureImageKey: matchedSlot.FigureImageKey,
+			FigureSvg: matchedSlot.FigureSvg, FigureImageKey: figurepolicy.ReusableImageKey(matchedSlot.FigureKind, matchedSlot.FigureImageKey),
 			FigureMode: matchedSlot.FigureMode, KnowledgePoints: parseStringSliceJSON(matchedSlot.KnowledgePoints),
 			PaperQuestionID: &id, HasOriginal: true,
 		}
@@ -115,7 +116,7 @@ func resolveMistakeSourceTx(
 		if poolQ, err := q.GetQuestionByID(ctx, *qid); err == nil {
 			return mistakeSourceInfo{
 				StemLatex: poolQ.StemLatex, AnalysisLatex: poolQ.AnalysisLatex,
-				FigureSvg: poolQ.FigureSvg, FigureImageKey: poolQ.FigureImageKey,
+				FigureSvg: poolQ.FigureSvg, FigureImageKey: figurepolicy.ReusableImageKey(poolQ.FigureKind, poolQ.FigureImageKey),
 				FigureMode: poolQ.FigureMode, KnowledgePoints: parseStringSliceJSON(poolQ.KnowledgePoints),
 				PaperQuestionID: nil, HasOriginal: true,
 			}
@@ -136,6 +137,7 @@ func SyncMistakeTx(
 	croppedFigureKey *string,
 	hideAnalysis bool,
 ) (*SyncMistakeOut, error) {
+	croppedFigureKey = figurepolicy.ReusableImageKey("", croppedFigureKey)
 	out := &SyncMistakeOut{}
 	owner, err := q.GetUserByID(ctx, ownerID)
 	if err != nil {
@@ -260,7 +262,7 @@ func SyncMistakeTx(
 		figKey = croppedFigureKey
 		figMode = "image"
 	} else if existing != nil {
-		figKey = existing.FigureImageKey
+		figKey = figurepolicy.ReusableImageKey("", existing.FigureImageKey)
 		figMode = existing.FigureMode
 	}
 

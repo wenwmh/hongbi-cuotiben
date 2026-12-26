@@ -403,7 +403,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     cleanup();
   });
 
-  it('QuestionFigure：数理图（geometry）在 auto 模式下默认优先高清矢量 SVG 且可随时切换原图；实景插图（illustration）默认原图', () => {
+  it('QuestionFigure：数理图（geometry）仅展示矢量 SVG，缺图待审；实景插图（illustration）默认原图', () => {
     const { rerender } = renderWithProviders(
       <QuestionFigure
         imageUrl="/api/questions/pool-q-21/figure"
@@ -418,10 +418,10 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(figBox).toHaveAttribute('data-figure-kind', 'svg');
     expect(figBox?.querySelector('svg')).toBeInTheDocument();
 
-    // 即使未传 onModeChange 也可点击「原图」拨片随时核对原卷原图
-    fireEvent.click(screen.getByRole('button', { name: '原图' }));
-    expect(document.querySelector('[data-slot="question-figure"]')).toHaveAttribute('data-figure-kind', 'image');
-    expect(screen.getByRole('img', { name: '几何矢量图' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '原图' })).toBeNull();
+    rerender(<QuestionFigure figureKind="geometry" mode="image" imageUrl="/legacy-crop.jpg" />);
+    expect(screen.getByRole('status')).toHaveTextContent('矢量图缺失');
+    expect(document.querySelector('img')).toBeNull();
 
     // illustration 类型在 auto 模式下默认走原图
     rerender(

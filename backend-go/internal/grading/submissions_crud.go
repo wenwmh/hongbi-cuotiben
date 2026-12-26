@@ -380,7 +380,7 @@ func (s *Service) handleGetSubmissionPage(w http.ResponseWriter, r *http.Request
 	}
 	etag := assets.ComputeETag(key, len(data))
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("ETag", etag)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))

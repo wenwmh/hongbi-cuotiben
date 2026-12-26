@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
 	"log/slog"
 	"path/filepath"
 
@@ -34,7 +37,8 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"page": map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+					"page":  map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
+					"scale": map[string]any{"type": "number", "minimum": pytools.MinZoom, "maximum": pytools.MaxZoom, "default": pytools.DefaultZoom},
 					"bbox": map[string]any{
 						"type":     "array",
 						"items":    map[string]any{"type": "number", "minimum": 0, "maximum": 1000},
@@ -107,8 +111,9 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 
 func execCropAndZoom(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.RawMessage) (ToolOutput, error) {
 	var args struct {
-		Page int        `json:"page"`
-		BBox [4]float64 `json:"bbox"`
+		Page  int        `json:"page"`
+		Scale *float64   `json:"scale"`
+		BBox  [4]float64 `json:"bbox"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return ToolOutput{}, fmt.Errorf("crop_and_zoom 参数无效: %w", err)
@@ -127,18 +132,19 @@ func execCropAndZoom(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.
 	outRel := filepath.ToSlash(filepath.Join("tool-crops", uuid.NewString()+".jpg"))
 	defer assets.RemoveWorkPath(cfg.WorkDir, outRel, false, cfg.Logger)
 
-	cleanBg := false
-	stripEdges := false
+	scale := pytools.DefaultZoom
+	if args.Scale != nil {
+		scale = min(pytools.MaxZoom, max(pytools.MinZoom, *args.Scale))
+	}
 	bbox := args.BBox
 	resp, err := cfg.PyTools.ImageCropSlice(ctx, pytools.CropSliceRequest{
-		Operation:       "figure_crop",
-		SourceKey:       srcKey,
-		SourceRoot:      "data",
-		OutputRelKey:    outRel,
-		BBox:            &bbox,
-		Mode:            "raw_manual",
-		CleanBackground: &cleanBg,
-		StripStrayEdges: &stripEdges,
+		Operation:    pytools.CropAndZoom,
+		SourceKey:    srcKey,
+		SourceRoot:   "data",
+		OutputRelKey: outRel,
+		BBox:         &bbox,
+		Scale:        &scale,
+		OutputFormat: "jpeg",
 	})
 	if err != nil {
 		return ToolOutput{}, err
@@ -147,10 +153,16 @@ func execCropAndZoom(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.
 	if err != nil {
 		return ToolOutput{}, err
 	}
+	cfgImage, format, decodeErr := image.DecodeConfig(bytes.NewReader(data))
+	if decodeErr != nil || format != "jpeg" || resp.Mime != "image/jpeg" ||
+		resp.Width != cfgImage.Width || resp.Height != cfgImage.Height || resp.Bytes != int64(len(data)) ||
+		resp.ScaleApplied != scale || max(resp.Width, resp.Height) > 2400 {
+		return ToolOutput{}, errors.New("放大切片尺寸或格式与回执不符")
+	}
 	return ToolOutput{
 		Text:      fmt.Sprintf("已返回第 %d 页局部高清放大切片（%dx%d）。", args.Page, resp.Width, resp.Height),
 		ImageData: base64.StdEncoding.EncodeToString(data),
-		ImageMime: "image/jpeg",
+		ImageMime: resp.Mime,
 		Summary:   fmt.Sprintf("第 %d 页高清放大", args.Page),
 	}, nil
 }

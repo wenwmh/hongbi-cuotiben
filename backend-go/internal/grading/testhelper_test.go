@@ -87,7 +87,8 @@ func newTestEnv(t *testing.T) *testEnv {
 			_, _ = w.Write([]byte("%PDF-1.4\n%MERGED\n%%EOF\n"))
 		case "/v2/image/crop-slice":
 			var req struct {
-				OutputRelKey string `json:"output_rel_key"`
+				OutputRelKey string                      `json:"output_rel_key"`
+				Regions      []pytools.AnswerSliceRegion `json:"regions"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			pyState.mu.Lock()
@@ -97,8 +98,13 @@ func newTestEnv(t *testing.T) *testEnv {
 			_ = os.MkdirAll(filepath.Dir(outPath), 0o700)
 			_ = os.WriteFile(outPath, sampleWebPBytes, 0o600)
 			w.Header().Set("Content-Type", "application/json")
+			coverage := make([][]int, len(req.Regions))
+			for i := range coverage {
+				coverage[i] = []int{i}
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"operation":       "answer_slice",
+				"operation": "answer_slice",
+				"coverage":  coverage, "region_count": len(coverage),
 				"output_rel_path": req.OutputRelKey,
 				"width":           320,
 				"height":          160,

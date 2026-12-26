@@ -39,12 +39,13 @@ func (h *Handler) handleBatchMistakesZip(w http.ResponseWriter, r *http.Request)
 		"Content-Type":        "application/zip",
 		"Content-Disposition": ContentDispositionAttachment(pkg.BatchTitle+"-错题巩固包.zip", "mistake-worksheets.zip"),
 	}
-	return h.spoolAndServe(w, r, actor.ID, headers, func(dst io.Writer) error {
+	return h.spoolAndServe(w, r, actor.ID, headers, nil, func(dst io.Writer) error {
 		return StreamBatchMistakesZipWithLimit(r.Context(), dst, h.maxBundleBytes, pkg, h.store, now)
 	})
 }
 
 func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Cache-Control", "private, no-store")
 	actor, err := h.requireStudent(r)
 	if err != nil {
 		return err
@@ -157,6 +158,11 @@ func (h *Handler) streamSingleDocument(
 	format, baseKind, title string,
 	opts RenderOptions,
 ) error {
+	for _, q := range doc.Questions {
+		if msg := q.vectorProblem(); msg != "" {
+			return errConflict(msg)
+		}
+	}
 	now := h.nowFn()
 	switch format {
 	case "tex_zip", "md_zip":
@@ -179,7 +185,7 @@ func (h *Handler) streamSingleDocument(
 			"Content-Type":        "application/zip",
 			"Content-Disposition": ContentDispositionAttachment(title+"-"+suffix+".zip", baseKind+"-"+suffix+".zip"),
 		}
-		return h.spoolAndServe(w, r, userKey, headers, func(dst io.Writer) error {
+		return h.spoolAndServe(w, r, userKey, headers, doc.verifyAccess, func(dst io.Writer) error {
 			return StreamDocumentZipWithLimit(r.Context(), dst, h.maxBundleBytes, entryName, doc, forLaTeX, opts, h.store, h.transcoder, now)
 		})
 
@@ -198,7 +204,7 @@ func (h *Handler) streamSingleDocument(
 			"Content-Disposition":     ContentDispositionAttachment(title+".html", baseKind+".html"),
 			"Content-Security-Policy": printableHTMLCSP,
 		}
-		return h.spoolAndServe(w, r, userKey, headers, func(dst io.Writer) error {
+		return h.spoolAndServe(w, r, userKey, headers, doc.verifyAccess, func(dst io.Writer) error {
 			return EmitHTML(r.Context(), dst, doc, HTMLRenderOptions{RenderOptions: opts, Store: h.store})
 		})
 
@@ -207,7 +213,7 @@ func (h *Handler) streamSingleDocument(
 			"Content-Type":        "text/markdown; charset=utf-8",
 			"Content-Disposition": ContentDispositionAttachment(title+".md", baseKind+".md"),
 		}
-		return h.spoolAndServe(w, r, userKey, headers, func(dst io.Writer) error {
+		return h.spoolAndServe(w, r, userKey, headers, doc.verifyAccess, func(dst io.Writer) error {
 			return EmitMarkdown(dst, doc, opts)
 		})
 
@@ -216,7 +222,7 @@ func (h *Handler) streamSingleDocument(
 			"Content-Type":        "text/plain; charset=utf-8",
 			"Content-Disposition": ContentDispositionAttachment(title+".tex", baseKind+".tex"),
 		}
-		return h.spoolAndServe(w, r, userKey, headers, func(dst io.Writer) error {
+		return h.spoolAndServe(w, r, userKey, headers, doc.verifyAccess, func(dst io.Writer) error {
 			return EmitLaTeX(dst, doc, opts)
 		})
 	}
@@ -227,6 +233,7 @@ func (h *Handler) spoolAndServe(
 	r *http.Request,
 	userKey string,
 	headers map[string]string,
+	verifyAccess func() error,
 	writeFn func(dst io.Writer) error,
 ) error {
 	sf, err := h.spool.Open(r.Context(), userKey)
@@ -247,6 +254,11 @@ func (h *Handler) spoolAndServe(
 		return classifyExportStreamError(err)
 	}
 
+	if verifyAccess != nil {
+		if err := verifyAccess(); err != nil {
+			return err
+		}
+	}
 	for k, v := range headers {
 		w.Header().Set(k, v)
 	}
@@ -254,6 +266,8 @@ func (h *Handler) spoolAndServe(
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
-	sf.StreamToHTTP(r.Context(), w, h.logger)
+	if r.Method != http.MethodHead {
+		sf.StreamToHTTP(r.Context(), w, h.logger)
+	}
 	return nil
 }

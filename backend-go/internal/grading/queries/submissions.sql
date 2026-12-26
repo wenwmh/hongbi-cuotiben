@@ -125,7 +125,7 @@ ON CONFLICT (submission_id, page_index) DO UPDATE SET
 -- name: ListSubmissionAssetHashesByBatchID :many
 SELECT
   h.submission_id,
-  h.page_index,
+  COALESCE(rendered.page_index, h.page_index)::integer AS page_index,
   h.sha256,
   h.asset_key,
   s.student_id,
@@ -133,6 +133,14 @@ SELECT
   COALESCE(NULLIF(BTRIM(s.label), ''), NULLIF(BTRIM(u.username), ''), '')::text AS student_name
 FROM submission_asset_hashes h
 JOIN submissions s ON s.id = h.submission_id
+LEFT JOIN LATERAL (
+  SELECT dp.page_index FROM document_pages dp
+  WHERE dp.owner_type = 'submission' AND dp.owner_id = s.id
+    AND dp.page_set_id = COALESCE(NULLIF(s.rendered_page_set_id, ''), s.id)
+    AND dp.source_file_index = h.page_index - 1
+  ORDER BY dp.source_page_no, dp.page_index
+  LIMIT 1
+) rendered ON true
 LEFT JOIN users u ON u.id = s.student_id
 WHERE h.batch_id = $1 AND s.student_id IS NOT NULL
 ORDER BY h.sha256 ASC, h.submission_id ASC, h.page_index ASC;
@@ -258,3 +266,22 @@ RETURNING *;
 UPDATE assignment_submissions
 SET submission_id = NULL, state = 'submitted', returned_at = NULL, updated_at = $2
 WHERE id = $1;
+
+-- name: CanStudentReadResultSlice :one
+SELECT EXISTS (
+  SELECT 1
+  FROM question_results qr
+  JOIN submissions s ON s.id = qr.submission_id
+  JOIN batches b ON b.id = s.batch_id
+  LEFT JOIN assignments a ON a.batch_id = b.id
+  WHERE qr.id = $1 AND s.student_id = $2::text
+    AND qr.updated_at = $3 AND b.published AND b.show_answers
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = s.student_id
+    ))
+    AND (a.id IS NULL OR (a.class_id = b.class_id AND a.owner_id = b.owner_id AND EXISTS (
+      SELECT 1 FROM assignment_submissions h
+      WHERE h.assignment_id = a.id AND h.student_id = s.student_id
+        AND h.submission_id = s.id AND h.state = 'returned'
+    )))
+) AS allowed;

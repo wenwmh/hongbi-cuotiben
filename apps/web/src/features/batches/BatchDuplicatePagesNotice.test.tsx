@@ -138,6 +138,20 @@ describe('SubmissionDuplicatePageNotice', () => {
     expect(notice.textContent).not.toContain('学生甲');
   });
 
+  it('links the same source image after the second submission swaps B and A', () => {
+    const swapped = structuredClone(duplicatePages);
+    for (const entry of swapped.groups[0].entries) {
+      if (entry.submissionId === 'sub-b') entry.pageIndex = 3 - entry.pageIndex;
+    }
+    renderInRouter(
+      <SubmissionDuplicatePageNotice batchId="batch-1" currentSubmissionId="sub-a" duplicatePages={swapped} />,
+    );
+    const notice = screen.getByRole('note');
+    expect(notice.textContent).toContain('第 1 页与 学生乙 第 2 页内容完全一致');
+    expect(within(notice).getAllByRole('link', { name: '对比' })[0])
+      .toHaveAttribute('href', '/batches/batch-1/submissions/sub-b?page=2');
+  });
+
   it('ignores same-student entries and renders nothing without cross-student matches', () => {
     const sameStudentOnly: DuplicatePages = {
       groups: [

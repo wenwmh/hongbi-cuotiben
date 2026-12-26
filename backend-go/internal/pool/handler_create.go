@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
 
@@ -45,6 +46,9 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 	var decodedBuf []byte
 	var figBytesSHA string
 	if fields.InlineFigure != nil {
+		if figurepolicy.VectorOnly(fields.FigureKind) {
+			return errBad("数理配图仅允许矢量图")
+		}
 		if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
 			return err
 		}

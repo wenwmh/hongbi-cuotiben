@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 )
 
 type entityFigurePatch struct {
@@ -32,6 +33,10 @@ func buildEntityPatch(
 	req figureMutationReq,
 	addRetired func(*string),
 ) (*entityFigurePatch, error) {
+	// Recheck under the question lock in case its kind changed during the crop.
+	if (req.Mode == modeRecropStem || req.Mode == modeRecropOption) && figurepolicy.VectorOnly(figureKind) {
+		return nil, assets.ErrConflict("数理配图仅允许矢量重绘")
+	}
 	patch := &entityFigurePatch{
 		figureKind:        figureKind,
 		diagramSpec:       diagramSpec,
@@ -56,7 +61,9 @@ func buildEntityPatch(
 
 	case modeClearStem:
 		addRetired(figureImageKey)
-		patch.figureKind = "none"
+		if !figurepolicy.VectorOnly(figureKind) {
+			patch.figureKind = "none"
+		}
 		patch.diagramSpec = nil
 		patch.figureSvg = nil
 		patch.figureTikz = nil
@@ -93,6 +100,9 @@ func buildEntityPatch(
 			}
 			if targetIdx < 0 {
 				return nil, assets.ErrNotFound("指定小问不存在")
+			}
+			if req.Mode == modeRecropOption && figurepolicy.VectorOnly(parts[targetIdx].FigureKind) {
+				return nil, assets.ErrConflict("数理配图仅允许矢量重绘")
 			}
 			if req.Mode == modeRecropOption && parts[targetIdx].Kind != "choice" {
 				return nil, assets.ErrBadRequest("仅选择题小问支持分选项独立配图")

@@ -64,8 +64,11 @@ func callSplitOptionStrip(ctx context.Context, py *pytools.Client, imgBytes []by
 }
 
 func (w *ExtractPaperWorker) cropPageBoxZeroCopy(ctx context.Context, srcKey string, box [4]float64, mode string, cleanBg bool) ([]byte, error) {
-	if srcKey == "" || w.WorkDir == "" {
-		return nil, errors.New("missing source page key or workDir")
+	if srcKey == "" {
+		return nil, &pytools.APIError{Status: 404, Detail: "原卷页图缺失"}
+	}
+	if w.WorkDir == "" || w.PyTools == nil {
+		return nil, errors.New("裁图服务未配置")
 	}
 	outRel := filepath.ToSlash(filepath.Join("crops", uuid.NewString()+".jpg"))
 	defer assets.RemoveWorkPath(w.WorkDir, outRel, false, w.Logger)
@@ -73,7 +76,7 @@ func (w *ExtractPaperWorker) cropPageBoxZeroCopy(ctx context.Context, srcKey str
 	b := box
 	strip := cleanBg
 	resp, err := w.PyTools.ImageCropSlice(ctx, pytools.CropSliceRequest{
-		Operation:       "figure_crop",
+		Operation:       pytools.FigureCrop,
 		SourceKey:       srcKey,
 		SourceRoot:      "data",
 		OutputRelKey:    outRel,
@@ -97,7 +100,7 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 	ctx context.Context,
 	paperID string,
 	rows []ExtractedQuestionRow,
-	pageKeyByNum map[int]string,
+	pageKeyBySourcePage map[int]string,
 	plannedPoolQIDs map[string]string,
 ) (cropBundle, []string) {
 	bundle := cropBundle{
@@ -108,7 +111,8 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 		PoolQIDByNormNo:         plannedPoolQIDs,
 	}
 	var written []string
-	for _, row := range rows {
+	for i := range rows {
+		row := &rows[i]
 		normNo := NormalizeQuestionNo(row.No)
 		poolQID := plannedPoolQIDs[normNo]
 		if poolQID == "" {
@@ -119,18 +123,22 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 		}
 
 		var stemCropped []byte
-		stemPage := 1
-		if row.FigureBBox != nil {
+		stemPage := 0
+		if row.FigureBBox != nil && row.FigureKind == "illustration" {
 			if row.FigurePage != nil {
 				stemPage = *row.FigurePage
 			} else if row.StemPage != nil {
 				stemPage = *row.StemPage
 			}
 			cleanBg := row.FigureKind == "illustration"
-			if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyByNum[stemPage], *row.FigureBBox, "default", cleanBg); err == nil && len(cropped) > 0 {
+			if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyBySourcePage[stemPage], *row.FigureBBox, pytools.CropStem, cleanBg); err != nil || len(cropped) == 0 {
+				row.FigureVerificationStatus, row.FigureVerificationNote = "rejected", pytools.CropErrorMessage(err)
+			} else {
 				stemCropped = cropped
 				figKey := fmt.Sprintf("papers/%s/figures/%s-%s.jpg", paperID, safeKeySeg(row.No), uuid.NewString())
-				if putErr := w.Store.Put(ctx, figKey, cropped); putErr == nil {
+				if putErr := w.Store.Put(ctx, figKey, cropped); putErr != nil {
+					row.FigureVerificationStatus, row.FigureVerificationNote = "rejected", "配图保存失败，待审"
+				} else {
 					written = append(written, figKey)
 					audit := figures.AuditCroppedFigure(cropped, *row.FigureBBox, "", nil)
 					bundle.StemByNormNo[normNo] = croppedFigureAsset{Key: figKey, Audit: audit, Origin: "ai"}
@@ -140,18 +148,23 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 
 		if len(row.PartFigures) > 0 {
 			pmap := make(map[string]croppedFigureAsset)
-			for _, pf := range row.PartFigures {
-				if pf.FigureBBox == nil {
+			for j := range row.PartFigures {
+				pf := &row.PartFigures[j]
+				if pf.FigureBBox == nil || pf.FigureKind != "illustration" || IsProgrammaticDiagramKind(row.FigureKind) {
 					continue
 				}
-				pg := 1
+				pg := 0
 				if pf.FigurePage != nil {
 					pg = *pf.FigurePage
 				}
 				cleanBg := pf.FigureKind == "illustration"
-				if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyByNum[pg], *pf.FigureBBox, "default", cleanBg); err == nil && len(cropped) > 0 {
+				if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyBySourcePage[pg], *pf.FigureBBox, pytools.CropStem, cleanBg); err != nil || len(cropped) == 0 {
+					pf.VerificationStatus, pf.VerificationNote = "rejected", pytools.CropErrorMessage(err)
+				} else {
 					figKey := fmt.Sprintf("questions/%s/figures/part-%s-%s.jpg", poolQID, safeKeySeg(pf.PartNo), uuid.NewString())
-					if putErr := w.Store.Put(ctx, figKey, cropped); putErr == nil {
+					if putErr := w.Store.Put(ctx, figKey, cropped); putErr != nil {
+						pf.VerificationStatus, pf.VerificationNote = "rejected", "配图保存失败，待审"
+					} else {
 						written = append(written, figKey)
 						audit := figures.AuditCroppedFigure(cropped, *pf.FigureBBox, pf.PartID, nil)
 						k := pf.PartID
@@ -171,11 +184,12 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 		if len(row.OptionFigures) > 0 {
 			// Group sibling bboxes strictly by (PartID, FigurePage) to prevent cross-part/cross-page false overlap warnings.
 			siblingsByGroup := make(map[optionSiblingGroupKey][]figures.SiblingRegionBBox)
-			for _, om := range row.OptionFigures {
-				if om.FigureBBox == nil {
+			for j := range row.OptionFigures {
+				om := &row.OptionFigures[j]
+				if om.FigureBBox == nil || om.FigureKind != "illustration" || IsProgrammaticDiagramKind(row.FigureKind) {
 					continue
 				}
-				pg := 1
+				pg := 0
 				if om.FigurePage != nil {
 					pg = *om.FigurePage
 				}
@@ -185,17 +199,22 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 					BBoxNorm: *om.FigureBBox,
 				})
 			}
-			for _, om := range row.OptionFigures {
-				if om.FigureBBox == nil {
+			for j := range row.OptionFigures {
+				om := &row.OptionFigures[j]
+				if om.FigureBBox == nil || om.FigureKind != "illustration" || IsProgrammaticDiagramKind(row.FigureKind) {
 					continue
 				}
-				pg := 1
+				pg := 0
 				if om.FigurePage != nil {
 					pg = *om.FigurePage
 				}
-				if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyByNum[pg], *om.FigureBBox, "option", true); err == nil && len(cropped) > 0 {
+				if cropped, err := w.cropPageBoxZeroCopy(ctx, pageKeyBySourcePage[pg], *om.FigureBBox, pytools.CropOption, true); err != nil || len(cropped) == 0 {
+					om.VerificationStatus, om.VerificationNote = "rejected", pytools.CropErrorMessage(err)
+				} else {
 					figKey := fmt.Sprintf("questions/%s/figures/opt-%s-%s.jpg", poolQID, safeKeySeg(om.OptionKey), uuid.NewString())
-					if putErr := w.Store.Put(ctx, figKey, cropped); putErr == nil {
+					if putErr := w.Store.Put(ctx, figKey, cropped); putErr != nil {
+						om.VerificationStatus, om.VerificationNote = "rejected", "配图保存失败，待审"
+					} else {
 						written = append(written, figKey)
 						gk := optionSiblingGroupKey{partID: om.PartID, page: pg}
 						audit := figures.AuditCroppedFigure(cropped, *om.FigureBBox, strings.ToUpper(om.OptionKey), siblingsByGroup[gk])

@@ -6,6 +6,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
 )
 
@@ -51,6 +52,9 @@ func (s *Service) authorizeQuestionRead(ctx context.Context, actor assets.Actor,
 	if actor.Role != "student" {
 		return requireOwnerOrAdmin(actor, q.OwnerID)
 	}
+	if figurepolicy.VectorOnly(q.FigureKind) {
+		return assets.ErrForbidden("数理原图仅供教师核对")
+	}
 	ok, err := s.canStudentReadQuestion(ctx, actor.ID, q.ID, "")
 	if err != nil {
 		return err
@@ -74,6 +78,9 @@ func (s *Service) authorizePaperQuestionRead(
 	}
 	if actor.Role != "student" {
 		return requireOwnerOrAdmin(actor, paperOwnerID)
+	}
+	if figurepolicy.VectorOnly(pq.FigureKind) {
+		return assets.ErrForbidden("数理原图仅供教师核对")
 	}
 	okSub, err := s.q.CanStudentReadPaperQuestionViaSub(ctx, sqlcgen.CanStudentReadPaperQuestionViaSubParams{
 		StudentID:       &actor.ID,
@@ -135,7 +142,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	}
 
 	if len(orderedIDs) == 0 {
-		return derefTrim(m.FigureImageKey), nil
+		return derefTrim(figurepolicy.ReusableImageKey("", m.FigureImageKey)), nil
 	}
 
 	attempts, err := s.q.ListMistakeResultAttempts(ctx, orderedIDs)
@@ -143,7 +150,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 		return "", err
 	}
 	if len(attempts) == 0 {
-		return derefTrim(m.FigureImageKey), nil
+		return "", assets.ErrForbidden("没有权限")
 	}
 
 	attemptByID := make(map[string]sqlcgen.ListMistakeResultAttemptsRow, len(attempts))
@@ -179,7 +186,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 			}
 			if ok {
 				poolQ, qErr := s.q.GetQuestionByID(ctx, *m.QuestionID)
-				if qErr == nil {
+				if qErr == nil && !figurepolicy.VectorOnly(poolQ.FigureKind) {
 					return derefTrim(poolQ.FigureImageKey), nil
 				}
 			}
@@ -208,6 +215,9 @@ func (s *Service) resolveStudentMistakeFigureKey(
 		if pq, pqErr := s.q.GetPaperQuestionByID(ctx, slotID); pqErr == nil &&
 			pq.OwnerID == visible.BatchOwnerID &&
 			(resolvedQID == "" || strings.TrimSpace(pq.QuestionID) == resolvedQID) {
+			if figurepolicy.VectorOnly(pq.FigureKind) {
+				return "", assets.ErrForbidden("数理原图仅供教师核对")
+			}
 			slotKey = derefTrim(pq.FigureImageKey)
 		}
 	}
@@ -215,6 +225,9 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	var poolKey string
 	if resolvedQID != "" {
 		if poolQ, qErr := s.q.GetQuestionByID(ctx, resolvedQID); qErr == nil && poolQ.OwnerID == visible.BatchOwnerID {
+			if figurepolicy.VectorOnly(poolQ.FigureKind) {
+				return "", assets.ErrForbidden("数理原图仅供教师核对")
+			}
 			poolKey = derefTrim(poolQ.FigureImageKey)
 		}
 	}
@@ -231,7 +244,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	if poolKey != "" {
 		return poolKey, nil
 	}
-	return derefTrim(m.FigureImageKey), nil
+	return derefTrim(figurepolicy.ReusableImageKey("", m.FigureImageKey)), nil
 }
 
 // resolveTeacherMistakeFigureKey mirrors apps/api/src/mistakes.ts attachSource -> historicalMistake.

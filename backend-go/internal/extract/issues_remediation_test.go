@@ -100,7 +100,7 @@ func TestReview1_P0_1_And_P0_2_RerunFailurePreservesCanonicalPagesAndLegacyRetry
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			_ = os.MkdirAll(filepath.Dir(filepath.Join(workDir, req.OutputRelKey)), 0o755)
 			_ = os.WriteFile(filepath.Join(workDir, req.OutputRelKey), []byte("FIG-BYTES"), 0o644)
-			_ = json.NewEncoder(w).Encode(pytools.CropSliceResponse{OutputRelPath: req.OutputRelKey, Width: 100, Height: 100})
+			_ = json.NewEncoder(w).Encode(pytools.CropSliceResponse{Operation: req.Operation, Mime: "image/jpeg", Bytes: int64(len("FIG-BYTES")), OutputRelPath: req.OutputRelKey, Width: 100, Height: 100})
 		default:
 			http.NotFound(w, r)
 		}

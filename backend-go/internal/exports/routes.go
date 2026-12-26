@@ -103,6 +103,7 @@ func MountRoutes(r chi.Router, deps Deps) *Handler {
 	r.Get("/papers/{id}/export", h.wrap(h.handlePaperExport))
 	r.Post("/exports/worksheet", h.wrap(h.handleWorksheetExport))
 	r.Get("/batches/{id}/export-mistakes.zip", h.wrap(h.handleBatchMistakesZip))
+	r.Head("/student/mistakes/export", h.wrap(h.handleStudentMistakesExport))
 	r.Get("/student/mistakes/export", h.wrap(h.handleStudentMistakesExport))
 	r.Post("/student/mistakes/export", h.wrap(h.handleStudentMistakesExport))
 
@@ -233,6 +234,11 @@ func (h *Handler) handlePaperExport(w http.ResponseWriter, r *http.Request) erro
 		return err
 	}
 
+	for _, q := range lp.Doc.Questions {
+		if msg := q.vectorProblem(); msg != "" {
+			return errConflict(msg)
+		}
+	}
 	if format == "json" {
 		w.Header().Set("Content-Disposition", ContentDispositionAttachment(lp.Paper.Title+".json", "paper.json"))
 		writeExportJSON(w, http.StatusOK, BuildPaperExportJSON(lp, showAnswers))

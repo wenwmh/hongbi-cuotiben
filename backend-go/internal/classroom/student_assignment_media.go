@@ -12,6 +12,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -131,6 +132,9 @@ func (s *Service) handleStudentGetResultFigure(w http.ResponseWriter, r *http.Re
 	}
 	figKey := ""
 	if pq != nil {
+		if figurepolicy.VectorOnly(pq.FigureKind) {
+			return errForbidden("数理原图仅供教师核对")
+		}
 		figKey = deref(pq.FigureImageKey)
 	}
 	if figKey == "" && qid != "" {
@@ -139,6 +143,9 @@ func (s *Service) handleStudentGetResultFigure(w http.ResponseWriter, r *http.Re
 			return pErr
 		}
 		if len(pqs) > 0 && pqs[0].OwnerID == batch.OwnerID {
+			if figurepolicy.VectorOnly(pqs[0].FigureKind) {
+				return errForbidden("数理原图仅供教师核对")
+			}
 			figKey = deref(pqs[0].FigureImageKey)
 		}
 	}

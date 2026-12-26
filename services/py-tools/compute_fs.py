@@ -435,9 +435,9 @@ class CropSliceInput(BaseModel):
     max_edge: int | None = Field(default=None, ge=64, le=4096)
 
     # answer_slice
-    regions: list[AnswerSliceRegion] | None = Field(default=None, max_length=6)
+    regions: list[AnswerSliceRegion] | None = Field(default=None, max_length=12)
     max_width: int = Field(default=1400, ge=64, le=4096)
-    max_regions: int = Field(default=3, ge=1, le=6)
+    max_regions: int = Field(default=8, ge=1, le=12)
 
     # crop_and_zoom
     scale: float = Field(default=2.0, ge=1.0, le=3.0)
@@ -694,7 +694,9 @@ def create_compute_fs_router(
 
         # Merge high-overlap regions on the same source image
         merged: list[tuple[Literal['data', 'work'], str, tuple[float, float, float, float], str]] = []
-        for reg in body.regions:
+        coverage: list[list[int]] = []
+        for index, reg in enumerate(body.regions):
+            covered = [index]
             r_root: Literal['data', 'work'] = reg.source_root or body.source_root
             cur_box = reg.bbox
             cur_kind = reg.kind
@@ -712,11 +714,21 @@ def create_compute_fs_router(
                                 max(m_box[3], cur_box[3]),
                             )
                             cur_kind = 'annotated_figure' if 'annotated_figure' in (m_kind, cur_kind) else 'work'
+                            covered.extend(coverage.pop(i))
                             merged.pop(i)
                             changed = True
                             break
             merged.append((r_root, reg.source_key, cur_box, cur_kind))
-        effective = merged[: body.max_regions]
+            coverage.append(sorted(covered))
+
+        # Reserve every annotated panel, even when that exceeds a display limit.
+        # Keep source order among retained panels and report every input index.
+        priority = [i for i, item in enumerate(merged) if item[3] == 'annotated_figure']
+        work = [i for i, item in enumerate(merged) if item[3] == 'work']
+        selected = sorted(priority + work[:max(0, body.max_regions - len(priority))],
+                          key=lambda i: coverage[i][0])
+        effective = [merged[i] for i in selected]
+        omitted = sorted(index for i in set(range(len(merged))) - set(selected) for index in coverage[i])
 
         pad_ratio = 0.055 if body.padding_ratio is None else body.padding_ratio
         min_pad = 18 if body.min_pad_px is None else body.min_pad_px
@@ -822,6 +834,8 @@ def create_compute_fs_router(
                     'mime': mime,
                     'bytes': written,
                     'region_count': len(pieces),
+                    'coverage': [coverage[i] for i in selected],
+                    'omitted_indices': omitted,
                 }
             finally:
                 if len(pieces) > 1:

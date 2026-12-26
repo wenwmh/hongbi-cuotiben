@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -285,6 +286,9 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	nextFigKind, nextFigMode, nextDiagram := baseFigKind, baseFigMode, baseDiagram
 	if in.req.FigureKind != nil {
 		nextFigKind = *in.req.FigureKind
+		if figurepolicy.VectorOnly(baseFigKind) && !figurepolicy.VectorOnly(nextFigKind) && baseFigKey != nil {
+			return editWriteArgs{}, errBadRequest("请先清除原卷裁片")
+		}
 	}
 	if in.req.FigureMode != nil {
 		nextFigMode = *in.req.FigureMode

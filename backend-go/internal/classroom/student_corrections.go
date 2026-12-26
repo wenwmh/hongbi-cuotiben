@@ -252,5 +252,5 @@ func (s *Service) handleStudentGetCorrectionImage(w http.ResponseWriter, r *http
 	if !strings.HasPrefix(mimeType, "image/") {
 		mimeType = firstNonEmpty(deref(corrs[idx].ImageMime), "image/jpeg")
 	}
-	return serveBinary(w, r, key, mimeType, "private, max-age=300", "", data)
+	return serveBinary(w, r, key, mimeType, "private, no-store", "", data)
 }

@@ -7,6 +7,8 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
+// PageIndex is the immutable one-based uploaded file position. Resolve it
+// against the submission's active document_pages only when building links.
 type submissionAssetHashInput struct {
 	PageIndex int32
 	SHA256    string

@@ -3854,12 +3854,12 @@ export function SubmissionGradePage() {
     const regionIndex = region?.regionIndex ?? existingCount;
     const resolvedMode: RecropSaveMode =
       initialMode ??
-      (regionIndex >= 20 ||
+      (regionIndex >= 24 ||
       (existingCount >= 1 && regionIndex >= existingCount && Boolean(extractResultPositionWarning(item)))
         ? 'replace_all'
         : 'single');
-    if (resolvedMode === 'single' && regionIndex >= 20) {
-      push('每题最多保存 20 个作答区，请先删除多余框或切换整组替换', 'error');
+    if (resolvedMode === 'single' && regionIndex >= 24) {
+      push('每题最多保存 24 个作答区，请先删除多余框或切换整组替换', 'error');
       return;
     }
     setRecropSliceTarget({ item, regionIndex, page, bbox: region?.bbox ?? null, mode: resolvedMode });
@@ -5536,7 +5536,7 @@ export function SubmissionGradePage() {
           customSave={async ({ page: cropPage, bbox }) => {
             const { item, regionIndex, mode } = recropSliceTarget;
             const effectiveMode: RecropSaveMode =
-              mode === 'single' && regionIndex >= 20 ? 'replace_all' : mode;
+              mode === 'single' && regionIndex >= 24 ? 'replace_all' : mode;
             if (inFlightRegionOpsRef.current.has(item.id)) {
               throw new Error('本题作答区域正在更新，请稍后再试');
             }

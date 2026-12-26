@@ -30,6 +30,9 @@ SELECT EXISTS (
         AND s.student_id = $1
         AND (qr.paper_question_id = $2 OR qr.paper_item_id = $2)
         AND b.published = true
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+    ))
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
@@ -69,6 +72,9 @@ SELECT EXISTS (
   JOIN question_results qr ON qr.submission_id = s.id
   WHERE s.student_id = $1
     AND b.published = true
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+    ))
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
       OR (
@@ -120,6 +126,9 @@ SELECT EXISTS (
         )
         AND s.student_id = $1
         AND b.published = true
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+    ))
         AND (
           NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
           OR EXISTS (
@@ -162,6 +171,9 @@ SELECT EXISTS (
   LEFT JOIN paper_items pi ON pi.id = qr.paper_item_id
   WHERE s.student_id = $1
     AND b.published = true
+    AND (b.class_id IS NULL OR EXISTS (
+      SELECT 1 FROM memberships mbr WHERE mbr.class_id = b.class_id AND mbr.student_id = s.student_id
+    ))
     AND (
       NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id)
       OR (
@@ -613,10 +625,13 @@ SELECT
   s.student_id,
   s.batch_id,
   b.owner_id AS batch_owner_id,
-  b.published AS batch_published,
+  (b.published AND (b.class_id IS NULL OR EXISTS (
+    SELECT 1 FROM memberships m WHERE m.class_id = b.class_id AND m.student_id = s.student_id
+  )))::boolean AS batch_published,
   EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = b.id) AS is_online_batch,
   EXISTS (
     SELECT 1 FROM assignment_submissions asub
+    JOIN assignments linked ON linked.id = asub.assignment_id AND linked.batch_id = b.id AND linked.class_id = b.class_id
     WHERE asub.submission_id = s.id AND asub.student_id = s.student_id AND asub.state = 'returned'
   ) AS is_returned
 FROM question_results qr

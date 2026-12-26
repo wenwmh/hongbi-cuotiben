@@ -129,9 +129,17 @@ function DuplicateGroupCard({ batchId, group }: { batchId: string; group: Duplic
                 <span className="text-[var(--ink-muted)]">{submission.label}</span>
               )}
               <span className="font-mono-data text-[11px] text-[var(--ink-secondary)]">
-                {submission.pages
-                  .map((page) => `第 ${page.pageIndex} 页 · ${page.sha256Prefix}`)
-                  .join('、')}
+                {submission.pages.map((page, index) => (
+                  <span key={page.pageIndex}>
+                    {index > 0 && '、'}
+                    <Link
+                      className="hover:underline"
+                      to={submissionLink(batchId, submission.submissionId, page.pageIndex)}
+                    >
+                      第 {page.pageIndex} 页 · {page.sha256Prefix}
+                    </Link>
+                  </span>
+                ))}
               </span>
               <Link
                 to={submissionLink(batchId, submission.submissionId, firstPage)}

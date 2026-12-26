@@ -160,6 +160,9 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 				rowAnalysis += row.AnswerConflictNote
 			}
 		}
+		if row.missingFigure() {
+			rowPoolStatus = "incomplete"
+		}
 		savedQ, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
 			ID: pl.resolvedQID, OwnerID: live.OwnerID, PoolStatus: rowPoolStatus, Subject: live.Subject,
 			Kind: row.Kind, DefaultMaxScore: row.MaxScore, StemLatex: row.StemLatex,

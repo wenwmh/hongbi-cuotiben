@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
 )
 
@@ -166,7 +167,7 @@ func (s *Service) execRecropStemFigure(
 	}
 
 	bboxArr := [4]float64(*body.BBox)
-	cropped, err := s.cropFigureZeroCopy(r.Context(), pageRes, bboxArr, cropMode, cleanBg)
+	cropped, err := s.cropFigureZeroCopy(r.Context(), pageRes, bboxArr, cropMode, existingPQ.FigureKind, cleanBg)
 	if err != nil {
 		return err
 	}
@@ -267,6 +268,9 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 		for _, pt := range parseParts(existingPQ.Parts) {
 			if pt.ID == partID {
 				foundPart = true
+				if figurepolicy.VectorOnly(pt.FigureKind) {
+					return assets.ErrConflict("数理配图仅允许矢量重绘")
+				}
 				if pt.Kind != "choice" {
 					return assets.ErrBadRequest("仅选择题小问支持分选项独立配图")
 				}
@@ -290,7 +294,7 @@ func (s *Service) handleRecropOptionFigure(w http.ResponseWriter, r *http.Reques
 		cleanBg = *body.CleanBackground
 	}
 	bboxArr := [4]float64(*body.BBox)
-	cropped, err := s.cropFigureZeroCopy(r.Context(), pageRes, bboxArr, "option", cleanBg)
+	cropped, err := s.cropFigureZeroCopy(r.Context(), pageRes, bboxArr, "option", existingPQ.FigureKind, cleanBg)
 	if err != nil {
 		return err
 	}

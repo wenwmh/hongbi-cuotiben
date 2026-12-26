@@ -180,7 +180,9 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 				pg = *row.FigurePage
 			}
 			figKey := fmt.Sprintf("mistakes/cropped/%s-%s-%s.jpg", claimed.ID, safeKeySegment(row.QuestionNo), uuid.NewString())
-			if ok, _ := CropFigureZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys[pg], *row.FigureBBox, figKey, deps.Logger); ok {
+			if ok, cropErr := CropFigureZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys[pg], *row.FigureBBox, figKey, deps.Logger); cropErr != nil {
+				return failAndCleanup(cropErr)
+			} else if ok {
 				writtenCropped = append(writtenCropped, figKey)
 				croppedByNorm[k] = figKey
 			}
@@ -207,7 +209,9 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 			continue
 		}
 		sliceKey := BuildAnswerSliceKey(claimed.ID, row.QuestionNo)
-		if ok, _ := CropAnswerSliceZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys, row.AnswerRegions, row.Page, row.AnchorY, sliceKey, deps.Logger); ok {
+		if ok, cropErr := CropAnswerSliceZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys, row.AnswerRegions, row.Page, row.AnchorY, sliceKey, deps.Logger); cropErr != nil {
+			return failAndCleanup(cropErr)
+		} else if ok {
 			writtenSlices = append(writtenSlices, sliceKey)
 			sliceKeyByNorm[k] = sliceKey
 		}

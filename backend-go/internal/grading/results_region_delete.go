@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
@@ -22,7 +23,7 @@ func (s *Service) handleDeleteAnswerRegion(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	targetIdx, ok := parseStrictUintIndex(chi.URLParam(r, "regionIndex"), 19)
+	targetIdx, ok := parseStrictUintIndex(chi.URLParam(r, "regionIndex"), assets.MaxAnswerRegions-1)
 	if !ok {
 		return errBadRequest("目标切片区域索引不存在")
 	}
@@ -70,7 +71,10 @@ func (s *Service) handleDeleteAnswerRegion(w http.ResponseWriter, r *http.Reques
 		zeroPad := 0.0
 		zeroMin := 0
 		cropped, cErr := s.cropAnswerSlice(r.Context(), sub, candRegs, nil, nil, candRegs[0].Page, &zeroPad, &zeroMin)
-		if cErr != nil || len(cropped) == 0 {
+		if cErr != nil {
+			return sliceError(cErr)
+		}
+		if len(cropped) == 0 {
 			return errBadRequest("剩余作答区域无法生成有效切片，请核对原卷页图后重试")
 		}
 		k := buildAnswerSliceKey(sub.ID, qr.QuestionNo)

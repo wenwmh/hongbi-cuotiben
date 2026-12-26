@@ -339,7 +339,7 @@ describe('教师首页按教学任务创建', () => {
     expect(screen.getByText(/学生0.pdf、/)).toHaveTextContent('学生40.pdf');
   });
 
-  it('学生预览保留子问题图、纯文本选项和独立选项图', async () => {
+  it('学生预览拦截几何裁片、保留纯文本选项和独立选项图', async () => {
     api.getPaper.mockResolvedValue({
       id: 'p1', title: '几何测验', ownerId: 'teacher', status: 'done',
       questions: [{
@@ -361,7 +361,8 @@ describe('教师首页按教学任务创建', () => {
     expect(dialog).toHaveTextContent('矩形');
     expect(dialog).toHaveTextContent('菱形');
     const images = Array.from(dialog.querySelectorAll('img'), (img) => img.getAttribute('src'));
-    expect(images).toContain('/api/papers/p1/questions/q1/figure?partId=a%2B1&v=parts%2Fstem');
+    expect(images).not.toContain('/api/papers/p1/questions/q1/figure?partId=a%2B1&v=parts%2Fstem');
+    expect(dialog).toHaveTextContent('矢量图缺失，待审');
     expect(images).toContain('/api/papers/p1/questions/q1/options/A/figure?partId=b&v=parts%2Foption');
   });
 

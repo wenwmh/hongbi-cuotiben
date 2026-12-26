@@ -40,7 +40,7 @@ func safeKeySegment(raw string) string {
 }
 
 func BuildAnswerSliceKey(submissionID, questionNo string) string {
-	return fmt.Sprintf("submissions/%s/slices/%s-%s.webp", submissionID, safeKeySegment(questionNo), uuid.NewString())
+	return fmt.Sprintf("submissions/%s/slices/%s-%s"+assets.CoveredSliceSuffix, submissionID, safeKeySegment(questionNo), uuid.NewString())
 }
 
 func ShouldPersistAnswerSlice(verdict, status string, hasPositionWarning, hasTeacherRegion bool) bool {
@@ -76,7 +76,7 @@ func CropAnswerSliceZeroCopy(
 	logger *slog.Logger,
 ) (bool, error) {
 	if py == nil || store == nil || workDir == "" {
-		return false, nil
+		return false, fmt.Errorf("作答切片服务未配置")
 	}
 	effRegions := append([]AnswerRegion(nil), regions...)
 	if len(effRegions) == 0 && anchorY != nil {
@@ -89,7 +89,7 @@ func CropAnswerSliceZeroCopy(
 	for _, rg := range effRegions {
 		srcKey := pageKeys[rg.Page]
 		if srcKey == "" {
-			continue
+			return false, fmt.Errorf("第 %d 页原卷页图缺失", rg.Page)
 		}
 		kind := rg.Kind
 		if kind != "annotated_figure" {
@@ -101,31 +101,10 @@ func CropAnswerSliceZeroCopy(
 			BBox:       rg.BBox,
 			Kind:       kind,
 		})
-		if len(pyRegs) >= 20 {
-			break
-		}
 	}
-	if len(pyRegs) == 0 {
-		return false, nil
-	}
-	outRel := filepath.ToSlash(filepath.Join("slices", uuid.NewString()+".webp"))
-	defer assets.RemoveWorkPath(workDir, outRel, false, logger)
-
-	maxW := 1400
-	quality := 82
-	resp, err := py.ImageCropSlice(ctx, pytools.CropSliceRequest{
-		Operation:    "answer_slice",
-		OutputRelKey: outRel,
-		Regions:      pyRegs,
-		MaxWidth:     &maxW,
-		OutputFormat: "webp",
-		Quality:      &quality,
-	})
+	maxW, quality := 1400, 82
+	data, err := assets.BuildAnswerSlice(ctx, py, workDir, pytools.CropSliceRequest{Regions: pyRegs, MaxWidth: &maxW, Quality: &quality}, maxAnswerSliceBytes, logger)
 	if err != nil {
-		return false, err
-	}
-	data, err := assets.ReadWorkFileLimited(workDir, outRel, resp.OutputRelPath, true, maxAnswerSliceBytes)
-	if err != nil || len(data) == 0 {
 		return false, err
 	}
 	if err := store.Put(ctx, destKey, data); err != nil {
@@ -145,19 +124,19 @@ func CropFigureZeroCopy(
 	logger *slog.Logger,
 ) (bool, error) {
 	if py == nil || store == nil || workDir == "" || srcKey == "" {
-		return false, nil
+		return false, fmt.Errorf("原卷页图或裁图服务缺失")
 	}
 	outRel := filepath.ToSlash(filepath.Join("crops", uuid.NewString()+".jpg"))
 	defer assets.RemoveWorkPath(workDir, outRel, false, logger)
 	cleanBg := true
 	stripEdges := true
 	resp, err := py.ImageCropSlice(ctx, pytools.CropSliceRequest{
-		Operation:       "figure_crop",
+		Operation:       pytools.FigureCrop,
 		SourceKey:       srcKey,
 		SourceRoot:      "data",
 		OutputRelKey:    outRel,
 		BBox:            &bbox,
-		Mode:            "default",
+		Mode:            pytools.CropStem,
 		CleanBackground: &cleanBg,
 		StripStrayEdges: &stripEdges,
 	})

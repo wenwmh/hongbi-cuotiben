@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 )
 
 func checkOwner(actor Actor, ownerID string) error {
@@ -167,6 +168,7 @@ func buildQuestionFromSources(
 		FigureMode:   "auto",
 	}
 	if pq != nil {
+		eq.FigurePending = pq.PoolStatus == "incomplete"
 		eq.Kind = pq.Kind
 		eq.MaxScore = pq.MaxScore
 		eq.StemLatex = strings.TrimSpace(pq.StemLatex)
@@ -188,6 +190,7 @@ func buildQuestionFromSources(
 		eq.Rubric = DecodeJSON[[]RubricItem](pq.Rubric)
 	}
 	if pool != nil {
+		eq.FigurePending = eq.FigurePending || pool.PoolStatus == "incomplete"
 		if pq == nil {
 			eq.Kind = pool.Kind
 			eq.MaxScore = pool.DefaultMaxScore
@@ -245,6 +248,7 @@ func buildQuestionFromSources(
 		}
 	}
 
+	mImgKey = ptrStr(figurepolicy.ReusableImageKey(eq.FigureKind, &mImgKey))
 	trimMStem := strings.TrimSpace(mStem)
 	trimMAna := strings.TrimSpace(mAna)
 	if mistakeFirst {

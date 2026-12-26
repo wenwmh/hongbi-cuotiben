@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
 
@@ -258,6 +259,12 @@ func (s *Service) runPatchTx(
 		live.FigureKind, live.FigureSvg, live.FigureTikz, live.FigureCaption, live.FigureMode, live.DiagramSpec
 	if patch.HasFigureKind {
 		nextFigKind = patch.FigureKind
+	}
+	if uploadedKey != nil && (figurepolicy.VectorOnly(live.FigureKind) || figurepolicy.VectorOnly(nextFigKind)) {
+		return patchTxOutcome{}, errBad("数理配图仅允许矢量图")
+	}
+	if figurepolicy.VectorOnly(live.FigureKind) && !figurepolicy.VectorOnly(nextFigKind) && nextFigKey != nil {
+		return patchTxOutcome{}, errBad("请先清除原卷裁片")
 	}
 	if patch.HasFigureSvg {
 		nextFigSVGRaw = patch.FigureSvg
