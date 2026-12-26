@@ -1,21 +1,23 @@
 package classroom
 
 import (
-	"archive/zip"
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 func (s *Service) archiveRows(ctx context.Context, filter sqlcgen.ListStudentFeedbackArchiveParams) ([]sqlcgen.ListStudentFeedbackArchiveRow, error) {
@@ -62,39 +64,45 @@ func archiveMode(row sqlcgen.ListStudentFeedbackArchiveRow, requested string) st
 	return "compact"
 }
 
-func (s *Service) writeFeedbackArchive(ctx context.Context, dest io.Writer, rows []sqlcgen.ListStudentFeedbackArchiveRow, requested string) error {
-	var manifest strings.Builder
-	fmt.Fprintf(&manifest, "班级：%s\n导出时间：%s\n\n序号\t作业标题\t发还时间\t得分/满分\t导出模式\n", rows[0].ClassName, formatTime(s.now()))
-	for i, row := range rows {
-		fmt.Fprintf(&manifest, "%02d\t%s\t%s\t%s/%s\t%s\n", i+1, row.Title,
-			firstNonEmpty(deref(formatTimePtr(row.ReturnedAt)), "-"), formatScoreNum(row.TotalScore, "-"), formatScoreNum(row.MaxScore, "-"), archiveMode(row, requested))
+// A continuation is only a position in the current authorized set. Bind it
+// to the exact ordered rows so edits between downloads cannot shift reports.
+func archivePart(query url.Values, rows []sqlcgen.ListStudentFeedbackArchiveRow) (int, string, error) {
+	if !query.Has("part") {
+		return 0, "", nil
 	}
-	zw := zip.NewWriter(dest)
-	entry, err := zw.Create("00_汇总清单.txt")
-	if err != nil {
+	token := query.Get("part")
+	version := fmt.Sprintf("%x", sha256.Sum256(mustJSON(rows)))
+	if token == "start" {
+		return 0, version, nil
+	}
+	raw, previous, ok := strings.Cut(token, ".")
+	offset, err := strconv.Atoi(raw)
+	if !ok || err != nil || strconv.Itoa(offset) != raw || offset < 1 || offset >= 50 || len(previous) != len(version) {
+		return 0, "", errBadRequest("分批参数无效")
+	}
+	if offset >= len(rows) || previous != version {
+		return 0, "", errConflict("成绩单已更新，请从第一批重新下载")
+	}
+	return offset, version, nil
+}
+
+func archiveError(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return &StatusError{Status: 499, Message: "已取消下载"}
+	case errors.Is(err, context.DeadlineExceeded):
+		return errServiceUnavailable("打包超时，请分批下载")
+	case errors.Is(err, exports.ErrBundleTooLarge):
+		return errPayloadTooLarge("压缩包超过 384 MiB，请分批下载")
+	case errors.Is(err, exports.ErrSpoolBudgetExhausted):
+		return errServiceUnavailable("正在打包其他成绩单，请稍后重试")
+	case exports.IsSpaceError(err):
+		return errServiceUnavailable(exports.ErrSpoolSpace.Error())
+	case exports.IsSpoolIOError(err), errors.Is(err, storage.ErrSymlinkViolation):
+		return errServiceUnavailable(exports.ErrSpoolUnavailable.Error())
+	default:
 		return err
 	}
-	if _, err = io.WriteString(entry, manifest.String()); err != nil {
-		return err
-	}
-	for i, row := range rows {
-		pdf, err := s.exportSubmissionPDF(ctx, row.SubmissionID, archiveMode(row, requested))
-		if err != nil {
-			return err
-		}
-		if len(pdf) == 0 {
-			return errConflict("成绩单为空，请重新导出")
-		}
-		name := fmt.Sprintf("%02d_%s_成绩单.pdf", i+1, archiveTitle(row.Title))
-		entry, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
-		if err != nil {
-			return err
-		}
-		if _, err = entry.Write(pdf); err != nil {
-			return err
-		}
-	}
-	return zw.Close()
 }
 
 func (s *Service) handleStudentFeedbackArchive(w http.ResponseWriter, r *http.Request) error {
@@ -112,57 +120,72 @@ func (s *Service) handleStudentFeedbackArchive(w http.ResponseWriter, r *http.Re
 		return err
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query["mode"]) > 1 {
+	if err != nil || len(query["mode"]) > 1 || len(query["part"]) > 1 {
 		return errBadRequest("数据校验失败")
 	}
 	mode := query.Get("mode")
 	if mode != "" && mode != "compact" {
 		return errBadRequest("数据校验失败")
 	}
+	offset, version, err := archivePart(query, rows)
+	if err != nil {
+		return err
+	}
 	if ok, retry := s.archiveLimiter.take(actor.ID); !ok {
-		return errTooMany("导出请求过于频繁，请稍后重试", retry)
+		return errTooMany(fmt.Sprintf("导出请求过于频繁，请 %d 秒后重试", retry), retry)
 	}
 
-	spool, err := os.CreateTemp("", "hongbi-feedback-*.zip")
+	// Leave time to return an error before the proxy's 180 s header timeout.
+	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
+	defer cancel()
+	spool, err := s.archiveSpool.Open(ctx, actor.ID)
 	if err != nil {
-		return err
+		return archiveError(err)
 	}
-	defer os.Remove(spool.Name())
-	writeErr := s.writeFeedbackArchive(r.Context(), spool, rows, mode)
-	closeErr := spool.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	file, err := os.Open(spool.Name())
+	defer spool.Cleanup()
+	end, err := s.writeFeedbackArchive(ctx, spool, rows, mode, offset, version != "")
 	if err != nil {
-		return err
+		return archiveError(err)
 	}
-	defer file.Close()
-	info, err := file.Stat()
+	size, err := spool.Finalize(ctx)
 	if err != nil {
-		return err
+		return archiveError(err)
 	}
 
-	// Rendering can take minutes. Recheck the entire authorization set and
-	// answer policy in one query before committing any response bytes.
-	live, err := s.archiveRows(r.Context(), filter)
+	// Rendering may outlive a login or membership. Only commit headers
+	// after re-authentication and a fresh check of every row and answer policy.
+	current, err := s.bridge.RequireStudent(r.WithContext(ctx))
 	if err != nil {
-		return err
+		return archiveError(err)
+	}
+	if current.ID != actor.ID {
+		return errForbidden("没有权限")
+	}
+	live, err := s.archiveRows(ctx, filter)
+	if err != nil {
+		return archiveError(err)
 	}
 	if !reflect.DeepEqual(rows, live) {
 		return errConflict("成绩单已更新，请重新导出")
 	}
+	if err := ctx.Err(); err != nil {
+		return archiveError(err)
+	}
+
+	suffix := ""
+	if end < len(rows) {
+		w.Header().Set("X-Archive-Next", fmt.Sprintf("%d.%s", end, version))
+	}
+	if offset > 0 || end < len(rows) {
+		suffix = fmt.Sprintf("_%02d-%02d", offset+1, end)
+	}
+	w.Header().Set("X-Archive-Count", strconv.Itoa(end-offset))
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-	w.Header().Set("Content-Disposition", buildContentDisposition("attachment", archiveTitle(rows[0].ClassName)+"_成绩单.zip", "feedback.zip"))
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	w.Header().Set("Content-Disposition", buildContentDisposition("attachment", archiveTitle(rows[0].ClassName)+"_成绩单"+suffix+".zip", "feedback"+suffix+".zip"))
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.CopyN(w, file, info.Size()); err != nil {
-		panic(http.ErrAbortHandler)
-	}
+	spool.StreamToHTTP(r.Context(), w, s.logger)
 	return nil
 }

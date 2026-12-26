@@ -37,6 +37,10 @@ var (
 	errSpoolWriteFailed = errors.New("export spool write failed")
 )
 
+func (sf *spoolFile) StreamToHTTP(ctx context.Context, w http.ResponseWriter, logger *slog.Logger) {
+	streamSpoolToHTTP(ctx, w, sf.file, sf.written, logger)
+}
+
 func streamSpoolToHTTP(
 	ctx context.Context,
 	w http.ResponseWriter,

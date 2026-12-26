@@ -20,7 +20,7 @@ const (
 	DefaultMaxConcurrentSpools = 4
 	// DefaultMaxPerUserSpools caps simultaneous active spools per authenticated actor.
 	DefaultMaxPerUserSpools = 2
-	// DefaultMaxSpoolTotalBytes caps aggregate in-flight spool bytes across all exports (256 MiB).
+	// DefaultMaxSpoolTotalBytes caps aggregate in-flight bytes for ordinary exports (256 MiB).
 	DefaultMaxSpoolTotalBytes int64 = 256 * 1024 * 1024
 	// DefaultSpoolWaitTimeout absorbs brief concurrent export bursts before returning 503.
 	DefaultSpoolWaitTimeout = 1500 * time.Millisecond
@@ -261,16 +261,18 @@ func (m *spoolManager) Open(ctx context.Context, userKey string) (*spoolFile, er
 }
 
 type spoolFile struct {
-	ctx      context.Context
-	mgr      *spoolManager
-	root     *os.Root
-	name     string
-	userKey  string
-	file     *os.File
-	limit    int64
-	written  int64
-	reserved int64
-	cleaned  bool
+	ctx            context.Context
+	mgr            *spoolManager
+	root           *os.Root
+	name           string
+	userKey        string
+	file           *os.File
+	limit          int64
+	written        int64
+	reserved       int64
+	cleaned        bool
+	checkSpace     func(*os.File, int64) error
+	nextSpaceCheck int64
 }
 
 func (sf *spoolFile) Write(p []byte) (int, error) {
@@ -281,8 +283,16 @@ func (sf *spoolFile) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 	want := int64(len(p))
-	if sf.written+want > sf.limit {
+	if want > sf.limit-sf.written {
 		return 0, ErrBundleTooLarge
+	}
+
+	if sf.checkSpace != nil && sf.written+want > sf.nextSpaceCheck {
+		const interval = 4 << 20
+		if err := sf.checkSpace(sf.file, max(want, interval)); err != nil {
+			return 0, err
+		}
+		sf.nextSpaceCheck = sf.written + max(want, interval)
 	}
 
 	sf.mgr.mu.Lock()
@@ -297,7 +307,7 @@ func (sf *spoolFile) Write(p []byte) (int, error) {
 	n, err := sf.file.Write(p)
 	sf.written += int64(n)
 	if err != nil {
-		return n, fmt.Errorf("%w: %v", errSpoolWriteFailed, err)
+		return n, fmt.Errorf("%w: %w", errSpoolWriteFailed, err)
 	}
 	return n, nil
 }
@@ -306,6 +316,10 @@ func (sf *spoolFile) Finalize(ctx context.Context) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	// Surface delayed allocation failures before sending success headers.
+	if err := sf.file.Sync(); err != nil {
+		return 0, fmt.Errorf("%w: %w", errSpoolWriteFailed, err)
+	}
 	st, err := sf.file.Stat()
 	if err != nil {
 		return 0, err
@@ -313,6 +327,9 @@ func (sf *spoolFile) Finalize(ctx context.Context) (int64, error) {
 	size := st.Size()
 	if size > sf.limit {
 		return 0, ErrBundleTooLarge
+	}
+	if size != sf.written {
+		return 0, errSpoolWriteFailed
 	}
 	if _, err := sf.file.Seek(0, io.SeekStart); err != nil {
 		return 0, err

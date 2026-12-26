@@ -28,7 +28,10 @@ type uxClass struct {
 }
 
 func newUXClass(t *testing.T) uxClass {
-	f := newClassroomFixture(t, false)
+	return archiveVolumeFixture(t, "")
+}
+
+func setupUXClass(t *testing.T, f *classroomFixture) uxClass {
 	login := func(id, role string) *http.Cookie {
 		f.seedUser(id, id, role, "Password!2026", false)
 		return f.loginAs(id, "Password!2026")

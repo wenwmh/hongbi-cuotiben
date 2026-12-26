@@ -192,6 +192,13 @@ async function studentRequestJson<T>(
     // downloadEndpoint 直接触发下载。学生归档要在读取完文件后再次校验会话。
     if (downloadName && response.ok) {
       effectiveSignal?.throwIfAborted();
+      // Even against an older server that ignores part=start, avoid loading
+      // a full history into browser memory. Allow one 90 MiB PDF plus metadata.
+      const size = Number(response.headers.get('content-length'));
+      if (size > 91 * 1024 * 1024) {
+        await response.body?.cancel();
+        throw new ApiError(413, '压缩包过大，请前往对应作业单独下载');
+      }
       const blob = await response.blob().catch(() => {
         if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
         effectiveSignal?.throwIfAborted();
@@ -200,9 +207,12 @@ async function studentRequestJson<T>(
       if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
       effectiveSignal?.throwIfAborted();
       if (!blob.size) throw new ApiError(0, '成绩单压缩包为空');
+      if (size > 0 && size !== blob.size) throw new ApiError(0, '下载中断，请检查网络连接');
       const filename = parseContentDispositionFilename(response.headers.get('content-disposition'), downloadName);
       triggerBlobDownload(blob, filename);
-      return { filename } as T;
+      const count = Number(response.headers.get('x-archive-count')) || undefined;
+      const next = response.headers.get('x-archive-next') || undefined;
+      return { filename, count, next } as T;
     }
 
     if (response.status === 204) return undefined as T;
@@ -422,12 +432,13 @@ export function downloadMyAssignmentPdf(
 
 export async function downloadClassFeedbackArchive(
   classId: string,
-  options?: { mode?: 'compact'; signal?: AbortSignal },
-): Promise<{ filename: string }> {
+  options?: { mode?: 'compact'; signal?: AbortSignal; part?: string },
+): Promise<{ filename: string; count?: number; next?: string }> {
   if (isWeChatBrowser()) throw new ApiError(0, WECHAT_DOWNLOAD_GUIDE);
-  const query = options?.mode === 'compact' ? '?mode=compact' : '';
-  return studentRequestJson<{ filename: string }>(
-    `/student/classes/${encodeURIComponent(classId)}/feedback-archive.zip${query}`,
+  const query = new URLSearchParams({ part: options?.part ?? 'start' });
+  if (options?.mode === 'compact') query.set('mode', options.mode);
+  return studentRequestJson(
+    `/student/classes/${encodeURIComponent(classId)}/feedback-archive.zip?${query}`,
     { downloadName: '班级成绩单.zip', signal: options?.signal },
   );
 }

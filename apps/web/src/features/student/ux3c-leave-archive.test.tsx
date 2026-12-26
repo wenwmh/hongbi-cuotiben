@@ -53,7 +53,7 @@ it('仅统计本班已发还成绩单，打包完成后可取消退出', async (
   await screen.findByText('该班当前有 2 份已发还成绩单');
   fireEvent.click(screen.getByText(zip));
   await screen.findByText('正在打包下载…');
-  expect(fetchMock).toHaveBeenCalledWith(endpoint, expect.objectContaining({ credentials: 'include' }));
+  expect(fetchMock).toHaveBeenCalledWith(endpoint + '?part=start', expect.objectContaining({ credentials: 'include' }));
   expect(screen.getByRole('button', { name: '确认退出' })).toBeDisabled();
   finish();
   await screen.findByText('已下载 2 份成绩单压缩包');
@@ -138,7 +138,7 @@ it('compact 模式保留服务端文件名，切换会话后阻止旧文件落�
   fetchMock.mockResolvedValueOnce(file());
   await expect(studentApi.downloadClassFeedbackArchive('c/1', { mode: 'compact' }))
     .resolves.toEqual({ filename: 'math-results.zip' });
-  expect(fetchMock).toHaveBeenCalledWith(endpoint + '?mode=compact', expect.anything());
+  expect(fetchMock).toHaveBeenCalledWith(endpoint + '?part=start&mode=compact', expect.anything());
   const response = file();
   vi.spyOn(response, 'blob').mockImplementation(async () => {
     bumpSessionEpoch();
@@ -160,4 +160,64 @@ it('401 通知登录失效并透传中文原因', async () => {
   } finally {
     setUnauthorizedHandler(null);
   }
+});
+
+it('分批下载使用服务端游标，限流后从原位置重试，全部完成也不自动退出', async () => {
+  const first = file();
+  first.headers.set('X-Archive-Count', '1');
+  first.headers.set('X-Archive-Next', '1.abc');
+  const last = file();
+  last.headers.set('X-Archive-Count', '1');
+  fetchMock.mockResolvedValueOnce(first)
+    .mockResolvedValueOnce(Response.json({ error: '导出请求过于频繁，请稍后重试' }, { status: 429 }))
+    .mockResolvedValueOnce(last);
+  await open();
+  fireEvent.click(await screen.findByText(zip));
+  await screen.findByText('已下载 1 份，还有成绩单待下载');
+  fireEvent.click(screen.getByText('下载下一批成绩单（ZIP）'));
+  await screen.findByText(/导出请求过于频繁/);
+  fireEvent.click(screen.getByText('下载下一批成绩单（ZIP）'));
+  await screen.findByText('已下载 2 份成绩单压缩包');
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    endpoint + '?part=start', endpoint + '?part=1.abc', endpoint + '?part=1.abc',
+  ]);
+  expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(2);
+  expect(leave).not.toHaveBeenCalled();
+});
+
+it('旧服务返回超大整包时取消响应，截断的分包也不会触发下载', async () => {
+  const huge = file();
+  huge.headers.set('Content-Length', '328407646');
+  const read = vi.spyOn(huge, 'blob');
+  const truncated = file();
+  truncated.headers.set('Content-Length', '20');
+  fetchMock.mockResolvedValueOnce(huge).mockResolvedValueOnce(truncated);
+  await expect(studentApi.downloadClassFeedbackArchive('c/1')).rejects.toThrow('压缩包过大');
+  expect(read).not.toHaveBeenCalled();
+  await expect(studentApi.downloadClassFeedbackArchive('c/1')).rejects.toThrow('下载中断');
+  expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
+});
+
+it('分批期间成绩单变化后从第一批开始，取消下一批可原位重试', async () => {
+  const first = file();
+  first.headers.set('X-Archive-Count', '1');
+  first.headers.set('X-Archive-Next', '1.old');
+  fetchMock.mockResolvedValueOnce(first)
+    .mockImplementationOnce((_, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason));
+    }))
+    .mockResolvedValueOnce(Response.json({ error: '成绩单已更新，请从第一批重新下载' }, { status: 409 }))
+    .mockResolvedValueOnce(file());
+  await open();
+  fireEvent.click(await screen.findByText(zip));
+  fireEvent.click(await screen.findByText('下载下一批成绩单（ZIP）'));
+  fireEvent.click(await screen.findByText('取消下载'));
+  fireEvent.click(await screen.findByText('下载下一批成绩单（ZIP）'));
+  await screen.findByText(/请从第一批重新下载/);
+  fireEvent.click(screen.getByText(zip));
+  await screen.findByText('已下载 2 份成绩单压缩包');
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    endpoint + '?part=start', endpoint + '?part=1.old', endpoint + '?part=1.old', endpoint + '?part=start',
+  ]);
+  expect(leave).not.toHaveBeenCalled();
 });
