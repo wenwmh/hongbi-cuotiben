@@ -20,3 +20,22 @@ dev = ["pytest>=8,<10", "httpx>=0.28,<1"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+# Pyflakes, syntax and comparison errors, and high-confidence security checks.
+select = ["F", "E9", "E71", "E72", "S102", "S105", "S106", "S107", "S2", "S3", "S5", "S6", "S7"]
+ignore = ["S603", "S607"]  # Existing shell-free system tools on PATH.
+
+[tool.ruff.lint.per-file-ignores]
+"test_app.py" = ["S105"]  # secret_step fixture
+"compute_fs.py" = ["S314"]  # SVG parsing
+"test_diagram.py" = ["S314"]
+# Existing unused imports. Remove each exception with its owning module's cleanup.
+"emit_svg.py" = ["F401"]  # RichTextIR
+"emit_tikz.py" = ["F401"]  # STROKE_MAIN
+"test_compute_fs.py" = ["F401"]  # BytesIO
+"test_multipart_pdf_50mb.py" = ["F401"]  # os, tempfile
+"test_scene_ir_parity.py" = ["F401"]  # ElementTree

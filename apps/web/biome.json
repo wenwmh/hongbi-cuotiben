@@ -1,0 +1,51 @@
+{
+  "files": {
+    "includes": ["src/**/*.ts", "src/**/*.tsx", "!!**/generated", "!!**/*.gen.ts"]
+  },
+  "linter": {
+    "rules": {
+      "recommended": false,
+      "correctness": {
+        "recommended": true,
+        "useExhaustiveDependencies": "off"
+      },
+      "suspicious": {
+        "recommended": true,
+        "noImplicitAnyLet": "off",
+        "noPrototypeBuiltins": "off",
+        "useIterableCallbackReturn": "off"
+      },
+      "security": {
+        "noBlankTarget": "error",
+        "noDangerouslySetInnerHtmlWithChildren": "error",
+        "noGlobalEval": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/lib/api.ts", "src/lib/files.ts"],
+      "linter": { "rules": { "suspicious": { "noControlCharactersInRegex": "off" } } }
+    },
+    {
+      "includes": [
+        "src/components/ui/select.tsx",
+        "src/features/batches/batches-management.test.tsx",
+        "src/features/papers/PapersPage.tsx",
+        "src/features/papers/QuestionPoolWorkbench.tsx",
+        "src/lib/api.ts",
+        "src/lib/lib.test.ts"
+      ],
+      "linter": { "rules": { "correctness": { "noUnusedImports": "off" } } }
+    },
+    {
+      "includes": [
+        "src/components/ui/motion-interactions.test.tsx",
+        "src/features/papers/PaperDeletion.tsx",
+        "src/features/papers/PapersPage.tsx",
+        "src/features/url-state-and-responsive.test.tsx"
+      ],
+      "linter": { "rules": { "correctness": { "noUnusedVariables": "off" } } }
+    }
+  ]
+}
