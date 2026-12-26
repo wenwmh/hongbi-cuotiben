@@ -23,11 +23,22 @@ func shouldDeferAnchorToFullerSubmission(
 	}
 	counts := make(map[int]int, len(rows))
 	currentPages := -1
+	maxPeerPages := 0
+	hasPendingPDF := false
 	for _, row := range rows {
+		// A PDF's file count tells us nothing about its rendered page count.
+		if row.HasUnrenderedPDF {
+			if row.ID != submissionID && row.Status != "done" {
+				hasPendingPDF = true
+			}
+			continue
+		}
 		pages := int(row.PageCount)
 		counts[pages]++
 		if row.ID == submissionID {
 			currentPages = pages
+		} else {
+			maxPeerPages = max(maxPeerPages, pages)
 		}
 	}
 	if currentPages < 0 {
@@ -38,6 +49,11 @@ func shouldDeferAnchorToFullerSubmission(
 		if freq > preferredCount || (freq == preferredCount && pages > preferredPages) {
 			preferredPages, preferredCount = pages, freq
 		}
+	}
+	if hasPendingPDF {
+		// While a PDF renders, require a multi-page candidate at least as long
+		// as the mode and another known submission at least as long as it.
+		return currentPages <= 1 || currentPages < preferredPages || maxPeerPages < currentPages, nil
 	}
 	if currentPages >= preferredPages {
 		return false, nil

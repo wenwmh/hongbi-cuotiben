@@ -11,18 +11,24 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/testpg"
 )
 
-func TestPGAnchorModePriorityAndShortTimeoutFallback(t *testing.T) {
+func setupAnchorPriorityTest(t *testing.T) (*testpg.Harness, string) {
+	t.Helper()
 	pg := testpg.Open(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	ownerID := uuid.NewString()
-	if _, err := pg.Pool.Exec(ctx,
+	if _, err := pg.Pool.Exec(t.Context(),
 		`INSERT INTO users (id, username, role, password_hash, prefs, created_at)
 		 VALUES ($1,'anchor-priority-teacher','teacher','hash','{}'::jsonb,now())`,
 		ownerID,
 	); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
+	return pg, ownerID
+}
+
+func TestPGAnchorModePriorityAndShortTimeoutFallback(t *testing.T) {
+	pg, ownerID := setupAnchorPriorityTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	w := &GradeSubmissionWorker{Deps: &WorkerDeps{Pool: pg.Pool, AnchorYieldTimeout: 2 * time.Second}}
 	leaseDur := 5 * time.Minute
 
@@ -87,6 +93,59 @@ func TestPGAnchorModePriorityAndShortTimeoutFallback(t *testing.T) {
 	assertDraftSource(t, pg.Pool, batchSingle, singleSubs[0])
 }
 
+func TestPGAnchorUnrenderedPDF(t *testing.T) {
+	pg, ownerID := setupAnchorPriorityTest(t)
+	w := &GradeSubmissionWorker{Deps: &WorkerDeps{Pool: pg.Pool}}
+	const leaseDur = 5 * time.Minute
+	const yieldTimeout = 80 * time.Millisecond
+
+	// The first submission is the JPG candidate. Each zero represents a PDF awaiting rendering.
+	for _, tc := range []struct {
+		name      string
+		pages     []int
+		pdfStatus string
+		wantYield bool
+	}{
+		{"one JPG", []int{1, 0}, "queued", true},
+		{"two JPGs", []int{2, 0}, "grading", true},
+		{"one page even with a matching peer", []int{1, 1, 0}, "queued", true},
+		{"only a shorter peer", []int{2, 1, 0}, "queued", true},
+		{"PDFs cannot outvote the known mode", []int{2, 2, 3, 3, 3, 0, 0, 0, 0}, "queued", true},
+		{"confirmed longer candidate", []int{3, 3, 1, 0}, "queued", false},
+		{"finished PDF", []int{1, 0}, "done", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			batchID, subs := seedAnchorBatch(t, pg.Pool, ownerID, tc.pages)
+			if _, err := pg.Pool.Exec(ctx,
+				`UPDATE submissions SET source_files='[{"mime":"application/pdf"}]'::jsonb, status=$2
+				 WHERE batch_id=$1 AND page_count=0`, batchID, tc.pdfStatus,
+			); err != nil {
+				t.Fatalf("seed PDF peers: %v", err)
+			}
+
+			candidate := subs[0]
+			action, token, _, err := w.acquireOrWaitSolveLease(ctx, batchID, candidate, leaseDur, false)
+			if tc.wantYield {
+				if err != nil || action != "yield" || token != "" {
+					t.Fatalf("initial lease action=%q token=%q err=%v, want yield", action, token, err)
+				}
+				assertNoDraftStandard(t, pg.Pool, batchID)
+				started := time.Now()
+				action, token, _, err = w.waitForPrioritizedSolveLease(ctx, batchID, candidate, leaseDur, yieldTimeout)
+				if elapsed := time.Since(started); elapsed < yieldTimeout {
+					t.Fatalf("acquired after %s, want at least %s", elapsed, yieldTimeout)
+				}
+			}
+			if err != nil || action != "inline" || token == "" {
+				t.Fatalf("lease action=%q token=%q err=%v, want inline anchor", action, token, err)
+			}
+			assertDraftSource(t, pg.Pool, batchID, candidate)
+		})
+	}
+}
+
 func seedAnchorBatch(
 	t *testing.T,
 	pool *pgxpool.Pool,
@@ -107,11 +166,15 @@ func seedAnchorBatch(
 	subIDs := make([]string, 0, len(pageCounts))
 	for i, pages := range pageCounts {
 		subID := uuid.NewString()
+		files := make([]map[string]string, pages)
+		for j := range files {
+			files[j] = map[string]string{"mime": "image/jpeg"}
+		}
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO submissions (id, batch_id, label, source_files, page_count, status,
 			 progress_text, needs_review_count, created_at, updated_at)
-			 VALUES ($1,$2,$3,'[]'::jsonb,$4,'queued','',0,now(),now())`,
-			subID, batchID, "答卷-"+uuid.NewString()[:6], pages,
+			 VALUES ($1,$2,$3,$4,$5,'queued','',0,now(),now())`,
+			subID, batchID, "答卷-"+uuid.NewString()[:6], files, pages,
 		); err != nil {
 			t.Fatalf("insert submission %d: %v", i, err)
 		}

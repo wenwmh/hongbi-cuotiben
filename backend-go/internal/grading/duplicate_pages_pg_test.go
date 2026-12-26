@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -205,27 +207,26 @@ func createJSONSubmission(
 	return createJSONSubmissionBody(t, env, cookie, batchID, studentID, label, images, requestID, orderConfirmed)
 }
 
-func TestPGMultipartStreamedHashPersistsAndJoinsGroup(t *testing.T) {
-	env := newTestEnv(t)
-	ctx := context.Background()
-	teacherID, teacherCookie := env.createUserSession("dup-multipart-teacher", "teacher")
+func seedDuplicatePageBatch(t *testing.T, env *testEnv, teacherID string) (string, string, string) {
+	t.Helper()
+	ctx := t.Context()
 	classID := uuid.NewString()
 	batchID := uuid.NewString()
 	if _, err := env.pool.Exec(ctx,
-		`INSERT INTO classes (id, owner_id, name, code, created_at) VALUES ($1,$2,'流式重复页班','610002',now())`,
+		`INSERT INTO classes (id, owner_id, name, code, created_at) VALUES ($1,$2,'重复页班','610002',now())`,
 		classID, teacherID,
 	); err != nil {
 		t.Fatalf("insert class: %v", err)
 	}
 	if _, err := env.pool.Exec(ctx,
 		`INSERT INTO batches (id, owner_id, title, class_id, reference_text, reference_files, instructions, created_at)
-		 VALUES ($1,$2,'流式上传重复页',$3,'','[]'::jsonb,'',now())`,
+		 VALUES ($1,$2,'重复页检测',$3,'','[]'::jsonb,'',now())`,
 		batchID, teacherID, classID,
 	); err != nil {
 		t.Fatalf("insert batch: %v", err)
 	}
-	student1, _ := env.createUserSession("dup-mp-stu-a", "student")
-	student2, _ := env.createUserSession("dup-mp-stu-b", "student")
+	student1, _ := env.createUserSession("dup-stu-a", "student")
+	student2, _ := env.createUserSession("dup-stu-b", "student")
 	for _, studentID := range []string{student1, student2} {
 		if _, err := env.pool.Exec(ctx,
 			`INSERT INTO memberships (id, class_id, student_id, joined_at) VALUES ($1,$2,$3,now())`,
@@ -234,6 +235,95 @@ func TestPGMultipartStreamedHashPersistsAndJoinsGroup(t *testing.T) {
 			t.Fatalf("insert membership: %v", err)
 		}
 	}
+	return batchID, student1, student2
+}
+
+func TestPGDuplicatePagesIgnoreUnassignedSubmissions(t *testing.T) {
+	env := newTestEnv(t)
+	teacherID, cookie := env.createUserSession("dup-free-teacher", "teacher")
+	batchID, student1, student2 := seedDuplicatePageBatch(t, env, teacherID)
+	upload := func(studentID, label string) string {
+		t.Helper()
+		return createJSONSubmission(t, env, cookie, batchID, studentID, label, [][]byte{sampleJPEGBytes}, uuid.NewString(), false)
+	}
+	freeA := upload("", "自由直批甲")
+	freeB := upload("", "自由直批乙")
+	var unassigned int
+	if err := env.pool.QueryRow(t.Context(),
+		`SELECT count(DISTINCT s.id) FROM submissions s
+		 JOIN submission_asset_hashes h ON h.submission_id = s.id
+		 WHERE s.id IN ($1, $2) AND s.student_id IS NULL AND h.sha256 = $3`,
+		freeA, freeB, sha256Hex(sampleJPEGBytes),
+	).Scan(&unassigned); err != nil || unassigned != 2 {
+		t.Fatalf("unassigned submissions with matching hashes=%d err=%v, want 2", unassigned, err)
+	}
+	if groups := fetchDuplicateGroups(t, env, cookie, batchID); len(groups) != 0 {
+		t.Fatalf("unassigned submissions reported as duplicates: %+v", groups)
+	}
+
+	subA := upload(student1, "学生甲")
+	if groups := fetchDuplicateGroups(t, env, cookie, batchID); len(groups) != 0 {
+		t.Fatalf("one student and unassigned submissions reported as cross-student: %+v", groups)
+	}
+	subB := upload(student2, "学生乙")
+	groups := fetchDuplicateGroups(t, env, cookie, batchID)
+	assertSinglePageDuplicate(t, groups, subA, subB, sha256Hex(sampleJPEGBytes))
+}
+
+func TestPGRunSubmissionReplacesAssetHashes(t *testing.T) {
+	for _, format := range []string{"json", "multipart"} {
+		t.Run(format, func(t *testing.T) {
+			env := newTestEnv(t)
+			teacherID, cookie := env.createUserSession("dup-run-teacher", "teacher")
+			batchID, student1, student2 := seedDuplicatePageBatch(t, env, teacherID)
+			oldSecond := append(slices.Clone(sampleJPEGBytes), 1)
+			replacement := append(slices.Clone(sampleJPEGBytes), 2)
+			subID := createJSONSubmission(t, env, cookie, batchID, student1, "学生甲",
+				[][]byte{sampleJPEGBytes, oldSecond}, uuid.NewString(), false)
+			peerID := createJSONSubmission(t, env, cookie, batchID, student2, "学生乙",
+				[][]byte{replacement}, uuid.NewString(), false)
+
+			assertHashes := func(want ...string) {
+				t.Helper()
+				var hashes []string
+				if err := env.pool.QueryRow(t.Context(),
+					`SELECT array_agg(sha256 ORDER BY page_index)
+					 FROM submission_asset_hashes WHERE submission_id=$1`, subID,
+				).Scan(&hashes); err != nil || !slices.Equal(hashes, want) {
+					t.Fatalf("submission hashes=%v err=%v, want %v", hashes, err, want)
+				}
+			}
+			assertHashes(sha256Hex(sampleJPEGBytes), sha256Hex(oldSecond))
+			if _, err := env.pool.Exec(t.Context(), `UPDATE submissions SET status='failed' WHERE id=$1`, subID); err != nil {
+				t.Fatalf("mark submission failed: %v", err)
+			}
+
+			path := "/api/submissions/" + subID + "/run"
+			var rr *httptest.ResponseRecorder
+			if format == "multipart" {
+				rr = env.doMultipart(path, cookie, nil, "files", "new.jpg", "image/jpeg", replacement)
+			} else {
+				rr = env.doJSON(http.MethodPost, path, cookie, map[string]any{
+					"files": []map[string]any{{
+						"name": "new.jpg", "mime": "image/jpeg", "data": base64.StdEncoding.EncodeToString(replacement),
+					}},
+				})
+			}
+			if rr.Code != http.StatusOK {
+				t.Fatalf("replace submission files = %d %s", rr.Code, rr.Body.String())
+			}
+			assertHashes(sha256Hex(replacement))
+			groups := fetchDuplicateGroups(t, env, cookie, batchID)
+			assertSinglePageDuplicate(t, groups, subID, peerID, sha256Hex(replacement))
+		})
+	}
+}
+
+func TestPGMultipartStreamedHashPersistsAndJoinsGroup(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	teacherID, teacherCookie := env.createUserSession("dup-multipart-teacher", "teacher")
+	batchID, student1, student2 := seedDuplicatePageBatch(t, env, teacherID)
 	image := append(append([]byte{}, sampleJPEGBytes...), 21)
 	upload := func(studentID, label string) string {
 		t.Helper()
@@ -263,19 +353,7 @@ func TestPGMultipartStreamedHashPersistsAndJoinsGroup(t *testing.T) {
 		t.Fatalf("streamed hash=%q key=%q err=%v, want %q", storedHash, assetKey, err, wantHash)
 	}
 	groups := fetchDuplicateGroups(t, env, teacherCookie, batchID)
-	if len(groups) != 1 || groups[0].Kind != "full_duplicate" || len(groups[0].Entries) != 2 {
-		t.Fatalf("multipart duplicate group=%+v, want one full_duplicate with 2 entries", groups)
-	}
-	subIDs := map[string]bool{}
-	for _, entry := range groups[0].Entries {
-		subIDs[entry.SubmissionID] = true
-		if entry.PageIndex != 1 || entry.SHA256Prefix != wantHash[:12] {
-			t.Fatalf("multipart entry=%+v, want page 1 prefix %q", entry, wantHash[:12])
-		}
-	}
-	if !subIDs[subA] || !subIDs[subB] {
-		t.Fatalf("multipart group submissions=%v, want %s and %s", subIDs, subA, subB)
-	}
+	assertSinglePageDuplicate(t, groups, subA, subB, wantHash)
 	var confirmed bool
 	if err := env.pool.QueryRow(ctx,
 		`SELECT COALESCE((source_files->0->>'orderConfirmed')::boolean, false)
@@ -304,7 +382,10 @@ func createJSONSubmissionBody(
 		})
 	}
 	body := map[string]any{
-		"label": label, "studentId": studentID, "requestId": requestID, "files": files,
+		"label": label, "requestId": requestID, "files": files,
+	}
+	if studentID != "" {
+		body["studentId"] = studentID
 	}
 	if orderConfirmed {
 		body["pageOrderConfirmed"] = true
@@ -340,6 +421,19 @@ func fetchDuplicateGroups(t *testing.T, env *testEnv, cookie *http.Cookie, batch
 		t.Fatal("duplicatePages.groups must be an empty array, not null")
 	}
 	return detail.DuplicatePages.Groups
+}
+
+func assertSinglePageDuplicate(t *testing.T, groups []duplicateGroupResponse, subA, subB, wantHash string) {
+	t.Helper()
+	if len(groups) != 1 || groups[0].Kind != "full_duplicate" || len(groups[0].Entries) != 2 ||
+		countEntries(groups, subA) != 1 || countEntries(groups, subB) != 1 {
+		t.Fatalf("expected one full_duplicate for %s and %s only, got %+v", subA, subB, groups)
+	}
+	for _, entry := range groups[0].Entries {
+		if entry.PageIndex != 1 || entry.SHA256Prefix != wantHash[:12] {
+			t.Fatalf("duplicate entry=%+v, want page 1 prefix %q", entry, wantHash[:12])
+		}
+	}
 }
 
 func countEntries(groups []duplicateGroupResponse, submissionID string) int {

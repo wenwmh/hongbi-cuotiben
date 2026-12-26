@@ -104,7 +104,11 @@ SELECT
     WHEN page_count > 0 THEN page_count
     WHEN jsonb_typeof(source_files) = 'array' THEN jsonb_array_length(source_files)
     ELSE 0
-  END::int AS page_count
+  END::int AS page_count,
+  (page_count = 0 AND jsonb_typeof(source_files) = 'array' AND EXISTS (
+    SELECT 1 FROM jsonb_array_elements(source_files) e
+    WHERE e->>'mime' = 'application/pdf'
+  ))::boolean AS has_unrendered_pdf
 FROM submissions
 WHERE batch_id = $1 AND status <> 'failed'
 ORDER BY created_at ASC, id COLLATE "C" ASC;
