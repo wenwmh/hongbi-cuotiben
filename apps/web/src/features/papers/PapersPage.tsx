@@ -1,4 +1,4 @@
-import { usePaperList } from '../bank/usePaperList';
+import { paperEditorPath, usePaperList } from '../bank/usePaperList';
 import { RuleChoice } from '@/features/settings/RuleChoice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -75,7 +75,7 @@ import {
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { cn } from '@/components/ui/utils';
-import { parseBoolParam, parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
+import { parseBoolParam, parseEnumParam, parseIdParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
 type PapersTab = 'papers' | 'pool' | 'search';
@@ -84,6 +84,7 @@ const PAPERS_TABS: readonly PapersTab[] = ['papers', 'pool', 'search'];
 export function PapersPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const classId = parseIdParam(searchParams.get('classId'));
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion();
@@ -319,7 +320,7 @@ export function PapersPage() {
       push(`已上传试卷「${created.title}」，正在后台提取，可留在本页查看进度或继续上传`, 'success', {
         action: {
           label: '查看进度',
-          onClick: () => navigate(`/papers/${created.id}`),
+          onClick: () => navigate(paperEditorPath(created.id, classId)),
         },
       });
     },
@@ -412,7 +413,7 @@ export function PapersPage() {
       }
       if (s.notice) parts.push(s.notice);
       push(`Word 导入完成：${parts.join('，')}`, 'success', {
-        action: { label: '编辑试卷', onClick: () => navigate(`/papers/${res.paper.id}`) },
+        action: { label: '编辑试卷', onClick: () => navigate(paperEditorPath(res.paper.id, classId)) },
       });
     } catch (err) {
       if (
@@ -623,21 +624,21 @@ export function PapersPage() {
           push(`试卷「${p.title}」提取完成，可立即进入校对`, 'success', {
             action: {
               label: '立即校对',
-              onClick: () => navigate(`/papers/${p.id}`),
+              onClick: () => navigate(paperEditorPath(p.id, classId)),
             },
           });
         } else if (p.status === 'failed') {
           push(`试卷「${p.title}」提取失败：${p.error || '请查看详情或重试'}`, 'error', {
             action: {
               label: '查看详情',
-              onClick: () => navigate(`/papers/${p.id}`),
+              onClick: () => navigate(paperEditorPath(p.id, classId)),
             },
           });
         }
       }
     }
     prevPaperStatusesRef.current = new Map(list.map((p) => [p.id, p.status]));
-  }, [papersQuery.data, push, navigate, queryClient]);
+  }, [papersQuery.data, push, navigate, queryClient, classId]);
 
   const { papers, draftPapersCount, visiblePapers } = usePaperList(papersQuery.data, sourceFilter);
   const deletion = usePaperDeletion(visiblePapers, `${tab}-${sourceFilter}`, (id) => {
@@ -815,7 +816,7 @@ export function PapersPage() {
             onCancel={cancelWordImport}
             onRetry={retryWordImport}
             onReopenConfig={reopenWordImportConfig}
-            onOpenPaper={(paperId) => navigate(`/papers/${paperId}`)}
+            onOpenPaper={(paperId) => navigate(paperEditorPath(paperId, classId))}
             onDismiss={() => setWordImportJob(null)}
           />
         </div>
@@ -894,7 +895,7 @@ export function PapersPage() {
                             onCheckedChange={(value) => deletion.select(p.id, value === true)} />
                           <h2 className="min-w-0 flex-1 break-all font-serif text-base font-semibold text-[var(--ink-primary)]">
                             {deleting ? <span>{p.title} · {job?.state}</span> : <Link
-                              to={`/papers/${p.id}`}
+                              to={paperEditorPath(p.id, classId)}
                               className="rounded-[3px] after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
                             >
                               {p.title}
@@ -1151,7 +1152,7 @@ export function PapersPage() {
                           className="pointer-events-auto relative z-10 max-sm:min-h-[40px]"
                           onClick={(e) => {
                             e.stopPropagation();
-                            navigate(`/papers/${q.paperId}?q=${q.id}`);
+                            navigate(paperEditorPath(q.paperId, classId, q.id));
                           }}
                         >
                           打开原卷

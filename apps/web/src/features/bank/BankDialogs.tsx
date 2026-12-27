@@ -11,6 +11,7 @@ import { QuestionReferences } from '../papers/QuestionActions';
 import { QuestionDeleteDialog } from '../papers/QuestionDeleteDialog';
 import { Question, EditQuestion } from './Question';
 import { needsVector, type BankQuestion } from './catalog';
+import { paperEditorPath } from './usePaperList';
 import type { BankState } from './useBank';
 
 export function BankDialogs({ bank }: { bank: BankState }) {
@@ -90,7 +91,7 @@ export function BankDialogs({ bank }: { bank: BankState }) {
           refreshSharedQuestion(client);
           setSelectedMap(new Map());
           push('已生成「' + res.paper.title + '」（共 ' + res.questions.length + ' 题）', 'success', {
-            action: { label: '编辑试卷', onClick: () => navigate('/papers/' + res.paper.id) },
+            action: { label: '编辑试卷', onClick: () => navigate(paperEditorPath(res.paper.id, bank.classId)) },
           });
         }}
       />

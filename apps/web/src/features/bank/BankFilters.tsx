@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { paperTabPath } from './usePaperList';
 import { Layers, ScanLine } from 'lucide-react';
 import { defaults, type BankState } from './useBank';
 
@@ -71,7 +72,7 @@ export function BankFilters({ bank }: { bank: BankState }) {
           <ScanLine size={16} />
           待审矢量图<span className="hb-risk">{waiting}</span>
         </button>
-        <Link className="hb-link" to="?tab=search">
+        <Link className="hb-link" to={paperTabPath('search', bank.classId)}>
           题干 / 图片查重 →
         </Link>
       </nav>

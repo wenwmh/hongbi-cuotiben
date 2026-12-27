@@ -30,6 +30,8 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { parseIdParam } from '@/lib/urlState';
+import { paperTabPath } from '../bank/usePaperList';
 import { StaleSessionError } from '@/lib/sessionChanges';
 import {
   analyzeQuestionsMerge,
@@ -80,6 +82,7 @@ import { PaperPhotoCaptureDialog } from '../paper-builder/PaperPhotoCaptureDialo
 export function PaperEditorPage() {
   const { paperId } = useParams<{ paperId: string }>();
   const [searchParams] = useSearchParams();
+  const papersPath = paperTabPath('papers', parseIdParam(searchParams.get('classId')));
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
@@ -586,7 +589,7 @@ export function PaperEditorPage() {
               <Button
                 variant="secondary"
                 className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-                onClick={() => navigate('/papers?tab=papers')}
+                onClick={() => navigate(papersPath)}
               >
                 返回试卷
               </Button>
@@ -784,12 +787,12 @@ export function PaperEditorPage() {
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-2.5">
         <div className="flex items-center gap-3 min-w-0">
           <Link
-            to="/papers?tab=papers"
+            to={papersPath}
             aria-label="返回试卷"
             onClick={(e) => {
               if (activeEditorHandleRef.current?.isDirty()) {
                 e.preventDefault();
-                setPendingDirtyAction({ kind: 'navigate', to: '/papers?tab=papers' });
+                setPendingDirtyAction({ kind: 'navigate', to: papersPath });
               }
             }}
             className={cn(
@@ -1088,7 +1091,7 @@ export function PaperEditorPage() {
                   <Button
                     variant="secondary"
                     className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-                    onClick={() => navigate('/papers?tab=papers')}
+                    onClick={() => navigate(papersPath)}
                   >
                     返回试卷
                   </Button>
@@ -1163,7 +1166,7 @@ export function PaperEditorPage() {
                   pageCount={paper.pageCount}
                   startedAt={resolveTaskStartedAt(paper.createdAt, paper.updatedAt)}
                   backLabel="返回列表，后台继续处理"
-                  onBack={() => navigate('/papers?tab=papers')}
+                  onBack={() => navigate(papersPath)}
                 />
               </div>
             </div>
@@ -1180,7 +1183,7 @@ export function PaperEditorPage() {
               pageCount={0}
               startedAt={resolveTaskStartedAt(paper.createdAt, paper.updatedAt)}
               backLabel="返回列表，后台继续处理"
-              onBack={() => navigate('/papers?tab=papers')}
+              onBack={() => navigate(papersPath)}
             />
           </div>
         )

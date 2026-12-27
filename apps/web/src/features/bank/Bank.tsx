@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { paperTabPath } from './usePaperList';
 import { Camera, Upload, PenLine, Search } from 'lucide-react';
 import { Switch } from '@/components/ui/controls';
 import { PaperBuilder } from '../paper-builder/PaperBuilder';
@@ -62,7 +63,7 @@ export function Bank(props: BankProps) {
       <header className="hb-between hb-head">
         <div className="hb-row">
           <h1 aria-label="题库">题库挑题</h1>
-          <Link to="?tab=papers" className="hb-link">
+          <Link to={paperTabPath('papers', bank.classId)} className="hb-link">
             试卷管理 →
           </Link>
         </div>

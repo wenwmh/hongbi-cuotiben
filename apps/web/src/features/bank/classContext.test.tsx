@@ -119,6 +119,27 @@ it('题库统计跟随顶栏切班，页内切班保留检索条件，移除 cla
   expect(screen.getByRole('combobox', { name: '统计班级' })).toHaveTextContent('一班');
 });
 
+it('二班题库往返试卷管理和查重时保留班级与统计数据', async () => {
+  const { params, router } = openPage('/papers?tab=pool&classId=b');
+  await screen.findByText('60%');
+  for (const [link, tab] of [
+    [/试卷管理/, 'papers'],
+    [/题干 \/ 图片查重/, 'search'],
+  ] as const) {
+    fireEvent.click(await screen.findByRole('link', { name: link }));
+    await screen.findByRole('heading', { name: tab === 'papers' ? '试卷' : '试卷查重' });
+    expect(Object.fromEntries(params())).toEqual({ tab, classId: 'b' });
+    fireEvent.click(screen.getByRole('button', { name: tab === 'papers' ? '题干/图片查重' : '返回试卷' }));
+    expect(Object.fromEntries(params())).toEqual({ tab: tab === 'papers' ? 'search' : 'papers', classId: 'b' });
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    expect(await screen.findByRole('combobox', { name: '统计班级' })).toHaveTextContent('二班');
+    expect(params().get('classId')).toBe('b');
+    expect(await screen.findByText('60%')).toBeVisible();
+  }
+});
+
 it('历史错题保留初始学生深链，顶栏与页内切班都重置学生、勾选和考点', async () => {
   const { params, navigate } = openPage('/mistakes?view=history&classId=a&studentId=shared');
   expect(await screen.findByRole('heading', { name: /小雨.*1 题/ })).toBeVisible();

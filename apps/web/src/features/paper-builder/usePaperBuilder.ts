@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import { paperExportApi } from '@/lib/paperExportApi';
+import { parseIdParam } from '@/lib/urlState';
+import { paperEditorPath } from '../bank/usePaperList';
 import { requiresReview } from '../bank/catalog';
 import { replacements, groupQuestions, numbered, type Section } from './structure';
 import { downloadWord } from './word';
@@ -52,6 +54,8 @@ export function usePaperBuilder({
   const sheet = useRef<HTMLDivElement>(null);
   const saved = useRef<{ key: string; id: string } | null>(null);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const classId = parseIdParam(searchParams.get('classId'));
   const client = useQueryClient();
   const items = sections.flatMap((s) => s.items);
   const pending = items.filter((i) => requiresReview(i.q));
@@ -86,7 +90,7 @@ export function usePaperBuilder({
           void client.invalidateQueries({ queryKey: [k] });
       }
       const id = saved.current.id;
-      if (mode === 'edit') return navigate('/papers/' + encodeURIComponent(id));
+      if (mode === 'edit') return navigate(paperEditorPath(id, classId));
       if (mode === 'publish') return navigate('/batches?create=assignment&paperId=' + encodeURIComponent(id));
       const review = await paperExportApi.preflightPaperExport(id);
       if (review.missingCount) throw new Error('还有 ' + review.missingCount + ' 处缺图，请保存并校题后导出');
