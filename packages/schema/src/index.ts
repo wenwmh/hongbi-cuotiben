@@ -1684,6 +1684,7 @@ export const studentMistakeSource = z.object({
   showAnswers: z.boolean(),
 });
 export const studentMistakeView = z.object({
+  stemSource: z.enum(['assignment_snapshot', 'current_mistake']).optional(),
   attempts: z.array(mistakeAttempt).optional(),
   id,
   questionId: id.nullable().optional(),

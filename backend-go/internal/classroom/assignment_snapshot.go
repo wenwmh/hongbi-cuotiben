@@ -244,6 +244,9 @@ func (body storedBody) studentView(base, partID string) snapshotBody {
 	}
 	out := snapshotBody{snapshotText: body.snapshotText, FigureImageURL: imageURL(body.FigureKey, ""),
 		StructuredOptions: make([]snapshotOption, 0, len(body.StructuredOptions))}
+	if out.OptionsJSON == nil {
+		out.OptionsJSON = []string{}
+	}
 	for _, opt := range body.StructuredOptions {
 		out.StructuredOptions = append(out.StructuredOptions, snapshotOption{opt.snapshotOptionText, imageURL(opt.FigureKey, opt.Key)})
 	}

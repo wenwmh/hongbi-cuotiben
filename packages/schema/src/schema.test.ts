@@ -20,6 +20,7 @@ import {
   errorTag,
   extractHttpStatusCode,
   mistakeHistoryQuery,
+  studentMistakeView,
   normalizeQuestionNo,
   paperPatch,
   paperQuestion,
@@ -831,4 +832,15 @@ it('accepts exam as an independent mistake history source', () => {
   }
   expect(mistakeHistoryQuery.safeParse({ source: 'exam', window: 'final' }).success).toBe(false);
   expect(mistakeHistoryQuery.safeParse({ source: 'quiz' }).success).toBe(false);
+});
+
+it('distinguishes frozen assignment stems from the current mistake and requires array corrections', () => {
+  const view = studentMistakeView.pick({ stemSource: true, corrections: true, attempts: true });
+  expect(view.parse({ corrections: [] })).toEqual({ corrections: [] });
+  for (const stemSource of ['assignment_snapshot', 'current_mistake']) {
+    const item = { stemSource, corrections: [], attempts: [] };
+    expect(view.parse(item)).toEqual(item);
+    expect(view.safeParse({ ...item, corrections: null }).success).toBe(false);
+    expect(view.safeParse({ ...item, attempts: null }).success).toBe(false);
+  }
 });

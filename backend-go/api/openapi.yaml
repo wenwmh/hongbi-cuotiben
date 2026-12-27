@@ -8313,7 +8313,7 @@ paths:
         - name: questionResultId
           in: query
           required: false
-          description: "Filter by questionResultId"
+          description: "Select this visible answer while retaining the canonical mistake ID and its in-scope attempts."
           schema:
             type: string
         - name: mistakeId
@@ -12309,6 +12309,11 @@ components:
           type: string
         title:
           type: string
+        stemSource:
+          type: string
+          readOnly: true
+          enum: [assignment_snapshot, current_mistake]
+          description: "assignment_snapshot uses the selected assignment’s frozen stem. current_mistake uses the current mistake text, which may differ from the assessed questionVersion."
         stemLatex:
           type: string
         studentWrongLatex:

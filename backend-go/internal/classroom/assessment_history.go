@@ -3,6 +3,7 @@ package classroom
 import (
 	"context"
 	"net/url"
+	"slices"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
@@ -15,14 +16,14 @@ func (s *Service) historyFilter(q url.Values) (history.Filter, error) {
 	return f, nil
 }
 
-func (s *Service) studentHistory(ctx context.Context, student string, f history.Filter, items []StudentMistakeView) ([]StudentMistakeView, error) {
+func (s *Service) studentHistory(ctx context.Context, filter studentMistakeQueryFilter, f history.Filter, items []StudentMistakeView) ([]StudentMistakeView, error) {
 	ids := make([]string, 0, len(items))
 	for _, v := range items {
 		if f.MatchMastery(v.Mastered) {
 			ids = append(ids, v.ID)
 		}
 	}
-	attempts, err := f.Student(ctx, s.pool, student, ids)
+	attempts, err := f.Student(ctx, s.pool, filter.StudentID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -37,27 +38,37 @@ func (s *Service) studentHistory(ctx context.Context, student string, f history.
 		seen[item.ID] = true
 		item.Attempts = attempts[item.ID]
 		if len(item.Attempts) == 0 {
-			if !f.RequiresAttempt() {
+			if !f.RequiresAttempt() && filter.QuestionResultID == "" {
+				item.Attempts = []history.Attempt{}
 				out = append(out, item)
 			}
 			continue
 		}
 		item.AttemptCount = int32(len(item.Attempts))
-		if item.Source == nil || !hasResult(item.Attempts, deref(item.Source.QuestionResultID)) {
-			useHistoricalSource(&item, item.Attempts[0])
+		// A result link selects the displayed answer, never the editable ID
+		// or the number of visible attempts. Reject hidden and out-of-scope links.
+		var current string
+		if item.Source != nil {
+			current = deref(item.Source.QuestionResultID)
+		}
+		target := firstNonEmpty(filter.QuestionResultID, current)
+		index := slices.IndexFunc(item.Attempts, func(a history.Attempt) bool { return a.ResultID == target })
+		if index < 0 && filter.QuestionResultID != "" {
+			continue
+		}
+		selected := item.Attempts[max(index, 0)]
+		if selected.ResultID != current {
+			useHistoricalSource(&item, selected)
+		} else if item.StudentWrongLatex == "" {
+			item.StudentWrongLatex = selected.StudentAnswer
+		}
+		if selected.SnapshotStem != "" {
+			item.StemLatex = selected.SnapshotStem
+			item.StemSource = "assignment_snapshot"
 		}
 		out = append(out, item)
 	}
 	return out, nil
-}
-
-func hasResult(attempts []history.Attempt, id string) bool {
-	for _, a := range attempts {
-		if a.ResultID == id {
-			return true
-		}
-	}
-	return false
 }
 
 func useHistoricalSource(item *StudentMistakeView, a history.Attempt) {
@@ -67,6 +78,7 @@ func useHistoricalSource(item *StudentMistakeView, a history.Attempt) {
 		ClassID: a.ClassID, AssignmentID: a.AssignmentID, AssignmentTitle: a.BatchTitle,
 		QuestionResultID: &a.ResultID, QuestionNo: a.QuestionNo, ShowAnswers: a.ShowAnswers,
 	}
+	item.QuestionID = a.QuestionID
 	item.StudentWrongLatex = a.StudentAnswer
 	item.AnalysisLatex = ""
 	item.FigureSvg = nil
@@ -74,7 +86,7 @@ func useHistoricalSource(item *StudentMistakeView, a history.Attempt) {
 	item.AnswerSliceURL = nil
 	item.Parts = withoutFigureKeys(sanitizePartsForStudent(item.Parts, false))
 	item.StructuredOptions = []byte("[]")
-	item.Corrections = append([]StudentCorrectionView(nil), item.Corrections...)
+	item.Corrections = append([]StudentCorrectionView{}, item.Corrections...)
 	for i := range item.Corrections {
 		item.Corrections[i].AiReview = nil
 	}
