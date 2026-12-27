@@ -75,7 +75,7 @@ import {
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { cn } from '@/components/ui/utils';
-import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
+import { parseBoolParam, parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
 type PapersTab = 'papers' | 'pool' | 'search';
@@ -119,6 +119,12 @@ export function PapersPage() {
   };
 
   const [createOpen, setCreateOpen] = useState(false);
+  useEffect(() => {
+    if (tab !== 'papers' || !parseBoolParam(searchParams.get('create'))) return;
+    setCreateOpen(true);
+    patchSearchParams(setSearchParams, { create: null });
+  }, [tab, searchParams, setSearchParams]);
+
   const [createMode, setCreateMode] = useState<'visual' | 'docx'>('visual');
   const [createTitleError, setCreateTitleError] = useState<string>();
   const [createSourceError, setCreateSourceError] = useState<string>();
@@ -1234,6 +1240,7 @@ export function PapersPage() {
                 type="submit"
                 form="create-paper-form"
                 variant="primary"
+                className="shadow-none"
                 loading={isCreatePending || (waitingForOrder && !orderFailed)}
                 disabled={waitingForOrder}
               >

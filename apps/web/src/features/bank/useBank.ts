@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Paper, PoolQuestionView, PoolStatus } from '@hongbi/schema';
 import { api } from '@/lib/api';
+import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 import { usePoolPhotos } from '../papers/PoolPhotoSession';
 import { useQuestionManagement } from '../papers/useQuestionManagement';
@@ -52,7 +53,8 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const [filters, setFilters] = useState(defaults);
   const [byPaper, setByPaper] = useState(false);
   const [offset, setOffset] = useState(0);
-  const [room, setRoom] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const room = parseIdParam(searchParams.get('classId'));
   const [similar, setSimilar] = useState<PoolQuestionView>();
   const [solution, setSolution] = useState('');
   const [reference, setReference] = useState('');
@@ -188,6 +190,10 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     setReference('');
     root.current?.scrollIntoView?.({ block: 'start' });
   }
+  function changeClass(classId: string) {
+    resetFocus();
+    patchSearchParams(setSearchParams, { classId });
+  }
   function filter(values: Partial<typeof defaults>) {
     resetFocus();
     setFilters({ ...filters, ...values });
@@ -226,7 +232,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     byPaper,
     setByPaper,
     offset,
-    setRoom,
+    changeClass,
     similar,
     setSimilar,
     solution,

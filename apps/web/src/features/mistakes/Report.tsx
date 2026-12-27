@@ -1,17 +1,18 @@
-import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { BarChart3, Printer } from 'lucide-react';
 import { Select } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
+import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { percentage } from './assessment';
 import { blockerLabels, blockerPath, loadReport, reportNumber, reportSummary } from './reportData';
 
 export function Report() {
-  const [params] = useSearchParams();
-  const [choice, setChoice] = useState(params.get('batchId') ?? '');
+  const [params, setParams] = useSearchParams();
+  const classId = parseIdParam(params.get('classId'));
+  const choice = parseIdParam(params.get('batchId'));
   const feed = useQuery({ queryKey: ['batches', 'report'], queryFn: api.listBatchSummaries });
-  const batches = feed.data ?? [];
+  const batches = (feed.data ?? []).filter((b) => !classId || b.classId === classId);
   const batch = batches.find((b) => b.id === choice) ?? batches[0];
   const report = useQuery({
     queryKey: ['batch', batch?.id, 'report'],
@@ -44,7 +45,7 @@ export function Report() {
               aria-label="讲评作业"
               className="w-64 max-w-full"
               value={batch.id}
-              onValueChange={setChoice}
+              onValueChange={(batchId) => patchSearchParams(setParams, { batchId })}
               options={batches.map((b) => ({ value: b.id, label: b.title }))}
             />
           )}

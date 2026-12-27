@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Download } from 'lucide-react';
 import { api } from '@/lib/api';
+import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { paperExportApi } from '@/lib/paperExportApi';
 import { Select } from '@/components/ui/primitives';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
@@ -10,8 +11,9 @@ import { usePaperSources } from '../bank/catalog';
 import { groupAttempts, historyRows, reviewRange, sourceOf } from './assessment';
 
 export function History() {
-  const [params] = useSearchParams();
-  const [room, setRoom] = useState(params.get('classId') ?? '');
+  const [params, setParams] = useSearchParams();
+  const room = parseIdParam(params.get('classId'));
+  const [selectionRoom, setSelectionRoom] = useState(room);
   const [person, setPerson] = useState(params.get('studentId') ?? '');
   const [period, setPeriod] = useState('全部时间');
   const [year, setYear] = useState(new Date().getFullYear());
@@ -20,6 +22,15 @@ export function History() {
   const [source, setSource] = useState('全部');
   const [topic, setTopic] = useState('');
   const [checked, setChecked] = useState(new Set<string>());
+  useLayoutEffect(() => {
+    if (selectionRoom === room) return;
+    setSelectionRoom(room);
+    setPerson('');
+    setChecked(new Set());
+    setTopic('');
+    if (params.has('studentId')) patchSearchParams(setParams, { studentId: null });
+  }, [room, selectionRoom, params, setParams]);
+
   const classes = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
   const cls = classes.data?.find((c) => c.id === room) ?? classes.data?.[0];
   const students = useQuery({
@@ -27,7 +38,7 @@ export function History() {
     queryFn: () => api.listClassStudents(cls!.id),
     enabled: !!cls,
   });
-  const student = students.data?.find((s) => s.id === person) ?? students.data?.[0];
+  const student = students.data?.find((s) => selectionRoom === room && s.id === person) ?? students.data?.[0];
   const history = useQuery({
     queryKey: ['class-student-mistakes', cls?.id, student?.id],
     queryFn: () => api.getClassStudentMistakes(cls!.id, student!.id),
@@ -90,18 +101,15 @@ export function History() {
       <div className="hb-panel hb-stack">
         <div className="hb-row">
           <Select
+            key={cls ? 'classes' : 'empty-classes'}
             aria-label="班级"
             value={cls?.id ?? ''}
             className="w-44"
             options={(classes.data ?? []).map((c) => ({ label: c.name, value: c.id }))}
-            onValueChange={(id) => {
-              setRoom(id);
-              setPerson('');
-              setChecked(new Set());
-              setTopic('');
-            }}
+            onValueChange={(classId) => patchSearchParams(setParams, { classId, studentId: null })}
           />
           <Select
+            key={student ? 'students-' + cls?.id : 'empty-students'}
             aria-label="学生"
             value={student?.id ?? ''}
             className="w-40"
@@ -114,7 +122,7 @@ export function History() {
           />
           <Select
             aria-label="考点"
-            value={topic}
+            value={topics.includes(topic) ? topic : ''}
             className="w-48"
             onValueChange={setTopic}
             options={[{ label: '全部考点', value: '' }, ...topics.map((t) => ({ label: t, value: t }))]}

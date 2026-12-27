@@ -5,7 +5,7 @@ import type { BankState } from './useBank';
 
 export function Basket({ bank }: { bank: BankState }) {
   const {
-    selectedMap, setSelectedMap, setRoom, setBuilding, classes, classroom, feed, sources, rates,
+    selectedMap, setSelectedMap, changeClass, setBuilding, classes, classroom, feed, sources, rates,
     all, manage, ready, sections, score, resetFocus,
   } = bank;
   return (
@@ -61,10 +61,7 @@ export function Basket({ bank }: { bank: BankState }) {
               value={classroom.id}
               aria-label="统计班级"
               options={(classes.data ?? []).map((c) => ({ value: c.id, label: c.name }))}
-              onValueChange={(id) => {
-                setRoom(id);
-                resetFocus();
-              }}
+              onValueChange={changeClass}
             />
           )}
           <p>高频错题按本班未满分题次占比 ≥ 30% 筛选。缺少来源时按标题识别。</p>
