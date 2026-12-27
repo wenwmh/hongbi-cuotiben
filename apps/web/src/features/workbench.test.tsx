@@ -506,7 +506,7 @@ describe('工作台端到端交互测试', () => {
     await waitFor(() => expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull());
   });
 
-  it('三端壳层分野：管理员端侧栏折叠/展开焦点衔接，教师端 3 栏轻顶栏（含试卷库/错题池切换）与审卷/校题 100% 全屏无壳态', async () => {
+  it('三端壳层分野：管理员端侧栏折叠/展开焦点衔接，教师端轻顶栏（含试卷库与错题视图切换）与审卷/校题 100% 全屏无壳态', async () => {
     const previousWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
     try {
@@ -533,7 +533,7 @@ describe('工作台端到端交互测试', () => {
       await waitFor(() => expect(collapseAgain).toHaveFocus());
       adminView.unmount();
 
-      // 2. 教师端案头态：废除左侧栏，独立题库和错题入口共享二级切换
+      // 2. 教师端案头态：废除左侧栏，仅题库和试卷共享二级切换
       mockApi.me.mockResolvedValue(sampleTeacher);
       mockApi.listBatches.mockResolvedValue([]);
       mockApi.listClasses.mockResolvedValue([]);
@@ -549,11 +549,21 @@ describe('工作台端到端交互测试', () => {
       fireEvent.click(screen.getByRole('link', { name: '试卷' }));
       expect(await screen.findByRole('heading', { name: '试卷' })).toBeInTheDocument();
       expect(screen.getByRole('link', { name: '试卷' })).toHaveAttribute('aria-current', 'page');
-      fireEvent.click(screen.getByRole('link', { name: '班级高频错题' }));
-      await waitFor(() => {
-        expect(screen.getByRole('link', { name: '班级高频错题' })).toHaveAttribute('aria-current', 'page');
-      });
-      expect(screen.getByRole('link', { name: '历史错题本' })).toHaveAttribute('aria-current', 'page');
+      const library = screen.getByRole('navigation', { name: '题库与试卷子导航' });
+      expect(within(library).getAllByRole('link').map((link) => link.textContent)).toEqual(['题库', '试卷']);
+      const nav = within(screen.getByRole('navigation', { name: '教师端主导航' }));
+      const report = nav.getByRole('link', { name: '讲评报告' });
+      const history = nav.getByRole('link', { name: '历史错题本' });
+      expect(report).toHaveAttribute('href', '/mistakes?view=report');
+      expect(history).toHaveAttribute('href', '/mistakes?view=history');
+      fireEvent.click(report);
+      await waitFor(() => expect(report).toHaveAttribute('aria-current', 'page'));
+      expect(history).not.toHaveAttribute('aria-current');
+      expect(library).not.toBeInTheDocument();
+      fireEvent.click(history);
+      await waitFor(() => expect(history).toHaveAttribute('aria-current', 'page'));
+      expect(report).not.toHaveAttribute('aria-current');
+      expect(screen.queryByRole('navigation', { name: '题库与试卷子导航' })).toBeNull();
       expect(screen.getByRole('button', { name: '快捷跳转' })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: '快捷键速查' })).toBeInTheDocument();
       deskView.unmount();

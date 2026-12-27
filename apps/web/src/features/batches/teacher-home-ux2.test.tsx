@@ -108,19 +108,36 @@ describe('教师首页按教学任务创建', () => {
       { ...batch('first', { needsReview: 3 }), classId: 'c1' },
       { ...batch('second', { needsReview: 2 }), classId: 'c2' },
     ]);
-    const router = desk('/batches?view=reports&status=review&q=测验');
+    const router = desk('/mistakes?view=report&tab=stats&studentId=s1&batchId=b1&q=测验');
     await screen.findByRole('link', { name: /人工复核台 5/ });
     for (const [label, count] of [['二班', 2], ['全部班级', 5]] as const) {
       fireEvent.keyDown(button('切换班级'), { key: 'Enter' });
       fireEvent.click(await screen.findByRole('menuitem', { name: label }));
-      await screen.findByRole('link', { name: new RegExp('人工复核台 ' + count) });
+      const review = await screen.findByRole('link', { name: new RegExp('人工复核台 ' + count) });
+      expect(review).toHaveAttribute('href', label === '二班' ? '/batches/second/review?classId=c2' : '/batches/first/review');
       const location = router.state.location;
-      expect(location.pathname).toBe('/batches');
+      expect(location.pathname).toBe('/mistakes');
       const params = new URLSearchParams(location.search);
       expect(params.get('classId')).toBe(label === '二班' ? 'c2' : null);
-      expect([params.get('view'), params.get('status'), params.get('q')]).toEqual(['reports', 'review', '测验']);
+      expect([params.get('view'), params.get('tab'), params.get('q')]).toEqual(['report', 'stats', '测验']);
+      expect(params.has('studentId')).toBe(false);
+      expect(params.has('batchId')).toBe(false);
     }
     expect(api.getBatch).not.toHaveBeenCalled();
+  });
+
+  it('案头主导航和快捷入口透传班级，错题默认视图只激活历史错题本', async () => {
+    const router = desk('/batches?classId=c1');
+    await screen.findByRole('link', { name: /人工复核台 0/ });
+    const nav = within(screen.getByRole('navigation', { name: '教师端主导航' }));
+    expect(nav.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+      '/batches?classId=c1', '/batches?status=review&classId=c1', '/papers?classId=c1',
+      '/mistakes?view=report&classId=c1', '/mistakes?view=history&classId=c1',
+    ]);
+    expect(screen.getByRole('link', { name: /录入新试卷/ })).toHaveAttribute('href', '/papers?tab=papers&create=1&classId=c1');
+    expect(screen.getByRole('link', { name: /从题库组卷/ })).toHaveAttribute('href', '/papers?classId=c1');
+    await act(() => router.navigate('/mistakes?classId=c1&tab=stats&status=review'));
+    expect(nav.getByRole('link', { current: 'page' })).toHaveTextContent('历史错题本');
   });
 
   it('只有一个待审焦点请求，继续复核为唯一主操作，在线作业单独按份标记', async () => {

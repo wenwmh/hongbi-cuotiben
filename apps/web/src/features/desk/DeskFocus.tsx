@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { useBatchEvents } from '@/lib/sse';
+import { withClassId } from './useTeacherNav';
 import type { UnifiedAssessmentRow } from '../batches/TeacherAttentionSummary';
 
 export function studentProgress(submissions: Submission[]) {
@@ -87,9 +88,9 @@ export function DeskFocus({ focus, className, title }: {
   );
 }
 
-export function DeskShortcuts() {
+export function DeskShortcuts({ classId }: { classId: string }) {
   return <div className="desk-shortcuts">
-    <Link to="/papers?tab=papers"><FileUp /><div><b>录入新试卷</b><p>Word、PDF、拍照或图片，提取后校对入库</p></div><ChevronRight /></Link>
-    <Link to="/papers"><Layers3 /><div><b>从题库组卷</b><p>按考点选题、调整题序与分值</p></div><ChevronRight /></Link>
+    <Link to={withClassId('/papers?tab=papers&create=1', classId)}><FileUp /><div><b>录入新试卷</b><p>Word、PDF、拍照或图片，提取后校对入库</p></div><ChevronRight /></Link>
+    <Link to={withClassId('/papers', classId)}><Layers3 /><div><b>从题库组卷</b><p>按考点选题、调整题序与分值</p></div><ChevronRight /></Link>
   </div>;
 }

@@ -32,8 +32,8 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
-        primary: 'bg-[var(--action-primary)] text-white hover:bg-[var(--action-primary-hover)] shadow-2xs',
-        brand: 'bg-[var(--brand)] text-white hover:bg-[var(--brand-hover)] shadow-2xs',
+        primary: 'bg-[var(--action-primary)] text-white hover:bg-[var(--action-primary-hover)]',
+        brand: 'bg-[var(--brand)] text-white hover:bg-[var(--brand-hover)]',
         secondary:
           'border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]',
         ghost: 'text-[var(--ink-secondary)] hover:bg-slate-900/[0.045] hover:text-[var(--ink-primary)]',

@@ -3,6 +3,11 @@ import { useLocation } from 'react-router-dom';
 import { api } from '@/lib/api';
 import { parseIdParam } from '@/lib/urlState';
 
+export function withClassId(path: string, classId: string | null) {
+  if (!classId) return path;
+  return path + (path.includes('?') ? '&' : '?') + 'classId=' + encodeURIComponent(classId);
+}
+
 export function useTeacherNav(user: Awaited<ReturnType<typeof api.me>> | undefined, fullscreen: boolean) {
   const { pathname, search } = useLocation();
   const params = new URLSearchParams(search);
@@ -20,21 +25,19 @@ export function useTeacherNav(user: Awaited<ReturnType<typeof api.me>> | undefin
   const remaining = batches.isSuccess
     ? pending.reduce((sum, batch) => sum + batch.counts.needsReview, 0)
     : null;
-  const scope = classId ? '?classId=' + encodeURIComponent(classId) : '';
-  const report = params.get('view') === 'reports' || params.get('tab') === 'stats';
-  const review = params.get('status') === 'review';
-  const desk = '/batches' + scope;
-  const filter = (suffix: string) => desk + (scope ? '&' : '?') + suffix;
+  const view = params.get('view');
+  const mistakes = pathname === '/mistakes';
+  const review = pathname === '/batches' && params.get('status') === 'review';
+  const reviewPath = pending.length ? '/batches/' + pending[0].id + '/review' : '/batches?status=review';
   return {
     classes: classes.data ?? [],
     classId,
     items: [
-      { to: desk, label: '作业与阅卷', active: pathname.startsWith('/batches') && !report && !review },
-      { to: pending.length ? '/batches/' + pending[0].id + '/review' : filter('status=review'),
-        label: '人工复核台', active: review, remaining },
-      { to: '/papers', label: '题库与组卷', active: pathname.startsWith('/papers') },
-      { to: filter('view=reports'), label: '讲评报告', active: report },
-      { to: '/mistakes', label: '历史错题本', active: pathname.startsWith('/mistakes') },
+      { to: withClassId('/batches', classId), label: '作业与阅卷', active: pathname.startsWith('/batches') && !review },
+      { to: withClassId(reviewPath, classId), label: '人工复核台', active: review, remaining },
+      { to: withClassId('/papers', classId), label: '题库与组卷', active: pathname.startsWith('/papers') },
+      { to: withClassId('/mistakes?view=report', classId), label: '讲评报告', active: mistakes && view === 'report' },
+      { to: withClassId('/mistakes?view=history', classId), label: '历史错题本', active: mistakes && (!view || view === 'history') },
     ],
   };
 }

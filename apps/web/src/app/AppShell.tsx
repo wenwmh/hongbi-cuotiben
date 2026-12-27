@@ -10,7 +10,7 @@ import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn } from '@/components/ui/primitives';
 import { patchSearchParams } from '@/lib/urlState';
 import { useBrand } from '@/lib/brand';
-import { useTeacherNav } from '@/features/desk/useTeacherNav';
+import { useTeacherNav, withClassId } from '@/features/desk/useTeacherNav';
 import { RouteSoftTransition, TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { CommandPalette, ShortcutsHelpDialog } from '@/components/ui/command-palette';
 import {
@@ -28,7 +28,7 @@ const FULLSCREEN_ROUTE_PATTERNS = [/^\/batches\/[^/]+\/review\/?$/, /^\/batches\
 export function AppShell() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [, setSearchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion();
@@ -73,14 +73,15 @@ export function AppShell() {
   const brand = useBrand();
   const nav = useTeacherNav(user, isFullscreenWorkbench);
   const currentClass = nav.classes.find((item) => item.id === nav.classId);
-  const libraryTab = new URLSearchParams(location.search).get('tab');
+  const libraryTab = searchParams.get('tab');
   const showPapers = libraryTab === 'papers' || libraryTab === 'search';
 
-  const showLibrarySwitch =
-    location.pathname === '/papers' ||
-    location.pathname.startsWith('/papers/') ||
-    location.pathname === '/mistakes' ||
-    location.pathname.startsWith('/mistakes/');
+  const showLibrarySwitch = location.pathname === '/papers';
+
+  function switchClass(classId: string | null) {
+    if (classId === nav.classId) return;
+    patchSearchParams(setSearchParams, { classId, studentId: null, batchId: null });
+  }
 
   // 同批次内详情与单卷审阅共享 BatchLayout 的单一 SSE 连接，切换时不卸载 BatchLayout。
   const batchRouteMatch = location.pathname.match(/^\/batches\/[^/]+/);
@@ -94,7 +95,7 @@ export function AppShell() {
           className="teacher-nav no-print"
         >
           <div className="mx-auto max-w-[1240px]">
-            <Link className="desk-logo" to="/batches">
+            <Link className="desk-logo" to={withClassId('/batches', nav.classId)}>
               <span>{brand.mark}</span>{brand.name === '唯智学鉴工坊' ? '唯智学鉴' : brand.name}
             </Link>
             <nav
@@ -139,14 +140,14 @@ export function AppShell() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="max-h-[65dvh] overflow-y-auto">
-                  <DropdownMenuItem onSelect={() => patchSearchParams(setSearchParams, { classId: null })}>全部班级</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => switchClass(null)}>全部班级</DropdownMenuItem>
                   {nav.classes.map((item) => (
-                    <DropdownMenuItem key={item.id} onSelect={() => patchSearchParams(setSearchParams, { classId: item.id })}>
+                    <DropdownMenuItem key={item.id} onSelect={() => switchClass(item.id)}>
                       {item.name}
                     </DropdownMenuItem>
                   ))}
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => navigate('/classes' + (nav.classId ? '?classId=' + encodeURIComponent(nav.classId) : ''))}>
+                  <DropdownMenuItem onSelect={() => navigate(withClassId('/classes', nav.classId))}>
                     班级管理
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -240,26 +241,13 @@ export function AppShell() {
 
       {!isFullscreenWorkbench && showLibrarySwitch && (
         <nav
-          aria-label="题库与错题子导航"
+          aria-label="题库与试卷子导航"
           className="no-print flex min-h-9 max-sm:min-h-[44px] shrink-0 items-center border-b border-[var(--border-default)] bg-[var(--bg-subtle)] py-0.5"
         >
           <div className="mx-auto flex w-full min-w-0 max-w-[1240px] items-center gap-1.5 px-4 sm:px-6">
             {[
-              {
-                to: '/papers',
-                label: '题库',
-                active: location.pathname === '/papers' && !showPapers,
-              },
-              {
-                to: '/papers?tab=papers',
-                label: '试卷',
-                active: location.pathname === '/papers' && showPapers,
-              },
-              {
-                to: '/mistakes',
-                label: '班级高频错题',
-                active: location.pathname.startsWith('/mistakes'),
-              },
+              { to: withClassId('/papers', nav.classId), label: '题库', active: !showPapers },
+              { to: withClassId('/papers?tab=papers', nav.classId), label: '试卷', active: showPapers },
             ].map((sub) => (
               <Link
                 key={sub.to}
@@ -278,7 +266,7 @@ export function AppShell() {
                     transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
                     data-slot="subnav-active-indicator"
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xs"
+                    className="pointer-events-none absolute inset-0 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
                   />
                 )}
                 <span className="relative z-10">{sub.label}</span>

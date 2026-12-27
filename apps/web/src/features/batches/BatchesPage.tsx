@@ -1485,7 +1485,7 @@ export function BatchesPage() {
           />
           {focus && <DeskFocus focus={focus} className={classMap.get(focus.row.classId ?? '')}
             title={formatAssessmentDisplayTitle(focus.row.title, focus.row.createdAt)} />}
-          <DeskShortcuts />
+          <DeskShortcuts classId={filterClassId} />
           <TeacherAttentionSummary items={items} complete={resultsComplete} />
           </>}
 
