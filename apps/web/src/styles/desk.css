@@ -100,7 +100,7 @@
 .desk-cells { display: grid; gap: 4px; margin-inline: 26px; }
 .desk-cells i { background: var(--border-default); border-radius: 2px; height: 12px; }
 .desk-cells .complete, .desk-focus footer span::before { background: var(--brand); }
-.desk-cells .pending, .desk-focus footer span + span::before { background: #dda154; }
+.desk-cells .pending, .desk-focus footer span + span::before { background: var(--verdict-review-marker); }
 .desk-focus footer { padding: 8px 26px 18px; gap: 16px; }
 .desk-focus footer span::before { display: inline-block; content: ''; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
 .desk-focus footer small { margin-left: auto; }
