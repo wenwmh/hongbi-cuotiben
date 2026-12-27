@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import type { StudentMistakeView } from '@hongbi/schema';
 import { api } from '@/lib/api';
-import { studentApi, type EnrichedStudentMistakeView } from '@/lib/studentApi';
+import { studentApi, mistakeSources, type MistakeSourceFilter, type EnrichedStudentMistakeView } from '@/lib/studentApi';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import {
   prepareSingleQuestionPhoto,
@@ -112,6 +112,14 @@ function formatSourceSummary(source: StudentMistakeView['source']): string {
 }
 
 export function StudentMistakesPage() {
+  const [params] = useSearchParams();
+  const raw = params.get('source');
+  const source = mistakeSources.find((value) => value === raw);
+  return <StudentMistakesBook key={source} source={source} />;
+}
+
+function StudentMistakesBook({ source }: { source?: MistakeSourceFilter }) {
+  const sourceFiltered = source !== undefined && source !== 'all';
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion() ?? false;
@@ -241,19 +249,19 @@ export function StudentMistakesPage() {
   };
 
   const queryParams = useMemo(() => {
-    if (inAssignmentQueue) {
-      return {};
-    }
+    if (inAssignmentQueue) return { source };
     return {
+      source,
       ...(filter === 'favorite' ? { favorite: true } : {}),
       ...(filter === 'uncorrected' ? { corrected: false } : {}),
       ...(searchInput.trim() ? { q: searchInput.trim() } : {}),
     };
-  }, [filter, searchInput, inAssignmentQueue]);
+  }, [filter, searchInput, inAssignmentQueue, source]);
 
   const mistakesQuery = useQuery({
     queryKey: ['student', 'mistakes', queryParams],
     queryFn: () => listStudentMistakes(queryParams),
+    meta: { sourceFiltered },
   });
 
   const runImageSearch = async (file: File) => {
@@ -293,6 +301,7 @@ export function StudentMistakesPage() {
       setTodayFocusSession(null);
       setImageSearchState({ ...res, items: res.items.map(normalizeStudentMistake) });
       resetFocus();
+      if (sourceFiltered) return;
       push(
         res.items.length > 0
           ? `已识别题目，找到 ${res.items.length} 道同类错题`
@@ -318,8 +327,16 @@ export function StudentMistakesPage() {
     }
   };
 
-  const rawMistakes =
-    !inAssignmentQueue && imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
+  const rawMistakes = useMemo(() => {
+    const rows = mistakesQuery.data ?? [];
+    if (inAssignmentQueue || !imageSearchState) return rows;
+    if (!sourceFiltered) return imageSearchState.items;
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return imageSearchState.items.flatMap(({ id, matchMeta }) => {
+      const row = byId.get(id);
+      return row ? [{ ...row, matchMeta }] : [];
+    });
+  }, [inAssignmentQueue, imageSearchState, sourceFiltered, mistakesQuery.data]);
 
   const mistakes = useMemo(() => {
     if (imageSearchState || inAssignmentQueue) return rawMistakes;
@@ -338,6 +355,7 @@ export function StudentMistakesPage() {
     mistakesQuery.data,
     inAssignmentQueue ? assignmentQueueParam.queueIds : deepLinkQuestionResultId ? [deepLinkQuestionResultId] : [],
     inAssignmentQueue,
+    source,
   );
   const assignmentQueueMistakes = inAssignmentQueue && !sources.loading ? sources.queue : [];
   const deepMatch = deepLinkMistakeId
@@ -371,33 +389,20 @@ export function StudentMistakesPage() {
   const activeMistake = useMemo(() => {
     if (inAssignmentQueue) {
       if (assignmentQueueMistakes.length === 0) return null;
-      const safeIdx = Math.min(
-        Math.max(0, assignmentQueueIndex),
-        assignmentQueueMistakes.length - 1,
-      );
+      const safeIdx = Math.min(Math.max(0, assignmentQueueIndex), assignmentQueueMistakes.length - 1);
       return resolveFreshSnapshot(assignmentQueueMistakes[safeIdx]);
     }
 
     if (todayFocusSession) {
-      if (todayFocusSession.index >= todaySessionMistakes.length) {
-        return null;
-      }
       return resolveFreshSnapshot(todaySessionMistakes[todayFocusSession.index] ?? null);
     }
 
     if (deepLinkQuestionResultId || deepLinkMistakeId) return deepMatch ?? null;
     const targetId = selectedId ?? mistakes[0]?.id ?? null;
 
-    if (!targetId) {
-      return pinnedDetail ?? null;
-    }
+    if (!targetId) return pinnedDetail;
     const listMatch = mistakes.find((m) => m.id === targetId) ?? null;
-    if (pinnedDetail && pinnedDetail.id === targetId) {
-      if (listMatch && isMistakeSnapshotStale(pinnedDetail, listMatch)) {
-        return listMatch;
-      }
-      return pinnedDetail;
-    }
+    if (pinnedDetail?.id === targetId) return resolveFreshSnapshot(listMatch ?? pinnedDetail);
     return listMatch ?? mistakes[0] ?? null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -435,28 +440,18 @@ export function StudentMistakesPage() {
   activeMistakeIdRef.current = activeMistake?.id ?? null;
 
   const syncMistakeCaches = (updated: StudentMistakeView) => {
-    setImageSearchState((prev) =>
-      prev
-        ? {
-            ...prev,
-            items: prev.items.map((m) =>
-              m.id === updated.id && !isMistakeSnapshotStale(updated, m)
-                ? { ...updated, matchMeta: m.matchMeta }
-                : m,
-            ),
-          }
-        : prev,
-    );
+    // Writes return the latest answer across all sources. Refetch scoped views with their own filters.
+    const merge = (m: StudentMistakeView) =>
+      m.id === updated.id && !isMistakeSnapshotStale(updated, m)
+        ? { ...updated, matchMeta: m.matchMeta }
+        : m;
+    if (!sourceFiltered) setImageSearchState((prev) => prev && { ...prev, items: prev.items.map(merge) });
     queryClient.setQueriesData<StudentMistakeView[]>(
-      { queryKey: ['student', 'mistakes'] },
-      (prev) =>
-        Array.isArray(prev)
-          ? prev.map((m) =>
-              m.id === updated.id && !isMistakeSnapshotStale(updated, m)
-                ? { ...updated, matchMeta: m.matchMeta }
-                : m,
-            )
-          : prev,
+      {
+        queryKey: ['student', 'mistakes'],
+        predicate: (query) => !query.meta?.sourceFiltered,
+      },
+      (prev) => Array.isArray(prev) ? prev.map(merge) : prev,
     );
     void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
     void queryClient.invalidateQueries({ queryKey: ['student', 'mistake-attempt'] });
@@ -473,11 +468,11 @@ export function StudentMistakesPage() {
       (pinnedDetail?.id === updated.id ? pinnedDetail : null) ??
       rawMistakes.find((m) => m.id === updated.id) ??
       null;
-    const incomingStale = currentSnapshot ? isMistakeSnapshotStale(updated, currentSnapshot) : false;
+    const canPin = !sourceFiltered && (!currentSnapshot || !isMistakeSnapshotStale(updated, currentSnapshot));
 
     if (stillOnSameMistake) {
       setSelectedId(updated.id);
-      if (!incomingStale) {
+      if (canPin) {
         setPinnedDetail(updated);
       }
       if (meta?.isAsyncAiReview && meta.verdictLabel) {
@@ -486,7 +481,7 @@ export function StudentMistakesPage() {
       return;
     }
     // 学生已切到其他题目：绝不抢占焦点或篡改 selectedId，仅更新缓存并展示轻量非抢焦提示
-    if (!incomingStale) {
+    if (canPin) {
       setPinnedDetail((cur) =>
         cur?.id === updated.id && !isMistakeSnapshotStale(updated, cur) ? updated : cur,
       );
@@ -580,6 +575,7 @@ export function StudentMistakesPage() {
     },
     onSuccess: (updated) => {
       syncMistakeCaches(updated);
+      if (sourceFiltered) return;
       if (activeMistakeIdRef.current === updated.id || selectedId === updated.id) {
         setSelectedId(updated.id);
         setPinnedDetail((cur) =>
@@ -687,6 +683,7 @@ export function StudentMistakesPage() {
   }, [stateSummary]);
 
   const attemptFocus = {
+    source,
     resultId: deepLinkQuestionResultId ?? focusedResult,
     queueIds: assignmentQueueParam.queueIds,
     select: setFocusedResult,
@@ -1336,7 +1333,7 @@ export function StudentMistakesPage() {
                   <span className="font-medium text-[var(--brand-ink)]">拍照识别：</span>
                   <span>「{imageSearchState.extractedSummary}」</span>
                   <span className="font-mono-data ml-1 text-[11px] text-[var(--ink-secondary)]">
-                    · 命中 {imageSearchState.items.length} 道同类错题
+                    · 命中 {rawMistakes.length} 道同类错题
                   </span>
                 </div>
                 <button

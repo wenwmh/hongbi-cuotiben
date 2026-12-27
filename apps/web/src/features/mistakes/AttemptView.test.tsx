@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AppProviders } from '@/app/providers';
@@ -18,7 +18,7 @@ function attempt(key: 'old' | 'new') {
     assignmentId: 'a-' + key,
     submissionId: 's-' + key,
     assessmentDate: key === 'old' ? '2026-10-01' : '2026-12-20',
-    source: 'exam',
+    source: key === 'old' ? 'exam' : 'homework',
     topics: ['函数'],
     studentAnswerLatex: 'ANSWER-' + key,
     verdict: 'wrong',
@@ -50,7 +50,7 @@ function openBook(
     imageMime: null;
   }[] = [];
   let favorite = false;
-  function row(a: ReturnType<typeof attempt>) {
+  function row(a: ReturnType<typeof attempt>, visible = attempts) {
     const old = a.questionResultId === 'r-old';
     const fallback = old && options.fallback;
     return {
@@ -76,10 +76,10 @@ function openBook(
       corrected: corrections.length > 0,
       correctionCount: corrections.length,
       corrections: options.nullCorrections ? null : corrections,
-      attemptCount: attempts.length,
+      attemptCount: visible.length,
       attempts: options.legacy
         ? null
-        : attempts.map((a) => (options.nullCorrections ? { ...a, topics: null } : a)),
+        : visible.map((a) => (options.nullCorrections ? { ...a, topics: null } : a)),
       source: {
         classId: a.classId,
         className: old ? '' : '二班',
@@ -102,8 +102,10 @@ function openBook(
     requests.push((init.method ?? 'GET') + ' ' + path + url.search);
     if (path === '/api/student/mistakes') {
       const id = url.searchParams.get('questionResultId');
-      const selected = id ? attempts.find((a) => a.questionResultId === id) : attempts[0];
-      return Response.json(selected && !(options.denyOld && id === 'r-old') ? [row(selected)] : []);
+      const source = url.searchParams.get('source');
+      const visible = attempts.filter((a) => !source || source === 'all' || source === a.source);
+      const selected = id ? visible.find((a) => a.questionResultId === id) : visible[0];
+      return Response.json(selected && !(options.denyOld && id === 'r-old') ? [row(selected, visible)] : []);
     }
     if (path === '/api/student/mistakes/merged' && init.method === 'PATCH') {
       favorite = JSON.parse(String(init.body)).favorite;
@@ -207,4 +209,48 @@ it('旧作答权限已撤回时不以最新作答冒充旧次', async () => {
   expect(screen.queryByText('ANSWER-new')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /最新作答/ }));
   await waitFor(() => expect(screen.getByText('ANSWER-new')).toBeVisible());
+});
+
+it('考试筛选只展示考试作答，收藏和订正返回的最新作业不会覆盖考试记录', async () => {
+  const { requests, client } = openBook('?source=exam');
+  expect(await screen.findByText('ANSWER-old')).toBeVisible();
+  expect(requests).toEqual(['GET /api/student/mistakes?source=exam']);
+  expect(screen.queryByText('ANSWER-new')).toBeNull();
+  expect(screen.queryByText(/累计错 2 次/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '收藏此错题' }));
+  await screen.findByRole('button', { name: '取消收藏此错题' });
+  fireEvent.change(screen.getByLabelText('订正答案与解题思路'), { target: { value: '考试订正' } });
+  fireEvent.click(screen.getByRole('button', { name: '提交本次订正' }));
+  expect(await screen.findByText('考试订正')).toBeVisible();
+  expect(screen.getByText('ANSWER-old')).toBeVisible();
+  expect(screen.queryByRole('group', { name: '切换作答' })).toBeNull();
+  expect(client.getQueryData(['student', 'mistakes', { source: 'exam' }])).toMatchObject([
+    { attemptCount: 1, attempts: [{ questionResultId: 'r-old' }] },
+  ]);
+});
+
+it('非法来源按全部请求，切换到考试深链后保留来源并隔离缓存', async () => {
+  const { requests, router } = openBook('?source=invalid');
+  expect(await screen.findByText('ANSWER-new')).toBeVisible();
+  expect(requests).toEqual(['GET /api/student/mistakes']);
+  await act(() => router.navigate('/student/mistakes?source=exam&questionResultId=r-old'));
+  expect(await screen.findByText('ANSWER-old')).toBeVisible();
+  await waitFor(() => expect(router.state.location.search).toBe('?source=exam'));
+  expect(requests).toEqual(['GET /api/student/mistakes', 'GET /api/student/mistakes?source=exam']);
+  expect(screen.queryByText('ANSWER-new')).toBeNull();
+});
+
+it('考试范围内的历史深链不能回查到作业作答', async () => {
+  const { requests } = openBook('?source=exam&questionResultId=r-new');
+  await screen.findByText(/未找到这道错题/);
+  await waitFor(() =>
+    expect(requests).toContain('GET /api/student/mistakes?source=exam&questionResultId=r-new'),
+  );
+  expect(screen.queryByText('ANSWER-new')).toBeNull();
+});
+
+it('全部来源的旧次作答精确查询保留显式来源', async () => {
+  const { requests } = openBook('?source=all&questionResultId=r-old');
+  expect(await screen.findByText('ANSWER-old')).toBeVisible();
+  expect(requests).toContain('GET /api/student/mistakes?source=all&questionResultId=r-old');
 });

@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
+import type { MistakeSourceFilter } from '@/lib/studentApi';
 import { listStudentMistakes, type StudentMistakeRecord } from '@/lib/mistakesApi';
 
 export type AttemptFocus = {
+  source?: MistakeSourceFilter;
   resultId: string | null;
   queueIds: string[];
   select: (resultId: string) => void;
@@ -18,12 +20,12 @@ export function useAttemptView(userId: string | null, current: StudentMistakeRec
 
   // A historical source has its own answer-release policy. Keep it out of the shared mistake cache.
   const history = useQuery({
-    queryKey: ['student', 'mistake-attempt', userId, current.id, resultId],
+    queryKey: ['student', 'mistake-attempt', userId, current.id, resultId, focus?.source],
     enabled: historical,
     gcTime: 0,
     retry: false,
     queryFn: async () => {
-      const rows = await listStudentMistakes({ questionResultId: resultId! });
+      const rows = await listStudentMistakes({ questionResultId: resultId!, source: focus?.source });
       const match = rows.find((row) => row.id === current.id && row.source?.questionResultId === resultId);
       return match ?? null;
     },

@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import type { StudentMistakeView } from '@hongbi/schema';
 import { listStudentMistakes, type StudentMistakeRecord } from '@/lib/mistakesApi';
+import type { MistakeSourceFilter } from '@/lib/studentApi';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { isAssignmentCorrectionComplete } from '../student/mistakeLearningState';
 
 // Older servers resolve a result ID to the shared mistake without projecting the original answer.
-export async function lookupHistory(ids: string[], signal: AbortSignal) {
+export async function lookupHistory(ids: string[], signal: AbortSignal, source?: MistakeSourceFilter) {
   const epoch = getSessionEpoch();
   const aliases = new Map<string, StudentMistakeView>();
   let cursor = 0;
@@ -13,7 +14,7 @@ export async function lookupHistory(ids: string[], signal: AbortSignal) {
     while (cursor < ids.length) {
       signal.throwIfAborted();
       const questionResultId = ids[cursor++];
-      const rows = await listStudentMistakes({ questionResultId });
+      const rows = await listStudentMistakes({ questionResultId, source });
       if (epoch !== getSessionEpoch()) throw new StaleSessionError();
       if (rows?.length === 1) aliases.set(questionResultId, rows[0]);
     }
@@ -60,12 +61,13 @@ export function useCorrectionSources(
   rows: StudentMistakeView[] | undefined,
   ids: string[],
   allowMistakeIds = false,
+  source?: MistakeSourceFilter,
 ) {
   const direct = resolveCorrections(rows ?? [], ids, undefined, allowMistakeIds);
   const lookup = useQuery({
-    queryKey: ['student', 'correction-sources', userId, rows?.length === 0, direct.missing],
+    queryKey: ['student', 'correction-sources', userId, rows?.length === 0, direct.missing, source],
     enabled: Boolean(rows !== undefined && direct.missing.length),
-    queryFn: ({ signal }) => lookupHistory(direct.missing, signal),
+    queryFn: ({ signal }) => lookupHistory(direct.missing, signal, source),
     staleTime: rows?.length === 0 ? 0 : 30_000,
     gcTime: rows?.length === 0 ? 0 : 300_000,
     retry: false,
