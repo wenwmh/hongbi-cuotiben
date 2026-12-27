@@ -234,7 +234,7 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
-	if err := payload.save(r.Context(), tx, qid, qid); err != nil {
+	if err := payload.save(r.Context(), tx, qid, qid, nil); err != nil {
 		cleanupUploaded()
 		return err
 	}

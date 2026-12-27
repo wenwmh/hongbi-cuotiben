@@ -19,6 +19,7 @@ import {
   entities,
   errorTag,
   extractHttpStatusCode,
+  mistakeHistoryQuery,
   normalizeQuestionNo,
   paperPatch,
   paperQuestion,
@@ -822,4 +823,12 @@ it('accepts Go backend provider probe statuses including vision_failed and null'
       }).success,
     ).toBe(true);
   }
+});
+
+it('accepts exam as an independent mistake history source', () => {
+  for (const source of ['all', 'homework', 'exit_ticket', 'exam']) {
+    expect(mistakeHistoryQuery.parse({ source, mastery: 'unmastered' })).toEqual({ source, mastery: 'unmastered' });
+  }
+  expect(mistakeHistoryQuery.safeParse({ source: 'exam', window: 'final' }).success).toBe(false);
+  expect(mistakeHistoryQuery.safeParse({ source: 'quiz' }).success).toBe(false);
 });

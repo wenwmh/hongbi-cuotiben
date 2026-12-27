@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
 
@@ -152,6 +153,10 @@ func (s *Service) handleStudentGetMistake(w http.ResponseWriter, r *http.Request
 	})
 	if err != nil || len(views) == 0 {
 		return firstErr(err, errNotFound("记录不存在"))
+	}
+	views, err = s.studentHistory(r.Context(), actor.ID, history.Filter{}, views)
+	if err != nil {
+		return err
 	}
 	if r.Method != http.MethodHead {
 		s.bridge.WriteJSON(w, http.StatusOK, views[0])

@@ -64,6 +64,19 @@ type batchQuestionStatView struct {
 	Samples               []batchStatSample `json:"samples"`
 }
 
+func settledForStats(qr sqlcgen.QuestionResult) bool {
+	if qr.Status != "ok" || qr.Score == nil || qr.Verdict == "review" {
+		return false
+	}
+	if isNullJSON(qr.Recheck) {
+		return true
+	}
+	var rc struct {
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(qr.Recheck, &rc) == nil && rc.Status != "pending"
+}
+
 func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireTeacher(r)
 	if err != nil {
@@ -131,11 +144,8 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		slotID                *string
 		questionID            *string
 		count                 int
-		scored                int
 		sum                   float64
 		maxSum                float64
-		wrong                 int
-		wrongCount            int
 		firstWrongExcerpt     string
 		errorTagCounts        map[string]int
 		stepOrder             []string
@@ -160,7 +170,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 					effQID = &qCopy
 				}
 			}
-			k1 := normalizeQuestionNo(qr.QuestionNo)
+			k1 := reportQuestionNo(qr.QuestionNo)
 			if slotID != nil {
 				k1 = *slotID
 			}
@@ -177,8 +187,9 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 				rowsMap[key] = v
 			}
 			v.count++
-			if qr.Status == "ok" && qr.Score != nil && qr.Verdict != "review" {
-				student := sub.ID
+			settled := settledForStats(qr)
+			if settled {
+				student := "submission:" + sub.ID
 				if sub.StudentID != nil {
 					student = *sub.StudentID
 				}
@@ -189,7 +200,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 				v.firstWrongExcerpt = strings.TrimSpace(*qr.WrongExcerptLatex)
 			}
 			if qr.TeacherOverridden {
-				if qr.Status == "ok" && qr.Score != nil {
+				if settled {
 					v.overriddenCount++
 				}
 				if qr.Status != "regrading" {
@@ -198,9 +209,8 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 			} else if qr.Status != "regrading" {
 				v.calibratableCount++
 			}
-			if qr.Score != nil {
+			if settled {
 				v.sum += *qr.Score
-				v.scored++
 				if !qr.StepScoresOverridden {
 					for _, st := range parseStepScores(qr.StepScores) {
 						sk := "step:" + strings.TrimSpace(st.Step)
@@ -219,14 +229,8 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 					}
 				}
 			}
-			if qr.ErrorTag != nil && *qr.ErrorTag != "" {
+			if settled && qr.ErrorTag != nil && *qr.ErrorTag != "" {
 				v.errorTagCounts[*qr.ErrorTag]++
-			}
-			if isWrongVerdict(qr.Verdict) {
-				v.wrong++
-			}
-			if qr.Verdict != "correct" {
-				v.wrongCount++
 			}
 			v.samples = append(v.samples, batchStatSample{
 				ResultID:           qr.ID,
@@ -319,8 +323,8 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 			stem = draftStem
 		}
 		var avgScore, maxScore *float64
-		if v.scored > 0 {
-			a := v.sum / float64(v.scored)
+		if v.settled.ApplicableCount > 0 {
+			a := v.sum / float64(v.settled.ApplicableCount)
 			avgScore = &a
 		}
 		if v.count > 0 {
@@ -372,10 +376,10 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 			QuestionNo:            v.questionNo,
 			PaperQuestionID:       pqID,
 			Count:                 v.count,
-			WrongCount:            v.wrongCount,
+			WrongCount:            v.settled.ErrorCount,
 			AverageScore:          avgScore,
 			MaxScore:              maxScore,
-			ErrorRate:             float64(v.wrong) / float64(v.count),
+			ErrorRate:             v.settled.ErrorRate,
 			ErrorTagCounts:        v.errorTagCounts,
 			OverriddenCount:       v.overriddenCount,
 			OverriddenTargetCount: v.overriddenTargetCount,

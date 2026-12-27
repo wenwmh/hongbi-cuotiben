@@ -2550,7 +2550,7 @@ paths:
         - {name: window, in: query, description: Quarter defaults to current China calendar quarter. Other windows require school dates., schema: {enum: [quarter, midterm, final, custom]}}
         - {name: from, in: query, description: Inclusive assessment day, schema: {type: string, format: date}}
         - {name: to, in: query, description: Exclusive assessment day, schema: {type: string, format: date}}
-        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket]}}
+        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket, exam]}}
         - {name: mastery, in: query, schema: {enum: [all, mastered, unmastered]}}
         - {name: topic, in: query, schema: {type: string}}
       responses:
@@ -6537,6 +6537,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
     get:
       operationId: getQuestionsById
+      parameters:
+        - {name: classId, in: query, schema: {type: string, pattern: '^[a-zA-Z0-9_-]{1,128}$'}}
       summary: "Get detailed pool question with paper usage references"
       tags:
         - QuestionPool
@@ -8287,7 +8289,7 @@ paths:
         - {name: window, in: query, description: Quarter defaults to current China calendar quarter. Other windows require school dates., schema: {enum: [quarter, midterm, final, custom]}}
         - {name: from, in: query, description: Inclusive assessment day, schema: {type: string, format: date}}
         - {name: to, in: query, description: Exclusive assessment day, schema: {type: string, format: date}}
-        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket]}}
+        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket, exam]}}
         - {name: mastery, in: query, schema: {enum: [all, mastered, unmastered]}}
         - {name: topic, in: query, schema: {type: string}}
         - name: q
@@ -8369,7 +8371,7 @@ paths:
         - {name: window, in: query, description: Quarter defaults to current China calendar quarter. Other windows require school dates., schema: {enum: [quarter, midterm, final, custom]}}
         - {name: from, in: query, description: Inclusive assessment day, schema: {type: string, format: date}}
         - {name: to, in: query, description: Exclusive assessment day, schema: {type: string, format: date}}
-        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket]}}
+        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket, exam]}}
         - {name: mastery, in: query, schema: {enum: [all, mastered, unmastered]}}
         - {name: topic, in: query, schema: {type: string}}
         - name: format
@@ -10320,7 +10322,7 @@ components:
         window: {enum: [quarter, midterm, final, custom]}
         from: {type: string, format: date}
         to: {type: string, format: date}
-        source: {enum: [all, homework, exit_ticket]}
+        source: {enum: [all, homework, exit_ticket, exam]}
         mastery: {enum: [all, mastered, unmastered]}
         topic: {type: string}
         format:
@@ -11204,6 +11206,8 @@ components:
       type: object
       required: [id, ownerId, title, published, createdAt]
       properties:
+        assessmentDate: {type: string, format: date}
+        assessmentSource: {enum: [homework, exit_ticket, exam]}
         id:
           type: string
         ownerId:

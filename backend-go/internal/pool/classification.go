@@ -92,19 +92,32 @@ func (c classificationInput) topics(existing []string) ([]string, error) {
 	return out, nil
 }
 
-func (c classificationInput) save(ctx context.Context, tx pgx.Tx, id, sourceID string) error {
+func (c classificationInput) save(ctx context.Context, tx pgx.Tx, id, sourceID string, sourceSVG *string) error {
 	if id == sourceID && c.Difficulty == nil && c.AssessmentSource == nil && c.VectorReviewed == nil {
 		return nil
 	}
+	// A fork may canonicalize an older SVG while copying it. Carry the review
+	// only if the source hash is current and the sanitized output is identical.
 	_, err := tx.Exec(ctx, `UPDATE questions q SET difficulty=coalesce($3,src.difficulty),
  assessment_source=coalesce($4,src.assessment_source),
  reviewed_svg_hash=CASE WHEN $5::boolean THEN md5(q.figure_svg)
- WHEN NOT $5::boolean THEN NULL ELSE q.reviewed_svg_hash END
- FROM questions src WHERE q.id=$1 AND src.id=$2`, id, sourceID, c.Difficulty, c.AssessmentSource, c.VectorReviewed)
+ WHEN NOT $5::boolean THEN NULL
+ WHEN q.figure_svg IS NOT DISTINCT FROM src.figure_svg THEN src.reviewed_svg_hash
+ WHEN q.figure_svg=$6 AND src.reviewed_svg_hash=md5(src.figure_svg) THEN md5(q.figure_svg)
+ ELSE q.reviewed_svg_hash END
+ FROM questions src WHERE q.id=$1 AND src.id=$2`, id, sourceID, c.Difficulty, c.AssessmentSource, c.VectorReviewed, SanitizeSVG(sourceSVG))
 	return err
 }
 
 const pendingSVG = `(coalesce(figure_svg,'')<>'' AND reviewed_svg_hash IS DISTINCT FROM md5(figure_svg))`
+
+// A linked result keeps its original question even after a paper slot is
+// rebound. Only legacy results without a question ID use the owned slot.
+const completedAssessments = `
+ FROM question_results r JOIN submissions s ON s.id=r.submission_id
+ JOIN batches b ON b.id=s.batch_id
+ LEFT JOIN paper_items pi ON pi.id=coalesce(r.paper_item_id,r.paper_question_id) AND pi.owner_id=b.owner_id
+ WHERE s.status='done' AND b.owner_id=questions.owner_id AND coalesce(r.question_id,pi.question_id)=questions.id`
 
 func (s *Service) projectQuestions(ctx context.Context, items []PoolQuestionView, classID string) error {
 	if len(items) == 0 {
@@ -115,13 +128,12 @@ func (s *Service) projectQuestions(ctx context.Context, items []PoolQuestionView
 		ids[i] = items[i].ID
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id,difficulty,assessment_source,`+pendingSVG+`,
- (SELECT count(DISTINCT pi.paper_id) FROM paper_items pi WHERE pi.question_id=q.id AND pi.owner_id=q.owner_id),
- stats.n,stats.rate FROM questions q
+ (SELECT count(DISTINCT pi.paper_id) FROM paper_items pi WHERE pi.question_id=questions.id AND pi.owner_id=questions.owner_id),
+ stats.n,stats.rate FROM questions
  LEFT JOIN LATERAL (
- SELECT count(*) n,avg((r.score<r.max_score)::int)::float8 rate
- FROM question_results r JOIN submissions s ON s.id=r.submission_id JOIN batches b ON b.id=s.batch_id
- WHERE $2::text<>'' AND b.class_id=$2 AND b.owner_id=q.owner_id AND r.question_id=q.id
- AND s.status='done' AND r.status='ok' AND r.score IS NOT NULL AND r.recheck->>'status' IS DISTINCT FROM 'pending'
+ SELECT count(*) n,avg((r.score<r.max_score)::int)::float8 rate`+completedAssessments+`
+ AND $2::text<>'' AND b.class_id=$2
+ AND r.status='ok' AND r.score IS NOT NULL AND r.verdict<>'review' AND r.recheck->>'status' IS DISTINCT FROM 'pending'
  ) stats ON true WHERE id=ANY($1::text[])`, ids, classID)
 	if err != nil {
 		return err

@@ -25,6 +25,10 @@ func (s *Service) handleListBatchSummariesFeed(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return err
 	}
+	meta, err := s.feedAssessments(r.Context(), ownerFilter)
+	if err != nil {
+		return err
+	}
 	out := make([]BatchFeedSummaryView, 0, len(rows))
 	for _, row := range rows {
 		counts := BatchCounts{
@@ -44,16 +48,17 @@ func (s *Service) handleListBatchSummariesFeed(w http.ResponseWriter, r *http.Re
 			status = "done"
 		}
 		out = append(out, BatchFeedSummaryView{
-			ID:         row.ID,
-			OwnerID:    row.OwnerID,
-			Title:      row.Title,
-			ClassID:    row.ClassID,
-			PaperID:    ifaceStrPtr(row.PaperID),
-			PaperTitle: ifaceStrPtr(row.PaperTitle),
-			Status:     status,
-			Published:  row.Published,
-			CreatedAt:  formatTime(row.CreatedAt),
-			Counts:     counts,
+			assessmentMeta: meta[row.ID],
+			ID:             row.ID,
+			OwnerID:        row.OwnerID,
+			Title:          row.Title,
+			ClassID:        row.ClassID,
+			PaperID:        ifaceStrPtr(row.PaperID),
+			PaperTitle:     ifaceStrPtr(row.PaperTitle),
+			Status:         status,
+			Published:      row.Published,
+			CreatedAt:      formatTime(row.CreatedAt),
+			Counts:         counts,
 		})
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, out)
@@ -95,6 +100,10 @@ func (s *Service) handleListBatches(w http.ResponseWriter, r *http.Request) erro
 			}
 		}
 	}
+	meta, err := s.feedAssessments(r.Context(), ownerFilter)
+	if err != nil {
+		return err
+	}
 	out := make([]BatchSummaryView, 0, len(rows))
 	for _, row := range rows {
 		b := sqlcgen.Batch{
@@ -108,8 +117,10 @@ func (s *Service) handleListBatches(w http.ResponseWriter, r *http.Request) erro
 			RequestFingerprint: row.RequestFingerprint, CreatedAt: row.CreatedAt,
 		}
 		mask := b.PaperID != nil && autoDraftIDs[*b.PaperID]
+		view := toBatchView(b, mask)
+		view.assessmentMeta = meta[row.ID]
 		out = append(out, BatchSummaryView{
-			BatchView: toBatchView(b, mask),
+			BatchView: view,
 			Counts: BatchCounts{
 				Total:       int(row.TotalCount),
 				Running:     int(row.RunningCount),

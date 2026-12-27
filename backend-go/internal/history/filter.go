@@ -44,7 +44,7 @@ func (f *Filter) Validate(now time.Time) error {
 		}
 	}
 	switch f.Source {
-	case "", "all", "homework", "exit_ticket":
+	case "", "all", "homework", "exit_ticket", "exam":
 	default:
 		return errors.New("无效的测评来源")
 	}
@@ -57,6 +57,12 @@ func (f *Filter) Validate(now time.Time) error {
 		return errors.New("无效考点")
 	}
 	return nil
+}
+
+// RequiresAttempt applies after Validate has resolved any calendar window.
+// Mastery belongs to the mistake itself, including personal notes.
+func (f Filter) RequiresAttempt() bool {
+	return f.From != "" || f.To != "" || f.Topic != "" || (f.Source != "" && f.Source != "all")
 }
 
 func (f Filter) MatchMastery(mastered bool) bool {

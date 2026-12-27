@@ -33,6 +33,9 @@ func (s *Service) handleSimilar(w http.ResponseWriter, r *http.Request) error {
 	for _, raw := range q["excludeIds"] {
 		for _, item := range strings.Split(raw, ",") {
 			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
 			if !validateID(item) || len(exclude) > 500 {
 				return errBad("试题篮 ID 无效或过多")
 			}

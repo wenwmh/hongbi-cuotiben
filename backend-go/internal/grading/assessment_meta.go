@@ -46,3 +46,24 @@ func (s *Service) writeAssessment(w http.ResponseWriter, r *http.Request, status
 func (s *Service) loadAssessment(ctx context.Context, id string, m *assessmentMeta) error {
 	return s.pool.QueryRow(ctx, `SELECT to_char(assessment_date,'YYYY-MM-DD'),assessment_source FROM batches WHERE id=$1`, id).Scan(&m.AssessmentDate, &m.AssessmentSource)
 }
+
+// Both batch feeds have the same owner filter. Fetch metadata once per feed
+// without issuing a query per batch or exposing a different owner's rows.
+func (s *Service) feedAssessments(ctx context.Context, owner string) (map[string]assessmentMeta, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id,to_char(assessment_date,'YYYY-MM-DD'),assessment_source
+ FROM batches WHERE ($1::text='' OR owner_id=$1) AND (assessment_date IS NOT NULL OR assessment_source IS NOT NULL)`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := map[string]assessmentMeta{}
+	for rows.Next() {
+		var id string
+		var m assessmentMeta
+		if err := rows.Scan(&id, &m.AssessmentDate, &m.AssessmentSource); err != nil {
+			return nil, err
+		}
+		byID[id] = m
+	}
+	return byID, rows.Err()
+}

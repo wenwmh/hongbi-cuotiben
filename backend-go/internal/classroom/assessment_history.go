@@ -27,50 +27,57 @@ func (s *Service) studentHistory(ctx context.Context, student string, f history.
 		return nil, err
 	}
 	out := make([]StudentMistakeView, 0, len(items))
-	index := map[string]int{}
-	seen := map[string]bool{}
-	for _, v := range items {
-		if !f.MatchMastery(v.Mastered) {
+	// The editable record is the mistake, not a particular assessment revision.
+	// Keep all visible versions under this ID so selection and mastery stay stable.
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		if seen[item.ID] || !f.MatchMastery(item.Mastered) {
 			continue
 		}
-		if len(attempts[v.ID]) == 0 && f == (history.Filter{}) {
-			// Preserve personal, detached and masked legacy entries.
-			out = append(out, v)
-		}
-		for _, a := range attempts[v.ID] {
-			if seen[a.ResultID] {
-				continue
-			}
-			seen[a.ResultID] = true
-			idx, ok := index[a.Key()]
-			if !ok {
-				idx = len(out)
-				index[a.Key()] = idx
-				item := v
-				item.AttemptCount = 0
-				if item.Source == nil || deref(item.Source.QuestionResultID) != a.ResultID {
-					// A previous attempt has its own release policy. Do not inherit answers
-					// or linked media from the latest attempt.
-					item.Source = &StudentMistakeSource{ClassID: a.ClassID, AssignmentID: a.AssignmentID, AssignmentTitle: a.BatchTitle, QuestionResultID: &a.ResultID, QuestionNo: a.QuestionNo, ShowAnswers: a.ShowAnswers}
-					item.StudentWrongLatex = a.StudentAnswer
-					item.AnalysisLatex = ""
-					item.FigureSvg = nil
-					item.HasFigureImage = false
-					item.AnswerSliceURL = nil
-					item.Parts = withoutFigureKeys(sanitizePartsForStudent(item.Parts, false))
-					item.StructuredOptions = []byte("[]")
-					item.Corrections = append([]StudentCorrectionView(nil), item.Corrections...)
-					for i := range item.Corrections {
-						item.Corrections[i].AiReview = nil
-					}
-				}
+		seen[item.ID] = true
+		item.Attempts = attempts[item.ID]
+		if len(item.Attempts) == 0 {
+			if !f.RequiresAttempt() {
 				out = append(out, item)
 			}
-			out[idx].Attempts = append(out[idx].Attempts, a)
-			out[idx].AttemptCount++
+			continue
 		}
+		item.AttemptCount = int32(len(item.Attempts))
+		if item.Source == nil || !hasResult(item.Attempts, deref(item.Source.QuestionResultID)) {
+			useHistoricalSource(&item, item.Attempts[0])
+		}
+		out = append(out, item)
 	}
 	return out, nil
+}
+
+func hasResult(attempts []history.Attempt, id string) bool {
+	for _, a := range attempts {
+		if a.ResultID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func useHistoricalSource(item *StudentMistakeView, a history.Attempt) {
+	// An older attempt has its own release policy. Do not inherit answers
+	// or linked media from the current attempt.
+	item.Source = &StudentMistakeSource{
+		ClassID: a.ClassID, AssignmentID: a.AssignmentID, AssignmentTitle: a.BatchTitle,
+		QuestionResultID: &a.ResultID, QuestionNo: a.QuestionNo, ShowAnswers: a.ShowAnswers,
+	}
+	item.StudentWrongLatex = a.StudentAnswer
+	item.AnalysisLatex = ""
+	item.FigureSvg = nil
+	item.HasFigureImage = false
+	item.AnswerSliceURL = nil
+	item.Parts = withoutFigureKeys(sanitizePartsForStudent(item.Parts, false))
+	item.StructuredOptions = []byte("[]")
+	item.Corrections = append([]StudentCorrectionView(nil), item.Corrections...)
+	for i := range item.Corrections {
+		item.Corrections[i].AiReview = nil
+	}
 }
 
 func (s *Service) classHistory(ctx context.Context, student, owner, class string, f history.Filter, items []ClassStudentMistakeItem) ([]ClassStudentMistakeItem, error) {
@@ -88,10 +95,9 @@ func (s *Service) classHistory(ctx context.Context, student, owner, class string
 	index := map[string]int{}
 	for _, item := range items {
 		list := attempts[item.QuestionResultID]
-		if f == (history.Filter{}) {
-			item.Attempts = list
+		if len(list) == 0 && !f.RequiresAttempt() && f.MatchMastery(item.StudentMastered) {
+			// Preserve legacy rows without a finalized attempt.
 			out = append(out, item)
-			continue
 		}
 		for _, a := range list {
 			i, ok := index[a.Key()]

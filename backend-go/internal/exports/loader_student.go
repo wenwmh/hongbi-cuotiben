@@ -41,7 +41,7 @@ func LoadStudentMistakesDocument(
 	}
 
 	var selected []string
-	if req.Filter != (history.Filter{}) {
+	if req.RequiresAttempt() {
 		rows, selected, err = selectHistory(ctx, actor.ID, req, rows)
 		if err != nil {
 			return nil, err
@@ -193,13 +193,8 @@ func LoadStudentMistakesDocument(
 			if !ok {
 				continue
 			}
-			// A merged mistake may only use history from the same class.
-			if current, ok := qrByID[ptrStr(m.QuestionResultID)]; ok && current.ID != rid {
-				origin, ok := batchByID[subByID[current.SubmissionID].BatchID]
-				if !ok || origin.OwnerID != batch.OwnerID || ptrStr(origin.ClassID) != ptrStr(batch.ClassID) {
-					continue
-				}
-			}
+			// Authorize each submission independently, as in history.Student.
+			// Membership and release apply to the selected attempt's own class.
 			if show, ok := visible[sub.ID]; ok && batch.Published {
 				batch.ShowAnswers = show && batch.ShowAnswers
 				qrCopy, bCopy := qr, batch
@@ -293,7 +288,7 @@ func LoadStudentMistakesDocument(
 		if isOrphanGraded || !allowAnswers {
 			stripAllQuestionRasterAndUnreleasedMedia(&eq, true)
 		}
-		if selected != nil && visQR != nil {
+		if visQR != nil && (selected != nil || visQR.ID != ptrStr(m.QuestionResultID)) {
 			m.StudentWrongLatex = visQR.StudentAnswerLatex
 		}
 		if wantWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {
@@ -349,7 +344,9 @@ func fetchStudentMistakeRows(
 			if m.OwnerID != actor.ID {
 				return nil, errForbidden("没有权限")
 			}
-			rows = append(rows, m)
+			if req.MatchMastery(m.Mastered) {
+				rows = append(rows, m)
+			}
 		}
 	} else {
 		all, err := q.ListStudentMistakesByOwner(ctx, actor.ID)
@@ -357,6 +354,9 @@ func fetchStudentMistakeRows(
 			return nil, err
 		}
 		for _, r := range all {
+			if !req.MatchMastery(r.Mastered) {
+				continue
+			}
 			if req.Favorite != nil && r.Favorite != *req.Favorite {
 				continue
 			}
@@ -367,7 +367,7 @@ func fetchStudentMistakeRows(
 				}
 			}
 			rows = append(rows, sqlcgen.ListMistakesByIDsRow(r))
-			if len(rows) >= maxWorksheetIDs && req.Filter == (history.Filter{}) {
+			if len(rows) >= maxWorksheetIDs && !req.RequiresAttempt() {
 				break
 			}
 		}

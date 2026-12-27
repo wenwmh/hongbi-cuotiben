@@ -106,7 +106,7 @@ func (s *Service) execErrataTx(
 			return patchTxOutcome{}, err
 		}
 	}
-	if err := classification.save(ctx, tx, live.ID, live.ID); err != nil {
+	if err := classification.save(ctx, tx, live.ID, live.ID, nil); err != nil {
 		return patchTxOutcome{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

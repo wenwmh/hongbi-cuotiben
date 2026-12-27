@@ -52,6 +52,19 @@ func (m *reportStat) add(student string, miss bool) {
 	m.FullScoreRate = float64(m.ApplicableCount-m.ErrorCount) / float64(m.ApplicableCount)
 }
 
+// Legacy papers sometimes store the same number as "第18题", "18." or
+// "１８". Strip presentation marks only after normalizing width and spacing.
+// Keep delimiters inside the number so 18.1 cannot satisfy 18.
+func reportQuestionNo(raw string) string {
+	no := normalizeQuestionNo(raw)
+	plain := strings.TrimRight(no, ".。、")
+	plain = strings.TrimSuffix(strings.TrimPrefix(plain, "第"), "题")
+	if plain == "" {
+		return no
+	}
+	return plain
+}
+
 // One statement snapshot for the gate and all denominators. Only parent rows
 // count, irrespective of the number of child steps. Each tag counts once.
 const reportRowsSQL = `
@@ -62,20 +75,20 @@ SELECT s.id,s.student_id,s.label,coalesce(r.id,''),coalesce(r.question_no,''),
       WHEN r.status<>'ok' OR r.score IS NULL OR r.verdict='review' OR r.recheck->>'status'='pending'
         THEN coalesce(r.review_hold,'pending')
       ELSE 'resolved' END,
- coalesce(r.score<r.max_score,false),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb)
+ coalesce(r.score<r.max_score,false),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb),false AS expected
 FROM submissions s
 LEFT JOIN question_results r ON r.submission_id=s.id
 LEFT JOIN paper_items pi ON pi.id=coalesce(r.paper_item_id,r.paper_question_id) AND pi.owner_id=$2
 LEFT JOIN questions q ON q.id=coalesce(r.question_id,pi.question_id) AND q.owner_id=$2
 WHERE s.batch_id=$1
 UNION ALL
-SELECT s.id,s.student_id,s.label,'',pi.no,'missing_result',false,'[]'::jsonb
+SELECT s.id,s.student_id,s.label,'',pi.no,'missing_result',false,'[]'::jsonb,true
 FROM submissions s JOIN batches b ON b.id=s.batch_id
 JOIN paper_items pi ON pi.paper_id=b.paper_id AND pi.owner_id=b.owner_id
 WHERE s.batch_id=$1 AND s.status='done' AND NOT EXISTS (
  SELECT 1 FROM question_results r WHERE r.submission_id=s.id
- AND (coalesce(r.paper_item_id,r.paper_question_id)=pi.id OR r.question_no=pi.no))
-ORDER BY 1,5,4`
+ AND coalesce(r.paper_item_id,r.paper_question_id)=pi.id)
+ORDER BY 1,expected,5,4`
 
 func (s *Service) buildReport(ctx context.Context, b sqlcgen.Batch) (batchReport, error) {
 	out := batchReport{Gate: reportGate{Blockers: []reportBlocker{}}, Questions: []*reportStat{}, Topics: []*reportStat{}}
@@ -85,12 +98,27 @@ func (s *Service) buildReport(ctx context.Context, b sqlcgen.Batch) (batchReport
 	}
 	defer rows.Close()
 	questions, topics := map[string]*reportStat{}, map[string]*reportStat{}
+	// Actual results precede unmatched paper slots within each submission.
+	// Never let another student's answer suppress a missing slot.
+	var submission string
+	numbers := map[string]bool{}
 	for rows.Next() {
 		var item reportBlocker
-		var missed bool
+		var missed, expected bool
 		var tags []string
-		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &missed, &tags); err != nil {
+		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &missed, &tags, &expected); err != nil {
 			return out, err
+		}
+		if item.SubmissionID != submission {
+			submission = item.SubmissionID
+			clear(numbers)
+		}
+		no := reportQuestionNo(item.QuestionNo)
+		if expected && numbers[no] {
+			continue
+		}
+		if !expected && item.ResultID != "" {
+			numbers[no] = true
 		}
 		if item.State != "resolved" {
 			out.Gate.Blockers = append(out.Gate.Blockers, item)
@@ -100,7 +128,6 @@ func (s *Service) buildReport(ctx context.Context, b sqlcgen.Batch) (batchReport
 		if item.StudentID != nil {
 			student = *item.StudentID
 		}
-		no := normalizeQuestionNo(item.QuestionNo)
 		if questions[no] == nil {
 			questions[no] = &reportStat{QuestionNo: item.QuestionNo}
 		}

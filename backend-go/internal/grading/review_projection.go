@@ -3,6 +3,7 @@ package grading
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 )
@@ -40,7 +41,7 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 	var e grader.ReviewEvidence
 	_ = json.Unmarshal(a.Evidence, &e)
 	v.PrimaryReading = v.StudentAnswerLatex
-	if !isNullJSON(a.Evidence) {
+	if strings.TrimSpace(e.Primary) != "" {
 		v.PrimaryReading = e.Primary
 	}
 	v.RecheckReading = e.Reading

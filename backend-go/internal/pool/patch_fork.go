@@ -148,7 +148,7 @@ func (s *Service) execForkVariantTx(
 	if err := s.enqueueIndexVectorsTx(ctx, tx, live.OwnerID, []string{created.ID}); err != nil {
 		return patchTxOutcome{}, err
 	}
-	if err := classification.save(ctx, tx, created.ID, live.ID); err != nil {
+	if err := classification.save(ctx, tx, created.ID, live.ID, live.FigureSvg); err != nil {
 		return patchTxOutcome{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

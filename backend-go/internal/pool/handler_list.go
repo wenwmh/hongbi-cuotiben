@@ -166,6 +166,10 @@ func (s *Service) handleGetQuestion(w http.ResponseWriter, r *http.Request) erro
 		return errBad("数据校验失败")
 	}
 
+	classID := r.URL.Query().Get("classId")
+	if classID != "" && !validateID(classID) {
+		return errBad("无效班级")
+	}
 	row, err := s.q.GetQuestionByID(r.Context(), qid)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -201,7 +205,7 @@ func (s *Service) handleGetQuestion(w http.ResponseWriter, r *http.Request) erro
 	}
 
 	view := poolRowFromGet(row, counts[row.ID], true)
-	if err := s.projectOne(r.Context(), &view, r.URL.Query().Get("classId")); err != nil {
+	if err := s.projectOne(r.Context(), &view, classID); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, PoolQuestionDetailView{

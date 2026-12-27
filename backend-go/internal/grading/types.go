@@ -204,6 +204,7 @@ type BatchCounts struct {
 
 // BatchFeedSummaryView mirrors @hongbi/schema batchFeedSummary.
 type BatchFeedSummaryView struct {
+	assessmentMeta
 	ID         string      `json:"id"`
 	OwnerID    string      `json:"ownerId"`
 	Title      string      `json:"title"`

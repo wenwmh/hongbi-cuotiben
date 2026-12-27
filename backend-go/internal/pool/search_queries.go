@@ -108,8 +108,7 @@ func buildQuestionWhere(f questionListFilter, args *[]any) []string {
 		if f.ClassID != "" {
 			class = " AND b.class_id=" + add(f.ClassID)
 		}
-		clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM question_results r JOIN submissions s ON s.id=r.submission_id
-  JOIN batches b ON b.id=s.batch_id WHERE r.question_id=questions.id AND b.owner_id=questions.owner_id`+class+")")
+		clauses = append(clauses, "NOT EXISTS (SELECT 1"+completedAssessments+class+")")
 	}
 	return clauses
 }

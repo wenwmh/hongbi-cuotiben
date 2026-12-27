@@ -12,9 +12,7 @@ func selectHistory(ctx context.Context, student string, req StudentMistakeExport
 	}
 	ids := make([]string, 0, len(rows))
 	for _, r := range rows {
-		if req.MatchMastery(r.Mastered) {
-			ids = append(ids, r.ID)
-		}
+		ids = append(ids, r.ID)
 	}
 	attempts, err := req.Student(ctx, req.pool, student, ids)
 	if err != nil {
