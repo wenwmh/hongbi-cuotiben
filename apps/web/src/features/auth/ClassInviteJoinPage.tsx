@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -29,11 +29,11 @@ import { Badge, Button, cn, Input, Spinner } from '@/components/ui/primitives';
 import { RecoverableErrorCard } from '@/components/ui/recoverable-error';
 import { BrandLockup } from '@/components/BrandLockup';
 import { useToast } from '@/app/providers';
+import { FirstPasswordPage } from './FirstPasswordPage';
 
 type GuestMode = 'register' | 'login';
 
 const CLASS_CODE_RE = /^\d{6}$/;
-
 const JOIN_INPUT_CLS =
   'h-11 rounded-[4px] border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:ring-0 focus:shadow-[inset_0_-1px_0_0_var(--brand)]';
 
@@ -201,6 +201,7 @@ export function ClassInviteJoinPage() {
     mutationFn: () => api.login({ username: loginUsername.trim(), password: loginPassword }),
     onSuccess: (user) => {
       setLoginError(null);
+      setLoginPassword('');
       resetQueryClientForSession(queryClient, user, clearSessionUi);
       const target = resolvePostAuthPath(user.role, buildJoinPath(cleanedCode));
       navigate(target, { replace: true });
@@ -326,10 +327,9 @@ export function ClassInviteJoinPage() {
     loginMutation.isPending ||
     registerMutation.isPending;
 
-  const isNonAuthError =
-    meQuery.isError && (!(meQuery.error instanceof ApiError) || meQuery.error.status !== 401);
-  const currentUser = meQuery.data ?? null;
-  if (currentUser?.mustChangePassword) return <Navigate to="/student/assignments" replace />;
+  const isNonAuthError = meQuery.isError && (!(meQuery.error instanceof ApiError) || meQuery.error.status !== 401);
+  const currentUser = meQuery.data;
+  if (currentUser?.mustChangePassword) return <FirstPasswordPage user={currentUser} />;
   const standardLoginHref = `/login?next=${encodeURIComponent(buildJoinPath(cleanedCode))}`;
 
   return (

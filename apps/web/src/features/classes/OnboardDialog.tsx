@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { ClassRoom } from '@hongbi/schema';
 import { Button, DialogActionBar, Field, Input, ModalDialog, Textarea } from '@/components/ui/primitives';
 import { useSubmitLock } from '@/lib/useSubmitLock';
-import { parseRoster, processRoster, readRoster, retryText, type RosterRow } from './onboarding';
+import { editableRoster, parseRoster, processRoster, readRoster, retryText, type RosterRow } from './onboarding';
 
 const labels = {
   new: '新增', created: '成功', existing: '已有账号', duplicate: '重名冲突', invalid: '错误', reset: '已重置',
@@ -22,7 +22,7 @@ export function OnboardButton(props: Props) {
 function OnboardDialog({ classes, active, close }: Props & { close: () => void }) {
   const cache = useQueryClient();
   const lock = useSubmitLock();
-  const [text, setText] = useState('');
+  const [roster, setRoster] = useState<string | string[][]>('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<RosterRow[]>([]);
@@ -43,19 +43,19 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
   async function load(file: File) {
     setError('');
     setFilename('');
-    setText('');
+    setRoster('');
     try {
-      setText(await readRoster(file));
+      setRoster(await readRoster(file));
       setFilename(file.name);
-    } catch {
-      setError('读取失败，请使用 5 MB 以内的 CSV 或 Excel 文件。首张表限 4 列、200 条数据，学号请设为文本。');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '读取文件失败，请重试');
     }
   }
 
   async function check() {
     setError('');
     try {
-      const rows = parseRoster(text, classes, active, password);
+      const rows = parseRoster(roster, classes, active, password);
       setPreview(await processRoster(rows, true));
     } catch (err) { setError((err as Error).message); }
   }
@@ -64,7 +64,7 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
     const results = await processRoster(preview, false);
     setPreview(results);
     setDone(true);
-    setText('');
+    setRoster('');
     setPassword('');
     setFilename('');
     for (const key of [['class'], ['classes'], ['assignments'], ['assignment'], ['admin', 'users'], ['admin', 'overview']]) {
@@ -73,7 +73,8 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
   }
 
   function edit() {
-    if (done) setText(retryText(failures));
+    if (done) setRoster(retryText(failures));
+    setFilename('');
     setPreview([]);
     setError('');
     setCopied(false);
@@ -92,7 +93,7 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
 
   const title = done ? '开户结果' : preview.length ? '开户预览' : '按班级批量开户';
   return (
-    <ModalDialog open title={title} widthClass="max-w-3xl" preventClose={lock.locked} onClose={close}
+    <ModalDialog open title={title} widthClass="max-w-3xl" preventClose={lock.locked || done} onClose={close}
       description={done ? '临时密码仅本次显示，7 天有效。请先分发，重试时重新指定或生成密码。'
         : '仅创建学生账号。重名请改用学号或追加数字区分，已有账号将跳过。'}
       footer={<DialogActionBar error={error}>
@@ -118,9 +119,9 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
               if (file) void lock.run(() => load(file));
             }} />
           </Field>
-          {filename ? <p>{filename} 已读取。<Button variant="ghost" disabled={lock.locked} onClick={() => { setFilename(''); setText(''); }}>清除文件</Button></p> :
+          {filename ? <p>{filename} 已读取。<Button variant="ghost" disabled={lock.locked} onClick={() => { setFilename(''); setRoster(''); }}>清除文件</Button></p> :
             <Field id="roster-text" label="粘贴花名册">
-              <Textarea disabled={lock.locked} rows={6} value={text} onChange={event => setText(event.target.value)}
+              <Textarea disabled={lock.locked} rows={6} value={editableRoster(roster)} onChange={event => setRoster(event.target.value)}
                 placeholder={'姓名,学号,班级,初始密码\n李禾,00123\n林小禾'} />
             </Field>}
           <p className="text-xs leading-5 text-[var(--ink-secondary)]">
@@ -154,7 +155,7 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
                     </strong>
                     {row.result.reason && <p className="text-xs">{row.result.reason}</p>}
                   </td>
-                  {done && <td className="select-all break-all p-2 font-mono-data">{row.result.temporaryPassword}</td>}
+                  {done && <td className="select-all whitespace-pre p-2 font-mono-data">{row.result.temporaryPassword}</td>}
                 </tr>
               ))}</tbody>
             </table>

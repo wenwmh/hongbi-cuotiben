@@ -177,3 +177,55 @@ func TestIssue178ConcurrentCreateAndResetScopePG16(t *testing.T) {
 	}
 	f.loginAs("prior_login", strong)
 }
+
+func TestIssue178ResetAuthorizationPG16(t *testing.T) {
+	f := newClassroomFixture(t, false)
+	const strong = "OwnerPassword!2026"
+	f.seedUser("owner", "owner", "teacher", strong, false)
+	f.seedUser("other", "other", "teacher", strong, false)
+	f.seedUser("admin", "admin", "admin", strong, false)
+	f.seedUser("outside", "outside", "student", strong, false)
+	f.seedUser("inactive", "inactive", "student", strong, true)
+	f.seedUser("linked", "linked", "student", strong, false)
+	owner := f.loginAs("owner", strong)
+	admin := f.loginAs("admin", strong)
+	createClass := func(cookie *http.Cookie, name string) string {
+		rec := f.doJSON("POST", "/api/classes", map[string]string{"name": name}, cookie, nil)
+		return decodeRec[classroom.ClassView](t, rec).ID
+	}
+	ownClass := createClass(owner, "一班")
+	otherClass := createClass(f.loginAs("other", strong), "二班")
+	f.mustExec(`INSERT INTO memberships (id, class_id, student_id, joined_at, allow_password_reset)
+		VALUES ('m1', $1, 'outside', now(), true), ('m2', $1, 'inactive', now(), true),
+		       ('m3', $2, 'linked', now(), false)`, otherClass, ownClass)
+
+	reset := func(cookie *http.Cookie, classID, id string, status int, message string) {
+		t.Helper()
+		rec := f.doJSON("POST", "/api/students/"+id+"/temporary-password", map[string]string{
+			"classId": classID, "password": "01234567",
+		}, cookie, nil)
+		if rec.Code != status {
+			t.Fatalf("class %s target %s: got %d, want %d", classID, id, rec.Code, status)
+		}
+		if message != "" && decodeRec[map[string]string](t, rec)["error"] != message {
+			t.Fatalf("class %s target %s: expected %q", classID, id, message)
+		}
+	}
+	const denied = "无权重置此学生的密码"
+	for _, id := range []string{"outside", "inactive", "linked", "other", "owner", "admin", "missing"} {
+		reset(owner, ownClass, id, 403, denied)
+	}
+	for _, cid := range []string{otherClass, "missing", ""} {
+		reset(owner, cid, "outside", 403, denied)
+	}
+	reset(owner, "bad id", "outside", 400, "数据校验失败")
+	reset(admin, "bad id", "outside", 400, "数据校验失败")
+	reset(admin, "", "other", 400, "仅可为学生账号重置临时密码")
+	reset(admin, "", "inactive", 400, "不能为已停用的学生账号重置临时密码")
+	f.loginAs("outside", strong)
+	f.mustExec(`UPDATE memberships SET allow_password_reset = true WHERE id = 'm3'`)
+	reset(owner, " "+ownClass+" ", "linked", 200, "")
+	f.loginAs("linked", "01234567")
+	reset(admin, "", "outside", 200, "")
+	f.loginAs("outside", "01234567")
+}

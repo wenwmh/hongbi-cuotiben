@@ -235,8 +235,15 @@ func (s *Service) handleResetTemporary(w http.ResponseWriter, r *http.Request) e
 	if err := s.bridge.DecodeStrictJSON(w, r, defaultJSONBodyLimit, &req); err != nil {
 		return err
 	}
-	if actor.Role != "admin" && req.ClassID == "" {
-		return errForbidden("仅可重置本人班级的学生密码")
+	const denied = "无权重置此学生的密码"
+	admin := actor.Role == "admin"
+	if req.ClassID != "" {
+		req.ClassID, err = validateID(req.ClassID)
+		if err != nil {
+			return err
+		}
+	} else if !admin {
+		return errForbidden(denied)
 	}
 	if req.Password == "" {
 		req.Password, err = identity.GenerateTemporary()
@@ -260,28 +267,35 @@ func (s *Service) handleResetTemporary(w http.ResponseWriter, r *http.Request) e
 	q := s.q.WithTx(tx)
 	if req.ClassID != "" {
 		cls, err := q.LockClassByID(ctx, req.ClassID)
+		if !admin && db.IsNotFound(err) {
+			return errForbidden(denied)
+		}
 		if err != nil {
 			return err
 		}
 		if err := checkOwner(actor, cls.OwnerID); err != nil {
-			return err
+			return errForbidden(denied)
 		}
 	}
-	user, err := q.LockUserByID(ctx, sid)
-	if err != nil {
-		return err
-	}
-	if err := validateActiveStudentRow(user.Role, user.Disabled); err != nil {
-		return err
+	// Preserve classes -> users -> memberships lock order, but disclose user state only after authorization.
+	user, userErr := q.LockUserByID(ctx, sid)
+	if userErr != nil && (admin || !db.IsNotFound(userErr)) {
+		return userErr
 	}
 	if req.ClassID != "" {
 		allowed, err := q.LockResetMembership(ctx, sqlcgen.LockResetMembershipParams{ClassID: req.ClassID, StudentID: sid})
-		if db.IsNotFound(err) || (err == nil && !allowed && actor.Role != "admin") {
-			return errForbidden("无权重置此学生的密码")
-		}
-		if err != nil {
+		if err != nil && !db.IsNotFound(err) {
 			return err
 		}
+		if err != nil || userErr != nil || (!admin && !allowed) {
+			return errForbidden(denied)
+		}
+	}
+	if user.Role != "student" {
+		return errBadRequest("仅可为学生账号重置临时密码")
+	}
+	if user.Disabled {
+		return errBadRequest("不能为已停用的学生账号重置临时密码")
 	}
 	if err := verifyOperator(ctx, q, actor); err != nil {
 		return err

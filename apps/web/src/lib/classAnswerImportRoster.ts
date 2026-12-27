@@ -8,6 +8,8 @@ export function displayStem(value: string): string {
   return (dot > 0 ? value.slice(0, dot) : value).trim();
 }
 
+const tokenSeparators = /[\s\u3000·•,，、:：;；_\-().（）[\]【】]+/g;
+
 export function cleanRosterToken(value: string): string {
   let token = displayStem(value).normalize('NFKC').trim().toLowerCase();
   let previous = '';
@@ -19,7 +21,7 @@ export function cleanRosterToken(value: string): string {
       .replace(/^(?:周[末六日]|星期[一二三四五六日天])(?:作业|答卷)?[\s:_-]*/i, '');
   }
   token = token.replace(/(?:[\s._-]*[（(]\d{1,3}[)）]|[\s._-]+\d{1,3})$/, '');
-  return token.replace(/[\s\u3000·•,，、:：;；_\-().（）[\]【】]+/g, '').trim();
+  return token.replace(tokenSeparators, '').trim();
 }
 
 function bareRosterName(value: string): string {
@@ -58,13 +60,15 @@ export function matchRosterStudent<T extends { id: string; username: string; dis
   students: readonly T[],
 ): RosterMatch<T> {
   const raw = bareRosterName(sourceName);
-  const exact = students.filter((student) => bareRosterName(student.username) === raw || (!!student.displayName && bareRosterName(student.displayName) === raw));
+  const matching = (predicate: (value: string) => boolean) => students.filter(student =>
+    (student.displayName && predicate(student.displayName)) || predicate(student.username));
+  const exact = matching(value => bareRosterName(value) === raw);
   if (exact.length === 1) return { kind: 'unique', student: exact[0], basis: 'exact' };
   if (exact.length > 1) return { kind: 'confirm', candidates: exact, reason: 'ambiguous' };
 
   const cleaned = cleanRosterToken(sourceName);
   if (!cleaned) return { kind: 'none' };
-  const cleanedExact = students.filter((student) => cleanRosterToken(student.username) === cleaned || (!!student.displayName && cleanRosterToken(student.displayName) === cleaned));
+  const cleanedExact = matching(value => cleanRosterToken(value) === cleaned);
   if (cleanedExact.length === 1) {
     return { kind: 'unique', student: cleanedExact[0], basis: 'cleaned' };
   }
@@ -72,21 +76,25 @@ export function matchRosterStudent<T extends { id: string; username: string; dis
     return { kind: 'confirm', candidates: cleanedExact, reason: 'ambiguous' };
   }
 
-  const bounded = students.filter((student) => {
-    const username = cleanRosterToken(student.username);
-    if (!username) return false;
-    const index = cleaned.indexOf(username);
+  // Keep explicit boundaries such as the underscore in 月考1_张三 before cleaning joins the tokens.
+  const parts = new Set(bareRosterName(displayStem(sourceName)).split(tokenSeparators));
+  const bounded = matching(value => {
+    const token = cleanRosterToken(value);
+    // Short numbers embedded in titles are often exam or page numbers. Keep exact ID matches above.
+    if (!token || /^\d{1,3}$/.test(token)) return false;
+    if (parts.has(token)) return true;
+    const index = cleaned.indexOf(token);
     if (index < 0) return false;
     const before = cleaned[index - 1];
-    const after = cleaned[index + username.length];
+    const after = cleaned[index + token.length];
     return (!before || !/[a-z0-9]/i.test(before)) && (!after || !/[a-z0-9]/i.test(after));
   });
   if (bounded.length === 1) return { kind: 'unique', student: bounded[0], basis: 'cleaned' };
   if (bounded.length > 1) return { kind: 'confirm', candidates: bounded, reason: 'ambiguous' };
 
-  const fuzzy = students.filter((student) => {
-    const username = cleanRosterToken(student.username);
-    return username.length >= 2 && cleaned.length >= 2 && editDistance(cleaned, username, 1) === 1;
+  const fuzzy = matching(value => {
+    const token = cleanRosterToken(value);
+    return token.length >= 2 && cleaned.length >= 2 && editDistance(cleaned, token, 1) === 1;
   });
   if (fuzzy.length) return { kind: 'confirm', candidates: fuzzy, reason: 'fuzzy' };
   return { kind: 'none' };

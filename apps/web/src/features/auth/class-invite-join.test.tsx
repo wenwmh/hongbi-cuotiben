@@ -11,6 +11,7 @@ import { RecoverableErrorCard } from '@/components/ui/recoverable-error';
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
   login: vi.fn(),
+  updatePassword: vi.fn(),
   logout: vi.fn(),
   listClasses: vi.fn(),
   listBatches: vi.fn(),
@@ -272,6 +273,37 @@ describe('#135 统一班级邀请链接（/join）与 #138 可恢复错误卡', 
 
     fireEvent.click(screen.getByRole('button', { name: '确认加入该班级' }));
     expect(await screen.findByRole('heading', { name: '已成功加入「八年级 3 班」' })).toBeInTheDocument();
+  });
+
+  it('临时密码登录后先改密，再使用原邀请链接的前导零班级码确认入班', async () => {
+    const user = { ...STUDENT_USER, username: '00123' };
+    mockApi.login.mockResolvedValueOnce({ ...user, mustChangePassword: true });
+    mockApi.updatePassword.mockImplementationOnce(async () => {
+      mockApi.me.mockResolvedValue(user);
+    });
+    mockStudentApi.joinClass.mockResolvedValueOnce({
+      joined: true, alreadyMember: false, class: { id: 'c1', name: '一班', code: '001234' },
+    });
+    const { router } = renderAt('/join?code=001234');
+    fireEvent.click(await screen.findByRole('tab', { name: /已有账号，登录并加入/ }));
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: user.username } });
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: '01234567' } });
+    fireEvent.click(screen.getByRole('button', { name: '登录并加入班级' }));
+
+    expect(await screen.findByRole('heading', { name: '首次登录，请设置正式密码' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '确认加入该班级' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('临时密码'), { target: { value: '01234567' } });
+    fireEvent.change(screen.getByLabelText(/正式密码（/), { target: { value: 'StudentPass2026!' } });
+    fireEvent.change(screen.getByLabelText('确认正式密码'), { target: { value: 'StudentPass2026!' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存并继续' }));
+
+    expect(await screen.findByLabelText(/6 位班级码/)).toHaveValue('001234');
+    expect(mockApi.updatePassword).toHaveBeenCalledWith({ oldPassword: '01234567', newPassword: 'StudentPass2026!' });
+    expect(router.state.location).toMatchObject({ pathname: '/join', search: '?code=001234' });
+    expect(mockStudentApi.joinClass).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认加入该班级' }));
+    expect(await screen.findByRole('heading', { name: '已成功加入「一班」' })).toBeVisible();
+    expect(mockStudentApi.joinClass).toHaveBeenCalledWith('001234');
   });
 
   it('访问者 3（标准 /login?next=/join?code= 路径）：登录页展示留码提示并经 resolvePostAuthPath 回到 /join', async () => {

@@ -19,7 +19,10 @@ function excelValue(cell: Cell): string {
   if (value == null) return '';
   if (typeof value === 'number') {
     if (!Number.isSafeInteger(value) || String(value).length > 15) throw new Error('请将长学号或密码设置为文本后再导入');
-    return /^0{1,64}$/.test(cell.numFmt) ? String(value).padStart(cell.numFmt.length, '0') : String(value);
+    if (value < 0) throw new Error('学号或密码不能为负数');
+    // Excel/WPS may append spacing directives to the positive-number section.
+    const format = (cell.numFmt ?? '').split(';', 1)[0].replace(/(?:_.|\\ |" *"|\s)+$/u, '');
+    return /^0{1,64}$/.test(format) ? String(value).padStart(format.length, '0') : String(value);
   }
   if (typeof value === 'string' || (value && typeof value === 'object' && 'richText' in value)) return cell.text;
   throw new Error('请将公式、日期等单元格转为文本后再导入');
@@ -31,14 +34,27 @@ export async function readRoster(file: File) {
   if (!/\.xlsx$/i.test(file.name)) throw new Error('请选择 .xlsx 或 .csv 文件');
   const { Workbook } = await import('exceljs');
   const book = new Workbook();
-  await book.xlsx.load(await file.arrayBuffer());
+  try {
+    await book.xlsx.load(await file.arrayBuffer());
+  } catch {
+    throw new Error('无法读取 Excel 文件，请检查文件是否损坏或已加密');
+  }
   const sheet = book.worksheets[0];
-  if (!sheet || sheet.rowCount > 201 || sheet.columnCount > 4) throw new Error('首张工作表最多 4 列、200 条学生记录及表头');
+  if (!sheet) throw new Error('Excel 文件缺少工作表');
   const lines: string[][] = [];
   sheet.eachRow(row => {
-    lines.push(Array.from({ length: sheet.columnCount }, (_, index) => excelValue(row.getCell(index + 1))));
+    const line: string[] = [];
+    row.eachCell((cell, column) => {
+      const value = excelValue(cell).trim();
+      if (!value) return;
+      if (column > 4) throw new Error('首张工作表最多 4 列，请检查第 4 列后的内容');
+      while (line.length < column - 1) line.push('');
+      line.push(value);
+    });
+    if (line.length) lines.push(line);
+    if (lines.length > 201) throw new Error('首张工作表最多 200 条学生记录及表头');
   });
-  return Papa.unparse(lines);
+  return lines;
 }
 
 const headings = [
@@ -48,13 +64,17 @@ const headings = [
   ['初始密码', '临时密码', '密码', 'password'],
 ];
 
-export function parseRoster(text: string, classes: ClassRoom[], active: ClassRoom, common: string): RosterRow[] {
+function parseText(text: string) {
   const parsed = Papa.parse<string[]>(text.replace(/^\uFEFF/, ''), {
     delimiter: text.includes('\t') ? '\t' : ',',
     skipEmptyLines: 'greedy',
   });
   if (parsed.errors.length) throw new Error('请检查分隔符和引号，支持逗号或制表符分隔');
-  const lines = parsed.data;
+  return parsed.data;
+}
+
+export function parseRoster(input: string | string[][], classes: ClassRoom[], active: ClassRoom, common: string): RosterRow[] {
+  const lines = typeof input === 'string' ? parseText(input) : input.slice();
   const first = lines[0]?.map(value => value.trim()) ?? [];
   const header = first.some(value => headings[0].includes(value));
   const columns = header ? first.map(label => headings.findIndex(group => group.includes(label))) : [0, 1, 2, 3];
@@ -69,7 +89,7 @@ export function parseRoster(text: string, classes: ClassRoom[], active: ClassRoo
     const field = (position: number) => line[columns.indexOf(position)] ?? '';
     const displayName = field(0).trim();
     const username = (field(1).trim() || displayName).toLowerCase();
-    const password = field(3) || common || undefined;
+    const password = field(3).trim() || common.trim() || undefined;
     const requested = field(2).trim();
     const matches = requested ? classes.filter(c => c.name === requested || c.code === requested) : [active];
     const cls = matches.length === 1 ? matches[0] : undefined;
@@ -124,6 +144,13 @@ export async function processRoster(input: RosterRow[], preview: boolean) {
   return rows.map(row => ({ ...row, password: preview && row.result.status === 'new' ? row.password : undefined }));
 }
 
+export function editableRoster(input: string | string[][]) {
+  if (typeof input === 'string') return input;
+  // Quote embedded tabs on the way back to the paste editor, including in failed rows.
+  const delimiter = input.some(row => row.some(value => value.includes('\t'))) ? '\t' : ',';
+  return Papa.unparse(input, { delimiter });
+}
+
 export function retryText(rows: RosterRow[]) {
-  return Papa.unparse(rows.map(row => [row.displayName, row.username, row.classCode || row.className]));
+  return editableRoster(rows.map(row => [row.displayName, row.username, row.classCode || row.className]));
 }

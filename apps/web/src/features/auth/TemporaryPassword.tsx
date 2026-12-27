@@ -8,12 +8,12 @@ export function PasswordReceipt({ username, password, close }: {
   username: string; password: string; close: () => void;
 }) {
   return (
-    <ModalDialog open onOpenChange={open => { if (!open) close(); }} title="学生临时密码"
+    <ModalDialog open preventClose title="学生临时密码"
       description="仅本次显示，请单独发送给学生。7 天内有效，首次登录须改密。"
       footer={<Button onClick={close}>完成分发</Button>}>
       <dl className="grid grid-cols-[auto_1fr] gap-3 text-sm">
         <dt>登录账号</dt><dd className="break-all font-medium">{username}</dd>
-        <dt>临时密码</dt><dd className="break-all font-mono-data select-all">{password}</dd>
+        <dt>临时密码</dt><dd className="whitespace-pre font-mono-data select-all">{password}</dd>
       </dl>
     </ModalDialog>
   );
