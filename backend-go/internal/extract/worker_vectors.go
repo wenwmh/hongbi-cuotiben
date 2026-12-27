@@ -87,7 +87,7 @@ type indexSnapshot struct {
 	current                     bool
 }
 
-func (w *IndexVectorsWorker) snapshot(ctx context.Context, corpus, id string) (indexSnapshot, error) {
+func (w *IndexVectorsWorker) snapshot(ctx context.Context, corpus, id string, force bool) (indexSnapshot, error) {
 	row := indexSnapshot{corpus: corpus, id: id}
 	var stem, previous string
 	var err error
@@ -95,7 +95,7 @@ func (w *IndexVectorsWorker) snapshot(ctx context.Context, corpus, id string) (i
 		err = w.Pool.QueryRow(ctx, `SELECT owner_id,xmin::text,stem_latex,normalized_text,embedding_space,embedding IS NOT NULL
    FROM mistakes WHERE id=$1`, id).Scan(&row.owner, &row.revision, &stem, &previous, &row.space, &row.current)
 		row.normalized = previous
-		if strings.TrimSpace(previous) == "" {
+		if force || strings.TrimSpace(previous) == "" {
 			row.normalized = agent.NormalizeLatexForSearch(stem, nil)
 		}
 	} else {
@@ -130,7 +130,7 @@ func (w *IndexVectorsWorker) snapshot(ctx context.Context, corpus, id string) (i
 var errSuperseded = errors.New("index snapshot superseded")
 
 func (w *IndexVectorsWorker) indexOne(ctx context.Context, corpus, id string, args queue.IndexVectorsArgs, redelivery bool) (bool, error) {
-	row, err := w.snapshot(ctx, corpus, id)
+	row, err := w.snapshot(ctx, corpus, id, args.Force)
 	if db.IsNotFound(err) || (err == nil && args.OwnerID != "" && args.OwnerID != row.owner) {
 		return false, nil
 	}
@@ -141,25 +141,35 @@ func (w *IndexVectorsWorker) indexOne(ctx context.Context, corpus, id string, ar
 	if err != nil && !errors.Is(err, agent.ErrEmbeddingConfig) {
 		return true, err
 	}
-	if policy.Mode == "off" {
+	if policy.Mode == "off" || args.BackfillSpace != nil && *args.BackfillSpace != policy.Space {
 		return false, nil
 	}
-	// A mixed batch may be retried for another document. Do not call a
-	// permanently rejected target again until a new command or a policy change.
-	if redelivery {
-		var rejected, failed bool
-		if lookupErr := w.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM search_index_failures
-    WHERE owner_id=$1 AND corpus=$2 AND source_id=$3 AND target_space=$4 AND NOT retryable), EXISTS(SELECT 1 FROM search_index_failures WHERE owner_id=$1 AND corpus=$2 AND source_id=$3)`,
-			row.owner, corpus, id, policy.Space).Scan(&rejected, &failed); lookupErr != nil {
+	ready := err == nil && row.current && row.space == policy.Space
+	if redelivery || ready && (!args.Force || args.BackfillSpace != nil) {
+		var target string
+		var retryable bool
+		lookupErr := w.Pool.QueryRow(ctx, `SELECT target_space,retryable FROM search_index_failures
+		WHERE owner_id=$1 AND corpus=$2 AND source_id=$3`, row.owner, corpus, id).Scan(&target, &retryable)
+		if lookupErr != nil && !db.IsNotFound(lookupErr) {
 			return true, lookupErr
 		}
-		if rejected {
+		failed := lookupErr == nil && target == policy.Space
+		if ready && !failed {
+			if lookupErr == nil {
+				// The owner switched back to an already populated space.
+				if err := w.commitIndex(ctx, row, policy, nil, "", false); err != nil {
+					return true, err
+				}
+			}
+			return false, nil
+		}
+		// Mixed batches retry only transient failures for the current target.
+		if redelivery && failed && !retryable {
 			return false, errors.New("检索模型配置待修复")
 		}
-		args.Force = args.Force && failed
-	}
-	if err == nil && !args.Force && row.current && row.space == policy.Space {
-		return false, nil
+		if ready && !args.Force {
+			return false, nil
+		}
 	}
 	var vec []float32
 	if err == nil {
@@ -217,6 +227,10 @@ func (w *IndexVectorsWorker) commitIndex(ctx context.Context, row indexSnapshot,
    ON CONFLICT(owner_id,corpus,source_id) DO UPDATE SET reason=EXCLUDED.reason,retryable=EXCLUDED.retryable,
     target_space=EXCLUDED.target_space,attempts=search_index_failures.attempts+1,failed_at=now(),retry_requested_at=NULL`,
 				row.owner, row.corpus, row.id, policy.Space, reason, retry)
+			return err
+		}
+		if vec == nil {
+			_, err = tx.Exec(ctx, "DELETE FROM search_index_failures WHERE owner_id=$1 AND corpus=$2 AND source_id=$3 AND target_space<>$4", row.owner, row.corpus, row.id, policy.Space)
 			return err
 		}
 		sql := "UPDATE " + table + " SET normalized_text=$4,embedding=$5,embedding_space=$6"

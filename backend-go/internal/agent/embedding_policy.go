@@ -14,7 +14,10 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 )
 
-const SearchEnhancementBudget = 450 * time.Millisecond
+const (
+	SearchEnhancementBudget = 450 * time.Millisecond
+	SearchRerankBudget      = 20 * time.Second
+)
 
 var (
 	ErrEmbeddingConfig    = errors.New("未配置可用的检索模型")
@@ -54,7 +57,7 @@ type ModelPolicy struct {
 
 func LocalSpace() string {
 	if model := strings.TrimSpace(os.Getenv("LOCAL_EMBED_MODEL")); model != "" {
-		return "fastembed:" + model
+		return "fastembed:v3:" + model
 	}
 	return LocalEmbeddingSpace
 }
@@ -62,7 +65,7 @@ func LocalSpace() string {
 func ExternalSpace(cfg ModelConfig) string {
 	// Old ext:provider:model values could be padded or folded. Never mix them with native vectors.
 	profile := strings.Join([]string{cfg.ProviderID, cfg.API, strings.TrimRight(cfg.BaseURL, "/"), cfg.EmbeddingModel}, "\x00")
-	return fmt.Sprintf("ext:v2:1536:%x", sha256.Sum256([]byte(profile)))
+	return fmt.Sprintf("ext:v3:1536:%x", sha256.Sum256([]byte(profile)))
 }
 
 type PolicyDB interface {
@@ -137,36 +140,35 @@ func ResolveModelPolicy(ctx context.Context, db PolicyDB, box *crypto.SecretBox,
 	return local, nil
 }
 
-// ReadPolicy only authorizes an existing, populated space for the requested corpus.
-// A newly configured encoder cannot displace an available local index with an empty one.
+// ReadPolicy promotes a single-column index only when every searchable
+// document in this owner's corpus is ready. A partial local index can still
+// supplement keyword recall while a different encoder is being populated.
 func ReadPolicy(ctx context.Context, db PolicyDB, box *crypto.SecretBox, owner, corpus string) (ModelPolicy, error) {
 	target, err := ResolveModelPolicy(ctx, db, box, owner)
 	if err != nil || target.Mode == "off" {
 		return target, err
 	}
-	table := "questions"
-	if corpus == "mistakes" {
-		table = "mistakes"
-	}
-	from := table + " d"
-	if corpus == "paper_questions" {
-		from += " JOIN paper_items i ON i.question_id=d.id AND i.owner_id=d.owner_id"
+	scope := "questions d WHERE d.owner_id=$1 AND d.pool_status<>'incomplete'"
+	switch corpus {
+	case "mistakes":
+		scope = "mistakes d WHERE d.owner_id=$1"
+	case "paper_questions":
+		scope += " AND EXISTS (SELECT 1 FROM paper_items i WHERE i.question_id=d.id AND i.owner_id=d.owner_id)"
 	}
 	var ready, local bool
-	// Keep both existence probes indexable and stop on the first match.
-	exists := "EXISTS(SELECT 1 FROM " + from + " WHERE d.owner_id=$1 AND d.embedding IS NOT NULL AND d.embedding_space="
-	query := "SELECT " + exists + "$2), " + exists + "$3)"
-	err = db.QueryRow(ctx, query, owner, target.Space, LocalEmbeddingSpace).Scan(&ready, &local)
-	if err != nil {
+	query := "SELECT EXISTS (SELECT 1 FROM " + scope + ") AND NOT EXISTS (SELECT 1 FROM " + scope +
+		" AND (d.embedding IS NULL OR d.embedding_space IS DISTINCT FROM $2)), " +
+		"EXISTS (SELECT 1 FROM " + scope + " AND d.embedding IS NOT NULL AND d.embedding_space=$3)"
+	if err := db.QueryRow(ctx, query, owner, target.Space, LocalEmbeddingSpace).Scan(&ready, &local); err != nil {
 		return ModelPolicy{}, err
 	}
 	if ready {
 		return target, nil
 	}
-	if local && LocalSpace() == LocalEmbeddingSpace {
+	if target.Space != LocalEmbeddingSpace && local && LocalSpace() == LocalEmbeddingSpace {
 		return ModelPolicy{Mode: "local", Space: LocalEmbeddingSpace, Degraded: true}, nil
 	}
-	return ModelPolicy{Mode: "off", Degraded: target.Space != LocalEmbeddingSpace}, nil
+	return ModelPolicy{Mode: "off", Degraded: true}, nil
 }
 
 // EmbeddingFailure only returns fixed labels safe for River and admin responses.

@@ -88,6 +88,11 @@ func TestPGTeacherM3ARoutes(t *testing.T) {
 			v, err := req.Validate(raw)
 			return &agent.RunResult{Data: v, Meta: meta}, err
 		case sp == "rerank mistakes":
+			select {
+			case <-callCtx.Done():
+				return nil, callCtx.Err()
+			case <-time.After(550 * time.Millisecond):
+			}
 			return &agent.RunResult{Data: map[string]any{"ids": []string{mistakeID}}, Meta: meta}, nil
 		case strings.Contains(sp, "拍照搜题助手"):
 			raw := map[string]any{"queryText": "二次函数 抛物线 顶点坐标", "summary": "二次函数顶点求解"}
@@ -154,6 +159,14 @@ func TestPGTeacherM3ARoutes(t *testing.T) {
 		if rec.Code != 200 || !strings.Contains(rec.Body.String(), mistakeID) || !strings.Contains(rec.Body.String(), `"matchMeta"`) {
 			t.Fatalf("mistakes/search (%s) = %d %s", mode, rec.Code, rec.Body.String())
 		}
+	}
+
+	// Two eligible candidates force the real rerank path (singletons skip it).
+	mustExec(`INSERT INTO mistakes(id,owner_id,title,stem_latex,normalized_text,embedding,embedding_space,created_at,updated_at)
+		VALUES($1,$2,'二次函数','二次函数顶点','二次函数顶点',$3,$4,$5,$5)`, uuid.NewString(), teacherID, &pv, agent.LocalEmbeddingSpace, now)
+	rec = doAuthedJSON(t, h, "POST", "/api/mistakes/search", teacherTok, map[string]any{"q": "二次函数", "mode": "rerank"})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "ai_rerank") {
+		t.Fatalf("slow mistake rerank: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Route #4: POST /api/mistakes/search-by-image

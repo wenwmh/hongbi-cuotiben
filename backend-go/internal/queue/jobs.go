@@ -72,11 +72,12 @@ func (a *ExtractPaperArgs) UnmarshalJSON(data []byte) error {
 // IndexVectorsArgs enqueues vector indexing on QueueDefault.
 // Accepts questionIds, question_ids, single questionId/question_id, mistakeIds/mistake_ids, and paperId/paper_id.
 type IndexVectorsArgs struct {
-	QuestionIDs []string `json:"questionIds,omitempty"`
-	MistakeIDs  []string `json:"mistakeIds,omitempty"`
-	PaperID     string   `json:"paperId,omitempty"`
-	OwnerID     string   `json:"ownerId,omitempty"`
-	Force       bool     `json:"force,omitempty"`
+	BackfillSpace *string  `json:"backfillSpace,omitempty"`
+	QuestionIDs   []string `json:"questionIds,omitempty"`
+	MistakeIDs    []string `json:"mistakeIds,omitempty"`
+	PaperID       string   `json:"paperId,omitempty"`
+	OwnerID       string   `json:"ownerId,omitempty"`
+	Force         bool     `json:"force,omitempty"`
 }
 
 func (IndexVectorsArgs) Kind() string { return "index_vectors" }
@@ -91,6 +92,7 @@ func (IndexVectorsArgs) InsertOpts() river.InsertOpts {
 func (a *IndexVectorsArgs) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		QuestionIDs    []string `json:"questionIds"`
+		BackfillSpace  *string  `json:"backfillSpace"`
 		QuestionIDsAlt []string `json:"question_ids"`
 		QuestionID     string   `json:"questionId"`
 		QuestionIDAlt  string   `json:"question_id"`
@@ -157,6 +159,7 @@ func (a *IndexVectorsArgs) UnmarshalJSON(data []byte) error {
 		a.OwnerID = raw.OwnerIDAlt
 	}
 	a.Force = raw.Force || raw.All
+	a.BackfillSpace = raw.BackfillSpace
 	return nil
 }
 

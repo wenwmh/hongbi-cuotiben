@@ -128,12 +128,12 @@ func (s *Service) searchPaperQuestionsCore(
 	enhance, stop := context.WithTimeout(ctx, agent.SearchEnhancementBudget)
 	defer stop()
 	target, err := agent.ReadPolicy(enhance, s.pool, s.box, ownerID, "paper_questions")
-	if err != nil || target.Mode == "off" {
+	if err != nil || target.Mode == "off" && !(mode == "rerank" && target.Degraded) {
 		return runKeywordOnly()
 	}
 
 	if mode == "rerank" {
-		ranked, err := s.rerankPaperQuestions(enhance, actorID, ownerID, paperID, target, rawQ, normQ, rerankCandidateLimit)
+		ranked, err := s.rerankPaperQuestions(ctx, actorID, ownerID, paperID, target, rawQ, normQ, rerankCandidateLimit)
 		if err != nil {
 			return runKeywordOnly()
 		}
@@ -155,15 +155,16 @@ func (s *Service) searchPaperQuestionsCore(
 	if verr != nil || len(vec) != EmbeddingDim {
 		return runKeywordOnly()
 	}
+	// Complete the optional vector lookup before starting the lexical budget.
+	near, err := s.queryPaperQuestionNearestScored(enhance, ownerID, paperID, space, vec, depth)
+	if err != nil || len(near) == 0 {
+		return runKeywordOnly()
+	}
 	searchCtx, cancel := context.WithTimeout(ctx, searchQueryTimeout)
 	defer cancel()
 	kw, err := s.queryPaperQuestionKeywordScored(searchCtx, ownerID, paperID, normQ, depth)
 	if err != nil {
 		return nil, 0, err
-	}
-	near, err := s.queryPaperQuestionNearestScored(enhance, ownerID, paperID, space, vec, depth)
-	if err != nil {
-		return runKeywordOnly()
 	}
 	ranked := buildHybridScored(kw, near, space, rawQ, normQ, len(kw)+len(near))
 	all := make([]PaperQuestionView, 0, len(ranked))
@@ -185,7 +186,9 @@ func (s *Service) rerankPaperQuestions(
 			return nil, err
 		}
 	}
-	kw, err := s.queryPaperQuestionKeywordScored(ctx, ownerID, paperID, normQ, limit)
+	lexical, stopLexical := context.WithTimeout(ctx, searchQueryTimeout)
+	defer stopLexical()
+	kw, err := s.queryPaperQuestionKeywordScored(lexical, ownerID, paperID, normQ, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +212,7 @@ func (s *Service) rerankPaperQuestions(
 		seen[r.Doc.ID] = struct{}{}
 	}
 	if len(poolList) < 10 {
-		if extra, err := s.queryPaperQuestionsRecent(ctx, ownerID, paperID, limit); err == nil {
+		if extra, err := s.queryPaperQuestionsRecent(lexical, ownerID, paperID, limit); err == nil {
 			for _, ex := range extra {
 				if _, ok := seen[ex.ID]; ok {
 					continue
@@ -246,7 +249,9 @@ func (s *Service) rerankPaperQuestions(
 		}
 		cands[i] = RerankCandidate{ID: pq.ID, Title: title, Text: txt}
 	}
-	rankedIDs, err := s.rerank(ctx, ownerID, rawQ, cands, limit)
+	rerankCtx, stopRerank := context.WithTimeout(ctx, agent.SearchRerankBudget)
+	defer stopRerank()
+	rankedIDs, err := s.rerank(rerankCtx, ownerID, rawQ, cands, limit)
 	if err != nil || len(rankedIDs) == 0 {
 		return hybrid, nil
 	}

@@ -166,8 +166,14 @@ func TestHybridSearchExternalOpenAIGeminiPyToolsFallbackAndTenantIsolation(t *te
 	env := setupPGEnv(t, envOpts{
 		pyTools: pyClient,
 		netOpts: netguard.Options{AllowLoopbackForTest: true},
-		rerank: func(_ context.Context, _, _ string, cands []pool.RerankCandidate, limit int) ([]string, error) {
+		rerank: func(call context.Context, _, _ string, cands []pool.RerankCandidate, limit int) ([]string, error) {
 			rerankCalls.Add(1)
+			select {
+			case <-call.Done():
+				t.Errorf("rerank expired on vector budget: %v", call.Err())
+				return nil, call.Err()
+			case <-time.After(550 * time.Millisecond):
+			}
 			out := make([]string, 0, min(limit, len(cands)))
 			for i := len(cands) - 1; i >= 0 && len(out) < limit; i-- {
 				out = append(out, cands[i].ID)
@@ -292,7 +298,7 @@ func TestHybridSearchExternalOpenAIGeminiPyToolsFallbackAndTenantIsolation(t *te
 		t.Fatalf("rerank failed: %d %s", recRerank.Code, recRerank.Body.String())
 	}
 	rr := decodeJSON[pool.ListPoolQuestionsResponse](t, recRerank)
-	if rerankCalls.Load() == 0 || rr.SearchWindow == nil || rr.SearchWindow.Mode != "rerank" {
+	if rerankCalls.Load() == 0 || !rr.Degraded || rr.SearchWindow == nil || rr.SearchWindow.Mode != "rerank" || !strings.Contains(recRerank.Body.String(), "ai_rerank") {
 		t.Fatalf("expected rerank invoked with window metadata: calls=%d window=%+v", rerankCalls.Load(), rr.SearchWindow)
 	}
 }

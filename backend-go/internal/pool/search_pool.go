@@ -30,12 +30,12 @@ func (s *Service) searchQuestionPage(
 	if target != nil {
 		degraded = target.Degraded
 	}
-	if target != nil && target.Mode != "off" {
+	if target != nil && (target.Mode != "off" || mode == "rerank" && target.Degraded) {
 		if target.Space != LocalEmbeddingSpace {
 			degraded = true
 		}
 		if mode == "rerank" {
-			results, err := s.rerankPoolQuestions(enhance, actorID, filter, *target, rawQ, normQ, rerankCandidateLimit)
+			results, err := s.rerankPoolQuestions(ctx, actorID, filter, *target, rawQ, normQ, rerankCandidateLimit)
 			if err != nil {
 				page, fallbackErr := s.searchQuestionPage(ctx, actorID, filter, rawQ, "keyword", limit, offset)
 				page.Degraded = true
@@ -130,7 +130,9 @@ func (s *Service) rerankPoolQuestions(
 			return nil, err
 		}
 	}
-	kw, err := s.queryQuestionKeywordScored(ctx, filter, normQ, limit)
+	lexical, stopLexical := context.WithTimeout(ctx, searchQueryTimeout)
+	defer stopLexical()
+	kw, err := s.queryQuestionKeywordScored(lexical, filter, normQ, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +156,7 @@ func (s *Service) rerankPoolQuestions(
 		seen[r.Doc.ID] = struct{}{}
 	}
 	if len(poolList) < 10 {
-		extra, _, err := s.queryQuestionsPage(ctx, filter, limit, 0)
+		extra, _, err := s.queryQuestionsPage(lexical, filter, limit, 0)
 		if err == nil {
 			for _, ex := range extra {
 				if _, ok := seen[ex.ID]; ok {
@@ -195,7 +197,9 @@ func (s *Service) rerankPoolQuestions(
 		}
 		cands[i] = RerankCandidate{ID: q.ID, Title: title, Text: txt}
 	}
-	rankedIDs, err := s.rerank(ctx, filter.OwnerID, rawQ, cands, limit)
+	rerankCtx, stopRerank := context.WithTimeout(ctx, agent.SearchRerankBudget)
+	defer stopRerank()
+	rankedIDs, err := s.rerank(rerankCtx, filter.OwnerID, rawQ, cands, limit)
 	if err != nil || len(rankedIDs) == 0 {
 		return hybrid, nil
 	}

@@ -28,8 +28,11 @@ var (
 	reLatexDiv        = regexp.MustCompile(`\\div`)
 	reMultiSpace      = regexp.MustCompile(`\s+`)
 
-	superScript   = regexp.MustCompile("[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ]+")
-	subScript     = regexp.MustCompile("[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ]+")
+	superScript = regexp.MustCompile("[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ]+")
+	subScript   = regexp.MustCompile("[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ]+")
+	// Leave escaped punctuation intact. TeX consumes one unbraced token.
+	singleScript  = regexp.MustCompile("\\\\[\\\\^_]|[\\^_][a-zA-Z0-9]")
+	modelRevision = regexp.MustCompile("(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|[-:]v[0-9]+(?:\\.[0-9]+)*)$")
 	fraction      = regexp.MustCompile("\\\\[dt]frac")
 	operators     = strings.NewReplacer("−", "-", "×", "*", "÷", "/")
 	reEmbedTokens = regexp.MustCompile("\\\\[a-zA-Z]+|[a-zA-Z0-9]+|[一-鿿]+|[+\\-*/=<>^_(){}\\[\\],]")
@@ -64,8 +67,8 @@ func NormalizeLatexForSearch(latex string, knowledgePoints []string) string {
 	parts := make([]string, 0, 1+len(knowledgePoints))
 	parts = append(parts, latex)
 	parts = append(parts, knowledgePoints...)
-	s := superScript.ReplaceAllString(strings.Join(parts, " "), "\\sup{$0}")
-	s = subScript.ReplaceAllString(s, "\\sub{$0}")
+	s := superScript.ReplaceAllString(strings.Join(parts, " "), "^{$0}")
+	s = subScript.ReplaceAllString(s, "_{$0}")
 	s = operators.Replace(norm.NFKC.String(s))
 	s = replaceCmdNotBeforeLetter(s, fraction, "\\frac")
 	s = replaceCmdNotBeforeLetter(s, reLatexStripWord, "")
@@ -73,6 +76,12 @@ func NormalizeLatexForSearch(latex string, knowledgePoints []string) string {
 	s = replaceCmdNotBeforeLetter(s, reLatexTimes, "*")
 	s = replaceCmdNotBeforeLetter(s, reLatexDiv, "/")
 	s = strings.ReplaceAll(s, "$", "")
+	s = singleScript.ReplaceAllStringFunc(s, func(token string) string {
+		if token[0] == '\\' {
+			return token
+		}
+		return token[:1] + "{" + token[1:] + "}"
+	})
 	s = reMultiSpace.ReplaceAllString(s, " ")
 	return strings.TrimSpace(s)
 }
@@ -100,7 +109,7 @@ func AlignEmbeddingTo1536(acc []float64) ([]float32, error) {
 	return out, nil
 }
 
-// LocalTextEmbedding1536 projects ordered lexical features in the v2 space.
+// LocalTextEmbedding1536 projects ordered lexical features in the v3 space.
 func LocalTextEmbedding1536(text string) []float32 {
 	n := NormalizeLatexForSearch(text, nil)
 	feats := make(map[string]float64)
@@ -243,6 +252,19 @@ func embedRemote(ctx context.Context, gw *ModelGateway, cfg ModelConfig, text st
 	return embedOpenAICompat(ctx, client, cfg, text)
 }
 
+// Accept a gateway's concrete revision for an unversioned request only.
+// Two explicitly pinned versions must never compare equal.
+func matchesEmbeddingModel(requested, actual string) bool {
+	normalize := func(name string) string {
+		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "models/"))
+	}
+	want, got := normalize(requested), normalize(actual)
+	if want == "" || got == "" {
+		return false
+	}
+	return want == got || (!modelRevision.MatchString(want) && modelRevision.ReplaceAllString(got, "") == want)
+}
+
 func embedOpenAICompat(ctx context.Context, client *http.Client, cfg ModelConfig, text string) ([]float32, error) {
 	base := providers.NormalizeProviderBaseURL(providers.APIOpenAICompletions, cfg.BaseURL)
 	endpoint := strings.TrimRight(base, "/") + "/embeddings"
@@ -288,7 +310,7 @@ func embedOpenAICompat(ctx context.Context, client *http.Client, cfg ModelConfig
 		} else if err != nil || len(parsed.Data) != 1 || len(parsed.Data[0].Embedding) == 0 {
 			return nil, resp.StatusCode, &ProviderError{Status: 502, Category: "upstream_or_parse", Message: "Embedding 响应格式无效"}
 		}
-		if parsed.Model != cfg.EmbeddingModel {
+		if !matchesEmbeddingModel(cfg.EmbeddingModel, parsed.Model) {
 			return nil, resp.StatusCode, ErrEmbeddingModel
 		}
 		return parsed.Data[0].Embedding, resp.StatusCode, nil

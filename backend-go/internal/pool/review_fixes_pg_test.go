@@ -271,8 +271,14 @@ func TestSharedProviderOrderingProviderModeFallbackRerankPaperQuestionsAndForkIn
 	var pqRerankCalls atomic.Int32
 	env := setupPGEnv(t, envOpts{
 		netOpts: netguard.Options{AllowLoopbackForTest: true},
-		rerank: func(_ context.Context, _, _ string, cands []pool.RerankCandidate, limit int) ([]string, error) {
+		rerank: func(call context.Context, _, _ string, cands []pool.RerankCandidate, limit int) ([]string, error) {
 			pqRerankCalls.Add(1)
+			select {
+			case <-call.Done():
+				t.Errorf("rerank expired on vector budget: %v", call.Err())
+				return nil, call.Err()
+			case <-time.After(550 * time.Millisecond):
+			}
 			out := make([]string, 0, min(limit, len(cands)))
 			for i := len(cands) - 1; i >= 0 && len(out) < limit; i-- {
 				out = append(out, cands[i].ID)

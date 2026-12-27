@@ -30,7 +30,7 @@ def test_configured_local_encoder_never_returns_hash(monkeypatch):
     monkeypatch.setattr(embedding, '_fastembed_model', FakeEncoder())
     result = embedding.local_features('x')
     assert result['kind'] == 'semantic'
-    assert result['engine'] == 'fastembed:fixture'
+    assert result['engine'] == 'fastembed:v3:fixture'
     monkeypatch.setattr(embedding, '_fastembed_model', None)
     with pytest.raises(RuntimeError):
         embedding.local_features('x')

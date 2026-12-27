@@ -16,7 +16,7 @@ def local_features(text: str) -> dict:
     global _fastembed_model, _fastembed_name
     name = os.environ.get('LOCAL_EMBED_MODEL', '').strip()
     if not name:
-        return {'embedding': _local_hash_embed(text), 'engine': 'lexical_hash:v2:1536',
+        return {'embedding': _local_hash_embed(text), 'engine': 'lexical_hash:v3:1536',
                 'kind': 'lexical_hash', 'dimensions': EMBED_DIM}
     with _fastembed_lock:
         try:
@@ -27,7 +27,7 @@ def local_features(text: str) -> dict:
             vec = _align_vector(list(next(_fastembed_model.embed([text]))))
         except Exception as exc:
             raise RuntimeError('local encoder unavailable') from exc
-    return {'embedding': vec, 'engine': f'fastembed:{name}', 'kind': 'semantic', 'dimensions': len(vec)}
+    return {'embedding': vec, 'engine': f'fastembed:v3:{name}', 'kind': 'semantic', 'dimensions': len(vec)}
 
 
 def _align_vector(raw: list[float]) -> list[float]:
@@ -47,10 +47,10 @@ _SCRIPTS = re.compile(f'[{_SUPER}]+|[{_SUB}]+')
 
 
 def _normalize_search_text(text: str) -> str:
-    # Preserve the original notation as well as the direction of the script.
+    # Expand Unicode scripts before NFKC flattens the literal digits.
     def script(m):
-        tag = 'sup' if m[0][0] in _SUPER else 'sub'
-        return '\\' + tag + '{' + m[0] + '}'
+        marker = '^' if m[0][0] in _SUPER else '_'
+        return marker + '{' + m[0] + '}'
 
     s = unicodedata.normalize('NFKC', _SCRIPTS.sub(script, text))
     s = s.replace('−', '-').replace('×', '*').replace('÷', '/')
@@ -59,6 +59,8 @@ def _normalize_search_text(text: str) -> str:
     s = re.sub(r'\\times(?![A-Za-z])', '*', s)
     s = re.sub(r'\\div(?![A-Za-z])', '/', s)
     s = s.replace('$', '')
+    s = re.sub(r'\\[\\^_]|[\^_][a-zA-Z0-9]',
+               lambda m: m[0] if m[0].startswith('\\') else m[0][0] + '{' + m[0][1] + '}', s)
     return re.sub(r'\s+', ' ', s).strip()
 
 

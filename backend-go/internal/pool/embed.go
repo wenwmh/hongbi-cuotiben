@@ -59,6 +59,9 @@ func (s *Service) resolveAutoLocalEmbed(ctx context.Context, ownerID string) boo
 }
 
 func (s *Service) embedWithTarget(ctx context.Context, target embeddingTarget, text string) ([]float64, string, error) {
+	if target.Mode == "off" {
+		return nil, "", agent.ErrEmbeddingConfig
+	}
 	vec, space, err := agent.EmbedText(ctx, agent.NewModelGateway(s.netOpts), s.py, target.External, target.Mode, text)
 	if err != nil {
 		reason, _ := agent.EmbeddingFailure(err)

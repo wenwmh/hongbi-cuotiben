@@ -127,6 +127,7 @@ func TestIndexHealthRetryPermissionsAndCAS(t *testing.T) {
 	}
 	health(1, 0)
 	// Concurrent options-only update, deliberately keeping stem and updated_at.
+	retry.BackfillSpace = nil // Explicitly force a new indexing command for the CAS race.
 	status.Store(0)
 	done := make(chan error, 1)
 	go func() { done <- worker.RunArgs(ctx, retry) }()

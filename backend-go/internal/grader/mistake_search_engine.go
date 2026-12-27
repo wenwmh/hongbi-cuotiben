@@ -188,25 +188,29 @@ func (s *Service) searchMistakesScored(
 	enhance, cancel := context.WithTimeout(ctx, agent.SearchEnhancementBudget)
 	defer cancel()
 	policy, err := agent.ReadPolicy(enhance, s.pool, s.box, filter.OwnerID, "mistakes")
-	if err != nil || policy.Mode == "off" {
+	if err != nil || policy.Mode == "off" && !(mode == "rerank" && policy.Degraded) {
 		return fallback()
 	}
 	if (policy.External != nil || mode == "rerank") && !skipAILimit && s.bridge.TakeAILimit(actorID) != nil {
 		return fallback()
 	}
-	vec, space, err := agent.EmbedText(enhance, s.gw, s.py, policy.External, policy.Mode, normQ)
-	if err != nil {
-		reason, _ := agent.EmbeddingFailure(err)
-		s.logger.Warn("mistake search enhancement unavailable", "reason", reason)
-		return fallback()
+	space := policy.Space
+	var nearRows []scoredMistakeRow
+	if policy.Mode != "off" {
+		vec, actual, embedErr := agent.EmbedText(enhance, s.gw, s.py, policy.External, policy.Mode, normQ)
+		if embedErr != nil {
+			reason, _ := agent.EmbeddingFailure(embedErr)
+			s.logger.Warn("mistake search enhancement unavailable", "reason", reason)
+		} else if actual == space {
+			nearFilter := filter
+			nearFilter.EmbeddingSpace = space
+			nearRows, err = s.nearestScoredMistakes(enhance, nearFilter, vec, depth)
+			if err != nil {
+				nearRows = nil
+			}
+		}
 	}
-	if space != policy.Space {
-		return fallback()
-	}
-	nearFilter := filter
-	nearFilter.EmbeddingSpace = space
-	nearRows, err := s.nearestScoredMistakes(enhance, nearFilter, vec, depth)
-	if err != nil || len(nearRows) == 0 {
+	if len(nearRows) == 0 && mode != "rerank" {
 		return fallback()
 	}
 	if mode != "rerank" {
@@ -222,7 +226,7 @@ func (s *Service) searchMistakesScored(
 		seen[h.row.ID] = true
 	}
 	if len(pool) < 10 {
-		if extra, err := s.listFilteredMistakesLite(enhance, filter, 25); err == nil {
+		if extra, err := s.listFilteredMistakesLite(ctx, filter, 25); err == nil {
 			for _, r := range extra {
 				if !seen[r.ID] {
 					pool = append(pool, r)
@@ -251,7 +255,9 @@ func (s *Service) searchMistakesScored(
 		}
 		cands = append(cands, extract.RerankItem{ID: r.ID, Title: r.Title, Text: txt})
 	}
-	rankedIDs, rErr := s.rerankMistakes(enhance, filter.OwnerID, rawQ, cands, limit)
+	rerankCtx, stopRerank := context.WithTimeout(ctx, agent.SearchRerankBudget)
+	defer stopRerank()
+	rankedIDs, rErr := s.rerankMistakes(rerankCtx, filter.OwnerID, rawQ, cands, limit)
 	if rErr != nil || len(rankedIDs) == 0 {
 		if len(hybrid) > limit {
 			return hybrid[:limit], nil

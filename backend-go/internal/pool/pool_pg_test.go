@@ -126,6 +126,16 @@ func TestPoolPagination500PlusUsageCountAndSummaryNoEmbeddingLeak(t *testing.T) 
 		t.Fatalf("keyword 500+ pagination mismatch: len=%d first=%s last=%s", len(kwIDs), kwIDs[0], kwIDs[len(kwIDs)-1])
 	}
 
+	// A partial target space may only return keyword hits until coverage is complete.
+	if got := browse("hybrid", 119, totalTied); len(got) != totalTied {
+		t.Fatalf("partial coverage lost keyword hits: %d", len(got))
+	}
+	otherVec := pool.FormatVectorLiteral(pool.LocalTextEmbedding1536("unrelated"))
+	if _, err := env.pg.Pool.Exec(ctx, `UPDATE questions SET embedding=$1::vector, embedding_space=$2
+	WHERE owner_id=$3 AND embedding IS NULL`, otherVec, pool.LocalEmbeddingSpace, env.teacher1.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	// 4. Hybrid pagination deduplicates prefix consistently across page sizes 50 and 119.
 	hyb50 := browse("hybrid", 50, totalTied+1)
 	hyb119 := browse("hybrid", 119, totalTied+1)

@@ -63,7 +63,7 @@ func TestStrictEmbedding(t *testing.T) {
 			t.Fatal("accepted wrong dimension")
 		}
 	}
-	for _, pair := range [][2]string{{"x-2", "2-x"}, {"a/b", "b/a"}, {"x²", "x^2"}, {"x2", "x²"}} {
+	for _, pair := range [][2]string{{"x-2", "2-x"}, {"a/b", "b/a"}, {"x²", "x\\sup{2}"}, {"x2", "x²"}} {
 		a, b := LocalTextEmbedding1536(pair[0]), LocalTextEmbedding1536(pair[1])
 		var similarity float32
 		for i := range a {
@@ -72,5 +72,43 @@ func TestStrictEmbedding(t *testing.T) {
 		if similarity >= 0.98 {
 			t.Fatal(pair, similarity)
 		}
+	}
+}
+
+func TestCanonicalSearchScripts(t *testing.T) {
+	for _, forms := range [][]string{
+		{"x²", "x^2", "x^{2}"}, {"x₂", "x_2", "x_{2}"},
+		{"x⁻²", "x^{-2}"}, {"aₙ²", "a_n^2", "a_{n}^{2}"}, {"a\\_2", "a\\_2"},
+	} {
+		want := forms[len(forms)-1]
+		ref := LocalTextEmbedding1536(want)
+		for _, form := range forms {
+			if got := NormalizeLatexForSearch(form, nil); got != want {
+				t.Errorf("normalized %q = %q, want %q", form, got, want)
+			}
+			var cosine float32
+			for i, v := range LocalTextEmbedding1536(form) {
+				cosine += v * ref[i]
+			}
+			if cosine < 0.9999 {
+				t.Errorf("%q and %q similarity = %f", form, want, cosine)
+			}
+		}
+	}
+}
+
+func TestCompatibleEmbeddingModelRevisions(t *testing.T) {
+	for _, name := range []string{" encoder ", "models/encoder", " models/encoder-2026-01-01 ", "encoder-20260101", "encoder-v1.2", "encoder:v2"} {
+		if !matchesEmbeddingModel("encoder", name) {
+			t.Errorf("rejected %q", name)
+		}
+	}
+	for _, name := range []string{"", "models/", "encoder-small", "another-encoder", "encoder-3", "encoder-v2-extra"} {
+		if matchesEmbeddingModel("encoder", name) {
+			t.Errorf("accepted %q", name)
+		}
+	}
+	if matchesEmbeddingModel("encoder-v1", "encoder-v2") || matchesEmbeddingModel("encoder-v1", "encoder-v1-v2") {
+		t.Fatal("merged pinned revisions")
 	}
 }
