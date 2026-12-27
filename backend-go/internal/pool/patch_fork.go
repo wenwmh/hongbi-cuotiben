@@ -30,7 +30,7 @@ func (s *Service) execForkVariantTx(
 	optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw []byte,
 	textChanged, autoLocalEmbed bool,
 	nextEmbedLit, nextEmbedSpace string,
-	stamp time.Time,
+	stamp time.Time, classification classificationInput,
 ) (patchTxOutcome, error) {
 	var reboundItem *sqlcgen.PaperItem
 
@@ -146,6 +146,9 @@ func (s *Service) execForkVariantTx(
 	}
 
 	if err := s.enqueueIndexVectorsTx(ctx, tx, live.OwnerID, []string{created.ID}); err != nil {
+		return patchTxOutcome{}, err
+	}
+	if err := classification.save(ctx, tx, created.ID, live.ID); err != nil {
 		return patchTxOutcome{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

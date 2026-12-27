@@ -14,6 +14,8 @@ import (
 )
 
 type createAssignmentPayload struct {
+	AssessmentDate        *string         `json:"assessmentDate"`
+	AssessmentSource      *string         `json:"assessmentSource"`
 	ClassID               optString       `json:"classId"`
 	Title                 optString       `json:"title"`
 	Description           optString       `json:"description"`
@@ -34,6 +36,8 @@ type createAssignmentPayload struct {
 }
 
 type validatedAssignmentMeta struct {
+	AssessmentDate        *string
+	AssessmentSource      string
 	ClassID               string
 	Title                 string
 	Description           string
@@ -322,6 +326,10 @@ func (s *Service) createAssignmentInTx(
 			ShowAnswers: meta.ShowAnswers, PromptTemplateID: resolvedPrompt, HighRes: highRes,
 			SolveBeforeGrade: solveBefore, RecheckMode: recheck, CreatedAt: ts,
 		}); err != nil {
+			_ = tx.Rollback(ctx)
+			return sqlcgen.Assignment{}, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE batches SET assessment_date=$2::text::date,assessment_source=$3 WHERE id=$1`, batchID, meta.AssessmentDate, meta.AssessmentSource); err != nil {
 			_ = tx.Rollback(ctx)
 			return sqlcgen.Assignment{}, err
 		}

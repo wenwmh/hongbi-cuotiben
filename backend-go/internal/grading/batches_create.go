@@ -15,6 +15,7 @@ import (
 )
 
 type createBatchMeta struct {
+	assessmentMeta
 	Title            string          `json:"title"`
 	ClassID          *string         `json:"classId"`
 	PaperID          *string         `json:"paperId"`
@@ -111,8 +112,7 @@ func (s *Service) handleCreateBatch(w http.ResponseWriter, r *http.Request) erro
 			if derefStr(prev.RequestFingerprint) != derefStr(reqFingerprint) {
 				return errConflict("此次提交内容已变更，请重新发起任务")
 			}
-			s.bridge.WriteJSON(w, http.StatusOK, s.maskAutoDraftBatch(r.Context(), prev))
-			return nil
+			return s.writeAssessment(w, r, http.StatusOK, prev)
 		}
 		if !db.IsNotFound(err) {
 			cleanupRefs()
@@ -294,6 +294,9 @@ func (s *Service) handleCreateBatch(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return sqlcgen.Batch{}, err
 		}
+		if err := meta.assessmentMeta.save(r.Context(), tx, bid); err != nil {
+			return sqlcgen.Batch{}, err
+		}
 		if err := tx.Commit(r.Context()); err != nil {
 			return sqlcgen.Batch{}, err
 		}
@@ -305,11 +308,9 @@ func (s *Service) handleCreateBatch(w http.ResponseWriter, r *http.Request) erro
 	}
 	if saved.ID != bid {
 		cleanupRefs()
-		s.bridge.WriteJSON(w, http.StatusOK, s.maskAutoDraftBatch(r.Context(), saved))
-		return nil
+		return s.writeAssessment(w, r, http.StatusOK, saved)
 	}
-	s.bridge.WriteJSON(w, http.StatusCreated, s.maskAutoDraftBatch(r.Context(), saved))
-	return nil
+	return s.writeAssessment(w, r, http.StatusCreated, saved)
 }
 
 func validateCreateBatchMeta(m *createBatchMeta) error {

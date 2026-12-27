@@ -43,6 +43,9 @@ type batchStepStat struct {
 }
 
 type batchQuestionStatView struct {
+	FullScoreRate         *float64          `json:"fullScoreRate"`
+	AffectedStudents      int               `json:"affectedStudents"`
+	ApplicableCount       int               `json:"applicableCount"`
 	QuestionNo            string            `json:"questionNo"`
 	PaperQuestionID       *string           `json:"paperQuestionId"`
 	Count                 int               `json:"count"`
@@ -123,6 +126,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		count       int
 	}
 	type statAcc struct {
+		settled               reportStat
 		questionNo            string
 		slotID                *string
 		questionID            *string
@@ -173,6 +177,13 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 				rowsMap[key] = v
 			}
 			v.count++
+			if qr.Status == "ok" && qr.Score != nil && qr.Verdict != "review" {
+				student := sub.ID
+				if sub.StudentID != nil {
+					student = *sub.StudentID
+				}
+				v.settled.add(student, *qr.Score < qr.MaxScore)
+			}
 			v.maxSum += qr.MaxScore
 			if v.firstWrongExcerpt == "" && qr.WrongExcerptLatex != nil && strings.TrimSpace(*qr.WrongExcerptLatex) != "" {
 				v.firstWrongExcerpt = strings.TrimSpace(*qr.WrongExcerptLatex)
@@ -352,7 +363,12 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		if len(v.samples) > 500 {
 			v.samples = v.samples[:500]
 		}
+		var full *float64
+		if v.settled.ApplicableCount > 0 {
+			full = &v.settled.FullScoreRate
+		}
 		out = append(out, batchQuestionStatView{
+			FullScoreRate: full, AffectedStudents: v.settled.AffectedStudents, ApplicableCount: v.settled.ApplicableCount,
 			QuestionNo:            v.questionNo,
 			PaperQuestionID:       pqID,
 			Count:                 v.count,

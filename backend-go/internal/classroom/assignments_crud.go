@@ -46,6 +46,21 @@ func parseOptionalNullableID(raw json.RawMessage) (bool, *string, error) {
 
 func validateCreateAssignmentPayload(p createAssignmentPayload) (validatedAssignmentMeta, error) {
 	var out validatedAssignmentMeta
+	out.AssessmentDate = p.AssessmentDate
+	if p.AssessmentDate != nil {
+		if d, err := time.Parse(time.DateOnly, *p.AssessmentDate); err != nil || d.Year() == 0 {
+			return out, errBadRequest("无效测评日期")
+		}
+	}
+	out.AssessmentSource = "homework"
+	if p.AssessmentSource != nil {
+		switch *p.AssessmentSource {
+		case "homework", "exit_ticket", "exam":
+			out.AssessmentSource = *p.AssessmentSource
+		default:
+			return out, errBadRequest("无效测评来源")
+		}
+	}
 	if !p.ClassID.Set || !p.Title.Set || !validIDRe.MatchString(strings.TrimSpace(p.ClassID.Value)) {
 		return out, errBadRequest("数据校验失败")
 	}

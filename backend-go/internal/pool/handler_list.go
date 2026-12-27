@@ -91,6 +91,8 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 	}
 
 	filter := questionListFilter{
+		ClassID: qv.Get("classId"), PrimaryTopic: qv.Get("primaryTopic"), Difficulty: qv.Get("difficulty"),
+		Source: qv.Get("assessmentSource"), PendingVector: parseBoolQuery(qv.Get("pendingVector")), HideTested: parseBoolQuery(qv.Get("hideTested")),
 		OwnerID:           targetOwnerID,
 		IncludeIncomplete: poolStatus == "all",
 		Kind:              kind,
@@ -99,6 +101,12 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 		ExcludePaperID:    excludePaperID,
 		TopicID:           topicID,
 		Summary:           parseBoolQuery(qv.Get("summary")) || parseBoolQuery(qv.Get("lite")),
+	}
+	if !validClassificationFilter(filter.Difficulty, filter.Source) {
+		return errBad("无效难度或来源")
+	}
+	if filter.ClassID != "" && !validateID(filter.ClassID) || !validSafeText(filter.PrimaryTopic, 200) {
+		return errBad("无效班级或考点")
 	}
 	if poolStatus != "" && poolStatus != "all" {
 		filter.PoolStatus = poolStatus
@@ -109,7 +117,7 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 		if err != nil {
 			return err
 		}
-		if err := s.attachLiveUsageCounts(r.Context(), resp.Items); err != nil {
+		if err := s.attachLiveUsageCounts(r.Context(), resp.Items, filter.ClassID); err != nil {
 			return err
 		}
 		s.bridge.WriteJSON(w, http.StatusOK, resp)
@@ -120,7 +128,7 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	if err := s.attachLiveUsageCounts(r.Context(), items); err != nil {
+	if err := s.attachLiveUsageCounts(r.Context(), items, filter.ClassID); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, ListPoolQuestionsResponse{
@@ -130,7 +138,7 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 	return nil
 }
 
-func (s *Service) attachLiveUsageCounts(ctx context.Context, items []PoolQuestionView) error {
+func (s *Service) attachLiveUsageCounts(ctx context.Context, items []PoolQuestionView, classID string) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -145,7 +153,7 @@ func (s *Service) attachLiveUsageCounts(ctx context.Context, items []PoolQuestio
 	for i := range items {
 		items[i].UsageCount = counts[items[i].ID]
 	}
-	return nil
+	return s.projectQuestions(ctx, items, classID)
 }
 
 func (s *Service) handleGetQuestion(w http.ResponseWriter, r *http.Request) error {
@@ -193,6 +201,9 @@ func (s *Service) handleGetQuestion(w http.ResponseWriter, r *http.Request) erro
 	}
 
 	view := poolRowFromGet(row, counts[row.ID], true)
+	if err := s.projectOne(r.Context(), &view, r.URL.Query().Get("classId")); err != nil {
+		return err
+	}
 	s.bridge.WriteJSON(w, http.StatusOK, PoolQuestionDetailView{
 		PoolQuestionView: view,
 		Papers:           papers,
@@ -269,6 +280,9 @@ func (s *Service) handleVerifyQuestion(w http.ResponseWriter, r *http.Request) e
 	counts, err := s.loadLiveUsageCounts(r.Context(), []string{view.ID})
 	if err == nil {
 		view.UsageCount = counts[view.ID]
+	}
+	if err := s.projectOne(r.Context(), &view, ""); err != nil {
+		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, view)
 	return nil

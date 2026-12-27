@@ -1,0 +1,196 @@
+package grading
+
+import (
+	"context"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+)
+
+func recordDecision(ctx context.Context, tx pgx.Tx, row sqlcgen.QuestionResult, actor, action string, token *string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO result_review_events(result_id,version,actor_id,action,verdict,score,undo_token)
+ VALUES($1,$2,$3,$4,$5,$6,$7)`, row.ID, row.UpdatedAt, actor, action, row.Verdict, row.Score, token)
+	return err
+}
+
+func (req resolveRecheckReq) applyReview(
+	ctx context.Context, qtx *sqlcgen.Queries, liveBatch sqlcgen.Batch,
+	live sqlcgen.QuestionResult, slot *sourceQuestionInfo, rc QuestionRecheck,
+	audit recheckAuditState, choice string, ts time.Time, hasErrorTag bool, errorTagVal *string,
+) (sqlcgen.QuestionResult, recheckAuditState, error) {
+	nextRow := live
+	nextRow.UpdatedAt = ts
+	if req.Action != "" {
+		nextRow.Status = "needs_review"
+		state := map[string]string{"defer": "deferred", "request-retake": "retake_requested"}[req.Action]
+		if state == "" {
+			audit.Hold = nil
+		} else {
+			audit.Hold = &state
+		}
+		return nextRow, audit, nil
+	}
+	if choice == "candidate" && slot == nil && (live.PaperItemID != nil || live.PaperQuestionID != nil) {
+		return live, audit, errConflict("题版已变更，请重新核对")
+	}
+	if choice == "candidate" {
+		view := toQuestionResultView(live)
+		view.applyAudit(audit)
+		for _, c := range view.ReviewCandidates {
+			if c.Key != req.CandidateKey {
+				continue
+			}
+			switch c.Key {
+			case "primary":
+				choice = "primary"
+			case "alternate":
+				choice = "recheck"
+			default:
+				choice = "custom"
+				req.Score, req.Verdict, req.Comment = c.EarnedScore, &c.Outcome, &c.Rationale
+			}
+			if c.Reading != "" && c.Key != "primary" {
+				nextRow.StudentAnswerLatex = c.Reading
+			}
+		}
+		if choice == "candidate" {
+			return live, audit, errConflict("该候选已失效，请刷新核对")
+		}
+	}
+	tsStr := formatTime(ts)
+	liveParts := parsePartResults(live.PartResults)
+	var stdParts []grader.StandardPartItem
+	if slot != nil {
+		stdParts = parseStandardParts(slot.Parts)
+	}
+	switch choice {
+	case "primary":
+		if live.Score == nil || live.Verdict == "review" {
+			return live, audit, errBadRequest("主审尚未给出有效得分与明确判定，无法直接采纳主审，请手动输入得分或采纳复核")
+		}
+		if inv := grader.ValidateScoreVerdictInvariant(live.Verdict, live.Score, live.MaxScore); inv != nil {
+			return live, audit, errConflict("主审判定与分值矛盾，无法直接采纳：" + inv.Message)
+		}
+		normParts, pErr := validateCompositePartAdoption(live.Verdict, live.Score, live.MaxScore, liveParts, liveParts, stdParts)
+		if pErr != nil {
+			return live, audit, pErr
+		}
+		if len(normParts) > 0 {
+			nextRow.PartResults = mustJSON(normParts)
+		}
+		rc.Status = "adopted_primary"
+		rc.ResolvedAt = &tsStr
+		nextRow.Status = "ok"
+		nextRow.TeacherOverridden = true
+		nextRow.Recheck = mustJSON(rc)
+	case "custom":
+		if *req.Score > live.MaxScore {
+			return live, audit, errBadRequest("得分不得大于满分")
+		}
+		sc := *req.Score
+		v := "partial"
+		if req.Verdict != nil {
+			v = *req.Verdict
+		} else if sc == live.MaxScore {
+			v = "correct"
+		} else if sc == 0 {
+			v = "wrong"
+		}
+		if inv := grader.ValidateScoreVerdictInvariant(v, &sc, live.MaxScore); inv != nil {
+			return live, audit, errBadRequest("判定与分值矛盾：" + inv.Message)
+		}
+		candParts := liveParts
+		if req.PartResults != nil {
+			candParts = *req.PartResults
+		}
+		normParts, pErr := validateCompositePartAdoption(v, &sc, live.MaxScore, candParts, liveParts, stdParts)
+		if pErr != nil {
+			return live, audit, pErr
+		}
+		if len(normParts) > 0 {
+			nextRow.PartResults = mustJSON(normParts)
+		}
+		rc.Status = "adopted_primary"
+		rc.ResolvedAt = &tsStr
+		nextRow.Score = &sc
+		nextRow.Verdict = v
+		nextRow.Status = "ok"
+		nextRow.TeacherOverridden = true
+		if len(parseStepScores(live.StepScores)) > 0 {
+			nextRow.StepScoresOverridden = true
+		}
+		if req.Comment != nil {
+			nextRow.Comment = *req.Comment
+		}
+		if v == "correct" {
+			nextRow.ErrorTag = nil
+			nextRow.WrongExcerptLatex = nil
+		} else if hasErrorTag {
+			nextRow.ErrorTag = errorTagVal
+		}
+		nextRow.Recheck = mustJSON(rc)
+	case "recheck":
+		if math.Round(rc.MaxScore*100) != math.Round(live.MaxScore*100) {
+			return live, audit, errConflict("本题满分已变更，旧复核建议已失效，请重新批改或手动核对")
+		}
+		if inv := grader.ValidateScoreVerdictInvariant(rc.Verdict, rc.Score, live.MaxScore); inv != nil {
+			return live, audit, errConflict("复核结果判定与分值矛盾，请直接手动核对打分")
+		}
+		if rc.Score != nil {
+			sc := *rc.Score
+			normParts, pErr := validateCompositePartAdoption(rc.Verdict, rc.Score, live.MaxScore, rc.PartResults, liveParts, stdParts)
+			if pErr != nil {
+				return live, audit, pErr
+			}
+			if len(normParts) > 0 {
+				nextRow.PartResults = mustJSON(normParts)
+			}
+			adoptSteps := isRecheckRubricCompatibleTx(ctx, qtx, liveBatch, live, slot, rc)
+			rc.Status = "adopted_recheck"
+			rc.ResolvedAt = &tsStr
+			nextRow.Score = &sc
+			nextRow.Verdict = rc.Verdict
+			nextRow.Status = "ok"
+			nextRow.TeacherOverridden = true
+			if adoptSteps {
+				nextRow.StepScores = mustJSON(rc.StepScores)
+				nextRow.StepScoresOverridden = false
+			} else {
+				nextRow.StepScoresOverridden = len(parseStepScores(live.StepScores)) > 0 || len(rc.StepScores) > 0
+			}
+			if rc.Verdict == "correct" {
+				nextRow.ErrorTag = nil
+				nextRow.WrongExcerptLatex = nil
+			} else {
+				nextRow.ErrorTag = rc.ErrorTag
+			}
+			if strings.TrimSpace(rc.Comment) != "" {
+				nextRow.Comment = rc.Comment
+			}
+			nextRow.Recheck = mustJSON(rc)
+		} else {
+			rc.Status = "adopted_recheck"
+			rc.ResolvedAt = &tsStr
+			nextRow.Score = nil
+			nextRow.Verdict = "review"
+			nextRow.Status = "needs_review"
+			nextRow.TeacherOverridden = false
+			nextRow.StepScoresOverridden = len(parseStepScores(live.StepScores)) > 0
+			nextRow.ErrorTag = rc.ErrorTag
+			if strings.TrimSpace(rc.Comment) != "" {
+				nextRow.Comment = rc.Comment
+			}
+			nextRow.Recheck = mustJSON(rc)
+		}
+	}
+
+	audit.Status = &rc.Status
+	audit.Reason = nil
+	audit.PartResults = nil
+	audit.Hold = nil
+	return nextRow, audit, nil
+}

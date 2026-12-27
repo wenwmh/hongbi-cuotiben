@@ -76,9 +76,9 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 
 	// Exact integrated Go chi route count:
 	// 60 (M0+M1 incl. /livez, /ready, /readyz, /auth/activate-student) + 5 (M2-A) + 13 (M2-B) + 31 (M2-C) = 109
-	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 44 (M3-C: 35 logical + 9 HEAD) = 199.
-	if len(routes) != 199 {
-		t.Fatalf("expected 199 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
+	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 44 (M3-C: 35 logical + 9 HEAD) + 2 (report, similar) = 201.
+	if len(routes) != 201 {
+		t.Fatalf("expected 201 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
 	}
 
 	requiredM3Routes := []string{

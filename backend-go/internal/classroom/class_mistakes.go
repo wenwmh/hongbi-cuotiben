@@ -50,6 +50,10 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 		return err
 	}
 
+	scope, err := s.historyFilter(r.URL.Query())
+	if err != nil {
+		return err
+	}
 	emptyResp := ClassStudentMistakesResponse{
 		ClassID: cls.ID, ClassName: cls.Name,
 		StudentID: stuUser.ID, StudentUsername: stuUser.Username,
@@ -298,6 +302,13 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 	var retCnt, corrCnt, mastCnt int
 	for _, qr := range candQRs {
 		item := buildClassStudentMistakeItem(cls.ID, stuUser.ID, qr, subByID[qr.SubmissionID], batchByID[subByID[qr.SubmissionID].BatchID], asgnByBatchID, asSubByAsgnID, tmByQR, smByQR, smByQID, pqByID, poolByID, wrongCountByQID)
+		items = append(items, item)
+	}
+	items, err = s.classHistory(r.Context(), sid, cls.OwnerID, cls.ID, scope, items)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
 		if item.Returned {
 			retCnt++
 		}
@@ -307,7 +318,6 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 		if item.StudentMastered {
 			mastCnt++
 		}
-		items = append(items, item)
 	}
 
 	s.bridge.WriteJSON(w, http.StatusOK, ClassStudentMistakesResponse{

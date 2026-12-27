@@ -104,6 +104,7 @@ type AIMeta struct {
 // QuestionRecheck matches @hongbi/schema questionRecheck (z.strictObject).
 // PartResults & AuditReason are persisted in dedicated 0018 columns so recheck JSONB never emits unknown keys (#102 P0-4).
 type QuestionRecheck struct {
+	Evidence    ReviewEvidence     `json:"-"`
 	Status      string             `json:"status"` // "agreed" | "pending" | "kept_primary" | "adopted_recheck"
 	Model       string             `json:"model"`
 	Agreed      bool               `json:"agreed"`

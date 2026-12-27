@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -b",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --root ../.."
   },
   "exports": {

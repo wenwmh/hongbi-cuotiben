@@ -88,24 +88,31 @@ type RecheckQuestionInput struct {
 }
 
 type rawRecheckOutput struct {
-	Agreed      bool              `json:"agreed"`
-	Verdict     string            `json:"verdict"`
-	Score       *float64          `json:"score"`
-	MaxScore    float64           `json:"max_score"`
-	StepScores  []rawAIStepScore  `json:"step_scores"`
-	PartResults []rawAIPartResult `json:"part_results"`
-	ErrorTag    *string           `json:"error_tag"`
-	Issues      []string          `json:"issues"`
-	Comment     string            `json:"comment"`
+	CamelParts   []rawAIPartResult `json:"partResults,omitempty"`
+	Reading      string            `json:"reading"`
+	Reason       string            `json:"review_reason_code"`
+	Alternatives []ReadingOption   `json:"alternatives"`
+	Agreed       bool              `json:"agreed"`
+	Verdict      string            `json:"verdict"`
+	Score        *float64          `json:"score"`
+	MaxScore     float64           `json:"max_score"`
+	StepScores   []rawAIStepScore  `json:"step_scores"`
+	PartResults  []rawAIPartResult `json:"part_results"`
+	ErrorTag     *string           `json:"error_tag"`
+	Issues       []string          `json:"issues"`
+	Comment      string            `json:"comment"`
 }
 
 var recheckOutputJSONSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
-		"agreed":    map[string]any{"type": "boolean"},
-		"verdict":   map[string]any{"type": "string", "enum": []string{"correct", "partial", "wrong", "blank", "review"}},
-		"score":     map[string]any{"type": []string{"number", "null"}},
-		"max_score": map[string]any{"type": "number"},
+		"reading":            map[string]any{"type": "string"},
+		"review_reason_code": map[string]any{"type": "string", "enum": []string{"", "reading_diff", "step_score", "composite_part", "stroke_annotation", "missing_page"}},
+		"alternatives":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+		"agreed":             map[string]any{"type": "boolean"},
+		"verdict":            map[string]any{"type": "string", "enum": []string{"correct", "partial", "wrong", "blank", "review"}},
+		"score":              map[string]any{"type": []string{"number", "null"}},
+		"max_score":          map[string]any{"type": "number"},
 		"step_scores": map[string]any{
 			"type":  "array",
 			"items": map[string]any{"type": "object"},
@@ -130,6 +137,12 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, st
 	if err := json.Unmarshal(b, &out); err != nil {
 		return nil, wrapRecheckValidationErr("复核结果 JSON 结构不合法: %v", err)
 	}
+	if len(out.CamelParts) > 0 {
+		if len(out.PartResults) > 0 {
+			return nil, wrapRecheckValidationErr("小问明细重复")
+		}
+		out.PartResults = out.CamelParts
+	}
 	if !SameScore(out.MaxScore, expectedMax) {
 		return nil, wrapRecheckValidationErr("复核满分(%g)必须严格等于本题满分(%g)", out.MaxScore, expectedMax)
 	}
@@ -138,6 +151,9 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, st
 	}
 	if out.Score == nil && len(out.StepScores) > 0 {
 		return nil, wrapRecheckValidationErr("复核总分为 null（待人工判分）时 step_scores 必须留空数组 []")
+	}
+	if err := out.validateReadings(expectedMax, std); err != nil {
+		return nil, wrapRecheckValidationErr("%v", err)
 	}
 	if std != nil && len(std.Parts) > 0 && out.Score != nil && len(out.PartResults) == 0 {
 		return nil, wrapRecheckValidationErr("本题为复合大题（共 %d 个标准小问），复核给出明确总分时必须在 part_results 中提供完整且守恒的小问明细", len(std.Parts))
@@ -314,7 +330,8 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		stepDiffs = []string{"复核未返回标准采分点明细，无法确认与主审逐点一致"}
 	}
 	partDisagreed := len(cleanParts) > 0 && havePartResultsDisagreement(input.Primary.PartResults, cleanParts)
-	agreed := parsed.Agreed && scoreMatches && parsed.Verdict == input.Primary.Verdict && len(cleanIssues) == 0 && !stepDisagreed && !partDisagreed
+	readingDiff := parsed.Reading != "" && parsed.Reading != strings.TrimSpace(input.Primary.StudentAnswerLatex)
+	agreed := !readingDiff && parsed.Reason == "" && len(parsed.Alternatives) == 0 && parsed.Agreed && scoreMatches && parsed.Verdict == input.Primary.Verdict && len(cleanIssues) == 0 && !stepDisagreed && !partDisagreed
 	auditReason := ""
 	if !agreed {
 		switch {
@@ -355,6 +372,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		modelName = "recheck"
 	}
 	return &QuestionRecheck{
+		Evidence:    ReviewEvidence{Primary: input.Primary.StudentAnswerLatex, Reading: parsed.Reading, Reason: parsed.Reason, Alternatives: parsed.Alternatives},
 		Status:      status,
 		Model:       TruncateRunes(modelName, 200),
 		Agreed:      agreed,

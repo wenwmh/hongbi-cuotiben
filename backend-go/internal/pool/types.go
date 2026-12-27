@@ -76,6 +76,7 @@ type MatchMeta struct {
 
 // PoolQuestionView matches stripEmbedding(PoolQuestion) + optional matchMeta.
 type PoolQuestionView struct {
+	classificationView
 	ID                 string             `json:"id"`
 	OwnerID            string             `json:"ownerId"`
 	PoolStatus         string             `json:"poolStatus"`

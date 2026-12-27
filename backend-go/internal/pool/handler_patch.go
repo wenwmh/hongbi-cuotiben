@@ -106,6 +106,9 @@ func (s *Service) handlePatchQuestion(w http.ResponseWriter, r *http.Request) er
 		outcome.Question.UsageCount = counts[outcome.Question.ID]
 	}
 
+	if err := s.projectOne(r.Context(), &outcome.Question, ""); err != nil {
+		return err
+	}
 	resp := map[string]any{
 		"question": outcome.Question,
 		"forked":   outcome.Forked,
@@ -285,6 +288,10 @@ func (s *Service) runPatchTx(
 	if patch.HasKnowledgePoints {
 		nextKPs = patch.KnowledgePoints
 	}
+	nextKPs, err = patch.topics(nextKPs)
+	if err != nil {
+		return patchTxOutcome{}, err
+	}
 	nextRubric := parseRubricJSON(live.Rubric)
 	if patch.HasRubric {
 		nextRubric = patch.Rubric
@@ -368,14 +375,14 @@ func (s *Service) runPatchTx(
 			lockedPapers, rebindPaperBatches, nextPoolStatus, nextSubject, nextKind, nextDefaultMax,
 			norm, nextAns, nextAna, nextAnsSrc, nextFigKind, nextDiagSpec, nextFigTikz, nextFigCaption,
 			nextFigKey, nextFigMode, optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw,
-			textChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp)
+			textChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp, patch.classificationInput)
 	}
 
 	return s.execErrataTx(ctx, tx, qtx, live, liveOpts, liveParts, lockedPapers,
 		nextPoolStatus, nextSubject, nextKind, nextDefaultMax, norm,
 		nextAns, nextAna, nextAnsSrc, nextFigKind, nextDiagSpec, nextFigTikz, nextFigCaption,
 		nextFigKey, nextFigMode, optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw,
-		textChanged, fpChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp)
+		textChanged, fpChanged, autoLocalEmbed, nextEmbedLit, nextEmbedSpace, stamp, patch.classificationInput)
 }
 
 func partMedia(parts []QuestionPart) []figurepolicy.PartMedia {

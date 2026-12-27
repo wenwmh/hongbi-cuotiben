@@ -1,6 +1,10 @@
 package classroom
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
+)
 
 // StudentClassView matches @hongbi/schema studentClassView.
 type StudentClassView struct {
@@ -190,6 +194,7 @@ type MistakeMatchMeta struct {
 
 // StudentMistakeView matches @hongbi/schema studentMistakeView.
 type StudentMistakeView struct {
+	Attempts          []history.Attempt       `json:"attempts,omitempty"`
 	ID                string                  `json:"id"`
 	QuestionID        *string                 `json:"questionId"`
 	AttemptCount      int32                   `json:"attemptCount"`

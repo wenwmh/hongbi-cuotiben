@@ -6,6 +6,7 @@ import (
 )
 
 type createQuestionPayload struct {
+	classificationInput
 	PoolStatus        OptRaw `json:"poolStatus"`
 	Subject           OptRaw `json:"subject"`
 	Kind              OptRaw `json:"kind"`

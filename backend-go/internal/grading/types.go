@@ -218,6 +218,7 @@ type BatchFeedSummaryView struct {
 
 // BatchView mirrors @hongbi/schema batch.
 type BatchView struct {
+	assessmentMeta
 	ID                 string          `json:"id"`
 	OwnerID            string          `json:"ownerId"`
 	RequestID          *string         `json:"requestId,omitempty"`
@@ -257,6 +258,7 @@ type BatchPaperSummary struct {
 
 // BatchDetailView is returned by GET /api/batches/:id.
 type BatchDetailView struct {
+	ReportGate reportGate `json:"reportGate"`
 	BatchView
 	Paper          *BatchPaperSummary      `json:"paper"`
 	Submissions    []SubmissionView        `json:"submissions"`
@@ -312,6 +314,7 @@ type SubmissionView struct {
 
 // QuestionResultView mirrors @hongbi/schema questionResult.
 type QuestionResultView struct {
+	ReviewProjection
 	ID                   string          `json:"id"`
 	SubmissionID         string          `json:"submissionId"`
 	PaperQuestionID      *string         `json:"paperQuestionId"`

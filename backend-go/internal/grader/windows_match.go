@@ -131,8 +131,8 @@ func MatchStepScoresToRubric(qNo string, stepScores []StepScoreItem, rubric []Ru
 		cp.StepID = target.ID
 		cp.Step = target.Step
 		normScores = append(normScores, cp)
-		if math.Abs(s.MaxScore-target.Points) > 0.001 {
-			errs = append(errs, fmt.Sprintf("第 %s 题采分点「%s: %s」满分(%g)与标准分值(%g)不一致，请修正 maxScore 为 %g", qNo, target.ID, target.Step, s.MaxScore, target.Points, target.Points))
+		if !(s.Score >= 0 && s.Score <= s.MaxScore && s.Score <= target.Points && math.Abs(s.MaxScore-target.Points) <= 1e-9) {
+			errs = append(errs, fmt.Sprintf("第 %s 题采分点「%s: %s」分数越界或满分(%g)与标准分值(%g)不一致，请核对得分并修正 maxScore 为 %g", qNo, target.ID, target.Step, s.MaxScore, target.Points, target.Points))
 		}
 	}
 	var missing []string

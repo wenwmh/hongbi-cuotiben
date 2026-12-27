@@ -1,6 +1,10 @@
 package classroom
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
+)
 
 // SourceAsset matches @hongbi/schema sourceAsset (strictly {key, name, mime, bytes}).
 type SourceAsset struct {
@@ -124,47 +128,48 @@ type ClassStudentMistakesSummary struct {
 
 // ClassStudentMistakeItem matches @hongbi/schema classStudentMistakeItem.
 type ClassStudentMistakeItem struct {
-	QuestionResultID         string          `json:"questionResultId"`
-	QuestionID               *string         `json:"questionId"`
-	AttemptCount             int32           `json:"attemptCount"`
-	TeacherMistakeID         *string         `json:"teacherMistakeId"`
-	PaperQuestionID          *string         `json:"paperQuestionId"`
-	Title                    string          `json:"title"`
-	QuestionNo               string          `json:"questionNo"`
-	Page                     *int32          `json:"page"`
-	Verdict                  string          `json:"verdict"`
-	ErrorTag                 *string         `json:"errorTag"`
-	StemLatex                string          `json:"stemLatex"`
-	StudentWrongLatex        string          `json:"studentWrongLatex"`
-	AnalysisLatex            string          `json:"analysisLatex"`
-	Comment                  string          `json:"comment"`
-	FigureSvg                *string         `json:"figureSvg"`
-	FigureMode               string          `json:"figureMode"`
-	HasFigureImage           bool            `json:"hasFigureImage"`
-	FigureImageURL           *string         `json:"figureImageUrl"`
-	Parts                    json.RawMessage `json:"parts"`
-	OptionsJson              json.RawMessage `json:"optionsJson"`
-	StructuredOptions        json.RawMessage `json:"structuredOptions"`
-	OptionLayout             string          `json:"optionLayout"`
-	FigureKind               string          `json:"figureKind"`
-	AnswerSource             string          `json:"answerSource"`
-	AnswerSliceURL           *string         `json:"answerSliceUrl"`
-	BatchID                  string          `json:"batchId"`
-	BatchTitle               string          `json:"batchTitle"`
-	SubmissionID             string          `json:"submissionId"`
-	Score                    *float64        `json:"score"`
-	MaxScore                 float64         `json:"maxScore"`
-	CreatedAt                string          `json:"createdAt"`
-	Returned                 bool            `json:"returned"`
-	StudentCorrected         bool            `json:"studentCorrected"`
-	StudentMastered          bool            `json:"studentMastered"`
-	CorrectionCount          int             `json:"correctionCount"`
-	LatestCorrectionAt       *string         `json:"latestCorrectionAt"`
-	LatestCorrectionAnswer   *string         `json:"latestCorrectionAnswer"`
-	LatestCorrectionNote     *string         `json:"latestCorrectionNote"`
-	LatestCorrectionHasImage bool            `json:"latestCorrectionHasImage"`
-	LatestAiVerdict          *string         `json:"latestAiVerdict"`
-	LatestAiSummary          *string         `json:"latestAiSummary"`
+	Attempts                 []history.Attempt `json:"attempts,omitempty"`
+	QuestionResultID         string            `json:"questionResultId"`
+	QuestionID               *string           `json:"questionId"`
+	AttemptCount             int32             `json:"attemptCount"`
+	TeacherMistakeID         *string           `json:"teacherMistakeId"`
+	PaperQuestionID          *string           `json:"paperQuestionId"`
+	Title                    string            `json:"title"`
+	QuestionNo               string            `json:"questionNo"`
+	Page                     *int32            `json:"page"`
+	Verdict                  string            `json:"verdict"`
+	ErrorTag                 *string           `json:"errorTag"`
+	StemLatex                string            `json:"stemLatex"`
+	StudentWrongLatex        string            `json:"studentWrongLatex"`
+	AnalysisLatex            string            `json:"analysisLatex"`
+	Comment                  string            `json:"comment"`
+	FigureSvg                *string           `json:"figureSvg"`
+	FigureMode               string            `json:"figureMode"`
+	HasFigureImage           bool              `json:"hasFigureImage"`
+	FigureImageURL           *string           `json:"figureImageUrl"`
+	Parts                    json.RawMessage   `json:"parts"`
+	OptionsJson              json.RawMessage   `json:"optionsJson"`
+	StructuredOptions        json.RawMessage   `json:"structuredOptions"`
+	OptionLayout             string            `json:"optionLayout"`
+	FigureKind               string            `json:"figureKind"`
+	AnswerSource             string            `json:"answerSource"`
+	AnswerSliceURL           *string           `json:"answerSliceUrl"`
+	BatchID                  string            `json:"batchId"`
+	BatchTitle               string            `json:"batchTitle"`
+	SubmissionID             string            `json:"submissionId"`
+	Score                    *float64          `json:"score"`
+	MaxScore                 float64           `json:"maxScore"`
+	CreatedAt                string            `json:"createdAt"`
+	Returned                 bool              `json:"returned"`
+	StudentCorrected         bool              `json:"studentCorrected"`
+	StudentMastered          bool              `json:"studentMastered"`
+	CorrectionCount          int               `json:"correctionCount"`
+	LatestCorrectionAt       *string           `json:"latestCorrectionAt"`
+	LatestCorrectionAnswer   *string           `json:"latestCorrectionAnswer"`
+	LatestCorrectionNote     *string           `json:"latestCorrectionNote"`
+	LatestCorrectionHasImage bool              `json:"latestCorrectionHasImage"`
+	LatestAiVerdict          *string           `json:"latestAiVerdict"`
+	LatestAiSummary          *string           `json:"latestAiSummary"`
 }
 
 // ClassStudentMistakesResponse matches GET /api/classes/:id/students/:studentId/mistakes.

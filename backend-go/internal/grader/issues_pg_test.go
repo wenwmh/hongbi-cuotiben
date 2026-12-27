@@ -97,7 +97,7 @@ func TestIssue98_And_99_FormalPaperStrictAndRecheckAuditPG(t *testing.T) {
 			},
 			RecheckAskOverride: func(_ context.Context, req agent.RunRequest) (*agent.RunResult, error) {
 				raw := map[string]any{
-					"agreed": true, "verdict": "partial", "score": 4.0, "max_score": 5.0,
+					"reading": "x=-2", "agreed": true, "verdict": "partial", "score": 4.0, "max_score": 5.0,
 					"step_scores": []map[string]any{
 						{"stepId": "s1", "step": "列式", "score": 1.0, "maxScore": 2.0},
 						{"stepId": "s2", "step": "求解", "score": 3.0, "maxScore": 3.0},
@@ -146,6 +146,11 @@ func TestIssue98_And_99_FormalPaperStrictAndRecheckAuditPG(t *testing.T) {
 	}
 	if qrStatus != "needs_review" || rcStatus != "disagreed" || rcReason != "rubric_step_mismatch" {
 		t.Fatalf("expected needs_review/disagreed/rubric_step_mismatch, got %q/%q/%q", qrStatus, rcStatus, rcReason)
+	}
+
+	var primary, reading string
+	if err := env.pool.QueryRow(ctx, `SELECT review_evidence->>'primary', review_evidence->>'reading' FROM question_results WHERE submission_id=$1`, subID).Scan(&primary, &reading); err != nil || primary != "x=2" || reading != "x=-2" {
+		t.Fatalf("dual reading not persisted: %q %q %v", primary, reading, err)
 	}
 
 	// Also verify recheck upstream error persists recheck_status='failed', recheck_reason='upstream_error'

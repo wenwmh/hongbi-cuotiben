@@ -32,6 +32,10 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	q := r.URL.Query()
+	scope, err := s.historyFilter(q)
+	if err != nil {
+		return err
+	}
 	hasFav, favVal, err := parseOptionalStringBool(q.Get("favorite"), q.Has("favorite"))
 	if err != nil {
 		return err
@@ -100,6 +104,10 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 				ordered = append(ordered, v)
 			}
 		}
+		ordered, err = s.studentHistory(r.Context(), actor.ID, scope, ordered)
+		if err != nil {
+			return err
+		}
 		if r.Method != http.MethodHead {
 			s.bridge.WriteJSON(w, http.StatusOK, ordered)
 		}
@@ -107,6 +115,10 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 	}
 
 	views, err := s.queryStudentMistakes(r.Context(), filter)
+	if err != nil {
+		return err
+	}
+	views, err = s.studentHistory(r.Context(), actor.ID, scope, views)
 	if err != nil {
 		return err
 	}

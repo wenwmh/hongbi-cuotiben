@@ -17,6 +17,7 @@ type stepScoreUpdateReq struct {
 }
 
 type resultPatchReq struct {
+	PartStepUpdate    *partStepUpdate            `json:"partStepUpdate"`
 	Score             *float64                   `json:"score"`
 	Verdict           *string                    `json:"verdict"`
 	Comment           *string                    `json:"comment"`
@@ -49,7 +50,14 @@ func validateResultPatchReq(req *resultPatchReq) (hasErrorTag bool, errorTagVal 
 	if req.StepScores != nil && req.StepScoreUpdate != nil {
 		return false, nil, errBadRequest("不可同时提交整组与单步步骤分")
 	}
-	hasMut := req.Score != nil || req.Verdict != nil || req.Comment != nil || req.Status != nil ||
+	if req.PartStepUpdate != nil {
+		u := req.PartStepUpdate
+		if req.ExpectedUpdatedAt == nil || req.PartResults != nil || req.Score != nil || req.StepScores != nil || req.StepScoreUpdate != nil || req.Verdict != nil || req.Status != nil ||
+			u.Score == nil || !isValidScore(*u.Score) || math.Trunc(*u.Score*2) != *u.Score*2 || u.StepID == "" || (u.PartID == "" && u.PartNo == "") {
+			return false, nil, errBadRequest("请选择小问和采分点，按 0.5 分提交并携带当前版本")
+		}
+	}
+	hasMut := req.PartStepUpdate != nil || req.Score != nil || req.Verdict != nil || req.Comment != nil || req.Status != nil ||
 		req.StepScores != nil || req.StepScoreUpdate != nil || req.PartResults != nil || hasErrorTag || req.Pages != nil || req.StudentSteps != nil
 	if !hasMut {
 		return false, nil, errBadRequest("请提供至少一项需要修改的字段")
@@ -140,6 +148,15 @@ type computedPatchGrade struct {
 }
 
 func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasErrorTag bool, errorTagVal *string, stdParts []grader.StandardPartItem) (computedPatchGrade, error) {
+	if req.PartStepUpdate != nil {
+		parts, err := req.PartStepUpdate.apply(parsePartResults(live.PartResults))
+		if err != nil {
+			return computedPatchGrade{}, err
+		}
+		cp := *req
+		cp.PartResults = &parts
+		req = &cp
+	}
 	liveSteps := parseStepScores(live.StepScores)
 	nextSteps := liveSteps
 	if req.StepScores != nil {
@@ -269,6 +286,9 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 	}
 	if req.Verdict != nil && *req.Verdict == "review" && req.Score == nil && !hasStep {
 		nextScore = nil
+	}
+	if req.PartResults != nil && len(nextSteps) > 0 && !hasStep {
+		stepOverridden = true
 	}
 	nextPartsRaw := live.PartResults
 	liveParts := parsePartResults(live.PartResults)

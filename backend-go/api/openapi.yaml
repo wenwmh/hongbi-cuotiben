@@ -1255,6 +1255,31 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/report:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getBatchReport
+      summary: Generate a teacher-only report from settled results without returning grades or opening answers
+      tags: [Grading]
+      x-roles: [admin, teacher]
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchReport'
+        '400': {description: Invalid parameters}
+        '401': {description: Authentication required}
+        '403': {description: Forbidden}
+        '404': {description: Record missing}
+        '409':
+          description: Unsettled submissions or missing grades. Follow reportGate.blockers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchReport'
   /api/batches/{id}:
     parameters:
       - name: id
@@ -2521,6 +2546,13 @@ paths:
       x-roles:
         - admin
         - teacher
+      parameters:
+        - {name: window, in: query, description: Quarter defaults to current China calendar quarter. Other windows require school dates., schema: {enum: [quarter, midterm, final, custom]}}
+        - {name: from, in: query, description: Inclusive assessment day, schema: {type: string, format: date}}
+        - {name: to, in: query, description: Exclusive assessment day, schema: {type: string, format: date}}
+        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket]}}
+        - {name: mastery, in: query, schema: {enum: [all, mastered, unmastered]}}
+        - {name: topic, in: query, schema: {type: string}}
       responses:
         '200':
           description: Success
@@ -6218,6 +6250,12 @@ paths:
         - admin
         - teacher
       parameters:
+        - {name: primaryTopic, in: query, schema: {type: string}}
+        - {name: difficulty, in: query, schema: {enum: [easy, medium, hard]}}
+        - {name: assessmentSource, in: query, schema: {enum: [homework, exit_ticket, exam]}}
+        - {name: classId, in: query, schema: {type: string}}
+        - {name: pendingVector, in: query, schema: {type: boolean}}
+        - {name: hideTested, in: query, schema: {type: boolean}}
         - name: q
           in: query
           required: false
@@ -6406,6 +6444,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/{id}/similar:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      operationId: getSimilarQuestions
+      summary: Find verified replacements matching the primary topic, difficulty, subject and kind
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      parameters:
+        - {name: excludeIds, in: query, description: Comma-separated or repeated basket IDs, schema: {type: string}}
+        - {name: classId, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PoolQuestionListResponse'
+        '400': {description: Invalid parameters}
+        '401': {description: Authentication required}
+        '403': {description: Forbidden}
+        '404': {description: Record missing}
   /api/questions/{id}:
     parameters:
       - name: id
@@ -8223,6 +8284,12 @@ paths:
       x-roles:
         - student
       parameters:
+        - {name: window, in: query, description: Quarter defaults to current China calendar quarter. Other windows require school dates., schema: {enum: [quarter, midterm, final, custom]}}
+        - {name: from, in: query, description: Inclusive assessment day, schema: {type: string, format: date}}
+        - {name: to, in: query, description: Exclusive assessment day, schema: {type: string, format: date}}
+        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket]}}
+        - {name: mastery, in: query, schema: {enum: [all, mastered, unmastered]}}
+        - {name: topic, in: query, schema: {type: string}}
         - name: q
           in: query
           required: false
@@ -8299,6 +8366,12 @@ paths:
       x-roles:
         - student
       parameters:
+        - {name: window, in: query, description: Quarter defaults to current China calendar quarter. Other windows require school dates., schema: {enum: [quarter, midterm, final, custom]}}
+        - {name: from, in: query, description: Inclusive assessment day, schema: {type: string, format: date}}
+        - {name: to, in: query, description: Exclusive assessment day, schema: {type: string, format: date}}
+        - {name: source, in: query, schema: {enum: [all, homework, exit_ticket]}}
+        - {name: mastery, in: query, schema: {enum: [all, mastered, unmastered]}}
+        - {name: topic, in: query, schema: {type: string}}
         - name: format
           in: query
           required: false
@@ -10244,6 +10317,12 @@ components:
       type: object
       required: [format]
       properties:
+        window: {enum: [quarter, midterm, final, custom]}
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        source: {enum: [all, homework, exit_ticket]}
+        mastery: {enum: [all, mastered, unmastered]}
+        topic: {type: string}
         format:
           type: string
         title:
@@ -10330,6 +10409,15 @@ components:
       type: object
       required: [id, ownerId, poolStatus, kind, defaultMaxScore, stemLatex, updatedAt]
       properties:
+        primaryTopic: {type: string}
+        secondaryTopics: {type: array, items: {type: string}}
+        tags: {type: array, items: {type: string}, description: Alias of ordered knowledgePoints}
+        difficulty: {enum: [easy, medium, hard, null]}
+        assessmentSource: {enum: [homework, exit_ticket, exam, null]}
+        pendingVector: {type: boolean}
+        classErrorRate: {type: [number, 'null']}
+        classApplicableCount: {type: integer}
+        assemblyCount: {type: integer}
         id:
           type: string
         ownerId:
@@ -10410,6 +10498,12 @@ components:
       type: object
       required: [stemLatex]
       properties:
+        primaryTopic: {type: string}
+        secondaryTopics: {type: array, items: {type: string}}
+        tags: {type: array, items: {type: string}, description: Alias of ordered knowledgePoints}
+        difficulty: {enum: [easy, medium, hard]}
+        assessmentSource: {enum: [homework, exit_ticket, exam]}
+        vectorReviewed: {type: boolean}
         subject:
           type: string
         kind:
@@ -10437,6 +10531,12 @@ components:
     PoolQuestionPatchRequest:
       type: object
       properties:
+        primaryTopic: {type: string}
+        secondaryTopics: {type: array, items: {type: string}}
+        tags: {type: array, items: {type: string}, description: Alias of ordered knowledgePoints}
+        difficulty: {enum: [easy, medium, hard]}
+        assessmentSource: {enum: [homework, exit_ticket, exam]}
+        vectorReviewed: {type: boolean}
         editMode:
           type: string
         rebindPaperItemId:
@@ -11126,6 +11226,8 @@ components:
       type: object
       required: [id, ownerId, title, published, showAnswers, createdAt]
       properties:
+        assessmentDate: {type: string, format: date}
+        assessmentSource: {enum: [homework, exit_ticket, exam]}
         id:
           type: string
         ownerId:
@@ -11152,6 +11254,9 @@ components:
       type: object
       required: [id, title, submissions]
       properties:
+        reportGate: {$ref: '#/components/schemas/ReportGate'}
+        assessmentDate: {type: string, format: date}
+        assessmentSource: {enum: [homework, exit_ticket, exam]}
         id:
           type: string
         ownerId:
@@ -11218,6 +11323,8 @@ components:
       type: object
       required: [title]
       properties:
+        assessmentDate: {type: string, format: date}
+        assessmentSource: {enum: [homework, exit_ticket, exam]}
         title:
           type: string
         classId:
@@ -11237,6 +11344,8 @@ components:
     PatchBatchRequest:
       type: object
       properties:
+        assessmentDate: {type: string, format: date}
+        assessmentSource: {enum: [homework, exit_ticket, exam]}
         title:
           type: string
         providerId:
@@ -11296,6 +11405,9 @@ components:
       type: object
       required: [questionNo, totalCount]
       properties:
+        affectedStudents: {type: integer}
+        applicableCount: {type: integer}
+        fullScoreRate: {type: [number, 'null']}
         questionNo:
           type: string
         stemLatex:
@@ -11405,6 +11517,15 @@ components:
       type: object
       required: [id, submissionId, orderIndex, questionNo, verdict, maxScore, status]
       properties:
+        reviewState: {enum: [pending, resolved, deferred, retake_requested]}
+        reviewReasonCode: {enum: [reading_diff, step_score, composite_part, stroke_annotation, missing_page]}
+        reviewPrompt: {type: string}
+        primaryReading: {type: string}
+        recheckReading: {type: string}
+        reviewCandidates:
+          type: array
+          maxItems: 4
+          items: {$ref: '#/components/schemas/ReviewCandidate'}
         id:
           type: string
         submissionId:
@@ -11509,6 +11630,16 @@ components:
     PatchQuestionResultRequest:
       type: object
       properties:
+        expectedUpdatedAt: {type: string, format: date-time}
+        partStepUpdate:
+          type: object
+          description: Requires expectedUpdatedAt and partId or partNo. Parent score is recomputed.
+          required: [stepId, score]
+          properties:
+            partId: {type: string}
+            partNo: {type: string}
+            stepId: {type: string}
+            score: {type: number, minimum: 0, multipleOf: 0.5}
         score:
           type: number
         verdict:
@@ -11539,10 +11670,20 @@ components:
           type: string
     ResolveRecheckRequest:
       type: object
-      required: [decision]
+      oneOf:
+        - required: [choice]
+        - required: [candidateKey, expectedUpdatedAt]
+        - required: [action, expectedUpdatedAt]
       properties:
-        decision:
-          type: string
+        choice: {enum: [primary, recheck, keep_primary, adopt_recheck, custom]}
+        action: {enum: [defer, request-retake, resume]}
+        candidateKey: {enum: [primary, alternate, alternate_2, alternate_3]}
+        expectedUpdatedAt: {type: string, format: date-time}
+        score: {type: number}
+        verdict: {type: string}
+        comment: {type: string}
+        errorTag: {type: [string, 'null']}
+        partResults: {type: array, items: {type: object}}
     RegradeResultRequest:
       type: object
       properties:
@@ -11604,14 +11745,83 @@ components:
           type: integer
     ClassStudentMistakesResponse:
       type: object
-      required: [student, items]
+      required: [studentId, classId, items, summary]
       properties:
-        student:
-          $ref: '#/components/schemas/ClassStudentView'
+        studentId: {type: string}
+        classId: {type: string}
+        summary: {type: object}
         items:
           type: array
           items:
-            $ref: '#/components/schemas/MistakeView'
+            type: object
+            properties:
+              questionResultId: {type: string}
+              attemptCount: {type: integer}
+              attempts: {type: array, items: {$ref: '#/components/schemas/MistakeAttempt'}}
+    MistakeAttempt:
+      type: object
+      properties:
+        questionResultId: {type: string}
+        questionId: {type: [string, 'null']}
+        questionVersion: {type: string}
+        questionNo: {type: string}
+        batchId: {type: string}
+        batchTitle: {type: string}
+        classId: {type: [string, 'null']}
+        assignmentId: {type: [string, 'null']}
+        submissionId: {type: string}
+        assessmentDate: {type: [string, 'null'], format: date}
+        source: {enum: [homework, exit_ticket, exam, null]}
+        topics: {type: array, items: {type: string}}
+        studentAnswerLatex: {type: string}
+        verdict: {type: string}
+        score: {type: number}
+        maxScore: {type: number}
+        teacherOverridden: {type: boolean}
+        recheckStatus: {type: [string, 'null']}
+        decisions: {type: array, items: {type: object}}
+    ReviewCandidate:
+      type: object
+      required: [key, label, reading, outcome, earnedScore, rationale]
+      properties:
+        key: {enum: [primary, alternate, alternate_2, alternate_3]}
+        label: {type: string}
+        reading: {type: string}
+        outcome: {type: string}
+        earnedScore: {type: number}
+        rationale: {type: string}
+    ReportGate:
+      type: object
+      required: [canGenerate, blockers]
+      properties:
+        canGenerate: {type: boolean}
+        blockers:
+          type: array
+          items:
+            type: object
+            properties:
+              submissionId: {type: string}
+              studentId: {type: [string, 'null']}
+              label: {type: string}
+              resultId: {type: string}
+              questionNo: {type: string}
+              reviewState: {type: string}
+    ReportStat:
+      type: object
+      properties:
+        questionNo: {type: string}
+        topic: {type: string}
+        applicableCount: {type: integer}
+        affectedStudents: {type: integer}
+        errorCount: {type: integer}
+        errorRate: {type: number}
+        fullScoreRate: {type: number}
+    BatchReport:
+      type: object
+      properties:
+        reportGate: {$ref: '#/components/schemas/ReportGate'}
+        questions: {type: array, items: {$ref: '#/components/schemas/ReportStat'}}
+        topics: {type: array, items: {$ref: '#/components/schemas/ReportStat'}}
     AssignmentCounts:
       type: object
       required: [studentCount, submittedCount, gradingCount, gradedCount, needsReviewCount, returnedCount]
@@ -11784,6 +11994,8 @@ components:
       type: object
       required: [classId, title]
       properties:
+        assessmentDate: {type: string, format: date}
+        assessmentSource: {enum: [homework, exit_ticket, exam]}
         includePaperQuestions: {type: boolean, default: false}
         classId:
           type: string
@@ -12084,6 +12296,7 @@ components:
       type: object
       required: [id, title, stemLatex, mastered, favorite, attemptCount]
       properties:
+        attempts: {type: array, items: {$ref: '#/components/schemas/MistakeAttempt'}}
         id:
           type: string
         questionResultId:

@@ -124,6 +124,7 @@ func (s *Service) handleListBatches(w http.ResponseWriter, r *http.Request) erro
 }
 
 type batchPatchReq struct {
+	assessmentMeta
 	Title            strictOptionalString `json:"title"`
 	ProviderID       json.RawMessage      `json:"providerId"`
 	PromptTemplateID json.RawMessage      `json:"promptTemplateId"`
@@ -154,7 +155,7 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	if !req.Title.Set && !hasProv && !hasPrompt && !req.HighRes.Set && !req.SolveBeforeGrade.Set && !req.RecheckMode.Set && !req.Instructions.Set {
+	if req.AssessmentDate == nil && req.AssessmentSource == nil && !req.Title.Set && !hasProv && !hasPrompt && !req.HighRes.Set && !req.SolveBeforeGrade.Set && !req.RecheckMode.Set && !req.Instructions.Set {
 		return errBadRequest("请提供至少一项需要修改的字段")
 	}
 	if req.Title.Set {
@@ -246,6 +247,9 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 		if err != nil {
 			return sqlcgen.Batch{}, err
 		}
+		if err := req.assessmentMeta.save(r.Context(), tx, b.ID); err != nil {
+			return sqlcgen.Batch{}, err
+		}
 		if err := tx.Commit(r.Context()); err != nil {
 			return sqlcgen.Batch{}, err
 		}
@@ -254,8 +258,7 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, s.maskAutoDraftBatch(r.Context(), updated))
-	return nil
+	return s.writeAssessment(w, r, http.StatusOK, updated)
 }
 
 func (s *Service) handleGetBatch(w http.ResponseWriter, r *http.Request) error {
@@ -296,8 +299,19 @@ func (s *Service) handleGetBatch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	report, err := s.buildReport(r.Context(), b)
+	if err != nil {
+		return err
+	}
+	var meta assessmentMeta
+	if err := s.loadAssessment(r.Context(), b.ID, &meta); err != nil {
+		return err
+	}
+	batchView := toBatchView(b, hideAutoDraft)
+	batchView.assessmentMeta = meta
 	s.bridge.WriteJSON(w, http.StatusOK, BatchDetailView{
-		BatchView:      toBatchView(b, hideAutoDraft),
+		ReportGate:     report.Gate,
+		BatchView:      batchView,
 		Paper:          paperSummary,
 		Submissions:    subViews,
 		DuplicatePages: buildBatchDuplicatePages(hashRows),
@@ -364,8 +378,7 @@ func (s *Service) handlePublishBatch(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, s.maskAutoDraftBatch(r.Context(), updated))
-	return nil
+	return s.writeAssessment(w, r, http.StatusOK, updated)
 }
 
 func ifaceStrPtr(v any) *string {
