@@ -1,10 +1,25 @@
 import { z } from 'zod';
 import { normalizeQuestionNo } from './questionNo.js';
 import { documentPage, spatialRegion } from './spatial.js';
-export { z, normalizeQuestionNo };
+import {
+  count, empty, id, latex, noNul, optionalId, page, questionNo, safeLatex, safeText, safeTrimmed, score, title,
+} from './fields.js';
+import {
+  errorTag, partResult, resultStatus, reviewCandidate, reviewReasonCode, reviewState,
+  stepScoreItem, stepScoresList, studentStepsList, verdict,
+} from './review.js';
+import {
+  assessmentFields, assessmentSource, classificationFields, classificationInput, difficulty, mistakeAttempt, reportGate,
+} from './assessment.js';
+
+export { z, normalizeQuestionNo, id, page, questionNo };
+export * from './review.js';
+export {
+  assessmentSource, batchReport, difficulty, mistakeAttempt, mistakeHistoryQuery, reportGate,
+  type BatchReport, type MistakeAttempt, type MistakeHistoryQuery, type ReportGate,
+} from './assessment.js';
 export * from './mistakeCluster.js';
 export * from './spatial.js';
-export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 export function allocateUniqueIds(
   rawIds: readonly (string | undefined)[],
   fallbackPrefix = 'r-',
@@ -42,7 +57,6 @@ export function allocateUniqueIds(
   }
   return result as string[];
 }
-export const page = z.number().int().min(1).max(200);
 const coord = z.number().min(0).max(1000);
 export const bbox = z.tuple([coord, coord, coord, coord]).refine(([x, y, r, b]) => x < r && y < b);
 export const figureBbox = z
@@ -126,18 +140,6 @@ export const recropAnswerSliceInput = z.strictObject({
 });
 export type RecropAnswerSliceInput = z.input<typeof recropAnswerSliceInput>;
 const date = z.iso.datetime();
-const count = z.number().int().nonnegative();
-const score = z.number().nonnegative().max(100000);
-const noNul = (s: string) => !s.includes('\u0000');
-const safeText = (max: number) => z.string().max(max).refine(noNul, '不允许包含 NUL 字符');
-const safeTrimmed = (min: number, max: number) =>
-  z.string().trim().min(min).max(max).refine(noNul, '不允许包含 NUL 字符');
-const title = safeTrimmed(1, 200);
-const safeLatex = safeText(100000);
-const latex = safeLatex;
-const empty = latex.default('');
-const optionalId = id.nullable().default(null);
-export const questionNo = safeTrimmed(1, 64);
 export const role = z.enum(['admin', 'teacher', 'student']);
 export const brandConfig = z.object({
   name: safeTrimmed(1, 64),
@@ -428,9 +430,6 @@ export type PaperSourceKind = z.output<typeof paperSourceKind>;
 export const mistakeFigureMode = z.enum(['auto', 'image', 'svg']);
 export type MistakeFigureMode = z.output<typeof mistakeFigureMode>;
 export const submissionStatus = z.enum(['queued', 'grading', 'done', 'failed']);
-export const resultStatus = z.enum(['ok', 'needs_review', 'regrading']);
-export const verdict = z.enum(['correct', 'partial', 'wrong', 'blank', 'review']);
-export const errorTag = z.enum(['calculation', 'concept', 'reading', 'case_miss', 'strategy', 'blank', 'other']);
 export const rubricItem = z.strictObject({
   id,
   step: safeTrimmed(1, 400),
@@ -448,35 +447,6 @@ export const rubricList = z
     }
     return true;
   }, '采分点 ID 不可重复');
-export const stepScoreItem = z
-  .strictObject({
-    stepId: id.optional(),
-    step: safeTrimmed(1, 400),
-    score,
-    maxScore: score,
-    note: safeText(1000).default(''),
-  })
-  .refine((v) => v.score <= v.maxScore, '步骤得分不得大于步骤满分');
-export const stepScoresList = z
-  .array(stepScoreItem)
-  .max(30)
-  .refine((items) => {
-    const seen = new Set<string>();
-    for (const item of items) {
-      if (!item.stepId) continue;
-      if (seen.has(item.stepId)) return false;
-      seen.add(item.stepId);
-    }
-    return true;
-  }, '步骤分 stepId 不可重复');
-export const STUDENT_STEPS_MAX_TOTAL_CHARS = 24_000;
-export const studentStepsList = z
-  .array(safeText(4000))
-  .max(60)
-  .refine(
-    (steps) => steps.reduce((sum, s) => sum + s.length, 0) <= STUDENT_STEPS_MAX_TOTAL_CHARS,
-    '学生步骤总字数不得超过 24000 字',
-  );
 export const paper = z.object({
   id,
   ownerId: id,
@@ -579,18 +549,6 @@ export const answerRegion = z.strictObject({
   source: answerRegionSource.optional(),
   warning: safeText(400).optional(),
 });
-export const partResult = z.strictObject({
-  partId: id.optional(),
-  partNo: questionNo,
-  verdict,
-  score: score.nullable(),
-  maxScore: score,
-  studentAnswerLatex: empty,
-  studentSteps: studentStepsList.default([]),
-  stepScores: stepScoresList.default([]),
-  errorTag: errorTag.nullable().default(null),
-  comment: empty,
-});
 export const embedding = z
   .array(z.number().refine((n) => Number.isFinite(Math.fround(n))))
   .length(1536)
@@ -646,23 +604,6 @@ export const questionInput = questionFields.extend({
   knowledgePoints: questionFields.shape.knowledgePoints.default([]),
   rubric: rubricList.default([]),
 });
-export const difficulty = z.enum(['easy', 'medium', 'hard']);
-export const assessmentSource = z.enum(['homework', 'exit_ticket', 'exam']);
-const assessmentFields = {
-  assessmentDate: z.iso.date().optional(),
-  assessmentSource: assessmentSource.optional(),
-};
-const classificationFields = {
-  primaryTopic: safeText(200).optional(),
-  secondaryTopics: z.array(title).max(99).optional(),
-  tags: z.array(title).max(100).optional(),
-};
-const classificationInput = {
-  ...classificationFields,
-  difficulty: difficulty.optional(),
-  assessmentSource: assessmentSource.optional(),
-  vectorReviewed: z.boolean().optional(),
-};
 export const poolQuestion = z.object({
   ...classificationFields,
   difficulty: difficulty.nullable().optional(),
@@ -1080,37 +1021,7 @@ export const questionRecheck = z.strictObject({
   checkedAt: date,
   resolvedAt: date.nullable().default(null),
 });
-export const reviewState = z.enum(['pending', 'resolved', 'deferred', 'retake_requested']);
-export const reviewReasonCode = z.enum(['reading_diff', 'step_score', 'composite_part', 'stroke_annotation', 'missing_page']);
-export const reviewCandidate = z.object({
-  key: z.enum(['primary', 'alternate', 'alternate_2', 'alternate_3']),
-  label: title,
-  reading: latex,
-  outcome: verdict.exclude(['review']),
-  earnedScore: score,
-  rationale: safeText(500),
-});
-const reviewVersion = z.string().min(1).max(64);
-export const resolveRecheckInput = z.union([
-  z.strictObject({
-    choice: z.enum(['primary', 'recheck', 'keep_primary', 'adopt_recheck']),
-    expectedUpdatedAt: reviewVersion.optional(),
-  }),
-  z.strictObject({
-    choice: z.literal('custom'),
-    score,
-    verdict: verdict.exclude(['review']).optional(),
-    comment: latex.optional(),
-    errorTag: errorTag.nullable().optional(),
-    partResults: z.array(partResult).max(20).optional(),
-    expectedUpdatedAt: reviewVersion.optional(),
-  }),
-  z.strictObject({ candidateKey: reviewCandidate.shape.key, expectedUpdatedAt: reviewVersion }),
-  z.strictObject({ action: z.enum(['defer', 'request-retake', 'resume']), expectedUpdatedAt: reviewVersion }),
-]);
-export type ReviewCandidate = z.output<typeof reviewCandidate>;
 export type QuestionRecheck = z.output<typeof questionRecheck>;
-export type ResolveRecheckInput = z.input<typeof resolveRecheckInput>;
 export const questionResult = z.object({
   reviewState: reviewState.optional(),
   reviewReasonCode: reviewReasonCode.optional(),
@@ -1149,39 +1060,6 @@ export const questionResult = z.object({
   recheck: questionRecheck.nullable().default(null),
   updatedAt: date,
 });
-export const stepScoreUpdate = z
-  .strictObject({
-    stepId: id.optional(),
-    step: safeTrimmed(1, 400).optional(),
-    score,
-  })
-  .refine((v) => Boolean(v.stepId || v.step), '必须提供 stepId 或步骤名称');
-export const resultPatch = z
-  .strictObject({
-    score: score.optional(),
-    verdict: verdict.optional(),
-    comment: latex.optional(),
-    status: resultStatus.exclude(['regrading']).optional(),
-    stepScores: stepScoresList.optional(),
-    stepScoreUpdate: stepScoreUpdate.optional(),
-    partResults: z.array(partResult).max(20).optional(),
-    partStepUpdate: z.strictObject({
-      partId: id.optional(),
-      partNo: questionNo.optional(),
-      stepId: id,
-      score: score.multipleOf(0.5),
-    }).refine((v) => Boolean(v.partId || v.partNo)).optional(),
-    expectedUpdatedAt: z.string().min(1).max(64).optional(),
-    errorTag: errorTag.nullable().optional(),
-    pages: z.array(page).max(40).optional(),
-    studentSteps: studentStepsList.optional(),
-  })
-  .refine((v) => !v.partStepUpdate || (v.expectedUpdatedAt && v.score === undefined && !v.verdict && !v.status &&
-    !v.partResults && !v.stepScores && !v.stepScoreUpdate), '单独提交小问采分点和版本')
-  .refine((v) => !(v.stepScores !== undefined && v.stepScoreUpdate !== undefined), '不可同时提交整组与单步步骤分')
-  .refine((v) => Object.keys(v).some((k) => k !== 'expectedUpdatedAt'), '请提供至少一项需要修改的字段');
-export type ResultPatch = z.input<typeof resultPatch>;
-export type StepScoreUpdate = z.output<typeof stepScoreUpdate>;
 export const createQuestionResult = z.strictObject({
   questionNo,
   page: page.default(1),
@@ -1805,25 +1683,6 @@ export const studentMistakeSource = z.object({
   page: z.number().int().min(1).nullable(),
   showAnswers: z.boolean(),
 });
-export const mistakeHistoryQuery = z.strictObject({
-  window: z.enum(['quarter', 'midterm', 'final', 'custom']).optional(),
-  from: z.iso.date().optional(),
-  to: z.iso.date().optional(),
-  source: z.enum(['all', 'homework', 'exit_ticket']).optional(),
-  topic: title.optional(),
-  mastery: z.enum(['all', 'mastered', 'unmastered']).optional(),
-}).refine((v) => v.from || v.to ? Boolean(v.from && v.to && v.from < v.to) :
-  !v.window || v.window === 'quarter', '请填写有效的校历起止日');
-export const mistakeAttempt = z.object({
-  questionResultId: id, questionId: id.nullable(), questionVersion: z.string(), questionNo,
-  batchId: id, batchTitle: z.string(), classId: id.nullable(), assignmentId: id.nullable(), submissionId: id,
-  assessmentDate: z.iso.date().nullable(), source: assessmentSource.nullable(), topics: z.array(z.string()),
-  studentAnswerLatex: latex, verdict, score, maxScore: score, teacherOverridden: z.boolean(),
-  recheckStatus: z.string().nullable(),
-  decisions: z.array(z.object({ at: z.string(), action: z.string(), verdict, score: score.nullable() })),
-});
-export type MistakeHistoryQuery = z.input<typeof mistakeHistoryQuery>;
-export type MistakeAttempt = z.output<typeof mistakeAttempt>;
 export const studentMistakeView = z.object({
   attempts: z.array(mistakeAttempt).optional(),
   id,
@@ -2078,24 +1937,6 @@ export type ClassRoom = z.output<typeof classRoom>;
 export type Topic = z.output<typeof topic>;
 export type BatchSummary = z.output<typeof batchSummary>;
 export const paperDetail = paper.extend({ questions: z.array(paperQuestion) });
-export const reportGate = z.object({
-  canGenerate: z.boolean(),
-  blockers: z.array(z.object({
-    submissionId: z.string(), studentId: id.nullable(), label: z.string(),
-    resultId: z.string(), questionNo: z.string(), reviewState: z.string(),
-  })),
-});
-const reportStat = z.object({
-  applicableCount: count, affectedStudents: count, errorCount: count,
-  errorRate: z.number().min(0).max(1), fullScoreRate: z.number().min(0).max(1),
-});
-export const batchReport = z.object({
-  reportGate,
-  questions: z.array(reportStat.extend({ questionNo })),
-  topics: z.array(reportStat.extend({ topic: z.string() })),
-});
-export type BatchReport = z.output<typeof batchReport>;
-export type ReportGate = z.output<typeof reportGate>;
 export const batchDetail = batch.extend({
   reportGate: reportGate.optional(),
   paper: paper
