@@ -26,8 +26,9 @@ func wrapRecheckValidationErr(format string, args ...any) error {
 
 // RecheckAuditRecord captures the persisted outcome & sanitized reason of smart recheck (#99).
 type RecheckAuditRecord struct {
-	Status string `json:"status"`
-	Reason string `json:"reason"`
+	Evidence *ReviewEvidence
+	Status   string `json:"status"`
+	Reason   string `json:"reason"`
 }
 
 // CompareRecheckStepScores compares primary vs recheck rubric step scores per stepId (falling back
@@ -115,52 +116,9 @@ func validateRecheckPartResults(rawParts []rawAIPartResult, parentVerdict string
 	if parentScore == nil || parentVerdict == "review" {
 		return nil, errors.New("复核总分为 null（待人工判分）时 part_results 必须留空数组 []")
 	}
-	converted := convertRawPartResults(rawParts)
-	stdByID := make(map[string]StandardPartItem)
-	stdByNorm := make(map[string]StandardPartItem)
-	if std != nil {
-		for _, sp := range std.Parts {
-			if sp.ID != "" {
-				stdByID[sp.ID] = sp
-			}
-			stdByNorm[NormalizeQuestionNo(sp.PartNo)] = sp
-		}
-	}
-	seen := make(map[string]bool, len(converted))
-	normed := make([]GradedPartResult, 0, len(converted))
-	for i, pr := range converted {
-		if strings.TrimSpace(pr.PartNo) == "" {
-			return nil, fmt.Errorf("复核第 %d 个小问缺少 partNo", i+1)
-		}
-		nk := NormalizeQuestionNo(pr.PartNo)
-		if seen[nk] {
-			return nil, fmt.Errorf("复核小问 %s 重复", pr.PartNo)
-		}
-		seen[nk] = true
-		if std != nil && len(std.Parts) > 0 {
-			var sp StandardPartItem
-			var ok bool
-			if pr.PartID != "" {
-				sp, ok = stdByID[pr.PartID]
-			}
-			if !ok {
-				sp, ok = stdByNorm[nk]
-			}
-			if !ok {
-				return nil, fmt.Errorf("复核包含未定义的标准小问 %s", pr.PartNo)
-			}
-			if !SameScore(pr.MaxScore, sp.MaxScore) {
-				return nil, fmt.Errorf("复核小问 %s 满分(%g)必须等于标准分值(%g)", sp.PartNo, pr.MaxScore, sp.MaxScore)
-			}
-			if sp.ID != "" {
-				pr.PartID = sp.ID
-			}
-			pr.PartNo = sp.PartNo
-		}
-		normed = append(normed, pr)
-	}
-	if std != nil && len(std.Parts) > 0 && len(normed) != len(std.Parts) {
-		return nil, fmt.Errorf("复核小问数量(%d)必须完整覆盖全部 %d 个标准小问", len(normed), len(std.Parts))
+	normed, err := validateRawParts(rawParts, std)
+	if err != nil {
+		return nil, err
 	}
 	if violations := ValidateCompositePartResultsInvariant(parentVerdict, parentScore, expectedMax, normed); len(violations) > 0 {
 		return nil, errors.New(violations[0].Message)
@@ -182,8 +140,8 @@ func persistRecheckAuditTx(ctx context.Context, tx pgx.Tx, resultID string, audi
 		partsParam = mustMarshalNoEscape(partResults)
 	}
 	_, err := tx.Exec(ctx,
-		`UPDATE question_results SET recheck_status = $2, recheck_reason = $3, recheck_part_results = $4 WHERE id = $1`,
-		resultID, audit.Status, reasonPtr, partsParam,
+		`UPDATE question_results SET recheck_status = $2, recheck_reason = $3, recheck_part_results = $4,review_hold=NULL,review_evidence=$5 WHERE id = $1`,
+		resultID, audit.Status, reasonPtr, partsParam, audit.Evidence,
 	)
 	return err
 }

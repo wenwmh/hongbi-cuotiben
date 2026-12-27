@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
 const printableHTMLCSP = "sandbox allow-modals; default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -62,6 +63,7 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 	} else {
 		q := r.URL.Query()
 		req.Title = q.Get("title")
+		req.Filter = history.FromQuery(q)
 		req.Format = q.Get("format")
 		if v := q.Get("includeAnswers"); v != "" {
 			b, bErr := parseStrictBool(v)
@@ -113,6 +115,10 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	req.pool = h.pool
+	if err := req.Filter.Validate(h.nowFn()); err != nil {
+		return errBadRequest(err.Error())
+	}
 	if len(req.MistakeIDs) > maxWorksheetIDs {
 		return errBadRequest(fmt.Sprintf("单次最多导出 %d 道题目", maxWorksheetIDs))
 	}

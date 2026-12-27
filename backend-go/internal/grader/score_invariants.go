@@ -113,6 +113,9 @@ func ValidateCompositePartResultsInvariant(parentVerdict string, parentScore *fl
 	if len(parts) == 0 {
 		return violations
 	}
+	if _, err := NormalizeParts(parts, nil); err != nil {
+		violations = append(violations, ScoreInvariantViolation{Code: "part_detail_invalid", Message: err.Error()})
+	}
 	allScored := true
 	anyReview := false
 	var partSumCents int64
@@ -145,7 +148,7 @@ func ValidateCompositePartResultsInvariant(parentVerdict string, parentScore *fl
 	}
 	if allScored && parentScore != nil {
 		sumVal := float64(partSumCents) / 100.0
-		if math.Abs(sumVal-*parentScore) > 0.01 {
+		if ToScoreCents(*parentScore) != partSumCents {
 			violations = append(violations, ScoreInvariantViolation{
 				Code:    "part_score_sum_mismatch",
 				Message: fmt.Sprintf("母题总分(%g)与各小问得分之和(%g)不一致", *parentScore, RoundScore2(sumVal)),
@@ -164,6 +167,9 @@ func EnforceGradedQuestionInvariants(row GradedQuestion) GradedQuestion {
 	// Check each composite child part first while preserving raw values in comment for audit.
 	anyChildReview := false
 	if len(next.PartResults) > 0 {
+		if _, err := NormalizeParts(next.PartResults, nil); err != nil {
+			reasons = append(reasons, err.Error())
+		}
 		updatedParts := make([]GradedPartResult, len(next.PartResults))
 		copy(updatedParts, next.PartResults)
 		for i := range updatedParts {
@@ -200,7 +206,7 @@ func EnforceGradedQuestionInvariants(row GradedQuestion) GradedQuestion {
 			sumCents += ToScoreCents(*pr.Score)
 		}
 		sumVal := float64(sumCents) / 100.0
-		if math.Abs(sumVal-*next.Score) > 0.01 {
+		if ToScoreCents(*next.Score) != sumCents {
 			reasons = append(reasons, fmt.Sprintf("复合题母题总分(%g)与各小问得分之和(%g)不一致（原始判定 %s），已强转人工待核",
 				*next.Score, RoundScore2(sumVal), next.Verdict))
 		}

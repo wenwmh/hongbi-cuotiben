@@ -195,6 +195,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 				liveSig := standardSignature(livePID, activeStdByNorm[key])
 				if rcEntry.StdSig == liveSig && SameScore(rcEntry.Recheck.MaxScore, row.MaxScore) {
 					validRecheck = rcEntry.Recheck
+					auditRec.Evidence = &validRecheck.Evidence
 				} else {
 					auditRec = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "standard_changed"}
 				}

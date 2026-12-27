@@ -367,7 +367,7 @@ func (s *Service) handleUnifiedSearch(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	if err := s.attachLiveUsageCounts(r.Context(), resp.Items); err != nil {
+	if err := s.attachLiveUsageCounts(r.Context(), resp.Items, ""); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, resp)

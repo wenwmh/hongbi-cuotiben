@@ -47,6 +47,7 @@ type Deps struct {
 
 // Handler serves all unified paper, worksheet, batch-mistake, and student-mistake export routes.
 type Handler struct {
+	pool           *pgxpool.Pool
 	queries        *sqlcgen.Queries
 	store          AssetStore
 	transcoder     Transcoder
@@ -80,7 +81,7 @@ func MountRoutes(r chi.Router, deps Deps) *Handler {
 	if maxBundle <= 0 {
 		maxBundle = MaxBundleBytes
 	}
-	h := &Handler{
+	h := &Handler{pool: deps.Pool,
 		queries:    sqlcgen.New(deps.Pool),
 		store:      deps.Store,
 		transcoder: transcoder,

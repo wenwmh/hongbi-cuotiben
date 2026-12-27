@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
 
@@ -32,6 +33,10 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	q := r.URL.Query()
+	scope, err := s.historyFilter(q)
+	if err != nil {
+		return err
+	}
 	hasFav, favVal, err := parseOptionalStringBool(q.Get("favorite"), q.Has("favorite"))
 	if err != nil {
 		return err
@@ -100,6 +105,10 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 				ordered = append(ordered, v)
 			}
 		}
+		ordered, err = s.studentHistory(r.Context(), filter, scope, ordered)
+		if err != nil {
+			return err
+		}
 		if r.Method != http.MethodHead {
 			s.bridge.WriteJSON(w, http.StatusOK, ordered)
 		}
@@ -107,6 +116,10 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 	}
 
 	views, err := s.queryStudentMistakes(r.Context(), filter)
+	if err != nil {
+		return err
+	}
+	views, err = s.studentHistory(r.Context(), filter, scope, views)
 	if err != nil {
 		return err
 	}
@@ -135,14 +148,21 @@ func (s *Service) handleStudentGetMistake(w http.ResponseWriter, r *http.Request
 	if m.OwnerID != actor.ID {
 		return errForbidden("没有权限")
 	}
-	views, err := s.queryStudentMistakes(r.Context(), studentMistakeQueryFilter{
-		StudentID: actor.ID, MistakeID: mid,
-	})
+	return s.writeStudentMistake(w, r, actor.ID, mid, http.StatusOK)
+}
+
+func (s *Service) writeStudentMistake(w http.ResponseWriter, r *http.Request, student, mid string, status int) error {
+	filter := studentMistakeQueryFilter{StudentID: student, MistakeID: mid}
+	views, err := s.queryStudentMistakes(r.Context(), filter)
+	if err != nil {
+		return err
+	}
+	views, err = s.studentHistory(r.Context(), filter, history.Filter{}, views)
 	if err != nil || len(views) == 0 {
 		return firstErr(err, errNotFound("记录不存在"))
 	}
 	if r.Method != http.MethodHead {
-		s.bridge.WriteJSON(w, http.StatusOK, views[0])
+		s.bridge.WriteJSON(w, status, views[0])
 	}
 	return nil
 }
@@ -217,14 +237,7 @@ func (s *Service) handleStudentPatchMistake(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	views, err := s.queryStudentMistakes(r.Context(), studentMistakeQueryFilter{
-		StudentID: actor.ID, MistakeID: updID,
-	})
-	if err != nil || len(views) == 0 {
-		return firstErr(err, errNotFound("记录不存在"))
-	}
-	s.bridge.WriteJSON(w, http.StatusOK, views[0])
-	return nil
+	return s.writeStudentMistake(w, r, actor.ID, updID, http.StatusOK)
 }
 
 func firstErr(errs ...error) error {

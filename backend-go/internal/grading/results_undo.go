@@ -47,11 +47,12 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 	}
 
 	snap, ok := s.undo.Get(tok)
-	if !ok || snap.OwnerID != actor.ID || snap.ResultID != origQR.ID {
-		return errConflict("该次改判已过期或不可撤销")
+	if ok && (snap.OwnerID != actor.ID || snap.ResultID != origQR.ID) {
+		return errConflict("该次改判不可撤销")
 	}
 
 	type undoOut struct {
+		replay       bool
 		row          sqlcgen.QuestionResult
 		oldExp       *string
 		oldExpDet    *string
@@ -83,7 +84,14 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 		if sub.Status != "done" || live.Status == "regrading" {
 			return undoOut{}, errConflict("本题正在处理中，暂不可撤销")
 		}
-		if resultVersionDigest(live) != snap.ExpectedResultDigest {
+		if !ok || resultVersionDigest(live) != snap.ExpectedResultDigest {
+			var replay bool
+			if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM result_review_events WHERE result_id=$1 AND version=$2 AND actor_id=$3 AND undo_token=$4)`, live.ID, live.UpdatedAt, actor.ID, tok).Scan(&replay); err != nil {
+				return undoOut{}, err
+			}
+			if replay {
+				return undoOut{row: live, replay: true}, nil
+			}
 			return undoOut{}, errConflict("该题之后已有新修改，不能撤销较早的操作")
 		}
 		userIDs := []string{liveBatch.OwnerID}
@@ -172,62 +180,71 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 		}
 
 		var retiredFigs, retiredCorrs []string
-		if snap.PreviousMistake != nil {
-			restoredM, err := restoreMistakeSourceTx(r.Context(), qtx, *snap.PreviousMistake, restoredRow)
-			if err != nil {
-				return undoOut{}, err
-			}
-			if curM != nil && curM.ID != snap.PreviousMistake.ID {
+		if !snap.StateOnly {
+			if snap.PreviousMistake != nil {
+				restoredM, err := restoreMistakeSourceTx(r.Context(), qtx, *snap.PreviousMistake, restoredRow)
+				if err != nil {
+					return undoOut{}, err
+				}
+				if curM != nil && curM.ID != snap.PreviousMistake.ID {
+					if curM.FigureImageKey != nil {
+						retiredFigs = append(retiredFigs, *curM.FigureImageKey)
+					}
+					_ = qtx.DeleteMistakeByID(r.Context(), curM.ID)
+				}
+				restoredM.UpdatedAt = s.now()
+				if _, err := upsertMistakeRowTx(r.Context(), qtx, restoredM, false, ""); err != nil {
+					return undoOut{}, err
+				}
+			} else if curM != nil {
 				if curM.FigureImageKey != nil {
 					retiredFigs = append(retiredFigs, *curM.FigureImageKey)
 				}
 				_ = qtx.DeleteMistakeByID(r.Context(), curM.ID)
 			}
-			restoredM.UpdatedAt = s.now()
-			if _, err := upsertMistakeRowTx(r.Context(), qtx, restoredM, false, ""); err != nil {
-				return undoOut{}, err
-			}
-		} else if curM != nil {
-			if curM.FigureImageKey != nil {
-				retiredFigs = append(retiredFigs, *curM.FigureImageKey)
-			}
-			_ = qtx.DeleteMistakeByID(r.Context(), curM.ID)
-		}
 
-		if hasStudent {
-			if snap.PreviousStudentMistake != nil {
-				restoredStuM, err := restoreMistakeSourceTx(r.Context(), qtx, *snap.PreviousStudentMistake, restoredRow)
-				if err != nil {
-					return undoOut{}, err
-				}
-				if curStuM != nil && curStuM.ID != snap.PreviousStudentMistake.ID {
-					if curStuM.FigureImageKey != nil {
-						retiredFigs = append(retiredFigs, *curStuM.FigureImageKey)
+			if hasStudent {
+				if snap.PreviousStudentMistake != nil {
+					restoredStuM, err := restoreMistakeSourceTx(r.Context(), qtx, *snap.PreviousStudentMistake, restoredRow)
+					if err != nil {
+						return undoOut{}, err
 					}
-					retiredCorrs = append(retiredCorrs, collectMistakeCorrectionImageKeys(curStuM)...)
-					if err := qtx.DeleteMistakeByID(r.Context(), curStuM.ID); err != nil {
+					if curStuM != nil && curStuM.ID != snap.PreviousStudentMistake.ID {
+						if curStuM.FigureImageKey != nil {
+							retiredFigs = append(retiredFigs, *curStuM.FigureImageKey)
+						}
+						retiredCorrs = append(retiredCorrs, collectMistakeCorrectionImageKeys(curStuM)...)
+						if err := qtx.DeleteMistakeByID(r.Context(), curStuM.ID); err != nil {
+							return undoOut{}, err
+						}
+					}
+					restoredStuM.UpdatedAt = s.now()
+					if _, err := upsertMistakeRowTx(r.Context(), qtx, restoredStuM, false, ""); err != nil {
+						return undoOut{}, err
+					}
+				} else {
+					var slot *sourceQuestionInfo
+					if restoredRow.PaperQuestionID != nil {
+						if pq, pErr := qtx.GetPaperQuestionByID(r.Context(), *restoredRow.PaperQuestionID); pErr == nil {
+							slot = fromPaperQuestionRow(pq)
+						}
+					}
+					if err := syncReturnedStudentMistakeTx(r.Context(), qtx, liveBatch, sub, restoredRow, slot, s.now(), &retiredFigs, &retiredCorrs); err != nil {
 						return undoOut{}, err
 					}
 				}
-				restoredStuM.UpdatedAt = s.now()
-				if _, err := upsertMistakeRowTx(r.Context(), qtx, restoredStuM, false, ""); err != nil {
-					return undoOut{}, err
-				}
-			} else {
-				var slot *sourceQuestionInfo
-				if restoredRow.PaperQuestionID != nil {
-					if pq, pErr := qtx.GetPaperQuestionByID(r.Context(), *restoredRow.PaperQuestionID); pErr == nil {
-						slot = fromPaperQuestionRow(pq)
-					}
-				}
-				if err := syncReturnedStudentMistakeTx(r.Context(), qtx, liveBatch, sub, restoredRow, slot, s.now(), &retiredFigs, &retiredCorrs); err != nil {
-					return undoOut{}, err
-				}
 			}
-		}
 
+		}
 		_, oldExp, oldExpDet, err := recomputeSubmissionTx(r.Context(), qtx, sub, s.now())
 		if err != nil {
+			return undoOut{}, err
+		}
+		var receipt *string
+		if snap.Idempotent {
+			receipt = &tok
+		}
+		if err := recordDecision(r.Context(), tx, restoredRow, actor.ID, "undo", receipt); err != nil {
 			return undoOut{}, err
 		}
 		if err := publishResultEventTx(r.Context(), tx, liveBatch.ID, restoredRow); err != nil {
@@ -249,6 +266,12 @@ func (s *Service) handleUndoResult(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 
+	if out.replay {
+		view := toQuestionResultView(out.row)
+		enrichQuestionResultView(r.Context(), s.pool, &view)
+		s.bridge.WriteJSON(w, http.StatusOK, view)
+		return nil
+	}
 	relUndo := s.undo.Delete(tok)
 	bg := context.Background()
 	s.deleteStorageKeys(bg, out.oldExp, out.oldExpDet)

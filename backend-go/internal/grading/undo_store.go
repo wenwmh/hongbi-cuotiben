@@ -56,6 +56,8 @@ type releasedUndoAssets struct {
 
 // UndoSnapshot stores the exact previous QuestionResult and Mistake state for atomic rollback.
 type UndoSnapshot struct {
+	StateOnly                    bool
+	Idempotent                   bool
 	Token                        string
 	OwnerID                      string
 	BatchID                      string

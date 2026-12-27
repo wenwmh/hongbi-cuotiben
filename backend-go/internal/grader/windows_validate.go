@@ -39,6 +39,7 @@ type rawAIPartResult struct {
 }
 
 type rawGradeRow struct {
+	CamelParts         []rawAIPartResult `json:"partResults,omitempty"`
 	QuestionNo         string            `json:"question_no"`
 	Page               *int              `json:"page"`
 	Pages              []int             `json:"pages"`
@@ -179,6 +180,13 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem) error {
 		return fmt.Errorf("第 %s 题过程分合计(%g)与总分(%g)不一致", r.QuestionNo, RoundScore2(stepSum), *r.Score)
 	}
 	std := MatchStandard(r.QuestionNo, standards)
+	if len(r.CamelParts) > 0 {
+		if len(r.PartResults) > 0 {
+			return errors.New("小问明细重复")
+		}
+		r.PartResults = r.CamelParts
+		r.CamelParts = nil
+	}
 	if len(r.PartResults) > 0 {
 		if err := validateGradePartResults(r, std); err != nil {
 			return err
@@ -198,72 +206,12 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem) error {
 }
 
 func validateGradePartResults(r *rawGradeRow, std *StandardItem) error {
-	partSum, allScored := 0.0, true
-	seenPart := make(map[string]bool)
-	stdPartByID := make(map[string]StandardPartItem)
-	stdPartByNorm := make(map[string]StandardPartItem)
-	if std != nil {
-		for _, sp := range std.Parts {
-			if sp.ID != "" {
-				stdPartByID[sp.ID] = sp
-			}
-			stdPartByNorm[NormalizeQuestionNo(sp.PartNo)] = sp
-		}
+	parts, err := validateRawParts(r.PartResults, std)
+	if err != nil {
+		return err
 	}
-	for pi, pr := range r.PartResults {
-		pNo := strings.TrimSpace(firstNonEmpty(pr.PartNo, pr.PartNoAlt))
-		if pNo == "" {
-			return fmt.Errorf("第 %s 题第 %d 个小问缺少 partNo", r.QuestionNo, pi+1)
-		}
-		nk := NormalizeQuestionNo(pNo)
-		if seenPart[nk] {
-			return fmt.Errorf("第 %s 题小问 %s 重复提交", r.QuestionNo, pNo)
-		}
-		seenPart[nk] = true
-		pMax := 0.0
-		if pr.MaxScore != nil {
-			pMax = *pr.MaxScore
-		} else if pr.MaxScoreAlt != nil {
-			pMax = *pr.MaxScoreAlt
-		}
-		if pMax < 0 || pMax > MaxScoreLimit || (pr.Score != nil && (*pr.Score < 0 || *pr.Score > pMax || *pr.Score > MaxScoreLimit)) {
-			return fmt.Errorf("第 %s 题小问 %s 得分不在合法范围内", r.QuestionNo, pNo)
-		}
-		rawPSS := pr.StepScores
-		if len(rawPSS) == 0 {
-			rawPSS = pr.StepScoresAlt
-		}
-		if len(rawPSS) > 0 && pr.Score != nil {
-			ps := 0.0
-			for _, st := range rawPSS {
-				ps += st.Score
-			}
-			if math.Abs(ps-*pr.Score) > 0.01 {
-				return fmt.Errorf("第 %s 题小问 %s 过程分合计(%g)与小问得分(%g)不一致", r.QuestionNo, pNo, RoundScore2(ps), *pr.Score)
-			}
-		}
-		pID := strings.TrimSpace(firstNonEmpty(pr.PartID, pr.PartIDAlt))
-		var sp StandardPartItem
-		var hasSP bool
-		if pID != "" {
-			sp, hasSP = stdPartByID[pID]
-		}
-		if !hasSP {
-			sp, hasSP = stdPartByNorm[nk]
-		}
-		if hasSP && len(sp.Rubric) > 0 && !(pr.Score == nil && pr.Verdict == "review" && len(rawPSS) == 0) {
-			if _, rErrs := MatchStepScoresToRubric(r.QuestionNo+pNo, convertRawStepScores(rawPSS), sp.Rubric); len(rErrs) > 0 {
-				return errors.New(rErrs[0])
-			}
-		}
-		if pr.Score == nil {
-			allScored = false
-		} else {
-			partSum += *pr.Score
-		}
-	}
-	if allScored && r.Score != nil && math.Abs(partSum-*r.Score) > 0.01 {
-		return fmt.Errorf("第 %s 题各小问得分合计(%g)与母题总分(%g)不一致", r.QuestionNo, RoundScore2(partSum), *r.Score)
+	if violations := ValidateCompositePartResultsInvariant(r.Verdict, r.Score, r.MaxScore, parts); len(violations) > 0 {
+		return errors.New(violations[0].Message)
 	}
 	return nil
 }

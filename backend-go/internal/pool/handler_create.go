@@ -28,6 +28,10 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
+	fields.KnowledgePoints, err = payload.topics(fields.KnowledgePoints)
+	if err != nil {
+		return err
+	}
 	if err := validateSubFigureImageKeys(nil, nil, fields.StructuredOptions, fields.Parts); err != nil {
 		return err
 	}
@@ -124,6 +128,9 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 		if match, err := findMatching(r.Context(), s.q); err != nil {
 			return err
 		} else if match != nil {
+			if err := s.projectOne(r.Context(), match, ""); err != nil {
+				return err
+			}
 			s.bridge.WriteJSON(w, http.StatusOK, map[string]any{
 				"question":        *match,
 				"questionVersion": questionVersion(*match),
@@ -168,6 +175,9 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 		} else if match != nil {
 			_ = tx.Commit(r.Context())
 			cleanupUploaded()
+			if err := s.projectOne(r.Context(), match, ""); err != nil {
+				return err
+			}
 			s.bridge.WriteJSON(w, http.StatusOK, map[string]any{
 				"question":        *match,
 				"questionVersion": questionVersion(*match),
@@ -224,6 +234,10 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 
+	if err := payload.save(r.Context(), tx, qid, qid, nil); err != nil {
+		cleanupUploaded()
+		return err
+	}
 	if err := s.enqueueIndexVectorsTx(r.Context(), tx, actor.ID, []string{qid}); err != nil {
 		cleanupUploaded()
 		return err
@@ -249,6 +263,9 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 		CreatedAt: inserted.CreatedAt, UpdatedAt: inserted.UpdatedAt,
 	}, 0, true)
 
+	if err := s.projectOne(r.Context(), &view, ""); err != nil {
+		return err
+	}
 	s.bridge.WriteJSON(w, http.StatusCreated, map[string]any{
 		"question":        view,
 		"questionVersion": questionVersion(view),

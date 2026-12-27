@@ -134,6 +134,7 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Get("/batches", s.bridge.Wrap(s.handleListBatches))
 	api.Post("/batches", s.bridge.Wrap(s.handleCreateBatch))
 	api.Patch("/batches/{id}", s.bridge.Wrap(s.handlePatchBatch))
+	api.Get("/batches/{id}/report", s.bridge.Wrap(s.handleReport))
 	api.Get("/batches/{id}", s.bridge.Wrap(s.handleGetBatch))
 	api.Delete("/batches/{id}", s.bridge.Wrap(s.handleDeleteBatch))
 	api.Patch("/batches/{id}/publish", s.bridge.Wrap(s.handlePublishBatch))

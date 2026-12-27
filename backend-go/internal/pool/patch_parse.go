@@ -6,6 +6,7 @@ import (
 )
 
 type updateQuestionPayload struct {
+	classificationInput
 	EditMode          OptRaw `json:"editMode"`
 	RebindPaperItemID OptRaw `json:"rebindPaperItemId"`
 	ExpectedUpdatedAt OptRaw `json:"expectedUpdatedAt"`
@@ -33,6 +34,7 @@ type updateQuestionPayload struct {
 }
 
 type parsedUpdateQuestion struct {
+	classificationInput
 	EditMode          string
 	RebindPaperItemID string
 	ExpectedUpdatedAt string
@@ -84,7 +86,8 @@ type parsedUpdateQuestion struct {
 
 func parseUpdateQuestionPayload(p updateQuestionPayload) (*parsedUpdateQuestion, error) {
 	out := &parsedUpdateQuestion{EditMode: "errata"}
-	hasChange := false
+	out.classificationInput = p.classificationInput
+	hasChange := p.classificationInput != (classificationInput{})
 
 	if p.EditMode.Set {
 		if p.EditMode.Null || json.Unmarshal(p.EditMode.Raw, &out.EditMode) != nil ||

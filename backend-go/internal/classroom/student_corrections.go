@@ -197,14 +197,7 @@ func (s *Service) handleStudentAddCorrection(w http.ResponseWriter, r *http.Requ
 		return err
 	}
 
-	views, err := s.queryStudentMistakes(r.Context(), studentMistakeQueryFilter{
-		StudentID: actor.ID, MistakeID: updID,
-	})
-	if err != nil || len(views) == 0 {
-		return firstErr(err, errNotFound("记录不存在"))
-	}
-	s.bridge.WriteJSON(w, http.StatusCreated, views[0])
-	return nil
+	return s.writeStudentMistake(w, r, actor.ID, updID, http.StatusCreated)
 }
 
 func (s *Service) handleStudentGetCorrectionImage(w http.ResponseWriter, r *http.Request) error {

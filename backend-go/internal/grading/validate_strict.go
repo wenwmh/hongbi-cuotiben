@@ -96,6 +96,7 @@ var allowedJSONUploadMimes = map[string]bool{
 // Flattened JSON request structs (no embedded structs) so httpx.DecodeStrictJSON's
 // exact top-level key checker recognizes every JSON field.
 type createBatchJSONReq struct {
+	assessmentMeta
 	Title            string           `json:"title"`
 	ClassID          *string          `json:"classId"`
 	PaperID          *string          `json:"paperId"`
@@ -111,7 +112,7 @@ type createBatchJSONReq struct {
 }
 
 func (r createBatchJSONReq) toMeta() createBatchMeta {
-	return createBatchMeta{
+	return createBatchMeta{assessmentMeta: r.assessmentMeta,
 		Title: r.Title, ClassID: r.ClassID, PaperID: r.PaperID, ProviderID: r.ProviderID,
 		ReferenceText: r.ReferenceText, Instructions: r.Instructions, RequestID: r.RequestID,
 		PromptTemplateID: r.PromptTemplateID, HighRes: r.HighRes,

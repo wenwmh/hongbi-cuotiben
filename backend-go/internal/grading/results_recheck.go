@@ -3,7 +3,6 @@ package grading
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
 	"strings"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -28,9 +26,14 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 	if err := s.bridge.DecodeStrictJSON(w, r, 0, &req); err != nil {
 		return err
 	}
-	choice, ok := normalizeRecheckChoice(req.Choice)
-	if !ok {
-		return errBadRequest("数据校验失败")
+	choice, err := req.command()
+	if err != nil {
+		return err
+	}
+	if req.PartResults != nil {
+		if err := validatePatchPartResultsReq(*req.PartResults); err != nil {
+			return err
+		}
 	}
 	var hasErrorTag bool
 	var errorTagVal *string
@@ -114,12 +117,12 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		if req.ExpectedUpdatedAt != nil && !updatedAtEqual(*req.ExpectedUpdatedAt, live.UpdatedAt) {
 			return rcOut{}, errConflict("该题刚刚已被修改，请刷新核对后再处理复核分歧")
 		}
-		if isNullJSON(live.Recheck) {
-			return rcOut{}, errConflict("该题当前没有待处理的挑刺复核分歧")
-		}
 		var rc QuestionRecheck
-		if err := json.Unmarshal(live.Recheck, &rc); err != nil || rc.Status != "pending" {
-			return rcOut{}, errConflict("该题当前没有待处理的挑刺复核分歧")
+		if !isNullJSON(live.Recheck) && json.Unmarshal(live.Recheck, &rc) != nil {
+			return rcOut{}, errConflict("复核记录无效，请重新批改")
+		}
+		if rc.Status != "pending" && !(req.Action != "" && live.Status == "needs_review") {
+			return rcOut{}, errConflict("该题当前没有待处理的复核分歧")
 		}
 		if rc.StepScores == nil {
 			rc.StepScores = []StepScoreItem{}
@@ -140,7 +143,6 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		prevResult := live
 
 		ts := nextUpdatedAt(s.now(), live.UpdatedAt)
-		tsStr := formatTime(ts)
 		slotID := live.PaperQuestionID
 		if slotID == nil {
 			slotID = live.PaperItemID
@@ -152,131 +154,10 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 			}
 		}
 		slot := matchingSlotInfo(live.QuestionID, rawSlot)
-		liveParts := parsePartResults(live.PartResults)
-		var stdParts []grader.StandardPartItem
-		if slot != nil {
-			stdParts = parseStandardParts(slot.Parts)
+		nextRow, audit, err := req.applyReview(r.Context(), qtx, liveBatch, live, slot, rc, prevAudit, choice, ts, hasErrorTag, errorTagVal)
+		if err != nil {
+			return rcOut{}, err
 		}
-
-		nextRow := live
-		nextRow.UpdatedAt = ts
-		switch choice {
-		case "primary":
-			if live.Score == nil || live.Verdict == "review" {
-				return rcOut{}, errBadRequest("主审尚未给出有效得分与明确判定，无法直接采纳主审，请手动输入得分或采纳复核")
-			}
-			if inv := grader.ValidateScoreVerdictInvariant(live.Verdict, live.Score, live.MaxScore); inv != nil {
-				return rcOut{}, errConflict("主审判定与分值矛盾，无法直接采纳：" + inv.Message)
-			}
-			if _, pErr := validateCompositePartAdoption(live.Verdict, live.Score, live.MaxScore, liveParts, liveParts, stdParts); pErr != nil {
-				return rcOut{}, pErr
-			}
-			rc.Status = "adopted_primary"
-			rc.ResolvedAt = &tsStr
-			nextRow.Status = "ok"
-			nextRow.TeacherOverridden = true
-			nextRow.Recheck = mustJSON(rc)
-		case "custom":
-			if *req.Score > live.MaxScore {
-				return rcOut{}, errBadRequest("得分不得大于满分")
-			}
-			sc := *req.Score
-			v := "partial"
-			if req.Verdict != nil {
-				v = *req.Verdict
-			} else if sc == live.MaxScore {
-				v = "correct"
-			} else if sc == 0 {
-				v = "wrong"
-			}
-			if inv := grader.ValidateScoreVerdictInvariant(v, &sc, live.MaxScore); inv != nil {
-				return rcOut{}, errBadRequest("判定与分值矛盾：" + inv.Message)
-			}
-			candParts := liveParts
-			if req.PartResults != nil {
-				candParts = *req.PartResults
-			}
-			normParts, pErr := validateCompositePartAdoption(v, &sc, live.MaxScore, candParts, liveParts, stdParts)
-			if pErr != nil {
-				return rcOut{}, pErr
-			}
-			if len(normParts) > 0 {
-				nextRow.PartResults = mustJSON(normParts)
-			}
-			rc.Status = "adopted_primary"
-			rc.ResolvedAt = &tsStr
-			nextRow.Score = &sc
-			nextRow.Verdict = v
-			nextRow.Status = "ok"
-			nextRow.TeacherOverridden = true
-			if len(parseStepScores(live.StepScores)) > 0 {
-				nextRow.StepScoresOverridden = true
-			}
-			if req.Comment != nil {
-				nextRow.Comment = *req.Comment
-			}
-			if v == "correct" {
-				nextRow.ErrorTag = nil
-				nextRow.WrongExcerptLatex = nil
-			} else if hasErrorTag {
-				nextRow.ErrorTag = errorTagVal
-			}
-			nextRow.Recheck = mustJSON(rc)
-		case "recheck":
-			if math.Round(rc.MaxScore*100) != math.Round(live.MaxScore*100) {
-				return rcOut{}, errConflict("本题满分已变更，旧复核建议已失效，请重新批改或手动核对")
-			}
-			if inv := grader.ValidateScoreVerdictInvariant(rc.Verdict, rc.Score, live.MaxScore); inv != nil {
-				return rcOut{}, errConflict("复核结果判定与分值矛盾，请直接手动核对打分")
-			}
-			if rc.Score != nil {
-				sc := *rc.Score
-				normParts, pErr := validateCompositePartAdoption(rc.Verdict, rc.Score, live.MaxScore, rc.PartResults, liveParts, stdParts)
-				if pErr != nil {
-					return rcOut{}, pErr
-				}
-				if len(normParts) > 0 {
-					nextRow.PartResults = mustJSON(normParts)
-				}
-				adoptSteps := isRecheckRubricCompatibleTx(r.Context(), qtx, liveBatch, live, slot, rc)
-				rc.Status = "adopted_recheck"
-				rc.ResolvedAt = &tsStr
-				nextRow.Score = &sc
-				nextRow.Verdict = rc.Verdict
-				nextRow.Status = "ok"
-				nextRow.TeacherOverridden = true
-				if adoptSteps {
-					nextRow.StepScores = mustJSON(rc.StepScores)
-					nextRow.StepScoresOverridden = false
-				} else {
-					nextRow.StepScoresOverridden = len(parseStepScores(live.StepScores)) > 0 || len(rc.StepScores) > 0
-				}
-				if rc.Verdict == "correct" {
-					nextRow.ErrorTag = nil
-					nextRow.WrongExcerptLatex = nil
-				} else {
-					nextRow.ErrorTag = rc.ErrorTag
-				}
-				if strings.TrimSpace(rc.Comment) != "" {
-					nextRow.Comment = rc.Comment
-				}
-				nextRow.Recheck = mustJSON(rc)
-			} else {
-				rc.Status = "adopted_recheck"
-				rc.ResolvedAt = &tsStr
-				nextRow.Score = nil
-				nextRow.Verdict = "review"
-				nextRow.Status = "needs_review"
-				nextRow.TeacherOverridden = false
-				nextRow.StepScoresOverridden = len(parseStepScores(live.StepScores)) > 0
-				nextRow.ErrorTag = rc.ErrorTag
-				if strings.TrimSpace(rc.Comment) != "" {
-					nextRow.Comment = rc.Comment
-				}
-				nextRow.Recheck = mustJSON(rc)
-			}
-		}
-
 		hasTeacherReg := false
 		for _, reg := range parseAnswerRegions(live.AnswerRegions) {
 			if reg.Source == "teacher" {
@@ -284,7 +165,7 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 				break
 			}
 		}
-		if !shouldPersistAnswerSlice(nextRow.Verdict, nextRow.Status, extractResultPositionWarning(live) != "", hasTeacherReg) {
+		if req.Action == "" && !shouldPersistAnswerSlice(nextRow.Verdict, nextRow.Status, extractResultPositionWarning(live) != "", hasTeacherReg) {
 			nextRow.AnswerSliceKey = nil
 		}
 		var retiredSlice *string
@@ -296,19 +177,28 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		if err != nil {
 			return rcOut{}, err
 		}
-		resolvedStatus := rc.Status
-		if err := updateRecheckAuditTx(r.Context(), tx, savedRow.ID, recheckAuditState{Status: &resolvedStatus}); err != nil {
+		if err := updateRecheckAuditTx(r.Context(), tx, savedRow.ID, audit); err != nil {
+			return rcOut{}, err
+		}
+		event := choice
+		if req.CandidateKey != "" {
+			event = req.CandidateKey
+		}
+		if err := recordDecision(r.Context(), tx, savedRow, actor.ID, event, nil); err != nil {
 			return rcOut{}, err
 		}
 		var retiredFigs, retiredCorrs []string
-		if _, err := syncMistakeTx(r.Context(), qtx, syncMistakeOpts{
-			OwnerID: liveBatch.OwnerID, Result: savedRow, Slot: slot,
-			Now: ts, RetiredFigures: &retiredFigs, RetiredCorrs: &retiredCorrs,
-		}); err != nil {
-			return rcOut{}, err
-		}
-		if err := syncReturnedStudentMistakeTx(r.Context(), qtx, liveBatch, sub, savedRow, slot, ts, &retiredFigs, &retiredCorrs); err != nil {
-			return rcOut{}, err
+		// A hold changes the queue only. In particular, it must not reset mastery.
+		if req.Action == "" {
+			if _, err := syncMistakeTx(r.Context(), qtx, syncMistakeOpts{
+				OwnerID: liveBatch.OwnerID, Result: savedRow, Slot: slot,
+				Now: ts, RetiredFigures: &retiredFigs, RetiredCorrs: &retiredCorrs,
+			}); err != nil {
+				return rcOut{}, err
+			}
+			if err := syncReturnedStudentMistakeTx(r.Context(), qtx, liveBatch, sub, savedRow, slot, ts, &retiredFigs, &retiredCorrs); err != nil {
+				return rcOut{}, err
+			}
 		}
 		afterM, err := findMistakeForResultTx(r.Context(), qtx, liveBatch.OwnerID, savedRow)
 		if err != nil {
@@ -358,7 +248,7 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		expStuMID, expStuMDigest = &id, &d
 	}
 	relUndo := s.undo.Save(UndoSnapshot{
-		Token:                        undoToken,
+		Token: undoToken, Idempotent: true, StateOnly: req.Action != "",
 		OwnerID:                      actor.ID,
 		BatchID:                      b.ID,
 		ResultID:                     out.row.ID,

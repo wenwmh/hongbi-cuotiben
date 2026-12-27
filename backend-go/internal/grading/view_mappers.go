@@ -156,7 +156,7 @@ func toQuestionResultView(r sqlcgen.QuestionResult) QuestionResultView {
 	if !isNullJSON(r.RegradeOptions) {
 		regradeOpts = json.RawMessage(r.RegradeOptions)
 	}
-	return QuestionResultView{
+	v := QuestionResultView{
 		ID:                   r.ID,
 		SubmissionID:         r.SubmissionID,
 		PaperQuestionID:      r.PaperQuestionID,
@@ -188,6 +188,8 @@ func toQuestionResultView(r sqlcgen.QuestionResult) QuestionResultView {
 		Recheck:              rawJSONOrNull(r.Recheck),
 		UpdatedAt:            formatTime(r.UpdatedAt),
 	}
+	v.applyAudit(recheckAuditState{})
+	return v
 }
 
 // PaperView mirrors @hongbi/schema paper for promote-paper response.

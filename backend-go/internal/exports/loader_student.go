@@ -6,11 +6,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
 // StudentMistakeExportRequest supports both POST JSON body and GET query filters.
 type StudentMistakeExportRequest struct {
+	history.Filter
+	pool                *pgxpool.Pool
 	Title               string   `json:"title"`
 	Format              string   `json:"format"`
 	IncludeAnswers      *bool    `json:"includeAnswers"`
@@ -36,6 +40,13 @@ func LoadStudentMistakesDocument(
 		return nil, err
 	}
 
+	var selected []string
+	if req.RequiresAttempt() {
+		rows, selected, err = selectHistory(ctx, actor.ID, req, rows)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var qrIDs, pqIDs, qIDs []string
 	histByMistake := make([][]string, len(rows))
 	for i, m := range rows {
@@ -162,6 +173,9 @@ func LoadStudentMistakesDocument(
 	items := make([]ExportQuestion, 0, len(rows))
 	for idx, m := range rows {
 		orderedCands := orderedResultCandidates(ptrStr(m.QuestionResultID), histByMistake[idx])
+		if selected != nil {
+			orderedCands = []string{selected[idx]}
+		}
 		hasAnyGradedRef := len(orderedCands) > 0 || ptrStr(m.PaperQuestionID) != "" || ptrStr(m.QuestionID) != ""
 
 		var visQR *sqlcgen.ListQuestionResultsByIDsRow
@@ -179,13 +193,8 @@ func LoadStudentMistakesDocument(
 			if !ok {
 				continue
 			}
-			// A merged mistake may only use history from the same class.
-			if current, ok := qrByID[ptrStr(m.QuestionResultID)]; ok && current.ID != rid {
-				origin, ok := batchByID[subByID[current.SubmissionID].BatchID]
-				if !ok || origin.OwnerID != batch.OwnerID || ptrStr(origin.ClassID) != ptrStr(batch.ClassID) {
-					continue
-				}
-			}
+			// Authorize each submission independently, as in history.Student.
+			// Membership and release apply to the selected attempt's own class.
 			if show, ok := visible[sub.ID]; ok && batch.Published {
 				batch.ShowAnswers = show && batch.ShowAnswers
 				qrCopy, bCopy := qr, batch
@@ -194,6 +203,9 @@ func LoadStudentMistakesDocument(
 			}
 		}
 
+		if selected != nil && visQR == nil {
+			return nil, errForbidden("作业可见范围已变化，请刷新后重试")
+		}
 		canViewBatchResult := visQR != nil && visBatch != nil
 		isOrphanGraded := !canViewBatchResult && hasAnyGradedRef
 		allowAnswers := false
@@ -276,6 +288,9 @@ func LoadStudentMistakesDocument(
 		if isOrphanGraded || !allowAnswers {
 			stripAllQuestionRasterAndUnreleasedMedia(&eq, true)
 		}
+		if visQR != nil && (selected != nil || visQR.ID != ptrStr(m.QuestionResultID)) {
+			m.StudentWrongLatex = visQR.StudentAnswerLatex
+		}
 		if wantWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {
 			eq.StudentRecord = &StudentWrongRecord{
 				StudentAnswerLatex: strings.TrimSpace(m.StudentWrongLatex),
@@ -321,7 +336,7 @@ func fetchStudentMistakeRows(
 		for _, r := range fetched {
 			byID[r.ID] = r
 		}
-		for _, id := range req.MistakeIDs {
+		for _, id := range uniqueStrings(req.MistakeIDs) {
 			m, ok := byID[id]
 			if !ok {
 				return nil, errNotFound("记录不存在")
@@ -329,7 +344,9 @@ func fetchStudentMistakeRows(
 			if m.OwnerID != actor.ID {
 				return nil, errForbidden("没有权限")
 			}
-			rows = append(rows, m)
+			if req.MatchMastery(m.Mastered) {
+				rows = append(rows, m)
+			}
 		}
 	} else {
 		all, err := q.ListStudentMistakesByOwner(ctx, actor.ID)
@@ -337,6 +354,9 @@ func fetchStudentMistakeRows(
 			return nil, err
 		}
 		for _, r := range all {
+			if !req.MatchMastery(r.Mastered) {
+				continue
+			}
 			if req.Favorite != nil && r.Favorite != *req.Favorite {
 				continue
 			}
@@ -347,7 +367,7 @@ func fetchStudentMistakeRows(
 				}
 			}
 			rows = append(rows, sqlcgen.ListMistakesByIDsRow(r))
-			if len(rows) >= maxWorksheetIDs {
+			if len(rows) >= maxWorksheetIDs && !req.RequiresAttempt() {
 				break
 			}
 		}

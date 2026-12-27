@@ -109,6 +109,9 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 			}
 		}
 		slot := matchingSlotInfo(live.QuestionID, rawSlot)
+		if req.PartStepUpdate != nil && slotID != nil && slot == nil {
+			return patchOut{}, errConflict("题版已变更，请刷新核对")
+		}
 		var stdParts []grader.StandardPartItem
 		if slot != nil {
 			stdParts = parseStandardParts(slot.Parts)
@@ -185,6 +188,14 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 			}
 		}
 
+		if savedRow.Status == "ok" || req.PartStepUpdate != nil || req.PartResults != nil {
+			if _, err := tx.Exec(r.Context(), `UPDATE question_results SET review_hold=NULL WHERE id=$1`, savedRow.ID); err != nil {
+				return patchOut{}, err
+			}
+		}
+		if err := recordDecision(r.Context(), tx, savedRow, actor.ID, "patch", nil); err != nil {
+			return patchOut{}, err
+		}
 		var retiredFigs, retiredCorrs []string
 		if _, err := syncMistakeTx(r.Context(), qtx, syncMistakeOpts{
 			OwnerID: liveBatch.OwnerID, Result: savedRow, Slot: slot,
@@ -243,7 +254,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		expStuMID, expStuMDigest = &id, &d
 	}
 	relUndo := s.undo.Save(UndoSnapshot{
-		Token:                        undoToken,
+		Token: undoToken, Idempotent: req.PartStepUpdate != nil || req.PartResults != nil,
 		OwnerID:                      actor.ID,
 		BatchID:                      b.ID,
 		ResultID:                     out.row.ID,

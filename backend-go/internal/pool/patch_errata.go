@@ -26,7 +26,7 @@ func (s *Service) execErrataTx(
 	optJSONRaw, structOptsRaw, partsRaw, kpRaw, rubricRaw []byte,
 	textChanged, fpChanged, autoLocalEmbed bool,
 	nextEmbedLit, nextEmbedSpace string,
-	stamp time.Time,
+	stamp time.Time, classification classificationInput,
 ) (patchTxOutcome, error) {
 	retired := make(map[string]struct{})
 	keptSet := make(map[string]struct{})
@@ -105,6 +105,9 @@ func (s *Service) execErrataTx(
 		if err := s.enqueueIndexVectorsTx(ctx, tx, live.OwnerID, []string{live.ID}); err != nil {
 			return patchTxOutcome{}, err
 		}
+	}
+	if err := classification.save(ctx, tx, live.ID, live.ID, nil); err != nil {
+		return patchTxOutcome{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return patchTxOutcome{}, err

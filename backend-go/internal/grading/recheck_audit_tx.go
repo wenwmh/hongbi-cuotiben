@@ -3,7 +3,6 @@ package grading
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"math"
 	"strings"
 
@@ -13,6 +12,8 @@ import (
 )
 
 type recheckAuditState struct {
+	Hold        *string
+	Evidence    []byte
 	Status      *string
 	Reason      *string
 	PartResults []byte
@@ -21,9 +22,9 @@ type recheckAuditState struct {
 func loadRecheckAuditTx(ctx context.Context, tx pgx.Tx, resultID string) (recheckAuditState, error) {
 	var st recheckAuditState
 	err := tx.QueryRow(ctx,
-		`SELECT recheck_status, recheck_reason, recheck_part_results FROM question_results WHERE id = $1`,
+		`SELECT recheck_status, recheck_reason, recheck_part_results,review_hold,review_evidence FROM question_results WHERE id = $1`,
 		resultID,
-	).Scan(&st.Status, &st.Reason, &st.PartResults)
+	).Scan(&st.Status, &st.Reason, &st.PartResults, &st.Hold, &st.Evidence)
 	return st, err
 }
 
@@ -33,8 +34,8 @@ func updateRecheckAuditTx(ctx context.Context, tx pgx.Tx, resultID string, st re
 		partsParam = st.PartResults
 	}
 	_, err := tx.Exec(ctx,
-		`UPDATE question_results SET recheck_status = $2, recheck_reason = $3, recheck_part_results = $4 WHERE id = $1`,
-		resultID, st.Status, st.Reason, partsParam,
+		`UPDATE question_results SET recheck_status = $2, recheck_reason = $3, recheck_part_results = $4,review_hold=$5,review_evidence=$6 WHERE id = $1`,
+		resultID, st.Status, st.Reason, partsParam, st.Hold, st.Evidence,
 	)
 	return err
 }
@@ -125,70 +126,14 @@ func validateCompositeIncompleteParts(
 	if len(candidateParts) == 0 {
 		return nil, errConflict("复合题不可清空小问明细")
 	}
-	type expectedSpec struct {
-		id       string
-		partNo   string
-		maxScore float64
-	}
-	var expected []expectedSpec
-	if len(stdParts) > 0 {
-		for _, sp := range stdParts {
-			expected = append(expected, expectedSpec{id: sp.ID, partNo: sp.PartNo, maxScore: sp.MaxScore})
-		}
-	} else {
+	if len(stdParts) == 0 {
 		for _, lp := range liveParts {
-			expected = append(expected, expectedSpec{id: lp.PartID, partNo: lp.PartNo, maxScore: lp.MaxScore})
+			stdParts = append(stdParts, grader.StandardPartItem{ID: lp.PartID, PartNo: lp.PartNo, MaxScore: lp.MaxScore})
 		}
 	}
-	byID := make(map[string]expectedSpec, len(expected))
-	byNorm := make(map[string]expectedSpec, len(expected))
-	for _, ex := range expected {
-		if ex.id != "" {
-			byID[ex.id] = ex
-		}
-		byNorm[normalizeQuestionNo(ex.partNo)] = ex
-	}
-
-	seen := make(map[string]bool, len(candidateParts))
-	normed := make([]grader.GradedPartResult, 0, len(candidateParts))
-	for _, pr := range candidateParts {
-		var ex expectedSpec
-		var ok bool
-		if pr.PartID != "" {
-			ex, ok = byID[pr.PartID]
-		}
-		if !ok {
-			ex, ok = byNorm[normalizeQuestionNo(pr.PartNo)]
-		}
-		if !ok {
-			return nil, errConflict(fmt.Sprintf("复合题小问明细包含未知小问「%s」，请核对后重试", strings.TrimSpace(pr.PartNo)))
-		}
-		nk := normalizeQuestionNo(ex.partNo)
-		if seen[nk] {
-			return nil, errConflict(fmt.Sprintf("复合题小问「%s」重复提交，请核对后重试", ex.partNo))
-		}
-		seen[nk] = true
-		if math.Abs(pr.MaxScore-ex.maxScore) > 0.01 {
-			return nil, errConflict(fmt.Sprintf("复合题小问「%s」满分(%g)与标准满分(%g)不一致", ex.partNo, pr.MaxScore, ex.maxScore))
-		}
-		if v := grader.ValidateScoreVerdictInvariant(pr.Verdict, pr.Score, ex.maxScore); v != nil {
-			return nil, errBadRequest(fmt.Sprintf("复合题小问「%s」计分不自洽：%s", ex.partNo, v.Message))
-		}
-		if ex.id != "" {
-			pr.PartID = ex.id
-		}
-		pr.PartNo = ex.partNo
-		pr.MaxScore = ex.maxScore
-		if pr.StudentSteps == nil {
-			pr.StudentSteps = []string{}
-		}
-		if pr.StepScores == nil {
-			pr.StepScores = []grader.StepScoreItem{}
-		}
-		normed = append(normed, pr)
-	}
-	if len(seen) != len(expected) {
-		return nil, errConflict(fmt.Sprintf("复合题小问明细不完整（仅覆盖 %d/%d 个小问），请核对全部小问", len(seen), len(expected)))
+	normed, err := grader.NormalizeParts(candidateParts, stdParts)
+	if err != nil {
+		return nil, errConflict(err.Error())
 	}
 	return normed, nil
 }

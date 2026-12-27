@@ -130,8 +130,15 @@ func validateExactObjectKeys(trimmed []byte, dst any) error {
 	}
 	elem := rt.Elem()
 	allowed := make(map[string]struct{}, elem.NumField())
-	for i := 0; i < elem.NumField(); i++ {
-		sf := elem.Field(i)
+	// Unnamed embedded structs contribute their promoted JSON fields,
+	// not the Go type name. Explicitly tagged fields retain their wire name.
+	for _, sf := range reflect.VisibleFields(elem) {
+		if sf.Anonymous && sf.Tag.Get("json") == "" {
+			continue
+		}
+		if len(sf.Index) > 1 && elem.Field(sf.Index[0]).Tag.Get("json") != "" {
+			continue
+		}
 		if sf.PkgPath != "" {
 			continue
 		}

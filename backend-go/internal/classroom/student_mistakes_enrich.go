@@ -391,7 +391,8 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 		}
 
 		out = append(out, StudentMistakeView{
-			ID: id, QuestionID: qID, AttemptCount: max(int32(1), attemptCnt),
+			StemSource: "current_mistake",
+			ID:         id, QuestionID: qID, AttemptCount: max(int32(1), attemptCnt),
 			Title: title, StemLatex: stem, StudentWrongLatex: wrongLatex,
 			AnalysisLatex: anal, FigureSvg: figSvg, HasFigureImage: hasFigImg, FigureMode: figMode,
 			Parts: withoutFigureKeys(sanitizePartsForStudent(rawParts, showAnswers)), OptionsJson: nonEmptyJSONArray(rawOpts),

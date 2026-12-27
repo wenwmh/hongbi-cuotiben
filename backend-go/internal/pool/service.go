@@ -106,6 +106,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Post("/questions", s.bridge.Wrap(s.handleCreateQuestion))
 	r.Post("/questions/delete-preview", s.bridge.Wrap(s.handleDeletePreview))
 	r.Post("/questions/search", s.bridge.Wrap(s.handleSearchPaperQuestions))
+	r.Get("/questions/{id}/similar", s.bridge.Wrap(s.handleSimilar))
 	r.Get("/questions/{id}", s.bridge.Wrap(s.handleGetQuestion))
 	r.Patch("/questions/{id}", s.bridge.Wrap(s.handlePatchQuestion))
 	r.Delete("/questions/{id}", s.bridge.Wrap(s.handleDeleteQuestion))
