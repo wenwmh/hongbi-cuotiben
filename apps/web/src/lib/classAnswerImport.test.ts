@@ -4,6 +4,7 @@ import {
   analyzeClassAnswerImport,
   matchRosterStudent,
   readClassAnswerDataTransfer,
+  readClassAnswerSources,
   readZipArchive,
   ZIP_MAX_ENTRIES,
 } from './classAnswerImport';
@@ -432,5 +433,26 @@ describe('本地 ZIP 与文件夹导入', () => {
     await expect(
       readZipArchive(new File([brokenCopy], 'broken.zip', { type: 'application/zip' })),
     ).rejects.toThrow('校验失败');
+  });
+});
+
+describe('多层来源隔离 #155', () => {
+  const roster = ['alice', 'bob'].map((username) => ({ id: username, username }));
+  const folders = ['alice/扫描件/1.jpg', 'bob/扫描件/1.jpg', 'alice/背面/2.jpg'];
+  it('同生子目录按唯一祖先归并，同名叶目录跨生分离', async () => {
+    const { files } = await readZipArchive(zipFile(folders.map((path) => jpeg('作业/' + path))));
+    const { groups } = analyzeClassAnswerImport(files, roster);
+    expect(groups.map((group) => [group.sourceName, group.files.length, group.match.kind]))
+      .toEqual([['alice', 2, 'unique'], ['bob', 1, 'unique']]);
+    expect(analyzeClassAnswerImport(files, []).summary).toMatchObject({ groupCount: 3, matchedCount: 0 });
+  });
+
+  it('同名 ZIP 分组隔离，冲突祖先保持待确认', async () => {
+    const archive = () => zipFile([jpeg('alice/bob/扫描件/1.jpg'), jpeg('alice/扫描件/1.jpg')]);
+    const { files } = await readClassAnswerSources([archive(), archive()]);
+    const { groups, summary } = analyzeClassAnswerImport(files, roster);
+    expect(summary).toMatchObject({ groupCount: 4, matchedCount: 2, needsConfirmationCount: 2 });
+    expect(new Set(groups.map((group) => group.id)).size).toBe(4);
+    expect(groups.filter((group) => group.match.kind === 'confirm')).toHaveLength(2);
   });
 });

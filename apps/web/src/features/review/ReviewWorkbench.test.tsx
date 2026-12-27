@@ -1,0 +1,207 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/lib/api';
+import { ReviewWorkbench } from './ReviewWorkbench';
+
+const api = vi.hoisted(() => ({
+  getBatch: vi.fn(), getSubmission: vi.fn(), me: vi.fn(),
+  patchResult: vi.fn(), getLastUndoToken: vi.fn(), undoResult: vi.fn(),
+}));
+const assignmentsApi = vi.hoisted(() => ({ listAssignments: vi.fn(), getAssignment: vi.fn() }));
+vi.mock('@/lib/api', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/api')>();
+  return { ...original, api: { ...original.api, ...api } };
+});
+vi.mock('@/lib/assignmentsApi', () => ({ assignmentsApi }));
+
+function paper(number: number, overrides = {}) {
+  const id = 's' + number;
+  return {
+    id, label: '学生' + number, batchId: 'b', pageCount: 1, status: 'done', needsReviewCount: 1,
+    results: [{
+      id: 'r' + number, submissionId: id, questionNo: String(number), orderIndex: number, page: 1,
+      status: 'needs_review', score: 2, maxScore: 4, verdict: 'partial', updatedAt: 'v1',
+      comment: '读数分歧', stepScores: [{ step: '推导', maxScore: 4, score: 2 }], ...overrides,
+    }],
+  };
+}
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const click = (name: string | RegExp) => fireEvent.click(button(name));
+const fill = (label: string | RegExp, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const warning = '后台快照已更新，请核对最新分数后重新确认';
+
+async function openReview(overrides = {}, classId: string | null = null) {
+  const submissions = [paper(1, overrides), paper(2)];
+  const batch = { id: 'b', classId, submissions, published: false };
+  api.getBatch.mockResolvedValue(batch);
+  api.getSubmission.mockImplementation(async (id: string) => submissions.find((item) => item.id === id));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([
+    { path: '/batches/b/review', element: <ReviewWorkbench batchId="b" /> },
+    { path: '*', element: <div>已离开</div> },
+  ], { initialEntries: ['/batches/b/review'] });
+  render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  fireEvent.load(await screen.findByAltText(/学生1 · 原卷/));
+  await waitFor(() => expect(button(/手动判分/)).toBeEnabled());
+  return { client, router, submissions, batch };
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  api.me.mockResolvedValue({ id: 'teacher', role: 'teacher' });
+  assignmentsApi.listAssignments.mockResolvedValue([]);
+});
+
+describe('复核队列与判分面板', () => {
+  it('题项、筛选、模式、离开链接和刷新均保护手填草稿，明确放弃后同题切模式清空输入', async () => {
+    const { router } = await openReview();
+    click(/手动判分/);
+    fill(/手填得分/, '3.25');
+    fill('评语', '保留推导');
+    const unload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    for (const target of [
+      button(/Q2/), button(/^读数分歧/), button('按学生整卷'),
+      screen.getByText('返回案头'), screen.getByText('整卷精修'),
+    ]) {
+      fireEvent.click(target);
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent('未保存');
+      click('继续编辑');
+      expect(screen.getByLabelText('评语')).toHaveValue('保留推导');
+      expect(screen.getByLabelText(/手填得分/)).toHaveValue(3.25);
+      expect(router.state.location.search).toBe('');
+    }
+    click('按学生整卷');
+    click('放弃草稿并离开');
+    await waitFor(() => expect(router.state.location.search).toContain('mode=student'));
+    expect(screen.queryByLabelText('评语')).toBeNull();
+    expect(api.patchResult).not.toHaveBeenCalled();
+  });
+
+  it('更新版本保留逐项分与评语，核对后使用新版时间戳并无拦截切到下一题', async () => {
+    const { client, submissions, router } = await openReview();
+    click('逐项调分');
+    fill('推导', '3.5');
+    fill('评语', '推导完整');
+    const latest = paper(1, { score: 1, updatedAt: 'v2' });
+    act(() => { client.setQueryData(['submission', 's1'], latest); });
+    expect(await screen.findByText(warning)).toBeVisible();
+    expect(screen.getByText(/最新得分为 1/)).toBeVisible();
+    expect(screen.getByLabelText('推导')).toHaveValue(3.5);
+    expect(screen.getByLabelText('评语')).toHaveValue('推导完整');
+    expect(screen.queryByText(/按调整分提交/)).toBeNull();
+    click('已核对，保留草稿');
+    const updated = { ...latest.results[0], score: 3.5, status: 'ok', updatedAt: 'v3' };
+    api.patchResult.mockImplementation(async () => {
+      submissions[0] = { ...latest, results: [updated], needsReviewCount: 0 };
+      return updated;
+    });
+    click(/按调整分提交/);
+    await waitFor(() => expect(router.state.location.search).toContain('resultId=r2'));
+    expect(api.patchResult).toHaveBeenCalledWith('r1', expect.objectContaining({
+      score: 3.5, comment: '推导完整', expectedUpdatedAt: 'v2',
+    }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('409 后重新读取快照，保留手填得分并要求核对', async () => {
+    const { submissions } = await openReview();
+    api.patchResult.mockImplementation(async () => {
+      submissions[0] = paper(1, { updatedAt: 'v2', score: 3 });
+      throw new ApiError(409, 'conflict');
+    });
+    click(/手动判分/);
+    fill(/手填得分/, '1.75');
+    fill('评语', '核对单位');
+    click('提交手动判分');
+    expect(await screen.findByText(warning)).toBeVisible();
+    await screen.findByText(/最新得分为 3/);
+    expect(screen.queryByText('提交手动判分')).toBeNull();
+    click('已核对，保留草稿');
+    expect(screen.getByLabelText(/手填得分/)).toHaveValue(1.75);
+    expect(screen.getByLabelText('评语')).toHaveValue('核对单位');
+    expect(api.patchResult).toHaveBeenCalledOnce();
+  });
+
+  it('同名采分点身份变化时不能把旧分数套用到新点位', async () => {
+    const { client } = await openReview();
+    click('逐项调分');
+    fill('推导', '2.5');
+    const latest = paper(1, {
+      updatedAt: 'v2', stepScores: [{ stepId: 'new', step: '推导', maxScore: 4, score: 1 }],
+    });
+    act(() => { client.setQueryData(['submission', 's1'], latest); });
+    expect(await screen.findByText(/采分点已变化/)).toBeVisible();
+    expect(screen.queryByText('已核对，保留草稿')).toBeNull();
+    expect(screen.getByLabelText('推导')).toHaveValue(2.5);
+    click('放弃草稿');
+    click('逐项调分');
+    expect(screen.getByLabelText('推导')).toHaveValue(1);
+  });
+
+  it('后台移出当前任务也保留草稿，不能把分数写到下一张卷', async () => {
+    const { client, batch } = await openReview();
+    click('逐项调分');
+    fill('推导', '1.5');
+    act(() => { client.setQueryData(['batch', 'b'], { ...batch, submissions: [] }); });
+    expect(await screen.findByText(warning)).toBeVisible();
+    expect(screen.getByLabelText('推导')).toHaveValue(1.5);
+    expect(screen.queryByText(/按调整分提交/)).toBeNull();
+    expect(screen.queryByText('已完成全部裁决')).toBeNull();
+  });
+
+  it('暂挂只归入全部和暂挂，点击撤销和 Z 都在确认后才回退', async () => {
+    await openReview();
+    click(/^暂挂 S/);
+    fireEvent.load(await screen.findByAltText(/学生2 · 原卷/));
+    expect(button(/^暂挂 1/)).toBeEnabled();
+    expect(button(/^读数分歧 1/)).toBeEnabled();
+    expect(button(/^全部 2/)).toBeEnabled();
+    click('逐项调分');
+    fill('推导', '2.5');
+    fireEvent.keyDown(window, { key: 'z' });
+    click('继续编辑');
+    expect(screen.getByLabelText('推导')).toHaveValue(2.5);
+    click(/^撤销/);
+    click('放弃草稿并撤销');
+    await screen.findByAltText(/学生1 · 原卷/);
+    expect(button(/^暂挂 0/)).toBeDisabled();
+    expect(button(/^读数分歧 2/)).toBeEnabled();
+  });
+
+  it('撤销跟随上一笔的学生返还状态，当前学生仍可编辑', async () => {
+    const row = { submissionId: 's1', state: 'graded', returnedAt: null };
+    const detail = { id: 'a', batchId: 'b', counts: { gradingCount: 0 }, roster: [row] };
+    assignmentsApi.listAssignments.mockResolvedValue([detail]);
+    assignmentsApi.getAssignment.mockResolvedValue(detail);
+    const { client } = await openReview({}, 'class');
+    click(/^暂挂 S/);
+    await screen.findByAltText(/学生2 · 原卷/);
+    await waitFor(() => expect(button(/^撤销/)).toBeEnabled());
+    act(() => { client.setQueryData(['assignment', 'a'], {
+      ...detail, roster: [{ ...row, state: 'returned', returnedAt: 'today' }],
+    }); });
+    await waitFor(() => expect(button(/^撤销/)).toBeDisabled());
+    fireEvent.keyDown(window, { key: 'z' });
+    expect(button(/^暂挂 1/)).toBeEnabled();
+    expect(api.undoResult).not.toHaveBeenCalled();
+  });
+
+  it('复合题手动改小问自动合计，清空小问时禁止提交', async () => {
+    await openReview({ partResults: [
+      { partNo: '①', score: 1, maxScore: 2 }, { partNo: '②', score: 1, maxScore: 2 },
+    ] });
+    click(/手动判分/);
+    fill('①', '1.25');
+    fill('②', '1.5');
+    expect(screen.getByLabelText(/手填得分/)).toHaveValue(2.75);
+    expect(button('提交手动判分')).toBeEnabled();
+    fill('①', '');
+    expect(screen.getByLabelText(/手填得分/)).toHaveValue(null);
+    expect(screen.queryByText('提交手动判分')).toBeNull();
+  });
+});

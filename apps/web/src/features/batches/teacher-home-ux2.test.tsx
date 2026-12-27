@@ -11,7 +11,7 @@ import { BatchesPage } from './BatchesPage';
 configure({ asyncUtilTimeout: 5000 });
 
 const api = vi.hoisted(() => ({
-  getPaper: vi.fn(), me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
+  getBatch: vi.fn(), getPaper: vi.fn(), me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
   listPaperSummaries: vi.fn(), listPapers: vi.fn(), listPoolQuestions: vi.fn(),
   listProviders: vi.fn(), listPromptTemplates: vi.fn(), createBatch: vi.fn(), createSubmission: vi.fn(),
   getSubmission: vi.fn(), runSubmission: vi.fn(),
@@ -76,6 +76,10 @@ async function openClassAnswers(files = [pdf('小明'), pdf('小红')]) {
   return context;
 }
 
+async function chooseStudent(number: number, name: string) {
+  fireEvent.keyDown(binding(number), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name }));
+}
 const binding = (number: number) => screen.getByLabelText(`第 ${number} 份答卷对应学生`);
 
 beforeEach(() => {
@@ -90,6 +94,7 @@ beforeEach(() => {
   api.listPapers.mockResolvedValue([]);
   api.listPromptTemplates.mockResolvedValue([]);
   api.listBatchSummaries.mockResolvedValue([]);
+  api.getBatch.mockImplementation(async (id) => ({ id, submissions: [] }));
   assignmentsApi.listAssignments.mockResolvedValue([]);
   api.createBatch.mockResolvedValue({ id: 'created', title: '课堂小测' });
   api.createSubmission.mockResolvedValue({ id: 'answer', status: 'queued' });
@@ -98,9 +103,63 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('教师首页按教学任务创建', () => {
+  it('顶栏仅汇总列表数据，切换与清除班级保留当前报告路径及筛选', async () => {
+    api.listBatchSummaries.mockResolvedValue([
+      { ...batch('first', { needsReview: 3 }), classId: 'c1' },
+      { ...batch('second', { needsReview: 2 }), classId: 'c2' },
+    ]);
+    const router = desk('/mistakes?view=report&tab=stats&studentId=s1&batchId=b1&q=测验');
+    await screen.findByRole('link', { name: /人工复核台 5/ });
+    for (const [label, count] of [['二班', 2], ['全部班级', 5]] as const) {
+      fireEvent.keyDown(button('切换班级'), { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+      const review = await screen.findByRole('link', { name: new RegExp('人工复核台 ' + count) });
+      expect(review).toHaveAttribute('href', label === '二班' ? '/batches/second/review?classId=c2' : '/batches/first/review');
+      const location = router.state.location;
+      expect(location.pathname).toBe('/mistakes');
+      const params = new URLSearchParams(location.search);
+      expect(params.get('classId')).toBe(label === '二班' ? 'c2' : null);
+      expect([params.get('view'), params.get('tab'), params.get('q')]).toEqual(['report', 'stats', '测验']);
+      expect(params.has('studentId')).toBe(false);
+      expect(params.has('batchId')).toBe(false);
+    }
+    expect(api.getBatch).not.toHaveBeenCalled();
+  });
+
+  it('案头主导航和快捷入口透传班级，错题默认视图只激活历史错题本', async () => {
+    const router = desk('/batches?classId=c1');
+    await screen.findByRole('link', { name: /人工复核台 0/ });
+    const nav = within(screen.getByRole('navigation', { name: '教师端主导航' }));
+    expect(nav.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([
+      '/batches?classId=c1', '/batches?status=review&classId=c1', '/papers?classId=c1',
+      '/mistakes?view=report&classId=c1', '/mistakes?view=history&classId=c1',
+    ]);
+    expect(screen.getByRole('link', { name: /录入新试卷/ })).toHaveAttribute('href', '/papers?tab=papers&create=1&classId=c1');
+    expect(screen.getByRole('link', { name: /从题库组卷/ })).toHaveAttribute('href', '/papers?classId=c1');
+    await act(() => router.navigate('/mistakes?classId=c1&tab=stats&status=review'));
+    expect(nav.getByRole('link', { current: 'page' })).toHaveTextContent('历史错题本');
+  });
+
+  it('只有一个待审焦点请求，继续复核为唯一主操作，在线作业单独按份标记', async () => {
+    api.listBatchSummaries.mockResolvedValue([
+      batch('first', { needsReview: 3 }), batch('second', { needsReview: 2 }),
+    ]);
+    assignmentsApi.listAssignments.mockResolvedValue([assignment('online', { needsReviewCount: 1 })]);
+    api.getBatch.mockImplementation(async (id) => ({
+      id, submissions: [{ id: 's', label: '学生', status: 'done', needsReviewCount: 2 }],
+    }));
+    desk();
+    expect(await screen.findByRole('link', { name: '继续复核' })).toHaveClass('desk-primary');
+    expect(button('新建作业 / 阅卷')).toHaveClass('desk-outline');
+    expect(button(/1 份待裁定/)).toBeEnabled();
+    expect(button(/3 题待裁定/)).toBeEnabled();
+    expect(api.getBatch).toHaveBeenCalledOnce();
+  });
+
   it('三项动作直接打开对应表单或文件选择器', async () => {
     desk();
     await screen.findByText('还没有作业或阅卷记录');
+    expect(button('新建作业 / 阅卷')).not.toHaveClass('desk-outline');
     const tasks = screen.getByRole('group', { name: '教学任务' });
     expect(within(tasks).getAllByRole('button').map((item) => item.textContent))
       .toEqual(['批一份答卷', '批全班答卷', '布置作业']);
@@ -187,9 +246,9 @@ describe('教师首页按教学任务创建', () => {
       { id: 's3', username: '小明' }, { id: 's4', username: '小红' }, { id: 's5', username: '小林' },
     ]);
     await act(async () => { await client.invalidateQueries({ queryKey: ['class', 'c1', 'students'] }); });
-    await waitFor(() => expect(binding(2)).toHaveValue('s4'));
+    await waitFor(() => expect(binding(2)).toHaveTextContent('小红'));
     expect(screen.getByText('小明', { selector: 'span' })).toBeVisible();
-    fireEvent.change(binding(2), { target: { value: 's5' } });
+    await chooseStudent(2, '小林');
     fireEvent.change(screen.getByLabelText('第 2 份答卷文件名'), { target: { value: '补交' } });
     expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
     fireEvent.click(button('提交批改（2 份）'));
@@ -218,7 +277,7 @@ describe('教师首页按教学任务创建', () => {
     expect(api.createSubmission).not.toHaveBeenCalled();
     expect(screen.getByLabelText('第 1 份答卷文件名')).toBeEnabled();
     fireEvent.click(button('移除第 1 份答卷'));
-    expect(binding(1)).toHaveValue('s2');
+    expect(binding(1)).toHaveTextContent('小红');
     fireEvent.click(button('提交批改（1 份）'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
     expect(api.createSubmission).toHaveBeenCalledOnce();
@@ -231,7 +290,7 @@ describe('教师首页按教学任务创建', () => {
     fireEvent.click(button('提交批改（2 份）'));
     await screen.findByText('数据校验失败');
     expect(binding(1)).toBeEnabled();
-    fireEvent.change(binding(1), { target: { value: 's2' } });
+    await chooseStudent(1, '小红');
     expect(button('提交批改（2 份）')).toBeDisabled();
     fireEvent.click(button('移除第 2 份答卷'));
     fireEvent.click(button('提交批改（1 份）'));
@@ -269,7 +328,7 @@ describe('教师首页按教学任务创建', () => {
       expect(screen.getByText('小明', { selector: 'span' })).toBeVisible();
       expect(binding(2)).toBeEnabled();
     }
-    fireEvent.change(binding(2), { target: { value: 's1' } });
+    await chooseStudent(2, '小明');
     expect(button('提交批改（2 份）')).toBeDisabled();
     fireEvent.click(button('移除第 2 份答卷'));
     fireEvent.click(button('提交批改（1 份）'));
@@ -282,7 +341,8 @@ describe('教师首页按教学任务创建', () => {
 
   it('上传中名单变化时暂停核对，已移出班级的手选学生必须重新选择', async () => {
     const { router, client } = await openClassAnswers();
-    fireEvent.change(binding(2), { target: { value: 's2' } });
+    await chooseStudent(2, '不绑定学生');
+    await chooseStudent(2, '小红');
     api.createSubmission.mockImplementationOnce(async () => {
       client.setQueryData(['class', 'c1', 'students'], [{ id: 's3', username: '小红' }]);
       return { id: 'first', status: 'queued', studentId: 's1' };
@@ -291,9 +351,9 @@ describe('教师首页按教学任务创建', () => {
     await screen.findByText('学生名单已更新，请核对剩余答卷后继续。');
     expect(api.createSubmission).toHaveBeenCalledOnce();
     expect(screen.getByText(/已提交.*小明/)).toBeInTheDocument();
-    expect(binding(2)).toHaveDisplayValue('选择学生');
+    expect(binding(2)).toHaveTextContent('选择学生');
     expect(button('提交批改（1 份）')).toBeDisabled();
-    fireEvent.change(binding(2), { target: { value: 's3' } });
+    await chooseStudent(2, '小红');
     fireEvent.click(button('提交批改（1 份）'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
     expect(api.createSubmission.mock.calls.map(([, body]) => body.studentId)).toEqual(['s1', 's3']);
@@ -509,7 +569,7 @@ describe('今日需我处理', () => {
       ] });
   });
 
-  it.each([['待核分', '/batches/review'], ['可发还', '/batches/b-ready']])('%s 一键直达批次人工处理区', async (label, target) => {
+  it.each([['待核分', '/batches/review/review'], ['可发还', '/batches/b-ready']])('%s 一键直达批次人工处理区', async (label, target) => {
     const router = desk();
     const summary = screen.getByRole('region', { name: '今日需我处理' });
     await waitFor(() => expect(within(summary).getAllByRole('button', { name: /1 项/ })).toHaveLength(4));
@@ -553,7 +613,7 @@ describe('教师桌面版心与底部批量操作', () => {
     api.listPoolQuestions.mockResolvedValue({ items: [], total: 0 });
     desk(url);
     const header = document.querySelector('[data-slot="teacher-desk-bar"]')!;
-    expect(header.firstElementChild).toHaveClass('mx-auto', 'max-w-[1120px]', 'sm:px-6');
+    expect(header.firstElementChild).toHaveClass('mx-auto', 'max-w-[1240px]');
   });
 
   it.each(['/papers/p1', '/batches/b1/submissions/s1'])('%s 专注页隐藏顶栏', (url) => {

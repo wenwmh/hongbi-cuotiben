@@ -6,11 +6,21 @@ import {
   stripExtension,
   validateUploadFile,
 } from './files';
+import { cleanRosterToken, displayStem, matchRosterStudent, type RosterMatch } from './classAnswerImportRoster';
+
+export { matchRosterStudent, type RosterMatch } from './classAnswerImportRoster';
 
 export const ZIP_MAX_ENTRIES = 10_000;
 export const ZIP_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
 export const ZIP_MAX_SINGLE_ENTRY_BYTES = 80 * 1024 * 1024;
 export const ZIP_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
+
+// Source identity survives the desk's File[] handoff and roster re-analysis.
+const archives = new WeakMap<File, { name: string }>();
+export function importSourcePath(file: File) {
+  const archive = archives.get(file);
+  return [archive?.name, getClassAnswerImportPath(file)].filter(Boolean).join(' / ');
+}
 
 const IMPORT_PATH_KEY = '__classAnswerImportPath';
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
@@ -34,11 +44,6 @@ export interface ZipReadOptions {
   maxSingleEntryBytes?: number;
   maxArchiveBytes?: number;
 }
-
-export type RosterMatch<T extends { id: string; username: string }> =
-  | { kind: 'unique'; student: T; basis: 'exact' | 'cleaned' }
-  | { kind: 'confirm'; candidates: T[]; reason: 'ambiguous' | 'fuzzy' }
-  | { kind: 'none' };
 
 export interface ClassAnswerImportGroup<T extends { id: string; username: string }> {
   id: string;
@@ -368,6 +373,8 @@ export async function readZipArchive(
     const file = new File([fileBytes], basename, { type: mimeType });
     files.push({ file: withImportPath(file, path), path });
   }
+  const source = { name: archive.name };
+  for (const page of files) archives.set(page.file, source);
   files.sort((left, right) => collator.compare(left.path, right.path));
   return { files, skippedFiles, archiveCount: 1, warnings, errors: [] };
 }
@@ -436,7 +443,11 @@ async function expandSourceFiles(
     if (entry.path.toLowerCase().endsWith('.zip')) {
       try {
         const archive = await readZipArchive(entry.file, options);
-        files.push(...archive.files);
+        const source = { name: `${entry.path} (#${archiveCount + 1})` };
+        for (const page of archive.files) {
+          archives.set(page.file, source);
+          files.push(page);
+        }
         skippedFiles += archive.skippedFiles;
         warnings.push(...archive.warnings);
         archiveCount += 1;
@@ -501,95 +512,6 @@ export function defaultMergedLabel(files: File[]): string {
   return `${firstStem}（共${files.length}个文件）`;
 }
 
-function displayStem(value: string): string {
-  const dot = value.lastIndexOf('.');
-  return (dot > 0 ? value.slice(0, dot) : value).trim();
-}
-
-function cleanRosterToken(value: string): string {
-  let token = displayStem(value).normalize('NFKC').trim().toLowerCase();
-  let previous = '';
-  while (previous !== token) {
-    previous = token;
-    token = token
-      .replace(/^[\[【(（]?\d{1,6}[\]】)）]?[\s._-]+/, '')
-      .replace(/^(?:班级|姓名|学生|学号|作业|答卷|答案|扫描件|拍照|照片|收卷)[\s:_-]*/i, '')
-      .replace(/^(?:周[末六日]|星期[一二三四五六日天])(?:作业|答卷)?[\s:_-]*/i, '');
-  }
-  token = token.replace(/(?:[\s._-]*[（(]\d{1,3}[)）]|[\s._-]+\d{1,3})$/, '');
-  return token.replace(/[\s\u3000·•,，、:：;；_\-().（）[\]【】]+/g, '').trim();
-}
-
-function bareRosterName(value: string): string {
-  return value.normalize('NFKC').trim().toLowerCase();
-}
-
-function codePoints(value: string): string[] {
-  return Array.from(value);
-}
-
-function editDistance(left: string, right: string, stopAfter = 2): number {
-  const a = codePoints(left);
-  const b = codePoints(right);
-  if (Math.abs(a.length - b.length) > stopAfter) return stopAfter + 1;
-  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= a.length; i++) {
-    const current = [i];
-    let rowMin = i;
-    for (let j = 1; j <= b.length; j++) {
-      const value = Math.min(
-        previous[j] + 1,
-        current[j - 1] + 1,
-        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
-      );
-      current.push(value);
-      rowMin = Math.min(rowMin, value);
-    }
-    if (rowMin > stopAfter) return stopAfter + 1;
-    previous = current;
-  }
-  return previous[b.length];
-}
-
-export function matchRosterStudent<T extends { id: string; username: string }>(
-  sourceName: string,
-  students: readonly T[],
-): RosterMatch<T> {
-  const raw = bareRosterName(sourceName);
-  const exact = students.filter((student) => bareRosterName(student.username) === raw);
-  if (exact.length === 1) return { kind: 'unique', student: exact[0], basis: 'exact' };
-  if (exact.length > 1) return { kind: 'confirm', candidates: exact, reason: 'ambiguous' };
-
-  const cleaned = cleanRosterToken(sourceName);
-  if (!cleaned) return { kind: 'none' };
-  const cleanedExact = students.filter((student) => cleanRosterToken(student.username) === cleaned);
-  if (cleanedExact.length === 1) {
-    return { kind: 'unique', student: cleanedExact[0], basis: 'cleaned' };
-  }
-  if (cleanedExact.length > 1) {
-    return { kind: 'confirm', candidates: cleanedExact, reason: 'ambiguous' };
-  }
-
-  const bounded = students.filter((student) => {
-    const username = cleanRosterToken(student.username);
-    if (!username) return false;
-    const index = cleaned.indexOf(username);
-    if (index < 0) return false;
-    const before = cleaned[index - 1];
-    const after = cleaned[index + username.length];
-    return (!before || !/[a-z0-9]/i.test(before)) && (!after || !/[a-z0-9]/i.test(after));
-  });
-  if (bounded.length === 1) return { kind: 'unique', student: bounded[0], basis: 'cleaned' };
-  if (bounded.length > 1) return { kind: 'confirm', candidates: bounded, reason: 'ambiguous' };
-
-  const fuzzy = students.filter((student) => {
-    const username = cleanRosterToken(student.username);
-    return username.length >= 2 && cleaned.length >= 2 && editDistance(cleaned, username, 1) === 1;
-  });
-  if (fuzzy.length) return { kind: 'confirm', candidates: fuzzy, reason: 'fuzzy' };
-  return { kind: 'none' };
-}
-
 function isFlatWrapper(
   directory: string,
   files: readonly ImportedAnswerFile[],
@@ -618,9 +540,9 @@ function normalizeRelativePaths(
   while (paths[0]?.[depth]) {
     const directory = paths[0][depth];
     const shared = paths.every((parts) =>
-      parts.length >= depth + 2 && parts[depth].toLowerCase() === directory.toLowerCase(),
+      parts.length >= depth + 2 && parts[depth] === directory,
     );
-    if (!shared) break;
+    if (!shared || matchRosterStudent(directory, students).kind !== 'none') break;
     const hasSubdirectory = paths.some((parts) => parts.length >= depth + 3);
     if (!hasSubdirectory && !isFlatWrapper(directory, files, students)) break;
     depth++;
@@ -693,30 +615,62 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
     };
   }
 
-  const directories = new Map<string, ImportedAnswerFile[]>();
-  const flatFiles: ImportedAnswerFile[] = [];
-  for (const entry of normalizeRelativePaths(supported, students)) {
-    const directory = splitImportPath(entry.path).at(-2);
-    if (!directory) {
-      flatFiles.push(entry);
-      continue;
-    }
-    const pages = directories.get(directory) ?? [];
-    pages.push(entry);
-    directories.set(directory, pages);
+  // Each archive is an independent collection, even when names or paths coincide.
+  const sources = new Map<object | undefined, ImportedAnswerFile[]>();
+  for (const entry of supported) {
+    const source = archives.get(entry.file);
+    const files = sources.get(source) ?? [];
+    files.push(entry);
+    sources.set(source, files);
   }
+  const rawGroups = [...sources.values()].flatMap((source) => {
+    const directories = new Map<string, {
+      sourceName: string;
+      sourceKind: 'directory';
+      files: ImportedAnswerFile[];
+      match: RosterMatch<T>;
+    }>();
+    const flatFiles: ImportedAnswerFile[] = [];
+    for (const entry of normalizeRelativePaths(source, students)) {
+      const parents = splitImportPath(entry.path).slice(0, -1);
+      if (!parents.length) {
+        flatFiles.push(entry);
+        continue;
+      }
+      // Only collapse subfolders under the same uniquely identified ancestor.
+      const matches = parents.map((name) => matchRosterStudent(name, students));
+      const candidates = new Map<string, T>();
+      for (const match of matches) {
+        if (match.kind === 'unique') candidates.set(match.student.id, match.student);
+        if (match.kind === 'confirm') {
+          for (const student of match.candidates) candidates.set(student.id, student);
+        }
+      }
+      const owner = matches.findIndex((match) => match.kind === 'unique');
+      const safe = owner >= 0 && candidates.size === 1 && !matches.some((match) => match.kind === 'confirm');
+      const key = parents.slice(0, safe ? owner + 1 : parents.length).join('/');
+      const existing = directories.get(key);
+      if (existing) {
+        existing.files.push(entry);
+        continue;
+      }
+      const match: RosterMatch<T> = safe ? matches[owner]
+        : candidates.size > 1 ? { kind: 'confirm', candidates: [...candidates.values()], reason: 'ambiguous' }
+        : matches.find((candidate) => candidate.kind === 'confirm') ?? { kind: 'none' };
+      directories.set(key, {
+        sourceName: safe ? parents[owner] : parents.join(' · '),
+        sourceKind: 'directory',
+        files: [entry],
+        match,
+      });
+    }
+    return [
+      ...directories.values(),
+      ...groupFlatFiles(flatFiles, students).map((group) => ({ ...group, sourceKind: 'file' as const })),
+    ];
+  });
 
-  const rawGroups = [
-    ...Array.from(directories, ([sourceName, files]) => ({
-      sourceName,
-      sourceKind: 'directory' as const,
-      files,
-      match: matchRosterStudent(sourceName, students),
-    })),
-    ...groupFlatFiles(flatFiles, students).map((group) => ({ ...group, sourceKind: 'file' as const })),
-  ];
-
-  const groups: ClassAnswerImportGroup<T>[] = rawGroups.map((group) => {
+  const groups: ClassAnswerImportGroup<T>[] = rawGroups.map((group, index) => {
       const files = [...group.files].sort((left, right) =>
         collator.compare(left.path, right.path),
       );
@@ -740,7 +694,7 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
         }
       }
       return {
-        id: `g_${group.sourceKind}_${group.sourceName}_${files[0]?.path ?? ''}`,
+        id: `g_${index}_${group.sourceKind}_${group.sourceName}_${files[0]?.path ?? ''}`,
         sourceName: group.sourceName,
         sourceKind: group.sourceKind,
         files,
@@ -749,7 +703,7 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
         blockedReasons,
       };
     });
-  if (directories.size) {
+  if (groups.some((group) => group.sourceKind === 'directory')) {
     groups.sort((left, right) => collator.compare(left.sourceName, right.sourceName));
   }
 

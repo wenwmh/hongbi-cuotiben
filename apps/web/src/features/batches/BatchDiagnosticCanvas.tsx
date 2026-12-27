@@ -244,7 +244,7 @@ import {
   formatScore,
 } from '@/lib/format';
 import { MathText } from '@/components/MathText';
-import { Button, buttonVariants } from '@/components/ui/primitives';
+import { Select, Button, buttonVariants } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 
 export function BatchTriageCallout({
@@ -550,16 +550,16 @@ export function BatchDiagnosticOverview({
     <div className="flex flex-wrap items-center justify-between gap-2">
       <label className="flex items-center gap-1 text-xs text-[var(--ink-secondary)]">
         预选
-        <select
+        <Select
           aria-label="二练预选数量"
-          value={defaultCount}
+          value={String(defaultCount)}
           onChange={(event) => remediation.selectTop(Number(event.target.value))}
           className="h-7 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1"
         >
           {missedStats.slice(0, 200).map((row, index) => (
             <option key={row.key} value={index + 1}>前 {index + 1} 题</option>
           ))}
-        </select>
+        </Select>
       </label>
       <Button size="sm" variant="secondary" onClick={remediation.confirm}>
         {remediation.customized && keys.length > 0

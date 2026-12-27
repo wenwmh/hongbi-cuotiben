@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { FileText, Sparkles, Upload, X } from 'lucide-react';
+import { FileText, ListChecks, Upload, X } from 'lucide-react';
 import type { Batch, Paper, PaperSourceKind } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import {
@@ -251,7 +251,7 @@ export function PromotePaperModal({
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ink-primary)]">
-                <Sparkles className="h-4 w-4 text-[var(--brand)]" />
+                <ListChecks className="h-4 w-4 text-[var(--brand)]" />
                 高保真结构化提取入库
               </span>
               <Badge tone="info">推荐</Badge>

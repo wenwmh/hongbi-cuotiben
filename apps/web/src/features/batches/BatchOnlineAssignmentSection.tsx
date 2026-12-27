@@ -15,7 +15,7 @@ import {
   RefreshCw,
   Search,
   Send,
-  Sparkles,
+  ListChecks,
   Trash2,
   X,
 } from 'lucide-react';
@@ -501,7 +501,7 @@ export function BatchOnlineAssignmentBar({
                 actions.batchGradeLock.trigger(() => actions.batchGradeMutation.mutate());
               }}
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <ListChecks className="h-3.5 w-3.5" />
               送批新交答卷（{gradeableCount}）
             </Button>
 

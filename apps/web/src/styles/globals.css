@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "katex/dist/katex.min.css";
 @import "./tokens.css";
+@import "./desk.css";
+@import "./review.css";
 
 @theme {
   --font-display: var(--font-display);
@@ -345,12 +347,7 @@
   position: absolute;
   inset: 0;
   width: 48%;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.36) 50%,
-    transparent 100%
-  );
+  background: rgba(255, 255, 255, 0.26);
   animation: hb-progress-shimmer 1.8s var(--ease-editorial) infinite;
   pointer-events: none;
 }

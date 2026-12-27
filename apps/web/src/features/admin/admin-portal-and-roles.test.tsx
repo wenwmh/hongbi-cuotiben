@@ -337,11 +337,11 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     await waitFor(() => {
       expect(teacherBlocked.router.state.location.pathname).toBe('/batches');
     });
-    // 教师端只剩 3 个一级栏目；教学偏好收纳进账号下拉菜单
+    // 教师端显示教学导航；教学偏好收纳进账号下拉菜单
     expect(await screen.findByRole('navigation', { name: '教师端主导航' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '作业与阅卷' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '题库与错题' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '班级' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '题库与组卷' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '切换班级' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '用户与配额' })).toBeNull();
 
     const accountTrigger = screen.getByRole('button', { name: /账号菜单 teacher_lin/ });

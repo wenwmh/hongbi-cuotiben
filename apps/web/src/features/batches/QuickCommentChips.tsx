@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
 import type { User } from '@hongbi/schema';
-import { Plus, Sparkles, X } from 'lucide-react';
+import { Plus, ListChecks, X } from 'lucide-react';
 
 export const DEFAULT_QUICK_COMMENT_PHRASES = [
   '计算/符号笔误',
@@ -137,7 +137,7 @@ export function QuickCommentChips({
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)] mr-0.5">
-          <Sparkles className="h-3 w-3 text-[var(--brand)]" />
+          <ListChecks className="h-3 w-3 text-[var(--brand)]" />
           常用评语
         </span>
         {DEFAULT_QUICK_COMMENT_PHRASES.map((phrase) => (
