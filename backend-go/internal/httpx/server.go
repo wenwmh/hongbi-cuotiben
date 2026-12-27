@@ -226,11 +226,6 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		skipGlobalModules:      deps.SkipGlobalRouteModules,
 	}
 
-	if deps.VNext != nil {
-		if err := s.syncDefault(context.Background(), deps.VNext, ""); err != nil {
-			return nil, err
-		}
-	}
 	s.router = s.buildRouter(deps.VNext)
 	return s, nil
 }
