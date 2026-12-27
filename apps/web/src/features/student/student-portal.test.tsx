@@ -1119,6 +1119,15 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(await screen.findByRole('heading', { name: sampleMistakes[1].title })).toBeVisible();
   });
 
+  it('#156 空列表也按历史结果读取，消费深链后详情继续可见', async () => {
+    mockStudentApi.listMyMistakes.mockImplementation(async (p?: { questionResultId?: string }) =>
+      p?.questionResultId === 'qr-old' ? [sampleMistakes[1]] : []);
+    renderAt('/student/mistakes?questionResultId=qr-old');
+    expect(await screen.findByRole('heading', { name: sampleMistakes[1].title })).toBeVisible();
+    expect(mockStudentApi.listMyMistakes).toHaveBeenCalledWith({ questionResultId: 'qr-old' });
+    expect(screen.getByText('我的作答与批改点评')).toBeVisible();
+  });
+
   it('回归 2：在「待订正」筛选下直接对默认首题（selectedId=null）提交 AI 检查订正，列表重拉移除该题后复批结果稳固驻留且不出现「第 0 题」', async () => {
     let uncorrectedFetchCount = 0;
     mockStudentApi.listMyMistakes.mockImplementation(async (params?: { corrected?: boolean }) => {

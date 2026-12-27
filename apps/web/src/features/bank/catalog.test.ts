@@ -6,6 +6,7 @@ import { alternatives, groupQuestions, move, numbered, total } from '../paper-bu
 
 const q = {
   id: 'one',
+  poolStatus: 'verified',
   kind: 'written',
   stemLatex: '求面积',
   defaultMaxScore: 6,
@@ -61,6 +62,13 @@ it('排除已选题、难度不符和无交集考点，缺图不能导出', () =
     ),
   ).toEqual([candidate]);
   expect(needsVector({ ...q, figureKind: 'geometry', figureSvg: null })).toBe(true);
+  expect(
+    needsVector({
+      ...q,
+      figureKind: 'none',
+      parts: [{ figureKind: 'geometry', figureImageKey: 'original.png' }],
+    } as PoolQuestionView),
+  ).toBe(true);
   expect(
     needsVector({
       ...q,

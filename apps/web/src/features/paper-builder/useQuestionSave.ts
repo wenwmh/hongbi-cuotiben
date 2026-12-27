@@ -1,7 +1,7 @@
 import { refreshSharedQuestion } from '../papers/libraryCache';
 import { useMutation } from '@tanstack/react-query';
 import type { PaperDetail, PaperQuestion } from '@hongbi/schema';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import {
   buildDirtyQuestionPatch,
   computeQuestionConflictDiffs,
@@ -12,13 +12,23 @@ import {
 
 import type { QuestionForm } from './useQuestionForm';
 
-export function useQuestionSave(
-  form: QuestionForm,
-) {
+export function useQuestionSave(form: QuestionForm) {
   const {
-    paperId, question, queryClient, push, setBaseQuestion, baseQuestionRef, setAnswerLatex,
-    setAnalysisLatex, mountedRef, latestUpdatedAtRef, setConflictState, setConfirmAnswerOpen,
-    setReverifyNotice, buildNormalizedDraft, applySavedQuestion,
+    paperId,
+    question,
+    queryClient,
+    push,
+    setBaseQuestion,
+    baseQuestionRef,
+    setAnswerLatex,
+    setAnalysisLatex,
+    mountedRef,
+    latestUpdatedAtRef,
+    setConflictState,
+    setConfirmAnswerOpen,
+    setReverifyNotice,
+    buildNormalizedDraft,
+    applySavedQuestion,
   } = form;
   const handleVersionConflict = async (err: unknown, draft: NormalizedQuestionDraft) => {
     let remote = extractConflictRemoteQuestion(err);
@@ -49,8 +59,11 @@ export function useQuestionSave(
       // 始终以本地基线快照 baseQuestionRef.current 计算脏字段；覆盖提交时仅替换 expectedUpdatedAt 为远端最新版本，绝不回滚远端未冲突字段
       const baseSnap = baseQuestionRef.current;
       const expectedUpdatedAt = opts?.forceRemote?.updatedAt ?? baseSnap.updatedAt;
-      const { patch, dirtyFields, substantiveStemOrScoreChanged, answerEdited } =
-        buildDirtyQuestionPatch(baseSnap, draft, { expectedUpdatedAt });
+      const { patch, dirtyFields, substantiveStemOrScoreChanged, answerEdited } = buildDirtyQuestionPatch(
+        baseSnap,
+        draft,
+        { expectedUpdatedAt },
+      );
       if (dirtyFields.length === 0) {
         return {
           updated: opts?.forceRemote ?? baseSnap,
@@ -161,11 +174,22 @@ export function useQuestionSave(
 
   const forkVariantMutation = useMutation({
     mutationFn: async () => {
-      if (!question.questionId) {
-        throw new Error('本题还未关联题库原题，请点击「保存本题」');
-      }
       const draft = buildNormalizedDraft();
       const baseSnap = baseQuestionRef.current;
+      if (!baseSnap.questionId) throw new Error('本题还未关联题库原题，请点击「保存本题」');
+      // Paper rows expose max(paper_item.updated_at, question.updated_at). The pool PATCH
+      // checks the question timestamp alone. Never advance a dirty draft to a newer version.
+      const original = await api.getPoolQuestion(baseSnap.questionId);
+      const expectedUpdatedAt = original.updatedAt;
+      if (
+        question.questionId !== baseSnap.questionId ||
+        original.id !== baseSnap.questionId ||
+        !expectedUpdatedAt ||
+        !baseSnap.updatedAt ||
+        Date.parse(expectedUpdatedAt) > Date.parse(baseSnap.updatedAt)
+      ) {
+        throw new ApiError(412, '题库原题已变更');
+      }
       const answerEdited = draft.answerLatex !== baseSnap.answerLatex.trim();
       const nextAnswerSource =
         answerEdited && draft.answerLatex
@@ -173,8 +197,9 @@ export function useQuestionSave(
           : answerEdited && !draft.answerLatex
             ? ('none' as const)
             : (baseSnap.answerSource ?? 'none');
-      const forkedRes = await api.updatePoolQuestion(question.questionId, {
-        editMode: 'fork_variant',
+      const patch = {
+        editMode: 'fork_variant' as const,
+        expectedUpdatedAt,
         rebindPaperItemId: question.id,
         kind: draft.kind,
         defaultMaxScore: draft.maxScore,
@@ -192,47 +217,45 @@ export function useQuestionSave(
         ...(draft.editedFigureFields.has('figureMode') ? { figureMode: draft.figureMode } : {}),
         knowledgePoints: draft.knowledgePoints,
         rubric: draft.rubric,
-      });
-      let updatedPaperQuestion: PaperQuestion | null = null;
-      if (draft.no && draft.no !== baseSnap.no.trim()) {
-        updatedPaperQuestion = await api.updatePaperQuestion(question.id, {
-          no: draft.no,
-          ...(baseSnap.updatedAt ? { expectedUpdatedAt: baseSnap.updatedAt } : {}),
-        });
-      }
-      return { forkedRes, updatedPaperQuestion, targetNo: draft.no };
-    },
-    onSuccess: ({ forkedRes, updatedPaperQuestion, targetNo }) => {
-      const forkedQ = 'question' in forkedRes ? forkedRes.question : forkedRes;
-      const resolvedNo = updatedPaperQuestion?.no ?? (targetNo || question.no);
-      const mergedForked: PaperQuestion = {
-        ...baseQuestionRef.current,
-        ...(updatedPaperQuestion ?? {}),
-        questionId: forkedQ.id,
-        no: resolvedNo,
-        kind: forkedQ.kind,
-        maxScore: forkedQ.defaultMaxScore,
-        stemLatex: forkedQ.stemLatex,
-        optionsJson: forkedQ.optionsJson,
-        structuredOptions: forkedQ.structuredOptions,
-        optionLayout: forkedQ.optionLayout,
-        parts: forkedQ.parts,
-        answerLatex: forkedQ.answerLatex,
-        analysisLatex: forkedQ.analysisLatex,
-        answerSource: forkedQ.answerSource,
-        figureKind: forkedQ.figureKind,
-        figureSvg: forkedQ.figureSvg,
-        figureTikz: forkedQ.figureTikz,
-        figureCaption: forkedQ.figureCaption,
-        figureMode: forkedQ.figureMode,
-        figureImageKey: forkedQ.figureImageKey ?? baseQuestionRef.current.figureImageKey,
-        knowledgePoints: forkedQ.knowledgePoints,
-        rubric: forkedQ.rubric,
       };
-      applySavedQuestion(mergedForked);
-      push(`已在题库新建变式，本卷第 ${resolvedNo} 题已改用该变式`, 'success');
+      const forkedRes = await api.updatePoolQuestion(baseSnap.questionId, patch);
+      const forked = 'question' in forkedRes ? forkedRes.question : forkedRes;
+      if (draft.no === baseSnap.no.trim()) {
+        // Publish the binding immediately. applySavedQuestion revalidates the paper
+        // in the background, and useDraftProtection only adopts it for clean forms.
+        return {
+          ...baseSnap,
+          ...forked,
+          id: baseSnap.id,
+          createdAt: baseSnap.createdAt,
+          questionId: forked.id,
+          maxScore: forked.defaultMaxScore,
+        };
+      }
+      // Rebinding bumps the paper item version independently of the new pool row.
+      refreshSharedQuestion(queryClient);
+      const paper = await api.getPaper(paperId);
+      const rebound = paper.questions.find((row) => row.id === question.id);
+      if (!rebound?.updatedAt || rebound.questionId !== forked.id) {
+        throw new ApiError(412, '变式已创建，试卷关联已变化');
+      }
+      return api.updatePaperQuestion(question.id, {
+        no: draft.no,
+        expectedUpdatedAt: rebound.updatedAt,
+      });
     },
-    onError: (err) => push((err as Error).message, 'error'),
+    onSuccess: (updated) => {
+      applySavedQuestion(updated);
+      push('已在题库新建变式，本卷第 ' + updated.no + ' 题已改用该变式', 'success');
+    },
+    onError: (error) => {
+      if (isQuestionVersionConflictError(error)) {
+        refreshSharedQuestion(queryClient);
+        push('题库原题或试卷关联已变更，已保留本地草稿。请先核对最新试卷再继续。', 'error');
+        return;
+      }
+      push(error.message, 'error');
+    },
   });
 
   return { saveMutation, confirmAnswerMutation, forkVariantMutation };

@@ -1,3 +1,4 @@
+import { useMutation } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { getPoolStatusMeta } from '@/lib/format';
 import { ModalDialog } from '@/components/ui/primitives';
@@ -5,19 +6,66 @@ import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { AssemblePaperModal } from '@/components/AssemblePaperModal';
 import { RedrawFigureModal } from '@/components/RedrawFigureModal';
 import { PoolPhotoCaptureDialog } from '../papers/QuestionPoolWorkbench';
-import { refreshSharedQuestion } from '../papers/libraryCache';
+import { patchPoolLists, refreshSharedQuestion } from '../papers/libraryCache';
 import { QuestionReferences } from '../papers/QuestionActions';
 import { QuestionDeleteDialog } from '../papers/QuestionDeleteDialog';
 import { Question, EditQuestion } from './Question';
-import { needsVector } from './catalog';
+import { needsVector, type BankQuestion } from './catalog';
 import type { BankState } from './useBank';
 
 export function BankDialogs({ bank }: { bank: BankState }) {
   const {
-    papers, selectedMap, setSelectedMap, client, navigate, push, editing, setEditing, photo,
-    setPhoto, quick, setQuick, review, setReview, redraw, setRedraw, redrawTrigger, search,
-    redraws, items, manage, ready, deleting, verifying, update, applyRedraw,
+    papers,
+    selectedMap,
+    setSelectedMap,
+    client,
+    navigate,
+    push,
+    editing,
+    setEditing,
+    photo,
+    setPhoto,
+    quick,
+    setQuick,
+    review,
+    setReview,
+    redraw,
+    setRedraw,
+    redrawTrigger,
+    search,
+    redraws,
+    items,
+    manage,
+    ready,
+    deleting,
+    verifying,
+    update,
+    applyRedraw,
   } = bank;
+  const approve = useMutation({
+    mutationFn: async (q: BankQuestion) => {
+      if (!q.updatedAt?.trim()) throw new Error('缺少题图版本，请刷新后重新核对。');
+      const patch = { editMode: 'errata' as const, vectorReviewed: true, expectedUpdatedAt: q.updatedAt };
+      const result = await api.updatePoolQuestion(q.id, patch);
+      return 'question' in result ? result.question : result;
+    },
+    onSuccess: (row) => {
+      patchPoolLists(client, row.id, row);
+      update(row);
+      refreshSharedQuestion(client);
+      setReview(undefined);
+      push('矢量图已审核', 'success');
+    },
+    onError: (error) => {
+      refreshSharedQuestion(client);
+      push(
+        (error as { status?: number }).status === 412
+          ? '题图已变更，请重新打开并核对最新题图。'
+          : error.message,
+        'error',
+      );
+    },
+  });
   return (
     <>
       {editing && (
@@ -47,7 +95,12 @@ export function BankDialogs({ bank }: { bank: BankState }) {
         }}
       />
       {review && (
-        <ModalDialog open title="审矢量图" onClose={() => setReview(undefined)}>
+        <ModalDialog
+          open
+          title="审矢量图"
+          preventClose={approve.isPending}
+          onClose={() => setReview(undefined)}
+        >
           <div className="hb-work hb-stack">
             <Question q={review} />
             {needsVector(review) && <p className="hb-risk">请先重绘缺失的矢量图，或打开引用试卷重框。</p>}
@@ -55,6 +108,7 @@ export function BankDialogs({ bank }: { bank: BankState }) {
             <div className="hb-row">
               <button
                 className="hb-btn"
+                disabled={approve.isPending}
                 onClick={() => {
                   setReview(undefined);
                   setRedraw(review);
@@ -62,17 +116,27 @@ export function BankDialogs({ bank }: { bank: BankState }) {
               >
                 重新绘制
               </button>
-              {review.poolStatus === 'candidate' && (
+              {review.pendingVector ? (
                 <button
                   className="hb-btn hb-primary"
-                  disabled={needsVector(review)}
-                  onClick={() => {
-                    manage.verify(review);
-                    setReview(undefined);
-                  }}
+                  disabled={approve.isPending || needsVector(review)}
+                  onClick={() => approve.mutate(review)}
                 >
-                  核对无误，确认入库
+                  核对无误，确认矢量图
                 </button>
+              ) : (
+                review.poolStatus === 'candidate' && (
+                  <button
+                    className="hb-btn hb-primary"
+                    disabled={needsVector(review)}
+                    onClick={() => {
+                      manage.verify(review);
+                      setReview(undefined);
+                    }}
+                  >
+                    核对无误，确认入库
+                  </button>
+                )
               )}
             </div>
           </div>

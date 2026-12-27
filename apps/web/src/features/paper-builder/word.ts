@@ -6,15 +6,47 @@ const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationsh
 const relationships = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const drawing = 'http://schemas.openxmlformats.org/drawingml/2006';
 
+function validSize(width: number, height: number) {
+  return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0;
+}
+
+export function printableSvg(element: SVGSVGElement) {
+  const svg = element.cloneNode(true) as SVGSVGElement;
+  const box = element
+    .getAttribute('viewBox')
+    ?.trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  const rect = element.getBoundingClientRect();
+  let width = rect.width;
+  let height = rect.height;
+  if (box?.length === 4 && validSize(box[2], box[3])) {
+    width = box[2];
+    height = box[3];
+  } else if (!validSize(width, height)) {
+    width = Number(element.getAttribute('width'));
+    height = Number(element.getAttribute('height'));
+  }
+  if (!validSize(width, height)) throw new Error('题图尺寸无效，请先校题或重新绘制');
+  svg.removeAttribute('xmlns');
+  svg.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns', 'http://www.w3.org/2000/svg');
+  svg.setAttribute('width', String(Math.max(1, Math.round(width))));
+  svg.setAttribute('height', String(Math.max(1, Math.round(height))));
+  return new XMLSerializer().serializeToString(svg);
+}
+
 async function asPng(element: SVGSVGElement | HTMLImageElement) {
   const image = new Image();
-  if (element instanceof SVGSVGElement) {
-    const svg = new XMLSerializer().serializeToString(element);
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-  } else {
-    image.src = element.src;
+  image.src =
+    element instanceof SVGSVGElement
+      ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(printableSvg(element))
+      : element.src;
+  try {
+    await image.decode();
+  } catch {
+    throw new Error('题图加载失败，请检查原图后重新导出 Word');
   }
-  await image.decode();
+  if (!validSize(image.naturalWidth, image.naturalHeight)) throw new Error('题图尺寸无效，请检查原图');
   const canvas = document.createElement('canvas');
   const scale = Math.min(1024 / image.naturalWidth, 768 / image.naturalHeight);
   canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
@@ -28,8 +60,12 @@ async function asPng(element: SVGSVGElement | HTMLImageElement) {
   return { bytes: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height };
 }
 
-function paragraph(text: string, bold = false, center = false) {
-  const escaped = text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+export function paragraph(text: string, bold = false, center = false) {
+  const escaped = text
+    .replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
   return (
     '<w:p><w:pPr><w:spacing w:after="150"/>' +
     (center ? '<w:jc w:val="center"/>' : '') +
@@ -71,7 +107,14 @@ function picture(id: number, width: number, height: number) {
 }
 
 export async function downloadWord(sheet: HTMLElement, title: string) {
+  if (sheet.querySelector('[data-slot="question-figure-error"]')) {
+    throw new Error('试卷中有缺失题图，请校题后再导出 Word');
+  }
   const page = sheet.cloneNode(true) as HTMLElement;
+  // Detached SVG clones lose their layout bounds. Rasterize the corresponding live nodes.
+  const originals = new Map<Element, SVGSVGElement | HTMLImageElement>();
+  const live = sheet.querySelectorAll<SVGSVGElement | HTMLImageElement>('svg,img');
+  page.querySelectorAll('svg,img').forEach((copy, i) => originals.set(copy, live[i]));
   page.querySelectorAll('.no-print,.lucide').forEach((e) => e.remove());
   page.querySelectorAll('.katex').forEach((el) => {
     const tex = el.querySelector('annotation')?.textContent ?? '';
@@ -105,7 +148,7 @@ export async function downloadWord(sheet: HTMLElement, title: string) {
     parts.push(paragraph(text, block.matches('h1,h2'), block.matches('h1,.hb-sub,.hb-binding')));
     for (const figure of figures) {
       const id = images.length + 1;
-      const png = await asPng(figure);
+      const png = await asPng(originals.get(figure) ?? figure);
       const path = 'media/figure' + id + '.png';
       entries.set('word/' + path, png.bytes);
       images.push('<Relationship Id="img' + id + '" Type="' + office + '/image" Target="' + path + '"/>');

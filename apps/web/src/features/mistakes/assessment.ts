@@ -40,18 +40,66 @@ export function summarize(stats: BatchQuestionStat[], questions: PaperQuestion[]
   return { rows, topics, count, missed, students: students.size };
 }
 
-export function sourceOf(title: string) {
+export type AssessmentSource = 'homework' | 'exit_ticket' | 'exam';
+type Metadata = {
+  assessmentDate?: string | null;
+  assessmentSource?: AssessmentSource | null;
+  questionVersion?: string;
+  topics?: string[];
+};
+type Attempt = Metadata &
+  Pick<
+    ClassStudentMistakeItem,
+    | 'questionResultId'
+    | 'questionId'
+    | 'questionNo'
+    | 'batchId'
+    | 'batchTitle'
+    | 'submissionId'
+    | 'score'
+    | 'maxScore'
+  > & { source?: AssessmentSource | null };
+type HistoryItem = Omit<ClassStudentMistakeItem, 'attempts'> & Metadata & { attempts?: Attempt[] };
+export type HistoryRow = Omit<HistoryItem, 'attempts'>;
+
+export function sourceOf(title: string, source?: AssessmentSource | null) {
+  if (source === 'exit_ticket') return '出门考';
+  if (source === 'homework') return '作业';
+  if (source === 'exam') return '考试';
   return /出门考|出口测/.test(title) ? '出门考' : '作业';
+}
+
+export function historyRows(items: HistoryItem[], batches: ({ id: string } & Metadata)[]): HistoryRow[] {
+  const metadata = new Map(batches.map((b) => [b.id, b]));
+  return items.flatMap(({ attempts, ...item }) => {
+    const records: Attempt[] = attempts?.length ? attempts : [item];
+    return records.map((attempt) => {
+      const batch = metadata.get(attempt.batchId);
+      return {
+        ...item,
+        ...attempt,
+        assessmentDate:
+          attempt.assessmentDate ??
+          batch?.assessmentDate ??
+          (item.batchId === attempt.batchId ? item.assessmentDate : null),
+        assessmentSource:
+          attempt.assessmentSource ??
+          attempt.source ??
+          batch?.assessmentSource ??
+          (item.batchId === attempt.batchId ? item.assessmentSource : null),
+      };
+    });
+  });
 }
 
 export function reviewRange(year: number, period: string, from: string, to: string) {
   switch (period) {
     case '第四季度':
-      return [year + '-10-01', year + '-12-31'];
+      return [year + '-10-01', year + 1 + '-01-01'];
     case '期中复习':
-      return [year + '-10-01', year + '-11-10'];
+      return [year + '-10-01', year + '-11-11'];
     case '期末复习':
-      return [year + '-11-11', year + '-12-31'];
+      return [year + '-11-11', year + 1 + '-01-01'];
     case '自定义日期':
       return [from, to];
     default:
@@ -59,16 +107,20 @@ export function reviewRange(year: number, period: string, from: string, to: stri
   }
 }
 
-export function groupAttempts(items: ClassStudentMistakeItem[], range: string[], source: string) {
-  const groups = new Map<string, ClassStudentMistakeItem[]>();
-  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
-  for (const item of [...items].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))) {
-    const day = date.format(new Date(item.createdAt));
-    if ((range[0] && day < range[0]) || (range[1] && day > range[1])) continue;
-    if (source !== '全部' && sourceOf(item.batchTitle) !== source) continue;
-    const key = item.questionId || item.teacherMistakeId || item.paperQuestionId || item.questionResultId;
+export function groupAttempts(items: HistoryRow[], [from, to]: string[], source: string) {
+  const groups = new Map<string, HistoryRow[]>();
+  const seen = new Set<string>();
+  const sorted = [...items].sort((a, b) => (b.assessmentDate ?? '').localeCompare(a.assessmentDate ?? ''));
+  for (const item of sorted) {
+    const day = item.assessmentDate;
+    if ((from || to) && (!day || (from && day < from) || (to && day >= to))) continue;
+    if (source !== '全部' && sourceOf(item.batchTitle, item.assessmentSource) !== source) continue;
+    if (seen.has(item.questionResultId)) continue;
+    seen.add(item.questionResultId);
+    const id = item.questionId || item.teacherMistakeId || item.paperQuestionId || item.questionResultId;
+    const key = JSON.stringify([id, item.questionVersion ?? '']);
     const list = groups.get(key) ?? [];
-    if (!list.some((other) => other.questionResultId === item.questionResultId)) list.push(item);
+    list.push(item);
     groups.set(key, list);
   }
   return [...groups.entries()];

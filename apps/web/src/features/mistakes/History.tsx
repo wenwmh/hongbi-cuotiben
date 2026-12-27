@@ -7,7 +7,7 @@ import { paperExportApi } from '@/lib/paperExportApi';
 import { Select } from '@/components/ui/primitives';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { usePaperSources } from '../bank/catalog';
-import { groupAttempts, reviewRange, sourceOf } from './assessment';
+import { groupAttempts, historyRows, reviewRange, sourceOf } from './assessment';
 
 export function History() {
   const [params] = useSearchParams();
@@ -34,11 +34,7 @@ export function History() {
     enabled: !!student,
   });
   const feed = useQuery({ queryKey: ['batches', 'report'], queryFn: api.listBatchSummaries });
-  const assessments = new Map(feed.data?.map((batch) => [batch.id, batch.createdAt]));
-  const rows = (history.data?.items ?? []).map((row) => ({
-    ...row,
-    createdAt: assessments.get(row.batchId) ?? row.createdAt,
-  }));
+  const rows = historyRows(history.data?.items ?? [], feed.data ?? []);
   const batches = new Set(rows.map((row) => row.batchId));
   const ids = [
     ...new Set((feed.data ?? []).flatMap((b) => (b.paperId && batches.has(b.id) ? [b.paperId] : []))),
@@ -52,14 +48,17 @@ export function History() {
     }
   }
   const topicsOf = (row: (typeof rows)[number]) =>
-    tags.get(row.paperQuestionId ?? '') ?? tags.get(row.questionId ?? '') ?? [];
+    row.topics ?? tags.get(row.paperQuestionId ?? '') ?? tags.get(row.questionId ?? '') ?? [];
   const topics = [...new Set(rows.flatMap(topicsOf))];
   const range = reviewRange(year, period, from, to);
-  const groups = groupAttempts(
-    rows.filter((r) => !topic || topicsOf(r).includes(topic)),
-    range,
-    source,
-  );
+  const invalidRange = period === '自定义日期' && (!from || !to || from >= to);
+  const groups = invalidRange
+    ? []
+    : groupAttempts(
+        rows.filter((r) => !topic || topicsOf(r).includes(topic)),
+        range,
+        source,
+      );
   const selected = groups.filter(([key]) => checked.has(key));
   const download = useMutation({
     mutationFn: () =>
@@ -77,7 +76,7 @@ export function History() {
       <header className="hb-between">
         <div>
           <h1>个人历史错题本</h1>
-          <div className="hb-note">按测评时间倒序　·　同一标准题合并计次</div>
+          <div className="hb-note">按测评日期倒序　·　同题同版本合并计次</div>
         </div>
         <button
           className="hb-btn hb-primary"
@@ -140,11 +139,12 @@ export function History() {
               至
               <input
                 type="date"
-                aria-label="结束日期"
+                aria-label="结束日期（不含）"
                 className="hb-field"
                 value={to}
                 onChange={(e) => setTo(e.target.value)}
               />
+              （不含结束日）
             </>
           ) : (
             period !== '全部时间' && (
@@ -158,11 +158,13 @@ export function History() {
                     ...new Set([
                       String(year),
                       String(new Date().getFullYear()),
-                      ...rows.map((r) => r.createdAt.slice(0, 4)),
+                      ...rows.flatMap((r) => (r.assessmentDate ? [r.assessmentDate.slice(0, 4)] : [])),
                     ]),
                   ].map((v) => ({ value: v, label: v + ' 年' }))}
                 />
-                <small>{range.join(' — ')}</small>
+                <small>
+                  {range[0]}（含）至 {range[1]}（不含）
+                </small>
               </>
             )
           )}
@@ -174,7 +176,7 @@ export function History() {
               {s}
             </button>
           ))}
-          <small className="hb-note">按测评标题中的「出门考」「出口测」识别</small>
+          <small className="hb-note">缺少来源时按测评标题识别</small>
         </div>
       </div>
       {error && (
@@ -201,8 +203,8 @@ export function History() {
         <p>
           {history.isLoading
             ? '正在读取错题…'
-            : range[0] && range[1] && range[0] > range[1]
-              ? '开始日期应早于或等于结束日期'
+            : invalidRange
+              ? '请填写起止日期，开始日期须早于结束日期'
               : '当前范围没有错题'}
         </p>
       )}
@@ -225,6 +227,11 @@ export function History() {
             <div className="hb-stack flex-1 min-w-0">
               <div className="hb-row">
                 <b>1 题 · {list.length} 次错误</b>
+                {q.questionVersion && (
+                  <span className="hb-note" title={q.questionVersion}>
+                    版本 {q.questionVersion.slice(0, 8)}
+                  </span>
+                )}
                 {topicsOf(q).map((tag) => (
                   <span className="hb-tag" key={tag}>
                     {tag}
@@ -239,7 +246,8 @@ export function History() {
               {list.map((item) => (
                 <div className="hb-between hb-note" key={item.questionResultId}>
                   <span>
-                    {new Date(item.createdAt).toLocaleDateString('zh-CN')}　{sourceOf(item.batchTitle)}　·　
+                    {item.assessmentDate || '待补日期'}　{sourceOf(item.batchTitle, item.assessmentSource)}
+                    　·　
                     {item.batchTitle} / 第 {item.questionNo} 题
                   </span>
                   <Link

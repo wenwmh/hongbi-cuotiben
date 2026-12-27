@@ -1,5 +1,5 @@
 import { ArrowUp, ArrowDown } from 'lucide-react';
-import { difficulty } from '../bank/catalog';
+import { difficulty, topicsOf } from '../bank/catalog';
 import { move, total, type Section } from './structure';
 import { numerals, components } from './usePaperBuilder';
 import type { BuilderState } from './usePaperBuilder';
@@ -8,7 +8,7 @@ function Quality({ sections }: { sections: Section[] }) {
   const items = sections.flatMap((s) => s.items);
   const tags = new Map<string, number>();
   for (const { q } of items) {
-    for (const tag of new Set(q.knowledgePoints)) tags.set(tag, (tags.get(tag) ?? 0) + 1);
+    for (const tag of topicsOf(q)) tags.set(tag, (tags.get(tag) ?? 0) + 1);
   }
   function distribution(label: string, count: number) {
     return (
@@ -60,7 +60,7 @@ export function PaperInspector({ builder }: { builder: BuilderState }) {
           ))}
         </div>
         {!!pending.length && (
-          <div className="hb-tag hb-warn">{pending.length} 题含待审矢量图，完成校题后可导出、发布。</div>
+          <div className="hb-tag hb-warn">{pending.length} 题含待审或缺失的矢量图，完成校题后可导出、发布。</div>
         )}
         <input
           className="hb-field"

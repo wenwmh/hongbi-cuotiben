@@ -1,5 +1,6 @@
 import { scalePartScores, type PoolQuestionView } from '@hongbi/schema';
-import { category, difficulty } from '../bank/catalog';
+import { ApiError, requestJson } from '@/lib/api';
+import { category, difficulty, loadCatalog, requiresReview, topicsOf } from '../bank/catalog';
 
 export const order = ['选择题', '判断题', '填空题', '解答题', '证明题'];
 export type Item = { q: PoolQuestionView; score: number };
@@ -36,13 +37,33 @@ export function move<T>(items: T[], index: number, delta: number) {
   return next;
 }
 
+function eligible(candidate: PoolQuestionView, used: Set<string>) {
+  return !used.has(candidate.id) && candidate.poolStatus === 'verified' && !requiresReview(candidate);
+}
+
 export function alternatives(q: PoolQuestionView, options: PoolQuestionView[], used: Set<string>) {
   return options.filter(
     (candidate) =>
-      !used.has(candidate.id) &&
-      candidate.poolStatus !== 'incomplete' &&
+      eligible(candidate, used) &&
+      candidate.subject === q.subject &&
       category(candidate) === category(q) &&
       difficulty(candidate) === difficulty(q) &&
-      candidate.knowledgePoints.some((tag) => q.knowledgePoints.includes(tag)),
+      topicsOf(candidate).some((tag) => topicsOf(q).includes(tag)),
   );
+}
+
+export async function replacements(q: PoolQuestionView, excluded: string[], signal: AbortSignal) {
+  const used = new Set([...excluded, q.id]);
+  const params = new URLSearchParams({ excludeIds: [...used].join(',') });
+  try {
+    const data = await requestJson<{ items: PoolQuestionView[] }>(
+      '/questions/' + encodeURIComponent(q.id) + '/similar?' + params,
+      { signal },
+    );
+    return data.items.filter((candidate) => eligible(candidate, used) && category(candidate) === category(q));
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 404) throw error;
+    const local = await loadCatalog({ poolStatus: 'all' }, signal);
+    return alternatives(q, local.items, used);
+  }
 }

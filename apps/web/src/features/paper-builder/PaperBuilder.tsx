@@ -108,7 +108,7 @@ export function PaperBuilder(props: Parameters<typeof usePaperBuilder>[0]) {
                   <p>
                     {catalog.isLoading
                       ? '加载候选题…'
-                      : (catalog.error?.message ?? '暂无同题型、同考点、同难度的其他题')}
+                      : (catalog.error?.message ?? '暂无符合条件的已审题，已排除待审或缺图题')}
                   </p>
                 )}
                 {similar.map((q) => (

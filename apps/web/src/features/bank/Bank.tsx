@@ -111,7 +111,7 @@ export function Bank(props: BankProps) {
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
-              <button className="hb-btn hb-primary" type="submit">
+              <button className="hb-btn hb-outline" type="submit">
                 <Search size={15} />
                 搜索
               </button>

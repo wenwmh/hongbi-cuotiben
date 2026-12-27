@@ -4,7 +4,9 @@ import type { PoolQuestionView } from '@hongbi/schema';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { MathText } from '@/components/MathText';
 import { ModalDialog, Select } from '@/components/ui/primitives';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
+import { isQuestionVersionConflictError } from '../papers/paperQuestionDraft';
+import { topicsOf } from './catalog';
 import { patchPoolLists, refreshSharedQuestion } from '../papers/libraryCache';
 
 export function Question({ q, answers = false }: { q: PoolQuestionView; answers?: boolean }) {
@@ -47,7 +49,7 @@ export function EditQuestion({
   const [stem, setStem] = useState(q?.stemLatex ?? '');
   const [kind, setKind] = useState(q?.kind ?? 'written');
   const [points, setPoints] = useState(String(q?.defaultMaxScore ?? 5));
-  const [tags, setTags] = useState(q?.knowledgePoints.join('、') ?? '');
+  const [tags, setTags] = useState(q ? topicsOf(q).join('、') : '');
   const [answer, setAnswer] = useState(q?.answerLatex ?? '');
   const [analysis, setAnalysis] = useState(q?.analysisLatex ?? '');
   const [options, setOptions] = useState(q?.optionsJson?.join('\n') ?? '');
@@ -72,8 +74,13 @@ export function EditQuestion({
           : {}),
       };
       if (!q) return (await api.createPoolQuestion({ ...body, deduplicate: true })).question;
-      const result = await api.updatePoolQuestion(q.id, { ...body, editMode: 'errata' });
+      if (!q.updatedAt?.trim()) throw new ApiError(412, '缺少题库版本');
+      const patch = { ...body, editMode: 'errata' as const, expectedUpdatedAt: q.updatedAt };
+      const result = await api.updatePoolQuestion(q.id, patch);
       return 'question' in result ? result.question : result;
+    },
+    onError: (error) => {
+      if (isQuestionVersionConflictError(error)) refreshSharedQuestion(client);
     },
     onSuccess: (row) => {
       patchPoolLists(client, row.id, row);
@@ -152,7 +159,9 @@ export function EditQuestion({
         </label>
         {save.error && (
           <p role="alert" className="hb-risk">
-            {save.error.message}
+            {isQuestionVersionConflictError(save.error)
+              ? '题库原题已变更，当前草稿已保留。请复制改动，关闭后重新打开最新题目再核对。'
+              : save.error.message}
           </p>
         )}
         <button

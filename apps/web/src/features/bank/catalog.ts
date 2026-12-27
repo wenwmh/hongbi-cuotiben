@@ -1,11 +1,50 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PaperDetail, PoolQuestionView } from '@hongbi/schema';
-import { api, type BatchFeedSummary, type ListPoolQuestionsParams } from '@/lib/api';
+import {
+  api,
+  requestJson,
+  type BatchFeedSummary,
+  type ListPoolQuestionsParams,
+  type ListPoolQuestionsResponse,
+} from '@/lib/api';
 import { isMathVectorFigureKind } from '@/lib/format';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
-import { sourceOf, summarize } from '../mistakes/assessment';
+import { sourceOf, summarize, type AssessmentSource } from '../mistakes/assessment';
 
 export const pageSize = 50;
+
+// Optional projections are absent on pre-assessment servers.
+export type BankQuestion = PoolQuestionView & {
+  difficulty?: 'easy' | 'medium' | 'hard' | null;
+  assessmentSource?: AssessmentSource | null;
+  primaryTopic?: string;
+  secondaryTopics?: string[];
+  pendingVector?: boolean;
+  classErrorRate?: number | null;
+  classApplicableCount?: number;
+  assemblyCount?: number;
+};
+
+export function topicsOf(q: BankQuestion) {
+  const tags = [q.primaryTopic, ...(q.secondaryTopics ?? [])].filter((t): t is string => !!t);
+  return [...new Set(tags.length ? tags : q.knowledgePoints)];
+}
+
+export function classRate(q: BankQuestion, fallback?: { missed: number; count: number }) {
+  if (q.classErrorRate != null) return q.classErrorRate;
+  if (q.classApplicableCount === 0) return undefined;
+  return fallback?.count ? fallback.missed / fallback.count : undefined;
+}
+
+type PageParams = ListPoolQuestionsParams & { classId?: string };
+export function listQuestions(params: PageParams, signal: AbortSignal) {
+  if (!params.classId) return api.listPoolQuestions(params);
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value != null) query.set(key, String(value));
+  }
+  return requestJson<ListPoolQuestionsResponse>('/questions?' + query, { signal });
+}
 
 export function category(q: PoolQuestionView) {
   if (q.kind === 'choice') return '选择题';
@@ -14,34 +53,42 @@ export function category(q: PoolQuestionView) {
   return /求证|证明|证得/.test(q.stemLatex) ? '证明题' : '解答题';
 }
 
-export function difficulty(q: PoolQuestionView) {
-  const tagged = q.knowledgePoints.find((t) => /^(基础|中等|压轴)$/.test(t));
+export function difficulty(q: BankQuestion) {
+  if (q.difficulty) return { easy: '基础', medium: '中等', hard: '压轴' }[q.difficulty];
+  const tagged = topicsOf(q).find((t) => /^(基础|中等|压轴)$/.test(t));
   if (tagged) return tagged;
   if (q.defaultMaxScore >= 10) return '压轴';
   return q.defaultMaxScore <= 4 ? '基础' : '中等';
 }
 
+type Figure = { figureImageKey?: string | null; figureSvg?: string | null };
+
+function missingVector(figures: Figure[]) {
+  const media = figures.filter((item) => item.figureImageKey || item.figureSvg);
+  return !media.length || media.some((item) => !sanitizeSvgClient(item.figureSvg ?? ''));
+}
+
 export function needsVector(q: PoolQuestionView) {
-  if (!isMathVectorFigureKind(q.figureKind)) return false;
-  const missing = (part: { figureImageKey?: string | null; figureSvg?: string | null }) =>
-    Boolean(part.figureImageKey || part.figureSvg) && !sanitizeSvgClient(part.figureSvg ?? '');
-  const children = [
-    ...(q.structuredOptions ?? []),
-    ...(q.parts ?? []),
-    ...(q.parts ?? []).flatMap((p) => p.structuredOptions ?? []),
-  ];
-  return missing(q) || children.some(missing) || (!q.figureSvg && !children.some((p) => p.figureSvg));
+  const parts = q.parts ?? [];
+  const figures = (part: (typeof parts)[number]) => [part, ...(part.structuredOptions ?? [])];
+  if (isMathVectorFigureKind(q.figureKind)) {
+    return missingVector([q, ...(q.structuredOptions ?? []), ...parts.flatMap(figures)]);
+  }
+  return parts.some((part) => isMathVectorFigureKind(part.figureKind) && missingVector(figures(part)));
 }
 
-export function requiresReview(q: PoolQuestionView) {
-  return needsVector(q) || (q.poolStatus === 'candidate' && isMathVectorFigureKind(q.figureKind));
+export function requiresReview(q: BankQuestion) {
+  return (
+    needsVector(q) ||
+    (q.pendingVector ?? (q.poolStatus === 'candidate' && isMathVectorFigureKind(q.figureKind)))
+  );
 }
 
-export async function loadCatalog(params: ListPoolQuestionsParams, signal: AbortSignal) {
+export async function loadCatalog(params: PageParams, signal: AbortSignal) {
   const rows = new Map<string, PoolQuestionView>();
   for (let offset = 0; ; offset += pageSize) {
     signal.throwIfAborted();
-    const page = await api.listPoolQuestions({ ...params, offset, limit: pageSize });
+    const page = await listQuestions({ ...params, offset, limit: pageSize }, signal);
     const prior = rows.size;
     for (const row of page.items) rows.set(row.id, row);
     if (offset + pageSize >= page.total || rows.size === prior) {
@@ -99,7 +146,10 @@ export function usePaperSources(ids: string[]) {
   });
 }
 
-export function useClassRates(batches: BatchFeedSummary[], papers?: Map<string, PaperDetail>) {
+export function useClassRates(
+  batches: (BatchFeedSummary & { assessmentSource?: AssessmentSource | null })[],
+  papers?: Map<string, PaperDetail>,
+) {
   const client = useQueryClient();
   return useQuery({
     queryKey: [
@@ -129,7 +179,7 @@ export function useClassRates(batches: BatchFeedSummary[], papers?: Map<string, 
           const sums = rates.get(row.questionId) ?? { count: 0, missed: 0, sources: new Set<string>() };
           sums.count += row.count;
           sums.missed += row.missed;
-          sums.sources.add(sourceOf(batches[i].title));
+          sums.sources.add(sourceOf(batches[i].title, batches[i].assessmentSource));
           rates.set(row.questionId, sums);
         }
       });

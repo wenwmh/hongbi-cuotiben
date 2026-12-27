@@ -67,8 +67,8 @@ export function Basket({ bank }: { bank: BankState }) {
               }}
             />
           )}
-          <p>高频错题按本班未满分题次占比 ≥ 30% 筛选。出门考按试卷或测评标题识别。</p>
-          <p>无难度标签时按原分值估算，4 分及以下为基础，10 分及以上为压轴。</p>
+          <p>高频错题按本班未满分题次占比 ≥ 30% 筛选。缺少来源时按标题识别。</p>
+          <p>缺少难度与标签时按原分值估算，4 分及以下为基础，10 分及以上为压轴。</p>
           {(sources.isError || rates.isError || feed.isError || all.isError) && (
             <p role="alert">部分历史数据读取失败，筛选结果可能不完整。</p>
           )}

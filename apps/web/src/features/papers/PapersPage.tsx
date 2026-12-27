@@ -21,7 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { DOCX_MIME, type Paper, type PaperQuestionView, type PoolQuestionView } from '@hongbi/schema';
+import { DOCX_MIME, type Paper, type PaperQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import {
   buildPromptSelectOptions,
@@ -119,7 +119,6 @@ export function PapersPage() {
   };
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [basket, setBasket] = useState<Map<string, PoolQuestionView>>(() => new Map());
   const [createMode, setCreateMode] = useState<'visual' | 'docx'>('visual');
   const [createTitleError, setCreateTitleError] = useState<string>();
   const [createSourceError, setCreateSourceError] = useState<string>();
@@ -816,13 +815,15 @@ export function PapersPage() {
         </div>
         <ContentSoftSwap swapKey={tab} className={cn("mx-auto w-full px-4 pb-4 sm:px-6 sm:pb-5", tab === 'pool' ? 'max-w-[1360px]' : 'max-w-[1120px]')}>
         {tab === 'pool' ? (
-          <Bank
-            upload={() => setCreateOpen(true)}
-            papers={papers}
-            initialQuery={searchInput}
-            selectedMap={basket}
-            setSelectedMap={setBasket}
-          />
+          meQuery.isLoading ? <p>正在读取题库…</p> : (
+            <Bank
+              key={meQuery.data?.id}
+              userId={meQuery.data?.id}
+              upload={() => setCreateOpen(true)}
+              papers={papers}
+              initialQuery={searchInput}
+            />
+          )
         ) : tab === 'papers' ? (
           papersQuery.isLoading ? (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">

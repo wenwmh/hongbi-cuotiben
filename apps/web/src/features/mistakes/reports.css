@@ -23,3 +23,14 @@
 .hb-reports [role=combobox] {min-height:34px;white-space:normal}
 .hb-reports [role=combobox] span {white-space:normal;overflow:visible}
 .hb-reports header .hb-row {flex:1;justify-content:flex-end}
+
+.hb-mistakes-nav { width:100%;max-width:1120px;margin:0 auto;padding:18px 24px 10px }
+.hb-mistakes-nav [data-slot=segmented-indicator] {background:#16324f;box-shadow:none}
+.hb-mistakes-nav button {box-shadow:none;white-space:normal}
+.hb-mistakes-nav button[aria-pressed=true] {color:white}
+.hb-mistakes-nav button:focus-visible {outline:2px solid #16324f;outline-offset:2px}
+.hb-mistakes-nav + .hb-reports>div {padding-top:8px}
+@media(max-width:640px){
+  .hb-mistakes-nav {padding:12px 10px 8px}
+  .hb-mistakes-nav button {padding-inline:6px;font-size:12px;height:auto;min-height:32px}
+}

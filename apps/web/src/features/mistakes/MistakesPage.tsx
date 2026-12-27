@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useReducedMotion } from 'framer-motion';
 import { mistakeClusterKey, sumPartsMaxScore, type MistakeView, type Topic } from '@hongbi/schema';
@@ -109,19 +109,36 @@ function renderHighlightedText(text: string, terms?: readonly string[]) {
 export { normalizeStemFingerprint, clusterMistakes, formatClusterStudentsSummary, hasMistakeFigure, buildMistakeSourceHref, buildWorksheetMarkdown, buildWorksheetTex, type MistakeCluster, type MistakeSortBy } from './clusters';
 
 export function MistakesPage() {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const view = params.get('view');
-  if (view !== 'history' && view !== 'report') return <MistakeLibrary />;
-  return <main className="hb-work hb-reports print-flow">
-    <div className="hb-stack">
-      <nav className="hb-row no-print" aria-label="讲评与错题">
-        <Link className="hb-link" to="/mistakes">班级高频错题</Link>
-        <Link className={view==='report'?'hb-btn hb-primary':'hb-link'} to="?view=report">讲评报告</Link>
-        <Link className={view==='history'?'hb-btn hb-primary':'hb-link'} to="?view=history">个人历史错题本</Link>
+  const active = view === 'history' || view === 'report' ? view : 'library';
+  return (
+    <div className="print-flow flex h-full min-h-0 flex-col">
+      <nav className="hb-mistakes-nav no-print" aria-label="讲评与错题">
+        <SegmentedControl
+          aria-label="切换错题视图"
+          size="md"
+          value={active}
+          options={[
+            { value: 'library', label: '班级高频错题' },
+            { value: 'report', label: '讲评报告' },
+            { value: 'history', label: '个人历史错题本' },
+          ]}
+          onValueChange={(value) => {
+            const next = new URLSearchParams(params);
+            if (value === 'library') next.delete('view');
+            else next.set('view', value);
+            setParams(next);
+          }}
+        />
       </nav>
-      {view==='report' ? <Report/> : <History/>}
+      {active === 'library' ? <MistakeLibrary /> : (
+        <main className="hb-work hb-reports print-flow">
+          <div className="hb-stack">{active === 'report' ? <Report /> : <History />}</div>
+        </main>
+      )}
     </div>
-  </main>;
+  );
 }
 
 function MistakeLibrary() {
@@ -1058,10 +1075,6 @@ function MistakeLibrary() {
               </Button>
             </div>
           </div>
-          <nav className="no-print flex flex-wrap gap-4 text-sm text-[#16324F]">
-            <Link to="?view=report">讲评报告 →</Link>
-            <Link to={'?' + new URLSearchParams({view:'history', ...(selectedClassId ? {classId:selectedClassId}:{}), ...(selectedStudentId ? {studentId:selectedStudentId}:{})})}>个人历史错题本 →</Link>
-          </nav>
           <p className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[11px] text-[var(--ink-muted)]">
             {overview ? (
               <span>共 {overview.total} 道共性错题 · 高频共错 {overview.highFrequency} 道</span>

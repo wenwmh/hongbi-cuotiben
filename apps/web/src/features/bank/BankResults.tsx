@@ -2,17 +2,50 @@ import { PencilRuler, Trash2, RotateCcw } from 'lucide-react';
 import { getPoolStatusMeta } from '@/lib/format';
 import { Checkbox } from '@/components/ui/controls';
 import { QuestionActions, QuestionReferencePill, QuestionReferences } from '../papers/QuestionActions';
-import { percentage } from '../mistakes/assessment';
+import { percentage, sourceOf } from '../mistakes/assessment';
 import { Question } from './Question';
-import { category, difficulty, pageSize, requiresReview } from './catalog';
+import {
+  category,
+  classRate,
+  difficulty,
+  pageSize,
+  requiresReview,
+  topicsOf,
+  type BankQuestion,
+} from './catalog';
 import type { BankState } from './useBank';
 
 export function BankResults({ bank }: { bank: BankState }) {
   const {
-    selectedMap, client, offset, similar, setSimilar, solution, setSolution, reference,
-    setReference, setEditing, setQuick, setReview, setRedraw, redrawTrigger, redraws, classroom,
-    feed, sources, batches, rates, page, items, count, manage, selected, loading, error,
-    resetFocus, reset,
+    selectedMap,
+    client,
+    offset,
+    similar,
+    setSimilar,
+    solution,
+    setSolution,
+    reference,
+    setReference,
+    setEditing,
+    setQuick,
+    setReview,
+    setRedraw,
+    redrawTrigger,
+    redraws,
+    classroom,
+    feed,
+    sources,
+    batches,
+    rates,
+    page,
+    items,
+    count,
+    manage,
+    selected,
+    loading,
+    error,
+    resetFocus,
+    reset,
   } = bank;
   return (
     <>
@@ -53,11 +86,11 @@ export function BankResults({ bank }: { bank: BankState }) {
         !items.length && <div className="hb-panel">没有符合条件的题目</div>
       )}
       <ul className="hb-stack" aria-label="题库列表">
-        {items.map((q, i) => {
+        {items.map((q: BankQuestion, i) => {
           const checked = selectedMap.has(q.id);
           const job = manage.batch.byId.get(q.id);
           const busy = manage.batch.busy(q.id);
-          const rate = rates.data?.get(q.id);
+          const rate = classRate(q, rates.data?.get(q.id));
           const refs = sources.data?.byQuestion.get(q.id);
           return (
             <li className="hb-panel hb-card" key={q.id} data-pool-question-id={q.id}>
@@ -73,7 +106,7 @@ export function BankResults({ bank }: { bank: BankState }) {
                     }
                   }}
                 />
-                {q.knowledgePoints.map((tag) => (
+                {topicsOf(q).map((tag) => (
                   <span className="hb-tag" key={tag}>
                     {tag}
                   </span>
@@ -82,18 +115,20 @@ export function BankResults({ bank }: { bank: BankState }) {
                   {difficulty(q)}
                 </span>
                 <span>{category(q)}</span>
+                {q.assessmentSource && <span>{sourceOf('', q.assessmentSource)}</span>}
                 <span>{refs?.at(-1)?.title ?? (q.usageCount ? '关联试卷' : '独立录题')}</span>
                 <span className="ml-auto">
                   本班错误率{' '}
-                  <b className={rate && rate.missed / rate.count >= 0.3 ? 'hb-risk' : ''}>
-                    {rate
-                      ? percentage(rate.missed, rate.count)
-                      : classroom && feed.isSuccess && (!batches.length || rates.isSuccess)
+                  <b className={rate != null && rate >= 0.3 ? 'hb-risk' : ''}>
+                    {rate != null
+                      ? percentage(rate, 1)
+                      : q.classApplicableCount === 0 ||
+                          (classroom && feed.isSuccess && (!batches.length || rates.isSuccess))
                         ? '未考'
                         : '—'}
                   </b>
                 </span>
-                <span>组卷 {q.usageCount} 次</span>
+                <span>组卷 {q.assemblyCount ?? q.usageCount} 次</span>
               </div>
               {q.matchMeta && (
                 <small>
@@ -159,7 +194,7 @@ export function BankResults({ bank }: { bank: BankState }) {
                     找相似题
                   </button>
                   <button
-                    className={checked ? 'hb-btn' : 'hb-btn hb-primary'}
+                    className="hb-btn hb-outline"
                     aria-pressed={checked}
                     onClick={() => manage.toggle(q.id, false)}
                   >

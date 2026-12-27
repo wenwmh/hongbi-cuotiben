@@ -4,30 +4,33 @@ import { useQuery } from '@tanstack/react-query';
 import { BarChart3, Printer } from 'lucide-react';
 import { Select } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
-import { percentage, summarize } from './assessment';
+import { percentage } from './assessment';
+import { blockerLabels, blockerPath, loadReport, reportNumber, reportSummary } from './reportData';
 
 export function Report() {
   const [params] = useSearchParams();
   const [choice, setChoice] = useState(params.get('batchId') ?? '');
   const feed = useQuery({ queryKey: ['batches', 'report'], queryFn: api.listBatchSummaries });
-  const batches = (feed.data ?? []).filter((b) => b.counts.done > 0);
+  const batches = feed.data ?? [];
   const batch = batches.find((b) => b.id === choice) ?? batches[0];
-  const stats = useQuery({
-    queryKey: ['batch', batch?.id, 'stats'],
-    queryFn: () => api.getBatchStats(batch.id),
+  const report = useQuery({
+    queryKey: ['batch', batch?.id, 'report'],
+    queryFn: ({ signal }) => loadReport(batch.id, signal),
+    retry: false,
     enabled: !!batch,
   });
   const paper = useQuery({
     queryKey: ['paper', batch?.paperId],
     queryFn: () => api.getPaper(batch.paperId!),
-    enabled: !!batch?.paperId,
+    enabled: !!batch?.paperId && report.isSuccess && !report.data.blockers,
   });
-  const data = summarize(stats.data ?? [], paper.data?.questions ?? []);
-  const weak = data.rows.filter((r) => r.missed).sort((a, b) => b.missed - a.missed);
+  const blockers = report.data?.blockers;
+  const data = reportSummary(report.data, paper.data?.questions ?? []);
+  const weak = data.rows.filter((r) => r.affected).sort((a, b) => b.affected - a.affected);
   const topics = [...data.topics]
     .filter(([, t]) => t.count)
     .sort(([, a], [, b]) => b.missed / b.count - a.missed / a.count);
-  const error = feed.error ?? stats.error ?? paper.error;
+  const error = feed.error ?? report.error;
   return (
     <div className="hb-stack">
       <header className="hb-between">
@@ -45,7 +48,11 @@ export function Report() {
               options={batches.map((b) => ({ value: b.id, label: b.title }))}
             />
           )}
-          <button className="hb-btn" disabled={!data.count} onClick={() => window.print()}>
+          <button
+            className="hb-btn"
+            disabled={!!error || report.isFetching || !data.count}
+            onClick={() => window.print()}
+          >
             <Printer size={15} />
             打印讲评单
           </button>
@@ -59,9 +66,36 @@ export function Report() {
           )}
         </div>
       </header>
-      {error && <p role="alert">读取讲评数据失败 · {error.message}</p>}
-      {feed.isLoading || stats.isLoading ? (
+      {error ? (
+        <p role="alert">
+          读取讲评数据失败 · {error.message}
+          <button className="hb-link" onClick={() => void (feed.error ? feed.refetch() : report.refetch())}>
+            重试
+          </button>
+        </p>
+      ) : feed.isLoading || report.isFetching ? (
         <p>正在读取成绩…</p>
+      ) : blockers && batch ? (
+        <section className="hb-panel hb-stack" role="alert">
+          <div className="hb-between">
+            <h2>讲评报告暂不可生成</h2>
+            <button className="hb-btn" onClick={() => void report.refetch()}>
+              重新检查
+            </button>
+          </div>
+          {blockers.map((item, index) => (
+            <Link className="hb-between" key={item.resultId || index} to={blockerPath(batch.id, item)}>
+              <span>
+                <b className="hb-tag hb-warn">{blockerLabels[item.reviewState] ?? '待处理'}</b>　{item.label}
+                {item.questionNo && ' · 第 ' + reportNumber(item.questionNo) + ' 题'}
+              </span>
+              <span className="hb-link">去处理 →</span>
+            </Link>
+          ))}
+          {!blockers.length && (
+            <Link to={'/batches/' + encodeURIComponent(batch.id)}>前往批次查看待处理项 →</Link>
+          )}
+        </section>
       ) : !data.count ? (
         <p>暂无已判分题次</p>
       ) : (
@@ -86,7 +120,7 @@ export function Report() {
                 逐题满分率
               </h2>
               <span className="hb-note">
-                {data.count - data.missed} 次满分 / {data.count} 次有效判分　·　按答卷去重，排除待判题次
+                {data.count - data.missed} 次满分 / {data.count} 次有效判分　·　按有效题次加权
               </span>
             </div>
             {data.rows.some((r) => r.truncated) && (
@@ -96,7 +130,7 @@ export function Report() {
               {data.rows.map((r) => {
                 const value = percentage(r.count - r.missed, r.count);
                 return (
-                  <div key={r.no} title={'第 ' + r.no + ' 题 · ' + r.missed + ' 人未满分'}>
+                  <div key={r.no} title={'第 ' + r.no + ' 题 · ' + r.affected + ' 人未满分'}>
                     <span>{value}</span>
                     <div>
                       <i style={{ height: r.count ? value : '0%' }} data-risk={r.missed > r.count * 0.3} />
@@ -111,7 +145,7 @@ export function Report() {
             <section className="hb-panel hb-stack">
               <div className="hb-between">
                 <h2>重点题目</h2>
-                <span className="hb-note">未满分人数 / 适用人数</span>
+                <span className="hb-note">未满分人数 / 适用题次</span>
               </div>
               {weak.length === 0 && '全部满分'}
               {weak.map((r) => (
@@ -121,7 +155,7 @@ export function Report() {
                       第 {r.no} 题　{r.tags.join(' · ')}
                     </b>
                     <span>
-                      {r.missed} / {r.count} 人
+                      {r.affected} 人 / {r.count} 次
                     </span>
                   </div>
                   <div className="hb-meter mt-2">

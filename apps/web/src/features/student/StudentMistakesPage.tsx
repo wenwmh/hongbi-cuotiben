@@ -536,6 +536,7 @@ export function StudentMistakesPage() {
     if (!imageSearchState && !mistakesQuery.isSuccess) return;
 
     if (!deepMatch) return;
+    if (!mistakes.some(m => m.id === deepMatch.id)) setPinnedDetail(deepMatch);
     setSelectedId(deepMatch.id);
     setMobileDetailOpen(true);
 
@@ -2107,7 +2108,7 @@ function MistakeWorkbookSheet({
         {/* ==================== 3. 我的作答与症结点破（含原卷作答笔迹/辅助线切片） ==================== */}
         <section className="border-b border-[var(--border-default)] py-5">
           <div className="mb-2.5 flex items-center gap-2 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
-            <span>我的作答与批改点破</span>
+            <span>我的作答与批改点评</span>
             <span className="rounded-[3px] border border-[var(--verdict-wrong-border)] px-1.5 py-0 text-[10px] tracking-normal text-[var(--verdict-wrong)]">
               原卷错解
             </span>

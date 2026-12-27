@@ -4,13 +4,35 @@ import { useNavigate } from 'react-router-dom';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import { paperExportApi } from '@/lib/paperExportApi';
-import { loadCatalog, requiresReview } from '../bank/catalog';
-import { alternatives, groupQuestions, numbered, type Section } from './structure';
+import { requiresReview } from '../bank/catalog';
+import { replacements, groupQuestions, numbered, type Section } from './structure';
 import { downloadWord } from './word';
 
 export const components = ['主标题', '副标题', '考生信息栏', '装订密封线', '得分评卷栏', '注意事项'];
 export const numerals = ['一', '二', '三', '四', '五'];
 type Operation = { kind: 'score' | 'swap'; group: number; index?: number };
+
+export async function checkPrintImages(sheet: HTMLElement) {
+  const images = [...sheet.querySelectorAll('img')];
+  await Promise.all(
+    images.map(async (img) => {
+      try {
+        await img.decode();
+      } catch {
+        // A fully loaded image can still reject decode() during a source swap.
+        if (!img.complete || !img.naturalWidth || !img.naturalHeight) {
+          throw new Error('题图加载失败，请重新加载或校题后再导出 PDF');
+        }
+      }
+    }),
+  );
+  if (
+    images.some((img) => !img.naturalWidth || !img.naturalHeight) ||
+    sheet.querySelector('[data-slot="question-figure-error"]')
+  ) {
+    throw new Error('试卷中有缺失题图，请校题后再导出 PDF');
+  }
+}
 
 export function usePaperBuilder({
   initial,
@@ -35,21 +57,22 @@ export function usePaperBuilder({
   const pending = items.filter((i) => requiresReview(i.q));
   const group = op && sections[op.group];
   const target = op?.index != null ? group?.items[op.index] : undefined;
+  const excluded = items.map((i) => i.q.id);
   const catalog = useQuery({
-    queryKey: ['pool-questions', { poolStatus: 'all' }, 'replacement'],
-    queryFn: ({ signal }) => loadCatalog({ poolStatus: 'all' }, signal),
-    enabled: op?.kind === 'swap',
+    queryKey: ['similar-questions', target?.q.id, target?.q.updatedAt, excluded],
+    queryFn: ({ signal }) => replacements(target!.q, excluded, signal),
+    enabled: op?.kind === 'swap' && !!target,
+    retry: false,
+    gcTime: 0,
   });
-  const similar =
-    target && catalog.data
-      ? alternatives(target.q, catalog.data.items, new Set(items.map((i) => i.q.id)))
-      : [];
+  const similar = catalog.data ?? [];
   const payload = numbered(items);
   const action = useMutation({
     mutationFn: async (mode: 'pdf' | 'word' | 'tex' | 'publish' | 'edit') => {
+      if (mode !== 'edit' && pending.length) throw new Error('请先处理待审或缺失的矢量图');
       if (mode === 'pdf') {
         await document.fonts.ready;
-        await Promise.all([...sheet.current!.querySelectorAll('img')].map((img) => img.decode()));
+        await checkPrintImages(sheet.current!);
         window.print();
         return;
       }
@@ -84,9 +107,35 @@ export function usePaperBuilder({
   }
 
   return {
-    back, sections, setSections, teacher, setTeacher, visible, setVisible, title, setTitle,
-    subtitle, setSubtitle, op, setOp, points, setPoints, notice, setNotice, sheet, items, pending,
-    group, target, catalog, similar, payload, action, blocked, changeGroup, editScore,
+    back,
+    sections,
+    setSections,
+    teacher,
+    setTeacher,
+    visible,
+    setVisible,
+    title,
+    setTitle,
+    subtitle,
+    setSubtitle,
+    op,
+    setOp,
+    points,
+    setPoints,
+    notice,
+    setNotice,
+    sheet,
+    items,
+    pending,
+    group,
+    target,
+    catalog,
+    similar,
+    payload,
+    action,
+    blocked,
+    changeGroup,
+    editScore,
   };
 }
 

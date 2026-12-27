@@ -51,6 +51,7 @@ const mockApi = vi.hoisted(() => ({
   recognizeQuestion: vi.fn(),
   listPromptTemplates: vi.fn(),
   listPoolQuestions: vi.fn(),
+  getPoolQuestion: vi.fn(),
   verifyPoolQuestion: vi.fn(),
   createPoolQuestion: vi.fn(),
   updatePoolQuestion: vi.fn(),
@@ -401,6 +402,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
 
   afterEach(() => {
     cleanup();
+    sessionStorage.removeItem('hongbi:question-basket:' + sampleTeacher.id);
   });
 
   it('QuestionFigure：数理图（geometry）仅展示矢量 SVG，缺图待审；实景插图（illustration）默认原图', () => {
@@ -1410,6 +1412,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
         },
       ],
     };
+    mockApi.getPoolQuestion.mockImplementation(async (id: string) => ({ ...samplePoolGeometry, id }));
     // 首次返回原卷，后续后台 refetch 挂起模拟弱网延迟，以此验证 setQueryData 同步刷新 questionId
     mockApi.getPaper
       .mockResolvedValueOnce(paperWithTextChoice)
@@ -1454,7 +1457,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       expect(mockApi.updatePoolQuestion).toHaveBeenNthCalledWith(
         1,
         'pool-q-21',
-        expect.objectContaining({ editMode: 'fork_variant', rebindPaperItemId: 'pq-21' }),
+        expect.objectContaining({ editMode: 'fork_variant', rebindPaperItemId: 'pq-21', expectedUpdatedAt: samplePoolGeometry.updatedAt }),
       );
     });
 
@@ -1463,7 +1466,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       expect(mockApi.updatePoolQuestion).toHaveBeenNthCalledWith(
         2,
         'pool-q-21-fork-1',
-        expect.objectContaining({ editMode: 'fork_variant', rebindPaperItemId: 'pq-21' }),
+        expect.objectContaining({ editMode: 'fork_variant', rebindPaperItemId: 'pq-21', expectedUpdatedAt: samplePoolGeometry.updatedAt }),
       );
     });
 

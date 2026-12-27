@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ClassStudentMistakeItem, PaperQuestion, StudentMistakeView } from '@hongbi/schema';
 import type { BatchQuestionStat } from '@/lib/api';
 import { studentApi } from '@/lib/studentApi';
-import { groupAttempts, reviewRange, summarize } from './assessment';
+import { groupAttempts, historyRows, reviewRange, summarize } from './assessment';
 import { lookupHistory, resolveCorrections } from './useCorrectionSources';
 
 describe('班级讲评与历史窗口', () => {
@@ -22,20 +22,46 @@ describe('班级讲评与历史窗口', () => {
     expect(report).toMatchObject({ students: 2, count: 3, missed: 2 });
     expect(report.topics.get('圆')).toEqual({ count: 3, missed: 2 });
   });
-  it('按上海日期与来源取交集，再按标准题合并，重复 ID 只算一次', () => {
-    const rows = ['2026-09-30T16:00:00Z', '2026-11-10T16:00:00Z', '2026-12-31T15:59:59Z'].map(
-      (createdAt, i) => ({
-        createdAt,
-        questionId: 'common',
-        questionResultId: String(i),
-        batchTitle: i === 1 ? '出门考' : '周练',
-      }),
-    ) as ClassStudentMistakeItem[];
+  it('校历按测评日左闭右开，来源优先读取结构化字段，缺失日期不使用上传时间', () => {
+    const rows = ['2026-10-01', '2026-11-11', '2026-12-31', '2027-01-01', null].map((assessmentDate, i) => ({
+      assessmentDate,
+      createdAt: '2026-12-01T10:00:00Z',
+      questionId: 'common',
+      questionResultId: String(i),
+      batchTitle: '周练',
+      assessmentSource: i === 1 ? 'exit_ticket' : 'homework',
+    })) as unknown as Parameters<typeof groupAttempts>[0];
     const range = (name: string) => reviewRange(2026, name, '', '');
     expect(groupAttempts([...rows, rows[1]], range('第四季度'), '全部')[0][1]).toHaveLength(3);
     expect(groupAttempts(rows, range('期中复习'), '出门考')).toHaveLength(0);
     expect(groupAttempts(rows, range('期末复习'), '出门考')[0][1]).toEqual([rows[1]]);
-    expect(groupAttempts(rows, ['2026-12-31', '2026-12-31'], '作业')[0][1]).toEqual([rows[2]]);
+    expect(groupAttempts(rows, ['2026-12-31', '2027-01-01'], '作业')[0][1]).toEqual([rows[2]]);
+    expect(groupAttempts(rows, ['', ''], '全部')[0][1].at(-1)).toEqual(rows[4]);
+  });
+
+  it('展开历史 attempts，按同题同版本去重并保留每次的来源和日期', () => {
+    const attempt = {
+      questionId: 'q',
+      questionVersion: 'v1',
+      batchTitle: '出门考',
+      batchId: 'b',
+      source: 'homework',
+      questionResultId: 'a',
+      assessmentDate: '2026-10-01',
+    };
+    const items = [
+      {
+        attempts: [
+          attempt,
+          attempt,
+          { ...attempt, questionResultId: 'b' },
+          { ...attempt, questionResultId: 'c', questionVersion: 'v2' },
+        ],
+      },
+    ] as unknown as ClassStudentMistakeItem[];
+    const rows = historyRows(items, []);
+    expect(groupAttempts(rows, [], '作业').map(([, list]) => list.length)).toEqual([2, 1]);
+    expect(groupAttempts(rows, [], '出门考')).toHaveLength(0);
   });
 });
 
@@ -65,6 +91,37 @@ describe('#156 合并后的历史来源', () => {
       expect(result.missing).toEqual(['missing']);
       expect(resolveCorrections(rows, ['missing'], aliases).queue).toEqual([]);
       expect(resolveCorrections([other], ids, aliases).queue).toEqual([other]);
+      expect(resolveCorrections([], ['qrA'], aliases).queue).toEqual([merged]);
+      const withHistory = {
+        ...merged,
+        attempts: [
+          {
+            questionResultId: 'qrA',
+            questionId: 'q',
+            questionVersion: 'v1',
+            questionNo: '1',
+            batchId: 'b',
+            batchTitle: '周练',
+            classId: 'c',
+            assignmentId: 'A',
+            submissionId: 's',
+            assessmentDate: null,
+            source: 'homework' as const,
+            topics: [],
+            studentAnswerLatex: '2',
+            verdict: 'wrong' as const,
+            score: 0,
+            maxScore: 3,
+            teacherOverridden: false,
+            recheckStatus: null,
+            decisions: [],
+          },
+        ],
+      };
+      const direct = resolveCorrections([withHistory], ['qrA', 'qrB']);
+      expect(direct.queue).toEqual([withHistory]);
+      expect(direct.complete).toEqual(new Set(['qrA', 'qrB']));
+      expect(direct.missing).toEqual([]);
     } finally {
       lookup.mockRestore();
     }
