@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/vnext/migrate"
 )
 
 const defaultReadyProbeTimeout = 2 * time.Second
@@ -19,6 +21,7 @@ type LivenessResponse struct {
 
 // ReadyComponents summarizes sanitized dependency health states (never exposing DSNs, paths, or raw errors).
 type ReadyComponents struct {
+	VNext    string `json:"vnext"`
 	Postgres string `json:"postgres"`
 	PyTools  string `json:"pyTools"`
 	River    string `json:"river"`
@@ -53,12 +56,21 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) error {
 
 	var (
 		wg         sync.WaitGroup
+		vnextState = "unavailable"
 		pgState    = "unavailable"
 		pyState    = "unavailable"
 		riverState = "unavailable"
 	)
 
-	wg.Add(3)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		if err := s.vnext.Ready(ctx); err == nil {
+			vnextState = "ok"
+		} else {
+			s.logger.Warn("readiness probe: vNext unavailable", "timedOut", errors.Is(err, context.DeadlineExceeded))
+		}
+	}()
 	go func() {
 		defer wg.Done()
 		if err := s.probePostgresReady(ctx); err == nil {
@@ -85,7 +97,7 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) error {
 	}()
 	wg.Wait()
 
-	allOK := pgState == "ok" && pyState == "ok" && riverState == "ok"
+	allOK := vnextState == "ok" && pgState == "ok" && pyState == "ok" && riverState == "ok"
 	status := http.StatusOK
 	label := "ready"
 	if !allOK {
@@ -96,12 +108,21 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) error {
 		OK:     allOK,
 		Status: label,
 		Components: ReadyComponents{
+			VNext:    vnextState,
 			Postgres: pgState,
 			PyTools:  pyState,
 			River:    riverState,
 		},
 	})
 	return nil
+}
+
+// Ready probes the pool used by the mounted vNext routes.
+func (v *VNext) Ready(ctx context.Context) error {
+	if v == nil || v.pool == nil {
+		return errors.New("vNext is not mounted")
+	}
+	return migrate.Ready(ctx, v.pool)
 }
 
 func (s *Server) probePostgresReady(ctx context.Context) error {

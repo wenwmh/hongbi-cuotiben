@@ -10,11 +10,24 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres-init/10-vnext.sql:/docker-entrypoint-initdb.d/10-vnext.sql:ro
     healthcheck:
-      test: [CMD-SHELL, 'pg_isready -U hongbi -d hongbi']
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U hongbi -d hongbi']
       interval: 3s
       timeout: 3s
       retries: 20
+
+  # PostgreSQL skips entrypoint scripts on existing volumes.
+  vnext-init:
+    image: pgvector/pgvector:pg16
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ./deploy/postgres-init/10-vnext.sql:/10-vnext.sql:ro
+    command: [psql, -X, -h, postgres, -U, hongbi, -d, hongbi, -v, ON_ERROR_STOP=1, -f, /10-vnext.sql]
 
   py-tools:
     build:
@@ -75,7 +88,7 @@ services:
       HOST: 0.0.0.0
       GO_PORT: '8083'
       PGHOST: postgres
-      VNEXT_DATABASE_URL: ${VNEXT_DATABASE_URL:-}
+      VNEXT_DATABASE_URL: ${VNEXT_DATABASE_URL:-postgres://hongbi@postgres:5432/hongbi_vnext?sslmode=disable}
       PGPORT: '5432'
       PGUSER: hongbi
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -142,6 +155,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      vnext-init:
+        condition: service_completed_successfully
       py-tools:
         condition: service_healthy
 

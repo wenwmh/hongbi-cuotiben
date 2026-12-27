@@ -32,7 +32,7 @@ import (
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "probe local /api/health liveness endpoint and exit")
 	readycheck := flag.Bool("readycheck", false, "probe local /api/ready readiness endpoint and exit")
-	migrateOnly := flag.Bool("migrate-only", false, "apply embedded SQL and River migrations and exit")
+	migrateOnly := flag.Bool("migrate-only", false, "apply legacy, vNext and River migrations and exit")
 	flag.Parse()
 	if *healthcheck || *readycheck {
 		probePath := "/api/health"
@@ -67,11 +67,12 @@ func runMigrateOnly(logger *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	pool, err := db.NewPool(ctx, db.PoolConfigFromConfig(cfg))
+	pool, vnext, err := openDatabases(ctx, cfg, nil)
 	if err != nil {
-		return fmt.Errorf("init postgres pool: %w", err)
+		return err
 	}
 	defer pool.Close()
+	defer vnext.Close()
 	applied, err := db.RunMigrations(ctx, pool)
 	if err != nil {
 		return fmt.Errorf("run sql migrations: %w", err)
@@ -144,11 +145,21 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		return err
 	}
 
-	pool, err := db.NewPool(ctx, db.PoolConfigFromConfig(cfg))
+	pyClient, err := pytools.NewClient(pytools.Config{
+		BaseURL: cfg.PyToolsURL,
+		UDSPath: cfg.PyToolsUDS,
+	})
 	if err != nil {
-		return fmt.Errorf("init postgres pool: %w", err)
+		return fmt.Errorf("init py-tools client: %w", err)
+	}
+	defer pyClient.Close()
+
+	pool, vnext, err := openDatabases(ctx, cfg, pyClient)
+	if err != nil {
+		return err
 	}
 	defer pool.Close()
+	defer vnext.Close()
 
 	if applied, err := db.RunMigrations(ctx, pool); err != nil {
 		return fmt.Errorf("run sql migrations: %w", err)
@@ -170,23 +181,6 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		return fmt.Errorf("bootstrap admin: %w", err)
 	}
 
-	pyClient, err := pytools.NewClient(pytools.Config{
-		BaseURL: cfg.PyToolsURL,
-		UDSPath: cfg.PyToolsUDS,
-	})
-	if err != nil {
-		return fmt.Errorf("init py-tools client: %w", err)
-	}
-	defer pyClient.Close()
-
-	var vnext *httpx.VNext
-	if cfg.VNextDatabaseURL != "" {
-		vnext, err = httpx.OpenVNext(ctx, cfg, pyClient)
-		if err != nil {
-			return fmt.Errorf("open vNext: %w", err)
-		}
-		defer vnext.Close()
-	}
 	apiServer, err := httpx.NewServer(httpx.ServerDeps{
 		VNext:   vnext,
 		Config:  cfg,

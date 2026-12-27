@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/config"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
@@ -60,16 +61,18 @@ func TestLivenessVsBoundedReadinessProbes_PG16(t *testing.T) {
 	var riverHealthy atomic.Bool
 	riverHealthy.Store(true)
 
-	srv, err := httpx.NewServer(httpx.ServerDeps{
+	deps := httpx.ServerDeps{
 		Config: &config.Config{
-			PublicOrigin:    testOrigin,
-			CookieSecure:    true,
-			Brand:           config.DefaultBrandConfig,
-			StorageDriver:   "local",
-			LocalStorageDir: dir,
-			WorkDir:         dir,
-			PyToolsURL:      pySrv.URL,
-			Port:            8083,
+			DatabaseURL:      pg.DBURL,
+			KeyEncryptionKey: testEncKey,
+			PublicOrigin:     testOrigin,
+			CookieSecure:     true,
+			Brand:            config.DefaultBrandConfig,
+			StorageDriver:    "local",
+			LocalStorageDir:  dir,
+			WorkDir:          dir,
+			PyToolsURL:       pySrv.URL,
+			Port:             8083,
 		},
 		Pool:         pg.Pool,
 		Box:          box,
@@ -82,13 +85,20 @@ func TestLivenessVsBoundedReadinessProbes_PG16(t *testing.T) {
 			}
 			return nil
 		},
-	})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
 	}
-	defer httpx.CloseM2CHubs(srv)
-	defer httpx.CloseM3BHubs(srv)
-
+	start := func() *httpx.Server {
+		t.Helper()
+		srv, err := httpx.NewServer(deps)
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		t.Cleanup(func() {
+			httpx.CloseM2CHubs(srv)
+			httpx.CloseM3BHubs(srv)
+		})
+		return srv
+	}
+	srv := start()
 	callProbe := func(path string) (int, string, httpx.ReadyResponse) {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
@@ -97,6 +107,26 @@ func TestLivenessVsBoundedReadinessProbes_PG16(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, rec.Body.String(), out
 	}
+
+	assertVNextDown := func() {
+		t.Helper()
+		for _, path := range []string{"/api/ready", "/api/readyz"} {
+			code, raw, res := callProbe(path)
+			if code != 503 || res.OK || res.Status != "degraded" || res.Components != (httpx.ReadyComponents{
+				Postgres: "ok", PyTools: "ok", River: "ok", VNext: "unavailable",
+			}) {
+				t.Fatalf("%s expected only vNext down, got %d %s", path, code, raw)
+			}
+		}
+	}
+	assertVNextDown()
+	deps.Config.VNextDatabaseURL = newVNextDB(t, pg)
+	deps.VNext, err = httpx.OpenVNext(t.Context(), deps.Config, pyClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(deps.VNext.Close)
+	srv = start()
 
 	// 1. All healthy -> /api/health, /api/livez, /api/ready, /api/readyz return 200 OK.
 	for _, p := range []string{"/api/health", "/api/livez"} {
@@ -107,7 +137,7 @@ func TestLivenessVsBoundedReadinessProbes_PG16(t *testing.T) {
 	}
 	for _, p := range []string{"/api/ready", "/api/readyz"} {
 		code, raw, res := callProbe(p)
-		if code != http.StatusOK || !res.OK || res.Components.Postgres != "ok" || res.Components.PyTools != "ok" || res.Components.River != "ok" {
+		if code != http.StatusOK || !res.OK || res.Components.Postgres != "ok" || res.Components.PyTools != "ok" || res.Components.River != "ok" || res.Components.VNext != "ok" {
 			t.Fatalf("%s expected 200 all ok, got %d %s", p, code, raw)
 		}
 	}
@@ -146,5 +176,60 @@ func TestLivenessVsBoundedReadinessProbes_PG16(t *testing.T) {
 	code, raw, res = callProbe("/api/ready")
 	if code != http.StatusOK || !res.OK || res.Status != "ready" {
 		t.Fatalf("expected automatic recovery to 200 ready, got %d %s", code, raw)
+	}
+
+	f := &apiFixture{t: t, pg: pg, cfg: deps.Config, box: box, server: srv}
+	checkVNextLandingPages(t, f)
+
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, deps.Config.VNextDatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE hongbi_vnext_migrations SET digest='bad' || digest")
+	assertVNextDown()
+	exec("UPDATE hongbi_vnext_migrations SET digest=substr(digest,4)")
+	exec("ALTER TABLE assessment_details RENAME TO missing")
+	assertVNextDown()
+	exec("ALTER TABLE missing RENAME TO assessment_details")
+	if code, raw, _ := callProbe("/api/ready"); code != 200 {
+		t.Fatalf("expected schema recovery, got %d %s", code, raw)
+	}
+
+	// Terminate actual backends and prevent the pool from reconnecting.
+	name := conn.Config().Database
+	if _, err := pg.Pool.Exec(ctx, "ALTER DATABASE "+pgx.Identifier{name}.Sanitize()+" ALLOW_CONNECTIONS false"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Pool.Exec(ctx, "SELECT pg_terminate_backend(pid, 2000) FROM pg_stat_activity WHERE datname=$1", name); err != nil {
+		t.Fatal(err)
+	}
+	assertVNextDown()
+	if code, _, _ := callProbe("/api/livez"); code != 200 {
+		t.Fatalf("expected live process during vNext outage, got %d", code)
+	}
+}
+
+func checkVNextLandingPages(t *testing.T, f *apiFixture) {
+	t.Helper()
+	for _, role := range []string{"teacher", "student"} {
+		f.seedUser(role, role, role, "ProbePassword2026!", false, time.Time{})
+		cookie := f.loginAs(role, "ProbePassword2026!")
+		paths := []string{"/vnext/assessments", "/vnext/library", "/vnext/mistakes/hub"}
+		if role == "student" {
+			paths = []string{"/vnext/student/mistakes?source=all"}
+		}
+		for _, path := range paths {
+			if rec := f.do("GET", path, nil, cookie, nil); rec.Code != 200 {
+				t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }

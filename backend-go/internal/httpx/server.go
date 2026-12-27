@@ -126,6 +126,7 @@ type ServerDeps struct {
 
 // Server hosts all HTTP middleware, rate limiters, and Milestone 1 production route handlers.
 type Server struct {
+	vnext         *VNext
 	cfg           *config.Config
 	pool          *pgxpool.Pool
 	queries       *sqlcgen.Queries
@@ -200,6 +201,7 @@ func NewServer(deps ServerDeps) (*Server, error) {
 	}
 
 	s := &Server{
+		vnext:                  deps.VNext,
 		cfg:                    deps.Config,
 		pool:                   deps.Pool,
 		queries:                sqlcgen.New(deps.Pool),
@@ -226,12 +228,12 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		skipGlobalModules:      deps.SkipGlobalRouteModules,
 	}
 
-	if deps.VNext != nil {
-		if err := s.syncDefault(context.Background(), deps.VNext, ""); err != nil {
-			return nil, err
+	if s.vnext != nil {
+		if err := s.syncDefault(context.Background(), s.vnext, ""); err != nil {
+			return nil, fmt.Errorf("sync vNext default tenant: %w", err)
 		}
 	}
-	s.router = s.buildRouter(deps.VNext)
+	s.router = s.buildRouter()
 	return s, nil
 }
 
@@ -252,7 +254,7 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
-func (s *Server) buildRouter(v *VNext) chi.Router {
+func (s *Server) buildRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Use(RecoveryMiddleware(s.logger))
 	r.Use(SecurityHeadersMiddleware)
@@ -267,8 +269,8 @@ func (s *Server) buildRouter(v *VNext) chi.Router {
 
 	r.Route(apiPrefix, func(api chi.Router) {
 		s.apiRouter = api
-		if v != nil {
-			api.Handle("/vnext/*", s.vnextHandler(v))
+		if s.vnext != nil {
+			api.Handle("/vnext/*", s.vnextHandler(s.vnext))
 		}
 
 		// 1. Liveness, Readiness & Brand

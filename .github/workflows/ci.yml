@@ -318,19 +318,38 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8010/health
 
-          HOST=127.0.0.1 \
-          GO_PORT=8083 \
-          DATABASE_URL="postgres://hongbi:hongbi_e2e_password@127.0.0.1:5432/hongbi?sslmode=disable" \
-          KEY_ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
-          PUBLIC_ORIGIN="http://127.0.0.1:8083" \
-          COOKIE_SECURE="false" \
-          STORAGE_DRIVER="local" \
-          LOCAL_STORAGE_DIR="/tmp/hongbi-e2e/data" \
-          HONGBI_WORK_DIR="/tmp/hongbi-e2e/work" \
-          PY_TOOLS_URL="http://127.0.0.1:8010" \
-          BOOTSTRAP_ADMIN_USERNAME="admin" \
-          BOOTSTRAP_ADMIN_PASSWORD="CiBootstrapAdmin2026!" \
-          TEACHER_INVITE_CODE="CI-TEACHER-2026" \
+          export HOST=127.0.0.1
+          export GO_PORT=8083
+          export DATABASE_URL="postgres://hongbi@127.0.0.1:5432/hongbi?sslmode=disable"
+          export KEY_ENCRYPTION_KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          export PUBLIC_ORIGIN="http://127.0.0.1:8083"
+          export COOKIE_SECURE="false"
+          export STORAGE_DRIVER="local"
+          export LOCAL_STORAGE_DIR="/tmp/hongbi-e2e/data"
+          export HONGBI_WORK_DIR="/tmp/hongbi-e2e/work"
+          export PY_TOOLS_URL="http://127.0.0.1:8010"
+          export BOOTSTRAP_ADMIN_USERNAME="admin"
+          export BOOTSTRAP_ADMIN_PASSWORD="CiBootstrapAdmin2026!"
+          export TEACHER_INVITE_CODE="CI-TEACHER-2026"
+
+          # Old .env files set an empty value. Exercise the rendered fallback with the CI service host.
+          compose_vnext=$(
+            POSTGRES_PASSWORD="$PGPASSWORD" VNEXT_DATABASE_URL="" docker compose config --format json |
+              jq -er '.services["hongbi-core"] | select(.depends_on["vnext-init"].condition == "service_completed_successfully") | .environment.VNEXT_DATABASE_URL'
+          )
+          test "$compose_vnext" = "postgres://hongbi@postgres:5432/hongbi_vnext?sslmode=disable"
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -f deploy/postgres-init/10-vnext.sql
+          expect_refusal() {
+            local rc=0
+            VNEXT_DATABASE_URL="$1" timeout 10s /tmp/hongbi-e2e/hongbi-core > /tmp/hongbi-e2e/hongbi-core.log 2>&1 || rc=$?
+            test "$rc" -eq 1
+            grep -Fq "$2" /tmp/hongbi-e2e/hongbi-core.log
+          }
+          expect_refusal "" "VNEXT_DATABASE_URL is required"
+          expect_refusal "$DATABASE_URL" "separate database"
+          expect_refusal "postgres://hongbi@localhost:5432/hongbi?sslmode=disable" "same current_database and system_identifier"
+
+          export VNEXT_DATABASE_URL="${compose_vnext/@postgres:/@127.0.0.1:}"
           /tmp/hongbi-e2e/hongbi-core >/tmp/hongbi-e2e/hongbi-core.log 2>&1 &
           echo $! >/tmp/hongbi-e2e/hongbi-core.pid
 
@@ -385,7 +404,7 @@ jobs:
           assert st == 200 and health.get("ok") is True, f"health={health}"
           st, ready = pub("GET", "/api/ready")
           assert st == 200 and ready.get("ok") is True and ready["components"] == {
-              "postgres": "ok", "pyTools": "ok", "river": "ok"
+              "postgres": "ok", "pyTools": "ok", "river": "ok", "vnext": "ok"
           }, f"ready={ready}"
 
           # 1. Register teacher via invite code
@@ -416,6 +435,27 @@ jobs:
               "password": "CiStudentPassword2026!",
           })
           assert st == 200 and act_res["user"]["username"] == "ci_student_1", f"act={act_res}"
+
+          # Exercise fresh sessions after registration / activation, including the roster bridge.
+          def login(username, password, role):
+              client = new_client()
+              st, user = client("POST", "/api/auth/login", {"username": username, "password": password})
+              assert st == 200 and user["role"] == role, role
+              return client
+
+          teacher = login("ci_teacher", "CiTeacherPassword2026!", "teacher")
+          student = login("ci_student_1", "CiStudentPassword2026!", "student")
+          for client, path, field in [
+              (teacher, "/api/vnext/assessments", "assessments"),
+              (teacher, "/api/vnext/library", "questions"),
+              (teacher, "/api/vnext/mistakes/hub", "class_mistakes"),
+              (student, "/api/vnext/student/mistakes?source=all", "items"),
+          ]:
+              st, body = client("GET", path)
+              assert st == 200 and isinstance(body[field], list), path
+              if field == "assessments":
+                  assert any(c["id"] == cls["id"] for c in body["classes"]), "class missing from vNext"
+              print(f"GET {path} -> {st}")
 
           # 4. Teacher creates online assignment (showAnswers=false); student submits PNG answer
           st, asgn = teacher("POST", "/api/assignments", {

@@ -11,7 +11,29 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/testpg"
 )
+
+func newVNextDB(t *testing.T, pg *testpg.Harness) string {
+	t.Helper()
+	ctx := t.Context()
+	name := "hongbi_vnext_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	ident := pgx.Identifier{name}.Sanitize()
+	if _, err := pg.Pool.Exec(ctx, "CREATE DATABASE "+ident+" TEMPLATE template0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := pg.Pool.Exec(context.Background(), "DROP DATABASE "+ident+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	u, err := url.Parse(pg.DBURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	return u.String()
+}
 
 func TestVNextSessionBoundary(t *testing.T) {
 	f := newFixture(t, nil)
@@ -24,22 +46,7 @@ func TestVNextSessionBoundary(t *testing.T) {
 		v.Close()
 		t.Fatal("accepted legacy database")
 	}
-	name := "hongbi_vnext_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	ident := pgx.Identifier{name}.Sanitize()
-	if _, err := f.pg.Pool.Exec(ctx, "CREATE DATABASE "+ident+" TEMPLATE template0"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if _, err := f.pg.Pool.Exec(context.Background(), "DROP DATABASE "+ident+" WITH (FORCE)"); err != nil {
-			t.Error(err)
-		}
-	})
-	u, err := url.Parse(f.pg.DBURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u.Path = "/" + name
-	f.cfg.VNextDatabaseURL = u.String()
+	f.cfg.VNextDatabaseURL = newVNextDB(t, f.pg)
 	v, err := httpx.OpenVNext(ctx, f.cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +57,7 @@ func TestVNextSessionBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(v.Close)
-	conn, err := pgx.Connect(ctx, u.String())
+	conn, err := pgx.Connect(ctx, f.cfg.VNextDatabaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
