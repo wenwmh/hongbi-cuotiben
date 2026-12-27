@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertCircle, Eye, EyeOff, Sparkles } from 'lucide-react';
-import type { RegisterStudentInput, User } from '@hongbi/schema';
+import { loginName, type RegisterStudentInput, type User } from '@hongbi/schema';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import {
   buildJoinPath,
@@ -23,9 +23,7 @@ import { useToast } from '@/app/providers';
 
 type AuthMode = 'login' | 'register' | 'activate';
 
-const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
 const CLASS_CODE_RE = /^\d{6}$/;
-
 const CORE_MODULES = [
   { num: '01', label: '整卷阅卷' },
   { num: '02', label: '电子题库' },
@@ -241,6 +239,7 @@ export function LoginPage() {
       setErrorMsg('请输入用户名和密码');
       return;
     }
+    if (!loginName.safeParse(username).success) return setErrorMsg('请输入中文姓名、学号或英文用户名');
     submitLock.trigger(() => loginMutation.mutate());
   };
 
@@ -250,8 +249,8 @@ export function LoginPage() {
     const cleanedCode = parseClassCode(classCode);
     const normalizedUser = regUsername.trim().toLowerCase();
 
-    if (!USERNAME_RE.test(normalizedUser)) {
-      setErrorMsg('用户名需为 3–64 位小写字母、数字或 _ . -');
+    if (!loginName.safeParse(normalizedUser).success) {
+      setErrorMsg('请输入中文姓名、学号或英文用户名');
       return;
     }
     if (regPassword.length < 12) {
@@ -281,8 +280,8 @@ export function LoginPage() {
     const normalizedUser = actUsername.trim().toLowerCase();
     const cleanedActCode = actCode.trim();
 
-    if (!USERNAME_RE.test(normalizedUser)) {
-      setErrorMsg('用户名需为 3–64 位小写字母、数字或 _ . -');
+    if (!loginName.safeParse(normalizedUser).success) {
+      setErrorMsg('请输入中文姓名、学号或英文用户名');
       return;
     }
     if (!cleanedActCode) {
@@ -423,7 +422,7 @@ export function LoginPage() {
                           setUsername(e.target.value);
                           if (errorMsg) setErrorMsg(null);
                         }}
-                        placeholder="请输入用户名"
+                        placeholder="中文姓名、学号或英文用户名"
                         className={SWISS_INPUT_CLS}
                       />
                     </div>
@@ -716,7 +715,7 @@ export function LoginPage() {
                           setRegUsername(e.target.value);
                           if (errorMsg) setErrorMsg(null);
                         }}
-                        placeholder="3–64 位小写字母、数字或 _ . -"
+                        placeholder="中文姓名、学号或英文用户名"
                         className={SWISS_INPUT_CLS}
                       />
                     </div>

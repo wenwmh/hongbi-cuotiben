@@ -93,6 +93,7 @@ func newBatchStudentAnonymizer(
 			seenUsers[*studentID] = true
 			if q != nil {
 				if u, err := q.GetUserByID(ctx, *studentID); err == nil {
+					addSafeToken(u.DisplayName, false)
 					uname := strings.TrimSpace(u.Username)
 					addSafeToken(uname, false)
 					for _, seg := range reSummaryTokenSplit.Split(uname, -1) {

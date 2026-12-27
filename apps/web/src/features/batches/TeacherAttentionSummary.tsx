@@ -85,7 +85,7 @@ function AssignmentPanel({ assignment, panel }: { assignment: AssignmentSummaryV
     );
   }
 
-  const names = roster.filter((student) => student.state === 'not_submitted').map((student) => student.username);
+  const names = roster.filter((student) => student.state === 'not_submitted').map((student) => student.displayName || student.username);
   if (status !== 'open' || !dueAt || Date.parse(dueAt) <= Date.now()) return <span>收卷已截止</span>;
   if (Date.parse(dueAt) - Date.now() > 86_400_000) return <span>截止时间已延后</span>;
   if (!names.length) return <span>已全部交齐</span>;

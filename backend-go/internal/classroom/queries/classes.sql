@@ -36,7 +36,7 @@ VALUES ($1, $2, $3, $4, $5)
 RETURNING id, owner_id, name, code, created_at;
 
 -- name: ListClassStudentUsers :many
-SELECT u.id, u.username, u.role, u.disabled, u.prefs, u.created_at
+SELECT u.id, u.username, u.display_name, m.allow_password_reset, u.role, u.disabled, u.prefs, u.created_at
 FROM memberships m
 JOIN users u ON u.id = m.student_id
 WHERE m.class_id = $1
@@ -75,36 +75,36 @@ WHERE m.student_id = $1
 ORDER BY m.joined_at DESC, c.id COLLATE "C" ASC;
 
 -- name: GetUserByID :one
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE id = $1;
 
 -- name: GetUserByUsername :one
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE username = $1;
 
 -- name: LockUserByID :one
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE id = $1
 FOR UPDATE;
 
 -- name: ListUsersByIDs :many
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE id = ANY($1::text[]);
 
 -- name: ListUsersByUsernames :many
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE username = ANY($1::text[]);
 
 -- name: InsertStudentUser :one
-INSERT INTO users (id, username, role, password_hash, auth_version, disabled, prefs, created_at)
-VALUES ($1, $2, 'student', $3, 1, false, '{}'::jsonb, $4)
+INSERT INTO users (id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at)
+VALUES ($1, $2, 'student', $3, 1, false, '{}'::jsonb, $4, $5, $6)
 ON CONFLICT (username) DO NOTHING
-RETURNING id, username, role, auth_version, disabled, prefs, created_at;
+RETURNING id, username, display_name, role, auth_version, disabled, prefs, created_at;
 
 -- name: ListActiveProvidersWithOwner :many
 SELECT p.id, p.owner_id, p.shared, p.embedding_model, u.role AS owner_role, u.disabled AS owner_disabled, p.created_at
@@ -117,3 +117,23 @@ SELECT p.id, p.owner_id, p.shared, u.disabled AS owner_disabled
 FROM providers p
 JOIN users u ON u.id = p.owner_id
 WHERE p.id = $1;
+
+-- name: FindStudentConflicts :many
+SELECT username, display_name FROM users
+WHERE username = ANY(sqlc.arg(logins)::text[]) OR display_name = ANY(sqlc.arg(names)::text[]);
+
+-- name: InsertLinkedMembership :exec
+INSERT INTO memberships (id, class_id, student_id, joined_at, allow_password_reset)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (class_id, student_id) DO NOTHING;
+
+-- name: LockResetMembership :one
+SELECT allow_password_reset FROM memberships
+WHERE class_id = $1 AND student_id = $2 FOR UPDATE;
+
+-- name: ResetTemporaryPassword :exec
+UPDATE users SET password_hash = $2, temporary_password_expires_at = $3,
+  auth_version = auth_version + 1 WHERE id = $1 AND role = 'student';
+
+-- name: DeleteStudentSessions :exec
+DELETE FROM sessions WHERE user_id = $1;

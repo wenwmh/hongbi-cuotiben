@@ -46,7 +46,7 @@ interface ClassAnswerImportConfirmModalProps {
   setPendingDrafts: Dispatch<SetStateAction<PendingSubmissionDraft[]>>;
   importSummary: ClassAnswerImportSummary | null;
   hasClass: boolean;
-  students: readonly { id: string; username: string }[];
+  students: readonly { id: string; username: string; displayName?: string }[];
   onlineSubmittedStudentIds: ReadonlySet<string>;
   duplicatePendingStudentIds: ReadonlySet<string>;
   isExistingStudentConflict: (studentId: string, localId: string) => boolean;
@@ -490,10 +490,10 @@ export function ClassAnswerImportConfirmModal({
                                 ? {
                                     ...d,
                                     studentId: nextId,
-                                    label: stu ? stu.username : d.label,
+                                    label: stu ? stu.displayName || stu.username : d.label,
                                     confirmedUnbound: false,
                                     needsDecision: !nextId,
-                                    matchNote: stu ? `已指定：${stu.username}` : '请选择学生或勾选不绑定',
+                                    matchNote: stu ? `已指定：${stu.displayName || stu.username}` : '请选择学生或勾选不绑定',
                                     matchKind: stu ? 'unique' : 'none',
                                   }
                                 : d,
@@ -514,7 +514,7 @@ export function ClassAnswerImportConfirmModal({
                           const onlineConflict = conflict && onlineSubmittedStudentIds.has(s.id);
                           return (
                             <option key={s.id} value={s.id} disabled={conflict}>
-                              {s.username}
+                              {s.displayName && s.displayName !== s.username ? `${s.displayName}（${s.username}）` : s.username}
                               {conflict ? (onlineConflict ? '（已交在线作业）' : '（已有答卷）') : ''}
                             </option>
                           );

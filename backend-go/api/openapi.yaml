@@ -1006,7 +1006,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AuthSessionResponse'
+                $ref: '#/components/schemas/UserView'
         '400':
           description: "Bad Request / validation error"
           content:
@@ -2398,6 +2398,112 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RefreshClassCodeResponse'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/classes/{id}/students/onboard:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: onboardStudents
+      summary: "Preview or create students only, in input order. Existing accounts are never linked or modified."
+      tags:
+        - Classroom
+      x-roles:
+        - admin
+        - teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OnboardRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OnboardResults'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/students/{id}/temporary-password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: resetStudentTemporaryPassword
+      summary: "Reset a student password and revoke sessions and activation codes. Teachers require an authorized membership."
+      tags:
+        - Classroom
+      x-roles:
+        - admin
+        - teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TemporaryReset'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OnboardResult'
         '400':
           description: "Bad Request / validation error"
           content:
@@ -9678,6 +9784,56 @@ components:
           type: string
         subtitle:
           type: string
+    LoginName:
+      type: string
+      description: Trim and lowercase before validation. Student numbers are strings, including leading zeroes.
+      pattern: '^([a-z0-9_.-]{3,64}|[0-9]{1,64}|[a-z][0-9]|[0-9][a-z]|[㐀-䶿一-鿿𠀀-𪛟0-9]{2,64})$'
+    TemporaryPassword:
+      type: string
+      minLength: 8
+      maxLength: 256
+      description: Student only. Valid for seven days. Must change before accessing learning data.
+    OnboardRequest:
+      type: object
+      additionalProperties: false
+      required: [preview, students]
+      properties:
+        preview:
+          type: boolean
+        students:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            type: object
+            additionalProperties: false
+            required: [displayName]
+            properties:
+              displayName: { type: string, minLength: 1, maxLength: 64 }
+              username:
+                $ref: '#/components/schemas/LoginName'
+              password:
+                $ref: '#/components/schemas/TemporaryPassword'
+    TemporaryReset:
+      type: object
+      additionalProperties: false
+      properties:
+        classId: { type: string, description: Required for teachers }
+        password:
+          $ref: '#/components/schemas/TemporaryPassword'
+    OnboardResults:
+      type: array
+      items:
+        $ref: '#/components/schemas/OnboardResult'
+    OnboardResult:
+      type: object
+      required: [username, status]
+      properties:
+        username: { type: string }
+        status: { type: string, enum: [new, invalid, duplicate, existing, created, reset] }
+        reason: { type: string }
+        temporaryPassword: { type: string, description: Only in immediate creation and reset results }
+        expiresAt: { type: string, format: date-time }
     UserView:
       type: object
       required: [id, username, role, createdAt]
@@ -9686,6 +9842,9 @@ components:
           type: string
         username:
           type: string
+        displayName: { type: string }
+        mustChangePassword: { type: boolean }
+        allowPasswordReset: { type: boolean }
         role:
           type: string
         disabled:
@@ -9705,7 +9864,7 @@ components:
       required: [username, password]
       properties:
         username:
-          type: string
+          $ref: '#/components/schemas/LoginName'
         password:
           type: string
     RegisterRequest:
@@ -9713,9 +9872,11 @@ components:
       required: [username, password]
       properties:
         username:
-          type: string
+          $ref: '#/components/schemas/LoginName'
         password:
           type: string
+          minLength: 12
+          maxLength: 256
         classCode:
           type: string
         inviteCode:
@@ -9733,12 +9894,14 @@ components:
           type: string
     PasswordPatch:
       type: object
-      required: [currentPassword, newPassword]
+      required: [oldPassword, newPassword]
       properties:
-        currentPassword:
+        oldPassword:
           type: string
         newPassword:
           type: string
+          minLength: 12
+          maxLength: 256
     AdminOverview:
       type: object
       required: [users, batches, papers]
@@ -9756,9 +9919,20 @@ components:
     AdminUserCreate:
       type: object
       required: [username, password, role]
+      if:
+        properties:
+          role: { const: student }
+      then:
+        properties:
+          password:
+            $ref: '#/components/schemas/TemporaryPassword'
+      else:
+        properties:
+          password: { type: string, minLength: 12, maxLength: 256 }
       properties:
+        displayName: { type: string, maxLength: 64 }
         username:
-          type: string
+          $ref: '#/components/schemas/LoginName'
         password:
           type: string
         role:
@@ -11724,33 +11898,41 @@ components:
         name:
           type: string
     ClassStudentView:
+      $ref: '#/components/schemas/UserView'
+    ClassStudentInput:
       type: object
-      required: [id, username, joinedAt]
+      additionalProperties: false
       properties:
-        id:
-          type: string
+        studentId: { type: string }
         username:
-          type: string
-        joinedAt:
-          type: string
+          $ref: '#/components/schemas/LoginName'
+        password:
+          $ref: '#/components/schemas/TemporaryPassword'
+      oneOf:
+        - required: [studentId]
+        - required: [username]
     AddClassStudentsRequest:
-      type: object
-      required: [usernames]
-      properties:
-        usernames:
-          type: array
-          items:
-            type: string
+      oneOf:
+        - $ref: '#/components/schemas/ClassStudentInput'
+        - type: object
+          required: [students]
+          properties:
+            students:
+              type: array
+              minItems: 1
+              maxItems: 200
+              items:
+                $ref: '#/components/schemas/ClassStudentInput'
     AddClassStudentsResponse:
-      type: object
-      required: [added]
-      properties:
-        added:
-          type: integer
+      type: array
+      items:
+        $ref: '#/components/schemas/UserView'
     ClassStudentMistakesResponse:
       type: object
       required: [studentId, classId, items, summary]
       properties:
+        displayName: {type: string}
+        studentUsername: {type: string}
         studentId: {type: string}
         classId: {type: string}
         summary: {type: object}
@@ -11878,6 +12060,7 @@ components:
           type: string
         username:
           type: string
+        displayName: { type: string }
         state:
           type: string
         revision:
@@ -12354,11 +12537,13 @@ components:
       required: [username, activationCode, password]
       properties:
         username:
-          type: string
+          $ref: '#/components/schemas/LoginName'
         activationCode:
           type: string
         password:
           type: string
+          minLength: 12
+          maxLength: 256
     ActivateStudentResponse:
       type: object
       required: [id, username, role, user]
@@ -12393,11 +12578,17 @@ components:
         students:
           type: array
           items:
-            type: [object, string]
+            oneOf:
+              - $ref: '#/components/schemas/LoginName'
+              - type: object
+                required: [username]
+                properties:
+                  username:
+                    $ref: '#/components/schemas/LoginName'
         usernames:
           type: array
           items:
-            type: string
+            $ref: '#/components/schemas/LoginName'
     StudentActivationGrant:
       type: object
       required: [username, activationCode, expiresAt, activateUrlPath]

@@ -870,7 +870,7 @@ export function BatchDetailPage() {
   const linkablePapers = (papersQuery.data ?? []).filter(
     (p) => p.status === 'done' && p.ownerId === batch.ownerId,
   );
-  const studentNameById = new Map((rosterQuery.data ?? []).map((u) => [u.id, u.username]));
+  const studentNameById = new Map((rosterQuery.data ?? []).map((u) => [u.id, u.displayName || u.username]));
   const assignmentRosterStats = assignmentDetail
     ? computeAssignmentRosterStats(assignmentDetail.roster)
     : null;

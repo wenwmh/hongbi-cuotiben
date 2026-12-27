@@ -74,7 +74,7 @@ export function History() {
   const download = useMutation({
     mutationFn: () =>
       paperExportApi.downloadWorksheetExport({
-        title: student!.username + ' · 错题二刷练习卷',
+        title: (student!.displayName || student!.username) + ' · 错题二刷练习卷',
         format: 'tex_zip',
         includeAnswers: false,
         questionResultIds: selected.map(([, attempts]) => attempts[0].questionResultId),
@@ -113,7 +113,7 @@ export function History() {
             aria-label="学生"
             value={student?.id ?? ''}
             className="w-40"
-            options={(students.data ?? []).map((s) => ({ label: s.username, value: s.id }))}
+            options={(students.data ?? []).map((s) => ({ label: s.displayName || s.username, value: s.id }))}
             onValueChange={(id) => {
               setPerson(id);
               setChecked(new Set());
@@ -194,7 +194,7 @@ export function History() {
       )}
       <div className="hb-between">
         <h2>
-          {student?.username}　{groups.length} 题 · {groups.reduce((n, [, list]) => n + list.length, 0)}{' '}
+          {student?.displayName || student?.username}　{groups.length} 题 · {groups.reduce((n, [, list]) => n + list.length, 0)}{' '}
           次错误
         </h2>
         <button

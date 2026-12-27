@@ -80,7 +80,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 			}
 			return lockErr
 		}
-		if live.Disabled || live.AuthVersion != account.AuthVersion {
+		if live.Disabled || live.AuthVersion != account.AuthVersion || (live.TemporaryPasswordExpiresAt != nil && !live.TemporaryPasswordExpiresAt.After(s.nowFn())) {
 			s.loginPairFailLimiter.RecordFailure(pairKey)
 			s.loginIPFailLimiter.RecordFailure(ipKey)
 			return ErrUnauthorized("用户名或密码错误")

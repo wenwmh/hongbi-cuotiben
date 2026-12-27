@@ -20,6 +20,7 @@ import { StudentShell } from '@/features/student/StudentShell';
 import { StudentAssignmentsPage } from '@/features/student/StudentAssignmentsPage';
 import { StudentAssignmentDetailPage } from '@/features/student/StudentAssignmentDetailPage';
 import { StudentMistakesPage } from '@/features/student/StudentMistakesPage';
+import { FirstPasswordPage } from '@/features/auth/FirstPasswordPage';
 import { StudentProfilePage } from '@/features/student/StudentProfilePage';
 import { AdminShell } from '@/features/admin/AdminShell';
 import { AdminOverviewPage } from '@/features/admin/AdminOverviewPage';
@@ -135,6 +136,7 @@ function StudentAuthGate() {
     return <Navigate to={`/login?next=${next}`} replace />;
   }
 
+  if (user.mustChangePassword) return <FirstPasswordPage user={user} />;
   if (user.role !== 'student') {
     return <Navigate to={defaultHomeForRole(user.role)} replace />;
   }

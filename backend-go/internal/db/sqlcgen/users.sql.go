@@ -24,20 +24,22 @@ func (q *Queries) CountActiveAdmins(ctx context.Context) (int64, error) {
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (id, username, role, password_hash, auth_version, disabled, prefs, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, username, role, password_hash, auth_version, disabled, prefs, created_at
+INSERT INTO users (id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at
 `
 
 type CreateUserParams struct {
-	ID           string
-	Username     string
-	Role         string
-	PasswordHash string
-	AuthVersion  int32
-	Disabled     bool
-	Prefs        []byte
-	CreatedAt    time.Time
+	ID                         string
+	Username                   string
+	Role                       string
+	PasswordHash               string
+	AuthVersion                int32
+	Disabled                   bool
+	Prefs                      []byte
+	CreatedAt                  time.Time
+	DisplayName                string
+	TemporaryPasswordExpiresAt *time.Time
 }
 
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
@@ -50,6 +52,8 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		arg.Disabled,
 		arg.Prefs,
 		arg.CreatedAt,
+		arg.DisplayName,
+		arg.TemporaryPasswordExpiresAt,
 	)
 	var i User
 	err := row.Scan(
@@ -61,12 +65,14 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Disabled,
 		&i.Prefs,
 		&i.CreatedAt,
+		&i.DisplayName,
+		&i.TemporaryPasswordExpiresAt,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, role, password_hash, auth_version, disabled, prefs, created_at
+SELECT id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at
 FROM users
 WHERE id = $1
 `
@@ -83,12 +89,14 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (User, error) {
 		&i.Disabled,
 		&i.Prefs,
 		&i.CreatedAt,
+		&i.DisplayName,
+		&i.TemporaryPasswordExpiresAt,
 	)
 	return i, err
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, role, password_hash, auth_version, disabled, prefs, created_at
+SELECT id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at
 FROM users
 WHERE username = $1
 `
@@ -105,8 +113,21 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 		&i.Disabled,
 		&i.Prefs,
 		&i.CreatedAt,
+		&i.DisplayName,
+		&i.TemporaryPasswordExpiresAt,
 	)
 	return i, err
+}
+
+const hasStudentDisplayName = `-- name: HasStudentDisplayName :one
+SELECT EXISTS(SELECT 1 FROM users WHERE display_name = $1 AND role = 'student')::boolean
+`
+
+func (q *Queries) HasStudentDisplayName(ctx context.Context, displayName string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasStudentDisplayName, displayName)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const insertUserIfAbsent = `-- name: InsertUserIfAbsent :exec
@@ -141,7 +162,7 @@ func (q *Queries) InsertUserIfAbsent(ctx context.Context, arg InsertUserIfAbsent
 }
 
 const lockUserByID = `-- name: LockUserByID :one
-SELECT id, username, role, password_hash, auth_version, disabled, prefs, created_at
+SELECT id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at
 FROM users
 WHERE id = $1
 FOR UPDATE
@@ -159,15 +180,18 @@ func (q *Queries) LockUserByID(ctx context.Context, id string) (User, error) {
 		&i.Disabled,
 		&i.Prefs,
 		&i.CreatedAt,
+		&i.DisplayName,
+		&i.TemporaryPasswordExpiresAt,
 	)
 	return i, err
 }
 
 const updateUserAdminFields = `-- name: UpdateUserAdminFields :one
 UPDATE users
-SET role = $2, disabled = $3, password_hash = $4, auth_version = $5
+SET role = $2, disabled = $3, password_hash = $4, auth_version = $5,
+    temporary_password_expires_at = CASE WHEN password_hash = $4 THEN temporary_password_expires_at END
 WHERE id = $1
-RETURNING id, username, role, password_hash, auth_version, disabled, prefs, created_at
+RETURNING id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at
 `
 
 type UpdateUserAdminFieldsParams struct {
@@ -196,15 +220,17 @@ func (q *Queries) UpdateUserAdminFields(ctx context.Context, arg UpdateUserAdmin
 		&i.Disabled,
 		&i.Prefs,
 		&i.CreatedAt,
+		&i.DisplayName,
+		&i.TemporaryPasswordExpiresAt,
 	)
 	return i, err
 }
 
 const updateUserPasswordAndVersion = `-- name: UpdateUserPasswordAndVersion :one
 UPDATE users
-SET password_hash = $2, auth_version = $3
+SET password_hash = $2, auth_version = $3, temporary_password_expires_at = NULL
 WHERE id = $1
-RETURNING id, username, role, password_hash, auth_version, disabled, prefs, created_at
+RETURNING id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at
 `
 
 type UpdateUserPasswordAndVersionParams struct {
@@ -225,6 +251,8 @@ func (q *Queries) UpdateUserPasswordAndVersion(ctx context.Context, arg UpdateUs
 		&i.Disabled,
 		&i.Prefs,
 		&i.CreatedAt,
+		&i.DisplayName,
+		&i.TemporaryPasswordExpiresAt,
 	)
 	return i, err
 }
@@ -233,7 +261,7 @@ const updateUserPrefs = `-- name: UpdateUserPrefs :one
 UPDATE users
 SET prefs = $2
 WHERE id = $1
-RETURNING id, username, role, password_hash, auth_version, disabled, prefs, created_at
+RETURNING id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at
 `
 
 type UpdateUserPrefsParams struct {
@@ -253,6 +281,8 @@ func (q *Queries) UpdateUserPrefs(ctx context.Context, arg UpdateUserPrefsParams
 		&i.Disabled,
 		&i.Prefs,
 		&i.CreatedAt,
+		&i.DisplayName,
+		&i.TemporaryPasswordExpiresAt,
 	)
 	return i, err
 }

@@ -88,10 +88,11 @@ type classroomBridge struct {
 
 func toClassroomActor(a Actor) classroom.Actor {
 	return classroom.Actor{
-		ID:       a.ID,
-		Username: a.Username,
-		Role:     a.Role,
-		Prefs:    a.Prefs,
+		AuthVersion: a.AuthVersion,
+		ID:          a.ID,
+		Username:    a.Username,
+		Role:        a.Role,
+		Prefs:       a.Prefs,
 	}
 }
 

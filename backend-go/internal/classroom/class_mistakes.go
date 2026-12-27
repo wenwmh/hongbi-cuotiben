@@ -56,7 +56,7 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 	}
 	emptyResp := ClassStudentMistakesResponse{
 		ClassID: cls.ID, ClassName: cls.Name,
-		StudentID: stuUser.ID, StudentUsername: stuUser.Username,
+		StudentID: stuUser.ID, StudentUsername: stuUser.Username, DisplayName: stuUser.DisplayName,
 		Items: []ClassStudentMistakeItem{},
 	}
 
@@ -322,7 +322,7 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 
 	s.bridge.WriteJSON(w, http.StatusOK, ClassStudentMistakesResponse{
 		ClassID: cls.ID, ClassName: cls.Name,
-		StudentID: stuUser.ID, StudentUsername: stuUser.Username,
+		StudentID: stuUser.ID, StudentUsername: stuUser.Username, DisplayName: stuUser.DisplayName,
 		Summary: ClassStudentMistakesSummary{
 			TotalCount: len(items), ReturnedCount: retCnt,
 			CorrectedCount: corrCnt, PendingCount: len(items) - corrCnt, MasteredCount: mastCnt,

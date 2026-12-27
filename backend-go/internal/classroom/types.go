@@ -109,12 +109,14 @@ type ClassView struct {
 
 // UserView matches @hongbi/schema user (password_hash strictly omitted, prefs defaulted).
 type UserView struct {
-	ID        string    `json:"id"`
-	Username  string    `json:"username"`
-	Role      string    `json:"role"`
-	Disabled  bool      `json:"disabled"`
-	Prefs     UserPrefs `json:"prefs"`
-	CreatedAt string    `json:"createdAt"`
+	DisplayName        string    `json:"displayName,omitempty"`
+	AllowPasswordReset bool      `json:"allowPasswordReset"`
+	ID                 string    `json:"id"`
+	Username           string    `json:"username"`
+	Role               string    `json:"role"`
+	Disabled           bool      `json:"disabled"`
+	Prefs              UserPrefs `json:"prefs"`
+	CreatedAt          string    `json:"createdAt"`
 }
 
 // ClassStudentMistakesSummary matches ClassStudentMistakesResponse.summary.
@@ -174,6 +176,7 @@ type ClassStudentMistakeItem struct {
 
 // ClassStudentMistakesResponse matches GET /api/classes/:id/students/:studentId/mistakes.
 type ClassStudentMistakesResponse struct {
+	DisplayName     string                      `json:"displayName,omitempty"`
 	ClassID         string                      `json:"classId"`
 	ClassName       string                      `json:"className"`
 	StudentID       string                      `json:"studentId"`
@@ -233,6 +236,7 @@ type AssignmentSummaryView struct {
 
 // AssignmentRosterRow matches @hongbi/schema assignmentRosterRow.
 type AssignmentRosterRow struct {
+	DisplayName      string   `json:"displayName,omitempty"`
 	StudentID        string   `json:"studentId"`
 	Username         string   `json:"username"`
 	State            string   `json:"state"`

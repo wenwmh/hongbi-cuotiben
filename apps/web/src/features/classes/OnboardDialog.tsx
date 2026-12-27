@@ -1,0 +1,166 @@
+import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import type { ClassRoom } from '@hongbi/schema';
+import { Button, DialogActionBar, Field, Input, ModalDialog, Textarea } from '@/components/ui/primitives';
+import { useSubmitLock } from '@/lib/useSubmitLock';
+import { parseRoster, processRoster, readRoster, retryText, type RosterRow } from './onboarding';
+
+const labels = {
+  new: '新增', created: '成功', existing: '已有账号', duplicate: '重名冲突', invalid: '错误', reset: '已重置',
+};
+
+type Props = { classes: ClassRoom[]; active: ClassRoom };
+
+export function OnboardButton(props: Props) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button size="sm" onClick={() => setOpen(true)}>批量开户</Button>
+    {open && <OnboardDialog {...props} close={() => setOpen(false)} />}
+  </>;
+}
+
+function OnboardDialog({ classes, active, close }: Props & { close: () => void }) {
+  const cache = useQueryClient();
+  const lock = useSubmitLock();
+  const [text, setText] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [preview, setPreview] = useState<RosterRow[]>([]);
+  const [done, setDone] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [filename, setFilename] = useState('');
+  const failures = preview.filter(row => row.result.status !== 'created');
+  const pending = preview.filter(row => row.result.status === 'new');
+  const summary = new Map<string, { name: string; success: number; failed: number }>();
+  for (const row of preview) {
+    const key = row.classId || row.className;
+    const group = summary.get(key) ?? { name: row.className, success: 0, failed: 0 };
+    if (row.result.status === 'created') group.success++;
+    else group.failed++;
+    summary.set(key, group);
+  }
+
+  async function load(file: File) {
+    setError('');
+    setFilename('');
+    setText('');
+    try {
+      setText(await readRoster(file));
+      setFilename(file.name);
+    } catch {
+      setError('读取失败，请使用 5 MB 以内的 CSV 或 Excel 文件。首张表限 4 列、200 条数据，学号请设为文本。');
+    }
+  }
+
+  async function check() {
+    setError('');
+    try {
+      const rows = parseRoster(text, classes, active, password);
+      setPreview(await processRoster(rows, true));
+    } catch (err) { setError((err as Error).message); }
+  }
+
+  async function submit() {
+    const results = await processRoster(preview, false);
+    setPreview(results);
+    setDone(true);
+    setText('');
+    setPassword('');
+    setFilename('');
+    for (const key of [['class'], ['classes'], ['assignments'], ['assignment'], ['admin', 'users'], ['admin', 'overview']]) {
+      void cache.invalidateQueries({ queryKey: key });
+    }
+  }
+
+  function edit() {
+    if (done) setText(retryText(failures));
+    setPreview([]);
+    setError('');
+    setCopied(false);
+    setDone(false);
+  }
+
+  async function copyCreated() {
+    const lines = preview.filter(row => row.result.status === 'created').map(row =>
+      [row.className, row.displayName, row.username, row.result.temporaryPassword].join('\t'));
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setError('');
+      setCopied(true);
+    } catch { setError('复制失败，请选中表格内容手动复制'); }
+  }
+
+  const title = done ? '开户结果' : preview.length ? '开户预览' : '按班级批量开户';
+  return (
+    <ModalDialog open title={title} widthClass="max-w-3xl" preventClose={lock.locked} onClose={close}
+      description={done ? '临时密码仅本次显示，7 天有效。请先分发，重试时重新指定或生成密码。'
+        : '仅创建学生账号。重名请改用学号或追加数字区分，已有账号将跳过。'}
+      footer={<DialogActionBar error={error}>
+        <Button variant="secondary" disabled={lock.locked} onClick={close}>{done ? '完成分发' : '取消'}</Button>
+        {preview.length > 0 && (!done || failures.length > 0) &&
+          <Button variant="secondary" disabled={lock.locked} onClick={edit}>
+            {done ? `仅重试失败行（${failures.length}）` : '返回修改'}
+          </Button>}
+        {done && failures.length < preview.length &&
+          <Button onClick={() => void copyCreated()}>{copied ? '已复制' : '复制成功账号及密码'}</Button>}
+        {!done && (preview.length ?
+          <Button disabled={!pending.length} loading={lock.locked} onClick={() => void lock.run(submit)}>
+            确认开户（{pending.length}）
+          </Button> :
+          <Button loading={lock.locked} onClick={() => void lock.run(check)}>预览开户</Button>)}
+      </DialogActionBar>}>
+      {!preview.length ? (
+        <div className="space-y-4 text-sm">
+          <Field id="roster-file" label="导入 Excel 或 CSV">
+            <Input type="file" accept=".xlsx,.csv" disabled={lock.locked} onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void lock.run(() => load(file));
+            }} />
+          </Field>
+          {filename ? <p>{filename} 已读取。<Button variant="ghost" disabled={lock.locked} onClick={() => { setFilename(''); setText(''); }}>清除文件</Button></p> :
+            <Field id="roster-text" label="粘贴花名册">
+              <Textarea disabled={lock.locked} rows={6} value={text} onChange={event => setText(event.target.value)}
+                placeholder={'姓名,学号,班级,初始密码\n李禾,00123\n林小禾'} />
+            </Field>}
+          <p className="text-xs leading-5 text-[var(--ink-secondary)]">
+            按姓名、登录账号或学号、班级、初始密码排列，用逗号或制表符分隔。仅姓名必填，默认以姓名登录并加入「{active.name}」。
+            班级可填名称或班级码，学号请设为文本。每批最多 200 人。
+          </p>
+          <Field id="roster-password" label="批次临时密码（可选，8–256 位）">
+            <Input type="password" autoComplete="new-password" disabled={lock.locked} value={password}
+              onChange={event => setPassword(event.target.value)} placeholder="默认逐人随机生成 8 位数字，逐行指定的密码优先" />
+          </Field>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {done && Array.from(summary, ([key, group]) =>
+            <p key={key} className="text-sm font-medium">{group.name} · 成功 {group.success} 人，失败 {group.failed} 人</p>)}
+          <div className="max-h-[48vh] overflow-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="sticky top-0 bg-[var(--bg-subtle)]"><tr>
+                {['行', '姓名', '最终登录账号', '班级', '状态', ...(done ? ['临时密码'] : [])].map(title =>
+                  <th className="whitespace-nowrap p-2 font-medium" key={title}>{title}</th>)}
+              </tr></thead>
+              <tbody>{preview.map(row => (
+                <tr key={row.line} className="border-b border-[var(--border-default)]">
+                  <td className="p-2">{row.line}</td>
+                  <td className="p-2 break-all">{row.displayName}</td>
+                  <td className="p-2 break-all font-mono-data">{row.username}</td>
+                  <td className="p-2">{row.className}</td>
+                  <td className="p-2">
+                    <strong className={['new', 'created'].includes(row.result.status) ? 'text-[var(--verdict-correct)]' : 'text-[var(--verdict-wrong)]'}>
+                      {labels[row.result.status]}
+                    </strong>
+                    {row.result.reason && <p className="text-xs">{row.result.reason}</p>}
+                  </td>
+                  {done && <td className="select-all break-all p-2 font-mono-data">{row.result.temporaryPassword}</td>}
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </ModalDialog>
+  );
+}

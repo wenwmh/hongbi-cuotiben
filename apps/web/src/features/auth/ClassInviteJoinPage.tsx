@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -12,7 +12,7 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
-import type { RegisterStudentInput } from '@hongbi/schema';
+import { loginName, type RegisterStudentInput } from '@hongbi/schema';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import {
   buildJoinPath,
@@ -32,7 +32,6 @@ import { useToast } from '@/app/providers';
 
 type GuestMode = 'register' | 'login';
 
-const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
 const CLASS_CODE_RE = /^\d{6}$/;
 
 const JOIN_INPUT_CLS =
@@ -276,17 +275,17 @@ export function ClassInviteJoinPage() {
       setLoginError('请输入用户名和密码');
       return;
     }
+    if (!loginName.safeParse(loginUsername).success) return setLoginError('请输入中文姓名、学号或英文用户名');
     submitLock.trigger(() => loginMutation.mutate());
   };
-
   const onGuestRegisterSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setRegError(null);
     setRegDuplicateConflict(null);
     const normalizedUser = regUsername.trim().toLowerCase();
 
-    if (!USERNAME_RE.test(normalizedUser)) {
-      setRegError('用户名需为 3–64 位小写字母、数字或 _ . -');
+    if (!loginName.safeParse(normalizedUser).success) {
+      setRegError('请输入中文姓名、学号或英文用户名');
       return;
     }
     if (regPassword.length < 12) {
@@ -330,6 +329,7 @@ export function ClassInviteJoinPage() {
   const isNonAuthError =
     meQuery.isError && (!(meQuery.error instanceof ApiError) || meQuery.error.status !== 401);
   const currentUser = meQuery.data ?? null;
+  if (currentUser?.mustChangePassword) return <Navigate to="/student/assignments" replace />;
   const standardLoginHref = `/login?next=${encodeURIComponent(buildJoinPath(cleanedCode))}`;
 
   return (
@@ -684,7 +684,7 @@ export function ClassInviteJoinPage() {
                         if (regError) setRegError(null);
                         if (regDuplicateConflict) setRegDuplicateConflict(null);
                       }}
-                      placeholder="3–64 位小写字母、数字或 _ . -"
+                      placeholder="中文姓名、学号或英文用户名"
                       className={JOIN_INPUT_CLS}
                     />
                   </div>

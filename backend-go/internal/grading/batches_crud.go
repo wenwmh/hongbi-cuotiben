@@ -304,6 +304,9 @@ func (s *Service) handleGetBatch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.applyStudentNames(r.Context(), subs); err != nil {
+		return err
+	}
 	subViews := toSubmissionViews(subs)
 	enrichSubmissionViews(r.Context(), s.pool, subViews)
 	hashRows, err := s.q.ListSubmissionAssetHashesByBatchID(r.Context(), b.ID)

@@ -1,10 +1,10 @@
 -- name: GetUserByID :one
-SELECT id, username, role, disabled, prefs, created_at
+SELECT id, username, display_name, role, disabled, prefs, created_at
 FROM users
 WHERE id = $1;
 
 -- name: LockUserByID :one
-SELECT id, username, role, disabled, prefs, created_at
+SELECT id, username, display_name, role, disabled, prefs, created_at
 FROM users
 WHERE id = $1
 FOR UPDATE;

@@ -226,6 +226,8 @@ ai_usage AS (
 SELECT
   u.id,
   u.username,
+  u.display_name,
+  u.temporary_password_expires_at,
   u.role,
   u.disabled,
   u.prefs,

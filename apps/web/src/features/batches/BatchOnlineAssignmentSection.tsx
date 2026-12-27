@@ -81,7 +81,7 @@ export function computeAssignmentRosterStats(roster: readonly AssignmentRosterRo
   };
   const usernameById = new Map<string, string>();
   for (const row of roster) {
-    usernameById.set(row.studentId, row.username);
+    usernameById.set(row.studentId, row.displayName || row.username);
     const bucket = classifyRosterRow(row);
     counts[bucket] += 1;
     if (row.state === 'returned' && row.needsReviewCount > 0) {
@@ -694,7 +694,7 @@ export function BatchOnlineAssignmentRoster({
   const filteredRoster = useMemo(() => {
     const keyword = rosterSearch.trim().toLowerCase();
     return detail.roster.filter((row) => {
-      if (keyword && !row.username.toLowerCase().includes(keyword)) return false;
+      if (keyword && !row.username.toLowerCase().includes(keyword) && !row.displayName?.toLowerCase().includes(keyword)) return false;
       if (rosterFilter === 'all') return true;
       if (rosterFilter === 'needs_review') {
         return row.needsReviewCount > 0 && (row.state === 'graded' || row.state === 'returned');
@@ -880,11 +880,11 @@ function RosterRowItem({
               to={submissionLink}
               className="text-[15px] font-semibold text-[var(--ink-primary)] hover:text-[var(--brand)] hover:underline"
             >
-              {row.username}
+              {row.displayName || row.username}
             </Link>
           ) : (
             <span className="text-[15px] font-semibold text-[var(--ink-primary)]">
-              {row.username}
+              {row.displayName || row.username}
             </span>
           )}
 
@@ -1004,7 +1004,7 @@ function RosterRowItem({
                 variant="secondary"
                 disabled
                 title="请先核清存疑题"
-                aria-label={`${row.username} 发还（请先核清存疑题）`}
+                aria-label={`${row.displayName || row.username} 发还（请先核清存疑题）`}
               >
                 发还
               </Button>

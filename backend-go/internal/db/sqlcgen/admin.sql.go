@@ -499,6 +499,8 @@ ai_usage AS (
 SELECT
   u.id,
   u.username,
+  u.display_name,
+  u.temporary_password_expires_at,
   u.role,
   u.disabled,
   u.prefs,
@@ -517,17 +519,19 @@ ORDER BY u.id ASC
 `
 
 type ListAdminUsersWithStatsRow struct {
-	ID               string
-	Username         string
-	Role             string
-	Disabled         bool
-	Prefs            []byte
-	CreatedAt        time.Time
-	BatchCount       int64
-	SubmissionCount  int64
-	MistakeCount     int64
-	TotalTokens      int64
-	EstimatedCostUsd float64
+	ID                         string
+	Username                   string
+	DisplayName                string
+	TemporaryPasswordExpiresAt *time.Time
+	Role                       string
+	Disabled                   bool
+	Prefs                      []byte
+	CreatedAt                  time.Time
+	BatchCount                 int64
+	SubmissionCount            int64
+	MistakeCount               int64
+	TotalTokens                int64
+	EstimatedCostUsd           float64
 }
 
 func (q *Queries) ListAdminUsersWithStats(ctx context.Context) ([]ListAdminUsersWithStatsRow, error) {
@@ -542,6 +546,8 @@ func (q *Queries) ListAdminUsersWithStats(ctx context.Context) ([]ListAdminUsers
 		if err := rows.Scan(
 			&i.ID,
 			&i.Username,
+			&i.DisplayName,
+			&i.TemporaryPasswordExpiresAt,
 			&i.Role,
 			&i.Disabled,
 			&i.Prefs,

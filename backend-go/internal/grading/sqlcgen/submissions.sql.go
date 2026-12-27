@@ -754,6 +754,36 @@ func (q *Queries) ListAssignmentsByBatchID(ctx context.Context, batchID string) 
 	return items, nil
 }
 
+const listStudentNames = `-- name: ListStudentNames :many
+SELECT id, display_name FROM users
+WHERE id = ANY($1::text[]) AND display_name <> ''
+`
+
+type ListStudentNamesRow struct {
+	ID          string
+	DisplayName string
+}
+
+func (q *Queries) ListStudentNames(ctx context.Context, dollar_1 []string) ([]ListStudentNamesRow, error) {
+	rows, err := q.db.Query(ctx, listStudentNames, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStudentNamesRow{}
+	for rows.Next() {
+		var i ListStudentNamesRow
+		if err := rows.Scan(&i.ID, &i.DisplayName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSubmissionAssetHashesByBatchID = `-- name: ListSubmissionAssetHashesByBatchID :many
 SELECT
   h.submission_id,
@@ -762,7 +792,7 @@ SELECT
   h.asset_key,
   s.student_id,
   s.label,
-  COALESCE(NULLIF(BTRIM(s.label), ''), NULLIF(BTRIM(u.username), ''), '')::text AS student_name
+  COALESCE(NULLIF(u.display_name, ''), NULLIF(BTRIM(s.label), ''), NULLIF(BTRIM(u.username), ''), '')::text AS student_name
 FROM submission_asset_hashes h
 JOIN submissions s ON s.id = h.submission_id
 LEFT JOIN LATERAL (

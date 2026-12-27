@@ -15,7 +15,7 @@ import (
 )
 
 func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) error {
-	actor, err := s.Authenticate(r)
+	actor, err := s.sessionActor(r)
 	if err != nil {
 		return err
 	}
@@ -24,7 +24,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) handlePatchPassword(w http.ResponseWriter, r *http.Request) error {
-	actor, err := s.Authenticate(r)
+	actor, err := s.sessionActor(r)
 	if err != nil {
 		return err
 	}
@@ -45,6 +45,9 @@ func (s *Server) handlePatchPassword(w http.ResponseWriter, r *http.Request) err
 		return ErrUnauthorized("原密码不正确")
 	}
 
+	if actor.MustChangePassword && oldPass == newPass {
+		return ErrBadRequest("正式密码须与临时密码不同")
+	}
 	nextHash, err := crypto.HashPassword(newPass)
 	if err != nil {
 		return err
@@ -61,7 +64,7 @@ func (s *Server) handlePatchPassword(w http.ResponseWriter, r *http.Request) err
 		if lockErr != nil {
 			return lockErr
 		}
-		if live.Disabled || live.AuthVersion != actor.AuthVersion || live.PasswordHash != actor.PasswordHash {
+		if (live.TemporaryPasswordExpiresAt != nil && !live.TemporaryPasswordExpiresAt.After(s.nowFn())) || live.Disabled || live.AuthVersion != actor.AuthVersion || live.PasswordHash != actor.PasswordHash {
 			return ErrConflict("账号安全状态已变更，请重新登录后再修改密码")
 		}
 		nextVersion := live.AuthVersion + 1
@@ -156,7 +159,7 @@ func (s *Server) handlePatchPrefs(w http.ResponseWriter, r *http.Request) error 
 		if lockErr != nil {
 			return lockErr
 		}
-		if live.Disabled || live.AuthVersion != actor.AuthVersion {
+		if (live.TemporaryPasswordExpiresAt != nil && !live.TemporaryPasswordExpiresAt.After(s.nowFn())) || live.Disabled || live.AuthVersion != actor.AuthVersion {
 			return ErrUnauthorized("请登录")
 		}
 		nextRaw, mergeErr := mergeUserPrefsJSON(live.Prefs, &body)

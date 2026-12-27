@@ -53,18 +53,18 @@ function editDistance(left: string, right: string, stopAfter = 2): number {
   return previous[b.length];
 }
 
-export function matchRosterStudent<T extends { id: string; username: string }>(
+export function matchRosterStudent<T extends { id: string; username: string; displayName?: string }>(
   sourceName: string,
   students: readonly T[],
 ): RosterMatch<T> {
   const raw = bareRosterName(sourceName);
-  const exact = students.filter((student) => bareRosterName(student.username) === raw);
+  const exact = students.filter((student) => bareRosterName(student.username) === raw || (!!student.displayName && bareRosterName(student.displayName) === raw));
   if (exact.length === 1) return { kind: 'unique', student: exact[0], basis: 'exact' };
   if (exact.length > 1) return { kind: 'confirm', candidates: exact, reason: 'ambiguous' };
 
   const cleaned = cleanRosterToken(sourceName);
   if (!cleaned) return { kind: 'none' };
-  const cleanedExact = students.filter((student) => cleanRosterToken(student.username) === cleaned);
+  const cleanedExact = students.filter((student) => cleanRosterToken(student.username) === cleaned || (!!student.displayName && cleanRosterToken(student.displayName) === cleaned));
   if (cleanedExact.length === 1) {
     return { kind: 'unique', student: cleanedExact[0], basis: 'cleaned' };
   }
