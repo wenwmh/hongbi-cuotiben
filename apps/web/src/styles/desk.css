@@ -68,6 +68,12 @@
 .desk-create button, .desk-primary { height: 40px; padding: 0 17px; font-size: 14px; }
 .desk-primary { background: var(--brand); color: white; font-weight: 550; flex: none; }
 .desk-primary:hover { background: var(--brand-hover); }
+.desk-create .desk-outline, .desk-banner .desk-outline {
+  background: var(--bg-surface);
+  border: 1px solid var(--brand);
+  color: var(--brand);
+}
+.desk-create .desk-outline:hover, .desk-banner .desk-outline:hover { background: var(--brand-tint); }
 .desk-focus, .desk-shortcuts a {
   background: white;
   border: 1px solid var(--border-default);

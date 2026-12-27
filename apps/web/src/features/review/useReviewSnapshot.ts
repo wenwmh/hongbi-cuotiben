@@ -1,6 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { SubmissionDetail } from '@hongbi/schema';
+import type { BatchDetail, SubmissionDetail } from '@hongbi/schema';
 import { api } from '@/lib/api';
+import { useBatchAssignment } from '../batches/useBatchAssignment';
 import { requiresReview } from '../batches/CompactReviewEvidence';
 import { category, type ReviewResult } from './decision';
 
@@ -50,4 +51,16 @@ export function useReviewSnapshot(batchId: string, student: boolean) {
     for (const paper of pending) void client.invalidateQueries({ queryKey: ['submission', paper.id] });
   }
   return { batch, tasks, count: Math.max(count, tasks.length), loading, failed, running, refresh };
+}
+
+export function useCanUndo(batch: BatchDetail | undefined, submissionId?: string) {
+  const me = useQuery({ queryKey: ['me'], queryFn: api.me, staleTime: 60000 });
+  const { assignmentDetail, isUploadBatch, errorQuery } = useBatchAssignment(batch?.id, me.data, batch?.classId);
+  const target = batch?.submissions.find((paper) => paper.id === submissionId);
+  if (!target || batch?.published || errorQuery) return false;
+  if ('returnedAt' in target && target.returnedAt) return false;
+  if (isUploadBatch) return true;
+  const row = assignmentDetail?.roster.find((entry) =>
+    entry.submissionId === submissionId || (!entry.submissionId && entry.studentId === target.studentId));
+  return Boolean(row && row.state !== 'returned' && !row.returnedAt);
 }

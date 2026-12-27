@@ -23,7 +23,10 @@ export function draftReducer(draft: Draft, change: Change): Draft {
   if ('index' in change) {
     const values = draft.values.slice();
     values[change.index] = change.value;
-    return { ...draft, values };
+    if (draft.mode !== 'manual') return { ...draft, values };
+    const complete = values.every((value) => value.trim() && Number.isFinite(Number(value)));
+    const cents = values.reduce((sum, value) => sum + Math.round(Number(value) * 100), 0);
+    return { ...draft, values, score: complete ? String(cents / 100) : '' };
   }
   if (change.page != null) return { ...draft, ...change, zoom: 100, lens: false };
   return { ...draft, ...change };

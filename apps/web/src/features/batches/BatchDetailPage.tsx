@@ -273,6 +273,7 @@ export function BatchDetailPage() {
 
   const batch = batchQuery.data;
   const gate = reportGate(batch);
+  const summaryBlocked = gate?.canGenerate === false;
   const gradeTemplates = gradeTemplatesQuery.data ?? [];
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
     ? 'loading'
@@ -1862,12 +1863,12 @@ export function BatchDetailPage() {
                       size="sm"
                       variant="brand"
                       disabled={
-                        summary.done === 0 ||
+                        summaryBlocked || summary.done === 0 ||
                         generateSummaryMutation.isPending ||
                         summaryLock.locked
                       }
                       loading={generateSummaryMutation.isPending || summaryLock.locked}
-                      onClick={() => summaryLock.trigger(() => generateSummaryMutation.mutate())}
+                      onClick={() => !summaryBlocked && summaryLock.trigger(() => generateSummaryMutation.mutate())}
                     >
                       <ListChecks className="h-3.5 w-3.5" />
                       {batch.aiSummary ? '重新生成总结' : 'AI 总结全班'}
@@ -1875,6 +1876,9 @@ export function BatchDetailPage() {
                   </div>
                 </div>
 
+                {summaryBlocked && <p role="status" className="text-xs text-[var(--verdict-wrong)]">
+                  请先处理讲评报告列出的 {gate.blockers.length} 项阻塞问题，再生成 AI 全班总结。
+                </p>}
                 {batch.aiSummary ? (
                   <div className="space-y-3 text-xs">
                     <p className="rounded-md bg-[var(--bg-subtle)] p-3 leading-relaxed text-[var(--ink-primary)]">
@@ -1925,7 +1929,7 @@ export function BatchDetailPage() {
                       </ul>
                     )}
                   </div>
-                ) : (
+                ) : !summaryBlocked && (
                   <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
                     {summary.done > 0
                       ? '点击右上角「AI 总结全班」，提炼全班高频失分题、典型错因与课堂讲评建议。'

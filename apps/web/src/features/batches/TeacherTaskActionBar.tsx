@@ -6,6 +6,7 @@ import { readClassAnswerSources, readClassAnswerDataTransfer } from '@/lib/class
 import { extractClipboardImageFiles, validateFileGroup, validateUploadFile } from '@/lib/files';
 
 interface TaskProps {
+  reviewPrimary: boolean;
   quickOpen: boolean;
   busy: boolean;
   onSingle: (files: File[]) => number;
@@ -14,7 +15,7 @@ interface TaskProps {
   onCreate: () => void;
 }
 
-export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAssignment, onCreate }: TaskProps) {
+export function TeacherTaskActionBar({ reviewPrimary, quickOpen, busy, onSingle, onClass, onAssignment, onCreate }: TaskProps) {
   const { push } = useToast();
   const input = useRef<HTMLInputElement>(null);
   const zip = useRef<HTMLInputElement>(null);
@@ -127,7 +128,8 @@ export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAss
         <Button disabled={busy || reading} onClick={() => zip.current?.click()}>
           <Upload size={16} />{reading ? '正在解压…' : '全班 ZIP 导入'}
         </Button>
-        <Button variant="primary" aria-label="新建作业 / 阅卷" disabled={reading} onClick={onCreate}>
+        <Button variant={reviewPrimary ? 'secondary' : 'primary'} className={reviewPrimary ? 'desk-outline' : undefined}
+          aria-label="新建作业 / 阅卷" disabled={reading} onClick={onCreate}>
           <Plus size={17} />新建作业 / 传卷直批
         </Button>
       </div>

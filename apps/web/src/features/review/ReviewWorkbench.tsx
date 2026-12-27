@@ -2,15 +2,17 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CheckCircle2, ChevronRight, Keyboard, Undo2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { ModalDialog } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 import { filters, pauseState, type Filter } from './decision';
 import { ReportBlockers, reportGate } from './BatchReport';
 import { DecisionPanel } from './DecisionPanel';
-import { useDecisions } from './useDecisions';
+import { snapshotWarning, useDecisions } from './useDecisions';
+import { useReviewDraft } from './useReviewDraft';
 import { useReviewRoute } from './useReviewRoute';
-import { useReviewSnapshot, type Task } from './useReviewSnapshot';
+import { useCanUndo, useReviewSnapshot, type Task } from './useReviewSnapshot';
 
 export function ReviewWorkbench({ batchId }: { batchId: string }) {
   const route = useReviewRoute();
@@ -33,20 +35,37 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
   const pauseOf = (item: Task) => item.result.reviewState ? pauseState(item.result) : decisions.pauses[item.result.id];
   function matches(item: Task, filter: Filter) {
     const pause = pauseOf(item);
-    if (filter === '暂挂') return pause === '暂挂';
     if (filter === '全部') return true;
+    if (pause === '暂挂') return filter === '暂挂';
     return filter === (pause === '待补拍' ? '缺页待补拍' : item.kind);
   }
   const visible = tasks.filter((task) => matches(task, route.filter));
-  const current = visible.find((task) => task.result.id === route.selected)
+  const selected = visible.find((task) => task.result.id === route.selected)
     ?? visible.find((task) => !pauseOf(task)) ?? visible[0];
-  const canUndo = decisions.canUndo && !batch?.published && !busy;
-  const undo = () => decisions.undo((id) => route.select(id, '全部'));
+  const editor = useReviewDraft(selected, tasks);
+  const { current, latest, blocker } = editor;
+  const rejected = decisions.conflict && decisions.conflict.id === current?.result.id;
+  const conflict = editor.changed || Boolean(editor.editing && rejected &&
+    decisions.conflict?.version === current?.result.updatedAt);
+  const [confirmUndo, setConfirmUndo] = useState(false);
+  const canUndo = useCanUndo(batch, decisions.undoTarget) && !busy;
+
+  function discard() {
+    editor.clear();
+    decisions.clearConflict();
+  }
+
+  function undo() {
+    if (!canUndo) return;
+    if (editor.editing) setConfirmUndo(true);
+    else decisions.undo((id) => route.select(id, '全部'));
+  }
 
   function advance() {
-    const index = visible.indexOf(current);
+    discard();
+    const index = visible.findIndex((task) => task.result.id === current?.result.id);
     const order = [...visible.slice(index + 1), ...visible.slice(0, index)];
-    const eligible = (task: Task) => task !== current && !pauseOf(task);
+    const eligible = (task: Task) => task.result.id !== current?.result.id && !pauseOf(task);
     const local = order.find(eligible);
     const next = local ?? tasks.find(eligible) ?? order[0];
     route.select(next?.result.id, local ? route.filter : '全部');
@@ -66,7 +85,7 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
 
   const complete = batch && gate?.canGenerate !== false && !decisions.busy && !count && !failed && !loading && !running && batch.submissions.length > 0
     && batch.submissions.every((submission) => submission.status === 'done');
-  const error = decisions.error || report.error?.message;
+  const error = decisions.error || report.error?.message || (!editor.editing && rejected && snapshotWarning);
   return <div className="review-work">
     <header className="review-top">
       <Link to={batch?.classId ? '/batches?classId=' + encodeURIComponent(batch.classId) : '/batches'}><ArrowLeft />返回案头</Link>
@@ -75,33 +94,48 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
       <div className="review-mode">
         {['同题跨卷', '按学生整卷'].map((name, i) =>
           <button key={name} disabled={busy} aria-pressed={route.student === Boolean(i)}
-            onClick={() => route.select(current?.result.id, route.filter, Boolean(i))}>{name}</button>)}
+            onClick={() => route.student !== Boolean(i) && route.select(current?.result.id, route.filter, Boolean(i))}>{name}</button>)}
       </div>
       <span aria-live="polite">剩余 <b>{batch ? count : '—'}</b> 项</span>
       <button disabled={!canUndo} onClick={undo}><Undo2 />撤销 <kbd>Z</kbd></button>
       <button onClick={() => setHelp(true)}><Keyboard />快捷键</button>
     </header>
     {error && <p className="review-alert" role="alert">{error}</p>}
-    {count > 0 && current ? <div className="review-body">
+    {conflict && <div role="alert" className="review-alert flex flex-wrap items-center gap-2">
+      <span>{snapshotWarning}</span>
+      {!latest && <span>当前题已离开待审队列或暂时无法同步。</span>}
+      {latest && editor.changed && <span>最新得分为 {latest.result.score ?? '待定'} / {latest.result.maxScore} 分</span>}
+      {editor.changed && latest && !editor.compatible && <span>采分点已变化，请保留所需内容后重新填写。</span>}
+      {editor.compatible && latest && !pauseOf(latest) && latest.kind !== '缺页待补拍'
+        ? <button disabled={busy} onClick={() => {
+          editor.reconcile();
+          decisions.clearConflict();
+        }}>已核对，保留草稿</button>
+        : <button disabled={busy} onClick={refresh}>重新同步</button>}
+      <button disabled={busy} onClick={discard}>放弃草稿</button>
+    </div>}
+    {current && editor.draft ? <div className="review-body">
       <aside className="review-queue">
         <h2>待审队列</h2>
         <div className="review-filters">
           {filters.map((kind) => {
             const n = tasks.filter((task) => matches(task, kind)).length;
             return <button key={kind} disabled={busy || !n} aria-pressed={route.filter === kind}
-              onClick={() => route.select(undefined, kind)}>{kind}<span>{n}</span></button>;
+              onClick={() => route.filter !== kind && route.select(undefined, kind)}>{kind}<span>{n}</span></button>;
           })}
         </div>
         <p>{route.student ? '按学生排序' : '按题号排序'}　/　{visible.length} 项</p>
         {visible.map((item) => <button key={item.result.id} disabled={busy} className="review-item"
-          aria-current={current === item} onClick={() => route.select(item.result.id)}>
+          aria-current={current.result.id === item.result.id}
+          onClick={() => current.result.id !== item.result.id && route.select(item.result.id)}>
           <span>Q{item.result.questionNo}</span>
           <div><b>{item.submission.label}</b><small>{pauseOf(item) ?? item.kind}</small></div>
-          {current === item && <ChevronRight />}
+          {current.result.id === item.result.id && <ChevronRight />}
         </button>)}
         {(failed || (!loading && tasks.length < count)) && <button onClick={refresh}>部分答卷未同步，重试</button>}
       </aside>
-      <DecisionPanel key={current.result.id + ':' + current.result.updatedAt} task={current}
+      <DecisionPanel key={current.result.id} task={current}
+        draft={editor.draft} change={editor.change} conflict={conflict}
         paused={pauseOf(current)} busy={busy || loading}
         onPause={(mode) => decisions.pause(current, mode, () => {
           if (mode) advance();
@@ -128,6 +162,26 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
       <span><kbd>S</kbd> 暂挂　 <kbd>R</kbd> 对照　 <kbd>L</kbd> 局部放大　 <kbd>Z</kbd> 撤销</span>
       <span>{busy ? '正在同步…' : count ? '确认后自动下一项' : '已同步'}</span>
     </footer>
+    <ConfirmDialog
+      open={blocker.state === 'blocked' || confirmUndo}
+      title="当前有未保存的改分或评语"
+      description="继续操作将丢失当前题的分数、采分点和评语改动。"
+      cancelLabel="继续编辑"
+      confirmLabel={confirmUndo ? '放弃草稿并撤销' : '放弃草稿并离开'}
+      confirmDisabled={busy || (confirmUndo && !canUndo)}
+      onOpenChange={(open) => {
+        if (open) return;
+        setConfirmUndo(false);
+        if (blocker.state === 'blocked') blocker.reset();
+      }}
+      onConfirm={() => {
+        if (confirmUndo && !canUndo) return;
+        discard();
+        if (blocker.state === 'blocked') blocker.proceed();
+        else if (confirmUndo) decisions.undo((id) => route.select(id, '全部'));
+        setConfirmUndo(false);
+      }}
+    />
     <ModalDialog open={help} onOpenChange={setHelp} title="复核快捷键" description="输入、弹窗或切离目标页时暂停判分快捷键。">
       <p>Y 确认初审　N 展开判法　1–3 选择当前可见判法　Esc 收起</p>
       <p>S 暂挂　M 手动判分　R 原题对照　L 局部放大　Z 撤销</p>

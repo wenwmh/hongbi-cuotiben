@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ResolveRecheckInput, SubmissionDetail } from '@hongbi/schema';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { getSessionEpoch } from '@/lib/sessionChanges';
 import { invalidateBatchAndAssignmentCaches, mergeResultIntoSubmissionCache } from './gradeCache';
 import type { Decision } from './decision';
 import type { Task } from './useReviewSnapshot';
+
+export const snapshotWarning = '后台快照已更新，请核对最新分数后重新确认';
 
 type Pause = '暂挂' | '待补拍';
 type History = { id: string; submissionId: string; token?: string; previous?: Pause };
@@ -16,6 +18,7 @@ export function useDecisions(batchId: string) {
   const [pauses, setPauses] = useState<Record<string, Pause | undefined>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [conflict, setConflict] = useState<{ id: string; version: string }>();
   const locked = useRef(false);
 
   function pause(task: Task, next: Pause | undefined, advance: () => void) {
@@ -38,6 +41,7 @@ export function useDecisions(batchId: string) {
     const epoch = getSessionEpoch();
     locked.current = true;
     setBusy(true);
+    setConflict(undefined);
     setError('');
     const key = ['submission', submissionId];
     try {
@@ -58,7 +62,12 @@ export function useDecisions(batchId: string) {
       }
       success();
     } catch (cause) {
-      setError((cause as Error).message || '写入失败，请核对最新答卷后重试');
+      if (cause instanceof ApiError && cause.status === 409) {
+        if (action) setConflict({ id, version: action.expectedUpdatedAt });
+        else setError(snapshotWarning);
+      } else {
+        setError((cause as Error).message || '写入失败，请核对最新答卷后重试');
+      }
     } finally {
       if (epoch === getSessionEpoch()) {
         void client.invalidateQueries({ queryKey: key });
@@ -75,7 +84,8 @@ export function useDecisions(batchId: string) {
     const live = client.getQueryData<SubmissionDetail>(['submission', submissionId]);
     if (live?.batchId !== batchId || live.status !== 'done' ||
       !updatedAt || live.results.find((item) => item.id === id)?.updatedAt !== updatedAt) {
-      setError('答卷已更新，请核对最新内容');
+      setConflict({ id, version: updatedAt });
+      void client.invalidateQueries({ queryKey: ['submission', submissionId] });
       return;
     }
     void write({ id, submissionId }, { ...decision, expectedUpdatedAt: updatedAt }, advance);
@@ -93,5 +103,8 @@ export function useDecisions(batchId: string) {
     }
   }
 
-  return { error, busy, pauses, pause, submit, canUndo: history.length > 0, undo };
+  return {
+    error, busy, pauses, pause, submit, undo, undoTarget: history.at(-1)?.submissionId,
+    conflict, clearConflict: () => setConflict(undefined),
+  };
 }

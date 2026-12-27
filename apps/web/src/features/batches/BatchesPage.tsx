@@ -63,7 +63,7 @@ import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
-import { DeskFocus, DeskShortcuts } from '../desk/DeskFocus';
+import { DeskFocus, DeskShortcuts, useDeskFocus } from '../desk/DeskFocus';
 import { TeacherTaskActionBar, ClassAnswerDialog } from './TeacherTaskActionBar';
 import { TeacherAttentionSummary, useAssessmentRows } from './TeacherAttentionSummary';
 import { BatchBulkBar, BatchDeleteDialog } from './BatchBulkBar';
@@ -1038,7 +1038,8 @@ export function BatchesPage() {
 
   const items = useAssessmentRows(filtered);
   const reports = searchParams.get('view') === 'reports';
-  const focus = items.find(({ meta }) => meta.review) ?? items.find(({meta}) => meta.runningCount) ?? items[0];
+  const candidate = items.find(({ meta }) => meta.review) ?? items.find(({meta}) => meta.runningCount) ?? items[0];
+  const focus = useDeskFocus(reports ? undefined : candidate?.row);
   const attentionRows = items.filter(({ meta }) => meta.needsAttention);
   const recentRows = items.filter(({ meta }) => !meta.needsAttention);
 
@@ -1217,7 +1218,7 @@ export function BatchesPage() {
             {meta.review && (
               <button type="button" className="relative z-10 cursor-pointer rounded border border-[var(--verdict-wrong-border)] px-2 py-1 text-xs text-[var(--verdict-wrong)]"
                 onClick={() => navigate(`/batches/${row.batchId}/review`)}>
-                {Math.max(reviewTopics, reviewPapers)} 份待裁定 →
+                {reviewTopics > 0 ? reviewTopics + ' 题待裁定' : reviewPapers + ' 份待裁定'} →
               </button>
             )}
 
@@ -1474,6 +1475,7 @@ export function BatchesPage() {
         >
           {reports ? <h1 className="text-2xl font-semibold">讲评报告</h1> : <>
           <TeacherTaskActionBar
+            reviewPrimary={Boolean(focus?.remaining)}
             quickOpen={quickOpen}
             busy={createOpen || Boolean(classUpload) || Boolean(batchManagement.confirmTargets)}
             onSingle={openQuickFiles}
@@ -1481,7 +1483,7 @@ export function BatchesPage() {
             onAssignment={() => openCreateModal('assignment')}
             onCreate={() => openCreateModal()}
           />
-          {focus && <DeskFocus row={focus.row} className={classMap.get(focus.row.classId ?? '')}
+          {focus && <DeskFocus focus={focus} className={classMap.get(focus.row.classId ?? '')}
             title={formatAssessmentDisplayTitle(focus.row.title, focus.row.createdAt)} />}
           <DeskShortcuts />
           <TeacherAttentionSummary items={items} complete={resultsComplete} />

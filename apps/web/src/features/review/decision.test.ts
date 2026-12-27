@@ -41,6 +41,7 @@ describe('人工裁决', () => {
     const draft = { ...initialDraft(item, 2), mode: 'adjust' as const };
     expect(visibleActions(item, draft, true).map((a) => a.key)).toEqual(['']);
     for (const value of ['', '-1', '1.25', '3']) expect(adjustedPatch(item, ['2', value])).toBeNull();
+    expect(adjustedPatch({ ...item, maxScore: 0 }, ['0', '0'])).toBeNull();
     expect(adjustedPatch(item, ['2', '1.5'])).toMatchObject({ score: 3.5 });
   });
 

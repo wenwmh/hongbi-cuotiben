@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'framer-motion';
 import { ChevronDown, CircleUserRound, Keyboard, KeyRound, LogOut, Search, ShieldCheck, SlidersHorizontal } from 'lucide-react';
@@ -8,6 +8,7 @@ import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import { announceSessionChange, resetQueryClientForSession } from '@/lib/sessionChanges';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { cn } from '@/components/ui/primitives';
+import { patchSearchParams } from '@/lib/urlState';
 import { useBrand } from '@/lib/brand';
 import { useTeacherNav } from '@/features/desk/useTeacherNav';
 import { RouteSoftTransition, TRANSITION_SNAPPY } from '@/components/ui/motion';
@@ -27,6 +28,7 @@ const FULLSCREEN_ROUTE_PATTERNS = [/^\/batches\/[^/]+\/review\/?$/, /^\/batches\
 export function AppShell() {
   const location = useLocation();
   const navigate = useNavigate();
+  const [, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion();
@@ -137,9 +139,9 @@ export function AppShell() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="max-h-[65dvh] overflow-y-auto">
-                  <DropdownMenuItem onSelect={() => navigate('/batches')}>全部班级</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => patchSearchParams(setSearchParams, { classId: null })}>全部班级</DropdownMenuItem>
                   {nav.classes.map((item) => (
-                    <DropdownMenuItem key={item.id} onSelect={() => navigate('/batches?classId=' + encodeURIComponent(item.id))}>
+                    <DropdownMenuItem key={item.id} onSelect={() => patchSearchParams(setSearchParams, { classId: item.id })}>
                       {item.name}
                     </DropdownMenuItem>
                   ))}

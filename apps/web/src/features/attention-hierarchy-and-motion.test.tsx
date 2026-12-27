@@ -356,6 +356,20 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(screen.getByText('已自动理顺页序')).toBeInTheDocument();
   });
 
+  it('讲评报告阻塞时一并禁用 AI 总结全班，指出待处理题目', async () => {
+    mockApi.getBatch.mockResolvedValueOnce({
+      ...makeBatch([makeSub('s1', '学生甲', 90, 100, 1)]),
+      reportGate: { canGenerate: false, blockers: [
+        { submissionId: 's1', label: '学生甲', questionNo: '9', reviewState: 'deferred' },
+      ] },
+    });
+    renderRoute(['/batches/b1?tab=stats']);
+    expect(await screen.findByRole('button', { name: 'AI 总结全班' })).toBeDisabled();
+    expect(screen.getByText(/请先核对 学生甲 第 9 题/)).toBeVisible();
+    expect(screen.getByText(/请先处理讲评报告列出的 1 项/)).toBeVisible();
+    expect(screen.queryByText(/点击右上角「AI 总结全班」/)).toBeNull();
+  });
+
   it('BatchDetailPage：done===1 渲染聚焦单卷速览而非半屏点阵图；done>=3 严格过滤 0% 满分题且空题干不渲染操作提示词', async () => {
     const singleSub = makeSub('sub-solo', '整卷批改 · 12-11 20:09', 91.5, 96, 0);
     const statsWithZeroLoss: EnrichedBatchQuestionStat[] = [
@@ -584,6 +598,7 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
       },
     ];
     mockApi.listBatches.mockResolvedValueOnce(sampleBatches);
+    mockApi.getBatch.mockResolvedValueOnce({ ...makeBatch([]), id: 'b-review' });
     mockApi.listClasses.mockResolvedValue([
       { id: 'c1', ownerId: 'u1', name: '八年级 1 班', code: '762769', createdAt: '2026-12-09T19:58:00Z' },
       { id: 'c2', ownerId: 'u1', name: '八年级 2 班', code: '883412', createdAt: '2026-12-10T09:00:00Z' },
@@ -601,7 +616,7 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(attentionGroup).not.toBeNull();
     expect(recentGroup).not.toBeNull();
     expect(within(attentionGroup).getByText('待处理（1）')).toBeInTheDocument();
-    expect(within(attentionGroup).getByText('2 份待裁定 →')).toBeInTheDocument();
+    expect(within(attentionGroup).getByText('2 题待裁定 →')).toBeInTheDocument();
     expect(within(recentGroup).getByText(/未命名批改 · /)).toBeInTheDocument();
     expect(within(recentGroup).queryByRole('link', { name: ',' })).toBeNull();
     batchesView.unmount();

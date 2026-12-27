@@ -11,7 +11,7 @@ import { BatchesPage } from './BatchesPage';
 configure({ asyncUtilTimeout: 5000 });
 
 const api = vi.hoisted(() => ({
-  getPaper: vi.fn(), me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
+  getBatch: vi.fn(), getPaper: vi.fn(), me: vi.fn(), listBatchSummaries: vi.fn(), listClasses: vi.fn(), listClassStudents: vi.fn(),
   listPaperSummaries: vi.fn(), listPapers: vi.fn(), listPoolQuestions: vi.fn(),
   listProviders: vi.fn(), listPromptTemplates: vi.fn(), createBatch: vi.fn(), createSubmission: vi.fn(),
   getSubmission: vi.fn(), runSubmission: vi.fn(),
@@ -94,6 +94,7 @@ beforeEach(() => {
   api.listPapers.mockResolvedValue([]);
   api.listPromptTemplates.mockResolvedValue([]);
   api.listBatchSummaries.mockResolvedValue([]);
+  api.getBatch.mockImplementation(async (id) => ({ id, submissions: [] }));
   assignmentsApi.listAssignments.mockResolvedValue([]);
   api.createBatch.mockResolvedValue({ id: 'created', title: '课堂小测' });
   api.createSubmission.mockResolvedValue({ id: 'answer', status: 'queued' });
@@ -102,9 +103,46 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('教师首页按教学任务创建', () => {
+  it('顶栏仅汇总列表数据，切换与清除班级保留当前报告路径及筛选', async () => {
+    api.listBatchSummaries.mockResolvedValue([
+      { ...batch('first', { needsReview: 3 }), classId: 'c1' },
+      { ...batch('second', { needsReview: 2 }), classId: 'c2' },
+    ]);
+    const router = desk('/batches?view=reports&status=review&q=测验');
+    await screen.findByRole('link', { name: /人工复核台 5/ });
+    for (const [label, count] of [['二班', 2], ['全部班级', 5]] as const) {
+      fireEvent.keyDown(button('切换班级'), { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+      await screen.findByRole('link', { name: new RegExp('人工复核台 ' + count) });
+      const location = router.state.location;
+      expect(location.pathname).toBe('/batches');
+      const params = new URLSearchParams(location.search);
+      expect(params.get('classId')).toBe(label === '二班' ? 'c2' : null);
+      expect([params.get('view'), params.get('status'), params.get('q')]).toEqual(['reports', 'review', '测验']);
+    }
+    expect(api.getBatch).not.toHaveBeenCalled();
+  });
+
+  it('只有一个待审焦点请求，继续复核为唯一主操作，在线作业单独按份标记', async () => {
+    api.listBatchSummaries.mockResolvedValue([
+      batch('first', { needsReview: 3 }), batch('second', { needsReview: 2 }),
+    ]);
+    assignmentsApi.listAssignments.mockResolvedValue([assignment('online', { needsReviewCount: 1 })]);
+    api.getBatch.mockImplementation(async (id) => ({
+      id, submissions: [{ id: 's', label: '学生', status: 'done', needsReviewCount: 2 }],
+    }));
+    desk();
+    expect(await screen.findByRole('link', { name: '继续复核' })).toHaveClass('desk-primary');
+    expect(button('新建作业 / 阅卷')).toHaveClass('desk-outline');
+    expect(button(/1 份待裁定/)).toBeEnabled();
+    expect(button(/3 题待裁定/)).toBeEnabled();
+    expect(api.getBatch).toHaveBeenCalledOnce();
+  });
+
   it('三项动作直接打开对应表单或文件选择器', async () => {
     desk();
     await screen.findByText('还没有作业或阅卷记录');
+    expect(button('新建作业 / 阅卷')).not.toHaveClass('desk-outline');
     const tasks = screen.getByRole('group', { name: '教学任务' });
     expect(within(tasks).getAllByRole('button').map((item) => item.textContent))
       .toEqual(['批一份答卷', '批全班答卷', '布置作业']);

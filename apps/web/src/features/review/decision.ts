@@ -105,19 +105,20 @@ export function primary(item: ReviewResult): Decision | null {
   return { patch: { score: item.score, status: 'ok', verdict: item.verdict === 'blank' ? 'blank' : undefined } };
 }
 
-export type Point = { label: string; max: number; score: number | null };
+export type Point = { partId?: string; stepId?: string; label: string; max: number; score: number | null };
 export function points(item: ReviewResult): Point[] {
-  const stepPoint = (step: StepScoreItem, prefix = '') =>
-    ({ label: prefix + step.step, score: step.score, max: step.maxScore });
+  const stepPoint = (step: StepScoreItem, part?: PartResult) =>
+    ({ partId: part?.partId, stepId: step.stepId, label: part ? part.partNo + ' · ' + step.step : step.step, score: step.score, max: step.maxScore });
   if (item.partResults?.length) return item.partResults.flatMap((part) =>
-    part.stepScores?.length ? part.stepScores.map((step) => stepPoint(step, part.partNo + ' · '))
-      : [{ label: part.partNo, max: part.maxScore, score: part.score }]);
+    part.stepScores?.length ? part.stepScores.map((step) => stepPoint(step, part))
+      : [{ partId: part.partId, label: part.partNo, max: part.maxScore, score: part.score }]);
   if (item.stepScores?.length) return item.stepScores.map((step) => stepPoint(step));
   const source = item.paperQuestion ?? item.draftQuestion;
-  return (source?.rubric ?? []).map((rule) => ({ label: rule.step, max: rule.points, score: null }));
+  return (source?.rubric ?? []).map((rule) => ({ stepId: rule.id, label: rule.step, max: rule.points, score: null }));
 }
 
 export function adjustedPatch(item: ReviewResult, values: string[], halfSteps = true): GradePatch | null {
+  if (!item.maxScore) return null;
   const basis = points(item);
   if (!basis.length || values.length !== basis.length) return null;
   const scores = values.map(Number);

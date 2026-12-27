@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useLocation } from 'react-router-dom';
 import { api } from '@/lib/api';
 import { parseIdParam } from '@/lib/urlState';
@@ -17,15 +17,8 @@ export function useTeacherNav(user: Awaited<ReturnType<typeof api.me>> | undefin
   });
   const pending = (batches.data ?? []).filter((batch) =>
     batch.counts.needsReview && (!classId || batch.classId === classId));
-  // Older summaries count papers, not open decisions. Share detail snapshots with the desk.
-  const snapshots = useQueries({
-    queries: enabled ? pending.map(({ id }) => ({
-      queryKey: ['batch', id], queryFn: () => api.getBatch(id), staleTime: 15000, retry: false,
-    })) : [],
-  });
-  const remaining = batches.isSuccess && snapshots.every((snapshot) => snapshot.data?.submissions)
-    ? snapshots.reduce((sum, snapshot) => sum + (snapshot.data?.submissions.reduce(
-      (n, submission) => n + submission.needsReviewCount, 0) ?? 0), 0)
+  const remaining = batches.isSuccess
+    ? pending.reduce((sum, batch) => sum + batch.counts.needsReview, 0)
     : null;
   const scope = classId ? '?classId=' + encodeURIComponent(classId) : '';
   const report = params.get('view') === 'reports' || params.get('tab') === 'stats';

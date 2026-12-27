@@ -22,23 +22,31 @@ export function studentProgress(submissions: Submission[]) {
   });
 }
 
-export function DeskFocus({ row, className, title }: {
-  row: UnifiedAssessmentRow; className?: string; title: string;
-}) {
-  const { batchId, assignment } = row;
+export function useDeskFocus(row?: UnifiedAssessmentRow) {
+  const batchId = row?.batchId;
+  const running = row?.batch?.counts.running;
   const query = useQuery({
     queryKey: ['batch', batchId],
-    queryFn: () => api.getBatch(batchId),
+    queryFn: () => api.getBatch(batchId!),
+    enabled: Boolean(batchId),
     retry: false,
-    refetchInterval: row.batch?.counts.running ? 3000 : false,
+    refetchInterval: running ? 3000 : false,
   });
-  useBatchEvents(row.batch?.counts.running ? batchId : undefined);
+  useBatchEvents(running ? batchId : undefined);
   const submissions = query.data?.submissions;
-  if (query.data?.id !== batchId || !submissions?.length) return null;
+  if (!row || query.data?.id !== batchId || !submissions?.length) return null;
   const people = studentProgress(submissions);
+  const remaining = people.reduce((sum, person) => sum + person.count, 0);
+  return { row, submissions, people, remaining };
+}
+
+export function DeskFocus({ focus, className, title }: {
+  focus: NonNullable<ReturnType<typeof useDeskFocus>>; className?: string; title: string;
+}) {
+  const { row, submissions, people, remaining } = focus;
+  const { batchId, assignment } = row;
   const done = people.filter((person) => person.complete).length;
   const pending = people.filter((person) => person.count > 0).length;
-  const remaining = people.reduce((sum, person) => sum + person.count, 0);
   const unbound = submissions.some((paper) => !paper.studentId);
   const total = Math.max(people.length, assignment?.counts.studentCount ?? 0);
   const path = '/batches/' + batchId;
@@ -55,7 +63,7 @@ export function DeskFocus({ row, className, title }: {
           <h2>{title}<span data-risk={Boolean(remaining)}>{remaining ? '待复核' : finished ? '已完成' : '处理中'}</span></h2>
           <p>{[className || assignment?.className, formatDateTime(row.createdAt), assignment ? '班级在线收卷' : '教师传卷'].filter(Boolean).join('　·　')}</p>
         </div>
-        <Link to={path + action} className="desk-primary">
+        <Link to={path + action} className={remaining ? 'desk-primary' : 'desk-primary desk-outline'}>
           {remaining ? '继续复核' : finished ? '查看讲评' : '查看进度'} <ArrowRight size={16} />
         </Link>
       </div>

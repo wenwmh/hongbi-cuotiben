@@ -1,34 +1,35 @@
-import { useEffect, useReducer, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Camera, Check, Pause, PencilLine, X } from 'lucide-react';
 import { MathText } from '@/components/MathText';
 import { ModalDialog } from '@/components/ui/primitives';
 import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 import { resultPosition } from '../batches/resultPosition';
 import { points, reason, primary, type Decision } from './decision';
-import { draftReducer, initialDraft, visibleActions, type ReviewAction } from './draft';
+import { initialDraft, visibleActions, type Change, type Draft, type ReviewAction } from './draft';
 import { EvidenceViewer, InkDetail } from './EvidenceViewer';
 import type { Task } from './useReviewSnapshot';
 
 interface Props {
   task: Task;
+  draft: Draft;
+  change: (update: Change) => void;
+  conflict: boolean;
   busy: boolean;
   paused?: string;
   onPause: (mode?: '暂挂' | '待补拍') => void;
   onDecide: (decision: Decision) => void;
 }
 
-export function DecisionPanel({ task, paused, busy, onPause, onDecide }: Props) {
+export function DecisionPanel({ task, draft, change, conflict, paused, busy, onPause, onDecide }: Props) {
   const { result, submission } = task;
   const position = resultPosition(result, submission.pageCount);
-  const page = position.defaultPage ?? 1;
-  const [draft, change] = useReducer(draftReducer, initialDraft(result, page));
   const [loaded, setLoaded] = useState(0);
   const [request, setRequest] = useState(false);
   const [copyError, setCopyError] = useState(false);
   const ready = loaded === draft.page;
   const onTarget = position.pages.includes(draft.page);
   const missing = task.kind === '缺页待补拍';
-  const enabled = !busy && !paused && ready && onTarget && !missing;
+  const enabled = !busy && !conflict && !paused && ready && onTarget && !missing;
   const basis = points(result);
   const actions = visibleActions(result, draft, enabled);
   const adjusting = draft.mode === 'adjust';
@@ -97,7 +98,7 @@ export function DecisionPanel({ task, paused, busy, onPause, onDecide }: Props) 
         {basis.map((point, index) => <div key={index} className="review-point">
           <MathText text={point.label} /><i />
           <span>{adjusting || manualParts ? <input aria-label={point.label} type="number" step={manualParts ? '0.01' : '0.5'} min={0} max={point.max}
-            value={draft.values[index]} onChange={(e) => change({ index, value: e.target.value })} />
+            disabled={busy} value={draft.values[index]} onChange={(e) => change({ index, value: e.target.value })} />
             : point.score ?? '—'} / {point.max} 分</span>
         </div>)}
       </section>}
@@ -108,14 +109,14 @@ export function DecisionPanel({ task, paused, busy, onPause, onDecide }: Props) 
       : <>
         {editing && <section className="review-form">
           {!adjusting && <label>手填得分
-            <input type="number" min={0} max={result.maxScore} step="0.01" value={draft.score}
+            <input type="number" min={0} max={result.maxScore} step="0.01" disabled={busy} value={draft.score}
               onChange={(e) => change({ score: e.target.value })} /> / {result.maxScore} 分
           </label>}
-          <textarea aria-label="评语" placeholder="填写评语（可选）" value={draft.comment}
+          <textarea disabled={busy} aria-label="评语" placeholder="填写评语（可选）" value={draft.comment}
             onChange={(e) => change({ comment: e.target.value })} />
           <div>{['过程完整', '注意符号', '补全推导', '核对单位'].map((note) =>
-            <button key={note} onClick={() => change({ comment: [draft.comment, note].filter(Boolean).join('。') })}>{note}</button>)}</div>
-          {!actions.length && !busy && <p role="alert">{adjusting ? '请按 0.5 分步进填写各项，合计不得超过满分。'
+            <button disabled={busy} key={note} onClick={() => change({ comment: [draft.comment, note].filter(Boolean).join('。') })}>{note}</button>)}</div>
+          {!actions.length && !busy && !conflict && <p role="alert">{adjusting ? '请按 0.5 分步进填写各项，合计不得超过满分。'
             : result.partResults?.length ? '请核对各小问得分，合计须与手填分相同。' : '请填写有效分数，最多两位小数。'}</p>}
         </section>}
         <div className="review-actions">
