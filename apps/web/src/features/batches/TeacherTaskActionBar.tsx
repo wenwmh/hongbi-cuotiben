@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Files, FileText, Plus, X } from 'lucide-react';
+import { BookOpen, Files, FileText, Plus, Upload, X } from 'lucide-react';
 import { useToast } from '@/app/providers';
 import { IconButton } from '@/components/ui/icon-button';
-import { Button, DialogActionBar, ModalDialog } from '@/components/ui/primitives';
+import { Select, Button, DialogActionBar, ModalDialog } from '@/components/ui/primitives';
 import { api, ApiError } from '@/lib/api';
 import {
   analyzeClassAnswerImport,
   getClassAnswerImportPath,
+  importSourcePath,
+  readClassAnswerSources,
   matchRosterStudent,
   readClassAnswerDataTransfer,
 } from '@/lib/classAnswerImport';
@@ -50,6 +52,7 @@ function buildAnswerRows(
       index + 1,
       {
         sourceName: group.sourceName,
+        requireConfirmation: group.match.kind !== 'unique' && group.sourceKind === 'directory',
         blockedReason: group.blockedReasons.join('；') || undefined,
       },
     ),
@@ -59,6 +62,22 @@ function buildAnswerRows(
 export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAssignment, onCreate }: TaskProps) {
   const { push } = useToast();
   const input = useRef<HTMLInputElement>(null);
+  const zip = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
+  async function openZip(files: File[]) {
+    setReading(true);
+    try {
+      const read = await readClassAnswerSources(files);
+      for (const error of read.errors) push(error, 'error');
+      for (const warning of read.warnings) push(warning, 'info');
+      if (read.files.length) onClass(read.files.map((entry) => entry.file));
+      else if (!read.errors.length) push('压缩包里没有可导入的答卷', 'error');
+    } catch (error) {
+      push((error as Error).message, 'error');
+    } finally {
+      setReading(false);
+    }
+  }
   const [dragging, setDragging] = useState(false);
   const [pending, setPending] = useState<File[]>([]);
   const depth = useRef(0);
@@ -84,7 +103,7 @@ export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAss
       setDragging(false);
       if (!event.dataTransfer) return;
       event.preventDefault();
-      if (busy || pending.length) return;
+      if (busy || reading || pending.length) return;
       const hasDirectoryOrZip =
         Array.from(event.dataTransfer.items ?? []).some((item) => {
           const entry = (item as DataTransferItem & {
@@ -120,7 +139,7 @@ export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAss
       setPending(valid);
     };
     const paste = (event: ClipboardEvent) => {
-      if (busy || pending.length) return;
+      if (busy || reading || pending.length) return;
       const images = extractClipboardImageFiles(event.clipboardData);
       if (!images.length) return;
       event.preventDefault();
@@ -139,34 +158,42 @@ export function TeacherTaskActionBar({ quickOpen, busy, onSingle, onClass, onAss
       window.removeEventListener('dragover', over);
       window.removeEventListener('drop', drop);
     };
-  }, [busy, onSingle, pending, push, quickOpen]);
+  }, [busy, onSingle, onClass, pending, push, quickOpen, reading]);
 
   return (
-    <header className="flex flex-wrap items-center justify-between gap-3">
+    <header className="desk-heading">
       <div>
-        <div className="flex items-center gap-2">
-          <h1 className="font-serif text-[length:var(--type-display-size)] font-semibold tracking-tight">作业与阅卷</h1>
-          <IconButton aria-label="新建作业 / 阅卷" tooltip="新建作业 / 阅卷" onClick={onCreate}>
-            <Plus className="size-4" />
-          </IconButton>
-        </div>
-        <p data-slot="quick-grade-dropbar" className="mt-1 text-xs text-[var(--ink-muted)]">
+        <h1>作业与阅卷</h1>
+        <p data-slot="quick-grade-dropbar">
           {dragging ? '松开以添加答卷' : '可拖入图片或 PDF，也可粘贴截图快速整卷直批'}
         </p>
       </div>
-      <div role="group" aria-label="教学任务"
-        className="flex gap-2 max-sm:w-full max-sm:[&_button]:min-h-[44px] max-sm:[&_button]:flex-1 max-sm:[&_button]:px-1 max-sm:[&_svg]:hidden">
+      <div className="desk-create">
+        <Button disabled={busy || reading} onClick={() => zip.current?.click()}>
+          <Upload size={16} />{reading ? '正在解压…' : '全班 ZIP 导入'}
+        </Button>
+        <Button variant="primary" aria-label="新建作业 / 阅卷" disabled={reading} onClick={onCreate}>
+          <Plus size={17} />新建作业 / 传卷直批
+        </Button>
+      </div>
+      <div role="group" aria-label="教学任务" className="desk-direct">
         <input ref={input} type="file" multiple hidden aria-label="选择整套试卷文件"
           accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
           onChange={(event) => {
             if (event.target.files?.length) onSingle(Array.from(event.target.files));
             event.target.value = '';
           }} />
-        <Button variant="primary" onClick={() => input.current?.click()}>
+        <input ref={zip} hidden multiple type="file" accept=".zip,application/zip" aria-label="选择全班 ZIP"
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = '';
+            if (files.length) void openZip(files);
+          }} />
+        <Button variant="ghost" disabled={reading} onClick={() => input.current?.click()}>
           <FileText className="size-4" />批一份答卷
         </Button>
-        <Button onClick={() => onClass([])}><Files className="size-4" />批全班答卷</Button>
-        <Button onClick={onAssignment}><BookOpen className="size-4" />布置作业</Button>
+        <Button variant="ghost" disabled={reading} onClick={() => onClass([])}><Files className="size-4" />批全班答卷</Button>
+        <Button variant="ghost" disabled={reading} onClick={onAssignment}><BookOpen className="size-4" />布置作业</Button>
       </div>
       <ModalDialog open={pending.length > 0} onOpenChange={(open) => { if (!open) setPending([]); }}
         title="这是同一位学生的多页答卷，还是全班多位同学的答卷？"
@@ -348,13 +375,16 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
               ) : (
                 <span className="min-w-28 flex-1 break-all">{row.name.trim()}{row.extension}</span>
               )}
+              {importSourcePath(row.files[0]) !== row.files[0].name && (
+                <small className="basis-full break-all text-[var(--ink-muted)]">{importSourcePath(row.files[0])}</small>
+              )}
               {row.files.length > 1 && (
                 <span className="inline-flex items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono-data text-[11px] text-[var(--ink-secondary)]">
                   {row.files.length} 页
                 </span>
               )}
               {classId && state.status === 'unsent' && (
-                <select aria-label={`第 ${number} 份答卷对应学生`} disabled={upload.locked || roster.isPending}
+                <Select aria-label={`第 ${number} 份答卷对应学生`} disabled={upload.locked || roster.isPending}
                   className={`max-w-[45%] rounded-[4px] border bg-white p-2 transition-colors ${
                     rosterMatch?.kind === 'confirm'
                       ? 'border-[var(--verdict-review)] bg-[var(--verdict-review-tint)]/40'
@@ -365,7 +395,7 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
                   <option disabled value="pending">选择学生</option>
                   <option value="">不绑定学生</option>
                   {students.map((student) => <option key={student.id} value={student.id}>{student.username}</option>)}
-                </select>
+                </Select>
               )}
               {rosterMatch?.kind === 'confirm' && state.status === 'unsent' && (
                 <p className="w-full border-l-2 border-[var(--verdict-review)] pl-2 text-xs text-[var(--verdict-review)]">
@@ -407,7 +437,7 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
                         <span className="w-5 shrink-0 font-mono-data text-[11px] text-[var(--ink-muted)]">
                           {pageIndex + 1}
                         </span>
-                        <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                        <span className="min-w-0 flex-1 break-all">{importSourcePath(file)}</span>
                         <Button
                           size="sm"
                           variant="ghost"

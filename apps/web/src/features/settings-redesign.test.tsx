@@ -164,7 +164,10 @@ describe('教师端教学偏好瘦身回归套件', () => {
     ).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '高分题与存疑题二次独立复核' })).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: '批改要求' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '教学偏好' })).toHaveAttribute('href', '/settings');
+    fireEvent.keyDown(screen.getByRole('button', { name: /账号菜单/ }), { key: 'Enter' });
+    const preferences = await screen.findByRole('menuitem', { name: '教学偏好' });
+    expect(preferences).toBeVisible();
+    fireEvent.keyDown(preferences, { key: 'Escape' });
     expect(screen.queryByText(/Prompt|账号安全|输出契约/)).toBeNull();
     expect(screen.queryByLabelText(/当前密码/)).toBeNull();
 

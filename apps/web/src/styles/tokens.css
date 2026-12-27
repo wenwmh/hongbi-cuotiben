@@ -1,15 +1,15 @@
 :root {
   /* 冷瓷红笔校样（Cold Porcelain & Red Margin）——严格锁死 R <= G <= B 冷瓷纯白色域，禁止暖黄/米白底配蓝 */
-  --bg-canvas: #F3F5F8;
+  --bg-canvas: #F6F8FB;
   --bg-sidebar: #ECEFF4;
   --bg-surface: #FFFFFF;
   --bg-subtle: #F7F9FC;
   --bg-stage: #11151C;
 
-  --border-default: #DCE2EC;
+  --border-default: #E2E8F0;
   --border-strong: #BFC9D9;
 
-  --ink-primary: #11161F;
+  --ink-primary: #12161F;
   --ink-secondary: #435063;
   --ink-muted: #556378;
 
@@ -53,11 +53,11 @@
   --font-serif: "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", Georgia, serif;
   --font-mono: "JetBrains Mono", "JetBrainsMono Nerd Font", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* 锐利微圆角纪律（印章/标签 3px · 按钮/输入 4px · 卡片封顶 6px · 弹窗与底抽屉顶角封顶 8px） */
+  /* 控件与内容表面圆角 */
   --radius-seal: 3px;
   --radius-tag: 3px;
-  --radius-control: 4px;
-  --radius-card: 6px;
+  --radius-control: 6px;
+  --radius-card: 9px;
   --radius-modal: 8px;
   --radius-sheet-top: 8px;
 

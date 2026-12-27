@@ -2,7 +2,7 @@ import { AssignmentContent, AssignmentGradingHeading, AssignmentStudentPreview }
 import { RuleChoice } from '@/features/settings/RuleChoice';
 import { newRequestId } from '@/lib/requestId';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -13,7 +13,7 @@ import {
   Paperclip,
   Search,
   SlidersHorizontal,
-  Sparkles,
+  ListChecks,
   Trash2,
   Upload,
   X,
@@ -22,7 +22,6 @@ import { api, ApiError } from '@/lib/api';
 import {
   assignmentsApi,
   type AssignmentDetailView,
-  type AssignmentSummaryView,
   type CreateAssignmentInput,
 } from '@/lib/assignmentsApi';
 import {
@@ -62,34 +61,26 @@ import { IconButton } from '@/components/ui/icon-button';
 import { cn } from '@/components/ui/utils';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { useSubmitLock } from '@/lib/useSubmitLock';
-import { parseEnumParam, parseIdParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
+import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
+import { DeskFocus, DeskShortcuts } from '../desk/DeskFocus';
 import { TeacherTaskActionBar, ClassAnswerDialog } from './TeacherTaskActionBar';
-import { TeacherAttentionSummary, useAssessmentRows, type UnifiedAssessmentRow } from './TeacherAttentionSummary';
+import { TeacherAttentionSummary, useAssessmentRows } from './TeacherAttentionSummary';
 import { BatchBulkBar, BatchDeleteDialog } from './BatchBulkBar';
 import { useBatchManagement, type BatchManageRow } from './useBatchManagement';
 
-type ModeFilter = 'all' | 'assignment' | 'upload' | 'free';
-type StatusFilter = 'all' | 'running' | 'review' | 'done' | 'failed';
+import { useDeskRoute, type StatusFilter } from '../desk/useDeskRoute';
 type CreateMode = 'upload' | 'assignment';
 
-const MODE_FILTERS: readonly ModeFilter[] = ['all', 'assignment', 'upload', 'free'];
-const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'running', 'review', 'done', 'failed'];
 const MAX_ASSIGNMENT_ATTACHMENTS = 20;
 
-/** 兜底清洗历史异常空标题或纯标点标题（如孤立逗号 `,`），避免列表裸露残缺字符 */
-export function formatAssessmentDisplayTitle(rawTitle: string | null | undefined, createdAt: string): string {
-  const trimmed = (rawTitle ?? '').trim();
-  const meaningful = trimmed.replace(/[\s,，.。、;:；：!！?？\-—_~·•]+/g, '');
-  if (!meaningful) {
-    return `未命名批改 · ${formatDateTime(createdAt)}`;
-  }
-  return trimmed;
-}
+import { formatAssessmentDisplayTitle, useDeskSnapshot } from '../desk/useDeskSnapshot';
+export { formatAssessmentDisplayTitle };
 
 export function BatchesPage() {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { searchParams, setSearchParams, search, filterClassId, modeFilter, statusFilter,
+    setSearch, setFilterClassId, setModeFilter, setStatusFilter } = useDeskRoute();
   const queryClient = useQueryClient();
   const { push } = useToast();
   const { setupBannerDismissed, dismissSetupBanner } = useWorkbenchStore();
@@ -98,25 +89,6 @@ export function BatchesPage() {
   const refFileInputRef = useRef<HTMLInputElement>(null);
   const asgnFileInputRef = useRef<HTMLInputElement>(null);
 
-  const search = parseSearchParam(searchParams.get('q'));
-  const filterClassId = parseIdParam(searchParams.get('classId')) ?? '';
-  const modeFilter = parseEnumParam(searchParams.get('mode'), MODE_FILTERS, 'all');
-  const statusFilter = parseEnumParam(searchParams.get('status'), STATUS_FILTERS, 'all');
-
-  const setSearch = (val: string) => {
-    patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
-  };
-  const setFilterClassId = (next: string) => {
-    patchSearchParams(setSearchParams, { classId: next || null });
-  };
-  const setModeFilter = (next: ModeFilter) => {
-    patchSearchParams(setSearchParams, { mode: next === 'all' ? null : next });
-  };
-  const setStatusFilter = (next: StatusFilter) => {
-    patchSearchParams(setSearchParams, { status: next === 'all' ? null : next });
-  };
-
-  // 新建弹窗双模式（方式 A：教师传卷批改 | 方式 B：发布班级在线作业）
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<CreateMode>('upload');
   const [createAdvancedOpen, setCreateAdvancedOpen] = useState(false);
@@ -203,26 +175,7 @@ export function BatchesPage() {
   const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const me = meQuery.data;
   const viewer = { userId: me?.id, role: me?.role };
-  const batchesQuery = useQuery({
-    queryKey: ['batches', 'summary', viewer],
-    queryFn: api.listBatchSummaries,
-    enabled: Boolean(me),
-    refetchInterval: (query) =>
-      Array.isArray(query.state.data) && query.state.data.some((b) => b.counts.running > 0)
-        ? 3000
-        : false,
-  });
-  const assignmentsQuery = useQuery({
-    queryKey: ['assignments', viewer],
-    queryFn: () => assignmentsApi.listAssignments(),
-    enabled: Boolean(me),
-    refetchInterval: (query) =>
-      Array.isArray(query.state.data) && query.state.data.some((a) => a.counts.gradingCount > 0)
-        ? 3000
-        : false,
-  });
-  const classesQuery = useQuery({ queryKey: ['classes', viewer], queryFn: api.listClasses, enabled: Boolean(me) });
-  const papersQuery = useQuery({ queryKey: ['papers', 'summary', viewer], queryFn: () => api.listPaperSummaries(), enabled: Boolean(me) });
+  const { batchesQuery, assignmentsQuery, classesQuery, papersQuery, unifiedRows } = useDeskSnapshot(me);
   const createConfigEnabled = Boolean(me) && (createOpen || quickOpen);
   const providersQuery = useQuery({
     queryKey: ['providers', viewer],
@@ -1016,50 +969,6 @@ export function BatchesPage() {
     );
   };
 
-  // 合流去重：按 batch.id === assignment.batchId 合并为唯一的作业/阅卷流
-  const unifiedRows = useMemo<UnifiedAssessmentRow[]>(() => {
-    const batches = Array.isArray(batchesQuery.data) ? batchesQuery.data : [];
-    const assignments = Array.isArray(assignmentsQuery.data) ? assignmentsQuery.data : [];
-    const assignmentByBatchId = new Map<string, AssignmentSummaryView>();
-    for (const a of assignments) {
-      assignmentByBatchId.set(a.batchId, a);
-    }
-
-    const rows: UnifiedAssessmentRow[] = [];
-    const seenBatchIds = new Set<string>();
-
-    for (const b of batches) {
-      if (seenBatchIds.has(b.id)) continue;
-      seenBatchIds.add(b.id);
-      const asgn = assignmentByBatchId.get(b.id) ?? null;
-      rows.push({
-        batchId: b.id,
-        title: asgn?.title ?? b.title,
-        classId: asgn?.classId ?? b.classId,
-        paperId: asgn?.paperId ?? b.paperId,
-        createdAt: asgn?.createdAt ?? b.createdAt,
-        batch: b,
-        assignment: asgn,
-      });
-    }
-
-    for (const a of assignments) {
-      if (seenBatchIds.has(a.batchId)) continue;
-      seenBatchIds.add(a.batchId);
-      rows.push({
-        batchId: a.batchId,
-        title: a.title,
-        classId: a.classId,
-        paperId: a.paperId,
-        createdAt: a.createdAt,
-        batch: null,
-        assignment: a,
-      });
-    }
-
-    return rows.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
-  }, [batchesQuery.data, assignmentsQuery.data]);
-
   const listSourcesComplete = batchesQuery.isSuccess && assignmentsQuery.isSuccess;
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1128,6 +1037,8 @@ export function BatchesPage() {
   const resultsComplete = listSourcesComplete && !searchMetadataPending && !searchMetadataFailed;
 
   const items = useAssessmentRows(filtered);
+  const reports = searchParams.get('view') === 'reports';
+  const focus = items.find(({ meta }) => meta.review) ?? items.find(({meta}) => meta.runningCount) ?? items[0];
   const attentionRows = items.filter(({ meta }) => meta.needsAttention);
   const recentRows = items.filter(({ meta }) => !meta.needsAttention);
 
@@ -1217,10 +1128,10 @@ export function BatchesPage() {
               />
             </label>
             <div className="min-w-0 flex-1">
-              <h2 className="truncate font-serif text-[15.5px] sm:text-[16px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
+              <h2 className="break-all text-[15.5px] sm:text-[16px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand)]">
                 <Link
                   id={`batch-link-${row.batchId}`}
-                  to={`/batches/${row.batchId}`}
+                  to={`/batches/${row.batchId}${reports ? '?tab=stats' : ''}`}
                   onFocus={(event) => { focusedLink.current = event.currentTarget; }}
                   onBlur={({ currentTarget }) => {
                     queueMicrotask(() => {
@@ -1303,15 +1214,12 @@ export function BatchesPage() {
 
           {/* 右侧：核心行动标签 + 等宽数字锚点 + 单条删除入口 */}
           <div className="flex min-h-[24px] shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 sm:justify-end">
-            {reviewTopics > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
-                {reviewTopics} 题待裁定 →
-              </span>
-            ) : reviewPapers > 0 ? (
-              <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
-                {reviewPapers} 份待裁定 →
-              </span>
-            ) : null}
+            {meta.review && (
+              <button type="button" className="relative z-10 cursor-pointer rounded border border-[var(--verdict-wrong-border)] px-2 py-1 text-xs text-[var(--verdict-wrong)]"
+                onClick={() => navigate(`/batches/${row.batchId}/review`)}>
+                {Math.max(reviewTopics, reviewPapers)} 份待裁定 →
+              </button>
+            )}
 
             {failedCount > 0 && (
               <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono-data text-[13px] font-semibold tabular-nums text-[var(--verdict-wrong)]">
@@ -1355,7 +1263,7 @@ export function BatchesPage() {
               <div className="inline-flex items-baseline gap-2">
                 <span className="font-mono-data text-[15px] font-semibold tabular-nums text-[var(--ink-primary)]">
                   <span className="mr-1 font-sans text-[12px] font-normal text-[var(--ink-muted)]">
-                    已完成{' '}
+                    {meta.review ? '已批改' : '已完成'}{' '}
                   </span>
                   {bc.done}/{bc.total}
                   <span className="ml-0.5 font-sans text-[12px] font-normal text-[var(--ink-muted)]">
@@ -1560,10 +1468,11 @@ export function BatchesPage() {
         <div
           data-slot="batches-centered-desk"
           className={cn(
-            'mx-auto w-full max-w-[1120px] space-y-5 px-4 py-6 sm:px-6 sm:py-8',
+            'mx-auto w-full max-w-[1240px] space-y-5 py-6 sm:py-8',
             batchManagement.selected.length > 0 && 'pb-32 sm:pb-24',
           )}
         >
+          {reports ? <h1 className="text-2xl font-semibold">讲评报告</h1> : <>
           <TeacherTaskActionBar
             quickOpen={quickOpen}
             busy={createOpen || Boolean(classUpload) || Boolean(batchManagement.confirmTargets)}
@@ -1572,7 +1481,11 @@ export function BatchesPage() {
             onAssignment={() => openCreateModal('assignment')}
             onCreate={() => openCreateModal()}
           />
+          {focus && <DeskFocus row={focus.row} className={classMap.get(focus.row.classId ?? '')}
+            title={formatAssessmentDisplayTitle(focus.row.title, focus.row.createdAt)} />}
+          <DeskShortcuts />
           <TeacherAttentionSummary items={items} complete={resultsComplete} />
+          </>}
 
           {/* 筛选与搜索 */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] pb-4">
@@ -1648,7 +1561,7 @@ export function BatchesPage() {
               className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[13px] text-[var(--verdict-review)]"
             >
               <div className="flex min-w-0 items-center gap-2.5">
-                <Sparkles className="h-4 w-4 shrink-0" />
+                <ListChecks className="h-4 w-4 shrink-0" />
                 <span>
                   {me?.role === 'admin'
                     ? '当前尚未接入全校 AI 阅卷引擎。前往管理后台配置共享引擎后，全校教师即可开始整卷批改。'
@@ -1708,7 +1621,8 @@ export function BatchesPage() {
             ) : !resultsComplete ? null : hasActiveFilter ? (
               <EmptyState
                 icon={<Search className="h-6 w-6" />}
-                title="没有匹配的作业或阅卷任务"
+                title={statusFilter === 'review' && !search && modeFilter === 'all'
+                  ? '当前没有待复核的答卷' : '没有匹配的作业或阅卷任务'}
                 description="尝试调整筛选条件或清空搜索关键词。"
                 action={
                   <Button

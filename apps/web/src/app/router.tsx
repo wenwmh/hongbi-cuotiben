@@ -233,6 +233,7 @@ export const routes = [
             errorElement: <RouteErrorFallback />,
             children: [
               { index: true, element: <BatchDetailPage /> },
+              { path: 'review', element: <SubmissionGradePage /> },
               { path: 'submissions/:submissionId', element: <SubmissionGradePage /> },
             ],
           },

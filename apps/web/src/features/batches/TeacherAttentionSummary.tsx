@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, ChevronDown, Copy } from 'lucide-react';
 import { useToast } from '@/app/providers';
-import { Button } from '@/components/ui/primitives';
+import { Select, Button } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import type { BatchFeedSummary } from '@/lib/api';
 import { assignmentsApi, type AssignmentSummaryView } from '@/lib/assignmentsApi';
@@ -146,7 +146,7 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
                     setSelectedId('');
                     setPanel(panel === action ? null : action);
                   } else {
-                    navigate(`/batches/${tasks[0].row.batchId}`);
+                    navigate(`/batches/${tasks[0].row.batchId}${label === '待核分' ? '/review' : ''}`);
                   }
                 }}
                 className={cn(
@@ -168,10 +168,10 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
         {complete && panel && assignment && (
           <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[var(--border-default)] pt-3 text-xs">
             {options.length > 1 ? (
-              <select aria-label="选择待办作业" value={active.row.batchId} onChange={(e) => setSelectedId(e.target.value)}
+              <Select aria-label="选择待办作业" value={active.row.batchId} onChange={(e) => setSelectedId(e.target.value)}
                 className="max-w-full rounded-[4px] border border-[var(--border-strong)] bg-white p-2">
                 {options.map(({ row }) => <option key={row.batchId} value={row.batchId}>{row.assignment?.className} · {row.title}</option>)}
-              </select>
+              </Select>
             ) : (
               <Link className="font-medium text-[var(--brand)] hover:underline" to={`/batches/${assignment.batchId}`}>
                 {assignment.className} · {assignment.title}

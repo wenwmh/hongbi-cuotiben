@@ -24,6 +24,7 @@ export interface AnswerRow {
   key: number;
   files: File[];
   sourceName: string;
+  requireConfirmation?: boolean;
   name: string;
   originalName: string;
   extension: string;
@@ -45,7 +46,7 @@ function parentDirectoryName(path: string): string {
 export function createAnswerRow(
   input: File | File[],
   key: number,
-  options?: { sourceName?: string; blockedReason?: string },
+  options?: { sourceName?: string; requireConfirmation?: boolean; blockedReason?: string },
 ): AnswerRow {
   const files = Array.isArray(input) ? input : [input];
   const first = files[0];
@@ -60,6 +61,7 @@ export function createAnswerRow(
     key,
     files,
     sourceName,
+    requireConfirmation: options?.requireConfirmation,
     name: explicitSourceName || parts.name,
     originalName: parts.name,
     extension: parts.extension,
@@ -74,6 +76,7 @@ export function answerStudent(row: AnswerRow, students: Student[], classId: stri
   if (state.status !== 'unsent') return state.student;
   if (!classId || state.studentId === '') return unbound;
   if (state.studentId) return students.find((student) => student.id === state.studentId);
+  if (row.requireConfirmation) return undefined;
   const match = matchRosterStudent(row.sourceName, students);
   return match.kind === 'unique' ? match.student : undefined;
 }

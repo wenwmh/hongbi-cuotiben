@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { normalizeQuestionNo, type BatchDetail, type PaperQuestion } from '@hongbi/schema';
 import { ArrowDown, ArrowUp, Printer, Trash2 } from 'lucide-react';
 import { MathText } from '@/components/MathText';
-import { Button, Input, ModalDialog, buttonVariants } from '@/components/ui/primitives';
+import { Select, Button, Input, ModalDialog, buttonVariants } from '@/components/ui/primitives';
 import { WorksheetPrintBody, type PrintableWorksheetItem } from '@/features/mistakes/WorksheetPrintBody';
 import { api, ApiError, WECHAT_DOWNLOAD_GUIDE, type AssemblePaperResponse } from '@/lib/api';
 import { formatPercent, formatQuestionHeading } from '@/lib/format';
@@ -257,12 +257,12 @@ export function BatchRemediationModal({
             附卷末答案与解析
           </label>
           {direct || assembled ? (
-            <select aria-label="导出格式" value={format} disabled={lock.locked}
+            <Select aria-label="导出格式" value={format} disabled={lock.locked}
               onChange={(e) => setFormat(e.target.value as WorksheetExportFormat)}
               className="h-8 rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2">
               <option value="md_zip">Markdown 压缩包</option>
               <option value="tex_zip">LaTeX 压缩包</option>
-            </select>
+            </Select>
           ) : <span className="text-xs">{includeAnswers ? '打印与导出时附答案' : '默认无答案题面'}</span>}
         </div>
         {direct && count > 0 && !printable && <p>部分题干预览不完整，请导出后核对并打印。</p>}

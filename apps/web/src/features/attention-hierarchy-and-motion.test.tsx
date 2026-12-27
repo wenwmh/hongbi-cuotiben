@@ -601,7 +601,7 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(attentionGroup).not.toBeNull();
     expect(recentGroup).not.toBeNull();
     expect(within(attentionGroup).getByText('待处理（1）')).toBeInTheDocument();
-    expect(within(attentionGroup).getByText('2 题待裁定 →')).toBeInTheDocument();
+    expect(within(attentionGroup).getByText('2 份待裁定 →')).toBeInTheDocument();
     expect(within(recentGroup).getByText(/未命名批改 · /)).toBeInTheDocument();
     expect(within(recentGroup).queryByRole('link', { name: ',' })).toBeNull();
     batchesView.unmount();

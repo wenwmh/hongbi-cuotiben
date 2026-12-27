@@ -101,7 +101,8 @@ describe('从本批次讲评生成二次练习', () => {
     );
     boxes.slice(0, 5).forEach((box) => expect(box).toBeChecked());
     expect(boxes[5]).not.toBeChecked();
-    fireEvent.change(screen.getByLabelText('二练预选数量'), { target: { value: '2' } });
+    fireEvent.keyDown(screen.getByLabelText('二练预选数量'), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: '前 2 题' }));
     expect(boxes[2]).not.toBeChecked();
     fireEvent.click(boxes[5]);
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -223,7 +224,8 @@ describe('从本批次讲评生成二次练习', () => {
         includeStudentWrong: false, questionResultIds: ['result-6', 'result-1', 'result-7'],
       },
     }]);
-    fireEvent.change(modal.getByLabelText('导出格式'), { target: { value: 'tex_zip' } });
+    fireEvent.keyDown(modal.getByLabelText('导出格式'), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: 'LaTeX 压缩包' }));
     fireEvent.click(modal.getByLabelText('附卷末答案与解析'));
     fireEvent.click(modal.getByRole('button', { name: '导出含答案练习卷' }));
     await waitFor(() => expect(download).toHaveBeenCalledTimes(2));

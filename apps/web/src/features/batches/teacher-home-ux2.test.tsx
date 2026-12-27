@@ -76,6 +76,10 @@ async function openClassAnswers(files = [pdf('小明'), pdf('小红')]) {
   return context;
 }
 
+async function chooseStudent(number: number, name: string) {
+  fireEvent.keyDown(binding(number), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name }));
+}
 const binding = (number: number) => screen.getByLabelText(`第 ${number} 份答卷对应学生`);
 
 beforeEach(() => {
@@ -187,9 +191,9 @@ describe('教师首页按教学任务创建', () => {
       { id: 's3', username: '小明' }, { id: 's4', username: '小红' }, { id: 's5', username: '小林' },
     ]);
     await act(async () => { await client.invalidateQueries({ queryKey: ['class', 'c1', 'students'] }); });
-    await waitFor(() => expect(binding(2)).toHaveValue('s4'));
+    await waitFor(() => expect(binding(2)).toHaveTextContent('小红'));
     expect(screen.getByText('小明', { selector: 'span' })).toBeVisible();
-    fireEvent.change(binding(2), { target: { value: 's5' } });
+    await chooseStudent(2, '小林');
     fireEvent.change(screen.getByLabelText('第 2 份答卷文件名'), { target: { value: '补交' } });
     expect(screen.queryByLabelText('第 1 份答卷对应学生')).toBeNull();
     fireEvent.click(button('提交批改（2 份）'));
@@ -218,7 +222,7 @@ describe('教师首页按教学任务创建', () => {
     expect(api.createSubmission).not.toHaveBeenCalled();
     expect(screen.getByLabelText('第 1 份答卷文件名')).toBeEnabled();
     fireEvent.click(button('移除第 1 份答卷'));
-    expect(binding(1)).toHaveValue('s2');
+    expect(binding(1)).toHaveTextContent('小红');
     fireEvent.click(button('提交批改（1 份）'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
     expect(api.createSubmission).toHaveBeenCalledOnce();
@@ -231,7 +235,7 @@ describe('教师首页按教学任务创建', () => {
     fireEvent.click(button('提交批改（2 份）'));
     await screen.findByText('数据校验失败');
     expect(binding(1)).toBeEnabled();
-    fireEvent.change(binding(1), { target: { value: 's2' } });
+    await chooseStudent(1, '小红');
     expect(button('提交批改（2 份）')).toBeDisabled();
     fireEvent.click(button('移除第 2 份答卷'));
     fireEvent.click(button('提交批改（1 份）'));
@@ -269,7 +273,7 @@ describe('教师首页按教学任务创建', () => {
       expect(screen.getByText('小明', { selector: 'span' })).toBeVisible();
       expect(binding(2)).toBeEnabled();
     }
-    fireEvent.change(binding(2), { target: { value: 's1' } });
+    await chooseStudent(2, '小明');
     expect(button('提交批改（2 份）')).toBeDisabled();
     fireEvent.click(button('移除第 2 份答卷'));
     fireEvent.click(button('提交批改（1 份）'));
@@ -282,7 +286,8 @@ describe('教师首页按教学任务创建', () => {
 
   it('上传中名单变化时暂停核对，已移出班级的手选学生必须重新选择', async () => {
     const { router, client } = await openClassAnswers();
-    fireEvent.change(binding(2), { target: { value: 's2' } });
+    await chooseStudent(2, '不绑定学生');
+    await chooseStudent(2, '小红');
     api.createSubmission.mockImplementationOnce(async () => {
       client.setQueryData(['class', 'c1', 'students'], [{ id: 's3', username: '小红' }]);
       return { id: 'first', status: 'queued', studentId: 's1' };
@@ -291,9 +296,9 @@ describe('教师首页按教学任务创建', () => {
     await screen.findByText('学生名单已更新，请核对剩余答卷后继续。');
     expect(api.createSubmission).toHaveBeenCalledOnce();
     expect(screen.getByText(/已提交.*小明/)).toBeInTheDocument();
-    expect(binding(2)).toHaveDisplayValue('选择学生');
+    expect(binding(2)).toHaveTextContent('选择学生');
     expect(button('提交批改（1 份）')).toBeDisabled();
-    fireEvent.change(binding(2), { target: { value: 's3' } });
+    await chooseStudent(2, '小红');
     fireEvent.click(button('提交批改（1 份）'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/batches/created'));
     expect(api.createSubmission.mock.calls.map(([, body]) => body.studentId)).toEqual(['s1', 's3']);
@@ -509,7 +514,7 @@ describe('今日需我处理', () => {
       ] });
   });
 
-  it.each([['待核分', '/batches/review'], ['可发还', '/batches/b-ready']])('%s 一键直达批次人工处理区', async (label, target) => {
+  it.each([['待核分', '/batches/review/review'], ['可发还', '/batches/b-ready']])('%s 一键直达批次人工处理区', async (label, target) => {
     const router = desk();
     const summary = screen.getByRole('region', { name: '今日需我处理' });
     await waitFor(() => expect(within(summary).getAllByRole('button', { name: /1 项/ })).toHaveLength(4));
@@ -553,7 +558,7 @@ describe('教师桌面版心与底部批量操作', () => {
     api.listPoolQuestions.mockResolvedValue({ items: [], total: 0 });
     desk(url);
     const header = document.querySelector('[data-slot="teacher-desk-bar"]')!;
-    expect(header.firstElementChild).toHaveClass('mx-auto', 'max-w-[1120px]', 'sm:px-6');
+    expect(header.firstElementChild).toHaveClass('mx-auto', 'max-w-[1240px]');
   });
 
   it.each(['/papers/p1', '/batches/b1/submissions/s1'])('%s 专注页隐藏顶栏', (url) => {

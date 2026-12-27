@@ -533,7 +533,7 @@ describe('工作台端到端交互测试', () => {
       await waitFor(() => expect(collapseAgain).toHaveFocus());
       adminView.unmount();
 
-      // 2. 教师端案头态：废除左侧栏，52px 轻顶栏仅 3 个一级栏目；/papers 与 /mistakes 均激活「题库与错题」并提供二级切换
+      // 2. 教师端案头态：废除左侧栏，独立题库和错题入口共享二级切换
       mockApi.me.mockResolvedValue(sampleTeacher);
       mockApi.listBatches.mockResolvedValue([]);
       mockApi.listClasses.mockResolvedValue([]);
@@ -544,7 +544,7 @@ describe('工作台端到端交互测试', () => {
       expect(screen.queryByRole('complementary')).toBeNull();
       expect(screen.queryByRole('button', { name: '折叠侧边栏' })).toBeNull();
       expect(document.querySelector('[data-slot="teacher-desk-bar"]')).not.toBeNull();
-      expect(screen.getByRole('link', { name: '题库与错题' })).toHaveAttribute('aria-current', 'page');
+      expect(screen.getByRole('link', { name: '题库与组卷' })).toHaveAttribute('aria-current', 'page');
       expect(screen.getByRole('link', { name: '题库' })).toHaveAttribute('aria-current', 'page');
       fireEvent.click(screen.getByRole('link', { name: '试卷' }));
       expect(await screen.findByRole('heading', { name: '试卷' })).toBeInTheDocument();
@@ -553,7 +553,7 @@ describe('工作台端到端交互测试', () => {
       await waitFor(() => {
         expect(screen.getByRole('link', { name: '班级高频错题' })).toHaveAttribute('aria-current', 'page');
       });
-      expect(screen.getByRole('link', { name: '题库与错题' })).toHaveAttribute('aria-current', 'page');
+      expect(screen.getByRole('link', { name: '历史错题本' })).toHaveAttribute('aria-current', 'page');
       expect(screen.getByRole('button', { name: '快捷跳转' })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: '快捷键速查' })).toBeInTheDocument();
       deskView.unmount();
