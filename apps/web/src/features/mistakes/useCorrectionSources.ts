@@ -1,12 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import type { StudentMistakeView } from '@hongbi/schema';
-import { studentApi } from '@/lib/studentApi';
+import { listStudentMistakes, type StudentMistakeRecord } from '@/lib/mistakesApi';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { isAssignmentCorrectionComplete } from '../student/mistakeLearningState';
 
-// Never infer identity from question text. The student endpoint checks ownership
-// and includes historical result IDs in its WHERE clause, but returns only the
-// current source. Keep the authorized hit for empty lists, preferring live list data when available.
+// Older servers resolve a result ID to the shared mistake without projecting the original answer.
 export async function lookupHistory(ids: string[], signal: AbortSignal) {
   const epoch = getSessionEpoch();
   const aliases = new Map<string, StudentMistakeView>();
@@ -15,7 +13,7 @@ export async function lookupHistory(ids: string[], signal: AbortSignal) {
     while (cursor < ids.length) {
       signal.throwIfAborted();
       const questionResultId = ids[cursor++];
-      const rows = await studentApi.listMyMistakes({ questionResultId });
+      const rows = await listStudentMistakes({ questionResultId });
       if (epoch !== getSessionEpoch()) throw new StaleSessionError();
       if (rows?.length === 1) aliases.set(questionResultId, rows[0]);
     }
@@ -25,15 +23,14 @@ export async function lookupHistory(ids: string[], signal: AbortSignal) {
 }
 
 export function resolveCorrections(
-  rows: readonly StudentMistakeView[],
+  rows: readonly StudentMistakeRecord[],
   ids: string[],
   aliases?: Map<string, StudentMistakeView>,
   allowMistakeIds = false,
 ) {
   const current = new Map(rows.map((row) => [row.source?.questionResultId, row]));
   for (const row of rows) {
-    const history = row as StudentMistakeView & { attempts?: { questionResultId: string }[] };
-    for (const attempt of history.attempts ?? []) {
+    for (const attempt of row.attempts ?? []) {
       if (!current.has(attempt.questionResultId)) current.set(attempt.questionResultId, row);
     }
   }

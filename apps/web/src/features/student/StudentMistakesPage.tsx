@@ -1,4 +1,5 @@
 import { isMistakeSnapshotStale, useCorrectionSources } from '../mistakes/useCorrectionSources';
+import { useAttemptView, type AttemptFocus } from '../mistakes/AttemptView';
 import '../mistakes/student.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -38,7 +39,9 @@ import {
   getReviewReminder,
   matchTierBadgeClass,
   MISTAKE_IMAGE_MAX_BYTES,
+  listStudentMistakes,
   mistakesApi,
+  normalizeStudentMistake,
   resolveCorrectionImageMime,
   resolveCorrectionImageMimeAsync,
   reviewVerdictMeta,
@@ -118,6 +121,7 @@ export function StudentMistakesPage() {
   const [filter, setFilter] = useState<MistakeFilter>('all');
   const [searchInput, setSearchInput] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [focusedResult, setFocusedResult] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [pinnedDetail, setPinnedDetail] = useState<StudentMistakeView | null>(null);
   const [imageSearchState, setImageSearchState] = useState<{
@@ -174,10 +178,7 @@ export function StudentMistakesPage() {
     };
   }, []);
 
-  const assignmentQueueParam = useMemo(
-    () => parseAssignmentQueueParams(searchParams),
-    [searchParams],
-  );
+  const assignmentQueueParam = useMemo(() => parseAssignmentQueueParams(searchParams), [searchParams]);
   const inAssignmentQueue = assignmentQueueParam.queueIds.length > 0;
   const assignmentQueueSignature = `${assignmentQueueParam.assignmentId ?? ''}:${assignmentQueueParam.queueIds.join(',')}`;
 
@@ -195,6 +196,7 @@ export function StudentMistakesPage() {
   }, [deepLinkQuestionResultId, deepLinkMistakeId]);
 
   useEffect(() => {
+    setFocusedResult(null);
     setAssignmentQueueIndex(0);
     setAssignmentSkippedIds([]);
     if (assignmentQueueParam.queueIds.length > 0) {
@@ -228,6 +230,7 @@ export function StudentMistakesPage() {
   };
 
   const resetFocus = () => {
+    setFocusedResult(null);
     setSelectedId(null);
     setPinnedDetail(null);
     setMobileDetailOpen(false);
@@ -250,7 +253,7 @@ export function StudentMistakesPage() {
 
   const mistakesQuery = useQuery({
     queryKey: ['student', 'mistakes', queryParams],
-    queryFn: () => studentApi.listMyMistakes(queryParams),
+    queryFn: () => listStudentMistakes(queryParams),
   });
 
   const runImageSearch = async (file: File) => {
@@ -288,7 +291,7 @@ export function StudentMistakesPage() {
         return;
       }
       setTodayFocusSession(null);
-      setImageSearchState(res);
+      setImageSearchState({ ...res, items: res.items.map(normalizeStudentMistake) });
       resetFocus();
       push(
         res.items.length > 0
@@ -320,9 +323,7 @@ export function StudentMistakesPage() {
 
   const mistakes = useMemo(() => {
     if (imageSearchState || inAssignmentQueue) return rawMistakes;
-    if (filter === 'pending_review') {
-      return rawMistakes.filter((m) => isPendingReviewMistake(m));
-    }
+    if (filter === 'pending_review') return rawMistakes.filter((m) => isPendingReviewMistake(m));
     if (filter === 'mastered') {
       return rawMistakes.filter((m) => deriveMistakeLearningState(m) === 'self_mastered');
     }
@@ -458,12 +459,14 @@ export function StudentMistakesPage() {
           : prev,
     );
     void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
+    void queryClient.invalidateQueries({ queryKey: ['student', 'mistake-attempt'] });
   };
 
   const handleMistakeUpdated = (
-    updated: StudentMistakeView,
+    response: StudentMistakeView,
     meta?: { isAsyncAiReview?: boolean; verdictLabel?: string },
   ) => {
+    const updated = normalizeStudentMistake(response);
     syncMistakeCaches(updated);
     const stillOnSameMistake = activeMistakeIdRef.current === updated.id;
     const currentSnapshot =
@@ -537,13 +540,11 @@ export function StudentMistakesPage() {
 
     if (!deepMatch) return;
     if (!mistakes.some(m => m.id === deepMatch.id)) setPinnedDetail(deepMatch);
+    setFocusedResult(deepLinkQuestionResultId);
     setSelectedId(deepMatch.id);
     setMobileDetailOpen(true);
 
-    const next = new URLSearchParams(searchParams);
-    next.delete('id');
-    next.delete('questionResultId');
-    setSearchParams(next, { replace: true });
+    clearDeepLinkParams();
   }, [
     inAssignmentQueue,
     deepLinkMistakeId,
@@ -575,7 +576,7 @@ export function StudentMistakesPage() {
       if (getSessionEpoch() !== startedEpoch) {
         throw new StaleSessionError();
       }
-      return updated;
+      return normalizeStudentMistake(updated);
     },
     onSuccess: (updated) => {
       syncMistakeCaches(updated);
@@ -600,6 +601,7 @@ export function StudentMistakesPage() {
   });
 
   const openMistake = (id: string) => {
+    setFocusedResult(null);
     setSelectedId(id);
     setPinnedDetail(null);
     setMobileDetailOpen(true);
@@ -684,6 +686,11 @@ export function StudentMistakesPage() {
     return parts;
   }, [stateSummary]);
 
+  const attemptFocus = {
+    resultId: deepLinkQuestionResultId ?? focusedResult,
+    queueIds: assignmentQueueParam.queueIds,
+    select: setFocusedResult,
+  };
   const assignmentCompletedCount = useMemo(
     () => assignmentQueueMistakes.filter(isAssignmentCorrectionComplete).length,
     [assignmentQueueMistakes],
@@ -994,6 +1001,7 @@ export function StudentMistakesPage() {
                 key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
                 userId={currentUserId}
                 mistake={activeMistake}
+                focus={attemptFocus}
                 pageIndex={assignmentQueueIndex}
                 totalCount={assignmentQueueMistakes.length}
                 hideMobileBackBar
@@ -1599,6 +1607,7 @@ export function StudentMistakesPage() {
                   key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
                   userId={currentUserId}
                   mistake={activeMistake}
+                  focus={attemptFocus}
                   pageIndex={activeIndex}
                   totalCount={mistakes.length}
                   recheckingIndex={recheckingMap[activeMistake.id] ?? null}
@@ -1661,7 +1670,8 @@ export function StudentMistakesPage() {
 
 function MistakeWorkbookSheet({
   userId,
-  mistake,
+  mistake: current,
+  focus,
   pageIndex,
   totalCount,
   hideMobileBackBar = false,
@@ -1677,6 +1687,7 @@ function MistakeWorkbookSheet({
 }: {
   userId: string | null;
   mistake: StudentMistakeView;
+  focus?: AttemptFocus;
   pageIndex: number;
   totalCount: number;
   hideMobileBackBar?: boolean;
@@ -1694,6 +1705,7 @@ function MistakeWorkbookSheet({
   ) => void;
 }) {
   const { push } = useToast();
+  const { mistake, controls, status, showWarning } = useAttemptView(userId, current, focus);
   const submitLock = useSubmitLock();
   const questionRef = useRef<HTMLElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -1918,10 +1930,7 @@ function MistakeWorkbookSheet({
   const allowShowAnswers = mistake.source ? mistake.source.showAnswers : true;
   const hasVisibleAnalysis = allowShowAnswers && Boolean(mistake.analysisLatex.trim());
   const reviewReminder = getReviewReminder(mistake);
-  const reversedCorrections = useMemo(
-    () => [...mistake.corrections].reverse(),
-    [mistake.corrections],
-  );
+  const reversedCorrections = useMemo(() => [...mistake.corrections].reverse(), [mistake.corrections]);
   const isSubmitting =
     submitLock.locked ||
     correctionMutation.isPending ||
@@ -1936,6 +1945,7 @@ function MistakeWorkbookSheet({
     items.push(`收录于 ${formatDateTime(mistake.createdAt)}`);
     return items;
   }, [mistake.source, mistake.createdAt]);
+  if (status) return status;
 
   return (
     <div className="space-y-2.5">
@@ -1986,6 +1996,7 @@ function MistakeWorkbookSheet({
               )}
             </h2>
 
+            {controls}
             {/* 精细五态徽标 + 状态说明 + AI 复查非教师确认显式免责标示 */}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <span
@@ -2084,6 +2095,9 @@ function MistakeWorkbookSheet({
           <div className="mb-2.5 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             原题
           </div>
+          {showWarning && (
+            <p className="mb-2 text-sm text-[#A83A2A]">原作业历史题面不可还原，当前展示为最新题版。</p>
+          )}
           <CompositeQuestionView
             questionId={mistake.questionId}
             stemLatex={mistake.stemLatex}

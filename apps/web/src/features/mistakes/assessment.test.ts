@@ -72,6 +72,9 @@ describe('#156 合并后的历史来源', () => {
       source: { questionResultId: 'qrB' },
       mastered: true,
       corrections: [],
+      attempts: [],
+      optionsJson: [],
+      topics: [],
     } as unknown as StudentMistakeView;
     const other = { ...merged, id: 'n', source: { ...merged.source!, questionResultId: 'qrC' } };
     const lookup = vi

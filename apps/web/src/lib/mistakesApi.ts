@@ -9,6 +9,7 @@ import type {
   MistakeSource,
   StudentMistakeView,
 } from '@hongbi/schema';
+import { studentApi, type ListMyMistakesParams } from './studentApi';
 import { ApiError, notifyUnauthorized } from './api';
 import { resolveAllowedMime, resolveAllowedMimeAsync } from './files';
 import { getSessionAbortSignal, getSessionEpoch, StaleSessionError } from './sessionChanges';
@@ -33,6 +34,31 @@ export async function resolveCorrectionImageMimeAsync(
     return mime;
   }
   return null;
+}
+
+export type StudentMistakeRecord = Omit<StudentMistakeView, 'stemSource'> & {
+  readonly stemSource?: 'assignment_snapshot' | 'current_mistake';
+  attempts?: { questionResultId: string; questionVersion?: string; batchTitle?: string; topics?: string[] }[];
+  topics?: string[];
+};
+
+function arrayOrEmpty<T>(value?: T[]): T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+export function normalizeStudentMistake(row: StudentMistakeRecord): StudentMistakeRecord {
+  type Attempt = NonNullable<StudentMistakeRecord['attempts']>[number];
+  return {
+    ...row,
+    corrections: arrayOrEmpty(row.corrections),
+    attempts: arrayOrEmpty<Attempt>(row.attempts).map((a) => ({ ...a, topics: arrayOrEmpty(a.topics) })),
+    topics: arrayOrEmpty(row.topics),
+    optionsJson: arrayOrEmpty(row.optionsJson),
+  };
+}
+
+export async function listStudentMistakes(params?: ListMyMistakesParams) {
+  return ((await studentApi.listMyMistakes(params)) ?? []).map(normalizeStudentMistake);
 }
 
 export interface TeacherCorrectionPayload {
@@ -135,67 +161,41 @@ async function requestMistakesJson<T>(path: string, init: RequestInit = {}): Pro
   return payload as T;
 }
 
+function postMistakes<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  return requestMistakesJson<T>(path, { method: 'POST', body: JSON.stringify(body), signal });
+}
+
 export function addTeacherCorrectionWithImage(
   id: string,
   body: TeacherCorrectionPayload,
 ): Promise<Mistake['corrections'][number]> {
-  return requestMistakesJson<Mistake['corrections'][number]>(
-    `/mistakes/${encodeURIComponent(id)}/corrections`,
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
-    },
-  );
+  return postMistakes(`/mistakes/${encodeURIComponent(id)}/corrections`, body);
 }
 
 export function teacherCorrectionImageUrl(mistakeId: string, index: number): string {
   return `/api/mistakes/${encodeURIComponent(mistakeId)}/corrections/${index}/image`;
 }
 
-export function checkMistakeCorrection(
-  id: string,
-  body: CorrectionCheckInput,
-): Promise<CorrectionCheckResult> {
-  return requestMistakesJson<CorrectionCheckResult>(
-    `/mistakes/${encodeURIComponent(id)}/corrections/check`,
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
-    },
-  );
+export function checkMistakeCorrection(id: string, body: CorrectionCheckInput): Promise<CorrectionCheckResult> {
+  return postMistakes(`/mistakes/${encodeURIComponent(id)}/corrections/check`, body);
 }
 
-export function searchMistakesByImage(
-  body: MistakeImageSearchInput,
-): Promise<MistakeImageSearchResult> {
-  return requestMistakesJson<MistakeImageSearchResult>('/mistakes/search-by-image', {
-    method: 'POST',
-    body: JSON.stringify(body),
-  });
+export function searchMistakesByImage(body: MistakeImageSearchInput): Promise<MistakeImageSearchResult> {
+  return postMistakes('/mistakes/search-by-image', body);
 }
 
 export function checkStudentMistakeCorrection(
   id: string,
   body: CorrectionCheckInput,
 ): Promise<StudentCorrectionCheckResult> {
-  return requestMistakesJson<StudentCorrectionCheckResult>(
-    `/student/mistakes/${encodeURIComponent(id)}/corrections/check`,
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
-    },
-  );
+  return postMistakes(`/student/mistakes/${encodeURIComponent(id)}/corrections/check`, body);
 }
 
 export function searchStudentMistakesByImage(
   body: MistakeImageSearchInput,
   options?: { signal?: AbortSignal },
 ): Promise<StudentMistakeImageSearchResult> {
-  return requestMistakesJson<StudentMistakeImageSearchResult>('/student/mistakes/search-by-image', {
-    method: 'POST',
-    body: JSON.stringify(body),
-    ...(options?.signal ? { signal: options.signal } : {}),
-  });
+  return postMistakes('/student/mistakes/search-by-image', body, options?.signal);
 }
 
 export const mistakesApi = {
@@ -236,7 +236,7 @@ export function getReviewReminder(
   if (mistake.mastered) return null;
   let latestMs = Date.parse(mistake.createdAt);
   if (!Number.isFinite(latestMs)) return null;
-  for (const c of mistake.corrections) {
+  for (const c of arrayOrEmpty(mistake.corrections)) {
     const t = Date.parse(c.createdAt);
     if (Number.isFinite(t) && t > latestMs) latestMs = t;
   }

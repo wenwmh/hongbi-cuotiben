@@ -1,3 +1,4 @@
+import { listStudentMistakes } from '@/lib/mistakesApi';
 import { StudentSnapshotQuestions } from './StudentSnapshotQuestions';
 import { StudentStudyReviewModal } from './StudentStudyReviewModal';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
@@ -304,7 +305,7 @@ export function StudentAssignmentDetailPage() {
 
   const mistakesForScorecardQuery = useQuery({
     queryKey: ['student', 'mistakes', 'scorecard', currentUserId, assignmentId],
-    queryFn: async () => (await studentApi.listMyMistakes()) ?? [],
+    queryFn: () => listStudentMistakes(),
     enabled: Boolean(detail?.state === 'returned' && feedback && wrongResults.length > 0),
     staleTime: 30_000,
   });
