@@ -1047,7 +1047,7 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(screen.getByText(/分类严谨，首项系数限制已补齐/)).toBeInTheDocument();
   });
 
-  it('回归 1：通过 ?questionResultId=qr-3 深链进入错题本后切到另一题并点击收藏/掌握，焦点保持在新题不跳回旧深链，未命中深链回退首题', async () => {
+  it('回归 1：通过 ?questionResultId=qr-3 深链进入错题本后切到另一题并点击收藏/掌握，焦点保持在新题不跳回旧深链，未命中深链保留参数并显示提示', async () => {
     mockStudentApi.patchMyMistake
       .mockResolvedValueOnce({ ...sampleMistakes[0], favorite: true })
       .mockResolvedValueOnce({ ...sampleMistakes[0], favorite: true, mastered: true });
@@ -1090,14 +1090,33 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(await screen.findByRole('button', { name: '待继续攻克' })).toBeInTheDocument();
     deepView.unmount();
 
-    // 未命中任何条目的深链参数平滑回退首题并清理 URL
     const missView = renderAt('/student/mistakes?questionResultId=qr-non-existent');
-    expect(
-      await screen.findByRole('heading', { name: '含参一元二次方程根的讨论' }),
-    ).toBeInTheDocument();
-    await waitFor(() => {
-      expect(missView.router.state.location.search).toBe('');
-    });
+    expect(await screen.findByText(/未找到这道错题/)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: sampleMistakes[0].title })).toBeNull();
+    expect(missView.router.state.location.search).toBe('?questionResultId=qr-non-existent');
+  });
+
+  it('#156 旧成绩单的完成态使用合并题当前订正记录，队列保留原结果 ID', async () => {
+    mockStudentApi.getMyAssignment.mockResolvedValueOnce(sampleReturnedDetail);
+    const rows = sampleMistakes.map(m => ({ ...m, mastered: true,
+      source: { ...m.source!, questionResultId: 'new-' + m.source!.questionResultId } }));
+    mockStudentApi.listMyMistakes.mockImplementation(async (p?: {questionResultId?: string}) =>
+      p?.questionResultId ? rows.filter(m => m.source.questionResultId === 'new-' + p.questionResultId) : rows);
+    renderAt('/student/assignments/asgn-returned');
+    expect(await screen.findByRole('link', { name: '回顾本次订正' })).toHaveAttribute(
+      'href', '/student/mistakes?assignmentId=asgn-returned&queue=qr-2%2Cqr-3',
+    );
+  });
+
+  it('#156 旧成绩单的历史结果定位合并题，混合队列按首次出现排序', async () => {
+    mockStudentApi.listMyMistakes.mockImplementation(async (p?: {questionResultId?: string}) =>
+      p?.questionResultId === 'qr-old' ? [sampleMistakes[1]] : sampleMistakes);
+    const view = renderAt('/student/mistakes?questionResultId=qr-old');
+    expect(await screen.findByRole('heading', { name: sampleMistakes[1].title })).toBeVisible();
+    view.unmount();
+    renderAt('/student/mistakes?assignmentId=old&queue=qr-old,qr-2,qr-3');
+    expect(await screen.findByText(/本次作业订正队列（1 \/ 2）/)).toBeVisible();
+    expect(await screen.findByRole('heading', { name: sampleMistakes[1].title })).toBeVisible();
   });
 
   it('回归 2：在「待订正」筛选下直接对默认首题（selectedId=null）提交 AI 检查订正，列表重拉移除该题后复批结果稳固驻留且不出现「第 0 题」', async () => {

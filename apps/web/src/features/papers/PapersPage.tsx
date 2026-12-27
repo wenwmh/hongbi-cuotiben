@@ -1,3 +1,4 @@
+import { usePaperList } from '../bank/usePaperList';
 import { RuleChoice } from '@/features/settings/RuleChoice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -51,7 +52,7 @@ import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import { ContentSoftSwap, StaggerItem, StaggerList, TRANSITION_SNAPPY } from '@/components/ui/motion';
-import { QuestionPoolView } from './QuestionPoolWorkbench';
+import { Bank } from '../bank/Bank';
 import { PaperActions, PaperDeleteDialog, usePaperDeletion } from './PaperDeletion';
 import { BatchProgress } from './LibraryBatch';
 import { refreshReferences } from './libraryCache';
@@ -232,7 +233,7 @@ export function PapersPage() {
   const extractTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'extract_paper'],
     queryFn: () => api.listPromptTemplates('extract_paper'),
-    enabled: tab !== 'pool',
+    enabled: createOpen || tab !== 'pool',
   });
 
   const extractTemplates = extractTemplatesQuery.data ?? [];
@@ -633,20 +634,7 @@ export function PapersPage() {
     prevPaperStatusesRef.current = new Map(list.map((p) => [p.id, p.status]));
   }, [papersQuery.data, push, navigate, queryClient]);
 
-  const papers = useMemo(
-    () => [...(papersQuery.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    [papersQuery.data],
-  );
-  const draftPapersCount = useMemo(
-    () => papers.filter((p) => p.sourceKind === 'draft').length,
-    [papers],
-  );
-  const visiblePapers = useMemo(() => {
-    if (draftPapersCount === 0 || sourceFilter === 'all') return papers;
-    return papers.filter((p) =>
-      sourceFilter === 'draft' ? p.sourceKind === 'draft' : p.sourceKind !== 'draft',
-    );
-  }, [papers, draftPapersCount, sourceFilter]);
+  const { papers, draftPapersCount, visiblePapers } = usePaperList(papersQuery.data, sourceFilter);
   const deletion = usePaperDeletion(visiblePapers, `${tab}-${sourceFilter}`, (id) => {
     setDeletedPaperIds((prev) => new Set(prev).add(id));
   });
@@ -826,9 +814,10 @@ export function PapersPage() {
             onDismiss={() => setWordImportJob(null)}
           />
         </div>
-        <ContentSoftSwap swapKey={tab} className="mx-auto w-full max-w-[1120px] px-4 pb-4 sm:px-6 sm:pb-5">
+        <ContentSoftSwap swapKey={tab} className={cn("mx-auto w-full px-4 pb-4 sm:px-6 sm:pb-5", tab === 'pool' ? 'max-w-[1360px]' : 'max-w-[1120px]')}>
         {tab === 'pool' ? (
-          <QuestionPoolView
+          <Bank
+            upload={() => setCreateOpen(true)}
             papers={papers}
             initialQuery={searchInput}
             selectedMap={basket}
@@ -885,7 +874,7 @@ export function PapersPage() {
                   <StaggerItem key={p.id} index={index} className="flex">
                     <Card
                       className={cn(
-                        'group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-2xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]',
+                        'group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]',
                         isRunning && 'border-[var(--verdict-info-border)]',
                         !isRunning && isDraft && 'border-[var(--verdict-review-border)]',
                       )}

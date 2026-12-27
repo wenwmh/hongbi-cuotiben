@@ -67,7 +67,7 @@ import { AnswerSlicePreview, CompositeQuestionView } from '@/components/Composit
 import { UploadProgressBanner } from '@/components/UploadProgressBanner';
 import type { UploadProgressStage } from '@/components/UploadProgressBanner';
 import { useToast } from '@/app/providers';
-import { isAssignmentCorrectionComplete } from './mistakeLearningState';
+import { useCorrectionSources } from '../mistakes/useCorrectionSources';
 import {
   formatDueBadge,
   formatFileSize,
@@ -309,6 +309,9 @@ export function StudentAssignmentDetailPage() {
     staleTime: 30_000,
   });
 
+  const sources = useCorrectionSources(
+    currentUserId, mistakesForScorecardQuery.data, wrongResults.map(result => result.id),
+  );
   const correctionPlan = useMemo(() => {
     const allWrongIds = wrongResults.map((r) => r.id);
     if (allWrongIds.length === 0) {
@@ -320,17 +323,8 @@ export function StudentAssignmentDetailPage() {
       };
     }
 
-    const mistakes = mistakesForScorecardQuery.data ?? [];
-    const correctedResultIds = new Set<string>();
-    for (const m of mistakes) {
-      const qrId = m.source?.questionResultId;
-      if (qrId && isAssignmentCorrectionComplete(m)) {
-        correctedResultIds.add(qrId);
-      }
-    }
-
-    const pendingWrongIds = allWrongIds.filter((id) => !correctedResultIds.has(id));
-    const allCorrected = pendingWrongIds.length === 0 && mistakes.length > 0;
+    const pendingWrongIds = allWrongIds.filter((id) => !sources.complete.has(id));
+    const allCorrected = pendingWrongIds.length === 0;
     const queueIds = pendingWrongIds.length > 0 ? pendingWrongIds : allWrongIds;
 
     const previewNos = wrongResults.slice(0, 8).map((r) => r.questionNo);
@@ -345,7 +339,7 @@ export function StudentAssignmentDetailPage() {
       queueIds,
       wrongQuestionNosLabel,
     };
-  }, [wrongResults, mistakesForScorecardQuery.data]);
+  }, [wrongResults, sources.complete]);
 
   const questionFilter: QuestionFilter =
     userQuestionFilter ?? (feedbackSummary.wrongOrPartial > 0 ? 'wrong' : 'all');
@@ -1397,6 +1391,10 @@ export function StudentAssignmentDetailPage() {
                       {correctionPlan.allCorrected
                         ? '本次作业失分题均已提交订正，可随时回看解题思路'
                         : '先看下方失分评语，再进入本次专属错题队列逐题完成重做'}
+                    </p>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      同题多次出错，共用当前订正状态。
+                      {sources.error && <button onClick={() => void sources.retry()}>历史来源读取失败，重试</button>}
                     </p>
                   </div>
 

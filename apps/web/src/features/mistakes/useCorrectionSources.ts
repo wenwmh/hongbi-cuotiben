@@ -66,3 +66,31 @@ export function useCorrectionSources(
   const matches = resolveCorrections(rows ?? [], ids, lookup.data, allowMistakeIds);
   return { ...matches, loading: lookup.isLoading, error: lookup.error, retry: lookup.refetch };
 }
+
+function parseMistakeTs(updatedAt?: string): number {
+  if (!updatedAt) return 0;
+  const ms = Date.parse(updatedAt);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function isMistakeSnapshotStale(
+  incoming: StudentMistakeView,
+  current: StudentMistakeView,
+): boolean {
+  const inTs = parseMistakeTs(incoming.updatedAt);
+  const curTs = parseMistakeTs(current.updatedAt);
+  if (inTs && curTs && inTs !== curTs) {
+    return inTs < curTs;
+  }
+  if (incoming.corrections.length < current.corrections.length) {
+    return true;
+  }
+  if (incoming.corrections.length === current.corrections.length) {
+    const inReviewed = incoming.corrections.filter((c) => Boolean(c.aiReview)).length;
+    const curReviewed = current.corrections.filter((c) => Boolean(c.aiReview)).length;
+    if (inReviewed < curReviewed) {
+      return true;
+    }
+  }
+  return false;
+}

@@ -1,3 +1,5 @@
+import { isMistakeSnapshotStale, useCorrectionSources } from '../mistakes/useCorrectionSources';
+import '../mistakes/student.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,7 +20,7 @@ import {
   Search,
   Send,
   SkipForward,
-  Sparkles,
+  PenLine,
   Star,
   X,
 } from 'lucide-react';
@@ -58,7 +60,6 @@ import {
 } from './studentDraftCache';
 import {
   AI_PASS_DISCLAIMER,
-  buildAssignmentCorrectionQueue,
   buildTodayReviewQueue,
   deriveMistakeLearningState,
   getMistakeLearningStateMeta,
@@ -72,34 +73,6 @@ import {
 import { StudentHintBottomSheet } from './StudentHintBottomSheet';
 
 type MistakeFilter = 'all' | 'pending_review' | 'uncorrected' | 'mastered' | 'favorite';
-
-function parseMistakeTs(updatedAt?: string): number {
-  if (!updatedAt) return 0;
-  const ms = Date.parse(updatedAt);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function isMistakeSnapshotStale(
-  incoming: StudentMistakeView,
-  current: StudentMistakeView,
-): boolean {
-  const inTs = parseMistakeTs(incoming.updatedAt);
-  const curTs = parseMistakeTs(current.updatedAt);
-  if (inTs && curTs && inTs !== curTs) {
-    return inTs < curTs;
-  }
-  if (incoming.corrections.length < current.corrections.length) {
-    return true;
-  }
-  if (incoming.corrections.length === current.corrections.length) {
-    const inReviewed = incoming.corrections.filter((c) => Boolean(c.aiReview)).length;
-    const curReviewed = current.corrections.filter((c) => Boolean(c.aiReview)).length;
-    if (inReviewed < curReviewed) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function renderHighlighted(text: string, terms?: readonly string[]) {
   const segments = splitHighlightSegments(text, terms);
@@ -210,6 +183,16 @@ export function StudentMistakesPage() {
 
   const deepLinkMistakeId = searchParams.get('id');
   const deepLinkQuestionResultId = searchParams.get('questionResultId');
+
+  useEffect(() => {
+    if (!deepLinkQuestionResultId && !deepLinkMistakeId) return;
+    cancelInFlightImageSearch();
+    setTodayFocusSession(null);
+    setImageSearchState(null);
+    setFilter('all');
+    setSearchInput('');
+    setPinnedDetail(null);
+  }, [deepLinkQuestionResultId, deepLinkMistakeId]);
 
   useEffect(() => {
     setAssignmentQueueIndex(0);
@@ -349,14 +332,16 @@ export function StudentMistakesPage() {
   const stateSummary = useMemo(() => summarizeMistakeStates(rawMistakes), [rawMistakes]);
   const todayReviewQueue = useMemo(() => buildTodayReviewQueue(rawMistakes), [rawMistakes]);
 
-  // 本次作业队列（按 URL queue 顺序排列）
-  const assignmentQueueMistakes = useMemo(
-    () =>
-      inAssignmentQueue
-        ? buildAssignmentCorrectionQueue(rawMistakes, assignmentQueueParam.queueIds)
-        : [],
-    [inAssignmentQueue, rawMistakes, assignmentQueueParam.queueIds],
+  const sources = useCorrectionSources(
+    currentUserId,
+    mistakesQuery.data,
+    inAssignmentQueue ? assignmentQueueParam.queueIds : deepLinkQuestionResultId ? [deepLinkQuestionResultId] : [],
+    inAssignmentQueue,
   );
+  const assignmentQueueMistakes = inAssignmentQueue && !sources.loading ? sources.queue : [];
+  const deepMatch = deepLinkMistakeId
+    ? mistakes.find(m => m.id === deepLinkMistakeId)
+    : sources.queue[0];
 
   // 今日复习专注队列实时映射（保留用户锁定顺序，同时同步最新状态）
   const todaySessionMistakes = useMemo(() => {
@@ -399,15 +384,8 @@ export function StudentMistakesPage() {
       return resolveFreshSnapshot(todaySessionMistakes[todayFocusSession.index] ?? null);
     }
 
-    const deepMatchedId =
-      (deepLinkMistakeId && mistakes.some((m) => m.id === deepLinkMistakeId)
-        ? deepLinkMistakeId
-        : null) ??
-      (deepLinkQuestionResultId
-        ? mistakes.find((m) => m.source?.questionResultId === deepLinkQuestionResultId)?.id ?? null
-        : null);
-
-    const targetId = selectedId ?? deepMatchedId ?? mistakes[0]?.id ?? null;
+    if (deepLinkQuestionResultId || deepLinkMistakeId) return deepMatch ?? null;
+    const targetId = selectedId ?? mistakes[0]?.id ?? null;
 
     if (!targetId) {
       return pinnedDetail ?? null;
@@ -432,6 +410,7 @@ export function StudentMistakesPage() {
     pinnedDetail,
     deepLinkMistakeId,
     deepLinkQuestionResultId,
+    deepMatch,
   ]);
 
   const activeIndex = useMemo(() => {
@@ -556,17 +535,9 @@ export function StudentMistakesPage() {
     if (!deepLinkMistakeId && !deepLinkQuestionResultId) return;
     if (!imageSearchState && !mistakesQuery.isSuccess) return;
 
-    const matched = mistakes.find(
-      (m) =>
-        (deepLinkMistakeId && m.id === deepLinkMistakeId) ||
-        (deepLinkQuestionResultId && m.source?.questionResultId === deepLinkQuestionResultId),
-    );
-    if (matched) {
-      setSelectedId(matched.id);
-      setMobileDetailOpen(true);
-    } else if (mistakes.length > 0) {
-      setSelectedId(mistakes[0].id);
-    }
+    if (!deepMatch) return;
+    setSelectedId(deepMatch.id);
+    setMobileDetailOpen(true);
 
     const next = new URLSearchParams(searchParams);
     next.delete('id');
@@ -576,6 +547,7 @@ export function StudentMistakesPage() {
     inAssignmentQueue,
     deepLinkMistakeId,
     deepLinkQuestionResultId,
+    deepMatch,
     mistakes,
     mistakesQuery.isSuccess,
     imageSearchState,
@@ -686,7 +658,7 @@ export function StudentMistakesPage() {
     setPinnedDetail(null);
   };
 
-  const isLoading = mistakesQuery.isLoading || imageSearchPending;
+  const isLoading = mistakesQuery.isLoading || imageSearchPending || sources.loading;
   const inFocusMode = inAssignmentQueue || todayFocusSession !== null;
   const showTodayReviewCard =
     !inFocusMode &&
@@ -726,7 +698,14 @@ export function StudentMistakesPage() {
     todayFocusSession && activeMistake ? todayFocusSession.reasons[activeMistake.id] : undefined;
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-4">
+    <div className="hb-student-book mx-auto w-full max-w-5xl space-y-4">
+      {!isLoading && !mistakesQuery.isError && !inAssignmentQueue && (deepLinkMistakeId || deepLinkQuestionResultId) && !deepMatch && (
+        <div role="alert" className="rounded-lg border border-[#E2E8F0] bg-white p-4 text-sm">
+          {sources.error ? '历史来源读取失败' : '未找到这道错题，请核对成绩单或返回列表。'}
+          {sources.error && <Button onClick={() => void sources.retry()}>重试</Button>}
+          <Button onClick={resetFocus}>返回错题列表</Button>
+        </div>
+      )}
       {/* 练习册题头（手机进入单页订正或专注队列时退场让位于单页纸眉/队列栏） */}
       <header
         className={cn(
@@ -867,6 +846,12 @@ export function StudentMistakesPage() {
               </button>
             </div>
 
+            {!isLoading && sources.missing.length > 0 && (
+              <p role="alert" className="text-sm text-[#A83A2A]">
+                {sources.missing.length} 个结果未能匹配错题。
+                {sources.error && <Button onClick={() => void sources.retry()}>重试</Button>}
+              </p>
+            )}
             {assignmentQueueMistakes.length > 0 && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -2229,7 +2214,7 @@ function MistakeWorkbookSheet({
                           disabled={recheckingIndex !== null}
                           onClick={() => triggerRecheckExisting(corr.index)}
                         >
-                          <Sparkles className="h-3 w-3 text-[var(--brand)]" />
+                          <PenLine className="h-3 w-3 text-[var(--brand)]" />
                           AI 复批
                         </Button>
                       )}
@@ -2501,7 +2486,7 @@ function MistakeWorkbookSheet({
                 onClick={handleSubmitAndAiCheck}
                 className="min-h-[44px] w-full rounded-[4px] bg-[#16324F] text-xs font-semibold text-white hover:bg-[#0F253B] sm:text-sm"
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <PenLine className="h-3.5 w-3.5" />
                 AI 检查订正
               </Button>
             </div>
