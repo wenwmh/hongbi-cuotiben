@@ -1,0 +1,68 @@
+import { useQuery } from '@tanstack/react-query';
+import type { StudentMistakeView } from '@hongbi/schema';
+import { studentApi } from '@/lib/studentApi';
+import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
+import { isAssignmentCorrectionComplete } from '../student/mistakeLearningState';
+
+// Never infer identity from question text. The student endpoint checks ownership
+// and includes historical result IDs in its WHERE clause, but returns only the
+// current source. Cache IDs separately from mutable correction snapshots.
+export async function lookupHistory(ids: string[], signal: AbortSignal) {
+  const epoch = getSessionEpoch();
+  const aliases = new Map<string, string>();
+  let cursor = 0;
+  async function worker() {
+    while (cursor < ids.length) {
+      signal.throwIfAborted();
+      const questionResultId = ids[cursor++];
+      const rows = await studentApi.listMyMistakes({ questionResultId });
+      if (epoch !== getSessionEpoch()) throw new StaleSessionError();
+      if (rows?.length === 1) aliases.set(questionResultId, rows[0].id);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(ids.length, 4) }, worker));
+  return aliases;
+}
+
+export function resolveCorrections(
+  rows: readonly StudentMistakeView[],
+  ids: string[],
+  aliases?: Map<string, string>,
+  allowMistakeIds = false,
+) {
+  const current = new Map(rows.map((row) => [row.source?.questionResultId, row]));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const queue = new Map<string, StudentMistakeView>();
+  const complete = new Set<string>();
+  const missing: string[] = [];
+  for (const id of ids) {
+    const row =
+      current.get(id) ?? byId.get(aliases?.get(id) ?? '') ?? (allowMistakeIds ? byId.get(id) : undefined);
+    if (!row) {
+      missing.push(id);
+      continue;
+    }
+    queue.set(row.id, row);
+    // A merged mistake has a single live learning state across all assignments.
+    if (isAssignmentCorrectionComplete(row)) complete.add(id);
+  }
+  return { queue: [...queue.values()], complete, missing };
+}
+
+export function useCorrectionSources(
+  userId: string | null,
+  rows: StudentMistakeView[] | undefined,
+  ids: string[],
+  allowMistakeIds = false,
+) {
+  const direct = resolveCorrections(rows ?? [], ids, undefined, allowMistakeIds);
+  const lookup = useQuery({
+    queryKey: ['student', 'correction-sources', userId, direct.missing],
+    enabled: Boolean(rows?.length && direct.missing.length),
+    queryFn: ({ signal }) => lookupHistory(direct.missing, signal),
+    staleTime: 30_000,
+    retry: false,
+  });
+  const matches = resolveCorrections(rows ?? [], ids, lookup.data, allowMistakeIds);
+  return { ...matches, loading: lookup.isLoading, error: lookup.error, retry: lookup.refetch };
+}
