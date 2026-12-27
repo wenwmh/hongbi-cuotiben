@@ -91,7 +91,10 @@ export function usePaperBuilder({
       }
       const id = saved.current.id;
       if (mode === 'edit') return navigate(paperEditorPath(id, classId));
-      if (mode === 'publish') return navigate('/batches?create=assignment&paperId=' + encodeURIComponent(id));
+      if (mode === 'publish') {
+        const classQuery = classId ? '&classId=' + encodeURIComponent(classId) : '';
+        return navigate('/batches?create=assignment&paperId=' + encodeURIComponent(id) + classQuery);
+      }
       const review = await paperExportApi.preflightPaperExport(id);
       if (review.missingCount) throw new Error('还有 ' + review.missingCount + ' 处缺图，请保存并校题后导出');
       await paperExportApi.downloadPaperExport(id, review.recommendedTexFormat, title, {

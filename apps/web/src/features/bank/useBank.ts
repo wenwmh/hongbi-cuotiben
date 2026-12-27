@@ -232,7 +232,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     byPaper,
     setByPaper,
     offset,
-    classId: classroom?.id ?? room,
+    classId: room,
     changeClass,
     similar,
     setSimilar,

@@ -119,6 +119,16 @@ it('题库统计跟随顶栏切班，页内切班保留检索条件，移除 cla
   expect(screen.getByRole('combobox', { name: '统计班级' })).toHaveTextContent('一班');
 });
 
+it.each([
+  ['试卷管理 →', 'papers'],
+  ['题干 / 图片查重 →', 'search'],
+])('全部班级下点击「%s」不会把统计用的首班写入 URL', async (link, tab) => {
+  const { params } = openPage('/papers?tab=pool');
+  await screen.findByText('20%');
+  fireEvent.click(screen.getByRole('link', { name: link }));
+  expect(Object.fromEntries(params())).toEqual({ tab });
+});
+
 it('二班题库往返试卷管理和查重时保留班级与统计数据', async () => {
   const { params, router } = openPage('/papers?tab=pool&classId=b');
   await screen.findByText('60%');
