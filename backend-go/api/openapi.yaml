@@ -176,6 +176,55 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/admin/search-index:
+    get:
+      operationId: getAdminSearchIndex
+      summary: Read aggregate search coverage and failure counts
+      tags: [Admin]
+      x-roles: [admin]
+      responses:
+        '200':
+          description: Current coverage across active accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [basicAvailable, semanticTotal, semanticReady, pending, failed, failures]
+                properties:
+                  basicAvailable: {type: boolean}
+                  semanticTotal: {type: integer}
+                  semanticReady: {type: integer}
+                  pending: {type: integer}
+                  failed: {type: integer}
+                  failures:
+                    type: array
+                    items:
+                      type: object
+                      required: [reason, retryable, count]
+                      properties:
+                        reason: {type: string}
+                        retryable: {type: boolean}
+                        count: {type: integer}
+        '401': {description: Sign-in required}
+        '403': {description: Admin required}
+  /api/admin/search-index/retry:
+    post:
+      operationId: retryAdminSearchIndex
+      summary: Enqueue outstanding failed search documents
+      tags: [Admin]
+      x-roles: [admin]
+      responses:
+        '202':
+          description: Number of items queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queued]
+                properties:
+                  queued: {type: integer}
+        '401': {description: Sign-in required}
+        '403': {description: Admin required}
   /api/admin/overview:
     get:
       operationId: getAdminOverview
@@ -3651,25 +3700,25 @@ paths:
           type: string
     post:
       operationId: postMistakesByIdIndex
-      summary: "Enqueue semantic vector indexing for a teacher mistake"
+      summary: "Find original paper questions for a teacher mistake without modifying it"
       tags:
         - Mistakes
       x-roles:
         - admin
         - teacher
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/IndexMistakeRequest'
       responses:
         '200':
-          description: Success
+          description: Original mistake and matching paper questions
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/IndexEnqueueResponse'
+                type: object
+                required: [mistake, candidates]
+                properties:
+                  mistake: {$ref: '#/components/schemas/MistakeView'}
+                  candidates:
+                    type: array
+                    items: {$ref: '#/components/schemas/PaperQuestionView'}
         '400':
           description: "Bad Request / validation error"
           content:

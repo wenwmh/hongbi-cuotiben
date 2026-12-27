@@ -30,6 +30,7 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 	skippedPaths := make(map[string]struct{})
 	skippedUnsupported := 0
 	imageAttempts := 0
+	imageReferences := 0
 	totalImgBytes := int64(0)
 
 	appendBudget := func(chunk string) error {
@@ -138,6 +139,7 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 						return nil, err
 					}
 				case "blip":
+					imageReferences++
 					for _, a := range t.Attr {
 						if a.Name.Local == "embed" && strings.TrimSpace(a.Value) != "" {
 							if err := resolveEmbeddedImage(strings.TrimSpace(a.Value)); err != nil {
@@ -147,6 +149,7 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 						}
 					}
 				case "imagedata":
+					imageReferences++
 					for _, a := range t.Attr {
 						if a.Name.Local == "id" && strings.TrimSpace(a.Value) != "" {
 							if err := resolveEmbeddedImage(strings.TrimSpace(a.Value)); err != nil {
@@ -236,9 +239,10 @@ func parseDocxXMLSafe(xmlBytes []byte, files map[string]*zip.File, rels map[stri
 	}
 
 	return &DocxExtractResult{
-		Text:       strings.Join(lines, "\n"),
-		Paragraphs: len(lines),
-		Images:     images,
+		imageReferences: imageReferences,
+		Text:            strings.Join(lines, "\n"),
+		Paragraphs:      len(lines),
+		Images:          images,
 		Stats: DocxStats{
 			MathCount:                mathCount,
 			ImageCount:               len(images),

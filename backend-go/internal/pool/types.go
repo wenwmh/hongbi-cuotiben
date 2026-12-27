@@ -135,6 +135,7 @@ type SearchWindowMeta struct {
 
 // ListPoolQuestionsResponse is returned by GET /api/questions.
 type ListPoolQuestionsResponse struct {
+	Degraded     bool               `json:"degraded,omitempty"`
 	Items        []PoolQuestionView `json:"items"`
 	Total        int                `json:"total"`
 	SearchWindow *SearchWindowMeta  `json:"searchWindow,omitempty"`

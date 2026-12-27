@@ -3,8 +3,6 @@ package grader_test
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +11,6 @@ import (
 	"github.com/pgvector/pgvector-go"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 )
 
 func TestPGStudentM3ARoutesIsolationAndAntiLeak(t *testing.T) {
@@ -203,10 +200,10 @@ func TestM3ARouteRegistrationCoverage(t *testing.T) {
 	}
 }
 
-func TestPGMistakeIndex409Conflict(t *testing.T) {
+func TestPGMistakeFindOriginalReadOnly(t *testing.T) {
 	env := setupPGEnv(t)
 	ctx := context.Background()
-	teacherID, teacherTok := seedUserAndSession(t, env, "teacher_idx409", "teacher")
+	teacherID, teacherTok := seedUserAndSession(t, env, "teacher_find", "teacher")
 	mistakeID := uuid.NewString()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	_, err := env.pool.Exec(ctx, `INSERT INTO mistakes (id, owner_id, title, stem_latex, student_wrong_latex, analysis_latex, normalized_text, created_at, updated_at)
@@ -215,32 +212,16 @@ func TestPGMistakeIndex409Conflict(t *testing.T) {
 		t.Fatalf("insert mistake: %v", err)
 	}
 
-	// Simulate concurrent edit to mistakes.updated_at while /embed/local is in-flight
-	embedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/embed/local" {
-			_, _ = env.pool.Exec(ctx, `UPDATE mistakes SET stem_latex='已并发修改的题干', updated_at=$2 WHERE id=$1`,
-				mistakeID, now.Add(5*time.Second))
-			vec := make([]float64, 16)
-			vec[0] = 1
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"embedding": vec, "engine": "local-test"})
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer embedSrv.Close()
-
-	pyCli, err := pytools.NewClient(pytools.Config{BaseURL: embedSrv.URL})
-	if err != nil {
-		t.Fatalf("pytools.NewClient: %v", err)
-	}
-	defer pyCli.Close()
-	env.pyClient = pyCli
-	env.cfg.PyToolsURL = embedSrv.URL
-
 	srv := newTestHTTPServer(t, env, nil)
-	rec := doAuthedJSON(t, srv.Handler(), "POST", "/api/mistakes/"+mistakeID+"/index", teacherTok, nil)
-	if rec.Code != 409 || !strings.Contains(rec.Body.String(), "错题已更新，请重新索引") {
-		t.Fatalf("expected 409 conflict on concurrent mistake update, got %d %s", rec.Code, rec.Body.String())
+	for _, mode := range []string{"off", "local", "provider"} {
+		seedUserPrefs(t, env, teacherID, map[string]any{"embeddingMode": mode})
+		rec := doAuthedJSON(t, srv.Handler(), "POST", "/api/mistakes/"+mistakeID+"/index", teacherTok, nil)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d %s", mode, rec.Code, rec.Body.String())
+		}
+		var unchanged bool
+		if err := env.pool.QueryRow(ctx, "SELECT updated_at=$2 AND embedding IS NULL AND normalized_text='x+1=2' FROM mistakes WHERE id=$1", mistakeID, now).Scan(&unchanged); err != nil || !unchanged {
+			t.Fatalf("read mutated mistake: %v", err)
+		}
 	}
 }

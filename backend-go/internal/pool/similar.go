@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 )
 
@@ -53,12 +54,15 @@ func (s *Service) handleSimilar(w http.ResponseWriter, r *http.Request) error {
 	if classID != "" && !validateID(classID) {
 		return errBad("无效班级")
 	}
-	// A missing topic has no reliable match. Never compare vectors across spaces.
+	policy, err := agent.ReadPolicy(r.Context(), s.pool, s.box, seed.OwnerID, "questions")
+	if err != nil {
+		policy.Space = ""
+	}
 	rows, err := s.pool.Query(r.Context(), `
  WITH ranked AS (
   SELECT q.id AS candidate_id,
    CASE WHEN q.embedding IS NOT NULL AND seed.embedding IS NOT NULL
-       AND seed.embedding_space<>'' AND q.embedding_space=seed.embedding_space
+       AND seed.embedding_space<>'' AND seed.embedding_space=$5 AND q.embedding_space=seed.embedding_space
     THEN 1-(q.embedding <=> seed.embedding)
     ELSE similarity(coalesce(nullif(q.normalized_text,''),q.stem_latex),
                     coalesce(nullif(seed.normalized_text,''),seed.stem_latex))
@@ -72,7 +76,7 @@ func (s *Service) handleSimilar(w http.ResponseWriter, r *http.Request) error {
  )
  SELECT `+poolQuestionSelectFull+`, count(*) OVER()
  FROM questions JOIN ranked ON id=candidate_id ORDER BY sim DESC NULLS LAST,id LIMIT $4`,
-		id, seed.OwnerID, exclude, limit)
+		id, seed.OwnerID, exclude, limit, policy.Space)
 	if err != nil {
 		return err
 	}

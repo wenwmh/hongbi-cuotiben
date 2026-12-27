@@ -12,7 +12,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
 
-const localEmbeddingSpace = "local-hash-1536"
+const localEmbeddingSpace = papers.LocalEmbeddingSpace
 
 type syncMistakeOpts struct {
 	OwnerID          string

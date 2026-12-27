@@ -6,13 +6,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
 const (
 	DocxMime            = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 	PaperNotifyChannel  = "hongbi_paper_events"
-	LocalEmbeddingSpace = "local-sha256-1536"
+	LocalEmbeddingSpace = agent.LocalEmbeddingSpace
 	isoTimeMillis       = "2006-01-02T15:04:05.000Z"
 )
 

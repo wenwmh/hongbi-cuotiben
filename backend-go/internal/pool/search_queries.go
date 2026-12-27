@@ -334,15 +334,16 @@ func (s *Service) queryQuestionNearestScored(
 	}
 	clauses := buildQuestionWhere(f, &args)
 	clauses = append(clauses, "embedding IS NOT NULL")
-	if space != "" {
-		clauses = append(clauses, "embedding_space = "+add(space))
+	if space == "" {
+		return nil, nil
 	}
+	clauses = append(clauses, "embedding_space = "+add(space))
 	vecParam := add(vecLit)
 	limitParam := add(limit)
 
 	sql := fmt.Sprintf(
-		`SELECT %s, (1 - (embedding <=> %s::vector)) AS _sim FROM questions WHERE %s ORDER BY embedding <=> %s::vector, id COLLATE "C" ASC LIMIT %s`,
-		selectColsForQuestions(f.Summary), vecParam, strings.Join(clauses, " AND "), vecParam, limitParam,
+		`SELECT %s, (1 - (embedding <=> %s::vector)) AS _sim FROM questions WHERE %s ORDER BY _sim DESC, id COLLATE "C" ASC LIMIT %s`,
+		selectColsForQuestions(f.Summary), vecParam, strings.Join(clauses, " AND "), limitParam,
 	)
 	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {

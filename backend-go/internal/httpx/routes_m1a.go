@@ -1,10 +1,13 @@
 package httpx
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/prompts"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers"
@@ -47,6 +50,15 @@ func MountM1ARoutesWithNetOpts(netOpts netguard.Options) RouteRegistrar {
 			Storage: s.Storage(),
 			NowFunc: s.Now,
 			NetOpts: mergedOpts,
+			ProbeEmbedding: func(ctx context.Context, api, base, model, key string, admin bool) error {
+				cfg := agent.ModelConfig{API: api, BaseURL: base, EmbeddingModel: model, APIKey: key, Admin: admin}
+				_, _, err := agent.EmbedText(ctx, agent.NewModelGateway(mergedOpts), nil, &cfg, "provider", "检索连通性校验")
+				if err != nil {
+					reason, _ := agent.EmbeddingFailure(err)
+					return errors.New(reason)
+				}
+				return nil
+			},
 			RecordAuxUse: func(ownerID string, call providers.AuxCall) {
 				s.AuxUsage().Record(ownerID, call.CallID, call.InputTokens, call.OutputTokens, call.CostUsd)
 			},

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
@@ -138,18 +139,18 @@ func TestHybridSearchExternalOpenAIGeminiPyToolsFallbackAndTenantIsolation(t *te
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": []map[string]any{{"embedding": vecMath[:64]}},
+				"model": "text-embedding-3-small", "data": []map[string]any{{"embedding": vecMath}},
 			})
 		case strings.Contains(r.URL.Path, ":embedContent"):
 			geminiCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"embedding": map[string]any{"values": vecMath[:64]},
+				"embedding": map[string]any{"values": vecMath},
 			})
 		case r.URL.Path == "/embed/local":
 			pyCalls.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"embedding": vecMath,
-				"engine":    pool.LocalEmbeddingSpace,
+				"engine":    pool.LocalEmbeddingSpace, "kind": "lexical_hash", "dimensions": 1536,
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -219,10 +220,10 @@ func TestHybridSearchExternalOpenAIGeminiPyToolsFallbackAndTenantIsolation(t *te
 		`UPDATE users SET prefs = jsonb_build_object('embeddingMode','auto','embeddingProviderId',$1::text) WHERE id = $2`,
 		provID, env.teacher1.ID,
 	)
-	aligned64, _ := pool.AlignEmbeddingTo1536(vecMath[:64])
+
 	_, _ = env.pg.Pool.Exec(ctx,
 		`UPDATE questions SET embedding = $1::vector, embedding_space = $2 WHERE id = $3`,
-		pool.FormatVectorLiteral(aligned64), "ext:"+provID+":text-embedding-3-small", qT1.ID,
+		pool.FormatVectorLiteral(vecMath), agent.ExternalSpace(agent.ModelConfig{ProviderID: provID, API: "openai-completions", BaseURL: upstream.URL + "/v1", EmbeddingModel: "text-embedding-3-small"}), qT1.ID,
 	)
 
 	recExt := env.do(env.teacher1.Cookie, http.MethodPost, "/api/search", map[string]any{
@@ -258,8 +259,17 @@ func TestHybridSearchExternalOpenAIGeminiPyToolsFallbackAndTenantIsolation(t *te
 	recGem := env.do(env.teacher1.Cookie, http.MethodPost, "/api/search", map[string]any{
 		"q": "勾股定理", "mode": "hybrid",
 	})
-	if recGem.Code != http.StatusOK || geminiCalls.Load() == 0 {
-		t.Fatalf("Gemini embedContent search failed: code=%d calls=%d", recGem.Code, geminiCalls.Load())
+	if recGem.Code != http.StatusOK || geminiCalls.Load() != 0 {
+		t.Fatalf("empty Gemini space must fall back to keyword: code=%d calls=%d", recGem.Code, geminiCalls.Load())
+	}
+
+	geminiSpace := agent.ExternalSpace(agent.ModelConfig{ProviderID: provID, API: "google-generative-ai", BaseURL: upstream.URL + "/v1beta", EmbeddingModel: "text-embedding-004"})
+	if _, err := env.pg.Pool.Exec(ctx, "UPDATE questions SET embedding_space=$1 WHERE id=$2", geminiSpace, qT1.ID); err != nil {
+		t.Fatal(err)
+	}
+	recGem = env.do(env.teacher1.Cookie, http.MethodPost, "/api/search", map[string]any{"q": "勾股定理", "mode": "hybrid"})
+	if recGem.Code != 200 || geminiCalls.Load() == 0 {
+		t.Fatalf("populated Gemini: %d calls=%d", recGem.Code, geminiCalls.Load())
 	}
 
 	// 5. Upstream failure (HTTP 500 on both external & pytools) gracefully degrades to pure pg_trgm (never 500!).

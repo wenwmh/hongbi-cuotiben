@@ -24,7 +24,7 @@ type regradeCommitInput struct {
 func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeCommitInput) error {
 	deps := w.Deps
 	q := sqlcgen.New(deps.Pool)
-	autoLocal := shouldAutoLocalEmbed(ctx, q, in.batchID)
+	autoLocal := shouldAutoLocalEmbed(ctx, deps, in.batchID)
 
 	type commitResult struct {
 		committed       bool

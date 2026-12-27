@@ -187,10 +187,6 @@ func rowFromLockMistake(m sqlcgen.LockMistakeByIDRow) mistakeDBRow {
 	return rowFromGetMistake(sqlcgen.GetMistakeByIDRow(m))
 }
 
-func rowFromUpdateVector(m sqlcgen.UpdateMistakeVectorRow) mistakeDBRow {
-	return rowFromGetMistake(sqlcgen.GetMistakeByIDRow(m))
-}
-
 func rowFromUpdateCorrections(m sqlcgen.UpdateMistakeCorrectionsRow) mistakeDBRow {
 	return rowFromGetMistake(sqlcgen.GetMistakeByIDRow(m))
 }

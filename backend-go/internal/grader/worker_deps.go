@@ -63,21 +63,17 @@ type WorkerDeps struct {
 }
 
 type userPrefs struct {
-	ProviderID          *string `json:"providerId"`
-	PaperProviderID     *string `json:"paperProviderId"`
-	HelperProviderID    *string `json:"helperProviderId"`
-	EmbeddingProviderID *string `json:"embeddingProviderId"`
-	RecheckProviderID   *string `json:"recheckProviderId"`
-	EmbeddingMode       string  `json:"embeddingMode"`
+	ProviderID       *string `json:"providerId"`
+	PaperProviderID  *string `json:"paperProviderId"`
+	HelperProviderID *string `json:"helperProviderId"`
+
+	RecheckProviderID *string `json:"recheckProviderId"`
 }
 
 func parseUserPrefs(raw []byte) userPrefs {
 	var p userPrefs
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &p)
-	}
-	if strings.TrimSpace(p.EmbeddingMode) == "" {
-		p.EmbeddingMode = "auto"
 	}
 	return p
 }
@@ -93,6 +89,10 @@ func ResolveModelConfig(
 	purpose string,
 	fallbackShared bool,
 ) (*agent.ModelConfig, error) {
+	// Embedding callers must use agent.ResolveModelPolicy, never a chat fallback.
+	if purpose == "embedding" {
+		return nil, agent.ErrEmbeddingConfig
+	}
 	if box == nil {
 		return nil, errors.New("secret box not configured")
 	}
@@ -133,12 +133,6 @@ func ResolveModelConfig(
 		}
 		add(prefs.HelperProviderID)
 		add(prefs.ProviderID)
-	case "embedding":
-		if exp != "" {
-			cands = append(cands, exp)
-		}
-		add(prefs.EmbeddingProviderID)
-		add(prefs.ProviderID)
 	default:
 		if exp != "" {
 			cands = append(cands, exp)
@@ -146,7 +140,6 @@ func ResolveModelConfig(
 		add(prefs.ProviderID)
 	}
 	seen := make(map[string]bool, len(cands))
-	sawConfiguredWithoutEmbed := false
 	for _, pid := range cands {
 		if seen[pid] {
 			continue
@@ -165,17 +158,13 @@ func ResolveModelConfig(
 			continue
 		}
 		emb := strings.TrimSpace(derefStr(p.EmbeddingModel))
-		if purpose == "embedding" && emb == "" {
-			sawConfiguredWithoutEmbed = true
-			continue
-		}
 		return &agent.ModelConfig{
 			ProviderID: p.ID, Model: p.Model, API: p.Api, BaseURL: p.BaseUrl, APIKey: key,
 			Admin: creator.Role == "admin", InputCost: p.InputCost, OutputCost: p.OutputCost,
 			EmbeddingModel: emb, Thinking: p.Thinking,
 		}, nil
 	}
-	if !fallbackShared || (purpose == "embedding" && sawConfiguredWithoutEmbed) {
+	if !fallbackShared {
 		return nil, ErrModelNotConfigured
 	}
 	shared, err := q.ListSharedProviders(ctx)
@@ -184,9 +173,6 @@ func ResolveModelConfig(
 	}
 	for _, r := range shared {
 		emb := strings.TrimSpace(derefStr(r.EmbeddingModel))
-		if purpose == "embedding" && emb == "" {
-			continue
-		}
 		key, err := box.Open(r.EncryptedKey, r.ID)
 		if err != nil {
 			continue

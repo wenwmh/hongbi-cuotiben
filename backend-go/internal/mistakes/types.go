@@ -12,7 +12,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakes/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
@@ -68,6 +73,7 @@ type Bridge interface {
 
 // Deps groups dependencies for the mistakes HTTP module.
 type Deps struct {
+	Box     *crypto.SecretBox
 	Pool    *pgxpool.Pool
 	Store   storage.Store
 	Bridge  Bridge
@@ -77,6 +83,8 @@ type Deps struct {
 
 // Service implements teacher-side non-AI /api/mistakes* endpoints (M2-C).
 type Service struct {
+	river  *river.Client[pgx.Tx]
+	box    *crypto.SecretBox
 	pool   *pgxpool.Pool
 	q      *sqlcgen.Queries
 	store  storage.Store
@@ -98,7 +106,11 @@ func NewService(deps Deps) (*Service, error) {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
 	}
-	return &Service{
+	rc, err := river.NewClient(riverpgxv5.New(nil), &river.Config{})
+	if err != nil {
+		return nil, err
+	}
+	return &Service{river: rc, box: deps.Box,
 		pool:   deps.Pool,
 		q:      sqlcgen.New(deps.Pool),
 		store:  deps.Store,
@@ -164,33 +176,8 @@ func (s *Service) resolveTargetOwnerID(ctx context.Context, actor Actor, classID
 }
 
 func (s *Service) autoLocalEmbedEnabled(ctx context.Context, ownerID string) bool {
-	u, err := s.q.GetUserEmbeddingPrefs(ctx, ownerID)
-	if err != nil || len(u.Prefs) == 0 {
-		return true
-	}
-	var p struct {
-		EmbeddingMode       string `json:"embeddingMode"`
-		EmbeddingProviderID string `json:"embeddingProviderId"`
-	}
-	_ = json.Unmarshal(u.Prefs, &p)
-	mode := p.EmbeddingMode
-	if mode == "" {
-		mode = "auto"
-	}
-	if mode == "off" || mode == "provider" {
-		return false
-	}
-	if mode == "local" {
-		return true
-	}
-	hasExt, err := s.q.HasExternalEmbeddingProvider(ctx, sqlcgen.HasExternalEmbeddingProviderParams{
-		OwnerID: ownerID,
-		Column2: p.EmbeddingProviderID,
-	})
-	if err != nil {
-		return true
-	}
-	return !hasExt
+	policy, err := agent.ResolveModelPolicy(ctx, s.pool, s.box, ownerID)
+	return err == nil && policy.Space == agent.LocalEmbeddingSpace
 }
 
 // CorrectionEntry matches @hongbi/schema correction.

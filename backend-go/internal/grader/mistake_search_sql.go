@@ -185,14 +185,15 @@ func (s *Service) nearestScoredMistakes(ctx context.Context, f MistakeSearchFilt
 		return fmt.Sprintf("$%d", len(args))
 	}
 	conds = append(conds, "m.embedding IS NOT NULL")
-	if f.EmbeddingSpace != "" {
-		conds = append(conds, "m.embedding_space = "+addParam(f.EmbeddingSpace))
+	if f.EmbeddingSpace == "" {
+		return nil, nil
 	}
+	conds = append(conds, "m.embedding_space = "+addParam(f.EmbeddingSpace))
 	vecP := addParam(formatVectorLiteral(vec))
 	limP := addParam(limit)
 	query := "SELECT " + mistakeLiteSelectCols + ", (1 - (m.embedding <=> " + vecP + "::vector))::float8 AS _sim " +
 		"FROM mistakes m WHERE " + strings.Join(conds, " AND ") +
-		" ORDER BY m.embedding <=> " + vecP + "::vector ASC, m.id COLLATE \"C\" ASC LIMIT " + limP
+		" ORDER BY _sim DESC, m.id COLLATE \"C\" ASC LIMIT " + limP
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -250,7 +251,7 @@ func matchTierFromScore(score int) (string, string) {
 	case score >= 65:
 		return "high", "高度相关"
 	case score >= 42:
-		return "medium", "语义相关"
+		return "medium", "内容相关"
 	default:
 		return "low", "弱相关"
 	}

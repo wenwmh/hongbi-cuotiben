@@ -48,7 +48,7 @@ type deferredMistakeSync struct {
 
 func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, in persistGradeInput) (*persistGradeOutput, error) {
 	deps := w.Deps
-	autoLocalEmbed := shouldAutoLocalEmbed(ctx, sqlcgen.New(deps.Pool), in.batchID)
+	autoLocalEmbed := shouldAutoLocalEmbed(ctx, deps, in.batchID)
 
 	var out *persistGradeOutput
 	err := runTxWithLockRetry(ctx, deps.Pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {

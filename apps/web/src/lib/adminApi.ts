@@ -20,7 +20,18 @@ export type {
 
 export type ModelCatalogSyncSummary = Omit<ModelCatalogSnapshot, 'entries'>;
 
+export interface SearchIndexHealth {
+  basicAvailable: boolean;
+  semanticTotal: number;
+  semanticReady: number;
+  pending: number;
+  failed: number;
+  failures: { reason: string; retryable: boolean; count: number }[];
+}
+
 export const adminApi = {
+  searchIndex: () => requestJson<SearchIndexHealth>('/admin/search-index'),
+  retryIndex: () => requestJson<{ queued: number }>('/admin/search-index/retry', { method: 'POST' }),
   getOverview: () => requestJson<AdminOverview>('/admin/overview'),
   listClasses: () => requestJson<AdminClassSummary[]>('/admin/classes'),
   listEngines: () => requestJson<AdminEngineSummary[]>('/admin/engines'),

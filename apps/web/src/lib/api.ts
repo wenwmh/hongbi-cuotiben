@@ -292,8 +292,8 @@ export interface ListPoolQuestionsParams {
   limit?: number;
   offset?: number;
 }
-
 export interface ListPoolQuestionsResponse {
+  degraded?: boolean;
   items: PoolQuestionView[];
   total: number;
   searchWindow?:

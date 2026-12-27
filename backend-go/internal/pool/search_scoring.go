@@ -41,7 +41,7 @@ func matchTierFromScore(score int) (tier, label string) {
 	case score >= 65:
 		return "high", "高度相关"
 	case score >= 42:
-		return "medium", "语义相关"
+		return "medium", "内容相关"
 	default:
 		return "low", "弱相关"
 	}
@@ -203,6 +203,10 @@ func buildHybridScored[T any](
 	limit int,
 ) []rankedItem[T] {
 	isLocal := space == LocalEmbeddingSpace
+	channel := "semantic"
+	if isLocal {
+		channel = "lexical_hash"
+	}
 	semThreshold := externalSemanticThreshold
 	if isLocal {
 		semThreshold = localSemanticThreshold
@@ -248,7 +252,7 @@ func buildHybridScored[T any](
 		var score int
 		switch {
 		case entry.KWScore > 0 && entry.SemSim >= semThreshold:
-			channels = []string{"keyword", "semantic"}
+			channels = []string{"keyword", channel}
 			score = clampScore(56 + entry.KWScore*24 + semNorm*20)
 			if exactTitle && score < 93 {
 				score = 93
@@ -258,7 +262,7 @@ func buildHybridScored[T any](
 		case entry.KWScore > 0:
 			channels = []string{"keyword"}
 			if entry.SemSim >= semanticHardFloor {
-				channels = append(channels, "semantic")
+				channels = append(channels, channel)
 			}
 			switch {
 			case exactTitle:
@@ -269,7 +273,7 @@ func buildHybridScored[T any](
 				score = clampScore(48 + entry.KWScore*34 + semNorm*6)
 			}
 		default:
-			channels = []string{"semantic"}
+			channels = []string{channel}
 			score = clampScore(42 + semNorm*42)
 			if score > 84 {
 				score = 84
@@ -315,9 +319,9 @@ func buildHybridScored[T any](
 				Score:        lowScore,
 				Tier:         "low",
 				Label:        "弱相关",
-				Channels:     []string{"semantic"},
+				Channels:     []string{channel},
 				MatchedTerms: []string{},
-				Reason:       "未找到高匹配项，仅保留语义最接近的 1 条供参考",
+				Reason:       "未找到高匹配项，仅保留最接近的 1 条供参考",
 			},
 		}}
 	}

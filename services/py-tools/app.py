@@ -2,7 +2,7 @@ import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
-import hashlib
+from embedding import local_features
 from io import BytesIO
 import json
 import logging
@@ -16,7 +16,6 @@ import sys
 from threading import Lock
 from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
-import unicodedata
 import xml.parsers.expat as expat
 import zipfile
 
@@ -2176,92 +2175,6 @@ def scan_document(body: ScanDocumentInput):
         raise HTTPException(422, 'cannot scan document image') from e
 
 
-EMBED_DIM = 1536
-_fastembed_model = None
-_fastembed_checked = False
-_fastembed_lock = Lock()
-
-
-def _try_fastembed(text: str) -> tuple[list[float], str] | None:
-    global _fastembed_model, _fastembed_checked
-    model_name = os.environ.get('LOCAL_EMBED_MODEL', '').strip()
-    if not model_name:
-        return None
-    with _fastembed_lock:
-        if not _fastembed_checked:
-            _fastembed_checked = True
-            try:
-                from fastembed import TextEmbedding  # type: ignore
-                _fastembed_model = TextEmbedding(model_name=model_name)
-            except Exception as exc:
-                log.warning('fastembed unavailable (%s); falling back to local feature projection', exc)
-                _fastembed_model = None
-        if _fastembed_model is None:
-            return None
-        vec = list(next(_fastembed_model.embed([text])))
-    return _align_vector(vec), f'fastembed:{model_name}'
-
-
-def _align_vector(raw: list[float]) -> list[float]:
-    arr = [float(x) for x in raw if math.isfinite(float(x))]
-    if not arr:
-        raise ValueError('empty vector')
-    if len(arr) <= EMBED_DIM:
-        out = arr + [0.0] * (EMBED_DIM - len(arr))
-    else:
-        out = [0.0] * EMBED_DIM
-        for idx, val in enumerate(arr):
-            out[idx % EMBED_DIM] += val
-    norm = math.sqrt(sum(v * v for v in out))
-    if norm <= 0:
-        raise ValueError('zero norm vector')
-    return [v / norm for v in out]
-
-
-_TOKEN_RE = re.compile(r'\\[a-z]+|[a-z0-9_]+|[\u4e00-\u9fff]+|[+\-*/=<>^_()]')
-
-
-def _normalize_search_text(text: str) -> str:
-    s = unicodedata.normalize('NFKC', text)
-    s = re.sub(r'\\(?:left|right|displaystyle|quad|qquad)(?![A-Za-z])|\\[,;!]', '', s)
-    s = re.sub(r'\\times(?![A-Za-z])', '*', s)
-    s = re.sub(r'\\div(?![A-Za-z])', '/', s)
-    s = s.replace('$', '')
-    return re.sub(r'\s+', ' ', s).strip().lower()
-
-
-def _local_hash_embed(text: str) -> list[float]:
-    """Deterministic SHA-256 signed feature projection matching packages/grading-core localTextEmbedding1536 bit-for-bit."""
-    norm_text = _normalize_search_text(text)
-    features: dict[str, float] = {}
-    for tok in _TOKEN_RE.findall(norm_text):
-        if '\u4e00' <= tok[0] <= '\u9fff':
-            n = len(tok)
-            for ch in tok:
-                features['c1:' + ch] = features.get('c1:' + ch, 0.0) + 0.6
-            for i in range(n - 1):
-                bg = 'c2:' + tok[i:i + 2]
-                features[bg] = features.get(bg, 0.0) + 1.4
-            for i in range(n - 2):
-                tg = 'c3:' + tok[i:i + 3]
-                features[tg] = features.get(tg, 0.0) + 1.8
-        elif tok.startswith('\\'):
-            features['m:' + tok] = features.get('m:' + tok, 0.0) + 1.6
-        else:
-            features['w:' + tok] = features.get('w:' + tok, 0.0) + 1.2
-    if not features:
-        features['fallback:' + (norm_text[:64] or '_')] = 1.0
-    vec = [0.0] * EMBED_DIM
-    for feat, count in features.items():
-        weight = 1.0 + math.log(count)
-        digest = hashlib.sha256(feat.encode('utf-8')).digest()
-        v1 = int.from_bytes(digest[0:4], 'little')
-        v2 = int.from_bytes(digest[4:8], 'little')
-        vec[v1 % EMBED_DIM] += (-1.0 if (v1 & 0x10000) else 1.0) * weight
-        vec[v2 % EMBED_DIM] += (-1.0 if (v2 & 0x10000) else 1.0) * weight * 0.5
-    return _align_vector(vec)
-
-
 class LocalEmbedInput(BaseModel):
     text: str = Field(min_length=1, max_length=40_000)
 
@@ -2269,11 +2182,9 @@ class LocalEmbedInput(BaseModel):
 @app.post('/embed/local')
 def local_embed(body: LocalEmbedInput):
     try:
-        fast = _try_fastembed(body.text)
-        if fast is not None:
-            vec, engine = fast
-            return {'embedding': vec, 'engine': engine}
-        return {'embedding': _local_hash_embed(body.text), 'engine': 'local-sha256-1536'}
+        return local_features(body.text)
+    except RuntimeError as e:
+        raise HTTPException(503, 'configured local encoder unavailable') from e
     except Exception as e:
         raise HTTPException(422, 'cannot compute local embedding') from e
 

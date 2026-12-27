@@ -15,6 +15,7 @@ const docxChunkMaxChars = 14_000
 
 // PreparedDocxQuestion is a normalized question parsed from a Word (.docx) document.
 type PreparedDocxQuestion struct {
+	figureUnknown     bool
 	No                string                     `json:"no"`
 	Kind              string                     `json:"kind"`
 	MaxScore          float64                    `json:"maxScore"`
@@ -189,6 +190,7 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 		answerLines   []string
 		analysisLines []string
 		figID         string
+		imageCount    int
 	}
 	sectionKind := "written"
 	sectionScore := 5.0
@@ -197,6 +199,7 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 	fieldMode := "stem"
 
 	captureImg := func(d *draftQ, line string) {
+		d.imageCount += len(reImgTag.FindAllString(line, -1))
 		if d.figID == "" {
 			d.figID = extractFirstValidImageID(line, allowed)
 		}
@@ -296,7 +299,10 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 			cleaned = "（Word 试卷内容）"
 		}
 		ext := ansMap["1"]
-		return []PreparedDocxQuestion{buildPreparedDocxQ("1", "written", 5, cleaned, nil, ext[0], ext[1], extractFirstValidImageID(text, allowed))}
+		q := buildPreparedDocxQ("1", "written", 5, cleaned, nil, ext[0], ext[1], extractFirstValidImageID(text, allowed))
+		count := len(reImgTag.FindAllString(text, -1))
+		q.figureUnknown = count > 1 || count == 1 && q.FigureImageID == ""
+		return []PreparedDocxQuestion{q}
 	}
 
 	usedNos := make(map[string]struct{}, len(drafts))
@@ -341,7 +347,9 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 		if len(opts) >= 2 {
 			kind = "choice"
 		}
-		out = append(out, buildPreparedDocxQ(no, kind, d.maxScore, stem, opts, ans, ana, d.figID))
+		q := buildPreparedDocxQ(no, kind, d.maxScore, stem, opts, ans, ana, d.figID)
+		q.figureUnknown = d.imageCount > 1 || d.imageCount == 1 && (d.figID == "" || !reImgTag.MatchString(strings.Join(d.stemLines, "\n")))
+		out = append(out, q)
 	}
 	return out
 }

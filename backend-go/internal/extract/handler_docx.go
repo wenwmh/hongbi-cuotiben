@@ -134,12 +134,14 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 	}
 	extracted, err := ParseDocxNative(docxBuf)
 	var ansText string
+	var answerHasImages bool
 	if err == nil && len(ansBuf) > 0 {
 		if ansOut, aerr := ParseDocxNative(ansBuf); aerr != nil {
 			releaseDocx()
 			return assets.ErrBadRequest("无法解析参考答案 Word (.docx) 文件，请确认文件完整未加密")
 		} else {
 			ansText = ansOut.Text
+			answerHasImages = ansOut.imageReferences > 0
 		}
 	}
 	releaseDocx()
@@ -278,12 +280,32 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 		figKeyByImgID[pq.FigureImageID] = figKey
 	}
 
+	// A dropped relationship or an unassigned answer image has no reliable
+	// position after splitting. Preserve separate questions for review.
+	if answerHasImages || !extracted.allImagesAssigned(parsedQs) {
+		for i := range parsedQs {
+			parsedQs[i].figureUnknown = true
+		}
+	}
 	savedPaper, savedPQs, fullLatex, err := s.persistDocxPaperTx(r.Context(), opCtx, actor.ID, paperID, title, strings.TrimSpace(req.Subject), effectivePromptTemplateID, sourceFiles, answerFiles, parsedQs, figKeyByImgID)
 	if err != nil {
 		cleanupWritten()
 		return err
 	}
 
+	unknown := 0
+	for _, q := range parsedQs {
+		if q.figureUnknown {
+			unknown++
+		}
+	}
+	if unknown > 0 {
+		msg := fmt.Sprintf("%d 道题的配图状态未知，已单独保留，请核对。", unknown)
+		if notice != nil {
+			msg = *notice + " " + msg
+		}
+		notice = &msg
+	}
 	assets.WriteJSON(w, http.StatusCreated, map[string]any{
 		"paper":     toPaperView(savedPaper, fullLatex),
 		"questions": savedPQs,

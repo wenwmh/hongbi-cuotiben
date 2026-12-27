@@ -3,10 +3,10 @@ package grading
 import (
 	"context"
 	"encoding/json"
-	"sort"
 	"strings"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -15,53 +15,27 @@ func shouldAutoLocalEmbedTx(ctx context.Context, q *sqlcgen.Queries, ownerID str
 	if err != nil || u.Disabled {
 		return false
 	}
-	var prefs struct {
-		EmbeddingMode       string `json:"embeddingMode"`
-		EmbeddingProviderID string `json:"embeddingProviderId"`
-		ProviderID          string `json:"providerId"`
-	}
-	_ = json.Unmarshal(u.Prefs, &prefs)
-	mode := prefs.EmbeddingMode
-	if mode == "" {
-		mode = "auto"
-	}
-	if mode == "off" || mode == "provider" {
+	var prefs agent.EmbeddingPrefs
+	if json.Unmarshal(u.Prefs, &prefs) != nil || !prefs.InlineHash(false) {
 		return false
 	}
-	if mode == "local" {
+	if prefs.EmbeddingMode == "local" {
 		return true
 	}
-	seen := make(map[string]bool)
-	for _, pid := range []string{prefs.EmbeddingProviderID, prefs.ProviderID} {
-		if pid == "" || seen[pid] {
-			continue
+	if prefs.ProviderID != "" {
+		p, err := q.GetProviderWithOwner(ctx, prefs.ProviderID)
+		if err == nil && !p.OwnerDisabled && (p.OwnerID == ownerID || p.Shared) && p.EmbeddingModel != nil && strings.TrimSpace(*p.EmbeddingModel) != "" {
+			return false
 		}
-		seen[pid] = true
-		p, pErr := q.GetProviderWithOwner(ctx, pid)
-		if pErr != nil || p.OwnerDisabled || (p.OwnerID != ownerID && !p.Shared) {
-			continue
-		}
-		return p.EmbeddingModel == nil || strings.TrimSpace(*p.EmbeddingModel) == ""
 	}
 	shared, err := q.ListActiveSharedProviders(ctx)
-	if err == nil && len(shared) > 0 {
-		sort.Slice(shared, func(i, j int) bool {
-			ai := shared[i].EmbeddingModel != nil && *shared[i].EmbeddingModel != ""
-			aj := shared[j].EmbeddingModel != nil && *shared[j].EmbeddingModel != ""
-			if ai != aj {
-				return ai
-			}
-			aAdm := shared[i].OwnerRole == "admin"
-			jAdm := shared[j].OwnerRole == "admin"
-			if aAdm != jAdm {
-				return aAdm
-			}
-			if !shared[i].CreatedAt.Equal(shared[j].CreatedAt) {
-				return shared[i].CreatedAt.After(shared[j].CreatedAt)
-			}
-			return shared[i].ID < shared[j].ID
-		})
-		return shared[0].EmbeddingModel == nil || strings.TrimSpace(*shared[0].EmbeddingModel) == ""
+	if err != nil {
+		return false
+	}
+	for _, p := range shared {
+		if p.EmbeddingModel != nil && strings.TrimSpace(*p.EmbeddingModel) != "" {
+			return false
+		}
 	}
 	return true
 }

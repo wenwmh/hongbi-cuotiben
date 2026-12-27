@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -178,41 +177,6 @@ func TestCrossStackNodeGoldenHashesNoHTMLEscape(t *testing.T) {
 	})
 	if gotQV != wantQV {
 		t.Fatalf("questionVersion HTML-escape parity mismatch:\ngot:  %s\nwant: %s", gotQV, wantQV)
-	}
-}
-
-func TestGeminiEmbeddingPathEscapeAlwaysApplied(t *testing.T) {
-	for _, modelName := range []string{
-		"models/../../v1/admin/action?debug=1#frag",
-		"MODELS/../../v1/admin/action?debug=1",
-		"text-embedding-004/../../evil?x=1",
-	} {
-		var gotEscapedPath, gotRawQuery string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotEscapedPath = r.URL.EscapedPath()
-			gotRawQuery = r.URL.RawQuery
-			vals := make([]float64, 32)
-			vals[0] = 1
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"embedding": map[string]any{"values": vals},
-			})
-		}))
-		cfg := &externalEmbedConfig{
-			BaseURL:        srv.URL + "/v1beta",
-			EmbeddingModel: modelName,
-			APIKey:         "test-key",
-		}
-		_, err := callGeminiEmbedding(context.Background(), srv.Client(), cfg, "hello")
-		srv.Close()
-		if err != nil {
-			t.Fatalf("callGeminiEmbedding(%q) err=%v", modelName, err)
-		}
-		if gotRawQuery != "" {
-			t.Fatalf("query injection leaked for %q: rawQuery=%q", modelName, gotRawQuery)
-		}
-		if !strings.Contains(gotEscapedPath, "/v1beta/models/") || strings.Contains(gotEscapedPath, "/admin/") {
-			t.Fatalf("path traversal not escaped for %q: escapedPath=%q", modelName, gotEscapedPath)
-		}
 	}
 }
 

@@ -2,6 +2,7 @@ package grader_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -163,10 +164,14 @@ func TestPGTeacherM3ARoutes(t *testing.T) {
 		t.Fatalf("mistakes/search-by-image = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Route #5: POST /api/mistakes/:id/index
-	rec = doAuthedJSON(t, h, "POST", "/api/mistakes/"+mistakeID+"/index", teacherTok, nil)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), pqID) {
-		t.Fatalf("mistakes/:id/index = %d %s", rec.Code, rec.Body.String())
+	// Route #5 must return the original even with no vectors and stale normalized text.
+	for _, mode := range []string{"off", "local"} {
+		seedUserPrefs(t, env, teacherID, map[string]any{"providerId": pid, "helperProviderId": pid, "embeddingMode": mode})
+		rec = doAuthedJSON(t, h, "POST", "/api/mistakes/"+mistakeID+"/index", teacherTok, nil)
+		var result struct{ Candidates []struct{ ID string } }
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || len(result.Candidates) != 1 || result.Candidates[0].ID != pqID {
+			t.Fatalf("mistakes/:id/index (%s) = %d %s", mode, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Route #6: POST /api/mistakes/:id/corrections/check

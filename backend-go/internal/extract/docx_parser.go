@@ -83,10 +83,11 @@ type DocxStats struct {
 
 // DocxExtractResult matches /api/tools/parse-docx response contract.
 type DocxExtractResult struct {
-	Text       string               `json:"text"`
-	Paragraphs int                  `json:"paragraphs"`
-	Images     []DocxExtractedImage `json:"images"`
-	Stats      DocxStats            `json:"stats"`
+	imageReferences int
+	Text            string               `json:"text"`
+	Paragraphs      int                  `json:"paragraphs"`
+	Images          []DocxExtractedImage `json:"images"`
+	Stats           DocxStats            `json:"stats"`
 }
 
 type docxRelEntry struct {
