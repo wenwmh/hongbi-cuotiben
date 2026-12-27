@@ -1,3 +1,4 @@
+import { paperEditorPath, usePaperList } from '../bank/usePaperList';
 import { RuleChoice } from '@/features/settings/RuleChoice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
@@ -20,7 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { DOCX_MIME, type Paper, type PaperQuestionView, type PoolQuestionView } from '@hongbi/schema';
+import { DOCX_MIME, type Paper, type PaperQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import {
   buildPromptSelectOptions,
@@ -51,7 +52,7 @@ import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import { ContentSoftSwap, StaggerItem, StaggerList, TRANSITION_SNAPPY } from '@/components/ui/motion';
-import { QuestionPoolView } from './QuestionPoolWorkbench';
+import { Bank } from '../bank/Bank';
 import { PaperActions, PaperDeleteDialog, usePaperDeletion } from './PaperDeletion';
 import { BatchProgress } from './LibraryBatch';
 import { refreshReferences } from './libraryCache';
@@ -74,7 +75,7 @@ import {
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { cn } from '@/components/ui/utils';
-import { parseEnumParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
+import { parseBoolParam, parseEnumParam, parseIdParam, parseSearchParam, patchSearchParams } from '@/lib/urlState';
 import { useToast } from '@/app/providers';
 
 type PapersTab = 'papers' | 'pool' | 'search';
@@ -83,6 +84,7 @@ const PAPERS_TABS: readonly PapersTab[] = ['papers', 'pool', 'search'];
 export function PapersPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const classId = parseIdParam(searchParams.get('classId'));
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion();
@@ -118,7 +120,12 @@ export function PapersPage() {
   };
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [basket, setBasket] = useState<Map<string, PoolQuestionView>>(() => new Map());
+  useEffect(() => {
+    if (tab !== 'papers' || !parseBoolParam(searchParams.get('create'))) return;
+    setCreateOpen(true);
+    patchSearchParams(setSearchParams, { create: null });
+  }, [tab, searchParams, setSearchParams]);
+
   const [createMode, setCreateMode] = useState<'visual' | 'docx'>('visual');
   const [createTitleError, setCreateTitleError] = useState<string>();
   const [createSourceError, setCreateSourceError] = useState<string>();
@@ -232,7 +239,7 @@ export function PapersPage() {
   const extractTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'extract_paper'],
     queryFn: () => api.listPromptTemplates('extract_paper'),
-    enabled: tab !== 'pool',
+    enabled: createOpen || tab !== 'pool',
   });
 
   const extractTemplates = extractTemplatesQuery.data ?? [];
@@ -313,7 +320,7 @@ export function PapersPage() {
       push(`已上传试卷「${created.title}」，正在后台提取，可留在本页查看进度或继续上传`, 'success', {
         action: {
           label: '查看进度',
-          onClick: () => navigate(`/papers/${created.id}`),
+          onClick: () => navigate(paperEditorPath(created.id, classId)),
         },
       });
     },
@@ -406,7 +413,7 @@ export function PapersPage() {
       }
       if (s.notice) parts.push(s.notice);
       push(`Word 导入完成：${parts.join('，')}`, 'success', {
-        action: { label: '编辑试卷', onClick: () => navigate(`/papers/${res.paper.id}`) },
+        action: { label: '编辑试卷', onClick: () => navigate(paperEditorPath(res.paper.id, classId)) },
       });
     } catch (err) {
       if (
@@ -617,36 +624,23 @@ export function PapersPage() {
           push(`试卷「${p.title}」提取完成，可立即进入校对`, 'success', {
             action: {
               label: '立即校对',
-              onClick: () => navigate(`/papers/${p.id}`),
+              onClick: () => navigate(paperEditorPath(p.id, classId)),
             },
           });
         } else if (p.status === 'failed') {
           push(`试卷「${p.title}」提取失败：${p.error || '请查看详情或重试'}`, 'error', {
             action: {
               label: '查看详情',
-              onClick: () => navigate(`/papers/${p.id}`),
+              onClick: () => navigate(paperEditorPath(p.id, classId)),
             },
           });
         }
       }
     }
     prevPaperStatusesRef.current = new Map(list.map((p) => [p.id, p.status]));
-  }, [papersQuery.data, push, navigate, queryClient]);
+  }, [papersQuery.data, push, navigate, queryClient, classId]);
 
-  const papers = useMemo(
-    () => [...(papersQuery.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    [papersQuery.data],
-  );
-  const draftPapersCount = useMemo(
-    () => papers.filter((p) => p.sourceKind === 'draft').length,
-    [papers],
-  );
-  const visiblePapers = useMemo(() => {
-    if (draftPapersCount === 0 || sourceFilter === 'all') return papers;
-    return papers.filter((p) =>
-      sourceFilter === 'draft' ? p.sourceKind === 'draft' : p.sourceKind !== 'draft',
-    );
-  }, [papers, draftPapersCount, sourceFilter]);
+  const { papers, draftPapersCount, visiblePapers } = usePaperList(papersQuery.data, sourceFilter);
   const deletion = usePaperDeletion(visiblePapers, `${tab}-${sourceFilter}`, (id) => {
     setDeletedPaperIds((prev) => new Set(prev).add(id));
   });
@@ -822,18 +816,21 @@ export function PapersPage() {
             onCancel={cancelWordImport}
             onRetry={retryWordImport}
             onReopenConfig={reopenWordImportConfig}
-            onOpenPaper={(paperId) => navigate(`/papers/${paperId}`)}
+            onOpenPaper={(paperId) => navigate(paperEditorPath(paperId, classId))}
             onDismiss={() => setWordImportJob(null)}
           />
         </div>
-        <ContentSoftSwap swapKey={tab} className="mx-auto w-full max-w-[1120px] px-4 pb-4 sm:px-6 sm:pb-5">
+        <ContentSoftSwap swapKey={tab} className={cn("mx-auto w-full px-4 pb-4 sm:px-6 sm:pb-5", tab === 'pool' ? 'max-w-[1360px]' : 'max-w-[1120px]')}>
         {tab === 'pool' ? (
-          <QuestionPoolView
-            papers={papers}
-            initialQuery={searchInput}
-            selectedMap={basket}
-            setSelectedMap={setBasket}
-          />
+          meQuery.isLoading ? <p>正在读取题库…</p> : (
+            <Bank
+              key={meQuery.data?.id}
+              userId={meQuery.data?.id}
+              upload={() => setCreateOpen(true)}
+              papers={papers}
+              initialQuery={searchInput}
+            />
+          )
         ) : tab === 'papers' ? (
           papersQuery.isLoading ? (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
@@ -885,7 +882,7 @@ export function PapersPage() {
                   <StaggerItem key={p.id} index={index} className="flex">
                     <Card
                       className={cn(
-                        'group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] hover:shadow-2xs focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]',
+                        'group relative flex w-full flex-col justify-between p-5 hover:border-[var(--border-strong)] focus-within:border-[var(--brand)] focus-within:ring-2 focus-within:ring-[var(--brand)]',
                         isRunning && 'border-[var(--verdict-info-border)]',
                         !isRunning && isDraft && 'border-[var(--verdict-review-border)]',
                       )}
@@ -898,7 +895,7 @@ export function PapersPage() {
                             onCheckedChange={(value) => deletion.select(p.id, value === true)} />
                           <h2 className="min-w-0 flex-1 break-all font-serif text-base font-semibold text-[var(--ink-primary)]">
                             {deleting ? <span>{p.title} · {job?.state}</span> : <Link
-                              to={`/papers/${p.id}`}
+                              to={paperEditorPath(p.id, classId)}
                               className="rounded-[3px] after:absolute after:inset-0 hover:text-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]"
                             >
                               {p.title}
@@ -1155,7 +1152,7 @@ export function PapersPage() {
                           className="pointer-events-auto relative z-10 max-sm:min-h-[40px]"
                           onClick={(e) => {
                             e.stopPropagation();
-                            navigate(`/papers/${q.paperId}?q=${q.id}`);
+                            navigate(paperEditorPath(q.paperId, classId, q.id));
                           }}
                         >
                           打开原卷
@@ -1244,6 +1241,7 @@ export function PapersPage() {
                 type="submit"
                 form="create-paper-form"
                 variant="primary"
+                className="shadow-none"
                 loading={isCreatePending || (waitingForOrder && !orderFailed)}
                 disabled={waitingForOrder}
               >

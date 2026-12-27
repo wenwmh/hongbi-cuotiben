@@ -1,3 +1,6 @@
+import { isMistakeSnapshotStale, useCorrectionSources } from '../mistakes/useCorrectionSources';
+import { useAttemptView, type AttemptFocus } from '../mistakes/AttemptView';
+import '../mistakes/student.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,13 +21,13 @@ import {
   Search,
   Send,
   SkipForward,
-  Sparkles,
+  PenLine,
   Star,
   X,
 } from 'lucide-react';
 import type { StudentMistakeView } from '@hongbi/schema';
 import { api } from '@/lib/api';
-import { studentApi, type EnrichedStudentMistakeView } from '@/lib/studentApi';
+import { studentApi, mistakeSources, type MistakeSourceFilter, type EnrichedStudentMistakeView } from '@/lib/studentApi';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import {
   prepareSingleQuestionPhoto,
@@ -36,7 +39,9 @@ import {
   getReviewReminder,
   matchTierBadgeClass,
   MISTAKE_IMAGE_MAX_BYTES,
+  listStudentMistakes,
   mistakesApi,
+  normalizeStudentMistake,
   resolveCorrectionImageMime,
   resolveCorrectionImageMimeAsync,
   reviewVerdictMeta,
@@ -58,7 +63,6 @@ import {
 } from './studentDraftCache';
 import {
   AI_PASS_DISCLAIMER,
-  buildAssignmentCorrectionQueue,
   buildTodayReviewQueue,
   deriveMistakeLearningState,
   getMistakeLearningStateMeta,
@@ -72,34 +76,6 @@ import {
 import { StudentHintBottomSheet } from './StudentHintBottomSheet';
 
 type MistakeFilter = 'all' | 'pending_review' | 'uncorrected' | 'mastered' | 'favorite';
-
-function parseMistakeTs(updatedAt?: string): number {
-  if (!updatedAt) return 0;
-  const ms = Date.parse(updatedAt);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function isMistakeSnapshotStale(
-  incoming: StudentMistakeView,
-  current: StudentMistakeView,
-): boolean {
-  const inTs = parseMistakeTs(incoming.updatedAt);
-  const curTs = parseMistakeTs(current.updatedAt);
-  if (inTs && curTs && inTs !== curTs) {
-    return inTs < curTs;
-  }
-  if (incoming.corrections.length < current.corrections.length) {
-    return true;
-  }
-  if (incoming.corrections.length === current.corrections.length) {
-    const inReviewed = incoming.corrections.filter((c) => Boolean(c.aiReview)).length;
-    const curReviewed = current.corrections.filter((c) => Boolean(c.aiReview)).length;
-    if (inReviewed < curReviewed) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function renderHighlighted(text: string, terms?: readonly string[]) {
   const segments = splitHighlightSegments(text, terms);
@@ -136,6 +112,14 @@ function formatSourceSummary(source: StudentMistakeView['source']): string {
 }
 
 export function StudentMistakesPage() {
+  const [params] = useSearchParams();
+  const raw = params.get('source');
+  const source = mistakeSources.find((value) => value === raw);
+  return <StudentMistakesBook key={source} source={source} />;
+}
+
+function StudentMistakesBook({ source }: { source?: MistakeSourceFilter }) {
+  const sourceFiltered = source !== undefined && source !== 'all';
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion() ?? false;
@@ -145,6 +129,7 @@ export function StudentMistakesPage() {
   const [filter, setFilter] = useState<MistakeFilter>('all');
   const [searchInput, setSearchInput] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [focusedResult, setFocusedResult] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [pinnedDetail, setPinnedDetail] = useState<StudentMistakeView | null>(null);
   const [imageSearchState, setImageSearchState] = useState<{
@@ -201,10 +186,7 @@ export function StudentMistakesPage() {
     };
   }, []);
 
-  const assignmentQueueParam = useMemo(
-    () => parseAssignmentQueueParams(searchParams),
-    [searchParams],
-  );
+  const assignmentQueueParam = useMemo(() => parseAssignmentQueueParams(searchParams), [searchParams]);
   const inAssignmentQueue = assignmentQueueParam.queueIds.length > 0;
   const assignmentQueueSignature = `${assignmentQueueParam.assignmentId ?? ''}:${assignmentQueueParam.queueIds.join(',')}`;
 
@@ -212,6 +194,17 @@ export function StudentMistakesPage() {
   const deepLinkQuestionResultId = searchParams.get('questionResultId');
 
   useEffect(() => {
+    if (!deepLinkQuestionResultId && !deepLinkMistakeId) return;
+    cancelInFlightImageSearch();
+    setTodayFocusSession(null);
+    setImageSearchState(null);
+    setFilter('all');
+    setSearchInput('');
+    setPinnedDetail(null);
+  }, [deepLinkQuestionResultId, deepLinkMistakeId]);
+
+  useEffect(() => {
+    setFocusedResult(null);
     setAssignmentQueueIndex(0);
     setAssignmentSkippedIds([]);
     if (assignmentQueueParam.queueIds.length > 0) {
@@ -245,6 +238,7 @@ export function StudentMistakesPage() {
   };
 
   const resetFocus = () => {
+    setFocusedResult(null);
     setSelectedId(null);
     setPinnedDetail(null);
     setMobileDetailOpen(false);
@@ -255,19 +249,19 @@ export function StudentMistakesPage() {
   };
 
   const queryParams = useMemo(() => {
-    if (inAssignmentQueue) {
-      return {};
-    }
+    if (inAssignmentQueue) return { source };
     return {
+      source,
       ...(filter === 'favorite' ? { favorite: true } : {}),
       ...(filter === 'uncorrected' ? { corrected: false } : {}),
       ...(searchInput.trim() ? { q: searchInput.trim() } : {}),
     };
-  }, [filter, searchInput, inAssignmentQueue]);
+  }, [filter, searchInput, inAssignmentQueue, source]);
 
   const mistakesQuery = useQuery({
     queryKey: ['student', 'mistakes', queryParams],
-    queryFn: () => studentApi.listMyMistakes(queryParams),
+    queryFn: () => listStudentMistakes(queryParams),
+    meta: { sourceFiltered },
   });
 
   const runImageSearch = async (file: File) => {
@@ -305,8 +299,9 @@ export function StudentMistakesPage() {
         return;
       }
       setTodayFocusSession(null);
-      setImageSearchState(res);
+      setImageSearchState({ ...res, items: res.items.map(normalizeStudentMistake) });
       resetFocus();
+      if (sourceFiltered) return;
       push(
         res.items.length > 0
           ? `已识别题目，找到 ${res.items.length} 道同类错题`
@@ -332,14 +327,20 @@ export function StudentMistakesPage() {
     }
   };
 
-  const rawMistakes =
-    !inAssignmentQueue && imageSearchState ? imageSearchState.items : (mistakesQuery.data ?? []);
+  const rawMistakes = useMemo(() => {
+    const rows = mistakesQuery.data ?? [];
+    if (inAssignmentQueue || !imageSearchState) return rows;
+    if (!sourceFiltered) return imageSearchState.items;
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return imageSearchState.items.flatMap(({ id, matchMeta }) => {
+      const row = byId.get(id);
+      return row ? [{ ...row, matchMeta }] : [];
+    });
+  }, [inAssignmentQueue, imageSearchState, sourceFiltered, mistakesQuery.data]);
 
   const mistakes = useMemo(() => {
     if (imageSearchState || inAssignmentQueue) return rawMistakes;
-    if (filter === 'pending_review') {
-      return rawMistakes.filter((m) => isPendingReviewMistake(m));
-    }
+    if (filter === 'pending_review') return rawMistakes.filter((m) => isPendingReviewMistake(m));
     if (filter === 'mastered') {
       return rawMistakes.filter((m) => deriveMistakeLearningState(m) === 'self_mastered');
     }
@@ -349,14 +350,17 @@ export function StudentMistakesPage() {
   const stateSummary = useMemo(() => summarizeMistakeStates(rawMistakes), [rawMistakes]);
   const todayReviewQueue = useMemo(() => buildTodayReviewQueue(rawMistakes), [rawMistakes]);
 
-  // 本次作业队列（按 URL queue 顺序排列）
-  const assignmentQueueMistakes = useMemo(
-    () =>
-      inAssignmentQueue
-        ? buildAssignmentCorrectionQueue(rawMistakes, assignmentQueueParam.queueIds)
-        : [],
-    [inAssignmentQueue, rawMistakes, assignmentQueueParam.queueIds],
+  const sources = useCorrectionSources(
+    currentUserId,
+    mistakesQuery.data,
+    inAssignmentQueue ? assignmentQueueParam.queueIds : deepLinkQuestionResultId ? [deepLinkQuestionResultId] : [],
+    inAssignmentQueue,
+    source,
   );
+  const assignmentQueueMistakes = inAssignmentQueue && !sources.loading ? sources.queue : [];
+  const deepMatch = deepLinkMistakeId
+    ? mistakes.find(m => m.id === deepLinkMistakeId)
+    : sources.queue[0];
 
   // 今日复习专注队列实时映射（保留用户锁定顺序，同时同步最新状态）
   const todaySessionMistakes = useMemo(() => {
@@ -385,40 +389,20 @@ export function StudentMistakesPage() {
   const activeMistake = useMemo(() => {
     if (inAssignmentQueue) {
       if (assignmentQueueMistakes.length === 0) return null;
-      const safeIdx = Math.min(
-        Math.max(0, assignmentQueueIndex),
-        assignmentQueueMistakes.length - 1,
-      );
+      const safeIdx = Math.min(Math.max(0, assignmentQueueIndex), assignmentQueueMistakes.length - 1);
       return resolveFreshSnapshot(assignmentQueueMistakes[safeIdx]);
     }
 
     if (todayFocusSession) {
-      if (todayFocusSession.index >= todaySessionMistakes.length) {
-        return null;
-      }
       return resolveFreshSnapshot(todaySessionMistakes[todayFocusSession.index] ?? null);
     }
 
-    const deepMatchedId =
-      (deepLinkMistakeId && mistakes.some((m) => m.id === deepLinkMistakeId)
-        ? deepLinkMistakeId
-        : null) ??
-      (deepLinkQuestionResultId
-        ? mistakes.find((m) => m.source?.questionResultId === deepLinkQuestionResultId)?.id ?? null
-        : null);
+    if (deepLinkQuestionResultId || deepLinkMistakeId) return deepMatch ?? null;
+    const targetId = selectedId ?? mistakes[0]?.id ?? null;
 
-    const targetId = selectedId ?? deepMatchedId ?? mistakes[0]?.id ?? null;
-
-    if (!targetId) {
-      return pinnedDetail ?? null;
-    }
+    if (!targetId) return pinnedDetail;
     const listMatch = mistakes.find((m) => m.id === targetId) ?? null;
-    if (pinnedDetail && pinnedDetail.id === targetId) {
-      if (listMatch && isMistakeSnapshotStale(pinnedDetail, listMatch)) {
-        return listMatch;
-      }
-      return pinnedDetail;
-    }
+    if (pinnedDetail?.id === targetId) return resolveFreshSnapshot(listMatch ?? pinnedDetail);
     return listMatch ?? mistakes[0] ?? null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -432,6 +416,7 @@ export function StudentMistakesPage() {
     pinnedDetail,
     deepLinkMistakeId,
     deepLinkQuestionResultId,
+    deepMatch,
   ]);
 
   const activeIndex = useMemo(() => {
@@ -455,47 +440,39 @@ export function StudentMistakesPage() {
   activeMistakeIdRef.current = activeMistake?.id ?? null;
 
   const syncMistakeCaches = (updated: StudentMistakeView) => {
-    setImageSearchState((prev) =>
-      prev
-        ? {
-            ...prev,
-            items: prev.items.map((m) =>
-              m.id === updated.id && !isMistakeSnapshotStale(updated, m)
-                ? { ...updated, matchMeta: m.matchMeta }
-                : m,
-            ),
-          }
-        : prev,
-    );
+    // Writes return the latest answer across all sources. Refetch scoped views with their own filters.
+    const merge = (m: StudentMistakeView) =>
+      m.id === updated.id && !isMistakeSnapshotStale(updated, m)
+        ? { ...updated, matchMeta: m.matchMeta }
+        : m;
+    if (!sourceFiltered) setImageSearchState((prev) => prev && { ...prev, items: prev.items.map(merge) });
     queryClient.setQueriesData<StudentMistakeView[]>(
-      { queryKey: ['student', 'mistakes'] },
-      (prev) =>
-        Array.isArray(prev)
-          ? prev.map((m) =>
-              m.id === updated.id && !isMistakeSnapshotStale(updated, m)
-                ? { ...updated, matchMeta: m.matchMeta }
-                : m,
-            )
-          : prev,
+      {
+        queryKey: ['student', 'mistakes'],
+        predicate: (query) => !query.meta?.sourceFiltered,
+      },
+      (prev) => Array.isArray(prev) ? prev.map(merge) : prev,
     );
     void queryClient.invalidateQueries({ queryKey: ['student', 'mistakes'] });
+    void queryClient.invalidateQueries({ queryKey: ['student', 'mistake-attempt'] });
   };
 
   const handleMistakeUpdated = (
-    updated: StudentMistakeView,
+    response: StudentMistakeView,
     meta?: { isAsyncAiReview?: boolean; verdictLabel?: string },
   ) => {
+    const updated = normalizeStudentMistake(response);
     syncMistakeCaches(updated);
     const stillOnSameMistake = activeMistakeIdRef.current === updated.id;
     const currentSnapshot =
       (pinnedDetail?.id === updated.id ? pinnedDetail : null) ??
       rawMistakes.find((m) => m.id === updated.id) ??
       null;
-    const incomingStale = currentSnapshot ? isMistakeSnapshotStale(updated, currentSnapshot) : false;
+    const canPin = !sourceFiltered && (!currentSnapshot || !isMistakeSnapshotStale(updated, currentSnapshot));
 
     if (stillOnSameMistake) {
       setSelectedId(updated.id);
-      if (!incomingStale) {
+      if (canPin) {
         setPinnedDetail(updated);
       }
       if (meta?.isAsyncAiReview && meta.verdictLabel) {
@@ -504,7 +481,7 @@ export function StudentMistakesPage() {
       return;
     }
     // 学生已切到其他题目：绝不抢占焦点或篡改 selectedId，仅更新缓存并展示轻量非抢焦提示
-    if (!incomingStale) {
+    if (canPin) {
       setPinnedDetail((cur) =>
         cur?.id === updated.id && !isMistakeSnapshotStale(updated, cur) ? updated : cur,
       );
@@ -556,26 +533,18 @@ export function StudentMistakesPage() {
     if (!deepLinkMistakeId && !deepLinkQuestionResultId) return;
     if (!imageSearchState && !mistakesQuery.isSuccess) return;
 
-    const matched = mistakes.find(
-      (m) =>
-        (deepLinkMistakeId && m.id === deepLinkMistakeId) ||
-        (deepLinkQuestionResultId && m.source?.questionResultId === deepLinkQuestionResultId),
-    );
-    if (matched) {
-      setSelectedId(matched.id);
-      setMobileDetailOpen(true);
-    } else if (mistakes.length > 0) {
-      setSelectedId(mistakes[0].id);
-    }
+    if (!deepMatch) return;
+    if (!mistakes.some(m => m.id === deepMatch.id)) setPinnedDetail(deepMatch);
+    setFocusedResult(deepLinkQuestionResultId);
+    setSelectedId(deepMatch.id);
+    setMobileDetailOpen(true);
 
-    const next = new URLSearchParams(searchParams);
-    next.delete('id');
-    next.delete('questionResultId');
-    setSearchParams(next, { replace: true });
+    clearDeepLinkParams();
   }, [
     inAssignmentQueue,
     deepLinkMistakeId,
     deepLinkQuestionResultId,
+    deepMatch,
     mistakes,
     mistakesQuery.isSuccess,
     imageSearchState,
@@ -602,10 +571,11 @@ export function StudentMistakesPage() {
       if (getSessionEpoch() !== startedEpoch) {
         throw new StaleSessionError();
       }
-      return updated;
+      return normalizeStudentMistake(updated);
     },
     onSuccess: (updated) => {
       syncMistakeCaches(updated);
+      if (sourceFiltered) return;
       if (activeMistakeIdRef.current === updated.id || selectedId === updated.id) {
         setSelectedId(updated.id);
         setPinnedDetail((cur) =>
@@ -627,6 +597,7 @@ export function StudentMistakesPage() {
   });
 
   const openMistake = (id: string) => {
+    setFocusedResult(null);
     setSelectedId(id);
     setPinnedDetail(null);
     setMobileDetailOpen(true);
@@ -686,7 +657,7 @@ export function StudentMistakesPage() {
     setPinnedDetail(null);
   };
 
-  const isLoading = mistakesQuery.isLoading || imageSearchPending;
+  const isLoading = mistakesQuery.isLoading || imageSearchPending || sources.loading;
   const inFocusMode = inAssignmentQueue || todayFocusSession !== null;
   const showTodayReviewCard =
     !inFocusMode &&
@@ -711,6 +682,12 @@ export function StudentMistakesPage() {
     return parts;
   }, [stateSummary]);
 
+  const attemptFocus = {
+    source,
+    resultId: deepLinkQuestionResultId ?? focusedResult,
+    queueIds: assignmentQueueParam.queueIds,
+    select: setFocusedResult,
+  };
   const assignmentCompletedCount = useMemo(
     () => assignmentQueueMistakes.filter(isAssignmentCorrectionComplete).length,
     [assignmentQueueMistakes],
@@ -726,7 +703,14 @@ export function StudentMistakesPage() {
     todayFocusSession && activeMistake ? todayFocusSession.reasons[activeMistake.id] : undefined;
 
   return (
-    <div className="mx-auto w-full max-w-5xl space-y-4">
+    <div className="hb-student-book mx-auto w-full max-w-5xl space-y-4">
+      {!isLoading && !mistakesQuery.isError && !inAssignmentQueue && (deepLinkMistakeId || deepLinkQuestionResultId) && !deepMatch && (
+        <div role="alert" className="rounded-lg border border-[#E2E8F0] bg-white p-4 text-sm">
+          {sources.error ? '历史来源读取失败' : '未找到这道错题，请核对成绩单或返回列表。'}
+          {sources.error && <Button onClick={() => void sources.retry()}>重试</Button>}
+          <Button onClick={resetFocus}>返回错题列表</Button>
+        </div>
+      )}
       {/* 练习册题头（手机进入单页订正或专注队列时退场让位于单页纸眉/队列栏） */}
       <header
         className={cn(
@@ -867,6 +851,12 @@ export function StudentMistakesPage() {
               </button>
             </div>
 
+            {!isLoading && sources.missing.length > 0 && (
+              <p role="alert" className="text-sm text-[#A83A2A]">
+                {sources.missing.length} 个结果未能匹配错题。
+                {sources.error && <Button onClick={() => void sources.retry()}>重试</Button>}
+              </p>
+            )}
             {assignmentQueueMistakes.length > 0 && (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1008,6 +998,7 @@ export function StudentMistakesPage() {
                 key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
                 userId={currentUserId}
                 mistake={activeMistake}
+                focus={attemptFocus}
                 pageIndex={assignmentQueueIndex}
                 totalCount={assignmentQueueMistakes.length}
                 hideMobileBackBar
@@ -1342,7 +1333,7 @@ export function StudentMistakesPage() {
                   <span className="font-medium text-[var(--brand-ink)]">拍照识别：</span>
                   <span>「{imageSearchState.extractedSummary}」</span>
                   <span className="font-mono-data ml-1 text-[11px] text-[var(--ink-secondary)]">
-                    · 命中 {imageSearchState.items.length} 道同类错题
+                    · 命中 {rawMistakes.length} 道同类错题
                   </span>
                 </div>
                 <button
@@ -1613,6 +1604,7 @@ export function StudentMistakesPage() {
                   key={`${currentUserId ?? 'anon'}:${activeMistake.id}`}
                   userId={currentUserId}
                   mistake={activeMistake}
+                  focus={attemptFocus}
                   pageIndex={activeIndex}
                   totalCount={mistakes.length}
                   recheckingIndex={recheckingMap[activeMistake.id] ?? null}
@@ -1675,7 +1667,8 @@ export function StudentMistakesPage() {
 
 function MistakeWorkbookSheet({
   userId,
-  mistake,
+  mistake: current,
+  focus,
   pageIndex,
   totalCount,
   hideMobileBackBar = false,
@@ -1691,6 +1684,7 @@ function MistakeWorkbookSheet({
 }: {
   userId: string | null;
   mistake: StudentMistakeView;
+  focus?: AttemptFocus;
   pageIndex: number;
   totalCount: number;
   hideMobileBackBar?: boolean;
@@ -1708,6 +1702,7 @@ function MistakeWorkbookSheet({
   ) => void;
 }) {
   const { push } = useToast();
+  const { mistake, controls, status, showWarning } = useAttemptView(userId, current, focus);
   const submitLock = useSubmitLock();
   const questionRef = useRef<HTMLElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -1932,10 +1927,7 @@ function MistakeWorkbookSheet({
   const allowShowAnswers = mistake.source ? mistake.source.showAnswers : true;
   const hasVisibleAnalysis = allowShowAnswers && Boolean(mistake.analysisLatex.trim());
   const reviewReminder = getReviewReminder(mistake);
-  const reversedCorrections = useMemo(
-    () => [...mistake.corrections].reverse(),
-    [mistake.corrections],
-  );
+  const reversedCorrections = useMemo(() => [...mistake.corrections].reverse(), [mistake.corrections]);
   const isSubmitting =
     submitLock.locked ||
     correctionMutation.isPending ||
@@ -1950,6 +1942,7 @@ function MistakeWorkbookSheet({
     items.push(`收录于 ${formatDateTime(mistake.createdAt)}`);
     return items;
   }, [mistake.source, mistake.createdAt]);
+  if (status) return status;
 
   return (
     <div className="space-y-2.5">
@@ -2000,6 +1993,7 @@ function MistakeWorkbookSheet({
               )}
             </h2>
 
+            {controls}
             {/* 精细五态徽标 + 状态说明 + AI 复查非教师确认显式免责标示 */}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <span
@@ -2098,6 +2092,9 @@ function MistakeWorkbookSheet({
           <div className="mb-2.5 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             原题
           </div>
+          {showWarning && (
+            <p className="mb-2 text-sm text-[#A83A2A]">原作业历史题面不可还原，当前展示为最新题版。</p>
+          )}
           <CompositeQuestionView
             questionId={mistake.questionId}
             stemLatex={mistake.stemLatex}
@@ -2122,7 +2119,7 @@ function MistakeWorkbookSheet({
         {/* ==================== 3. 我的作答与症结点破（含原卷作答笔迹/辅助线切片） ==================== */}
         <section className="border-b border-[var(--border-default)] py-5">
           <div className="mb-2.5 flex items-center gap-2 text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
-            <span>我的作答与批改点破</span>
+            <span>我的作答与批改点评</span>
             <span className="rounded-[3px] border border-[var(--verdict-wrong-border)] px-1.5 py-0 text-[10px] tracking-normal text-[var(--verdict-wrong)]">
               原卷错解
             </span>
@@ -2229,7 +2226,7 @@ function MistakeWorkbookSheet({
                           disabled={recheckingIndex !== null}
                           onClick={() => triggerRecheckExisting(corr.index)}
                         >
-                          <Sparkles className="h-3 w-3 text-[var(--brand)]" />
+                          <PenLine className="h-3 w-3 text-[var(--brand)]" />
                           AI 复批
                         </Button>
                       )}
@@ -2501,7 +2498,7 @@ function MistakeWorkbookSheet({
                 onClick={handleSubmitAndAiCheck}
                 className="min-h-[44px] w-full rounded-[4px] bg-[#16324F] text-xs font-semibold text-white hover:bg-[#0F253B] sm:text-sm"
               >
-                <Sparkles className="h-3.5 w-3.5" />
+                <PenLine className="h-3.5 w-3.5" />
                 AI 检查订正
               </Button>
             </div>

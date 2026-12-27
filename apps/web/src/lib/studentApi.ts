@@ -115,7 +115,11 @@ export interface StudentSubmitAssignmentResponse {
   }>;
 }
 
+export const mistakeSources = ['all', 'homework', 'exit_ticket', 'exam'] as const;
+export type MistakeSourceFilter = (typeof mistakeSources)[number];
+
 export interface ListMyMistakesParams {
+  source?: MistakeSourceFilter;
   favorite?: boolean;
   corrected?: boolean;
   mistakeId?: string;
@@ -340,6 +344,7 @@ export function submitMyAssignment(
 
 export function listMyMistakes(params: ListMyMistakesParams = {}): Promise<StudentMistakeView[]> {
   const sp = new URLSearchParams();
+  if (params.source && mistakeSources.includes(params.source)) sp.set('source', params.source);
   if (params.favorite !== undefined) sp.set('favorite', String(params.favorite));
   if (params.corrected !== undefined) sp.set('corrected', String(params.corrected));
   if (params.mistakeId?.trim()) sp.set('mistakeId', params.mistakeId.trim());
@@ -360,17 +365,11 @@ export function patchMyMistake(id: string, body: StudentMistakePatch): Promise<S
   });
 }
 
-export function addMyMistakeCorrection(
-  id: string,
-  body: StudentCorrectionInput,
-): Promise<StudentMistakeView> {
-  return studentRequestJson<StudentMistakeView>(
-    `/student/mistakes/${encodeURIComponent(id)}/corrections`,
-    {
-      method: 'POST',
-      body: JSON.stringify(body),
-    },
-  );
+export function addMyMistakeCorrection(id: string, body: StudentCorrectionInput): Promise<StudentMistakeView> {
+  return studentRequestJson<StudentMistakeView>(`/student/mistakes/${encodeURIComponent(id)}/corrections`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 export function getMyMistakeHint(

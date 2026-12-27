@@ -1,0 +1,36 @@
+.hb-studio {display:grid;grid-template-columns:288px minmax(0,1fr);align-items:start;background:#eaf0f6;border:1px solid var(--line);border-radius:12px}
+.hb-inspector {position:sticky;top:0;padding:18px;background:white;font-size:13px;max-height:calc(100dvh - 76px);overflow:auto;border-radius:11px 0 0 11px}
+.hb-inspector hr {border-color:var(--line)}
+.hb-parts {display:grid;grid-template-columns:1fr 1fr;gap:10px 8px}
+.hb-preview {padding:18px clamp(10px,2.8vw,46px) 40px;min-width:0}
+.hb-preview>.hb-between,.hb-sheet {width:min(100%,210mm);margin:auto}
+.hb-sheet {background:white;border:1px solid var(--line);border-radius:2px;min-height:297mm;margin-top:12px;position:relative;padding:44px 6% 55px 9%;font:16px/1.9 "STIX Two Text","Noto Serif CJK SC",SimSun,serif}
+.hb-binding {position:absolute;top:36px;bottom:36px;left:2%;writing-mode:vertical-rl;text-align:center;letter-spacing:9px;border-right:1px dashed #7a8593;padding-right:5px;font-size:12px}
+.hb-sheet h1,.hb-sub {text-align:center;margin-bottom:8px}
+.hb-sub {font-size:14px}
+.hb-sheet table {width:100%;margin:18px 0;border-collapse:collapse;table-layout:fixed}
+.hb-sheet td {border:1px solid #6a737e;padding:5px 0;font-size:14px;text-align:center}
+.hb-sheet h2 {margin:24px 0 8px;break-after:avoid}
+.hb-notice {font-size:14px;white-space:pre-wrap}
+.hb-sheet article {position:relative;break-inside:avoid;padding:12px 5px 20px;border:1px solid transparent;border-radius:6px}
+.hb-number {float:left;margin-right:6px;font-weight:bold}
+.hb-sheet article:focus-within,.hb-sheet article:hover {border-color:#91a9c2;outline:0}
+.hb-qtools {display:flex;flex-wrap:wrap;position:absolute;right:5px;top:-24px;padding:4px;background:white;border:1px solid #b0c0d2;border-radius:6px;font:13px/1.5 sans-serif;color:var(--navy);opacity:0;pointer-events:none;z-index:2}
+.hb-qtools button {padding:4px 9px;border-radius:4px}
+.hb-qtools button:hover {background:var(--tint)}
+.hb-sheet article:focus-within .hb-qtools,.hb-sheet article:hover .hb-qtools {opacity:1;pointer-events:auto}
+.hb-answer {margin:12px 0 0;padding:12px;background:var(--porcelain);color:var(--navy);font-size:14px}
+@media(max-width:960px) {
+ .hb-studio {grid-template-columns:minmax(0,1fr)}
+ .hb-inspector {max-height:none;position:static}
+ .hb-sheet {padding:20px 12px 20px 34px}
+ .hb-qtools {position:static;opacity:1;pointer-events:auto;margin-bottom:8px}
+}
+@media print {
+  body:has(.hb-builder) *:has(.hb-sheet) {display:block!important;position:static!important;overflow:visible!important;max-height:none!important;height:auto!important;padding:0!important;margin:0!important;background:white!important;border:0!important;transform:none!important}
+  body:has(.hb-builder) *:has(.hb-sheet)>:not(:has(.hb-sheet),.hb-sheet) {display:none!important}
+  .hb-sheet {min-height:auto;margin:0 auto;border:0;padding:0 0 0 12mm}
+  .hb-sheet article {border:0!important}
+  .hb-sheet .hb-qtools {display:none!important}
+  .hb-binding {position:fixed;left:0}
+}

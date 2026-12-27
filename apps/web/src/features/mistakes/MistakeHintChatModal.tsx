@@ -11,7 +11,6 @@ import {
   Lightbulb,
   RotateCcw,
   Send,
-  Sparkles,
   Square,
   X,
 } from 'lucide-react';
@@ -243,7 +242,7 @@ export function MistakeHintChatModal({
                     {mistake.title} · 防泄题互动辅导
                   </DialogPrimitive.Title>
                   <Badge tone={hasAiTurn ? 'info' : 'review'}>
-                    <Sparkles className="mr-0.5 inline h-2.5 w-2.5" aria-hidden="true" />
+                    <Lightbulb className="mr-0.5 inline h-2.5 w-2.5" aria-hidden="true" />
                     {hasAiTurn ? 'AI 写一步·点一步' : '苏格拉底启发'}
                   </Badge>
                 </div>
@@ -416,7 +415,7 @@ export function MistakeHintChatModal({
                       </div>
                       <div className="pt-1">
                         <Button size="sm" variant="brand" type="button" onClick={onRequestHint}>
-                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          <Lightbulb className="h-3.5 w-3.5" aria-hidden="true" />
                           先给我第 1 级破题提示
                         </Button>
                       </div>
@@ -471,7 +470,7 @@ export function MistakeHintChatModal({
                         <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] text-[var(--verdict-review)]">
                           <Lightbulb className="h-4 w-4" aria-hidden="true" />
                         </div>
-                        <div className="min-w-0 flex-1 rounded-[6px] rounded-tl-xs border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 shadow-2xs space-y-2 break-words">
+                        <div className="min-w-0 flex-1 rounded-[6px] rounded-tl-xs border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 space-y-2 break-words">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-[var(--verdict-review)]">
                               {turn.fromAttempt
@@ -501,7 +500,7 @@ export function MistakeHintChatModal({
                       <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] text-[var(--verdict-review)]">
                         <Lightbulb className="h-4 w-4" aria-hidden="true" />
                       </div>
-                      <div className="inline-flex flex-wrap items-center gap-2.5 rounded-[6px] rounded-tl-xs border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--ink-muted)] shadow-2xs">
+                      <div className="inline-flex flex-wrap items-center gap-2.5 rounded-[6px] rounded-tl-xs border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--ink-muted)]">
                         <Spinner className="h-3.5 w-3.5" />
                         <span>导师正在查看你的草稿与步骤…</span>
                         <button
@@ -736,7 +735,7 @@ export function MistakeHintChatModal({
                 type="button"
                 aria-label="关闭大图预览"
                 onClick={() => setPreviewImage(null)}
-                className="bg-white/95 text-[var(--ink-primary)] shadow-md hover:bg-white"
+                className="bg-white/95 text-[var(--ink-primary)] hover:bg-white"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
                 关闭预览
