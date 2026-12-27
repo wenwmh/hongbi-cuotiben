@@ -88,8 +88,21 @@ describe('BatchDetailPage ZIP / 文件夹多页导入确认', () => {
     expect(modal.getByLabelText('答卷 刘子涵 绑定学生')).toHaveValue('');
     expect(modal.getByRole('button', { name: /确认上传并自动批改/ })).toBeDisabled();
     fireEvent.click(modal.getByText('展开页序 / 删页'));
-    expect(modal.getAllByText('1.jpg').length).toBeGreaterThanOrEqual(1);
-    expect(modal.getAllByText('2.jpg').length).toBeGreaterThanOrEqual(1);
+    expect(modal.getAllByText(/1.jpg$/).length).toBeGreaterThanOrEqual(1);
+    expect(modal.getAllByText(/2.jpg$/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('展示同名扫描件各自的祖先路径并分开绑定', async () => {
+    renderBatch();
+    await screen.findByText('周六全班作业');
+    const paths = ['作业/小明/扫描件/1.jpg', '作业/刘梓涵/扫描件/1.jpg'];
+    fireEvent.change(await screen.findByLabelText('选择全班答卷文件夹'), {
+      target: { files: paths.map((path) => image(path)) },
+    });
+    const modal = within(await screen.findByRole('dialog', { name: /确认上传并自动批改/ }));
+    for (const path of paths) expect(modal.getByText(path)).toBeVisible();
+    expect(modal.getByLabelText('答卷 小明 绑定学生')).toHaveTextContent('小明');
+    expect(modal.getByLabelText('答卷 刘梓涵 绑定学生')).toHaveTextContent('刘梓涵');
   });
 
   it('41 页整组完整保留并阻断提交，不静默截断成 40 页', async () => {

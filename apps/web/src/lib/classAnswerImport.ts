@@ -12,6 +12,13 @@ export const ZIP_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024;
 export const ZIP_MAX_SINGLE_ENTRY_BYTES = 80 * 1024 * 1024;
 export const ZIP_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
 
+// Source identity survives the desk's File[] handoff and roster re-analysis.
+const archives = new WeakMap<File, { name: string }>();
+export function importSourcePath(file: File) {
+  const archive = archives.get(file);
+  return [archive?.name, getClassAnswerImportPath(file)].filter(Boolean).join(' / ');
+}
+
 const IMPORT_PATH_KEY = '__classAnswerImportPath';
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
@@ -368,6 +375,8 @@ export async function readZipArchive(
     const file = new File([fileBytes], basename, { type: mimeType });
     files.push({ file: withImportPath(file, path), path });
   }
+  const source = { name: archive.name };
+  for (const page of files) archives.set(page.file, source);
   files.sort((left, right) => collator.compare(left.path, right.path));
   return { files, skippedFiles, archiveCount: 1, warnings, errors: [] };
 }
@@ -436,7 +445,11 @@ async function expandSourceFiles(
     if (entry.path.toLowerCase().endsWith('.zip')) {
       try {
         const archive = await readZipArchive(entry.file, options);
-        files.push(...archive.files);
+        const source = { name: `${entry.path} (#${archiveCount + 1})` };
+        for (const page of archive.files) {
+          archives.set(page.file, source);
+          files.push(page);
+        }
         skippedFiles += archive.skippedFiles;
         warnings.push(...archive.warnings);
         archiveCount += 1;
@@ -618,9 +631,9 @@ function normalizeRelativePaths(
   while (paths[0]?.[depth]) {
     const directory = paths[0][depth];
     const shared = paths.every((parts) =>
-      parts.length >= depth + 2 && parts[depth].toLowerCase() === directory.toLowerCase(),
+      parts.length >= depth + 2 && parts[depth] === directory,
     );
-    if (!shared) break;
+    if (!shared || matchRosterStudent(directory, students).kind !== 'none') break;
     const hasSubdirectory = paths.some((parts) => parts.length >= depth + 3);
     if (!hasSubdirectory && !isFlatWrapper(directory, files, students)) break;
     depth++;
@@ -693,30 +706,62 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
     };
   }
 
-  const directories = new Map<string, ImportedAnswerFile[]>();
-  const flatFiles: ImportedAnswerFile[] = [];
-  for (const entry of normalizeRelativePaths(supported, students)) {
-    const directory = splitImportPath(entry.path).at(-2);
-    if (!directory) {
-      flatFiles.push(entry);
-      continue;
-    }
-    const pages = directories.get(directory) ?? [];
-    pages.push(entry);
-    directories.set(directory, pages);
+  // Each archive is an independent collection, even when names or paths coincide.
+  const sources = new Map<object | undefined, ImportedAnswerFile[]>();
+  for (const entry of supported) {
+    const source = archives.get(entry.file);
+    const files = sources.get(source) ?? [];
+    files.push(entry);
+    sources.set(source, files);
   }
+  const rawGroups = [...sources.values()].flatMap((source) => {
+    const directories = new Map<string, {
+      sourceName: string;
+      sourceKind: 'directory';
+      files: ImportedAnswerFile[];
+      match: RosterMatch<T>;
+    }>();
+    const flatFiles: ImportedAnswerFile[] = [];
+    for (const entry of normalizeRelativePaths(source, students)) {
+      const parents = splitImportPath(entry.path).slice(0, -1);
+      if (!parents.length) {
+        flatFiles.push(entry);
+        continue;
+      }
+      // Only collapse subfolders under the same uniquely identified ancestor.
+      const matches = parents.map((name) => matchRosterStudent(name, students));
+      const candidates = new Map<string, T>();
+      for (const match of matches) {
+        if (match.kind === 'unique') candidates.set(match.student.id, match.student);
+        if (match.kind === 'confirm') {
+          for (const student of match.candidates) candidates.set(student.id, student);
+        }
+      }
+      const owner = matches.findIndex((match) => match.kind === 'unique');
+      const safe = owner >= 0 && candidates.size === 1 && !matches.some((match) => match.kind === 'confirm');
+      const key = parents.slice(0, safe ? owner + 1 : parents.length).join('/');
+      const existing = directories.get(key);
+      if (existing) {
+        existing.files.push(entry);
+        continue;
+      }
+      const match: RosterMatch<T> = safe ? matches[owner]
+        : candidates.size > 1 ? { kind: 'confirm', candidates: [...candidates.values()], reason: 'ambiguous' }
+        : matches.find((candidate) => candidate.kind === 'confirm') ?? { kind: 'none' };
+      directories.set(key, {
+        sourceName: safe ? parents[owner] : parents.join(' · '),
+        sourceKind: 'directory',
+        files: [entry],
+        match,
+      });
+    }
+    return [
+      ...directories.values(),
+      ...groupFlatFiles(flatFiles, students).map((group) => ({ ...group, sourceKind: 'file' as const })),
+    ];
+  });
 
-  const rawGroups = [
-    ...Array.from(directories, ([sourceName, files]) => ({
-      sourceName,
-      sourceKind: 'directory' as const,
-      files,
-      match: matchRosterStudent(sourceName, students),
-    })),
-    ...groupFlatFiles(flatFiles, students).map((group) => ({ ...group, sourceKind: 'file' as const })),
-  ];
-
-  const groups: ClassAnswerImportGroup<T>[] = rawGroups.map((group) => {
+  const groups: ClassAnswerImportGroup<T>[] = rawGroups.map((group, index) => {
       const files = [...group.files].sort((left, right) =>
         collator.compare(left.path, right.path),
       );
@@ -740,7 +785,7 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
         }
       }
       return {
-        id: `g_${group.sourceKind}_${group.sourceName}_${files[0]?.path ?? ''}`,
+        id: `g_${index}_${group.sourceKind}_${group.sourceName}_${files[0]?.path ?? ''}`,
         sourceName: group.sourceName,
         sourceKind: group.sourceKind,
         files,
@@ -749,7 +794,7 @@ export function analyzeClassAnswerImport<T extends { id: string; username: strin
         blockedReasons,
       };
     });
-  if (directories.size) {
+  if (groups.some((group) => group.sourceKind === 'directory')) {
     groups.sort((left, right) => collator.compare(left.sourceName, right.sourceName));
   }
 
