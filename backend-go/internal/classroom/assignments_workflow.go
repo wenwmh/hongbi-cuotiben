@@ -210,7 +210,7 @@ func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sql
 			return res, uErr
 		}
 		if uErr == nil && stuUser.Username != "" {
-			label = stuUser.Username
+			label = firstNonEmpty(stuUser.DisplayName, stuUser.Username)
 		}
 		ts := s.now()
 		runID := uuid.NewString()

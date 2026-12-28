@@ -23,7 +23,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import type { ClassRoom, ClassStudentMistakeItem, User } from '@hongbi/schema';
+import { loginName, type ClassRoom, type ClassStudentMistakeItem, type User } from '@hongbi/schema';
 import { api, type BulkAddClassStudentsResponse, type ClassStudentActivation } from '@/lib/api';
 import { assignmentsApi } from '@/lib/assignmentsApi';
 import { formatDateTime, formatQuestionHeading, formatScore } from '@/lib/format';
@@ -68,8 +68,8 @@ import {
   RosterSelectAllCheckbox,
 } from './ClassRosterBulk';
 import { useRosterBulkRemoval } from './useRosterBulkRemoval';
-
-const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
+import { OnboardButton } from './OnboardDialog';
+import { TemporaryResetButton } from '../auth/TemporaryPassword';
 
 function buildStudentSubmissionHref(item: ClassStudentMistakeItem): string {
   const params = new URLSearchParams();
@@ -148,7 +148,6 @@ export function ClassesPage() {
       worksheetExportAbortRef.current = null;
     };
   }, []);
-
   const parsedBatchStudents = useMemo(() => {
     const rawTokens = studentsText
       .split(/[\n,，、\s]+/)
@@ -159,7 +158,7 @@ export function ClassesPage() {
     const duplicates: string[] = [];
     const invalid: string[] = [];
     for (const token of rawTokens) {
-      if (!USERNAME_RE.test(token)) {
+      if (!loginName.safeParse(token).success) {
         invalid.push(token);
       } else if (seen.has(token)) {
         duplicates.push(token);
@@ -170,10 +169,8 @@ export function ClassesPage() {
     }
     return { valid, duplicates, invalid };
   }, [studentsText]);
-
   const classesQuery = useQuery({ queryKey: ['classes'], queryFn: api.listClasses });
   const classes = useMemo(() => classesQuery.data ?? [], [classesQuery.data]);
-
   const selectedId = useMemo(() => {
     if (urlClassId && classes.some((c) => c.id === urlClassId)) return urlClassId;
     if (localSelectedId && classes.some((c) => c.id === localSelectedId)) return localSelectedId;
@@ -402,7 +399,7 @@ export function ClassesPage() {
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     if (!q) return students;
-    return students.filter((s) => s.username.toLowerCase().includes(q));
+    return students.filter((s) => s.username.toLowerCase().includes(q) || s.displayName?.toLowerCase().includes(q));
   }, [students, studentSearch]);
 
   const handleBulkStudentRemoved = useCallback((studentId: string) => {
@@ -427,7 +424,7 @@ export function ClassesPage() {
   const profileItems = profileData?.items ?? [];
   const studentWorksheetHeading =
     activeClass && profileStudent
-      ? `${activeClass.name} · ${profileStudent.username} 专属错题巩固卷`
+      ? `${activeClass.name} · ${profileStudent.displayName || profileStudent.username} 专属错题巩固卷`
       : '学生专属错题巩固卷';
 
   return (
@@ -588,6 +585,7 @@ export function ClassesPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <OnboardButton key={activeClass.id} active={activeClass} classes={classes} />
                   <Link
                     to={`/batches?classId=${encodeURIComponent(activeClass.id)}`}
                     className={cn(
@@ -609,7 +607,7 @@ export function ClassesPage() {
                     }}
                   >
                     <UserPlus className="h-3.5 w-3.5" />
-                    批量录入学生
+                    批量录入学生（激活码）
                   </Button>
                   <Button
                     size="sm"
@@ -798,7 +796,7 @@ export function ClassesPage() {
                             </td>
                             <td className="max-w-[136px] px-1.5 py-2.5 text-[14px] font-medium text-[var(--ink-primary)] sm:max-w-none sm:whitespace-nowrap sm:px-4 sm:py-3 sm:text-[15px]">
                               <div className="flex min-w-0 items-center gap-1.5">
-                                <span className="truncate">{s.username}</span>
+                                <span className="truncate">{s.displayName || s.username}{s.displayName && s.username !== s.displayName && <small className="ml-2 text-[var(--ink-muted)]">{s.username}</small>}</span>
                                 {s.disabled && (
                                   <Badge tone="wrong" className="shrink-0 sm:hidden">
                                     已停用
@@ -816,6 +814,7 @@ export function ClassesPage() {
                             </td>
                             <td className="whitespace-nowrap pl-1 pr-2 py-2.5 text-right sm:px-5 sm:py-3">
                               <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
+                                {s.allowPasswordReset && !s.disabled && <TemporaryResetButton student={s} classId={activeClass.id} />}
                                 <Button
                                   type="button"
                                   size="sm"
@@ -879,7 +878,7 @@ export function ClassesPage() {
         }}
       >
         <SheetContent
-          title={profileStudent ? `${profileStudent.username} · 错题与订正档案` : '学生错题档案'}
+          title={profileStudent ? `${profileStudent.displayName || profileStudent.username} · 错题与订正档案` : '学生错题档案'}
           description={
             activeClass
               ? `${activeClass.name} · 仅统计本班测评与作业错题`
@@ -1078,7 +1077,7 @@ export function ClassesPage() {
           ) : !profileData ? null : printMode ? (
             <WorksheetPrintBody
               heading={studentWorksheetHeading}
-              subtitle={`共 ${profileItems.length} 题 · 学生：${profileData.studentUsername} · 日期：____________`}
+              subtitle={`共 ${profileItems.length} 题 · 学生：${profileData.displayName || profileData.studentUsername} · 日期：____________`}
               items={profileItems.map(
                 (item): PrintableWorksheetItem => ({
                   key: item.questionResultId,
@@ -1294,7 +1293,7 @@ export function ClassesPage() {
           <div className="print-only-worksheet">
             <WorksheetPrintBody
               heading={studentWorksheetHeading}
-              subtitle={`共 ${profileItems.length} 题 · 学生：${profileData.studentUsername} · 日期：____________`}
+              subtitle={`共 ${profileItems.length} 题 · 学生：${profileData.displayName || profileData.studentUsername} · 日期：____________`}
               items={profileItems.map(
                 (item): PrintableWorksheetItem => ({
                   key: `print-stu-${item.questionResultId}`,
@@ -1413,7 +1412,7 @@ export function ClassesPage() {
         description={
           bulkImportResult
             ? '新建账号需由学生凭一次性激活码或激活链接自主设密（7 天内有效），请勿让学生前往普通注册页重复注册。'
-            : '每行输入一个学生标识（3–64 位小写字母/数字/下划线/点/短横线，如 zhang_san、stu_001），不存在的账号会自动创建待激活账号并生成一次性激活码。'
+            : '每行输入一个明确的登录账号。已有英文账号可直接入班，新账号将生成一次性激活码。按姓名、学号开户请使用「批量开户」。'
         }
         widthClass={bulkImportResult ? 'max-w-2xl' : 'max-w-lg'}
         footer={
@@ -1648,7 +1647,7 @@ export function ClassesPage() {
               }
               if (parsedBatchStudents.invalid.length > 0) {
                 setStudentsFieldError(
-                  `用户名「${parsedBatchStudents.invalid[0]}」格式不合法（需 3–64 位小写字母、数字或 _ . -）`,
+                  `用户名「${parsedBatchStudents.invalid[0]}」格式不合法（请使用中文姓名、学号或英文用户名）`,
                 );
                 setAddStudentsFormError(undefined);
                 window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
@@ -1679,7 +1678,7 @@ export function ClassesPage() {
                   <span className="text-[var(--verdict-correct)]">有效 {parsedBatchStudents.valid.length} 人</span>
                   {parsedBatchStudents.duplicates.length > 0 && (
                     <span className="text-[var(--verdict-review)]">
-                      去重 {parsedBatchStudents.duplicates.length} 行
+                      <span>去重 {parsedBatchStudents.duplicates.length} 行</span>，重名请改用学号或追加数字区分
                     </span>
                   )}
                   {parsedBatchStudents.invalid.length > 0 && (
@@ -1691,7 +1690,7 @@ export function ClassesPage() {
                 {parsedBatchStudents.invalid.length > 0 && (
                   <p className="text-[var(--verdict-wrong)]">
                     不合法标识：{parsedBatchStudents.invalid.slice(0, 5).join('、')}
-                    {parsedBatchStudents.invalid.length > 5 ? ' 等' : ''}（须 3–64 位小写字母/数字/._-）
+                    {parsedBatchStudents.invalid.length > 5 ? ' 等' : ''}（请使用中文姓名、学号或英文用户名）
                   </p>
                 )}
               </div>

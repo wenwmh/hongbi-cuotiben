@@ -3,7 +3,7 @@ import type { CreateSubmissionUploadInput } from '@/lib/api';
 import { analyzeClassAnswerImport, getClassAnswerImportPath, matchRosterStudent } from '@/lib/classAnswerImport';
 import type { PreparedMultipartFile } from '@/lib/multipartUpload';
 
-type Student = { id: string; username: string };
+type Student = { id: string; username: string; displayName?: string };
 const unbound = { id: '', username: '不绑定学生' };
 
 interface PendingAnswer {
@@ -85,7 +85,7 @@ export function pendingAnswer(
 ): PendingAnswer {
   return {
     status: 'pending_ack',
-    student: { id: student.id, username: student.username },
+    student: { id: student.id, username: student.username, displayName: student.displayName },
     request: { requestId, label: row.name.trim(), studentId: student.id || null, files },
   };
 }

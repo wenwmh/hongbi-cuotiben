@@ -838,7 +838,7 @@ export const api = {
 
   // Admin Users
   listUsers: () => requestJson<UserWithStats[]>('/admin/users'),
-  createUser: (body: { username: string; password: string; role: User['role'] }) =>
+  createUser: (body: { displayName?: string; username: string; password: string; role: User['role'] }) =>
     requestJson<User>('/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   updateUser: (id: string, body: { role?: User['role']; disabled?: boolean; password?: string }) =>
     requestJson<User>(`/admin/users/${encodeURIComponent(id)}`, {

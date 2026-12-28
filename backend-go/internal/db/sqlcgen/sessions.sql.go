@@ -74,6 +74,8 @@ SELECT
   s.auth_version AS session_auth_version,
   s.expires_at,
   u.username,
+  u.display_name,
+  u.temporary_password_expires_at,
   u.role,
   u.password_hash,
   u.auth_version AS user_auth_version,
@@ -86,17 +88,19 @@ WHERE s.id = $1
 `
 
 type GetSessionWithUserRow struct {
-	SessionID          string
-	UserID             string
-	SessionAuthVersion int32
-	ExpiresAt          time.Time
-	Username           string
-	Role               string
-	PasswordHash       string
-	UserAuthVersion    int32
-	Disabled           bool
-	Prefs              []byte
-	CreatedAt          time.Time
+	SessionID                  string
+	UserID                     string
+	SessionAuthVersion         int32
+	ExpiresAt                  time.Time
+	Username                   string
+	DisplayName                string
+	TemporaryPasswordExpiresAt *time.Time
+	Role                       string
+	PasswordHash               string
+	UserAuthVersion            int32
+	Disabled                   bool
+	Prefs                      []byte
+	CreatedAt                  time.Time
 }
 
 func (q *Queries) GetSessionWithUser(ctx context.Context, id string) (GetSessionWithUserRow, error) {
@@ -108,6 +112,8 @@ func (q *Queries) GetSessionWithUser(ctx context.Context, id string) (GetSession
 		&i.SessionAuthVersion,
 		&i.ExpiresAt,
 		&i.Username,
+		&i.DisplayName,
+		&i.TemporaryPasswordExpiresAt,
 		&i.Role,
 		&i.PasswordHash,
 		&i.UserAuthVersion,

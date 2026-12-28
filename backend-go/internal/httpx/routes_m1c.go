@@ -72,5 +72,8 @@ func (b *exportsAuthBridge) Authenticate(r *http.Request) (exports.Actor, error)
 		}
 		return exports.Actor{}, err
 	}
+	if a.DisplayName != "" {
+		a.Username = a.DisplayName
+	}
 	return exports.Actor{ID: a.ID, Username: a.Username, Role: a.Role}, nil
 }

@@ -84,14 +84,14 @@ func (s *Service) buildAssignmentDetail(ctx context.Context, asgn sqlcgen.Assign
 	for sid := range rosterSet {
 		allStuIDs = append(allStuIDs, sid)
 	}
-	userByID := make(map[string]string, len(allStuIDs))
+	userByID := make(map[string]sqlcgen.ListUsersByIDsRow, len(allStuIDs))
 	if len(allStuIDs) > 0 {
 		uRows, uErr := s.q.ListUsersByIDs(ctx, allStuIDs)
 		if uErr != nil {
 			return AssignmentDetailView{}, uErr
 		}
 		for _, u := range uRows {
-			userByID[u.ID] = u.Username
+			userByID[u.ID] = u
 		}
 	}
 
@@ -119,11 +119,12 @@ func (s *Service) buildAssignmentDetail(ctx context.Context, asgn sqlcgen.Assign
 
 	roster := make([]AssignmentRosterRow, 0, len(allStuIDs))
 	for _, sid := range allStuIDs {
-		uname := firstNonEmpty(userByID[sid], sid)
+		uname := firstNonEmpty(userByID[sid].Username, sid)
 		row := AssignmentRosterRow{
-			StudentID: sid,
-			Username:  uname,
-			State:     "not_submitted",
+			StudentID:   sid,
+			Username:    uname,
+			DisplayName: userByID[sid].DisplayName,
+			State:       "not_submitted",
 		}
 		if as, ok := asByStu[sid]; ok {
 			files := parseSourceAssets(as.Files)

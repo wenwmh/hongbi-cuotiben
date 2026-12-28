@@ -155,3 +155,18 @@ func TestSubmissionsLifecyclePagesAndBatchPDFZIPCSVJSONExports(t *testing.T) {
 		t.Fatalf("delete submission: expected 204 got %d %s", rr.Code, rr.Body.String())
 	}
 }
+
+func TestIssue178GradeSheetDisplayNamePG16(t *testing.T) {
+	env := newTestEnv(t)
+	teacher, cookie := env.createUserSession("teacher_178", "teacher")
+	sid, _ := env.createUserSession("001783", "student")
+	if _, err := env.pool.Exec(context.Background(), `UPDATE users SET display_name='李禾' WHERE id=$1`, sid); err != nil {
+		t.Fatal(err)
+	}
+	batch := env.seedBatch(teacher, "班级成绩", nil)
+	env.seedSubmission(batch, "file_label", "done", 1, &sid)
+	res := env.doJSON(http.MethodGet, "/api/batches/"+batch+"/export/csv", cookie, nil)
+	if res.Code != 200 || !strings.Contains(res.Body.String(), "李禾") || strings.Contains(res.Body.String(), "file_label") {
+		t.Fatal("CSV did not use the roster name")
+	}
+}

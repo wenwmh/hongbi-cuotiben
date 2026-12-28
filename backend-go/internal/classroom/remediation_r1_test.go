@@ -215,7 +215,13 @@ func TestR1_ConcurrentStudentImport_PrefsDefaults_PDFSingleflight_StaleCache_And
 			t.Fatalf("GET /classes/:id/students missing required prefs field %s in %s", reqField, rawStuJSON)
 		}
 	}
-	cStuA := f.loginAs("conc_stu_a", "ExplicitPassA!2026")
+	initial := f.loginAs("conc_stu_a", "ExplicitPassA!2026")
+	if rec := f.doJSON(http.MethodPatch, "/api/me/password", map[string]any{
+		"oldPassword": "ExplicitPassA!2026", "newPassword": "PermanentPassA!2026",
+	}, initial, nil); rec.Code != http.StatusOK {
+		t.Fatalf("first login password change failed: %d", rec.Code)
+	}
+	cStuA := f.loginAs("conc_stu_a", "PermanentPassA!2026")
 	var stuAID string
 	_ = f.pg.Pool.QueryRow(ctx, `SELECT id FROM users WHERE username = 'conc_stu_a'`).Scan(&stuAID)
 

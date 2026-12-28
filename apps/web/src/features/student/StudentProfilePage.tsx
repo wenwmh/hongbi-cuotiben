@@ -252,7 +252,7 @@ export function StudentProfilePage() {
             <div className="min-w-0">
               <div className="flex items-baseline gap-2.5">
                 <p className="font-mono-data truncate text-base font-semibold text-[var(--ink-primary)]">
-                  {user?.username || '学生用户'}
+                  {user?.displayName || user?.username || '学生用户'}
                 </p>
                 <span className="rounded-[2px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0 text-[11px] font-medium leading-4 text-[var(--brand-ink)]">
                   学生空间

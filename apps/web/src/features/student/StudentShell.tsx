@@ -129,7 +129,7 @@ export function StudentShell() {
           <div className="flex shrink-0 items-center gap-1.5">
             <NavLink
               to="/student/profile"
-              title={user ? `${user.username} · 班级与账号` : '班级与账号'}
+              title={user ? `${user.displayName || user.username} · 班级与账号` : '班级与账号'}
               className={({ isActive }) =>
                 cn(
                   'inline-flex h-8 items-center gap-1.5 rounded-[4px] border px-2.5 text-xs font-medium transition-colors duration-150',
@@ -187,7 +187,7 @@ export function StudentShell() {
               aria-label={`学生账号 ${user.username}`}
               className="font-mono-data inline-flex max-w-[140px] shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] active:scale-95"
             >
-              <span className="truncate">{user.username}</span>
+              <span className="truncate">{user.displayName || user.username}</span>
             </NavLink>
           )}
         </div>

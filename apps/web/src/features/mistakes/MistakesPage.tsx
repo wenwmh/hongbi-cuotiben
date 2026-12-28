@@ -402,7 +402,7 @@ function MistakeLibrary() {
     const map = new Map<string, string>();
     if (selectedClassId && classStudentsQuery.data) {
       for (const s of classStudentsQuery.data) {
-        map.set(s.id, s.username);
+        map.set(s.id, s.displayName || s.username);
       }
     }
     if (isUnfilteredBrowse) {

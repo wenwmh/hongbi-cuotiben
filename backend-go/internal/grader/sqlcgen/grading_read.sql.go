@@ -524,18 +524,19 @@ func (q *Queries) GetSubmissionByID(ctx context.Context, id string) (Submission,
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, role, disabled, prefs, created_at
+SELECT id, username, display_name, role, disabled, prefs, created_at
 FROM users
 WHERE id = $1
 `
 
 type GetUserByIDRow struct {
-	ID        string
-	Username  string
-	Role      string
-	Disabled  bool
-	Prefs     []byte
-	CreatedAt time.Time
+	ID          string
+	Username    string
+	DisplayName string
+	Role        string
+	Disabled    bool
+	Prefs       []byte
+	CreatedAt   time.Time
 }
 
 func (q *Queries) GetUserByID(ctx context.Context, id string) (GetUserByIDRow, error) {
@@ -544,6 +545,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (GetUserByIDRow, e
 	err := row.Scan(
 		&i.ID,
 		&i.Username,
+		&i.DisplayName,
 		&i.Role,
 		&i.Disabled,
 		&i.Prefs,
@@ -1925,19 +1927,20 @@ func (q *Queries) LockSubmissionByID(ctx context.Context, id string) (Submission
 }
 
 const lockUserByID = `-- name: LockUserByID :one
-SELECT id, username, role, disabled, prefs, created_at
+SELECT id, username, display_name, role, disabled, prefs, created_at
 FROM users
 WHERE id = $1
 FOR UPDATE
 `
 
 type LockUserByIDRow struct {
-	ID        string
-	Username  string
-	Role      string
-	Disabled  bool
-	Prefs     []byte
-	CreatedAt time.Time
+	ID          string
+	Username    string
+	DisplayName string
+	Role        string
+	Disabled    bool
+	Prefs       []byte
+	CreatedAt   time.Time
 }
 
 func (q *Queries) LockUserByID(ctx context.Context, id string) (LockUserByIDRow, error) {
@@ -1946,6 +1949,7 @@ func (q *Queries) LockUserByID(ctx context.Context, id string) (LockUserByIDRow,
 	err := row.Scan(
 		&i.ID,
 		&i.Username,
+		&i.DisplayName,
 		&i.Role,
 		&i.Disabled,
 		&i.Prefs,

@@ -198,7 +198,7 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
                   onChange={(event) => update({ ...row, state: { status: 'unsent', studentId: event.target.value } })}>
                   <option disabled value="pending">选择学生</option>
                   <option value="">不绑定学生</option>
-                  {students.map((student) => <option key={student.id} value={student.id}>{student.username}</option>)}
+                  {students.map((student) => <option key={student.id} value={student.id}>{student.displayName && student.displayName !== student.username ? `${student.displayName}（${student.username}）` : student.username}</option>)}
                 </Select>
               )}
               {rosterMatch?.kind === 'confirm' && state.status === 'unsent' && (
@@ -218,7 +218,7 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
                   {classId && (
                     <span className="min-w-0 break-all">
                       <span className="sr-only">第 {number} 份答卷对应学生：</span>
-                      {state.student.username}
+                      {state.student.displayName || state.student.username}
                     </span>
                   )}
                   <span role="status" className="text-xs">{upload.locked ? '待确认' : '待确认 · 继续时按原信息核对'}</span>
@@ -226,7 +226,7 @@ export function ClassAnswerDialog({ batchId, classId, files }: { batchId: string
               )}
               {state.status === 'confirmed' && (
                 <div className="max-w-full break-all text-right text-[var(--brand)]">
-                  已提交 · {state.student.username}{state.needsRun && ' · 待重新批改'}
+                  已提交 · {state.student.displayName || state.student.username}{state.needsRun && ' · 待重新批改'}
                   <p className="text-xs text-[var(--ink-muted)]">答卷编号 {state.submissionId}</p>
                 </div>
               )}

@@ -37,17 +37,17 @@ const (
 )
 
 var (
-	validIDRe       = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
-	validUsernameRe = regexp.MustCompile(`^[a-z0-9_.-]{3,64}$`)
-	validClassCode  = regexp.MustCompile(`^\d{6}$`)
+	validIDRe      = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	validClassCode = regexp.MustCompile(`^\d{6}$`)
 )
 
 // Actor identifies the authenticated caller bridged from httpx.
 type Actor struct {
-	ID       string
-	Username string
-	Role     string
-	Prefs    json.RawMessage
+	AuthVersion int32
+	ID          string
+	Username    string
+	Role        string
+	Prefs       json.RawMessage
 }
 
 // StatusError carries an HTTP status code, Chinese user message, and optional Retry-After seconds.
@@ -294,6 +294,8 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Post("/classes/{id}/refresh-code", s.bridge.Wrap(s.handleRefreshClassCode))
 	api.Get("/classes/{id}/students", s.bridge.Wrap(s.handleListClassStudents))
 	api.Post("/classes/{id}/students", s.bridge.Wrap(s.handleAddClassStudents))
+	api.Post("/classes/{id}/students/onboard", s.bridge.Wrap(s.handleOnboard))
+	api.Post("/students/{id}/temporary-password", s.bridge.Wrap(s.handleResetTemporary))
 	api.Post("/classes/{id}/students/bulk", s.bridge.Wrap(s.handleBulkAddClassStudents))
 	api.Delete("/classes/{id}/students/{studentId}", s.bridge.Wrap(s.handleRemoveClassStudent))
 	api.Get("/classes/{id}/students/{studentId}/mistakes", s.bridge.Wrap(s.handleClassStudentMistakes))

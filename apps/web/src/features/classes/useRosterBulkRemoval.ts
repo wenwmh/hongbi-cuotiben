@@ -7,7 +7,7 @@ import { assignmentsApi } from '@/lib/assignmentsApi';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { useToast } from '@/app/providers';
 
-export type RosterStudentTarget = Pick<User, 'id' | 'username'>;
+export type RosterStudentTarget = Pick<User, 'id' | 'username' | 'displayName'>;
 
 export interface RosterRemovalJob {
   id: string;
@@ -164,7 +164,7 @@ export function useRosterBulkRemoval({
         : [];
       const added: RosterRemovalJob[] = targets.map((s) => ({
         id: s.id,
-        username: s.username,
+        username: s.displayName || s.username,
         state: '等待中',
       }));
       client.setQueryData<RosterRemovalJob[]>(targetQueryKey, [...retained, ...added]);

@@ -130,7 +130,7 @@ SELECT
   h.asset_key,
   s.student_id,
   s.label,
-  COALESCE(NULLIF(BTRIM(s.label), ''), NULLIF(BTRIM(u.username), ''), '')::text AS student_name
+  COALESCE(NULLIF(u.display_name, ''), NULLIF(BTRIM(s.label), ''), NULLIF(BTRIM(u.username), ''), '')::text AS student_name
 FROM submission_asset_hashes h
 JOIN submissions s ON s.id = h.submission_id
 LEFT JOIN LATERAL (
@@ -285,3 +285,7 @@ SELECT EXISTS (
         AND h.submission_id = s.id AND h.state = 'returned'
     )))
 ) AS allowed;
+
+-- name: ListStudentNames :many
+SELECT id, display_name FROM users
+WHERE id = ANY($1::text[]) AND display_name <> '';

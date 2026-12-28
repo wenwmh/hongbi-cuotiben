@@ -28,7 +28,7 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		t.Fatalf("chi.Walk: %v", err)
 	}
 
-	// Exact 35 M3-C logical routes + 9 HEAD media routes = 44 chi registrations.
+	// Exact 37 M3-C logical routes + 9 HEAD media routes = 46 chi registrations.
 	wantM3CRoutes := []string{
 		"GET /api/classes",
 		"POST /api/classes",
@@ -36,6 +36,8 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		"GET /api/classes/{id}/students",
 		"POST /api/classes/{id}/students",
 		"POST /api/classes/{id}/students/bulk",
+		"POST /api/classes/{id}/students/onboard",
+		"POST /api/students/{id}/temporary-password",
 		"DELETE /api/classes/{id}/students/{studentId}",
 		"GET /api/classes/{id}/students/{studentId}/mistakes",
 		"GET /api/classes/{id}/students/{studentId}/mistakes/{resultId}/figure",
@@ -77,17 +79,17 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		"GET /api/student/mistakes/{id}/corrections/{index}/image",
 		"HEAD /api/student/mistakes/{id}/corrections/{index}/image",
 	}
-	if len(wantM3CRoutes) != 44 {
-		t.Fatalf("expected 44 M3-C method+path expectations, got %d", len(wantM3CRoutes))
+	if len(wantM3CRoutes) != 46 {
+		t.Fatalf("expected 46 M3-C method+path expectations, got %d", len(wantM3CRoutes))
 	}
 	for _, want := range wantM3CRoutes {
 		if !registered[want] {
 			t.Errorf("missing M3-C route registration: %s", want)
 		}
 	}
-	// M0+M1+M2 (111) + M3-A (10) + M3-B (36) + M3-C (44) + 2 (report, similar) = 203 registrations on integrated M3 server.
-	if len(registered) != 203 {
-		t.Fatalf("expected 203 total chi registrations on integrated M3 server (111 + 10 + 36 + 44 + 2), got %d", len(registered))
+	// M0+M1+M2 (111) + M3-A (10) + M3-B (36) + M3-C (46) + 2 (report, similar) = 205 registrations on integrated M3 server.
+	if len(registered) != 205 {
+		t.Fatalf("expected 205 total chi registrations on integrated M3 server (111 + 10 + 36 + 46 + 2), got %d", len(registered))
 	}
 
 	_, thisFile, _, _ := runtime.Caller(0)

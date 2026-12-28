@@ -125,7 +125,7 @@ export function useAnswerSources(context: UploadContext, session: UploadSession)
         return {
           localId,
           entries,
-          label: group.sourceName || student.username,
+          label: student.displayName || group.sourceName || student.username,
           studentId: alreadyExists ? '' : student.id,
           confirmedUnbound: false,
           matchNote: alreadyExists

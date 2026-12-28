@@ -125,7 +125,7 @@ export function createDraftBuilder({ batch }: UploadContext, session: UploadSess
         return {
           localId: id,
           entries: group,
-          label: match.student.username,
+          label: match.student.displayName || match.student.username,
           studentId: alreadyExists ? '' : match.student.id,
           confirmedUnbound: false,
           matchNote: alreadyExists

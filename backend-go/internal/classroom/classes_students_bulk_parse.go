@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/identity"
 )
 
 type bulkStudentsRequest struct {
@@ -87,17 +89,20 @@ func parseBulkStudentUsernames(req bulkStudentsRequest) (validNames []string, im
 			rawName = obj.Username.Value
 		}
 
-		norm := strings.ToLower(strings.TrimSpace(rawName))
+		norm, valid := identity.NormalizeUsername(rawName)
 		if norm == "" {
 			immediateFailed = append(immediateFailed, BulkImportFailure{Username: rawName, Reason: "用户名不能为空"})
 			continue
 		}
 		if seen[norm] {
+			if valid && !identity.CanLinkByLogin(norm, "") {
+				return nil, nil, errBadRequest("重名或学号重复，" + chooseLogin)
+			}
 			continue
 		}
 		seen[norm] = true
-		if !validUsernameRe.MatchString(norm) {
-			immediateFailed = append(immediateFailed, BulkImportFailure{Username: norm, Reason: "用户名格式无效（需 3-64 位小写字母、数字或 _.-）"})
+		if !valid {
+			immediateFailed = append(immediateFailed, BulkImportFailure{Username: norm, Reason: "用户名格式无效（请使用中文姓名、学号或英文用户名）"})
 			continue
 		}
 		validNames = append(validNames, norm)

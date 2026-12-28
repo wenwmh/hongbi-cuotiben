@@ -76,9 +76,9 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 
 	// Exact integrated Go chi route count:
 	// 60 (M0+M1 incl. /livez, /ready, /readyz, /auth/activate-student) + 5 (M2-A) + 15 (M2-B) + 31 (M2-C) = 111
-	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 44 (M3-C: 35 logical + 9 HEAD) + 2 (report, similar) = 203.
-	if len(routes) != 203 {
-		t.Fatalf("expected 203 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
+	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 46 (M3-C: 37 logical + 9 HEAD) + 2 (report, similar) = 205.
+	if len(routes) != 205 {
+		t.Fatalf("expected 205 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
 	}
 
 	requiredM3Routes := []string{
@@ -135,13 +135,15 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 		"GET /api/ready",
 		"GET /api/readyz",
 		"POST /api/auth/activate-student",
-		// M3-C (35 + 9 HEAD = 44)
+		// M3-C (37 + 9 HEAD = 46)
 		"GET /api/classes",
 		"POST /api/classes",
 		"POST /api/classes/{id}/refresh-code",
 		"GET /api/classes/{id}/students",
 		"POST /api/classes/{id}/students",
 		"POST /api/classes/{id}/students/bulk",
+		"POST /api/classes/{id}/students/onboard",
+		"POST /api/students/{id}/temporary-password",
 		"DELETE /api/classes/{id}/students/{studentId}",
 		"GET /api/classes/{id}/students/{studentId}/mistakes",
 		"GET /api/classes/{id}/students/{studentId}/mistakes/{resultId}/figure",

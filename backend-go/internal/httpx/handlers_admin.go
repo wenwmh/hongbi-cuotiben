@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -9,6 +10,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/identity"
 )
 
 func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) error {
@@ -107,12 +109,14 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) er
 		aux := auxByUser[row.ID]
 		out = append(out, AdminUserView{
 			UserView: UserView{
-				ID:        row.ID,
-				Username:  row.Username,
-				Role:      row.Role,
-				Prefs:     ParseUserPrefs(row.Prefs),
-				Disabled:  row.Disabled,
-				CreatedAt: FormatTime(row.CreatedAt),
+				ID:                 row.ID,
+				Username:           row.Username,
+				DisplayName:        row.DisplayName,
+				MustChangePassword: row.TemporaryPasswordExpiresAt != nil,
+				Role:               row.Role,
+				Prefs:              ParseUserPrefs(row.Prefs),
+				Disabled:           row.Disabled,
+				CreatedAt:          FormatTime(row.CreatedAt),
 			},
 			Stats: UserStats{
 				Batches:          row.BatchCount,
@@ -139,11 +143,21 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
+	if role == "student" && strings.EqualFold(username, body.DisplayName) {
+		duplicate, err := s.queries.HasStudentDisplayName(r.Context(), body.DisplayName)
+		if err != nil {
+			return err
+		}
+		if duplicate {
+			return ErrConflict("已有同名学生，请改用学号或追加数字区分")
+		}
+	}
 	hash, err := crypto.HashPassword(password)
 	if err != nil {
 		return err
 	}
-	created, err := s.queries.CreateUser(r.Context(), sqlcgen.CreateUserParams{
+	params := sqlcgen.CreateUserParams{
+		DisplayName:  body.DisplayName,
 		ID:           uuid.NewString(),
 		Username:     username,
 		Role:         role,
@@ -152,7 +166,15 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) e
 		Disabled:     false,
 		Prefs:        []byte(`{"locale":"zh-CN"}`),
 		CreatedAt:    s.nowFn(),
-	})
+	}
+	if role == "student" {
+		expiry := params.CreatedAt.Add(identity.TemporaryTTL)
+		params.TemporaryPasswordExpiresAt = &expiry
+	}
+	created, err := s.queries.CreateUser(r.Context(), params)
+	if db.IsUniqueViolation(err) {
+		return ErrConflict("已有账号，请改用学号或追加数字区分")
+	}
 	if err != nil {
 		return err
 	}
@@ -242,6 +264,9 @@ func (s *Server) handleAdminPatchUser(w http.ResponseWriter, r *http.Request) er
 		role := live.Role
 		if body.Role.Set {
 			role = body.Role.Value
+		}
+		if live.TemporaryPasswordExpiresAt != nil && role != "student" && nextHash == "" {
+			return ErrBadRequest("变更角色前须先设置正式密码")
 		}
 		disabled := live.Disabled
 		if body.Disabled.Set {

@@ -68,7 +68,7 @@ func reportQuestionNo(raw string) string {
 // One statement snapshot for the gate and all denominators. Only parent rows
 // count, irrespective of the number of child steps. Each tag counts once.
 const reportRowsSQL = `
-SELECT s.id,s.student_id,s.label,coalesce(r.id,''),coalesce(r.question_no,''),
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),coalesce(r.id,''),coalesce(r.question_no,''),
  CASE WHEN s.status<>'done' THEN s.status
       WHEN r.id IS NULL THEN 'missing_result'
       WHEN r.status='regrading' THEN 'regrading'
@@ -77,13 +77,15 @@ SELECT s.id,s.student_id,s.label,coalesce(r.id,''),coalesce(r.question_no,''),
       ELSE 'resolved' END,
  coalesce(r.score<r.max_score,false),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb),false AS expected
 FROM submissions s
+LEFT JOIN users u ON u.id=s.student_id
 LEFT JOIN question_results r ON r.submission_id=s.id
 LEFT JOIN paper_items pi ON pi.id=coalesce(r.paper_item_id,r.paper_question_id) AND pi.owner_id=$2
 LEFT JOIN questions q ON q.id=coalesce(r.question_id,pi.question_id) AND q.owner_id=$2
 WHERE s.batch_id=$1
 UNION ALL
-SELECT s.id,s.student_id,s.label,'',pi.no,'missing_result',false,'[]'::jsonb,true
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result',false,'[]'::jsonb,true
 FROM submissions s JOIN batches b ON b.id=s.batch_id
+LEFT JOIN users u ON u.id=s.student_id
 JOIN paper_items pi ON pi.paper_id=b.paper_id AND pi.owner_id=b.owner_id
 WHERE s.batch_id=$1 AND s.status='done' AND NOT EXISTS (
  SELECT 1 FROM question_results r WHERE r.submission_id=s.id

@@ -106,22 +106,26 @@ func ParseUserPrefs(raw []byte) UserPrefs {
 
 // UserView matches @hongbi/schema user (never includes passwordHash or authVersion).
 type UserView struct {
-	ID        string    `json:"id"`
-	Username  string    `json:"username"`
-	Role      string    `json:"role"`
-	Prefs     UserPrefs `json:"prefs"`
-	Disabled  bool      `json:"disabled"`
-	CreatedAt string    `json:"createdAt"`
+	DisplayName        string    `json:"displayName,omitempty"`
+	MustChangePassword bool      `json:"mustChangePassword,omitempty"`
+	ID                 string    `json:"id"`
+	Username           string    `json:"username"`
+	Role               string    `json:"role"`
+	Prefs              UserPrefs `json:"prefs"`
+	Disabled           bool      `json:"disabled"`
+	CreatedAt          string    `json:"createdAt"`
 }
 
 func UserViewFromModel(u sqlcgen.User) UserView {
 	return UserView{
-		ID:        u.ID,
-		Username:  u.Username,
-		Role:      u.Role,
-		Prefs:     ParseUserPrefs(u.Prefs),
-		Disabled:  u.Disabled,
-		CreatedAt: FormatTime(u.CreatedAt),
+		ID:                 u.ID,
+		Username:           u.Username,
+		DisplayName:        u.DisplayName,
+		MustChangePassword: u.TemporaryPasswordExpiresAt != nil,
+		Role:               u.Role,
+		Prefs:              ParseUserPrefs(u.Prefs),
+		Disabled:           u.Disabled,
+		CreatedAt:          FormatTime(u.CreatedAt),
 	}
 }
 

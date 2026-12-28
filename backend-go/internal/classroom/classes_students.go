@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"sort"
-	"strings"
 	"sync"
 
 	"github.com/go-chi/chi/v5"
@@ -16,6 +15,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/identity"
 )
 
 const scryptWorkerConcurrency = 8
@@ -103,14 +103,14 @@ func parseValidatedStudentFields(p singleStudentEntryPayload) ([]studentImportEn
 	if !p.Username.Set {
 		return nil, errBadRequest("数据校验失败")
 	}
-	normU := strings.ToLower(strings.TrimSpace(p.Username.Value))
-	if !validUsernameRe.MatchString(normU) {
+	normU, valid := identity.NormalizeUsername(p.Username.Value)
+	if !valid {
 		return nil, errBadRequest("数据校验失败")
 	}
 	var passPtr *string
 	if p.Password.Set {
 		pw := p.Password.Value
-		if len(pw) > crypto.MaxPasswordBytes || !validateSafeText(pw, 12, 256) {
+		if !identity.ValidTemporary(pw) {
 			return nil, errBadRequest("数据校验失败")
 		}
 		passPtr = &pw
@@ -151,7 +151,9 @@ func (s *Service) handleAddClassStudents(w http.ResponseWriter, r *http.Request)
 	for _, e := range entries {
 		if e.Username != "" {
 			candNames = append(candNames, e.Username)
-			if _, seen := pwByUsername[e.Username]; !seen {
+			if _, seen := pwByUsername[e.Username]; seen && !identity.CanLinkByLogin(e.Username, "") {
+				return errBadRequest("重名或学号重复，" + chooseLogin)
+			} else if !seen {
 				if e.Password != nil {
 					pwByUsername[e.Username] = *e.Password
 				} else {
@@ -245,6 +247,7 @@ func (s *Service) addClassStudentsTx(
 	byID := make(map[string]UserView)
 	byName := make(map[string]UserView)
 	var resolvedStudentIDs []string
+	created := map[string]bool{}
 
 	for _, sid := range uniqueStrings(sids) {
 		u, gErr := qtx.GetUserByID(ctx, sid)
@@ -271,8 +274,9 @@ func (s *Service) addClassStudentsTx(
 			if ph == "" {
 				return nil, errNeedPasswordHash{username: uname, password: pwByUsername[uname]}
 			}
+			expires := s.now().Add(identity.TemporaryTTL)
 			ins, iErr := qtx.InsertStudentUser(ctx, sqlcgen.InsertStudentUserParams{
-				ID: uuid.NewString(), Username: uname, PasswordHash: ph, CreatedAt: s.now(),
+				ID: uuid.NewString(), Username: uname, PasswordHash: ph, CreatedAt: s.now(), TemporaryPasswordExpiresAt: &expires,
 			})
 			if iErr != nil {
 				if !db.IsNotFound(iErr) {
@@ -287,11 +291,15 @@ func (s *Service) addClassStudentsTx(
 					return nil, gErr
 				}
 			} else {
+				created[ins.ID] = true
 				u = sqlcgen.GetUserByUsernameRow(ins)
 			}
 		}
 		if err := validateActiveStudentRow(u.Role, u.Disabled); err != nil {
 			return nil, err
+		}
+		if !created[u.ID] && !identity.CanLinkByLogin(uname, u.DisplayName) {
+			return nil, errConflict("已有账号，" + chooseLogin)
 		}
 		byName[uname] = toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt))
 		resolvedStudentIDs = append(resolvedStudentIDs, u.ID)
@@ -305,8 +313,9 @@ func (s *Service) addClassStudentsTx(
 			continue
 		}
 		prevSID = sid
-		if err := qtx.InsertMembership(ctx, sqlcgen.InsertMembershipParams{
-			ID: uuid.NewString(), ClassID: liveCls.ID, StudentID: sid, JoinedAt: ts,
+		if err := qtx.InsertLinkedMembership(ctx, sqlcgen.InsertLinkedMembershipParams{
+			AllowPasswordReset: created[sid] || actor.Role == "admin",
+			ID:                 uuid.NewString(), ClassID: liveCls.ID, StudentID: sid, JoinedAt: ts,
 		}); err != nil {
 			return nil, err
 		}

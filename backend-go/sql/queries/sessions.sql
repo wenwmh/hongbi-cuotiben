@@ -5,6 +5,8 @@ SELECT
   s.auth_version AS session_auth_version,
   s.expires_at,
   u.username,
+  u.display_name,
+  u.temporary_password_expires_at,
   u.role,
   u.password_hash,
   u.auth_version AS user_auth_version,
