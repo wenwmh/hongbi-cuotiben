@@ -39,7 +39,8 @@ class GlobalHeavyQuotaMiddleware:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         path = scope["path"]
-        if not (path in _HEAVY_EXACT or path.startswith(_HEAVY_PREFIXES)):
+        # Lexical features share the independent /embed/local budget.
+        if path == "/math/features" or not (path in _HEAVY_EXACT or path.startswith(_HEAVY_PREFIXES)):
             return await self.app(scope, receive, send)
 
         sem = get_global_heavy_semaphore()

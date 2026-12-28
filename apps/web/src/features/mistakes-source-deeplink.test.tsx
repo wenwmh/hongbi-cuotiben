@@ -240,6 +240,7 @@ describe('PR #8 拆包 2：错题来源追踪、含图角标、全选、ctex 导
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -341,14 +342,23 @@ describe('PR #8 拆包 2：错题来源追踪、含图角标、全选、ctex 导
 
     // 2. 在 60ms 延迟滚动触发前卸载组件：定时器被 clearTimeout 清理，绝不回调 scrollIntoView
     scrollSpy.mockClear();
-    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.fn(window.setTimeout);
+    const clearTimeoutSpy = vi.fn(window.clearTimeout);
+    vi.stubGlobal('setTimeout', setTimeoutSpy);
+    vi.stubGlobal('clearTimeout', clearTimeoutSpy);
     const secondRender = renderRoutes('/batches/b1/submissions/s1?resultId=r2&page=2');
-    expect(await screen.findByAltText('原卷第 2 页', {}, { interval: 10 })).toBeInTheDocument();
-    // 卸载前尚未触发 60ms 延迟滚动
+    await vi.waitFor(() => {
+      expect(screen.getByAltText('原卷第 2 页')).toBeInTheDocument();
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 60);
+    }, { interval: 1, timeout: 5000 });
+    const scrollIndex = setTimeoutSpy.mock.calls.findLastIndex(([, delay]) => delay === 60);
+    const scrollTimer = setTimeoutSpy.mock.results[scrollIndex].value;
     expect(scrollSpy).not.toHaveBeenCalled();
+    clearTimeoutSpy.mockClear();
     secondRender.unmount();
-    expect(clearTimeoutSpy).toHaveBeenCalled();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(scrollTimer);
+    vi.advanceTimersByTime(60);
     expect(scrollSpy).not.toHaveBeenCalled();
   });
 
