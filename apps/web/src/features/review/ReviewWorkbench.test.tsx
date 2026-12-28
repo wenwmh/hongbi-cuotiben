@@ -56,6 +56,27 @@ beforeEach(() => {
 });
 
 describe('复核队列与判分面板', () => {
+  it('空规则只提供整题改分，初审零分明确显示在确认键上', async () => {
+    await openReview({ score: 0, maxScore: 5, verdict: 'wrong', stepScores: [], partResults: [],
+      paperQuestion: { rubric: [{ id: '', step: '', points: 0 }] } });
+    expect(screen.getByText('暂无分步依据 · 整题 5 分')).toBeVisible();
+    expect(screen.queryByText('逐项调分')).toBeNull();
+    expect(screen.queryByText(/— \/ 0 分/)).toBeNull();
+    expect(button('确认 0 分 Y')).toBeEnabled();
+    click(/手动判分/);
+    fill(/手填得分/, '2.5');
+    expect(button('提交手动判分')).toBeEnabled();
+    expect(screen.getAllByRole('spinbutton')).toHaveLength(1);
+  });
+
+  it('Y 键提交按钮明示的初审分值', async () => {
+    await openReview({ score: 1.5 });
+    expect(button('确认 1.5 分 Y')).toBeEnabled();
+    api.patchResult.mockReturnValue(new Promise(() => {}));
+    fireEvent.keyDown(window, { key: 'y' });
+    await waitFor(() => expect(api.patchResult).toHaveBeenCalledWith('r1', expect.objectContaining({ score: 1.5 })));
+  });
+
   it('题项、筛选、模式、离开链接和刷新均保护手填草稿，明确放弃后同题切模式清空输入', async () => {
     const { router } = await openReview();
     click(/手动判分/);

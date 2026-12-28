@@ -1218,7 +1218,7 @@ export function BatchesPage() {
             {meta.review && (
               <button type="button" className="relative z-10 cursor-pointer rounded border border-[var(--verdict-wrong-border)] px-2 py-1 text-xs text-[var(--verdict-wrong)]"
                 onClick={() => navigate(`/batches/${row.batchId}/review`)}>
-                {reviewTopics > 0 ? reviewTopics + ' 题待裁定' : reviewPapers + ' 份待裁定'} →
+                {reviewTopics || reviewPapers} 份待复核 →
               </button>
             )}
 

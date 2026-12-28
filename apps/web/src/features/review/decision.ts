@@ -1,4 +1,4 @@
-import type { PartResult, ResultPatch, StepScoreItem } from '@hongbi/schema';
+import { rubricList, type PartResult, type ResultPatch, type StepScoreItem } from '@hongbi/schema';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
 
 export const filters = ['全部', '读数分歧', '过程分存疑', '复合多小问', '涂改与辅助线', '缺页待补拍', '暂挂'] as const;
@@ -114,7 +114,13 @@ export function points(item: ReviewResult): Point[] {
       : [{ partId: part.partId, label: part.partNo, max: part.maxScore, score: part.score }]);
   if (item.stepScores?.length) return item.stepScores.map((step) => stepPoint(step));
   const source = item.paperQuestion ?? item.draftQuestion;
-  return (source?.rubric ?? []).map((rule) => ({ stepId: rule.id, label: rule.step, max: rule.points, score: null }));
+  if (!source?.rubric?.length || !(item.maxScore > 0)) return [];
+  // 调分会按原顺序回写整套规则，不能只过滤掉异常行。
+  const rubric = rubricList.safeParse(source.rubric);
+  if (!rubric.success || rubric.data.some(rule => !validScore(rule.points, item.maxScore))) return [];
+  const total = rubric.data.reduce((sum, rule) => sum + rule.points, 0);
+  if (round(total) !== item.maxScore) return [];
+  return rubric.data.map(rule => ({ stepId: rule.id, label: rule.step, max: rule.points, score: null }));
 }
 
 export function adjustedPatch(item: ReviewResult, values: string[], halfSteps = true): GradePatch | null {

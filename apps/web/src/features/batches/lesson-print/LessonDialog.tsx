@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Button, ModalDialog } from '@/components/ui/primitives';
+import { Button, buttonVariants, ModalDialog } from '@/components/ui/primitives';
 import { MathText, formatMathSummaryText } from '@/components/MathText';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
 import { api } from '@/lib/api';
@@ -27,6 +27,8 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
   const [diagrams, setDiagrams] = useState<string[]>([]);
   const [diagramVersion, setDiagramVersion] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
+  const fileHint = useId();
+  const [fileNames, setFileNames] = useState('');
   const [fileError, setFileError] = useState('');
   const [readingFile, setReadingFile] = useState(false);
   const [checked, setChecked] = useState<object>();
@@ -43,7 +45,7 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const practice = similar.data?.[index];
+  const practice = similar.isError ? undefined : similar.data?.[index];
   const base = useMemo(() => buildLessonPrintModel({ ...snapshot, page }), [snapshot, page]);
   const model = useMemo(() => ({ ...base, review: { ...base.review, practice } }), [base, practice]);
   const { evidence, lesson } = model;
@@ -83,12 +85,14 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
 
   function restoreOriginalFigures() {
     if (fileInput.current) fileInput.current.value = '';
+    setFileNames('');
     setDiagrams([]);
     setDiagramVersion(version => version + 1);
     setFileError('');
   }
 
   async function readDiagrams(files: File[]) {
+    setFileNames(files.map(file => file.name).join('、'));
     setFileError('');
     if (files.length > 2 || files.some(file => file.size > 512000)) {
       setFileError('请选择至多两张讲解图，每张不超过 500 KB。');
@@ -107,7 +111,7 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
     }
   }
 
-  const canPrint = ready && !similar.isLoading && !readingFile && !fileError && !error;
+  const canPrint = ready && !similar.isFetching && !readingFile && !fileError && !error;
   function print() {
     if (dirty()) {
       setError('请先保存或撤销未提交的改动。');
@@ -121,7 +125,7 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
       description={[student, model.heading, model.topics].filter(Boolean).join(' · ')}
       footer={<>
         <Button variant="secondary" onClick={close}>取消</Button>
-        <Button disabled={!canPrint} onClick={print}>打印 / 另存为 PDF</Button>
+        <Button variant="primary" disabled={!canPrint} onClick={print}>打印 / 另存为 PDF</Button>
       </>}>
       <div className="grid gap-3 text-sm">
         <p>请选择 A4 纸张、100% 缩放，关闭浏览器页眉页脚。</p>
@@ -132,7 +136,10 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
             </select>
           </label>
         )}
-        {similar.data?.length ? <>
+        {similar.isError ? <div className="flex flex-wrap items-center gap-2">
+          <p role="alert">迁移题读取失败，可继续打印，第 2 页将保留同类巩固区。</p>
+          <Button size="sm" disabled={similar.isFetching} onClick={() => void similar.refetch()}>重试</Button>
+        </div> : similar.data?.length ? <>
           <label>迁移练习
             <select className="block w-full" value={index} onChange={e => setIndex(Number(e.target.value))}>
               {similar.data.map((item, i) => (
@@ -146,18 +153,26 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
             <input type="checkbox" checked={moveAnswer} onChange={e => setMoveAnswer(e.target.checked)} />
             将迁移练习答案移至第 4 页核对区
           </label>}
-        </> : !similar.isLoading && <p>暂无迁移题，第 2 页将保留同类巩固区。</p>}
-        <label>第 3 页讲解图（可选，默认沿用原题图）
-          <input ref={fileInput} type="file" disabled={readingFile} className="block w-full" multiple accept=".svg"
-            onChange={e => void readDiagrams(Array.from(e.target.files ?? []))} />
-        </label>
-        {(fileError || diagrams.length > 0) && (
-          <Button variant="secondary" disabled={readingFile} onClick={restoreOriginalFigures}>沿用原题图</Button>
-        )}
+        </> : similar.isLoading ? <p role="status">正在读取迁移题…</p> : <p>暂无迁移题，第 2 页将保留同类巩固区。</p>}
+        <div className="grid gap-2">
+          <p id={fileHint} className="text-xs text-[var(--ink-secondary)]">可选，默认沿用原题图。SVG，最多 2 张，每张 ≤ 500 KB</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className={buttonVariants({ className: 'focus-within:ring-2 focus-within:ring-[var(--brand)]' })}>
+              选择第 3 页讲解图
+              <input ref={fileInput} type="file" className="sr-only" aria-describedby={fileHint}
+                disabled={readingFile} multiple accept=".svg"
+                onChange={e => void readDiagrams(Array.from(e.target.files ?? []))} />
+            </label>
+            {(fileError || diagrams.length > 0) && (
+              <Button variant="secondary" disabled={readingFile} onClick={restoreOriginalFigures}>沿用原题图</Button>
+            )}
+          </div>
+          <span aria-live="polite" className="break-all text-xs empty:hidden">{fileNames}</span>
+        </div>
         {!model.redo.hasStem && <p>缺少原题，重做时需对照原卷。</p>}
         {scan === null && <p>缺少原卷图，第 1 页改用题干与作答记录。</p>}
         {missing && <p>部分题图缺失，请对照原卷。</p>}
-        {model.review.unmatched > 0 && <p>部分小问缺少对应评分依据，请核对分问记录。</p>}
+        {model.review.unmatched > 0 && <p>部分小问与作答未能对应，请核对分问记录。</p>}
         {lesson.solutions.some(step => !step.analysis) && <p>部分解析缺失，请在讲评时补充推导。</p>}
         {(fileError || error) ? <p role="alert">{fileError || error}</p>
           : !ready && <p role="status">正在检查字体、图片与四页版心…</p>}

@@ -88,7 +88,7 @@ export function DecisionPanel({ task, draft, change, conflict, paused, busy, onP
         <h3>原始笔迹</h3>
         <div className="review-ink"><InkDetail key={draft.page} task={task} page={draft.page} /></div>
       </section>}
-      {basis.length > 0 && <section>
+      {basis.length === 0 ? <p>暂无分步依据 · 整题 {result.maxScore} 分</p> : <section>
         <div className="review-between">
           <h3>{adjusting || manualParts ? '调整采分点' : '评分依据'}</h3>
           {!editing && <button disabled={!canAdjust} onClick={() => change({ mode: 'adjust' })}>
