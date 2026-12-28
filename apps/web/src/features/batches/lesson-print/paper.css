@@ -1,0 +1,253 @@
+/* Named page keeps the existing worksheet @page margins outside this export. */
+@page hongbi-lesson {
+  size: 210mm 297mm;
+  margin: 0;
+}
+
+body > .lp-portal {
+  position: fixed;
+  top: 0;
+  left: -300mm;
+  width: 210mm;
+  pointer-events: none;
+}
+
+@media print {
+  html:has(body > .lp-portal[data-ready]),
+  html body:has(> .lp-portal[data-ready]) {
+    page: hongbi-lesson;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  html body:has(> .lp-portal[data-ready]) > #root,
+  html body:has(> .lp-portal[data-ready]) > :not(.lp-portal),
+  body > .lp-portal:not([data-ready]) {
+    display: none !important;
+  }
+  body > .lp-portal[data-ready] {
+    position: static;
+    page: hongbi-lesson;
+    margin: 0;
+    padding: 0;
+    print-color-adjust: exact;
+  }
+}
+
+.lp-book {
+  --ink: #181817;
+  --secondary: #3f4b5c;
+  --muted: #647082;
+  --paper: #fff;
+  --stone: #f7f7f6;
+  --hairline: .5pt solid #e3e3e1;
+  --red: #b93226;
+  --wash: #fcf5f4;
+  --green: #16794b;
+  --aux: #165eb0;
+  --tint-a: #dce7f2;
+  --tint-b: #f6e2e0;
+  --sans: "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --serif: "Source Han Serif SC", "Noto Serif CJK SC", var(--sans);
+  width: 210mm;
+  color: var(--ink);
+  background: var(--paper);
+  font: 9.5pt/1.65 var(--sans);
+  font-variant-numeric: tabular-nums;
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
+
+.lp-page {
+  page: hongbi-lesson;
+  box-sizing: border-box;
+  width: 210mm;
+  /* 0.3 mm rounding allowance for Chromium's physical page conversion. */
+  height: 296.7mm;
+  padding: 16mm 15mm 15mm;
+  display: grid;
+  grid-template-rows: 8mm 18mm minmax(0, 1fr) 7mm;
+  grid-template-columns: 180mm;
+  break-inside: avoid;
+  --gap: 4mm;
+}
+
+.lp-page + .lp-page { break-before: page; }
+
+.lp-page > header,
+.lp-page > footer,
+.lp-heading,
+.lp-sign,
+.lp-card h2,
+.lp-write h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4mm;
+}
+
+.lp-page > header,
+.lp-page > footer {
+  color: var(--muted);
+  font-size: 7.5pt;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.lp-page > header {
+  border-bottom: var(--hairline);
+  padding-bottom: 2mm;
+}
+
+.lp-page > header b {
+  border-left: 2pt solid var(--red);
+  padding-left: 2mm;
+  letter-spacing: .02em;
+}
+
+.lp-page > header :is(b,strong) {
+  color: var(--ink);
+  font-size: 9pt;
+}
+
+.lp-page > header strong { max-width: 45mm; }
+.lp-page > header span,
+.lp-page > header strong,
+.lp-page > footer span,
+.lp-heading > span,
+.lp-summary .lp-topics {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lp-page > header span,
+.lp-heading > span {
+  flex: 1;
+  color: var(--secondary);
+}
+
+.lp-page > footer {
+  border-top: var(--hairline);
+  padding-top: 2mm;
+}
+
+.lp-page > footer b { color: var(--ink); }
+.lp-heading > span { border-left: var(--hairline); padding-left: 4mm; }
+.lp-heading h1 { font: 700 16pt/1.25 var(--sans); letter-spacing: -.015em; }
+.lp-score { font-size: 10pt; color: var(--secondary); }
+.lp-score b { font-size: 15pt; color: var(--ink); }
+
+.lp-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  padding-bottom: 4mm;
+  min-height: 0;
+}
+
+.lp-content > * { flex-shrink: 0; }
+.lp-content h2 { font: 600 10pt/1.35 var(--sans); color: var(--ink); }
+.lp-content :is(h2,p) { margin: 0; }
+.lp-book .math-text {
+  line-height: inherit;
+  overflow: visible;
+  white-space: pre-wrap;
+}
+
+.lp-book .math-text .katex {
+  display: inline-block;
+  max-width: none;
+  vertical-align: baseline;
+  white-space: nowrap;
+  font-size: 1.02em;
+  overflow: visible;
+  margin-inline: .18em;
+}
+
+.lp-book .math-text .katex-display {
+  margin: 4pt 0;
+  padding: 0;
+  overflow: visible;
+  white-space: normal;
+}
+
+.lp-book .math-text .katex.lp-wide {
+  display: block;
+  white-space: normal;
+  margin: 3pt 0;
+}
+
+.lp-book .lp-wide > .katex-html {
+  display: block;
+  white-space: normal;
+  line-height: 1.65;
+  text-align: left;
+}
+
+.lp-book .lp-wide .base { white-space: nowrap; }
+
+.lp-figures {
+  display: flex;
+  justify-content: center;
+  gap: 6mm;
+  font: 500 7.5pt/1.3 var(--sans);
+  color: var(--muted);
+  text-align: center;
+}
+
+.lp-figures figure { margin: 0; min-width: 0; }
+.lp-figures figcaption { margin-top: 2mm; }
+.lp-figures img,
+.lp-vector > svg {
+  width: 58mm;
+  max-width: 100%;
+  height: var(--figure-height, 48mm);
+  object-fit: contain;
+  margin: auto;
+}
+
+.lp-explain .lp-figures {
+  flex-direction: column;
+  justify-content: space-around;
+  gap: var(--gap);
+  --figure-height: 58mm;
+}
+
+.lp-vector text {
+  paint-order: stroke;
+  stroke: white;
+  stroke-width: 1.5pt;
+  stroke-linejoin: round;
+}
+
+.lp-explain .lp-vector [stroke-dasharray]:not([stroke-dasharray="none"]) {
+  stroke: var(--aux);
+  stroke-dasharray: 3 2;
+}
+
+.lp-page[data-compact] {
+  --gap: 2mm;
+  --figure-height: 42mm;
+  line-height: 1.48;
+}
+
+.lp-page[data-compact] .lp-explain .lp-figures { --figure-height: 43mm; }
+
+.lp-explain .lp-figures:has(figure):has(> :nth-child(3)) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  --figure-height: min(38mm, calc(165mm / var(--figure-rows) - 9mm));
+}
+
+.lp-columns:not(:has(figure)) {
+  grid-template-columns: 180mm;
+  grid-template-rows: auto 1fr;
+}
+
+.lp-columns .lp-figures:not(:has(figure)) {
+  flex-direction: row;
+  justify-content: start;
+  align-items: start;
+}

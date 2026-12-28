@@ -22,11 +22,9 @@ import {
   RotateCw,
   X,
   AlertCircle,
-  ChevronDown,
   ChevronRight,
   ChevronLeft,
   Plus,
-  Eye,
   CheckCircle2,
   FileCode2,
   Radio,
@@ -92,14 +90,7 @@ import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { IconButton } from '@/components/ui/icon-button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { SubmissionPdfMenu } from './lesson-print/SubmissionPdfMenu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import {
   AnimatedLayoutItem,
@@ -1940,67 +1931,23 @@ function SubmissionEditor() {
           )}
 
           {submission.status === 'done' && (
-            <DropdownMenu
-              open={pdfMenuOpen && isCurrentSubmission}
-              onOpenChange={(open) => {
-                if (!isCurrentSubmission) {
-                  setPdfMenuOpen(false);
-                  return;
-                }
-                setPdfMenuOpen(open);
-              }}
-            >
-              <DropdownMenuTrigger asChild>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={!isCurrentSubmission}
-                  aria-label="导出批注 PDF"
-                  className="max-sm:min-h-[40px] max-sm:min-w-[40px]"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">导出批注 PDF</span>
-                  <ChevronDown className="h-3 w-3 opacity-70" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-[240px]">
-                <DropdownMenuLabel>简洁版红笔批注</DropdownMenuLabel>
-                <DropdownMenuItem onSelect={() => triggerGuardedPdf('preview', 'compact')}>
-                  <Eye className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
-                  预览红笔批注 PDF（简洁版）
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <a
-                    href={api.submissionPdfUrl(submission.id, 'compact')}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      triggerGuardedPdf('download', 'compact');
-                    }}
-                  >
-                    <Download className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
-                    下载红笔批注 PDF（简洁版）
-                  </a>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel>讲评版（附扣分理由与错因）</DropdownMenuLabel>
-                <DropdownMenuItem onSelect={() => triggerGuardedPdf('preview', 'detailed')}>
-                  <Eye className="h-3.5 w-3.5 text-[var(--brand)]" />
-                  预览讲评批注 PDF（附扣分理由）
-                </DropdownMenuItem>
-                <DropdownMenuItem asChild>
-                  <a
-                    href={api.submissionPdfUrl(submission.id, 'detailed')}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      triggerGuardedPdf('download', 'detailed');
-                    }}
-                  >
-                    <Download className="h-3.5 w-3.5 text-[var(--brand)]" />
-                    下载讲评批注 PDF（附扣分理由）
-                  </a>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <SubmissionPdfMenu
+              open={pdfMenuOpen}
+              setOpen={setPdfMenuOpen}
+              current={isCurrentSubmission}
+              submission={submission}
+              batch={batch?.title ?? ''}
+              classId={batch?.classId}
+              batchVersion={batchQuery.dataUpdatedAt}
+              result={selectedResult}
+              page={safePage}
+              busy={Boolean(selectedResultId && (
+                pendingRegradeIds[selectedResultId] || savingIds.includes(selectedResultId) ||
+                undoPendingResultId === selectedResultId || deletingRegionByResult[selectedResultId] !== undefined
+              ))}
+              dirty={() => dirtyResultIdsRef.current.size > 0}
+              triggerGuardedPdf={triggerGuardedPdf}
+            />
           )}
 
           <IconButton

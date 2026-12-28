@@ -21,7 +21,6 @@ const ALLOWED_SVG_TAGS = new Set([
 ]);
 
 const ALLOWED_SVG_ATTRS = new Set([
-  'xmlns',
   'viewbox',
   'width',
   'height',
@@ -126,7 +125,8 @@ export function sanitizeSvgClient(raw: string, idPrefix?: string): string {
     const outDoc = document.implementation.createDocument('http://www.w3.org/2000/svg', 'svg', null);
     const rebuilt = cloneAllowedElement(root, outDoc, safePrefix);
     if (!rebuilt) return '';
-    rebuilt.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    // createElementNS already supplies the SVG namespace. A plain xmlns
+    // attribute can be serialized twice and break the print texture pass.
     return new XMLSerializer().serializeToString(rebuilt);
   } catch {
     return '';

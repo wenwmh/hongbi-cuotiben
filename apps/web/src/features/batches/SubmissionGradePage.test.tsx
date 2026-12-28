@@ -5,12 +5,13 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppProviders } from '@/app/providers';
 import { ApiError } from '@/lib/api';
+import { gradingRegionApi } from '@/lib/gradingRegionApi';
 import { BatchDetailPage } from './BatchDetailPage';
 import { SubmissionGradePage } from './SubmissionGradePage';
 
 const api = vi.hoisted(() => ({
   me: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), patchResult: vi.fn(),
-  getLastUndoToken: vi.fn(), undoResult: vi.fn(),
+  getLastUndoToken: vi.fn(), undoResult: vi.fn(), listMistakes: vi.fn(),
   listPromptTemplates: vi.fn(), getBatchStats: vi.fn(), listPapers: vi.fn(),
 }));
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -33,9 +34,9 @@ function makeSubmission(id: string, firstPage: number, count = 3) {
 }
 
 type Detail = ReturnType<typeof makeSubmission>;
-function open(subs: Detail[], search = '?filter=review') {
+function open(subs: Detail[], search = '?filter=review', classId?: string) {
   api.getBatch.mockImplementation(async () => ({
-    id: 'demo', title: '演示任务', ownerId: 'demo', referenceText: '', referenceFiles: [], instructions: '',
+    id: 'demo', title: '演示任务', classId, ownerId: 'demo', referenceText: '', referenceFiles: [], instructions: '',
     submissions: subs.map(({ results: _, ...summary }) => summary),
   }));
   api.getSubmission.mockImplementation(async (id: string) => structuredClone(subs.find((s) => s.id === id)));
@@ -65,6 +66,11 @@ function expectTarget(id: string, page: number) {
     `/api/submissions/${id[0]}/pages/${page}?resolution=full`);
 }
 
+async function selectLesson() {
+  fireEvent.keyDown(await screen.findByLabelText('导出批注 PDF'), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: /四页讲评与复练/ }));
+}
+
 describe('SubmissionGradePage 慢网连续审卷', () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -74,6 +80,78 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     api.listPapers.mockResolvedValue([]);
     api.getLastUndoToken.mockImplementation((id: string) => 'undo-' + id);
     api.undoResult.mockImplementation(async (id: string) => makeSubmission('a', 2).results[Number(id.slice(1))]);
+  });
+
+  it.each([
+    ['class-1', 'student-1'], ['class-1', undefined], [undefined, undefined],
+  ])('四页讲评按班级 %s 和学生 %s 读取迁移题，未绑定时跳过全库请求', async (classId, studentId) => {
+    const a = makeSubmission('a', 1, 1);
+    Object.assign(a.results[0], { status: 'ok', verdict: 'partial', mistakeId: 'mistake' });
+    Object.assign(a, { studentId });
+    api.listMistakes.mockResolvedValue([]);
+    const client = open([a], '', classId);
+    await selectLesson();
+    await screen.findByText(/暂无迁移题/);
+    if (classId || studentId) expect(api.listMistakes).toHaveBeenCalledWith({ classId, studentId });
+    else expect(api.listMistakes).not.toHaveBeenCalled();
+    await act(async () => { await client.invalidateQueries({ queryKey: ['batch', 'demo'] }); });
+    await waitFor(() => expect(screen.queryByText(/暂无迁移题/)).toBeNull());
+  });
+
+  it('同数量替图重新排版，沿用原题图清空选文件，原题更新关闭预览', async () => {
+    const a = makeSubmission('a', 1, 1);
+    const paperQuestion = { id: 'q', stemLatex: '解方程', updatedAt: '2026-01-01T00:00:00Z' };
+    Object.assign(a.results[0], { status: 'ok', verdict: 'partial', paperQuestion });
+    const client = open([a], '');
+    await selectLesson();
+    const input = await screen.findByLabelText<HTMLInputElement>(/第 3 页讲解图/);
+    const user = userEvent.setup();
+    for (const label of ['第一版', '第二版']) {
+      const previous = document.querySelector('.lp-book');
+      const file = new File([], 'diagram.svg', { type: 'image/svg+xml' });
+      file.text = async () => '<svg><text>' + label + '</text></svg>';
+      await user.upload(input, file);
+      await waitFor(() => expect(document.querySelector('.lp-explain')).toHaveTextContent(label));
+      expect(document.querySelector('.lp-book')).not.toBe(previous);
+    }
+    expect(input.files).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '沿用原题图' }));
+    expect(input.files).toHaveLength(0);
+    expect(document.querySelector('.lp-explain')).not.toHaveTextContent('第二版');
+    paperQuestion.updatedAt = '2026-01-02T00:00:00Z';
+    await act(async () => { await client.invalidateQueries({ queryKey: ['submission', 'a'] }); });
+    await waitFor(() => expect(document.querySelector('.lp-book')).toBeNull());
+  });
+
+  it.each(['undo', 'deleteRegion'])('%s 完成前拦截当前题的四页导出', async (operation) => {
+    const a = makeSubmission('a', 1, 1);
+    Object.assign(a.results[0], {
+      status: 'ok', verdict: 'partial', answerSliceKey: 'crop.webp',
+      answerRegions: [100, 300].map(y => ({ page: 1, kind: 'work', bbox: [50,y,900,y+100] })),
+    });
+    const client = open([a], '');
+    await screen.findByLabelText('第 1 题得分');
+    const remove = vi.spyOn(gradingRegionApi, 'deleteAnswerRegion').mockReturnValue(new Promise(() => {}));
+    try {
+      if (operation === 'undo') {
+        api.patchResult.mockResolvedValue({ ...a.results[0], score: 5, verdict: 'correct' });
+        api.undoResult.mockReturnValue(new Promise(() => {}));
+        fireEvent.keyDown(window, { key: 'c' });
+        await waitFor(() => expect(api.patchResult).toHaveBeenCalled());
+        await waitFor(() => expect(client.isMutating()).toBe(0));
+        fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+        await waitFor(() => expect(api.undoResult).toHaveBeenCalled());
+      } else {
+        fireEvent.click(screen.getByLabelText('删除区域 1'));
+        fireEvent.click(screen.getByLabelText('确认删除区域 1'));
+        expect(remove).toHaveBeenCalled();
+      }
+      await selectLesson();
+      expect(await screen.findByText('请先完成当前题的复核与定分。')).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+      remove.mockRestore();
+    }
   });
 
   it('首个挂载的 img 直达深链，图未加载也能连切十题；旧卷迟到不串题、不卸载外壳', async () => {
