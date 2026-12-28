@@ -83,12 +83,14 @@ export function BankResults({ bank }: { bank: BankState }) {
       ) : (
         !items.length && <div className="hb-panel">没有符合条件的题目</div>
       )}
-      <ul className="hb-stack" aria-label="题库列表">
+      <ul className={selected.length ? 'hb-stack pb-24 max-sm:pb-36' : 'hb-stack'} aria-label="题库列表">
         {items.map((q: BankQuestion, i) => {
           const checked = selectedMap.has(q.id);
           const job = manage.batch.byId.get(q.id);
           const busy = manage.batch.busy(q.id);
-          const rate = classRate(q, rates.data?.get(q.id));
+          const rate = classroom && classRate(q, rates.data?.get(q.id));
+          const hasClassStats = classroom && (q.classApplicableCount === 0 ||
+            (feed.isSuccess && (!batches.length || rates.isSuccess)));
           const refs = sources.data?.byQuestion.get(q.id);
           return (
             <li className="hb-panel hb-card" key={q.id} data-pool-question-id={q.id}>
@@ -118,12 +120,7 @@ export function BankResults({ bank }: { bank: BankState }) {
                 <span className="ml-auto">
                   本班错误率{' '}
                   <b className={rate != null && rate >= 0.3 ? 'hb-risk' : ''}>
-                    {rate != null
-                      ? percentage(rate, 1)
-                      : q.classApplicableCount === 0 ||
-                          (classroom && feed.isSuccess && (!batches.length || rates.isSuccess))
-                        ? '未考'
-                        : '—'}
+                    {rate != null ? percentage(rate, 1) : hasClassStats ? '暂无已核分数据' : '—'}
                   </b>
                 </span>
                 <span>组卷 {q.assemblyCount ?? q.usageCount} 次</span>

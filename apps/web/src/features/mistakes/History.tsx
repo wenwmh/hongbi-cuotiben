@@ -14,7 +14,7 @@ export function History() {
   const [params, setParams] = useSearchParams();
   const room = parseIdParam(params.get('classId'));
   const [selectionRoom, setSelectionRoom] = useState(room);
-  const [person, setPerson] = useState(params.get('studentId') ?? '');
+  const person = parseIdParam(params.get('studentId'));
   const [period, setPeriod] = useState('全部时间');
   const [year, setYear] = useState(new Date().getFullYear());
   const [from, setFrom] = useState('');
@@ -23,11 +23,12 @@ export function History() {
   const [topic, setTopic] = useState('');
   const [checked, setChecked] = useState(new Set<string>());
   useLayoutEffect(() => {
+    setChecked(previous => previous.size ? new Set<string>() : previous);
+    setTopic('');
+  }, [room, person]);
+  useLayoutEffect(() => {
     if (selectionRoom === room) return;
     setSelectionRoom(room);
-    setPerson('');
-    setChecked(new Set());
-    setTopic('');
     if (params.has('studentId')) patchSearchParams(setParams, { studentId: null });
   }, [room, selectionRoom, params, setParams]);
 
@@ -114,11 +115,7 @@ export function History() {
             value={student?.id ?? ''}
             className="w-40"
             options={(students.data ?? []).map((s) => ({ label: s.displayName || s.username, value: s.id }))}
-            onValueChange={(id) => {
-              setPerson(id);
-              setChecked(new Set());
-              setTopic('');
-            }}
+            onValueChange={(id) => patchSearchParams(setParams, { studentId: id })}
           />
           <Select
             aria-label="考点"
