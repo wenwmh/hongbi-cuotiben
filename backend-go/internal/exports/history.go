@@ -72,14 +72,29 @@ func snapshotKey(key string) *string {
 	return &key
 }
 
-func (eq *ExportQuestion) useSnapshot(q *history.StoredQuestion, maxScore float64) {
+func (eq *ExportQuestion) useSnapshot(q *history.StoredQuestion, maxScore float64, answers, analysis bool) {
 	eq.MaxScore = maxScore
 	eq.StemLatex, eq.OptionsJSON, eq.OptionLayout = q.StemLatex, q.OptionsJSON, q.OptionLayout
 	eq.StructuredOptions = snapshotOptions(q.StoredBody)
 	eq.FigureKind, eq.FigureSVG, eq.FigureImageKey = q.FigureKind, ptrStr(q.FigureSVG), q.FigureKey
 	eq.Kind = q.Kind()
+	if s := q.Solution; answers && s != nil {
+		eq.IncludePartPts = true
+		eq.AnswerLatex, eq.AnswerSource, eq.Rubric = s.AnswerLatex, s.AnswerSource, s.Rubric
+		if analysis {
+			eq.AnalysisLatex = s.AnalysisLatex
+		}
+	}
 	for _, part := range q.Parts {
+		var feedback history.Feedback
+		if answers && q.Solution != nil {
+			feedback = q.Solution.Parts[part.ID]
+			if !analysis {
+				feedback.AnalysisLatex = ""
+			}
+		}
 		eq.Parts = append(eq.Parts, QuestionPart{
+			MaxScore: feedback.MaxScore, AnswerLatex: feedback.AnswerLatex, AnalysisLatex: feedback.AnalysisLatex, Rubric: feedback.Rubric,
 			ID: part.ID, PartNo: part.No, StemLatex: part.StemLatex, Kind: part.Kind(),
 			OptionsJSON: part.OptionsJSON, StructuredOptions: snapshotOptions(part.StoredBody), OptionLayout: part.OptionLayout,
 			FigureKind: part.FigureKind, FigureSVG: part.FigureSVG, FigureImageKey: snapshotKey(part.FigureKey),

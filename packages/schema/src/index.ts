@@ -1676,6 +1676,9 @@ const studentPart = questionPart.extend({
   structuredOptions: studentOptions.default([]),
 });
 export const studentMistakeView = z.object({
+  bodyFallback: z.boolean().optional(),
+  answerLatex: latex.optional(),
+  rubric: rubricList.optional(),
   stemSource: z.enum(['assignment_snapshot', 'current_mistake']).optional(),
   attempts: z.array(mistakeAttempt).optional(),
   id,

@@ -29,6 +29,9 @@ type Attempt struct {
 	Decisions         json.RawMessage `json:"decisions"`
 
 	snapshot           json.RawMessage
+	releasedSolution   json.RawMessage
+	hasSnapshot        bool
+	sameVersion        bool
 	HasCurrentQuestion bool `json:"-"`
 	ShowAnswers        bool `json:"-"`
 }
@@ -41,7 +44,7 @@ func (a Attempt) Key() string {
 }
 
 const studentLinks = `
- SELECT DISTINCT m.id ref,rid FROM mistakes m
+ SELECT DISTINCT m.id ref,rid,m.question_result_id current_id,m.paper_question_id slot_id FROM mistakes m
  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(m.history_result_ids,'[]') ||
    jsonb_build_array(m.question_result_id)) AS h(rid)
  WHERE m.owner_id=$1 AND m.id=ANY($2::text[])`
@@ -68,12 +71,22 @@ const attemptsSQL = `
      THEN a.question_snapshot ELSE '[]'::jsonb END) WITH ORDINALITY AS matched(entry,pos)
    WHERE nullif(btrim(normalize(entry->>'no', NFKC),' 第题.、'),'') =
          btrim(normalize(r.question_no, NFKC),' 第题.、')
-   HAVING count(*)=1), q.id IS NOT NULL,
+   HAVING count(*)=1), q.id IS NOT NULL, a.question_snapshot IS NOT NULL,
+ r.assessed_version IS NOT NULL AND q.id IS NOT NULL AND r.assessed_version = hongbi_question_revision(q),
+ -- Read solutions in the same statement as the revision check. Only the
+ -- canonical returned attempt may supply feedback to a frozen body.
+ CASE WHEN b.show_answers AND l.current_id=r.id AND a.question_snapshot IS NOT NULL AND q.id IS NOT NULL
+ THEN jsonb_build_object('answerLatex',q.answer_latex,'analysisLatex',q.analysis_latex,
+   'answerSource',q.answer_source,'rubric',coalesce(pi.rubric_override,q.rubric),
+   'stemLatex',q.stem_latex,'optionsJson',q.options_json,'structuredOptions',q.structured_options,
+   'parts',hongbi_apply_part_scores_override(q.parts,pi.part_scores_override)) END,
  coalesce((SELECT jsonb_agg(jsonb_build_object('at',e.version,'action',e.action,'verdict',e.verdict,'score',e.score)
  ORDER BY e.version) FROM result_review_events e WHERE e.result_id=r.id),'[]')
  FROM links l JOIN question_results r ON r.id=l.rid JOIN submissions s ON s.id=r.submission_id
  JOIN batches b ON b.id=s.batch_id LEFT JOIN assignments a ON a.batch_id=b.id
  LEFT JOIN questions q ON q.id=r.question_id AND q.owner_id=b.owner_id
+ LEFT JOIN paper_items pi ON pi.id=coalesce(l.slot_id,r.paper_question_id,r.paper_item_id)
+   AND pi.owner_id=b.owner_id AND pi.question_id=q.id
  WHERE s.student_id=$1 AND s.status='done' AND r.status='ok' AND r.score<r.max_score
  AND r.recheck->>'status' IS DISTINCT FROM 'pending'
  AND ($3::text='' OR (b.assessment_date>=nullif($3,'')::date AND b.assessment_date<nullif($4,'')::date))
@@ -86,7 +99,7 @@ func (f Filter) Student(ctx context.Context, pool *pgxpool.Pool, student string,
 
 // Class accepts result IDs from the authenticated teacher's roster query.
 func (f Filter) Class(ctx context.Context, pool *pgxpool.Pool, student string, ids []string, owner, class string) (map[string][]Attempt, error) {
-	return f.load(ctx, pool, student, ids, "SELECT rid AS ref,rid FROM unnest($2::text[]) AS h(rid)", " AND b.owner_id=$7 AND b.class_id=$8", owner, class)
+	return f.load(ctx, pool, student, ids, "SELECT rid AS ref,rid,NULL::text current_id,NULL::text slot_id FROM unnest($2::text[]) AS h(rid)", " AND b.owner_id=$7 AND b.class_id=$8", owner, class)
 }
 
 func (f Filter) load(ctx context.Context, pool *pgxpool.Pool, student string, ids []string, links, visibility string, scope ...any) (map[string][]Attempt, error) {
@@ -107,7 +120,8 @@ func (f Filter) load(ctx context.Context, pool *pgxpool.Pool, student string, id
 			&ref, &a.ResultID, &a.QuestionID, &a.Version, &a.QuestionNo, &a.BatchID, &a.BatchTitle,
 			&a.ClassID, &a.AssignmentID, &a.SubmissionID, &a.AssessmentDate, &a.Source, &a.Topics,
 			&a.StudentAnswer, &a.Verdict, &a.Score, &a.MaxScore, &a.TeacherOverridden,
-			&a.RecheckStatus, &a.ShowAnswers, &a.snapshot, &a.HasCurrentQuestion, &a.Decisions,
+			&a.RecheckStatus, &a.ShowAnswers, &a.snapshot, &a.HasCurrentQuestion,
+			&a.hasSnapshot, &a.sameVersion, &a.releasedSolution, &a.Decisions,
 		); err != nil {
 			return nil, err
 		}

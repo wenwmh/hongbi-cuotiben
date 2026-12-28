@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 )
 
 // PaperExportPreflightIssue matches apps/web/src/lib/paperExportApi.ts PaperExportPreflightIssue.
@@ -40,7 +41,7 @@ type PaperExportPreflightResult struct {
 }
 
 var (
-	reStrongStemCue   = regexp.MustCompile(`(?:如图|如图所示|下图|上图|右图|左图|见图|见上图|见下图|图中)`)
+	reStrongStemCue   = figurepolicy.StrongStemCue
 	reChoiceGraphCue  = regexp.MustCompile(`(?:四个图形|下列图形|以下图形|四个图案|下列图案|四个图标|下列图标|以下图标|图标)`)
 	reBareOptLabel    = regexp.MustCompile(`^[A-Ha-h][.、．:：\s)]*$`)
 	spatialWarnStates = map[string]bool{

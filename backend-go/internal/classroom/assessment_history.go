@@ -63,7 +63,10 @@ func (s *Service) studentHistory(ctx context.Context, filter studentMistakeQuery
 		} else if item.StudentWrongLatex == "" {
 			item.StudentWrongLatex = selected.StudentAnswer
 		}
-		if q := selected.Snapshot(exports.SanitizeSVG); q != nil {
+		selected.ShowAnswers = selected.ShowAnswers && item.Source != nil && item.Source.ShowAnswers
+		q := selected.Snapshot(exports.SanitizeSVG)
+		item.BodyFallback = selected.NeedsFallback(q)
+		if q != nil {
 			item.useSnapshot(*selected.AssignmentID, q)
 		}
 		out = append(out, item)

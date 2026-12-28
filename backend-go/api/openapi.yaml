@@ -12562,7 +12562,14 @@ components:
           type: string
           readOnly: true
           enum: [assignment_snapshot, current_mistake]
-          description: "assignment_snapshot projects the complete frozen body for the selected attempt. current_mistake uses current content when the original body cannot be restored."
+          description: "assignment_snapshot projects the complete frozen body for the selected attempt. current_mistake identifies current content, including unchanged questions."
+        bodyFallback:
+          type: boolean
+          readOnly: true
+          description: "The selected attempt has no usable snapshot and its current body is unverified, or the snapshot is invalid."
+        answerLatex: {type: string, readOnly: true}
+        rubric: {type: array, readOnly: true, items: {$ref: '#/components/schemas/RubricItem'}}
+        answerSource: {type: string, enum: [official, ai_generated, teacher, none]}
         stemLatex:
           type: string
         studentWrongLatex:

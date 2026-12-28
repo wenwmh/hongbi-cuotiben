@@ -220,6 +220,7 @@ func LoadStudentMistakesDocument(
 		mStem, mAna, mSVG, mImgKey, mMode := m.StemLatex, m.AnalysisLatex, ptrStr(m.FigureSvg), ptrStr(m.FigureImageKey), m.FigureMode
 		mistakeFirst := true
 
+		attempt.ShowAnswers = canViewBatchResult && allowAnswers
 		snapshot := attempt.Snapshot(SanitizeSVG)
 		if snapshot != nil {
 			// Do not resolve or merge any live content into a frozen question.
@@ -293,12 +294,12 @@ func LoadStudentMistakesDocument(
 			nil, 5, effectiveAnswers, effectiveAnalysis, mistakeFirst,
 		)
 		if snapshot != nil {
-			eq.useSnapshot(snapshot, attempt.MaxScore)
-		} else if attempt.ResultID != "" {
+			eq.useSnapshot(snapshot, attempt.MaxScore, effectiveAnswers, effectiveAnalysis)
+		} else if attempt.NeedsFallback(snapshot) {
 			eq.StemLatex = "【历史题面不可还原，以下为当前版本】" + eq.StemLatex
 		}
 		if isOrphanGraded || !allowAnswers {
-			stripAllQuestionRasterAndUnreleasedMedia(&eq, true)
+			stripAllQuestionRasterAndUnreleasedMedia(&eq, isOrphanGraded || snapshot == nil)
 		}
 		if visQR != nil && (req.RequiresAttempt() || visQR.ID != ptrStr(m.QuestionResultID) || m.StudentWrongLatex == "") {
 			m.StudentWrongLatex = visQR.StudentAnswerLatex

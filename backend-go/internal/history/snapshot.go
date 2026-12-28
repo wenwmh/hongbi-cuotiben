@@ -49,7 +49,8 @@ type StoredQuestion struct {
 	Index      int   `json:"index"`
 	OrderIndex int32 `json:"orderIndex"`
 	StoredBody
-	Parts []StoredPart `json:"parts"`
+	Parts    []StoredPart `json:"parts"`
+	Solution *Solution    `json:"-"`
 }
 
 func snapshotVector(svg *string, sanitize func(string) string) *string {
@@ -65,34 +66,51 @@ func snapshotVector(svg *string, sanitize func(string) string) *string {
 // figure URLs. Old evidence keys must never be reachable through a snapshot.
 func (q *StoredQuestion) EnforceVectorPolicy(sanitize func(string) string) error {
 	vectorOnly := figurepolicy.VectorOnly(q.FigureKind)
-	check := func(b *StoredBody, required bool) error {
-		if !vectorOnly && !figurepolicy.VectorOnly(b.FigureKind) {
-			return nil
-		}
-		b.FigureSVG = snapshotVector(b.FigureSVG, sanitize)
-		if (required || b.FigureKey != "" || b.OptionLayout == "in_stem_figure") && b.FigureSVG == nil {
-			return errors.New("数理配图缺失，请先完成矢量重绘")
-		}
-		b.FigureKey = ""
-		for i := range b.StructuredOptions {
-			o := &b.StructuredOptions[i]
-			o.FigureSVG = snapshotVector(o.FigureSVG, sanitize)
-			if b.OptionLayout != "in_stem_figure" && (o.FigureKey != "" || o.Text == "") && o.FigureSVG == nil {
-				return errors.New("选项矢量图缺失，请先完成重绘")
-			}
-			o.FigureKey = ""
-		}
-		return nil
-	}
-	if err := check(&q.StoredBody, len(q.Parts) == 0 && len(q.StructuredOptions) == 0); err != nil {
-		return err
-	}
+	hasChildVector := false
 	for i := range q.Parts {
-		if err := check(&q.Parts[i].StoredBody, false); err != nil {
+		part := &q.Parts[i]
+		if !vectorOnly && !figurepolicy.VectorOnly(part.FigureKind) {
+			continue
+		}
+		options, err := part.checkVectorMedia(sanitize)
+		if err != nil {
 			return err
+		}
+		if part.FigureSVG == nil && figurepolicy.RequiresPartVector(part.FigureKind, options) {
+			return errors.New("小问缺少矢量图")
+		}
+		hasChildVector = hasChildVector || options || part.FigureSVG != nil
+	}
+	if vectorOnly {
+		options, err := q.checkVectorMedia(sanitize)
+		if err != nil {
+			return err
+		}
+		if q.FigureSVG == nil && figurepolicy.RequiresStemVector(q.StemLatex, options || hasChildVector) {
+			return errors.New("数理配图缺失，请先完成矢量重绘")
 		}
 	}
 	return nil
+}
+
+func (b *StoredBody) checkVectorMedia(sanitize func(string) string) (bool, error) {
+	b.FigureSVG = snapshotVector(b.FigureSVG, sanitize)
+	embedded := b.OptionLayout == "in_stem_figure"
+	if (b.FigureKey != "" || embedded) && b.FigureSVG == nil {
+		return false, errors.New("数理配图缺失，请先完成矢量重绘")
+	}
+	b.FigureKey = ""
+	hasOptions := false
+	for i := range b.StructuredOptions {
+		o := &b.StructuredOptions[i]
+		o.FigureSVG = snapshotVector(o.FigureSVG, sanitize)
+		if !embedded && (o.FigureKey != "" || strings.TrimSpace(o.Text) == "") && o.FigureSVG == nil {
+			return false, errors.New("选项矢量图缺失，请先完成重绘")
+		}
+		o.FigureKey = ""
+		hasOptions = hasOptions || (!embedded && o.FigureSVG != nil)
+	}
+	return hasOptions, nil
 }
 
 func (q StoredQuestion) FigureStorageKey(partID, optionKey string) string {
@@ -143,7 +161,16 @@ func (a Attempt) Snapshot(sanitize func(string) string) *StoredQuestion {
 		}
 		ids[part.ID], numbers[no] = true, true
 	}
+	if a.sameVersion && a.ShowAnswers && len(a.releasedSolution) > 0 {
+		q.Solution = q.matchSolution(a.releasedSolution)
+	}
 	return &q
+}
+
+// NeedsFallback distinguishes ordinary assignments without a snapshot from
+// an unknown revision or a snapshot that failed unique matching or validation.
+func (a Attempt) NeedsFallback(snapshot *StoredQuestion) bool {
+	return a.ResultID != "" && snapshot == nil && (!a.sameVersion || a.hasSnapshot)
 }
 
 func (b *StoredBody) prepare(showAnswers bool, sanitize func(string) string, maxOptions int) bool {
@@ -164,9 +191,6 @@ func (b *StoredBody) prepare(showAnswers bool, sanitize func(string) string, max
 	default:
 		return false
 	}
-	if !showAnswers && figurepolicy.VectorOnly(b.FigureKind) {
-		return false
-	}
 	if b.OptionsJSON == nil {
 		b.OptionsJSON = []string{}
 	}
@@ -176,10 +200,7 @@ func (b *StoredBody) prepare(showAnswers bool, sanitize func(string) string, max
 		}
 	}
 	media := func(key string, svg *string) (string, *string) {
-		if !showAnswers {
-			return "", nil
-		}
-		if figurepolicy.ReusableImageKey(b.FigureKind, &key) == nil {
+		if !showAnswers || figurepolicy.ReusableImageKey(b.FigureKind, &key) == nil {
 			key = ""
 		}
 		return key, snapshotVector(svg, sanitize)

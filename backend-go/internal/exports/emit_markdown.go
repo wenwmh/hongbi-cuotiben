@@ -137,7 +137,7 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 	if len(q.Parts) > 0 {
 		for pIdx, part := range q.Parts {
 			pLabel := FormatPartNo(part.PartNo)
-			if doc.IncludePartPts && part.MaxScore > 0 {
+			if (doc.IncludePartPts || q.IncludePartPts) && part.MaxScore > 0 {
 				bw.writeStr(fmt.Sprintf("### %s [%s分]\n\n", SanitizeMarkdownText(pLabel), FormatNumberCompact(part.MaxScore)))
 				if s := strings.TrimSpace(part.StemLatex); s != "" {
 					bw.writeStr(SanitizeMarkdownText(s) + "\n\n")

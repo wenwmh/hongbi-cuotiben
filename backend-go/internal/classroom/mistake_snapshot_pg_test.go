@@ -175,19 +175,24 @@ func TestIssue181CompositeSnapshotPG(t *testing.T) {
 func TestIssue181WholeQuestionFallbackPG(t *testing.T) {
 	f, student := newSnapshotHistory(t)
 	f.mustExec(`UPDATE mistakes SET stem_latex='STALE-CACHED-STEM' WHERE id='merged'`)
+	f.mustExec(`UPDATE batches SET show_answers=true WHERE id='old'`)
 	for name, raw := range map[string]any{
-		"missing":        nil,
-		"duplicate":      `[{"no":"1","stemLatex":"OLD-STEM"},{"no":"第１题","stemLatex":"AMBIGUOUS"}]`,
-		"invalidOptions": `[{"no":"1","stemLatex":"OLD-STEM","optionsJson":[{}]}]`,
-		"invalidPart":    `[{"no":"1","stemLatex":"OLD-STEM","parts":[{"id":"p","no":"1"}]}]`,
-		"invalidLayout":  `[{"no":"1","stemLatex":"OLD-STEM","optionLayout":"unknown"}]`,
-		"unsafeVector":   `[{"no":"1","stemLatex":"OLD-STEM","figureKind":"geometry","figureKey":"private/crop"}]`,
+		"missing":           nil,
+		"duplicate":         `[{"no":"1","stemLatex":"OLD-STEM"},{"no":"第１题","stemLatex":"AMBIGUOUS"}]`,
+		"invalidOptions":    `[{"no":"1","stemLatex":"OLD-STEM","optionsJson":[{}]}]`,
+		"invalidPart":       `[{"no":"1","stemLatex":"OLD-STEM","parts":[{"id":"p","no":"1"}]}]`,
+		"invalidLayout":     `[{"no":"1","stemLatex":"OLD-STEM","optionLayout":"unknown"}]`,
+		"textOnlyOptions":   `[{"no":"1","stemLatex":"OLD-STEM","figureKind":"geometry","structuredOptions":[{"key":"A","text":"OLD-A"}]}]`,
+		"textOnlyParts":     `[{"no":"1","stemLatex":"OLD-STEM","figureKind":"geometry","parts":[{"id":"p","no":"1","stemLatex":"OLD-PART"}]}]`,
+		"missingPartVector": `[{"no":"1","stemLatex":"OLD-STEM","parts":[{"id":"p","no":"1","stemLatex":"OLD-PART","figureKind":"chart","structuredOptions":[{"key":"A","text":"OLD-A"}]}]}]`,
+		"missingStemCue":    `[{"no":"1","stemLatex":"如图 OLD-STEM","figureKind":"geometry","structuredOptions":[{"key":"A","figureSvg":"<svg><text>OLD-A</text></svg>"}]}]`,
+		"unsafeVector":      `[{"no":"1","stemLatex":"OLD-STEM","figureKind":"geometry","figureKey":"private/crop"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.mustExec(`UPDATE assignments SET question_snapshot=$1::jsonb WHERE id='exam'`, raw)
 			rr := f.doJSON("GET", "/api/student/mistakes?source=exam", nil, student, nil)
 			rows := decodeRec[[]classroom.StudentMistakeView](t, rr)
-			if rr.Code != 200 || len(rows) != 1 || rows[0].StemSource != "current_mistake" || rows[0].StemLatex != "NEW-STEM" ||
+			if rr.Code != 200 || len(rows) != 1 || !rows[0].BodyFallback || rows[0].StemSource != "current_mistake" || rows[0].StemLatex != "NEW-STEM" ||
 				string(rows[0].OptionsJson) != `["NEW-OPTION-A","NEW-OPTION-B"]` ||
 				rows[0].OptionLayout != "list" || strings.Contains(rr.Body.String(), "OLD-") {
 				t.Fatal(rr.Body)
@@ -199,23 +204,133 @@ func TestIssue181WholeQuestionFallbackPG(t *testing.T) {
 
 func TestIssue181VectorMediaPG(t *testing.T) {
 	f, student := newSnapshotHistory(t)
-	f.mustExec(`UPDATE batches SET show_answers=true WHERE id='old'`)
 	f.mustExec(`UPDATE assignments SET question_snapshot='[{
       "no":"1","stemLatex":"OLD-STEM","figureKind":"geometry","figureKey":"private/evidence",
       "figureSvg":"<svg><text>OLD-VECTOR</text><script>SECRET</script></svg>",
       "parts":[{"id":"part","no":"1","stemLatex":"OLD-PART","structuredOptions":[
         {"key":"A","text":"OLD-NESTED","figureKey":"private/crop","figureSvg":"<svg><text>OLD-OPTION-FIG</text></svg>"}]}]
     }]'`)
-	for _, path := range []string{"?questionResultId=old", "/export?format=md&source=exam&mistakeIds=merged"} {
-		rr := f.doJSON("GET", "/api/student/mistakes"+path, nil, student, nil)
-		body := rr.Body.String()
-		if rr.Code != 200 || !strings.Contains(body, "OLD-VECTOR") || !strings.Contains(body, "OLD-OPTION-FIG") {
-			t.Fatalf("%s %d: %s", path, rr.Code, body)
-		}
-		for _, term := range []string{"NEW-", "SECRET", "private/", "snapshot-figures"} {
-			if strings.Contains(body, term) {
-				t.Fatalf("%s leaked %s: %s", path, term, body)
+	for _, show := range []bool{false, true} {
+		f.mustExec(`UPDATE batches SET show_answers=$1 WHERE id='old'`, show)
+		checkSnapshotExport(t, f, student, "&source=exam", []string{"OLD-STEM", "OLD-PART"}, []string{"NEW-", "SECRET", "private/", "历史题面不可还原"})
+		for _, path := range []string{"?questionResultId=old", "/export?format=md&source=exam&mistakeIds=merged"} {
+			rr := f.doJSON("GET", "/api/student/mistakes"+path, nil, student, nil)
+			body := rr.Body.String()
+			if rr.Code != 200 || !strings.Contains(body, "OLD-VECTOR") || !strings.Contains(body, "OLD-OPTION-FIG") {
+				t.Fatalf("%s %d: %s", path, rr.Code, body)
+			}
+			for _, term := range []string{"NEW-", "SECRET", "private/", "snapshot-figures"} {
+				if strings.Contains(body, term) {
+					t.Fatalf("%s leaked %s: %s", path, term, body)
+				}
 			}
 		}
 	}
+}
+
+func TestIssue181CurrentAssignmentPG(t *testing.T) {
+	f, student := newMergedHistory(t)
+	teacher := f.loginAs("history_owner", "TeacherPass!2026")
+	f.mustExec(`UPDATE questions SET stem_latex='CURRENT', answer_latex='TOPANSWER',analysis_latex='TOPANALYSIS',
+	  answer_source='official',rubric='[{"id":"r","step":"TOPSTEP","points":1}]',
+	  parts='[{"id":"p","partNo":"(1)","stemLatex":"SUBQUESTION","maxScore":2,
+	  "answerLatex":"SUBANSWER","analysisLatex":"SUBANALYSIS","rubric":[{"id":"s","step":"SUBSTEP","points":2}]}]' WHERE id='q'`)
+	f.mustExec(`INSERT INTO papers(id,owner_id,title,source_files,status,created_at,updated_at)
+	  VALUES('paper','teacher','数学','[]','done',now(),now())`)
+	f.mustExec(`INSERT INTO paper_items(id,paper_id,question_id,owner_id,order_index,no,max_score,part_scores_override,created_at,updated_at)
+	  VALUES('slot','paper','q','teacher',0,'1',5,'{"p":4}',now(),now())`)
+	for _, frozen := range []bool{false, true} {
+		resp := f.doJSON("POST", "/api/assignments", map[string]any{
+			"classId": "new", "paperId": "paper", "title": "作业", "includePaperQuestions": frozen, "showAnswers": true,
+		}, teacher, nil)
+		if resp.Code != http.StatusCreated {
+			t.Fatal(resp.Code, resp.Body)
+		}
+		a := decodeRec[classroom.AssignmentDetailView](t, resp)
+		if a.HasQuestionSnapshot != frozen || !a.ShowAnswers {
+			t.Fatal(resp.Body)
+		}
+		f.mustExec(`UPDATE batches SET published=true WHERE id=$1`, a.BatchID)
+		f.mustExec(`INSERT INTO submissions(id,batch_id,student_id,label,source_files,status,created_at,updated_at)
+		  VALUES($1,$1,'student','甲','[]','done',now(),now())`, a.BatchID)
+		f.mustExec(`INSERT INTO assignment_submissions(id,assignment_id,student_id,submission_id,state,submitted_at,returned_at,updated_at)
+		  VALUES($1,$1,'student',$2,'returned',now(),now(),now())`, a.ID, a.BatchID)
+		f.mustExec(`INSERT INTO question_results(id,submission_id,question_id,paper_item_id,order_index,question_no,verdict,score,max_score,status,updated_at)
+		  VALUES($1,$1,'q','slot',0,'1','wrong',0,5,'ok',now())`, a.BatchID)
+		f.mustExec(`UPDATE mistakes SET question_result_id=$1,stem_latex='CURRENT',analysis_latex='' WHERE id='merged'`, a.BatchID)
+		view := func() classroom.StudentMistakeView {
+			rr := f.doJSON("GET", "/api/student/mistakes/merged", nil, student, nil)
+			if rr.Code != 200 {
+				t.Fatal(rr.Code, rr.Body)
+			}
+			return decodeRec[classroom.StudentMistakeView](t, rr)
+		}
+		row := view()
+		if row.BodyFallback || (row.StemSource == "assignment_snapshot") != frozen || row.AnalysisLatex != "TOPANALYSIS" ||
+			row.AnswerSource != "official" || !strings.Contains(string(row.Parts), `"maxScore":4`) ||
+			!strings.Contains(string(row.Parts), "SUBANSWER") || !strings.Contains(string(row.Parts), "SUBANALYSIS") ||
+			!strings.Contains(string(row.Parts), "SUBSTEP") {
+			t.Fatalf("frozen=%v: %+v %s", frozen, row, row.Parts)
+		}
+		solutions := []string{"TOPANSWER", "TOPANALYSIS", "TOPSTEP", "SUBANSWER", "SUBANALYSIS", "SUBSTEP"}
+		want := append([]string{"CURRENT", "SUBQUESTION"}, solutions...)
+		if frozen {
+			if row.AnswerLatex != "TOPANSWER" || len(row.Rubric) != 1 || row.Rubric[0].Step != "TOPSTEP" {
+				t.Fatal(row)
+			}
+			want = append(want, "4分")
+		}
+		checkSnapshotExport(t, f, student, "", want, []string{"历史题面不可还原"})
+		checkSnapshotExport(t, f, student, "&includeAnswers=false", []string{"CURRENT"}, solutions)
+		checkSnapshotExport(t, f, student, "&includeAnalysis=false", []string{"TOPANSWER", "SUBANSWER"}, []string{"TOPANALYSIS", "SUBANALYSIS"})
+		if !frozen {
+			f.mustExec(`UPDATE assignments SET question_snapshot='[{"no":"1","stemLatex":"BAD"},{"no":"1","stemLatex":"BAD"}]' WHERE id=$1`, a.ID)
+			if !view().BodyFallback {
+				t.Fatal("duplicate snapshot did not warn")
+			}
+			checkSnapshotExport(t, f, student, "", []string{"历史题面不可还原", "CURRENT"}, []string{"BAD"})
+			f.mustExec(`UPDATE assignments SET question_snapshot=NULL WHERE id=$1`, a.ID)
+			f.mustExec(`UPDATE question_results SET assessed_version=NULL WHERE id=$1`, a.BatchID)
+			if !view().BodyFallback {
+				t.Fatal("unknown version did not warn")
+			}
+			checkSnapshotExport(t, f, student, "", []string{"历史题面不可还原", "CURRENT"}, nil)
+			continue
+		}
+		// Matching result hash, but the frozen choices predate grading.
+		f.mustExec(`UPDATE assignments SET question_snapshot=jsonb_set(question_snapshot,'{0,optionsJson}','["EARLY"]') WHERE id=$1`, a.ID)
+		if early := view(); early.AnswerLatex != "" || early.AnalysisLatex != "" || early.BodyFallback {
+			t.Fatal(early)
+		}
+		checkSnapshotExport(t, f, student, "", []string{"CURRENT", "EARLY"}, solutions)
+		f.mustExec(`UPDATE assignments SET question_snapshot=jsonb_set(question_snapshot,'{0,optionsJson}','[]') WHERE id=$1`, a.ID)
+		for _, change := range []string{
+			"UPDATE batches SET show_answers=false",
+			"UPDATE questions SET answer_latex='CHANGEDANSWER' WHERE id='q'",
+		} {
+			f.mustExec("UPDATE batches SET show_answers=true")
+			f.mustExec(change)
+			item := view()
+			if item.StemSource != "assignment_snapshot" || item.AnalysisLatex != "" || item.AnswerLatex != "" || len(item.Rubric) > 0 ||
+				!strings.Contains(string(item.Parts), `"maxScore":0`) || strings.Contains(string(item.Parts), "SUBANSWER") ||
+				strings.Contains(string(item.Parts), "SUBSTEP") || strings.Contains(string(item.Parts), "SUBANALYSIS") {
+				t.Fatalf("%s: %+v %s", change, item, item.Parts)
+			}
+			checkSnapshotExport(t, f, student, "", []string{"CURRENT", "SUBQUESTION"}, append(solutions, "CHANGEDANSWER", "4分"))
+		}
+	}
+}
+
+func TestIssue181ChildVectorOnlyPG(t *testing.T) {
+	f, student := newSnapshotHistory(t)
+	f.mustExec(`UPDATE assignments SET question_snapshot='[{
+	  "no":"1","stemLatex":"OLD-STEM","figureKind":"geometry",
+	  "parts":[{"id":"p","no":"1","stemLatex":"OLD-PART","figureKind":"chart",
+	    "structuredOptions":[{"key":"A","figureSvg":"<svg><text>CHILD-VECTOR</text></svg>"}]},
+	    {"id":"p2","no":"2","stemLatex":"TEXTONLY"}]}]' WHERE id='exam'`)
+	rr := f.doJSON("GET", "/api/student/mistakes?source=exam", nil, student, nil)
+	if rr.Code != 200 || !strings.Contains(rr.Body.String(), "CHILD-VECTOR") || strings.Contains(rr.Body.String(), "NEW-") {
+		t.Fatal(rr.Body)
+	}
+	checkSnapshotExport(t, f, student, "&source=exam", []string{"OLD-STEM", "OLD-PART", "TEXTONLY"}, []string{"NEW-", "历史题面不可还原"})
 }

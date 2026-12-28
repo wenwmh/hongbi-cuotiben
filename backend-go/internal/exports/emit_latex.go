@@ -107,7 +107,7 @@ func writeLaTeXQuestion(bw *errWriter, doc *ExportDocument, idx int, q ExportQue
 		for pIdx, part := range q.Parts {
 			pLabel := FormatPartNo(part.PartNo)
 			scoreTag := ""
-			if doc.IncludePartPts && part.MaxScore > 0 {
+			if (doc.IncludePartPts || q.IncludePartPts) && part.MaxScore > 0 {
 				scoreTag = fmt.Sprintf(" [%s分]", FormatNumberCompact(part.MaxScore))
 			}
 			bw.writeStr(fmt.Sprintf("\\par %s%s %s\n\n", EscapeTeXText(pLabel), EscapeTeXText(scoreTag), SanitizeLaTeXContent(strings.TrimSpace(part.StemLatex))))

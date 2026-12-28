@@ -38,6 +38,9 @@ function openBook(
     nullCorrections?: boolean;
     fallback?: boolean;
     composite?: boolean;
+    vector?: boolean;
+    sameVersion?: boolean;
+    released?: boolean;
     currentFallback?: boolean;
     denyOld?: boolean;
     legacy?: boolean;
@@ -58,20 +61,35 @@ function openBook(
     const fallback = old ? options.fallback : options.currentFallback;
     const frozen = old && !fallback;
     const composite = frozen && options.composite;
+    const released = !old && options.released;
     return {
       id: 'merged',
       questionId: 'q',
       title: '函数练习',
       stemLatex: old && !fallback ? 'OLDSTEM' : 'NEWSTEM',
-      stemSource: fallback ? 'current_mistake' : 'assignment_snapshot',
+      stemSource: fallback || options.sameVersion ? 'current_mistake' : 'assignment_snapshot',
+      bodyFallback: Boolean(fallback),
+      answerLatex: released ? 'TOPANSWER' : '',
+      rubric: released ? [{ id: 'r', step: 'TOPSTEP', points: 1 }] : [],
       studentWrongLatex: a.studentAnswerLatex,
       analysisLatex: old ? '' : '期末解析',
       figureSvg: null,
       figureImageUrl: composite ? snapshotBase : null,
       hasFigureImage: false,
       figureMode: 'auto',
-      figureKind: 'none',
-      parts: composite ? [{
+      figureKind: options.vector ? 'geometry' : 'none',
+      parts: options.vector ? [{
+        id: 'vector', partNo: '(1)', stemLatex: 'VECTORPART', figureKind: 'none',
+        figureSvg: '<svg viewBox="0 0 30 20"><text>VECTOR</text></svg>',
+        figureImageUrl: snapshotBase + '?partId=vector',
+        maxScore: 0, structuredOptions: [],
+      }, {
+        id: 'plain', partNo: '(2)', stemLatex: 'TEXTONLY', maxScore: 0,
+      }] : released ? [{
+        id: 'p', partNo: '(1)', stemLatex: 'SUBQUESTION', maxScore: 4,
+        answerLatex: 'SUBANSWER', analysisLatex: 'SUBANALYSIS',
+        rubric: [{ id: 's', step: 'SUBSTEP', points: 2 }],
+      }] : composite ? [{
         id: 'part', partNo: '(1)', stemLatex: 'OLDPART', optionLayout: 'list',
         optionsJson: ['OLDPARTOPTION'], structuredOptions: [],
         figureImageUrl: snapshotBase + '?partId=part',
@@ -291,4 +309,30 @@ it.each(['?source=exam', '?questionResultId=r-new'])('筛选和多次作答均�
   expect(within(warning.closest('section')!).getByText('NEWOPTION')).toBeVisible();
   expect(screen.queryByText('OLDSTEM')).toBeNull();
   expect(screen.queryByText('OLDOPTION')).toBeNull();
+});
+
+it.each(['', '?source=homework', '?questionResultId=r-old'])('同版无快照不误报回退 %s', async (search) => {
+  openBook(search, { sameVersion: true });
+  expect(await screen.findByText(search.includes('r-old') ? 'ANSWER-old' : 'ANSWER-new')).toBeVisible();
+  expect(screen.queryByText(/不可还原/)).toBeNull();
+});
+
+it('同版快照显示真实小问分值，展开后才显示参考答案、解析和采分点', async () => {
+  openBook('', { released: true });
+  expect(await screen.findByText(/（4 分）/)).toBeVisible();
+  expect(screen.queryByText('SUBANSWER')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '查看标准解析' }));
+  for (const text of ['TOPANSWER', '期末解析', 'TOPSTEP', 'SUBANSWER', 'SUBANALYSIS', 'SUBSTEP']) {
+    expect(screen.getByText(text)).toBeVisible();
+  }
+});
+
+it('复合数理题只在有图的小问展示矢量图，继承父题类型并屏蔽光栅', async () => {
+  openBook('?source=exam', { vector: true });
+  const stem = await screen.findByText('VECTORPART');
+  expect(screen.getByText('VECTOR')).toBeInTheDocument();
+  expect(screen.getByText('TEXTONLY')).toBeVisible();
+  expect(screen.queryByText('矢量图缺失，待审')).toBeNull();
+  expect(stem.closest('section')!.querySelector('img')).toBeNull();
+  expect(screen.queryByText(/不可还原/)).toBeNull();
 });

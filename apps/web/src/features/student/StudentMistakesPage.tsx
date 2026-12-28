@@ -1,5 +1,5 @@
 import { isMistakeSnapshotStale, useCorrectionSources } from '../mistakes/useCorrectionSources';
-import { AttemptQuestion, useAttemptView, type AttemptFocus } from '../mistakes/AttemptView';
+import { AttemptFeedback, AttemptQuestion, hasAttemptFeedback, useAttemptView, type AttemptFocus } from '../mistakes/AttemptView';
 import '../mistakes/student.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -1925,7 +1925,7 @@ function MistakeWorkbookSheet({
   const enrichedMistake = mistake as EnrichedStudentMistakeView;
   const attemptCount = enrichedMistake.attemptCount ?? 1;
   const allowShowAnswers = mistake.source ? mistake.source.showAnswers : true;
-  const hasVisibleAnalysis = allowShowAnswers && Boolean(mistake.analysisLatex.trim());
+  const hasVisibleAnalysis = allowShowAnswers && hasAttemptFeedback(mistake);
   const reviewReminder = getReviewReminder(mistake);
   const reversedCorrections = useMemo(() => [...mistake.corrections].reverse(), [mistake.corrections]);
   const isSubmitting =
@@ -2159,7 +2159,7 @@ function MistakeWorkbookSheet({
               </div>
               {analysisExpanded && (
                 <div className="mt-2 max-w-full overflow-x-auto border-t border-[var(--verdict-wrong-border)]/60 pt-2 text-[13.5px] leading-[1.85] text-[var(--ink-primary)]">
-                  <MathText text={mistake.analysisLatex} />
+                  <AttemptFeedback mistake={mistake} />
                 </div>
               )}
             </div>
