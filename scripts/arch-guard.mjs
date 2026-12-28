@@ -12,12 +12,36 @@ const mathContent = /^(?:stem|stemLatex|latex|formula|math|questionText|answerLa
 const inlineMath = /\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/g;
 const verdictColors = new Set(['#fdf3f2', '#faf4ef', '#a83a2a', '#9a4d18', '#1e6b4b', '#eff6f2']);
 
-function cold(color) {
+const neutralSurfaces = new Set(['--bg-canvas', '--bg-subtle', '--bg-hover', '--bg-surface', '--bg-sidebar']);
+
+function allowedColor(color, neutralOnly = false) {
   const rgb = color.length <= 5
     ? color.slice(1, 4).split('').map(digit => digit + digit)
     : color.slice(1, 7).match(/../g);
   const [red, green, blue] = rgb.map(channel => Number.parseInt(channel, 16));
-  return red <= green && green <= blue;
+  const neutral = Math.abs(red - blue) <= 2 && Math.abs(red - green) <= 2 && Math.abs(green - blue) <= 2;
+  return neutral || (!neutralOnly && red <= green && green <= blue);
+}
+
+function validSurface(surface, value, tokens) {
+  const resolving = new Set([surface]);
+  const verified = new Set();
+  function valid(candidate) {
+    if (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(candidate)) {
+      // §2.2 allows this three-step tint only on the hover surface.
+      if (surface === '--bg-hover' && candidate.toLowerCase() === '#ecece9') return true;
+      return allowedColor(candidate, neutralSurfaces.has(surface));
+    }
+    const name = /^var\(\s*(--[\w-]+)\s*\)$/.exec(candidate)?.[1];
+    if (!name || resolving.has(name) || !tokens.has(name)) return false;
+    if (verified.has(name)) return true;
+    resolving.add(name);
+    const allowed = tokens.get(name).every(valid);
+    resolving.delete(name);
+    if (allowed) verified.add(name);
+    return allowed;
+  }
+  return valid(value);
 }
 
 function mask(value) {
@@ -35,7 +59,7 @@ export function inspect(path, source) {
   function checkBackground(value, offset) {
     for (const match of value.matchAll(hex)) {
       const color = match[0].toLowerCase();
-      if (cold(color) || verdictColors.has(color)) continue;
+      if (allowedColor(color) || verdictColors.has(color)) continue;
       // Existing invalid-corner marker in the scan overlay.
       if (path === 'apps/web/src/components/ScanDocumentModal.tsx' && color === '#c93b2b') continue;
       report(offset + match.index, '暖色背景 ' + color + '，请使用 DESIGN.md 语义令牌');
@@ -55,12 +79,18 @@ export function inspect(path, source) {
 
   if (path.endsWith('.css')) {
     const css = source.replace(/\/\*[\s\S]*?\*\//g, mask);
-    // Canvas tokens must be independently verifiable. Verdict and ink tokens
-    // are separate palettes, including the deliberate red and review tints.
-    for (const match of css.matchAll(/(--bg-[\w-]+)\s*:\s*([^;}]+)/g)) {
-      const value = match[2].trim();
-      if (!/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value) || !cold(value)) {
-        report(match.index, match[1] + ' 应为不透明冷瓷底色 (R <= G <= B)');
+    const declarations = [...css.matchAll(/(--[\w-]+)\s*:\s*([^;{}]*)/g)];
+    // A declaration in another selector cannot override an unsafe alias for all scopes.
+    const tokens = new Map();
+    for (const [, name, value] of declarations) {
+      if (!tokens.has(name)) tokens.set(name, []);
+      tokens.get(name).push(value.trim());
+    }
+    for (const match of declarations) {
+      const [, name, value] = match;
+      if (!name.startsWith('--bg-')) continue;
+      if (!validSurface(name, value.trim(), tokens)) {
+        report(match.index, name + ' 应解析为不透明中性底色，请检查色差、未知变量或循环引用');
       }
     }
     checkStyles(css, 0);

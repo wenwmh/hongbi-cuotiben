@@ -71,6 +71,50 @@ test('background hex in JSX, style objects, CSS and transparent layers', () => {
   assert.equal(inspect(css, '.paper { background-color: #f4effa; }').length, 1);
 });
 
+test('stone surfaces allow neutral opaque colors and forward aliases', () => {
+  const css = [
+    '--bg-sidebar: var( --bg-subtle ); --bg-subtle: var(--paper); --paper: #F1F1EF;',
+    '--bg-canvas: #F7F7F6; --bg-surface: #FFFFFF; --bg-hover: #ECECE9;',
+  ].join('\n');
+  assert.deepEqual(inspect(tokens, ':root {' + css + '}'), []);
+  for (const color of ['#F6F5F4', '#fff', '#F1F1EF', '#F7F7F6']) {
+    assert.deepEqual(inspect(page, '<div className="bg-[' + color + ']" />'), []);
+  }
+});
+
+test('surface neutrality limits red and blue drift equally in both directions', () => {
+  for (const color of ['#F4F5F6', '#F6F5F4']) {
+    assert.deepEqual(inspect(tokens, ':root { --bg-canvas: ' + color + '; }'), []);
+  }
+  for (const color of ['#F4F5F7', '#F7F5F4', '#F4F6F8', '#F8F6F4']) {
+    assert.equal(inspect(tokens, ':root { --bg-canvas: ' + color + '; }').length, 1, color);
+  }
+});
+
+test('every declaration of a surface alias must be valid regardless of scope or order', () => {
+  for (const value of ['#FAF5E8', '#F4F5F7', '#fff8', 'var(--unknown)', 'var(--paper)', 'var(--alias)']) {
+    const source = ':root { --paper: ' + value + '; --bg-canvas: var(--paper); --alias: var(--paper); }';
+    const valid = '.other { --paper: #FFFFFF; }';
+    assert.equal(inspect(tokens, source + valid).length, 1, value);
+    assert.equal(inspect(tokens, valid + source).length, 1, value);
+  }
+  const nested = ':root { --bg-sidebar: var(--paper); --paper: var(--base); --base: #fff; }';
+  assert.equal(inspect(tokens, nested + '.a { --base: #FAF5E8; } .b { --base: #fff; }').length, 1);
+  assert.deepEqual(inspect(tokens, nested + '.a { --paper: var(--alt); --alt: var(--base); --base: #F7F7F6; }'), []);
+});
+
+test('surface aliases cannot hide warm, saturated, transparent, missing or cyclic values', () => {
+  for (const name of ['canvas', 'sidebar', 'subtle', 'hover', 'surface']) {
+    for (const value of ['#FAF5E8', '#FDF6E3', '#fffaf9', '#F6F8FB', '#f7f4f6', '#f6f8f5',
+      '#fff8', 'var(--missing)', 'var(--alias)', 'var(--bg-' + name + ')']) {
+      const css = ':root { --alias: ' + value + '; --bg-' + name + ': var(--alias); }';
+      assert.equal(inspect(tokens, css).length, 1, css);
+    }
+  }
+  assert.equal(inspect(tokens, ':root { --bg-hover: #ecece9; --bg-canvas: var(--bg-hover); }').length, 1);
+  assert.equal(inspect(css, 'body { background: #fffaf9; }').length, 1);
+});
+
 test('canvas tokens enforce all channels independently from legal marking colors', () => {
   assert.deepEqual(inspect(tokens, ':root { --bg-stage: #11151C; --bg-surface: #fff; --verdict-wrong-bg: #FDF3F2; --verdict-review-bg: #FAF4EF; }'), []);
   for (const value of ['#FAF7F0', '#f4effa', '#f0faff80', 'var(--verdict-review)']) {

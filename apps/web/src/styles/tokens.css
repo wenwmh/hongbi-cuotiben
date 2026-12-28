@@ -1,53 +1,72 @@
 :root {
-  /* 冷瓷红笔校样（Cold Porcelain & Red Margin）——严格锁死 R <= G <= B 冷瓷纯白色域，禁止暖黄/米白底配蓝 */
-  --bg-canvas: #F6F8FB;
-  --bg-sidebar: #ECEFF4;
+  --bg-canvas: #F7F7F6;
+  --bg-subtle: #F1F1EF;
+  --bg-hover: #ECECE9;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F7F9FC;
-  --bg-stage: #11151C;
+  --bg-sidebar: var(--bg-subtle);
+  --bg-stage: #141413;
 
-  --border-default: #E2E8F0;
-  --border-strong: #BFC9D9;
+  --border-subtle: rgba(20, 20, 19, 0.06);
+  --border-default: rgba(20, 20, 19, 0.095);
+  --border-strong: rgba(20, 20, 19, 0.16);
+  --border-active: rgba(20, 20, 19, 0.34);
 
-  --ink-primary: #12161F;
-  --ink-secondary: #435063;
-  --ink-muted: #556378;
+  --ink-primary: #181817;
+  --ink-secondary: #4B4B47;
+  --ink-muted: #6A6A64;
+  --ink-faint: #9B9B94;
+  --ink-on-stage: rgba(255, 255, 255, 0.78);
 
-  /* 普鲁士深群青品牌色与单屏唯一主 CTA（不恢复旧钴蓝 #1D4ED8，与批改朱砂彻底解耦） */
-  --brand: #16324F;
-  --brand-hover: #0F253B;
-  --brand-accent: #1F456E;
-  --brand-tint: #EEF3F9;
-  --brand-ink: #10273F;
-  --brand-border: #C5D4E6;
+  --action-primary: #181817;
+  --action-primary-hover: #2C2C2A;
+  --action-primary-active: #0F0F0E;
+  --brand-seal: #B93226;
 
-  /* 主操作令牌统一对齐普鲁士深群青，单屏仅用于唯一主 CTA；次级操作退回纯白底+冷灰边线 */
-  --action-primary: #16324F;
-  --action-primary-hover: #0F253B;
-  --action-ink: #141922;
-  --action-ink-hover: #232B3A;
+  --verdict-wrong: #B93226;
+  --verdict-wrong-bg: #FCF4F3;
+  --verdict-wrong-border: #F1CCC8;
 
-  /* 批改语义色（朱砂克制用于错题批注、失分标记、错误左强调线与危险操作，绝不用大红惩罚学生） */
-  --verdict-correct: #1E6B4B;
-  --verdict-correct-tint: #EFF6F2;
-  --verdict-correct-bg: #EFF6F2;
-  --verdict-correct-border: #BFDCCB;
+  --verdict-correct: #16794B;
+  --verdict-correct-bg: #EEF7F2;
+  --verdict-correct-border: #C3E3D3;
 
-  --verdict-wrong: #A83A2A;
-  --verdict-wrong-tint: #FDF3F2;
-  --verdict-wrong-bg: #FDF3F2;
-  --verdict-wrong-border: #F2C9C4;
+  --student-mastery-bright: #1E9E5A;
 
-  --verdict-review: #9A4D18;
-  --verdict-review-marker: #DDA154;
-  --verdict-review-tint: #FAF4EF;
-  --verdict-review-bg: #FAF4EF;
-  --verdict-review-border: #E8D3C1;
+  --verdict-review: #A85515;
+  --progress-empty: #E6E6E2;
+  --verdict-review-marker: #D98A36;
+  --verdict-review-bg: #FDF5EC;
+  --verdict-review-border: #EED4B7;
 
-  --verdict-info: #1F456E;
-  --verdict-info-tint: #EEF3F9;
-  --verdict-info-bg: #EEF3F9;
-  --verdict-info-border: #C5D4E6;
+  --accent-link: #165EB0;
+  --accent-link-bg: #EFF5FC;
+  --accent-link-border: #C6DCF4;
+
+  --shadow-card: 0 1px 2px rgba(20, 20, 19, 0.04), 0 0 0 1px rgba(20, 20, 19, 0.065);
+  --shadow-paper: 0 1px 2px rgba(20, 20, 19, 0.05), 0 8px 24px -10px rgba(20, 20, 19, 0.11), 0 0 0 1px rgba(20, 20, 19, 0.07);
+  --shadow-card-interactive-hover: 0 2px 4px rgba(20, 20, 19, 0.04), 0 10px 22px -8px rgba(20, 20, 19, 0.09), 0 0 0 1px rgba(20, 20, 19, 0.12);
+  --shadow-cta: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(20, 20, 19, 0.18);
+  --shadow-cta-pressed: inset 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-popover: 0 10px 28px -8px rgba(20, 20, 19, 0.14), 0 2px 6px -2px rgba(20, 20, 19, 0.06), 0 0 0 1px rgba(20, 20, 19, 0.08);
+  --shadow-dialog: 0 24px 60px -18px rgba(20, 20, 19, 0.24), 0 8px 20px -10px rgba(20, 20, 19, 0.10), 0 0 0 1px rgba(20, 20, 19, 0.08);
+  --shadow-sheet: -18px 0 48px -24px rgba(20, 20, 19, 0.32);
+
+  /* 兼容现有组件使用的品牌、按钮和状态令牌。 */
+  --brand: var(--action-primary);
+  --brand-hover: var(--action-primary-hover);
+  --brand-accent: var(--accent-link);
+  --brand-tint: var(--bg-subtle);
+  --brand-ink: var(--ink-primary);
+  --brand-border: var(--border-strong);
+  --action-ink: var(--action-primary);
+  --action-ink-hover: var(--action-primary-hover);
+  --verdict-correct-tint: var(--verdict-correct-bg);
+  --verdict-wrong-tint: var(--verdict-wrong-bg);
+  --verdict-review-tint: var(--verdict-review-bg);
+  --verdict-info: var(--accent-link);
+  --verdict-info-tint: var(--accent-link-bg);
+  --verdict-info-bg: var(--accent-link-bg);
+  --verdict-info-border: var(--accent-link-border);
 
   --font-sans: "Inter", "PingFang SC", "Source Han Sans SC", "Noto Sans CJK SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --font-display: "Inter", "PingFang SC", "Source Han Sans SC", "Noto Sans CJK SC", system-ui, sans-serif;
@@ -56,46 +75,53 @@
 
   /* 控件与内容表面圆角 */
   --radius-seal: 3px;
-  --radius-tag: 3px;
+  --radius-tag: 4px;
   --radius-control: 6px;
-  --radius-card: 9px;
-  --radius-modal: 8px;
-  --radius-sheet-top: 8px;
+  --radius-card: 10px;
+  --radius-feature: 12px;
+  --radius-modal: var(--radius-feature);
+  --radius-sheet-top: var(--radius-feature);
 
-  /* 120–180ms 克制编辑部微动效（无弹跳、严格服从 prefers-reduced-motion） */
+  /* 65–180ms 克制编辑部微动效（无弹跳、严格服从 prefers-reduced-motion） */
   --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-tactile-in: cubic-bezier(0.2, 0, 0, 1);
+  --duration-press: 65ms;
   --duration-instant: 120ms;
   --duration-fast: 140ms;
   --duration-normal: 160ms;
   --duration-slow: 180ms;
 
-  /* 大胆注意力字号阶梯（冷瓷红笔校样：拉开页首标题/KPI数字/学习阅读正文/元数据视觉重心） */
-  --type-display-size: 28px;
-  --type-display-line-height: 1.25;
+  /* 教师案头字阶 */
+  --type-display-size: 24px;
+  --type-display-line-height: 1.22;
   --type-kpi-size: 32px;
-  --type-kpi-line-height: 1.1;
+  --type-kpi-line-height: 1.08;
+  --type-subkpi-size: 20px;
+  --type-subkpi-line-height: 1.15;
   --type-reading-size: 16px;
-  --type-reading-line-height: 1.7;
+  --type-reading-line-height: 1.8;
   --type-body-size: 14px;
-  --type-body-line-height: 1.6;
+  --type-body-line-height: 1.55;
   --type-meta-size: 12px;
-  --type-meta-line-height: 1.5;
+  --type-meta-line-height: 1.45;
 
   /* 向后兼容既有字号 Token，确保现役页面零破坏 */
   --type-title-size: 24px;
   --type-metric-size: 24px;
   --type-hero-size: 16px;
-
-  --shadow-popover: 0 10px 28px -8px rgba(17, 22, 31, 0.14), 0 2px 8px -2px rgba(17, 22, 31, 0.06);
-  --shadow-dialog: 0 24px 64px -20px rgba(17, 22, 31, 0.28), 0 8px 24px -12px rgba(17, 22, 31, 0.12);
-  --shadow-sheet: -18px 0 48px -24px rgba(17, 22, 31, 0.32);
 }
 
-/* 教师诊断、讲评、审卷和题库用文字及边线标示判定，标签底色沿用冷瓷纸面。 */
+/* 批量列表压低底色，仅当前作业、选中项和风险徽标恢复教学语义。 */
 .teacher-assessment {
   --verdict-correct-tint: var(--bg-subtle);
   --verdict-wrong-tint: var(--bg-subtle);
   --verdict-review-tint: var(--bg-subtle);
+}
+
+.teacher-assessment :is([aria-current=true], [aria-selected=true], [data-slot=proof-docbar],
+  [data-slot=batch-compact-status-bar], [data-slot=desk-status]) {
+  --verdict-review-tint: var(--verdict-review-bg);
+  --verdict-wrong-tint: var(--verdict-wrong-bg);
 }
 
 @media (min-width: 768px) {
