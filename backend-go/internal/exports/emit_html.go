@@ -189,7 +189,7 @@ func writeHTMLQuestion(
 				rpOpts = rp.Options
 			}
 			pHasFig := (rp != nil && (rp.Asset != nil || rp.FigureSVG != "")) || SanitizeSVG(ptrStr(part.FigureSVG)) != ""
-			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, nil, part.StructuredOptions, rpOpts, pHasFig)
+			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, part.OptionsJSON, part.StructuredOptions, rpOpts, pHasFig)
 			writeHTMLOptions(ctx, bw, q.No+"-"+part.PartNo, part.OptionLayout, pOptMedia, pFallback, opts.Store, copyBuf)
 			writeHTMLPartFigure(ctx, bw, rp, SanitizeSVG(ptrStr(part.FigureSVG)), fmt.Sprintf("第 %s 题 %s 配图", q.No, pLabel), opts.Store, copyBuf)
 			bw.writeStr("</div>")

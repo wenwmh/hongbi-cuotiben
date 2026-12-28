@@ -27,8 +27,10 @@ type Attempt struct {
 	TeacherOverridden bool            `json:"teacherOverridden"`
 	RecheckStatus     *string         `json:"recheckStatus"`
 	Decisions         json.RawMessage `json:"decisions"`
-	SnapshotStem      string          `json:"-"`
-	ShowAnswers       bool            `json:"-"`
+
+	snapshot           json.RawMessage
+	HasCurrentQuestion bool `json:"-"`
+	ShowAnswers        bool `json:"-"`
 }
 
 func (a Attempt) Key() string {
@@ -59,12 +61,14 @@ const attemptsSQL = `
  r.teacher_overridden,r.recheck_status,b.show_answers,
  -- Assignment snapshots are optional and have no revision key. Only use
  -- a unique question number in this assignment, never a positional guess.
- coalesce((SELECT min(entry->>'stemLatex') FILTER (WHERE jsonb_typeof(entry->'stemLatex')='string')
+ -- The authenticated figure endpoint indexes the original array, ignoring
+ -- any stale index stored inside an entry.
+ (SELECT a.question_snapshot -> (min(pos)-1)::int || jsonb_build_object('index', min(pos)-1)
    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.question_snapshot)='array'
-     THEN a.question_snapshot ELSE '[]'::jsonb END) AS entry
+     THEN a.question_snapshot ELSE '[]'::jsonb END) WITH ORDINALITY AS matched(entry,pos)
    WHERE nullif(btrim(normalize(entry->>'no', NFKC),' 第题.、'),'') =
          btrim(normalize(r.question_no, NFKC),' 第题.、')
-   HAVING count(*)=1),''),
+   HAVING count(*)=1), q.id IS NOT NULL,
  coalesce((SELECT jsonb_agg(jsonb_build_object('at',e.version,'action',e.action,'verdict',e.verdict,'score',e.score)
  ORDER BY e.version) FROM result_review_events e WHERE e.result_id=r.id),'[]')
  FROM links l JOIN question_results r ON r.id=l.rid JOIN submissions s ON s.id=r.submission_id
@@ -103,7 +107,7 @@ func (f Filter) load(ctx context.Context, pool *pgxpool.Pool, student string, id
 			&ref, &a.ResultID, &a.QuestionID, &a.Version, &a.QuestionNo, &a.BatchID, &a.BatchTitle,
 			&a.ClassID, &a.AssignmentID, &a.SubmissionID, &a.AssessmentDate, &a.Source, &a.Topics,
 			&a.StudentAnswer, &a.Verdict, &a.Score, &a.MaxScore, &a.TeacherOverridden,
-			&a.RecheckStatus, &a.ShowAnswers, &a.SnapshotStem, &a.Decisions,
+			&a.RecheckStatus, &a.ShowAnswers, &a.snapshot, &a.HasCurrentQuestion, &a.Decisions,
 		); err != nil {
 			return nil, err
 		}

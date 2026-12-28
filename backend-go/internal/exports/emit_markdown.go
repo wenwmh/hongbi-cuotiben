@@ -157,7 +157,7 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 			if rp != nil {
 				rpOpts = rp.Options
 			}
-			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, nil, part.StructuredOptions, rpOpts, pHasFig)
+			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, part.OptionsJSON, part.StructuredOptions, rpOpts, pHasFig)
 			writeMarkdownOptions(bw, qLabel+" "+pLabel, part.OptionLayout, pOptMedia, pFallback)
 			if rp != nil && rp.FigurePath != "" {
 				bw.writeStr(fmt.Sprintf("![%s](%s)\n\n", EscapeMarkdownAlt(qLabel+" "+pLabel+" 配图"), rp.FigurePath))

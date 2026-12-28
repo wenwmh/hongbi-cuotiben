@@ -12528,6 +12528,23 @@ components:
           type: string
         requestId:
           type: string
+    StudentMistakeOption:
+      type: object
+      required: [key, contentLatex]
+      properties:
+        key: {type: string}
+        contentLatex: {type: string}
+        figureSvg: {type: [string, 'null']}
+        figureImageUrl: {type: [string, 'null'], readOnly: true}
+    StudentMistakePart:
+      allOf:
+        - $ref: '#/components/schemas/QuestionPart'
+        - type: object
+          properties:
+            structuredOptions: {type: array, items: {$ref: '#/components/schemas/StudentMistakeOption'}}
+            optionLayout: {type: string, enum: [auto, inline-4, grid-2, list, in_stem_figure]}
+            figureSvg: {type: [string, 'null']}
+            figureImageUrl: {type: [string, 'null'], readOnly: true}
     StudentMistakeView:
       type: object
       required: [id, title, stemLatex, mastered, favorite, attemptCount]
@@ -12545,17 +12562,21 @@ components:
           type: string
           readOnly: true
           enum: [assignment_snapshot, current_mistake]
-          description: "assignment_snapshot uses the selected assignment’s frozen stem. current_mistake uses the current mistake text, which may differ from the assessed questionVersion."
+          description: "assignment_snapshot projects the complete frozen body for the selected attempt. current_mistake uses current content when the original body cannot be restored."
         stemLatex:
           type: string
         studentWrongLatex:
           type: string
         analysisLatex:
           type: string
-        parts:
-          type: array
-          items:
-            $ref: '#/components/schemas/QuestionPart'
+        optionsJson: {type: array, items: {type: string}}
+        structuredOptions: {type: array, items: {$ref: '#/components/schemas/StudentMistakeOption'}}
+        optionLayout: {type: string, enum: [auto, inline-4, grid-2, list, in_stem_figure]}
+        figureKind: {type: string, enum: [none, geometry, function_plot, chart, circuit, illustration]}
+        figureSvg: {type: [string, 'null']}
+        figureImageUrl: {type: [string, 'null'], readOnly: true}
+        hasFigureImage: {type: boolean}
+        parts: {type: array, items: {$ref: '#/components/schemas/StudentMistakePart'}}
         figureMode:
           type: string
         favorite:

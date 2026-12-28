@@ -40,12 +40,9 @@ func LoadStudentMistakesDocument(
 		return nil, err
 	}
 
-	var selected []string
-	if req.RequiresAttempt() {
-		rows, selected, err = selectHistory(ctx, actor.ID, req, rows)
-		if err != nil {
-			return nil, err
-		}
+	rows, selected, err := selectHistory(ctx, actor.ID, req, rows)
+	if err != nil {
+		return nil, err
 	}
 	var qrIDs, pqIDs, qIDs []string
 	histByMistake := make([][]string, len(rows))
@@ -173,8 +170,9 @@ func LoadStudentMistakesDocument(
 	items := make([]ExportQuestion, 0, len(rows))
 	for idx, m := range rows {
 		orderedCands := orderedResultCandidates(ptrStr(m.QuestionResultID), histByMistake[idx])
-		if selected != nil {
-			orderedCands = []string{selected[idx]}
+		attempt := selected[idx]
+		if attempt.ResultID != "" {
+			orderedCands = []string{attempt.ResultID}
 		}
 		hasAnyGradedRef := len(orderedCands) > 0 || ptrStr(m.PaperQuestionID) != "" || ptrStr(m.QuestionID) != ""
 
@@ -203,14 +201,14 @@ func LoadStudentMistakesDocument(
 			}
 		}
 
-		if selected != nil && visQR == nil {
+		if attempt.ResultID != "" && (visQR == nil || visQR.SubmissionID != attempt.SubmissionID || visBatch.ID != attempt.BatchID) {
 			return nil, errForbidden("作业可见范围已变化，请刷新后重试")
 		}
 		canViewBatchResult := visQR != nil && visBatch != nil
 		isOrphanGraded := !canViewBatchResult && hasAnyGradedRef
 		allowAnswers := false
 		if canViewBatchResult {
-			allowAnswers = visBatch.ShowAnswers
+			allowAnswers = visBatch.ShowAnswers && (attempt.ResultID == "" || attempt.ShowAnswers)
 		} else {
 			allowAnswers = !isOrphanGraded
 		}
@@ -222,7 +220,11 @@ func LoadStudentMistakesDocument(
 		mStem, mAna, mSVG, mImgKey, mMode := m.StemLatex, m.AnalysisLatex, ptrStr(m.FigureSvg), ptrStr(m.FigureImageKey), m.FigureMode
 		mistakeFirst := true
 
-		if canViewBatchResult {
+		snapshot := attempt.Snapshot(SanitizeSVG)
+		if snapshot != nil {
+			// Do not resolve or merge any live content into a frozen question.
+			mStem, mAna, mSVG, mImgKey, mMode = "", "", "", "", "auto"
+		} else if canViewBatchResult {
 			fellBackToHistory := visQR.ID != ptrStr(m.QuestionResultID)
 			qrQID := ptrStr(visQR.QuestionID)
 			slotCleared := false
@@ -257,6 +259,11 @@ func LoadStudentMistakesDocument(
 				mStem, mAna, mSVG, mImgKey, mMode, ptrStr(m.QuestionID), qrQID,
 				ptrStr(visQR.WrongExcerptLatex), ownedSlot, safePool,
 			)
+			if attempt.ResultID != "" && (safePool != nil || safePQ != nil) {
+				// A fallback must not backfill an absent live figure from the cached mistake.
+				mStem, mSVG, mImgKey, mMode = "", "", "", "auto"
+				mistakeFirst = false
+			}
 			if conflictCleared {
 				mistakeFirst = false
 			}
@@ -285,10 +292,15 @@ func LoadStudentMistakesDocument(
 			safePQ, safePool, mStem, mAna, mSVG, mImgKey, mMode,
 			nil, 5, effectiveAnswers, effectiveAnalysis, mistakeFirst,
 		)
+		if snapshot != nil {
+			eq.useSnapshot(snapshot, attempt.MaxScore)
+		} else if attempt.ResultID != "" {
+			eq.StemLatex = "【历史题面不可还原，以下为当前版本】" + eq.StemLatex
+		}
 		if isOrphanGraded || !allowAnswers {
 			stripAllQuestionRasterAndUnreleasedMedia(&eq, true)
 		}
-		if visQR != nil && (selected != nil || visQR.ID != ptrStr(m.QuestionResultID)) {
+		if visQR != nil && (req.RequiresAttempt() || visQR.ID != ptrStr(m.QuestionResultID) || m.StudentWrongLatex == "") {
 			m.StudentWrongLatex = visQR.StudentAnswerLatex
 		}
 		if wantWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {

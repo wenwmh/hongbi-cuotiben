@@ -125,7 +125,7 @@ func writeLaTeXQuestion(bw *errWriter, doc *ExportDocument, idx int, q ExportQue
 			if rp != nil {
 				rpOpts = rp.Options
 			}
-			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, nil, part.StructuredOptions, rpOpts, partHasFig)
+			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, part.OptionsJSON, part.StructuredOptions, rpOpts, partHasFig)
 			writeLaTeXOptions(bw, part.OptionLayout, pOptMedia, pFallback)
 
 			if rp != nil && rp.FigurePath != "" {

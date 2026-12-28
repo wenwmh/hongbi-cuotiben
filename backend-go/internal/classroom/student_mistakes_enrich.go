@@ -187,6 +187,7 @@ SELECT
   c.attempt_count,
   c.title,
   COALESCE(c.content_stem, '') AS stem_latex,
+  CASE WHEN c.pq_matched THEN c.pq_stem WHEN c.pool_valid THEN c.q_stem END AS live_stem,
   COALESCE(c.student_wrong_latex, '') AS student_wrong_latex,
   CASE
     WHEN c.show_answers IS NOT TRUE THEN ''
@@ -294,7 +295,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 		var (
 			id, title, stem, wrongLatex, baseAnal, fbComment string
 			figMode, optLayout, figKind, ansSrc              string
-			qID, figSvg, sliceKey                            *string
+			qID, figSvg, sliceKey, liveStem                  *string
 			clsID, clsName, asgnID, asgnTitle, batchTitle    *string
 			qrID, qNo                                        *string
 			attemptCnt                                       int32
@@ -307,7 +308,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 		)
 		var orphaned bool
 		if err := rows.Scan(
-			&id, &qID, &attemptCnt, &title, &stem, &wrongLatex,
+			&id, &qID, &attemptCnt, &title, &stem, &liveStem, &wrongLatex,
 			&baseAnal, &fbDraftQs, &fbComment, &figSvg, &hasFigImg, &figMode,
 			&rawParts, &rawOpts, &rawStruct, &optLayout, &figKind, &ansSrc,
 			&canViewRes, &orphaned, &hasSliceEv, &sliceKey, &qrUpdatedAt,
@@ -324,6 +325,11 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			rawParts, rawOpts, rawStruct = srcEmpty, srcEmpty, srcEmpty
 			qID, figSvg, hasFigImg, hasSource = nil, nil, false, false
 			figKind, ansSrc, optLayout, figMode = "none", "none", "auto", "auto"
+		}
+		// Options and parts come from the live question. Use its stem from
+		// this same read, even when the saved mistake text predates an edit.
+		if canViewRes && liveStem != nil && stem != *liveStem && (len(rawParts) > 2 || len(rawOpts) > 2 || len(rawStruct) > 2) {
+			stem, figSvg, hasFigImg, figMode = *liveStem, nil, false, "auto"
 		}
 		if !showAnswers || figurepolicy.VectorOnly(figKind) {
 			hasFigImg = false

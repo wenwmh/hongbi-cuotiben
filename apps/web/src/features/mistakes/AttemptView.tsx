@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
-import type { MistakeSourceFilter } from '@/lib/studentApi';
+import type { StudentMistakeView } from '@hongbi/schema';
+import { CompositeQuestionView } from '@/components/CompositeQuestionView';
+import { studentApi, type MistakeSourceFilter } from '@/lib/studentApi';
 import { listStudentMistakes, type StudentMistakeRecord } from '@/lib/mistakesApi';
 
 export type AttemptFocus = {
@@ -68,9 +70,68 @@ export function useAttemptView(userId: string | null, current: StudentMistakeRec
   const differentVersion =
     selected?.questionVersion &&
     attempts.some((a) => a.questionResultId === latestId && a.questionVersion !== selected.questionVersion);
-  // A withdrawn latest assessment can leave only the older result in the unfiltered response.
-  const showWarning =
-    (historical || attempts.length === 1) &&
-    (mistake.stemSource === 'current_mistake' || (!mistake.stemSource && differentVersion));
+  // The API can select an older result even when multiple attempts remain visible.
+  const showWarning = Boolean(
+    resultId &&
+      (mistake.stemSource === 'current_mistake' || (!mistake.stemSource && (historical || differentVersion))),
+  );
   return { mistake, controls, status, showWarning };
+}
+
+type QuestionBody = Pick<
+  StudentMistakeView,
+  'stemLatex' | 'optionsJson' | 'structuredOptions' | 'optionLayout' | 'figureKind' | 'figureSvg' | 'figureImageUrl'
+>;
+
+function FrozenBody({ body }: { body: QuestionBody }) {
+  return (
+    <CompositeQuestionView
+      stemLatex={body.stemLatex}
+      optionsJson={body.optionsJson}
+      structuredOptions={body.structuredOptions?.map((option) => ({
+        ...option,
+        figureImageKey: option.figureImageUrl ?? null,
+      }))}
+      optionLayout={body.optionLayout}
+      figureSvg={body.figureSvg}
+      figureImageUrl={body.figureImageUrl}
+      figureKind={body.figureKind}
+      optionFigureUrlResolver={(_, url) => url.startsWith('/api/student/assignments/') ? url : null}
+      className="min-w-0 max-w-full overflow-x-auto font-editorial-serif [overflow-wrap:anywhere]"
+    />
+  );
+}
+
+export function AttemptQuestion({ mistake }: { mistake: StudentMistakeView }) {
+  if (mistake.stemSource === 'assignment_snapshot') {
+    // The frozen assignment stores part numbers and media, but no point values.
+    return (
+      <>
+        <FrozenBody body={mistake} />
+        {mistake.parts?.map((part) => (
+          <div key={part.id} className="mt-3 border-l-2 border-[var(--border-default)] pl-3">
+            <p className="mb-1 text-sm font-semibold">{part.partNo}</p>
+            <FrozenBody body={part} />
+          </div>
+        ))}
+      </>
+    );
+  }
+  return (
+    <CompositeQuestionView
+      questionId={mistake.questionId}
+      stemLatex={mistake.stemLatex}
+      stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[15px] leading-[1.9] text-[var(--ink-primary)]"
+      contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"
+      figureImageUrl={mistake.hasFigureImage ? studentApi.myMistakeFigureUrl(mistake.id, mistake.updatedAt) : null}
+      figureSvg={mistake.figureSvg}
+      figureMode={mistake.figureMode ?? 'auto'}
+      figureKind={mistake.figureKind}
+      figureClassName="w-full rounded-none border-0 bg-transparent p-0"
+      structuredOptions={mistake.structuredOptions}
+      optionsJson={mistake.optionsJson}
+      optionLayout={mistake.optionLayout}
+      parts={mistake.parts}
+    />
+  );
 }

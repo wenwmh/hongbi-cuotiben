@@ -89,6 +89,7 @@ type StructuredOption struct {
 
 // QuestionPart mirrors packages/schema QuestionPart JSONB items.
 type QuestionPart struct {
+	OptionsJSON       []string           `json:"optionsJson,omitempty"`
 	FigureKind        string             `json:"figureKind,omitempty"`
 	ID                string             `json:"id"`
 	PartNo            string             `json:"partNo"`
