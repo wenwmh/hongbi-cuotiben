@@ -1,5 +1,5 @@
 import { isMistakeSnapshotStale, useCorrectionSources } from '../mistakes/useCorrectionSources';
-import { useAttemptView, type AttemptFocus } from '../mistakes/AttemptView';
+import { AttemptFeedback, AttemptQuestion, hasAttemptFeedback, useAttemptView, type AttemptFocus } from '../mistakes/AttemptView';
 import '../mistakes/student.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -52,7 +52,7 @@ import { Button, FormError, Input, Spinner, Textarea, cn } from '@/components/ui
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { ContentSoftSwap, TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
-import { AnswerSlicePreview, CompositeQuestionView } from '@/components/CompositeQuestionView';
+import { AnswerSlicePreview } from '@/components/CompositeQuestionView';
 import { SafeImage } from '@/components/SafeImage';
 import { useToast } from '@/app/providers';
 import { formatFileSize, StudentImageLightbox, type LightboxImageItem } from './studentUi';
@@ -1925,7 +1925,7 @@ function MistakeWorkbookSheet({
   const enrichedMistake = mistake as EnrichedStudentMistakeView;
   const attemptCount = enrichedMistake.attemptCount ?? 1;
   const allowShowAnswers = mistake.source ? mistake.source.showAnswers : true;
-  const hasVisibleAnalysis = allowShowAnswers && Boolean(mistake.analysisLatex.trim());
+  const hasVisibleAnalysis = allowShowAnswers && hasAttemptFeedback(mistake);
   const reviewReminder = getReviewReminder(mistake);
   const reversedCorrections = useMemo(() => [...mistake.corrections].reverse(), [mistake.corrections]);
   const isSubmitting =
@@ -2093,27 +2093,9 @@ function MistakeWorkbookSheet({
             原题
           </div>
           {showWarning && (
-            <p className="mb-2 text-sm text-[#A83A2A]">原作业历史题面不可还原，当前展示为最新题版。</p>
+            <p className="mb-2 text-sm text-[#A83A2A]">原作业历史题面不可还原，以下为当前错题内容，题干、选项和小问可能与当时不同。</p>
           )}
-          <CompositeQuestionView
-            questionId={mistake.questionId}
-            stemLatex={mistake.stemLatex}
-            stemClassName="max-w-full overflow-x-auto font-editorial-serif text-[15px] leading-[1.9] text-[var(--ink-primary)]"
-            contentClassName="font-editorial-serif text-[14.5px] leading-[1.85] text-[var(--ink-primary)]"
-            figureImageUrl={
-              mistake.hasFigureImage
-                ? studentApi.myMistakeFigureUrl(mistake.id, mistake.updatedAt)
-                : null
-            }
-            figureSvg={mistake.figureSvg}
-            figureMode={mistake.figureMode ?? 'auto'}
-            figureKind={enrichedMistake.figureKind}
-            figureClassName="w-full rounded-none border-0 bg-transparent p-0"
-            structuredOptions={enrichedMistake.structuredOptions}
-            optionsJson={enrichedMistake.optionsJson}
-            optionLayout={enrichedMistake.optionLayout}
-            parts={enrichedMistake.parts}
-          />
+          <AttemptQuestion mistake={mistake} />
         </section>
 
         {/* ==================== 3. 我的作答与症结点破（含原卷作答笔迹/辅助线切片） ==================== */}
@@ -2177,7 +2159,7 @@ function MistakeWorkbookSheet({
               </div>
               {analysisExpanded && (
                 <div className="mt-2 max-w-full overflow-x-auto border-t border-[var(--verdict-wrong-border)]/60 pt-2 text-[13.5px] leading-[1.85] text-[var(--ink-primary)]">
-                  <MathText text={mistake.analysisLatex} />
+                  <AttemptFeedback mistake={mistake} />
                 </div>
               )}
             </div>

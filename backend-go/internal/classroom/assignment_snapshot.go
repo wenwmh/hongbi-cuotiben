@@ -11,58 +11,19 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 // Keep the database and student representations distinct. Neither carries
 // arbitrary JSON from the question bank, even inside options or parts.
-type snapshotOptionText struct {
-	Key       string  `json:"key"`
-	Label     string  `json:"label"`
-	Text      string  `json:"text"`
-	FigureSVG *string `json:"figureSvg"`
-}
-
-type snapshotText struct {
-	No           string   `json:"no"`
-	StemLatex    string   `json:"stemLatex"`
-	OptionsJSON  []string `json:"optionsJson"`
-	OptionLayout string   `json:"optionLayout"`
-	FigureKind   string   `json:"figureKind"`
-	FigureSVG    *string  `json:"figureSvg"`
-}
-
-type storedOption struct {
-	snapshotOptionText
-	FigureKey string `json:"figureKey,omitempty"`
-}
-
-type storedBody struct {
-	snapshotText
-	StructuredOptions []storedOption `json:"structuredOptions"`
-	FigureKey         string         `json:"figureKey,omitempty"`
-}
-
-type storedPart struct {
-	ID string `json:"id"`
-	storedBody
-}
-
-type storedQuestion struct {
-	Index      int   `json:"index"`
-	OrderIndex int32 `json:"orderIndex"`
-	storedBody
-	Parts []storedPart `json:"parts"`
-}
-
 type snapshotOption struct {
-	snapshotOptionText
+	history.OptionText
 	FigureImageURL *string `json:"figureImageUrl"`
 }
 
 type snapshotBody struct {
-	snapshotText
+	history.SnapshotText
 	StructuredOptions []snapshotOption `json:"structuredOptions"`
 	FigureImageURL    *string          `json:"figureImageUrl"`
 }
@@ -80,35 +41,35 @@ type snapshotQuestion struct {
 }
 
 type sourceOption struct {
-	snapshotOptionText
+	history.OptionText
 	ContentLatex   string `json:"contentLatex"`
 	FigureImageKey string `json:"figureImageKey"`
 }
 
 type sourcePart struct {
-	snapshotText
+	history.SnapshotText
 	ID                string         `json:"id"`
 	PartNo            string         `json:"partNo"`
 	FigureImageKey    string         `json:"figureImageKey"`
 	StructuredOptions []sourceOption `json:"structuredOptions"`
 }
 
-func projectBody(body snapshotText, options []sourceOption, key string) storedBody {
+func projectBody(body history.SnapshotText, options []sourceOption, key string) history.StoredBody {
 	if body.OptionsJSON == nil {
 		body.OptionsJSON = []string{}
 	}
 	body.OptionLayout = firstNonEmpty(body.OptionLayout, "auto")
 	body.FigureKind = firstNonEmpty(body.FigureKind, "none")
-	out := storedBody{snapshotText: body, FigureKey: key, StructuredOptions: make([]storedOption, 0, len(options))}
+	out := history.StoredBody{SnapshotText: body, FigureKey: key, StructuredOptions: make([]history.StoredOption, 0, len(options))}
 	for _, opt := range options {
 		opt.Text = firstNonEmpty(opt.Text, opt.ContentLatex)
 		opt.Label = firstNonEmpty(opt.Label, opt.Key)
-		out.StructuredOptions = append(out.StructuredOptions, storedOption{opt.snapshotOptionText, opt.FigureImageKey})
+		out.StructuredOptions = append(out.StructuredOptions, history.StoredOption{OptionText: opt.OptionText, FigureKey: opt.FigureImageKey})
 	}
 	return out
 }
 
-func snapshotFigureKeys(questions []storedQuestion) []string {
+func snapshotFigureKeys(questions []history.StoredQuestion) []string {
 	var keys []string
 	seen := make(map[string]bool)
 	add := func(key string) {
@@ -117,60 +78,19 @@ func snapshotFigureKeys(questions []storedQuestion) []string {
 			keys = append(keys, key)
 		}
 	}
-	collect := func(body storedBody) {
+	collect := func(body history.StoredBody) {
 		add(body.FigureKey)
 		for _, option := range body.StructuredOptions {
 			add(option.FigureKey)
 		}
 	}
 	for _, question := range questions {
-		collect(question.storedBody)
+		collect(question.StoredBody)
 		for _, part := range question.Parts {
-			collect(part.storedBody)
+			collect(part.StoredBody)
 		}
 	}
 	return keys
-}
-
-// Apply the same policy to old snapshots on every read, including direct
-// figure URLs. Old evidence keys must never be reachable through a snapshot.
-func snapshotVector(svg *string) *string {
-	if safe := exports.SanitizeSVG(deref(svg)); safe != "" {
-		return &safe
-	}
-	return nil
-}
-
-func (q *storedQuestion) enforceVectorPolicy() error {
-	vectorOnly := figurepolicy.VectorOnly(q.FigureKind)
-	check := func(b *storedBody, required bool) error {
-		if !vectorOnly && !figurepolicy.VectorOnly(b.FigureKind) {
-			return nil
-		}
-		b.FigureSVG = snapshotVector(b.FigureSVG)
-		if (required || b.FigureKey != "" || b.OptionLayout == "in_stem_figure") && deref(b.FigureSVG) == "" {
-			return errConflict("数理配图缺失，请先完成矢量重绘")
-		}
-		b.FigureKey = ""
-		for i := range b.StructuredOptions {
-			o := &b.StructuredOptions[i]
-			o.FigureSVG = snapshotVector(o.FigureSVG)
-			if b.OptionLayout != "in_stem_figure" && (o.FigureKey != "" || o.Text == "") && deref(o.FigureSVG) == "" {
-				return errConflict("选项矢量图缺失，请先完成重绘")
-			}
-			o.FigureKey = ""
-		}
-		return nil
-	}
-	if err := check(&q.storedBody, len(q.Parts) == 0 && len(q.StructuredOptions) == 0); err != nil {
-		return err
-	}
-	for i := range q.Parts {
-		if err := check(&q.Parts[i].storedBody, false); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, ownerID string) ([]byte, []string, error) {
@@ -178,12 +98,12 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 	if err != nil || len(rows) == 0 {
 		return nil, nil, err
 	}
-	out := make([]storedQuestion, 0, len(rows))
+	out := make([]history.StoredQuestion, 0, len(rows))
 	for i, row := range rows {
 		if row.PoolStatus == "incomplete" {
 			return nil, nil, errConflict("题目内容或矢量配图缺失，请先完成审校")
 		}
-		body := snapshotText{No: row.No, StemLatex: row.StemLatex, OptionLayout: row.OptionLayout, FigureKind: row.FigureKind, FigureSVG: row.FigureSvg}
+		body := history.SnapshotText{No: row.No, StemLatex: row.StemLatex, OptionLayout: row.OptionLayout, FigureKind: row.FigureKind, FigureSVG: row.FigureSvg}
 		var opts []sourceOption
 		var parts []sourcePart
 		if err := json.Unmarshal(row.OptionsJson, &body.OptionsJSON); err != nil {
@@ -195,14 +115,14 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 		if err := json.Unmarshal(row.Parts, &parts); err != nil {
 			return nil, nil, err
 		}
-		question := storedQuestion{Index: i, OrderIndex: row.OrderIndex,
-			storedBody: projectBody(body, opts, deref(row.FigureImageKey)), Parts: make([]storedPart, 0, len(parts))}
+		question := history.StoredQuestion{Index: i, OrderIndex: row.OrderIndex,
+			StoredBody: projectBody(body, opts, deref(row.FigureImageKey)), Parts: make([]history.StoredPart, 0, len(parts))}
 		for _, part := range parts {
 			part.No = firstNonEmpty(part.No, part.PartNo)
-			question.Parts = append(question.Parts, storedPart{part.ID, projectBody(part.snapshotText, part.StructuredOptions, part.FigureImageKey)})
+			question.Parts = append(question.Parts, history.StoredPart{ID: part.ID, StoredBody: projectBody(part.SnapshotText, part.StructuredOptions, part.FigureImageKey)})
 		}
-		if err := question.enforceVectorPolicy(); err != nil {
-			return nil, nil, err
+		if err := question.EnforceVectorPolicy(exports.SanitizeSVG); err != nil {
+			return nil, nil, errConflict(err.Error())
 		}
 		out = append(out, question)
 	}
@@ -210,21 +130,21 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 	return raw, snapshotFigureKeys(out), err
 }
 
-func readQuestionSnapshot(raw []byte) ([]storedQuestion, error) {
+func readQuestionSnapshot(raw []byte) ([]history.StoredQuestion, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	var questions []storedQuestion
+	var questions []history.StoredQuestion
 	err := json.Unmarshal(raw, &questions)
 	for i := range questions {
-		if e := questions[i].enforceVectorPolicy(); e != nil {
-			return nil, e
+		if e := questions[i].EnforceVectorPolicy(exports.SanitizeSVG); e != nil {
+			return nil, errConflict(e.Error())
 		}
 	}
 	return questions, err
 }
 
-func (body storedBody) studentView(base, partID string) snapshotBody {
+func studentView(body history.StoredBody, base, partID string) snapshotBody {
 	imageURL := func(key, optionKey string) *string {
 		if key == "" {
 			return nil
@@ -242,15 +162,19 @@ func (body storedBody) studentView(base, partID string) snapshotBody {
 		}
 		return &path
 	}
-	out := snapshotBody{snapshotText: body.snapshotText, FigureImageURL: imageURL(body.FigureKey, ""),
+	out := snapshotBody{SnapshotText: body.SnapshotText, FigureImageURL: imageURL(body.FigureKey, ""),
 		StructuredOptions: make([]snapshotOption, 0, len(body.StructuredOptions))}
 	if out.OptionsJSON == nil {
 		out.OptionsJSON = []string{}
 	}
 	for _, opt := range body.StructuredOptions {
-		out.StructuredOptions = append(out.StructuredOptions, snapshotOption{opt.snapshotOptionText, imageURL(opt.FigureKey, opt.Key)})
+		out.StructuredOptions = append(out.StructuredOptions, snapshotOption{opt.OptionText, imageURL(opt.FigureKey, opt.Key)})
 	}
 	return out
+}
+
+func snapshotFigureBase(assignmentID string, index int) string {
+	return "/api/student/assignments/" + url.PathEscape(assignmentID) + "/snapshot-figures/" + strconv.Itoa(index)
 }
 
 func studentQuestionSnapshot(a sqlcgen.Assignment) ([]snapshotQuestion, error) {
@@ -260,38 +184,14 @@ func studentQuestionSnapshot(a sqlcgen.Assignment) ([]snapshotQuestion, error) {
 	}
 	out := make([]snapshotQuestion, 0, len(questions))
 	for i, q := range questions {
-		base := "/api/student/assignments/" + url.PathEscape(a.ID) + "/snapshot-figures/" + strconv.Itoa(i)
-		view := snapshotQuestion{Index: i, OrderIndex: q.OrderIndex, snapshotBody: q.studentView(base, ""), Parts: make([]snapshotPart, 0, len(q.Parts))}
+		base := snapshotFigureBase(a.ID, i)
+		view := snapshotQuestion{Index: i, OrderIndex: q.OrderIndex, snapshotBody: studentView(q.StoredBody, base, ""), Parts: make([]snapshotPart, 0, len(q.Parts))}
 		for _, part := range q.Parts {
-			view.Parts = append(view.Parts, snapshotPart{part.ID, part.studentView(base, part.ID)})
+			view.Parts = append(view.Parts, snapshotPart{part.ID, studentView(part.StoredBody, base, part.ID)})
 		}
 		out = append(out, view)
 	}
 	return out, nil
-}
-
-func (q storedQuestion) figureKey(partID, optionKey string) string {
-	if partID == "" {
-		return q.storedBody.optionOrStemKey(optionKey)
-	}
-	for _, part := range q.Parts {
-		if part.ID == partID {
-			return part.optionOrStemKey(optionKey)
-		}
-	}
-	return ""
-}
-
-func (body storedBody) optionOrStemKey(optionKey string) string {
-	if optionKey == "" {
-		return body.FigureKey
-	}
-	for _, opt := range body.StructuredOptions {
-		if opt.Key == optionKey {
-			return opt.FigureKey
-		}
-	}
-	return ""
 }
 
 func (s *Service) handleStudentSnapshotFigure(w http.ResponseWriter, r *http.Request) error {
@@ -324,7 +224,7 @@ func (s *Service) handleStudentSnapshotFigure(w http.ResponseWriter, r *http.Req
 			return errBadRequest("数据校验失败")
 		}
 	}
-	key := questions[index].figureKey(params.Get("partId"), params.Get("optionKey"))
+	key := questions[index].FigureStorageKey(params.Get("partId"), params.Get("optionKey"))
 	if key == "" || s.store == nil {
 		return errNotFound("配图不存在")
 	}

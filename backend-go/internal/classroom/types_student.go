@@ -194,6 +194,10 @@ type MistakeMatchMeta struct {
 
 // StudentMistakeView matches @hongbi/schema studentMistakeView.
 type StudentMistakeView struct {
+	BodyFallback      bool                    `json:"bodyFallback"`
+	AnswerLatex       string                  `json:"answerLatex,omitempty"`
+	Rubric            []history.RubricItem    `json:"rubric,omitempty"`
+	FigureImageURL    *string                 `json:"figureImageUrl,omitempty"`
 	StemSource        string                  `json:"stemSource"`
 	Attempts          []history.Attempt       `json:"attempts"`
 	ID                string                  `json:"id"`

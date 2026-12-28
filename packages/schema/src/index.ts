@@ -5,6 +5,7 @@ import { documentPage, spatialRegion } from './spatial.js';
 import {
   count, empty, id, latex, noNul, optionalId, page, questionNo, safeLatex, safeText, safeTrimmed, score, title,
 } from './fields.js';
+import { snapshotFigureUrl, studentMistakeSource } from './studentMistake.js';
 import {
   errorTag, partResult, resultStatus, reviewCandidate, reviewReasonCode, reviewState,
   stepScoreItem, stepScoresList, studentStepsList, verdict,
@@ -13,7 +14,7 @@ import {
   assessmentFields, assessmentSource, classificationFields, classificationInput, difficulty, mistakeAttempt, reportGate,
 } from './assessment.js';
 
-export { z, normalizeQuestionNo, id, page, questionNo };
+export { z, normalizeQuestionNo, id, page, questionNo, studentMistakeSource };
 export * from './review.js';
 export * from './onboarding.js';
 export {
@@ -481,10 +482,8 @@ export const questionPart = z.strictObject({
   figureSvg: latex.nullable().default(null),
   figureImageKey: z.string().nullable().default(null),
 });
-export const questionPartsList = z
-  .array(questionPart)
-  .max(20)
-  .refine((items) => {
+function partsList<T extends z.ZodType<{ id: string; partNo: string }>>(part: T) {
+  return z.array(part).max(20).refine((items) => {
     const seenIds = new Set<string>();
     const seenNos = new Set<string>();
     for (const item of items) {
@@ -496,6 +495,8 @@ export const questionPartsList = z
     }
     return true;
   }, '小问 ID 或小问编号不可重复');
+}
+export const questionPartsList = partsList(questionPart);
 export function sumPartsMaxScore(parts: readonly Pick<z.output<typeof questionPart>, 'maxScore'>[]): number {
   return Math.round(parts.reduce((sum, p) => sum + p.maxScore, 0) * 100) / 100;
 }
@@ -1669,17 +1670,15 @@ export const studentMistakeCorrectionView = z.object({
   imageMime: z.string().nullable(),
   aiReview: correctionAiReview.nullable().optional(),
 });
-export const studentMistakeSource = z.object({
-  classId: id.nullable(),
-  className: z.string(),
-  assignmentId: id.nullable(),
-  assignmentTitle: z.string(),
-  questionResultId: id.nullable(),
-  questionNo: z.string(),
-  page: z.number().int().min(1).nullable(),
-  showAnswers: z.boolean(),
+const studentOptions = z.array(structuredOption.extend({ figureImageUrl: snapshotFigureUrl })).max(20);
+const studentPart = questionPart.extend({
+  figureImageUrl: snapshotFigureUrl,
+  structuredOptions: studentOptions.default([]),
 });
 export const studentMistakeView = z.object({
+  bodyFallback: z.boolean().optional(),
+  answerLatex: latex.optional(),
+  rubric: rubricList.optional(),
   stemSource: z.enum(['assignment_snapshot', 'current_mistake']).optional(),
   attempts: z.array(mistakeAttempt).optional(),
   id,
@@ -1692,9 +1691,10 @@ export const studentMistakeView = z.object({
   figureSvg: latex.nullable(),
   hasFigureImage: z.boolean().optional(),
   figureMode: mistakeFigureMode.optional(),
-  parts: questionPartsList.optional(),
+  figureImageUrl: snapshotFigureUrl,
+  parts: partsList(studentPart).optional(),
   optionsJson: z.array(latex).max(20).optional(),
-  structuredOptions: z.array(structuredOption).max(20).optional(),
+  structuredOptions: studentOptions.optional(),
   optionLayout: optionLayout.optional(),
   figureKind: figureKind.optional(),
   answerSource: answerSource.optional(),

@@ -5,15 +5,28 @@ import "encoding/json"
 // Returned feedback still reads the live question bank. Its parts and
 // options must not reintroduce private storage keys next to the snapshot.
 func withoutFigureKeys(raw json.RawMessage) json.RawMessage {
+	return stripFigureFields(raw, false)
+}
+
+func withoutHistoricalMedia(raw json.RawMessage) json.RawMessage {
+	return stripFigureFields(raw, true)
+}
+
+func stripFigureFields(raw json.RawMessage, stripVectors bool) json.RawMessage {
 	var items []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
 		return json.RawMessage("[]")
 	}
 	for _, item := range items {
+		if stripVectors {
+			delete(item, "figureSvg")
+			delete(item, "figureTikz")
+			delete(item, "figureImageUrl")
+		}
 		delete(item, "figureKey")
 		delete(item, "figureImageKey")
 		if opts, ok := item["structuredOptions"]; ok {
-			item["structuredOptions"] = withoutFigureKeys(opts)
+			item["structuredOptions"] = stripFigureFields(opts, stripVectors)
 		}
 	}
 	return mustJSON(items)
