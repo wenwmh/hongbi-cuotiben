@@ -13,8 +13,9 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
     confirmAnswerMutation, answerRows, partAnswersDirty,
   } = editor;
   const hasAnswer = Boolean(answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()));
+  const hasSavedPartAnswer = (baseQuestion.parts ?? []).some((part) => Boolean(part.answerLatex?.trim()));
   const showConfirmation = baseQuestion.answerSource === 'ai_generated' ||
-    ((!baseQuestion.answerSource || baseQuestion.answerSource === 'none') && (hasAnswer || partAnswersDirty));
+    ((!baseQuestion.answerSource || baseQuestion.answerSource === 'none') && (hasAnswer || hasSavedPartAnswer));
   return (
     <>
       <div>
