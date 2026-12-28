@@ -6,7 +6,7 @@ import { OnboardButton } from './OnboardDialog';
 
 vi.mock('@/lib/api', () => ({ requestJson: vi.fn() }));
 
-it('中文文件选择支持清除和重选，录入、预览、回执各有唯一主操作', async () => {
+function openDialog() {
   const active = { id: 'one', name: '一班', code: '000001', createdAt: '', ownerId: 'teacher' };
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -23,9 +23,15 @@ it('中文文件选择支持清除和重选，录入、预览、回执各有唯�
     return action;
   }
 
+  return { dialog, primary };
+}
+
+it('中文文件选择支持清除和重选，录入、预览、回执各有唯一主操作', async () => {
+  const { dialog, primary } = openDialog();
   const file = Object.assign(new File([], '名单.csv'), { text: async () => '李禾,00123' });
   const input = dialog.getByLabelText('选择 Excel 或 CSV 文件');
   expect(input).toHaveClass('sr-only');
+  expect(input.closest('label')).toHaveClass('relative', 'focus-within:ring-[var(--accent-link)]');
   expect(input).toHaveAttribute('accept', '.xlsx,.csv');
   expect(input).toHaveAccessibleDescription(/5 MB/);
   fireEvent.change(input, { target: { files: [file] } });
@@ -40,4 +46,16 @@ it('中文文件选择支持清除和重选，录入、预览、回执各有唯�
   fireEvent.click(await primary('预览开户'));
   fireEvent.click(await primary('确认开户（1）'));
   await primary('复制成功账号及密码');
+});
+
+it('开户全部失败时以重试为唯一主操作，返回后可再次预览', async () => {
+  const { dialog, primary } = openDialog();
+  fireEvent.change(dialog.getByLabelText('粘贴花名册'), { target: { value: '李禾,00123' } });
+  vi.mocked(requestJson).mockResolvedValueOnce([{ username: '00123', status: 'new' }])
+    .mockRejectedValueOnce(new Error('offline'));
+  fireEvent.click(await primary('预览开户'));
+  fireEvent.click(await primary('确认开户（1）'));
+  fireEvent.click(await primary('仅重试失败行（1）'));
+  await primary('预览开户');
+  expect(dialog.getByLabelText('粘贴花名册')).toHaveValue('李禾,00123,000001');
 });

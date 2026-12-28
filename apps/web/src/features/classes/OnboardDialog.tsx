@@ -126,7 +126,7 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
       footer={<DialogActionBar error={[error, copyError].filter(Boolean).join('。')}>
         <Button variant="secondary" disabled={lock.locked} onClick={close}>{hasReceipts ? '完成分发' : done ? '关闭' : '取消'}</Button>
         {preview.length > 0 &&
-          <Button variant="secondary" disabled={lock.locked} onClick={edit}>
+          <Button variant={done && !hasReceipts ? 'primary' : 'secondary'} disabled={lock.locked} onClick={edit}>
             {done ? `仅重试失败行（${preview.length}）` : '返回修改'}
           </Button>}
         {hasReceipts &&
@@ -146,7 +146,7 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
           <div className="flex flex-wrap items-center gap-2">
             <label htmlFor="roster-file" className={cn(
               buttonVariants({ variant: 'secondary' }),
-              'focus-within:ring-2 focus-within:ring-[var(--brand)]/35 max-sm:min-h-10',
+              'relative focus-within:ring-2 focus-within:ring-[var(--accent-link)] max-sm:min-h-10',
               lock.locked && 'pointer-events-none opacity-45',
             )}>
               <input id="roster-file" type="file" accept=".xlsx,.csv" className="sr-only"

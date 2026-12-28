@@ -114,7 +114,7 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
           删除（{manage.deleteCount}）
         </Button>
         <Button size="sm" variant="primary"
-          className="bg-[var(--bg-surface)] px-3 font-semibold text-[var(--ink-primary)] hover:bg-[var(--brand-tint)] focus-visible:outline-2! focus-visible:outline-offset-2 focus-visible:outline-white! max-sm:min-h-[40px]"
+          className="bg-[var(--bg-surface)] px-3 font-semibold text-[var(--ink-primary)] hover:bg-[var(--brand-tint)] max-sm:min-h-[40px]"
           disabled={selected.length === incomplete || deleting} onClick={assemble}>一键组卷</Button>
       </FloatingBulkBar>
       {hidden > 0 && <p className="mt-1">本页已选 {count} 题，入库和删除仅限本页。另 {hidden} 题仅参与组卷。</p>}

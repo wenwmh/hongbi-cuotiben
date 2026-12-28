@@ -3,14 +3,24 @@ import { AnswerSlicePreview } from '@/components/CompositeQuestionView';
 
 export function StudentAnswerSlice({ src, hiddenOnMobile }: { src: string; hiddenOnMobile: boolean }) {
   // Match the workbook's hidden md:block breakpoint before mounting the image.
-  const [mobile] = useState(() => window.matchMedia('(width < 48rem)'));
-  const [isMobile, setIsMobile] = useState(mobile.matches);
+  const [desktop] = useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null;
+    return window.matchMedia('(min-width: 48rem)');
+  });
+  const [isMobile, setIsMobile] = useState(desktop ? !desktop.matches : false);
   useEffect(() => {
-    const update = () => setIsMobile(mobile.matches);
-    mobile.addEventListener('change', update);
+    if (!desktop) return;
+    const update = () => setIsMobile(!desktop.matches);
     update();
-    return () => mobile.removeEventListener('change', update);
-  }, [mobile]);
+    if (typeof desktop.addEventListener === 'function' && typeof desktop.removeEventListener === 'function') {
+      desktop.addEventListener('change', update);
+      return () => desktop.removeEventListener('change', update);
+    }
+    if (typeof desktop.addListener === 'function' && typeof desktop.removeListener === 'function') {
+      desktop.addListener(update);
+      return () => desktop.removeListener(update);
+    }
+  }, [desktop]);
 
   if (hiddenOnMobile && isMobile) return null;
   return (

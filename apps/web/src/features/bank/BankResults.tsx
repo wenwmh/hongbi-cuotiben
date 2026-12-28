@@ -1,6 +1,7 @@
 import { PencilRuler, Trash2, RotateCcw } from 'lucide-react';
 import { getPoolStatusMeta } from '@/lib/format';
 import { Checkbox } from '@/components/ui/controls';
+import { cn } from '@/components/ui/utils';
 import { QuestionActions, QuestionReferencePill, QuestionReferences } from '../papers/QuestionActions';
 import { percentage, sourceOf } from '../mistakes/assessment';
 import { Question } from './Question';
@@ -47,6 +48,8 @@ export function BankResults({ bank }: { bank: BankState }) {
     resetFocus,
     reset,
   } = bank;
+  const paginated = count > pageSize;
+  const bulkBarSpace = selected.length > 0 && 'pb-24 max-sm:pb-36';
   return (
     <>
       <div className="hb-between hb-results">
@@ -83,7 +86,7 @@ export function BankResults({ bank }: { bank: BankState }) {
       ) : (
         !items.length && <div className="hb-panel">没有符合条件的题目</div>
       )}
-      <ul className={selected.length ? 'hb-stack pb-24 max-sm:pb-36' : 'hb-stack'} aria-label="题库列表">
+      <ul className={cn('hb-stack', !paginated && bulkBarSpace)} aria-label="题库列表">
         {items.map((q: BankQuestion, i) => {
           const checked = selectedMap.has(q.id);
           const job = manage.batch.byId.get(q.id);
@@ -222,8 +225,8 @@ export function BankResults({ bank }: { bank: BankState }) {
           );
         })}
       </ul>
-      {count > pageSize && (
-        <div className="hb-between" data-slot="pool-pagination">
+      {paginated && (
+        <div className={cn('hb-between', bulkBarSpace)} data-slot="pool-pagination">
           <button
             className="hb-btn"
             disabled={!offset || page.isFetching}

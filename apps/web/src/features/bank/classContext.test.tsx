@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppProviders } from '@/app/providers';
 import { MistakesPage } from '../mistakes/MistakesPage';
 import { PapersPage } from '../papers/PapersPage';
+import { pageSize } from './catalog';
 
 const classes = [
   { id: 'a', name: '一班' },
@@ -45,7 +46,8 @@ beforeEach(() => {
             },
           ]
         : [];
-      return Response.json({ items, total: items.length });
+      const total = searchParams.get('q') === '多页' ? pageSize + 1 : items.length;
+      return Response.json({ items, total });
     }
     if (pathname.endsWith('/students')) {
       const name = pathname.includes('/a/') ? '小明' : '小林';
@@ -165,10 +167,26 @@ it('零有效判分的题目仍可筛选，勾选时列表为批量操作留出�
   fireEvent.click(checkbox);
   expect(list).toHaveClass('pb-24', 'max-sm:pb-36');
   const bar = screen.getByRole('group', { name: '批量操作' });
+  expect(bar).toHaveClass(
+    '[&_button]:focus-visible:outline-solid!', '[&_button]:focus-visible:outline-white!',
+    '[&_button]:focus-visible:outline-2!', '[&_button]:focus-visible:outline-offset-2!',
+  );
   expect(within(bar).getByRole('button', { name: '一键组卷' }))
     .toHaveClass('bg-[var(--bg-surface)]', 'text-[var(--ink-primary)]');
   fireEvent.click(checkbox);
   expect(list).not.toHaveClass('pb-24');
+});
+
+it('多页题库将悬浮条留白置于翻页按钮之后', async () => {
+  openPage('/papers?tab=pool&classId=a&q=多页');
+  const next = await screen.findByRole('button', { name: '下一页' });
+  const list = screen.getByRole('list', { name: '题库列表' });
+  const checkbox = within(list).getByRole('checkbox');
+  fireEvent.click(checkbox);
+  expect(list).not.toHaveClass('pb-24');
+  expect(next.parentElement).toHaveClass('pb-24', 'max-sm:pb-36');
+  fireEvent.click(checkbox);
+  expect(next.parentElement).not.toHaveClass('pb-24');
 });
 
 it('切学生更新当前链接，刷新和同班前进后退跟随链接并清除旧选择', async () => {

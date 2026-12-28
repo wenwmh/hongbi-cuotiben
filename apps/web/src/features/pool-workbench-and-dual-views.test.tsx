@@ -1352,8 +1352,8 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       </Routes>,
       ['/student/mistakes'],
     );
-
     expect((await screen.findAllByText('累计错 2 次')).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(within(screen.getByRole('list', { name: '错题目录' })).getByRole('button'));
     expect(screen.getByAltText(/我的原卷作答与辅助线切片/)).toHaveAttribute('src', '/api/results/res-21/slice');
     expect(document.querySelector('[data-slot="composite-parts-list"]')).toBeInTheDocument();
   });
