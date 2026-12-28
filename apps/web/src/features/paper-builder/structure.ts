@@ -3,10 +3,10 @@ import { ApiError, requestJson } from '@/lib/api';
 import { category, difficulty, loadCatalog, requiresReview, topicsOf } from '../bank/catalog';
 
 export const order = ['选择题', '判断题', '填空题', '解答题', '证明题'];
-export type Item = { q: PoolQuestionView; score: number };
+export type Item = { q: PoolQuestionView; previous?: PoolQuestionView; score: number };
 export type Section = { kind: string; items: Item[] };
 
-export function groupQuestions(rows: PoolQuestionView[]) {
+export function groupQuestions(rows: PoolQuestionView[]): Section[] {
   return order
     .map((kind) => ({
       kind,

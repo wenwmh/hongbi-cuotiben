@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
@@ -7,7 +7,7 @@ import { paperExportApi } from '@/lib/paperExportApi';
 import { parseIdParam } from '@/lib/urlState';
 import { paperEditorPath } from '../bank/usePaperList';
 import { requiresReview } from '../bank/catalog';
-import { replacements, groupQuestions, numbered, type Section } from './structure';
+import { groupQuestions, numbered, type Section } from './structure';
 import { downloadWord } from './word';
 
 export const components = ['主标题', '副标题', '考生信息栏', '装订密封线', '得分评卷栏', '注意事项'];
@@ -61,15 +61,6 @@ export function usePaperBuilder({
   const pending = items.filter((i) => requiresReview(i.q));
   const group = op && sections[op.group];
   const target = op?.index != null ? group?.items[op.index] : undefined;
-  const excluded = items.map((i) => i.q.id);
-  const catalog = useQuery({
-    queryKey: ['similar-questions', target?.q.id, target?.q.updatedAt, excluded],
-    queryFn: ({ signal }) => replacements(target!.q, excluded, signal),
-    enabled: op?.kind === 'swap' && !!target,
-    retry: false,
-    gcTime: 0,
-  });
-  const similar = catalog.data ?? [];
   const payload = numbered(items);
   const action = useMutation({
     mutationFn: async (mode: 'pdf' | 'word' | 'tex' | 'publish' | 'edit') => {
@@ -136,8 +127,6 @@ export function usePaperBuilder({
     pending,
     group,
     target,
-    catalog,
-    similar,
     payload,
     action,
     blocked,

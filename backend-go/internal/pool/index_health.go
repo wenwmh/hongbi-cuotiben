@@ -19,12 +19,13 @@ type failureGroup struct {
 }
 
 type indexHealth struct {
-	BasicAvailable bool           `json:"basicAvailable"`
-	SemanticTotal  int            `json:"semanticTotal"`
-	SemanticReady  int            `json:"semanticReady"`
-	Pending        int            `json:"pending"`
-	Failed         int            `json:"failed"`
-	Failures       []failureGroup `json:"failures"`
+	Generations    []GenerationCoverage `json:"generations"`
+	BasicAvailable bool                 `json:"basicAvailable"`
+	SemanticTotal  int                  `json:"semanticTotal"`
+	SemanticReady  int                  `json:"semanticReady"`
+	Pending        int                  `json:"pending"`
+	Failed         int                  `json:"failed"`
+	Failures       []failureGroup       `json:"failures"`
 }
 
 func (s *Service) requireIndexAdmin(r *http.Request) error {
@@ -47,7 +48,7 @@ const indexDocumentsSQL = `
  SELECT owner_id,id,'mistakes',CASE WHEN embedding IS NOT NULL THEN embedding_space ELSE '' END FROM mistakes`
 
 // Aggregate the live corpora, including documents that have never had a job.
-// An admin sees only site totals and fixed failure categories.
+// Generation coverage is scoped by owner and contains no source content.
 func (s *Service) handleIndexHealth(w http.ResponseWriter, r *http.Request) error {
 	if err := s.requireIndexAdmin(r); err != nil {
 		return err
@@ -106,6 +107,10 @@ func (s *Service) handleIndexHealth(w http.ResponseWriter, r *http.Request) erro
 		report.Failures = append(report.Failures, group)
 	}
 	sort.Slice(report.Failures, func(i, j int) bool { return report.Failures[i].Reason < report.Failures[j].Reason })
+	report.Generations, err = coverage(ctx, s.pool, "", "")
+	if err != nil {
+		return err
+	}
 	s.bridge.WriteJSON(w, http.StatusOK, report)
 	return nil
 }

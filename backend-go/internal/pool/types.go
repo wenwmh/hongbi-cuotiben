@@ -76,6 +76,7 @@ type MatchMeta struct {
 
 // PoolQuestionView matches stripEmbedding(PoolQuestion) + optional matchMeta.
 type PoolQuestionView struct {
+	Occurrences []Occurrence `json:"occurrences,omitempty"`
 	classificationView
 	ID                 string             `json:"id"`
 	OwnerID            string             `json:"ownerId"`
@@ -143,6 +144,7 @@ type ListPoolQuestionsResponse struct {
 
 // PaperQuestionView matches stripEmbedding(PaperQuestion) + matchMeta for POST /api/questions/search.
 type PaperQuestionView struct {
+	Occurrences       []Occurrence       `json:"occurrences,omitempty"`
 	ID                string             `json:"id"`
 	PaperID           string             `json:"paperId"`
 	OwnerID           string             `json:"ownerId"`

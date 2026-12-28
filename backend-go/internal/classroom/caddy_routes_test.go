@@ -87,9 +87,9 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 			t.Errorf("missing M3-C route registration: %s", want)
 		}
 	}
-	// M0+M1+M2 (111) + M3-A (10) + M3-B (36) + M3-C (46) + 2 (report, similar) = 205 registrations on integrated M3 server.
-	if len(registered) != 205 {
-		t.Fatalf("expected 205 total chi registrations on integrated M3 server (111 + 10 + 36 + 46 + 2), got %d", len(registered))
+	// M0+M1+M2 (111) + M3-A (10) + M3-B (36) + M3-C (46) + 2 (report, similar) + 3 (P1) = 208 registrations on integrated M3 server.
+	if len(registered) != 208 {
+		t.Fatalf("expected 208 total chi registrations on integrated M3 server (111 + 10 + 36 + 46 + 2 + 3), got %d", len(registered))
 	}
 
 	_, thisFile, _, _ := runtime.Caller(0)

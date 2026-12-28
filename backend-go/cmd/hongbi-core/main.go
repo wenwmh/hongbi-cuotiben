@@ -225,6 +225,9 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		Logger:  logger,
 	}
 
+	if cfg.RiverWorkersEnabled {
+		go extractVectorWorker.RunGenerations(runCtx)
+	}
 	notifyBus, err := queue.NewNotifyBus(
 		pool,
 		logger,

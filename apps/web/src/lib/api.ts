@@ -1100,7 +1100,7 @@ export const api = {
       `${title || paperId}.${format}`,
     ),
   searchQuestions: (body: { q: string; mode: SearchMode; paperId?: string; limit?: number }) =>
-    requestJson<PaperQuestionView[]>('/questions/search', {
+    requestJson<PaperQuestionView[]>('/questions/search?structured=1', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -1109,14 +1109,14 @@ export const api = {
   listPoolQuestions: (params: ListPoolQuestionsParams = {}) => {
     const sp = new URLSearchParams();
     if (params.q?.trim()) sp.set('q', params.q.trim());
+    if (params.q?.trim()) sp.set('structured', '1');
     if (params.mode) sp.set('mode', params.mode);
     if (params.poolStatus) sp.set('poolStatus', params.poolStatus);
     if (params.kind) sp.set('kind', params.kind);
     if (params.subject?.trim()) sp.set('subject', params.subject.trim());
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
-    const qs = sp.toString();
-    return requestJson<ListPoolQuestionsResponse>(`/questions${qs ? `?${qs}` : ''}`);
+    return requestJson<ListPoolQuestionsResponse>(`/questions${sp.size ? `?${sp}` : ''}`);
   },
   getPoolQuestion: (id: string) =>
     requestJson<PoolQuestionDetailResponse>(`/questions/${encodeURIComponent(id)}`),

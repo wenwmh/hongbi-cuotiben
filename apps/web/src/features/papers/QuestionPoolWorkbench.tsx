@@ -26,10 +26,8 @@ import {
 } from '@hongbi/schema';
 import { api, ApiError } from '@/lib/api';
 import { initialDraft, usePoolPhotos, type PoolPhotoDraft, type PoolPhotoItem } from './PoolPhotoSession';
-import {
-  extractClipboardImageFiles,
-  SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES,
-} from '@/lib/files';
+import { PhotoComparison } from './PhotoComparison';
+import { extractClipboardImageFiles, SINGLE_QUESTION_PHOTO_RAW_MAX_BYTES } from '@/lib/files';
 import { matchTierBadgeClass, resolveCorrectionImageMime } from '@/lib/mistakesApi';
 import {
   formatScore,
@@ -384,7 +382,7 @@ export function PoolPhotoCaptureDialog({
             figureCaption: figureCaption.trim() || null,
             knowledgePoints,
             inlineFigure,
-            deduplicate: true,
+            deduplicate: !draft.keepSeparate,
           });
           if (created?.question?.poolStatus !== 'verified' || typeof created.reused !== 'boolean') {
             throw new Error('未收到入库确认');
@@ -655,6 +653,7 @@ export function PoolPhotoCaptureDialog({
           </details>
         )}
         <fieldset className="min-w-0 space-y-4" disabled={locked || pooled} hidden={choosing}>
+        {activePhoto && <PhotoComparison key={activePhoto.id} active={activePhoto} items={photoItems} edit={edit} />}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Field id="pool-cap-kind" label="题型">
             <Select

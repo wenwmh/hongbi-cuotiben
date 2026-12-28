@@ -24,6 +24,7 @@ const mockApi = vi.hoisted(() => ({
   listMistakes: vi.fn(),
   searchMistakes: vi.fn(),
   searchQuestions: vi.fn(),
+  recognizeQuestion: vi.fn(),
   submissionPageUrl: (id: string, page: number) => `/api/submissions/${id}/pages/${page}`,
   paperPageUrl: (id: string, page: number) => `/api/papers/${id}/pages/${page}`,
 }));
@@ -384,6 +385,25 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('照片只识别一次，编辑后重搜保留班级且识别文本不写入 URL', async () => {
+    mockApi.recognizeQuestion.mockResolvedValueOnce({
+      question: { title: '函数练习', stemLatex: 'x²', knowledgePoints: ['函数'] },
+    });
+    const page = renderApp(['/papers?tab=search&classId=c1']);
+    const file = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'formula.png', { type: 'image/png' });
+    fireEvent.change(await screen.findByLabelText('上传拍照搜题图片'), { target: { files: [file] } });
+    const input = await screen.findByDisplayValue('函数练习 x² 函数');
+    expect(mockApi.recognizeQuestion).toHaveBeenCalledWith(expect.objectContaining({ checkDuplicates: false }));
+    fireEvent.change(input, { target: { value: 'x²+1' } });
+    fireEvent.click(screen.getByRole('button', { name: '检索题库' }));
+    await waitFor(() => expect(mockApi.searchQuestions).toHaveBeenCalledTimes(2));
+    expect(mockApi.searchQuestions).toHaveBeenLastCalledWith(expect.objectContaining({ q: 'x²+1' }));
+    expect(mockApi.recognizeQuestion).toHaveBeenCalledOnce();
+    expect(Object.fromEntries(new URLSearchParams(page.router.state.location.search))).toEqual({
+      tab: 'search', classId: 'c1',
+    });
   });
 
   it('BatchesPage：mode/status/q 同步 URL（replace 零污染历史栈）、默认省略、非法值回退且不误删 paperId 以外参数', async () => {

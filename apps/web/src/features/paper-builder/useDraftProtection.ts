@@ -109,5 +109,5 @@ export function useDraftProtection(
       }
     };
   }, [editorHandleRef, question.id]);
-
+  return isDirty;
 }

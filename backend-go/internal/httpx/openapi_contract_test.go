@@ -81,7 +81,7 @@ func normalizeChiPathForOpenAPI(route string) string {
 }
 
 // newOfflineLazyPool creates a pgxpool.Pool with MinConns=0 that never dials PostgreSQL,
-// allowing httpx.NewServer to mount all 205 routes and verify OpenAPI parity completely offline.
+// allowing httpx.NewServer to mount all 208 routes and verify OpenAPI parity completely offline.
 func newOfflineLazyPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig("postgres://offline:offline@127.0.0.1:1/offline?sslmode=disable")
@@ -284,8 +284,8 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 			len(undocumented), strings.Join(undocumented, "\n"),
 			len(phantom), strings.Join(phantom, "\n"))
 	}
-	if len(mounted) != 205 || len(documented) != 205 {
-		t.Fatalf("expected 205 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
+	if len(mounted) != 208 || len(documented) != 208 {
+		t.Fatalf("expected 208 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
 	}
 
 	// Verify all 24 JSON-array endpoints explicitly declare type: array with items (never stub type: object).
@@ -351,7 +351,23 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 			t.Errorf("POST /api/student/assignments/{id}/submit %s must $ref StudentSubmitResponse, got %+v", code, r)
 		}
 	}
+	for _, name := range []string{"PaperQuestionView", "PoolQuestionView"} {
+		for _, field := range []string{"occurrences", "matchMeta"} {
+			if _, ok := doc.Components.Schemas[name].Properties[field]; !ok {
+				t.Errorf("missing %s.%s", name, field)
+			}
+		}
+	}
 	wantSchemaProps := map[string][]string{
+		"SearchRequest":                         {"target", "q", "mode", "offset", "limit", "paperId", "kind", "subject", "topicId", "poolStatus"},
+		"SearchMatchMeta":                       {"score", "tier", "label", "channels", "matchedTerms", "reason"},
+		"SearchRequestV2":                       {"scope", "intent", "input", "q", "paperId", "classId", "exclude", "excludePaperId", "offset", "limit"},
+		"SearchPage":                            {"scope", "queryId", "items", "total", "hasMore", "degraded", "reason"},
+		"SearchHit":                             {"id", "stemLatex", "occurrences", "channels", "evidence"},
+		"GenerationCoverage":                    {"ownerId", "corpus", "role", "generationId", "space", "ready", "total", "failed", "missing", "reason"},
+		"GenerationCommand":                     {"action", "ownerId", "corpus", "generationId", "profile"},
+		"ReplaceQuestion":                       {"expectedQuestionId", "questionId", "undoToken"},
+		"ReplaceResult":                         {"previousQuestionId", "questionId", "undoToken"},
 		"ProviderView":                          {"id", "ownerId", "name", "api", "baseUrl", "model", "thinking", "embeddingModel", "shared", "inputCost", "outputCost", "createdAt", "hasApiKey", "lastTestStatus", "lastTestedAt", "visionVerified", "visionTestedAt", "probeStale"},
 		"AdminEngineView":                       {"id", "ownerId", "name", "api", "baseUrl", "model", "thinking", "embeddingModel", "shared", "inputCost", "outputCost", "createdAt", "hasApiKey", "ownerUsername", "lastTestStatus", "lastTestedAt", "visionVerified", "visionTestedAt", "probeStale"},
 		"ProviderTestResult":                    {"ok", "textOk", "visionOk", "visionError", "testedAt", "probeStale"},

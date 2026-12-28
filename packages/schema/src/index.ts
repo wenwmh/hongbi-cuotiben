@@ -1,17 +1,13 @@
 import { z } from 'zod';
+import { occurrence } from './search.js';
+export * from './search.js';
 import { displayName, loginName } from './onboarding.js';
 import { normalizeQuestionNo } from './questionNo.js';
 import { documentPage, spatialRegion } from './spatial.js';
-import {
-  count, empty, id, latex, noNul, optionalId, page, questionNo, safeLatex, safeText, safeTrimmed, score, title,
-} from './fields.js';
-import {
-  errorTag, partResult, resultStatus, reviewCandidate, reviewReasonCode, reviewState,
-  stepScoreItem, stepScoresList, studentStepsList, verdict,
-} from './review.js';
-import {
-  assessmentFields, assessmentSource, classificationFields, classificationInput, difficulty, mistakeAttempt, reportGate,
-} from './assessment.js';
+import { count, empty, id, latex, noNul, optionalId, page, questionNo, safeLatex, safeText, safeTrimmed, score, title } from './fields.js';
+import { errorTag, partResult, resultStatus, reviewCandidate, reviewReasonCode, reviewState,
+  stepScoreItem, stepScoresList, studentStepsList, verdict } from './review.js';
+import { assessmentFields, assessmentSource, classificationFields, classificationInput, difficulty, mistakeAttempt, reportGate } from './assessment.js';
 
 export { z, normalizeQuestionNo, id, page, questionNo };
 export * from './review.js';
@@ -1242,11 +1238,13 @@ export const mistakeMatchMeta = z.object({
 });
 export type MistakeMatchMeta = z.output<typeof mistakeMatchMeta>;
 export const poolQuestionView = poolQuestion.extend({
+  occurrences: z.array(occurrence).optional(),
   hasEmbedding: z.boolean().optional(),
   matchMeta: mistakeMatchMeta.nullable().optional(),
 });
 export type PoolQuestionView = z.output<typeof poolQuestionView>;
 export const paperQuestionView = paperQuestion.extend({
+  occurrences: z.array(occurrence).optional(),
   hasEmbedding: z.boolean().optional(),
   matchMeta: mistakeMatchMeta.nullable().optional(),
 });

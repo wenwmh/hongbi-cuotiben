@@ -152,6 +152,7 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Post("/papers/{id}/questions", s.bridge.Wrap(s.handleCreatePaperQuestion))
 	api.Patch("/papers/{id}/questions/{qid}", s.bridge.Wrap(s.handlePatchPaperQuestionByPaper))
 	api.Delete("/papers/{id}/questions/{qid}", s.bridge.Wrap(s.handleDeletePaperQuestionByPaper))
+	api.Post("/papers/{id}/questions/{qid}/replace", s.bridge.Wrap(s.handleReplaceQuestion))
 	api.Post("/papers/{id}/questions/{qid}/split", s.bridge.Wrap(s.handleSplitPaperQuestionByPaper))
 	api.Post("/papers/{id}/questions/merge", s.bridge.Wrap(s.handleMergePaperQuestions))
 	api.Post("/papers/{id}/questions/sort", s.bridge.Wrap(s.handleSortPaperQuestions))

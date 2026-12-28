@@ -19,6 +19,7 @@ export type PoolPhotoDraft = {
   kpText: string;
   figureCaption: string;
   keepCroppedFigure: boolean;
+  keepSeparate?: boolean;
   alsoAddToPaper: boolean;
   targetPaperId: string;
   paperQuestionNo: string | null;

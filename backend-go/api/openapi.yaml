@@ -21,6 +21,7 @@ tags:
   - name: Assets
   - name: Exports
   - name: Papers
+  - name: Search
   - name: QuestionPool
   - name: Mistakes
   - name: Grading
@@ -28,6 +29,81 @@ tags:
   - name: StudentPortal
   - name: Tools
 paths:
+  /api/v2/search:
+    post:
+      operationId: unifiedSearchV2
+      summary: Search visible editions or personal mistakes
+      tags: [Search]
+      x-roles: [admin, teacher, student]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequestV2'
+      responses:
+        '200':
+          description: Current result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchPage'
+        '400': {description: Invalid request}
+        '401': {description: Sign-in required}
+        '403': {description: Scope denied}
+        '404': {description: Target unavailable}
+        '409': {description: State changed or preconditions unmet}
+  /api/admin/search-index/generations:
+    post:
+      operationId: changeSearchGeneration
+      summary: Manage one owner and corpus generation
+      tags: [Admin]
+      x-roles: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerationCommand'
+      responses:
+        '200':
+          description: Current result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerationReport'
+        '400': {description: Invalid request}
+        '401': {description: Sign-in required}
+        '403': {description: Scope denied}
+        '404': {description: Target unavailable}
+        '409': {description: State changed or preconditions unmet}
+  /api/papers/{id}/questions/{qid}/replace:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+      - {name: qid, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: replacePaperQuestion
+      summary: Replace or undo one unused paper slot
+      tags: [Papers]
+      x-roles: [admin, teacher]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplaceQuestion'
+      responses:
+        '200':
+          description: Current result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplaceResult'
+        '400': {description: Invalid request}
+        '401': {description: Sign-in required}
+        '403': {description: Scope denied}
+        '404': {description: Target unavailable}
+        '409': {description: State changed or preconditions unmet}
   /api/admin/classes:
     get:
       operationId: getAdminClasses
@@ -191,6 +267,7 @@ paths:
                 type: object
                 required: [basicAvailable, semanticTotal, semanticReady, pending, failed, failures]
                 properties:
+                  generations: {$ref: '#/components/schemas/GenerationReport'}
                   basicAvailable: {type: boolean}
                   semanticTotal: {type: integer}
                   semanticReady: {type: integer}
@@ -6405,6 +6482,7 @@ paths:
         - admin
         - teacher
       parameters:
+        - {name: structured, in: query, schema: {type: integer, enum: [1]}, description: Use structured recall in hybrid mode}
         - {name: primaryTopic, in: query, schema: {type: string}}
         - {name: difficulty, in: query, schema: {enum: [easy, medium, hard]}}
         - {name: assessmentSource, in: query, schema: {enum: [homework, exit_ticket, exam]}}
@@ -6566,6 +6644,8 @@ paths:
       x-roles:
         - admin
         - teacher
+      parameters:
+        - {name: structured, in: query, schema: {type: integer, enum: [1]}, description: Use structured recall in hybrid mode}
       requestBody:
         required: true
         content:
@@ -9785,6 +9865,127 @@ components:
       in: cookie
       name: hongbi_session
   schemas:
+    SearchOccurrences:
+      type: array
+      items:
+        type: object
+        required: [paperId, itemId, no, title]
+        properties:
+          paperId: {type: string}
+          itemId: {type: string}
+          no: {type: string}
+          title: {type: string}
+    SearchMatchMeta:
+      type: object
+      required: [score, tier, label, channels, matchedTerms]
+      properties:
+        score: {type: integer, minimum: 0, maximum: 100}
+        tier: {enum: [exact, high, medium, low]}
+        label: {type: string}
+        channels: {type: array, items: {enum: [keyword, lexical_hash, semantic, ai_rerank, image]}}
+        matchedTerms: {type: array, items: {type: string}}
+        reason: {type: string}
+    SearchRequestV2:
+      type: object
+      additionalProperties: false
+      required: [scope, intent]
+      if:
+        properties: {scope: {const: ownMistakes}}
+      then:
+        properties:
+          paperId: false
+          excludePaperId: false
+          input:
+            properties: {questionId: false}
+      oneOf:
+        - required: [q]
+        - required: [input]
+      properties:
+        scope: {type: string, enum: [pool, occurrences, ownMistakes]}
+        intent: {type: string, enum: [find, original, duplicate, variant, practice]}
+        q: {type: string, minLength: 1, maxLength: 4000}
+        input:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          maxProperties: 1
+          properties:
+            text: {type: string, minLength: 1, maxLength: 4000}
+            latex: {type: string, minLength: 1, maxLength: 4000}
+            questionId: {type: string}
+            mistakeId: {type: string}
+        classId: {type: string}
+        paperId: {type: string}
+        excludePaperId: {type: string}
+        exclude: {type: array, maxItems: 200, items: {type: string}}
+        offset: {type: integer, minimum: 0, maximum: 10000}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 20}
+    SearchPage:
+      type: object
+      required: [queryId, scope, items, total, hasMore, degraded, reason]
+      properties:
+        queryId: {type: string}
+        scope: {type: string, enum: [pool, occurrences, ownMistakes]}
+        items: {type: array, items: {$ref: '#/components/schemas/SearchHit'}}
+        total: {type: integer}
+        hasMore: {type: boolean}
+        degraded: {type: boolean}
+        reason: {type: string}
+    SearchHit:
+      type: object
+      required: [id, stemLatex, occurrences, channels, evidence]
+      properties:
+        id: {type: string}
+        stemLatex: {type: string}
+        occurrences: {$ref: '#/components/schemas/SearchOccurrences'}
+        channels: {type: array, items: {type: string, enum: [fts, trigram, math, hash, vector]}}
+        evidence: {type: array, items: {type: string}}
+    GenerationCommand:
+      type: object
+      additionalProperties: false
+      required: [action, ownerId, corpus]
+      if:
+        properties: {action: {const: build}}
+      else:
+        required: [generationId]
+      properties:
+        action: {type: string, enum: [build, activate, rollback, reconcile, retire]}
+        ownerId: {type: string}
+        corpus: {type: string, enum: [questions, mistakes]}
+        generationId: {type: string, description: Required for all actions except build}
+        profile: {type: string, enum: [hash, configured]}
+    GenerationReport:
+      type: array
+      items: {$ref: '#/components/schemas/GenerationCoverage'}
+    GenerationCoverage:
+      type: object
+      required: [ownerId, corpus, role, generationId, space, total, ready, missing, failed, reason]
+      properties:
+        ownerId: {type: string}
+        corpus: {type: string, enum: [questions, mistakes]}
+        role: {type: string, enum: [none, active, building, previous]}
+        generationId: {type: string}
+        space: {type: string}
+        total: {type: integer}
+        ready: {type: integer}
+        missing: {type: integer}
+        failed: {type: integer}
+        reason: {type: string}
+    ReplaceQuestion:
+      type: object
+      additionalProperties: false
+      required: [expectedQuestionId, questionId]
+      properties:
+        expectedQuestionId: {type: string}
+        questionId: {type: string}
+        undoToken: {type: string}
+    ReplaceResult:
+      type: object
+      required: [previousQuestionId, questionId, undoToken]
+      properties:
+        previousQuestionId: {type: string}
+        questionId: {type: string}
+        undoToken: {type: string}
     ErrorResponse:
       type: object
       required: [error]
@@ -10634,6 +10835,8 @@ components:
       type: object
       required: [id, ownerId, poolStatus, kind, defaultMaxScore, stemLatex, updatedAt]
       properties:
+        matchMeta: {$ref: '#/components/schemas/SearchMatchMeta'}
+        occurrences: {$ref: '#/components/schemas/SearchOccurrences'}
         primaryTopic: {type: string}
         secondaryTopics: {type: array, items: {type: string}}
         tags: {type: array, items: {type: string}, description: Alias of ordered knowledgePoints}
@@ -10713,6 +10916,8 @@ components:
       type: object
       required: [items, total]
       properties:
+        degraded: {type: boolean}
+        searchWindow: {type: object}
         items:
           type: array
           items:
@@ -10847,6 +11052,12 @@ components:
       type: object
       required: [q]
       properties:
+        offset: {type: integer, minimum: 0}
+        paperId: {type: string}
+        poolStatus: {type: string}
+        kind: {type: string}
+        subject: {type: string}
+        topicId: {type: string}
         q:
           type: string
         target:
@@ -10859,6 +11070,9 @@ components:
       type: object
       required: [items]
       properties:
+        degraded: {type: boolean}
+        searchWindow: {type: object}
+        total: {type: integer}
         items:
           type: array
           items:
@@ -10869,6 +11083,8 @@ components:
       type: object
       required: [id, paperId, questionId, orderIndex, no, kind, maxScore, stemLatex]
       properties:
+        matchMeta: {$ref: '#/components/schemas/SearchMatchMeta'}
+        occurrences: {$ref: '#/components/schemas/SearchOccurrences'}
         id:
           type: string
         paperId:

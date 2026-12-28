@@ -76,6 +76,9 @@ func (s *Service) handleSearchPaperQuestions(w http.ResponseWriter, r *http.Requ
 		paperID = p.ID
 	}
 
+	if r.URL.Query().Get("structured") == "1" && mode == "hybrid" {
+		mode = "structured"
+	}
 	items, _, err := s.searchPaperQuestionsCore(r.Context(), actor.ID, ownerID, paperID, rawQ, mode, limit, 0)
 	if err != nil {
 		return err
@@ -97,6 +100,9 @@ func (s *Service) searchPaperQuestionsCore(
 	ctx context.Context, actorID, ownerID, paperID, rawQ, mode string, limit, offset int,
 ) ([]PaperQuestionView, int, error) {
 
+	if s.useProjection(ctx, ownerID, mode) {
+		return s.projectedPapers(ctx, actorID, ownerID, paperID, rawQ, mode, limit, offset)
+	}
 	normQ := NormalizeLatexForSearch(rawQ, nil)
 	if normQ == "" {
 		return []PaperQuestionView{}, 0, nil
@@ -205,25 +211,11 @@ func (s *Service) rerankPaperQuestions(
 	hybrid := buildHybridScored(kw, near, space, rawQ, normQ, limit)
 	poolList := make([]PaperQuestionView, 0, limit)
 	hybridByID := make(map[string]rankedItem[PaperQuestionView], len(hybrid))
-	seen := make(map[string]struct{}, limit)
+
 	for _, r := range hybrid {
 		poolList = append(poolList, r.Item)
 		hybridByID[r.Doc.ID] = r
-		seen[r.Doc.ID] = struct{}{}
-	}
-	if len(poolList) < 10 {
-		if extra, err := s.queryPaperQuestionsRecent(lexical, ownerID, paperID, limit); err == nil {
-			for _, ex := range extra {
-				if _, ok := seen[ex.ID]; ok {
-					continue
-				}
-				poolList = append(poolList, ex)
-				seen[ex.ID] = struct{}{}
-				if len(poolList) >= limit {
-					break
-				}
-			}
-		}
+
 	}
 	if len(poolList) == 0 {
 		return nil, nil

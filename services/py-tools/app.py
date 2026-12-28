@@ -3,6 +3,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from embedding import local_features
+from math_features import router as math_router
 from io import BytesIO
 import json
 import logging
@@ -46,7 +47,6 @@ from diagram import (
 DEFAULT_PDF_THREAD_POOL_WORKERS = 6
 DEFAULT_ANYIO_THREAD_TOKENS = 18
 
-
 def configure_runtime_thread_limits(loop: asyncio.AbstractEventLoop) -> ThreadPoolExecutor | None:
     """Cap default asyncio & AnyIO thread pools so container peak threads stay strictly << pids_limit (64)."""
     created: ThreadPoolExecutor | None = None
@@ -59,7 +59,6 @@ def configure_runtime_thread_limits(loop: asyncio.AbstractEventLoop) -> ThreadPo
     except Exception:
         pass
     return created
-
 
 @contextlib.asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
@@ -491,7 +490,7 @@ class DiagramAndImageBodyBudget:
         is_sandbox = path in ('/v2/diagram/render-code', '/v2/pdf/render-svg')
         is_v2_image = path.startswith('/v2/image/')
         is_image = path.startswith('/image/') or is_v2_image or is_sandbox
-        is_embed = path == '/embed/local'
+        is_embed = path in ('/embed/local', '/math/features')
         if not (is_diagram or is_image or is_embed):
             return await self.app(scope, receive, send)
 
@@ -3496,4 +3495,5 @@ def split_option_strip(body: SplitOptionStripInput):
 
 
 app.include_router(create_compute_fs_router(pdf_lock=pdf_lock, open_document_path=open_document_path, clean_illustration_crop=_clean_illustration_crop, run_pdf_thread=_run_pdf_thread))
+app.include_router(math_router)
 app.include_router(create_diagram_sandbox_router())

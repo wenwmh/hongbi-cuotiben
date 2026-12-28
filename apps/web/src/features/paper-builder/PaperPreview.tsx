@@ -67,6 +67,13 @@ export function PaperPreview({ builder }: { builder: BuilderState }) {
                   <article key={q.id} tabIndex={0}>
                     <div className="hb-qtools no-print">
                       <button onClick={() => setOp({ kind: 'swap', group: i, index: j })}>⇄ 换一题</button>
+                      {item.previous && (
+                        <button disabled={items.some(other => other.q.id === item.previous?.id)}
+                          onClick={() => changeGroup(i, s.items.map(row =>
+                            row === item && row.previous ? { score: row.score, q: row.previous } : row))}>
+                          撤销换题
+                        </button>
+                      )}
                       <button onClick={() => editScore(i, j)}>改分值</button>
                       <button disabled={!j} onClick={() => changeGroup(i, move(s.items, j, -1))}>
                         上移

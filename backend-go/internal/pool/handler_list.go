@@ -113,6 +113,9 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 	}
 
 	if rawQ != "" {
+		if qv.Get("structured") == "1" && mode == "hybrid" {
+			mode = "structured"
+		}
 		resp, err := s.searchQuestionPage(r.Context(), actor.ID, filter, rawQ, mode, limit, offset)
 		if err != nil {
 			return err

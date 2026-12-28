@@ -1,6 +1,6 @@
 import { ArrowLeft, FileText, Printer } from 'lucide-react';
 import { ModalDialog } from '@/components/ui/primitives';
-import { Question } from '../bank/Question';
+import { SwapChoices } from './SwapChoices';
 import './builder.css';
 import { usePaperBuilder } from './usePaperBuilder';
 import { PaperInspector } from './PaperInspector';
@@ -9,7 +9,7 @@ import { PaperPreview } from './PaperPreview';
 export function PaperBuilder(props: Parameters<typeof usePaperBuilder>[0]) {
   const builder = usePaperBuilder(props);
   const {
-    back, title, op, setOp, points, setPoints, items, group, target, catalog, similar, action,
+    back, title, op, setOp, points, setPoints, items, group, target, action,
     blocked, changeGroup,
   } = builder;
   return (
@@ -58,11 +58,12 @@ export function PaperBuilder(props: Parameters<typeof usePaperBuilder>[0]) {
       {op && group && (
         <ModalDialog
           open
+          widthClass={op.kind === 'swap' ? 'max-w-4xl' : undefined}
           onClose={() => setOp(undefined)}
           title={
             op.kind === 'score'
               ? group.kind + ' · ' + (target ? '改分值' : '批量设分')
-              : '换一题 · 同考点同难度'
+              : '换一道同考点题'
           }
         >
           <div className="hb-work hb-stack">
@@ -103,32 +104,13 @@ export function PaperBuilder(props: Parameters<typeof usePaperBuilder>[0]) {
                 </button>
               </>
             ) : (
-              <>
-                {!similar.length && (
-                  <p>
-                    {catalog.isLoading
-                      ? '加载候选题…'
-                      : (catalog.error?.message ?? '暂无符合条件的已审题，已排除待审或缺图题')}
-                  </p>
-                )}
-                {similar.map((q) => (
-                  <div className="hb-panel" key={q.id}>
-                    <Question q={q} />
-                    <button
-                      className="hb-btn hb-primary"
-                      onClick={() => {
-                        changeGroup(
-                          op.group,
-                          group.items.map((item) => (item === target ? { ...item, q } : item)),
-                        );
-                        setOp(undefined);
-                      }}
-                    >
-                      换成这题
-                    </button>
-                  </div>
-                ))}
-              </>
+              target && <SwapChoices questionId={target.q.id} score={target.score}
+                exclude={items.map(item => item.q.id)}
+                choose={q => {
+                  changeGroup(op.group, group.items.map(item =>
+                    item === target ? { ...item, previous: item.q, q } : item));
+                  setOp(undefined);
+                }} />
             )}
           </div>
         </ModalDialog>
