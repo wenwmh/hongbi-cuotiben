@@ -1236,7 +1236,7 @@ export const mistakeMatchMeta = z.object({
   score: z.number().min(0).max(100),
   tier: z.enum(['exact', 'high', 'medium', 'low']),
   label: z.string().max(40),
-  channels: z.array(z.enum(['keyword', 'semantic', 'ai_rerank', 'image'])).default([]),
+  channels: z.array(z.enum(['keyword', 'lexical_hash', 'semantic', 'ai_rerank', 'image'])).default([]),
   matchedTerms: z.array(z.string().max(60)).max(8).default([]),
   reason: z.string().max(300).optional(),
 });

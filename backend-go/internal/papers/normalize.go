@@ -2,26 +2,20 @@ package papers
 
 import (
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/xml"
 	"io"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/pgvector/pgvector-go"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"golang.org/x/text/unicode/norm"
 )
 
-const embeddingDim = 1536
-
 var (
 	reNormSpaces    = regexp.MustCompile(`\s+`)
-	reNormLatexCmds = regexp.MustCompile(`\\(?:left|right|displaystyle|quad|qquad)(?:[^A-Za-z]|$)|\\[,;!]`)
-	reNormTimes     = regexp.MustCompile(`\\times\b`)
-	reNormDiv       = regexp.MustCompile(`\\div\b`)
-	reEmbedTokens   = regexp.MustCompile(`\\[a-z]+|[a-z0-9_]+|[\x{4e00}-\x{9fff}]+|[+\-*/=<>^_()]`)
 	reDoubleParenNo = regexp.MustCompile(`\(\((\d+)\)\)`)
 	reSvgBadAttrVal = regexp.MustCompile(`(?i)[\\<>]|javascript\s*:|data\s*:|https?\s*:|//`)
 	reSvgURL        = regexp.MustCompile(`(?i)url\s*\(`)
@@ -79,99 +73,14 @@ func NormalizeQuestionNo(no string) string {
 	return reDoubleParenNo.ReplaceAllString(s, "($1)")
 }
 
-// NormalizeLatexForSearch matches packages/grading-core/src/latex.ts.
 func NormalizeLatexForSearch(latex string, knowledgePoints []string) string {
-	parts := make([]string, 0, 1+len(knowledgePoints))
-	parts = append(parts, latex)
-	parts = append(parts, knowledgePoints...)
-	s := norm.NFKC.String(strings.Join(parts, " "))
-	s = reNormLatexCmds.ReplaceAllStringFunc(s, func(m string) string {
-		if len(m) > 0 {
-			last := m[len(m)-1]
-			if last != '!' && last != ',' && last != ';' && !((last >= 'A' && last <= 'Z') || (last >= 'a' && last <= 'z')) {
-				return string(last)
-			}
-		}
-		return ""
-	})
-	s = reNormTimes.ReplaceAllString(s, "*")
-	s = reNormDiv.ReplaceAllString(s, "/")
-	s = strings.ReplaceAll(s, "$", "")
-	return strings.TrimSpace(reNormSpaces.ReplaceAllString(s, " "))
+	return agent.NormalizeLatexForSearch(latex, knowledgePoints)
 }
 
-// LocalTextEmbeddingVectorLiteral returns a pgvector literal string matching localTextEmbedding1536.
 func LocalTextEmbeddingVectorLiteral(text string) string {
-	normText := strings.ToLower(NormalizeLatexForSearch(text, nil))
-	feats := make(map[string]float64)
-	for _, tok := range reEmbedTokens.FindAllString(normText, -1) {
-		runes := []rune(tok)
-		if len(runes) > 0 && runes[0] >= '\u4e00' && runes[0] <= '\u9fff' {
-			for i := 0; i < len(runes); i++ {
-				feats["c1:"+string(runes[i])] += 0.6
-				if i+1 < len(runes) {
-					feats["c2:"+string(runes[i:i+2])] += 1.4
-				}
-				if i+2 < len(runes) {
-					feats["c3:"+string(runes[i:i+3])] += 1.8
-				}
-			}
-		} else if strings.HasPrefix(tok, `\`) {
-			feats["m:"+tok] += 1.6
-		} else {
-			feats["w:"+tok] += 1.2
-		}
-	}
-	if len(feats) == 0 {
-		r := []rune(normText)
-		if len(r) > 64 {
-			r = r[:64]
-		}
-		fb := string(r)
-		if fb == "" {
-			fb = "_"
-		}
-		feats["fallback:"+fb] = 1
-	}
-	vec := make([]float64, embeddingDim)
-	for feat, count := range feats {
-		w := 1 + math.Log(count)
-		sum := sha256.Sum256([]byte(feat))
-		v1 := binary.LittleEndian.Uint32(sum[0:4])
-		v2 := binary.LittleEndian.Uint32(sum[4:8])
-		s1 := 1.0
-		if v1&0x10000 != 0 {
-			s1 = -1.0
-		}
-		s2 := 1.0
-		if v2&0x10000 != 0 {
-			s2 = -1.0
-		}
-		vec[v1%embeddingDim] += s1 * w
-		vec[v2%embeddingDim] += s2 * w * 0.5
-	}
-	var sq float64
-	for _, v := range vec {
-		sq += v * v
-	}
-	n := math.Sqrt(sq)
-	if n <= 0 || math.IsNaN(n) || math.IsInf(n, 0) {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(embeddingDim * 12)
-	b.WriteByte('[')
-	for i, v := range vec {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(strconv.FormatFloat(v/n, 'g', 7, 32))
-	}
-	b.WriteByte(']')
-	return b.String()
+	return pgvector.NewVector(agent.LocalTextEmbedding1536(text)).String()
 }
 
-// SanitizeSVG parses XML and emits only passive geometry/text in the SVG namespace.
 func SanitizeSVG(input *string) *string {
 	if input == nil || *input == "" || len(*input) > 100000 {
 		return nil

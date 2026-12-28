@@ -101,6 +101,8 @@ func NewService(deps Deps) (*Service, error) {
 
 // MountRoutes attaches all M2-B routes onto /api without overlapping M1-B, M2-A, or M2-C.
 func (s *Service) MountRoutes(r chi.Router) {
+	r.Get("/admin/search-index", s.bridge.Wrap(s.handleIndexHealth))
+	r.Post("/admin/search-index/retry", s.bridge.Wrap(s.handleRetryIndex))
 	// Question Pool CRUD, progressive listing, verify, delete-preview, detach delete, search
 	r.Get("/questions", s.bridge.Wrap(s.handleListQuestions))
 	r.Post("/questions", s.bridge.Wrap(s.handleCreateQuestion))

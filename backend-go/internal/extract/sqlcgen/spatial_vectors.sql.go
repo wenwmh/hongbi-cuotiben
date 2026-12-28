@@ -85,51 +85,6 @@ func (q *Queries) FindPreferredSpatialRegionForQuestion(ctx context.Context, arg
 	return i, err
 }
 
-const getQuestionForVectorIndex = `-- name: GetQuestionForVectorIndex :one
-SELECT id, owner_id, kind, stem_latex, options_json, structured_options, parts,
-       knowledge_points, normalized_text, content_fingerprint, embedding_space,
-       (embedding IS NOT NULL) AS has_embedding, updated_at
-FROM questions
-WHERE id = $1
-`
-
-type GetQuestionForVectorIndexRow struct {
-	ID                 string
-	OwnerID            string
-	Kind               string
-	StemLatex          string
-	OptionsJson        []byte
-	StructuredOptions  []byte
-	Parts              []byte
-	KnowledgePoints    []byte
-	NormalizedText     string
-	ContentFingerprint string
-	EmbeddingSpace     string
-	HasEmbedding       interface{}
-	UpdatedAt          time.Time
-}
-
-func (q *Queries) GetQuestionForVectorIndex(ctx context.Context, id string) (GetQuestionForVectorIndexRow, error) {
-	row := q.db.QueryRow(ctx, getQuestionForVectorIndex, id)
-	var i GetQuestionForVectorIndexRow
-	err := row.Scan(
-		&i.ID,
-		&i.OwnerID,
-		&i.Kind,
-		&i.StemLatex,
-		&i.OptionsJson,
-		&i.StructuredOptions,
-		&i.Parts,
-		&i.KnowledgePoints,
-		&i.NormalizedText,
-		&i.ContentFingerprint,
-		&i.EmbeddingSpace,
-		&i.HasEmbedding,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const listDocumentPagesByPaper = `-- name: ListDocumentPagesByPaper :many
 SELECT id, owner_type, owner_id, page_set_id, page_index, source_file_index,
        source_page_no, printed_page_label, width_px, height_px, rotation_deg,
@@ -252,16 +207,17 @@ func (q *Queries) ListSpatialRegionsByTarget(ctx context.Context, targetID strin
 
 const searchSimilarMistakesByVector = `-- name: SearchSimilarMistakesByVector :many
 SELECT m.id, m.title, m.stem_latex, m.normalized_text,
-       (1.0 - (m.embedding <=> $3::text::vector))::double precision AS vec_sim,
+       (CASE WHEN m.embedding IS NOT NULL AND m.embedding_space = $4 AND $4::text <> ''
+             THEN 1.0 - (m.embedding <=> $3::text::vector) ELSE 0 END)::double precision AS vec_sim,
        similarity(m.normalized_text, $2)::double precision AS kw_sim
 FROM mistakes m
 WHERE m.owner_id = $1
   AND (
-    (m.embedding IS NOT NULL AND m.embedding_space = $4)
+    (m.embedding IS NOT NULL AND m.embedding_space = $4 AND $4::text <> '')
     OR similarity(m.normalized_text, $2) > 0.15
   )
 ORDER BY GREATEST(
-  CASE WHEN m.embedding IS NOT NULL AND m.embedding_space = $4
+  CASE WHEN m.embedding IS NOT NULL AND m.embedding_space = $4 AND $4::text <> ''
        THEN (1.0 - (m.embedding <=> $3::text::vector)) ELSE 0 END,
   similarity(m.normalized_text, $2)
 ) DESC
@@ -321,18 +277,19 @@ func (q *Queries) SearchSimilarMistakesByVector(ctx context.Context, arg SearchS
 const searchSimilarPaperQuestionsByVector = `-- name: SearchSimilarPaperQuestionsByVector :many
 SELECT pi.id, pi.paper_id, p.title AS paper_title, pi.no, q.stem_latex,
        q.normalized_text,
-       (1.0 - (q.embedding <=> $3::text::vector))::double precision AS vec_sim,
+       (CASE WHEN q.embedding IS NOT NULL AND q.embedding_space = $4 AND $4::text <> ''
+             THEN 1.0 - (q.embedding <=> $3::text::vector) ELSE 0 END)::double precision AS vec_sim,
        similarity(q.normalized_text, $2)::double precision AS kw_sim
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 JOIN papers p ON p.id = pi.paper_id
-WHERE pi.owner_id = $1
+WHERE pi.owner_id = $1 AND q.owner_id = $1 AND p.owner_id = $1
   AND (
-    (q.embedding IS NOT NULL AND q.embedding_space = $4)
+    (q.embedding IS NOT NULL AND q.embedding_space = $4 AND $4::text <> '')
     OR similarity(q.normalized_text, $2) > 0.15
   )
 ORDER BY GREATEST(
-  CASE WHEN q.embedding IS NOT NULL AND q.embedding_space = $4
+  CASE WHEN q.embedding IS NOT NULL AND q.embedding_space = $4 AND $4::text <> ''
        THEN (1.0 - (q.embedding <=> $3::text::vector)) ELSE 0 END,
   similarity(q.normalized_text, $2)
 ) DESC
@@ -391,43 +348,6 @@ func (q *Queries) SearchSimilarPaperQuestionsByVector(ctx context.Context, arg S
 		return nil, err
 	}
 	return items, nil
-}
-
-const updateQuestionVectorColumns = `-- name: UpdateQuestionVectorColumns :execrows
-UPDATE questions
-SET normalized_text = $2,
-    content_fingerprint = CASE WHEN content_fingerprint = '' THEN $3 ELSE content_fingerprint END,
-    embedding = NULLIF($4::text, '')::vector,
-    embedding_space = $5,
-    updated_at = $6
-WHERE id = $1
-  AND stem_latex = $7
-`
-
-type UpdateQuestionVectorColumnsParams struct {
-	ID                 string
-	NormalizedText     string
-	ContentFingerprint string
-	Column4            string
-	EmbeddingSpace     string
-	UpdatedAt          time.Time
-	StemLatex          string
-}
-
-func (q *Queries) UpdateQuestionVectorColumns(ctx context.Context, arg UpdateQuestionVectorColumnsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateQuestionVectorColumns,
-		arg.ID,
-		arg.NormalizedText,
-		arg.ContentFingerprint,
-		arg.Column4,
-		arg.EmbeddingSpace,
-		arg.UpdatedAt,
-		arg.StemLatex,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const upsertDocumentPage = `-- name: UpsertDocumentPage :one

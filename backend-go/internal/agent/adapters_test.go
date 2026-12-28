@@ -281,8 +281,8 @@ func TestEmbedTextRemoteAndLocalFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmbedText py-tools fallback failed: %v", err)
 	}
-	if len(vec) != EmbeddingDim || space != "fastembed-bge" {
-		t.Fatalf("expected 1536-dim fastembed-bge, got dim=%d space=%q", len(vec), space)
+	if len(vec) != EmbeddingDim || space != LocalEmbeddingSpace {
+		t.Fatalf("expected untrusted engine to be ignored, got dim=%d space=%q", len(vec), space)
 	}
 
 	// Offline deterministic fallback when py-tools is nil.

@@ -42,9 +42,9 @@ import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { EngineFormModal } from '@/components/EngineFormModal';
 import { useToast } from '@/app/providers';
+import { IndexHealthPanel } from './IndexHealthPanel';
 
 type ShareFilter = 'all' | 'shared' | 'private';
-
 function formatCatalogTimestamp(iso?: string): string {
   if (!iso) return '未同步';
   const d = new Date(iso);
@@ -63,7 +63,6 @@ export function AdminEnginesPage() {
 
   const [shareFilter, setShareFilter] = useState<ShareFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
-
   const [modalOpen, setModalOpen] = useState(false);
   const [editingEngine, setEditingEngine] = useState<AdminEngineSummary | null>(null);
 
@@ -389,6 +388,7 @@ export function AdminEnginesPage() {
 
       <div className="flex-1 overflow-y-auto px-7 py-6">
         <div className="mx-auto w-full max-w-6xl space-y-5">
+          <IndexHealthPanel />
           {/* 模型定价目录轻工具条 */}
           <section
             aria-label="模型定价目录"

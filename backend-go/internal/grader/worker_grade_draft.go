@@ -241,27 +241,13 @@ func renderBatchReferences(ctx context.Context, deps *WorkerDeps, refFilesJSON [
 	return out
 }
 
-func shouldAutoLocalEmbed(ctx context.Context, q *sqlcgen.Queries, batchID string) bool {
-	b, err := q.GetBatchByID(ctx, batchID)
+func shouldAutoLocalEmbed(ctx context.Context, deps *WorkerDeps, batchID string) bool {
+	b, err := sqlcgen.New(deps.Pool).GetBatchByID(ctx, batchID)
 	if err != nil {
 		return false
 	}
-	u, err := q.GetUserByID(ctx, b.OwnerID)
-	if err != nil || u.Disabled {
-		return false
-	}
-	p := parseUserPrefs(u.Prefs)
-	switch p.EmbeddingMode {
-	case "off", "provider":
-		return false
-	case "local":
-		return true
-	default:
-		hasExt, err := q.HasExternalEmbeddingProvider(ctx, sqlcgen.HasExternalEmbeddingProviderParams{
-			OwnerID: b.OwnerID, Column2: derefStr(p.EmbeddingProviderID),
-		})
-		return err != nil || !hasExt
-	}
+	policy, err := agent.ResolveModelPolicy(ctx, deps.Pool, deps.Box, b.OwnerID)
+	return err == nil && policy.Space == agent.LocalEmbeddingSpace
 }
 
 func uniqueStrings(in []string) []string {

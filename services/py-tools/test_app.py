@@ -233,17 +233,31 @@ def test_pdf_render_queues_concurrent_requests_and_rejects_over_budget(monkeypat
     asyncio.run(exercise())
 
 
-def test_local_embed_returns_normalized_1536_vector_with_semantic_similarity():
-    import math
-    a = post('/embed/local', {'text': '已知函数 f(x) = x^2 - 2x + 1，求最小值'})
-    b = post('/embed/local', {'text': '求二次函数 f(x) = x^2 - 2x + 1 的最小值'})
-    c = post('/embed/local', {'text': '化学实验室制取氧气的方法与方程式'})
-    assert len(a['embedding']) == 1536
-    assert a['engine'] == 'local-sha256-1536'
-    assert math.isclose(sum(v * v for v in a['embedding']), 1.0, rel_tol=1e-4)
-    sim_ab = sum(x * y for x, y in zip(a['embedding'], b['embedding']))
-    sim_ac = sum(x * y for x, y in zip(a['embedding'], c['embedding']))
-    assert sim_ab > sim_ac + 0.2
+@pytest.mark.parametrize('forms', [
+    ('x²', 'x^2', 'x^{2}'),
+    ('x₂', 'x_2', 'x_{2}'),
+    ('x⁻²', 'x^{-2}'),
+    ('aₙ²', 'a_n^2', 'a_{n}^{2}'),
+])
+def test_lexical_script_equivalence(monkeypatch, forms):
+    from embedding import _normalize_search_text
+
+    monkeypatch.delenv('LOCAL_EMBED_MODEL', raising=False)
+    assert {_normalize_search_text(text) for text in forms} == {forms[-1]}
+    vectors = [post('/embed/local', {'text': text})['embedding'] for text in forms]
+    for vector in vectors[1:]:
+        assert sum(a * b for a, b in zip(vectors[0], vector)) == pytest.approx(1)
+
+
+@pytest.mark.parametrize('left,right', [('x-2','2-x'),('a/b','b/a'),('x²',r'x\sup{2}'),
+    ('x²','x2'),('x₂','x2'),(r'\frac{a}{b}',r'\frac{b}{a}'),('x²','x₂')])
+def test_lexical_hash_math(monkeypatch, left, right):
+    monkeypatch.delenv('LOCAL_EMBED_MODEL', raising=False)
+    a, b = [post('/embed/local', {'text': '求 ' + t + ' 的值'}) for t in (left, right)]
+    assert a['engine'] == 'lexical_hash:v3:1536' and a['kind'] == 'lexical_hash'
+    assert len(a['embedding']) == a['dimensions'] == 1536
+    assert sum(v*v for v in a['embedding']) == pytest.approx(1)
+    assert sum(x*y for x,y in zip(a['embedding'], b['embedding'])) < 0.98
 
 
 def test_docx_extract_parses_paragraphs_and_rejects_dtd_including_utf16():

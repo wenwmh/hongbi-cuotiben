@@ -8,8 +8,6 @@ package sqlcgen
 import (
 	"context"
 	"time"
-
-	"github.com/pgvector/pgvector-go"
 )
 
 const canStudentReadPoolQuestionViaOtherBatch = `-- name: CanStudentReadPoolQuestionViaOtherBatch :one
@@ -353,18 +351,29 @@ SELECT pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q
        pi.created_at, GREATEST(pi.updated_at, q.updated_at)::timestamptz AS updated_at
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
-WHERE pi.owner_id = $1
-  AND q.embedding IS NOT NULL
-  AND ($2::text = '' OR q.embedding_space = $2::text)
-ORDER BY q.embedding <=> $3::vector ASC, pi.id COLLATE "C" ASC
-LIMIT $4
+JOIN mistakes m ON m.owner_id = pi.owner_id AND m.id = $1
+WHERE pi.owner_id = $2 AND q.owner_id = pi.owner_id
+  AND q.pool_status <> 'incomplete'
+  AND ((m.stem_latex <> '' AND q.stem_latex = m.stem_latex)
+       OR strpos(coalesce(nullif(q.normalized_text,''),q.stem_latex), $3::text) > 0
+       OR similarity(coalesce(nullif(q.normalized_text,''),q.stem_latex), $3) >= 0.15
+       OR CASE WHEN m.embedding_space = $4::text AND m.embedding_space <> ''
+               AND q.embedding_space = m.embedding_space AND q.embedding IS NOT NULL AND m.embedding IS NOT NULL
+               THEN 1-(q.embedding <=> m.embedding) >= 0.35 ELSE false END)
+ORDER BY (q.stem_latex = m.stem_latex) DESC, GREATEST(
+  similarity(coalesce(nullif(q.normalized_text,''),q.stem_latex),$3),
+  CASE WHEN m.embedding_space = $4 AND m.embedding_space <> ''
+            AND q.embedding_space = m.embedding_space AND q.embedding IS NOT NULL AND m.embedding IS NOT NULL
+       THEN 1-(q.embedding <=> m.embedding) ELSE 0 END
+) DESC, pi.id COLLATE "C" ASC
+LIMIT 3
 `
 
 type SearchNearestPaperQuestionsParams struct {
-	OwnerID string
-	Column2 string
-	Column3 *pgvector.Vector
-	Limit   int32
+	MistakeID string
+	OwnerID   string
+	Needle    string
+	Space     string
 }
 
 type SearchNearestPaperQuestionsRow struct {
@@ -402,10 +411,10 @@ type SearchNearestPaperQuestionsRow struct {
 
 func (q *Queries) SearchNearestPaperQuestions(ctx context.Context, arg SearchNearestPaperQuestionsParams) ([]SearchNearestPaperQuestionsRow, error) {
 	rows, err := q.db.Query(ctx, searchNearestPaperQuestions,
+		arg.MistakeID,
 		arg.OwnerID,
-		arg.Column2,
-		arg.Column3,
-		arg.Limit,
+		arg.Needle,
+		arg.Space,
 	)
 	if err != nil {
 		return nil, err

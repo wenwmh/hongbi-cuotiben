@@ -13,6 +13,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakes/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 )
 
 type inlineFigureInput struct {
@@ -368,6 +369,11 @@ func (s *Service) editMistakeTx(ctx context.Context, actor Actor, mid string, re
 		})
 		if err != nil {
 			return mistakeRow{}, err
+		}
+		if !textUnchanged {
+			if _, err := s.river.InsertTx(ctx, tx, queue.IndexVectorsArgs{MistakeIDs: []string{idVal}, OwnerID: ownerID}, nil); err != nil {
+				return mistakeRow{}, err
+			}
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return mistakeRow{}, err

@@ -234,19 +234,6 @@ UPDATE mistakes
 SET similar_items = $2, updated_at = $3
 WHERE id = $1;
 
--- name: UpdateMistakeVector :one
-UPDATE mistakes
-SET normalized_text = $2,
-    embedding = $3::vector,
-    embedding_space = $4,
-    updated_at = $5
-WHERE id = $1
-RETURNING id, owner_id, question_result_id, paper_question_id, question_id, title, stem_latex,
-          student_wrong_latex, analysis_latex, figure_svg, figure_image_key, figure_mode, topic_ids,
-          favorite, mastered, corrections, similar_items, attempt_count, history_result_ids,
-          normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-          created_at, updated_at;
-
 -- name: ListDocumentPagesByOwnerSet :many
 SELECT id, owner_type, owner_id, page_set_id, page_index, source_file_index, source_page_no,
        printed_page_label, width_px, height_px, rotation_deg, pdf_matrix,

@@ -6,8 +6,6 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
-	"github.com/pgvector/pgvector-go"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
@@ -72,73 +70,25 @@ func (s *Service) handleMistakeIndex(w http.ResponseWriter, r *http.Request) err
 	if err := checkOwner(actor, snap.OwnerID); err != nil {
 		return err
 	}
-	if err := s.bridge.TakeAILimit(actor.ID); err != nil {
-		return err
-	}
-
-	normText := snap.NormalizedText
-	if normText == "" {
-		normText = agent.NormalizeLatexForSearch(snap.StemLatex, nil)
-	}
-	embedInput := normText
-	if embedInput == "" {
-		embedInput = snap.StemLatex
-	}
-	opCtx, cancel := context.WithTimeout(r.Context(), s.searchTimeout)
-	defer cancel()
-	vec, space, err := s.embedForOwner(opCtx, snap.OwnerID, embedInput)
-	if err != nil {
-		return s.mapAIError(r.Context(), opCtx, err, "错题索引超时，请重试")
-	}
-	if len(vec) != agent.EmbeddingDim {
-		return errConflict("错题已更新，请重新索引")
-	}
-
-	pv := pgvector.NewVector(vec)
-	var saved mistakeDBRow
-	err = s.withTx(r.Context(), func(_ pgx.Tx, qtx *sqlcgen.Queries) error {
-		live, err := qtx.LockMistakeByID(r.Context(), snap.ID)
-		if err != nil {
-			if db.IsNotFound(err) {
-				return errConflict("错题已更新，请重新索引")
-			}
-			return err
-		}
-		// Optimistic concurrency guard: reject stale snapshot if updated concurrently.
-		if !live.UpdatedAt.Equal(snap.UpdatedAt) ||
-			live.StemLatex != snap.StemLatex ||
-			live.NormalizedText != snap.NormalizedText {
-			return errConflict("错题已更新，请重新索引")
-		}
-		upd, err := qtx.UpdateMistakeVector(r.Context(), sqlcgen.UpdateMistakeVectorParams{
-			ID:             live.ID,
-			NormalizedText: normText,
-			Column3:        &pv,
-			EmbeddingSpace: space,
-			UpdatedAt:      NextMonotonicTime(live.UpdatedAt),
-		})
-		if err != nil {
-			return err
-		}
-		saved = rowFromUpdateVector(upd)
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if !saved.HasEmbedding {
-		return errConflict("错题已更新，请重新索引")
-	}
-
+	// Read the existing mistake vector only when its space is still authorized.
+	// A missing or stale vector never prevents literal matching.
+	saved := rowFromGetMistake(snap)
 	enriched, err := s.attachTeacherSources(r.Context(), []mistakeDBRow{saved}, nil)
 	if err != nil {
 		return err
 	}
+	space := ""
+	if snap.HasEmbedding {
+		ctx, cancel := context.WithTimeout(r.Context(), agent.SearchEnhancementBudget)
+		policy, policyErr := agent.ReadPolicy(ctx, s.pool, s.box, snap.OwnerID, "paper_questions")
+		cancel()
+		if policyErr == nil {
+			space = policy.Space
+		}
+	}
+	needle := firstNonEmpty(agent.NormalizeLatexForSearch(snap.StemLatex, nil), snap.NormalizedText, snap.Title)
 	pqRows, err := s.q.SearchNearestPaperQuestions(r.Context(), sqlcgen.SearchNearestPaperQuestionsParams{
-		OwnerID: snap.OwnerID,
-		Column2: saved.EmbeddingSpace,
-		Column3: &pv,
-		Limit:   3,
+		OwnerID: snap.OwnerID, MistakeID: snap.ID, Needle: needle, Space: space,
 	})
 	if err != nil {
 		return err

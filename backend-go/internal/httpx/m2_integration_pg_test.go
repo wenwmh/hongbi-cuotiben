@@ -50,11 +50,11 @@ func TestM2CrossModuleEndToEnd_AssembleIndexAllRerankRedrawAndSSE(t *testing.T) 
 		if strings.HasSuffix(r.URL.Path, "/embeddings") {
 			n := embedCalls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			vec := make([]float64, 32)
+			vec := make([]float64, 1536)
 			vec[0] = 1.0
 			vec[1] = float64(n) * 0.001
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"data": []map[string]any{{"embedding": vec}},
+				"model": "bge-m3", "data": []map[string]any{{"embedding": vec}},
 			})
 			return
 		}
@@ -226,7 +226,7 @@ func TestM2CrossModuleEndToEnd_AssembleIndexAllRerankRedrawAndSSE(t *testing.T) 
 	q1ID := createQ("立体几何四面体外接球体积第一题")
 	q2ID := createQ("立体几何正方体截面面积第二题")
 
-	wantSpace := "ext:prov-shared-emb:bge-m3"
+	wantSpace := agent.ExternalSpace(agent.ModelConfig{ProviderID: "prov-shared-emb", API: "openai-completions", BaseURL: upstream.URL + "/v1", EmbeddingModel: "bge-m3"})
 	waitFor(t, 5*time.Second, func() bool {
 		var sp1, sp2 string
 		_ = pg.Pool.QueryRow(ctx, `SELECT embedding_space FROM questions WHERE id = $1 AND embedding IS NOT NULL`, q1ID).Scan(&sp1)

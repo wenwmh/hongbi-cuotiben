@@ -2,13 +2,13 @@ package papers
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/prompts"
@@ -244,21 +244,12 @@ func (s *Service) handleIndexPaper(w http.ResponseWriter, r *http.Request) error
 	if err := s.bridge.DecodeOptionalStrictJSON(w, r, 64<<10, &req); err != nil {
 		return err
 	}
-	mode, embProvID := s.loadUserEmbeddingPrefs(r.Context(), p.OwnerID)
-	if mode == "off" {
-		return errConflict("当前账号已关闭向量索引，请在设置页切换检索引擎")
+	policy, err := agent.ResolveModelPolicy(r.Context(), s.pool, s.box, p.OwnerID)
+	if err != nil {
+		return errConflict("请先检查检索模型配置")
 	}
-	if mode == "provider" {
-		ok, err := s.q.HasEmbeddingProviderForOwner(r.Context(), sqlcgen.HasEmbeddingProviderForOwnerParams{
-			OwnerID: p.OwnerID,
-			Column2: embProvID,
-		})
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return errConflict("请先配置外部 Embedding 模型，或将检索引擎切为“自动 / 本地免配置”")
-		}
+	if policy.Mode == "off" {
+		return errConflict("当前账号已关闭检索增强")
 	}
 	pqs, err := s.q.ListPaperQuestionsByPaperID(r.Context(), p.ID)
 	if err != nil {
@@ -267,7 +258,7 @@ func (s *Service) handleIndexPaper(w http.ResponseWriter, r *http.Request) error
 	qids := []string{}
 	for _, pq := range pqs {
 		if pq.QuestionID != "" {
-			if !req.All && pq.HasEmbedding {
+			if !req.All && pq.HasEmbedding && pq.EmbeddingSpace == policy.Space {
 				continue
 			}
 			qids = append(qids, pq.QuestionID)
@@ -321,43 +312,7 @@ func validatePromptTemplateTx(ctx context.Context, qtx *sqlcgen.Queries, ownerID
 	return nil
 }
 
-func (s *Service) loadUserEmbeddingPrefs(ctx context.Context, userID string) (mode string, providerID string) {
-	mode = "auto"
-	u, err := s.q.GetUserPrefsByID(ctx, userID)
-	if err != nil || len(u.Prefs) == 0 {
-		return mode, ""
-	}
-	var parsed struct {
-		EmbeddingMode       string `json:"embeddingMode"`
-		EmbeddingProviderID string `json:"embeddingProviderId"`
-	}
-	if json.Unmarshal(u.Prefs, &parsed) == nil {
-		if parsed.EmbeddingMode != "" {
-			mode = parsed.EmbeddingMode
-		}
-		providerID = parsed.EmbeddingProviderID
-	}
-	return mode, providerID
-}
-
 func (s *Service) autoLocalEmbedEnabled(ctx context.Context, ownerID string) bool {
-	mode, provID := s.loadUserEmbeddingPrefs(ctx, ownerID)
-	if mode == "off" {
-		return false
-	}
-	if mode == "local" {
-		return true
-	}
-	if mode == "provider" {
-		return false
-	}
-	// auto / rerank: local unless an external embedding provider is configured
-	hasExt, err := s.q.HasEmbeddingProviderForOwner(ctx, sqlcgen.HasEmbeddingProviderForOwnerParams{
-		OwnerID: ownerID,
-		Column2: provID,
-	})
-	if err != nil {
-		return true
-	}
-	return !hasExt
+	policy, err := agent.ResolveModelPolicy(ctx, s.pool, s.box, ownerID)
+	return err == nil && policy.Space == agent.LocalEmbeddingSpace
 }

@@ -218,7 +218,13 @@ func TestProviders_RBACRedactionAndCascadeDelete(t *testing.T) {
 	pubLookup := func(_ context.Context, _ string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 	}
-	f := newFixture(t, netguard.Options{LookupIP: pubLookup})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		vec := make([]float64, 1536)
+		vec[0] = 1
+		_ = json.NewEncoder(w).Encode(map[string]any{"model": "text-embedding-3-small", "data": []map[string]any{{"embedding": vec}}})
+	}))
+	defer upstream.Close()
+	f := newFixture(t, netguard.Options{LookupIP: pubLookup, AllowLoopbackForTest: true})
 
 	admin := f.seedUser("u-admin", "adm_rbac", "admin", "AdminPass_123456!")
 	teacher1 := f.seedUser("u-t1", "teacher_1", "teacher", "Teacher1Pass_123!")
@@ -248,15 +254,26 @@ func TestProviders_RBACRedactionAndCascadeDelete(t *testing.T) {
 	}, teacher1); rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 teacher shared create, got %d", rec.Code)
 	}
+	t.Run("production address checks", func(t *testing.T) {
+		strict := newFixture(t, netguard.Options{LookupIP: pubLookup})
+		cookie := strict.seedUser("t-local", "teacher_local", "teacher", "Teacher1Pass_123!")
+		if rec := strict.doJSON(http.MethodPost, "/providers", map[string]any{
+			"name": "local", "baseUrl": "http://127.0.0.1:11434/v1", "model": "llama3", "apiKey": "sk-test-1234",
+		}, cookie); rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 teacher localhost URL, got %d", rec.Code)
+		}
+	})
+
+	// Reject an upstream returning a different model before saving the provider.
 	if rec := f.doJSON(http.MethodPost, "/providers", map[string]any{
-		"name": "local", "baseUrl": "http://127.0.0.1:11434/v1", "model": "llama3", "apiKey": "sk-test-1234",
-	}, teacher1); rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 teacher localhost URL, got %d", rec.Code)
+		"name": "mismatch", "baseUrl": upstream.URL + "/v1", "model": "gpt-5", "apiKey": "sk-test-1234", "embeddingModel": "other",
+	}, teacher1); rec.Code != 400 || !strings.Contains(rec.Body.String(), "响应引擎") {
+		t.Fatalf("mismatch: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Teacher1 creates private engine
 	cRec := f.doJSON(http.MethodPost, "/providers", map[string]any{
-		"name": "教师私有引擎", "baseUrl": "https://api.example.com/v1", "model": "gpt-5",
+		"name": "教师私有引擎", "baseUrl": upstream.URL + "/v1", "model": "gpt-5",
 		"apiKey": "sk-secret-teacher1-key", "embeddingModel": "text-embedding-3-small",
 	}, teacher1)
 	if cRec.Code != http.StatusCreated {

@@ -4,37 +4,42 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 )
 
 func (s *Service) searchQuestionPage(
 	ctx context.Context, actorID string, filter questionListFilter, rawQ, mode string, limit, offset int,
 ) (ListPoolQuestionsResponse, error) {
-	searchCtx, cancel := context.WithTimeout(ctx, searchQueryTimeout)
-	defer cancel()
 
 	normQ := NormalizeLatexForSearch(rawQ, nil)
 	if normQ == "" {
 		return ListPoolQuestionsResponse{Items: []PoolQuestionView{}, Total: 0}, nil
 	}
 
+	enhance, stop := context.WithTimeout(ctx, agent.SearchEnhancementBudget)
+	defer stop()
 	var target *embeddingTarget
 	if mode != "keyword" {
-		t, err := s.resolveEmbeddingTarget(searchCtx, filter.OwnerID)
-		if err != nil {
-			if _, ok := IsStatusError(err); ok {
-				return ListPoolQuestionsResponse{}, err
-			}
-		} else {
-			target = &t
+		if policy, err := agent.ReadPolicy(enhance, s.pool, s.box, filter.OwnerID, "questions"); err == nil {
+			target = &policy
 		}
 	}
-
+	degraded := mode != "keyword" && target == nil
 	var ranked []rankedItem[PoolQuestionView]
-	if target != nil && target.Mode != "off" {
+	if target != nil {
+		degraded = target.Degraded
+	}
+	if target != nil && (target.Mode != "off" || mode == "rerank" && target.Degraded) {
+		if target.Space != LocalEmbeddingSpace {
+			degraded = true
+		}
 		if mode == "rerank" {
-			results, err := s.rerankPoolQuestions(searchCtx, actorID, filter, *target, rawQ, normQ, rerankCandidateLimit)
+			results, err := s.rerankPoolQuestions(ctx, actorID, filter, *target, rawQ, normQ, rerankCandidateLimit)
 			if err != nil {
-				return ListPoolQuestionsResponse{}, err
+				page, fallbackErr := s.searchQuestionPage(ctx, actorID, filter, rawQ, "keyword", limit, offset)
+				page.Degraded = true
+				return page, fallbackErr
 			}
 			total := len(results)
 			start := min(offset, total)
@@ -47,34 +52,34 @@ func (s *Service) searchQuestionPage(
 				items = append(items, v)
 			}
 			return ListPoolQuestionsResponse{
+				Degraded:     target.Degraded,
 				Items:        items,
 				Total:        total,
 				SearchWindow: &SearchWindowMeta{Mode: "rerank", CandidateLimit: rerankCandidateLimit},
 			}, nil
 		}
 
-		// Hybrid mode: enforce AI rate limit on the actual caller only when external embedding is used.
-		canVec := true
-		if target.UsesExternal {
-			if err := s.bridge.TakeAILimit(actorID); err != nil {
-				return ListPoolQuestionsResponse{}, err
-			}
-		}
-		vec, space, err := s.embedWithTarget(searchCtx, *target, normQ)
-		if err != nil || len(vec) != EmbeddingDim {
-			canVec = false
-		}
-		if canVec {
-			near, nerr := s.queryQuestionNearestScored(searchCtx, filter, space, vec, hybridSearchDepth)
-			if nerr == nil && len(near) > 0 {
-				kw, kerr := s.queryQuestionKeywordScored(searchCtx, filter, normQ, hybridSearchDepth)
-				if kerr == nil {
-					ranked = buildHybridScored(kw, near, space, rawQ, normQ, len(kw)+len(near))
+		if target.External == nil || s.bridge.TakeAILimit(actorID) == nil {
+			vec, space, err := s.embedWithTarget(enhance, *target, normQ)
+			if err == nil {
+				near, nerr := s.queryQuestionNearestScored(enhance, filter, space, vec, hybridSearchDepth)
+				if nerr == nil {
+					degraded = target.Degraded
+				}
+				if nerr == nil && len(near) > 0 {
+					lexical, cancel := context.WithTimeout(ctx, searchQueryTimeout)
+					kw, kerr := s.queryQuestionKeywordScored(lexical, filter, normQ, hybridSearchDepth)
+					cancel()
+					if kerr == nil {
+						ranked = buildHybridScored(kw, near, space, rawQ, normQ, len(kw)+len(near))
+					}
 				}
 			}
 		}
 	}
-
+	// Start the lexical page budget independently of model latency.
+	searchCtx, cancel := context.WithTimeout(ctx, searchQueryTimeout)
+	defer cancel()
 	// Ranked hybrid prefix comes first; paginate tail keyword hits excluding ranked IDs.
 	prefixStart := min(offset, len(ranked))
 	prefixEnd := min(prefixStart+limit, len(ranked))
@@ -103,7 +108,7 @@ func (s *Service) searchQuestionPage(
 		items = append(items, v)
 	}
 
-	resp := ListPoolQuestionsResponse{
+	resp := ListPoolQuestionsResponse{Degraded: degraded,
 		Items: items,
 		Total: len(ranked) + tailTotal,
 	}
@@ -120,20 +125,24 @@ func (s *Service) searchQuestionPage(
 func (s *Service) rerankPoolQuestions(
 	ctx context.Context, actorID string, filter questionListFilter, target embeddingTarget, rawQ, normQ string, limit int,
 ) ([]rankedItem[PoolQuestionView], error) {
-	if s.rerank != nil || target.UsesExternal {
+	if s.rerank != nil || target.External != nil {
 		if err := s.bridge.TakeAILimit(actorID); err != nil {
 			return nil, err
 		}
 	}
-	kw, err := s.queryQuestionKeywordScored(ctx, filter, normQ, limit)
+	lexical, stopLexical := context.WithTimeout(ctx, searchQueryTimeout)
+	defer stopLexical()
+	kw, err := s.queryQuestionKeywordScored(lexical, filter, normQ, limit)
 	if err != nil {
 		return nil, err
 	}
 	var near []scoredEntry[PoolQuestionView]
+	enhance, cancel := context.WithTimeout(ctx, agent.SearchEnhancementBudget)
+	defer cancel()
 	space := target.Space
-	if vec, sp, verr := s.embedWithTarget(ctx, target, normQ); verr == nil && len(vec) == EmbeddingDim {
+	if vec, sp, verr := s.embedWithTarget(enhance, target, normQ); verr == nil && len(vec) == EmbeddingDim {
 		space = sp
-		if nr, nerr := s.queryQuestionNearestScored(ctx, filter, sp, vec, limit); nerr == nil {
+		if nr, nerr := s.queryQuestionNearestScored(enhance, filter, sp, vec, limit); nerr == nil {
 			near = nr
 		}
 	}
@@ -147,7 +156,7 @@ func (s *Service) rerankPoolQuestions(
 		seen[r.Doc.ID] = struct{}{}
 	}
 	if len(poolList) < 10 {
-		extra, _, err := s.queryQuestionsPage(ctx, filter, limit, 0)
+		extra, _, err := s.queryQuestionsPage(lexical, filter, limit, 0)
 		if err == nil {
 			for _, ex := range extra {
 				if _, ok := seen[ex.ID]; ok {
@@ -188,7 +197,9 @@ func (s *Service) rerankPoolQuestions(
 		}
 		cands[i] = RerankCandidate{ID: q.ID, Title: title, Text: txt}
 	}
-	rankedIDs, err := s.rerank(ctx, filter.OwnerID, rawQ, cands, limit)
+	rerankCtx, stopRerank := context.WithTimeout(ctx, agent.SearchRerankBudget)
+	defer stopRerank()
+	rankedIDs, err := s.rerank(rerankCtx, filter.OwnerID, rawQ, cands, limit)
 	if err != nil || len(rankedIDs) == 0 {
 		return hybrid, nil
 	}

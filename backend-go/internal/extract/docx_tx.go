@@ -18,7 +18,6 @@ type plannedDocxQuestion struct {
 	pq        PreparedDocxQuestion
 	slotID    string
 	poolQID   string
-	isNewPool bool
 	fp        string
 	figKey    *string
 	optsRaw   []byte
@@ -114,7 +113,7 @@ func (s *Service) persistDocxPaperTxOnce(
 		}
 	}
 
-	candByFP := make(map[string]string)
+	candIDs := make(map[string]struct{})
 	if len(fpSet) > 0 {
 		existingRows, err := qtx.ListPoolQuestionsByFingerprints(opCtx, sqlcgen.ListPoolQuestionsByFingerprintsParams{
 			OwnerID: ownerID, Column2: sortedSetKeys(fpSet),
@@ -123,20 +122,14 @@ func (s *Service) persistDocxPaperTxOnce(
 			return sqlcgen.Paper{}, nil, "", err
 		}
 		for _, r := range existingRows {
-			if _, ok := candByFP[r.ContentFingerprint]; !ok {
-				candByFP[r.ContentFingerprint] = r.ID
-			}
+			candIDs[r.ID] = struct{}{}
 		}
 	}
 
-	// Stage 2: lock ALL matched existing questions in a single COLLATE "C" ASC batch.
-	lockedByID := make(map[string]sqlcgen.LockQuestionsByIDsRow, len(candByFP))
-	if len(candByFP) > 0 {
-		candIDSet := make(map[string]struct{}, len(candByFP))
-		for _, id := range candByFP {
-			candIDSet[id] = struct{}{}
-		}
-		lockedQs, err := qtx.LockQuestionsByIDs(opCtx, sortedSetKeys(candIDSet))
+	// Recheck every candidate under the same ordered locks used for usage updates.
+	lockedByID := make(map[string]sqlcgen.LockQuestionsByIDsRow, len(candIDs))
+	if len(candIDs) > 0 {
+		lockedQs, err := qtx.LockQuestionsByIDs(opCtx, sortedSetKeys(candIDs))
 		if err != nil {
 			return sqlcgen.Paper{}, nil, "", err
 		}
@@ -147,33 +140,53 @@ func (s *Service) persistDocxPaperTxOnce(
 
 	// Resolve pool question IDs and deduplicate within this paper import batch.
 	usageInc := make(map[string]int32)
-	newPoolByFP := make(map[string]string)
+	editions := make(map[string]string)
+	probe := docxProbe{opCtx, s.store, make(map[string]string)}
+	for _, id := range sortedSetKeys(candIDs) {
+		q, ok := lockedByID[id]
+		if !ok || q.OwnerID != ownerID || q.PoolStatus != "verified" {
+			continue
+		}
+		key, known := probe.edition(q.ContentFingerprint, q.Kind, q.StemLatex, q.AnswerLatex, q.AnalysisLatex,
+			q.FigureKind, q.FigureImageKey, q.FigureSvg, q.FigureTikz, q.FigureCaption, q.DiagramSpec,
+			q.OptionsJson, q.StructuredOptions, q.Parts, q.OptionLayout)
+		if known && editions[key] == "" {
+			editions[key] = id
+		}
+	}
 	newPoolUsage := make(map[string]int32)
 	var newPoolPlans []*plannedDocxQuestion
 	savedQIDSet := make(map[string]struct{}, len(plans))
 
 	for i := range plans {
 		pl := &plans[i]
-		if pl.fp != "" {
-			if candID, ok := candByFP[pl.fp]; ok {
-				if lq, locked := lockedByID[candID]; locked && lq.ContentFingerprint == pl.fp {
-					pl.poolQID = lq.ID
-					usageInc[lq.ID]++
-					savedQIDSet[lq.ID] = struct{}{}
-					continue
-				}
+		p := pl.pq
+		key, known := probe.edition(pl.fp, p.Kind, p.StemLatex, p.AnswerLatex, p.AnalysisLatex,
+			p.FigureKind, pl.figKey, p.FigureSvg, p.FigureTikz, p.FigureCaption, p.DiagramSpec,
+			pl.optsRaw, pl.sOptsRaw, pl.partsRaw, p.OptionLayout)
+		if p.FigureImageID != "" && pl.figKey == nil {
+			known = false
+			pl.pq.FigureKind = "illustration"
+		}
+		if !known || p.figureUnknown {
+			pl.pq.figureUnknown = true
+			parsedQs[i].figureUnknown = true
+			known = false
+		}
+		if id := editions[key]; known && id != "" {
+			pl.poolQID = id
+			if _, existing := lockedByID[id]; existing {
+				usageInc[id]++
+			} else {
+				newPoolUsage[id]++
 			}
-			if prevNewID, dup := newPoolByFP[pl.fp]; dup {
-				pl.poolQID = prevNewID
-				newPoolUsage[prevNewID]++
-				continue
-			}
+			savedQIDSet[id] = struct{}{}
+			continue
 		}
 		pl.poolQID = uuid.NewString()
-		pl.isNewPool = true
 		newPoolUsage[pl.poolQID] = 1
-		if pl.fp != "" {
-			newPoolByFP[pl.fp] = pl.poolQID
+		if known {
+			editions[key] = pl.poolQID
 		}
 		newPoolPlans = append(newPoolPlans, pl)
 		savedQIDSet[pl.poolQID] = struct{}{}
@@ -194,8 +207,12 @@ func (s *Service) persistDocxPaperTxOnce(
 			return sqlcgen.Paper{}, nil, "", err
 		}
 		pq := pl.pq
+		status := "verified"
+		if pq.figureUnknown {
+			status = "candidate"
+		}
 		if _, err := qtx.UpsertQuestion(opCtx, sqlcgen.UpsertQuestionParams{
-			ID: pl.poolQID, OwnerID: ownerID, PoolStatus: "verified", Subject: subject,
+			ID: pl.poolQID, OwnerID: ownerID, PoolStatus: status, Subject: subject,
 			Kind: pq.Kind, DefaultMaxScore: pq.MaxScore, StemLatex: pq.StemLatex,
 			OptionsJson: pl.optsRaw, StructuredOptions: pl.sOptsRaw, OptionLayout: pq.OptionLayout,
 			Parts: pl.partsRaw, AnswerLatex: pq.AnswerLatex, AnalysisLatex: pq.AnalysisLatex,

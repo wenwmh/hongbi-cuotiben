@@ -65,10 +65,8 @@ export function BankResults({ bank }: { bank: BankState }) {
           重置筛选
         </button>
       </div>
-      {page.data?.searchWindow?.mode === 'hybrid' && (
-        <p className="hb-note">
-          语义检索最多取 {page.data.searchWindow.semanticLimit} 题参与排序，后续按关键词排序。
-        </p>
+      {page.data?.degraded && (
+        <p role="status" className="hb-note">已按题干和公式搜索，语义增强暂时不可用。</p>
       )}
       {loading ? (
         <p>正在读取题库…</p>

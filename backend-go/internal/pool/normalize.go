@@ -7,14 +7,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"golang.org/x/text/unicode/norm"
 )
 
 var (
-	reLatexStripWord  = regexp.MustCompile(`\\(?:left|right|displaystyle|quad|qquad)`)
-	reLatexStripPunct = regexp.MustCompile(`\\[,;!]`)
-	reLatexTimes      = regexp.MustCompile(`\\times`)
-	reLatexDiv        = regexp.MustCompile(`\\div`)
 	reMultiSpace      = regexp.MustCompile(`\s+`)
 	reTrailingParen   = regexp.MustCompile(`[（(]([^（）()]{2,80})[）)]\s*[。.]?\s*$`)
 	reStageForbidChar = regexp.MustCompile(`[0-9=$\\<>+\-×÷°%℃Ωπ≈≤≥≠]`)
@@ -62,43 +59,8 @@ func sha256HexBytes(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func replaceCmdNotBeforeLetter(s string, re *regexp.Regexp, rep string) string {
-	locs := re.FindAllStringIndex(s, -1)
-	if len(locs) == 0 {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	last := 0
-	for _, loc := range locs {
-		start, end := loc[0], loc[1]
-		if end < len(s) {
-			c := s[end]
-			if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
-				continue
-			}
-		}
-		b.WriteString(s[last:start])
-		b.WriteString(rep)
-		last = end
-	}
-	b.WriteString(s[last:])
-	return b.String()
-}
-
-// NormalizeLatexForSearch mirrors packages/grading-core/src/latex.ts normalizeLatexForSearch.
 func NormalizeLatexForSearch(latex string, knowledgePoints []string) string {
-	parts := make([]string, 0, 1+len(knowledgePoints))
-	parts = append(parts, latex)
-	parts = append(parts, knowledgePoints...)
-	s := norm.NFKC.String(strings.Join(parts, " "))
-	s = replaceCmdNotBeforeLetter(s, reLatexStripWord, "")
-	s = reLatexStripPunct.ReplaceAllString(s, "")
-	s = replaceCmdNotBeforeLetter(s, reLatexTimes, "*")
-	s = replaceCmdNotBeforeLetter(s, reLatexDiv, "/")
-	s = strings.ReplaceAll(s, "$", "")
-	s = reMultiSpace.ReplaceAllString(s, " ")
-	return strings.TrimSpace(s)
+	return agent.NormalizeLatexForSearch(latex, knowledgePoints)
 }
 
 func stripStemStageDirection(stem string) string {

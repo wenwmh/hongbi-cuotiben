@@ -2,6 +2,7 @@ package grader_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -87,6 +88,11 @@ func TestPGTeacherM3ARoutes(t *testing.T) {
 			v, err := req.Validate(raw)
 			return &agent.RunResult{Data: v, Meta: meta}, err
 		case sp == "rerank mistakes":
+			select {
+			case <-callCtx.Done():
+				return nil, callCtx.Err()
+			case <-time.After(550 * time.Millisecond):
+			}
 			return &agent.RunResult{Data: map[string]any{"ids": []string{mistakeID}}, Meta: meta}, nil
 		case strings.Contains(sp, "拍照搜题助手"):
 			raw := map[string]any{"queryText": "二次函数 抛物线 顶点坐标", "summary": "二次函数顶点求解"}
@@ -155,6 +161,14 @@ func TestPGTeacherM3ARoutes(t *testing.T) {
 		}
 	}
 
+	// Two eligible candidates force the real rerank path (singletons skip it).
+	mustExec(`INSERT INTO mistakes(id,owner_id,title,stem_latex,normalized_text,embedding,embedding_space,created_at,updated_at)
+		VALUES($1,$2,'二次函数','二次函数顶点','二次函数顶点',$3,$4,$5,$5)`, uuid.NewString(), teacherID, &pv, agent.LocalEmbeddingSpace, now)
+	rec = doAuthedJSON(t, h, "POST", "/api/mistakes/search", teacherTok, map[string]any{"q": "二次函数", "mode": "rerank"})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "ai_rerank") {
+		t.Fatalf("slow mistake rerank: %d %s", rec.Code, rec.Body.String())
+	}
+
 	// Route #4: POST /api/mistakes/search-by-image
 	rec = doAuthedJSON(t, h, "POST", "/api/mistakes/search-by-image", teacherTok, map[string]any{
 		"imageData": imgB64, "imageMime": "image/jpeg", "classId": clsID, "limit": 10,
@@ -163,10 +177,14 @@ func TestPGTeacherM3ARoutes(t *testing.T) {
 		t.Fatalf("mistakes/search-by-image = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Route #5: POST /api/mistakes/:id/index
-	rec = doAuthedJSON(t, h, "POST", "/api/mistakes/"+mistakeID+"/index", teacherTok, nil)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), pqID) {
-		t.Fatalf("mistakes/:id/index = %d %s", rec.Code, rec.Body.String())
+	// Route #5 must return the original even with no vectors and stale normalized text.
+	for _, mode := range []string{"off", "local"} {
+		seedUserPrefs(t, env, teacherID, map[string]any{"providerId": pid, "helperProviderId": pid, "embeddingMode": mode})
+		rec = doAuthedJSON(t, h, "POST", "/api/mistakes/"+mistakeID+"/index", teacherTok, nil)
+		var result struct{ Candidates []struct{ ID string } }
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || len(result.Candidates) != 1 || result.Candidates[0].ID != pqID {
+			t.Fatalf("mistakes/:id/index (%s) = %d %s", mode, rec.Code, rec.Body.String())
+		}
 	}
 
 	// Route #6: POST /api/mistakes/:id/corrections/check

@@ -313,14 +313,14 @@ func TestPGRemediationRoutesParityAndValidation(t *testing.T) {
 		t.Fatalf("unpaired imageData without imageMime must return 400, got %d", rec.Code)
 	}
 
-	// R2 P1-4: embeddingMode=off and embeddingMode=provider (without embedding_model) MUST return 409!
+	// R2 P1-4: embeddingMode=off and embeddingMode=provider (without embedding_model) use read-only lexical retrieval.
 	seedUserPrefs(t, env, teacherID, map[string]any{"embeddingMode": "off"})
-	if rec := doAuthedJSON(t, h, "POST", "/api/mistakes/"+mid+"/index", teacherTok, nil); rec.Code != 409 {
-		t.Fatalf("embeddingMode=off index expected 409, got %d %s", rec.Code, rec.Body.String())
+	if rec := doAuthedJSON(t, h, "POST", "/api/mistakes/"+mid+"/index", teacherTok, nil); rec.Code != 200 {
+		t.Fatalf("embeddingMode=off index expected 200, got %d %s", rec.Code, rec.Body.String())
 	}
 	seedUserPrefs(t, env, teacherID, map[string]any{"embeddingMode": "provider"})
-	if rec := doAuthedJSON(t, h, "POST", "/api/mistakes/"+mid+"/index", teacherTok, nil); rec.Code != 409 {
-		t.Fatalf("embeddingMode=provider missing model expected 409, got %d %s", rec.Code, rec.Body.String())
+	if rec := doAuthedJSON(t, h, "POST", "/api/mistakes/"+mid+"/index", teacherTok, nil); rec.Code != 200 {
+		t.Fatalf("embeddingMode=provider missing model expected 200, got %d %s", rec.Code, rec.Body.String())
 	}
 
 	// R1 P2-2 & R2 P2-2: sort-pages dup index, search-by-image limit>40, hint previousHints>8 -> 400

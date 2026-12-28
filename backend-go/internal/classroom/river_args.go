@@ -5,19 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 )
 
 const (
 	queueDefault             = river.QueueDefault
 	notifyChannelBatchEvents = "hongbi_batch_events"
-	localEmbeddingSpace      = "local:hash-v1-1536"
+	localEmbeddingSpace      = agent.LocalEmbeddingSpace
 )
 
 // GradeSubmissionJobArgs matches Blueprint 2.1.A River wire contract ("grade_submission").
@@ -117,8 +117,7 @@ type studentEmbedDecision struct {
 	embeddingOff bool
 }
 
-// precomputeStudentAutoLocalEmbed mirrors extract.ResolveModelConfig(..., "embedding", true)
-// and honours embeddingMode == "off" without N+1 queries inside the return transaction.
+// Resolve inline eligibility from one preloaded set, outside the assignment transaction.
 func (s *Service) precomputeStudentAutoLocalEmbed(ctx context.Context, studentIDs []string) (map[string]studentEmbedDecision, studentEmbedDecision, error) {
 	provs, err := s.q.ListActiveProvidersWithOwner(ctx)
 	if err != nil {
@@ -132,69 +131,23 @@ func (s *Service) precomputeStudentAutoLocalEmbed(ctx context.Context, studentID
 		}
 	}
 
-	var activeShared []sqlcgen.ListActiveProvidersWithOwnerRow
-	for _, pr := range provs {
-		if pr.Shared && !pr.OwnerDisabled {
-			activeShared = append(activeShared, pr)
+	hasShared := false
+	providers := map[string]string{}
+	for _, p := range provs {
+		if p.OwnerDisabled || strings.TrimSpace(deref(p.EmbeddingModel)) == "" {
+			continue
 		}
+		hasShared = hasShared || p.Shared
+		providers[p.ID] = p.OwnerID
 	}
-	sort.Slice(activeShared, func(i, j int) bool {
-		aHas := strings.TrimSpace(deref(activeShared[i].EmbeddingModel)) != ""
-		bHas := strings.TrimSpace(deref(activeShared[j].EmbeddingModel)) != ""
-		if aHas != bHas {
-			return aHas
+	eval := func(uid string, raw []byte) studentEmbedDecision {
+		var prefs agent.EmbeddingPrefs
+		if len(raw) > 0 && json.Unmarshal(raw, &prefs) != nil {
+			return studentEmbedDecision{}
 		}
-		aAdmin := activeShared[i].OwnerRole == "admin"
-		bAdmin := activeShared[j].OwnerRole == "admin"
-		if aAdmin != bAdmin {
-			return aAdmin
-		}
-		if !activeShared[i].CreatedAt.Equal(activeShared[j].CreatedAt) {
-			return activeShared[i].CreatedAt.Before(activeShared[j].CreatedAt)
-		}
-		return activeShared[i].ID < activeShared[j].ID
-	})
-	hasSharedEmbed := len(activeShared) > 0 && strings.TrimSpace(deref(activeShared[0].EmbeddingModel)) != ""
-
-	eval := func(uid string, prefsRaw []byte) studentEmbedDecision {
-		var p struct {
-			EmbeddingMode       string `json:"embeddingMode"`
-			EmbeddingProviderID string `json:"embeddingProviderId"`
-			ProviderID          string `json:"providerId"`
-		}
-		_ = json.Unmarshal(prefsRaw, &p)
-		switch firstNonEmpty(strings.TrimSpace(p.EmbeddingMode), "auto") {
-		case "off":
-			return studentEmbedDecision{autoLocal: false, embeddingOff: true}
-		case "provider":
-			return studentEmbedDecision{autoLocal: false, embeddingOff: false}
-		case "local":
-			return studentEmbedDecision{autoLocal: true, embeddingOff: false}
-		}
-
-		// Match ResolveModelConfig("embedding"): check embeddingProviderId -> providerId,
-		// skipping any preferred chat-only provider whose embedding_model is empty!
-		seen := make(map[string]bool, 2)
-		for _, candID := range []string{strings.TrimSpace(p.EmbeddingProviderID), strings.TrimSpace(p.ProviderID)} {
-			if candID == "" || seen[candID] {
-				continue
-			}
-			seen[candID] = true
-			for _, pr := range provs {
-				if pr.ID != candID || pr.OwnerDisabled {
-					continue
-				}
-				if (uid != "" && pr.OwnerID == uid) || pr.Shared {
-					if strings.TrimSpace(deref(pr.EmbeddingModel)) != "" {
-						return studentEmbedDecision{autoLocal: false, embeddingOff: false}
-					}
-					break
-				}
-			}
-		}
-		return studentEmbedDecision{autoLocal: !hasSharedEmbed, embeddingOff: false}
+		own := uid != "" && providers[prefs.ProviderID] == uid
+		return studentEmbedDecision{autoLocal: prefs.InlineHash(hasShared || own), embeddingOff: prefs.EmbeddingMode == "off"}
 	}
-
 	out := make(map[string]studentEmbedDecision, len(users))
 	for _, u := range users {
 		out[u.ID] = eval(u.ID, u.Prefs)

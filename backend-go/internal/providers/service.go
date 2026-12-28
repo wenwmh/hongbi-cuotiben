@@ -54,25 +54,30 @@ type DiscoverInput struct {
 	ProviderID string
 }
 
+// EmbeddingProbe validates native output through the same gateway used by the indexer.
+type EmbeddingProbe func(ctx context.Context, api, base, model, key string, admin bool) error
+
 // ServiceOptions configures optional test hooks and dependencies for providers.Service.
 type ServiceOptions struct {
-	Pool         *pgxpool.Pool
-	Box          *crypto.SecretBox
-	Storage      storage.Store
-	NowFunc      func() time.Time
-	NetOpts      netguard.Options
-	RecordAuxUse func(ownerID string, call AuxCall)
+	ProbeEmbedding EmbeddingProbe
+	Pool           *pgxpool.Pool
+	Box            *crypto.SecretBox
+	Storage        storage.Store
+	NowFunc        func() time.Time
+	NetOpts        netguard.Options
+	RecordAuxUse   func(ownerID string, call AuxCall)
 }
 
 // Service implements AI provider CRUD, secret encryption, probing, discovery, and catalog sync.
 type Service struct {
-	pool         *pgxpool.Pool
-	queries      *sqlcgen.Queries
-	box          *crypto.SecretBox
-	catalog      *CatalogStore
-	nowFn        func() time.Time
-	netOpts      netguard.Options
-	recordAuxUse func(ownerID string, call AuxCall)
+	probeEmbedding EmbeddingProbe
+	pool           *pgxpool.Pool
+	queries        *sqlcgen.Queries
+	box            *crypto.SecretBox
+	catalog        *CatalogStore
+	nowFn          func() time.Time
+	netOpts        netguard.Options
+	recordAuxUse   func(ownerID string, call AuxCall)
 }
 
 // NewService constructs a Service.
@@ -82,13 +87,14 @@ func NewService(opts ServiceOptions) *Service {
 		nowFn = func() time.Time { return time.Now().UTC().Truncate(time.Millisecond) }
 	}
 	return &Service{
-		pool:         opts.Pool,
-		queries:      sqlcgen.New(opts.Pool),
-		box:          opts.Box,
-		catalog:      NewCatalogStore(opts.Storage, nowFn, opts.NetOpts),
-		nowFn:        nowFn,
-		netOpts:      opts.NetOpts,
-		recordAuxUse: opts.RecordAuxUse,
+		probeEmbedding: opts.ProbeEmbedding,
+		pool:           opts.Pool,
+		queries:        sqlcgen.New(opts.Pool),
+		box:            opts.Box,
+		catalog:        NewCatalogStore(opts.Storage, nowFn, opts.NetOpts),
+		nowFn:          nowFn,
+		netOpts:        opts.NetOpts,
+		recordAuxUse:   opts.RecordAuxUse,
 	}
 }
 
@@ -174,6 +180,11 @@ func (s *Service) Create(ctx context.Context, actor Actor, in CreateInput) (Prov
 		return ProviderView{}, err
 	}
 
+	if in.EmbeddingModel != nil {
+		if err := s.validateEmbedding(ctx, in.API, in.BaseURL, *in.EmbeddingModel, in.APIKey, actor.Role == "admin"); err != nil {
+			return ProviderView{}, err
+		}
+	}
 	pid := uuid.NewString()
 	sealed, err := s.box.Seal(in.APIKey, pid)
 	if err != nil {
@@ -225,6 +236,34 @@ func (s *Service) Patch(ctx context.Context, actor Actor, id string, patch Patch
 		}
 	}
 
+	check := patch.HasEmbeddingModel || patch.API != nil || patch.APIKey != nil || patch.BaseURL != nil
+	if check {
+		next := existing
+		if patch.HasEmbeddingModel {
+			next.EmbeddingModel = patch.EmbeddingModel
+		}
+		if patch.API != nil {
+			next.Api = *patch.API
+		}
+		if patch.BaseURL != nil {
+			next.BaseUrl = *patch.BaseURL
+		}
+		if next.EmbeddingModel != nil {
+			key, openErr := s.box.Open(existing.EncryptedKey, id)
+			if patch.APIKey != nil {
+				key = *patch.APIKey
+			} else if openErr != nil {
+				return ProviderView{}, errBad("无法读取模型凭据")
+			}
+			owner, err := s.queries.GetUserRoleAndStatus(ctx, existing.OwnerID)
+			if err != nil {
+				return ProviderView{}, err
+			}
+			if err := s.validateEmbedding(ctx, next.Api, next.BaseUrl, *next.EmbeddingModel, key, owner.Role == "admin"); err != nil {
+				return ProviderView{}, err
+			}
+		}
+	}
 	var saved sqlcgen.Provider
 	err = s.withTx(ctx, func(q *sqlcgen.Queries) error {
 		live, lockErr := q.LockProviderByID(ctx, id)
@@ -241,6 +280,9 @@ func (s *Service) Patch(ctx context.Context, actor Actor, id string, patch Patch
 			return errForbidden("没有权限")
 		}
 
+		if check && (live.Api != existing.Api || live.BaseUrl != existing.BaseUrl || live.EncryptedKey != existing.EncryptedKey || !sameModel(live.EmbeddingModel, existing.EmbeddingModel)) {
+			return errConflict("检索配置已变化，请刷新后重试")
+		}
 		next := live
 		if patch.Name != nil {
 			next.Name = *patch.Name
@@ -320,4 +362,18 @@ func (s *Service) withTx(ctx context.Context, fn func(q *sqlcgen.Queries) error)
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func sameModel(a, b *string) bool { return a == b || a != nil && b != nil && *a == *b }
+
+func (s *Service) validateEmbedding(ctx context.Context, api, base, model, key string, admin bool) error {
+	if s.probeEmbedding == nil {
+		return errBad("检索模型校验不可用")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := s.probeEmbedding(ctx, api, base, model, key, admin); err != nil {
+		return errBad("检索模型校验失败：" + err.Error())
+	}
+	return nil
 }

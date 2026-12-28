@@ -273,6 +273,15 @@ func decodeDocxAIQuestions(raw any, allowed map[string]struct{}, hasAnswerDoc bo
 		parts := normalizeQuestionPartsSlice(rawParts)
 		kind := normalizeQuestionKind(q.Kind, max(len(optsJson), len(sOpts)))
 		pq := buildPreparedDocxQ(no, kind, score, stem, optsJson, stripImgTags(q.AnswerLatex), stripImgTags(q.AnalysisLatex), figID)
+		references := reImgTag.FindAllStringSubmatch(q.StemLatex, -1)
+		// Non-stem image tags are stripped during normalization and cannot be
+		// treated as if the option, part or solution contained no image.
+		otherFields, err := json.Marshal([]any{q.OptionsJson, q.StructuredOptions, q.Parts, q.AnswerLatex, q.AnalysisLatex})
+		if err != nil {
+			return nil, err
+		}
+		pq.figureUnknown = reImgTag.Match(otherFields) || len(references) > 1 || len(references) == 1 && references[0][1] != figID ||
+			q.FigureImageID != nil && strings.TrimSpace(*q.FigureImageID) != "" && strings.TrimSpace(*q.FigureImageID) != figID
 		if len(sOpts) > 0 {
 			pq.StructuredOptions = sOpts
 		}

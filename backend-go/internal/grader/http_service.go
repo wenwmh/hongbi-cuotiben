@@ -320,27 +320,3 @@ func formatVectorLiteral(vec []float32) string {
 func (s *Service) withTx(ctx context.Context, fn func(tx pgx.Tx, q *sqlcgen.Queries) error) error {
 	return runTxWithLockRetry(ctx, s.pool, fn)
 }
-
-func (s *Service) embedForOwner(ctx context.Context, ownerID, text string) ([]float32, string, error) {
-	mode := "auto"
-	if u, err := s.q.GetUserByID(ctx, ownerID); err == nil {
-		mode = parseUserPrefs(u.Prefs).EmbeddingMode
-	}
-	if mode == "off" {
-		return nil, "", errConflict("当前已关闭语义向量索引")
-	}
-	var cfg *agent.ModelConfig
-	if mode != "local" && s.box != nil {
-		if mc, err := ResolveModelConfig(ctx, s.q, s.box, ownerID, "", "embedding", true); err == nil && mc.EmbeddingModel != "" {
-			cfg = mc
-		}
-	}
-	if mode == "provider" && (cfg == nil || strings.TrimSpace(cfg.EmbeddingModel) == "") {
-		return nil, "", errConflict("请先配置 Embedding 模型")
-	}
-	vec, space, err := agent.EmbedText(ctx, s.gw, s.py, cfg, mode, text)
-	if err != nil && strings.Contains(err.Error(), "请先配置") {
-		return nil, "", errConflict(err.Error())
-	}
-	return vec, space, err
-}

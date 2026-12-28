@@ -8,8 +8,6 @@ package sqlcgen
 import (
 	"context"
 	"time"
-
-	"github.com/pgvector/pgvector-go"
 )
 
 const deleteDocumentPageByID = `-- name: DeleteDocumentPageByID :exec
@@ -486,93 +484,6 @@ type UpdateMistakeSimilarItemsParams struct {
 func (q *Queries) UpdateMistakeSimilarItems(ctx context.Context, arg UpdateMistakeSimilarItemsParams) error {
 	_, err := q.db.Exec(ctx, updateMistakeSimilarItems, arg.ID, arg.SimilarItems, arg.UpdatedAt)
 	return err
-}
-
-const updateMistakeVector = `-- name: UpdateMistakeVector :one
-UPDATE mistakes
-SET normalized_text = $2,
-    embedding = $3::vector,
-    embedding_space = $4,
-    updated_at = $5
-WHERE id = $1
-RETURNING id, owner_id, question_result_id, paper_question_id, question_id, title, stem_latex,
-          student_wrong_latex, analysis_latex, figure_svg, figure_image_key, figure_mode, topic_ids,
-          favorite, mastered, corrections, similar_items, attempt_count, history_result_ids,
-          normalized_text, (embedding IS NOT NULL)::boolean AS has_embedding, embedding_space,
-          created_at, updated_at
-`
-
-type UpdateMistakeVectorParams struct {
-	ID             string
-	NormalizedText string
-	Column3        *pgvector.Vector
-	EmbeddingSpace string
-	UpdatedAt      time.Time
-}
-
-type UpdateMistakeVectorRow struct {
-	ID                string
-	OwnerID           string
-	QuestionResultID  *string
-	PaperQuestionID   *string
-	QuestionID        *string
-	Title             string
-	StemLatex         string
-	StudentWrongLatex string
-	AnalysisLatex     string
-	FigureSvg         *string
-	FigureImageKey    *string
-	FigureMode        string
-	TopicIds          []byte
-	Favorite          bool
-	Mastered          bool
-	Corrections       []byte
-	SimilarItems      []byte
-	AttemptCount      int32
-	HistoryResultIds  []byte
-	NormalizedText    string
-	HasEmbedding      bool
-	EmbeddingSpace    string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
-}
-
-func (q *Queries) UpdateMistakeVector(ctx context.Context, arg UpdateMistakeVectorParams) (UpdateMistakeVectorRow, error) {
-	row := q.db.QueryRow(ctx, updateMistakeVector,
-		arg.ID,
-		arg.NormalizedText,
-		arg.Column3,
-		arg.EmbeddingSpace,
-		arg.UpdatedAt,
-	)
-	var i UpdateMistakeVectorRow
-	err := row.Scan(
-		&i.ID,
-		&i.OwnerID,
-		&i.QuestionResultID,
-		&i.PaperQuestionID,
-		&i.QuestionID,
-		&i.Title,
-		&i.StemLatex,
-		&i.StudentWrongLatex,
-		&i.AnalysisLatex,
-		&i.FigureSvg,
-		&i.FigureImageKey,
-		&i.FigureMode,
-		&i.TopicIds,
-		&i.Favorite,
-		&i.Mastered,
-		&i.Corrections,
-		&i.SimilarItems,
-		&i.AttemptCount,
-		&i.HistoryResultIds,
-		&i.NormalizedText,
-		&i.HasEmbedding,
-		&i.EmbeddingSpace,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
 }
 
 const updateQuestionResultGuardrail = `-- name: UpdateQuestionResultGuardrail :one

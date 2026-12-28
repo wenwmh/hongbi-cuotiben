@@ -98,13 +98,17 @@ func (s *Service) findRecognizedDuplicates(ctx context.Context, ownerID, normTex
 	if !enabled || strings.TrimSpace(normText) == "" {
 		return simPQs, simMistakes
 	}
+	space := ""
+	if policy, err := agent.ReadPolicy(ctx, s.pool, s.box, ownerID, "paper_questions"); err == nil && policy.Space == agent.LocalEmbeddingSpace {
+		space = policy.Space
+	}
 	vecLit := pgvector.NewVector(agent.LocalTextEmbedding1536(normText)).String()
 
 	if pqRows, err := s.q.SearchSimilarPaperQuestionsByVector(ctx, sqlcgen.SearchSimilarPaperQuestionsByVectorParams{
-		OwnerID: ownerID, Similarity: normText, Column3: vecLit, EmbeddingSpace: agent.LocalEmbeddingSpace, Limit: 3,
+		OwnerID: ownerID, Similarity: normText, Column3: vecLit, EmbeddingSpace: space, Limit: 3,
 	}); err == nil {
 		for _, r := range pqRows {
-			score, tier := computeMatchScore(r.VecSim, r.KwSim)
+			score, tier := computeMatchScore(r.VecSim, r.KwSim, normText == r.NormalizedText)
 			if score >= 55 && tier != "low" {
 				simPQs = append(simPQs, map[string]any{
 					"id": r.ID, "paperId": r.PaperID, "paperTitle": r.PaperTitle,
@@ -113,11 +117,15 @@ func (s *Service) findRecognizedDuplicates(ctx context.Context, ownerID, normTex
 			}
 		}
 	}
+	space = ""
+	if policy, err := agent.ReadPolicy(ctx, s.pool, s.box, ownerID, "mistakes"); err == nil && policy.Space == agent.LocalEmbeddingSpace {
+		space = policy.Space
+	}
 	if mRows, err := s.q.SearchSimilarMistakesByVector(ctx, sqlcgen.SearchSimilarMistakesByVectorParams{
-		OwnerID: ownerID, Similarity: normText, Column3: vecLit, EmbeddingSpace: agent.LocalEmbeddingSpace, Limit: 3,
+		OwnerID: ownerID, Similarity: normText, Column3: vecLit, EmbeddingSpace: space, Limit: 3,
 	}); err == nil {
 		for _, r := range mRows {
-			score, tier := computeMatchScore(r.VecSim, r.KwSim)
+			score, tier := computeMatchScore(r.VecSim, r.KwSim, normText == r.NormalizedText)
 			if score >= 55 && tier != "low" {
 				simMistakes = append(simMistakes, map[string]any{
 					"id": r.ID, "title": r.Title, "stemLatex": r.StemLatex, "score": score, "matchLevel": tier,
@@ -190,7 +198,7 @@ func (s *Service) synthesizeRecognizedOptionDiagrams(
 	}
 }
 
-func computeMatchScore(vecSim, kwSim float64) (int, string) {
+func computeMatchScore(vecSim, kwSim float64, identicalText bool) (int, string) {
 	best := math.Max(vecSim, kwSim)
 	if best < 0 {
 		best = 0
@@ -200,7 +208,7 @@ func computeMatchScore(vecSim, kwSim float64) (int, string) {
 	}
 	score := int(math.Round(best * 100))
 	switch {
-	case score >= 92:
+	case score >= 92 && identicalText:
 		return score, "exact"
 	case score >= 75:
 		return score, "high"

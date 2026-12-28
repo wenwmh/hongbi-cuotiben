@@ -946,7 +946,6 @@ export function QuestionPoolView({
     });
   }, [poolQuery.data, setSelectedMap]);
   const total = poolQuery.data?.total ?? 0;
-  const searchWindow = poolQuery.data?.searchWindow;
   const pageKey = JSON.stringify(poolQueryParams);
   const manage = useQuestionManagement(items, selectedMap, setSelectedMap, pageKey);
   const deleting = manage.plan?.action === 'delete';
@@ -1101,11 +1100,8 @@ export function QuestionPoolView({
             试卷查重
           </Button>
       </div>
-      {searchWindow?.mode === 'hybrid' && (
-        <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-          语义检索最多取 {searchWindow.semanticLimit} 题参与排序。
-          {total > searchWindow.rankedCount && `前 ${searchWindow.rankedCount} 题综合排序，后续 ${total - searchWindow.rankedCount} 题按关键词排序。`}
-        </p>
+      {poolQuery.data?.degraded && (
+        <p role="status" className="text-xs text-[var(--ink-secondary)]">已按题干和公式搜索，语义增强暂时不可用。</p>
       )}
       <QuestionActions manage={manage} items={items} selected={selectedList} score={selectedTotalScore}
         assemble={() => setAssembleOpen(true)} />

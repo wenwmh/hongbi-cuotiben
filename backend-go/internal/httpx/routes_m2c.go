@@ -42,6 +42,7 @@ func MountM2CRoutes(s *Server) {
 	api := s.APIRouter()
 
 	paperSvc, err := papers.NewService(papers.Deps{
+		Box:     s.SecretBox(),
 		Pool:    s.Pool(),
 		Store:   s.Storage(),
 		Bridge:  &papersBridge{s: s},
@@ -76,6 +77,7 @@ func MountM2CRoutes(s *Server) {
 	}()
 
 	mistakeSvc, err := mistakes.NewService(mistakes.Deps{
+		Box:     s.SecretBox(),
 		Pool:    s.Pool(),
 		Store:   s.Storage(),
 		Bridge:  &mistakesBridge{s: s},

@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
 
 func buildHybridScoredMistakes(
@@ -18,6 +16,10 @@ func buildHybridScoredMistakes(
 	limit int,
 ) []scoredMistakeRow {
 	isLocal := space == agent.LocalEmbeddingSpace
+	channel := "semantic"
+	if isLocal {
+		channel = "lexical_hash"
+	}
 	semThreshold := externalSemanticThreshold
 	if isLocal {
 		semThreshold = localSemanticThreshold
@@ -66,7 +68,7 @@ func buildHybridScoredMistakes(
 		var channels []string
 		var sc int
 		if e.kwScore > 0 && e.semSim >= semThreshold {
-			channels = []string{"keyword", "semantic"}
+			channels = []string{"keyword", channel}
 			sc = clampScore100(56 + e.kwScore*24 + semNorm*20)
 			if exactTitle {
 				sc = max(sc, 93)
@@ -76,7 +78,7 @@ func buildHybridScoredMistakes(
 		} else if e.kwScore > 0 {
 			channels = []string{"keyword"}
 			if e.semSim >= semanticHardFloor {
-				channels = append(channels, "semantic")
+				channels = append(channels, channel)
 			}
 			switch {
 			case exactTitle:
@@ -87,7 +89,7 @@ func buildHybridScoredMistakes(
 				sc = clampScore100(48 + e.kwScore*34 + semNorm*6)
 			}
 		} else {
-			channels = []string{"semantic"}
+			channels = []string{channel}
 			sc = min(84, clampScore100(42+semNorm*42))
 		}
 		tier, label := matchTierFromScore(sc)
@@ -115,8 +117,8 @@ func buildHybridScoredMistakes(
 			score: float64(lowScore),
 			matchMeta: MistakeMatchMeta{
 				Score: lowScore, Tier: "low", Label: "弱相关",
-				Channels: []string{"semantic"}, MatchedTerms: []string{},
-				Reason: "未找到高匹配项，仅保留语义最接近的 1 条供参考",
+				Channels: []string{channel}, MatchedTerms: []string{},
+				Reason: "未找到高匹配项，仅保留最接近的 1 条供参考",
 			},
 		}}
 	}
@@ -141,48 +143,6 @@ func buildHybridScoredMistakes(
 		out = append(out, scoredMistakeRow{row: k.row, score: float64(k.score), matchMeta: k.meta})
 	}
 	return out
-}
-
-func (s *Service) resolveSearchEmbedTarget(ctx context.Context, ownerID string) (string, bool) {
-	u, err := s.q.GetUserByID(ctx, ownerID)
-	mode := "auto"
-	embPref := ""
-	hasPersonalProv := false
-	if err == nil {
-		prefs := parseUserPrefs(u.Prefs)
-		mode = prefs.EmbeddingMode
-		if prefs.EmbeddingProviderID != nil && strings.TrimSpace(*prefs.EmbeddingProviderID) != "" {
-			embPref = strings.TrimSpace(*prefs.EmbeddingProviderID)
-		} else if prefs.ProviderID != nil && strings.TrimSpace(*prefs.ProviderID) != "" {
-			embPref = strings.TrimSpace(*prefs.ProviderID)
-			hasPersonalProv = true
-		}
-	}
-	if mode == "off" {
-		return "off", false
-	}
-	if mode == "local" {
-		return "local", false
-	}
-	hasExt, err := s.q.HasExternalEmbeddingProvider(ctx, sqlcgen.HasExternalEmbeddingProviderParams{
-		OwnerID: ownerID,
-		Column2: embPref,
-	})
-	if err == nil && hasExt {
-		return "external", true
-	}
-	if hasPersonalProv {
-		return "local", false
-	}
-	if embPref != "" {
-		if hasAny, err2 := s.q.HasExternalEmbeddingProvider(ctx, sqlcgen.HasExternalEmbeddingProviderParams{
-			OwnerID: ownerID,
-			Column2: "",
-		}); err2 == nil && hasAny {
-			return "external", true
-		}
-	}
-	return "local", false
 }
 
 func (s *Service) searchMistakesScored(
@@ -213,71 +173,48 @@ func (s *Service) searchMistakesScored(
 		return out, nil
 	}
 
-	targetMode, usesExternal := s.resolveSearchEmbedTarget(ctx, filter.OwnerID)
-	if targetMode == "off" {
-		kwRows, err := s.keywordScoredMistakes(ctx, filter, normQ, limit)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]scoredMistakeRow, 0, len(kwRows))
-		for _, it := range kwRows {
-			out = append(out, scoreKeywordMistake(it.row, it.score, rawQ, normQ))
-		}
-		return out, nil
-	}
-
-	if mode == "rerank" {
-		return s.searchMistakesRerank(ctx, actorID, skipAILimit, filter, rawQ, normQ, limit)
-	}
-
-	if usesExternal && !skipAILimit {
-		if err := s.bridge.TakeAILimit(actorID); err != nil {
-			return nil, err
-		}
-	}
-	vec, space, err := s.embedForOwner(ctx, filter.OwnerID, normQ)
-	if err != nil {
-		return nil, err
-	}
+	// Complete lexical recall on its own budget before optional enrichment.
 	kwRows, err := s.keywordScoredMistakes(ctx, filter, normQ, depth)
 	if err != nil {
 		return nil, err
 	}
-	nearFilter := filter
-	nearFilter.EmbeddingSpace = space
-	nearRows, err := s.nearestScoredMistakes(ctx, nearFilter, vec, depth)
-	if err != nil {
-		return nil, err
+	fallback := func() ([]scoredMistakeRow, error) {
+		out := make([]scoredMistakeRow, 0, min(len(kwRows), limit))
+		for _, it := range kwRows[:min(len(kwRows), limit)] {
+			out = append(out, scoreKeywordMistake(it.row, it.score, rawQ, normQ))
+		}
+		return out, nil
 	}
-	return buildHybridScoredMistakes(kwRows, nearRows, space, rawQ, normQ, limit), nil
-}
-
-func (s *Service) searchMistakesRerank(
-	ctx context.Context,
-	actorID string,
-	skipAILimit bool,
-	filter MistakeSearchFilter,
-	rawQ, normQ string,
-	limit int,
-) ([]scoredMistakeRow, error) {
-	if !skipAILimit {
-		if err := s.bridge.TakeAILimit(actorID); err != nil {
-			return nil, err
+	enhance, cancel := context.WithTimeout(ctx, agent.SearchEnhancementBudget)
+	defer cancel()
+	policy, err := agent.ReadPolicy(enhance, s.pool, s.box, filter.OwnerID, "mistakes")
+	if err != nil || policy.Mode == "off" && !(mode == "rerank" && policy.Degraded) {
+		return fallback()
+	}
+	if (policy.External != nil || mode == "rerank") && !skipAILimit && s.bridge.TakeAILimit(actorID) != nil {
+		return fallback()
+	}
+	space := policy.Space
+	var nearRows []scoredMistakeRow
+	if policy.Mode != "off" {
+		vec, actual, embedErr := agent.EmbedText(enhance, s.gw, s.py, policy.External, policy.Mode, normQ)
+		if embedErr != nil {
+			reason, _ := agent.EmbeddingFailure(embedErr)
+			s.logger.Warn("mistake search enhancement unavailable", "reason", reason)
+		} else if actual == space {
+			nearFilter := filter
+			nearFilter.EmbeddingSpace = space
+			nearRows, err = s.nearestScoredMistakes(enhance, nearFilter, vec, depth)
+			if err != nil {
+				nearRows = nil
+			}
 		}
 	}
-	vec, space, err := s.embedForOwner(ctx, filter.OwnerID, normQ)
-	if err != nil {
-		return nil, err
+	if len(nearRows) == 0 && mode != "rerank" {
+		return fallback()
 	}
-	kwRows, err := s.keywordScoredMistakes(ctx, filter, normQ, 25)
-	if err != nil {
-		return nil, err
-	}
-	nearFilter := filter
-	nearFilter.EmbeddingSpace = space
-	nearRows, err := s.nearestScoredMistakes(ctx, nearFilter, vec, 25)
-	if err != nil {
-		return nil, err
+	if mode != "rerank" {
+		return buildHybridScoredMistakes(kwRows, nearRows, space, rawQ, normQ, limit), nil
 	}
 	hybrid := buildHybridScoredMistakes(kwRows, nearRows, space, rawQ, normQ, 25)
 	hybridByID := make(map[string]scoredMistakeRow, len(hybrid))
@@ -318,7 +255,9 @@ func (s *Service) searchMistakesRerank(
 		}
 		cands = append(cands, extract.RerankItem{ID: r.ID, Title: r.Title, Text: txt})
 	}
-	rankedIDs, rErr := s.rerankMistakes(ctx, filter.OwnerID, rawQ, cands, limit)
+	rerankCtx, stopRerank := context.WithTimeout(ctx, agent.SearchRerankBudget)
+	defer stopRerank()
+	rankedIDs, rErr := s.rerankMistakes(rerankCtx, filter.OwnerID, rawQ, cands, limit)
 	if rErr != nil || len(rankedIDs) == 0 {
 		if len(hybrid) > limit {
 			return hybrid[:limit], nil

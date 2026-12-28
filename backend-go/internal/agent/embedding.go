@@ -22,71 +22,85 @@ import (
 )
 
 var (
-	reNormStripLatex = regexp.MustCompile(`\\(?:left|right|displaystyle|quad|qquad)(?:[^A-Za-z]|$)|\\[,;!]`)
-	reNormTimes      = regexp.MustCompile(`\\times(?:\b|[^A-Za-z])`)
-	reNormDiv        = regexp.MustCompile(`\\div(?:\b|[^A-Za-z])`)
-	reNormSpaces     = regexp.MustCompile(`\s+`)
-	reEmbedTokens    = regexp.MustCompile(`\\[a-z]+|[a-z0-9_]+|[\x{4e00}-\x{9fff}]+|[+\-*/=<>^_()]`)
+	reLatexStripWord  = regexp.MustCompile(`\\(?:left|right|displaystyle|quad|qquad)`)
+	reLatexStripPunct = regexp.MustCompile(`\\[,;!]`)
+	reLatexTimes      = regexp.MustCompile(`\\times`)
+	reLatexDiv        = regexp.MustCompile(`\\div`)
+	reMultiSpace      = regexp.MustCompile(`\s+`)
+
+	superScript = regexp.MustCompile("[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ]+")
+	subScript   = regexp.MustCompile("[₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₒₓₕₖₗₘₙₚₛₜ]+")
+	// Leave escaped punctuation intact. TeX consumes one unbraced token.
+	singleScript  = regexp.MustCompile("\\\\[\\\\^_]|[\\^_][a-zA-Z0-9]")
+	modelRevision = regexp.MustCompile("(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|-[0-9]{8}|[-:]v[0-9]+(?:\\.[0-9]+)*)$")
+	fraction      = regexp.MustCompile("\\\\[dt]frac")
+	operators     = strings.NewReplacer("−", "-", "×", "*", "÷", "/")
+	reEmbedTokens = regexp.MustCompile("\\\\[a-zA-Z]+|[a-zA-Z0-9]+|[一-鿿]+|[+\\-*/=<>^_(){}\\[\\],]")
 )
 
-// NormalizeLatexForSearch matches packages/grading-core/src/latex.ts normalizeLatexForSearch.
+func replaceCmdNotBeforeLetter(s string, re *regexp.Regexp, rep string) string {
+	locs := re.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if end < len(s) {
+			c := s[end]
+			if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+				continue
+			}
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(rep)
+		last = end
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// Preserve Unicode scripts before applying compatibility normalization.
 func NormalizeLatexForSearch(latex string, knowledgePoints []string) string {
 	parts := make([]string, 0, 1+len(knowledgePoints))
 	parts = append(parts, latex)
 	parts = append(parts, knowledgePoints...)
-	s := norm.NFKC.String(strings.Join(parts, " "))
-	s = reNormStripLatex.ReplaceAllStringFunc(s, func(m string) string {
-		if len(m) > 2 && m[0] == '\\' {
-			last := m[len(m)-1]
-			if (last < 'A' || last > 'Z') && (last < 'a' || last > 'z') && last != ',' && last != ';' && last != '!' {
-				return string(last)
-			}
-		}
-		return ""
-	})
-	s = reNormTimes.ReplaceAllStringFunc(s, func(m string) string {
-		if len(m) > len(`\times`) {
-			return "*" + m[len(`\times`):]
-		}
-		return "*"
-	})
-	s = reNormDiv.ReplaceAllStringFunc(s, func(m string) string {
-		if len(m) > len(`\div`) {
-			return "/" + m[len(`\div`):]
-		}
-		return "/"
-	})
+	s := superScript.ReplaceAllString(strings.Join(parts, " "), "^{$0}")
+	s = subScript.ReplaceAllString(s, "_{$0}")
+	s = operators.Replace(norm.NFKC.String(s))
+	s = replaceCmdNotBeforeLetter(s, fraction, "\\frac")
+	s = replaceCmdNotBeforeLetter(s, reLatexStripWord, "")
+	s = reLatexStripPunct.ReplaceAllString(s, "")
+	s = replaceCmdNotBeforeLetter(s, reLatexTimes, "*")
+	s = replaceCmdNotBeforeLetter(s, reLatexDiv, "/")
 	s = strings.ReplaceAll(s, "$", "")
-	s = reNormSpaces.ReplaceAllString(s, " ")
+	s = singleScript.ReplaceAllStringFunc(s, func(token string) string {
+		if token[0] == '\\' {
+			return token
+		}
+		return token[:1] + "{" + token[1:] + "}"
+	})
+	s = reMultiSpace.ReplaceAllString(s, " ")
 	return strings.TrimSpace(s)
 }
 
-// AlignEmbeddingTo1536 L2-normalizes and pads/folds an arbitrary vector into unit 1536-dim space.
-func AlignEmbeddingTo1536(raw []float64) ([]float32, error) {
-	clean := make([]float64, 0, len(raw))
-	for _, n := range raw {
-		if !math.IsNaN(n) && !math.IsInf(n, 0) && !math.IsInf(float64(float32(n)), 0) {
-			clean = append(clean, n)
-		}
-	}
-	if len(clean) == 0 {
-		return nil, errors.New("Embedding 向量为空或包含非法数值")
-	}
-	acc := make([]float64, EmbeddingDim)
-	if len(clean) <= EmbeddingDim {
-		copy(acc, clean)
-	} else {
-		for i, v := range clean {
-			acc[i%EmbeddingDim] += v
-		}
+// AlignEmbeddingTo1536 accepts only native, finite, nonzero vectors.
+func AlignEmbeddingTo1536(acc []float64) ([]float32, error) {
+	if len(acc) != EmbeddingDim {
+		return nil, ErrEmbeddingDimension
 	}
 	var sq float64
 	for _, v := range acc {
+		if math.IsNaN(v) || math.IsInf(float64(float32(v)), 0) {
+			return nil, ErrEmbeddingValue
+		}
 		sq += v * v
 	}
 	nrm := math.Sqrt(sq)
 	if math.IsNaN(nrm) || math.IsInf(nrm, 0) || nrm <= 0 {
-		return nil, errors.New("Embedding 向量为零向量")
+		return nil, ErrEmbeddingValue
 	}
 	out := make([]float32, EmbeddingDim)
 	for i, v := range acc {
@@ -95,13 +109,15 @@ func AlignEmbeddingTo1536(raw []float64) ([]float32, error) {
 	return out, nil
 }
 
-// LocalTextEmbedding1536 computes the deterministic offline 1536-dim CJK n-gram + math feature vector
-// matching packages/grading-core/src/latex.ts localTextEmbedding1536.
+// LocalTextEmbedding1536 projects ordered lexical features in the v3 space.
 func LocalTextEmbedding1536(text string) []float32 {
-	n := strings.ToLower(NormalizeLatexForSearch(text, nil))
+	n := NormalizeLatexForSearch(text, nil)
 	feats := make(map[string]float64)
 	tokens := reEmbedTokens.FindAllString(n, -1)
-	for _, tok := range tokens {
+	for i, tok := range tokens {
+		for size := 2; size <= 3 && i+size <= len(tokens); size++ {
+			feats["seq:"+strings.Join(tokens[i:i+size], "\x1f")] += 2
+		}
 		runes := []rune(tok)
 		if len(runes) > 0 && runes[0] >= 0x4e00 && runes[0] <= 0x9fff {
 			for i := 0; i < len(runes); i++ {
@@ -152,47 +168,69 @@ func LocalTextEmbedding1536(text string) []float32 {
 	return aligned
 }
 
-// EmbedText computes a 1536-dim embedding via remote provider (OpenAI /embeddings or Gemini :embedContent),
-// seamlessly falling back to py-tools /embed/local and LocalTextEmbedding1536 when no remote model is configured.
+// JSON null would silently become zero when decoded directly into float64.
+type embeddingValues []float64
+
+func (v *embeddingValues) UnmarshalJSON(raw []byte) error {
+	if bytes.Contains(raw, []byte("null")) {
+		return ErrEmbeddingValue
+	}
+	return json.Unmarshal(raw, (*[]float64)(v))
+}
+
+// EmbedText never replaces an unavailable semantic encoder with lexical features.
 func EmbedText(ctx context.Context, gw *ModelGateway, py *pytools.Client, cfg *ModelConfig, mode, text string) ([]float32, string, error) {
 	if mode == "off" {
-		return nil, "", errors.New("账号已关闭向量索引")
+		return nil, "", ErrEmbeddingConfig
 	}
-	safeText := truncateRunes(strings.TrimSpace(text), DefaultEmbeddingMaxInputChars)
-	if safeText == "" {
-		safeText = "_"
+	text = truncateRunes(strings.TrimSpace(text), DefaultEmbeddingMaxInputChars)
+	if text == "" {
+		text = "_"
 	}
-
-	if mode != "local" && cfg != nil && strings.TrimSpace(cfg.EmbeddingModel) != "" {
-		vec, err := embedRemote(ctx, gw, *cfg, safeText)
+	if mode != "local" && cfg != nil {
+		if strings.TrimSpace(cfg.EmbeddingModel) == "" {
+			return nil, "", ErrEmbeddingConfig
+		}
+		vec, err := embedRemote(ctx, gw, *cfg, text)
 		if err != nil {
-			if mode == "provider" {
-				return nil, "", err
-			}
-		} else {
-			space := fmt.Sprintf("ext:%s:%s", cfg.ProviderID, strings.TrimSpace(cfg.EmbeddingModel))
-			return vec, space, nil
+			return nil, "", err
 		}
-	} else if mode == "provider" {
-		return nil, "", errors.New("请先配置 Embedding 模型")
+		return vec, ExternalSpace(*cfg), nil
 	}
-
-	if py != nil {
-		var pyResp struct {
-			Embedding []float64 `json:"embedding"`
-			Engine    string    `json:"engine"`
-		}
-		if err := py.PostJSON(ctx, "/embed/local", map[string]string{"text": safeText}, &pyResp); err == nil && len(pyResp.Embedding) > 0 {
-			if aligned, aerr := AlignEmbeddingTo1536(pyResp.Embedding); aerr == nil {
-				space := strings.TrimSpace(pyResp.Engine)
-				if space == "" {
-					space = LocalEmbeddingSpace
-				}
-				return aligned, space, nil
-			}
-		}
+	if mode == "provider" {
+		return nil, "", ErrEmbeddingConfig
 	}
-	return LocalTextEmbedding1536(safeText), LocalEmbeddingSpace, nil
+	space := LocalSpace()
+	if space == LocalEmbeddingSpace && py == nil {
+		return LocalTextEmbedding1536(text), space, nil
+	}
+	if py == nil {
+		return nil, "", ErrEmbeddingConfig
+	}
+	var result struct {
+		Embedding  embeddingValues
+		Engine     string
+		Kind       string
+		Dimensions int
+	}
+	err := py.PostJSON(ctx, "/embed/local", map[string]string{"text": text}, &result)
+	if space == LocalEmbeddingSpace && (err != nil || result.Engine != space || result.Kind != "lexical_hash") {
+		return LocalTextEmbedding1536(text), space, nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if result.Engine != space || (space != LocalEmbeddingSpace && result.Kind != "semantic") {
+		return nil, "", ErrEmbeddingModel
+	}
+	if result.Dimensions != EmbeddingDim {
+		return nil, "", ErrEmbeddingDimension
+	}
+	vec, err := AlignEmbeddingTo1536(result.Embedding)
+	if err != nil {
+		return nil, "", err
+	}
+	return vec, space, nil
 }
 
 func embedRemote(ctx context.Context, gw *ModelGateway, cfg ModelConfig, text string) ([]float32, error) {
@@ -212,6 +250,19 @@ func embedRemote(ctx context.Context, gw *ModelGateway, cfg ModelConfig, text st
 		return embedGemini(ctx, client, cfg, text)
 	}
 	return embedOpenAICompat(ctx, client, cfg, text)
+}
+
+// Accept a gateway's concrete revision for an unversioned request only.
+// Two explicitly pinned versions must never compare equal.
+func matchesEmbeddingModel(requested, actual string) bool {
+	normalize := func(name string) string {
+		return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "models/"))
+	}
+	want, got := normalize(requested), normalize(actual)
+	if want == "" || got == "" {
+		return false
+	}
+	return want == got || (!modelRevision.MatchString(want) && modelRevision.ReplaceAllString(got, "") == want)
 }
 
 func embedOpenAICompat(ctx context.Context, client *http.Client, cfg ModelConfig, text string) ([]float32, error) {
@@ -249,12 +300,18 @@ func embedOpenAICompat(ctx context.Context, client *http.Client, cfg ModelConfig
 			return nil, resp.StatusCode, ClassifyTransportError(err, cfg.APIKey)
 		}
 		var parsed struct {
-			Data []struct {
-				Embedding []float64 `json:"embedding"`
+			Model string
+			Data  []struct {
+				Embedding embeddingValues `json:"embedding"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(data, &parsed); err != nil || len(parsed.Data) == 0 || len(parsed.Data[0].Embedding) == 0 {
+		if err := json.Unmarshal(data, &parsed); errors.Is(err, ErrEmbeddingValue) {
+			return nil, resp.StatusCode, err
+		} else if err != nil || len(parsed.Data) != 1 || len(parsed.Data[0].Embedding) == 0 {
 			return nil, resp.StatusCode, &ProviderError{Status: 502, Category: "upstream_or_parse", Message: "Embedding 响应格式无效"}
+		}
+		if !matchesEmbeddingModel(cfg.EmbeddingModel, parsed.Model) {
+			return nil, resp.StatusCode, ErrEmbeddingModel
 		}
 		return parsed.Data[0].Embedding, resp.StatusCode, nil
 	}
@@ -274,8 +331,12 @@ func embedGemini(ctx context.Context, client *http.Client, cfg ModelConfig, text
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com/v1beta"
 	}
+	model := cfg.EmbeddingModel
+	if len(model) >= 7 && strings.EqualFold(model[:7], "models/") {
+		model = model[7:]
+	}
 	endpoint := fmt.Sprintf("%s/models/%s:embedContent",
-		strings.TrimRight(base, "/"), url.PathEscape(cfg.EmbeddingModel))
+		strings.TrimRight(base, "/"), url.PathEscape(model))
 	body := map[string]any{
 		"content":              map[string]any{"parts": []map[string]any{{"text": text}}},
 		"outputDimensionality": EmbeddingDim,
@@ -309,12 +370,19 @@ func embedGemini(ctx context.Context, client *http.Client, cfg ModelConfig, text
 		return nil, ClassifyTransportError(err, cfg.APIKey)
 	}
 	var parsed struct {
+		Model     string
 		Embedding struct {
-			Values []float64 `json:"values"`
+			Values embeddingValues `json:"values"`
 		} `json:"embedding"`
 	}
-	if err := json.Unmarshal(data, &parsed); err != nil || len(parsed.Embedding.Values) == 0 {
+	if err := json.Unmarshal(data, &parsed); errors.Is(err, ErrEmbeddingValue) {
+		return nil, err
+	} else if err != nil || len(parsed.Embedding.Values) == 0 {
 		return nil, errors.New("Gemini Embedding 响应格式无效")
+	}
+	// Gemini binds the model in the request path and may omit it in the response.
+	if parsed.Model != "" && strings.TrimPrefix(parsed.Model, "models/") != model {
+		return nil, ErrEmbeddingModel
 	}
 	return AlignEmbeddingTo1536(parsed.Embedding.Values)
 }

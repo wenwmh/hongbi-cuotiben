@@ -24,12 +24,12 @@ const (
 var ErrModelNotConfigured = errors.New("请先在模型设置中配置可用的 AI 引擎")
 
 type userPrefs struct {
-	ProviderID             *string `json:"providerId"`
-	PaperProviderID        *string `json:"paperProviderId"`
-	HelperProviderID       *string `json:"helperProviderId"`
-	EmbeddingProviderID    *string `json:"embeddingProviderId"`
-	RecheckProviderID      *string `json:"recheckProviderId"`
-	EmbeddingMode          string  `json:"embeddingMode"`
+	ProviderID       *string `json:"providerId"`
+	PaperProviderID  *string `json:"paperProviderId"`
+	HelperProviderID *string `json:"helperProviderId"`
+
+	RecheckProviderID *string `json:"recheckProviderId"`
+
 	DefaultExtractPromptID *string `json:"defaultExtractPromptId"`
 }
 
@@ -37,9 +37,6 @@ func parseUserPrefs(raw []byte) userPrefs {
 	var p userPrefs
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &p)
-	}
-	if strings.TrimSpace(p.EmbeddingMode) == "" {
-		p.EmbeddingMode = "auto"
 	}
 	return p
 }
@@ -54,6 +51,10 @@ func ResolveModelConfig(
 	purpose string,
 	fallbackShared bool,
 ) (*agent.ModelConfig, error) {
+	// Embedding callers must use agent.ResolveModelPolicy, never a chat fallback.
+	if purpose == "embedding" {
+		return nil, agent.ErrEmbeddingConfig
+	}
 	if box == nil {
 		return nil, errors.New("secret box not configured")
 	}
@@ -82,9 +83,6 @@ func ResolveModelConfig(
 	case "paper":
 		addCand(prefs.PaperProviderID)
 		addCand(prefs.ProviderID)
-	case "embedding":
-		addCand(prefs.EmbeddingProviderID)
-		addCand(prefs.ProviderID)
 	case "helper":
 		addCand(prefs.HelperProviderID)
 		addCand(prefs.ProviderID)
@@ -105,9 +103,6 @@ func ResolveModelConfig(
 		if !ok {
 			continue
 		}
-		if purpose == "embedding" && cfg.EmbeddingModel == "" {
-			continue
-		}
 		return cfg, nil
 	}
 
@@ -117,18 +112,6 @@ func ResolveModelConfig(
 	sharedRows, err := q.ListSharedProviders(ctx)
 	if err != nil {
 		return nil, err
-	}
-	// If purpose is embedding, only return shared providers that explicitly configure embedding_model.
-	if purpose == "embedding" {
-		for _, r := range sharedRows {
-			if r.EmbeddingModel == nil || strings.TrimSpace(*r.EmbeddingModel) == "" {
-				continue
-			}
-			if cfg, ok := decryptSharedRow(r, box); ok {
-				return cfg, nil
-			}
-		}
-		return nil, ErrModelNotConfigured
 	}
 	for _, r := range sharedRows {
 		if cfg, ok := decryptSharedRow(r, box); ok {

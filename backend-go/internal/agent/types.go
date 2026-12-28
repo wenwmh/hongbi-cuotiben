@@ -21,7 +21,7 @@ const (
 	DefaultAgentCallTimeout       = 180 * time.Second
 	DefaultEmbeddingMaxInputChars = 8000
 	EmbeddingDim                  = 1536
-	LocalEmbeddingSpace           = "local-sha256-1536"
+	LocalEmbeddingSpace           = "lexical_hash:v3:1536"
 )
 
 // ImageDetail controls vision detail sent to OpenAI-compatible APIs.

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
@@ -67,6 +68,7 @@ func (IndexVectorsJobArgs) InsertOpts() river.InsertOpts {
 
 // Deps groups dependencies for the papers HTTP module.
 type Deps struct {
+	Box     *crypto.SecretBox
 	Pool    *pgxpool.Pool
 	Store   storage.Store
 	Bridge  Bridge
@@ -77,6 +79,7 @@ type Deps struct {
 
 // Service implements M2-C paper assembly, editing, split/merge, deletion guard, and SSE endpoints.
 type Service struct {
+	box            *crypto.SecretBox
 	pool           *pgxpool.Pool
 	q              *sqlcgen.Queries
 	store          storage.Store
@@ -112,7 +115,7 @@ func NewService(deps Deps) (*Service, error) {
 	if hub == nil {
 		hub = NewPaperEventHub(deps.Pool, logger)
 	}
-	return &Service{
+	return &Service{box: deps.Box,
 		pool:           deps.Pool,
 		q:              sqlcgen.New(deps.Pool),
 		store:          deps.Store,

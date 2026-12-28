@@ -100,38 +100,22 @@ WHERE pi.paper_id = $1
 GROUP BY pi.question_id
 ORDER BY pi.question_id COLLATE "C" ASC;
 
--- name: GetQuestionForVectorIndex :one
-SELECT id, owner_id, kind, stem_latex, options_json, structured_options, parts,
-       knowledge_points, normalized_text, content_fingerprint, embedding_space,
-       (embedding IS NOT NULL) AS has_embedding, updated_at
-FROM questions
-WHERE id = $1;
-
--- name: UpdateQuestionVectorColumns :execrows
-UPDATE questions
-SET normalized_text = $2,
-    content_fingerprint = CASE WHEN content_fingerprint = '' THEN $3 ELSE content_fingerprint END,
-    embedding = NULLIF($4::text, '')::vector,
-    embedding_space = $5,
-    updated_at = $6
-WHERE id = $1
-  AND stem_latex = $7;
-
 -- name: SearchSimilarPaperQuestionsByVector :many
 SELECT pi.id, pi.paper_id, p.title AS paper_title, pi.no, q.stem_latex,
        q.normalized_text,
-       (1.0 - (q.embedding <=> $3::text::vector))::double precision AS vec_sim,
+       (CASE WHEN q.embedding IS NOT NULL AND q.embedding_space = $4 AND $4::text <> ''
+             THEN 1.0 - (q.embedding <=> $3::text::vector) ELSE 0 END)::double precision AS vec_sim,
        similarity(q.normalized_text, $2)::double precision AS kw_sim
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id
 JOIN papers p ON p.id = pi.paper_id
-WHERE pi.owner_id = $1
+WHERE pi.owner_id = $1 AND q.owner_id = $1 AND p.owner_id = $1
   AND (
-    (q.embedding IS NOT NULL AND q.embedding_space = $4)
+    (q.embedding IS NOT NULL AND q.embedding_space = $4 AND $4::text <> '')
     OR similarity(q.normalized_text, $2) > 0.15
   )
 ORDER BY GREATEST(
-  CASE WHEN q.embedding IS NOT NULL AND q.embedding_space = $4
+  CASE WHEN q.embedding IS NOT NULL AND q.embedding_space = $4 AND $4::text <> ''
        THEN (1.0 - (q.embedding <=> $3::text::vector)) ELSE 0 END,
   similarity(q.normalized_text, $2)
 ) DESC
@@ -139,16 +123,17 @@ LIMIT $5;
 
 -- name: SearchSimilarMistakesByVector :many
 SELECT m.id, m.title, m.stem_latex, m.normalized_text,
-       (1.0 - (m.embedding <=> $3::text::vector))::double precision AS vec_sim,
+       (CASE WHEN m.embedding IS NOT NULL AND m.embedding_space = $4 AND $4::text <> ''
+             THEN 1.0 - (m.embedding <=> $3::text::vector) ELSE 0 END)::double precision AS vec_sim,
        similarity(m.normalized_text, $2)::double precision AS kw_sim
 FROM mistakes m
 WHERE m.owner_id = $1
   AND (
-    (m.embedding IS NOT NULL AND m.embedding_space = $4)
+    (m.embedding IS NOT NULL AND m.embedding_space = $4 AND $4::text <> '')
     OR similarity(m.normalized_text, $2) > 0.15
   )
 ORDER BY GREATEST(
-  CASE WHEN m.embedding IS NOT NULL AND m.embedding_space = $4
+  CASE WHEN m.embedding IS NOT NULL AND m.embedding_space = $4 AND $4::text <> ''
        THEN (1.0 - (m.embedding <=> $3::text::vector)) ELSE 0 END,
   similarity(m.normalized_text, $2)
 ) DESC

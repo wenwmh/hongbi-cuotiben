@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool"
 )
@@ -256,13 +257,13 @@ func TestLockFreeOwnershipPreCheckTopicsAndVerify(t *testing.T) {
 	}
 }
 
-func TestSharedProviderOrderingProviderMode409RerankPaperQuestionsAndForkInheritEmbed(t *testing.T) {
+func TestSharedProviderOrderingProviderModeFallbackRerankPaperQuestionsAndForkInheritEmbed(t *testing.T) {
 	vecMath := pool.LocalTextEmbedding1536("三角函数正弦余弦公式")
 	var extCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		extCalls.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data": []map[string]any{{"embedding": vecMath[:64]}},
+			"model": "text-embedding-3-small", "data": []map[string]any{{"embedding": vecMath}},
 		})
 	}))
 	defer upstream.Close()
@@ -270,8 +271,14 @@ func TestSharedProviderOrderingProviderMode409RerankPaperQuestionsAndForkInherit
 	var pqRerankCalls atomic.Int32
 	env := setupPGEnv(t, envOpts{
 		netOpts: netguard.Options{AllowLoopbackForTest: true},
-		rerank: func(_ context.Context, _, _ string, cands []pool.RerankCandidate, limit int) ([]string, error) {
+		rerank: func(call context.Context, _, _ string, cands []pool.RerankCandidate, limit int) ([]string, error) {
 			pqRerankCalls.Add(1)
+			select {
+			case <-call.Done():
+				t.Errorf("rerank expired on vector budget: %v", call.Err())
+				return nil, call.Err()
+			case <-time.After(550 * time.Millisecond):
+			}
 			out := make([]string, 0, min(limit, len(cands)))
 			for i := len(cands) - 1; i >= 0 && len(out) < limit; i-- {
 				out = append(out, cands[i].ID)
@@ -282,16 +289,16 @@ func TestSharedProviderOrderingProviderMode409RerankPaperQuestionsAndForkInherit
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
-	// 1. embeddingMode="provider" with NO external provider -> POST /api/questions does not write local embedding, search returns 409!
+	// 1. embeddingMode="provider" with NO external provider -> POST /api/questions does not write local embedding, search still returns lexical results.
 	_, _ = env.pg.Pool.Exec(ctx, `UPDATE users SET prefs = '{"embeddingMode":"provider"}'::jsonb WHERE id = $1`, env.teacher1.ID)
 	qProv := createSimplePoolQ(t, env, env.teacher1.Cookie, "仅外部向量模式测试题：三角函数")
 	if qProv.HasEmbedding {
 		t.Fatalf("embeddingMode=provider with no external provider must NOT write local embedding: %+v", qProv)
 	}
-	if rec409 := env.do(env.teacher1.Cookie, http.MethodPost, "/api/search", map[string]any{
+	if literal := env.do(env.teacher1.Cookie, http.MethodPost, "/api/search", map[string]any{
 		"q": "三角函数", "mode": "hybrid", "target": "questions",
-	}); rec409.Code != http.StatusConflict {
-		t.Fatalf("embeddingMode=provider without provider must return 409, got %d %s", rec409.Code, rec409.Body.String())
+	}); literal.Code != http.StatusOK || !strings.Contains(literal.Body.String(), qProv.ID) {
+		t.Fatalf("embeddingMode=provider without provider must find by text, got %d %s", literal.Code, literal.Body.String())
 	}
 
 	// 2. Shared providers: older chat-only admin provider (no embedding_model) + newer admin provider WITH broken key + valid admin provider WITH embedding_model.
@@ -312,11 +319,11 @@ func TestSharedProviderOrderingProviderMode409RerankPaperQuestionsAndForkInherit
 	if err != nil {
 		t.Fatalf("seed shared providers: %v", err)
 	}
-	aligned64, _ := pool.AlignEmbeddingTo1536(vecMath[:64])
-	extSpace := "ext:" + validID + ":text-embedding-3-small"
+
+	extSpace := agent.ExternalSpace(agent.ModelConfig{ProviderID: validID, API: "openai-completions", BaseURL: upstream.URL + "/v1", EmbeddingModel: "text-embedding-3-small"})
 	_, _ = env.pg.Pool.Exec(ctx,
 		`UPDATE questions SET embedding = $1::vector, embedding_space = $2 WHERE id = $3`,
-		pool.FormatVectorLiteral(aligned64), extSpace, qProv.ID,
+		pool.FormatVectorLiteral(vecMath), extSpace, qProv.ID,
 	)
 
 	recShared := env.do(env.teacher1.Cookie, http.MethodPost, "/api/search", map[string]any{
