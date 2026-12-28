@@ -1,5 +1,5 @@
 import { normalizeQuestionNo, type BatchDetail, type PaperQuestion } from '@hongbi/schema';
-import { api, ApiError, requestJson } from '@/lib/api';
+import { api, ApiError, type BatchFeedSummary, requestJson } from '@/lib/api';
 import { summarize } from './assessment';
 
 type Blocker = {
@@ -23,6 +23,20 @@ type ReportPayload = {
   topics: (Stat & { topic: string })[];
 };
 
+export function selectReportBatch(batches: BatchFeedSummary[], choice: string | null) {
+  return batches.find((batch) => batch.id === choice) ??
+    batches.find(({ counts: { total, done, needsReview, running, failed } }) =>
+      total > 0 && done === total && needsReview === 0 && running === 0 && failed === 0
+    ) ??
+    batches.find(({ counts }) => counts.done > 0) ??
+    batches.find(({ counts }) => counts.total > 0) ??
+    batches[0];
+}
+
+export function isReportRisk({ missed, count }: { missed: number; count: number }) {
+  return count > 0 && missed / count >= 0.3;
+}
+
 export const blockerLabels: Record<string, string> = {
   pending: '待裁决',
   deferred: '暂挂',
@@ -31,6 +45,7 @@ export const blockerLabels: Record<string, string> = {
   empty: '暂无可讲评的答卷',
   regrading: '重新批改中',
   failed: '批改失败',
+  grading: '批改中',
   running: '批改中',
   queued: '排队中',
 };

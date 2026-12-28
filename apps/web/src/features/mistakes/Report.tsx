@@ -1,11 +1,13 @@
 import { Link, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { BarChart3, Printer } from 'lucide-react';
 import { Select } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { parseIdParam, patchSearchParams } from '@/lib/urlState';
 import { percentage } from './assessment';
-import { blockerLabels, blockerPath, loadReport, reportNumber, reportSummary } from './reportData';
+import {
+  blockerLabels, blockerPath, isReportRisk, loadReport, reportNumber, reportSummary, selectReportBatch,
+} from './reportData';
 
 export function Report() {
   const [params, setParams] = useSearchParams();
@@ -13,12 +15,12 @@ export function Report() {
   const choice = parseIdParam(params.get('batchId'));
   const feed = useQuery({ queryKey: ['batches', 'report'], queryFn: api.listBatchSummaries });
   const batches = (feed.data ?? []).filter((b) => !classId || b.classId === classId);
-  const batch = batches.find((b) => b.id === choice) ?? batches[0];
+  const batch = selectReportBatch(batches, choice);
+  const reportBatch = batch?.counts.total === 0 ? undefined : batch;
   const report = useQuery({
-    queryKey: ['batch', batch?.id, 'report'],
-    queryFn: ({ signal }) => loadReport(batch.id, signal),
+    queryKey: ['batch', reportBatch?.id, 'report', 'class-view'],
+    queryFn: reportBatch ? ({ signal }) => loadReport(reportBatch.id, signal) : skipToken,
     retry: false,
-    enabled: !!batch,
   });
   const paper = useQuery({
     queryKey: ['paper', batch?.paperId],
@@ -76,6 +78,14 @@ export function Report() {
         </p>
       ) : feed.isLoading || report.isFetching ? (
         <p>正在读取成绩…</p>
+      ) : batch && !reportBatch ? (
+        <section className="hb-panel hb-between">
+          <h2>尚未收到答卷</h2>
+          <Link className="hb-link" to={'/batches/' + encodeURIComponent(batch.id)}>前往批次收卷 →</Link>
+          <button className="hb-btn" disabled={feed.isFetching} onClick={() => void feed.refetch()}>
+            重新检查
+          </button>
+        </section>
       ) : blockers && batch ? (
         <section className="hb-panel hb-stack" role="alert">
           <div className="hb-between">
@@ -134,7 +144,7 @@ export function Report() {
                   <div key={r.no} title={'第 ' + r.no + ' 题 · ' + r.affected + ' 人未满分'}>
                     <span>{value}</span>
                     <div>
-                      <i style={{ height: r.count ? value : '0%' }} data-risk={r.missed > r.count * 0.3} />
+                      <i style={{ height: r.count ? value : '0%' }} data-risk={isReportRisk(r)} />
                     </div>
                     <b>{r.no}</b>
                   </div>
@@ -161,7 +171,7 @@ export function Report() {
                   </div>
                   <div className="hb-meter mt-2">
                     <i
-                      data-risk={r.missed >= 0.3 * r.count}
+                      data-risk={isReportRisk(r)}
                       style={{ width: percentage(r.missed, r.count) }}
                     />
                   </div>
@@ -179,7 +189,7 @@ export function Report() {
                   <span>{tag}</span>
                   <div className="hb-meter">
                     <i
-                      data-risk={t.missed >= 0.3 * t.count}
+                      data-risk={isReportRisk(t)}
                       style={{ width: percentage(t.missed, t.count) }}
                     />
                   </div>

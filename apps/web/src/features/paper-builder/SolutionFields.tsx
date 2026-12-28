@@ -3,14 +3,18 @@ import { Button, Input, Textarea } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 
 import { SOLID_FOCUS_RING } from './editorFocus';
+import { savePartAnswersNotice } from './questionFields';
 import type { QuestionEditor } from './useQuestionEditor';
 
 export function SolutionFields({ editor }: { editor: QuestionEditor }) {
   const {
     question, baseQuestion, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex, kpText,
     setKpText, partDrafts, setConfirmAnswerOpen, reverifyNotice, setReverifyNotice, saveMutation,
-    confirmAnswerMutation, answerRows,
+    confirmAnswerMutation, answerRows, partAnswersDirty,
   } = editor;
+  const hasAnswer = Boolean(answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()));
+  const showConfirmation = baseQuestion.answerSource === 'ai_generated' ||
+    ((!baseQuestion.answerSource || baseQuestion.answerSource === 'none') && (hasAnswer || partAnswersDirty));
   return (
     <>
       <div>
@@ -27,11 +31,10 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
                 AI 拟答 · 待确认
               </span>
             )}
-            {(baseQuestion.answerSource === 'ai_generated' ||
-              ((!baseQuestion.answerSource || baseQuestion.answerSource === 'none') &&
-                Boolean(
-                  answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()),
-                ))) && (
+            {showConfirmation && partAnswersDirty && (
+              <span role="status" className="text-xs text-[var(--verdict-review)]">{savePartAnswersNotice}</span>
+            )}
+            {showConfirmation && (
               <Button
                 type="button"
                 size="sm"
@@ -39,7 +42,7 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
                 disabled={
                   confirmAnswerMutation.isPending ||
                   saveMutation.isPending ||
-                  !(answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()))
+                  partAnswersDirty || !hasAnswer
                 }
                 onClick={() => setConfirmAnswerOpen(true)}
                 className={cn('sm:h-6 max-sm:min-h-[40px] px-2 text-[11px]', SOLID_FOCUS_RING)}

@@ -11,6 +11,7 @@ import {
 } from '../papers/paperQuestionDraft';
 
 import type { QuestionForm } from './useQuestionForm';
+import { hasUnsavedPartAnswers, savePartAnswersNotice } from './questionFields';
 
 export function useQuestionSave(form: QuestionForm) {
   const {
@@ -112,7 +113,14 @@ export function useQuestionSave(form: QuestionForm) {
     mutationFn: async () => {
       const draft = buildNormalizedDraft();
       const baseSnap = baseQuestionRef.current;
-      const hasPartAnswers = draft.parts.some((p) => (p.answerLatex ?? '').trim().length > 0);
+      if (hasUnsavedPartAnswers(draft.parts, baseSnap.parts)) {
+        throw new Error(savePartAnswersNotice);
+      }
+      if (baseSnap.updatedAt !== form.baseQuestion.updatedAt) {
+        setConfirmAnswerOpen(false);
+        throw new Error('本题已更新，请重新核对参考答案');
+      }
+      const hasPartAnswers = baseSnap.parts?.some((p) => (p.answerLatex ?? '').trim().length > 0);
       if (!draft.answerLatex && !hasPartAnswers) {
         throw new Error('参考答案为空，请先填写后再确认');
       }
