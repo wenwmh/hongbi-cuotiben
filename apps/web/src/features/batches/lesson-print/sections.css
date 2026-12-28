@@ -1,0 +1,191 @@
+.lp-strip,
+.lp-strip > span,
+.lp-badge {
+  display: flex;
+  align-items: center;
+  gap: 2mm;
+  font-size: 9pt;
+  font-weight: 600;
+}
+
+.lp-strip { gap: 3mm; flex-wrap: wrap; }
+.lp-strip > span { padding: 1mm 2mm; border: var(--hairline); border-radius: 2pt; }
+.lp-badge { color: var(--red); white-space: nowrap; gap: 1mm; }
+.lp-badge[data-grade="full"] { color: var(--green); }
+.lp-badge[data-grade="pending"] { color: var(--muted); }
+
+.lp-original {
+  display: grid;
+  grid-template-columns: 150mm 26mm;
+  gap: 4mm;
+  flex: 1 0 auto;
+}
+
+.lp-paper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  border: var(--hairline);
+  border-radius: 3pt;
+  padding: 3mm;
+}
+
+.lp-scan {
+  position: relative;
+  flex: 1 0 40mm;
+}
+
+.lp-scan > :is(img,svg) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.lp-scan polygon {
+  stroke: var(--red);
+  stroke-width: .9pt;
+  fill: none;
+}
+
+.lp-original aside {
+  position: relative;
+  align-self: center;
+  font-size: 9pt;
+  color: var(--secondary);
+}
+
+.lp-original aside h2 {
+  position: relative;
+  color: var(--red);
+  border-top: .5pt solid;
+  padding: 2mm 0;
+  margin-top: 2mm;
+}
+
+.lp-original aside h2::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  width: var(--leader, 4mm);
+  top: -.5pt;
+  border-top: .5pt dashed;
+}
+
+.lp-work {
+  border-top: var(--hairline);
+  padding: 4mm 0;
+}
+
+.lp-work h2 { margin-bottom: 3mm; }
+
+.lp-cards { display: grid; gap: var(--gap); }
+.lp-card {
+  padding: var(--gap) 4mm;
+  border-left: 2.5pt solid var(--red);
+  border-bottom: var(--hairline);
+  background: var(--wash);
+}
+
+.lp-card[data-grade="full"] {
+  border-left-color: var(--green);
+  background: var(--paper);
+}
+
+.lp-card[data-grade="partial"] { border-left-style: dashed; }
+.lp-card[data-grade="pending"] { border-left: 2pt dotted var(--muted); background: var(--paper); }
+.lp-line {
+  display: grid;
+  grid-template-columns: 14mm minmax(0,1fr);
+  align-items: baseline;
+  margin-top: 3pt;
+  color: var(--secondary);
+}
+
+.lp-line b { font: 600 8pt/1.35 var(--sans); }
+.lp-card:is([data-grade="lost"],[data-grade="partial"]) .lp-line:first-of-type b { color: var(--red); }
+.lp-summary, .lp-practice {
+  border: var(--hairline);
+  border-radius: 5pt;
+  padding: var(--gap);
+}
+
+.lp-summary .lp-line { grid-template-columns: 18mm minmax(0,1fr); }
+.lp-practice {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  gap: 2mm;
+  background: var(--stone);
+}
+
+.lp-space { flex-grow: 1; min-height: 8mm; }
+
+.lp-explain { flex-grow: 1; }
+.lp-columns {
+  display: grid;
+  grid-template-columns: 116mm 58mm;
+  gap: 6mm;
+}
+
+.lp-explain > :first-child { display: flex; flex-direction: column; }
+.lp-step, .lp-stem { font-family: var(--serif); }
+.lp-step {
+  flex: 1 0 auto;
+  padding-block: var(--gap);
+  border-top: var(--hairline);
+}
+
+.lp-step > h2, .lp-note h2 { margin-bottom: 2mm; }
+.lp-result {
+  border-left: 1pt solid var(--secondary);
+  padding-left: 3mm;
+  margin-top: 2mm;
+  font-weight: 600;
+}
+
+.lp-note {
+  padding: 4mm;
+  border: var(--hairline);
+  border-left: 2.5pt solid var(--red);
+  border-radius: 3pt;
+}
+
+.lp-note h2 { color: var(--red); }
+.lp-stem > b { font: 600 10pt/1.35 var(--sans); }
+.lp-stem > div { margin-top: 1.5mm; }
+.lp-stem .lp-figures { margin-top: var(--gap); }
+.lp-write {
+  flex-grow: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.lp-write h2 {
+  padding-top: 3mm;
+  border-top: var(--hairline);
+}
+
+.lp-write h2 span { font-size: 9pt; font-weight: 400; color: var(--secondary); }
+.lp-rules { position: relative; }
+.lp-rules::before {
+  content: "";
+  position: absolute;
+  left: 10mm;
+  inset-block: 0;
+  border-left: .45pt dashed #b5bbc2;
+}
+
+.lp-rules > div { height: 7.8mm; border-bottom: .45pt solid #d1d4d8; }
+.lp-page[data-short] .lp-rules > div:nth-child(n+10) { display: none; }
+.lp-sign { color: var(--secondary); font-size: 9pt; }
+.lp-check {
+  transform: rotate(180deg);
+  padding: 2mm;
+  border-bottom: .5pt dashed var(--muted);
+  background: var(--stone);
+  color: var(--muted);
+  font-size: 7.5pt;
+}
