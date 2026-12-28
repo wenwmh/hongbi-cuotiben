@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
@@ -62,9 +63,11 @@ func (s *Service) studentHistory(ctx context.Context, filter studentMistakeQuery
 		} else if item.StudentWrongLatex == "" {
 			item.StudentWrongLatex = selected.StudentAnswer
 		}
-		if selected.SnapshotStem != "" {
-			item.StemLatex = selected.SnapshotStem
-			item.StemSource = "assignment_snapshot"
+		selected.ShowAnswers = selected.ShowAnswers && item.Source != nil && item.Source.ShowAnswers
+		q := selected.Snapshot(exports.SanitizeSVG)
+		item.BodyFallback = selected.NeedsFallback(q)
+		if q != nil {
+			item.useSnapshot(*selected.AssignmentID, q)
 		}
 		out = append(out, item)
 	}
@@ -78,14 +81,19 @@ func useHistoricalSource(item *StudentMistakeView, a history.Attempt) {
 		ClassID: a.ClassID, AssignmentID: a.AssignmentID, AssignmentTitle: a.BatchTitle,
 		QuestionResultID: &a.ResultID, QuestionNo: a.QuestionNo, ShowAnswers: a.ShowAnswers,
 	}
+	if !a.HasCurrentQuestion || deref(item.QuestionID) != deref(a.QuestionID) {
+		item.Parts, item.OptionsJson, item.StructuredOptions = []byte("[]"), []byte("[]"), []byte("[]")
+		item.OptionLayout, item.FigureKind = "auto", "none"
+	}
 	item.QuestionID = a.QuestionID
 	item.StudentWrongLatex = a.StudentAnswer
 	item.AnalysisLatex = ""
 	item.FigureSvg = nil
 	item.HasFigureImage = false
 	item.AnswerSliceURL = nil
-	item.Parts = withoutFigureKeys(sanitizePartsForStudent(item.Parts, false))
-	item.StructuredOptions = []byte("[]")
+	item.FigureMode, item.AnswerSource = "auto", "none"
+	item.Parts = withoutHistoricalMedia(sanitizePartsForStudent(item.Parts, false))
+	item.StructuredOptions = withoutHistoricalMedia(item.StructuredOptions)
 	item.Corrections = append([]StudentCorrectionView{}, item.Corrections...)
 	for i := range item.Corrections {
 		item.Corrections[i].AiReview = nil

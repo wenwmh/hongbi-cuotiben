@@ -1,6 +1,10 @@
 package exports
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
+)
 
 // AssemblyVectorProblem checks SVG-only readers and rejects legacy crop keys
 // even when a valid vector is available alongside them.
@@ -59,7 +63,7 @@ func (q ExportQuestion) checkPartVectors(vectorOnly, assembly bool) (bool, strin
 			return false, problem
 		}
 		panel := vectorPanel{ptrStr(part.FigureImageKey), ptrStr(part.FigureSVG), ptrStr(part.FigureTikZ)}
-		required := panel.supplied() || part.OptionLayout == "in_stem_figure" || (IsMathVectorKind(part.FigureKind) && !hasOptions)
+		required := panel.supplied() || part.OptionLayout == "in_stem_figure" || figurepolicy.RequiresPartVector(part.FigureKind, hasOptions)
 		if required && !panel.usable(assembly) {
 			return false, "小问缺少矢量图"
 		}
@@ -86,7 +90,7 @@ func (q ExportQuestion) checkVectors(assembly bool) string {
 	}
 	stem := vectorPanel{q.FigureImageKey, q.FigureSVG, q.FigureTikZ}
 	required := stem.supplied() || q.OptionLayout == "in_stem_figure" || q.HasDiagramSpec ||
-		reStrongStemCue.MatchString(q.StemLatex) || (!hasOptions && !hasChildVector)
+		figurepolicy.RequiresStemVector(q.StemLatex, hasOptions || hasChildVector)
 	if required && !stem.usable(assembly) {
 		return "题干缺少矢量图"
 	}

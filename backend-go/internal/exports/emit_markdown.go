@@ -137,7 +137,7 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 	if len(q.Parts) > 0 {
 		for pIdx, part := range q.Parts {
 			pLabel := FormatPartNo(part.PartNo)
-			if doc.IncludePartPts && part.MaxScore > 0 {
+			if (doc.IncludePartPts || q.IncludePartPts) && part.MaxScore > 0 {
 				bw.writeStr(fmt.Sprintf("### %s [%s分]\n\n", SanitizeMarkdownText(pLabel), FormatNumberCompact(part.MaxScore)))
 				if s := strings.TrimSpace(part.StemLatex); s != "" {
 					bw.writeStr(SanitizeMarkdownText(s) + "\n\n")
@@ -157,7 +157,7 @@ func writeMarkdownQuestion(bw *errWriter, doc *ExportDocument, idx int, q Export
 			if rp != nil {
 				rpOpts = rp.Options
 			}
-			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, nil, part.StructuredOptions, rpOpts, pHasFig)
+			pOptMedia, pFallback := resolveOptionsForRender(part.OptionLayout, part.OptionsJSON, part.StructuredOptions, rpOpts, pHasFig)
 			writeMarkdownOptions(bw, qLabel+" "+pLabel, part.OptionLayout, pOptMedia, pFallback)
 			if rp != nil && rp.FigurePath != "" {
 				bw.writeStr(fmt.Sprintf("![%s](%s)\n\n", EscapeMarkdownAlt(qLabel+" "+pLabel+" 配图"), rp.FigurePath))

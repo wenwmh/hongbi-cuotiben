@@ -2,11 +2,13 @@ package exports
 
 import (
 	"context"
+	"slices"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
-func selectHistory(ctx context.Context, student string, req StudentMistakeExportRequest, rows []sqlcgen.ListMistakesByIDsRow) ([]sqlcgen.ListMistakesByIDsRow, []string, error) {
+func selectHistory(ctx context.Context, student string, req StudentMistakeExportRequest, rows []sqlcgen.ListMistakesByIDsRow) ([]sqlcgen.ListMistakesByIDsRow, []history.Attempt, error) {
 	if req.pool == nil {
 		return nil, nil, errConflict("无法读取测评范围")
 	}
@@ -18,9 +20,22 @@ func selectHistory(ctx context.Context, student string, req StudentMistakeExport
 	if err != nil {
 		return nil, nil, err
 	}
+	if !req.RequiresAttempt() {
+		// Keep one row per mistake, including personal and legacy rows. If the
+		// current result was withdrawn, follow the same ordering as the API.
+		selected := make([]history.Attempt, len(rows))
+		for i, row := range rows {
+			list := attempts[row.ID]
+			if len(list) > 0 {
+				current := slices.IndexFunc(list, func(a history.Attempt) bool { return a.ResultID == ptrStr(row.QuestionResultID) })
+				selected[i] = list[max(current, 0)]
+			}
+		}
+		return rows, selected, nil
+	}
 	seen := map[string]bool{}
 	var out []sqlcgen.ListMistakesByIDsRow
-	var selected []string
+	var selected []history.Attempt
 	for _, r := range rows {
 		for _, a := range attempts[r.ID] {
 			if seen[a.Key()] {
@@ -28,7 +43,7 @@ func selectHistory(ctx context.Context, student string, req StudentMistakeExport
 			}
 			seen[a.Key()] = true
 			out = append(out, r)
-			selected = append(selected, a.ResultID)
+			selected = append(selected, a)
 			if len(out) == maxWorksheetIDs {
 				return out, selected, nil
 			}
@@ -38,4 +53,51 @@ func selectHistory(ctx context.Context, student string, req StudentMistakeExport
 		return nil, nil, errConflict("该范围暂无可导出的错题")
 	}
 	return out, selected, nil
+}
+
+func snapshotOptions(body history.StoredBody) []StructuredOption {
+	out := make([]StructuredOption, 0, len(body.StructuredOptions))
+	for _, opt := range body.StructuredOptions {
+		out = append(out, StructuredOption{
+			Key: opt.Key, ContentLatex: opt.Text, FigureSVG: opt.FigureSVG, FigureImageKey: snapshotKey(opt.FigureKey),
+		})
+	}
+	return out
+}
+
+func snapshotKey(key string) *string {
+	if key == "" {
+		return nil
+	}
+	return &key
+}
+
+func (eq *ExportQuestion) useSnapshot(q *history.StoredQuestion, maxScore float64, answers, analysis bool) {
+	eq.MaxScore = maxScore
+	eq.StemLatex, eq.OptionsJSON, eq.OptionLayout = q.StemLatex, q.OptionsJSON, q.OptionLayout
+	eq.StructuredOptions = snapshotOptions(q.StoredBody)
+	eq.FigureKind, eq.FigureSVG, eq.FigureImageKey = q.FigureKind, ptrStr(q.FigureSVG), q.FigureKey
+	eq.Kind = q.Kind()
+	if s := q.Solution; answers && s != nil {
+		eq.IncludePartPts = true
+		eq.AnswerLatex, eq.AnswerSource, eq.Rubric = s.AnswerLatex, s.AnswerSource, s.Rubric
+		if analysis {
+			eq.AnalysisLatex = s.AnalysisLatex
+		}
+	}
+	for _, part := range q.Parts {
+		var feedback history.Feedback
+		if answers && q.Solution != nil {
+			feedback = q.Solution.Parts[part.ID]
+			if !analysis {
+				feedback.AnalysisLatex = ""
+			}
+		}
+		eq.Parts = append(eq.Parts, QuestionPart{
+			MaxScore: feedback.MaxScore, AnswerLatex: feedback.AnswerLatex, AnalysisLatex: feedback.AnalysisLatex, Rubric: feedback.Rubric,
+			ID: part.ID, PartNo: part.No, StemLatex: part.StemLatex, Kind: part.Kind(),
+			OptionsJSON: part.OptionsJSON, StructuredOptions: snapshotOptions(part.StoredBody), OptionLayout: part.OptionLayout,
+			FigureKind: part.FigureKind, FigureSVG: part.FigureSVG, FigureImageKey: snapshotKey(part.FigureKey),
+		})
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -48,6 +49,7 @@ type ExportQuestion struct {
 	StructuredOptions []StructuredOption
 	OptionLayout      string // auto | inline-4 | grid-2 | list | in_stem_figure
 	Parts             []QuestionPart
+	IncludePartPts    bool
 	AnswerLatex       string
 	AnalysisLatex     string
 	AnswerSource      string
@@ -89,6 +91,7 @@ type StructuredOption struct {
 
 // QuestionPart mirrors packages/schema QuestionPart JSONB items.
 type QuestionPart struct {
+	OptionsJSON       []string           `json:"optionsJson,omitempty"`
 	FigureKind        string             `json:"figureKind,omitempty"`
 	ID                string             `json:"id"`
 	PartNo            string             `json:"partNo"`
@@ -105,13 +108,7 @@ type QuestionPart struct {
 	FigureTikZ        *string            `json:"figureTikz,omitempty"`
 }
 
-// RubricItem mirrors packages/schema RubricItem JSONB items.
-type RubricItem struct {
-	ID     string  `json:"id"`
-	Step   string  `json:"step"`
-	Points float64 `json:"points"`
-	Rule   string  `json:"rule"`
-}
+type RubricItem = history.RubricItem
 
 // StepScore mirrors packages/schema StepScoreItem JSONB items.
 type StepScore struct {

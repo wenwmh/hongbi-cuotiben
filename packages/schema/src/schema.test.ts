@@ -844,3 +844,22 @@ it('distinguishes frozen assignment stems from the current mistake and requires 
     expect(view.safeParse({ ...item, attempts: null }).success).toBe(false);
   }
 });
+
+it('keeps explicit fallback state and released solution details on student mistakes', () => {
+  const view = studentMistakeView.pick({ bodyFallback: true, answerLatex: true, rubric: true });
+  const solution = { bodyFallback: false, answerLatex: 'A', rubric: [{ id: 'r', step: '计算', points: 2 }] };
+  expect(view.parse(solution)).toMatchObject(solution);
+  expect(view.parse({ bodyFallback: true })).toEqual({ bodyFallback: true });
+  expect(view.safeParse({ bodyFallback: 'false' }).success).toBe(false);
+});
+
+it('preserves frozen mistake media and nested choices without accepting external image URLs', () => {
+  const view = studentMistakeView.pick({ figureImageUrl: true, parts: true, structuredOptions: true });
+  const figureImageUrl = '/api/student/assignments/exam/snapshot-figures/1';
+  const structuredOptions = [{ key: 'A', contentLatex: '旧选项', figureImageUrl: `${figureImageUrl}?optionKey=A` }];
+  const parts = [{ id: 'p', partNo: '1', stemLatex: '旧小问', maxScore: 0, structuredOptions, figureImageUrl }];
+  const input = { figureImageUrl, structuredOptions, parts };
+  expect(view.parse(input)).toMatchObject(input);
+  expect(view.safeParse({ ...input, figureImageUrl: 'https://example.org/figure' }).success).toBe(false);
+  expect(view.safeParse({ ...input, parts: [...parts, ...parts] }).success).toBe(false);
+});
