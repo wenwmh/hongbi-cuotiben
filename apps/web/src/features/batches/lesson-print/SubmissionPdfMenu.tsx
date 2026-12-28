@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useState } from 'react';
 import { ChevronDown, Download, Eye, Printer } from 'lucide-react';
 import type { Submission } from '@hongbi/schema';
 import { useToast } from '@/app/providers';
@@ -36,23 +36,29 @@ export function SubmissionPdfMenu({
   open, setOpen, current, submission, batch, classId, batchVersion, result, page, busy, dirty, triggerGuardedPdf,
 }: Props) {
   const { push } = useToast();
+  const reasonId = useId();
   const [preview, setPreview] = useState<string>();
   const snapshot = JSON.stringify([
     submission.id, submission.updatedAt, submission.studentId, result?.id, result?.updatedAt,
     result?.paperQuestion?.updatedAt, batch, classId, batchVersion, page,
   ]);
-  const eligible = current && result && submission.id === result.submissionId && submission.status === 'done'
-    && result.status === 'ok' && result.score != null && result.verdict !== 'review'
-    && !result.partResults?.some(row => row.score == null || row.verdict === 'review')
-    && (!result.reviewState || result.reviewState === 'resolved') && !requiresReview(result) && !busy;
+  function unavailableReason(hasDraft: boolean) {
+    if (!current || !result || submission.id !== result.submissionId) return '请先选择当前答卷中的题目。';
+    if (busy || submission.status !== 'done') return '正在处理当前题，请稍候。';
+    if (hasDraft) return '本卷有未保存的改动，请先保存或撤销。';
+    if (result.score == null || result.partResults?.some(row => row.score == null)) return '当前题或小问尚未定分。';
+    if (result.status !== 'ok' || result.verdict === 'review' || result.partResults?.some(row => row.verdict === 'review')
+      || (result.reviewState && result.reviewState !== 'resolved') || requiresReview(result)) return '当前题待复核，请先完成复核。';
+  }
+  const reason = unavailableReason(open && dirty());
 
   useEffect(() => {
-    if (!eligible || preview !== snapshot) setPreview(undefined);
-  }, [eligible, preview, snapshot]);
+    if (reason || preview !== snapshot) setPreview(undefined);
+  }, [reason, preview, snapshot]);
 
   function openLesson() {
-    if (dirty()) return push('请先保存或撤销未提交的改动。', 'error');
-    if (!eligible) return push('请先完成当前题的复核与定分。', 'error');
+    const blocked = unavailableReason(dirty());
+    if (blocked) return push(blocked, 'error');
     setPreview(snapshot);
   }
 
@@ -118,14 +124,15 @@ export function SubmissionPdfMenu({
             </a>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem disabled={!result} onSelect={openLesson}>
+          <DropdownMenuItem disabled={Boolean(reason)} aria-describedby={reason ? reasonId : undefined} onSelect={openLesson}>
             <Printer className="h-3.5 w-3.5" />
             当前题 · 四页讲评与复练 (PDF)
           </DropdownMenuItem>
+          {reason && <p id={reasonId} className="px-2.5 pb-2 text-xs text-[var(--ink-secondary)]">{reason}</p>}
         </DropdownMenuContent>
       </DropdownMenu>
-      {eligible && preview === snapshot && (
-        <Suspense fallback={null}>
+      {result && !reason && preview === snapshot && (
+        <Suspense fallback={<span role="status">正在加载四页讲评…</span>}>
           <LessonDialog
             source={{ result, student: submission.label, batch, page, pageCount: submission.pageCount }}
             studentId={submission.studentId}

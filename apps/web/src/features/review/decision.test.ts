@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Submission } from '@hongbi/schema';
 import { studentProgress } from '../desk/DeskFocus';
-import { adjustedPatch, category, pauseState, type ReviewResult } from './decision';
+import { adjustedPatch, category, pauseState, points, type ReviewResult } from './decision';
 import { draftReducer, initialDraft, visibleActions } from './draft';
 
 const item = {
@@ -11,9 +11,32 @@ const item = {
 } as ReviewResult;
 
 describe('人工裁决', () => {
+  it('整套校验兜底规则，异常行不能使逐项回写错位', () => {
+    const valid = { id: 'a', step: '取值', points: 4, rule: '' };
+    const zero = { id: 'b', step: '验算', points: 0, rule: '' };
+    const task = { ...item, stepScores: [], partResults: [],
+      draftQuestion: { no: '1', maxScore: 4, answerLatex: '', keySteps: [], rubric: [valid, zero] } };
+    expect(points(task).map(point => point.max)).toEqual([4, 0]);
+    expect(adjustedPatch(task, ['0', '0'])).toMatchObject({
+      score: 0, stepScores: [{ stepId: 'a', score: 0 }, { stepId: 'b', score: 0 }],
+    });
+    for (const rubric of [
+      [], [zero], [{ ...valid, points: 3 }], [{ ...valid, points: NaN }], [{ ...valid, points: -1 }],
+      [valid, { ...zero, step: '  ' }], [valid, { ...zero, id: '' }], [valid, { ...zero, id: 'a' }],
+    ]) {
+      const invalid = { ...task, draftQuestion: { ...task.draftQuestion, rubric } };
+      expect(points(invalid)).toEqual([]);
+      expect(adjustedPatch(invalid, rubric.map(() => '0'))).toBeNull();
+    }
+    const recorded = { ...task, stepScores: [{ step: '验算', maxScore: 0, score: 0, note: '' }] };
+    expect(points(recorded)).toMatchObject([{ label: '验算', max: 0, score: 0 }]);
+  });
+
   it('收起时只接受 Y/N，候选只暴露真实可见的 1–3，非目标页禁用', () => {
     const draft = initialDraft(item, 2);
     expect(visibleActions(item, draft, true).map((a) => a.key)).toEqual(['y', 'n']);
+    expect(visibleActions(item, draft, true)[0].label).toBe('确认 3 分');
+    expect(visibleActions({ ...item, score: null }, draft, true).map(a => a.label)).toEqual(['查看可用判法']);
     const open = draftReducer(draft, { mode: 'alternatives' });
     expect(visibleActions(item, open, true).map((a) => a.key)).toEqual(['1', '2']);
     expect(visibleActions(item, open, false)).toEqual([]);

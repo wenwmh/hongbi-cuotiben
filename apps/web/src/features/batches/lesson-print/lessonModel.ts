@@ -25,22 +25,33 @@ export interface LessonFigure {
   image?: string;
 }
 
-function partLabel(no: string) {
-  const trimmed = no.trim();
+function trimmedText(value: unknown) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function partLabel(no: unknown, index: number) {
+  const trimmed = trimmedText(no);
+  if (!trimmed) return `未编号小问 ${index + 1}`;
   return /^\d+$/.test(trimmed) ? '(' + trimmed + ')' : trimmed;
 }
 
-function partKey(no: string) {
-  return normalizeQuestionNo(no).replace(/^\((\d+)\)$/, '$1');
+function partKey(no: unknown) {
+  return normalizeQuestionNo(trimmedText(no)).replace(/^\((\d+)\)$/, '$1');
 }
 
 // Only historical records without IDs may use a unique number in both lists.
 function findPart(part: QuestionPart, parts: QuestionPart[], rows: PartResult[]) {
-  const exact = rows.filter(row => row.partId === part.id);
-  if (exact.length) return exact.length === 1 ? exact[0] : undefined;
-  const sameNo = (row: { partNo: string }) => partKey(row.partNo) === partKey(part.partNo);
+  const id = trimmedText(part.id);
+  if (id) {
+    if (parts.filter(p => trimmedText(p.id) === id).length !== 1) return;
+    const exact = rows.filter(row => trimmedText(row.partId) === id);
+    return exact.length === 1 ? exact[0] : undefined;
+  }
+  const key = partKey(part.partNo);
+  if (!key) return;
+  const sameNo = (row: { partNo: string }) => partKey(row.partNo) === key;
   const matches = rows.filter(sameNo);
-  if (parts.filter(sameNo).length === 1 && matches.length === 1 && !matches[0].partId) return matches[0];
+  if (parts.filter(sameNo).length === 1 && matches.length === 1 && !trimmedText(matches[0].partId)) return matches[0];
 }
 
 function grade(mark: Mark): { tone: 'pending' | 'full' | 'partial' | 'lost'; text: string } {
@@ -52,9 +63,9 @@ function grade(mark: Mark): { tone: 'pending' | 'full' | 'partial' | 'lost'; tex
   return { tone: 'lost', text: '失分' };
 }
 
-function questionBlock(q: Paper, part?: QuestionPart) {
+function questionBlock(q: Paper, part?: QuestionPart, index = 0) {
   const source = part ?? q;
-  const label = part ? partLabel(part.partNo) : '';
+  const label = part ? partLabel(part.partNo, index) : '';
   const key = source.figureImageKey;
   let image: string | undefined;
   if (key) {
@@ -64,7 +75,8 @@ function questionBlock(q: Paper, part?: QuestionPart) {
   }
   const figures: LessonFigure[] = [];
   if (image || source.figureSvg || (source.figureKind && source.figureKind !== 'none')) {
-    figures.push({ label: label ? '第 ' + label + ' 问' : q.figureCaption || '原题图', svg: source.figureSvg, image });
+    const caption = part && trimmedText(part.partNo) ? '第 ' + label + ' 问' : label || q.figureCaption || '原题图';
+    figures.push({ label: caption, svg: source.figureSvg, image });
   }
   const { options } = normalizeDisplayChoiceOptions({ ...source, hasFigure: figures.length > 0 });
   for (const option of options) {
@@ -104,23 +116,25 @@ export function buildLessonPrintModel({ result, batch, student, page, pageCount,
   const rows = result.partResults ?? [];
   const main = assessment('整题', result, q?.answerLatex || draft?.answerLatex);
   const matched = new Set<PartResult>();
-  const cards = parts.flatMap(part => {
+  const cards = parts.flatMap((part, index) => {
     const row = findPart(part, parts, rows);
     if (!row) return [];
     matched.add(row);
-    return [assessment(partLabel(part.partNo), row, part.answerLatex, part.stemLatex)];
+    return [assessment(partLabel(part.partNo, index), row, part.answerLatex, part.stemLatex)];
   });
-  for (const row of rows) {
-    if (!matched.has(row)) cards.push(assessment(partLabel(row.partNo), row));
+  for (const [index, row] of rows.entries()) {
+    if (matched.has(row)) continue;
+    const label = partLabel(row.partNo, index);
+    cards.push(assessment(parts.length ? label + '（未匹配）' : label, row));
   }
   if (!cards.length) cards.push(main);
-  const question = q ? [questionBlock(q), ...parts.map(p => questionBlock(q, p))] : [
+  const question = q ? [questionBlock(q), ...parts.map((part, index) => questionBlock(q, part, index))] : [
     { label: '', stem: draft?.stemLatex?.trim(), options: '', figures: [] },
   ];
   const figures = question.flatMap(block => block.figures);
   const analysis = q?.analysisLatex?.trim() || draft?.analysisLatex?.trim() || draft?.keySteps?.join('\n');
-  const solutions = parts.map(part => ({
-    label: partLabel(part.partNo),
+  const solutions = parts.map((part, index) => ({
+    label: partLabel(part.partNo, index),
     title: part.stemLatex,
     isProof: proofPrompt.test(part.stemLatex),
     analysis: part.analysisLatex?.trim(),
@@ -151,7 +165,7 @@ export function buildLessonPrintModel({ result, batch, student, page, pageCount,
   return {
     batch, student, heading, topics, main,
     evidence: { slice, pageUrl, selectedPage, pages: position.pages, boxes, focus, diagnosis },
-    review: { cards, practice: practice?.stemLatex?.trim() ? practice : undefined, unmatched: parts.length - matched.size },
+    review: { cards, practice: practice?.stemLatex?.trim() ? practice : undefined, unmatched: Math.max(parts.length, rows.length) - matched.size },
     lesson: { solutions, figures },
     redo: { question, figures, hasStem: question.some(block => block.stem) },
   };

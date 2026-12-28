@@ -104,6 +104,7 @@ export function AppShell() {
             >
               {nav.items.map((item) => {
                 const active = item.active;
+                const reviewCount = `待复核答卷 ${item.remaining} 份`;
                 return (
                   <Link
                     key={item.to}
@@ -117,7 +118,9 @@ export function AppShell() {
                     )}
                   >
                     <span className="whitespace-nowrap">{item.label}</span>
-                    {item.remaining != null && <b className="desk-count">{item.remaining}</b>}
+                    {item.remaining != null && (
+                      <b className="desk-count" role="img" aria-label={reviewCount} title={reviewCount}>{item.remaining}</b>
+                    )}
                     {active && (
                       <motion.span
                         layoutId={reducedMotion ? undefined : 'teacher-primary-nav-indicator'}

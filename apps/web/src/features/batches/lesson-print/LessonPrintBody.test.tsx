@@ -19,6 +19,7 @@ const paper = paperQuestion.parse({
       analysisLatex: '底乘高再除以二。', figureSvg: svg },
   ],
 });
+const [first, second] = paper.parts!;
 const row: PartResult = {
   partNo: '2', partId: 'b', verdict: 'partial', score: 1, maxScore: 3,
   comment: '缺少依据。', studentAnswerLatex: '12', studentSteps: [], errorTag: 'concept',
@@ -27,7 +28,7 @@ const row: PartResult = {
 const result = questionResult.parse({
   id: 'r1', submissionId: 's1', questionNo: '25', orderIndex: 1, page: 1,
   score: 3, maxScore: 5, status: 'ok', verdict: 'partial', updatedAt: time,
-  partResults: [row, { ...row, partNo: '(1)', partId: undefined, score: 2, maxScore: 2, verdict: 'correct' }],
+  partResults: [row, { ...row, partNo: '(1)', partId: 'a', score: 2, maxScore: 2, verdict: 'correct' }],
 });
 const source: LessonSource = {
   batch: '出门考', student: '示例', result: { ...result, paperQuestion: paper }, pageCount: 1, page: 1,
@@ -44,7 +45,7 @@ function print(input: LessonSource, moveAnswer = false) {
 }
 
 describe('单题四页讲评', () => {
-  it('uses saved totals, aligns historical part numbers and keeps both clean figures on the redo sheet', () => {
+  it('uses saved totals, aligns part IDs and keeps both clean figures on the redo sheet', () => {
     const { model, pages } = print(source);
     expect(model.main.score).toBe(3);
     expect(model.review.cards.map(c => c.answer)).toEqual(['$a=3$', '$S=6$']);
@@ -164,10 +165,38 @@ describe('单题四页讲评', () => {
     expect(pages[1]).toHaveTextContent(label);
   });
 
-  it('does not associate conflicting part IDs or ambiguous numbers with an answer', () => {
-    const parts = [{ ...row, partId: 'other' }, { ...row, partId: undefined }];
-    const model = buildLessonPrintModel({ ...source, result: { ...source.result, partResults: parts } });
-    expect(model.review.cards.every(card => !card.answer)).toBe(true);
+  it('缺号小问按展示顺序标注，仅有效 ID 可将缺号作答与原题关联', () => {
+    const parts = [{ ...first, id: '', partNo: '  ' }, { ...second, partNo: undefined }] as typeof paper.parts;
+    const partResults = [{ ...row, partId: undefined, partNo: undefined }, { ...row, partNo: '  ' }] as PartResult[];
+    const { model, pages } = print({ ...source, result: { ...result, paperQuestion: { ...paper, parts }, partResults } });
+    expect(model.review.unmatched).toBe(1);
+    expect(model.review.cards.map(card => card.answer)).toEqual(['$S=6$', undefined]);
+    expect(model.review.cards[0].label).toBe('未编号小问 2');
+    expect(pages[1]).toHaveTextContent('未编号小问 1（未匹配）');
+    for (const page of pages.slice(2)) {
+      expect(page).toHaveTextContent('未编号小问 1');
+      expect(page).toHaveTextContent('未编号小问 2');
+    }
+  });
+
+  it('仅当两侧均无 ID 且规范化编号在各自列表中唯一时才回退匹配', () => {
+    const part = { ...second, id: '', partNo: '②' };
+    const legacy = { ...row, partId: undefined, partNo: ' （２） ' };
+    function answers(parts: typeof paper.parts, partResults: PartResult[]) {
+      const model = buildLessonPrintModel({ ...source, result: { ...result, paperQuestion: { ...paper, parts }, partResults } });
+      return model.review.cards.map(card => card.answer);
+    }
+    expect(answers([part], [legacy])).toEqual(['$S=6$']);
+    const withoutId = { ...part, id: undefined } as unknown as typeof part;
+    expect(answers([withoutId], [{ ...legacy, partNo: '1' }])).toEqual([undefined]);
+    expect(answers([{ ...withoutId, partNo: ' ' }], [{ ...legacy, partNo: ' ' }])).toEqual([undefined]);
+    expect(answers([part], [{ ...legacy, partNo: '1' }])).toEqual([undefined]);
+    expect(answers([second], [legacy])).toEqual([undefined]);
+    expect(answers([part], [row])).toEqual([undefined]);
+    expect(answers([second], [{ ...row, partId: 'other' }])).toEqual([undefined]);
+    expect(answers([part, { ...part, partNo: '2' }], [legacy])).toEqual([undefined]);
+    expect(answers([part], [legacy, { ...legacy, partNo: '2' }])).toEqual([undefined, undefined]);
+    expect(answers([part], [{ ...legacy, partNo: ' ' }])).toEqual([undefined]);
   });
 
   it('selects one page and uses only confirmed boxes on that page', () => {

@@ -66,9 +66,13 @@ function expectTarget(id: string, page: number) {
     `/api/submissions/${id[0]}/pages/${page}?resolution=full`);
 }
 
-async function selectLesson() {
+async function lessonItem() {
   fireEvent.keyDown(await screen.findByLabelText('导出批注 PDF'), { key: 'Enter' });
-  fireEvent.click(await screen.findByRole('menuitem', { name: /四页讲评与复练/ }));
+  return screen.findByRole('menuitem', { name: /四页讲评与复练/ });
+}
+
+async function selectLesson() {
+  fireEvent.click(await lessonItem());
 }
 
 describe('SubmissionGradePage 慢网连续审卷', () => {
@@ -98,6 +102,51 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     await waitFor(() => expect(screen.queryByText(/暂无迁移题/)).toBeNull());
   });
 
+  it('迁移题读取失败可重试，成功前不会误报空列表', async () => {
+    const a = makeSubmission('a', 1, 1);
+    Object.assign(a.results[0], { status: 'ok', verdict: 'partial', mistakeId: 'mistake' });
+    api.listMistakes.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+      { id: 'mistake', similarItems: [{ stemLatex: '求三角形面积' }] },
+    ]);
+    open([a], '', 'class');
+    await selectLesson();
+    expect(await screen.findByText(/迁移题读取失败/)).toBeVisible();
+    expect(screen.queryByText(/暂无迁移题/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('option', { name: '求三角形面积' })).toBeInTheDocument();
+    expect(screen.queryByText(/迁移题读取失败/)).toBeNull();
+    expect(api.listMistakes).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [{ score: null }, /尚未定分/],
+    [{ status: 'ok', verdict: 'partial', partResults: [{ score: null, verdict: 'review' }] }, /尚未定分/],
+    [{ score: 0 }, /待复核/],
+    [{ status: 'ok', verdict: 'partial', partResults: [{ score: 0, verdict: 'review' }] }, /待复核/],
+  ] as const)('四页入口禁用时直接读出原因 %j', async (changes, reason) => {
+    const a = makeSubmission('a', 1, 1);
+    Object.assign(a.results[0], changes);
+    open([a], '');
+    const item = await lessonItem();
+    expect(item).toHaveAttribute('aria-disabled', 'true');
+    expect(item).toHaveAccessibleDescription(reason);
+  });
+
+  it('每次打开四页菜单都重新检查整卷草稿，已定零分可打印', async () => {
+    const a = makeSubmission('a', 1, 1);
+    Object.assign(a.results[0], { status: 'ok', verdict: 'wrong', score: 0 });
+    open([a], '');
+    const input = await screen.findByLabelText('第 1 题得分');
+    fireEvent.change(input, { target: { value: '3' } });
+    const blocked = await lessonItem();
+    expect(blocked).toHaveAttribute('aria-disabled', 'true');
+    expect(blocked).toHaveAccessibleDescription(/未保存的改动/);
+    fireEvent.keyDown(blocked, { key: 'Escape' });
+    fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await lessonItem()).not.toHaveAttribute('aria-disabled', 'true');
+  });
+
   it('同数量替图重新排版，沿用原题图清空选文件，原题更新关闭预览', async () => {
     const a = makeSubmission('a', 1, 1);
     const paperQuestion = { id: 'q', stemLatex: '解方程', updatedAt: '2026-01-01T00:00:00Z' };
@@ -105,18 +154,23 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     const client = open([a], '');
     await selectLesson();
     const input = await screen.findByLabelText<HTMLInputElement>(/第 3 页讲解图/);
+    expect(input).toHaveClass('sr-only');
+    expect(input).toHaveAccessibleDescription(/SVG，最多 2 张，每张 ≤ 500 KB/);
+    expect(screen.getByRole('button', { name: '打印 / 另存为 PDF' })).toHaveClass('bg-[var(--action-primary)]');
     const user = userEvent.setup();
     for (const label of ['第一版', '第二版']) {
       const previous = document.querySelector('.lp-book');
-      const file = new File([], 'diagram.svg', { type: 'image/svg+xml' });
+      const file = new File([], label + '.svg', { type: 'image/svg+xml' });
       file.text = async () => '<svg><text>' + label + '</text></svg>';
       await user.upload(input, file);
+      expect(screen.getByText(file.name)).toBeVisible();
       await waitFor(() => expect(document.querySelector('.lp-explain')).toHaveTextContent(label));
       expect(document.querySelector('.lp-book')).not.toBe(previous);
     }
     expect(input.files).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: '沿用原题图' }));
     expect(input.files).toHaveLength(0);
+    expect(screen.queryByText('第二版.svg')).toBeNull();
     expect(document.querySelector('.lp-explain')).not.toHaveTextContent('第二版');
     paperQuestion.updatedAt = '2026-01-02T00:00:00Z';
     await act(async () => { await client.invalidateQueries({ queryKey: ['submission', 'a'] }); });
@@ -146,8 +200,9 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
         fireEvent.click(screen.getByLabelText('确认删除区域 1'));
         expect(remove).toHaveBeenCalled();
       }
-      await selectLesson();
-      expect(await screen.findByText('请先完成当前题的复核与定分。')).toBeInTheDocument();
+      const item = await lessonItem();
+      expect(item).toHaveAttribute('aria-disabled', 'true');
+      expect(item).toHaveAccessibleDescription(/正在处理当前题/);
       expect(screen.queryByRole('dialog')).toBeNull();
     } finally {
       remove.mockRestore();

@@ -46,7 +46,7 @@ export function visibleActions(item: ReviewResult, draft: Draft, enabled: boolea
     case 'simple': {
       const decision = primary(item);
       const result: ReviewAction[] = [];
-      if (decision) result.push({ key: 'y', label: '是', decision });
+      if (decision) result.push({ key: 'y', label: `确认 ${item.score} 分`, decision });
       if (options.length) result.push({ key: 'n', label: decision ? '不是，查看其他判法' : '查看可用判法', mode: 'alternatives' });
       return result;
     }
