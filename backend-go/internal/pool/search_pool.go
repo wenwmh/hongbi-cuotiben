@@ -12,6 +12,9 @@ func (s *Service) searchQuestionPage(
 	ctx context.Context, actorID string, filter questionListFilter, rawQ, mode string, limit, offset int,
 ) (ListPoolQuestionsResponse, error) {
 
+	if filter.PoolStatus != "incomplete" && s.useProjection(ctx, filter.OwnerID, mode) {
+		return s.projectedPool(ctx, actorID, filter, rawQ, mode, limit, offset)
+	}
 	normQ := NormalizeLatexForSearch(rawQ, nil)
 	if normQ == "" {
 		return ListPoolQuestionsResponse{Items: []PoolQuestionView{}, Total: 0}, nil
@@ -149,26 +152,11 @@ func (s *Service) rerankPoolQuestions(
 	hybrid := buildHybridScored(kw, near, space, rawQ, normQ, limit)
 	poolList := make([]PoolQuestionView, 0, limit)
 	hybridByID := make(map[string]rankedItem[PoolQuestionView], len(hybrid))
-	seen := make(map[string]struct{}, limit)
+
 	for _, r := range hybrid {
 		poolList = append(poolList, r.Item)
 		hybridByID[r.Doc.ID] = r
-		seen[r.Doc.ID] = struct{}{}
-	}
-	if len(poolList) < 10 {
-		extra, _, err := s.queryQuestionsPage(lexical, filter, limit, 0)
-		if err == nil {
-			for _, ex := range extra {
-				if _, ok := seen[ex.ID]; ok {
-					continue
-				}
-				poolList = append(poolList, ex)
-				seen[ex.ID] = struct{}{}
-				if len(poolList) >= limit {
-					break
-				}
-			}
-		}
+
 	}
 	if len(poolList) == 0 {
 		return nil, nil

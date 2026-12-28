@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { mistakeMatchMeta, occurrence } from './search.js';
 import { displayName, loginName } from './onboarding.js';
 import { normalizeQuestionNo } from './questionNo.js';
 import { documentPage, spatialRegion } from './spatial.js';
@@ -15,6 +16,7 @@ import {
 } from './assessment.js';
 
 export { z, normalizeQuestionNo, id, page, questionNo, studentMistakeSource };
+export * from './search.js';
 export * from './review.js';
 export * from './onboarding.js';
 export {
@@ -1233,24 +1235,14 @@ export const mistakeSource = z.object({
   className: z.string().optional(),
   studentId: id.nullable().optional(),
 });
-export const mistakeMatchMeta = z.object({
-  score: z.number().min(0).max(100),
-  tier: z.enum(['exact', 'high', 'medium', 'low']),
-  label: z.string().max(40),
-  channels: z.array(z.enum(['keyword', 'lexical_hash', 'semantic', 'ai_rerank', 'image'])).default([]),
-  matchedTerms: z.array(z.string().max(60)).max(8).default([]),
-  reason: z.string().max(300).optional(),
-});
-export type MistakeMatchMeta = z.output<typeof mistakeMatchMeta>;
-export const poolQuestionView = poolQuestion.extend({
+const questionSearchFields = {
+  occurrences: z.array(occurrence).optional(),
   hasEmbedding: z.boolean().optional(),
   matchMeta: mistakeMatchMeta.nullable().optional(),
-});
+};
+export const poolQuestionView = poolQuestion.extend(questionSearchFields);
 export type PoolQuestionView = z.output<typeof poolQuestionView>;
-export const paperQuestionView = paperQuestion.extend({
-  hasEmbedding: z.boolean().optional(),
-  matchMeta: mistakeMatchMeta.nullable().optional(),
-});
+export const paperQuestionView = paperQuestion.extend(questionSearchFields);
 export type PaperQuestionView = z.output<typeof paperQuestionView>;
 export const mistakeView = mistake.extend({
   hasEmbedding: z.boolean().optional(),

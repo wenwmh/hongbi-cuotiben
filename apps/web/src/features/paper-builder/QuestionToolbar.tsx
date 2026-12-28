@@ -1,3 +1,4 @@
+import { DraftSwap } from './DraftSwap';
 import type { PaperQuestion } from '@hongbi/schema';
 import { Save, Trash2, GitFork, Scissors, Merge, ChevronDown } from 'lucide-react';
 import { formatScore, getQuestionKindLabel, QUESTION_KIND_LABEL } from '@/lib/format';
@@ -39,6 +40,7 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <DraftSwap key={question.id} editor={editor} />
           <Button
             size="sm"
             variant="ghost"

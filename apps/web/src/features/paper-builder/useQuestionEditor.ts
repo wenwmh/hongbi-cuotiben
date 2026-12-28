@@ -12,10 +12,10 @@ export function useQuestionEditor(props: Parameters<typeof useQuestionForm>[0]) 
   const figures = useQuestionFigures(form);
   const structure = useQuestionStructure(form);
   const preview = useQuestionPreview(form);
-  useDraftProtection(form, saving, preview);
+  const isDirty = useDraftProtection(form, saving, preview);
   const fields = useQuestionFields(form, saving);
 
-  return { ...form, ...saving, ...figures, ...structure, ...preview, ...fields };
+  return { isDirty, ...form, ...saving, ...figures, ...structure, ...preview, ...fields };
 }
 
 export type QuestionEditor = ReturnType<typeof useQuestionEditor>;

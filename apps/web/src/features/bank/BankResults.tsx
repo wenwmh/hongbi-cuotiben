@@ -130,8 +130,11 @@ export function BankResults({ bank }: { bank: BankState }) {
               </div>
               {q.matchMeta && (
                 <small>
-                  {q.matchMeta.label} {q.matchMeta.score}%
+                  {q.matchMeta.reason || q.matchMeta.label}
                 </small>
+              )}
+              {!!q.occurrences?.length && (
+                <p className="hb-note">{q.occurrences.map(o => o.title + ' · 第 ' + o.no + ' 题').join(' / ')}</p>
               )}
               <Question q={q} answers={solution === q.id} />
               <div className="hb-between">

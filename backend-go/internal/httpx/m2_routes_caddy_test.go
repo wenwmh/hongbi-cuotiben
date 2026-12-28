@@ -76,12 +76,15 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 
 	// Exact integrated Go chi route count:
 	// 60 (M0+M1 incl. /livez, /ready, /readyz, /auth/activate-student) + 5 (M2-A) + 15 (M2-B) + 31 (M2-C) = 111
-	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 46 (M3-C: 37 logical + 9 HEAD) + 2 (report, similar) = 205.
-	if len(routes) != 205 {
-		t.Fatalf("expected 205 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
+	// + 10 (M3-A) + 36 (M3-B: 34 logical + 2 HEAD) + 46 (M3-C: 37 logical + 9 HEAD) + 2 (report, similar) + 3 (search, generation, replace) = 208.
+	if len(routes) != 208 {
+		t.Fatalf("expected 208 total Go route registrations across M0+M1+M2+M3, got %d: %+v", len(routes), routes)
 	}
 
 	requiredM3Routes := []string{
+		"POST /api/v2/search",
+		"POST /api/admin/search-index/generations",
+		"POST /api/papers/{id}/questions/{qid}/replace",
 		// M3-A (10)
 		"POST /api/tools/sort-pages",
 		"POST /api/batches/{id}/summary",
@@ -255,7 +258,7 @@ func TestM3FullRouteInventoryAndCaddyParity(t *testing.T) {
 		t.Fatal("Caddyfile.prod missing max_size 76MB request_body limit")
 	}
 
-	// Verify 1:1 parity across all 186 registered routes: every route hits /api/* Go upstream,
+	// Verify 1:1 parity across all 208 registered routes: every route hits /api/* Go upstream,
 	// and @go_sse matches strictly the 2 real-time SSE routes (/api/papers/{id}/events & /api/batches/{id}/events).
 	reParam := regexp.MustCompile(`\{[^/}]+\}`)
 	var sseMatched []string

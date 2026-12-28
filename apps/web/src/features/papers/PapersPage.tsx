@@ -45,7 +45,7 @@ import {
   getPaperStatusMeta,
   getQuestionKindLabel,
 } from '@/lib/format';
-import { matchTierBadgeClass } from '@/lib/mistakesApi';
+import { SearchEvidence } from './SearchEvidence';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
@@ -145,9 +145,11 @@ export function PapersPage() {
   const [sourceFilter, setSourceFilter] = useState<'all' | 'library' | 'draft'>('all');
 
   // 单一混合搜索状态（默认走 hybrid 混合检索，支持拍照搜题与重新搜索严格重置焦点）
-  const searchInput = parseSearchParam(searchParams.get('q'));
+  const [photoQuery, setPhotoQuery] = useState<string | null>(null);
+  const searchInput = photoQuery ?? parseSearchParam(searchParams.get('q'));
   const setSearchInput = (val: string) => {
-    patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
+    if (photoQuery !== null) setPhotoQuery(val.trim() ? val : null);
+    else patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
   };
   const [searchRows, setSearchResults] = useState<PaperQuestionView[] | null>(null);
   const [deletedPaperIds, setDeletedPaperIds] = useState(new Set<string>());
@@ -538,7 +540,7 @@ export function PapersPage() {
   const photoSearchMutation = useMutation({
     mutationFn: async ({ file, seq }: { file: File; seq: number }) => {
       const prepared = await prepareSingleQuestionPhoto(file);
-      const recognized = await api.recognizeQuestion({ image: prepared, checkDuplicates: true });
+      const recognized = await api.recognizeQuestion({ image: prepared, checkDuplicates: false });
       const queryText = [
         recognized.question.title,
         recognized.question.stemLatex,
@@ -555,7 +557,7 @@ export function PapersPage() {
       return {
         seq,
         summary: recognized.question.title || '拍照识别题目',
-        queryText: recognized.question.title || queryText.slice(0, 80),
+        queryText,
         items,
       };
     },
@@ -567,7 +569,8 @@ export function PapersPage() {
       if (res.seq !== searchRequestSeqRef.current) return;
       setSearchError(null);
       setPhotoSearchSummary(res.summary);
-      patchSearchParams(setSearchParams, { tab: 'search', q: res.queryText || null });
+      setPhotoQuery(res.queryText);
+      patchSearchParams(setSearchParams, { tab: 'search', q: null });
       setSearchResults(res.items);
       setSelectedQuestionId(res.items[0]?.id ?? null);
       push(
@@ -665,12 +668,13 @@ export function PapersPage() {
       searchInputRef.current?.focus();
       return;
     }
-    patchSearchParams(setSearchParams, { tab: 'search', q: trimmed });
+    patchSearchParams(setSearchParams, { tab: 'search', q: photoQuery === null ? trimmed : null });
     triggerTextSearch(trimmed);
   };
 
   const handleClearSearch = () => {
     searchRequestSeqRef.current += 1;
+    setPhotoQuery(null);
     autoTriggeredInitialSearchRef.current = true;
     setPhotoSearchSummary(null);
     setSearchError(null);
@@ -1135,16 +1139,8 @@ export function PapersPage() {
                           {paperTitleMap.get(q.paperId) && (
                             <Badge tone="info">{paperTitleMap.get(q.paperId)}</Badge>
                           )}
-                          {q.matchMeta && (
-                            <span
-                              className={cn(
-                                'inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono-data text-[11px] font-medium leading-4',
-                                matchTierBadgeClass(q.matchMeta.tier),
-                              )}
-                            >
-                              {q.matchMeta.label} {q.matchMeta.score}%
-                            </span>
-                          )}
+                          <SearchEvidence question={q} deleted={deletedPaperIds}
+                            open={o => navigate(paperEditorPath(o.paperId, classId, o.itemId))} />
                         </div>
                         <Button
                           size="sm"

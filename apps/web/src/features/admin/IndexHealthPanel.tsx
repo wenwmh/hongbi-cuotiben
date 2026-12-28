@@ -1,3 +1,4 @@
+import { GenerationPanel } from './GenerationPanel';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
@@ -14,7 +15,8 @@ export function IndexHealthPanel() {
   const health = useQuery({
     queryKey: ['admin', 'engines', 'search-index'],
     queryFn: () => adminApi.searchIndex(),
-    refetchInterval: (query) => query.state.data?.failed || query.state.data?.pending ? 15_000 : false,
+    refetchInterval: (query) => query.state.data?.failed || query.state.data?.pending ||
+      query.state.data?.generations?.some(g => g.generationId && g.ready < g.total) ? 15_000 : false,
   });
   const retry = useMutation({
     mutationFn: () => adminApi.retryIndex(),
@@ -50,6 +52,7 @@ export function IndexHealthPanel() {
       {report?.failures.map((group) => (
         <p key={group.reason}>{group.reason} · {group.count} 项 · {group.retryable ? '可直接重试' : '请先检查配置'}</p>
       ))}
+      <GenerationPanel rows={report?.generations ?? []} refresh={health.refetch} />
       <div role="status">
         {health.isPending && '正在检查检索状态…'}
         {health.isError && '暂时无法获取检索状态，请刷新。'}

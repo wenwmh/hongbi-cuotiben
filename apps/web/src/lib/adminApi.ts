@@ -1,4 +1,5 @@
 import type {
+  GenerationCoverage,
   AdminClassSummary,
   AdminEngineSummary,
   AdminOverview,
@@ -21,6 +22,7 @@ export type {
 export type ModelCatalogSyncSummary = Omit<ModelCatalogSnapshot, 'entries'>;
 
 export interface SearchIndexHealth {
+  generations?: GenerationCoverage[];
   basicAvailable: boolean;
   semanticTotal: number;
   semanticReady: number;

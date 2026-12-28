@@ -49,7 +49,8 @@ const studentLinks = `
    jsonb_build_array(m.question_result_id)) AS h(rid)
  WHERE m.owner_id=$1 AND m.id=ANY($2::text[])`
 
-const studentVisibility = `
+// StudentVisibilitySQL requires aliases b (batch), s (submission) and a (optional assignment).
+const StudentVisibilitySQL = `
  AND b.published AND (b.class_id IS NULL OR EXISTS (
   SELECT 1 FROM memberships mem WHERE mem.class_id=b.class_id AND mem.student_id=s.student_id))
  AND (a.id IS NULL OR (a.class_id=b.class_id AND a.owner_id=b.owner_id AND EXISTS (
@@ -94,7 +95,7 @@ const attemptsSQL = `
  AND ($6::text='' OR coalesce(r.assessed_topics,q.knowledge_points,'[]') ? $6)`
 
 func (f Filter) Student(ctx context.Context, pool *pgxpool.Pool, student string, ids []string) (map[string][]Attempt, error) {
-	return f.load(ctx, pool, student, ids, studentLinks, studentVisibility)
+	return f.load(ctx, pool, student, ids, studentLinks, StudentVisibilitySQL)
 }
 
 // Class accepts result IDs from the authenticated teacher's roster query.

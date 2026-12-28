@@ -40,6 +40,7 @@ type PageParams = ListPoolQuestionsParams & { classId?: string };
 export function listQuestions(params: PageParams, signal: AbortSignal) {
   if (!params.classId) return api.listPoolQuestions(params);
   const query = new URLSearchParams();
+  if (params.q) query.set('structured', '1');
   for (const [key, value] of Object.entries(params)) {
     if (value != null) query.set(key, String(value));
   }

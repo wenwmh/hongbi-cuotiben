@@ -108,3 +108,8 @@ func (b *poolBridge) Wrap(fn func(http.ResponseWriter, *http.Request) error) htt
 		return err
 	})
 }
+
+func (b *poolBridge) RequireSearchActor(r *http.Request) (pool.Actor, error) {
+	a, err := b.s.RequireRole(r, "admin", "teacher", "student")
+	return pool.Actor{ID: a.ID, Username: a.Username, Role: a.Role}, err
+}

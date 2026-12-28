@@ -21,6 +21,7 @@ import (
 
 // HTTPBridge adapts httpx auth, rate-limit, strict JSON decoding, and error writing.
 type HTTPBridge interface {
+	RequireSearchActor(r *http.Request) (Actor, error)
 	RequireTeacher(r *http.Request) (Actor, error)
 	TakeAILimit(userID string) error
 	TakeUploadLimit(userID string) error
@@ -101,6 +102,7 @@ func NewService(deps Deps) (*Service, error) {
 
 // MountRoutes attaches all M2-B routes onto /api without overlapping M1-B, M2-A, or M2-C.
 func (s *Service) MountRoutes(r chi.Router) {
+	r.Post("/admin/search-index/generations", s.bridge.Wrap(s.handleGeneration))
 	r.Get("/admin/search-index", s.bridge.Wrap(s.handleIndexHealth))
 	r.Post("/admin/search-index/retry", s.bridge.Wrap(s.handleRetryIndex))
 	// Question Pool CRUD, progressive listing, verify, delete-preview, detach delete, search
@@ -121,6 +123,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 	r.Delete("/topics/{id}", s.bridge.Wrap(s.handleDeleteTopic))
 
 	// Top-level hybrid / similar search
+	r.Post("/v2/search", s.bridge.Wrap(s.handleSearchV2))
 	r.Post("/search", s.bridge.Wrap(s.handleUnifiedSearch))
 }
 
