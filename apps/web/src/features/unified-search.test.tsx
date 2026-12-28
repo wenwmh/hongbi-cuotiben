@@ -65,6 +65,31 @@ it('组卷换题排除已选、待审和不同主考点的题，保留题号与�
   expect(within(screen.getByRole('article')).getByText('原题文本')).toBeInTheDocument();
 });
 
+it('换题跳过前八条过期待审项和并发删除的候选，原题和候选共用取消信号', async () => {
+  const { wrapper } = harness();
+  const ids = [...Array.from({ length: 8 }, (_, i) => 'stale' + i), 'deleted', 'ninth'];
+  const details = vi.spyOn(api, 'getPoolQuestion').mockImplementation(async id => {
+    if (id === 'deleted') throw new Error('题目已删除');
+    const row = question(id);
+    if (id.startsWith('stale')) row.pendingVector = true;
+    return row;
+  });
+  vi.spyOn(searchApi, 'search').mockImplementation(async ({ limit }) => ({
+    queryId: 'trace', scope: 'pool', total: ids.length, hasMore: false, degraded: false, reason: '',
+    items: ids.slice(0, limit).map(id => ({
+      id, stemLatex: id, occurrences: [], channels: ['fts'], evidence: [],
+    })),
+  }));
+  render(<PaperBuilder initial={[question('a')]} back={vi.fn()} />, { wrapper });
+  fireEvent.click(screen.getByRole('button', { name: /换一题/ }));
+  expect(await screen.findByText('候选题面ninth')).toBeInTheDocument();
+  expect(screen.getAllByRole('button', { name: '确认替换' })).toHaveLength(1);
+  const signal = details.mock.calls.find(([id]) => id === 'deleted')?.[1];
+  expect(signal).toBeInstanceOf(AbortSignal);
+  expect(details).toHaveBeenCalledWith('a', signal);
+  expect(details).toHaveBeenCalledWith('ninth', signal);
+});
+
 it('校题时保护未保存的编辑，换题限定当前卷，撤销使用该次换题令牌', async () => {
   const search = mockSuggestions();
   const replace = vi.spyOn(searchApi, 'replace').mockResolvedValue({
@@ -109,6 +134,20 @@ it('回填未全量时禁止切读，已就绪后只切换选中的代并刷新'
   expect(change.mock.calls[0][0]).toMatchObject({
     action: 'activate', ownerId: 'owner', corpus: 'questions', generationId: 'new',
   });
+});
+
+it('从当前读取代发起回填时省略旧代编号', async () => {
+  const { wrapper } = harness();
+  const change = vi.spyOn(searchApi, 'generation').mockResolvedValue([]);
+  const row: GenerationCoverage = {
+    ownerId: 'owner', corpus: 'questions', role: 'active', generationId: 'old',
+    space: 'lexical_hash:v3:1536', total: 2, ready: 2, failed: 0, missing: 0, reason: '',
+  };
+  render(<GenerationPanel rows={[row]} refresh={vi.fn()} />, { wrapper });
+  fireEvent.click(screen.getByText(/按账号查看/));
+  fireEvent.click(screen.getByRole('button', { name: '本地字面增强回填' }));
+  await waitFor(() => expect(change).toHaveBeenCalledOnce());
+  expect(change.mock.calls[0][0]).toMatchObject({ action: 'build', profile: 'hash', generationId: undefined });
 });
 
 it('检索命中显示证据与其他卷入口，过滤已删除试卷和当前题位', () => {

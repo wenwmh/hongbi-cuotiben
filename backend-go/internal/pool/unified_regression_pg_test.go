@@ -171,9 +171,21 @@ func TestUnifiedModelChangeAndConcurrentEdit(t *testing.T) {
 			}
 		}
 	}
+	exec(`INSERT INTO providers(id,owner_id,name,api,base_url,model,embedding_model,encrypted_key,created_at)
+ VALUES('broken',$1,'test','openai-completions','https://example.invalid','chat','encoder','invalid',now())`, owner.ID)
+	const broken = `UPDATE users SET prefs='{"embeddingMode":"provider","embeddingProviderId":"broken"}' WHERE id=$1`
+	exec(broken, owner.ID)
+	exec("UPDATE users SET disabled=true WHERE id=$1", owner.ID)
+	change("build", "hash", "", 409)
+	exec(`UPDATE users SET disabled=false,prefs='{"embeddingMode":"off"}' WHERE id=$1`, owner.ID)
+	change("build", "hash", "", 409)
+	exec(broken, owner.ID)
+	change("build", "configured", "", 409)
 	active := change("build", "hash", "", 200)[0]
 	drain()
 	change("activate", "", active.ID, 200)
+	search("hash")
+	exec(`UPDATE users SET prefs='{"embeddingMode":"local"}' WHERE id=$1`, owner.ID)
 	building := change("build", "configured", "", 200)[1]
 	if building.Space != space || active.Space != agent.LocalEmbeddingSpace {
 		t.Fatal(active, building)
@@ -208,6 +220,7 @@ func TestUnifiedModelChangeAndConcurrentEdit(t *testing.T) {
 	search("vector")
 	t.Setenv("LOCAL_EMBED_MODEL", "encoder-2")
 	search("")
+	exec(broken, owner.ID)
 	change("rollback", "", active.ID, 200)
 	search("hash")
 }

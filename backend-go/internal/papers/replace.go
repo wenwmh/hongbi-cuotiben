@@ -82,16 +82,6 @@ func (s *Service) replaceSlot(ctx context.Context, tx pgx.Tx, owner, paperID, it
 	if next.PoolStatus == "incomplete" || (req.UndoToken == "" && next.PoolStatus != "verified") || !canAssembleFigures(next) {
 		return errConflict("请先完成题目和配图审校")
 	}
-	// Even a closed assignment or a finished submission protects the paper.
-	var used bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM batches b WHERE b.paper_id=$1 AND
- (EXISTS(SELECT 1 FROM assignments WHERE batch_id=b.id) OR EXISTS(SELECT 1 FROM submissions WHERE batch_id=b.id)))
- OR EXISTS(SELECT 1 FROM question_results WHERE paper_item_id=$2 OR paper_question_id=$2)`, paperID, itemID).Scan(&used); err != nil {
-		return err
-	}
-	if used {
-		return errConflict(locked)
-	}
 	slots, err := qtx.LockPaperItemsByPaper(ctx, sqlcgen.LockPaperItemsByPaperParams{PaperID: paperID, Column2: ""})
 	if err != nil {
 		return err
@@ -111,6 +101,27 @@ func (s *Service) replaceSlot(ctx context.Context, tx pgx.Tx, owner, paperID, it
 	if item.QuestionID != req.Expected {
 		return errConflict("卷内题目已变化，请刷新后重试")
 	}
+	// Even a closed assignment or a finished submission protects the paper.
+	var used bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM batches b WHERE b.paper_id=$1 AND
+ (EXISTS(SELECT 1 FROM assignments WHERE batch_id=b.id) OR EXISTS(SELECT 1 FROM submissions WHERE batch_id=b.id)))
+ OR EXISTS(SELECT 1 FROM question_results WHERE paper_item_id=$2 OR paper_question_id=$2)
+ OR EXISTS(SELECT 1 FROM mistakes WHERE paper_question_id=$2)`, paperID, itemID).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return errConflict(locked)
+	}
+	oldParts := parseQuestionParts(prev.Parts)
+	newParts := parseQuestionParts(next.Parts)
+	if prev.Subject != next.Subject || prev.Kind != next.Kind || len(oldParts) != len(newParts) {
+		return errConflict("学科、题型或小问数量已变化，请刷新后重试")
+	}
+	for i, part := range newParts {
+		if part.Kind != oldParts[i].Kind {
+			return errConflict("小问题型已变化，请刷新后重试")
+		}
+	}
 	var scores, rubric []byte
 	if req.UndoToken != "" {
 		err = tx.QueryRow(ctx, `SELECT part_scores_override,rubric_override FROM paper_item_replacements
@@ -122,8 +133,16 @@ func (s *Service) replaceSlot(ctx context.Context, tx pgx.Tx, owner, paperID, it
 		if err != nil {
 			return err
 		}
+		override := parsePartScoreOverrideMap(scores)
+		// A nil override would silently rescale changed parts instead of validating the saved slot.
+		if override == nil {
+			override = map[string]float64{}
+		}
+		if _, _, err := resolveCompositeSlotScores(newParts, next.DefaultMaxScore, &item.MaxScore, override); err != nil {
+			return errConflict("原题小问或分值已变化，请刷新后重试")
+		}
 	} else {
-		scores, err = replacementScores(prev, next, item)
+		scores, err = replacementScores(oldParts, newParts, next.DefaultMaxScore, item)
 		if err != nil {
 			return err
 		}
@@ -141,6 +160,9 @@ func (s *Service) replaceSlot(ctx context.Context, tx pgx.Tx, owner, paperID, it
 	if err != nil {
 		return err
 	}
+	if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{itemID}, paperID, next.FigureImageKey, parseStructuredOptions(next.StructuredOptions), newParts); err != nil {
+		return err
+	}
 	_, err = tx.Exec(ctx, `UPDATE questions q SET usage_count=(SELECT count(*) FROM paper_items pi WHERE pi.question_id=q.id)
  WHERE q.id IN ($1,$2) AND q.owner_id=$3`, prev.ID, next.ID, owner)
 	if err != nil {
@@ -149,23 +171,16 @@ func (s *Service) replaceSlot(ctx context.Context, tx pgx.Tx, owner, paperID, it
 	return qtx.TouchPaperUpdatedAt(ctx, sqlcgen.TouchPaperUpdatedAtParams{ID: paperID, UpdatedAt: stamp})
 }
 
-func replacementScores(prev, next sqlcgen.LockQuestionsByIDsRow, item sqlcgen.PaperItem) ([]byte, error) {
-	oldParts := applyPartScoresOverride(parseQuestionParts(prev.Parts), parsePartScoreOverrideMap(item.PartScoresOverride))
-	newParts := parseQuestionParts(next.Parts)
-	if prev.Subject != next.Subject || prev.Kind != next.Kind || len(oldParts) != len(newParts) {
-		return nil, errConflict("学科、题型或小问数量不同，请选择结构一致的题目")
-	}
+func replacementScores(oldParts, newParts []QuestionPart, defaultScore float64, item sqlcgen.PaperItem) ([]byte, error) {
 	if len(oldParts) == 0 {
 		return nil, nil
 	}
+	oldParts = applyPartScoresOverride(oldParts, parsePartScoreOverrideMap(item.PartScoresOverride))
 	mapped := map[string]float64{}
 	for i, p := range newParts {
-		if p.Kind != oldParts[i].Kind {
-			return nil, errConflict("小问题型不同，请选择结构一致的题目")
-		}
 		mapped[p.ID] = oldParts[i].MaxScore
 	}
-	_, scores, err := resolveCompositeSlotScores(newParts, next.DefaultMaxScore, &item.MaxScore, mapped)
+	_, scores, err := resolveCompositeSlotScores(newParts, defaultScore, &item.MaxScore, mapped)
 	if err != nil {
 		return nil, err
 	}

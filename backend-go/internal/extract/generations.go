@@ -31,26 +31,26 @@ func (w *IndexVectorsWorker) RunGenerations(ctx context.Context) {
 }
 
 type generationTask struct {
-	generation, owner, space, hash, text string
-	document                             int64
-	attempt                              int
+	generation, owner, corpus, space, hash, text string
+	document                                     int64
+	attempt                                      int
 }
 
 func (w *IndexVectorsWorker) IndexGeneration(ctx context.Context, owner, corpus, source string) (bool, error) {
 	var task generationTask
 	err := w.Pool.QueryRow(ctx, `WITH candidate AS (
- SELECT e.generation_id,e.document_id,d.owner_id,g.space,d.normalized_text
+ SELECT e.generation_id,e.document_id,d.owner_id,d.kind,g.space,d.normalized_text
  FROM search_generation_entries e JOIN search_documents d ON d.id=e.document_id AND d.input_hash=e.input_hash
  JOIN search_generations g ON g.id=e.generation_id AND g.corpus=d.kind AND g.owner_id=d.owner_id
  JOIN search_route_bindings r ON r.owner_id=d.owner_id AND r.corpus=d.kind
- WHERE e.next_retry<=now() AND ($1='' OR (d.owner_id=$1 AND d.kind=$2 AND d.source_id=$3))
+ WHERE e.attempts < 6 AND e.next_retry<=now() AND ($1='' OR (d.owner_id=$1 AND d.kind=$2 AND d.source_id=$3))
  AND g.id IN (r.active_generation_id,r.building_generation_id,r.previous_generation_id)
  ORDER BY e.next_retry,e.document_id LIMIT 1 FOR UPDATE OF e SKIP LOCKED
 )
 UPDATE search_generation_entries e SET state='running',attempts=attempts+1,next_retry=now()+interval '2 minutes'
 FROM candidate c WHERE e.generation_id=c.generation_id AND e.document_id=c.document_id
-RETURNING e.generation_id,e.document_id,c.owner_id,c.space,e.input_hash,c.normalized_text,e.attempts`, owner, corpus, source).
-		Scan(&task.generation, &task.document, &task.owner, &task.space, &task.hash, &task.text, &task.attempt)
+RETURNING e.generation_id,e.document_id,c.owner_id,c.kind,c.space,e.input_hash,c.normalized_text,e.attempts`, owner, corpus, source).
+		Scan(&task.generation, &task.document, &task.owner, &task.corpus, &task.space, &task.hash, &task.text, &task.attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -60,6 +60,9 @@ RETURNING e.generation_id,e.document_id,c.owner_id,c.space,e.input_hash,c.normal
 	timeout, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	policy, err := agent.GenerationPolicy(timeout, w.Pool, w.Box, task.owner, task.space)
+	if task.corpus == "mistakes" && policy.External != nil {
+		err = agent.ErrEmbeddingConfig
+	}
 	var vec []float32
 	if err == nil {
 		vec, err = agent.GenerationVector(timeout, w.Gateway, w.PyTools, policy, task.text)

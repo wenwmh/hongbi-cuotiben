@@ -148,7 +148,7 @@ export function PapersPage() {
   const [photoQuery, setPhotoQuery] = useState<string | null>(null);
   const searchInput = photoQuery ?? parseSearchParam(searchParams.get('q'));
   const setSearchInput = (val: string) => {
-    if (photoQuery !== null) setPhotoQuery(val);
+    if (photoQuery !== null) setPhotoQuery(val.trim() ? val : null);
     else patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
   };
   const [searchRows, setSearchResults] = useState<PaperQuestionView[] | null>(null);

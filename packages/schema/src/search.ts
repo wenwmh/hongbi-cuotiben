@@ -18,6 +18,16 @@ export const searchRequest = z.strictObject({
   : Object.values(input ?? {}).filter(Boolean).length === 1)
   .refine(r => r.scope !== 'ownMistakes' || !(r.paperId || r.excludePaperId || r.input?.questionId));
 
+export const mistakeMatchMeta = z.object({
+  score: z.number().min(0).max(100),
+  tier: z.enum(['exact', 'high', 'medium', 'low']),
+  label: z.string().max(40),
+  channels: z.array(z.enum(['keyword', 'lexical_hash', 'semantic', 'ai_rerank', 'image'])).default([]),
+  matchedTerms: z.array(z.string().max(60)).max(8).default([]),
+  reason: z.string().max(300).optional(),
+});
+export type MistakeMatchMeta = z.output<typeof mistakeMatchMeta>;
+
 export const occurrence = z.object({ paperId: id, itemId: id, title: z.string(), no: z.string() });
 export const searchHit = z.object({
   id, stemLatex: z.string(), occurrences: z.array(occurrence),

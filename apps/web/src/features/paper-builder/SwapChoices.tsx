@@ -20,17 +20,32 @@ interface Props {
 
 async function candidates(current: PoolQuestionView, exclude: string[], paperId: string | undefined,
   classId: string | undefined, signal: AbortSignal) {
+  const topic = topicsOf(current)[0];
+  const compatible = (q: PoolQuestionView) => topic && topicsOf(q)[0] === topic &&
+    q.poolStatus === 'verified' && !requiresReview(q) && q.id !== current.id && !exclude.includes(q.id) &&
+    q.subject === current.subject && q.kind === current.kind && category(q) === category(current) &&
+    q.parts.length === current.parts.length && q.parts.every((part, i) => part.kind === current.parts[i].kind);
   let page;
   try {
     page = await searchApi.search({
       scope: 'pool', intent: 'variant', input: { questionId: current.id },
-      exclude, excludePaperId: paperId, classId, limit: 8,
+      exclude, excludePaperId: paperId, classId, limit: 24,
     }, signal);
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404 || paperId || classId) throw error;
-    return { rows: await replacements(current, exclude, signal), reason: '已按本地题库筛选' };
+    return { rows: (await replacements(current, exclude, signal)).filter(compatible), reason: '已按本地题库筛选' };
   }
-  const rows = await Promise.all(page.items.map(hit => api.getPoolQuestion(hit.id)));
+  // Recheck details in bounded batches in case a candidate changed after ranking.
+  const rows: PoolQuestionView[] = [];
+  for (let start = 0; start < page.items.length && rows.length < 3; start += 8) {
+    signal.throwIfAborted();
+    const batch = page.items.slice(start, start + 8);
+    const results = await Promise.allSettled(batch.map(hit => api.getPoolQuestion(hit.id, signal)));
+    signal.throwIfAborted();
+    for (const result of results) {
+      if (result.status === 'fulfilled' && compatible(result.value)) rows.push(result.value);
+    }
+  }
   return { rows, reason: page.reason };
 }
 
@@ -40,13 +55,8 @@ export function SwapChoices({ questionId, score, paperId, exclude = [], busy, ch
   const catalog = useQuery({
     queryKey: ['swap-choices', questionId, paperId, exclude, classId],
     queryFn: async ({ signal }) => {
-      const current = await api.getPoolQuestion(questionId);
-      const { rows, reason } = await candidates(current, exclude, paperId, classId, signal);
-      const topic = topicsOf(current)[0];
-      const options = rows.filter(q => topic && topicsOf(q)[0] === topic &&
-        q.poolStatus === 'verified' && !requiresReview(q) && q.id !== questionId && !exclude.includes(q.id) &&
-        q.subject === current.subject && q.kind === current.kind && category(q) === category(current) && q.parts.length === current.parts.length &&
-        q.parts.every((part, i) => part.kind === current.parts[i].kind));
+      const current = await api.getPoolQuestion(questionId, signal);
+      const { rows: options, reason } = await candidates(current, exclude, paperId, classId, signal);
       options.sort((a, b) => Number(difficulty(b) === difficulty(current)) - Number(difficulty(a) === difficulty(current)));
       return { current, options: options.slice(0, 3), reason };
     },

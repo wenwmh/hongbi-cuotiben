@@ -33,7 +33,7 @@ const coverageSQL = `WITH sources AS (
 SELECT s.owner_id,s.corpus,coalesce(route.role,'none'),coalesce(g.id,''),coalesce(g.space,''),
  count(src.id),count(v.document_id) FILTER(WHERE e.state='ready'),
  count(src.id) FILTER (WHERE e.document_id IS NULL OR (e.state='ready' AND v.document_id IS NULL)),
- count(*) FILTER (WHERE e.state='failed'),coalesce(min(e.error_code),'')
+ count(*) FILTER (WHERE e.state='failed' OR (e.state='running' AND e.attempts>=6 AND e.next_retry<=now())),coalesce(min(e.error_code),'')
 FROM scopes s
 JOIN users u ON u.id=s.owner_id AND NOT u.disabled
 LEFT JOIN search_route_bindings r USING(owner_id,corpus)
@@ -97,13 +97,17 @@ func (s *Service) handleGeneration(w http.ResponseWriter, r *http.Request) error
 
 func (s *Service) changeGeneration(ctx context.Context, tx pgx.Tx, c generationCommand) error {
 	if c.Action == "build" {
-		policy, err := agent.ResolveModelPolicy(ctx, tx, s.box, c.OwnerID)
+		var policy agent.ModelPolicy
+		var err error
+		if c.Profile == "hash" {
+			policy, err = agent.GenerationPolicy(ctx, tx, s.box, c.OwnerID, agent.LocalEmbeddingSpace)
+		} else {
+			policy, err = agent.ResolveModelPolicy(ctx, tx, s.box, c.OwnerID)
+		}
 		if err != nil || policy.Mode == "off" {
 			return errConflict("请先启用可用的检索模型")
 		}
-		if c.Profile == "hash" {
-			policy.Space = agent.LocalEmbeddingSpace
-		} else if c.Corpus == "mistakes" && policy.External != nil {
+		if c.Corpus == "mistakes" && policy.External != nil {
 			return errConflict("错题检索仅支持本地模型，请选择本地字面增强")
 		}
 		id := uuid.NewString()
@@ -172,7 +176,8 @@ func reconcile(ctx context.Context, tx pgx.Tx, c generationCommand, id string) e
  SELECT $3,d.id,d.input_hash FROM search_documents d WHERE d.owner_id=$1 AND d.kind=$2
  ON CONFLICT(generation_id,document_id) DO UPDATE SET state='pending',attempts=0,next_retry=now(),
  input_hash=excluded.input_hash,indexed_at=NULL,error_code=NULL
- WHERE e.state='failed' OR e.input_hash<>excluded.input_hash OR (e.state='ready' AND NOT EXISTS(
+ WHERE e.state='failed' OR (e.state='running' AND e.attempts>=6 AND e.next_retry<=now())
+ OR e.input_hash<>excluded.input_hash OR (e.state='ready' AND NOT EXISTS(
  SELECT 1 FROM search_generation_embeddings v WHERE v.generation_id=$3 AND v.document_id=e.document_id AND v.input_hash=e.input_hash))`,
 		c.OwnerID, c.Corpus, id)
 	return err

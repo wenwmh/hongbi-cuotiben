@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
@@ -11,11 +12,15 @@ import (
 // External credentials are always resolved from the current owner policy.
 func GenerationPolicy(ctx context.Context, db PolicyDB, box *crypto.SecretBox, owner, space string) (ModelPolicy, error) {
 	policy, err := ResolveModelPolicy(ctx, db, box, owner)
-	if err != nil || policy.Mode == "off" {
+	if policy.Mode == "off" {
 		return ModelPolicy{}, ErrEmbeddingConfig
 	}
-	if space == LocalEmbeddingSpace {
+	// Only a resolved, enabled owner can bypass an unavailable provider.
+	if space == LocalEmbeddingSpace && policy.Mode != "" && (err == nil || errors.Is(err, ErrEmbeddingConfig)) {
 		return ModelPolicy{Mode: "local", Space: space}, nil
+	}
+	if err != nil {
+		return ModelPolicy{}, err
 	}
 	if policy.Space != space {
 		return ModelPolicy{}, ErrEmbeddingModel

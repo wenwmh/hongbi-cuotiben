@@ -25,7 +25,7 @@ export function GenerationPanel({ rows, refresh }: {
           const switchRead = name === 'activate' || name === 'rollback';
           return (
             <Button size="sm" variant="secondary" disabled={command.isPending || (switchRead && ready !== total)}
-              onClick={() => command.mutate({ action: name, ownerId, corpus, generationId: generationId || undefined, profile })}>
+              onClick={() => command.mutate({ action: name, ownerId, corpus, generationId: name === 'build' ? undefined : (generationId || undefined), profile })}>
               {label}
             </Button>
           );

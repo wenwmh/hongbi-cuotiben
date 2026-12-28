@@ -7,7 +7,8 @@ import (
 )
 
 // Kept in sync with search_normalize, search_math and search_terms. The Go
-// builder handles query text and example documents without a Python process.
+// builder consumes plain text. Example searches read normalized_text from
+// search_documents so search_diagram is the sole projection of diagram JSON.
 type mathDocument struct {
 	Text     string
 	Terms    []string

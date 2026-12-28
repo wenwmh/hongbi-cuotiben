@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -226,7 +227,16 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	}
 
 	if cfg.RiverWorkersEnabled {
-		go extractVectorWorker.RunGenerations(runCtx)
+		var generations sync.WaitGroup
+		generations.Add(1)
+		go func() {
+			defer generations.Done()
+			extractVectorWorker.RunGenerations(runCtx)
+		}()
+		defer func() {
+			cancelRun()
+			generations.Wait()
+		}()
 	}
 	notifyBus, err := queue.NewNotifyBus(
 		pool,

@@ -2,7 +2,7 @@
 import re
 
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 router = APIRouter()
 REVISION = 'math-v1'
@@ -14,8 +14,10 @@ PAIRS = {')': '(', ']': '[', '}': '{'}
 
 
 class MathInput(BaseModel):
-    text: str = Field(min_length=1, max_length=32000)
-    key: str | None = Field(default=None, max_length=128)
+    model_config = ConfigDict(extra='forbid')
+
+    text: str = Field(min_length=1, max_length=32000, pattern=r'^[^\x00]*$')
+    key: str | None = Field(default=None, max_length=128, pattern=r'^[^\x00]*$')
 
 
 @router.get('/capabilities')
@@ -29,13 +31,15 @@ def valid_structure(tokens):
     closing = {}
     for i, tok in enumerate(tokens):
         if tok in PAIRS.values():
-            stack.append((i, tok))
-        if tok in PAIRS:
+            stack.append([i, tok, False])
+        elif tok == ',' and stack:
+            stack[-1][2] = True
+        elif tok in PAIRS:
             if not stack:
                 return False
-            start, opener = stack.pop()
+            start, opener, has_comma = stack.pop()
             # Mixed open/closed endpoints are meaningful for intervals.
-            if opener != PAIRS[tok] and ('{' == opener or tok == '}' or ',' not in tokens[start:i]):
+            if opener != PAIRS[tok] and ('{' == opener or tok == '}' or not has_comma):
                 return False
             closing[start] = i
     if stack or not tokens or tokens[-1] in ('^', '_', '+', '-', '/', '='):

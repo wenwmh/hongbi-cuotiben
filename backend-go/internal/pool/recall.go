@@ -3,7 +3,6 @@ package pool
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -14,63 +13,6 @@ import (
 	"github.com/pgvector/pgvector-go"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 )
-
-type scopeSQL struct {
-	from, where, occurrences string
-	args                     []any
-}
-
-func (q *scopeSQL) add(value any) string {
-	q.args = append(q.args, value)
-	return fmt.Sprintf("$%d", len(q.args))
-}
-
-// Same predicate for all four shortlists and the final read. Only a teacher
-// scope joins paper titles. The student path never joins a private question.
-func (p searchPlan) scopeSQL() scopeSQL {
-	var q scopeSQL
-	if p.corpus == "mistakes" {
-		q.from = " FROM search_documents d JOIN mistakes src ON src.id=d.source_id AND src.owner_id=d.owner_id"
-		q.where = "d.kind='mistakes' AND d.owner_id=" + q.add(p.filter.OwnerID)
-		q.occurrences = "'[]'::jsonb"
-		if p.ClassID != "" {
-			class := q.add(p.ClassID)
-			q.where += ` AND EXISTS(SELECT 1 FROM question_results qr JOIN submissions sub ON sub.id=qr.submission_id
- JOIN batches b ON b.id=sub.batch_id JOIN classes c ON c.id=b.class_id
- WHERE qr.id=src.question_result_id AND c.id=` + class + ` AND (c.owner_id=src.owner_id OR
- (sub.student_id=src.owner_id AND EXISTS(SELECT 1 FROM memberships WHERE class_id=c.id AND student_id=src.owner_id))))`
-		}
-	} else {
-		clauses := buildQuestionWhere(p.filter, &q.args)
-		q.from = " FROM search_documents d JOIN (SELECT id,owner_id,stem_latex FROM questions WHERE " + strings.Join(clauses, " AND ") + ") src ON src.id=d.source_id AND src.owner_id=d.owner_id"
-		q.where = "d.kind='questions' AND d.owner_id=$1"
-		occ := ` FROM paper_items pi JOIN papers pp ON pp.id=pi.paper_id AND pp.owner_id=pi.owner_id
- WHERE pi.question_id=d.source_id AND pi.owner_id=d.owner_id AND pp.status='done'`
-		if p.PaperID != "" {
-			occ += " AND pi.paper_id=" + q.add(p.PaperID)
-		}
-		if p.ClassID != "" && p.Intent != "variant" {
-			occ += ` AND EXISTS(SELECT 1 FROM batches b JOIN classes c ON c.id=b.class_id AND c.owner_id=b.owner_id
- WHERE b.paper_id=pi.paper_id AND b.owner_id=pi.owner_id AND c.id=` + q.add(p.ClassID) + ")"
-		}
-		if p.Scope == "occurrences" || p.PaperID != "" || p.ClassID != "" && p.Intent != "variant" {
-			q.where += " AND EXISTS(SELECT 1" + occ + ")"
-		}
-		q.occurrences = `coalesce((SELECT jsonb_agg(jsonb_build_object('itemId',pi.id,'paperId',pi.paper_id,'no',pi.no,'title',pp.title)
- ORDER BY pi.paper_id,pi.order_index,pi.id)` + occ + "),'[]'::jsonb)"
-	}
-	q.where += " AND d.part_key=''"
-	if len(p.Exclude) > 0 {
-		q.where += " AND NOT(d.source_id=ANY(" + q.add(p.Exclude) + "::text[]))"
-	}
-	if p.seedHash != "" && p.Intent == "variant" {
-		q.where += " AND d.input_hash<>" + q.add(p.seedHash)
-	}
-	if (p.Intent == "original" || p.Intent == "duplicate") && len(p.doc.Keys) > 0 {
-		q.where += " AND (d.math_keys @> " + q.add(p.doc.Keys) + "::text[] OR strpos(search_normalize(src.stem_latex)," + q.add(p.doc.Text) + ")>0)"
-	}
-	return q
-}
 
 type shortlist struct {
 	name, reason string

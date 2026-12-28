@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -11,21 +12,16 @@ import (
 )
 
 type SearchRequest struct {
-	Scope  string `json:"scope"`
-	Intent string `json:"intent"`
-	Q      string `json:"q"`
-	Input  struct {
-		Text       string `json:"text"`
-		Latex      string `json:"latex"`
-		QuestionID string `json:"questionId"`
-		MistakeID  string `json:"mistakeId"`
-	} `json:"input"`
-	ClassID        string   `json:"classId"`
-	PaperID        string   `json:"paperId"`
-	ExcludePaperID string   `json:"excludePaperId"`
-	Exclude        []string `json:"exclude"`
-	Limit          int      `json:"limit"`
-	Offset         int      `json:"offset"`
+	Scope          string          `json:"scope"`
+	Intent         string          `json:"intent"`
+	Q              json.RawMessage `json:"q"`
+	Input          json.RawMessage `json:"input"`
+	ClassID        string          `json:"classId"`
+	PaperID        string          `json:"paperId"`
+	ExcludePaperID string          `json:"excludePaperId"`
+	Exclude        []string        `json:"exclude"`
+	Limit          int             `json:"limit"`
+	Offset         int             `json:"offset"`
 }
 type Occurrence struct {
 	PaperID string `json:"paperId"`
@@ -52,10 +48,33 @@ type SearchPage struct {
 
 type searchPlan struct {
 	SearchRequest
-	filter                    questionListFilter
-	actorID, corpus, seedHash string
-	doc                       mathDocument
-	keyword                   bool
+	filter                               questionListFilter
+	actorID, corpus, seedHash, variantID string
+	doc                                  mathDocument
+	keyword                              bool
+}
+
+// Preserve field presence so q plus an empty or null input cannot pass oneOf.
+func (r SearchRequest) parseInput() (map[string]string, error) {
+	invalid := errBad("请提供一种检索输入")
+	if (r.Q == nil) == (r.Input == nil) {
+		return nil, invalid
+	}
+	if r.Q != nil {
+		var q string
+		if json.Unmarshal(r.Q, &q) != nil || q == "" {
+			return nil, invalid
+		}
+		return map[string]string{"text": q}, nil
+	}
+	var input map[string]string
+	if json.Unmarshal(r.Input, &input) != nil || len(input) != 1 {
+		return nil, invalid
+	}
+	if input["text"] == "" && input["latex"] == "" && input["questionId"] == "" && input["mistakeId"] == "" {
+		return nil, invalid
+	}
+	return input, nil
 }
 
 func (s *Service) handleSearchV2(w http.ResponseWriter, r *http.Request) error {
@@ -75,7 +94,11 @@ func (s *Service) handleSearchV2(w http.ResponseWriter, r *http.Request) error {
 		req.Offset < 0 || req.Offset > 10000 || req.Limit < 1 || req.Limit > 100 || len(req.Exclude) > 200 {
 		return errBad("搜索参数无效")
 	}
-	for _, id := range []string{req.ClassID, req.PaperID, req.ExcludePaperID, req.Input.QuestionID, req.Input.MistakeID} {
+	input, err := req.parseInput()
+	if err != nil {
+		return err
+	}
+	for _, id := range []string{req.ClassID, req.PaperID, req.ExcludePaperID, input["questionId"], input["mistakeId"]} {
 		if id != "" && !validateID(id) {
 			return errBad("无效检索目标")
 		}
@@ -88,12 +111,12 @@ func (s *Service) handleSearchV2(w http.ResponseWriter, r *http.Request) error {
 	p := searchPlan{SearchRequest: req, actorID: actor.ID, corpus: "questions",
 		filter: questionListFilter{OwnerID: actor.ID, PaperID: req.PaperID, ExcludePaperID: req.ExcludePaperID}}
 	if req.Scope == "ownMistakes" {
-		if req.PaperID != "" || req.ExcludePaperID != "" || req.Input.QuestionID != "" {
+		if req.PaperID != "" || req.ExcludePaperID != "" || input["questionId"] != "" {
 			return errBad("错题范围不支持题库筛选")
 		}
 		p.corpus = "mistakes"
 	}
-	if err := s.prepareInput(r.Context(), &p, actor); err != nil {
+	if err := s.prepareInput(r.Context(), &p, actor, input); err != nil {
 		return err
 	}
 	page, err := s.searchV2(r.Context(), p)
@@ -104,7 +127,7 @@ func (s *Service) handleSearchV2(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (s *Service) prepareInput(ctx context.Context, p *searchPlan, actor Actor) error {
+func (s *Service) prepareInput(ctx context.Context, p *searchPlan, actor Actor, input map[string]string) error {
 	if p.ClassID != "" {
 		var allowed bool
 		err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM classes c WHERE c.id=$1 AND
@@ -116,21 +139,11 @@ func (s *Service) prepareInput(ctx context.Context, p *searchPlan, actor Actor) 
 			return errForbidden("班级不可见")
 		}
 	}
-	input := p.Input
-	count := 0
-	for _, field := range []string{p.Q, input.Text, input.Latex, input.QuestionID, input.MistakeID} {
-		if field != "" {
-			count++
-		}
-	}
-	if count != 1 {
-		return errBad("请提供一种检索输入")
-	}
-	text := p.Q + input.Text + input.Latex
-	if input.QuestionID != "" || input.MistakeID != "" {
-		id, kind := input.QuestionID, "questions"
-		if input.MistakeID != "" {
-			id, kind = input.MistakeID, "mistakes"
+	text := input["text"] + input["latex"]
+	if input["questionId"] != "" || input["mistakeId"] != "" {
+		id, kind := input["questionId"], "questions"
+		if input["mistakeId"] != "" {
+			id, kind = input["mistakeId"], "mistakes"
 		}
 		var topic, qkind, subject string
 		err := s.pool.QueryRow(ctx, `SELECT normalized_text,input_hash,coalesce(facets->'topics'->>0,''),
@@ -146,6 +159,7 @@ func (s *Service) prepareInput(ctx context.Context, p *searchPlan, actor Actor) 
 			if strings.TrimSpace(topic) == "" {
 				return errConflict("请先标注主考点")
 			}
+			p.variantID = id
 			p.filter.PrimaryTopic = topic
 			p.filter.Kind = qkind
 			p.filter.Subject = subject
@@ -164,5 +178,8 @@ func (s *Service) prepareInput(ctx context.Context, p *searchPlan, actor Actor) 
 		return errBad("检索文本无效")
 	}
 	p.doc = buildMathDocument(raw)
+	if p.variantID != "" {
+		return s.excludeUnusableFigures(ctx, p)
+	}
 	return nil
 }

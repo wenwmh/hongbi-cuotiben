@@ -404,6 +404,9 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     expect(Object.fromEntries(new URLSearchParams(page.router.state.location.search))).toEqual({
       tab: 'search', classId: 'c1',
     });
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.change(input, { target: { value: '手动搜索' } });
+    await waitFor(() => expect(new URLSearchParams(page.router.state.location.search).get('q')).toBe('手动搜索'));
   });
 
   it('BatchesPage：mode/status/q 同步 URL（replace 零污染历史栈）、默认省略、非法值回退且不误删 paperId 以外参数', async () => {

@@ -189,7 +189,7 @@ class MathBodyBudget:
         self.admitted = 0
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'http' or not scope['path'].startswith('/math/'):
+        if scope['type'] != 'http' or scope['path'] == '/math/features' or not scope['path'].startswith('/math/'):
             return await self.app(scope, receive, send)
         headers = dict(scope['headers'])
         length = headers.get(b'content-length')

@@ -1118,8 +1118,8 @@ export const api = {
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
     return requestJson<ListPoolQuestionsResponse>(`/questions${sp.size ? `?${sp}` : ''}`);
   },
-  getPoolQuestion: (id: string) =>
-    requestJson<PoolQuestionDetailResponse>(`/questions/${encodeURIComponent(id)}`),
+  getPoolQuestion: (id: string, signal?: AbortSignal) =>
+    requestJson<PoolQuestionDetailResponse>(`/questions/${encodeURIComponent(id)}`, { signal }),
   poolQuestionFigureUrl: (questionId: string, cacheBust?: string | null) =>
     `/api/questions/${encodeURIComponent(questionId)}/figure${
       cacheBust ? `?v=${encodeURIComponent(cacheBust)}` : ''
