@@ -17,8 +17,11 @@
 .teacher-nav nav a { font-size: 14px; }
 .teacher-nav nav a[aria-current] { font-weight: 600; }
 .teacher-nav, [data-slot=batches-centered-desk] { --text-xs: var(--type-meta-size); }
-.teacher-nav button, .desk-heading button, .desk-primary { border-radius: var(--radius-control); }
-.teacher-nav :is(button, a):focus-visible, [data-slot=batches-centered-desk] :is(button, a):focus-visible,
+.teacher-nav button, .desk-heading button, .review-work button, .desk-primary { border-radius: var(--radius-control); }
+.teacher-nav :is(button, a):focus-visible,
+.teacher-nav ~ main button:focus-visible,
+.review-work button:focus-visible,
+[data-slot=batches-centered-desk] :is(button, a):focus-visible,
 .desk-primary:focus-visible {
   outline: 2px solid var(--accent-link);
   outline-offset: 2px;
@@ -164,15 +167,16 @@
   box-shadow: var(--shadow-card);
 }
 .desk-shortcuts { display: grid; grid-template-columns: 1fr 1fr; }
-.desk-shortcuts a { padding: 16px 22px; gap: 14px; border-radius: inherit; }
-.desk-shortcuts a + a { position: relative; }
+.desk-shortcuts a { padding: 16px 22px; gap: 14px; border-radius: var(--radius-card) 0 0 var(--radius-card); }
+.desk-shortcuts a + a { position: relative; border-radius: 0 var(--radius-card) var(--radius-card) 0; }
 .desk-shortcuts a + a::before {
   content: '';
   position: absolute;
   inset: 20% auto 20% 0;
   border-left: 1px solid var(--border-default);
 }
-.desk-shortcuts a:is(:hover, :focus-visible) { box-shadow: var(--shadow-card-interactive-hover); }
+.desk-shortcuts:is(:hover, :focus-within) { box-shadow: var(--shadow-card-interactive-hover); }
+.desk-shortcuts a:is(:hover, :focus-visible) { background: var(--bg-subtle); }
 .desk-shortcuts svg { color: var(--ink-muted); width: 17px; margin-left: auto; flex: none; }
 .desk-shortcuts svg:first-child { color: var(--ink-primary); width: 21px; margin: 0; }
 .desk-shortcuts b { font-size: 15px; font-weight: 600; }
@@ -204,9 +208,8 @@
   :is(.desk-primary, .desk-create button:last-child):not(.desk-outline, :disabled):active {
     transform: translateY(.5px) scale(.985);
   }
-  .desk-shortcuts a, .desk-shortcuts svg:last-child {
-    transition: transform var(--duration-fast) var(--ease-editorial), box-shadow var(--duration-fast) var(--ease-editorial);
-  }
+  .desk-shortcuts { transition: box-shadow var(--duration-fast) var(--ease-editorial); }
+  .desk-shortcuts a, .desk-shortcuts svg:last-child { transition: transform var(--duration-fast) var(--ease-editorial); }
   .desk-shortcuts a:is(:hover, :focus-visible) svg:last-child { transform: translateX(2px); }
   .desk-shortcuts a:active { transform: translateY(1px); transition-duration: var(--duration-press); }
   .desk-cells a { transition: transform 100ms var(--ease-editorial); }
@@ -217,7 +220,7 @@
 }
 @media (prefers-reduced-motion: reduce), print {
   .desk-cells a, .desk-cells a::before, .desk-cells [role=tooltip],
-  .desk-shortcuts a, .desk-shortcuts svg, .desk-primary, .desk-create button {
+  .desk-shortcuts, .desk-shortcuts a, .desk-shortcuts svg, .desk-primary, .desk-create button {
     transition-property: none;
   }
   .teacher-nav button:active, [data-slot=batches-centered-desk] button:active { scale: none; }
@@ -248,7 +251,8 @@
   .desk-focus header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .desk-decision { justify-content: space-between; gap: 8px; }
   .desk-focus dl { grid-template-columns: 1fr 1fr; gap: 10px; margin-block: 12px; padding-top: 12px; }
-  .desk-cells { grid-template-columns: repeat(min(var(--total), 10), minmax(0, 1fr)); }
+  .desk-cells { grid-template-columns: repeat(min(var(--total), 10), minmax(0, 1fr)); gap: 5px; }
+  .desk-cells :is(a, i) { height: 24px; }
   .desk-focus footer { gap: 4px 12px; }
   .desk-focus footer small { margin-left: 0; }
   .desk-shortcuts a { padding: 12px; gap: 7px; }

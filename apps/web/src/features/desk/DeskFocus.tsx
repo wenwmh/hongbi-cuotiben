@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useState, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Submission } from '@hongbi/schema';
 import { ArrowRight, ChevronRight, FileUp, Layers3 } from 'lucide-react';
@@ -55,6 +55,7 @@ function cellStatus(person: Progress) {
 }
 
 function ProgressMatrix({ path, people, total }: { path: string; people: Progress[]; total: number }) {
+  const tooltipId = useId();
   const [anchor, setAnchor] = useState<{ key: string; x: number; y: number; width: number }>();
   const active = people.find((person) => person.key === anchor?.key);
   useEffect(() => {
@@ -74,12 +75,16 @@ function ProgressMatrix({ path, people, total }: { path: string; people: Progres
   }
   return (
     <div className="desk-cells" style={{ '--total': total } as CSSProperties}
-      onPointerLeave={() => setAnchor(undefined)} onBlur={() => setAnchor(undefined)}
+      onPointerLeave={() => setAnchor(undefined)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setAnchor(undefined);
+      }}
       onKeyDown={(event) => { if (event.key === 'Escape') setAnchor(undefined); }}>
       {people.map((person) => (
         <Link key={person.key}
           to={path + '/submissions/' + encodeURIComponent(person.submissionId) + (person.count ? '?filter=review' : '')}
           aria-label={person.label + ' · ' + cellStatus(person)}
+          aria-describedby={active === person ? tooltipId : undefined}
           className={person.state}
           onFocus={(event) => show(event.currentTarget, person.key)}
           onPointerEnter={(event) => show(event.currentTarget, person.key)} />
@@ -88,7 +93,7 @@ function ProgressMatrix({ path, people, total }: { path: string; people: Progres
         <i key={index} aria-hidden="true" onPointerEnter={(event) => show(event.currentTarget, 'missing')} />
       ))}
       {anchor && (active || anchor.key === 'missing') && (
-        <span role="tooltip" className="text-hb-meta" style={{
+        <span id={tooltipId} role="tooltip" className="text-hb-meta" style={{
           transform: `translate3d(clamp(0px, ${anchor.x}px - 50%, ${anchor.width}px - 100%), calc(${anchor.y}px - 100% - 8px), 0)`,
         }}>
           {active ? active.label + ' · ' + cellStatus(active) + '（点击直达）' : '未交卷'}

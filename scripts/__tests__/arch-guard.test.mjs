@@ -82,6 +82,27 @@ test('stone surfaces allow neutral opaque colors and forward aliases', () => {
   }
 });
 
+test('surface neutrality limits red and blue drift equally in both directions', () => {
+  for (const color of ['#F4F5F6', '#F6F5F4']) {
+    assert.deepEqual(inspect(tokens, ':root { --bg-canvas: ' + color + '; }'), []);
+  }
+  for (const color of ['#F4F5F7', '#F7F5F4', '#F4F6F8', '#F8F6F4']) {
+    assert.equal(inspect(tokens, ':root { --bg-canvas: ' + color + '; }').length, 1, color);
+  }
+});
+
+test('every declaration of a surface alias must be valid regardless of scope or order', () => {
+  for (const value of ['#FAF5E8', '#F4F5F7', '#fff8', 'var(--unknown)', 'var(--paper)', 'var(--alias)']) {
+    const source = ':root { --paper: ' + value + '; --bg-canvas: var(--paper); --alias: var(--paper); }';
+    const valid = '.other { --paper: #FFFFFF; }';
+    assert.equal(inspect(tokens, source + valid).length, 1, value);
+    assert.equal(inspect(tokens, valid + source).length, 1, value);
+  }
+  const nested = ':root { --bg-sidebar: var(--paper); --paper: var(--base); --base: #fff; }';
+  assert.equal(inspect(tokens, nested + '.a { --base: #FAF5E8; } .b { --base: #fff; }').length, 1);
+  assert.deepEqual(inspect(tokens, nested + '.a { --paper: var(--alt); --alt: var(--base); --base: #F7F7F6; }'), []);
+});
+
 test('surface aliases cannot hide warm, saturated, transparent, missing or cyclic values', () => {
   for (const name of ['canvas', 'sidebar', 'subtle', 'hover', 'surface']) {
     for (const value of ['#FAF5E8', '#FDF6E3', '#fffaf9', '#F6F8FB', '#f7f4f6', '#f6f8f5',

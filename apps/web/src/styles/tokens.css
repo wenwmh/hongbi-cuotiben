@@ -13,8 +13,9 @@
 
   --ink-primary: #181817;
   --ink-secondary: #4B4B47;
-  --ink-muted: #71716B;
+  --ink-muted: #6A6A64;
   --ink-faint: #9B9B94;
+  --ink-on-stage: rgba(255, 255, 255, 0.78);
 
   --action-primary: #181817;
   --action-primary-hover: #2C2C2A;

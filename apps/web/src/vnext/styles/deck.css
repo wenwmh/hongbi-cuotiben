@@ -9,7 +9,7 @@
   color: var(--ink-primary);
 }
 .vn-judgment > .vn-alert { margin-top: 12px; }
-.vn-stage { display: flex; flex-direction: column; background: var(--bg-stage); color: var(--border-strong); min-height: 0; }
+.vn-stage { display: flex; flex-direction: column; background: var(--bg-stage); color: var(--ink-on-stage); min-height: 0; }
 .vn-stage-head, .vn-progress { display: flex; align-items: center; gap: 16px; font-size: 13px; }
 .vn-stage-head { justify-content: space-between; padding: 0 16px 0 24px; height: 48px; flex: none; }
 .vn-deck .vn-stage-head button { border: 0; min-width: 44px; padding: 0; color: var(--bg-surface); background: transparent; }

@@ -19,19 +19,29 @@ function allowedColor(color, neutralOnly = false) {
     ? color.slice(1, 4).split('').map(digit => digit + digit)
     : color.slice(1, 7).match(/../g);
   const [red, green, blue] = rgb.map(channel => Number.parseInt(channel, 16));
-  const neutral = red - blue <= 2 && Math.abs(red - green) <= 2 && Math.abs(green - blue) <= 2;
+  const neutral = Math.abs(red - blue) <= 2 && Math.abs(red - green) <= 2 && Math.abs(green - blue) <= 2;
   return neutral || (!neutralOnly && red <= green && green <= blue);
 }
 
-function resolveColor(value, tokens) {
-  const seen = new Set();
-  while (value) {
-    if (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)) return value;
-    const name = /^var\(\s*(--[\w-]+)\s*\)$/.exec(value)?.[1];
-    if (!name || seen.has(name)) break;
-    seen.add(name);
-    value = tokens.get(name);
+function validSurface(surface, value, tokens) {
+  const resolving = new Set([surface]);
+  const verified = new Set();
+  function valid(candidate) {
+    if (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(candidate)) {
+      // §2.2 allows this three-step tint only on the hover surface.
+      if (surface === '--bg-hover' && candidate.toLowerCase() === '#ecece9') return true;
+      return allowedColor(candidate, neutralSurfaces.has(surface));
+    }
+    const name = /^var\(\s*(--[\w-]+)\s*\)$/.exec(candidate)?.[1];
+    if (!name || resolving.has(name) || !tokens.has(name)) return false;
+    if (verified.has(name)) return true;
+    resolving.add(name);
+    const allowed = tokens.get(name).every(valid);
+    resolving.delete(name);
+    if (allowed) verified.add(name);
+    return allowed;
   }
+  return valid(value);
 }
 
 function mask(value) {
@@ -70,14 +80,16 @@ export function inspect(path, source) {
   if (path.endsWith('.css')) {
     const css = source.replace(/\/\*[\s\S]*?\*\//g, mask);
     const declarations = [...css.matchAll(/(--[\w-]+)\s*:\s*([^;{}]*)/g)];
-    const tokens = new Map(declarations.map(([, name, value]) => [name, value.trim()]));
+    // A declaration in another selector cannot override an unsafe alias for all scopes.
+    const tokens = new Map();
+    for (const [, name, value] of declarations) {
+      if (!tokens.has(name)) tokens.set(name, []);
+      tokens.get(name).push(value.trim());
+    }
     for (const match of declarations) {
       const [, name, value] = match;
       if (!name.startsWith('--bg-')) continue;
-      const color = resolveColor(value.trim(), tokens);
-      // §2.2 specifies a 3-step hover tint. It must never pass as a canvas alias.
-      if (name === '--bg-hover' && color?.toLowerCase() === '#ecece9') continue;
-      if (!color || !allowedColor(color, neutralSurfaces.has(name))) {
+      if (!validSurface(name, value.trim(), tokens)) {
         report(match.index, name + ' 应解析为不透明中性底色，请检查色差、未知变量或循环引用');
       }
     }
