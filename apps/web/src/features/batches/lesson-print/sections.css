@@ -68,7 +68,7 @@
   content: "";
   position: absolute;
   right: 100%;
-  width: var(--leader, 4mm);
+  width: var(--leader, 0);
   top: -.5pt;
   border-top: .5pt dashed;
 }

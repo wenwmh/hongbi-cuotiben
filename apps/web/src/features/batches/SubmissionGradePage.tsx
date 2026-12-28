@@ -1937,9 +1937,14 @@ function SubmissionEditor() {
               current={isCurrentSubmission}
               submission={submission}
               batch={batch?.title ?? ''}
+              classId={batch?.classId}
+              batchVersion={batchQuery.dataUpdatedAt}
               result={selectedResult}
               page={safePage}
-              busy={Boolean(selectedResultId && (pendingRegradeIds[selectedResultId] || savingIds.includes(selectedResultId)))}
+              busy={Boolean(selectedResultId && (
+                pendingRegradeIds[selectedResultId] || savingIds.includes(selectedResultId) ||
+                undoPendingResultId === selectedResultId || deletingRegionByResult[selectedResultId] !== undefined
+              ))}
               dirty={() => dirtyResultIdsRef.current.size > 0}
               triggerGuardedPdf={triggerGuardedPdf}
             />

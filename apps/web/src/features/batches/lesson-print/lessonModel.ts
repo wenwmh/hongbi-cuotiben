@@ -8,6 +8,8 @@ import { resultPosition } from '../resultPosition';
 type Result = EnrichedSubmissionResult;
 type Paper = NonNullable<Result['paperQuestion']>;
 type Mark = Pick<PartResult, 'verdict' | 'score' | 'maxScore'>;
+const proofPrompt = /证明|求证/;
+
 export interface LessonSource {
   result: Result;
   student: string;
@@ -120,12 +122,18 @@ export function buildLessonPrintModel({ result, batch, student, page, pageCount,
   const solutions = parts.map(part => ({
     label: partLabel(part.partNo),
     title: part.stemLatex,
+    isProof: proofPrompt.test(part.stemLatex),
     analysis: part.analysisLatex?.trim(),
     answer: part.answerLatex?.trim(),
   }));
   const hasPartAnswers = solutions.some(step => step.answer);
   if (analysis || (main.answer && !hasPartAnswers) || !parts.length) {
-    solutions.unshift({ label: '整题', title: '', analysis: analysis || '', answer: hasPartAnswers ? '' : main.answer || '' });
+    solutions.unshift({
+      label: '整题', title: '',
+      isProof: !parts.length && [question[0].stem, result.questionNo, q?.no, draft?.no]
+        .some(text => text && proofPrompt.test(text)),
+      analysis: analysis || '', answer: hasPartAnswers ? '' : main.answer || '',
+    });
   }
   const position = resultPosition(result, pageCount);
   const selectedPage = position.pages.includes(page) ? page : position.defaultPage;

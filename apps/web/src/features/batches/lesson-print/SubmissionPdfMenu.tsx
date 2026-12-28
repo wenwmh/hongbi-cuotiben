@@ -23,6 +23,8 @@ interface Props {
   current: boolean;
   submission: Submission;
   batch: string;
+  classId?: string | null;
+  batchVersion: number;
   result?: EnrichedSubmissionResult;
   page: number;
   busy: boolean;
@@ -31,11 +33,14 @@ interface Props {
 }
 
 export function SubmissionPdfMenu({
-  open, setOpen, current, submission, batch, result, page, busy, dirty, triggerGuardedPdf,
+  open, setOpen, current, submission, batch, classId, batchVersion, result, page, busy, dirty, triggerGuardedPdf,
 }: Props) {
   const { push } = useToast();
   const [preview, setPreview] = useState<string>();
-  const snapshot = [submission.id, submission.updatedAt, result?.id, result?.updatedAt, page].join(':');
+  const snapshot = JSON.stringify([
+    submission.id, submission.updatedAt, submission.studentId, result?.id, result?.updatedAt,
+    result?.paperQuestion?.updatedAt, batch, classId, batchVersion, page,
+  ]);
   const eligible = current && result && submission.id === result.submissionId && submission.status === 'done'
     && result.status === 'ok' && result.score != null && result.verdict !== 'review'
     && !result.partResults?.some(row => row.score == null || row.verdict === 'review')
@@ -124,6 +129,7 @@ export function SubmissionPdfMenu({
           <LessonDialog
             source={{ result, student: submission.label, batch, page, pageCount: submission.pageCount }}
             studentId={submission.studentId}
+            classId={classId}
             dirty={dirty}
             close={() => setPreview(undefined)}
           />

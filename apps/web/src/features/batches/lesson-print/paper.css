@@ -109,6 +109,18 @@ body > .lp-portal {
   font-size: 9pt;
 }
 
+.lp-page > header strong { max-width: 45mm; }
+.lp-page > header span,
+.lp-page > header strong,
+.lp-page > footer span,
+.lp-heading > span,
+.lp-summary .lp-topics {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .lp-page > header span,
 .lp-heading > span {
   flex: 1;
@@ -221,6 +233,13 @@ body > .lp-portal {
 }
 
 .lp-page[data-compact] .lp-explain .lp-figures { --figure-height: 43mm; }
+
+.lp-explain .lp-figures:has(figure):has(> :nth-child(3)) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  --figure-height: min(38mm, calc(165mm / var(--figure-rows) - 9mm));
+}
 
 .lp-columns:not(:has(figure)) {
   grid-template-columns: 180mm;

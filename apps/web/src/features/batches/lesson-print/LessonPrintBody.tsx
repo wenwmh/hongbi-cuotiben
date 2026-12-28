@@ -119,7 +119,7 @@ function Review({ model, moveAnswer }: { model: Model; moveAnswer: boolean }) {
             </h2>
             <Line label={card.tone === 'full' ? '做对了' : '失分处'}
               text={card.comment || card.work || card.tag || card.text} />
-            <Line label={card.tone === 'full' ? '再想想' : '正解'}
+            <Line label={card.tone === 'full' ? '核对结论' : '正解'}
               text={card.answer || '对照第 3 页，核查每一步的依据。'} />
             {card.steps.map((step, j) => (
               <Line key={j} label={step.score + ' / ' + step.maxScore}
@@ -135,7 +135,9 @@ function Review({ model, moveAnswer }: { model: Model; moveAnswer: boolean }) {
           <Line key={i} label={step.score + ' / ' + step.maxScore}
             text={[step.step, step.note].filter(Boolean).join(' · ')} />
         ))}
-        <Line label="归类" text={main.tag || model.topics} />
+        {(main.tag || model.topics) && (
+          <div className="lp-line"><b>归类</b><span className="lp-topics">{main.tag || model.topics}</span></div>
+        )}
         <Line label="复盘" text={main.tone === 'full' ? '换一种方法检验结论，写出两种方法共用的条件。'
           : '圈出第一处失分，在重做时补写这一步用到的条件或定理。'} />
       </div>
@@ -165,7 +167,7 @@ function Explanation({ model, diagrams }: { model: Model; diagrams?: string[] })
               {step.analysis && <MathText text={step.analysis} />}
               {step.answer && step.answer !== step.analysis &&
                 <div className="lp-result"><MathText text={step.answer} /></div>}
-              {step.analysis && /证明|求证/.test(step.title) && <span className="float-right">□</span>}
+              {step.isProof && (step.analysis || step.answer) && <span className="float-right">□</span>}
               {!step.analysis && !step.answer && <p>请在这里补写推导依据。</p>}
             </div>
           ))}
@@ -183,8 +185,8 @@ function Explanation({ model, diagrams }: { model: Model; diagrams?: string[] })
 
 function Redo({ model, moveAnswer }: { model: Model; moveAnswer: boolean }) {
   const answers = model.lesson.solutions.filter(s => s.label !== '整题')
-    .map(s => s.label + ' ' + (s.answer && !/证明|求证/.test(s.title) ? s.answer : '见第 3 页'));
-  const key = answers.join('　') || model.main.answer;
+    .map(s => s.label + ' ' + (s.answer && !s.isProof ? s.answer : '见第 3 页'));
+  const key = answers.join('　') || (model.lesson.solutions[0].isProof ? '见第 3 页' : model.main.answer);
   return (
     <Page model={model} number={4} subtitle="整题复练卷">
       <Stem model={model} />

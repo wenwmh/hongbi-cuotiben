@@ -22,14 +22,17 @@ function alignAnnotation(page: HTMLElement) {
   const mark = page.querySelector('.lp-scan polygon')?.getBoundingClientRect();
   const note = page.querySelector<HTMLElement>('aside');
   const title = note?.querySelector('h2');
-  if (!mark || !title || !note) return;
+  if (!note) return;
   note.style.top = '';
+  note.style.removeProperty('--leader');
+  if (!mark || !title) return;
   const box = note.getBoundingClientRect();
   const paper = note.parentElement!.getBoundingClientRect();
   const anchor = title.getBoundingClientRect();
   const delta = mark.top + mark.height / 2 - anchor.top;
   note.style.top = Math.max(paper.top - box.top, Math.min(delta, paper.bottom - box.bottom)) + 'px';
-  note.style.setProperty('--leader', Math.max(0, anchor.left - mark.right) + 'px');
+  const length = anchor.left - mark.right;
+  if (length > 0) note.style.setProperty('--leader', length + 'px');
 }
 
 export async function preflight(root: HTMLElement) {
@@ -45,7 +48,10 @@ export async function preflight(root: HTMLElement) {
   for (const [i, page] of pages.entries()) {
     const label = '第 ' + (i + 1) + ' 页「' + page.getAttribute('aria-label') + '」';
     if (page.querySelector('.math-text code, .katex-error')) throw new Error(label + '公式无法排版，请检查公式。');
+    delete page.dataset.compact;
+    delete page.dataset.short;
     for (const formula of page.querySelectorAll<HTMLElement>('.katex')) {
+      formula.classList.remove('lp-wide');
       // Keep short relations intact. For long expressions use KaTeX's own
       // operator boundaries between .base groups, never split a fraction.
       const column = formula.closest<HTMLElement>(
@@ -53,8 +59,6 @@ export async function preflight(root: HTMLElement) {
       );
       if (column && formula.offsetWidth + 6 > column.clientWidth) formula.classList.add('lp-wide');
     }
-    delete page.dataset.compact;
-    delete page.dataset.short;
     if (!fits(page)) page.dataset.compact = '';
     if (i === 3 && !fits(page)) page.dataset.short = '';
     if (i === 0) alignAnnotation(page);

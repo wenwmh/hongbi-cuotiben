@@ -13,17 +13,20 @@ import { loadScan, type LessonScan } from './scan';
 interface Props {
   source: LessonSource;
   studentId?: string | null;
+  classId?: string | null;
   dirty: () => boolean;
   close: () => void;
 }
 
-export default function LessonDialog({ source, studentId, dirty, close }: Props) {
+export default function LessonDialog({ source, studentId, classId, dirty, close }: Props) {
   const [snapshot] = useState(source);
   const { result, student } = snapshot;
   const [page, setPage] = useState(snapshot.page);
   const [index, setIndex] = useState(0);
   const [moveAnswer, setMoveAnswer] = useState(false);
   const [diagrams, setDiagrams] = useState<string[]>([]);
+  const [diagramVersion, setDiagramVersion] = useState(0);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [fileError, setFileError] = useState('');
   const [readingFile, setReadingFile] = useState(false);
   const [checked, setChecked] = useState<object>();
@@ -31,10 +34,10 @@ export default function LessonDialog({ source, studentId, dirty, close }: Props)
   const [missing, setMissing] = useState(false);
   const portal = useRef<HTMLDivElement>(null);
   const similar = useQuery({
-    queryKey: ['lesson-practice', result.mistakeId, studentId],
-    enabled: Boolean(result.mistakeId),
+    queryKey: ['lesson-practice', result.mistakeId, classId, studentId],
+    enabled: Boolean(result.mistakeId && (classId || studentId)),
     queryFn: async () => {
-      const list = await api.listMistakes({ studentId: studentId ?? undefined });
+      const list = await api.listMistakes({ classId: classId ?? undefined, studentId: studentId ?? undefined });
       return list.find(m => m.id === result.mistakeId)?.similarItems?.filter(item => item.stemLatex?.trim()) ?? [];
     },
     retry: false,
@@ -78,9 +81,15 @@ export default function LessonDialog({ source, studentId, dirty, close }: Props)
     return () => { active = false; };
   }, [layout, scan]);
 
+  function restoreOriginalFigures() {
+    if (fileInput.current) fileInput.current.value = '';
+    setDiagrams([]);
+    setDiagramVersion(version => version + 1);
+    setFileError('');
+  }
+
   async function readDiagrams(files: File[]) {
     setFileError('');
-    setDiagrams([]);
     if (files.length > 2 || files.some(file => file.size > 512000)) {
       setFileError('请选择至多两张讲解图，每张不超过 500 KB。');
       return;
@@ -90,6 +99,7 @@ export default function LessonDialog({ source, studentId, dirty, close }: Props)
       const svgs = await Promise.all(files.map(file => file.text()));
       if (svgs.some(svg => !sanitizeSvgClient(svg))) throw new Error();
       setDiagrams(svgs);
+      setDiagramVersion(version => version + 1);
     } catch {
       setFileError('讲解图读取失败，请选择有效的 SVG 文件。');
     } finally {
@@ -138,10 +148,12 @@ export default function LessonDialog({ source, studentId, dirty, close }: Props)
           </label>}
         </> : !similar.isLoading && <p>暂无迁移题，第 2 页将保留同类巩固区。</p>}
         <label>第 3 页讲解图（可选，默认沿用原题图）
-          <input type="file" disabled={readingFile} className="block w-full" multiple accept=".svg"
+          <input ref={fileInput} type="file" disabled={readingFile} className="block w-full" multiple accept=".svg"
             onChange={e => void readDiagrams(Array.from(e.target.files ?? []))} />
         </label>
-        {fileError && <Button variant="secondary" onClick={() => setFileError('')}>沿用原题图</Button>}
+        {(fileError || diagrams.length > 0) && (
+          <Button variant="secondary" disabled={readingFile} onClick={restoreOriginalFigures}>沿用原题图</Button>
+        )}
         {!model.redo.hasStem && <p>缺少原题，重做时需对照原卷。</p>}
         {scan === null && <p>缺少原卷图，第 1 页改用题干与作答记录。</p>}
         {missing && <p>部分题图缺失，请对照原卷。</p>}
@@ -152,7 +164,7 @@ export default function LessonDialog({ source, studentId, dirty, close }: Props)
       </div>
       {scan !== undefined && createPortal(
         <div ref={portal} className="lp-portal" aria-hidden="true" data-ready={canPrint || undefined}>
-          <LessonPrintBody key={JSON.stringify([page, index, moveAnswer, diagrams.length])}
+          <LessonPrintBody key={JSON.stringify([page, index, moveAnswer, diagramVersion])}
             model={model} scan={scan ?? undefined} diagrams={diagrams} moveAnswer={moveAnswer} />
         </div>, document.body,
       )}

@@ -70,6 +70,36 @@ export function projection([[x0,y0], [x1,y1], [x2,y2], [x3,y3]]: DocumentCorners
   };
 }
 
+// Clip each edge of the projected quadrilateral to the rectified sheet. A
+// tilted box can intersect a corner even when all four vertices are outside.
+export function clipToSheet(points: Point[]): Point[] {
+  if (points.some(point => point.some(n => !Number.isFinite(n)))) return [];
+  for (const axis of [0, 1] as const) {
+    for (const edge of [0, 1]) {
+      if (points.length < 3) return [];
+      const inside = (p: Point) => edge === 0 ? p[axis] >= 0 : p[axis] <= 1;
+      const clipped: Point[] = [];
+      let prev = points[points.length - 1];
+      for (const curr of points) {
+        if (inside(prev) !== inside(curr)) {
+          const t = (edge - prev[axis]) / (curr[axis] - prev[axis]);
+          const other = 1 - axis;
+          const value = prev[other] + t * (curr[other] - prev[other]);
+          clipped.push(axis === 0 ? [edge, value] : [value, edge]);
+        }
+        if (inside(curr)) clipped.push(curr);
+        prev = curr;
+      }
+      points = clipped;
+    }
+  }
+  const area = points.reduce((sum, [x, y], i) => {
+    const [nextX, nextY] = points[(i + 1) % points.length];
+    return sum + x * nextY - y * nextX;
+  }, 0);
+  return Number.isFinite(area) && area !== 0 ? points : [];
+}
+
 function rectify(image: HTMLImageElement, boxes: Evidence['boxes'], slice: boolean) {
   const scale = Math.min(1, 1772 / image.naturalWidth, 2598 / image.naturalHeight);
   const width = Math.max(2, Math.round(image.naturalWidth * scale));
@@ -118,8 +148,8 @@ function rectify(image: HTMLImageElement, boxes: Evidence['boxes'], slice: boole
   }
   output.putImageData(result, 0, 0);
   const polygons = boxes.flatMap(([l,t,r,b]) => {
-    const points = [[l,t],[r,t],[r,b],[l,b]].map(([x,y]) => inverse(x/1000, y/1000));
-    if (points.some(point => point.some(n => n < 0 || n > 1))) return [];
+    const points = clipToSheet([[l,t],[r,t],[r,b],[l,b]].map(([x,y]) => inverse(x/1000, y/1000)));
+    if (!points.length) return [];
     return [points.map(([x,y]) => [x*w, y*hOut].join(',')).join(' ')];
   });
   return { url: output.canvas.toDataURL('image/jpeg', 0.89), width: w, height: hOut, polygons, slice };
@@ -128,7 +158,8 @@ function rectify(image: HTMLImageElement, boxes: Evidence['boxes'], slice: boole
 export type LessonScan = ReturnType<typeof rectify>;
 
 export async function loadScan({ slice, pageUrl, boxes }: Evidence, signal: AbortSignal) {
-  for (const url of [slice, pageUrl]) {
+  const urls = boxes.length ? [pageUrl, slice] : [slice, pageUrl];
+  for (const url of urls) {
     if (!url || signal.aborted) continue;
     const image = new Image();
     const cancel = () => image.removeAttribute('src');
@@ -138,7 +169,7 @@ export async function loadScan({ slice, pageUrl, boxes }: Evidence, signal: Abor
       await image.decode();
       if (!signal.aborted) return rectify(image, url === slice ? [] : boxes, url === slice);
     } catch {
-      // A missing legacy crop may still have an intact original page.
+      // The other source may still be available.
     } finally {
       signal.removeEventListener('abort', cancel);
     }

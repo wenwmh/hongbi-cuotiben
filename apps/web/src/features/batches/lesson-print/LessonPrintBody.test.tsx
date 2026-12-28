@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { render } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render } from '@testing-library/react';
 import { paperQuestion, questionResult, type PartResult } from '@hongbi/schema';
 import { buildLessonPrintModel, type LessonSource } from './lessonModel';
 import { LessonPrintBody } from './LessonPrintBody';
-import { paperCorners, projection } from './scan';
+import { clipToSheet, loadScan, paperCorners, projection } from './scan';
+import { LessonFigures } from './LessonFigures';
 
 const time = '2026-12-28T00:00:00Z';
 const svg = '<svg viewBox="0 0 100 90"><path d="M2 2L80 2L2 60Z" fill="none" stroke="black"/></svg>';
@@ -48,12 +50,49 @@ describe('单题四页讲评', () => {
     expect(model.review.cards.map(c => c.answer)).toEqual(['$a=3$', '$S=6$']);
     expect(model.evidence.focus.label).toBe('(2)');
     expect(pages[1]).toHaveTextContent('找高');
+    expect(pages[1].querySelector('.lp-card[data-grade="full"]')).toHaveTextContent('核对结论');
+    expect(pages[1].querySelector('.lp-card[data-grade="partial"]')).toHaveTextContent('失分处');
     expect(pages[1].querySelector('.lp-check')).toHaveTextContent('面积加倍');
     expect(pages[2].querySelectorAll('figure')).toHaveLength(2);
     expect(pages[3].querySelectorAll('figure')).toHaveLength(2);
     expect(pages[3].querySelector('.lp-stem')).not.toHaveTextContent('底乘高');
     expect(pages[3].querySelectorAll('.lp-rules > div')).toHaveLength(13);
     expect(pages[3]).toHaveTextContent('老师复核');
+  });
+
+  it('constrains long headers, names, three topics and footers to a single ellipsized line', () => {
+    const knowledgePoints = ['面积', '相似', '全等'].map(topic => topic.repeat(80));
+    const { pages } = print({
+      ...source, batch: '期末试卷'.repeat(50), student: '学生'.repeat(60),
+      result: { ...result, paperQuestion: { ...paper, knowledgePoints } },
+    });
+    const style = document.createElement('style');
+    style.textContent = readFileSync('src/features/batches/lesson-print/paper.css', 'utf8');
+    document.head.append(style);
+    try {
+      expect(pages[2].querySelector('.lp-heading > span')).toHaveTextContent(knowledgePoints.join(' · '));
+      for (const page of pages) {
+        for (const selector of ['header span', 'header strong', 'footer span', '.lp-heading > span']) {
+          const css = getComputedStyle(page.querySelector(selector)!);
+          expect(css.minWidth).toMatch(/^0(px)?$/);
+          expect(css.whiteSpace).toBe('nowrap');
+          expect(css.overflow).toBe('hidden');
+          expect(css.textOverflow).toBe('ellipsis');
+        }
+      }
+    } finally {
+      style.remove();
+    }
+  });
+
+  it.each([
+    ['25', '求证两三角形全等。'], ['25（证明题）', '说明两三角形全等的理由。'],
+  ])('marks a standalone proof in %s %s and hides the conclusion on page four', (questionNo, stemLatex) => {
+    const q = { ...paper, parts: [], stemLatex, analysisLatex: '利用边角边。', answerLatex: '两三角形全等' };
+    const { pages } = print({ ...source, result: { ...result, questionNo, paperQuestion: q, partResults: [] } });
+    expect(pages[2].querySelector('.lp-step')).toHaveTextContent('□');
+    expect(pages[3].querySelector('.lp-check')).toHaveTextContent('见第 3 页');
+    expect(pages[3].querySelector('.lp-check')).not.toHaveTextContent(q.answerLatex);
   });
 
   it('preserves a long stem including the final condition', () => {
@@ -75,6 +114,30 @@ describe('单题四页讲评', () => {
     expect(print({ ...source, result: { ...result, paperQuestion: q } }).pages[2]).toHaveTextContent('请对照原卷');
     const unsafe = { ...q, figureSvg: svg.replace('</svg>', '<script>alert(1)</script></svg>') };
     expect(print({ ...source, result: { ...result, paperQuestion: unsafe } }).pages[2].querySelector('script')).toBeNull();
+  });
+
+  it('retries a replaced image and isolates texture IDs from the original diagram', () => {
+    const { container, rerender } = render(<LessonFigures items={[{ image: 'broken', label: '图' }]} />);
+    fireEvent.error(container.querySelector('img')!);
+    expect(container.querySelector('[data-missing]')).toBeTruthy();
+    rerender(<LessonFigures items={[{ image: 'new', label: '图' }]} />);
+    expect(container.querySelector('img')).toHaveAttribute('src', 'new');
+    const shaded = '<svg xmlns="http://www.w3.org/2000/svg"><rect id="lines" fill="#dce7f2"/><rect id="lp-dots" fill="#f6e2e0"/></svg>';
+    rerender(<LessonFigures explain items={Array(4).fill({ svg: shaded, label: '图' })} />);
+    expect(container.querySelectorAll('figure')).toHaveLength(4);
+    expect(container.querySelector('.lp-figures')).toHaveStyle('--figure-rows: 2');
+    const ids = [...container.querySelectorAll('[id]')].map(el => el.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const figure of container.querySelectorAll('figure')) {
+      const patterns = figure.querySelectorAll('pattern');
+      expect(patterns).toHaveLength(2);
+      const regions = figure.querySelectorAll('.lp-vector rect');
+      expect(regions).toHaveLength(2);
+      regions.forEach((rect, i) => {
+        expect(patterns[i].id).toMatch(/-lp-(dots|lines)$/);
+        expect(rect).toHaveAttribute('fill', 'url(#' + patterns[i].id + ')');
+      });
+    }
   });
 
   it('provides reflection space when there is no transfer question', () => {
@@ -118,6 +181,40 @@ describe('单题四页讲评', () => {
     } });
     expect(model.evidence.slice).toBeUndefined();
     expect(model.evidence.boxes).toEqual([[10,10,30,30]]);
+  });
+
+  it('prefers the marked original with an answerSliceKey and still tries the crop if loading fails', async () => {
+    const { evidence } = buildLessonPrintModel({ ...source, result: {
+      ...source.result, answerSliceKey: 'crop.webp',
+      answerRegions: [{ page: 1, kind: 'work', source: 'teacher', bbox: [10,20,70,80] }],
+    } });
+    expect(evidence.slice).toContain('v=crop.webp');
+    expect(evidence.pageUrl).toContain('/pages/1');
+    const requests: string[] = [];
+    vi.stubGlobal('Image', class {
+      src = '';
+      async decode() { requests.push(this.src); throw new Error('missing'); }
+    });
+    try {
+      const { signal } = new AbortController();
+      await loadScan(evidence, signal);
+      expect(requests).toEqual([evidence.pageUrl, evidence.slice]);
+      requests.length = 0;
+      await loadScan({ ...evidence, boxes: [] }, signal);
+      expect(requests).toEqual([evidence.slice, evidence.pageUrl]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clips projected boxes at sheet edges and drops invalid, outside and collapsed ones', () => {
+    expect(clipToSheet([[-0.01,0.2],[0.8,0.2],[0.8,1.1],[-0.01,1.1]]))
+      .toEqual([[0,1],[0,0.2],[0.8,0.2],[0.8,1]]);
+    for (const x of [NaN, Infinity, -Infinity]) {
+      expect(clipToSheet([[x,0],[1,0],[1,1],[0,1]])).toEqual([]);
+    }
+    expect(clipToSheet([[-2,0],[-1,0],[-1,1],[-2,1]])).toEqual([]);
+    expect(clipToSheet([[0,0],[0,0],[0,1],[0,1]])).toEqual([]);
   });
 
   it('maps an oblique document back to a rectangle and preserves uncertain borders', () => {
