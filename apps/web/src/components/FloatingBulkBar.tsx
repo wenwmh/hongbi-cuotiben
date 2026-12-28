@@ -25,7 +25,8 @@ export function FloatingBulkBar({ count, unit, detail = '', clearLabel, onClear,
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={reduced ? { duration: 0 } : TRANSITION_CONTENT_SOFT}
-            className="no-print fixed bottom-5 left-1/2 z-30 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-[6px] bg-[var(--action-ink)] px-4 py-2.5 text-xs text-white shadow-lg"
+            className="no-print fixed bottom-5 left-1/2 z-30 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-[6px] bg-[var(--action-ink)] px-4 py-2.5 text-xs text-white shadow-lg
+              [&_button]:focus-visible:outline-2! [&_button]:focus-visible:outline-solid! [&_button]:focus-visible:outline-offset-2! [&_button]:focus-visible:outline-white!"
           >
             <div className="flex flex-wrap items-center justify-center gap-x-3">
               <span className="font-medium tabular-nums" aria-live="polite">{`已选 ${count} ${unit}${detail}`}</span>
@@ -34,7 +35,7 @@ export function FloatingBulkBar({ count, unit, detail = '', clearLabel, onClear,
                 {clearLabel}
               </button>
             </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 [&_button]:focus-visible:ring-white">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {children}
             </div>
           </motion.div>

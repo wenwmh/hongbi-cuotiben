@@ -27,7 +27,7 @@ function openDialog() {
     </QueryClientProvider>,
   );
   fireEvent.click(screen.getByRole('button', { name: '批量开户' }));
-  return screen.getByLabelText('导入 Excel 或 CSV');
+  return screen.getByLabelText('选择 Excel 或 CSV 文件');
 }
 
 function tryDismiss() {

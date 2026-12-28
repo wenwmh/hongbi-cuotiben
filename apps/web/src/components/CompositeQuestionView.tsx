@@ -670,14 +670,13 @@ export function AnswerSlicePreview({
             </button>
           </div>
         </div>
-
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          aria-label={`放大查看${label}`}
-          className="group relative block max-w-full overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-white p-2 text-left transition-colors hover:border-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
-        >
-          {silentOnError ? (
+        {silentOnError ? (
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            aria-label={`放大查看${label}`}
+            className="group relative block max-w-full overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-white p-2 text-left transition-colors hover:border-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-zoom-in"
+          >
             <img
               key={src}
               src={src}
@@ -690,19 +689,20 @@ export function AnswerSlicePreview({
                 compact ? 'max-h-36' : 'max-h-52',
               )}
             />
-          ) : (
-            <SafeImage
-              src={src}
-              alt={label}
-              compact={compact}
-              fallbackLabel="作答切片加载失败"
-              className={cn(
-                'mx-auto w-auto max-w-full rounded-[3px] object-contain',
-                compact ? 'max-h-36' : 'max-h-52',
-              )}
-            />
-          )}
-        </button>
+          </button>
+        ) : (
+          <SafeImage
+            src={src}
+            alt={label}
+            compact={compact}
+            fallbackLabel="作答切片加载失败"
+            onClick={() => setExpanded(true)}
+            className={cn(
+              'w-auto max-w-full cursor-zoom-in rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 object-contain hover:border-[var(--brand)]',
+              compact ? 'max-h-36' : 'max-h-52',
+            )}
+          />
+        )}
       </div>
 
       <ModalDialog

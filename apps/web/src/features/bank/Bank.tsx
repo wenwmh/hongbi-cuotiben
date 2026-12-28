@@ -122,7 +122,7 @@ export function Bank(props: BankProps) {
                   checked={filters.hide}
                   onCheckedChange={(hide) => filter({ hide })}
                 />
-                隐藏已考过
+                隐藏已有判分的题
               </label>
             </form>
             <Facets

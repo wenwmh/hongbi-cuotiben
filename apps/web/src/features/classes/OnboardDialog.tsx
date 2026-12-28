@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ClassRoom } from '@hongbi/schema';
-import { Button, DialogActionBar, Field, Input, ModalDialog, Textarea } from '@/components/ui/primitives';
+import { Button, buttonVariants, cn, DialogActionBar, Field, Input, ModalDialog, Textarea } from '@/components/ui/primitives';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { editableRoster, parseRoster, processRoster, readRoster, retryText, type RosterRow } from './onboarding';
 
@@ -126,7 +126,7 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
       footer={<DialogActionBar error={[error, copyError].filter(Boolean).join('。')}>
         <Button variant="secondary" disabled={lock.locked} onClick={close}>{hasReceipts ? '完成分发' : done ? '关闭' : '取消'}</Button>
         {preview.length > 0 &&
-          <Button variant="secondary" disabled={lock.locked} onClick={edit}>
+          <Button variant={done && !hasReceipts ? 'primary' : 'secondary'} disabled={lock.locked} onClick={edit}>
             {done ? `仅重试失败行（${preview.length}）` : '返回修改'}
           </Button>}
         {hasReceipts &&
@@ -134,23 +134,34 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
             {currentCopy?.copied ? '已复制' : '复制成功账号及密码'}
           </Button>}
         {!done && (preview.length ?
-          <Button disabled={!pending.length} loading={lock.locked} onClick={() => void lock.run(submit)}>
+          <Button variant="primary" disabled={!pending.length} loading={lock.locked} onClick={() => void lock.run(submit)}>
             确认开户（{pending.length}）
           </Button> :
-          <Button loading={lock.locked} onClick={() => void lock.run(check)}>预览开户</Button>)}
+          <Button variant="primary" loading={lock.locked} onClick={() => void lock.run(check)}>预览开户</Button>)}
       </DialogActionBar>}>
       {done && Array.from(summary, ([key, group]) =>
         <p key={key} className="mb-3 text-sm font-medium">{group.name} · 成功 {group.success} 人，失败 {group.failed} 人</p>)}
       {!done && !preview.length && (
         <div className="space-y-4 text-sm">
-          <Field id="roster-file" label="导入 Excel 或 CSV">
-            <Input type="file" accept=".xlsx,.csv" disabled={lock.locked} onChange={event => {
-              const file = event.target.files?.[0];
-              event.target.value = '';
-              if (file) void lock.run(() => load(file));
-            }} />
-          </Field>
-          {filename ? <p>{filename} 已读取。<Button variant="ghost" disabled={lock.locked} onClick={() => { setFilename(''); setRoster(''); }}>清除文件</Button></p> :
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="roster-file" className={cn(
+              buttonVariants({ variant: 'secondary' }),
+              'relative focus-within:ring-2 focus-within:ring-[var(--accent-link)] max-sm:min-h-10',
+              lock.locked && 'pointer-events-none opacity-45',
+            )}>
+              <input id="roster-file" type="file" accept=".xlsx,.csv" className="sr-only"
+                aria-describedby="roster-file-hint" disabled={lock.locked} onChange={event => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) void lock.run(() => load(file));
+                }} />
+              选择 Excel 或 CSV 文件
+            </label>
+            <span id="roster-file-hint" className="text-xs text-[var(--ink-secondary)]">
+              支持 .xlsx、.csv，文件不超过 5 MB
+            </span>
+          </div>
+          {filename ? <p className="break-all" role="status">{filename} 已读取。<Button variant="ghost" disabled={lock.locked} onClick={() => { setFilename(''); setRoster(''); }}>清除文件</Button></p> :
             <Field id="roster-text" label="粘贴花名册">
               <Textarea disabled={lock.locked} rows={6} value={editableRoster(roster)} onChange={event => setRoster(event.target.value)}
                 placeholder={'姓名,学号,班级,初始密码\n李禾,00123\n林小禾'} />

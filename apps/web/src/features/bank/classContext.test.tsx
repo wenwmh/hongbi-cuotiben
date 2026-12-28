@@ -4,10 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppProviders } from '@/app/providers';
 import { MistakesPage } from '../mistakes/MistakesPage';
 import { PapersPage } from '../papers/PapersPage';
+import { pageSize } from './catalog';
 
 const classes = [
   { id: 'a', name: '一班' },
   { id: 'b', name: '二班' },
+  { id: 'empty', name: '三班' },
 ];
 const batches = [
   { id: 'a1', classId: 'a', title: '一班周练', counts: { done: 1 } },
@@ -39,11 +41,13 @@ beforeEach(() => {
               knowledgePoints: [],
               defaultMaxScore: 3,
               usageCount: 0,
-              classErrorRate: classId === 'a' ? 0.2 : 0.6,
+              classErrorRate: classId === 'empty' ? null : classId === 'a' ? 0.2 : 0.6,
+              classApplicableCount: classId === 'empty' ? 0 : 5,
             },
           ]
         : [];
-      return Response.json({ items, total: items.length });
+      const total = searchParams.get('q') === '多页' ? pageSize + 1 : items.length;
+      return Response.json({ items, total });
     }
     if (pathname.endsWith('/students')) {
       const name = pathname.includes('/a/') ? '小明' : '小林';
@@ -148,6 +152,64 @@ it('二班题库往返试卷管理和查重时保留班级与统计数据', asyn
     expect(params().get('classId')).toBe('b');
     expect(await screen.findByText('60%')).toBeVisible();
   }
+});
+
+it('零有效判分的题目仍可筛选，勾选时列表为批量操作留出空间', async () => {
+  openPage('/papers?tab=pool&classId=empty');
+  await screen.findByText('暂无已核分数据');
+  const hide = screen.getByRole('switch', { name: '隐藏已有判分的题' });
+  await waitFor(() => expect(hide).toBeEnabled());
+  fireEvent.click(hide);
+  expect(hide).toBeChecked();
+  const list = screen.getByRole('list', { name: '题库列表' });
+  expect(within(list).getByText('暂无已核分数据')).toBeVisible();
+  const checkbox = within(list).getByRole('checkbox');
+  fireEvent.click(checkbox);
+  expect(list).toHaveClass('pb-24', 'max-sm:pb-36');
+  const bar = screen.getByRole('group', { name: '批量操作' });
+  expect(bar).toHaveClass(
+    '[&_button]:focus-visible:outline-solid!', '[&_button]:focus-visible:outline-white!',
+    '[&_button]:focus-visible:outline-2!', '[&_button]:focus-visible:outline-offset-2!',
+  );
+  expect(within(bar).getByRole('button', { name: '一键组卷' }))
+    .toHaveClass('bg-[var(--bg-surface)]', 'text-[var(--ink-primary)]');
+  fireEvent.click(checkbox);
+  expect(list).not.toHaveClass('pb-24');
+});
+
+it('多页题库将悬浮条留白置于翻页按钮之后', async () => {
+  openPage('/papers?tab=pool&classId=a&q=多页');
+  const next = await screen.findByRole('button', { name: '下一页' });
+  const list = screen.getByRole('list', { name: '题库列表' });
+  const checkbox = within(list).getByRole('checkbox');
+  fireEvent.click(checkbox);
+  expect(list).not.toHaveClass('pb-24');
+  expect(next.parentElement).toHaveClass('pb-24', 'max-sm:pb-36');
+  fireEvent.click(checkbox);
+  expect(next.parentElement).not.toHaveClass('pb-24');
+});
+
+it('切学生更新当前链接，刷新和同班前进后退跟随链接并清除旧选择', async () => {
+  const base = '/mistakes?view=history&classId=a';
+  const page = openPage(base);
+  await screen.findByRole('heading', { name: /小明.*1 题/ });
+  await select('学生', '小雨');
+  expect(Object.fromEntries(page.params())).toEqual({ view: 'history', classId: 'a', studentId: 'shared' });
+  const link = '/mistakes' + page.router.state.location.search;
+  page.unmount();
+
+  const { router, navigate } = openPage(link);
+  expect(await screen.findByRole('heading', { name: /小雨.*1 题/ })).toBeVisible();
+  await navigate(base);
+  await screen.findByRole('heading', { name: /小明.*1 题/ });
+  await select('考点', '圆');
+  fireEvent.click(screen.getByRole('checkbox'));
+  await act(async () => { await router.navigate(-1); });
+  expect(screen.getByRole('combobox', { name: '学生' })).toHaveTextContent('小雨');
+  expect(screen.getByRole('combobox', { name: '考点' })).toHaveTextContent('全部考点');
+  expect(screen.getByRole('checkbox')).not.toBeChecked();
+  await act(async () => { await router.navigate(1); });
+  expect(screen.getByRole('combobox', { name: '学生' })).toHaveTextContent('小明');
 });
 
 it('历史错题保留初始学生深链，顶栏与页内切班都重置学生、勾选和考点', async () => {

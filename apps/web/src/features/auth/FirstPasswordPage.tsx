@@ -1,9 +1,32 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { passwordPatch, type User } from '@hongbi/schema';
+import { Eye, EyeOff } from 'lucide-react';
 import { Button, Field, Input } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { useSubmitLock } from '@/lib/useSubmitLock';
+
+function PasswordField({ id, name, label }: {
+  id: string;
+  name: 'oldPassword' | 'newPassword' | 'confirm';
+  label: string;
+}) {
+  const [visible, setVisible] = useState(false);
+  const Icon = visible ? EyeOff : Eye;
+  return (
+    <Field id={id} label={name === 'newPassword' ? label + '（12–256 位）' : label}>
+      <div className="relative">
+        <Input name={name} required type={visible ? 'text' : 'password'} className="pr-11"
+          autoComplete={name === 'oldPassword' ? 'current-password' : 'new-password'} />
+        <Button type="button" variant="ghost" className="absolute inset-y-0 right-0 w-10 px-0"
+          aria-controls={id} aria-label={(visible ? '隐藏' : '显示') + label}
+          onClick={() => setVisible(value => !value)}>
+          <Icon size={16} aria-hidden="true" />
+        </Button>
+      </div>
+    </Field>
+  );
+}
 
 export function FirstPasswordPage({ user }: { user: User }) {
   const cache = useQueryClient();
@@ -36,11 +59,11 @@ export function FirstPasswordPage({ user }: { user: User }) {
         }}>
         <h1 className="text-xl font-semibold">首次登录，请设置正式密码</h1>
         <p className="text-sm text-[var(--ink-secondary)]">{user.displayName || user.username}，修改临时密码后即可访问作业、成绩与错题本。</p>
-        <Field id="first-old" label="临时密码"><Input name="oldPassword" type="password" autoComplete="current-password" required /></Field>
-        <Field id="first-new" label="正式密码（12–256 位）"><Input name="newPassword" type="password" autoComplete="new-password" required /></Field>
-        <Field id="first-confirm" label="确认正式密码"><Input name="confirm" type="password" autoComplete="new-password" required /></Field>
+        <PasswordField id="first-old" name="oldPassword" label="临时密码" />
+        <PasswordField id="first-new" name="newPassword" label="正式密码" />
+        <PasswordField id="first-confirm" name="confirm" label="确认正式密码" />
         {error && <p role="alert" className="text-sm text-[var(--verdict-wrong)]">{error}</p>}
-        <Button type="submit" className="w-full" loading={lock.locked}>保存并继续</Button>
+        <Button type="submit" variant="primary" className="w-full" loading={lock.locked}>保存并继续</Button>
         <Button type="button" variant="ghost" disabled={lock.locked} onClick={() => void lock.run(async () => {
           try {
             await api.logout();

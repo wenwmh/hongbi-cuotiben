@@ -105,15 +105,16 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
       </label>
       <FloatingBulkBar count={selected.length} unit="题" detail={` · 合计 ${formatScore(score)} 分`}
         clearLabel="清空全部" onClear={manage.clear}>
-        <Button size="sm" className="px-2 max-sm:min-h-[40px]"
+        <Button size="sm" variant="ghost" className="px-2 text-white/90 hover:bg-white/10 hover:text-white max-sm:min-h-[40px]"
           disabled={!manage.verifyCount} onClick={(e) => manage.prepare('verify', e.currentTarget)}>
           批量入库（{manage.verifyCount}）
         </Button>
-        <Button size="sm" className="px-2 text-[var(--verdict-wrong)] max-sm:min-h-[40px]"
+        <Button size="sm" variant="ghost" className="px-2 text-[var(--verdict-wrong-border)] hover:bg-white/10 hover:text-[var(--verdict-wrong-bg)] max-sm:min-h-[40px]"
           disabled={!manage.deleteCount} onClick={(e) => manage.prepare('delete', e.currentTarget)}>
           删除（{manage.deleteCount}）
         </Button>
-        <Button size="sm" variant="brand" className="border border-[var(--brand-border)] px-2 max-sm:min-h-[40px]"
+        <Button size="sm" variant="primary"
+          className="bg-[var(--bg-surface)] px-3 font-semibold text-[var(--ink-primary)] hover:bg-[var(--brand-tint)] max-sm:min-h-[40px]"
           disabled={selected.length === incomplete || deleting} onClick={assemble}>一键组卷</Button>
       </FloatingBulkBar>
       {hidden > 0 && <p className="mt-1">本页已选 {count} 题，入库和删除仅限本页。另 {hidden} 题仅参与组卷。</p>}

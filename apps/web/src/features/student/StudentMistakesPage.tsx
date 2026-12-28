@@ -52,7 +52,7 @@ import { Button, FormError, Input, Spinner, Textarea, cn } from '@/components/ui
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { ContentSoftSwap, TRANSITION_SNAPPY } from '@/components/ui/motion';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
-import { AnswerSlicePreview } from '@/components/CompositeQuestionView';
+import { StudentAnswerSlice } from './StudentAnswerSlice';
 import { SafeImage } from '@/components/SafeImage';
 import { useToast } from '@/app/providers';
 import { formatFileSize, StudentImageLightbox, type LightboxImageItem } from './studentUi';
@@ -1607,6 +1607,7 @@ function StudentMistakesBook({ source }: { source?: MistakeSourceFilter }) {
                   focus={attemptFocus}
                   pageIndex={activeIndex}
                   totalCount={mistakes.length}
+                  hiddenOnMobile={!mobileDetailOpen}
                   recheckingIndex={recheckingMap[activeMistake.id] ?? null}
                   onRecheckExisting={(mistakeId, index) => {
                     if (mistakeId in recheckingMap) return;
@@ -1672,6 +1673,7 @@ function MistakeWorkbookSheet({
   pageIndex,
   totalCount,
   hideMobileBackBar = false,
+  hiddenOnMobile = false,
   recheckingIndex,
   onRecheckExisting,
   onBack,
@@ -1688,6 +1690,7 @@ function MistakeWorkbookSheet({
   pageIndex: number;
   totalCount: number;
   hideMobileBackBar?: boolean;
+  hiddenOnMobile?: boolean;
   recheckingIndex: number | null;
   onRecheckExisting: (mistakeId: string, index: number) => void;
   onBack: () => void;
@@ -2116,12 +2119,7 @@ function MistakeWorkbookSheet({
           ) : null}
 
           {enrichedMistake.answerSliceUrl && (
-            <div className="mt-3.5">
-              <AnswerSlicePreview
-                src={enrichedMistake.answerSliceUrl}
-                label="我的原卷作答与辅助线切片（点击放大细看当时画法）"
-              />
-            </div>
+            <StudentAnswerSlice src={enrichedMistake.answerSliceUrl} hiddenOnMobile={hiddenOnMobile} />
           )}
 
           {/* 严格遵守 showAnswers=false 防泄题；有解析时用浅朱砂纸块点明（无刺眼粗红框），支持折叠防偷看 */}
