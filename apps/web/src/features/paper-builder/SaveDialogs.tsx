@@ -7,11 +7,12 @@ import type { QuestionEditor } from './useQuestionEditor';
 
 export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
   const {
-    question, onStaleReload, push, no, answerLatex, analysisLatex, partDrafts, deleteOpen,
+    question, onStaleReload, push, baseQuestion, answerLatex, analysisLatex, partAnswersDirty, deleteOpen,
     setDeleteOpen, deleteError, setDeleteError, deleteVersionRef, deleteTrigger, deleteLock,
     conflictState, setConflictState, confirmAnswerOpen, setConfirmAnswerOpen, applySavedQuestion,
     saveMutation, confirmAnswerMutation, deleteMutation,
   } = editor;
+  const savedAnswers = (baseQuestion.parts ?? []).filter((part) => part.answerLatex?.trim());
   return (
     <>
       <ConfirmDialog
@@ -56,7 +57,7 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
       <ModalDialog
         open={confirmAnswerOpen}
         onOpenChange={setConfirmAnswerOpen}
-        title={`确认第 ${no || question.no} 题参考答案`}
+        title={`确认第 ${baseQuestion.no} 题参考答案`}
         description="确认后将把本题参考答案来源标记为「教师审定」，后续 AI 阅卷将以该答案作为正式标准。"
         widthClass="max-w-xl"
         footer={
@@ -73,6 +74,7 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
               size="sm"
               variant="primary"
               loading={confirmAnswerMutation.isPending}
+              disabled={partAnswersDirty || saveMutation.isPending}
               onClick={() => confirmAnswerMutation.mutate()}
             >
               <Check className="h-3.5 w-3.5" />
@@ -85,22 +87,16 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
           <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3">
             <div className="mb-1 text-[11px] font-medium text-[var(--ink-secondary)]">当前参考答案</div>
             <div className="text-[var(--ink-primary)] space-y-1.5">
-              {answerLatex.trim() ? (
-                <MathText text={answerLatex.trim()} />
-              ) : partDrafts.some((p) => p.answerLatex.trim()) ? (
-                partDrafts
-                  .filter((p) => p.answerLatex.trim())
-                  .map((p) => (
-                    <div key={p.id}>
-                      <span className="font-mono-data font-medium text-[var(--ink-secondary)]">
-                        {p.partNo}{' '}
-                      </span>
-                      <MathText text={p.answerLatex.trim()} />
-                    </div>
-                  ))
-              ) : (
-                '（空）'
-              )}
+              {answerLatex.trim() && <MathText text={answerLatex.trim()} />}
+              {savedAnswers.map((part) => (
+                <div key={part.id}>
+                  <span className="font-mono-data font-medium text-[var(--ink-secondary)]">
+                    {part.partNo}{' '}
+                  </span>
+                  <MathText text={part.answerLatex.trim()} />
+                </div>
+              ))}
+              {!answerLatex.trim() && !savedAnswers.length && '（空）'}
             </div>
           </div>
           {analysisLatex.trim() && (

@@ -49,6 +49,37 @@ export interface PartDraft {
   figureImageKey: string | null;
 }
 
+export const savePartAnswersNotice = '请先保存小问修改后再审定';
+
+type PartAnswer = Pick<PartDraft, 'id' | 'partNo' | 'answerLatex' | 'analysisLatex' | 'rubric'>;
+
+function samePartRubric(draft: readonly RubricItem[], saved: readonly RubricItem[]) {
+  if (draft.length !== saved.length) return false;
+  const byId = new Map(saved.map((item) => [item.id, item]));
+  for (const item of draft) {
+    const original = byId.get(item.id);
+    if (!original || item.step.trim() !== original.step.trim() || item.points !== original.points) return false;
+    if ((item.rule ?? '').trim() !== (original.rule ?? '').trim()) return false;
+    byId.delete(item.id);
+  }
+  return true;
+}
+
+export function hasUnsavedPartAnswers(drafts: readonly PartAnswer[], saved: readonly PartAnswer[] | undefined) {
+  const parts = saved ?? [];
+  if (drafts.length !== parts.length) return true;
+  const byId = new Map(parts.map((part) => [part.id, part]));
+  for (const draft of drafts) {
+    const part = byId.get(draft.id);
+    if (!part || draft.partNo.trim() !== part.partNo.trim()) return true;
+    if (draft.answerLatex.trim() !== (part.answerLatex ?? '').trim()) return true;
+    if ((draft.analysisLatex ?? '').trim() !== (part.analysisLatex ?? '').trim()) return true;
+    if (!samePartRubric(draft.rubric ?? [], part.rubric ?? [])) return true;
+    byId.delete(draft.id);
+  }
+  return false;
+}
+
 export function toPartDrafts(parts: readonly QuestionPart[] | undefined): PartDraft[] {
   return (parts ?? []).map((p, idx) => ({
     id: p.id || `p-${idx + 1}`,

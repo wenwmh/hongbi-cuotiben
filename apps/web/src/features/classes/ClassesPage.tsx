@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -104,8 +104,8 @@ export function ClassesPage() {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [copiedLinkCode, setCopiedLinkCode] = useState<string | null>(null);
 
-  const [addStudentsOpen, setAddStudentsOpen] = useState(false);
-  const [studentsText, setStudentsText] = useState('');
+  const [importDraft, setImportDraft] = useState<{ classId: string; text: string } | null>(null);
+  const studentsText = importDraft?.text ?? '';
   const [studentsFieldError, setStudentsFieldError] = useState<string>();
   const [addStudentsFormError, setAddStudentsFormError] = useState<string>();
   const [bulkImportResult, setBulkImportResult] = useState<{
@@ -255,58 +255,59 @@ export function ClassesPage() {
   });
 
   const addStudentsMutation = useMutation({
-    mutationFn: (validUsernames: string[]) =>
-      api.addClassStudents(selectedId!, {
-        students: validUsernames.map((username) => ({ username })),
-      }),
-    onSuccess: (res) => {
-      void queryClient.invalidateQueries({ queryKey: ['class', selectedId, 'students'] });
+    mutationFn: ({ classId, usernames }: { classId: string; usernames: string[] }) =>
+      api.addClassStudents(classId, { students: usernames.map((username) => ({ username })) }),
+    onSuccess: (_, { classId }) => {
+      void queryClient.invalidateQueries({ queryKey: ['class', classId, 'students'] });
       void queryClient.invalidateQueries({ queryKey: ['assignments'] });
       void queryClient.invalidateQueries({ queryKey: ['assignment'] });
-      setStudentsText('');
-      setStudentsFieldError(undefined);
-      setAddStudentsFormError(undefined);
-
-      if (Array.isArray(res)) {
-        setBulkImportResult(null);
-        setAddStudentsOpen(false);
-        push(`已向班级花名册录入 ${res.length} 名学生`, 'success');
-        return;
-      }
-
-      const structured = res as BulkAddClassStudentsResponse;
-      const activations = structured.activations ?? [];
-      const addedExisting = structured.addedExisting ?? [];
-      const alreadyInClass = structured.alreadyInClass ?? [];
-      const failed = structured.failed ?? [];
-      const hasStructuredBreakdown =
-        structured.activations !== undefined ||
-        structured.addedExisting !== undefined ||
-        structured.alreadyInClass !== undefined ||
-        structured.failed !== undefined;
-
-      if (hasStructuredBreakdown) {
-        setBulkImportResult({ activations, addedExisting, alreadyInClass, failed });
-        const summaryParts: string[] = [];
-        if (activations.length > 0) summaryParts.push(`新建待激活 ${activations.length} 人`);
-        if (addedExisting.length > 0) summaryParts.push(`已有账号直接入班 ${addedExisting.length} 人`);
-        if (alreadyInClass.length > 0) summaryParts.push(`已在班 ${alreadyInClass.length} 人`);
-        if (failed.length > 0) summaryParts.push(`失败 ${failed.length} 人`);
-        push(
-          summaryParts.length > 0 ? `批量导入完成：${summaryParts.join('，')}` : '批量导入处理完成',
-          failed.length > 0 && activations.length === 0 && addedExisting.length === 0 ? 'error' : 'success',
-        );
-        return;
-      }
-
-      const count = structured.students?.length ?? 0;
-      setBulkImportResult(null);
-      setAddStudentsOpen(false);
-      push(`已向班级花名册录入 ${count} 名学生`, 'success');
     },
-    onError: (err) => setAddStudentsFormError((err as Error).message),
-    onSettled: () => addStudentsLock.release(),
   });
+  const { reset: resetImport } = addStudentsMutation;
+  const { release: releaseImport } = addStudentsLock;
+  useLayoutEffect(() => {
+    // 切班时解绑本次提交的界面回调，旧请求仍按提交时的班级刷新名册。
+    resetImport();
+    releaseImport();
+    setImportDraft(null);
+    setBulkImportResult(null);
+    setCopiedActivationKey(null);
+  }, [selectedId, resetImport, releaseImport]);
+
+  const showImportResult = (res: BulkAddClassStudentsResponse | User[], { classId }: { classId: string }) => {
+    if (Array.isArray(res)) {
+      setImportDraft(null);
+      push(`已向班级花名册录入 ${res.length} 名学生`, 'success');
+      return;
+    }
+
+    const hasStructuredBreakdown =
+      res.activations !== undefined || res.addedExisting !== undefined ||
+      res.alreadyInClass !== undefined || res.failed !== undefined;
+
+    if (hasStructuredBreakdown) {
+      const activations = res.activations ?? [];
+      const addedExisting = res.addedExisting ?? [];
+      const alreadyInClass = res.alreadyInClass ?? [];
+      const failed = res.failed ?? [];
+      setImportDraft({ classId, text: '' });
+      setBulkImportResult({ activations, addedExisting, alreadyInClass, failed });
+      const summaryParts: string[] = [];
+      if (activations.length > 0) summaryParts.push(`新建待激活 ${activations.length} 人`);
+      if (addedExisting.length > 0) summaryParts.push(`已有账号直接入班 ${addedExisting.length} 人`);
+      if (alreadyInClass.length > 0) summaryParts.push(`已在班 ${alreadyInClass.length} 人`);
+      if (failed.length > 0) summaryParts.push(`失败 ${failed.length} 人`);
+      push(
+        summaryParts.length > 0 ? `批量导入完成：${summaryParts.join('，')}` : '批量导入处理完成',
+        failed.length > 0 && activations.length === 0 && addedExisting.length === 0 ? 'error' : 'success',
+      );
+      return;
+    }
+
+    const count = res.students?.length ?? 0;
+    setImportDraft(null);
+    push(`已向班级花名册录入 ${count} 名学生`, 'success');
+  };
 
   const refreshClassCodeMutation = useMutation({
     mutationFn: (classId: string) => api.refreshClassCode(classId),
@@ -602,7 +603,7 @@ export function ClassesPage() {
                     onClick={() => {
                       setStudentsFieldError(undefined);
                       setAddStudentsFormError(undefined);
-                      setAddStudentsOpen(true);
+                      setImportDraft({ classId: activeClass.id, text: '' });
                     }}
                   >
                     <UserPlus className="h-3.5 w-3.5" />
@@ -1392,16 +1393,12 @@ export function ClassesPage() {
 
       {/* 批量录入花名册学生 */}
       <ModalDialog
-        open={addStudentsOpen}
+        open={!!importDraft && importDraft.classId === selectedId}
         preventClose={addStudentsMutation.isPending || addStudentsLock.locked}
         onOpenChange={(open) => {
-          if (!open && (addStudentsMutation.isPending || addStudentsLock.locked)) return;
-          setAddStudentsOpen(open);
-          if (!open) {
-            setBulkImportResult(null);
-            setStudentsFieldError(undefined);
-            setAddStudentsFormError(undefined);
-          }
+          if (open || addStudentsMutation.isPending || addStudentsLock.locked) return;
+          setImportDraft(null);
+          setBulkImportResult(null);
         }}
         title={
           bulkImportResult
@@ -1420,10 +1417,7 @@ export function ClassesPage() {
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => {
-                  setBulkImportResult(null);
-                  setStudentsText('');
-                }}
+                onClick={() => setBulkImportResult(null)}
               >
                 继续录入
               </Button>
@@ -1463,7 +1457,7 @@ export function ClassesPage() {
                   variant="primary"
                   onClick={() => {
                     setBulkImportResult(null);
-                    setAddStudentsOpen(false);
+                    setImportDraft(null);
                   }}
                 >
                   完成
@@ -1476,11 +1470,7 @@ export function ClassesPage() {
                 type="button"
                 variant="secondary"
                 disabled={addStudentsMutation.isPending || addStudentsLock.locked}
-                onClick={() => {
-                  setAddStudentsOpen(false);
-                  setStudentsFieldError(undefined);
-                  setAddStudentsFormError(undefined);
-                }}
+                onClick={() => setImportDraft(null)}
               >
                 取消
               </Button>
@@ -1637,7 +1627,7 @@ export function ClassesPage() {
             id="add-class-students-form"
             onSubmit={(e) => {
               e.preventDefault();
-              if (addStudentsLock.lockedRef.current || !selectedId) return;
+              if (addStudentsLock.lockedRef.current || !importDraft || importDraft.classId !== selectedId) return;
               if (!parsedBatchStudents.valid.length && parsedBatchStudents.invalid.length === 0) {
                 setStudentsFieldError('请输入至少一个合法学生用户名');
                 setAddStudentsFormError(undefined);
@@ -1654,7 +1644,14 @@ export function ClassesPage() {
               }
               setStudentsFieldError(undefined);
               setAddStudentsFormError(undefined);
-              addStudentsLock.trigger(() => addStudentsMutation.mutate(parsedBatchStudents.valid));
+              addStudentsLock.trigger(() => addStudentsMutation.mutate(
+                { classId: importDraft.classId, usernames: parsedBatchStudents.valid },
+                {
+                  onSuccess: showImportResult,
+                  onError: (err) => setAddStudentsFormError(err.message),
+                  onSettled: releaseImport,
+                },
+              ));
             }}
             className="space-y-3"
           >
@@ -1663,7 +1660,7 @@ export function ClassesPage() {
                 rows={6}
                 value={studentsText}
                 onChange={(e) => {
-                  setStudentsText(e.target.value);
+                  if (importDraft) setImportDraft({ ...importDraft, text: e.target.value });
                   if (studentsFieldError) setStudentsFieldError(undefined);
                 }}
                 placeholder={'zhang_san\nli_si\nwang_wu'}

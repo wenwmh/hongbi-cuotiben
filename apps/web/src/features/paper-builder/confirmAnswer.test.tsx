@@ -1,0 +1,138 @@
+import { paperQuestion, questionPart } from '@hongbi/schema';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { AppProviders } from '@/app/providers';
+import { api } from '@/lib/api';
+import { CompositeParts } from './CompositeParts';
+import { hasUnsavedPartAnswers } from './questionFields';
+import { SaveDialogs } from './SaveDialogs';
+import { SolutionFields } from './SolutionFields';
+import { useQuestionEditor } from './useQuestionEditor';
+
+afterEach(() => vi.restoreAllMocks());
+
+const part = questionPart.parse({
+  id: 'p-1', partNo: '(1)', answerLatex: '旧答案', stemLatex: '求值', maxScore: 5,
+});
+const question = paperQuestion.parse({
+  id: 'item', paperId: 'paper', ownerId: 'owner', orderIndex: 0, no: '1', stemLatex: '计算',
+  answerSource: 'ai_generated', parts: [part],
+  createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+});
+
+it('按小问 ID 核对答案与编号，识别增删和替换，允许仅调整顺序', () => {
+  const other = { ...part, id: 'p-2', partNo: '(2)', answerLatex: '另一个答案' };
+  expect(hasUnsavedPartAnswers([other, part], [part, other])).toBe(false);
+  expect(hasUnsavedPartAnswers([part], [part, other])).toBe(true);
+  expect(hasUnsavedPartAnswers([part, other], [part])).toBe(true);
+  expect(hasUnsavedPartAnswers([{ ...part, id: 'replacement' }], [part])).toBe(true);
+  expect(hasUnsavedPartAnswers([{ ...part, partNo: '(2)' }], [part])).toBe(true);
+});
+
+it('按采分点 ID 比对步骤、分值和规则，忽略字段顺序、首尾空白和纯排序调整', () => {
+  const first = { id: 'r1', step: '列式', points: 2, rule: '写出公式' };
+  const second = { id: 'r2', step: '计算', points: 3, rule: '' };
+  const saved = { ...part, analysisLatex: '代入', rubric: [first, second] };
+  const normalized = {
+    ...part, analysisLatex: ' 代入 ',
+    rubric: [second, { rule: ' 写出公式 ', points: 2, step: ' 列式 ', id: 'r1' }],
+  };
+  expect(hasUnsavedPartAnswers([normalized], [saved])).toBe(false);
+  for (const change of [{ step: '代入' }, { points: 1 }, { rule: '写出依据' }, { id: 'r3' }]) {
+    const draft = { ...saved, rubric: [{ ...first, ...change }, second] };
+    expect(hasUnsavedPartAnswers([draft], [saved])).toBe(true);
+  }
+  expect(hasUnsavedPartAnswers([{ ...saved, rubric: [second] }], [saved])).toBe(true);
+});
+
+function Editor({ current = question }: { current?: typeof question }) {
+  const editor = useQuestionEditor({
+    question: current, paperId: current.paperId, focusLayout: false, pageCount: 0, currentPage: 1,
+    nextQuestion: null, redraws: { pending: [], start: vi.fn() },
+    onDeleted: vi.fn(), onStaleReload: vi.fn(), onSelectQuestion: vi.fn(), onRequestMerge: vi.fn(),
+  });
+  return (
+    <>
+      <CompositeParts editor={editor} />
+      <SolutionFields editor={editor} />
+      <SaveDialogs editor={editor} />
+      <button onClick={() => editor.saveMutation.mutate({})}>保存本题</button>
+      <button onClick={() => editor.confirmAnswerMutation.mutate()}>直接调用审定请求</button>
+      {editor.confirmAnswerMutation.isError && <span>审定被拦截</span>}
+    </>
+  );
+}
+
+it('预览中同步到新版本时关闭旧确认框，重新打开后展示最新小问答案', async () => {
+  const { rerender } = render(<AppProviders><Editor /></AppProviders>);
+  fireEvent.click(screen.getByRole('button', { name: '确认参考答案' }));
+  expect(await screen.findByRole('dialog')).toHaveTextContent('旧答案');
+  const remote = paperQuestion.parse({
+    ...question, parts: [{ ...part, answerLatex: '远端答案' }], updatedAt: '2026-12-03T00:00:00Z',
+  });
+  rerender(<AppProviders><Editor current={remote} /></AppProviders>);
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole('button', { name: '确认参考答案' }));
+  expect(await screen.findByRole('dialog')).toHaveTextContent('远端答案');
+});
+
+it('无答案时新增空白小问隐藏审定区，填写小问答案后提示先保存', () => {
+  const empty = paperQuestion.parse({ ...question, parts: [], answerSource: 'none' });
+  render(<AppProviders><Editor current={empty} /></AppProviders>);
+  fireEvent.click(screen.getByRole('button', { name: '添加小问' }));
+  expect(screen.queryByText('请先保存小问修改后再审定')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '确认参考答案' })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('小问 (1) 参考答案'), { target: { value: '新答案' } });
+  expect(screen.getByText('请先保存小问修改后再审定')).toBeVisible();
+  expect(screen.getByRole('button', { name: '确认参考答案' })).toBeDisabled();
+});
+
+it('小问保存失败后保留草稿，入口和提交继续拦截审定', async () => {
+  const update = vi.spyOn(api, 'updatePaperQuestion').mockRejectedValue(new Error('保存请求失败'));
+  render(<AppProviders><Editor /></AppProviders>);
+  const input = screen.getByLabelText('小问 (1) 参考答案');
+  fireEvent.change(input, { target: { value: '新答案' } });
+  fireEvent.click(screen.getByText('保存本题'));
+  expect(await screen.findByText('保存请求失败')).toBeVisible();
+  expect(input).toHaveValue('新答案');
+  expect(screen.getByRole('button', { name: '确认参考答案' })).toBeDisabled();
+  expect(screen.getByText('请先保存小问修改后再审定')).toBeVisible();
+  fireEvent.click(screen.getByText('直接调用审定请求'));
+  expect(await screen.findByText('审定被拦截')).toBeVisible();
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(update.mock.calls[0][1]).not.toHaveProperty('answerSource');
+});
+
+it.each([
+  { label: '参考答案', changes: { answerLatex: '新答案' } },
+  { label: '解析', changes: { analysisLatex: '新解析' } },
+])('仅修改小问$label 后入口和提交均拦截，保存后用新版本审定', async ({ label, changes }) => {
+  const saved = paperQuestion.parse({
+    ...question, parts: [{ ...part, ...changes }], updatedAt: '2026-12-02T00:00:00Z',
+  });
+  const update = vi.spyOn(api, 'updatePaperQuestion')
+    .mockResolvedValueOnce(saved)
+    .mockResolvedValueOnce({ ...saved, answerSource: 'teacher' });
+  render(<AppProviders><Editor /></AppProviders>);
+  const confirm = screen.getByRole('button', { name: '确认参考答案' });
+  const value = changes.answerLatex ?? changes.analysisLatex;
+  fireEvent.change(screen.getByLabelText(`小问 (1) ${label}`), { target: { value } });
+  expect(confirm).toBeDisabled();
+  expect(screen.getByText('请先保存小问修改后再审定')).toBeVisible();
+  fireEvent.click(screen.getByText('直接调用审定请求'));
+  expect(await screen.findByText('审定被拦截')).toBeVisible();
+  expect(update).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByText('保存本题'));
+  await waitFor(() => expect(confirm).toBeEnabled());
+  expect(update.mock.calls[0][1].parts).toEqual(saved.parts);
+  expect(update.mock.calls[0][1]).not.toHaveProperty('answerSource');
+  fireEvent.click(confirm);
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent(changes.answerLatex ?? part.answerLatex);
+  if (changes.answerLatex) expect(dialog).not.toHaveTextContent('旧答案');
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认设为教师审定答案' }));
+  await waitFor(() => expect(update).toHaveBeenNthCalledWith(2, question.id, {
+    answerSource: 'teacher', expectedUpdatedAt: saved.updatedAt,
+  }));
+});

@@ -95,11 +95,12 @@ function renderAt(path: string) {
     ],
     { initialEntries: [path] },
   );
-  return render(
+  const view = render(
     <AppProviders client={client}>
       <RouterProvider router={router} />
     </AppProviders>,
   );
+  return { ...view, router, client };
 }
 
 const defaultPrefs: User['prefs'] = {
@@ -162,6 +163,53 @@ describe('Group B: 班级安全闭环、引擎视觉探测与管理员角色确�
       supportedLevels: ['off', 'low', 'medium', 'high'],
       restrictedTasks: [],
     });
+  });
+
+  it('取消 A 班录入后切到 B 班，名单为空且只能提交 B 班新名单', async () => {
+    mockApi.me.mockResolvedValue(teacherUser);
+    mockApi.listClasses.mockResolvedValue([sampleClass, { ...sampleClass, id: 'cls-2', name: '高一（4）班' }]);
+    mockApi.listClassStudents.mockResolvedValue([]);
+    mockApi.addClassStudents.mockResolvedValue([]);
+    renderAt('/classes');
+    fireEvent.click(await screen.findByRole('button', { name: /批量录入学生/ }));
+    fireEvent.change(screen.getByLabelText(/学生用户名列表/), { target: { value: 'student_a' } });
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    fireEvent.click(screen.getByRole('button', { name: /高一（4）班/ }));
+    fireEvent.click(screen.getByRole('button', { name: /批量录入学生/ }));
+    const input = screen.getByLabelText(/学生用户名列表/);
+    expect(input).toHaveValue('');
+    fireEvent.click(screen.getByRole('button', { name: /确认录入（0 人）/ }));
+    expect(mockApi.addClassStudents).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'student_b' } });
+    fireEvent.click(screen.getByRole('button', { name: /确认录入（1 人）/ }));
+    await waitFor(() => expect(mockApi.addClassStudents).toHaveBeenCalledExactlyOnceWith(
+      'cls-2', { students: [{ username: 'student_b' }] },
+    ));
+  });
+
+  it('录入中切班会关闭弹窗，迟到的激活码只刷新原班名册', async () => {
+    mockApi.me.mockResolvedValue(teacherUser);
+    mockApi.listClasses.mockResolvedValue([sampleClass, { ...sampleClass, id: 'cls-2', name: '高一（4）班' }]);
+    mockApi.listClassStudents.mockResolvedValue([]);
+    let finish!: (result: unknown) => void;
+    mockApi.addClassStudents.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const { router, client } = renderAt('/classes');
+    fireEvent.click(await screen.findByRole('button', { name: /批量录入学生/ }));
+    fireEvent.change(screen.getByLabelText(/学生用户名列表/), { target: { value: 'student_a' } });
+    fireEvent.click(screen.getByRole('button', { name: /确认录入（1 人）/ }));
+    await waitFor(() => expect(mockApi.addClassStudents).toHaveBeenCalledWith(
+      sampleClass.id, { students: [{ username: 'student_a' }] },
+    ));
+    await act(() => router.navigate('/classes?classId=cls-2'));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /批量录入学生/ }));
+    fireEvent.change(screen.getByLabelText(/学生用户名列表/), { target: { value: 'student_b' } });
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    await act(async () => finish({ activations: [{ username: 'student_a', activationCode: 'OLD-CODE' }] }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['class', sampleClass.id, 'students'] });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['class', 'cls-2', 'students'] });
+    expect(screen.getByLabelText(/学生用户名列表/)).toHaveValue('student_b');
+    expect(screen.queryByText(/OLD-CODE/)).not.toBeInTheDocument();
   });
 
   it('#118 ClassesPage：批量导入清晰分类展示待激活激活码与链接、已有账号、已在班与失败', async () => {

@@ -9,6 +9,7 @@ import { useToast } from '@/app/providers';
 import {
   type RubricDraft,
   type PartDraft,
+  hasUnsavedPartAnswers,
   toPartDrafts,
   analyzePartDrafts,
   analyzeRubricDrafts,
@@ -131,6 +132,7 @@ export function useQuestionForm({
   const editedFigure = useRef(new Set<'figureSvg' | 'figureTikz' | 'figureCaption' | 'figureMode'>());
 
   const partsAnalysis = useMemo(() => analyzePartDrafts(partDrafts), [partDrafts]);
+  const partAnswersDirty = hasUnsavedPartAnswers(partDrafts, baseQuestion.parts);
   const hasParts = partDrafts.length > 0;
   const isGraphicChoiceMode = kind === 'choice' && optionLayout === 'in_stem_figure';
 
@@ -232,6 +234,7 @@ export function useQuestionForm({
     }));
 
   const syncFormToQuestionSnapshot = (snapshot: PaperQuestion) => {
+    setConfirmAnswerOpen(false);
     if (snapshot.updatedAt) {
       latestUpdatedAtRef.current = snapshot.updatedAt;
     }
@@ -281,7 +284,7 @@ export function useQuestionForm({
     setRecropOpen, recropOptionTarget, setRecropOptionTarget, displayRecropTarget, mountedRef,
     pendingFocusOptKeyRef, latestUpdatedAtRef, redrawOpen, setRedrawOpen, redrawTrigger,
     saveButton, conflictState, setConflictState, confirmAnswerOpen, setConfirmAnswerOpen,
-    reverifyNotice, setReverifyNotice, editedFigure, partsAnalysis, hasParts, isGraphicChoiceMode,
+    reverifyNotice, setReverifyNotice, editedFigure, partsAnalysis, partAnswersDirty, hasParts, isGraphicChoiceMode,
     buildNormalizedDraft, syncFormToQuestionSnapshot, applySavedQuestion,
   };
 }
