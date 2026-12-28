@@ -12,7 +12,7 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
-import type { RegisterStudentInput } from '@hongbi/schema';
+import { loginName, type RegisterStudentInput } from '@hongbi/schema';
 import { api, ApiError, clearUndoTokens } from '@/lib/api';
 import {
   buildJoinPath,
@@ -29,12 +29,11 @@ import { Badge, Button, cn, Input, Spinner } from '@/components/ui/primitives';
 import { RecoverableErrorCard } from '@/components/ui/recoverable-error';
 import { BrandLockup } from '@/components/BrandLockup';
 import { useToast } from '@/app/providers';
+import { FirstPasswordPage } from './FirstPasswordPage';
 
 type GuestMode = 'register' | 'login';
 
-const USERNAME_RE = /^[a-z0-9_.-]{3,64}$/;
 const CLASS_CODE_RE = /^\d{6}$/;
-
 const JOIN_INPUT_CLS =
   'h-11 rounded-[4px] border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:ring-0 focus:shadow-[inset_0_-1px_0_0_var(--brand)]';
 
@@ -202,6 +201,7 @@ export function ClassInviteJoinPage() {
     mutationFn: () => api.login({ username: loginUsername.trim(), password: loginPassword }),
     onSuccess: (user) => {
       setLoginError(null);
+      setLoginPassword('');
       resetQueryClientForSession(queryClient, user, clearSessionUi);
       const target = resolvePostAuthPath(user.role, buildJoinPath(cleanedCode));
       navigate(target, { replace: true });
@@ -276,17 +276,17 @@ export function ClassInviteJoinPage() {
       setLoginError('请输入用户名和密码');
       return;
     }
+    if (!loginName.safeParse(loginUsername).success) return setLoginError('请输入中文姓名、学号或英文用户名');
     submitLock.trigger(() => loginMutation.mutate());
   };
-
   const onGuestRegisterSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setRegError(null);
     setRegDuplicateConflict(null);
     const normalizedUser = regUsername.trim().toLowerCase();
 
-    if (!USERNAME_RE.test(normalizedUser)) {
-      setRegError('用户名需为 3–64 位小写字母、数字或 _ . -');
+    if (!loginName.safeParse(normalizedUser).success) {
+      setRegError('请输入中文姓名、学号或英文用户名');
       return;
     }
     if (regPassword.length < 12) {
@@ -327,9 +327,9 @@ export function ClassInviteJoinPage() {
     loginMutation.isPending ||
     registerMutation.isPending;
 
-  const isNonAuthError =
-    meQuery.isError && (!(meQuery.error instanceof ApiError) || meQuery.error.status !== 401);
-  const currentUser = meQuery.data ?? null;
+  const isNonAuthError = meQuery.isError && (!(meQuery.error instanceof ApiError) || meQuery.error.status !== 401);
+  const currentUser = meQuery.data;
+  if (currentUser?.mustChangePassword) return <FirstPasswordPage user={currentUser} />;
   const standardLoginHref = `/login?next=${encodeURIComponent(buildJoinPath(cleanedCode))}`;
 
   return (
@@ -684,7 +684,7 @@ export function ClassInviteJoinPage() {
                         if (regError) setRegError(null);
                         if (regDuplicateConflict) setRegDuplicateConflict(null);
                       }}
-                      placeholder="3–64 位小写字母、数字或 _ . -"
+                      placeholder="中文姓名、学号或英文用户名"
                       className={JOIN_INPUT_CLS}
                     />
                   </div>

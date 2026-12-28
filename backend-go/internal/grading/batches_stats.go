@@ -112,6 +112,9 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
+	if err := s.applyStudentNames(r.Context(), doneSubs); err != nil {
+		return err
+	}
 	subIDs := make([]string, 0, len(doneSubs))
 	for _, sub := range doneSubs {
 		subIDs = append(subIDs, sub.ID)

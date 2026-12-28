@@ -138,7 +138,10 @@ func (s *Service) handleListClassStudents(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]UserView, 0, len(rows))
 	for _, u := range rows {
-		out = append(out, toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt)))
+		student := toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt))
+		student.DisplayName = u.DisplayName
+		student.AllowPasswordReset = u.AllowPasswordReset || actor.Role == "admin"
+		out = append(out, student)
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, out)
 	return nil

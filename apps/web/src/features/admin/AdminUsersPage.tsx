@@ -1,3 +1,5 @@
+import { CreateUserDialog } from './CreateUserDialog';
+import { TemporaryResetButton } from '../auth/TemporaryPassword';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -62,16 +64,6 @@ export function AdminUsersPage() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const [newUserOpen, setNewUserOpen] = useState(false);
-  const [newUsername, setNewUsername] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState<Role>('teacher');
-  const [newUserFieldErrors, setNewUserFieldErrors] = useState<{
-    username?: string;
-    password?: string;
-  }>({});
-  const [newUserFormError, setNewUserFormError] = useState<string>();
-  const newUserLock = useSubmitLock();
-
   const [resetPasswordUserId, setResetPasswordUserId] = useState<string | null>(null);
   const [resetPasswordText, setResetPasswordText] = useState('');
   const [resetPasswordFieldError, setResetPasswordFieldError] = useState<string>();
@@ -96,8 +88,6 @@ export function AdminUsersPage() {
 
   useEffect(() => {
     if (searchParams.get('action') === 'create') {
-      setNewUserFieldErrors({});
-      setNewUserFormError(undefined);
       setNewUserOpen(true);
       const next = new URLSearchParams(searchParams);
       next.delete('action');
@@ -109,22 +99,6 @@ export function AdminUsersPage() {
     void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
     void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
   };
-
-  const createUserMutation = useMutation({
-    mutationFn: (vars: { username: string; password: string; role: Role }) =>
-      api.createUser(vars),
-    onSuccess: (u) => {
-      invalidateAdminUserCaches();
-      setNewUserOpen(false);
-      setNewUsername('');
-      setNewPassword('');
-      setNewUserFieldErrors({});
-      setNewUserFormError(undefined);
-      push(`已创建账号「${u.username}」`, 'success');
-    },
-    onError: (err) => setNewUserFormError((err as Error).message),
-    onSettled: () => newUserLock.release(),
-  });
 
   const patchUserMutation = useMutation({
     mutationFn: ({
@@ -179,7 +153,7 @@ export function AdminUsersPage() {
     const q = searchQuery.trim().toLowerCase();
     return users.filter((u) => {
       if (roleFilter !== 'all' && u.role !== roleFilter) return false;
-      if (q && !u.username.toLowerCase().includes(q)) return false;
+      if (q && !u.username.toLowerCase().includes(q) && !u.displayName?.toLowerCase().includes(q)) return false;
       return true;
     });
   }, [users, roleFilter, searchQuery]);
@@ -199,8 +173,6 @@ export function AdminUsersPage() {
         <Button
           variant="primary"
           onClick={() => {
-            setNewUserFieldErrors({});
-            setNewUserFormError(undefined);
             setNewUserOpen(true);
           }}
         >
@@ -302,7 +274,7 @@ export function AdminUsersPage() {
                         <tr key={u.id} className="hover:bg-[var(--bg-subtle)]/50 transition-colors">
                           <td className="px-5 py-3 font-medium text-[var(--ink-primary)]">
                             <div className="flex items-center gap-2">
-                              <span>{u.username}</span>
+                              <span>{u.displayName && u.displayName !== u.username && <strong>{u.displayName} · </strong>}{u.username}</span>
                               {isSelf && <Badge tone="brand">当前账号</Badge>}
                             </div>
                           </td>
@@ -358,6 +330,7 @@ export function AdminUsersPage() {
                           </td>
                           <td className="px-5 py-3">
                             <div className="flex items-center justify-end gap-1.5">
+                              {u.role === 'student' && !u.disabled && <TemporaryResetButton student={u} />}
                               <Button
                                 size="sm"
                                 variant="secondary"
@@ -411,125 +384,10 @@ export function AdminUsersPage() {
         </div>
       </div>
 
-      {/* 新建账号弹窗 */}
-      <ModalDialog
-        open={newUserOpen}
-        preventClose={createUserMutation.isPending || newUserLock.locked}
-        onOpenChange={(open) => {
-          if (!open && (createUserMutation.isPending || newUserLock.locked)) return;
-          setNewUserOpen(open);
-          if (!open) {
-            setNewUserFieldErrors({});
-            setNewUserFormError(undefined);
-          }
-        }}
-        title="新建系统账号"
-        footer={
-          <DialogActionBar error={newUserFormError}>
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={createUserMutation.isPending || newUserLock.locked}
-              onClick={() => {
-                setNewUserOpen(false);
-                setNewUserFieldErrors({});
-                setNewUserFormError(undefined);
-              }}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="admin-create-user-form"
-              variant="primary"
-              loading={createUserMutation.isPending || newUserLock.locked}
-            >
-              创建账号
-            </Button>
-          </DialogActionBar>
-        }
-      >
-        <form
-          id="admin-create-user-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (newUserLock.lockedRef.current) return;
-            const normalizedUsername = newUsername.trim().toLowerCase();
-            const errors: { username?: string; password?: string } = {};
-            if (!newUser.shape.username.safeParse(normalizedUsername).success) {
-              errors.username = '用户名需为 3–64 位小写字母、数字或 _ . -';
-            }
-            if (!newUser.shape.password.safeParse(newPassword).success) {
-              errors.password = '初始密码长度须为 12–256 位';
-            }
-            setNewUserFieldErrors(errors);
-            setNewUserFormError(undefined);
-            const firstInvalid = errors.username
-              ? 'admin-new-username'
-              : errors.password
-                ? 'admin-new-password'
-                : null;
-            if (firstInvalid) {
-              window.setTimeout(() => document.getElementById(firstInvalid)?.focus(), 0);
-              return;
-            }
-            newUserLock.trigger(() => {
-              createUserMutation.mutate({
-                username: normalizedUsername,
-                password: newPassword,
-                role: newRole,
-              });
-            });
-          }}
-          className="space-y-3"
-        >
-          <Field
-            id="admin-new-username"
-            label="用户名（3–64 位小写字母/数字/._-）"
-            required
-            error={newUserFieldErrors.username}
-          >
-            <Input
-              value={newUsername}
-              onChange={(e) => {
-                setNewUsername(e.target.value);
-                if (newUserFieldErrors.username) {
-                  setNewUserFieldErrors((prev) => ({ ...prev, username: undefined }));
-                }
-              }}
-              autoFocus
-            />
-          </Field>
-          <Field
-            id="admin-new-password"
-            label="初始密码（12–256 位）"
-            required
-            error={newUserFieldErrors.password}
-          >
-            <Input
-              type="password"
-              value={newPassword}
-              onChange={(e) => {
-                setNewPassword(e.target.value);
-                if (newUserFieldErrors.password) {
-                  setNewUserFieldErrors((prev) => ({ ...prev, password: undefined }));
-                }
-              }}
-            />
-          </Field>
-          <Field label="账号角色">
-            <Select
-              aria-label="账号角色"
-              value={newRole}
-              onChange={(e) => setNewRole(e.target.value as Role)}
-            >
-              <option value="teacher">教师</option>
-              <option value="student">学生</option>
-              <option value="admin">管理员</option>
-            </Select>
-          </Field>
-        </form>
-      </ModalDialog>
+      {newUserOpen && <CreateUserDialog users={users} close={() => setNewUserOpen(false)} created={account => {
+        invalidateAdminUserCaches();
+        push(`已创建账号「${account.username}」`, 'success');
+      }} />}
 
       {/* 重置密码弹窗 */}
       <ModalDialog

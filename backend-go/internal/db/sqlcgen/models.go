@@ -92,10 +92,11 @@ type DocumentPage struct {
 }
 
 type Membership struct {
-	ID        string
-	ClassID   string
-	StudentID string
-	JoinedAt  time.Time
+	ID                 string
+	ClassID            string
+	StudentID          string
+	JoinedAt           time.Time
+	AllowPasswordReset bool
 }
 
 type Mistake struct {
@@ -352,12 +353,14 @@ type Topic struct {
 }
 
 type User struct {
-	ID           string
-	Username     string
-	Role         string
-	PasswordHash string
-	AuthVersion  int32
-	Disabled     bool
-	Prefs        []byte
-	CreatedAt    time.Time
+	ID                         string
+	Username                   string
+	Role                       string
+	PasswordHash               string
+	AuthVersion                int32
+	Disabled                   bool
+	Prefs                      []byte
+	CreatedAt                  time.Time
+	DisplayName                string
+	TemporaryPasswordExpiresAt *time.Time
 }

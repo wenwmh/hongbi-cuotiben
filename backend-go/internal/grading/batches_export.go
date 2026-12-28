@@ -14,6 +14,33 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
+// Prefer the roster name in teacher-facing views without modifying stored upload labels.
+func (s *Service) applyStudentNames(ctx context.Context, subs []sqlcgen.Submission) error {
+	var ids []string
+	for _, sub := range subs {
+		if sub.StudentID != nil {
+			ids = append(ids, *sub.StudentID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.q.ListStudentNames(ctx, ids)
+	if err != nil {
+		return err
+	}
+	names := make(map[string]string, len(rows))
+	for _, row := range rows {
+		names[row.ID] = row.DisplayName
+	}
+	for i, sub := range subs {
+		if sub.StudentID != nil && names[*sub.StudentID] != "" {
+			subs[i].Label = names[*sub.StudentID]
+		}
+	}
+	return nil
+}
+
 const maxBatchZipBytes int64 = 128_000_000
 
 func (s *Service) acquireExportSlot(ctx context.Context) (func(), error) {
@@ -54,6 +81,9 @@ func (s *Service) handleExportBatch(w http.ResponseWriter, r *http.Request) erro
 	}
 	subs, err := s.q.ListSubmissionsByBatchID(r.Context(), b.ID)
 	if err != nil {
+		return err
+	}
+	if err := s.applyStudentNames(r.Context(), subs); err != nil {
 		return err
 	}
 	sort.Slice(subs, func(i, j int) bool {

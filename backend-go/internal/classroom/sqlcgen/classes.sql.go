@@ -38,6 +38,50 @@ func (q *Queries) DeleteMembershipsByClassAndStudent(ctx context.Context, arg De
 	return result.RowsAffected(), nil
 }
 
+const deleteStudentSessions = `-- name: DeleteStudentSessions :exec
+DELETE FROM sessions WHERE user_id = $1
+`
+
+func (q *Queries) DeleteStudentSessions(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, deleteStudentSessions, userID)
+	return err
+}
+
+const findStudentConflicts = `-- name: FindStudentConflicts :many
+SELECT username, display_name FROM users
+WHERE username = ANY($1::text[]) OR display_name = ANY($2::text[])
+`
+
+type FindStudentConflictsParams struct {
+	Logins []string
+	Names  []string
+}
+
+type FindStudentConflictsRow struct {
+	Username    string
+	DisplayName string
+}
+
+func (q *Queries) FindStudentConflicts(ctx context.Context, arg FindStudentConflictsParams) ([]FindStudentConflictsRow, error) {
+	rows, err := q.db.Query(ctx, findStudentConflicts, arg.Logins, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FindStudentConflictsRow{}
+	for rows.Next() {
+		var i FindStudentConflictsRow
+		if err := rows.Scan(&i.Username, &i.DisplayName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getActiveProviderByID = `-- name: GetActiveProviderByID :one
 SELECT p.id, p.owner_id, p.shared, u.disabled AS owner_disabled
 FROM providers p
@@ -113,9 +157,16 @@ type GetMembershipByClassAndStudentParams struct {
 	StudentID string
 }
 
-func (q *Queries) GetMembershipByClassAndStudent(ctx context.Context, arg GetMembershipByClassAndStudentParams) (Membership, error) {
+type GetMembershipByClassAndStudentRow struct {
+	ID        string
+	ClassID   string
+	StudentID string
+	JoinedAt  time.Time
+}
+
+func (q *Queries) GetMembershipByClassAndStudent(ctx context.Context, arg GetMembershipByClassAndStudentParams) (GetMembershipByClassAndStudentRow, error) {
 	row := q.db.QueryRow(ctx, getMembershipByClassAndStudent, arg.ClassID, arg.StudentID)
-	var i Membership
+	var i GetMembershipByClassAndStudentRow
 	err := row.Scan(
 		&i.ID,
 		&i.ClassID,
@@ -126,7 +177,7 @@ func (q *Queries) GetMembershipByClassAndStudent(ctx context.Context, arg GetMem
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE id = $1
 `
@@ -134,6 +185,7 @@ WHERE id = $1
 type GetUserByIDRow struct {
 	ID          string
 	Username    string
+	DisplayName string
 	Role        string
 	AuthVersion int32
 	Disabled    bool
@@ -147,6 +199,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (GetUserByIDRow, e
 	err := row.Scan(
 		&i.ID,
 		&i.Username,
+		&i.DisplayName,
 		&i.Role,
 		&i.AuthVersion,
 		&i.Disabled,
@@ -157,7 +210,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id string) (GetUserByIDRow, e
 }
 
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE username = $1
 `
@@ -165,6 +218,7 @@ WHERE username = $1
 type GetUserByUsernameRow struct {
 	ID          string
 	Username    string
+	DisplayName string
 	Role        string
 	AuthVersion int32
 	Disabled    bool
@@ -178,6 +232,7 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (GetUs
 	err := row.Scan(
 		&i.ID,
 		&i.Username,
+		&i.DisplayName,
 		&i.Role,
 		&i.AuthVersion,
 		&i.Disabled,
@@ -220,6 +275,31 @@ func (q *Queries) InsertClass(ctx context.Context, arg InsertClassParams) (Class
 	return i, err
 }
 
+const insertLinkedMembership = `-- name: InsertLinkedMembership :exec
+INSERT INTO memberships (id, class_id, student_id, joined_at, allow_password_reset)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (class_id, student_id) DO NOTHING
+`
+
+type InsertLinkedMembershipParams struct {
+	ID                 string
+	ClassID            string
+	StudentID          string
+	JoinedAt           time.Time
+	AllowPasswordReset bool
+}
+
+func (q *Queries) InsertLinkedMembership(ctx context.Context, arg InsertLinkedMembershipParams) error {
+	_, err := q.db.Exec(ctx, insertLinkedMembership,
+		arg.ID,
+		arg.ClassID,
+		arg.StudentID,
+		arg.JoinedAt,
+		arg.AllowPasswordReset,
+	)
+	return err
+}
+
 const insertMembership = `-- name: InsertMembership :exec
 INSERT INTO memberships (id, class_id, student_id, joined_at)
 VALUES ($1, $2, $3, $4)
@@ -244,22 +324,25 @@ func (q *Queries) InsertMembership(ctx context.Context, arg InsertMembershipPara
 }
 
 const insertStudentUser = `-- name: InsertStudentUser :one
-INSERT INTO users (id, username, role, password_hash, auth_version, disabled, prefs, created_at)
-VALUES ($1, $2, 'student', $3, 1, false, '{}'::jsonb, $4)
+INSERT INTO users (id, username, role, password_hash, auth_version, disabled, prefs, created_at, display_name, temporary_password_expires_at)
+VALUES ($1, $2, 'student', $3, 1, false, '{}'::jsonb, $4, $5, $6)
 ON CONFLICT (username) DO NOTHING
-RETURNING id, username, role, auth_version, disabled, prefs, created_at
+RETURNING id, username, display_name, role, auth_version, disabled, prefs, created_at
 `
 
 type InsertStudentUserParams struct {
-	ID           string
-	Username     string
-	PasswordHash string
-	CreatedAt    time.Time
+	ID                         string
+	Username                   string
+	PasswordHash               string
+	CreatedAt                  time.Time
+	DisplayName                string
+	TemporaryPasswordExpiresAt *time.Time
 }
 
 type InsertStudentUserRow struct {
 	ID          string
 	Username    string
+	DisplayName string
 	Role        string
 	AuthVersion int32
 	Disabled    bool
@@ -273,11 +356,14 @@ func (q *Queries) InsertStudentUser(ctx context.Context, arg InsertStudentUserPa
 		arg.Username,
 		arg.PasswordHash,
 		arg.CreatedAt,
+		arg.DisplayName,
+		arg.TemporaryPasswordExpiresAt,
 	)
 	var i InsertStudentUserRow
 	err := row.Scan(
 		&i.ID,
 		&i.Username,
+		&i.DisplayName,
 		&i.Role,
 		&i.AuthVersion,
 		&i.Disabled,
@@ -371,15 +457,22 @@ WHERE class_id = $1
 ORDER BY joined_at ASC, id COLLATE "C" ASC
 `
 
-func (q *Queries) ListClassMemberships(ctx context.Context, classID string) ([]Membership, error) {
+type ListClassMembershipsRow struct {
+	ID        string
+	ClassID   string
+	StudentID string
+	JoinedAt  time.Time
+}
+
+func (q *Queries) ListClassMemberships(ctx context.Context, classID string) ([]ListClassMembershipsRow, error) {
 	rows, err := q.db.Query(ctx, listClassMemberships, classID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Membership{}
+	items := []ListClassMembershipsRow{}
 	for rows.Next() {
-		var i Membership
+		var i ListClassMembershipsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ClassID,
@@ -397,7 +490,7 @@ func (q *Queries) ListClassMemberships(ctx context.Context, classID string) ([]M
 }
 
 const listClassStudentUsers = `-- name: ListClassStudentUsers :many
-SELECT u.id, u.username, u.role, u.disabled, u.prefs, u.created_at
+SELECT u.id, u.username, u.display_name, m.allow_password_reset, u.role, u.disabled, u.prefs, u.created_at
 FROM memberships m
 JOIN users u ON u.id = m.student_id
 WHERE m.class_id = $1
@@ -405,12 +498,14 @@ ORDER BY m.joined_at ASC, m.id COLLATE "C" ASC
 `
 
 type ListClassStudentUsersRow struct {
-	ID        string
-	Username  string
-	Role      string
-	Disabled  bool
-	Prefs     []byte
-	CreatedAt time.Time
+	ID                 string
+	Username           string
+	DisplayName        string
+	AllowPasswordReset bool
+	Role               string
+	Disabled           bool
+	Prefs              []byte
+	CreatedAt          time.Time
 }
 
 func (q *Queries) ListClassStudentUsers(ctx context.Context, classID string) ([]ListClassStudentUsersRow, error) {
@@ -425,6 +520,8 @@ func (q *Queries) ListClassStudentUsers(ctx context.Context, classID string) ([]
 		if err := rows.Scan(
 			&i.ID,
 			&i.Username,
+			&i.DisplayName,
+			&i.AllowPasswordReset,
 			&i.Role,
 			&i.Disabled,
 			&i.Prefs,
@@ -549,7 +646,7 @@ func (q *Queries) ListStudentClasses(ctx context.Context, studentID string) ([]L
 }
 
 const listUsersByIDs = `-- name: ListUsersByIDs :many
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE id = ANY($1::text[])
 `
@@ -557,6 +654,7 @@ WHERE id = ANY($1::text[])
 type ListUsersByIDsRow struct {
 	ID          string
 	Username    string
+	DisplayName string
 	Role        string
 	AuthVersion int32
 	Disabled    bool
@@ -576,6 +674,7 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, dollar_1 []string) ([]List
 		if err := rows.Scan(
 			&i.ID,
 			&i.Username,
+			&i.DisplayName,
 			&i.Role,
 			&i.AuthVersion,
 			&i.Disabled,
@@ -593,7 +692,7 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, dollar_1 []string) ([]List
 }
 
 const listUsersByUsernames = `-- name: ListUsersByUsernames :many
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE username = ANY($1::text[])
 `
@@ -601,6 +700,7 @@ WHERE username = ANY($1::text[])
 type ListUsersByUsernamesRow struct {
 	ID          string
 	Username    string
+	DisplayName string
 	Role        string
 	AuthVersion int32
 	Disabled    bool
@@ -620,6 +720,7 @@ func (q *Queries) ListUsersByUsernames(ctx context.Context, dollar_1 []string) (
 		if err := rows.Scan(
 			&i.ID,
 			&i.Username,
+			&i.DisplayName,
 			&i.Role,
 			&i.AuthVersion,
 			&i.Disabled,
@@ -656,8 +757,25 @@ func (q *Queries) LockClassByID(ctx context.Context, id string) (Class, error) {
 	return i, err
 }
 
+const lockResetMembership = `-- name: LockResetMembership :one
+SELECT allow_password_reset FROM memberships
+WHERE class_id = $1 AND student_id = $2 FOR UPDATE
+`
+
+type LockResetMembershipParams struct {
+	ClassID   string
+	StudentID string
+}
+
+func (q *Queries) LockResetMembership(ctx context.Context, arg LockResetMembershipParams) (bool, error) {
+	row := q.db.QueryRow(ctx, lockResetMembership, arg.ClassID, arg.StudentID)
+	var allow_password_reset bool
+	err := row.Scan(&allow_password_reset)
+	return allow_password_reset, err
+}
+
 const lockUserByID = `-- name: LockUserByID :one
-SELECT id, username, role, auth_version, disabled, prefs, created_at
+SELECT id, username, display_name, role, auth_version, disabled, prefs, created_at
 FROM users
 WHERE id = $1
 FOR UPDATE
@@ -666,6 +784,7 @@ FOR UPDATE
 type LockUserByIDRow struct {
 	ID          string
 	Username    string
+	DisplayName string
 	Role        string
 	AuthVersion int32
 	Disabled    bool
@@ -679,6 +798,7 @@ func (q *Queries) LockUserByID(ctx context.Context, id string) (LockUserByIDRow,
 	err := row.Scan(
 		&i.ID,
 		&i.Username,
+		&i.DisplayName,
 		&i.Role,
 		&i.AuthVersion,
 		&i.Disabled,
@@ -686,4 +806,20 @@ func (q *Queries) LockUserByID(ctx context.Context, id string) (LockUserByIDRow,
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const resetTemporaryPassword = `-- name: ResetTemporaryPassword :exec
+UPDATE users SET password_hash = $2, temporary_password_expires_at = $3,
+  auth_version = auth_version + 1 WHERE id = $1 AND role = 'student'
+`
+
+type ResetTemporaryPasswordParams struct {
+	ID                         string
+	PasswordHash               string
+	TemporaryPasswordExpiresAt *time.Time
+}
+
+func (q *Queries) ResetTemporaryPassword(ctx context.Context, arg ResetTemporaryPasswordParams) error {
+	_, err := q.db.Exec(ctx, resetTemporaryPassword, arg.ID, arg.PasswordHash, arg.TemporaryPasswordExpiresAt)
+	return err
 }

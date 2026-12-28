@@ -15,24 +15,28 @@ const apiPrefix = "/api"
 
 // Actor represents the authenticated user loaded from sessions + users.
 type Actor struct {
-	ID           string
-	Username     string
-	Role         string
-	PasswordHash string
-	AuthVersion  int32
-	Disabled     bool
-	Prefs        []byte
-	CreatedAt    time.Time
+	DisplayName        string
+	MustChangePassword bool
+	ID                 string
+	Username           string
+	Role               string
+	PasswordHash       string
+	AuthVersion        int32
+	Disabled           bool
+	Prefs              []byte
+	CreatedAt          time.Time
 }
 
 func (a Actor) ToUserView() UserView {
 	return UserView{
-		ID:        a.ID,
-		Username:  a.Username,
-		Role:      a.Role,
-		Prefs:     ParseUserPrefs(a.Prefs),
-		Disabled:  a.Disabled,
-		CreatedAt: FormatTime(a.CreatedAt),
+		ID:                 a.ID,
+		Username:           a.Username,
+		DisplayName:        a.DisplayName,
+		MustChangePassword: a.MustChangePassword,
+		Role:               a.Role,
+		Prefs:              ParseUserPrefs(a.Prefs),
+		Disabled:           a.Disabled,
+		CreatedAt:          FormatTime(a.CreatedAt),
 	}
 }
 
@@ -66,6 +70,15 @@ func (s *Server) ClearSessionCookie(w http.ResponseWriter) {
 // Authenticate validates hongbi_session cookie against PostgreSQL sessions + users in 1 query.
 // Duplicate cookies with the same name fail closed with 401 to prevent cookie tossing ambiguity.
 func (s *Server) Authenticate(r *http.Request) (Actor, error) {
+	actor, err := s.sessionActor(r)
+	if err == nil && actor.MustChangePassword {
+		return Actor{}, ErrForbidden("请先修改临时密码")
+	}
+	return actor, err
+}
+
+// Only account introspection and password change can use a restricted session.
+func (s *Server) sessionActor(r *http.Request) (Actor, error) {
 	cookies := r.CookiesNamed(crypto.SessionCookieName)
 	if len(cookies) != 1 || !crypto.IsValidSessionToken(cookies[0].Value) {
 		return Actor{}, ErrUnauthorized("请登录")
@@ -84,15 +97,20 @@ func (s *Server) Authenticate(r *http.Request) (Actor, error) {
 		return Actor{}, ErrUnauthorized("请登录")
 	}
 
+	if until := row.TemporaryPasswordExpiresAt; until != nil && !until.After(now) {
+		return Actor{}, ErrUnauthorized("临时密码已过期，请联系教师或管理员重置")
+	}
 	return Actor{
-		ID:           row.UserID,
-		Username:     row.Username,
-		Role:         row.Role,
-		PasswordHash: row.PasswordHash,
-		AuthVersion:  row.UserAuthVersion,
-		Disabled:     row.Disabled,
-		Prefs:        row.Prefs,
-		CreatedAt:    row.CreatedAt,
+		DisplayName:        row.DisplayName,
+		MustChangePassword: row.TemporaryPasswordExpiresAt != nil,
+		ID:                 row.UserID,
+		Username:           row.Username,
+		Role:               row.Role,
+		PasswordHash:       row.PasswordHash,
+		AuthVersion:        row.UserAuthVersion,
+		Disabled:           row.Disabled,
+		Prefs:              row.Prefs,
+		CreatedAt:          row.CreatedAt,
 	}, nil
 }
 

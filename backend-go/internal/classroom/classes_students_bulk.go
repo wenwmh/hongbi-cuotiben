@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/identity"
 )
 
 const (
@@ -175,6 +176,7 @@ func (s *Service) bulkAddClassStudentsTx(
 	type pendingMembership struct {
 		studentID string
 		username  string
+		created   bool
 	}
 	var toJoin []pendingMembership
 	viewByName := make(map[string]UserView, len(candNames))
@@ -187,6 +189,10 @@ func (s *Service) bulkAddClassStudentsTx(
 		}
 		if u.Disabled {
 			out.Failed = append(out.Failed, BulkImportFailure{Username: uname, Reason: "该学生账号已停用"})
+			return nil
+		}
+		if !memberSet[u.ID] && !identity.CanLinkByLogin(uname, u.DisplayName) {
+			out.Failed = append(out.Failed, BulkImportFailure{Username: uname, Reason: "已有账号，" + chooseLogin})
 			return nil
 		}
 		viewByName[uname] = toUserView(u.ID, u.Username, u.Role, u.Disabled, u.Prefs, formatTime(u.CreatedAt))
@@ -255,14 +261,15 @@ func (s *Service) bulkAddClassStudentsTx(
 
 		viewByName[uname] = toUserView(ins.ID, ins.Username, ins.Role, ins.Disabled, ins.Prefs, formatTime(ins.CreatedAt))
 		orderedIncluded = append(orderedIncluded, uname)
-		toJoin = append(toJoin, pendingMembership{studentID: ins.ID, username: uname})
+		toJoin = append(toJoin, pendingMembership{studentID: ins.ID, username: uname, created: true})
 		out.Activations = append(out.Activations, buildActivationGrant(uname, actCode, expiresISO))
 	}
 
 	sort.Slice(toJoin, func(i, j int) bool { return toJoin[i].studentID < toJoin[j].studentID })
 	for _, pm := range toJoin {
-		if err := qtx.InsertMembership(ctx, sqlcgen.InsertMembershipParams{
-			ID: uuid.NewString(), ClassID: liveCls.ID, StudentID: pm.studentID, JoinedAt: ts,
+		if err := qtx.InsertLinkedMembership(ctx, sqlcgen.InsertLinkedMembershipParams{
+			AllowPasswordReset: pm.created || actor.Role == "admin",
+			ID:                 uuid.NewString(), ClassID: liveCls.ID, StudentID: pm.studentID, JoinedAt: ts,
 		}); err != nil {
 			return out, err
 		}
@@ -298,8 +305,8 @@ func maybeRotatePendingActivationToken(
 	}
 	var hasPending bool
 	if err := tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM student_activation_tokens WHERE user_id = $1 AND used_at IS NULL)`,
-		userID,
+		`SELECT EXISTS (SELECT 1 FROM student_activation_tokens WHERE user_id = $1 AND used_at IS NULL AND class_id=$2)`,
+		userID, classID,
 	).Scan(&hasPending); err != nil || !hasPending {
 		return false, err
 	}

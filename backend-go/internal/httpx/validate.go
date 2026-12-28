@@ -7,11 +7,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/identity"
 )
 
 var (
 	idRe        = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
-	usernameRe  = regexp.MustCompile(`^[a-z0-9_.-]{3,64}$`)
 	classCodeRe = regexp.MustCompile(`^\d{6}$`)
 )
 
@@ -44,8 +44,7 @@ func ValidateID(s string) bool {
 }
 
 func NormalizeUsername(raw string) (string, bool) {
-	u := strings.ToLower(strings.TrimSpace(raw))
-	return u, usernameRe.MatchString(u)
+	return identity.NormalizeUsername(raw)
 }
 
 func ValidateRole(r string) bool {
@@ -186,9 +185,10 @@ func (req *PrefsPatchRequest) Validate() error {
 
 // AdminCreateUserRequest matches POST /api/admin/users body.
 type AdminCreateUserRequest struct {
-	Username *string `json:"username"`
-	Password *string `json:"password"`
-	Role     *string `json:"role"`
+	DisplayName string  `json:"displayName"`
+	Username    *string `json:"username"`
+	Password    *string `json:"password"`
+	Role        *string `json:"role"`
 }
 
 func (req *AdminCreateUserRequest) Validate() (username, password, role string, err error) {
@@ -199,7 +199,15 @@ func (req *AdminCreateUserRequest) Validate() (username, password, role string, 
 	if !ok {
 		return "", "", "", ErrBadRequest("数据校验失败")
 	}
-	if !validPasswordLen(*req.Password, 12, 256) {
+	req.DisplayName = strings.TrimSpace(req.DisplayName)
+	if *req.Role == "student" {
+		if !identity.ValidTemporary(*req.Password) || (req.DisplayName != "" && !identity.ValidDisplayName(req.DisplayName)) {
+			return "", "", "", ErrBadRequest("姓名或临时密码格式错误，临时密码需 8–256 位")
+		}
+		if req.DisplayName == "" {
+			req.DisplayName = u
+		}
+	} else if req.DisplayName != "" || !validPasswordLen(*req.Password, 12, 256) {
 		return "", "", "", ErrBadRequest("数据校验失败")
 	}
 	if !ValidateRole(*req.Role) {

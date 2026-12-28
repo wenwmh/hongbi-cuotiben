@@ -207,7 +207,7 @@ export function ClassRosterBulkDialog({
       <ol className="max-h-48 list-inside list-decimal space-y-1 overflow-y-auto text-xs">
         {targets.map((student) => (
           <li key={student.id} className="break-all font-medium text-[var(--ink-primary)]">
-            {student.username}
+            {student.displayName || student.username}
           </li>
         ))}
       </ol>

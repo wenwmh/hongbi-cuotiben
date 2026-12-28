@@ -81,7 +81,7 @@ func normalizeChiPathForOpenAPI(route string) string {
 }
 
 // newOfflineLazyPool creates a pgxpool.Pool with MinConns=0 that never dials PostgreSQL,
-// allowing httpx.NewServer to mount all 201 routes and verify OpenAPI parity completely offline.
+// allowing httpx.NewServer to mount all 203 routes and verify OpenAPI parity completely offline.
 func newOfflineLazyPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig("postgres://offline:offline@127.0.0.1:1/offline?sslmode=disable")
@@ -284,8 +284,8 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 			len(undocumented), strings.Join(undocumented, "\n"),
 			len(phantom), strings.Join(phantom, "\n"))
 	}
-	if len(mounted) != 201 || len(documented) != 201 {
-		t.Fatalf("expected 201 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
+	if len(mounted) != 203 || len(documented) != 203 {
+		t.Fatalf("expected 203 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
 	}
 
 	// Verify all 24 JSON-array endpoints explicitly declare type: array with items (never stub type: object).
@@ -357,7 +357,7 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 		"ProviderTestResult":                    {"ok", "textOk", "visionOk", "visionError", "testedAt", "probeStale"},
 		"AssignmentSummaryView":                 {"id", "ownerId", "classId", "batchId", "title", "description", "attachments", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "className", "paperId", "showAnswers", "counts", "hasQuestionSnapshot", "questionSnapshotCount"},
 		"AssignmentDetailView":                  {"id", "ownerId", "classId", "batchId", "title", "description", "attachments", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "className", "showAnswers", "batch", "counts", "roster", "hasQuestionSnapshot", "questionSnapshotCount"},
-		"AssignmentRosterRow":                   {"studentId", "username", "state", "revision", "fileCount", "note", "isLate", "submittedAt", "returnedAt", "teacherNote", "submissionId", "submissionStatus", "totalScore", "maxScore", "needsReviewCount", "submissionError"},
+		"AssignmentRosterRow":                   {"studentId", "username", "displayName", "state", "revision", "fileCount", "note", "isLate", "submittedAt", "returnedAt", "teacherNote", "submissionId", "submissionStatus", "totalScore", "maxScore", "needsReviewCount", "submissionError"},
 		"StudentAssignmentSummaryView":          {"id", "classId", "className", "title", "description", "dueAt", "allowLate", "allowResubmit", "status", "attachmentCount", "createdAt", "state", "isLate", "revision", "fileCount", "submittedAt", "totalScore", "maxScore", "returnedAt", "teacherNote"},
 		"StudentAssignmentDetailView":           {"id", "classId", "className", "title", "description", "dueAt", "allowLate", "allowResubmit", "status", "createdAt", "updatedAt", "attachments", "state", "isLate", "canSubmit", "submission", "feedback", "questionSnapshot"},
 		"StudentAssignmentQuestionSnapshot":     {"index", "orderIndex", "no", "stemLatex", "optionsJson", "structuredOptions", "optionLayout", "figureKind", "figureSvg", "figureImageUrl", "parts"},

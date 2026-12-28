@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { displayName, loginName } from './onboarding.js';
 import { normalizeQuestionNo } from './questionNo.js';
 import { documentPage, spatialRegion } from './spatial.js';
 import {
@@ -14,6 +15,7 @@ import {
 
 export { z, normalizeQuestionNo, id, page, questionNo };
 export * from './review.js';
+export * from './onboarding.js';
 export {
   assessmentSource, batchReport, difficulty, mistakeAttempt, mistakeHistoryQuery, reportGate,
   type BatchReport, type MistakeAttempt, type MistakeHistoryQuery, type ReportGate,
@@ -224,24 +226,17 @@ export const prefsPatch = z.strictObject({
   defaultSolveBeforeGrade: z.boolean().optional(),
   defaultRecheckMode: recheckMode.optional(),
 });
-export const passwordPatch = z.strictObject({
-  oldPassword: z.string().min(1).max(256),
-  newPassword: z.string().min(12).max(256),
-});
 export const user = z.object({
   id,
-  username: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .regex(/^[a-z0-9_.-]{3,64}$/),
+  username: loginName,
+  displayName: displayName.optional(),
+  mustChangePassword: z.boolean().optional(),
+  allowPasswordReset: z.boolean().optional(),
   role,
   prefs,
   disabled: z.boolean().default(false),
   createdAt: date,
 });
-export const login = z.strictObject({ username: user.shape.username, password: z.string().min(1).max(256) });
-export const newUser = login.extend({ password: z.string().min(12).max(256) });
 export const account = user.extend({
   passwordHash: z.string(),
   authVersion: z.number().int().positive().default(1),
@@ -1509,6 +1504,7 @@ export const assignmentSummaryView = assignment.extend({
 export const assignmentRosterRow = z.object({
   studentId: id,
   username: z.string(),
+  displayName: displayName.optional(),
   state: assignmentRosterState,
   revision: count,
   fileCount: count,
@@ -1762,6 +1758,7 @@ export const classStudentMistakesResponse = z.object({
   className: z.string(),
   studentId: id,
   studentUsername: z.string(),
+  displayName: displayName.optional(),
   summary: z.object({
     totalCount: count,
     returnedCount: count,
