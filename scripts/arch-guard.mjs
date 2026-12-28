@@ -12,12 +12,26 @@ const mathContent = /^(?:stem|stemLatex|latex|formula|math|questionText|answerLa
 const inlineMath = /\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/g;
 const verdictColors = new Set(['#fdf3f2', '#faf4ef', '#a83a2a', '#9a4d18', '#1e6b4b', '#eff6f2']);
 
-function cold(color) {
+const neutralSurfaces = new Set(['--bg-canvas', '--bg-subtle', '--bg-hover', '--bg-surface', '--bg-sidebar']);
+
+function allowedColor(color, neutralOnly = false) {
   const rgb = color.length <= 5
     ? color.slice(1, 4).split('').map(digit => digit + digit)
     : color.slice(1, 7).match(/../g);
   const [red, green, blue] = rgb.map(channel => Number.parseInt(channel, 16));
-  return red <= green && green <= blue;
+  const neutral = red - blue <= 2 && Math.abs(red - green) <= 2 && Math.abs(green - blue) <= 2;
+  return neutral || (!neutralOnly && red <= green && green <= blue);
+}
+
+function resolveColor(value, tokens) {
+  const seen = new Set();
+  while (value) {
+    if (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)) return value;
+    const name = /^var\(\s*(--[\w-]+)\s*\)$/.exec(value)?.[1];
+    if (!name || seen.has(name)) break;
+    seen.add(name);
+    value = tokens.get(name);
+  }
 }
 
 function mask(value) {
@@ -35,7 +49,7 @@ export function inspect(path, source) {
   function checkBackground(value, offset) {
     for (const match of value.matchAll(hex)) {
       const color = match[0].toLowerCase();
-      if (cold(color) || verdictColors.has(color)) continue;
+      if (allowedColor(color) || verdictColors.has(color)) continue;
       // Existing invalid-corner marker in the scan overlay.
       if (path === 'apps/web/src/components/ScanDocumentModal.tsx' && color === '#c93b2b') continue;
       report(offset + match.index, '暖色背景 ' + color + '，请使用 DESIGN.md 语义令牌');
@@ -55,12 +69,16 @@ export function inspect(path, source) {
 
   if (path.endsWith('.css')) {
     const css = source.replace(/\/\*[\s\S]*?\*\//g, mask);
-    // Canvas tokens must be independently verifiable. Verdict and ink tokens
-    // are separate palettes, including the deliberate red and review tints.
-    for (const match of css.matchAll(/(--bg-[\w-]+)\s*:\s*([^;}]+)/g)) {
-      const value = match[2].trim();
-      if (!/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value) || !cold(value)) {
-        report(match.index, match[1] + ' 应为不透明冷瓷底色 (R <= G <= B)');
+    const declarations = [...css.matchAll(/(--[\w-]+)\s*:\s*([^;{}]*)/g)];
+    const tokens = new Map(declarations.map(([, name, value]) => [name, value.trim()]));
+    for (const match of declarations) {
+      const [, name, value] = match;
+      if (!name.startsWith('--bg-')) continue;
+      const color = resolveColor(value.trim(), tokens);
+      // §2.2 specifies a 3-step hover tint. It must never pass as a canvas alias.
+      if (name === '--bg-hover' && color?.toLowerCase() === '#ecece9') continue;
+      if (!color || !allowedColor(color, neutralSurfaces.has(name))) {
+        report(match.index, name + ' 应解析为不透明中性底色，请检查色差、未知变量或循环引用');
       }
     }
     checkStyles(css, 0);

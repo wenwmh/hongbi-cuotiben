@@ -4,7 +4,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, ChevronDown, Copy } from 'lucide-react';
 import { useToast } from '@/app/providers';
 import { Select, Button } from '@/components/ui/primitives';
-import { cn } from '@/components/ui/utils';
 import type { BatchFeedSummary } from '@/lib/api';
 import { assignmentsApi, type AssignmentSummaryView } from '@/lib/assignmentsApi';
 import { formatDateTime } from '@/lib/format';
@@ -118,7 +117,7 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
     .sort((a, b) => a.meta.dueTime - b.meta.dueTime);
   const running = items.filter(({ meta }) => meta.runningCount > 0);
   const groups = [
-    { label: '待核分', tasks: review },
+    { label: '待核分', tasks: review, review: true },
     { label: '待送批', tasks: send, panel: 'send' },
     { label: '可发还', tasks: ready },
     { label: '24h 内临近截止未交', tasks: missing, panel: 'missing' },
@@ -129,12 +128,12 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
 
   return (
     <>
-      <section aria-label="今日需我处理"
-        className="rounded-[6px] border border-t-2 border-[var(--border-default)] border-t-[var(--brand)] bg-[var(--bg-surface)] px-4 py-3 sm:px-5">
-        <h2 className="mb-2 font-serif text-[16px] font-semibold">今日需我处理</h2>
-        <div className="grid grid-cols-2 gap-y-2 md:grid-cols-4">
+      <section aria-label="今日需我处理" data-slot="desk-attention" className="text-hb-meta">
+        <h2>今日需我处理</h2>
+        <div data-slot="attention-index">
           {groups.map((group) => {
             const action = 'panel' in group ? group.panel : null;
+            const isReview = 'review' in group;
             const { label, tasks } = group;
             const enabled = complete && tasks.length > 0;
             const Icon = action ? ChevronDown : ArrowRight;
@@ -146,34 +145,31 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
                     setSelectedId('');
                     setPanel(panel === action ? null : action);
                   } else {
-                    navigate(`/batches/${tasks[0].row.batchId}${label === '待核分' ? '/review' : ''}`);
+                    navigate(`/batches/${tasks[0].row.batchId}${isReview ? '/review' : ''}`);
                   }
                 }}
-                className={cn(
-                  'flex flex-col items-start gap-1 border-[var(--border-default)] px-3 py-1 text-left text-xs text-[var(--brand)] even:border-l md:border-l md:first:border-0 md:px-5',
-                  'enabled:cursor-pointer enabled:hover:bg-[var(--bg-subtle)] disabled:text-[var(--ink-muted)]',
-                )}>
+                data-tone={enabled && isReview ? 'review' : undefined}>
                 <span>{label}</span>
-                <span className="flex w-full items-baseline gap-1.5">
-                  <strong className="font-mono-data text-[length:var(--type-kpi-size)] leading-[1.1] tabular-nums">
+                <span className="flex items-baseline gap-1 whitespace-nowrap">
+                  <strong className="text-hb-subkpi font-semibold tabular-nums">
                     {complete ? tasks.length : '—'}
                   </strong>
                   项
-                  {enabled && <Icon className="ml-auto size-4 self-center" aria-hidden="true" />}
                 </span>
+                {enabled && <Icon className="ml-auto size-4 shrink-0" aria-hidden="true" />}
               </button>
             );
           })}
         </div>
         {complete && panel && assignment && (
-          <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[var(--border-default)] pt-3 text-xs">
+          <div className="mt-3 flex min-w-0 basis-full flex-wrap items-center gap-3 border-t border-[var(--border-default)] pt-3">
             {options.length > 1 ? (
               <Select aria-label="选择待办作业" value={active.row.batchId} onChange={(e) => setSelectedId(e.target.value)}
-                className="max-w-full rounded-[4px] border border-[var(--border-strong)] bg-white p-2">
+                className="max-w-full rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-white p-2">
                 {options.map(({ row }) => <option key={row.batchId} value={row.batchId}>{row.assignment?.className} · {row.title}</option>)}
               </Select>
             ) : (
-              <Link className="font-medium text-[var(--brand)] hover:underline" to={`/batches/${assignment.batchId}`}>
+              <Link className="min-w-0 wrap-anywhere font-medium text-[var(--accent-link)] hover:underline" to={`/batches/${assignment.batchId}`}>
                 {assignment.className} · {assignment.title}
               </Link>
             )}
@@ -182,8 +178,8 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
         )}
       </section>
       {running.length > 0 && (
-        <section aria-label="AI 正在批改中"
-          className="max-h-28 space-y-1.5 overflow-y-auto rounded-[6px] bg-[var(--bg-subtle)] px-4 py-2 text-xs text-[var(--ink-muted)]">
+        <section aria-label="AI 正在批改中" data-slot="desk-running"
+          className="max-h-28 space-y-1.5 overflow-y-auto rounded-[var(--radius-card)] bg-[var(--bg-subtle)] px-4 py-2 text-hb-meta text-[var(--ink-secondary)]">
           {running.map(({ row, meta }) => {
             const done = Math.max(row.batch?.counts.done ?? 0, row.assignment?.counts.gradedCount ?? 0);
             const total = Math.max(row.batch?.counts.total ?? 0, done + meta.runningCount);

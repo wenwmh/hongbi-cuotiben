@@ -4,8 +4,20 @@
 @import "./desk.css";
 @import "./review.css";
 
-@theme {
-  --font-display: var(--font-display);
+@theme inline {
+  --font-display: var(--font-sans);
+  --text-hb-display: var(--type-display-size);
+  --text-hb-display--line-height: var(--type-display-line-height);
+  --text-hb-kpi: var(--type-kpi-size);
+  --text-hb-kpi--line-height: var(--type-kpi-line-height);
+  --text-hb-subkpi: var(--type-subkpi-size);
+  --text-hb-subkpi--line-height: var(--type-subkpi-line-height);
+  --text-hb-reading: var(--type-reading-size);
+  --text-hb-reading--line-height: var(--type-reading-line-height);
+  --text-hb-body: var(--type-body-size);
+  --text-hb-body--line-height: var(--type-body-line-height);
+  --text-hb-meta: var(--type-meta-size);
+  --text-hb-meta--line-height: var(--type-meta-line-height);
 }
 
 @layer base {
@@ -29,7 +41,7 @@
 
   /* 原生链接与非组件按钮也必须有清晰可见的键盘焦点；组件自身的 ring 工具仍可覆盖。 */
   :where(a, button, [role='button'], [tabindex]):focus-visible {
-    outline: 2px solid var(--brand);
+    outline: 2px solid var(--accent-link);
     outline-offset: 2px;
   }
 
@@ -38,7 +50,7 @@
   button:focus-visible,
   [role='button']:focus-visible,
   [role='combobox']:focus-visible {
-    --tw-ring-color: color-mix(in srgb, var(--brand) 75%, transparent);
+    --tw-ring-color: var(--accent-link);
   }
 }
 

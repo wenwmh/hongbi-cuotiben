@@ -71,6 +71,29 @@ test('background hex in JSX, style objects, CSS and transparent layers', () => {
   assert.equal(inspect(css, '.paper { background-color: #f4effa; }').length, 1);
 });
 
+test('stone surfaces allow neutral opaque colors and forward aliases', () => {
+  const css = [
+    '--bg-sidebar: var( --bg-subtle ); --bg-subtle: var(--paper); --paper: #F1F1EF;',
+    '--bg-canvas: #F7F7F6; --bg-surface: #FFFFFF; --bg-hover: #ECECE9;',
+  ].join('\n');
+  assert.deepEqual(inspect(tokens, ':root {' + css + '}'), []);
+  for (const color of ['#F6F5F4', '#fff', '#F1F1EF', '#F7F7F6']) {
+    assert.deepEqual(inspect(page, '<div className="bg-[' + color + ']" />'), []);
+  }
+});
+
+test('surface aliases cannot hide warm, saturated, transparent, missing or cyclic values', () => {
+  for (const name of ['canvas', 'sidebar', 'subtle', 'hover', 'surface']) {
+    for (const value of ['#FAF5E8', '#FDF6E3', '#fffaf9', '#F6F8FB', '#f7f4f6', '#f6f8f5',
+      '#fff8', 'var(--missing)', 'var(--alias)', 'var(--bg-' + name + ')']) {
+      const css = ':root { --alias: ' + value + '; --bg-' + name + ': var(--alias); }';
+      assert.equal(inspect(tokens, css).length, 1, css);
+    }
+  }
+  assert.equal(inspect(tokens, ':root { --bg-hover: #ecece9; --bg-canvas: var(--bg-hover); }').length, 1);
+  assert.equal(inspect(css, 'body { background: #fffaf9; }').length, 1);
+});
+
 test('canvas tokens enforce all channels independently from legal marking colors', () => {
   assert.deepEqual(inspect(tokens, ':root { --bg-stage: #11151C; --bg-surface: #fff; --verdict-wrong-bg: #FDF3F2; --verdict-review-bg: #FAF4EF; }'), []);
   for (const value of ['#FAF7F0', '#f4effa', '#f0faff80', 'var(--verdict-review)']) {

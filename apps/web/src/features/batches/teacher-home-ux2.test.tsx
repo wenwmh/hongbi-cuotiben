@@ -156,6 +156,34 @@ describe('教师首页按教学任务创建', () => {
     expect(api.getBatch).toHaveBeenCalledOnce();
   });
 
+  it('矩阵按学生合并，同一人有多份答卷时直达待核分卷，气泡随焦点切换', async () => {
+    api.listBatchSummaries.mockResolvedValue([batch('math', { total: 3, done: 3, needsReview: 2 })]);
+    api.getBatch.mockResolvedValue({
+      id: 'math',
+      submissions: [
+        { id: 'first', studentId: 'a', label: '甲', status: 'done', needsReviewCount: 0 },
+        { id: 'second', studentId: 'a', label: '甲', status: 'done', needsReviewCount: 2 },
+        { id: 'third', studentId: 'b', label: '乙', status: 'done', needsReviewCount: 0 },
+      ],
+    });
+    const router = desk();
+    const focus = within(await screen.findByRole('region', { name: '当前作业' }));
+    const pending = focus.getByRole('link', { name: '甲 · 待复核 2 项' });
+    const done = focus.getByRole('link', { name: '乙 · 已完成' });
+    expect(focus.getAllByRole('link')).toHaveLength(3);
+    expect(done).toHaveAttribute('href', '/batches/math/submissions/third');
+    fireEvent.pointerEnter(done);
+    const tooltip = focus.getByRole('tooltip');
+    expect(tooltip).toHaveTextContent('乙 · 已完成');
+    fireEvent.focus(pending);
+    expect(focus.getByRole('tooltip')).toBe(tooltip);
+    expect(tooltip).toHaveTextContent('甲 · 待复核 2 项');
+    fireEvent.keyDown(pending, { key: 'Escape' });
+    expect(focus.queryByRole('tooltip')).toBeNull();
+    fireEvent.click(pending);
+    expect(router.state.location).toMatchObject({ pathname: '/batches/math/submissions/second', search: '?filter=review' });
+  });
+
   it('三项动作直接打开对应表单或文件选择器', async () => {
     desk();
     await screen.findByText('还没有作业或阅卷记录');
