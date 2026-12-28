@@ -22,16 +22,20 @@ export function OnboardButton(props: Props) {
 function OnboardDialog({ classes, active, close }: Props & { close: () => void }) {
   const cache = useQueryClient();
   const lock = useSubmitLock();
+  const copyLock = useSubmitLock();
   const [roster, setRoster] = useState<string | string[][]>('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<RosterRow[]>([]);
   const [createdReceipts, setCreatedReceipts] = useState(() => new Map<string, RosterRow>());
   const [done, setDone] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyResult, setCopyResult] = useState<{ count: number; copied: boolean }>();
   const [filename, setFilename] = useState('');
   const receipts = Array.from(createdReceipts.values());
-  const distributing = done || receipts.length > 0;
+  const hasReceipts = receipts.length > 0;
+  // Receipts only accumulate. A late clipboard result belongs to the set it copied.
+  const currentCopy = copyResult?.count === receipts.length ? copyResult : undefined;
+  const copyError = currentCopy?.copied === false ? '复制失败，请选中表格内容手动复制' : '';
   const pending = preview.filter(row => row.result.status === 'new');
   const summary = new Map<string, { name: string; success: number; failed: number }>();
   for (const row of [...receipts, ...preview]) {
@@ -57,8 +61,18 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
   async function check() {
     setError('');
     try {
-      const rows = parseRoster(roster, classes, active, password)
-        .filter(row => !createdReceipts.has(row.username));
+      const rows: RosterRow[] = [];
+      for (const row of parseRoster(roster, classes, active, password)) {
+        const created = createdReceipts.get(row.username);
+        if (created && row.displayName === created.displayName && row.classId && row.classId === created.classId) continue;
+        if (created && row.result.status === 'new') {
+          row.result = {
+            username: row.username, status: 'existing',
+            reason: `本次已为「${created.displayName}」（${created.className}）创建此账号，请改用学号或追加数字区分`,
+          };
+        }
+        rows.push(row);
+      }
       if (!rows.length) {
         setError('名单中的账号本次均已创建，请查看成功回执');
         return;
@@ -74,10 +88,7 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
     for (const row of results) {
       if (row.result.status === 'created' && !next.has(row.username)) next.set(row.username, row);
     }
-    if (next.size > createdReceipts.size) {
-      setCreatedReceipts(next);
-      setCopied(false);
-    }
+    if (next.size > createdReceipts.size) setCreatedReceipts(next);
     setPreview(results.filter(row => row.result.status !== 'created'));
     setDone(true);
     setRoster('');
@@ -101,28 +112,26 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
       [row.className, row.displayName, row.username, row.result.temporaryPassword].join('\t'));
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
-      setError('');
-      setCopied(true);
+      setCopyResult({ count: receipts.length, copied: true });
     } catch {
-      setCopied(false);
-      setError('复制失败，请选中表格内容手动复制');
+      setCopyResult({ count: receipts.length, copied: false });
     }
   }
 
   const title = done ? '开户结果' : preview.length ? '开户预览' : '按班级批量开户';
   return (
-    <ModalDialog open title={title} widthClass="max-w-3xl" preventClose={lock.locked || distributing} onClose={close}
-      description={distributing ? '临时密码仅本次显示，7 天有效。重试时请为失败行重新指定或生成密码。完成分发后将清除所有回执。'
+    <ModalDialog open title={title} widthClass="max-w-3xl" preventClose={lock.locked || hasReceipts} onClose={close}
+      description={hasReceipts ? '临时密码仅本次显示，7 天有效。重试时请为失败行重新指定或生成密码。完成分发后将清除所有回执。'
         : '仅创建学生账号。重名请改用学号或追加数字区分，已有账号将跳过。'}
-      footer={<DialogActionBar error={error}>
-        <Button variant="secondary" disabled={lock.locked} onClick={close}>{distributing ? '完成分发' : '取消'}</Button>
+      footer={<DialogActionBar error={[error, copyError].filter(Boolean).join('。')}>
+        <Button variant="secondary" disabled={lock.locked} onClick={close}>{hasReceipts ? '完成分发' : done ? '关闭' : '取消'}</Button>
         {preview.length > 0 &&
           <Button variant="secondary" disabled={lock.locked} onClick={edit}>
             {done ? `仅重试失败行（${preview.length}）` : '返回修改'}
           </Button>}
-        {receipts.length > 0 &&
-          <Button variant={done ? 'primary' : 'secondary'} disabled={lock.locked} onClick={() => void lock.run(copyCreated)}>
-            {copied ? '已复制' : '复制成功账号及密码'}
+        {hasReceipts &&
+          <Button variant={done ? 'primary' : 'secondary'} loading={copyLock.locked} onClick={() => void copyLock.run(copyCreated)}>
+            {currentCopy?.copied ? '已复制' : '复制成功账号及密码'}
           </Button>}
         {!done && (preview.length ?
           <Button disabled={!pending.length} loading={lock.locked} onClick={() => void lock.run(submit)}>
@@ -157,7 +166,7 @@ function OnboardDialog({ classes, active, close }: Props & { close: () => void }
         </div>
       )}
       {preview.length > 0 && <RosterTable rows={preview} />}
-      {receipts.length > 0 && (
+      {hasReceipts && (
         <section className="mt-4 space-y-2">
           <h3 className="text-sm font-medium">成功回执（{receipts.length} 人）</h3>
           <RosterTable rows={receipts} showPasswords />

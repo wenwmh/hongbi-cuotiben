@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Workbook } from 'exceljs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PasswordReceipt } from '@/features/auth/TemporaryPassword';
@@ -229,4 +229,69 @@ it('skips previously created logins pasted back into the retry and existing acco
   click(copyLabel);
   await screen.findByText('已复制');
   expect(writeText).toHaveBeenCalledWith(bothReceipts);
+});
+
+it.each([
+  ['王五,00123,二班', '已有账号', '二班 · 成功 1 人，失败 1 人', '王五,00123,000002'],
+  ['李禾,00123,二班', '已有账号', '二班 · 成功 1 人，失败 1 人', '李禾,00123,000002'],
+  ['李禾,00123,三班', '班级不存在或无权限', '三班 · 成功 0 人，失败 1 人', '李禾,00123,三班'],
+  ['李禾,00123,一班\n王五,00123,二班', '重名冲突', '二班 · 成功 1 人，失败 1 人', '王五,00123,000002'],
+])('keeps conflicting retry rows visible without resubmitting or replacing receipts: %s', async (input, status, summary, retry) => {
+  const writeText = await mixedResult();
+  click(retryLabel);
+  fireEvent.change(screen.getByLabelText('粘贴花名册'), { target: { value: input + '\n周安,00719,二班' } });
+  mockSuccessfulRetry();
+  click('预览开户');
+  await screen.findByRole('button', { name: '确认开户（1）' });
+  expect(screen.getByText(status)).toBeVisible();
+  if (status === '已有账号') expect(screen.getByText(/本次已为「李禾」（一班）创建此账号/)).toBeVisible();
+  click('确认开户（1）');
+  expect(await screen.findByText(summary)).toBeVisible();
+  expect(screen.getByText(status)).toBeVisible();
+  expect(screen.getByText('一班 · 成功 1 人，失败 0 人')).toBeVisible();
+  expect(request).toHaveBeenCalledTimes(6);
+  for (const [, init] of request.mock.calls.slice(4)) {
+    expect(JSON.parse(String(init?.body)).students).toEqual([{ username: '00719', displayName: '周安' }]);
+  }
+  click(copyLabel);
+  await screen.findByText('已复制');
+  expect(writeText).toHaveBeenCalledWith(bothReceipts);
+  click(retryLabel);
+  expect(screen.getByLabelText('粘贴花名册')).toHaveValue(retry);
+});
+
+it('allows dismissal without a distribution warning when every creation failed', async () => {
+  request.mockResolvedValueOnce([{ username: '00123', status: 'new' }]).mockRejectedValueOnce(new Error('offline'));
+  openDialog();
+  fireEvent.change(screen.getByLabelText('粘贴花名册'), { target: { value: '李禾,00123,一班' } });
+  await submitRoster(1);
+  expect(screen.queryByText(/完成分发|清除所有回执/)).toBeNull();
+  expect(screen.getByText('关闭')).toBeVisible();
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('shows clipboard progress only on the copy button and ignores repeat clicks', async () => {
+  const writeText = await mixedResult();
+  click(retryLabel);
+  let finishCopy!: () => void;
+  writeText.mockReturnValueOnce(new Promise<void>(resolve => { finishCopy = resolve; }));
+  const copyButton = screen.getByRole('button', { name: copyLabel });
+  const previewButton = screen.getByRole('button', { name: '预览开户' });
+  fireEvent.click(copyButton);
+  fireEvent.click(copyButton);
+  expect(writeText).toHaveBeenCalledOnce();
+  expect(copyButton).toHaveAttribute('aria-busy', 'true');
+  expect(previewButton).not.toHaveAttribute('aria-busy');
+  mockSuccessfulRetry();
+  click('预览开户');
+  const confirm = await screen.findByRole('button', { name: '确认开户（1）' });
+  expect(confirm).not.toHaveAttribute('aria-busy');
+  fireEvent.click(confirm);
+  await screen.findByText('87654321');
+  await act(async () => { finishCopy(); });
+  expect(screen.queryByText('已复制')).toBeNull();
+  click(copyLabel);
+  await screen.findByText('已复制');
+  expect(writeText.mock.calls).toEqual([[firstReceipt], [bothReceipts]]);
 });
