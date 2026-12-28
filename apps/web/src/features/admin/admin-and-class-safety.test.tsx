@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminEngineSummary, ClassRoom, Provider, User } from '@hongbi/schema';
@@ -188,7 +188,7 @@ describe('Group B: 班级安全闭环、引擎视觉探测与管理员角色确�
       failed: [{ username: 'stu_bad_04', reason: '账号已被停用' }],
     });
 
-    renderAt('/classes');
+    const { unmount } = renderAt('/classes');
     fireEvent.click(await screen.findByRole('button', { name: /批量录入学生/ }));
     const textarea = await screen.findByLabelText(/学生用户名列表/);
     fireEvent.change(textarea, {
@@ -206,15 +206,31 @@ describe('Group B: 班级安全闭环、引擎视觉探测与管理员角色确�
     expect(screen.getByText(/导入失败（1 人）/)).toBeInTheDocument();
     expect(screen.getByText(/stu_bad_04：账号已被停用/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /复制激活码/ }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('ACT-889900'));
-
-    fireEvent.click(screen.getByRole('button', { name: /复制激活链接/ }));
-    await waitFor(() =>
+    vi.useFakeTimers();
+    const schedule = vi.fn(window.setTimeout);
+    const cancel = vi.fn(window.clearTimeout);
+    vi.stubGlobal('setTimeout', schedule);
+    vi.stubGlobal('clearTimeout', cancel);
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /复制激活码/ }));
+        fireEvent.click(screen.getByRole('button', { name: /复制激活链接/ }));
+      });
+      expect(writeText).toHaveBeenCalledWith('ACT-889900');
       expect(writeText).toHaveBeenCalledWith(
         expect.stringContaining('/login?mode=activate&username=stu_new_01&code=ACT-889900'),
-      ),
-    );
+      );
+      const copyTimers = schedule.mock.calls.flatMap(([, delay], index) =>
+        delay === 2000 ? [schedule.mock.results[index].value] : [],
+      );
+      expect(copyTimers).toHaveLength(2);
+      cancel.mockClear();
+      unmount();
+      for (const timer of copyTimers) expect(cancel).toHaveBeenCalledWith(timer);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it('#118 LoginPage：支持 ?mode=activate&username=&code= 预填、过期报错与激活直达学生作业主页', async () => {

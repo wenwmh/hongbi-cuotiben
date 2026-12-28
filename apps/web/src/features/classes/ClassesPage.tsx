@@ -68,6 +68,7 @@ import {
   RosterSelectAllCheckbox,
 } from './ClassRosterBulk';
 import { useRosterBulkRemoval } from './useRosterBulkRemoval';
+import { usePageTimeout } from './usePageTimeout';
 import { OnboardButton } from './OnboardDialog';
 import { TemporaryResetButton } from '../auth/TemporaryPassword';
 
@@ -85,6 +86,7 @@ export function ClassesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { push } = useToast();
+  const schedule = usePageTimeout();
   const reducedMotion = useReducedMotion();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -335,10 +337,7 @@ export function ClassesPage() {
       await navigator.clipboard.writeText(text);
       setCopiedActivationKey(key);
       push(successMsg, 'success');
-      window.setTimeout(
-        () => setCopiedActivationKey((cur) => (cur === key ? null : cur)),
-        2000,
-      );
+      schedule(() => setCopiedActivationKey((cur) => (cur === key ? null : cur)), 2000);
     } catch {
       push(`请手动复制：${text}`, 'info');
     }
@@ -371,7 +370,7 @@ export function ClassesPage() {
       await navigator.clipboard.writeText(code);
       setCopiedCode(code);
       push(`已复制班级码 ${code}`, 'success');
-      window.setTimeout(() => setCopiedCode((cur) => (cur === code ? null : cur)), 2000);
+      schedule(() => setCopiedCode((cur) => (cur === code ? null : cur)), 2000);
     } catch {
       push(`请手动复制班级码：${code}`, 'info');
     }
@@ -383,7 +382,7 @@ export function ClassesPage() {
       await navigator.clipboard.writeText(inviteUrl);
       setCopiedLinkCode(code);
       push('已复制班级邀请链接，新生注册与老生加入均可使用', 'success');
-      window.setTimeout(() => setCopiedLinkCode((cur) => (cur === code ? null : cur)), 2000);
+      schedule(() => setCopiedLinkCode((cur) => (cur === code ? null : cur)), 2000);
     } catch {
       push(`请手动复制班级邀请链接：${inviteUrl}`, 'info');
     }
@@ -1368,7 +1367,7 @@ export function ClassesPage() {
             if (!trimmed) {
               setCreateNameError('请填写班级名称');
               setCreateFormError(undefined);
-              window.setTimeout(() => document.getElementById('create-class-name')?.focus(), 0);
+              schedule(() => document.getElementById('create-class-name')?.focus(), 0);
               return;
             }
             setCreateNameError(undefined);
@@ -1642,7 +1641,7 @@ export function ClassesPage() {
               if (!parsedBatchStudents.valid.length && parsedBatchStudents.invalid.length === 0) {
                 setStudentsFieldError('请输入至少一个合法学生用户名');
                 setAddStudentsFormError(undefined);
-                window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
+                schedule(() => document.getElementById('add-class-students-text')?.focus(), 0);
                 return;
               }
               if (parsedBatchStudents.invalid.length > 0) {
@@ -1650,7 +1649,7 @@ export function ClassesPage() {
                   `用户名「${parsedBatchStudents.invalid[0]}」格式不合法（请使用中文姓名、学号或英文用户名）`,
                 );
                 setAddStudentsFormError(undefined);
-                window.setTimeout(() => document.getElementById('add-class-students-text')?.focus(), 0);
+                schedule(() => document.getElementById('add-class-students-text')?.focus(), 0);
                 return;
               }
               setStudentsFieldError(undefined);
