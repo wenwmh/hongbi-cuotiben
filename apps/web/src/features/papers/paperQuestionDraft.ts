@@ -1,9 +1,5 @@
-import type {
-  OptionLayout,
-  PaperQuestion,
-  QuestionPart,
-  RubricItem,
-} from '@hongbi/schema';
+import type { OptionLayout, PaperQuestion, QuestionPart, RubricItem } from '@hongbi/schema';
+import { replaceEqualDeep } from '@tanstack/react-query';
 import type { QuestionPatchInput } from '@/lib/api';
 
 export interface NormalizedQuestionDraft {
@@ -57,7 +53,8 @@ function sameRubric(a: readonly RubricItem[] | undefined, b: readonly RubricItem
 }
 
 function sameParts(a: readonly QuestionPart[] | undefined, b: readonly QuestionPart[] | undefined): boolean {
-  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+  const original = a ?? [];
+  return replaceEqualDeep(original, b ?? []) === original;
 }
 
 function normNullableStr(v: string | null | undefined): string | null {
@@ -121,7 +118,7 @@ export function buildDirtyQuestionPatch(
     dirtyFields.push('stemLatex');
   }
 
-  const nextLayout: OptionLayout = draft.kind === 'choice' ? draft.optionLayout : 'auto';
+  const nextLayout = draft.optionLayout;
   const baseLayout: OptionLayout = base.optionLayout ?? 'auto';
   const layoutChanged = nextLayout !== baseLayout;
   if (layoutChanged) {
@@ -129,16 +126,11 @@ export function buildDirtyQuestionPatch(
     dirtyFields.push('optionLayout');
   }
 
-  if (draft.isGraphicChoiceMode) {
+  if (draft.isGraphicChoiceMode && layoutChanged) {
     // 切换进入 in_stem_figure 时无条件清空 optionsJson / structuredOptions，防止远端新增选项导致 400
-    if (layoutChanged || (base.optionsJson?.length ?? 0) > 0) {
-      patch.optionsJson = [];
-      dirtyFields.push('optionsJson');
-    }
-    if (layoutChanged || (base.structuredOptions?.length ?? 0) > 0) {
-      patch.structuredOptions = [];
-      dirtyFields.push('structuredOptions');
-    }
+    patch.optionsJson = [];
+    patch.structuredOptions = [];
+    dirtyFields.push('optionsJson', 'structuredOptions');
   } else if (!sameStringList(draft.optionsJson, base.optionsJson)) {
     const baseStruct = base.structuredOptions ?? [];
     const baseHasOptionFigures = baseStruct.some((o) => Boolean(o.figureImageKey || o.figureSvg));
@@ -295,9 +287,9 @@ export function computeQuestionConflictDiffs(
   checkField(
     'optionLayout',
     '选项布局',
-    draft.kind === 'choice' ? draft.optionLayout : 'auto',
+    draft.optionLayout,
     remote.optionLayout ?? 'auto',
-    (draft.kind === 'choice' ? draft.optionLayout : 'auto') === (remote.optionLayout ?? 'auto'),
+    (draft.optionLayout) === (remote.optionLayout ?? 'auto'),
     (base.optionLayout ?? 'auto') === (remote.optionLayout ?? 'auto'),
   );
   checkField(

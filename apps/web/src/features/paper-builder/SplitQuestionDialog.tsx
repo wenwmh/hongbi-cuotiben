@@ -171,6 +171,7 @@ export function SplitQuestionDialog({ editor }: { editor: QuestionEditor }) {
                 <Textarea
                   rows={2}
                   value={d.stemLatex}
+                  placeholder={idx === 1 ? '请补充第 (2) 问内容' : undefined}
                   onChange={(e) => {
                     setSplitDrafts((prev) =>
                       prev.map((x, i) => (i === idx ? { ...x, stemLatex: e.target.value } : x)),

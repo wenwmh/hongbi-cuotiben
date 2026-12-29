@@ -126,7 +126,7 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
                         {pageCount > 0 && (
                           <button
                             type="button"
-                            disabled={optionFigureActionBusy}
+                            disabled={optionFigureActionBusy || editor.sourceUnavailable}
                             aria-label={`${rowHasFig ? '重框' : '框选'}小问 ${part.partNo} 选项 ${row.key} 配图`}
                             onClick={() =>
                               setRecropOptionTarget({

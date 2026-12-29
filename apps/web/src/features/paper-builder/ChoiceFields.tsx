@@ -94,7 +94,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                       <button
                         key={optKey}
                         type="button"
-                        disabled={optionFigureActionBusy}
+                        disabled={optionFigureActionBusy || editor.sourceUnavailable}
                         onClick={() => setRecropOptionTarget({ optionKey: optKey })}
                         className={cn(
                           'inline-flex sm:h-7 max-sm:min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-white px-2.5 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
@@ -142,7 +142,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                         {pageCount > 0 && (
                           <button
                             type="button"
-                            disabled={optionFigureActionBusy}
+                            disabled={optionFigureActionBusy || editor.sourceUnavailable}
                             onClick={() => setRecropOpen(true)}
                             className={cn(
                               'inline-flex sm:h-7 max-sm:min-h-[40px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--brand-border)] bg-white px-2 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
@@ -237,7 +237,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                               <button
                                 type="button"
                                 data-option-recrop-key={row.key}
-                                disabled={optionFigureActionBusy}
+                                disabled={optionFigureActionBusy || editor.sourceUnavailable}
                                 aria-label={`${hasOptFig ? '重框' : '框选'}选项 ${row.key} 配图`}
                                 onClick={() => setRecropOptionTarget({ optionKey: row.key })}
                                 className={cn(

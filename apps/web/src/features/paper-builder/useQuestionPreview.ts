@@ -3,24 +3,16 @@ import { api } from '@/lib/api';
 import { parseOptionLinePrefix } from '@/components/CompositeQuestionView';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
 
-import { analyzeRubricDrafts } from './questionFields';
 import type { QuestionForm } from './useQuestionForm';
 
 export function useQuestionPreview(
   form: QuestionForm,
 ) {
   const {
-    paperId, question, kind, maxScoreText, optionsText, figureSvg, rubricDrafts, partsAnalysis,
+    paperId, question, kind, maxScoreText, draft, figureSvg, rubricAnalysis, partsAnalysis,
     hasParts, isGraphicChoiceMode,
   } = form;
-  const previewOptions = useMemo(
-    () =>
-      optionsText
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    [optionsText],
-  );
+  const previewOptions = draft.optionsJson;
 
   const previewStructuredOptions = useMemo(() => {
     if (kind !== 'choice' || isGraphicChoiceMode) return [];
@@ -114,7 +106,6 @@ export function useQuestionPreview(
   const hasStemFigure = Boolean(question.figureImageKey || figureSvg.trim());
 
   const parsedMaxScore = hasParts ? partsAnalysis.totalScore : Number(maxScoreText);
-  const rubricAnalysis = useMemo(() => analyzeRubricDrafts(rubricDrafts), [rubricDrafts]);
   const rubricSum = rubricAnalysis.sum;
   const previewRubric = rubricAnalysis.normalized;
   const rubricSumMismatch =

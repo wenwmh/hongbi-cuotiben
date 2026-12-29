@@ -80,6 +80,15 @@ export function hasUnsavedPartAnswers(drafts: readonly PartAnswer[], saved: read
   return false;
 }
 
+export function toRubricDrafts(items: readonly RubricItem[] = []): RubricDraft[] {
+  return items.map((item, idx) => ({
+    id: item.id || `r-${idx + 1}`,
+    step: item.step,
+    pointsText: String(item.points),
+    rule: item.rule ?? '',
+  }));
+}
+
 export function toPartDrafts(parts: readonly QuestionPart[] | undefined): PartDraft[] {
   return (parts ?? []).map((p, idx) => ({
     id: p.id || `p-${idx + 1}`,
@@ -209,8 +218,7 @@ export function defaultPaperSplitDrafts(q: PaperQuestion): PaperSplitDraft[] {
   // 尝试自动按 (2) 或 （2） 切分题干
   const splitMatch = q.stemLatex.search(/(?:\n|\s)(?:\(2\)|（2）|②)/);
   const stem1 = splitMatch > 0 ? q.stemLatex.slice(0, splitMatch).trim() : q.stemLatex.trim();
-  const stem2 =
-    splitMatch > 0 ? q.stemLatex.slice(splitMatch).trim() : `（接第 ${base} 题条件）请补充第 (2) 问内容`;
+  const stem2 = splitMatch > 0 ? q.stemLatex.slice(splitMatch).trim() : '';
   return [
     { no: `${base}(1)`, maxScore: String(half1), stemLatex: stem1 || '第 (1) 问', answerLatex: q.answerLatex },
     { no: `${base}(2)`, maxScore: String(half2), stemLatex: stem2, answerLatex: '' },
