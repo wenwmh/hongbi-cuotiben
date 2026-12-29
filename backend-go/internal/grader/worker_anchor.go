@@ -228,11 +228,9 @@ func loadSolveAnchorPages(
 	preRendered []agent.PageImage,
 ) ([]agent.PageImage, map[int]string, []string, error) {
 	pageKeys := make(map[int]string)
-	setID := sub.ID
-	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
-		setID = *sub.RenderedPageSetID
-	}
 	if len(preRendered) > 0 {
+		// These images come directly from the just-completed render.
+		setID := submissionSetID(sub.ID, sub.RenderedPageSetID)
 		for _, p := range preRendered {
 			pageKeys[p.Page] = SubmissionPageKey(setID, p.Page, "full")
 		}
@@ -243,7 +241,7 @@ func loadSolveAnchorPages(
 			total := 0
 			out := make([]agent.PageImage, 0, sub.PageCount)
 			for p := 1; p <= int(sub.PageCount); p++ {
-				buf, err := ReadSubmissionPageBytes(ctx, deps.Store, sub.ID, sub.RenderedPageSetID, p, res)
+				key, buf, err := deps.ReadSubmissionPageBytes(ctx, sub.ID, sub.RenderedPageSetID, p, res)
 				if err != nil {
 					return nil, false, err
 				}
@@ -252,7 +250,7 @@ func loadSolveAnchorPages(
 				if total > SolveDocMaxBytes {
 					return nil, true, nil
 				}
-				pageKeys[p] = SubmissionPageKey(setID, p, "full")
+				pageKeys[p] = key
 				out = append(out, agent.PageImage{Page: p, Data: b64, MimeType: "image/jpeg"})
 			}
 			return out, false, nil

@@ -3,7 +3,7 @@
     "unannotatedCount": 5
   },
   "apps/web/src/components/CompositeQuestionView.test.tsx": {
-    "unannotatedCount": 9
+    "unannotatedCount": 10
   },
   "apps/web/src/components/MathText.test.tsx": {
     "unannotatedCount": 12
@@ -111,7 +111,7 @@
     "unannotatedCount": 19
   },
   "apps/web/src/features/brand-login-vector-ux.test.tsx": {
-    "unannotatedCount": 4
+    "unannotatedCount": 6
   },
   "apps/web/src/features/calibration.test.tsx": {
     "unannotatedCount": 4
@@ -219,7 +219,7 @@
     "unannotatedCount": 9
   },
   "apps/web/src/features/review/ReviewWorkbench.test.tsx": {
-    "unannotatedCount": 11
+    "unannotatedCount": 16
   },
   "apps/web/src/features/review/decision.test.ts": {
     "unannotatedCount": 6
@@ -335,6 +335,9 @@
   "backend-go/internal/assets/authz_test.go": {
     "unannotatedCount": 1
   },
+  "backend-go/internal/assets/pages_test.go": {
+    "unannotatedCount": 2
+  },
   "backend-go/internal/assets/upload_test.go": {
     "unannotatedCount": 3
   },
@@ -350,6 +353,9 @@
   "backend-go/internal/classroom/classroom_lifecycle_test.go": {
     "unannotatedCount": 1
   },
+  "backend-go/internal/classroom/docx_snapshot_gate_test.go": {
+    "unannotatedCount": 4
+  },
   "backend-go/internal/classroom/i2_auth_due_leak_pg_test.go": {
     "unannotatedCount": 2
   },
@@ -361,6 +367,9 @@
   },
   "backend-go/internal/classroom/internal_unit_test.go": {
     "unannotatedCount": 5
+  },
+  "backend-go/internal/classroom/mistake_hygiene_and_hint_test.go": {
+    "unannotatedCount": 2
   },
   "backend-go/internal/classroom/mistake_snapshot_pg_test.go": {
     "unannotatedCount": 6
@@ -447,13 +456,16 @@
     "unannotatedCount": 1
   },
   "backend-go/internal/exports/vector_policy_test.go": {
-    "unannotatedCount": 3
+    "unannotatedCount": 5
   },
   "backend-go/internal/exports/xelatex_e2e_test.go": {
     "unannotatedCount": 1
   },
   "backend-go/internal/extract/diagram_sandbox_parity_test.go": {
     "unannotatedCount": 1
+  },
+  "backend-go/internal/extract/docx_bitmap_test.go": {
+    "unannotatedCount": 6
   },
   "backend-go/internal/extract/docx_test.go": {
     "unannotatedCount": 3
@@ -469,6 +481,9 @@
   },
   "backend-go/internal/extract/issues_remediation_test.go": {
     "unannotatedCount": 2
+  },
+  "backend-go/internal/extract/paper_decode_test.go": {
+    "unannotatedCount": 1
   },
   "backend-go/internal/extract/pg_http_test.go": {
     "unannotatedCount": 2
@@ -521,6 +536,9 @@
   "backend-go/internal/grader/issues_remediation_test.go": {
     "unannotatedCount": 2
   },
+  "backend-go/internal/grader/mastery_recheck_test.go": {
+    "unannotatedCount": 9
+  },
   "backend-go/internal/grader/part_scores_override_pg_test.go": {
     "unannotatedCount": 1
   },
@@ -563,6 +581,12 @@
   "backend-go/internal/grading/issues_remediation_pg_test.go": {
     "unannotatedCount": 1
   },
+  "backend-go/internal/grading/mastery_unscored_report_test.go": {
+    "unannotatedCount": 7
+  },
+  "backend-go/internal/grading/missing_page_test.go": {
+    "unannotatedCount": 1
+  },
   "backend-go/internal/grading/pdf_client_stream_test.go": {
     "unannotatedCount": 1
   },
@@ -590,11 +614,17 @@
   "backend-go/internal/grading/student_slice_access_pg_test.go": {
     "unannotatedCount": 2
   },
+  "backend-go/internal/grading/submission_pages_pg_test.go": {
+    "unannotatedCount": 5
+  },
   "backend-go/internal/grading/submissions_export_test.go": {
     "unannotatedCount": 2
   },
   "backend-go/internal/grading/testhelper_test.go": {
     "unannotatedCount": 0
+  },
+  "backend-go/internal/history/snapshot_test.go": {
+    "unannotatedCount": 1
   },
   "backend-go/internal/httpx/admin_prefs_regression_test.go": {
     "unannotatedCount": 3

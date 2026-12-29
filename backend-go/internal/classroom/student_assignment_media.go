@@ -3,7 +3,6 @@ package classroom
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -224,26 +223,14 @@ func (s *Service) handleStudentGetPage(w http.ResponseWriter, r *http.Request) e
 	}
 
 	setID := firstNonEmpty(deref(sub.RenderedPageSetID), sub.ID)
-	key := fmt.Sprintf("pages/submission/%s/p-%d-%s.jpg", setID, pageNum, resMode)
-	dp, dpErr := s.q.GetSubmissionDocumentPage(r.Context(), sqlcgen.GetSubmissionDocumentPageParams{
-		OwnerID: sub.ID, PageSetID: setID, PageIndex: int32(pageNum),
-	})
-	if dpErr != nil && !db.IsNotFound(dpErr) {
-		return dpErr
-	}
-	if dpErr == nil {
-		if resMode == "full" && dp.FullImageKey != "" {
-			key = dp.FullImageKey
-		} else if resMode == "preview" && dp.PreviewImageKey != "" {
-			key = dp.PreviewImageKey
-		} else if dp.FullImageKey != "" {
-			key = dp.FullImageKey
-		}
+	page, err := assets.LookupPage(r.Context(), s.pool, "submission", sub.ID, setID, pageNum)
+	if err != nil {
+		return err
 	}
 	if s.store == nil {
 		return errNotFound("答卷页图不存在")
 	}
-	data, err := s.store.Get(r.Context(), key, storage.DefaultMaxBytes)
+	key, data, err := page.Read(r.Context(), s.store, resMode, storage.DefaultMaxBytes)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return errNotFound("答卷页图不存在")

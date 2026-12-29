@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Crop, Maximize2 } from 'lucide-react';
-import type {
-  FigureKind,
-  MistakeFigureMode,
-  OptionLayout,
-  QuestionPart,
-  StructuredOption,
-} from '@hongbi/schema';
-import { resolveOptionFigureUrl, type OptionFigureUrlResolver } from './optionFigureUrl';
+import type { FigureKind, MistakeFigureMode, OptionLayout, StructuredOption } from '@hongbi/schema';
+import {
+  type DisplayPart,
+  type OptionFigureUrlResolver,
+  resolveOptionFigureUrl,
+  resolvePartFigure,
+} from './optionFigureUrl';
 import { formatScore, isMathVectorFigureKind } from '@/lib/format';
 import { MathText } from './MathText';
 import { QuestionFigure } from './QuestionFigure';
@@ -343,7 +342,7 @@ export function QuestionPartsView({
   contentClassName,
   className,
 }: {
-  parts?: readonly QuestionPart[] | null;
+  parts?: readonly DisplayPart[] | null;
   questionId?: string | null;
   paperId?: string | null;
   paperQuestionId?: string | null;
@@ -368,8 +367,7 @@ export function QuestionPartsView({
       )}
     >
       {parts.map((part) => {
-        const partKind = isMathVectorFigureKind(figureKind) ? figureKind : part.figureKind;
-        const hasPartFigure = Boolean(part.figureSvg?.trim() || (part.figureImageKey && isMathVectorFigureKind(partKind)));
+        const { partKind, imageUrl, hasPartFigure } = resolvePartFigure(part, figureKind, paperId, paperQuestionId);
         return (
           <li
             key={part.id}
@@ -398,6 +396,7 @@ export function QuestionPartsView({
               <div className="pl-1">
                 <QuestionFigure
                   svg={part.figureSvg}
+                  imageUrl={imageUrl}
                   figureKind={partKind}
                   mode="svg"
                   compact={compact}
@@ -482,7 +481,7 @@ export interface CompositeQuestionViewProps {
   structuredOptions?: readonly StructuredOption[] | null;
   optionsJson?: readonly string[] | null;
   optionLayout?: OptionLayout | null;
-  parts?: readonly QuestionPart[] | null;
+  parts?: readonly DisplayPart[] | null;
   showPartAnswers?: boolean;
   showPartRubric?: boolean;
   compact?: boolean;

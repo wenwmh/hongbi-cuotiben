@@ -71,7 +71,7 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 	finalVerdict := "review"
 	if len(missing) == 0 && allScored && !anyRev {
 		finalScore = floatPtr(rawSum)
-		finalVerdict = aggregatePartVerdict(partResults, rawSum, std.MaxScore)
+		finalVerdict = AggregatePartVerdict(partResults, rawSum, std.MaxScore)
 	}
 	primaryPage := sorted[0].Page
 	if len(mergedPages) > 0 {
@@ -256,6 +256,12 @@ func ReconcileGrades(merged map[string]GradedQuestion, standards []StandardItem)
 // ReconcileGradesWithAudit reconciles graded rows against standards and returns auditable anomalies (#98).
 // When strictFormal is true and standards is non-empty, ONLY questions matching standards are admitted to scoring.
 func ReconcileGradesWithAudit(merged map[string]GradedQuestion, standards []StandardItem, strictFormal bool) ([]GradedQuestion, []GradingAnomaly) {
+	return reconcileOnPages(merged, standards, strictFormal, nil)
+}
+
+// submitted contains actual page numbers, including gaps in mapped submissions.
+// Missing model rows alone say nothing about which images were uploaded.
+func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem, strictFormal bool, submitted map[int]bool) ([]GradedQuestion, []GradingAnomaly) {
 	aligned, anomalies := alignCompositeAndFlatGradesWithAudit(merged, standards)
 	alignedKeys := make([]string, 0, len(aligned))
 	for k := range aligned {
@@ -323,9 +329,15 @@ func ReconcileGradesWithAudit(merged map[string]GradedQuestion, standards []Stan
 		if _, ok := normMerged[k]; ok {
 			continue
 		}
+		page := standards[i].Page
+		missing := page > 0 && submitted != nil && !submitted[page]
+		comment := "AI 漏判本题，请人工核对"
+		if missing {
+			comment = fmt.Sprintf("未检测到第 %d 页答卷（疑似缺页未交），请核对或要求补拍", page)
+		}
 		rows = append(rows, GradedQuestion{
 			QuestionNo: standards[i].No, MaxScore: standards[i].MaxScore, Score: nil, Verdict: "review",
-			Status: "needs_review", Comment: "AI 漏判本题，请人工核对", Page: 1, Pages: []int{},
+			Status: "needs_review", Comment: comment, HasIncompletePages: missing, Page: 1, Pages: []int{},
 			StudentSteps: []string{}, StepScores: []StepScoreItem{},
 		})
 	}
@@ -337,27 +349,44 @@ func GradeSubmission(ctx context.Context, input GradingInput) ([]GradedQuestion,
 	if err != nil {
 		return nil, err
 	}
-	return ReconcileGrades(merged, input.Questions), nil
+	submitted := make(map[int]bool, len(input.Pages))
+	for _, p := range input.Pages {
+		submitted[p.Page] = true
+	}
+	rows, _ := reconcileOnPages(merged, input.Questions, len(input.Questions) > 0, submitted)
+	return rows, nil
 }
 
 func IsUnlocatedMissedResult(aiMeta *AIMeta, teacherOverridden bool, anchorY *float64, score *float64, verdict string, pages []int, comment string) bool {
+	return IsUnlocatedOmission(aiMeta == nil, teacherOverridden, anchorY, score, verdict, pages, comment)
+}
+
+// IsUnlocatedOmission also recognizes legacy rows that used [1] as a placeholder.
+func IsUnlocatedOmission(noAI, teacherOverridden bool, anchorY, score *float64, verdict string, pages []int, comment string) bool {
 	if len(pages) == 0 {
 		return true
 	}
-	return aiMeta == nil && !teacherOverridden && anchorY == nil && score == nil &&
-		verdict == "review" && len(pages) == 1 && pages[0] == 1 && strings.Contains(comment, "AI 漏判本题")
+	return noAI && !teacherOverridden && anchorY == nil && score == nil &&
+		verdict == "review" && len(pages) == 1 && pages[0] == 1 &&
+		(strings.Contains(comment, "AI 漏判本题") || strings.Contains(comment, "疑似缺页未交"))
 }
 
-func aggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) string {
+// AggregatePartVerdict combines finalized parts, including unscored mastery decisions.
+func AggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) string {
 	allCorrect, allBlank, allWrong := true, true, true
+	hasCredit := false
 	for _, p := range parts {
-		if p.Verdict != "correct" {
+		verdict := normalizeScoreVerdict(p.Verdict)
+		if verdict == "correct" || verdict == "partial" {
+			hasCredit = true
+		}
+		if verdict != "correct" {
 			allCorrect = false
 		}
-		if p.Verdict != "blank" {
+		if verdict != "blank" {
 			allBlank = false
 		}
-		if p.Verdict != "wrong" {
+		if verdict != "wrong" {
 			allWrong = false
 		}
 	}
@@ -367,6 +396,10 @@ func aggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) strin
 	case allBlank:
 		return "blank"
 	case allWrong:
+		return "wrong"
+	case maxScore == 0 && hasCredit:
+		return "partial"
+	case maxScore == 0:
 		return "wrong"
 	case sum >= maxScore-0.001:
 		return "correct"

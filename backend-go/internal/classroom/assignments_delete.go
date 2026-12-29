@@ -3,11 +3,11 @@ package classroom
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 )
@@ -19,6 +19,7 @@ type deleteAssignmentOutcome struct {
 	lockedSubs     []sqlcgen.LockSubmissionByIDRow
 	batchResults   []sqlcgen.ListQuestionResultsBySubmissionsRow
 	retiredFigKeys []string
+	pageKeys       []string
 }
 
 // handleDeleteAssignment enforces global lock order:
@@ -49,7 +50,7 @@ func (s *Service) handleDeleteAssignment(w http.ResponseWriter, r *http.Request)
 		deletedResultIDs = append(deletedResultIDs, qr.ID)
 	}
 	s.notifyInvalidateUndo(deletedResultIDs)
-	s.cleanupDeletedAssignmentStorage(out.batch, out.asgn, out.allAs, out.lockedSubs, out.batchResults, out.retiredFigKeys)
+	s.cleanupDeletedAssignmentStorage(out)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -166,10 +167,9 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 	if err != nil {
 		return res, err
 	}
-	if len(subIDs) > 0 {
-		if err := qtx.DeleteSubmissionDocumentPages(ctx, subIDs); err != nil {
-			return res, err
-		}
+	pageKeys, err := assets.RetireSubmissionPages(ctx, tx, subIDs)
+	if err != nil {
+		return res, err
 	}
 	if err := qtx.DeleteBatchByID(ctx, liveBatch.ID); err != nil {
 		return res, err
@@ -230,7 +230,7 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 		return res, err
 	}
 	return deleteAssignmentOutcome{
-		batch: liveBatch, asgn: liveAsgn, allAs: allAs,
+		batch: liveBatch, asgn: liveAsgn, allAs: allAs, pageKeys: pageKeys,
 		lockedSubs: lockedSubs, batchResults: batchResults, retiredFigKeys: retiredFigKeys,
 	}, nil
 }
@@ -271,14 +271,7 @@ func collectFigureKeys(figKey *string, structOpts, parts []byte) []string {
 	return keys
 }
 
-func (s *Service) cleanupDeletedAssignmentStorage(
-	batch sqlcgen.LockBatchByIDRow,
-	asgn sqlcgen.Assignment,
-	allAs []sqlcgen.AssignmentSubmission,
-	subs []sqlcgen.LockSubmissionByIDRow,
-	qrs []sqlcgen.ListQuestionResultsBySubmissionsRow,
-	retiredFigKeys []string,
-) {
+func (s *Service) cleanupDeletedAssignmentStorage(out deleteAssignmentOutcome) {
 	if s.store == nil {
 		return
 	}
@@ -289,34 +282,36 @@ func (s *Service) cleanupDeletedAssignmentStorage(
 			keys[k] = struct{}{}
 		}
 	}
-	for _, qr := range qrs {
+	for _, qr := range out.batchResults {
 		add(deref(qr.AnswerSliceKey))
 	}
-	for _, f := range parseSourceAssets(asgn.Attachments) {
+	for _, f := range parseSourceAssets(out.asgn.Attachments) {
 		add(f.Key)
 	}
-	for _, f := range parseSourceAssets(batch.ReferenceFiles) {
+	for _, f := range parseSourceAssets(out.batch.ReferenceFiles) {
 		add(f.Key)
 	}
-	for _, as := range allAs {
+	for _, as := range out.allAs {
 		for _, f := range parseSourceAssets(as.Files) {
 			add(f.Key)
 		}
 	}
-	for _, sub := range subs {
+	for _, sub := range out.lockedSubs {
 		for _, f := range parseSourceAssets(sub.SourceFiles) {
 			add(f.Key)
 		}
 		add(deref(sub.ExportKey))
 		add(deref(sub.ExportDetailedKey))
 		setID := firstNonEmpty(deref(sub.RenderedPageSetID), sub.ID)
-		for pg := int32(1); pg <= sub.PageCount; pg++ {
-			add(fmt.Sprintf("pages/submission/%s/p-%d-preview.jpg", setID, pg))
-			add(fmt.Sprintf("pages/submission/%s/p-%d-full.jpg", setID, pg))
+		for _, key := range assets.SubmissionPageKeys(setID, int(sub.PageCount)) {
+			add(key)
 		}
+	}
+	for _, key := range out.pageKeys {
+		add(key)
 	}
 	for k := range keys {
 		_ = s.store.Delete(ctx, k)
 	}
-	s.cleanupRetiredFigureKeys(ctx, retiredFigKeys)
+	s.cleanupRetiredFigureKeys(ctx, out.retiredFigKeys)
 }

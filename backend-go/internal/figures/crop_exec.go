@@ -47,22 +47,18 @@ func (s *Service) loadOrRenderPaperPage(
 	if resolution != "preview" {
 		resolution = "full"
 	}
-	fallbackRes := "preview"
-	if resolution == "preview" {
-		fallbackRes = "full"
+	page, err := assets.LookupPage(ctx, s.pool, "paper", paper.ID, paper.ID, targetPage)
+	if err != nil {
+		return nil, err
 	}
-
-	primaryKey := pageKey("paper", paper.ID, targetPage, resolution)
-	if data, err := s.store.Get(ctx, primaryKey, maxPageImageBytes); err == nil && len(data) > 0 {
+	key, data, err := page.Read(ctx, s.store, resolution, maxPageImageBytes)
+	if err == nil {
 		w, h := readImageDimensions(data)
-		return &pageImageResult{Key: primaryKey, Bytes: data, Width: w, Height: h}, nil
+		return &pageImageResult{Key: key, Bytes: data, Width: w, Height: h}, nil
 	}
-	fallbackKey := pageKey("paper", paper.ID, targetPage, fallbackRes)
-	if data, err := s.store.Get(ctx, fallbackKey, maxPageImageBytes); err == nil && len(data) > 0 {
-		w, h := readImageDimensions(data)
-		return &pageImageResult{Key: fallbackKey, Bytes: data, Width: w, Height: h}, nil
+	if !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
 	}
-
 	if s.py == nil {
 		return nil, assets.ErrNotFound("原卷页图不存在，无法重裁配图")
 	}

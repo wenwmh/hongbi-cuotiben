@@ -103,7 +103,7 @@ func extractPaperOutputSchema() map[string]any {
 					"properties": map[string]any{
 						"no":                map[string]any{"type": "string"},
 						"kind":              map[string]any{"type": "string", "enum": []string{"choice", "boolean", "fill", "written"}},
-						"maxScore":          map[string]any{"type": "number"},
+						"maxScore":          map[string]any{"type": "number", "description": "按卷面印刷分值填写，无标分且无可分摊的印刷总分时，母题和小问均填 0，禁止估分。"},
 						"page":              pageSchema,
 						"figure_page":       pageSchema,
 						"figure_bbox":       bboxSchema,
@@ -316,7 +316,7 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 		}
 		parts := normalizeQuestionPartsSlice(rawParts)
 
-		score := 5.0
+		score := 0.0
 		if rq.MaxScore != nil && *rq.MaxScore >= 0 {
 			score = *rq.MaxScore
 		}
@@ -345,6 +345,13 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 		}
 		kps := normalizeKnowledgePoints(rq.KnowledgePoints)
 		rubric := normalizeRubric(rq.Rubric)
+		// Model-generated point allocations cannot establish a printed score.
+		if score == 0 {
+			rubric = []map[string]any{}
+			for i := range parts {
+				parts[i].Rubric = json.RawMessage("[]")
+			}
+		}
 		diagSpec := clampDiagramSpec(rq.DiagramSpec)
 		normText := agent.NormalizeLatexForSearch(strings.Join(allText, " "), kps)
 

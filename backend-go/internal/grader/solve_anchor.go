@@ -291,14 +291,12 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 	questions := make([]DraftStandardQuestion, 0, len(order))
 	for _, k := range order {
 		c := merged[k]
-		finalMax := 5.0
+		finalMax := 0.0
 		if c.MaxScore != nil {
 			finalMax = *c.MaxScore
-		} else if len(c.Rubric) > 0 {
-			finalMax = rubricPointsSum(c.Rubric)
 		}
 		finalRubric := []RubricItem{}
-		if len(c.Rubric) > 0 && SameScore(rubricPointsSum(c.Rubric), finalMax) {
+		if finalMax > 0 && len(c.Rubric) > 0 && SameScore(rubricPointsSum(c.Rubric), finalMax) {
 			finalRubric = c.Rubric
 		}
 		analysis := c.AnalysisLatex

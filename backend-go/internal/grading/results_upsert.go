@@ -101,10 +101,7 @@ func syncAnswerSpatialRegionsTx(
 		}
 		return nil
 	}
-	setID := sub.ID
-	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
-		setID = *sub.RenderedPageSetID
-	}
+	setID := submissionPageSet(sub)
 	docPages, err := q.ListDocumentPagesByOwnerSet(ctx, sqlcgen.ListDocumentPagesByOwnerSetParams{
 		OwnerType: "submission", OwnerID: sub.ID, PageSetID: setID,
 	})
@@ -132,8 +129,8 @@ func syncAnswerSpatialRegionsTx(
 				WidthPx:          1600,
 				HeightPx:         2200,
 				RotationDeg:      0,
-				FullImageKey:     pageStorageKey("submission", setID, reg.Page, "full"),
-				PreviewImageKey:  pageStorageKey("submission", setID, reg.Page, "preview"),
+				FullImageKey:     assets.PageKey("submission", setID, reg.Page, "full"),
+				PreviewImageKey:  assets.PageKey("submission", setID, reg.Page, "preview"),
 				CreatedAt:        at,
 			})
 			if err != nil {
@@ -220,15 +217,23 @@ func (s *Service) cropAnswerSlice(
 	if len(effective) == 0 {
 		return nil, nil
 	}
-	setID := sub.ID
-	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
-		setID = *sub.RenderedPageSetID
-	}
+	sources := make(map[int]string)
 	pyRegs := make([]pytools.AnswerSliceRegion, 0, len(effective))
 	for _, reg := range effective {
-		srcKey, ok := s.resolveExistingPageKey(ctx, setID, reg.Page)
+		srcKey, ok := sources[reg.Page]
 		if !ok {
-			return nil, &pytools.APIError{Status: 404, Detail: fmt.Sprintf("第 %d 页原卷页图缺失", reg.Page)}
+			page, err := s.lookupSubmissionPage(ctx, sub, reg.Page)
+			if err != nil {
+				return nil, err
+			}
+			srcKey, _, err = page.Read(ctx, s.store, "full", maxSliceBytes)
+			if errors.Is(err, storage.ErrNotFound) {
+				return nil, &pytools.APIError{Status: 404, Detail: fmt.Sprintf("第 %d 页原卷页图缺失", reg.Page)}
+			}
+			if err != nil {
+				return nil, err
+			}
+			sources[reg.Page] = srcKey
 		}
 		kind := reg.Kind
 		if kind == "" {
@@ -245,16 +250,4 @@ func (s *Service) cropAnswerSlice(
 	return assets.BuildAnswerSlice(ctx, s.pyTools, s.workDir, pytools.CropSliceRequest{
 		Regions: pyRegs, PaddingRatio: padRatio, MinPadPx: minPadPx, MaxWidth: &maxW, Quality: &quality,
 	}, maxSliceBytes, s.logger)
-}
-
-func (s *Service) resolveExistingPageKey(ctx context.Context, setID string, pageNum int) (string, bool) {
-	for _, res := range []string{"full", "preview"} {
-		key := pageStorageKey("submission", setID, pageNum, res)
-		if _, err := s.store.Get(ctx, key, 16*1024*1024); err == nil {
-			return key, true
-		} else if !errors.Is(err, storage.ErrNotFound) {
-			return key, true
-		}
-	}
-	return "", false
 }

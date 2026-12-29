@@ -1,16 +1,20 @@
 package classroom_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *testing.T) {
@@ -175,11 +179,25 @@ func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *t
 	// Simulate grading finished with needs_review -> return skips; resolve needs_review -> return succeeds + enqueues index_vectors!
 	var subID1 string
 	_ = f.pg.Pool.QueryRow(ctx, `SELECT submission_id FROM assignment_submissions WHERE assignment_id = $1 AND student_id = 'stu-join'`, asgn1.ID).Scan(&subID1)
-	_ = f.store.Put(ctx, "pages/submission/"+subID1+"/p-1-full.jpg", tinyJPG)
+	set := "render-" + subID1
+	full := assets.PageKey("submission", set, 1, "full")
+	legacyTeacher := "pages/submission/" + set + "/2-preview.jpg"
+	legacyStudent := "pages/submission/" + set + "/p-2-full.jpg"
+	pageObjects := map[string][]byte{
+		full: tinyJPG, legacyTeacher: []byte("legacy teacher"), legacyStudent: []byte("legacy student"),
+		"custom/old.jpg": []byte("old"), "custom/current.jpg": []byte("current"),
+	}
+	for key, data := range pageObjects {
+		if err := f.store.Put(ctx, key, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mustExec(`UPDATE submissions SET rendered_page_set_id = $2 WHERE id = $1`, subID1, set)
 	f.mustExec(`UPDATE submissions SET status = 'done', page_count = 2, total_score = 1, max_score = 5, needs_review_count = 1 WHERE id = $1`, subID1)
 	f.mustExec(`UPDATE assignment_submissions SET state = 'graded' WHERE assignment_id = $1 AND student_id = 'stu-join'`, asgn1.ID)
 	f.mustExec(`INSERT INTO document_pages (id, owner_type, owner_id, page_set_id, page_index, width_px, height_px, full_image_key, preview_image_key, created_at)
-		VALUES ('dp-1', 'submission', $1, $1, 1, 800, 1000, $2, $2, now())`, subID1, "pages/submission/"+subID1+"/p-1-full.jpg")
+		VALUES ('dp-1', 'submission', $1, $2, 1, 800, 1000, 'custom/missing.jpg', 'custom/current.jpg', now()),
+		       ('dp-old', 'submission', $1, $1, 1, 800, 1000, 'custom/old.jpg', 'custom/old.jpg', now())`, subID1, set)
 	f.mustExec(`INSERT INTO question_results (id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, updated_at)
 		VALUES ('qr-j1', $1, 'pq-dedup', 'q-dedup', 'pq-dedup', 0, '1', 1, '[1]'::jsonb, 200, 'wrong', 0, 5, 'needs_review', '12\pi', '公式系数错', now())`, subID1)
 
@@ -213,6 +231,15 @@ func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *t
 		}
 		if r := f.doJSON(http.MethodHead, ep, nil, cJoin, nil); r.Code != http.StatusOK || r.Body.Len() != 0 {
 			t.Fatalf("HEAD %s: %d", ep, r.Code)
+		}
+	}
+	for query, key := range map[string]string{
+		"1?resolution=full": full, "1": "custom/current.jpg",
+		"2?resolution=full": legacyStudent, "2": legacyTeacher,
+	} {
+		r := f.doJSON(http.MethodGet, "/api/student/assignments/"+asgn1.ID+"/pages/"+query, nil, cJoin, nil)
+		if r.Code != http.StatusOK || !bytes.Equal(r.Body.Bytes(), pageObjects[key]) {
+			t.Fatalf("student page %s: %d, want %s", query, r.Code, key)
 		}
 	}
 	if pdfR := f.doJSON(http.MethodGet, "/api/student/assignments/"+asgn1.ID+"/export.pdf?mode=detailed", nil, cJoin, nil); pdfR.Code != http.StatusOK || !strings.Contains(pdfR.Body.String(), "merged-mock") {
@@ -275,6 +302,11 @@ func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *t
 	attKey := asgn1.Attachments[0].Key
 	if delRec := f.doJSON(http.MethodDelete, "/api/assignments/"+asgn1.ID, nil, cT1, nil); delRec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE assignment 1 failed: %d %s", delRec.Code, delRec.Body.String())
+	}
+	for key := range pageObjects {
+		if _, err := f.store.Get(ctx, key, 1024); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("assignment page %q left behind: %v", key, err)
+		}
 	}
 	if _, gErr := f.store.Get(ctx, attKey, 1024*1024); gErr == nil {
 		t.Fatalf("expected deleted assignment attachment %s to be cleaned from storage", attKey)

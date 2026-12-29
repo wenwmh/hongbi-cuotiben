@@ -117,7 +117,6 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 			AnswerLatex:       row.AnswerLatex,
 			AnalysisLatex:     row.AnalysisLatex,
 			AnswerSource:      row.AnswerSource,
-			FigurePending:     row.PoolStatus == "incomplete",
 			FigureKind:        row.FigureKind,
 			HasDiagramSpec:    isNonNullJSON(row.DiagramSpec),
 			FigureSVG:         ptrStr(row.FigureSvg),
@@ -128,6 +127,7 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 			KnowledgePoints:   kps,
 			Rubric:            nonNilSlice(rubric),
 		}
+		eq.ApplyPoolStatus(row.PoolStatus)
 		doc.TotalScore += eq.MaxScore
 		doc.Questions = append(doc.Questions, eq)
 		jsonQs = append(jsonQs, PaperQuestionJSON{

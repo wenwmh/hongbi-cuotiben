@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -28,11 +29,15 @@ type mergedResultData struct {
 	retiredSlices  []releasedSliceEntry
 }
 
+func unlocatedForEdit(r sqlcgen.QuestionResult) bool {
+	return grader.IsUnlocatedOmission(isNullJSON(r.AiMeta), r.TeacherOverridden, r.AnchorY, r.Score, r.Verdict, parseIntSlice(r.Pages), r.Comment)
+}
+
 func computeMergedResultData(picked []sqlcgen.QuestionResult, subPageCount int, reqMaxScore *float64) (mergedResultData, error) {
 	first := picked[0]
 	var located []sqlcgen.QuestionResult
 	for _, p := range picked {
-		if !isUnlocatedMissedResult(p) {
+		if !unlocatedForEdit(p) {
 			located = append(located, p)
 		}
 	}
@@ -83,16 +88,6 @@ func computeMergedResultData(picked []sqlcgen.QuestionResult, subPageCount int, 
 		if p.AnswerSliceKey != nil && *p.AnswerSliceKey != "" {
 			retiredSlices = append(retiredSlices, releasedSliceEntry{Key: *p.AnswerSliceKey, ResultID: p.ID})
 		}
-		for _, reg := range parseAnswerRegions(p.AnswerRegions) {
-			rk := fmt.Sprintf("%d:%v:%s", reg.Page, reg.BBox, reg.Kind)
-			if !seenReg[rk] {
-				if len(mergedRegs) >= assets.MaxAnswerRegions {
-					return mergedResultData{}, errBadRequest("合并后作答区域超过 24 个，请分组合并")
-				}
-				seenReg[rk] = true
-				mergedRegs = append(mergedRegs, reg)
-			}
-		}
 		maxScoreSum += p.MaxScore
 		if p.Score == nil {
 			allHaveScore = false
@@ -110,6 +105,18 @@ func computeMergedResultData(picked []sqlcgen.QuestionResult, subPageCount int, 
 		}
 		if firstErrTag == nil && p.ErrorTag != nil {
 			firstErrTag = p.ErrorTag
+		}
+	}
+	for _, p := range located {
+		for _, reg := range parseAnswerRegions(p.AnswerRegions) {
+			rk := fmt.Sprintf("%d:%v:%s", reg.Page, reg.BBox, reg.Kind)
+			if !seenReg[rk] {
+				if len(mergedRegs) >= assets.MaxAnswerRegions {
+					return mergedResultData{}, errBadRequest("合并后作答区域超过 24 个，请分组合并")
+				}
+				seenReg[rk] = true
+				mergedRegs = append(mergedRegs, reg)
+			}
 		}
 	}
 	if len(mergedSteps) > 60 {
@@ -148,7 +155,19 @@ func computeMergedResultData(picked []sqlcgen.QuestionResult, subPageCount int, 
 		scorePtr = &sc
 	}
 	verdict := "review"
-	if scorePtr != nil {
+	if scorePtr != nil && maxScore == 0 {
+		parts := make([]grader.GradedPartResult, 0, len(picked))
+		for _, row := range picked {
+			if !settledResult(row) {
+				scorePtr = nil
+				break
+			}
+			parts = append(parts, grader.GradedPartResult{Verdict: row.Verdict})
+		}
+		if scorePtr != nil {
+			verdict = grader.AggregatePartVerdict(parts, 0, 0)
+		}
+	} else if scorePtr != nil {
 		if *scorePtr == maxScore {
 			verdict = "correct"
 		} else if *scorePtr == 0 {

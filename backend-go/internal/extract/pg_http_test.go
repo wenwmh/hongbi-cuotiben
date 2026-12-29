@@ -256,6 +256,10 @@ func TestPG16_ImportDocx_AndRecognizeQuestion(t *testing.T) {
 	if _, err := store.Get(ctx, *impResp.Questions[0].FigureImageKey, 1024*1024); err != nil {
 		t.Fatalf("expected docx embedded figure stored in storage.Store: %v", err)
 	}
+	var status, kind string
+	if err := h.Pool.QueryRow(ctx, "SELECT pool_status,figure_kind FROM questions WHERE figure_image_key=$1", *impResp.Questions[0].FigureImageKey).Scan(&status, &kind); err != nil || status != "incomplete" || kind != "none" {
+		t.Fatalf("local DOCX image must await review: %q %q %v", status, kind, err)
+	}
 
 	// 2. POST /api/tools/parse-docx rejects XXE attack with HTTP 400
 	xxeDocx := buildTestDocx(t, map[string][]byte{

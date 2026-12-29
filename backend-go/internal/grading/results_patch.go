@@ -21,11 +21,11 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	var req resultPatchReq
+	var req reviewPatchRequest
 	if err := s.bridge.DecodeStrictJSON(w, r, 0, &req); err != nil {
 		return err
 	}
-	hasErrorTag, errorTagVal, err := validateResultPatchReq(&req)
+	hasErrorTag, errorTagVal, err := validateResultPatchReq(&req.resultPatchReq)
 	if err != nil {
 		return err
 	}
@@ -96,6 +96,10 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return patchOut{}, err
 		}
+		action, err := req.reviewAction(live, prevAudit, int(sub.PageCount))
+		if err != nil {
+			return patchOut{}, err
+		}
 		prevResult := live
 
 		var rawSlot *sourceQuestionInfo
@@ -117,7 +121,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 			stdParts = parseStandardParts(slot.Parts)
 		}
 
-		comp, err := computePatchedGrade(live, &req, hasErrorTag, errorTagVal, stdParts)
+		comp, err := computePatchedGrade(live, &req.resultPatchReq, hasErrorTag, errorTagVal, stdParts)
 		if err != nil {
 			return patchOut{}, err
 		}
@@ -193,7 +197,7 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 				return patchOut{}, err
 			}
 		}
-		if err := recordDecision(r.Context(), tx, savedRow, actor.ID, "patch", nil); err != nil {
+		if err := recordDecision(r.Context(), tx, savedRow, actor.ID, action, nil); err != nil {
 			return patchOut{}, err
 		}
 		var retiredFigs, retiredCorrs []string

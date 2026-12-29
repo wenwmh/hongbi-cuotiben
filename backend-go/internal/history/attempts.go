@@ -57,6 +57,13 @@ const StudentVisibilitySQL = `
   SELECT 1 FROM assignment_submissions x WHERE x.assignment_id=a.id AND x.student_id=s.student_id
   AND x.submission_id=s.id AND x.state='returned')))`
 
+// ConfirmedMistakeSQL uses r (result) and s (submission). For unscored work
+// the verdict alone distinguishes a missed question from a mastered one.
+const ConfirmedMistakeSQL = `s.status='done' AND r.status='ok'
+ AND r.verdict IN ('wrong','partial','blank') AND r.score IS NOT NULL
+ AND (r.score<r.max_score OR (r.max_score=0 AND r.score=0))
+ AND r.recheck->>'status' IS DISTINCT FROM 'pending' AND r.review_hold IS NULL`
+
 const attemptsSQL = `
  SELECT l.ref,r.id,r.question_id,coalesce(r.assessed_version,hongbi_question_revision(q),''),r.question_no,b.id,b.title,b.class_id,a.id,s.id,
  to_char(b.assessment_date,'YYYY-MM-DD'),
@@ -88,14 +95,52 @@ const attemptsSQL = `
  LEFT JOIN questions q ON q.id=r.question_id AND q.owner_id=b.owner_id
  LEFT JOIN paper_items pi ON pi.id=coalesce(l.slot_id,r.paper_question_id,r.paper_item_id)
    AND pi.owner_id=b.owner_id AND pi.question_id=q.id
- WHERE s.student_id=$1 AND s.status='done' AND r.status='ok' AND r.score<r.max_score
- AND r.recheck->>'status' IS DISTINCT FROM 'pending'
+ WHERE s.student_id=$1 AND ` + ConfirmedMistakeSQL + `
  AND ($3::text='' OR (b.assessment_date>=nullif($3,'')::date AND b.assessment_date<nullif($4,'')::date))
  AND ($5::text IN ('','all') OR coalesce(b.assessment_source,CASE WHEN a.id IS NOT NULL THEN 'homework' END)=$5)
  AND ($6::text='' OR coalesce(r.assessed_topics,q.knowledge_points,'[]') ? $6)`
 
 func (f Filter) Student(ctx context.Context, pool *pgxpool.Pool, student string, ids []string) (map[string][]Attempt, error) {
 	return f.load(ctx, pool, student, ids, studentLinks, StudentVisibilitySQL)
+}
+
+// StudentWithFallback distinguishes personal notes and retained copies after
+// class withdrawal from stale links to unresolved results. The latter must
+// never reappear via an unfiltered list or worksheet export.
+func (f Filter) StudentWithFallback(ctx context.Context, pool *pgxpool.Pool, student string, ids []string) (map[string][]Attempt, map[string]bool, error) {
+	attempts, err := f.Student(ctx, pool, student, ids)
+	if err != nil || f.RequiresAttempt() {
+		return attempts, nil, err
+	}
+	var missing []string
+	for _, id := range ids {
+		if len(attempts[id]) == 0 {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return attempts, nil, nil
+	}
+	rows, err := pool.Query(ctx, `WITH links AS (`+studentLinks+`)
+		SELECT DISTINCT l.ref FROM links l
+		WHERE NOT EXISTS (
+			SELECT 1 FROM links h JOIN question_results r ON r.id=h.rid
+			JOIN submissions s ON s.id=r.submission_id
+			WHERE h.ref=l.ref AND (s.student_id IS DISTINCT FROM $1 OR NOT (`+ConfirmedMistakeSQL+`))
+		)`, student, missing)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	fallback := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, nil, err
+		}
+		fallback[id] = true
+	}
+	return attempts, fallback, rows.Err()
 }
 
 // Class accepts result IDs from the authenticated teacher's roster query.

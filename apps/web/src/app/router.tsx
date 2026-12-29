@@ -174,6 +174,11 @@ function PublicLoginRoute() {
 }
 
 export const routes = [
+  { path: '/vnext/student/mistakes', element: <Navigate to="/student/mistakes" replace /> },
+  { path: '/vnext/mistakes', element: <Navigate to="/mistakes" replace /> },
+  { path: '/vnext/library', element: <Navigate to="/papers" replace /> },
+  { path: '/bank', element: <Navigate to="/papers" replace /> },
+  { path: '/vnext/*', element: <Navigate to="/batches" replace /> },
   { path: '/login', element: <PublicLoginRoute />, errorElement: <RouteErrorFallback /> },
   { path: '/join', element: <ClassInviteJoinPage />, errorElement: <RouteErrorFallback /> },
   {
@@ -200,7 +205,6 @@ export const routes = [
     element: <StudentAuthGate />,
     errorElement: <RouteErrorFallback />,
     children: [
-      { path: '/vnext/student/mistakes', lazy: () => import('@/vnext/pages/VNextStudentMistakesPage') },
       {
         path: '/student',
         element: <StudentShell />,
@@ -221,9 +225,6 @@ export const routes = [
     errorElement: <RouteErrorFallback />,
     children: [
       { path: '/', element: <RoleHomeRedirect /> },
-      { path: '/vnext/assessments/:assessmentId', lazy: () => import('@/vnext/pages/VNextAssessmentWorkspace') },
-      { path: '/vnext/library', lazy: () => import('@/vnext/pages/VNextLibraryWorkspace') },
-      { path: '/vnext/mistakes', lazy: () => import('@/vnext/pages/VNextClassMistakeHub') },
       {
         element: <AppShell />,
         errorElement: <RouteErrorFallback />,

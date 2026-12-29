@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
 )
 
 func TestVectorOnlyNoRasterFallback(t *testing.T) {
@@ -79,27 +81,94 @@ func TestPreflightTikZRequiresSanitizedBlockAndWebSVG(t *testing.T) {
 	}
 }
 
+func TestLegacyWordBitmapRequiresReview(t *testing.T) {
+	key := "papers/p/figures/docx-img_1-old.png"
+	opt := StructuredOption{Key: "B", FigureImageKey: &key}
+	for _, q := range []ExportQuestion{
+		{FigureKind: "illustration", FigureImageKey: key},
+		{FigureKind: "none", StructuredOptions: []StructuredOption{opt}},
+		{Parts: []QuestionPart{{PartNo: "(1)", StructuredOptions: []StructuredOption{opt}}}},
+		{FigureKind: "illustration", FigureImageKey: "private/other", FigurePending: true},
+	} {
+		if q.AssemblyVectorProblem() == "" || q.vectorProblem() == "" {
+			t.Fatalf("unreviewed image allowed: %+v", q)
+		}
+	}
+}
+
+func TestBitmapPoolStatusOnAssemblyAndExport(t *testing.T) {
+	key := "papers/p/figures/word-img_1-new.png"
+	opt := StructuredOption{Key: "A", FigureImageKey: &key}
+	for _, q := range []ExportQuestion{
+		{FigureKind: "illustration", FigureImageKey: key},
+		{StructuredOptions: []StructuredOption{opt}},
+		{Parts: []QuestionPart{{FigureImageKey: &key}}},
+		{Parts: []QuestionPart{{StructuredOptions: []StructuredOption{opt}}}},
+	} {
+		q.ApplyPoolStatus("verified")
+		if q.FigurePending || q.AssemblyVectorProblem() != "" || q.vectorProblem() != "" {
+			t.Fatalf("verified illustration blocked: %+v", q)
+		}
+		q.ApplyPoolStatus("candidate")
+		if !q.FigurePending || q.AssemblyVectorProblem() == "" || q.vectorProblem() == "" {
+			t.Fatalf("candidate bitmap allowed: %+v", q)
+		}
+	}
+	pool := &sqlcgen.ListQuestionsByIDsRow{PoolStatus: "candidate", StemLatex: "文字"}
+	merge := func() ExportQuestion {
+		return buildQuestionFromSources("q", "1", 0, nil, pool, "", "", "", "", "", nil, 5, false, false, false)
+	}
+	if q := merge(); q.FigurePending || q.AssemblyVectorProblem() != "" {
+		t.Fatal("pure text candidate blocked")
+	}
+	pool.FigureImageKey = &key
+	if q := merge(); !q.FigurePending || q.vectorProblem() == "" {
+		t.Fatal("unreviewed mistake bitmap exported")
+	}
+}
+
 func TestAssemblyVectorProblem(t *testing.T) {
 	key := "old.jpg"
 	svg := `<svg><circle r="2"/></svg>`
-	stale := StructuredOption{Key: "A", FigureImageKey: &key, FigureSVG: &svg}
+	evidence := StructuredOption{Key: "A", FigureImageKey: &key, FigureSVG: &svg}
+	for _, q := range []ExportQuestion{
+		{FigureKind: "geometry", FigureSVG: svg, FigureImageKey: key},
+		{FigureKind: "geometry", FigureSVG: svg, StructuredOptions: []StructuredOption{evidence}},
+		{FigureKind: "geometry", OptionLayout: "in_stem_figure", FigureSVG: svg, StructuredOptions: []StructuredOption{evidence}},
+		{FigureKind: "geometry", FigureSVG: svg, Parts: []QuestionPart{{FigureImageKey: &key, FigureSVG: &svg}}},
+		{FigureKind: "geometry", FigureSVG: svg, Parts: []QuestionPart{{FigureKind: "geometry", FigureSVG: &svg, StructuredOptions: []StructuredOption{evidence}}}},
+		{FigureKind: "illustration", Parts: []QuestionPart{{FigureKind: "geometry", FigureSVG: &svg, StructuredOptions: []StructuredOption{evidence}}}},
+	} {
+		q.ApplyPoolStatus("verified")
+		if q.AssemblyVectorProblem() == "" {
+			t.Errorf("assembly retained a math crop alongside an SVG: %+v", q)
+		}
+		if problem := q.vectorProblem(); problem != "" {
+			t.Errorf("SVG export blocked: %s", problem)
+		}
+	}
+	stale := StructuredOption{Key: "A", FigureImageKey: &key}
 	for name, q := range map[string]ExportQuestion{
 		"cleared stem":    {FigureKind: "geometry", StructuredOptions: []StructuredOption{{Key: "A", ContentLatex: "1"}}},
 		"stripped raster": {FigureKind: "geometry", FigureSVG: `<svg><image href="old.jpg"/></svg>`},
-		"stale stem":      {FigureKind: "geometry", FigureSVG: svg, FigureImageKey: key},
+		"stale stem":      {FigureKind: "geometry", FigureImageKey: key},
 		"stale option":    {FigureKind: "geometry", FigureSVG: svg, StructuredOptions: []StructuredOption{stale}},
-		"hidden option":   {FigureKind: "geometry", OptionLayout: "in_stem_figure", FigureSVG: svg, StructuredOptions: []StructuredOption{stale}},
+		"hidden option":   {FigureKind: "geometry", OptionLayout: "in_stem_figure", StructuredOptions: []StructuredOption{stale}},
 		"missing option":  {FigureKind: "geometry", FigureSVG: svg, StructuredOptions: []StructuredOption{{Key: "A", FigureSVG: &svg}, {Key: "B"}}},
 		"missing part":    {FigureKind: "illustration", Parts: []QuestionPart{{FigureKind: "geometry"}}},
-		"stale part":      {FigureKind: "geometry", FigureSVG: svg, Parts: []QuestionPart{{FigureImageKey: &key, FigureSVG: &svg}}},
+		"stale part":      {FigureKind: "geometry", FigureSVG: svg, Parts: []QuestionPart{{FigureImageKey: &key}}},
 		"nested option":   {FigureKind: "none", Parts: []QuestionPart{{FigureKind: "geometry", FigureSVG: &svg, StructuredOptions: []StructuredOption{stale}}}},
 	} {
 		if q.AssemblyVectorProblem() == "" {
 			t.Errorf("allowed %s", name)
 		}
 	}
-	good := ExportQuestion{FigureKind: "geometry", StructuredOptions: []StructuredOption{{Key: "A", FigureSVG: &svg}, {Key: "B", FigureSVG: &svg}}}
-	if problem := good.AssemblyVectorProblem(); problem != "" {
-		t.Fatal(problem)
+	for _, good := range []ExportQuestion{
+		{FigureKind: "geometry", StructuredOptions: []StructuredOption{{Key: "A", FigureSVG: &svg}, {Key: "B", FigureSVG: &svg}}},
+		{FigureKind: "illustration", Parts: []QuestionPart{{FigureKind: "geometry", FigureSVG: &svg, StructuredOptions: []StructuredOption{{Key: "A", FigureSVG: &svg}}}}},
+	} {
+		if problem := good.AssemblyVectorProblem(); problem != "" {
+			t.Fatal(problem)
+		}
 	}
 }

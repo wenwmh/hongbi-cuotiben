@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/config"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
@@ -41,6 +42,7 @@ type mockPyState struct {
 	annotateCalls   int
 	mergeCalls      int
 	cropCalls       int
+	lastCropSource  string
 	lastAnnotations string
 	lastHeader      string
 }
@@ -93,6 +95,9 @@ func newTestEnv(t *testing.T) *testEnv {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			pyState.mu.Lock()
 			pyState.cropCalls++
+			if len(req.Regions) > 0 {
+				pyState.lastCropSource = req.Regions[0].SourceKey
+			}
 			pyState.mu.Unlock()
 			outPath := filepath.Join(workDir, filepath.FromSlash(req.OutputRelKey))
 			_ = os.MkdirAll(filepath.Dir(outPath), 0o700)
@@ -254,8 +259,8 @@ func (e *testEnv) seedSubmission(batchID, label, status string, pageCount int, s
 	srcKey := "originals/submission/" + sid + "/src.pdf"
 	_ = e.store.Put(context.Background(), srcKey, samplePDFBytes)
 	for p := 1; p <= pageCount; p++ {
-		_ = e.store.Put(context.Background(), "pages/submission/"+sid+"/"+string(rune('0'+p))+"-full.jpg", sampleJPEGBytes)
-		_ = e.store.Put(context.Background(), "pages/submission/"+sid+"/"+string(rune('0'+p))+"-preview.jpg", sampleJPEGBytes)
+		_ = e.store.Put(context.Background(), assets.PageKey("submission", sid, p, "full"), sampleJPEGBytes)
+		_ = e.store.Put(context.Background(), assets.PageKey("submission", sid, p, "preview"), sampleJPEGBytes)
 	}
 	srcs, _ := json.Marshal([]map[string]any{{"key": srcKey, "mime": "application/pdf", "name": "src.pdf", "bytes": len(samplePDFBytes)}})
 	_, err := e.pool.Exec(context.Background(),

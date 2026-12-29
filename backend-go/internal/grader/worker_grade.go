@@ -110,7 +110,7 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		return failAndCleanup(err)
 	}
 	if subAfterRender == nil {
-		RemoveSubmissionPages(context.Background(), deps.Store, claimed.ID, &procToken, int32(len(rendered)))
+		deps.RemoveSubmissionPages(context.Background(), claimed.ID, &procToken, int32(len(rendered)))
 		return nil
 	}
 	// Commit succeeded with new page set; update mutable trackers BEFORE removing old pages!
@@ -118,7 +118,7 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	curPageCount = int32(len(rendered))
 	newSetCopy := procToken
 	curPageSetID = &newSetCopy
-	RemoveSubmissionPages(ctx, deps.Store, claimed.ID, oldPageSetID, oldPageCount)
+	deps.RemoveSubmissionPages(context.WithoutCancel(ctx), claimed.ID, oldPageSetID, oldPageCount)
 
 	pages := make([]agent.PageImage, 0, len(rendered))
 	pageKeys := make(map[int]string, len(rendered))

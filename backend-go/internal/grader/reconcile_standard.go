@@ -2,6 +2,7 @@ package grader
 
 import (
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 )
@@ -22,11 +23,8 @@ func CheckStandard(row GradedQuestion, q *StandardItem) GradedQuestion {
 	if q != nil && len(q.Rubric) > 0 {
 		matched, errs := MatchStepScoresToRubric(next.QuestionNo, next.StepScores, q.Rubric)
 		if len(errs) > 0 {
-			note := fmt.Sprintf("过程采分点与最新标准 rubric 不一致（%s），已保留步骤证据，请人工核对", errs[0])
+			slog.Warn("grading rubric mismatch", "question", next.QuestionNo, "errors", len(errs))
 			next.Status = "needs_review"
-			if !strings.Contains(next.Comment, note) {
-				next.Comment = joinNonEmptyLines(next.Comment, note)
-			}
 		} else {
 			next.StepScores = matched
 		}
@@ -51,14 +49,11 @@ func checkCompositeParts(next GradedQuestion, q *StandardItem) GradedQuestion {
 	if err == nil {
 		next.PartResults = parts
 	} else {
-		note := fmt.Sprintf("复合小问评分与标准不一致（%s），请人工核对", err)
+		slog.Warn("grading part validation failed", "question", next.QuestionNo)
 		// Ghost/duplicate/missing/out-of-range sub-parts must NEVER inflate submission totals (#98 P1-5).
 		next.Score = nil
 		next.Verdict = "review"
 		next.Status = "needs_review"
-		if !strings.Contains(next.Comment, note) {
-			next.Comment = joinNonEmptyLines(next.Comment, note)
-		}
 	}
 	return next
 }

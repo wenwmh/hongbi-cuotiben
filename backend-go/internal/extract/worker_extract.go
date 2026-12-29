@@ -359,8 +359,8 @@ func (w *ExtractPaperWorker) renderSingleSourceToStore(
 		if err != nil {
 			prevBytes = fullBytes
 		}
-		fullKey := fmt.Sprintf("papers/%s/pages/page-%d-full.jpg", paperID, *pageIdx)
-		prevKey := fmt.Sprintf("papers/%s/pages/page-%d-preview.jpg", paperID, *pageIdx)
+		fullKey := assets.PageKey("paper", paperID, int(*pageIdx), "full")
+		prevKey := assets.PageKey("paper", paperID, int(*pageIdx), "preview")
 		workFullKey := fmt.Sprintf("papers/%s/pages/runs/%s/page-%d-full.jpg", paperID, procToken, *pageIdx)
 		workPrevKey := fmt.Sprintf("papers/%s/pages/runs/%s/page-%d-preview.jpg", paperID, procToken, *pageIdx)
 		if !isAnswer {

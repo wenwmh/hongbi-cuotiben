@@ -59,10 +59,8 @@ func (s *Service) handleGetSubmission(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	resIDs := make([]string, 0, len(results))
 	qIDSet := make(map[string]bool)
 	for _, qr := range results {
-		resIDs = append(resIDs, qr.ID)
 		if qr.QuestionID != nil && *qr.QuestionID != "" {
 			qIDSet[*qr.QuestionID] = true
 		}
@@ -90,40 +88,6 @@ func (s *Service) handleGetSubmission(w http.ResponseWriter, r *http.Request) er
 			}
 		}
 	}
-	mistakeByRes := make(map[string]string)
-	mistakeByQ := make(map[string]string)
-	if len(resIDs) > 0 {
-		if ms, mErr := s.q.ListMistakesByOwnerAndResultIDs(r.Context(), sqlcgen.ListMistakesByOwnerAndResultIDsParams{
-			OwnerID: b.OwnerID, Column2: resIDs,
-		}); mErr == nil {
-			for _, m := range ms {
-				if m.QuestionResultID != nil {
-					if _, exists := mistakeByRes[*m.QuestionResultID]; !exists {
-						mistakeByRes[*m.QuestionResultID] = m.ID
-					}
-				}
-			}
-		}
-	}
-	if len(qIDs) > 0 {
-		if ms, mErr := s.q.ListMistakesByOwnerAndQuestionIDs(r.Context(), sqlcgen.ListMistakesByOwnerAndQuestionIDsParams{
-			OwnerID: b.OwnerID, Column2: qIDs,
-		}); mErr == nil {
-			for _, m := range ms {
-				if m.QuestionID != nil {
-					if _, exists := mistakeByQ[*m.QuestionID]; !exists {
-						mistakeByQ[*m.QuestionID] = m.ID
-					}
-				}
-				for _, rid := range parseStringSlice(m.HistoryResultIds) {
-					if _, exists := mistakeByRes[rid]; !exists {
-						mistakeByRes[rid] = m.ID
-					}
-				}
-			}
-		}
-	}
-
 	draftByNo := make(map[string]DraftStandardQuestion)
 	if ds := parseDraftStandard(b.DraftStandard); ds != nil {
 		for _, dq := range ds.Questions {
@@ -184,27 +148,59 @@ func (s *Service) handleGetSubmission(w http.ResponseWriter, r *http.Request) er
 				}
 			}
 		}
-		var mid *string
-		if id, ok := mistakeByRes[qr.ID]; ok {
-			mid = &id
-		} else if qr.QuestionID != nil {
-			if id, ok := mistakeByQ[*qr.QuestionID]; ok {
-				mid = &id
-			}
-		}
 		enriched = append(enriched, enrichedSubmissionResult{
 			QuestionResultView: toQuestionResultView(qr),
 			PaperQuestion:      pqView,
 			DraftQuestion:      dqView,
-			MistakeID:          mid,
 		})
 	}
 	subView := toSubmissionView(sub)
 	enrichSubmissionDetail(r.Context(), s.pool, &subView, enriched)
+	if err := s.attachSubmissionMistakes(r.Context(), b.OwnerID, enriched); err != nil {
+		return err
+	}
 	s.bridge.WriteJSON(w, http.StatusOK, submissionDetailView{
 		SubmissionView: subView,
 		Results:        enriched,
 	})
+	return nil
+}
+
+// Teacher-owned mistakes for a shared question can belong to different students.
+// Only a resolved loss with an exact result link can identify this attempt.
+func (s *Service) attachSubmissionMistakes(ctx context.Context, ownerID string, results []enrichedSubmissionResult) error {
+	eligible := make(map[string]*enrichedSubmissionResult)
+	var ids []string
+	for i := range results {
+		r := &results[i]
+		if r.ReviewState != "resolved" || !isWrongVerdict(r.Verdict) || r.Score == nil || *r.Score >= r.MaxScore {
+			continue
+		}
+		if r.ReviewReasonCode == "missing_page" || len(r.Pages) == 0 {
+			continue
+		}
+		// Legacy rows can carry only the audit reason, without review evidence.
+		switch derefStr(r.RecheckReason) {
+		case "incomplete_pages", "pages_unavailable", "unlocated_missed":
+			continue
+		}
+		eligible[r.ID] = r
+		ids = append(ids, r.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	mistakes, err := s.q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
+		OwnerID: ownerID, Column2: ids,
+	})
+	if err != nil {
+		return err
+	}
+	for _, m := range mistakes {
+		if r := eligible[derefStr(m.QuestionResultID)]; r != nil && r.MistakeID == nil {
+			r.MistakeID = &m.ID
+		}
+	}
 	return nil
 }
 
@@ -226,6 +222,7 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 		liveSub       sqlcgen.Submission
 		preservedKeys map[string]bool
 		sliceKeys     []string
+		pageKeys      []string
 		resultIDs     []string
 		ownerID       string
 	}
@@ -291,6 +288,10 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		}
+		pageKeys, err := assets.RetireSubmissionPages(r.Context(), tx, []string{liveSub.ID})
+		if err != nil {
+			return delSubOut{}, err
+		}
 		if err := qtx.DeleteSubmissionByID(r.Context(), liveSub.ID); err != nil {
 			return delSubOut{}, err
 		}
@@ -298,7 +299,7 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 			return delSubOut{}, err
 		}
 		return delSubOut{
-			liveSub: liveSub, preservedKeys: preserved, sliceKeys: sliceKeys,
+			liveSub: liveSub, pageKeys: pageKeys, preservedKeys: preserved, sliceKeys: sliceKeys,
 			resultIDs: resultIDs, ownerID: liveBatch.OwnerID,
 		}, nil
 	})
@@ -322,7 +323,7 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 		s.deleteStorageKeys(bg, &kk)
 	}
 	s.deleteStorageKeys(bg, out.liveSub.ExportKey, out.liveSub.ExportDetailedKey)
-	s.removeSubmissionPages(bg, out.liveSub)
+	s.deletePageKeys(bg, []sqlcgen.Submission{out.liveSub}, out.pageKeys)
 	s.cleanupRetiredAssets(bg, relUndo.Figures, relUndo.Corrections, relUndo.Slices, []string{out.ownerID})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -358,25 +359,16 @@ func (s *Service) handleGetSubmissionPage(w http.ResponseWriter, r *http.Request
 	if s.store == nil {
 		return errNotFound("答卷页图不存在")
 	}
-	setID := sub.ID
-	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
-		setID = *sub.RenderedPageSetID
-	}
-	key := pageStorageKey("submission", setID, pageNum, resolution)
-	data, err := s.store.Get(r.Context(), key, 16*1024*1024)
+	page, err := s.lookupSubmissionPage(r.Context(), sub, pageNum)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			// Fallback to alternate resolution if requested one is absent
-			alt := "preview"
-			if resolution == "preview" {
-				alt = "full"
-			}
-			key = pageStorageKey("submission", setID, pageNum, alt)
-			data, err = s.store.Get(r.Context(), key, 16*1024*1024)
-		}
-		if err != nil {
-			return errNotFound("答卷页图不存在")
-		}
+		return err
+	}
+	key, data, err := page.Read(r.Context(), s.store, resolution, 16*1024*1024)
+	if errors.Is(err, storage.ErrNotFound) {
+		return errNotFound("答卷页图不存在")
+	}
+	if err != nil {
+		return err
 	}
 	etag := assets.ComputeETag(key, len(data))
 	w.Header().Set("Content-Type", "image/jpeg")

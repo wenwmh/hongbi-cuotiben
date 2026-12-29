@@ -53,6 +53,7 @@ type StandardPartItem struct {
 
 // StandardItem represents a formal paper question or solved draft standard passed to grading/recheck.
 type StandardItem struct {
+	Page          int                `json:"page,omitempty"`
 	No            string             `json:"no"`
 	Kind          string             `json:"kind,omitempty"`
 	MaxScore      float64            `json:"maxScore"`

@@ -2,12 +2,12 @@ package papers
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
@@ -31,6 +31,7 @@ func (s *Service) handleDeletePaper(w http.ResponseWriter, r *http.Request) erro
 
 	type deleteOutcome struct {
 		live           sqlcgen.Paper
+		pageKeys       []string
 		retiredFigKeys []string
 	}
 	out, err := withLockOrderRetry(r.Context(), func() (deleteOutcome, error) {
@@ -87,10 +88,8 @@ func (s *Service) handleDeletePaper(w http.ResponseWriter, r *http.Request) erro
 		}
 
 		stamp := nextUpdatedAt(s.now(), live.UpdatedAt)
-		if err := qtx.DeleteDocumentPagesByOwner(r.Context(), sqlcgen.DeleteDocumentPagesByOwnerParams{
-			OwnerType: "paper",
-			OwnerID:   live.ID,
-		}); err != nil {
+		pageKeys, err := assets.RetirePaperPages(r.Context(), tx, live.ID, int(live.PageCount))
+		if err != nil {
 			return deleteOutcome{}, err
 		}
 		// Cascade deletes paper_items & paper_questions ONLY; independent pool questions remain intact!
@@ -103,7 +102,7 @@ func (s *Service) handleDeletePaper(w http.ResponseWriter, r *http.Request) erro
 		if err := tx.Commit(r.Context()); err != nil {
 			return deleteOutcome{}, err
 		}
-		return deleteOutcome{live: live, retiredFigKeys: retiredFigKeys}, nil
+		return deleteOutcome{live: live, pageKeys: pageKeys, retiredFigKeys: retiredFigKeys}, nil
 	})
 	if err != nil {
 		return err
@@ -114,9 +113,8 @@ func (s *Service) handleDeletePaper(w http.ResponseWriter, r *http.Request) erro
 		for _, f := range append(parseSourceAssets(out.live.SourceFiles), parseSourceAssets(out.live.AnswerFiles)...) {
 			_ = s.store.Delete(r.Context(), f.Key)
 		}
-		for i := int32(1); i <= out.live.PageCount; i++ {
-			_ = s.store.Delete(r.Context(), fmt.Sprintf("papers/%s/pages/page-%d-preview.jpg", out.live.ID, i))
-			_ = s.store.Delete(r.Context(), fmt.Sprintf("papers/%s/pages/page-%d-full.jpg", out.live.ID, i))
+		if err := assets.DeletePageObjects(context.Background(), s.store, out.pageKeys); err != nil {
+			s.logger.Warn("delete paper pages", "paper", out.live.ID, "err", err)
 		}
 		s.cleanupRetiredFigureKeys(r.Context(), out.retiredFigKeys)
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 )
 
 func TestSubmissionsLifecyclePagesAndBatchPDFZIPCSVJSONExports(t *testing.T) {
@@ -71,8 +72,8 @@ func TestSubmissionsLifecyclePagesAndBatchPDFZIPCSVJSONExports(t *testing.T) {
 	// Mark sub1 done with rendered pages + result containing CJK symbols (ℝ, ⟹)
 	_, _ = env.pool.Exec(context.Background(),
 		`UPDATE submissions SET status='done', page_count=1, total_score=7, max_score=10, rendered_page_set_id=$1 WHERE id=$1`, subID)
-	_ = env.store.Put(context.Background(), "pages/submission/"+subID+"/1-full.jpg", sampleJPEGBytes)
-	_ = env.store.Put(context.Background(), "pages/submission/"+subID+"/1-preview.jpg", sampleJPEGBytes)
+	_ = env.store.Put(context.Background(), assets.PageKey("submission", subID, 1, "full"), sampleJPEGBytes)
+	_ = env.store.Put(context.Background(), assets.PageKey("submission", subID, 1, "preview"), sampleJPEGBytes)
 	resID := env.seedResult(subID, "1", 0, ptrF(7), 10, "partial", "ok")
 	_, _ = env.pool.Exec(context.Background(),
 		`UPDATE question_results SET error_tag='calculation', comment='因为 x∈ℝ ⟹ 算错了。第二句不展示' WHERE id=$1`, resID)

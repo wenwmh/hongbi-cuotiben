@@ -71,7 +71,8 @@ func MergeAnswerRegions(a, b []AnswerRegion) []AnswerRegion {
 	return out
 }
 
-func havePartResultsDisagreement(a, b []GradedPartResult) bool {
+// HavePartResultsDisagreement compares corresponding parts independently of their order.
+func HavePartResultsDisagreement(a, b []GradedPartResult) bool {
 	if len(a) == 0 && len(b) == 0 {
 		return false
 	}
@@ -85,6 +86,7 @@ func havePartResultsDisagreement(a, b []GradedPartResult) bool {
 	for _, pa := range a {
 		pb, ok := mapB[NormalizeQuestionNo(pa.PartNo)]
 		if !ok || !sameOptScore(pa.Score, pb.Score) || pa.Verdict != pb.Verdict ||
+			differentReadings(pa.StudentAnswerLatex, pb.StudentAnswerLatex) ||
 			!SameScore(pa.MaxScore, pb.MaxScore) || haveStepScoreDisagreement(pa.StepScores, pb.StepScores) {
 			return true
 		}
@@ -242,8 +244,9 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 	mergedPages := sortIntsUniq(append(append([]int(nil), exPages...), inPages...))
 	hasDisagree := !sameOptFloat(existing.Score, incoming.Score) ||
 		existing.Verdict != incoming.Verdict ||
+		differentReadings(existing.StudentAnswerLatex, incoming.StudentAnswerLatex) ||
 		haveStepScoreDisagreement(existing.StepScores, incoming.StepScores) ||
-		havePartResultsDisagreement(existing.PartResults, incoming.PartResults)
+		HavePartResultsDisagreement(existing.PartResults, incoming.PartResults)
 	mergedMeta := MergeAIMetaCalls(existing.AIMeta, incoming.AIMeta)
 	eitherRev := existing.Status == "needs_review" || incoming.Status == "needs_review"
 	mergedRegions := MergeAnswerRegions(existing.AnswerRegions, incoming.AnswerRegions)
@@ -356,7 +359,7 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 		if allScored && sum <= chosen.MaxScore+0.01 {
 			sc := math.Min(chosen.MaxScore, sum)
 			chosen.Score = &sc
-			chosen.Verdict = aggregatePartVerdict(mergedParts, sc, chosen.MaxScore)
+			chosen.Verdict = AggregatePartVerdict(mergedParts, sc, chosen.MaxScore)
 		} else if !allScored {
 			chosen.Score = nil
 			chosen.Verdict = "review"

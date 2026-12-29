@@ -16,22 +16,32 @@ func selectHistory(ctx context.Context, student string, req StudentMistakeExport
 	for _, r := range rows {
 		ids = append(ids, r.ID)
 	}
-	attempts, err := req.Student(ctx, req.pool, student, ids)
+	attempts, fallback, err := req.StudentWithFallback(ctx, req.pool, student, ids)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !req.RequiresAttempt() {
 		// Keep one row per mistake, including personal and legacy rows. If the
 		// current result was withdrawn, follow the same ordering as the API.
-		selected := make([]history.Attempt, len(rows))
-		for i, row := range rows {
+		var kept []sqlcgen.ListMistakesByIDsRow
+		var selected []history.Attempt
+		for _, row := range rows {
 			list := attempts[row.ID]
+			if len(list) == 0 && !fallback[row.ID] {
+				continue
+			}
+			var attempt history.Attempt
 			if len(list) > 0 {
 				current := slices.IndexFunc(list, func(a history.Attempt) bool { return a.ResultID == ptrStr(row.QuestionResultID) })
-				selected[i] = list[max(current, 0)]
+				attempt = list[max(current, 0)]
 			}
+			kept = append(kept, row)
+			selected = append(selected, attempt)
 		}
-		return rows, selected, nil
+		if len(kept) == 0 {
+			return nil, nil, errConflict("暂无可导出的已确认错题")
+		}
+		return kept, selected, nil
 	}
 	seen := map[string]bool{}
 	var out []sqlcgen.ListMistakesByIDsRow

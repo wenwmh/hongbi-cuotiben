@@ -24,11 +24,18 @@ func buildSocraticStudentHintPrompts(hCtx studentHintContext, step int, draft st
 		stepGuide = "当前为第 3 步（临门一脚检查点）：给出关键中间转化的自检要点与下一步推进方向，把最后一步计算与结论留给学生独立完成；绝不能直接写出最终答案、数值解、选项字母或完整解答。"
 	}
 
-	probJSON := string(mustJSON(map[string]any{
+	if step == 1 && hCtx.focus != "" {
+		stepGuide = "当前为第 1 步：围绕已确认的扣分点直接提出一个具体的自检问题。若核心求解已对，仅漏单位或书写不规范，第一句就提醒检查单位或书写格式，不要从头讲解几何展开或方程原理。禁止说出应填的单位、数值或公式。"
+	}
+	problem := map[string]any{
 		"title":     hCtx.title,
 		"stemLatex": hCtx.stemLatex,
 		"step":      step,
-	}))
+	}
+	if hCtx.focus != "" {
+		problem["confirmedFocus"] = hCtx.focus
+	}
+	probJSON := string(mustJSON(problem))
 
 	system := strings.Join([]string{
 		"你是一位循循善诱的苏格拉底式学科辅导老师，正在学生订正错题前提供分步启发式提示。",

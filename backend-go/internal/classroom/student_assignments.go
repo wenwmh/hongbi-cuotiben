@@ -148,7 +148,8 @@ func (s *Service) handleStudentGetAssignment(w http.ResponseWriter, r *http.Requ
 	canSubmit := asgn.Status == "open" && !pastDueLocked && (state == "not_submitted" || (state == "submitted" && asgn.AllowResubmit))
 
 	var feedback *StudentAssignmentFeedback
-	if asPtr != nil && asPtr.State == "returned" && asPtr.SubmissionID != nil && batch.Published {
+	released := asPtr != nil && asPtr.State == "returned" && asPtr.SubmissionID != nil && batch.Published
+	if released {
 		feedback, err = s.buildStudentAssignmentFeedback(r, actor.ID, asgn, batch, *asPtr)
 		if err != nil {
 			return err
@@ -160,7 +161,9 @@ func (s *Service) handleStudentGetAssignment(w http.ResponseWriter, r *http.Requ
 	for i, att := range atts {
 		attMetas[i] = StudentAssetMeta{Index: i, Name: att.Name, Mime: att.Mime, Bytes: att.Bytes}
 	}
-	snapshot, err := studentQuestionSnapshot(asgn)
+	snapshot, err := studentQuestionSnapshot(asgn, func() bool {
+		return released && batch.ShowAnswers || s.legacyPaperReviewed(r.Context(), asgn, batch)
+	})
 	if err != nil {
 		return err
 	}
