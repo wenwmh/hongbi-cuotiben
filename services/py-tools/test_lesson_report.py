@@ -77,15 +77,59 @@ def test_annotation_cjk_header_and_margin_after_subsetting():
 
 
 # @regression HB-REG-REAL-E2E-20261229
-def test_lesson_rejects_bad_assets_missing_glyphs_and_overflow():
-    for extra in (
-        {"figures": ['<svg viewBox="0 0 10 10"><image href="file:///tmp/a"/></svg>']},
-        {"evidence": "not an image"},
-        {"student": "张□"},
-        {"steps": ["长文" * 5000]},
-    ):
+def test_lesson_rejects_bad_evidence_and_missing_glyphs():
+    for extra in ({"evidence": "not an image"}, {"student": "张\ufffd"}):
         response = client.post(LESSON_PATH, json={**LESSON, **extra})
         assert response.status_code == 422
+
+
+# @regression HB-REG-REAL-E2E-20261229
+def test_annotation_supplementary_name_and_math_after_subsetting():
+    with pdf.open() as doc:
+        doc.new_page()
+        data = base64.b64encode(doc.tobytes()).decode()
+    response = client.post("/pdf/annotate", json={
+        "data": data, "mime": "application/pdf", "header": "李𠮷",
+        "annotations": [{"page": 1, "text": "✓ 𠮷 □ABCD ℝ/∉😄"}],
+    })
+    assert response.status_code == 200
+    with pdf.open(stream=base64.b64decode(response.json()["pdf"]), filetype="pdf") as doc:
+        text = doc[0].get_text()
+        assert "李𠮷" in text and "𠮷 □ABCD R/不属于" in text and "😄" not in text
+        regions = doc[0].search_for("𠮷")
+        assert len(regions) == 2
+        for rect in regions:
+            pix = doc[0].get_pixmap(matrix=pdf.Matrix(3, 3), clip=rect, colorspace=pdf.csGRAY)
+            assert min(pix.samples) < 160 and max(pix.samples) > 200
+
+
+# @regression HB-REG-REAL-E2E-20261229
+def test_lesson_math_symbols_and_svg_text_with_broken_sibling():
+    svg = ('<svg viewBox="0 0 200 150"><path d="M10 10L110 70H10Z" fill="#124578"/>'
+           '<text x="40" y="120" font-family="Georgia, Times New Roman, serif" font-size="18">∡ABC</text></svg>')
+    body = dict(LESSON, stem=r"□ABCD，ℝ/∉😄 $a\cong b \notin B \subseteq C \emptyset$ ∡", figures=["<svg/>", svg])
+    response = client.post(LESSON_PATH, json=body)
+    assert response.status_code == 200
+    with pdf.open(stream=response.content, filetype="pdf") as doc:
+        text = doc[0].get_text()
+        assert "□ABCD" in text and "R/不属于" in text and "😄" not in text
+        assert all(symbol in text for symbol in "≅∉⊆∅∡")
+        assert "∡ABC" in doc[2].get_text() and not doc[2].get_images()
+
+
+# @regression HB-REG-REAL-E2E-20261229
+def test_lesson_skips_invalid_figures_and_preserves_four_pages_for_long_work():
+    figures = ["<svg/>", "<svg", '<svg viewBox="0 0 10 10"><image href="file:///tmp/a"/></svg>']
+    body = dict(LESSON, work="学生第一步\n" + "继续推导\n" * 120, figures=figures,
+                steps=["长文" * 5000] * 100, parts=["小问" * 50] * 20, diagnosis="反馈" * 1000,
+                stem="原题" * 8000, answer="解答" * 500, practice="练习" * 500, practiceAnswer="参考" * 500)
+    response = client.post(LESSON_PATH, json=body)
+    assert response.status_code == 200
+    with pdf.open(stream=response.content, filetype="pdf") as doc:
+        assert len(doc) == 4
+        assert "我的订正" in doc[0].get_text() and "补充推导" in doc[1].get_text()
+        assert "画图或列式" in doc[2].get_text() and "学生第一步" in doc[2].get_text()
+        assert "…" in doc[2].get_text() and "参考答案" in doc[3].get_text()
 
 
 # @regression HB-REG-REAL-E2E-20261229
@@ -109,7 +153,7 @@ def test_supplementary_name_cmap_is_utf16_and_leaves_original_fonts_alone():
         def font():
             cmap = doc.get_new_xref()
             doc.update_object(cmap, "<<>>")
-            doc.update_stream(cmap, b"<e8e9> <20bb7>")
+            doc.update_stream(cmap, b"<e8e9> <20bb7> <ffffff> <0d800>")
             ref = doc.get_new_xref()
             doc.update_object(ref, f"<</Subtype /Type0 /ToUnicode {cmap} 0 R>>")
             return cmap
@@ -118,5 +162,5 @@ def test_supplementary_name_cmap_is_utf16_and_leaves_original_fonts_alone():
         start = doc.xref_length()
         annotation = font()
         fix_supplementary_cmap(doc, start)
-        assert doc.xref_stream(original) == b"<e8e9> <20bb7>"
-        assert doc.xref_stream(annotation) == b"<e8e9> <d842dfb7>"  # 𠮷
+        assert doc.xref_stream(original) == b"<e8e9> <20bb7> <ffffff> <0d800>"
+        assert doc.xref_stream(annotation) == b"<e8e9> <d842dfb7> <ffffff> <0d800>"  # 𠮷

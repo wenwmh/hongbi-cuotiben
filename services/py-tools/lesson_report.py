@@ -14,9 +14,9 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 import pymupdf as pdf
 
-from diagram_sandbox.svg_sanitize import sanitize_svg
+from diagram_sandbox.svg_sanitize import SVGSanitizeError, sanitize_svg
 from emit_svg import _math_to_svg_unicode
-from pdf_fonts import check_glyphs
+from pdf_fonts import check_glyphs, clean_pdf_text
 
 HERE = Path(__file__).resolve().parent
 LESSON_BYTES = 16 << 20
@@ -61,25 +61,49 @@ def _math(text):
     return re.sub(r"\$+([^$\n]+)\$+", convert, text)
 
 
-def _render(report, lock):
+def _summary(text, chars, lines):
+    parts = [line.strip() for line in clean_pdf_text(text).splitlines() if line.strip()]
+    excerpt = "\n".join(parts[:lines])
+    if len(parts) > lines or len(excerpt) > chars:
+        excerpt = excerpt[:chars - 1] + "…"
+    return _math(excerpt)
+
+
+def _lesson_data(report):
     data = report.model_dump(exclude={"evidence", "figures"})
     # Keep running heads and folios in the printable margins even for long upload labels.
     for field, limit in (("brand", 16), ("batch", 35), ("student", 18), ("questionNo", 10)):
-        value = " ".join(data[field].split())
+        value = " ".join(clean_pdf_text(data[field]).split())
         data[field] = value if len(value) <= limit else value[:limit - 1] + "…"
-    for field in ("stem", "work", "diagnosis", "answer", "practice", "practiceAnswer"):
-        data[field] = _math(data[field])
-    for field in ("steps", "parts"):
-        data[field] = [_math(line) for line in data[field]]
+    for field, chars, lines in (
+        ("stem", 560, 10), ("work", 380, 8), ("diagnosis", 250, 4),
+        ("answer", 700, 11), ("practice", 800, 14), ("practiceAnswer", 400, 7),
+    ):
+        data[field] = _summary(data[field], chars, lines)
+    data["parts"] = [_summary(part, 80, 1) for part in report.parts]
+    data["steps"] = [_summary(step, 450, 6) for step in report.steps[:20]]
+    if len(report.steps) > 20:
+        data["steps"][-1] += "…"
     data["evidence"] = bool(report.evidence)
-    data["figures"] = len(report.figures)
+    return data
+
+
+def _render(report, lock):
+    data = _lesson_data(report)
     with TemporaryDirectory(prefix="hb-lesson-") as tmp:
         root = Path(tmp)
         if report.evidence:
             _write_evidence(root, report.evidence)
-        for i, raw in enumerate(report.figures):
-            clean = sanitize_svg(raw, max_bytes=512000)
-            (root / f"figure-{i}.svg").write_text(clean, encoding="utf-8")
+        data["figures"] = 0
+        for raw in report.figures:
+            try:
+                clean = sanitize_svg(raw, max_bytes=512000)
+            except SVGSanitizeError:
+                # Historical figures may lack a viewBox or contain unsafe XML.
+                # Only validated figures are ever placed in the Typst workspace.
+                continue
+            (root / f"figure-{data['figures']}.svg").write_text(clean, encoding="utf-8")
+            data["figures"] += 1
         (root / "data.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         (root / "lesson.typ").write_bytes((HERE / "lesson.typ").read_bytes())
         subprocess.run(

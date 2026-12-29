@@ -98,7 +98,8 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 		cachedKey = sub.ExportDetailedKey
 	}
 	cachePrefix := pdfexport.CachePrefix(subID, mode)
-	if cachedKey != nil && strings.HasPrefix(*cachedKey, cachePrefix) {
+	archiveOnly := len(results) == 0 && len(parseSourceAssets(sub.SourceFiles)) == 0
+	if cachedKey != nil && *cachedKey != "" && (archiveOnly || strings.HasPrefix(*cachedKey, cachePrefix)) {
 		cached, gErr := s.store.Get(ctx, *cachedKey, pdfMaxResponseBytes)
 		if gErr != nil && !errors.Is(gErr, storage.ErrNotFound) {
 			return nil, gErr
@@ -113,10 +114,7 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 		if gErr == nil {
 			return cached, nil
 		}
-		// Missing object with an unchanged DB snapshot: regenerate by CAS.
-
 	}
-
 	if s.pdfClient == nil {
 		return nil, errConflict("PDF 批注服务未配置")
 	}
@@ -170,7 +168,6 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 		docs = append(docs, doc)
 		offset += pages
 	}
-
 	var output []byte
 	if len(docs) == 1 {
 		output = docs[0]

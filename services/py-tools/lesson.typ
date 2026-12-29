@@ -3,7 +3,10 @@
 #let red = rgb("#a33328")
 #let muted = rgb("#586573")
 #let rule = rgb("#d2d8dd")
-#set text(font: (sys.inputs.family, "Libertinus Serif"), lang: "zh", size: 11pt, fill: ink)
+#let available = sys.inputs.available.split("|")
+#let symbols = ("STIX Two Math", "STIX Math", "New Computer Modern Math", "DejaVu Sans").filter(f => f in available)
+#set text(font: (sys.inputs.family, "Libertinus Serif") + symbols, lang: "zh", size: 11pt, fill: ink)
+#show math.equation: set text(font: symbols)
 #set par(leading: 0.72em)
 #set page(
   paper: "a4", margin: (x: 19mm, top: 25mm, bottom: 23mm),
@@ -36,21 +39,26 @@
         return item
       }
     }
-    panic("lesson section overflow")
+    // Clip only between complete lines. Paragraphs use the same baseline grid.
+    set text(size: 8pt, top-edge: 7pt, bottom-edge: -1pt)
+    set par(leading: 4pt, spacing: 4pt)
+    let rows = calc.floor((h - 6mm) / 12pt)
+    block(height: rows * 12pt - 2pt, width: 100%, clip: true, spacing: 0pt, body)
+    block(height: 6mm, spacing: 0pt, width: 100%, align(right + horizon, text(fill: muted)[… 详见原卷与完整讲评]))
   })
 })
 #let panel(body) = block(width: 100%, fill: rgb("#f5f6f7"), inset: 4mm, radius: 1mm, body)
 #title[学情诊断]
-#fit(38mm, d.stem)
+#fit(34mm, d.stem)
 #label[原卷作答]
 #if d.evidence {
-  align(center, image("evidence.jpg", width: 100%, height: 87mm, fit: "contain"))
+  align(center, image("evidence.jpg", width: 100%, height: 78mm, fit: "contain"))
 } else {
   fit(40mm, d.work)
   lines(3)
 }
 #label[判分与订正提示]
-#panel(fit(55mm, [
+#panel(fit(46mm, [
   #text(weight: "bold", d.diagnosis)
   #if d.parts.len() > 0 {
     parbreak()

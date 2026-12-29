@@ -30,7 +30,9 @@ func Sources(ctx context.Context, db sqlcgen.DBTX, id string, set *string, raw [
 	if err := json.Unmarshal(raw, &files); err != nil {
 		return nil, err
 	}
-	if len(files) < 2 {
+	// Before page sets, editing a region lazily created only that page's
+	// document_pages row. Its source index is a placeholder, not an ordering.
+	if len(files) < 2 || set == nil || *set == "" {
 		return files, nil
 	}
 	for _, file := range files {
@@ -38,15 +40,26 @@ func Sources(ctx context.Context, db sqlcgen.DBTX, id string, set *string, raw [
 			return files, nil
 		}
 	}
-	setID := id
-	if set != nil && *set != "" {
-		setID = *set
-	}
 	pages, err := sqlcgen.New(db).ListDocumentPagesByOwnerSet(ctx, sqlcgen.ListDocumentPagesByOwnerSetParams{
-		OwnerType: "submission", OwnerID: id, PageSetID: setID,
+		OwnerType: "submission", OwnerID: id, PageSetID: *set,
 	})
 	if err != nil || len(pages) == 0 {
 		return files, err
+	}
+	// Ignore sparse identity mappings and (0, page_index) region placeholders.
+	// Once any page was moved, only a complete permutation is safe to print.
+	moved := false
+	for _, page := range pages {
+		if page.SourceFileIndex == 0 && page.SourcePageNo == page.PageIndex {
+			continue
+		}
+		if page.SourceFileIndex != page.PageIndex-1 {
+			moved = true
+			break
+		}
+	}
+	if !moved {
+		return files, nil
 	}
 	invalid := errors.New("答卷页序记录不完整，请重新生成页图")
 	if len(pages) != len(files) {
@@ -104,8 +117,23 @@ type Result struct {
 	Text     string
 }
 
+var mathSymbols = strings.NewReplacer(
+	"ℝ", "R", "ℤ", "Z", "ℕ", "N", "ℚ", "Q", "ℂ", "C",
+	"⟹", "=>", "⟺", "<=>", "⟸", "<=", "∉", "不属于",
+)
+
+// CleanText preserves explicit line breaks for worked solutions.
+func CleanText(raw string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if (r >= 0x1F000 && r <= 0x1FFFF) || r == 0xFE0E || r == 0xFE0F || r == 0x200D || r == 0x20E3 {
+			return -1
+		}
+		return r
+	}, mathSymbols.Replace(raw)))
+}
+
 func short(s string, limit int) string {
-	runes := []rune(strings.Join(strings.Fields(s), " "))
+	runes := []rune(strings.Join(strings.Fields(CleanText(s)), " "))
 	if len(runes) > limit {
 		return string(runes[:limit-1]) + "…"
 	}
@@ -158,10 +186,16 @@ func (r Result) annotation(mode string) string {
 		}
 		parts = wrapped.Parts
 	}
+	var full strings.Builder
+	full.WriteString(text)
 	for i, part := range parts {
-		text += "；" + PartSummary(part, i, mode == "detailed")
+		full.WriteString("；")
+		full.WriteString(PartSummary(part, i, mode == "detailed"))
+		if full.Len() > 2400*4 {
+			break
+		}
 	}
-	return text
+	return full.String()
 }
 
 // Index once by logical page. Page-local coordinates apply only to the
@@ -182,7 +216,7 @@ func (s *Sheet) Add(r Result, mode string, unlocated bool) {
 	if s.byPage == nil {
 		s.byPage = make(map[int][]pytools.PDFAnnotation)
 	}
-	text := r.annotation(mode)
+	text := short(r.annotation(mode), 2400)
 	seen := make(map[int]bool)
 	for _, page := range pages {
 		if page <= 0 || seen[page] {

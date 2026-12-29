@@ -35,7 +35,7 @@ import numpy as np
 import pymupdf as pdf
 
 from lesson_report import LESSON_BYTES, LESSON_PATH, lesson_router
-from pdf_fonts import _layout_annotation, append_text, check_glyphs, fix_supplementary_cmap, system_cjk
+from pdf_fonts import _layout_annotation, annotation_text, append_text, check_glyphs, fix_supplementary_cmap, system_cjk
 from compute_fs import create_compute_fs_router
 from diagram_sandbox.heavy_quota import GlobalHeavyQuotaMiddleware
 from diagram_sandbox.routes import create_diagram_sandbox_router
@@ -1247,15 +1247,14 @@ def _annotate_doc(
         glyphs = {'✓': [(0,-4,3,0),(3,0,10,-10)], '×': [(0,-9,9,0),(0,0,9,-9)], '△': [(0,0,5,-10),(5,-10,10,0),(10,0,0,0)]}
         marks = ([Mark(page=1, text=header)] if header else []) + annotations
         first_new_xref = doc.xref_length()
-        fallback = system_cjk(font, marks)
+        prepared = [annotation_text(mark.text, glyphs) for mark in marks]
+        fallback = system_cjk(font, (text for _, text in prepared))
         margin_next_y: dict[int, float] = {}
         for i, mark in enumerate(marks):
             p = doc[mark.page-1]
-            cleaned_text = re.sub(r'[\r\n\t]+', ' ', mark.text).strip()
-            if not cleaned_text:
+            lines, text = prepared[i]
+            if not lines and not text:
                 continue
-            lines = glyphs.get(cleaned_text[0], [])
-            text = cleaned_text[1:] if lines else cleaned_text
             is_header = bool(header and i == 0)
             margin = min(8.0, p.rect.width / 12.0, p.rect.height / 12.0)
             avail_w = max(1.0, p.rect.width - 2 * margin)
@@ -1268,6 +1267,7 @@ def _annotate_doc(
                 avail_w,
                 avail_h,
                 preferred_max_w,
+                fallback,
             )
             font_height = font.ascender - font.descender
             line_step = size * (font_height + 0.25)
@@ -1326,9 +1326,9 @@ def _annotate_doc(
                     ly = y + line_idx * line_step
                     append_text(writer, (lx, ly), line_text, font, size, fallback)
                 writer.write_text(p, color=red, overlay=True)
+        doc.subset_fonts(fallback=fallback is not None)
         if fallback:
             fix_supplementary_cmap(doc, first_new_xref)
-        doc.subset_fonts(fallback=fallback is not None)
         for number in {mark.page for mark in marks}:
             check_glyphs(doc[number - 1], red)
         return encode_pdf(doc, binary=binary)

@@ -90,6 +90,7 @@ func (s *Service) handleLessonPDF(w http.ResponseWriter, r *http.Request, sub sq
 	if err = s.lessonPractice(ctx, b.OwnerID, qr.ID, query.Get("practice"), &report); err != nil {
 		return err
 	}
+	prepareLessonReport(&report)
 	data, err := s.pyTools.LessonPDF(ctx, report)
 	if err != nil {
 		switch pytools.StatusCode(err) {
@@ -114,6 +115,38 @@ func (s *Service) handleLessonPDF(w http.ResponseWriter, r *http.Request, sub sq
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, err = w.Write(data)
 	return err
+}
+
+// Match lesson_report.LessonReport limits before serializing legacy question data.
+func prepareLessonReport(report *pytools.LessonReport) {
+	clean := func(raw string, limit int) string {
+		return truncateAnnotationCodePoints(pdfexport.CleanText(raw), limit, true)
+	}
+	report.Brand = clean(report.Brand, 64)
+	if report.Brand == "" {
+		report.Brand = "红笔错题本"
+	}
+	report.Batch = clean(report.Batch, 200)
+	report.Student = clean(report.Student, 128)
+	report.QuestionNo = clean(report.QuestionNo, 100)
+	if report.QuestionNo == "" {
+		report.QuestionNo = "?"
+	}
+	for _, field := range []*string{&report.Stem, &report.Work, &report.Diagnosis, &report.Answer, &report.Practice, &report.PracticeAnswer} {
+		*field = clean(*field, 16000)
+	}
+	report.Parts = report.Parts[:min(len(report.Parts), 20)]
+	report.Steps = report.Steps[:min(len(report.Steps), 100)]
+	for _, items := range [][]string{report.Parts, report.Steps} {
+		for i, item := range items {
+			items[i] = clean(item, 16000)
+		}
+	}
+	// Cutting XML in the middle would create an invalid asset.
+	report.Figures = slices.DeleteFunc(report.Figures, func(svg string) bool {
+		return len(svg) > 512000 || strings.TrimSpace(svg) == ""
+	})
+	report.Figures = report.Figures[:min(len(report.Figures), 8)]
 }
 
 func (s *Service) lessonEvidence(ctx context.Context, sub sqlcgen.Submission, qr sqlcgen.QuestionResult, selected string) ([]byte, error) {

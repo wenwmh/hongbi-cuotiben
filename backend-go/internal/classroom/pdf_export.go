@@ -35,22 +35,10 @@ var (
 		"blank":       "未作答",
 		"other":       "其他问题",
 	}
-	cjkSymbolReplacer = strings.NewReplacer(
-		"ℝ", "R", "ℤ", "Z", "ℕ", "N", "ℚ", "Q", "ℂ", "C",
-		"⟹", "=>", "⟺", "<=>", "⟸", "<=", "∉", "不属于",
-	)
 )
 
 func sanitizeAnnotationSeg(raw string) string {
-	replaced := cjkSymbolReplacer.Replace(strings.ToValidUTF8(raw, "\uFFFD"))
-	var b strings.Builder
-	for _, r := range replaced {
-		if (r >= 0x1F000 && r <= 0x1FFFF) || r == 0xFE0E || r == 0xFE0F || r == 0x200D || r == 0x20E3 {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	return strings.Join(strings.Fields(pdfexport.CleanText(raw)), " ")
 }
 
 func firstAnnotationSentence(raw string) string {
