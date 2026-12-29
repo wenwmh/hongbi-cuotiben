@@ -63,6 +63,7 @@ export function QuestionPreview({ editor }: { editor: QuestionEditor }) {
                     <Button
                       size="sm"
                       variant="secondary"
+                      disabled={editor.sourceUnavailable}
                       onClick={() => setRecropOpen(true)}
                       className={cn(
                         'max-sm:min-h-[40px] border-[var(--brand-border)] bg-[var(--brand-tint)]/65 text-[var(--brand)] hover:bg-[var(--brand-tint)]',

@@ -26,7 +26,11 @@ export function DraftSwap({ editor }: { editor: QuestionEditor }) {
   const disabled = command.isPending || isDirty || saveMutation.isPending || forkVariantMutation.isPending;
   return (
     <>
-      <Button size="sm" variant="ghost" disabled={disabled} title={isDirty ? '请先保存修改' : '换一道同考点题'}
+      {isDirty && (
+        <span id="swap-dirty-reason" className="text-xs text-[var(--ink-secondary)]">请先保存修改再换题</span>
+      )}
+      <Button size="sm" variant="ghost" disabled={disabled} aria-describedby={isDirty ? 'swap-dirty-reason' : undefined}
+        title={isDirty ? '请先保存修改' : '换一道同考点题'}
         onClick={() => { command.reset(); setTarget(current); }}>
         换一题
       </Button>

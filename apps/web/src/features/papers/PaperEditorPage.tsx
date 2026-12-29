@@ -25,7 +25,6 @@ import {
   Merge,
   ChevronDown,
   ChevronRight,
-  PanelLeft,
   BookOpenText,
   WifiOff,
 } from 'lucide-react';
@@ -75,6 +74,7 @@ import {
 import { useToast } from '@/app/providers';
 
 import { SOLID_FOCUS_RING } from '../paper-builder/editorFocus';
+import { usePaperSourceViewer } from '../paper-builder/usePaperSourceViewer';
 import { QuestionEditorPane } from '../paper-builder/QuestionEditorPane';
 import { PaperDirtyRouteBlocker, type ActiveQuestionEditorHandle } from '../paper-builder/PaperDirtyRouteBlocker';
 import { PaperSmartMergeDialog } from '../paper-builder/PaperSmartMergeDialog';
@@ -97,9 +97,6 @@ export function PaperEditorPage() {
   const { connection } = usePaperEvents(paperId);
   const addQuestionLock = useSubmitLock();
 
-  const [page, setPage] = useState(1);
-  const [showSourceViewer, setShowSourceViewer] = useState(true);
-  const [narrowPane, setNarrowPane] = useState<'editor' | 'viewer'>('editor');
   const [extractNarrowPane, setExtractNarrowPane] = useState<'progress' | 'viewer'>('progress');
   const [selectedQid, setSelectedQid] = useState<string | null>(searchParams.get('q'));
   const [focusPartRequest, setFocusPartRequest] = useState<{ partId: string; seq: number } | null>(null);
@@ -147,6 +144,7 @@ export function PaperEditorPage() {
     | { kind: 'select_question'; qid: string; shiftKey: boolean; focusPartId?: string }
     | { kind: 'navigate'; to: string }
     | { kind: 'export'; exportKind: 'tex' | 'md' | 'json'; showAnswers: boolean }
+    | { kind: 'split_question'; open: () => void }
     | { kind: 'add_question' }
     | { kind: 'open_photo_capture' }
     | { kind: 'reextract_paper' }
@@ -172,7 +170,6 @@ export function PaperEditorPage() {
 
   // 切换路由 /papers/:paperA -> :paperB 时彻底重置当卷 UI 局部状态，防跨卷串状态
   useEffect(() => {
-    setPage(1);
     setCollapsedGroups({});
     setMultiSelectMode(false);
     setSelectedQids([]);
@@ -210,6 +207,8 @@ export function PaperEditorPage() {
   });
 
   const paper = paperQuery.data;
+  const source = usePaperSourceViewer(paperId, paper?.pageCount);
+  const { page, setPage, showSourceViewer, narrowPane, setNarrowPane } = source;
 
   useEffect(() => {
     return () => {
@@ -410,7 +409,7 @@ export function PaperEditorPage() {
     }
 
     const willOpenRecrop =
-      Boolean(paper && paper.pageCount > 0) &&
+      Boolean(paper && paper.pageCount > 0 && !source.unavailable) &&
       (issue.target === 'stem' ||
         ((issue.target === 'option' || issue.target === 'part_option') && Boolean(issue.optionKey)));
     pendingJumpFocusRef.current = willOpenRecrop ? null : { partId: issue.partId };
@@ -649,6 +648,7 @@ export function PaperEditorPage() {
   };
 
   const executePendingDirtyAction = (action: PendingPaperDirtyAction) => {
+    if (action.kind === 'split_question') return action.open();
     if (action.kind === 'select_question') {
       performOutlineQuestionClick(action.qid, action.shiftKey);
       if (action.focusPartId) {
@@ -934,17 +934,7 @@ export function PaperEditorPage() {
                 <Camera className="h-3.5 w-3.5 text-[var(--brand)]" />
                 拍照录题
               </Button>
-              {hasVisualSourcePanel && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setShowSourceViewer((v) => !v)}
-                  className={cn('hidden lg:inline-flex', SOLID_FOCUS_RING)}
-                >
-                  <PanelLeft className="h-3.5 w-3.5" />
-                  {showSourceViewer ? '收起原卷' : '展开原卷'}
-                </Button>
-              )}
+              {hasVisualSourcePanel && source.toggle}
               <Button
                 size="sm"
                 variant="secondary"
@@ -1189,6 +1179,7 @@ export function PaperEditorPage() {
         )
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-narrow-pane={narrowPane}>
+          {source.notice}
           {/* 半屏/窄屏（<1024px）提供清晰的原卷对照 / 题目编辑切换条；纯 Word 卷或无原卷题库组卷自动隐藏 */}
           {hasVisualSourcePanel && (
             <div
@@ -1252,6 +1243,7 @@ export function PaperEditorPage() {
                     page={page}
                     totalPages={paper.pageCount}
                     onPageChange={setPage}
+                    onImageAvailability={source.onImageAvailability}
                     emptyState={isSourceRenderFailed ? 'failed' : 'waiting'}
                     emptyAction={
                       isSourceRenderFailed ? (
@@ -1803,7 +1795,9 @@ export function PaperEditorPage() {
                   className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
                 >
                 <QuestionEditorPane
-                  focusLayout={layout.focus}
+                  focusLayout={layout.focus && !source.unavailable}
+                  sourceUnavailable={source.unavailable}
+                  onRequestSplit={(open) => guardDirtyAction({ kind: 'split_question', open })}
                   redraws={redraws}
                   key={`${activeQ.id}:${editorRevision}`}
                   paperId={paper.id}
@@ -1971,7 +1965,7 @@ export function PaperEditorPage() {
         formatLabel={preflightDialog.formatLabel}
         preflight={preflightDialog.preflight}
         exporting={Boolean(exportingFormat)}
-        canRecrop={paper.pageCount > 0}
+        canRecrop={paper.pageCount > 0 && !source.unavailable}
         error={preflightDialog.error}
         onJumpToQuestion={handleJumpToPreflightIssue}
         onConfirmExport={() => {
@@ -1992,7 +1986,7 @@ export function PaperEditorPage() {
             ? '当前题目尚未保存，直接查看或导出整卷将使用服务器旧版本。建议先保存并继续，或放弃当前修改。'
             : pendingDirtyAction?.kind === 'reextract_paper'
               ? '重新提取整卷将覆盖当前未保存修改。建议先保存当前题，或确认放弃修改后重新提取。'
-              : '切换题目、新增题目或离开当前页面将丢失尚未保存的修改。请选择处理方式：'
+              : '拆分、切换、新增题目或离开当前页面前，请选择如何处理未保存的修改。'
         }
         widthClass="max-w-md"
         footer={

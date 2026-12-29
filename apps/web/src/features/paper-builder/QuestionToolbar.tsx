@@ -47,10 +47,14 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
             title="将当前题拆分为多个小问"
             className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
             onClick={() => {
-              setSplitDrafts(defaultPaperSplitDrafts(question));
-              setSplitFieldErrors({});
-              setSplitFormError(undefined);
-              setSplitOpen(true);
+              const open = () => {
+                setSplitDrafts(defaultPaperSplitDrafts(editor.baseQuestionRef.current));
+                setSplitFieldErrors({});
+                setSplitFormError(undefined);
+                setSplitOpen(true);
+              };
+              if (editor.onRequestSplit) editor.onRequestSplit(open);
+              else if (!editor.isDirty) open();
             }}
           >
             <Scissors className="h-3.5 w-3.5" />
@@ -104,7 +108,7 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
               ref={saveButton}
               loading={saveMutation.isPending}
               disabled={forkVariantMutation.isPending}
-              onClick={() => saveMutation.mutate({})}
+              onClick={() => editor.save()}
             >
               <Save className="h-3.5 w-3.5" />
               保存本题
@@ -127,7 +131,7 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-60">
-                  <DropdownMenuItem onSelect={() => saveMutation.mutate({})}>
+                  <DropdownMenuItem onSelect={() => editor.save()}>
                     <Save className="h-3.5 w-3.5" />
                     <div className="flex flex-col">
                       <span>勘误同步（默认）</span>
@@ -137,7 +141,7 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
                     </div>
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => forkVariantMutation.mutate()}>
+                  <DropdownMenuItem onSelect={editor.fork}>
                     <GitFork className="h-3.5 w-3.5 text-[var(--brand)]" />
                     <div className="flex flex-col">
                       <span>另存为本卷独立变式题</span>

@@ -224,6 +224,7 @@ export interface PageViewerProps {
   page: number;
   totalPages: number;
   onPageChange: (page: number) => void;
+  onImageAvailability?: (available: boolean) => void;
   /** 可选粗略纵坐标定位提示（0–1000），在原卷右缘显示题号指针 */
   anchor?: { y: number; label: string } | null;
   /** 可选：当前页所有有 anchorY 的题目锚点；未传时完全沿用单 anchor 兼容渲染 */
@@ -251,6 +252,7 @@ export function PageViewer({
   page,
   totalPages,
   onPageChange,
+  onImageAvailability,
   anchor,
   pageAnchors,
   answerRegions,
@@ -655,6 +657,11 @@ export function PageViewer({
     }
   };
 
+  const handleImageError = (img: HTMLImageElement) => {
+    if (imageRef.current !== img) return;
+    setImgStatus('error');
+    onImageAvailability?.(false);
+  };
   const handleImageLoad = async (e: React.SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget;
     if (img !== imageRef.current) return;
@@ -665,7 +672,7 @@ export function PageViewer({
       try {
         await img.decode();
       } catch {
-        if (imageRef.current === img) setImgStatus('error');
+        handleImageError(img);
         return;
       }
     }
@@ -674,22 +681,17 @@ export function PageViewer({
     setNaturalSize(size);
     if (documentKey && effectiveSrc) setPainted({ documentKey, key: imageKey, src: effectiveSrc, size });
     setImgStatus('loaded');
+    onImageAvailability?.(true);
   };
 
-  const effectiveSrc =
-    source && retrySeq > 0
-      ? `${source}${source.includes('?') ? '&' : '?'}r=${retrySeq}`
-      : source;
+  const effectiveSrc = source && retrySeq > 0
+    ? `${source}${source.includes('?') ? '&' : '?'}r=${retrySeq}`
+    : source;
 
   const isAnchorFocusedZoomed = useMemo(() => {
     if (activeAnchorY === null || scale <= 1.05) return false;
     const targetOffset = computeAnchorFocusOffset({
-      stageSize,
-      fittedSize,
-      scale,
-      rotation,
-      anchorY: activeAnchorY,
-      bbox: activeBox,
+      stageSize, fittedSize, scale, rotation, anchorY: activeAnchorY, bbox: activeBox,
     });
     if (!targetOffset) return false;
     return Math.abs(offset.x - targetOffset.x) <= 4 && Math.abs(offset.y - targetOffset.y) <= 4;
@@ -914,9 +916,7 @@ export function PageViewer({
                 decoding="async"
                 draggable={false}
                 onLoad={handleImageLoad}
-                onError={(e) => {
-                  if (imageRef.current === e.currentTarget) setImgStatus('error');
-                }}
+                onError={(e) => handleImageError(e.currentTarget)}
                 className={cn(
                   'relative rounded-[4px] bg-white object-contain shadow-2xl motion-safe:transition-opacity motion-safe:duration-150',
                   paperSize ? 'h-full w-full' : 'max-h-full max-w-full',

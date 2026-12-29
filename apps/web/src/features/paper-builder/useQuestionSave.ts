@@ -1,4 +1,6 @@
 import { refreshSharedQuestion } from '../papers/libraryCache';
+import { useRef } from 'react';
+import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useMutation } from '@tanstack/react-query';
 import type { PaperDetail, PaperQuestion } from '@hongbi/schema';
 import { api, ApiError } from '@/lib/api';
@@ -266,5 +268,31 @@ export function useQuestionSave(form: QuestionForm) {
     },
   });
 
-  return { saveMutation, confirmAnswerMutation, forkVariantMutation };
+  const lock = useSubmitLock();
+  const pendingSave = useRef<Promise<PaperQuestion> | null>(null);
+  // 切题、合题与工具栏共用同一次保存，避免等待响应时再次提交旧版本。
+  function saveCurrent(forceRemote?: PaperQuestion) {
+    if (pendingSave.current) return pendingSave.current;
+    if (form.editError) {
+      push(form.editError, 'error');
+      return Promise.reject(new Error(form.editError));
+    }
+    if (!lock.acquire()) return Promise.reject(new Error('正在保存本题'));
+    pendingSave.current = saveMutation.mutateAsync({ forceRemote })
+      .then(({ updated }) => updated)
+      .finally(() => {
+        pendingSave.current = null;
+        lock.release();
+      });
+    return pendingSave.current;
+  }
+
+  return {
+    saveMutation, confirmAnswerMutation, forkVariantMutation, saveCurrent,
+    saving: lock.locked || saveMutation.isPending || forkVariantMutation.isPending || confirmAnswerMutation.isPending,
+    // 工具栏点击没有后续动作，失败由校验提示或 mutation.onError 呈现。
+    save: (remote?: PaperQuestion) => { void saveCurrent(remote).catch(() => {}); },
+    fork: () => lock.trigger(() => forkVariantMutation.mutate(undefined, { onSettled: lock.release })),
+    confirmAnswer: () => lock.trigger(() => confirmAnswerMutation.mutate(undefined, { onSettled: lock.release })),
+  };
 }

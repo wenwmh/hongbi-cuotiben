@@ -11,9 +11,9 @@ import {
   type PartDraft,
   hasUnsavedPartAnswers,
   toPartDrafts,
-  analyzePartDrafts,
-  analyzeRubricDrafts,
+  toRubricDrafts,
 } from './questionFields';
+import { parseListField, partsField, rubricField } from './questionDraftFields';
 import type { ActiveQuestionEditorHandle } from './PaperDirtyRouteBlocker';
 
 export function useQuestionForm({
@@ -31,6 +31,8 @@ export function useQuestionForm({
   onStaleReload,
   onSelectQuestion,
   onRequestMerge,
+  onRequestSplit,
+  sourceUnavailable = false,
   editorHandleRef,
 }: {
   focusLayout: boolean;
@@ -54,6 +56,8 @@ export function useQuestionForm({
   onStaleReload: () => Promise<void> | void;
   onSelectQuestion: (qid: string, rebuild?: boolean) => void;
   onRequestMerge: (targets: PaperQuestion[]) => void;
+  onRequestSplit?: (open: () => void) => void;
+  sourceUnavailable?: boolean;
   editorHandleRef?: React.MutableRefObject<ActiveQuestionEditorHandle | null>;
 }) {
   const queryClient = useQueryClient();
@@ -80,14 +84,7 @@ export function useQuestionForm({
   const [kpText, setKpText] = useState(question.knowledgePoints.join(', '));
   const [partDrafts, setPartDrafts] = useState<PartDraft[]>(() => toPartDrafts(question.parts));
   const [highlightedPartId, setHighlightedPartId] = useState<string | null>(null);
-  const [rubricDrafts, setRubricDrafts] = useState<RubricDraft[]>(() =>
-    (question.rubric ?? []).map((item, idx) => ({
-      id: item.id || `r-${idx + 1}`,
-      step: item.step,
-      pointsText: String(item.points),
-      rule: item.rule ?? '',
-    })),
-  );
+  const [rubricDrafts, setRubricDrafts] = useState<RubricDraft[]>(() => toRubricDrafts(question.rubric));
   const [rubricOpen, setRubricOpen] = useState<boolean>(
     () => question.kind === 'written' || (question.rubric ?? []).length > 0,
   );
@@ -131,7 +128,9 @@ export function useQuestionForm({
   // 同题后台可能已更新；仅提交教师亲自编辑的图字段，不能靠与最新缓存的差异推断编辑。
   const editedFigure = useRef(new Set<'figureSvg' | 'figureTikz' | 'figureCaption' | 'figureMode'>());
 
-  const partsAnalysis = useMemo(() => analyzePartDrafts(partDrafts), [partDrafts]);
+  const parts = useMemo(() => partsField(partDrafts, baseQuestion), [partDrafts, baseQuestion]);
+  const partsAnalysis = parts.analysis;
+  const rubric = useMemo(() => rubricField(rubricDrafts, baseQuestion.rubric), [rubricDrafts, baseQuestion.rubric]);
   const partAnswersDirty = hasUnsavedPartAnswers(partDrafts, baseQuestion.parts);
   const hasParts = partDrafts.length > 0;
   const isGraphicChoiceMode = kind === 'choice' && optionLayout === 'in_stem_figure';
@@ -162,7 +161,7 @@ export function useQuestionForm({
       setHighlightedPartId(recropRequest.partId);
     }
 
-    if (pageCount > 0) {
+    if (pageCount > 0 && !sourceUnavailable) {
       if (
         (recropRequest.target === 'option' || recropRequest.target === 'part_option') &&
         recropRequest.optionKey
@@ -176,62 +175,42 @@ export function useQuestionForm({
         setRecropOpen(true);
       }
     }
-  }, [recropRequest, question.id, pageCount, onConsumeRecropRequest]);
+  }, [recropRequest, question.id, pageCount, sourceUnavailable, onConsumeRecropRequest]);
 
-  const buildNormalizedDraft = (): NormalizedQuestionDraft => {
-    const rawMaxScore = Number(maxScoreText);
-    if (!Number.isFinite(rawMaxScore) || rawMaxScore < 0) {
-      throw new Error('分值必须为非负数字');
-    }
-    if (!no.trim() || !stemLatex.trim()) {
-      throw new Error('题号与题干 LaTeX 不能为空');
-    }
-    if (hasParts && partsAnalysis.firstError) {
-      throw new Error(partsAnalysis.firstError);
-    }
-    const resolvedMaxScore = hasParts ? partsAnalysis.totalScore : rawMaxScore;
-    const optionsJson = isGraphicChoiceMode
-      ? []
-      : optionsText
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean);
-    const knowledgePoints = kpText
-      .split(/[,，、\n]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const rubricAnalysisNow = analyzeRubricDrafts(rubricDrafts);
-    if (rubricAnalysisNow.firstError) {
-      throw new Error(rubricAnalysisNow.firstError);
-    }
-    return {
-      no: no.trim(),
-      kind,
-      maxScore: resolvedMaxScore,
-      stemLatex: stemLatex.trim(),
-      optionsJson,
-      isGraphicChoiceMode,
-      optionLayout: kind === 'choice' ? optionLayout : ('auto' as const),
-      parts: partsAnalysis.normalized,
-      answerLatex: answerLatex.trim(),
-      analysisLatex: analysisLatex.trim(),
-      figureSvg: figureSvg.trim() || null,
-      figureTikz: figureTikz.trim() || null,
-      figureCaption: figureCaption.trim() || null,
-      figureMode,
-      editedFigureFields: editedFigure.current,
-      knowledgePoints,
-      rubric: rubricAnalysisNow.normalized,
-    };
+  const rawMaxScore = Number(maxScoreText);
+  const invalidScore = !maxScoreText.trim() || !Number.isFinite(rawMaxScore) || rawMaxScore < 0;
+  const options = useMemo(() => {
+    const saved = baseQuestion.optionsJson ?? [];
+    if (isGraphicChoiceMode) return baseQuestion.optionLayout === 'in_stem_figure' ? saved : [];
+    return parseListField(optionsText, saved, '\n', /\n/);
+  }, [isGraphicChoiceMode, optionsText, baseQuestion.optionsJson, baseQuestion.optionLayout]);
+  const draft: NormalizedQuestionDraft = {
+    no: no.trim(),
+    kind,
+    maxScore: hasParts ? parts.total : rawMaxScore,
+    stemLatex: stemLatex.trim(),
+    optionsJson: options,
+    isGraphicChoiceMode,
+    optionLayout: kind === 'choice' || kind === baseQuestion.kind ? optionLayout : 'auto',
+    parts: parts.value,
+    answerLatex: answerLatex.trim(),
+    analysisLatex: analysisLatex.trim(),
+    figureSvg: figureSvg.trim() || null,
+    figureTikz: figureTikz.trim() || null,
+    figureCaption: figureCaption.trim() || null,
+    figureMode,
+    editedFigureFields: editedFigure.current,
+    knowledgePoints: parseListField(kpText, baseQuestion.knowledgePoints ?? [], ', ', /[,，、\n]/),
+    rubric: rubric.value,
   };
-
-  const toRubricDraftsFromQuestion = (rubric?: PaperQuestion['rubric']): RubricDraft[] =>
-    (rubric ?? []).map((item, idx) => ({
-      id: item.id || `r-${idx + 1}`,
-      step: item.step,
-      pointsText: String(item.points),
-      rule: item.rule ?? '',
-    }));
+  const scoreError = invalidScore && maxScoreText !== String(baseQuestion.maxScore)
+    ? '分值必须为非负数字' : null;
+  const editError = scoreError ?? parts.error ?? rubric.error;
+  const buildNormalizedDraft = () => {
+    if (editError) throw new Error(editError);
+    if (!draft.no || !draft.stemLatex) throw new Error('题号与题干 LaTeX 不能为空');
+    return draft;
+  };
 
   const syncFormToQuestionSnapshot = (snapshot: PaperQuestion) => {
     setConfirmAnswerOpen(false);
@@ -256,7 +235,7 @@ export function useQuestionForm({
     setFigureMode(snapshot.figureMode ?? 'auto');
     setKpText((snapshot.knowledgePoints ?? []).join(', '));
     setPartDrafts(toPartDrafts(snapshot.parts));
-    setRubricDrafts(toRubricDraftsFromQuestion(snapshot.rubric));
+    setRubricDrafts(toRubricDrafts(snapshot.rubric));
   };
 
   const applySavedQuestion = (updated: PaperQuestion) => {
@@ -274,6 +253,7 @@ export function useQuestionForm({
 
   return {
     focusLayout, redraws, paperId, pageCount, currentPage, question, nextQuestion, onDeleted,
+    onRequestSplit, sourceUnavailable,
     onStaleReload, onSelectQuestion, onRequestMerge, editorHandleRef, queryClient, push,
     baseQuestion, setBaseQuestion, baseQuestionRef, no, setNo, kind, setKind, optionLayout,
     setOptionLayout, maxScoreText, setMaxScoreText, stemLatex, setStemLatex, optionsText,
@@ -285,7 +265,7 @@ export function useQuestionForm({
     pendingFocusOptKeyRef, latestUpdatedAtRef, redrawOpen, setRedrawOpen, redrawTrigger,
     saveButton, conflictState, setConflictState, confirmAnswerOpen, setConfirmAnswerOpen,
     reverifyNotice, setReverifyNotice, editedFigure, partsAnalysis, partAnswersDirty, hasParts, isGraphicChoiceMode,
-    buildNormalizedDraft, syncFormToQuestionSnapshot, applySavedQuestion,
+    draft, editError, rubricAnalysis: rubric.analysis, buildNormalizedDraft, syncFormToQuestionSnapshot, applySavedQuestion,
   };
 }
 

@@ -75,7 +75,7 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
               variant="primary"
               loading={confirmAnswerMutation.isPending}
               disabled={partAnswersDirty || saveMutation.isPending}
-              onClick={() => confirmAnswerMutation.mutate()}
+              onClick={editor.confirmAnswer}
             >
               <Check className="h-3.5 w-3.5" />
               确认设为教师审定答案
@@ -154,7 +154,7 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
               loading={saveMutation.isPending}
               onClick={() => {
                 if (!conflictState) return;
-                saveMutation.mutate({ forceRemote: conflictState.remote });
+                editor.save(conflictState.remote);
               }}
             >
               <Save className="h-3.5 w-3.5" />
