@@ -101,7 +101,7 @@ export function useQuestionSave(form: QuestionForm) {
       push(
         substantiveStemOrScoreChanged && !answerEdited
           ? `第 ${updated.no.trim()} 题已保存，请核对参考答案是否需要同步更新`
-          : `第 ${updated.no.trim()} 题已保存并同步整卷 LaTeX`,
+          : `第 ${updated.no.trim()} 题已保存并同步整卷内容`,
         'success',
       );
     },

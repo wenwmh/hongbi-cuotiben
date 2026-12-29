@@ -498,6 +498,7 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     // 1. 普通进入并切换筛选
     const first = renderApp(['/batches/b1/submissions/s1']);
     expect(await screen.findByText('第 14 题')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     expect(screen.getByText('第 15 题')).toBeInTheDocument();
     expect(screen.getByText('第 16 题')).toBeInTheDocument();
 
@@ -535,6 +536,7 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
 
     const invalidFilter = renderApp(['/batches/b1/submissions/s1?filter=invalid_val']);
     expect(await screen.findByText('第 14 题')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     expect(screen.getByText('第 15 题')).toBeInTheDocument();
     expect(screen.getByText('第 16 题')).toBeInTheDocument();
     invalidFilter.unmount();

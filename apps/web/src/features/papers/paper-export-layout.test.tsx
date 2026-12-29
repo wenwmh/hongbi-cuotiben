@@ -307,7 +307,7 @@ describe('Issue #72 P0: 导出前缺图预检弹窗、跳题重框与错题卷�
     );
 
     // 打开整卷 LaTeX 弹窗并点击「导出 LaTeX」触发预检
-    const fullLatexBtn = await screen.findByRole('button', { name: /整卷 LaTeX/ });
+    const fullLatexBtn = await screen.findByRole('button', { name: /整卷源码/ });
     fireEvent.click(fullLatexBtn);
 
     const exportBtn = await screen.findByRole('button', { name: /导出 LaTeX/ });

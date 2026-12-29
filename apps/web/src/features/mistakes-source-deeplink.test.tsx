@@ -365,6 +365,8 @@ describe('PR #8 拆包 2：错题来源追踪、含图角标、全选、ctex 导
   it('原答卷深链 ?resultId=失效ID&page=3 在 StrictMode 下自动回退应用 page=3，不提前 return 丢弃页码', async () => {
     renderRoutes('/batches/b1/submissions/s1?resultId=deleted-after-regrade&page=3', true);
 
+    expect(await screen.findByText('本页没有符合筛选条件的题目')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '整卷列表' }));
     expect(await screen.findByText('第 14 题')).toBeInTheDocument();
     expect(await screen.findByAltText('原卷第 3 页')).toBeInTheDocument();
   });
@@ -466,6 +468,7 @@ describe('PR #8 拆包 2：错题来源追踪、含图角标、全选、ctex 导
     const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {});
     renderRoutes('/batches/b1/submissions/s1');
 
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     expect(await screen.findByText('第 14(2) 题')).toBeInTheDocument();
     const scrollContainer = document.querySelector('[data-slot="grade-cards-scroll"]') as HTMLElement;
     expect(scrollContainer).toBeTruthy();

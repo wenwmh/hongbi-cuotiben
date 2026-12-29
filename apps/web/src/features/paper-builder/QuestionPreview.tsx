@@ -35,7 +35,7 @@ export function QuestionPreview({ editor }: { editor: QuestionEditor }) {
 
             <CompositeQuestionView
               stemLatex={stemLatex}
-              emptyStemFallback="在左侧输入题干 LaTeX 即时渲染…"
+              emptyStemFallback="输入题干后将在这里预览…"
               paperId={paperId}
               paperQuestionId={question.id}
               questionId={question.questionId}
@@ -123,9 +123,9 @@ export function QuestionPreview({ editor }: { editor: QuestionEditor }) {
           {previewRubric.length > 0 && (
             <div className="text-xs">
               <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-2.5">
-                <span className="font-semibold text-[var(--ink-primary)]">采分点明细（Rubric）</span>
+                <span className="font-semibold text-[var(--ink-primary)]">采分点明细</span>
                 <span
-                  className={`font-mono-data text-[11px] ${
+                  className={`font-mono-data text-[12px] ${
                     rubricSumMismatch ? 'text-[var(--verdict-review)] font-semibold' : 'text-[var(--ink-muted)]'
                   }`}
                 >
@@ -133,7 +133,7 @@ export function QuestionPreview({ editor }: { editor: QuestionEditor }) {
                 </span>
               </div>
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
+                <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[12px] text-[var(--ink-secondary)]">
                   <tr>
                     <th className="px-5 py-1.5">步骤</th>
                     <th className="px-3 py-1.5 w-16 text-right">分值</th>
@@ -144,7 +144,7 @@ export function QuestionPreview({ editor }: { editor: QuestionEditor }) {
                   {previewRubric.map((row, idx) => (
                     <tr key={row.id}>
                       <td className="px-5 py-2 text-[var(--ink-primary)]">
-                        <span className="mr-1.5 font-mono-data text-[11px] text-[var(--ink-muted)]">
+                        <span className="mr-1.5 font-mono-data text-[12px] text-[var(--ink-muted)]">
                           {idx + 1}.
                         </span>
                         <MathText text={row.step} />

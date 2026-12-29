@@ -460,6 +460,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
 
   it('SubmissionGradePage：展示复核一致/复核分歧对比面板，支持未保存防误触、一键采纳复核与撤销回滚', async () => {
     renderAt('/batches/b-3d/submissions/s-3d');
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     expect(await screen.findByText('复核一致')).toBeInTheDocument();
     expect(screen.getByText('自动复核存在分歧')).toBeInTheDocument();
     expect(screen.queryByText(/claude-sonnet-4-6/)).toBeNull();

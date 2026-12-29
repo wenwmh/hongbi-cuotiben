@@ -87,6 +87,8 @@ it('复核步骤按 ID 配对，仅浮出扣分有分歧的一步，整题裁定
   await waitFor(() => expect(api.resolveRecheck).toHaveBeenCalledWith('r1', {
     choice: 'recheck', expectedUpdatedAt: first.updatedAt,
   }));
+  await screen.findByLabelText('第 19 题得分');
+  fireEvent.click(screen.getByRole('button', { name: '整卷列表' }));
   await screen.findByRole('button', { name: /展开第 18 题/ });
   expect(screen.getByAltText('原卷第 4 页')).toBeInTheDocument();
 });
@@ -244,6 +246,8 @@ it('确认保留主审时使用版本校验，409 留在原题，未保存的改
 it('清晰客观题按需查看笔迹', async () => {
   openGrade({ ...first, status: 'ok', stepScores: [], selectedOption: 'B', studentAnswerLatex: 'B',
     comment: '正确选项为 A', answerSliceKey: 'clear' });
+  fireEvent.click(await screen.findByRole('button', { name: /切换到第 18 题/ }));
+  fireEvent.click(screen.getByText('区域与重批'));
   expect(await screen.findByText('按需查看原卷笔迹 ▸')).toBeVisible();
   expect(screen.queryByAltText(/学生原卷/)).toBeNull();
   fireEvent.click(screen.getByText('按需查看原卷笔迹 ▸'));

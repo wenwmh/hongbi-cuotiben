@@ -173,7 +173,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     });
 
     renderPaperEditor();
-    const stemInput = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    const stemInput = (await screen.findByLabelText(/题干内容（支持公式）/)) as HTMLTextAreaElement;
     fireEvent.change(stemInput, { target: { value: '解方程 $x^2 - 9 = 0$。' } });
 
     // 1. 切题触发保护弹窗 -> 留在当前题保留草稿
@@ -182,7 +182,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     expect(within(switchDialog).getByText('当前题目有未保存的修改')).toBeInTheDocument();
     fireEvent.click(within(switchDialog).getByRole('button', { name: '留在当前题' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect((screen.getByLabelText(/题干 LaTeX 源码/) as HTMLTextAreaElement).value).toBe('解方程 $x^2 - 9 = 0$。');
+    expect((screen.getByLabelText(/题干内容（支持公式）/) as HTMLTextAreaElement).value).toBe('解方程 $x^2 - 9 = 0$。');
 
     // 2. 点击返回试卷触发保护弹窗 -> 留在当前题
     fireEvent.click(screen.getByRole('link', { name: '返回试卷' }));
@@ -206,10 +206,10 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     });
     expect(await screen.findByDisplayValue(/求函数/)).toBeInTheDocument();
 
-    // 4. 在第 2 题做未保存改动后点击「整卷 LaTeX」-> 立即拦截并提示未保存修改（防止整卷弹窗展示旧版或误导出旧版）
-    const stem2 = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    // 4. 在第 2 题做未保存改动后点击「整卷源码」-> 立即拦截并提示未保存修改（防止整卷弹窗展示旧版或误导出旧版）
+    const stem2 = (await screen.findByLabelText(/题干内容（支持公式）/)) as HTMLTextAreaElement;
     fireEvent.change(stem2, { target: { value: '求函数 $y=x^2+1$ 的最小值。' } });
-    fireEvent.click(screen.getByRole('button', { name: /整卷 LaTeX/ }));
+    fireEvent.click(screen.getByRole('button', { name: /整卷源码/ }));
     const exportGuardDialog = await screen.findByRole('dialog');
     expect(within(exportGuardDialog).getByText('当前题目有未保存的修改')).toBeInTheDocument();
     expect(mockExportApi.preflightPaperExport).not.toHaveBeenCalled();
@@ -256,7 +256,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     );
 
     renderPaperEditor();
-    const stemInput = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    const stemInput = (await screen.findByLabelText(/题干内容（支持公式）/)) as HTMLTextAreaElement;
     fireEvent.change(stemInput, { target: { value: '解方程 $x^2 - 25 = 0$（本地草稿）。' } });
 
     fireEvent.click(screen.getByRole('button', { name: '保存本题' }));
@@ -314,7 +314,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     expect(await screen.findByText('AI 拟答 · 待确认')).toBeInTheDocument();
 
     // 修改题干并点击普通「保存本题」
-    fireEvent.change(screen.getByLabelText(/题干 LaTeX 源码/), {
+    fireEvent.change(screen.getByLabelText(/题干内容（支持公式）/), {
       target: { value: '解方程 $x^2 - 4 = 0$（补充：在实数范围内）。' },
     });
     fireEvent.click(screen.getByRole('button', { name: '保存本题' }));
@@ -467,6 +467,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
       </MemoryRouter>,
     );
 
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     const scoreInput = await screen.findByLabelText('第 1 题得分');
     fireEvent.change(scoreInput, { target: { value: '8' } });
 
@@ -531,7 +532,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
       </MemoryRouter>,
     );
 
-    const stemInput = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    const stemInput = (await screen.findByLabelText(/题干内容（支持公式）/)) as HTMLTextAreaElement;
     fireEvent.change(stemInput, { target: { value: '本地 Tab B 修订题干' } });
 
     // 模拟后台重拉（如切回标签页触发 invalidateQueries）带回远端 T2 快照
@@ -591,7 +592,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
     });
 
     renderPaperEditor();
-    const stemInput = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    const stemInput = (await screen.findByLabelText(/题干内容（支持公式）/)) as HTMLTextAreaElement;
     // 修改题干但不保存
     fireEvent.change(stemInput, { target: { value: '未保存的新题干草稿' } });
 
@@ -713,7 +714,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
       </AppProviders>,
     );
 
-    const stemInput = await screen.findByLabelText(/题干 LaTeX 源码/);
+    const stemInput = await screen.findByLabelText(/题干内容（支持公式）/);
     fireEvent.change(stemInput, { target: { value: '改了一半的题干' } });
 
     // SPA 编程式导航（如快捷键 / 命令面板 / 浏览器后退）被 useBlocker 拦截
@@ -806,6 +807,7 @@ describe('Group A: 试卷校对与核分台稳定性修复 (#115, #116, #117, #1
       </AppProviders>,
     );
 
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     // 修改第 2 题（存疑且失分）-> 切到不隐藏第 2 题的「存疑（1）」不弹窗且保留草稿
     const q2ScoreInput = (await screen.findByLabelText('第 2 题得分')) as HTMLInputElement;
     fireEvent.change(q2ScoreInput, { target: { value: '8' } });

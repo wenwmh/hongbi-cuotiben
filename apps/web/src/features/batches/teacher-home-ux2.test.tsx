@@ -200,6 +200,8 @@ describe('教师首页按教学任务创建', () => {
     desk();
     await screen.findByText('还没有作业或阅卷记录');
     expect(button('新建作业 / 阅卷')).not.toHaveClass('desk-outline');
+    expect(screen.queryByRole('group', { name: '教学任务' })).toBeNull();
+    fireEvent.click(button('新建作业 / 阅卷'));
     const tasks = screen.getByRole('group', { name: '教学任务' });
     expect(within(tasks).getAllByRole('button').map((item) => item.textContent))
       .toEqual(['批一份答卷', '批全班答卷', '布置作业']);
@@ -211,6 +213,7 @@ describe('教师首页按教学任务创建', () => {
     expect(within(dialog).getByLabelText(/任务标题/)).toBeInTheDocument();
     expect(within(dialog).queryByLabelText('选择收卷方式')).toBeNull();
     fireEvent.click(button('取消'));
+    fireEvent.click(button('新建作业 / 阅卷'));
     fireEvent.click(button('布置作业'));
     expect(await screen.findByRole('dialog', { name: '布置作业' })).toHaveTextContent('发布班级作业');
   });

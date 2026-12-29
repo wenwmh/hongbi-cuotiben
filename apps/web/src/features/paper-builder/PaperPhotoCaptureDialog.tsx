@@ -36,7 +36,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
         onOpenChange(next);
       }}
       title="单题拍照识别录题"
-      description="支持点击拍照、拖入图片或 Ctrl/⌘+V 贴入单题截图；自动还原 LaTeX 公式、裁剪高清原图配图并提醒题库撞题。"
+      description="支持点击拍照、拖入图片或 Ctrl/⌘+V 贴入单题截图；自动还原数学公式、裁剪高清原图配图并提醒题库撞题。"
       widthClass="max-w-3xl"
       footer={
         <DialogActionBar error={formError}>
@@ -153,7 +153,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
               {similarList.map((item) => (
                 <li
                   key={item.id}
-                  className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+                  className="flex items-center justify-between gap-2 py-1.5 text-[12px]"
                 >
                   <div className="min-w-0 flex-1 truncate">
                     <span className="font-semibold text-[var(--verdict-review)]">
@@ -204,7 +204,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
               </Field>
             </div>
 
-            <Field label="题干 LaTeX" required>
+            <Field label="题干" required>
               <Textarea
                 rows={3}
                 value={stemLatex}
@@ -213,7 +213,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
               />
             </Field>
             <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-2 text-xs">
-              <p className="mb-1 text-[10px] font-medium text-[var(--ink-muted)]">公式实时渲染预览</p>
+              <p className="mb-1 text-[12px] font-medium text-[var(--ink-muted)]">公式实时渲染预览</p>
               <MathText text={stemLatex} emptyFallback="题干预览…" />
             </div>
 
@@ -249,7 +249,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
                       className="max-h-36 rounded-[4px] border border-[var(--border-default)] bg-white object-contain"
                     />
                     <div className="flex-1">
-                      <label htmlFor="photo-capture-fig-caption" className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+                      <label htmlFor="photo-capture-fig-caption" className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
                         图注（可选）
                       </label>
                       <Input

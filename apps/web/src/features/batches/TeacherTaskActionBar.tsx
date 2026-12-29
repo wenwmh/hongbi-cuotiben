@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BookOpen, Files, FileText, Plus, Upload } from 'lucide-react';
 import { useToast } from '@/app/providers';
 import { Button, ModalDialog } from '@/components/ui/primitives';
@@ -13,9 +13,10 @@ interface TaskProps {
   onClass: (files: File[]) => void;
   onAssignment: () => void;
   onCreate: () => void;
+  renderCreateDialog: (actions: ReactNode) => ReactNode;
 }
 
-export function TeacherTaskActionBar({ reviewPrimary, quickOpen, busy, onSingle, onClass, onAssignment, onCreate }: TaskProps) {
+export function TeacherTaskActionBar({ reviewPrimary, quickOpen, busy, onSingle, onClass, onAssignment, onCreate, renderCreateDialog }: TaskProps) {
   const { push } = useToast();
   const input = useRef<HTMLInputElement>(null);
   const zip = useRef<HTMLInputElement>(null);
@@ -125,15 +126,12 @@ export function TeacherTaskActionBar({ reviewPrimary, quickOpen, busy, onSingle,
         </p>
       </div>
       <div className="desk-create">
-        <Button disabled={busy || reading} onClick={() => zip.current?.click()}>
-          <Upload size={16} />{reading ? '正在解压…' : '全班 ZIP 导入'}
-        </Button>
         <Button variant={reviewPrimary ? 'secondary' : 'primary'} className={reviewPrimary ? 'desk-outline' : undefined}
-          aria-label="新建作业 / 阅卷" disabled={reading} onClick={onCreate}>
-          <Plus size={17} />新建作业 / 传卷直批
+          aria-label="新建作业 / 阅卷" disabled={busy || reading} onClick={onCreate}>
+          <Plus size={17} />{reading ? '正在解压…' : '新建作业 / 阅卷'}
         </Button>
       </div>
-      <div role="group" aria-label="教学任务" className="desk-direct">
+      <div hidden>
         <input ref={input} type="file" multiple hidden aria-label="选择整套试卷文件"
           accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
           onChange={(event) => {
@@ -146,12 +144,21 @@ export function TeacherTaskActionBar({ reviewPrimary, quickOpen, busy, onSingle,
             event.target.value = '';
             if (files.length) void openZip(files);
           }} />
-        <Button variant="ghost" disabled={reading} onClick={() => input.current?.click()}>
-          <FileText className="size-4" />批一份答卷
-        </Button>
-        <Button variant="ghost" disabled={reading} onClick={() => onClass([])}><Files className="size-4" />批全班答卷</Button>
-        <Button variant="ghost" disabled={reading} onClick={onAssignment}><BookOpen className="size-4" />布置作业</Button>
       </div>
+      {renderCreateDialog(
+        <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-default)] pb-2">
+          <div role="group" aria-label="教学任务" className="flex flex-wrap items-center gap-1">
+            <Button variant="ghost" disabled={reading} onClick={() => input.current?.click()}>
+              <FileText className="size-4" />批一份答卷
+            </Button>
+            <Button variant="ghost" disabled={reading} onClick={() => onClass([])}><Files className="size-4" />批全班答卷</Button>
+            <Button variant="ghost" disabled={reading} onClick={onAssignment}><BookOpen className="size-4" />布置作业</Button>
+          </div>
+          <Button variant="ghost" disabled={reading} onClick={() => zip.current?.click()}>
+            <Upload size={16} />{reading ? '正在解压…' : '全班 ZIP 导入'}
+          </Button>
+        </div>
+      )}
       <ModalDialog open={pending.length > 0} onOpenChange={(open) => { if (!open) setPending([]); }}
         title="这是同一位学生的多页答卷，还是全班多位同学的答卷？"
         description={`已选 ${pending.length} 个文件，确认后可切换批改方式。`} widthClass="max-w-lg">

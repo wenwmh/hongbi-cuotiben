@@ -1,0 +1,7 @@
+.paper-editor {
+  --text-xs: var(--type-meta-size);
+}
+
+.paper-editor :is([class*="text-[10"], [class*="text-[11"]) {
+  font-size: var(--type-meta-size);
+}

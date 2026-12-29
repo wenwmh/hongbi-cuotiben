@@ -46,14 +46,14 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
               className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-2.5 space-y-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
                   小问 {part.partNo} 分选项独立配图
                 </span>
                 {partHasAnyOptFig && (
                   <div
                     role="group"
                     aria-label={`小问 ${part.partNo} 图文选项排列方式`}
-                    className="inline-flex rounded-[4px] border border-[var(--border-default)] bg-white p-0.5 text-[10.5px]"
+                    className="inline-flex rounded-[4px] border border-[var(--border-default)] bg-white p-0.5 text-[12px]"
                   >
                     {(
                       [
@@ -127,7 +127,7 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
                         <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
                           {part.partNo} 选项 {row.key}
                         </p>
-                        <p className="truncate text-[10.5px] text-[var(--ink-muted)]">
+                        <p className="truncate text-[12px] text-[var(--ink-muted)]">
                           {rowImageUrl ? '独立原图' : rowHasSvg ? '矢量配图' : '未配图'}
                         </p>
                       </div>
@@ -145,7 +145,7 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
                               })
                             }
                             className={cn(
-                              'inline-flex sm:h-7 max-sm:min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-2.5 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
+                              'inline-flex sm:h-7 max-sm:min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-2.5 text-[12px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
                               SOLID_FOCUS_RING,
                             )}
                           >
@@ -166,7 +166,7 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
                               })
                             }
                             className={cn(
-                              'inline-flex sm:h-7 max-sm:min-h-[40px] shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-white px-2.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong-border)] hover:text-[var(--verdict-wrong)] cursor-pointer disabled:opacity-50',
+                              'inline-flex sm:h-7 max-sm:min-h-[40px] shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-white px-2.5 text-[12px] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong-border)] hover:text-[var(--verdict-wrong)] cursor-pointer disabled:opacity-50',
                               SOLID_FOCUS_RING,
                             )}
                           >

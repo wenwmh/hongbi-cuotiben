@@ -85,7 +85,7 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
       >
         <div className="space-y-3 text-xs">
           <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/70 p-3">
-            <div className="mb-1 text-[11px] font-medium text-[var(--ink-secondary)]">当前参考答案</div>
+            <div className="mb-1 text-[12px] font-medium text-[var(--ink-secondary)]">当前参考答案</div>
             <div className="text-[var(--ink-primary)] space-y-1.5">
               {answerLatex.trim() && <MathText text={answerLatex.trim()} />}
               {savedAnswers.map((part) => (
@@ -101,7 +101,7 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
           </div>
           {analysisLatex.trim() && (
             <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3">
-              <div className="mb-1 text-[11px] font-medium text-[var(--ink-secondary)]">当前解析</div>
+              <div className="mb-1 text-[12px] font-medium text-[var(--ink-secondary)]">当前解析</div>
               <div className="text-[var(--ink-primary)]">
                 <MathText text={analysisLatex.trim()} />
               </div>
@@ -184,11 +184,11 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
                   </div>
                   <div className="grid gap-1.5 sm:grid-cols-2">
                     <div className="rounded bg-[var(--bg-surface)] px-2 py-1">
-                      <div className="text-[10px] text-[var(--ink-muted)]">远端最新</div>
+                      <div className="text-[12px] text-[var(--ink-muted)]">远端最新</div>
                       <div className="break-words text-[var(--ink-primary)]">{diff.remoteSummary}</div>
                     </div>
                     <div className="rounded bg-[var(--brand-tint)]/60 px-2 py-1">
-                      <div className="text-[10px] text-[var(--brand-ink)]">本地草稿</div>
+                      <div className="text-[12px] text-[var(--brand-ink)]">本地草稿</div>
                       <div className="break-words text-[var(--ink-primary)]">{diff.localSummary}</div>
                     </div>
                   </div>

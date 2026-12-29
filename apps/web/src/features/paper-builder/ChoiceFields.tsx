@@ -21,11 +21,11 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
       {kind === 'choice' && (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-[var(--ink-secondary)]">选项呈现方式</span>
+            <span className="text-[12px] font-medium text-[var(--ink-secondary)]">选项呈现方式</span>
             <div
               role="group"
               aria-label="选择题选项模式"
-              className="inline-flex rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5 text-[11px]"
+              className="inline-flex rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5 text-[12px]"
             >
               <button
                 type="button"
@@ -66,11 +66,11 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
               data-slot="in-stem-figure-answer-picker"
               className="space-y-2 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-3 py-2.5 text-xs"
             >
-              <p className="text-[11px] leading-snug text-[var(--brand-ink)]">
+              <p className="text-[12px] leading-snug text-[var(--brand-ink)]">
                 图形选项已直接包含在配图中，右栏预览与导出不会在图下方重复显示空壳 A/B/C/D。
               </p>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium text-[var(--ink-secondary)]">快捷选定标准答案：</span>
+                <span className="text-[12px] font-medium text-[var(--ink-secondary)]">快捷选定标准答案：</span>
                 {(['A', 'B', 'C', 'D'] as const).map((key) => {
                   const active = answerLatex.trim().toUpperCase() === key;
                   return (
@@ -94,7 +94,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
               </div>
               {canCrop && (
                 <div className="border-t border-[var(--brand-border)]/70 pt-2 space-y-1.5">
-                  <p className="text-[11px] text-[var(--ink-secondary)]">
+                  <p className="text-[12px] text-[var(--ink-secondary)]">
                     若是四幅独立图标/图形选项，可直接逐项从原卷框选为独立选项图：
                   </p>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -105,7 +105,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                         disabled={optionFigureActionBusy || editor.sourceUnavailable}
                         onClick={() => setRecropOptionTarget({ optionKey: optKey })}
                         className={cn(
-                          'inline-flex sm:h-7 max-sm:min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-white px-2.5 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
+                          'inline-flex sm:h-7 max-sm:min-h-[40px] items-center gap-1 rounded-[4px] border border-[var(--brand-border)] bg-white px-2.5 text-[12px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
                           SOLID_FOCUS_RING,
                         )}
                       >
@@ -120,8 +120,8 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
           ) : (
             <div className="space-y-2.5">
               <div>
-                <label htmlFor={`q-${question.id}-options`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
-                  选项（每行一个，支持 LaTeX）
+                <label htmlFor={`q-${question.id}-options`} className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
+                  选项（每行一个，支持公式）
                 </label>
                 <Textarea
                   id={`q-${question.id}-options`}
@@ -141,7 +141,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                   {hasStemFigure && hasAnyEditableOptionFigure && (
                     <div
                       data-slot="stem-figure-cleanup-banner"
-                      className="flex flex-col gap-2 rounded-[5px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/55 px-2.5 py-2 text-[11px] text-[var(--ink-primary)]"
+                      className="flex flex-col gap-2 rounded-[5px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/55 px-2.5 py-2 text-[12px] text-[var(--ink-primary)]"
                     >
                       <span className="leading-relaxed">
                         题干仍挂有旧整图，若已拆分为独立选项图可移除避免双图重复展示：
@@ -153,7 +153,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                             disabled={optionFigureActionBusy || editor.sourceUnavailable}
                             onClick={() => setRecropOpen(true)}
                             className={cn(
-                              'inline-flex sm:h-7 max-sm:min-h-[40px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--brand-border)] bg-white px-2 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
+                              'inline-flex sm:h-7 max-sm:min-h-[40px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--brand-border)] bg-white px-2 text-[12px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
                               SOLID_FOCUS_RING,
                             )}
                           >
@@ -166,7 +166,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                           disabled={optionFigureActionBusy}
                           onClick={() => clearStemFigureMutation.mutate()}
                           className={cn(
-                            'inline-flex sm:h-7 max-sm:min-h-[40px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--verdict-wrong-border)] bg-white px-2 text-[11px] font-medium text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] cursor-pointer disabled:opacity-50',
+                            'inline-flex sm:h-7 max-sm:min-h-[40px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--verdict-wrong-border)] bg-white px-2 text-[12px] font-medium text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] cursor-pointer disabled:opacity-50',
                             SOLID_FOCUS_RING,
                           )}
                         >
@@ -178,14 +178,14 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                    <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
                       {vectorOnly ? '分选项矢量配图' : '分选项独立配图（A/B/C/D 各自框图）'}
                     </span>
                     {hasAnyEditableOptionFigure && (
                       <div
                         role="group"
                         aria-label="图文选项排列方式"
-                        className="inline-flex rounded-[4px] border border-[var(--border-default)] bg-white p-0.5 text-[10.5px]"
+                        className="inline-flex rounded-[4px] border border-[var(--border-default)] bg-white p-0.5 text-[12px]"
                       >
                         {(
                           [
@@ -236,7 +236,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                             <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
                               选项 {row.key}
                             </p>
-                            <p className="truncate text-[10.5px] text-[var(--ink-muted)]">
+                            <p className="truncate text-[12px] text-[var(--ink-muted)]">
                               {row.imageUrl ? '独立原图' : row.hasSvg ? '矢量配图' : '未配图'}
                             </p>
                           </div>
@@ -249,7 +249,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                                 aria-label={`${hasOptFig ? '重框' : '框选'}选项 ${row.key} 配图`}
                                 onClick={() => setRecropOptionTarget({ optionKey: row.key })}
                                 className={cn(
-                                  'inline-flex sm:h-7 max-sm:min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-2.5 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
+                                  'inline-flex sm:h-7 max-sm:min-h-[40px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-2.5 text-[12px] font-medium text-[var(--brand)] hover:bg-[var(--brand-tint)] cursor-pointer disabled:opacity-50',
                                   SOLID_FOCUS_RING,
                                 )}
                               >
@@ -266,7 +266,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                                   clearOptionFigureMutation.mutate({ optionKey: row.key })
                                 }
                                 className={cn(
-                                  'inline-flex sm:h-7 max-sm:min-h-[40px] shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-white px-2.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong-border)] hover:text-[var(--verdict-wrong)] cursor-pointer disabled:opacity-50',
+                                  'inline-flex sm:h-7 max-sm:min-h-[40px] shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-white px-2.5 text-[12px] text-[var(--ink-secondary)] hover:border-[var(--verdict-wrong-border)] hover:text-[var(--verdict-wrong)] cursor-pointer disabled:opacity-50',
                                   SOLID_FOCUS_RING,
                                 )}
                               >

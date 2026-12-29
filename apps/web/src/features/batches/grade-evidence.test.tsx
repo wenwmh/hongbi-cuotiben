@@ -49,6 +49,7 @@ beforeEach(() => {
 it('清晰错选只显示作答，按需加载切片并保留重框；涂改题直接展示疑点和原卷', async () => {
   const user = userEvent.setup();
   open([choice, { ...choice, id: 'r2', questionNo: '2', orderIndex: 1, status: 'needs_review', comment: 'B 处有涂改' }]);
+  await user.click(await screen.findByRole('button', { name: '整卷列表' }));
   const clear = within((await screen.findByText('第 1 题')).closest('article')!);
   const review = within(screen.getByText('第 2 题').closest('article')!);
   expect(clear.getByText('B')).toBeVisible();

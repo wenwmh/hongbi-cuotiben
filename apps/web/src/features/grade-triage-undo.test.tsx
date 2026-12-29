@@ -278,7 +278,8 @@ describe('PR-D：双栏批改台紧凑已核题模式与 Ctrl/⌘+Z 安全撤销
   it('开启「紧凑已核题」后自动折叠非选中已定分无异议题，保留选中/存疑/复核分歧展开，支持点击与 Alt+↓ 展开及关闭恢复', async () => {
     renderGradePage();
 
-    // 默认关闭紧凑模式，全部 5 题完整展开（初始选中第一道存疑题 r2）
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
+    // 整卷列表默认关闭紧凑模式，全部 5 题完整展开（初始选中第一道存疑题 r2）
     expect(await screen.findByText('第 1 题')).toBeInTheDocument();
     const toggleBtn = screen.getByRole('button', { name: '紧凑已核题' });
     expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
@@ -425,6 +426,7 @@ describe('PR-D：双栏批改台紧凑已核题模式与 Ctrl/⌘+Z 安全撤销
       return originalR1;
     });
 
+    fireEvent.click(screen.getByRole('button', { name: /切换到第 1 题/ }));
     const cardR1 = document.querySelector('[data-result-card="expanded"][data-result-id="r1"]') as HTMLElement;
     fireEvent.click(within(cardR1).getByRole('button', { name: '0分' }));
     await waitFor(() => {
@@ -594,6 +596,7 @@ describe('PR-D：双栏批改台紧凑已核题模式与 Ctrl/⌘+Z 安全撤销
     });
     mockApi.getLastUndoToken.mockReturnValueOnce('undo-tok-stale-s1');
 
+    fireEvent.click(screen.getByRole('button', { name: /切换到第 1 题/ }));
     const cardR1 = document.querySelector('[data-result-card="expanded"][data-result-id="r1"]') as HTMLElement;
     fireEvent.click(within(cardR1).getByRole('button', { name: '0分' }));
     await waitFor(() => {

@@ -380,3 +380,38 @@ test('depth-two checkout compares against the merge first parent after the base 
   write(page, 'x\n'.repeat(350));
   assert.match(size(1, '--base', 'HEAD^1'), /350 lines > 349/);
 });
+
+const teacher = 'apps/web/src/features/batches/BatchesPage.tsx';
+
+// @regression HB-REG-REAL-E2E-20261229
+test('teacher source terms only apply to displayed JSX values', () => {
+  const source = [
+    'type Rubric = { stemLatex: string; figureSvg: string }; // LaTeX',
+    'const field = "Rubric";',
+    '<input name="rubric" data-type="LaTeX" value={item.stemLatex}',
+    '  title={field === "Rubric" ? "细则" : item["TikZ"]} onClick={() => send("SceneGraph")} />;',
+    '<p>{/* SVG 源码 */}{item.rubric}</p>',
+  ].join('\n');
+  assert.deepEqual(inspect(teacher, source), []);
+  assert.equal(inspect(teacher, '<Select options={[{value:"rubric", label:"Rubric"}]} />').length, 1);
+  for (const path of ['batches/BatchesPage', 'batches/SubmissionGradePage', 'batches/desk/Row',
+    'batches/grader/Tools', 'papers/PaperEditorPage', 'papers/editor/Panel', 'paper-builder/QuestionToolbar']) {
+    const file = 'apps/web/src/features/' + path + '.tsx';
+    assert.match(inspect(file, '<>\n  LaTeX 源码</>')[0], /:2: .*LaTeX/);
+    for (const attr of ['label', 'title', 'aria-label', 'description', 'placeholder', 'helperText']) {
+      assert.equal(inspect(file, '<Field ' + attr + '="Rubric" />').length, 1);
+    }
+    assert.equal(inspect(file, '<p title={ok ? "TikZ" : "SceneGraph"}>{ok && `SVG 源码 ${id}`}</p>').length, 3);
+  }
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+test('advanced disclosure is subtree-local and still enforces design tokens', () => {
+  const source = '<details data-arch-scope="advanced-drawer"><p title="Rubric">LaTeX</p></details>';
+  assert.deepEqual(inspect(teacher, source), []);
+  assert.equal(inspect(teacher, '<>' + source + '<b>LaTeX</b></>').length, 1);
+  assert.equal(inspect(teacher, source.replace('<p ', '<p className="bg-orange-50" ')).length, 1);
+  for (const path of ['papers/editor/advanced/Source', 'admin/Panel', 'settings/Engine']) {
+    assert.deepEqual(inspect('apps/web/src/features/' + path + '.tsx', '<p>LaTeX</p>'), []);
+  }
+});

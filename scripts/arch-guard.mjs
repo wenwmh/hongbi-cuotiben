@@ -13,6 +13,13 @@ const fontSize = /\btext-\[(\d*\.?\d+)px\]|(?<![\w-])font-size\s*:\s*(\d*\.?\d+)
 const ledger = '.arch-guard-ratchet.json';
 const sealFiles = new Set(['apps/web/src/components/BrandLockup.tsx', 'apps/web/src/features/admin/AdminShell.tsx']);
 const jargon = /独立题池|已入池|未入池|Prompt\s*模板|Token\s*(?:账单|用量|消耗)|模型\s*ID\b|像素分辨率/gi;
+const teacherScreens = /\/features\/(?:batches\/(?:(?:BatchesPage|SubmissionGradePage|TeacherTaskActionBar|TeacherAttentionSummary)\.tsx$|(?:desk|grader)\/)|papers\/(?:PaperEditorPage\.tsx$|editor\/)|paper-builder\/)/;
+const sourceTerms = /\b(?:LaTeX|Rubric|TikZ|SceneGraph)\b|\bSVG\s*(?:矢量)?源码/gi;
+const displayProps = new Set([
+  'label', 'title', 'placeholder', 'aria-label', 'aria-description', 'alt', 'description',
+  'helperText', 'children', 'text', 'tooltip', 'hint', 'message', 'emptyStemFallback',
+  'subtitle', 'backLabel', 'cancelLabel', 'confirmLabel', 'options',
+]);
 const technicalPages = /\/(?:features\/admin\/|Admin[A-Z]|EngineFormModal\.)/;
 const mathFiles = /\/(?:math|latex|katex)\/|\/(?:MathText|MathFormula|KaTeX)\.tsx?$/i;
 const mathContent = /^(?:stem|stemLatex|latex|formula|math|questionText|answerLatex|solutionLatex)$/i;
@@ -89,6 +96,41 @@ function rendersMark(child) {
     ts.isIdentifier(value.expression) && value.expression.text === 'brand';
 }
 
+// Follow only values that reach the rendered text, never conditions, property keys or callbacks.
+function renderedStrings(value, check) {
+  if (!value) return;
+  if (ts.isStringLiteralLike(value) || ts.isJsxText(value)) {
+    check(value);
+  } else if (ts.isJsxExpression(value) || ts.isParenthesizedExpression(value) || ts.isAsExpression(value)) {
+    renderedStrings(value.expression, check);
+  } else if (ts.isArrayLiteralExpression(value)) {
+    for (const option of value.elements) renderedStrings(option, check);
+  } else if (ts.isObjectLiteralExpression(value)) {
+    for (const prop of value.properties) {
+      if (ts.isPropertyAssignment(prop) && displayProps.has(prop.name.text)) {
+        renderedStrings(prop.initializer, check);
+      }
+    }
+  } else if (ts.isTemplateExpression(value)) {
+    check(value.head);
+    for (const span of value.templateSpans) {
+      renderedStrings(span.expression, check);
+      check(span.literal);
+    }
+  } else if (ts.isConditionalExpression(value)) {
+    renderedStrings(value.whenTrue, check);
+    renderedStrings(value.whenFalse, check);
+  } else if (ts.isBinaryExpression(value)) {
+    const op = value.operatorToken.kind;
+    if ([ts.SyntaxKind.PlusToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(op)) {
+      renderedStrings(value.left, check);
+      renderedStrings(value.right, check);
+    } else if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      renderedStrings(value.right, check);
+    }
+  }
+}
+
 function scan(path, source, limit) {
   const errors = [];
   const smallText = [];
@@ -158,10 +200,26 @@ function scan(path, source, limit) {
   // Inspect JSX and literals, never comments, identifiers or regular expressions.
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
   let foundSeal = false;
-  function visit(node, background = false, skipCopy = false, formula = false) {
+  const guardTeacher = teacherScreens.test(path) && !technicalPages.test(path) && !path.includes('/advanced/');
+  function checkTeacherText(node) {
+    const offset = ts.isJsxText(node) ? node.pos : node.getStart(file) + 1;
+    for (const match of node.text.matchAll(sourceTerms)) {
+      report(offset + match.index, '教师界面请使用教学用语，将「' + match[0] + '」移入高级抽屉');
+    }
+  }
+  function visit(node, background = false, skipCopy = false, formula = false, advanced = false) {
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
       const element = ts.isJsxElement(node) ? node.openingElement : node;
       const tag = element.tagName.getText(file);
+      const scope = attribute(element, 'data-arch-scope');
+      advanced ||= scope?.text === 'advanced-drawer' && ts.isStringLiteralLike(scope);
+      if (guardTeacher && !advanced) {
+        for (const prop of element.attributes.properties) {
+          if (ts.isJsxAttribute(prop) && displayProps.has(prop.name.text)) {
+            renderedStrings(prop.initializer, checkTeacherText);
+          }
+        }
+      }
       formula = /^(?:MathText|KaTeX|Formula|MathJax)$/.test(tag);
       skipCopy ||= formula;
       if ((tag === 'input' || tag === 'Input') && exposedFileInput(element)) {
@@ -194,7 +252,10 @@ function scan(path, source, limit) {
         }
       }
     }
-    ts.forEachChild(node, child => visit(child, background, skipCopy, formula));
+    if (guardTeacher && !advanced && (ts.isJsxElement(node) || ts.isJsxFragment(node))) {
+      for (const child of node.children) renderedStrings(child, checkTeacherText);
+    }
+    ts.forEachChild(node, child => visit(child, background, skipCopy, formula, advanced));
   }
   visit(file);
   if (sealFiles.has(path) && !foundSeal) report(0, '缺少使用 var(--brand-seal) 的品牌方章 brand.mark');

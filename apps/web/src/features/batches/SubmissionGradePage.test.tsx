@@ -84,6 +84,31 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     api.undoResult.mockImplementation(async (id: string) => makeSubmission('a', 2).results[Number(id.slice(1))]);
   });
 
+  // @regression HB-REG-REAL-E2E-20261229
+  it('默认只展开一道题，切题保护草稿，区域工具与整卷列表按需展开', async () => {
+    open([makeSubmission('a', 2, 16)], '');
+    const score = await screen.findByLabelText('第 1 题得分');
+    expect(document.querySelectorAll('[data-score-input]')).toHaveLength(1);
+    const tools = screen.getByText('区域与重批');
+    expect(tools.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(tools);
+    expect(tools.closest('details')).toHaveAttribute('open');
+    fireEvent.change(score, { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: '下一题' }));
+    fireEvent.click(await screen.findByRole('button', { name: '留在本题' }));
+    expectTarget('a0', 2);
+    fireEvent.click(screen.getByRole('button', { name: '下一题' }));
+    fireEvent.click(await screen.findByRole('button', { name: '放弃改动并切换' }));
+    await waitFor(() => expectTarget('a1', 3));
+    expect(document.querySelectorAll('[data-score-input]')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '上一题' }));
+    expectTarget('a0', 2);
+    fireEvent.click(screen.getByRole('button', { name: '整卷列表' }));
+    expect(document.querySelectorAll('[data-score-input]')).toHaveLength(16);
+    fireEvent.click(screen.getByRole('button', { name: '逐题核分' }));
+    expect(document.querySelectorAll('[data-score-input]')).toHaveLength(1);
+  });
+
   it.each([
     ['class-1', 'student-1'], ['class-1', undefined], [undefined, undefined],
   ])('选中题卡四页讲评按班级 %s 和学生 %s 读取迁移题，未绑定时跳过全库请求', async (classId, studentId) => {
@@ -230,7 +255,8 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     observer.observe(document.body, { childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['src'], subtree: true });
     try {
       open([makeSubmission('a', 2, 12), b, c], '?resultId=a1&page=1');
-      await screen.findByLabelText('第 1 题得分');
+      await screen.findByLabelText('第 2 题得分');
+      expect(screen.queryByLabelText('第 1 题得分')).toBeNull();
       await waitFor(() => expectTarget('a1', 3));
       // src 在挂载前写入，不仅检查最终 DOM；独立检查首次挂载及后续 src 的变更。
       expect(srcs[0]).toContain('/submissions/a/pages/3?');
@@ -436,6 +462,7 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     expect(screen.getByText('2 题待裁')).toBeInTheDocument();
     expectTarget('a1', 3);
     fireEvent.click(screen.getByText('全部（3）'));
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     fireEvent.click(await screen.findByRole('button', { name: /展开第 1 题.*4 \/ 5 分/ }));
     expect(await screen.findByLabelText('第 1 题得分')).toHaveValue('4');
   });

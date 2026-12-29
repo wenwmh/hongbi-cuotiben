@@ -505,7 +505,7 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
 
     // 3. 当前编辑题有未保存修改时点击「合题」，先自动保存当前题再打开弹窗，并支持方向键切换分值与 4.8 小数分提交
     fireEvent.click(within(group18El).getByRole('button', { name: /^\(1\)/ }));
-    const stemInput = screen.getByLabelText(/题干 LaTeX 源码/) as HTMLTextAreaElement;
+    const stemInput = screen.getByLabelText(/题干内容（支持公式）/) as HTMLTextAreaElement;
     fireEvent.change(stemInput, {
       target: { value: '解不等式组公共条件：已知关于 $x$ 的不等式组。\n（1）解不等式①（已修订）；' },
     });
@@ -603,7 +603,7 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
       </AppProviders>,
     );
 
-    const stemBox = (await screen.findByLabelText(/题干 LaTeX 源码/)) as HTMLTextAreaElement;
+    const stemBox = (await screen.findByLabelText(/题干内容（支持公式）/)) as HTMLTextAreaElement;
     expect(stemBox.value).toBe('并发前旧题干');
 
     // 1. Missing updatedAt: must NOT open confirm dialog, instead triggers refetch & toast
@@ -634,7 +634,7 @@ describe('大题-小题树状大纲、疑似重复赋分检测与多选去重智
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
     await waitFor(() => {
-      const rebuiltStemBox = screen.getByLabelText(/题干 LaTeX 源码/) as HTMLTextAreaElement;
+      const rebuiltStemBox = screen.getByLabelText(/题干内容（支持公式）/) as HTMLTextAreaElement;
       expect(rebuiltStemBox.value).toBe('并发修订后的最新题干');
     });
 
