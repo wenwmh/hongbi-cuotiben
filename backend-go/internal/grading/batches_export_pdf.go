@@ -31,15 +31,12 @@ func (s *Service) handleExportSubmissionPDF(w http.ResponseWriter, r *http.Reque
 	if mode == "" {
 		mode = "compact"
 	}
-	if mode != "compact" && mode != "detailed" && mode != "lesson" {
+	if mode != "compact" && mode != "detailed" {
 		return errBadRequest("数据校验失败")
 	}
 	sub, b, err := s.readSub(r.Context(), actor, sid)
 	if err != nil {
 		return err
-	}
-	if mode == "lesson" {
-		return s.handleLessonPDF(w, r, sub, b)
 	}
 	pdfBytes, err := s.exportSubmissionPDF(r.Context(), sub.ID, mode)
 	if err != nil {

@@ -225,7 +225,7 @@ def resolve_effective_requirements(
     expected_panels: list[str],
     receipt_data: dict[str, Any] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Single source of truth for effective Gate 1 requirements across render-code & pdf/render-svg."""
+    """Resolve Gate 1 requirements for a candidate using its audit history."""
     labels = list(expected_labels)
     panels = list(expected_panels)
     if receipt_data is not None:

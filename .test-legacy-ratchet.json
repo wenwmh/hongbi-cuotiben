@@ -186,7 +186,7 @@
     "unannotatedCount": 5
   },
   "apps/web/src/features/papers/docx-and-photo-capture.test.tsx": {
-    "unannotatedCount": 11
+    "unannotatedCount": 9
   },
   "apps/web/src/features/papers/option-figures-polish.test.tsx": {
     "unannotatedCount": 3
@@ -289,18 +289,6 @@
   },
   "apps/web/src/lib/shortcuts.test.ts": {
     "unannotatedCount": 3
-  },
-  "apps/web/src/vnext/api/client.test.ts": {
-    "unannotatedCount": 6
-  },
-  "apps/web/src/vnext/api/vnextContracts.test.ts": {
-    "unannotatedCount": 5
-  },
-  "apps/web/src/vnext/components/DecisionCardDeck.test.tsx": {
-    "unannotatedCount": 9
-  },
-  "apps/web/src/vnext/components/QuestionFigureRenderer.test.tsx": {
-    "unannotatedCount": 11
   },
   "backend-go/cmd/hongbi-core/main_test.go": {
     "unannotatedCount": 4
@@ -665,9 +653,6 @@
   "backend-go/internal/httpx/vector_policy_pg_test.go": {
     "unannotatedCount": 1
   },
-  "backend-go/internal/httpx/vnext_test.go": {
-    "unannotatedCount": 1
-  },
   "backend-go/internal/mistakes/index_pg_test.go": {
     "unannotatedCount": 1
   },
@@ -777,7 +762,7 @@
     "unannotatedCount": 4
   },
   "backend-go/internal/pytools/v2_diagram_test.go": {
-    "unannotatedCount": 2
+    "unannotatedCount": 1
   },
   "backend-go/internal/pytools/v2_test.go": {
     "unannotatedCount": 1
@@ -793,48 +778,6 @@
   },
   "backend-go/internal/storage/s3_test.go": {
     "unannotatedCount": 2
-  },
-  "backend-go/internal/vnext/aiengine/figure_test.go": {
-    "unannotatedCount": 8
-  },
-  "backend-go/internal/vnext/aiengine/fixture_test.go": {
-    "unannotatedCount": 0
-  },
-  "backend-go/internal/vnext/aiengine/gateway_test.go": {
-    "unannotatedCount": 6
-  },
-  "backend-go/internal/vnext/aiengine/grade_test.go": {
-    "unannotatedCount": 3
-  },
-  "backend-go/internal/vnext/aiengine/library_test.go": {
-    "unannotatedCount": 2
-  },
-  "backend-go/internal/vnext/assessment_test.go": {
-    "unannotatedCount": 7
-  },
-  "backend-go/internal/vnext/concurrency_test.go": {
-    "unannotatedCount": 4
-  },
-  "backend-go/internal/vnext/constraints_test.go": {
-    "unannotatedCount": 2
-  },
-  "backend-go/internal/vnext/content_test.go": {
-    "unannotatedCount": 4
-  },
-  "backend-go/internal/vnext/database_test.go": {
-    "unannotatedCount": 3
-  },
-  "backend-go/internal/vnext/domain_test.go": {
-    "unannotatedCount": 1
-  },
-  "backend-go/internal/vnext/httpapi/router_test.go": {
-    "unannotatedCount": 1
-  },
-  "backend-go/internal/vnext/returns_test.go": {
-    "unannotatedCount": 3
-  },
-  "backend-go/internal/vnext/wiring_test.go": {
-    "unannotatedCount": 4
   },
   "packages/schema/src/assignmentSnapshot.test.ts": {
     "unannotatedCount": 3
@@ -879,9 +822,9 @@
     "unannotatedCount": 15
   },
   "services/py-tools/tests/test_diagram_sandbox_gate1_and_render.py": {
-    "unannotatedCount": 14
+    "unannotatedCount": 10
   },
   "services/py-tools/tests/test_diagram_sandbox_security.py": {
-    "unannotatedCount": 11
+    "unannotatedCount": 10
   }
 }

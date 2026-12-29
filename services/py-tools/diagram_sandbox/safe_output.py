@@ -3,7 +3,7 @@
 Fixes P0-05:
 - Binds every output file to explicit `(tenant_id, job_id)` ownership prefix:
   `<work_root>/tenants/<tenant_id>/jobs/<job_id>/<output_rel_key>`.
-- Validates strict relative path & expected file extension (`.png` or `.pdf`).
+- Validates strict relative path & expected file extension.
 - Walks/creates directory components using `dir_fd` + `O_NOFOLLOW` to prevent
   TOCTOU symlink races.
 - Publishes atomically via temp file + `os.link(tmp, final, dir_fd)` (fails with

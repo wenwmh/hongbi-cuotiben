@@ -103,7 +103,6 @@ func (t *AuxUsageTracker) Snapshot() map[string]AiUsageTotals {
 
 // ServerDeps groups dependencies required to construct the HTTP Server.
 type ServerDeps struct {
-	VNext                  *VNext
 	Config                 *config.Config
 	Pool                   *pgxpool.Pool
 	Box                    *crypto.SecretBox
@@ -220,7 +219,7 @@ func NewServer(deps ServerDeps) (*Server, error) {
 		skipGlobalModules:      deps.SkipGlobalRouteModules,
 	}
 
-	s.router = s.buildRouter(deps.VNext)
+	s.router = s.buildRouter()
 	return s, nil
 }
 
@@ -241,7 +240,7 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
-func (s *Server) buildRouter(v *VNext) chi.Router {
+func (s *Server) buildRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Use(RecoveryMiddleware(s.logger))
 	r.Use(SecurityHeadersMiddleware)
@@ -256,9 +255,6 @@ func (s *Server) buildRouter(v *VNext) chi.Router {
 
 	r.Route(apiPrefix, func(api chi.Router) {
 		s.apiRouter = api
-		if v != nil {
-			api.Handle("/vnext/*", s.vnextHandler(v))
-		}
 
 		// 1. Liveness, Readiness & Brand
 		api.Get("/health", s.wrap(s.handleHealth))

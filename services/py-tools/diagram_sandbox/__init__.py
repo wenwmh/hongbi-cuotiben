@@ -1,4 +1,4 @@
-"""Trusted pure-Python geometry drawing sandbox for Hongbi vNext.
+"""Trusted pure-Python geometry drawing sandbox for Hongbi.
 
 Keep top-level imports stdlib-only so `python -I -S` child workers can import
 submodules cleanly without site-packages.

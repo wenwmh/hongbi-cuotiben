@@ -1,7 +1,7 @@
-"""Lock-free SVG -> PNG (resvg-py), SVG -> Vector PDF (Typst), and isolated Gate 1 pipeline.
+"""Lock-free SVG -> PNG (resvg-py) and isolated Gate 1 pipeline.
 
 - Enforces SVG pixel budget (`width * height * zoom^2 <= 16 MP`) before native render.
-- Executes Gate 1 verification and native resvg/Typst inside an isolated,
+- Executes Gate 1 verification and native resvg inside an isolated,
   wall-clock- and memory-bounded subprocess (`render_worker.py` via `proc_runner.py`).
 - Requires deterministic font bundle `manifest.json` and verifies SHA-256 + families.
 """
@@ -137,26 +137,6 @@ def rasterize_svg_resvg(
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     width, height = _png_dimensions(png_bytes)
     return png_bytes, width, height, elapsed_ms
-
-
-def compile_svg_to_vector_pdf_typst(
-    svg_str: str,
-    *,
-    title: str = "",
-    fonts_dir: str | None = None,
-    timeout: float = DEFAULT_RENDER_TIMEOUT_SEC,
-) -> tuple[bytes, float]:
-    """Compile a sanitized SVG into a single-page true-vector PDF via Typst worker."""
-    check_render_pixel_budget(svg_str, 1.0)
-    fdir = resolve_fonts_dir(fonts_dir)
-    t0 = time.perf_counter()
-    parsed = _invoke_worker_json(
-        {"op": "typst", "svg": svg_str, "title": title, "fonts_dir": fdir},
-        timeout=timeout,
-    )
-    pdf_bytes = base64.b64decode(parsed["data_b64"])
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    return pdf_bytes, elapsed_ms
 
 
 @lru_cache(maxsize=8)

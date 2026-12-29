@@ -22,12 +22,12 @@ api = app.openapi()
 schemas = api['components']['schemas']
 req_models = {'AnswerSliceRegion': 'AnswerSliceRegion'}
 resp_models = {}
-for path in ('/v2/image/crop-slice','/v2/pdf/info-file','/v2/pdf/render-to-dir','/v2/diagram/render-code','/v2/pdf/render-svg'):
+for path in ('/v2/image/crop-slice','/v2/pdf/info-file','/v2/pdf/render-to-dir','/v2/diagram/render-code'):
     body = api['paths'][path]['post']['requestBody']['content']['application/json']['schema']
     req_models[path] = body['$ref'].split('/')[-1]
-for path in ('/v2/diagram/render-code','/v2/pdf/render-svg'):
-    r200 = api['paths'][path]['post']['responses']['200']['content']['application/json']['schema']
-    resp_models[path + ':200'] = r200['$ref'].split('/')[-1]
+path = '/v2/diagram/render-code'
+r200 = api['paths'][path]['post']['responses']['200']['content']['application/json']['schema']
+resp_models[path + ':200'] = r200['$ref'].split('/')[-1]
 out = {}
 for path, name in {**req_models, **resp_models}.items():
     out[path] = {}
@@ -85,28 +85,11 @@ print(json.dumps(out))
 			"expected_panels":         fields{"maxItems": MaxDiagramPanels},
 			"timeout_sec":             fields{"minimum": MinDiagramTimeoutSec, "maximum": MaxDiagramTimeoutSec, "default": DefaultDiagramTimeout},
 		}},
-		{"/v2/pdf/render-svg", PDFRenderSVGRequest{}, fields{
-			"svg":                     fields{"minLength": 1, "maxLength": MaxDiagramSVGBytes},
-			"title":                   fields{"maxLength": MaxDiagramPDFTitleLen, "default": ""},
-			"tenant_id":               ownerKey,
-			"job_id":                  ownerKey,
-			"output_rel_key":          outRelKey,
-			"expected_sha256":         fields{"minLength": 64, "maxLength": 64},
-			"expected_labels":         fields{"maxItems": MaxDiagramLabels},
-			"expected_panels":         fields{"maxItems": MaxDiagramPanels},
-			"expected_policy_version": fields{"minLength": 1, "maxLength": MaxDiagramPolicyVersionLen},
-			"gate1_receipt":           fields{"minLength": MinDiagramGate1ReceiptLen, "maxLength": MaxDiagramGate1ReceiptLen},
-			"require_receipt":         fields{"default": false},
-		}},
 		{"/v2/diagram/render-code:200", DiagramRenderCodeResponse{}, fields{
 			"svg": fields{}, "sanitized_sha256": fields{}, "png_b64": fields{}, "output_rel_key": fields{},
 			"output_sha256": fields{}, "output_bytes": fields{"default": 0}, "width": fields{"default": 0},
 			"height": fields{"default": 0}, "glyph_coverage": fields{}, "gate1": fields{}, "gate1_receipt": fields{},
 			"warnings": fields{}, "landlock": fields{}, "elapsed_ms": fields{},
-		}},
-		{"/v2/pdf/render-svg:200", PDFRenderSVGResponse{}, fields{
-			"pdf_b64": fields{}, "output_rel_key": fields{}, "output_sha256": fields{},
-			"pdf_bytes": fields{}, "sanitized_sha256": fields{}, "glyph_coverage": fields{}, "elapsed_ms": fields{},
 		}},
 	}
 	for _, tc := range cases {

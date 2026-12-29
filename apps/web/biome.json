@@ -32,7 +32,6 @@
         "src/components/ui/select.tsx",
         "src/features/batches/batches-management.test.tsx",
         "src/features/papers/PapersPage.tsx",
-        "src/features/papers/QuestionPoolWorkbench.tsx",
         "src/lib/api.ts",
         "src/lib/lib.test.ts"
       ],

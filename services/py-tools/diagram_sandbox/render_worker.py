@@ -1,11 +1,10 @@
-"""Isolated, resource-bounded subprocess worker for Gate 1, resvg-py, and Typst.
+"""Isolated, resource-bounded subprocess worker for Gate 1 and resvg-py.
 
-Fixes R2-P0-01, P0-02, P0-03:
+Fixes R2-P0-01, P0-02:
 - Enforces strict CPU, FSIZE, and address-space (`RLIMIT_AS`) limits and fails closed
   if any required resource limit cannot be applied.
-- Runs SVG sanitization + Gate 1 + glyph check + Typst/resvg inside this isolated,
+- Runs SVG sanitization + Gate 1 + glyph check + resvg inside this isolated,
   wall-clock-bounded subprocess so heavy parsing/rendering stays out of FastAPI.
-- Uses a 100% static Typst template with `sys_inputs={"title": title}` and `root=str(wdir)`.
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ import json
 from pathlib import Path
 import resource
 import sys
-import tempfile
 from typing import Any
 
 MAX_WORKER_INPUT_BYTES = 200 * 1024
@@ -23,17 +21,6 @@ MAX_OUTPUT_ARTIFACT_BYTES = 4 * 1024 * 1024
 WORKER_RLIMIT_CPU = 6
 WORKER_RLIMIT_FSIZE = 16 * 1024 * 1024
 WORKER_RLIMIT_AS = 640 * 1024 * 1024
-
-_STATIC_TYPST_TEMPLATE = """\
-#set page(width: auto, height: auto, margin: 14pt, fill: white)
-#set text(font: ("Noto Sans CJK SC", "STIX Math", "DejaVu Sans"))
-#let title_text = sys.inputs.at("title", default: "")
-#if title_text != "" [
-  #text(font: ("Noto Sans CJK SC", "STIX Math", "DejaVu Sans"), size: 11pt, weight: "bold", title_text)
-  #v(6pt)
-]
-#image("diagram.svg")
-"""
 
 
 def _set_clamped_rlimit(res_const: int, limit: int) -> None:
@@ -56,28 +43,6 @@ def _render_resvg(svg_str: str, fonts_dir: str, zoom: float) -> bytes:
     if len(png_bytes) > MAX_OUTPUT_ARTIFACT_BYTES:
         raise ValueError(f"Rendered PNG exceeds {MAX_OUTPUT_ARTIFACT_BYTES} bytes")
     return bytes(png_bytes)
-
-
-def _render_typst(svg_str: str, title: str, fonts_dir: str) -> bytes:
-    import typst
-
-    clean_title = "".join(ch for ch in title if ch >= " " or ch == "\t").strip()
-    with tempfile.TemporaryDirectory(prefix="hb-typst-") as tmp:
-        wdir = Path(tmp)
-        (wdir / "diagram.svg").write_text(svg_str, encoding="utf-8")
-        typ_path = wdir / "page.typ"
-        typ_path.write_text(_STATIC_TYPST_TEMPLATE, encoding="utf-8")
-        pdf_bytes = typst.compile(
-            str(typ_path),
-            root=str(wdir),
-            font_paths=[fonts_dir],
-            ignore_system_fonts=True,
-            sys_inputs={"title": clean_title},
-        )
-    out = bytes(pdf_bytes)
-    if len(out) > MAX_OUTPUT_ARTIFACT_BYTES:
-        raise ValueError(f"Rendered PDF exceeds {MAX_OUTPUT_ARTIFACT_BYTES} bytes")
-    return out
 
 
 def _has_visible_ink_pixels(svg_str: str, fonts_dir: str) -> bool:
@@ -147,9 +112,6 @@ def _worker_main() -> None:
         op = req["op"]
         if op == "resvg":
             data = _render_resvg(req["svg"], req["fonts_dir"], float(req.get("zoom", 2.0)))
-            out = {"ok": True, "data_b64": base64.b64encode(data).decode("ascii")}
-        elif op == "typst":
-            data = _render_typst(req["svg"], str(req.get("title", "")), req["fonts_dir"])
             out = {"ok": True, "data_b64": base64.b64encode(data).decode("ascii")}
         elif op == "gate1":
             out = {"ok": True, **_run_gate1_in_worker(req)}

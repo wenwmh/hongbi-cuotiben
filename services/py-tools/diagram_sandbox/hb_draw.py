@@ -1,4 +1,4 @@
-"""Trusted pure-Python geometry drawing library (hb_draw) for Hongbi vNext.
+"""Trusted pure-Python geometry drawing library (hb_draw) for Hongbi.
 
 Zero matplotlib, zero numpy, pure Python stdlib `math` only.
 Emits passive, whitelist-compliant SVG (no <style>, no <use>, no xlink, no url(#...),

@@ -1,21 +1,24 @@
-"""Gate 1 checks, equal-aspect geometry, 5 real problems, PDF vector checks, and body budgets."""
+"""Gate 1 checks, equal-aspect geometry, and 5 real problems rendered to PNG."""
 
 from __future__ import annotations
 
 import base64
-from pathlib import Path
 
 from fastapi.testclient import TestClient
-import pymupdf as fitz
 import pytest
 
 from app import app
 from diagram_sandbox import hb_draw, render_pipeline, svg_sanitize
+from diagram_sandbox.gate1_receipt import (
+    Gate1ReceiptError,
+    lookup_failed_candidate,
+    record_failed_candidate,
+    verify_gate1_receipt,
+)
 
 FIVE_PROBLEMS: list[dict[str, object]] = [
     {
         "id": "p1_dynamic_angle_3panel",
-        "title": "动角 3 面板 + 备用图",
         "expected_labels": ["O", "A", "B", "C", "D", "M", "50°"],
         "expected_panels": ["图1", "图2", "备用图"],
         "code": """
@@ -53,7 +56,6 @@ diagram = mp
     },
     {
         "id": "p2_dual_parabola",
-        "title": "双抛物线图",
         "expected_labels": ["x", "y", "O", "A", "B", "P", "M", "N"],
         "expected_panels": ["图1", "图2"],
         "code": """
@@ -79,7 +81,6 @@ diagram = mp
     },
     {
         "id": "p3_rotation_3panel",
-        "title": "旋转手拉手 3 面板图",
         "expected_labels": ["A", "B", "C", "D", "E"],
         "expected_panels": ["图1", "图2", "图3"],
         "code": """
@@ -105,7 +106,6 @@ diagram = mp
     },
     {
         "id": "p4_3d_staircase_ant",
-        "title": "三级台阶 3D 蚂蚁爬行图",
         "expected_labels": ["A", "B", "宽 20 cm", "高 3 cm"],
         "expected_panels": ["三级台阶蚂蚁爬行示意图"],
         "code": """
@@ -128,7 +128,6 @@ diagram = c
     },
     {
         "id": "p5_chinese_compass_math",
-        "title": "中文方位词与数学符号标注图",
         "expected_labels": ["北", "南", "东", "西", "O", "A", "B", "30°", "60°"],
         "expected_panels": ["方位角与距离示意图"],
         "code": r"""
@@ -225,14 +224,9 @@ diagram = mp
     r_orig = client.post("/v2/diagram/render-code", json={"code": r1_orig_p2, "render_png": False})
     assert r_orig.status_code == 200 and r_orig.json()["gate1"]["passed"] is False
 
-    # 9. R2-P1-01 & R2-P1-04: PDF route enforces expected_labels/expected_sha256, non-numeric viewBox -> 422, missing code -> structured 422
-    svg_circle = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" stroke="#111827" fill="none"/></svg>'
-    r_pdf_lbl = client.post("/v2/pdf/render-svg", json={"svg": svg_circle, "expected_labels": ["A"]})
-    assert r_pdf_lbl.status_code == 422 and r_pdf_lbl.json()["error_code"] == "GATE1_FAILED"
-    r_pdf_sha = client.post("/v2/pdf/render-svg", json={"svg": svg_circle, "expected_sha256": "0" * 64})
-    assert r_pdf_sha.status_code == 422 and r_pdf_sha.json()["error_code"] == "SVG_DIGEST_MISMATCH"
-    r_bad_vb = client.post("/v2/pdf/render-svg", json={"svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="a b c d"><line x1="1" y1="1" x2="9" y2="9"/></svg>'})
-    assert r_bad_vb.status_code == 422 and r_bad_vb.json()["error_code"] == "SVG_SANITIZE_ERROR"
+    # 9. Invalid viewBox is rejected, missing code returns a structured error.
+    with pytest.raises(svg_sanitize.SVGSanitizeError):
+        svg_sanitize.sanitize_svg('<svg viewBox="a b c d"><line x1="1" y1="1" x2="9" y2="9"/></svg>')
     r_val = client.post("/v2/diagram/render-code", json={})
     assert r_val.status_code == 422 and r_val.json()["error_code"] == "VALIDATION_ERROR" and isinstance(r_val.json()["detail"], str)
     r_idx = client.post("/v2/diagram/render-code", json={"code": "a = [1]\nx = a[5]\nc = Canvas()"})
@@ -244,53 +238,19 @@ diagram = mp
         c.math_text(0, 0, r"\frac{1}{\sqrt{2}}")
 
 
-def test_r3_p1_01_failed_candidate_cannot_enter_pdf_when_labels_omitted() -> None:
-    """R3-P1-01: Failed Gate 1 candidate is blocked on /v2/pdf/render-svg even if labels/panels are omitted."""
+# @invariant HB-INV-DIAGRAM-GATE1
+def test_r3_p1_01_failed_candidate_stays_blocked_when_requirements_omitted() -> None:
     client = TestClient(app)
-    r = client.post(
-        "/v2/diagram/render-code",
-        json={"code": "c = Canvas()\nc.circle((0, 0), 1.5)", "render_png": False, "expected_labels": ["A"]},
-    )
-    assert r.status_code == 200
-    d = r.json()
-    assert d["gate1"]["passed"] is False and d["gate1_receipt"] is None
-
-    # 1. Omitting expected_labels -> STILL blocked (422 GATE1_FAILED)!
-    r_omit = client.post("/v2/pdf/render-svg", json={"svg": d["svg"]})
-    assert r_omit.status_code == 422 and r_omit.json()["error_code"] == "GATE1_FAILED"
-
-    # 2. Providing sha256 + policy_version while omitting expected_labels -> STILL blocked!
-    r_sha = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": d["svg"], "expected_sha256": d["sanitized_sha256"], "expected_policy_version": d["gate1"]["policy_version"]},
-    )
-    assert r_sha.status_code == 422 and r_sha.json()["error_code"] == "GATE1_FAILED"
-
-    # 3. Missing panel failure -> omitting expected_panels STILL blocked!
-    rp = client.post(
-        "/v2/diagram/render-code",
-        json={"code": "c = Canvas(title='图1')\nc.segment((-2, 0), (2, 0))", "render_png": False, "expected_panels": ["图1", "图2"]},
-    )
-    assert rp.status_code == 200 and rp.json()["gate1"]["passed"] is False
-    rp_pdf = client.post("/v2/pdf/render-svg", json={"svg": rp.json()["svg"], "expected_panels": []})
-    assert rp_pdf.status_code == 422 and rp_pdf.json()["error_code"] == "GATE1_FAILED"
-
-    # 4. Passing candidate receives signed gate1_receipt; tampered receipt rejected; valid receipt succeeds
-    ok = client.post(
-        "/v2/diagram/render-code",
-        json={"code": "c = Canvas()\nc.circle((0, 0), 1.5)\nc.point(0, 0, 'O', pos='S')", "render_png": False, "expected_labels": ["O"]},
-    )
-    assert ok.status_code == 200 and ok.json()["gate1_receipt"]
-    bad_rcpt = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": ok.json()["svg"], "gate1_receipt": ok.json()["gate1_receipt"][:-4] + "0000", "require_receipt": True},
-    )
-    assert bad_rcpt.status_code == 422 and bad_rcpt.json()["error_code"] == "INVALID_GATE1_RECEIPT"
-    good_pdf = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": ok.json()["svg"], "gate1_receipt": ok.json()["gate1_receipt"], "require_receipt": True},
-    )
-    assert good_pdf.status_code == 200
+    for code, requirements in [
+        ("c = Canvas()\nc.circle((0, 0), 1.5)", {"expected_labels": ["A"]}),
+        ("c = Canvas(title='图1')\nc.segment((-2, 0), (2, 0))", {"expected_panels": ["图1", "图2"]}),
+    ]:
+        body = {"code": code, "render_png": False}
+        for request in (body | requirements, body):
+            response = client.post("/v2/diagram/render-code", json=request)
+            assert response.status_code == 200
+            assert response.json()["gate1"]["passed"] is False
+            assert response.json()["gate1_receipt"] is None
 
 
 def test_r3_p1_02_inherited_paint_zero_path_invisible_label_and_bezier_oob() -> None:
@@ -347,105 +307,85 @@ def test_r4_p1_01_receipt_ownership_and_cross_tenant_failure_isolation() -> None
     )
     assert r_b.status_code == 200 and r_b.json()["gate1"]["passed"] is False and r_b.json()["gate1_receipt"] is None
 
-    # Tenant A's receipt MUST be rejected under Tenant B (ownership mismatch)
-    r_cross = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": svg, "tenant_id": "tenant_b", "job_id": "job_b", "gate1_receipt": rcpt_a, "require_receipt": True},
-    )
-    assert r_cross.status_code == 422 and r_cross.json()["error_code"] == "INVALID_GATE1_RECEIPT"
+    assert svg == r_b.json()["svg"]
+    with pytest.raises(Gate1ReceiptError, match="ownership mismatch"):
+        verify_gate1_receipt(rcpt_a, tenant_id="tenant_b", job_id="job_b")
+    with pytest.raises(Gate1ReceiptError, match="signature"):
+        verify_gate1_receipt(rcpt_a + "0", tenant_id="tenant_a", job_id="job_a")
+    receipt = verify_gate1_receipt(rcpt_a, tenant_id="tenant_a", job_id="job_a")
+    assert receipt["sha256"] == r_a.json()["sanitized_sha256"]
 
-    # Tenant B omitting expected_labels is STILL blocked for tenant_b
-    r_b_omit = client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "tenant_b", "job_id": "job_b"})
-    assert r_b_omit.status_code == 422 and r_b_omit.json()["error_code"] == "GATE1_FAILED"
-
-    # Tenant A's valid candidate is NOT polluted by Tenant B's failure -> formal PDF succeeds!
-    r_a_pdf = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": svg, "tenant_id": "tenant_a", "job_id": "job_a", "gate1_receipt": rcpt_a, "require_receipt": True},
-    )
-    assert r_a_pdf.status_code == 200
+    for tenant, job, passed in [("tenant_b", "job_b", False), ("tenant_a", "job_a", True)]:
+        retry = client.post("/v2/diagram/render-code", json={
+            "code": code, "render_png": False, "tenant_id": tenant, "job_id": job,
+        })
+        assert retry.status_code == 200 and retry.json()["gate1"]["passed"] is passed
 
 
 def test_r4_p1_02_collinear_path_invisible_tspan_and_alpha_zero_hex() -> None:
-    """R4-P1-02: All 3 Astra resvg pixel-diff counterexamples MUST fail Gate 1 and /v2/pdf/render-svg."""
-    client = TestClient(app)
+    """R4-P1-02: All 3 Astra resvg pixel-diff counterexamples MUST fail Gate 1."""
 
     # A. Zero-area single line path with no stroke
     svg_a = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10"/></svg>'
     g_a = svg_sanitize.run_gate1_checks(svg_a)
     assert g_a["passed"] is False and "empty_geometry" in g_a["blocking_errors"]
-    assert client.post("/v2/pdf/render-svg", json={"svg": svg_a}).status_code == 422
 
     # B. Invisible <tspan fill="none">A</tspan> cannot satisfy expected_labels=["A"]
     svg_b = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="20" cy="20" r="10"/><text x="50" y="60"><tspan fill="none">A</tspan></text></svg>'
     g_b = svg_sanitize.run_gate1_checks(svg_b, expected_labels=["A"])
     assert g_b["passed"] is False and "missing_label:A" in g_b["blocking_errors"]
-    assert client.post("/v2/pdf/render-svg", json={"svg": svg_b, "expected_labels": ["A"]}).status_code == 422
 
     # C. Embedded alpha-zero hex color #00000000
     svg_c = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="20" cy="20" r="10" fill="#00000000"/></svg>'
     g_c = svg_sanitize.run_gate1_checks(svg_c)
     assert g_c["passed"] is False and "empty_geometry" in g_c["blocking_errors"]
-    assert client.post("/v2/pdf/render-svg", json={"svg": svg_c}).status_code == 422
 
 
 def test_r5_p1_01_same_job_audit_state_never_contradicts_issued_receipt() -> None:
-    """R5-P1-01: Same (tenant, job, svg) uses unified effective requirements on both render-code and pdf/render-svg."""
+    """R5-P1-01: Same (tenant, job, svg) uses the accumulated requirements on every render."""
     client = TestClient(app)
     code = "c = Canvas()\nc.circle((0, 0), 1.2)"
 
-    # 1-2. Initial pass without label requirement -> receipt exports 200
+    # Initial pass without label requirements issues a receipt.
     r1 = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r5", "job_id": "j_r5"})
     assert r1.status_code == 200 and r1.json()["gate1"]["passed"] is True and r1.json()["gate1_receipt"]
-    svg = r1.json()["svg"]
-    rcpt1 = r1.json()["gate1_receipt"]
-    assert client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "t_r5", "job_id": "j_r5", "gate1_receipt": rcpt1, "require_receipt": True}).status_code == 200
 
-    # 3. Same (tenant, job) adds requirement expected_labels=["A"] -> fails
+    # Adding a label requirement in the same job fails.
     r3 = client.post(
         "/v2/diagram/render-code",
         json={"code": code, "render_png": False, "tenant_id": "t_r5", "job_id": "j_r5", "expected_labels": ["A"]},
     )
     assert r3.status_code == 200 and r3.json()["gate1"]["passed"] is False and r3.json()["gate1_receipt"] is None
 
-    # 4-5. Re-running render-code on SAME (tenant, job) without expected_labels MUST NOT issue a contradictory passing receipt!
+    # Omitting the label on retry must not produce a contradictory receipt.
     r5 = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r5", "job_id": "j_r5"})
     assert r5.status_code == 200 and r5.json()["gate1"]["passed"] is False and r5.json()["gate1_receipt"] is None
     assert "missing_label:A" in r5.json()["gate1"]["blocking_errors"]
 
-    # 6. A fresh job_id under the same tenant is an independent audit scope -> passes & exports cleanly
+    # A fresh job under the same tenant has independent requirements.
     r6 = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r5", "job_id": "j_r5_new"})
     assert r6.status_code == 200 and r6.json()["gate1"]["passed"] is True and r6.json()["gate1_receipt"]
-    assert client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": r6.json()["svg"], "tenant_id": "t_r5", "job_id": "j_r5_new", "gate1_receipt": r6.json()["gate1_receipt"], "require_receipt": True},
-    ).status_code == 200
 
 
 def test_r5_p1_02_per_subpath_fill_area_and_resvg_ink_pixel_guard() -> None:
     """R5-P1-02: Multi-subpath zero-area unstroked paths & all-white renders are rejected by Gate 1 + resvg ink check."""
-    client = TestClient(app)
 
     # 1. Two independent unstroked line subpaths -> REJECTED (no cross-subpath fake area!)
     svg_two_lines = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 M 10 30 L 90 30"/></svg>'
     g1 = svg_sanitize.run_gate1_checks(svg_two_lines)
     assert g1["passed"] is False and "empty_geometry" in g1["blocking_errors"]
-    assert client.post("/v2/pdf/render-svg", json={"svg": svg_two_lines}).status_code == 422
 
     # 2. Three independent unstroked line subpaths -> REJECTED
     svg_three_lines = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 M 10 30 L 90 30 M 10 50 L 90 50"/></svg>'
     assert svg_sanitize.run_gate1_checks(svg_three_lines)["passed"] is False
-    assert client.post("/v2/pdf/render-svg", json={"svg": svg_three_lines}).status_code == 422
 
     # 3. Two independent STROKED line subpaths -> PASSED
     svg_stroked = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 M 10 30 L 90 30" stroke="#111827" fill="none"/></svg>'
     assert svg_sanitize.run_gate1_checks(svg_stroked)["passed"] is True
-    assert client.post("/v2/pdf/render-svg", json={"svg": svg_stroked}).status_code == 200
 
     # 4. Single triangle subpath with fill area -> PASSED
     svg_tri = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 L 50 80 Z" fill="#111827"/></svg>'
     assert svg_sanitize.run_gate1_checks(svg_tri)["passed"] is True
-    assert client.post("/v2/pdf/render-svg", json={"svg": svg_tri}).status_code == 200
 
     # 5. Mixed valid filled triangle + degenerate line subpath -> PASSED
     svg_mixed = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M 10 10 L 90 10 M 10 20 L 90 20 L 50 80 Z" fill="#111827"/></svg>'
@@ -453,45 +393,21 @@ def test_r5_p1_02_per_subpath_fill_area_and_resvg_ink_pixel_guard() -> None:
 
     # 6. Pure-white circle on white background (empirically 0 non-white ink pixels in resvg) -> REJECTED (blank_render)!
     svg_white_on_white = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20" fill="#ffffff"/></svg>'
-    r_blank = client.post("/v2/pdf/render-svg", json={"svg": svg_white_on_white})
-    assert r_blank.status_code == 422 and "blank_render" in r_blank.json()["detail"]
+    gate = render_pipeline.verify_svg_and_gate1_isolated(svg_white_on_white)["gate1"]
+    assert not gate["passed"] and "blank_render" in gate["blocking_errors"]
 
 
 def test_r6_p1_01_requirements_overflow_never_silently_drops_panels() -> None:
-    """R6-P1-01: Merging >12 panels (pushing Chinese '图1' past cap) MUST return 422 GATE1_REQUIREMENTS_OVERFLOW."""
-    from diagram_sandbox.gate1_receipt import record_failed_candidate
-
-    client = TestClient(app)
-    code = "c = Canvas()\nc.circle((0, 0), 1.2)"
-
-    # 1. Fail candidate on required Chinese panel '图1'
-    r_fail = client.post(
-        "/v2/diagram/render-code",
-        json={"code": code, "render_png": False, "tenant_id": "t_r6", "job_id": "j_r6", "expected_panels": ["图1"]},
-    )
-    assert r_fail.status_code == 200 and r_fail.json()["gate1"]["passed"] is False and r_fail.json()["gate1_receipt"] is None
-    svg = r_fail.json()["svg"]
-    sha = r_fail.json()["sanitized_sha256"]
-
-    # 2. Try to stuff 12 ASCII panels ('a01'..'a12', which sort BEFORE '图1') on /v2/pdf/render-svg -> MUST reject 422!
-    ascii_12 = [f"a{i:02d}" for i in range(1, 13)]
-    r_pdf_stuff = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": svg, "tenant_id": "t_r6", "job_id": "j_r6", "expected_panels": ascii_12},
-    )
-    assert r_pdf_stuff.status_code == 422 and r_pdf_stuff.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
-
-    # 3. Same stuffing on /v2/diagram/render-code -> MUST reject 422 (no receipt issued)!
-    r_code_stuff = client.post(
-        "/v2/diagram/render-code",
-        json={"code": code, "render_png": False, "tenant_id": "t_r6", "job_id": "j_r6", "expected_panels": ascii_12},
-    )
-    assert r_code_stuff.status_code == 422 and r_code_stuff.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
-
-    # 4. Latching overflow in record_failed_candidate permanently blocks even empty-panel PDF export
-    record_failed_candidate(sha, expected_labels=[], expected_panels=ascii_12, tenant_id="t_r6", job_id="j_r6")
-    r_after = client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "t_r6", "job_id": "j_r6"})
-    assert r_after.status_code == 422 and r_after.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
+    """Merging >12 panels preserves prior requirements and latches overflow."""
+    owner = {"tenant_id": "t_r6", "job_id": "j_r6"}
+    sha = "a" * 64
+    record_failed_candidate(sha, expected_labels=[], expected_panels=["图1"], **owner)
+    # The ASCII panels sort before 图1 and must not displace it.
+    panels = [f"a{i:02d}" for i in range(1, 13)]
+    record_failed_candidate(sha, expected_labels=[], expected_panels=panels, **owner)
+    assert lookup_failed_candidate(sha, **owner) == {
+        "expected_labels": [], "expected_panels": ["图1"], "overflowed": True,
+    }
 
 
 def test_r7_p1_01_route_overflow_latches_and_blocks_subsequent_empty_calls() -> None:
@@ -505,27 +421,20 @@ def test_r7_p1_01_route_overflow_latches_and_blocks_subsequent_empty_calls() -> 
         json={"code": code, "render_png": False, "tenant_id": "t_r7", "job_id": "j_r7", "expected_panels": ["图1"]},
     )
     assert r1.status_code == 200 and r1.json()["gate1"]["passed"] is False
-    svg = r1.json()["svg"]
-
-    # 2. Trigger merged overflow (>12 panels) via real /v2/pdf/render-svg route -> 422 & latches overflowed=True
-    ascii_12 = [f"p{i:02d}" for i in range(1, 13)]
-    r_ovf = client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "t_r7", "job_id": "j_r7", "expected_panels": ascii_12})
+    # The request exceeds the panel limit only when combined with the first one.
+    r_ovf = client.post("/v2/diagram/render-code", json={
+        "code": code, "render_png": False, "tenant_id": "t_r7", "job_id": "j_r7",
+        "expected_panels": [f"p{i:02d}" for i in range(1, 13)],
+    })
     assert r_ovf.status_code == 422 and r_ovf.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
 
-    # 3. Subsequent empty-panel calls to BOTH /v2/diagram/render-code AND /v2/pdf/render-svg MUST stay 422!
+    # Omitting panels after overflow must still fail.
     r_code_after = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r7", "job_id": "j_r7"})
     assert r_code_after.status_code == 422 and r_code_after.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
-    r_pdf_after = client.post("/v2/pdf/render-svg", json={"svg": svg, "tenant_id": "t_r7", "job_id": "j_r7"})
-    assert r_pdf_after.status_code == 422 and r_pdf_after.json()["error_code"] == "GATE1_REQUIREMENTS_OVERFLOW"
 
-    # 4. Fresh job_id under same tenant is unaffected -> passes & exports PDF
+    # A fresh job under the same tenant is unaffected.
     r_new = client.post("/v2/diagram/render-code", json={"code": code, "render_png": False, "tenant_id": "t_r7", "job_id": "j_r7_fresh"})
     assert r_new.status_code == 200 and r_new.json()["gate1"]["passed"] is True and r_new.json()["gate1_receipt"]
-    r_new_pdf = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": r_new.json()["svg"], "tenant_id": "t_r7", "job_id": "j_r7_fresh", "gate1_receipt": r_new.json()["gate1_receipt"], "require_receipt": True},
-    )
-    assert r_new_pdf.status_code == 200
 
 
 def test_p1_08_canvas_equal_aspect_invariants() -> None:
@@ -538,7 +447,7 @@ def test_p1_08_canvas_equal_aspect_invariants() -> None:
 
 
 def test_p1_06_bundled_fonts_cover_math_glyphs_and_block_missing() -> None:
-    """P1-06: Dual font bundle covers ∼, ², ³, ₁, ₂; missing glyph rejected by /v2/pdf/render-svg."""
+    """P1-06: Dual font bundle covers ∼, ², ³, ₁, ₂; missing glyphs fail Gate 1."""
     svg_math = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
         '<line x1="10" y1="20" x2="180" y2="20" stroke="#111827"/>'
@@ -550,41 +459,21 @@ def test_p1_06_bundled_fonts_cover_math_glyphs_and_block_missing() -> None:
     assert "NotoSansCJKSC-Subset.otf" in cov["loaded_fonts"]
     assert "STIXTwoMath-Regular.otf" in cov["loaded_fonts"]
 
-    # Unbundled rare Unicode glyph MUST be rejected on formal PDF endpoint
-    client = TestClient(app)
     svg_missing = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">'
         '<line x1="10" y1="20" x2="180" y2="20" stroke="#111827"/>'
         '<text x="100" y="60" font-size="14" text-anchor="middle">\U00020000</text>'
         "</svg>"
     )
-    r = client.post("/v2/pdf/render-svg", json={"svg": svg_missing})
-    assert r.status_code == 422
-    assert r.json()["error_code"] == "MISSING_GLYPHS"
+    result = render_pipeline.verify_svg_and_gate1_isolated(svg_missing)
+    assert not result["gate1"]["passed"]
+    assert "\U00020000" in result["gate1"]["missing_glyphs"]
 
 
-def test_p1_05_pre_parse_body_budgets_and_70kb_svg() -> None:
-    """P1-05: 70 KB SVG succeeds on /v2/pdf/render-svg (no 65 KB 413); >160 KB rejected pre-parse."""
-    client = TestClient(app)
-    # Build ~70 KB valid SVG with < 2000 nodes
-    seg = '<line x1="10" y1="10" x2="90" y2="90" stroke="#111827" stroke-width="1.2"/>'
-    svg_70k = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">' + (seg * 950) + "</svg>"
-    assert 66_000 < len(svg_70k.encode("utf-8")) < 95_000
-    r_ok = client.post("/v2/pdf/render-svg", json={"svg": svg_70k})
-    assert r_ok.status_code == 200, r_ok.text
-
-    # Oversized body > 160 KB rejected with HTTP 413 by ASGI pre-parse guard
-    r_413 = client.post(
-        "/v2/pdf/render-svg",
-        content=b'{"svg":"' + (b"x" * 170_000) + b'"}',
-        headers={"Content-Type": "application/json"},
-    )
-    assert r_413.status_code == 413
-
-
+# @invariant HB-INV-DIAGRAM-GATE1
 @pytest.mark.parametrize("prob", FIVE_PROBLEMS, ids=[str(p["id"]) for p in FIVE_PROBLEMS])
-def test_five_geometry_problems_end_to_end_and_vector_pdf(prob: dict[str, object]) -> None:
-    """All 5 real problems pass Gate 1, zero tofu, 0 collisions, and produce true-vector single-page PDF."""
+def test_five_geometry_problems_end_to_end_and_png(prob: dict[str, object]) -> None:
+    """All 5 real problems pass Gate 1, zero tofu, 0 collisions, and produce a PNG."""
     client = TestClient(app)
     resp = client.post(
         "/v2/diagram/render-code",
@@ -604,43 +493,4 @@ def test_five_geometry_problems_end_to_end_and_vector_pdf(prob: dict[str, object
     assert data["landlock"] == "enforced_zero_fs"
     png_bytes = base64.b64decode(data["png_b64"])
     assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-
-    pdf_resp = client.post("/v2/pdf/render-svg", json={"svg": data["svg"], "title": prob["title"]})
-    assert pdf_resp.status_code == 200, pdf_resp.text
-    pdf_data = pdf_resp.json()
-    pdf_bytes = base64.b64decode(pdf_data["pdf_b64"])
-    assert pdf_bytes.startswith(b"%PDF-") and pdf_data["pdf_bytes"] == len(pdf_bytes)
-
-    # R2-P2-03: Parse PDF in memory and verify single page, valid rect, non-background vector drawings
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    try:
-        assert len(doc) == 1
-        page = doc[0]
-        assert page.rect.width > 50 and page.rect.height > 50
-        non_bg = [
-            d for d in page.get_drawings()
-            if not (abs(d["rect"].width - page.rect.width) < 2 and abs(d["rect"].height - page.rect.height) < 2)
-        ]
-        assert len(non_bg) >= 3, f"Expected >=3 non-background vector drawings, got {len(non_bg)}"
-    finally:
-        doc.close()
-
-
-def test_pdf_file_output_scoped_and_no_overwrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HONGBI_WORK_DIR", str(tmp_path))
-    client = TestClient(app)
-    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><line x1="10" y1="10" x2="90" y2="90" stroke="#111827"/></svg>'
-    r1 = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": svg, "title": "测试", "tenant_id": "t1", "job_id": "j9", "output_rel_key": "out.pdf"},
-    )
-    assert r1.status_code == 200, r1.text
-    assert r1.json()["output_rel_key"] == "tenants/t1/jobs/j9/out.pdf"
-    assert (tmp_path / "tenants/t1/jobs/j9/out.pdf").read_bytes().startswith(b"%PDF-")
-
-    r2 = client.post(
-        "/v2/pdf/render-svg",
-        json={"svg": svg, "title": "测试", "tenant_id": "t1", "job_id": "j9", "output_rel_key": "out.pdf"},
-    )
-    assert r2.status_code == 409
-    assert r2.json()["error_code"] == "OUTPUT_ALREADY_EXISTS"
+    assert data["gate1_receipt"]
