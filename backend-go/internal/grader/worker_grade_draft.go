@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/pgvector/pgvector-go"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
@@ -59,9 +60,14 @@ func ensureAutoDraftPaperTx(
 		key := NormalizeQuestionNo(row.QuestionNo)
 		dq, hasDQ := draftByNorm[key]
 		rawStem := strings.TrimSpace(firstNonEmpty(dq.StemLatex, derefStr(row.WrongExcerptLatex)))
+		hasStem := !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 &&
+			!strings.Contains(rawStem, "自由直批占位") && !strings.Contains(rawStem, "纯答题卡占位")
 		if existingPQ, exists := pqByNorm[key]; exists {
-			if !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 && existingPQ.QuestionID != "" {
+			if hasStem && existingPQ.QuestionID != "" {
 				poolQ, err := q.GetQuestionByID(ctx, existingPQ.QuestionID)
+				if db.IsNotFound(err) {
+					continue
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -92,7 +98,7 @@ func ensureAutoDraftPaperTx(
 			continue
 		}
 		poolStatus := "candidate"
-		if hasAnswerSheetNotice {
+		if !hasStem {
 			poolStatus = "incomplete"
 		}
 		stemLatex := rawStem

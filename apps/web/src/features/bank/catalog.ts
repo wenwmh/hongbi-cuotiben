@@ -38,8 +38,6 @@ export function classRate(q: BankQuestion, fallback?: { missed: number; count: n
 
 type PageParams = ListPoolQuestionsParams & { classId?: string };
 export function listQuestions(params: PageParams, signal: AbortSignal) {
-  // The bank and the local replacement fallback both start with the “all” tab.
-  if (params.poolStatus === 'all') params = { ...params, poolStatus: 'verified' };
   if (!params.classId) return api.listPoolQuestions(params);
   const query = new URLSearchParams();
   if (params.q) query.set('structured', '1');

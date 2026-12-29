@@ -76,14 +76,9 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 		}
 
 		res, err := in.Engine.Run(ctx, agent.RunRequest{
-			Config:          in.Config,
-			SystemPrompt:    systemPrompt,
-			Pages:           win,
-			References:      in.References,
-			PageLabelPrefix: "试卷原卷",
-			OutputSchema:    schema,
-			ImageDetail:     agent.ImageDetailHigh,
-			OnMeta:          in.OnMeta,
+			Config: in.Config, SystemPrompt: systemPrompt, OnMeta: in.OnMeta,
+			Pages: win, References: in.References, PageLabelPrefix: "试卷原卷",
+			OutputSchema: schema, ImageDetail: agent.ImageDetailHigh,
 			OnProgress: func(msg string) {
 				if in.OnProgress != nil {
 					in.OnProgress(rangeLabel + " · " + msg)
@@ -99,10 +94,7 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 				if in.OnProgress != nil {
 					in.OnProgress(rangeLabel + " 输出达到长度上限，自动拆分为两段重试")
 				}
-				next := make([][]agent.PageImage, 0, len(windows)+2)
-				next = append(next, win[:mid], win[mid:])
-				next = append(next, windows...)
-				windows = next
+				windows = append([][]agent.PageImage{win[:mid], win[mid:]}, windows...)
 				continue
 			}
 			return nil, err
@@ -137,27 +129,32 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 // one-to-one in reading order; a repeated number within one window is a new slot.
 func addPaperWindow(byPage [][]ExtractedQuestionRow, start int, batch []ExtractedQuestionRow) {
 	previous := byPage[start]
-	hasOverlap := len(previous) > 0
-	var overlap, unmatched []ExtractedQuestionRow
+	byPage[start] = nil
 	page := start
 	for _, q := range batch {
 		if q.StemPage != nil {
 			page = *q.StemPage
 		}
-		if page != start || !hasOverlap {
-			byPage[page] = append(byPage[page], q)
-			continue
+		byPage[page] = append(byPage[page], q)
+	}
+	if len(previous) == 0 {
+		return
+	}
+	counts := map[string]int{}
+	for _, rows := range [][]ExtractedQuestionRow{previous, byPage[start]} {
+		for _, q := range rows {
+			counts[NormalizeQuestionNo(q.No)]++
 		}
+	}
+	var overlap, unmatched []ExtractedQuestionRow
+	for _, q := range byPage[start] {
+		key := NormalizeQuestionNo(q.No)
 		match := slices.IndexFunc(previous, func(old ExtractedQuestionRow) bool {
-			if q.StemPage == nil || old.StemPage == nil || NormalizeQuestionNo(old.No) != NormalizeQuestionNo(q.No) {
+			if NormalizeQuestionNo(old.No) != key {
 				return false
 			}
-			// A window ending here can see only the first parts of a longer question.
-			common := min(len(old.Parts), len(q.Parts))
-			fingerprint := func(row ExtractedQuestionRow) string {
-				return figures.ComputeQuestionFingerprint(row.Kind, row.StemLatex, row.StructuredOptions, row.OptionsJson, row.Parts[:common])
-			}
-			return fingerprint(old) == fingerprint(q)
+			// Inferred pages and same-page resets need corroboration from the stem.
+			return (counts[key] == 2 && old.StemPage != nil && q.StemPage != nil) || overlapStems(old.StemLatex, q.StemLatex)
 		})
 		if match < 0 {
 			unmatched = append(unmatched, q)
@@ -169,9 +166,30 @@ func addPaperWindow(byPage [][]ExtractedQuestionRow, start int, batch []Extracte
 		overlap = append(overlap, MergeExtractedQuestions(previous[match], q))
 		previous = previous[match+1:]
 	}
-	if len(overlap)+len(unmatched) > 0 {
-		byPage[start] = append(append(overlap, previous...), unmatched...)
+	byPage[start] = slices.Concat(overlap, previous, unmatched)
+}
+
+func overlapStems(first, second string) bool {
+	normalize := func(stem string) string {
+		return reMultiSpace.ReplaceAllString(agent.NormalizeLatexForSearch(stem, nil), "")
 	}
+	a, b := normalize(first), normalize(second)
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
+		return true
+	}
+	// Allow one localized OCR edit affecting at most 10% of the longer stem.
+	x, y := []rune(a), []rune(b)
+	size := max(len(x), len(y))
+	for len(x) > 0 && len(y) > 0 && x[0] == y[0] {
+		x, y = x[1:], y[1:]
+	}
+	for len(x) > 0 && len(y) > 0 && x[len(x)-1] == y[len(y)-1] {
+		x, y = x[:len(x)-1], y[:len(y)-1]
+	}
+	return max(len(x), len(y))*10 <= size
 }
 
 var continuedStem = regexp.MustCompile(`^[（(【]?(?:接上页|续上页|上页续|接前页)[】）)]?[：:，,]?\s*`)
@@ -298,6 +316,12 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 		return IsProgrammaticDiagramKind(pf.FigureKind) || (pf.DiagramSpec != nil && pf.FigureKind != "illustration")
 	}
 
+	panelKind := func(kind string) string {
+		if IsProgrammaticDiagramKind(kind) {
+			return kind
+		}
+		return "geometry"
+	}
 	var targets []int
 	for i := range questions {
 		q := &questions[i]
@@ -306,10 +330,6 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 			targets = append(targets, i)
 		}
 	}
-	if len(targets) == 0 {
-		return
-	}
-
 	budget := in.Stage2Budget
 	if budget <= 0 {
 		budget = stage2DefaultBudget
@@ -334,10 +354,7 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 	for w := 0; w < workers; w++ {
 		go func() {
 			defer wg.Done()
-			for {
-				if ctx.Err() != nil || remTime() <= 0 {
-					return
-				}
+			for ctx.Err() == nil && remTime() > 0 {
 				pos := int(cursor.Add(1) - 1)
 				if pos >= total {
 					return
@@ -353,11 +370,8 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 					}
 					synth, synthErr := synthesize(q.StemLatex, q.FigureKind, q.FigurePage, q.FigureBBox, partRefs)
 					if synth != nil {
-						svg, tikz := synth.FigureSvg, synth.FigureTikz
-						q.FigureSvg = &svg
-						q.FigureTikz = &tikz
-						q.DiagramSpec = synth.DiagramSpec
-						q.FigureMode = "svg"
+						q.FigureSvg, q.FigureTikz = &synth.FigureSvg, &synth.FigureTikz
+						q.DiagramSpec, q.FigureMode = synth.DiagramSpec, "svg"
 						q.FigureVerificationStatus, q.FigureVerificationNote = "unverified", ""
 					} else {
 						q.DiagramSpec = nil
@@ -373,18 +387,13 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 					if pf.VerificationStatus == "page_mismatch_warning" || !needsPart(pf) || remTime() <= 0 {
 						continue
 					}
-					fk := pf.FigureKind
-					if !IsProgrammaticDiagramKind(fk) {
-						fk = "geometry"
-					}
 					for pIdx := range q.Parts {
 						if q.Parts[pIdx].ID != pf.PartID && NormalizeQuestionNo(q.Parts[pIdx].PartNo) != NormalizeQuestionNo(pf.PartNo) {
 							continue
 						}
-						synth, synthErr := synthesize(q.StemLatex+"\n"+q.Parts[pIdx].PartNo+" "+q.Parts[pIdx].StemLatex, fk, pf.FigurePage, pf.FigureBBox, nil)
+						synth, synthErr := synthesize(q.StemLatex+"\n"+q.Parts[pIdx].PartNo+" "+q.Parts[pIdx].StemLatex, panelKind(pf.FigureKind), pf.FigurePage, pf.FigureBBox, nil)
 						if synth != nil && synth.FigureSvg != "" {
-							svg := synth.FigureSvg
-							q.Parts[pIdx].FigureSvg = &svg
+							q.Parts[pIdx].FigureSvg = &synth.FigureSvg
 							q.PartFigures[j].VerificationStatus, q.PartFigures[j].VerificationNote = "unverified", ""
 						} else if synthErr != nil {
 							q.PartFigures[j].VerificationNote = synthErr.Error()
@@ -398,14 +407,9 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 					if om.VerificationStatus == "page_mismatch_warning" || !needsOpt(om) || remTime() <= 0 {
 						continue
 					}
-					fk := om.FigureKind
-					if !IsProgrammaticDiagramKind(fk) {
-						fk = "geometry"
-					}
-					synth, synthErr := synthesize(q.StemLatex+"\n选项 "+om.OptionKey, fk, om.FigurePage, om.FigureBBox, nil)
+					synth, synthErr := synthesize(q.StemLatex+"\n选项 "+om.OptionKey, panelKind(om.FigureKind), om.FigurePage, om.FigureBBox, nil)
 					if synth != nil && synth.FigureSvg != "" {
-						svg := synth.FigureSvg
-						applyOptionSVG(q, om.PartID, om.PartNo, om.OptionKey, &svg)
+						applyOptionSVG(q, om.PartID, om.PartNo, om.OptionKey, &synth.FigureSvg)
 						q.OptionFigures[j].VerificationStatus, q.OptionFigures[j].VerificationNote = "unverified", ""
 					} else if synthErr != nil {
 						q.OptionFigures[j].VerificationNote = synthErr.Error()
@@ -423,22 +427,19 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 }
 
 func applyOptionSVG(q *ExtractedQuestionRow, partID, partNo, optKey string, svg *string) {
+	options := q.StructuredOptions
 	if partID != "" || partNo != "" {
-		for pIdx := range q.Parts {
-			if (partID != "" && q.Parts[pIdx].ID == partID) || (partNo != "" && NormalizeQuestionNo(q.Parts[pIdx].PartNo) == NormalizeQuestionNo(partNo)) {
-				for oIdx := range q.Parts[pIdx].StructuredOptions {
-					if q.Parts[pIdx].StructuredOptions[oIdx].Key == optKey {
-						q.Parts[pIdx].StructuredOptions[oIdx].FigureSvg = svg
-						return
-					}
-				}
-			}
+		idx := slices.IndexFunc(q.Parts, func(p figures.QuestionPart) bool {
+			return (partID != "" && p.ID == partID) || (partNo != "" && NormalizeQuestionNo(p.PartNo) == NormalizeQuestionNo(partNo))
+		})
+		if idx < 0 {
+			return
 		}
-		return
+		options = q.Parts[idx].StructuredOptions
 	}
-	for oIdx := range q.StructuredOptions {
-		if q.StructuredOptions[oIdx].Key == optKey {
-			q.StructuredOptions[oIdx].FigureSvg = svg
+	for i := range options {
+		if options[i].Key == optKey {
+			options[i].FigureSvg = svg
 			return
 		}
 	}

@@ -80,6 +80,7 @@ func ComposeGradingPrompt(in GradingPromptInput) string {
 
 	excerptRule := "错题题干与高清配图保底：错题、空白、部分分或存疑题请在 wrong_excerpt_latex 摘录原题题干 LaTeX；凡该题包含几何图形、函数图像、坐标系、统计图、电路/实验图或关键数据表格，务必额外输出紧贴该题配图区域的 figure_bbox: [x1, y1, x2, y2]（0–1000 归一化坐标）与 figure_page（配图所在原卷绝对页码，默认等于 page），以便系统自动裁剪高清原图存入错题本，杜绝错题丢图；纯文字无图题或满分正确题请将 figure_bbox 与 figure_page 置为 null。"
 	if hasStandards {
+		taskRule += "按题干、页位及模块出现顺序匹配标准，question_no 必须严格原样输出对应的 standards[].no。即使卷面印为 1.，若对应标准题号为 M2-1，仍须输出 M2-1，保留模块前缀。"
 		excerptRule = "绑卷零重复提取（SSOT）：本批已绑定结构化标准试卷，原题题干与配图均由题库统一提供。严禁在结果中重复抄写 wrong_excerpt_latex，亦严禁输出 figure_bbox 或 figure_page（一律置为 null），请将全部输出预算集中在精准判分、步骤抄录与评语上。"
 	}
 	var answerSheetRule string

@@ -129,7 +129,7 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem) error {
 		return fmt.Errorf("第 %d 题超过 %d 个作答区域，请人工核对", idx+1, assets.MaxAnswerRegions)
 	}
 	r.QuestionNo = strings.TrimSpace(StripNul(r.QuestionNo))
-	if r.QuestionNo == "" || len([]rune(r.QuestionNo)) > 32 {
+	if r.QuestionNo == "" || len([]rune(r.QuestionNo)) > 64 {
 		return fmt.Errorf("第 %d 条结果缺少有效 question_no", idx+1)
 	}
 	if !reValidVerdict[r.Verdict] {

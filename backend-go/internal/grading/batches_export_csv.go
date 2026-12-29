@@ -89,16 +89,6 @@ func allocateZipName(used map[string]bool, base, ext string) string {
 	}
 }
 
-func csvSlot(qr sqlcgen.QuestionResult) string {
-	if id := derefStr(qr.PaperItemID); id != "" {
-		return id
-	}
-	if id := derefStr(qr.PaperQuestionID); id != "" {
-		return id
-	}
-	return fmt.Sprintf("legacy:%d:%s", qr.OrderIndex, qr.QuestionNo)
-}
-
 func csvGrade(qr sqlcgen.QuestionResult) any {
 	if qr.MaxScore > 0 {
 		if qr.Score == nil {
@@ -130,7 +120,15 @@ func csvGrade(qr sqlcgen.QuestionResult) any {
 	}
 }
 
-func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcgen.QuestionResult) string {
+func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcgen.QuestionResult, slots []sqlcgen.PaperItem) string {
+	order := make(map[string]int32, len(slots))
+	byNo := make(map[string][]string, len(slots))
+	for _, item := range slots {
+		order[item.ID] = item.OrderIndex
+		no := normalizeQuestionNo(item.No)
+		byNo[no] = append(byNo[no], item.ID)
+	}
+	results := make(map[string]map[string]*sqlcgen.QuestionResult, len(subs))
 	type qCol struct {
 		slot, questionNo string
 		order            int32
@@ -142,25 +140,60 @@ func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcge
 		if sub.Status != "done" {
 			continue
 		}
-		for _, qr := range resBySub[sub.ID] {
-			slot := csvSlot(qr)
+		bySlot := make(map[string]*sqlcgen.QuestionResult)
+		results[sub.ID] = bySlot
+		occurrences := make(map[string]int)
+		for i := range resBySub[sub.ID] {
+			qr := &resBySub[sub.ID][i]
+			no := normalizeQuestionNo(qr.QuestionNo)
+			n := occurrences[no]
+			occurrences[no]++
+			slot := derefStr(qr.PaperItemID)
+			if slot == "" {
+				slot = derefStr(qr.PaperQuestionID)
+			}
+			if slot == "" && n < len(byNo[no]) {
+				slot = byNo[no][n]
+			}
+			if slot == "" {
+				slot = fmt.Sprintf("legacy:%d:%s", n, no)
+			}
+			bySlot[slot] = qr
 			col := colMap[slot]
 			if col == nil {
 				col = &qCol{slot: slot, questionNo: qr.QuestionNo, order: qr.OrderIndex}
 				colMap[slot] = col
 				cols = append(cols, col)
 			}
+			if index, ok := order[slot]; ok {
+				col.order = index
+			} else {
+				// An older partial submission may have a compressed result order.
+				col.order = max(col.order, qr.OrderIndex)
+			}
 			col.maxScore = max(col.maxScore, qr.MaxScore)
 		}
 	}
 	sort.SliceStable(cols, func(i, j int) bool { return cols[i].order < cols[j].order })
-	used := make(map[string]bool)
+	reserved := make(map[string]bool, len(cols))
 	for _, col := range cols {
-		base := col.questionNo
-		for seq := 2; used[normalizeQuestionNo(col.questionNo)]; seq++ {
-			col.questionNo = fmt.Sprintf("%s(%d)", base, seq)
+		reserved[normalizeQuestionNo(col.questionNo)] = true
+	}
+	used := make(map[string]bool, len(cols))
+	for _, col := range cols {
+		key := normalizeQuestionNo(col.questionNo)
+		if !used[key] {
+			used[key] = true
+			continue
 		}
-		used[normalizeQuestionNo(col.questionNo)] = true
+		for seq := 2; ; seq++ {
+			label := fmt.Sprintf("%s(%d)", col.questionNo, seq)
+			if key := normalizeQuestionNo(label); !reserved[key] {
+				col.questionNo = label
+				reserved[key] = true
+				break
+			}
+		}
 	}
 
 	header := []any{"答卷", "状态", "总分", "满分", "得分率", "存疑数", "失分题号", "高频错因"}
@@ -175,10 +208,7 @@ func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcge
 	rows := make([][]any, 0, len(subs)+1)
 	rows = append(rows, header)
 	for _, sub := range subs {
-		bySlot := make(map[string]sqlcgen.QuestionResult)
-		for _, qr := range resBySub[sub.ID] {
-			bySlot[csvSlot(qr)] = qr
-		}
+		bySlot := results[sub.ID]
 		var lostNos []string
 		tagCnt := make(map[string]int)
 		for _, col := range cols {
@@ -221,7 +251,7 @@ func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcge
 		}
 		for _, col := range cols {
 			if hit, ok := bySlot[col.slot]; ok {
-				row = append(row, csvGrade(hit))
+				row = append(row, csvGrade(*hit))
 			} else {
 				row = append(row, "")
 			}

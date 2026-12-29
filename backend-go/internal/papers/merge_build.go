@@ -48,10 +48,10 @@ func buildMergedContent(
 	var mergedKP []string
 	var rawScoreSum float64
 	for _, q := range picked {
-		combinedRubric = append(combinedRubric, parseRubricItems(q.Rubric)...)
 		parts := parseQuestionParts(q.Parts)
 		if len(parts) > 0 {
 			parents = append(parents, q)
+			combinedRubric = append(combinedRubric, parseRubricItems(q.Rubric)...)
 			combinedOpts = append(combinedOpts, parseStringSlice(q.OptionsJson)...)
 			mergedParts = append(mergedParts, applyPartScoresOverride(parts, parsePartScoreOverrideMap(q.PartScoresOverride))...)
 		} else {
@@ -71,14 +71,7 @@ func buildMergedContent(
 	if len(combinedOpts) > 40 {
 		return mergedContent{}, errBadRequest("合并后选项总数超过上限 40 项，请先精简后再合并")
 	}
-	rawRubricIDs := make([]string, len(combinedRubric))
-	for i, rb := range combinedRubric {
-		rawRubricIDs[i] = rb.ID
-	}
-	allocRubricIDs := allocateUniqueIDs(rawRubricIDs, "r-")
-	for i := range combinedRubric {
-		combinedRubric[i].ID = allocRubricIDs[i]
-	}
+	deduplicateRubricIDs(combinedRubric)
 
 	resolvedMaxScore := math.Round(rawScoreSum*100) / 100
 	if req.MaxScore != nil {
@@ -218,16 +211,29 @@ func buildMergedContent(
 	}, nil
 }
 
+func deduplicateRubricIDs(rubric []RubricItem) {
+	rawRubricIDs := make([]string, len(rubric))
+	for i, rb := range rubric {
+		rawRubricIDs[i] = rb.ID
+	}
+	allocRubricIDs := allocateUniqueIDs(rawRubricIDs, "r-")
+	for i := range rubric {
+		rubric[i].ID = allocRubricIDs[i]
+	}
+}
+
 // Flat questions own their options and figures. Putting these on the parent
 // would repeat the first image and mix identically labelled choices.
 func asMergedPart(q sqlcgen.ListPaperQuestionsByPaperIDRow, index int) QuestionPart {
 	hasFigure := q.FigureSvg != nil || q.FigureImageKey != nil
-	_, options, structured, layout := NormalizeChoiceOptions(q.Kind, q.StemLatex,
+	stem, _, structured, layout := NormalizeChoiceOptions(q.Kind, q.StemLatex,
 		parseStringSlice(q.OptionsJson), parseStructuredOptions(q.StructuredOptions), q.OptionLayout, hasFigure)
+	rubric := parseRubricItems(q.Rubric)
+	deduplicateRubricIDs(rubric)
 	return QuestionPart{
 		ID: q.ID, PartNo: fmt.Sprintf("(%d)", index), Kind: q.Kind, MaxScore: q.MaxScore,
-		StemLatex: q.StemLatex, OptionsJson: options, StructuredOptions: structured, OptionLayout: layout,
-		AnswerLatex: q.AnswerLatex, AnalysisLatex: q.AnalysisLatex, Rubric: parseRubricItems(q.Rubric),
+		StemLatex: stem, StructuredOptions: structured, OptionLayout: layout,
+		AnswerLatex: q.AnswerLatex, AnalysisLatex: q.AnalysisLatex, Rubric: rubric,
 		FigureKind: q.FigureKind, FigureSvg: q.FigureSvg, FigureImageKey: q.FigureImageKey,
 	}
 }

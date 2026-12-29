@@ -1,5 +1,5 @@
 import { triggerBlobDownload } from '@/lib/api';
-import { parseMathSegments } from '@/components/MathText';
+import { formatMathSummaryText, parseMathSegments } from '@/components/MathText';
 import { toOmml, xmlText } from './omml';
 import { docxArchive } from './docxArchive';
 
@@ -146,6 +146,9 @@ export async function downloadWord(sheet: HTMLElement, title: string) {
       if (runs.length) parts.push(wrapParagraph(runs.join(''), center));
       runs = [];
     }
+    function mathRun(tex: string, math?: Element | null) {
+      return toOmml(tex, math) ?? textRun(formatMathSummaryText(tex).replace(/\\(?=[A-Za-z])/g, ''), bold);
+    }
     async function visit(node: Node): Promise<void> {
       if (node.nodeType === Node.TEXT_NODE) {
         const value = node.textContent ?? '';
@@ -155,8 +158,7 @@ export async function downloadWord(sheet: HTMLElement, title: string) {
           return;
         }
         for (const segment of parseMathSegments(value)) {
-          const math = segment.type === 'text' ? null : toOmml(segment.value);
-          runs.push(math ?? textRun(segment.value, bold));
+          runs.push(segment.type === 'text' ? textRun(segment.value, bold) : mathRun(segment.value));
         }
         return;
       }
@@ -164,7 +166,7 @@ export async function downloadWord(sheet: HTMLElement, title: string) {
       if (node.matches('.katex,math')) {
         const tex = node.querySelector('annotation[encoding="application/x-tex"],annotation')?.textContent ?? '';
         const math = node.matches('math') ? node : node.querySelector('math');
-        runs.push(toOmml(tex, math) ?? textRun(tex || node.textContent || ''));
+        runs.push(mathRun(tex || node.textContent || '', math));
         return;
       }
       if (node instanceof SVGSVGElement || node instanceof HTMLImageElement) {

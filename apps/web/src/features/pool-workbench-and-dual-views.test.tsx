@@ -630,6 +630,32 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(mockApi.deletePaper.mock.calls).toEqual(['one', 'two', 'two'].map((id) => [id, assembledPaper.updatedAt]));
   });
 
+  // @regression HB-REG-REAL-E2E-20261229
+  it('题型筛选可叠加待确认和待补全，全部状态展示两类题', async () => {
+    const rows = [
+      samplePoolGraphicChoice,
+      { ...samplePoolGeometry, stemLatex: '求线段长度' },
+      { ...samplePoolGeometry, id: 'missing', poolStatus: 'incomplete', stemLatex: '补充题干' },
+    ];
+    mockApi.listPoolQuestions.mockImplementation(async ({ poolStatus }) => {
+      const items = rows.filter((q) => poolStatus === 'all' || q.poolStatus === poolStatus);
+      return { items, total: items.length };
+    });
+    renderWithProviders(<PapersPage />, ['/papers']);
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    await screen.findByText('共 1 题');
+    click('解答');
+    click('待确认');
+    expect(await screen.findByText('求线段长度')).toBeInTheDocument();
+    expect(screen.queryByText('补充题干')).toBeNull();
+    click('待补全');
+    expect(await screen.findByText('补充题干')).toBeInTheDocument();
+    expect(screen.queryByText('求线段长度')).toBeNull();
+    click('全部状态');
+    await screen.findByText('共 2 题');
+    expect(mockApi.listPoolQuestions).toHaveBeenLastCalledWith(expect.objectContaining({ poolStatus: 'all' }));
+  });
+
   it('默认勾选仅操作当前结果，保留删除失败项，跳过引用并同步组卷篮', async () => {
     let rows = [
       { ...samplePoolGeometry, id: 'protected', usageCount: 1 },
@@ -648,7 +674,13 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     renderWithProviders(<PapersPage />, ['/papers']);
     const button = (name: string) => screen.getByRole('button', { name });
     const checkbox = (name: string) => screen.getByRole('checkbox', { name });
-    fireEvent.click(await screen.findByRole('checkbox', { name: '勾选第 1 题' }));
+    await screen.findByText('共 1 题');
+    expect(button('已入库')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockApi.listPoolQuestions).toHaveBeenNthCalledWith(1, expect.objectContaining({ poolStatus: 'verified' }));
+    fireEvent.click(button('全部状态'));
+    await screen.findByText('共 3 题');
+    expect(button('全部状态')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(checkbox('勾选第 1 题'));
     expect(button('删除（1）')).toBeEnabled();
     fireEvent.click(checkbox('勾选第 3 题'), { shiftKey: true });
     expect(button('批量入库（2）')).toBeEnabled();
@@ -700,6 +732,9 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     renderWithProviders(<PapersPage />, ['/papers']);
     const button = (name: string) => screen.getByRole('button', { name });
     await screen.findByText('共 51 题');
+    expect(button('已入库')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(button('全部状态'));
+    await screen.findByText('全选本页（4 题）');
     expect(mockApi.listPoolQuestions).toHaveBeenCalledWith(expect.objectContaining({ poolStatus: 'all' }));
     fireEvent.click(screen.getByRole('checkbox', { name: '勾选第 3 题' }));
     expect(button('一键组卷')).toBeDisabled();

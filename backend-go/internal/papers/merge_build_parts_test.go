@@ -35,3 +35,22 @@ func TestMergeFlatQuestionsPreservesPartsAndFigures(t *testing.T) {
 		}
 	}
 }
+
+// @regression HB-REG-REAL-E2E-20261229
+func TestMergeFlatRubricAndOptionsOnlyOnPart(t *testing.T) {
+	rows := []sqlcgen.ListPaperQuestionsByPaperIDRow{
+		{ID: "a", No: "1", Kind: "choice", StemLatex: "选择图形（选项见图）", FigureImageKey: strPtr("fig.png"),
+			OptionsJson: []byte(`["A. 圆", "B. 方"]`),
+			Rubric:      []byte(`[{"id":"r","step":"甲","points":1},{"id":"r","step":"乙","points":1}]`)},
+		{ID: "b", No: "2", Kind: "written", StemLatex: "计算", Rubric: []byte(`[{"id":"s","step":"丙","points":2}]`)},
+	}
+	got, err := buildMergedContent(rows, mergePaperQuestionsRequest{}, false)
+	if err != nil || len(got.combinedRubric) != 0 || len(got.mergedParts) != 2 {
+		t.Fatalf("parent rubric: %+v, %v", got, err)
+	}
+	part := got.mergedParts[0]
+	if part.StemLatex != "选择图形" || len(part.StructuredOptions) != 2 || len(part.OptionsJson) != 0 ||
+		len(part.Rubric) != 2 || part.Rubric[0].ID == part.Rubric[1].ID || len(got.mergedParts[1].Rubric) != 1 {
+		t.Fatalf("part rubric or options: %+v", got.mergedParts)
+	}
+}

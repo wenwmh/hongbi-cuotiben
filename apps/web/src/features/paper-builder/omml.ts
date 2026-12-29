@@ -13,10 +13,21 @@ function mathRun(value: string, plain = false) {
   return `<m:r>${style}<m:t xml:space="preserve">${xmlText(value)}</m:t></m:r>`;
 }
 
+function xmlAttribute(value: string) {
+  return xmlText(value).replaceAll('"', '&quot;');
+}
+
+function lowerLimit(base: string, limit: string) {
+  return `<m:limLow><m:e>${base}</m:e><m:lim>${limit}</m:lim></m:limLow>`;
+}
+
+function upperLimit(base: string, limit: string) {
+  return `<m:limUpp><m:e>${base}</m:e><m:lim>${limit}</m:lim></m:limUpp>`;
+}
+
 function delimiter(open: string, close: string, inner: string) {
-  const attr = (value: string) => xmlText(value).replaceAll('"', '&quot;');
   return (
-    `<m:d><m:dPr><m:begChr m:val="${attr(open)}"/><m:endChr m:val="${attr(close)}"/>` +
+    `<m:d><m:dPr><m:begChr m:val="${xmlAttribute(open)}"/><m:endChr m:val="${xmlAttribute(close)}"/>` +
     `</m:dPr><m:e>${inner}</m:e></m:d>`
   );
 }
@@ -56,8 +67,12 @@ function convert(node: Element): string {
         .join('');
       return delimiter(left ? (first.textContent ?? '') : '', right ? (last.textContent ?? '') : '', inside);
     }
-    case 'mfrac':
-      return `<m:f><m:num>${arg(0)}</m:num><m:den>${arg(1)}</m:den></m:f>`;
+    case 'mfrac': {
+      const props = node.getAttribute('linethickness') === '0px'
+        ? '<m:fPr><m:type m:val="noBar"/></m:fPr>'
+        : '';
+      return `<m:f>${props}<m:num>${arg(0)}</m:num><m:den>${arg(1)}</m:den></m:f>`;
+    }
     case 'msqrt':
       return `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>${content()}</m:e></m:rad>`;
     case 'mroot':
@@ -68,10 +83,28 @@ function convert(node: Element): string {
       return `<m:sSub><m:e>${arg(0)}</m:e><m:sub>${arg(1)}</m:sub></m:sSub>`;
     case 'msubsup':
       return `<m:sSubSup><m:e>${arg(0)}</m:e><m:sub>${arg(1)}</m:sub><m:sup>${arg(2)}</m:sup></m:sSubSup>`;
+    case 'mover': {
+      const mark = children[1].textContent;
+      if (node.getAttribute('accent') === 'true') {
+        if (mark === '‾') {
+          return `<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>${arg(0)}</m:e></m:bar>`;
+        }
+        if (mark && [...mark].length === 1) {
+          const char = mark === '→' ? '\u20d7' : mark;
+          return `<m:acc><m:accPr><m:chr m:val="${xmlAttribute(char)}"/></m:accPr><m:e>${arg(0)}</m:e></m:acc>`;
+        }
+      }
+      return upperLimit(arg(0), arg(1));
+    }
+    case 'munder':
+      return lowerLimit(arg(0), arg(1));
+    case 'munderover':
+      return upperLimit(lowerLimit(arg(0), arg(1)), arg(2));
     case 'mtable': {
-      const columns = Math.max(...children.map((row) => row.children.length));
+      const columns = Math.max(0, ...children.map((row) => row.children.length));
+      if (!columns) throw new Error('Empty math table');
       if (columns === 1) {
-        const lines = children.map((row) => `<m:e>${convert(row.children[0])}</m:e>`);
+        const lines = children.map((row) => `<m:e>${row.children.length ? convert(row.children[0]) : ''}</m:e>`);
         return `<m:eqArr>${lines.join('')}</m:eqArr>`;
       }
       const rows = children.map((row) => {

@@ -7,10 +7,8 @@ import { move, total } from './structure';
 import { numerals } from './usePaperBuilder';
 import type { BuilderState } from './usePaperBuilder';
 
-function scoredStem(stem: string, score: number) {
-  return stem.replace(/^\s*[（(]\s*(\d+(?:\.\d+)?)\s*分\s*[）)]\s*/, (prefix, value) =>
-    Number(value) === score ? '' : prefix,
-  );
+function withoutPrintedScore(stem: string) {
+  return stem.replace(/^\s*[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]\s*/, '');
 }
 
 function Answers({ answerLatex, analysisLatex }: Pick<PoolQuestionView, 'answerLatex' | 'analysisLatex'>) {
@@ -22,13 +20,13 @@ function Answers({ answerLatex, analysisLatex }: Pick<PoolQuestionView, 'answerL
   );
 }
 
-function PreviewQuestion({ q, teacher, score }: { q: PoolQuestionView; teacher: boolean; score: number }) {
+function PreviewQuestion({ q, teacher }: { q: PoolQuestionView; teacher: boolean }) {
   return (
     <>
       <CompositeQuestionView
         {...q}
         questionId={q.id}
-        stemLatex={scoredStem(q.stemLatex, score)}
+        stemLatex={withoutPrintedScore(q.stemLatex)}
         figureImageUrl={q.figureImageKey ? api.poolQuestionFigureUrl(q.id, q.figureImageKey) : null}
         figureKind={q.parts?.length && !q.figureSvg && !q.figureImageKey && !q.structuredOptions?.length
           ? 'none' : q.figureKind}
@@ -43,7 +41,7 @@ function PreviewQuestion({ q, teacher, score }: { q: PoolQuestionView; teacher: 
               </span>
               <CompositeQuestionView
                 {...part}
-                stemLatex={scoredStem(part.stemLatex, part.maxScore)}
+                stemLatex={withoutPrintedScore(part.stemLatex)}
                 figureKind={
                   isMathVectorFigureKind(q.figureKind) &&
                   (part.figureImageKey || part.figureSvg || part.structuredOptions?.length)
@@ -164,7 +162,7 @@ export function PaperPreview({ builder }: { builder: BuilderState }) {
                     <div className="hb-number">
                       {index + 1}.{item.score > 0 && `（${item.score} 分）`}
                     </div>
-                    <PreviewQuestion q={q} score={item.score} teacher={teacher} />
+                    <PreviewQuestion q={q} teacher={teacher} />
                   </article>
                 );
               })}

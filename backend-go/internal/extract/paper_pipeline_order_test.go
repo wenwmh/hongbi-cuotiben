@@ -67,3 +67,32 @@ func TestPaperOrderDistinctLabelsForGradeAndStorage(t *testing.T) {
 		t.Fatalf("unexpected labels: %v", got)
 	}
 }
+
+// @regression HB-REG-REAL-E2E-20261229
+func TestPaperOrderOverlapHandlesOCRAndInferredPages(t *testing.T) {
+	four, five := 4, 5
+	pages := make([][]ExtractedQuestionRow, 8)
+	addPaperWindow(pages, 1, []ExtractedQuestionRow{
+		{No: "1", StemPage: &four, StemLatex: "选出正确的一项"},
+		{No: "2", StemPage: &four, StemLatex: "已知直线经过点A、B，求斜率"},
+		{No: "2", StemPage: &four, StemLatex: "求圆的面积"},
+		{No: "3", StemLatex: "判断三角形的形状"},
+		{No: "4", StemPage: &four, StemLatex: "若函数 f(x)"},
+	})
+	addPaperWindow(pages, 4, []ExtractedQuestionRow{
+		{No: "１", StemPage: &four, StemLatex: "下列选项正确的是", AnswerLatex: "D", AnswerSource: "official"},
+		{No: "2", StemPage: &four, StemLatex: "已知直线经过点A、B，求其斜率"},
+		{No: "2", StemPage: &four, StemLatex: "求圆的面积和周长"},
+		{No: "2", StemPage: &four, StemLatex: "另一模块的独立题"},
+		{No: "3", StemPage: &four, StemLatex: "判断三角形的形状"},
+		{No: "4", StemLatex: "若函数 $f(x)$ 单调，证明以下结论"},
+		{No: "4", StemPage: &five, StemLatex: "不同模块"},
+	})
+	rows := assemblePaperRows(pages)
+	if len(rows) != 7 || rows[0].AnswerLatex != "D" || rows[1].No != "2" ||
+		rows[2].StemLatex != "求圆的面积和周长" || rows[3].No != "M3-2" ||
+		rows[4].StemPage == nil || *rows[4].StemPage != four ||
+		!strings.Contains(rows[5].StemLatex, "证明") || rows[6].No != "M2-4" {
+		t.Fatalf("overlap lost or duplicated a slot: %+v", rows)
+	}
+}

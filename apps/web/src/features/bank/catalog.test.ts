@@ -87,12 +87,12 @@ it('无分值题优先读取标注，缺少难度时显示未标注', () => {
 });
 
 // @regression HB-REG-REAL-E2E-20261229
-it('默认题库和换题只请求已核准题，显式候选筛选可用', async () => {
+it('目录请求保留全部状态与显式候选筛选', async () => {
   const list = vi.spyOn(api, 'listPoolQuestions').mockResolvedValue({ items: [], total: 0 });
   try {
     const signal = new AbortController().signal;
     await loadCatalog({ poolStatus: 'all' }, signal);
-    expect(list).toHaveBeenLastCalledWith({ poolStatus: 'verified', offset: 0, limit: 50 });
+    expect(list).toHaveBeenLastCalledWith({ poolStatus: 'all', offset: 0, limit: 50 });
     await listQuestions({ poolStatus: 'candidate' }, signal);
     expect(list).toHaveBeenLastCalledWith({ poolStatus: 'candidate' });
   } finally {
