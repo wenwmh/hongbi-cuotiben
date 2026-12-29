@@ -82,7 +82,7 @@ const reviewPrompt = diagramSafety + `
 独立视觉审查：左侧为未擦除原卷裁片，右侧为实际渲染成品。逐项判定，不确定填 false。
 topology_match 拓扑、点序、比例与题设几何条件。
 markers_match 实虚棱、直角号、角标和方向箭头。
-no_spoiler 零手写答案、批改、解题辅助线或待作点（尤其核查底边手写 5）。
+no_spoiler 零手写答案、手写边长/角度数值、批改痕迹、解题辅助线或待作点。
 labels_clean 无虚构、错漏或多余标签，逐一根据左图裁决静态告警。
 panel_layout_match 面板顺序、题注与位置一致。
 correction 给具体修正意见，全部通过则留空。source_anomaly 记录原卷红笔改字、印刷错误与题干冲突，无则空字符串。`
@@ -231,6 +231,8 @@ func diagramComparison(left, right image.Image) (agent.PageImage, error) {
 	return agent.PageImage{Page: 1, Label: "左侧原卷裁片，右侧渲染成品", MimeType: "image/png", Data: base64.StdEncoding.EncodeToString(buf.Bytes())}, nil
 }
 
+var errSandboxBusy = errors.New("绘图沙箱繁忙，请稍后重试")
+
 func (in SynthesizeDiagramInput) render(ctx context.Context, req pytools.DiagramRenderCodeRequest) (*pytools.DiagramRenderCodeResponse, error) {
 	renderCtx, cancel := context.WithTimeout(ctx, diagramRenderTimeout)
 	defer cancel()
@@ -245,7 +247,7 @@ func (in SynthesizeDiagramInput) render(ctx context.Context, req pytools.Diagram
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode {
 		case pytools.ErrCodeSandboxBusy:
-			return nil, errors.New("绘图沙箱繁忙，请稍后重试")
+			return nil, errSandboxBusy
 		case pytools.ErrCodeSandboxIsolationUnavailable:
 			return nil, errors.New("绘图沙箱隔离不可用，请联系管理员")
 		}
@@ -313,6 +315,9 @@ func (in SynthesizeDiagramInput) synthesize(ctx context.Context) (*SynthesizeDia
 		r, err := in.render(ctx, pytools.DiagramRenderCodeRequest{
 			JobID: jobID, Code: output.Code, RequiredDiagramLabels: labels.Required, AllowedLabels: &labels.Allowed, ExpectedPanels: labels.Panels,
 		})
+		if errors.Is(err, errSandboxBusy) {
+			return nil, err
+		}
 		if err != nil {
 			failure = err.Error()
 			continue

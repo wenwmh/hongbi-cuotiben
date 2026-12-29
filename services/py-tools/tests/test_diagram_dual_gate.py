@@ -47,7 +47,7 @@ def test_reject_invented_series_and_missing_panels_in_draft_review() -> None:
 
 # @regression HB-REG-REAL-E2E-20261229
 def test_gate1_receipt_across_worker_restarts(tmp_path: Path) -> None:
-    key = tmp_path / "persistent-key"
+    key = tmp_path / "state" / "persistent-key"
     env = dict(os.environ, DIAGRAM_RECEIPT_KEY_FILE=str(key), DIAGRAM_RECEIPT_SECRET="", HONGBI_GATE1_RECEIPT_SECRET="")
     issue = """
 from diagram_sandbox.gate1_receipt import issue_gate1_receipt
@@ -59,10 +59,14 @@ import sys
 from diagram_sandbox.gate1_receipt import verify_gate1_receipt
 assert verify_gate1_receipt(sys.stdin.read(), job_id='job')['expected_labels'] == ['E']
 """
-    for secret in ("", "explicit-test-key"):
+    for secret in ("   ", "  explicit-test-key "):
         env["DIAGRAM_RECEIPT_SECRET"] = secret
         receipt = subprocess.check_output([sys.executable, "-c", issue], env=env)
-        if secret:
+        env["DIAGRAM_RECEIPT_SECRET"] = secret.strip()
+        if secret.strip():
             key.unlink()
+        else:
+            assert key.parent.stat().st_mode & 0o777 == 0o700
+            assert key.stat().st_mode & 0o777 == 0o600
         subprocess.run([sys.executable, "-c", verify], input=receipt, env=env, check=True)
-        assert key.exists() == (not secret)
+        assert key.exists() == (not secret.strip())

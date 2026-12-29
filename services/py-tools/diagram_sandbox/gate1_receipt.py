@@ -31,7 +31,7 @@ _MAX_ENTRY_BYTES = 2048
 
 
 def _signing_key() -> bytes:
-    secret = os.getenv("DIAGRAM_RECEIPT_SECRET") or os.getenv("HONGBI_GATE1_RECEIPT_SECRET")
+    secret = os.getenv("DIAGRAM_RECEIPT_SECRET", "").strip() or os.getenv("HONGBI_GATE1_RECEIPT_SECRET", "").strip()
     if secret:
         return secret.encode("utf-8")
     filename = os.getenv("DIAGRAM_RECEIPT_KEY_FILE")
@@ -39,6 +39,7 @@ def _signing_key() -> bytes:
         return secrets.token_bytes(32)  # Standalone ephemeral workers.
     path = Path(filename)
     if not path.exists():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Publish a complete 0600 file exactly once, even on concurrent startup.
         with NamedTemporaryFile(dir=path.parent) as tmp:
             tmp.write(secrets.token_bytes(32))

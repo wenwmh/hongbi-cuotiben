@@ -80,7 +80,7 @@ func sortExamPagesSilently(ctx context.Context, engine *agent.ReActEngine, cfg a
 		},
 		"required": []string{"order"},
 	}
-	sortCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	sortCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	res, err := engine.Run(sortCtx, agent.RunRequest{
 		Config:       cfg,

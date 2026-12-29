@@ -348,9 +348,16 @@ func (c *Client) doWithRetry(ctx context.Context, path, contentType string, raw 
 		if err != nil {
 			return fmt.Errorf("py-tools %s: %w", path, err)
 		}
-		if resp.StatusCode == http.StatusServiceUnavailable && attempt < len(retry503Delays) {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			apiErr := parseStructuredAPIError(path, resp.StatusCode, resp.Body)
 			_ = resp.Body.Close()
+			// A busy sandbox has already waited for the heavy-compute queue.
+			if path == "/v2/diagram/render-code" && apiErr.ErrorCode == ErrCodeSandboxBusy {
+				return apiErr
+			}
+			if resp.StatusCode != http.StatusServiceUnavailable || attempt >= len(retry503Delays) {
+				return apiErr
+			}
 			t := time.NewTimer(retry503Delays[attempt])
 			select {
 			case <-ctx.Done():
@@ -359,11 +366,6 @@ func (c *Client) doWithRetry(ctx context.Context, path, contentType string, raw 
 			case <-t.C:
 				continue
 			}
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			apiErr := parseStructuredAPIError(path, resp.StatusCode, resp.Body)
-			_ = resp.Body.Close()
-			return apiErr
 		}
 		respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxRespBytes+1))
 		_ = resp.Body.Close()

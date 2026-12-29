@@ -233,3 +233,22 @@ func TestDiagramRecognitionRejectsStageOneArtwork(t *testing.T) {
 		t.Fatalf("unverified artwork survived recognition: %+v", q)
 	}
 }
+
+// @regression HB-REG-REAL-E2E-20261229
+func TestHbDrawBusyAvoidsRepeatedQueues(t *testing.T) {
+	var renders atomic.Int32
+	in := diagramFixture(t, func(body string) any {
+		if strings.Contains(body, "先独立辨认") {
+			return diagramLabels{Required: []string{}, Allowed: []string{}, Panels: []string{}}
+		}
+		return map[string]string{"code": "c=Canvas()\nc.circle((0,0),1)"}
+	}, func(w http.ResponseWriter, r *http.Request) {
+		renders.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		io.WriteString(w, `{"error_code":"SANDBOX_BUSY","detail":"quota busy"}`)
+	})
+	got, err := SynthesizeQuestionDiagram(t.Context(), in)
+	if got != nil || err == nil || !strings.Contains(err.Error(), "沙箱繁忙") || renders.Load() != 1 {
+		t.Fatalf("expected one queue admission and busy feedback, got %+v %v requests=%d", got, err, renders.Load())
+	}
+}

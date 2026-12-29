@@ -3,12 +3,15 @@ package extract
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +25,33 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/testpg"
 )
+
+func diagramRenderFixture(svg string, pngData []byte) pytools.DiagramRenderCodeResponse {
+	return pytools.DiagramRenderCodeResponse{
+		SVG: svg, SanitizedSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(svg))),
+		PNGBase64: base64.StdEncoding.EncodeToString(pngData), OutputBytes: len(pngData), Width: 120, Height: 80,
+		Gate1:         pytools.Gate1Summary{Passed: true, VisibleGeometryCount: 1, PolicyVersion: "gate1-v3"},
+		GlyphCoverage: pytools.GlyphCoverage{ZeroTofu: true, LoadedFonts: []string{"Noto Sans"}},
+		Gate1Receipt:  "fixture-gate1-receipt", Landlock: "enforced_zero_fs",
+	}
+}
+
+func diagramModelFixture(bodyStr string) string {
+	var toolArgs string
+	switch {
+	case strings.Contains(bodyStr, "先独立辨认"):
+		toolArgs = `{"required_diagram_labels":[],"allowed_labels":[],"expected_panels":[]}`
+	case strings.Contains(bodyStr, "独立视觉审查"):
+		toolArgs = `{"topology_match":true,"markers_match":true,"labels_clean":true,"panel_layout_match":true,"no_spoiler":true,"correction":"","source_anomaly":""}`
+	case strings.Contains(bodyStr, "用受限 hb_draw") && strings.Contains(bodyStr, "中位数"):
+		toolArgs = `{"code":"c=Canvas()\nc.boxplot()"}`
+	case strings.Contains(bodyStr, "用受限 hb_draw") && strings.Contains(bodyStr, "正方形"):
+		toolArgs = `{"code":"c=Canvas()\nc.polygon([(0,0),(1,0),(1,1),(0,1)])"}`
+	case strings.Contains(bodyStr, "用受限 hb_draw"):
+		toolArgs = `{"code":"c=Canvas()\nc.circle((0,0),1)"}`
+	}
+	return toolArgs
+}
 
 func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 	h := testpg.Open(t)
@@ -38,10 +68,12 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 
 	llmStarted := make(chan struct{}, 2)
 	blockLLM := make(chan struct{})
-	var shouldBlock bool
+	var firstRequest atomic.Bool
+	pngData := makeSmallPNG(t, 120, 80)
 
 	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if shouldBlock {
+		raw, _ := io.ReadAll(r.Body)
+		if firstRequest.CompareAndSwap(false, true) {
 			llmStarted <- struct{}{}
 			select {
 			case <-r.Context().Done():
@@ -50,7 +82,7 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		args := `{"supported":true,"spec":{"kind":"geometry","points":[{"id":"A","op":"coords","x":0,"y":0}]}}`
+		args := diagramModelFixture(string(raw))
 		quoted, _ := json.Marshal(args)
 		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"submit_result\",\"arguments\":%s}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n", string(quoted))
 	}))
@@ -58,10 +90,12 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 
 	pySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(pytools.DiagramRenderResponse{
-			SVG:  `<svg viewBox="0 0 120 120"><rect x="10" y="10" width="80" height="80"/></svg>`,
-			TikZ: `\draw (0,0) rectangle (2,2);`, Width: 120, Height: 120,
-		})
+		if r.URL.Path != "/v2/diagram/render-code" {
+			http.NotFound(w, r)
+			return
+		}
+		const svg = `<svg viewBox="0 0 120 80"><rect x="10" y="10" width="60" height="60"/></svg>`
+		_ = json.NewEncoder(w).Encode(diagramRenderFixture(svg, pngData))
 	}))
 	defer pySrv.Close()
 
@@ -93,6 +127,23 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	pageKey := "originals/paper/" + paperID + "/page.png"
+	if err := store.Put(ctx, pageKey, pngData); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Pool.Exec(ctx, `
+		WITH source AS (
+			INSERT INTO document_pages (id, owner_type, owner_id, page_set_id, page_index, source_file_index, source_page_no,
+				width_px, height_px, rotation_deg, full_image_key, preview_image_key, created_at)
+			VALUES (gen_random_uuid(), 'paper', $1, $1, 1, 0, 1, 120, 80, 0, $2, $2, now()) RETURNING id
+		)
+		INSERT INTO spatial_regions (id, document_page_id, target_type, target_id, sub_key, bbox_norm, crop_mode,
+			origin, verification_status, verification_note, created_at, updated_at)
+		SELECT gen_random_uuid(), id, 'question_stem_figure', $3, '', '[100,100,900,900]', 'default',
+			'ai', 'unverified', '', now(), now() FROM source`, paperID, pageKey, pqID); err != nil {
+		t.Fatalf("seed redraw reference: %v", err)
+	}
+
 	pyClient, _ := pytools.NewClient(pytools.Config{BaseURL: pySrv.URL})
 	gw := agent.NewModelGateway(netguard.Options{AllowLoopbackForTest: true})
 	gw.HTTPClientOverride = llmSrv.Client()
@@ -109,7 +160,6 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 	router.Route("/api", func(api chi.Router) { svc.MountRoutes(api) })
 
 	// 1. Mid-flight client cancel -> ZERO dirty writes in PostgreSQL!
-	shouldBlock = true
 	reqCtx, cancelReq := context.WithCancel(ctx)
 	req := httptest.NewRequest(http.MethodPost, "/api/questions/"+qID+"/redraw-figure", strings.NewReader(`{"figureKind":"geometry"}`)).WithContext(reqCtx)
 	req.Header.Set("Content-Type", "application/json")
@@ -141,7 +191,6 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 	}
 
 	// 2. Happy path redraw on /api/papers/{id}/questions/{qid}/redraw-figure accepts empty body + application/json!
-	shouldBlock = false
 	req2 := httptest.NewRequest(http.MethodPost, "/api/papers/"+paperID+"/questions/"+pqID+"/redraw-figure", http.NoBody)
 	req2.Header.Set("Content-Type", "application/json")
 	rec2 := httptest.NewRecorder()

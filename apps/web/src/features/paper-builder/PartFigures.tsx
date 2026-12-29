@@ -20,7 +20,7 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
   return (
     <>
       {(part.kind === 'choice' || part.structuredOptions.length > 0) &&
-        (pageCount > 0 ||
+        ((!vectorOnly && pageCount > 0) ||
           part.structuredOptions.some(
             (o) => Boolean(o.figureImageKey?.trim() || o.figureSvg?.trim()),
           )) && (() => {

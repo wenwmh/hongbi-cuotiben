@@ -16,5 +16,6 @@ COPY diagram_sandbox/fonts/NotoSansCJKSC-Subset.otf diagram_sandbox/fonts/STIXTw
 
 RUN /app/.venv/bin/python -m compileall -q /app
 RUN install -d -o 1000 -g 1000 -m 0750 /run/py-tools /app/data /var/lib/hongbi-work
+RUN install -d -o 1000 -g 1000 -m 0700 /var/lib/py-tools-state
 USER 1000:1000
 CMD ["/app/.venv/bin/python","server.py","--host","0.0.0.0","--port","8010","--limit-concurrency","64"]

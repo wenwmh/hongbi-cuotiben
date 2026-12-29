@@ -277,5 +277,5 @@ it('插画母题保留重裁入口且独立保护数理小问', () => {
   expect(button('从原卷框选配图')).toBeEnabled();
   expect(button('框选选项 A 配图')).toBeEnabled();
   expect(screen.queryByRole('button', { name: /框选小问/ })).toBeNull();
-  expect(screen.getByText(/小问选项请使用矢量图/)).toBeInTheDocument();
+  expect(screen.queryByText(/小问 .*分选项独立配图/)).toBeNull();
 });

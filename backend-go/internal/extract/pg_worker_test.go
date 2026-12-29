@@ -75,7 +75,7 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 	}
 	pngData := makeSmallPNG(t, 120, 80)
 
-	// Track Stage-2 diagram render calls to verify UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE causes ZERO retries.
+	// A rejected script can be corrected only within the extraction budget.
 	var q2DiagramCalls int32
 	pySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -110,17 +110,15 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 				Operation: req.Operation, OutputRelPath: req.OutputRelKey,
 				Width: 60, Height: 40, Mime: "image/png", Bytes: int64(len(pngData)),
 			})
-		case "/diagram/render":
-			if strings.Contains(string(raw), `"boxplot"`) {
+		case "/v2/diagram/render-code":
+			if strings.Contains(string(raw), "c.boxplot(") {
 				atomic.AddInt32(&q2DiagramCalls, 1)
 				w.WriteHeader(http.StatusUnprocessableEntity)
-				_, _ = w.Write([]byte(`{"detail":"boxplot not supported","error_code":"UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE"}`))
+				_, _ = w.Write([]byte(`{"detail":"boxplot not supported","error_code":"SANDBOX_EXEC_ERROR"}`))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(pytools.DiagramRenderResponse{
-				SVG: `<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>`, TikZ: `\draw (0,0) circle (1);`,
-				Width: 100, Height: 100,
-			})
+			const svg = `<svg viewBox="0 0 120 80"><circle cx="60" cy="40" r="20"/></svg>`
+			_ = json.NewEncoder(w).Encode(diagramRenderFixture(svg, pngData))
 		case "/embed/local":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"embedding": []float64{0.6, 0.8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
@@ -137,13 +135,8 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 		raw, _ := io.ReadAll(r.Body)
 		bodyStr := string(raw)
 		w.Header().Set("Content-Type", "text/event-stream")
-		var argsJSON string
-		switch {
-		case strings.Contains(bodyStr, "数理矢量图声明式规格生成契约") && strings.Contains(bodyStr, "中位数"):
-			argsJSON = `{"supported":true,"spec":{"kind":"chart","chart_type":"boxplot"}}`
-		case strings.Contains(bodyStr, "数理矢量图声明式规格生成契约"):
-			argsJSON = `{"supported":true,"spec":{"kind":"geometry","points":[{"id":"O","op":"coords","x":0,"y":0}]}}`
-		default:
+		argsJSON := diagramModelFixture(bodyStr)
+		if argsJSON == "" {
 			// Stage-1 extraction returning 2 questions across 2 pages.
 			argsJSON = `{"questions":[` +
 				`{"no":"1","kind":"written","maxScore":5,"page":1,"figure_page":1,"figure_bbox":[100,100,400,400],"figureKind":"geometry","stemLatex":"如图，已知圆 O 半径为 2，求面积。","answerLatex":"4\\pi","knowledgePoints":["圆的面积"]},` +
@@ -260,9 +253,9 @@ func TestPG16_RiverExtractPaperToIndexVectors_AndUnsupportedDiagramFallback(t *t
 			dpCount, srCount, piCount, pqEmbCount, qEmbCount)
 	}
 
-	// Verify Q1 has SVG, while Q2 hit UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE with ZERO retries and retained only spatial evidence.
-	if gotCalls := atomic.LoadInt32(&q2DiagramCalls); gotCalls != 1 {
-		t.Fatalf("expected ZERO retries on UNSUPPORTED_DIAGRAM_FALLBACK_IMAGE (1 call total), got %d", gotCalls)
+	// Q1 passes both gates. Q2 exhausts its drawing rounds and keeps only spatial evidence.
+	if gotCalls := atomic.LoadInt32(&q2DiagramCalls); gotCalls != 3 {
+		t.Fatalf("expected 3 rejected boxplot attempts, got %d", gotCalls)
 	}
 	var q1Svg, q2Svg, q2Img *string
 	var q1Mode, q2Mode string

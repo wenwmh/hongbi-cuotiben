@@ -132,7 +132,11 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 			rec.DiagramSpec = synth.DiagramSpec
 			rec.FigureMode = "svg"
 		} else if synthErr != nil {
-			rec.DiagramSpec = map[string]any{"pending_reason": synthErr.Error()}
+			reason := synthErr.Error()
+			if errors.Is(synthErr, context.DeadlineExceeded) {
+				reason = "配图待审：生成或复核超时。请重绘或提供合规 SVG"
+			}
+			rec.DiagramSpec = map[string]any{"pending_reason": reason}
 		}
 	}
 	if s.py != nil && len(rec.OptionFigures) > 0 && time.Until(stage2Deadline) > time.Second {

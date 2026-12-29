@@ -166,7 +166,6 @@ func (s *Service) synthesizeRecognizedOptionDiagrams(
 			Engine: s.engine, Config: modelCfg, PyTools: s.py,
 			StemLatex: rec.StemLatex + "\n选项 " + om.OptionKey, FigureKind: om.FigureKind,
 			LoadReferenceImage: loadRef, MaxModelCalls: 1,
-			AskTimeout: min(15*time.Second, max(3*time.Second, time.Until(deadline))),
 			OnMeta: func(m agent.AIMeta) {
 				if s.recordAuxUsage != nil {
 					s.recordAuxUsage(actorID, m)

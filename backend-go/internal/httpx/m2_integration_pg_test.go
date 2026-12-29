@@ -3,6 +3,7 @@ package httpx_test
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -76,8 +77,12 @@ func TestM2CrossModuleEndToEnd_AssembleIndexAllRerankRedrawAndSSE(t *testing.T) 
 			lastRankedOrder = ids
 			b, _ := json.Marshal(map[string]any{"rankedIds": ids})
 			toolArgs = string(b)
-		case strings.Contains(bodyStr, "数理矢量图声明式规格生成契约"):
-			toolArgs = `{"supported":true,"spec":{"kind":"geometry","points":[{"id":"A","op":"coords","x":0,"y":0}]}}`
+		case strings.Contains(bodyStr, "先独立辨认"):
+			toolArgs = `{"required_diagram_labels":[],"allowed_labels":[],"expected_panels":[]}`
+		case strings.Contains(bodyStr, "独立视觉审查"):
+			toolArgs = `{"topology_match":true,"markers_match":true,"labels_clean":true,"panel_layout_match":true,"no_spoiler":true,"correction":"","source_anomaly":""}`
+		case strings.Contains(bodyStr, "用受限 hb_draw"):
+			toolArgs = `{"code":"c=Canvas()\nc.circle((0,0),1)"}`
 		default:
 			toolArgs = `{"questions":[{"no":"1","kind":"written","maxScore":5,"page":1,"stemLatex":"立体几何外接球半径求解","answerLatex":"R=2","analysisLatex":"由正弦定理","knowledgePoints":["立体几何"]}]}`
 		}
@@ -90,13 +95,19 @@ func TestM2CrossModuleEndToEnd_AssembleIndexAllRerankRedrawAndSSE(t *testing.T) 
 	}))
 	defer upstream.Close()
 
+	pngData := makeSmallValidPNG(t)
 	tinyJPG, _ := base64.StdEncoding.DecodeString("/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=")
 	pySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/diagram/render":
-			_ = json.NewEncoder(w).Encode(pytools.DiagramRenderResponse{
-				SVG: `<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="30"/></svg>`, TikZ: `\draw (0,0) circle (1);`, Width: 100, Height: 100,
+		case "/v2/diagram/render-code":
+			const svg = `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5"/></svg>`
+			_ = json.NewEncoder(w).Encode(pytools.DiagramRenderCodeResponse{
+				SVG: svg, SanitizedSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(svg))),
+				PNGBase64: base64.StdEncoding.EncodeToString(pngData), OutputBytes: len(pngData), Width: 16, Height: 16,
+				Gate1:         pytools.Gate1Summary{Passed: true, VisibleGeometryCount: 1, PolicyVersion: "gate1-v3"},
+				GlyphCoverage: pytools.GlyphCoverage{ZeroTofu: true, LoadedFonts: []string{"Noto Sans"}},
+				Gate1Receipt:  "fixture-gate1-receipt", Landlock: "enforced_zero_fs",
 			})
 		case "/v2/pdf/render-to-dir":
 			var req pytools.PDFRenderToDirRequest
@@ -295,6 +306,23 @@ func TestM2CrossModuleEndToEnd_AssembleIndexAllRerankRedrawAndSSE(t *testing.T) 
 	mistakeID := decodeJSON[struct {
 		ID string `json:"id"`
 	}](t, mRec).ID
+
+	pageKey := "originals/paper/" + paperID + "/page.png"
+	if err := store.Put(ctx, pageKey, pngData); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Pool.Exec(ctx, `
+		WITH source AS (
+			INSERT INTO document_pages (id, owner_type, owner_id, page_set_id, page_index, source_file_index, source_page_no,
+				width_px, height_px, rotation_deg, full_image_key, preview_image_key, created_at)
+			VALUES (gen_random_uuid(), 'paper', $1, $1, 1, 0, 1, 16, 16, 0, $2, $2, now()) RETURNING id
+		)
+		INSERT INTO spatial_regions (id, document_page_id, target_type, target_id, sub_key, bbox_norm, crop_mode,
+			origin, verification_status, verification_note, created_at, updated_at)
+		SELECT gen_random_uuid(), id, 'question_stem_figure', $3, '', '[100,100,900,900]', 'default',
+			'ai', 'unverified', '', now(), now() FROM source`, paperID, pageKey, pq1ID); err != nil {
+		t.Fatalf("seed redraw reference: %v", err)
+	}
 
 	rdRec := f.do(http.MethodPost, "/papers/"+paperID+"/questions/"+pq1ID+"/redraw-figure", map[string]any{
 		"figureKind": "geometry",
