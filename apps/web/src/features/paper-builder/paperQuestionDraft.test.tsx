@@ -136,7 +136,7 @@ it('首屏原图失败收起原卷并展开预览，重试失败可翻页，恢�
   const matchMedia = window.matchMedia;
   vi.stubGlobal('matchMedia', (q: string) => ({ ...matchMedia(q), matches: q === '(min-width: 1024px)' }));
   vi.stubGlobal('innerWidth', 1366);
-  const { stem } = openEditor({ kind: 'choice', parts: [part] }, 2);
+  const { stem } = openEditor({ kind: 'choice', parts: [{ ...part, figureKind: 'illustration' }] }, 2);
   expect(screen.getByText('实时预览与配图重绘').parentElement).not.toHaveAttribute('open');
   change(stem, '草稿');
   fireEvent.error(screen.getByAltText('原卷第 1 页'));
@@ -255,4 +255,27 @@ it('拆题前保存失败留在编辑器，放弃后使用后台刷新的最新�
   const dialog = await screen.findByRole('dialog', { name: /原地拆题/ });
   expect(within(dialog).getByDisplayValue('远端题干')).toBeVisible();
   expect(within(dialog).getByDisplayValue('（2）第二问')).toBeVisible();
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('数理题干、独立选项和图形选项均引导矢量重绘，展示原卷异常提示', () => {
+  openEditor({
+    kind: 'choice', figureKind: 'geometry', optionsJson: ['A. 甲', 'B. 乙'],
+    parts: [{ ...part, figureKind: 'illustration' }], diagramSpec: { source_anomaly: '红笔改字' },
+  }, 2);
+  expect(screen.getByText(/原卷待核对：红笔改字/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /框选|重框/ })).toBeNull();
+  fireEvent.click(button('选项已在配图中'));
+  expect(screen.queryByRole('button', { name: /框选|重框/ })).toBeNull();
+  fireEvent.click(button('AI 矢量重绘'));
+  expect(screen.getByRole('dialog', { name: /AI 矢量重绘/ })).toBeInTheDocument();
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('插画母题保留重裁入口且独立保护数理小问', () => {
+  openEditor({ kind: 'choice', figureKind: 'illustration', parts: [part] }, 2);
+  expect(button('从原卷框选配图')).toBeEnabled();
+  expect(button('框选选项 A 配图')).toBeEnabled();
+  expect(screen.queryByRole('button', { name: /框选小问/ })).toBeNull();
+  expect(screen.queryByText(/小问 .*分选项独立配图/)).toBeNull();
 });

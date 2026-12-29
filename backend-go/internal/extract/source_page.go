@@ -22,6 +22,7 @@ func numberLogicalPages(pages []agent.PageImage) sourcePageMap {
 }
 
 func (sources sourcePageMap) restore(q *ExtractedQuestionRow) {
+	discardModelArtwork(q)
 	original := func(page *int) *int {
 		if page == nil {
 			return nil
@@ -48,6 +49,25 @@ func (sources sourcePageMap) restore(q *ExtractedQuestionRow) {
 	}
 }
 
+// Stage 1 describes locations only. Even unlocated nested options must not
+// carry model-supplied vector markup around the rendering and review gates.
+func discardModelArtwork(q *ExtractedQuestionRow) {
+	q.FigureSvg, q.FigureTikz = nil, nil
+	if IsProgrammaticDiagramKind(q.FigureKind) {
+		q.DiagramSpec = nil
+	}
+	for i := range q.StructuredOptions {
+		q.StructuredOptions[i].FigureSvg = nil
+	}
+	for i := range q.Parts {
+		part := &q.Parts[i]
+		part.FigureSvg = nil
+		for j := range part.StructuredOptions {
+			part.StructuredOptions[j].FigureSvg = nil
+		}
+	}
+}
+
 func sortExamPagesSilently(ctx context.Context, engine *agent.ReActEngine, cfg agent.ModelConfig, pages []agent.PageImage, onMeta func(agent.AIMeta)) ([]agent.PageImage, bool) {
 	if engine == nil || len(pages) <= 1 || len(pages) > 12 {
 		return pages, false
@@ -60,7 +80,7 @@ func sortExamPagesSilently(ctx context.Context, engine *agent.ReActEngine, cfg a
 		},
 		"required": []string{"order"},
 	}
-	sortCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	sortCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	res, err := engine.Run(sortCtx, agent.RunRequest{
 		Config:       cfg,
@@ -68,8 +88,6 @@ func sortExamPagesSilently(ctx context.Context, engine *agent.ReActEngine, cfg a
 		Pages:        pages,
 		OutputSchema: schema,
 		ImageDetail:  agent.ImageDetailLow,
-		MaxThinking:  "low",
-		MaxTokens:    1024,
 		OnMeta:       onMeta,
 	})
 	if err != nil {

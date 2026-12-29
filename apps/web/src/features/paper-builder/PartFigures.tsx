@@ -1,4 +1,5 @@
 import { Crop, X } from 'lucide-react';
+import { isMathVectorFigureKind } from '@/lib/format';
 import { api } from '@/lib/api';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
 import { cn } from '@/components/ui/utils';
@@ -13,10 +14,13 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
     paperId, pageCount, question, setPartDrafts, setRecropOptionTarget, clearOptionFigureMutation,
     optionFigureActionBusy,
   } = editor;
+  const savedPart = question.parts?.find((item, i) => (item.id || `p-${i + 1}`) === part.id);
+  const vectorOnly = isMathVectorFigureKind(editor.figureKind) || isMathVectorFigureKind(question.figureKind)
+    || isMathVectorFigureKind(savedPart?.figureKind);
   return (
     <>
       {(part.kind === 'choice' || part.structuredOptions.length > 0) &&
-        (pageCount > 0 ||
+        ((!vectorOnly && pageCount > 0) ||
           part.structuredOptions.some(
             (o) => Boolean(o.figureImageKey?.trim() || o.figureSvg?.trim()),
           )) && (() => {
@@ -83,6 +87,11 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
                   </div>
                 )}
               </div>
+              {vectorOnly && (
+                <p className="text-xs text-[var(--ink-secondary)]">
+                  小问选项请使用矢量图。「AI 矢量重绘」可在预览中重绘题干图。
+                </p>
+              )}
               <div className="space-y-1.5">
                 {partOptRows.map((row) => {
                   const rowImageUrl = row.figureImageKey
@@ -123,7 +132,7 @@ export function PartFigures({ editor, part, idx }: { editor: QuestionEditor; par
                         </p>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        {pageCount > 0 && (
+                        {!vectorOnly && pageCount > 0 && (
                           <button
                             type="button"
                             disabled={optionFigureActionBusy || editor.sourceUnavailable}

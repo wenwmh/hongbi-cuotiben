@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { FigureKind, MistakeFigureMode, OptionLayout, PaperDetail, PaperQuestion } from '@hongbi/schema';
 import { type NormalizedQuestionDraft, type QuestionConflictDiffItem } from '../papers/paperQuestionDraft';
+import { isMathVectorFigureKind } from '@/lib/format';
 import { useToast } from '@/app/providers';
 
 import {
@@ -161,6 +162,16 @@ export function useQuestionForm({
       setHighlightedPartId(recropRequest.partId);
     }
 
+    const part = question.parts?.find((item, index) =>
+      (recropRequest.partId && (item.id || `p-${index + 1}`) === recropRequest.partId) ||
+      (recropRequest.partNo && item.partNo === recropRequest.partNo),
+    );
+    if (isMathVectorFigureKind(figureKind) || isMathVectorFigureKind(question.figureKind) ||
+      isMathVectorFigureKind(part?.figureKind)) {
+      if (recropRequest.target === 'stem') setRedrawOpen(true);
+      return;
+    }
+
     if (pageCount > 0 && !sourceUnavailable) {
       if (
         (recropRequest.target === 'option' || recropRequest.target === 'part_option') &&
@@ -175,7 +186,7 @@ export function useQuestionForm({
         setRecropOpen(true);
       }
     }
-  }, [recropRequest, question.id, pageCount, sourceUnavailable, onConsumeRecropRequest]);
+  }, [recropRequest, question.id, question.figureKind, question.parts, figureKind, pageCount, sourceUnavailable, onConsumeRecropRequest]);
 
   const rawMaxScore = Number(maxScoreText);
   const invalidScore = !maxScoreText.trim() || !Number.isFinite(rawMaxScore) || rawMaxScore < 0;

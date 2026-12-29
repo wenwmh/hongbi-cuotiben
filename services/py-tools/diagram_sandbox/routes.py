@@ -37,6 +37,8 @@ class DiagramRenderCodeRequest(BaseModel):
     job_id: str | None = Field(default=None, min_length=1, max_length=64)
     output_rel_key: str | None = Field(default=None, min_length=1, max_length=256)
     expected_labels: list[LabelItem] = Field(default_factory=list, max_length=32)
+    required_diagram_labels: list[LabelItem] = Field(default_factory=list, max_length=32)
+    allowed_labels: list[LabelItem] | None = Field(default=None, max_length=32)
     expected_panels: list[LabelItem] = Field(default_factory=list, max_length=12)
     timeout_sec: float = Field(default=4.0, ge=0.5, le=10.0)
 
@@ -157,12 +159,13 @@ def _verify_with_effective_requirements(
     job_id: str | None,
     expected_labels: list[str],
     expected_panels: list[str],
+    label_plan: dict[str, list[str] | None] | None = None,
     receipt_data: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[str], list[str]] | JSONResponse:
     try:
         verified = verify_svg_and_gate1_isolated(
             svg_str, zoom=zoom, extra_text=extra_text,
-            expected_labels=expected_labels, expected_panels=expected_panels,
+            expected_labels=expected_labels, expected_panels=expected_panels, label_plan=label_plan,
         )
     except SVGSanitizeError as exc:
         return _err(422, "SVG_SANITIZE_ERROR", str(exc))
@@ -182,7 +185,7 @@ def _verify_with_effective_requirements(
         try:
             verified = verify_svg_and_gate1_isolated(
                 str(verified["svg"]), zoom=zoom, extra_text=extra_text,
-                expected_labels=eff_labels, expected_panels=eff_panels,
+                expected_labels=eff_labels, expected_panels=eff_panels, label_plan=label_plan,
             )
         except SVGSanitizeError as exc:
             return _err(422, "SVG_SANITIZE_ERROR", str(exc))
@@ -221,6 +224,7 @@ def _execute_render_code_sync(body: DiagramRenderCodeRequest) -> DiagramRenderCo
         job_id=body.job_id,
         expected_labels=body.expected_labels,
         expected_panels=body.expected_panels,
+        label_plan={"required_diagram_labels": body.required_diagram_labels, "allowed_labels": body.allowed_labels},
     )
     if isinstance(vr, JSONResponse):
         return vr
