@@ -326,7 +326,7 @@ it('学生页面统一使用石白纸面令牌，避免恢复旧色值和过小�
   for (const file of components) {
     const source = readFileSync(`${dir}/${file}`, 'utf8');
     expect(source, file).not.toMatch(/#(?:16324F|0F253B|F6F8FB|F7F9FC|EAF0F7|F3F5F8|FFFFFF|E2E8F0|12161F)\b/i);
-    expect(source, file).not.toMatch(/text-\[(?:9|10|11|10\.5)px\]/);
+    expect(source, file).not.toMatch(/text-\[(?:[0-9]|1[01])(?:\.\d+)?px\]/);
   }
 });
 
@@ -583,6 +583,24 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       expect(mockStudentApi.joinClass).toHaveBeenCalledWith('654321');
       expect(screen.getByRole('button', { name: /^全部/ })).toHaveAttribute('aria-pressed', 'true');
       expect(screen.queryByLabelText('6 位数字班级码')).toBeNull();
+    });
+
+    it('班级缓存只有一个班时，仍可切换到作业列表中出现的第二个班', async () => {
+      const [math, physics] = sampleClasses;
+      mockStudentApi.listMyClasses.mockResolvedValue([math]);
+      mockStudentApi.listMyAssignments.mockResolvedValue([
+        makeAssignmentItem('a1', '数学练习'),
+        makeAssignmentItem('a2', '物理练习', { classId: physics.id, className: physics.name }),
+      ]);
+      renderStudentRoute('/student/assignments');
+
+      const bar = await screen.findByRole('region', { name: '班级筛选与快速入班' });
+      expect(within(bar).getByRole('button', { name: math.name })).toBeInTheDocument();
+      fireEvent.click(within(bar).getByRole('button', { name: physics.name }));
+      expect(screen.getByText('物理练习')).toBeInTheDocument();
+      expect(screen.queryByText('数学练习')).toBeNull();
+      fireEvent.click(within(bar).getByRole('button', { name: /^全部/ }));
+      expect(screen.getByText('数学练习')).toBeInTheDocument();
     });
 
     it('多份可补交作业按截止时间从早到晚排列', async () => {

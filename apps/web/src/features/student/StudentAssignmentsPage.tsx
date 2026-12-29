@@ -122,7 +122,6 @@ export function StudentAssignmentsPage() {
   const classes = classesQuery.data ?? [];
 
   const classTabs = useMemo(() => {
-    if (classes.length === 1) return [];
     const map = new Map<string, string>();
     for (const cls of classes) {
       map.set(cls.id, cls.name);
@@ -393,7 +392,7 @@ export function StudentAssignmentsPage() {
               }}
               className={cn(
                 'ml-auto inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-[var(--radius-control)] text-xs font-medium transition-colors cursor-pointer',
-                classTabs.length > 0 && 'border border-[var(--border-strong)] px-3',
+                classTabs.length > 0 ? 'border border-[var(--border-strong)] px-3' : 'px-2.5',
                 quickJoinOpen
                   ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
                   : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]',

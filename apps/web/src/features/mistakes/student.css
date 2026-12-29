@@ -1,7 +1,7 @@
-.hb-student-book {overflow-wrap:anywhere;color:#12161f}
+.hb-student-book {overflow-wrap:anywhere;color:var(--ink-primary)}
 .hb-student-book button,.hb-student-book a {box-shadow:none!important;background-image:none!important;white-space:normal}
 .hb-student-book .truncate {overflow:visible;text-overflow:clip;white-space:normal}
-.hb-student-book :is(button,a):focus-visible {outline:2px solid #16324f;outline-offset:2px}
+.hb-student-book :is(button,a):focus-visible {outline:2px solid var(--accent-link);outline-offset:2px}
 .hb-student-book [data-slot=assignment-queue-bar] {border-radius:10px}
 .hb-student-book [data-slot=assignment-queue-bar] button {flex-shrink:0}
 @media(max-width:640px){
