@@ -214,7 +214,7 @@ export function AdminShell() {
             <div className="flex items-center justify-between gap-2 px-1 pt-1">
               <div className="min-w-0">
                 <p className="truncate text-xs font-medium text-[var(--ink-primary)]">{user.username}</p>
-                <p className="text-[11px] text-[var(--ink-muted)]">系统治理空间</p>
+                <p className="text-xs text-[var(--ink-muted)]">系统治理空间</p>
               </div>
               <Badge tone="brand">管理员</Badge>
             </div>

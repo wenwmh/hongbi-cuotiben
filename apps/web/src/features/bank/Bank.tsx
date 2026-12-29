@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { paperTabPath } from './usePaperList';
 import { Camera, Upload, PenLine, Search } from 'lucide-react';
 import { Switch } from '@/components/ui/controls';
-import { PaperBuilder } from '../paper-builder/PaperBuilder';
+import { BuilderRoute } from './BuilderRoute';
 import { useBank, type BankProps } from './useBank';
 import './workspace.css';
 import './bank.css';
@@ -38,25 +38,11 @@ function Facets({
 export function Bank(props: BankProps) {
   const bank = useBank(props);
   const {
-    setSelectedMap, upload, query, setQuery, term, setTerm, filters, offset, setSimilar,
-    setEditing, setPhoto, building, setBuilding, search, root, photos, remaining, classroom, feed,
-    rates, page, custom, ranked, selected, resetFocus, filter,
+    upload, query, setQuery, term, setTerm, filters, offset, setSimilar,
+    setEditing, setPhoto, building, search, root, photos, remaining, classroom, feed,
+    rates, page, custom, ranked, resetFocus, filter,
   } = bank;
-  if (building)
-    return (
-      <PaperBuilder
-        initial={building}
-        back={(rows) => {
-          setBuilding(undefined);
-          setSelectedMap(
-            new Map(
-              [...rows, ...selected.filter((q) => q.poolStatus === 'incomplete')].map((q) => [q.id, q]),
-            ),
-          );
-          resetFocus();
-        }}
-      />
-    );
+  if (building) return <BuilderRoute bank={bank} />;
 
   return (
     <div ref={root} className="hb-work hb-bank" data-slot="question-pool-workbench">

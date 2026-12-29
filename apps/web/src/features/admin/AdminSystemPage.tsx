@@ -70,7 +70,7 @@ export function AdminSystemPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+      <header className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 sm:px-6 lg:px-7 py-4">
         <h1 className="flex items-center gap-2 font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
           <ShieldCheck className="h-5 w-5 text-[var(--brand)]" />
           系统与安全
@@ -80,7 +80,7 @@ export function AdminSystemPage() {
         </p>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-7 py-6">
         <div className="mx-auto grid w-full max-w-6xl grid-cols-1 gap-6 xl:grid-cols-2">
           {/* 左侧：运行期品牌预览与三角色权限隔离说明 */}
           <div className="space-y-5">

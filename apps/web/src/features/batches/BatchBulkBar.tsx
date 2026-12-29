@@ -57,7 +57,7 @@ export function BatchBulkBar({
   return (
     <div
       data-slot="batches-bulk-bar"
-      className="sticky top-0 z-20 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs"
+      className={cn('text-xs', jobs.length > 0 && 'w-full')}
     >
       {totalVisible > 0 && (
         <div className="flex flex-wrap items-center gap-3">
@@ -73,10 +73,10 @@ export function BatchBulkBar({
               }
               onCheckedChange={toggleAll}
             />
-            <span>全选当前列表（{available.length}）</span>
+            <span>全选<span className="hidden xl:inline">当前列表</span>（{available.length}）</span>
           </label>
           {selected.length === 0 && (
-            <span aria-live="polite" className="text-[var(--ink-muted)]">已选 0 项</span>
+            <span aria-live="polite" className="sr-only">已选 0 项</span>
           )}
           {available.length < totalVisible && (
             <span className="text-[var(--ink-muted)]">{totalVisible - available.length} 项删除中</span>
@@ -137,10 +137,10 @@ export function BatchBulkBar({
           </div>
 
           <details open={failedCount > 0} className="min-w-0">
-            <summary className="cursor-pointer py-0.5 text-[11px] text-[var(--ink-secondary)]">
+            <summary className="cursor-pointer py-0.5 text-xs text-[var(--ink-secondary)]">
               {failedCount > 0 ? `查看失败原因与逐项结果（${failedCount} 项未删除）` : '查看逐项删除结果'}
             </summary>
-            <ul className="mt-1.5 max-h-44 space-y-1 overflow-y-auto pb-1 text-[11px]">
+            <ul className="mt-1.5 max-h-44 space-y-1 overflow-y-auto pb-1 text-xs">
               {jobs.map((job) => (
                 <li
                   key={job.id}
@@ -193,7 +193,7 @@ export function BatchDeleteDialog({ management }: { management: Management }) {
     >
       <div className="space-y-2.5">
         {protectedCount > 0 && (
-          <p className="rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] leading-relaxed text-[var(--verdict-review)]">
+          <p className="rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--bg-surface)] px-3 py-2 text-xs leading-relaxed text-[var(--verdict-review)]">
             注意：所选范围中有 {protectedCount} 项仍处于开放收卷或批改进行中，系统会保护跳过并保留在列表，请先关闭作业或等待批改完成后重试。
           </p>
         )}
@@ -201,7 +201,7 @@ export function BatchDeleteDialog({ management }: { management: Management }) {
           {targets.map((row) => (
             <li key={row.batchId} className="break-words text-[var(--ink-primary)]">
               <span className="font-medium">{row.displayTitle}</span>
-              <span className="ml-1 text-[11px] text-[var(--ink-muted)]">
+              <span className="ml-1 text-xs text-[var(--ink-muted)]">
                 （{describeBatchRowScope(row)}）
               </span>
             </li>

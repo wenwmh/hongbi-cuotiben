@@ -3,7 +3,6 @@ import { ListSyncError } from '@/components/ListSyncError';
 import { Button, EmptyState } from '@/components/ui/primitives';
 import { Skeleton } from '@/components/ui/controls';
 import { patchSearchParams } from '@/lib/urlState';
-import { BatchBulkBar } from '../BatchBulkBar';
 import { AssessmentRow } from './AssessmentRow';
 import type { TeacherDeskModel } from '../BatchesPage';
 
@@ -14,21 +13,15 @@ export function AssessmentLedger({ model }: { model: TeacherDeskModel }) {
   } = model.route;
   const {
     filtered, hasActiveFilter, searchMetadataPending, resultsComplete, attentionRows, recentRows,
-    batchManagement,
   } = model.ledger;
 
   return (
     <>
-      {/* 批量管理与分组任务流 */}
-      {(filtered.length > 0 || batchManagement.jobs.length > 0) && (
-        <BatchBulkBar management={batchManagement} totalVisible={filtered.length} />
-      )}
-
       {batchesQuery.isPending && assignmentsQuery.isPending ? (
         <div className="divide-y divide-[var(--border-default)] border-y border-[var(--border-default)]">
           {Array.from({ length: 5 }).map((_, i) => (
             <div key={i} className="flex items-center justify-between gap-4 px-5 py-4">
-              <div className="space-y-2">
+              <div className="space-y-1">
                 <Skeleton className="h-4 w-56" />
                 <Skeleton className="h-3 w-40" />
               </div>
@@ -80,10 +73,10 @@ export function AssessmentLedger({ model }: { model: TeacherDeskModel }) {
         <div
           aria-label="作业与阅卷列表"
           data-slot="assessment-ledger"
-          className="space-y-5"
+          className="space-y-3"
         >
           {attentionRows.length > 0 && (
-            <section data-slot="assessment-attention-group" className="space-y-2">
+            <section data-slot="assessment-attention-group" className="space-y-1">
               <div className="flex items-center justify-between px-0.5">
                 <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-secondary)]">
                   待处理{resultsComplete ? `（${attentionRows.length}）` : ''}
@@ -96,7 +89,7 @@ export function AssessmentLedger({ model }: { model: TeacherDeskModel }) {
           )}
 
           {recentRows.length > 0 && (
-            <section data-slot="assessment-recent-group" className="space-y-2">
+            <section data-slot="assessment-recent-group" className="space-y-1">
               {attentionRows.length > 0 && (
                 <div className="px-0.5">
                   <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-muted)]">

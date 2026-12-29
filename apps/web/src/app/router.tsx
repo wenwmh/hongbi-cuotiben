@@ -78,6 +78,7 @@ function AdminAuthGate() {
     return <Navigate to={`/login?next=${next}`} replace />;
   }
 
+  if (user.mustChangePassword) return <FirstPasswordPage user={user} />;
   if (user.role === 'student') {
     return <Navigate to="/student/assignments" replace />;
   }
@@ -109,6 +110,7 @@ function TeacherAuthGate() {
     return <Navigate to={`/login?next=${next}`} replace />;
   }
 
+  if (user.mustChangePassword) return <FirstPasswordPage user={user} />;
   if (user.role === 'student') {
     return <Navigate to="/student/assignments" replace />;
   }

@@ -47,7 +47,7 @@
 .review-top a.review-batch { max-width: 22%; color: var(--ink-muted); }
 .review-mode { margin: 0 auto; padding: 3px; border-radius: 7px; gap: 0; background: var(--bg-canvas); }
 .review-mode button { padding: 5px 16px; }
-.review-mode button[aria-pressed=true] { background: white; border: 1px solid var(--border-default); }
+.review-mode button[aria-pressed=true] { background: transparent; }
 .review-alert { background: var(--verdict-wrong-bg); color: var(--verdict-wrong); padding: 8px 24px; }
 .review-body {
   min-height: 0;

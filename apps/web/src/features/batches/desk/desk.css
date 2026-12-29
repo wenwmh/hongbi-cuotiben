@@ -9,65 +9,11 @@
   font-family: var(--font-display);
 }
 
-[data-slot=batches-centered-desk] :is(.desk-focus, .desk-shortcuts, [data-slot=desk-attention]) {
-  background: transparent;
-  border-radius: 0;
-  box-shadow: none;
-  padding-inline: 0;
-}
-
-[data-slot=batches-centered-desk] [data-slot=desk-attention] {
-  border-block: 1px solid var(--border-default);
-  padding-block: 8px;
-}
-
-[data-slot=batches-centered-desk] [data-slot=attention-index] button {
-  padding-block: 2px;
-  min-height: 36px;
-}
-
-[data-slot=batches-centered-desk] [data-slot=attention-index] [data-tone=review] > span:first-child {
-  background: transparent;
-  padding: 0;
-}
-
-[data-slot=batches-centered-desk] .desk-focus {
-  padding-block: 0;
-}
-
-[data-slot=batches-centered-desk] .desk-focus dl {
-  display: flex;
-  gap: 8px 24px;
-  flex-wrap: wrap;
-  margin-block: 12px;
-  padding: 0;
-  border: 0;
-}
-
-[data-slot=batches-centered-desk] .desk-focus dl > div {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-[data-slot=batches-centered-desk] .desk-focus dd {
-  font-size: 16px;
-}
-
-[data-slot=batches-centered-desk] [data-slot=batches-bulk-bar] {
-  background: var(--bg-canvas);
-  border-width: 0;
-  border-top: 1px solid var(--border-default);
-  border-radius: 0;
-  padding-inline: 0;
-}
-
-[data-slot=batches-centered-desk] .desk-shortcuts {
-  border-top: 1px solid var(--border-default);
+@media (min-width: 768px) {
+  .desk-heading > div:first-child { display: flex; align-items: center; gap: 16px; }
+  .desk-heading [data-slot=quick-grade-dropbar] { margin-top: 0; }
 }
 
 @media (max-width: 640px) {
   [data-slot=batches-centered-desk] .desk-heading h1 { font-size: 24px; }
-  [data-slot=batches-centered-desk] .desk-focus dl { display: grid; }
-  [data-slot=batches-centered-desk] [data-slot=attention-index] button { min-height: 44px; }
 }

@@ -23,15 +23,15 @@ export function useQuestionDetail(push: BankState['push']) {
   };
 }
 
-export function AnswerPreview({ question }: { question: BankQuestion }) {
-  const detail = useQuery(detailQuery(question));
-  if (detail.data) return <Question q={detail.data} answers />;
+export function AnswerPreview({ question, open }: { question: BankQuestion; open: boolean }) {
+  const detail = useQuery({ ...detailQuery(question), enabled: open });
+  const answer = open ? detail.data : undefined;
   return (
     <>
-      <Question q={question} />
-      {detail.isError ? (
+      <Question q={answer ?? question} answers={Boolean(answer)} />
+      {open && !answer && (detail.isError ? (
         <button className="hb-link" onClick={() => void detail.refetch()}>解析读取失败，重试</button>
-      ) : <p role="status">正在读取解析…</p>}
+      ) : <p role="status">正在读取解析…</p>)}
     </>
   );
 }

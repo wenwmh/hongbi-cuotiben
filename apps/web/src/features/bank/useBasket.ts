@@ -1,69 +1,52 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useState, type SetStateAction } from 'react';
 import type { PoolQuestionView } from '@hongbi/schema';
-import { getSessionEpoch, onSessionEpochBump } from '@/lib/sessionChanges';
+import { readBasket, saveBasket, useBasketStore } from '@/lib/basketStore';
 
-const prefix = 'hongbi:question-basket:';
 type Selection = Map<string, PoolQuestionView>;
 
-// The page may already be unmounted when logout or a cross-tab switch happens.
-function clearBaskets(except?: string) {
-  try {
-    for (let i = sessionStorage.length - 1; i >= 0; i--) {
-      const key = sessionStorage.key(i);
-      if (key?.startsWith(prefix) && key !== except) sessionStorage.removeItem(key);
-    }
-  } catch {
-    // Private browsing can disable storage. Selection still works in memory.
-  }
-}
-onSessionEpochBump(() => clearBaskets());
-
-function readIds(key: string): string[] {
-  try {
-    const ids: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]');
-    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
-  } catch {
-    return [];
-  }
+export function useBasketCount(userId?: string) {
+  const count = useBasketStore((state) => state.userId === userId ? state.ids.length : 0);
+  useLayoutEffect(() => {
+    if (userId) saveBasket(userId, readBasket(userId), useBasketStore.getState().revision);
+  }, [userId]);
+  return count;
 }
 
-// Persist only ordered IDs. Rehydrate against the signed-in teacher's complete library.
+// 只保存有序 ID。每次重进题库从当前账号的完整目录恢复题面。
 export function useBasket(userId: string | undefined, catalog?: PoolQuestionView[]) {
-  const key = userId ? prefix + userId : undefined;
-  const [basket, setBasket] = useState<Selection>(() => new Map());
-  const [pendingIds, setPendingIds] = useState(() => (key ? readIds(key) : []));
-  const [epoch] = useState(getSessionEpoch);
+  const revision = useBasketStore((state) => state.revision);
+  function initial() {
+    return { userId, revision, pending: readBasket(userId), rows: new Map<string, PoolQuestionView>() };
+  }
+  const [basket, setBasket] = useState(initial);
+  if (basket.userId !== userId || basket.revision !== revision) setBasket(initial());
 
-  useLayoutEffect(() => {
-    if (key) clearBaskets(key);
-    return onSessionEpochBump(() => {
-      setBasket(new Map());
-      setPendingIds([]);
+  const select = useCallback((update: SetStateAction<Selection>) => {
+    setBasket((prev) => {
+      if (prev.userId !== userId || prev.revision !== revision) return prev;
+      const rows = typeof update === 'function' ? update(prev.rows) : update;
+      if (rows === prev.rows) return prev;
+      const pending = typeof update !== 'function' && !rows.size ? [] : prev.pending;
+      return { ...prev, rows, pending };
     });
-  }, [key]);
+  }, [userId, revision]);
 
   useLayoutEffect(() => {
-    if (!catalog || !pendingIds.length || epoch !== getSessionEpoch()) return;
+    if (!catalog || !basket.pending.length) return;
     const current = new Map(catalog.map((q) => [q.id, q]));
     const saved: Selection = new Map();
-    for (const id of pendingIds) {
+    for (const id of basket.pending) {
       const row = current.get(id);
       if (row) saved.set(id, row);
     }
-    setBasket((prev) => new Map([...saved, ...prev]));
-    setPendingIds([]);
-  }, [catalog, pendingIds, epoch]);
+    setBasket((prev) => ({ ...prev, rows: new Map([...saved, ...prev.rows]), pending: [] }));
+  }, [catalog, basket.pending]);
 
-  useEffect(() => {
-    if (!key || epoch !== getSessionEpoch()) return;
-    // A teacher can add questions from page one while the rest is loading.
-    const ids = new Set([...pendingIds, ...basket.keys()]);
-    try {
-      if (ids.size) sessionStorage.setItem(key, JSON.stringify([...ids]));
-      else sessionStorage.removeItem(key);
-    } catch {
-      // A storage quota failure must not prevent in-memory edits.
-    }
-  }, [key, basket, pendingIds, epoch]);
-  return [basket, setBasket] as const;
+  useLayoutEffect(() => {
+    if (!userId) return;
+    const ids = new Set([...basket.pending, ...basket.rows.keys()]);
+    saveBasket(userId, [...ids], revision);
+  }, [userId, revision, basket]);
+
+  return [basket.rows, select, basket.pending.length > 0] as const;
 }

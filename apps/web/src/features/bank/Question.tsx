@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
+import { CollapseMotion } from '@/components/ui/motion';
 import { MathText } from '@/components/MathText';
 import { ModalDialog, Select } from '@/components/ui/primitives';
 import { api, ApiError } from '@/lib/api';
@@ -21,7 +22,7 @@ export function Question({ q, answers = false }: { q: BankQuestion; answers?: bo
         showPartAnswers={answers}
         figureImageUrl={q.figureImageKey ? api.poolQuestionFigureUrl(q.id, q.figureImageKey) : null}
       />
-      {answers && (
+      <CollapseMotion open={answers} fade={false}>
         <div className="hb-answer">
           <div>
             <b>答案　</b>
@@ -34,7 +35,7 @@ export function Question({ q, answers = false }: { q: BankQuestion; answers?: bo
             </div>
           )}
         </div>
-      )}
+      </CollapseMotion>
     </>
   );
 }

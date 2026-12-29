@@ -66,6 +66,8 @@ export function invalidateBatchAndAssignmentCaches(
     void queryClient.invalidateQueries({ queryKey: ['batch', targetBatchId, 'stats'] });
   }
   void queryClient.invalidateQueries({ queryKey: ['batches'] });
+  void queryClient.invalidateQueries({ queryKey: ['batch', 'bank-history'] });
+  void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
   void queryClient.invalidateQueries({ queryKey: ['assignment'] });
   void queryClient.invalidateQueries({ queryKey: ['assignments'] });
   void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });

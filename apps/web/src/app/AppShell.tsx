@@ -22,13 +22,15 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useToast } from './providers';
+import { useBasketCount } from '@/features/bank/useBasket';
+import { BasketLink, LibraryNavigation } from './LibraryNavigation';
 
 const FULLSCREEN_ROUTE_PATTERNS = [/^\/batches\/[^/]+\/review\/?$/, /^\/batches\/[^/]+\/submissions\/[^/]+$/, /^\/papers\/[^/]+$/];
 
 export function AppShell() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion();
@@ -73,8 +75,7 @@ export function AppShell() {
   const brand = useBrand();
   const nav = useTeacherNav(user, isFullscreenWorkbench);
   const currentClass = nav.classes.find((item) => item.id === nav.classId);
-  const libraryTab = searchParams.get('tab');
-  const showPapers = libraryTab === 'papers' || libraryTab === 'search';
+  const basketCount = useBasketCount(user?.id);
 
   const showLibrarySwitch = location.pathname === '/papers';
 
@@ -136,6 +137,7 @@ export function AppShell() {
             </nav>
 
             <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+              <BasketLink count={basketCount} classId={nav.classId} />
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button className="desk-class" type="button" aria-label="切换班级">
@@ -242,42 +244,7 @@ export function AppShell() {
         </header>
       )}
 
-      {!isFullscreenWorkbench && showLibrarySwitch && (
-        <nav
-          aria-label="题库与试卷子导航"
-          className="no-print flex min-h-9 max-sm:min-h-[44px] shrink-0 items-center border-b border-[var(--border-default)] bg-[var(--bg-subtle)] py-0.5"
-        >
-          <div className="mx-auto flex w-full min-w-0 max-w-[1240px] items-center gap-1.5 px-4 sm:px-6">
-            {[
-              { to: withClassId('/papers', nav.classId), label: '题库', active: !showPapers },
-              { to: withClassId('/papers?tab=papers', nav.classId), label: '试卷', active: showPapers },
-            ].map((sub) => (
-              <Link
-                key={sub.to}
-                to={sub.to}
-                aria-current={sub.active ? 'page' : undefined}
-                className={cn(
-                  'relative inline-flex min-h-7 max-sm:min-h-[40px] items-center rounded-[4px] px-2.5 text-xs font-medium transition-colors',
-                  sub.active
-                    ? 'text-[var(--brand-ink)]'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]',
-                )}
-              >
-                {sub.active && (
-                  <motion.span
-                    layoutId={reducedMotion ? undefined : 'teacher-library-subnav-indicator'}
-                    transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
-                    data-slot="subnav-active-indicator"
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
-                  />
-                )}
-                <span className="relative z-10">{sub.label}</span>
-              </Link>
-            ))}
-          </div>
-        </nav>
-      )}
+      {showLibrarySwitch && <LibraryNavigation count={basketCount} classId={nav.classId} />}
 
       <main className="print-flow flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <RouteSoftTransition

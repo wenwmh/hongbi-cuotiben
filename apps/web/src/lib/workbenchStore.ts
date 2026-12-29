@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { resetBasket } from './basketStore';
 
 export type CanvasTool = 'select' | 'draw' | 'pan';
 
@@ -69,12 +70,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
 
   setupBannerDismissed: false,
   dismissSetupBanner: () => set({ setupBannerDismissed: true }),
-  resetSessionTransientUi: () =>
+  resetSessionTransientUi: () => {
+    resetBasket();
     set({
       commandPaletteOpen: false,
       shortcutsHelpOpen: false,
       setupBannerDismissed: false,
-    }),
+    });
+  },
 
   canvasTool: 'select',
   setCanvasTool: (canvasTool) => set({ canvasTool }),

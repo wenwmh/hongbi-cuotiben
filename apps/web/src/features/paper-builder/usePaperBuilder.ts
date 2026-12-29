@@ -39,11 +39,13 @@ export async function checkPrintImages(sheet: HTMLElement) {
 export function usePaperBuilder({
   initial,
   back,
+  onSelectionChange,
 }: {
   initial: PoolQuestionView[];
   back: (rows: PoolQuestionView[]) => void;
+  onSelectionChange?: (rows: PoolQuestionView[]) => void;
 }) {
-  const [sections, setSections] = useState(() => groupQuestions(initial));
+  const [sections, updateSections] = useState(() => groupQuestions(initial));
   const [teacher, setTeacher] = useState(false);
   const [visible, setVisible] = useState(new Set(components));
   const [title, setTitle] = useState((initial[0]?.subject || '数学') + ' · 专项练习卷');
@@ -94,6 +96,10 @@ export function usePaperBuilder({
     },
   });
   const blocked = !title.trim() || pending.length > 0 || action.isPending || !items.length;
+  function setSections(next: Section[]) {
+    updateSections(next);
+    onSelectionChange?.(next.flatMap((s) => s.items.map((item) => item.q)));
+  }
   function changeGroup(index: number, rows: Section['items']) {
     setSections(
       sections.map((s, i) => (i === index ? { ...s, items: rows } : s)).filter((s) => s.items.length),
