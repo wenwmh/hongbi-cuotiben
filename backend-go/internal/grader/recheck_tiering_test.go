@@ -73,7 +73,11 @@ func TestRecheckTieringAndFailurePersistence(t *testing.T) {
 	for len(answers) < 3+grader.MaxRecheckPerSubmission {
 		add("choice", "D", "C", "wrong", "", 0, false)
 	}
+	// Bound questions come first. Keep both extras unbound so the blank
+	// gets the last blind read and the anchored answer exceeds the budget.
 	add("written", "42", "42", "correct", "", 4, false)
+	draft.Questions = draft.Questions[:len(draft.Questions)-1]
+	overBudgetNo := strconv.Itoa(len(answers))
 	answers[len(answers)-1]["anchor_y"] = 850
 	draft.Questions = append(draft.Questions, grader.DraftStandardQuestion{
 		No: "99", Kind: "fill", StemLatex: "漏判题", AnswerLatex: "5", MaxScore: 4,
@@ -128,13 +132,13 @@ func TestRecheckTieringAndFailurePersistence(t *testing.T) {
 		if status != "needs_review" || comment == "" {
 			t.Errorf("unsafe question %s: %s %s", no, status, comment)
 		}
-		if (no == "4" || no == strconv.Itoa(len(answers))) && (sliceKey == nil || *sliceKey == "") {
+		if (no == "4" || no == overBudgetNo) && (sliceKey == nil || *sliceKey == "") {
 			t.Errorf("correct question %s sent to review without an answer slice", no)
 		}
-		if (no == "10" || no == "11") && audit != "failed" {
-			t.Errorf("subjective or unbound blank %s bypassed blind reading: %s", no, audit)
-		}
-		if audit == "skipped" && reason == "budget_exceeded" {
+		if no == overBudgetNo {
+			if audit != "skipped" || reason != "budget_exceeded" {
+				t.Errorf("expected budget skip for %s: %s %s", no, audit, reason)
+			}
 			overBudget++
 		} else if audit != "failed" || reason != "upstream_error" {
 			t.Errorf("unexpected audit %s %s %s", no, audit, reason)

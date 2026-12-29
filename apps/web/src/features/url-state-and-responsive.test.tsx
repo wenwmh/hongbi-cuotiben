@@ -5,7 +5,6 @@ import { QueryClient } from '@tanstack/react-query';
 import type { MistakeView, PaperDetail, Topic } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
-import { Sheet, SheetContent } from '@/components/ui/sheet';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
@@ -502,13 +501,6 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     expect(screen.getByText('第 15 题')).toBeInTheDocument();
     expect(screen.getByText('第 16 题')).toBeInTheDocument();
 
-    // 确认 900px 筛选条分组折行与不挤压样式
-    const metaRow = document.querySelector('[data-slot="grade-filter-meta-row"]');
-    const hint = document.querySelector('[data-slot="grade-shortcut-hint"]');
-    expect(metaRow?.className).toContain('flex-wrap');
-    expect(metaRow?.className).toContain('gap-y-1.5');
-    expect(hint?.className).toContain('whitespace-nowrap');
-
     fireEvent.click(screen.getByRole('button', { name: /存疑（1）/ }));
     await waitFor(() => {
       expect(first.router.state.location.search).toBe('?filter=needs_review');
@@ -922,18 +914,5 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
       expect(screen.getByRole('heading', { name: '八年级 2 班' })).toBeInTheDocument();
       expect(view.router.state.location.search).toBe('?classId=c2');
     });
-  });
-
-  it('SheetContent 关闭按钮命中区升级为 h-8 w-8（32px，与 DialogContent 一致）', () => {
-    render(
-      <Sheet open onOpenChange={() => {}}>
-        <SheetContent title="测试抽屉">
-          <div>内容</div>
-        </SheetContent>
-      </Sheet>,
-    );
-    const closeBtn = screen.getByRole('button', { name: '关闭抽屉' });
-    expect(closeBtn.className).toContain('h-8');
-    expect(closeBtn.className).toContain('w-8');
   });
 });

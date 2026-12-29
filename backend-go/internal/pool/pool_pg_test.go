@@ -24,29 +24,26 @@ func TestPoolPagination500PlusUsageCountAndSummaryNoEmbeddingLeak(t *testing.T) 
 	token := "pagetoken507"
 	vecLit := pool.FormatVectorLiteral(pool.LocalTextEmbedding1536(token))
 
-	// Batch insert 507 tied keyword questions + 1 semantic-only question + 1 drifted usage_count=99.
-	ids := make([]string, 0, totalTied)
-	for i := 1; i <= totalTied; i++ {
-		qid := fmt.Sprintf("page-%03d", i)
-		ids = append(ids, qid)
-		var emb any
-		embSpace := ""
-		if qid == "page-001" || qid == "page-501" {
-			emb = vecLit
-			embSpace = pool.LocalEmbeddingSpace
-		}
-		_, err := env.pg.Pool.Exec(ctx,
-			`INSERT INTO questions (
-			   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
-			   normalized_text, embedding, embedding_space, usage_count, created_at, updated_at
-			 ) VALUES ($1, $2, 'verified', '数学', 'written', 5, $3, $3, $4::vector, $5, $6, $7, $7)`,
-			qid, env.teacher1.ID, token, emb, embSpace, 99, now,
+	// Seed all 507 tied rows in one round trip, including embeddings on both sides of the page boundary.
+	_, err := env.pg.Pool.Exec(ctx, `
+		INSERT INTO questions (
+			id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
+			normalized_text, embedding, embedding_space, usage_count, created_at, updated_at
 		)
-		if err != nil {
-			t.Fatalf("seed question %s: %v", qid, err)
-		}
+		SELECT 'page-' || lpad(i::text, 3, '0'), $1, 'verified', '数学', 'written', 5, $2, $2,
+			CASE WHEN i IN (1, 501) THEN $3::vector END,
+			CASE WHEN i IN (1, 501) THEN $4 ELSE '' END, 99, $5, $5
+		FROM generate_series(1, $6::int) AS series(i)`,
+		env.teacher1.ID, token, vecLit, pool.LocalEmbeddingSpace, now, totalTied,
+	)
+	if err != nil {
+		t.Fatalf("seed tied questions: %v", err)
 	}
-	_, err := env.pg.Pool.Exec(ctx,
+	ids := make([]string, totalTied)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("page-%03d", i+1)
+	}
+	_, err = env.pg.Pool.Exec(ctx,
 		`INSERT INTO questions (
 		   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
 		   normalized_text, embedding, embedding_space, usage_count, created_at, updated_at

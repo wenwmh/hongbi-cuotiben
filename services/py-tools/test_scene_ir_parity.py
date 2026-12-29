@@ -463,6 +463,21 @@ def test_chart_bar_bar_and_pie_line_and_number_line_full_svg_tikz_parity():
     assert len(iv_ys) >= 2 and (iv_ys[-1] - iv_ys[0]) > 0.15, f'Intervals not staggered in TikZ: {iv_ys}'
 
 
+def _compile_tex(tex: str) -> str:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tex_path = pathlib.Path(tmpdir) / 'verify.tex'
+        tex_path.write_text(tex, encoding='utf-8')
+        proc = subprocess.run(
+            ['xelatex', '-interaction=nonstopmode', '-halt-on-error', str(tex_path)],
+            cwd=tmpdir,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert proc.returncode == 0, proc.stdout[-1500:]
+        return proc.stdout
+
+
 @pytest.mark.skipif(shutil.which('xelatex') is None, reason='xelatex not installed')
 def test_emitted_tikz_all_kinds_compile_cleanly_with_xelatex():
     """Real XeLaTeX compilation smoke test across all 4 kinds + Issue #83 regressions."""
@@ -524,24 +539,49 @@ def test_emitted_tikz_all_kinds_compile_cleanly_with_xelatex():
         + '\n\\par\\medskip\n'.join(blocks)
         + '\n\\end{document}\n'
     )
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tex_path = pathlib.Path(tmpdir) / 'verify.tex'
-        tex_path.write_text(tex, encoding='utf-8')
-        proc = subprocess.run(
-            ['xelatex', '-interaction=nonstopmode', '-halt-on-error', str(tex_path)],
-            cwd=tmpdir,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert proc.returncode == 0, proc.stdout[-1500:]
-        assert 'Missing character' not in proc.stdout
-        assert 'Dimension too large' not in proc.stdout
+    log = _compile_tex(tex)
+    assert 'Missing character' not in log
+    assert 'Dimension too large' not in log
 
 
 # ── Review 1 Adversarial Regressions (10/10: P0-1..3, P1-1..4, P2-1..3) ──────
 
-def test_r1_p0_1_block_tex_double_caret_hex_escape_and_concat():
+@pytest.fixture(scope='module')
+def regression_tikz():
+    """Compile the selected regression cases together, with local styles per page."""
+    blocks: dict[str, str] = {}
+    yield blocks
+    if not blocks or shutil.which('xelatex') is None:
+        return
+
+    pages = [
+        rf'\begingroup\typeout{{BEGIN-{name}}}' + '\n' + body + '\n'
+        + rf'\typeout{{END-{name}}}\endgroup'
+        for name, body in blocks.items()
+    ]
+    tex = (
+        '\\documentclass[11pt]{article}\n'
+        '\\usepackage[UTF8]{ctex}\n'
+        '\\usepackage{amsmath,amssymb,tikz}\n'
+        '\\begin{document}\n'
+        + '\n\\clearpage\n'.join(pages)
+        + '\n\\end{document}\n'
+    )
+    log = _compile_tex(tex)
+    for name in blocks:
+        assert f'END-{name}' in log, f'XeLaTeX did not reach the end of {name}'
+    assert '(/etc/hostname)' not in log
+    assert 'invalid in math mode' not in log
+    if 'coordinate' in blocks:
+        m_before = re.search(r'COORD_C_BEFORE=\(([^)]+)\)', log)
+        m_after = re.search(r'COORD_C_AFTER=\(([^)]+)\)', log)
+        assert m_before and m_after, log[-1000:]
+        assert m_before.group(1) == m_after.group(1), (
+            f'Outer coordinate (c) was tampered: before={m_before.group(1)} after={m_after.group(1)}'
+        )
+
+
+def test_r1_p0_1_block_tex_double_caret_hex_escape_and_concat(regression_tikz):
     """R1 P0-1: Block ^^xx / ^^^^xxxx TeX hex escapes and ^ + °/²/³ concatenation across the entire pipeline."""
     payloads = [
         '^^5c^^69^^6e^^70^^75^^74{^^2f^^65^^74^^63^^2f^^68^^6f^^73^^74^^6e^^61^^6d^^65}',
@@ -573,30 +613,10 @@ def test_r1_p0_1_block_tex_double_caret_hex_escape_and_concat():
     assert '^^' not in out['tikz']
     assert r'\input' not in out['tikz']
 
-    if shutil.which('xelatex') is not None:
-        tex = (
-            '\\documentclass[11pt]{article}\n'
-            '\\usepackage[UTF8]{ctex}\n'
-            '\\usepackage{amsmath,amssymb,tikz}\n'
-            '\\begin{document}\n'
-            + out['tikz']
-            + '\n\\end{document}\n'
-        )
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tex_path = pathlib.Path(tmpdir) / 'p0_1.tex'
-            tex_path.write_text(tex, encoding='utf-8')
-            proc = subprocess.run(
-                ['xelatex', '-interaction=nonstopmode', '-halt-on-error', str(tex_path)],
-                cwd=tmpdir,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            assert proc.returncode == 0, proc.stdout[-1500:]
-            assert '(/etc/hostname)' not in proc.stdout
+    regression_tikz['escape'] = out['tikz']
 
 
-def test_r1_p0_2_safe_math_whitelist_and_malformed_math_xelatex_stability():
+def test_r1_p0_2_safe_math_whitelist_and_malformed_math_xelatex_stability(regression_tikz):
     """R1 P0-2: Remove undefined/unpaired commands and guarantee malformed math falls back safely without crashing XeLaTeX."""
     for removed in ('degree', 'abs', 'left', 'right'):
         assert removed not in SAFE_LATEX_MATH_CMDS
@@ -645,26 +665,7 @@ def test_r1_p0_2_safe_math_whitelist_and_malformed_math_xelatex_stability():
     assert r'\abs' not in tikz
     assert r'\left(' not in tikz
 
-    if shutil.which('xelatex') is not None:
-        tex = (
-            '\\documentclass[11pt]{article}\n'
-            '\\usepackage[UTF8]{ctex}\n'
-            '\\usepackage{amsmath,amssymb,tikz}\n'
-            '\\begin{document}\n'
-            + tikz
-            + '\n\\end{document}\n'
-        )
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tex_path = pathlib.Path(tmpdir) / 'p0_2.tex'
-            tex_path.write_text(tex, encoding='utf-8')
-            proc = subprocess.run(
-                ['xelatex', '-interaction=nonstopmode', '-halt-on-error', str(tex_path)],
-                cwd=tmpdir,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            assert proc.returncode == 0, proc.stdout[-1500:]
+    regression_tikz['malformed'] = tikz
 
 
 def test_r1_p0_3_non_degenerate_anisotropic_small_scale_and_helper_points():
@@ -723,7 +724,7 @@ def test_r1_p0_3_non_degenerate_anisotropic_small_scale_and_helper_points():
     assert r4.status_code == 200, r4.text
 
 
-def test_r1_p1_1_nested_circled_num_preserves_coordinate_c_and_isolates_styles():
+def test_r1_p1_1_nested_circled_num_preserves_coordinate_c_and_isolates_styles(regression_tikz):
     """R1 P1-1: Inline circled numeral MUST NOT overwrite outer \\coordinate (c) or inherit bold/fill styles."""
     geo_spec = {
         'kind': 'geometry',
@@ -750,47 +751,24 @@ def test_r1_p1_1_nested_circled_num_preserves_coordinate_c_and_isolates_styles()
         assert r'\normalfont' in nd
         assert 'every node/.style={}' in nd
 
-    if shutil.which('xelatex') is not None:
-        # Inject XeLaTeX coordinate probes before and after the segment label node
-        body_lines = tikz_geo.splitlines()
-        probed_lines: list[str] = []
-        for ln in body_lines:
-            probed_lines.append(ln)
-            if r'\coordinate (c) at' in ln:
-                probed_lines.append(
-                    r'  \pgfpointanchor{c}{center}\typeout{COORD_C_BEFORE=(\the\pgf@x,\the\pgf@y)}'
-                )
-            elif '边' in ln:
-                probed_lines.append(
-                    r'  \pgfpointanchor{c}{center}\typeout{COORD_C_AFTER=(\the\pgf@x,\the\pgf@y)}'
-                )
-        tex = (
-            '\\documentclass[11pt]{article}\n'
-            '\\usepackage[UTF8]{ctex}\n'
-            '\\usepackage{amsmath,amssymb,tikz}\n'
-            '\\makeatletter\n'
-            '\\begin{document}\n'
-            '\\tikzset{every node/.style={fill=red,draw=blue,line width=3pt,font=\\bfseries}}\n'
-            + '\n'.join(probed_lines)
-            + '\n\\end{document}\n'
-        )
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tex_path = pathlib.Path(tmpdir) / 'p1_1.tex'
-            tex_path.write_text(tex, encoding='utf-8')
-            proc = subprocess.run(
-                ['xelatex', '-interaction=nonstopmode', '-halt-on-error', str(tex_path)],
-                cwd=tmpdir,
-                capture_output=True,
-                text=True,
-                timeout=60,
+    # Inject XeLaTeX coordinate probes before and after the segment label node
+    body_lines = tikz_geo.splitlines()
+    probed_lines: list[str] = []
+    for ln in body_lines:
+        probed_lines.append(ln)
+        if r'\coordinate (c) at' in ln:
+            probed_lines.append(
+                r'  \pgfpointanchor{c}{center}\typeout{COORD_C_BEFORE=(\the\pgf@x,\the\pgf@y)}'
             )
-            assert proc.returncode == 0, proc.stdout[-1500:]
-            m_before = re.search(r'COORD_C_BEFORE=\(([^)]+)\)', proc.stdout)
-            m_after = re.search(r'COORD_C_AFTER=\(([^)]+)\)', proc.stdout)
-            assert m_before and m_after, proc.stdout[-1000:]
-            assert m_before.group(1) == m_after.group(1), (
-                f'Outer coordinate (c) was tampered: before={m_before.group(1)} after={m_after.group(1)}'
+        elif '边' in ln:
+            probed_lines.append(
+                r'  \pgfpointanchor{c}{center}\typeout{COORD_C_AFTER=(\the\pgf@x,\the\pgf@y)}'
             )
+    regression_tikz['coordinate'] = (
+        '\\makeatletter\n'
+        '\\tikzset{every node/.style={fill=red,draw=blue,line width=3pt,font=\\bfseries}}\n'
+        + '\n'.join(probed_lines)
+    )
 
 
 def test_r1_p1_2_coordinate_clipping_and_80cm_hard_guard():
@@ -845,7 +823,7 @@ def test_r1_p1_2_coordinate_clipping_and_80cm_hard_guard():
         emit_tikz(huge_scene)
 
 
-def test_r1_p1_3_double_dollar_cjk_subscript_and_math_tilde_backslash():
+def test_r1_p1_3_double_dollar_cjk_subscript_and_math_tilde_backslash(regression_tikz):
     """R1 P1-3: Strip $$...$$, recognize CJK-adjacent subscripts (点A_1的坐标), and avoid text macros in math mode."""
     ir_dd = parse_rich_text('$$y = 2x$$', prefer_math=False)
     assert ir_dd.is_pure_math and ir_dd.tokens[0].value == 'y = 2x'
@@ -870,27 +848,7 @@ def test_r1_p1_3_double_dollar_cjk_subscript_and_math_tilde_backslash():
     assert r'$x\sim y$' in tikz
     assert r'\~{}' not in tikz
 
-    if shutil.which('xelatex') is not None:
-        tex = (
-            '\\documentclass[11pt]{article}\n'
-            '\\usepackage[UTF8]{ctex}\n'
-            '\\usepackage{amsmath,amssymb,tikz}\n'
-            '\\begin{document}\n'
-            + tikz
-            + '\n\\end{document}\n'
-        )
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tex_path = pathlib.Path(tmpdir) / 'p1_3.tex'
-            tex_path.write_text(tex, encoding='utf-8')
-            proc = subprocess.run(
-                ['xelatex', '-interaction=nonstopmode', '-halt-on-error', str(tex_path)],
-                cwd=tmpdir,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            assert proc.returncode == 0, proc.stdout[-1500:]
-            assert 'invalid in math mode' not in proc.stdout
+    regression_tikz['math'] = tikz
 
 
 def test_r1_p1_4_svg_rich_text_parity_no_plain_underscore_and_unicode_cmds():

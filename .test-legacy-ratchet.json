@@ -42,7 +42,7 @@
     "unannotatedCount": 10
   },
   "apps/web/src/features/attention-hierarchy-and-motion.test.tsx": {
-    "unannotatedCount": 10
+    "unannotatedCount": 9
   },
   "apps/web/src/features/auth/FirstPasswordPage.test.tsx": {
     "unannotatedCount": 1
@@ -222,7 +222,7 @@
     "unannotatedCount": 16
   },
   "apps/web/src/features/review/decision.test.ts": {
-    "unannotatedCount": 6
+    "unannotatedCount": 5
   },
   "apps/web/src/features/rubric.test.tsx": {
     "unannotatedCount": 8
@@ -252,7 +252,7 @@
     "unannotatedCount": 17
   },
   "apps/web/src/features/student/student-submit-ux1.test.tsx": {
-    "unannotatedCount": 13
+    "unannotatedCount": 12
   },
   "apps/web/src/features/student/ux3c-leave-archive.test.tsx": {
     "unannotatedCount": 11
@@ -264,7 +264,7 @@
     "unannotatedCount": 4
   },
   "apps/web/src/features/url-state-and-responsive.test.tsx": {
-    "unannotatedCount": 10
+    "unannotatedCount": 9
   },
   "apps/web/src/features/web-stability-wechat-sse.test.tsx": {
     "unannotatedCount": 15
@@ -302,18 +302,6 @@
   "apps/web/src/vnext/components/QuestionFigureRenderer.test.tsx": {
     "unannotatedCount": 11
   },
-  "apps/web/src/vnext/pages/VNextAssessmentWorkspace.test.tsx": {
-    "unannotatedCount": 10
-  },
-  "apps/web/src/vnext/pages/VNextClassMistakeHub.test.tsx": {
-    "unannotatedCount": 7
-  },
-  "apps/web/src/vnext/pages/VNextLibraryWorkspace.test.tsx": {
-    "unannotatedCount": 8
-  },
-  "apps/web/src/vnext/pages/VNextStudentMistakesPage.test.tsx": {
-    "unannotatedCount": 8
-  },
   "backend-go/cmd/hongbi-core/main_test.go": {
     "unannotatedCount": 4
   },
@@ -348,10 +336,10 @@
     "unannotatedCount": 5
   },
   "backend-go/internal/classroom/caddy_routes_test.go": {
-    "unannotatedCount": 1
+    "unannotatedCount": 0
   },
   "backend-go/internal/classroom/classroom_lifecycle_test.go": {
-    "unannotatedCount": 1
+    "unannotatedCount": 0
   },
   "backend-go/internal/classroom/docx_snapshot_gate_test.go": {
     "unannotatedCount": 4
@@ -642,7 +630,7 @@
     "unannotatedCount": 1
   },
   "backend-go/internal/httpx/m2_routes_caddy_test.go": {
-    "unannotatedCount": 1
+    "unannotatedCount": 0
   },
   "backend-go/internal/httpx/m3_e2e_helpers_test.go": {
     "unannotatedCount": 0
@@ -654,7 +642,7 @@
     "unannotatedCount": 2
   },
   "backend-go/internal/httpx/openapi_contract_test.go": {
-    "unannotatedCount": 1
+    "unannotatedCount": 0
   },
   "backend-go/internal/httpx/prefs_interop_test.go": {
     "unannotatedCount": 3
@@ -762,13 +750,13 @@
     "unannotatedCount": 1
   },
   "backend-go/internal/providers/catalog_probe_test.go": {
-    "unannotatedCount": 2
+    "unannotatedCount": 1
   },
   "backend-go/internal/providers/interop_test.go": {
     "unannotatedCount": 1
   },
   "backend-go/internal/providers/probe_remediation_test.go": {
-    "unannotatedCount": 5
+    "unannotatedCount": 4
   },
   "backend-go/internal/providers/providers_test.go": {
     "unannotatedCount": 2
@@ -816,13 +804,13 @@
     "unannotatedCount": 6
   },
   "backend-go/internal/vnext/aiengine/grade_test.go": {
-    "unannotatedCount": 6
+    "unannotatedCount": 3
   },
   "backend-go/internal/vnext/aiengine/library_test.go": {
     "unannotatedCount": 2
   },
   "backend-go/internal/vnext/assessment_test.go": {
-    "unannotatedCount": 8
+    "unannotatedCount": 7
   },
   "backend-go/internal/vnext/concurrency_test.go": {
     "unannotatedCount": 4
@@ -831,7 +819,7 @@
     "unannotatedCount": 2
   },
   "backend-go/internal/vnext/content_test.go": {
-    "unannotatedCount": 5
+    "unannotatedCount": 4
   },
   "backend-go/internal/vnext/database_test.go": {
     "unannotatedCount": 3

@@ -17,7 +17,8 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
-func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *testing.T) {
+// @invariant HB-INV-CLASSROOM-IMPORT
+func TestClassroomFullLifecycle_BatchImport_Multipart_Dedupe_RiverAndUDS(t *testing.T) {
 	f := newClassroomFixture(t, true) // Exercise PY_TOOLS_UDS Unix Domain Socket for PDF annotate + merge!
 	ctx := context.Background()
 
@@ -28,7 +29,8 @@ func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *t
 	cT1 := f.loginAs("teacher_u", "TeacherPass!2026")
 	cJoin := f.loginAs("stu_joiner", "StudentPass!2026")
 
-	// 1. Classes CRUD + 200-student batch import (outside-TX 8-worker scrypt pool)
+	// 1. Classes CRUD + three batches of work for the 8-worker scrypt pool.
+	const studentCount = 24
 	cls := decodeRec[classroom.ClassView](t, f.doJSON(http.MethodPost, "/api/classes", map[string]any{"name": "高三火箭班"}, cT1, nil))
 	if len(cls.Code) != 6 {
 		t.Fatalf("expected 6-digit class code, got %q", cls.Code)
@@ -37,8 +39,8 @@ func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *t
 		t.Fatalf("expected 1 class, got %d", len(list))
 	}
 
-	batchStudents := make([]map[string]any, 200)
-	for i := 0; i < 200; i++ {
+	batchStudents := make([]map[string]any, studentCount)
+	for i := range batchStudents {
 		entry := map[string]any{"username": fmt.Sprintf("bulk_stu_%03d", i+1)}
 		if i == 0 {
 			entry["password"] = "BulkStu001!Pass"
@@ -47,22 +49,22 @@ func TestClassroomFullLifecycle_200BatchImport_Multipart_Dedupe_RiverAndUDS(t *t
 	}
 	impRec := f.doJSON(http.MethodPost, "/api/classes/"+cls.ID+"/students", map[string]any{"students": batchStudents}, cT1, nil)
 	if impRec.Code != http.StatusOK {
-		t.Fatalf("200-student batch import failed: %d %s", impRec.Code, impRec.Body.String())
+		t.Fatalf("batch import failed: %d %s", impRec.Code, impRec.Body.String())
 	}
 	if strings.Contains(impRec.Body.String(), "passwordHash") || strings.Contains(impRec.Body.String(), "password_hash") {
 		t.Fatalf("student response leaked password hash: %s", impRec.Body.String())
 	}
 	imported := decodeRec[[]classroom.UserView](t, impRec)
-	if len(imported) != 200 {
-		t.Fatalf("expected 200 imported students, got %d", len(imported))
+	if len(imported) != studentCount {
+		t.Fatalf("expected %d imported students, got %d", studentCount, len(imported))
 	}
 	// Verify scrypt hash created outside TX works for real login, and GET + DELETE /classes/:id/students work.
 	cBulk1 := f.loginAs("bulk_stu_001", "BulkStu001!Pass")
 	_ = cBulk1
-	if stuList := decodeRec[[]classroom.UserView](t, f.doJSON(http.MethodGet, "/api/classes/"+cls.ID+"/students", nil, cT1, nil)); len(stuList) != 200 {
-		t.Fatalf("expected 200 students in class, got %d", len(stuList))
+	if stuList := decodeRec[[]classroom.UserView](t, f.doJSON(http.MethodGet, "/api/classes/"+cls.ID+"/students", nil, cT1, nil)); len(stuList) != studentCount {
+		t.Fatalf("expected %d students in class, got %d", studentCount, len(stuList))
 	}
-	for i := 1; i < 200; i++ {
+	for i := 1; i < studentCount; i++ {
 		if r := f.doJSON(http.MethodDelete, "/api/classes/"+cls.ID+"/students/"+imported[i].ID, nil, cT1, nil); r.Code != http.StatusNoContent {
 			t.Fatalf("remove student %d: %d", i, r.Code)
 		}

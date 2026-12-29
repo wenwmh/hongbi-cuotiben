@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,19 +102,25 @@ func setupPGEnv(t *testing.T, opts ...envOpts) *testEnv {
 	}
 
 	env := &testEnv{t: t, pg: pg, srv: srv, store: localFS, box: box}
-	env.teacher1 = env.seedAndLogin("teacher1_"+shortID(), "teacher", `{"locale":"zh-CN","embeddingMode":"local"}`)
-	env.teacher2 = env.seedAndLogin("teacher2_"+shortID(), "teacher", `{"locale":"zh-CN","embeddingMode":"local"}`)
-	env.admin = env.seedAndLogin("admin_"+shortID(), "admin", `{"locale":"zh-CN","embeddingMode":"local"}`)
-	env.student = env.seedAndLogin("student_"+shortID(), "student", `{"locale":"zh-CN"}`)
+	env.teacher1 = env.seedUserSession("teacher1_"+shortID(), "teacher", `{"locale":"zh-CN","embeddingMode":"local"}`)
+	env.teacher2 = env.seedUserSession("teacher2_"+shortID(), "teacher", `{"locale":"zh-CN","embeddingMode":"local"}`)
+	env.admin = env.seedUserSession("admin_"+shortID(), "admin", `{"locale":"zh-CN","embeddingMode":"local"}`)
+	env.student = env.seedUserSession("student_"+shortID(), "student", `{"locale":"zh-CN"}`)
 	return env
 }
 
 func shortID() string { return strings.ReplaceAll(uuid.NewString(), "-", "")[:8] }
 
-func (e *testEnv) seedAndLogin(username, role, prefsJSON string) testUser {
+// Pool tests exercise authorization with distinct real sessions. Generate the
+// common fixture password hash only once across isolated test databases.
+var fixturePasswordHash = sync.OnceValues(func() (string, error) {
+	return crypto.HashPassword("Password123456!")
+})
+
+func (e *testEnv) seedUserSession(username, role, prefsJSON string) testUser {
 	e.t.Helper()
 	uid := uuid.NewString()
-	hash, err := crypto.HashPassword("Password123456!")
+	hash, err := fixturePasswordHash()
 	if err != nil {
 		e.t.Fatalf("hash password: %v", err)
 	}
@@ -126,24 +133,18 @@ func (e *testEnv) seedAndLogin(username, role, prefsJSON string) testUser {
 	if err != nil {
 		e.t.Fatalf("insert user %s: %v", username, err)
 	}
-	rec := e.do("", http.MethodPost, "/api/auth/login", map[string]string{
-		"username": username,
-		"password": "Password123456!",
-	})
-	if rec.Code != http.StatusOK {
-		e.t.Fatalf("login %s failed: %d %s", username, rec.Code, rec.Body.String())
+	token, err := crypto.NewSessionToken()
+	if err != nil {
+		e.t.Fatalf("session token: %v", err)
 	}
-	var cookieVal string
-	for _, c := range rec.Result().Cookies() {
-		if c.Name == "hongbi_session" {
-			cookieVal = c.Value
-			break
-		}
+	_, err = e.pg.Pool.Exec(ctx,
+		`INSERT INTO sessions (id, user_id, auth_version, expires_at) VALUES ($1, $2, 1, now() + interval '1 day')`,
+		crypto.SessionID(token), uid,
+	)
+	if err != nil {
+		e.t.Fatalf("insert session for %s: %v", username, err)
 	}
-	if cookieVal == "" {
-		e.t.Fatalf("missing session cookie for %s", username)
-	}
-	return testUser{ID: uid, Username: username, Cookie: cookieVal}
+	return testUser{ID: uid, Username: username, Cookie: token}
 }
 
 func (e *testEnv) do(cookie, method, path string, body any) *httptest.ResponseRecorder {
@@ -164,7 +165,7 @@ func (e *testEnv) do(cookie, method, path string, body any) *httptest.ResponseRe
 		req.Header.Set("Origin", testOrigin)
 	}
 	if cookie != "" {
-		req.AddCookie(&http.Cookie{Name: "hongbi_session", Value: cookie})
+		req.AddCookie(&http.Cookie{Name: crypto.SessionCookieName, Value: cookie})
 	}
 	rec := httptest.NewRecorder()
 	e.srv.Handler().ServeHTTP(rec, req)

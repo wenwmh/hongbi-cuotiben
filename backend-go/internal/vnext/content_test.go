@@ -79,17 +79,6 @@ func TestFigureOwnership(t *testing.T) {
 	d.rejects(t, "23514", "UPDATE question_figures SET panel_index=9")
 }
 
-func TestEvidenceBounds(t *testing.T) {
-	d := setup(t)
-	question(t, d, "text_only")
-	d.exec(t, `INSERT INTO document_pages(tenant_id,page_id,file_id,file_page,original_sha256,page_sha256,
-        algorithm_version,width_px,height_px,logical_order)
-        VALUES ('t','p','file',1,sha256('file'),sha256('page'),'v1',800,600,1)`)
-	for _, bounds := range []string{"{0,NULL,4,5}", "{3,0,3,4}", "{0,3,4,2}", "[0:3]={0,1,2,3}", "{{0},{1},{2},{3}}"} {
-		d.rejects(t, "23514", `INSERT INTO evidence_units VALUES ('t','r','e','p','region',0,$1::text::integer[])`, bounds)
-	}
-}
-
 func TestMultiPagePanels(t *testing.T) {
 	d := setup(t)
 	question(t, d, "shared_stem_diagram")
@@ -106,6 +95,9 @@ func TestMultiPagePanels(t *testing.T) {
         SELECT 't','r','f'||i,'stem',i,label,'geometry','svg','<svg/>','e'||i
             FROM unnest(ARRAY['图1','图2','备用图']) WITH ORDINALITY AS panels(label,i);
     `)
+	for _, bounds := range []string{"{0,NULL,4,5}", "{3,0,3,4}", "{0,3,4,2}", "[0:3]={0,1,2,3}", "{{0},{1},{2},{3}}"} {
+		d.rejects(t, "23514", `INSERT INTO evidence_units VALUES ('t','r','e','p1','region',0,$1::text::integer[])`, bounds)
+	}
 	d.rejects(t, "23505", `INSERT INTO question_figures(tenant_id,revision_id,figure_id,scope,part_id,panel_label,
         figure_kind,carrier,svg_content,evidence_unit_id)
         VALUES ('t','r','other','part','part','图(1)','geometry','svg','<svg/>','e4')`)
