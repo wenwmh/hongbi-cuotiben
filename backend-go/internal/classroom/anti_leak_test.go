@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom"
 )
 
@@ -92,7 +93,7 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 	if err := f.pg.Pool.QueryRow(ctx, `SELECT submission_id FROM assignment_submissions WHERE assignment_id = $1 AND student_id = 'stu-a'`, asgn.ID).Scan(&subID); err != nil {
 		t.Fatalf("scan subID: %v", err)
 	}
-	pageKey := "pages/submission/" + subID + "/p-1-preview.jpg"
+	pageKey := assets.PageKey("submission", subID, 1, "preview")
 	_ = f.store.Put(ctx, pageKey, tinyJPG)
 	f.mustExec(`UPDATE submissions SET status = 'done', page_count = 1, total_score = 4, max_score = 10, needs_review_count = 0 WHERE id = $1`, subID)
 	f.mustExec(`UPDATE assignment_submissions SET state = 'graded' WHERE assignment_id = $1 AND student_id = 'stu-a'`, asgn.ID)

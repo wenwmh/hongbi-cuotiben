@@ -200,7 +200,7 @@ func ResolveGradePromptBody(ctx context.Context, q *sqlcgen.Queries, ownerID str
 }
 
 func SubmissionPageKey(pageSetID string, page int, res string) string {
-	return fmt.Sprintf("submissions/%s/pages/page-%d-%s.jpg", pageSetID, page, res)
+	return assets.PageKey("submission", pageSetID, page, res)
 }
 
 func RemoveSubmissionPages(ctx context.Context, store storage.Store, subID string, pageSetID *string, pageCount int32) {

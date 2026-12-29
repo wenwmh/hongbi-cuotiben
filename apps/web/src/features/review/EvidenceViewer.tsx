@@ -60,12 +60,15 @@ export function InkDetail({ task, page, focus }: { task: Task; page: number; foc
     box={box ?? [0, Math.max(0, anchor! - 80), 1000, Math.min(1000, anchor! + 80)]} />;
 }
 
-export function EvidenceViewer({ task, draft, change, ready, onReady }: ViewerProps & {
-  ready: boolean; onReady: (page: number) => void;
+export type ImageState = 'loading' | 'ready' | 'failed';
+
+export function EvidenceViewer({ task, draft, change, state, onState }: ViewerProps & {
+  state: ImageState; onState: (state: ImageState) => void;
 }) {
   const { result, submission } = task;
   const { page, zoom, reference, lens } = draft;
-  const [failed, setFailed] = useState(false);
+  const ready = state === 'ready';
+  const failed = state === 'failed';
   const target = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState<Box>();
   function magnify(event: React.MouseEvent<HTMLImageElement>) {
@@ -105,15 +108,15 @@ export function EvidenceViewer({ task, draft, change, ready, onReady }: ViewerPr
       {submission.pageCount > 0 && !failed ?
         <div className="review-sheet" style={{ width: zoom + '%' }}>
           <img key={page} onClick={magnify} title="点击原卷放大此处" src={api.submissionPageUrl(submission.id, page)}
-            alt={submission.label + ' · 原卷第 ' + page + ' 页'} onLoad={() => onReady(page)}
-            onError={() => setFailed(true)} />
+            alt={submission.label + ' · 原卷第 ' + page + ' 页'} onLoad={() => onState('ready')}
+            onError={() => onState('failed')} />
           {boxes.map(([x, y, right, bottom], index) =>
             <div key={index} ref={index === 0 ? target : null} className="review-box"
               style={{ left: x / 10 + '%', top: y / 10 + '%', width: (right - x) / 10 + '%', height: (bottom - y) / 10 + '%' }} />)}
           {!boxes.length && anchor != null && <div ref={target} className="review-anchor" style={{ top: anchor / 10 + '%' }} />}
         </div> :
         <div className="review-empty">原卷第 {page} 页暂不可用
-          {failed && <button onClick={() => setFailed(false)}>重试</button>}
+          {failed && <button onClick={() => onState('loading')}>重试</button>}
         </div>}
     </div>
     {lens && ready && <div className="review-lens">
@@ -123,9 +126,6 @@ export function EvidenceViewer({ task, draft, change, ready, onReady }: ViewerPr
       {Array.from({ length: submission.pageCount }, (_, i) =>
         <button key={i} aria-pressed={page === i + 1} onClick={() => {
           if (page === i + 1) return;
-          setFailed(false);
-          setFocus(undefined);
-          onReady(0);
           change({ page: i + 1 });
         }}><FileText />第 {i + 1} 页</button>)}
     </div>

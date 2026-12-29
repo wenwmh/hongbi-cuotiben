@@ -6,7 +6,7 @@ import { ApiError } from '@/lib/api';
 import { ReviewWorkbench } from './ReviewWorkbench';
 
 const api = vi.hoisted(() => ({
-  getBatch: vi.fn(), getSubmission: vi.fn(), me: vi.fn(),
+  listClasses: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), me: vi.fn(),
   patchResult: vi.fn(), getLastUndoToken: vi.fn(), undoResult: vi.fn(),
 }));
 const assignmentsApi = vi.hoisted(() => ({ listAssignments: vi.fn(), getAssignment: vi.fn() }));
@@ -33,8 +33,9 @@ const fill = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const warning = '后台快照已更新，请核对最新分数后重新确认';
 
-async function openReview(overrides = {}, classId: string | null = null) {
+async function openReview(overrides = {}, classId: string | null = null, loading = false) {
   const submissions = [paper(1, overrides), paper(2)];
+  if (loading) submissions[0].pageCount = 4;
   const batch = { id: 'b', classId, submissions, published: false };
   api.getBatch.mockResolvedValue(batch);
   api.getSubmission.mockImplementation(async (id: string) => submissions.find((item) => item.id === id));
@@ -44,13 +45,16 @@ async function openReview(overrides = {}, classId: string | null = null) {
     { path: '*', element: <div>已离开</div> },
   ], { initialEntries: ['/batches/b/review'] });
   render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
-  fireEvent.load(await screen.findByAltText(/学生1 · 原卷/));
+  const image = await screen.findByAltText(/学生1 · 原卷/);
+  if (loading) return { client, router, submissions, batch };
+  fireEvent.load(image);
   await waitFor(() => expect(button(/手动判分/)).toBeEnabled());
   return { client, router, submissions, batch };
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
+  api.listClasses.mockResolvedValue([{ id: 'class', name: '三班' }]);
   api.me.mockResolvedValue({ id: 'teacher', role: 'teacher' });
   assignmentsApi.listAssignments.mockResolvedValue([]);
 });
@@ -234,5 +238,71 @@ describe('复核队列与判分面板', () => {
     fill('①', '');
     expect(screen.getByLabelText(/手填得分/)).toHaveValue(null);
     expect(screen.queryByText('提交手动判分')).toBeNull();
+  });
+
+  it('四页卷首图失败只允许核对纸卷后手填，快捷键无法提交，保存附带核对备注', async () => {
+    await openReview({ answerRegions: [{ page: 1, bbox: [60, 80, 360, 280] }] }, 'class', true);
+    const keys = () => {
+      for (const key of ['y', 'n', '1', 'm']) fireEvent.keyDown(window, { key });
+    };
+    keys();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(button(/手动判分/)).toBeDisabled();
+    fireEvent.error(screen.getByAltText(/学生1 · 原卷第 1 页/));
+    keys();
+    expect(screen.queryByLabelText(/手填得分/)).toBeNull();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /三班 · 学生1 · 第 1 页 · 第 1 题/ }));
+    expect(screen.getByLabelText(/手填得分/)).toHaveValue(null);
+    fill(/手填得分/, '3.25');
+    fill('评语', '推导完整');
+    keys();
+    expect(api.patchResult).not.toHaveBeenCalled();
+    api.patchResult.mockReturnValue(new Promise(() => {}));
+    click('确认并提交纸质原卷手判');
+    expect(api.patchResult).toHaveBeenCalledWith('r1', {
+      score: 3.25, comment: '【纸质原卷手判 · 第 1 页 · 电子图加载失败】 推导完整', expectedUpdatedAt: 'v1',
+    });
+  });
+
+  it('翻页、重试及换生时清除纸卷确认，非目标页失败仍锁定', async () => {
+    await openReview({}, null, true);
+    const fail = () => fireEvent.error(screen.getByAltText(/· 原卷/));
+    fail();
+    fireEvent.click(screen.getByRole('checkbox'));
+    click('第 2 页');
+    fail();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    click('第 1 页');
+    fail();
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    fireEvent.click(screen.getByRole('checkbox'));
+    click('重试');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByLabelText(/手填得分/)).toBeNull();
+    fireEvent.load(screen.getByAltText(/学生1 · 原卷/));
+    expect(screen.queryByText(/确认并提交纸质/)).toBeNull();
+    click('取消调整');
+    expect(button('确认 2 分 Y')).toBeEnabled();
+    fail();
+    fireEvent.click(screen.getByRole('checkbox'));
+    click(/Q2/);
+    click('放弃草稿并离开');
+    fireEvent.error(await screen.findByAltText(/学生2 · 原卷/));
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(api.patchResult).not.toHaveBeenCalled();
+  });
+
+  it('手判期间换绑学生时停用提交，丢弃旧草稿后重新确认', async () => {
+    const { client, submissions } = await openReview({}, null, true);
+    fireEvent.error(screen.getByAltText(/学生1 · 原卷/));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fill(/手填得分/, '2.5');
+    act(() => { client.setQueryData(['submission', 's1'], { ...submissions[0], studentId: 'new', label: '新学生' }); });
+    await screen.findByText(/答卷归属或原卷已更新/);
+    expect(screen.queryByText('确认并提交纸质原卷手判')).toBeNull();
+    click('放弃草稿');
+    fireEvent.error(await screen.findByAltText(/新学生 · 原卷/));
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(api.patchResult).not.toHaveBeenCalled();
   });
 });

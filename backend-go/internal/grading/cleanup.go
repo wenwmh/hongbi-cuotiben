@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
@@ -261,16 +262,27 @@ func (s *Service) removeAssets(ctx context.Context, files []SourceAsset) {
 	}
 }
 
+// Batch deletion leaves document_pages (polymorphic owner, no FK) for this cleanup.
 func (s *Service) removeSubmissionPages(ctx context.Context, sub sqlcgen.Submission) {
-	if s.store == nil || sub.PageCount <= 0 {
+	keys, err := assets.RetireSubmissionPages(ctx, s.pool, []string{sub.ID})
+	if err != nil {
+		s.logger.Error("retire submission pages", "submission", sub.ID, "err", err)
+	}
+	s.deletePageKeys(ctx, sub, keys)
+}
+
+func (s *Service) deletePageKeys(ctx context.Context, sub sqlcgen.Submission, recorded []string) {
+	if s.store == nil {
 		return
 	}
-	setID := sub.ID
-	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
-		setID = *sub.RenderedPageSetID
-	}
-	for p := 1; p <= int(sub.PageCount); p++ {
-		_ = s.store.Delete(ctx, pageStorageKey("submission", setID, p, "preview"))
-		_ = s.store.Delete(ctx, pageStorageKey("submission", setID, p, "full"))
+	keys := append(recorded, assets.SubmissionPageKeys(submissionPageSet(sub), int(sub.PageCount))...)
+	seen := make(map[string]bool)
+	for _, key := range keys {
+		if !seen[key] {
+			seen[key] = true
+			if err := s.store.Delete(ctx, key); err != nil {
+				s.logger.Warn("delete submission page", "submission", sub.ID, "err", err)
+			}
+		}
 	}
 }

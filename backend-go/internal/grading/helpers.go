@@ -268,8 +268,15 @@ func buildAnswerSliceURL(r sqlcgen.QuestionResult) *string {
 	return &u
 }
 
-func pageStorageKey(kind, id string, page int, resolution string) string {
-	return fmt.Sprintf("pages/%s/%s/%d-%s.jpg", kind, id, page, resolution)
+func submissionPageSet(sub sqlcgen.Submission) string {
+	if id := derefStr(sub.RenderedPageSetID); id != "" {
+		return id
+	}
+	return sub.ID
+}
+
+func (s *Service) lookupSubmissionPage(ctx context.Context, sub sqlcgen.Submission, number int) (assets.Page, error) {
+	return assets.LookupPage(ctx, s.pool, "submission", sub.ID, submissionPageSet(sub), number)
 }
 
 func allocateUniqueIDs(rawIDs []string, fallbackPrefix string) []string {
