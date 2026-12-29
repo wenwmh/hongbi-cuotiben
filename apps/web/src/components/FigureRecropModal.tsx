@@ -12,7 +12,7 @@ const SOLID_FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]';
 
 const DUAL_CONTRAST_FOCUS_RING =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white';
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-white';
 
 const MIN_BOX_SPAN = 14;
 const DRAW_THRESHOLD_PX = 4;
@@ -530,7 +530,7 @@ export function FigureRecropModal({
                       width={bbox[2] - bbox[0]}
                       height={bbox[3] - bbox[1]}
                       fill="none"
-                      stroke="#16324F"
+                      stroke="var(--ink-primary)"
                       strokeWidth={2.5}
                       vectorEffect="non-scaling-stroke"
                     />
@@ -616,7 +616,7 @@ export function FigureRecropModal({
                         cursorCls,
                       )}
                     >
-                      <span className="h-3.5 w-3.5 rounded-full border-2 border-[#16324F] bg-white shadow-sm" />
+                      <span className="h-3.5 w-3.5 rounded-full border-2 border-[var(--ink-primary)] bg-white shadow-sm" />
                     </button>
                   ))}
 
@@ -644,7 +644,7 @@ export function FigureRecropModal({
                     >
                       <span
                         className={cn(
-                          'rounded-[2px] border border-[#16324F] bg-white shadow-xs',
+                          'rounded-[2px] border border-[var(--ink-primary)] bg-white shadow-xs',
                           pillCls,
                         )}
                       />

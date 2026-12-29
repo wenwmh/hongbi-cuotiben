@@ -709,7 +709,7 @@ export function FileThumbStrip({
                         tone="dark"
                         disabled={batchScanning}
                         onClick={() => setScanModalTarget(file)}
-                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
                         <ScanLine className="h-3.5 w-3.5" />
                       </IconButton>
@@ -721,7 +721,7 @@ export function FileThumbStrip({
                         tone="dark"
                         disabled={batchScanning}
                         onClick={() => onDetachPage(idx)}
-                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--verdict-info)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--verdict-info)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
                         <Scissors className="h-3.5 w-3.5" />
                       </IconButton>
@@ -733,7 +733,7 @@ export function FileThumbStrip({
                         tone="dark"
                         disabled={batchScanning && !onUpdateFiles}
                         onClick={() => onRemove(idx)}
-                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        className="h-7 w-7 max-sm:min-h-[40px] max-sm:min-w-[40px] rounded-[4px] border border-white/25 bg-black/75 hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
                       >
                         <X className="h-3.5 w-3.5" />
                       </IconButton>

@@ -1,10 +1,17 @@
 import ts from 'typescript';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { productionFiles } from './source-files.mjs';
 
 const warmClass = /\bbg-(?:amber|yellow|orange|stone|rose|red)-[\w-]*/g;
 const hex = /#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})(?![\da-f])/gi;
+const legacyColor = /#(?:16324f|0f253b|f6f8fb|f7f9fc|eaf0f7|1d4ed8|f1f5fa|486b90)(?:[\da-f]{2})?(?![\da-f])/gi;
+const fontSize = /\btext-\[(\d*\.?\d+)px\]|(?<![\w-])font-size\s*:\s*(\d*\.?\d+)px\b/gi;
+const ledger = '.arch-guard-ratchet.json';
+const sealFiles = new Set(['apps/web/src/components/BrandLockup.tsx', 'apps/web/src/features/admin/AdminShell.tsx']);
 const jargon = /独立题池|已入池|未入池|Prompt\s*模板|Token\s*(?:账单|用量|消耗)|模型\s*ID\b|像素分辨率/gi;
 const technicalPages = /\/(?:features\/admin\/|Admin[A-Z]|EngineFormModal\.)/;
 const mathFiles = /\/(?:math|latex|katex)\/|\/(?:MathText|MathFormula|KaTeX)\.tsx?$/i;
@@ -48,8 +55,43 @@ function mask(value) {
   return value.replace(/[^\n]/g, ' ');
 }
 
-export function inspect(path, source) {
+function attribute(element, name) {
+  const attr = element.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.text === name);
+  if (!attr) return;
+  if (!attr.initializer) return true;
+  return ts.isJsxExpression(attr.initializer) ? attr.initializer.expression : attr.initializer;
+}
+
+// Only unconditional class tokens count. A responsive or conditional 'hidden' can still expose the input.
+function classes(value) {
+  if (!value || value === true) return [];
+  if (ts.isStringLiteralLike(value)) return value.text.split(/\s+/);
+  if (ts.isTemplateExpression(value)) {
+    return [value.head.text, ...value.templateSpans.map(span => span.literal.text)].join('#').split(/\s+/);
+  }
+  if (ts.isCallExpression(value) && ts.isIdentifier(value.expression) && /^(cn|clsx|classNames)$/.test(value.expression.text)) {
+    return value.arguments.flatMap(classes);
+  }
+  return [];
+}
+
+function exposedFileInput(element) {
+  const type = attribute(element, 'type');
+  if (!type || !ts.isStringLiteralLike(type) || type.text.toLowerCase() !== 'file') return false;
+  const hidden = attribute(element, 'hidden');
+  if (hidden === true || hidden?.kind === ts.SyntaxKind.TrueKeyword) return false;
+  return !classes(attribute(element, 'className')).some(name => name === 'sr-only' || name === 'hidden');
+}
+
+function rendersMark(child) {
+  const value = ts.isJsxExpression(child) && child.expression;
+  return value && ts.isPropertyAccessExpression(value) && value.name.text === 'mark' &&
+    ts.isIdentifier(value.expression) && value.expression.text === 'brand';
+}
+
+function scan(path, source, limit) {
   const errors = [];
+  const smallText = [];
   const checkCopy = !technicalPages.test(path) && !mathFiles.test(path);
   function report(offset, message) {
     const line = source.slice(0, offset).split('\n').length;
@@ -60,8 +102,6 @@ export function inspect(path, source) {
     for (const match of value.matchAll(hex)) {
       const color = match[0].toLowerCase();
       if (allowedColor(color) || verdictColors.has(color)) continue;
-      // Existing invalid-corner marker in the scan overlay.
-      if (path === 'apps/web/src/components/ScanDocumentModal.tsx' && color === '#c93b2b') continue;
       report(offset + match.index, '暖色背景 ' + color + '，请使用 DESIGN.md 语义令牌');
     }
   }
@@ -75,6 +115,23 @@ export function inspect(path, source) {
       const value = match[1] ?? match[2];
       checkBackground(value, offset + match.index + match[0].indexOf(value));
     }
+  }
+
+  function checkDesign(text, offset) {
+    for (const match of text.matchAll(legacyColor)) {
+      report(offset + match.index, '旧冷蓝色 ' + match[0] + '，请使用 tokens.css 语义令牌');
+    }
+    for (const match of text.matchAll(fontSize)) {
+      if (Number(match[1] ?? match[2]) < 12) smallText.push(offset + match.index);
+    }
+  }
+
+  function finish() {
+    if (smallText.length > limit) {
+      report(smallText[limit], '小于 12px 的字号共 ' + smallText.length + ' 处，上限 ' + limit +
+        '。请使用 text-[12px] 或 var(--type-meta-size) 及以上字号，若已减少存量数量可同步下调 ' + ledger);
+    }
+    return { errors, count: smallText.length };
   }
 
   if (path.endsWith('.css')) {
@@ -94,19 +151,34 @@ export function inspect(path, source) {
       }
     }
     checkStyles(css, 0);
-    return errors;
+    checkDesign(css, 0);
+    return finish();
   }
 
   // Inspect JSX and literals, never comments, identifiers or regular expressions.
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
-  function visit(node, background = false, skipCopy = false) {
+  let foundSeal = false;
+  function visit(node, background = false, skipCopy = false, formula = false) {
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
       const element = ts.isJsxElement(node) ? node.openingElement : node;
-      skipCopy ||= /^(?:MathText|KaTeX|Formula|MathJax)$/.test(element.tagName.getText(file));
+      const tag = element.tagName.getText(file);
+      formula = /^(?:MathText|KaTeX|Formula|MathJax)$/.test(tag);
+      skipCopy ||= formula;
+      if ((tag === 'input' || tag === 'Input') && exposedFileInput(element)) {
+        report(element.getStart(file), '请用隐藏 <input type="file" className="sr-only"> 搭配中文 <label> 或按钮触发，避免暴露浏览器原生英文文件框');
+      }
+      if (sealFiles.has(path) && ts.isJsxElement(node) && node.children.some(rendersMark)) {
+        foundSeal = true;
+        const tokens = classes(attribute(element, 'className'));
+        if (!tokens.includes('bg-[var(--brand-seal)]') || tokens.some(name => name.endsWith('bg-[var(--brand)]'))) {
+          report(element.getStart(file), '品牌方章背景必须使用 bg-[var(--brand-seal)]');
+        }
+      }
     }
     if (ts.isPropertyAssignment(node) || ts.isJsxAttribute(node) || ts.isVariableDeclaration(node)) {
       const key = node.name.getText(file).replace(/['"]/g, '');
       skipCopy ||= mathContent.test(key);
+      formula = mathContent.test(key) || (formula && !/^(?:className|style|fill|stroke|color|background|backgroundColor)$/.test(key));
       background = /^(?:background|backgroundColor|background-color)$/.test(key);
     }
     const jsx = ts.isJsxText(node);
@@ -114,28 +186,55 @@ export function inspect(path, source) {
       const offset = jsx ? node.pos : node.getStart(file) + 1;
       if (!jsx) checkStyles(node.text, offset);
       if (background) checkBackground(node.text, offset);
+      const text = node.text.replace(inlineMath, mask);
+      if (!jsx && !formula) checkDesign(text, offset);
       if (checkCopy && !skipCopy) {
-        const text = node.text.replace(inlineMath, mask);
         for (const match of text.matchAll(jargon)) {
           report(offset + match.index, '日常界面请使用教学用语，移除「' + match[0] + '」');
         }
       }
     }
-    ts.forEachChild(node, child => visit(child, background, skipCopy));
+    ts.forEachChild(node, child => visit(child, background, skipCopy, formula));
   }
   visit(file);
-  return errors;
+  if (sealFiles.has(path) && !foundSeal) report(0, '缺少使用 var(--brand-seal) 的品牌方章 brand.mark');
+  return finish();
+}
+
+export function inspect(path, source, limit = 0) {
+  return scan(path, source, limit).errors;
+}
+
+function git(...args) {
+  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+}
+
+function fontLimits(revision) {
+  const limits = JSON.parse(readFileSync(ledger, 'utf8'));
+  const base = revision && git('rev-parse', '--verify', '--end-of-options', revision + '^{commit}').trim();
+  const paths = base && new Set(git('ls-tree', '-rz', '--name-only', base, 'apps/web/src').split('\0'));
+  for (const [path, limit] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error(ledger + ' 无效上限：' + path);
+    // Compare with the actual base tree even if a PR raises the ledger or a previous reduction wasn't recorded.
+    if (base) {
+      const previous = paths.has(path) ? scan(path, git('show', base + ':' + path), Infinity).count : 0;
+      limits[path] = Math.min(limit, previous);
+    }
+  }
+  return limits;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { values } = parseArgs({ options: { base: { type: 'string' } } });
+  const limits = fontLimits(values.base ?? process.env.BASE_REV);
   const errors = [];
   for (const { path, source } of productionFiles('apps/web/src')) {
-    errors.push(...inspect(path, source));
+    if (/\.(?:tsx?|css)$/.test(path)) errors.push(...inspect(path, source, limits[path] ?? 0));
   }
   if (errors.length) {
     console.error(errors.join('\n'));
     process.exitCode = 1;
   } else {
-    console.log('DESIGN.md background and UI copy checks passed.');
+    console.log('DESIGN.md and UX checks passed.');
   }
 }

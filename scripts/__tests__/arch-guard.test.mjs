@@ -12,6 +12,7 @@ const student = 'apps/web/src/features/student/Home.tsx';
 const tokens = 'apps/web/src/styles/tokens.css';
 const css = 'apps/web/src/styles/globals.css';
 const ledger = '.size-ratchet.json';
+const fontLedger = '.arch-guard-ratchet.json';
 
 function fixture(t, baseline = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hongbi-guard-'));
@@ -20,6 +21,7 @@ function fixture(t, baseline = {}) {
   const env = { ...process.env };
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
+  delete env.BASE_REV;
   function git(...args) {
     return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   }
@@ -37,6 +39,7 @@ function fixture(t, baseline = {}) {
   git('config', 'user.name', 'Guard');
   git('config', 'user.email', 'guard@example.org');
   write(ledger, JSON.stringify(baseline));
+  write(fontLedger, '{}');
   return {
     git, write, run,
     shallowCheckout() {
@@ -108,7 +111,7 @@ test('surface aliases cannot hide warm, saturated, transparent, missing or cycli
     for (const value of ['#FAF5E8', '#FDF6E3', '#fffaf9', '#F6F8FB', '#f7f4f6', '#f6f8f5',
       '#fff8', 'var(--missing)', 'var(--alias)', 'var(--bg-' + name + ')']) {
       const css = ':root { --alias: ' + value + '; --bg-' + name + ': var(--alias); }';
-      assert.equal(inspect(tokens, css).length, 1, css);
+      assert.equal(inspect(tokens, css).filter(error => error.includes('应解析为不透明中性底色')).length, 1, css);
     }
   }
   assert.equal(inspect(tokens, ':root { --bg-hover: #ecece9; --bg-canvas: var(--bg-hover); }').length, 1);
@@ -203,6 +206,91 @@ test('comments, math content and raw problem fields do not suppress adjacent UI'
   const errors = inspect(page, source);
   assert.equal(errors.length, 1);
   assert.match(errors[0], /:4: .*独立题池/);
+});
+
+test('legacy colors are blocked in utilities, CSS, style objects and SVG attributes', () => {
+  for (const color of ['#16324F', '#0f253b', '#F6F8FB', '#f7f9fc', '#eaF0f7', '#1d4ed8', '#f1f5fa', '#486b90']) {
+    const [error] = inspect(page, '\n<div className="focus:ring-[' + color + ']" />');
+    assert.ok(error.includes(':2: 旧冷蓝色 ' + color));
+  }
+  assert.match(inspect(css, '/* #16324f */ .x { border: 1px solid #486b90; }')[0], /#486b90/);
+  assert.match(inspect('apps/web/src/lib/style.ts', 'const style = {color: "#16324f80"}')[0], /#16324f80/);
+  assert.equal(inspect(page, '<svg><path stroke="#16324f" fill="#f6f8fb" /></svg>').length, 2);
+  assert.equal(inspect('apps/web/src/components/ScanDocumentModal.tsx', '<i className="bg-[#C93B2B]" />').length, 1);
+});
+
+test('comments and math content are ignored while adjacent UI and math component styles stay guarded', () => {
+  const source = [
+    '// #16324f text-[8px]',
+    'const question = { stemLatex: "#f7f9fc" };',
+    'const hint = "$#f6f8fb$";',
+    '<div>{/* #16324F */}<MathText text="#486b90" className="text-[#16324f]" />',
+    '<span style={{color: "#1d4ed8"}} /></div>',
+  ].join('\n');
+  const errors = inspect(page, source);
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /:4: .*#16324f/);
+  assert.match(errors[1], /:5: .*#1d4ed8/);
+  assert.deepEqual(inspect(css, '/* #16324f font-size: 9px */ .ok { color: var(--ink-primary) }'), []);
+});
+
+test('file inputs require an explicit hidden attribute or unconditional hiding class', () => {
+  for (const source of [
+    '<input type="file" />', '<Input type={"file"}></Input>', '<input type="FILE" hidden={false} />',
+    '<input type="file" className="overflow-hidden sm:hidden not-sr-only" />',
+    '<Input type="file" className={cn(active && "hidden")} />',
+  ]) {
+    assert.match(inspect(page, source)[0], /请用隐藏 .*sr-only.*中文.*按钮/, source);
+  }
+  for (const source of [
+    '<input hidden type="file" />', '<Input type="file" hidden={true} />',
+    '<Input className="absolute sr-only" type="file" />', '<input type="file" className={"hidden"} />',
+    '<input type="file" className={cn("sr-only", extra)} />', '<input type="text" />', '<Uploader type="file" />',
+  ]) assert.deepEqual(inspect(page, source), [], source);
+});
+
+test('sub-12px sizes count occurrences per file, including fractional sizes and multiple classes per line', () => {
+  const source = 'const sizes = "text-[0px] md:text-[10.5px]";\nconst extra = "text-[11.5px]";';
+  assert.deepEqual(inspect(page, source, 3), []);
+  assert.deepEqual(inspect(page, source, 4), []);
+  assert.match(inspect(page, source, 2)[0], /:2: .*共 3 处，上限 2.*text-\[12px\].*--type-meta-size.*arch-guard-ratchet/);
+  assert.match(inspect('apps/web/src/style.ts', source)[0], /上限 0/);
+  assert.match(inspect(css, '.a {font-size: 11.99px} .b {font-size:.5px!important}')[0], /共 2 处，上限 0/);
+  assert.deepEqual(inspect(css, '.ok {font-size: 12px; --font-size: 9px}'), []);
+  assert.deepEqual(inspect(student, '<div className="text-[12px] text-[12.5px] w-[9px]" />'), []);
+});
+
+test('font ledger cannot grant new allowances or restore reduced or cleared sizes in a PR', t => {
+  const { git, write, run } = fixture(t);
+  const small = '<div className="text-[11px]" />';
+  write(page, small);
+  write(student, '<div />');
+  write(fontLedger, JSON.stringify({ [page]: 2, [student]: 1 }));
+  git('add', '.');
+  git('commit', '-qm', 'base with stale ceilings');
+  run('arch-guard', 0, '--base', 'HEAD');
+  write(page, '<>' + small + small + '</>');
+  write(student, small);
+  write(css, '.new {font-size:10px}');
+  assert.match(run('arch-guard', 1), /globals.css:1: .*上限 0/);
+  write(fontLedger, JSON.stringify({ [page]: 3, [student]: 1, [css]: 1 }));
+  const errors = run('arch-guard', 1, '--base', 'HEAD');
+  assert.match(errors, /Page.tsx:1: .*上限 1/);
+  assert.match(errors, /Home.tsx:1: .*上限 0/);
+  assert.match(errors, /globals.css:1: .*上限 0/);
+});
+
+test('each brand mark requires the seal background, independently of hover and role dots', () => {
+  for (const path of ['apps/web/src/components/BrandLockup.tsx', 'apps/web/src/features/admin/AdminShell.tsx']) {
+    const valid = '<span className={cn("bg-[var(--brand-seal)]", styles.mark)}>{brand.mark}</span>';
+    const dot = '<span className="bg-[var(--brand)]" />';
+    assert.deepEqual(inspect(path, '<>' + valid + dot + '</>'), []);
+    for (const classes of ['bg-[var(--brand)] hover:bg-[var(--brand-seal)]', 'bg-[var(--brand-seal)] hover:bg-[var(--brand)]', '']) {
+      const invalid = '<IconButton className="' + classes + '">{brand.mark}</IconButton>';
+      assert.match(inspect(path, '<>' + valid + invalid + '</>')[0], /品牌方章.*--brand-seal/);
+    }
+    assert.match(inspect(path, '// bg-[var(--brand-seal)]')[0], /--brand-seal/);
+  }
 });
 
 test('both CLI guards skip tests and generated outputs and see unstaged additions', t => {

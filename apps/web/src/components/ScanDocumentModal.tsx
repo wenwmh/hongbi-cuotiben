@@ -20,7 +20,7 @@ const SOLID_FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]';
 
 const DUAL_CONTRAST_FOCUS_RING =
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white';
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-white';
 
 const FULL_PAGE_CORNERS: DocumentCorners = [
   [0, 0],
@@ -720,7 +720,7 @@ export function ScanDocumentModal({
                       <polygon
                         points={polygonPoints}
                         fill="none"
-                        stroke={quadValid ? '#16324F' : '#C93B2B'}
+                        stroke={quadValid ? 'var(--ink-primary)' : 'var(--verdict-wrong)'}
                         strokeWidth={3}
                         vectorEffect="non-scaling-stroke"
                       />
@@ -780,14 +780,14 @@ export function ScanDocumentModal({
                         <span
                           className={cn(
                             'flex h-5 w-5 items-center justify-center rounded-full border-2 bg-white shadow-sm transition-transform',
-                            quadValid ? 'border-[#16324F]' : 'border-[#C93B2B]',
+                            quadValid ? 'border-[var(--ink-primary)]' : 'border-[var(--verdict-wrong)]',
                             draggingIdx === idx && 'scale-125 ring-2 ring-white',
                           )}
                         >
                           <span
                             className={cn(
                               'h-1.5 w-1.5 rounded-full',
-                              quadValid ? 'bg-[#16324F]' : 'bg-[#C93B2B]',
+                              quadValid ? 'bg-[var(--ink-primary)]' : 'bg-[var(--verdict-wrong)]',
                             )}
                           />
                         </span>
