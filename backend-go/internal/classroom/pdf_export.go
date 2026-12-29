@@ -14,6 +14,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools/pdfexport"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -192,15 +193,9 @@ func (snap pdfSnapshot) cacheKey(mode string) (string, bool) {
 	if mode == "detailed" {
 		cachedKey = deref(sub.ExportDetailedKey)
 	}
-	cachePrefix := "exports/" + sub.ID + "/"
-	hasUnlocated := false
-	for _, r := range results {
-		if isUnlocatedMissedResult(r) {
-			hasUnlocated = true
-			break
-		}
-	}
-	return cachedKey, cachedKey != "" && (strings.HasPrefix(cachedKey, cachePrefix+mode+"-") || !hasUnlocated)
+	// A source-free historical archive with no result rows has no marks to regenerate.
+	archiveOnly := len(results) == 0 && len(parseSourceAssets(sub.SourceFiles)) == 0
+	return cachedKey, cachedKey != "" && (archiveOnly || strings.HasPrefix(cachedKey, pdfexport.CachePrefix(sub.ID, mode)))
 }
 
 func (s *Service) checkCachedPDF(ctx context.Context, sub sqlcgen.LockSubmissionByIDRow, cachedKey, mode string, snapJSON []byte) error {
@@ -253,12 +248,22 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 		}
 	}
 
-	srcFiles := parseSourceAssets(sub.SourceFiles)
+	srcFiles, err := pdfexport.Sources(ctx, s.pool, sub.ID, sub.RenderedPageSetID, sub.SourceFiles)
+	if err != nil {
+		return nil, errConflict("答卷页序读取失败，请重新生成页图")
+	}
 	if len(srcFiles) == 0 {
 		return nil, errConflict("答卷源文件为空")
 	}
 	var docs [][]byte
 	var totalBytes int64
+	var sheet pdfexport.Sheet
+	for _, r := range results {
+		sheet.Add(pdfexport.Result{
+			Page: r.Page, Pages: r.Pages, AnchorY: r.AnchorY, Verdict: r.Verdict,
+			MaxScore: r.MaxScore, Parts: r.PartResults, Text: formatAnnotationText(r, mode),
+		}, mode, isUnlocatedMissedResult(r))
+	}
 	offset := 0
 	for _, file := range srcFiles {
 		input, gErr := s.store.Get(ctx, file.Key, storage.DefaultMaxBytes)
@@ -275,17 +280,11 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 				return nil, err
 			}
 		}
-		var marks []pdfAnnotationMark
-		for _, r := range results {
-			if !isUnlocatedMissedResult(r) && int(r.Page) > offset && int(r.Page) <= offset+pages {
-				marks = append(marks, pdfAnnotationMark{
-					Page: int(r.Page) - offset, AnchorY: r.AnchorY, Text: formatAnnotationText(r, mode),
-				})
-			}
-		}
+		marks := sheet.Marks(offset, pages)
 		header := ""
 		if offset == 0 {
 			header = fmt.Sprintf("总分：%s/%s", formatScoreNum(sub.TotalScore, "待核"), formatScoreNum(sub.MaxScore, "—"))
+			header = sheet.Header(sub.MaxScore, header)
 		}
 		doc, aErr := s.pdfClient.annotate(ctx, input, file.Mime, marks, header)
 		if aErr != nil {
@@ -306,7 +305,7 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 			return nil, err
 		}
 	}
-	newKey := fmt.Sprintf("exports/%s/%s-%s.pdf", subID, mode, uuid.NewString())
+	newKey := pdfexport.CachePrefix(subID, mode) + uuid.NewString() + ".pdf"
 	if err := s.store.Put(ctx, newKey, output); err != nil {
 		return nil, err
 	}

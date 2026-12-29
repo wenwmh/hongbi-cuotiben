@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button, buttonVariants, ModalDialog } from '@/components/ui/primitives';
 import { MathText, formatMathSummaryText } from '@/components/MathText';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
-import { api } from '@/lib/api';
+import { api, downloadEndpoint } from '@/lib/api';
 import { buildLessonPrintModel, type LessonSource } from './lessonModel';
 import { LessonPrintBody } from './LessonPrintBody';
 import { preflight } from './preflight';
@@ -32,6 +32,8 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
   const [fileError, setFileError] = useState('');
   const [readingFile, setReadingFile] = useState(false);
   const [checked, setChecked] = useState<object>();
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
   const [error, setError] = useState('');
   const [missing, setMissing] = useState(false);
   const portal = useRef<HTMLDivElement>(null);
@@ -112,6 +114,28 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
   }
 
   const canPrint = ready && !similar.isFetching && !readingFile && !fileError && !error;
+  async function download() {
+    if (dirty()) {
+      setDownloadError('请先保存或撤销未提交的改动。');
+      return;
+    }
+    setDownloadError('');
+    setDownloading(true);
+    const query = new URLSearchParams({ mode: 'lesson', resultId: result.id });
+    if (evidence.pages.length > 1) query.set('page', String(evidence.selectedPage));
+    if (similar.data?.length) query.set('practice', String(index));
+    try {
+      await downloadEndpoint(
+        `/submissions/${encodeURIComponent(result.submissionId)}/export.pdf?${query}`,
+        `${student}-${model.heading}-讲评单.pdf`,
+      );
+    } catch (reason) {
+      setDownloadError(reason instanceof Error ? reason.message : '下载失败，请稍后重试。');
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   function print() {
     if (dirty()) {
       setError('请先保存或撤销未提交的改动。');
@@ -128,7 +152,14 @@ export default function LessonDialog({ source, studentId, classId, dirty, close 
         <Button variant="primary" disabled={!canPrint} onClick={print}>打印 / 另存为 PDF</Button>
       </>}>
       <div className="grid gap-3 text-sm">
-        <p>请选择 A4 纸张、100% 缩放，关闭浏览器页眉页脚。</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" disabled={downloading || similar.isFetching} onClick={() => void download()}>
+            {downloading ? '正在排版…' : '下载排版 PDF'}
+          </Button>
+          <span className="text-xs text-[var(--ink-secondary)]">使用原题图，第 4 页倒置自检答案。</span>
+        </div>
+        {downloadError && <p role="alert">{downloadError}</p>}
+        <p>浏览器打印请选择 A4 纸张、100% 缩放，关闭浏览器页眉页脚。</p>
         {evidence.pages.length > 1 && (
           <label>本题跨页，选择第 1 页展示的原卷页
             <select value={evidence.selectedPage} onChange={e => setPage(Number(e.target.value))}>

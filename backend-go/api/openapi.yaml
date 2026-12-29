@@ -9233,7 +9233,7 @@ paths:
           type: string
     get:
       operationId: getSubmissionsByIdExportPdf
-      summary: "Stream annotated grading PDF for a submission"
+      summary: "Download an annotated submission or four-page lesson PDF"
       tags:
         - Exports
       x-roles:
@@ -9243,14 +9243,32 @@ paths:
         - name: mode
           in: query
           required: false
-          description: "Annotation density mode"
+          description: "Annotation density or lesson report for one result"
           schema:
             type: string
+            enum: [compact, detailed, lesson]
+        - name: resultId
+          in: query
+          description: "Required in lesson mode. Must belong to this submission."
+          schema:
+            type: string
+        - name: page
+          in: query
+          description: "Lesson evidence page from this result (one-based)"
+          schema:
+            type: integer
+            minimum: 1
+        - name: practice
+          in: query
+          description: "Lesson practice index (zero-based), or -1 for independent practice"
+          schema:
+            type: integer
+            minimum: -1
       responses:
         '200':
           description: Binary media or document stream
           content:
-            application/octet-stream:
+            application/pdf:
               schema:
                 type: string
                 format: binary

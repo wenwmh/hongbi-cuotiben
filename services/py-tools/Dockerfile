@@ -5,11 +5,13 @@ ENV OPENBLAS_NUM_THREADS=2 \
     RAYON_NUM_THREADS=2 \
     HONGBI_FONTS_DIR=/app/fonts
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
 
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --compile-bytecode
 
+COPY lesson.typ lesson_worker.py lesson_report.py pdf_fonts.py ./
 COPY app.py embedding.py math_features.py math_worker.py diagram.py scene_ir.py emit_svg.py emit_tikz.py compute_fs.py answer_regions.py server.py ./
 COPY diagram_sandbox/ /app/diagram_sandbox/
 COPY diagram_sandbox/fonts/NotoSansCJKSC-Subset.otf diagram_sandbox/fonts/STIXTwoMath-Regular.otf diagram_sandbox/fonts/DejaVuSans-MathSub.ttf diagram_sandbox/fonts/manifest.json /app/fonts/

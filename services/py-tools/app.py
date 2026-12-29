@@ -34,6 +34,8 @@ import cv2
 import numpy as np
 import pymupdf as pdf
 
+from lesson_report import LESSON_BYTES, LESSON_PATH, lesson_router
+from pdf_fonts import _layout_annotation, append_text, check_glyphs, fix_supplementary_cmap, system_cjk
 from compute_fs import create_compute_fs_router
 from diagram_sandbox.heavy_quota import GlobalHeavyQuotaMiddleware
 from diagram_sandbox.routes import create_diagram_sandbox_router
@@ -87,6 +89,8 @@ MATH_IPC_BYTES = 96_000
 async def handle_validation_error(request: Request, exc: RequestValidationError):
     # 对 /math/* 路由返回脱敏 422，绝不回显原始学生步骤或公式输入；
     # 对其他路由亦防御孤立 UTF-16 代理项触发 Starlette 序列化 UnicodeEncodeError 500
+    if request.url.path == LESSON_PATH:
+        return JSONResponse({'detail': 'invalid lesson data'}, status_code=422)
     if request.url.path.startswith('/math/'):
         return JSONResponse({'detail': 'invalid mathematical input'}, status_code=422)
     if request.url.path in ('/v2/diagram/render-code', '/v2/pdf/render-svg'):
@@ -330,7 +334,7 @@ class PdfBodyBudget:
         is_multipart = content_type.startswith(b'multipart/form-data')
         length = headers.get(b'content-length')
         if is_v2_pdf:
-            limit = V2_PDF_BODY_BYTES
+            limit = LESSON_BYTES if scope['path'] == LESSON_PATH else V2_PDF_BODY_BYTES
         else:
             budget = (
                 PDF_BYTES
@@ -1166,7 +1170,7 @@ class Mark(BaseModel):
     page: int = Field(ge=1, le=200)
     anchorY: float | None = Field(default=None, ge=0, le=1000)
     bbox: tuple[float, float, float, float] | None = None
-    text: str = Field(min_length=1, max_length=150)
+    text: str = Field(min_length=1, max_length=2400)
 
 
 class Annotated(Document):
@@ -1229,91 +1233,6 @@ def encode_pdf(doc, *, binary: bool = False):
         raise
 
 
-def _wrap_annotation_lines(
-    font: pdf.Font,
-    text: str,
-    fontsize: float,
-    max_width: float,
-    first_line_indent: float,
-) -> list[str]:
-    if not text:
-        return []
-    lines: list[str] = []
-    cur = ''
-    for ch in text:
-        indent = first_line_indent if not lines else 0.0
-        avail = max(fontsize, max_width - indent)
-        candidate = cur + ch
-        if cur and font.text_length(candidate, fontsize=fontsize) > avail:
-            lines.append(cur)
-            cur = ch
-        else:
-            cur = candidate
-    if cur:
-        lines.append(cur)
-    return lines
-
-
-def _layout_annotation(
-    font: pdf.Font,
-    text: str,
-    has_symbol: bool,
-    avail_w: float,
-    avail_h: float,
-    preferred_max_w: float,
-) -> tuple[float, list[str], float, float]:
-    font_height = font.ascender - font.descender
-    symbol_base = 13.0 if has_symbol else 0.0
-
-    # Short annotations that fit comfortably on one line keep clean 12pt red-pen rendering.
-    single_w_12 = font.text_length(text, fontsize=12.0) + symbol_base
-    if single_w_12 <= preferred_max_w and font_height * 12.0 <= avail_h:
-        return 12.0, ([text] if text else []), single_w_12, font_height * 12.0
-
-    # Long annotations wrap at readable font sizes (>= 8pt whenever page height permits).
-    width_caps = [preferred_max_w]
-    if avail_w > preferred_max_w + 1.0:
-        width_caps.append(avail_w)
-
-    for width_cap in width_caps:
-        for candidate_size in (10.5, 10.0, 9.5, 9.0, 8.5, 8.0):
-            symbol_w = symbol_base * candidate_size / 12.0
-            wrapped = _wrap_annotation_lines(font, text, candidate_size, width_cap, symbol_w)
-            if not wrapped:
-                return candidate_size, [], symbol_w, font_height * candidate_size
-            line_step = candidate_size * (font_height + 0.25)
-            block_h = font_height * candidate_size + max(0, len(wrapped) - 1) * line_step
-            block_w = max(
-                (symbol_w if idx == 0 else 0.0) + font.text_length(line, fontsize=candidate_size)
-                for idx, line in enumerate(wrapped)
-            )
-            if block_h <= avail_h and block_w <= avail_w:
-                return candidate_size, wrapped, block_w, block_h
-
-    # Extremely tiny pages: shrink below 8pt only as a last resort so content stays strictly inside page bounds.
-    unit_width = font.text_length(text, fontsize=1.0) + symbol_base / 12.0
-    fallback_size = max(1.0, min(8.0, avail_w / max(1.0, unit_width), avail_h / max(0.1, font_height)))
-    symbol_w = symbol_base * fallback_size / 12.0
-    wrapped = _wrap_annotation_lines(font, text, fallback_size, avail_w, symbol_w)
-    line_step = fallback_size * (font_height + 0.25)
-    block_h = font_height * fallback_size + max(0, len(wrapped) - 1) * line_step
-    if block_h > avail_h and wrapped:
-        # Collapse to single line scaled to fit tiny page.
-        wrapped = [text] if text else []
-        fallback_size = max(1.0, min(fallback_size, avail_h / max(0.1, font_height)))
-        symbol_w = symbol_base * fallback_size / 12.0
-        block_h = font_height * fallback_size
-    block_w = (
-        max(
-            (symbol_w if idx == 0 else 0.0) + font.text_length(line, fontsize=fallback_size)
-            for idx, line in enumerate(wrapped)
-        )
-        if wrapped
-        else symbol_w
-    )
-    return fallback_size, wrapped, block_w, block_h
-
-
 def _annotate_doc(
     src: pdf.Document,
     annotations: list[Mark],
@@ -1327,6 +1246,8 @@ def _annotate_doc(
         red = (0.85, 0.04, 0.10)
         glyphs = {'✓': [(0,-4,3,0),(3,0,10,-10)], '×': [(0,-9,9,0),(0,0,9,-9)], '△': [(0,0,5,-10),(5,-10,10,0),(10,0,0,0)]}
         marks = ([Mark(page=1, text=header)] if header else []) + annotations
+        first_new_xref = doc.xref_length()
+        fallback = system_cjk(font, marks)
         margin_next_y: dict[int, float] = {}
         for i, mark in enumerate(marks):
             p = doc[mark.page-1]
@@ -1403,9 +1324,13 @@ def _annotate_doc(
                 for line_idx, line_text in enumerate(wrapped):
                     lx = x + (symbol_space * size / 12.0 if line_idx == 0 else 0.0)
                     ly = y + line_idx * line_step
-                    writer.append((lx, ly), line_text, font=font, fontsize=size)
+                    append_text(writer, (lx, ly), line_text, font, size, fallback)
                 writer.write_text(p, color=red, overlay=True)
-        doc.subset_fonts()
+        if fallback:
+            fix_supplementary_cmap(doc, first_new_xref)
+        doc.subset_fonts(fallback=fallback is not None)
+        for number in {mark.page for mark in marks}:
+            check_glyphs(doc[number - 1], red)
         return encode_pdf(doc, binary=binary)
 
 
@@ -3495,5 +3420,6 @@ def split_option_strip(body: SplitOptionStripInput):
 
 
 app.include_router(create_compute_fs_router(pdf_lock=pdf_lock, open_document_path=open_document_path, clean_illustration_crop=_clean_illustration_crop, run_pdf_thread=_run_pdf_thread))
+app.include_router(lesson_router(_run_pdf_thread, pdf_lock))
 app.include_router(math_router)
 app.include_router(create_diagram_sandbox_router())

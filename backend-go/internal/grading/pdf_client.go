@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 )
 
 const (
@@ -30,11 +32,7 @@ var pdfRetry503Delays = []time.Duration{
 }
 
 // PDFAnnotation matches py-tools /pdf/annotate annotation JSON item.
-type PDFAnnotation struct {
-	Page    int      `json:"page"`
-	AnchorY *float64 `json:"anchorY,omitempty"`
-	Text    string   `json:"text"`
-}
+type PDFAnnotation = pytools.PDFAnnotation
 
 // PDFClient directly calls py-tools /pdf/annotate, /pdf/merge, and /pdf/info
 // over Unix Domain Socket (PY_TOOLS_UDS) or TCP HTTP (PY_TOOLS_URL), streaming

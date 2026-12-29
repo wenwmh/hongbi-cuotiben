@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 )
 
 const (
@@ -30,11 +32,7 @@ const (
 
 var pyRetry503Delays = []time.Duration{400 * time.Millisecond, 1000 * time.Millisecond, 2200 * time.Millisecond}
 
-type pdfAnnotationMark struct {
-	Page    int      `json:"page"`
-	AnchorY *float64 `json:"anchorY,omitempty"`
-	Text    string   `json:"text"`
-}
+type pdfAnnotationMark = pytools.PDFAnnotation
 
 type multipartFieldPart struct {
 	name  string

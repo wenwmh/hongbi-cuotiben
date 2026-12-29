@@ -14,6 +14,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools/pdfexport"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -30,12 +31,15 @@ func (s *Service) handleExportSubmissionPDF(w http.ResponseWriter, r *http.Reque
 	if mode == "" {
 		mode = "compact"
 	}
-	if mode != "compact" && mode != "detailed" {
+	if mode != "compact" && mode != "detailed" && mode != "lesson" {
 		return errBadRequest("数据校验失败")
 	}
 	sub, b, err := s.readSub(r.Context(), actor, sid)
 	if err != nil {
 		return err
+	}
+	if mode == "lesson" {
+		return s.handleLessonPDF(w, r, sub, b)
 	}
 	pdfBytes, err := s.exportSubmissionPDF(r.Context(), sub.ID, mode)
 	if err != nil {
@@ -93,30 +97,10 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 	if mode == "detailed" {
 		cachedKey = sub.ExportDetailedKey
 	}
-	hasUnlocated := false
-	for _, qr := range results {
-		if isUnlocatedMissedResult(qr) {
-			hasUnlocated = true
-			break
-		}
-	}
-	cachePrefix := "exports/" + subID + "/"
-	if cachedKey != nil && *cachedKey != "" && (strings.HasPrefix(*cachedKey, cachePrefix+mode+"-") || !hasUnlocated) {
+	cachePrefix := pdfexport.CachePrefix(subID, mode)
+	if cachedKey != nil && strings.HasPrefix(*cachedKey, cachePrefix) {
 		cached, gErr := s.store.Get(ctx, *cachedKey, pdfMaxResponseBytes)
-		if gErr != nil {
-			if errors.Is(gErr, storage.ErrNotFound) {
-				live, lErr := s.q.GetSubmissionByID(ctx, subID)
-				if lErr != nil {
-					return nil, errConflict("答卷已更新，请重新导出")
-				}
-				liveKey := live.ExportKey
-				if mode == "detailed" {
-					liveKey = live.ExportDetailedKey
-				}
-				if derefStr(liveKey) != *cachedKey {
-					return nil, errConflict("答卷已更新，请重新导出")
-				}
-			}
+		if gErr != nil && !errors.Is(gErr, storage.ErrNotFound) {
 			return nil, gErr
 		}
 		stillCurrent, cErr := s.verifyExportCacheCurrent(ctx, subID, sub.UpdatedAt, mode, *cachedKey, results)
@@ -126,17 +110,31 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 		if !stillCurrent {
 			return nil, errConflict("答卷已更新，请重新导出")
 		}
-		return cached, nil
+		if gErr == nil {
+			return cached, nil
+		}
+		// Missing object with an unchanged DB snapshot: regenerate by CAS.
+
 	}
 
 	if s.pdfClient == nil {
 		return nil, errConflict("PDF 批注服务未配置")
 	}
-	sources := parseSourceAssets(sub.SourceFiles)
+	sources, err := pdfexport.Sources(ctx, s.pool, sub.ID, sub.RenderedPageSetID, sub.SourceFiles)
+	if err != nil {
+		return nil, errConflict("答卷页序读取失败，请重新生成页图")
+	}
 	if len(sources) == 0 {
 		return nil, errConflict("答卷缺少原卷文件")
 	}
 	docs := make([][]byte, 0, len(sources))
+	var sheet pdfexport.Sheet
+	for _, r := range results {
+		sheet.Add(pdfexport.Result{
+			Page: r.Page, Pages: r.Pages, AnchorY: r.AnchorY, Verdict: r.Verdict,
+			MaxScore: r.MaxScore, Parts: r.PartResults, Text: formatAnnotationText(r, mode),
+		}, mode, isUnlocatedMissedResult(r))
+	}
 	offset := 0
 	var annotatedBytes int64
 	for _, f := range sources {
@@ -154,19 +152,11 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 			}
 			pages = pc
 		}
-		marks := make([]PDFAnnotation, 0)
-		for _, qr := range results {
-			if !isUnlocatedMissedResult(qr) && int(qr.Page) > offset && int(qr.Page) <= offset+pages {
-				marks = append(marks, PDFAnnotation{
-					Page:    int(qr.Page) - offset,
-					AnchorY: qr.AnchorY,
-					Text:    formatAnnotationText(qr, mode),
-				})
-			}
-		}
+		marks := sheet.Marks(offset, pages)
 		var header *string
 		if offset == 0 {
 			h := fmt.Sprintf("总分：%s/%s", formatScoreOrReview(sub.TotalScore), formatCompactNumber(sub.MaxScore))
+			h = sheet.Header(sub.MaxScore, h)
 			header = &h
 		}
 		doc, aErr := s.pdfClient.Annotate(ctx, input, f.Mime, marks, header)
@@ -191,7 +181,7 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 		}
 	}
 
-	newKey := fmt.Sprintf("%s%s-%s.pdf", cachePrefix, mode, uuid.NewString())
+	newKey := cachePrefix + uuid.NewString() + ".pdf"
 	if err := s.store.Put(ctx, newKey, output); err != nil {
 		return nil, err
 	}
