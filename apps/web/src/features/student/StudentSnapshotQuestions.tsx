@@ -23,14 +23,14 @@ function QuestionContent({ item }: { item: QuestionBody }) {
       figureSvg={item.figureSvg}
       figureImageUrl={item.figureImageUrl}
       optionFigureUrlResolver={(_, url) => url.startsWith('/api/') ? url : null}
-      className="min-w-0 max-w-full overflow-x-auto [overflow-wrap:anywhere] [&_svg]:max-w-full [&_img]:max-w-full"
+      className="min-w-0 max-w-full overflow-x-auto font-editorial-serif [overflow-wrap:anywhere] [&_svg]:max-w-full [&_img]:max-w-full"
     />
   );
 }
 
 export function StudentSnapshotQuestions({ questions }: { questions: StudentAssignmentQuestionSnapshot[] }) {
   return (
-    <section aria-label="在线题面" className="min-w-0 max-w-full divide-y divide-[var(--border-default)] bg-white">
+    <section aria-label="在线题面" className="min-w-0 max-w-full divide-y divide-[var(--border-default)] bg-[var(--bg-surface)]">
       {[...questions].sort((a, b) => a.orderIndex - b.orderIndex).map((question) => (
         <details key={question.index} open className="min-w-0 py-3">
           <summary className="cursor-pointer py-2 text-sm font-semibold text-[var(--brand)]">

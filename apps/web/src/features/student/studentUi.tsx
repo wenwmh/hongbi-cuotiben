@@ -395,7 +395,7 @@ export function StudentImageLightbox({
             {current.title || '图片预览'}
           </p>
           {(items.length > 1 || isEditable) && (
-            <p className="font-mono-data tabular-nums mt-0.5 text-[11px] text-white/60">
+            <p className="font-mono-data tabular-nums mt-0.5 text-[12px] text-white/60">
               {safeIndex + 1} / {items.length}
               {current.meta ? ` · ${current.meta}` : ''}
             </p>
@@ -408,7 +408,7 @@ export function StudentImageLightbox({
               aria-label={zoom === 1 ? '放大图片' : '切换缩放比例'}
               onClick={cycleZoom}
               className={cn(
-                'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-white/[0.06] px-3 text-xs text-white/92 transition-colors hover:bg-white/14 cursor-pointer',
+                'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-[4px] border border-white/12 bg-[var(--bg-surface)]/[0.06] px-3 text-xs text-white/92 transition-colors hover:bg-[var(--bg-surface)]/14 cursor-pointer',
                 LIGHTBOX_FOCUS_RING,
               )}
             >
@@ -422,7 +422,7 @@ export function StudentImageLightbox({
               aria-label="还原缩放"
               onClick={() => setZoom(1)}
               className={cn(
-                'inline-flex min-h-[44px] items-center justify-center rounded-[4px] border border-white/12 bg-white/[0.06] px-3 text-xs text-white/90 transition-colors hover:bg-white/14 cursor-pointer',
+                'inline-flex min-h-[44px] items-center justify-center rounded-[4px] border border-white/12 bg-[var(--bg-surface)]/[0.06] px-3 text-xs text-white/90 transition-colors hover:bg-[var(--bg-surface)]/14 cursor-pointer',
                 LIGHTBOX_FOCUS_RING,
               )}
             >
@@ -435,7 +435,7 @@ export function StudentImageLightbox({
             aria-label="关闭大图预览"
             onClick={onClose}
             className={cn(
-              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[4px] border border-white/12 bg-white/[0.06] text-white transition-colors hover:bg-white/16 cursor-pointer',
+              'inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[4px] border border-white/12 bg-[var(--bg-surface)]/[0.06] text-white transition-colors hover:bg-[var(--bg-surface)]/16 cursor-pointer',
               LIGHTBOX_FOCUS_RING,
             )}
           >
@@ -464,7 +464,7 @@ export function StudentImageLightbox({
             className="max-h-full max-w-full rounded-[4px] object-contain shadow-2xl transition-transform duration-150 cursor-zoom-in"
           />
         ) : (
-          <div className="mx-auto flex max-w-sm flex-col items-center rounded-[6px] border border-white/14 bg-white/[0.06] px-6 py-8 text-center">
+          <div className="mx-auto flex max-w-sm flex-col items-center rounded-[6px] border border-white/14 bg-[var(--bg-surface)]/[0.06] px-6 py-8 text-center">
             <FileText className="h-10 w-10 text-white/85" />
             <p className="mt-3 break-all text-sm font-semibold text-white">
               {current.title || '文档附件'}
@@ -493,7 +493,7 @@ export function StudentImageLightbox({
                   setZoom(1);
                 }}
                 className={cn(
-                  'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/12 bg-white/[0.08] px-3.5 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer',
+                  'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/12 bg-[var(--bg-surface)]/[0.08] px-3.5 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-surface)]/18 cursor-pointer',
                   LIGHTBOX_FOCUS_RING,
                 )}
               >
@@ -508,7 +508,7 @@ export function StudentImageLightbox({
                   setZoom(1);
                 }}
                 className={cn(
-                  'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/12 bg-white/[0.08] px-3.5 text-xs font-medium text-white transition-colors hover:bg-white/18 cursor-pointer',
+                  'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/12 bg-[var(--bg-surface)]/[0.08] px-3.5 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-surface)]/18 cursor-pointer',
                   LIGHTBOX_FOCUS_RING,
                 )}
               >
@@ -534,7 +534,7 @@ export function StudentImageLightbox({
                       setIndex(safeIndex - 1);
                     }}
                     className={cn(
-                      'inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/14 bg-white/[0.07] px-3 text-xs font-medium text-white transition-colors hover:bg-white/16 disabled:opacity-35 cursor-pointer',
+                      'inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/14 bg-[var(--bg-surface)]/[0.07] px-3 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-surface)]/16 disabled:opacity-35 cursor-pointer',
                       LIGHTBOX_FOCUS_RING,
                     )}
                   >
@@ -551,7 +551,7 @@ export function StudentImageLightbox({
                       setIndex(safeIndex + 1);
                     }}
                     className={cn(
-                      'inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/14 bg-white/[0.07] px-3 text-xs font-medium text-white transition-colors hover:bg-white/16 disabled:opacity-35 cursor-pointer',
+                      'inline-flex min-h-[44px] items-center justify-center gap-1 rounded-[4px] border border-white/14 bg-[var(--bg-surface)]/[0.07] px-3 text-xs font-medium text-white transition-colors hover:bg-[var(--bg-surface)]/16 disabled:opacity-35 cursor-pointer',
                       LIGHTBOX_FOCUS_RING,
                     )}
                   >
@@ -602,7 +602,7 @@ export interface StudentScanStatus {
 
 /**
  * 移动友好多页不裁边核对缩略图条（#132 + #122）：
- * - 缩略图统一使用 object-contain + #F7F9FC 冷瓷纸底完整露出试卷四角与页码；
+ * - 缩略图统一使用 object-contain + 浅色纸底完整露出试卷四角与页码；
  * - 精确区分图片与 PDF，绝不将多页 PDF 误标为「第 N 页」；
  * - 点击任意缩略图打开全页核对模态，支持缩放、逐页核对、模态内直接左移/右移调序与删除重拍；
  * - 完整保留一键扫描净底互锁、单页失败「仅重试此页」与 ObjectURL 严格回收。
@@ -989,7 +989,7 @@ export function StudentUploadThumbList({
                 loading={batchScanning}
                 disabled={disabled || batchScanning}
                 onClick={() => void handleBatchScan()}
-                className="min-h-[44px] sm:min-h-[34px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] px-2.5 text-xs text-[var(--brand-ink)] hover:border-[var(--brand)] hover:bg-[#F7F9FC]"
+                className="min-h-[44px] sm:min-h-[34px] rounded-[4px] border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--brand-ink)] hover:border-[var(--brand)] hover:bg-[var(--bg-hover)]"
               >
                 <ScanLine className="h-3.5 w-3.5 text-[var(--brand)]" />
                 {scanProgress
@@ -999,7 +999,7 @@ export function StudentUploadThumbList({
             )}
           </div>
         ) : (
-          <span className="text-[11px] text-[var(--ink-muted)]">完整露出四角，不裁切页码</span>
+          <span className="text-[12px] text-[var(--ink-muted)]">完整露出四角，不裁切页码</span>
         )}
       </div>
 
@@ -1031,7 +1031,7 @@ export function StudentUploadThumbList({
               data-file-kind={isPdf ? 'pdf' : 'image'}
               data-scan-failed={scanError ? 'true' : 'false'}
               className={cn(
-                'flex min-w-0 flex-col overflow-hidden rounded-[6px] border bg-[#FFFFFF]',
+                'flex min-w-0 flex-col overflow-hidden rounded-[6px] border bg-[var(--bg-surface)]',
                 scanError
                   ? 'border-[var(--verdict-wrong-border)]'
                   : 'border-[var(--border-default)]',
@@ -1041,19 +1041,19 @@ export function StudentUploadThumbList({
                 <div className="flex min-w-0 flex-wrap items-center gap-1 pl-1.5">
                   <span
                     data-slot="upload-thumb-badge"
-                    className="tabular-nums text-[11px] font-semibold text-[var(--ink-secondary)]"
+                    className="tabular-nums text-[12px] font-semibold text-[var(--ink-secondary)]"
                   >
                     {badgeText}
                   </span>
                   {isScanned && (
-                    <span className="rounded-[3px] bg-[#16324F] px-1.5 py-0.5 text-[9px] font-medium text-white">
+                    <span className="rounded-[3px] bg-[var(--action-primary)] px-1.5 py-0.5 text-[12px] font-medium text-white">
                       已扫描
                     </span>
                   )}
                   {scanError && (
                     <span
                       data-slot="scan-failed-badge"
-                      className="inline-flex items-center gap-0.5 rounded-[3px] bg-[var(--verdict-wrong)] px-1.5 py-0.5 text-[9px] font-medium text-white"
+                      className="inline-flex items-center gap-0.5 rounded-[3px] bg-[var(--verdict-wrong)] px-1.5 py-0.5 text-[12px] font-medium text-white"
                     >
                       <AlertTriangle className="h-2.5 w-2.5" />
                       扫描失败
@@ -1069,7 +1069,7 @@ export function StudentUploadThumbList({
                       aria-label={`扫描裁边第 ${idx + 1} 页`}
                       title="扫描裁边"
                       onClick={() => setScanModalTarget(file)}
-                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-secondary)] transition-colors hover:text-white hover:bg-[#16324F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
+                      className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-secondary)] transition-colors hover:text-white hover:bg-[var(--action-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
                     >
                       <ScanLine className="h-4 w-4" />
                     </button>
@@ -1079,19 +1079,19 @@ export function StudentUploadThumbList({
                     disabled={disabled || batchScanning}
                     aria-label={`删除第 ${idx + 1} 页`}
                     onClick={() => onRemove(idx)}
-                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-secondary)] transition-colors hover:text-white hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
+                    className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] items-center justify-center rounded-[3px] text-[var(--ink-secondary)] transition-colors hover:text-white hover:bg-[var(--verdict-wrong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-white disabled:opacity-40 cursor-pointer"
                   >
                     <X className="h-4 w-4" />
                   </button>
                 </div>
               </div>
 
-              <div className="flex aspect-[5/3] sm:aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[#F7F9FC]">
+              <div className="flex aspect-[5/3] sm:aspect-[4/3] w-full items-center justify-center overflow-hidden bg-[var(--bg-subtle)]">
                 <button
                   type="button"
                   aria-label={`全页核对预览：${file.name}`}
                   onClick={() => setPreviewIndex(idx)}
-                  className="flex h-full w-full items-center justify-center p-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#16324F] cursor-zoom-in"
+                  className="flex h-full w-full items-center justify-center p-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-link)] cursor-zoom-in"
                 >
                   {previewUrl ? (
                     <img
@@ -1110,11 +1110,11 @@ export function StudentUploadThumbList({
                   ) : (
                     <div className="flex flex-col items-center gap-1 px-2 text-center text-[var(--ink-muted)]">
                       <FileText className="h-7 w-7 text-[var(--brand)]" />
-                      <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
                         {isPdf ? 'PDF 文档' : isHeic ? 'HEIC 照片' : '图片文件'}
                       </span>
                       {isPdf && (
-                        <span className="text-[10px] text-[var(--ink-muted)]">按原文件完整提交</span>
+                        <span className="text-[12px] text-[var(--ink-muted)]">按原文件完整提交</span>
                       )}
                     </div>
                   )}
@@ -1122,7 +1122,7 @@ export function StudentUploadThumbList({
               </div>
 
               {scanError && scannable && (
-                <div className="flex items-center justify-between gap-1.5 border-t border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-1.5 text-[10.5px] text-[var(--verdict-wrong)]">
+                <div className="flex items-center justify-between gap-1.5 border-t border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2 py-1.5 text-[12px] text-[var(--verdict-wrong)]">
                   <span className="truncate" title={scanError}>
                     {scanError}
                   </span>
@@ -1131,7 +1131,7 @@ export function StudentUploadThumbList({
                     disabled={disabled || batchScanning}
                     aria-label={`仅重试第 ${idx + 1} 页扫描`}
                     onClick={() => void handleRetrySingleScan(file)}
-                    className="inline-flex min-h-[32px] shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[#FFFFFF] px-2 py-0.5 font-medium text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong)] hover:text-white disabled:opacity-40 cursor-pointer"
+                    className="inline-flex min-h-[32px] shrink-0 items-center gap-0.5 rounded-[3px] border border-[var(--verdict-wrong-border)] bg-[var(--bg-surface)] px-2 py-0.5 font-medium text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong)] hover:text-white disabled:opacity-40 cursor-pointer"
                   >
                     <RefreshCw className={cn('h-2.5 w-2.5', isRetryingThis && 'animate-spin')} />
                     仅重试此页
@@ -1139,12 +1139,12 @@ export function StudentUploadThumbList({
                 </div>
               )}
 
-              <div className="flex flex-col gap-1 border-t border-[var(--border-default)] bg-[#FFFFFF] p-1.5">
+              <div className="flex flex-col gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5">
                 <div className="flex min-w-0 items-center justify-between gap-1">
-                  <p className="truncate text-[11px] font-medium text-[var(--ink-primary)]" title={file.name}>
+                  <p className="truncate text-[12px] font-medium text-[var(--ink-primary)]" title={file.name}>
                     {file.name}
                   </p>
-                  <p className="shrink-0 font-mono-data tabular-nums text-[10px] text-[var(--ink-muted)]">
+                  <p className="shrink-0 font-mono-data tabular-nums text-[12px] text-[var(--ink-muted)]">
                     {formatFileSize(file.size)}
                   </p>
                 </div>
@@ -1156,7 +1156,7 @@ export function StudentUploadThumbList({
                       aria-label={`将第 ${idx + 1} 页前移`}
                       onClick={() => onMove(idx, -1)}
                       className={cn(
-                        'inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-[4px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[#F7F9FC] disabled:opacity-35 cursor-pointer',
+                        'inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-[4px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronLeft className="h-4 w-4" />
@@ -1167,7 +1167,7 @@ export function StudentUploadThumbList({
                       aria-label={`将第 ${idx + 1} 页后移`}
                       onClick={() => onMove(idx, 1)}
                       className={cn(
-                        'inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-[4px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[#F7F9FC] disabled:opacity-35 cursor-pointer',
+                        'inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-[4px] border border-[var(--border-default)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer',
                       )}
                     >
                       <ChevronRight className="h-4 w-4" />

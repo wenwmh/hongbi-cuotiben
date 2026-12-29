@@ -75,7 +75,7 @@ export function StudentShell() {
   const mobileMeta = resolveMobileMeta(location.pathname);
 
   return (
-    <div className="print-flow flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <div className="print-flow flex h-dvh w-full flex-col overflow-hidden bg-[var(--bg-canvas)] font-sans [--text-xs:var(--type-meta-size)] text-[var(--ink-primary)]">
       {/* 桌面 / 平板（>= 768px）：无侧栏的 52px 轻顶栏练习册壳层 */}
       <header
         data-slot="student-desktop-bar"
@@ -169,7 +169,7 @@ export function StudentShell() {
                 type="button"
                 aria-label="返回作业列表"
                 onClick={() => navigate('/student/assignments')}
-                className="inline-flex h-9 w-9 -ml-1.5 items-center justify-center rounded-[4px] text-[var(--ink-primary)] active:scale-95 hover:bg-slate-900/[0.045] cursor-pointer"
+                className="inline-flex h-9 w-9 -ml-1.5 items-center justify-center rounded-[4px] text-[var(--ink-primary)] active:scale-95 hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <ArrowLeft className="h-5 w-5" />
               </button>
@@ -197,7 +197,7 @@ export function StudentShell() {
       <main className="print-flow flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-clip scroll-pb-20">
         <RouteSoftTransition
           swapKey={location.pathname}
-          className="print-flow mx-auto w-full max-w-4xl flex-1 px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] md:max-w-5xl md:px-8 md:py-7"
+          className="print-flow mx-auto w-full min-w-0 [overflow-wrap:anywhere] max-w-4xl flex-1 px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] md:max-w-5xl md:px-8 md:py-7"
         >
           <Outlet />
         </RouteSoftTransition>
@@ -217,7 +217,7 @@ export function StudentShell() {
                 to={tab.to}
                 className={({ isActive }) =>
                   cn(
-                    'relative flex min-h-[58px] flex-col items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-medium transition-transform duration-100 active:scale-[0.95]',
+                    'relative flex min-h-[58px] flex-col items-center justify-center gap-1 px-2 py-1.5 text-[12px] font-medium transition-transform duration-100 active:scale-[0.95]',
                     isActive ? 'text-[var(--brand)]' : 'text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]',
                   )
                 }

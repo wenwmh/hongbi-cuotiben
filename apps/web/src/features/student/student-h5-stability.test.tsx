@@ -200,6 +200,7 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
     vi.resetAllMocks();
     clearAllStudentDrafts();
     mockApi.me.mockResolvedValue(studentA);
+    mockStudentApi.listMyAssignments.mockResolvedValue([]);
     mockStudentApi.listMyClasses.mockResolvedValue([
       {
         id: 'cls-1',
@@ -959,11 +960,14 @@ describe('Group C: 学生端 H5 防丢草稿、扫描互锁、启发辅导、竞
 
     renderStudentApp('/student/mistakes');
     const reviewCard = await screen.findByLabelText('今日建议复习');
-    expect(within(reviewCard).getByText('今天建议复习 4 道')).toBeInTheDocument();
+    expect(within(reviewCard).getByText('今天建议复习 4 道')).toHaveClass('font-display');
+    expect(reviewCard).toHaveTextContent('优先练还没完全掌握的题');
+    expect(reviewCard).not.toHaveTextContent(/未尝试 → 到期未掌握|排序/);
+    expect(reviewCard).toHaveClass('bg-[var(--bg-surface)]', 'shadow-[var(--shadow-card)]');
     // 绝不做打卡/排行榜施压文案
     expect(reviewCard.textContent).not.toMatch(/连续打卡|排行榜/);
 
-    // 点击唯一普鲁士蓝 CTA 进入专注模式
+    // 从复习卡进入专注模式
     fireEvent.click(within(reviewCard).getByRole('button', { name: '开始今日复习（4 道）' }));
 
     expect(await screen.findByText('第 1 / 4 题')).toBeInTheDocument();

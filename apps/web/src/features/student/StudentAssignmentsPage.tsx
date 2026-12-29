@@ -122,6 +122,7 @@ export function StudentAssignmentsPage() {
   const classes = classesQuery.data ?? [];
 
   const classTabs = useMemo(() => {
+    if (classes.length === 1) return [];
     const map = new Map<string, string>();
     for (const cls of classes) {
       map.set(cls.id, cls.name);
@@ -131,7 +132,8 @@ export function StudentAssignmentsPage() {
         map.set(item.classId, item.className || '班级作业');
       }
     }
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+    if (map.size < 2) return [];
+    return [{ id: 'all', name: '全部' }, ...Array.from(map, ([id, name]) => ({ id, name }))];
   }, [classes, allItems]);
 
   useEffect(() => {
@@ -213,8 +215,7 @@ export function StudentAssignmentsPage() {
   const needsClassesForEmpty = assignmentsQuery.isSuccess && allItems.length === 0;
   const emptyConfirmed = needsClassesForEmpty && classesQuery.isSuccess;
   const isNoClassState = emptyConfirmed && classes.length === 0;
-  const showClassBar =
-    assignmentsQuery.isSuccess && !isNoClassState && (classTabs.length > 0 || allItems.length > 0);
+  const showQuickJoin = assignmentsQuery.isSuccess && (classes.length > 0 || allItems.length > 0);
 
   const filterTabs: Array<{ value: FilterTab; label: string; count: number }> = [
     { value: 'todo', label: '待交', count: partitioned.counts.todo },
@@ -243,19 +244,19 @@ export function StudentAssignmentsPage() {
       <StaggerItem key={item.id} index={idx}>
         <Link
           to={`/student/assignments/${item.id}`}
-          className="group flex min-h-[56px] items-center justify-between gap-3.5 px-4 py-3.5 transition-colors hover:bg-[#F7F9FC] sm:px-6 sm:py-4"
+          className="group flex min-h-[56px] items-center justify-between gap-3.5 px-4 py-3.5 transition-colors hover:bg-[var(--bg-hover)] sm:px-6 sm:py-4"
         >
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               {recentHint && (
                 <span
                   data-slot="recent-feedback-time-tag"
-                  className="rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--brand-ink)]"
+                  className="rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--brand-ink)]"
                 >
                   {recentHint}
                 </span>
               )}
-              <h3 className="font-editorial-serif text-[15.5px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand-ink)] sm:text-base">
+              <h3 className="font-display text-[15.5px] font-semibold leading-snug text-[var(--ink-primary)] transition-colors group-hover:text-[var(--brand-ink)] sm:text-base">
                 {item.title}
               </h3>
             </div>
@@ -272,7 +273,7 @@ export function StudentAssignmentsPage() {
               {item.isLate && (
                 <span
                   data-slot="late-submission-badge"
-                  className="rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0 text-[11px] font-medium text-[var(--verdict-review)]"
+                  className="rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-1.5 py-0 text-[12px] font-medium text-[var(--verdict-review)]"
                 >
                   迟交
                 </span>
@@ -310,7 +311,7 @@ export function StudentAssignmentsPage() {
             </div>
 
             {isReturned && item.teacherNote && (
-              <p className="mt-2 line-clamp-1 border-l-2 border-[var(--border-strong)] pl-2.5 text-xs text-[var(--ink-secondary)]">
+              <p className="mt-2 line-clamp-1 border-l border-[var(--border-default)] pl-2.5 text-xs text-[var(--ink-secondary)]">
                 老师寄语：{item.teacherNote}
               </p>
             )}
@@ -330,7 +331,7 @@ export function StudentAssignmentsPage() {
                 )}
               </div>
               {options?.recentFeedbackMode && (
-                <p className="mt-1 text-[11.5px] font-medium text-[var(--brand-ink)]">
+                <p className="mt-1 text-[12px] font-medium text-[var(--brand-ink)]">
                   查看成绩与订正 →
                 </p>
               )}
@@ -353,35 +354,13 @@ export function StudentAssignmentsPage() {
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-3.5">
-      {/* #129 页首常驻单行横向滚动多班切换条 + 轻量 +班级码 展开条 */}
-      {showClassBar && (
-        <section aria-label="班级筛选与快速入班" className="space-y-2">
+      {/* #129 多班学生可横向切换班级，单班只显示入班入口。 */}
+      {showQuickJoin && (
+        <section aria-label={classTabs.length ? '班级筛选与快速入班' : '快速入班'} className="space-y-2">
           <div
-            data-slot="student-class-filter-bar"
+            data-slot={classTabs.length ? 'student-class-filter-bar' : undefined}
             className="flex max-w-full items-center gap-1.5 overflow-x-auto pb-0.5"
           >
-            <button
-              type="button"
-              aria-pressed={selectedClassId === 'all'}
-              onClick={() => setSelectedClassId('all')}
-              className={cn(
-                'inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[4px] border px-3 text-xs font-medium transition-colors cursor-pointer',
-                selectedClassId === 'all'
-                  ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
-                  : 'border-[var(--border-default)] bg-[#FFFFFF] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
-              )}
-            >
-              <span>全部</span>
-              <span
-                className={cn(
-                  'font-mono-data tabular-nums text-[11px]',
-                  selectedClassId === 'all' ? 'text-[var(--brand)]' : 'text-[var(--ink-muted)]',
-                )}
-              >
-                {allItems.length}
-              </span>
-            </button>
-
             {classTabs.map((cls) => {
               const active = selectedClassId === cls.id;
               return (
@@ -391,13 +370,16 @@ export function StudentAssignmentsPage() {
                   aria-pressed={active}
                   onClick={() => setSelectedClassId(cls.id)}
                   className={cn(
-                    'inline-flex min-h-[44px] shrink-0 items-center rounded-[4px] border px-3 text-xs font-medium transition-colors cursor-pointer',
+                    'inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-[4px] border px-3 text-xs font-medium transition-colors cursor-pointer',
                     active
                       ? 'border-[var(--brand)] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
-                      : 'border-[var(--border-default)] bg-[#FFFFFF] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]',
                   )}
                 >
                   <span className="max-w-[160px] truncate">{cls.name}</span>
+                  {cls.id === 'all' && (
+                    <span className="font-mono-data tabular-nums text-[12px]">{allItems.length}</span>
+                  )}
                 </button>
               );
             })}
@@ -410,14 +392,15 @@ export function StudentAssignmentsPage() {
                 setQuickJoinError(null);
               }}
               className={cn(
-                'ml-auto inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-[4px] border px-3 text-xs font-medium transition-colors cursor-pointer',
+                'ml-auto inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-[var(--radius-control)] text-xs font-medium transition-colors cursor-pointer',
+                classTabs.length > 0 && 'border border-[var(--border-strong)] px-3',
                 quickJoinOpen
-                  ? 'border-[#16324F] bg-[var(--brand-tint)] text-[var(--brand-ink)]'
-                  : 'border-[var(--border-strong)] bg-[#FFFFFF] text-[var(--brand-ink)] hover:border-[#16324F] hover:bg-[#F7F9FC]',
+                  ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]',
               )}
             >
               {quickJoinOpen ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
-              <span>班级码</span>
+              <span>{classTabs.length ? '班级码' : '加入其他班级（班级码）'}</span>
             </button>
           </div>
 
@@ -426,7 +409,7 @@ export function StudentAssignmentsPage() {
               data-slot="inline-class-code-drawer"
               onSubmit={handleQuickJoinSubmit}
               noValidate
-              className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] p-3"
+              className="rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3"
             >
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                 <label htmlFor="class-bar-quick-join-code" className="sr-only">
@@ -445,7 +428,7 @@ export function StudentAssignmentsPage() {
                       if (quickJoinError) setQuickJoinError(null);
                     }}
                     placeholder="输入 6 位数字班级码"
-                    className="font-mono-data min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] pl-9 tracking-[0.18em] max-sm:text-[16px]"
+                    className="font-mono-data min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[var(--bg-surface)] pl-9 tracking-[0.18em] max-sm:text-[16px]"
                   />
                 </div>
                 <div className="flex items-center gap-2">
@@ -486,11 +469,11 @@ export function StudentAssignmentsPage() {
       {/* 顶部专注书页题头与三态细线切换 */}
       <header className="flex flex-col gap-3 border-b border-[var(--border-default)] pb-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="font-editorial-serif text-[22px] font-semibold tracking-tight text-[var(--ink-primary)] sm:text-2xl">
+          <h1 className="font-display text-[22px] font-semibold tracking-tight text-[var(--ink-primary)] sm:text-2xl">
             我的作业
           </h1>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
-            聚焦当前可交作业与最新批阅反馈，历史关闭作业自动折叠归档
+            先提交作业，再看老师的最新批阅反馈
           </p>
         </div>
 
@@ -519,7 +502,7 @@ export function StudentAssignmentsPage() {
                   data-slot={`tab-count-${t.value}`}
                   className={cn(
                     'font-mono-data tabular-nums text-xs',
-                    active ? 'text-[#16324F]' : 'text-[var(--ink-muted)]',
+                    active ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]',
                   )}
                 >
                   {assignmentsQuery.isSuccess ? t.count : '—'}
@@ -529,7 +512,7 @@ export function StudentAssignmentsPage() {
                     layoutId={reducedMotion ? undefined : 'student-assignments-tab-indicator'}
                     transition={reducedMotion ? { duration: 0 } : TRANSITION_SNAPPY}
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] bg-[#16324F]"
+                    className="pointer-events-none absolute inset-x-2 -bottom-px h-[2px] bg-[var(--action-primary)]"
                   />
                 )}
               </button>
@@ -547,13 +530,13 @@ export function StudentAssignmentsPage() {
         /* 空态 ①：未加入任何班级 -> 内联 6 位班级码进班卡片 */
         <section
           data-slot="assignments-quick-join-sheet"
-          className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-5 py-8 shadow-[0_1px_0_rgba(17,22,31,0.02),0_14px_34px_-28px_rgba(17,22,31,0.26)] sm:px-9 sm:py-10"
+          className="rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-8 shadow-[var(--shadow-card)] sm:px-9 sm:py-10"
         >
           <div className="mx-auto max-w-md">
-            <p className="text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
+            <p className="text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
               入班扉页
             </p>
-            <h2 className="mt-1.5 font-editorial-serif text-lg font-semibold text-[var(--ink-primary)]">
+            <h2 className="mt-1.5 font-display text-lg font-semibold text-[var(--ink-primary)]">
               你还没有加入任何班级
             </h2>
             <p className="mt-1.5 text-[14px] leading-relaxed text-[var(--ink-secondary)]">
@@ -578,7 +561,7 @@ export function StudentAssignmentsPage() {
                       if (quickJoinError) setQuickJoinError(null);
                     }}
                     placeholder="输入 6 位数字班级码"
-                    className="font-mono-data min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] pl-9 tracking-[0.18em] max-sm:text-[16px]"
+                    className="font-mono-data min-h-[44px] rounded-[4px] border-[var(--border-strong)] bg-[var(--bg-surface)] pl-9 tracking-[0.18em] max-sm:text-[16px]"
                   />
                 </div>
                 <Button
@@ -601,14 +584,14 @@ export function StudentAssignmentsPage() {
                 to="/student/mistakes"
                 className="inline-flex min-h-[44px] items-center gap-1.5 py-1.5 font-medium transition-colors hover:text-[var(--brand-ink)]"
               >
-                <BookMarked className="h-3.5 w-3.5 text-[#16324F]" />
+                <BookMarked className="h-3.5 w-3.5 text-[var(--ink-primary)]" />
                 <span>个人错题本</span>
               </Link>
               <Link
                 to="/student/profile"
                 className="inline-flex min-h-[44px] items-center gap-1.5 py-1.5 font-medium transition-colors hover:text-[var(--brand-ink)]"
               >
-                <Users className="h-3.5 w-3.5 text-[#16324F]" />
+                <Users className="h-3.5 w-3.5 text-[var(--ink-primary)]" />
                 <span>我的班级</span>
               </Link>
             </div>
@@ -618,30 +601,32 @@ export function StudentAssignmentsPage() {
         /* 空态 ②：已入班但老师尚未发布任何作业（严禁误用“已全部提交”文案） */
         <section
           data-slot="empty-no-published-assignments"
-          className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-6 py-12 text-center"
+          className="rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-12 text-center"
         >
-          <p className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+          <p className="font-display text-base font-semibold text-[var(--ink-primary)]">
             任课老师暂未发布作业
           </p>
           <p className="mx-auto mt-1.5 max-w-sm text-[13.5px] leading-relaxed text-[var(--ink-muted)]">
             你已加入 {classes.length} 个班级，老师布置新作业后会第一时间显示在这里。
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-            <Button
-              type="button"
-              variant="secondary"
-              size="md"
-              onClick={() => setQuickJoinOpen(true)}
-              className="min-h-[44px] rounded-[4px] px-4 text-xs"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              加入其他学科班级
-            </Button>
+            {classes.length >= 2 && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                onClick={() => setQuickJoinOpen(true)}
+                className="min-h-[44px] rounded-[4px] px-4 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                加入其他学科班级
+              </Button>
+            )}
             <Link
               to="/student/mistakes"
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[#FFFFFF] px-4 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
             >
-              <BookMarked className="h-3.5 w-3.5 text-[#16324F]" />
+              <BookMarked className="h-3.5 w-3.5 text-[var(--ink-primary)]" />
               <span>前往个人错题本</span>
             </Link>
           </div>
@@ -652,9 +637,9 @@ export function StudentAssignmentsPage() {
             /* 单班筛选下该班老师尚未发布作业 */
             <section
               data-slot="empty-class-no-assignments"
-              className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-6 py-12 text-center"
+              className="rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-12 text-center"
             >
-              <p className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+              <p className="font-display text-base font-semibold text-[var(--ink-primary)]">
                 该班级老师暂未发布作业
               </p>
               <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--ink-muted)]">
@@ -675,18 +660,18 @@ export function StudentAssignmentsPage() {
           ) : tab === 'todo' ? (
             /* ==================== #129 默认四层作业首页 ==================== */
             <div className="space-y-4">
-              {/* 第 1 层：首屏单主任务卡（「今天待交 / 最近截止」，唯一普鲁士蓝主 CTA） */}
+              {/* 第 1 层：首屏单主任务卡（今天待交 / 最近截止） */}
               {partitioned.primaryTask && (() => {
                 const hero = partitioned.primaryTask;
                 const dueInfo = formatPrimaryDueCountdown(hero.dueAt, partitioned.nowMs);
                 return (
                   <section
                     data-slot="primary-todo-card"
-                    className="rounded-[6px] border border-[var(--border-default)] border-t-2 border-t-[#16324F] bg-[#FFFFFF] p-5 shadow-[0_1px_0_rgba(17,22,31,0.02),0_14px_32px_-26px_rgba(17,22,31,0.28)] sm:p-6"
+                    className="rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)] sm:p-6"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="rounded-[3px] bg-[#16324F] px-2 py-0.5 text-[11px] font-semibold tracking-wide text-white">
+                        <span className="rounded-[3px] bg-[var(--action-primary)] px-2 py-0.5 text-[12px] font-semibold tracking-wide text-white">
                           {dueInfo.eyebrow}
                         </span>
                         <span className="font-medium text-[var(--ink-secondary)]">
@@ -706,7 +691,7 @@ export function StudentAssignmentsPage() {
                       </span>
                     </div>
 
-                    <h2 className="mt-2.5 font-editorial-serif text-[19px] font-semibold leading-snug text-[var(--ink-primary)] sm:text-[21px]">
+                    <h2 className="mt-2.5 font-display text-[19px] font-semibold leading-snug text-[var(--ink-primary)] sm:text-[21px]">
                       {hero.title}
                     </h2>
 
@@ -729,7 +714,7 @@ export function StudentAssignmentsPage() {
 
                       <Link
                         to={`/student/assignments/${hero.id}`}
-                        className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[4px] bg-[#16324F] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0F253B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16324F]/40 sm:shrink-0"
+                        className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[4px] bg-[var(--action-primary)] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--action-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-link)]/40 sm:shrink-0"
                       >
                         <Camera className="h-4 w-4" />
                         <span>去拍照交卷</span>
@@ -743,9 +728,9 @@ export function StudentAssignmentsPage() {
               {partitioned.secondaryOpenTasks.length > 0 && (
                 <section
                   data-slot="secondary-open-assignments"
-                  className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF]"
+                  className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)]"
                 >
-                  <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[#F7F9FC] px-4 py-2.5 sm:px-6">
+                  <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5 sm:px-6">
                     <h2 className="text-xs font-semibold tracking-wide text-[var(--ink-secondary)]">
                       可补交 / 其他开放作业
                     </h2>
@@ -765,10 +750,10 @@ export function StudentAssignmentsPage() {
               {partitioned.counts.todo === 0 && (
                 <section
                   data-slot="empty-all-open-submitted"
-                  className="rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-5 py-8 text-center"
+                  className="rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-8 text-center"
                 >
                   <CheckCircle2 className="mx-auto h-6 w-6 text-[var(--verdict-correct)]" />
-                  <p className="mt-2 font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+                  <p className="mt-2 font-display text-base font-semibold text-[var(--ink-primary)]">
                     {partitioned.counts.pending + partitioned.counts.returned > 0
                       ? '当前开放作业已全部提交'
                       : '当前暂无可提交的开放作业'}
@@ -776,14 +761,14 @@ export function StudentAssignmentsPage() {
                   <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[var(--ink-muted)]">
                     {partitioned.counts.pending + partitioned.counts.returned > 0
                       ? '没有需要补拍或待交的开放作业，可翻阅下方最新批阅反馈或前往错题本巩固。'
-                      : '历史已截止关闭的作业已收纳至下方归档区，如需补交请联系任课老师重新开放。'}
+                      : '需要补交已截止的作业？请联系老师重新开放。'}
                   </p>
                 </section>
               )}
 
               {/* 已交待批紧凑提示条（不污染待交数，一键切入待发还进度） */}
               {partitioned.inProgress.length > 0 && (
-                <div className="flex items-center justify-between gap-3 rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF] px-4 py-2.5 text-xs text-[var(--ink-secondary)] sm:px-6">
+                <div className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--ink-secondary)] sm:px-6">
                   <span>
                     另有 <strong className="font-mono-data tabular-nums text-[var(--ink-primary)]">{partitioned.inProgress.length}</strong> 份已交作业正在等待老师批阅或发还
                   </span>
@@ -802,9 +787,9 @@ export function StudentAssignmentsPage() {
               {partitioned.recentFeedback.length > 0 && (
                 <section
                   data-slot="recent-feedback-section"
-                  className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF]"
+                  className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)]"
                 >
-                  <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[#F7F9FC] px-4 py-2.5 sm:px-6">
+                  <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-subtle)] px-4 py-2.5 sm:px-6">
                     <h2 className="text-xs font-semibold tracking-wide text-[var(--ink-secondary)]">
                       近期收到老师反馈
                     </h2>
@@ -824,14 +809,14 @@ export function StudentAssignmentsPage() {
               {partitioned.archived.length > 0 && (
                 <section
                   data-slot="archived-assignments-section"
-                  className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF]"
+                  className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)]"
                 >
                   <button
                     type="button"
                     aria-expanded={archiveOpen}
                     aria-controls="student-archived-assignments-panel"
                     onClick={() => setArchiveOpen((v) => !v)}
-                    className="flex min-h-[46px] w-full items-center justify-between gap-3 bg-[#F7F9FC] px-4 py-2.5 text-left text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--brand-tint)]/55 hover:text-[var(--ink-primary)] sm:px-6 cursor-pointer"
+                    className="flex min-h-[46px] w-full items-center justify-between gap-3 bg-[var(--bg-subtle)] px-4 py-2.5 text-left text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--brand-tint)]/55 hover:text-[var(--ink-primary)] sm:px-6 cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-2">
                       <Archive className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
@@ -866,11 +851,11 @@ export function StudentAssignmentsPage() {
             /* ==================== 待发还视图 ==================== */
             <section
               data-slot="assignments-workbook-sheet"
-              className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF]"
+              className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)]"
             >
               {partitioned.inProgress.length === 0 ? (
                 <div className="px-6 py-14 text-center">
-                  <p className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+                  <p className="font-display text-base font-semibold text-[var(--ink-primary)]">
                     暂无等待发还的作业
                   </p>
                   <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--ink-muted)]">
@@ -889,11 +874,11 @@ export function StudentAssignmentsPage() {
             /* ==================== 已发还完整名录视图 ==================== */
             <section
               data-slot="assignments-workbook-sheet"
-              className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[#FFFFFF]"
+              className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)]"
             >
               {partitioned.allReturned.length === 0 ? (
                 <div className="px-6 py-14 text-center">
-                  <p className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+                  <p className="font-display text-base font-semibold text-[var(--ink-primary)]">
                     暂无已发还的作业成绩
                   </p>
                   <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-[var(--ink-muted)]">

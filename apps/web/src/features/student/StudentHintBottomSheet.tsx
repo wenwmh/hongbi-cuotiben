@@ -28,7 +28,7 @@ export interface StudentHintBottomSheetProps {
 /**
  * 苏格拉底渐进启发抽屉：
  * - 手机竖屏（<768px）：下半屏 <=44dvh 限高底抽屉（max-h-[44dvh] rounded-t-[8px] overflow-y-auto），
- *   冷瓷纯白底、无全屏黑遮罩，确保上半屏题干与几何配图始终可见，支持单手拇指 1→2→3+ 级渐进解锁；
+ *   石白纸面、无全屏黑遮罩，确保上半屏题干与几何配图始终可见，支持单手拇指 1→2→3+ 级渐进解锁；
  * - 桌面宽屏（>=768px）：在单页纸内联展开展示，结构清爽不拥挤；
  * - 100% 保留 #123 / R2-P1-2 稳定性防线：MIME 校验、4 MiB 压缩上限、remainingQuota、429 降级与 5 步上限。
  */
@@ -170,7 +170,7 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
   return (
     <div
       data-slot="student-hint-panel"
-      className="mb-4 rounded-[6px] border border-[var(--border-default)] bg-[#F7F9FC] px-3.5 py-2.5"
+      className="mb-4 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3.5 py-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
@@ -180,10 +180,10 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
           onClick={() => setOpen((v) => !v)}
           className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium text-[var(--brand-ink)] hover:text-[var(--brand)] sm:min-h-[34px] cursor-pointer"
         >
-          <Lightbulb className="h-3.5 w-3.5 text-[#16324F]" />
+          <Lightbulb className="h-3.5 w-3.5 text-[var(--ink-primary)]" />
           <span>卡住了，给我一点提示</span>
           {hintSteps.length > 0 && (
-            <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+            <span className="font-mono-data text-[12px] text-[var(--ink-muted)]">
               （已获取 {hintSteps.length}/{STUDENT_HINT_MAX_STEPS} 步）
             </span>
           )}
@@ -195,7 +195,7 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
         </button>
 
         {remainingHintQuota !== null && (
-          <span className="font-mono-data text-[11px] text-[var(--ink-muted)]">
+          <span className="font-mono-data text-[12px] text-[var(--ink-muted)]">
             剩余提示次数：{remainingHintQuota}
           </span>
         )}
@@ -208,9 +208,9 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
           data-slot="student-hint-bottom-sheet"
           className={cn(
             // 手机竖屏（<768px）：下半屏 <=44dvh 限高底抽屉，顶角严格封顶 8px，无全屏黑遮罩以免遮挡题干与配图
-            'max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:max-h-[44dvh] max-md:overflow-y-auto max-md:overscroll-contain max-md:rounded-t-[8px] max-md:border-x max-md:border-t max-md:border-[var(--border-strong)] max-md:bg-[#FFFFFF] max-md:px-4 max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] max-md:pt-2 max-md:shadow-[0_-14px_34px_-12px_rgba(17,22,31,0.24)]',
+            'max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:max-h-[44dvh] max-md:overflow-y-auto max-md:overscroll-contain max-md:rounded-t-[8px] max-md:border-x max-md:border-t max-md:border-[var(--border-strong)] max-md:bg-[var(--bg-surface)] max-md:px-4 max-md:pb-[calc(1rem+env(safe-area-inset-bottom))] max-md:pt-2 max-md:shadow-[var(--shadow-popover)]',
             // 桌面宽屏（>=768px）：单页纸内联清晰展开
-            'md:mt-2.5 md:rounded-[6px] md:border md:border-[var(--border-default)] md:bg-[#FFFFFF] md:p-3.5',
+            'md:mt-2.5 md:rounded-[6px] md:border md:border-[var(--border-default)] md:bg-[var(--bg-surface)] md:p-3.5',
           )}
         >
           {/* 手机端顶部微拖拽手柄与紧凑顶栏（单手可收起，不遮上半屏题干） */}
@@ -223,12 +223,12 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
             </div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
-                <Lightbulb className="h-3.5 w-3.5 shrink-0 text-[#16324F]" />
+                <Lightbulb className="h-3.5 w-3.5 shrink-0 text-[var(--ink-primary)]" />
                 <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
                   苏格拉底分步启发
                 </span>
                 {remainingHintQuota !== null && (
-                  <span className="font-mono-data shrink-0 rounded-[3px] border border-[var(--border-default)] bg-[#F7F9FC] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)]">
+                  <span className="font-mono-data shrink-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[12px] text-[var(--ink-muted)]">
                     余 {remainingHintQuota} 次
                   </span>
                 )}
@@ -237,7 +237,7 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
                 type="button"
                 aria-label="收起启发提示"
                 onClick={() => setOpen(false)}
-                className="inline-flex min-h-[44px] min-w-[44px] -my-2 -mr-1.5 items-center justify-center rounded-[4px] text-[var(--ink-secondary)] hover:bg-[#F7F9FC] hover:text-[var(--ink-primary)] cursor-pointer"
+                className="inline-flex min-h-[44px] min-w-[44px] -my-2 -mr-1.5 items-center justify-center rounded-[4px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -259,12 +259,12 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
                       key={stageLabel}
                       data-unlocked={unlocked ? 'true' : 'false'}
                       className={cn(
-                        'inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono-data text-[10.5px]',
+                        'inline-flex items-center rounded-[3px] border px-1.5 py-0.5 font-mono-data text-[12px]',
                         unlocked
                           ? 'border-[var(--brand-border)] bg-[var(--brand-tint)] font-semibold text-[var(--brand-ink)]'
                           : isNext
-                            ? 'border-[var(--border-strong)] bg-[#FFFFFF] text-[var(--ink-primary)]'
-                            : 'border-[var(--border-default)] bg-[#F7F9FC] text-[var(--ink-muted)]',
+                            ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)]'
+                            : 'border-[var(--border-default)] bg-[var(--bg-subtle)] text-[var(--ink-muted)]',
                       )}
                     >
                       {stageLabel}
@@ -272,17 +272,17 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
                   );
                 })}
                 {hintSteps.length > 3 && (
-                  <span className="font-mono-data rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--brand-ink)]">
+                  <span className="font-mono-data rounded-[3px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0.5 text-[12px] font-semibold text-[var(--brand-ink)]">
                     进阶第 {hintSteps.length} 步
                   </span>
                 )}
               </div>
-              <span className="hidden font-mono-data text-[11px] text-[var(--ink-muted)] md:inline">
+              <span className="hidden font-mono-data text-[12px] text-[var(--ink-muted)] md:inline">
                 {hintSteps.length}/{STUDENT_HINT_MAX_STEPS} 步
               </span>
             </div>
 
-            <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+            <p className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">
               按步骤给你启发式思路提示，不直接泄露完整答案；可简要写下当前卡点或附一张草稿照片（最多{' '}
               {STUDENT_HINT_MAX_STEPS} 步）。
             </p>
@@ -295,7 +295,7 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
                 value={hintDraftText}
                 onChange={(e) => setHintDraftText(e.target.value)}
                 placeholder="选填：写下你目前的思路或卡在哪一步…"
-                className="min-h-[44px] flex-1 rounded-[4px] border-[var(--border-strong)] bg-[#FFFFFF] text-xs sm:h-9 sm:min-h-[36px]"
+                className="min-h-[44px] flex-1 rounded-[4px] border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs sm:h-9 sm:min-h-[36px]"
               />
               <input
                 ref={hintImageInputRef}
@@ -327,7 +327,7 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
                   loading={hintLoading}
                   disabled={hintLoading || hintLimitReached}
                   onClick={() => void handleRequestHint()}
-                  className="min-h-[44px] flex-1 rounded-[4px] bg-[#16324F] px-3 text-xs text-white hover:bg-[#0F253B] sm:flex-none"
+                  className="min-h-[44px] flex-1 rounded-[4px] bg-[var(--action-primary)] px-3 text-xs text-white hover:bg-[var(--action-primary-hover)] sm:flex-none"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   {hintLimitReached
@@ -340,13 +340,13 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
             </div>
 
             {hintLimitReached && (
-              <p className="text-[11px] text-[var(--ink-muted)]">
+              <p className="text-[12px] text-[var(--ink-muted)]">
                 已获取全部 {STUDENT_HINT_MAX_STEPS} 步提示，请先尝试在下方作答。
               </p>
             )}
 
             {hintDraftImage && (
-              <div className="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[#F7F9FC] px-2.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+              <div className="flex items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px] text-[var(--ink-secondary)]">
                 <span className="truncate">草稿图：{hintDraftImage.name}</span>
                 <button
                   type="button"
@@ -363,7 +363,7 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
               <div
                 role="alert"
                 data-slot="student-hint-error"
-                className="rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-2 text-[11.5px] text-[var(--ink-primary)]"
+                className="rounded-[4px] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-2 text-[12px] text-[var(--ink-primary)]"
               >
                 {hintError}
               </div>
@@ -375,16 +375,16 @@ export function StudentHintBottomSheet({ mistakeId, questionRef }: StudentHintBo
                   <li
                     key={`${item.step}-${idx}`}
                     data-slot="student-hint-step"
-                    className="space-y-1 rounded-[4px] border border-[var(--brand-border)]/75 bg-[#F7F9FC] px-3 py-2"
+                    className="space-y-1 rounded-[4px] border border-[var(--brand-border)]/75 bg-[var(--bg-subtle)] px-3 py-2"
                   >
-                    <div className="font-mono-data text-[10.5px] font-semibold text-[var(--brand-ink)]">
+                    <div className="font-mono-data text-[12px] font-semibold text-[var(--brand-ink)]">
                       第 {item.step || idx + 1} 步启发提示
                     </div>
                     <div className="leading-relaxed text-[var(--ink-primary)]">
-                      <MathText text={item.hint} />
+                      <MathText className="font-editorial-serif" text={item.hint} />
                     </div>
                     {item.nextStepHint && (
-                      <p className="text-[11px] text-[var(--ink-muted)]">
+                      <p className="text-[12px] text-[var(--ink-muted)]">
                         下一步思考方向：{item.nextStepHint}
                       </p>
                     )}
