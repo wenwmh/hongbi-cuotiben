@@ -109,6 +109,7 @@ def _run_gate1_in_worker(req: dict[str, Any]) -> dict[str, Any]:
         clean_svg,
         expected_labels=req.get("expected_labels") or [],
         expected_panels=req.get("expected_panels") or [],
+        **(req.get("label_plan") or {}),
         missing_glyphs=list(glyph_cov.get("missing_chars") or []),
     )
     # R5-P1-02: Empirical resvg ink-pixel verification — blank/all-white renders can NEVER pass Gate 1

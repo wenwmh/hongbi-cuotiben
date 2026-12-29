@@ -49,15 +49,17 @@ const (
 
 // DiagramRenderCodeRequest is the request payload for POST /v2/diagram/render-code.
 type DiagramRenderCodeRequest struct {
-	Code           string   `json:"code"`
-	RenderPNG      *bool    `json:"render_png,omitempty"`
-	Zoom           *float64 `json:"zoom,omitempty"`
-	TenantID       string   `json:"tenant_id,omitempty"`
-	JobID          string   `json:"job_id,omitempty"`
-	OutputRelKey   string   `json:"output_rel_key,omitempty"`
-	ExpectedLabels []string `json:"expected_labels,omitempty"`
-	ExpectedPanels []string `json:"expected_panels,omitempty"`
-	TimeoutSec     *float64 `json:"timeout_sec,omitempty"`
+	Code                  string    `json:"code"`
+	RenderPNG             *bool     `json:"render_png,omitempty"`
+	Zoom                  *float64  `json:"zoom,omitempty"`
+	TenantID              string    `json:"tenant_id,omitempty"`
+	JobID                 string    `json:"job_id,omitempty"`
+	OutputRelKey          string    `json:"output_rel_key,omitempty"`
+	ExpectedLabels        []string  `json:"expected_labels,omitempty"`
+	RequiredDiagramLabels []string  `json:"required_diagram_labels,omitempty"`
+	AllowedLabels         *[]string `json:"allowed_labels,omitempty"` // Explicit [] enables visual review even for an unlabeled source.
+	ExpectedPanels        []string  `json:"expected_panels,omitempty"`
+	TimeoutSec            *float64  `json:"timeout_sec,omitempty"`
 }
 
 // GlyphCoverage reports font glyph coverage for rendered SVG text elements.

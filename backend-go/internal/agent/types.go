@@ -10,7 +10,7 @@ import (
 const (
 	CacheReadCostMultiplier       = 0.1
 	DefaultMaxTokens              = 32768
-	ConservativeUnknownMaxTokens  = 8192
+	ConservativeUnknownMaxTokens  = 16384
 	MinGoogleOutputHeadroom       = 1024
 	MinGoogleThinkingBudget       = 128
 	DefaultMaxCropCalls           = 6

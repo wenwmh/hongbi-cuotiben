@@ -97,6 +97,7 @@ def verify_svg_and_gate1_isolated(
     extra_text: str = "",
     expected_labels: list[str] | None = None,
     expected_panels: list[str] | None = None,
+    label_plan: dict[str, list[str] | None] | None = None,
     fonts_dir: str | None = None,
     timeout: float = DEFAULT_RENDER_TIMEOUT_SEC,
 ) -> dict[str, Any]:
@@ -110,6 +111,7 @@ def verify_svg_and_gate1_isolated(
             "extra_text": extra_text,
             "expected_labels": expected_labels or [],
             "expected_panels": expected_panels or [],
+            "label_plan": label_plan,
             "fonts_dir": fdir,
         },
         timeout=timeout,

@@ -8,12 +8,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 )
 
@@ -23,14 +23,18 @@ type redrawFigureReq struct {
 }
 
 type redrawTarget struct {
-	OwnerID        string
-	StemLatex      string
-	Parts          []figures.QuestionPart
-	FigureKind     string
-	FigureImageKey *string
+	OwnerID    string
+	StemLatex  string
+	Parts      []figures.QuestionPart
+	FigureKind string
+	QuestionID string
+	PaperID    string
+	UpdatedAt  time.Time
 }
 
 type redrawnOutput struct {
+	QuestionID  string
+	BasedOn     time.Time
 	FigureSvg   string
 	FigureTikz  string
 	DiagramSpec json.RawMessage
@@ -79,7 +83,6 @@ func (s *Service) runRedrawCore(
 	actor assets.Actor,
 	target redrawTarget,
 	body redrawFigureReq,
-	fallbackRef func(ctx context.Context) ([]byte, error),
 ) (*redrawnOutput, error) {
 	if err := requireOwnerOrAdmin(actor, target.OwnerID); err != nil {
 		return nil, err
@@ -101,43 +104,12 @@ func (s *Service) runRedrawCore(
 	savedKind := "geometry"
 	if body.FigureKind != nil && *body.FigureKind != "" {
 		savedKind = *body.FigureKind
-	} else if IsProgrammaticDiagramKind(target.FigureKind) || target.FigureKind == "circuit" {
+	} else if IsProgrammaticDiagramKind(target.FigureKind) {
 		savedKind = target.FigureKind
 	}
-	synthKind := savedKind
-	if synthKind == "circuit" {
-		synthKind = "geometry"
-	}
-
-	var refImg *agent.PageImage
-	var refBuf []byte
-	if target.FigureImageKey != nil && strings.TrimSpace(*target.FigureImageKey) != "" {
-		if data, gerr := s.store.Get(opCtx, strings.TrimSpace(*target.FigureImageKey), maxCroppedFigBytes); gerr == nil && len(data) > 0 {
-			refBuf = data
-		}
-	}
-	if len(refBuf) == 0 && fallbackRef != nil {
-		if data, ferr := fallbackRef(opCtx); ferr == nil && len(data) > 0 {
-			refBuf = data
-		}
-	}
-	if err := assertNotAborted(reqCtx, opCtx, "AI 矢量重绘超时，请重试"); err != nil {
-		return nil, err
-	}
-	if len(refBuf) > 0 {
-		scaled, mime := resizeRawImageMaxEdge(refBuf, 1280, 86)
-		refImg = &agent.PageImage{
-			Page: 1, Data: base64.StdEncoding.EncodeToString(scaled),
-			MimeType: mime, Label: "原题局部配图参考",
-		}
-	}
-
-	chunks := []string{target.StemLatex}
-	if savedKind == "circuit" {
-		chunks = append(chunks, "【图类说明】本题为电路/物理示意图，请使用几何线段、圆与标注点清晰绘制器件与连线。")
-	}
-	if body.Instructions != nil && strings.TrimSpace(*body.Instructions) != "" {
-		chunks = append(chunks, "【教师重绘补充要求】"+strings.TrimSpace(*body.Instructions))
+	var instructions string
+	if body.Instructions != nil {
+		instructions = strings.TrimSpace(*body.Instructions)
 	}
 	var partRefs []DiagramPartRef
 	for _, p := range target.Parts {
@@ -146,8 +118,9 @@ func (s *Service) runRedrawCore(
 
 	synth, err := SynthesizeQuestionDiagram(opCtx, SynthesizeDiagramInput{
 		Engine: s.engine, Config: *modelCfg, PyTools: s.py,
-		StemLatex: strings.Join(chunks, "\n\n"), Parts: partRefs, FigureKind: synthKind,
-		ReferenceImage: refImg,
+		StemLatex: target.StemLatex, Instructions: instructions, Parts: partRefs, FigureKind: savedKind,
+		MaxModelCalls:      2,
+		LoadReferenceImage: func(ctx context.Context) (*agent.PageImage, error) { return s.redrawReference(ctx, target) },
 		OnMeta: func(m agent.AIMeta) {
 			if s.recordAuxUsage != nil {
 				s.recordAuxUsage(actor.ID, m)
@@ -158,16 +131,17 @@ func (s *Service) runRedrawCore(
 		if aerr := assertNotAborted(reqCtx, opCtx, "AI 矢量重绘超时，请重试"); aerr != nil {
 			return nil, aerr
 		}
-		return nil, &assets.StatusError{Status: http.StatusBadGateway, Message: "AI 矢量重绘未成功，请补充重绘说明后重试，配图待审"}
+		return nil, assets.ErrUnprocessableEntity(err.Error())
 	}
 	if err := assertNotAborted(reqCtx, opCtx, "AI 矢量重绘超时，请重试"); err != nil {
 		return nil, err
 	}
 	if synth == nil {
-		return nil, &assets.StatusError{Status: http.StatusBadGateway, Message: "AI 矢量重绘未成功，请补充重绘说明后重试，配图待审"}
+		return nil, assets.ErrUnprocessableEntity("该配图类型无法重绘，请提供合规 SVG")
 	}
 	specRaw, _ := json.Marshal(synth.DiagramSpec)
 	return &redrawnOutput{
+		QuestionID: target.QuestionID, BasedOn: target.UpdatedAt,
 		FigureSvg: synth.FigureSvg, FigureTikz: synth.FigureTikz,
 		DiagramSpec: specRaw, FigureKind: savedKind, FigureMode: "svg",
 	}, nil
@@ -202,47 +176,17 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 	if err != nil || existingPQ.PaperID != p.ID {
 		return assets.ErrNotFound("题目不存在")
 	}
+	poolQ, err := s.q.GetQuestionByID(r.Context(), existingPQ.QuestionID)
+	if err != nil || poolQ.OwnerID != p.OwnerID {
+		return assets.ErrNotFound("题库原题不存在")
+	}
 	target := redrawTarget{
-		OwnerID: p.OwnerID, StemLatex: existingPQ.StemLatex,
-		Parts: decodePartsJSON(existingPQ.Parts), FigureKind: existingPQ.FigureKind,
-		FigureImageKey: existingPQ.FigureImageKey,
+		OwnerID: poolQ.OwnerID, StemLatex: poolQ.StemLatex, Parts: decodePartsJSON(poolQ.Parts),
+		FigureKind: poolQ.FigureKind, QuestionID: poolQ.ID, PaperID: p.ID, UpdatedAt: poolQ.UpdatedAt,
 	}
-	if existingPQ.QuestionID != "" {
-		if poolQ, qerr := s.q.GetQuestionByID(r.Context(), existingPQ.QuestionID); qerr == nil {
-			target.StemLatex = poolQ.StemLatex
-			target.Parts = decodePartsJSON(poolQ.Parts)
-			target.FigureKind = poolQ.FigureKind
-			target.FigureImageKey = poolQ.FigureImageKey
-		}
-	}
-
 	opCtx, cancel := context.WithTimeout(r.Context(), interactiveAITimeout)
 	defer cancel()
-	fallbackRef := func(c context.Context) ([]byte, error) {
-		targets := []string{existingPQ.ID}
-		if existingPQ.QuestionID != "" {
-			targets = append(targets, existingPQ.QuestionID)
-		}
-		sr, serr := s.q.FindPreferredSpatialRegionForQuestion(c, sqlcgen.FindPreferredSpatialRegionForQuestionParams{
-			OwnerID: p.ID, Column2: targets,
-		})
-		if serr == nil && sr.FullImageKey != "" {
-			if fullBuf, gerr := s.store.Get(c, sr.FullImageKey, maxRenderedPageBytes); gerr == nil && len(fullBuf) > 0 {
-				var box [4]float64
-				if json.Unmarshal(sr.BboxNorm, &box) == nil && sr.VerificationStatus != "page_mismatch_warning" {
-					if img, derr := assets.DecodeImageBounded(fullBuf, assets.MaxDecodeImageDim, assets.MaxAuditImagePixels); derr == nil {
-						if crop := cropImageInMemory(img, box); len(crop) > 0 {
-							return crop, nil
-						}
-					}
-				}
-				return fullBuf, nil
-			}
-		}
-		return nil, nil
-	}
-
-	redrawn, err := s.runRedrawCore(r.Context(), opCtx, actor, target, body, fallbackRef)
+	redrawn, err := s.runRedrawCore(r.Context(), opCtx, actor, target, body)
 	if err != nil {
 		return err
 	}
@@ -253,4 +197,73 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 	}
 	assets.WriteJSON(w, http.StatusOK, pqViewFromRow(updatedPQ))
 	return nil
+}
+
+// Always recrop the original rendered page. A stored illustration may have
+// had handwriting erased and a nested option cannot stand in for the stem.
+func (s *Service) redrawReference(ctx context.Context, target redrawTarget) (*agent.PageImage, error) {
+	items, err := s.q.ListPaperQuestionsByQuestionID(ctx, target.QuestionID)
+	if err != nil {
+		return nil, err
+	}
+	for i, item := range items {
+		if item.PaperID == target.PaperID {
+			items[0], items[i] = items[i], items[0]
+			break
+		}
+	}
+	// Older extractions keyed regions by the pool question instead of the paper item.
+	legacy, err := s.q.ListSpatialRegionsByTarget(ctx, target.QuestionID)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		if item.OwnerID != target.OwnerID {
+			continue
+		}
+		regions, err := s.q.ListSpatialRegionsByTarget(ctx, item.ID)
+		if err != nil {
+			return nil, err
+		}
+		if item.ID != target.QuestionID {
+			regions = append(regions, legacy...)
+		}
+		if len(regions) == 0 {
+			continue
+		}
+		pages, err := s.q.ListDocumentPagesByPaper(ctx, item.PaperID)
+		if err != nil {
+			return nil, err
+		}
+		for _, region := range regions {
+			if region.TargetType != "question_stem_figure" || region.VerificationStatus == "page_mismatch_warning" {
+				continue
+			}
+			box := parseOptionalBBox(region.BboxNorm)
+			if box == nil || IsDegenerateFigureBBox(*box) {
+				continue
+			}
+			for _, page := range pages {
+				if page.ID != region.DocumentPageID || page.FullImageKey == "" {
+					continue
+				}
+				full, err := s.store.Get(ctx, page.FullImageKey, maxRenderedPageBytes)
+				if err != nil {
+					continue
+				}
+				img, err := assets.DecodeImageBounded(full, assets.MaxDecodeImageDim, assets.MaxAuditImagePixels)
+				if err != nil {
+					continue
+				}
+				crop := cropImageInMemory(img, *box)
+				if len(crop) == 0 {
+					continue
+				}
+				scaled, mime := resizeRawImageMaxEdge(crop, 1280, 90)
+				return &agent.PageImage{Page: int(page.PageIndex), Data: base64.StdEncoding.EncodeToString(scaled),
+					MimeType: mime, Label: "原题局部配图参考"}, nil
+			}
+		}
+	}
+	return nil, nil
 }

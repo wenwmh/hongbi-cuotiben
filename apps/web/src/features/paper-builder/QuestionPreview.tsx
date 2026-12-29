@@ -1,7 +1,7 @@
 import { EditorPreview } from '../papers/PaperEditorFocusRail';
 import { PenLine, Crop } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatScore, getQuestionKindLabel } from '@/lib/format';
+import { formatScore, getQuestionKindLabel, isMathVectorFigureKind } from '@/lib/format';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { MathText } from '@/components/MathText';
 import { Badge, Button, Card } from '@/components/ui/primitives';
@@ -18,6 +18,8 @@ export function QuestionPreview({ editor }: { editor: QuestionEditor }) {
     isGraphicChoiceMode, figureModeMutation, previewOptions, previewStructuredOptions,
     parsedMaxScore, rubricSum, previewRubric, rubricSumMismatch,
   } = editor;
+  const vectorOnly = isMathVectorFigureKind(figureKind) || isMathVectorFigureKind(question.figureKind);
+  const anomaly = question.diagramSpec?.source_anomaly;
   return (
     <>
       {/* 右栏：单页纸面 KaTeX + 矢量图实时预览（无框套框） */}
@@ -59,7 +61,7 @@ export function QuestionPreview({ editor }: { editor: QuestionEditor }) {
               showPartRubric
               figureActions={
                 <div className="flex flex-wrap items-center gap-2">
-                  {pageCount > 0 && (
+                  {!vectorOnly && pageCount > 0 && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -73,6 +75,9 @@ export function QuestionPreview({ editor }: { editor: QuestionEditor }) {
                       <Crop className="h-3.5 w-3.5" />
                       {question.figureImageKey || figureSvg.trim() ? '重框配图' : '从原卷框选配图'}
                     </Button>
+                  )}
+                  {vectorOnly && typeof anomaly === 'string' && anomaly.trim() && (
+                    <span className="text-xs text-[var(--verdict-review)]">原卷待核对：{anomaly}</span>
                   )}
                   <Button
                     size="sm"

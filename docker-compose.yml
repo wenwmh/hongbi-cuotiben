@@ -34,6 +34,8 @@ services:
       PY_TOOLS_WORK_DIR: /var/lib/hongbi-work
       HONGBI_PY_UDS: ${PY_TOOLS_UDS:-/run/py-tools/py.sock}
       HONGBI_PY_UDS_MODE: ${HONGBI_PY_UDS_MODE:-0660}
+      DIAGRAM_RECEIPT_SECRET: ${DIAGRAM_RECEIPT_SECRET:-${HONGBI_GATE1_RECEIPT_SECRET:-}}
+      DIAGRAM_RECEIPT_KEY_FILE: /run/py-tools/.gate1-key
       PY_TOOLS_UDS: ${PY_TOOLS_UDS:-/run/py-tools/py.sock}
       HONGBI_FONTS_DIR: /app/fonts
       RAYON_NUM_THREADS: '2'

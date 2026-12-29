@@ -80,8 +80,6 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 		PageLabelPrefix: "单题拍照图片",
 		OutputSchema:    singleQuestionSchema(),
 		ImageDetail:     agent.ImageDetailHigh,
-		MaxThinking:     "low",
-		MaxTokens:       4096,
 		Validate:        validateSingleQuestionRaw,
 		OnMeta: func(m agent.AIMeta) {
 			if s.recordAuxUsage != nil {
@@ -98,31 +96,29 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 
 	rec := runRes.Data.(recognizedSingleQ)
 	// Stage-2 vector synthesis for programmatic diagrams (stem + option diagrams, bounded budget).
-	stage2Deadline := time.Now().Add(32 * time.Second)
-	if s.py != nil && rec.FigureBBox != nil && time.Until(stage2Deadline) > time.Second && IsProgrammaticDiagramKind(rec.FigureKind) {
+	deadline, _ := opCtx.Deadline()
+	stage2Deadline := deadline.Add(-3 * time.Second)
+	stage2Ctx, cancelStage2 := context.WithDeadline(opCtx, stage2Deadline)
+	defer cancelStage2()
+	if rec.FigureBBox != nil && IsProgrammaticDiagramKind(rec.FigureKind) {
 		var partRefs []DiagramPartRef
 		for _, p := range rec.Parts {
 			partRefs = append(partRefs, DiagramPartRef{PartNo: p.PartNo, StemLatex: p.StemLatex})
 		}
-		var loadRef func(context.Context) (*agent.PageImage, error)
-		if rec.FigureBBox != nil {
-			box := *rec.FigureBBox
-			loadRef = func(_ context.Context) (*agent.PageImage, error) {
-				cropped := cropImageInMemory(srcImg, box)
-				if len(cropped) == 0 {
-					return nil, nil
-				}
-				return &agent.PageImage{
-					Page: 1, Data: base64.StdEncoding.EncodeToString(cropped),
-					MimeType: "image/jpeg", Label: "原题局部配图参考",
-				}, nil
+		loadRef := func(_ context.Context) (*agent.PageImage, error) {
+			cropped := cropImageInMemory(srcImg, *rec.FigureBBox)
+			if len(cropped) == 0 {
+				return nil, nil
 			}
+			return &agent.PageImage{
+				Page: 1, Data: base64.StdEncoding.EncodeToString(cropped),
+				MimeType: "image/jpeg", Label: "原题局部配图参考",
+			}, nil
 		}
-		synth, _ := SynthesizeQuestionDiagram(opCtx, SynthesizeDiagramInput{
+		synth, synthErr := SynthesizeQuestionDiagram(stage2Ctx, SynthesizeDiagramInput{
 			Engine: s.engine, Config: *modelCfg, PyTools: s.py,
 			StemLatex: rec.StemLatex, Parts: partRefs, FigureKind: rec.FigureKind,
-			LoadReferenceImage: loadRef, MaxModelCalls: 1,
-			AskTimeout: min(20*time.Second, max(3*time.Second, time.Until(stage2Deadline))),
+			LoadReferenceImage: loadRef, MaxModelCalls: 2,
 			OnMeta: func(m agent.AIMeta) {
 				if s.recordAuxUsage != nil {
 					s.recordAuxUsage(actor.ID, m)
@@ -135,12 +131,12 @@ func (s *Service) handleRecognizeQuestion(w http.ResponseWriter, r *http.Request
 			rec.FigureTikz = &tikz
 			rec.DiagramSpec = synth.DiagramSpec
 			rec.FigureMode = "svg"
-		} else {
-			rec.DiagramSpec = nil
+		} else if synthErr != nil {
+			rec.DiagramSpec = map[string]any{"pending_reason": synthErr.Error()}
 		}
 	}
 	if s.py != nil && len(rec.OptionFigures) > 0 && time.Until(stage2Deadline) > time.Second {
-		s.synthesizeRecognizedOptionDiagrams(opCtx, actor.ID, *modelCfg, srcImg, &rec, stage2Deadline)
+		s.synthesizeRecognizedOptionDiagrams(stage2Ctx, actor.ID, *modelCfg, srcImg, &rec, stage2Deadline)
 	}
 
 	var croppedFigure map[string]string
@@ -345,6 +341,8 @@ func validateSingleQuestionRaw(raw any) (any, error) {
 		return nil, err
 	}
 	row := rows[0]
+	discardModelArtwork(&row)
+	row.DiagramSpec = nil
 	prepareVectorPanels(&row)
 	row.protectNestedPanels()
 	title := strings.TrimSpace(extra.Title)

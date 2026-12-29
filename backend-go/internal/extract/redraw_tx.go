@@ -38,8 +38,8 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 	redrawn, err := s.runRedrawCore(r.Context(), opCtx, actor, redrawTarget{
 		OwnerID: pre.OwnerID, StemLatex: pre.StemLatex, Parts: decodePartsJSON(pre.Parts),
-		FigureKind: pre.FigureKind, FigureImageKey: pre.FigureImageKey,
-	}, body, nil)
+		FigureKind: pre.FigureKind, QuestionID: pre.ID, UpdatedAt: pre.UpdatedAt,
+	}, body)
 	if err != nil {
 		return err
 	}
@@ -94,6 +94,9 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 			}
 		}
 
+		if liveQ.ID != redrawn.QuestionID || !liveQ.UpdatedAt.Equal(redrawn.BasedOn) {
+			return assets.ErrConflict("重绘期间原题已更新，请刷新后重新核对配图")
+		}
 		times = append(times, liveQ.UpdatedAt)
 		stamp := nextMonotonicTime(times...)
 		svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
@@ -260,6 +263,9 @@ func (s *Service) commitRedrawPaperQuestionTx(
 				return errLockOrderRetry
 			}
 			return lerr
+		}
+		if lq.ID != redrawn.QuestionID || !lq.UpdatedAt.Equal(redrawn.BasedOn) {
+			return assets.ErrConflict("重绘期间原题已更新，请刷新后重新核对配图")
 		}
 		times = append(times, lq.UpdatedAt)
 		recheckLinked, rerr := qtx.ListLinkedPaperIDsForQuestion(opCtx, qid)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 from typing import Any
 import xml.etree.ElementTree as ET
 
@@ -70,10 +71,46 @@ def _bound_diag_list(items: list[str], max_bytes: int = MAX_GATE1_DIAG_BYTES) ->
     return out
 
 
+def _check_diagram_labels(
+    found: list[str], required: list[str], allowed: list[str], panels: list[str],
+    blocking: list[str], warnings: list[str],
+) -> None:
+    """OCR hypotheses are reviewed visually. Signed expected_labels stay strict."""
+    def normalize(s: str) -> str:
+        return unicodedata.normalize("NFKC", s.strip())
+
+    printed = {normalize(s) for s in required}
+    pool = printed | {normalize(s) for s in allowed + panels}
+    texts = [normalize(s) for s in found]
+    missing = [s for s in sorted(printed) if not _token_present(s, texts, exact_panel=True)]
+    extra: set[str] = set()
+    sequences: dict[str, set[int]] = {}
+    for text in texts:
+        if text in printed:
+            continue
+        for match in re.finditer(r"(?<![A-Za-z0-9])([A-Za-z]{1,8})[\s_-]?([0-9]{1,8})(?![A-Za-z0-9])", text):
+            prefix, index = match.groups()
+            if match.group() not in printed:
+                sequences.setdefault(prefix, set()).add(int(index))
+        if text in pool:
+            continue
+        if re.fullmatch(r"(?:图\s*)?[+-]?[0-9]+(?:\.[0-9]+)?°?", text):
+            extra.add(text)
+        tokens = re.findall(r"(?<![A-Za-z0-9])[A-Za-z][0-9]*[′']*(?![A-Za-z0-9])", text)
+        extra.update(s for s in tokens if s not in pool)
+    for prefix, nums in sequences.items():
+        if any(n + 1 in nums and n + 2 in nums for n in nums):
+            blocking.append(f"invented_label_sequence:{prefix}")
+    differences = [f"missing_label:{s}" for s in missing] + [f"unexpected_label:{s}" for s in sorted(extra)]
+    (blocking if len(differences) > 2 else warnings).extend(differences)
+
+
 def run_gate1_checks(
     svg: str,
     *,
     expected_labels: list[str] | None = None,
+    required_diagram_labels: list[str] | None = None,
+    allowed_labels: list[str] | None = None,
     expected_panels: list[str] | None = None,
     missing_glyphs: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -220,6 +257,9 @@ def run_gate1_checks(
     blocking_errors.extend(f"missing_label:{lbl}" for lbl in missing_labels)
     missing_panels = [pnl for pnl in (expected_panels or []) if not _token_present(pnl, found_texts, exact_panel=True)]
     blocking_errors.extend(f"missing_panel:{pnl}" for pnl in missing_panels)
+    if required_diagram_labels or allowed_labels is not None:
+        _check_diagram_labels(found_texts, required_diagram_labels or [], allowed_labels or [],
+                              expected_panels or [], blocking_errors, warnings)
 
     mg = list(missing_glyphs or [])
     if mg:

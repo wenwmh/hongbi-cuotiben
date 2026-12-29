@@ -1,4 +1,5 @@
 import { Trash2, Crop, X } from 'lucide-react';
+import { isMathVectorFigureKind } from '@/lib/format';
 import { Textarea } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 
@@ -13,6 +14,8 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
     clearOptionFigureMutation, clearStemFigureMutation, optionFigureActionBusy,
     editableOptionFigureRows, hasAnyEditableOptionFigure, hasStemFigure,
   } = editor;
+  const vectorOnly = isMathVectorFigureKind(editor.figureKind) || isMathVectorFigureKind(question.figureKind);
+  const canCrop = pageCount > 0 && !vectorOnly;
   return (
     <>
       {kind === 'choice' && (
@@ -53,6 +56,11 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
             </div>
           </div>
 
+          {vectorOnly && (
+            <p className="text-xs text-[var(--ink-secondary)]">
+              数理配图请在预览中使用「AI 矢量重绘」重绘题干图，独立选项图需使用矢量图。
+            </p>
+          )}
           {isGraphicChoiceMode ? (
             <div
               data-slot="in-stem-figure-answer-picker"
@@ -84,7 +92,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                   );
                 })}
               </div>
-              {pageCount > 0 && (
+              {canCrop && (
                 <div className="border-t border-[var(--brand-border)]/70 pt-2 space-y-1.5">
                   <p className="text-[11px] text-[var(--ink-secondary)]">
                     若是四幅独立图标/图形选项，可直接逐项从原卷框选为独立选项图：
@@ -125,7 +133,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                 />
               </div>
 
-              {(pageCount > 0 || hasAnyEditableOptionFigure) && (
+              {(canCrop || hasAnyEditableOptionFigure) && (
                 <div
                   data-slot="per-option-figures-editor"
                   className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-2.5 space-y-2"
@@ -139,7 +147,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                         题干仍挂有旧整图，若已拆分为独立选项图可移除避免双图重复展示：
                       </span>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {pageCount > 0 && (
+                        {canCrop && (
                           <button
                             type="button"
                             disabled={optionFigureActionBusy || editor.sourceUnavailable}
@@ -171,7 +179,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                      分选项独立配图（A/B/C/D 各自框图）
+                      {vectorOnly ? '分选项矢量配图' : '分选项独立配图（A/B/C/D 各自框图）'}
                     </span>
                     {hasAnyEditableOptionFigure && (
                       <div
@@ -233,7 +241,7 @@ export function ChoiceFields({ editor }: { editor: QuestionEditor }) {
                             </p>
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
-                            {pageCount > 0 && (
+                            {canCrop && (
                               <button
                                 type="button"
                                 data-option-recrop-key={row.key}

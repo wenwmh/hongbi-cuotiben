@@ -17,7 +17,9 @@ import hashlib
 import hmac
 import json
 import os
+from pathlib import Path
 import secrets
+from tempfile import NamedTemporaryFile
 from threading import Lock
 from typing import Any
 
@@ -26,9 +28,33 @@ _MAX_ENTRY_LABELS = 32
 _MAX_ENTRY_PANELS = 12
 _MAX_ITEM_CHARS = 64
 _MAX_ENTRY_BYTES = 2048
-_SIGNING_KEY: bytes = (
-    os.environ.get("HONGBI_GATE1_RECEIPT_SECRET", "").encode("utf-8") or secrets.token_bytes(32)
-)
+
+
+def _signing_key() -> bytes:
+    secret = os.getenv("DIAGRAM_RECEIPT_SECRET") or os.getenv("HONGBI_GATE1_RECEIPT_SECRET")
+    if secret:
+        return secret.encode("utf-8")
+    filename = os.getenv("DIAGRAM_RECEIPT_KEY_FILE")
+    if not filename:
+        return secrets.token_bytes(32)  # Standalone ephemeral workers.
+    path = Path(filename)
+    if not path.exists():
+        # Publish a complete 0600 file exactly once, even on concurrent startup.
+        with NamedTemporaryFile(dir=path.parent) as tmp:
+            tmp.write(secrets.token_bytes(32))
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            try:
+                os.link(tmp.name, path)
+            except FileExistsError:
+                pass
+    key = path.read_bytes()
+    if len(key) != 32:
+        raise ValueError("Invalid DIAGRAM_RECEIPT_KEY_FILE")
+    return key
+
+
+_SIGNING_KEY = _signing_key()
 _FAILED_LOCK = Lock()
 _FAILED_REGISTRY: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
 
