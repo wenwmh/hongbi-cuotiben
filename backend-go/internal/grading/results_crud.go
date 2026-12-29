@@ -133,10 +133,8 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 		verdict := "review"
 		if req.Verdict != nil {
 			verdict = *req.Verdict
-		} else if !req.AutoRegrade {
-			if score == nil {
-				verdict = "review"
-			} else if *score == maxScore {
+		} else if !req.AutoRegrade && maxScore > 0 {
+			if *score == maxScore {
 				verdict = "correct"
 			} else if *score == 0 {
 				verdict = "wrong"
@@ -149,7 +147,7 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 			score = nil
 			verdict = "review"
 			status = "regrading"
-		} else if verdict == "review" && req.Score == nil {
+		} else if verdict == "review" && (req.Score == nil || req.Verdict == nil) {
 			score = nil
 			status = "needs_review"
 		} else if inv := grader.ValidateScoreVerdictInvariant(verdict, score, maxScore); inv != nil {

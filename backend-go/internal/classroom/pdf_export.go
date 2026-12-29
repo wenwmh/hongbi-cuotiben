@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -90,12 +91,8 @@ func formatScoreNum(v *float64, fallback string) string {
 func isUnlocatedMissedResult(r sqlcgen.ListQuestionResultsBySubmissionRow) bool {
 	var pages []int
 	_ = json.Unmarshal(r.Pages, &pages)
-	if len(pages) == 0 {
-		return true
-	}
 	aiEmpty := len(bytes.TrimSpace(r.AiMeta)) == 0 || bytes.Equal(bytes.TrimSpace(r.AiMeta), []byte("null"))
-	return aiEmpty && !r.TeacherOverridden && r.AnchorY == nil && r.Score == nil &&
-		r.Verdict == "review" && len(pages) == 1 && pages[0] == 1 && strings.Contains(r.Comment, "AI 漏判本题")
+	return grader.IsUnlocatedOmission(aiEmpty, r.TeacherOverridden, r.AnchorY, r.Score, r.Verdict, pages, r.Comment)
 }
 
 func formatAnnotationText(r sqlcgen.ListQuestionResultsBySubmissionRow, mode string) string {

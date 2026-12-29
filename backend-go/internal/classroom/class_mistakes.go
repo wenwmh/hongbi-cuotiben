@@ -253,9 +253,11 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 
 	var candQRs []sqlcgen.ListQuestionResultsBySubmissionRow
 	for _, qr := range qrs {
-		_, hasTM := tmByQR[qr.ID]
-		_, hasSM := smByQR[qr.ID]
-		if qr.Verdict != "correct" || hasTM || hasSM {
+		if subByID[qr.SubmissionID].Status != "done" || qr.Status != "ok" || qr.Score == nil {
+			continue
+		}
+		switch qr.Verdict {
+		case "wrong", "partial", "blank":
 			candQRs = append(candQRs, qr)
 		}
 	}
@@ -278,30 +280,11 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 		return qa.ID < qb.ID
 	})
 
-	wrongCountByQID := make(map[string]int32)
-	for _, qr := range candQRs {
-		if qr.Verdict == "correct" {
-			continue
-		}
-		slotID := firstNonEmpty(deref(qr.PaperQuestionID), deref(qr.PaperItemID))
-		var sp *sqlcgen.ListPaperQuestionsLiteByIDsRow
-		if pq, ok := pqByID[slotID]; ok {
-			sp = &pq
-		}
-		mp := matchingSlot(qr.QuestionID, sp)
-		qid := deref(qr.QuestionID)
-		if qid == "" && mp != nil {
-			qid = mp.QuestionID
-		}
-		if qid != "" {
-			wrongCountByQID[qid]++
-		}
-	}
-
+	// classHistory counts only confirmed attempts in this class and time window.
 	items := make([]ClassStudentMistakeItem, 0, len(candQRs))
 	var retCnt, corrCnt, mastCnt int
 	for _, qr := range candQRs {
-		item := buildClassStudentMistakeItem(cls.ID, stuUser.ID, qr, subByID[qr.SubmissionID], batchByID[subByID[qr.SubmissionID].BatchID], asgnByBatchID, asSubByAsgnID, tmByQR, smByQR, smByQID, pqByID, poolByID, wrongCountByQID)
+		item := buildClassStudentMistakeItem(cls.ID, stuUser.ID, qr, subByID[qr.SubmissionID], batchByID[subByID[qr.SubmissionID].BatchID], asgnByBatchID, asSubByAsgnID, tmByQR, smByQR, smByQID, pqByID, poolByID, nil)
 		items = append(items, item)
 	}
 	items, err = s.classHistory(r.Context(), sid, cls.OwnerID, cls.ID, scope, items)

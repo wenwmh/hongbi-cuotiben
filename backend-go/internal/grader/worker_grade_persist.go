@@ -135,7 +135,28 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			return errors.New("评分标准在批改期间发生变化，本次结果未采纳，请按最新标准重新批改")
 		}
 
-		rows, anomalies := ReconcileGradesWithAudit(in.merged, activeStandards, liveHasFormal)
+		submitted := make(map[int]bool, s.PageCount)
+		for page := range in.docPageIDByPage {
+			submitted[page] = true
+		}
+		if len(submitted) == 0 {
+			for page := 1; page <= int(s.PageCount); page++ {
+				submitted[page] = true
+			}
+		}
+		// Page hints are for omissions only and must not alter recheck signatures.
+		located := activeStandards
+		for _, std := range activeStandards {
+			if _, found := in.merged[NormalizeQuestionNo(std.No)]; found || in.answerSheetNotice != nil {
+				continue
+			}
+			located = append([]StandardItem(nil), activeStandards...)
+			if err := loadStandardPages(ctx, tx, b, liveHasFormal, located); err != nil {
+				return err
+			}
+			break
+		}
+		rows, anomalies := reconcileOnPages(in.merged, located, liveHasFormal, submitted)
 
 		// Phase 1 (Table #9 question_results, COLLATE "C" ASC): lock ALL existing rows BEFORE
 		// touching Table #10 paper_items (ensureAutoDraftPaperTx), Table #11 users, or Table #12 mistakes!
@@ -199,6 +220,12 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 				} else {
 					auditRec = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "standard_changed"}
 				}
+			}
+			if row.HasIncompletePages && len(row.Pages) == 0 {
+				if auditRec.Status == RecheckAuditSkipped {
+					auditRec.Reason = "incomplete_pages"
+				}
+				auditRec.Evidence = &ReviewEvidence{Reason: "missing_page"}
 			}
 			nextStatus := row.Status
 			if validRecheck != nil && validRecheck.Status == "pending" {

@@ -260,6 +260,17 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 	}
 
 	scoreChangedByInput := hasScore || (hasStep && len(nextSteps) > 0)
+	if live.MaxScore == 0 {
+		// A zero carries no mastery decision. Preserve an existing verdict or
+		// require the teacher to choose one when resolving a pending result.
+		if req.Verdict != nil && *req.Verdict == "partial" && nextScore == nil {
+			nextScore = new(float64)
+		}
+		if scoreChangedByInput && req.Verdict == nil && req.PartResults == nil && !settledResult(live) {
+			return computedPatchGrade{}, errBadRequest("请先选择本题的掌握情况")
+		}
+		scoreChangedByInput = false
+	}
 	nextVerdict := live.Verdict
 	if req.Verdict != nil {
 		nextVerdict = *req.Verdict
@@ -304,7 +315,7 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 			if !hasScore {
 				sc := partSum
 				nextScore = &sc
-				if req.Verdict == nil {
+				if req.Verdict == nil && live.MaxScore > 0 {
 					if sc == live.MaxScore {
 						nextVerdict = "correct"
 					} else if sc == 0 {
@@ -313,6 +324,12 @@ func computePatchedGrade(live sqlcgen.QuestionResult, req *resultPatchReq, hasEr
 						nextVerdict = "partial"
 					}
 				}
+				if req.Status == nil {
+					nextStatus = "ok"
+				}
+			}
+			if live.MaxScore == 0 && req.Verdict == nil {
+				nextVerdict = grader.AggregatePartVerdict(*req.PartResults, 0, 0)
 				if req.Status == nil {
 					nextStatus = "ok"
 				}

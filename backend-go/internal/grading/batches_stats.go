@@ -64,8 +64,15 @@ type batchQuestionStatView struct {
 	Samples               []batchStatSample `json:"samples"`
 }
 
-func settledForStats(qr sqlcgen.QuestionResult) bool {
-	if qr.Status != "ok" || qr.Score == nil || qr.Verdict == "review" {
+func missedQuestion(verdict string, score, maxScore float64) bool {
+	if maxScore == 0 {
+		return verdict != "correct"
+	}
+	return score < maxScore
+}
+
+func settledResult(qr sqlcgen.QuestionResult) bool {
+	if qr.Status != "ok" || qr.Score == nil || qr.Verdict == "review" || qr.Verdict == "" {
 		return false
 	}
 	if isNullJSON(qr.Recheck) {
@@ -190,13 +197,17 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 				rowsMap[key] = v
 			}
 			v.count++
-			settled := settledForStats(qr)
+			settled := settledResult(qr)
 			if settled {
 				student := "submission:" + sub.ID
 				if sub.StudentID != nil {
 					student = *sub.StudentID
 				}
-				v.settled.add(student, *qr.Score < qr.MaxScore)
+				missed := missedQuestion(qr.Verdict, *qr.Score, qr.MaxScore)
+				v.settled.add(student, missed)
+				if missed && qr.ErrorTag != nil && *qr.ErrorTag != "" {
+					v.errorTagCounts[*qr.ErrorTag]++
+				}
 			}
 			v.maxSum += qr.MaxScore
 			if v.firstWrongExcerpt == "" && qr.WrongExcerptLatex != nil && strings.TrimSpace(*qr.WrongExcerptLatex) != "" {
@@ -231,9 +242,6 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 						bk.count++
 					}
 				}
-			}
-			if settled && qr.ErrorTag != nil && *qr.ErrorTag != "" {
-				v.errorTagCounts[*qr.ErrorTag]++
 			}
 			v.samples = append(v.samples, batchStatSample{
 				ResultID:           qr.ID,

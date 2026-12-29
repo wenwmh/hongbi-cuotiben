@@ -24,7 +24,7 @@ func (s *Service) studentHistory(ctx context.Context, filter studentMistakeQuery
 			ids = append(ids, v.ID)
 		}
 	}
-	attempts, err := f.Student(ctx, s.pool, filter.StudentID, ids)
+	attempts, fallback, err := f.StudentWithFallback(ctx, s.pool, filter.StudentID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func (s *Service) studentHistory(ctx context.Context, filter studentMistakeQuery
 		seen[item.ID] = true
 		item.Attempts = attempts[item.ID]
 		if len(item.Attempts) == 0 {
-			if !f.RequiresAttempt() && filter.QuestionResultID == "" {
+			if fallback[item.ID] && filter.QuestionResultID == "" {
 				item.Attempts = []history.Attempt{}
 				out = append(out, item)
 			}
@@ -115,10 +115,6 @@ func (s *Service) classHistory(ctx context.Context, student, owner, class string
 	index := map[string]int{}
 	for _, item := range items {
 		list := attempts[item.QuestionResultID]
-		if len(list) == 0 && !f.RequiresAttempt() && f.MatchMastery(item.StudentMastered) {
-			// Preserve legacy rows without a finalized attempt.
-			out = append(out, item)
-		}
 		for _, a := range list {
 			i, ok := index[a.Key()]
 			if !ok {

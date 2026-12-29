@@ -16,7 +16,7 @@ func ShouldAdversarialRecheck(row GradedQuestion, std *StandardItem) bool {
 	if row.Status == "needs_review" {
 		return true
 	}
-	if row.MaxScore >= 6 {
+	if row.MaxScore == 0 || row.MaxScore >= 6 {
 		return true
 	}
 	if std != nil && (std.Kind == "written" || len(std.Rubric) > 0) {
@@ -211,7 +211,7 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, st
 				break
 			}
 		}
-		if !hasIssue && strings.TrimSpace(StripNul(out.Comment)) == "" {
+		if !hasIssue && strings.TrimSpace(StripNul(out.Comment)) == "" && !(out.Reason == "reading_diff" && out.Reading != "") {
 			return nil, wrapRecheckValidationErr("标记与主审存在分歧（agreed=false）时，请在 issues 或 comment 中写明具体疑点")
 		}
 	}
@@ -322,16 +322,35 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		v := RoundScore2(*parsed.Score)
 		finalScore = &v
 	}
-	scoreMatches := (input.Primary.Score == nil && finalScore == nil) ||
-		(input.Primary.Score != nil && finalScore != nil && SameScore(*input.Primary.Score, *finalScore))
+	scoreMatches := sameOptScore(input.Primary.Score, finalScore)
+	sameDecision := scoreMatches && parsed.Verdict == input.Primary.Verdict
 	stepDisagreed, stepDiffs := CompareRecheckStepScores(input.Primary.StepScores, cleanSteps)
-	if !stepDisagreed && parsed.Agreed && len(rubric) > 0 && len(input.Primary.StepScores) > 0 && len(cleanSteps) == 0 {
+	if !stepDisagreed && len(rubric) > 0 && len(input.Primary.StepScores) > 0 && len(cleanSteps) == 0 {
 		stepDisagreed = true
 		stepDiffs = []string{"复核未返回标准采分点明细，无法确认与主审逐点一致"}
 	}
-	partDisagreed := len(cleanParts) > 0 && havePartResultsDisagreement(input.Primary.PartResults, cleanParts)
-	readingDiff := parsed.Reading != "" && parsed.Reading != strings.TrimSpace(input.Primary.StudentAnswerLatex)
-	agreed := !readingDiff && parsed.Reason == "" && len(parsed.Alternatives) == 0 && parsed.Agreed && scoreMatches && parsed.Verdict == input.Primary.Verdict && len(cleanIssues) == 0 && !stepDisagreed && !partDisagreed
+	partDisagreed := len(cleanParts) > 0 && HavePartResultsDisagreement(input.Primary.PartResults, cleanParts)
+	primaryReading := normalizeReading(input.Primary.StudentAnswerLatex)
+	reading := normalizeReading(parsed.Reading)
+	readingDiff := parsed.Reading != "" && reading != primaryReading
+	var alternatives []ReadingOption
+	for _, option := range parsed.Alternatives {
+		if option.Outcome == parsed.Verdict && sameOptScore(option.EarnedScore, finalScore) && normalizeReading(option.Reading) == reading {
+			continue
+		}
+		alternatives = append(alternatives, option)
+	}
+	// A reading-only objection can be resolved by the transcription itself.
+	// Keep independent concerns (steps, parts, missing pages or ambiguous ink).
+	readingOnly := parsed.onlyLayoutIssues() && reading != "" && reading == primaryReading &&
+		input.Primary.Status != "needs_review"
+	affirmed := parsed.Agreed && parsed.Reason == "" && len(cleanIssues) == 0
+	agreed := sameDecision && finalScore != nil && !stepDisagreed && !partDisagreed &&
+		!readingDiff && len(alternatives) == 0 && (affirmed || readingOnly)
+	if agreed {
+		parsed.Reason = ""
+		cleanIssues = []string{}
+	}
 	auditReason := ""
 	if !agreed {
 		switch {
@@ -345,10 +364,13 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 			if len(cleanIssues) < 10 {
 				cleanIssues = append(cleanIssues, "复合题各小问判分与主审不一致，请人工核对小问明细")
 			}
-		case !scoreMatches || parsed.Verdict != input.Primary.Verdict:
+		case !sameDecision:
 			auditReason = "score_or_verdict_mismatch"
 		default:
 			auditReason = "recheck_issues_flagged"
+		}
+		if len(cleanIssues) == 0 && sameDecision {
+			cleanIssues = append(cleanIssues, "请对照原卷核实作答和复核疑点")
 		}
 		if len(cleanIssues) == 0 {
 			cleanIssues = append(cleanIssues, fmt.Sprintf("主审（%s / %s分）与复核建议（%s / %s分）不一致",
@@ -372,7 +394,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		modelName = "recheck"
 	}
 	return &QuestionRecheck{
-		Evidence:    ReviewEvidence{Primary: input.Primary.StudentAnswerLatex, Reading: parsed.Reading, Reason: parsed.Reason, Alternatives: parsed.Alternatives},
+		Evidence:    ReviewEvidence{Primary: input.Primary.StudentAnswerLatex, Reading: parsed.Reading, Reason: parsed.Reason, Alternatives: alternatives},
 		Status:      status,
 		Model:       TruncateRunes(modelName, 200),
 		Agreed:      agreed,
