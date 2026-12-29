@@ -68,7 +68,7 @@ export function masteryPart(part: PartResult, verdict: Mastery): PartResult {
   return { ...part, score: 0, verdict, errorTag: verdict === 'correct' ? null : part.errorTag };
 }
 
-function verdict(score: number, maximum: number, prior: PartResult['verdict']): PartResult['verdict'] {
+export function partVerdict(score: number, maximum: number, prior: PartResult['verdict']): PartResult['verdict'] {
   if (maximum === 0) return prior;
   if (score === maximum) return 'correct';
   return score === 0 ? 'wrong' : 'partial';
@@ -83,7 +83,7 @@ const round = (value: number) => Math.round(value * 100) / 100;
 
 export function candidates(item: ReviewResult): Candidate[] {
   const options: Candidate[] = [];
-  if (Array.isArray(item.reviewCandidates)) {
+  if (Array.isArray(item.reviewCandidates) && item.reviewCandidates.length > 0) {
     for (const option of item.reviewCandidates) {
       if (!option || !['alternate', 'alternate_2', 'alternate_3'].includes(option.key)
         || !validScore(option.earnedScore, item.maxScore)) continue;
@@ -96,7 +96,7 @@ export function candidates(item: ReviewResult): Candidate[] {
   if (recheck?.status === 'pending' && recheck.verdict !== 'review' && validScore(recheck.score, item.maxScore)) {
     options.push({ label: '采纳独立复核', score: recheck.score, outcome: recheck.verdict, decision: { choice: 'recheck' } });
   }
-  if (item.maxScore > 0 && !item.partResults?.length) {
+  if (!item.reviewCandidates && item.maxScore > 0 && !item.partResults?.length) {
     for (const score of [item.maxScore, 0]) {
       if (score === item.score || options.some((option) => option.score === score)) continue;
       options.push({ label: score ? '答案与过程正确，给满分' : '未达到采分要求', score, decision: { patch: { score } } });
@@ -152,7 +152,7 @@ export function adjustedPatch(item: ReviewResult, values: string[], halfSteps = 
     const partResults = item.partResults.map((part) => {
       const stepScores = (part.stepScores ?? []).map(update);
       const earned = stepScores.length ? round(stepScores.reduce((sum, step) => sum + step.score, 0)) : scores[offset++];
-      const outcome = verdict(earned, part.maxScore, part.verdict);
+      const outcome = partVerdict(earned, part.maxScore, part.verdict);
       return { ...part, stepScores, score: earned, verdict: outcome, errorTag: outcome === 'correct' ? null : part.errorTag };
     });
     if (partResults.some((part) => part.score > part.maxScore || part.verdict === 'review')) return null;

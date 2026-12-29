@@ -70,7 +70,7 @@ export function visibleActions(item: ReviewResult, draft: Draft, enabled: boolea
           if (partResults.length !== item.partResults.length) return [];
           return [{ key: '', label: '提交各小问判定', decision: { patch: { score: 0, partResults, comment } } }];
         }
-        return masteryChoices.map(verdict => ({
+        return [...masteryChoices, 'blank' as const].map(verdict => ({
           key: '', label: masteryLabels[verdict], decision: { patch: { score: 0, verdict, comment } },
         }));
       }

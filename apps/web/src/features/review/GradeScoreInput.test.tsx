@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { AppProviders } from '@/app/providers';
+import { CompactPartResultsBar } from '../batches/CompactReviewEvidence';
 import { GradeScoreInput } from './GradeScoreInput';
 import { useGradeActions } from './useGradeActions';
 import type { GradeCardProps } from './gradeCard';
@@ -9,7 +10,7 @@ import type { GradeEvidence } from './useGradeEvidence';
 import type { GradeWrites } from './useGradeWrites';
 
 // @regression HB-REG-REAL-E2E-20261229
-it('核分台 C/P/W 及点击提交掌握度，文本输入期间保留快捷键', () => {
+it('核分台点击提交掌握度，保留判定版本号', () => {
   const mutate = vi.fn();
   const card = { selected: true, item: { id: 'r', submissionId: 's', status: 'needs_review', maxScore: 0,
     score: null, verdict: 'review', updatedAt: 'v1' } } as GradeCardProps;
@@ -18,16 +19,25 @@ it('核分台 C/P/W 及点击提交掌握度，文本输入期间保留快捷键
   const evidence = { questionTitle: '第一题' } as GradeEvidence;
   function Row() {
     const actions = useGradeActions(card, draft, writes, evidence);
-    return <article aria-current="true" data-result-id="r">
-      <GradeScoreInput {...{ card, draft, writes, evidence, actions }} />
-      <textarea aria-label="评语" />
-    </article>;
+    return <GradeScoreInput {...{ card, draft, writes, evidence, actions }} />;
   }
   render(<AppProviders><Row /></AppProviders>);
-  fireEvent.keyDown(screen.getByLabelText('评语'), { key: 'c' });
-  expect(mutate).not.toHaveBeenCalled();
-  for (const key of ['c', 'p', 'w']) fireEvent.keyDown(window, { key });
-  fireEvent.click(screen.getByRole('button', { name: /半对/ }));
-  expect(mutate.mock.calls.map(([write]) => write.body.verdict)).toEqual(['correct', 'partial', 'wrong', 'partial']);
+  for (const label of ['✓ 正确', '△ 半对', '✕ 错误', '未作答']) {
+    fireEvent.click(screen.getByRole('button', { name: label }));
+  }
+  expect(mutate.mock.calls.map(([write]) => write.body.verdict)).toEqual(['correct', 'partial', 'wrong', 'blank']);
   expect(mutate.mock.calls[0][0].body).toMatchObject({ score: 0, expectedUpdatedAt: 'v1' });
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('无分值小问折叠和展开均显示掌握度', async () => {
+  const { container } = render(<CompactPartResultsBar partResults={[{
+    partNo: '①', score: 0, maxScore: 0, verdict: 'partial', studentAnswerLatex: '',
+    comment: '漏了第二种情况', stepScores: [], studentSteps: [], errorTag: null,
+  }]} />);
+  const toggle = screen.getByRole('button', { name: /分小问判分明细/ });
+  expect(toggle).toHaveTextContent('△ 半对');
+  fireEvent.click(toggle);
+  expect(await screen.findByRole('listitem')).toHaveTextContent('△ 半对');
+  expect(container).not.toHaveTextContent(/0\s*\/\s*0|部分分/);
 });

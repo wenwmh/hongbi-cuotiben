@@ -9,6 +9,10 @@ afterEach(() => vi.unstubAllGlobals());
 // @regression HB-REG-REAL-E2E-20261229
 it('考试错题预览和打印仅含选题，答案页可选，收起后清理打印门户', async () => {
   vi.stubGlobal('fetch', async (input: string) => {
+    if (input === '/api/batches/summary') return Response.json([{ id: 'b', paperId: 'p' }]);
+    if (input === '/api/papers/p') return Response.json({
+      id: 'p', questions: [{ id: 'pq', questionId: 'q0', answerLatex: '题库答案', knowledgePoints: [] }],
+    });
     if (input === '/api/classes') return Response.json([{ id: 'c', name: '一班' }]);
     if (input.endsWith('/students')) return Response.json([{ id: 's', username: '示例' }]);
     if (input.endsWith('/mistakes')) return Response.json({
@@ -31,6 +35,7 @@ it('考试错题预览和打印仅含选题，答案页可选，收起后清理�
   expect(portal).not.toHaveTextContent(/具体解析|未选题干|原始错解/);
   fireEvent.click(screen.getByLabelText('附参考答案与解析页'));
   expect(portal.querySelector('.worksheet-answer-section')).toHaveTextContent('具体解析');
+  expect(await screen.findAllByText(/题库答案/)).toHaveLength(2);
   expect(portal.querySelector('[data-slot="worksheet-questions-section"]')).not.toHaveTextContent('具体解析');
   fireEvent.click(screen.getByText('打印 / 另存为 A4 PDF'));
   expect(window.print).toHaveBeenCalledOnce();

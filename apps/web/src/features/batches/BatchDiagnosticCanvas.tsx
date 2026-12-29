@@ -1240,17 +1240,16 @@ export function StudentQuestionMatrix({
   submissions: readonly Submission[];
   stats: readonly BatchQuestionStat[];
 }) {
-  const doneSubmissions = useMemo(
-    () =>
-      [...submissions]
-        .filter((s) => s.status === 'done')
-        .sort(
-          (a, b) =>
-            Number(b.needsReviewCount > 0) - Number(a.needsReviewCount > 0) ||
-            (a.totalScore ?? 0) - (b.totalScore ?? 0),
-        ),
-    [submissions],
-  );
+  const mastery = useMemo(() => {
+    const unscored = stats.every(q => q.maxScore === 0 || (q.maxScore == null && q.samples?.every(s => s.maxScore === 0)));
+    return unscored ? masteryBySubmission(stats) : null;
+  }, [stats]);
+  const doneSubmissions = useMemo(() => {
+    const value = (sub: Submission) => mastery ? mastery.get(sub.id) : sub.totalScore;
+    return submissions.filter(s => s.status === 'done').sort((a, b) =>
+      Number(b.needsReviewCount > 0) - Number(a.needsReviewCount > 0) ||
+      (value(a) ?? -1) - (value(b) ?? -1));
+  }, [submissions, mastery]);
 
   const sampleLookup = useMemo(() => {
     const map = new Map<string, NonNullable<BatchQuestionStat['samples']>[number]>();
@@ -1327,7 +1326,7 @@ export function StudentQuestionMatrix({
                 scope="col"
                 className="h-[28px] min-w-[54px] border-b border-r border-[var(--border-default)] bg-[var(--bg-subtle)]/60 px-2 py-1 text-right font-mono-data text-[10.5px] font-medium text-[var(--ink-muted)]"
               >
-                总分
+                {mastery ? '掌握率' : '总分'}
               </th>
               {stats.map((q) => {
                 const qKey = q.paperQuestionId ?? q.questionNo;
@@ -1335,7 +1334,7 @@ export function StudentQuestionMatrix({
                   <th
                     key={qKey}
                     scope="col"
-                    title={`${formatQuestionHeading(q.questionNo)}（失分率 ${formatPercent(q.errorRate)}）`}
+                    title={`${formatQuestionHeading(q.questionNo)}（${q.maxScore === 0 ? '错误率' : '失分率'} ${formatPercent(q.errorRate)}）`}
                     className="h-[28px] w-[28px] min-w-[28px] max-sm:w-[40px] max-sm:min-w-[40px] border-b border-r border-[var(--border-default)] bg-[var(--bg-subtle)]/40 px-1 text-center font-mono-data text-[10px] font-normal text-[var(--ink-secondary)]"
                   >
                     {formatQuestionShortBadge(q.questionNo)}
@@ -1364,7 +1363,7 @@ export function StudentQuestionMatrix({
                   </Link>
                 </th>
                 <td className="h-[28px] max-sm:h-[40px] border-b border-r border-[var(--border-default)] px-2 py-0 text-right align-middle font-mono-data text-[11px] tabular-nums text-[var(--ink-secondary)]">
-                  {sub.totalScore !== null ? formatScore(sub.totalScore) : '—'}
+                  {mastery ? (mastery.has(sub.id) ? formatPercent(mastery.get(sub.id)!) : '—') : formatScore(sub.totalScore)}
                 </td>
                 {stats.map((q) => {
                   const qKey = q.paperQuestionId ?? q.questionNo;

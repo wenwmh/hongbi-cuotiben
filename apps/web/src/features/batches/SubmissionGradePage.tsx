@@ -109,6 +109,7 @@ import { useToast } from '@/app/providers';
 
 import { mergeResultIntoSubmissionCache, invalidateBatchAndAssignmentCaches } from '../review/gradeCache';
 import { defaultSplitParts, QuestionResultCard, isResultSaving, type GradeWrite, type GradeSaved, type SplitPartDraft } from '../review/QuestionResultCard';
+import { masteryLabels } from '../review/decision';
 import { ReviewWorkbench } from '../review/ReviewWorkbench';
 
 type ResultItem = EnrichedSubmissionResult;
@@ -1026,7 +1027,7 @@ function SubmissionEditor() {
     onError: (err) => push((err as Error).message, 'error'),
   });
 
-  // 阅卷键盘流：Alt+↑/↓ 切题、C 满分、W 0分、[ / ] 切上下份卷、Ctrl/⌘+Z 安全撤销最近一次改判
+  // 阅卷键盘流：Alt+↑/↓ 切题、C 正确、P 半对、W 错误、[ / ] 切上下份卷、Ctrl/⌘+Z 安全撤销最近一次改判
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       // 跨批次不匹配或加载失败渲染错误页时彻底禁用全局快捷键，绝不可改判不可见答卷
@@ -1156,7 +1157,7 @@ function SubmissionEditor() {
         }
         return;
       }
-      if (lower === 'c' || lower === 'w') {
+      if (lower === 'c' || lower === 'w' || (selected.maxScore === 0 && lower === 'p')) {
         // 选题切换、紧凑行或旧卷控件仍持有焦点时，绝不能把快捷键写到另一题。
         const currentCard = cardRefs.current.get(selected.id)?.querySelector('article[aria-current=true]');
         if (dirtyResultIdsRef.current.has(selected.id)) return;
@@ -1168,10 +1169,8 @@ function SubmissionEditor() {
           if (card && card !== currentCard) return;
         }
         e.preventDefault();
-        if (lower === 'c' && selected.maxScore <= 0) {
-          const card = cardRefs.current.get(selected.id);
-          card?.querySelector<HTMLInputElement>('input[data-score-input]')?.focus();
-          push('本题原题分值待定，请直接输入实际得分', 'info');
+        if (selected.maxScore === 0) {
+          if (!e.shiftKey) currentCard.querySelector<HTMLButtonElement>(`button[aria-keyshortcuts="${lower.toUpperCase()}"]`)?.click();
           return;
         }
         quickShortcutPatchMutation.mutate({
@@ -1777,6 +1776,10 @@ function SubmissionEditor() {
   const isLiveGrading = submission.status === 'queued' || submission.status === 'grading';
   const remainingCount = isCurrentSubmission ? results.filter(requiresReview).length : submission.needsReviewCount;
   const regradingCount = results.filter((r) => r.status === 'regrading').length;
+  const settled = submission.maxScore === 0 ? results.filter(r => r.status === 'ok' && r.verdict !== 'review' && !requiresReview(r)) : [];
+  const totalLabel = submission.maxScore === 0
+    ? settled.length ? `已掌握 ${settled.filter(r => r.verdict === 'correct').length} / ${settled.length} 题` : '掌握情况待定'
+    : `${formatScore(submission.totalScore)} / ${formatScore(submission.maxScore)} 分`;
   // 必须同时排除仍在单题重批（regrading）的题目，避免拆题自动重批尚未出分就提前显示“本卷已核清”
   const isVerifiedClear =
     isCurrentSubmission && submission.status === 'done' &&
@@ -1824,7 +1827,7 @@ function SubmissionEditor() {
               totalScoreFlashing && 'hb-score-flash',
             )}
           >
-            {formatScore(submission.totalScore)} / {formatScore(submission.maxScore)} 分
+            {totalLabel}
           </span>
 
           {regradingCount > 0 && (
@@ -2266,11 +2269,8 @@ function SubmissionEditor() {
                           : '全班所有存疑题目已全部核清'}
                     </h2>
                     <p className="text-xs text-[var(--ink-muted)]">
-                      当前卷面得分{' '}
-                      <span className="font-mono-data font-semibold text-[var(--ink-primary)]">
-                        {formatScore(submission.totalScore)} / {formatScore(submission.maxScore)}
-                      </span>{' '}
-                      分
+                      {submission.maxScore !== 0 && '当前卷面得分 '}
+                      <span className="font-mono-data font-semibold text-[var(--ink-primary)]">{totalLabel}</span>
                     </p>
                   </div>
                   <div className="flex flex-col items-center justify-center gap-2 pt-1 sm:flex-row">
@@ -3082,7 +3082,7 @@ function SubmissionEditor() {
                   锚点判例：{submission.label} · {formatQuestionHeading(calibrateItem.questionNo)}
                 </span>
                 <span className="font-mono-data font-semibold text-[var(--brand)]">
-                  {formatScore(calibrateItem.score)} / {formatScore(calibrateItem.maxScore)} 分
+                  {calibrateItem.maxScore === 0 ? masteryLabels[calibrateItem.verdict] : `${formatScore(calibrateItem.score)} / ${formatScore(calibrateItem.maxScore)} 分`}
                 </span>
               </div>
               {calibrateItem.comment && (

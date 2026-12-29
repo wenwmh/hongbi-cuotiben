@@ -1,6 +1,4 @@
-import { useEffect, useRef } from 'react';
-import { isEditableShortcutTarget, shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
-import { masteryChoices, masteryLabels, type Mastery } from './decision';
+import { masteryChoices, masteryLabels } from './decision';
 import { motion } from 'framer-motion';
 import { Check, X, Minus } from 'lucide-react';
 import { formatScore } from '@/lib/format';
@@ -15,40 +13,18 @@ import type { GradeEvidence } from './useGradeEvidence';
 
 const shortcuts = { correct: 'C', partial: 'P', wrong: 'W', blank: '' };
 
-function MasteryButtons({ card, draft, busy, quickGrade }: {
-  card: GradeCardProps; draft: GradeDraft; busy: boolean; quickGrade: GradeActions['quickGrade'];
+function MasteryButtons({ card, busy, quickGrade }: {
+  card: GradeCardProps; busy: boolean; quickGrade: GradeActions['quickGrade'];
 }) {
-  const group = useRef<HTMLDivElement>(null);
   const composite = Boolean(card.item.partResults?.length);
-  function choose(verdict: Mastery) {
-    quickGrade(verdict, 0, masteryLabels[verdict]);
-  }
-  useEffect(() => {
-    if (!card.selected) return;
-    function keydown(event: KeyboardEvent) {
-      const choice = masteryChoices.find(v => shortcuts[v] === event.key.toUpperCase());
-      if (!choice || event.altKey || event.ctrlKey || event.metaKey || shouldIgnoreGlobalShortcut(event)
-        || isEditableShortcutTarget(document.activeElement)) return;
-      const current = group.current?.closest('article[aria-current=true]');
-      if (!current) return;
-      for (const target of [event.target, document.activeElement]) {
-        const owner = target instanceof Element && target.closest('[data-result-id]');
-        if (owner && owner !== current) return;
-      }
-      // 先消费掌握度快捷键，避免外层卷面改分处理器重复提交。
-      event.preventDefault();
-      if (!event.shiftKey && !busy && !draft.hasUnsavedEdits) choose(choice);
-    }
-    window.addEventListener('keydown', keydown, true);
-    return () => window.removeEventListener('keydown', keydown, true);
-  });
-  return <div ref={group} className="flex flex-wrap items-center gap-1.5" onClick={e => e.stopPropagation()}>
+  return <div className="flex flex-wrap items-center gap-1.5" onClick={e => e.stopPropagation()}>
     {composite && <span className="text-xs">全部小问</span>}
     {[...masteryChoices, 'blank' as const].map(verdict => (
       <button key={verdict} type="button" disabled={busy} aria-pressed={card.item.verdict === verdict}
         className="min-h-8 rounded border px-2 text-xs aria-pressed:bg-[var(--brand-tint)] disabled:opacity-40"
         title={masteryLabels[verdict] + (shortcuts[verdict] ? '（快捷键 ' + shortcuts[verdict] + '）' : '')}
-        onClick={() => choose(verdict)}>{masteryLabels[verdict]}</button>
+        aria-keyshortcuts={shortcuts[verdict] || undefined}
+        onClick={() => quickGrade(verdict, 0, masteryLabels[verdict])}>{masteryLabels[verdict]}</button>
     ))}
   </div>;
 }
@@ -68,7 +44,7 @@ export function GradeScoreInput({ card, draft, writes, evidence, actions }: {
   const { questionTitle } = evidence;
   const { quickGrade, commitScore } = actions;
   if (item.maxScore === 0) {
-    return <MasteryButtons card={card} draft={draft} busy={busy} quickGrade={quickGrade} />;
+    return <MasteryButtons card={card} busy={busy} quickGrade={quickGrade} />;
   }
   return (
     <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>

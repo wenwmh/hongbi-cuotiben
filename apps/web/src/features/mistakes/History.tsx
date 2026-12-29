@@ -54,17 +54,17 @@ export function History() {
   const feed = useQuery({ queryKey: ['batches', 'report'], queryFn: api.listBatchSummaries });
   const rows = historyRows(history.data?.items ?? [], feed.data ?? []);
   const batches = new Set(rows.map((row) => row.batchId));
-  const ids = [
-    ...new Set((feed.data ?? []).flatMap((b) => (b.paperId && batches.has(b.id) ? [b.paperId] : []))),
-  ];
+  const paperIds = (feed.data ?? []).flatMap(b => b.paperId && batches.has(b.id) ? [b.paperId] : []);
+  const ids = [...new Set(paperIds)];
   const papers = usePaperSources(ids);
   const answers = new Map<string, string>();
   const tags = new Map<string, string[]>();
   for (const paper of papers.data?.byId.values() ?? []) {
     for (const q of paper.questions) {
-      answers.set(q.id, q.answerLatex);
-      tags.set(q.id, q.knowledgePoints);
-      if (q.questionId) tags.set(q.questionId, q.knowledgePoints);
+      for (const id of [q.id, q.questionId]) {
+        if (id && q.answerLatex) answers.set(id, q.answerLatex);
+        if (id) tags.set(id, q.knowledgePoints);
+      }
     }
   }
   const topicsOf = (row: (typeof rows)[number]) =>
@@ -101,7 +101,8 @@ export function History() {
   if (printing) {
     const items = selected.map(([, [q]]) => ({
       ...q, key: q.questionResultId, title: q.title || '第 ' + q.questionNo + ' 题',
-      answerLatex: q.answerLatex || answers.get(q.paperQuestionId ?? ''), studentWrongLatex: undefined,
+      answerLatex: q.answerLatex || answers.get(q.paperQuestionId ?? '') || answers.get(q.questionId ?? ''),
+      studentWrongLatex: undefined,
     }));
     const sheet = { heading: title, subtitle: '共 ' + items.length + ' 题 · 日期：____________', items, includeAnswers };
     return <div className="hb-stack">

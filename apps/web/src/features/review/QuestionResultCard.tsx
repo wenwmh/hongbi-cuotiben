@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+import { masteryLabels } from './decision';
 import { ChevronDown } from 'lucide-react';
 import { formatScore } from '@/lib/format';
 import { CompactPartResultsBar, ReviewActions, ReviewDisputes } from '../batches/CompactReviewEvidence';
@@ -30,7 +32,13 @@ export function QuestionResultCard(card: GradeCardProps) {
   const { item, selected, actionHost, advance, onSelect } = card;
   const { scoreDirty, scoreRef, review, hasUnsavedEdits } = draft;
   const { patchMutation, saving, deciding, busy, showCompactRow } = writes;
-  const { distinctPages, vMeta, questionTitle, scoreMaxPending, needsReview, triageFocusSummary } = evidence;
+  const { distinctPages, vMeta, questionTitle, needsReview, triageFocusSummary } = evidence;
+  const controls = useRef<HTMLDivElement>(null);
+  const mastery = item.maxScore === 0;
+  const score = `${formatScore(item.score)} / ${formatScore(item.maxScore)}`;
+  const outcome = mastery ? masteryLabels[item.verdict] : score + ' 分';
+  const heading = mastery && item.verdict === 'partial'
+    ? { ...evidence, vMeta: { ...vMeta, label: '半对' } } : evidence;
   const { commitScore, pendingReview, needsScore, canConfirm, confirm } = actions;
 
   if (showCompactRow) {
@@ -44,7 +52,7 @@ export function QuestionResultCard(card: GradeCardProps) {
         tabIndex={0}
         data-compact-row="true"
         data-result-id={item.id}
-        aria-label={`展开${questionTitle}（${pageLabel}，${vMeta.label}，${formatScore(item.score)} / ${formatScore(item.maxScore)} 分）`}
+        aria-label={`展开${questionTitle}（${pageLabel}，${mastery ? outcome : vMeta.label + '，' + outcome}）`}
         onClick={onSelect}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -71,13 +79,13 @@ export function QuestionResultCard(card: GradeCardProps) {
                   : 'text-[var(--verdict-review)]',
             )}
           >
-            {vMeta.symbol} {vMeta.label}
+            {mastery ? outcome : vMeta.symbol + ' ' + vMeta.label}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
-          <span className="min-w-16 whitespace-nowrap text-right font-mono-data text-[13.5px] font-semibold tabular-nums text-[var(--ink-primary)]">
-            {scoreMaxPending ? '分值待定' : `${formatScore(item.score)} / ${formatScore(item.maxScore)}`}
-          </span>
+          {!mastery && <span className="min-w-16 whitespace-nowrap text-right font-mono-data text-[13.5px] font-semibold tabular-nums text-[var(--ink-primary)]">
+            {score}
+          </span>}
           <span className="inline-flex items-center gap-0.5 whitespace-nowrap text-[12px] text-[var(--ink-muted)] group-hover:text-[var(--brand)]">
             展开
             <ChevronDown className="h-3 w-3" />
@@ -111,8 +119,8 @@ export function QuestionResultCard(card: GradeCardProps) {
             : 'hover:bg-[var(--bg-subtle)]/40',
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <GradeHeading card={card} draft={draft} writes={writes} evidence={evidence} />
+      <div ref={controls} className="flex flex-wrap items-center justify-between gap-2.5">
+        <GradeHeading card={card} draft={draft} writes={writes} evidence={heading} />
         <GradeScoreInput card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
       </div>
 
@@ -142,10 +150,14 @@ export function QuestionResultCard(card: GradeCardProps) {
           host={actionHost}
           title={questionTitle}
           summary={deciding ? `已裁定 ${review.count} / ${review.differences.length}`
-            : needsScore ? '请先判分' : `${pendingReview ? '保留主审 ' : ''}${formatScore(item.score)} / ${formatScore(item.maxScore)} 分`}
+            : needsScore ? (mastery ? '请选择掌握情况' : '请先判分') : (pendingReview ? '保留主审 ' : '') + outcome}
           busy={busy}
           disabled={!canConfirm}
-          onEdit={() => scoreRef.current?.focus()}
+          editLabel={mastery ? '改判' : '改分'}
+          onEdit={() => {
+            if (mastery) controls.current?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="C"]')?.focus();
+            else scoreRef.current?.focus();
+          }}
           onConfirm={() => confirm()}
           advance={advance && (!needsScore || deciding)}
         />

@@ -8,7 +8,7 @@ import type { LessonScan } from './scan';
 import './paper.css';
 import './sections.css';
 
-type Model = LessonPrintModel;
+type Model = LessonPrintModel & { brandName: string };
 type Card = Model['main'];
 const titles = ['原卷批注', '逐问讲评', '解法精讲', '独立重做'];
 
@@ -17,11 +17,10 @@ function Page({ model, number, subtitle, children }: {
 }) {
   const { main, student, batch, heading, topics } = model;
   const index = '0' + number;
-  const brand = useBrand();
   return (
     <section className="lp-page" aria-label={titles[number - 1]}>
       <header>
-        <b>{brand.name}</b>
+        <b>{model.brandName}</b>
         <span>{batch}</span>
         <strong>{student}</strong>
       </header>
@@ -213,9 +212,11 @@ function Redo({ model, moveAnswer }: { model: Model; moveAnswer: boolean }) {
   );
 }
 
-export function LessonPrintBody({ model, scan, diagrams, moveAnswer = false }: {
-  model: Model; scan?: LessonScan; diagrams?: string[]; moveAnswer?: boolean;
+export function LessonPrintBody({ model: lesson, scan, diagrams, moveAnswer = false }: {
+  model: LessonPrintModel; scan?: LessonScan; diagrams?: string[]; moveAnswer?: boolean;
 }) {
+  const brand = useBrand();
+  const model = { ...lesson, brandName: brand.name };
   return (
     <div className="lp-book" lang="zh-CN">
       <Original model={model} scan={scan} />

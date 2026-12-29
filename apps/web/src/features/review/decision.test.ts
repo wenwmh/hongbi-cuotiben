@@ -18,6 +18,10 @@ describe('人工裁决', () => {
     expect(visibleActions(task, draft, true)[0]).toMatchObject({
       key: 'y', decision: { patch: { score: 0, verdict: 'wrong', status: 'ok' } },
     });
+    const manual = visibleActions(task, { ...draft, mode: 'manual' }, true);
+    expect(manual.find(action => action.label === '未作答')?.decision).toMatchObject({
+      patch: { score: 0, verdict: 'blank' },
+    });
     const mixed = { ...item, partResults: [
       { partNo: '①', maxScore: 0, score: 0, verdict: 'wrong', errorTag: 'concept' },
       { partNo: '②', maxScore: 4, score: 3, verdict: 'partial' },
@@ -58,7 +62,8 @@ describe('人工裁决', () => {
     expect(visibleActions(item, open, false)).toEqual([]);
   });
 
-  it('按服务端候选键裁决，空候选禁止本地猜分，暂停状态按快照恢复', () => {
+  // @regression HB-REG-REAL-E2E-20261229
+  it('按服务端候选键裁决，空候选保留独立复核，暂停状态按快照恢复', () => {
     const keys = ['primary', 'alternate', 'alternate_2', 'alternate_3'] as const;
     const enriched: ReviewResult = { ...item, reviewReasonCode: 'stroke_annotation',
       reviewCandidates: keys.map((key) => ({ key, label: '判法', reading: 'x=1',
@@ -70,7 +75,11 @@ describe('人工裁决', () => {
       ['1', { candidateKey: 'alternate' }], ['2', { candidateKey: 'alternate_2' }],
       ['3', { candidateKey: 'alternate_3' }],
     ]);
-    expect(visibleActions({ ...enriched, reviewCandidates: [] }, draft, true)).toEqual([]);
+    const fallback = { ...enriched, reviewCandidates: [] };
+    expect(visibleActions(fallback, open, true)).toMatchObject([
+      { label: '采纳独立复核 · 4 分', decision: { choice: 'recheck' } },
+    ]);
+    expect(visibleActions({ ...fallback, recheck: null }, open, true)).toEqual([]);
     expect(category(enriched)).toBe('涂改与辅助线');
     expect(pauseState({ ...enriched, reviewState: 'deferred' })).toBe('暂挂');
     expect(pauseState({ ...enriched, reviewState: 'retake_requested' })).toBe('待补拍');

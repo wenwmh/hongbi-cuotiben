@@ -26,7 +26,7 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
       studentApi.downloadMistakeWorksheet(mistakes.map(item => item.id), scope, includeAnswers, preview),
   });
   useEffect(() => {
-    if (!(download.data instanceof Blob)) return;
+    if (!download.data || !('size' in download.data)) return;
     const url = URL.createObjectURL(download.data);
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
@@ -60,7 +60,10 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
         <input type="date" className={field} aria-label="开始日期" value={from} onChange={e => setFrom(e.target.value)} />
         至
         <input type="date" className={field} aria-label="结束日期（不含）" value={to} onChange={e => setTo(e.target.value)} />
-        <button className={field} disabled={!valid} onClick={() => onChange({ window: 'custom', from, to })}>应用日期</button>
+        <button className={field} disabled={!valid} onClick={() => {
+          download.reset();
+          onChange({ window: 'custom', from, to });
+        }}>应用日期</button>
       </> : scope.from && <select className={field} aria-label="年份" value={year} onChange={e => update(period, Number(e.target.value))}>
         {Array.from({ length: 12 }, (_, i) => new Date().getFullYear() - i).map(value =>
           <option key={value} value={value}>{value} 年</option>)}
