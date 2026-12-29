@@ -42,12 +42,21 @@ func buildMergedContent(
 	first := picked[0]
 	var combinedRubric []RubricItem
 	var combinedOpts []string
+	var parents []sqlcgen.ListPaperQuestionsByPaperIDRow
+	var mergedParts []QuestionPart
 	kpSeen := make(map[string]bool)
 	var mergedKP []string
 	var rawScoreSum float64
 	for _, q := range picked {
 		combinedRubric = append(combinedRubric, parseRubricItems(q.Rubric)...)
-		combinedOpts = append(combinedOpts, parseStringSlice(q.OptionsJson)...)
+		parts := parseQuestionParts(q.Parts)
+		if len(parts) > 0 {
+			parents = append(parents, q)
+			combinedOpts = append(combinedOpts, parseStringSlice(q.OptionsJson)...)
+			mergedParts = append(mergedParts, applyPartScoresOverride(parts, parsePartScoreOverrideMap(q.PartScoresOverride))...)
+		} else {
+			mergedParts = append(mergedParts, asMergedPart(q, len(mergedParts)+1))
+		}
 		for _, k := range parseStringSlice(q.KnowledgePoints) {
 			if !kpSeen[k] && len(mergedKP) < 100 {
 				kpSeen[k] = true
@@ -77,11 +86,13 @@ func buildMergedContent(
 	}
 	useSmart := req.DedupSharedStem == nil || *req.DedupSharedStem
 	var mergedStem, mergedAns, mergedAna string
-	if useSmart {
-		stemItems := make([]struct{ No, StemLatex string }, len(picked))
-		ansItems := make([]struct{ No, Text string }, len(picked))
-		anaItems := make([]struct{ No, Text string }, len(picked))
-		for i, q := range picked {
+	if len(parents) == 0 {
+		mergedStem = sharedPartStem(mergedParts, useSmart)
+	} else if useSmart {
+		stemItems := make([]struct{ No, StemLatex string }, len(parents))
+		ansItems := make([]struct{ No, Text string }, len(parents))
+		anaItems := make([]struct{ No, Text string }, len(parents))
+		for i, q := range parents {
 			stemItems[i] = struct{ No, StemLatex string }{q.No, q.StemLatex}
 			ansItems[i] = struct{ No, Text string }{q.No, q.AnswerLatex}
 			anaItems[i] = struct{ No, Text string }{q.No, q.AnalysisLatex}
@@ -91,7 +102,7 @@ func buildMergedContent(
 		mergedAna = MergeSubquestionBlocksSmart(anaItems, "\n\n")
 	} else {
 		var sParts, aParts, nParts []string
-		for _, q := range picked {
+		for _, q := range parents {
 			if t := strings.TrimSpace(q.StemLatex); t != "" {
 				sParts = append(sParts, t)
 			}
@@ -110,63 +121,42 @@ func buildMergedContent(
 		mergedStem = first.StemLatex
 	}
 
-	anyHasParts := false
-	for _, q := range picked {
-		if len(parseQuestionParts(q.Parts)) > 0 {
-			anyHasParts = true
-			break
-		}
+	if len(mergedParts) > 20 {
+		return mergedContent{}, errBadRequest("合并后小问总数超过上限 20 项，请先精简后再合并")
 	}
-	mergedParts := []QuestionPart{}
-	if anyHasParts {
-		for _, q := range picked {
-			ps := parseQuestionParts(q.Parts)
-			if len(ps) > 0 {
-				mergedParts = append(mergedParts, ps...)
-			} else {
-				mergedParts = append(mergedParts, QuestionPart{
-					ID: q.ID, PartNo: q.No, Kind: q.Kind, MaxScore: q.MaxScore, StemLatex: q.StemLatex,
-					StructuredOptions: parseStructuredOptions(q.StructuredOptions), OptionLayout: q.OptionLayout,
-					AnswerLatex: q.AnswerLatex, AnalysisLatex: q.AnalysisLatex, Rubric: parseRubricItems(q.Rubric),
-					FigureSvg: q.FigureSvg, FigureImageKey: q.FigureImageKey,
-				})
-			}
-		}
-		if len(mergedParts) > 20 {
-			return mergedContent{}, errBadRequest("合并后小问总数超过上限 20 项，请先精简后再合并")
-		}
-		rawPIDs := make([]string, len(mergedParts))
-		for i, pt := range mergedParts {
-			rawPIDs[i] = pt.ID
-		}
-		allocPIDs := allocateUniqueIDs(rawPIDs, "pt-")
-		usedPartNos := make(map[string]bool)
-		for i := range mergedParts {
-			mergedParts[i].ID = allocPIDs[i]
-			pNo := mergedParts[i].PartNo
-			if usedPartNos[NormalizeQuestionNo(pNo)] {
-				seq := i + 1
-				for usedPartNos[NormalizeQuestionNo(fmt.Sprintf("(%d)", seq))] {
-					seq++
-				}
-				pNo = fmt.Sprintf("(%d)", seq)
-			}
-			usedPartNos[NormalizeQuestionNo(pNo)] = true
-			mergedParts[i].PartNo = pNo
-		}
-		if roundCents(sumPartsMaxScore(mergedParts)) != roundCents(resolvedMaxScore) {
-			mergedParts = applyPartScoresOverride(mergedParts, scalePartScores(mergedParts, resolvedMaxScore))
-		}
-		sanitizePartsSVG(mergedParts)
+	rawPIDs := make([]string, len(mergedParts))
+	for i, pt := range mergedParts {
+		rawPIDs[i] = pt.ID
 	}
+	allocPIDs := allocateUniqueIDs(rawPIDs, "pt-")
+	usedPartNos := make(map[string]bool)
+	for i := range mergedParts {
+		mergedParts[i].ID = allocPIDs[i]
+		pNo := mergedParts[i].PartNo
+		if usedPartNos[NormalizeQuestionNo(pNo)] {
+			seq := i + 1
+			for usedPartNos[NormalizeQuestionNo(fmt.Sprintf("(%d)", seq))] {
+				seq++
+			}
+			pNo = fmt.Sprintf("(%d)", seq)
+		}
+		usedPartNos[NormalizeQuestionNo(pNo)] = true
+		mergedParts[i].PartNo = pNo
+	}
+	if roundCents(sumPartsMaxScore(mergedParts)) != roundCents(resolvedMaxScore) {
+		mergedParts = applyPartScoresOverride(mergedParts, scalePartScores(mergedParts, resolvedMaxScore))
+	}
+	sanitizePartsSVG(mergedParts)
 
-	ansSrc, figKind, figMode := "none", "none", first.FigureMode
+	ansSrc, figKind, figMode := "none", "none", "auto"
 	var figImg, figSvg, figTikz, figCap *string
 	var diagramSpec []byte
 	for _, q := range picked {
 		if ansSrc == "none" && q.AnswerSource != "none" {
 			ansSrc = q.AnswerSource
 		}
+	}
+	for _, q := range parents {
 		if figImg == nil && q.FigureImageKey != nil && *q.FigureImageKey != "" {
 			figImg = q.FigureImageKey
 			figMode = q.FigureMode
@@ -188,7 +178,7 @@ func buildMergedContent(
 		}
 	}
 	if figKind == "none" {
-		for _, q := range picked {
+		for _, q := range parents {
 			if q.FigureKind != "none" {
 				figKind = q.FigureKind
 				break
@@ -198,10 +188,10 @@ func buildMergedContent(
 	var mergedStruct []StructuredOption
 	var mergedOptsIn []string
 	optLayout := "auto"
-	if first.Kind == "choice" {
+	if first.Kind == "choice" && len(parents) > 0 {
 		mergedOptsIn = combinedOpts
-		optLayout = first.OptionLayout
-		for _, q := range picked {
+		optLayout = parents[0].OptionLayout
+		for _, q := range parents {
 			mergedStruct = append(mergedStruct, parseStructuredOptions(q.StructuredOptions)...)
 		}
 		if len(mergedStruct) > 20 {
@@ -226,4 +216,47 @@ func buildMergedContent(
 		figCap: figCap, figImg: figImg, figMode: figMode, mergedKP: mergedKP, combinedRubric: combinedRubric,
 		fp: fp, normText: normText, textUnchanged: textUnchanged, embVec: embVec, embSpace: embSpace,
 	}, nil
+}
+
+// Flat questions own their options and figures. Putting these on the parent
+// would repeat the first image and mix identically labelled choices.
+func asMergedPart(q sqlcgen.ListPaperQuestionsByPaperIDRow, index int) QuestionPart {
+	hasFigure := q.FigureSvg != nil || q.FigureImageKey != nil
+	_, options, structured, layout := NormalizeChoiceOptions(q.Kind, q.StemLatex,
+		parseStringSlice(q.OptionsJson), parseStructuredOptions(q.StructuredOptions), q.OptionLayout, hasFigure)
+	return QuestionPart{
+		ID: q.ID, PartNo: fmt.Sprintf("(%d)", index), Kind: q.Kind, MaxScore: q.MaxScore,
+		StemLatex: q.StemLatex, OptionsJson: options, StructuredOptions: structured, OptionLayout: layout,
+		AnswerLatex: q.AnswerLatex, AnalysisLatex: q.AnalysisLatex, Rubric: parseRubricItems(q.Rubric),
+		FigureKind: q.FigureKind, FigureSvg: q.FigureSvg, FigureImageKey: q.FigureImageKey,
+	}
+}
+
+func sharedPartStem(parts []QuestionPart, smart bool) string {
+	const instruction = "完成下列各小问。"
+	if !smart || len(parts) < 2 {
+		return instruction
+	}
+	// Lift only a complete, identical prompt followed by matching subquestion markers.
+	prefix, _, _ := strings.Cut(parts[0].StemLatex, "\n")
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" || !hasBalancedMathDelimiters(prefix) {
+		return instruction
+	}
+	tails := make([]string, len(parts))
+	for i, part := range parts {
+		tail, ok := strings.CutPrefix(strings.TrimSpace(part.StemLatex), prefix)
+		tail = strings.TrimSpace(tail)
+		if !ok || !hasMatchingSubMarker(tail, i+1, parsedHierNo{}) || !reBracketSub.MatchString(tail) {
+			return instruction
+		}
+		tails[i] = strings.TrimSpace(reLeadingSubMark.ReplaceAllString(tail, ""))
+		if tails[i] == "" {
+			return instruction
+		}
+	}
+	for i := range parts {
+		parts[i].StemLatex = tails[i]
+	}
+	return prefix
 }

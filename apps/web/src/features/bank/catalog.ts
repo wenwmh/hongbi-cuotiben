@@ -38,6 +38,8 @@ export function classRate(q: BankQuestion, fallback?: { missed: number; count: n
 
 type PageParams = ListPoolQuestionsParams & { classId?: string };
 export function listQuestions(params: PageParams, signal: AbortSignal) {
+  // The bank and the local replacement fallback both start with the “all” tab.
+  if (params.poolStatus === 'all') params = { ...params, poolStatus: 'verified' };
   if (!params.classId) return api.listPoolQuestions(params);
   const query = new URLSearchParams();
   if (params.q) query.set('structured', '1');
@@ -58,6 +60,7 @@ export function difficulty(q: BankQuestion) {
   if (q.difficulty) return { easy: '基础', medium: '中等', hard: '压轴' }[q.difficulty];
   const tagged = topicsOf(q).find((t) => /^(基础|中等|压轴)$/.test(t));
   if (tagged) return tagged;
+  if (q.defaultMaxScore <= 0) return '未标注';
   if (q.defaultMaxScore >= 10) return '压轴';
   return q.defaultMaxScore <= 4 ? '基础' : '中等';
 }

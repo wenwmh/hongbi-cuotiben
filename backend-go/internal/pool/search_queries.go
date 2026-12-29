@@ -2,7 +2,6 @@ package pool
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -64,7 +63,7 @@ func buildQuestionWhere(f questionListFilter, args *[]any) []string {
 	if f.PoolStatus != "" {
 		clauses = append(clauses, "pool_status = "+add(f.PoolStatus))
 	} else if !f.IncludeIncomplete {
-		clauses = append(clauses, "pool_status <> 'incomplete'")
+		clauses = append(clauses, "pool_status = 'verified'")
 	}
 	if f.Kind != "" {
 		clauses = append(clauses, "kind = "+add(f.Kind))
@@ -85,11 +84,12 @@ func buildQuestionWhere(f questionListFilter, args *[]any) []string {
 		))
 	}
 	if f.TopicID != "" {
-		needle, _ := json.Marshal([]string{f.TopicID})
-		clauses = append(clauses, fmt.Sprintf(
-			"EXISTS (SELECT 1 FROM mistakes m WHERE m.question_id = questions.id AND m.owner_id = $1 AND m.topic_ids @> %s::jsonb)",
-			add(string(needle)),
-		))
+		topic := add(f.TopicID)
+		clauses = append(clauses, fmt.Sprintf(`(questions.knowledge_points ? %[1]s::text
+ OR EXISTS (SELECT 1 FROM topics t WHERE t.owner_id = questions.owner_id AND t.id = %[1]s
+            AND questions.knowledge_points ? t.title)
+ OR EXISTS (SELECT 1 FROM mistakes m WHERE m.question_id = questions.id AND m.owner_id = questions.owner_id
+            AND m.topic_ids @> jsonb_build_array(%[1]s::text)))`, topic))
 	}
 	if f.PrimaryTopic != "" {
 		clauses = append(clauses, "knowledge_points->>0="+add(f.PrimaryTopic))

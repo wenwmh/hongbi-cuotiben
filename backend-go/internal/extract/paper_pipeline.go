@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/prompts"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -56,8 +61,7 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 	hasOfficialRefs := len(in.References) > 0
 
 	windows := BuildExtractionWindows(pages)
-	rowMap := make(map[string]ExtractedQuestionRow)
-	var rowOrder []string
+	byPage := make([][]ExtractedQuestionRow, len(pages)+1)
 
 	for len(windows) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -104,36 +108,20 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 			return nil, err
 		}
 
-		batch := res.Data.([]ExtractedQuestionRow)
-		for _, q := range batch {
-			key := NormalizeQuestionNo(q.No)
-			if existing, ok := rowMap[key]; ok {
-				rowMap[key] = MergeExtractedQuestions(existing, q)
-			} else {
-				rowMap[key] = q
-				rowOrder = append(rowOrder, key)
-			}
-		}
+		addPaperWindow(byPage, win[0].Page, res.Data.([]ExtractedQuestionRow))
 	}
 
-	if len(rowMap) == 0 {
+	assembled := assemblePaperRows(byPage)
+	if len(assembled) == 0 {
 		return nil, errors.New("未在原卷中识别到可提取的题目，请检查是否为空白页或纯答题卡")
 	}
-
-	assembled := make([]ExtractedQuestionRow, 0, len(rowOrder))
-	for _, k := range rowOrder {
-		assembled = append(assembled, rowMap[k])
-	}
-	finalQs := AuditExtractedQuestionsSpatial(SortExtractedQuestionsNaturally(assembled), len(pages))
+	finalQs := AuditExtractedQuestionsSpatial(assembled, len(pages))
 
 	// The spatial audit uses logical neighbors. From this point all callbacks,
 	// stored boxes and page keys refer to the original render, including subpanels.
 	for i := range finalQs {
 		sourcePages.restore(&finalQs[i])
-	}
-	// Mark required panels before the bounded worker pool starts. Timeouts and
-	// exhausted budgets must leave a recoverable, explicitly incomplete question.
-	for i := range finalQs {
+		// Mark required panels before the bounded worker pool starts.
 		prepareVectorPanels(&finalQs[i])
 	}
 	if in.PyTools != nil {
@@ -143,6 +131,92 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 		finalQs[i].protectNestedPanels()
 	}
 	return finalQs, nil
+}
+
+// Only the first page can overlap an earlier window. Match its observations
+// one-to-one in reading order; a repeated number within one window is a new slot.
+func addPaperWindow(byPage [][]ExtractedQuestionRow, start int, batch []ExtractedQuestionRow) {
+	previous := byPage[start]
+	hasOverlap := len(previous) > 0
+	var overlap, unmatched []ExtractedQuestionRow
+	page := start
+	for _, q := range batch {
+		if q.StemPage != nil {
+			page = *q.StemPage
+		}
+		if page != start || !hasOverlap {
+			byPage[page] = append(byPage[page], q)
+			continue
+		}
+		match := slices.IndexFunc(previous, func(old ExtractedQuestionRow) bool {
+			if q.StemPage == nil || old.StemPage == nil || NormalizeQuestionNo(old.No) != NormalizeQuestionNo(q.No) {
+				return false
+			}
+			// A window ending here can see only the first parts of a longer question.
+			common := min(len(old.Parts), len(q.Parts))
+			fingerprint := func(row ExtractedQuestionRow) string {
+				return figures.ComputeQuestionFingerprint(row.Kind, row.StemLatex, row.StructuredOptions, row.OptionsJson, row.Parts[:common])
+			}
+			return fingerprint(old) == fingerprint(q)
+		})
+		if match < 0 {
+			unmatched = append(unmatched, q)
+			continue
+		}
+		overlap = append(overlap, previous[:match]...)
+		overlap = append(overlap, unmatched...)
+		unmatched = nil
+		overlap = append(overlap, MergeExtractedQuestions(previous[match], q))
+		previous = previous[match+1:]
+	}
+	if len(overlap)+len(unmatched) > 0 {
+		byPage[start] = append(append(overlap, previous...), unmatched...)
+	}
+}
+
+var continuedStem = regexp.MustCompile(`^[（(【]?(?:接上页|续上页|上页续|接前页)[】）)]?[：:，,]?\s*`)
+
+func assemblePaperRows(byPage [][]ExtractedQuestionRow) []ExtractedQuestionRow {
+	// The grader folds circled numerals to digits while paper storage maps them to parenthesized labels.
+	gradedKey := func(no string) string {
+		return strings.ToLower(reMultiSpace.ReplaceAllString(norm.NFKC.String(no), ""))
+	}
+	var rows []ExtractedQuestionRow
+	reserved := map[string]bool{}
+	for page, batch := range byPage {
+		for i, q := range batch {
+			key := NormalizeQuestionNo(q.No)
+			if i == 0 && page > 0 && len(byPage[page-1]) > 0 && q.StemPage != nil && continuedStem.MatchString(q.StemLatex) {
+				prev := &rows[len(rows)-1]
+				if prev.StemPage != nil && NormalizeQuestionNo(prev.No) == key && prev.Kind == q.Kind {
+					q.StemLatex = prev.StemLatex + "\n" + continuedStem.ReplaceAllString(q.StemLatex, "")
+					q.NormalizedText = prev.NormalizedText + " " + q.NormalizedText
+					*prev = MergeExtractedQuestions(*prev, q)
+					continue
+				}
+			}
+			reserved[key], reserved[gradedKey(q.No)] = true, true
+			rows = append(rows, q)
+		}
+	}
+	// Prefix repeats so the outline and grader cannot mistake them for subquestions.
+	used := map[string]bool{}
+	for i, q := range rows {
+		no := q.No
+		if used[NormalizeQuestionNo(no)] || used[gradedKey(no)] {
+			for seq := 2; ; seq++ {
+				prefix := fmt.Sprintf("M%d-", seq)
+				no = prefix + sanitizeSafeTrimmed(q.No, 64-len(prefix))
+				if !reserved[NormalizeQuestionNo(no)] && !reserved[gradedKey(no)] {
+					break
+				}
+			}
+			rows[i].No = no
+			reserved[NormalizeQuestionNo(no)], reserved[gradedKey(no)] = true, true
+		}
+		used[NormalizeQuestionNo(no)], used[gradedKey(no)] = true, true
+	}
+	return rows
 }
 
 // Legacy option panels have no persisted figure kind. Preserve the strictest
@@ -201,20 +275,9 @@ func prepareVectorPanels(q *ExtractedQuestionRow) {
 
 func (q ExtractedQuestionRow) missingFigure() bool {
 	failed := func(status string) bool { return status == "rejected" || status == "page_mismatch_warning" }
-	if failed(q.FigureVerificationStatus) {
-		return true
-	}
-	for _, p := range q.PartFigures {
-		if failed(p.VerificationStatus) {
-			return true
-		}
-	}
-	for _, o := range q.OptionFigures {
-		if failed(o.VerificationStatus) {
-			return true
-		}
-	}
-	return false
+	return failed(q.FigureVerificationStatus) ||
+		slices.ContainsFunc(q.PartFigures, func(p ExtractedPartFigureMeta) bool { return failed(p.VerificationStatus) }) ||
+		slices.ContainsFunc(q.OptionFigures, func(o ExtractedOptionFigureMeta) bool { return failed(o.VerificationStatus) })
 }
 
 // Automatic redraw requires a source crop even when the model supplied a spec.
@@ -239,23 +302,7 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 	for i := range questions {
 		q := &questions[i]
 		stemNeeds := IsProgrammaticDiagramKind(q.FigureKind) || (q.DiagramSpec != nil && q.FigureKind != "illustration" && q.FigureKind != "none")
-		optNeeds := false
-		for j := range q.OptionFigures {
-			om := q.OptionFigures[j]
-			if needsOpt(om) {
-				optNeeds = true
-				break
-			}
-		}
-		partNeeds := false
-		for j := range q.PartFigures {
-			pf := q.PartFigures[j]
-			if needsPart(pf) {
-				partNeeds = true
-				break
-			}
-		}
-		if stemNeeds || optNeeds || partNeeds {
+		if stemNeeds || slices.ContainsFunc(q.OptionFigures, needsOpt) || slices.ContainsFunc(q.PartFigures, needsPart) {
 			targets = append(targets, i)
 		}
 	}
@@ -270,8 +317,15 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 	deadline := time.Now().Add(budget)
 	remTime := func() time.Duration { return time.Until(deadline) }
 
-	var cursor atomic.Int64
-	var doneCount atomic.Int64
+	synthesize := func(stem, kind string, page *int, box *[4]float64, parts []DiagramPartRef) (*SynthesizeDiagramResult, error) {
+		return SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
+			Engine: in.Engine, Config: in.Config, PyTools: in.PyTools, OnMeta: in.OnMeta,
+			StemLatex: stem, Parts: parts, FigureKind: kind, LoadReferenceImage: in.referenceLoader(page, box),
+			AskTimeout: min(diagramAskTimeout, max(5*time.Second, remTime())),
+		})
+	}
+
+	var cursor, doneCount atomic.Int64
 	total := len(targets)
 	workers := min(stage2Concurrency, total)
 
@@ -297,18 +351,7 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 					for _, p := range q.Parts {
 						partRefs = append(partRefs, DiagramPartRef{PartNo: p.PartNo, StemLatex: p.StemLatex})
 					}
-					loadRef := in.referenceLoader(q.FigurePage, q.FigureBBox)
-					fk := q.FigureKind
-					if fk == "none" {
-						fk = "geometry"
-					}
-					synth, synthErr := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
-						Engine: in.Engine, Config: in.Config, PyTools: in.PyTools,
-						StemLatex: q.StemLatex, Parts: partRefs, FigureKind: fk,
-						LoadReferenceImage: loadRef,
-						AskTimeout:         min(diagramAskTimeout, max(5*time.Second, remTime())),
-						OnMeta:             in.OnMeta,
-					})
+					synth, synthErr := synthesize(q.StemLatex, q.FigureKind, q.FigurePage, q.FigureBBox, partRefs)
 					if synth != nil {
 						svg, tikz := synth.FigureSvg, synth.FigureTikz
 						q.FigureSvg = &svg
@@ -330,7 +373,6 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 					if pf.VerificationStatus == "page_mismatch_warning" || !needsPart(pf) || remTime() <= 0 {
 						continue
 					}
-					loadRef := in.referenceLoader(pf.FigurePage, pf.FigureBBox)
 					fk := pf.FigureKind
 					if !IsProgrammaticDiagramKind(fk) {
 						fk = "geometry"
@@ -339,13 +381,7 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 						if q.Parts[pIdx].ID != pf.PartID && NormalizeQuestionNo(q.Parts[pIdx].PartNo) != NormalizeQuestionNo(pf.PartNo) {
 							continue
 						}
-						synth, synthErr := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
-							Engine: in.Engine, Config: in.Config, PyTools: in.PyTools,
-							StemLatex:  q.StemLatex + "\n" + q.Parts[pIdx].PartNo + " " + q.Parts[pIdx].StemLatex,
-							FigureKind: fk, LoadReferenceImage: loadRef,
-							AskTimeout: min(diagramAskTimeout, max(5*time.Second, remTime())),
-							OnMeta:     in.OnMeta,
-						})
+						synth, synthErr := synthesize(q.StemLatex+"\n"+q.Parts[pIdx].PartNo+" "+q.Parts[pIdx].StemLatex, fk, pf.FigurePage, pf.FigureBBox, nil)
 						if synth != nil && synth.FigureSvg != "" {
 							svg := synth.FigureSvg
 							q.Parts[pIdx].FigureSvg = &svg
@@ -362,18 +398,11 @@ func runStage2DiagramSynthesis(ctx context.Context, in ExtractPaperInput, questi
 					if om.VerificationStatus == "page_mismatch_warning" || !needsOpt(om) || remTime() <= 0 {
 						continue
 					}
-					loadRef := in.referenceLoader(om.FigurePage, om.FigureBBox)
 					fk := om.FigureKind
 					if !IsProgrammaticDiagramKind(fk) {
 						fk = "geometry"
 					}
-					synth, synthErr := SynthesizeQuestionDiagram(ctx, SynthesizeDiagramInput{
-						Engine: in.Engine, Config: in.Config, PyTools: in.PyTools,
-						StemLatex:  q.StemLatex + "\n选项 " + om.OptionKey,
-						FigureKind: fk, LoadReferenceImage: loadRef,
-						AskTimeout: min(diagramAskTimeout, max(5*time.Second, remTime())),
-						OnMeta:     in.OnMeta,
-					})
+					synth, synthErr := synthesize(q.StemLatex+"\n选项 "+om.OptionKey, fk, om.FigurePage, om.FigureBBox, nil)
 					if synth != nil && synth.FigureSvg != "" {
 						svg := synth.FigureSvg
 						applyOptionSVG(q, om.PartID, om.PartNo, om.OptionKey, &svg)

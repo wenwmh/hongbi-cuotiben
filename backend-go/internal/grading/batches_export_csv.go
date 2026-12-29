@@ -1,6 +1,7 @@
 package grading
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -88,61 +89,106 @@ func allocateZipName(used map[string]bool, base, ext string) string {
 	}
 }
 
+func csvSlot(qr sqlcgen.QuestionResult) string {
+	if id := derefStr(qr.PaperItemID); id != "" {
+		return id
+	}
+	if id := derefStr(qr.PaperQuestionID); id != "" {
+		return id
+	}
+	return fmt.Sprintf("legacy:%d:%s", qr.OrderIndex, qr.QuestionNo)
+}
+
+func csvGrade(qr sqlcgen.QuestionResult) any {
+	if qr.MaxScore > 0 {
+		if qr.Score == nil {
+			return "待核"
+		}
+		return *qr.Score
+	}
+	// Unscored verdicts can be final even without a numeric score.
+	if qr.Status != "" && qr.Status != "ok" {
+		return "待核"
+	}
+	if !isNullJSON(qr.Recheck) {
+		var review struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(qr.Recheck, &review) != nil || review.Status == "pending" {
+			return "待核"
+		}
+	}
+	switch qr.Verdict {
+	case "correct":
+		return "正确"
+	case "partial":
+		return "半对"
+	case "wrong", "blank":
+		return "错误"
+	default:
+		return "待核"
+	}
+}
+
 func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcgen.QuestionResult) string {
 	type qCol struct {
-		normNo     string
-		questionNo string
-		maxScore   float64
+		slot, questionNo string
+		order            int32
+		maxScore         float64
 	}
+	var cols []*qCol
 	colMap := make(map[string]*qCol)
 	for _, sub := range subs {
 		if sub.Status != "done" {
 			continue
 		}
 		for _, qr := range resBySub[sub.ID] {
-			nk := normalizeQuestionNo(qr.QuestionNo)
-			if existing, ok := colMap[nk]; ok {
-				if qr.MaxScore > existing.maxScore {
-					existing.maxScore = qr.MaxScore
-				}
-			} else {
-				colMap[nk] = &qCol{normNo: nk, questionNo: qr.QuestionNo, maxScore: qr.MaxScore}
+			slot := csvSlot(qr)
+			col := colMap[slot]
+			if col == nil {
+				col = &qCol{slot: slot, questionNo: qr.QuestionNo, order: qr.OrderIndex}
+				colMap[slot] = col
+				cols = append(cols, col)
 			}
+			col.maxScore = max(col.maxScore, qr.MaxScore)
 		}
 	}
-	cols := make([]*qCol, 0, len(colMap))
-	for _, c := range colMap {
-		cols = append(cols, c)
+	sort.SliceStable(cols, func(i, j int) bool { return cols[i].order < cols[j].order })
+	used := make(map[string]bool)
+	for _, col := range cols {
+		base := col.questionNo
+		for seq := 2; used[normalizeQuestionNo(col.questionNo)]; seq++ {
+			col.questionNo = fmt.Sprintf("%s(%d)", base, seq)
+		}
+		used[normalizeQuestionNo(col.questionNo)] = true
 	}
-	sort.Slice(cols, func(i, j int) bool {
-		return naturalQuestionCompare(cols[i].questionNo, cols[j].questionNo) < 0
-	})
 
 	header := []any{"答卷", "状态", "总分", "满分", "得分率", "存疑数", "失分题号", "高频错因"}
 	for _, col := range cols {
 		ms := col.maxScore
-		header = append(header, fmt.Sprintf("第%s题(%s分)", col.questionNo, formatCompactNumber(&ms)))
+		label := "第" + col.questionNo + "题"
+		if ms > 0 {
+			label += fmt.Sprintf("(%s分)", formatCompactNumber(&ms))
+		}
+		header = append(header, label)
 	}
 	rows := make([][]any, 0, len(subs)+1)
 	rows = append(rows, header)
 	for _, sub := range subs {
-		qrs := resBySub[sub.ID]
-		byNorm := make(map[string]sqlcgen.QuestionResult)
+		bySlot := make(map[string]sqlcgen.QuestionResult)
+		for _, qr := range resBySub[sub.ID] {
+			bySlot[csvSlot(qr)] = qr
+		}
 		var lostNos []string
 		tagCnt := make(map[string]int)
-		for _, qr := range qrs {
-			nk := normalizeQuestionNo(qr.QuestionNo)
-			if _, ok := byNorm[nk]; !ok {
-				byNorm[nk] = qr
-			}
-			if qr.Verdict != "correct" {
-				lostNos = append(lostNos, qr.QuestionNo)
+		for _, col := range cols {
+			if qr, ok := bySlot[col.slot]; ok && qr.Verdict != "correct" {
+				lostNos = append(lostNos, col.questionNo)
 				if qr.ErrorTag != nil && *qr.ErrorTag != "" {
 					tagCnt[*qr.ErrorTag]++
 				}
 			}
 		}
-		sort.Slice(lostNos, func(i, j int) bool { return naturalQuestionCompare(lostNos[i], lostNos[j]) < 0 })
 		type tagPair struct {
 			tag string
 			cnt int
@@ -174,12 +220,8 @@ func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcge
 			sub.NeedsReviewCount, strings.Join(lostNos, "、"), strings.Join(tagParts, "；"),
 		}
 		for _, col := range cols {
-			if hit, ok := byNorm[col.normNo]; ok {
-				if hit.Score != nil {
-					row = append(row, *hit.Score)
-				} else {
-					row = append(row, "待核")
-				}
+			if hit, ok := bySlot[col.slot]; ok {
+				row = append(row, csvGrade(hit))
 			} else {
 				row = append(row, "")
 			}

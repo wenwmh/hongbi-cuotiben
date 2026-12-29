@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
-import { loadCatalog, needsVector } from './catalog';
+import { difficulty, listQuestions, loadCatalog, needsVector } from './catalog';
 import { alternatives, groupQuestions, move, numbered, total } from '../paper-builder/structure';
 
 const q = {
@@ -76,4 +76,26 @@ it('排除已选题、难度不符和无交集考点，缺图不能导出', () =
       figureSvg: '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
     }),
   ).toBe(false);
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('无分值题优先读取标注，缺少难度时显示未标注', () => {
+  const unscored = { ...q, defaultMaxScore: 0 };
+  expect(difficulty(unscored)).toBe('未标注');
+  expect(difficulty({ ...unscored, knowledgePoints: ['压轴'] })).toBe('压轴');
+  expect(difficulty({ ...unscored, difficulty: 'medium' })).toBe('中等');
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('默认题库和换题只请求已核准题，显式候选筛选可用', async () => {
+  const list = vi.spyOn(api, 'listPoolQuestions').mockResolvedValue({ items: [], total: 0 });
+  try {
+    const signal = new AbortController().signal;
+    await loadCatalog({ poolStatus: 'all' }, signal);
+    expect(list).toHaveBeenLastCalledWith({ poolStatus: 'verified', offset: 0, limit: 50 });
+    await listQuestions({ poolStatus: 'candidate' }, signal);
+    expect(list).toHaveBeenLastCalledWith({ poolStatus: 'candidate' });
+  } finally {
+    list.mockRestore();
+  }
 });
