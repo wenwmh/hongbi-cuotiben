@@ -9,16 +9,7 @@ import { api } from '@/lib/api';
 import { formatDateTime, formatUsd } from '@/lib/format';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import {
-  Badge,
-  Button,
-  Card,
-  DialogActionBar,
-  EmptyState,
-  Field,
-  Input,
-  ModalDialog,
-  Select,
-  Spinner,
+  Badge, Button, Card, DialogActionBar, EmptyState, Field, Input, ModalDialog, Select, Spinner,
 } from '@/components/ui/primitives';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -172,9 +163,7 @@ export function AdminUsersPage() {
         </div>
         <Button
           variant="primary"
-          onClick={() => {
-            setNewUserOpen(true);
-          }}
+          onClick={() => setNewUserOpen(true)}
         >
           <UserPlus className="h-4 w-4" />
           新建账号
@@ -257,12 +246,12 @@ export function AdminUsersPage() {
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-[11px] text-[var(--ink-secondary)]">
+                  <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-xs text-[var(--ink-secondary)]">
                     <tr>
                       <th className="px-5 py-3 font-medium">用户名</th>
                       <th className="px-5 py-3 font-medium">角色</th>
                       <th className="px-5 py-3 font-medium">状态</th>
-                      <th className="px-5 py-3 font-medium">用量概览</th>
+                      <th className="px-5 py-3 font-medium">用量与学生 AI 配额</th>
                       <th className="px-5 py-3 font-medium">创建时间</th>
                       <th className="px-5 py-3 text-right font-medium">操作</th>
                     </tr>
@@ -270,6 +259,7 @@ export function AdminUsersPage() {
                   <tbody className="divide-y divide-[var(--border-default)]">
                     {filteredUsers.map((u) => {
                       const isSelf = u.id === me?.id;
+                      const quota = u.stats?.quota;
                       return (
                         <tr key={u.id} className="hover:bg-[var(--bg-subtle)]/50 transition-colors">
                           <td className="px-5 py-3 font-medium text-[var(--ink-primary)]">
@@ -308,18 +298,23 @@ export function AdminUsersPage() {
                               {u.disabled ? '已停用' : '正常'}
                             </Badge>
                           </td>
-                          <td className="px-5 py-3 font-mono-data text-[11px] text-[var(--ink-secondary)]">
+                          <td className="px-5 py-3 font-mono-data text-xs text-[var(--ink-secondary)]">
                             {u.stats ? (
                               <div className="space-y-0.5">
                                 <p>
                                   {u.stats.batches} 批 · {u.stats.submissions} 卷 · {u.stats.mistakes} 错题
                                 </p>
-                                <p className="text-[10px] text-[var(--ink-muted)]">
+                                <p className="text-xs text-[var(--ink-muted)]">
                                   {u.stats.totalTokens.toLocaleString()} tok
                                   {u.stats.estimatedCostUsd > 0
                                     ? ` · ${formatUsd(u.stats.estimatedCostUsd)}`
                                     : ''}
+                                  {u.stats.hasUnpriced && (u.stats.estimatedCostUsd > 0 ? ' · 部分未定价' : ' · 未定价')}
                                 </p>
+                                {quota && <>
+                                  <p>今日（UTC） {quota.todayRequests} 次 · {quota.todayTokens.toLocaleString()} tok</p>
+                                  <p>累计 {quota.totalRequests} 次 · {quota.totalTokens.toLocaleString()} tok</p>
+                                </>}
                               </div>
                             ) : (
                               '—'
@@ -389,7 +384,6 @@ export function AdminUsersPage() {
         push(`已创建账号「${account.username}」`, 'success');
       }} />}
 
-      {/* 重置密码弹窗 */}
       <ModalDialog
         open={Boolean(resetPasswordUserId)}
         preventClose={patchUserMutation.isPending || resetPasswordLock.locked}
@@ -474,7 +468,6 @@ export function AdminUsersPage() {
         </form>
       </ModalDialog>
 
-      {/* 升管理员 / 停用账号二次确认 */}
       <ConfirmDialog
         open={Boolean(pendingUserAction)}
         onOpenChange={(v) => {

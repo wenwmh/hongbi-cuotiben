@@ -155,7 +155,7 @@ func (b *m3aBridge) Wrap(fn func(http.ResponseWriter, *http.Request) error) http
 
 func (b *m3aBridge) RecordAuxUsage(ownerID string, meta agent.AIMeta) {
 	if b.s.AuxUsage() != nil {
-		b.s.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
+		b.s.AuxUsage().RecordMeta(ownerID, "helper", meta)
 	}
 	if b.s.Pool() != nil {
 		var role string

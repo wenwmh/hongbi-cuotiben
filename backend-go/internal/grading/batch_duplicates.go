@@ -1,11 +1,14 @@
 package grading
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -192,4 +195,59 @@ func appendUnique(items []string, value string) []string {
 func shortDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(sum[:6])
+}
+
+// DuplicateWarning runs under the batch lock, after updating hashes but before
+// queueing. Exclude unrelated collisions already accepted on previous runs.
+func DuplicateWarning(ctx context.Context, tx pgx.Tx, batchID string, targets []string) (string, error) {
+	if len(targets) == 0 {
+		return "", nil
+	}
+	rows, err := sqlcgen.New(tx).ListSubmissionAssetHashesByBatchID(ctx, batchID)
+	if err != nil {
+		return "", err
+	}
+	selected := make(map[string]bool, len(targets))
+	for _, id := range targets {
+		selected[id] = true
+	}
+	seen := make(map[string]bool)
+	var collisions []string
+	for _, group := range buildBatchDuplicatePages(rows).Groups {
+		relevant := false
+		for _, entry := range group.Entries {
+			if selected[entry.SubmissionID] {
+				relevant = true
+				break
+			}
+		}
+		if !relevant {
+			continue
+		}
+		for _, entry := range group.Entries {
+			if seen[entry.SubmissionID] {
+				continue
+			}
+			seen[entry.SubmissionID] = true
+			collisions = append(collisions, fmt.Sprintf("%s（%s，第 %d 页）", entry.StudentName, entry.Label, entry.PageIndex))
+		}
+	}
+	if len(collisions) == 0 {
+		return "", nil
+	}
+	return "跨学生重复原卷：" + strings.Join(collisions, "、") + "。请核对并更换重复文件。确认共用并继续批改？（allowDuplicates=true）", nil
+}
+
+func checkDuplicateSubmissions(ctx context.Context, tx pgx.Tx, batchID string, targets []string, allowed bool) error {
+	if allowed {
+		return nil
+	}
+	message, err := DuplicateWarning(ctx, tx, batchID, targets)
+	if err != nil {
+		return err
+	}
+	if message != "" {
+		return errConflict(message)
+	}
+	return nil
 }

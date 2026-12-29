@@ -298,7 +298,7 @@ func TestPGRunSubmissionReplacesAssetHashes(t *testing.T) {
 				t.Fatalf("mark submission failed: %v", err)
 			}
 
-			path := "/api/submissions/" + subID + "/run"
+			path := "/api/submissions/" + subID + "/run?allowDuplicates=true"
 			var rr *httptest.ResponseRecorder
 			if format == "multipart" {
 				rr = env.doMultipart(path, cookie, nil, "files", "new.jpg", "image/jpeg", replacement)
@@ -327,7 +327,7 @@ func TestPGMultipartStreamedHashPersistsAndJoinsGroup(t *testing.T) {
 	image := append(append([]byte{}, sampleJPEGBytes...), 21)
 	upload := func(studentID, label string) string {
 		t.Helper()
-		rr := env.doMultipart("/api/batches/"+batchID+"/submissions", teacherCookie, map[string]any{
+		rr := env.doMultipart("/api/batches/"+batchID+"/submissions?allowDuplicates=true", teacherCookie, map[string]any{
 			"label": label, "studentId": studentID,
 			"requestId": uuid.NewString(), "pageOrderConfirmed": true,
 		}, "files", "page-1.jpg", "image/jpeg", image)
@@ -390,7 +390,7 @@ func createJSONSubmissionBody(
 	if orderConfirmed {
 		body["pageOrderConfirmed"] = true
 	}
-	rr := env.doJSON(http.MethodPost, "/api/batches/"+batchID+"/submissions", cookie, body)
+	rr := env.doJSON(http.MethodPost, "/api/batches/"+batchID+"/submissions?allowDuplicates=true", cookie, body)
 	if rr.Code != http.StatusCreated && rr.Code != http.StatusOK {
 		t.Fatalf("create submission = %d %s", rr.Code, rr.Body.String())
 	}

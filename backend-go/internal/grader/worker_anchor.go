@@ -199,8 +199,13 @@ func ExecuteSolveAnchor(
 		if meta.CostUsd != nil {
 			cost = *meta.CostUsd
 		}
+		var cached int64
+		if meta.CachedInputTokens != nil {
+			cached = *meta.CachedInputTokens
+		}
 		deps.RecordAuxUsage(batch.OwnerID, agent.AIMeta{
-			CallID: meta.CallID, Model: meta.Model, DurationMs: meta.DurationMs,
+			CachedInputTokens: cached,
+			CallID:            meta.CallID, Model: meta.Model, DurationMs: meta.DurationMs,
 			InputTokens: meta.InputTokens, OutputTokens: meta.OutputTokens, CostUsd: cost,
 		})
 	}

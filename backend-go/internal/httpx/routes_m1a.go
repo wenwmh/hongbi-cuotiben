@@ -60,7 +60,7 @@ func MountM1ARoutesWithNetOpts(netOpts netguard.Options) RouteRegistrar {
 				return nil
 			},
 			RecordAuxUse: func(ownerID string, call providers.AuxCall) {
-				s.AuxUsage().Record(ownerID, call.CallID, call.InputTokens, call.OutputTokens, call.CostUsd)
+				s.AuxUsage().RecordCalls(ownerID, AuxCall{Stage: "probe", CallID: call.CallID, InputTokens: call.InputTokens, OutputTokens: call.OutputTokens, CostUsd: call.CostUsd})
 			},
 		})
 		providerHandler := providers.NewHandler(providerSvc, &providersBridge{s: s})

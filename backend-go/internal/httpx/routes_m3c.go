@@ -49,7 +49,7 @@ func MountM3CRoutes(s *Server) {
 		NowFunc:    s.Now,
 		RecordAuxUsage: func(ownerID string, meta agent.AIMeta) {
 			if s.AuxUsage() != nil {
-				s.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
+				s.AuxUsage().RecordMeta(ownerID, "student", meta)
 			}
 		},
 	})

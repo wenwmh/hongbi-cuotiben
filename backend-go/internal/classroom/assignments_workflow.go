@@ -2,17 +2,31 @@ package classroom
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading"
 )
 
+// assignmentFile keeps the upload digest private to assignment_submissions.
+// SourceAsset remains the public wire format and the grading source format.
+type assignmentFile struct {
+	SourceAsset
+	OrderConfirmed bool   `json:"orderConfirmed,omitempty"`
+	Digest         string `json:"sha256,omitempty"`
+}
+
 type gradeAssignmentRequest struct {
-	StudentIDs optStringSlice `json:"studentIds"`
+	AllowDuplicates bool           `json:"allowDuplicates"`
+	StudentIDs      optStringSlice `json:"studentIds"`
 }
 
 type gradeTxOutcome struct {
@@ -51,9 +65,7 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	if err := s.bridge.TakeAILimit(actor.ID); err != nil {
-		return err
-	}
+	body.AllowDuplicates = body.AllowDuplicates || r.URL.Query().Get("allowDuplicates") == "true"
 
 	out, err := withTxRetry(r.Context(), func() (gradeTxOutcome, error) {
 		return s.gradeAssignmentInTx(r.Context(), actor, asgn, body)
@@ -165,6 +177,8 @@ func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sql
 		lockedAsByStu[las.StudentID] = las
 	}
 
+	var queued []sqlcgen.ListSubmissionsByBatchRow
+	var ids []string
 	res.queuedIDs = []string{}
 	res.skipped = []ActionSkipEntry{}
 
@@ -174,7 +188,15 @@ func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sql
 			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生尚未提交作业"})
 			continue
 		}
-		asFiles := parseSourceAssets(liveAs.Files)
+		var asFiles []assignmentFile
+		if err := json.Unmarshal(liveAs.Files, &asFiles); err != nil {
+			return res, err
+		}
+		// Never expose private upload hashes in submissions.source_files.
+		for i := range asFiles {
+			asFiles[i].SHA256 = asFiles[i].Digest
+			asFiles[i].Digest = ""
+		}
 		if len(asFiles) == 0 {
 			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该学生提交文件为空"})
 			continue
@@ -232,7 +254,7 @@ func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sql
 				res.obsoleteKeys = append(res.obsoleteKeys, *liveSub.ExportDetailedKey)
 			}
 			upd, uErr := qtx.UpdateSubmissionForGrade(ctx, sqlcgen.UpdateSubmissionForGradeParams{
-				ID: liveSub.ID, Label: label, SourceFiles: liveAs.Files, GradingRunID: &runID, UpdatedAt: ts,
+				ID: liveSub.ID, Label: label, SourceFiles: mustJSON(asFiles), GradingRunID: &runID, UpdatedAt: ts,
 			})
 			if uErr != nil {
 				return res, uErr
@@ -242,7 +264,7 @@ func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sql
 			sidCopy := sid
 			ins, iErr := qtx.InsertSubmission(ctx, sqlcgen.InsertSubmissionParams{
 				ID: uuid.NewString(), BatchID: liveBatch.ID, StudentID: &sidCopy,
-				Label: label, SourceFiles: liveAs.Files, GradingRunID: &runID, CreatedAt: ts,
+				Label: label, SourceFiles: mustJSON(asFiles), GradingRunID: &runID, CreatedAt: ts,
 			})
 			if iErr != nil {
 				return res, iErr
@@ -267,17 +289,62 @@ func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sql
 		}); err != nil {
 			return res, err
 		}
-		if err := s.enqueueGradeSubmissionTx(ctx, tx, nextSub.ID, liveBatch.ID, runID); err != nil {
+		if err := s.saveAssignmentHashes(ctx, tx, liveBatch.ID, nextSub.ID, asFiles); err != nil {
+			return res, err
+		}
+		queued = append(queued, nextSub)
+		ids = append(ids, nextSub.ID)
+		res.queuedIDs = append(res.queuedIDs, sid)
+	}
+
+	if !body.AllowDuplicates {
+		message, err := grading.DuplicateWarning(ctx, tx, liveBatch.ID, ids)
+		if err != nil {
+			return res, err
+		}
+		if message != "" {
+			return res, errConflict(message)
+		}
+	}
+	if err := s.bridge.TakeAILimit(actor.ID); err != nil {
+		return res, err
+	}
+	for _, nextSub := range queued {
+		if err := s.enqueueGradeSubmissionTx(ctx, tx, nextSub.ID, liveBatch.ID, *nextSub.GradingRunID); err != nil {
 			return res, err
 		}
 		if err := publishSubmissionEventTx(ctx, tx, nextSub); err != nil {
 			return res, err
 		}
-		res.queuedIDs = append(res.queuedIDs, sid)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return res, err
 	}
 	return res, nil
+}
+
+func (s *Service) saveAssignmentHashes(ctx context.Context, tx pgx.Tx, batchID, subID string, files []assignmentFile) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM submission_asset_hashes WHERE submission_id=$1`, subID); err != nil {
+		return err
+	}
+	for i, file := range files {
+		if file.SHA256 == "" {
+			// Existing assignments predate digest storage.
+			if s.store == nil {
+				return errConflict("存储服务未配置，无法核对原卷")
+			}
+			data, err := s.store.Get(ctx, file.Key, assets.MaxTotalUploadBytes)
+			if err != nil {
+				return err
+			}
+			file.SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO submission_asset_hashes
+			(batch_id, submission_id, page_index, sha256, asset_key, created_at)
+			VALUES ($1,$2,$3,$4,$5,$6)`, batchID, subID, i+1, file.SHA256, file.Key, s.now()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
