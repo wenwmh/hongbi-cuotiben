@@ -7,8 +7,8 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
-// AssemblyVectorProblem checks SVG-only readers. Teacher evidence keys may
-// coexist with a valid math vector but can never substitute for it.
+// Assembly reuses the question row, so math panels must be free of crop
+// keys even when a valid SVG is present.
 func (q ExportQuestion) AssemblyVectorProblem() string {
 	return q.checkVectors(true)
 }
@@ -26,6 +26,9 @@ func (v vectorPanel) supplied() bool {
 }
 
 func (v vectorPanel) usable(assembly bool) bool {
+	if assembly && strings.TrimSpace(v.key) != "" {
+		return false
+	}
 	return SanitizeSVG(v.svg) != "" || (!assembly && SanitizeTikZBlock(v.tikz) != "")
 }
 
@@ -34,6 +37,9 @@ func checkVectorOptions(opts []StructuredOption, layout string, assembly bool) (
 	for _, o := range opts {
 		panel := vectorPanel{ptrStr(o.FigureImageKey), ptrStr(o.FigureSVG), ptrStr(o.FigureTikZ)}
 		if layout == "in_stem_figure" {
+			if assembly && strings.TrimSpace(panel.key) != "" {
+				return false, "内嵌选项仍有原卷裁片"
+			}
 			continue
 		}
 		if !panel.supplied() && strings.TrimSpace(o.ContentLatex) != "" {

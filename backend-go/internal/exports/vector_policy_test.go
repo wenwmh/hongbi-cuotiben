@@ -136,11 +136,15 @@ func TestAssemblyVectorProblem(t *testing.T) {
 		{FigureKind: "geometry", FigureSVG: svg, StructuredOptions: []StructuredOption{evidence}},
 		{FigureKind: "geometry", OptionLayout: "in_stem_figure", FigureSVG: svg, StructuredOptions: []StructuredOption{evidence}},
 		{FigureKind: "geometry", FigureSVG: svg, Parts: []QuestionPart{{FigureImageKey: &key, FigureSVG: &svg}}},
-		{FigureKind: "none", Parts: []QuestionPart{{FigureKind: "geometry", FigureSVG: &svg, StructuredOptions: []StructuredOption{evidence}}}},
+		{FigureKind: "geometry", FigureSVG: svg, Parts: []QuestionPart{{FigureKind: "geometry", FigureSVG: &svg, StructuredOptions: []StructuredOption{evidence}}}},
+		{FigureKind: "illustration", Parts: []QuestionPart{{FigureKind: "geometry", FigureSVG: &svg, StructuredOptions: []StructuredOption{evidence}}}},
 	} {
-		q.ApplyPoolStatus("candidate")
-		if problem := q.AssemblyVectorProblem(); problem != "" {
-			t.Fatalf("review evidence blocked a valid SVG: %s", problem)
+		q.ApplyPoolStatus("verified")
+		if q.AssemblyVectorProblem() == "" {
+			t.Errorf("assembly retained a math crop alongside an SVG: %+v", q)
+		}
+		if problem := q.vectorProblem(); problem != "" {
+			t.Errorf("SVG export blocked: %s", problem)
 		}
 	}
 	stale := StructuredOption{Key: "A", FigureImageKey: &key}
@@ -159,8 +163,12 @@ func TestAssemblyVectorProblem(t *testing.T) {
 			t.Errorf("allowed %s", name)
 		}
 	}
-	good := ExportQuestion{FigureKind: "geometry", StructuredOptions: []StructuredOption{{Key: "A", FigureSVG: &svg}, {Key: "B", FigureSVG: &svg}}}
-	if problem := good.AssemblyVectorProblem(); problem != "" {
-		t.Fatal(problem)
+	for _, good := range []ExportQuestion{
+		{FigureKind: "geometry", StructuredOptions: []StructuredOption{{Key: "A", FigureSVG: &svg}, {Key: "B", FigureSVG: &svg}}},
+		{FigureKind: "illustration", Parts: []QuestionPart{{FigureKind: "geometry", FigureSVG: &svg, StructuredOptions: []StructuredOption{{Key: "A", FigureSVG: &svg}}}}},
+	} {
+		if problem := good.AssemblyVectorProblem(); problem != "" {
+			t.Fatal(problem)
+		}
 	}
 }
