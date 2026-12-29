@@ -83,18 +83,24 @@ it('换题先请求相似题，排除未审、待审和篮内题，仅 404 回�
 });
 
 it('试题篮只持久化 ID，刷新按最新题面恢复，切号与登出清空', () => {
+  const incomplete: BankQuestion = { ...q, id: 'incomplete', poolStatus: 'incomplete' };
   const first = renderHook(() => useBasket('u1', [q, alt]));
   act(() =>
     first.result.current[1](
       new Map([
         [alt.id, alt],
+        [incomplete.id, incomplete],
         [q.id, q],
       ]),
     ),
   );
+  expect(first.result.current[0].has(incomplete.id)).toBe(true);
   first.unmount();
   expect(sessionStorage.getItem('hongbi:question-basket:u1')).toBe('["q2","q1"]');
-  const next = renderHook(() => useBasket('u1', [{ ...q, stemLatex: '新题面' }]));
+  const next = renderHook(() => useBasket('u1', [
+    { ...q, stemLatex: '新题面' },
+    { ...alt, poolStatus: 'incomplete' },
+  ]));
   expect([...next.result.current[0].values()].map((item) => item.stemLatex)).toEqual(['新题面']);
   next.unmount();
   const second = renderHook(() => useBasket('u2', [q]));

@@ -56,7 +56,7 @@ export function DeskFilters({ model }: { model: TeacherDeskModel }) {
           size="sm"
           value={filterClassId}
           onValueChange={setFilterClassId}
-          className="w-24 lg:w-28 max-sm:min-h-[40px]"
+          className="w-28 sm:w-32 lg:w-36 max-sm:min-h-[40px]"
           options={classFilterOptions}
         />
       )}
@@ -66,7 +66,7 @@ export function DeskFilters({ model }: { model: TeacherDeskModel }) {
         size="sm"
         value={statusFilter}
         onValueChange={(v) => setStatusFilter(v as StatusFilter)}
-        className="w-24 lg:w-28 max-sm:min-h-[40px] lg:hidden"
+        className="w-28 sm:w-32 lg:w-36 max-sm:min-h-[40px] lg:hidden"
         options={statuses}
       />
 

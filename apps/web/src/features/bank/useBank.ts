@@ -112,7 +112,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const complete =
     all.data ??
     (!term && filters.status === 'all' && page.data && page.data.total <= pageSize ? page.data : undefined);
-  const [selectedMap, setSelectedMap, restoring] = useBasket(userId, complete?.items);
+  const [selectedMap, setSelectedMap, restoring, clearReady] = useBasket(userId, complete?.items);
   const sources = useCatalogSources(papers, catalog);
   const useLegacyRates = catalog.some((q) => q.classApplicableCount == null && q.classErrorRate == null);
   const rates = useClassRates(useLegacyRates ? batches : [], sources.legacyPapers);
@@ -255,7 +255,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     setPhoto,
     quick,
     setQuick,
-    building, restoring, setBuilding,
+    building, restoring, setBuilding, clearReady,
     review,
     setReview,
     redraw,

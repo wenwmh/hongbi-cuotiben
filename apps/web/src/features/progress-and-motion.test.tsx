@@ -323,7 +323,7 @@ describe('试卷提取与阅卷进度可视化交互契约', () => {
         files: [new File([new Uint8Array([137, 80, 78, 71])], 'blank.png', { type: 'image/png' })],
       },
     });
-    fireEvent.click(within(dialog).getByRole('button', { name: '上传并开始提取 LaTeX' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '上传并开始提取' }));
 
     await waitFor(() => expect(mockApi.createPaper).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
