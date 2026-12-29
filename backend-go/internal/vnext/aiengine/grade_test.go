@@ -64,6 +64,37 @@ func TestIndependentCorrection(t *testing.T) {
 	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='ungraded' AND earned_units IS NULL", 1)
 }
 
+// @invariant HB-INV-REVIEW-DECISION
+func TestDisagreementHasTypedChoices(t *testing.T) {
+	ctx := t.Context()
+	gen := model(func(in Turn) Reply { return reply(in, proposal{reading{"A", true, true, 99}, mark{"wrong", 0}}) })
+	e := fixture(t, Config{Generator: gen, Critic: model(pass)})
+	g := exam(t, e, 1, "points")
+	out, err := e.Grade(ctx, owner, g)
+	must(t, err)
+	if out.CardID == "" || len(out.Choices) != 4 || out.Choices[1].Key != "alternate" || out.ReviewReceipt != "" {
+		t.Fatal(out)
+	}
+	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='ungraded' AND earned_units IS NULL", 1)
+	// Changing the returned candidate must not change the stored decision.
+	out.Choices[1].Outcome = "wrong"
+	zero := int32(0)
+	out.Choices[1].Earned = &zero
+	d := service.Decision{Request: req(), Card: out.CardID, Expected: out.Version, Option: "alternate"}
+	selected, err := e.DecideReview(ctx, owner, g.Assessment, d)
+	must(t, err)
+	again, err := e.DecideReview(ctx, owner, g.Assessment, d)
+	must(t, err)
+	if again != selected {
+		t.Fatal(again)
+	}
+	d.Request = req()
+	if _, err = e.DecideReview(ctx, owner, g.Assessment, d); !errors.Is(err, ErrStale) {
+		t.Fatal(err)
+	}
+	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='correct' AND earned_units=100 AND teacher_locked", 1)
+}
+
 func TestEvidenceAndChannelFailures(t *testing.T) {
 	ctx := t.Context()
 	e := fixture(t, Config{Generator: model(pass), Critic: model(pass)})
@@ -101,6 +132,38 @@ func TestEvidenceAndChannelFailures(t *testing.T) {
 	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='ungraded' AND earned_units IS NULL", 6)
 	count(t, e, "SELECT count(*) FROM ai_calls WHERE tool='score_candidate'", 4)
 	count(t, e, "SELECT count(*) FROM decision_cards WHERE state='pending'", 6)
+}
+
+// @invariant HB-INV-MASTERY-EVIDENCE
+func TestMasteryAndMultiRegionCoverage(t *testing.T) {
+	ctx := t.Context()
+	critic := model(func(in Turn) Reply {
+		figure := strings.Index(in.Prompt, "annotated_figure")
+		answer := strings.Index(in.Prompt, "answer")
+		if len(in.Images) != 2 || figure < 0 || figure >= answer {
+			t.Error("missing priority")
+		}
+		if in.Role == blind {
+			return pass(in)
+		}
+		return reply(in, judgment{mark{"correct", 0}, true, true, true, "与标准一致"})
+	})
+	gen := model(func(in Turn) Reply { return reply(in, proposal{reading{"B", true, true, 100}, mark{"correct", 0}}) })
+	e := fixture(t, Config{Generator: gen, Critic: critic})
+	g := exam(t, e, 1, "mastery_only")
+	g.Edited, g.MultiStep = true, true
+	for i := range 6 {
+		r := g.Regions[0]
+		r.Bounds = [4]int{i, 0, 120, 120}
+		g.Regions = append(g.Regions, r)
+	}
+	out, err := e.Grade(ctx, owner, g)
+	must(t, err)
+	if out.ReviewReceipt == "" {
+		t.Fatal(out)
+	}
+	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='correct' AND earned_units IS NULL", 1)
+	count(t, e, "SELECT count(*) FROM ai_grades WHERE jsonb_array_length(evidence->'Coverage')=8 AND evidence->'Coverage'->0->>'kind'='annotated_figure'", 1)
 }
 
 func TestConcurrentLateReview(t *testing.T) {

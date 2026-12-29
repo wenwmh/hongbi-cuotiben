@@ -65,17 +65,16 @@ jobs:
           fi
           while IFS= read -r -d '' path; do
             case "$path" in
-              packages/schema/*|openapi.yaml|.github/workflows/*|scripts/*)
+              packages/schema/*|openapi.yaml|*/openapi.yaml|.github/workflows/*|scripts/*|[Dd]ocker*|*/[Dd]ocker*)
                 web=true go=true py=true e2e=true tex=true ;;
-              backend-go/internal/exports/*) go=true e2e=true tex=true ;;
-              */openapi.yaml|[Dd]ocker*|*/[Dd]ocker*)
-                web=true go=true py=true e2e=true ;;
+              backend-go/internal/exports/*|backend-go/internal/figurepolicy/*|backend-go/internal/history/*|backend-go/go.mod|backend-go/go.sum)
+                go=true e2e=true tex=true ;;
+              # Go contract tests launch the Python sidecar directly.
+              services/py-tools/*) py=true go=true e2e=true tex=true ;;
               docs/*|*.md) ;;
               apps/web/*) web=true ;;
               backend-go/*) go=true e2e=true ;;
-              # Go contract tests launch the Python sidecar directly.
-              services/py-tools/*) py=true go=true e2e=true ;;
-              *) web=true go=true py=true e2e=true ;;
+              *) web=true go=true py=true e2e=true tex=true ;;
             esac
           done < "$RUNNER_TEMP/paths"
           {
@@ -139,12 +138,28 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Cache TeX Live packages
+      - name: Resolve Ubuntu release for package cache
+        id: os
+        run: |
+          source /etc/os-release
+          echo "codename=${VERSION_CODENAME:-ubuntu}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache TeX Live and image packages
         if: needs.changes.outputs.tex_exports == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/apt-cache
-          key: texlive-ubuntu-${{ runner.arch }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+          key: apt-tex-go-${{ steps.os.outputs.codename }}-${{ runner.arch }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+          restore-keys: |
+            apt-tex-py-${{ steps.os.outputs.codename }}-${{ runner.arch }}-
+            texlive-ubuntu-${{ runner.arch }}-
+
+      - name: Cache image packages
+        if: needs.changes.outputs.tex_exports == 'false'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/apt-cache
+          key: apt-img-go-${{ steps.os.outputs.codename }}-${{ runner.arch }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
 
       - name: Install image tools and check WebP and CMYK JPEG support
         env:
@@ -256,11 +271,22 @@ jobs:
           uvx ruff@0.14.10 check services/py-tools
           bash scripts/__tests__/lint.sh python
 
+      - name: Resolve Ubuntu release for package cache
+        id: os
+        run: |
+          source /etc/os-release
+          echo "codename=${VERSION_CODENAME:-ubuntu}" >> "$GITHUB_OUTPUT"
+
       - name: Cache TeX Live packages
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/apt-cache
-          key: texlive-ubuntu-${{ runner.arch }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+          key: apt-tex-py-${{ steps.os.outputs.codename }}-${{ runner.arch }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+          restore-keys: |
+            apt-tex-py-${{ steps.os.outputs.codename }}-${{ runner.arch }}-
+            apt-tex-go-${{ steps.os.outputs.codename }}-${{ runner.arch }}-
+            apt-tex-
+            texlive-ubuntu-${{ runner.arch }}-
 
       - name: Install XeLaTeX for TikZ parity compilation
         run: bash scripts/ci-install-deps.sh --tex fonts-noto-cjk
@@ -639,6 +665,10 @@ jobs:
           if jobs["changes"]["result"] != "success":
               raise SystemExit("Change detection or guard checks did not succeed")
           flags = jobs["changes"]["outputs"]
+          if flags.get("tex_exports") not in ("true", "false"):
+              raise SystemExit("Missing or invalid tex_exports flag")
+          if flags["tex_exports"] == "true" and flags.get("go_backend") != "true":
+              raise SystemExit("TeX export checks require the Go backend job")
           for job, flag in {
               "backend-go": "go_backend",
               "py-tools": "py_tools",
