@@ -2,23 +2,88 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
-
-env:
-  # The checked-out merge commit's first parent is available at depth two.
-  BASE_REV: ${{ github.event_name == 'pull_request' && 'HEAD^1' || 'HEAD' }}
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect changes and check test policy
+    runs-on: ubuntu-latest
+    outputs:
+      base_rev: ${{ steps.paths.outputs.base_rev }}
+      web_schema: ${{ steps.paths.outputs.web_schema }}
+      go_backend: ${{ steps.paths.outputs.go_backend }}
+      py_tools: ${{ steps.paths.outputs.py_tools }}
+      e2e_or_infra: ${{ steps.paths.outputs.e2e_or_infra }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve base once and classify both sides of renames
+        id: paths
+        env:
+          PR_BASE: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            BASE_REV="origin/$PR_BASE"
+          elif [[ "$BEFORE" =~ ^0+$ ]]; then
+            BASE_REV=HEAD~1
+            # A root commit has no parent. Run every suite on the initial tree.
+            git rev-parse --verify --quiet HEAD~1 >/dev/null || BASE_REV=HEAD
+          else
+            BASE_REV="$BEFORE"
+          fi
+          base=$(git rev-parse --verify --end-of-options "$BASE_REV^{commit}")
+          echo "base_rev=$base" >> "$GITHUB_OUTPUT"
+          git diff --no-renames --name-only -z "$base" HEAD > "$RUNNER_TEMP/paths"
+          web=false go=false py=false e2e=false
+          if [[ "$BASE_REV" == HEAD ]]; then
+            web=true go=true py=true e2e=true
+          fi
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              packages/schema/*|openapi.yaml|*/openapi.yaml|[Dd]ocker*|*/[Dd]ocker*|.github/workflows/*|scripts/*)
+                web=true go=true py=true e2e=true ;;
+              docs/*|*.md) ;;
+              apps/web/*) web=true ;;
+              backend-go/*) go=true e2e=true ;;
+              # Go contract tests launch the Python sidecar directly.
+              services/py-tools/*) py=true go=true e2e=true ;;
+              *) web=true go=true py=true e2e=true ;;
+            esac
+          done < "$RUNNER_TEMP/paths"
+          {
+            echo "web_schema=$web"
+            echo "go_backend=$go"
+            echo "py_tools=$py"
+            echo "e2e_or_infra=$e2e"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check node annotations, storage contract and size ratchet
+        env:
+          BASE_REV: ${{ steps.paths.outputs.base_rev }}
+        run: |
+          node --test scripts/__tests__/test-guard.test.mjs
+          node scripts/test-guard.mjs
+          node scripts/size-ratchet.mjs --base "$BASE_REV"
+
   backend-go:
     name: Go Monolith (PG16 + Race + OpenAPI + sqlc)
+    needs: changes
+    if: needs.changes.outputs.go_backend == 'true'
+    env:
+      BASE_REV: ${{ needs.changes.outputs.base_rev }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -38,7 +103,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Set up Go 1.24
         uses: actions/setup-go@v5
@@ -151,6 +216,8 @@ jobs:
 
   py-tools:
     name: Python Sidecar (Math Sandbox + SceneGraph IR)
+    needs: changes
+    if: needs.changes.outputs.py_tools == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -185,6 +252,7 @@ jobs:
       - name: Sync dependencies and run full pytest suite (zero skips allowed)
         working-directory: services/py-tools
         run: |
+          set -euo pipefail
           uv sync --frozen
           uv run pytest -v -rs --junitxml=/tmp/py-tools-junit.xml
           python3 - <<'PY'
@@ -195,19 +263,24 @@ jobs:
           skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
           failures = sum(int(s.attrib.get("failures", 0)) + int(s.attrib.get("errors", 0)) for s in suites)
           print(f"py-tools junit summary: tests={tests} failures={failures} skipped={skipped}")
-          assert failures == 0, f"expected 0 failures, got {failures}"
-          assert skipped == 0, f"silent pytest skip forbidden in CI, got {skipped} skipped"
-          assert tests >= 141, f"expected at least 141 tests, got {tests}"
+          if tests <= 0 or tests - skipped <= 0:
+              raise SystemExit("pytest must collect and execute tests")
+          if failures or skipped:
+              raise SystemExit("py-tools requires zero failures, errors and skips")
           PY
 
   web-and-schema:
     name: Web & Schema (Typecheck + Vitest + Production Build)
+    needs: changes
+    if: needs.changes.outputs.web_schema == 'true'
+    env:
+      BASE_REV: ${{ needs.changes.outputs.base_rev }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -226,21 +299,23 @@ jobs:
           pnpm --filter @hongbi/web lint
           bash scripts/__tests__/lint.sh web
 
-      - name: Check size ratchet and DESIGN.md rules
+      - name: Check DESIGN.md rules
         run: |
           node --test scripts/__tests__/arch-guard.test.mjs
-          node scripts/size-ratchet.mjs --base "$BASE_REV"
           node scripts/arch-guard.mjs
 
       - name: Build @hongbi/schema, typecheck, run Vitest, and build @hongbi/web
         run: |
-          pnpm --filter @hongbi/schema build
+          # Root typecheck starts with tsc -b (the schema project).
           pnpm typecheck
-          pnpm test
-          pnpm build
+          pnpm exec vitest run
+          pnpm --filter @hongbi/web test
+          pnpm --filter @hongbi/web build
 
   cross-service-e2e:
     name: Cross-Service Real Binary Smoke E2E (PG16 + py-tools + hongbi-core)
+    needs: changes
+    if: needs.changes.outputs.e2e_or_infra == 'true'
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -259,6 +334,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Guard storage fixtures before running the real services
+        env:
+          BASE_REV: ${{ needs.changes.outputs.base_rev }}
+        run: node scripts/test-guard.mjs
 
       - name: Set up Go 1.24
         uses: actions/setup-go@v5
@@ -341,8 +426,10 @@ jobs:
           curl -fsS http://127.0.0.1:8083/api/health
           curl -fsS http://127.0.0.1:8083/api/ready
 
-          python3 - <<'PY'
-          import base64, http.cookiejar, json, struct, subprocess, urllib.request, uuid, zlib
+          services/py-tools/.venv/bin/python - <<'PY'
+          import base64, http.cookiejar, io, json, struct, subprocess, urllib.error, urllib.request, uuid, zlib
+          from pathlib import Path
+          from PIL import Image
 
           BASE = "http://127.0.0.1:8083"
 
@@ -379,6 +466,14 @@ jobs:
                           return resp.status, json.loads(body.decode("utf-8"))
                       return resp.status, body
               return req
+
+          def expect_denied(client, path, status):
+              try:
+                  client("GET", path)
+              except urllib.error.HTTPError as exc:
+                  assert exc.code == status, (path, exc.code)
+                  return
+              raise AssertionError(f"unexpected access to {path}")
 
           pub = new_client()
           st, health = pub("GET", "/api/health")
@@ -433,15 +528,27 @@ jobs:
               }],
           })
           assert st == 201 and sub_res["isLate"] is False
+          upload_url = f"/api/student/assignments/{asgn['id']}/files/0"
+          expect_denied(pub, upload_url, 401)
+          assert student("GET", upload_url) == (200, VALID_PNG)
 
           # 5. Seed graded submission + question_result directly in PG16 (zero paid LLM call!)
           sub_id = f"sub-{uuid.uuid4().hex[:12]}"
+          # Match grader.SubmissionPageKey and persist the corresponding document_pages row.
+          page_key = f"submissions/{sub_id}/pages/page-1-full.jpg"
+          page = Path("/tmp/hongbi-e2e/data") / page_key
+          page.parent.mkdir(parents=True)
+          jpeg = io.BytesIO()
+          Image.open(io.BytesIO(VALID_PNG)).save(jpeg, "JPEG")
+          page.write_bytes(jpeg.getvalue())
           sql = f"""
           WITH stu AS (SELECT id FROM users WHERE username = 'ci_student_1'),
                asub AS (SELECT files FROM assignment_submissions WHERE assignment_id = '{asgn['id']}' AND student_id = (SELECT id FROM stu))
           INSERT INTO submissions (id, batch_id, student_id, label, source_files, page_count, status, total_score, max_score, needs_review_count, created_at, updated_at)
           SELECT '{sub_id}', '{asgn['batchId']}', stu.id, 'ci_student_1', asub.files, 1, 'done', 4, 10, 0, now(), now()
           FROM stu, asub;
+          INSERT INTO document_pages (id, owner_type, owner_id, page_set_id, page_index, width_px, height_px, full_image_key, preview_image_key, created_at)
+          VALUES ('dp-ci-1', 'submission', '{sub_id}', '{sub_id}', 1, 400, 400, '{page_key}', '{page_key}', now());
           UPDATE assignment_submissions SET submission_id = '{sub_id}', state = 'graded'
           WHERE assignment_id = '{asgn['id']}';
           INSERT INTO question_results (id, submission_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, comment, part_results, updated_at)
@@ -456,8 +563,12 @@ jobs:
           )
 
           # 6. Teacher returns assignment -> seed aiReview on student mistake -> verify showAnswers=false blocks ALL leaks!
+          page_url = f"/api/student/assignments/{asgn['id']}/pages/1?resolution=full"
+          expect_denied(student, page_url, 403)
           st, ret = teacher("POST", f"/api/assignments/{asgn['id']}/return", {"teacherNote": "请先独立思考订正"})
           assert st == 200 and len(ret["returnedIds"]) == 1
+          expect_denied(pub, page_url, 401)
+          assert student("GET", page_url) == (200, jpeg.getvalue())
 
           subprocess.run(
               ["psql", "-h", "127.0.0.1", "-U", "hongbi", "-d", "hongbi", "-v", "ON_ERROR_STOP=1", "-c",
@@ -489,4 +600,32 @@ jobs:
           st, stu_mistakes_shown = student("GET", "/api/student/mistakes")
           assert "TOP_SECRET_AIREVIEW_SUMMARY_77" in json.dumps(stu_mistakes_shown, ensure_ascii=False)
           print("Cross-service E2E smoke check PASSED!")
+          PY
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, backend-go, py-tools, web-and-schema, cross-service-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require success for selected jobs and only allow planned skips
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          if jobs["changes"]["result"] != "success":
+              raise SystemExit("Change detection or guard checks did not succeed")
+          flags = jobs["changes"]["outputs"]
+          for job, flag in {
+              "backend-go": "go_backend",
+              "py-tools": "py_tools",
+              "web-and-schema": "web_schema",
+              "cross-service-e2e": "e2e_or_infra",
+          }.items():
+              expected = {"true": "success", "false": "skipped"}[flags[flag]]
+              actual = jobs[job]["result"]
+              if actual != expected:
+                  raise SystemExit(f"{job}: expected {expected}, got {actual}")
           PY

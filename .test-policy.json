@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "policyVersion": "1.0.0",
+  "entries": [
+    {
+      "id": "HB-INV-AUTHZ",
+      "kind": "invariant",
+      "origin": "core_contract",
+      "ref": "Issue #110",
+      "repro": "教师关闭答案展示后，学生读取已发回的作业、错题或导出文件。",
+      "expected": "所有学生端读取路径均隐藏主评语、小问评语和 AI 订正提示中的答案。"
+    },
+    {
+      "id": "HB-INV-VECTOR-ZERO-CROP",
+      "kind": "invariant",
+      "origin": "core_contract",
+      "ref": "PR #159",
+      "repro": "数理题只有原卷裁图，缺少可发布的矢量配图。",
+      "expected": "学生端与导出链路禁止回退到教师核对用的原卷裁图。"
+    },
+    {
+      "id": "HB-REG-REAL-E2E-20261229",
+      "kind": "regression",
+      "origin": "real_e2e",
+      "ref": "Phase 2 / PR-04 存储契约审计（2026-12-29）",
+      "repro": "按 grader.SubmissionPageKey 写入答卷页图后，使用真实会话经 HTTP 读取该页。",
+      "expected": "授权用户能读回实际写入的页图，未授权请求无法读取。"
+    },
+    {
+      "id": "HB-REG-REDRAW-FOOTER",
+      "kind": "regression",
+      "origin": "real_e2e",
+      "ref": "PR #197",
+      "repro": "矢量重绘等待时，弹窗底部操作栏向左溢出并被裁切。",
+      "expected": "等待期间操作栏完整可见且可操作。"
+    }
+  ]
+}

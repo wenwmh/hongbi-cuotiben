@@ -4,6 +4,7 @@
   "private": true,
   "description": "红笔错题本（Hongbi）：AI 整卷阅卷、试卷数字化、班级作业与错题管理平台",
   "scripts": {
+    "test:guard": "node scripts/test-guard.mjs",
     "build": "tsc -b && pnpm build:web",
     "build:web": "pnpm --filter @hongbi/schema build && pnpm --filter @hongbi/web build",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json && pnpm --filter @hongbi/web typecheck",

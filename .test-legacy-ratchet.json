@@ -1,0 +1,869 @@
+{
+  "apps/web/src/components/BrandLockup.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/components/CompositeQuestionView.test.tsx": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/components/MathText.test.tsx": {
+    "unannotatedCount": 12
+  },
+  "apps/web/src/components/PageViewer.test.tsx": {
+    "unannotatedCount": 13
+  },
+  "apps/web/src/components/PageViewerPosition.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/components/legacy-question-reading.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/components/ui/motion-interactions.test.tsx": {
+    "unannotatedCount": 2
+  },
+  "apps/web/src/components/ui/motion-portal.test.tsx": {
+    "unannotatedCount": 1
+  },
+  "apps/web/src/components/ui/motion.test.ts": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/components/ui/primitives.test.tsx": {
+    "unannotatedCount": 2
+  },
+  "apps/web/src/components/ui/select.test.tsx": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/admin/IndexHealthPanel.test.tsx": {
+    "unannotatedCount": 2
+  },
+  "apps/web/src/features/admin/admin-and-class-safety.test.tsx": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/features/admin/admin-portal-and-roles.test.tsx": {
+    "unannotatedCount": 10
+  },
+  "apps/web/src/features/attention-hierarchy-and-motion.test.tsx": {
+    "unannotatedCount": 10
+  },
+  "apps/web/src/features/auth/FirstPasswordPage.test.tsx": {
+    "unannotatedCount": 1
+  },
+  "apps/web/src/features/auth/class-invite-join.test.tsx": {
+    "unannotatedCount": 12
+  },
+  "apps/web/src/features/bank/bankContract.test.tsx": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/bank/catalog.test.ts": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/bank/classContext.test.tsx": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/features/batches/AnswerRegionManagerBar.test.tsx": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/batches/BatchDetailPage.classAnswerImport.test.tsx": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/features/batches/BatchDuplicatePagesNotice.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/batches/SameQuestionNav.test.tsx": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/batches/SubmissionGradePage.test.tsx": {
+    "unannotatedCount": 15
+  },
+  "apps/web/src/features/batches/SubmissionPosition.test.tsx": {
+    "unannotatedCount": 7
+  },
+  "apps/web/src/features/batches/batch-remediation-ux2.test.tsx": {
+    "unannotatedCount": 8
+  },
+  "apps/web/src/features/batches/batches-management.test.tsx": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/batches/classAnswerUploadQueue.test.ts": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/features/batches/grade-card-and-lecture.test.tsx": {
+    "unannotatedCount": 2
+  },
+  "apps/web/src/features/batches/grade-evidence.test.tsx": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/batches/grading-direction-a-ux2.test.tsx": {
+    "unannotatedCount": 14
+  },
+  "apps/web/src/features/batches/keyboard-focus-repro.test.tsx": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/batches/lesson-print/LessonPrintBody.test.tsx": {
+    "unannotatedCount": 16
+  },
+  "apps/web/src/features/batches/lesson-print/preflight.test.ts": {
+    "unannotatedCount": 1
+  },
+  "apps/web/src/features/batches/teacher-home-ux2.test.tsx": {
+    "unannotatedCount": 29
+  },
+  "apps/web/src/features/batches/ux3c-speed-grader.test.tsx": {
+    "unannotatedCount": 19
+  },
+  "apps/web/src/features/brand-login-vector-ux.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/calibration.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/classes/OnboardDialog.test.tsx": {
+    "unannotatedCount": 10
+  },
+  "apps/web/src/features/classes/OnboardDialogUi.test.tsx": {
+    "unannotatedCount": 2
+  },
+  "apps/web/src/features/classes/class-assignments.test.tsx": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/features/classes/onboarding.test.ts": {
+    "unannotatedCount": 7
+  },
+  "apps/web/src/features/classes/roster-bulk-removal.test.tsx": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/continuity.test.tsx": {
+    "unannotatedCount": 7
+  },
+  "apps/web/src/features/diagnostics.test.tsx": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/engine-form-and-pricing.test.tsx": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/grade-triage-undo.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/mistake-hint-chat.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/mistakes-source-deeplink.test.tsx": {
+    "unannotatedCount": 8
+  },
+  "apps/web/src/features/mistakes/AttemptView.test.tsx": {
+    "unannotatedCount": 15
+  },
+  "apps/web/src/features/mistakes/assessment.test.ts": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/mistakes/mistakes-bulk-management.test.tsx": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/mistakes/mistakes-search-and-ai.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/mistakes/reportData.test.tsx": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/modals-contract.test.tsx": {
+    "unannotatedCount": 8
+  },
+  "apps/web/src/features/multipart-upload-ui.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/paper-builder/confirmAnswer.test.tsx": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/paper-builder/export.test.ts": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/paper-builder/fork.test.tsx": {
+    "unannotatedCount": 1
+  },
+  "apps/web/src/features/paper-builder/paperQuestionDraft.test.tsx": {
+    "unannotatedCount": 10
+  },
+  "apps/web/src/features/papers/WordImportDock.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/papers/docx-and-photo-capture.test.tsx": {
+    "unannotatedCount": 11
+  },
+  "apps/web/src/features/papers/option-figures-polish.test.tsx": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/papers/paper-and-grade-guards.test.tsx": {
+    "unannotatedCount": 10
+  },
+  "apps/web/src/features/papers/paper-export-layout.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/papers/photoDraftStorage.test.ts": {
+    "unannotatedCount": 8
+  },
+  "apps/web/src/features/papers/pool-delete-and-compact.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/papers/question-outline-merge.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/pool-workbench-and-dual-views.test.tsx": {
+    "unannotatedCount": 24
+  },
+  "apps/web/src/features/progress-and-motion.test.tsx": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/prompts.test.tsx": {
+    "unannotatedCount": 27
+  },
+  "apps/web/src/features/recheck.test.tsx": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/features/review/ReviewWorkbench.test.tsx": {
+    "unannotatedCount": 11
+  },
+  "apps/web/src/features/review/decision.test.ts": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/features/rubric.test.tsx": {
+    "unannotatedCount": 8
+  },
+  "apps/web/src/features/scan-and-figure-recrop.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/settings-redesign.test.tsx": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/settings/ruleText.test.ts": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/features/ssot-figures-and-draft-paper.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/student/StudentAnswerSlice.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/student/mistakeLearningState.test.ts": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/features/student/student-h5-stability.test.tsx": {
+    "unannotatedCount": 16
+  },
+  "apps/web/src/features/student/student-portal.test.tsx": {
+    "unannotatedCount": 17
+  },
+  "apps/web/src/features/student/student-submit-ux1.test.tsx": {
+    "unannotatedCount": 13
+  },
+  "apps/web/src/features/student/ux3c-leave-archive.test.tsx": {
+    "unannotatedCount": 11
+  },
+  "apps/web/src/features/unified-search.test.tsx": {
+    "unannotatedCount": 7
+  },
+  "apps/web/src/features/upload-order.test.tsx": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/features/url-state-and-responsive.test.tsx": {
+    "unannotatedCount": 10
+  },
+  "apps/web/src/features/web-stability-wechat-sse.test.tsx": {
+    "unannotatedCount": 15
+  },
+  "apps/web/src/features/workbench.test.tsx": {
+    "unannotatedCount": 23
+  },
+  "apps/web/src/lib/classAnswerImport.test.ts": {
+    "unannotatedCount": 17
+  },
+  "apps/web/src/lib/lib.test.ts": {
+    "unannotatedCount": 12
+  },
+  "apps/web/src/lib/multipartUpload.test.ts": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/lib/paperExportApi.test.ts": {
+    "unannotatedCount": 4
+  },
+  "apps/web/src/lib/sessionChanges.test.tsx": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/lib/shortcuts.test.ts": {
+    "unannotatedCount": 3
+  },
+  "apps/web/src/vnext/api/client.test.ts": {
+    "unannotatedCount": 6
+  },
+  "apps/web/src/vnext/api/vnextContracts.test.ts": {
+    "unannotatedCount": 5
+  },
+  "apps/web/src/vnext/components/DecisionCardDeck.test.tsx": {
+    "unannotatedCount": 9
+  },
+  "apps/web/src/vnext/components/QuestionFigureRenderer.test.tsx": {
+    "unannotatedCount": 11
+  },
+  "apps/web/src/vnext/pages/VNextAssessmentWorkspace.test.tsx": {
+    "unannotatedCount": 10
+  },
+  "apps/web/src/vnext/pages/VNextClassMistakeHub.test.tsx": {
+    "unannotatedCount": 7
+  },
+  "apps/web/src/vnext/pages/VNextLibraryWorkspace.test.tsx": {
+    "unannotatedCount": 8
+  },
+  "apps/web/src/vnext/pages/VNextStudentMistakesPage.test.tsx": {
+    "unannotatedCount": 8
+  },
+  "backend-go/cmd/hongbi-core/main_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/agent/adapters_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/agent/embedding_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/agent/remediation_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/assets/answer_slice_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/assets/authz_regression_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/assets/authz_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/assets/upload_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/classroom/anti_leak_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/classroom/assessment_history_pg_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/classroom/caddy_routes_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/classroom/classroom_lifecycle_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/classroom/i2_auth_due_leak_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/classroom/i2_budget_hint_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/classroom/i2_remediation_pg_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/classroom/internal_unit_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/classroom/mistake_snapshot_pg_test.go": {
+    "unannotatedCount": 6
+  },
+  "backend-go/internal/classroom/onboarding_pg_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/classroom/remediation_r1_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/classroom/remediation_r2_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/classroom/stage2_regression_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/classroom/student_feedback_space_linux_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/classroom/student_feedback_spool_pg_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/classroom/student_feedback_volume_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/classroom/testhelper_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/classroom/ux3_snapshot_archive_pg_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/config/config_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/crypto/crypto_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/db/migrate_0017_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/db/migrate_0019_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/db/migrate_0022_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/db/migrate_0025_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/db/pool_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/exports/archive_spool_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/exports/hardening_regression_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/exports/issue142_atomic_zip_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/exports/issue142_helpers_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/exports/issue142_remediation_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/exports/pg_antiregression_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/exports/pg_integration_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/exports/security_render_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/exports/spool_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/exports/testhelper_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/exports/transcode_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/exports/vector_policy_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/exports/xelatex_e2e_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/extract/diagram_sandbox_parity_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/extract/docx_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/extract/evidence_uds_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/extract/index_trust_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/extract/issues_extract_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/extract/issues_remediation_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/extract/pg_http_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/extract/pg_remediation_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/extract/pg_worker_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/extract/remediation_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/extract/source_page_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/figures/authz_regression_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/figures/authz_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/figures/mutations_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/figures/quality_audit_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/figures/routes_e2e_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/figures/vector_policy_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grader/eval_parity_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grader/guardrails_reconcile_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/grader/issue157_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grader/issues_invariants_test.go": {
+    "unannotatedCount": 7
+  },
+  "backend-go/internal/grader/issues_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grader/issues_remediation_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grader/part_scores_override_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grader/pg_remediation_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/grader/pg_routes_student_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/grader/pg_routes_teacher_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grader/pg_workers_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grader/testhelper_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/grader/worker_anchor_priority_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grader/worker_auto_sort_pages_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/grading/batches_export_spool_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/batches_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/draft_promote_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/duplicate_pages_pg_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/grading/issues_invariants_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/issues_remediation_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/pdf_client_stream_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/remediation_p0_p1_test.go": {
+    "unannotatedCount": 6
+  },
+  "backend-go/internal/grading/remediation_p2_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/grading/report_compat_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grading/results_workflow_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/review_report_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grading/routes_inventory_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/sse_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/grading/student_slice_access_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grading/submissions_export_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/grading/testhelper_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/httpx/admin_prefs_regression_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/httpx/admin_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/httpx/auth_me_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/httpx/i2_remediation_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/m2_integration_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/m2_routes_caddy_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/m3_e2e_helpers_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/httpx/m3_e2e_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/middleware_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/httpx/openapi_contract_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/prefs_interop_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/httpx/probes_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/recovery_abort_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/routes_m3a_failclosed_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/security_regression_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/httpx/testhelper_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/httpx/vector_policy_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/httpx/vnext_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/mistakes/index_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/mistakes/mistakes_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/mistakes/mistakes_regression_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/netguard/netguard_test.go": {
+    "unannotatedCount": 8
+  },
+  "backend-go/internal/netguard/remediation_test.go": {
+    "unannotatedCount": 6
+  },
+  "backend-go/internal/papers/papers_lifecycle_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/papers/security_contract_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/papers/split_merge_guard_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/papers/sse_caddy_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/papers/sse_hardening_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/papers/ssot_override_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/papers/testhelper_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/pool/delete_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/pool/index_backfill_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/pool/index_health_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/pool/normalize_test.go": {
+    "unannotatedCount": 7
+  },
+  "backend-go/internal/pool/pool_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/pool/review_fixes_pg_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/pool/similar_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/pool/testhelper_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/pool/topics_search_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/pool/unified_pg_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/pool/unified_regression_pg_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/pool/unified_review_pg_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/prompts/prompts_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/prompts/remediation_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/providers/catalog_parse_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/providers/catalog_probe_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/providers/interop_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/providers/probe_remediation_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/providers/providers_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/providers/remediation_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/providers/vision_probe_pg_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/pytools/client_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/pytools/contract_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/pytools/pdf_ops_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/pytools/v2_diagram_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/pytools/v2_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/queue/queue_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/storage/local_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/storage/s3_hardening_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/storage/s3_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/vnext/aiengine/figure_test.go": {
+    "unannotatedCount": 8
+  },
+  "backend-go/internal/vnext/aiengine/fixture_test.go": {
+    "unannotatedCount": 0
+  },
+  "backend-go/internal/vnext/aiengine/gateway_test.go": {
+    "unannotatedCount": 6
+  },
+  "backend-go/internal/vnext/aiengine/grade_test.go": {
+    "unannotatedCount": 6
+  },
+  "backend-go/internal/vnext/aiengine/library_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/vnext/assessment_test.go": {
+    "unannotatedCount": 8
+  },
+  "backend-go/internal/vnext/concurrency_test.go": {
+    "unannotatedCount": 4
+  },
+  "backend-go/internal/vnext/constraints_test.go": {
+    "unannotatedCount": 2
+  },
+  "backend-go/internal/vnext/content_test.go": {
+    "unannotatedCount": 5
+  },
+  "backend-go/internal/vnext/database_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/vnext/domain_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/vnext/httpapi/router_test.go": {
+    "unannotatedCount": 1
+  },
+  "backend-go/internal/vnext/returns_test.go": {
+    "unannotatedCount": 3
+  },
+  "backend-go/internal/vnext/wiring_test.go": {
+    "unannotatedCount": 4
+  },
+  "packages/schema/src/assignmentSnapshot.test.ts": {
+    "unannotatedCount": 3
+  },
+  "packages/schema/src/fingerprint.test.ts": {
+    "unannotatedCount": 12
+  },
+  "packages/schema/src/onboarding.test.ts": {
+    "unannotatedCount": 2
+  },
+  "packages/schema/src/schema.test.ts": {
+    "unannotatedCount": 14
+  },
+  "packages/schema/src/search.test.ts": {
+    "unannotatedCount": 3
+  },
+  "services/py-tools/test_app.py": {
+    "unannotatedCount": 30
+  },
+  "services/py-tools/test_compute_fs.py": {
+    "unannotatedCount": 16
+  },
+  "services/py-tools/test_diagram.py": {
+    "unannotatedCount": 20
+  },
+  "services/py-tools/test_embedding.py": {
+    "unannotatedCount": 3
+  },
+  "services/py-tools/test_image_formats.py": {
+    "unannotatedCount": 6
+  },
+  "services/py-tools/test_math_features.py": {
+    "unannotatedCount": 5
+  },
+  "services/py-tools/test_multipart_pdf_50mb.py": {
+    "unannotatedCount": 6
+  },
+  "services/py-tools/test_scan.py": {
+    "unannotatedCount": 7
+  },
+  "services/py-tools/test_scene_ir_parity.py": {
+    "unannotatedCount": 15
+  },
+  "services/py-tools/tests/test_diagram_sandbox_gate1_and_render.py": {
+    "unannotatedCount": 14
+  },
+  "services/py-tools/tests/test_diagram_sandbox_security.py": {
+    "unannotatedCount": 11
+  }
+}
