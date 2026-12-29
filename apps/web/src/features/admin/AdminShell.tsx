@@ -126,7 +126,7 @@ export function AdminShell() {
               tooltip="展开侧边栏"
               size="md"
               onClick={expandSidebar}
-              className="h-7 w-7 rounded-[3px] bg-[var(--brand-seal)] font-display text-[13px] font-bold text-white shadow-xs hover:bg-[var(--brand-seal)] hover:text-white hover:opacity-90"
+              className="h-7 w-7 rounded-[3px] bg-[var(--brand-seal)] font-display text-[13px] font-bold text-white shadow-xs hover:bg-[var(--brand-seal)] hover:text-white hover:opacity-90 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-sidebar)]"
             >
               {brand.mark}
             </IconButton>

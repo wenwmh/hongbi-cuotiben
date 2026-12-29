@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { URL as FileURL } from 'node:url';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -37,8 +38,9 @@ afterEach(() => {
 });
 
 it('题库和讲评工作区复用石白纸面、墨色操作与朱砂风险令牌', () => {
-  const workspace = readFileSync('src/features/bank/workspace.css', 'utf8');
-  const bank = readFileSync('src/features/bank/bank.css', 'utf8');
+  // 避免 Vite 把静态 new URL 表达式重写为浏览器资源地址。
+  const workspace = readFileSync(new FileURL('./workspace.css', import.meta.url), 'utf8');
+  const bank = readFileSync(new FileURL('./bank.css', import.meta.url), 'utf8');
   expect(workspace + bank).not.toMatch(/#[\da-f]{3,8}\b/i);
   render(<><style>{workspace}</style><main className="hb-work" /></>);
   const style = getComputedStyle(screen.getByRole('main'));

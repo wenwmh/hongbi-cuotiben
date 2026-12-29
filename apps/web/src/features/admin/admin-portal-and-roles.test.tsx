@@ -14,6 +14,7 @@ import {
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
 import { ApiError } from '@/lib/api';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
 
 const mockApi = vi.hoisted(() => ({
   brand: vi.fn(),
@@ -129,14 +130,7 @@ const sampleOverview: AdminOverview = {
     private: 1,
     byKind: { 'openai-responses': 1, 'openai-completions': 2 },
   },
-  teaching: {
-    classes: 6,
-    papers: 18,
-    batches: 24,
-    assignments: 15,
-    submissions: 320,
-    mistakes: 145,
-  },
+  teaching: { classes: 6, papers: 18, batches: 24, assignments: 15, submissions: 320, mistakes: 145 },
   usage: { totalTokens: 1_250_000, estimatedCostUsd: 4.321 },
   brand: DEFAULT_BRAND_CONFIG,
 };
@@ -204,11 +198,7 @@ const sampleAdminClasses: AdminClassSummary[] = [
 ];
 
 function setViewportWidth(width: number) {
-  Object.defineProperty(window, 'innerWidth', {
-    writable: true,
-    configurable: true,
-    value: width,
-  });
+  Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: width });
   window.dispatchEvent(new Event('resize'));
 }
 
@@ -263,6 +253,7 @@ describe('独立管理员端、严格三角色路由分流与品牌视觉统一�
 
   afterEach(() => {
     cleanup();
+    useWorkbenchStore.getState().setSidebarCollapsed(false);
     setViewportWidth(1440);
   });
 
@@ -531,8 +522,10 @@ describe('独立管理员端、严格三角色路由分流与品牌视觉统一�
     expect(secondary).toHaveClass('bg-[var(--bg-surface)]');
     fireEvent.click(screen.getByRole('button', { name: '折叠侧边栏' }));
     const seal = screen.getByRole('button', { name: '展开侧边栏' });
-    expect(seal).toHaveClass('bg-[var(--brand-seal)]');
-    fireEvent.click(seal);
+    expect(seal).toHaveClass('bg-[var(--brand-seal)]', 'focus-visible:ring-[var(--accent-link)]');
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    fireEvent.click(await screen.findByText('系统与安全 · 品牌预览与管理员密码'));
+    await screen.findByRole('heading', { name: '系统与安全' });
   });
 
   it('系统与安全的导航、运行期品牌预览、密码显隐及 12 位校验', async () => {
@@ -558,16 +551,23 @@ describe('独立管理员端、严格三角色路由分流与品牌视觉统一�
       expect(field).toHaveAttribute('type', 'password');
     }
     const submit = screen.getByRole('button', { name: '更新管理员密码' });
-    fireEvent.change(old, { target: { value: 'OldAdminPass1234' } });
-    for (const field of [next, confirm]) fireEvent.change(field, { target: { value: 'short88' } });
+    fireEvent.change(next, { target: { value: 'short88' } });
     fireEvent.click(submit);
     expect(await screen.findByText('新密码长度至少需要 12 位')).toBeInTheDocument();
     expect(mockApi.updatePassword).not.toHaveBeenCalled();
-
+    const oldPassword = 'OldAdminPass1234';
     const newPassword = 'NewAdminStrong2026!';
-    for (const field of [next, confirm]) fireEvent.change(field, { target: { value: newPassword } });
+    act(() => {
+      fireEvent.change(old, { target: { value: oldPassword } });
+      for (const field of [next, confirm]) fireEvent.change(field, { target: { value: newPassword } });
+    });
+    expect(old).toHaveValue(oldPassword);
+    for (const field of [next, confirm]) expect(field).toHaveValue(newPassword);
+    fireEvent.click(screen.getByRole('button', { name: '显示新密码' }));
+    expect(next).toHaveAttribute('type', 'text');
     fireEvent.click(submit);
-    await waitFor(() => expect(mockApi.updatePassword).toHaveBeenCalledWith({ oldPassword: 'OldAdminPass1234', newPassword }));
+    await waitFor(() => expect(next).toHaveAttribute('type', 'password'));
+    expect(mockApi.updatePassword).toHaveBeenCalledWith({ oldPassword, newPassword });
   });
 
   it('教师端「教学偏好」检测到全校共享 AI 引擎时展示开箱即用提示条', async () => {

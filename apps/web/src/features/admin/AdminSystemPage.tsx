@@ -186,9 +186,9 @@ export function AdminSystemPage() {
                         autoComplete={key === 'oldPassword' ? 'current-password' : 'new-password'}
                         disabled={changePasswordMutation.isPending || pwdLock.locked}
                         value={passwords[key]}
-                        onChange={(event) => {
-                          setPasswords({ ...passwords, [key]: event.target.value });
-                          if (fieldErrors[key]) setFieldErrors({ ...fieldErrors, [key]: undefined });
+                        onChange={({ target: { value } }) => {
+                          setPasswords((prev) => ({ ...prev, [key]: value }));
+                          if (fieldErrors[key]) setFieldErrors((prev) => ({ ...prev, [key]: undefined }));
                           if (serverError) setServerError(undefined);
                         }}
                         placeholder={placeholder}
