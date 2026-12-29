@@ -185,7 +185,7 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 				return err
 			}
 			promptBody := ResolveExtractPromptBody(opCtx, s.q, actor.ID, effectivePromptTemplateID)
-			parsedQs, err = ExtractPaperFromDocxText(opCtx, s.engine, *modelCfg, extracted.Text, ansText, availIDs, promptBody, func(m agent.AIMeta) {
+			parsedQs, err = ExtractPaperFromDocxText(opCtx, s.engine, *modelCfg, extracted.Text, ansText, imgByID, promptBody, func(m agent.AIMeta) {
 				if s.recordAuxUsage != nil {
 					s.recordAuxUsage(actor.ID, m)
 				}
@@ -271,7 +271,8 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 			continue
 		}
 		ext := assets.DefaultExtForMime(img.Mime)
-		figKey := fmt.Sprintf("papers/%s/figures/docx-%s-%s.%s", paperID, safeKeySeg(img.ID), uuid.NewString(), ext)
+		// Legacy docx-* keys were auto-verified without a visual review.
+		figKey := fmt.Sprintf("papers/%s/figures/word-%s-%s.%s", paperID, safeKeySeg(img.ID), uuid.NewString(), ext)
 		if err := s.store.Put(opCtx, figKey, imgBytes); err != nil {
 			cleanupWritten()
 			return err
@@ -295,12 +296,12 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 
 	unknown := 0
 	for _, q := range parsedQs {
-		if q.figureUnknown {
+		if q.figureUnknown || q.cleanIllustration {
 			unknown++
 		}
 	}
 	if unknown > 0 {
-		msg := fmt.Sprintf("%d 道题的配图状态未知，已单独保留，请核对。", unknown)
+		msg := fmt.Sprintf("%d 道题的配图待审核，请核对插图或重绘数理图。", unknown)
 		if notice != nil {
 			msg = *notice + " " + msg
 		}

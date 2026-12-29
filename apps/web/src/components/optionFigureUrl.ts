@@ -1,4 +1,31 @@
+import type { FigureKind, QuestionPart } from '@hongbi/schema';
 import { api } from '@/lib/api';
+import { isMathVectorFigureKind } from '@/lib/format';
+
+export type DisplayPart = QuestionPart & { figureImageUrl?: string | null };
+
+function partIllustrationUrl(part: DisplayPart, paperId?: string | null, paperQuestionId?: string | null) {
+  if (/^\/api\/student\/assignments\/[\w-]+\/snapshot-figures\/\d+\?/.test(part.figureImageUrl ?? '')) {
+    return part.figureImageUrl;
+  }
+  if (paperId && paperQuestionId && part.figureImageKey) {
+    return api.paperQuestionPartFigureUrl(paperId, paperQuestionId, part.id, part.figureImageKey);
+  }
+  return null;
+}
+
+export function resolvePartFigure(
+  part: DisplayPart,
+  figureKind?: FigureKind,
+  paperId?: string | null,
+  paperQuestionId?: string | null,
+) {
+  const partKind = isMathVectorFigureKind(figureKind) ? figureKind : part.figureKind;
+  const vectorOnly = isMathVectorFigureKind(partKind);
+  const imageUrl = vectorOnly ? null : partIllustrationUrl(part, paperId, paperQuestionId);
+  const hasPartFigure = Boolean(part.figureSvg?.trim() || imageUrl || (part.figureImageKey && vectorOnly));
+  return { partKind, imageUrl, hasPartFigure };
+}
 
 export type OptionFigureUrlResolver = (
   optionKey: string,

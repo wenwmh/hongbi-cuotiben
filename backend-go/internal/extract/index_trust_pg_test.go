@@ -41,6 +41,7 @@ func TestPGDocxStrictEditionAndRecognitionSpace(t *testing.T) {
 	batch := make([]PreparedDocxQuestion, 0)
 	for i, id := range []string{"one", "copy", "two", "one", "one", "bad", "bad", "absent", "absent", "missing", "missing"} {
 		q := buildPreparedDocxQ(fmt.Sprint(i+1), "written", 5, "如图求三角形面积", nil, "12", "底乘高除二", id)
+		q.FigureKind, q.cleanIllustration = "illustration", true
 		if i == 3 {
 			q.AnswerLatex = "13"
 		}
@@ -62,6 +63,10 @@ func TestPGDocxStrictEditionAndRecognitionSpace(t *testing.T) {
 		return ids
 	}
 	first := save(batch)
+	var status string
+	if err := h.Pool.QueryRow(ctx, "SELECT pool_status FROM questions WHERE id=$1", first[0]).Scan(&status); err != nil || status != "candidate" {
+		t.Fatalf("illustration must await confirmation: %q %v", status, err)
+	}
 	for i := 5; i < len(batch); i++ {
 		if !batch[i].figureUnknown {
 			t.Fatalf("unreadable image %d was treated as known", i)

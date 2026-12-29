@@ -4,10 +4,11 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
-// AssemblyVectorProblem checks SVG-only readers and rejects legacy crop keys
-// even when a valid vector is available alongside them.
+// Assembly reuses the question row, so math panels must be free of crop
+// keys even when a valid SVG is present.
 func (q ExportQuestion) AssemblyVectorProblem() string {
 	return q.checkVectors(true)
 }
@@ -52,6 +53,40 @@ func checkVectorOptions(opts []StructuredOption, layout string, assembly bool) (
 	return anyVector, ""
 }
 
+// ApplyPoolStatus checks only bitmaps that a reader could actually display.
+// A candidate with just text or vector-only media has no bitmap to approve.
+func (q *ExportQuestion) ApplyPoolStatus(status string) {
+	hasKey := func(key string) bool { return strings.TrimSpace(key) != "" }
+	q.FigurePending = q.FigurePending || status == "incomplete" || status != "verified" && q.bitmapProblem(hasKey) != ""
+}
+
+func (q ExportQuestion) bitmapProblem(rejected func(string) bool) string {
+	if IsMathVectorKind(q.FigureKind) {
+		return ""
+	}
+	for _, part := range q.Parts {
+		if IsMathVectorKind(part.FigureKind) {
+			continue
+		}
+		if problem := bitmapProblem(ptrStr(part.FigureImageKey), part.StructuredOptions, rejected); problem != "" {
+			return "小问 " + part.PartNo + " " + problem
+		}
+	}
+	return bitmapProblem(q.FigureImageKey, q.StructuredOptions, rejected)
+}
+
+func bitmapProblem(key string, options []StructuredOption, rejected func(string) bool) string {
+	if rejected(key) {
+		return "配图待审核"
+	}
+	for _, option := range options {
+		if rejected(ptrStr(option.FigureImageKey)) {
+			return "选项 " + option.Key + " 配图待审核"
+		}
+	}
+	return ""
+}
+
 func (q ExportQuestion) checkPartVectors(vectorOnly, assembly bool) (bool, string) {
 	hasChildVector := false
 	for _, part := range q.Parts {
@@ -82,7 +117,7 @@ func (q ExportQuestion) checkVectors(assembly bool) string {
 		return problem
 	}
 	if !vectorOnly {
-		return ""
+		return q.bitmapProblem(history.UnreviewedBitmap)
 	}
 	hasOptions, problem := checkVectorOptions(q.StructuredOptions, q.OptionLayout, assembly)
 	if problem != "" {

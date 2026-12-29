@@ -16,6 +16,7 @@ const docxChunkMaxChars = 14_000
 // PreparedDocxQuestion is a normalized question parsed from a Word (.docx) document.
 type PreparedDocxQuestion struct {
 	figureUnknown     bool
+	cleanIllustration bool
 	No                string                     `json:"no"`
 	Kind              string                     `json:"kind"`
 	MaxScore          float64                    `json:"maxScore"`
@@ -301,7 +302,7 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 		ext := ansMap["1"]
 		q := buildPreparedDocxQ("1", "written", 5, cleaned, nil, ext[0], ext[1], extractFirstValidImageID(text, allowed))
 		count := len(reImgTag.FindAllString(text, -1))
-		q.figureUnknown = count > 1 || count == 1 && q.FigureImageID == ""
+		q.figureUnknown = count > 0
 		return []PreparedDocxQuestion{q}
 	}
 
@@ -348,7 +349,7 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 			kind = "choice"
 		}
 		q := buildPreparedDocxQ(no, kind, d.maxScore, stem, opts, ans, ana, d.figID)
-		q.figureUnknown = d.imageCount > 1 || d.imageCount == 1 && (d.figID == "" || !reImgTag.MatchString(strings.Join(d.stemLines, "\n")))
+		q.figureUnknown = d.imageCount > 0
 		out = append(out, q)
 	}
 	return out
@@ -363,10 +364,6 @@ func buildPreparedDocxQ(no, kind string, score float64, stem string, opts []stri
 	if strings.TrimSpace(ans) != "" || strings.TrimSpace(ana) != "" {
 		ansSrc = "official"
 	}
-	figKind := "none"
-	if figID != "" {
-		figKind = "illustration"
-	}
 	normText := agent.NormalizeLatexForSearch(stem+" "+strings.Join(opts, " "), nil)
 	return PreparedDocxQuestion{
 		No:                no,
@@ -380,7 +377,7 @@ func buildPreparedDocxQ(no, kind string, score float64, stem string, opts []stri
 		AnswerLatex:       ans,
 		AnalysisLatex:     ana,
 		AnswerSource:      ansSrc,
-		FigureKind:        figKind,
+		FigureKind:        "none",
 		KnowledgePoints:   []string{},
 		Rubric:            json.RawMessage("[]"),
 		NormalizedText:    normText,
