@@ -1,6 +1,5 @@
 {
   "apps/web/src/components/AssemblePaperModal.tsx": 313,
-  "apps/web/src/components/CompositeQuestionView.tsx": 725,
   "apps/web/src/components/EngineFormModal.tsx": 1258,
   "apps/web/src/components/FigureRecropModal.tsx": 661,
   "apps/web/src/components/FileThumbStrip.tsx": 814,
@@ -31,10 +30,8 @@
   "apps/web/src/features/papers/photoDraftStorage.ts": 391,
   "apps/web/src/features/settings/PromptTemplatesSection.tsx": 766,
   "apps/web/src/features/settings/SettingsPage.tsx": 318,
-  "apps/web/src/features/student/StudentAssignmentDetailPage.tsx": 2036,
   "apps/web/src/features/student/StudentAssignmentsPage.tsx": 908,
   "apps/web/src/features/student/StudentHintBottomSheet.tsx": 400,
-  "apps/web/src/features/student/StudentMistakesPage.tsx": 2541,
   "apps/web/src/features/student/StudentProfilePage.tsx": 566,
   "apps/web/src/features/student/mistakeLearningState.ts": 393,
   "apps/web/src/features/student/studentUi.tsx": 1218,

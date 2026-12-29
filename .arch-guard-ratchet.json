@@ -1,7 +1,6 @@
 {
   "apps/web/src/components/AppErrorBoundary.tsx": 3,
   "apps/web/src/components/AssemblePaperModal.tsx": 1,
-  "apps/web/src/components/CompositeQuestionView.tsx": 5,
   "apps/web/src/components/EngineFormModal.tsx": 20,
   "apps/web/src/components/ErrorDiagnosticPanel.tsx": 9,
   "apps/web/src/components/FileThumbStrip.tsx": 6,

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState, type SetStateAction } from 'react';
+import { startTransition, useCallback, useLayoutEffect, useState, type SetStateAction } from 'react';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { readBasket, saveBasket, useBasketStore } from '@/lib/basketStore';
 
@@ -55,7 +55,9 @@ export function useBasket(userId: string | undefined, catalog?: PoolQuestionView
   // 跳转会卸载题库，必须在离开前同步更新持久化计数。
   function clearReady() {
     if (userId) saveBasket(userId, [], revision);
-    select(new Map([...basket.rows].filter(([, row]) => row.poolStatus === 'incomplete')));
+    startTransition(() => {
+      select((prev) => new Map([...prev].filter(([, row]) => row.poolStatus === 'incomplete')));
+    });
   }
 
   return [basket.rows, select, basket.pending.length > 0, clearReady] as const;

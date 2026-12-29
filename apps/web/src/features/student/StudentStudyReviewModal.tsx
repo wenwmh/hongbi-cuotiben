@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { StudentAssignmentDetailView } from '@hongbi/schema';
 import { Button, ModalDialog } from '@/components/ui/primitives';
 import { formatScore, getErrorTagMeta } from '@/lib/format';
+import { feedbackMode, needsCorrection } from './assignment/feedback';
 
 function compact(text: string, limit: number) {
   const line = text.replace(/\s+/g, ' ').trim();
@@ -16,7 +17,7 @@ export function StudentStudyReviewModal({ detail }: { detail: StudentAssignmentD
   const { feedback } = detail;
   if (detail.state !== 'returned' || !feedback) return null;
 
-  const missed = feedback.results.filter((r) => r.verdict !== 'correct' || (r.score !== null && r.score < r.maxScore));
+  const missed = feedback.results.filter(needsCorrection);
   const topics = new Map<string, string[]>();
   for (const result of missed) {
     const label = getErrorTagMeta(result.errorTag)?.label ?? '复查解题步骤';
@@ -27,7 +28,9 @@ export function StudentStudyReviewModal({ detail }: { detail: StudentAssignmentD
 
   // 三种输出只使用同一份公开字段，逐题讲评可能包含解法，不进入回顾。
   const heading = detail.title;
-  const score = [formatScore(feedback.totalScore), formatScore(feedback.maxScore)].join(' / ');
+  const score = feedbackMode(feedback) === 'mastery_only'
+    ? `答对 ${feedback.results.length - missed.length} 题，共 ${feedback.results.length} 题`
+    : [formatScore(feedback.totalScore), formatScore(feedback.maxScore)].join(' / ');
   const lines = [
     withClass && compact(detail.className, 50),
     feedback.teacherNote && '老师寄语　' + compact(feedback.teacherNote, 320),
