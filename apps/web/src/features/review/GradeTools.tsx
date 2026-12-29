@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import {
+  Printer,
   RotateCw,
   ChevronDown,
   Scissors,
@@ -58,6 +59,19 @@ export function GradeTools({ card, draft, writes, evidence }: {
       </div>
 
       <div className="flex flex-wrap items-center gap-1">
+        {card.lesson && (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-disabled={Boolean(card.lesson.reason)}
+            title={card.lesson.reason ?? '导出当前题的四页讲评与复练'}
+            onClick={card.lesson.openLesson}
+            className="h-6 max-sm:min-h-[40px] px-2 text-[12px] text-[var(--ink-secondary)] aria-disabled:cursor-help aria-disabled:opacity-60"
+          >
+            <Printer className="h-3 w-3" />
+            单题讲评 PDF
+          </Button>
+        )}
         {item.teacherOverridden && item.status === 'ok' && item.score !== null && onOpenCalibrate && (
           <Button
             size="sm"

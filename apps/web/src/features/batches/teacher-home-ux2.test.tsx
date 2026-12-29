@@ -158,18 +158,18 @@ describe('教师首页按教学任务创建', () => {
     expect(api.getBatch).toHaveBeenCalledOnce();
   });
 
-  it('矩阵按学生合并，同一人有多份答卷时直达待核分卷，气泡随焦点切换', async () => {
-    api.listBatchSummaries.mockResolvedValue([batch('math', { total: 3, done: 3, needsReview: 2 })]);
-    api.getBatch.mockResolvedValue({
-      id: 'math',
-      submissions: [
-        { id: 'first', studentId: 'a', label: '甲', status: 'done', needsReviewCount: 0 },
-        { id: 'second', studentId: 'a', label: '甲', status: 'done', needsReviewCount: 2 },
-        { id: 'third', studentId: 'b', label: '乙', status: 'done', needsReviewCount: 0 },
-      ],
-    });
+  it('区分批次实收和线上发还，矩阵按学生合并并直达待核分卷，气泡随焦点切换', async () => {
+    api.listBatchSummaries.mockResolvedValue([batch('math', { total: 3, done: 3, needsReview: 1 })]);
+    assignmentsApi.listAssignments.mockResolvedValue([{ ...assignment('online'), batchId: 'math' }]);
+    api.getBatch.mockResolvedValue({ id: 'math', submissions: [
+      { id: 'first', studentId: 'a', label: '甲', status: 'done', needsReviewCount: 0 },
+      { id: 'second', studentId: 'a', label: '甲', status: 'done', needsReviewCount: 2 },
+      { id: 'third', studentId: 'b', label: '乙', status: 'done', needsReviewCount: 0 },
+    ] });
     const router = desk();
     const focus = within(await screen.findByRole('region', { name: '当前作业' }));
+    expect(focus.getByText('待复核 1 人 · 2 项')).toBeVisible();
+    expect((await screen.findByText('批次已收 3 份')).parentElement).toHaveTextContent(/线上已交 1\/3.*线上已发还 1\/1/);
     const pending = focus.getByRole('link', { name: '甲 · 待复核 2 项' });
     const done = focus.getByRole('link', { name: '乙 · 已完成' });
     expect(focus.getAllByRole('link')).toHaveLength(3);

@@ -71,9 +71,7 @@ async function lessonItem() {
   return screen.findByRole('menuitem', { name: /四页讲评与复练/ });
 }
 
-async function selectLesson() {
-  fireEvent.click(await lessonItem());
-}
+const cardLesson = () => screen.findByRole('button', { name: '单题讲评 PDF' });
 
 describe('SubmissionGradePage 慢网连续审卷', () => {
   beforeEach(() => {
@@ -88,13 +86,13 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
 
   it.each([
     ['class-1', 'student-1'], ['class-1', undefined], [undefined, undefined],
-  ])('四页讲评按班级 %s 和学生 %s 读取迁移题，未绑定时跳过全库请求', async (classId, studentId) => {
-    const a = makeSubmission('a', 1, 1);
-    Object.assign(a.results[0], { status: 'ok', verdict: 'partial', mistakeId: 'mistake' });
+  ])('选中题卡四页讲评按班级 %s 和学生 %s 读取迁移题，未绑定时跳过全库请求', async (classId, studentId) => {
+    const a = makeSubmission('a', 1, 2);
+    Object.assign(a.results[1], { status: 'ok', verdict: 'partial', mistakeId: 'mistake' });
     Object.assign(a, { studentId });
     api.listMistakes.mockResolvedValue([]);
-    const client = open([a], '', classId);
-    await selectLesson();
+    const client = open([a], '?resultId=a1', classId);
+    fireEvent.click(await cardLesson());
     await screen.findByText(/暂无迁移题/);
     if (classId || studentId) expect(api.listMistakes).toHaveBeenCalledWith({ classId, studentId });
     else expect(api.listMistakes).not.toHaveBeenCalled();
@@ -109,7 +107,7 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
       { id: 'mistake', similarItems: [{ stemLatex: '求三角形面积' }] },
     ]);
     open([a], '', 'class');
-    await selectLesson();
+    fireEvent.click(await lessonItem());
     expect(await screen.findByText(/迁移题读取失败/)).toBeVisible();
     expect(screen.queryByText(/暂无迁移题/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
@@ -127,9 +125,10 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     const a = makeSubmission('a', 1, 1);
     Object.assign(a.results[0], changes);
     open([a], '');
-    const item = await lessonItem();
-    expect(item).toHaveAttribute('aria-disabled', 'true');
-    expect(item).toHaveAccessibleDescription(reason);
+    for (const entry of [await cardLesson(), await lessonItem()]) {
+      expect(entry).toHaveAttribute('aria-disabled', 'true');
+      expect(entry).toHaveAccessibleDescription(reason);
+    }
   });
 
   it('每次打开四页菜单都重新检查整卷草稿，已定零分可打印', async () => {
@@ -138,6 +137,7 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     open([a], '');
     const input = await screen.findByLabelText('第 1 题得分');
     fireEvent.change(input, { target: { value: '3' } });
+    expect(await cardLesson()).toHaveAccessibleDescription(/未保存的改动/);
     const blocked = await lessonItem();
     expect(blocked).toHaveAttribute('aria-disabled', 'true');
     expect(blocked).toHaveAccessibleDescription(/未保存的改动/);
@@ -152,7 +152,7 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     const paperQuestion = { id: 'q', stemLatex: '解方程', updatedAt: '2026-01-01T00:00:00Z' };
     Object.assign(a.results[0], { status: 'ok', verdict: 'partial', paperQuestion });
     const client = open([a], '');
-    await selectLesson();
+    fireEvent.click(await lessonItem());
     const input = await screen.findByLabelText<HTMLInputElement>(/第 3 页讲解图/);
     expect(input).toHaveClass('sr-only');
     expect(input).toHaveAccessibleDescription(/SVG，最多 2 张，每张 ≤ 500 KB/);

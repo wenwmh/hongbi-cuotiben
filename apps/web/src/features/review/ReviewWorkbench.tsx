@@ -125,7 +125,8 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
           })}
         </div>
         <p>{route.student ? '按学生排序' : '按题号排序'}　/　{visible.length} 项</p>
-        {visible.map((item) => <button key={item.result.id} disabled={busy} className="review-item"
+        {visible.map((item) => <button key={item.result.id} disabled={busy}
+          className="review-item aria-[current=true]:bg-[var(--bg-subtle)]! aria-[current=true]:border-transparent! aria-[current=true]:shadow-[inset_2px_0_0_var(--ink-primary)]"
           aria-current={current.result.id === item.result.id}
           onClick={() => current.result.id !== item.result.id && route.select(item.result.id)}>
           <span>Q{item.result.questionNo}</span>

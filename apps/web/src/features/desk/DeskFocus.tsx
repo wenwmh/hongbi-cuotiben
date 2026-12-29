@@ -96,7 +96,7 @@ function ProgressMatrix({ path, people, total }: { path: string; people: Progres
         <span id={tooltipId} role="tooltip" className="text-hb-meta" style={{
           transform: `translate3d(clamp(0px, ${anchor.x}px - 50%, ${anchor.width}px - 100%), calc(${anchor.y}px - 100% - 8px), 0)`,
         }}>
-          {active ? active.label + ' · ' + cellStatus(active) + '（点击直达）' : '未交卷'}
+          {active ? active.label + ' · ' + cellStatus(active) + '（点击直达）' : '批次未收'}
         </span>
       )}
     </div>
@@ -128,7 +128,7 @@ export function DeskFocus({ focus, className, title }: {
   const action = remaining ? '/review' : finished ? '?tab=stats' : '';
   const processing = people.length - done - pending - failed;
   const status = deskStatus(remaining, failed, processing, missing);
-  const waiting = [processing && '处理中', missing && '未交卷'].filter(Boolean).join(' / ');
+  const waiting = [processing && '处理中', missing && '批次未收'].filter(Boolean).join(' / ');
   return (
     <section className="desk-focus" aria-label="当前作业">
       <header>
@@ -137,14 +137,14 @@ export function DeskFocus({ focus, className, title }: {
             <span data-slot="desk-status" data-tone={status.tone}>
               {status.label}
             </span>
-            {assignment ? '班级在线收卷' : '教师传卷'}
+            {assignment ? '班级作业 · 批次进度' : '教师传卷'}
           </p>
           <h2>{title}</h2>
           <p className="text-hb-meta">{[className || assignment?.className, formatDateTime(row.createdAt)].filter(Boolean).join(' · ')}</p>
         </div>
         <div className="desk-decision">
           <div className="text-hb-meta">
-            剩余裁决
+            待复核题项
             <div><strong className="text-hb-kpi tabular-nums">{remaining}</strong> 项</div>
           </div>
           <Link to={path + action} className={remaining ? 'desk-primary' : 'desk-primary desk-outline'}>
@@ -153,18 +153,18 @@ export function DeskFocus({ focus, className, title }: {
         </div>
       </header>
       <dl className="text-hb-subkpi tabular-nums">
-        <div><dt>已收答卷</dt><dd>{submissions.length} <small>份</small></dd></div>
+        <div><dt>批次已收</dt><dd>{submissions.length} <small>份</small></dd></div>
         <div><dt>已完成</dt><dd>{done} <small>/ {total} {unit}</small></dd></div>
         <div><dt>需人工复核</dt><dd>{pending} <small>{unit}</small></dd></div>
         {assignment && !unbound
-          ? <div><dt>未交卷</dt><dd>{missing} <small>人</small></dd></div>
+          ? <div><dt>批次未收</dt><dd>{missing} <small>人</small></dd></div>
           : <div><dt>批改失败</dt><dd>{failed} <small>{unit}</small></dd></div>}
       </dl>
       <ProgressMatrix key={batchId} path={path} people={people} total={total} />
       <footer className="text-hb-meta">
-        <span className="complete">已完成 {done}</span>
-        <span className="pending">待复核 {pending}</span>
-        {failed > 0 && <span className="failed">批改失败 {failed}</span>}
+        <span className="complete">已完成 {done} {unit}</span>
+        <span className="pending">待复核 {pending} {unit} · {remaining} 项</span>
+        {failed > 0 && <span className="failed">批改失败 {failed} {unit}</span>}
         {waiting && <span>{waiting}</span>}
         <small>{unbound ? '未绑定学生的答卷按每份一格显示' : '每格一人，点击查看答卷'}</small>
       </footer>

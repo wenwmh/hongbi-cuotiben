@@ -55,7 +55,7 @@ export function QuestionResultCard(card: GradeCardProps) {
         className="group flex min-w-0 items-center justify-between gap-2 px-5 py-2.5 text-xs transition-colors hover:bg-[var(--bg-subtle)]/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)] cursor-pointer"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-          <span title={questionTitle} className="w-24 shrink-0 truncate whitespace-nowrap font-serif text-[14.5px] font-semibold tabular-nums text-[var(--ink-primary)]">
+          <span title={questionTitle} className="w-24 shrink-0 truncate whitespace-nowrap font-display text-[14.5px] font-semibold tabular-nums text-[var(--ink-primary)]">
             {questionTitle}
           </span>
           <span className="shrink-0 whitespace-nowrap font-mono-data text-[12px] tabular-nums text-[var(--ink-muted)]">

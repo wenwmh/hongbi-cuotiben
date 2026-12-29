@@ -544,7 +544,7 @@ export function ReviewActions({ host, title, summary, busy, disabled, onEdit, on
 }) {
   return createPortal(
     <div
-      className="flex h-16 items-center gap-2 border-t border-[var(--border-default)] bg-white px-4"
+      className="flex h-16 items-center gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 sm:px-4"
       onClick={(event) => event.stopPropagation()}
     >
       <span className="min-w-0 flex-1 truncate text-xs font-medium tabular-nums" title={summary}>

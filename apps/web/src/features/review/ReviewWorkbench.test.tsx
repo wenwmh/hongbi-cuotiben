@@ -56,6 +56,16 @@ beforeEach(() => {
 });
 
 describe('复核队列与判分面板', () => {
+  it.each(['当 P 在边上时', '，当 P 在边上时'])('参考答案与解析分段，去除开头的分隔逗号：%s', async (analysisLatex) => {
+    await openReview({ draftQuestion: { stemLatex: '选择正确的结论', answerLatex: 'B', analysisLatex } });
+    click(/原题与参考答案/);
+    const answer = screen.getByText('参考答案').parentElement!;
+    const analysis = screen.getByText('解析').parentElement!;
+    expect(answer).toHaveTextContent(/^参考答案B$/);
+    expect(answer.nextElementSibling).toBe(analysis);
+    expect(analysis).toHaveTextContent(/^解析当 P 在边上时$/);
+  });
+
   it('空规则只提供整题改分，初审零分明确显示在确认键上', async () => {
     await openReview({ score: 0, maxScore: 5, verdict: 'wrong', stepScores: [], partResults: [],
       paperQuestion: { rubric: [{ id: '', step: '', points: 0 }] } });
