@@ -24,7 +24,7 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
   const gate = reportGate(batch);
   const report = useMutation({
     mutationFn: async () => {
-      if (!gate) await api.generateBatchSummary(batchId);
+      if (gate?.canGenerate !== false) await api.generateBatchSummary(batchId);
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['batch', batchId] });
@@ -45,7 +45,10 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
   const editor = useReviewDraft(selected, tasks);
   const { current, latest, blocker } = editor;
   const rejected = decisions.conflict && decisions.conflict.id === current?.result.id;
-  const conflict = editor.changed || Boolean(editor.editing && rejected &&
+  const reassigned = editor.editing && latest && (latest.submission.studentId !== current?.submission.studentId
+    || latest.submission.label !== current?.submission.label
+    || latest.submission.renderedPageSetId !== current?.submission.renderedPageSetId);
+  const conflict = Boolean(reassigned) || editor.changed || Boolean(editor.editing && rejected &&
     decisions.conflict?.version === current?.result.updatedAt);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const canUndo = useCanUndo(batch, decisions.undoTarget) && !busy;
@@ -103,10 +106,11 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
     {error && <p className="review-alert" role="alert">{error}</p>}
     {conflict && <div role="alert" className="review-alert flex flex-wrap items-center gap-2">
       <span>{snapshotWarning}</span>
+      {reassigned && <span>答卷归属或原卷已更新，请放弃草稿后重新核对。</span>}
       {!latest && <span>当前题已离开待审队列或暂时无法同步。</span>}
       {latest && editor.changed && <span>最新得分为 {latest.result.score ?? '待定'} / {latest.result.maxScore} 分</span>}
       {editor.changed && latest && !editor.compatible && <span>采分点已变化，请保留所需内容后重新填写。</span>}
-      {editor.compatible && latest && !pauseOf(latest) && latest.kind !== '缺页待补拍'
+      {!reassigned && editor.compatible && latest && !pauseOf(latest) && latest.kind !== '缺页待补拍'
         ? <button disabled={busy} onClick={() => {
           editor.reconcile();
           decisions.clearConflict();
@@ -135,7 +139,9 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
         </button>)}
         {(failed || (!loading && tasks.length < count)) && <button onClick={refresh}>部分答卷未同步，重试</button>}
       </aside>
-      <DecisionPanel key={current.result.id} task={current}
+      <DecisionPanel key={JSON.stringify([batchId, batch?.classId, current.submission.id, current.submission.studentId,
+        current.submission.label, current.submission.renderedPageSetId, current.result.id, editor.draft.page])}
+        task={current} classId={batch?.classId} batchTitle={batch?.title}
         draft={editor.draft} change={editor.change} conflict={conflict}
         paused={pauseOf(current)} busy={busy || loading}
         onPause={(mode) => decisions.pause(current, mode, () => {
@@ -183,7 +189,7 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
         setConfirmUndo(false);
       }}
     />
-    <ModalDialog open={help} onOpenChange={setHelp} title="复核快捷键" description="输入、弹窗或切离目标页时暂停判分快捷键。">
+    <ModalDialog open={help} onOpenChange={setHelp} title="复核快捷键" description="仅在目标页原卷加载成功后启用判分快捷键。">
       <p>Y 确认初审　N 展开判法　1–3 选择当前可见判法　Esc 收起</p>
       <p>S 暂挂　M 手动判分　R 原题对照　L 局部放大　Z 撤销</p>
     </ModalDialog>

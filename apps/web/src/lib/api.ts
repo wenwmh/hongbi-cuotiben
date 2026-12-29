@@ -1332,7 +1332,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  patchResult: (resultId: string, body: ResultPatch) => {
+  patchResult: (resultId: string, body: ResultPatch & { reviewSource?: 'paper_override'; reviewPage?: number }) => {
     lastUndoTokens.delete(resultId);
     return requestJson<QuestionResult>(`/results/${encodeURIComponent(resultId)}`, {
       method: 'PATCH',

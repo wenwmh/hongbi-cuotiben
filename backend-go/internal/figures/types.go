@@ -331,7 +331,7 @@ func findOptionFigureKey(structRaw, partsRaw []byte, optionKey, partID string) s
 }
 
 func pageKey(ownerType, ownerID string, pageNum int, resolution string) string {
-	return ownerType + "s/" + ownerID + "/pages/page-" + itoa32(int32(pageNum)) + "-" + resolution + ".jpg"
+	return assets.PageKey(ownerType, ownerID, pageNum, resolution)
 }
 
 func toDocumentPageView(p sqlcgen.DocumentPage) DocumentPageView {

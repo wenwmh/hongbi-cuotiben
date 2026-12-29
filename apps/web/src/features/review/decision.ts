@@ -1,9 +1,10 @@
-import { rubricList, type PartResult, type ResultPatch, type StepScoreItem } from '@hongbi/schema';
+import { rubricList, type PartResult, type StepScoreItem } from '@hongbi/schema';
+import type { api } from '@/lib/api';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
 
 export const filters = ['全部', '读数分歧', '过程分存疑', '复合多小问', '涂改与辅助线', '缺页待补拍', '暂挂'] as const;
 export type Filter = typeof filters[number];
-export type GradePatch = ResultPatch & { partResults?: PartResult[] };
+export type GradePatch = Parameters<typeof api.patchResult>[1];
 type CandidateKey = 'primary' | 'alternate' | 'alternate_2' | 'alternate_3';
 export type Decision = { choice: 'primary' | 'recheck' } | { patch: GradePatch }
   | { candidateKey: CandidateKey } | { action: 'defer' | 'request-retake' | 'resume' };

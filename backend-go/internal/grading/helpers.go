@@ -192,7 +192,12 @@ func isSolveLeaseActive(raw []byte, nowTime time.Time) bool {
 	return nowTime.Sub(started) < solveLeaseDuration
 }
 
-func isUnlocatedMissedResult(r sqlcgen.QuestionResult) bool {
+// The base sqlc row omits the audit columns. Callers with a review projection
+// can also identify missing pages without relying on a localized comment.
+func isUnlocatedMissedResult(r sqlcgen.QuestionResult, review ...ReviewProjection) bool {
+	if len(review) > 0 && review[0].ReviewReasonCode == "missing_page" {
+		return true
+	}
 	pages := parseIntSlice(r.Pages)
 	if len(pages) == 0 {
 		return true
@@ -204,7 +209,8 @@ func isUnlocatedMissedResult(r sqlcgen.QuestionResult) bool {
 		r.Verdict == "review" &&
 		len(pages) == 1 &&
 		pages[0] == 1 &&
-		strings.Contains(r.Comment, "AI 漏判本题")
+		(strings.Contains(r.Comment, "AI 漏判本题") || strings.Contains(r.Comment, "疑似缺页未交") ||
+			strings.Contains(r.Comment, "未检测到第"))
 }
 
 func extractResultPositionWarning(r sqlcgen.QuestionResult) string {
@@ -268,8 +274,15 @@ func buildAnswerSliceURL(r sqlcgen.QuestionResult) *string {
 	return &u
 }
 
-func pageStorageKey(kind, id string, page int, resolution string) string {
-	return fmt.Sprintf("pages/%s/%s/%d-%s.jpg", kind, id, page, resolution)
+func submissionPageSet(sub sqlcgen.Submission) string {
+	if id := derefStr(sub.RenderedPageSetID); id != "" {
+		return id
+	}
+	return sub.ID
+}
+
+func (s *Service) lookupSubmissionPage(ctx context.Context, sub sqlcgen.Submission, number int) (assets.Page, error) {
+	return assets.LookupPage(ctx, s.pool, "submission", sub.ID, submissionPageSet(sub), number)
 }
 
 func allocateUniqueIDs(rawIDs []string, fallbackPrefix string) []string {

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
@@ -261,16 +262,14 @@ func (s *Service) removeAssets(ctx context.Context, files []SourceAsset) {
 	}
 }
 
-func (s *Service) removeSubmissionPages(ctx context.Context, sub sqlcgen.Submission) {
-	if s.store == nil || sub.PageCount <= 0 {
+func (s *Service) deletePageKeys(ctx context.Context, subs []sqlcgen.Submission, keys []string) {
+	if s.store == nil {
 		return
 	}
-	setID := sub.ID
-	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
-		setID = *sub.RenderedPageSetID
+	for _, sub := range subs {
+		keys = append(keys, assets.SubmissionPageKeys(submissionPageSet(sub), int(sub.PageCount))...)
 	}
-	for p := 1; p <= int(sub.PageCount); p++ {
-		_ = s.store.Delete(ctx, pageStorageKey("submission", setID, p, "preview"))
-		_ = s.store.Delete(ctx, pageStorageKey("submission", setID, p, "full"))
+	if err := assets.DeletePageObjects(ctx, s.store, keys); err != nil {
+		s.logger.Warn("delete submission pages", "err", err)
 	}
 }

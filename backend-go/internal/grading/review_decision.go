@@ -3,6 +3,8 @@ package grading
 import (
 	"context"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,6 +12,38 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
+
+type reviewPatchRequest struct {
+	resultPatchReq
+	ReviewSource *string `json:"reviewSource"`
+	ReviewPage   *int    `json:"reviewPage"`
+}
+
+// Derive the audit action from the locked result, never from a student-facing comment.
+func (req reviewPatchRequest) reviewAction(live sqlcgen.QuestionResult, audit recheckAuditState, pageCount int) (string, error) {
+	if req.ReviewSource == nil && req.ReviewPage == nil {
+		return "patch", nil
+	}
+	if derefStr(req.ReviewSource) != "paper_override" || req.ReviewPage == nil || req.Score == nil ||
+		req.ExpectedUpdatedAt == nil || req.Pages != nil {
+		return "", errBadRequest("纸质原卷手判需提交页码、手填分数和当前版本")
+	}
+	page := *req.ReviewPage
+	v := toQuestionResultView(live)
+	v.applyAudit(audit)
+	if v.ReviewState != "pending" || isUnlocatedMissedResult(live, v.ReviewProjection) {
+		return "", errConflict("当前复核状态不允许纸质原卷手判")
+	}
+	if page < 1 || page > pageCount || page > 200 {
+		return "", errBadRequest("纸质原卷页码超出范围")
+	}
+	if v.Page != page && !slices.Contains(v.Pages, page) && !slices.ContainsFunc(v.AnswerRegions, func(reg AnswerRegion) bool {
+		return reg.Page == page
+	}) {
+		return "", errBadRequest("请核对当前题所在的原卷页码")
+	}
+	return "paper_override:" + strconv.Itoa(page), nil
+}
 
 func recordDecision(ctx context.Context, tx pgx.Tx, row sqlcgen.QuestionResult, actor, action string, token *string) error {
 	_, err := tx.Exec(ctx, `INSERT INTO result_review_events(result_id,version,actor_id,action,verdict,score,undo_token)

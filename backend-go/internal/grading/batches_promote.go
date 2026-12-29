@@ -2,6 +2,7 @@ package grading
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
 type promotePaperReq struct {
@@ -162,6 +164,9 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 			}
 			dstKey := fmt.Sprintf("originals/paper/%s/%d-%s%s", paperID, i, uuid.NewString(), ext)
 			data, gErr := s.store.Get(r.Context(), f.Key, assets.MaxPDFSingleFileBytes)
+			if errors.Is(gErr, storage.ErrNotFound) {
+				return errConflict("所选答卷原卷文件缺失，请重新上传")
+			}
 			if gErr != nil {
 				return gErr
 			}
@@ -172,29 +177,39 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 			f.Key = dstKey
 			copiedSources = append(copiedSources, f)
 		}
-		setID := preSub.ID
-		if preSub.RenderedPageSetID != nil && *preSub.RenderedPageSetID != "" {
-			setID = *preSub.RenderedPageSetID
-		}
+		firstPageKey := len(writtenKeys)
 		for p := 1; p <= int(preSub.PageCount); p++ {
-			okPage := true
-			for _, res := range []string{"preview", "full"} {
-				srcKey := pageStorageKey("submission", setID, p, res)
-				dstKey := pageStorageKey("paper", paperID, p, res)
-				buf, gErr := s.store.Get(r.Context(), srcKey, 16*1024*1024)
-				if gErr != nil {
-					if !req.ExtractWithAi {
-						return gErr
-					}
-					okPage = false
-					break
-				}
-				writtenKeys = append(writtenKeys, dstKey)
-				if pErr := s.store.Put(r.Context(), dstKey, buf); pErr != nil {
-					return pErr
-				}
+			page, err := s.lookupSubmissionPage(r.Context(), *preSub, p)
+			if err != nil {
+				return err
 			}
-			if !okPage {
+			copied := false
+			for _, res := range []string{"preview", "full"} {
+				buf, err := page.ReadResolution(r.Context(), s.store, res, 16*1024*1024)
+				if errors.Is(err, storage.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				dstKey := assets.PageKey("paper", paperID, p, res)
+				writtenKeys = append(writtenKeys, dstKey)
+				if err := s.store.Put(r.Context(), dstKey, buf); err != nil {
+					return err
+				}
+				copied = true
+			}
+			if !copied {
+				if !req.ExtractWithAi {
+					return errConflict(fmt.Sprintf("第 %d 页原卷页图缺失，请重新渲染或上传原卷", p))
+				}
+				// The extraction worker will render all pages from the originals.
+				for _, key := range writtenKeys[firstPageKey:] {
+					if err := s.store.Delete(r.Context(), key); err != nil {
+						return err
+					}
+				}
+				writtenKeys = writtenKeys[:firstPageKey]
 				copiedPageCount = 0
 				break
 			}

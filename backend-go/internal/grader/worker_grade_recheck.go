@@ -188,14 +188,14 @@ func loadRecheckPages(ctx context.Context, deps *WorkerDeps, sub sqlcgen.UpdateS
 	for _, n := range valid {
 		var buf []byte
 		if !downgraded {
-			if full, err := ReadSubmissionPageBytes(ctx, deps.Store, sub.ID, sub.RenderedPageSetID, n, "full"); err == nil && windowBytes+len(full) <= RegradeWindowFullBudget {
+			if _, full, err := deps.ReadSubmissionPageBytes(ctx, sub.ID, sub.RenderedPageSetID, n, "full"); err == nil && windowBytes+len(full) <= RegradeWindowFullBudget {
 				buf = full
 			} else {
 				downgraded = true
 			}
 		}
 		if len(buf) == 0 {
-			prev, err := ReadSubmissionPageBytes(ctx, deps.Store, sub.ID, sub.RenderedPageSetID, n, "preview")
+			_, prev, err := deps.ReadSubmissionPageBytes(ctx, sub.ID, sub.RenderedPageSetID, n, "preview")
 			if err != nil {
 				return nil
 			}
