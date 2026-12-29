@@ -40,7 +40,7 @@ export function AssessmentRow({ model, item }: { item: TeacherDeskModel['ledger'
       data-slot="assessment-ledger-row"
       data-attention={meta.needsAttention ? 'true' : 'false'}
       className={cn(
-        'group relative px-2 py-4 sm:px-3 transition-colors hover:bg-[var(--bg-subtle)]/80 focus-within:bg-[var(--bg-subtle)]/80 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]',
+        'group relative px-2 py-3 sm:px-3 sm:py-2.5 transition-colors hover:bg-[var(--bg-subtle)]/80 focus-within:bg-[var(--bg-subtle)]/80 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-[var(--brand)]',
         failedCount > 0 && 'shadow-[inset_2px_0_0_var(--verdict-wrong)]',
         meta.review && !failedCount && 'shadow-[inset_2px_0_0_var(--verdict-review)]',
         isChecked && 'bg-[var(--brand-tint)]/45',

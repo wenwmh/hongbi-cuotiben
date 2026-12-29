@@ -61,7 +61,13 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const [editing, setEditing] = useState<PoolQuestionView | 'new'>();
   const [photo, setPhoto] = useState(false);
   const [quick, setQuick] = useState(false);
-  const [building, setBuilding] = useState<PoolQuestionView[]>();
+  const building = searchParams.get('tab') === 'builder';
+  function setBuilding(open: boolean) {
+    const next = new URLSearchParams(searchParams);
+    if (open) next.set('tab', 'builder');
+    else next.delete('tab');
+    setSearchParams(next, { replace: !open });
+  }
   const [review, setReview] = useState<BankQuestion>();
   const [redraw, setRedraw] = useState<PoolQuestionView>();
   const redrawTrigger = useRef<HTMLButtonElement>(null);
@@ -92,6 +98,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const page = useQuery({
     queryKey: ['pool-questions', params],
     queryFn: ({ signal }) => listQuestions(params, signal),
+    enabled: !room || !classes.isPending,
   });
   // Legacy pages lack the paper projection and still need the original list API.
   const summary = !!classId || page.data?.items.some((q: BankQuestion) => q.paperIds != null) || page.data?.total === 0;
@@ -105,7 +112,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const complete =
     all.data ??
     (!term && filters.status === 'all' && page.data && page.data.total <= pageSize ? page.data : undefined);
-  const [selectedMap, setSelectedMap] = useBasket(userId, complete?.items);
+  const [selectedMap, setSelectedMap, restoring] = useBasket(userId, complete?.items);
   const sources = useCatalogSources(papers, catalog);
   const useLegacyRates = catalog.some((q) => q.classApplicableCount == null && q.classErrorRate == null);
   const rates = useClassRates(useLegacyRates ? batches : [], sources.legacyPapers);
@@ -220,8 +227,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
 
   return {
     papers,
-    selectedMap,
-    setSelectedMap,
+    selectedMap, setSelectedMap,
     upload,
     client,
     navigate,
@@ -249,8 +255,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     setPhoto,
     quick,
     setQuick,
-    building,
-    setBuilding,
+    building, restoring, setBuilding,
     review,
     setReview,
     redraw,

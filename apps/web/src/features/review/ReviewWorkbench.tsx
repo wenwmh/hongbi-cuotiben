@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CheckCircle2, ChevronRight, Keyboard, Undo2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { ModalDialog } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
@@ -94,11 +95,19 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
       <Link to={batch?.classId ? '/batches?classId=' + encodeURIComponent(batch.classId) : '/batches'}><ArrowLeft />返回案头</Link>
       <h1>人工复核台</h1>
       <Link className="review-batch" to={'/batches/' + batchId}>{batch?.title || '批次详情'}</Link>
-      <div className="review-mode">
-        {['同题跨卷', '按学生整卷'].map((name, i) =>
-          <button key={name} disabled={busy} aria-pressed={route.student === Boolean(i)}
-            onClick={() => route.student !== Boolean(i) && route.select(current?.result.id, route.filter, Boolean(i))}>{name}</button>)}
-      </div>
+      <SegmentedControl
+        className="review-mode"
+        aria-label="复核方式"
+        value={route.student ? 'student' : 'question'}
+        options={[
+          { value: 'question', label: '同题跨卷', disabled: busy },
+          { value: 'student', label: '按学生整卷', disabled: busy },
+        ]}
+        onValueChange={(value) => {
+          const student = value === 'student';
+          if (student !== route.student) route.select(current?.result.id, route.filter, student);
+        }}
+      />
       <span aria-live="polite">剩余 <b>{batch ? count : '—'}</b> 项</span>
       <button disabled={!canUndo} onClick={undo}><Undo2 />撤销 <kbd>Z</kbd></button>
       <button onClick={() => setHelp(true)}><Keyboard />快捷键</button>

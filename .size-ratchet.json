@@ -29,7 +29,6 @@
   "apps/web/src/features/classes/ClassesPage.tsx": 1770,
   "apps/web/src/features/mistakes/MistakeHintChatModal.tsx": 756,
   "apps/web/src/features/mistakes/MistakesPage.tsx": 2441,
-  "apps/web/src/features/papers/PapersPage.tsx": 1666,
   "apps/web/src/features/papers/QuestionDeleteDialog.tsx": 532,
   "apps/web/src/features/papers/paperQuestionDraft.ts": 423,
   "apps/web/src/features/papers/photoDraftStorage.ts": 391,

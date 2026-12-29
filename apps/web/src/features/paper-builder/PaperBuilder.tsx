@@ -18,7 +18,7 @@ export function PaperBuilder(props: Parameters<typeof usePaperBuilder>[0]) {
         <div className="hb-row">
           <button className="hb-link" disabled={action.isPending} onClick={() => back(items.map((i) => i.q))}>
             <ArrowLeft size={15} />
-            返回题库
+            返回题库继续选题
           </button>
           <h1>组卷中心</h1>
         </div>

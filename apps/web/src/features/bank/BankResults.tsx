@@ -139,7 +139,7 @@ export function BankResults({ bank }: { bank: BankState }) {
               {!!q.occurrences?.length && (
                 <p className="hb-note">{q.occurrences.map(o => o.title + ' · 第 ' + o.no + ' 题').join(' / ')}</p>
               )}
-              {solution === q.id && q.summary ? <AnswerPreview question={q} /> :
+              {q.summary ? <AnswerPreview question={q} open={solution === q.id} /> :
                 <Question q={q} answers={solution === q.id} />}
               <div className="hb-between">
                 <div className="hb-row hb-note">
@@ -164,7 +164,7 @@ export function BankResults({ bank }: { bank: BankState }) {
                       确认入库
                     </button>
                   )}
-                  <button className="hb-link" onClick={() => setSolution(solution === q.id ? '' : q.id)}>
+                  <button className="hb-link" aria-expanded={solution === q.id} onClick={() => setSolution(solution === q.id ? '' : q.id)}>
                     {solution === q.id ? '收起解析' : q.summary && hasCatalogSvg(q) ? '查看配图与解析' : '查看解析'}
                   </button>
                   <button className="hb-link" disabled={busy} onClick={() => detail(q, setEditing)}>

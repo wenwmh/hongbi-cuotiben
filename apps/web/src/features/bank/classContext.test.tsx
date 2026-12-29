@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
+import { AppShell } from '@/app/AppShell';
+import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { AppProviders } from '@/app/providers';
 import { MistakesPage } from '../mistakes/MistakesPage';
 import { PapersPage } from '../papers/PapersPage';
@@ -297,4 +300,68 @@ it('待审目录跨状态筛选，打开解析时才加载题图详情', async (
   fireEvent.click(screen.getByRole('button', { name: '查看配图与解析' }));
   expect(await screen.findByText('面积解析')).toBeVisible();
   expect(detail).toHaveBeenCalledTimes(1);
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('试题篮跨页直达组卷，刷新恢复并支持后退、继续选题及会话清理', async () => {
+  function open(url: string) {
+    const router = createMemoryRouter([{
+      element: <AppShell />,
+      children: [
+        { path: '/papers', element: <PapersPage /> },
+        { path: '/batches', element: <h1>教师案头</h1> },
+      ],
+    }], { initialEntries: [url] });
+    const view = render(
+      <AppProviders client={new QueryClient()}>
+        <RouterProvider router={router} />
+      </AppProviders>,
+    );
+    return { router, unmount: view.unmount };
+  }
+
+  const fallback = globalThis.fetch;
+  const question = {
+    id: 'q', kind: 'fill', poolStatus: 'verified', stemLatex: '计算', knowledgePoints: [],
+    usageCount: 0, defaultMaxScore: 3, updatedAt: '2026-12-29T00:00:00Z',
+  };
+  const details = vi.fn(() => Response.json({ items: [question] }));
+  vi.stubGlobal('fetch', async (input: string) => {
+    const { pathname } = new URL(input, 'http://localhost');
+    if (pathname === '/api/questions/details') return details();
+    if (pathname === '/api/questions') {
+      return Response.json({ items: [{ ...question, summary: true }], total: 1 });
+    }
+    return fallback(input);
+  });
+  const page = open('/papers?classId=b');
+  const selected = await screen.findByRole('checkbox', { name: '勾选第 1 题' });
+  fireEvent.click(selected);
+  const builder = screen.getByRole('link', { name: '组卷中心' });
+  expect(builder).toHaveAttribute('href', '/papers?tab=builder&classId=b');
+  fireEvent.click(screen.getByRole('button', { name: '进入组卷中心 →' }));
+  expect(await screen.findByRole('article')).toHaveTextContent('计算');
+  expect(details).toHaveBeenCalledOnce();
+  expect(builder).toHaveAttribute('aria-current', 'page');
+  expect(page.router.state.historyAction).toBe('PUSH');
+  await act(() => page.router.navigate(-1));
+  expect(await screen.findByRole('checkbox', { name: '勾选第 1 题' })).toBeChecked();
+
+  fireEvent.click(screen.getByRole('link', { name: '作业与阅卷' }));
+  await screen.findByRole('heading', { name: '教师案头' });
+  fireEvent.click(screen.getByRole('link', { name: '试题篮 1' }));
+  expect(await screen.findByRole('article')).toHaveTextContent('计算');
+  const url = page.router.state.location;
+  expect(url.search).toBe('?tab=builder&classId=b');
+  page.unmount();
+
+  const refreshed = open(url.pathname + url.search);
+  expect(await screen.findByRole('article')).toHaveTextContent('计算');
+  fireEvent.click(screen.getByRole('button', { name: '返回题库继续选题' }));
+  expect(refreshed.router.state.location.search).toBe('?classId=b');
+  expect(await screen.findByRole('checkbox', { name: '勾选第 1 题' })).toBeChecked();
+  act(() => useWorkbenchStore.getState().resetSessionTransientUi());
+  expect(screen.queryByRole('link', { name: '试题篮 1' })).toBeNull();
+  expect(screen.getByRole('checkbox', { name: '勾选第 1 题' })).not.toBeChecked();
+  expect(sessionStorage.getItem('hongbi:question-basket:teacher')).toBeNull();
 });

@@ -51,7 +51,7 @@ export function BatchesPage() {
         <div
           data-slot="batches-centered-desk"
           className={cn(
-            'mx-auto w-full max-w-[1120px] space-y-4 py-4 sm:space-y-4 sm:py-6 max-sm:[&_[data-slot=quick-grade-dropbar]]:hidden',
+            'mx-auto w-full max-w-[1120px] space-y-2 py-3 max-sm:[&_[data-slot=quick-grade-dropbar]]:hidden',
             batchManagement.selected.length > 0 && 'pb-32 sm:pb-24',
           )}
         >

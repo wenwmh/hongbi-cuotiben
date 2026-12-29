@@ -257,6 +257,18 @@ describe('独立管理员端、严格三角色路由分流与品牌视觉统一�
     setViewportWidth(1440);
   });
 
+  // @regression HB-REG-REAL-E2E-20261229
+  it.each([
+    { user: teacherUser, path: '/batches' },
+    { user: adminUser, path: '/admin/overview' },
+  ])('临时密码访问 $path 先进入改密页', async ({ user, path }) => {
+    mockApi.me.mockResolvedValue({ ...user, mustChangePassword: true });
+    const view = renderAt(path);
+    expect(await screen.findByRole('heading', { name: '首次登录，请设置正式密码' })).toBeVisible();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(view.router.state.location.pathname).toBe(path);
+  });
+
   it('三角色登录后默认分流与跨端 next 防护（admin→/admin/overview, teacher→/batches, student→/student/assignments）', async () => {
     // 1. 管理员登录：默认落点 /admin/overview
     mockApi.me.mockRejectedValueOnce(new ApiError(401, '请登录'));

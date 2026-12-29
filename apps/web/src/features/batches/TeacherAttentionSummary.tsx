@@ -126,65 +126,70 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
   const active = options.find(({ row }) => row.batchId === selectedId) ?? options[0];
   const assignment = active?.row.assignment;
 
+  const visible = groups.filter(({ tasks }) => tasks.length > 0);
+  if (!visible.length && !running.length) return null;
+
   return (
-    <>
-      <section aria-label="今日需我处理" data-slot="desk-attention" className="text-hb-meta">
-        <h2>今日需我处理</h2>
-        <div data-slot="attention-index">
-          {groups.map((group) => {
-            const action = 'panel' in group ? group.panel : null;
-            const isReview = 'review' in group;
-            const { label, tasks } = group;
-            const enabled = complete && tasks.length > 0;
-            const Icon = action ? ChevronDown : ArrowRight;
-            return (
-              <button key={label} type="button" disabled={!enabled}
-                aria-expanded={action ? enabled && action === panel : undefined}
-                onClick={() => {
-                  if (action) {
-                    setSelectedId('');
-                    setPanel(panel === action ? null : action);
-                  } else {
-                    navigate(`/batches/${tasks[0].row.batchId}${isReview ? '/review' : ''}`);
-                  }
-                }}
-                data-tone={enabled && isReview ? 'review' : undefined}>
-                <span>{label}</span>
-                <span className="flex items-baseline gap-1 whitespace-nowrap">
-                  <strong className="font-mono-data text-[22px] font-semibold tabular-nums">
-                    {complete ? tasks.length : '—'}
-                  </strong>
-                  项
-                </span>
-                {enabled && <Icon className="ml-auto size-4 shrink-0" aria-hidden="true" />}
-              </button>
-            );
-          })}
-        </div>
-        {complete && panel && assignment && (
-          <div className="mt-3 flex min-w-0 basis-full flex-wrap items-center gap-3 border-t border-[var(--border-default)] pt-3">
-            {options.length > 1 ? (
-              <Select aria-label="选择待办作业" value={active.row.batchId} onChange={(e) => setSelectedId(e.target.value)}
-                className="max-w-full rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-white p-2">
-                {options.map(({ row }) => <option key={row.batchId} value={row.batchId}>{row.assignment?.className} · {row.title}</option>)}
-              </Select>
-            ) : (
-              <Link className="min-w-0 wrap-anywhere font-medium text-[var(--accent-link)] hover:underline" to={`/batches/${assignment.batchId}`}>
-                {assignment.className} · {assignment.title}
-              </Link>
-            )}
-            <AssignmentPanel key={assignment.id} panel={panel} assignment={assignment} />
+    <div className="flex flex-wrap items-center gap-x-4 border-y border-[var(--border-default)] py-1">
+      {visible.length > 0 && (
+        <section aria-label="今日需我处理" data-slot="desk-attention" className="text-hb-meta">
+          <h2>今日需我处理</h2>
+          <div data-slot="attention-index">
+            {visible.map((group) => {
+              const action = 'panel' in group ? group.panel : null;
+              const isReview = 'review' in group;
+              const { label, tasks } = group;
+              const enabled = complete;
+              const Icon = action ? ChevronDown : ArrowRight;
+              return (
+                <button key={label} type="button" disabled={!enabled}
+                  aria-expanded={action ? enabled && action === panel : undefined}
+                  onClick={() => {
+                    if (action) {
+                      setSelectedId('');
+                      setPanel(panel === action ? null : action);
+                    } else {
+                      navigate(`/batches/${tasks[0].row.batchId}${isReview ? '/review' : ''}`);
+                    }
+                  }}
+                  data-tone={enabled && isReview ? 'review' : undefined}>
+                  <span>{label}</span>
+                  <span className="flex items-baseline gap-1 whitespace-nowrap">
+                    <strong className="font-mono-data text-sm font-semibold tabular-nums">
+                      {complete ? tasks.length : '—'}
+                    </strong>
+                    项
+                  </span>
+                  {enabled && <Icon className="ml-auto size-4 shrink-0" aria-hidden="true" />}
+                </button>
+              );
+            })}
           </div>
-        )}
-      </section>
+          {complete && panel && assignment && (
+            <div className="mt-3 flex min-w-0 basis-full flex-wrap items-center gap-3 border-t border-[var(--border-default)] pt-3">
+              {options.length > 1 ? (
+                <Select aria-label="选择待办作业" value={active.row.batchId} onChange={(e) => setSelectedId(e.target.value)}
+                  className="max-w-full rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-white p-2">
+                  {options.map(({ row }) => <option key={row.batchId} value={row.batchId}>{row.assignment?.className} · {row.title}</option>)}
+                </Select>
+              ) : (
+                <Link className="min-w-0 wrap-anywhere font-medium text-[var(--accent-link)] hover:underline" to={`/batches/${assignment.batchId}`}>
+                  {assignment.className} · {assignment.title}
+                </Link>
+              )}
+              <AssignmentPanel key={assignment.id} panel={panel} assignment={assignment} />
+            </div>
+          )}
+        </section>
+      )}
       {running.length > 0 && (
         <section aria-label="AI 正在批改中" data-slot="desk-running"
-          className="max-h-28 space-y-1.5 overflow-y-auto border-b border-[var(--border-default)] pb-2 text-hb-meta text-[var(--ink-secondary)]">
+          className="min-w-0 max-h-16 flex-[1_1_18rem] overflow-y-auto text-hb-meta text-[var(--ink-secondary)]">
           {running.map(({ row, meta }) => {
             const done = Math.max(row.batch?.counts.done ?? 0, row.assignment?.counts.gradedCount ?? 0);
             const total = Math.max(row.batch?.counts.total ?? 0, done + meta.runningCount);
             return (
-              <div key={row.batchId} data-slot="batch-running-progress" className="flex items-center gap-3">
+              <div key={row.batchId} data-slot="batch-running-progress" className="flex min-h-8 items-center gap-2">
                 <span>AI 正在批改中</span>
                 <Link className="min-w-0 flex-1 truncate hover:underline" to={`/batches/${row.batchId}`}>{row.title}</Link>
                 <progress aria-label={row.title} value={done} max={total}
@@ -195,6 +200,6 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
           })}
         </section>
       )}
-    </>
+    </div>
   );
 }

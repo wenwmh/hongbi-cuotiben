@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { prefs, type User } from '@hongbi/schema';
 import { api } from '@/lib/api';
-import { FirstPasswordPage } from './FirstPasswordPage';
+import { FirstPasswordPage, firstPasswordExitPath } from './FirstPasswordPage';
 
 const student: User = {
   id: 's1', username: 'student', role: 'student', prefs: prefs.parse({}),
@@ -41,4 +41,13 @@ it('首次改密可分别显隐三项，校验通过后保存并刷新用户', a
   fireEvent.click(save);
   await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['me'] }));
   expect(update).toHaveBeenCalledExactlyOnceWith({ oldPassword: '01234567', newPassword });
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('首次改密退出保留班级码或站内登录去向', () => {
+  expect(firstPasswordExitPath({ pathname: '/join', search: '?code=382914' })).toBe('/join?code=382914');
+  expect(firstPasswordExitPath({ pathname: '/batches', search: '?code=382914' })).toBe('/join?code=382914');
+  expect(firstPasswordExitPath({ pathname: '/batches', search: '?next=%2Fpapers%3Ftab%3Dbuilder' }))
+    .toBe('/login?next=%2Fpapers%3Ftab%3Dbuilder');
+  expect(firstPasswordExitPath({ pathname: '/batches', search: '?next=//example.org' })).toBe('/login');
 });

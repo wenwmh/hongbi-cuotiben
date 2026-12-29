@@ -84,8 +84,8 @@ export function StaggerItem({ children, index = 0, className, ...props }: HTMLMo
 }
 
 /** 平滑高度折展（180ms）；可选 triggerRef 用于关闭时归还焦点。 */
-export function CollapseMotion({ open, children, className, triggerRef }: {
-  open: boolean; children: ReactNode; className?: string; triggerRef?: React.RefObject<HTMLElement | null>;
+export function CollapseMotion({ open, children, className, triggerRef, fade = true }: {
+  open: boolean; children: ReactNode; className?: string; fade?: boolean; triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
   const reduced = useReducedMotion() ?? false;
   const contentRef = React.useRef<HTMLDivElement>(null);
@@ -142,7 +142,7 @@ export function CollapseMotion({ open, children, className, triggerRef }: {
   }
   return <AnimatePresence initial={false}>{open && <motion.div ref={contentRef} aria-hidden={!open} inert={!open}
     onFocusCapture={handleFocusCapture} onBlurCapture={handleBlurCapture}
-    initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0, pointerEvents: 'none' }}
+    initial={{ height: 0, opacity: fade ? 0 : 1 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: fade ? 0 : 1, pointerEvents: 'none' }}
     onAnimationComplete={restoreFocus} transition={{ duration: 0.18, ease: EASE_EDITORIAL }}
     className={cn("overflow-hidden", className)}>{children}</motion.div>}</AnimatePresence>;
 }

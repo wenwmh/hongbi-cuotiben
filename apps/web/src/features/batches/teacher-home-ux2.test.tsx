@@ -199,6 +199,7 @@ describe('教师首页按教学任务创建', () => {
   it('三项动作直接打开对应表单或文件选择器', async () => {
     desk();
     await screen.findByText('还没有作业或阅卷记录');
+    expect(screen.queryByRole('region', { name: '今日需我处理' })).toBeNull();
     expect(button('新建作业 / 阅卷')).not.toHaveClass('desk-outline');
     expect(screen.queryByRole('group', { name: '教学任务' })).toBeNull();
     fireEvent.click(button('新建作业 / 阅卷'));
@@ -614,7 +615,8 @@ describe('今日需我处理', () => {
 
   it.each([['待核分', '/batches/review/review'], ['可发还', '/batches/b-ready']])('%s 一键直达批次人工处理区', async (label, target) => {
     const router = desk();
-    const summary = screen.getByRole('region', { name: '今日需我处理' });
+    // @regression HB-REG-REAL-E2E-20261229 待办数据到达后才显示摘要。
+    const summary = await screen.findByRole('region', { name: '今日需我处理' });
     await waitFor(() => expect(within(summary).getAllByRole('button', { name: /1 项/ })).toHaveLength(4));
     expect(within(summary).queryByRole('progressbar')).toBeNull();
     const running = screen.getByRole('region', { name: 'AI 正在批改中' });

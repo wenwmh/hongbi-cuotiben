@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Submission } from '@hongbi/schema';
-import { ArrowRight, ChevronRight, FileUp, Layers3 } from 'lucide-react';
+import { ArrowRight, FileUp, Layers3 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
@@ -128,42 +128,31 @@ export function DeskFocus({ focus, className, title }: {
   const action = remaining ? '/review' : finished ? '?tab=stats' : '';
   const processing = people.length - done - pending - failed;
   const status = deskStatus(remaining, failed, processing, missing);
-  const waiting = [processing && '处理中', missing && '批次未收'].filter(Boolean).join(' / ');
+  const waiting = [processing && '处理中', missing && `批次未收 ${missing} 人`].filter(Boolean).join(' / ');
   return (
     <section className="desk-focus" aria-label="当前作业">
       <header>
-        <div>
-          <p className="text-hb-meta">
-            <span data-slot="desk-status" data-tone={status.tone}>
-              {status.label}
-            </span>
-            {assignment ? '班级作业 · 批次进度' : '教师传卷'}
-          </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <span data-slot="desk-status" data-tone={status.tone}>{status.label}</span>
           <h2>{title}</h2>
-          <p className="text-hb-meta">{[className || assignment?.className, formatDateTime(row.createdAt)].filter(Boolean).join(' · ')}</p>
+          <p className="text-hb-meta">{[
+            assignment ? '班级作业' : '教师传卷', className || assignment?.className, formatDateTime(row.createdAt),
+          ].filter(Boolean).join(' · ')}</p>
         </div>
         <div className="desk-decision">
-          <div className="text-hb-meta">
-            待复核题项
-            <div><strong className="text-hb-kpi tabular-nums">{remaining}</strong> 项</div>
-          </div>
+          {remaining > 0 && (
+            <span className="text-hb-meta">待复核题项 <strong className="tabular-nums">{remaining}</strong> 项</span>
+          )}
           <Link to={path + action} className={remaining ? 'desk-primary' : 'desk-primary desk-outline'}>
             {remaining ? '继续复核' : finished ? '查看讲评' : '查看进度'} <ArrowRight size={16} />
           </Link>
         </div>
       </header>
-      <dl className="text-hb-subkpi tabular-nums">
-        <div><dt>批次已收</dt><dd>{submissions.length} <small>份</small></dd></div>
-        <div><dt>已完成</dt><dd>{done} <small>/ {total} {unit}</small></dd></div>
-        <div><dt>需人工复核</dt><dd>{pending} <small>{unit}</small></dd></div>
-        {assignment && !unbound
-          ? <div><dt>批次未收</dt><dd>{missing} <small>人</small></dd></div>
-          : <div><dt>批改失败</dt><dd>{failed} <small>{unit}</small></dd></div>}
-      </dl>
       <ProgressMatrix key={batchId} path={path} people={people} total={total} />
       <footer className="text-hb-meta">
-        <span className="complete">已完成 {done} {unit}</span>
-        <span className="pending">待复核 {pending} {unit} · {remaining} 项</span>
+        <b className="font-medium">已收 {submissions.length} 份</b>
+        <span className="complete">已完成 {done} / {total} {unit}</span>
+        {pending > 0 && <span className="pending">待复核 {pending} {unit} · {remaining} 项</span>}
         {failed > 0 && <span className="failed">批改失败 {failed} {unit}</span>}
         {waiting && <span>{waiting}</span>}
         <small>{unbound ? '未绑定学生的答卷按每份一格显示' : '每格一人，点击查看答卷'}</small>
@@ -173,8 +162,10 @@ export function DeskFocus({ focus, className, title }: {
 }
 
 export function DeskShortcuts({ classId }: { classId: string }) {
-  return <div className="desk-shortcuts">
-    <Link to={withClassId('/papers?tab=papers&create=1', classId)}><FileUp /><div><b>录入新试卷</b><p>Word、PDF、拍照或图片，提取后校对入库</p></div><ChevronRight /></Link>
-    <Link to={withClassId('/papers', classId)}><Layers3 /><div><b>从题库组卷</b><p>按考点选题、调整题序与分值</p></div><ChevronRight /></Link>
-  </div>;
+  return (
+    <footer className="desk-shortcuts">
+      <Link to={withClassId('/papers?tab=papers&create=1', classId)}><FileUp />录入新试卷</Link>
+      <Link to={withClassId('/papers', classId)}><Layers3 />从题库组卷</Link>
+    </footer>
+  );
 }

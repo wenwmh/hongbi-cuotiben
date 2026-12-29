@@ -28,7 +28,7 @@ export function AdminClassesPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-7 py-4">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 sm:px-6 lg:px-7 py-4">
         <div>
           <h1 className="flex items-center gap-2 font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
             <GraduationCap className="h-5 w-5 text-[var(--brand)]" />
@@ -41,7 +41,7 @@ export function AdminClassesPage() {
         <Badge tone="brand">共 {classes.length} 个班级</Badge>
       </header>
 
-      <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="flex-1 overflow-y-auto px-3 sm:px-6 lg:px-7 py-6">
         <div className="mx-auto w-full max-w-6xl space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative w-full max-w-md">
