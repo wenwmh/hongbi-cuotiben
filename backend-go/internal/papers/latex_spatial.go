@@ -2,11 +2,11 @@ package papers
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -42,108 +42,7 @@ func (s *Service) cleanupRetiredFigureKeys(ctx context.Context, keys []string) {
 	if s.store == nil || len(keys) == 0 {
 		return
 	}
-	seen := make(map[string]struct{}, len(keys))
-	for _, k := range keys {
-		t := strings.TrimSpace(k)
-		if t == "" {
-			continue
-		}
-		if _, dup := seen[t]; dup {
-			continue
-		}
-		seen[t] = struct{}{}
-		optNeedle, _ := json.Marshal([]map[string]string{{"figureImageKey": t}})
-		partNeedle, _ := json.Marshal([]map[string]any{{"structuredOptions": []map[string]string{{"figureImageKey": t}}}})
-		ref, err := s.q.IsFigureKeyReferenced(ctx, sqlcgen.IsFigureKeyReferencedParams{
-			FigureImageKey: &t,
-			Column2:        optNeedle,
-			Column3:        partNeedle,
-		})
-		if err != nil || ref {
-			continue
-		}
-		_ = s.store.Delete(ctx, t)
-	}
-}
-
-func pruneStaleSpatialRegionsTx(
-	ctx context.Context,
-	qtx *sqlcgen.Queries,
-	targetIDs []string,
-	paperID string,
-	figKey *string,
-	opts []StructuredOption,
-	parts []QuestionPart,
-) error {
-	uniq := uniqueNonEmptySorted(targetIDs)
-	if len(uniq) == 0 {
-		return nil
-	}
-	regs, err := qtx.ListSpatialRegionsByTargets(ctx, sqlcgen.ListSpatialRegionsByTargetsParams{
-		Column1: uniq,
-		Column2: paperID,
-	})
-	if err != nil || len(regs) == 0 {
-		return err
-	}
-	optKeyMap := make(map[string]string, len(opts))
-	for _, o := range opts {
-		optKeyMap[strings.ToUpper(strings.TrimSpace(o.Key))] = derefStr(o.FigureImageKey)
-	}
-	partMap := make(map[string]QuestionPart, len(parts))
-	for _, p := range parts {
-		partMap[p.ID] = p
-	}
-	matchesKey := func(cur string, crop *string) bool {
-		if cur == "" {
-			return false
-		}
-		if crop != nil && *crop != "" && *crop != cur {
-			return false
-		}
-		return true
-	}
-	var stale []string
-	for _, r := range regs {
-		switch r.TargetType {
-		case "question_stem_figure":
-			if !matchesKey(derefStr(figKey), r.CropImageKey) {
-				stale = append(stale, r.ID)
-			}
-		case "option_figure":
-			cur := optKeyMap[strings.ToUpper(strings.TrimSpace(r.SubKey))]
-			if !matchesKey(cur, r.CropImageKey) {
-				stale = append(stale, r.ID)
-			}
-		case "part_figure":
-			p, ok := partMap[r.SubKey]
-			if !ok || !matchesKey(derefStr(p.FigureImageKey), r.CropImageKey) {
-				stale = append(stale, r.ID)
-			}
-		case "part_option_figure":
-			pid, optK, ok := strings.Cut(r.SubKey, ":")
-			cur := ""
-			if ok {
-				if p, pOk := partMap[pid]; pOk {
-					want := strings.ToUpper(strings.TrimSpace(optK))
-					for _, o := range p.StructuredOptions {
-						if strings.ToUpper(strings.TrimSpace(o.Key)) == want {
-							cur = derefStr(o.FigureImageKey)
-							break
-						}
-					}
-				}
-			}
-			if !matchesKey(cur, r.CropImageKey) {
-				stale = append(stale, r.ID)
-			}
-		}
-	}
-	if len(stale) == 0 {
-		return nil
-	}
-	sort.Strings(stale)
-	return qtx.DeleteSpatialRegionsByIDs(ctx, stale)
+	_ = db.DeleteOrphans(ctx, s.pool, s.store, keys)
 }
 
 func deleteSpatialRegionsForTargetsTx(ctx context.Context, qtx *sqlcgen.Queries, targetIDs []string, paperID string) error {

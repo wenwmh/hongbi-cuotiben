@@ -248,7 +248,7 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			return splitOutcome{}, err
 		}
 		if len(inserted) > 0 {
-			if err := pruneStaleSpatialRegionsTx(r.Context(), qtx, []string{live.ID, live.QuestionID}, pid, inserted[0].FigureImageKey, inserted[0].StructuredOptions, inserted[0].Parts); err != nil {
+			if err := db.PruneStaleSpatialRegions(r.Context(), tx, derefStr(inserted[0].QuestionID), []string{live.ID, live.QuestionID}, pid); err != nil {
 				return splitOutcome{}, err
 			}
 		}

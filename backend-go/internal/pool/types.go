@@ -26,6 +26,7 @@ func (IndexVectorsArgs) InsertOpts() river.InsertOpts {
 
 // StructuredOption matches @hongbi/schema structuredOption = z.strictObject({...}).
 type StructuredOption struct {
+	HasFigureSvg   bool    `json:"hasFigureSvg,omitempty"`
 	Key            string  `json:"key"`
 	ContentLatex   string  `json:"contentLatex"`
 	FigureSvg      *string `json:"figureSvg"`
@@ -43,6 +44,7 @@ type RubricItem struct {
 // QuestionPart strictly matches @hongbi/schema questionPart = z.strictObject({...}).
 // Required fields omit omitempty so maxScore: 0 and empty arrays serialize explicitly.
 type QuestionPart struct {
+	HasFigureSvg      bool               `json:"hasFigureSvg,omitempty"`
 	FigureKind        string             `json:"figureKind,omitempty"`
 	ID                string             `json:"id"`
 	PartNo            string             `json:"partNo"`
@@ -76,6 +78,7 @@ type MatchMeta struct {
 
 // PoolQuestionView matches stripEmbedding(PoolQuestion) + optional matchMeta.
 type PoolQuestionView struct {
+	Summary     bool         `json:"summary,omitempty"`
 	Occurrences []Occurrence `json:"occurrences,omitempty"`
 	classificationView
 	ID                 string             `json:"id"`
@@ -122,6 +125,8 @@ type PaperRefView struct {
 
 // PoolQuestionDetailView is returned by GET /api/questions/{id}.
 type PoolQuestionDetailView struct {
+	EvidenceImageKey *string           `json:"evidenceImageKey,omitempty"`
+	PanelEvidence    map[string]string `json:"panelEvidence,omitempty"`
 	PoolQuestionView
 	Papers []PaperRefView `json:"papers"`
 }

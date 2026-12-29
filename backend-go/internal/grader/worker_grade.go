@@ -258,9 +258,7 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 			_ = deps.Store.Delete(ctx, k)
 		}
 	}
-	CleanupRetiredSliceKeys(ctx, q, deps.Store, saved.RetiredSliceKeys)
-	CleanupRetiredFigureKeys(ctx, q, deps.Store, saved.RetiredFigureKeys)
-	CleanupRetiredCorrectionKeys(ctx, deps.Store, saved.RetiredCorrectionKeys)
+	CleanupRetiredAssets(ctx, deps.Pool, deps.Store, saved.RetiredSliceKeys, saved.RetiredFigureKeys, saved.RetiredCorrectionKeys)
 	return nil
 }
 

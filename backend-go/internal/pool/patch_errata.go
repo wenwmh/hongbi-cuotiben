@@ -92,7 +92,7 @@ func (s *Service) execErrataTx(
 		}, 0, false)
 	}
 
-	if err := s.syncPoolQuestionToPapersAndMistakes(ctx, qtx, errataSyncParams{
+	if err := s.syncPoolQuestionToPapersAndMistakes(ctx, tx, qtx, errataSyncParams{
 		Updated: updatedView, PreviousDefaultMax: live.DefaultMaxScore, TextChanged: textChanged,
 		NextEmbedLit: nextEmbedLit, NextEmbedSpace: nextEmbedSpace, AutoLocalEmbed: autoLocalEmbed,
 		Stamp: stamp, LockedPapers: lockedPapers, RetiredKeys: retired, DiagramSpecRaw: nextDiagSpec,

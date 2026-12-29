@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -160,7 +161,7 @@ func (s *Service) replaceSlot(ctx context.Context, tx pgx.Tx, owner, paperID, it
 	if err != nil {
 		return err
 	}
-	if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{itemID}, paperID, next.FigureImageKey, parseStructuredOptions(next.StructuredOptions), newParts); err != nil {
+	if err := db.PruneStaleSpatialRegions(ctx, tx, next.ID, []string{itemID}, paperID); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `UPDATE questions q SET usage_count=(SELECT count(*) FROM paper_items pi WHERE pi.question_id=q.id)

@@ -10,7 +10,7 @@ import { patchPoolLists, refreshSharedQuestion } from '../papers/libraryCache';
 import { QuestionReferences } from '../papers/QuestionActions';
 import { QuestionDeleteDialog } from '../papers/QuestionDeleteDialog';
 import { Question, EditQuestion } from './Question';
-import { needsVector, type BankQuestion } from './catalog';
+import { evidencePanels, needsVector, type BankQuestion } from './catalog';
 import { paperEditorPath } from './usePaperList';
 import type { BankState } from './useBank';
 
@@ -104,6 +104,17 @@ export function BankDialogs({ bank }: { bank: BankState }) {
         >
           <div className="hb-work hb-stack">
             <Question q={review} />
+            {evidencePanels(review).map(({ key, label }) => (
+              <details key={key}>
+                <summary>{label}原卷裁片（仅供教师核对）</summary>
+                <img
+                  loading="lazy"
+                  src={'/api/assets/' + key.split('/').map(encodeURIComponent).join('/')}
+                  alt={label + '原卷证据裁片'}
+                  className="max-h-80 max-w-full"
+                />
+              </details>
+            ))}
             {needsVector(review) && <p className="hb-risk">请先重绘缺失的矢量图，或打开引用试卷重框。</p>}
             <QuestionReferences question={review} open={review.usageCount > 0} />
             <div className="hb-row">

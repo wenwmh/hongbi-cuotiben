@@ -117,6 +117,21 @@ func (s *Service) authorizePaperAsset(ctx context.Context, actor Actor, parts []
 	row, err := s.q.GetPaperOwnerByID(ctx, paperID)
 	if err != nil {
 		if db.IsNotFound(err) {
+			// A surviving question can retain a crop from a deleted paper.
+			// Match the exact current evidence key, never the whole prefix.
+			if actor.Role == "teacher" {
+				var owned bool
+				if err := s.pool.QueryRow(ctx, `SELECT EXISTS (
+                    SELECT FROM questions q WHERE q.owner_id=$1 AND
+                    (q.evidence_image_key=$2 OR EXISTS (
+                        SELECT FROM jsonb_each_text(q.panel_evidence) e WHERE e.value=$2
+                    )))`, actor.ID, key).Scan(&owned); err != nil {
+					return err
+				}
+				if owned {
+					return nil
+				}
+			}
 			return ErrNotFound("记录不存在")
 		}
 		return err

@@ -43,7 +43,7 @@ export function BankFilters({ bank }: { bank: BankState }) {
                   onClick={() => filter({ paper: p.id, topic: '', pending: false })}
                 >
                   {p.title}
-                  <span>{sources.data?.byId.get(p.id)?.questions.length}</span>
+                  <span>{sources.count(p.id)}</span>
                 </button>
               ))
             : [...tags]
@@ -66,7 +66,7 @@ export function BankFilters({ bank }: { bank: BankState }) {
           aria-pressed={filters.pending}
           onClick={() => {
             reset();
-            setFilters({ ...defaults, pending: true });
+            setFilters({ ...defaults, status: 'all', pending: true });
           }}
         >
           <ScanLine size={16} />

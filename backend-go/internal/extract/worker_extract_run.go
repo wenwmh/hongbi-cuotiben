@@ -345,55 +345,9 @@ func (w *ExtractPaperWorker) cleanupPrivateRunKeys(ctx context.Context, paperID 
 	}
 }
 
-// isFigureKeyReferenced checks whether a cropped figure key is referenced anywhere in DB.
-// Fail-closed: returns true on any marshal/DB error so callers never delete a potentially referenced asset (#106, P2-1).
-func isFigureKeyReferenced(ctx context.Context, pool *pgxpool.Pool, key string) bool {
-	if pool == nil || key == "" {
-		return true
-	}
-	directProbe, err := json.Marshal([]map[string]string{{"figureImageKey": key}})
-	if err != nil {
-		return true
-	}
-	nestedProbe, err := json.Marshal([]map[string]any{
-		{"structuredOptions": []map[string]string{{"figureImageKey": key}}},
-	})
-	if err != nil {
-		return true
-	}
-	var ref bool
-	err = pool.QueryRow(ctx, `
-		SELECT (
-			EXISTS(SELECT 1 FROM questions WHERE figure_image_key = $1) OR
-			EXISTS(SELECT 1 FROM questions WHERE jsonb_typeof(structured_options) = 'array' AND structured_options @> $2::jsonb) OR
-			EXISTS(SELECT 1 FROM questions WHERE jsonb_typeof(parts) = 'array' AND (parts @> $2::jsonb OR parts @> $3::jsonb)) OR
-			EXISTS(SELECT 1 FROM mistakes WHERE figure_image_key = $1) OR
-			EXISTS(SELECT 1 FROM spatial_regions WHERE crop_image_key = $1)
-		)`,
-		key, directProbe, nestedProbe,
-	).Scan(&ref)
-	if err != nil {
-		return true
-	}
-	return ref
-}
-
-// cleanupUnreferencedFigureKeys deletes only keys confirmed to have zero DB references (#106).
+// Includes crops moved to evidence by the question write and retained editions.
 func (w *ExtractPaperWorker) cleanupUnreferencedFigureKeys(ctx context.Context, paperID string, keys []string) {
-	if w.Store == nil || len(keys) == 0 {
-		return
-	}
-	seen := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		if k == "" || seen[k] {
-			continue
-		}
-		seen[k] = true
-		if isFigureKeyReferenced(ctx, w.Pool, k) {
-			continue
-		}
-		if derr := w.Store.Delete(ctx, k); derr != nil && w.Logger != nil {
-			w.Logger.Warn("failed to delete unreferenced extract figure asset", "paperId", paperID, "key", k, "err", derr)
-		}
+	if err := db.DeleteOrphans(ctx, w.Pool, w.Store, keys); err != nil && w.Logger != nil {
+		w.Logger.Warn("defer extract figure cleanup", "paperId", paperID, "err", err)
 	}
 }

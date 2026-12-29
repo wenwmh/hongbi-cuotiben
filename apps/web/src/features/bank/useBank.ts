@@ -20,7 +20,7 @@ import {
   difficulty,
   pageSize,
   requiresReview,
-  usePaperSources,
+  useCatalogSources,
   useClassRates,
   loadCatalog,
 } from './catalog';
@@ -77,12 +77,12 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     queryFn: api.listBatchSummaries,
     enabled: !!classroom,
   });
-  const sources = usePaperSources(papers.filter((p) => p.status === 'done').map((p) => p.id));
   const batches = (feed.data ?? []).filter((b) => b.classId === classroom?.id && b.paperId && b.counts.done);
   // Classes without assessment batches have no historical rates to project.
   const classId =
     room || feed.isError || feed.data?.some((b) => b.classId === classroom?.id) ? classroom?.id : undefined;
   const params = {
+    ...(classId ? { summary: true } : {}),
     classId,
     poolStatus: filters.status,
     ...(term ? { q: term, mode: 'hybrid' as const } : {}),
@@ -93,9 +93,11 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     queryKey: ['pool-questions', params],
     queryFn: ({ signal }) => listQuestions(params, signal),
   });
+  // Legacy pages lack the paper projection and still need the original list API.
+  const summary = !!classId || page.data?.items.some((q: BankQuestion) => q.paperIds != null) || page.data?.total === 0;
   const all = useQuery({
     queryKey: ['pool-questions', { poolStatus: 'all', classId }, 'catalog'],
-    queryFn: ({ signal }) => loadCatalog({ poolStatus: 'all', classId }, signal),
+    queryFn: ({ signal }) => loadCatalog({ poolStatus: 'all', classId, summary }, signal),
     enabled: Boolean(page.data && (page.data.total > pageSize || filters.status !== 'all' || term)),
     staleTime: 60000,
   });
@@ -104,8 +106,9 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     all.data ??
     (!term && filters.status === 'all' && page.data && page.data.total <= pageSize ? page.data : undefined);
   const [selectedMap, setSelectedMap] = useBasket(userId, complete?.items);
+  const sources = useCatalogSources(papers, catalog);
   const useLegacyRates = catalog.some((q) => q.classApplicableCount == null && q.classErrorRate == null);
-  const rates = useClassRates(useLegacyRates ? batches : [], sources.data?.byId);
+  const rates = useClassRates(useLegacyRates ? batches : [], sources.legacyPapers);
   const tags = new Map<string, number>();
   for (const q of catalog) {
     for (const tag of topicsOf(q)) tags.set(tag, (tags.get(tag) ?? 0) + 1);
@@ -122,15 +125,15 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   );
   const ranked = useQuery({
     queryKey: ['pool-questions', { q: term, poolStatus: filters.status, classId }, 'ranked'],
-    queryFn: ({ signal }) => loadCatalog({ ...params, offset: 0 }, signal),
-    enabled: custom && Boolean(term),
+    queryFn: ({ signal }) => loadCatalog({ ...params, summary, offset: 0 }, signal),
+    enabled: custom && Boolean(term && page.data),
   });
   const base = term ? (ranked.data?.items ?? []) : catalog;
   const matches = similar ? alternatives(similar, base, new Set([similar.id])) : base;
   const filtered = !custom
     ? []
     : matches.filter((q: BankQuestion) => {
-        const refs = sources.data?.byQuestion.get(q.id) ?? [];
+        const refs = sources.byQuestion?.get(q.id) ?? [];
         const rate = rates.data?.get(q.id);
         if (filters.status !== 'all' && q.poolStatus !== filters.status) return false;
         if (filters.type !== '全部' && category(q) !== filters.type + '题') return false;

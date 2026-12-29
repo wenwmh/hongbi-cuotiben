@@ -19,6 +19,9 @@ type classificationInput struct {
 }
 
 type classificationView struct {
+	HasFigureSvg         bool     `json:"hasFigureSvg"`
+	PaperIDs             []string `json:"paperIds"`
+	TopicIDs             []string `json:"topicIds"`
 	PrimaryTopic         string   `json:"primaryTopic"`
 	SecondaryTopics      []string `json:"secondaryTopics"`
 	Tags                 []string `json:"tags"`
@@ -129,7 +132,10 @@ func (s *Service) projectQuestions(ctx context.Context, items []PoolQuestionView
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id,difficulty,assessment_source,`+pendingSVG+`,
  (SELECT count(DISTINCT pi.paper_id) FROM paper_items pi WHERE pi.question_id=questions.id AND pi.owner_id=questions.owner_id),
- stats.n,stats.rate FROM questions
+ stats.n,stats.rate,passive_svg(figure_svg),topic_ids,
+ ARRAY(SELECT pi.paper_id FROM paper_items pi JOIN papers p ON p.id=pi.paper_id AND p.owner_id=pi.owner_id
+ WHERE pi.question_id=questions.id AND pi.owner_id=questions.owner_id AND p.status='done' ORDER BY pi.created_at,pi.id)
+ FROM questions
  LEFT JOIN LATERAL (
  SELECT count(*) n,avg((r.score<r.max_score)::int)::float8 rate`+completedAssessments+`
  AND $2::text<>'' AND b.class_id=$2
@@ -143,7 +149,7 @@ func (s *Service) projectQuestions(ctx context.Context, items []PoolQuestionView
 	for rows.Next() {
 		var id string
 		var v classificationView
-		if err := rows.Scan(&id, &v.Difficulty, &v.AssessmentSource, &v.PendingVector, &v.AssemblyCount, &v.ClassApplicableCount, &v.ClassErrorRate); err != nil {
+		if err := rows.Scan(&id, &v.Difficulty, &v.AssessmentSource, &v.PendingVector, &v.AssemblyCount, &v.ClassApplicableCount, &v.ClassErrorRate, &v.HasFigureSvg, &v.TopicIDs, &v.PaperIDs); err != nil {
 			return err
 		}
 		meta[id] = v

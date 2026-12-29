@@ -137,8 +137,6 @@ func TestPGRemediationStudentSearchVisibility(t *testing.T) {
 func TestPGRemediationCleanupAndStudentSyncMistake(t *testing.T) {
 	env := setupPGEnv(t)
 	ctx := context.Background()
-	q := sqlcgen.New(env.pool)
-
 	teacherID, _ := seedUserAndSession(t, env, "t_sync", "teacher")
 	stuID, _ := seedUserAndSession(t, env, "s_sync", "student")
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -165,7 +163,7 @@ func TestPGRemediationCleanupAndStudentSyncMistake(t *testing.T) {
 	mustExec(`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, parts, content_fingerprint, created_at, updated_at)
 		VALUES ($1,$2,'verified','math','written',10,'题干',$3,'fp-1',$4,$4)`, qID, teacherID, nestedParts, now)
 
-	grader.CleanupRetiredFigureKeys(ctx, q, env.store, []string{srKey, nestedKey})
+	grader.CleanupRetiredAssets(ctx, env.pool, env.store, []string{srKey, nestedKey})
 	if _, err := env.store.Get(ctx, srKey, 1024); err != nil {
 		t.Fatalf("spatial_regions referenced key was mistakenly deleted: %v", err)
 	}
@@ -175,7 +173,7 @@ func TestPGRemediationCleanupAndStudentSyncMistake(t *testing.T) {
 	// Fail-closed check: canceled ctx -> DB error MUST skip deletion!
 	canceledCtx, cancelNow := context.WithCancel(ctx)
 	cancelNow()
-	grader.CleanupRetiredFigureKeys(canceledCtx, q, env.store, []string{failClosedKey})
+	grader.CleanupRetiredAssets(canceledCtx, env.pool, env.store, []string{failClosedKey})
 	if _, err := env.store.Get(ctx, failClosedKey, 1024); err != nil {
 		t.Fatalf("fail-closed check failed: key was deleted despite DB ctx error: %v", err)
 	}

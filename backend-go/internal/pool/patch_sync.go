@@ -2,9 +2,10 @@ package pool
 
 import (
 	"context"
-	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
 )
 
@@ -26,7 +27,7 @@ type errataSyncParams struct {
 }
 
 func (s *Service) syncPoolQuestionToPapersAndMistakes(
-	ctx context.Context, qtx *sqlcgen.Queries, p errataSyncParams,
+	ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queries, p errataSyncParams,
 ) error {
 	linkedItems, err := qtx.LockPaperItemsByQuestionID(ctx, p.Updated.ID)
 	if err != nil {
@@ -88,7 +89,7 @@ func (s *Service) syncPoolQuestionToPapersAndMistakes(
 
 	// Prune stale spatial_regions whose crop key no longer matches.
 	targets := append([]string{p.Updated.ID}, linkedSlotIDs...)
-	return pruneStaleSpatialRegionsTx(ctx, qtx, targets, "", p.Updated.FigureImageKey, p.Updated.StructuredOptions, p.Updated.Parts)
+	return db.PruneStaleSpatialRegions(ctx, tx, p.Updated.ID, targets, "")
 }
 
 func (s *Service) syncLinkedMistakesTx(
@@ -165,104 +166,4 @@ func (s *Service) syncLinkedMistakesTx(
 		}
 	}
 	return nil
-}
-
-func pruneStaleSpatialRegionsTx(
-	ctx context.Context,
-	qtx *sqlcgen.Queries,
-	targetIDs []string,
-	paperID string,
-	figImageKey *string,
-	opts []StructuredOption,
-	parts []QuestionPart,
-) error {
-	unique := sortedUnique(targetIDs)
-	if len(unique) == 0 {
-		return nil
-	}
-	type srRow struct {
-		id, targetType, subKey string
-		cropKey                *string
-	}
-	var regions []srRow
-	if paperID != "" {
-		rows, err := qtx.ListSpatialRegionsByTargetIDsAndPaper(ctx, sqlcgen.ListSpatialRegionsByTargetIDsAndPaperParams{
-			Column1: unique,
-			OwnerID: paperID,
-		})
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			regions = append(regions, srRow{r.ID, r.TargetType, r.SubKey, r.CropImageKey})
-		}
-	} else {
-		rows, err := qtx.ListSpatialRegionsByTargetIDs(ctx, unique)
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			regions = append(regions, srRow{r.ID, r.TargetType, r.SubKey, r.CropImageKey})
-		}
-	}
-	if len(regions) == 0 {
-		return nil
-	}
-
-	optByKey := make(map[string]string, len(opts))
-	for _, o := range opts {
-		optByKey[strings.ToUpper(strings.TrimSpace(o.Key))] = derefStr(o.FigureImageKey)
-	}
-	type partInfo struct {
-		figKey string
-		opts   map[string]string
-	}
-	partByID := make(map[string]partInfo, len(parts))
-	for _, pt := range parts {
-		po := make(map[string]string, len(pt.StructuredOptions))
-		for _, o := range pt.StructuredOptions {
-			po[strings.ToUpper(strings.TrimSpace(o.Key))] = derefStr(o.FigureImageKey)
-		}
-		partByID[pt.ID] = partInfo{figKey: derefStr(pt.FigureImageKey), opts: po}
-	}
-
-	matches := func(currentKey string, cropKey *string) bool {
-		if currentKey == "" {
-			return false
-		}
-		if cropKey != nil && *cropKey != "" && *cropKey != currentKey {
-			return false
-		}
-		return true
-	}
-
-	var stale []string
-	for _, reg := range regions {
-		switch reg.targetType {
-		case "question_stem_figure":
-			if !matches(derefStr(figImageKey), reg.cropKey) {
-				stale = append(stale, reg.id)
-			}
-		case "option_figure":
-			cur := optByKey[strings.ToUpper(strings.TrimSpace(reg.subKey))]
-			if !matches(cur, reg.cropKey) {
-				stale = append(stale, reg.id)
-			}
-		case "part_figure":
-			pi, ok := partByID[strings.TrimSpace(reg.subKey)]
-			if !ok || !matches(pi.figKey, reg.cropKey) {
-				stale = append(stale, reg.id)
-			}
-		case "part_option_figure":
-			pid, optKey, found := strings.Cut(reg.subKey, ":")
-			pi, ok := partByID[strings.TrimSpace(pid)]
-			if !found || !ok || !matches(pi.opts[strings.ToUpper(strings.TrimSpace(optKey))], reg.cropKey) {
-				stale = append(stale, reg.id)
-			}
-		}
-	}
-	if len(stale) == 0 {
-		return nil
-	}
-	return qtx.DeleteSpatialRegionsByIDs(ctx, sortedUnique(stale))
 }

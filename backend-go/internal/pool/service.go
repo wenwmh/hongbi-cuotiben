@@ -108,6 +108,9 @@ func (s *Service) MountRoutes(r chi.Router) {
 	// Question Pool CRUD, progressive listing, verify, delete-preview, detach delete, search
 	r.Get("/questions", s.bridge.Wrap(s.handleListQuestions))
 	r.Post("/questions", s.bridge.Wrap(s.handleCreateQuestion))
+	r.Post("/questions/details", s.bridge.Wrap(s.questionDetails))
+	r.Post("/questions/archive/export", s.bridge.Wrap(s.exportArchive))
+	r.Post("/questions/archive/import", s.bridge.Wrap(s.importArchive))
 	r.Post("/questions/delete-preview", s.bridge.Wrap(s.handleDeletePreview))
 	r.Post("/questions/search", s.bridge.Wrap(s.handleSearchPaperQuestions))
 	r.Get("/questions/{id}/similar", s.bridge.Wrap(s.handleSimilar))

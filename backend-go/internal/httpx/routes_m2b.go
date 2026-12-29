@@ -64,6 +64,7 @@ func MountM2BRoutesWithOptions(netOpts netguard.Options, rerank pool.RerankFunc)
 			return
 		}
 		svc.MountRoutes(s.APIRouter())
+		s.APIRouter().Post("/admin/storage/orphans", s.Wrap(s.storageOrphans))
 	}
 }
 

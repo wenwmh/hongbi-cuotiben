@@ -110,13 +110,11 @@ func (s *Service) handleDeletePaper(w http.ResponseWriter, r *http.Request) erro
 
 	// Best-effort post-commit storage cleanup
 	if s.store != nil {
+		keys := append(out.pageKeys, out.retiredFigKeys...)
 		for _, f := range append(parseSourceAssets(out.live.SourceFiles), parseSourceAssets(out.live.AnswerFiles)...) {
-			_ = s.store.Delete(r.Context(), f.Key)
+			keys = append(keys, f.Key)
 		}
-		if err := assets.DeletePageObjects(context.Background(), s.store, out.pageKeys); err != nil {
-			s.logger.Warn("delete paper pages", "paper", out.live.ID, "err", err)
-		}
-		s.cleanupRetiredFigureKeys(r.Context(), out.retiredFigKeys)
+		s.cleanupRetiredFigureKeys(r.Context(), keys)
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil

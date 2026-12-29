@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -285,7 +286,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			return mergeOutcome{}, err
 		}
-		if err := pruneStaleSpatialRegionsTx(r.Context(), qtx, []string{savedPQ.ID, first.QuestionID, mergedQID}, pid, figImg, normStruct, mergedParts); err != nil {
+		if err := db.PruneStaleSpatialRegions(r.Context(), tx, mergedQID, []string{savedPQ.ID, first.QuestionID, mergedQID}, pid); err != nil {
 			return mergeOutcome{}, err
 		}
 		allAffectedQIDs := append(pickedQIDs, mergedQID)

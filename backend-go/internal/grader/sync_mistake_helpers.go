@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
@@ -40,67 +42,14 @@ func RecomputeSubmissionTx(
 	return updated, sub.ExportKey, sub.ExportDetailedKey, err
 }
 
-// CleanupRetiredFigureKeys performs fail-closed reference checks across questions, paper_questions,
-// mistakes, spatial_regions.crop_image_key, and nested parts[].structuredOptions before deleting.
-func CleanupRetiredFigureKeys(ctx context.Context, q *sqlcgen.Queries, store storage.Store, keys []string) {
-	if store == nil || q == nil || len(keys) == 0 {
-		return
+// CleanupRetiredAssets checks figures, answer slices and corrections together
+// after commit. A failed reference check leaves the files for the next scan.
+func CleanupRetiredAssets(ctx context.Context, pool *pgxpool.Pool, store storage.Store, groups ...[]string) {
+	var keys []string
+	for _, group := range groups {
+		keys = append(keys, group...)
 	}
-	seen := make(map[string]bool)
-	for _, k := range keys {
-		if k == "" || seen[k] {
-			continue
-		}
-		seen[k] = true
-		directProbe := mustMarshalNoEscape([]map[string]string{{"figureImageKey": k}})
-		nestedProbe := mustMarshalNoEscape([]map[string]any{
-			{"structuredOptions": []map[string]string{{"figureImageKey": k}}},
-		})
-		ref, err := q.IsFigureKeyReferenced(ctx, sqlcgen.IsFigureKeyReferencedParams{
-			FigureImageKey: &k,
-			Column2:        directProbe,
-			Column3:        nestedProbe,
-		})
-		// Fail-closed: if DB check errors or key is still referenced anywhere, never delete!
-		if err != nil || ref {
-			continue
-		}
-		_ = store.Delete(ctx, k)
-	}
-}
-
-// CleanupRetiredSliceKeys performs fail-closed reference checks across question_results.answer_slice_key
-// and spatial_regions.crop_image_key before physically deleting retired answer slices.
-func CleanupRetiredSliceKeys(ctx context.Context, q *sqlcgen.Queries, store storage.Store, keys []string) {
-	if store == nil || q == nil || len(keys) == 0 {
-		return
-	}
-	seen := make(map[string]bool)
-	for _, k := range keys {
-		if k == "" || seen[k] {
-			continue
-		}
-		seen[k] = true
-		ref, err := q.IsAnswerSliceKeyReferenced(ctx, &k)
-		if err != nil || ref {
-			continue
-		}
-		_ = store.Delete(ctx, k)
-	}
-}
-
-func CleanupRetiredCorrectionKeys(ctx context.Context, store storage.Store, keys []string) {
-	if store == nil {
-		return
-	}
-	seen := make(map[string]bool)
-	for _, k := range keys {
-		if k == "" || seen[k] {
-			continue
-		}
-		seen[k] = true
-		_ = store.Delete(ctx, k)
-	}
+	_ = db.DeleteOrphans(ctx, pool, store, keys)
 }
 
 func collectCorrectionKeys(raw []byte) []string {

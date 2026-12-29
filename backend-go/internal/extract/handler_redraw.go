@@ -199,7 +199,7 @@ func (s *Service) handleRedrawPaperQuestion(w http.ResponseWriter, r *http.Reque
 	return nil
 }
 
-// Always recrop the original rendered page. A stored illustration may have
+// Prefer a fresh crop of the original page. An illustration may have
 // had handwriting erased and a nested option cannot stand in for the stem.
 func (s *Service) redrawReference(ctx context.Context, target redrawTarget) (*agent.PageImage, error) {
 	items, err := s.q.ListPaperQuestionsByQuestionID(ctx, target.QuestionID)
@@ -265,5 +265,20 @@ func (s *Service) redrawReference(ctx context.Context, target redrawTarget) (*ag
 			}
 		}
 	}
-	return nil, nil
+	// Older imports and questions whose source paper was removed may only
+	// have private evidence. A nested choice or part is never a stem reference.
+	var key string
+	if err := s.pool.QueryRow(ctx, `SELECT coalesce(nullif(evidence_image_key,''),panel_evidence->>'stem','')
+ FROM questions WHERE id=$1 AND owner_id=$2`, target.QuestionID, target.OwnerID).Scan(&key); err != nil {
+		return nil, err
+	}
+	if key == "" || s.store == nil {
+		return nil, nil
+	}
+	raw, err := s.store.Get(ctx, key, maxRenderedPageBytes)
+	if err != nil {
+		return nil, err
+	}
+	scaled, mime := resizeRawImageMaxEdge(raw, 1280, 90)
+	return &agent.PageImage{Page: 1, Data: base64.StdEncoding.EncodeToString(scaled), MimeType: mime, Label: "原题局部配图参考"}, nil
 }

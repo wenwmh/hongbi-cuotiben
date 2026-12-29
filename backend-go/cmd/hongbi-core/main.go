@@ -258,7 +258,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 	graderDeps := &grader.WorkerDeps{
 		Pool:           pool,
 		Box:            box,
-		Store:          store,
+		Store:          db.ProtectStorage(pool, store),
 		PyTools:        pyClient,
 		Engine:         reactEngine,
 		NotifyBus:      notifyBus,

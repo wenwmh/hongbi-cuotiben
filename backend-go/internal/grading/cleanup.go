@@ -201,75 +201,64 @@ func cleanupOrphanedAutoDraftPaperTx(
 	return nil
 }
 
+// RetainedAssetKeys includes assets temporarily kept alive only by undo.
+func (s *Service) RetainedAssetKeys() map[string]bool {
+	figures, corrections, slices := s.undo.RetainedKeys()
+	for key := range corrections {
+		figures[key] = true
+	}
+	for key := range slices {
+		figures[key] = true
+	}
+	return figures
+}
+
 func (s *Service) cleanupRetiredAssets(ctx context.Context, figures, corrections []string, slices []releasedSliceEntry, _ []string) {
-	if s.store == nil {
+	keys := append([]string{}, figures...)
+	keys = append(keys, corrections...)
+	for _, entry := range slices {
+		keys = append(keys, entry.Key)
+	}
+	s.deleteUnreferenced(ctx, keys)
+}
+
+func (s *Service) deleteUnreferenced(ctx context.Context, keys []string) {
+	if s.store == nil || len(keys) == 0 {
 		return
 	}
-	retFigs, retCorrs, retSlices := s.undo.RetainedKeys()
-	seenFig := make(map[string]bool)
-	for _, k := range figures {
-		if k == "" || seenFig[k] || retFigs[k] {
-			continue
-		}
-		seenFig[k] = true
-		if ref, err := s.q.IsFigureKeyReferenced(ctx, k); err == nil && !ref {
-			_ = s.store.Delete(ctx, k)
+	retained := s.RetainedAssetKeys()
+	candidates := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if key != "" && !retained[key] {
+			candidates = append(candidates, key)
 		}
 	}
-	if len(corrections) > 0 {
-		seenCorr := make(map[string]bool)
-		for _, k := range corrections {
-			if k == "" || seenCorr[k] || retCorrs[k] {
-				continue
-			}
-			seenCorr[k] = true
-			if ref, err := s.q.IsCorrectionImageKeyReferenced(ctx, k); err == nil && !ref {
-				_ = s.store.Delete(ctx, k)
-			}
-		}
-	}
-	seenSlice := make(map[string]bool)
-	for _, entry := range slices {
-		if entry.Key == "" || seenSlice[entry.Key] || retSlices[entry.Key] {
-			continue
-		}
-		seenSlice[entry.Key] = true
-		if exists, err := s.q.ExistsQuestionResultBySliceKey(ctx, &entry.Key); err == nil && !exists {
-			_ = s.store.Delete(ctx, entry.Key)
-		}
+	if err := db.DeleteOrphans(ctx, s.pool, s.store, candidates); err != nil {
+		s.logger.Warn("defer asset cleanup", "err", err)
 	}
 }
 
 func (s *Service) deleteStorageKeys(ctx context.Context, keys ...*string) {
-	if s.store == nil {
-		return
-	}
-	for _, k := range keys {
-		if k != nil && *k != "" {
-			_ = s.store.Delete(ctx, *k)
+	var candidates []string
+	for _, key := range keys {
+		if key != nil {
+			candidates = append(candidates, *key)
 		}
 	}
+	s.deleteUnreferenced(ctx, candidates)
 }
 
 func (s *Service) removeAssets(ctx context.Context, files []SourceAsset) {
-	if s.store == nil {
-		return
-	}
+	keys := make([]string, 0, len(files))
 	for _, f := range files {
-		if f.Key != "" {
-			_ = s.store.Delete(ctx, f.Key)
-		}
+		keys = append(keys, f.Key)
 	}
+	s.deleteUnreferenced(ctx, keys)
 }
 
 func (s *Service) deletePageKeys(ctx context.Context, subs []sqlcgen.Submission, keys []string) {
-	if s.store == nil {
-		return
-	}
 	for _, sub := range subs {
 		keys = append(keys, assets.SubmissionPageKeys(submissionPageSet(sub), int(sub.PageCount))...)
 	}
-	if err := assets.DeletePageObjects(ctx, s.store, keys); err != nil {
-		s.logger.Warn("delete submission pages", "err", err)
-	}
+	s.deleteUnreferenced(ctx, keys)
 }

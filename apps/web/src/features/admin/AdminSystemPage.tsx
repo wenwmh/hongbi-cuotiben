@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { CheckCircle2, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Sparkles } from 'lucide-react';
+import { StoragePanel } from './StoragePanel';
 import { api } from '@/lib/api';
 import { useBrand } from '@/lib/brand';
 import { useSubmitLock } from '@/lib/useSubmitLock';
@@ -123,6 +124,8 @@ export function AdminSystemPage() {
                 </div>
               </dl>
             </Card>
+
+            <StoragePanel />
 
             <Card className="p-5 space-y-3">
               <div className="flex items-center gap-2">

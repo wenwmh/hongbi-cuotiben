@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { api } from '@/lib/api';
-import { difficulty, listQuestions, loadCatalog, needsVector } from './catalog';
+import { difficulty, evidencePanels, hasCatalogSvg, listQuestions, loadCatalog, needsVector, type BankQuestion } from './catalog';
 import { alternatives, groupQuestions, move, numbered, total } from '../paper-builder/structure';
 
 const q = {
@@ -98,4 +98,19 @@ it('目录请求保留全部状态与显式候选筛选', async () => {
   } finally {
     list.mockRestore();
   }
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('目录识别嵌套选项的矢量图，按证据文件合并面板标签', () => {
+  const nested = {
+    ...q,
+    parts: [{ id: 'p', partNo: '2', structuredOptions: [{ key: 'A', hasFigureSvg: true }] }],
+    evidenceImageKey: 'a.png',
+    panelEvidence: { 'part/p': 'a.png', 'part/p/option/A': 'b.png' },
+  } as unknown as BankQuestion;
+  expect(hasCatalogSvg(nested)).toBe(true);
+  expect(evidencePanels(nested)).toEqual([
+    { key: 'a.png', label: '题干、小问 2' },
+    { key: 'b.png', label: '小问 2 · 选项 A' },
+  ]);
 });

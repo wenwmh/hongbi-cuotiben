@@ -139,8 +139,7 @@ func (s *Service) execForkVariantTx(
 				return patchTxOutcome{}, err
 			}
 		}
-		if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{reboundItem.ID}, reboundItem.PaperID,
-			nextFigKey, norm.StructuredOptions, norm.Parts); err != nil {
+		if err := db.PruneStaleSpatialRegions(ctx, tx, created.ID, []string{reboundItem.ID}, reboundItem.PaperID); err != nil {
 			return patchTxOutcome{}, err
 		}
 	}
