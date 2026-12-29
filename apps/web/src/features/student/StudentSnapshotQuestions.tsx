@@ -33,7 +33,7 @@ export function StudentSnapshotQuestions({ questions }: { questions: StudentAssi
     <section aria-label="在线题面" className="min-w-0 max-w-full divide-y divide-[var(--border-default)] bg-[var(--bg-surface)]">
       {[...questions].sort((a, b) => a.orderIndex - b.orderIndex).map((question) => (
         <details key={question.index} open className="min-w-0 py-3">
-          <summary className="cursor-pointer py-2 text-sm font-semibold text-[var(--brand)]">
+          <summary className="min-h-[44px] cursor-pointer py-3 text-sm font-semibold text-[var(--brand)]">
             第 {question.no} 题
           </summary>
           <QuestionContent item={question} />

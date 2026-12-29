@@ -48,7 +48,7 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
     onChange({ window, from: start, to: end });
   }
 
-  const field = 'min-h-10 rounded border border-[var(--border-default)] bg-white px-2 text-sm';
+  const field = 'min-h-[44px] rounded border border-[var(--border-default)] bg-white px-2 text-sm';
   const pendingRange = custom && (!valid || from !== scope.from || to !== scope.to);
   const disabled = loading || pendingRange || download.isPending || !mistakes.length || mistakes.length > 200;
   return <section aria-label="校历复习窗口" className="space-y-2 text-sm">
@@ -72,7 +72,10 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
       {custom && !valid && <span role="status">请填写起止日期，开始日期须早于结束日期（不含）。</span>}
     </div>
     <div className="flex flex-wrap items-center gap-3">
-      <label><input type="checkbox" checked={includeAnswers} onChange={e => setIncludeAnswers(e.target.checked)} /> 附已开放的答案与解析</label>
+      <label className="inline-flex min-h-[44px] items-center gap-1.5">
+        <input type="checkbox" checked={includeAnswers} onChange={e => setIncludeAnswers(e.target.checked)} />
+        附已开放的答案与解析
+      </label>
       <button className={field + ' disabled:opacity-50'} disabled={disabled} onClick={() => download.mutate(true)}>
         打印 / 另存为 PDF
       </button>

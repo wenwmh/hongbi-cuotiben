@@ -22,6 +22,7 @@ export function useBatchPapers({ detail }: {
 
   useEffect(() => {
     setLinkPaperOpen(false);
+    setPromoteModalOpen(false);
     setLinkPaperFieldError(undefined);
     setLinkPaperFormError(undefined);
   }, [batchId]);
