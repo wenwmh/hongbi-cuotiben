@@ -32,7 +32,9 @@ func (s *Service) exportArchive(w http.ResponseWriter, r *http.Request) error {
    EXISTS(SELECT FROM questions src WHERE src.owner_id=$1 AND src.id=split_part(key,'/',2)
      AND starts_with(key,'questions/'||src.id||'/figures/'))
    OR EXISTS(SELECT FROM papers p WHERE p.owner_id=$1 AND p.id=split_part(key,'/',2)
-     AND starts_with(key,'papers/'||p.id||'/figures/'))
+     AND (starts_with(key,'papers/'||p.id||'/figures/')
+       OR EXISTS (SELECT FROM paper_items pi WHERE pi.paper_id=p.id AND pi.owner_id=p.owner_id
+          AND pi.id=split_part(key,'/',4) AND starts_with(key,'papers/'||p.id||'/questions/'||pi.id||'/figures/'))))
  ) AND NOT EXISTS(SELECT FROM question_figures f WHERE f.image_key=key AND kind='evidence_crop'))
  FROM questions WHERE owner_id=$1 AND id=ANY($2::text[]) ORDER BY array_position($2,id)`, actor.ID, ids)
 	if err != nil {

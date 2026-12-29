@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -52,7 +54,7 @@ type editWriteArgs struct {
 	retired            map[string]struct{}
 }
 
-func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editWriteArgs) (PaperQuestionView, []string, error) {
+func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queries, a editWriteArgs) (PaperQuestionView, []string, error) {
 	var indexQIDs []string
 	if a.mode == "fork_variant" {
 		hist, err := qtx.CheckPaperPositionHistory(ctx, sqlcgen.CheckPaperPositionHistoryParams{
@@ -124,7 +126,7 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 		}); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
-		if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{a.old.ID}, a.pid, a.baseFigKey, a.normStruct, forkedParts); err != nil {
+		if err := db.PruneStaleSpatialRegions(ctx, tx, newPool.ID, []string{a.old.ID}, a.pid); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
 		return view, indexQIDs, nil
@@ -228,11 +230,11 @@ func applyQuestionEditWriteTx(ctx context.Context, qtx *sqlcgen.Queries, a editW
 		if err := syncLinkedMistakesTx(ctx, qtx, *updatedPool, syncPlan.linkedPQIDs, a.stamp, a.retired, a.autoEmbed); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
-		if err := pruneStaleSpatialRegionsTx(ctx, qtx, append([]string{updatedPool.ID}, syncPlan.linkedPQIDs...), "", updatedPool.FigureImageKey, a.normStruct, a.nextPoolParts); err != nil {
+		if err := db.PruneStaleSpatialRegions(ctx, tx, updatedPool.ID, append([]string{updatedPool.ID}, syncPlan.linkedPQIDs...), ""); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
 	} else {
-		if err := pruneStaleSpatialRegionsTx(ctx, qtx, []string{a.old.ID, a.old.QuestionID}, a.pid, a.baseFigKey, a.normStruct, a.nextPoolParts); err != nil {
+		if err := db.PruneStaleSpatialRegions(ctx, tx, a.old.QuestionID, []string{a.old.ID, a.old.QuestionID}, a.pid); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
 	}

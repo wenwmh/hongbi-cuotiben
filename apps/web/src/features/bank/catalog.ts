@@ -21,6 +21,7 @@ export type BankQuestion = PoolQuestionView & {
   evidenceImageKey?: string;
   panelEvidence?: Record<string, string>;
   paperIds?: string[];
+  topicIds?: string[];
   difficulty?: 'easy' | 'medium' | 'hard' | null;
   assessmentSource?: AssessmentSource | null;
   primaryTopic?: string;
@@ -70,6 +71,31 @@ export function difficulty(q: BankQuestion) {
 }
 
 type Figure = { hasFigureSvg?: boolean; figureImageKey?: string | null; figureSvg?: string | null };
+
+export function hasCatalogSvg(q: BankQuestion) {
+  const available = (panel: Figure) => !!(panel.hasFigureSvg || panel.figureSvg);
+  return available(q) || q.structuredOptions?.some(available) ||
+    q.parts?.some((part) => available(part) || part.structuredOptions?.some(available));
+}
+
+export function evidencePanels(q: BankQuestion) {
+  const labels = new Map<string, string[]>();
+  const add = (key: string | undefined, label: string) => {
+    if (!key) return;
+    const names = labels.get(key) ?? [];
+    if (!names.includes(label)) names.push(label);
+    labels.set(key, names);
+  };
+  add(q.evidenceImageKey, '题干');
+  for (const [panel, key] of Object.entries(q.panelEvidence ?? {})) {
+    const [parent, option] = panel.split('/option/');
+    const partId = parent.slice('part/'.length);
+    const part = q.parts?.find((p) => p.id === partId);
+    const name = parent === 'stem' ? '题干' : '小问 ' + (part?.partNo ?? partId);
+    add(key, option ? name + ' · 选项 ' + option : name);
+  }
+  return Array.from(labels, ([key, names]) => ({ key, label: names.join('、') }));
+}
 
 function missingVector(figures: Figure[]) {
   const media = figures.filter((item) => item.figureImageKey || item.figureSvg || item.hasFigureSvg);

@@ -25,7 +25,7 @@ type regradeCommitInput struct {
 
 func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeCommitInput) error {
 	deps := w.Deps
-	q := sqlcgen.New(deps.Pool)
+
 	autoLocal := shouldAutoLocalEmbed(ctx, deps, in.batchID)
 
 	type commitResult struct {
@@ -328,10 +328,11 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 	if in.writtenSlice != nil && (cr.nextSliceKey == nil || *cr.nextSliceKey != *in.writtenSlice) {
 		_ = deps.Store.Delete(ctx, *in.writtenSlice)
 	}
+	var slices []string
 	if cr.retiredSliceKey != nil {
-		CleanupRetiredSliceKeys(ctx, q, deps.Store, []string{*cr.retiredSliceKey})
+		slices = append(slices, *cr.retiredSliceKey)
 	}
-	CleanupRetiredFigureKeys(ctx, q, deps.Store, cr.syncOut.RetiredFigureKeys)
-	CleanupRetiredCorrectionKeys(ctx, deps.Store, cr.syncOut.RetiredCorrectionKeys)
+	CleanupRetiredAssets(ctx, deps.Pool, deps.Store, slices,
+		cr.syncOut.RetiredFigureKeys, cr.syncOut.RetiredCorrectionKeys)
 	return nil
 }

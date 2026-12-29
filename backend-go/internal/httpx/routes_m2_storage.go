@@ -1,7 +1,9 @@
 package httpx
 
 import (
+	"bufio"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
@@ -33,9 +36,17 @@ func (s *Server) storageOrphans(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		DryRun *bool `json:"dryRun"`
 	}
-	if r.ContentLength != 0 {
-		if err := DecodeStrictJSON(w, r, 1024, &body); err != nil {
-			return err
+	// Even when a client sends Content-Type: application/json, an empty
+	// chunked POST is the default scan. Peek without consuming JSON bytes.
+	if r.Body != nil && r.ContentLength != 0 {
+		reader := bufio.NewReader(r.Body)
+		if _, err := reader.Peek(1); err != nil && err != io.EOF {
+			return ErrBadRequest("请求体读取失败")
+		} else if err == nil {
+			r.Body = io.NopCloser(reader)
+			if err := DecodeOptionalStrictJSON(w, r, 1024, &body); err != nil {
+				return err
+			}
 		}
 	}
 	report := orphanReport{DryRun: body.DryRun == nil || *body.DryRun}
@@ -91,10 +102,12 @@ func (s *Server) storageOrphans(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var retained map[string]bool
-	if grading := GradingService(s); grading != nil {
-		retained = grading.RetainedAssetKeys()
-	}
+	grading := GradingService(s)
 	err = db.VisitOrphans(r.Context(), s.Pool(), keys, report.DryRun, func(key string) error {
+		// On a cleanup pass the transaction holds the reference locks here.
+		if retained == nil && grading != nil {
+			retained = grading.RetainedAssetKeys()
+		}
 		if retained[key] {
 			return nil
 		}
@@ -119,6 +132,10 @@ func (s *Server) storageOrphans(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	})
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			return ErrConflict("文件引用正在更新，请稍后重试")
+		}
 		return err
 	}
 	WriteJSON(w, http.StatusOK, report)

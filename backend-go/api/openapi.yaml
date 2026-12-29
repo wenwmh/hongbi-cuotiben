@@ -282,7 +282,7 @@ paths:
         '400': {description: Invalid request}
         '401': {description: Sign-in required}
         '403': {description: Admin required}
-        '409': {description: Storage backend does not support local inspection}
+        '409': {description: Storage backend does not support local inspection or asset references are busy}
   /api/admin/search-index:
     get:
       operationId: getAdminSearchIndex
@@ -10766,18 +10766,23 @@ components:
       type: object
       required: [key, contentLatex]
       properties:
+        hasFigureSvg: {type: boolean, description: SVG available on the full option}
         key:
           type: string
         contentLatex:
           type: string
-        figureSvg:
-          type: string
-        figureImageKey:
-          type: string
+        figureSvg: {type: [string, 'null']}
+        figureImageKey: {type: [string, 'null']}
     QuestionPart:
       type: object
       required: [id, partNo, maxScore, stemLatex]
       properties:
+        hasFigureSvg: {type: boolean, description: SVG available on the full part}
+        figureSvg: {type: [string, 'null']}
+        figureImageKey: {type: [string, 'null']}
+        structuredOptions:
+          type: array
+          items: {$ref: '#/components/schemas/StructuredOption'}
         optionsJson:
           type: array
           maxItems: 40
@@ -11020,6 +11025,10 @@ components:
       type: object
       required: [id, ownerId, poolStatus, kind, defaultMaxScore, stemLatex, updatedAt]
       properties:
+        summary: {type: boolean, description: Lightweight catalog row with media and solutions deferred}
+        hasFigureSvg: {type: boolean, description: Stem SVG available on the full question}
+        paperIds: {type: array, items: {type: string}}
+        topicIds: {type: array, items: {type: string}, description: Ordered taxonomy node IDs}
         matchMeta: {$ref: '#/components/schemas/SearchMatchMeta'}
         occurrences: {$ref: '#/components/schemas/SearchOccurrences'}
         primaryTopic: {type: string}
@@ -11065,10 +11074,8 @@ components:
           type: string
         figureKind:
           type: string
-        figureSvg:
-          type: string
-        figureImageKey:
-          type: string
+        figureSvg: {type: [string, 'null']}
+        figureImageKey: {type: [string, 'null']}
         figureMode:
           type: string
         knowledgePoints:
@@ -11088,15 +11095,25 @@ components:
         updatedAt:
           type: string
     PoolQuestionDetail:
-      type: object
-      required: [question, usages]
-      properties:
-        question:
-          $ref: '#/components/schemas/PoolQuestionView'
-        usages:
-          type: array
-          items:
-            type: object
+      allOf:
+        - $ref: '#/components/schemas/PoolQuestionView'
+        - type: object
+          required: [papers]
+          properties:
+            evidenceImageKey: {type: string, description: Teacher-only stem evidence crop}
+            panelEvidence:
+              type: object
+              description: Teacher-only crop keys indexed by part and option panel paths
+              additionalProperties: {type: string}
+            papers:
+              type: array
+              items:
+                type: object
+                properties:
+                  paperId: {type: string}
+                  title: {type: string}
+                  "no": {type: string}
+                  maxScore: {type: number}
     PoolQuestionListResponse:
       type: object
       required: [items, total]

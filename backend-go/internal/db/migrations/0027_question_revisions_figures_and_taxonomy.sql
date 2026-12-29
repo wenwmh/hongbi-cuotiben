@@ -78,12 +78,16 @@ BEGIN
   -- Legacy ON CONFLICT statements copy only the old columns from EXCLUDED.
   -- Let their UPDATE trigger receive the original keys before splitting them.
   IF TG_OP='INSERT' AND EXISTS(SELECT FROM questions WHERE id=NEW.id) THEN RETURN NEW; END IF;
-  IF TG_OP='UPDATE' AND NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN
+  -- Variants retain the source evidence for surviving vector panels only.
+  IF TG_OP='INSERT' AND NEW.variant_of_id IS NOT NULL THEN
+    SELECT panel_evidence || jsonb_build_object('stem',evidence_image_key) INTO previous_crops
+      FROM questions WHERE id=NEW.variant_of_id AND owner_id=NEW.owner_id;
+  ELSIF TG_OP='UPDATE' AND NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN
     SELECT jsonb_object_agg(panel,media->>'figureImageKey') INTO previous_crops FROM question_panels(OLD)
       WHERE vector_only AND nullif(media->>'figureImageKey','') IS NOT NULL;
   END IF;
   FOR item IN SELECT * FROM question_panels(NEW) WHERE vector_only AND passive_svg(media->>'figureSvg') LOOP
-    crop := nullif(item.media->>'figureImageKey','');
+    crop := coalesce(nullif(item.media->>'figureImageKey',''),previous_crops->>item.panel);
     IF item.panel='stem' THEN
       IF TG_OP='UPDATE' AND crop IS NULL AND math_panel(OLD.figure_kind) THEN crop := OLD.figure_image_key; END IF;
       IF nullif(crop,'') IS NOT NULL AND (nullif(NEW.evidence_image_key,'') IS NULL
@@ -96,7 +100,6 @@ BEGIN
     -- edition (insert, versioned edit/redraw or initial backfill) can retire them.
     ELSIF TG_OP='INSERT' OR NEW.updated_at IS DISTINCT FROM OLD.updated_at
       OR NOT EXISTS (SELECT FROM question_revisions WHERE question_id=NEW.id) THEN
-      crop := coalesce(crop,previous_crops->>item.panel);
       IF crop IS NOT NULL THEN
         NEW.panel_evidence := NEW.panel_evidence || jsonb_build_object(item.panel,crop);
         body := body #- (item.path || ARRAY['figureImageKey']);
@@ -153,12 +156,13 @@ CREATE TABLE IF NOT EXISTS taxonomy_nodes (
   sort_order integer NOT NULL DEFAULT 0,
   UNIQUE(owner_id,subject,name),
   UNIQUE(owner_id,subject,id),
-  FOREIGN KEY(owner_id,subject,parent_id) REFERENCES taxonomy_nodes(owner_id,subject,id),
+  FOREIGN KEY(owner_id,subject,parent_id) REFERENCES taxonomy_nodes(owner_id,subject,id)
+    ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
   CHECK (parent_id IS DISTINCT FROM id)
 );
 CREATE TABLE IF NOT EXISTS question_taxonomy_links (
   question_id text NOT NULL REFERENCES questions ON DELETE CASCADE,
-  node_id text NOT NULL REFERENCES taxonomy_nodes,
+  node_id text NOT NULL REFERENCES taxonomy_nodes ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED,
   is_primary boolean NOT NULL DEFAULT false,
   sort_order integer NOT NULL DEFAULT 0,
   PRIMARY KEY(question_id,node_id)
@@ -215,6 +219,9 @@ CREATE OR REPLACE TRIGGER sync_link_topics_after AFTER INSERT OR UPDATE OR DELET
 
 CREATE OR REPLACE FUNCTION taxonomy_rename() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  PERFORM id FROM questions
+    WHERE owner_id=NEW.owner_id AND subject=NEW.subject AND topic_ids ? NEW.id
+    ORDER BY id COLLATE "C" FOR UPDATE;
   UPDATE questions SET knowledge_points=(
     SELECT jsonb_agg(CASE WHEN t.name=OLD.name THEN NEW.name ELSE t.name END ORDER BY pos)
     FROM jsonb_array_elements_text(knowledge_points) WITH ORDINALITY t(name,pos)

@@ -244,7 +244,7 @@ func (s *Service) execPatchPaperQuestion(w http.ResponseWriter, r *http.Request,
 		if err != nil {
 			return txOutcome{}, err
 		}
-		view, indexQIDs, err := applyQuestionEditWriteTx(r.Context(), qtx, args)
+		view, indexQIDs, err := applyQuestionEditWriteTx(r.Context(), tx, qtx, args)
 		if err != nil {
 			return txOutcome{}, err
 		}

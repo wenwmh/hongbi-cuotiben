@@ -81,3 +81,43 @@ func TestQuestionRevisionBackfillAndTaxonomy(t *testing.T) {
 	exec(`DELETE FROM questions WHERE id='q'`)
 	check(`SELECT NOT EXISTS(SELECT FROM question_figures WHERE question_id='q')`)
 }
+
+// @regression HB-REG-REAL-E2E-20261229
+func TestTaxonomyCascadeAndDeferredNodeDeletion(t *testing.T) {
+	pool, _ := openEmptyPG16DB(t)
+	ctx := t.Context()
+	if _, err := RunMigrations(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	_, err := pool.Exec(ctx, `INSERT INTO users(id,username,role,password_hash,prefs,created_at)
+ VALUES('owner','taxonomy_owner','teacher','fixture','{}',now());
+ INSERT INTO questions(id,owner_id,stem_latex,knowledge_points,created_at,updated_at)
+ VALUES('child','owner','圆周','["圆","几何"]',now(),now());
+ UPDATE taxonomy_nodes SET parent_id=(SELECT id FROM taxonomy_nodes WHERE name='几何') WHERE name='圆';
+ UPDATE taxonomy_nodes SET name='圆形' WHERE name='圆';`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var renamed bool
+	if err := pool.QueryRow(ctx, `SELECT knowledge_points='["圆形","几何"]' FROM questions WHERE id='child'`).Scan(&renamed); err != nil || !renamed {
+		t.Fatal(renamed, err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `DELETE FROM taxonomy_nodes WHERE name='几何'`); err != nil {
+		t.Fatalf("premature FK check: %v", err)
+	}
+	if err = tx.Commit(ctx); err == nil || !strings.Contains(err.Error(), "23503") {
+		t.Fatalf("active node delete: %v", err)
+	}
+	if _, err = pool.Exec(ctx, `DELETE FROM users WHERE id='owner'`); err != nil {
+		t.Fatal(err)
+	}
+	var empty bool
+	if err := pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM taxonomy_nodes) AND NOT EXISTS (SELECT FROM question_taxonomy_links)`).Scan(&empty); err != nil || !empty {
+		t.Fatal(empty, err)
+	}
+}

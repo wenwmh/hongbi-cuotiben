@@ -221,6 +221,7 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 	if dbQSvg == nil || dbPqSvg == nil || !strings.Contains(*dbQSvg, "<rect") || !strings.Contains(*dbPqSvg, "<rect") {
 		t.Fatalf("expected DB questions and paper_questions synced with SVG, got q=%v pq=%v", dbQSvg, dbPqSvg)
 	}
+	checkReviewedRedraw(t, svc, teacherID, qID, pqID, pngData)
 }
 
 func TestPG16_ImportDocx_AndRecognizeQuestion(t *testing.T) {

@@ -10,6 +10,7 @@ import {
   category,
   classRate,
   difficulty,
+  hasCatalogSvg,
   pageSize,
   requiresReview,
   topicsOf,
@@ -164,12 +165,12 @@ export function BankResults({ bank }: { bank: BankState }) {
                     </button>
                   )}
                   <button className="hb-link" onClick={() => setSolution(solution === q.id ? '' : q.id)}>
-                    {solution === q.id ? '收起解析' : q.summary && q.hasFigureSvg ? '查看配图与解析' : '查看解析'}
+                    {solution === q.id ? '收起解析' : q.summary && hasCatalogSvg(q) ? '查看配图与解析' : '查看解析'}
                   </button>
                   <button className="hb-link" disabled={busy} onClick={() => detail(q, setEditing)}>
                     校题与标签
                   </button>
-                  {(q.figureImageKey || q.figureSvg || q.hasFigureSvg || requiresReview(q)) && (
+                  {(q.figureImageKey || hasCatalogSvg(q) || requiresReview(q)) && (
                     <>
                       <button className="hb-link" disabled={busy} onClick={() => detail(q, setReview)}>
                         {requiresReview(q) ? '待审矢量图' : '审矢量图'}
