@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const ledger = '.test-legacy-ratchet.json';
-const testPath = /(?:\.test\.tsx?|_test\.go|(?:^|\/)test_[^/]*\.py)$/;
+const testPath = /(?:\.test\.tsx?|_test\.(?:go|py)|(?:^|\/)test_[^/]*\.py)$/;
 
 function git(...args) {
   return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
@@ -31,23 +31,36 @@ function readPolicy() {
   return ids;
 }
 
-// Keep offsets and newlines stable. A string containing a tag is never a comment,
-// and sample source inside a comment, raw string or docstring is never a test.
+function tokenPattern(path) {
+  if (path.endsWith('.py')) {
+    return /#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
+  }
+  if (path.endsWith('.go')) {
+    // A backslash never escapes the closing backtick of a Go raw string.
+    return /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
+  }
+  return /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
+}
+
+// Keep offsets stable. Storage paths need string literals, declarations need
+// masked code, and only comments may supply annotations.
 function tokenize(path, source) {
-  const python = path.endsWith('.py');
-  const tokens = python
-    ? /#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g
-    : /\/\/[^\n]*|\/\*[\s\S]*?\*\/|`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
+  const commentPrefix = path.endsWith('.py') ? '#' : '/';
   const lines = source.split('\n');
   const starts = [0];
   for (const line of lines) starts.push(starts.at(-1) + line.length + 1);
   const notes = lines.map(() => '');
   let line = 0;
-  const code = source.replace(tokens, (token, offset) => {
-    const comment = token.startsWith(python ? '#' : '/');
+  const code = source.replace(tokenPattern(path), (token, offset) => {
+    const comment = token.startsWith(commentPrefix);
     if (comment) {
       while (starts[line + 1] <= offset) line++;
-      for (const [index, part] of token.split('\n').entries()) notes[line + index] += part + ' ';
+      for (const [index, part] of token.split('\n').entries()) {
+        const row = line + index;
+        const column = index === 0 ? offset - starts[line] : 0;
+        notes[row] += part + ' ';
+        lines[row] = lines[row].slice(0, column) + ' '.repeat(part.length) + lines[row].slice(column + part.length);
+      }
     }
     return token.replace(/[^\n]/g, comment ? ' ' : '~');
   });
@@ -63,10 +76,13 @@ function close(code, start, left, right) {
   return code.length;
 }
 
-function beforeDecorators(lines, line) {
+function pythonNotes(lines, notes, line, above) {
   // A pytest parameter table can span several lines between the tag and def.
+  let text = above(line);
   while (line > 0) {
     let first = line;
+    while (first && notes[first - 1] && !lines[first - 1].trim()) first--;
+    if (!first) break;
     let depth = 0;
     do {
       first--;
@@ -77,8 +93,9 @@ function beforeDecorators(lines, line) {
     } while (depth > 0 && first > 0);
     if (!/^\s*@/.test(lines[first])) break;
     line = first;
+    text = above(line) + text;
   }
-  return line;
+  return text;
 }
 
 function* declarations(path, code, source) {
@@ -90,17 +107,21 @@ function* declarations(path, code, source) {
     }
   } else if (path.endsWith('.py')) {
     for (const match of code.matchAll(/^([ \t]*)(?:async\s+)?def\s+(test_[\p{L}\p{N}_]*)\s*\(/gmu)) {
+      const paramsEnd = close(code, match.index + match[0].length - 1, '(', ')');
+      const signatureEnd = code.indexOf('\n', paramsEnd);
       const next = new RegExp('^[ \\t]{0,' + match[1].length + '}\\S', 'gm');
-      next.lastIndex = match.index + match[0].length;
-      yield { start: match.index, end: next.exec(code)?.index ?? code.length, name: match[2] };
+      next.lastIndex = signatureEnd < 0 ? code.length : signatureEnd + 1;
+      const end = (next.exec(code)?.index ?? code.length) - 1;
+      yield { start: match.index, end, name: match[2] };
     }
   } else {
     // Count each parameterized declaration once, including declarations inside describe().
-    const call = /(?<![\w$.])(?:it|test)(?:\s*\.\s*(?:each|only|skip|todo|concurrent|sequential|fails|skipIf|runIf))*(?:\s*<[^;()]+>)?(?:\s*~+)?\s*\(/g;
+    // [\s~]* covers masked tagged tables, including embedded newlines.
+    const call = /(?<![\w$.])(?:it|test)(?:\s*\.\s*(?:each|for|only|skip|todo|concurrent|sequential|fails|skipIf|runIf))*(?:\s*<[^;()]+>)?[\s~]*\(/g;
     for (const match of code.matchAll(call)) {
       let open = match.index + match[0].length - 1;
       let end = close(code, open, '(', ')');
-      if (/\b(each|skipIf|runIf)\b/.test(match[0])) {
+      if (/\b(each|for|skipIf|runIf)\b/.test(match[0])) {
         const args = /^\s*\(/.exec(code.slice(end + 1));
         if (args) {
           open = end + args[0].length;
@@ -128,17 +149,19 @@ export function inspect(path, source) {
   }
   for (const node of declarations(path, code, source)) {
     while (starts[line + 1] <= node.start) line++;
-    const first = path.endsWith('.py') ? beforeDecorators(masked, line) : line;
     // A comment block can only authorize the first declaration on a line.
-    const note = code.slice(starts[line], node.start).trim() ? '' : above(first);
-    const tags = [...note.matchAll(/(?<!\w)@(regression|invariant)\b(?:[ \t]+(\S+))?/g)];
+    let note = '';
+    if (!code.slice(starts[line], node.start).trim()) {
+      note = path.endsWith('.py') ? pythonNotes(masked, notes, line, above) : above(line);
+    }
+    const tags = [...note.matchAll(/(?<!\w)@(regression|invariant)\b(?:[ \t]+([A-Z0-9-]+)(?=$|\s|[,:;.(，：；。（]|\*\/))?/g)];
     nodes.push({ ...node, line, note, tags });
   }
   const unannotated = nodes.filter(node => !node.tags.length);
   const violations = [];
   let current = 0;
   for (let i = 0; i < lines.length; i++) {
-    const legacy = lines[i].includes('pages/submission/') && masked[i].trim();
+    const legacy = lines[i].includes('pages/submission/');
     const layout = /\.\s*toHaveClass\b/.test(masked[i]);
     if (!legacy && !layout) continue;
     while (nodes[current + 1]?.start < starts[i + 1]) current++;

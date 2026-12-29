@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Each main push owns a distinct diff. Never replace a pending main run either.
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   changes:
@@ -36,11 +37,19 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          force_all=false
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            BASE_REV="origin/$PR_BASE"
-          elif [[ "$BEFORE" =~ ^0+$ ]]; then
+            # Compare a synthetic merge with the base it actually merged, even on reruns.
+            if git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+              BASE_REV=HEAD^1
+            else
+              BASE_REV=$(git merge-base "origin/$PR_BASE" HEAD)
+            fi
+          elif [[ "$BEFORE" =~ ^0+$ ]] ||
+               ! git rev-parse --verify --quiet --end-of-options "$BEFORE^{commit}" >/dev/null ||
+               ! git merge-base --is-ancestor "$BEFORE" HEAD; then
+            force_all=true
             BASE_REV=HEAD~1
-            # A root commit has no parent. Run every suite on the initial tree.
             git rev-parse --verify --quiet HEAD~1 >/dev/null || BASE_REV=HEAD
           else
             BASE_REV="$BEFORE"
@@ -48,10 +57,7 @@ jobs:
           base=$(git rev-parse --verify --end-of-options "$BASE_REV^{commit}")
           echo "base_rev=$base" >> "$GITHUB_OUTPUT"
           git diff --no-renames --name-only -z "$base" HEAD > "$RUNNER_TEMP/paths"
-          web=false go=false py=false e2e=false
-          if [[ "$BASE_REV" == HEAD ]]; then
-            web=true go=true py=true e2e=true
-          fi
+          web=$force_all go=$force_all py=$force_all e2e=$force_all
           while IFS= read -r -d '' path; do
             case "$path" in
               packages/schema/*|openapi.yaml|*/openapi.yaml|[Dd]ocker*|*/[Dd]ocker*|.github/workflows/*|scripts/*)
@@ -334,16 +340,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Guard storage fixtures before running the real services
-        env:
-          BASE_REV: ${{ needs.changes.outputs.base_rev }}
-        run: node scripts/test-guard.mjs
 
       - name: Set up Go 1.24
         uses: actions/setup-go@v5

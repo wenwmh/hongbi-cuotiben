@@ -73,6 +73,90 @@ test('registered tags work in Go, Python, TS and TSX, including parameterized te
   assert.deepEqual(JSON.parse(f.read(ledger)), {});
 });
 
+test('a Go raw string ending in a backslash cannot hide tests or old storage writes', t => {
+  const f = fixture(t);
+  f.write('raw_test.go', [
+    'package sample',
+    'var slash = `\\`',
+    'func TestVisible(t *testing.T) { store.Put("pages/submission/x") }',
+    'var sample = `func TestNotReal(t *testing.T) {}`',
+  ].join('\n'));
+  const errors = f.run(1);
+  assert.match(errors, /raw_test.go:3: new test requires/);
+  assert.match(errors, /raw_test.go:3: .*@legacy-compat/);
+  assert.match(errors, /unannotatedCount 1 > 0/);
+});
+
+test('pytest discovers both filename suffixes and prefixes, including nested additions', t => {
+  const f = fixture(t);
+  f.write('nested/access_test.py', 'def test_access(): pass');
+  assert.match(f.run(1), /nested\/access_test\.py:1: new test requires/);
+  f.write('nested/access_test.py', '# ' + invariant + '\ndef test_access(): pass');
+  f.run(0);
+});
+
+test('Vitest for and multiline tagged tables count once and preserve their test titles', () => {
+  const source = [
+    'const example = `escaped \\` it.for([1])("fake", fn)`;',
+    "it.for([1])('first', fn);",
+    "test.for([2])('second', fn);",
+    "it.each`a | b\n1 | 2`('third', fn);",
+    '// ' + invariant,
+    "test.each`\n  a | b\n  1 | 2\n`('fourth', fn);",
+  ].join('\n');
+  const result = inspect('table.test.ts', source);
+  assert.deepEqual(result.nodes.map(node => node.name), ['first', 'second', 'third', 'fourth']);
+  assert.deepEqual(result.unannotated.map(node => node.name), ['first', 'second', 'third']);
+});
+
+test('Python decorator comments and wrapped signatures keep exceptions scoped to the function', t => {
+  const f = fixture(t);
+  const body = [
+    '# ' + regression,
+    '# @legacy-compat',
+    '@pytest.mark.slow',
+    '# table of historical object keys',
+    '@pytest.mark.parametrize(',
+    '    "value", [1],',
+    ')',
+    'def test_legacy(',
+    '    value,',
+    ') -> None:',
+    '    store.put("pages/submission/x", value)',
+  ].join('\n');
+  f.write('test_legacy.py', body);
+  f.run(0);
+  f.write('test_legacy.py', body + '\nkey = "pages/submission/outside"');
+  assert.match(f.run(1), /test_legacy\.py:12: .*@legacy-compat/);
+});
+
+test('trailing comments do not create storage violations or hide adjacent literals', () => {
+  for (const [path, comment] of [['a_test.go', '//'], ['a.test.ts', '//'], ['test_a.py', '#']]) {
+    const source = [
+      'key = "submissions/a/pages/" ' + comment + ' replaces pages/submission/',
+      'key = "pages/submission/x" ' + comment + ' old storage write',
+    ].join('\n');
+    assert.deepEqual(inspect(path, source).violations.map(v => v.line), [1]);
+  }
+  const block = 'const key = /* pages/submission/ */ "ok"; /* pages/submission/ */';
+  assert.deepEqual(inspect('a.test.ts', block).violations, []);
+});
+
+test('punctuation and closing comment delimiters terminate IDs, invented suffixes fail', t => {
+  const f = fixture(t);
+  f.write('tag.test.ts', [
+    '// ' + invariant + ': owner only',
+    "it('colon', fn);",
+    '/* ' + invariant + '*/',
+    "it('block', fn);",
+    '// ' + invariant + '（说明）',
+    "it('note', fn);",
+  ].join('\n'));
+  f.run(0);
+  f.write('tag.test.ts', '// ' + invariant + 'Extra\n' + old);
+  assert.match(f.run(1), /unknown or mismatched/);
+});
+
 test('comments, strings, TestMain and subtests do not create test nodes or supply fake tags', () => {
   assert.equal(inspect('a_test.go', 'func TestMain(m *testing.M) {}\n/* func TestHidden() {} */\nfunc TestX(t *testing.T) { t.Run("x", fn) }').nodes.length, 1);
   assert.equal(inspect('test_a.py', '"""\ndef test_hidden(): pass\n"""\nclass TestSuite:\n    def test_real(self): pass').nodes.length, 1);
