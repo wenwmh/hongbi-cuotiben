@@ -25,7 +25,8 @@ import {
   Star,
   X,
 } from 'lucide-react';
-import type { StudentMistakeView } from '@hongbi/schema';
+import { StudentHistoryControls } from './StudentHistoryControls';
+import type { MistakeHistoryQuery, StudentMistakeView } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import { studentApi, mistakeSources, type MistakeSourceFilter, type EnrichedStudentMistakeView } from '@/lib/studentApi';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
@@ -119,7 +120,7 @@ export function StudentMistakesPage() {
 }
 
 function StudentMistakesBook({ source }: { source?: MistakeSourceFilter }) {
-  const sourceFiltered = source !== undefined && source !== 'all';
+  const [range, setRange] = useState<MistakeHistoryQuery>({});
   const queryClient = useQueryClient();
   const { push } = useToast();
   const reducedMotion = useReducedMotion() ?? false;
@@ -188,6 +189,7 @@ function StudentMistakesBook({ source }: { source?: MistakeSourceFilter }) {
 
   const assignmentQueueParam = useMemo(() => parseAssignmentQueueParams(searchParams), [searchParams]);
   const inAssignmentQueue = assignmentQueueParam.queueIds.length > 0;
+  const sourceFiltered = Boolean((source && source !== 'all') || (!inAssignmentQueue && range.from));
   const assignmentQueueSignature = `${assignmentQueueParam.assignmentId ?? ''}:${assignmentQueueParam.queueIds.join(',')}`;
 
   const deepLinkMistakeId = searchParams.get('id');
@@ -251,12 +253,12 @@ function StudentMistakesBook({ source }: { source?: MistakeSourceFilter }) {
   const queryParams = useMemo(() => {
     if (inAssignmentQueue) return { source };
     return {
-      source,
+      source, ...range,
       ...(filter === 'favorite' ? { favorite: true } : {}),
       ...(filter === 'uncorrected' ? { corrected: false } : {}),
       ...(searchInput.trim() ? { q: searchInput.trim() } : {}),
     };
-  }, [filter, searchInput, inAssignmentQueue, source]);
+  }, [filter, searchInput, inAssignmentQueue, source, range]);
 
   const mistakesQuery = useQuery({
     queryKey: ['student', 'mistakes', queryParams],
@@ -668,19 +670,11 @@ function StudentMistakesBook({ source }: { source?: MistakeSourceFilter }) {
     !mistakesQuery.isError &&
     rawMistakes.length > 0;
 
-  const todayBreakdownParts = useMemo(() => {
-    const parts: string[] = [];
-    if (stateSummary.needsRevisionCount > 0) {
-      parts.push(`${stateSummary.needsRevisionCount} 道仍需完善`);
-    }
-    if (stateSummary.unattemptedCount > 0) {
-      parts.push(`${stateSummary.unattemptedCount} 道未尝试`);
-    }
-    if (stateSummary.dueReviewCount > 0) {
-      parts.push(`${stateSummary.dueReviewCount} 道到期复盘`);
-    }
-    return parts;
-  }, [stateSummary]);
+  const todayBreakdownParts = [
+    stateSummary.needsRevisionCount && stateSummary.needsRevisionCount + ' 道仍需完善',
+    stateSummary.unattemptedCount && stateSummary.unattemptedCount + ' 道未尝试',
+    stateSummary.dueReviewCount && stateSummary.dueReviewCount + ' 道到期复盘',
+  ].filter(Boolean);
 
   const attemptFocus = {
     source,
@@ -772,6 +766,9 @@ function StudentMistakesBook({ source }: { source?: MistakeSourceFilter }) {
         )}
       </header>
 
+      <div hidden={inFocusMode} className={mobileDetailOpen ? 'hidden md:block' : undefined}><StudentHistoryControls
+        scope={{ ...range, source }} mistakes={mistakes} loading={isLoading || mistakesQuery.isError}
+        onChange={next => { resetFocus(); setRange(next); }} /></div>
       {/* 今日复习建议 */}
       {showTodayReviewCard && (
         <section

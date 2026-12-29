@@ -1,3 +1,4 @@
+import { masteryChoices, masteryLabels } from './decision';
 import { motion } from 'framer-motion';
 import { Check, X, Minus } from 'lucide-react';
 import { formatScore } from '@/lib/format';
@@ -9,6 +10,24 @@ import type { GradeDraft } from './useGradeDraft';
 import type { GradeWrites } from './useGradeWrites';
 import type { GradeActions } from './useGradeActions';
 import type { GradeEvidence } from './useGradeEvidence';
+
+const shortcuts = { correct: 'C', partial: 'P', wrong: 'W', blank: '' };
+
+function MasteryButtons({ card, busy, quickGrade }: {
+  card: GradeCardProps; busy: boolean; quickGrade: GradeActions['quickGrade'];
+}) {
+  const composite = Boolean(card.item.partResults?.length);
+  return <div className="flex flex-wrap items-center gap-1.5" onClick={e => e.stopPropagation()}>
+    {composite && <span className="text-xs">全部小问</span>}
+    {[...masteryChoices, 'blank' as const].map(verdict => (
+      <button key={verdict} type="button" disabled={busy} aria-pressed={card.item.verdict === verdict}
+        className="min-h-8 rounded border px-2 text-xs aria-pressed:bg-[var(--brand-tint)] disabled:opacity-40"
+        title={masteryLabels[verdict] + (shortcuts[verdict] ? '（快捷键 ' + shortcuts[verdict] + '）' : '')}
+        aria-keyshortcuts={shortcuts[verdict] || undefined}
+        onClick={() => quickGrade(verdict, 0, masteryLabels[verdict])}>{masteryLabels[verdict]}</button>
+    ))}
+  </div>;
+}
 
 export function GradeScoreInput({ card, draft, writes, evidence, actions }: {
   card: GradeCardProps;
@@ -22,25 +41,24 @@ export function GradeScoreInput({ card, draft, writes, evidence, actions }: {
     reducedMotion, scoreFlashing, scoreInput, setScoreInput, setScoreDirty, saveOnBlur, scoreRef,
   } = draft;
   const { busy } = writes;
-  const { questionTitle, scoreMaxPending } = evidence;
+  const { questionTitle } = evidence;
   const { quickGrade, commitScore } = actions;
+  if (item.maxScore === 0) {
+    return <MasteryButtons card={card} busy={busy} quickGrade={quickGrade} />;
+  }
   return (
     <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
       <motion.button
         type="button"
-        disabled={busy || item.maxScore <= 0}
-        whileTap={reducedMotion || busy || item.maxScore <= 0 ? undefined : { scale: 0.94 }}
+        disabled={busy}
+        whileTap={reducedMotion || busy ? undefined : { scale: 0.94 }}
         animate={
           !reducedMotion && item.verdict === 'correct'
             ? { scale: [1, 1.04, 1] }
             : { scale: 1 }
         }
         transition={reducedMotion ? { duration: 0 } : { duration: 0.18, ease: EASE_EDITORIAL }}
-        title={
-          item.maxScore <= 0
-            ? '原题满分待定，请在右侧得分框输入实际得分'
-            : `标为满分（${formatScore(item.maxScore)} 分，快捷键 C）`
-        }
+        title={`标为满分（${formatScore(item.maxScore)} 分，快捷键 C）`}
         onClick={() => quickGrade('correct', item.maxScore, `满分（${formatScore(item.maxScore)}分）`)}
         className={cn(
           'inline-flex h-8 max-sm:min-h-[40px] items-center gap-0.5 rounded-[3px] border px-2 max-sm:px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 cursor-pointer',
@@ -123,18 +141,9 @@ export function GradeScoreInput({ card, draft, writes, evidence, actions }: {
           data-score-input
           className="h-8 max-sm:min-h-[40px] w-16 rounded-[3px] text-right font-mono-data text-[16px] sm:text-[18px] max-sm:text-[16px] font-bold tabular-nums"
         />
-        {scoreMaxPending ? (
-          <span
-            data-slot="score-max-pending"
-            className="whitespace-nowrap rounded-[3px] border border-[var(--verdict-review-border)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--verdict-review)]"
-          >
-            分值待定
-          </span>
-        ) : (
-          <span className="font-mono-data text-[13px] font-medium text-[var(--ink-muted)]">
-            / {formatScore(item.maxScore)}
-          </span>
-        )}
+        <span className="font-mono-data text-[13px] font-medium text-[var(--ink-muted)]">
+          / {formatScore(item.maxScore)}
+        </span>
       </div>
     </div>
   );

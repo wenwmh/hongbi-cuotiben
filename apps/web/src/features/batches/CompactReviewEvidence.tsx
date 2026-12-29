@@ -8,6 +8,7 @@ import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { CollapseMotion } from '@/components/ui/motion';
 import { cn } from '@/components/ui/utils';
+import { masteryLabels, partVerdict } from '../review/decision';
 import { formatScore, getVerdictMeta, sanitizeGradingDisplayText } from '@/lib/format';
 
 export interface CompactReviewItemInput {
@@ -200,11 +201,7 @@ export function buildCompactJudgmentModel(opts: {
     const sameAsComment = !full || full.replace(/[。！？]+$/, '') === focus.replace(/[。！？]+$/, '');
     if (opts.teacherOverridden && !sameAsComment) {
       const combined = `${focus}\n教师评语：${full}`;
-      return {
-        leadText: combined,
-        fullText: combined,
-        collapsible: false,
-      };
+      return { leadText: combined, fullText: combined, collapsible: false };
     }
     return {
       leadText: focus,
@@ -213,11 +210,7 @@ export function buildCompactJudgmentModel(opts: {
     };
   }
   if (!full) {
-    return {
-      leadText: opts.triageFocusSummary ?? '',
-      fullText: '',
-      collapsible: false,
-    };
+    return { leadText: opts.triageFocusSummary ?? '', fullText: '', collapsible: false };
   }
 
   const sentences = splitReviewSentences(full);
@@ -329,7 +322,7 @@ function mixedReviewPatch(item: ReviewItem, differences: Difference[], choices: 
       if (!part.stepScores?.some((step) => selected.has(step))) return part;
       const stepScores = mergeSteps(part.stepScores);
       const score = Math.round(stepScores.reduce((sum, step) => sum + step.score, 0) * 100) / 100;
-      const verdict = score === part.maxScore ? 'correct' : score === 0 ? 'wrong' : 'partial';
+      const verdict = partVerdict(score, part.maxScore, part.verdict);
       return { ...part, stepScores, score, verdict, errorTag: verdict === 'correct' ? null : part.errorTag };
     });
   }
@@ -362,7 +355,8 @@ export function useReviewChoices(item: ReviewItem) {
 
 type Choices = ReturnType<typeof useReviewChoices>;
 
-function scoreLabel(result: StepScoreItem | PartResult) {
+function scoreLabel(result: StepScoreItem | Pick<PartResult, 'verdict' | 'score' | 'maxScore'>) {
+  if (result.maxScore === 0) return 'verdict' in result ? masteryLabels[result.verdict] : '无分值';
   if (result.score === null) return '待核';
   const verdict = 'verdict' in result ? `${getVerdictMeta(result.verdict).label} · ` : '';
   return `${verdict}${formatScore(result.score)} / ${formatScore(result.maxScore)} 分`;
@@ -398,7 +392,7 @@ export function ReviewDisputes({ item, review, disabled, onResolve, focus }: {
         <span>自动复核存在分歧</span>
         {pending && (
           <span className="tabular-nums text-[var(--verdict-review)]">
-            建议 {getVerdictMeta(pending.verdict).label} · {pending.score === null ? '待人工判分' : `${formatScore(pending.score)} / ${formatScore(pending.maxScore)} 分`}
+            建议 {pending.maxScore && pending.score === null ? getVerdictMeta(pending.verdict).label + ' · 待人工判分' : scoreLabel(pending)}
           </span>
         )}
       </div>
@@ -454,11 +448,12 @@ export function ReviewDisputes({ item, review, disabled, onResolve, focus }: {
           <>
             {item.score !== null && item.verdict !== 'review' && (
               <Button size="sm" disabled={disabled} onClick={() => onResolve('primary')}>
-                采纳主审（{formatScore(item.score)} 分）
+                采纳主审（{item.maxScore === 0 ? masteryLabels[item.verdict] : formatScore(item.score) + ' 分'}）
               </Button>
             )}
             <Button size="sm" disabled={disabled} onClick={() => onResolve('recheck')}>
-              采纳复核{pending ? `（${pending.score === null ? '转人工判分' : formatScore(pending.score) + ' 分'}）` : '建议'}
+              采纳复核{pending ? `（${pending.maxScore === 0 ? masteryLabels[pending.verdict]
+                : pending.score === null ? '转人工判分' : formatScore(pending.score) + ' 分'}）` : '建议'}
             </Button>
           </>
         )}
@@ -512,7 +507,7 @@ export function ProcessScoreBar({ steps, maxScore, overridden, dirty, busy, open
         {overridden && <span className="text-[var(--ink-muted)]">已由人工总分覆盖</span>}
         {dirty && <span className="text-[var(--verdict-review)]">{busy ? '保存中' : '未保存'}</span>}
         <span className="ml-auto font-mono-data tabular-nums text-[var(--ink-secondary)]">
-          合计 {formatScore(sum)} / {formatScore(maxScore)} 分
+          {maxScore === 0 ? '无分值' : `合计 ${formatScore(sum)} / ${formatScore(maxScore)} 分`}
         </span>
       </button>
       {/* 共享折叠组件负责焦点和卸载，外层网格单独控制审卷区可见过渡。 */}
@@ -532,12 +527,13 @@ export function ProcessScoreBar({ steps, maxScore, overridden, dirty, busy, open
   );
 }
 
-export function ReviewActions({ host, title, summary, busy, disabled, onEdit, onConfirm, advance }: {
+export function ReviewActions({ host, title, summary, busy, disabled, editLabel, onEdit, onConfirm, advance }: {
   host: HTMLElement;
   title: string;
   summary: string;
   busy: boolean;
   disabled: boolean;
+  editLabel: string;
   onEdit: () => void;
   onConfirm: () => void;
   advance: boolean;
@@ -550,7 +546,7 @@ export function ReviewActions({ host, title, summary, busy, disabled, onEdit, on
       <span className="min-w-0 flex-1 truncate text-xs font-medium tabular-nums" title={summary}>
         {title} · {summary}
       </span>
-      <Button variant="secondary" disabled={busy} onClick={onEdit} className="max-sm:min-h-10">改分</Button>
+      <Button variant="secondary" disabled={busy} onClick={onEdit} className="max-sm:min-h-10">{editLabel}</Button>
       <Button
         variant="primary"
         className="shrink-0 whitespace-nowrap max-sm:min-h-10"
@@ -607,10 +603,10 @@ export function CompactPartResultsBar({
                 )}
               >
                 <span>{pr.partNo}</span>
-                <span>
-                  {formatScore(pr.score)}/{formatScore(pr.maxScore)}
-                </span>
-                <span aria-hidden="true">{pMeta.symbol}</span>
+                {pr.maxScore === 0 ? masteryLabels[pr.verdict] : <>
+                  <span>{formatScore(pr.score)}/{formatScore(pr.maxScore)}</span>
+                  <span aria-hidden="true">{pMeta.symbol}</span>
+                </>}
               </span>
             );
           })}
@@ -647,12 +643,12 @@ export function CompactPartResultsBar({
                             : 'text-[var(--verdict-review)]',
                       )}
                     >
-                      {pMeta.symbol} {pMeta.label}
+                      {pr.maxScore === 0 ? masteryLabels[pr.verdict] : pMeta.symbol + ' ' + pMeta.label}
                     </span>
                   </div>
-                  <span className="font-mono-data text-[12px] font-semibold tabular-nums text-[var(--ink-primary)]">
+                  {pr.maxScore > 0 && <span className="font-mono-data text-[12px] font-semibold tabular-nums text-[var(--ink-primary)]">
                     {formatScore(pr.score)} / {formatScore(pr.maxScore)} 分
-                  </span>
+                  </span>}
                 </div>
                 {pr.studentAnswerLatex && (
                   <div className="text-[12px] text-[var(--ink-secondary)]">

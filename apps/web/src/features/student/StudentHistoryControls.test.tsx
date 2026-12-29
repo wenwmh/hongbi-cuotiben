@@ -1,0 +1,60 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { AppProviders } from '@/app/providers';
+import { StudentMistakesPage } from './StudentMistakesPage';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('学生二刷下载沿用列表的来源与测评日，选取当前结果，不附错解', async () => {
+  const dates: string[] = [];
+  const exported = vi.fn();
+  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+    const { pathname, searchParams } = new URL(input, 'http://localhost');
+    if (pathname === '/api/me') return Response.json({ id: 's', role: 'student', prefs: {} });
+    if (pathname === '/api/student/mistakes/export') {
+      exported(init.method, JSON.parse(String(init.body)));
+      return new Response('worksheet', { headers: { 'Content-Type': 'text/html' } });
+    }
+    if (pathname === '/api/student/mistakes') {
+      dates.push(searchParams.get('from') ?? '');
+      return Response.json([{
+        id: searchParams.has('from') ? 'spring' : 'all', title: '计算', stemLatex: '求和',
+        studentWrongLatex: '', analysisLatex: '', correctionCount: 0, corrections: [],
+        createdAt: '2026-04-03T00:00:00Z', updatedAt: '2026-04-03T00:00:00Z',
+      }]);
+    }
+    return Response.json([]);
+  });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:worksheet');
+    static revokeObjectURL = vi.fn();
+  });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const { unmount } = render(<AppProviders><MemoryRouter initialEntries={['/student/mistakes?source=exam']}>
+    <StudentMistakesPage />
+  </MemoryRouter></AppProviders>);
+  const year = new Date().getFullYear();
+  await screen.findByRole('list', { name: '错题目录' });
+  fireEvent.change(screen.getByLabelText('复习时间'), { target: { value: '春季期中' } });
+  await waitFor(() => expect(dates).toContain(year + '-04-01'));
+  fireEvent.click(await screen.findByRole('button', { name: /导出 A4 二刷卷 · 1 题/ }));
+  await waitFor(() => expect(click).toHaveBeenCalledOnce());
+  expect(exported).toHaveBeenCalledWith('POST', {
+    from: year + '-04-01', to: year + '-05-11', window: 'midterm', source: 'exam', mistakeIds: ['spring'],
+    format: 'html', includeAnswers: false, includeAnalysis: false, includeStudentWrong: false,
+  });
+  fireEvent.click(screen.getByLabelText('附已开放的答案与解析'));
+  fireEvent.click(screen.getByRole('button', { name: '打印 / 另存为 PDF' }));
+  expect(await screen.findByTitle('二刷练习卷')).toHaveAttribute('src', 'blob:worksheet');
+  expect(exported).toHaveBeenLastCalledWith('POST', expect.objectContaining({
+    includeAnswers: true, includeAnalysis: true, includeStudentWrong: false,
+  }));
+  expect(click).toHaveBeenCalledOnce();
+  unmount();
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:worksheet');
+});

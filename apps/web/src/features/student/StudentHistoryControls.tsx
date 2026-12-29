@@ -1,0 +1,95 @@
+import { useEffect, useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import type { MistakeHistoryQuery, StudentMistakeView } from '@hongbi/schema';
+import { ModalDialog } from '@/components/ui/primitives';
+import { studentApi } from '@/lib/studentApi';
+import { reviewPeriods, reviewRange } from '../mistakes/assessment';
+
+interface Props {
+  scope: MistakeHistoryQuery;
+  mistakes: readonly StudentMistakeView[];
+  loading: boolean;
+  onChange: (next: MistakeHistoryQuery) => void;
+}
+
+export function StudentHistoryControls({ scope, mistakes, loading, onChange }: Props) {
+  const [period, setPeriod] = useState('全部时间');
+  const [year, setYear] = useState(new Date().getFullYear());
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [includeAnswers, setIncludeAnswers] = useState(false);
+  const custom = period === '自定义日期';
+  const valid = Boolean(from && to && from < to);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const download = useMutation({
+    mutationFn: (preview: boolean) =>
+      studentApi.downloadMistakeWorksheet(mistakes.map(item => item.id), scope, includeAnswers, preview),
+  });
+  useEffect(() => {
+    if (!download.data || !('size' in download.data)) return;
+    const url = URL.createObjectURL(download.data);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [download.data]);
+
+  function update(next: string, nextYear: number) {
+    setPeriod(next);
+    setYear(nextYear);
+    download.reset();
+    setPreviewUrl('');
+    if (next === '自定义日期') {
+      setFrom(scope.from ?? '');
+      setTo(scope.to ?? '');
+      return;
+    }
+    const [start, end] = reviewRange(nextYear, next, '', '');
+    if (!start) return onChange({});
+    const window = next.endsWith('季度') ? 'quarter' : next.endsWith('期中') ? 'midterm' : 'final';
+    onChange({ window, from: start, to: end });
+  }
+
+  const field = 'min-h-10 rounded border border-[var(--border-default)] bg-white px-2 text-sm';
+  const pendingRange = custom && (!valid || from !== scope.from || to !== scope.to);
+  const disabled = loading || pendingRange || download.isPending || !mistakes.length || mistakes.length > 200;
+  return <section aria-label="校历复习窗口" className="space-y-2 text-sm">
+    <div className="flex flex-wrap items-center gap-2">
+      <select className={field} aria-label="复习时间" value={period} onChange={e => update(e.target.value, year)}>
+        {reviewPeriods.map(name => <option key={name}>{name}</option>)}
+      </select>
+      {custom ? <>
+        <input type="date" className={field} aria-label="开始日期" value={from} onChange={e => setFrom(e.target.value)} />
+        至
+        <input type="date" className={field} aria-label="结束日期（不含）" value={to} onChange={e => setTo(e.target.value)} />
+        <button className={field} disabled={!valid} onClick={() => {
+          download.reset();
+          onChange({ window: 'custom', from, to });
+        }}>应用日期</button>
+      </> : scope.from && <select className={field} aria-label="年份" value={year} onChange={e => update(period, Number(e.target.value))}>
+        {Array.from({ length: 12 }, (_, i) => new Date().getFullYear() - i).map(value =>
+          <option key={value} value={value}>{value} 年</option>)}
+      </select>}
+      {scope.from && <span className="text-xs">当前范围 {scope.from} 至 {scope.to}（不含）</span>}
+      {custom && !valid && <span role="status">请填写起止日期，开始日期须早于结束日期（不含）。</span>}
+    </div>
+    <div className="flex flex-wrap items-center gap-3">
+      <label><input type="checkbox" checked={includeAnswers} onChange={e => setIncludeAnswers(e.target.checked)} /> 附已开放的答案与解析</label>
+      <button className={field + ' disabled:opacity-50'} disabled={disabled} onClick={() => download.mutate(true)}>
+        打印 / 另存为 PDF
+      </button>
+      <button className={field + ' disabled:opacity-50'} disabled={disabled} onClick={() => download.mutate(false)}>
+        导出 A4 二刷卷 · {mistakes.length} 题
+      </button>
+      {download.isPending && <span role="status">正在生成二刷卷…</span>}
+      {mistakes.length > 200 && <span>单次最多导出 200 题，请缩小范围。</span>}
+    </div>
+    {previewUrl && <ModalDialog open widthClass="max-w-4xl" title="A4 二刷卷预览" onOpenChange={open => {
+      if (!open) {
+        setPreviewUrl('');
+        download.reset();
+      }
+    }}>
+      <iframe title="二刷练习卷" src={previewUrl} sandbox="allow-modals allow-scripts" className="h-[70vh] w-full" />
+    </ModalDialog>}
+    {download.error && <p role="alert">{download.error.message}</p>}
+  </section>;
+}

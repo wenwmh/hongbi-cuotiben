@@ -282,7 +282,7 @@ func decodeDocxAIQuestions(raw any, visible map[string]bool, hasAnswerDoc bool) 
 		if stem == "" {
 			stem = "第 " + no + " 题"
 		}
-		score := 5.0
+		var score float64
 		if q.MaxScore != nil && *q.MaxScore >= 0 {
 			score = clampZodScore(*q.MaxScore)
 		}

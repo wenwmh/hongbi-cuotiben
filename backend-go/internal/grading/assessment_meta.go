@@ -14,6 +14,16 @@ type assessmentMeta struct {
 	AssessmentSource *string `json:"assessmentSource,omitempty"`
 }
 
+func (m assessmentMeta) withDefaults(created time.Time) assessmentMeta {
+	if m.AssessmentDate == nil {
+		m.AssessmentDate = strPtr(created.In(time.FixedZone("CST", 8*3600)).Format(time.DateOnly))
+	}
+	if m.AssessmentSource == nil {
+		m.AssessmentSource = strPtr("homework")
+	}
+	return m
+}
+
 func (m assessmentMeta) save(ctx context.Context, tx pgx.Tx, id string) error {
 	if m.AssessmentDate == nil && m.AssessmentSource == nil {
 		return nil

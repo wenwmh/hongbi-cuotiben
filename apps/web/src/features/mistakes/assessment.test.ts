@@ -2,10 +2,35 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ClassStudentMistakeItem, PaperQuestion, StudentMistakeView } from '@hongbi/schema';
 import type { BatchQuestionStat } from '@/lib/api';
 import { studentApi } from '@/lib/studentApi';
-import { groupAttempts, historyRows, reviewRange, summarize } from './assessment';
+import { groupAttempts, historyRows, masteryBySubmission, reviewRange, summarize } from './assessment';
 import { lookupHistory, resolveCorrections } from './useCorrectionSources';
 
 describe('班级讲评与历史窗口', () => {
+  // @regression HB-REG-REAL-E2E-20261229
+  it('按已定案掌握度统计无分值题，半对、空白和错误计入待巩固', () => {
+    const stats = ['correct', 'partial', 'wrong', 'blank', 'review'].map(verdict => ({
+      samples: [
+        { submissionId: 'a', status: 'ok', maxScore: 0, score: 0, verdict },
+        { submissionId: 'b', status: 'needs_review', maxScore: 0, score: 0, verdict },
+      ],
+    })) as BatchQuestionStat[];
+    expect(summarize(stats, [])).toMatchObject({ count: 4, missed: 3, students: 1 });
+    expect([...masteryBySubmission(stats)]).toEqual([['a', 0.25]]);
+  });
+
+  // @regression HB-REG-REAL-E2E-20261229
+  it('四季连续覆盖全年，春秋期中和期末共用边界', () => {
+    const range = (name: string) => reviewRange(2026, name, '', '');
+    const boundaries = ['2026-01-01', '2026-04-01', '2026-07-01', '2026-10-01', '2027-01-01'];
+    for (const [i, digit] of [...'一二三四'].entries()) {
+      expect(range('第' + digit + '季度')).toEqual(boundaries.slice(i, i + 2));
+    }
+    expect(range('春季期中')).toEqual(['2026-04-01', '2026-05-11']);
+    expect(range('春季期末')).toEqual(['2026-05-11', '2026-07-01']);
+    expect(range('秋季期中')).toEqual(range('期中复习'));
+    expect(range('秋季期末')).toEqual(range('期末复习'));
+  });
+
   it('按有效题次加权，排除未判和复核中样本', () => {
     const rows = [[5, 4, null], [2]].map((scores, i) => ({
       questionNo: String(i + 1),

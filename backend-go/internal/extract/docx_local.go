@@ -74,7 +74,6 @@ func parseSectionHeader(line string) (kind string, score float64, ok bool) {
 		return "", 0, false
 	}
 	body := m[1]
-	score = 5
 	if sm := reScoreTag.FindStringSubmatch(body); len(sm) >= 2 {
 		if v, err := strconv.ParseFloat(sm[1], 64); err == nil && v > 0 {
 			score = v
@@ -194,7 +193,7 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 		imageCount    int
 	}
 	sectionKind := "written"
-	sectionScore := 5.0
+	var sectionScore float64
 	var drafts []*draftQ
 	var cur *draftQ
 	fieldMode := "stem"
@@ -300,7 +299,7 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 			cleaned = "（Word 试卷内容）"
 		}
 		ext := ansMap["1"]
-		q := buildPreparedDocxQ("1", "written", 5, cleaned, nil, ext[0], ext[1], extractFirstValidImageID(text, allowed))
+		q := buildPreparedDocxQ("1", "written", 0, cleaned, nil, ext[0], ext[1], extractFirstValidImageID(text, allowed))
 		count := len(reImgTag.FindAllString(text, -1))
 		q.figureUnknown = count > 0
 		return []PreparedDocxQuestion{q}

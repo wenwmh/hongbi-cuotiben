@@ -136,7 +136,9 @@ func writeHTMLQuestion(
 			bw.writeStr("      <span class=\"badge badge-tag\">" + html.EscapeString(lbl) + "</span>\n")
 		}
 		bw.writeStr("    </div>\n")
-		bw.writeStr(fmt.Sprintf("    <div class=\"q-score\">%s / %s 分</div>\n", html.EscapeString(FormatOptScore(sr.Score)), html.EscapeString(FormatNumberCompact(sr.MaxScore))))
+		if sr.MaxScore > 0 {
+			bw.writeStr(fmt.Sprintf("    <div class=\"q-score\">%s / %s 分</div>\n", html.EscapeString(FormatOptScore(sr.Score)), html.EscapeString(FormatNumberCompact(sr.MaxScore))))
+		}
 	} else {
 		bw.writeStr("    </div>\n")
 		if q.MaxScore > 0 {

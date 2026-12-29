@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useLayoutEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -8,7 +9,9 @@ import { paperExportApi } from '@/lib/paperExportApi';
 import { Select } from '@/components/ui/primitives';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { usePaperSources } from '../bank/catalog';
-import { groupAttempts, historyRows, reviewRange, sourceOf } from './assessment';
+import { WorksheetPrintBody } from './WorksheetPrintBody';
+import { masteryLabels } from '../review/decision';
+import { groupAttempts, historyRows, reviewPeriods, reviewRange, sourceOf } from './assessment';
 
 export function History() {
   const [params, setParams] = useSearchParams();
@@ -21,10 +24,13 @@ export function History() {
   const [to, setTo] = useState('');
   const [source, setSource] = useState('全部');
   const [topic, setTopic] = useState('');
+  const [preview, setPreview] = useState(false);
+  const [includeAnswers, setIncludeAnswers] = useState(false);
   const [checked, setChecked] = useState(new Set<string>());
   useLayoutEffect(() => {
     setChecked(previous => previous.size ? new Set<string>() : previous);
     setTopic('');
+    setPreview(false);
   }, [room, person]);
   useLayoutEffect(() => {
     if (selectionRoom === room) return;
@@ -48,15 +54,17 @@ export function History() {
   const feed = useQuery({ queryKey: ['batches', 'report'], queryFn: api.listBatchSummaries });
   const rows = historyRows(history.data?.items ?? [], feed.data ?? []);
   const batches = new Set(rows.map((row) => row.batchId));
-  const ids = [
-    ...new Set((feed.data ?? []).flatMap((b) => (b.paperId && batches.has(b.id) ? [b.paperId] : []))),
-  ];
+  const paperIds = (feed.data ?? []).flatMap(b => b.paperId && batches.has(b.id) ? [b.paperId] : []);
+  const ids = [...new Set(paperIds)];
   const papers = usePaperSources(ids);
+  const answers = new Map<string, string>();
   const tags = new Map<string, string[]>();
   for (const paper of papers.data?.byId.values() ?? []) {
     for (const q of paper.questions) {
-      tags.set(q.id, q.knowledgePoints);
-      if (q.questionId) tags.set(q.questionId, q.knowledgePoints);
+      for (const id of [q.id, q.questionId]) {
+        if (id && q.answerLatex) answers.set(id, q.answerLatex);
+        if (id) tags.set(id, q.knowledgePoints);
+      }
     }
   }
   const topicsOf = (row: (typeof rows)[number]) =>
@@ -72,10 +80,11 @@ export function History() {
         source,
       );
   const selected = groups.filter(([key]) => checked.has(key));
+  const title = (student?.displayName || student?.username || '') + ' · 错题二刷练习卷';
   const download = useMutation({
     mutationFn: () =>
       paperExportApi.downloadWorksheetExport({
-        title: (student!.displayName || student!.username) + ' · 错题二刷练习卷',
+        title,
         format: 'tex_zip',
         includeAnswers: false,
         questionResultIds: selected.map(([, attempts]) => attempts[0].questionResultId),
@@ -83,6 +92,30 @@ export function History() {
   });
   const error =
     classes.error ?? students.error ?? history.error ?? feed.error ?? papers.error ?? download.error;
+  const printing = preview && selected.length > 0;
+  useLayoutEffect(() => {
+    if (!printing) return;
+    document.body.classList.add('hb-printing-worksheet');
+    return () => document.body.classList.remove('hb-printing-worksheet');
+  }, [printing]);
+  if (printing) {
+    const items = selected.map(([, [q]]) => ({
+      ...q, key: q.questionResultId, title: q.title || '第 ' + q.questionNo + ' 题',
+      answerLatex: q.answerLatex || answers.get(q.paperQuestionId ?? '') || answers.get(q.questionId ?? ''),
+      studentWrongLatex: undefined,
+    }));
+    const sheet = { heading: title, subtitle: '共 ' + items.length + ' 题 · 日期：____________', items, includeAnswers };
+    return <div className="hb-stack">
+      <div className="hb-between">
+        <button className="hb-btn" onClick={() => setPreview(false)}>返回选题</button>
+        <label><input type="checkbox" checked={includeAnswers}
+          onChange={event => setIncludeAnswers(event.target.checked)} /> 附参考答案与解析页</label>
+        <button className="hb-btn hb-primary" onClick={() => window.print()}>打印 / 另存为 A4 PDF</button>
+      </div>
+      <WorksheetPrintBody {...sheet} />
+      {createPortal(<div className="print-only-worksheet"><WorksheetPrintBody {...sheet} isPrintPortal /></div>, document.body)}
+    </div>;
+  }
   return (
     <div className="hb-stack">
       <header className="hb-between">
@@ -90,13 +123,11 @@ export function History() {
           <h1>个人历史错题本</h1>
           <div className="hb-note">按测评日期倒序　·　同题同版本合并计次</div>
         </div>
-        <button
-          className="hb-btn hb-primary"
-          disabled={!selected.length || download.isPending}
-          onClick={() => download.mutate()}
-        >
-          <Download size={15} />
-          导出无答案二刷卷 · {selected.length} 题
+        <button className="hb-btn hb-primary" disabled={!selected.length} onClick={() => setPreview(true)}>
+          A4 二刷卷预览 · {selected.length} 题
+        </button>
+        <button className="hb-btn" disabled={!selected.length || download.isPending} onClick={() => download.mutate()}>
+          <Download size={15} /> 导出无答案 TeX 压缩包
         </button>
       </header>
       <div className="hb-panel hb-stack">
@@ -127,28 +158,18 @@ export function History() {
         </div>
         <div className="hb-facets">
           <span>校历复习窗口</span>
-          {['全部时间', '第四季度', '期中复习', '期末复习', '自定义日期'].map((p) => (
+          {reviewPeriods.map((p) => (
             <button key={p} aria-pressed={period === p} onClick={() => setPeriod(p)}>
               {p}
             </button>
           ))}
           {period === '自定义日期' ? (
             <>
-              <input
-                type="date"
-                aria-label="开始日期"
-                className="hb-field"
-                value={from}
-                onChange={(e) => setFrom(e.target.value)}
-              />
+              <input type="date" aria-label="开始日期" className="hb-field" value={from}
+                onChange={(e) => setFrom(e.target.value)} />
               至
-              <input
-                type="date"
-                aria-label="结束日期（不含）"
-                className="hb-field"
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-              />
+              <input type="date" aria-label="结束日期（不含）" className="hb-field" value={to}
+                onChange={(e) => setTo(e.target.value)} />
               （不含结束日）
             </>
           ) : (
@@ -176,7 +197,7 @@ export function History() {
         </div>
         <div className="hb-facets">
           <span>来源</span>
-          {['全部', '作业', '出门考'].map((s) => (
+          {['全部', '作业', '出门考', '考试'].map((s) => (
             <button key={s} aria-pressed={source === s} onClick={() => setSource(s)}>
               {s}
             </button>
@@ -266,7 +287,7 @@ export function History() {
                       encodeURIComponent(item.questionResultId)
                     }
                   >
-                    查看批改　{item.score ?? '—'} / {item.maxScore} →
+                    查看批改　{item.maxScore === 0 ? masteryLabels[item.verdict] : (item.score ?? '—') + ' / ' + item.maxScore} →
                   </Link>
                 </div>
               ))}

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { RouterProvider } from 'react-router-dom';
+import { StudentQuestionMatrix } from './batches/BatchDiagnosticCanvas';
+import { MemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import type { BatchDetail, BatchSummary, SubmissionDetail, User } from '@hongbi/schema';
 import type { EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
@@ -483,6 +484,19 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(within(topMissedEl).queryByText(/第 1 题/)).toBeNull();
   });
 
+  // @regression HB-REG-REAL-E2E-20261229
+  it('无分值矩阵只按已定案题计算掌握率，尚无定案题时显示横线', () => {
+    const submissions = [makeSub('a', '甲', 0, 0), makeSub('b', '乙', 0, 0)];
+    const stats = ['correct', 'partial', 'review'].map((verdict, index) => ({
+      questionNo: String(index + 1), paperQuestionId: null, count: 1, averageScore: 0, maxScore: 0, errorRate: 0,
+      samples: [{ submissionId: 'a', label: '甲', score: 0, maxScore: 0, verdict, studentAnswerLatex: '', comment: '' }],
+    }));
+    render(<MemoryRouter><StudentQuestionMatrix batchId="b1" submissions={submissions} stats={stats} /></MemoryRouter>);
+    expect(screen.getByRole('columnheader', { name: '掌握率' })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: /甲/ })).toHaveTextContent('50%');
+    expect(screen.getByRole('row', { name: /乙/ })).toHaveTextContent('—');
+  });
+
   it('SubmissionGradePage 右栏：未标号题保护、原题/评语自动去重、英文内部字段名净化、存疑焦点与作答对照排版', async () => {
     const sub = makeSub('s-raw', '整卷批改 · 12-10 15:56', 0, 0, 1);
     const duplicateText =
@@ -529,8 +543,11 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(within(card).getByText('未标号题')).toHaveClass('font-display');
     expect(document.body.textContent).not.toContain('第 题号未显示 题');
 
-    // 2. 分值待定提示（替代干瘪的 /0）与置顶存疑焦点
-    expect(within(card).getByText('分值待定')).toBeInTheDocument();
+    // 2. 无分值题提供掌握度裁决与置顶存疑焦点
+    for (const name of ['✓ 正确', '△ 半对', '✕ 错误', '未作答']) {
+      expect(within(card).getByRole('button', { name })).toBeEnabled();
+    }
+    expect(card).not.toHaveTextContent('分值待定');
     expect(card.querySelector('[data-slot="needs-review-focus"]')).not.toBeNull();
 
     // 3. 原题与评语完全一致时自动去重隐藏「识别原题」块
@@ -732,39 +749,25 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(screen.getByRole('button', { name: '锁定缩放' })).toBe(lockBtn);
   });
 
-  it('回归 P0-3：maxScore === 0（分值待定）时「✓ 满分」禁用且按 C 不提交 0 分', async () => {
+  // @regression HB-REG-REAL-E2E-20261229
+  it('无分值题按 C / P / W 分别提交正确、半对、错误，每次仅写入一次', async () => {
     const sub = makeSub('s-pending-max', '王五', 0, 0, 1);
-    mockApi.getBatch.mockResolvedValueOnce(makeBatch([sub], '随手直批'));
-    mockApi.getSubmission.mockResolvedValueOnce({
+    mockApi.getBatch.mockResolvedValue(makeBatch([sub], '随手直批'));
+    const detail: SubmissionDetail = {
       ...sub,
-      results: [
-        {
-          id: 'res-zero-max',
-          submissionId: 's-pending-max',
-          paperQuestionId: null,
-          orderIndex: 0,
-          questionNo: '12',
-          page: 1,
-          pages: [1],
-          anchorY: 200,
-          verdict: 'review',
-          score: null,
-          maxScore: 0,
-          status: 'needs_review',
-          studentAnswerLatex: '$x=2$',
-          studentSteps: [],
-          stepScores: [],
-          stepScoresOverridden: false,
-          errorTag: null,
-          comment: '原题分值待定',
-          wrongExcerptLatex: null,
-          teacherOverridden: false,
-          aiMeta: null,
-          recheck: null,
-          updatedAt: '2026-12-10T10:05:00Z',
-          paperQuestion: null,
-        },
-      ],
+      results: [{
+        id: 'res-zero-max', submissionId: sub.id, paperQuestionId: null, orderIndex: 0, questionNo: '12',
+        page: 1, pages: [1], anchorY: 200, verdict: 'review', score: null, maxScore: 0, status: 'needs_review',
+        studentAnswerLatex: '$x=2$', studentSteps: [], stepScores: [], stepScoresOverridden: false,
+        errorTag: null, comment: '', wrongExcerptLatex: null, teacherOverridden: false, aiMeta: null,
+        recheck: null, updatedAt: sub.updatedAt, paperQuestion: null,
+      }],
+    };
+    mockApi.getSubmission.mockImplementation(async () => detail);
+    mockApi.patchResult.mockImplementation(async (_, patch) => {
+      const result = { ...detail.results[0], ...patch, status: 'ok', teacherOverridden: true };
+      detail.results = [result];
+      return result;
     });
 
     renderRoute(['/batches/b1/submissions/s-pending-max']);
@@ -774,15 +777,17 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
       return el as HTMLElement;
     });
 
-    const fullScoreBtn = within(card).getByRole('button', { name: '满分' });
-    expect(fullScoreBtn).toBeDisabled();
-    expect(fullScoreBtn).toHaveAttribute('title', '原题满分待定，请在右侧得分框输入实际得分');
-
-    fireEvent.click(fullScoreBtn);
-    fireEvent.keyDown(window, { key: 'c' });
-
-    expect(mockApi.patchResult).not.toHaveBeenCalled();
-    expect(await screen.findByText('本题原题分值待定，请直接输入实际得分')).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: '满分' })).toBeNull();
+    expect(card).not.toHaveTextContent(/0\s*\/\s*0\s*分/);
+    const keys = [['c', 'correct', '✓ 正确'], ['p', 'partial', '△ 半对'], ['w', 'wrong', '✕ 错误']];
+    for (const [key, verdict, name] of keys) {
+      fireEvent.keyDown(window, { key });
+      await waitFor(() => expect(within(card).getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true'));
+      expect(mockApi.patchResult).toHaveBeenLastCalledWith('res-zero-max', expect.objectContaining({
+        score: 0, verdict, expectedUpdatedAt: sub.updatedAt,
+      }));
+    }
+    expect(mockApi.patchResult).toHaveBeenCalledTimes(3);
   });
 
   it('回归 P1-2 & P1-3：含 \\frac 数学题干不误隐藏，\\text{score}/z-score/英文句不被误改；待裁定题不计入正确', async () => {
