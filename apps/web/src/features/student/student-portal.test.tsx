@@ -727,7 +727,10 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(await screen.findByRole('button', { name: '重新提交（第 2 次）' })).toBeInTheDocument();
   });
 
-  it('已发还校样红笔批阅单：展示落款总分、默认聚焦失分题、逐题 +得分/0 分、PDF 下沉防泄题及「去错题本订正 →」深链直达', async () => {
+  it('已发还校样红笔批阅单：展示落款总分、默认聚焦失分题、逐题 +得分/0 分、PDF 下沉防泄题及「去错题本订正 →」深链直达', async ({ onTestFinished }) => {
+    // motion 展开解析时会恢复滚动位置，jsdom 未实现 scrollTo。
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    onTestFinished(() => scroll.mockRestore());
     // 1. showAnswers = false：禁止渲染参考答案折叠块，默认聚焦失分题，展示温和锁态与错题联动入口
     mockStudentApi.getMyAssignment.mockResolvedValueOnce(sampleReturnedDetail);
     mockStudentApi.downloadMyAssignmentPdf.mockResolvedValue(undefined);
@@ -812,7 +815,10 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(screen.queryByText('（遗漏 $m \\ne 0$）')).toBeNull();
     const toggleBtn = await screen.findByRole('button', { name: '查看参考答案与解析' });
     fireEvent.click(toggleBtn);
-    expect(await screen.findByText(/二次方程要求首项系数非零/)).toBeInTheDocument();
+    const analysis = await screen.findByText(/二次方程要求首项系数非零/);
+    expect(analysis).toBeInTheDocument();
+    expect(analysis.closest('.font-editorial-serif')).toBeInTheDocument();
+    expect(screen.getByText(/已知方程/).closest('.font-editorial-serif')).toBeInTheDocument();
     // showAnswers = true 时同时提供简版与详细含讲评版 PDF
     fireEvent.click(screen.getByRole('button', { name: /下载详细含讲评版 PDF/ }));
     await waitFor(() => {
@@ -834,6 +840,8 @@ describe('学生端练习册与活页错题本完整闭环测试', () => {
     expect(screen.queryByText(/需同时满足/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '查看标准解析' }));
     expect(await screen.findByText(/需同时满足/)).toBeInTheDocument();
+    expect(screen.getByText(/需同时满足/).closest('.font-editorial-serif')).toBeInTheDocument();
+    expect(screen.getByLabelText('订正答案与解题思路')).toHaveClass('font-editorial-serif');
 
     // 手动点选左侧活页目录第 2 道错题 mis-2（showAnswers=false -> 严禁泄露解析，也不渲染查看解析按钮）
     const dirList = screen.getByRole('list', { name: '错题目录' });

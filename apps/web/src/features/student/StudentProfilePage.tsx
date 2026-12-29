@@ -230,7 +230,7 @@ export function StudentProfilePage() {
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
       <header className="border-b border-[var(--border-default)] pb-3">
-        <h1 className="font-editorial-serif text-xl font-semibold tracking-tight text-[var(--ink-primary)] sm:text-[22px]">
+        <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)] sm:text-[22px]">
           我的班级与账号
         </h1>
         <p className="mt-1 text-xs text-[var(--ink-muted)]">
@@ -241,11 +241,11 @@ export function StudentProfilePage() {
       {/* 单张纯白纸面 + 1px 细线三段组织：账号信息 · 已加入的班级 · 修改登录密码 */}
       <article
         data-slot="profile-workbook-sheet"
-        className="divide-y divide-[var(--border-default)] rounded-[3px] border border-[var(--border-default)] bg-[#FFFFFF] px-5 py-6 shadow-[0_1px_0_rgba(17,22,31,0.02),0_14px_34px_-28px_rgba(17,22,31,0.32)] sm:px-8 sm:py-7"
+        className="divide-y divide-[var(--border-default)] rounded-[var(--radius-card)] border border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-6 shadow-[var(--shadow-card)] sm:px-8 sm:py-7"
       >
         {/* ==================== 1. 账号信息与退出登录 ==================== */}
         <section className="pb-6">
-          <p className="text-[11px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
+          <p className="text-[12px] font-medium tracking-[0.14em] text-[var(--ink-muted)]">
             账号信息
           </p>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
@@ -254,7 +254,7 @@ export function StudentProfilePage() {
                 <p className="font-mono-data truncate text-base font-semibold text-[var(--ink-primary)]">
                   {user?.displayName || user?.username || '学生用户'}
                 </p>
-                <span className="rounded-[2px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0 text-[11px] font-medium leading-4 text-[var(--brand-ink)]">
+                <span className="rounded-[2px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-1.5 py-0 text-[12px] font-medium leading-4 text-[var(--brand-ink)]">
                   学生空间
                 </span>
               </div>
@@ -282,7 +282,7 @@ export function StudentProfilePage() {
         {/* ==================== 2. 已加入的班级（6 位班级码进班 + 退班二次确认） ==================== */}
         <section className="py-6">
           <div className="flex items-baseline justify-between gap-2">
-            <h2 className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+            <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
               已加入的班级
             </h2>
             {classes && (
@@ -325,7 +325,7 @@ export function StudentProfilePage() {
                       className="flex flex-wrap items-center justify-between gap-3 py-3.5"
                     >
                     <div className="min-w-0 flex-1">
-                      <p className="truncate font-editorial-serif text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                      <p className="truncate font-display text-[14.5px] font-semibold text-[var(--ink-primary)]">
                         {cls.name}
                       </p>
                       <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
@@ -379,7 +379,7 @@ export function StudentProfilePage() {
                     if (joinFeedback) setJoinFeedback(null);
                   }}
                   placeholder="请输入 6 位数字班级码"
-                  className="font-mono-data min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] pl-8 tracking-[0.18em] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm placeholder:font-sans placeholder:tracking-normal max-sm:placeholder:text-[16px] sm:placeholder:text-xs"
+                  className="font-mono-data min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[var(--bg-surface)] pl-8 tracking-[0.18em] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm placeholder:font-sans placeholder:tracking-normal max-sm:placeholder:text-[16px] sm:placeholder:text-xs"
                 />
               </div>
               <Button
@@ -404,7 +404,7 @@ export function StudentProfilePage() {
         {/* ==================== 3. 修改登录密码 ==================== */}
         <section className="pt-6">
           <div>
-            <h2 className="font-editorial-serif text-base font-semibold text-[var(--ink-primary)]">
+            <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
               修改登录密码
             </h2>
             <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
@@ -431,7 +431,7 @@ export function StudentProfilePage() {
                   if (pwdError) setPwdError(null);
                 }}
                 placeholder="请输入当前登录密码"
-                className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
+                className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[var(--bg-surface)] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
               />
             </div>
 
@@ -455,7 +455,7 @@ export function StudentProfilePage() {
                       if (pwdError) setPwdError(null);
                     }}
                     placeholder="不少于 12 位的新密码"
-                    className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] pr-10 max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
+                    className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[var(--bg-surface)] pr-10 max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
                   />
                   <button
                     type="button"
@@ -490,7 +490,7 @@ export function StudentProfilePage() {
                     if (pwdError) setPwdError(null);
                   }}
                   placeholder="再次输入新密码"
-                  className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[#FFFFFF] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
+                  className="min-h-[44px] rounded-[3px] border-[var(--border-strong)] bg-[var(--bg-surface)] max-sm:text-[16px] sm:h-9 sm:min-h-[36px] sm:text-sm"
                 />
               </div>
             </div>
@@ -525,7 +525,7 @@ export function StudentProfilePage() {
         confirmLabel="确认退出"
         cancelLabel="取消"
         tone="danger"
-        confirmClassName="bg-white hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)]"
+        confirmClassName="bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] hover:text-[var(--verdict-wrong)]"
         loading={leaveLock.locked || leaveMutation.isPending}
         confirmDisabled={archive.isPending}
         error={leaveError}
@@ -541,7 +541,7 @@ export function StudentProfilePage() {
         ) : (archiveQuery.isPending || archiveQuery.isFetching) && !archive.isPending ? (
           <p role="status">正在查询已发还成绩单…</p>
         ) : returnedCount || archive.isPending ? (
-          <div className="space-y-3 text-[#12161F]">
+          <div className="space-y-3 text-[var(--ink-primary)]">
             <p>该班当前有 {returnedCount} 份已发还成绩单{returnedCount > ARCHIVE_LIMIT && `（最多打包最近 ${ARCHIVE_LIMIT} 份）`}</p>
             <Button
               variant="primary"

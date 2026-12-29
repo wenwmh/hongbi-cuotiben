@@ -36,9 +36,9 @@ export function StudentStudyReviewModal({ detail }: { detail: StudentAssignmentD
       topic + '（' + numbers.length + ' 题）　' + compact(numbers.join('、'), 100)),
   ].filter(Boolean);
   const sheet = (
-    <article className="space-y-4 bg-white py-4 text-sm leading-relaxed [overflow-wrap:anywhere]">
+    <article className="space-y-4 bg-[var(--bg-surface)] py-4 text-sm leading-relaxed [overflow-wrap:anywhere]">
       <h2 className="text-lg font-semibold">{heading}</h2>
-      <strong className="inline-block border-b-4 border-double border-[#A83A2A] text-2xl tabular-nums">{score}</strong>
+      <strong className="inline-block border-b-4 border-double border-[var(--verdict-wrong)] text-2xl tabular-nums">{score}</strong>
       {lines.map((line, index) => <p key={index}>{line}</p>)}
     </article>
   );
@@ -54,7 +54,7 @@ export function StudentStudyReviewModal({ detail }: { detail: StudentAssignmentD
 
   return (
     <>
-      <Button variant="secondary" className="min-h-[44px] text-xs sm:min-h-[38px]" onClick={() => {
+      <Button variant="secondary" className="min-h-[44px] text-[12px] sm:min-h-[38px]" onClick={() => {
         setWithClass(false);
         setNotice('');
         setOpen(true);
@@ -62,7 +62,7 @@ export function StudentStudyReviewModal({ detail }: { detail: StudentAssignmentD
       <ModalDialog open={open} onOpenChange={setOpen} title="1 页学习回顾" widthClass="max-w-xl"
         footer={
           <div className="flex flex-wrap items-center gap-2">
-            <span role="status" className="text-xs">{notice}</span>
+            <span role="status" className="text-[12px]">{notice}</span>
             <Button variant="secondary" className="max-sm:min-h-[44px]" onClick={copy}>复制文字回顾</Button>
             <Button variant="brand" className="max-sm:min-h-[44px]" onClick={() => window.print()}>打印 / 存为 1 页 PDF</Button>
           </div>

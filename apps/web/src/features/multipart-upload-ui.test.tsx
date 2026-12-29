@@ -176,8 +176,8 @@ describe('50 MB PDF UI pre-check, hints, and upload progress with cancel', () =>
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('单文件 ≤ 50 MB')).toBeInTheDocument();
-    expect(screen.getByText(UPLOAD_LIMIT_HINT)).toBeInTheDocument();
+    expect(await screen.findByText(UPLOAD_LIMIT_HINT)).toBeVisible();
+    expect(document.body.textContent?.match(/≤ 50 MB/g)).toHaveLength(1);
 
     const pdfInput = screen.getByLabelText('上传PDF文件选择') as HTMLInputElement;
     // >50 MiB rejected immediately

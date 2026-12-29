@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -312,11 +313,22 @@ function renderStudentRoute(initialEntry: string) {
   return { ...view, router, client };
 }
 
-function assertColdPorcelainMicroRadius(container: HTMLElement) {
+function assertStudentPaperStyle(container: HTMLElement) {
   const html = container.innerHTML;
   expect(html).not.toMatch(/\brounded-(?:xl|2xl|3xl)\b/);
   expect(html).not.toMatch(/#(?:FAF7F0|FBF9F4|FDFBF7|FFFDF7)/i);
 }
+
+it('学生页面统一使用石白纸面令牌，避免恢复旧色值和过小字号', () => {
+  const dir = 'src/features/student';
+  const components = readdirSync(dir).filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx'));
+  expect(components).toContain('StudentShell.tsx');
+  for (const file of components) {
+    const source = readFileSync(`${dir}/${file}`, 'utf8');
+    expect(source, file).not.toMatch(/#(?:16324F|0F253B|F6F8FB|F7F9FC|EAF0F7|F3F5F8|FFFFFF|E2E8F0|12161F)\b/i);
+    expect(source, file).not.toMatch(/text-\[(?:[0-9]|1[01])(?:\.\d+)?px\]/);
+  }
+});
 
 describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段式拍照交卷 + #133 成绩单聚焦失分）', () => {
   const origCreateObjectURL = URL.createObjectURL;
@@ -525,6 +537,8 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
         '[data-slot="student-class-filter-bar"]',
       ) as HTMLElement;
       expect(classBar).not.toBeNull();
+      expect(within(classBar).getByRole('button', { name: /^全部/ })).toHaveAttribute('aria-pressed', 'true');
+      expect(within(classBar).getByRole('button', { name: '九（3）数学' })).toBeInTheDocument();
       fireEvent.click(within(classBar).getByRole('button', { name: '九（3）物理' }));
       expect(document.querySelector('[data-slot="tab-count-todo"]')).toHaveTextContent('1');
       expect(screen.getByText('明日欧姆定律课后卷')).toBeInTheDocument();
@@ -543,7 +557,50 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
         expect(mockStudentApi.joinClass).toHaveBeenCalledWith('889900');
       });
 
-      assertColdPorcelainMicroRadius(view.container);
+      assertStudentPaperStyle(view.container);
+    });
+
+    it('单班仅保留班级码入口，加入第二个班后显示班级筛选', async () => {
+      mockStudentApi.listMyClasses.mockResolvedValueOnce([sampleClasses[0]]);
+      mockStudentApi.listMyAssignments.mockResolvedValue([makeAssignmentItem('a1', '数学练习')]);
+      mockStudentApi.joinClass.mockResolvedValueOnce({ class: sampleClasses[1], alreadyMember: false });
+      renderStudentRoute('/student/assignments');
+
+      const join = await screen.findByRole('button', { name: '加入其他班级（班级码）' });
+      expect(document.querySelector('[data-slot="student-class-filter-bar"]')).toBeNull();
+      expect(screen.queryByRole('button', { name: /^全部|九（3）数学/ })).toBeNull();
+      expect(screen.getByRole('heading', { name: '我的作业' })).toHaveClass('font-display');
+      expect(screen.getByText('先提交作业，再看老师的最新批阅反馈')).toBeInTheDocument();
+      expect(screen.queryByText(/自动折叠归档/)).toBeNull();
+      expect(document.querySelector('[data-slot="primary-todo-card"]')).toHaveClass(
+        'rounded-[var(--radius-card)]', 'bg-[var(--bg-surface)]', 'shadow-[var(--shadow-card)]',
+      );
+
+      fireEvent.click(join);
+      fireEvent.change(screen.getByLabelText('6 位数字班级码'), { target: { value: '654321' } });
+      fireEvent.click(screen.getByRole('button', { name: '加入班级' }));
+      expect(await screen.findByRole('button', { name: '九（3）物理' })).toBeInTheDocument();
+      expect(mockStudentApi.joinClass).toHaveBeenCalledWith('654321');
+      expect(screen.getByRole('button', { name: /^全部/ })).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.queryByLabelText('6 位数字班级码')).toBeNull();
+    });
+
+    it('班级缓存只有一个班时，仍可切换到作业列表中出现的第二个班', async () => {
+      const [math, physics] = sampleClasses;
+      mockStudentApi.listMyClasses.mockResolvedValue([math]);
+      mockStudentApi.listMyAssignments.mockResolvedValue([
+        makeAssignmentItem('a1', '数学练习'),
+        makeAssignmentItem('a2', '物理练习', { classId: physics.id, className: physics.name }),
+      ]);
+      renderStudentRoute('/student/assignments');
+
+      const bar = await screen.findByRole('region', { name: '班级筛选与快速入班' });
+      expect(within(bar).getByRole('button', { name: math.name })).toBeInTheDocument();
+      fireEvent.click(within(bar).getByRole('button', { name: physics.name }));
+      expect(screen.getByText('物理练习')).toBeInTheDocument();
+      expect(screen.queryByText('数学练习')).toBeNull();
+      fireEvent.click(within(bar).getByRole('button', { name: /^全部/ }));
+      expect(screen.getByText('数学练习')).toBeInTheDocument();
     });
 
     it('多份可补交作业按截止时间从早到晚排列', async () => {
@@ -565,6 +622,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       mockStudentApi.listMyAssignments.mockResolvedValueOnce([]);
       const emptyNoClass = renderStudentRoute('/student/assignments');
       expect(await screen.findByText('你还没有加入任何班级')).toBeInTheDocument();
+      expect(document.querySelector('[data-slot="student-class-filter-bar"]')).toBeNull();
       expect(screen.getByPlaceholderText('输入 6 位数字班级码')).toBeInTheDocument();
       emptyNoClass.unmount();
 
@@ -609,6 +667,12 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
 
       // 阶段 0（0 个文件）：突出「拍照添加答卷」，无底部阶段栏，可选留言默认单行折叠
       expect(await screen.findByRole('button', { name: '拍照添加答卷' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: '拍照交作业' })).toHaveClass('font-display');
+      const assertUploadHint = () => {
+        expect(screen.getByText('PDF ≤ 50 MB，图片 ≤ 20 MB，单次总计 ≤ 64 MB')).toBeVisible();
+        expect(view.container.textContent?.match(/≤ 50 MB/g)).toHaveLength(1);
+      };
+      assertUploadHint();
       expect(document.querySelector('[data-slot="student-submit-stage-bar"]')).toBeNull();
       expect(screen.getByRole('button', { name: '给老师留言（选填）' })).toBeInTheDocument();
 
@@ -622,6 +686,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
         '[data-slot="student-submit-stage-bar"]',
       ) as HTMLElement;
       expect(stageBar1).not.toBeNull();
+      assertUploadHint();
       expect(stageBar1).toHaveClass('bottom-[calc(63px+env(safe-area-inset-bottom))]', 'border-y');
       expect(within(stageBar1).getByText('已备 1 张图')).toBeInTheDocument();
       expect(within(stageBar1).getByRole('button', { name: '继续拍照' })).toBeInTheDocument();
@@ -662,7 +727,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       expect(within(stageBar1).getByText('已备 19 张图 + 1 个 PDF')).toBeInTheDocument();
       expect(within(stageBar1).getByRole('button', { name: '提交作业' })).toBeVisible();
 
-      assertColdPorcelainMicroRadius(view.container);
+      assertStudentPaperStyle(view.container);
     });
 
     it('全页核对预览支持缩放、模态内直接左移/右移调序与删除重拍，留言展开与软键盘弹出自动退让固定栏，上传失败保图一键重试', async () => {
@@ -753,7 +818,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       expect(remainingCards[0]).toHaveTextContent('second.jpg');
       expect(remainingCards[1]).toHaveTextContent('first.jpg');
 
-      // 首次点击提交失败：呈现冷瓷纸面可恢复错误卡，保留全部 2 张图与留言，支持一键重试
+      // 首次点击提交失败：呈现可恢复错误卡，保留全部 2 张图与留言，支持一键重试
       fireEvent.click(screen.getByRole('button', { name: '提交作业' }));
       const errCard = await screen.findByRole('alert');
       expect(errCard).toHaveAttribute('data-slot', 'recoverable-error-card');
@@ -927,7 +992,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       expect(screen.getByText('第 17 题')).toBeInTheDocument();
       expect(screen.getByText('第 25 题')).toBeInTheDocument();
 
-      // 3. showAnswers=false：2px 普鲁士蓝左强调线温和锁态说明块 + 简版 PDF 文案一致 + 零标准答案泄露
+      // 3. showAnswers=false：锁态说明块 + 简版 PDF 文案一致 + 零标准答案泄露
       const lockNotice = document.querySelector(
         '[data-slot="answers-locked-gentle-notice"]',
       ) as HTMLElement;
@@ -946,7 +1011,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       const compactPdfBtn = within(secondaryTools).getByRole('button', {
         name: /下载简版成绩单（仅含题号、得分与判定，教师未开放详细答案解析）/,
       });
-      expect(compactPdfBtn.className).toContain('bg-[#FFFFFF]');
+      expect(compactPdfBtn.className).toContain('bg-[var(--bg-surface)]');
       expect(compactPdfBtn.className).not.toContain('bg-[var(--action-primary)]');
 
       // 4. 首屏唯一主 CTA「开始本次订正（2 题）」携带 ?assignmentId=...&queue=qr-18,qr-25 跳转
@@ -963,7 +1028,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
         );
       });
 
-      assertColdPorcelainMicroRadius(view.container);
+      assertStudentPaperStyle(view.container);
     });
 
     it('当本作业失分题均已订正完成时切换为「回顾本次订正」，全卷满分时展示克制绿标祝贺态', async () => {
