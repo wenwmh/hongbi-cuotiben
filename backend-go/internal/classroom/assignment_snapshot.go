@@ -139,21 +139,38 @@ func freezeQuestions(rows []sqlcgen.ListSnapshotQuestionsRow) ([]byte, []string,
 }
 
 func readQuestionSnapshot(raw []byte) ([]history.StoredQuestion, error) {
-	return readSnapshotMedia(raw, false)
+	return readSnapshotMedia(raw, nil)
 }
 
-func readSnapshotMedia(raw []byte, released bool) ([]history.StoredQuestion, error) {
+// Resolve provenance at most once per assignment, and only for old rows.
+// The question content and image keys always come from the frozen snapshot.
+func readSnapshotMedia(raw []byte, legacyAccess func() bool) ([]history.StoredQuestion, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
 	var questions []history.StoredQuestion
-	err := json.Unmarshal(raw, &questions)
+	if err := json.Unmarshal(raw, &questions); err != nil {
+		return nil, err
+	}
+	allowLegacy := false
 	for i := range questions {
-		if e := questions[i].EnforceVectorPolicy(exports.SanitizeSVG, released); e != nil {
+		if questions[i].PoolStatus == "" && legacyAccess != nil {
+			allowLegacy = legacyAccess()
+			legacyAccess = nil
+		}
+		if e := questions[i].EnforceVectorPolicy(exports.SanitizeSVG, allowLegacy); e != nil {
 			return nil, errConflict(e.Error())
 		}
 	}
-	return questions, err
+	return questions, nil
+}
+
+func (s *Service) legacyPaperReviewed(ctx context.Context, a sqlcgen.Assignment, batch sqlcgen.GetBatchByIDRow) bool {
+	if batch.PaperID == nil || batch.ID != a.BatchID || batch.OwnerID != a.OwnerID || deref(batch.ClassID) != a.ClassID {
+		return false
+	}
+	paper, err := s.q.GetPaperByID(ctx, *batch.PaperID)
+	return err == nil && paper.OwnerID == a.OwnerID && paper.SourceKind == "library"
 }
 
 func studentView(body history.StoredBody, base, partID string) snapshotBody {
@@ -189,8 +206,8 @@ func snapshotFigureBase(assignmentID string, index int) string {
 	return "/api/student/assignments/" + url.PathEscape(assignmentID) + "/snapshot-figures/" + strconv.Itoa(index)
 }
 
-func studentQuestionSnapshot(a sqlcgen.Assignment) ([]snapshotQuestion, error) {
-	questions, err := readQuestionSnapshot(a.QuestionSnapshot)
+func studentQuestionSnapshot(a sqlcgen.Assignment, legacyAccess func() bool) ([]snapshotQuestion, error) {
+	questions, err := readSnapshotMedia(a.QuestionSnapshot, legacyAccess)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +236,25 @@ func (s *Service) handleStudentSnapshotFigure(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return err
 	}
-	questions, err := readQuestionSnapshot(a.QuestionSnapshot)
+	var legacySubmission string
+	questions, err := readSnapshotMedia(a.QuestionSnapshot, func() bool {
+		batch, err := s.q.GetBatchByID(r.Context(), a.BatchID)
+		if err != nil {
+			return false
+		}
+		if s.legacyPaperReviewed(r.Context(), a, batch) {
+			return true
+		}
+		if !batch.Published || !batch.ShowAnswers {
+			return false
+		}
+		_, live, submission, err := s.verifyStudentExportVisibility(r.Context(), actor.ID, id, "")
+		if err != nil || !live.ShowAnswers {
+			return false
+		}
+		legacySubmission = *submission.SubmissionID
+		return true
+	})
 	if err != nil {
 		return err
 	}
@@ -237,21 +272,6 @@ func (s *Service) handleStudentSnapshotFigure(w http.ResponseWriter, r *http.Req
 		}
 	}
 	key := questions[index].FigureStorageKey(params.Get("partId"), params.Get("optionKey"))
-	// Legacy images are available only through released feedback. Checking
-	// enrollment alone would let a guessed URL bypass the answer switch.
-	var legacySubmission string
-	if key == "" && questions[index].PoolStatus == "" {
-		_, batch, submission, err := s.verifyStudentExportVisibility(r.Context(), actor.ID, id, "")
-		if err != nil || !batch.ShowAnswers {
-			return errNotFound("配图不存在")
-		}
-		legacySubmission = *submission.SubmissionID
-		released, err := readSnapshotMedia(a.QuestionSnapshot, true)
-		if err != nil {
-			return err
-		}
-		key = released[index].FigureStorageKey(params.Get("partId"), params.Get("optionKey"))
-	}
 	if key == "" || s.store == nil {
 		return errNotFound("配图不存在")
 	}

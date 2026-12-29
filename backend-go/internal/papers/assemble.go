@@ -38,6 +38,7 @@ func canAssembleFigures(q sqlcgen.LockQuestionsByIDsRow) bool {
 	if json.Unmarshal(q.StructuredOptions, &media.StructuredOptions) != nil || json.Unmarshal(q.Parts, &media.Parts) != nil {
 		return false
 	}
+	media.ApplyPoolStatus(q.PoolStatus)
 	return media.AssemblyVectorProblem() == ""
 }
 

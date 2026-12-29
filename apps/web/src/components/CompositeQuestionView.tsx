@@ -8,6 +8,7 @@ import type {
   StructuredOption,
 } from '@hongbi/schema';
 import { resolveOptionFigureUrl, type OptionFigureUrlResolver } from './optionFigureUrl';
+import { api } from '@/lib/api';
 import { formatScore, isMathVectorFigureKind } from '@/lib/format';
 import { MathText } from './MathText';
 import { QuestionFigure } from './QuestionFigure';
@@ -329,6 +330,18 @@ export function ChoiceOptionsView({
   );
 }
 
+type DisplayPart = QuestionPart & { figureImageUrl?: string | null };
+
+function partIllustrationUrl(part: DisplayPart, paperId?: string | null, paperQuestionId?: string | null) {
+  if (/^\/api\/student\/assignments\/[\w-]+\/snapshot-figures\/\d+\?/.test(part.figureImageUrl ?? '')) {
+    return part.figureImageUrl;
+  }
+  if (paperId && paperQuestionId && part.figureImageKey) {
+    return api.paperQuestionPartFigureUrl(paperId, paperQuestionId, part.id, part.figureImageKey);
+  }
+  return null;
+}
+
 export function QuestionPartsView({
   parts,
   questionId,
@@ -343,7 +356,7 @@ export function QuestionPartsView({
   contentClassName,
   className,
 }: {
-  parts?: readonly QuestionPart[] | null;
+  parts?: readonly DisplayPart[] | null;
   questionId?: string | null;
   paperId?: string | null;
   paperQuestionId?: string | null;
@@ -369,7 +382,9 @@ export function QuestionPartsView({
     >
       {parts.map((part) => {
         const partKind = isMathVectorFigureKind(figureKind) ? figureKind : part.figureKind;
-        const hasPartFigure = Boolean(part.figureSvg?.trim() || (part.figureImageKey && isMathVectorFigureKind(partKind)));
+        const vectorOnly = isMathVectorFigureKind(partKind);
+        const imageUrl = vectorOnly ? null : partIllustrationUrl(part, paperId, paperQuestionId);
+        const hasPartFigure = Boolean(part.figureSvg?.trim() || imageUrl || (part.figureImageKey && vectorOnly));
         return (
           <li
             key={part.id}
@@ -398,6 +413,7 @@ export function QuestionPartsView({
               <div className="pl-1">
                 <QuestionFigure
                   svg={part.figureSvg}
+                  imageUrl={imageUrl}
                   figureKind={partKind}
                   mode="svg"
                   compact={compact}
@@ -482,7 +498,7 @@ export interface CompositeQuestionViewProps {
   structuredOptions?: readonly StructuredOption[] | null;
   optionsJson?: readonly string[] | null;
   optionLayout?: OptionLayout | null;
-  parts?: readonly QuestionPart[] | null;
+  parts?: readonly DisplayPart[] | null;
   showPartAnswers?: boolean;
   showPartRubric?: boolean;
   compact?: boolean;

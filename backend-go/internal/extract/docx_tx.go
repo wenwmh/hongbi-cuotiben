@@ -11,6 +11,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 	figsql "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 )
 
@@ -27,6 +28,33 @@ type plannedDocxQuestion struct {
 	partsRaw  []byte
 	kpsRaw    []byte
 	rubricRaw []byte
+}
+
+// The edition digest intentionally ignores storage paths. Reject unsafe
+// source keys before byte-identical media can inherit their old question ID.
+func unreviewedDocxEdition(q sqlcgen.LockQuestionsByIDsRow) bool {
+	unsafe := func(key *string, options []figures.StructuredOption) bool {
+		if key != nil && history.UnreviewedBitmap(*key) {
+			return true
+		}
+		for _, opt := range options {
+			if opt.FigureImageKey != nil && history.UnreviewedBitmap(*opt.FigureImageKey) {
+				return true
+			}
+		}
+		return false
+	}
+	var options []figures.StructuredOption
+	var parts []figures.QuestionPart
+	if json.Unmarshal(q.StructuredOptions, &options) != nil || json.Unmarshal(q.Parts, &parts) != nil || unsafe(q.FigureImageKey, options) {
+		return true
+	}
+	for _, part := range parts {
+		if unsafe(part.FigureImageKey, part.StructuredOptions) {
+			return true
+		}
+	}
+	return false
 }
 
 func docxPoolStatus(q PreparedDocxQuestion, key *string) string {
@@ -177,6 +205,9 @@ func (s *Service) persistDocxPaperTxOnce(
 	for _, id := range sortedSetKeys(candIDs) {
 		q, ok := lockedByID[id]
 		if !ok || q.OwnerID != ownerID || (q.PoolStatus != "verified" && q.PoolStatus != "candidate") {
+			continue
+		}
+		if unreviewedDocxEdition(q) {
 			continue
 		}
 		key, known := probe.edition(q.ContentFingerprint, q.Kind, q.StemLatex, q.AnswerLatex, q.AnalysisLatex,

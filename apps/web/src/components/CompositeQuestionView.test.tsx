@@ -1,3 +1,4 @@
+import type { QuestionPart } from '@hongbi/schema';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -12,6 +13,26 @@ afterEach(() => {
 });
 
 describe('CompositeQuestionView per-option figures', () => {
+  it('shows part illustrations through scoped URLs and never falls back to math crops', () => {
+    const part = {
+      id: 'p1', partNo: '(1)', kind: 'written', maxScore: 2, stemLatex: '描述照片',
+      figureKind: 'illustration', figureImageKey: 'questions/q/figures/photo.jpg', figureSvg: null,
+      optionLayout: 'auto', structuredOptions: [], answerLatex: '', analysisLatex: '', rubric: [],
+    } satisfies QuestionPart;
+    const { container, rerender } = render(
+      <CompositeQuestionView stemLatex="识图" paperId="paper" paperQuestionId="slot" parts={[part]} />,
+    );
+    expect(container.querySelector('img')).toHaveAttribute('src',
+      '/api/papers/paper/questions/slot/figure?partId=p1&v=questions%2Fq%2Ffigures%2Fphoto.jpg');
+    const url = '/api/student/assignments/a/snapshot-figures/0?partId=p1';
+    rerender(<CompositeQuestionView stemLatex="识图" parts={[{ ...part, figureImageKey: null, figureImageUrl: url }]} />);
+    expect(container.querySelector('img')).toHaveAttribute('src', url);
+    rerender(<CompositeQuestionView stemLatex="求面积" figureKind="geometry" parts={[{ ...part, figureImageUrl: url }]} />);
+    expect(container.querySelector('img')).toBeNull();
+    rerender(<CompositeQuestionView stemLatex="识图" parts={[{ ...part, figureImageUrl: 'https://example.com/a.png' }]} />);
+    expect(container.querySelector('img')).toBeNull();
+  });
+
   it('resolves option figure URLs from explicit paper/pool context, stem figureImageUrl, and storage keys', () => {
     expect(
       resolveOptionFigureUrl({

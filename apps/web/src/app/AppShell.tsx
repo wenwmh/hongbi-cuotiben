@@ -76,7 +76,7 @@ export function AppShell() {
   const libraryTab = searchParams.get('tab');
   const showPapers = libraryTab === 'papers' || libraryTab === 'search';
 
-  const showLibrarySwitch = location.pathname === '/papers' || location.pathname === '/bank';
+  const showLibrarySwitch = location.pathname === '/papers';
 
   function switchClass(classId: string | null) {
     if (classId === nav.classId) return;

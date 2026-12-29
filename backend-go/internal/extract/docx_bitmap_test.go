@@ -12,9 +12,29 @@ import (
 	"testing"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers"
 )
+
+func TestDocxEditionRejectsLegacyBitmapKeys(t *testing.T) {
+	key := "papers/p/figures/docx-img_1-old.png"
+	empty := []byte("[]")
+	for _, q := range []sqlcgen.LockQuestionsByIDsRow{
+		{FigureImageKey: &key, StructuredOptions: empty, Parts: empty},
+		{StructuredOptions: []byte(`[{"figureImageKey":"papers/p/figures/docx-old.png"}]`), Parts: empty},
+		{StructuredOptions: empty, Parts: []byte(`[{"figureImageKey":"mistakes/cropped/old.png"}]`)},
+		{StructuredOptions: empty, Parts: []byte(`[{"structuredOptions":[{"figureImageKey":"papers/p/figures/docx-old.png"}]}]`)},
+	} {
+		if !unreviewedDocxEdition(q) {
+			t.Errorf("unsafe candidate retained: %+v", q)
+		}
+	}
+	key = "papers/p/figures/word-img_1.png"
+	if unreviewedDocxEdition(sqlcgen.LockQuestionsByIDsRow{FigureImageKey: &key, StructuredOptions: empty, Parts: empty}) {
+		t.Fatal("blocked new reviewable image")
+	}
+}
 
 func TestDocxVisionRequest(t *testing.T) {
 	data := base64.StdEncoding.EncodeToString(makeSmallPNG(t, 30, 20))

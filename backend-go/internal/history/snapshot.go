@@ -118,22 +118,22 @@ func (q *StoredQuestion) PublicationProblems(sanitize func(string) string) []str
 	return q.checkMedia(sanitize, true, false)
 }
 
-// Old snapshots without review provenance are text/vector-only until answers
-// are explicitly released. An explicit pending status never uses that path.
-func (q *StoredQuestion) EnforceVectorPolicy(sanitize func(string) string, released bool) error {
-	if issues := q.checkMedia(sanitize, false, released); len(issues) != 0 {
+// The caller may authorize a legacy snapshot from a formal paper or released
+// feedback. Explicit review states and unsafe storage keys always take priority.
+func (q *StoredQuestion) EnforceVectorPolicy(sanitize func(string) string, allowLegacy bool) error {
+	if issues := q.checkMedia(sanitize, false, allowLegacy); len(issues) != 0 {
 		return errors.New(strings.Join(issues, "；"))
 	}
 	return nil
 }
 
-func (q *StoredQuestion) checkMedia(sanitize func(string) string, publishing, released bool) []string {
+func (q *StoredQuestion) checkMedia(sanitize func(string) string, publishing, allowLegacy bool) []string {
 	var problems []string
 	no := strings.Trim(norm.NFKC.String(q.No), " 第题.、")
 	if no == "" {
 		no = fmt.Sprint(q.Index + 1)
 	}
-	approved := q.PoolStatus == "verified" || q.PoolStatus == "" && released
+	approved := q.PoolStatus == "verified" || q.PoolStatus == "" && allowLegacy
 	vectorOnly := figurepolicy.VectorOnly(q.FigureKind)
 	check := func(b *StoredBody, label string, children bool) bool {
 		prefix := "第 " + label + " 题"

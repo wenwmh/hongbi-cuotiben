@@ -7,8 +7,8 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
-// AssemblyVectorProblem checks SVG-only readers and rejects legacy crop keys
-// even when a valid vector is available alongside them.
+// AssemblyVectorProblem checks SVG-only readers. Teacher evidence keys may
+// coexist with a valid math vector but can never substitute for it.
 func (q ExportQuestion) AssemblyVectorProblem() string {
 	return q.checkVectors(true)
 }
@@ -26,9 +26,6 @@ func (v vectorPanel) supplied() bool {
 }
 
 func (v vectorPanel) usable(assembly bool) bool {
-	if assembly && strings.TrimSpace(v.key) != "" {
-		return false
-	}
 	return SanitizeSVG(v.svg) != "" || (!assembly && SanitizeTikZBlock(v.tikz) != "")
 }
 
@@ -37,9 +34,6 @@ func checkVectorOptions(opts []StructuredOption, layout string, assembly bool) (
 	for _, o := range opts {
 		panel := vectorPanel{ptrStr(o.FigureImageKey), ptrStr(o.FigureSVG), ptrStr(o.FigureTikZ)}
 		if layout == "in_stem_figure" {
-			if assembly && strings.TrimSpace(panel.key) != "" {
-				return false, "内嵌选项仍有原卷裁片"
-			}
 			continue
 		}
 		if !panel.supplied() && strings.TrimSpace(o.ContentLatex) != "" {
@@ -53,12 +47,34 @@ func checkVectorOptions(opts []StructuredOption, layout string, assembly bool) (
 	return anyVector, ""
 }
 
-func bitmapProblem(key string, options []StructuredOption) string {
-	if history.UnreviewedBitmap(key) {
+// ApplyPoolStatus checks only bitmaps that a reader could actually display.
+// A candidate with just text or vector-only media has no bitmap to approve.
+func (q *ExportQuestion) ApplyPoolStatus(status string) {
+	hasKey := func(key string) bool { return strings.TrimSpace(key) != "" }
+	q.FigurePending = q.FigurePending || status == "incomplete" || status != "verified" && q.bitmapProblem(hasKey) != ""
+}
+
+func (q ExportQuestion) bitmapProblem(rejected func(string) bool) string {
+	if IsMathVectorKind(q.FigureKind) {
+		return ""
+	}
+	for _, part := range q.Parts {
+		if IsMathVectorKind(part.FigureKind) {
+			continue
+		}
+		if problem := bitmapProblem(ptrStr(part.FigureImageKey), part.StructuredOptions, rejected); problem != "" {
+			return "小问 " + part.PartNo + " " + problem
+		}
+	}
+	return bitmapProblem(q.FigureImageKey, q.StructuredOptions, rejected)
+}
+
+func bitmapProblem(key string, options []StructuredOption, rejected func(string) bool) string {
+	if rejected(key) {
 		return "配图待审核"
 	}
 	for _, option := range options {
-		if history.UnreviewedBitmap(ptrStr(option.FigureImageKey)) {
+		if rejected(ptrStr(option.FigureImageKey)) {
 			return "选项 " + option.Key + " 配图待审核"
 		}
 	}
@@ -69,9 +85,6 @@ func (q ExportQuestion) checkPartVectors(vectorOnly, assembly bool) (bool, strin
 	hasChildVector := false
 	for _, part := range q.Parts {
 		if !vectorOnly && !IsMathVectorKind(part.FigureKind) {
-			if problem := bitmapProblem(ptrStr(part.FigureImageKey), part.StructuredOptions); problem != "" {
-				return false, "小问 " + part.PartNo + " " + problem
-			}
 			continue
 		}
 		hasOptions, problem := checkVectorOptions(part.StructuredOptions, part.OptionLayout, assembly)
@@ -98,7 +111,7 @@ func (q ExportQuestion) checkVectors(assembly bool) string {
 		return problem
 	}
 	if !vectorOnly {
-		return bitmapProblem(q.FigureImageKey, q.StructuredOptions)
+		return q.bitmapProblem(history.UnreviewedBitmap)
 	}
 	hasOptions, problem := checkVectorOptions(q.StructuredOptions, q.OptionLayout, assembly)
 	if problem != "" {

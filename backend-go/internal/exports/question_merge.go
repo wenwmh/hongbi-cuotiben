@@ -168,7 +168,6 @@ func buildQuestionFromSources(
 		FigureMode:   "auto",
 	}
 	if pq != nil {
-		eq.FigurePending = pq.PoolStatus == "incomplete"
 		eq.Kind = pq.Kind
 		eq.MaxScore = pq.MaxScore
 		eq.StemLatex = strings.TrimSpace(pq.StemLatex)
@@ -190,7 +189,6 @@ func buildQuestionFromSources(
 		eq.Rubric = DecodeJSON[[]RubricItem](pq.Rubric)
 	}
 	if pool != nil {
-		eq.FigurePending = eq.FigurePending || pool.PoolStatus == "incomplete"
 		if pq == nil {
 			eq.Kind = pool.Kind
 			eq.MaxScore = pool.DefaultMaxScore
@@ -298,6 +296,12 @@ func buildQuestionFromSources(
 		eq.Rubric = dq.Rubric
 	}
 
+	if pq != nil {
+		eq.ApplyPoolStatus(pq.PoolStatus)
+	}
+	if pool != nil {
+		eq.ApplyPoolStatus(pool.PoolStatus)
+	}
 	eq.Parts = sanitizePartsAnswers(eq.Parts, includeAnswers, includeAnalysis)
 	if !includeAnswers {
 		eq.AnswerLatex = ""

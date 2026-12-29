@@ -174,7 +174,10 @@ function PublicLoginRoute() {
 }
 
 export const routes = [
-  { path: '/vnext/library', element: <Navigate to="/bank" replace /> },
+  { path: '/vnext/student/mistakes', element: <Navigate to="/student/mistakes" replace /> },
+  { path: '/vnext/mistakes', element: <Navigate to="/mistakes" replace /> },
+  { path: '/vnext/library', element: <Navigate to="/papers" replace /> },
+  { path: '/bank', element: <Navigate to="/papers" replace /> },
   { path: '/vnext/*', element: <Navigate to="/batches" replace /> },
   { path: '/login', element: <PublicLoginRoute />, errorElement: <RouteErrorFallback /> },
   { path: '/join', element: <ClassInviteJoinPage />, errorElement: <RouteErrorFallback /> },
@@ -237,7 +240,6 @@ export const routes = [
               { path: 'submissions/:submissionId', element: <SubmissionGradePage /> },
             ],
           },
-          { path: '/bank', element: <PapersPage /> },
           { path: '/papers', element: <PapersPage /> },
           { path: '/papers/:paperId', element: <PaperEditorPage /> },
           { path: '/mistakes', element: <MistakesPage /> },
