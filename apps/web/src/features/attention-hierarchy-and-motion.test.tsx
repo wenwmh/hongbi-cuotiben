@@ -483,7 +483,7 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(within(topMissedEl).queryByText(/第 1 题/)).toBeNull();
   });
 
-  it('SubmissionGradePage 右栏：未标号题保护、原题/评语自动去重、英文内部字段名净化、存疑焦点与大号学生作答', async () => {
+  it('SubmissionGradePage 右栏：未标号题保护、原题/评语自动去重、英文内部字段名净化、存疑焦点与作答对照排版', async () => {
     const sub = makeSub('s-raw', '整卷批改 · 12-10 15:56', 0, 0, 1);
     const duplicateText =
       '可见推导由 r^2=(ax)^2+(a-r)^2 得到 y=(x^2+1)/4，代数计算正确。本页未显示对应题号与完整题干。max_score 暂填 0 表示原题分值未知，score 留空待复核。';
@@ -511,6 +511,7 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
           errorTag: null,
           comment: duplicateText,
           wrongExcerptLatex: duplicateText,
+          draftQuestion: { answerLatex: 'B' },
           teacherOverridden: false,
           aiMeta: null,
           recheck: null,
@@ -521,14 +522,11 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     });
 
     renderRoute(['/batches/b1/submissions/s-raw']);
-    const card = await waitFor(() => {
-      const el = document.querySelector('[data-result-card="expanded"][data-result-id="res-unnumbered"]');
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
-    });
+    const card = (await screen.findByText('未标号题')).closest<HTMLElement>('[data-result-card="expanded"]')!;
+    expect(card).toHaveAttribute('data-result-id', 'res-unnumbered');
 
     // 1. 题号保护：渲染「未标号题」，绝不出现「第 题号未显示 题」
-    expect(within(card).getByText('未标号题')).toBeInTheDocument();
+    expect(within(card).getByText('未标号题')).toHaveClass('font-display');
     expect(document.body.textContent).not.toContain('第 题号未显示 题');
 
     // 2. 分值待定提示（替代干瘪的 /0）与置顶存疑焦点
@@ -546,10 +544,12 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(commentEl.textContent).toContain('得分留空待复核');
     expect(commentEl.textContent).not.toMatch(/max_score|\bscore\b/i);
 
-    // 5. 学生作答升格为 16px+ 主角
-    const heroEl = card.querySelector('[data-slot="student-answer-hero"]') as HTMLElement;
-    expect(heroEl).not.toBeNull();
-    expect(heroEl.innerHTML).toContain('text-[16px]');
+    for (const label of ['学生作答', '参考答案']) {
+      const heading = within(card).getByText(label);
+      expect(heading).toHaveClass('text-[12px]');
+      expect(heading.parentElement?.nextElementSibling).toHaveClass('font-serif', 'text-[15px]', 'leading-relaxed');
+    }
+    expect(card.closest('[data-slot="grade-cards-scroll"]')).toHaveClass('pb-20', 'scroll-pb-20');
   });
 
   it('ClassesPage 无孤立左栏水平切换 + BatchesPage 居中案头、待处理置顶与孤立逗号标题兜底', async () => {

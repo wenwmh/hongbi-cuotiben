@@ -90,7 +90,7 @@ import { Checkbox, Skeleton, Switch } from '@/components/ui/controls';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { IconButton } from '@/components/ui/icon-button';
-import { SubmissionPdfMenu } from './lesson-print/SubmissionPdfMenu';
+import { SubmissionPdfMenu, useLessonExport } from './lesson-print/SubmissionPdfMenu';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import {
   AnimatedLayoutItem,
@@ -454,9 +454,11 @@ function SubmissionEditor() {
   const hasDataRouter = Boolean(useContext(UNSAFE_DataRouterContext));
   const bypassRouteBlockerRef = useRef(false);
   const dirtyResultIdsRef = useRef<Set<string>>(new Set());
+  const [hasDraft, setHasDraft] = useState(false);
   const handleResultDirtyChange = useCallback((resultId: string, dirty: boolean) => {
     if (dirty) dirtyResultIdsRef.current.add(resultId);
     else dirtyResultIdsRef.current.delete(resultId);
+    setHasDraft(dirtyResultIdsRef.current.size > 0);
   }, []);
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState<
     | {
@@ -1540,6 +1542,16 @@ function SubmissionEditor() {
     return urls;
   }, [isCurrentSubmission, submission?.id, submission?.pageCount, safePage]);
 
+  const lesson = useLessonExport({
+    current: isCurrentSubmission, submission, result: selectedResult, page: safePage,
+    batch: batch?.title ?? '', classId: batch?.classId, batchVersion: batchQuery.dataUpdatedAt,
+    busy: Boolean(selectedResultId && (
+      pendingRegradeIds[selectedResultId] || savingIds.includes(selectedResultId) ||
+      undoPendingResultId === selectedResultId || deletingRegionByResult[selectedResultId] !== undefined
+    )),
+    hasDraft, dirty: () => dirtyResultIdsRef.current.size > 0,
+  });
+
   const dirtyRouteBlocker = hasDataRouter && (
     <GradeDirtyRouteBlocker
       speedResultId={speedActive ? speedEntry.resultId : undefined}
@@ -1797,7 +1809,7 @@ function SubmissionEditor() {
 
           <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-[var(--border-default)]" />
 
-          <h1 className="min-w-0 max-w-[96px] truncate font-serif text-sm font-semibold text-[var(--ink-primary)] sm:max-w-[260px] sm:text-[15px]">
+          <h1 className="min-w-0 max-w-[96px] truncate font-display text-sm font-semibold text-[var(--ink-primary)] sm:max-w-[260px] sm:text-[15px]">
             {submission.label}
           </h1>
 
@@ -1932,21 +1944,8 @@ function SubmissionEditor() {
 
           {submission.status === 'done' && (
             <SubmissionPdfMenu
-              open={pdfMenuOpen}
-              setOpen={setPdfMenuOpen}
-              current={isCurrentSubmission}
-              submission={submission}
-              batch={batch?.title ?? ''}
-              classId={batch?.classId}
-              batchVersion={batchQuery.dataUpdatedAt}
-              result={selectedResult}
-              page={safePage}
-              busy={Boolean(selectedResultId && (
-                pendingRegradeIds[selectedResultId] || savingIds.includes(selectedResultId) ||
-                undoPendingResultId === selectedResultId || deletingRegionByResult[selectedResultId] !== undefined
-              ))}
-              dirty={() => dirtyResultIdsRef.current.size > 0}
-              triggerGuardedPdf={triggerGuardedPdf}
+              open={pdfMenuOpen} setOpen={setPdfMenuOpen} current={isCurrentSubmission}
+              submission={submission} lesson={lesson} triggerGuardedPdf={triggerGuardedPdf}
             />
           )}
 
@@ -2098,7 +2097,7 @@ function SubmissionEditor() {
         >
           {/* 边批栏顶条：题目筛选 + 紧凑开关 + 补漏题 */}
           {!(isLiveGrading && results.length === 0) && (
-          <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
+          <div className="shrink-0 space-y-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <SegmentedControl
                 aria-label="题目筛选"
@@ -2206,7 +2205,7 @@ function SubmissionEditor() {
                 ? 'flex items-center justify-center p-5'
                 : submission.status === 'failed' || filteredResults.length === 0
                   ? 'p-5'
-                  : 'divide-y divide-[var(--border-default)]',
+                  : 'divide-y divide-[var(--border-default)] pb-20 scroll-pb-20',
             )}
           >
             {/* 状态 2：LIVE_GRADING 实时直播进度态 */}
@@ -2259,7 +2258,7 @@ function SubmissionEditor() {
                     <CheckCircle2 className="h-5 w-5" />
                   </div>
                   <div className="space-y-1">
-                    <h2 className="font-serif text-base font-semibold text-[var(--ink-primary)]">
+                    <h2 className="font-display text-base font-semibold text-[var(--ink-primary)]">
                       {!batch || nextReviewSub
                         ? '本卷存疑已全部核清'
                         : unfinishedSiblingCount > 0
@@ -2354,6 +2353,7 @@ function SubmissionEditor() {
                       item={item}
                       nextItem={canMergeNext}
                       selected={isSelected}
+                      lesson={isSelected && submission.status === 'done' ? lesson.action : undefined}
                       compact={Boolean(shouldCompact)}
                       actionHost={isSelected && isCurrentSubmission && submission.status === 'done' ? actionHost : null}
                       advance={isSelected && autoAdvanceOnReview && filteredResults.some((r) => r.id !== item.id && requiresReview(r))}

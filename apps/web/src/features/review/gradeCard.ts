@@ -41,6 +41,7 @@ export interface GradeCardProps {
   item: ResultItem;
   nextItem: ResultItem | null;
   selected: boolean;
+  lesson?: { reason?: string; openLesson: () => void };
   compact: boolean;
   actionHost: HTMLElement | null;
   advance: boolean;

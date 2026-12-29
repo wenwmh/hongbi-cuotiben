@@ -22,7 +22,7 @@ export function GradeHeading({ card, draft, writes, evidence }: {
   const { distinctPages, vMeta, sMeta, questionTitle, showErrorTagSelector, activeErrorTag } = evidence;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="font-serif text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--ink-primary)]">
+      <span className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--ink-primary)]">
         {questionTitle}
       </span>
       {distinctPages.length > 1 ? (

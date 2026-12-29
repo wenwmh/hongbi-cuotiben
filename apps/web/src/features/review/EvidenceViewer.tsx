@@ -77,6 +77,7 @@ export function EvidenceViewer({ task, draft, change, ready, onReady }: ViewerPr
   }
   const paper = result.paperQuestion;
   const source = paper ?? result.draftQuestion;
+  const analysis = source?.analysisLatex?.replace(/^[\s，,]+/, '');
   const figure = paper?.figureImageKey;
   const figureImageUrl = figure
     ? paper.fromPool
@@ -120,7 +121,7 @@ export function EvidenceViewer({ task, draft, change, ready, onReady }: ViewerPr
     </div>}
     <div className="review-pages">
       {Array.from({ length: submission.pageCount }, (_, i) =>
-        <button key={i} aria-pressed={page === i + 1} onClick={() => {
+        <button key={i} className="aria-pressed:border-[var(--border-strong)]!" aria-pressed={page === i + 1} onClick={() => {
           if (page === i + 1) return;
           setFailed(false);
           setFocus(undefined);
@@ -141,9 +142,14 @@ export function EvidenceViewer({ task, draft, change, ready, onReady }: ViewerPr
           structuredOptions={paper.structuredOptions} optionsJson={paper.optionsJson}
           optionLayout={paper.optionLayout} parts={paper.parts} showPartAnswers showPartRubric
         /> : <MathText text={source?.stemLatex} emptyFallback="此题暂无关联题干" />}
-        <strong>参考答案</strong>
-        <MathText text={source?.answerLatex} emptyFallback="暂无参考答案" />
-        {source?.analysisLatex && <MathText text={source.analysisLatex} />}
+        <div>
+          <strong>参考答案</strong>
+          <MathText text={source?.answerLatex} emptyFallback="暂无参考答案" />
+        </div>
+        {analysis && <div className="[line-break:strict]">
+          <strong>解析</strong>
+          <MathText text={analysis} />
+        </div>}
       </div>}
     </div>
   </section>;

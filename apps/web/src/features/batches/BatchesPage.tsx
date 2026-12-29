@@ -1214,11 +1214,11 @@ export function BatchesPage() {
           </div>
 
           {/* 右侧：核心行动标签 + 等宽数字锚点 + 单条删除入口 */}
-          <div className="flex min-h-[24px] shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 sm:justify-end">
+          <div className="flex min-h-[24px] flex-wrap items-center gap-x-3 gap-y-1.5 sm:max-w-[55%] sm:justify-end">
             {meta.review && (
               <button type="button" className="relative z-10 cursor-pointer rounded border border-[var(--verdict-wrong-border)] px-2 py-1 text-xs text-[var(--verdict-wrong)]"
                 onClick={() => navigate(`/batches/${row.batchId}/review`)}>
-                {reviewTopics || reviewPapers} 份待复核 →
+                {row.assignment && (reviewTopics ? '批次 ' : '线上 ')}{reviewTopics || reviewPapers} 份待复核 →
               </button>
             )}
 
@@ -1236,25 +1236,21 @@ export function BatchesPage() {
 
             {batchesQuery.isSuccess && returnableCount > 0 && (
               <span className="inline-flex items-center rounded-[3px] border border-[var(--verdict-correct-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[13px] font-semibold text-[var(--verdict-correct)]">
-                去发还
+                线上待发还 {returnableCount} 份
               </span>
             )}
 
             {row.assignment && ac ? (
-              <div className="inline-flex items-baseline gap-2">
-                <span className="font-mono-data text-[15px] font-semibold tabular-nums text-[var(--ink-primary)]">
-                  <span className="mr-1 font-sans text-[12px] font-normal text-[var(--ink-muted)]">
-                    已交{' '}
-                  </span>
-                  {ac.submittedCount}/{ac.studentCount}
-                </span>
-                {ac.returnedCount > 0 && (
-                  <span className="text-[12px] font-medium text-[var(--verdict-correct)]">
-                    {ac.submittedCount > 0 && ac.returnedCount >= ac.submittedCount
-                      ? '已发还'
-                      : `已发还 ${ac.returnedCount}`}
-                  </span>
-                )}
+              <div className="flex flex-col gap-0.5 text-[12px] tabular-nums text-[var(--ink-secondary)] sm:items-end">
+                {bc && bc.total > 0 && <span>批次已收 {bc.total} 份</span>}
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span>线上已交 {ac.submittedCount}/{ac.studentCount}</span>
+                  {ac.returnedCount > 0 && (
+                    <span className="font-medium text-[var(--verdict-correct)]">
+                      线上已发还 {ac.returnedCount}/{ac.submittedCount}
+                    </span>
+                  )}
+                </div>
               </div>
             ) : bc && !assignmentsQuery.isSuccess ? (
               <span className="text-xs tabular-nums text-[var(--ink-secondary)]">
@@ -1469,7 +1465,7 @@ export function BatchesPage() {
         <div
           data-slot="batches-centered-desk"
           className={cn(
-            'mx-auto w-full max-w-[1240px] space-y-5 py-6 sm:py-8',
+            'mx-auto w-full max-w-[1240px] space-y-4 py-4 sm:space-y-5 sm:py-8 max-sm:[&_[data-slot=quick-grade-dropbar]]:hidden',
             batchManagement.selected.length > 0 && 'pb-32 sm:pb-24',
           )}
         >

@@ -17,11 +17,9 @@ import { requiresReview } from '../CompactReviewEvidence';
 
 const LessonDialog = lazy(() => import('./LessonDialog'));
 
-interface Props {
-  open: boolean;
-  setOpen: (open: boolean) => void;
+interface LessonOptions {
   current: boolean;
-  submission: Submission;
+  submission?: Submission;
   batch: string;
   classId?: string | null;
   batchVersion: number;
@@ -29,28 +27,27 @@ interface Props {
   page: number;
   busy: boolean;
   dirty: () => boolean;
-  triggerGuardedPdf: (action: 'preview' | 'download', mode: ExportPdfMode) => void;
+  hasDraft: boolean;
 }
 
-export function SubmissionPdfMenu({
-  open, setOpen, current, submission, batch, classId, batchVersion, result, page, busy, dirty, triggerGuardedPdf,
-}: Props) {
+export function useLessonExport({
+  current, submission, batch, classId, batchVersion, result, page, busy, dirty, hasDraft,
+}: LessonOptions) {
   const { push } = useToast();
-  const reasonId = useId();
   const [preview, setPreview] = useState<string>();
   const snapshot = JSON.stringify([
-    submission.id, submission.updatedAt, submission.studentId, result?.id, result?.updatedAt,
+    submission?.id, submission?.updatedAt, submission?.studentId, result?.id, result?.updatedAt,
     result?.paperQuestion?.updatedAt, batch, classId, batchVersion, page,
   ]);
-  function unavailableReason(hasDraft: boolean) {
-    if (!current || !result || submission.id !== result.submissionId) return '请先选择当前答卷中的题目。';
+  function unavailableReason(unsaved: boolean) {
+    if (!current || !submission || !result || submission.id !== result.submissionId) return '请先选择当前答卷中的题目。';
     if (busy || submission.status !== 'done') return '正在处理当前题，请稍候。';
-    if (hasDraft) return '本卷有未保存的改动，请先保存或撤销。';
+    if (unsaved) return '本卷有未保存的改动，请先保存或撤销。';
     if (result.score == null || result.partResults?.some(row => row.score == null)) return '当前题或小问尚未定分。';
     if (result.status !== 'ok' || result.verdict === 'review' || result.partResults?.some(row => row.verdict === 'review')
       || (result.reviewState && result.reviewState !== 'resolved') || requiresReview(result)) return '当前题待复核，请先完成复核。';
   }
-  const reason = unavailableReason(open && dirty());
+  const reason = unavailableReason(hasDraft);
 
   useEffect(() => {
     if (reason || preview !== snapshot) setPreview(undefined);
@@ -62,6 +59,32 @@ export function SubmissionPdfMenu({
     setPreview(snapshot);
   }
 
+  const dialog = submission && result && !reason && preview === snapshot && (
+    <Suspense fallback={<span role="status">正在加载四页讲评…</span>}>
+      <LessonDialog
+        source={{ result, student: submission.label, batch, page, pageCount: submission.pageCount }}
+        studentId={submission.studentId}
+        classId={classId}
+        dirty={dirty}
+        close={() => setPreview(undefined)}
+      />
+    </Suspense>
+  );
+  return { action: { reason, openLesson }, dialog };
+}
+
+interface Props {
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  current: boolean;
+  submission: Submission;
+  lesson: ReturnType<typeof useLessonExport>;
+  triggerGuardedPdf: (action: 'preview' | 'download', mode: ExportPdfMode) => void;
+}
+
+export function SubmissionPdfMenu({ open, setOpen, current, submission, lesson, triggerGuardedPdf }: Props) {
+  const reasonId = useId();
+  const { reason, openLesson } = lesson.action;
   return (
     <>
       <DropdownMenu
@@ -131,17 +154,7 @@ export function SubmissionPdfMenu({
           {reason && <p id={reasonId} className="px-2.5 pb-2 text-xs text-[var(--ink-secondary)]">{reason}</p>}
         </DropdownMenuContent>
       </DropdownMenu>
-      {result && !reason && preview === snapshot && (
-        <Suspense fallback={<span role="status">正在加载四页讲评…</span>}>
-          <LessonDialog
-            source={{ result, student: submission.label, batch, page, pageCount: submission.pageCount }}
-            studentId={submission.studentId}
-            classId={classId}
-            dirty={dirty}
-            close={() => setPreview(undefined)}
-          />
-        </Suspense>
-      )}
+      {lesson.dialog}
     </>
   );
 }
