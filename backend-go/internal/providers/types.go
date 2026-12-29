@@ -105,10 +105,12 @@ type Actor struct {
 
 // AuxCall mirrors httpx.AuxCall without importing httpx.
 type AuxCall struct {
-	CallID       string
-	InputTokens  int64
-	OutputTokens int64
-	CostUsd      float64
+	CallID            string
+	Model             string
+	InputTokens       int64
+	CachedInputTokens int64
+	OutputTokens      int64
+	CostUsd           float64
 }
 
 // ProviderView matches @hongbi/schema provider (never includes encryptedKey or apiKey).

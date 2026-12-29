@@ -27,11 +27,12 @@ var alteredReading = regexp.MustCompile("(?i)划去|划掉|涂抹|擦除|修改|
 // The primary grader exposes needs_review and position/reading warnings, not
 // a numeric confidence. Require consistent evidence before waiving vision.
 func localRecheckReason(row GradedQuestion, std *StandardItem) string {
-	if row.Status != "ok" || row.PrimaryStatus == "needs_review" || row.Score == nil ||
+	if std == nil || (std.Kind != "choice" && std.Kind != "fill") ||
+		row.Status != "ok" || row.PrimaryStatus == "needs_review" || row.Score == nil ||
 		row.MaxScore <= 0 || row.HasIncompletePages || row.PageOverflowed || len(row.DroppedPages) > 0 ||
 		row.SameWindowDuplicateCount > 0 || ExtractResultPositionWarning(row) != "" ||
 		len(row.PartResults)+len(row.StudentSteps)+len(row.StepScores) > 0 ||
-		(std != nil && (std.Kind == "written" || len(std.Parts)+len(std.Rubric) > 0 || !SameScore(std.MaxScore, row.MaxScore))) {
+		len(std.Parts)+len(std.Rubric) > 0 || !SameScore(std.MaxScore, row.MaxScore) {
 		return ""
 	}
 	text := strings.Join([]string{row.Comment, row.StudentAnswerLatex, derefStr(row.ErrorTag), derefStr(row.WrongExcerptLatex)}, " ")
@@ -43,7 +44,7 @@ func localRecheckReason(row GradedQuestion, std *StandardItem) string {
 		(answer == "" || answer == "未答" || answer == "空白" || answer == "未作答") && derefStr(row.WrongExcerptLatex) == "" {
 		return "local_verified_blank"
 	}
-	if std == nil || row.Verdict != "correct" || !SameScore(*row.Score, row.MaxScore) || derefStr(row.ErrorTag) != "" {
+	if row.Verdict != "correct" || !SameScore(*row.Score, row.MaxScore) || derefStr(row.ErrorTag) != "" {
 		return ""
 	}
 	want := normalizeReading(std.AnswerLatex)
@@ -105,6 +106,9 @@ func incompleteRecheckMessage(audit RecheckAuditRecord) string {
 	case RecheckAuditSkipped:
 		switch audit.Reason {
 		case "local_verified_choice", "local_verified_fill", "local_verified_blank":
+			return ""
+		case "incomplete_pages", "unlocated_missed":
+			// Reconciliation already marks these for review and explains why.
 			return ""
 		case "budget_exceeded":
 			return "已达单卷独立复核上限，请教师人工核对原卷。"
@@ -293,41 +297,49 @@ func loadRecheckPages(ctx context.Context, deps *WorkerDeps, sub sqlcgen.UpdateS
 // A window may cover many questions. Persist each real call once, including
 // failed rechecks whose metadata would otherwise be indistinguishable from a
 // merged primary window. Legacy calls without IDs use the admin view fallback.
+type gradeUsageEvent struct {
+	Stage string `json:"stage"`
+	Model string `json:"model"`
+	AICallUsage
+}
+
+type gradeUsage map[string]gradeUsageEvent
+
+func (calls gradeUsage) add(stage string, meta *AIMeta) {
+	if meta == nil {
+		return
+	}
+	for _, extra := range meta.ExtraCalls {
+		if extra.CallID != "" {
+			calls[extra.CallID] = gradeUsageEvent{stage, meta.Model, extra}
+		}
+	}
+	if meta.CallID != "" {
+		calls[meta.CallID] = gradeUsageEvent{stage, meta.Model, AICallUsage{
+			CallID: meta.CallID, InputTokens: meta.InputTokens, CachedInputTokens: meta.CachedInputTokens,
+			OutputTokens: meta.OutputTokens, CostUsd: meta.CostUsd,
+		}}
+	}
+}
+
 func persistGradeUsage(ctx context.Context, tx pgx.Tx, owner string, in persistGradeInput) error {
-	type event struct {
-		Stage string `json:"stage"`
-		Model string `json:"model"`
-		AICallUsage
-	}
-	calls := make(map[string]event)
-	add := func(stage string, meta *AIMeta) {
-		if meta == nil {
-			return
-		}
-		for _, extra := range meta.ExtraCalls {
-			if extra.CallID != "" {
-				calls[extra.CallID] = event{stage, meta.Model, extra}
-			}
-		}
-		if meta.CallID != "" {
-			calls[meta.CallID] = event{stage, meta.Model, AICallUsage{
-				CallID: meta.CallID, InputTokens: meta.InputTokens, CachedInputTokens: meta.CachedInputTokens,
-				OutputTokens: meta.OutputTokens, CostUsd: meta.CostUsd,
-			}}
-		}
-	}
+	calls := make(gradeUsage)
 	for _, row := range in.merged {
-		add("grade", row.AIMeta)
+		calls.add("grade", row.AIMeta)
 	}
 	for _, metas := range in.recheckMetasByNorm {
 		for _, meta := range metas {
-			add("recheck", meta)
+			calls.add("recheck", meta)
 		}
 	}
+	return calls.persist(ctx, tx, owner)
+}
+
+func (calls gradeUsage) persist(ctx context.Context, db sqlcgen.DBTX, owner string) error {
 	if len(calls) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO ai_usage_events
+	_, err := db.Exec(ctx, `INSERT INTO ai_usage_events
 		(call_id, owner_id, stage, model, input_tokens, cached_input_tokens, output_tokens, cost_usd)
 		SELECT key, $1, value->>'stage', value->>'model', greatest(0,(value->>'inputTokens')::bigint),
 			greatest(0,least((value->>'inputTokens')::bigint, coalesce((value->>'cachedInputTokens')::bigint,0))),

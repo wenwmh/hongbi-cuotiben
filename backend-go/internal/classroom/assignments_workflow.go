@@ -67,8 +67,9 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 	}
 	body.AllowDuplicates = body.AllowDuplicates || r.URL.Query().Get("allowDuplicates") == "true"
 
+	limitTaken := false
 	out, err := withTxRetry(r.Context(), func() (gradeTxOutcome, error) {
-		return s.gradeAssignmentInTx(r.Context(), actor, asgn, body)
+		return s.gradeAssignmentInTx(r.Context(), actor, asgn, body, &limitTaken)
 	})
 	if err != nil {
 		return err
@@ -82,7 +83,7 @@ func (s *Service) handleGradeAssignment(w http.ResponseWriter, r *http.Request) 
 	return nil
 }
 
-func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sqlcgen.Assignment, body gradeAssignmentRequest) (gradeTxOutcome, error) {
+func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sqlcgen.Assignment, body gradeAssignmentRequest, limitTaken *bool) (gradeTxOutcome, error) {
 	var res gradeTxOutcome
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -306,8 +307,11 @@ func (s *Service) gradeAssignmentInTx(ctx context.Context, actor Actor, asgn sql
 			return res, errConflict(message)
 		}
 	}
-	if err := s.bridge.TakeAILimit(actor.ID); err != nil {
-		return res, err
+	if len(queued) > 0 && !*limitTaken {
+		if err := s.bridge.TakeAILimit(actor.ID); err != nil {
+			return res, err
+		}
+		*limitTaken = true
 	}
 	for _, nextSub := range queued {
 		if err := s.enqueueGradeSubmissionTx(ctx, tx, nextSub.ID, liveBatch.ID, *nextSub.GradingRunID); err != nil {

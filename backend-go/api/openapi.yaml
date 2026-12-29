@@ -12067,7 +12067,7 @@ components:
         aiMeta: {type: [object, 'null']}
         regradeOptions: {type: object}
         recheck: {type: [object, 'null']}
-        recheckStatus: {enum: [not_requested, skipped, failed, agreed, disagreed]}
+        recheckStatus: {enum: [not_requested, skipped, failed, agreed, disagreed, kept_primary, adopted_recheck]}
         recheckReason: {type: string}
         recheckPartResults: {type: array, items: {type: object}}
         draftQuestion: {type: [object, 'null']}

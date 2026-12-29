@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"sort"
 	"sync"
@@ -77,7 +78,8 @@ func (t *AuxUsageTracker) Snapshot() map[string]AiUsageTotals {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	rows, err := t.pool.Query(ctx, `SELECT owner_id, sum(input_tokens+output_tokens), coalesce(sum(cost_usd),0)
+	rows, err := t.pool.Query(ctx, `SELECT owner_id,
+		least(sum(input_tokens::numeric+output_tokens), 9223372036854775807)::bigint, coalesce(sum(cost_usd),0)
 		FROM ai_usage_events WHERE stage NOT IN ('grade','recheck') GROUP BY owner_id`)
 	if err != nil {
 		t.logger.Error("query auxiliary usage", "err", err)
@@ -298,9 +300,9 @@ func (s *Server) wrap(fn func(http.ResponseWriter, *http.Request) error) http.Ha
 }
 
 func (u *AiUsageTotals) add(other AiUsageTotals) {
-	u.TotalTokens += other.TotalTokens
-	u.CachedInputTokens += other.CachedInputTokens
-	u.UncachedTokens += other.UncachedTokens
+	u.TotalTokens += min(math.MaxInt64-u.TotalTokens, other.TotalTokens)
+	u.CachedInputTokens += min(math.MaxInt64-u.CachedInputTokens, other.CachedInputTokens)
+	u.UncachedTokens += min(math.MaxInt64-u.UncachedTokens, other.UncachedTokens)
 	u.EstimatedCostUsd += other.EstimatedCostUsd
 	u.HasUnpriced = u.HasUnpriced || other.HasUnpriced
 }
@@ -317,7 +319,9 @@ func readUsage(ctx context.Context, tx pgx.Tx) (usageSummary, error) {
 		byStage: map[string]StageUsage{"grade": {}, "recheck": {}, "extract": {}, "student": {}},
 	}
 	rows, err := tx.Query(ctx, `SELECT owner_id, stage, model,
-		sum(input_tokens::numeric+output_tokens), sum(cached_input_tokens),
+		least(sum(input_tokens::numeric+output_tokens), 9223372036854775807)::bigint,
+		least(sum(cached_input_tokens), 9223372036854775807)::bigint,
+		least(sum(input_tokens::numeric-cached_input_tokens+output_tokens), 9223372036854775807)::bigint,
 		coalesce(sum(cost_usd::numeric),0), bool_or(coalesce(cost_usd,0)=0 AND (input_tokens>0 OR output_tokens>0))
 		FROM admin_ai_usage GROUP BY owner_id, stage, model ORDER BY owner_id, stage, model`)
 	if err != nil {
@@ -330,10 +334,9 @@ func readUsage(ctx context.Context, tx pgx.Tx) (usageSummary, error) {
 		var owner, stage, model string
 		var usage AiUsageTotals
 		if err := rows.Scan(&owner, &stage, &model, &usage.TotalTokens, &usage.CachedInputTokens,
-			&usage.EstimatedCostUsd, &usage.HasUnpriced); err != nil {
+			&usage.UncachedTokens, &usage.EstimatedCostUsd, &usage.HasUnpriced); err != nil {
 			return out, err
 		}
-		usage.UncachedTokens = usage.TotalTokens - usage.CachedInputTokens
 		if _, ok := out.byUser[owner]; !ok {
 			owners = append(owners, owner)
 		}
@@ -342,7 +345,7 @@ func readUsage(ctx context.Context, tx pgx.Tx) (usageSummary, error) {
 		out.byUser[owner] = user
 		group := out.byStage[stage]
 		group.add(usage)
-		if usage.HasUnpriced && !unpriced[stage][model] {
+		if usage.HasUnpriced && model != "" && !unpriced[stage][model] {
 			if unpriced[stage] == nil {
 				unpriced[stage] = make(map[string]bool)
 			}
@@ -366,7 +369,7 @@ func readQuotas(ctx context.Context, tx pgx.Tx, now time.Time) (map[string]Stude
 		sum(CASE WHEN window_date=$1 THEN request_count ELSE 0 END),
 		sum(CASE WHEN window_date=$1 THEN total_tokens ELSE 0 END),
 		sum(CASE WHEN window_date=$1 THEN estimated_cost_usd ELSE 0 END),
-		sum(request_count), sum(total_tokens), sum(estimated_cost_usd)
+		sum(request_count), least(sum(total_tokens), 9223372036854775807)::bigint, sum(estimated_cost_usd)
 		FROM ai_usage_quotas WHERE scope_key LIKE 'user:%' GROUP BY scope_key`, now.UTC().Format("2006-01-02"))
 	if err != nil {
 		return nil, err

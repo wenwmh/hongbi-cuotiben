@@ -40,4 +40,21 @@ func TestDuplicateAssignmentGradeRollbackAndConfirmation(t *testing.T) {
 	if len(confirmed.QueuedIDs) != 2 {
 		t.Fatalf("confirmed retry: %+v", confirmed)
 	}
+	// One confirmed batch consumes one of the teacher's 12 slots, even for two students.
+	for range 11 {
+		if err := f.srv.TakeAILimit("gate-t"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.srv.CheckAILimit("gate-t") == nil {
+		t.Fatal("confirmed batch did not consume its slot")
+	}
+	rec = f.doJSON(http.MethodPost, path, map[string]any{"studentIds": confirmed.QueuedIDs}, teacher, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("already queued submissions must not consume quota: %d %s", rec.Code, rec.Body)
+	}
+	again := decodeRec[classroom.GradeAssignmentResult](t, rec)
+	if len(again.QueuedIDs) != 0 || len(again.Skipped) != 2 {
+		t.Fatalf("expected already queued students to be skipped: %+v", again)
+	}
 }

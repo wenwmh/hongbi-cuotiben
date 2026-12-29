@@ -1,6 +1,7 @@
 package httpx_test
 
 import (
+	"math"
 	"net/http"
 	"testing"
 
@@ -44,5 +45,15 @@ func TestAdminUsageRestartDedupAndStudentQuota(t *testing.T) {
 	q := users[1].Stats.Quota
 	if q == nil || q.TodayRequests != 2 || q.TotalRequests != 5 || q.TodayTokens != 120 || q.TotalTokens != 520 || q.TodayCostUSD != 0.03 {
 		t.Fatalf("quota=%+v", q)
+	}
+	f.server.AuxUsage().RecordCalls("ledger-admin",
+		httpx.AuxCall{Stage: "probe", Model: "vision", InputTokens: math.MaxInt64, CachedInputTokens: math.MaxInt64, OutputTokens: 2},
+		httpx.AuxCall{Stage: "probe", InputTokens: 12, CachedInputTokens: 4})
+	overview = decodeJSON[httpx.AdminOverviewResponse](t, f.do(http.MethodGet, "/admin/overview", nil, cookie, nil))
+	probe := overview.UsageByStage["probe"]
+	if overview.Usage.TotalTokens != math.MaxInt64 || probe.TotalTokens != math.MaxInt64 ||
+		probe.CachedInputTokens != math.MaxInt64 || probe.UncachedTokens != 10 ||
+		len(probe.UnpricedModels) != 1 || probe.UnpricedModels[0] != "vision" {
+		t.Fatalf("unexpected probe usage: %+v", overview)
 	}
 }

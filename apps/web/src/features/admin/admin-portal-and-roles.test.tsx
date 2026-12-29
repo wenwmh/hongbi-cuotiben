@@ -13,7 +13,7 @@ import {
 } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { createAppRouter } from '@/app/router';
-import { ApiError } from '@/lib/api';
+import { ApiError, confirmDuplicateRun } from '@/lib/api';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
 
 const mockApi = vi.hoisted(() => ({
@@ -368,6 +368,22 @@ describe('独立管理员端、严格三角色路由分流与品牌视觉统一�
       expect(adminFlow.router.state.location.pathname).toBe('/admin/overview');
     });
     adminFlow.unmount();
+  });
+
+  // @regression HB-REG-REAL-E2E-20261229
+  it('取消重复卷确认时保留冲突信息，提示和错误均隐藏接口参数', async () => {
+    const message = '跨学生重复原卷：学生甲、学生乙。确认共用并继续批改？';
+    const conflict = new ApiError(409, message + '（allowDuplicates=true）');
+    const send = vi.fn().mockRejectedValueOnce(conflict);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      await expect(confirmDuplicateRun('/run', send)).rejects.toBe(conflict);
+      expect(confirm).toHaveBeenCalledWith(message);
+      expect(conflict.message).toBe(message);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   // @regression HB-REG-REAL-E2E-20261229

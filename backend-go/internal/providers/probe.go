@@ -120,18 +120,12 @@ func ProbeProvider(
 		return AuxCall{}, classifyProbeHTTPError(status, string(rawErrBytes), cfg.APIKey)
 	}
 
-	inTok, outTok, ok := parseProbeResponse(cfg.API, parsed)
+	call, ok := parseProbeResponse(cfg, parsed)
 	if !ok {
 		return AuxCall{}, errBadGateway("模型连通性测试未返回有效输出，请检查模型标识与协议配置")
 	}
 
-	costUsd := (float64(inTok)*cfg.InputCost + float64(outTok)*cfg.OutputCost) / 1_000_000.0
-	return AuxCall{
-		CallID:       uuid.NewString(),
-		InputTokens:  inTok,
-		OutputTokens: outTok,
-		CostUsd:      costUsd,
-	}, nil
+	return call, nil
 }
 
 func buildProbeRequest(cfg ProbeTarget) (endpoint string, headers map[string]string, payload map[string]any, err error) {
@@ -198,61 +192,62 @@ func buildProbeRequest(cfg ProbeTarget) (endpoint string, headers map[string]str
 	return endpoint, headers, payload, nil
 }
 
-func parseProbeResponse(api string, parsed map[string]any) (inTok, outTok int64, ok bool) {
-	switch api {
+func parseProbeResponse(cfg ProbeTarget, parsed map[string]any) (AuxCall, bool) {
+	usage, _ := parsed["usage"].(map[string]any)
+	call := AuxCall{Model: cfg.Model}
+	switch cfg.API {
 	case APIOpenAICompletions:
-		choices, hasChoices := parsed["choices"].([]any)
-		if !hasChoices || len(choices) == 0 {
-			return 0, 0, false
+		if choices, _ := parsed["choices"].([]any); len(choices) == 0 {
+			return AuxCall{}, false
 		}
-		if usage, uok := parsed["usage"].(map[string]any); uok {
-			inTok = int64Field(usage, "prompt_tokens")
-			outTok = int64Field(usage, "completion_tokens")
-		}
-		return inTok, outTok, true
-
+		details, _ := usage["prompt_tokens_details"].(map[string]any)
+		call.InputTokens = int64Field(usage, "prompt_tokens")
+		call.CachedInputTokens = int64Field(details, "cached_tokens")
+		call.OutputTokens = int64Field(usage, "completion_tokens")
 	case APIOpenAIResponses:
 		_, hasOutput := parsed["output"]
 		_, hasOutputText := parsed["output_text"]
 		_, hasID := parsed["id"]
 		if !hasOutput && !hasOutputText && !hasID {
-			return 0, 0, false
+			return AuxCall{}, false
 		}
-		if usage, uok := parsed["usage"].(map[string]any); uok {
-			inTok = int64Field(usage, "input_tokens")
-			outTok = int64Field(usage, "output_tokens")
-		}
-		return inTok, outTok, true
-
+		details, _ := usage["input_tokens_details"].(map[string]any)
+		call.InputTokens = int64Field(usage, "input_tokens")
+		call.CachedInputTokens = int64Field(details, "cached_tokens")
+		call.OutputTokens = int64Field(usage, "output_tokens")
 	case APIAnthropicMessages:
-		content, hasContent := parsed["content"].([]any)
-		if !hasContent || len(content) == 0 {
-			return 0, 0, false
+		if content, _ := parsed["content"].([]any); len(content) == 0 {
+			return AuxCall{}, false
 		}
-		if usage, uok := parsed["usage"].(map[string]any); uok {
-			inTok = int64Field(usage, "input_tokens")
-			outTok = int64Field(usage, "output_tokens")
-		}
-		return inTok, outTok, true
-
+		// Anthropic reports cache reads and writes separately from input_tokens.
+		call.CachedInputTokens = int64Field(usage, "cache_read_input_tokens")
+		call.InputTokens = call.CachedInputTokens
+		call.InputTokens += min(math.MaxInt64-call.InputTokens, int64Field(usage, "input_tokens"))
+		call.InputTokens += min(math.MaxInt64-call.InputTokens, int64Field(usage, "cache_creation_input_tokens"))
+		call.OutputTokens = int64Field(usage, "output_tokens")
 	case APIGoogleGenAI:
-		candidates, hasCand := parsed["candidates"].([]any)
-		if !hasCand || len(candidates) == 0 {
-			return 0, 0, false
+		if candidates, _ := parsed["candidates"].([]any); len(candidates) == 0 {
+			return AuxCall{}, false
 		}
-		if usage, uok := parsed["usageMetadata"].(map[string]any); uok {
-			inTok = int64Field(usage, "promptTokenCount")
-			outTok = int64Field(usage, "candidatesTokenCount") + int64Field(usage, "thoughtsTokenCount")
-		}
-		return inTok, outTok, true
-
+		metadata, _ := parsed["usageMetadata"].(map[string]any)
+		call.InputTokens = int64Field(metadata, "promptTokenCount")
+		call.CachedInputTokens = int64Field(metadata, "cachedContentTokenCount")
+		call.OutputTokens = int64Field(metadata, "candidatesTokenCount")
+		call.OutputTokens += min(math.MaxInt64-call.OutputTokens, int64Field(metadata, "thoughtsTokenCount"))
 	default:
-		return 0, 0, false
+		return AuxCall{}, false
 	}
+	call.CallID = uuid.NewString()
+	call.CachedInputTokens = min(call.CachedInputTokens, call.InputTokens)
+	call.CostUsd = (float64(call.InputTokens)*cfg.InputCost + float64(call.OutputTokens)*cfg.OutputCost) / 1_000_000
+	return call, true
 }
 
 func int64Field(m map[string]any, key string) int64 {
 	if f, ok := toFloat(m[key]); ok && f > 0 {
+		if f >= math.MaxInt64 {
+			return math.MaxInt64
+		}
 		return int64(f)
 	}
 	return 0

@@ -75,7 +75,18 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 	}
 
 	var writtenCropped, writtenSlice *string
+	usage := make(gradeUsage)
 	failRegrade := func(runErr error) error {
+		reason := runErr.Error()
+		// Billed calls survive a failed crop, cancelled job, or rolled-back commit.
+		if len(usage) > 0 {
+			usageCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := usage.persist(usageCtx, deps.Pool, batch.OwnerID)
+			cancel()
+			if err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("record regrade usage: %w", err))
+			}
+		}
 		cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if writtenCropped != nil {
@@ -87,7 +98,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		if pgTransientLockCode(runErr) != "" || errors.Is(runErr, context.Canceled) {
 			return runErr
 		}
-		if ferr := FailRegradeTx(cCtx, deps.Pool, deps.Store, row.ID, activeReqID, runErr.Error()); ferr == nil {
+		if ferr := FailRegradeTx(cCtx, deps.Pool, deps.Store, row.ID, activeReqID, reason); ferr == nil {
 			return wrapTerminalHandled(runErr)
 		}
 		return runErr
@@ -182,6 +193,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		References: refImages, Questions: standards, CalibrationExamples: opts.CalibrationExamples,
 		ReferenceText: batch.ReferenceText, Instructions: combinedInstr, PromptBody: promptBody,
 		HighRes: true, Tools: tools, ExecuteTool: execTool,
+		OnMeta: func(meta *AIMeta) { usage.add("grade", meta) },
 		OnAnswerSheetDetected: func(n string) {
 			if regradeNotice == nil && n != "" {
 				cp := n
@@ -196,6 +208,8 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		return failRegrade(err)
 	}
 
+	// Also support Ask implementations returning usage on the result only.
+	usage.add("grade", graded.AIMeta)
 	if !hasFormal && graded.Verdict != "correct" && graded.FigureBBox != nil {
 		pg := graded.Page
 		if graded.FigurePage != nil {
@@ -220,6 +234,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 
 	if err := w.commitRegradeTx(ctx, regradeCommitInput{
 		batchID: batch.ID, subID: sub.ID, rowID: row.ID, activeReqID: activeReqID,
+		ownerID: batch.OwnerID, usage: usage,
 		graded: graded, writtenCropped: writtenCropped, writtenSlice: writtenSlice, regradeNotice: regradeNotice,
 	}); err != nil {
 		return failRegrade(err)

@@ -11,6 +11,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers"
 )
 
+// @regression HB-REG-REAL-E2E-20261229
 func TestProviders_ProbeAllFourProtocolsAndAuxUsage(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -26,25 +27,25 @@ func TestProviders_ProbeAllFourProtocolsAndAuxUsage(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":{"message":"bad key sk-secret-leak"}}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}`))
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":12},"completion_tokens":20}}`))
 		case r.URL.Path == "/v1/responses":
 			if r.Header.Get("Authorization") != "Bearer sk-resp-ok" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":"resp_1","output":[{"type":"message"}],"usage":{"input_tokens":50,"output_tokens":10}}`))
+			_, _ = w.Write([]byte(`{"id":"resp_1","output":[{"type":"message"}],"usage":{"input_tokens":50,"input_tokens_details":{"cached_tokens":12},"output_tokens":10}}`))
 		case r.URL.Path == "/v1/messages":
 			if r.Header.Get("x-api-key") != "sk-ant-ok" || r.Header.Get("anthropic-version") != "2023-06-01" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"{\"ok\":true}"}],"usage":{"input_tokens":80,"output_tokens":15}}`))
+			_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"{\"ok\":true}"}],"usage":{"input_tokens":65,"cache_read_input_tokens":12,"cache_creation_input_tokens":3,"output_tokens":15}}`))
 		case r.URL.Path == "/v1beta/models/gemini-2.5-flash:generateContent":
 			if r.Header.Get("x-goog-api-key") != "AIzaSyTestGoogleKey" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}],"usageMetadata":{"promptTokenCount":60,"candidatesTokenCount":12}}`))
+			_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}"}]}}],"usageMetadata":{"promptTokenCount":60,"cachedContentTokenCount":12,"candidatesTokenCount":12}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -77,6 +78,12 @@ func TestProviders_ProbeAllFourProtocolsAndAuxUsage(t *testing.T) {
 			testRec := f.doJSON(http.MethodPost, "/providers/"+p.ID+"/test", nil, admin)
 			if testRec.Code != http.StatusOK {
 				t.Fatalf("probe %s failed: %d %s", tc.name, testRec.Code, testRec.Body.String())
+			}
+			var calls int
+			err := f.pg.Pool.QueryRow(t.Context(), `SELECT count(*) FROM ai_usage_events
+				WHERE owner_id='u-adm-probe' AND stage='probe' AND model=$1 AND cached_input_tokens=12`, tc.model).Scan(&calls)
+			if err != nil || calls != 2 {
+				t.Fatalf("text and vision probe ledger: calls=%d err=%v", calls, err)
 			}
 		})
 	}

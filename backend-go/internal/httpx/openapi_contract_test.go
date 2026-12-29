@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -183,6 +184,13 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 	for sName, sc := range doc.Components.Schemas {
 		if sc.Type == "object" && len(sc.Properties) == 0 {
 			t.Errorf("components.schemas.%s must not be an empty stub object", sName)
+		}
+	}
+	recheck, _ := doc.Components.Schemas["QuestionResultView"].Properties["recheckStatus"].(map[string]any)
+	statuses, _ := recheck["enum"].([]any)
+	for _, status := range []string{"not_requested", "skipped", "failed", "agreed", "disagreed", "kept_primary", "adopted_recheck"} {
+		if !slices.Contains(statuses, any(status)) {
+			t.Errorf("QuestionResultView.recheckStatus missing %q", status)
 		}
 	}
 

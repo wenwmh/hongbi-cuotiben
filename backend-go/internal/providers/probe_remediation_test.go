@@ -87,17 +87,19 @@ func TestRemediation_BuildProbeRequestOpenAIMaxCompletionTokens(t *testing.T) {
 	}
 }
 
+// @regression HB-REG-REAL-E2E-20261229
 func TestRemediation_GeminiThoughtsTokensAndCaseInsensitiveModelsPrefix(t *testing.T) {
-	inTok, outTok, ok := parseProbeResponse(APIGoogleGenAI, map[string]any{
+	call, ok := parseProbeResponse(ProbeTarget{API: APIGoogleGenAI, Model: "gemini"}, map[string]any{
 		"candidates": []any{map[string]any{"content": map[string]any{}}},
 		"usageMetadata": map[string]any{
-			"promptTokenCount":     float64(100),
-			"candidatesTokenCount": float64(25),
-			"thoughtsTokenCount":   float64(75),
+			"promptTokenCount":        float64(100),
+			"cachedContentTokenCount": float64(45),
+			"candidatesTokenCount":    float64(25),
+			"thoughtsTokenCount":      float64(75),
 		},
 	})
-	if !ok || inTok != 100 || outTok != 100 {
-		t.Fatalf("expected in=100 out=100 (25+75), got ok=%v in=%d out=%d", ok, inTok, outTok)
+	if !ok || call.InputTokens != 100 || call.OutputTokens != 100 || call.CachedInputTokens != 45 || call.Model != "gemini" {
+		t.Fatalf("expected in=100 cached=45 out=100 (25+75), got ok=%v usage=%+v", ok, call)
 	}
 
 	items := parseRawModelsPayload(APIGoogleGenAI, map[string]any{

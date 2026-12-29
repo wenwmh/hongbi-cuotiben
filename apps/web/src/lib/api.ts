@@ -521,9 +521,9 @@ export async function confirmDuplicateRun<T>(path: string, send: (url: string) =
   try {
     return await send(path);
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status !== 409 || !error.message.startsWith('跨学生重复原卷：') ||
-        typeof window === 'undefined' || typeof window.confirm !== 'function' ||
-        !window.confirm(error.message.replace('（allowDuplicates=true）', ''))) throw error;
+    if (!(error instanceof ApiError) || error.status !== 409 || !error.message.startsWith('跨学生重复原卷：')) throw error;
+    error.message = error.message.replace('（allowDuplicates=true）', '');
+    if (typeof window === 'undefined' || typeof window.confirm !== 'function' || !window.confirm(error.message)) throw error;
     if (epoch !== getSessionEpoch()) throw new StaleSessionError();
     return send(path + '?allowDuplicates=true');
   }
