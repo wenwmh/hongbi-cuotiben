@@ -247,6 +247,32 @@ describe('Word (.docx) 非锁窗后台导入与取消/重试闭环', () => {
     expect(client.getQueryData(['papers'])).toEqual([]);
   });
 
+  it('重绘支持转入后台时，四个操作在受限宽度内可换行并保留加载文案', () => {
+    render(
+      <RedrawFigureModal
+        open
+        targetId="q-23"
+        onOpenChange={vi.fn()}
+        onBackgroundStart={vi.fn()}
+        onSubmit={() => new Promise(() => {})}
+        onSuccess={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '开始矢量重绘' }));
+
+    // jsdom 不计算几何尺寸。桌面横排时，内层按钮组曾因 shrink-0 超出底栏，右对齐裁掉了「停」。
+    const stop = screen.getByRole('button', { name: '停止等待并取消重绘' });
+    const actions = stop.parentElement;
+    expect(actions).toHaveClass('min-w-0', 'max-w-full', 'flex-wrap');
+    expect(actions).not.toHaveClass('shrink-0');
+    expect(actions).toContainElement(screen.getByRole('button', { name: '转入后台继续' }));
+    expect(actions).toContainElement(screen.getByRole('button', { name: '仅中止并改说明' }));
+    const loading = screen.getByRole('button', { name: '重绘中…', busy: true });
+    expect(actions).toContainElement(loading);
+    expect(loading).toBeDisabled();
+    expect(screen.getByText('重绘中…').closest('.invisible')).toBeNull();
+  });
+
   it('RedrawFigureModal 点击「仅中止并改说明」后中止请求并将焦点自动移交至微调说明输入框', async () => {
     let observedSignal: AbortSignal | undefined;
     const onSubmit = vi.fn((_id: string, _input: unknown, signal: AbortSignal) => {

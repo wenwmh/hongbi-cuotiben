@@ -322,13 +322,13 @@ export function DialogActionBar({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex w-full flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
+    <div className="flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
       {error ? (
-        <div className="min-w-0 sm:mr-auto sm:max-w-md sm:flex-1">
+        <div className="min-w-0 sm:mr-auto sm:max-w-md sm:flex-[1_1_10rem]">
           <FormError>{error}</FormError>
         </div>
       ) : null}
-      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{children}</div>
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">{children}</div>
     </div>
   );
 }

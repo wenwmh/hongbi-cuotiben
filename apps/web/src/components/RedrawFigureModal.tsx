@@ -4,7 +4,7 @@ import { Check, Sparkles } from 'lucide-react';
 import type { FigureKind } from '@hongbi/schema';
 import type { RedrawFigureInput, RedrawFigureKind } from '@/lib/api';
 import { CollapseMotion } from './ui/motion';
-import { Button, DialogActionBar, Field, ModalDialog, Textarea } from './ui/primitives';
+import { Button, DialogActionBar, Field, ModalDialog, Spinner, Textarea } from './ui/primitives';
 import { cn } from './ui/utils';
 
 const REDRAW_STAGES = [
@@ -192,6 +192,7 @@ export function RedrawFigureModal<T>({
   };
 
   const currentStage = REDRAW_STAGES[stageIndex];
+  const actionClass = cn('max-sm:min-h-[40px]', pending && 'max-sm:min-w-max max-sm:grow max-sm:basis-2/5');
 
   return (
     <ModalDialog
@@ -212,13 +213,13 @@ export function RedrawFigureModal<T>({
       description={onBackgroundStart
         ? '关闭窗口后继续重绘，可切换题目。中止会保留原图，停止等待不代表取消后台重绘计费。'
         : '中止会保留原图，停止等待不代表取消后台重绘计费。'}
-      widthClass="max-w-lg"
+      widthClass="max-w-2xl"
       footer={
         <DialogActionBar error={error}>
           <Button
             ref={stopButton}
             variant="secondary"
-            className="max-sm:min-h-[40px]"
+            className={actionClass}
             onClick={() => {
               stopWaiting();
               onOpenChange(false);
@@ -227,14 +228,10 @@ export function RedrawFigureModal<T>({
             {pending ? '停止等待并取消重绘' : '取消'}
           </Button>
           {pending && onBackgroundStart && (
-            <Button variant="secondary" onClick={close}>转入后台继续</Button>
+            <Button variant="secondary" className={actionClass} onClick={close}>转入后台继续</Button>
           )}
           {pending && (
-            <Button
-              variant="ghost"
-              className="max-sm:min-h-[40px]"
-              onClick={abortAndStay}
-            >
+            <Button variant="ghost" className={actionClass} onClick={abortAndStay}>
               仅中止并改说明
             </Button>
           )}
@@ -242,10 +239,11 @@ export function RedrawFigureModal<T>({
             type="submit"
             form="redraw-figure-form"
             variant="brand"
-            loading={pending}
-            className="max-sm:min-h-[40px]"
+            disabled={pending}
+            aria-busy={pending || undefined}
+            className={cn(actionClass, 'disabled:opacity-85')}
           >
-            {!pending && <Sparkles className="h-3.5 w-3.5" />}
+            {pending ? <Spinner className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
             <span aria-live="polite">{pending ? '重绘中…' : error || abortedInPlace ? '重试重绘' : '开始矢量重绘'}</span>
           </Button>
         </DialogActionBar>
