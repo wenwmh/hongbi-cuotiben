@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Crop, Maximize2 } from 'lucide-react';
-import type {
-  FigureKind,
-  MistakeFigureMode,
-  OptionLayout,
-  QuestionPart,
-  StructuredOption,
-} from '@hongbi/schema';
-import { resolveOptionFigureUrl, type OptionFigureUrlResolver } from './optionFigureUrl';
-import { api } from '@/lib/api';
+import type { FigureKind, MistakeFigureMode, OptionLayout, StructuredOption } from '@hongbi/schema';
+import {
+  type DisplayPart,
+  type OptionFigureUrlResolver,
+  resolveOptionFigureUrl,
+  resolvePartFigure,
+} from './optionFigureUrl';
 import { formatScore, isMathVectorFigureKind } from '@/lib/format';
 import { MathText } from './MathText';
 import { QuestionFigure } from './QuestionFigure';
@@ -330,18 +328,6 @@ export function ChoiceOptionsView({
   );
 }
 
-type DisplayPart = QuestionPart & { figureImageUrl?: string | null };
-
-function partIllustrationUrl(part: DisplayPart, paperId?: string | null, paperQuestionId?: string | null) {
-  if (/^\/api\/student\/assignments\/[\w-]+\/snapshot-figures\/\d+\?/.test(part.figureImageUrl ?? '')) {
-    return part.figureImageUrl;
-  }
-  if (paperId && paperQuestionId && part.figureImageKey) {
-    return api.paperQuestionPartFigureUrl(paperId, paperQuestionId, part.id, part.figureImageKey);
-  }
-  return null;
-}
-
 export function QuestionPartsView({
   parts,
   questionId,
@@ -381,10 +367,7 @@ export function QuestionPartsView({
       )}
     >
       {parts.map((part) => {
-        const partKind = isMathVectorFigureKind(figureKind) ? figureKind : part.figureKind;
-        const vectorOnly = isMathVectorFigureKind(partKind);
-        const imageUrl = vectorOnly ? null : partIllustrationUrl(part, paperId, paperQuestionId);
-        const hasPartFigure = Boolean(part.figureSvg?.trim() || imageUrl || (part.figureImageKey && vectorOnly));
+        const { partKind, imageUrl, hasPartFigure } = resolvePartFigure(part, figureKind, paperId, paperQuestionId);
         return (
           <li
             key={part.id}
