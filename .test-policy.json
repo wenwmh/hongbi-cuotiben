@@ -3,6 +3,14 @@
   "policyVersion": "1.0.0",
   "entries": [
     {
+      "id": "HB-INV-CLASSROOM-IMPORT",
+      "kind": "invariant",
+      "origin": "core_contract",
+      "ref": "POST /api/classes/{id}/students",
+      "repro": "教师批量导入多名新学生，指定首名学生的密码，再查询班级名单并用该密码登录。",
+      "expected": "所有学生均进入班级，导入响应中没有密码哈希，指定密码可用于登录。"
+    },
+    {
       "id": "HB-INV-AUTHZ",
       "kind": "invariant",
       "origin": "core_contract",

@@ -154,15 +154,7 @@ func TestXeLaTeXEndToEndPaperAndWorksheetCompilationGate(t *testing.T) {
 		}
 	}
 
-	mainTex, logText, pdfSize := extractAndCompileXeLaTeX(t, rec.Body.Bytes())
-	t.Logf("Paper tex_zip compiled cleanly with xelatex: main.pdf=%d bytes, entries=%d", pdfSize, len(entries))
-
-	if strings.Contains(logText, "Missing character") {
-		t.Fatalf("xelatex log reported Missing character!\n%s", logText)
-	}
-	if strings.Contains(logText, "Dimension too large") {
-		t.Fatalf("xelatex log reported Dimension too large!\n%s", logText)
-	}
+	mainTex := extractAndCompileXeLaTeX(t, rec.Body.Bytes())
 	if strings.Contains(mainTex, "STALE_FULL_LATEX_SHOULD_NOT_BE_USED") {
 		t.Fatalf("export leaked stale papers.full_latex instead of SSOT paper_items")
 	}
@@ -225,11 +217,7 @@ func TestXeLaTeXEndToEndPaperAndWorksheetCompilationGate(t *testing.T) {
 	if wsRec.Code != http.StatusOK {
 		t.Fatalf("POST /exports/worksheet failed: %d %s", wsRec.Code, wsRec.Body.String())
 	}
-	wsTex, wsLog, wsPdfSize := extractAndCompileXeLaTeX(t, wsRec.Body.Bytes())
-	t.Logf("Worksheet tex_zip compiled cleanly with xelatex: main.pdf=%d bytes", wsPdfSize)
-	if strings.Contains(wsLog, "Missing character") {
-		t.Fatalf("worksheet xelatex log reported Missing character!\n%s", wsLog)
-	}
+	wsTex := extractAndCompileXeLaTeX(t, wsRec.Body.Bytes())
 	if !strings.Contains(wsTex, `\textbf{原错解：}`) || !strings.Contains(wsTex, `\textbf{参考答案：} 0`) {
 		t.Fatalf("worksheet main.tex missing student wrong answer or '0' part answer:\n%s", wsTex)
 	}

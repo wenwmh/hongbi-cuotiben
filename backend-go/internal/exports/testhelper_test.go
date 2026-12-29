@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -234,12 +236,8 @@ func readZipMap(t *testing.T, raw []byte) map[string][]byte {
 	return out
 }
 
-func extractAndCompileXeLaTeX(t *testing.T, zipBytes []byte) (mainTex string, logText string, pdfSize int64) {
+func extractAndCompileXeLaTeX(t *testing.T, zipBytes []byte) string {
 	t.Helper()
-	xelatexPath, err := exec.LookPath("xelatex")
-	if err != nil {
-		t.Fatalf("xelatex is required for E2E compilation gate: %v", err)
-	}
 	entries := readZipMap(t, zipBytes)
 	texName := ""
 	var texBytes []byte
@@ -252,6 +250,23 @@ func extractAndCompileXeLaTeX(t *testing.T, zipBytes []byte) (mainTex string, lo
 	}
 	if texName == "" {
 		t.Fatalf("main tex entry missing from zip; entries=%v", mapKeys(entries))
+	}
+	// Only compilation is optional. The caller still checks the TeX source,
+	// answer redaction and ZIP contents when this subtest skips.
+	t.Run("xelatex-"+texName, func(t *testing.T) {
+		compileXeLaTeX(t, entries, texName)
+	})
+	return string(texBytes)
+}
+
+func compileXeLaTeX(t *testing.T, entries map[string][]byte, texName string) {
+	t.Helper()
+	xelatexPath, err := exec.LookPath("xelatex")
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) && os.Getenv("HONGBI_SKIP_XELATEX_E2E") == "1" {
+			t.Skip("skipping xelatex E2E compilation: exports unchanged")
+		}
+		t.Fatalf("xelatex is required for E2E compilation gate: %v", err)
 	}
 	tmpDir := t.TempDir()
 	for name, data := range entries {
@@ -277,13 +292,18 @@ func extractAndCompileXeLaTeX(t *testing.T, zipBytes []byte) (mainTex string, lo
 		if len(tail) > 2500 {
 			tail = tail[len(tail)-2500:]
 		}
-		t.Fatalf("xelatex failed (%v):\n%s\n--- %s ---\n%s", runErr, tail, texName, string(texBytes))
+		t.Fatalf("xelatex failed (%v):\n%s\n--- %s ---\n%s", runErr, tail, texName, entries[texName])
 	}
 	st, err := os.Stat(filepath.Join(tmpDir, baseName+".pdf"))
 	if err != nil || st.Size() == 0 {
 		t.Fatalf("expected non-empty %s.pdf, err=%v", baseName, err)
 	}
-	return string(texBytes), logStr, st.Size()
+	for _, bad := range []string{"Missing character", "Dimension too large", "/etc/passwd", "(/etc/hostname)"} {
+		if strings.Contains(logStr, bad) {
+			t.Fatalf("unexpected %q in xelatex log:\n%s", bad, logStr)
+		}
+	}
+	t.Logf("%s compiled to %d PDF bytes", texName, st.Size())
 }
 
 func mapKeys(m map[string][]byte) []string {

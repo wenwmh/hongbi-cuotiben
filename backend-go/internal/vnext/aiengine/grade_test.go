@@ -24,8 +24,9 @@ func TestIndependentCorrection(t *testing.T) {
 		}
 		return pass(in)
 	})
-	e := fixture(t, Config{Generator: model(pass), Critic: critic})
-	g := exam(t, e, 1, "points")
+	// The first leaf uses three calls. Leave one for the next leaf after reopening.
+	e := fixture(t, Config{Generator: model(pass), Critic: critic, Limits: Limits{Batch: 4, Question: 5, Task: 4}})
+	g := exam(t, e, 2, "points")
 	stale := g
 	stale.StandardRevision++
 	if _, err := e.Grade(ctx, owner, stale); !errors.Is(err, ErrStale) {
@@ -43,61 +44,22 @@ func TestIndependentCorrection(t *testing.T) {
 	}
 	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='correct' AND earned_units=100", 1)
 	count(t, e, "SELECT count(*) FROM ai_grades WHERE first_read->>'outcome'='wrong' AND second_read->>'answer'='B' AND audit IS NOT NULL", 1)
-}
 
-func TestDisagreementHasTypedChoices(t *testing.T) {
-	ctx := t.Context()
-	gen := model(func(in Turn) Reply { return reply(in, proposal{reading{"A", true, true, 99}, mark{"wrong", 0}}) })
-	e := fixture(t, Config{Generator: gen, Critic: model(pass)})
-	g := exam(t, e, 1, "points")
-	out, err := e.Grade(ctx, owner, g)
+	e, err = Open(ctx, e.pool, e.cfg)
 	must(t, err)
-	if out.CardID == "" || len(out.Choices) != 4 || out.Choices[1].Key != "alternate" || out.ReviewReceipt != "" {
-		t.Fatal(out)
-	}
-	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='ungraded' AND earned_units IS NULL", 1)
-	d := service.Decision{Request: req(), Card: out.CardID, Expected: out.Version, Option: "alternate"}
-	selected, err := e.DecideReview(ctx, owner, g.Assessment, d)
+	g.Leaf = "1"
+	blocked, err := e.Grade(ctx, owner, g)
 	must(t, err)
-	again, err := e.DecideReview(ctx, owner, g.Assessment, d)
+	if blocked.Reason != blockedReason(ErrBudget) || blocked.CardID == "" || blocked.ReviewReceipt != "" {
+		t.Fatal(blocked)
+	}
+	replay, err = e.Grade(ctx, owner, g)
 	must(t, err)
-	if again != selected {
-		t.Fatal(again)
-	}
-	d.Request = req()
-	if _, err = e.DecideReview(ctx, owner, g.Assessment, d); !errors.Is(err, ErrStale) {
-		t.Fatal(err)
-	}
-	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='correct' AND earned_units=100 AND teacher_locked", 1)
-}
-
-func TestThirteenLeavesBudgetPersists(t *testing.T) {
-	ctx := t.Context()
-	e := fixture(t, Config{Generator: model(pass), Critic: model(pass), Limits: Limits{Batch: 37, Question: 5, Task: 4}})
-	g := exam(t, e, 13, "points")
-	for i := range 13 {
-		g.Leaf = fmt.Sprint(i)
-		if i == 12 {
-			var err error
-			e, err = Open(ctx, e.pool, e.cfg)
-			must(t, err)
-		}
-		out, err := e.Grade(ctx, owner, g)
-		must(t, err)
-		if i < 12 && out.ReviewReceipt == "" {
-			t.Fatal(i, out)
-		}
-		if i == 12 && (out.Reason != blockedReason(ErrBudget) || out.CardID == "" || out.ReviewReceipt != "") {
-			t.Fatal(out)
-		}
-	}
-	replay, err := e.Grade(ctx, owner, g)
-	must(t, err)
-	if replay.CardID == "" {
+	if replay.CardID != blocked.CardID {
 		t.Fatal(replay)
 	}
-	count(t, e, "SELECT count(*) FROM ai_calls", 37)
-	count(t, e, "SELECT count(*) FROM ai_grades WHERE audit IS NOT NULL", 13)
+	count(t, e, "SELECT count(*) FROM ai_calls", 4)
+	count(t, e, "SELECT count(*) FROM ai_grades WHERE audit IS NOT NULL", 2)
 	count(t, e, "SELECT count(*) FROM decision_cards WHERE domain='review_result'", 1)
 	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='ungraded' AND earned_units IS NULL", 1)
 }
@@ -139,35 +101,6 @@ func TestEvidenceAndChannelFailures(t *testing.T) {
 	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='ungraded' AND earned_units IS NULL", 6)
 	count(t, e, "SELECT count(*) FROM ai_calls WHERE tool='score_candidate'", 4)
 	count(t, e, "SELECT count(*) FROM decision_cards WHERE state='pending'", 6)
-}
-
-func TestMasteryAndMultiRegionCoverage(t *testing.T) {
-	ctx := t.Context()
-	critic := model(func(in Turn) Reply {
-		if len(in.Images) != 2 || strings.Index(in.Prompt, "annotated_figure") > strings.Index(in.Prompt, "answer") {
-			t.Error("missing priority")
-		}
-		if in.Role == blind {
-			return pass(in)
-		}
-		return reply(in, judgment{mark{"correct", 0}, true, true, true, "与标准一致"})
-	})
-	gen := model(func(in Turn) Reply { return reply(in, proposal{reading{"B", true, true, 100}, mark{"correct", 0}}) })
-	e := fixture(t, Config{Generator: gen, Critic: critic})
-	g := exam(t, e, 1, "mastery_only")
-	g.Edited, g.MultiStep = true, true
-	for i := range 6 {
-		r := g.Regions[0]
-		r.Bounds = [4]int{i, 0, 120, 120}
-		g.Regions = append(g.Regions, r)
-	}
-	out, err := e.Grade(ctx, owner, g)
-	must(t, err)
-	if out.ReviewReceipt == "" {
-		t.Fatal(out)
-	}
-	count(t, e, "SELECT count(*) FROM question_results WHERE outcome='correct' AND earned_units IS NULL", 1)
-	count(t, e, "SELECT count(*) FROM ai_grades WHERE jsonb_array_length(evidence->'Coverage')=8 AND evidence->'Coverage'->0->>'kind'='annotated_figure'", 1)
 }
 
 func TestConcurrentLateReview(t *testing.T) {

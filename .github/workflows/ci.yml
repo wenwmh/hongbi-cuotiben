@@ -15,11 +15,13 @@ concurrency:
 
 jobs:
   changes:
+    timeout-minutes: 5
     name: Detect changes and check test policy
     runs-on: ubuntu-latest
     outputs:
       base_rev: ${{ steps.paths.outputs.base_rev }}
       web_schema: ${{ steps.paths.outputs.web_schema }}
+      tex_exports: ${{ steps.paths.outputs.tex_exports }}
       go_backend: ${{ steps.paths.outputs.go_backend }}
       py_tools: ${{ steps.paths.outputs.py_tools }}
       e2e_or_infra: ${{ steps.paths.outputs.e2e_or_infra }}
@@ -57,10 +59,16 @@ jobs:
           base=$(git rev-parse --verify --end-of-options "$BASE_REV^{commit}")
           echo "base_rev=$base" >> "$GITHUB_OUTPUT"
           git diff --no-renames --name-only -z "$base" HEAD > "$RUNNER_TEMP/paths"
-          web=$force_all go=$force_all py=$force_all e2e=$force_all
+          web=$force_all go=$force_all py=$force_all e2e=$force_all tex=$force_all
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            tex=true go=true
+          fi
           while IFS= read -r -d '' path; do
             case "$path" in
-              packages/schema/*|openapi.yaml|*/openapi.yaml|[Dd]ocker*|*/[Dd]ocker*|.github/workflows/*|scripts/*)
+              packages/schema/*|openapi.yaml|.github/workflows/*|scripts/*)
+                web=true go=true py=true e2e=true tex=true ;;
+              backend-go/internal/exports/*) go=true e2e=true tex=true ;;
+              */openapi.yaml|[Dd]ocker*|*/[Dd]ocker*)
                 web=true go=true py=true e2e=true ;;
               docs/*|*.md) ;;
               apps/web/*) web=true ;;
@@ -72,6 +80,7 @@ jobs:
           done < "$RUNNER_TEMP/paths"
           {
             echo "web_schema=$web"
+            echo "tex_exports=$tex"
             echo "go_backend=$go"
             echo "py_tools=$py"
             echo "e2e_or_infra=$e2e"
@@ -85,6 +94,7 @@ jobs:
           node scripts/size-ratchet.mjs --base "$BASE_REV"
 
   backend-go:
+    timeout-minutes: 15
     name: Go Monolith (PG16 + Race + OpenAPI + sqlc)
     needs: changes
     if: needs.changes.outputs.go_backend == 'true'
@@ -101,6 +111,8 @@ jobs:
         ports:
           - 127.0.0.1:5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --shm-size=256m
           --health-cmd="pg_isready -h 127.0.0.1 -U hongbi -d postgres"
           --health-interval=3s
           --health-timeout=3s
@@ -127,24 +139,28 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install TeX Live (XeLaTeX + ctex/TikZ) and ImageMagick/WebP tools
+      - name: Cache TeX Live packages
+        if: needs.changes.outputs.tex_exports == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/apt-cache
+          key: texlive-ubuntu-${{ runner.arch }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+
+      - name: Install image tools and check WebP and CMYK JPEG support
+        env:
+          TEX_EXPORTS: ${{ needs.changes.outputs.tex_exports }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            texlive-xetex \
-            texlive-lang-chinese \
-            texlive-pictures \
-            texlive-latex-recommended \
-            texlive-latex-extra \
-            texlive-fonts-recommended \
-            lmodern \
-            fonts-noto-cjk \
-            imagemagick \
-            webp
+          packages=(imagemagick webp fonts-noto-cjk)
+          if [[ "$TEX_EXPORTS" == false ]]; then
+            echo 'HONGBI_SKIP_XELATEX_E2E=1' >> "$GITHUB_ENV"
+          else
+            packages=(--tex "${packages[@]}")
+          fi
+          bash scripts/ci-install-deps.sh "${packages[@]}"
           if ! command -v magick >/dev/null 2>&1; then
             sudo ln -s "$(command -v convert)" /usr/bin/magick
           fi
-          which xelatex magick
+          which magick
           python3 - <<'PY'
           import struct, subprocess, zlib
           c = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
@@ -156,11 +172,16 @@ jobs:
           )
           assert subprocess.run(["magick", "png:-", "webp:-"], input=png, capture_output=True, check=True).stdout[:4] == b"RIFF"
           assert subprocess.run(["magick", "png:-", "-colorspace", "CMYK", "jpg:-"], input=png, capture_output=True, check=True).stdout[:2] == b"\xff\xd8"
-          print("xelatex & magick (WebP + CMYK JPEG) smoke check OK")
+          print("magick (WebP + CMYK JPEG) smoke check OK")
           PY
 
       - name: Install pinned sqlc
-        run: go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz -o sqlc.tar.gz
+          echo "497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354  sqlc.tar.gz" | sha256sum -c -
+          tar -xzf sqlc.tar.gz sqlc
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: Install pinned golangci-lint
         working-directory: ${{ runner.temp }}
@@ -193,7 +214,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify zero sqlc drift across all 13 sqlc configs
+      - name: Verify zero sqlc drift across all configs
         working-directory: backend-go
         run: |
           for cfg in $(find . -name sqlc.yaml | sort); do
@@ -201,19 +222,12 @@ jobs:
             sqlc diff -f "$cfg"
           done
 
-      - name: Run go vet
-        working-directory: backend-go
-        run: go vet ./...
-
       - name: Build static CGO_ENABLED=0 hongbi-core binary
         working-directory: backend-go
         run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/hongbi-core ./cmd/hongbi-core
 
-      - name: Verify OpenAPI 3.1 bidirectional route & schema parity
-        working-directory: backend-go
-        run: go test -v -race -count=1 -run TestOpenAPI31ContractBidirectionalParity ./internal/httpx/...
-
-      - name: Run full Go PG16 test suite with -race (no silent skips)
+      # Includes TestOpenAPI31ContractBidirectionalParity. golangci-lint also runs govet.
+      - name: Run full Go PG16 test suite with -race and OpenAPI parity
         working-directory: backend-go
         env:
           TEST_DATABASE_URL: postgres://hongbi:hongbi_ci_password@127.0.0.1:5432/postgres?sslmode=disable
@@ -221,6 +235,7 @@ jobs:
         run: go test -race -count=1 -timeout 420s ./...
 
   py-tools:
+    timeout-minutes: 10
     name: Python Sidecar (Math Sandbox + SceneGraph IR)
     needs: changes
     if: needs.changes.outputs.py_tools == 'true'
@@ -241,25 +256,21 @@ jobs:
           uvx ruff@0.14.10 check services/py-tools
           bash scripts/__tests__/lint.sh python
 
-      - name: Install TeX Live (XeLaTeX + ctex/TikZ) for TikZ parity compilation gates
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            texlive-xetex \
-            texlive-lang-chinese \
-            texlive-pictures \
-            texlive-latex-recommended \
-            texlive-latex-extra \
-            texlive-fonts-recommended \
-            lmodern \
-            fonts-noto-cjk
-          which xelatex
+      - name: Cache TeX Live packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/apt-cache
+          key: texlive-ubuntu-${{ runner.arch }}-${{ hashFiles('scripts/ci-install-deps.sh') }}
+
+      - name: Install XeLaTeX for TikZ parity compilation
+        run: bash scripts/ci-install-deps.sh --tex fonts-noto-cjk
 
       - name: Sync dependencies and run full pytest suite (zero skips allowed)
         working-directory: services/py-tools
         run: |
           set -euo pipefail
-          uv sync --frozen
+          # Isolated math workers cannot write bytecode. Compile SymPy once before spawning them.
+          uv sync --frozen --compile-bytecode
           uv run pytest -v -rs --junitxml=/tmp/py-tools-junit.xml
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
@@ -276,6 +287,7 @@ jobs:
           PY
 
   web-and-schema:
+    timeout-minutes: 12
     name: Web & Schema (Typecheck + Vitest + Production Build)
     needs: changes
     if: needs.changes.outputs.web_schema == 'true'
@@ -288,14 +300,23 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'pnpm'
+
+      - name: Cache Corepack and pnpm store
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/node/corepack
+            ~/.local/share/pnpm/store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json', 'pnpm-lock.yaml') }}
+
+      - name: Enable the pnpm version pinned in package.json
+        run: |
+          corepack enable pnpm
+          pnpm --version
 
       - name: Install dependencies with frozen lockfile
         run: pnpm install --frozen-lockfile
@@ -319,6 +340,7 @@ jobs:
           pnpm --filter @hongbi/web build
 
   cross-service-e2e:
+    timeout-minutes: 8
     name: Cross-Service Real Binary Smoke E2E (PG16 + py-tools + hongbi-core)
     needs: changes
     if: needs.changes.outputs.e2e_or_infra == 'true'
@@ -333,6 +355,8 @@ jobs:
         ports:
           - 127.0.0.1:5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw
+          --shm-size=256m
           --health-cmd="pg_isready -h 127.0.0.1 -U hongbi -d hongbi"
           --health-interval=3s
           --health-timeout=3s
@@ -357,7 +381,7 @@ jobs:
       - name: Ensure postgresql-client is available
         run: |
           if ! command -v psql >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y postgresql-client
+            bash scripts/ci-install-deps.sh postgresql-client
           fi
 
       - name: Build, start services, run zero-LLM cross-service E2E smoke check, and clean up
@@ -599,6 +623,7 @@ jobs:
           PY
 
   ci-gate:
+    timeout-minutes: 3
     name: CI Gate
     needs: [changes, backend-go, py-tools, web-and-schema, cross-service-e2e]
     if: always()

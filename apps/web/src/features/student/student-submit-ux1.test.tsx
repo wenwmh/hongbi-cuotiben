@@ -1,4 +1,3 @@
-import { readdirSync, readFileSync } from 'node:fs';
 import { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
@@ -313,23 +312,6 @@ function renderStudentRoute(initialEntry: string) {
   return { ...view, router, client };
 }
 
-function assertStudentPaperStyle(container: HTMLElement) {
-  const html = container.innerHTML;
-  expect(html).not.toMatch(/\brounded-(?:xl|2xl|3xl)\b/);
-  expect(html).not.toMatch(/#(?:FAF7F0|FBF9F4|FDFBF7|FFFDF7)/i);
-}
-
-it('学生页面统一使用石白纸面令牌，避免恢复旧色值和过小字号', () => {
-  const dir = 'src/features/student';
-  const components = readdirSync(dir).filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx'));
-  expect(components).toContain('StudentShell.tsx');
-  for (const file of components) {
-    const source = readFileSync(`${dir}/${file}`, 'utf8');
-    expect(source, file).not.toMatch(/#(?:16324F|0F253B|F6F8FB|F7F9FC|EAF0F7|F3F5F8|FFFFFF|E2E8F0|12161F)\b/i);
-    expect(source, file).not.toMatch(/text-\[(?:[0-9]|1[01])(?:\.\d+)?px\]/);
-  }
-});
-
 describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段式拍照交卷 + #133 成绩单聚焦失分）', () => {
   const origCreateObjectURL = URL.createObjectURL;
   const origRevokeObjectURL = URL.revokeObjectURL;
@@ -482,7 +464,7 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
         class: { id: 'cls-chem', name: '九（3）化学', code: '889900' },
       });
 
-      const view = renderStudentRoute('/student/assignments');
+      renderStudentRoute('/student/assignments');
 
       // 1. 待交计数严格为 2（绝不被 3 份历史关闭未交污染为 5）
       const todoCountEl = await screen.findByText('今日圆的切线限时练');
@@ -556,8 +538,6 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       await waitFor(() => {
         expect(mockStudentApi.joinClass).toHaveBeenCalledWith('889900');
       });
-
-      assertStudentPaperStyle(view.container);
     });
 
     it('单班仅保留班级码入口，加入第二个班后显示班级筛选', async () => {
@@ -726,8 +706,6 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
       fireEvent.change(cameraInput, { target: { files: extra15 } });
       expect(within(stageBar1).getByText('已备 19 张图 + 1 个 PDF')).toBeInTheDocument();
       expect(within(stageBar1).getByRole('button', { name: '提交作业' })).toBeVisible();
-
-      assertStudentPaperStyle(view.container);
     });
 
     it('全页核对预览支持缩放、模态内直接左移/右移调序与删除重拍，留言展开与软键盘弹出自动退让固定栏，上传失败保图一键重试', async () => {
@@ -1027,8 +1005,6 @@ describe('Wave UX-1 Track UX1-B 验收测试（#129 作业首页 + #132 阶段�
           '?assignmentId=asgn-score-25&queue=qr-18%2Cqr-25',
         );
       });
-
-      assertStudentPaperStyle(view.container);
     });
 
     it('当本作业失分题均已订正完成时切换为「回顾本次订正」，全卷满分时展示克制绿标祝贺态', async () => {

@@ -27,15 +27,10 @@ func freeAssessment(t *testing.T, d database) {
     `)
 }
 
-func TestPublishedDeliveryModeIsFrozen(t *testing.T) {
-	d := setup(t)
-	freeAssessment(t, d)
-	d.rejects(t, "23514", "UPDATE assessments SET delivery_mode='online_submit' WHERE assessment_id='a'")
-}
-
 func TestAnonymousPages(t *testing.T) {
 	d := setup(t)
 	freeAssessment(t, d)
+	d.rejects(t, "23514", "UPDATE assessments SET delivery_mode='online_submit' WHERE assessment_id='a'")
 	d.rejects(t, "23505", "UPDATE assessment_participants SET student_id='s' WHERE participant_id='anon1'")
 	d.rejects(t, "23503", "UPDATE assessment_participants SET current_attempt_id='anon2-1' WHERE participant_id='anon1'")
 	d.rejects(t, "23514", "UPDATE submissions SET attempt_no=2")
