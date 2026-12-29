@@ -67,7 +67,6 @@
   "apps/web/src/features/papers/PapersPage.tsx": 9,
   "apps/web/src/features/papers/QuestionActions.tsx": 2,
   "apps/web/src/features/papers/QuestionDeleteDialog.tsx": 9,
-  "apps/web/src/features/papers/QuestionPoolWorkbench.tsx": 1,
   "apps/web/src/features/papers/WordImportDock.tsx": 5,
   "apps/web/src/features/review/GradeComment.tsx": 7,
   "apps/web/src/features/review/GradeInk.tsx": 2,

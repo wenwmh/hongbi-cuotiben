@@ -34,7 +34,6 @@ import cv2
 import numpy as np
 import pymupdf as pdf
 
-from lesson_report import LESSON_BYTES, LESSON_PATH, lesson_router
 from pdf_fonts import _layout_annotation, annotation_text, append_text, check_glyphs, fix_supplementary_cmap, system_cjk
 from compute_fs import create_compute_fs_router
 from diagram_sandbox.heavy_quota import GlobalHeavyQuotaMiddleware
@@ -89,11 +88,9 @@ MATH_IPC_BYTES = 96_000
 async def handle_validation_error(request: Request, exc: RequestValidationError):
     # 对 /math/* 路由返回脱敏 422，绝不回显原始学生步骤或公式输入；
     # 对其他路由亦防御孤立 UTF-16 代理项触发 Starlette 序列化 UnicodeEncodeError 500
-    if request.url.path == LESSON_PATH:
-        return JSONResponse({'detail': 'invalid lesson data'}, status_code=422)
     if request.url.path.startswith('/math/'):
         return JSONResponse({'detail': 'invalid mathematical input'}, status_code=422)
-    if request.url.path in ('/v2/diagram/render-code', '/v2/pdf/render-svg'):
+    if request.url.path == '/v2/diagram/render-code':
         errs = exc.errors()
         return JSONResponse({'detail': str(errs[0].get('msg', 'invalid request payload')) if errs else 'invalid request payload', 'error_code': 'VALIDATION_ERROR'}, status_code=422)
     try: return await request_validation_exception_handler(request, exc)
@@ -321,7 +318,7 @@ class PdfBodyBudget:
     async def __call__(self, scope, receive, send):
         if scope['type'] != 'http' or not (
             scope['path'].startswith('/pdf/')
-            or (scope['path'].startswith('/v2/pdf/') and scope['path'] != '/v2/pdf/render-svg')
+            or scope['path'].startswith('/v2/pdf/')
             or scope['path'] == '/annotate'
             or scope['path'] == '/docx/extract'
         ):
@@ -334,7 +331,7 @@ class PdfBodyBudget:
         is_multipart = content_type.startswith(b'multipart/form-data')
         length = headers.get(b'content-length')
         if is_v2_pdf:
-            limit = LESSON_BYTES if scope['path'] == LESSON_PATH else V2_PDF_BODY_BYTES
+            limit = V2_PDF_BODY_BYTES
         else:
             budget = (
                 PDF_BYTES
@@ -491,7 +488,7 @@ class DiagramAndImageBodyBudget:
             return await self.app(scope, receive, send)
         path = scope['path']
         is_diagram = path == '/diagram/render'
-        is_sandbox = path in ('/v2/diagram/render-code', '/v2/pdf/render-svg')
+        is_sandbox = path == '/v2/diagram/render-code'
         is_v2_image = path.startswith('/v2/image/')
         is_image = path.startswith('/image/') or is_v2_image or is_sandbox
         is_embed = path in ('/embed/local', '/math/features')
@@ -502,7 +499,7 @@ class DiagramAndImageBodyBudget:
         headers = dict(scope['headers'])
         length = headers.get(b'content-length')
         if is_diagram: limit, label = DIAGRAM_BODY_BYTES, 'Diagram'
-        elif is_sandbox: limit, label = (96_000 if path == '/v2/diagram/render-code' else 160_000), 'Sandbox'
+        elif is_sandbox: limit, label = 96_000, 'Sandbox'
         elif is_embed: limit, label = EMBED_BODY_BYTES, 'Embed'
         elif is_v2_image: limit, label = V2_IMAGE_BODY_BYTES, 'Image'
         else: limit, label = IMAGE_BODY_BYTES, 'Image'
@@ -3420,6 +3417,5 @@ def split_option_strip(body: SplitOptionStripInput):
 
 
 app.include_router(create_compute_fs_router(pdf_lock=pdf_lock, open_document_path=open_document_path, clean_illustration_crop=_clean_illustration_crop, run_pdf_thread=_run_pdf_thread))
-app.include_router(lesson_router(_run_pdf_thread, pdf_lock))
 app.include_router(math_router)
 app.include_router(create_diagram_sandbox_router())

@@ -9344,7 +9344,7 @@ paths:
           type: string
     get:
       operationId: getSubmissionsByIdExportPdf
-      summary: "Download an annotated submission or four-page lesson PDF"
+      summary: "Download an annotated submission PDF"
       tags:
         - Exports
       x-roles:
@@ -9354,27 +9354,10 @@ paths:
         - name: mode
           in: query
           required: false
-          description: "Annotation density or lesson report for one result"
+          description: "Annotation density"
           schema:
             type: string
-            enum: [compact, detailed, lesson]
-        - name: resultId
-          in: query
-          description: "Required in lesson mode. Must belong to this submission."
-          schema:
-            type: string
-        - name: page
-          in: query
-          description: "Lesson evidence page from this result (one-based)"
-          schema:
-            type: integer
-            minimum: 1
-        - name: practice
-          in: query
-          description: "Lesson practice index (zero-based), or -1 for independent practice"
-          schema:
-            type: integer
-            minimum: -1
+            enum: [compact, detailed]
       responses:
         '200':
           description: Binary media or document stream
@@ -9409,12 +9392,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: "Submission is not ready, has changed, or cannot be rendered"
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '413':
-          description: "Lesson assets exceed the export size limit"
           content:
             application/json:
               schema:

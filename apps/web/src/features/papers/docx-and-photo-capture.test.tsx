@@ -279,7 +279,8 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     expect(await screen.findByTestId('paper-detail-landed')).toBeTruthy();
   });
 
-  it('QuestionPoolView：十张照片并发限流、乱序归属、单项失败重试且关闭重开保留结果', async () => {
+  // @invariant HB-INV-POOL-PHOTO
+  it('拍照录题：十张照片并发限流、乱序归属、单项失败重试且关闭重开保留结果', async () => {
     const deferred: Array<{
       resolve: (result: typeof sampleRecognizeResult) => void;
       reject: (error: Error) => void;
@@ -340,7 +341,8 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
     expect(screen.getByPlaceholderText('拍照识别后自动填充，也可直接输入题干…')).toHaveValue('题干 10');
   });
 
-  it('QuestionPoolView：保留人工修订与识别原图，保存双击只提交一次', async () => {
+  // @invariant HB-INV-POOL-PHOTO
+  it('拍照录题：保留人工修订与识别原图，保存双击只提交一次', async () => {
     mockApi.recognizeQuestion.mockResolvedValue(sampleRecognizeResult);
     let finishSave: ((result: { question: { id: string }; reused: boolean }) => void) | undefined;
     mockApi.createPoolQuestion.mockImplementation(

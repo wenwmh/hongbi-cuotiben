@@ -2,18 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
-import type { BatchDetail, Paper, PoolQuestionView, SubmissionDetail } from '@hongbi/schema';
+import type { BatchDetail, PoolQuestionView, SubmissionDetail } from '@hongbi/schema';
 import { AppProviders } from '@/app/providers';
 import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { buildCompactJudgmentModel } from '@/features/batches/CompactReviewEvidence';
 import { SubmissionGradePage } from '@/features/batches/SubmissionGradePage';
 import { bumpSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
-import { QuestionPoolView } from './QuestionPoolWorkbench';
+import { Bank } from '../bank/Bank';
 import { cleanQuestionPreviewText, QuestionDeleteDialog } from './QuestionDeleteDialog';
-import { useState } from 'react';
 
 const mockApi = vi.hoisted(() => ({
   me: vi.fn(),
+  listClasses: vi.fn(),
   listPoolQuestions: vi.fn(),
   getPoolQuestion: vi.fn(),
   verifyPoolQuestion: vi.fn(),
@@ -84,17 +84,6 @@ function makePoolQ(overrides: Partial<PoolQuestionView> & { id: string }): PoolQ
   };
 }
 
-function PoolHost({ papers = [] }: { papers?: Paper[] }) {
-  const [selectedMap, setSelectedMap] = useState<Map<string, PoolQuestionView>>(() => new Map());
-  return (
-    <QuestionPoolView
-      papers={papers}
-      selectedMap={selectedMap}
-      setSelectedMap={setSelectedMap}
-    />
-  );
-}
-
 function renderWithClient(ui: React.ReactElement, initialEntries: string[] = ['/'], customClient?: QueryClient) {
   const qc = customClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return {
@@ -111,6 +100,7 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
   beforeEach(() => {
     vi.resetAllMocks();
     mockApi.me.mockResolvedValue({ id: 'u-t1', username: 'teacher', role: 'teacher', prefs: {} });
+    mockApi.listClasses.mockResolvedValue([]);
     mockApi.listPapers.mockResolvedValue([]);
     mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.getBatchStats.mockResolvedValue([]);
@@ -509,7 +499,7 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
       liveRows = liveRows.filter((r) => r.id !== id);
     });
 
-    renderWithClient(<PoolHost />);
+    renderWithClient(<Bank papers={[]} initialQuery="" upload={vi.fn()} />);
 
     // 1. 卡片降噪：刷屏提示彻底消失，改为安静的「引用 1 次」轻胶囊 + 右上单题删除图标始终可见
     await screen.findByText('共 3 题');
@@ -569,6 +559,7 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
       ],
       summary: { total: 1, direct: 0, detachable: 0, blocked: 1 },
     });
+    await screen.findByText('共 1 题');
     fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));
     const blockedDialog = await screen.findByRole('alertdialog');
     expect(await within(blockedDialog).findByText('暂无法直接删除所选题目')).toBeInTheDocument();
@@ -712,7 +703,7 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
-    renderWithClient(<PoolHost />, ['/'], qc);
+    renderWithClient(<Bank papers={[]} initialQuery="" upload={vi.fn()} />, ['/'], qc);
 
     await screen.findByText('共 1 题');
     fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));

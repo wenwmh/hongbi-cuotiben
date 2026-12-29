@@ -3,20 +3,20 @@
   "policyVersion": "1.0.0",
   "entries": [
     {
-      "id": "HB-INV-REVIEW-DECISION",
+      "id": "HB-INV-POOL-PHOTO",
       "kind": "invariant",
       "origin": "core_contract",
-      "ref": "backend-go/internal/vnext/aiengine/grade_store.go#DecideReview",
-      "repro": "两次判分分歧后选择备选结果，重放同一请求，再用新请求提交旧版本。",
-      "expected": "只采纳服务端保存的候选分值并锁定教师裁决，同一请求幂等，旧版本被拒绝。"
+      "ref": "apps/web/src/features/papers/PoolPhotoSession.tsx",
+      "repro": "连续上传多张照片，乱序完成识别并重试失败项，核对后编辑题干并双击保存。",
+      "expected": "识别结果和修改始终对应原照片，单次保存只提交一次。"
     },
     {
-      "id": "HB-INV-MASTERY-EVIDENCE",
+      "id": "HB-INV-DIAGRAM-GATE1",
       "kind": "invariant",
       "origin": "core_contract",
-      "ref": "backend-go/internal/vnext/aiengine/grade_store.go#collect",
-      "repro": "对仅判断掌握情况的题目提交八个证据区域，其中包含作图和文字答案。",
-      "expected": "作图区域排在文字答案之前，跨批次保留全部证据，结果分值为空。"
+      "ref": "POST /v2/diagram/render-code",
+      "repro": "执行几何绘图并检查 PNG 和回执。对缺少指定标签或分图的同一候选省略要求后重试。",
+      "expected": "通过检查的图形可生成 PNG 和签名回执，缺失标签或分图的候选重试仍无法获得通过回执。"
     },
     {
       "id": "HB-INV-CLASSROOM-IMPORT",

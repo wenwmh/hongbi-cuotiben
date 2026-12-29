@@ -3,7 +3,7 @@ package figurepolicy
 
 import "strings"
 
-// VectorOnly also covers vNext names received before the legacy DB enum is widened.
+// VectorOnly covers all supported spellings, including older stored question kinds.
 func VectorOnly(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "geometry", "function_plot", "chart", "circuit", "number_line", "coordinate", "solid_geometry", "statistical_chart":

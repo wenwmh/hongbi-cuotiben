@@ -1,8 +1,7 @@
-"""Security escape, Landlock fail-closed, timeout, Typst injection, and output ownership tests."""
+"""Security escape, Landlock fail-closed, timeout, and output ownership tests."""
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,6 @@ import sys
 import time
 
 from fastapi.testclient import TestClient
-import pymupdf as fitz
 import pytest
 
 from app import app
@@ -147,22 +145,6 @@ def test_p0_02_pixel_budget_rejects_oom_canvas() -> None:
     assert "pixel budget" in resp.json()["detail"].lower()
 
 
-def test_p0_03_typst_title_pure_data_no_template_eval() -> None:
-    """P0-03: Typst title passed via sys_inputs must render literally (never evaluate #(1+1))."""
-    client = TestClient(app)
-    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><line x1="10" y1="40" x2="110" y2="40" stroke="#111827"/></svg>'
-    resp = client.post("/v2/pdf/render-svg", json={"svg": svg, "title": "#(1 + 1)"})
-    assert resp.status_code == 200, resp.text
-    pdf_bytes = base64.b64decode(resp.json()["pdf_b64"])
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    try:
-        assert len(doc) == 1
-        text = doc[0].get_text()
-        assert "#(1 + 1)" in text, f"Expected literal title '#(1 + 1)', got PDF text: {text!r}"
-    finally:
-        doc.close()
-
-
 def test_p0_04_wall_clock_timeout_and_zero_zombies() -> None:
     """P0-04: Non-blocking proc_runner enforces true wall-clock timeout and reaps process group."""
     t0 = time.monotonic()
@@ -251,18 +233,10 @@ def test_p0_05_scoped_output_ownership_and_no_overwrite(tmp_path: Path, monkeypa
     assert exc_alias.value.status_code == 403
 
 
-@pytest.mark.parametrize(
-    ("route_path", "sync_attr", "payload"),
-    [
-        ("/v2/diagram/render-code", "_execute_render_code_sync", {"code": "c = Canvas()\nc.circle((0, 0), 1)"}),
-        ("/v2/pdf/render-svg", "_execute_render_svg_pdf_sync", {"svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="10"/></svg>'}),
-    ],
-    ids=["render_code", "pdf_render_svg"],
-)
 def test_r4_p1_03_v2_sandbox_routes_defer_global_and_local_slots_on_cancel(
-    route_path: str, sync_attr: str, payload: dict[str, object], monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """R4-P1-03: Cancelling ASGI requests to both v2 sandbox routes holds BOTH global and local slots until worker finishes."""
+    """R4-P1-03: Cancelling ASGI requests to render-code holds BOTH global and local slots until worker finishes."""
     import asyncio
     from threading import Event
     import httpx
@@ -275,7 +249,7 @@ def test_r4_p1_03_v2_sandbox_routes_defer_global_and_local_slots_on_cancel(
         assert release_bg.wait(5.0)
         return routes._err(422, "SVG_SANITIZE_ERROR", "cancelled-test-sentinel")
 
-    monkeypatch.setattr(routes, sync_attr, _blocking_sync)
+    monkeypatch.setattr(routes, "_execute_render_code_sync", _blocking_sync)
 
     async def _exercise() -> None:
         global_sem = get_global_heavy_semaphore()
@@ -283,7 +257,7 @@ def test_r4_p1_03_v2_sandbox_routes_defer_global_and_local_slots_on_cancel(
         g0, l0 = global_sem._value, local_sem._value
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            req_task = asyncio.create_task(client.post(route_path, json=payload))
+            req_task = asyncio.create_task(client.post("/v2/diagram/render-code", json={"code": "c = Canvas()"}))
             assert await asyncio.to_thread(started.wait, 3.0)
             assert global_sem._value == g0 - 1
             assert local_sem._value == l0 - 1
