@@ -385,7 +385,7 @@ export function PaperEditorPage() {
   }, [questions, selectedQids.length, selectionAnchorQid, multiSelectMode]);
 
   const outline = useMemo(() => buildQuestionOutline(questions), [questions]);
-
+  const partCount = questions.reduce((sum, q) => sum + (q.parts?.length || 1), 0);
   const handleJumpToPreflightIssue = (issue: PaperExportPreflightIssue) => {
     setShowFullLatex(false);
     setPreflightDialog((prev) => ({ ...prev, open: false, error: undefined }));
@@ -880,7 +880,7 @@ export function PaperEditorPage() {
               </div>
               <p className="text-[11px] text-[var(--ink-muted)]">
                 {paper.status === 'done'
-                  ? `共 ${outline.parentGroupCount} 大题 / ${questions.length} 小问 · 全卷总分 ${formatScore(outline.totalScore)} 分`
+                  ? `共 ${outline.parentGroupCount} 大题 / ${partCount} 小问 · 全卷总分 ${formatScore(outline.totalScore)} 分`
                   : paper.progressText || '正在后台提取试卷结构化 LaTeX…'}
               </p>
             </div>
@@ -1339,7 +1339,7 @@ export function PaperEditorPage() {
 
                   <div className="flex items-center justify-between gap-1.5 text-[11px] text-[var(--ink-muted)]">
                     <span>
-                      共 {outline.parentGroupCount} 大题 / {questions.length} 小问
+                      共 {outline.parentGroupCount} 大题 / {partCount} 小问
                     </span>
                     <div className="flex items-center gap-2">
                       {outline.compositeGroupCount > 0 && (

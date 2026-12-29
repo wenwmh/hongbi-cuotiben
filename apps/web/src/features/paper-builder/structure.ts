@@ -63,7 +63,7 @@ export async function replacements(q: PoolQuestionView, excluded: string[], sign
     return data.items.filter((candidate) => eligible(candidate, used) && category(candidate) === category(q));
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
-    const local = await loadCatalog({ poolStatus: 'all' }, signal);
+    const local = await loadCatalog({ poolStatus: 'verified' }, signal);
     return alternatives(q, local.items, used);
   }
 }

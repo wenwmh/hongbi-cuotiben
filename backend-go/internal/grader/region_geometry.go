@@ -221,7 +221,7 @@ type parsedHierQNo struct {
 
 var (
 	reHierSection  = regexp.MustCompile(`^([零〇一二三四五六七八九十百]+\s*、\s*\d+)\s*(.*)$`)
-	reHierMain     = regexp.MustCompile(`^(\d+|[零〇一二三四五六七八九十百]+)\s*(.+)$`)
+	reHierMain     = regexp.MustCompile(`^((?:[Mm]\d+-)?(?:\d+|[零〇一二三四五六七八九十百]+))\s*(.+)$`)
 	reHierBracket  = regexp.MustCompile(`^[（(\[【]\s*([0-9]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z]|[零〇一二三四五六七八九十百]+)\s*[)）\]】](.*)$`)
 	reHierSep      = regexp.MustCompile(`^[-._、/]\s*([0-9]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z])(.*)$`)
 	reHierCircled  = regexp.MustCompile(`^([①-⑳])(.*)$`)

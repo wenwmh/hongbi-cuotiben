@@ -58,6 +58,7 @@ export function difficulty(q: BankQuestion) {
   if (q.difficulty) return { easy: '基础', medium: '中等', hard: '压轴' }[q.difficulty];
   const tagged = topicsOf(q).find((t) => /^(基础|中等|压轴)$/.test(t));
   if (tagged) return tagged;
+  if (q.defaultMaxScore <= 0) return '未标注';
   if (q.defaultMaxScore >= 10) return '压轴';
   return q.defaultMaxScore <= 4 ? '基础' : '中等';
 }

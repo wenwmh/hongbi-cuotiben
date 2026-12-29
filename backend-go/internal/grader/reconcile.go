@@ -309,24 +309,18 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 			normMerged[key] = row
 		}
 	}
-	byNo := make(map[string]*StandardItem, len(standards))
-	for i := range standards {
-		byNo[NormalizeQuestionNo(standards[i].No)] = &standards[i]
-	}
-	keys := make([]string, 0, len(normMerged))
-	for k := range normMerged {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		return CompareQuestionNos(normMerged[keys[i]].QuestionNo, normMerged[keys[j]].QuestionNo) < 0
-	})
+	// Persist answers and omissions in the same order as the paper slots.
 	rows := make([]GradedQuestion, 0, len(normMerged)+len(standards))
-	for _, k := range keys {
-		rows = append(rows, CheckStandard(normMerged[k], byNo[k]))
-	}
+	seen := make(map[string]bool, len(standards))
 	for i := range standards {
 		k := NormalizeQuestionNo(standards[i].No)
-		if _, ok := normMerged[k]; ok {
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		if row, ok := normMerged[k]; ok {
+			rows = append(rows, CheckStandard(row, &standards[i]))
+			delete(normMerged, k)
 			continue
 		}
 		page := standards[i].Page
@@ -341,7 +335,15 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 			StudentSteps: []string{}, StepScores: []StepScoreItem{},
 		})
 	}
-	return ApplyAnswerRegionGuardrails(rows), anomalies
+	// Unbound results and any extra draft rows have no paper position.
+	extra := make([]GradedQuestion, 0, len(normMerged))
+	for _, row := range normMerged {
+		extra = append(extra, CheckStandard(row, nil))
+	}
+	sort.Slice(extra, func(i, j int) bool {
+		return CompareQuestionNos(extra[i].QuestionNo, extra[j].QuestionNo) < 0
+	})
+	return ApplyAnswerRegionGuardrails(append(rows, extra...)), anomalies
 }
 
 func GradeSubmission(ctx context.Context, input GradingInput) ([]GradedQuestion, error) {

@@ -1,19 +1,81 @@
-import { Question } from '../bank/Question';
+import type { PoolQuestionView } from '@hongbi/schema';
+import { CompositeQuestionView } from '@/components/CompositeQuestionView';
+import { MathText } from '@/components/MathText';
+import { api } from '@/lib/api';
+import { isMathVectorFigureKind } from '@/lib/format';
 import { move, total } from './structure';
 import { numerals } from './usePaperBuilder';
 import type { BuilderState } from './usePaperBuilder';
+
+function withoutPrintedScore(stem: string) {
+  return stem.replace(/^\s*[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]\s*/, '');
+}
+
+function Answers({ answerLatex, analysisLatex }: Pick<PoolQuestionView, 'answerLatex' | 'analysisLatex'>) {
+  return (
+    <div className="hb-answer">
+      <div><b>答案　</b><MathText text={answerLatex} emptyFallback="暂无参考答案" /></div>
+      {analysisLatex && <div><b>解析　</b><MathText text={analysisLatex} /></div>}
+    </div>
+  );
+}
+
+function PreviewQuestion({ q, teacher }: { q: PoolQuestionView; teacher: boolean }) {
+  return (
+    <>
+      <CompositeQuestionView
+        {...q}
+        questionId={q.id}
+        stemLatex={withoutPrintedScore(q.stemLatex)}
+        figureImageUrl={q.figureImageKey ? api.poolQuestionFigureUrl(q.id, q.figureImageKey) : null}
+        figureKind={q.parts?.length && !q.figureSvg && !q.figureImageKey && !q.structuredOptions?.length
+          ? 'none' : q.figureKind}
+        parts={[]}
+      />
+      {!!q.parts?.length && (
+        <ol data-slot="composite-parts-list" className="ml-4 space-y-3">
+          {q.parts.map((part) => (
+            <li key={part.id} data-part-id={part.id}>
+              <span className="hb-number">
+                {part.partNo}{part.maxScore > 0 && `（${part.maxScore} 分）`}
+              </span>
+              <CompositeQuestionView
+                {...part}
+                stemLatex={withoutPrintedScore(part.stemLatex)}
+                figureKind={
+                  isMathVectorFigureKind(q.figureKind) &&
+                  (part.figureImageKey || part.figureSvg || part.structuredOptions?.length)
+                    ? q.figureKind
+                    : part.figureKind
+                }
+                figureImageUrl={part.figureImageKey
+                  ? '/api/assets/' + part.figureImageKey.split('/').map(encodeURIComponent).join('/')
+                  : null}
+                figureMode="svg"
+                optionFigureUrlResolver={(key, image) => api.poolQuestionOptionFigureUrl(q.id, key, image, part.id)}
+              />
+              {teacher && (part.answerLatex || part.analysisLatex) && <Answers {...part} />}
+            </li>
+          ))}
+        </ol>
+      )}
+      {teacher && (!q.parts?.length || q.answerLatex || q.analysisLatex) && <Answers {...q} />}
+    </>
+  );
+}
 
 export function PaperPreview({ builder }: { builder: BuilderState }) {
   const {
     sections, teacher, visible, title, subtitle, setOp, notice, sheet, items, payload, changeGroup,
     editScore,
   } = builder;
+  const score = total(items);
   return (
     <>
       <section className="hb-preview">
         <div className="hb-between hb-note no-print">
           <span>
-            A4 纵向　/　{items.length} 题　·　{total(items)} 分
+            A4 纵向　/　{items.length} 题{score > 0 && `　·　${score} 分`}
           </span>
           <span>{teacher ? '教师卷 · 含答案和解析' : '学生卷 · 无答案'}</span>
         </div>
@@ -55,7 +117,7 @@ export function PaperPreview({ builder }: { builder: BuilderState }) {
           {sections.map((s, i) => (
             <section key={s.kind}>
               <h2>
-                {numerals[i]}、{s.kind}（共 {s.items.length} 题，{total(s.items)} 分）
+                {numerals[i]}、{s.kind}（共 {s.items.length} 题{total(s.items) > 0 && `，${total(s.items)} 分`}）
               </h2>
               {s.items.map((item, j) => {
                 const index = items.indexOf(item);
@@ -98,9 +160,9 @@ export function PaperPreview({ builder }: { builder: BuilderState }) {
                       </button>
                     </div>
                     <div className="hb-number">
-                      {index + 1}.（{item.score} 分）
+                      {index + 1}.{item.score > 0 && `（${item.score} 分）`}
                     </div>
-                    <Question q={q} answers={teacher} />
+                    <PreviewQuestion q={q} teacher={teacher} />
                   </article>
                 );
               })}

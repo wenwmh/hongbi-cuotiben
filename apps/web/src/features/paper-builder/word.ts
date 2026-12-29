@@ -1,5 +1,6 @@
 import { triggerBlobDownload } from '@/lib/api';
-import { formatMathSummaryText } from '@/components/MathText';
+import { formatMathSummaryText, parseMathSegments } from '@/components/MathText';
+import { toOmml, xmlText } from './omml';
 import { docxArchive } from './docxArchive';
 
 const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -60,29 +61,30 @@ async function asPng(element: SVGSVGElement | HTMLImageElement) {
   return { bytes: new Uint8Array(await blob.arrayBuffer()), width: canvas.width, height: canvas.height };
 }
 
-export function paragraph(text: string, bold = false, center = false) {
-  const escaped = text
-    .replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;');
+function textRun(text: string, bold = false) {
+  return (
+    '<w:r><w:rPr><w:rFonts w:eastAsia="宋体"/>' +
+    (bold ? '<w:b/><w:sz w:val="28"/>' : '<w:sz w:val="23"/>') +
+    '</w:rPr><w:t xml:space="preserve">' + xmlText(text) + '</w:t></w:r>'
+  );
+}
+
+function wrapParagraph(runs: string, center: boolean) {
   return (
     '<w:p><w:pPr><w:spacing w:after="150"/>' +
     (center ? '<w:jc w:val="center"/>' : '') +
-    '</w:pPr>' +
-    '<w:r><w:rPr><w:rFonts w:eastAsia="宋体"/>' +
-    (bold ? '<w:b/><w:sz w:val="28"/>' : '<w:sz w:val="23"/>') +
-    '</w:rPr>' +
-    '<w:t xml:space="preserve">' +
-    escaped +
-    '</w:t></w:r></w:p>'
+    '</w:pPr>' + runs + '</w:p>'
   );
+}
+
+export function paragraph(text: string, bold = false, center = false) {
+  return wrapParagraph(textRun(text, bold), center);
 }
 
 function picture(id: number, width: number, height: number) {
   const size = 'cx="' + width * 2100 + '" cy="' + height * 2100 + '"';
   return (
-    '<w:p><w:r><w:drawing><wp:inline><wp:extent ' +
+    '<w:r><w:drawing><wp:inline><wp:extent ' +
     size +
     '/>' +
     '<wp:docPr id="' +
@@ -102,7 +104,7 @@ function picture(id: number, width: number, height: number) {
     size +
     '/></a:xfrm>' +
     '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>' +
-    '</wp:inline></w:drawing></w:r></w:p>'
+    '</wp:inline></w:drawing></w:r>'
   );
 }
 
@@ -116,10 +118,6 @@ export async function downloadWord(sheet: HTMLElement, title: string) {
   const live = sheet.querySelectorAll<SVGSVGElement | HTMLImageElement>('svg,img');
   page.querySelectorAll('svg,img').forEach((copy, i) => originals.set(copy, live[i]));
   page.querySelectorAll('.no-print,.lucide').forEach((e) => e.remove());
-  page.querySelectorAll('.katex').forEach((el) => {
-    const tex = el.querySelector('annotation')?.textContent ?? '';
-    el.replaceWith(formatMathSummaryText('$' + tex + '$') || tex);
-  });
   const entries = new Map<string, string | Uint8Array<ArrayBuffer>>();
   const images: string[] = [];
   const parts: string[] = [];
@@ -141,19 +139,53 @@ export async function downloadWord(sheet: HTMLElement, title: string) {
       parts.push('</w:tbl>');
       continue;
     }
-    const figures = [...block.querySelectorAll<SVGSVGElement | HTMLImageElement>('svg,img')];
-    figures.forEach((el) => el.remove());
-    block.querySelectorAll('div,li,p,br').forEach((el) => el.append('　'));
-    const text = (block.textContent ?? '').trim().replace(/　+/g, '　');
-    parts.push(paragraph(text, block.matches('h1,h2'), block.matches('h1,.hb-sub,.hb-binding')));
-    for (const figure of figures) {
-      const id = images.length + 1;
-      const png = await asPng(originals.get(figure) ?? figure);
-      const path = 'media/figure' + id + '.png';
-      entries.set('word/' + path, png.bytes);
-      images.push('<Relationship Id="img' + id + '" Type="' + office + '/image" Target="' + path + '"/>');
-      parts.push(picture(id, png.width, png.height));
+    const bold = block.matches('h1,h2');
+    const center = block.matches('h1,.hb-sub,.hb-binding');
+    let runs: string[] = [];
+    function flush() {
+      if (runs.length) parts.push(wrapParagraph(runs.join(''), center));
+      runs = [];
     }
+    function mathRun(tex: string, math?: Element | null) {
+      return toOmml(tex, math) ?? textRun(formatMathSummaryText(tex).replace(/\\(?=[A-Za-z])/g, ''), bold);
+    }
+    async function visit(node: Node): Promise<void> {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const value = node.textContent ?? '';
+        if (!value.trim() && /[\r\n]/.test(value)) return;
+        if (!/[\\$^_]/.test(value)) {
+          runs.push(textRun(value, bold));
+          return;
+        }
+        for (const segment of parseMathSegments(value)) {
+          runs.push(segment.type === 'text' ? textRun(segment.value, bold) : mathRun(segment.value));
+        }
+        return;
+      }
+      if (!(node instanceof Element)) return;
+      if (node.matches('.katex,math')) {
+        const tex = node.querySelector('annotation[encoding="application/x-tex"],annotation')?.textContent ?? '';
+        const math = node.matches('math') ? node : node.querySelector('math');
+        runs.push(mathRun(tex || node.textContent || '', math));
+        return;
+      }
+      if (node instanceof SVGSVGElement || node instanceof HTMLImageElement) {
+        const id = images.length + 1;
+        const png = await asPng(originals.get(node) ?? node);
+        const path = 'media/figure' + id + '.png';
+        entries.set('word/' + path, png.bytes);
+        images.push('<Relationship Id="img' + id + '" Type="' + office + '/image" Target="' + path + '"/>');
+        runs.push(picture(id, png.width, png.height));
+        return;
+      }
+      const boundary = node.matches('li,p,br,.hb-answer > div');
+      if (boundary) flush();
+      for (const child of node.childNodes) await visit(child);
+      if (node.matches('.hb-number,li > span:first-child')) runs.push(textRun('　'));
+      if (boundary) flush();
+    }
+    await visit(block);
+    flush();
   }
   entries.set(
     '[Content_Types].xml',
@@ -176,7 +208,8 @@ export async function downloadWord(sheet: HTMLElement, title: string) {
   );
   entries.set(
     'word/document.xml',
-    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+      'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="' +
       office +
       '" xmlns:a="' +
       drawing +

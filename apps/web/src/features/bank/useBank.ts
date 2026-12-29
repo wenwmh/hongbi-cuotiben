@@ -37,7 +37,7 @@ export const defaults = {
   type: '全部',
   level: '全部',
   attribute: '全部',
-  status: 'all' as PoolStatus | 'all',
+  status: 'verified' as PoolStatus | 'all',
   hide: false,
   topic: '',
   paper: '',

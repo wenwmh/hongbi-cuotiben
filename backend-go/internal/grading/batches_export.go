@@ -180,7 +180,14 @@ func (s *Service) handleExportBatch(w http.ResponseWriter, r *http.Request) erro
 		return nil
 	}
 
-	csvStr := buildBatchGradesCSV(subs, resBySub)
+	var slots []sqlcgen.PaperItem
+	if b.PaperID != nil {
+		slots, err = s.q.ListPaperItemsByPaperID(r.Context(), *b.PaperID)
+		if err != nil {
+			return err
+		}
+	}
+	csvStr := buildBatchGradesCSV(subs, resBySub, slots)
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", contentDispositionAttachment(b.Title+"-成绩.csv", "grades.csv"))

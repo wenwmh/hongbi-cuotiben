@@ -10,9 +10,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/pgvector/pgvector-go"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
+
+func draftPlaceholder(no string) string {
+	return fmt.Sprintf("第 %s 题（自由直批占位，待补充原题干）", no)
+}
 
 func ensureAutoDraftPaperTx(
 	ctx context.Context, q *sqlcgen.Queries, b sqlcgen.Batch, lockedPaper *sqlcgen.Paper,
@@ -53,11 +58,21 @@ func ensureAutoDraftPaperTx(
 	nextOrder := int32(len(existing))
 	for _, row := range rows {
 		key := NormalizeQuestionNo(row.QuestionNo)
+		dq, hasDQ := draftByNorm[key]
+		rawStem := strings.TrimSpace(firstNonEmpty(dq.StemLatex, derefStr(row.WrongExcerptLatex)))
+		hasStem := !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 &&
+			!strings.Contains(rawStem, "自由直批占位") && !strings.Contains(rawStem, "纯答题卡占位")
 		if existingPQ, exists := pqByNorm[key]; exists {
-			dq := draftByNorm[key]
-			rawStem := strings.TrimSpace(firstNonEmpty(dq.StemLatex, derefStr(row.WrongExcerptLatex)))
-			if !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 && existingPQ.QuestionID != "" {
-				if poolQ, qerr := q.GetQuestionByID(ctx, existingPQ.QuestionID); qerr == nil && poolQ.PoolStatus == "incomplete" {
+			if hasStem && existingPQ.QuestionID != "" {
+				poolQ, err := q.GetQuestionByID(ctx, existingPQ.QuestionID)
+				if db.IsNotFound(err) {
+					continue
+				}
+				if err != nil {
+					return nil, err
+				}
+				placeholder := poolQ.PoolStatus == "candidate" && poolQ.StemLatex == draftPlaceholder(existingPQ.No)
+				if poolQ.PoolStatus == "incomplete" || placeholder {
 					normText := agent.NormalizeLatexForSearch(rawStem, nil)
 					fp := figures.ComputeQuestionFingerprint(poolQ.Kind, rawStem, nil, nil, nil)
 					vecLit, embSpace := "", ""
@@ -82,18 +97,16 @@ func ensureAutoDraftPaperTx(
 			}
 			continue
 		}
-		dq, hasDQ := draftByNorm[key]
-		rawStem := strings.TrimSpace(firstNonEmpty(dq.StemLatex, derefStr(row.WrongExcerptLatex)))
-		poolStatus := "incomplete"
-		if !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 {
-			poolStatus = "candidate"
+		poolStatus := "candidate"
+		if !hasStem {
+			poolStatus = "incomplete"
 		}
 		stemLatex := rawStem
 		if stemLatex == "" {
 			if hasAnswerSheetNotice {
 				stemLatex = fmt.Sprintf("第 %s 题（纯答题卡占位，待关联正式试卷）", row.QuestionNo)
 			} else {
-				stemLatex = fmt.Sprintf("第 %s 题（自由直批占位，待补充原题干）", row.QuestionNo)
+				stemLatex = draftPlaceholder(row.QuestionNo)
 			}
 		}
 		kind, maxSc := "written", row.MaxScore
