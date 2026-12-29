@@ -100,3 +100,91 @@ func TestMasteryReportMissingPageVsMissedReadingPG(t *testing.T) {
 		}
 	}
 }
+
+func TestMasteryManualEditsPG(t *testing.T) {
+	e := newTestEnv(t)
+	owner, cookie := e.createUserSession("mastery_edits", "teacher")
+	batch := e.seedBatch(owner, "手判", nil)
+	sub := e.seedSubmission(batch, "作业", "done", 2, nil)
+	id := e.seedResult(sub, "1", 0, nil, 0, "review", "needs_review")
+	patch := func(body map[string]any, want string) {
+		t.Helper()
+		rr := e.doJSON("PATCH", "/api/results/"+id, cookie, body)
+		var row grading.QuestionResultView
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &row) != nil || row.Verdict != want || row.Status != "ok" || row.Score == nil || *row.Score != 0 || row.MaxScore != 0 {
+			t.Fatalf("patch %+v: %d %s", body, rr.Code, rr.Body)
+		}
+	}
+	if rr := e.doJSON("PATCH", "/api/results/"+id, cookie, map[string]any{"score": 0}); rr.Code != 400 {
+		t.Fatalf("zero alone settled a pending decision: %d %s", rr.Code, rr.Body)
+	}
+	patch(map[string]any{"verdict": "partial"}, "partial")
+	for _, verdict := range []string{"wrong", "partial"} {
+		patch(map[string]any{"score": 0, "verdict": verdict}, verdict)
+		patch(map[string]any{"score": 0}, verdict)
+	}
+	parts := []map[string]any{
+		{"partNo": "(1)", "score": 0, "maxScore": 0, "verdict": "correct"},
+		{"partNo": "(2)", "score": 0, "maxScore": 0, "verdict": "wrong"},
+	}
+	raw, _ := json.Marshal(parts)
+	if _, err := e.pool.Exec(context.Background(), `UPDATE question_results SET part_results=$2::jsonb WHERE id=$1`, id, raw); err != nil {
+		t.Fatal(err)
+	}
+	patch(map[string]any{"partResults": parts}, "partial")
+	parts[0]["verdict"] = "wrong"
+	patch(map[string]any{"score": 0, "partResults": parts}, "wrong")
+}
+
+func TestMasteryMissingPageSplitMergePG(t *testing.T) {
+	e := newTestEnv(t)
+	owner, cookie := e.createUserSession("mastery_split", "teacher")
+	batch := e.seedBatch(owner, "拆合", nil)
+	sub := e.seedSubmission(batch, "作业", "done", 2, nil)
+	missing := e.seedResult(sub, "1", 0, nil, 0, "review", "needs_review")
+	located := e.seedResult(sub, "2", 1, ptrF(0), 0, "correct", "ok")
+	ctx := context.Background()
+	markMissing := func(id string) {
+		t.Helper()
+		_, err := e.pool.Exec(ctx, `UPDATE question_results SET page=1,pages='[1]',anchor_y=NULL,ai_meta=NULL,teacher_overridden=false,
+			comment='未检测到第 3 页答卷（疑似缺页未交），请核对或要求补拍' WHERE id=$1`, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	markMissing(missing)
+	if _, err := e.pool.Exec(ctx, `UPDATE question_results SET page=2,pages='[2]',answer_regions='[]' WHERE id=$1`, located); err != nil {
+		t.Fatal(err)
+	}
+	merge := func(a, b string) grading.QuestionResultView {
+		t.Helper()
+		rr := e.doJSON("POST", "/api/submissions/"+sub+"/results/merge", cookie, map[string]any{"resultIds": []string{a, b}, "questionNo": "1"})
+		var row grading.QuestionResultView
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &row) != nil {
+			t.Fatal(rr.Code, rr.Body)
+		}
+		return row
+	}
+	row := merge(missing, located)
+	if row.Status != "needs_review" || row.Score != nil || len(row.Pages) != 1 || row.Pages[0] != 2 || len(row.AnswerRegions) != 0 {
+		t.Fatalf("missing page contributed coordinates: %+v", row)
+	}
+	markMissing(row.ID)
+	rr := e.doJSON("POST", "/api/results/"+row.ID+"/split", cookie, map[string]any{"parts": []map[string]any{
+		{"questionNo": "1(1)", "maxScore": 0, "score": 0},
+		{"questionNo": "1(2)", "maxScore": 0, "verdict": "correct", "page": 2},
+	}})
+	var parts []grading.QuestionResultView
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &parts) != nil || len(parts) != 2 || len(parts[0].Pages) != 0 ||
+		parts[0].Status != "needs_review" || parts[0].Score != nil || parts[1].Verdict != "correct" {
+		t.Fatal(rr.Code, rr.Body)
+	}
+	rr = e.doJSON("PATCH", "/api/results/"+parts[0].ID, cookie, map[string]any{"verdict": "wrong", "score": 0})
+	if rr.Code != 200 {
+		t.Fatal(rr.Code, rr.Body)
+	}
+	row = merge(parts[0].ID, parts[1].ID)
+	if row.Verdict != "partial" || row.Status != "ok" || row.Score == nil || *row.Score != 0 {
+		t.Fatalf("mixed mastery merge: %+v", row)
+	}
+}

@@ -71,7 +71,7 @@ func missedQuestion(verdict string, score, maxScore float64) bool {
 	return score < maxScore
 }
 
-func settledForStats(qr sqlcgen.QuestionResult) bool {
+func settledResult(qr sqlcgen.QuestionResult) bool {
 	if qr.Status != "ok" || qr.Score == nil || qr.Verdict == "review" || qr.Verdict == "" {
 		return false
 	}
@@ -197,7 +197,7 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 				rowsMap[key] = v
 			}
 			v.count++
-			settled := settledForStats(qr)
+			settled := settledResult(qr)
 			if settled {
 				student := "submission:" + sub.ID
 				if sub.StudentID != nil {

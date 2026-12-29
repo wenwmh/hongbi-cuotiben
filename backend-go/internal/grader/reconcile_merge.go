@@ -358,7 +358,7 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 		if allScored && sum <= chosen.MaxScore+0.01 {
 			sc := math.Min(chosen.MaxScore, sum)
 			chosen.Score = &sc
-			chosen.Verdict = aggregatePartVerdict(mergedParts, sc, chosen.MaxScore)
+			chosen.Verdict = AggregatePartVerdict(mergedParts, sc, chosen.MaxScore)
 		} else if !allScored {
 			chosen.Score = nil
 			chosen.Verdict = "review"

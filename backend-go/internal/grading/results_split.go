@@ -169,7 +169,7 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 			reqID    string
 		}
 		created := make([]createdEntry, 0, len(req.Parts))
-		sourceUnlocated := isUnlocatedMissedResult(live)
+		sourceUnlocated := unlocatedForEdit(live)
 		var inhPage int
 		var inhPages []int
 		var inhAnchorY *float64
@@ -184,6 +184,13 @@ func (s *Service) handleSplitResult(w http.ResponseWriter, r *http.Request) erro
 		for i, part := range req.Parts {
 			isFirst := i == 0
 			matchedQ := pqByNo[normalizeQuestionNo(part.QuestionNo)]
+			// Zero alone cannot settle a new mastery part or an unlocated omission.
+			if part.Verdict == nil && (part.MaxScore == 0 || sourceUnlocated && part.Score == nil) {
+				review := "review"
+				part.Verdict, part.Score = &review, nil
+			} else if part.MaxScore == 0 && part.Score == nil && part.Verdict != nil && *part.Verdict != "review" {
+				part.Score = new(float64)
+			}
 			score, verdict, status, gErr := resolveSplitPartGrade(req.AutoRegrade, isFirst, live.Score, part.Score, part.Verdict, part.MaxScore)
 			if gErr != nil {
 				return splitOut{}, gErr

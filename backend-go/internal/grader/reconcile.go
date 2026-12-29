@@ -71,7 +71,7 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 	finalVerdict := "review"
 	if len(missing) == 0 && allScored && !anyRev {
 		finalScore = floatPtr(rawSum)
-		finalVerdict = aggregatePartVerdict(partResults, rawSum, std.MaxScore)
+		finalVerdict = AggregatePartVerdict(partResults, rawSum, std.MaxScore)
 	}
 	primaryPage := sorted[0].Page
 	if len(mergedPages) > 0 {
@@ -358,14 +358,21 @@ func GradeSubmission(ctx context.Context, input GradingInput) ([]GradedQuestion,
 }
 
 func IsUnlocatedMissedResult(aiMeta *AIMeta, teacherOverridden bool, anchorY *float64, score *float64, verdict string, pages []int, comment string) bool {
+	return IsUnlocatedOmission(aiMeta == nil, teacherOverridden, anchorY, score, verdict, pages, comment)
+}
+
+// IsUnlocatedOmission also recognizes legacy rows that used [1] as a placeholder.
+func IsUnlocatedOmission(noAI, teacherOverridden bool, anchorY, score *float64, verdict string, pages []int, comment string) bool {
 	if len(pages) == 0 {
 		return true
 	}
-	return aiMeta == nil && !teacherOverridden && anchorY == nil && score == nil &&
-		verdict == "review" && len(pages) == 1 && pages[0] == 1 && strings.Contains(comment, "AI 漏判本题")
+	return noAI && !teacherOverridden && anchorY == nil && score == nil &&
+		verdict == "review" && len(pages) == 1 && pages[0] == 1 &&
+		(strings.Contains(comment, "AI 漏判本题") || strings.Contains(comment, "疑似缺页未交"))
 }
 
-func aggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) string {
+// AggregatePartVerdict combines finalized parts, including unscored mastery decisions.
+func AggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) string {
 	allCorrect, allBlank, allWrong := true, true, true
 	hasCredit := false
 	for _, p := range parts {

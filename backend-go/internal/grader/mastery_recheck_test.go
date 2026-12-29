@@ -210,3 +210,13 @@ func TestMissingPagePersistencePG(t *testing.T) {
 		t.Fatalf("draft pages: %+v %v", standards, err)
 	}
 }
+
+func TestMissingPageLegacyPlaceholder(t *testing.T) {
+	for _, comment := range []string{"AI 漏判本题，请人工核对", "未检测到第 3 页答卷（疑似缺页未交），请核对或要求补拍"} {
+		if !IsUnlocatedMissedResult(nil, false, nil, nil, "review", []int{1}, comment) ||
+			IsUnlocatedMissedResult(nil, true, nil, nil, "review", []int{1}, comment) ||
+			IsUnlocatedMissedResult(nil, false, floatPtr(300), nil, "review", []int{1}, comment) {
+			t.Errorf("placeholder detection: %s", comment)
+		}
+	}
+}
