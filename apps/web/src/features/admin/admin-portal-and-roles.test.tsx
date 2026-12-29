@@ -122,14 +122,7 @@ const studentUser: User = {
 };
 
 const sampleOverview: AdminOverview = {
-  users: {
-    total: 42,
-    admins: 2,
-    teachers: 8,
-    students: 32,
-    active: 41,
-    disabled: 1,
-  },
+  users: { total: 42, admins: 2, teachers: 8, students: 32, active: 41, disabled: 1 },
   engines: {
     total: 3,
     shared: 2,
@@ -144,10 +137,7 @@ const sampleOverview: AdminOverview = {
     submissions: 320,
     mistakes: 145,
   },
-  usage: {
-    totalTokens: 1_250_000,
-    estimatedCostUsd: 4.321,
-  },
+  usage: { totalTokens: 1_250_000, estimatedCostUsd: 4.321 },
   brand: DEFAULT_BRAND_CONFIG,
 };
 
@@ -223,9 +213,7 @@ function setViewportWidth(width: number) {
 }
 
 function renderAt(path: string) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = createAppRouter([path]);
   const view = render(
     <AppProviders client={client}>
@@ -235,7 +223,7 @@ function renderAt(path: string) {
   return { ...view, router, client };
 }
 
-describe('独立管理员端、严格三角色路由分流与青瓷三端视觉统一测试', () => {
+describe('独立管理员端、严格三角色路由分流与品牌视觉统一测试', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setViewportWidth(1440);
@@ -534,42 +522,52 @@ describe('独立管理员端、严格三角色路由分流与青瓷三端视觉�
     expect(screen.queryByText('高二（3）班物理')).toBeNull();
   });
 
-  it('AdminSystemPage：展示运行期品牌预览、三角色权限隔离策略及严格 12 位改密校验', async () => {
-    mockApi.brand.mockResolvedValue({
-      name: '青瓷教研中心',
-      mark: '青',
-      slogan: '以学促教，精评细改',
-      subtitle: '全校统一教学空间',
-    });
+  it('总览空态只保留页头主操作，折叠侧栏显示朱砂章', async () => {
+    mockAdminApi.listEngines.mockResolvedValue([]);
+    renderAt('/admin/overview');
+    await screen.findByText('尚未接入 AI 引擎');
+    const [primary, secondary] = screen.getAllByRole('button', { name: '接入 AI 引擎' });
+    expect(primary).toHaveClass('bg-[var(--action-primary)]');
+    expect(secondary).toHaveClass('bg-[var(--bg-surface)]');
+    fireEvent.click(screen.getByRole('button', { name: '折叠侧边栏' }));
+    const seal = screen.getByRole('button', { name: '展开侧边栏' });
+    expect(seal).toHaveClass('bg-[var(--brand-seal)]');
+    fireEvent.click(seal);
+  });
 
+  it('系统与安全的导航、运行期品牌预览、密码显隐及 12 位校验', async () => {
+    mockApi.brand.mockResolvedValue({ ...DEFAULT_BRAND_CONFIG, name: '青瓷教研中心', mark: '青', slogan: '以学促教，精评细改' });
     renderAt('/admin/system');
-    expect(await screen.findByRole('heading', { name: '运行期品牌预览' })).toBeInTheDocument();
+    await screen.findByRole('heading', { name: '系统与安全' });
+    expect(screen.getByRole('link', { name: '系统与安全' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('heading', { name: '运行期品牌预览' })).toBeInTheDocument();
     expect((await screen.findAllByText('青瓷教研中心')).length).toBeGreaterThan(0);
+    expect(screen.getByText('青', { selector: 'dd' })).toHaveClass('text-[var(--brand-seal)]');
     expect(screen.getAllByText('以学促教，精评细改').length).toBeGreaterThan(0);
     expect(screen.getByText('三角色权限隔离策略')).toBeInTheDocument();
 
-    // 短密码校验拦截
-    fireEvent.change(screen.getByLabelText(/原密码/), { target: { value: 'OldAdminPass1234' } });
-    fireEvent.change(screen.getByLabelText(/新密码（至少 12 位）/), { target: { value: 'short88' } });
-    fireEvent.change(screen.getByLabelText(/确认新密码/), { target: { value: 'short88' } });
-    fireEvent.click(screen.getByRole('button', { name: '更新管理员密码' }));
+    const old = screen.getByLabelText(/^原密码/);
+    const next = screen.getByLabelText(/^新密码（至少 12 位）/);
+    const confirm = screen.getByLabelText(/^确认新密码/);
+    for (const [label, field] of Object.entries({ 原密码: old, 新密码: next, 确认新密码: confirm })) {
+      const toggle = screen.getByRole('button', { name: '显示' + label });
+      expect(toggle).toHaveAttribute('type', 'button');
+      fireEvent.click(toggle);
+      expect([old, next, confirm].filter((input) => input.getAttribute('type') === 'text')).toEqual([field]);
+      fireEvent.click(toggle);
+      expect(field).toHaveAttribute('type', 'password');
+    }
+    const submit = screen.getByRole('button', { name: '更新管理员密码' });
+    fireEvent.change(old, { target: { value: 'OldAdminPass1234' } });
+    for (const field of [next, confirm]) fireEvent.change(field, { target: { value: 'short88' } });
+    fireEvent.click(submit);
     expect(await screen.findByText('新密码长度至少需要 12 位')).toBeInTheDocument();
     expect(mockApi.updatePassword).not.toHaveBeenCalled();
 
-    // 合法 12+ 位密码提交
-    fireEvent.change(screen.getByLabelText(/新密码（至少 12 位）/), {
-      target: { value: 'NewAdminStrong2026!' },
-    });
-    fireEvent.change(screen.getByLabelText(/确认新密码/), {
-      target: { value: 'NewAdminStrong2026!' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: '更新管理员密码' }));
-    await waitFor(() => {
-      expect(mockApi.updatePassword).toHaveBeenCalledWith({
-        oldPassword: 'OldAdminPass1234',
-        newPassword: 'NewAdminStrong2026!',
-      });
-    });
+    const newPassword = 'NewAdminStrong2026!';
+    for (const field of [next, confirm]) fireEvent.change(field, { target: { value: newPassword } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(mockApi.updatePassword).toHaveBeenCalledWith({ oldPassword: 'OldAdminPass1234', newPassword }));
   });
 
   it('教师端「教学偏好」检测到全校共享 AI 引擎时展示开箱即用提示条', async () => {

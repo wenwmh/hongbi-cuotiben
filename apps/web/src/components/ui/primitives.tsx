@@ -41,7 +41,7 @@ export const buttonVariants = cva(
           'border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong)] hover:text-white',
       },
       size: {
-        sm: 'h-7 px-2.5 text-xs',
+        sm: 'h-8 px-2.5 text-[12px]',
         md: 'h-9 px-3.5 text-[13px]',
         lg: 'h-10 px-4 text-sm',
       },
@@ -78,7 +78,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
 Button.displayName = 'Button';
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap transition-colors duration-150',
+  'inline-flex items-center gap-1.5 rounded-[3px] border px-2 py-0.5 text-[12px] font-medium leading-4 whitespace-nowrap transition-colors duration-150',
   {
     variants: {
       tone: {
@@ -282,17 +282,17 @@ export function Field({
   return (
     <FieldContext.Provider value={{ controlId, describedBy: messageId, invalid: Boolean(error) }}>
       <div className="space-y-1.5">
-        <label htmlFor={controlId} className="block text-xs font-medium text-[var(--ink-secondary)]">
+        <label htmlFor={controlId} className="block text-[12px] font-medium text-[var(--ink-secondary)]">
           {label}
           {required && <span className="ml-0.5 text-[var(--brand)]">*</span>}
         </label>
         {children}
         {error ? (
-          <p id={messageId} role="alert" className="text-xs text-[var(--verdict-wrong)]">
+          <p id={messageId} role="alert" className="text-[12px] text-[var(--verdict-wrong)]">
             {error}
           </p>
         ) : hint ? (
-          <p id={messageId} className="text-xs text-[var(--ink-muted)]">
+          <p id={messageId} className="text-[12px] text-[var(--ink-muted)]">
             {hint}
           </p>
         ) : null}
@@ -306,7 +306,7 @@ export function FormError({ children }: { children?: React.ReactNode }) {
   return (
     <div
       role="alert"
-      className="rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-xs leading-relaxed text-[var(--verdict-wrong)]"
+      className="rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-3 py-2 text-[12px] leading-relaxed text-[var(--verdict-wrong)]"
     >
       {children}
     </div>
@@ -348,7 +348,7 @@ export function EmptyState({
     <div className="flex flex-col items-center justify-center rounded-[6px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/65 px-6 py-12 text-center">
       {icon && <div className="mb-3 text-[var(--ink-muted)]">{icon}</div>}
       <p className="font-display text-base font-medium text-[var(--ink-primary)]">{title}</p>
-      {description && <p className="mt-1.5 max-w-md text-xs text-[var(--ink-muted)]">{description}</p>}
+      {description && <p className="mt-1.5 max-w-md text-[12px] text-[var(--ink-muted)]">{description}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
@@ -465,9 +465,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         toastOptions={{
           classNames: {
             toast:
-              'rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] font-sans text-xs',
+              'rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-popover)] font-sans text-[12px]',
             actionButton:
-              'rounded-[4px] bg-[var(--brand)] text-white px-2.5 py-1 text-xs font-medium hover:bg-[var(--brand-hover)]',
+              'rounded-[4px] bg-[var(--brand)] text-white px-2.5 py-1 text-[12px] font-medium hover:bg-[var(--brand-hover)]',
           },
         }}
       />

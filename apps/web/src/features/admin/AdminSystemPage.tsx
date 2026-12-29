@@ -8,26 +8,30 @@ import { Badge, Button, Card, Field, FormError, Input } from '@/components/ui/pr
 import { BrandLockup } from '@/components/BrandLockup';
 import { useToast } from '@/app/providers';
 
+const passwordFields = [
+  { key: 'oldPassword', id: 'admin-sys-old-pwd', label: '原密码', placeholder: '请输入当前登录密码' },
+  { key: 'newPassword', id: 'admin-sys-new-pwd', label: '新密码', placeholder: '请输入不少于 12 位的新密码' },
+  { key: 'confirmPassword', id: 'admin-sys-confirm-pwd', label: '确认新密码', placeholder: '请再次输入新密码' },
+] as const;
+type PasswordKey = (typeof passwordFields)[number]['key'];
+const emptyPasswords = { oldPassword: '', newPassword: '', confirmPassword: '' };
+
 export function AdminSystemPage() {
   const brand = useBrand();
   const { push } = useToast();
   const pwdLock = useSubmitLock();
 
-  const [oldPassword, setOldPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [fieldErrors, setFieldErrors] = useState<
-    Partial<Record<'oldPassword' | 'newPassword' | 'confirmPassword', string>>
-  >({});
+  const [passwords, setPasswords] = useState(emptyPasswords);
+  const { oldPassword, newPassword, confirmPassword } = passwords;
+  const [visible, setVisible] = useState<Partial<Record<PasswordKey, boolean>>>({});
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<PasswordKey, string>>>({});
   const [serverError, setServerError] = useState<string>();
 
   const changePasswordMutation = useMutation({
     mutationFn: () => api.updatePassword({ oldPassword, newPassword }),
     onSuccess: () => {
-      setOldPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
+      setPasswords(emptyPasswords);
+      setVisible({});
       setFieldErrors({});
       setServerError(undefined);
       push('管理员密码已更新，其他设备上的旧登录态已自动吊销', 'success');
@@ -54,15 +58,9 @@ export function AdminSystemPage() {
     setFieldErrors(errors);
     setServerError(undefined);
 
-    const firstInvalid = errors.oldPassword
-      ? 'admin-sys-old-pwd'
-      : errors.newPassword
-        ? 'admin-sys-new-pwd'
-        : errors.confirmPassword
-          ? 'admin-sys-confirm-pwd'
-          : null;
+    const firstInvalid = passwordFields.find(({ key }) => errors[key]);
     if (firstInvalid) {
-      window.setTimeout(() => document.getElementById(firstInvalid)?.focus(), 0);
+      window.setTimeout(() => document.getElementById(firstInvalid.id)?.focus(), 0);
       return;
     }
 
@@ -111,7 +109,7 @@ export function AdminSystemPage() {
                 </div>
                 <div>
                   <dt className="text-[11px] text-[var(--ink-muted)]">品牌方章</dt>
-                  <dd className="mt-0.5 font-display font-semibold text-[var(--brand)]">{brand.mark}</dd>
+                  <dd className="mt-0.5 font-display font-semibold text-[var(--brand-seal)]">{brand.mark}</dd>
                 </div>
                 <div className="sm:col-span-2">
                   <dt className="text-[11px] text-[var(--ink-muted)]">品牌口号（Slogan）</dt>
@@ -172,82 +170,45 @@ export function AdminSystemPage() {
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-              <Field
-                id="admin-sys-old-pwd"
-                label="原密码"
-                required
-                error={fieldErrors.oldPassword}
-              >
-                <Input
-                  type="password"
-                  autoComplete="current-password"
-                  disabled={changePasswordMutation.isPending || pwdLock.locked}
-                  value={oldPassword}
-                  onChange={(e) => {
-                    setOldPassword(e.target.value);
-                    if (fieldErrors.oldPassword) {
-                      setFieldErrors((prev) => ({ ...prev, oldPassword: undefined }));
-                    }
-                    if (serverError) setServerError(undefined);
-                  }}
-                  placeholder="请输入当前登录密码"
-                />
-              </Field>
-
-              <Field
-                id="admin-sys-new-pwd"
-                label="新密码（至少 12 位）"
-                required
-                error={fieldErrors.newPassword}
-              >
-                <div className="relative">
-                  <Input
-                    type={showNewPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    disabled={changePasswordMutation.isPending || pwdLock.locked}
-                    value={newPassword}
-                    onChange={(e) => {
-                      setNewPassword(e.target.value);
-                      if (fieldErrors.newPassword) {
-                        setFieldErrors((prev) => ({ ...prev, newPassword: undefined }));
-                      }
-                      if (serverError) setServerError(undefined);
-                    }}
-                    placeholder="请输入不少于 12 位的新密码"
-                    className="pr-10"
-                  />
-                  <button
-                    type="button"
-                    aria-label={showNewPassword ? '隐藏新密码' : '显示新密码'}
-                    onClick={() => setShowNewPassword((v) => !v)}
-                    className="absolute right-2 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+              {passwordFields.map(({ key, id, label, placeholder }) => {
+                const Icon = visible[key] ? EyeOff : Eye;
+                return (
+                  <Field
+                    key={key}
+                    id={id}
+                    label={key === 'newPassword' ? label + '（至少 12 位）' : label}
+                    required
+                    error={fieldErrors[key]}
                   >
-                    {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </Field>
-
-              <Field
-                id="admin-sys-confirm-pwd"
-                label="确认新密码"
-                required
-                error={fieldErrors.confirmPassword}
-              >
-                <Input
-                  type={showNewPassword ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  disabled={changePasswordMutation.isPending || pwdLock.locked}
-                  value={confirmPassword}
-                  onChange={(e) => {
-                    setConfirmPassword(e.target.value);
-                    if (fieldErrors.confirmPassword) {
-                      setFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }));
-                    }
-                    if (serverError) setServerError(undefined);
-                  }}
-                  placeholder="请再次输入新密码"
-                />
-              </Field>
+                    <div className="relative">
+                      <Input
+                        type={visible[key] ? 'text' : 'password'}
+                        autoComplete={key === 'oldPassword' ? 'current-password' : 'new-password'}
+                        disabled={changePasswordMutation.isPending || pwdLock.locked}
+                        value={passwords[key]}
+                        onChange={(event) => {
+                          setPasswords({ ...passwords, [key]: event.target.value });
+                          if (fieldErrors[key]) setFieldErrors({ ...fieldErrors, [key]: undefined });
+                          if (serverError) setServerError(undefined);
+                        }}
+                        placeholder={placeholder}
+                        className="pr-11"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="absolute inset-y-0 right-0 w-10 px-0"
+                        aria-controls={id}
+                        aria-label={(visible[key] ? '隐藏' : '显示') + label}
+                        disabled={changePasswordMutation.isPending || pwdLock.locked}
+                        onClick={() => setVisible((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      >
+                        <Icon size={16} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </Field>
+                );
+              })}
 
               <FormError>{serverError}</FormError>
 

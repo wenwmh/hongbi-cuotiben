@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -33,6 +34,21 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   sessionStorage.clear();
+});
+
+it('题库和讲评工作区复用石白纸面、墨色操作与朱砂风险令牌', () => {
+  const workspace = readFileSync('src/features/bank/workspace.css', 'utf8');
+  const bank = readFileSync('src/features/bank/bank.css', 'utf8');
+  expect(workspace + bank).not.toMatch(/#[\da-f]{3,8}\b/i);
+  render(<><style>{workspace}</style><main className="hb-work" /></>);
+  const style = getComputedStyle(screen.getByRole('main'));
+  const tokens = {
+    navy: 'action-primary', ink: 'ink-primary', muted: 'ink-secondary', line: 'border-default',
+    porcelain: 'bg-canvas', tint: 'bg-subtle', risk: 'verdict-wrong',
+  };
+  for (const [alias, token] of Object.entries(tokens)) {
+    expect(style.getPropertyValue('--' + alias).trim()).toBe('var(--' + token + ')');
+  }
 });
 
 it('按班请求题库，结构化标签、难度和零错误率优先于估算', async () => {

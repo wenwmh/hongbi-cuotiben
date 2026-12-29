@@ -436,7 +436,7 @@ export function ClassesPage() {
         {/* 1. 一级页头 */}
         <header className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="font-serif text-[22px] sm:text-[24px] font-semibold tracking-tight text-[var(--ink-primary)]">
+            <h1 className="font-display text-[22px] sm:text-[24px] font-semibold tracking-tight text-[var(--ink-primary)]">
               班级与花名册
             </h1>
             <p className="mt-1 text-[13.5px] sm:text-[14px] text-[var(--ink-secondary)]">
@@ -570,7 +570,7 @@ export function ClassesPage() {
             <section className="overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)]">
               <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4.5">
                 <div className="min-w-0">
-                  <h2 className="font-serif text-[22px] font-semibold tracking-tight text-[var(--ink-primary)]">
+                  <h2 className="font-display text-[22px] font-semibold tracking-tight text-[var(--ink-primary)]">
                     {activeClass.name}
                   </h2>
                   <p className="mt-1 text-[12px] text-[var(--ink-muted)]">
