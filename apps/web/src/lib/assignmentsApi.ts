@@ -12,7 +12,7 @@ import type {
   ReturnAssignmentResult,
   UpdateAssignmentInput,
 } from '@hongbi/schema';
-import { ApiError, notifyUnauthorized } from './api';
+import { ApiError, confirmDuplicateRun, notifyUnauthorized } from './api';
 import { buildMultipartFormData, uploadMultipartJson } from './multipartUpload';
 import type { MultipartUploadItem, MultipartUploadOptions } from './multipartUpload';
 import { getSessionAbortSignal, getSessionEpoch, StaleSessionError } from './sessionChanges';
@@ -151,10 +151,12 @@ export const assignmentsApi = {
 
   gradeAssignment: (id: string, body?: GradeAssignmentInput) => {
     const hasBody = Boolean(body && body.studentIds !== undefined);
-    return requestAssignmentsJson<GradeAssignmentResult>(`/assignments/${encodeURIComponent(id)}/grade`, {
-      method: 'POST',
-      ...(hasBody ? { body: JSON.stringify(body) } : {}),
-    });
+    return confirmDuplicateRun(`/assignments/${encodeURIComponent(id)}/grade`, url =>
+      requestAssignmentsJson<GradeAssignmentResult>(url, {
+        method: 'POST',
+        ...(hasBody ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
   },
 
   returnAssignment: (id: string, body?: ReturnAssignmentInput) => {

@@ -87,7 +87,7 @@ func MountM2ARoutesWithNetOpts(netOpts netguard.Options) RouteRegistrar {
 			},
 			RecordAuxUsage: func(ownerID string, meta agent.AIMeta) {
 				if s.AuxUsage() != nil {
-					s.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
+					s.AuxUsage().RecordMeta(ownerID, "extract", meta)
 				}
 			},
 			WorkDir: workDir,

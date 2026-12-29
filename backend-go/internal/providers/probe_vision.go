@@ -18,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers/sqlcgen"
 )
@@ -272,18 +271,12 @@ func ProbeProviderVision(
 		status := extractTopLevelErrorStatus(errVal)
 		return AuxCall{}, classifyProbeHTTPError(status, string(rawErrBytes), cfg.APIKey)
 	}
-	inTok, outTok, ok := parseProbeResponse(cfg.API, parsed)
+	call, ok := parseProbeResponse(cfg, parsed)
 	if !ok {
 		return AuxCall{}, errBadGateway("模型视觉探测未返回有效输出，请确认模型支持图像输入")
 	}
 
-	costUsd := (float64(inTok)*cfg.InputCost + float64(outTok)*cfg.OutputCost) / 1_000_000.0
-	return AuxCall{
-		CallID:       uuid.NewString(),
-		InputTokens:  inTok,
-		OutputTokens: outTok,
-		CostUsd:      costUsd,
-	}, nil
+	return call, nil
 }
 
 func buildVisionProbeRequest(cfg ProbeTarget) (endpoint string, headers map[string]string, payload map[string]any, err error) {

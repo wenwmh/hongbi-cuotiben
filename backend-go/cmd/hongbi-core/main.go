@@ -205,8 +205,10 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 
 	agentGW := agent.NewModelGateway(agent.DefaultInfraNetguardOptions(cfg.PyToolsURL, cfg.Port))
 	reactEngine := agent.NewReActEngine(agentGW)
-	recordAuxUsage := func(ownerID string, meta agent.AIMeta) {
-		apiServer.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
+	recordAuxUsage := func(stage string) func(string, agent.AIMeta) {
+		return func(ownerID string, meta agent.AIMeta) {
+			apiServer.AuxUsage().RecordMeta(ownerID, stage, meta)
+		}
 	}
 	extractWorker := &extract.ExtractPaperWorker{
 		Pool:           pool,
@@ -216,7 +218,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		Engine:         reactEngine,
 		WorkDir:        cfg.WorkDir,
 		Logger:         logger,
-		RecordAuxUsage: recordAuxUsage,
+		RecordAuxUsage: recordAuxUsage("extract"),
 	}
 	extractVectorWorker := &extract.IndexVectorsWorker{
 		Pool:    pool,
@@ -262,7 +264,7 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		NotifyBus:      notifyBus,
 		WorkDir:        cfg.WorkDir,
 		Logger:         logger,
-		RecordAuxUsage: recordAuxUsage,
+		RecordAuxUsage: recordAuxUsage("helper"),
 	}
 	vectorWorker := &grader.VectorIndexWorker{
 		ExtractWorker: extractVectorWorker,

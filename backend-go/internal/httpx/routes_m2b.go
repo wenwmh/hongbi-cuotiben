@@ -40,7 +40,7 @@ func MountM2BRoutesWithOptions(netOpts netguard.Options, rerank pool.RerankFunc)
 				}
 				return extract.ResolveAndRerank(ctx, s.Pool(), s.SecretBox(), engine, ownerID, query, items, limit, func(meta agent.AIMeta) {
 					if s.AuxUsage() != nil {
-						s.AuxUsage().Record(ownerID, meta.CallID, meta.InputTokens, meta.OutputTokens, meta.CostUsd)
+						s.AuxUsage().RecordMeta(ownerID, "helper", meta)
 					}
 				})
 			}

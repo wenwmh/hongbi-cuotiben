@@ -149,17 +149,36 @@ type OKResponse struct {
 
 // AiUsageTotals matches aggregateAiUsage totals in apps/api/src/admin.ts.
 type AiUsageTotals struct {
-	TotalTokens      int64   `json:"totalTokens"`
-	EstimatedCostUsd float64 `json:"estimatedCostUsd"`
+	CachedInputTokens int64   `json:"cachedInputTokens"`
+	UncachedTokens    int64   `json:"uncachedTokens"`
+	HasUnpriced       bool    `json:"hasUnpriced"`
+	TotalTokens       int64   `json:"totalTokens"`
+	EstimatedCostUsd  float64 `json:"estimatedCostUsd"`
+}
+
+type StageUsage struct {
+	AiUsageTotals
+	UnpricedModels []string `json:"unpricedModels,omitempty"`
+}
+
+type StudentQuotaUsage struct {
+	TodayRequests int64   `json:"todayRequests"`
+	TodayTokens   int64   `json:"todayTokens"`
+	TodayCostUSD  float64 `json:"todayCostUsd"`
+	TotalRequests int64   `json:"totalRequests"`
+	TotalTokens   int64   `json:"totalTokens"`
+	TotalCostUSD  float64 `json:"totalCostUsd"`
 }
 
 // UserStats matches stats object returned per user by GET /api/admin/users.
 type UserStats struct {
-	Batches          int64   `json:"batches"`
-	Submissions      int64   `json:"submissions"`
-	Mistakes         int64   `json:"mistakes"`
-	TotalTokens      int64   `json:"totalTokens"`
-	EstimatedCostUsd float64 `json:"estimatedCostUsd"`
+	Quota            *StudentQuotaUsage `json:"quota,omitempty"`
+	HasUnpriced      bool               `json:"hasUnpriced"`
+	Batches          int64              `json:"batches"`
+	Submissions      int64              `json:"submissions"`
+	Mistakes         int64              `json:"mistakes"`
+	TotalTokens      int64              `json:"totalTokens"`
+	EstimatedCostUsd float64            `json:"estimatedCostUsd"`
 }
 
 // AdminUserView matches GET /api/admin/users array item.
@@ -170,11 +189,12 @@ type AdminUserView struct {
 
 // AdminOverviewResponse matches @hongbi/schema adminOverview.
 type AdminOverviewResponse struct {
-	Users    AdminUserCounts     `json:"users"`
-	Engines  AdminEngineCounts   `json:"engines"`
-	Teaching AdminTeachingCounts `json:"teaching"`
-	Usage    AiUsageTotals       `json:"usage"`
-	Brand    config.BrandConfig  `json:"brand"`
+	UsageByStage map[string]StageUsage `json:"usageByStage"`
+	Users        AdminUserCounts       `json:"users"`
+	Engines      AdminEngineCounts     `json:"engines"`
+	Teaching     AdminTeachingCounts   `json:"teaching"`
+	Usage        AiUsageTotals         `json:"usage"`
+	Brand        config.BrandConfig    `json:"brand"`
 }
 
 type AdminUserCounts struct {

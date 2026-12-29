@@ -11,6 +11,8 @@ import (
 )
 
 type regradeCommitInput struct {
+	ownerID        string
+	usage          gradeUsage
 	batchID        string
 	subID          string
 	rowID          string
@@ -40,8 +42,15 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 	}
 	var cr commitResult
 
-	err := runTxWithLockRetry(ctx, deps.Pool, func(tx pgx.Tx, tq *sqlcgen.Queries) error {
+	err := runTxWithLockRetry(ctx, deps.Pool, func(tx pgx.Tx, tq *sqlcgen.Queries) (err error) {
 		cr = commitResult{}
+		// Keep usage even if a newer request superseded the result. Insert last
+		// because the owner foreign key takes a lock on users.
+		defer func() {
+			if err == nil {
+				err = in.usage.persist(ctx, tx, in.ownerID)
+			}
+		}()
 		// Strict 13-table lock order: #2 batches -> #7 submissions -> #9 question_results(ALL ASC) -> #12 users -> #13 mistakes
 		liveBatch, err := tq.LockBatchByID(ctx, in.batchID)
 		if err != nil {

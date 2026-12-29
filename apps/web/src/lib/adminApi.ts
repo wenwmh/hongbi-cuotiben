@@ -2,7 +2,7 @@ import type {
   GenerationCoverage,
   AdminClassSummary,
   AdminEngineSummary,
-  AdminOverview,
+  AdminOverview as OverviewBase,
   ModelCatalogSnapshot,
   SyncEnginesPricingInput,
   SyncEnginesPricingResponse,
@@ -13,11 +13,31 @@ import { requestJson } from './api';
 export type {
   AdminClassSummary,
   AdminEngineSummary,
-  AdminOverview,
   SyncEnginesPricingInput,
   SyncEnginesPricingResponse,
   SyncModelCatalogInput,
 };
+
+export type StageUsage = OverviewBase['usage'] & {
+  cachedInputTokens: number;
+  uncachedTokens: number;
+  hasUnpriced: boolean;
+  unpricedModels?: string[];
+};
+
+export type AdminOverview = Omit<OverviewBase, 'usage'> & {
+  usage: OverviewBase['usage'] & Partial<StageUsage>;
+  usageByStage?: Record<string, StageUsage>;
+};
+
+export interface StudentQuotaUsage {
+  todayRequests: number;
+  todayTokens: number;
+  todayCostUsd: number;
+  totalRequests: number;
+  totalTokens: number;
+  totalCostUsd: number;
+}
 
 export type ModelCatalogSyncSummary = Omit<ModelCatalogSnapshot, 'entries'>;
 

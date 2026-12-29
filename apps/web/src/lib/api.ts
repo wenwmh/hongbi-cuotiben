@@ -1,25 +1,14 @@
 import {
-  announceSessionChange,
-  bumpSessionEpoch,
-  getSessionAbortSignal,
-  getSessionEpoch,
-  StaleSessionError,
+  announceSessionChange, bumpSessionEpoch, getSessionAbortSignal, getSessionEpoch, StaleSessionError,
 } from './sessionChanges';
-import {
-  buildMultipartFormData,
-  uploadMultipartJson,
-} from './multipartUpload';
+import { buildMultipartFormData, uploadMultipartJson } from './multipartUpload';
 import type { MultipartUploadItem, MultipartUploadOptions } from './multipartUpload';
 import type {
   AnswerRegion,
   AnswerSource,
   AssemblePaperInput,
   AssemblePaperItemInput,
-  Batch,
-  BatchAiSummary,
-  BatchDetail,
-  BatchPatch,
-  BatchSummary,
+  Batch, BatchAiSummary, BatchDetail, BatchPatch, BatchSummary,
   BrandConfig,
   CalibrateQuestionInput,
   CalibrationExample,
@@ -98,9 +87,6 @@ import type {
   Topic,
   UpdatePoolQuestionInput,
   User,
-} from '@hongbi/schema';
-import type { z } from 'zod';
-import type {
   createQuestionResult,
   mergePaperQuestionsInput,
   mergeResultsInput,
@@ -115,11 +101,10 @@ import type {
   splitPaperQuestionInput,
   splitResultInput,
 } from '@hongbi/schema';
+import type { z } from 'zod';
 
 export type ProviderCreateInput = z.input<typeof providerInput>;
-export interface TestProviderOptions {
-  verifyVision?: boolean;
-}
+export interface TestProviderOptions { verifyVision?: boolean }
 
 export interface TestProviderResponse {
   ok: boolean;
@@ -362,6 +347,8 @@ export interface UserWithStats extends User {
     mistakes: number;
     totalTokens: number;
     estimatedCostUsd: number;
+    hasUnpriced?: boolean;
+    quota?: import('./adminApi').StudentQuotaUsage;
   };
 }
 
@@ -526,6 +513,19 @@ export class ApiError extends Error {
   ) {
     super(message);
     this.name = 'ApiError';
+  }
+}
+
+export async function confirmDuplicateRun<T>(path: string, send: (url: string) => Promise<T>): Promise<T> {
+  const epoch = getSessionEpoch();
+  try {
+    return await send(path);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 409 || !error.message.startsWith('跨学生重复原卷：')) throw error;
+    error.message = error.message.replace('（allowDuplicates=true）', '');
+    if (typeof window === 'undefined' || typeof window.confirm !== 'function' || !window.confirm(error.message)) throw error;
+    if (epoch !== getSessionEpoch()) throw new StaleSessionError();
+    return send(path + '?allowDuplicates=true');
   }
 }
 
@@ -1255,14 +1255,12 @@ export const api = {
   createSubmission: (batchId: string, body: CreateSubmissionUploadInput, options?: MultipartUploadOptions) => {
     const { files, ...metadata } = body;
     const form = buildMultipartFormData({ ...metadata, pageOrderConfirmed: true }, { files });
-    return uploadMultipartJson<Submission>(
-      `/batches/${encodeURIComponent(batchId)}/submissions`,
-      form,
-      options,
-    );
+    return confirmDuplicateRun(`/batches/${encodeURIComponent(batchId)}/submissions`,
+      url => uploadMultipartJson<Submission>(url, form, options));
   },
   runBatchFailed: (batchId: string) =>
-    requestJson<{ queued: number }>(`/batches/${encodeURIComponent(batchId)}/run`, { method: 'POST' }),
+    confirmDuplicateRun(`/batches/${encodeURIComponent(batchId)}/run`,
+      url => requestJson<{ queued: number }>(url, { method: 'POST' })),
   getBatchStats: (batchId: string) =>
     requestJson<BatchQuestionStat[]>(`/batches/${encodeURIComponent(batchId)}/stats`),
   batchExportUrl: (batchId: string, format: 'csv' | 'zip', mode: ExportPdfMode = 'compact') =>
@@ -1285,16 +1283,15 @@ export const api = {
 
   getSubmission: (id: string) => requestJson<SubmissionDetail>(`/submissions/${encodeURIComponent(id)}`),
   runSubmission: (id: string, body?: RetrySubmissionUploadInput, options?: MultipartUploadOptions) => {
-    if (body?.files && body.files.length > 0) {
+    const path = `/submissions/${encodeURIComponent(id)}/run`;
+    if (body?.files?.length) {
       const { files, ...metadata } = body;
       const form = buildMultipartFormData({ ...metadata, pageOrderConfirmed: true }, { files });
-      return uploadMultipartJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, form, options);
+      return confirmDuplicateRun(path, url => uploadMultipartJson<Submission>(url, form, options));
     }
-    return requestJson<Submission>(`/submissions/${encodeURIComponent(id)}/run`, {
-      method: 'POST',
-      ...(body ? { body: JSON.stringify(body) } : {}),
-      ...(options?.signal ? { signal: options.signal } : {}),
-    });
+    return confirmDuplicateRun(path, url => requestJson<Submission>(url, {
+      method: 'POST', body: JSON.stringify(body), signal: options?.signal,
+    }));
   },
   deleteSubmission: (id: string) =>
     requestJson<void>(`/submissions/${encodeURIComponent(id)}`, { method: 'DELETE' }),

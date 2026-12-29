@@ -84,7 +84,10 @@ func TestR2_HistoryLookup_FallbackAnalysis_6CTEPushdown_Embed_UndoHook_And_Stric
 			{Field: "files", Filename: "s.png", Mime: "image/png", Data: tinyPNG},
 		}, c)
 	}
-	f.doJSON(http.MethodPost, "/api/assignments/"+asgn1.ID+"/grade", nil, cT1, nil)
+	// Both students intentionally submitted the same fixture image.
+	if rec := f.doJSON(http.MethodPost, "/api/assignments/"+asgn1.ID+"/grade?allowDuplicates=true", nil, cT1, nil); rec.Code != http.StatusOK {
+		t.Fatalf("grade asgn1: %d %s", rec.Code, rec.Body)
+	}
 	var subChat1, subOff1 string
 	_ = f.pg.Pool.QueryRow(ctx, `SELECT submission_id FROM assignment_submissions WHERE assignment_id = $1 AND student_id = 'stu-chat'`, asgn1.ID).Scan(&subChat1)
 	_ = f.pg.Pool.QueryRow(ctx, `SELECT submission_id FROM assignment_submissions WHERE assignment_id = $1 AND student_id = 'stu-off'`, asgn1.ID).Scan(&subOff1)

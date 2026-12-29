@@ -47,6 +47,7 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		return err
 	}
 
+	allowDuplicates := r.URL.Query().Get("allowDuplicates") == "true"
 	sid := uuid.NewString()
 	var meta createSubmissionMeta
 	var subFiles []SourceAsset
@@ -127,7 +128,7 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 			if derefStr(prev.RequestFingerprint) != derefStr(reqFingerprint) {
 				return errConflict("此次提交内容已变更，请重新发起上传")
 			}
-			replayed, err := s.replayExistingSubmission(r.Context(), prev)
+			replayed, err := s.replayExistingSubmission(r.Context(), prev, allowDuplicates)
 			if err != nil {
 				return err
 			}
@@ -255,6 +256,11 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		if err := replaceSubmissionAssetHashesTx(r.Context(), qtx, b.ID, sid, assetHashes, at); err != nil {
 			return sqlcgen.Submission{}, err
 		}
+		if meta.StudentID != nil {
+			if err := checkDuplicateSubmissions(r.Context(), tx, b.ID, []string{sid}, allowDuplicates); err != nil {
+				return sqlcgen.Submission{}, err
+			}
+		}
 		if linkedAsgn != nil && meta.StudentID != nil {
 			if _, err := qtx.InsertAssignmentSubmission(r.Context(), sqlcgen.InsertAssignmentSubmissionParams{
 				ID: uuid.NewString(), AssignmentID: linkedAsgn.ID, StudentID: *meta.StudentID,
@@ -281,7 +287,7 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 	}
 	if saved.ID != sid {
 		cleanupFiles()
-		replayed, err := s.replayExistingSubmission(r.Context(), saved)
+		replayed, err := s.replayExistingSubmission(r.Context(), saved, allowDuplicates)
 		if err != nil {
 			return err
 		}
@@ -306,7 +312,7 @@ func validateCreateSubMeta(m *createSubmissionMeta) error {
 	return nil
 }
 
-func (s *Service) replayExistingSubmission(ctx context.Context, existing sqlcgen.Submission) (sqlcgen.Submission, error) {
+func (s *Service) replayExistingSubmission(ctx context.Context, existing sqlcgen.Submission, allowDuplicates bool) (sqlcgen.Submission, error) {
 	if existing.Status == "queued" {
 		replayed, err := withTransientRetry(ctx, func() (sqlcgen.Submission, error) {
 			tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -315,6 +321,9 @@ func (s *Service) replayExistingSubmission(ctx context.Context, existing sqlcgen
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
 			qtx := s.q.WithTx(tx)
+			if _, err := qtx.LockBatchByID(ctx, existing.BatchID); err != nil {
+				return sqlcgen.Submission{}, err
+			}
 			live, err := qtx.LockSubmissionByID(ctx, existing.ID)
 			if err != nil {
 				if db.IsNotFound(err) {
@@ -337,6 +346,9 @@ func (s *Service) replayExistingSubmission(ctx context.Context, existing sqlcgen
 					return sqlcgen.Submission{}, qErr
 				}
 				if !hasActiveJob {
+					if err := checkDuplicateSubmissions(ctx, tx, live.BatchID, []string{live.ID}, allowDuplicates); err != nil {
+						return sqlcgen.Submission{}, err
+					}
 					if err := s.enqueueGradeSubmissionTx(ctx, tx, live); err != nil {
 						return sqlcgen.Submission{}, err
 					}
@@ -355,8 +367,11 @@ func (s *Service) replayExistingSubmission(ctx context.Context, existing sqlcgen
 	if existing.Status == "failed" && existing.PageCount == 0 {
 		cnt, _ := s.q.CountQuestionResultsBySubmissionID(ctx, existing.ID)
 		if cnt == 0 {
-			requeued, err := s.queueSubmission(ctx, existing.ID, true, nil, nil, nil, nil)
-			if err == nil && requeued != nil {
+			requeued, err := s.queueSubmission(ctx, existing.BatchID, existing.ID, runOptions{failedOnly: true, allowDuplicates: allowDuplicates})
+			if err != nil {
+				return sqlcgen.Submission{}, err
+			}
+			if requeued != nil {
 				return *requeued, nil
 			}
 		}

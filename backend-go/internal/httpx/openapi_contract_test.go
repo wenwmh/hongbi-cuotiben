@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -15,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/config"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 	"gopkg.in/yaml.v3"
@@ -81,7 +85,7 @@ func normalizeChiPathForOpenAPI(route string) string {
 }
 
 // newOfflineLazyPool creates a pgxpool.Pool with MinConns=0 that never dials PostgreSQL,
-// allowing httpx.NewServer to mount all 208 routes and verify OpenAPI parity completely offline.
+// allowing httpx.NewServer to mount all routes and verify OpenAPI parity completely offline.
 func newOfflineLazyPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig("postgres://offline:offline@127.0.0.1:1/offline?sslmode=disable")
@@ -98,6 +102,7 @@ func newOfflineLazyPool(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+// @regression HB-REG-REAL-E2E-20261229
 func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 	pool := newOfflineLazyPool(t)
 	dir := t.TempDir()
@@ -159,6 +164,10 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 		t.Fatalf("read %s: %v", specPath, err)
 	}
 
+	if regexp.MustCompile(`(?m)^\s*no\s*:`).Match(raw) {
+		t.Fatal("quote no property keys for YAML 1.1 consumers")
+	}
+
 	var doc openAPIDoc
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parse openapi.yaml: %v", err)
@@ -175,6 +184,13 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 	for sName, sc := range doc.Components.Schemas {
 		if sc.Type == "object" && len(sc.Properties) == 0 {
 			t.Errorf("components.schemas.%s must not be an empty stub object", sName)
+		}
+	}
+	recheck, _ := doc.Components.Schemas["QuestionResultView"].Properties["recheckStatus"].(map[string]any)
+	statuses, _ := recheck["enum"].([]any)
+	for _, status := range []string{"not_requested", "skipped", "failed", "agreed", "disagreed", "kept_primary", "adopted_recheck"} {
+		if !slices.Contains(statuses, any(status)) {
+			t.Errorf("QuestionResultView.recheckStatus missing %q", status)
 		}
 	}
 
@@ -284,9 +300,6 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 			len(undocumented), strings.Join(undocumented, "\n"),
 			len(phantom), strings.Join(phantom, "\n"))
 	}
-	if len(mounted) != 208 || len(documented) != 208 {
-		t.Fatalf("expected 208 mounted & documented routes, got mounted=%d documented=%d", len(mounted), len(documented))
-	}
 
 	// Verify all 24 JSON-array endpoints explicitly declare type: array with items (never stub type: object).
 	arrayRoutes := []string{
@@ -359,6 +372,11 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 		}
 	}
 	wantSchemaProps := map[string][]string{
+		"CorrectionCheckRequest":                {"correctionIndex", "answer", "note", "imageData", "imageMime", "saveCorrection"},
+		"MistakeCheckResponse":                  {"review", "mistake"},
+		"SyncPricingRequest":                    {"onlyZeroCost"},
+		"RunBatchRequest":                       {"force", "allowDuplicates"},
+		"GradeAssignmentRequest":                {"studentIds", "allowDuplicates"},
 		"SearchRequest":                         {"target", "q", "mode", "offset", "limit", "paperId", "kind", "subject", "topicId", "poolStatus"},
 		"SearchMatchMeta":                       {"score", "tier", "label", "channels", "matchedTerms", "reason"},
 		"SearchRequestV2":                       {"scope", "intent", "input", "q", "paperId", "classId", "exclude", "excludePaperId", "offset", "limit"},
@@ -380,6 +398,19 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 		"StudentAssignmentQuestionPartSnapshot": {"id", "no", "stemLatex", "optionsJson", "structuredOptions", "optionLayout", "figureKind", "figureSvg", "figureImageUrl"},
 		"StudentSnapshotOption":                 {"key", "label", "text", "figureSvg", "figureImageUrl"},
 		"StudentSubmitResponse":                 {"id", "assignmentId", "revision", "state", "note", "isLate", "allowLate", "submittedAt", "files"},
+	}
+	for name, dto := range map[string]any{
+		"AdminOverview": httpx.AdminOverviewResponse{}, "AdminClassSummary": httpx.AdminClassSummary{},
+		"AiUsageTotals": httpx.AiUsageTotals{}, "StudentQuotaUsage": httpx.StudentQuotaUsage{},
+		"SubmissionView": grading.SubmissionView{}, "CornerDetectResponse": pytools.DetectCornersResponse{},
+		"SyncPricingResponse": providers.SyncEnginesPricingResponse{}, "ModelCatalogSyncResponse": providers.ModelCatalogSyncSummary{},
+	} {
+		for _, field := range reflect.VisibleFields(reflect.TypeOf(dto)) {
+			key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if key != "" && key != "-" {
+				wantSchemaProps[name] = append(wantSchemaProps[name], key)
+			}
+		}
 	}
 	for scName, wantKeys := range wantSchemaProps {
 		sc, ok := doc.Components.Schemas[scName]

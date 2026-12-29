@@ -199,6 +199,9 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	for _, row := range preRows {
 		k := NormalizeQuestionNo(row.QuestionNo)
 		effStatus := row.Status
+		if incompleteRecheckMessage(recheckAuditByNorm[k]) != "" {
+			effStatus = "needs_review"
+		}
 		if rc, ok := recheckByNorm[k]; ok && rc.Recheck.Status == "pending" {
 			effStatus = "needs_review"
 		}

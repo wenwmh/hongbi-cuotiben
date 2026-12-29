@@ -228,6 +228,10 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 				auditRec.Evidence = &ReviewEvidence{Reason: "missing_page"}
 			}
 			nextStatus := row.Status
+			if message := incompleteRecheckMessage(auditRec); message != "" {
+				nextStatus = "needs_review"
+				row.Comment = joinNonEmptyLines(row.Comment, message)
+			}
 			if validRecheck != nil && validRecheck.Status == "pending" {
 				nextStatus = "needs_review"
 			}
@@ -310,6 +314,10 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 				}
 			}
 			syncQueue = append(syncQueue, deferredMistakeSync{upserted: upserted, slotPtr: slotPtr, croppedKey: croppedKey})
+		}
+
+		if err := persistGradeUsage(ctx, tx, b.OwnerID, in); err != nil {
+			return err
 		}
 
 		// Delete obsolete question_results in deterministic COLLATE "C" ASC order (still Phase 1, Table #9)

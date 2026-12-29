@@ -40,7 +40,7 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	aiRows, err := q.ListAdminAiUsageByUser(r.Context())
+	usage, err := readUsage(r.Context(), tx)
 	if err != nil {
 		return err
 	}
@@ -55,14 +55,6 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) err
 		engTotal += row.Total
 		engShared += row.Shared
 		engPrivate += row.PrivateCount
-	}
-
-	auxByUser := s.auxUsage.Snapshot()
-	var usage AiUsageTotals
-	for _, row := range aiRows {
-		aux := auxByUser[row.OwnerID]
-		usage.TotalTokens += row.TotalTokens + aux.TotalTokens
-		usage.EstimatedCostUsd += row.EstimatedCostUsd + aux.EstimatedCostUsd
 	}
 
 	WriteJSON(w, http.StatusOK, AdminOverviewResponse{
@@ -88,8 +80,9 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) err
 			Submissions: teachingCounts.Submissions,
 			Mistakes:    teachingCounts.Mistakes,
 		},
-		Usage: usage,
-		Brand: s.brandResolver(),
+		Usage:        usage.total,
+		UsageByStage: usage.byStage,
+		Brand:        s.brandResolver(),
 	})
 	return nil
 }
@@ -99,14 +92,53 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 
-	rows, err := s.queries.ListAdminUsersWithStats(r.Context())
+	ctx := r.Context()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
-	auxByUser := s.auxUsage.Snapshot()
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Read activity counts separately so the legacy query does not also
+	// expand and deduplicate every question_result a second time.
+	userRows, err := tx.Query(ctx, `SELECT u.id, u.username, u.display_name, u.temporary_password_expires_at,
+		u.role, u.disabled, u.prefs, u.created_at, coalesce(b.cnt,0), coalesce(s.cnt,0), coalesce(m.cnt,0)
+		FROM users u
+		LEFT JOIN (SELECT owner_id, count(*) cnt FROM batches GROUP BY owner_id) b ON b.owner_id=u.id
+		LEFT JOIN (SELECT b.owner_id, count(*) cnt FROM submissions s JOIN batches b ON b.id=s.batch_id
+			GROUP BY b.owner_id) s ON s.owner_id=u.id
+		LEFT JOIN (SELECT owner_id, count(*) cnt FROM mistakes GROUP BY owner_id) m ON m.owner_id=u.id
+		ORDER BY u.id`)
+	if err != nil {
+		return err
+	}
+	rows, err := pgx.CollectRows(userRows, func(r pgx.CollectableRow) (sqlcgen.ListAdminUsersWithStatsRow, error) {
+		var row sqlcgen.ListAdminUsersWithStatsRow
+		err := r.Scan(&row.ID, &row.Username, &row.DisplayName, &row.TemporaryPasswordExpiresAt,
+			&row.Role, &row.Disabled, &row.Prefs, &row.CreatedAt, &row.BatchCount, &row.SubmissionCount, &row.MistakeCount)
+		return row, err
+	})
+	if err != nil {
+		return err
+	}
+	usage, err := readUsage(ctx, tx)
+	if err != nil {
+		return err
+	}
+	quotas, err := readQuotas(ctx, tx, s.nowFn())
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
 	out := make([]AdminUserView, 0, len(rows))
 	for _, row := range rows {
-		aux := auxByUser[row.ID]
+		totals := usage.byUser[row.ID]
+		var quota *StudentQuotaUsage
+		if row.Role == "student" {
+			value := quotas[row.ID]
+			quota = &value
+		}
 		out = append(out, AdminUserView{
 			UserView: UserView{
 				ID:                 row.ID,
@@ -122,8 +154,10 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, r *http.Request) er
 				Batches:          row.BatchCount,
 				Submissions:      row.SubmissionCount,
 				Mistakes:         row.MistakeCount,
-				TotalTokens:      row.TotalTokens + aux.TotalTokens,
-				EstimatedCostUsd: row.EstimatedCostUsd + aux.EstimatedCostUsd,
+				TotalTokens:      totals.TotalTokens,
+				Quota:            quota,
+				HasUnpriced:      totals.HasUnpriced,
+				EstimatedCostUsd: totals.EstimatedCostUsd,
 			},
 		})
 	}

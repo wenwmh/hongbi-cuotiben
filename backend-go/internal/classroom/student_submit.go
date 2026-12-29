@@ -307,9 +307,13 @@ func (s *Service) studentSubmitAssignmentTx(
 		id, subID, rev, tNote, res.isNew = liveAs.ID, liveAs.SubmissionID, liveAs.Revision+1, liveAs.TeacherNote, false
 	}
 
+	files := make([]assignmentFile, len(uploaded))
+	for i, file := range uploaded {
+		files[i] = assignmentFile{SourceAsset: file, Digest: file.SHA256}
+	}
 	saved, err := qtx.UpsertAssignmentSubmission(ctx, sqlcgen.UpsertAssignmentSubmissionParams{
 		ID: id, AssignmentID: liveAsgn.ID, StudentID: studentID, SubmissionID: subID,
-		Files: mustJSON(uploaded), Note: note, Revision: rev, State: "submitted",
+		Files: mustJSON(files), Note: note, Revision: rev, State: "submitted",
 		TeacherNote: tNote, SubmittedAt: ts, ReturnedAt: nil, UpdatedAt: ts,
 	})
 	if err != nil {

@@ -343,19 +343,6 @@ paths:
         - Admin
       x-roles:
         - admin
-      parameters:
-        - name: role
-          in: query
-          required: false
-          description: "Filter by user role (admin|teacher|student)"
-          schema:
-            type: string
-        - name: q
-          in: query
-          required: false
-          description: "Username search filter"
-          schema:
-            type: string
       responses:
         '200':
           description: Success
@@ -364,7 +351,7 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: '#/components/schemas/UserView'
+                  $ref: '#/components/schemas/AdminUserView'
         '400':
           description: "Bad Request / validation error"
           content:
@@ -1002,6 +989,11 @@ paths:
         schema:
           type: string
     post:
+      parameters:
+        - name: allowDuplicates
+          in: query
+          description: Confirm a cross-student duplicate original reported by HTTP 409.
+          schema: {type: boolean, default: false}
       operationId: postAssignmentsByIdGrade
       summary: "Import submitted student work into batch and enqueue AI grading"
       tags:
@@ -2031,8 +2023,13 @@ paths:
         schema:
           type: string
     post:
+      parameters:
+        - name: allowDuplicates
+          in: query
+          description: Confirm a cross-student duplicate original reported by HTTP 409.
+          schema: {type: boolean, default: false}
       operationId: postBatchesByIdRun
-      summary: "Enqueue AI grading for all queued/pending submissions in a batch"
+      summary: "Retry failed submissions after checking for cross-student duplicate pages"
       tags:
         - Grading
       x-roles:
@@ -2198,6 +2195,11 @@ paths:
         schema:
           type: string
     post:
+      parameters:
+        - name: allowDuplicates
+          in: query
+          description: Confirm a cross-student duplicate original reported by HTTP 409.
+          schema: {type: boolean, default: false}
       operationId: postBatchesByIdSubmissions
       summary: "Upload student answer sheet files as a new submission"
       tags:
@@ -9510,6 +9512,11 @@ paths:
         schema:
           type: string
     post:
+      parameters:
+        - name: allowDuplicates
+          in: query
+          description: Confirm a cross-student duplicate original reported by HTTP 409.
+          schema: {type: boolean, default: false}
       operationId: postSubmissionsByIdRun
       summary: "Re-run AI grading for a single submission (optional file replace)"
       tags:
@@ -9869,11 +9876,11 @@ components:
       type: array
       items:
         type: object
-        required: [paperId, itemId, no, title]
+        required: [paperId, itemId, "no", title]
         properties:
           paperId: {type: string}
           itemId: {type: string}
-          no: {type: string}
+          "no": {type: string}
           title: {type: string}
     SearchMatchMeta:
       type: object
@@ -10154,18 +10161,84 @@ components:
           maxLength: 256
     AdminOverview:
       type: object
-      required: [users, batches, papers]
+      required: [users, engines, teaching, usage, brand]
       properties:
         users:
-          type: integer
-        batches:
-          type: integer
-        papers:
-          type: integer
-        submissions:
-          type: integer
-        mistakes:
-          type: integer
+          type: object
+          required: [total, admins, teachers, students, active, disabled]
+          properties:
+            total: {type: integer}
+            admins: {type: integer}
+            teachers: {type: integer}
+            students: {type: integer}
+            active: {type: integer}
+            disabled: {type: integer}
+        engines:
+          type: object
+          required: [total, shared, private, byKind]
+          properties:
+            total: {type: integer}
+            shared: {type: integer}
+            private: {type: integer}
+            byKind: {type: object, additionalProperties: {type: integer}}
+        teaching:
+          type: object
+          required: [classes, papers, batches, assignments, submissions, mistakes]
+          properties:
+            classes: {type: integer}
+            papers: {type: integer}
+            batches: {type: integer}
+            assignments: {type: integer}
+            submissions: {type: integer}
+            mistakes: {type: integer}
+        usage: {$ref: '#/components/schemas/AiUsageTotals'}
+        usageByStage:
+          type: object
+          propertyNames: {enum: [grade, recheck, extract, student, helper, probe]}
+          additionalProperties:
+            allOf:
+              - $ref: '#/components/schemas/AiUsageTotals'
+              - type: object
+                properties:
+                  unpricedModels: {type: array, items: {type: string}}
+        brand: {$ref: '#/components/schemas/BrandConfig'}
+    AiUsageTotals:
+      type: object
+      required: [totalTokens, estimatedCostUsd]
+      properties:
+        totalTokens: {type: integer}
+        estimatedCostUsd: {type: number, description: Subtotal for priced calls}
+        cachedInputTokens: {type: integer}
+        uncachedTokens: {type: integer, description: Uncached input plus output}
+        hasUnpriced: {type: boolean}
+    AdminUserView:
+      allOf:
+        - $ref: '#/components/schemas/UserView'
+        - type: object
+          required: [stats]
+          properties:
+            stats:
+              type: object
+              required: [batches, submissions, mistakes, totalTokens, estimatedCostUsd]
+              properties:
+                batches: {type: integer}
+                submissions: {type: integer}
+                mistakes: {type: integer}
+                totalTokens: {type: integer}
+                estimatedCostUsd: {type: number}
+                hasUnpriced: {type: boolean}
+                quota: {$ref: '#/components/schemas/StudentQuotaUsage'}
+    StudentQuotaUsage:
+      type: object
+      description: Actual per-student usage. Daily windows reset at midnight UTC.
+      required: [todayRequests, todayTokens, todayCostUsd, totalRequests, totalTokens, totalCostUsd]
+      properties:
+        todayRequests: {type: integer}
+        todayTokens: {type: integer}
+        todayCostUsd: {type: number}
+        totalRequests: {type: integer}
+        totalTokens: {type: integer}
+        totalCostUsd: {type: number}
     AdminUserCreate:
       type: object
       required: [username, password, role]
@@ -10198,18 +10271,18 @@ components:
           type: string
     AdminClassSummary:
       type: object
-      required: [id, name, code, ownerId]
+      required: [id, name, code, ownerId, ownerUsername, studentCount, assignmentCount, submittedCount, returnedCount, createdAt]
       properties:
-        id:
-          type: string
-        name:
-          type: string
-        code:
-          type: string
-        ownerId:
-          type: string
-        studentCount:
-          type: integer
+        id: {type: string}
+        name: {type: string}
+        code: {type: string}
+        ownerId: {type: string}
+        ownerUsername: {type: [string, 'null']}
+        studentCount: {type: integer}
+        assignmentCount: {type: integer}
+        submittedCount: {type: integer}
+        returnedCount: {type: integer}
+        createdAt: {type: string, format: date-time}
     AdminEngineView:
       type: object
       required: [id, ownerId, name, api, baseUrl, model, thinking, embeddingModel, shared, inputCost, outputCost, createdAt, hasApiKey, ownerUsername, probeStale]
@@ -10256,37 +10329,35 @@ components:
     SyncCatalogRequest:
       type: object
       properties:
-        force:
-          type: boolean
+        source: {type: string}
+        customUrl: {type: string}
     ModelCatalogSyncResponse:
       type: object
-      required: [synced]
+      required: [source, sourceUrl, updatedAt, modelCount, fallbackUsed]
       properties:
-        synced:
-          type: boolean
-        modelCount:
-          type: integer
+        source: {type: string}
+        sourceUrl: {type: string}
+        updatedAt: {type: string}
+        modelCount: {type: integer}
+        fallbackUsed: {type: boolean}
     SyncPricingRequest:
       type: object
       properties:
-        overwrite:
-          type: boolean
+        onlyZeroCost: {type: boolean, default: false}
     SyncPricingResponse:
       type: object
-      required: [updated]
+      required: [checked, updated, unmatched]
       properties:
-        updated:
-          type: integer
+        checked: {type: integer}
+        updated: {type: integer}
+        unmatched: {type: array, items: {type: string}}
     ModelCatalogResponse:
-      type: object
-      required: [models]
-      properties:
-        models:
-          type: array
-          items:
-            type: object
-        updatedAt:
-          type: string
+      allOf:
+        - $ref: '#/components/schemas/ModelCatalogSyncResponse'
+        - type: object
+          required: [entries]
+          properties:
+            entries: {type: array, items: {type: object}}
     ProviderView:
       type: object
       required: [id, ownerId, name, api, baseUrl, model, thinking, embeddingModel, shared, inputCost, outputCost, createdAt, hasApiKey, probeStale]
@@ -10525,46 +10596,49 @@ components:
       type: object
       required: [data]
       properties:
-        mime:
-          type: string
-        data:
-          type: string
+        data: {type: string, minLength: 4, maxLength: 20000000}
+    CornerPoints:
+      type: array
+      minItems: 4
+      maxItems: 4
+      items:
+        type: array
+        minItems: 2
+        maxItems: 2
+        items: {type: number, minimum: 0, maximum: 1000}
     CornerDetectResponse:
       type: object
-      required: [corners]
+      required: [corners, confident, width, height]
       properties:
-        corners:
-          type: array
-          items:
-            type: object
-        confidence:
-          type: number
+        corners: {$ref: '#/components/schemas/CornerPoints'}
+        confident: {type: boolean}
+        width: {type: integer}
+        height: {type: integer}
     ScanImageRequest:
       type: object
       required: [data]
       properties:
-        mime:
-          type: string
-        data:
-          type: string
-        corners:
-          type: array
-          items:
-            type: object
-        enhance:
-          type: boolean
+        data: {type: string, minLength: 4, maxLength: 20000000}
+        mode: {enum: [auto, shadow_clean, perspective_scan]}
+        corners: {$ref: '#/components/schemas/CornerPoints'}
+        rotationDeg: {enum: [0, 90, 180, 270]}
+        deskew: {type: boolean}
+      if:
+        required: [mode]
+        properties:
+          mode: {const: perspective_scan}
+      then:
+        required: [corners]
     ScanImageResponse:
       type: object
-      required: [data, mime]
+      required: [data, width, height, appliedWarp, confident, corners]
       properties:
-        data:
-          type: string
-        mime:
-          type: string
-        width:
-          type: integer
-        height:
-          type: integer
+        data: {type: string}
+        width: {type: integer}
+        height: {type: integer}
+        appliedWarp: {type: boolean}
+        confident: {type: boolean}
+        corners: {$ref: '#/components/schemas/CornerPoints'}
     RubricItem:
       type: object
       required: [step, points]
@@ -10793,7 +10867,7 @@ components:
       properties:
         title:
           type: string
-        no:
+        "no":
           type: string
         kind:
           type: string
@@ -11081,7 +11155,7 @@ components:
           type: string
     PaperQuestionView:
       type: object
-      required: [id, paperId, questionId, orderIndex, no, kind, maxScore, stemLatex]
+      required: [id, paperId, questionId, orderIndex, "no", kind, maxScore, stemLatex]
       properties:
         matchMeta: {$ref: '#/components/schemas/SearchMatchMeta'}
         occurrences: {$ref: '#/components/schemas/SearchOccurrences'}
@@ -11095,7 +11169,7 @@ components:
           type: string
         orderIndex:
           type: integer
-        no:
+        "no":
           type: string
         kind:
           type: string
@@ -11321,9 +11395,9 @@ components:
           type: integer
     CreatePaperQuestionRequest:
       type: object
-      required: [no]
+      required: ["no"]
       properties:
-        no:
+        "no":
           type: string
         questionId:
           type: string
@@ -11344,7 +11418,7 @@ components:
     PatchPaperQuestionRequest:
       type: object
       properties:
-        no:
+        "no":
           type: string
         maxScore:
           type: number
@@ -11374,7 +11448,7 @@ components:
           type: array
           items:
             type: string
-        no:
+        "no":
           type: string
     SortPaperQuestionsRequest:
       type: object
@@ -11569,26 +11643,30 @@ components:
     CorrectionCheckRequest:
       type: object
       properties:
-        answer:
-          type: string
-        imageData:
-          type: string
-        imageMime:
-          type: string
+        correctionIndex: {type: integer, minimum: 0}
+        answer: {type: string}
+        note: {type: string}
+        imageData: {type: string}
+        imageMime: {type: string}
+        saveCorrection: {type: boolean, default: true}
     MistakeCheckResponse:
       type: object
-      required: [verdict, summary]
+      required: [review, mistake]
       properties:
-        verdict:
-          type: string
-        summary:
-          type: string
-        missingPoints:
-          type: array
-          items:
-            type: string
-        suggestMastered:
-          type: boolean
+        review:
+          type: object
+          required: [verdict, summary, missingPoints, suggestMastered, model, checkedAt]
+          properties:
+            verdict: {type: string}
+            summary: {type: string}
+            missingPoints: {type: array, items: {type: string}}
+            suggestMastered: {type: boolean}
+            model: {type: string}
+            checkedAt: {type: string}
+        mistake:
+          anyOf:
+            - $ref: '#/components/schemas/MistakeView'
+            - $ref: '#/components/schemas/StudentMistakeView'
     MistakeHintRequest:
       type: object
       required: [messages]
@@ -11836,6 +11914,7 @@ components:
     RunBatchRequest:
       type: object
       properties:
+        allowDuplicates: {type: boolean, default: false}
         force:
           type: boolean
     BatchRunResponse:
@@ -11934,28 +12013,32 @@ components:
           $ref: '#/components/schemas/PaperView'
     SubmissionView:
       type: object
-      required: [id, batchId, label, status, pageCount]
+      required: [id, batchId, studentId, label, sourceFiles, pageCount, status, progressText, error, totalScore, maxScore, needsReviewCount, exportKey, exportDetailedKey, answerSheetWarning, createdAt, updatedAt]
       properties:
-        id:
-          type: string
-        batchId:
-          type: string
-        studentId:
-          type: string
-        label:
-          type: string
-        status:
-          type: string
-        pageCount:
-          type: integer
-        totalScore:
-          type: number
-        maxScore:
-          type: number
-        createdAt:
-          type: string
-        updatedAt:
-          type: string
+        id: {type: string}
+        processingToken: {type: string}
+        gradingRunId: {type: string}
+        renderedPageSetId: {type: string}
+        sourceRevision: {type: string}
+        requestId: {type: string}
+        requestFingerprint: {type: string}
+        batchId: {type: string}
+        studentId: {type: [string, 'null']}
+        label: {type: string}
+        sourceFiles: {type: array, items: {$ref: '#/components/schemas/SourceAsset'}}
+        pageCount: {type: integer}
+        status: {type: string}
+        progressText: {type: string}
+        error: {type: [string, 'null']}
+        totalScore: {type: [number, 'null']}
+        maxScore: {type: [number, 'null']}
+        needsReviewCount: {type: integer}
+        exportKey: {type: [string, 'null']}
+        exportDetailedKey: {type: [string, 'null']}
+        answerSheetWarning: {type: [string, 'null']}
+        gradingAnomalies: {type: array, items: {type: object}}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
     QuestionResultView:
       type: object
       required: [id, submissionId, orderIndex, questionNo, verdict, maxScore, status]
@@ -11969,14 +12052,32 @@ components:
           type: array
           maxItems: 4
           items: {$ref: '#/components/schemas/ReviewCandidate'}
+        paperItemId: {type: [string, 'null']}
+        pages: {type: array, items: {type: integer}}
+        anchorY: {type: [number, 'null']}
+        selectedOption: {type: [string, 'null']}
+        answerRegions: {type: array, items: {type: object}}
+        answerSliceKey: {type: [string, 'null']}
+        studentSteps: {type: array, items: {type: string}}
+        stepScores: {type: array, items: {type: object}}
+        stepScoresOverridden: {type: boolean}
+        errorTag: {type: [string, 'null']}
+        wrongExcerptLatex: {type: [string, 'null']}
+        teacherOverridden: {type: boolean}
+        aiMeta: {type: [object, 'null']}
+        regradeOptions: {type: object}
+        recheck: {type: [object, 'null']}
+        recheckStatus: {enum: [not_requested, skipped, failed, agreed, disagreed, kept_primary, adopted_recheck]}
+        recheckReason: {type: string}
+        recheckPartResults: {type: array, items: {type: object}}
+        draftQuestion: {type: [object, 'null']}
+        mistakeId: {type: [string, 'null']}
         id:
           type: string
         submissionId:
           type: string
-        paperQuestionId:
-          type: string
-        questionId:
-          type: string
+        paperQuestionId: {type: [string, 'null']}
+        questionId: {type: [string, 'null']}
         orderIndex:
           type: integer
         questionNo:
@@ -11985,8 +12086,7 @@ components:
           type: integer
         verdict:
           type: string
-        score:
-          type: number
+        score: {type: [number, 'null']}
         maxScore:
           type: number
         status:
@@ -12000,40 +12100,23 @@ components:
           items:
             type: object
         paperQuestion:
-          $ref: '#/components/schemas/PaperQuestionView'
+          anyOf:
+            - $ref: '#/components/schemas/PaperQuestionView'
+            - {type: 'null'}
         updatedAt:
           type: string
     SubmissionDetailView:
-      type: object
-      required: [id, batchId, status, results]
-      properties:
-        id:
-          type: string
-        batchId:
-          type: string
-        studentId:
-          type: string
-        label:
-          type: string
-        status:
-          type: string
-        pageCount:
-          type: integer
-        totalScore:
-          type: number
-        maxScore:
-          type: number
-        results:
-          type: array
-          items:
-            $ref: '#/components/schemas/QuestionResultView'
-        createdAt:
-          type: string
-        updatedAt:
-          type: string
+      allOf:
+        - $ref: '#/components/schemas/SubmissionView'
+        - type: object
+          required: [results]
+          properties:
+            results: {type: array, items: {$ref: '#/components/schemas/QuestionResultView'}}
     RunSubmissionRequest:
       type: object
       properties:
+        label: {type: string}
+        sourceRevision: {type: string, format: uuid}
         files:
           type: array
           items:
@@ -12488,31 +12571,34 @@ components:
     GradeAssignmentRequest:
       type: object
       properties:
+        allowDuplicates: {type: boolean, default: false}
         studentIds:
           type: array
           items:
             type: string
+    AssignmentActionSkip:
+      type: object
+      required: [studentId, reason]
+      properties:
+        studentId: {type: string}
+        reason: {type: string}
     GradeAssignmentResponse:
       type: object
-      required: [queued]
+      required: [queuedIds, skipped]
       properties:
-        queued:
-          type: integer
-        batchId:
-          type: string
+        queuedIds: {type: array, items: {type: string}}
+        skipped: {type: array, items: {$ref: '#/components/schemas/AssignmentActionSkip'}}
     ReturnAssignmentRequest:
       type: object
       properties:
-        studentIds:
-          type: array
-          items:
-            type: string
+        studentIds: {type: array, items: {type: string}}
+        teacherNote: {type: string}
     ReturnAssignmentResponse:
       type: object
-      required: [returned]
+      required: [returnedIds, skipped]
       properties:
-        returned:
-          type: integer
+        returnedIds: {type: array, items: {type: string}}
+        skipped: {type: array, items: {$ref: '#/components/schemas/AssignmentActionSkip'}}
     JoinClassRequest:
       type: object
       required: [classCode]
@@ -12652,10 +12738,10 @@ components:
     StudentAssignmentQuestionPartSnapshot:
       type: object
       additionalProperties: false
-      required: [id, no, stemLatex, optionsJson, structuredOptions, optionLayout, figureKind, figureSvg, figureImageUrl]
+      required: [id, "no", stemLatex, optionsJson, structuredOptions, optionLayout, figureKind, figureSvg, figureImageUrl]
       properties:
         id: {type: string}
-        no: {type: string}
+        "no": {type: string}
         stemLatex: {type: string}
         optionsJson: {type: array, items: {type: string}}
         structuredOptions:
@@ -12669,7 +12755,7 @@ components:
     StudentAssignmentQuestionSnapshot:
       type: object
       additionalProperties: false
-      required: [index, orderIndex, parts, no, stemLatex, optionsJson, structuredOptions, optionLayout, figureKind, figureSvg, figureImageUrl]
+      required: [index, orderIndex, parts, "no", stemLatex, optionsJson, structuredOptions, optionLayout, figureKind, figureSvg, figureImageUrl]
       properties:
         index: {type: integer, minimum: 0}
         orderIndex: {type: integer}
@@ -12677,7 +12763,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/StudentAssignmentQuestionPartSnapshot'
-        no: {type: string}
+        "no": {type: string}
         stemLatex: {type: string}
         optionsJson: {type: array, items: {type: string}}
         structuredOptions:

@@ -3,6 +3,7 @@ package grading
 import (
 	"context"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -32,25 +33,65 @@ func (s *Service) handleRunBatchFailed(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
-	if err := s.bridge.TakeAILimit(actor.ID); err != nil {
+	var body struct {
+		AllowDuplicates bool `json:"allowDuplicates"`
+		Force           bool `json:"force"` // accepted by the previous contract
+	}
+	if err := s.bridge.DecodeOptionalStrictJSON(w, r, 4096, &body); err != nil {
 		return err
 	}
-	failedSubs, err := s.q.ListSubmissionsByBatchIDAndStatus(r.Context(), sqlcgen.ListSubmissionsByBatchIDAndStatusParams{
-		BatchID: b.ID, Status: "failed",
+	allow := body.AllowDuplicates || r.URL.Query().Get("allowDuplicates") == "true"
+	ctx := r.Context()
+	limitTaken := false
+	results, err := withTransientRetry(ctx, func() ([]queuedSubmission, error) {
+		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		q := s.q.WithTx(tx)
+		if _, err := q.LockBatchByID(ctx, b.ID); err != nil {
+			return nil, err
+		}
+		failed, err := q.ListSubmissionsByBatchIDAndStatus(ctx, sqlcgen.ListSubmissionsByBatchIDAndStatusParams{
+			BatchID: b.ID, Status: "failed",
+		})
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(failed))
+		for _, sub := range failed {
+			ids = append(ids, sub.ID)
+		}
+		if err := checkDuplicateSubmissions(ctx, tx, b.ID, ids, allow); err != nil {
+			return nil, err
+		}
+		if !limitTaken {
+			if err := s.bridge.TakeAILimit(actor.ID); err != nil {
+				return nil, err
+			}
+			limitTaken = true
+		}
+		sort.Strings(ids)
+		var results []queuedSubmission
+		for _, id := range ids {
+			result, err := s.queueSubmissionTx(ctx, tx, id, runOptions{failedOnly: true, allowDuplicates: true})
+			if err != nil {
+				return nil, err
+			}
+			if result.sub != nil {
+				results = append(results, result)
+			}
+		}
+		return results, tx.Commit(ctx)
 	})
 	if err != nil {
 		return err
 	}
-	queued := 0
-	for _, sub := range failedSubs {
-		requeued, err := s.queueSubmission(r.Context(), sub.ID, true, nil, nil, nil, nil)
-		if err != nil {
-			return err
-		}
-		if requeued != nil {
-			queued++
-		}
+	for _, result := range results {
+		s.cleanupQueuedSubmission(result)
 	}
+	queued := len(results)
 	s.bridge.WriteJSON(w, http.StatusOK, map[string]int{"queued": queued})
 	return nil
 }
@@ -157,11 +198,10 @@ func (s *Service) handleRunSubmission(w http.ResponseWriter, r *http.Request) er
 		}
 	}
 
-	if err := s.bridge.TakeAILimit(actor.ID); err != nil {
-		s.removeAssets(context.Background(), newFiles)
-		return err
-	}
-	queued, err := s.queueSubmission(r.Context(), sub.ID, false, newLabel, newSourceRev, newFiles, newHashes)
+	queued, err := s.queueSubmission(r.Context(), sub.BatchID, sub.ID, runOptions{
+		actorID: actor.ID, allowDuplicates: r.URL.Query().Get("allowDuplicates") == "true",
+		label: newLabel, sourceRevision: newSourceRev, files: newFiles, hashes: newHashes,
+	})
 	if err != nil {
 		s.removeAssets(context.Background(), newFiles)
 		return err
@@ -184,116 +224,144 @@ func validateRetryMeta(m *retrySubmissionMeta) error {
 	return nil
 }
 
-func (s *Service) queueSubmission(
-	ctx context.Context,
-	subID string,
-	failedOnly bool,
-	newLabel, newSourceRev *string,
-	newFiles []SourceAsset,
-	newHashes []submissionAssetHashInput,
-) (*sqlcgen.Submission, error) {
-	type qRes struct {
-		sub        *sqlcgen.Submission
-		oldSources []SourceAsset
-		oldExp     *string
-		oldExpDet  *string
-	}
-	out, err := withTransientRetry(ctx, func() (qRes, error) {
+type queuedSubmission struct {
+	sub        *sqlcgen.Submission
+	oldSources []SourceAsset
+	oldExp     *string
+	oldExpDet  *string
+}
+
+type runOptions struct {
+	actorID               string
+	failedOnly            bool
+	allowDuplicates       bool
+	label, sourceRevision *string
+	files                 []SourceAsset
+	hashes                []submissionAssetHashInput
+}
+
+func (s *Service) queueSubmission(ctx context.Context, batchID, subID string, opts runOptions) (*sqlcgen.Submission, error) {
+	limitTaken := false
+	out, err := withTransientRetry(ctx, func() (queuedSubmission, error) {
 		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
-			return qRes{}, err
+			return queuedSubmission{}, err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		qtx := s.q.WithTx(tx)
-
-		live, err := qtx.LockSubmissionByID(ctx, subID)
+		if _, err := s.q.WithTx(tx).LockBatchByID(ctx, batchID); err != nil {
+			return queuedSubmission{}, err
+		}
+		result, err := s.queueSubmissionTx(ctx, tx, subID, opts)
 		if err != nil {
-			if db.IsNotFound(err) {
-				return qRes{}, errNotFound("记录不存在")
+			return queuedSubmission{}, err
+		}
+		if opts.actorID != "" && !limitTaken {
+			if err := s.bridge.TakeAILimit(opts.actorID); err != nil {
+				return queuedSubmission{}, err
 			}
-			return qRes{}, err
+			limitTaken = true
 		}
-		if failedOnly && live.Status != "failed" {
-			return qRes{}, tx.Commit(ctx)
-		}
-		if live.Status != "done" && live.Status != "failed" {
-			return qRes{}, errConflict("答卷正在处理中")
-		}
-		if (len(newFiles) > 0 || newLabel != nil) && live.Status != "failed" {
-			return qRes{}, errConflict("只能修改提交失败的答卷")
-		}
-		if len(newFiles) > 0 {
-			cnt, _ := qtx.CountQuestionResultsBySubmissionID(ctx, subID)
-			if live.PageCount != 0 || cnt > 0 {
-				return qRes{}, errConflict("原答卷已生成批改数据，请另建任务以使用调整后的文件")
-			}
-		}
-		hasRegr, err := qtx.HasRegradingResultsBySubmissionID(ctx, subID)
-		if err != nil {
-			return qRes{}, err
-		}
-		if hasRegr {
-			return qRes{}, errConflict("请等待单题重批完成")
-		}
-
-		label := live.Label
-		if newLabel != nil {
-			label = *newLabel
-		}
-		srcFilesRaw := live.SourceFiles
-		srcRev := live.SourceRevision
-		var oldSources []SourceAsset
-		if len(newFiles) > 0 {
-			oldSources = parseSourceAssets(live.SourceFiles)
-			srcFilesRaw = mustJSON(newFiles)
-			if newSourceRev != nil {
-				srcRev = newSourceRev
-			} else {
-				rev := uuid.NewString()
-				srcRev = &rev
-			}
-		}
-		runID := uuid.NewString()
-		at := s.now()
-		updated, err := qtx.UpdateSubmissionForRun(ctx, sqlcgen.UpdateSubmissionForRunParams{
-			ID:             live.ID,
-			Label:          label,
-			SourceFiles:    srcFilesRaw,
-			SourceRevision: srcRev,
-			GradingRunID:   &runID,
-			UpdatedAt:      at,
-		})
-		if err != nil {
-			return qRes{}, err
-		}
-		if len(newFiles) > 0 {
-			if err := replaceSubmissionAssetHashesTx(ctx, qtx, live.BatchID, live.ID, newHashes, at); err != nil {
-				return qRes{}, err
-			}
-		}
-		if err := s.enqueueGradeSubmissionTx(ctx, tx, updated); err != nil {
-			return qRes{}, err
-		}
-		if err := publishSubmissionEventTx(ctx, tx, updated); err != nil {
-			return qRes{}, err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return qRes{}, err
-		}
-		return qRes{
-			sub:        &updated,
-			oldSources: oldSources,
-			oldExp:     live.ExportKey,
-			oldExpDet:  live.ExportDetailedKey,
-		}, nil
+		return result, tx.Commit(ctx)
 	})
 	if err != nil {
 		return nil, err
 	}
+	s.cleanupQueuedSubmission(out)
+	return out.sub, nil
+}
+
+func (s *Service) cleanupQueuedSubmission(out queuedSubmission) {
 	if out.sub != nil {
 		bg := context.Background()
 		s.deleteStorageKeys(bg, out.oldExp, out.oldExpDet)
 		s.removeAssets(bg, out.oldSources)
 	}
-	return out.sub, nil
+}
+
+func (s *Service) queueSubmissionTx(ctx context.Context, tx pgx.Tx, subID string, opts runOptions) (queuedSubmission, error) {
+	qtx := s.q.WithTx(tx)
+
+	live, err := qtx.LockSubmissionByID(ctx, subID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return queuedSubmission{}, errNotFound("记录不存在")
+		}
+		return queuedSubmission{}, err
+	}
+	if opts.failedOnly && live.Status != "failed" {
+		return queuedSubmission{}, nil
+	}
+	if live.Status != "done" && live.Status != "failed" {
+		return queuedSubmission{}, errConflict("答卷正在处理中")
+	}
+	if (len(opts.files) > 0 || opts.label != nil) && live.Status != "failed" {
+		return queuedSubmission{}, errConflict("只能修改提交失败的答卷")
+	}
+	if len(opts.files) > 0 {
+		cnt, err := qtx.CountQuestionResultsBySubmissionID(ctx, subID)
+		if err != nil {
+			return queuedSubmission{}, err
+		}
+		if live.PageCount != 0 || cnt > 0 {
+			return queuedSubmission{}, errConflict("原答卷已生成批改数据，请另建任务以使用调整后的文件")
+		}
+	}
+	hasRegr, err := qtx.HasRegradingResultsBySubmissionID(ctx, subID)
+	if err != nil {
+		return queuedSubmission{}, err
+	}
+	if hasRegr {
+		return queuedSubmission{}, errConflict("请等待单题重批完成")
+	}
+
+	label := live.Label
+	if opts.label != nil {
+		label = *opts.label
+	}
+	srcFilesRaw := live.SourceFiles
+	srcRev := live.SourceRevision
+	var oldSources []SourceAsset
+	if len(opts.files) > 0 {
+		oldSources = parseSourceAssets(live.SourceFiles)
+		srcFilesRaw = mustJSON(opts.files)
+		if opts.sourceRevision != nil {
+			srcRev = opts.sourceRevision
+		} else {
+			rev := uuid.NewString()
+			srcRev = &rev
+		}
+	}
+	runID := uuid.NewString()
+	at := s.now()
+	updated, err := qtx.UpdateSubmissionForRun(ctx, sqlcgen.UpdateSubmissionForRunParams{
+		ID:             live.ID,
+		Label:          label,
+		SourceFiles:    srcFilesRaw,
+		SourceRevision: srcRev,
+		GradingRunID:   &runID,
+		UpdatedAt:      at,
+	})
+	if err != nil {
+		return queuedSubmission{}, err
+	}
+	if len(opts.files) > 0 {
+		if err := replaceSubmissionAssetHashesTx(ctx, qtx, live.BatchID, live.ID, opts.hashes, at); err != nil {
+			return queuedSubmission{}, err
+		}
+	}
+	if err := checkDuplicateSubmissions(ctx, tx, live.BatchID, []string{subID}, opts.allowDuplicates); err != nil {
+		return queuedSubmission{}, err
+	}
+	if err := s.enqueueGradeSubmissionTx(ctx, tx, updated); err != nil {
+		return queuedSubmission{}, err
+	}
+	if err := publishSubmissionEventTx(ctx, tx, updated); err != nil {
+		return queuedSubmission{}, err
+	}
+	return queuedSubmission{
+		sub:        &updated,
+		oldSources: oldSources,
+		oldExp:     live.ExportKey,
+		oldExpDet:  live.ExportDetailedKey,
+	}, nil
 }
