@@ -733,7 +733,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     const png = new File([new Uint8Array([137, 80, 78, 71])], 'p1.png', { type: 'image/png' });
     fireEvent.change(fileInput, { target: { files: [png] } });
 
-    fireEvent.click(within(dialog).getByRole('button', { name: '上传并开始提取 LaTeX' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '上传并开始提取' }));
     await waitFor(() => {
       expect(mockApi.createPaper).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -812,7 +812,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     window.dispatchEvent(pasteEvent);
     expect(dialog.innerHTML).toBe(beforePasteHtml);
     await waitFor(() => expect(mockApi.createPaper).toHaveBeenCalledTimes(1));
-    expect(within(dialog).getByRole('button', { name: '上传并开始提取 LaTeX' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '上传并开始提取' })).toBeDisabled();
     // 必须等 React 提交后核对文件列表：同步 HTML 比较无法捕获随后发生的粘贴更新。
     expect(within(dialog).getByText('page-1.png')).toBeInTheDocument();
     expect(within(dialog).queryByText('page-2.png')).toBeNull();

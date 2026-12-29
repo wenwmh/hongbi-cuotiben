@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 import { AppShell } from '@/app/AppShell';
 import { useWorkbenchStore } from '@/lib/workbenchStore';
+import { paperExportApi } from '@/lib/paperExportApi';
 import { AppProviders } from '@/app/providers';
 import { MistakesPage } from '../mistakes/MistakesPage';
 import { PapersPage } from '../papers/PapersPage';
@@ -309,6 +310,7 @@ it('试题篮跨页直达组卷，刷新恢复并支持后退、继续选题及�
       element: <AppShell />,
       children: [
         { path: '/papers', element: <PapersPage /> },
+        { path: '/papers/:paperId', element: <h1>试卷校题</h1> },
         { path: '/batches', element: <h1>教师案头</h1> },
       ],
     }], { initialEntries: [url] });
@@ -329,6 +331,10 @@ it('试题篮跨页直达组卷，刷新恢复并支持后退、继续选题及�
   vi.stubGlobal('fetch', async (input: string) => {
     const { pathname } = new URL(input, 'http://localhost');
     if (pathname === '/api/questions/details') return details();
+    if (pathname === '/api/papers/assemble') return Response.json({ paper: { id: 'new-paper' } });
+    if (pathname === '/api/papers/new-paper/export-preflight') {
+      return Response.json({ missingCount: 0, recommendedTexFormat: 'tex_zip' });
+    }
     if (pathname === '/api/questions') {
       return Response.json({ items: [{ ...question, summary: true }], total: 1 });
     }
@@ -341,6 +347,14 @@ it('试题篮跨页直达组卷，刷新恢复并支持后退、继续选题及�
   expect(builder).toHaveAttribute('href', '/papers?tab=builder&classId=b');
   fireEvent.click(screen.getByRole('button', { name: '进入组卷中心 →' }));
   expect(await screen.findByRole('article')).toHaveTextContent('计算');
+  const download = vi.spyOn(paperExportApi, 'downloadPaperExport').mockResolvedValue(undefined);
+  try {
+    fireEvent.click(screen.getByRole('button', { name: '导出排版文件' }));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(screen.getByRole('link', { name: '试题篮 1' })).toBeVisible();
+  } finally {
+    download.mockRestore();
+  }
   expect(details).toHaveBeenCalledOnce();
   expect(builder).toHaveAttribute('aria-current', 'page');
   expect(page.router.state.historyAction).toBe('PUSH');
@@ -364,4 +378,19 @@ it('试题篮跨页直达组卷，刷新恢复并支持后退、继续选题及�
   expect(screen.queryByRole('link', { name: '试题篮 1' })).toBeNull();
   expect(screen.getByRole('checkbox', { name: '勾选第 1 题' })).not.toBeChecked();
   expect(sessionStorage.getItem('hongbi:question-basket:teacher')).toBeNull();
+
+  for (const [action, heading, path] of [
+    ['发布为班级作业 →', '教师案头', '/batches?create=assignment&paperId=new-paper&classId=b'],
+    ['保存并校题', '试卷校题', '/papers/new-paper?classId=b'],
+  ]) {
+    await act(() => refreshed.router.navigate('/papers?classId=b'));
+    fireEvent.click(await screen.findByRole('checkbox', { name: '勾选第 1 题' }));
+    fireEvent.click(screen.getByRole('button', { name: '进入组卷中心 →' }));
+    fireEvent.click(await screen.findByRole('button', { name: action }));
+    await screen.findByRole('heading', { name: heading });
+    const { pathname, search } = refreshed.router.state.location;
+    expect(pathname + search).toBe(path);
+    expect(screen.queryByRole('link', { name: '试题篮 1' })).toBeNull();
+    expect(sessionStorage.getItem('hongbi:question-basket:teacher')).toBeNull();
+  }
 });

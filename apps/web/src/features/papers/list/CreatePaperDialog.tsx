@@ -102,7 +102,7 @@ export function CreatePaperDialog({ form, upload, word }: {
               loading={isCreatePending || (waitingForOrder && !orderFailed)}
               disabled={waitingForOrder}
             >
-              {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取 LaTeX'}
+              {waitingForOrder ? (orderFailed ? '排页失败，未提交' : '等待页序确认…') : createMode === 'docx' ? '一键解析并导入题库' : '上传并开始提取'}
             </Button>
           </DialogActionBar>
         </div>

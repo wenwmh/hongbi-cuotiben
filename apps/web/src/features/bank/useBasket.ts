@@ -37,16 +37,26 @@ export function useBasket(userId: string | undefined, catalog?: PoolQuestionView
     const saved: Selection = new Map();
     for (const id of basket.pending) {
       const row = current.get(id);
-      if (row) saved.set(id, row);
+      if (row && row.poolStatus !== 'incomplete') saved.set(id, row);
     }
     setBasket((prev) => ({ ...prev, rows: new Map([...saved, ...prev.rows]), pending: [] }));
   }, [catalog, basket.pending]);
 
   useLayoutEffect(() => {
     if (!userId) return;
-    const ids = new Set([...basket.pending, ...basket.rows.keys()]);
+    const ids = new Set(basket.pending);
+    for (const [id, row] of basket.rows) {
+      if (row.poolStatus === 'incomplete') ids.delete(id);
+      else ids.add(id);
+    }
     saveBasket(userId, [...ids], revision);
   }, [userId, revision, basket]);
 
-  return [basket.rows, select, basket.pending.length > 0] as const;
+  // 跳转会卸载题库，必须在离开前同步更新持久化计数。
+  function clearReady() {
+    if (userId) saveBasket(userId, [], revision);
+    select(new Map([...basket.rows].filter(([, row]) => row.poolStatus === 'incomplete')));
+  }
+
+  return [basket.rows, select, basket.pending.length > 0, clearReady] as const;
 }

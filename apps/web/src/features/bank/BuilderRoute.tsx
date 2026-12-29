@@ -42,7 +42,7 @@ function BuilderSession({ bank }: { bank: BankState }) {
   const [rows] = useState<BankQuestion[]>(bank.ready);
   const needsDetails = rows.some((q) => q.summary);
   const details = useQuery({
-    queryKey: ['question-references', 'builder', rows.map((q) => [q.id, q.updatedAt])],
+    queryKey: ['builder-question-details', rows.map((q) => [q.id, q.updatedAt])],
     queryFn: async ({ signal }) => {
       try {
         return await loadDetails(rows, signal);
@@ -75,6 +75,7 @@ function BuilderSession({ bank }: { bank: BankState }) {
     <PaperBuilder
       initial={details.data ?? rows}
       back={back}
+      onCommitted={bank.clearReady}
       onSelectionChange={(questions) => {
         const incomplete = bank.selected.filter((q) => q.poolStatus === 'incomplete');
         bank.setSelectedMap(new Map([...questions, ...incomplete].map((q) => [q.id, q])));

@@ -40,9 +40,11 @@ export function usePaperBuilder({
   initial,
   back,
   onSelectionChange,
+  onCommitted,
 }: {
   initial: PoolQuestionView[];
   back: (rows: PoolQuestionView[]) => void;
+  onCommitted?: () => void;
   onSelectionChange?: (rows: PoolQuestionView[]) => void;
 }) {
   const [sections, updateSections] = useState(() => groupQuestions(initial));
@@ -83,8 +85,9 @@ export function usePaperBuilder({
           void client.invalidateQueries({ queryKey: [k] });
       }
       const id = saved.current.id;
-      if (mode === 'edit') return navigate(paperEditorPath(id, classId));
-      if (mode === 'publish') {
+      if (mode === 'edit' || mode === 'publish') {
+        onCommitted?.();
+        if (mode === 'edit') return navigate(paperEditorPath(id, classId));
         const classQuery = classId ? '&classId=' + encodeURIComponent(classId) : '';
         return navigate('/batches?create=assignment&paperId=' + encodeURIComponent(id) + classQuery);
       }
