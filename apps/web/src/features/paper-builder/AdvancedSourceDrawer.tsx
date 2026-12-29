@@ -13,7 +13,6 @@ export function AdvancedSourceDrawer({ editor }: { editor: QuestionEditor }) {
 
   return (
     <details
-      data-arch-scope="advanced-drawer"
       onToggle={(event) => setOpen(event.currentTarget.open)}
       className="border-t border-[var(--border-default)] py-3 text-[12px]"
     >
@@ -25,7 +24,7 @@ export function AdvancedSourceDrawer({ editor }: { editor: QuestionEditor }) {
       >
         高级公式源码与配图参数
       </summary>
-      <div className="mt-2.5 space-y-2">
+      <div data-arch-scope="advanced-drawer" className="mt-2.5 space-y-2">
         {open && (
           <label className="block space-y-1">
             <span>题干 LaTeX 源码</span>

@@ -9,7 +9,10 @@ import { useWorkbenchStore } from '@/lib/workbenchStore';
 import { patchSearchParams } from '@/lib/urlState';
 import { type SameQuestionEntry, type SameQuestionScope } from '../SameQuestionNav';
 import { useToast } from '@/app/providers';
-import { type ResultFilter, type GradeNarrowPane, type SelectionOrigin, parseResultFilterParam, serializeResultFilterParam } from './gradeRoute';
+import {
+  type ResultFilter, type GradeNarrowPane, type QuestionDestination, type SelectionOrigin,
+  parseResultFilterParam, serializeResultFilterParam,
+} from './gradeRoute';
 
 export function useGradeRoute() {
   const { batchId, submissionId } = useParams<{ batchId: string; submissionId: string }>();
@@ -73,11 +76,7 @@ export function useGradeRoute() {
         url: string;
         focus?: { submissionId: string; resultId: string; editScore: boolean } | null;
       }
-    | {
-        kind: 'question';
-        currentId: string;
-        nextId: string;
-      }
+    | ({ kind: 'question'; currentId: string } & QuestionDestination)
     | {
         kind: 'filter';
         nextFilter: ResultFilter;

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { resultPosition } from '../resultPosition';
 import { requiresReview } from '../CompactReviewEvidence';
-import { type SelectionOrigin, isCardClippedInContainer } from './gradeRoute';
+import { type QuestionDestination, type SelectionOrigin, isCardClippedInContainer } from './gradeRoute';
 import type { useGradeRoute } from './useGradeRoute';
 import type { useGradeData } from './useGradeData';
 
@@ -12,6 +12,7 @@ export function useGradeSelection(
   const {
     submissionId, searchParams, prefersReducedMotion, cardRefs, cardsScrollRef, selectionOriginRef,
     selectionScrollSeq, selection, setSelection, narrowPane, filter, setFilter, selectedIdRef,
+    setSelectionScrollSeq, setFocusAnchorSeq, singleQuestion, dirtyResultIdsRef, setPendingLeaveTarget,
   } = route;
   const { submission, isCurrentSubmission, results, batchMismatch } = data;
 
@@ -67,6 +68,35 @@ export function useGradeSelection(
     setSelection({ key: selectionKey, id, page, regionIndex });
   }, [selectionKey]);
 
+  const applyQuestionChange = useCallback((target: QuestionDestination) => {
+    const { nextId, nextPage, regionIndex, origin } = target;
+    selectionOriginRef.current = origin;
+    selectResult(nextId, nextPage, regionIndex);
+    if (origin === 'page_sync' && (!nextId || nextId === selectedResultId)) return;
+    setSelectionScrollSeq(n => n + 1);
+    setFocusAnchorSeq(n => n + 1);
+  }, [selectResult, selectedResultId, selectionOriginRef, setSelectionScrollSeq, setFocusAnchorSeq]);
+
+  const requestQuestionChange = useCallback((target: QuestionDestination, guardList = false) => {
+    // 翻到空页也会隐藏逐题草稿。同题跨页和切换作答框则保留原草稿。
+    if ((singleQuestion || guardList) && selectedResultId && target.nextId !== selectedResultId &&
+        dirtyResultIdsRef.current.has(selectedResultId)) {
+      setPendingLeaveTarget({ kind: 'question', currentId: selectedResultId, ...target });
+      return false;
+    }
+    applyQuestionChange(target);
+    return true;
+  }, [singleQuestion, selectedResultId, dirtyResultIdsRef, setPendingLeaveTarget, applyQuestionChange]);
+
+  // 保持输入焦点，先让导航按钮的 click 判断是否离题，避免提前触发失焦保存。
+  function preserveDraftFocus(event: MouseEvent<HTMLElement>) {
+    if (!singleQuestion || !selectedResultId || !dirtyResultIdsRef.current.has(selectedResultId)) return;
+    if (cardsScrollRef.current?.contains(document.activeElement) &&
+        event.target instanceof Element && event.target.closest('button')) {
+      event.preventDefault();
+    }
+  }
+
   useLayoutEffect(() => {
     selectedIdRef.current = selectedResultId;
     if (!isCurrentSubmission || !submissionId || batchMismatch) {
@@ -121,5 +151,8 @@ export function useGradeSelection(
     scrollTarget();
   }, [selectedResultId, selectionScrollSeq, prefersReducedMotion, selectionKey, narrowPane]);
 
-  return { filteredResults, positions, selectedResult, selectedResultId, safePage, activeRegion, selectResult };
+  return {
+    filteredResults, positions, selectedResult, selectedResultId, safePage, activeRegion,
+    selectResult, requestQuestionChange, applyQuestionChange, preserveDraftFocus,
+  };
 }

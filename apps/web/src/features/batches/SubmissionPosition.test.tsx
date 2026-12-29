@@ -1,5 +1,6 @@
 import { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import { AppProviders } from '@/app/providers';
@@ -49,6 +50,88 @@ function open(search: string, initial = row) {
   );
   return update;
 }
+
+// jsdom 中分栏拖柄位于默认点击坐标 (0, 0)，原卷点击需避开它的拖动热区。
+function clickViewer(user: ReturnType<typeof userEvent.setup>, target: HTMLElement) {
+  return user.pointer({ target, keys: '[MouseLeft]', coords: { clientX: 120, clientY: 160 } });
+}
+
+// @regression HB-REG-REAL-E2E-20261229
+it('逐题核分拦截原卷锚点、跨题作答框和 Alt 切题，放弃后落在指定框并解锁列表', async () => {
+  const user = userEvent.setup();
+  open('?resultId=q2', { ...row, answerRegions: [{ ...left, page: 9 }, { ...right, page: 9 }] });
+  fireEvent.load(screen.getByAltText('原卷第 9 页'));
+  const score = screen.getByLabelText('第 2 题得分');
+  score.focus();
+  fireEvent.change(score, { target: { value: '3' } });
+  await user.keyboard('{Alt>}{ArrowUp}{/Alt}');
+  await user.click(await screen.findByRole('button', { name: '留在本题' }));
+  expect(score).toHaveValue('3');
+  expect(patchResult).not.toHaveBeenCalled();
+
+  score.focus();
+  const box = screen.getByRole('button', { name: '定位到第 1 题作答区，本页第 2 框' });
+  await clickViewer(user, box);
+  expect(box).toHaveAttribute('aria-pressed', 'false');
+  await user.click(await screen.findByRole('button', { name: '放弃改动并切换' }));
+  expect(box).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByAltText('原卷第 9 页')).toBeInTheDocument();
+
+  const firstScore = screen.getByLabelText('第 1 题得分');
+  fireEvent.change(firstScore, { target: { value: '4' } });
+  await clickViewer(user, screen.getByRole('button', { name: '定位到第 2 题' }));
+  await user.click(await screen.findByRole('button', { name: '留在本题' }));
+  expect(firstScore).toHaveValue('4');
+  fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+  await user.click(await screen.findByRole('button', { name: '放弃改动并切换' }));
+  expect(screen.getByLabelText('第 2 题得分')).toHaveValue('1');
+  await user.click(screen.getByRole('button', { name: '整卷列表' }));
+  expect(screen.getByLabelText('第 1 题得分')).toHaveValue('1');
+  expect(patchResult).not.toHaveBeenCalled();
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('翻到别题或空页先确认，同题翻页时保留改动，取消时原页和草稿均保留', async () => {
+  const user = userEvent.setup();
+  open('?resultId=q2', { ...row, pages: [6, 7, 8] });
+  const score = screen.getByLabelText('第 2 题得分');
+  score.focus();
+  fireEvent.change(score, { target: { value: '3' } });
+  await clickViewer(user, screen.getByLabelText('上一页'));
+  expect(screen.getByAltText('原卷第 9 页')).toBeInTheDocument();
+  await user.click(await screen.findByRole('button', { name: '放弃改动并切换' }));
+  expect(screen.getByAltText('原卷第 8 页')).toBeInTheDocument();
+  const firstScore = screen.getByLabelText('第 1 题得分');
+  fireEvent.change(firstScore, { target: { value: '4' } });
+  await user.click(screen.getByLabelText('上一页'));
+  expect(screen.getByAltText('原卷第 7 页')).toBeInTheDocument();
+  expect(firstScore).toHaveValue('4');
+  await user.click(screen.getByLabelText('上一页'));
+  await user.click(screen.getByLabelText('上一页'));
+  await user.click(await screen.findByRole('button', { name: '留在本题' }));
+  expect(screen.getByAltText('原卷第 6 页')).toBeInTheDocument();
+  expect(firstScore).toHaveValue('4');
+  await user.click(screen.getByLabelText('上一页'));
+  await user.click(await screen.findByRole('button', { name: '放弃改动并切换' }));
+  expect(screen.getByAltText('原卷第 5 页')).toBeInTheDocument();
+  expect(document.querySelector('article[aria-current=true]')).toBeNull();
+  expect(patchResult).not.toHaveBeenCalled();
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('定位警示首次出现时展开工具，持续警示期间尊重手动收起', async () => {
+  const update = open('?resultId=q1');
+  const summary = screen.getByText('原题、作答区域与更多操作');
+  const tools = summary.closest('details');
+  expect(tools).not.toHaveAttribute('open');
+  const warned = { ...row, positionWarning: '作答区域重叠' };
+  act(() => update(warned));
+  await waitFor(() => expect(tools).toHaveAttribute('open'));
+  await userEvent.setup().click(summary);
+  act(() => update({ ...warned, score: 2 }));
+  await waitFor(() => expect(screen.getByLabelText('第 1 题得分')).toHaveValue('2'));
+  expect(tools).not.toHaveAttribute('open');
+});
 
 it('旧记录首帧直达作答页，同题同高度的第二框独立选中，重框跟随索引换页', async () => {
   const update = open('?resultId=q1');

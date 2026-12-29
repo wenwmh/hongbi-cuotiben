@@ -57,24 +57,27 @@ function openEditor(overrides: Partial<PaperQuestion> = {}, pageCount = 0) {
 const button = (name: string) => screen.getByRole('button', { name });
 const change = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 
+async function saveAndExpectPatch(update: ReturnType<typeof openEditor>['update'], patch: Partial<PaperQuestion>) {
+  fireEvent.click(button('保存本题'));
+  await waitFor(() => expect(update).toHaveBeenCalledWith('item', { ...patch, expectedUpdatedAt: question.updatedAt }));
+}
+
 // @regression HB-REG-REAL-E2E-20261229
 it('高级公式和配图默认收起，源码与题干双向共用同一份保存草稿', async () => {
   const { stem, update } = openEditor();
   const summary = screen.getByText('高级公式源码与配图参数');
-  expect(summary.closest('details')).toHaveAttribute('data-arch-scope', 'advanced-drawer');
+  expect(summary.closest('[data-arch-scope]')).toBeNull();
   expect(summary.closest('details')).not.toHaveAttribute('open');
   expect(screen.queryByLabelText('题干 LaTeX 源码')).toBeNull();
   change(stem, '求 $x$');
   fireEvent.click(summary);
   const source = await screen.findByLabelText('题干 LaTeX 源码');
+  expect(source.closest('[data-arch-scope="advanced-drawer"]')).toBeTruthy();
   expect(source).toHaveValue('求 $x$');
   change(source, '求 $x^2$');
   fireEvent.click(summary);
   expect(stem).toHaveValue('求 $x^2$');
-  fireEvent.click(button('保存本题'));
-  await waitFor(() => expect(update).toHaveBeenCalledWith('item', {
-    stemLatex: '求 $x^2$', expectedUpdatedAt: question.updatedAt,
-  }));
+  await saveAndExpectPatch(update, { stemLatex: '求 $x^2$' });
 });
 
 it('原题的空采分点、顿号知识点、换行选项和旧校验错误均不锁换题，保存仅提交修改的字段', async () => {
@@ -94,10 +97,7 @@ it('原题的空采分点、顿号知识点、换行选项和旧校验错误均�
   change(stem, question.stemLatex);
   expect(swap).toBeEnabled();
   change(screen.getByLabelText(/知识点标签/), '函数、图像');
-  fireEvent.click(button('保存本题'));
-  await waitFor(() => expect(update).toHaveBeenCalledWith('item', {
-    knowledgePoints: ['函数', '图像'], expectedUpdatedAt: question.updatedAt,
-  }));
+  await saveAndExpectPatch(update, { knowledgePoints: ['函数', '图像'] });
   await waitFor(() => expect(swap).toBeEnabled());
 });
 
@@ -120,10 +120,7 @@ it('原有小问校验错误保留提示，修改选项后只提交选项，新�
   });
   expect(button('换一题')).toBeEnabled();
   change(screen.getByLabelText(/选项（每行一个/), 'A. 甲\nB. 乙');
-  fireEvent.click(button('保存本题'));
-  await waitFor(() => expect(update).toHaveBeenCalledWith('item', {
-    optionsJson: ['A. 甲', 'B. 乙'], expectedUpdatedAt: question.updatedAt,
-  }));
+  await saveAndExpectPatch(update, { optionsJson: ['A. 甲', 'B. 乙'] });
   await waitFor(() => expect(button('换一题')).toBeEnabled());
   change(screen.getByLabelText('小问 (1) 分值'), '');
   expect(button('换一题')).toBeDisabled();
@@ -135,10 +132,7 @@ it('复合题初始分值差异不判脏，编辑小问保留可选字段、原�
   expect(button('换一题')).toBeEnabled();
   change(screen.getByLabelText('小问 (1) 参考答案'), 'B');
   expect(button('换一题')).toBeDisabled();
-  fireEvent.click(button('保存本题'));
-  await waitFor(() => expect(update).toHaveBeenCalledWith('item', {
-    parts: [{ ...part, answerLatex: 'B' }], expectedUpdatedAt: question.updatedAt,
-  }));
+  await saveAndExpectPatch(update, { parts: [{ ...part, answerLatex: 'B' }] });
 });
 
 it('小问字段顺序不同不产生冲突差异', () => {

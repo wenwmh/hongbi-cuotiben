@@ -58,7 +58,7 @@ export function GradeSplit({ model }: { model: GradeWorkspaceModel }) {
           )}
         >
           <Panel id="viewer" defaultSize="56%" minSize="30%" className="min-w-0">
-            <div className="h-full w-full">
+            <div className="h-full w-full" onMouseDownCapture={model.selection.preserveDraftFocus}>
               <PageViewer
                 documentPending={!isCurrentSubmission}
                 documentKey={submission.id}
@@ -131,6 +131,10 @@ export function GradeSplit({ model }: { model: GradeWorkspaceModel }) {
                         size="sm"
                         variant="secondary"
                         aria-pressed={compactConfirmed ?? false}
+                        title={compactConfirmed
+                          ? '关闭紧凑已核题，恢复全部题目完整展开'
+                          : '将非当前且已定分无异议的题目折叠为单行，聚焦存疑与分歧题'}
+                        className="aria-pressed:border-[var(--brand)] aria-pressed:bg-[var(--brand-tint)] aria-pressed:text-[var(--brand)]"
                         onClick={() => setCompactConfirmed((v) => !v)}
                       >
                         紧凑已核题
@@ -199,6 +203,10 @@ export function GradeSplit({ model }: { model: GradeWorkspaceModel }) {
             <div
               ref={cardsScrollRef}
               data-slot="grade-cards-scroll"
+              onBlurCapture={(event) => {
+                // 弹窗自动聚焦取消按钮时，分数、步骤和评语都应留在本地等候裁决。
+                if (singleQuestion && model.route.pendingLeaveTarget?.kind === 'question') event.stopPropagation();
+              }}
               className={cn(
                 'min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-surface)]',
                 isLiveGrading && results.length === 0

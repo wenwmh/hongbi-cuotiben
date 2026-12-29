@@ -3,13 +3,10 @@ import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import type { GradeWorkspaceModel } from '../SubmissionGradePage';
 
 export function GradeLeaveDialog({ model }: { model: GradeWorkspaceModel }) {
-  const {
-    push, selectionOriginRef, setSelectionScrollSeq, setFocusAnchorSeq, pendingLeaveTarget,
-    setPendingLeaveTarget,
-  } = model.route;
+  const { push, pendingLeaveTarget, setPendingLeaveTarget } = model.route;
   const { cardRestorersRef } = model.undo;
   const { results } = model.data;
-  const { filteredResults, selectResult } = model.selection;
+  const { filteredResults, selectedResultId, applyQuestionChange } = model.selection;
   const { executeGuardedNavigation, handleGuardedFilterChange } = model.navigation;
   const { openPdfPreview } = model.pdf;
   const { submission } = model;
@@ -51,12 +48,10 @@ export function GradeLeaveDialog({ model }: { model: GradeWorkspaceModel }) {
         if (!target) return;
         if (target.kind === 'question') {
           const current = results.find((item) => item.id === target.currentId);
-          if (!current || !filteredResults.some((item) => item.id === target.nextId)) return;
+          if (!current || current.id !== selectedResultId) return;
+          if (target.nextId !== null && !filteredResults.some((item) => item.id === target.nextId)) return;
           cardRestorersRef.current.get(current.id)?.(current);
-          selectionOriginRef.current = 'keyboard';
-          selectResult(target.nextId);
-          setSelectionScrollSeq((n) => n + 1);
-          setFocusAnchorSeq((n) => n + 1);
+          applyQuestionChange(target);
         } else if (target.kind === 'filter') {
           handleGuardedFilterChange(target.nextFilter, true);
         } else if (target.kind === 'pdf') {

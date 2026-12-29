@@ -13,6 +13,14 @@ export type SelectionOrigin =
   | 'anchor_click'
   | 'deep_link'
   | 'init';
+
+export interface QuestionDestination {
+  nextId: string | null;
+  nextPage?: number;
+  regionIndex?: number;
+  origin: SelectionOrigin;
+}
+
 /** 判断题卡在右栏滚动容器内是否被上下边界明显裁切（可见时不抢鼠标滚动） */
 export function isCardClippedInContainer(el: HTMLElement, container: HTMLElement | null): boolean {
   if (!container) return false;

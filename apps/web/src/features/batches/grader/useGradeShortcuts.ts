@@ -26,9 +26,8 @@ export function useGradeShortcuts(
   review: ReturnType<typeof useReviewAdvance>,
 ) {
   const {
-    batchId, submissionId, navigate, queryClient, push, cardRefs, selectionOriginRef,
-    setSelectionScrollSeq, setFocusAnchorSeq, selectedIdRef, keyboardFocusResultRef,
-    activeSubmissionIdRef, dirtyResultIdsRef, setPendingLeaveTarget, speedActive,
+    batchId, submissionId, navigate, queryClient, push, cardRefs, selectedIdRef, keyboardFocusResultRef,
+    activeSubmissionIdRef, dirtyResultIdsRef, speedActive,
   } = route;
   const { latestUndoRef, consumedUndoIdsRef, undoInFlightRef, executeUndoEntry } = undo;
   const {
@@ -36,7 +35,7 @@ export function useGradeShortcuts(
     linkPaperOpen, calibrateItem,
   } = dialogs;
   const { subQuery, submission, isCurrentSubmission, results, batchMismatch } = data;
-  const { filteredResults, selectedResultId, selectResult } = selection;
+  const { filteredResults, selectedResultId, requestQuestionChange } = selection;
   const {
     siblingSubs, subIdx, buildSiblingSubmissionUrl, sameQuestionEntries, sameQuestionNeighbors,
     executeGuardedNavigation, jumpToSameQuestion,
@@ -116,20 +115,14 @@ export function useGradeShortcuts(
             : Math.max(0, idx - 1);
         const next = filteredResults[nextIdx];
         if (next) {
-          if (singleKey && selectedResultId && next.id !== selectedResultId && dirtyResultIdsRef.current.has(selectedResultId)) {
-            setPendingLeaveTarget({ kind: 'question', currentId: selectedResultId, nextId: next.id });
-            return;
-          }
+          // 整卷列表保留 J/K 的离题确认，Alt+方向键仍允许在可见题卡间连续录分。
+          if (!requestQuestionChange({ nextId: next.id, origin: 'keyboard' }, singleKey)) return;
           // 从题内按钮切题后焦点跟到新题卡，保留 C/W 连续改分；输入态才进入得分框。
           const editScore = isTextEntryShortcutTarget(e.target);
           keyboardFocusResultRef.current =
             next.id !== selectedResultId && (editScore || document.activeElement?.closest('[data-result-id]'))
               ? { id: next.id, editScore }
               : null;
-          selectionOriginRef.current = 'keyboard';
-          selectResult(next.id);
-          setSelectionScrollSeq((n) => n + 1);
-          setFocusAnchorSeq((n) => n + 1);
         }
         return;
       }
@@ -206,7 +199,7 @@ export function useGradeShortcuts(
     speedActive,
     filteredResults,
     selectedResultId,
-    selectResult,
+    requestQuestionChange,
     regradeTarget,
     splitTarget,
     mergeTarget,

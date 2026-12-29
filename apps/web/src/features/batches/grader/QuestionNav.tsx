@@ -6,10 +6,7 @@ import type { GradeWorkspaceModel } from '../SubmissionGradePage';
 const windowSize = 5;
 
 export function QuestionNav({ model }: { model: GradeWorkspaceModel }) {
-  const { selectedResultId, filteredResults, selectResult } = model.selection;
-  const {
-    dirtyResultIdsRef, setPendingLeaveTarget, selectionOriginRef, setFocusAnchorSeq, setSelectionScrollSeq,
-  } = model.route;
+  const { selectedResultId, filteredResults, requestQuestionChange } = model.selection;
   const current = filteredResults.findIndex(item => item.id === selectedResultId);
   if (current < 0 || filteredResults.length < 2) return null;
 
@@ -17,18 +14,15 @@ export function QuestionNav({ model }: { model: GradeWorkspaceModel }) {
   const goTo = (index: number) => {
     const next = filteredResults[index];
     if (!next || !selectedResultId || next.id === selectedResultId) return;
-    if (dirtyResultIdsRef.current.has(selectedResultId)) {
-      setPendingLeaveTarget({ kind: 'question', currentId: selectedResultId, nextId: next.id });
-      return;
-    }
-    selectionOriginRef.current = 'mouse';
-    selectResult(next.id);
-    setFocusAnchorSeq(n => n + 1);
-    setSelectionScrollSeq(n => n + 1);
+    requestQuestionChange({ nextId: next.id, origin: 'mouse' });
   };
 
   return (
-    <nav aria-label="题号导航" className="flex items-center gap-2 border-t border-[var(--border-default)] pt-2">
+    <nav
+      aria-label="题号导航"
+      onMouseDownCapture={model.selection.preserveDraftFocus}
+      className="flex items-center gap-2 border-t border-[var(--border-default)] pt-2"
+    >
       <button type="button" disabled={current === 0} onClick={() => goTo(current - 1)}
         className="inline-flex min-h-9 shrink-0 cursor-pointer items-center disabled:opacity-40">
         <ChevronLeft size={15} />上一题

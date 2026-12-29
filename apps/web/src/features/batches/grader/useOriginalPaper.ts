@@ -21,12 +21,11 @@ export function useOriginalPaper(
   selection: ReturnType<typeof useGradeSelection>,
 ) {
   const {
-    batchId, queryClient, push, prefersReducedMotion, selectionOriginRef, setSelectionScrollSeq,
-    setFocusAnchorSeq, setSelection, activeSubmissionIdRef,
+    batchId, queryClient, push, prefersReducedMotion, setSelection, activeSubmissionIdRef,
   } = route;
   const { setRecropSliceTarget, setDeletingRegionByResult, inFlightRegionOpsRef, regionOpTokenRef } = dialogs;
   const { submission, isCurrentSubmission } = data;
-  const { filteredResults, positions, selectedResultId, safePage, activeRegion, selectResult } = selection;
+  const { filteredResults, positions, selectedResultId, safePage, activeRegion, requestQuestionChange } = selection;
 
   const [totalScoreFlashing, setTotalScoreFlashing] = useState(false);
   const prevTotalScoreRef = useRef<{ id: string | undefined; score: number | null | undefined }>({
@@ -55,22 +54,14 @@ export function useOriginalPaper(
       const target = current && onPage.includes(current)
         ? current
         : onPage.find(requiresReview) ?? onPage[0];
-      selectionOriginRef.current = 'page_sync';
-      selectResult(target?.id ?? null, nextPage);
-      if (target && target !== current) {
-        setSelectionScrollSeq((n) => n + 1);
-        setFocusAnchorSeq((n) => n + 1);
-      }
+      requestQuestionChange({ nextId: target?.id ?? null, nextPage, origin: 'page_sync' });
     },
-    [filteredResults, positions, selectedResultId, selectResult],
+    [filteredResults, positions, selectedResultId, requestQuestionChange],
   );
 
   const handleSelectAnchor = useCallback((resultId: string, regionIndex?: number) => {
-    selectionOriginRef.current = 'anchor_click';
-    selectResult(resultId, safePage, regionIndex);
-    setSelectionScrollSeq((n) => n + 1);
-    setFocusAnchorSeq((n) => n + 1);
-  }, [selectResult, safePage]);
+    requestQuestionChange({ nextId: resultId, nextPage: safePage, regionIndex, origin: 'anchor_click' });
+  }, [requestQuestionChange, safePage]);
   const pageAnchors = useMemo<PageAnchorItem[]>(() => {
     return filteredResults
       .filter((r) => r.page === safePage && positions.get(r.id)?.anchorY != null)

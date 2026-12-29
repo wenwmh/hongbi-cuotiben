@@ -35,7 +35,11 @@ function DecisionForm(card: GradeCardProps) {
   const writes = useGradeWrites(card, draft);
   const evidence = useGradeEvidence(card, draft, writes);
   // 定位有疑点时直接展示警示和原图，让老师在裁定前核对作答区域。
-  const [toolsOpen, setToolsOpen] = useState(Boolean(evidence.positionWarning));
+  const hasPositionWarning = Boolean(evidence.positionWarning);
+  const [toolsOpen, setToolsOpen] = useState(hasPositionWarning);
+  useEffect(() => {
+    if (hasPositionWarning) setToolsOpen(true);
+  }, [hasPositionWarning]);
   const actions = useGradeActions(card, draft, writes, evidence);
   const steps = useStepEditing(card, draft, writes, evidence);
   const { item, actionHost, advance } = card;
@@ -152,7 +156,7 @@ function DecisionForm(card: GradeCardProps) {
         onToggle={event => setToolsOpen(event.currentTarget.open)}
       >
         <summary className="cursor-pointer py-1 text-[14px] font-medium text-[var(--ink-secondary)]">
-          区域与重批{evidence.positionWarning ? ' · 请核对作答位置' : ''}
+          原题、作答区域与更多操作{hasPositionWarning ? ' · 请核对作答位置' : ''}
         </summary>
         <div className="space-y-3 py-2">
           {(!evidence.isObjective || !evidence.hasInk || evidence.deferInk || toolsOpen) && (
