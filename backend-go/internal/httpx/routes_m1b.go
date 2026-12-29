@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 )
 
@@ -17,6 +18,8 @@ func MountM1BRoutes(s *Server) {
 	if s.Pool() == nil || s.Storage() == nil {
 		return
 	}
+	assetStorage := s.Storage()
+	s.storage = db.ProtectStorage(s.Pool(), assetStorage)
 	var dataDir, workDir string
 	if cfg := s.Config(); cfg != nil {
 		dataDir = cfg.LocalStorageDir
@@ -40,7 +43,7 @@ func MountM1BRoutes(s *Server) {
 
 	assetSvc, err := assets.NewService(assets.Deps{
 		Pool:    s.Pool(),
-		Store:   s.Storage(),
+		Store:   assetStorage,
 		PyTools: s.PyTools(),
 		Auth:    authFn,
 		DataDir: dataDir,

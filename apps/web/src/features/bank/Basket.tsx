@@ -1,3 +1,6 @@
+import { useMutation } from '@tanstack/react-query';
+import { requestJson } from '@/lib/api';
+import type { BankQuestion } from './catalog';
 import { ShoppingBasket, Trash2 } from 'lucide-react';
 import { Select } from '@/components/ui/primitives';
 import { total } from '../paper-builder/structure';
@@ -8,6 +11,22 @@ export function Basket({ bank }: { bank: BankState }) {
     selectedMap, setSelectedMap, changeClass, setBuilding, classes, classroom, feed, sources, rates,
     all, manage, ready, sections, score, resetFocus,
   } = bank;
+  const build = useMutation({
+    mutationFn: async (rows: BankQuestion[]) => {
+      if (!rows.some((q) => q.summary)) return rows;
+      const { items } = await requestJson<{ items: BankQuestion[] }>('/questions/details', {
+        method: 'POST',
+        body: JSON.stringify({ questionIds: rows.map((q) => q.id) }),
+      });
+      if (items.some((q, i) => q.updatedAt !== rows[i]?.updatedAt || q.poolStatus === 'incomplete')) {
+        void bank.client.invalidateQueries({ queryKey: ['pool-questions'] });
+        throw new Error('所选题目已更新，请重新核对试题篮。');
+      }
+      return items;
+    },
+    onSuccess: (rows) => setBuilding(rows),
+    onError: (error) => bank.push(error.message, 'error'),
+  });
   return (
     <>
       <section aria-label="试题篮" className="hb-stack hb-cart">
@@ -45,10 +64,10 @@ export function Basket({ bank }: { bank: BankState }) {
           </div>
           <button
             className="hb-btn hb-primary"
-            disabled={!ready.length || ready.length > 200 || ready.some((q) => manage.batch.busy(q.id))}
+            disabled={build.isPending || !ready.length || ready.length > 200 || ready.some((q) => manage.batch.busy(q.id))}
             onClick={() => {
               resetFocus();
-              setBuilding(ready);
+              build.mutate(ready);
             }}
           >
             进入组卷中心 →

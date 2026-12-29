@@ -314,7 +314,7 @@ func TestMigrate0017LosslessSSOTRetirementAndIdempotency(t *testing.T) {
 		t.Fatalf("expected idempotent 0 newly applied migrations, got %v", again)
 	}
 
-	if _, err := pool.Exec(ctx, `INSERT INTO hongbi_migrations(name) VALUES ('9999_unknown_future')`); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO hongbi_migrations(name) VALUES ('0017_unknown_name')`); err != nil {
 		t.Fatalf("insert unknown migration row: %v", err)
 	}
 	if _, err := RunMigrations(ctx, pool); err == nil || !strings.Contains(err.Error(), "unknown migration") {

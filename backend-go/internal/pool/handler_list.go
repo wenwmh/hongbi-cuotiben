@@ -120,7 +120,7 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 		if err != nil {
 			return err
 		}
-		if err := s.attachLiveUsageCounts(r.Context(), resp.Items, filter.ClassID); err != nil {
+		if err := s.attachLiveUsageCounts(r.Context(), resp.Items, filter.ClassID, filter.Summary); err != nil {
 			return err
 		}
 		s.bridge.WriteJSON(w, http.StatusOK, resp)
@@ -131,7 +131,7 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	if err := s.attachLiveUsageCounts(r.Context(), items, filter.ClassID); err != nil {
+	if err := s.attachLiveUsageCounts(r.Context(), items, filter.ClassID, filter.Summary); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, ListPoolQuestionsResponse{
@@ -141,7 +141,7 @@ func (s *Service) handleListQuestions(w http.ResponseWriter, r *http.Request) er
 	return nil
 }
 
-func (s *Service) attachLiveUsageCounts(ctx context.Context, items []PoolQuestionView, classID string) error {
+func (s *Service) attachLiveUsageCounts(ctx context.Context, items []PoolQuestionView, classID string, summary bool) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -155,6 +155,7 @@ func (s *Service) attachLiveUsageCounts(ctx context.Context, items []PoolQuestio
 	}
 	for i := range items {
 		items[i].UsageCount = counts[items[i].ID]
+		items[i].Summary = summary
 	}
 	return s.projectQuestions(ctx, items, classID)
 }
@@ -211,10 +212,12 @@ func (s *Service) handleGetQuestion(w http.ResponseWriter, r *http.Request) erro
 	if err := s.projectOne(r.Context(), &view, classID); err != nil {
 		return err
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, PoolQuestionDetailView{
-		PoolQuestionView: view,
-		Papers:           papers,
-	})
+	detail := PoolQuestionDetailView{PoolQuestionView: view, Papers: papers}
+	if err := s.pool.QueryRow(r.Context(), `SELECT evidence_image_key,panel_evidence FROM questions
+ WHERE id=$1 AND owner_id=$2`, row.ID, row.OwnerID).Scan(&detail.EvidenceImageKey, &detail.PanelEvidence); err != nil {
+		return err
+	}
+	s.bridge.WriteJSON(w, http.StatusOK, detail)
 	return nil
 }
 

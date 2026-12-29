@@ -52,6 +52,11 @@ export interface SearchIndexHealth {
 }
 
 export const adminApi = {
+  storageOrphans: (dryRun = true) =>
+    requestJson<{ dryRun: boolean; files: number; bytes: number; deleted: number }>('/admin/storage/orphans', {
+      method: 'POST',
+      body: JSON.stringify({ dryRun }),
+    }),
   searchIndex: () => requestJson<SearchIndexHealth>('/admin/search-index'),
   retryIndex: () => requestJson<{ queued: number }>('/admin/search-index/retry', { method: 'POST' }),
   getOverview: () => requestJson<AdminOverview>('/admin/overview'),

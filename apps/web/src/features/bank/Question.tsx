@@ -6,14 +6,17 @@ import { MathText } from '@/components/MathText';
 import { ModalDialog, Select } from '@/components/ui/primitives';
 import { api, ApiError } from '@/lib/api';
 import { isQuestionVersionConflictError } from '../papers/paperQuestionDraft';
-import { topicsOf } from './catalog';
+import { topicsOf, type BankQuestion } from './catalog';
 import { patchPoolLists, refreshSharedQuestion } from '../papers/libraryCache';
 
-export function Question({ q, answers = false }: { q: PoolQuestionView; answers?: boolean }) {
+export function Question({ q, answers = false }: { q: BankQuestion; answers?: boolean }) {
+  const deferredStem = q.summary && q.hasFigureSvg && !q.figureImageKey &&
+    !q.structuredOptions?.length && !q.parts?.length;
   return (
     <>
       <CompositeQuestionView
         {...q}
+        figureKind={deferredStem ? 'none' : q.figureKind}
         questionId={q.id}
         showPartAnswers={answers}
         figureImageUrl={q.figureImageKey ? api.poolQuestionFigureUrl(q.id, q.figureImageKey) : null}

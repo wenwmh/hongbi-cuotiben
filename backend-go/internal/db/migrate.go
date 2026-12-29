@@ -2,10 +2,14 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"embed"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -70,9 +74,9 @@ func runMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, maxName string) 
 	if err != nil {
 		return nil, err
 	}
-	known := make(map[string]struct{}, len(files))
+	known := make(map[string]string, len(files))
 	for _, f := range files {
-		known[f.Name] = struct{}{}
+		known[f.Name] = fmt.Sprintf("%x", sha256.Sum256([]byte(f.SQL)))
 	}
 
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
@@ -92,20 +96,34 @@ func runMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, maxName string) 
 		return nil, fmt.Errorf("ensure hongbi_migrations table: %w", err)
 	}
 
-	rows, err := tx.Query(ctx, "SELECT name FROM hongbi_migrations")
+	if _, err := tx.Exec(ctx, "ALTER TABLE hongbi_migrations ADD COLUMN IF NOT EXISTS checksum text"); err != nil {
+		return nil, fmt.Errorf("ensure migration checksums: %w", err)
+	}
+	maxVersion := migrationVersion(files[len(files)-1].Name)
+	rows, err := tx.Query(ctx, "SELECT name, checksum FROM hongbi_migrations")
 	if err != nil {
 		return nil, fmt.Errorf("query applied migrations: %w", err)
 	}
 	applied := make(map[string]struct{})
 	for rows.Next() {
 		var name string
-		if err := rows.Scan(&name); err != nil {
+		var checksum *string
+		if err := rows.Scan(&name, &checksum); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan applied migration: %w", err)
 		}
-		if _, ok := known[name]; !ok {
+		expected, ok := known[name]
+		if !ok && migrationVersion(name) > maxVersion {
+			slog.WarnContext(ctx, "database has a newer migration, continuing in additive rollback mode", "migration", name, "binary_max_version", maxVersion)
+			continue
+		}
+		if !ok {
 			rows.Close()
 			return nil, fmt.Errorf("database contains unknown migration %q; refusing to modify incompatible database", name)
+		}
+		if checksum != nil && *checksum != expected {
+			rows.Close()
+			return nil, fmt.Errorf("migration checksum mismatch for %q", name)
 		}
 		applied[name] = struct{}{}
 	}
@@ -115,6 +133,11 @@ func runMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, maxName string) 
 	}
 	rows.Close()
 
+	// Legacy installations only recorded names. Establish a baseline once.
+	if _, err := tx.Exec(ctx, `UPDATE hongbi_migrations m SET checksum=entry.value
+ FROM jsonb_each_text($1::jsonb) entry WHERE m.name=entry.key AND m.checksum IS NULL`, known); err != nil {
+		return nil, fmt.Errorf("record legacy migration checksums: %w", err)
+	}
 	var newlyApplied []string
 	for _, f := range files {
 		if maxName != "" && f.Name > maxName {
@@ -126,7 +149,7 @@ func runMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, maxName string) 
 		if _, err := tx.Exec(ctx, f.SQL); err != nil {
 			return nil, fmt.Errorf("apply migration %s: %w", f.Name, err)
 		}
-		if _, err := tx.Exec(ctx, "INSERT INTO hongbi_migrations(name) VALUES ($1)", f.Name); err != nil {
+		if _, err := tx.Exec(ctx, "INSERT INTO hongbi_migrations(name,checksum) VALUES ($1,$2)", f.Name, known[f.Name]); err != nil {
 			return nil, fmt.Errorf("record migration %s: %w", f.Name, err)
 		}
 		newlyApplied = append(newlyApplied, f.Name)
@@ -136,4 +159,18 @@ func runMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, maxName string) 
 		return nil, fmt.Errorf("commit migration tx: %w", err)
 	}
 	return newlyApplied, nil
+}
+
+var migrationName = regexp.MustCompile(`^([0-9]{4,})_[a-zA-Z0-9_]+$`)
+
+func migrationVersion(name string) int {
+	match := migrationName.FindStringSubmatch(name)
+	if match == nil {
+		return -1
+	}
+	version, err := strconv.Atoi(match[1])
+	if err != nil {
+		return -1
+	}
+	return version
 }

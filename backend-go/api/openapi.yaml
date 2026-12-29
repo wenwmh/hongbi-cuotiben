@@ -252,6 +252,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/admin/storage/orphans:
+    post:
+      operationId: inspectStorageOrphans
+      summary: Inspect unreferenced local assets older than 24 hours and optionally delete them
+      tags: [Admin]
+      x-roles: [admin]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                dryRun: {type: boolean, default: true}
+      responses:
+        '200':
+          description: Eligible files, bytes and actual deletion count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dryRun, files, bytes, deleted]
+                properties:
+                  dryRun: {type: boolean}
+                  files: {type: integer}
+                  bytes: {type: integer, format: int64}
+                  deleted: {type: integer}
+        '400': {description: Invalid request}
+        '401': {description: Sign-in required}
+        '403': {description: Admin required}
+        '409': {description: Storage backend does not support local inspection}
   /api/admin/search-index:
     get:
       operationId: getAdminSearchIndex
@@ -6474,6 +6505,84 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/questions/details:
+    post:
+      operationId: getSelectedQuestions
+      summary: Load full owned questions in basket order
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [questionIds]
+              properties:
+                questionIds: {type: array, minItems: 1, maxItems: 200, uniqueItems: true, items: {type: string}}
+      responses:
+        '200':
+          description: Full questions with nested panels
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PoolQuestionListResponse'}
+        '400': {description: Invalid selection}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
+        '404': {description: Selection contains unavailable questions}
+  /api/questions/archive/export:
+    post:
+      operationId: exportQuestionArchive
+      summary: Export owned questions with portable media and revision metadata
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [questionIds]
+              properties:
+                questionIds: {type: array, minItems: 1, maxItems: 200, uniqueItems: true, items: {type: string}}
+      responses:
+        '200':
+          description: ZIP containing manifest.json with version 1 and questions, plus assets/ references
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid selection or archive too large}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
+        '404': {description: Selection contains unavailable questions}
+        '409': {description: Illustration unavailable}
+  /api/questions/archive/import:
+    post:
+      operationId: importQuestionArchive
+      summary: Import a version 1 ZIP as new questions and quarantine all external bitmaps
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      requestBody:
+        required: true
+        content:
+          application/zip:
+            schema: {type: string, format: binary}
+      responses:
+        '201':
+          description: Imported IDs and number of incomplete questions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [questionIds, incomplete]
+                properties:
+                  questionIds: {type: array, items: {type: string}}
+                  incomplete: {type: integer}
+        '400': {description: Invalid ZIP, manifest, media or size}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
+        '409': {description: Storage unavailable}
+        '429': {description: Upload limit exceeded}
   /api/questions:
     get:
       operationId: getQuestions
@@ -6485,6 +6594,8 @@ paths:
         - teacher
       parameters:
         - {name: structured, in: query, schema: {type: integer, enum: [1]}, description: Use structured recall in hybrid mode}
+        - {name: summary, in: query, schema: {type: boolean}, description: Omit heavy media and solutions and return hasFigureSvg and paperIds}
+        - {name: topicId, in: query, schema: {type: string}, description: Taxonomy node or legacy topic ID}
         - {name: primaryTopic, in: query, schema: {type: string}}
         - {name: difficulty, in: query, schema: {enum: [easy, medium, hard]}}
         - {name: assessmentSource, in: query, schema: {enum: [homework, exit_ticket, exam]}}

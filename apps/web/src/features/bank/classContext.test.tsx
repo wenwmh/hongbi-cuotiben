@@ -269,3 +269,32 @@ it('案头录入试卷入口只消费一次 create=1，保留班级和页签，�
   await navigate('/papers?tab=papers&create=1');
   expect(await screen.findByRole('dialog', { name: /上传试卷/ })).toBeVisible();
 });
+
+// @regression HB-REG-REAL-E2E-20261229
+it('待审目录跨状态筛选，打开解析时才加载题图详情', async () => {
+  const fallback = globalThis.fetch;
+  const row = {
+    id: 'pending', poolStatus: 'candidate', kind: 'written', figureKind: 'geometry',
+    stemLatex: '待核对图形', knowledgePoints: [], defaultMaxScore: 5, usageCount: 0,
+    hasFigureSvg: true, pendingVector: true, paperIds: [], summary: true,
+  };
+  const detail = vi.fn(() => Response.json({ ...row, summary: false, analysisLatex: '面积解析', papers: [] }));
+  vi.stubGlobal('fetch', async (input: string) => {
+    const { pathname, searchParams } = new URL(input, 'http://localhost');
+    if (pathname === '/api/questions/pending') return detail();
+    if (pathname === '/api/questions') {
+      const items = searchParams.get('poolStatus') === 'all' && searchParams.get('summary') ? [row] : [];
+      return Response.json({ items, total: items.length });
+    }
+    return fallback(input);
+  });
+  openPage('/papers?tab=pool&classId=b');
+  const pending = await screen.findByRole('button', { name: /待审矢量图.*1/ });
+  fireEvent.click(pending);
+  expect(await screen.findByText('待核对图形')).toBeVisible();
+  expect(screen.getByRole('button', { name: '全部状态' })).toHaveAttribute('aria-pressed', 'true');
+  expect(detail).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '查看配图与解析' }));
+  expect(await screen.findByText('面积解析')).toBeVisible();
+  expect(detail).toHaveBeenCalledTimes(1);
+});

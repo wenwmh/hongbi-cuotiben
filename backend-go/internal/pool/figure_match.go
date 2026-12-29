@@ -2,11 +2,10 @@ package pool
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -182,19 +181,5 @@ func (s *Service) cleanupRetiredFigureKeys(keys []string) {
 	}
 	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	for _, key := range unique {
-		optNeedle, _ := json.Marshal([]map[string]string{{"figureImageKey": key}})
-		partOptNeedle, _ := json.Marshal([]map[string]any{
-			{"structuredOptions": []map[string]string{{"figureImageKey": key}}},
-		})
-		ref, err := s.q.IsFigureKeyReferenced(bgCtx, sqlcgen.IsFigureKeyReferencedParams{
-			FigureKey:     key,
-			OptNeedle:     optNeedle,
-			PartOptNeedle: partOptNeedle,
-		})
-		if err != nil || ref == nil || *ref {
-			continue
-		}
-		_ = s.store.Delete(bgCtx, key)
-	}
+	_ = db.DeleteOrphans(bgCtx, s.pool, s.store, unique)
 }

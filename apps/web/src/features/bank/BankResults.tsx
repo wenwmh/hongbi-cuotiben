@@ -1,3 +1,4 @@
+import { useQuestionDetail, AnswerPreview } from './QuestionDetail';
 import { PencilRuler, Trash2, RotateCcw } from 'lucide-react';
 import { getPoolStatusMeta } from '@/lib/format';
 import { Checkbox } from '@/components/ui/controls';
@@ -48,6 +49,7 @@ export function BankResults({ bank }: { bank: BankState }) {
     resetFocus,
     reset,
   } = bank;
+  const detail = useQuestionDetail(bank.push);
   const paginated = count > pageSize;
   const bulkBarSpace = selected.length > 0 && 'pb-24 max-sm:pb-36';
   return (
@@ -94,7 +96,7 @@ export function BankResults({ bank }: { bank: BankState }) {
           const rate = classroom && classRate(q, rates.data?.get(q.id));
           const hasClassStats = classroom && (q.classApplicableCount === 0 ||
             (feed.isSuccess && (!batches.length || rates.isSuccess)));
-          const refs = sources.data?.byQuestion.get(q.id);
+          const refs = sources.byQuestion?.get(q.id);
           return (
             <li className="hb-panel hb-card" key={q.id} data-pool-question-id={q.id}>
               <div className="hb-row hb-note">
@@ -136,7 +138,8 @@ export function BankResults({ bank }: { bank: BankState }) {
               {!!q.occurrences?.length && (
                 <p className="hb-note">{q.occurrences.map(o => o.title + ' · 第 ' + o.no + ' 题').join(' / ')}</p>
               )}
-              <Question q={q} answers={solution === q.id} />
+              {solution === q.id && q.summary ? <AnswerPreview question={q} /> :
+                <Question q={q} answers={solution === q.id} />}
               <div className="hb-between">
                 <div className="hb-row hb-note">
                   {q.defaultMaxScore} 分 · {getPoolStatusMeta(q.poolStatus).label}
@@ -161,14 +164,14 @@ export function BankResults({ bank }: { bank: BankState }) {
                     </button>
                   )}
                   <button className="hb-link" onClick={() => setSolution(solution === q.id ? '' : q.id)}>
-                    {solution === q.id ? '收起解析' : '查看解析'}
+                    {solution === q.id ? '收起解析' : q.summary && q.hasFigureSvg ? '查看配图与解析' : '查看解析'}
                   </button>
-                  <button className="hb-link" disabled={busy} onClick={() => setEditing(q)}>
+                  <button className="hb-link" disabled={busy} onClick={() => detail(q, setEditing)}>
                     校题与标签
                   </button>
-                  {(q.figureImageKey || q.figureSvg || requiresReview(q)) && (
+                  {(q.figureImageKey || q.figureSvg || q.hasFigureSvg || requiresReview(q)) && (
                     <>
-                      <button className="hb-link" disabled={busy} onClick={() => setReview(q)}>
+                      <button className="hb-link" disabled={busy} onClick={() => detail(q, setReview)}>
                         {requiresReview(q) ? '待审矢量图' : '审矢量图'}
                       </button>
                       <button

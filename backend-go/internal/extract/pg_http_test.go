@@ -111,8 +111,8 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = h.Pool.Exec(ctx,
-		`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, figure_kind, figure_mode, usage_count, created_at, updated_at)
-		 VALUES ($1, $2, 'verified', '数学', 'written', 5, '已知正方形 ABCD', 'geometry', 'auto', 1, $3, $3)`,
+		`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, figure_kind, figure_mode, figure_image_key, usage_count, created_at, updated_at)
+		 VALUES ($1, $2, 'verified', '数学', 'written', 5, '已知正方形 ABCD', 'geometry', 'auto', 'papers/source/figures/crop.png', 1, $3, $3)`,
 		qID, teacherID, t0,
 	)
 	if err != nil {
@@ -207,6 +207,13 @@ func TestPG16_RedrawFigure_SuccessAndCancelZeroDirtyWrite(t *testing.T) {
 	}
 	if !strings.Contains(redrawResp.FigureSvg, `<rect`) || redrawResp.FigureMode != "svg" {
 		t.Fatalf("expected sanitized SVG in response, got %+v", redrawResp)
+	}
+	var isolated bool
+	if err := h.Pool.QueryRow(ctx, `SELECT figure_image_key IS NULL AND evidence_image_key='papers/source/figures/crop.png'
+ AND (SELECT count(*) FROM question_revisions WHERE question_id=$1)=2
+ AND EXISTS(SELECT FROM question_figures WHERE question_id=$1 AND kind='svg' AND gate2='passed')
+ FROM questions WHERE id=$1`, qID).Scan(&isolated); err != nil || !isolated {
+		t.Fatalf("expected exactly one committed redraw and private evidence: %v", err)
 	}
 	var dbQSvg, dbPqSvg *string
 	_ = h.Pool.QueryRow(ctx, `SELECT figure_svg FROM questions WHERE id = $1`, qID).Scan(&dbQSvg)

@@ -39,8 +39,8 @@ const poolQuestionSelectFull = `
 
 const poolQuestionSelectSummary = `
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
-  options_json, structured_options, option_layout, parts,
-  answer_latex, ''::text AS analysis_latex, answer_source,
+  options_json, catalog_panels(structured_options), option_layout, catalog_panels(parts),
+  ''::text, ''::text AS analysis_latex, answer_source,
   figure_kind, NULL::jsonb AS diagram_spec, NULL::text AS figure_svg, NULL::text AS figure_tikz, figure_caption,
   figure_image_key, figure_mode, knowledge_points, '[]'::jsonb AS rubric,
   content_fingerprint, variant_of_id, usage_count, normalized_text,
@@ -86,6 +86,10 @@ func buildQuestionWhere(f questionListFilter, args *[]any) []string {
 	if f.TopicID != "" {
 		topic := add(f.TopicID)
 		clauses = append(clauses, fmt.Sprintf(`(questions.knowledge_points ? %[1]s::text
+ OR questions.topic_ids ?| ARRAY(WITH RECURSIVE tree(id) AS (
+   SELECT id FROM taxonomy_nodes WHERE id=%[1]s::text
+   UNION SELECT n.id FROM taxonomy_nodes n JOIN tree ON n.parent_id=tree.id
+ ) SELECT id FROM tree)
  OR EXISTS (SELECT 1 FROM topics t WHERE t.owner_id = questions.owner_id AND t.id = %[1]s
             AND questions.knowledge_points ? t.title)
  OR EXISTS (SELECT 1 FROM mistakes m WHERE m.question_id = questions.id AND m.owner_id = questions.owner_id

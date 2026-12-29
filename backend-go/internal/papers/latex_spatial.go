@@ -2,11 +2,11 @@ package papers
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -42,28 +42,7 @@ func (s *Service) cleanupRetiredFigureKeys(ctx context.Context, keys []string) {
 	if s.store == nil || len(keys) == 0 {
 		return
 	}
-	seen := make(map[string]struct{}, len(keys))
-	for _, k := range keys {
-		t := strings.TrimSpace(k)
-		if t == "" {
-			continue
-		}
-		if _, dup := seen[t]; dup {
-			continue
-		}
-		seen[t] = struct{}{}
-		optNeedle, _ := json.Marshal([]map[string]string{{"figureImageKey": t}})
-		partNeedle, _ := json.Marshal([]map[string]any{{"structuredOptions": []map[string]string{{"figureImageKey": t}}}})
-		ref, err := s.q.IsFigureKeyReferenced(ctx, sqlcgen.IsFigureKeyReferencedParams{
-			FigureImageKey: &t,
-			Column2:        optNeedle,
-			Column3:        partNeedle,
-		})
-		if err != nil || ref {
-			continue
-		}
-		_ = s.store.Delete(ctx, t)
-	}
+	_ = db.DeleteOrphans(ctx, s.pool, s.store, keys)
 }
 
 func pruneStaleSpatialRegionsTx(

@@ -92,7 +92,7 @@ func (s *Service) handleSimilar(w http.ResponseWriter, r *http.Request) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := s.attachLiveUsageCounts(r.Context(), resp.Items, classID); err != nil {
+	if err := s.attachLiveUsageCounts(r.Context(), resp.Items, classID, false); err != nil {
 		return err
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, resp)

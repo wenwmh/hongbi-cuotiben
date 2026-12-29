@@ -1,5 +1,6 @@
+import { useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { PaperDetail, PoolQuestionView } from '@hongbi/schema';
+import type { Paper, PaperDetail, PoolQuestionView } from '@hongbi/schema';
 import {
   api,
   requestJson,
@@ -15,6 +16,11 @@ export const pageSize = 50;
 
 // Optional projections are absent on pre-assessment servers.
 export type BankQuestion = PoolQuestionView & {
+  summary?: boolean;
+  hasFigureSvg?: boolean;
+  evidenceImageKey?: string;
+  panelEvidence?: Record<string, string>;
+  paperIds?: string[];
   difficulty?: 'easy' | 'medium' | 'hard' | null;
   assessmentSource?: AssessmentSource | null;
   primaryTopic?: string;
@@ -36,9 +42,9 @@ export function classRate(q: BankQuestion, fallback?: { missed: number; count: n
   return fallback?.count ? fallback.missed / fallback.count : undefined;
 }
 
-type PageParams = ListPoolQuestionsParams & { classId?: string };
+type PageParams = ListPoolQuestionsParams & { classId?: string; summary?: boolean };
 export function listQuestions(params: PageParams, signal: AbortSignal) {
-  if (!params.classId) return api.listPoolQuestions(params);
+  if (!params.classId && !params.summary) return api.listPoolQuestions(params);
   const query = new URLSearchParams();
   if (params.q) query.set('structured', '1');
   for (const [key, value] of Object.entries(params)) {
@@ -63,11 +69,11 @@ export function difficulty(q: BankQuestion) {
   return q.defaultMaxScore <= 4 ? '基础' : '中等';
 }
 
-type Figure = { figureImageKey?: string | null; figureSvg?: string | null };
+type Figure = { hasFigureSvg?: boolean; figureImageKey?: string | null; figureSvg?: string | null };
 
 function missingVector(figures: Figure[]) {
-  const media = figures.filter((item) => item.figureImageKey || item.figureSvg);
-  return !media.length || media.some((item) => !sanitizeSvgClient(item.figureSvg ?? ''));
+  const media = figures.filter((item) => item.figureImageKey || item.figureSvg || item.hasFigureSvg);
+  return !media.length || media.some((item) => !item.hasFigureSvg && !sanitizeSvgClient(item.figureSvg ?? ''));
 }
 
 export function needsVector(q: PoolQuestionView) {
@@ -88,12 +94,13 @@ export function requiresReview(q: BankQuestion) {
 
 export async function loadCatalog(params: PageParams, signal: AbortSignal) {
   const rows = new Map<string, PoolQuestionView>();
-  for (let offset = 0; ; offset += pageSize) {
+  const limit = params.summary ? 200 : pageSize;
+  for (let offset = 0; ; offset += limit) {
     signal.throwIfAborted();
-    const page = await listQuestions({ ...params, offset, limit: pageSize }, signal);
+    const page = await listQuestions({ ...params, offset, limit }, signal);
     const prior = rows.size;
     for (const row of page.items) rows.set(row.id, row);
-    if (offset + pageSize >= page.total || rows.size === prior) {
+    if (offset + limit >= page.total || rows.size === prior) {
       return { items: [...rows.values()], total: rows.size, searchWindow: page.searchWindow };
     }
   }
@@ -112,6 +119,33 @@ async function readEach<T, R>(items: T[], read: (item: T) => Promise<R>, signal:
   }
   await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
   return results;
+}
+
+export function useCatalogSources(papers: Paper[], catalog: BankQuestion[]) {
+  const projected = useMemo(() => {
+    if (!catalog.length || !catalog.some((q) => Array.isArray(q.paperIds))) return;
+    const paperMap = new Map(papers.map((p) => [p.id, p]));
+    const byQuestion = new Map<string, Paper[]>();
+    const counts = new Map<string, number>();
+    for (const q of catalog) {
+      const sources = new Set<Paper>();
+      for (const id of q.paperIds ?? []) {
+        const paper = paperMap.get(id);
+        if (paper) sources.add(paper);
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      byQuestion.set(q.id, [...sources]);
+    }
+    return { byQuestion, counts };
+  }, [papers, catalog]);
+  const ids = projected || !catalog.length ? [] : papers.filter((p) => p.status === 'done').map((p) => p.id);
+  const legacy = usePaperSources(ids);
+  return {
+    isError: legacy.isError,
+    byQuestion: projected?.byQuestion ?? legacy.data?.byQuestion,
+    count: (id: string) => projected ? projected.counts.get(id) ?? 0 : legacy.data?.byId.get(id)?.questions.length,
+    legacyPapers: legacy.data?.byId,
+  };
 }
 
 export function usePaperSources(ids: string[]) {
