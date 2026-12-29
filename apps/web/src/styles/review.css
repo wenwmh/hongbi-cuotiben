@@ -24,7 +24,7 @@
   font-weight: 500;
   color: var(--ink-secondary);
 }
-.review-work button:disabled { cursor: default; color: #7a8595; }
+.review-work button:disabled { cursor: default; color: var(--ink-faint); }
 .review-work button:enabled:hover, .review-work a:hover { color: var(--brand); background: var(--brand-tint); }
 .review-work button[aria-pressed=true], .review-work button[aria-expanded=true] {
   background: var(--brand-tint);
@@ -63,12 +63,12 @@
 .review-filters span, .review-item > span { font: 13px var(--font-mono); }
 .review-queue p { padding: 19px 9px 10px; border-top: 1px solid var(--border-default); margin-top: 15px; font-size: 12px; color: var(--ink-muted); }
 .review-queue .review-item { width: 100%; justify-content: start; text-align: left; padding: 11px 9px; border: 1px solid transparent; }
-.review-item[aria-current=true] { background: #f1f5fa; border-color: var(--brand-border); }
+.review-item[aria-current=true] { background: var(--bg-subtle); box-shadow: inset 2px 0 0 var(--ink-primary); }
 .review-item > span { min-width: 32px; max-width: 36%; color: var(--brand); }
 .review-item b { color: var(--ink-primary); font-size: 14px; font-weight: 600; }
 .review-item small { display: block; color: var(--ink-muted); margin-top: 2px; font-size: 12px; }
 .review-item svg { margin-left: auto; }
-.review-stage { display: flex; flex-direction: column; background: #edf1f6; }
+.review-stage { display: flex; flex-direction: column; background: var(--bg-subtle); }
 .review-tools, .review-pages, .review-reference { flex: none; background: white; padding: 10px 16px; }
 .review-tools { border-bottom: 1px solid var(--border-default); flex-wrap: wrap; }
 .review-tools strong { font-size: 15px; margin-right: auto; }
@@ -82,7 +82,7 @@
 .review-anchor { width: 10px; height: 24px; left: -12px; border-left: 3px solid var(--verdict-wrong); }
 .review-pages { flex-wrap: wrap; border-block: 1px solid var(--border-default); max-height: 120px; overflow: auto; justify-content: center; }
 .review-pages button { border: 1px solid var(--border-default); }
-.review-pages button[aria-pressed=true] { border-color: var(--brand); }
+.review-pages button[aria-pressed=true] { border-color: var(--border-strong); }
 .review-reference { padding: 7px 16px; overflow: auto; max-height: 36%; }
 .review-reference > div { padding: 6px 10px 15px; font-family: var(--font-serif); font-size: 16px; line-height: 1.8; }
 .review-reference strong { display: block; font: 600 13px var(--font-sans); color: var(--brand); margin-top: 10px; }
@@ -111,7 +111,7 @@
 .review-actions button, .review-work .primary { width: 100%; min-height: 42px; border: 1px solid var(--border-default); font-size: 14px; }
 .review-work .primary { color: white; background: var(--brand); border-color: var(--brand); }
 .review-work .primary:enabled:hover { background: var(--brand-hover); color: white; }
-.review-work .primary kbd { color: white; background: transparent; border-color: #8193aa; }
+.review-work .primary kbd { color: white; background: transparent; border-color: var(--ink-faint); }
 .review-secondary { justify-content: space-between; flex-wrap: wrap; margin-top: 12px; gap: 0; }
 .review-secondary button { padding-inline: 4px; }
 .review-work input, .review-work textarea { padding: 6px; border-radius: 5px; border: 1px solid var(--border-strong); }

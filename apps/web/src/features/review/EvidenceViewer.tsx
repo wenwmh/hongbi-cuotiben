@@ -121,7 +121,7 @@ export function EvidenceViewer({ task, draft, change, ready, onReady }: ViewerPr
     </div>}
     <div className="review-pages">
       {Array.from({ length: submission.pageCount }, (_, i) =>
-        <button key={i} className="aria-pressed:border-[var(--border-strong)]!" aria-pressed={page === i + 1} onClick={() => {
+        <button key={i} aria-pressed={page === i + 1} onClick={() => {
           if (page === i + 1) return;
           setFailed(false);
           setFocus(undefined);

@@ -47,7 +47,7 @@ export function useAttemptView(userId: string | null, current: StudentMistakeRec
             key={attempt.questionResultId}
             type="button"
             aria-pressed={resultId === attempt.questionResultId}
-            className="min-h-10 rounded-lg border border-[#E2E8F0] px-3 py-1 aria-pressed:bg-[#16324F] aria-pressed:text-white"
+            className="min-h-10 rounded-lg border border-[var(--border-default)] px-3 py-1 aria-pressed:bg-[var(--action-primary)] aria-pressed:text-white"
             onClick={() => focus.select(attempt.questionResultId)}
           >
             {attempt.questionResultId === latestId ? '最新作答' : '历史作答'} ·{' '}
@@ -59,7 +59,7 @@ export function useAttemptView(userId: string | null, current: StudentMistakeRec
   );
   const unavailable = historical && (!history.data || history.isError);
   const status = unavailable && (
-    <div className="rounded-lg border border-[#E2E8F0] bg-white p-4 text-sm">
+    <div className="rounded-lg border border-[var(--border-default)] bg-white p-4 text-sm">
       {controls}
       <p role="status">{history.isPending ? '正在读取历史作答…' : '暂时无法查看这次作答。'}</p>
       {history.isError && (

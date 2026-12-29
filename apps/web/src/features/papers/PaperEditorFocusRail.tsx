@@ -44,7 +44,7 @@ export function PaperEditorFocusRail({ questions, activeId, expanded, onToggle, 
   onSelect: (id: string, shift: boolean) => void;
 }) {
   return (
-    <nav aria-label="题号速览" className="flex w-[48px] shrink-0 flex-col border-r border-[var(--border-default)] bg-[#F7F9FC]">
+    <nav aria-label="题号速览" className="flex w-[48px] shrink-0 flex-col border-r border-[var(--border-default)] bg-[var(--bg-canvas)]">
       <button type="button" aria-label={expanded ? '收起大纲' : '展开大纲'} aria-expanded={expanded}
         className="grid h-11 shrink-0 place-items-center border-b border-[var(--border-default)] bg-white" onClick={onToggle}>
         <ListTree className="h-4 w-4" />
@@ -59,9 +59,9 @@ export function PaperEditorFocusRail({ questions, activeId, expanded, onToggle, 
             <button key={q.id} type="button" aria-current={activeId === q.id ? 'true' : undefined}
               title={`第 ${q.no} 题 · ${status}`} aria-label={`第 ${q.no} 题 · ${status}`}
               onClick={(event) => onSelect(q.id, event.shiftKey)}
-              className="relative block h-10 w-full truncate px-1 text-xs tabular-nums transition-colors duration-150 hover:bg-white aria-current:border-l-2 aria-current:border-[#16324F] aria-current:bg-white aria-current:font-bold">
+              className="relative block h-10 w-full truncate px-1 text-xs tabular-nums transition-colors duration-150 hover:bg-white aria-current:border-l-2 aria-current:border-[var(--ink-primary)] aria-current:bg-white aria-current:font-bold">
               {q.no}
-              <span className={`absolute right-1 top-1 h-1 w-1 rounded-full ${invalid ? 'bg-[#A83A2A]' : pending ? 'bg-[#16324F]' : 'bg-[#BFC9D9]'}`} />
+              <span className={`absolute right-1 top-1 h-1 w-1 rounded-full ${invalid ? 'bg-[var(--verdict-wrong)]' : pending ? 'bg-[var(--ink-primary)]' : 'bg-[var(--border-active)]'}`} />
             </button>
           );
         })}
@@ -75,7 +75,7 @@ export function EditorPreview({ focus, children }: { focus: boolean; children: R
   if (!focus) return preview;
   return (
     <details className="sticky top-0 z-10 order-first shrink-0 border-b [&>div]:max-h-[38vh] border-[var(--border-default)] bg-white">
-      <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-[#16324F]">实时预览与配图重绘</summary>
+      <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-[var(--ink-primary)]">实时预览与配图重绘</summary>
       {preview}
     </details>
   );
