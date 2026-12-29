@@ -368,7 +368,7 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
     expect(screen.getByText(/采分点合计 8 分 \/ 本题满分 8 分/)).toBeInTheDocument();
     expect(screen.queryByRole('status')).toBeNull();
     // 右侧实时预览表同步展示采分点明细
-    expect(screen.getByText('采分点明细（Rubric）')).toBeInTheDocument();
+    expect(screen.getByText('采分点明细')).toBeInTheDocument();
     expect(screen.getByText('正确求得解析式')).toBeInTheDocument();
     expect(screen.getByText('漏掉边界情况扣 2 分')).toBeInTheDocument();
 
@@ -529,6 +529,7 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
 
     renderAt('/batches/b1/submissions/s1');
 
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     // 1. 初始加载：第 22 题在 P3，跨页胶囊 P3 / P4 可见
     expect(await screen.findByText('第 22 题')).toBeInTheDocument();
     expect(screen.getByText('3 / 4')).toBeInTheDocument();

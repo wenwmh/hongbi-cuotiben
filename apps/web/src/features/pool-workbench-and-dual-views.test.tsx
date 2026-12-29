@@ -982,7 +982,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       await waitFor(() => expect(button).toBeEnabled());
       return mockApi.updatePaperQuestion.mock.calls[count - 1][1];
     };
-    fireEvent.change(screen.getByLabelText(/母题公共题干 LaTeX/), { target: { value: '仅改题干' } });
+    fireEvent.change(screen.getByLabelText(/母题公共题干内容/), { target: { value: '仅改题干' } });
     const textOnly = await save(1);
     expect(textOnly.stemLatex).toBe('仅改题干');
     expect(Object.keys(textOnly).filter((field) => field.startsWith('figure'))).toEqual([]);

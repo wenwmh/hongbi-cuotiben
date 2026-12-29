@@ -135,7 +135,7 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
                     <Save className="h-3.5 w-3.5" />
                     <div className="flex flex-col">
                       <span>勘误同步（默认）</span>
-                      <span className="text-[10.5px] text-[var(--ink-muted)]">
+                      <span className="text-[12px] text-[var(--ink-muted)]">
                         同步更新引用此题的所有试卷
                       </span>
                     </div>
@@ -145,7 +145,7 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
                     <GitFork className="h-3.5 w-3.5 text-[var(--brand)]" />
                     <div className="flex flex-col">
                       <span>另存为本卷独立变式题</span>
-                      <span className="text-[10.5px] text-[var(--ink-muted)]">
+                      <span className="text-[12px] text-[var(--ink-muted)]">
                         在题库新建变式，仅将本卷这一题改为引用变式
                       </span>
                     </div>
@@ -164,14 +164,14 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
       )}
       <div className="grid grid-cols-3 gap-2">
         <div>
-          <label htmlFor={`q-${question.id}-no`} className="mb-1 block text-[11px] text-[var(--ink-secondary)]">
+          <label htmlFor={`q-${question.id}-no`} className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
             题号
           </label>
           <Input
             id={`q-${question.id}-no`}
             value={no}
             onChange={(e) => setNo(e.target.value)}
-            className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+            className={cn('sm:h-8 max-sm:min-h-[40px] text-[16px] leading-relaxed', SOLID_FOCUS_RING)}
           />
         </div>
         <Field label="题型">
@@ -194,14 +194,14 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
         </Field>
         <div>
           <div className="mb-1 flex items-center justify-between gap-1">
-            <label htmlFor={`q-${question.id}-max-score`} className="block text-[11px] text-[var(--ink-secondary)]">
+            <label htmlFor={`q-${question.id}-max-score`} className="block text-[12px] text-[var(--ink-secondary)]">
               {hasParts ? '母题总分（自动汇总）' : '满分'}
             </label>
             {hasParts && Math.abs(Number(maxScoreText) - partsAnalysis.totalScore) > 0.01 && (
               <button
                 type="button"
                 onClick={scalePartsToParentTotal}
-                className="text-[10.5px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
+                className="text-[12px] font-medium text-[var(--brand)] hover:underline cursor-pointer"
               >
                 等比缩放小问
               </button>
@@ -211,7 +211,7 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
             id={`q-${question.id}-max-score`}
             value={maxScoreText}
             onChange={(e) => setMaxScoreText(e.target.value)}
-            className={cn('sm:h-8 max-sm:min-h-[40px] font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+            className={cn('sm:h-8 max-sm:min-h-[40px] text-[16px] leading-relaxed', SOLID_FOCUS_RING)}
           />
         </div>
       </div>
@@ -219,16 +219,16 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
       <div>
         <label
           htmlFor={`q-${question.id}-stem`}
-          className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]"
+          className="mb-1 block text-[12px] font-medium text-[var(--ink-secondary)]"
         >
-          {hasParts ? '母题公共题干 LaTeX 源码 *' : '题干 LaTeX 源码 *'}
+          {hasParts ? '母题公共题干内容（支持公式） *' : '题干内容（支持公式） *'}
         </label>
         <Textarea
           id={`q-${question.id}-stem`}
           rows={stemRows}
           value={stemLatex}
           onChange={(e) => setStemLatex(e.target.value)}
-          className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
+          className={cn('text-[16px] leading-relaxed', SOLID_FOCUS_RING)}
         />
       </div>
 

@@ -1,0 +1,19 @@
+/* 共享批注控件仍含旧字号，在核分台统一采用辅助文字令牌。 */
+.grade-workspace {
+  --text-xs: var(--type-meta-size);
+}
+
+.grade-workspace :is([class*="text-[10"], [class*="text-[11"]) {
+  font-size: var(--type-meta-size);
+}
+
+[data-slot=grade-cards-scroll] [data-slot=student-answer-hero] + div {
+  overflow-wrap: anywhere;
+}
+
+[data-slot=grade-cards-scroll] [aria-keyshortcuts]::after {
+  content: attr(aria-keyshortcuts);
+  font-family: var(--font-mono);
+  color: var(--ink-muted);
+  margin-left: 6px;
+}

@@ -36,7 +36,7 @@ export function CompositeParts({ editor }: { editor: QuestionEditor }) {
             variant="secondary"
             disabled={partDrafts.length >= 20 || saveMutation.isPending}
             onClick={addPartRow}
-            className={cn('sm:h-6 max-sm:min-h-[40px] px-2 text-[11px]', SOLID_FOCUS_RING)}
+            className={cn('sm:h-6 max-sm:min-h-[40px] px-2 text-[12px]', SOLID_FOCUS_RING)}
           >
             <Plus className="h-3 w-3" />
             添加小问
@@ -46,7 +46,7 @@ export function CompositeParts({ editor }: { editor: QuestionEditor }) {
         {hasParts && partsAnalysis.firstError && (
           <div
             role="alert"
-            className="flex items-center gap-1.5 rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2.5 py-1.5 text-[11px] text-[var(--verdict-wrong)]"
+            className="flex items-center gap-1.5 rounded-[4px] border border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-tint)] px-2.5 py-1.5 text-[12px] text-[var(--verdict-wrong)]"
           >
             <AlertCircle className="h-3.5 w-3.5 shrink-0" />
             <span>{partsAnalysis.firstError}</span>
@@ -119,7 +119,7 @@ export function CompositeParts({ editor }: { editor: QuestionEditor }) {
                         SOLID_FOCUS_RING,
                       )}
                     />
-                    <span className="text-[11px] text-[var(--ink-muted)]">分</span>
+                    <span className="text-[12px] text-[var(--ink-muted)]">分</span>
                   </div>
                   <button
                     type="button"
@@ -158,7 +158,7 @@ export function CompositeParts({ editor }: { editor: QuestionEditor }) {
                   <div className="space-y-1">
                     <label
                       htmlFor={`q-${question.id}-part-${part.id}-answer`}
-                      className="block text-[11px] text-[var(--ink-secondary)]"
+                      className="block text-[12px] text-[var(--ink-secondary)]"
                     >
                       小问参考答案
                     </label>
@@ -172,14 +172,14 @@ export function CompositeParts({ editor }: { editor: QuestionEditor }) {
                           prev.map((x, i) => (i === idx ? { ...x, answerLatex: e.target.value } : x)),
                         )
                       }
-                      placeholder="输入本小问参考答案（支持 LaTeX）"
+                      placeholder="输入本小问参考答案（支持公式）"
                       className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
                     />
                   </div>
                   <div className="space-y-1">
                     <label
                       htmlFor={`q-${question.id}-part-${part.id}-analysis`}
-                      className="block text-[11px] text-[var(--ink-secondary)]"
+                      className="block text-[12px] text-[var(--ink-secondary)]"
                     >
                       小问解析要点
                     </label>

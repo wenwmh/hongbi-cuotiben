@@ -54,7 +54,7 @@ export function PaperSmartMergeDialog(props: Parameters<typeof usePaperMerge>[0]
         <DialogHeader>
           <DialogTitle>{`智能合并题目（共 ${analysis.picked.length} 题）`}</DialogTitle>
           <DialogDescription>
-            自动识别父题号、校验原卷共享分值并剥离重复公共大题干，合并后同步更新整卷 LaTeX。
+            自动识别父题号、校验原卷共享分值并剥离重复公共大题干，合并后同步更新整卷内容。
           </DialogDescription>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
@@ -106,7 +106,7 @@ export function PaperSmartMergeDialog(props: Parameters<typeof usePaperMerge>[0]
                   {idx > 0 && <span className="font-mono-data text-[var(--ink-muted)]">+</span>}
                   <span className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono-data font-medium text-[var(--ink-primary)]">
                     <span>{q.no}</span>
-                    <span className="text-[10px] text-[var(--ink-muted)]">{formatScore(q.maxScore)}分</span>
+                    <span className="text-[12px] text-[var(--ink-muted)]">{formatScore(q.maxScore)}分</span>
                   </span>
                 </span>
               ))}
@@ -191,7 +191,7 @@ export function PaperSmartMergeDialog(props: Parameters<typeof usePaperMerge>[0]
                       </span>
                       {analysis.suspectedRepeatedScore && <Badge tone="review">推荐</Badge>}
                     </div>
-                    <span className="pl-5 text-[11px] leading-snug text-[var(--ink-muted)]">
+                    <span className="pl-5 text-[12px] leading-snug text-[var(--ink-muted)]">
                       适用于原卷仅标大题总分、提取时重复赋给各小问
                     </span>
                   </button>
@@ -229,7 +229,7 @@ export function PaperSmartMergeDialog(props: Parameters<typeof usePaperMerge>[0]
                       </span>
                       <span>按各小问累加：{formatScore(analysis.sumScore)} 分</span>
                     </span>
-                    <span className="pl-5 font-mono-data text-[11px] leading-snug text-[var(--ink-muted)]">
+                    <span className="pl-5 font-mono-data text-[12px] leading-snug text-[var(--ink-muted)]">
                       {analysis.picked.map((q) => formatScore(q.maxScore)).join(' + ')} ={' '}
                       {formatScore(analysis.sumScore)} 分
                     </span>
@@ -257,7 +257,7 @@ export function PaperSmartMergeDialog(props: Parameters<typeof usePaperMerge>[0]
                 data-slot="merge-stem-preview"
                 className="max-h-40 overflow-y-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/65 px-3 py-2 text-xs leading-relaxed text-[var(--ink-primary)] whitespace-pre-line"
               >
-                <p className="mb-1 text-[10px] font-medium text-[var(--ink-muted)]">合并后题干预览</p>
+                <p className="mb-1 text-[12px] font-medium text-[var(--ink-muted)]">合并后题干预览</p>
                 <MathText text={previewStem} emptyFallback="（暂无题干）" />
               </div>
             </div>

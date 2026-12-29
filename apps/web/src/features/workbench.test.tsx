@@ -413,6 +413,7 @@ describe('工作台端到端交互测试', () => {
         </AppProviders>
       </MemoryRouter>,
     );
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     const scoreInput14 = await screen.findByLabelText('第 14 题得分');
     const scoreInput15 = screen.getByLabelText('第 15 题得分');
 

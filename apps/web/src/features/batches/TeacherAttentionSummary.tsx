@@ -151,7 +151,7 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
                 data-tone={enabled && isReview ? 'review' : undefined}>
                 <span>{label}</span>
                 <span className="flex items-baseline gap-1 whitespace-nowrap">
-                  <strong className="text-hb-subkpi font-semibold tabular-nums">
+                  <strong className="font-mono-data text-[22px] font-semibold tabular-nums">
                     {complete ? tasks.length : '—'}
                   </strong>
                   项
@@ -179,7 +179,7 @@ export function TeacherAttentionSummary({ items, complete }: { items: AttentionI
       </section>
       {running.length > 0 && (
         <section aria-label="AI 正在批改中" data-slot="desk-running"
-          className="max-h-28 space-y-1.5 overflow-y-auto rounded-[var(--radius-card)] bg-[var(--bg-subtle)] px-4 py-2 text-hb-meta text-[var(--ink-secondary)]">
+          className="max-h-28 space-y-1.5 overflow-y-auto border-b border-[var(--border-default)] pb-2 text-hb-meta text-[var(--ink-secondary)]">
           {running.map(({ row, meta }) => {
             const done = Math.max(row.batch?.counts.done ?? 0, row.assignment?.counts.gradedCount ?? 0);
             const total = Math.max(row.batch?.counts.total ?? 0, done + meta.runningCount);

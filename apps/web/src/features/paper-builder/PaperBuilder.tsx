@@ -39,7 +39,7 @@ export function PaperBuilder(props: Parameters<typeof usePaperBuilder>[0]) {
             导出 Word
           </button>
           <button className="hb-btn" disabled={blocked} onClick={() => action.mutate('tex')}>
-            导出 LaTeX
+            导出排版文件
           </button>
           <button className="hb-btn hb-primary" disabled={blocked} onClick={() => action.mutate('publish')}>
             发布为班级作业 →

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { useQuestionEditor } from './useQuestionEditor';
 import { cn } from '@/components/ui/utils';
+import { AdvancedSourceDrawer } from './AdvancedSourceDrawer';
 import { QuestionToolbar } from './QuestionToolbar';
 import { ChoiceFields } from './ChoiceFields';
 import { CompositeParts } from './CompositeParts';
@@ -42,6 +43,7 @@ export function QuestionEditorPane(props: Parameters<typeof useQuestionEditor>[0
           <CompositeParts editor={editor} />
           <SolutionFields editor={editor} />
           <RubricFields editor={editor} />
+          <AdvancedSourceDrawer key={editor.question.id} editor={editor} />
         </div>
 
         <QuestionPreview editor={editor} />

@@ -25,7 +25,7 @@ export function SplitQuestionDialog({ editor }: { editor: QuestionEditor }) {
           }
         }}
         title={`原地拆题 · 第 ${question.no} 题`}
-        description="将大题拆为多个独立小问，题号紧邻插入并自动重建整卷 LaTeX。"
+        description="将大题拆为多个独立小问，题号紧邻插入并自动重建整卷内容。"
         widthClass="max-w-2xl"
         footer={
           <DialogActionBar error={splitFormError}>
@@ -74,7 +74,7 @@ export function SplitQuestionDialog({ editor }: { editor: QuestionEditor }) {
               if (!Number.isFinite(ms) || ms <= 0) {
                 recordErr(`${idx}:maxScore`, `paper-split-${idx}-max`, '满分须大于 0');
               }
-              if (!stem) recordErr(`${idx}:stem`, `paper-split-${idx}-stem`, '请填写小问题干 LaTeX');
+              if (!stem) recordErr(`${idx}:stem`, `paper-split-${idx}-stem`, '请填写小问题干');
               parts.push({
                 no: qNo,
                 maxScore: ms,
@@ -164,7 +164,7 @@ export function SplitQuestionDialog({ editor }: { editor: QuestionEditor }) {
               </div>
               <Field
                 id={`paper-split-${idx}-stem`}
-                label="小问题干 LaTeX"
+                label="小问题干"
                 required
                 error={splitFieldErrors[`${idx}:stem`]}
               >

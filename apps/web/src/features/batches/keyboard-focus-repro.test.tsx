@@ -60,6 +60,7 @@ it.each([
     </MemoryRouter>,
   );
 
+  await user.click(await screen.findByRole('button', { name: '整卷列表' }));
   await screen.findByLabelText('第 2 题得分');
   await waitFor(() => expect(document.querySelector('[data-result-id="r1"][aria-current="true"]')).toBeTruthy());
   const processTrigger = screen.getAllByRole('button', { name: /过程分/ })
@@ -100,6 +101,7 @@ it('过程分按钮仅按 Enter 或 Space 展开时不提交评分', async () =>
     </MemoryRouter>,
   );
 
+  await user.click(await screen.findByRole('button', { name: '整卷列表' }));
   await screen.findByLabelText('第 2 题得分');
   const trigger = screen.getAllByRole('button', { name: /过程分/ })
     .find((button) => button.closest('[data-result-id="r2"]'))!;
@@ -151,6 +153,7 @@ it('离题期间失败的步骤分重试成功后收起无草稿旧明细，焦�
     </MemoryRouter>,
   );
 
+  await user.click(await screen.findByRole('button', { name: '整卷列表' }));
   const processTrigger = (await screen.findAllByRole('button', { name: /过程分/ }))
     .find((button) => button.closest('[data-result-id="r3"]'))!;
   await user.click(processTrigger);

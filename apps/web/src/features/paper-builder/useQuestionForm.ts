@@ -219,7 +219,7 @@ export function useQuestionForm({
   const editError = scoreError ?? parts.error ?? rubric.error;
   const buildNormalizedDraft = () => {
     if (editError) throw new Error(editError);
-    if (!draft.no || !draft.stemLatex) throw new Error('题号与题干 LaTeX 不能为空');
+    if (!draft.no || !draft.stemLatex) throw new Error('题号与题干不能为空');
     return draft;
   };
 

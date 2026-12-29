@@ -382,6 +382,7 @@ describe('阅卷结果卡深度重构、常用评语短语、课堂讲评模式�
     renderAt('/batches/b-lect/submissions/sub-1');
     expect(await screen.findByText('第 14 题')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole('button', { name: '整卷列表' }));
     const card14 = document.querySelector('[data-result-card="expanded"][data-result-id="res-14"]') as HTMLElement;
     const card15 = document.querySelector('[data-result-card="expanded"][data-result-id="res-15"]') as HTMLElement;
     expect(card14).toBeTruthy();

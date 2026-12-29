@@ -408,6 +408,7 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
       ['/batches/b-compact/submissions/sub-c1'],
     );
 
+    fireEvent.click(await screen.findByRole('button', { name: '整卷列表' }));
     const card19 = await waitFor(() => {
       const el = document.querySelector('[data-result-card="expanded"][data-result-id="res-19"]');
       expect(el).not.toBeNull();

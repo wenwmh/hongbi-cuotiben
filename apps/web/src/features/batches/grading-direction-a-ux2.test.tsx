@@ -1,67 +1,14 @@
 import { QueryClient } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { api, first, openGrade, recheck, renderPendingViewer, resetRecheckMocks, steps } from './grader/testing/recheckFixture';
 import { AppProviders } from '@/app/providers';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
-import { PageViewer } from '@/components/PageViewer';
 import { QuestionFigure } from '@/components/QuestionFigure';
 import { ApiError } from '@/lib/api';
-import { SubmissionGradePage } from './SubmissionGradePage';
 
-const api = vi.hoisted(() => ({
-  me: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), listPromptTemplates: vi.fn(),
-  resolveRecheck: vi.fn(), patchResult: vi.fn(), getLastUndoToken: vi.fn(), undoResult: vi.fn(),
-}));
-vi.mock('@/lib/api', async (original) => {
-  const actual = await original<typeof import('@/lib/api')>();
-  return { ...actual, api: { ...actual.api, ...api } };
-});
-
-const steps = [
-  { stepId: 'a', step: '列出等式', score: 2, maxScore: 2, note: '' },
-  { stepId: 'b', step: '消去分母', score: 1, maxScore: 2, note: '' },
-  { stepId: 'c', step: '代回检验', score: 0, maxScore: 2, note: '' },
-];
-const first = {
-  id: 'r1', submissionId: 'sample', questionNo: '18', orderIndex: 0, page: 3, pages: [3],
-  status: 'needs_review', score: 3, maxScore: 6, verdict: 'partial', stepScores: steps,
-  studentAnswerLatex: 'x=5', comment: '请核对等式', updatedAt: '2026-12-25T00:00:00Z',
-  wrongExcerptLatex: '求下列分式方程的解。',
-};
-const recheck = {
-  status: 'pending', verdict: 'partial', score: 4, maxScore: 6, issues: ['请核对约分'], comment: '',
-  stepScores: [steps[2], { ...steps[1], score: 2 }, steps[0]],
-};
-const second = {
-  ...first, id: 'r2', questionNo: '19', orderIndex: 1, page: 4, pages: [4], stepScores: [],
-};
-
-function openGrade(row: object, search = '') {
-  const summary = {
-    id: 'sample', batchId: 'demo', label: '演示样卷', status: 'done', pageCount: 5,
-    totalScore: 6, maxScore: 12, needsReviewCount: 2, sourceFiles: [],
-  };
-  api.getBatch.mockResolvedValue({ id: 'demo', title: '数学', submissions: [summary] });
-  api.getSubmission.mockImplementation(async () => structuredClone({ ...summary, results: [row, second] }));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <MemoryRouter initialEntries={['/batches/demo/submissions/sample' + search]}>
-      <AppProviders client={client}>
-        <Routes>
-          <Route path="/batches/:batchId/submissions/:submissionId" element={<SubmissionGradePage />} />
-        </Routes>
-      </AppProviders>
-    </MemoryRouter>,
-  );
-}
-
-beforeEach(() => {
-  vi.resetAllMocks();
-  api.me.mockResolvedValue({ id: 'teacher', role: 'teacher', prefs: {} });
-  api.listPromptTemplates.mockResolvedValue([]);
-});
+beforeEach(resetRecheckMocks);
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -87,6 +34,8 @@ it('复核步骤按 ID 配对，仅浮出扣分有分歧的一步，整题裁定
   await waitFor(() => expect(api.resolveRecheck).toHaveBeenCalledWith('r1', {
     choice: 'recheck', expectedUpdatedAt: first.updatedAt,
   }));
+  await screen.findByLabelText('第 19 题得分');
+  fireEvent.click(screen.getByRole('button', { name: '整卷列表' }));
   await screen.findByRole('button', { name: /展开第 18 题/ });
   expect(screen.getByAltText('原卷第 4 页')).toBeInTheDocument();
 });
@@ -244,6 +193,8 @@ it('确认保留主审时使用版本校验，409 留在原题，未保存的改
 it('清晰客观题按需查看笔迹', async () => {
   openGrade({ ...first, status: 'ok', stepScores: [], selectedOption: 'B', studentAnswerLatex: 'B',
     comment: '正确选项为 A', answerSliceKey: 'clear' });
+  fireEvent.click(await screen.findByRole('button', { name: /切换到第 18 题/ }));
+  fireEvent.click(screen.getByText('原题、作答区域与更多操作'));
   expect(await screen.findByText('按需查看原卷笔迹 ▸')).toBeVisible();
   expect(screen.queryByAltText(/学生原卷/)).toBeNull();
   fireEvent.click(screen.getByText('按需查看原卷笔迹 ▸'));
@@ -259,16 +210,7 @@ it('涂改客观题直接展示笔迹和提示', async () => {
 
 it('切图不插入 P1，快速解码免骨架，连续切换和重试从 120ms 重新计时', () => {
   vi.useFakeTimers();
-  function viewer(page: number, documentPending = false) {
-    return (
-      <AppProviders client={client}>
-        <PageViewer documentKey="sample" documentPending={documentPending} imageUrl={`/pages/${page}`}
-          page={page} totalPages={8} onPageChange={vi.fn()} />
-      </AppProviders>
-    );
-  }
-  const client = new QueryClient();
-  const { container, rerender } = render(viewer(1, true));
+  const { container, rerender, viewer } = renderPendingViewer();
   const skeleton = () => container.querySelector('[data-slot="page-paper-skeleton"]');
   const tick = (ms: number) => act(() => vi.advanceTimersByTime(ms));
   expect(container.querySelector('img')).toBeNull();
