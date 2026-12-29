@@ -129,6 +129,18 @@ func (req resolveRecheckReq) applyReview(
 		v := "partial"
 		if req.Verdict != nil {
 			v = *req.Verdict
+		} else if live.MaxScore == 0 {
+			expected := len(stdParts)
+			if expected == 0 {
+				expected = len(liveParts)
+			}
+			if req.PartResults == nil || len(*req.PartResults) != expected {
+				return live, audit, errBadRequest("请先选择本题的掌握情况")
+			}
+			if _, complete := compositePartScoreSum(*req.PartResults); !complete {
+				return live, audit, errBadRequest("请先选择本题的掌握情况")
+			}
+			v = grader.AggregatePartVerdict(*req.PartResults, 0, 0)
 		} else if sc == live.MaxScore {
 			v = "correct"
 		} else if sc == 0 {

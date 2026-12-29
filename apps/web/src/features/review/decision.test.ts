@@ -11,6 +11,22 @@ const item = {
 } as ReviewResult;
 
 describe('人工裁决', () => {
+  // @regression HB-REG-REAL-E2E-20261229
+  it('无分值确认提交原判，混合计分调整保留零分值小问的错误和错因', () => {
+    const task = { ...item, recheck: null, maxScore: 0, score: 0, verdict: 'wrong' as const };
+    const draft = initialDraft(task, 1);
+    expect(visibleActions(task, draft, true)[0]).toMatchObject({
+      key: 'y', decision: { patch: { score: 0, verdict: 'wrong', status: 'ok' } },
+    });
+    const mixed = { ...item, partResults: [
+      { partNo: '①', maxScore: 0, score: 0, verdict: 'wrong', errorTag: 'concept' },
+      { partNo: '②', maxScore: 4, score: 3, verdict: 'partial' },
+    ] } as ReviewResult;
+    expect(adjustedPatch(mixed, ['0', '4'])).toMatchObject({
+      partResults: [{ verdict: 'wrong', errorTag: 'concept' }, { verdict: 'correct' }],
+    });
+  });
+
   it('整套校验兜底规则，异常行不能使逐项回写错位', () => {
     const valid = { id: 'a', step: '取值', points: 4, rule: '' };
     const zero = { id: 'b', step: '验算', points: 0, rule: '' };

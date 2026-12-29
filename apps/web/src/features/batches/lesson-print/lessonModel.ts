@@ -57,8 +57,13 @@ function findPart(part: QuestionPart, parts: QuestionPart[], rows: PartResult[])
 function grade(mark: Mark): { tone: 'pending' | 'full' | 'partial' | 'lost'; text: string } {
   const { score, maxScore, verdict } = mark;
   if (score == null || verdict === 'review') return { tone: 'pending', text: '待核对' };
+  if (maxScore === 0) {
+    if (verdict === 'correct') return { tone: 'full', text: '掌握' };
+    if (verdict === 'partial') return { tone: 'partial', text: '半对' };
+    return { tone: 'lost', text: verdict === 'blank' ? '未作答' : '待巩固' };
+  }
   if (verdict === 'blank') return { tone: 'lost', text: '未作答' };
-  if (score === maxScore && maxScore > 0) return { tone: 'full', text: '满分' };
+  if (score === maxScore) return { tone: 'full', text: '满分' };
   if (score > 0) return { tone: 'partial', text: '过程得分' };
   return { tone: 'lost', text: '失分' };
 }
@@ -159,7 +164,7 @@ export function buildLessonPrintModel({ result, batch, student, page, pageCount,
   ).map(region => region.bbox);
   const focus = cards.find(card => card.tone === 'lost' || card.tone === 'partial') ?? main;
   const detail = result.wrongExcerptLatex?.trim() || focus.comment || main.comment;
-  const diagnosis = detail && detail.length <= 70 ? detail : '逐步核对第 2 页的得分依据。';
+  const diagnosis = detail && detail.length <= 70 ? detail : '逐步核对第 2 页的讲评。';
   const heading = formatQuestionHeading(result.questionNo);
   const topics = q?.knowledgePoints?.filter(Boolean).slice(0, 3).join(' · ');
   return {

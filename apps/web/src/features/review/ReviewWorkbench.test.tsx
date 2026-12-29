@@ -60,6 +60,38 @@ beforeEach(() => {
 });
 
 describe('复核队列与判分面板', () => {
+  // @regression HB-REG-REAL-E2E-20261229
+  it('无分值题 Y 保留明确初审，M 可直接选择半对', async () => {
+    await openReview({ score: 0, maxScore: 0, verdict: 'wrong', stepScores: [] });
+    expect(button(/确认：✕ 错误 Y/)).toBeEnabled();
+    fireEvent.keyDown(window, { key: 'm' });
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    fill('评语', '检查单位');
+    api.patchResult.mockReturnValue(new Promise(() => {}));
+    click('△ 半对');
+    await waitFor(() => expect(api.patchResult).toHaveBeenCalledWith('r1', {
+      score: 0, verdict: 'partial', comment: '检查单位', expectedUpdatedAt: 'v1',
+    }));
+  });
+
+  // @regression HB-REG-REAL-E2E-20261229
+  it('掌握度复核保留已定案小问，待核小问必须显式裁决', async () => {
+    await openReview({ score: null, maxScore: 0, verdict: 'review', stepScores: [], partResults: [
+      { partNo: '①', score: 0, maxScore: 0, verdict: 'wrong' },
+      { partNo: '②', score: null, maxScore: 0, verdict: 'review' },
+    ] });
+    click(/手动判分/);
+    expect(screen.queryByText('提交各小问判定')).toBeNull();
+    fill('② 掌握情况', 'correct');
+    api.patchResult.mockReturnValue(new Promise(() => {}));
+    click('提交各小问判定');
+    await waitFor(() => expect(api.patchResult).toHaveBeenCalledWith('r1', expect.objectContaining({
+      score: 0, partResults: [
+        expect.objectContaining({ verdict: 'wrong', score: 0 }), expect.objectContaining({ verdict: 'correct', score: 0 }),
+      ],
+    })));
+  });
+
   it.each(['当 P 在边上时', '，当 P 在边上时'])('参考答案与解析分段，去除开头的分隔逗号：%s', async (analysisLatex) => {
     await openReview({ draftQuestion: { stemLatex: '选择正确的结论', answerLatex: 'B', analysisLatex } });
     click(/原题与参考答案/);

@@ -1,3 +1,4 @@
+import { masteryBySubmission } from '../mistakes/assessment';
 import { useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -93,24 +94,26 @@ export function computePartBreakdown(
   if (!row.samples || row.samples.length === 0) return [];
   const acc = new Map<
     string,
-    { partNo: string; scoreSum: number; maxSum: number; count: number; order: number }
+    { partNo: string; scoreSum: number; maxSum: number; missed: number; count: number; order: number }
   >();
   let seq = 0;
   for (const sp of row.samples) {
     for (const pr of sp.partResults ?? []) {
       if (pr.score === null || pr.score === undefined || !Number.isFinite(pr.score)) continue;
+      if (pr.maxScore === 0 && (sp.score == null || pr.verdict === 'review' || sp.verdict === 'review' || (sp.status && sp.status !== 'ok'))) continue;
       const rawPartNo = pr.partNo.trim();
       const normKey = normalizeQuestionNo(rawPartNo);
       if (!normKey) continue;
       const entry = acc.get(normKey) ?? {
         partNo: rawPartNo,
         scoreSum: 0,
-        maxSum: 0,
+        maxSum: 0, missed: 0,
         count: 0,
         order: seq++,
       };
       entry.scoreSum += pr.score;
       entry.maxSum += pr.maxScore;
+      if (pr.verdict !== 'correct') entry.missed++;
       entry.count += 1;
       acc.set(normKey, entry);
     }
@@ -120,7 +123,7 @@ export function computePartBreakdown(
     .map((item) => {
       const avgScore = item.count > 0 ? Math.round((item.scoreSum / item.count) * 100) / 100 : 0;
       const maxScore = item.count > 0 ? Math.round((item.maxSum / item.count) * 100) / 100 : 0;
-      const lossRate = maxScore > 0 ? Math.max(0, Math.min(1, 1 - avgScore / maxScore)) : 0;
+      const lossRate = maxScore > 0 ? Math.max(0, Math.min(1, 1 - avgScore / maxScore)) : item.missed / item.count;
       return {
         partNo: item.partNo,
         avgScore,
@@ -217,7 +220,7 @@ export function CompositePartBreakdownStrip({
             </span>
             <div className="flex shrink-0 items-center gap-2 font-mono-data">
               <span className="text-[var(--ink-secondary)]">
-                均分 {formatScore(pt.avgScore)}/{formatScore(pt.maxScore)}
+                {pt.maxScore ? '均分 ' + formatScore(pt.avgScore) + '/' + formatScore(pt.maxScore) : '掌握率 ' + formatPercent(1 - pt.lossRate)}
               </span>
               <div className="h-1.5 w-14 overflow-hidden rounded-[2px] bg-[var(--bg-subtle)]">
                 <div
@@ -226,7 +229,7 @@ export function CompositePartBreakdownStrip({
                 />
               </div>
               <span className="w-16 text-right font-medium text-[var(--verdict-wrong)]">
-                失分 {formatPercent(pt.lossRate)}
+                {pt.maxScore ? '失分' : '错误'} {formatPercent(pt.lossRate)}
               </span>
             </div>
           </div>
@@ -236,7 +239,7 @@ export function CompositePartBreakdownStrip({
   );
 }
 import {
-  ERROR_TAG_META,
+  ERROR_TAG_META, getVerdictMeta,
   formatPercent,
   formatQuestionHashLabel,
   formatQuestionHeading,
@@ -403,28 +406,24 @@ export function BatchDiagnosticOverview({
     [doneSubs],
   );
 
+  const mastery = useMemo(() => masteryBySubmission(stats), [stats]);
   const plotModel = useMemo(() => {
     const scored = doneSubs.filter(
       (s): s is Submission & { totalScore: number; maxScore: number } =>
         s.totalScore !== null && s.maxScore !== null && s.maxScore > 0,
     );
-    if (scored.length === 0) {
-      return null;
-    }
-
-    const refMax = Math.max(...scored.map((s) => s.maxScore));
-    const uniformMax = scored.every((s) => Math.abs(s.maxScore - refMax) < 0.01);
-
-    const points = scored.map((s) => {
-      const scaled = uniformMax ? s.totalScore : (s.totalScore / s.maxScore) * refMax;
-      const pct = (s.totalScore / s.maxScore) * 100;
-      return {
-        sub: s,
-        scaled,
-        pct,
-        needsReview: s.needsReviewCount > 0,
-      };
-    });
+    const byMastery = scored.length === 0;
+    const refMax = byMastery ? 100 : Math.max(...scored.map(s => s.maxScore));
+    const uniformMax = scored.every(s => Math.abs(s.maxScore - refMax) < 0.01);
+    const points = byMastery ? doneSubs.flatMap(sub => {
+      const rate = mastery.get(sub.id);
+      if (rate == null) return [];
+      return [{ sub, scaled: rate * 100, pct: rate * 100, needsReview: sub.needsReviewCount > 0 }];
+    }) : scored.map(sub => ({
+      sub, scaled: uniformMax ? sub.totalScore : (sub.totalScore / sub.maxScore) * refMax,
+      pct: (sub.totalScore / sub.maxScore) * 100, needsReview: sub.needsReviewCount > 0,
+    }));
+    if (!points.length) return null;
 
     const minScaled = Math.min(...points.map((p) => p.scaled));
     const axisMin =
@@ -479,7 +478,6 @@ export function BatchDiagnosticOverview({
     const passCount = points.filter((p) => p.pct >= 60).length;
     const passRate = Math.round((passCount / points.length) * 100);
     const excelCount = points.filter((p) => p.pct >= 90).length;
-    const excelRate = Math.round((excelCount / points.length) * 100);
 
     const guideValues = [0.6, 0.7, 0.8, 0.9]
       .map((ratio) => Math.round(refMax * ratio * 100) / 100)
@@ -516,18 +514,18 @@ export function BatchDiagnosticOverview({
     }
 
     const bands = [
-      { label: '待提升', count: points.filter((p) => p.pct < 60).length },
-      { label: '及格', count: points.filter((p) => p.pct >= 60 && p.pct < 70).length },
-      { label: '中等', count: points.filter((p) => p.pct >= 70 && p.pct < 80).length },
-      { label: '良好', count: points.filter((p) => p.pct >= 80 && p.pct < 90).length },
-      { label: '优秀', count: excelCount },
+      { label: byMastery ? '<60%' : '待提升', count: points.filter((p) => p.pct < 60).length },
+      { label: byMastery ? '60–<70%' : '及格', count: points.filter((p) => p.pct >= 60 && p.pct < 70).length },
+      { label: byMastery ? '70–<80%' : '中等', count: points.filter((p) => p.pct >= 70 && p.pct < 80).length },
+      { label: byMastery ? '80–<90%' : '良好', count: points.filter((p) => p.pct >= 80 && p.pct < 90).length },
+      { label: byMastery ? '≥90%' : '优秀', count: excelCount },
     ];
 
     const meanPct = toPct(mean);
     const meanLabelPct = Math.min(92, Math.max(8, meanPct));
 
     return {
-      refMax,
+      refMax, byMastery,
       placedDots,
       canvasHeight,
       mean,
@@ -536,14 +534,13 @@ export function BatchDiagnosticOverview({
       median,
       highest,
       passRate,
-      excelRate,
       clearCount,
       doneCount: doneSubs.length,
       guidePcts: guideValues.map((v) => ({ value: v, leftPct: toPct(v) })),
       ticks: ticks.map((v) => ({ value: v, leftPct: toPct(v) })),
       bands,
     };
-  }, [doneSubs, clearCount]);
+  }, [doneSubs, clearCount, mastery]);
 
   const { missed: missedStats, keys, defaultCount } = remediation;
   const remediationControls = missedStats.length > 0 && (
@@ -619,12 +616,7 @@ export function BatchDiagnosticOverview({
         continue;
       }
       const wrongCount = row.wrongCount ?? Math.round(row.errorRate * row.count);
-      if (
-        wrongCount === 0 &&
-        row.errorRate === 0 &&
-        row.averageScore !== null &&
-        (row.maxScore == null || row.maxScore > 0)
-      ) {
+      if (wrongCount === 0 && row.errorRate === 0 && row.averageScore != null) {
         confirmedCorrect += 1;
       }
     }
@@ -688,6 +680,7 @@ export function BatchDiagnosticOverview({
 
         <div className="divide-y divide-[var(--border-default)]">
           {doneSubs.map((sub) => {
+            const rate = mastery.get(sub.id);
             const hasPendingMax =
               (sub.maxScore === null || sub.maxScore === 0) &&
               (sub.totalScore === null || sub.totalScore === 0) &&
@@ -756,12 +749,12 @@ export function BatchDiagnosticOverview({
 
                 <div className="flex flex-wrap items-center justify-between gap-5 sm:justify-end">
                   <div className="text-left sm:text-right">
-                    <div className="text-[12px] text-[var(--ink-muted)]">卷面得分</div>
-                    {hasPendingMax ? (
+                    <div className="text-[12px] text-[var(--ink-muted)]">{sub.maxScore ? '卷面得分' : '掌握率'}</div>
+                    {rate != null && !sub.maxScore ? <strong className="text-xl">{formatPercent(rate)}</strong> : hasPendingMax ? (
                       <div className="font-mono-data text-[20px] font-bold leading-tight text-[var(--verdict-review)]">
                         待核分
                       </div>
-                    ) : sub.totalScore !== null ? (
+                    ) : sub.totalScore !== null && sub.maxScore ? (
                       <div className="font-mono-data text-[26px] sm:text-[28px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                         {formatScore(sub.totalScore)}
                         {sub.maxScore !== null && sub.maxScore > 0 && (
@@ -822,7 +815,7 @@ export function BatchDiagnosticOverview({
                       ? row.samples?.find((sp) => sp.submissionId === singleSub.id && sp.resultId)
                       : null;
                   const chipLabel = `${formatQuestionHashLabel(row.questionNo)}${
-                    row.maxScore != null
+                    row.maxScore === 0 ? '（掌握率 ' + formatPercent(1 - row.errorRate) + '）' : row.maxScore != null
                       ? ` (${formatScore(row.averageScore)}/${formatScore(row.maxScore)})`
                       : ''
                   }`;
@@ -888,7 +881,7 @@ export function BatchDiagnosticOverview({
               <div>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h2 className="text-[14px] font-semibold tracking-wide text-[var(--ink-primary)]">
-                    分数分布
+                    {plotModel.byMastery ? '掌握率分布（仅已定案题）' : '分数分布'}
                   </h2>
                   <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--ink-muted)]">
                     <span className="inline-flex items-center gap-1.5">
@@ -929,14 +922,15 @@ export function BatchDiagnosticOverview({
                       className="pointer-events-none absolute -top-5 -translate-x-1/2 whitespace-nowrap font-mono-data text-[12px] font-medium text-[var(--brand)]"
                       style={{ left: `${plotModel.meanLabelPct}%` }}
                     >
-                      平均 {formatScore(Math.round(plotModel.mean * 100) / 100)}
+                      平均 {formatScore(Math.round(plotModel.mean * 100) / 100)}{plotModel.byMastery && '%'}
                     </div>
 
                     {/* 学生圆点 */}
                     {plotModel.placedDots.map((dot) => {
-                      const label = `${dot.sub.label}：${formatScore(dot.sub.totalScore)} / ${formatScore(dot.sub.maxScore)} 分${
-                        dot.needsReview ? `（${dot.sub.needsReviewCount} 题待裁定）` : ''
-                      }`;
+                      const rate = mastery.get(dot.sub.id);
+                      const score = plotModel.byMastery ? '' : formatScore(dot.sub.totalScore) + ' / ' + formatScore(dot.sub.maxScore) + ' 分';
+                      const label = dot.sub.label + '：' + score + (rate == null ? '' : ' 掌握率 ' + formatPercent(rate)) +
+                        (dot.needsReview ? '（' + dot.sub.needsReviewCount + ' 题待裁定）' : '');
                       return (
                         <button
                           key={dot.sub.id}
@@ -992,7 +986,7 @@ export function BatchDiagnosticOverview({
                               : '-translate-x-1/2',
                         )}
                       >
-                        {formatScore(t.value)}
+                        {formatScore(t.value)}{plotModel.byMastery && '%'}
                       </span>
                     ))}
                   </div>
@@ -1015,28 +1009,28 @@ export function BatchDiagnosticOverview({
               <div className="mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-[var(--border-default)] pt-3.5">
                 <div className="flex flex-wrap items-baseline gap-x-7 gap-y-2">
                   <div>
-                    <div className="text-[12px] text-[var(--ink-muted)]">平均分</div>
+                    <div className="text-[12px] text-[var(--ink-muted)]">{plotModel.byMastery ? '平均掌握率' : '平均分'}</div>
                     <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
-                      {formatScore(Math.round(plotModel.mean * 100) / 100)}
+                      {formatScore(Math.round(plotModel.mean * 100) / 100)}{plotModel.byMastery && '%'}
                     </div>
                   </div>
                   <div>
                     <div className="text-[12px] text-[var(--ink-muted)]">中位数</div>
                     <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
-                      {formatScore(Math.round(plotModel.median * 100) / 100)}
+                      {formatScore(Math.round(plotModel.median * 100) / 100)}{plotModel.byMastery && '%'}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[12px] text-[var(--ink-muted)]">最高 / 满分</div>
+                    <div className="text-[12px] text-[var(--ink-muted)]">{plotModel.byMastery ? '最高掌握率' : '最高 / 满分'}</div>
                     <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
-                      {formatScore(plotModel.highest)}
+                      {formatScore(Math.round(plotModel.highest * 100) / 100)}
                       <small className="ml-1 text-[13px] font-normal text-[var(--ink-muted)]">
-                        / {formatScore(plotModel.refMax)}
+                        {plotModel.byMastery ? '%' : '/ ' + formatScore(plotModel.refMax)}
                       </small>
                     </div>
                   </div>
                   <div>
-                    <div className="text-[12px] text-[var(--ink-muted)]">及格率</div>
+                    <div className="text-[12px] text-[var(--ink-muted)]">{plotModel.byMastery ? '掌握率 ≥ 60% 占比' : '及格率'}</div>
                     <div className="font-mono-data text-[20px] sm:text-[22px] font-bold leading-tight tabular-nums text-[var(--ink-primary)]">
                       {plotModel.passRate}
                       <small className="ml-0.5 text-[13px] font-normal text-[var(--ink-muted)]">%</small>
@@ -1138,6 +1132,8 @@ export function BatchDiagnosticOverview({
                 <div className="max-h-[400px] divide-y divide-[var(--border-default)]/70 overflow-y-auto pr-1">
                   {missedStats.map((row) => {
                     const rowKey = row.key;
+                    const summary = row.maxScore === 0 ? '掌握率 ' + formatPercent(1 - row.errorRate)
+                      : '均分 ' + formatScore(row.averageScore) + (row.maxScore == null ? '' : ' / ' + formatScore(row.maxScore));
                     const topTag = (
                       Object.entries(row.errorTagCounts ?? {}) as Array<[ErrorTag, number]>
                     )
@@ -1155,7 +1151,7 @@ export function BatchDiagnosticOverview({
                         </label>
                         <button
                           type="button"
-                          aria-label={`讲评${formatQuestionHeading(row.questionNo)}（失分 ${formatPercent(row.errorRate)}，均分 ${formatScore(row.averageScore)} / ${formatScore(row.maxScore)}）`}
+                          aria-label={`讲评${formatQuestionHeading(row.questionNo)}（${row.maxScore === 0 ? '错误率' : '失分'} ${formatPercent(row.errorRate)}，${summary}）`}
                           onClick={() => onOpenLecture(rowKey)}
                           className="group min-w-0 flex-1 cursor-pointer rounded-[3px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--brand)]"
                         >
@@ -1178,7 +1174,7 @@ export function BatchDiagnosticOverview({
                             </div>
                             <span className="shrink-0 font-mono-data text-[15.5px] font-bold tabular-nums text-[var(--verdict-wrong)]">
                               <span className="mr-0.5 font-sans text-[11px] font-medium text-[var(--ink-muted)]">
-                                失分
+                                {row.maxScore === 0 ? '错误率' : '失分'}
                               </span>
                               {formatPercent(row.errorRate)}
                             </span>
@@ -1192,10 +1188,7 @@ export function BatchDiagnosticOverview({
                           </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--ink-muted)]">
-                            <span>
-                              均分 {formatScore(row.averageScore)}
-                              {row.maxScore != null ? ` / ${formatScore(row.maxScore)}` : ''}
-                            </span>
+                            <span>{summary}</span>
                             {topTag ? (
                               <span>
                                 高频错因：{ERROR_TAG_META[topTag[0]].label}（{topTag[1]} 人）
@@ -1219,7 +1212,7 @@ export function BatchDiagnosticOverview({
                             <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-[11px] text-[var(--ink-secondary)]">
                               {partDist.map((pt) => (
                                 <span key={pt.partNo}>
-                                  {pt.partNo} 失分 {formatPercent(pt.lossRate)}
+                                  {pt.partNo} {pt.maxScore ? '失分' : '错误'} {formatPercent(pt.lossRate)}
                                 </span>
                               ))}
                             </div>
@@ -1393,7 +1386,7 @@ export function StudentQuestionMatrix({
                   const ratio =
                     sample.maxScore > 0 && sample.score !== null
                       ? sample.score / sample.maxScore
-                      : 0;
+                      : sample.verdict === 'partial' ? 0.5 : 0;
                   const cellTone = isRegrading
                     ? 'bg-[var(--verdict-info-tint)] text-[var(--verdict-info)] hover:brightness-95'
                     : isAsk
@@ -1420,6 +1413,7 @@ export function StudentQuestionMatrix({
                       ? '重批中'
                       : isAsk
                         ? '待裁定'
+                        : sample.maxScore === 0 ? (sample.verdict === 'partial' ? '半对' : getVerdictMeta(sample.verdict).label)
                         : `${formatScore(sample.score)} / ${formatScore(sample.maxScore)} 分`
                   }`;
 

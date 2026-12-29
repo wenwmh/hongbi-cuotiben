@@ -1,12 +1,8 @@
 import type {
   AnswerRegion,
   AssignmentSubmissionState,
-  FigureKind,
-  OptionLayout,
-  PartResult,
-  QuestionPart,
+  MistakeHistoryQuery,
   RegisterStudentInput,
-  StructuredOption,
   StudentAssignmentDetailView,
   StudentAssignmentListItem,
   StudentClassView,
@@ -17,27 +13,12 @@ import type {
   User,
 } from '@hongbi/schema';
 
-export type EnrichedStudentMistakeView = StudentMistakeView & {
-  attemptCount?: number;
-  answerSliceUrl?: string | null;
-  parts?: QuestionPart[];
-  structuredOptions?: StructuredOption[];
-  optionLayout?: OptionLayout;
-  figureKind?: FigureKind;
-  optionsJson?: string[];
-};
+export type EnrichedStudentMistakeView = StudentMistakeView;
 
 export type EnrichedStudentAssignmentFeedbackResult =
   NonNullable<StudentAssignmentDetailView['feedback']>['results'][number] & {
-    answerSliceUrl?: string | null;
     answerRegions?: AnswerRegion[];
     answerSliceKey?: string | null;
-    parts?: QuestionPart[];
-    partResults?: PartResult[];
-    structuredOptions?: StructuredOption[];
-    optionLayout?: OptionLayout;
-    figureKind?: FigureKind;
-    selectedOption?: string | null;
   };
 import {
   ApiError, clearUndoTokens, downloadEndpoint, isWeChatBrowser, notifyUnauthorized,
@@ -83,11 +64,7 @@ export interface StudentMistakeHintResponse {
 
 export interface RegisterStudentResponse {
   user: User;
-  joinedClass: {
-    id: string;
-    name: string;
-    code: string;
-  } | null;
+  joinedClass: JoinClassResponse['class'] | null;
 }
 
 export interface JoinClassResponse {
@@ -118,8 +95,7 @@ export interface StudentSubmitAssignmentResponse {
 export const mistakeSources = ['all', 'homework', 'exit_ticket', 'exam'] as const;
 export type MistakeSourceFilter = (typeof mistakeSources)[number];
 
-export interface ListMyMistakesParams {
-  source?: MistakeSourceFilter;
+export interface ListMyMistakesParams extends MistakeHistoryQuery {
   favorite?: boolean;
   corrected?: boolean;
   mistakeId?: string;
@@ -133,12 +109,13 @@ async function studentRequestJson<T>(
     isAuthAttempt?: boolean;
     ignoreSessionEpoch?: boolean;
     downloadName?: string;
+    preview?: boolean;
   } = {},
 ): Promise<T> {
   const {
     isAuthAttempt = false,
     ignoreSessionEpoch = false,
-    downloadName,
+    downloadName, preview,
     headers,
     signal,
     ...rest
@@ -201,7 +178,7 @@ async function studentRequestJson<T>(
       const size = Number(response.headers.get('content-length'));
       if (size > 91 * 1024 * 1024) {
         await response.body?.cancel();
-        throw new ApiError(413, '压缩包过大，请前往对应作业单独下载');
+        throw new ApiError(413, path.endsWith('/mistakes/export') ? '二刷卷过大，请缩小范围' : '压缩包过大，请前往对应作业单独下载');
       }
       const blob = await response.blob().catch(() => {
         if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
@@ -210,8 +187,9 @@ async function studentRequestJson<T>(
       });
       if (getSessionEpoch() !== startedEpoch) throw new StaleSessionError();
       effectiveSignal?.throwIfAborted();
-      if (!blob.size) throw new ApiError(0, '成绩单压缩包为空');
+      if (!blob.size) throw new ApiError(0, '下载文件为空');
       if (size > 0 && size !== blob.size) throw new ApiError(0, '下载中断，请检查网络连接');
+      if (preview) return blob as T;
       const filename = parseContentDispositionFilename(response.headers.get('content-disposition'), downloadName);
       triggerBlobDownload(blob, filename);
       const count = Number(response.headers.get('x-archive-count')) || undefined;
@@ -240,7 +218,7 @@ async function studentRequestJson<T>(
       const message =
         (payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
           ? payload.error
-          : null) || (downloadName ? '成绩单打包失败' : `请求失败（HTTP ${response.status}）`);
+          : null) || (downloadName ? '文件导出失败' : `请求失败（HTTP ${response.status}）`);
       if (response.status === 401 && !isAuthAttempt) {
         notifyUnauthorized();
       }
@@ -345,6 +323,9 @@ export function submitMyAssignment(
 export function listMyMistakes(params: ListMyMistakesParams = {}): Promise<StudentMistakeView[]> {
   const sp = new URLSearchParams();
   if (params.source && mistakeSources.includes(params.source)) sp.set('source', params.source);
+  for (const field of ['window', 'from', 'to', 'topic', 'mastery'] as const) {
+    if (params[field]) sp.set(field, params[field]);
+  }
   if (params.favorite !== undefined) sp.set('favorite', String(params.favorite));
   if (params.corrected !== undefined) sp.set('corrected', String(params.corrected));
   if (params.mistakeId?.trim()) sp.set('mistakeId', params.mistakeId.trim());
@@ -352,6 +333,19 @@ export function listMyMistakes(params: ListMyMistakesParams = {}): Promise<Stude
   if (params.q?.trim()) sp.set('q', params.q.trim());
   const qs = sp.toString();
   return studentRequestJson<StudentMistakeView[]>(`/student/mistakes${qs ? `?${qs}` : ''}`);
+}
+
+export function downloadMistakeWorksheet(
+  mistakeIds: string[], scope: MistakeHistoryQuery, includeAnswers: boolean, preview = false,
+) {
+  if (!preview && isWeChatBrowser()) throw new ApiError(0, WECHAT_DOWNLOAD_GUIDE);
+  if (!mistakeIds.length || mistakeIds.length > 200) throw new ApiError(400, '请选择 1 至 200 道错题');
+  return studentRequestJson<Blob | { filename: string }>('/student/mistakes/export', {
+    method: 'POST', preview, downloadName: '错题二刷卷.html',
+    body: JSON.stringify({
+      ...scope, mistakeIds, format: 'html', includeAnswers, includeAnalysis: includeAnswers, includeStudentWrong: false,
+    }),
+  });
 }
 
 export function getMyMistake(id: string): Promise<StudentMistakeView> {
@@ -453,6 +447,7 @@ export const studentApi = {
   getMyAssignment,
   submitMyAssignment,
   listMyMistakes,
+  downloadMistakeWorksheet,
   getMyMistake,
   patchMyMistake,
   addMyMistakeCorrection,

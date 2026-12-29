@@ -7,6 +7,8 @@ import { LessonPrintBody } from './LessonPrintBody';
 import { clipToSheet, loadScan, paperCorners, projection } from './scan';
 import { LessonFigures } from './LessonFigures';
 
+vi.mock('@/lib/brand', () => ({ useBrand: () => ({ name: '示例学校' }) }));
+
 const time = '2026-12-28T00:00:00Z';
 const svg = '<svg viewBox="0 0 100 90"><path d="M2 2L80 2L2 60Z" fill="none" stroke="black"/></svg>';
 const paper = paperQuestion.parse({
@@ -45,6 +47,29 @@ function print(input: LessonSource, moveAnswer = false) {
 }
 
 describe('单题四页讲评', () => {
+  // @regression HB-REG-REAL-E2E-20261229
+  it('无分值讲评以裁决和品牌排印，二刷与迁移答案均倒置', () => {
+    const style = document.createElement('style');
+    style.textContent = readFileSync('src/features/batches/lesson-print/sections.css', 'utf8');
+    document.head.append(style);
+    try {
+      const { pages } = print({ ...source, result: { ...source.result, maxScore: 0, score: 0, verdict: 'correct',
+        partResults: [{ ...row, score: 0, maxScore: 0, verdict: 'wrong' }, { ...row, partId: 'a', score: 0, maxScore: 0 }] } });
+      for (const page of pages) {
+        expect(page).toHaveTextContent('示例学校');
+        expect(page).not.toHaveTextContent(/0 *\/ *0|目标 *0/);
+      }
+      expect(pages[0]).toHaveTextContent('✓ 掌握');
+      expect(pages[1]).toHaveTextContent('△ 半对');
+      expect(pages[1]).toHaveTextContent('✕ 待巩固');
+      for (const index of [1, 3]) {
+        expect(getComputedStyle(pages[index].querySelector('.lp-check')!).transform).toBe('rotate(180deg)');
+      }
+    } finally {
+      style.remove();
+    }
+  });
+
   it('uses saved totals, aligns part IDs and keeps both clean figures on the redo sheet', () => {
     const { model, pages } = print(source);
     expect(model.main.score).toBe(3);

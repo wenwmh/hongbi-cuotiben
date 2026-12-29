@@ -3,6 +3,7 @@ import { appendQuickCommentPhrase } from '../batches/QuickCommentChips';
 import { formatScore, sanitizeGradingDisplayText } from '@/lib/format';
 import { requiresReview, type ReviewChoice } from '../batches/CompactReviewEvidence';
 import { useToast } from '@/app/providers';
+import { masteryPart, type Mastery } from './decision';
 import { isResultSaving, type GradeCardProps } from './gradeCard';
 import type { GradeDraft } from './useGradeDraft';
 import type { GradeWrites } from './useGradeWrites';
@@ -20,16 +21,18 @@ export function useGradeActions(card: GradeCardProps, draft: GradeDraft, writes:
   const queryClient = useQueryClient();
   const { push } = useToast();
 
-  const quickGrade = (verdict: 'correct' | 'wrong' | 'blank', score: number, label: string) => {
+  const quickGrade = (verdict: Mastery, score: number, label: string) => {
     if (busy || isResultSaving(queryClient, item.submissionId, item.id)) return;
-    if (verdict === 'correct' && item.maxScore <= 0) return;
+    const mastery = item.maxScore === 0;
+    const parts = mastery && item.partResults?.length
+      ? item.partResults.map(part => masteryPart(part, verdict)) : undefined;
     saveOnBlur.current = false;
     if (!selected) onSelect();
     patchMutation.mutate({
       targetSubmissionId: item.submissionId,
       targetResultId: item.id,
       questionNo: item.questionNo,
-      body: { verdict, score },
+      body: mastery ? { verdict, score: 0, partResults: parts, expectedUpdatedAt: item.updatedAt } : { verdict, score },
       allowUndo: true,
       wasNeedsReview: requiresReview(item),
       label: `${questionTitle}已标为${label}`,
@@ -37,7 +40,7 @@ export function useGradeActions(card: GradeCardProps, draft: GradeDraft, writes:
   };
 
   const commitScore = () => {
-    if (!scoreDirty || busy || isResultSaving(queryClient, item.submissionId, item.id)) return;
+    if (!item.maxScore || !scoreDirty || busy || isResultSaving(queryClient, item.submissionId, item.id)) return;
     const raw = scoreInput.trim();
     if (!raw) {
       setScoreDirty(false);
@@ -108,7 +111,8 @@ export function useGradeActions(card: GradeCardProps, draft: GradeDraft, writes:
   const confirm = (whole?: ReviewChoice) => {
     if (!canConfirm || isResultSaving(queryClient, item.submissionId, item.id)) return;
     if (!whole && !deciding && needsScore) {
-      scoreRef.current?.focus();
+      if (item.maxScore === 0) push('请先选择本题的掌握情况', 'info');
+      else scoreRef.current?.focus();
       return;
     }
     const write = {

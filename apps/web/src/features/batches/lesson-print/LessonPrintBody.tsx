@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Check, CircleDashed, Contrast, X } from 'lucide-react';
+import { useBrand } from '@/lib/brand';
 import { MathText } from '@/components/MathText';
 import type { LessonPrintModel } from './lessonModel';
 import { LessonFigures } from './LessonFigures';
@@ -16,10 +17,11 @@ function Page({ model, number, subtitle, children }: {
 }) {
   const { main, student, batch, heading, topics } = model;
   const index = '0' + number;
+  const brand = useBrand();
   return (
     <section className="lp-page" aria-label={titles[number - 1]}>
       <header>
-        <b>红笔错题本</b>
+        <b>{brand.name}</b>
         <span>{batch}</span>
         <strong>{student}</strong>
       </header>
@@ -27,7 +29,8 @@ function Page({ model, number, subtitle, children }: {
         <h1>{index}　{titles[number - 1]}</h1>
         <span>{subtitle}</span>
         <div className="lp-score">
-          {number === 4 ? <>目标 <b>{main.max}</b> 分</>
+          {main.max === 0 ? (number === 4 ? '目标：独立掌握' : <Badge card={main} />)
+            : number === 4 ? <>目标 <b>{main.max}</b> 分</>
             : <><b>{main.score ?? '待核对'}</b> / {main.max} 分</>}
         </div>
       </div>
@@ -44,7 +47,8 @@ function Badge({ card }: { card: Card }) {
   const Icon = { full: Check, partial: Contrast, lost: X, pending: CircleDashed }[card.tone];
   return (
     <span className="lp-badge" data-grade={card.tone}>
-      <Icon size={14} strokeWidth={2.6} /> {card.text} {card.score != null && <b>{card.score} / {card.max}</b>}
+      {card.max === 0 ? { full: '✓', partial: '△', lost: '✕', pending: '○' }[card.tone] : <Icon size={14} strokeWidth={2.6} />}
+      {' '}{card.text} {card.max > 0 && card.score != null && <b>{card.score} / {card.max}</b>}
     </span>
   );
 }
@@ -91,7 +95,7 @@ function Original({ model, scan }: { model: Model; scan?: LessonScan }) {
         </div>
         <aside>
           {scan && <p>{scan.slice ? '作答切片' : '原卷第 ' + evidence.selectedPage + ' 页'}</p>}
-          <h2>{main.tone === 'full' ? '红笔核对' : '失分定位'}</h2>
+          <h2>{main.tone === 'full' ? '解题核对' : main.max ? '失分定位' : '重点核对'}</h2>
           <b>{evidence.focus.label}</b>
           {evidence.focus.tag && <p>{evidence.focus.tag}</p>}
           <p><MathText text={evidence.diagnosis} emptyFallback="对照第 2 页，逐步核实得分依据。" /></p>
@@ -109,7 +113,7 @@ function Line({ label, text }: { label: string; text?: string }) {
 function Review({ model, moveAnswer }: { model: Model; moveAnswer: boolean }) {
   const { main, review: { cards, practice } } = model;
   return (
-    <Page model={model} number={2} subtitle="得分依据与下一步">
+    <Page model={model} number={2} subtitle={main.max ? '得分依据与下一步' : '掌握情况与下一步'}>
       <div className="lp-cards">
         {cards.map((card, i) => (
           <div className="lp-card" data-grade={card.tone} key={i}>
@@ -117,12 +121,12 @@ function Review({ model, moveAnswer }: { model: Model; moveAnswer: boolean }) {
               <span>{card.label}　{card.title && card.title.length <= 58 ? <MathText text={card.title} /> : card.tag}</span>
               <Badge card={card} />
             </h2>
-            <Line label={card.tone === 'full' ? '做对了' : '失分处'}
+            <Line label={card.tone === 'full' ? '做对了' : card.max ? '失分处' : '需核对'}
               text={card.comment || card.work || card.tag || card.text} />
             <Line label={card.tone === 'full' ? '核对结论' : '正解'}
               text={card.answer || '对照第 3 页，核查每一步的依据。'} />
             {card.steps.map((step, j) => (
-              <Line key={j} label={step.score + ' / ' + step.maxScore}
+              <Line key={j} label={step.maxScore ? step.score + ' / ' + step.maxScore : '步骤'}
                 text={[step.step, step.note].filter(Boolean).join(' · ')} />
             ))}
           </div>
@@ -132,14 +136,14 @@ function Review({ model, moveAnswer }: { model: Model; moveAnswer: boolean }) {
         <h2>总评与下一步</h2>
         {cards[0] !== main && <Line label="总评" text={main.comment} />}
         {cards[0] !== main && main.steps.map((step, i) => (
-          <Line key={i} label={step.score + ' / ' + step.maxScore}
+          <Line key={i} label={step.maxScore ? step.score + ' / ' + step.maxScore : '步骤'}
             text={[step.step, step.note].filter(Boolean).join(' · ')} />
         ))}
         {(main.tag || model.topics) && (
           <div className="lp-line"><b>归类</b><span className="lp-topics">{main.tag || model.topics}</span></div>
         )}
         <Line label="复盘" text={main.tone === 'full' ? '换一种方法检验结论，写出两种方法共用的条件。'
-          : '圈出第一处失分，在重做时补写这一步用到的条件或定理。'} />
+          : '圈出第一处错误，在重做时补写这一步用到的条件或定理。'} />
       </div>
       <div className="lp-practice">
         <h2>{practice ? '同考点迁移练习' : '同类巩固 · 反思留白'}</h2>

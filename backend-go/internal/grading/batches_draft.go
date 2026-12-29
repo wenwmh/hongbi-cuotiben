@@ -168,8 +168,7 @@ func (s *Service) handleSolveAnchor(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	s.bridge.WriteJSON(w, http.StatusAccepted, s.maskAutoDraftBatch(r.Context(), updated))
-	return nil
+	return s.writeAssessment(w, r, http.StatusAccepted, updated)
 }
 
 func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Request) error {
@@ -311,8 +310,7 @@ func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, s.maskAutoDraftBatch(r.Context(), updated))
-	return nil
+	return s.writeAssessment(w, r, http.StatusOK, updated)
 }
 
 func (s *Service) handleDeleteDraftStandard(w http.ResponseWriter, r *http.Request) error {

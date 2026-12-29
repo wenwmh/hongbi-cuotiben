@@ -6,7 +6,7 @@ import { ModalDialog } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 import { resultPosition } from '../batches/resultPosition';
-import { points, reason, primary, type Decision } from './decision';
+import { masteryChoices, masteryLabels, points, reason, primary, type Decision } from './decision';
 import { initialDraft, visibleActions, type Change, type Draft, type ReviewAction } from './draft';
 import { EvidenceViewer, InkDetail, type ImageState } from './EvidenceViewer';
 import type { Task } from './useReviewSnapshot';
@@ -45,6 +45,7 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
   });
   const group = classId ? classes.data?.find((item) => item.id === classId)?.name ?? '班级 ' + classId
     : batchTitle || '自由批改';
+  const mastery = result.maxScore === 0;
   const basis = points(result);
   const actions = visibleActions(result, draft, enabled || (unlocked && paper));
   const adjusting = draft.mode === 'adjust';
@@ -52,7 +53,7 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
   const manualParts = draft.mode === 'manual' && Boolean(result.partResults?.length);
   const expanded = draft.mode === 'alternatives';
   const canAdjust = enabled && basis.length > 0;
-  const prompt = result.reviewPrompt ||
+  const prompt = mastery ? '这道题掌握得怎么样？' : result.reviewPrompt ||
     (primary(result) ? `同意初审给 ${result.score} 分吗？` : '这份作答应得几分？');
   const message = `${submission.label}，请补拍「第 ${result.questionNo} 题」所在的第 ${result.page} 页，保留完整题号、解题过程和答案。`;
   function run(action: ReviewAction) {
@@ -76,7 +77,7 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
       return;
     }
     setPaperVersion(result.updatedAt);
-    change({ mode: 'manual', score: '', values: basis.map(() => '') });
+    change({ mode: 'manual', score: '', values: draft.values.map(() => '') });
   }
 
   useEffect(() => {
@@ -110,15 +111,15 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
     }} />
     <aside className="review-decision">
       <div className="review-between"><span className="review-risk">{task.kind}</span>
-        <span>第 {result.questionNo} 题　/　{result.maxScore} 分</span>
+        <span>第 {result.questionNo} 题　/　{mastery ? '掌握情况' : result.maxScore + ' 分'}</span>
       </div>
       <h2>{missing ? '请核对缺失页面' : canCheckPaper ? '电子原卷加载失败' : prompt}</h2>
-      {result.reviewPrompt && primary(result) && !missing && !failed && <p>同意初审给 {result.score} 分吗？</p>}
+      {!mastery && result.reviewPrompt && primary(result) && !missing && !failed && <p>同意初审给 {result.score} 分吗？</p>}
       {reason(result) && <MathText className="review-reason" text={reason(result)} />}
       <div className="review-compare">
-        <div><small>AI 初审</small><b>{result.score ?? '待定'}{result.score != null && ' 分'}</b>
+        <div><small>AI 初审</small><b>{mastery ? masteryLabels[result.verdict] : result.score == null ? '待定' : result.score + ' 分'}</b>
           <MathText text={result.primaryReading || result.studentAnswerLatex || result.comment} /></div>
-        <div><small>独立复核</small><b>{result.recheck?.score ?? '待定'}{result.recheck?.score != null && ' 分'}</b>
+        <div><small>独立复核</small><b>{mastery ? masteryLabels[result.recheck?.verdict ?? 'review'] : result.recheck?.score == null ? '待定' : result.recheck.score + ' 分'}</b>
           <MathText text={result.recheckReading || result.recheck?.comment || result.recheck?.issues?.[0]} emptyFallback="暂无独立复核意见" /></div>
       </div>
       {onTarget && ready && <section>
@@ -134,7 +135,17 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
           </span>
         </label>
       </section>}
-      {basis.length === 0 ? <p>暂无分步依据 · 整题 {result.maxScore} 分</p> : <section>
+      {mastery ? result.partResults?.map((part, index) =>
+        <div className="review-point" key={part.partId || part.partNo}>
+          <MathText text={part.partNo} /><i />
+          {manualParts ? <select aria-label={part.partNo + ' 掌握情况'} value={draft.values[index] || 'review'}
+            disabled={!unlocked || (!ready && !paper)}
+            onChange={event => change({ index, value: event.target.value })}>
+            <option disabled value="review">请选择</option>
+            {[...masteryChoices, 'blank' as const].map(choice =>
+              <option key={choice} value={choice}>{masteryLabels[choice]}</option>)}
+          </select> : masteryLabels[part.verdict]}
+        </div>) : basis.length === 0 ? <p>暂无分步依据 · 整题 {result.maxScore} 分</p> : <section>
         <div className="review-between">
           <h3>{adjusting || manualParts ? '调整采分点' : '评分依据'}</h3>
           {!editing && <button disabled={!canAdjust} onClick={() => change({ mode: 'adjust' })}>
@@ -154,7 +165,7 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
       : !ready && !paper ? <p>{failed ? '请重试加载或核对纸质原卷后手动给分。' : '原卷加载完成后可判分。'}</p>
       : <>
         {editing && <section className="review-form">
-          {!adjusting && <label>手填得分
+          {!mastery && !adjusting && <label>手填得分
             <input type="number" min={0} max={result.maxScore} step="0.01" disabled={busy} value={draft.score}
               onChange={(e) => change({ score: e.target.value })} /> / {result.maxScore} 分
           </label>}
@@ -162,14 +173,14 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
             onChange={(e) => change({ comment: e.target.value })} />
           <div>{['过程完整', '注意符号', '补全推导', '核对单位'].map((note) =>
             <button disabled={busy} key={note} onClick={() => change({ comment: [draft.comment, note].filter(Boolean).join('。') })}>{note}</button>)}</div>
-          {!actions.length && !busy && !conflict && <p role="alert">{adjusting ? '请按 0.5 分步进填写各项，合计不得超过满分。'
+          {!actions.length && !busy && !conflict && <p role="alert">{mastery ? '请选择各小问的掌握情况。' : adjusting ? '请按 0.5 分步进填写各项，合计不得超过满分。'
             : result.partResults?.length ? '请核对各小问得分，合计须与手填分相同。' : '请填写有效分数，最多两位小数。'}</p>}
         </section>}
         <div className="review-actions">
           {actions.map((action) => <button key={action.key || action.label} className={action.key === 'y' || editing ? 'primary' : ''}
             onClick={() => run(action)}>
-            {action.key === 'y' && <Check />}{action.key === 'n' && <X />}
-            {paper ? '确认并提交纸质原卷手判' : expanded ? <MathText text={action.label} /> : action.label}{action.key && <kbd>{action.key.toUpperCase()}</kbd>}
+            {action.key === 'y' && !mastery && <Check />}{action.key === 'n' && <X />}
+            {paper && !mastery ? '确认并提交纸质原卷手判' : expanded ? <MathText text={action.label} /> : action.label}{action.key && <kbd>{action.key.toUpperCase()}</kbd>}
           </button>)}
           {draft.mode !== 'simple' && <button disabled={busy} onClick={() => reset()}>
             {editing ? '取消调整' : '收起判法'}{expanded && <kbd>Esc</kbd>}

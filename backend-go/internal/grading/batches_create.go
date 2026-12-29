@@ -294,7 +294,7 @@ func (s *Service) handleCreateBatch(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return sqlcgen.Batch{}, err
 		}
-		if err := meta.assessmentMeta.save(r.Context(), tx, bid); err != nil {
+		if err := meta.assessmentMeta.withDefaults(created.CreatedAt).save(r.Context(), tx, bid); err != nil {
 			return sqlcgen.Batch{}, err
 		}
 		if err := tx.Commit(r.Context()); err != nil {

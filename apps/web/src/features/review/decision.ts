@@ -8,7 +8,7 @@ export type GradePatch = Parameters<typeof api.patchResult>[1];
 type CandidateKey = 'primary' | 'alternate' | 'alternate_2' | 'alternate_3';
 export type Decision = { choice: 'primary' | 'recheck' } | { patch: GradePatch }
   | { candidateKey: CandidateKey } | { action: 'defer' | 'request-retake' | 'resume' };
-export type Candidate = { label: string; score: number; decision: Decision };
+export type Candidate = { label: string; score: number; outcome?: ReviewResult['verdict']; decision: Decision };
 
 // Optional fields keep pre-R1 submissions readable during a rolling upgrade.
 interface ReviewCandidate {
@@ -58,7 +58,18 @@ export function category(item: ReviewResult): Filter {
   return '读数分歧';
 }
 
-function verdict(score: number, maximum: number): PartResult['verdict'] {
+export const masteryLabels = {
+  correct: '✓ 正确', partial: '△ 半对', wrong: '✕ 错误', blank: '未作答', review: '待定',
+};
+export const masteryChoices = ['correct', 'partial', 'wrong'] as const;
+export type Mastery = typeof masteryChoices[number] | 'blank';
+
+export function masteryPart(part: PartResult, verdict: Mastery): PartResult {
+  return { ...part, score: 0, verdict, errorTag: verdict === 'correct' ? null : part.errorTag };
+}
+
+function verdict(score: number, maximum: number, prior: PartResult['verdict']): PartResult['verdict'] {
+  if (maximum === 0) return prior;
   if (score === maximum) return 'correct';
   return score === 0 ? 'wrong' : 'partial';
 }
@@ -77,13 +88,13 @@ export function candidates(item: ReviewResult): Candidate[] {
       if (!option || !['alternate', 'alternate_2', 'alternate_3'].includes(option.key)
         || !validScore(option.earnedScore, item.maxScore)) continue;
       const label = [option.label, option.reading || option.rationale].filter(Boolean).join(' · ');
-      options.push({ label, score: option.earnedScore, decision: { candidateKey: option.key } });
+      options.push({ label, score: option.earnedScore, outcome: option.outcome, decision: { candidateKey: option.key } });
     }
     return options.slice(0, 3);
   }
   const recheck = item.recheck;
   if (recheck?.status === 'pending' && recheck.verdict !== 'review' && validScore(recheck.score, item.maxScore)) {
-    options.push({ label: '采纳独立复核', score: recheck.score, decision: { choice: 'recheck' } });
+    options.push({ label: '采纳独立复核', score: recheck.score, outcome: recheck.verdict, decision: { choice: 'recheck' } });
   }
   if (item.maxScore > 0 && !item.partResults?.length) {
     for (const score of [item.maxScore, 0]) {
@@ -95,15 +106,17 @@ export function candidates(item: ReviewResult): Candidate[] {
 }
 
 export function primary(item: ReviewResult): Decision | null {
-  if (!item.maxScore || !validScore(item.score, item.maxScore)) return null;
+  if (!validScore(item.score, item.maxScore)) return null;
+  if (item.maxScore === 0 && item.verdict === 'review') return null;
   if (item.partResults?.some((part) => part.score == null || part.verdict === 'review')) return null;
   if (Array.isArray(item.reviewCandidates) && item.recheck?.status === 'pending') {
     const initial = item.reviewCandidates.find((option) => option?.key === 'primary');
+    if (item.maxScore === 0 && !item.reviewCandidates.length) return { choice: 'primary' };
     return initial && initial.earnedScore === item.score && initial.outcome === item.verdict
       ? { candidateKey: 'primary' } : null;
   }
   if (item.recheck?.status === 'pending' && item.verdict !== 'review') return { choice: 'primary' };
-  return { patch: { score: item.score, status: 'ok', verdict: item.verdict === 'blank' ? 'blank' : undefined } };
+  return { patch: { score: item.score, status: 'ok', verdict: item.maxScore === 0 || item.verdict === 'blank' ? item.verdict : undefined } };
 }
 
 export type Point = { partId?: string; stepId?: string; label: string; max: number; score: number | null };
@@ -139,10 +152,10 @@ export function adjustedPatch(item: ReviewResult, values: string[], halfSteps = 
     const partResults = item.partResults.map((part) => {
       const stepScores = (part.stepScores ?? []).map(update);
       const earned = stepScores.length ? round(stepScores.reduce((sum, step) => sum + step.score, 0)) : scores[offset++];
-      return { ...part, stepScores, score: earned, verdict: verdict(earned, part.maxScore),
-        errorTag: earned === part.maxScore ? null : part.errorTag };
+      const outcome = verdict(earned, part.maxScore, part.verdict);
+      return { ...part, stepScores, score: earned, verdict: outcome, errorTag: outcome === 'correct' ? null : part.errorTag };
     });
-    if (partResults.some((part) => part.score > part.maxScore)) return null;
+    if (partResults.some((part) => part.score > part.maxScore || part.verdict === 'review')) return null;
     return { score, partResults };
   }
   const source = item.paperQuestion ?? item.draftQuestion;
