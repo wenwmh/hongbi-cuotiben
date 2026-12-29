@@ -3,6 +3,7 @@ package history
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -29,12 +30,25 @@ type SnapshotText struct {
 	FigureSVG    *string  `json:"figureSvg"`
 }
 
+// Review fields belong to frozen storage only, never to student text DTOs.
+type FigureReview struct {
+	FigureSpoiler     bool `json:"figureSpoiler,omitempty"`
+	FigureNeedsReview bool `json:"figureNeedsReview,omitempty"`
+	FigurePending     bool `json:"figurePending,omitempty"`
+}
+
+func (r FigureReview) Pending() bool {
+	return r.FigureSpoiler || r.FigureNeedsReview || r.FigurePending
+}
+
 type StoredOption struct {
+	FigureReview
 	OptionText
 	FigureKey string `json:"figureKey,omitempty"`
 }
 
 type StoredBody struct {
+	FigureReview
 	SnapshotText
 	StructuredOptions []StoredOption `json:"structuredOptions"`
 	FigureKey         string         `json:"figureKey,omitempty"`
@@ -46,8 +60,9 @@ type StoredPart struct {
 }
 
 type StoredQuestion struct {
-	Index      int   `json:"index"`
-	OrderIndex int32 `json:"orderIndex"`
+	PoolStatus string `json:"poolStatus,omitempty"`
+	Index      int    `json:"index"`
+	OrderIndex int32  `json:"orderIndex"`
 	StoredBody
 	Parts    []StoredPart `json:"parts"`
 	Solution *Solution    `json:"-"`
@@ -62,42 +77,116 @@ func snapshotVector(svg *string, sanitize func(string) string) *string {
 	return nil
 }
 
-// Apply the same policy to old snapshots on every read, including direct
-// figure URLs. Old evidence keys must never be reachable through a snapshot.
-func (q *StoredQuestion) EnforceVectorPolicy(sanitize func(string) string) error {
+// Legacy Word imports auto-verified every image. Neither those keys nor
+// free-grading evidence have a reliable review record.
+func UnreviewedBitmap(key string) bool {
+	key = strings.TrimSpace(key)
+	return strings.Contains(key, "/figures/docx-") || figurepolicy.ReusableImageKey("", &key) == nil
+}
+
+func (b *StoredBody) pendingMedia() bool {
+	if b.Pending() {
+		return true
+	}
+	for _, opt := range b.StructuredOptions {
+		if opt.Pending() {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *StoredBody) restrictBitmaps(approved bool) bool {
+	blocked := false
+	filter := func(key string) string {
+		if key != "" && (!approved || UnreviewedBitmap(key)) {
+			blocked = true
+			return ""
+		}
+		return key
+	}
+	b.FigureKey = filter(b.FigureKey)
+	for i := range b.StructuredOptions {
+		opt := &b.StructuredOptions[i]
+		opt.FigureKey = filter(opt.FigureKey)
+	}
+	return blocked
+}
+
+// PublicationProblems validates every part before committing any snapshot.
+func (q *StoredQuestion) PublicationProblems(sanitize func(string) string) []string {
+	return q.checkMedia(sanitize, true, false)
+}
+
+// Old snapshots without review provenance are text/vector-only until answers
+// are explicitly released. An explicit pending status never uses that path.
+func (q *StoredQuestion) EnforceVectorPolicy(sanitize func(string) string, released bool) error {
+	if issues := q.checkMedia(sanitize, false, released); len(issues) != 0 {
+		return errors.New(strings.Join(issues, "；"))
+	}
+	return nil
+}
+
+func (q *StoredQuestion) checkMedia(sanitize func(string) string, publishing, released bool) []string {
+	var problems []string
+	no := strings.Trim(norm.NFKC.String(q.No), " 第题.、")
+	if no == "" {
+		no = fmt.Sprint(q.Index + 1)
+	}
+	approved := q.PoolStatus == "verified" || q.PoolStatus == "" && released
 	vectorOnly := figurepolicy.VectorOnly(q.FigureKind)
+	check := func(b *StoredBody, label string, children bool) bool {
+		prefix := "第 " + label + " 题"
+		stem := strings.TrimSpace(b.StemLatex)
+		isPart := b != &q.StoredBody
+		if publishing && (stem == "" || stem == "第 "+b.No+" 题" || stem == "（Word 试卷内容）" || isPart && stem == b.No) {
+			problems = append(problems, prefix+"缺少题干")
+		}
+		pending := b.pendingMedia()
+		if !vectorOnly && !figurepolicy.VectorOnly(b.FigureKind) {
+			blocked := b.restrictBitmaps(approved && !pending && !q.Pending())
+			if publishing && (blocked || pending) {
+				problems = append(problems, prefix+"配图待审核")
+			}
+			return false
+		}
+		options, err := b.checkVectorMedia(sanitize)
+		required := figurepolicy.RequiresStemVector(stem, options || children)
+		if isPart {
+			required = figurepolicy.RequiresPartVector(b.FigureKind, options)
+		}
+		if err != nil {
+			problems = append(problems, prefix+err.Error())
+		} else if b.FigureSVG == nil && required {
+			problems = append(problems, prefix+"缺少已核准的矢量配图")
+		} else if publishing && (pending || !approved && (b.FigureSVG != nil || options)) {
+			problems = append(problems, prefix+"配图待审核")
+		}
+		return options || b.FigureSVG != nil
+	}
 	hasChildVector := false
 	for i := range q.Parts {
 		part := &q.Parts[i]
-		if !vectorOnly && !figurepolicy.VectorOnly(part.FigureKind) {
-			continue
+		num := strings.Trim(norm.NFKC.String(part.No), " ()第题.、")
+		if num == "" {
+			num = fmt.Sprint(i + 1)
 		}
-		options, err := part.checkVectorMedia(sanitize)
-		if err != nil {
-			return err
-		}
-		if part.FigureSVG == nil && figurepolicy.RequiresPartVector(part.FigureKind, options) {
-			return errors.New("小问缺少矢量图")
-		}
-		hasChildVector = hasChildVector || options || part.FigureSVG != nil
-	}
-	if vectorOnly {
-		options, err := q.checkVectorMedia(sanitize)
-		if err != nil {
-			return err
-		}
-		if q.FigureSVG == nil && figurepolicy.RequiresStemVector(q.StemLatex, options || hasChildVector) {
-			return errors.New("数理配图缺失，请先完成矢量重绘")
+		if check(&part.StoredBody, no+"("+num+")", false) {
+			hasChildVector = true
 		}
 	}
-	return nil
+	check(&q.StoredBody, no, hasChildVector)
+	if publishing && len(problems) == 0 && q.PoolStatus == "incomplete" {
+		problems = append(problems, "第 "+no+" 题内容不完整，请先审校")
+	}
+	return problems
 }
 
 func (b *StoredBody) checkVectorMedia(sanitize func(string) string) (bool, error) {
 	b.FigureSVG = snapshotVector(b.FigureSVG, sanitize)
 	embedded := b.OptionLayout == "in_stem_figure"
 	if (b.FigureKey != "" || embedded) && b.FigureSVG == nil {
-		return false, errors.New("数理配图缺失，请先完成矢量重绘")
+		return false, errors.New("缺少已核准的矢量配图，请先完成矢量重绘")
 	}
 	b.FigureKey = ""
 	hasOptions := false
@@ -105,7 +194,7 @@ func (b *StoredBody) checkVectorMedia(sanitize func(string) string) (bool, error
 		o := &b.StructuredOptions[i]
 		o.FigureSVG = snapshotVector(o.FigureSVG, sanitize)
 		if !embedded && (o.FigureKey != "" || strings.TrimSpace(o.Text) == "") && o.FigureSVG == nil {
-			return false, errors.New("选项矢量图缺失，请先完成重绘")
+			return false, fmt.Errorf("选项 %s 缺少已核准的矢量配图，请先完成重绘", o.Key)
 		}
 		o.FigureKey = ""
 		hasOptions = hasOptions || (!embedded && o.FigureSVG != nil)
@@ -146,7 +235,7 @@ func (a Attempt) Snapshot(sanitize func(string) string) *StoredQuestion {
 	if a.AssignmentID == nil || json.Unmarshal(a.snapshot, &q) != nil || len(q.Parts) > 20 {
 		return nil
 	}
-	if q.EnforceVectorPolicy(sanitize) != nil || !q.StoredBody.prepare(a.ShowAnswers, sanitize, 20) {
+	if q.EnforceVectorPolicy(sanitize, a.ShowAnswers) != nil || !q.StoredBody.prepare(a.ShowAnswers, sanitize, 20) {
 		return nil
 	}
 	ids, numbers := map[string]bool{}, map[string]bool{}

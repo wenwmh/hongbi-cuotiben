@@ -323,6 +323,21 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     }
   });
 
+  it.each([
+    ['/vnext/library', '/bank'],
+    ['/vnext/assessments/old', '/batches'],
+    ['/vnext/mistakes', '/batches'],
+    ['/vnext/student/mistakes', '/batches'],
+  ])('旧链接 %s 替换为可用入口，保留完整品牌名', async (from, to) => {
+    const { router } = renderRouterAt(from);
+    expect(await screen.findByText(DEFAULT_BRAND_CONFIG.name)).toBeInTheDocument();
+    expect(router.state.location.pathname).toBe(to);
+    expect(router.state.historyAction).toBe('REPLACE');
+    if (to === '/bank') {
+      expect(screen.getByRole('navigation', { name: '题库与试卷子导航' })).toBeInTheDocument();
+    }
+  });
+
   it('瑞士活版极简登录页：清除冗余与 AI 味文案、展示新品牌与模块索引、支持登录与无班注册原地切换及自定义品牌同步标题', async () => {
     mockApi.me.mockRejectedValue(new ApiError(401, '请登录'));
     const view1 = renderRouterAt('/login');

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 	figsql "github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures/sqlcgen"
@@ -14,6 +15,7 @@ import (
 )
 
 type plannedDocxQuestion struct {
+	status    string
 	orderIdx  int
 	pq        PreparedDocxQuestion
 	slotID    string
@@ -25,6 +27,36 @@ type plannedDocxQuestion struct {
 	partsRaw  []byte
 	kpsRaw    []byte
 	rubricRaw []byte
+}
+
+func docxPoolStatus(q PreparedDocxQuestion, key *string) string {
+	if q.figureUnknown || exports.IsMathVectorKind(q.FigureKind) && (q.FigureSvg == nil || exports.SanitizeSVG(*q.FigureSvg) == "") {
+		return "incomplete"
+	}
+	hasBitmap := func(options []figures.StructuredOption) bool {
+		for _, opt := range options {
+			if opt.FigureImageKey != nil {
+				return true
+			}
+		}
+		return false
+	}
+	if hasBitmap(q.StructuredOptions) {
+		return "incomplete"
+	}
+	for _, part := range q.Parts {
+		if part.FigureImageKey != nil || hasBitmap(part.StructuredOptions) ||
+			exports.IsMathVectorKind(part.FigureKind) && (part.FigureSvg == nil || exports.SanitizeSVG(*part.FigureSvg) == "") {
+			return "incomplete"
+		}
+	}
+	if q.FigureImageID != "" || key != nil {
+		if key != nil && q.cleanIllustration && q.FigureKind == "illustration" {
+			return "candidate"
+		}
+		return "incomplete"
+	}
+	return "verified"
 }
 
 func (s *Service) persistDocxPaperTx(
@@ -144,14 +176,14 @@ func (s *Service) persistDocxPaperTxOnce(
 	probe := docxProbe{opCtx, s.store, make(map[string]string)}
 	for _, id := range sortedSetKeys(candIDs) {
 		q, ok := lockedByID[id]
-		if !ok || q.OwnerID != ownerID || q.PoolStatus != "verified" {
+		if !ok || q.OwnerID != ownerID || (q.PoolStatus != "verified" && q.PoolStatus != "candidate") {
 			continue
 		}
 		key, known := probe.edition(q.ContentFingerprint, q.Kind, q.StemLatex, q.AnswerLatex, q.AnalysisLatex,
 			q.FigureKind, q.FigureImageKey, q.FigureSvg, q.FigureTikz, q.FigureCaption, q.DiagramSpec,
 			q.OptionsJson, q.StructuredOptions, q.Parts, q.OptionLayout)
-		if known && editions[key] == "" {
-			editions[key] = id
+		if known && editions[q.PoolStatus+key] == "" {
+			editions[q.PoolStatus+key] = id
 		}
 	}
 	newPoolUsage := make(map[string]int32)
@@ -164,15 +196,13 @@ func (s *Service) persistDocxPaperTxOnce(
 		key, known := probe.edition(pl.fp, p.Kind, p.StemLatex, p.AnswerLatex, p.AnalysisLatex,
 			p.FigureKind, pl.figKey, p.FigureSvg, p.FigureTikz, p.FigureCaption, p.DiagramSpec,
 			pl.optsRaw, pl.sOptsRaw, pl.partsRaw, p.OptionLayout)
-		if p.FigureImageID != "" && pl.figKey == nil {
-			known = false
-			pl.pq.FigureKind = "illustration"
-		}
-		if !known || p.figureUnknown {
-			pl.pq.figureUnknown = true
-			parsedQs[i].figureUnknown = true
+		pl.status = docxPoolStatus(p, pl.figKey)
+		if !known || pl.status == "incomplete" {
+			pl.status = "incomplete"
 			known = false
 		}
+		// A matching legacy auto-verified bitmap cannot upgrade a new import.
+		key = pl.status + key
 		if id := editions[key]; known && id != "" {
 			pl.poolQID = id
 			if _, existing := lockedByID[id]; existing {
@@ -207,12 +237,8 @@ func (s *Service) persistDocxPaperTxOnce(
 			return sqlcgen.Paper{}, nil, "", err
 		}
 		pq := pl.pq
-		status := "verified"
-		if pq.figureUnknown {
-			status = "candidate"
-		}
 		if _, err := qtx.UpsertQuestion(opCtx, sqlcgen.UpsertQuestionParams{
-			ID: pl.poolQID, OwnerID: ownerID, PoolStatus: status, Subject: subject,
+			ID: pl.poolQID, OwnerID: ownerID, PoolStatus: pl.status, Subject: subject,
 			Kind: pq.Kind, DefaultMaxScore: pq.MaxScore, StemLatex: pq.StemLatex,
 			OptionsJson: pl.optsRaw, StructuredOptions: pl.sOptsRaw, OptionLayout: pq.OptionLayout,
 			Parts: pl.partsRaw, AnswerLatex: pq.AnswerLatex, AnalysisLatex: pq.AnalysisLatex,
@@ -275,6 +301,9 @@ func (s *Service) persistDocxPaperTxOnce(
 	}
 	if err := tx.Commit(opCtx); err != nil {
 		return sqlcgen.Paper{}, nil, "", err
+	}
+	for i := range plans {
+		parsedQs[i].figureUnknown = plans[i].status == "incomplete"
 	}
 	return savedPaper, savedByOrder, fullLatex, nil
 }

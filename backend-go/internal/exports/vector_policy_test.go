@@ -79,6 +79,21 @@ func TestPreflightTikZRequiresSanitizedBlockAndWebSVG(t *testing.T) {
 	}
 }
 
+func TestLegacyWordBitmapRequiresReview(t *testing.T) {
+	key := "papers/p/figures/docx-img_1-old.png"
+	opt := StructuredOption{Key: "B", FigureImageKey: &key}
+	for _, q := range []ExportQuestion{
+		{FigureKind: "illustration", FigureImageKey: key},
+		{FigureKind: "none", StructuredOptions: []StructuredOption{opt}},
+		{Parts: []QuestionPart{{PartNo: "(1)", StructuredOptions: []StructuredOption{opt}}}},
+		{FigureKind: "illustration", FigureImageKey: "private/other", FigurePending: true},
+	} {
+		if q.AssemblyVectorProblem() == "" || q.vectorProblem() == "" {
+			t.Fatalf("unreviewed image allowed: %+v", q)
+		}
+	}
+}
+
 func TestAssemblyVectorProblem(t *testing.T) {
 	key := "old.jpg"
 	svg := `<svg><circle r="2"/></svg>`

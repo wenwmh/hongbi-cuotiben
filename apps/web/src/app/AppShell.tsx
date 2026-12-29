@@ -76,7 +76,7 @@ export function AppShell() {
   const libraryTab = searchParams.get('tab');
   const showPapers = libraryTab === 'papers' || libraryTab === 'search';
 
-  const showLibrarySwitch = location.pathname === '/papers';
+  const showLibrarySwitch = location.pathname === '/papers' || location.pathname === '/bank';
 
   function switchClass(classId: string | null) {
     if (classId === nav.classId) return;
@@ -96,7 +96,7 @@ export function AppShell() {
         >
           <div className="mx-auto max-w-[1240px]">
             <Link className="desk-logo" to={withClassId('/batches', nav.classId)}>
-              <span>{brand.mark}</span>{brand.name === '唯智学鉴工坊' ? '唯智学鉴' : brand.name}
+              <span>{brand.mark}</span>{brand.name}
             </Link>
             <nav
               aria-label="教师端主导航"

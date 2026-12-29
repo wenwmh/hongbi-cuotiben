@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
@@ -42,12 +43,14 @@ type snapshotQuestion struct {
 
 type sourceOption struct {
 	history.OptionText
+	history.FigureReview
 	ContentLatex   string `json:"contentLatex"`
 	FigureImageKey string `json:"figureImageKey"`
 }
 
 type sourcePart struct {
 	history.SnapshotText
+	history.FigureReview
 	ID                string         `json:"id"`
 	PartNo            string         `json:"partNo"`
 	FigureImageKey    string         `json:"figureImageKey"`
@@ -64,7 +67,7 @@ func projectBody(body history.SnapshotText, options []sourceOption, key string) 
 	for _, opt := range options {
 		opt.Text = firstNonEmpty(opt.Text, opt.ContentLatex)
 		opt.Label = firstNonEmpty(opt.Label, opt.Key)
-		out.StructuredOptions = append(out.StructuredOptions, history.StoredOption{OptionText: opt.OptionText, FigureKey: opt.FigureImageKey})
+		out.StructuredOptions = append(out.StructuredOptions, history.StoredOption{OptionText: opt.OptionText, FigureKey: opt.FigureImageKey, FigureReview: opt.FigureReview})
 	}
 	return out
 }
@@ -98,11 +101,13 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 	if err != nil || len(rows) == 0 {
 		return nil, nil, err
 	}
+	return freezeQuestions(rows)
+}
+
+func freezeQuestions(rows []sqlcgen.ListSnapshotQuestionsRow) ([]byte, []string, error) {
 	out := make([]history.StoredQuestion, 0, len(rows))
+	var problems []string
 	for i, row := range rows {
-		if row.PoolStatus == "incomplete" {
-			return nil, nil, errConflict("题目内容或矢量配图缺失，请先完成审校")
-		}
 		body := history.SnapshotText{No: row.No, StemLatex: row.StemLatex, OptionLayout: row.OptionLayout, FigureKind: row.FigureKind, FigureSVG: row.FigureSvg}
 		var opts []sourceOption
 		var parts []sourcePart
@@ -115,29 +120,36 @@ func buildQuestionSnapshot(ctx context.Context, q *sqlcgen.Queries, paperID, own
 		if err := json.Unmarshal(row.Parts, &parts); err != nil {
 			return nil, nil, err
 		}
-		question := history.StoredQuestion{Index: i, OrderIndex: row.OrderIndex,
+		question := history.StoredQuestion{Index: i, OrderIndex: row.OrderIndex, PoolStatus: row.PoolStatus,
 			StoredBody: projectBody(body, opts, deref(row.FigureImageKey)), Parts: make([]history.StoredPart, 0, len(parts))}
 		for _, part := range parts {
 			part.No = firstNonEmpty(part.No, part.PartNo)
-			question.Parts = append(question.Parts, history.StoredPart{ID: part.ID, StoredBody: projectBody(part.SnapshotText, part.StructuredOptions, part.FigureImageKey)})
+			partBody := projectBody(part.SnapshotText, part.StructuredOptions, part.FigureImageKey)
+			partBody.FigureReview = part.FigureReview
+			question.Parts = append(question.Parts, history.StoredPart{ID: part.ID, StoredBody: partBody})
 		}
-		if err := question.EnforceVectorPolicy(exports.SanitizeSVG); err != nil {
-			return nil, nil, errConflict(err.Error())
-		}
+		problems = append(problems, question.PublicationProblems(exports.SanitizeSVG)...)
 		out = append(out, question)
+	}
+	if len(problems) > 0 {
+		return nil, nil, errConflict(strings.Join(problems, "；"))
 	}
 	raw, err := json.Marshal(out)
 	return raw, snapshotFigureKeys(out), err
 }
 
 func readQuestionSnapshot(raw []byte) ([]history.StoredQuestion, error) {
+	return readSnapshotMedia(raw, false)
+}
+
+func readSnapshotMedia(raw []byte, released bool) ([]history.StoredQuestion, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
 	var questions []history.StoredQuestion
 	err := json.Unmarshal(raw, &questions)
 	for i := range questions {
-		if e := questions[i].EnforceVectorPolicy(exports.SanitizeSVG); e != nil {
+		if e := questions[i].EnforceVectorPolicy(exports.SanitizeSVG, released); e != nil {
 			return nil, errConflict(e.Error())
 		}
 	}
@@ -225,6 +237,21 @@ func (s *Service) handleStudentSnapshotFigure(w http.ResponseWriter, r *http.Req
 		}
 	}
 	key := questions[index].FigureStorageKey(params.Get("partId"), params.Get("optionKey"))
+	// Legacy images are available only through released feedback. Checking
+	// enrollment alone would let a guessed URL bypass the answer switch.
+	var legacySubmission string
+	if key == "" && questions[index].PoolStatus == "" {
+		_, batch, submission, err := s.verifyStudentExportVisibility(r.Context(), actor.ID, id, "")
+		if err != nil || !batch.ShowAnswers {
+			return errNotFound("配图不存在")
+		}
+		legacySubmission = *submission.SubmissionID
+		released, err := readSnapshotMedia(a.QuestionSnapshot, true)
+		if err != nil {
+			return err
+		}
+		key = released[index].FigureStorageKey(params.Get("partId"), params.Get("optionKey"))
+	}
 	if key == "" || s.store == nil {
 		return errNotFound("配图不存在")
 	}
@@ -238,6 +265,12 @@ func (s *Service) handleStudentSnapshotFigure(w http.ResponseWriter, r *http.Req
 	mime, _, ok := detectCorrectionRasterMime(data)
 	if !ok {
 		return errNotFound("配图不存在")
+	}
+	if legacySubmission != "" {
+		_, batch, _, err := s.verifyStudentExportVisibility(r.Context(), actor.ID, id, legacySubmission)
+		if err != nil || !batch.ShowAnswers {
+			return errNotFound("配图不存在")
+		}
 	}
 	return serveBinary(w, r, key, mime, "private, no-store", "", data)
 }

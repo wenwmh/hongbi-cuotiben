@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
 
 // AssemblyVectorProblem checks SVG-only readers and rejects legacy crop keys
@@ -52,10 +53,25 @@ func checkVectorOptions(opts []StructuredOption, layout string, assembly bool) (
 	return anyVector, ""
 }
 
+func bitmapProblem(key string, options []StructuredOption) string {
+	if history.UnreviewedBitmap(key) {
+		return "配图待审核"
+	}
+	for _, option := range options {
+		if history.UnreviewedBitmap(ptrStr(option.FigureImageKey)) {
+			return "选项 " + option.Key + " 配图待审核"
+		}
+	}
+	return ""
+}
+
 func (q ExportQuestion) checkPartVectors(vectorOnly, assembly bool) (bool, string) {
 	hasChildVector := false
 	for _, part := range q.Parts {
 		if !vectorOnly && !IsMathVectorKind(part.FigureKind) {
+			if problem := bitmapProblem(ptrStr(part.FigureImageKey), part.StructuredOptions); problem != "" {
+				return false, "小问 " + part.PartNo + " " + problem
+			}
 			continue
 		}
 		hasOptions, problem := checkVectorOptions(part.StructuredOptions, part.OptionLayout, assembly)
@@ -82,7 +98,7 @@ func (q ExportQuestion) checkVectors(assembly bool) string {
 		return problem
 	}
 	if !vectorOnly {
-		return ""
+		return bitmapProblem(q.FigureImageKey, q.StructuredOptions)
 	}
 	hasOptions, problem := checkVectorOptions(q.StructuredOptions, q.OptionLayout, assembly)
 	if problem != "" {
