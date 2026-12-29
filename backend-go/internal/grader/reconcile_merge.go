@@ -85,6 +85,7 @@ func havePartResultsDisagreement(a, b []GradedPartResult) bool {
 	for _, pa := range a {
 		pb, ok := mapB[NormalizeQuestionNo(pa.PartNo)]
 		if !ok || !sameOptScore(pa.Score, pb.Score) || pa.Verdict != pb.Verdict ||
+			differentReadings(pa.StudentAnswerLatex, pb.StudentAnswerLatex) ||
 			!SameScore(pa.MaxScore, pb.MaxScore) || haveStepScoreDisagreement(pa.StepScores, pb.StepScores) {
 			return true
 		}
@@ -242,6 +243,7 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 	mergedPages := sortIntsUniq(append(append([]int(nil), exPages...), inPages...))
 	hasDisagree := !sameOptFloat(existing.Score, incoming.Score) ||
 		existing.Verdict != incoming.Verdict ||
+		differentReadings(existing.StudentAnswerLatex, incoming.StudentAnswerLatex) ||
 		haveStepScoreDisagreement(existing.StepScores, incoming.StepScores) ||
 		havePartResultsDisagreement(existing.PartResults, incoming.PartResults)
 	mergedMeta := MergeAIMetaCalls(existing.AIMeta, incoming.AIMeta)

@@ -72,10 +72,10 @@ SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),coalesce(r.
  CASE WHEN s.status<>'done' THEN s.status
       WHEN r.id IS NULL THEN 'missing_result'
       WHEN r.status='regrading' THEN 'regrading'
-      WHEN r.status<>'ok' OR r.score IS NULL OR r.verdict='review' OR r.recheck->>'status'='pending'
+      WHEN r.status<>'ok' OR r.score IS NULL OR r.review_hold IS NOT NULL OR r.verdict NOT IN ('correct','wrong','partial','blank') OR r.recheck->>'status'='pending'
         THEN coalesce(r.review_hold,'pending')
       ELSE 'resolved' END,
- coalesce(r.score<r.max_score,false),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb),false AS expected
+ coalesce(r.verdict,''),coalesce(r.score,0),coalesce(r.max_score,0),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb),false AS expected
 FROM submissions s
 LEFT JOIN users u ON u.id=s.student_id
 LEFT JOIN question_results r ON r.submission_id=s.id
@@ -83,7 +83,7 @@ LEFT JOIN paper_items pi ON pi.id=coalesce(r.paper_item_id,r.paper_question_id) 
 LEFT JOIN questions q ON q.id=coalesce(r.question_id,pi.question_id) AND q.owner_id=$2
 WHERE s.batch_id=$1
 UNION ALL
-SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result',false,'[]'::jsonb,true
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result','',0,0,'[]'::jsonb,true
 FROM submissions s JOIN batches b ON b.id=s.batch_id
 LEFT JOIN users u ON u.id=s.student_id
 JOIN paper_items pi ON pi.paper_id=b.paper_id AND pi.owner_id=b.owner_id
@@ -106,9 +106,11 @@ func (s *Service) buildReport(ctx context.Context, b sqlcgen.Batch) (batchReport
 	numbers := map[string]bool{}
 	for rows.Next() {
 		var item reportBlocker
-		var missed, expected bool
+		var verdict string
+		var score, maxScore float64
+		var expected bool
 		var tags []string
-		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &missed, &tags, &expected); err != nil {
+		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &verdict, &score, &maxScore, &tags, &expected); err != nil {
 			return out, err
 		}
 		if item.SubmissionID != submission {
@@ -133,6 +135,7 @@ func (s *Service) buildReport(ctx context.Context, b sqlcgen.Batch) (batchReport
 		if questions[no] == nil {
 			questions[no] = &reportStat{QuestionNo: item.QuestionNo}
 		}
+		missed := missedQuestion(verdict, score, maxScore)
 		questions[no].add(student, missed)
 		seen := map[string]bool{}
 		for _, tag := range tags {

@@ -47,7 +47,7 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 	v.RecheckReading = e.Reading
 	v.ReviewCandidates = []ReviewCandidate{}
 	v.ReviewState = "resolved"
-	if v.Status != "ok" || v.Score == nil || rc.Status == "pending" {
+	if v.Status != "ok" || v.Score == nil || v.Verdict == "review" || a.Hold != nil || rc.Status == "pending" {
 		v.ReviewState = "pending"
 		if a.Hold != nil {
 			v.ReviewState = *a.Hold
@@ -59,7 +59,7 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 	reason := e.Reason
 	if reviewPrompts[reason] == "" {
 		switch derefStr(a.Reason) {
-		case "incomplete_pages", "pages_unavailable", "unlocated_missed":
+		case "incomplete_pages", "pages_unavailable":
 			reason = "missing_page"
 		case "rubric_step_mismatch":
 			reason = "step_score"
@@ -78,6 +78,9 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 		reason = "missing_page"
 	}
 	v.ReviewReasonCode, v.ReviewPrompt = reason, reviewPrompts[reason]
+	if reason == "reading_diff" && (derefStr(a.Reason) == "unlocated_missed" || strings.Contains(v.Comment, "AI 漏判本题")) {
+		v.ReviewPrompt = "AI 漏判本题，请对照答卷核对作答。"
+	}
 	if rc.Status != "pending" || reason == "missing_page" || v.Score == nil || rc.Score == nil ||
 		!grader.SameScore(rc.MaxScore, v.MaxScore) {
 		return
@@ -89,16 +92,23 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 		len(grader.ValidateCompositePartResultsInvariant(rc.Verdict, rc.Score, v.MaxScore, recheckParts)) > 0 {
 		return
 	}
-	v.ReviewCandidates = []ReviewCandidate{
-		{"primary", "采纳初审", grader.ReadingOption{Reading: v.PrimaryReading, Outcome: v.Verdict, EarnedScore: v.Score, Rationale: grader.TruncateRunes(v.Comment, 500)}},
-		{"alternate", "采纳复核", grader.ReadingOption{Reading: v.RecheckReading, Outcome: rc.Verdict, EarnedScore: rc.Score, Rationale: grader.TruncateRunes(rc.Comment, 500)}},
+	// Keep both readings in the evidence, but offer each decision just once.
+	add := func(key, label string, option grader.ReadingOption) {
+		for _, prior := range v.ReviewCandidates {
+			if prior.Outcome == option.Outcome && grader.SameScore(*prior.EarnedScore, *option.EarnedScore) {
+				return
+			}
+		}
+		v.ReviewCandidates = append(v.ReviewCandidates, ReviewCandidate{key, label, option})
 	}
+	add("primary", "采纳初审", grader.ReadingOption{Reading: v.PrimaryReading, Outcome: v.Verdict, EarnedScore: v.Score, Rationale: grader.TruncateRunes(v.Comment, 500)})
+	add("alternate", "采纳复核", grader.ReadingOption{Reading: v.RecheckReading, Outcome: rc.Verdict, EarnedScore: rc.Score, Rationale: grader.TruncateRunes(rc.Comment, 500)})
 	for i, option := range e.Alternatives {
 		if i >= 2 || len(parts) > 0 || len(v.StepScores) > 0 {
 			break
 		}
 		if option.EarnedScore != nil && grader.ValidateScoreVerdictInvariant(option.Outcome, option.EarnedScore, v.MaxScore) == nil {
-			v.ReviewCandidates = append(v.ReviewCandidates, ReviewCandidate{fmt.Sprintf("alternate_%d", i+2), fmt.Sprintf("其他读法 %d", i+1), option})
+			add(fmt.Sprintf("alternate_%d", i+2), fmt.Sprintf("其他读法 %d", i+1), option)
 		}
 	}
 }
