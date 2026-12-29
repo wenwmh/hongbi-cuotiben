@@ -13,7 +13,7 @@
 .hb-filter form {margin-bottom:6px}
 .hb-filter label {margin-left:6px}
 .hb-results [data-slot=pool-assemble-bar] {position:static;background:none;padding:0;border:0;margin-right:auto}
-.hb-bank [data-slot=floating-bulk-bar] {box-shadow:none}
+.hb-bank [data-slot=floating-bulk-bar] {box-shadow:var(--shadow-popover);border-radius:var(--radius-control)}
 .hb-results {gap:4px}
 .hb-card {display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:17px 18px 13px}
 .hb-card>.hb-between {padding-top:11px;border-top:1px solid var(--line);font-size:12px}
@@ -46,5 +46,5 @@
 .hb-filter form input{min-width:130px}
 }
 
-.hb-bank .hb-outline {color:var(--navy);border-color:var(--navy);background:white}
-.hb-bank .hb-outline[aria-pressed=true] {background:var(--tint);border-color:var(--line)}
+.hb-bank .hb-outline {color:var(--navy);border-color:var(--navy);background:var(--bg-surface)}
+.hb-bank .hb-outline[aria-pressed=true] {background:var(--tint);border-color:var(--border-strong)}

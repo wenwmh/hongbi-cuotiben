@@ -28,7 +28,7 @@ const ADMIN_NAV_ITEMS = [
   { to: '/admin/engines', label: 'AI 引擎', icon: Cpu },
   { to: '/admin/users', label: '用户与配额', icon: Users },
   { to: '/admin/classes', label: '全校班级', icon: GraduationCap },
-  { to: '/admin/system', label: '系统维护', icon: ShieldCheck },
+  { to: '/admin/system', label: '系统与安全', icon: ShieldCheck },
 ] as const;
 
 const NARROW_DESKTOP_BP = 1280;
@@ -126,7 +126,7 @@ export function AdminShell() {
               tooltip="展开侧边栏"
               size="md"
               onClick={expandSidebar}
-              className="h-7 w-7 rounded-[3px] bg-[var(--brand)] font-display text-[13px] font-bold text-white shadow-xs hover:bg-[var(--brand-hover)] hover:text-white"
+              className="h-7 w-7 rounded-[3px] bg-[var(--brand-seal)] font-display text-[13px] font-bold text-white shadow-xs hover:bg-[var(--brand-seal)] hover:text-white hover:opacity-90 focus-visible:ring-[var(--accent-link)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-sidebar)]"
             >
               {brand.mark}
             </IconButton>

@@ -246,7 +246,7 @@ export function AdminOverviewPage() {
                     title="尚未接入 AI 引擎"
                     description="接入并开启「全校共享」后，全校教师无需配置密钥即可直接阅卷。"
                     action={
-                      <Button size="sm" variant="primary" onClick={() => navigate('/admin/engines?action=create')}>
+                      <Button size="sm" variant="secondary" onClick={() => navigate('/admin/engines?action=create')}>
                         <Plus className="h-3.5 w-3.5" />
                         接入 AI 引擎
                       </Button>

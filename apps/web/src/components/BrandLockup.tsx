@@ -4,13 +4,13 @@ import { cn } from '@/components/ui/utils';
 export type BrandLockupSize = 'sm' | 'md' | 'lg';
 
 export interface BrandLockupProps {
-  /** 端侧角色标识（如「管理员端」「学生空间」）；有值时展示带普鲁士深群青圆点的角色微章 */
+  /** 端侧角色标识（如「管理员端」「学生空间」）；有值时展示带墨色圆点的角色微章 */
   roleLabel?: string;
   /** 无 roleLabel 时是否显示品牌口号 */
   showSlogan?: boolean;
   /** 尺寸规格 */
   size?: BrandLockupSize;
-  /** 折叠态：仅展示普鲁士深群青方章 */
+  /** 折叠态：仅展示朱砂方章 */
   collapsed?: boolean;
   /** 窄屏自动收起文字、仅保留单个方章节点（避免响应式双节点重复渲染方章文本） */
   compactBelow?: 'sm' | 'md';
@@ -32,31 +32,31 @@ const SIZE_STYLES: Record<
     gap: 'gap-2.5',
     mark: 'h-7 w-7 rounded-[3px] text-[13px]',
     name: 'text-sm font-semibold leading-tight',
-    slogan: 'mt-0.5 text-[11px] leading-snug',
-    role: 'mt-0.5 px-1.5 py-0.5 text-[10px]',
+    slogan: 'mt-0.5 text-[12px] leading-snug',
+    role: 'mt-0.5 px-1.5 py-0.5 text-[12px]',
     dot: 'h-1.5 w-1.5',
   },
   md: {
     gap: 'gap-3',
     mark: 'h-8 w-8 rounded-[3px] text-sm',
     name: 'text-[16px] font-bold leading-tight',
-    slogan: 'mt-0.5 text-xs leading-snug',
-    role: 'mt-1 px-2 py-0.5 text-[11px]',
+    slogan: 'mt-0.5 text-[12px] leading-snug',
+    role: 'mt-1 px-2 py-0.5 text-[12px]',
     dot: 'h-1.5 w-1.5',
   },
   lg: {
     gap: 'gap-3',
     mark: 'h-9 w-9 rounded-[3px] text-base',
     name: 'text-xl font-bold leading-tight',
-    slogan: 'mt-0.5 text-xs leading-snug',
-    role: 'mt-1 px-2 py-0.5 text-[11px]',
+    slogan: 'mt-0.5 text-[12px] leading-snug',
+    role: 'mt-1 px-2 py-0.5 text-[12px]',
     dot: 'h-1.5 w-1.5',
   },
 };
 
 /**
  * 全站共享品牌锁（登录页 / 管理员端 / 教师端 / 学生端统一复用）。
- * 动态读取运行期品牌配置，以普鲁士深群青方章作为唯一品牌识别锚点，与批改朱砂彻底解耦。
+ * 动态读取运行期品牌配置，以朱砂方章统一四端品牌标识。
  */
 export function BrandLockup({
   roleLabel,
@@ -80,7 +80,7 @@ export function BrandLockup({
         <span
           aria-hidden="true"
           className={cn(
-            'flex shrink-0 items-center justify-center bg-[var(--brand)] font-display font-bold text-white shadow-xs select-none',
+            'flex shrink-0 items-center justify-center bg-[var(--brand-seal)] font-display font-bold text-white shadow-xs select-none',
             styles.mark,
           )}
         >
@@ -98,7 +98,7 @@ export function BrandLockup({
       <span
         aria-hidden="true"
         className={cn(
-          'flex shrink-0 items-center justify-center bg-[var(--brand)] font-display font-bold text-white shadow-xs select-none',
+          'flex shrink-0 items-center justify-center bg-[var(--brand-seal)] font-display font-bold text-white shadow-xs select-none',
           styles.mark,
         )}
       >

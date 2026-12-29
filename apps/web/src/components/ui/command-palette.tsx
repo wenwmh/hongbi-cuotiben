@@ -86,7 +86,7 @@ export function CommandPalette() {
                     { label: 'AI 引擎 · 全校共享模型与连通测试', to: '/admin/engines', icon: Cpu },
                     { label: '用户与配额 · 全站账号与权限治理', to: '/admin/users', icon: Users },
                     { label: '全校班级 · 班级规模与发还进度', to: '/admin/classes', icon: GraduationCap },
-                    { label: '系统维护 · 品牌预览与管理员密码', to: '/admin/system', icon: ShieldCheck },
+                    { label: '系统与安全 · 品牌预览与管理员密码', to: '/admin/system', icon: ShieldCheck },
                   ].map((item) => {
                     const Icon = item.icon;
                     return (
