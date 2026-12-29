@@ -329,7 +329,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		stepDisagreed = true
 		stepDiffs = []string{"复核未返回标准采分点明细，无法确认与主审逐点一致"}
 	}
-	partDisagreed := len(cleanParts) > 0 && havePartResultsDisagreement(input.Primary.PartResults, cleanParts)
+	partDisagreed := len(cleanParts) > 0 && HavePartResultsDisagreement(input.Primary.PartResults, cleanParts)
 	primaryReading := normalizeReading(input.Primary.StudentAnswerLatex)
 	reading := normalizeReading(parsed.Reading)
 	readingDiff := parsed.Reading != "" && reading != primaryReading

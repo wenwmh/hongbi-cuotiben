@@ -5,8 +5,103 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading"
 )
+
+func TestMasteryCreateResultPG(t *testing.T) {
+	e := newTestEnv(t)
+	owner, cookie := e.createUserSession("mastery_create", "teacher")
+	sub := e.seedSubmission(e.seedBatch(owner, "手动补录", nil), "作业", "done", 1, nil)
+	for _, tc := range []struct {
+		body    map[string]any
+		verdict string
+	}{
+		{map[string]any{"questionNo": "1", "maxScore": 0}, "review"},
+		{map[string]any{"questionNo": "2", "maxScore": 0, "score": 0}, "review"},
+		{map[string]any{"questionNo": "3", "maxScore": 0, "verdict": "partial"}, "partial"},
+		{map[string]any{"questionNo": "4", "maxScore": 0, "score": 0, "verdict": "wrong"}, "wrong"},
+		{map[string]any{"questionNo": "5", "maxScore": 5, "score": 5}, "correct"},
+	} {
+		rr := e.doJSON("POST", "/api/submissions/"+sub+"/results", cookie, tc.body)
+		var row grading.QuestionResultView
+		if rr.Code != 201 || json.Unmarshal(rr.Body.Bytes(), &row) != nil || row.Verdict != tc.verdict {
+			t.Fatalf("create %+v: %d %s", tc.body, rr.Code, rr.Body)
+		}
+		if tc.verdict == "review" {
+			if row.Status != "needs_review" || row.Score != nil || row.MaxScore != 0 {
+				t.Errorf("unconfirmed creation %+v", row)
+			}
+		} else if row.Status != "ok" || row.Score == nil || *row.Score != row.MaxScore {
+			t.Errorf("unexpected settled grade %+v", row)
+		}
+	}
+}
+
+func TestReviewProjectionEqualTotalDetailsPG(t *testing.T) {
+	e := newTestEnv(t)
+	owner, cookie := e.createUserSession("projection_detail", "teacher")
+	batch := e.seedBatch(owner, "同总分复核", nil)
+	s1 := grading.StepScoreItem{StepID: "s1", Step: "列式", Score: 5, MaxScore: 5}
+	s2 := grading.StepScoreItem{StepID: "s2", Step: "计算", MaxScore: 5}
+	p1 := grader.GradedPartResult{PartNo: "(1)", Score: ptrF(5), MaxScore: 5, Verdict: "correct"}
+	p2 := grader.GradedPartResult{PartNo: "(2)", Score: ptrF(0), MaxScore: 5, Verdict: "wrong"}
+	steps := []grading.StepScoreItem{s1, s2}
+	parts := []grader.GradedPartResult{p1, p2}
+	s1.Score, s2.Score = 0, 5
+	p1.Score, p2.Score = p2.Score, p1.Score
+	p1.Verdict, p2.Verdict = p2.Verdict, p1.Verdict
+	for _, tc := range []struct {
+		name                         string
+		primarySteps, alternateSteps []grading.StepScoreItem
+		primaryParts, alternateParts []grader.GradedPartResult
+		want                         int
+	}{
+		{"步骤调分", steps, []grading.StepScoreItem{s1, s2}, nil, nil, 2},
+		{"小问调分", nil, nil, parts, []grader.GradedPartResult{p1, p2}, 2},
+		{"仅步骤顺序改变", steps, []grading.StepScoreItem{steps[1], steps[0]}, nil, nil, 1},
+		{"仅小问顺序改变", nil, nil, parts, []grader.GradedPartResult{parts[1], parts[0]}, 1},
+	} {
+		sub := e.seedSubmission(batch, tc.name, "done", 1, nil)
+		id := e.seedResult(sub, "1", 0, ptrF(5), 10, "partial", "needs_review")
+		rc := grading.QuestionRecheck{Status: "pending", Verdict: "partial", Score: ptrF(5), MaxScore: 10, StepScores: tc.alternateSteps}
+		_, err := e.pool.Exec(context.Background(), `UPDATE question_results SET
+			step_scores=coalesce($2::jsonb,'[]'),part_results=coalesce($3::jsonb,'[]'),recheck=$4::jsonb,
+			recheck_part_results=$5::jsonb WHERE id=$1`, id, tc.primarySteps, tc.primaryParts, rc, tc.alternateParts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rr := e.doJSON("GET", "/api/submissions/"+sub, cookie, nil)
+		var detail struct{ Results []grading.QuestionResultView }
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &detail) != nil || len(detail.Results) != 1 {
+			t.Fatal(rr.Code, rr.Body)
+		}
+		row := detail.Results[0]
+		if len(row.ReviewCandidates) != tc.want || row.ReviewCandidates[0].Key != "primary" ||
+			(tc.want == 2 && row.ReviewCandidates[1].Key != "alternate") {
+			t.Fatalf("%s: %+v", tc.name, row)
+		}
+		if tc.want == 1 {
+			continue
+		}
+		rr = e.doJSON("POST", "/api/results/"+id+"/resolve-recheck", cookie, map[string]any{
+			"candidateKey": "alternate", "expectedUpdatedAt": row.UpdatedAt,
+		})
+		var saved grading.QuestionResultView
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &saved) != nil || saved.Status != "ok" {
+			t.Fatal(rr.Code, rr.Body)
+		}
+		if len(tc.alternateSteps) > 0 && (len(saved.StepScores) != 2 || saved.StepScores[0].Score != 0 || saved.StepScores[1].Score != 5) {
+			t.Fatalf("alternate steps lost %+v", saved.StepScores)
+		}
+		if len(tc.alternateParts) > 0 {
+			var adopted []grader.GradedPartResult
+			if json.Unmarshal(saved.PartResults, &adopted) != nil || len(adopted) != 2 || adopted[0].Verdict != "wrong" || adopted[1].Verdict != "correct" {
+				t.Fatalf("alternate parts lost %s", saved.PartResults)
+			}
+		}
+	}
+}
 
 func TestMasteryStatsAndReportPG(t *testing.T) {
 	e := newTestEnv(t)

@@ -71,7 +71,8 @@ func MergeAnswerRegions(a, b []AnswerRegion) []AnswerRegion {
 	return out
 }
 
-func havePartResultsDisagreement(a, b []GradedPartResult) bool {
+// HavePartResultsDisagreement compares corresponding parts independently of their order.
+func HavePartResultsDisagreement(a, b []GradedPartResult) bool {
 	if len(a) == 0 && len(b) == 0 {
 		return false
 	}
@@ -245,7 +246,7 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 		existing.Verdict != incoming.Verdict ||
 		differentReadings(existing.StudentAnswerLatex, incoming.StudentAnswerLatex) ||
 		haveStepScoreDisagreement(existing.StepScores, incoming.StepScores) ||
-		havePartResultsDisagreement(existing.PartResults, incoming.PartResults)
+		HavePartResultsDisagreement(existing.PartResults, incoming.PartResults)
 	mergedMeta := MergeAIMetaCalls(existing.AIMeta, incoming.AIMeta)
 	eitherRev := existing.Status == "needs_review" || incoming.Status == "needs_review"
 	mergedRegions := MergeAnswerRegions(existing.AnswerRegions, incoming.AnswerRegions)

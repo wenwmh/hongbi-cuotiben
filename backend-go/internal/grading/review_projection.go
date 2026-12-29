@@ -31,6 +31,14 @@ var reviewPrompts = map[string]string{
 	"missing_page":      "这道题的作答页齐全吗？",
 }
 
+func reviewSteps(steps []StepScoreItem) []grader.StepScoreItem {
+	out := make([]grader.StepScoreItem, len(steps))
+	for i, step := range steps {
+		out[i] = grader.StepScoreItem(step)
+	}
+	return out
+}
+
 func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 	v.RecheckStatus, v.RecheckReason = a.Status, a.Reason
 	if !isNullJSON(a.PartResults) {
@@ -92,9 +100,14 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 		len(grader.ValidateCompositePartResultsInvariant(rc.Verdict, rc.Score, v.MaxScore, recheckParts)) > 0 {
 		return
 	}
-	// Keep both readings in the evidence, but offer each decision just once.
+	// Adopting a different distribution changes the saved feedback even at equal totals.
+	stepDiff, _ := grader.CompareRecheckStepScores(reviewSteps(v.StepScores), reviewSteps(rc.StepScores))
+	detailDiff := len(v.StepScores) != len(rc.StepScores) || stepDiff || grader.HavePartResultsDisagreement(parts, recheckParts)
 	add := func(key, label string, option grader.ReadingOption) {
 		for _, prior := range v.ReviewCandidates {
+			if key == "alternate" && detailDiff {
+				continue
+			}
 			if prior.Outcome == option.Outcome && grader.SameScore(*prior.EarnedScore, *option.EarnedScore) {
 				return
 			}
@@ -104,7 +117,7 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 	add("primary", "采纳初审", grader.ReadingOption{Reading: v.PrimaryReading, Outcome: v.Verdict, EarnedScore: v.Score, Rationale: grader.TruncateRunes(v.Comment, 500)})
 	add("alternate", "采纳复核", grader.ReadingOption{Reading: v.RecheckReading, Outcome: rc.Verdict, EarnedScore: rc.Score, Rationale: grader.TruncateRunes(rc.Comment, 500)})
 	for i, option := range e.Alternatives {
-		if i >= 2 || len(parts) > 0 || len(v.StepScores) > 0 {
+		if i >= 2 || len(parts) > 0 || len(v.StepScores) > 0 || len(rc.StepScores) > 0 {
 			break
 		}
 		if option.EarnedScore != nil && grader.ValidateScoreVerdictInvariant(option.Outcome, option.EarnedScore, v.MaxScore) == nil {

@@ -137,20 +137,65 @@ func TestRecheckReadingAndUnscoredVerdict(t *testing.T) {
 
 func TestRecheckLayoutOnlyPreservesUncertainty(t *testing.T) {
 	for _, tc := range []struct {
-		issue string
-		agree bool
+		issue, comment string
+		agree          bool
 	}{
-		{"仅 LaTeX 括号排版不同", true},
-		{"括号模糊，疑似涂改", false},
-		{"不能确认定义域", false},
+		{"仅 LaTeX 括号排版不同", "", true},
+		{"括号模糊，疑似涂改", "", false},
+		{"不能确认定义域", "", false},
+		{"两式不等价", "", false},
+		{"格式不规范，需扣分", "", false},
+		{"仅排版不同", "格式错误", false},
+		{"", "题目要求检查定义域", false},
+		{"", "两式不等价", false},
+		{"", "格式不规范", false},
+		{"", "仅 LaTeX 排版不同", true},
+		{"", "   ", true},
 	} {
+		var issues []string
+		if tc.issue != "" {
+			issues = append(issues, tc.issue)
+		}
 		rc, err := RecheckSingleQuestion(context.Background(), RecheckQuestionInput{
 			QuestionNo: "1", ExpectedMaxScore: 4,
 			Primary: RecheckPrimarySummary{Verdict: "correct", Score: floatPtr(4), StudentAnswerLatex: "x^{2}", Status: "ok"},
-			Ask:     masteryResponse(map[string]any{"agreed": false, "review_reason_code": "reading_diff", "issues": []string{tc.issue}, "reading": "x^2", "verdict": "correct", "score": 4, "max_score": 4}),
+			Ask: masteryResponse(map[string]any{
+				"agreed": false, "review_reason_code": "reading_diff", "issues": issues, "comment": tc.comment,
+				"reading": "x^2", "verdict": "correct", "score": 4, "max_score": 4,
+			}),
 		})
 		if err != nil || rc.Agreed != tc.agree || (len(rc.Issues) == 0) != tc.agree {
-			t.Errorf("issue %s: %+v, %v", tc.issue, rc, err)
+			t.Errorf("case %+v: %+v, %v", tc, rc, err)
+		}
+	}
+}
+
+func TestMasteryCompositeVerdictInvariant(t *testing.T) {
+	for _, tc := range []struct {
+		parent, first, second string
+		valid                 bool
+	}{
+		{"correct", "wrong", "wrong", false},
+		{"wrong", "correct", "wrong", false},
+		{"partial", "blank", "blank", false},
+		{"incorrect", "wrong", "wrong", true},
+		{"partial", "correct", "wrong", true},
+		{"correct", "correct", "correct", true},
+		{"blank", "blank", "blank", true},
+	} {
+		parts := []GradedPartResult{
+			{PartNo: "(1)", Score: floatPtr(0), Verdict: tc.first},
+			{PartNo: "(2)", Score: floatPtr(0), Verdict: tc.second},
+		}
+		row := GradedQuestion{Score: floatPtr(0), Verdict: tc.parent, Status: "ok", PartResults: parts}
+		violations := ValidateCompositePartResultsInvariant(row.Verdict, row.Score, row.MaxScore, parts)
+		got := EnforceGradedQuestionInvariants(row)
+		if tc.valid {
+			if len(violations) != 0 || got.Status != "ok" || got.Verdict != tc.parent || got.Score == nil {
+				t.Errorf("rejected %+v: %v %+v", tc, violations, got)
+			}
+		} else if len(violations) != 1 || violations[0].Code != "part_mastery_mismatch" || got.Status != "needs_review" || got.Verdict != "review" || got.Score != nil {
+			t.Errorf("accepted %+v: %v %+v", tc, violations, got)
 		}
 	}
 }

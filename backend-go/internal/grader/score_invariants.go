@@ -22,6 +22,14 @@ type GradingAnomaly struct {
 	Detail     string   `json:"detail"`
 }
 
+func normalizeScoreVerdict(verdict string) string {
+	v := strings.TrimSpace(verdict)
+	if v == "incorrect" {
+		return "wrong"
+	}
+	return v
+}
+
 // ValidateScoreVerdictInvariant enforces the single-source scoring invariant across primary grading,
 // recheck, and teacher adoption/override (#100):
 //   - maxScore must be finite and in [0, MaxScoreLimit]
@@ -37,10 +45,7 @@ func ValidateScoreVerdictInvariant(verdict string, score *float64, maxScore floa
 			Message: fmt.Sprintf("满分(%g)非法", maxScore),
 		}
 	}
-	v := strings.TrimSpace(verdict)
-	if v == "incorrect" {
-		v = "wrong"
-	}
+	v := normalizeScoreVerdict(verdict)
 	if !reValidVerdict[v] {
 		return &ScoreInvariantViolation{
 			Code:    "invalid_verdict",
@@ -103,8 +108,18 @@ func ValidateScoreVerdictInvariant(verdict string, score *float64, maxScore floa
 	return nil
 }
 
-// ValidateCompositePartResultsInvariant validates every child part's scoring invariant and
-// checks that parent total score equals the sum of child part scores when all parts are scored (#100, #102).
+// Zero totals cannot establish that the parent agrees with its finalized parts.
+func masteryPartMismatch(verdict string, maxScore float64, parts []GradedPartResult) *ScoreInvariantViolation {
+	if maxScore != 0 || normalizeScoreVerdict(verdict) == AggregatePartVerdict(parts, 0, 0) {
+		return nil
+	}
+	return &ScoreInvariantViolation{
+		Code:    "part_mastery_mismatch",
+		Message: "整题的掌握情况与各小问判定不一致，请核对",
+	}
+}
+
+// ValidateCompositePartResultsInvariant checks the child grades, score sum and mastery verdict.
 func ValidateCompositePartResultsInvariant(parentVerdict string, parentScore *float64, parentMax float64, parts []GradedPartResult) []ScoreInvariantViolation {
 	var violations []ScoreInvariantViolation
 	if v := ValidateScoreVerdictInvariant(parentVerdict, parentScore, parentMax); v != nil {
@@ -147,6 +162,9 @@ func ValidateCompositePartResultsInvariant(parentVerdict string, parentScore *fl
 		})
 	}
 	if allScored && parentScore != nil {
+		if v := masteryPartMismatch(parentVerdict, parentMax, parts); v != nil {
+			violations = append(violations, *v)
+		}
 		sumVal := float64(partSumCents) / 100.0
 		if ToScoreCents(*parentScore) != partSumCents {
 			violations = append(violations, ScoreInvariantViolation{
@@ -201,6 +219,9 @@ func EnforceGradedQuestionInvariants(row GradedQuestion) GradedQuestion {
 		reasons = append(reasons, fmt.Sprintf("复合题存在未判分或待核小问（原始母题 %s %s/%g），已强转人工待核",
 			next.Verdict, fmtScore(next.Score), next.MaxScore))
 	} else if len(next.PartResults) > 0 && !anyChildReview && next.Score != nil {
+		if v := masteryPartMismatch(next.Verdict, next.MaxScore, next.PartResults); v != nil {
+			reasons = append(reasons, v.Message)
+		}
 		var sumCents int64
 		for _, pr := range next.PartResults {
 			sumCents += ToScoreCents(*pr.Score)

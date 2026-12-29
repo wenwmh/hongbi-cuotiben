@@ -376,16 +376,17 @@ func AggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) strin
 	allCorrect, allBlank, allWrong := true, true, true
 	hasCredit := false
 	for _, p := range parts {
-		if p.Verdict == "correct" || p.Verdict == "partial" {
+		verdict := normalizeScoreVerdict(p.Verdict)
+		if verdict == "correct" || verdict == "partial" {
 			hasCredit = true
 		}
-		if p.Verdict != "correct" {
+		if verdict != "correct" {
 			allCorrect = false
 		}
-		if p.Verdict != "blank" {
+		if verdict != "blank" {
 			allBlank = false
 		}
-		if p.Verdict != "wrong" {
+		if verdict != "wrong" {
 			allWrong = false
 		}
 	}
