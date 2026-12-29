@@ -24,7 +24,7 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
   const gate = reportGate(batch);
   const report = useMutation({
     mutationFn: async () => {
-      if (!gate) await api.generateBatchSummary(batchId);
+      if (gate?.canGenerate !== false) await api.generateBatchSummary(batchId);
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['batch', batchId] });

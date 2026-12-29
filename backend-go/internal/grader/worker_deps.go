@@ -203,35 +203,44 @@ func SubmissionPageKey(pageSetID string, page int, res string) string {
 	return assets.PageKey("submission", pageSetID, page, res)
 }
 
-func RemoveSubmissionPages(ctx context.Context, store storage.Store, subID string, pageSetID *string, pageCount int32) {
-	if store == nil || pageCount <= 0 {
+func submissionSetID(subID string, pageSetID *string) string {
+	if pageSetID != nil && *pageSetID != "" {
+		return *pageSetID
+	}
+	return subID
+}
+
+// Only remove files from the superseded set. Keep its spatial provenance.
+func (deps *WorkerDeps) RemoveSubmissionPages(ctx context.Context, subID string, pageSetID *string, pageCount int32) {
+	if deps.Store == nil || pageCount <= 0 {
 		return
 	}
-	setID := subID
-	if pageSetID != nil && *pageSetID != "" {
-		setID = *pageSetID
+	setID := submissionSetID(subID, pageSetID)
+	keys := assets.SubmissionPageKeys(setID, int(pageCount))
+	rows, err := sqlcgen.New(deps.Pool).ListDocumentPagesByOwnerSet(ctx, sqlcgen.ListDocumentPagesByOwnerSetParams{
+		OwnerType: "submission", OwnerID: subID, PageSetID: setID,
+	})
+	if err != nil && deps.Logger != nil {
+		deps.Logger.Warn("list superseded pages", "submission", subID, "err", err)
 	}
-	for p := 1; p <= int(pageCount); p++ {
-		_ = store.Delete(ctx, SubmissionPageKey(setID, p, "full"))
-		_ = store.Delete(ctx, SubmissionPageKey(setID, p, "preview"))
+	for _, row := range rows {
+		keys = append(keys, row.FullImageKey, row.PreviewImageKey)
+	}
+	if err := assets.DeletePageObjects(ctx, deps.Store, keys); err != nil && deps.Logger != nil {
+		deps.Logger.Warn("delete superseded pages", "submission", subID, "err", err)
 	}
 }
 
-func ReadSubmissionPageBytes(ctx context.Context, store storage.Store, subID string, pageSetID *string, page int, preferRes string) ([]byte, error) {
-	setID := subID
-	if pageSetID != nil && *pageSetID != "" {
-		setID = *pageSetID
+func (deps *WorkerDeps) ReadSubmissionPageBytes(ctx context.Context, subID string, pageSetID *string, page int, preferRes string) (string, []byte, error) {
+	p, err := assets.LookupPage(ctx, deps.Pool, "submission", subID, submissionSetID(subID, pageSetID), page)
+	if err != nil {
+		return "", nil, err
 	}
-	if preferRes == "full" {
-		if b, err := store.Get(ctx, SubmissionPageKey(setID, page, "full"), maxRenderedSubPageBytes); err == nil && len(b) > 0 {
-			return b, nil
-		}
+	key, data, err := p.Read(ctx, deps.Store, preferRes, maxRenderedSubPageBytes)
+	if errors.Is(err, storage.ErrNotFound) {
+		return "", nil, fmt.Errorf("原卷第 %d 页图片不存在", page)
 	}
-	b, err := store.Get(ctx, SubmissionPageKey(setID, page, "preview"), maxRenderedSubPageBytes)
-	if err != nil || len(b) == 0 {
-		return nil, fmt.Errorf("原卷第 %d 页图片不存在", page)
-	}
-	return b, nil
+	return key, data, err
 }
 
 func RenderSourcesToSubmissionStore(

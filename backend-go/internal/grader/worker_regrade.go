@@ -119,6 +119,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 			anchorPages[p] = true
 		}
 	}
+	pageKeys := make(map[int]string, sub.PageCount)
 	cumulativeBytes := 0
 	loadPages := func(lctx context.Context, pageNums []int) ([]agent.PageImage, error) {
 		windowBytes := 0
@@ -133,18 +134,19 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 			if preferFull {
 				res = "full"
 			}
-			buf, err := ReadSubmissionPageBytes(lctx, deps.Store, sub.ID, sub.RenderedPageSetID, n, res)
+			key, buf, err := deps.ReadSubmissionPageBytes(lctx, sub.ID, sub.RenderedPageSetID, n, res)
 			if err != nil {
 				return nil, err
 			}
 			if preferFull && (windowBytes+len(buf) > RegradeWindowFullBudget || cumulativeBytes+len(buf) > RegradeTotalFullBudget) {
-				if prev, perr := ReadSubmissionPageBytes(lctx, deps.Store, sub.ID, sub.RenderedPageSetID, n, "preview"); perr == nil && len(prev) < len(buf) {
-					buf = prev
+				if prevKey, prev, perr := deps.ReadSubmissionPageBytes(lctx, sub.ID, sub.RenderedPageSetID, n, "preview"); perr == nil && len(prev) < len(buf) {
+					key, buf = prevKey, prev
 				}
 			}
 			if windowBytes+len(buf) > RegradeWindowHardMaxBytes {
 				return nil, errors.New("单题重批单次加载原卷图片超出 20MB 安全上限，已转人工复核")
 			}
+			pageKeys[n] = key
 			windowBytes += len(buf)
 			cumulativeBytes += len(buf)
 			loaded = append(loaded, agent.PageImage{Page: n, Data: base64.StdEncoding.EncodeToString(buf), MimeType: "image/jpeg"})
@@ -167,14 +169,6 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 	}
 	promptBody := ResolveGradePromptBody(ctx, q, batch.OwnerID, tplID)
 	combinedInstr := joinNonEmptyLines(strings.TrimSpace(batch.Instructions), strings.TrimSpace(effInstr))
-	setID := sub.ID
-	if sub.RenderedPageSetID != nil && *sub.RenderedPageSetID != "" {
-		setID = *sub.RenderedPageSetID
-	}
-	pageKeys := make(map[int]string, sub.PageCount)
-	for p := 1; p <= int(sub.PageCount); p++ {
-		pageKeys[p] = SubmissionPageKey(setID, p, "full")
-	}
 	tools, execTool := agent.BuildPyToolsSet(agent.PyToolsBridgeConfig{
 		PyTools: deps.PyTools, WorkDir: deps.WorkDir, PageSourceKeys: pageKeys, Logger: deps.Logger,
 	})

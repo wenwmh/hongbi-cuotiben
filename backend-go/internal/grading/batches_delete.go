@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
@@ -29,6 +30,7 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 		subs           []sqlcgen.Submission
 		extraFiles     []SourceAsset
 		sliceKeys      []string
+		pageKeys       []string
 		retiredFigures []string
 		resultIDs      []string
 	}
@@ -142,6 +144,10 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 				extraFiles = append(extraFiles, parseSourceAssets(as.Files)...)
 			}
 		}
+		pageKeys, err := assets.RetireSubmissionPages(r.Context(), tx, subIDs)
+		if err != nil {
+			return delOutcome{}, err
+		}
 		if err := qtx.DeleteBatchByID(r.Context(), liveBatch.ID); err != nil {
 			return delOutcome{}, err
 		}
@@ -156,7 +162,7 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 		}
 		return delOutcome{
 			batch: liveBatch, subs: lockedSubs, extraFiles: extraFiles,
-			sliceKeys: sliceKeys, retiredFigures: retiredFigs, resultIDs: resultIDs,
+			sliceKeys: sliceKeys, pageKeys: pageKeys, retiredFigures: retiredFigs, resultIDs: resultIDs,
 		}, nil
 	})
 	if err != nil {
@@ -189,8 +195,8 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 	for _, sub := range res.subs {
 		s.removeAssets(bg, parseSourceAssets(sub.SourceFiles))
 		s.deleteStorageKeys(bg, sub.ExportKey, sub.ExportDetailedKey)
-		s.removeSubmissionPages(bg, sub)
 	}
+	s.deletePageKeys(bg, res.subs, res.pageKeys)
 	allFigs := append(res.retiredFigures, relUndo.Figures...)
 	s.cleanupRetiredAssets(bg, allFigs, relUndo.Corrections, relUndo.Slices, []string{res.batch.OwnerID})
 	w.WriteHeader(http.StatusNoContent)

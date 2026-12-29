@@ -323,7 +323,7 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 		s.deleteStorageKeys(bg, &kk)
 	}
 	s.deleteStorageKeys(bg, out.liveSub.ExportKey, out.liveSub.ExportDetailedKey)
-	s.deletePageKeys(bg, out.liveSub, out.pageKeys)
+	s.deletePageKeys(bg, []sqlcgen.Submission{out.liveSub}, out.pageKeys)
 	s.cleanupRetiredAssets(bg, relUndo.Figures, relUndo.Corrections, relUndo.Slices, []string{out.ownerID})
 	w.WriteHeader(http.StatusNoContent)
 	return nil

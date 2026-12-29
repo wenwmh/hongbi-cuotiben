@@ -80,7 +80,7 @@ func (p Page) ReadResolution(ctx context.Context, store storage.Store, resolutio
 func readPageKeys(ctx context.Context, store storage.Store, keys []string, maxBytes int64) (string, []byte, error) {
 	for _, key := range keys {
 		data, err := store.Get(ctx, key, maxBytes)
-		if errors.Is(err, storage.ErrNotFound) {
+		if errors.Is(err, storage.ErrNotFound) || (err == nil && len(data) == 0) {
 			continue
 		}
 		return key, data, err
@@ -91,16 +91,31 @@ func readPageKeys(ctx context.Context, store storage.Store, keys []string, maxBy
 // RetireSubmissionPages captures even superseded renders and nonstandard keys.
 // Delete the returned objects only after the owning transaction commits.
 func RetireSubmissionPages(ctx context.Context, db sqlcgen.DBTX, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return retirePages(ctx, db, "submission", ids)
+}
+
+func RetirePaperPages(ctx context.Context, db sqlcgen.DBTX, paperID string, count int) ([]string, error) {
+	keys, err := retirePages(ctx, db, "paper", []string{paperID})
+	if err != nil {
+		return nil, err
+	}
+	return append(keys, pageSetKeys("paper", paperID, count)...), nil
+}
+
+func retirePages(ctx context.Context, db sqlcgen.DBTX, kind string, ids []string) ([]string, error) {
 	rows, err := db.Query(ctx, `DELETE FROM document_pages
-		WHERE owner_type='submission' AND owner_id=ANY($1::text[])
-		RETURNING page_set_id, page_index, full_image_key, preview_image_key`, ids)
+		WHERE owner_type=$1 AND owner_id=ANY($2::text[])
+		RETURNING page_set_id, page_index, full_image_key, preview_image_key`, kind, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var keys []string
 	for rows.Next() {
-		p := Page{kind: "submission"}
+		p := Page{kind: kind}
 		if err := rows.Scan(&p.setID, &p.number, &p.full, &p.preview); err != nil {
 			return nil, err
 		}
@@ -111,10 +126,31 @@ func RetireSubmissionPages(ctx context.Context, db sqlcgen.DBTX, ids []string) (
 
 // SubmissionPageKeys also covers renders with no document_pages rows.
 func SubmissionPageKeys(setID string, count int) []string {
+	return pageSetKeys("submission", setID, count)
+}
+
+func pageSetKeys(kind, setID string, count int) []string {
 	var keys []string
 	for n := 1; n <= count; n++ {
-		p := Page{kind: "submission", setID: setID, number: n}
+		p := Page{kind: kind, setID: setID, number: n}
 		keys = append(keys, p.keys("full", true)...)
 	}
 	return keys
+}
+
+// DeletePageObjects deduplicates recorded and conventional paths. Attempt every
+// object even when one delete fails, returning the first error for logging.
+func DeletePageObjects(ctx context.Context, store storage.Store, keys []string) error {
+	seen := make(map[string]bool, len(keys))
+	var firstErr error
+	for _, key := range keys {
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if err := store.Delete(ctx, key); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

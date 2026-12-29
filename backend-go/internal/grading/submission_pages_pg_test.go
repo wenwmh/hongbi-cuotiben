@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -170,6 +172,123 @@ func TestSubmissionMistakeOnlyForResolvedLossOnExactResult(t *testing.T) {
 			}
 		} else if r.MistakeID != nil {
 			t.Errorf("unexpected mistake %s on %s", *r.MistakeID, r.ID)
+		}
+	}
+}
+
+func TestSubmissionPaperOverrideAuditSurvivesCommentEdit(t *testing.T) {
+	ctx := context.Background()
+	e := newTestEnv(t)
+	owner, cookie := e.createUserSession("teacher_override", "teacher")
+	batch := e.seedBatch(owner, "纸卷核对", nil)
+	sub := e.seedSubmission(batch, "学生", "done", 2, nil)
+	result := e.seedResult(sub, "1", 0, ptrF(2), 5, "partial", "needs_review")
+	var version time.Time
+	if err := e.pool.QueryRow(ctx, `SELECT updated_at FROM question_results WHERE id=$1`, result).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/results/" + result
+	req := map[string]any{"reviewSource": "paper_override", "reviewPage": 2, "score": 3, "expectedUpdatedAt": version}
+	if rr := e.doJSON(http.MethodPatch, path, cookie, req); rr.Code != 400 {
+		t.Fatalf("wrong target page: %d %s", rr.Code, rr.Body.String())
+	}
+	req["reviewPage"] = 1
+	e.execPageFixture(`UPDATE question_results SET review_evidence='{"reason":"missing_page"}' WHERE id=$1`, result)
+	if rr := e.doJSON(http.MethodPatch, path, cookie, req); rr.Code != 409 {
+		t.Fatalf("missing page: %d %s", rr.Code, rr.Body.String())
+	}
+	e.execPageFixture(`UPDATE question_results SET review_evidence=NULL WHERE id=$1`, result)
+	if rr := e.doJSON(http.MethodPatch, path, cookie, req); rr.Code != 200 {
+		t.Fatalf("paper override: %d %s", rr.Code, rr.Body.String())
+	}
+	var comment string
+	if err := e.pool.QueryRow(ctx, `SELECT comment FROM question_results WHERE id=$1`, result).Scan(&comment); err != nil || comment != "不错" {
+		t.Fatalf("original comment: %q, %v", comment, err)
+	}
+	if rr := e.doJSON(http.MethodPatch, path, cookie, map[string]any{"comment": "过程完整"}); rr.Code != 200 {
+		t.Fatalf("comment edit: %d %s", rr.Code, rr.Body.String())
+	}
+	var count int
+	err := e.pool.QueryRow(ctx, `SELECT count(*) FROM result_review_events
+		WHERE result_id=$1 AND actor_id=$2 AND action='paper_override:1' AND score=3`, result, owner).Scan(&count)
+	if err != nil || count != 1 {
+		t.Fatalf("paper audit count: %d %v", count, err)
+	}
+}
+
+func TestWorkerAndBatchSubmissionPageCleanup(t *testing.T) {
+	ctx := context.Background()
+	e := newTestEnv(t)
+	owner, cookie := e.createUserSession("teacher_worker_pages", "teacher")
+	batch := e.seedBatch(owner, "重渲染", nil)
+	sub := e.seedSubmission(batch, "学生", "done", 1, nil)
+	deps := grader.WorkerDeps{Pool: e.pool, Store: e.store}
+	old := "old-render"
+	oldKeys := []string{"custom/old.jpg", "pages/submission/old-render/1-full.jpg", "pages/submission/old-render/p-1-preview.jpg"}
+	current := assets.PageKey("submission", sub, 1, "full")
+	e.execPageFixture(`INSERT INTO document_pages(id,owner_type,owner_id,page_set_id,page_index,width_px,height_px,full_image_key,preview_image_key)
+		VALUES ('old','submission',$1,$2,1,800,1000,$3,'custom/missing.jpg'),
+		       ('current','submission',$1,$1,1,800,1000,$4,'custom/batch.jpg')`, sub, old, oldKeys[0], current)
+	for _, k := range append(oldKeys, "custom/batch.jpg") {
+		if err := e.store.Put(ctx, k, []byte(k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for res, want := range map[string]string{"full": oldKeys[0], "preview": oldKeys[2]} {
+		key, data, err := deps.ReadSubmissionPageBytes(ctx, sub, &old, 1, res)
+		if err != nil || key != want || string(data) != key {
+			t.Fatalf("worker source: %q, %q, %v", key, data, err)
+		}
+	}
+	deps.RemoveSubmissionPages(ctx, sub, &old, 1)
+	for _, k := range oldKeys {
+		if _, err := e.store.Get(ctx, k, 1024); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("old key %q left after rerender: %v", k, err)
+		}
+	}
+	if _, err := e.store.Get(ctx, current, 1024); err != nil {
+		t.Fatal("active page removed", err)
+	}
+	if rr := e.doJSON(http.MethodDelete, "/api/batches/"+batch, cookie, nil); rr.Code != 204 {
+		t.Fatalf("batch delete: %d %s", rr.Code, rr.Body.String())
+	}
+	for _, k := range []string{current, "custom/batch.jpg"} {
+		if _, err := e.store.Get(ctx, k, 1024); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("page %q left after batch delete: %v", k, err)
+		}
+	}
+	var count int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM document_pages WHERE owner_id=$1`, sub).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("page metadata count: %d %v", count, err)
+	}
+}
+
+func TestPaperPageLegacyReadAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	e := newTestEnv(t)
+	owner, cookie := e.createUserSession("teacher_paper_pages", "teacher")
+	e.execPageFixture(`INSERT INTO papers(id,owner_id,title,status,page_count,source_files,created_at,updated_at)
+		VALUES('paper-old',$1,'历史卷','done',1,'[]',now(),now())`, owner)
+	e.execPageFixture(`INSERT INTO document_pages(id,owner_type,owner_id,page_set_id,page_index,width_px,height_px,full_image_key,preview_image_key)
+		VALUES ('paper-page','paper','paper-old','paper-old',1,800,1000,'custom/paper.jpg','custom/missing.jpg')`)
+	keys := []string{"custom/paper.jpg", "pages/paper/paper-old/1-preview.jpg", assets.PageKey("paper", "paper-old", 1, "full")}
+	for _, key := range keys {
+		if err := e.store.Put(ctx, key, []byte(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for res, want := range map[string]string{"full": keys[0], "preview": keys[1]} {
+		rr := e.doJSON(http.MethodGet, "/api/papers/paper-old/pages/1?resolution="+res, cookie, nil)
+		if rr.Code != 200 || rr.Body.String() != want {
+			t.Fatalf("paper page %q: %d %s", res, rr.Code, rr.Body.String())
+		}
+	}
+	if rr := e.doJSON(http.MethodDelete, "/api/papers/paper-old", cookie, nil); rr.Code != 204 {
+		t.Fatalf("paper delete: %d %s", rr.Code, rr.Body.String())
+	}
+	for _, k := range keys {
+		if _, err := e.store.Get(ctx, k, 1024); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("paper page %q left after delete: %v", k, err)
 		}
 	}
 }

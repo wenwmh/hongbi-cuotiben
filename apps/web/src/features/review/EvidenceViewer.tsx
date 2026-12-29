@@ -62,7 +62,8 @@ export function InkDetail({ task, page, focus }: { task: Task; page: number; foc
 
 export type ImageState = 'loading' | 'ready' | 'failed';
 
-export function EvidenceViewer({ task, draft, change, state, onState }: ViewerProps & {
+export function EvidenceViewer({ task, draft, change, state, onState, onPage }: ViewerProps & {
+  onPage: (page: number) => void;
   state: ImageState; onState: (state: ImageState) => void;
 }) {
   const { result, submission } = task;
@@ -126,7 +127,7 @@ export function EvidenceViewer({ task, draft, change, state, onState }: ViewerPr
       {Array.from({ length: submission.pageCount }, (_, i) =>
         <button key={i} aria-pressed={page === i + 1} onClick={() => {
           if (page === i + 1) return;
-          change({ page: i + 1 });
+          onPage(i + 1);
         }}><FileText />第 {i + 1} 页</button>)}
     </div>
     <div className="review-reference">

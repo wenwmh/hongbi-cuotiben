@@ -6,7 +6,7 @@ import { ApiError } from '@/lib/api';
 import { ReviewWorkbench } from './ReviewWorkbench';
 
 const api = vi.hoisted(() => ({
-  listClasses: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), me: vi.fn(),
+  generateBatchSummary: vi.fn(), listClasses: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), me: vi.fn(),
   patchResult: vi.fn(), getLastUndoToken: vi.fn(), undoResult: vi.fn(),
 }));
 const assignmentsApi = vi.hoisted(() => ({ listAssignments: vi.fn(), getAssignment: vi.fn() }));
@@ -240,7 +240,7 @@ describe('复核队列与判分面板', () => {
     expect(screen.queryByText('提交手动判分')).toBeNull();
   });
 
-  it('四页卷首图失败只允许核对纸卷后手填，快捷键无法提交，保存附带核对备注', async () => {
+  it('四页卷首图失败只允许核对纸卷后手填，快捷键无法提交，审计来源与评语分开提交', async () => {
     await openReview({ answerRegions: [{ page: 1, bbox: [60, 80, 360, 280] }] }, 'class', true);
     const keys = () => {
       for (const key of ['y', 'n', '1', 'm']) fireEvent.keyDown(window, { key });
@@ -260,7 +260,7 @@ describe('复核队列与判分面板', () => {
     api.patchResult.mockReturnValue(new Promise(() => {}));
     click('确认并提交纸质原卷手判');
     expect(api.patchResult).toHaveBeenCalledWith('r1', {
-      score: 3.25, comment: '【纸质原卷手判 · 第 1 页 · 电子图加载失败】 推导完整', expectedUpdatedAt: 'v1',
+      score: 3.25, comment: '推导完整', reviewSource: 'paper_override', reviewPage: 1, expectedUpdatedAt: 'v1',
     });
   });
 
@@ -270,6 +270,8 @@ describe('复核队列与判分面板', () => {
     fail();
     fireEvent.click(screen.getByRole('checkbox'));
     click('第 2 页');
+    expect(button('要求补拍')).toBeEnabled();
+    expect(button(/^暂挂 S/)).toBeEnabled();
     fail();
     expect(screen.queryByRole('checkbox')).toBeNull();
     click('第 1 页');
@@ -281,7 +283,7 @@ describe('复核队列与判分面板', () => {
     expect(screen.queryByLabelText(/手填得分/)).toBeNull();
     fireEvent.load(screen.getByAltText(/学生1 · 原卷/));
     expect(screen.queryByText(/确认并提交纸质/)).toBeNull();
-    click('取消调整');
+    expect(screen.queryByText('取消调整')).toBeNull();
     expect(button('确认 2 分 Y')).toBeEnabled();
     fail();
     fireEvent.click(screen.getByRole('checkbox'));
@@ -304,5 +306,31 @@ describe('复核队列与判分面板', () => {
     fireEvent.error(await screen.findByAltText(/新学生 · 原卷/));
     expect(screen.getByRole('checkbox')).not.toBeChecked();
     expect(api.patchResult).not.toHaveBeenCalled();
+  });
+
+  it('纸卷手判重试又失败后可补拍、暂挂和直接切题', async () => {
+    await openReview({}, null, true);
+    fireEvent.error(screen.getByAltText(/学生1 · 原卷/));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fill(/手填得分/, '2.5');
+    click('重试');
+    fireEvent.error(screen.getByAltText(/学生1 · 原卷/));
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    expect(button('要求补拍')).toBeEnabled();
+    expect(button(/^暂挂 S/)).toBeEnabled();
+    click(/Q2/);
+    await screen.findByAltText(/学生2 · 原卷/);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(api.patchResult).not.toHaveBeenCalled();
+  });
+
+  it('服务端明确允许生成讲评时调用生成接口', async () => {
+    const { client, batch } = await openReview();
+    act(() => { client.setQueryData(['batch', 'b'], {
+      ...batch, reportGate: { canGenerate: true, blockers: [] },
+      submissions: batch.submissions.map((sub) => ({ ...sub, needsReviewCount: 0 })),
+    }); });
+    fireEvent.click(await screen.findByRole('button', { name: '生成讲评报告' }));
+    await waitFor(() => expect(api.generateBatchSummary).toHaveBeenCalledWith('b'));
   });
 });

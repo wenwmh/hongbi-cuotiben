@@ -67,3 +67,10 @@ func TestPageKeyPriority(t *testing.T) {
 		t.Fatalf("byte limit must stop fallback, got %v", err)
 	}
 }
+
+func TestRetireSubmissionPagesEmpty(t *testing.T) {
+	keys, err := RetireSubmissionPages(context.Background(), nil, nil)
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("empty batch: %v %v", keys, err)
+	}
+}

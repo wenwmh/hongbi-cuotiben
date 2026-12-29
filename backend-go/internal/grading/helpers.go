@@ -192,7 +192,12 @@ func isSolveLeaseActive(raw []byte, nowTime time.Time) bool {
 	return nowTime.Sub(started) < solveLeaseDuration
 }
 
-func isUnlocatedMissedResult(r sqlcgen.QuestionResult) bool {
+// The base sqlc row omits the audit columns. Callers with a review projection
+// can also identify missing pages without relying on a localized comment.
+func isUnlocatedMissedResult(r sqlcgen.QuestionResult, review ...ReviewProjection) bool {
+	if len(review) > 0 && review[0].ReviewReasonCode == "missing_page" {
+		return true
+	}
 	pages := parseIntSlice(r.Pages)
 	if len(pages) == 0 {
 		return true
@@ -204,7 +209,8 @@ func isUnlocatedMissedResult(r sqlcgen.QuestionResult) bool {
 		r.Verdict == "review" &&
 		len(pages) == 1 &&
 		pages[0] == 1 &&
-		strings.Contains(r.Comment, "AI 漏判本题")
+		(strings.Contains(r.Comment, "AI 漏判本题") || strings.Contains(r.Comment, "疑似缺页未交") ||
+			strings.Contains(r.Comment, "未检测到第"))
 }
 
 func extractResultPositionWarning(r sqlcgen.QuestionResult) string {

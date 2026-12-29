@@ -262,27 +262,14 @@ func (s *Service) removeAssets(ctx context.Context, files []SourceAsset) {
 	}
 }
 
-// Batch deletion leaves document_pages (polymorphic owner, no FK) for this cleanup.
-func (s *Service) removeSubmissionPages(ctx context.Context, sub sqlcgen.Submission) {
-	keys, err := assets.RetireSubmissionPages(ctx, s.pool, []string{sub.ID})
-	if err != nil {
-		s.logger.Error("retire submission pages", "submission", sub.ID, "err", err)
-	}
-	s.deletePageKeys(ctx, sub, keys)
-}
-
-func (s *Service) deletePageKeys(ctx context.Context, sub sqlcgen.Submission, recorded []string) {
+func (s *Service) deletePageKeys(ctx context.Context, subs []sqlcgen.Submission, keys []string) {
 	if s.store == nil {
 		return
 	}
-	keys := append(recorded, assets.SubmissionPageKeys(submissionPageSet(sub), int(sub.PageCount))...)
-	seen := make(map[string]bool)
-	for _, key := range keys {
-		if !seen[key] {
-			seen[key] = true
-			if err := s.store.Delete(ctx, key); err != nil {
-				s.logger.Warn("delete submission page", "submission", sub.ID, "err", err)
-			}
-		}
+	for _, sub := range subs {
+		keys = append(keys, assets.SubmissionPageKeys(submissionPageSet(sub), int(sub.PageCount))...)
+	}
+	if err := assets.DeletePageObjects(ctx, s.store, keys); err != nil {
+		s.logger.Warn("delete submission pages", "err", err)
 	}
 }

@@ -57,18 +57,16 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
   const message = `${submission.label}，请补拍「第 ${result.questionNo} 题」所在的第 ${result.page} 页，保留完整题号、解题过程和答案。`;
   function run(action: ReviewAction) {
     if (paper && unlocked && action.decision && 'patch' in action.decision && !action.key) {
-      const { patch } = action.decision;
-      const note = '【纸质原卷手判 · 第 ' + draft.page + ' 页 · 电子图加载失败】';
-      onDecide({ patch: { ...patch, comment: [note, patch.comment || result.comment].filter(Boolean).join(' ') } });
+      onDecide({ patch: { ...action.decision.patch, reviewSource: 'paper_override', reviewPage: draft.page } });
       return;
     }
     if (!enabled) return;
     if (action.mode) change({ mode: action.mode });
     if (action.decision) onDecide(action.decision);
   }
-  function reset() {
+  function reset(page = draft.page) {
     setPaperVersion(undefined);
-    change({ ...initialDraft(result, draft.page), reference: draft.reference, lens: draft.lens, zoom: draft.zoom });
+    change({ ...initialDraft(result, page), reference: draft.reference, lens: draft.lens, zoom: draft.zoom });
   }
 
   function confirmPaper(checked: boolean) {
@@ -103,8 +101,11 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
   });
 
   return <>
-    <EvidenceViewer task={task} draft={draft} change={change} state={imageState} onState={(state) => {
-      setPaperVersion(undefined);
+    <EvidenceViewer task={task} draft={draft} change={change} state={imageState} onPage={(page) => {
+      if (paperVersion) reset(page);
+      else change({ page });
+    }} onState={(state) => {
+      if (paperVersion) reset();
       setImageState(state);
     }} />
     <aside className="review-decision">
@@ -165,12 +166,12 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
             : result.partResults?.length ? '请核对各小问得分，合计须与手填分相同。' : '请填写有效分数，最多两位小数。'}</p>}
         </section>}
         <div className="review-actions">
-          {actions.map((action) => <button key={action.key} className={action.key === 'y' || editing ? 'primary' : ''}
+          {actions.map((action) => <button key={action.key || action.label} className={action.key === 'y' || editing ? 'primary' : ''}
             onClick={() => run(action)}>
             {action.key === 'y' && <Check />}{action.key === 'n' && <X />}
             {paper ? '确认并提交纸质原卷手判' : expanded ? <MathText text={action.label} /> : action.label}{action.key && <kbd>{action.key.toUpperCase()}</kbd>}
           </button>)}
-          {draft.mode !== 'simple' && <button disabled={busy} onClick={reset}>
+          {draft.mode !== 'simple' && <button disabled={busy} onClick={() => reset()}>
             {editing ? '取消调整' : '收起判法'}{expanded && <kbd>Esc</kbd>}
           </button>}
         </div>
