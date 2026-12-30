@@ -121,7 +121,7 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		if !isNullJSON(live.Recheck) && json.Unmarshal(live.Recheck, &rc) != nil {
 			return rcOut{}, errConflict("复核记录无效，请重新批改")
 		}
-		if rc.Status != "pending" && !(req.Action != "" && live.Status == "needs_review") {
+		if rc.Status != "pending" && !((req.Action != "" || req.CandidateKey != "") && live.Status == "needs_review") {
 			return rcOut{}, errConflict("该题当前没有待处理的复核分歧")
 		}
 		if rc.StepScores == nil {

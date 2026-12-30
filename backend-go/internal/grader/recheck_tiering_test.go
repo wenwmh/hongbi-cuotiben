@@ -70,7 +70,7 @@ func TestRecheckTieringAndFailurePersistence(t *testing.T) {
 	// Unbound question in a partially standardized draft (std == nil).
 	add("choice", "", "", "blank", "未作答", 0, false)
 	draft.Questions = draft.Questions[:len(draft.Questions)-1]
-	for len(answers) < 3+grader.MaxRecheckPerSubmission {
+	for len(answers) < 2+grader.MaxRecheckPerSubmission {
 		add("choice", "D", "C", "wrong", "", 0, false)
 	}
 	// Bound questions come first. Keep both extras unbound so the blank
@@ -109,7 +109,7 @@ func TestRecheckTieringAndFailurePersistence(t *testing.T) {
 	}
 	defer rows.Close()
 	var count, overBudget int
-	local := map[string]string{"1": "local_verified_choice", "2": "local_verified_fill", "3": "local_verified_blank"}
+	local := map[string]string{"1": "local_verified_choice", "2": "local_verified_fill"}
 	for rows.Next() {
 		var no, status, audit, reason, comment string
 		var sliceKey *string

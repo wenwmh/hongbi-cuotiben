@@ -6,7 +6,8 @@ import { ModalDialog } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 import { resultPosition } from '../batches/resultPosition';
-import { masteryChoices, masteryLabels, points, reason, primary, type Decision } from './decision';
+import { ReviewComparison, RetryRecheck } from './ReviewComparison';
+import { masteryChoices, masteryLabels, points, primary, type Decision } from './decision';
 import { initialDraft, visibleActions, type Change, type Draft, type ReviewAction } from './draft';
 import { EvidenceViewer, InkDetail, type ImageState } from './EvidenceViewer';
 import type { Task } from './useReviewSnapshot';
@@ -53,8 +54,8 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
   const manualParts = draft.mode === 'manual' && Boolean(result.partResults?.length);
   const expanded = draft.mode === 'alternatives';
   const canAdjust = enabled && basis.length > 0;
-  const prompt = mastery ? '这道题掌握得怎么样？' : result.reviewPrompt ||
-    (primary(result) ? `同意初审给 ${result.score} 分吗？` : '这份作答应得几分？');
+  const prompt = result.reviewPrompt || (mastery ? '这道题掌握得怎么样？' :
+    (primary(result) ? `同意按方案 A 给 ${result.reviewCandidates?.[0]?.earnedScore ?? result.score} 分吗？` : '这份作答应得几分？'));
   const message = `${submission.label}，请补拍「第 ${result.questionNo} 题」所在的第 ${result.page} 页，保留完整题号、解题过程和答案。`;
   function run(action: ReviewAction) {
     if (paper && unlocked && action.decision && 'patch' in action.decision && !action.key) {
@@ -113,15 +114,9 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
       <div className="review-between"><span className="review-risk">{task.kind}</span>
         <span>第 {result.questionNo} 题　/　{mastery ? '掌握情况' : result.maxScore + ' 分'}</span>
       </div>
-      <h2>{missing ? '请核对缺失页面' : canCheckPaper ? '电子原卷加载失败' : prompt}</h2>
-      {!mastery && result.reviewPrompt && primary(result) && !missing && !failed && <p>同意初审给 {result.score} 分吗？</p>}
-      {reason(result) && <MathText className="review-reason" text={reason(result)} />}
-      <div className="review-compare">
-        <div><small>AI 初审</small><b>{mastery ? masteryLabels[result.verdict] : result.score == null ? '待定' : result.score + ' 分'}</b>
-          <MathText text={result.primaryReading || result.studentAnswerLatex || result.comment} /></div>
-        <div><small>独立复核</small><b>{mastery ? masteryLabels[result.recheck?.verdict ?? 'review'] : result.recheck?.score == null ? '待定' : result.recheck.score + ' 分'}</b>
-          <MathText text={result.recheckReading || result.recheck?.comment || result.recheck?.issues?.[0]} emptyFallback="暂无独立复核意见" /></div>
-      </div>
+      <h2><MathText text={missing ? result.reviewPrompt ?? '请核对缺失页面' : canCheckPaper ? '电子原卷加载失败' : prompt} /></h2>
+      <ReviewComparison item={result} />
+      <RetryRecheck item={result} disabled={busy || Boolean(paused) || conflict || editing} />
       {onTarget && ready && <section>
         <h3>原始笔迹</h3>
         <div className="review-ink"><InkDetail key={draft.page} task={task} page={draft.page} /></div>

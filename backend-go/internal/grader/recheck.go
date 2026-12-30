@@ -88,19 +88,20 @@ type RecheckQuestionInput struct {
 }
 
 type rawRecheckOutput struct {
-	CamelParts   []rawAIPartResult `json:"partResults,omitempty"`
-	Reading      string            `json:"reading"`
-	Reason       string            `json:"review_reason_code"`
-	Alternatives []ReadingOption   `json:"alternatives"`
-	Agreed       bool              `json:"agreed"`
-	Verdict      string            `json:"verdict"`
-	Score        *float64          `json:"score"`
-	MaxScore     float64           `json:"max_score"`
-	StepScores   []rawAIStepScore  `json:"step_scores"`
-	PartResults  []rawAIPartResult `json:"part_results"`
-	ErrorTag     *string           `json:"error_tag"`
-	Issues       []string          `json:"issues"`
-	Comment      string            `json:"comment"`
+	CamelParts        []rawAIPartResult `json:"partResults,omitempty"`
+	Reading           string            `json:"reading"`
+	Reason            string            `json:"review_reason_code"`
+	Alternatives      []ReadingOption   `json:"alternatives"`
+	QuestionToTeacher string            `json:"questionToTeacher"`
+	IntentSummary     string            `json:"intentSummary"`
+	Verdict           string            `json:"verdict"`
+	Score             *float64          `json:"score"`
+	MaxScore          float64           `json:"max_score"`
+	StepScores        []rawAIStepScore  `json:"step_scores"`
+	PartResults       []rawAIPartResult `json:"part_results"`
+	ErrorTag          *string           `json:"error_tag"`
+	Issues            []string          `json:"issues"`
+	Comment           string            `json:"comment"`
 }
 
 var recheckOutputJSONSchema = map[string]any{
@@ -109,7 +110,8 @@ var recheckOutputJSONSchema = map[string]any{
 		"reading":            map[string]any{"type": "string"},
 		"review_reason_code": map[string]any{"type": "string", "enum": []string{"", "reading_diff", "step_score", "composite_part", "stroke_annotation", "missing_page"}},
 		"alternatives":       map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-		"agreed":             map[string]any{"type": "boolean"},
+		"questionToTeacher":  map[string]any{"type": "string"},
+		"intentSummary":      map[string]any{"type": "string"},
 		"verdict":            map[string]any{"type": "string", "enum": []string{"correct", "partial", "wrong", "blank", "review"}},
 		"score":              map[string]any{"type": []string{"number", "null"}},
 		"max_score":          map[string]any{"type": "number"},
@@ -125,7 +127,7 @@ var recheckOutputJSONSchema = map[string]any{
 		"issues":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"comment":   map[string]any{"type": "string"},
 	},
-	"required": []string{"agreed", "verdict", "score", "max_score"},
+	"required": []string{"reading", "verdict", "score", "max_score", "issues", "comment", "step_scores", "part_results", "intentSummary", "questionToTeacher"},
 }
 
 func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, std *StandardItem) (*rawRecheckOutput, error) {
@@ -203,25 +205,13 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, st
 	if len(out.StepScores) > 0 && out.Score != nil && sumCents != ToScoreCents(*out.Score) {
 		return nil, wrapRecheckValidationErr("复核步骤分合计(%g)与复核总分(%g)不一致", float64(sumCents)/100.0, *out.Score)
 	}
-	if !out.Agreed {
-		hasIssue := false
-		for _, it := range out.Issues {
-			if strings.TrimSpace(StripNul(it)) != "" {
-				hasIssue = true
-				break
-			}
-		}
-		if !hasIssue && strings.TrimSpace(StripNul(out.Comment)) == "" && !(out.Reason == "reading_diff" && out.Reading != "") {
-			return nil, wrapRecheckValidationErr("标记与主审存在分歧（agreed=false）时，请在 issues 或 comment 中写明具体疑点")
-		}
-	}
 	return &out, nil
 }
 
-// RecheckSingleQuestion executes adversarial critic review matching packages/pi-grader/src/recheck.ts.
+// RecheckSingleQuestion grades from the original images before comparing either result.
 func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*QuestionRecheck, error) {
 	prompt := ComposeRecheckPrompt(
-		input.QuestionNo, input.ExpectedMaxScore, input.Standard, input.Primary,
+		input.QuestionNo, input.ExpectedMaxScore, input.Standard,
 		input.TemplateBody, input.Instructions, input.ReferenceText,
 	)
 	var rubric []RubricItem
@@ -243,7 +233,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		ExecuteTool:  input.ExecuteTool,
 		ImageDetail:  agent.ImageDetailHigh,
 		MaxTurns:     8,
-		ToolBudgets:  map[string]int{"crop_and_zoom": 2},
+		ToolBudgets:  map[string]int{"crop_and_zoom": 4},
 		OnMeta: func(m agent.AIMeta) {
 			capturedMeta = SanitizeAIMeta(AIMetaFromAgent(m))
 			if input.OnMeta != nil {
@@ -252,7 +242,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		},
 		OnProgress: func(text string) {
 			if input.OnProgress != nil {
-				input.OnProgress(fmt.Sprintf("挑刺复核第 %s 题 · %s", input.QuestionNo, text))
+				input.OnProgress(fmt.Sprintf("独立复核第 %s 题 · %s", input.QuestionNo, text))
 			}
 		},
 		Validate: func(raw any) (any, error) {
@@ -322,69 +312,10 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		v := RoundScore2(*parsed.Score)
 		finalScore = &v
 	}
-	scoreMatches := sameOptScore(input.Primary.Score, finalScore)
-	sameDecision := scoreMatches && parsed.Verdict == input.Primary.Verdict
-	stepDisagreed, stepDiffs := CompareRecheckStepScores(input.Primary.StepScores, cleanSteps)
-	if !stepDisagreed && len(rubric) > 0 && len(input.Primary.StepScores) > 0 && len(cleanSteps) == 0 {
-		stepDisagreed = true
-		stepDiffs = []string{"复核未返回标准采分点明细，无法确认与主审逐点一致"}
-	}
-	partDisagreed := len(cleanParts) > 0 && HavePartResultsDisagreement(input.Primary.PartResults, cleanParts)
-	primaryReading := normalizeReading(input.Primary.StudentAnswerLatex)
-	reading := normalizeReading(parsed.Reading)
-	readingDiff := parsed.Reading != "" && reading != primaryReading
-	var alternatives []ReadingOption
-	for _, option := range parsed.Alternatives {
-		if option.Outcome == parsed.Verdict && sameOptScore(option.EarnedScore, finalScore) && normalizeReading(option.Reading) == reading {
-			continue
-		}
-		alternatives = append(alternatives, option)
-	}
-	// A reading-only objection can be resolved by the transcription itself.
-	// Keep independent concerns (steps, parts, missing pages or ambiguous ink).
-	readingOnly := parsed.onlyLayoutIssues() && reading != "" && reading == primaryReading &&
-		input.Primary.Status != "needs_review"
-	affirmed := parsed.Agreed && parsed.Reason == "" && len(cleanIssues) == 0
-	agreed := sameDecision && finalScore != nil && !stepDisagreed && !partDisagreed &&
-		!readingDiff && len(alternatives) == 0 && (affirmed || readingOnly)
-	if agreed {
-		parsed.Reason = ""
-		cleanIssues = []string{}
-	}
-	auditReason := ""
-	if !agreed {
-		switch {
-		case stepDisagreed:
-			auditReason = "rubric_step_mismatch"
-			if len(cleanIssues) < 10 {
-				cleanIssues = append(cleanIssues, TruncateRunes("采分点得分分布存在分歧："+strings.Join(stepDiffs, "；"), 500))
-			}
-		case partDisagreed:
-			auditReason = "composite_part_mismatch"
-			if len(cleanIssues) < 10 {
-				cleanIssues = append(cleanIssues, "复合题各小问判分与主审不一致，请人工核对小问明细")
-			}
-		case !sameDecision:
-			auditReason = "score_or_verdict_mismatch"
-		default:
-			auditReason = "recheck_issues_flagged"
-		}
-		if len(cleanIssues) == 0 && sameDecision {
-			cleanIssues = append(cleanIssues, "请对照原卷核实作答和复核疑点")
-		}
-		if len(cleanIssues) == 0 {
-			cleanIssues = append(cleanIssues, fmt.Sprintf("主审（%s / %s分）与复核建议（%s / %s分）不一致",
-				input.Primary.Verdict, fmtScore(input.Primary.Score), parsed.Verdict, fmtScore(finalScore)))
-		}
-	}
 	var errTag *string
 	if parsed.Verdict != "correct" && parsed.ErrorTag != nil && reValidErrorTag[*parsed.ErrorTag] {
 		t := *parsed.ErrorTag
 		errTag = &t
-	}
-	status := "pending"
-	if agreed {
-		status = "agreed"
 	}
 	modelName := input.ModelName
 	if capturedMeta != nil && capturedMeta.Model != "" {
@@ -393,11 +324,9 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 	if modelName == "" {
 		modelName = "recheck"
 	}
-	return &QuestionRecheck{
-		Evidence:    ReviewEvidence{Primary: input.Primary.StudentAnswerLatex, Reading: parsed.Reading, Reason: parsed.Reason, Alternatives: alternatives},
-		Status:      status,
+	rc := &QuestionRecheck{
+		Evidence:    ReviewEvidence{Primary: input.Primary.StudentAnswerLatex, Reading: parsed.Reading, Reason: parsed.Reason, Alternatives: parsed.Alternatives, IntentSummary: parsed.IntentSummary, QuestionToTeacher: parsed.QuestionToTeacher},
 		Model:       TruncateRunes(modelName, 200),
-		Agreed:      agreed,
 		Verdict:     parsed.Verdict,
 		Score:       finalScore,
 		MaxScore:    RoundScore2(input.ExpectedMaxScore),
@@ -409,6 +338,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		AIMeta:      SanitizeAIMeta(capturedMeta),
 		CheckedAt:   FormatISOTime(time.Now()),
 		ResolvedAt:  nil,
-		AuditReason: auditReason,
-	}, nil
+	}
+	ComparePrimaryAndBlindRecheck(input.Primary, rc, input.Standard)
+	return rc, nil
 }

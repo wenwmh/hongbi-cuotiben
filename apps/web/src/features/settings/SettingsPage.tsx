@@ -13,21 +13,21 @@ const GRADING_PRESETS = [
   {
     id: 'light',
     title: '轻快作业',
-    summary: '常规读图，直接评分',
+    summary: '常规读图，评分后独立复核',
     patch: {
       defaultHighRes: false,
       defaultSolveBeforeGrade: false,
-      defaultRecheckMode: 'off' as const,
+      defaultRecheckMode: 'smart' as const,
     },
   },
   {
     id: 'balanced',
     title: '标准均衡',
-    summary: '高清读图，直接评分',
+    summary: '高清读图，评分后独立复核',
     patch: {
       defaultHighRes: true,
       defaultSolveBeforeGrade: false,
-      defaultRecheckMode: 'off' as const,
+      defaultRecheckMode: 'smart' as const,
     },
   },
   {
@@ -241,10 +241,10 @@ export function SettingsPage() {
                       id="prefs-recheck-label"
                       className="block text-[13px] font-medium text-[var(--ink-primary)]"
                     >
-                      高分题与存疑题二次独立复核
+                      自动独立复核
                     </span>
                     <span className="block text-xs leading-relaxed text-[var(--ink-secondary)]">
-                      再核对一次，有分歧时交给你判断。
+                      标准答案明确命中的客观题自动核验，其余题目独立读卷，有分歧时交给你判断。
                     </span>
                   </span>
                   <Switch

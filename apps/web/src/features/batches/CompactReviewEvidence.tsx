@@ -159,7 +159,8 @@ export function splitReviewSentences(text: string): string[] {
     .filter(Boolean);
 }
 
-export function extractCompactTriageFocus(item: Pick<QuestionResult, 'comment' | 'recheck'>): string {
+export function extractCompactTriageFocus(item: Pick<QuestionResult, 'comment' | 'recheck' | 'reviewPrompt'>): string {
+  if (item.reviewPrompt) return item.reviewPrompt;
   if (item.recheck?.status === 'pending') {
     return (
       item.recheck.issues.find((issue) => issue.trim()) ||
@@ -170,9 +171,7 @@ export function extractCompactTriageFocus(item: Pick<QuestionResult, 'comment' |
   const cleanComment = sanitizeGradingDisplayText(item.comment).trim();
   if (cleanComment) {
     const sentences = splitReviewSentences(cleanComment);
-    const keySentence =
-      sentences.find((s) => FOCUS_PRIORITY_RE.test(s)) ??
-      sentences[0];
+    const keySentence = sentences.find((s) => FOCUS_PRIORITY_RE.test(s)) ?? sentences[0];
     if (keySentence) {
       return keySentence.length > 76 ? `${keySentence.slice(0, 76)}…` : keySentence;
     }
@@ -371,7 +370,7 @@ export function ReviewDisputes({ item, review, disabled, onResolve, focus }: {
 }) {
   const pending = item.recheck?.status === 'pending' ? item.recheck : null;
   const { differences, choices, choose, count, clear } = review;
-  if (!pending && !differences.length) return null;
+  if (!differences.length && (!pending || item.reviewCandidates?.length)) return null;
   const notes = [...(pending?.issues ?? []), pending?.comment].filter((text): text is string =>
     !!text && text.trim().replace(/[。！？]+$/, '') !== focus?.trim().replace(/[。！？]+$/, ''),
   );
@@ -444,7 +443,7 @@ export function ReviewDisputes({ item, review, disabled, onResolve, focus }: {
             <span>已裁定 {count} / {differences.length}，确认本题后保存</span>
             <Button size="sm" disabled={disabled} onClick={clear}>重新选择</Button>
           </>
-        ) : (
+        ) : item.reviewCandidates?.length ? null : (
           <>
             {item.score !== null && item.verdict !== 'review' && (
               <Button size="sm" disabled={disabled} onClick={() => onResolve('primary')}>

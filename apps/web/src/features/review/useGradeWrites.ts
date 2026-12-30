@@ -1,6 +1,6 @@
 import { useLayoutEffect } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { QuestionResult } from '@hongbi/schema';
+import type { QuestionResult, ReviewCandidate } from '@hongbi/schema';
 import { api } from '@/lib/api';
 import { formatQuestionHeading, formatScore } from '@/lib/format';
 import { useToast } from '@/app/providers';
@@ -97,12 +97,12 @@ export function useGradeWrites(card: GradeCardProps, draft: GradeDraft) {
       targetResultId: string;
       targetSubmissionId: string;
       questionNo: string;
-      choice: 'primary' | 'recheck';
+      selection: { choice: 'primary' | 'recheck' } | { candidateKey: ReviewCandidate['key'] };
       expectedUpdatedAt: string;
       wasNeedsReview: boolean;
     }) => {
       const updated = await api.resolveRecheck(vars.targetResultId, {
-        choice: vars.choice,
+        ...vars.selection,
         expectedUpdatedAt: vars.expectedUpdatedAt,
       });
       const undoToken = api.getLastUndoToken(vars.targetResultId);
@@ -118,7 +118,8 @@ export function useGradeWrites(card: GradeCardProps, draft: GradeDraft) {
       void queryClient.invalidateQueries({ queryKey: ['mistakes'] });
       const resolvedHeading = formatQuestionHeading(vars.questionNo);
       const toastLabel =
-        vars.choice === 'recheck'
+        'candidateKey' in vars.selection ? resolvedHeading + '已采纳所选判分方案'
+        : vars.selection.choice === 'recheck'
           ? updated.score !== null
             ? `${resolvedHeading}已采纳自动复核建议（${formatScore(updated.score)} 分）`
             : `${resolvedHeading}已采纳自动复核建议（转人工判分）`

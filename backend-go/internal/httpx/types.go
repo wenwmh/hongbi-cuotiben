@@ -38,7 +38,7 @@ func DefaultUserPrefs() UserPrefs {
 		EmbeddingMode:           "auto",
 		DefaultHighRes:          false,
 		DefaultSolveBeforeGrade: false,
-		DefaultRecheckMode:      "off",
+		DefaultRecheckMode:      "smart",
 	}
 }
 

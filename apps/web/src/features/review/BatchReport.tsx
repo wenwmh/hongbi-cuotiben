@@ -7,7 +7,7 @@ import { formatPercent } from '@/lib/format';
 
 interface Gate {
   canGenerate: boolean;
-  blockers: { submissionId: string; label: string; questionNo: string; reviewState: string }[];
+  blockers: { submissionId: string; resultId?: string; reason?: string; label: string; questionNo: string; reviewState: string }[];
 }
 interface Stat {
   applicableCount: number;
@@ -24,11 +24,18 @@ export function reportGate(batch?: BatchDetail) {
   return (batch as (BatchDetail & { reportGate?: Gate }) | undefined)?.reportGate;
 }
 
-export function ReportBlockers({ gate }: { gate: Gate }) {
-  const first = gate.blockers.find((entry) => entry.label);
-  return <p>还有 {gate.blockers.length} 项需要处理，完成后可生成讲评报告。
-    {first && <span>请先核对 {first.label}{first.questionNo && ' 第 ' + first.questionNo + ' 题'}。</span>}
-  </p>;
+export function ReportBlockers({ gate, batchId }: { gate: Gate; batchId: string }) {
+  return <div>
+    <p>还有 {gate.blockers.length} 项需要处理，完成后可生成讲评报告。</p>
+    <ul className="mt-2 space-y-1">{gate.blockers.map((item, index) => {
+      const base = '/batches/' + batchId;
+      const target = item.submissionId ? base + '/submissions/' + encodeURIComponent(item.submissionId)
+        + (item.resultId ? '?resultId=' + encodeURIComponent(item.resultId) : '') : base;
+      return <li key={index}><Link className="text-[var(--brand-ink)] underline" to={target}>
+        {item.label || '批次详情'}{item.questionNo && ' 第 ' + item.questionNo + ' 题'} · {item.reason || '待处理'}
+      </Link></li>;
+    })}</ul>
+  </div>;
 }
 
 export function BatchReport({ batchId, gate }: { batchId: string; gate: Gate }) {
@@ -41,7 +48,7 @@ export function BatchReport({ batchId, gate }: { batchId: string; gate: Gate }) 
   return <Card className="space-y-3 p-5">
     <h3 className="font-semibold">讲评报告</h3>
     {!gate.canGenerate ? <>
-      <ReportBlockers gate={gate} />
+      <ReportBlockers gate={gate} batchId={batchId} />
       <Link className="desk-primary" to={'/batches/' + batchId + '/review'}>进入人工复核台</Link>
     </> : report.isError ? <div role="alert">
       讲评报告加载失败　<Button size="sm" onClick={() => void report.refetch()}>重试</Button>

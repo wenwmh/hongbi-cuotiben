@@ -1,11 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CheckCircle2, ChevronRight, Keyboard, Undo2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/ui/alert-dialog';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { ModalDialog } from '@/components/ui/primitives';
-import { api } from '@/lib/api';
 import { shouldIgnoreGlobalShortcut } from '@/lib/shortcuts';
 import { filters, pauseState, type Filter } from './decision';
 import { ReportBlockers, reportGate } from './BatchReport';
@@ -21,18 +19,9 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
   const decisions = useDecisions(batchId);
   const [help, setHelp] = useState(false);
   const navigate = useNavigate();
-  const client = useQueryClient();
   const gate = reportGate(batch);
-  const report = useMutation({
-    mutationFn: async () => {
-      if (gate?.canGenerate !== false) await api.generateBatchSummary(batchId);
-    },
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ['batch', batchId] });
-      navigate('/batches/' + batchId + '?tab=stats');
-    },
-  });
-  const busy = decisions.busy || report.isPending;
+  const reportPath = '/batches/' + batchId + '?tab=stats';
+  const busy = decisions.busy;
   const pauseOf = (item: Task) => item.result.reviewState ? pauseState(item.result) : decisions.pauses[item.result.id];
   function matches(item: Task, filter: Filter) {
     const pause = pauseOf(item);
@@ -89,7 +78,10 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
 
   const complete = batch && gate?.canGenerate !== false && !decisions.busy && !count && !failed && !loading && !running && batch.submissions.length > 0
     && batch.submissions.every((submission) => submission.status === 'done');
-  const error = decisions.error || report.error?.message || (!editor.editing && rejected && snapshotWarning);
+  useEffect(() => {
+    if (complete && gate?.canGenerate && !editor.editing) navigate(reportPath, { replace: true });
+  }, [complete, gate?.canGenerate, editor.editing, navigate, reportPath]);
+  const error = decisions.error || (!editor.editing && rejected && snapshotWarning);
   return <div className="review-work">
     <header className="review-top">
       <Link to={batch?.classId ? '/batches?classId=' + encodeURIComponent(batch.classId) : '/batches'}><ArrowLeft />返回案头</Link>
@@ -163,12 +155,10 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
         <CheckCircle2 />
         <h2>已完成全部裁决</h2>
         <p>讲评报告仅供教师查看。返还成绩、开放答案请在批次详情中分别操作。</p>
-        <button disabled={busy} className="primary" onClick={() => report.mutate()}>
-          {report.isPending ? '正在生成…' : '生成讲评报告'}
-        </button>
+        <Link className="primary" to={reportPath}>查看分析报告</Link>
       </> : <>
         <h2>{loading || decisions.busy ? '正在同步答卷…' : failed ? '答卷加载失败' : running ? '正在批改中' : '请核对批次与待审答卷'}</h2>
-        {!loading && gate && !gate.canGenerate && <ReportBlockers gate={gate} />}
+        {!loading && gate && !gate.canGenerate && <ReportBlockers gate={gate} batchId={batchId} />}
         {!loading && !busy && <button disabled={busy} onClick={() => { route.select(undefined, '全部'); refresh(); }}>重新同步</button>}
       </>}
       <Link to={'/batches/' + batchId}>查看批次详情</Link>
@@ -199,7 +189,7 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
       }}
     />
     <ModalDialog open={help} onOpenChange={setHelp} title="复核快捷键" description="仅在目标页原卷加载成功后启用判分快捷键。">
-      <p>Y 确认初审　N 展开判法　1–3 选择当前可见判法　Esc 收起</p>
+      <p>Y 确认方案 A　N 展开判法　1–3 选择当前可见判法　Esc 收起</p>
       <p>S 暂挂　M 手动判分　R 原题对照　L 局部放大　Z 撤销</p>
     </ModalDialog>
   </div>;

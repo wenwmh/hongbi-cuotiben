@@ -1,0 +1,131 @@
+package grader
+
+import (
+	"fmt"
+	"strings"
+)
+
+func partReadingsDiffer(a, b []GradedPartResult) bool {
+	if HavePartResultsDisagreement(a, b) {
+		return true
+	}
+	for _, p := range a {
+		for _, other := range b {
+			if NormalizeQuestionNo(p.PartNo) == NormalizeQuestionNo(other.PartNo) &&
+				normalizeReading(p.StudentAnswerLatex) != normalizeReading(other.StudentAnswerLatex) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func primarySummary(row GradedQuestion) RecheckPrimarySummary {
+	return RecheckPrimarySummary{
+		QuestionNo: row.QuestionNo, Verdict: row.Verdict, Score: row.Score, MaxScore: row.MaxScore, Status: row.Status,
+		StudentAnswerLatex: row.StudentAnswerLatex, StudentSteps: row.StudentSteps, StepScores: row.StepScores,
+		PartResults: row.PartResults, ErrorTag: row.ErrorTag, Comment: row.Comment,
+	}
+}
+
+// ComparePrimaryAndBlindRecheck is the sole authority for agreement. Model
+// assertions of agreement, including legacy "agreed" fields, are ignored.
+func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRecheck, standard *StandardItem) {
+	e := &rc.Evidence
+	e.Primary = primary.StudentAnswerLatex
+	if standard == nil {
+		standard = &StandardItem{}
+	}
+	e.Rubric, e.Parts = standard.Rubric, standard.Parts
+	blind := ReadingOption{Reading: e.Reading, Outcome: rc.Verdict, EarnedScore: rc.Score, StepScores: rc.StepScores, PartScores: rc.PartResults}
+	options := e.Alternatives[:0]
+	for _, a := range e.Alternatives {
+		if !blind.SameGrade(a) {
+			options = append(options, a)
+		}
+	}
+	e.Alternatives = options
+	reading := normalizeReading(e.Reading)
+	stepsDiffer, diffs := CompareRecheckStepScores(primary.StepScores, rc.StepScores)
+	detailsMissing := len(standard.Rubric) > 0 && len(rc.StepScores) != len(standard.Rubric)
+	for _, sp := range standard.Parts {
+		for _, p := range rc.PartResults {
+			if NormalizeQuestionNo(sp.PartNo) == NormalizeQuestionNo(p.PartNo) && len(sp.Rubric) > 0 && len(p.StepScores) != len(sp.Rubric) {
+				detailsMissing = true
+			}
+		}
+	}
+	check := rawRecheckOutput{Reason: e.Reason, Issues: rc.Issues, Comment: rc.Comment}
+	layoutOnly := primary.Status != "needs_review" && check.onlyLayoutIssues()
+	rc.Status, rc.Agreed = "pending", false
+	var issue string
+	switch {
+	case stepsDiffer || detailsMissing || haveStepScoreDisagreement(primary.StepScores, rc.StepScores):
+		rc.AuditReason = "rubric_step_mismatch"
+		issue = "采分点明细缺失或得分分布不同"
+		if len(diffs) > 0 {
+			issue += "：" + strings.Join(diffs, "；")
+		}
+	case partReadingsDiffer(primary.PartResults, rc.PartResults) || len(standard.Parts) > 0 && len(rc.PartResults) != len(standard.Parts):
+		rc.AuditReason = "composite_part_mismatch"
+		issue = "两次批阅的小问作答或判分明细不一致，请逐问核对。"
+	case primary.MaxScore > 0 && !SameScore(primary.MaxScore, rc.MaxScore) || rc.Score == nil || !sameOptScore(primary.Score, rc.Score) || rc.Verdict != primary.Verdict || rc.Verdict == "review":
+		rc.AuditReason = "score_or_verdict_mismatch"
+		issue = fmt.Sprintf("初审得分 %s，独立复核得分 %s，请核实判定。", fmtScore(primary.Score), fmtScore(rc.Score))
+	case reading == "" || reading != normalizeReading(primary.StudentAnswerLatex):
+		rc.AuditReason = "reading_mismatch"
+		issue = "两次批阅未能确认相同的作答，请核实原卷。"
+	case len(options) > 0 || e.QuestionToTeacher != "" || uncertainReading.MatchString(rc.Comment) ||
+		(!layoutOnly && (len(rc.Issues) > 0 || e.Reason != "")):
+		rc.AuditReason = "recheck_issues_flagged"
+		if len(rc.Issues) == 0 {
+			issue = "请对照原卷核实独立复核提出的疑点。"
+		}
+	default:
+		rc.Status, rc.Agreed, rc.AuditReason = "agreed", true, ""
+		rc.Issues = []string{}
+		e.Reason = ""
+	}
+	if issue != "" && len(rc.Issues) < 10 {
+		rc.Issues = append(rc.Issues, TruncateRunes(issue, 500))
+	}
+}
+
+func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditRecord, std *StandardItem) {
+	if rc != nil {
+		// Reconciliation or a concurrent standard change can invalidate the
+		// primary snapshot between the model call and the locked write.
+		if rc.Agreed {
+			ComparePrimaryAndBlindRecheck(primarySummary(*row), rc, std)
+			if !rc.Agreed {
+				audit.Status, audit.Reason = RecheckAuditDisagreed, rc.AuditReason
+			}
+		}
+		audit.Evidence = &rc.Evidence
+	}
+	if std != nil && (len(std.Rubric) > 0 || len(std.Parts) > 0) {
+		if audit.Evidence == nil {
+			audit.Evidence = &ReviewEvidence{}
+		}
+		audit.Evidence.Rubric, audit.Evidence.Parts = std.Rubric, std.Parts
+	}
+	if row.HasIncompletePages || audit.Reason == "unlocated_missed" || audit.Reason == "incomplete_pages" ||
+		audit.Reason == "missing_page" || audit.Reason == "pages_unavailable" {
+		row.Status = "needs_review"
+		return
+	}
+	if message := incompleteRecheckMessage(*audit); message != "" {
+		row.Status = "needs_review"
+		row.Comment = joinNonEmptyLines(row.Comment, message)
+	}
+	if rc == nil {
+		return
+	}
+	row.Status = "needs_review"
+	if rc.Agreed && rc.Status == "agreed" && audit.Status == RecheckAuditAgreed &&
+		rc.Evidence.Reason != "missing_page" && !row.HasIncompletePages && !row.PageOverflowed &&
+		len(row.DroppedPages) == 0 && row.SameWindowDuplicateCount == 0 &&
+		!IsUnlocatedMissedResult(row.AIMeta, false, row.AnchorY, row.Score, row.Verdict, row.Pages, row.Comment) {
+		row.Status = "ok"
+	}
+}

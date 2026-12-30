@@ -2,19 +2,16 @@ package grading
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 )
 
-type ReviewCandidate struct {
-	Key   string `json:"key"`
-	Label string `json:"label"`
-	grader.ReadingOption
-}
+type ReviewCandidate = grader.ReviewCandidate
 
 type ReviewProjection struct {
+	IntentSummary    string            `json:"intentSummary,omitempty"`
+	DecisionSource   string            `json:"decisionSource,omitempty"`
 	ReviewState      string            `json:"reviewState,omitempty"`
 	ReviewReasonCode string            `json:"reviewReasonCode,omitempty"`
 	ReviewPrompt     string            `json:"reviewPrompt,omitempty"`
@@ -48,6 +45,7 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 	_ = json.Unmarshal(v.Recheck, &rc)
 	var e grader.ReviewEvidence
 	_ = json.Unmarshal(a.Evidence, &e)
+	v.IntentSummary, v.DecisionSource = e.IntentSummary, e.DecisionSource
 	v.PrimaryReading = v.StudentAnswerLatex
 	if strings.TrimSpace(e.Primary) != "" {
 		v.PrimaryReading = e.Primary
@@ -60,7 +58,7 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 		if a.Hold != nil {
 			v.ReviewState = *a.Hold
 		}
-	} else if rc.Status == "" || rc.Status == "agreed" {
+	} else {
 		return
 	}
 
@@ -86,43 +84,33 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 		reason = "missing_page"
 	}
 	v.ReviewReasonCode, v.ReviewPrompt = reason, reviewPrompts[reason]
-	if reason == "reading_diff" && (derefStr(a.Reason) == "unlocated_missed" || strings.Contains(v.Comment, "AI 漏判本题")) {
+	if reason == "missing_page" {
+		if e.QuestionToTeacher != "" {
+			v.ReviewPrompt = e.QuestionToTeacher
+		}
+		return
+	}
+	if derefStr(a.Reason) == "unlocated_missed" || strings.Contains(v.Comment, "AI 漏判本题") {
 		v.ReviewPrompt = "AI 漏判本题，请对照答卷核对作答。"
-	}
-	if rc.Status != "pending" || reason == "missing_page" || v.Score == nil || rc.Score == nil ||
-		!grader.SameScore(rc.MaxScore, v.MaxScore) {
 		return
 	}
-	parts := parsePartResults(v.PartResults)
-	recheckParts := parsePartResults(a.PartResults)
-	if len(parts) != len(recheckParts) ||
-		len(grader.ValidateCompositePartResultsInvariant(v.Verdict, v.Score, v.MaxScore, parts)) > 0 ||
-		len(grader.ValidateCompositePartResultsInvariant(rc.Verdict, rc.Score, v.MaxScore, recheckParts)) > 0 {
+	if v.Status == "regrading" || a.Hold != nil {
 		return
 	}
-	// Adopting a different distribution changes the saved feedback even at equal totals.
-	stepDiff, _ := grader.CompareRecheckStepScores(reviewSteps(v.StepScores), reviewSteps(rc.StepScores))
-	detailDiff := len(v.StepScores) != len(rc.StepScores) || stepDiff || grader.HavePartResultsDisagreement(parts, recheckParts)
-	add := func(key, label string, option grader.ReadingOption) {
-		for _, prior := range v.ReviewCandidates {
-			if key == "alternate" && detailDiff {
-				continue
-			}
-			if prior.Outcome == option.Outcome && grader.SameScore(*prior.EarnedScore, *option.EarnedScore) {
-				return
-			}
-		}
-		v.ReviewCandidates = append(v.ReviewCandidates, ReviewCandidate{key, label, option})
+	primary := grader.ReadingOption{Reading: v.PrimaryReading, Outcome: v.Verdict, EarnedScore: v.Score, Rationale: v.Comment,
+		StepScores: reviewSteps(v.StepScores), PartScores: parsePartResults(v.PartResults)}
+	blind := grader.ReadingOption{}
+	if rc.Status == "pending" && grader.SameScore(rc.MaxScore, v.MaxScore) {
+		blind = grader.ReadingOption{Reading: v.RecheckReading, Outcome: rc.Verdict, EarnedScore: rc.Score, Rationale: rc.Comment,
+			StepScores: reviewSteps(rc.StepScores), PartScores: parsePartResults(a.PartResults)}
 	}
-	add("primary", "采纳初审", grader.ReadingOption{Reading: v.PrimaryReading, Outcome: v.Verdict, EarnedScore: v.Score, Rationale: grader.TruncateRunes(v.Comment, 500)})
-	add("alternate", "采纳复核", grader.ReadingOption{Reading: v.RecheckReading, Outcome: rc.Verdict, EarnedScore: rc.Score, Rationale: grader.TruncateRunes(rc.Comment, 500)})
-	for i, option := range e.Alternatives {
-		if i >= 2 || len(parts) > 0 || len(v.StepScores) > 0 || len(rc.StepScores) > 0 {
-			break
-		}
-		if option.EarnedScore != nil && grader.ValidateScoreVerdictInvariant(option.Outcome, option.EarnedScore, v.MaxScore) == nil {
-			add(fmt.Sprintf("alternate_%d", i+2), fmt.Sprintf("其他读法 %d", i+1), option)
-		}
+	v.ReviewCandidates = grader.BuildReviewCandidates(v.MaxScore, primary, blind, e)
+	v.ReviewPrompt = grader.DisputeQuestion(primary, blind, e.QuestionToTeacher, v.ReviewPrompt)
+	if v.ReviewPrompt == reviewPrompts[reason] && len(rc.Issues) > 0 {
+		v.ReviewPrompt = "请对照原卷核实：" + rc.Issues[0]
+	}
+	if v.IntentSummary == "" && len(v.StudentSteps) > 0 {
+		v.IntentSummary = "学生的解题过程：" + strings.Join(v.StudentSteps, "；")
 	}
 }
 

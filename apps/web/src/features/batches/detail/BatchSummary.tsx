@@ -19,13 +19,13 @@ export function BatchSummary({ detail, lecture }: {
             AI 全班讲评总结
           </h3>
           <p className="text-xs text-[var(--ink-muted)]">
-            {batch.aiSummary
+            {batch.aiSummary && !summaryBlocked
               ? `生成于 ${formatDateTime(batch.aiSummary.generatedAt)}`
               : '基于全班高频错题与典型错因自动生成讲评提纲'}
           </p>
         </div>
         <div className="flex items-center gap-1.5">
-          {batch.aiSummary && (
+          {!summaryBlocked && batch.aiSummary && (
             <Button size="sm" variant="secondary" onClick={() => void copySummaryMarkdown()}>
               <Copy className="h-3.5 w-3.5" />
               复制讲评稿
@@ -51,7 +51,7 @@ export function BatchSummary({ detail, lecture }: {
       {summaryBlocked && <p role="status" className="text-xs text-[var(--verdict-wrong)]">
         请先处理讲评报告列出的 {gate.blockers.length} 项待处理问题，再生成 AI 全班总结。
       </p>}
-      {batch.aiSummary ? (
+      {!summaryBlocked && batch.aiSummary ? (
         <div className="space-y-3 text-xs">
           <p className="rounded-md bg-[var(--bg-subtle)] p-3 leading-relaxed text-[var(--ink-primary)]">
             {batch.aiSummary.overview}

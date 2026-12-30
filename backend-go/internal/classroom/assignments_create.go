@@ -316,7 +316,7 @@ func (s *Service) createAssignmentInTx(
 
 		highRes := resolveBoolPref(meta.HighRes, livePrefs.DefaultHighRes, actorPrefs.DefaultHighRes)
 		solveBefore := resolveBoolPref(meta.SolveBeforeGrade, livePrefs.DefaultSolveBeforeGrade, actorPrefs.DefaultSolveBeforeGrade)
-		recheck := resolveStringPref(meta.RecheckMode, livePrefs.DefaultRecheckMode, actorPrefs.DefaultRecheckMode, "off")
+		recheck := resolveStringPref(meta.RecheckMode, livePrefs.DefaultRecheckMode, actorPrefs.DefaultRecheckMode, "smart")
 		ts := s.now()
 		clsIDCopy := meta.ClassID
 		if _, err := qtx.InsertBatch(ctx, sqlcgen.InsertBatchParams{

@@ -50,13 +50,16 @@ export function visibleActions(item: ReviewResult, draft: Draft, enabled: boolea
     case 'simple': {
       const decision = primary(item);
       const result: ReviewAction[] = [];
-      if (decision) result.push({ key: 'y', label: mastery ? '确认：' + masteryLabels[item.verdict] : `确认 ${item.score} 分`, decision });
+      const preferred = item.reviewCandidates?.[0];
+      const score = preferred?.earnedScore ?? item.score;
+      const verdict = preferred?.outcome ?? item.verdict;
+      if (decision) result.push({ key: 'y', label: mastery ? '确认：' + masteryLabels[verdict] : '是，按方案 A 给 ' + score + ' 分', decision });
       if (options.length) result.push({ key: 'n', label: decision ? '不是，查看其他判法' : '查看可用判法', mode: 'alternatives' });
       return result;
     }
     case 'alternatives':
       return options.map((option, index) => ({
-        key: String(index + 1), label: option.label + ' · ' + (mastery ? masteryLabels[option.outcome ?? 'review'] : option.score + ' 分'), decision: option.decision,
+        key: String(index + 1), label: '方案 ' + 'BCD'[index] + ' · ' + option.label + ' · ' + (mastery ? masteryLabels[option.outcome ?? 'review'] : option.score + ' 分'), decision: option.decision,
       }));
     case 'manual': {
       if (mastery) {

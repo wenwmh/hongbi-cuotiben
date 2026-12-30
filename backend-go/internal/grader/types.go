@@ -6,7 +6,7 @@ const (
 	MaxScoreLimit             = 100000.0
 	StudentStepMaxChars       = 4000
 	StudentStepsMaxTotalChars = 24000
-	MaxRecheckPerSubmission   = 12
+	MaxRecheckPerSubmission   = 30
 	RegradeSingleMaxPages     = 6
 	RegradeSingleMaxBytes     = 20_000_000
 	CrossWindowReviewNote     = "跨页窗口检测到续页或判分分歧，请核对完整作答或一键重批"
@@ -196,6 +196,7 @@ type CalibrationExample struct {
 
 // RegradeOptions matches question_results.regrade_options JSONB.
 type RegradeOptions struct {
+	RecheckOnly         bool                 `json:"recheckOnly,omitempty"`
 	RequestID           *string              `json:"requestId,omitempty"`
 	Instructions        string               `json:"instructions,omitempty"`
 	PromptTemplateID    *string              `json:"promptTemplateId,omitempty"`
