@@ -388,9 +388,17 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     renderAt('/batches');
     const link = await screen.findByRole('link', { name: '线上作业' });
     expect(link).toHaveAttribute('href', '/batches/b-3d');
-    fireEvent.click(await screen.findByRole('button', { name: '重试阅卷批次' }));
+    const retry = await screen.findByRole('button', { name: '重试阅卷批次' });
+    const focus = screen.getByRole('region', { name: '阅卷待办' });
+    expect(focus).toHaveTextContent('— 个批次');
+    expect(focus).toHaveTextContent('待复核状态待确认');
+    expect(focus).toHaveTextContent('待发还状态待确认，请在下方重试');
+    expect(focus).not.toHaveTextContent('同步中');
+    fireEvent.click(retry);
     link.focus();
     expect(await screen.findByRole('link', { name: '开始复核' })).toBeInTheDocument();
+    expect(focus).toHaveTextContent('1 个批次');
+    expect(focus).toHaveTextContent('已处理完毕');
     expect(screen.getByRole('link', { name: '线上作业' })).toHaveFocus();
     expect(mockAssignmentsApi.listAssignments).toHaveBeenCalledTimes(1);
     expect(mockApi.listBatchSummaries).toHaveBeenCalledTimes(2);

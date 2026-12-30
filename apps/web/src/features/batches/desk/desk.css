@@ -1,8 +1,7 @@
 .desk-page {
-  --desk-line: #dfe2e5;
   --desk-muted: #696e76;
-  background: #f6f7f8;
-  color: #15171a;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
   font-size: 14px;
   line-height: 1.6;
   font-variant-numeric: tabular-nums;
@@ -34,8 +33,8 @@
 }
 .desk-create .desk-outline:hover, .desk-paging button:hover { background: #eff1f3; }
 .desk-focus, .desk-ledger {
-  background: white;
-  border: 1px solid var(--desk-line);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
   border-radius: 11px;
   overflow: hidden;
 }
@@ -62,7 +61,7 @@
 .desk-rule { height: 13px; width: 1px; background: #d4d7da; margin: 0 3px; }
 .desk-paging { gap: 3px; }
 .desk-paging button { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 4px; }
-.desk-outbox { min-width: 0; padding: 30px 30px 10px; border-left: 1px solid var(--desk-line); }
+.desk-outbox { min-width: 0; padding: 30px 30px 10px; border-left: 1px solid var(--border-default); }
 .desk-badge { font-size: 12px; font-weight: 500; background: #e9ebed; color: #555a61; padding: 2px 6px; border-radius: 5px; }
 .desk-returns { margin-top: 10px; max-height: 165px; overflow-y: auto; }
 .desk-returns a { justify-content: space-between; padding: 15px 0; }
@@ -143,7 +142,12 @@
 .ledger-state { color: #60656b; font-size: 13px; }
 .ledger-state > :is(span, a, button), .ledger-count button { gap: 7px; }
 .ledger-state a { font-weight: 600; color: var(--ink-primary); }
-.ledger-state a, .ledger-state button, .ledger-count button { position: relative; width: fit-content; padding-block: 3px; }
+.ledger-state a, .ledger-state button, .ledger-count button {
+  position: relative;
+  z-index: 1;
+  width: fit-content;
+  padding-block: 3px;
+}
 .ledger-state :is(a, button):hover, .ledger-count button:hover { text-decoration: underline; }
 .ledger-state progress { display: block; width: 60px; height: 4px; accent-color: var(--ink-primary); }
 .ledger-actions { gap: 4px; justify-content: flex-end; }
@@ -164,7 +168,7 @@
 @media (width < 860px) {
   [data-slot=batches-centered-desk] { padding-top: 24px; }
   .desk-focus { grid-template-columns: minmax(0, 1fr); }
-  .desk-outbox { border-left: 0; border-top: 1px solid var(--desk-line); padding: 18px 22px 8px; }
+  .desk-outbox { border-left: 0; border-top: 1px solid var(--border-default); padding: 18px 22px 8px; }
   .desk-returns { margin-top: 4px; max-height: 144px; }
   .desk-returns a { padding: 10px 0; }
   .desk-returns p { padding-block: 12px; }
@@ -197,7 +201,10 @@
   .desk-copy { width: 100%; min-height: auto; padding: 18px 20px 22px; }
   .desk-copy h2 { font-size: 21px; margin-top: 12px; }
   .desk-copy .desk-primary { margin-top: 18px; }
-  .desk-paging button { width: 34px; height: 34px; }
+  .desk-paging button, .ledger-state a, .ledger-state button, .ledger-count button {
+    min-width: 40px;
+    min-height: 40px;
+  }
   .desk-outbox { padding-inline: 20px; }
   .desk-tabs { justify-content: space-between; gap: 6px; }
   .desk-tabs button { font-size: 14px; }

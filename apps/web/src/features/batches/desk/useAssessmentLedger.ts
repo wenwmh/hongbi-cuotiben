@@ -55,6 +55,7 @@ export function useAssessmentLedger(route: ReturnType<typeof useDeskContext>) {
   }, [batchesQuery.data, papersQuery.data]);
 
   const listSourcesComplete = batchesQuery.isSuccess && assignmentsQuery.isSuccess;
+  const listSourcesError = batchesQuery.isError || assignmentsQuery.isError;
   // 顶栏班级约束整个案头，搜索和状态仅筛选台账，翻批时保留完整队列。
   const scoped = useMemo(() => unifiedRows
     .filter(row => !filterClassId || row.classId === filterClassId)
@@ -127,7 +128,7 @@ export function useAssessmentLedger(route: ReturnType<typeof useDeskContext>) {
   );
 
   return {
-    manageRowById, hasActiveFilter, searchMetadataPending, resultsComplete, listSourcesComplete,
+    manageRowById, hasActiveFilter, searchMetadataPending, resultsComplete, listSourcesComplete, listSourcesError,
     items, reports, queue, ready, total: scoped.length, onlineCount, batchManagement,
   };
 }

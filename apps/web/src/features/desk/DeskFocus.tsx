@@ -6,7 +6,7 @@ import { withClassId } from './useTeacherNav';
 import { Study } from './Study';
 
 export function DeskFocus({ ledger, classId }: { ledger: TeacherDeskModel['ledger']; classId: string }) {
-  const { queue, ready, listSourcesComplete } = ledger;
+  const { queue, ready, listSourcesComplete, listSourcesError } = ledger;
   const [selected, setSelected] = useState<string>();
   const index = Math.max(0, queue.findIndex(item => item.row.batchId === selected));
   const current = queue[index];
@@ -37,6 +37,11 @@ export function DeskFocus({ ledger, classId }: { ledger: TeacherDeskModel['ledge
                 <h2>{current.displayTitle}</h2>
                 <p>{current.className && current.className + ' · '}{current.meta.doneCount} 份已批阅 · {current.meta.reviewCount} 份待确认</p>
               </>
+            ) : listSourcesError ? (
+              <>
+                <h2>待复核状态待确认</h2>
+                <p>列表同步失败，请在下方重试。</p>
+              </>
             ) : (
               <>
                 <h2>{listSourcesComplete ? '暂无待复核答卷' : '待复核批次同步中'}</h2>
@@ -65,7 +70,9 @@ export function DeskFocus({ ledger, classId }: { ledger: TeacherDeskModel['ledge
               <ArrowRight size={17} />
             </Link>
           ))}
-          {!ready.length && <p>{listSourcesComplete ? '已处理完毕' : '待发还批次同步中'}</p>}
+          {!ready.length && (
+            <p>{listSourcesError ? '待发还状态待确认，请在下方重试' : listSourcesComplete ? '已处理完毕' : '待发还批次同步中'}</p>
+          )}
         </div>
       </section>
     </section>

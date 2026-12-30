@@ -222,7 +222,7 @@
     "unannotatedCount": 16
   },
   "apps/web/src/features/review/decision.test.ts": {
-    "unannotatedCount": 5
+    "unannotatedCount": 4
   },
   "apps/web/src/features/rubric.test.tsx": {
     "unannotatedCount": 8

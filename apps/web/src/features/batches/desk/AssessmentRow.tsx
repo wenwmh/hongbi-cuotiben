@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   CalendarClock, CheckCircle2, ChevronRight, CircleAlert, CircleDashed, Files, FileText, ScanLine, Trash2,
@@ -32,6 +32,11 @@ export function AssessmentRow({ model, item }: { item: Item; model: TeacherDeskM
   const isDeleting = batchManagement.busy(batchId);
   const checked = batchManagement.selectedIds.has(batchId);
   const [panel, setPanel] = useState<'send' | 'missing' | null>(null);
+  const panelAvailable = panel === 'send' ? meta.ungradedCount > 0 : meta.dueSoon;
+  useEffect(() => {
+    if (panel && !panelAvailable) setPanel(null);
+  }, [panel, panelAvailable]);
+
   const Icon = assignment ? Files : FileText;
   const kind = assignment ? '在线作业' : row.classId ? '教师传卷' : '自由直批';
   const type = assignment || assignmentsQuery.isSuccess ? kind
@@ -110,7 +115,7 @@ export function AssessmentRow({ model, item }: { item: Item; model: TeacherDeskM
           <ChevronRight size={16} />
         </div>
       </div>
-      {panel && assignment && (panel === 'send' ? meta.ungradedCount > 0 : meta.dueSoon) && (
+      {panel && assignment && panelAvailable && (
         <div className="flex flex-wrap items-center gap-3 px-5 pb-3 text-sm">
           <AssignmentPanel assignment={assignment} panel={panel} />
         </div>

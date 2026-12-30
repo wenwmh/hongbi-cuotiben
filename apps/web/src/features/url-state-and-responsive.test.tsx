@@ -436,10 +436,18 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     await waitFor(() => expect(first.router.state.location.search).toBe(''));
     first.unmount();
 
-    const free = renderApp(['/batches?mode=free']);
-    expect(await screen.findByText('随堂自由直批')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: '期中数学班级阅卷' })).toBeNull();
-    free.unmount();
+    for (const mode of ['free', 'upload']) {
+      const legacy = renderApp(['/batches?mode=' + mode]);
+      expect(await screen.findByText('随堂自由直批')).toBeInTheDocument();
+      if (mode === 'free') expect(screen.queryByRole('link', { name: '期中数学班级阅卷' })).toBeNull();
+      const all = screen.getByRole('button', { name: /全部批次 2/ });
+      expect(all).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(all);
+      await waitFor(() => expect(legacy.router.state.location.search).toBe(''));
+      expect(all).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getAllByRole('article')).toHaveLength(2);
+      legacy.unmount();
+    }
 
     // 重载恢复：直接携带 ?mode=upload&status=review&q=期中
     const reloaded = renderApp(['/batches?mode=upload&status=review&q=%E6%9C%9F%E4%B8%AD']);

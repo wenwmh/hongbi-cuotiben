@@ -16,7 +16,7 @@ const statuses: { value: StatusFilter; label: string }[] = [
 export function DeskFilters({ model }: { model: TeacherDeskModel }) {
   const { search, modeFilter, statusFilter, setSearch, setSearchParams, setStatusFilter, searchInputRef } = model.route;
   const { items, batchManagement, queue, total, onlineCount, listSourcesComplete } = model.ledger;
-  const active = modeFilter === 'assignment' ? 'assignment' : statusFilter === 'review' ? 'review' : 'all';
+  const active = modeFilter !== 'assignment' && statusFilter === 'review' ? 'review' : modeFilter;
   const tabs = [
     { value: 'all', label: '全部批次', count: total },
     { value: 'review', label: '待复核', count: queue.length },

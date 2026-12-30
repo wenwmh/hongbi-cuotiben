@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import type { Submission } from '@hongbi/schema';
-import { studentProgress } from '../desk/studentProgress';
 import { adjustedPatch, category, pauseState, points, type ReviewResult } from './decision';
 import { draftReducer, initialDraft, visibleActions } from './draft';
 
@@ -107,12 +105,5 @@ describe('人工裁决', () => {
     expect(adjustedPatch(composite, ['2', '1.5', '2'])).toMatchObject({
       score: 5.5, partResults: [{ score: 3.5, verdict: 'partial' }, { score: 2, verdict: 'correct' }],
     });
-  });
-
-  it('学生去重，按卷累加裁决项，未绑定卷各自计数', () => {
-    const papers = ['s', 's', null, null].map((studentId, i) => ({
-      id: String(i), studentId, status: 'done', needsReviewCount: i < 2 ? i + 1 : 0,
-    })) as Submission[];
-    expect(studentProgress(papers).map((person) => person.count)).toEqual([3, 0, 0]);
   });
 });

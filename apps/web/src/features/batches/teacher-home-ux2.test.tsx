@@ -621,6 +621,25 @@ describe('阅卷待办', () => {
     expect(assignmentsApi.returnAssignment).not.toHaveBeenCalled();
   });
 
+  // @invariant HB-INV-DESK-QUEUE
+  it.each([
+    { id: 'send', trigger: /1 份待送批/, action: /送批新交答卷/ },
+    { id: 'soon', trigger: /查看临近截止未交名单/, action: /一键复制未交名单/ },
+  ])('$id 待办消失再出现时保持收起，直到教师再次展开', async ({ id, trigger, action }) => {
+    const client = new QueryClient();
+    desk('/batches', client);
+    fireEvent.click(await screen.findByRole('button', { name: trigger }));
+    expect(await screen.findByRole('button', { name: action })).toBeVisible();
+    const list = { queryKey: ['assignments'] };
+    assignmentsApi.listAssignments.mockResolvedValueOnce([assignment(id)]);
+    await act(async () => { await client.invalidateQueries(list); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: trigger })).toBeNull());
+    expect(screen.queryByRole('button', { name: action })).toBeNull();
+    await act(async () => { await client.invalidateQueries(list); });
+    expect(await screen.findByRole('button', { name: trigger })).toHaveAttribute('aria-expanded', 'false');
+    expect(assignmentsApi.getAssignment).toHaveBeenCalledTimes(1);
+  });
+
   it('先核对送批范围，再通过原有送批接口提交', async () => {
     assignmentsApi.gradeAssignment.mockResolvedValue({ queuedIds: ['s1'], skipped: [] });
     desk();
