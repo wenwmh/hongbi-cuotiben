@@ -16,7 +16,8 @@ export type PoolPhotoDraft = {
   optionsText: string;
   answerLatex: string;
   analysisLatex: string;
-  kpText: string;
+  kpText?: string;
+  knowledgePoints?: string[];
   figureCaption: string;
   keepCroppedFigure: boolean;
   keepSeparate?: boolean;
@@ -31,10 +32,14 @@ export function initialDraft(result?: RecognizeQuestionResponse): PoolPhotoDraft
     subject: '', kind: question?.kind ?? 'written', optionLayout: question?.optionLayout ?? 'auto',
     maxScoreText: String(question?.maxScore ?? 5), stemLatex: question?.stemLatex ?? '',
     optionsText: question?.optionsJson.join('\n') ?? '', answerLatex: question?.answerLatex ?? '',
-    analysisLatex: question?.analysisLatex ?? '', kpText: question?.knowledgePoints.join(', ') ?? '',
+    analysisLatex: question?.analysisLatex ?? '', knowledgePoints: question?.knowledgePoints ?? [],
     figureCaption: question?.figureCaption ?? '', keepCroppedFigure: Boolean(result?.croppedFigure),
     alsoAddToPaper: false, targetPaperId: '', paperQuestionNo: null,
   };
+}
+
+export function photoTopics(draft: PoolPhotoDraft) {
+  return draft.knowledgePoints ?? (draft.kpText ?? '').split(/[,，、\n]/).map(name => name.trim()).filter(Boolean);
 }
 
 export type PoolPhotoItem = {

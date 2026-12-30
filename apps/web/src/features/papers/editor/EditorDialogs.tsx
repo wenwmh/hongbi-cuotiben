@@ -26,6 +26,7 @@ export function EditorDialogs({ model }: { model: PaperWorkspaceModel }) {
         open={photoCaptureOpen}
         onOpenChange={setPhotoCaptureOpen}
         paperId={paper.id}
+        subject={paper.subject}
         existingQuestions={questions}
         onAdded={(created) => {
           void queryClient.invalidateQueries({ queryKey: ['paper', paperId] });
@@ -96,7 +97,7 @@ export function EditorDialogs({ model }: { model: PaperWorkspaceModel }) {
             ? '当前题目尚未保存，直接查看或导出整卷将使用服务器旧版本。建议先保存并继续，或放弃当前修改。'
             : pendingDirtyAction?.kind === 'reextract_paper'
               ? '重新提取整卷将覆盖当前未保存修改。建议先保存当前题，或确认放弃修改后重新提取。'
-              : '拆分、切换、新增题目或离开当前页面前，请选择如何处理未保存的修改。'
+              : '继续操作前，请选择如何处理当前题目未保存的修改。'
         }
         widthClass="max-w-md"
         footer={

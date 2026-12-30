@@ -9814,6 +9814,115 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/taxonomy:
+    get:
+      operationId: listTaxonomy
+      summary: List the teacher's complete hierarchy as parent-linked nodes
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      parameters:
+        - {name: subject, in: query, description: Omit for all subjects or pass empty for unassigned, schema: {type: string, maxLength: 200}}
+      responses:
+        '200':
+          description: Nodes in sibling order with direct question counts
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/TaxonomyNode'}}
+        '400': {description: Invalid subject}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
+    post:
+      operationId: createTaxonomy
+      summary: Create a category or a topic in one subject
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name: {type: string, minLength: 1, maxLength: 200}
+                subject: {type: string, maxLength: 200, default: ''}
+                parentId: {type: [string, 'null']}
+                sortOrder: {type: integer, format: int32}
+      responses:
+        '201':
+          description: Created node
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaxonomyNode'}
+        '400': {description: Invalid name or parent}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
+        '409': {description: Duplicate name}
+  /api/taxonomy/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    patch:
+      operationId: editTaxonomy
+      summary: Rename, move or reorder a node
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaxonomyEdit'}
+      responses:
+        '200':
+          description: Updated node
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaxonomyNode'}
+        '400': {description: Invalid edit or parent}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
+        '404': {description: Unknown node}
+        '409': {description: Duplicate name or circular hierarchy}
+    delete:
+      operationId: deleteTaxonomy
+      summary: Remove a leaf and promote the next topic on linked questions
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      responses:
+        '204': {description: Removed}
+        '400': {description: Invalid ID}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
+        '404': {description: Unknown node}
+        '409': {description: Move or remove the children first}
+  /api/questions/batch-taxonomy:
+    post:
+      operationId: batchTaxonomy
+      summary: Set ordered topics on owned questions, including questions used in papers
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [questionIds, topicIds, mode]
+              properties:
+                questionIds: {type: array, minItems: 1, maxItems: 200, uniqueItems: true, items: {type: string}}
+                topicIds: {type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: {type: string}}
+                mode: {type: string, enum: [append, replace], description: Append preserves existing primary. Replace uses first supplied topic as primary.}
+      responses:
+        '200':
+          description: Number of questions processed
+          content:
+            application/json:
+              schema: {type: object, required: [count], properties: {count: {type: integer}}}
+        '400': {description: Invalid selection or mismatching subject}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
+        '404': {description: Unknown question}
   /api/topics:
     get:
       operationId: getTopics
@@ -9996,6 +10105,24 @@ components:
       in: cookie
       name: hongbi_session
   schemas:
+    TaxonomyNode:
+      type: object
+      required: [id, parentId, name, subject, sortOrder, questionCount]
+      properties:
+        id: {type: string}
+        parentId: {type: [string, 'null']}
+        name: {type: string}
+        subject: {type: string}
+        sortOrder: {type: integer, format: int32}
+        questionCount: {type: integer, description: Directly linked questions}
+    TaxonomyEdit:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        parentId: {type: [string, 'null'], description: Set null to move to the root}
+        name: {type: string, minLength: 1, maxLength: 200}
+        sortOrder: {type: integer, format: int32}
     SearchOccurrences:
       type: array
       items:

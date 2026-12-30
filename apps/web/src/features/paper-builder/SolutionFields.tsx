@@ -1,5 +1,6 @@
+import { TaxonomyPicker } from '../bank/TaxonomyPicker';
 import { Check, AlertTriangle, X } from 'lucide-react';
-import { Button, Input, Textarea } from '@/components/ui/primitives';
+import { Button, Textarea } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 
 import { SOLID_FOCUS_RING } from './editorFocus';
@@ -8,8 +9,8 @@ import type { QuestionEditor } from './useQuestionEditor';
 
 export function SolutionFields({ editor }: { editor: QuestionEditor }) {
   const {
-    question, baseQuestion, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex, kpText,
-    setKpText, partDrafts, setConfirmAnswerOpen, reverifyNotice, setReverifyNotice, saveMutation,
+    question, baseQuestion, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex, knowledgePoints,
+    setKnowledgePoints, partDrafts, setConfirmAnswerOpen, reverifyNotice, setReverifyNotice, saveMutation,
     confirmAnswerMutation, answerRows, partAnswersDirty,
   } = editor;
   const hasAnswer = Boolean(answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()));
@@ -96,19 +97,7 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
         />
       </div>
 
-      <div>
-        <label htmlFor={`q-${question.id}-kp`} className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-          知识点标签（逗号分隔）
-        </label>
-        <Input
-          id={`q-${question.id}-kp`}
-          value={kpText}
-          onChange={(e) => setKpText(e.target.value)}
-          placeholder="二次根式, 因式分解, 勾股定理"
-          className={cn('sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
-        />
-      </div>
-
+      <TaxonomyPicker subject={editor.subject} value={knowledgePoints} onChange={setKnowledgePoints} />
     </>
   );
 }

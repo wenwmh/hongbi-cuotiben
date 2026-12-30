@@ -1,0 +1,50 @@
+import { taxonomyNode, type BatchTaxonomyInput, type TaxonomyNode } from '@hongbi/schema';
+import { requestJson, triggerBlobDownload } from './api';
+import { getSessionAbortSignal, StaleSessionError } from './sessionChanges';
+
+type NodeFields = Pick<TaxonomyNode, 'name' | 'parentId' | 'sortOrder'>;
+
+export const taxonomyApi = {
+  async list(subject?: string, signal?: AbortSignal) {
+    const query = subject === undefined ? '' : '?' + new URLSearchParams({ subject });
+    return taxonomyNode.array().parse(await requestJson('/taxonomy' + query, { signal }));
+  },
+  create(input: Omit<NodeFields, 'sortOrder'> & { subject: string; sortOrder?: number }) {
+    return requestJson<TaxonomyNode>('/taxonomy', { method: 'POST', body: JSON.stringify(input) });
+  },
+  update(id: string, input: Partial<NodeFields>) {
+    return requestJson<TaxonomyNode>('/taxonomy/' + encodeURIComponent(id), {
+      method: 'PATCH', body: JSON.stringify(input),
+    });
+  },
+  remove(id: string) {
+    return requestJson<void>('/taxonomy/' + encodeURIComponent(id), { method: 'DELETE' });
+  },
+  batch(input: BatchTaxonomyInput) {
+    return requestJson<{ count: number }>('/questions/batch-taxonomy', {
+      method: 'POST', body: JSON.stringify(input),
+    });
+  },
+};
+
+export async function exportQuestionArchive(questionIds: string[]) {
+  const signal = getSessionAbortSignal();
+  let archive: Response | undefined;
+  await requestJson('/questions/archive/export', {
+    method: 'POST',
+    body: JSON.stringify({ questionIds }),
+    onResponse: (response) => { archive = response; },
+  });
+  if (!archive?.headers.get('content-type')?.includes('application/zip')) {
+    throw new Error('未收到题库归档包，请重试');
+  }
+  const blob = await archive.blob();
+  if (signal.aborted) throw new StaleSessionError();
+  triggerBlobDownload(blob, '题库归档包.zip');
+}
+
+export function importQuestionArchive(file: File) {
+  return requestJson<{ questionIds: string[]; incomplete: number }>('/questions/archive/import', {
+    method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file,
+  });
+}

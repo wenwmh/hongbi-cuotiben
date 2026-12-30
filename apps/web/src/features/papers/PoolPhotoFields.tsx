@@ -1,10 +1,11 @@
+import { TaxonomyPicker } from '../bank/TaxonomyPicker';
 import type { PaperQuestion } from '@hongbi/schema';
 import { Switch } from '@/components/ui/controls';
 import { Field, Input, Select, Textarea } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import { QUESTION_KIND_LABEL } from '@/lib/format';
 import { PhotoComparison } from './PhotoComparison';
-import type { PoolPhotoDraft, PoolPhotoItem } from './PoolPhotoSession';
+import { photoTopics, type PoolPhotoDraft, type PoolPhotoItem } from './PoolPhotoSession';
 
 export function PoolPhotoFields({
   draft,
@@ -24,7 +25,7 @@ export function PoolPhotoFields({
   const recognized = activePhoto?.result;
   const {
     subject, kind, optionLayout, maxScoreText, stemLatex, optionsText, answerLatex,
-    analysisLatex, kpText, figureCaption, keepCroppedFigure,
+    analysisLatex, figureCaption, keepCroppedFigure,
   } = draft;
   return (
     <>
@@ -38,7 +39,7 @@ export function PoolPhotoFields({
             value={[
               `${subject} ${QUESTION_KIND_LABEL[kind]} ${maxScoreText} 分`,
               stemLatex, optionsText, figureCaption,
-              `参考答案：${answerLatex}`, `解析：${analysisLatex}`, `知识点：${kpText}`,
+              `参考答案：${answerLatex}`, `解析：${analysisLatex}`, `知识点：${photoTopics(draft).join('、')}`,
             ].filter(Boolean).join('\n')}
           />
         </details>
@@ -167,14 +168,8 @@ export function PoolPhotoFields({
               className="font-mono-data max-sm:text-[16px] sm:text-xs"
             />
           </Field>
-          <Field id="pool-cap-kp" label="知识点标签（逗号分隔）">
-            <Input
-              value={kpText}
-              onChange={(e) => edit({ kpText: e.target.value })}
-              placeholder="勾股定理, 相似三角形"
-              className="max-sm:min-h-[40px] max-sm:text-[16px]"
-            />
-          </Field>
+          <TaxonomyPicker key={[activePhoto?.id, subject.trim()].join(':')} subject={subject.trim()}
+            value={photoTopics(draft)} onChange={knowledgePoints => edit({ knowledgePoints })} />
         </div>
 
         <Field id="pool-cap-analysis" label="解析（可选）">

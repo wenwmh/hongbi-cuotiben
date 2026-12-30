@@ -1,3 +1,4 @@
+import { TaxonomyPicker } from '../bank/TaxonomyPicker';
 import type { PaperQuestion } from '@hongbi/schema';
 import { AlertTriangle, Camera, Upload } from 'lucide-react';
 import { QUESTION_KIND_LABEL } from '@/lib/format';
@@ -24,7 +25,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
     open, onOpenChange, fileInputRef, saveLock, dragOver, setDragOver, sourcePreviewUrl,
     recognized, no, setNo, kind, setKind, maxScoreText, setMaxScoreText, stemLatex, setStemLatex,
     optionsText, setOptionsText, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex,
-    kpText, setKpText, figureCaption, setFigureCaption, keepCroppedFigure, setKeepCroppedFigure,
+    knowledgePoints, setKnowledgePoints, figureCaption, setFigureCaption, keepCroppedFigure, setKeepCroppedFigure,
     formError, setFormError, recognizeMutation, handleImageFile, saveMutation, busy, similarList,
   } = usePaperPhotoCapture(props);
   return (
@@ -53,7 +54,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
             form="paper-photo-capture-form"
             variant="primary"
             className={cn('max-sm:min-h-[40px]', SOLID_FOCUS_RING)}
-            disabled={!recognized || recognizeMutation.isPending}
+            disabled={!recognized || busy}
             loading={saveMutation.isPending || saveLock.locked}
           >
             加入当前试卷
@@ -65,7 +66,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
         id="paper-photo-capture-form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!recognized || saveLock.lockedRef.current) return;
+          if (!recognized || busy || saveLock.lockedRef.current) return;
           setFormError(undefined);
           saveLock.trigger(() => saveMutation.mutate());
         }}
@@ -284,14 +285,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
               </Field>
             </div>
 
-            <Field label="知识点标签（逗号分隔）">
-              <Input
-                value={kpText}
-                onChange={(e) => setKpText(e.target.value)}
-                placeholder="二次函数, 配方法"
-                className={cn('sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
-              />
-            </Field>
+            <TaxonomyPicker subject={props.subject ?? ''} value={knowledgePoints} onChange={setKnowledgePoints} />
           </div>
         )}
       </form>

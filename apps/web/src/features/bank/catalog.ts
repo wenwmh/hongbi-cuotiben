@@ -43,9 +43,9 @@ export function classRate(q: BankQuestion, fallback?: { missed: number; count: n
   return fallback?.count ? fallback.missed / fallback.count : undefined;
 }
 
-type PageParams = ListPoolQuestionsParams & { classId?: string; summary?: boolean };
+type PageParams = ListPoolQuestionsParams & { classId?: string; summary?: boolean; topicId?: string };
 export function listQuestions(params: PageParams, signal: AbortSignal) {
-  if (!params.classId && !params.summary) return api.listPoolQuestions(params);
+  if (!params.classId && !params.summary && !params.topicId) return api.listPoolQuestions(params);
   const query = new URLSearchParams();
   if (params.q) query.set('structured', '1');
   for (const [key, value] of Object.entries(params)) {

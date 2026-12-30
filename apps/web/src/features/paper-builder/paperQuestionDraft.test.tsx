@@ -81,7 +81,7 @@ it('高级公式和配图默认收起，源码与题干双向共用同一份保�
 });
 
 it('原题的空采分点、顿号知识点、换行选项和旧校验错误均不锁换题，保存仅提交修改的字段', async () => {
-  const { update, stem } = openEditor({
+  const { update, stem, client } = openEditor({
     kind: 'choice', knowledgePoints: ['函数、方程'], optionsJson: ['A. 一\n二', 'B. 三'],
     rubric: [emptyRow, { ...emptyRow, id: 'r2', rule: '旧规则' }],
   });
@@ -96,7 +96,12 @@ it('原题的空采分点、顿号知识点、换行选项和旧校验错误均�
   expect(fireEvent(window, new Event('beforeunload', { cancelable: true }))).toBe(false);
   change(stem, question.stemLatex);
   expect(swap).toBeEnabled();
-  change(screen.getByLabelText(/知识点标签/), '函数、图像');
+  client.setQueryData(['taxonomy', ''], ['函数', '图像'].map(name => ({
+    id: name, name, parentId: null, subject: '', sortOrder: 0, questionCount: 0,
+  })));
+  fireEvent.click(button('移除 函数、方程'));
+  fireEvent.click(button('选考点'));
+  for (const name of ['函数', '图像']) fireEvent.click(button(name));
   await saveAndExpectPatch(update, { knowledgePoints: ['函数', '图像'] });
   await waitFor(() => expect(swap).toBeEnabled());
 });

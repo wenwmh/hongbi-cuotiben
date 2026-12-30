@@ -1,3 +1,4 @@
+import { QuestionArchive } from '../bank/QuestionArchive';
 import { useMutation } from '@tanstack/react-query';
 import { Button, Card } from '@/components/ui/primitives';
 import { adminApi } from '@/lib/adminApi';
@@ -7,6 +8,8 @@ export function StoragePanel() {
   const report = scan.data;
   return (
     <Card className="space-y-3 p-5">
+      <h2 className="font-display text-base font-semibold">我的题库归档</h2>
+      <QuestionArchive />
       <h2 className="font-display text-base font-semibold">孤儿文件巡检</h2>
       <p className="text-sm text-[var(--ink-secondary)]">
         扫描本地存储中超过 24 小时且没有引用的文件。清理前会重新检查引用，删除后无法恢复。

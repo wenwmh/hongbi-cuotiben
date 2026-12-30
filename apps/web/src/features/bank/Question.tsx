@@ -1,3 +1,5 @@
+import { useCreatingTopic } from './taxonomy';
+import { TaxonomyPicker } from './TaxonomyPicker';
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { PoolQuestionView } from '@hongbi/schema';
@@ -53,7 +55,9 @@ export function EditQuestion({
   const [stem, setStem] = useState(q?.stemLatex ?? '');
   const [kind, setKind] = useState(q?.kind ?? 'written');
   const [points, setPoints] = useState(String(q?.defaultMaxScore ?? 5));
-  const [tags, setTags] = useState(q ? topicsOf(q).join('、') : '');
+  const [tags, setTags] = useState(q ? topicsOf(q) : []);
+  const [subject, setSubject] = useState(q?.subject ?? '');
+  const creating = useCreatingTopic();
   const [answer, setAnswer] = useState(q?.answerLatex ?? '');
   const [analysis, setAnalysis] = useState(q?.analysisLatex ?? '');
   const [options, setOptions] = useState(q?.optionsJson?.join('\n') ?? '');
@@ -65,14 +69,8 @@ export function EditQuestion({
         ...(!q || answer !== q.answerLatex ? { answerLatex: answer } : {}),
         ...(!q || analysis !== q.analysisLatex ? { analysisLatex: analysis } : {}),
         stemLatex: stem.trim(),
-        knowledgePoints: [
-          ...new Set(
-            tags
-              .split(/[,，、\n]/)
-              .map((s) => s.trim())
-              .filter(Boolean),
-          ),
-        ],
+        ...(!q && subject.trim() ? { subject: subject.trim() } : {}),
+        knowledgePoints: tags,
         ...(!q?.structuredOptions?.length && kind === 'choice' && options !== q?.optionsJson?.join('\n')
           ? { optionsJson: options.split('\n').filter(Boolean) }
           : {}),
@@ -94,7 +92,7 @@ export function EditQuestion({
     },
   });
   return (
-    <ModalDialog open title={q ? '校题与标签' : '手动录题'} onClose={close} preventClose={save.isPending}>
+    <ModalDialog open title={q ? '校题与标签' : '手动录题'} onClose={close} preventClose={creating || save.isPending}>
       <div className="hb-work hb-stack">
         {q && q.usageCount > 0 && (
           <p className="hb-tag hb-warn">
@@ -145,10 +143,11 @@ export function EditQuestion({
             />
           </label>
         )}
-        <label>
-          考点（用顿号分隔）
-          <input className="hb-field w-full" value={tags} onChange={(e) => setTags(e.target.value)} />
-        </label>
+        {!q && <label>学科（可选）
+          <input disabled={creating} className="hb-field w-full" maxLength={200} value={subject}
+            onChange={event => setSubject(event.target.value)} />
+        </label>}
+        <TaxonomyPicker key={subject.trim()} subject={subject.trim()} value={tags} onChange={setTags} />
         <label>
           答案
           <textarea className="hb-field w-full" value={answer} onChange={(e) => setAnswer(e.target.value)} />
@@ -170,7 +169,7 @@ export function EditQuestion({
         )}
         <button
           disabled={
-            save.isPending || !stem.trim() || !points || !(Number(points) >= 0) || Number(points) > 100000
+            creating || save.isPending || !stem.trim() || !points || !(Number(points) >= 0) || Number(points) > 100000
           }
           className="hb-btn hb-primary"
           onClick={() => save.mutate()}

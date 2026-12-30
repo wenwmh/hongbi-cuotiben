@@ -1,3 +1,4 @@
+import { TaxonomyTree } from './TaxonomyTree';
 import { Link } from 'react-router-dom';
 import { paperTabPath } from './usePaperList';
 import { Layers, ScanLine } from 'lucide-react';
@@ -5,7 +6,7 @@ import { defaults, type BankState } from './useBank';
 
 export function BankFilters({ bank }: { bank: BankState }) {
   const {
-    papers, filters, setFilters, byPaper, setByPaper, sources, page, all, tags, waiting, filter,
+    papers, filters, setFilters, byPaper, setByPaper, sources, page, all, waiting, filter,
     reset,
   } = bank;
   return (
@@ -46,19 +47,8 @@ export function BankFilters({ bank }: { bank: BankState }) {
                   <span>{sources.count(p.id)}</span>
                 </button>
               ))
-            : [...tags]
-                .sort((a, b) => b[1] - a[1])
-                .map(([tag, n]) => (
-                  <button
-                    className="hb-option"
-                    key={tag}
-                    aria-pressed={filters.topic === tag}
-                    onClick={() => filter({ topic: tag, paper: '', pending: false })}
-                  >
-                    {tag}
-                    <span>{n}</span>
-                  </button>
-                ))}
+            : <TaxonomyTree selected={filters.topic}
+                select={topic => filter({ topic, paper: '', pending: false })} />}
         </div>
         <h3>校题工作区</h3>
         <button

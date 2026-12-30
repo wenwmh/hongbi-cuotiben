@@ -1,3 +1,4 @@
+import { useCreatingTopic } from '../bank/taxonomy';
 import { useEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import type { OptionLayout, PaperQuestion, StructuredOption } from '@hongbi/schema';
@@ -36,6 +37,7 @@ export function usePaperPhotoCapture({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   paperId: string;
+  subject?: string;
   existingQuestions: readonly PaperQuestion[];
   onAdded: (created: PaperQuestion) => void;
 }) {
@@ -53,7 +55,7 @@ export function usePaperPhotoCapture({
   const [optionsText, setOptionsText] = useState('');
   const [answerLatex, setAnswerLatex] = useState('');
   const [analysisLatex, setAnalysisLatex] = useState('');
-  const [kpText, setKpText] = useState('');
+  const [knowledgePoints, setKnowledgePoints] = useState<string[]>([]);
   const [figureCaption, setFigureCaption] = useState('');
   const [keepCroppedFigure, setKeepCroppedFigure] = useState(true);
   const [formError, setFormError] = useState<string>();
@@ -72,7 +74,7 @@ export function usePaperPhotoCapture({
     setOptionsText('');
     setAnswerLatex('');
     setAnalysisLatex('');
-    setKpText('');
+    setKnowledgePoints([]);
     setFigureCaption('');
     setKeepCroppedFigure(true);
     setFormError(undefined);
@@ -97,7 +99,7 @@ export function usePaperPhotoCapture({
       setOptionsText(res.question.optionsJson.join('\n'));
       setAnswerLatex(res.question.answerLatex);
       setAnalysisLatex(res.question.analysisLatex);
-      setKpText(res.question.knowledgePoints.join(', '));
+      setKnowledgePoints(res.question.knowledgePoints);
       setFigureCaption(res.question.figureCaption ?? '');
       setKeepCroppedFigure(Boolean(res.croppedFigure));
       setFormError(undefined);
@@ -155,10 +157,6 @@ export function usePaperPhotoCapture({
             .split('\n')
             .map((s) => s.trim())
             .filter(Boolean);
-      const knowledgePoints = kpText
-        .split(/[,，、\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
       const recQ = recognized?.question;
       let mergedStructuredOptions: StructuredOption[] | undefined;
       let syncedOptionsJson = optionsJson;
@@ -238,14 +236,14 @@ export function usePaperPhotoCapture({
     onSettled: () => saveLock.release(),
   });
 
-  const busy = recognizeMutation.isPending || saveMutation.isPending || saveLock.locked;
+  const busy = useCreatingTopic() || recognizeMutation.isPending || saveMutation.isPending || saveLock.locked;
   const similarList = recognized?.similarPaperQuestions ?? [];
 
   return {
     open, onOpenChange, fileInputRef, saveLock, dragOver, setDragOver, sourcePreviewUrl,
     recognized, no, setNo, kind, setKind, maxScoreText, setMaxScoreText, stemLatex, setStemLatex,
     optionsText, setOptionsText, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex,
-    kpText, setKpText, figureCaption, setFigureCaption, keepCroppedFigure, setKeepCroppedFigure,
+    knowledgePoints, setKnowledgePoints, figureCaption, setFigureCaption, keepCroppedFigure, setKeepCroppedFigure,
     formError, setFormError, recognizeMutation, handleImageFile, saveMutation, busy, similarList,
   };
 }

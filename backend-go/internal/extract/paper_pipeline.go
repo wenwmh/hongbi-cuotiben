@@ -56,7 +56,7 @@ func ExtractPaperPages(ctx context.Context, in ExtractPaperInput) ([]ExtractedQu
 	}
 
 	sourcePages := numberLogicalPages(pages)
-	systemPrompt := prompts.ComposeExtractPrompt(in.PromptBody, "")
+	systemPrompt := prompts.ComposeExtractPrompt(in.PromptBody, topicInstruction)
 	schema := extractPaperOutputSchema()
 	hasOfficialRefs := len(in.References) > 0
 
