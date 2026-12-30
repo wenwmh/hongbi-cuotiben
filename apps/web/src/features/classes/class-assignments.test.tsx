@@ -606,6 +606,8 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
 
     const { router } = renderAt('/classes');
     expect(await screen.findByRole('heading', { name: '八年级 3 班' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /录入学生名单/ })).toBeVisible();
+    fireEvent.click(screen.getByText('开放学生端登录（可选）'));
     expect(screen.getByText('发到班级群，新生注册或老生登录均可自助加入本班')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /批量录入学生/ })).toBeInTheDocument();
 

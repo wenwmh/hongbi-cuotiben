@@ -67,6 +67,7 @@ export function summarize(stats: BatchQuestionStat[], questions: PaperQuestion[]
 
 export type AssessmentSource = 'homework' | 'exit_ticket' | 'exam';
 type Metadata = {
+  paperId?: string | null;
   assessmentDate?: string | null;
   assessmentSource?: AssessmentSource | null;
   questionVersion?: string;
@@ -93,7 +94,7 @@ export function sourceOf(title: string, source?: AssessmentSource | null) {
   if (source === 'homework') return '作业';
   if (source === 'exam') return '考试';
   if (/出门考|出口测/.test(title)) return '出门考';
-  return /考试|期中|期末|月考/.test(title) ? '考试' : '作业';
+  return /考试|期中|期末|月考|统考|模拟考|阶段测/.test(title) ? '考试' : '作业';
 }
 
 export function historyRows(items: HistoryItem[], batches: ({ id: string } & Metadata)[]): HistoryRow[] {
@@ -105,6 +106,7 @@ export function historyRows(items: HistoryItem[], batches: ({ id: string } & Met
       return {
         ...item,
         ...attempt,
+        paperId: batch?.paperId,
         assessmentDate:
           attempt.assessmentDate ??
           batch?.assessmentDate ??

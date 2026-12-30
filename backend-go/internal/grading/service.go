@@ -37,7 +37,7 @@ type Deps struct {
 	PDFClient  *PDFClient
 }
 
-// Service implements Milestone 3-B: 34 teacher grading workbench routes + BatchEventHub SSE + PDF/ZIP export.
+// Service implements Milestone 3-B: 35 teacher grading workbench routes + BatchEventHub SSE + PDF/ZIP export.
 type Service struct {
 	pool        *pgxpool.Pool
 	q           *sqlcgen.Queries
@@ -150,7 +150,8 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Post("/batches/{id}/promote-paper", s.bridge.Wrap(s.handlePromotePaper))
 	api.Get("/batches/{id}/export/{format}", s.bridge.Wrap(s.handleExportBatch))
 
-	// 2. Submissions (5 routes + HEAD on pages, blueprint #29-#33)
+	// 2. Submissions (6 routes + HEAD on pages, blueprint #29-#33)
+	api.Patch("/submissions/{id}", s.bridge.Wrap(s.handlePatchSubmission))
 	api.Get("/submissions/{id}", s.bridge.Wrap(s.handleGetSubmission))
 	api.Post("/submissions/{id}/run", s.bridge.Wrap(s.handleRunSubmission))
 	api.Delete("/submissions/{id}", s.bridge.Wrap(s.handleDeleteSubmission))

@@ -31,6 +31,7 @@ export function useCreationEntry(
 
   // 打开新建弹窗辅助函数
   const openCreateModal = (initialMode?: CreateMode, presetClassId?: string) => {
+    form.assessment.reset();
     setTaskCreate(Boolean(initialMode));
     const resolvedMode = initialMode ?? (modeFilter === 'assignment' ? 'assignment' : 'upload');
     const defaultCls = presetClassId ?? filterClassId ?? '';
@@ -66,6 +67,7 @@ export function useCreationEntry(
       if (hit) setTitle((current) => current || `${hit.title} · 阅卷`);
     }
 
+    form.assessment.reset();
     setTaskCreate(false);
     setCreateMode(requestedMode);
     setCreateAdvancedOpen(false);
@@ -127,6 +129,7 @@ export function useCreationEntry(
     }
     const now = new Date();
     const stamp = `${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    form.quickAssessment.reset();
     setQuickFiles(valid);
     setQuickTitle(`整卷批改 · ${stamp}`);
     setQuickInstructions('');

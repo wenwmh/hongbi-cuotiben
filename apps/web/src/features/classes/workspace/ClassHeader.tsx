@@ -3,12 +3,15 @@ import { ArrowRight, Check, Copy, Link2, Plus, RefreshCw, UserPlus } from 'lucid
 import { formatDateTime } from '@/lib/format';
 import { Button, buttonVariants } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
+import { InternalRoster } from './InternalRoster';
 import { OnboardButton } from '../OnboardDialog';
 import type { useClassDirectory } from './useClassDirectory';
 import type { useClassInvite } from './useClassInvite';
 import type { useActivationImport } from './useActivationImport';
 
-export function ClassHeader({ directory, invite, activation }: {
+export function ClassHeader({ directory, invite, activation, showLogin, onLoginToggle }: {
+  showLogin: boolean;
+  onLoginToggle: (open: boolean) => void;
   directory: ReturnType<typeof useClassDirectory>;
   invite: ReturnType<typeof useClassInvite>;
   activation: ReturnType<typeof useActivationImport>;
@@ -52,7 +55,7 @@ export function ClassHeader({ directory, invite, activation }: {
           </Link>
           <Button
             size="sm"
-            variant="primary"
+            variant="secondary"
             className="max-sm:min-h-[40px]"
             onClick={() =>
               navigate(
@@ -63,95 +66,99 @@ export function ClassHeader({ directory, invite, activation }: {
             <Plus className="h-3.5 w-3.5" />
             给本班布置作业
           </Button>
+          <InternalRoster key={activeClass.id} classId={activeClass.id} name={activeClass.name} />
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-default)] px-5 py-3">
-        <div className="mr-auto">
-          <h3 className="text-sm font-semibold text-[var(--ink-primary)]">按班批量开户</h3>
-          <p className="mt-1 text-xs text-[var(--ink-muted)]">导入或粘贴姓名、学号，默认逐人生成 8 位临时密码</p>
-        </div>
-        <OnboardButton key={activeClass.id} active={activeClass} classes={classes} />
-        <Button
-          size="sm"
-          variant="ghost"
-          className="max-sm:min-h-[40px]"
-          onClick={() => {
-            setStudentsFieldError(undefined);
-            setAddStudentsFormError(undefined);
-            setImportDraft({ classId: activeClass.id, text: '' });
-          }}
-        >
-          <UserPlus className="h-3.5 w-3.5" />
-          批量录入学生（激活码）
-        </Button>
-      </div>
-      <div
-        data-slot="class-code-share-bar"
-        className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
-      >
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <div className="flex items-baseline gap-2.5">
-            <span className="text-[12px] font-medium text-[var(--ink-muted)]">6 位班级码</span>
-            <span className="font-mono-data text-[20px] font-bold tracking-[0.22em] text-[var(--brand)]">
-              {activeClass.code}
-            </span>
+      <details open={showLogin} onToggle={e => onLoginToggle(e.currentTarget.open)} className="border-t border-[var(--border-default)]">
+        <summary className="cursor-pointer px-5 py-3 text-sm text-[var(--ink-secondary)]">开放学生端登录（可选）</summary>
+        <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border-default)] px-5 py-3">
+          <div className="mr-auto">
+            <h3 className="text-sm font-semibold text-[var(--ink-primary)]">按班批量开户</h3>
+            <p className="mt-1 text-xs text-[var(--ink-muted)]">导入或粘贴姓名、学号，默认逐人生成 8 位临时密码</p>
           </div>
-          <p className="text-[13px] text-[var(--ink-secondary)]">
-            发到班级群，新生注册或老生登录均可自助加入本班
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
+          <OnboardButton key={activeClass.id} active={activeClass} classes={classes} />
           <Button
             size="sm"
             variant="ghost"
-            className="max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
-            onClick={() => void copyCode(activeClass.code)}
-          >
-            {copiedCode === activeClass.code ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
-                已复制班级码
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5" />
-                复制班级码
-              </>
-            )}
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
             className="max-sm:min-h-[40px]"
-            onClick={() => void copyRegisterLink(activeClass.code)}
-          >
-            {copiedLinkCode === activeClass.code ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
-                已复制邀请链接
-              </>
-            ) : (
-              <>
-                <Link2 className="h-3.5 w-3.5 text-[var(--brand)]" />
-                复制班级邀请链接
-              </>
-            )}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
             onClick={() => {
-              setRefreshCodeError(null);
-              setRefreshCodeOpen(true);
+              setStudentsFieldError(undefined);
+              setAddStudentsFormError(undefined);
+              setImportDraft({ classId: activeClass.id, text: '' });
             }}
           >
-            <RefreshCw className="h-3.5 w-3.5" />
-            刷新班级码
+            <UserPlus className="h-3.5 w-3.5" />
+            批量录入学生（激活码）
           </Button>
         </div>
-      </div>
+        <div
+          data-slot="class-code-share-bar"
+          className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-subtle)] px-5 py-3"
+        >
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <div className="flex items-baseline gap-2.5">
+              <span className="text-[12px] font-medium text-[var(--ink-muted)]">6 位班级码</span>
+              <span className="font-mono-data text-[20px] font-bold tracking-[0.22em] text-[var(--brand)]">
+                {activeClass.code}
+              </span>
+            </div>
+            <p className="text-[13px] text-[var(--ink-secondary)]">
+              发到班级群，新生注册或老生登录均可自助加入本班
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+              onClick={() => void copyCode(activeClass.code)}
+            >
+              {copiedCode === activeClass.code ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
+                  已复制班级码
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  复制班级码
+                </>
+              )}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="max-sm:min-h-[40px]"
+              onClick={() => void copyRegisterLink(activeClass.code)}
+            >
+              {copiedLinkCode === activeClass.code ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-[var(--verdict-correct)]" />
+                  已复制邀请链接
+                </>
+              ) : (
+                <>
+                  <Link2 className="h-3.5 w-3.5 text-[var(--brand)]" />
+                  复制班级邀请链接
+                </>
+              )}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="max-sm:min-h-[40px] text-[var(--ink-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--ink-primary)]"
+              onClick={() => {
+                setRefreshCodeError(null);
+                setRefreshCodeOpen(true);
+              }}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              刷新班级码
+            </Button>
+          </div>
+        </div>
+      </details>
     </section>
   );
 }

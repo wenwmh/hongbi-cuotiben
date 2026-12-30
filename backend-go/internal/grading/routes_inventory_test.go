@@ -39,8 +39,9 @@ func TestM3BAll34RoutesRegisteredAndAuthEnforced(t *testing.T) {
 		"POST /api/batches/{id}/calibrate-question",
 		"POST /api/batches/{id}/promote-paper",
 		"GET /api/batches/{id}/export/{format}",
-		// Submissions (5 + HEAD)
+		// Submissions (6 + HEAD)
 		"GET /api/submissions/{id}",
+		"PATCH /api/submissions/{id}",
 		"POST /api/submissions/{id}/run",
 		"DELETE /api/submissions/{id}",
 		"GET /api/submissions/{id}/pages/{page}",

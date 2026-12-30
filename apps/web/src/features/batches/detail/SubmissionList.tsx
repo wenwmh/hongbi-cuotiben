@@ -1,10 +1,16 @@
-import { useNavigate } from 'react-router-dom';
+import { useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import * as Popover from '@radix-ui/react-popover';
+import { claimSubmission } from '@/lib/internalGradingApi';
+import { patchSearchParams } from '@/lib/urlState';
+import type { Submission, User } from '@hongbi/schema';
 import { RotateCw, Download, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { formatScore, getSubmissionStatusMeta } from '@/lib/format';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
-import { Badge, Button, Card } from '@/components/ui/primitives';
+import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import { useToast } from '@/app/providers';
 import { BatchOnlineAssignmentRoster } from '../BatchOnlineAssignmentSection';
 import type { useSubmissionActions } from './useSubmissionActions';
@@ -21,7 +27,7 @@ export function SubmissionList({ detail, actions, uploads }: {
   const { assignmentDetail, isUploadBatch, assignmentReady, assignmentActions, batch, submissions } = detail;
   const { setDeleteSubTarget, retrySubLock, retrySubMutation } = actions;
   const { rosterQuery } = uploads;
-  const studentNameById = new Map((rosterQuery.data ?? []).map((u) => [u.id, u.displayName || u.username]));
+  const [, setParams] = useSearchParams();
   const rosterSubmissionIdSet = new Set(
     (assignmentDetail?.roster ?? [])
       .map((r) => r.submissionId)
@@ -66,19 +72,22 @@ export function SubmissionList({ detail, actions, uploads }: {
                 <tbody className="divide-y divide-[var(--border-default)]">
                   {displayedSubmissions.map((sub) => {
                     const meta = getSubmissionStatusMeta(sub.status);
-                    const boundName = sub.studentId ? studentNameById.get(sub.studentId) : null;
                     return (
                       <tr key={sub.id} className="hover:bg-[var(--bg-subtle)]/50">
                         <td className="min-w-[140px] px-3 py-3.5 sm:px-4">
                           <p className="text-[15px] font-semibold text-[var(--ink-primary)]">{sub.label}</p>
-                          <p className="mt-0.5 text-[12px] text-[var(--ink-muted)]">
-                            {sub.studentId
-                              ? `关联学生：${boundName ?? sub.studentId.slice(0, 8)}`
-                              : '未绑定学生账号'}
-                            <span className="font-mono-data sm:hidden">
-                              {' '}· {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
-                            </span>
-                          </p>
+                          {isUploadBatch && (!batch.classId ? (
+                            <button className="hb-link" onClick={() => patchSearchParams(setParams, { settings: 'class' })}>
+                              先关联班级，再认领
+                            </button>
+                          ) : rosterQuery.isError ? (
+                            <button className="hb-link" onClick={() => void rosterQuery.refetch()}>重试加载名单</button>
+                          ) : (
+                            <ClaimStudent sub={sub} students={rosterQuery.data} classId={batch.classId} />
+                          ))}
+                          <span className="block font-mono-data sm:hidden">
+                            {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
+                          </span>
                         </td>
                         <td className="hidden whitespace-nowrap px-3 py-3.5 font-mono-data text-[12.5px] text-[var(--ink-secondary)] sm:table-cell sm:px-4">
                           {sub.sourceFiles.length} 文件 / {sub.pageCount || '—'} 页
@@ -222,5 +231,58 @@ export function SubmissionList({ detail, actions, uploads }: {
         </Card>
       )}
     </div>
+  );
+}
+
+function ClaimStudent({ sub, students, classId }: {
+  sub: Submission; students?: User[]; classId: string;
+}) {
+  const client = useQueryClient();
+  const { push } = useToast();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const current = students?.find(student => student.id === sub.studentId);
+  const matches = students?.filter(student =>
+    [student.displayName, student.username].some(name => name?.toLowerCase().includes(query.trim().toLowerCase())),
+  );
+  const claim = useMutation({
+    mutationFn: (studentId: string | null) => claimSubmission(sub.id, { studentId }),
+    onSuccess: async () => {
+      setOpen(false);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['batch', sub.batchId] }),
+        client.invalidateQueries({ queryKey: ['submission', sub.id] }),
+        client.invalidateQueries({ queryKey: ['class-student-mistakes', classId] }),
+      ]);
+    },
+    onError: (error) => push(error.message, 'error'),
+  });
+  const action = sub.studentId ? '改绑' : '认领';
+  return (
+    <Popover.Root open={open} onOpenChange={next => { setOpen(next); setQuery(''); }}>
+      <Popover.Trigger disabled={!students || claim.isPending} className="hb-link mt-1"
+        aria-label={sub.label + ' · ' + action + '学生'}>
+        {sub.studentId ? (current?.displayName || current?.username || '已关联') : '未绑定学生'} · {action} ▾
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content align="start" sideOffset={4} aria-label={action + '学生'}
+          className="z-50 w-60 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-sm shadow-lg">
+          <Input aria-label="搜索本班学生" placeholder="输入姓名或学号" value={query} onChange={e => setQuery(e.target.value)} />
+          <div className="mt-1 max-h-56 overflow-y-auto">
+            {matches?.map(student => (
+              <button key={student.id} disabled={claim.isPending || student.id === sub.studentId}
+                className="block w-full rounded px-2 py-2 text-left hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                onClick={() => claim.mutate(student.id)}>
+                {student.displayName || student.username}
+                {student.displayName && !/^roster_[a-f0-9-]{36}$/.test(student.username) && <small> · {student.username}</small>}
+              </button>
+            ))}
+            {!matches?.length && <p className="p-2">{students?.length ? '未找到学生' : '请先在班级页录入名单'}</p>}
+          </div>
+          {sub.studentId && <button className="hb-link p-2" disabled={claim.isPending}
+            onClick={() => claim.mutate(null)}>解除绑定</button>}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

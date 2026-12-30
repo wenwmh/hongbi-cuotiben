@@ -203,7 +203,8 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		qtx := s.q.WithTx(tx)
 
 		// Lock order: batches -> assignments -> submissions
-		if _, err := qtx.LockBatchByID(r.Context(), b.ID); err != nil {
+		live, err := qtx.LockBatchByID(r.Context(), b.ID)
+		if err != nil {
 			if db.IsNotFound(err) {
 				return sqlcgen.Submission{}, errNotFound("记录不存在")
 			}
@@ -224,6 +225,17 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 			}
 		}
 
+		if err := checkOwner(actor, live.OwnerID); err != nil {
+			return sqlcgen.Submission{}, err
+		}
+		if meta.StudentID != nil {
+			if derefStr(b.ClassID) != derefStr(live.ClassID) {
+				return sqlcgen.Submission{}, errConflict("批次所属班级已变更，请刷新后重新选人")
+			}
+			if err := validateClaimStudent(r.Context(), tx, live, *meta.StudentID); err != nil {
+				return sqlcgen.Submission{}, err
+			}
+		}
 		lockedAsgns, err := qtx.LockAssignmentsByBatchID(r.Context(), b.ID)
 		if err != nil {
 			return sqlcgen.Submission{}, err
@@ -256,10 +268,8 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		if err := replaceSubmissionAssetHashesTx(r.Context(), qtx, b.ID, sid, assetHashes, at); err != nil {
 			return sqlcgen.Submission{}, err
 		}
-		if meta.StudentID != nil {
-			if err := checkDuplicateSubmissions(r.Context(), tx, b.ID, []string{sid}, allowDuplicates); err != nil {
-				return sqlcgen.Submission{}, err
-			}
+		if err := checkDuplicateSubmissions(r.Context(), tx, b.ID, []string{sid}, allowDuplicates); err != nil {
+			return sqlcgen.Submission{}, err
 		}
 		if linkedAsgn != nil && meta.StudentID != nil {
 			if _, err := qtx.InsertAssignmentSubmission(r.Context(), sqlcgen.InsertAssignmentSubmissionParams{

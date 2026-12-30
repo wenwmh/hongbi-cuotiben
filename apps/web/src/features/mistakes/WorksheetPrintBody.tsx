@@ -14,6 +14,8 @@ export interface PrintableWorksheetItem {
   title: string;
   metaLabel?: string;
   questionId?: string | null;
+  paperId?: string | null;
+  paperQuestionId?: string | null;
   stemLatex: string;
   figureImageUrl?: string | null;
   figureSvg?: string | null;
@@ -160,6 +162,8 @@ export function WorksheetPrintBody({
               </div>
               <CompositeQuestionView
                 questionId={item.questionId}
+                paperId={item.paperId}
+                paperQuestionId={item.paperQuestionId}
                 stemLatex={item.stemLatex}
                 stemClassName="text-sm leading-relaxed"
                 figureImageUrl={item.figureImageUrl}

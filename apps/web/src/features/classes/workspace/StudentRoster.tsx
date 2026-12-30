@@ -9,7 +9,8 @@ import type { useClassDirectory } from './useClassDirectory';
 import type { useStudentProfile } from './useStudentProfile';
 import type { useClassRoster } from './useClassRoster';
 
-export function StudentRoster({ directory, profile, roster }: {
+export function StudentRoster({ directory, profile, roster, showLogin }: {
+  showLogin: boolean;
   directory: ReturnType<typeof useClassDirectory>;
   profile: ReturnType<typeof useStudentProfile>;
   roster: ReturnType<typeof useClassRoster>;
@@ -69,7 +70,7 @@ export function StudentRoster({ directory, profile, roster }: {
         </div>
       ) : students.length === 0 ? (
         <p className="px-5 py-10 text-center text-[13.5px] text-[var(--ink-muted)]">
-          尚无学生记录。可将 6 位班级码或班级邀请链接发到班级群，或点击上方「批量录入学生」快速建立花名册。
+          点击上方「录入学生名单」，每行粘贴一个姓名。
         </p>
       ) : filteredStudents.length === 0 ? (
         <p className="px-5 py-8 text-center text-[13.5px] text-[var(--ink-muted)]">
@@ -89,7 +90,7 @@ export function StudentRoster({ directory, profile, roster }: {
                   </label>
                 </th>
                 <th className="whitespace-nowrap px-1.5 py-2.5 font-medium sm:px-4">学生</th>
-                <th className="hidden whitespace-nowrap px-2 py-2.5 font-medium sm:table-cell sm:px-5">账号状态</th>
+                {showLogin && <th className="hidden whitespace-nowrap px-2 py-2.5 font-medium sm:table-cell sm:px-5">账号状态</th>}
                 <th className="hidden whitespace-nowrap px-3 py-2.5 font-medium sm:table-cell sm:px-5">加入时间</th>
                 <th className="whitespace-nowrap pl-1 pr-2 py-2.5 text-right font-medium sm:px-5">操作</th>
               </tr>
@@ -122,7 +123,7 @@ export function StudentRoster({ directory, profile, roster }: {
                     </td>
                     <td className="max-w-[136px] px-1.5 py-2.5 text-[14px] font-medium text-[var(--ink-primary)] sm:max-w-none sm:whitespace-nowrap sm:px-4 sm:py-3 sm:text-[15px]">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate">{s.displayName || s.username}{s.displayName && s.username !== s.displayName && <small className="ml-2 text-[var(--ink-muted)]">{s.username}</small>}</span>
+                        <span className="truncate">{s.displayName || s.username}{s.displayName && showLogin && s.username !== s.displayName && <small className="ml-2 text-[var(--ink-muted)]">{s.username}</small>}</span>
                         {s.disabled && (
                           <Badge tone="wrong" className="shrink-0 sm:hidden">
                             已停用
@@ -130,17 +131,17 @@ export function StudentRoster({ directory, profile, roster }: {
                         )}
                       </div>
                     </td>
-                    <td className="hidden whitespace-nowrap px-2 py-3 sm:table-cell sm:px-5">
+                    {showLogin && <td className="hidden whitespace-nowrap px-2 py-3 sm:table-cell sm:px-5">
                       <Badge tone={s.disabled ? 'wrong' : 'correct'}>
                         {s.disabled ? '已停用' : '正常'}
                       </Badge>
-                    </td>
+                    </td>}
                     <td className="hidden whitespace-nowrap px-3 py-3 font-mono-data text-[12px] text-[var(--ink-muted)] sm:table-cell sm:px-5">
                       {formatDateTime(s.createdAt)}
                     </td>
                     <td className="whitespace-nowrap pl-1 pr-2 py-2.5 text-right sm:px-5 sm:py-3">
                       <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
-                        {s.allowPasswordReset && !s.disabled && <TemporaryResetButton student={s} classId={activeClass.id} />}
+                        {showLogin && s.allowPasswordReset && !s.disabled && <TemporaryResetButton student={s} classId={activeClass.id} />}
                         <Button
                           type="button"
                           size="sm"

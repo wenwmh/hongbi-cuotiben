@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
+import type { BatchPatch } from '@hongbi/schema';
+import { patchSearchParams } from '@/lib/urlState';
+import { useAssessmentFields } from '../desk/AssessmentFields';
 import { api } from '@/lib/api';
 import { DEFAULT_GRADE_PROMPT_ID, buildPromptSelectOptions, filterTemplatesForOwner, resolveEffectiveDefaultPromptId } from '@/lib/prompts';
 import { useSubmitLock } from '@/lib/useSubmitLock';
@@ -23,6 +27,12 @@ export function useBatchStrategy({ detail }: {
   const [strategyInstructions, setStrategyInstructions] = useState('');
   const [strategyFormError, setStrategyFormError] = useState<string>();
   const strategyLock = useSubmitLock();
+  const [params, setParams] = useSearchParams();
+  const assessment = useAssessmentFields(batch?.title ?? '');
+  const [classId, setClassId] = useState('');
+  const classes = useQuery({
+    queryKey: ['classes'], queryFn: api.listClasses, enabled: strategyOpen && detail.isUploadBatch,
+  });
 
   useEffect(() => {
     strategyBatchIdRef.current = null;
@@ -35,6 +45,12 @@ export function useBatchStrategy({ detail }: {
     setStrategyInstructions('');
     setStrategyFormError(undefined);
   }, [batchId]);
+
+  useEffect(() => {
+    if (!batch || params.get('settings') !== 'class') return;
+    openStrategy();
+    patchSearchParams(setParams, { settings: null });
+  }, [params, batch, setParams]);
 
   const gradeTemplatesQuery = useQuery({
     queryKey: ['prompt-templates', 'grade'],
@@ -74,23 +90,8 @@ export function useBatchStrategy({ detail }: {
   );
 
   const updateStrategyMutation = useMutation({
-    mutationFn: (payload: {
-      targetBatchId: string;
-      promptTemplateId: string | null;
-      highRes: boolean;
-      solveBeforeGrade?: boolean;
-      recheckMode?: 'off' | 'smart';
-      instructions: string;
-    }) =>
-      api.updateBatch(payload.targetBatchId, {
-        promptTemplateId: payload.promptTemplateId,
-        highRes: payload.highRes,
-        ...(payload.solveBeforeGrade !== undefined
-          ? { solveBeforeGrade: payload.solveBeforeGrade }
-          : {}),
-        ...(payload.recheckMode !== undefined ? { recheckMode: payload.recheckMode } : {}),
-        instructions: payload.instructions,
-      }),
+    mutationFn: ({ targetBatchId, ...patch }: BatchPatch & { targetBatchId: string }) =>
+      api.updateBatch(targetBatchId, patch),
     onSuccess: (_saved, vars) => {
       if (strategyBatchIdRef.current === vars.targetBatchId) {
         strategyBatchIdRef.current = null;
@@ -100,7 +101,8 @@ export function useBatchStrategy({ detail }: {
       }
       void queryClient.invalidateQueries({ queryKey: ['batch', vars.targetBatchId] });
       void queryClient.invalidateQueries({ queryKey: ['batches'] });
-      push('批改策略已保存，重新批改或单题重批将立即采用新策略', 'success');
+      void queryClient.invalidateQueries({ queryKey: ['class-student-mistakes'] });
+      push('批次设置已保存', 'success');
     },
     onError: (err) => setStrategyFormError((err as Error).message),
     onSettled: () => strategyLock.release(),
@@ -110,6 +112,8 @@ export function useBatchStrategy({ detail }: {
     if (!batch) return;
     strategyBatchIdRef.current = batch.id;
     setStrategyBatchId(batch.id);
+    assessment.reset(batch);
+    setClassId(batch.classId ?? '');
     setStrategyTemplateId(batch.promptTemplateId ?? DEFAULT_GRADE_PROMPT_ID);
     setStrategyHighRes(Boolean(batch.highRes));
     setStrategySolveBeforeGrade(Boolean(batch.solveBeforeGrade));
@@ -120,6 +124,7 @@ export function useBatchStrategy({ detail }: {
   }
 
   return {
+    assessment, classId, setClassId, classes,
     openStrategy, strategyOpen, setStrategyOpen, strategyBatchId, setStrategyBatchId, strategyBatchIdRef,
     strategyTemplateId, setStrategyTemplateId, strategyHighRes, setStrategyHighRes,
     strategySolveBeforeGrade, setStrategySolveBeforeGrade, strategyRecheckMode,

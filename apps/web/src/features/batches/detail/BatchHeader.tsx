@@ -1,3 +1,4 @@
+import { assessmentNames } from '../desk/AssessmentFields';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft, RotateCw, FileSpreadsheet, FolderArchive, Download, Link2, Trash2, Wifi, WifiOff,
@@ -80,6 +81,8 @@ export function BatchHeader({ detail, actions, strategy, papers, downloads }: {
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--ink-muted)]">
               <span>{association.description}</span>
+              {batch.assessmentSource && <span>{assessmentNames[batch.assessmentSource]}</span>}
+              {batch.assessmentDate && <time>{batch.assessmentDate}</time>}
               <span aria-hidden="true" className="hidden sm:inline text-[var(--border-strong)]">
                 ·
               </span>
@@ -121,6 +124,7 @@ export function BatchHeader({ detail, actions, strategy, papers, downloads }: {
             size="sm"
             variant="secondary"
             className="max-sm:min-h-[40px]"
+            title="设置所属班级、测评类型、测评日期和批改策略"
             onClick={openStrategy}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />

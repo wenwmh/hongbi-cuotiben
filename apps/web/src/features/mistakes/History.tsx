@@ -1,11 +1,10 @@
 import { createPortal } from 'react-dom';
 import { useLayoutEffect, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Download } from 'lucide-react';
 import { api } from '@/lib/api';
 import { parseIdParam, patchSearchParams } from '@/lib/urlState';
-import { paperExportApi } from '@/lib/paperExportApi';
+import { HistoryExportMenu } from './WorksheetExportMenu';
 import { Select } from '@/components/ui/primitives';
 import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { usePaperSources } from '../bank/catalog';
@@ -80,18 +79,10 @@ export function History() {
         source,
       );
   const selected = groups.filter(([key]) => checked.has(key));
-  const title = (student?.displayName || student?.username || '') + ' · 错题二刷练习卷';
-  const download = useMutation({
-    mutationFn: () =>
-      paperExportApi.downloadWorksheetExport({
-        title,
-        format: 'tex_zip',
-        includeAnswers: false,
-        questionResultIds: selected.map(([, attempts]) => attempts[0].questionResultId),
-      }),
-  });
+  const name = student?.displayName || student?.username || '';
+  const title = name + ' · 错题二刷练习卷';
   const error =
-    classes.error ?? students.error ?? history.error ?? feed.error ?? papers.error ?? download.error;
+    classes.error ?? students.error ?? history.error ?? feed.error ?? papers.error;
   const printing = preview && selected.length > 0;
   useLayoutEffect(() => {
     if (!printing) return;
@@ -126,9 +117,9 @@ export function History() {
         <button className="hb-btn hb-primary" disabled={!selected.length} onClick={() => setPreview(true)}>
           A4 二刷卷预览 · {selected.length} 题
         </button>
-        <button className="hb-btn" disabled={!selected.length || download.isPending} onClick={() => download.mutate()}>
-          <Download size={15} /> 导出无答案 TeX 压缩包
-        </button>
+        <HistoryExportMenu classId={cls?.id} name={name} selected={selected.map(([, [q]]) => q)}
+          disabled={invalidRange || !students.data?.length}
+          scope={{ className: cls?.name ?? '', period, range, source, topic }} />
       </header>
       <div className="hb-panel hb-stack">
         <div className="hb-row">
@@ -184,6 +175,8 @@ export function History() {
                     ...new Set([
                       String(year),
                       String(new Date().getFullYear()),
+                      ...(feed.data ?? []).flatMap(b => b.classId === cls?.id &&
+                        'assessmentDate' in b && typeof b.assessmentDate === 'string' ? [b.assessmentDate.slice(0, 4)] : []),
                       ...rows.flatMap((r) => (r.assessmentDate ? [r.assessmentDate.slice(0, 4)] : [])),
                     ]),
                   ].map((v) => ({ value: v, label: v + ' 年' }))}
@@ -266,6 +259,8 @@ export function History() {
               </div>
               <CompositeQuestionView
                 {...q}
+                figureImageUrl={q.figureImageUrl}
+                showPartAnswers={false}
                 questionId={q.questionId ?? undefined}
                 paperQuestionId={q.paperQuestionId ?? undefined}
               />
