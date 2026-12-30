@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { StudentQuestionMatrix } from './batches/BatchDiagnosticCanvas';
-import { MemoryRouter, RouterProvider } from 'react-router-dom';
+import { RouterProvider } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
 import type { BatchDetail, BatchSummary, SubmissionDetail, User } from '@hongbi/schema';
 import type { EnrichedBatchQuestionStat } from '@/lib/batchReviewApi';
@@ -485,16 +484,20 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
   });
 
   // @regression HB-REG-REAL-E2E-20261229
-  it('无分值矩阵只按已定案题计算掌握率，尚无定案题时显示横线', () => {
+  it('无分值答卷速览只按已定案题计算掌握率，尚无定案题时显示横线', async () => {
     const submissions = [makeSub('a', '甲', 0, 0), makeSub('b', '乙', 0, 0)];
     const stats = ['correct', 'partial', 'review'].map((verdict, index) => ({
       questionNo: String(index + 1), paperQuestionId: null, count: 1, averageScore: 0, maxScore: 0, errorRate: 0,
       samples: [{ submissionId: 'a', label: '甲', score: 0, maxScore: 0, verdict, studentAnswerLatex: '', comment: '' }],
     }));
-    render(<MemoryRouter><StudentQuestionMatrix batchId="b1" submissions={submissions} stats={stats} /></MemoryRouter>);
-    expect(screen.getByRole('columnheader', { name: '掌握率' })).toBeInTheDocument();
-    expect(screen.getByRole('row', { name: /甲/ })).toHaveTextContent('50%');
-    expect(screen.getByRole('row', { name: /乙/ })).toHaveTextContent('—');
+    mockApi.getBatch.mockResolvedValue(makeBatch(submissions));
+    mockApi.getBatchStats.mockResolvedValue(stats);
+    renderRoute(['/batches/b1']);
+    const rows = await screen.findAllByRole('heading', { name: /^(甲|乙)$/ });
+    expect(rows).toHaveLength(2);
+    const panels = document.querySelectorAll('[data-slot="small-sample-focus-row"]');
+    expect(panels[0]).toHaveTextContent(/甲.*掌握率.*50%/);
+    expect(panels[1]).toHaveTextContent(/乙.*掌握率.*—/);
   });
 
   it('SubmissionGradePage 右栏：未标号题保护、原题/评语自动去重、英文内部字段名净化、存疑焦点与作答对照排版', async () => {
@@ -569,7 +572,8 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     expect(card.closest('[data-slot="grade-cards-scroll"]')).toHaveClass('pb-20', 'scroll-pb-20');
   });
 
-  it('ClassesPage 无孤立左栏水平切换 + BatchesPage 居中案头、待处理置顶与孤立逗号标题兜底', async () => {
+  // @invariant HB-INV-DESK-QUEUE
+  it('ClassesPage 无孤立左栏水平切换 + BatchesPage 居中案头、待复核焦点与孤立逗号标题兜底', async () => {
     const sampleBatches: BatchSummary[] = [
       {
         id: 'b-done',
@@ -615,7 +619,6 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
       },
     ];
     mockApi.listBatches.mockResolvedValueOnce(sampleBatches);
-    mockApi.getBatch.mockResolvedValueOnce({ ...makeBatch([]), id: 'b-review' });
     mockApi.listClasses.mockResolvedValue([
       { id: 'c1', ownerId: 'u1', name: '八年级 1 班', code: '762769', createdAt: '2026-12-09T19:58:00Z' },
       { id: 'c2', ownerId: 'u1', name: '八年级 2 班', code: '883412', createdAt: '2026-12-10T09:00:00Z' },
@@ -625,17 +628,12 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     ]);
 
     const batchesView = renderRoute(['/batches']);
-    expect(await screen.findByText('八年级数学周测卷')).toBeInTheDocument();
-
-    // 待处理置顶，近期记录在后，且孤立逗号标题优雅回退为「未命名批改 · ...」
-    const attentionGroup = document.querySelector('[data-slot="assessment-attention-group"]') as HTMLElement;
-    const recentGroup = document.querySelector('[data-slot="assessment-recent-group"]') as HTMLElement;
-    expect(attentionGroup).not.toBeNull();
-    expect(recentGroup).not.toBeNull();
-    expect(within(attentionGroup).getByText('待处理（1）')).toBeInTheDocument();
-    expect(within(attentionGroup).getByText('2 份待复核 →')).toBeInTheDocument();
-    expect(within(recentGroup).getByText(/未命名批改 · /)).toBeInTheDocument();
-    expect(within(recentGroup).queryByRole('link', { name: ',' })).toBeNull();
+    expect(await screen.findByRole('heading', { name: '八年级数学周测卷' })).toBeInTheDocument();
+    const ledger = within(document.querySelector('[data-slot="assessment-ledger"]') as HTMLElement);
+    expect(ledger.getAllByRole('article')).toHaveLength(2);
+    expect(ledger.getByRole('link', { name: '待复核' })).toHaveAttribute('href', '/batches/b-review/review');
+    expect(ledger.getByText(/未命名批改 · /)).toBeInTheDocument();
+    expect(ledger.queryByRole('link', { name: ',' })).toBeNull();
     batchesView.unmount();
 
     // ClassesPage：无 <aside>，水平切换栏 + 居中案头 + 唯一主按钮

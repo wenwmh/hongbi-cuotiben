@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Submission } from '@hongbi/schema';
-import { studentProgress } from '../desk/DeskFocus';
+import { studentProgress } from '../desk/studentProgress';
 import { adjustedPatch, category, pauseState, points, type ReviewResult } from './decision';
 import { draftReducer, initialDraft, visibleActions } from './draft';
 

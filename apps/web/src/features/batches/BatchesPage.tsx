@@ -3,9 +3,8 @@ import { ListChecks, X } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
 import { IconButton } from '@/components/ui/icon-button';
 import { cn } from '@/components/ui/utils';
-import { DeskFocus, DeskShortcuts } from '../desk/DeskFocus';
+import { DeskFocus } from '../desk/DeskFocus';
 import { TeacherTaskActionBar, ClassAnswerDialog } from './TeacherTaskActionBar';
-import { TeacherAttentionSummary } from './TeacherAttentionSummary';
 import { BatchDeleteDialog } from './BatchBulkBar';
 import { formatAssessmentDisplayTitle } from '../desk/useDeskSnapshot';
 import { DeskFilters } from './desk/DeskFilters';
@@ -31,7 +30,7 @@ function useTeacherDesk() {
   const quick = useQuickGrading(route, form, options);
   const create = useCreateAssessment(route, form, options);
   const actions = useCreationActions(route, form, options, create);
-  const ledger = useAssessmentLedger(route, options);
+  const ledger = useAssessmentLedger(route);
   return { route, form, options, entry, quick, create, actions, ledger };
 }
 
@@ -43,16 +42,16 @@ export function BatchesPage() {
   const { createOpen, classUpload, quickFiles, quickOpen } = model.form;
   const { showSetupBanner } = model.options;
   const { openCreateModal, openQuickFiles, openClassFiles } = model.entry;
-  const { classMap, resultsComplete, items, reports, focus, batchManagement } = model.ledger;
+  const { reports, queue, batchManagement } = model.ledger;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+    <div className="flex h-full flex-col overflow-hidden desk-page">
       <div className="flex-1 overflow-y-auto">
         <div
           data-slot="batches-centered-desk"
           className={cn(
-            'mx-auto w-full max-w-[1120px] space-y-2 py-3 max-sm:[&_[data-slot=quick-grade-dropbar]]:hidden',
-            batchManagement.selected.length > 0 && 'pb-32 sm:pb-24',
+            'mx-auto',
+            batchManagement.selected.length > 0 ? 'pb-32 sm:pb-24' : 'pb-20',
           )}
         >
           {reports ? (
@@ -60,7 +59,7 @@ export function BatchesPage() {
           ) : (
             <>
               <TeacherTaskActionBar
-                reviewPrimary={Boolean(focus?.remaining)}
+                reviewPrimary={queue.length > 0}
                 quickOpen={quickOpen}
                 busy={createOpen || Boolean(classUpload) || Boolean(batchManagement.confirmTargets)}
                 onSingle={openQuickFiles}
@@ -69,14 +68,7 @@ export function BatchesPage() {
                 onCreate={() => openCreateModal()}
                 renderCreateDialog={(actions) => <CreateDialog model={model} actions={actions} />}
               />
-              <TeacherAttentionSummary items={items} complete={resultsComplete} />
-              {focus && (
-                <DeskFocus
-                  focus={focus}
-                  className={classMap.get(focus.row.classId ?? '')}
-                  title={formatAssessmentDisplayTitle(focus.row.title, focus.row.createdAt)}
-                />
-              )}
+              <DeskFocus key={filterClassId} ledger={model.ledger} classId={filterClassId} />
             </>
           )}
           <DeskFilters model={model} />
@@ -117,7 +109,6 @@ export function BatchesPage() {
           )}
 
           <AssessmentLedger model={model} />
-          {!reports && <DeskShortcuts classId={filterClassId} />}
         </div>
       </div>
 

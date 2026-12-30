@@ -17,18 +17,12 @@ export function useDeskRoute() {
   const setSearch = (val: string) => {
     patchSearchParams(setSearchParams, { q: val.trim() ? val : null });
   };
-  const setFilterClassId = (next: string) => {
-    patchSearchParams(setSearchParams, { classId: next || null });
-  };
-  const setModeFilter = (next: ModeFilter) => {
-    patchSearchParams(setSearchParams, { mode: next === 'all' ? null : next });
-  };
   const setStatusFilter = (next: StatusFilter) => {
     patchSearchParams(setSearchParams, { status: next === 'all' ? null : next });
   };
 
   return { searchParams, setSearchParams, search, filterClassId, modeFilter, statusFilter,
-    setSearch, setFilterClassId, setModeFilter, setStatusFilter };
+    setSearch, setStatusFilter };
 }
 
 export type { StatusFilter };

@@ -226,7 +226,7 @@ describe('BatchesPage 单条删除与统一批量删除管理', () => {
     expect(screen.getByText(/已选/)).toHaveTextContent('已选 3 项');
 
     // 切筛选「有失败」-> 自动清空跨筛选已选项，绝不误删不可见项
-    fireEvent.change(screen.getByPlaceholderText(/搜索作业、阅卷任务/), { target: { value: '失败测试' } });
+    fireEvent.change(screen.getByPlaceholderText(/搜索作业或班级/), { target: { value: '失败测试' } });
     await waitFor(() => expect(screen.queryByRole('group', { name: '批量操作' })).toBeNull());
     await waitFor(() => expect(screen.getByText(/已选/)).toHaveTextContent('已选 0 项'));
     expect(selectAll).toHaveAttribute('data-state', 'unchecked');

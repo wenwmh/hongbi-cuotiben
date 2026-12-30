@@ -314,8 +314,8 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
       });
     });
 
-    // 3. 切换至「逐题平均分与共性错题」Tab 触发同题尺度校准弹窗并提交
-    fireEvent.click(screen.getByRole('button', { name: /逐题平均分与共性错题/ }));
+    // 3. 切换至「逐题分析与讲评」Tab 触发同题尺度校准弹窗并提交
+    fireEvent.click(screen.getByRole('button', { name: /逐题分析与讲评/ }));
     const calBtn = await screen.findByRole('button', { name: '第 19 题尺度校准' });
     fireEvent.click(calBtn);
 
@@ -427,7 +427,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
     });
 
     // 校准弹窗：勾选「同时重批其他已人工改判」实时更新目标数并明示被覆盖人工份数
-    fireEvent.click(screen.getByRole('button', { name: /逐题平均分与共性错题/ }));
+    fireEvent.click(screen.getByRole('button', { name: /逐题分析与讲评/ }));
     fireEvent.click(await screen.findByRole('button', { name: '第 19 题尺度校准' }));
     const calDialog = await screen.findByRole('dialog');
     expect(within(calDialog).getByText(/约\s*1\s*份|当前预计重批其余答卷/)).toBeInTheDocument();
@@ -507,7 +507,7 @@ describe('PR #3C Solve-Before-Grade 共享定锚与教师少样本尺度校准�
         </AppProviders>
       </MemoryRouter>,
     );
-    await screen.findByText('作业与阅卷');
+    await screen.findByText('阅卷案头');
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
     const pngFile = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'paper.png', {
       type: 'image/png',

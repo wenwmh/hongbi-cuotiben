@@ -3,6 +3,22 @@
   "policyVersion": "1.0.0",
   "entries": [
     {
+      "id": "HB-INV-DESK-QUEUE",
+      "kind": "invariant",
+      "origin": "core_contract",
+      "ref": "apps/web/src/features/batches/desk/useAssessmentLedger.ts",
+      "repro": "在有多批待核答卷、线上作业和班级传卷的案头切换班级，翻批并进入复核或发还。",
+      "expected": "待办仅包含当前班级范围内的适用任务，链接指向对应批次并保留班级上下文。"
+    },
+    {
+      "id": "HB-INV-BATCH-TABS",
+      "kind": "invariant",
+      "origin": "core_contract",
+      "ref": "apps/web/src/features/batches/detail/useBatchDetail.ts",
+      "repro": "从旧批次详情链接进入，切换答卷和逐题分析视图并刷新页面。",
+      "expected": "仅保留答卷与成绩、逐题分析与讲评两项，旧视图回退到答卷，逐题分析链接可恢复。"
+    },
+    {
       "id": "HB-INV-POOL-PHOTO",
       "kind": "invariant",
       "origin": "core_contract",

@@ -470,7 +470,7 @@ describe('阅卷结果卡深度重构、常用评语短语、课堂讲评模式�
     });
 
     // 2. 切到统计 Tab 并点击「进入课堂讲评模式」
-    fireEvent.click(screen.getByRole('button', { name: /逐题平均分与共性错题/ }));
+    fireEvent.click(screen.getByRole('button', { name: /逐题分析与讲评/ }));
     const lectureBtn = await screen.findByRole('button', { name: /进入课堂讲评模式/ });
     fireEvent.click(lectureBtn);
 

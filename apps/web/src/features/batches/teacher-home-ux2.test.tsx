@@ -60,7 +60,7 @@ const drop = (...files: File[]) => fireEvent.drop(document.body, { dataTransfer:
 async function createClassAnswers(files: File[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const router = desk('/batches?classId=c1', client);
-  await screen.findByRole('combobox', { name: '按班级筛选' });
+  await screen.findByText('暂无待复核答卷');
   drop(...files);
   const intent = await screen.findByRole('dialog', { name: /同一位学生的多页答卷/ });
   fireEvent.click(within(intent).getByRole('button', { name: '批全班答卷' }));
@@ -128,7 +128,8 @@ describe('教师首页按教学任务创建', () => {
     expect(api.getBatch).not.toHaveBeenCalled();
   });
 
-  it('案头主导航和快捷入口透传班级，错题默认视图只激活历史错题本', async () => {
+  // @invariant HB-INV-DESK-QUEUE
+  it('案头主导航透传班级，错题默认视图只激活历史错题本', async () => {
     const router = desk('/batches?classId=c1');
     await screen.findByRole('link', { name: '人工复核台 待复核答卷 0 份' });
     const nav = within(screen.getByRole('navigation', { name: '教师端主导航' }));
@@ -136,73 +137,68 @@ describe('教师首页按教学任务创建', () => {
       '/batches?classId=c1', '/batches?status=review&classId=c1', '/papers?classId=c1',
       '/mistakes?view=report&classId=c1', '/mistakes?view=history&classId=c1',
     ]);
-    expect(screen.getByRole('link', { name: /录入新试卷/ })).toHaveAttribute('href', '/papers?tab=papers&create=1&classId=c1');
-    expect(screen.getByRole('link', { name: /从题库组卷/ })).toHaveAttribute('href', '/papers?classId=c1');
     await act(() => router.navigate('/mistakes?classId=c1&tab=stats&status=review'));
     expect(nav.getByRole('link', { current: 'page' })).toHaveTextContent('历史错题本');
   });
 
-  it('只有一个待审焦点请求，继续复核为唯一主操作，批次和在线作业均按答卷份数标记', async () => {
+  // @invariant HB-INV-DESK-QUEUE
+  it('翻批覆盖全部待复核任务，保留班级上下文且只读取列表摘要', async () => {
     api.listBatchSummaries.mockResolvedValue([
-      batch('first', { needsReview: 3 }), batch('second', { needsReview: 2 }),
+      { ...batch('first', { total: 3, done: 3, needsReview: 3 }), classId: 'c1', title: '周测（试批待复核）' },
+      { ...batch('second', { needsReview: 1 }), classId: 'c1' },
+      { ...batch('excluded', { needsReview: 1 }), classId: 'c2' },
     ]);
     assignmentsApi.listAssignments.mockResolvedValue([assignment('online', { needsReviewCount: 1 })]);
-    api.getBatch.mockImplementation(async (id) => ({
-      id, submissions: [{ id: 's', label: '学生', status: 'done', needsReviewCount: 2 }],
-    }));
-    desk();
-    expect(await screen.findByRole('link', { name: '继续复核' })).toHaveClass('desk-primary');
-    expect(button('新建作业 / 阅卷')).toHaveClass('desk-outline');
-    expect(button(/1 份待复核/)).toBeEnabled();
-    expect(button(/3 份待复核/)).toBeEnabled();
-    expect(api.getBatch).toHaveBeenCalledOnce();
+    desk('/batches?classId=c1');
+    await screen.findByText('3 个批次');
+    const action = screen.getByRole('link', { name: '开始复核' });
+    // @layout-safety 有待核任务时唯一实心主操作为开始复核。
+    expect(action).toHaveClass('desk-primary');
+    // @layout-safety 新建按钮退为描边，避免双主操作。
+    expect(button('新建作业')).toHaveClass('desk-outline');
+    expect(screen.getByRole('heading', { name: '周测' })).toBeVisible();
+    expect(screen.getByText('一班 · 3 份已批阅 · 3 份待确认')).toBeVisible();
+    for (const id of ['second', 'b-online', 'first']) {
+      fireEvent.click(button('下一批'));
+      expect(action).toHaveAttribute('href', `/batches/${id}/review?classId=c1`);
+    }
+    fireEvent.click(button('上一批'));
+    expect(action).toHaveAttribute('href', '/batches/b-online/review?classId=c1');
+    expect(api.getBatch).not.toHaveBeenCalled();
   });
 
-  it('区分批次实收和线上发还，矩阵按学生合并并直达待核分卷，气泡随焦点切换', async () => {
-    api.listBatchSummaries.mockResolvedValue([batch('math', { total: 3, done: 3, needsReview: 1 })]);
-    assignmentsApi.listAssignments.mockResolvedValue([{ ...assignment('online'), batchId: 'math' }]);
-    api.getBatch.mockResolvedValue({ id: 'math', submissions: [
-      { id: 'first', studentId: 'a', label: '甲', status: 'done', needsReviewCount: 0 },
-      { id: 'second', studentId: 'a', label: '甲', status: 'done', needsReviewCount: 2 },
-      { id: 'third', studentId: 'b', label: '乙', status: 'done', needsReviewCount: 0 },
-    ] });
-    const router = desk();
-    const focus = within(await screen.findByRole('region', { name: '当前作业' }));
-    expect(focus.getByText('待复核 1 人 · 2 项')).toBeVisible();
-    expect((await screen.findByText('批次已收 3 份')).parentElement).toHaveTextContent(/线上已交 1\/3.*线上已发还 1\/1/);
-    const pending = focus.getByRole('link', { name: '甲 · 待复核 2 项' });
-    const done = focus.getByRole('link', { name: '乙 · 已完成' });
-    expect(focus.getAllByRole('link')).toHaveLength(3);
-    expect(done).toHaveAttribute('href', '/batches/math/submissions/third');
-    fireEvent.pointerEnter(done);
-    const tooltip = focus.getByRole('tooltip');
-    expect(tooltip).toHaveTextContent('乙 · 已完成');
-    fireEvent.focus(done);
-    expect(done).toHaveAttribute('aria-describedby', tooltip.id);
-    fireEvent.blur(done, { relatedTarget: pending });
-    expect(focus.getByRole('tooltip')).toBe(tooltip);
-    fireEvent.focus(pending, { relatedTarget: done });
-    expect(focus.getByRole('tooltip')).toBe(tooltip);
-    expect(done).not.toHaveAttribute('aria-describedby');
-    expect(pending).toHaveAttribute('aria-describedby', tooltip.id);
-    expect(tooltip).toHaveTextContent('甲 · 待复核 2 项');
-    fireEvent.keyDown(pending, { key: 'Escape' });
-    expect(focus.queryByRole('tooltip')).toBeNull();
-    expect(pending).not.toHaveAttribute('aria-describedby');
-    fireEvent.focus(done);
-    fireEvent.blur(done, { relatedTarget: focus.getByRole('link', { name: '继续复核' }) });
-    expect(focus.queryByRole('tooltip')).toBeNull();
-    fireEvent.click(pending);
-    expect(router.state.location).toMatchObject({ pathname: '/batches/math/submissions/second', search: '?filter=review' });
+  // @invariant HB-INV-DESK-QUEUE
+  it('线下只列出已批完且未发布的班级任务，线上仅计已核清未发还的份数', async () => {
+    api.listBatchSummaries.mockResolvedValue([
+      { ...batch('ready'), classId: 'c1' },
+      { ...batch('sent'), classId: 'c1', published: true },
+      { ...batch('partial', { total: 2, running: 1 }), classId: 'c1' },
+      batch('free'),
+    ]);
+    assignmentsApi.listAssignments.mockResolvedValue([assignment('online', {
+      submittedCount: 4, gradedCount: 4, returnedCount: 1, needsReviewCount: 1,
+    })]);
+    desk();
+    const outbox = within(screen.getByRole('region', { name: '待发还' }));
+    expect(await outbox.findByRole('link', { name: /测验 ready 一班 · 1 份答卷/ })).toHaveAttribute('href', '/batches/ready');
+    expect(outbox.getByRole('link', { name: /作业 online 一班 · 2 份答卷/ })).toHaveAttribute('href', '/batches/b-online');
+    expect(outbox.getAllByRole('link')).toHaveLength(2);
+    expect(screen.getByRole('link', { name: '开始复核' })).toHaveAttribute('href', '/batches/b-online/review');
   });
 
   it('三项动作直接打开对应表单或文件选择器', async () => {
     desk();
     await screen.findByText('还没有作业或阅卷记录');
-    expect(screen.queryByRole('region', { name: '今日需我处理' })).toBeNull();
-    expect(button('新建作业 / 阅卷')).not.toHaveClass('desk-outline');
+    expect(screen.getByText('暂无待复核答卷')).toBeVisible();
+    expect(screen.getByText('已处理完毕')).toBeVisible();
+    fireEvent.dragEnter(document.body, { dataTransfer: { types: ['Files'] } });
+    expect(screen.getByText('松开以添加答卷')).toBeVisible();
+    fireEvent.dragLeave(document.body, { dataTransfer: { types: ['Files'] } });
+    expect(screen.queryByText('松开以添加答卷')).toBeNull();
+    // @layout-safety 没有待核任务时新建按钮恢复实心。
+    expect(button('新建作业')).not.toHaveClass('desk-outline');
     expect(screen.queryByRole('group', { name: '教学任务' })).toBeNull();
-    fireEvent.click(button('新建作业 / 阅卷'));
+    fireEvent.click(button('新建作业'));
     const tasks = screen.getByRole('group', { name: '教学任务' });
     expect(within(tasks).getAllByRole('button').map((item) => item.textContent))
       .toEqual(['批一份答卷', '批全班答卷', '布置作业']);
@@ -214,14 +210,14 @@ describe('教师首页按教学任务创建', () => {
     expect(within(dialog).getByLabelText(/任务标题/)).toBeInTheDocument();
     expect(within(dialog).queryByLabelText('选择收卷方式')).toBeNull();
     fireEvent.click(button('取消'));
-    fireEvent.click(button('新建作业 / 阅卷'));
+    fireEvent.click(button('新建作业'));
     fireEvent.click(button('布置作业'));
     expect(await screen.findByRole('dialog', { name: '布置作业' })).toHaveTextContent('发布班级作业');
   });
 
   it('多文件先确认，再往返切换，按学生提交原始文件，第二份失败只重试第二份', async () => {
     const router = desk('/batches?classId=c1');
-    await screen.findByRole('combobox', { name: '按班级筛选' });
+    await screen.findByText('暂无待复核答卷');
     const files = [pdf('小明'), pdf('小红')];
     drop(...files);
     const intent = await screen.findByRole('dialog', { name: /同一位学生的多页答卷/ });
@@ -593,7 +589,7 @@ describe('教师首页按教学任务创建', () => {
   });
 });
 
-describe('今日需我处理', () => {
+describe('阅卷待办', () => {
   beforeEach(() => {
     const due = assignment('soon', {}, 24);
     const send = assignment('send', { gradedCount: 0, returnedCount: 0 });
@@ -613,17 +609,14 @@ describe('今日需我处理', () => {
       ] });
   });
 
-  it.each([['待核分', '/batches/review/review'], ['可发还', '/batches/b-ready']])('%s 一键直达批次人工处理区', async (label, target) => {
+  // @regression HB-REG-REAL-E2E-20261229 待办数据到达后可从焦点与待发还栏直接进入处理区。
+  it.each([['开始复核', '/batches/review/review'], ['作业 ready', '/batches/b-ready']])('%s 一键直达批次人工处理区', async (label, target) => {
     const router = desk();
-    // @regression HB-REG-REAL-E2E-20261229 待办数据到达后才显示摘要。
-    const summary = await screen.findByRole('region', { name: '今日需我处理' });
-    await waitFor(() => expect(within(summary).getAllByRole('button', { name: /1 项/ })).toHaveLength(4));
-    expect(within(summary).queryByRole('progressbar')).toBeNull();
-    const running = screen.getByRole('region', { name: 'AI 正在批改中' });
-    expect(running).toHaveTextContent('1/3');
-    expect(within(running).getByRole('progressbar', { name: '测验 run' })).toHaveValue(1);
-    expect(document.querySelector('[data-slot="assessment-attention-group"]')).not.toHaveTextContent('测验 run');
-    fireEvent.click(within(summary).getByRole('button', { name: new RegExp(label) }));
+    const summary = within(screen.getByRole('region', { name: '阅卷待办' }));
+    await summary.findByText('1 个批次');
+    expect(summary.getByRole('region', { name: '待发还' })).toHaveTextContent('作业 ready');
+    expect(screen.getByRole('progressbar', { name: '测验 run' })).toHaveValue(1);
+    fireEvent.click(summary.getByRole('link', { name: new RegExp(label) }));
     expect(router.state.location.pathname).toBe(target);
     expect(assignmentsApi.returnAssignment).not.toHaveBeenCalled();
   });
@@ -631,7 +624,7 @@ describe('今日需我处理', () => {
   it('先核对送批范围，再通过原有送批接口提交', async () => {
     assignmentsApi.gradeAssignment.mockResolvedValue({ queuedIds: ['s1'], skipped: [] });
     desk();
-    fireEvent.click(await screen.findByRole('button', { name: /待送批 1 项/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /1 份待送批/ }));
     const send = await screen.findByRole('button', { name: '送批新交答卷（1）' });
     expect(assignmentsApi.gradeAssignment).not.toHaveBeenCalled();
     fireEvent.click(send);
@@ -642,7 +635,7 @@ describe('今日需我处理', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
     desk();
-    const missing = await screen.findByRole('button', { name: /24h 内临近截止未交 1 项/ });
+    const missing = await screen.findByRole('button', { name: /查看临近截止未交名单/ });
     expect(assignmentsApi.getAssignment).not.toHaveBeenCalled();
     fireEvent.click(missing);
     fireEvent.click(await screen.findByRole('button', { name: '一键复制未交名单' }));

@@ -73,7 +73,7 @@ export function BatchBulkBar({
               }
               onCheckedChange={toggleAll}
             />
-            <span>全选<span className="hidden xl:inline">当前列表</span>（{available.length}）</span>
+            <span>全选<span className="hidden xl:inline">当前列表</span><span className="hidden sm:inline">（{available.length}）</span></span>
           </label>
           {selected.length === 0 && (
             <span aria-live="polite" className="sr-only">已选 0 项</span>

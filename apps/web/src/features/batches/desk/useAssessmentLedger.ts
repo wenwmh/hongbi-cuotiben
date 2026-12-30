@@ -1,20 +1,43 @@
-import { useLayoutEffect, useMemo } from 'react';
-import { useDeskFocus } from '../../desk/DeskFocus';
-import { useAssessmentRows } from '../TeacherAttentionSummary';
+import { useEffect, useMemo, useState } from 'react';
 import { useBatchManagement, type BatchManageRow } from '../useBatchManagement';
-import { formatAssessmentDisplayTitle } from '../../desk/useDeskSnapshot';
+import { formatAssessmentDisplayTitle, type UnifiedAssessmentRow } from '../../desk/useDeskSnapshot';
 import type { useDeskContext } from './useDeskContext';
-import type { useGradingOptions } from './useGradingOptions';
 
-export function useAssessmentLedger(
-  route: ReturnType<typeof useDeskContext>,
-  options: ReturnType<typeof useGradingOptions>,
-) {
+function assessmentMeta(row: UnifiedAssessmentRow, now: number, complete: boolean) {
+  const bc = row.batch?.counts;
+  const ac = row.assignment?.counts;
+  const runningCount = Math.max(bc?.running ?? 0, ac?.gradingCount ?? 0);
+  const reviewCount = Math.max(bc?.needsReview ?? 0, ac?.needsReviewCount ?? 0);
+  const failedCount = bc?.failed ?? 0;
+  const doneCount = Math.max(bc?.done ?? 0, ac?.gradedCount ?? 0);
+  const ungradedCount = ac ? Math.max(0, ac.submittedCount - ac.gradedCount - ac.gradingCount) : 0;
+  const done = complete && !runningCount && !reviewCount && !failedCount &&
+    (ac ? ac.submittedCount > 0 && !ungradedCount && (!bc || bc.done === bc.total)
+      : Boolean(bc && bc.total > 0 && bc.done === bc.total));
+
+  // 线上作业按已核清且未发还的答卷计数，教师传卷需整批完成后才能发布。
+  const returnableCount = ac
+    ? Math.max(0, ac.gradedCount - ac.returnedCount - (ac.needsReviewCount ?? 0))
+    : done && row.classId && !row.batch?.published ? doneCount : 0;
+  const timeLeft = row.assignment?.dueAt ? Date.parse(row.assignment.dueAt) - now : 0;
+  const dueSoon = row.assignment?.status === 'open' && timeLeft > 0 && timeLeft <= 86_400_000
+    && row.assignment.counts.studentCount > row.assignment.counts.submittedCount;
+  return {
+    review: reviewCount > 0, reviewCount, runningCount, failedCount, done, doneCount,
+    ungradedCount, returnableCount, dueSoon,
+  };
+}
+
+export function useAssessmentLedger(route: ReturnType<typeof useDeskContext>) {
   const {
-    searchParams, search, filterClassId, modeFilter, statusFilter, focusedLink, batchesQuery,
+    searchParams, search, filterClassId, modeFilter, statusFilter, batchesQuery,
     assignmentsQuery, classesQuery, papersQuery, unifiedRows,
   } = route;
-  const { assignmentClasses } = options;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const classMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -32,65 +55,37 @@ export function useAssessmentLedger(
   }, [batchesQuery.data, papersQuery.data]);
 
   const listSourcesComplete = batchesQuery.isSuccess && assignmentsQuery.isSuccess;
-  const filtered = useMemo(() => {
+  // 顶栏班级约束整个案头，搜索和状态仅筛选台账，翻批时保留完整队列。
+  const scoped = useMemo(() => unifiedRows
+    .filter(row => !filterClassId || row.classId === filterClassId)
+    .map(row => ({
+      row,
+      meta: assessmentMeta(row, now, listSourcesComplete),
+      displayTitle: formatAssessmentDisplayTitle(row.title, row.createdAt),
+      className: classMap.get(row.classId ?? '') ?? row.assignment?.className,
+      paperName: paperMap.get(row.paperId ?? ''),
+    })), [unifiedRows, filterClassId, now, listSourcesComplete, classMap, paperMap]);
+  const queue = scoped.filter(item => item.meta.review);
+  const ready = scoped.filter(item => item.meta.returnableCount > 0);
+  const onlineCount = scoped.filter(item => item.row.assignment).length;
+
+  const items = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return unifiedRows.filter((row) => {
-      if (filterClassId && row.classId !== filterClassId) return false;
+    return scoped.filter(({ row, meta, displayTitle, className, paperName }) => {
       if (modeFilter === 'assignment' && !row.assignment) return false;
       if ((modeFilter === 'upload' || modeFilter === 'free') && !assignmentsQuery.isSuccess) return false;
       if (modeFilter === 'upload' && row.assignment) return false;
       if (modeFilter === 'free' && (row.assignment || row.classId)) return false;
 
-      const bc = row.batch?.counts;
-      const ac = row.assignment?.counts;
-      const runningCount = Math.max(bc?.running ?? 0, ac?.gradingCount ?? 0);
-      const reviewCount = Math.max(bc?.needsReview ?? 0, ac?.needsReviewCount ?? 0);
-      const failedCount = bc?.failed ?? 0;
-      const isDone =
-        row.assignment && ac
-          ? ac.submittedCount > 0 &&
-            ac.gradingCount === 0 &&
-            ac.gradedCount >= ac.submittedCount &&
-            reviewCount === 0 &&
-            failedCount === 0 &&
-            (!bc || bc.done === bc.total)
-          : Boolean(bc && bc.total > 0 && bc.done === bc.total && failedCount === 0 && reviewCount === 0);
+      if (statusFilter === 'running' && !meta.runningCount) return false;
+      if (statusFilter === 'review' && !meta.review) return false;
+      if (statusFilter === 'failed' && !meta.failedCount) return false;
+      if (statusFilter === 'done' && !meta.done) return false;
 
-      if (statusFilter === 'running' && runningCount === 0) return false;
-      if (statusFilter === 'review' && reviewCount === 0) return false;
-      if (statusFilter === 'failed' && failedCount === 0) return false;
-      if (statusFilter === 'done' && (!listSourcesComplete || !isDone)) return false;
-
-      if (q) {
-        const displayTitle = formatAssessmentDisplayTitle(row.title, row.createdAt);
-        const clsName =
-          (row.classId ? classMap.get(row.classId) : null) ?? row.assignment?.className ?? '';
-        const pName = row.paperId ? (paperMap.get(row.paperId) ?? '') : '';
-        const desc = row.assignment?.description ?? '';
-        return (
-          row.title.toLowerCase().includes(q) ||
-          displayTitle.toLowerCase().includes(q) ||
-          clsName.toLowerCase().includes(q) ||
-          pName.toLowerCase().includes(q) ||
-          desc.toLowerCase().includes(q)
-        );
-      }
-      return true;
+      return !q || [row.title, displayTitle, className, paperName, row.assignment?.description]
+        .some(value => value?.toLowerCase().includes(q));
     });
-  }, [unifiedRows, assignmentsQuery.isSuccess, listSourcesComplete, filterClassId, modeFilter, statusFilter, search, classMap, paperMap]);
-
-  const classFilterOptions = useMemo(() => {
-    const base = [{ value: '', label: '全部班级' }];
-    const seen = new Set<string>();
-    for (const c of assignmentClasses) {
-      seen.add(c.id);
-      base.push({ value: c.id, label: c.name });
-    }
-    if (filterClassId && !seen.has(filterClassId)) {
-      base.push({ value: filterClassId, label: classMap.get(filterClassId) ?? '当前班级' });
-    }
-    return base;
-  }, [assignmentClasses, filterClassId, classMap]);
+  }, [scoped, assignmentsQuery.isSuccess, modeFilter, statusFilter, search]);
 
   const hasActiveFilter =
     Boolean(search) || Boolean(filterClassId) || modeFilter !== 'all' || statusFilter !== 'all';
@@ -98,24 +93,17 @@ export function useAssessmentLedger(
   const searchMetadataFailed = Boolean(search) && (classesQuery.isError || papersQuery.isError);
   const resultsComplete = listSourcesComplete && !searchMetadataPending && !searchMetadataFailed;
 
-  const items = useAssessmentRows(filtered);
   const reports = searchParams.get('view') === 'reports';
-  const candidate = items.find(({ meta }) => meta.review) ?? items.find(({meta}) => meta.runningCount) ?? items[0];
-  const focus = useDeskFocus(reports ? undefined : candidate?.row);
-  const attentionRows = items.filter(({ meta }) => meta.needsAttention);
-  const recentRows = items.filter(({ meta }) => !meta.needsAttention);
-
   const manageRows = useMemo<BatchManageRow[]>(() => {
-    return items.map(({ row, meta }) => {
+    return items.map(({ row, meta, displayTitle, className, paperName }) => {
       const bc = row.batch?.counts;
       const ac = row.assignment?.counts;
       return {
         batchId: row.batchId,
-        displayTitle: formatAssessmentDisplayTitle(row.title, row.createdAt),
+        displayTitle,
         createdAt: row.createdAt,
-        className:
-          (row.classId ? classMap.get(row.classId) : null) ?? row.assignment?.className ?? null,
-        paperName: row.paperId ? (paperMap.get(row.paperId) ?? null) : null,
+        className: className ?? null,
+        paperName: paperName ?? null,
         isOnlineAssignment: Boolean(row.assignment),
         isOpenAssignment: row.assignment?.status === 'open',
         runningCount: meta.runningCount,
@@ -126,7 +114,7 @@ export function useAssessmentLedger(
         returnedCount: ac?.returnedCount ?? 0,
       };
     });
-  }, [items, classMap, paperMap]);
+  }, [items]);
 
   const manageRowById = useMemo(
     () => new Map(manageRows.map((item) => [item.batchId, item])),
@@ -138,16 +126,8 @@ export function useAssessmentLedger(
     `${modeFilter}|${filterClassId}|${statusFilter}|${search.trim()}`,
   );
 
-  // 迟到的收卷信息可能使同一批次跨组移动，React 会重新挂载它的链接。
-  useLayoutEffect(() => {
-    const previous = focusedLink.current;
-    if (!previous || previous.isConnected || document.activeElement !== document.body) return;
-    focusedLink.current = null;
-    document.getElementById(previous.id)?.focus();
-  }, [items]);
-
   return {
-    classMap, paperMap, manageRowById, filtered, classFilterOptions, hasActiveFilter, searchMetadataPending, resultsComplete,
-    items, reports, focus, attentionRows, recentRows, batchManagement,
+    manageRowById, hasActiveFilter, searchMetadataPending, resultsComplete, listSourcesComplete,
+    items, reports, queue, ready, total: scoped.length, onlineCount, batchManagement,
   };
 }
