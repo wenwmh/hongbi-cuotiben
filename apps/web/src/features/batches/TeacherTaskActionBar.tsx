@@ -120,15 +120,13 @@ export function TeacherTaskActionBar({ reviewPrimary, quickOpen, busy, onSingle,
   return (
     <header className="desk-heading">
       <div>
-        <h1>作业与阅卷</h1>
-        <p data-slot="quick-grade-dropbar">
-          {dragging ? '松开以添加答卷' : '可拖入图片或 PDF，也可粘贴截图快速整卷直批'}
-        </p>
+        <h1>阅卷案头</h1>
+        {dragging && <p role="status" data-slot="quick-grade-dropbar">松开以添加答卷</p>}
       </div>
       <div className="desk-create">
         <Button variant={reviewPrimary ? 'secondary' : 'primary'} className={reviewPrimary ? 'desk-outline' : undefined}
-          aria-label="新建作业 / 阅卷" disabled={busy || reading} onClick={onCreate}>
-          <Plus size={17} />{reading ? '正在解压…' : '新建作业 / 阅卷'}
+          aria-label="新建作业" disabled={busy || reading} onClick={onCreate}>
+          <Plus size={17} />{reading ? '正在解压…' : '新建作业'}
         </Button>
       </div>
       <div hidden>

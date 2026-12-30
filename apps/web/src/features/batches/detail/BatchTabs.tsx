@@ -1,4 +1,4 @@
-import { BarChart3, Grid3X3 } from 'lucide-react';
+import { BarChart3 } from 'lucide-react';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import type { BatchDetailTab, LoadedBatch } from './useBatchDetail';
 
@@ -23,20 +23,11 @@ export function BatchTabs({ detail }: {
                 : '答卷与成绩',
             },
             {
-              value: 'matrix',
-              label: (
-                <span className="inline-flex items-center gap-1">
-                  <Grid3X3 className="h-3.5 w-3.5 hidden sm:inline" />
-                  全班作答矩阵
-                </span>
-              ),
-            },
-            {
               value: 'stats',
               label: (
                 <span className="inline-flex items-center gap-1">
                   <BarChart3 className="h-3.5 w-3.5 hidden sm:inline" />
-                  逐题平均分与共性错题
+                  逐题分析与讲评
                 </span>
               ),
             },

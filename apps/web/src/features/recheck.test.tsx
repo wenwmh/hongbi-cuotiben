@@ -318,9 +318,9 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
 
     expect(screen.getByText('作业类型同步中')).toBeInTheDocument();
     await act(async () => resolveAssignments([]));
-    expect(await screen.findByText('教师传卷 · 自由直批')).toBeInTheDocument();
+    expect(await screen.findByText('自由直批')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /高三压轴挑刺测试/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建作业' }));
     await screen.findByRole('dialog');
     await waitFor(() => {
       expect(mockApi.listProviders).toHaveBeenCalledTimes(1);
@@ -346,7 +346,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     expect(await screen.findByText('正在同步班名和卷名，暂不判断没有匹配结果。')).toBeInTheDocument();
     expect(screen.queryByText('没有匹配的作业或阅卷任务')).toBeNull();
     expect(screen.queryByRole('button', { name: '清除全部筛选' })).toBeNull();
-    expect(screen.getByPlaceholderText('搜索作业、阅卷任务、班级或试卷…')).toHaveValue('圆锥曲线');
+    expect(screen.getByPlaceholderText('搜索作业或班级')).toHaveValue('圆锥曲线');
 
     await act(async () => resolvePapers([
       { id: 'paper-late', title: '圆锥曲线复习卷', status: 'done', ownerId: 'u-teacher' },
@@ -370,7 +370,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     expect(screen.queryByText('没有匹配的作业或阅卷任务')).toBeNull();
     expect(screen.queryByRole('button', { name: '清除全部筛选' })).toBeNull();
     expect(mockApi.listBatchSummaries).toHaveBeenCalledTimes(1);
-    expect(screen.getByPlaceholderText('搜索作业、阅卷任务、班级或试卷…')).toHaveValue('单元测验');
+    expect(screen.getByPlaceholderText('搜索作业或班级')).toHaveValue('单元测验');
     mockApi.listPaperSummaries.mockResolvedValueOnce([{ id: 'paper-error', title: '单元测验' }]);
     fireEvent.click(screen.getByRole('button', { name: '重试试卷信息' }));
     expect(await screen.findByRole('link', { name: /高三压轴挑刺测试/ })).toBeInTheDocument();
@@ -388,9 +388,17 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     renderAt('/batches');
     const link = await screen.findByRole('link', { name: '线上作业' });
     expect(link).toHaveAttribute('href', '/batches/b-3d');
-    fireEvent.click(await screen.findByRole('button', { name: '重试阅卷批次' }));
+    const retry = await screen.findByRole('button', { name: '重试阅卷批次' });
+    const focus = screen.getByRole('region', { name: '阅卷待办' });
+    expect(focus).toHaveTextContent('— 个批次');
+    expect(focus).toHaveTextContent('待复核状态待确认');
+    expect(focus).toHaveTextContent('待发还状态待确认，请在下方重试');
+    expect(focus).not.toHaveTextContent('同步中');
+    fireEvent.click(retry);
     link.focus();
-    expect(await screen.findByText('待处理（1）')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '开始复核' })).toBeInTheDocument();
+    expect(focus).toHaveTextContent('1 个批次');
+    expect(focus).toHaveTextContent('已处理完毕');
     expect(screen.getByRole('link', { name: '线上作业' })).toHaveFocus();
     expect(mockAssignmentsApi.listAssignments).toHaveBeenCalledTimes(1);
     expect(mockApi.listBatchSummaries).toHaveBeenCalledTimes(2);
@@ -414,7 +422,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    await screen.findByText('作业与阅卷');
+    await screen.findByText('阅卷案头');
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
     const pngFile = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'paper.png', {
       type: 'image/png',
@@ -556,7 +564,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    const openBtns1 = await screen.findAllByRole('button', { name: '新建作业 / 阅卷' });
+    const openBtns1 = await screen.findAllByRole('button', { name: '新建作业' });
     fireEvent.click(openBtns1[0]);
     const dialog1 = await screen.findByRole('dialog');
     fireEvent.click(within(dialog1).getByRole('button', { name: /本次批改 ·/ }));
@@ -568,7 +576,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     expect(cb1).toHaveAttribute('data-state', 'unchecked');
     fireEvent.click(within(dialog1).getByRole('button', { name: '取消' }));
 
-    fireEvent.click(screen.getAllByRole('button', { name: '新建作业 / 阅卷' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: '新建作业' })[0]);
     const dialog2 = await screen.findByRole('dialog');
     fireEvent.click(within(dialog2).getByRole('button', { name: /本次批改 ·/ }));
     const cb2 = within(dialog2).getByRole('checkbox', {

@@ -307,7 +307,7 @@ describe('工作台端到端交互测试', () => {
     mockApi.createBatch.mockRejectedValue(new ApiError(500, '服务端暂时不可用'));
     renderAt('/batches');
 
-    fireEvent.click(await screen.findByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(await screen.findByRole('button', { name: '新建作业' }));
     const dialog = await screen.findByRole('dialog');
     const submit = within(dialog).getByRole('button', { name: '创建并进入阅卷' });
     expect(submit).toHaveAttribute('form', 'create-batch-form');
@@ -337,7 +337,7 @@ describe('工作台端到端交互测试', () => {
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
     renderAt('/batches');
-    fireEvent.click(await screen.findByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(await screen.findByRole('button', { name: '新建作业' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText(/任务标题/), { target: { value: '同帧防重复任务' } });
     const form = dialog.querySelector('form#create-batch-form')!;
@@ -494,7 +494,7 @@ describe('工作台端到端交互测试', () => {
     mockApi.listBatches.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
     renderAt('/batches');
-    fireEvent.click(await screen.findByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(await screen.findByRole('button', { name: '新建作业' }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     expect(screen.queryByPlaceholderText(/输入页面或命令/)).toBeNull();
@@ -928,7 +928,7 @@ describe('工作台端到端交互测试', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    expect(await screen.findByText(/快速整卷直批/)).toBeInTheDocument();
+    expect(await screen.findByLabelText('选择整套试卷文件')).toBeInTheDocument();
 
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
     const f1 = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'exam.jpg', { type: 'image/jpeg' });
@@ -1336,7 +1336,7 @@ describe('工作台端到端交互测试', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    expect(await screen.findByText(/快速整卷直批/)).toBeInTheDocument();
+    expect(await screen.findByLabelText('选择整套试卷文件')).toBeInTheDocument();
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, {
       target: { files: [new File([new Uint8Array([255, 216, 255])], 'exam.jpg', { type: 'image/jpeg' })] },
@@ -1385,7 +1385,7 @@ describe('工作台端到端交互测试', () => {
           </AppProviders>
         </MemoryRouter>,
       );
-      expect(await screen.findByText(/快速整卷直批/)).toBeInTheDocument();
+      expect(await screen.findByLabelText('选择整套试卷文件')).toBeInTheDocument();
       const input = container.querySelector('input[type="file"]') as HTMLInputElement;
       fireEvent.change(input, {
         target: {

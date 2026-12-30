@@ -1,13 +1,22 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { api, type BatchFeedSummary } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { assignmentsApi, type AssignmentSummaryView } from '@/lib/assignmentsApi';
-import type { UnifiedAssessmentRow } from '../batches/TeacherAttentionSummary';
+
+export interface UnifiedAssessmentRow {
+  batchId: string;
+  title: string;
+  classId: string | null;
+  paperId: string | null;
+  createdAt: string;
+  batch: BatchFeedSummary | null;
+  assignment: AssignmentSummaryView | null;
+}
 
 /** 兜底清洗历史异常空标题或纯标点标题（如孤立逗号 `,`），避免列表裸露残缺字符 */
 export function formatAssessmentDisplayTitle(rawTitle: string | null | undefined, createdAt: string): string {
-  const trimmed = (rawTitle ?? '').trim();
+  const trimmed = (rawTitle ?? '').trim().replace(/\s*（试批待复核）$/, '');
   const meaningful = trimmed.replace(/[\s,，.。、;:；：!！?？\-—_~·•]+/g, '');
   if (!meaningful) {
     return `未命名批改 · ${formatDateTime(createdAt)}`;

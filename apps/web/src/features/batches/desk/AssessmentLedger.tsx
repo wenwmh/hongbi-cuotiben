@@ -12,7 +12,7 @@ export function AssessmentLedger({ model }: { model: TeacherDeskModel }) {
     classesQuery, papersQuery,
   } = model.route;
   const {
-    filtered, hasActiveFilter, searchMetadataPending, resultsComplete, attentionRows, recentRows,
+    items, hasActiveFilter, searchMetadataPending, resultsComplete,
   } = model.ledger;
 
   return (
@@ -29,7 +29,7 @@ export function AssessmentLedger({ model }: { model: TeacherDeskModel }) {
             </div>
           ))}
         </div>
-      ) : filtered.length === 0 ? (
+      ) : items.length === 0 ? (
         batchesQuery.isPending || assignmentsQuery.isPending ? (
           <div className="flex items-center gap-2 border-y border-[var(--border-default)] px-4 py-3 text-sm text-[var(--ink-secondary)]" role="status">
             <Skeleton className="h-3 w-3 rounded-full" />
@@ -73,35 +73,16 @@ export function AssessmentLedger({ model }: { model: TeacherDeskModel }) {
         <div
           aria-label="作业与阅卷列表"
           data-slot="assessment-ledger"
-          className="space-y-3"
+          className="desk-ledger"
         >
-          {attentionRows.length > 0 && (
-            <section data-slot="assessment-attention-group" className="space-y-1">
-              <div className="flex items-center justify-between px-0.5">
-                <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-secondary)]">
-                  待处理{resultsComplete ? `（${attentionRows.length}）` : ''}
-                </h2>
-              </div>
-              <div className="divide-y divide-[var(--border-default)] border-y border-[var(--border-default)]">
-                {attentionRows.map(item => <AssessmentRow key={item.row.batchId} model={model} item={item} />)}
-              </div>
-            </section>
-          )}
-
-          {recentRows.length > 0 && (
-            <section data-slot="assessment-recent-group" className="space-y-1">
-              {attentionRows.length > 0 && (
-                <div className="px-0.5">
-                  <h2 className="text-[12px] font-semibold tracking-wide text-[var(--ink-muted)]">
-                    近期记录{resultsComplete ? `（${recentRows.length}）` : ''}
-                  </h2>
-                </div>
-              )}
-              <div className="divide-y divide-[var(--border-default)] border-y border-[var(--border-default)]">
-                {recentRows.map(item => <AssessmentRow key={item.row.batchId} model={model} item={item} />)}
-              </div>
-            </section>
-          )}
+          <div className="ledger-line ledger-head">
+            <span>批次名称</span>
+            <span>类型</span>
+            <span>答卷数</span>
+            <span>创建日期</span>
+            <span>批阅状态</span>
+          </div>
+          {items.map(item => <AssessmentRow key={item.row.batchId} model={model} item={item} />)}
           {(batchesQuery.isPending || assignmentsQuery.isPending) && (
             <div className="flex items-center gap-2 px-1 py-2 text-xs text-[var(--ink-muted)]" role="status">
               <Skeleton className="h-3 w-3 rounded-full" />

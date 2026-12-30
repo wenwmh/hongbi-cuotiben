@@ -410,49 +410,58 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
 
   it('BatchesPage：mode/status/q 同步 URL（replace 零污染历史栈）、默认省略、非法值回退且不误删 paperId 以外参数', async () => {
     const first = renderApp(['/batches']);
-    expect(await screen.findByText('期中数学班级阅卷')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '期中数学班级阅卷' })).toBeInTheDocument();
     expect(screen.getByText('随堂自由直批')).toBeInTheDocument();
     expect(first.router.state.historyAction).toBe('POP');
 
-    // 切换收卷方式为自由直批 + 输入搜索词，仅替换当前历史记录
-    fireEvent.click(screen.getByRole('button', { name: '自由直批' }));
-    await waitFor(() => {
-      expect(first.router.state.location.search).toBe('?mode=free');
-    });
+    fireEvent.click(screen.getByRole('button', { name: /待复核 1/ }));
+    await waitFor(() => expect(first.router.state.location.search).toBe('?status=review'));
     expect(first.router.state.historyAction).toBe('REPLACE');
-    expect(screen.queryByText('期中数学班级阅卷')).toBeNull();
-    expect(screen.getByText('随堂自由直批')).toBeInTheDocument();
+    expect(screen.queryByText('随堂自由直批')).toBeNull();
 
-    const searchInput = screen.getByPlaceholderText('搜索作业、阅卷任务、班级或试卷…');
-    fireEvent.change(searchInput, { target: { value: '随堂' } });
+    const searchInput = screen.getByPlaceholderText('搜索作业或班级');
+    fireEvent.change(searchInput, { target: { value: '期中' } });
+    fireEvent.click(screen.getByRole('button', { name: /在线作业 0/ }));
     await waitFor(() => {
       const sp = new URLSearchParams(first.router.state.location.search);
-      expect(sp.get('mode')).toBe('free');
-      expect(sp.get('q')).toBe('随堂');
+      expect(sp.get('mode')).toBe('assignment');
+      expect(sp.get('q')).toBe('期中');
+      expect(sp.has('status')).toBe(false);
     });
     expect(first.router.state.historyAction).toBe('REPLACE');
-
-    // 清空搜索与切回全部后 URL 参数自动移除
+    expect(screen.queryByRole('article')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '清空搜索' }));
-    fireEvent.click(screen.getByRole('button', { name: '全部' }));
-    await waitFor(() => {
-      expect(first.router.state.location.search).toBe('');
-    });
+    expect(searchInput).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: /全部批次 2/ }));
+    await waitFor(() => expect(first.router.state.location.search).toBe(''));
     first.unmount();
+
+    for (const mode of ['free', 'upload']) {
+      const legacy = renderApp(['/batches?mode=' + mode]);
+      expect(await screen.findByText('随堂自由直批')).toBeInTheDocument();
+      if (mode === 'free') expect(screen.queryByRole('link', { name: '期中数学班级阅卷' })).toBeNull();
+      const all = screen.getByRole('button', { name: /全部批次 2/ });
+      expect(all).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(all);
+      await waitFor(() => expect(legacy.router.state.location.search).toBe(''));
+      expect(all).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getAllByRole('article')).toHaveLength(2);
+      legacy.unmount();
+    }
 
     // 重载恢复：直接携带 ?mode=upload&status=review&q=期中
     const reloaded = renderApp(['/batches?mode=upload&status=review&q=%E6%9C%9F%E4%B8%AD']);
-    expect(await screen.findByText('期中数学班级阅卷')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '期中数学班级阅卷' })).toBeInTheDocument();
     expect(screen.queryByText('随堂自由直批')).toBeNull();
-    expect(screen.getByRole('button', { name: '教师传卷' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByPlaceholderText('搜索作业、阅卷任务、班级或试卷…')).toHaveValue('期中');
+    expect(screen.getByRole('button', { name: /待复核 1/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByPlaceholderText('搜索作业或班级')).toHaveValue('期中');
     reloaded.unmount();
 
     // 非法参数安全回退默认，且 paperId 预填消费时仅删除 paperId 不误删 mode
     const invalid = renderApp(['/batches?mode=illegal&status=bogus']);
-    expect(await screen.findByText('期中数学班级阅卷')).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: '期中数学班级阅卷' })).toBeInTheDocument();
     expect(screen.getByText('随堂自由直批')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /全部批次 2/ })).toHaveAttribute('aria-pressed', 'true');
     invalid.unmount();
 
     const withPaperId = renderApp(['/batches?paperId=p1&mode=upload']);
@@ -462,17 +471,12 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     });
   });
 
-  it('BatchDetailPage：activeTab 同步 ?tab=matrix / ?tab=stats（默认 submissions 省略），重载恢复且非法值回退', async () => {
+  // @invariant HB-INV-BATCH-TABS
+  it('BatchDetailPage：activeTab 同步 ?tab=stats（默认 submissions 省略），重载恢复且非法值回退', async () => {
     const first = renderApp(['/batches/b1']);
     expect(await screen.findByText('期中数学班级阅卷')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /全班作答矩阵/ }));
-    await waitFor(() => {
-      expect(first.router.state.location.search).toBe('?tab=matrix');
-    });
-    expect(first.router.state.historyAction).toBe('REPLACE');
-
-    fireEvent.click(screen.getByRole('button', { name: /逐题平均分与共性错题/ }));
+    fireEvent.click(screen.getByRole('button', { name: /逐题分析与讲评/ }));
     await waitFor(() => {
       expect(first.router.state.location.search).toBe('?tab=stats');
     });
@@ -486,11 +490,11 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
 
     // 重载恢复 stats
     const reloaded = renderApp(['/batches/b1?tab=stats']);
-    expect(await screen.findByRole('button', { name: /逐题平均分与共性错题/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByRole('button', { name: /逐题分析与讲评/ })).toHaveAttribute('aria-pressed', 'true');
     reloaded.unmount();
 
     // 非法 tab 安全回退 submissions
-    const invalid = renderApp(['/batches/b1?tab=unknown']);
+    const invalid = renderApp(['/batches/b1?tab=matrix']);
     expect(await screen.findByRole('button', { name: /答卷与成绩/ })).toHaveAttribute('aria-pressed', 'true');
   });
 

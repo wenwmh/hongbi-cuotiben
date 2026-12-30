@@ -405,14 +405,14 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '阅卷案头' })).toBeInTheDocument();
     // 首屏彻底净化，不再外露口径、2400px 等工程胶囊与复选框阵
     expect(screen.queryByText('初二几何严格版')).toBeNull();
     expect(screen.queryByText('2400px 高清直批')).toBeNull();
     expect(screen.queryByRole('button', { name: '调整口径 / 高清' })).toBeNull();
 
     // 打开统一新建弹窗并展开高级批改策略，验证预选默认模板与高清勾选，切换后提交
-    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建作业' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     const highResCheckbox = within(dialog).getByRole('checkbox', { name: '高清原卷识别' });
@@ -538,7 +538,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     fireEvent.click(dialog.getByRole('button', { name: '取消' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    fireEvent.click(screen.getAllByRole('button', { name: '新建作业 / 阅卷' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: '新建作业' })[0]);
     dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(dialog.getByRole('button', { name: '发布班级在线作业' }));
     await dialog.findByRole('combobox', { name: '目标班级' });
@@ -1102,7 +1102,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    expect(await screen.findByText(/快速整卷直批/)).toBeInTheDocument();
+    expect(await screen.findByLabelText('选择整套试卷文件')).toBeInTheDocument();
 
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
     const f1 = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'exam.jpg', { type: 'image/jpeg' });
@@ -1361,10 +1361,10 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '阅卷案头' })).toBeInTheDocument();
 
     // 打开统一新建弹窗并展开高级策略：选择器显示占位文案而非空白，且有「重试」按钮
-    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建作业' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     const selectTrigger = within(dialog).getByRole('combobox', { name: '批改要求' });
@@ -1395,7 +1395,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         </AppProviders>
       </MemoryRouter>,
     );
-    fireEvent.click(await retryView.findByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(await retryView.findByRole('button', { name: '新建作业' }));
     const retryDialog = await retryView.findByRole('dialog');
     fireEvent.click(within(retryDialog).getByRole('button', { name: /本次批改 ·/ }));
     const retryBtn = await within(retryDialog).findByRole('button', { name: '重试' });

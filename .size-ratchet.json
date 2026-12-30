@@ -15,7 +15,6 @@
   "apps/web/src/features/auth/ClassInviteJoinPage.tsx": 909,
   "apps/web/src/features/auth/LoginPage.tsx": 835,
   "apps/web/src/features/batches/AnswerRegionManagerBar.tsx": 395,
-  "apps/web/src/features/batches/BatchDiagnosticCanvas.tsx": 1448,
   "apps/web/src/features/batches/BatchOnlineAssignmentSection.tsx": 1068,
   "apps/web/src/features/batches/ClassAnswerImportConfirmModal.tsx": 676,
   "apps/web/src/features/batches/CompactReviewEvidence.tsx": 796,

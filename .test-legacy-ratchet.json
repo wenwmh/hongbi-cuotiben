@@ -42,7 +42,7 @@
     "unannotatedCount": 10
   },
   "apps/web/src/features/attention-hierarchy-and-motion.test.tsx": {
-    "unannotatedCount": 9
+    "unannotatedCount": 8
   },
   "apps/web/src/features/auth/FirstPasswordPage.test.tsx": {
     "unannotatedCount": 1
@@ -105,7 +105,7 @@
     "unannotatedCount": 1
   },
   "apps/web/src/features/batches/teacher-home-ux2.test.tsx": {
-    "unannotatedCount": 29
+    "unannotatedCount": 25
   },
   "apps/web/src/features/batches/ux3c-speed-grader.test.tsx": {
     "unannotatedCount": 19
@@ -123,7 +123,7 @@
     "unannotatedCount": 2
   },
   "apps/web/src/features/classes/class-assignments.test.tsx": {
-    "unannotatedCount": 9
+    "unannotatedCount": 8
   },
   "apps/web/src/features/classes/onboarding.test.ts": {
     "unannotatedCount": 7
@@ -222,7 +222,7 @@
     "unannotatedCount": 16
   },
   "apps/web/src/features/review/decision.test.ts": {
-    "unannotatedCount": 5
+    "unannotatedCount": 4
   },
   "apps/web/src/features/rubric.test.tsx": {
     "unannotatedCount": 8
@@ -264,7 +264,7 @@
     "unannotatedCount": 4
   },
   "apps/web/src/features/url-state-and-responsive.test.tsx": {
-    "unannotatedCount": 9
+    "unannotatedCount": 8
   },
   "apps/web/src/features/web-stability-wechat-sse.test.tsx": {
     "unannotatedCount": 15

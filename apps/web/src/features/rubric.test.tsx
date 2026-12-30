@@ -803,8 +803,8 @@ describe('PR #3B Rubric 采分点、先抄后评步骤、跨页跳转、错因�
       expect(mockApi.downloadBatchExport).toHaveBeenCalledWith('b1', 'zip', '初三数学一模批改', 'detailed');
     });
 
-    // 2. 切换至「逐题平均分与共性错题」Tab 验证错因分布胶囊与高频失分采分点
-    fireEvent.click(screen.getByRole('button', { name: /逐题平均分与共性错题/ }));
+    // 2. 切换至「逐题分析与讲评」Tab 验证错因分布胶囊与高频失分采分点
+    fireEvent.click(screen.getByRole('button', { name: /逐题分析与讲评/ }));
 
     expect(await screen.findByText('计算/符号笔误 ×5')).toBeInTheDocument();
     expect(screen.getByText('分类讨论漏解 ×2')).toBeInTheDocument();

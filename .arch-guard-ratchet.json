@@ -26,7 +26,6 @@
   "apps/web/src/features/admin/AdminUsersPage.tsx": 3,
   "apps/web/src/features/batches/AnswerRegionManagerBar.tsx": 7,
   "apps/web/src/features/batches/BatchBulkBar.tsx": 4,
-  "apps/web/src/features/batches/BatchDiagnosticCanvas.tsx": 17,
   "apps/web/src/features/batches/BatchDuplicatePagesNotice.tsx": 4,
   "apps/web/src/features/batches/BatchOnlineAssignmentSection.tsx": 6,
   "apps/web/src/features/batches/BatchesPage.tsx": 14,

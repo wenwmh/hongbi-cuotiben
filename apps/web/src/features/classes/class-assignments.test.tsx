@@ -701,9 +701,9 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
 
     // 1. 普通教师：引导联系学校管理员，绝不出现死链 /settings 或诱导填 API Key
     const teacherView = renderAt('/batches');
-    expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '阅卷案头' })).toBeInTheDocument();
     expect(mockApi.listProviders).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建作业' }));
     await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(
@@ -718,11 +718,12 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     const rows = ledger.querySelectorAll('[data-slot="assessment-ledger-row"]');
     expect(rows).toHaveLength(1);
     const links = within(ledger).getAllByRole('link');
-    expect(links).toHaveLength(1);
+    expect(links).toHaveLength(2);
+    expect(links[1]).toHaveAttribute('href', '/batches/b-asgn-1/review');
     expect(links[0]).toHaveAttribute('href', '/batches/b-asgn-1');
     expect(links[0]).toHaveTextContent('第 3 周周末作业 · 二次函数图像与性质');
-    expect(rows[0]).toHaveTextContent('班级在线收卷');
-    expect(rows[0]).toHaveTextContent('已交 5/6');
+    expect(rows[0]).toHaveTextContent('在线作业');
+    expect(rows[0]).toHaveTextContent('已交 5 / 6');
     expect(screen.queryByText(/2400px/)).toBeNull();
     expect(screen.queryByText(/智能挑刺复核/)).toBeNull();
     teacherView.unmount();
@@ -730,7 +731,7 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     // 3. 管理员：提供「前往管理后台接入 AI 引擎 →」按钮直达 /admin/engines
     mockApi.me.mockResolvedValue({ ...TEACHER, role: 'admin' as const, username: 'admin_root' });
     const adminView = renderAt('/batches');
-    fireEvent.click(await screen.findByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(await screen.findByRole('button', { name: '新建作业' }));
     await screen.findByRole('dialog');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
     const adminBtn = await screen.findByRole('button', { name: /前往管理后台接入 AI 引擎/ });
@@ -837,7 +838,8 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     });
   });
 
-  it('BatchDetailPage 在线作业诊断与收发闭环：分诊横条、一人一点分数分布、全班作答矩阵深链、送批与拦截发还、控制条操作', async () => {
+  // @invariant HB-INV-BATCH-TABS
+  it('BatchDetailPage 在线作业诊断与收发闭环：分诊横条、一人一点分数分布、批次视图切换、送批与拦截发还、控制条操作', async () => {
     mockAssignmentsApi.gradeAssignment
       .mockResolvedValueOnce({
         queuedIds: ['stu-submitted'],
@@ -876,15 +878,11 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     const dots = document.querySelectorAll('[data-slot="student-score-dot"]');
     expect(dots).toHaveLength(3);
 
-    // 2. 切到「全班作答矩阵」验证一格一题直达深链 (?resultId=...&page=...)
-    fireEvent.click(screen.getByRole('button', { name: /全班作答矩阵/ }));
-    const matrix = await screen.findByRole('table', { name: '全班作答矩阵' });
-    const reviewCell = within(matrix).getByRole('link', { name: /lin_yue · 第 12 题：待裁定/ });
-    expect(reviewCell).toHaveAttribute(
-      'href',
-      '/batches/b-asgn-1/submissions/sub-review?resultId=res-rev-12&page=2',
-    );
-    fireEvent.click(screen.getByRole('button', { name: /答卷与成绩/ }));
+    const tabs = within(screen.getByRole('group', { name: '批次视图切换' }));
+    expect(tabs.getAllByRole('button')).toHaveLength(2);
+    fireEvent.click(tabs.getByRole('button', { name: /逐题分析与讲评/ }));
+    expect(tabs.getByRole('button', { name: /逐题分析与讲评/ })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(tabs.getByRole('button', { name: /答卷与成绩/ }));
 
     // 3. 在线作业收交名册各状态行与跳转链接
     const reviewRow = (await waitFor(() =>
@@ -1326,16 +1324,16 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     const row = await screen.findByText('未送批周末在线作业');
     const rowEl = row.closest('[data-slot="assessment-ledger-row"]') as HTMLElement;
     expect(rowEl).not.toBeNull();
-    expect(rowEl).toHaveTextContent('已交 3/5');
+    expect(rowEl).toHaveTextContent('已交 3 / 5');
     expect(rowEl).not.toHaveTextContent('已完成');
 
     // 切到「已完成」筛选：未送批在线作业绝不可混入已完成列表
-    fireEvent.click(screen.getByRole('combobox', { name: '任务状态筛选' }));
+    fireEvent.click(screen.getByRole('combobox', { name: '批阅状态' }));
     fireEvent.click(await screen.findByRole('option', { name: '已完成' }));
     await waitFor(() => {
       expect(document.querySelectorAll('[data-slot="assessment-ledger-row"]')).toHaveLength(0);
     });
-    fireEvent.click(screen.getByRole('combobox', { name: '任务状态筛选' }));
+    fireEvent.click(screen.getByRole('combobox', { name: '批阅状态' }));
     fireEvent.click(await screen.findByRole('option', { name: /全部/ }));
     expect(await screen.findByText('未送批周末在线作业')).toBeInTheDocument();
 

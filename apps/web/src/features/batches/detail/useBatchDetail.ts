@@ -10,8 +10,8 @@ import { useBatchStream } from '../BatchLayout';
 import { computeAssignmentRosterStats, useOnlineAssignmentActions } from '../BatchOnlineAssignmentSection';
 import { useBatchRemediation } from '../../desk/useBatchRemediation';
 
-export type BatchDetailTab = 'submissions' | 'matrix' | 'stats';
-const BATCH_DETAIL_TABS: readonly BatchDetailTab[] = ['submissions', 'matrix', 'stats'];
+export type BatchDetailTab = 'submissions' | 'stats';
+const BATCH_DETAIL_TABS: readonly BatchDetailTab[] = ['submissions', 'stats'];
 
 export function useBatchDetail() {
   const { batchId } = useParams<{ batchId: string }>();

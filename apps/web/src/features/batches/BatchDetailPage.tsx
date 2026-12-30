@@ -5,7 +5,6 @@ import { ContentSoftSwap } from '@/components/ui/motion';
 import { Button, EmptyState, Spinner } from '@/components/ui/primitives';
 import { QuestionLectureDrawer } from './QuestionLectureDrawer';
 import { BatchRemediationModal } from './BatchRemediationModal';
-import { StudentQuestionMatrix } from './BatchDiagnosticCanvas';
 import { BatchHeader } from './detail/BatchHeader';
 import { BatchOverview } from './detail/BatchOverview';
 import { DraftStandardPanel } from './detail/DraftStandardPanel';
@@ -44,8 +43,7 @@ export function BatchDetailPage() {
   const lecture = useBatchLecture({ detail });
   const downloads = useBatchExports({ detail });
   const {
-    activeTab, batchQuery, statsQuery, remediation, assignmentDetail, assignmentActions, batch,
-    gate, submissions,
+    activeTab, batchQuery, remediation, assignmentDetail, assignmentActions, batch, gate,
   } = detail;
   const { deleteSubTarget, deleteBatchOpen } = actions;
   const { strategyOpen } = strategy;
@@ -108,13 +106,7 @@ export function BatchDetailPage() {
           <UploadFailures uploads={uploads} />
           <BatchTabs detail={loaded} />
           <ContentSoftSwap swapKey={activeTab}>
-            {activeTab === 'matrix' ? (
-              <StudentQuestionMatrix
-                batchId={batch.id}
-                submissions={submissions}
-                stats={statsQuery.data ?? []}
-              />
-            ) : activeTab === 'submissions' ? (
+            {activeTab === 'submissions' ? (
               <SubmissionList detail={loaded} actions={actions} uploads={uploads} />
             ) : (
               <div className="space-y-4">

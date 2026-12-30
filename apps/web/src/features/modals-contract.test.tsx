@@ -600,11 +600,11 @@ describe('全站弹窗统一契约、useSubmitLock 与 ConfirmDialog 回归测�
 
   it('BatchesPage：首屏零外露工程胶囊，新建弹窗折叠高级策略文案与教师语言保持一致', async () => {
     renderAt('/batches');
-    expect(await screen.findByRole('heading', { name: '作业与阅卷' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '阅卷案头' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '调整口径 / 高清' })).toBeNull();
     expect(screen.queryByText(/2400px/)).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '新建作业 / 阅卷' }));
+    fireEvent.click(screen.getByRole('button', { name: '新建作业' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     expect(within(dialog).getByRole('checkbox', { name: '高清原卷识别' })).toBeChecked();
