@@ -16,13 +16,9 @@ export async function prepareFigure(svg?: string | null, url?: string | null, ve
     if (!element) throw new Error('无法解析题图');
     image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(printableSvg(element));
   }
-  try {
-    await image.decode();
-  } catch {
-    throw new Error('题图加载失败，请检查原题后重新导出');
-  }
+  await image.decode();
   if (!image.naturalWidth || !image.naturalHeight) throw new Error('题图尺寸无效');
-  const scale = Math.min(1200 / image.naturalWidth, 800 / image.naturalHeight);
+  const scale = Math.min(1, 1200 / image.naturalWidth, 800 / image.naturalHeight);
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
   canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));

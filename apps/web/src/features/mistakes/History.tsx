@@ -10,7 +10,8 @@ import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { usePaperSources } from '../bank/catalog';
 import { WorksheetPrintBody } from './WorksheetPrintBody';
 import { masteryLabels } from '../review/decision';
-import { groupAttempts, historyRows, reviewPeriods, reviewRange, sourceOf } from './assessment';
+import { schoolDay } from '../batches/desk/AssessmentFields';
+import { groupAttempts, historyPaperIds, historyRows, historyTopics, reviewPeriods, reviewRange, sourceOf } from './assessment';
 
 export function History() {
   const [params, setParams] = useSearchParams();
@@ -18,7 +19,8 @@ export function History() {
   const [selectionRoom, setSelectionRoom] = useState(room);
   const person = parseIdParam(params.get('studentId'));
   const [period, setPeriod] = useState('全部时间');
-  const [year, setYear] = useState(new Date().getFullYear());
+  const currentYear = Number(schoolDay().slice(0, 4));
+  const [year, setYear] = useState(currentYear);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [source, setSource] = useState('全部');
@@ -52,10 +54,7 @@ export function History() {
   });
   const feed = useQuery({ queryKey: ['batches', 'report'], queryFn: api.listBatchSummaries });
   const rows = historyRows(history.data?.items ?? [], feed.data ?? []);
-  const batches = new Set(rows.map((row) => row.batchId));
-  const paperIds = (feed.data ?? []).flatMap(b => b.paperId && batches.has(b.id) ? [b.paperId] : []);
-  const ids = [...new Set(paperIds)];
-  const papers = usePaperSources(ids);
+  const papers = usePaperSources(historyPaperIds(rows, feed.data ?? []));
   const answers = new Map<string, string>();
   const tags = new Map<string, string[]>();
   for (const paper of papers.data?.byId.values() ?? []) {
@@ -66,8 +65,7 @@ export function History() {
       }
     }
   }
-  const topicsOf = (row: (typeof rows)[number]) =>
-    row.topics ?? tags.get(row.paperQuestionId ?? '') ?? tags.get(row.questionId ?? '') ?? [];
+  const topicsOf = (row: (typeof rows)[number]) => historyTopics(row, tags);
   const topics = [...new Set(rows.flatMap(topicsOf))];
   const range = reviewRange(year, period, from, to);
   const invalidRange = period === '自定义日期' && (!from || !to || from >= to);
@@ -174,7 +172,7 @@ export function History() {
                   options={[
                     ...new Set([
                       String(year),
-                      String(new Date().getFullYear()),
+                      String(currentYear),
                       ...(feed.data ?? []).flatMap(b => b.classId === cls?.id &&
                         'assessmentDate' in b && typeof b.assessmentDate === 'string' ? [b.assessmentDate.slice(0, 4)] : []),
                       ...rows.flatMap((r) => (r.assessmentDate ? [r.assessmentDate.slice(0, 4)] : [])),

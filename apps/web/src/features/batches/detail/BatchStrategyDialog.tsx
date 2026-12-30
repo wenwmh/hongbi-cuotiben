@@ -1,6 +1,6 @@
 import { Button, DialogActionBar, Field, ModalDialog, Select, Textarea } from '@/components/ui/primitives';
 import { Checkbox } from '@/components/ui/controls';
-import { AssessmentFields, inferSource, schoolDay } from '../desk/AssessmentFields';
+import { AssessmentFields } from '../desk/AssessmentFields';
 import type { useBatchStrategy } from './useBatchStrategy';
 import type { LoadedBatch } from './useBatchDetail';
 
@@ -69,8 +69,8 @@ export function BatchStrategyDialog({ detail, strategy }: {
           const solveChanged = strategySolveBeforeGrade !== Boolean(batch.solveBeforeGrade);
           const recheckChanged = strategyRecheckMode !== (batch.recheckMode ?? 'off');
           const { assessmentDate, assessmentSource } = assessment.values;
-          const sourceChanged = assessmentSource !== (batch.assessmentSource ?? inferSource(batch.title));
-          const dateChanged = assessmentDate !== (batch.assessmentDate || schoolDay(new Date(batch.createdAt)));
+          const sourceChanged = assessmentSource !== batch.assessmentSource;
+          const dateChanged = assessmentDate !== batch.assessmentDate;
           strategyLock.trigger(() => {
             updateStrategyMutation.mutate({
               targetBatchId: strategyBatchId,

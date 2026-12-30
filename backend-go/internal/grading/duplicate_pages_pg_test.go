@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -247,7 +248,8 @@ func TestPGDuplicatePagesIncludeUnassignedSubmissions(t *testing.T) {
 	rejected := env.doJSON("POST", "/api/batches/"+batchID+"/submissions", cookie, map[string]any{
 		"label": "自由直批乙", "files": []map[string]string{{"name": "scan.jpg", "mime": "image/jpeg", "data": base64.StdEncoding.EncodeToString(sampleJPEGBytes)}},
 	})
-	if rejected.Code != 409 {
+	if rejected.Code != 409 || !strings.Contains(rejected.Body.String(), "跨学生重复原卷：") ||
+		!strings.Contains(rejected.Body.String(), "自由直批甲（第 1 页）") {
 		t.Fatalf("anonymous duplicate: %d %s", rejected.Code, rejected.Body)
 	}
 	freeB := upload("", "自由直批乙")

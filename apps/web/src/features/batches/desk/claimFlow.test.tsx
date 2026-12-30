@@ -64,6 +64,7 @@ it('在答卷行补绑班级与日期，再按姓名认领已批卷并刷新历�
   expect(screen.queryByText('小李')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /小明/ }));
   await waitFor(() => expect(invalidated).toHaveBeenCalledWith({ queryKey: ['class-student-mistakes', 'c'] }));
+  expect(invalidated).toHaveBeenCalledWith({ queryKey: ['batch', 'b1', 'stats'] });
   expect(fetch).toHaveBeenCalledWith('/api/submissions/s1',
     expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ studentId: 'a' }) }));
 });

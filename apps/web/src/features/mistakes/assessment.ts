@@ -89,6 +89,15 @@ type Attempt = Metadata &
 type HistoryItem = Omit<ClassStudentMistakeItem, 'attempts'> & Metadata & { attempts?: Attempt[] };
 export type HistoryRow = Omit<HistoryItem, 'attempts'>;
 
+export function historyPaperIds(rows: HistoryRow[], batches: { id: string; paperId?: string | null }[]) {
+  const ids = new Set(rows.map(row => row.batchId));
+  return [...new Set(batches.flatMap(batch => batch.paperId && ids.has(batch.id) ? [batch.paperId] : []))];
+}
+
+export function historyTopics(row: HistoryRow, tags: ReadonlyMap<string, string[]>) {
+  return row.topics ?? tags.get(row.paperQuestionId ?? '') ?? tags.get(row.questionId ?? '') ?? [];
+}
+
 export function sourceOf(title: string, source?: AssessmentSource | null) {
   if (source === 'exit_ticket') return '出门考';
   if (source === 'homework') return '作业';

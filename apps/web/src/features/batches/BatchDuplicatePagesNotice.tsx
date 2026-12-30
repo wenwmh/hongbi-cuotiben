@@ -63,7 +63,7 @@ export function BatchDuplicatePagesNotice({
       >
         <Files className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" />
         <span className="min-w-0 flex-1">
-          检出 <strong className="font-semibold text-[var(--ink-primary)]">{groups.length}</strong> 组跨学生相同图片页
+          检出 <strong className="font-semibold text-[var(--ink-primary)]">{groups.length}</strong> 组跨答卷相同图片页
           {fullCount > 0 ? `（含 ${fullCount} 组整卷一致）` : ''}，请核对是否误传或需要确认
         </span>
         <span className="shrink-0 text-[11px] font-medium text-[var(--ink-muted)]">
@@ -180,7 +180,6 @@ export function SubmissionDuplicatePageNotice({
         for (const other of group.entries) {
           if (
             other.submissionId === currentSubmissionId ||
-            other.studentId === entry.studentId ||
             other.sha256Prefix !== entry.sha256Prefix
           ) {
             continue;
@@ -192,7 +191,7 @@ export function SubmissionDuplicatePageNotice({
             key,
             pageIndex: entry.pageIndex,
             otherPageIndex: other.pageIndex,
-            otherStudentName: other.studentName,
+            otherStudentName: other.studentName || other.label,
             otherSubmissionId: other.submissionId,
           });
         }

@@ -236,8 +236,9 @@ func (s *Service) createStudents(ctx context.Context, actor Actor, cid string, s
 		if err != nil {
 			return err
 		}
-		if err := q.InsertMembership(ctx, sqlcgen.InsertMembershipParams{
+		if err := q.InsertLinkedMembership(ctx, sqlcgen.InsertLinkedMembershipParams{
 			ID: uuid.NewString(), StudentID: user.ID, ClassID: cid, JoinedAt: now,
+			AllowPasswordReset: !internal,
 		}); err != nil {
 			return err
 		}

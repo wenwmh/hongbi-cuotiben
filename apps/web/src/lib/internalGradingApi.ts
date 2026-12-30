@@ -1,6 +1,10 @@
 import type { OnboardResult, Submission, SubmissionPatch } from '@hongbi/schema';
 import { requestJson } from './api';
 
+export function isInternalUsername(username: string) {
+  return /^roster_[a-f0-9-]{36}$/.test(username);
+}
+
 export function claimSubmission(id: string, patch: SubmissionPatch) {
   return requestJson<Submission>(`/submissions/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify(patch),

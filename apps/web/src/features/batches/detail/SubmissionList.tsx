@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import * as Popover from '@radix-ui/react-popover';
-import { claimSubmission } from '@/lib/internalGradingApi';
+import { claimSubmission, isInternalUsername } from '@/lib/internalGradingApi';
 import { patchSearchParams } from '@/lib/urlState';
 import type { Submission, User } from '@hongbi/schema';
 import { RotateCw, Download, Trash2 } from 'lucide-react';
@@ -250,7 +250,9 @@ function ClaimStudent({ sub, students, classId }: {
     onSuccess: async () => {
       setOpen(false);
       await Promise.all([
-        client.invalidateQueries({ queryKey: ['batch', sub.batchId] }),
+        client.invalidateQueries({ queryKey: ['batch', sub.batchId], exact: true }),
+        client.invalidateQueries({ queryKey: ['batch', sub.batchId, 'stats'] }),
+        client.invalidateQueries({ queryKey: ['batch', sub.batchId, 'report'] }),
         client.invalidateQueries({ queryKey: ['submission', sub.id] }),
         client.invalidateQueries({ queryKey: ['class-student-mistakes', classId] }),
       ]);
@@ -274,7 +276,7 @@ function ClaimStudent({ sub, students, classId }: {
                 className="block w-full rounded px-2 py-2 text-left hover:bg-[var(--bg-subtle)] disabled:opacity-50"
                 onClick={() => claim.mutate(student.id)}>
                 {student.displayName || student.username}
-                {student.displayName && !/^roster_[a-f0-9-]{36}$/.test(student.username) && <small> · {student.username}</small>}
+                {student.displayName && !isInternalUsername(student.username) && <small> · {student.username}</small>}
               </button>
             ))}
             {!matches?.length && <p className="p-2">{students?.length ? '未找到学生' : '请先在班级页录入名单'}</p>}

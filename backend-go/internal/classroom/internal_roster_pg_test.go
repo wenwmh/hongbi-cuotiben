@@ -29,6 +29,9 @@ func TestInternalRosterClaimPG(t *testing.T) {
 		if len(students) != 1 || students[0].DisplayName != "小明" || students[0].ID == previous {
 			t.Fatal("expected a distinct student per class")
 		}
+		if students[0].AllowPasswordReset {
+			t.Fatal("internal roster must not enable password resets")
+		}
 		previous = students[0].ID
 	}
 }

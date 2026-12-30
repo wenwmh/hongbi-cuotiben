@@ -595,6 +595,10 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
   });
 
   it('净化后的 ClassesPage：纯粹展示 6 位班级码分享条 + 学生花名册 + 移出学生 ConfirmDialog，并提供跳往合流工作台入口', async () => {
+    const username = 'roster_12345678-1234-1234-1234-123456789abc';
+    mockApi.listClassStudents.mockResolvedValue([
+      ...STUDENTS, { ...STUDENTS[0], id: 'internal', username, displayName: '小明', allowPasswordReset: true },
+    ]);
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -608,6 +612,10 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     expect(await screen.findByRole('heading', { name: '八年级 3 班' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /录入学生名单/ })).toBeVisible();
     fireEvent.click(screen.getByText('开放学生端登录（可选）'));
+    const row = (await screen.findByText('小明')).closest('tr')!;
+    expect(row).toHaveTextContent('未开通登录账号');
+    expect(row.outerHTML).not.toContain(username);
+    expect(within(row).queryByRole('button', { name: '重置临时密码' })).toBeNull();
     expect(screen.getByText('发到班级群，新生注册或老生登录均可自助加入本班')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /批量录入学生/ })).toBeInTheDocument();
 

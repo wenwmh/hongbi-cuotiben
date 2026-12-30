@@ -55,7 +55,7 @@ export function useClassRoster({ directory, profile }: {
       }
       setRemovingStudent(null);
       setRemoveStudentError(null);
-      push(`已将「${target.student.username}」移出「${target.className}」`, 'success');
+      push(`已将「${target.student.displayName || target.student.username}」移出「${target.className}」`, 'success');
     },
     onError: (err) => setRemoveStudentError((err as Error).message),
     onSettled: () => removeStudentLock.release(),

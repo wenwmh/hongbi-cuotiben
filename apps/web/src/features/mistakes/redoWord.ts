@@ -42,13 +42,23 @@ export function scopeTitle(scope: RedoScope) {
   return [scope.period + dates, scope.source === '全部' ? '全部来源' : scope.source, scope.topic].filter(Boolean).join(' · ');
 }
 
-export async function redoWord(name: string, scope: RedoScope, questions: HistoryRow[]) {
+export async function redoWord(
+  name: string, scope: RedoScope, questions: HistoryRow[], onMissingFigure?: (questionNo: number) => void,
+) {
   const files = new Map<string, string | Uint8Array<ArrayBuffer>>();
   const links = [`<Relationship Id="header" Type="${office}/header" Target="header1.xml"/>`];
   const body = [paragraph('错题二刷练习卷', true, true), paragraph(`姓名　${name}　　　　共 ${questions.length} 题　　　　日期　____________`)];
-  async function figure(svg?: string | null, url?: string | null, vectorOnly = false) {
-    if (!svg?.trim() && !url) return;
-    const png = await prepareFigure(svg, url, vectorOnly);
+  async function figure(
+    questionNo: number, svg: string | null | undefined, vectorOnly: boolean, imageUrl: () => string | null | undefined,
+  ) {
+    let png;
+    try {
+      png = await prepareFigure(svg, vectorOnly ? null : imageUrl(), vectorOnly);
+    } catch {
+      body.push(paragraph(`[第 ${questionNo} 题配图待补全或加载失败，请核对原题]`));
+      onMissingFigure?.(questionNo);
+      return;
+    }
     const id = links.length;
     const path = 'media/figure' + id + '.png';
     files.set('word/' + path, png.bytes);
@@ -57,7 +67,8 @@ export async function redoWord(name: string, scope: RedoScope, questions: Histor
   }
 
   for (const [index, q] of questions.entries()) {
-    if (!q.stemLatex?.trim() && !q.parts?.length && !q.figureSvg && !q.figureImageUrl) {
+    if (!q.stemLatex?.trim() && !q.parts?.length && !q.figureSvg && !q.figureImageUrl &&
+      !q.hasFigureImage && (!q.figureKind || q.figureKind === 'none')) {
       throw new Error(`${name}的第 ${q.questionNo} 题缺少题干，请先补全题目`);
     }
     const sections = [q, ...(q.parts ?? [])];
@@ -70,20 +81,22 @@ export async function redoWord(name: string, scope: RedoScope, questions: Histor
       const image = part ? partFigure?.imageUrl : q.figureImageUrl;
       const svg = section.figureSvg;
       const { options } = normalizeDisplayChoiceOptions({ ...section, hasFigure: !!(image || svg) });
-      if (vectorOnly && !svg && !part && !options.length && !q.parts?.length) {
-        throw new Error(`第 ${q.questionNo} 题缺少矢量图，请先校题`);
+      const kind = section.figureKind;
+      const ownFigure = kind && kind !== 'none' && !options.some(o => o.figureImageKey || o.figureSvg)
+        && (part || !q.parts?.length);
+      const needsFigure = image || svg || ownFigure || section.optionLayout === 'in_stem_figure'
+        || (part ? part.figureImageKey : q.hasFigureImage);
+      if (needsFigure) {
+        await figure(index + 1, svg, vectorOnly, () => !part && svg && q.figureMode === 'svg' ? null : image);
       }
-      if (part?.figureImageKey && !image && !svg) throw new Error('小问题图缺失，请先校题');
-      await figure(svg, !part && svg && q.figureMode === 'svg' ? null : image, vectorOnly);
       for (const option of options) {
         body.push(questionLine(option.key + '.', option.contentLatex));
-        const url = resolveOptionFigureUrl({
+        if (!option.figureImageKey && !option.figureSvg && option.contentLatex) continue;
+        await figure(index + 1, option.figureSvg, vectorOnly, () => resolveOptionFigureUrl({
           optionKey: option.key, figureImageKey: option.figureImageKey, partId: part?.id,
           questionId: q.questionId, paperId: q.paperId, paperQuestionId: q.paperQuestionId,
           figureImageUrl: q.figureImageUrl,
-        });
-        if (option.figureImageKey && !url && !option.figureSvg) throw new Error('选项配图缺失，请先校题');
-        await figure(option.figureSvg, url, vectorOnly);
+        }));
       }
       if (part || !q.parts?.length) {
         const space = options.length ? 960 : 2400;

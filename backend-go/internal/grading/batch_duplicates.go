@@ -210,7 +210,13 @@ func DuplicateWarning(ctx context.Context, tx pgx.Tx, batchID string, targets []
 				continue
 			}
 			seen[entry.SubmissionID] = true
-			collisions = append(collisions, fmt.Sprintf("%s（%s，第 %d 页）", entry.StudentName, entry.Label, entry.PageIndex))
+			label := strings.TrimSpace(entry.Label)
+			name := strings.TrimSpace(entry.StudentName)
+			if name == "" || name == label {
+				collisions = append(collisions, fmt.Sprintf("%s（第 %d 页）", label, entry.PageIndex))
+			} else {
+				collisions = append(collisions, fmt.Sprintf("%s（%s，第 %d 页）", name, label, entry.PageIndex))
+			}
 		}
 	}
 	if len(collisions) == 0 {
