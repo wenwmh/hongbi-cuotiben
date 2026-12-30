@@ -12,6 +12,9 @@ func TestOfflineAssessmentDefaultsPG(t *testing.T) {
 	_, cookie := env.createUserSession("offline_assessment", "teacher")
 	for _, payload := range []map[string]any{
 		{"title": "随手批改"},
+		{"title": "期中出门考"},
+		{"title": "模拟考"},
+		{"title": "出门考", "assessmentSource": "homework"},
 		{"title": "期末", "assessmentSource": "exam", "assessmentDate": "2026-12-01"},
 	} {
 		rec := env.doJSON("POST", "/api/batches", cookie, payload)
@@ -23,6 +26,12 @@ func TestOfflineAssessmentDefaultsPG(t *testing.T) {
 			t.Fatalf("create: %d %s", rec.Code, rec.Body)
 		}
 		date, source := batch.CreatedAt.In(time.FixedZone("CST", 8*3600)).Format(time.DateOnly), "homework"
+		switch payload["title"] {
+		case "期中出门考":
+			source = "exit_ticket"
+		case "模拟考":
+			source = "exam"
+		}
 		if payload["assessmentDate"] != nil {
 			date, source = "2026-12-01", "exam"
 		}

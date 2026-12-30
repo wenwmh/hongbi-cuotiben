@@ -18,7 +18,6 @@ type duplicateSubmissionProfile struct {
 	studentName string
 	label       string
 	pages       []duplicatePageOccurrence
-	hashCounts  map[string]int
 }
 
 type duplicatePageOccurrence struct {
@@ -30,22 +29,17 @@ func buildBatchDuplicatePages(rows []sqlcgen.ListSubmissionAssetHashesByBatchIDR
 	profilesByID := make(map[string]*duplicateSubmissionProfile)
 	submissionsByHash := make(map[string][]string)
 	for _, row := range rows {
-		if row.StudentID == nil || *row.StudentID == "" {
-			continue
-		}
 		profile := profilesByID[row.SubmissionID]
 		if profile == nil {
 			profile = &duplicateSubmissionProfile{
-				id: row.SubmissionID, studentID: *row.StudentID,
+				id: row.SubmissionID, studentID: derefStr(row.StudentID),
 				studentName: row.StudentName, label: row.Label,
-				hashCounts: make(map[string]int),
 			}
 			profilesByID[row.SubmissionID] = profile
 		}
 		profile.pages = append(profile.pages, duplicatePageOccurrence{
 			pageIndex: int(row.PageIndex), sha256: row.Sha256,
 		})
-		profile.hashCounts[row.Sha256]++
 		submissionsByHash[row.Sha256] = appendUnique(submissionsByHash[row.Sha256], row.SubmissionID)
 	}
 
@@ -74,7 +68,7 @@ func buildBatchDuplicatePages(rows []sqlcgen.ListSubmissionAssetHashesByBatchIDR
 	sort.Strings(signatures)
 	for _, signature := range signatures {
 		members := profilesBySignature[signature]
-		if !hasMultipleStudents(members) {
+		if len(members) < 2 {
 			continue
 		}
 		groupID := "full:" + shortDigest(signature)
@@ -102,7 +96,7 @@ func buildBatchDuplicatePages(rows []sqlcgen.ListSubmissionAssetHashesByBatchIDR
 				members = append(members, profile)
 			}
 		}
-		if !hasMultipleStudents(members) || fullyCoveredByOneFullGroup(members, groupIDBySubmission) {
+		if len(members) < 2 || fullyCoveredByOneFullGroup(members, groupIDBySubmission) {
 			continue
 		}
 		group := DuplicatePageGroupView{
@@ -132,19 +126,6 @@ func profileSignature(profile *duplicateSubmissionProfile) string {
 	}
 	sort.Strings(hashes)
 	return strings.Join(hashes, ":")
-}
-
-func hasMultipleStudents(profiles []*duplicateSubmissionProfile) bool {
-	if len(profiles) < 2 {
-		return false
-	}
-	studentID := profiles[0].studentID
-	for _, profile := range profiles[1:] {
-		if profile.studentID != studentID {
-			return true
-		}
-	}
-	return false
 }
 
 func fullyCoveredByOneFullGroup(profiles []*duplicateSubmissionProfile, groupBySubmission map[string]string) bool {
@@ -229,7 +210,13 @@ func DuplicateWarning(ctx context.Context, tx pgx.Tx, batchID string, targets []
 				continue
 			}
 			seen[entry.SubmissionID] = true
-			collisions = append(collisions, fmt.Sprintf("%s（%s，第 %d 页）", entry.StudentName, entry.Label, entry.PageIndex))
+			label := strings.TrimSpace(entry.Label)
+			name := strings.TrimSpace(entry.StudentName)
+			if name == "" || name == label {
+				collisions = append(collisions, fmt.Sprintf("%s（第 %d 页）", label, entry.PageIndex))
+			} else {
+				collisions = append(collisions, fmt.Sprintf("%s（%s，第 %d 页）", name, label, entry.PageIndex))
+			}
 		}
 	}
 	if len(collisions) == 0 {

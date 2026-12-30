@@ -3,7 +3,7 @@ import type { Paper, PoolQuestionView } from '@hongbi/schema';
 import type { ListPoolQuestionsParams, ListPoolQuestionsResponse } from '@/lib/api';
 
 export function refreshReferences(client: QueryClient) {
-  for (const key of ['pool-questions', 'question-references', 'mistakes', 'class-student-mistakes',
+  for (const key of ['taxonomy', 'pool-questions', 'question-references', 'mistakes', 'class-student-mistakes',
     'submission', 'batch', 'batches', 'assignment', 'assignments']) {
     void client.invalidateQueries({ queryKey: [key] });
   }

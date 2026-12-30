@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Plus, Users } from 'lucide-react';
 import { Button, EmptyState } from '@/components/ui/primitives';
 import { ClassTabs } from './workspace/ClassTabs';
@@ -16,6 +17,7 @@ import { useActivationImport } from './workspace/useActivationImport';
 
 export function ClassesPage() {
   const directory = useClassDirectory();
+  const [loginClass, setLoginClass] = useState<string>();
   const profile = useStudentProfile({ directory });
   const roster = useClassRoster({ directory, profile });
   const invite = useClassInvite();
@@ -34,7 +36,7 @@ export function ClassesPage() {
               班级与花名册
             </h1>
             <p className="mt-1 text-[13.5px] sm:text-[14px] text-[var(--ink-secondary)]">
-              分享 6 位班级码让学生自助进班，随时管理花名册与学生个人错题档案
+              录入学生名单，关联答卷后即可按学生查看历史错题。
             </p>
           </div>
         </header>
@@ -44,7 +46,7 @@ export function ClassesPage() {
             <EmptyState
               icon={<Users className="h-7 w-7" />}
               title="选择或新建一个班级"
-              description="创建班级后可分享 6 位班级码让学生自助进班，并前往「作业与阅卷」布置在线作业或批量传卷批改。"
+              description="创建班级后，粘贴学生姓名即可建立本班花名册。"
               action={
                 <Button
                   variant="primary"
@@ -63,8 +65,9 @@ export function ClassesPage() {
           </div>
         ) : (
           <div data-slot="classes-detail-pane" className="space-y-5">
-            <ClassHeader directory={directory} invite={invite} activation={activation} />
-            <StudentRoster directory={directory} profile={profile} roster={roster} />
+            <ClassHeader directory={directory} invite={invite} activation={activation}
+              key={activeClass.id} showLogin={loginClass === activeClass.id} onLoginToggle={open => setLoginClass(open ? activeClass.id : undefined)} />
+            <StudentRoster directory={directory} profile={profile} roster={roster} showLogin={loginClass === activeClass.id} />
           </div>
         )}
       </div>

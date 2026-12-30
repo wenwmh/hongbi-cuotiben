@@ -201,8 +201,7 @@ func ResolveDefaultExtractPromptID(ctx context.Context, q *sqlcgen.Queries, owne
 	return nil
 }
 
-// ResolveExtractPromptBody resolves a builtin or user-owned extract_paper prompt template body.
-func ResolveExtractPromptBody(ctx context.Context, q *sqlcgen.Queries, ownerID string, templateID *string) string {
+func extractTemplateBody(ctx context.Context, q *sqlcgen.Queries, ownerID string, templateID *string) string {
 	if templateID != nil && strings.TrimSpace(*templateID) != "" {
 		tid := strings.TrimSpace(*templateID)
 		if b, ok := prompts.GetBuiltinTemplate(tid); ok && b.Scope == prompts.ScopeExtractPaper {

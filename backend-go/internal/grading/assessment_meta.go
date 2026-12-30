@@ -3,6 +3,7 @@ package grading
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +11,7 @@ import (
 )
 
 type assessmentMeta struct {
+	inferSource      bool
 	AssessmentDate   *string `json:"assessmentDate,omitempty"`
 	AssessmentSource *string `json:"assessmentSource,omitempty"`
 }
@@ -19,9 +21,22 @@ func (m assessmentMeta) withDefaults(created time.Time) assessmentMeta {
 		m.AssessmentDate = strPtr(created.In(time.FixedZone("CST", 8*3600)).Format(time.DateOnly))
 	}
 	if m.AssessmentSource == nil {
+		m.inferSource = true
 		m.AssessmentSource = strPtr("homework")
 	}
 	return m
+}
+
+func sourceFromTitle(title string) string {
+	if strings.Contains(title, "出门考") {
+		return "exit_ticket"
+	}
+	for _, word := range []string{"期中", "期末", "月考", "统考", "模拟考", "阶段测"} {
+		if strings.Contains(title, word) {
+			return "exam"
+		}
+	}
+	return "homework"
 }
 
 func (m assessmentMeta) save(ctx context.Context, tx pgx.Tx, id string) error {
@@ -32,6 +47,14 @@ func (m assessmentMeta) save(ctx context.Context, tx pgx.Tx, id string) error {
 		if d, err := time.Parse(time.DateOnly, *m.AssessmentDate); err != nil || d.Year() == 0 {
 			return errBadRequest("请填写有效的测评日期")
 		}
+	}
+	// Only creation supplies defaults. A later title-only patch keeps the recorded source.
+	if m.inferSource {
+		var title string
+		if err := tx.QueryRow(ctx, `SELECT title FROM batches WHERE id=$1`, id).Scan(&title); err != nil {
+			return err
+		}
+		m.AssessmentSource = strPtr(sourceFromTitle(title))
 	}
 	if m.AssessmentSource != nil {
 		switch *m.AssessmentSource {

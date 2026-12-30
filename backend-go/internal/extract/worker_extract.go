@@ -198,7 +198,7 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 	if err != nil {
 		return failPreCommit(err)
 	}
-	promptBody := ResolveExtractPromptBody(ctx, q, claimed.OwnerID, claimed.PromptTemplateID)
+	promptBody := ResolveExtractPromptBody(ctx, w.Pool, claimed.OwnerID, claimed.Subject, claimed.PromptTemplateID)
 
 	pageKeyBySourcePage := make(map[int]string, len(renderedPages))
 	agentPages := make([]agent.PageImage, 0, len(renderedPages))

@@ -1,3 +1,4 @@
+import { useAssessmentFields } from './AssessmentFields';
 import { newRequestId } from '@/lib/requestId';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
@@ -68,6 +69,8 @@ export function useCreationDraft() {
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickAdvancedOpen, setQuickAdvancedOpen] = useState(false);
   const [quickTitle, setQuickTitle] = useState('');
+  const assessment = useAssessmentFields(title);
+  const quickAssessment = useAssessmentFields(quickTitle);
   const [quickProviderId, setQuickProviderId] = useState('');
   const [quickInstructions, setQuickInstructions] = useState('');
   const [quickPromptOverride, setQuickPromptOverride] = useState<string | null>(null);
@@ -93,6 +96,7 @@ export function useCreationDraft() {
   }, [createOpen]);
 
   return {
+    assessment, quickAssessment,
     refFileInputRef, asgnFileInputRef, createOpen, setCreateOpen, createMode, setCreateMode,
     createAdvancedOpen, setCreateAdvancedOpen, createBatchPendingRef, quickUploadAbortRef,
     createUploadAbortRef, quickUploadStage, setQuickUploadStage, createUploadStage,

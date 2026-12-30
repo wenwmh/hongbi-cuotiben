@@ -5,6 +5,7 @@ import { ListSyncError } from '@/components/ListSyncError';
 import { FileThumbStrip } from '@/components/FileThumbStrip';
 import { Button, DialogActionBar, Field, Input, ModalDialog, Select } from '@/components/ui/primitives';
 import { Checkbox } from '@/components/ui/controls';
+import { AssessmentFields } from './AssessmentFields';
 import type { TeacherDeskModel } from '../BatchesPage';
 
 export function QuickGradeDialog({ model }: { model: TeacherDeskModel }) {
@@ -128,6 +129,8 @@ export function QuickGradeDialog({ model }: { model: TeacherDeskModel }) {
           </Field>
         </div>
 
+        <AssessmentFields fields={model.form.quickAssessment} disabled={quickGradeMutation.isPending} />
+
         <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55">
           <button
             type="button"
@@ -159,7 +162,7 @@ export function QuickGradeDialog({ model }: { model: TeacherDeskModel }) {
                       { value: '', label: '跟随个人默认模型' },
                       ...usableProviders.map((p) => ({
                         value: p.id,
-                        label: `${p.name}（${p.model}）`,
+                        label: p.name,
                       })),
                     ]}
                   />

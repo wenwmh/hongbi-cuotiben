@@ -16,6 +16,7 @@ function gradingStatus({ row, meta }: Item) {
   if (meta.failedCount) return '有异常';
   if (meta.runningCount) return '批改中';
   if (meta.ungradedCount) return null;
+  if (!row.assignment && meta.done) return '已完成';
   if (meta.returnableCount) return '待发还';
   if (row.assignment?.counts.returnedCount || row.batch?.published) return '已发还';
   if (meta.doneCount) return '已批阅';

@@ -25,6 +25,7 @@ export function useQuickGrading(
   const quickGradeMutation = useMutation({
     mutationFn: async (quickFiles: File[]) => {
       const batchTitle = quickTitle.trim() || `整卷批改（${quickFiles.length}个文件）`;
+      const assessment = form.quickAssessment.values;
       const desiredProviderId = quickProviderId || null;
       const trimmedInstructions = quickInstructions.trim();
       const omitQuickPromptTemplate = gradeTemplatesQuery.isError && quickPromptOverride === null;
@@ -78,7 +79,11 @@ export function useQuickGrading(
           const instructionsChanged = trimmedInstructions !== prevInstructions;
           const titleChanged = batchTitle !== existing.title;
           const providerChanged = desiredProviderId !== existing.providerId;
+          const assessmentChanged = assessment.assessmentSource !==
+            (existing.assessmentSource ?? quickCreatePayload.current?.assessmentSource) ||
+            assessment.assessmentDate !== (existing.assessmentDate ?? quickCreatePayload.current?.assessmentDate);
           const settingsChanged =
+            assessmentChanged ||
             titleChanged ||
             providerChanged ||
             templateChanged ||
@@ -105,6 +110,7 @@ export function useQuickGrading(
           }
           if (settingsChanged) {
             await api.updateBatch(existing.id, {
+              ...(assessmentChanged ? assessment : {}),
               ...(titleChanged ? { title: batchTitle } : {}),
               ...(providerChanged ? { providerId: desiredProviderId } : {}),
               ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
@@ -156,6 +162,7 @@ export function useQuickGrading(
         quickCreatePayload.current ??= {
           requestId: quickRequestIds.current.batch,
           title: batchTitle,
+          ...assessment,
           classId: null,
           paperId: null,
           providerId: desiredProviderId,
@@ -182,6 +189,8 @@ export function useQuickGrading(
         setQuickCreatedBatchId(batchId);
         if (
           quickCreatePayload.current.title !== batchTitle ||
+          quickCreatePayload.current.assessmentSource !== assessment.assessmentSource ||
+          quickCreatePayload.current.assessmentDate !== assessment.assessmentDate ||
           quickCreatePayload.current.providerId !== desiredProviderId ||
           quickCreatePayload.current.instructions !== trimmedInstructions ||
           quickCreatePayload.current.highRes !== quickHighRes ||
@@ -191,6 +200,8 @@ export function useQuickGrading(
         ) {
           throw new Error('已找回此前创建的任务，请再次提交以应用当前设置');
         }
+        // The batch now exists. Preserve its recorded source across upload retries and renames.
+        form.quickAssessment.setChosen(assessment.assessmentSource);
         quickCreatedStrategyRef.current = {
           promptTemplateId:
             createdBatch.promptTemplateId !== undefined ? createdBatch.promptTemplateId : desiredTemplateId,

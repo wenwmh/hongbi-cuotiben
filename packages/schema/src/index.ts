@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { mistakeMatchMeta, occurrence } from './search.js';
-import { displayName, loginName } from './onboarding.js';
+import { displayName, loginName, onboardRequest as loginRosterRequest } from './onboarding.js';
 import { normalizeQuestionNo } from './questionNo.js';
 import { documentPage, spatialRegion } from './spatial.js';
 import {
@@ -18,6 +18,7 @@ export { z, normalizeQuestionNo, id, page, questionNo, studentMistakeSource };
 export * from './search.js';
 export * from './review.js';
 export * from './onboarding.js';
+export const onboardRequest = loginRosterRequest.extend({ internal: z.boolean().optional() });
 export { assessmentSource, difficulty, mistakeAttempt, mistakeHistoryQuery, type MistakeAttempt, type MistakeHistoryQuery } from './assessment.js';
 export * from './mistakeCluster.js';
 export * from './spatial.js';
@@ -888,14 +889,7 @@ export const createPaper = paper
   })
   .strict();
 export const createBatch = batch
-  .pick({
-    title: true,
-    classId: true,
-    paperId: true,
-    providerId: true,
-    referenceText: true,
-    instructions: true,
-  })
+  .pick({ title: true, classId: true, paperId: true, providerId: true, referenceText: true, instructions: true })
   .extend({
     ...assessmentFields,
     requestId: z.uuid().optional(),
@@ -917,6 +911,7 @@ export const paperPatch = z
 export const batchPatch = z
   .strictObject({
     ...assessmentFields,
+    classId: id.nullable().optional(),
     title: title.optional(),
     providerId: id.nullable().optional(),
     promptTemplateId: id.nullable().optional(),
@@ -967,6 +962,9 @@ export const submission = z.object({
   answerSheetWarning: z.string().nullable().default(null),
   ...progress,
 });
+export const submissionPatch = z.strictObject({ studentId: id.nullable().optional(), label: title.optional() })
+  .refine((patch) => patch.studentId !== undefined || patch.label !== undefined);
+export type SubmissionPatch = z.input<typeof submissionPatch>;
 export const createSubmission = submission
   .pick({ label: true, studentId: true })
   .extend({ requestId: z.uuid().optional(), files: z.array(uploadFile).min(1).max(40) })
@@ -1155,6 +1153,17 @@ export const sortPagesOutput = z.object({
   note: z.string().default(''),
 });
 export type SortPagesOutput = z.output<typeof sortPagesOutput>;
+export const taxonomyNode = z.object({
+  id, parentId: id.nullable(), name: safeText(400).refine(name => !!name.trim()),
+  subject: safeText(200), sortOrder: z.int32(), questionCount: count,
+});
+export type TaxonomyNode = z.output<typeof taxonomyNode>;
+export const batchTaxonomyInput = z.strictObject({
+  questionIds: z.array(id).min(1).max(200).refine(ids => new Set(ids).size === ids.length),
+  topicIds: z.array(id).min(1).max(100).refine(ids => new Set(ids).size === ids.length),
+  mode: z.enum(['append', 'replace']),
+});
+export type BatchTaxonomyInput = z.input<typeof batchTaxonomyInput>;
 export const topic = z.object({ id, ownerId: id, title, createdAt: date });
 const correctionImageMime = z.enum(['image/jpeg', 'image/png', 'image/webp']);
 export const correctionAiReview = z.object({
@@ -1812,25 +1821,14 @@ export type AdminOverview = z.output<typeof adminOverview>;
 export type AdminClassSummary = z.output<typeof adminClassSummary>;
 export type AdminEngineSummary = z.output<typeof adminEngineSummary>;
 export const entities = {
-  users: account,
-  sessions: session,
-  providers: storedProvider,
-  promptTemplates: promptTemplate,
-  classes: classRoom,
-  memberships: membership,
-  questions: poolQuestion,
-  papers: paper,
-  paperItems: paperItem,
-  paperQuestions: paperQuestion,
-  batches: batch,
-  submissions: submission,
-  questionResults: questionResult,
-  assignments: assignment,
-  assignmentSubmissions: assignmentSubmission,
-  topics: topic,
-  mistakes: mistake,
-  documentPages: documentPage,
-  spatialRegions: spatialRegion,
+  users: account, sessions: session,
+  providers: storedProvider, promptTemplates: promptTemplate,
+  classes: classRoom, memberships: membership,
+  questions: poolQuestion, papers: paper, paperItems: paperItem, paperQuestions: paperQuestion,
+  batches: batch, submissions: submission, questionResults: questionResult,
+  assignments: assignment, assignmentSubmissions: assignmentSubmission,
+  topics: topic, mistakes: mistake,
+  documentPages: documentPage, spatialRegions: spatialRegion,
 };
 export type Entities = { [K in keyof typeof entities]: z.output<(typeof entities)[K]> };
 export type EntityInput<K extends keyof Entities> = z.input<(typeof entities)[K]>;
@@ -1944,7 +1942,7 @@ export const batchDetail = batch.extend({
             entries: z.array(
               z.object({
                 submissionId: id,
-                studentId: id,
+                studentId: id.or(z.literal('')),
                 studentName: title,
                 label: title,
                 pageIndex: z.number().int().positive(),

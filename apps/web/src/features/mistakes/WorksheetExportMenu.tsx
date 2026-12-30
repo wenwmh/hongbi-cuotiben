@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import { triggerBlobDownload } from '@/lib/api';
+import { getSessionAbortSignal } from '@/lib/sessionChanges';
+import type { HistoryRow } from './assessment';
+import type { RedoScope } from './redoWord';
 import { ChevronDown, Download } from 'lucide-react';
 import { useToast } from '@/app/providers';
 import { Button } from '@/components/ui/primitives';
@@ -92,4 +97,59 @@ export function WorksheetExportMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+export function HistoryExportMenu({ classId, name, scope, selected, disabled }: {
+  classId?: string;
+  name: string;
+  scope: RedoScope;
+  selected: HistoryRow[];
+  disabled: boolean;
+}) {
+  const [progress, setProgress] = useState('');
+  const download = useMutation({
+    mutationFn: async (kind: 'word' | 'class' | 'tex') => {
+      const signal = getSessionAbortSignal();
+      const title = name + ' · 错题二刷练习卷';
+      if (kind === 'tex') {
+        return paperExportApi.downloadWorksheetExport({
+          title, format: 'tex_zip', includeAnswers: false,
+          questionResultIds: selected.map(q => q.questionResultId),
+        }, { signal });
+      }
+      if (kind === 'class' && classId) {
+        const { classRedoArchive } = await import('./redoArchive');
+        signal.throwIfAborted();
+        const zip = await classRedoArchive(classId, scope, signal,
+          (done, total) => setProgress(`正在生成第 ${done + 1} / ${total} 份`));
+        signal.throwIfAborted();
+        triggerBlobDownload(zip, [scope.className, scope.period, scope.source, '二刷卷.zip'].join('-'));
+        return;
+      }
+      const { redoWord } = await import('./redoWord');
+      const doc = await redoWord(name, scope, selected);
+      signal.throwIfAborted();
+      triggerBlobDownload(doc, title + '.docx');
+    },
+    onSettled: () => setProgress(''),
+  });
+  const busy = disabled || download.isPending;
+  return <>
+    <button className="hb-btn" disabled={!selected.length || busy} onClick={() => download.mutate('word')}>
+      <Download size={15} /> 导出无答案 Word · {selected.length} 题
+    </button>
+    <button className="hb-btn" disabled={!classId || busy} onClick={() => download.mutate('class')}
+      title="按当前时间、来源和考点筛选，每位有错题的学生一份 Word，附全班汇总清单">
+      {progress || '全班无答案二刷卷 ZIP'}
+    </button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button className="hb-btn" disabled={!selected.length || busy}>更多导出 <ChevronDown size={14} /></button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => download.mutate('tex')}>导出无答案 TeX 压缩包</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+    {download.error && <p role="alert" className="hb-risk">{download.error.message}</p>}
+  </>;
 }

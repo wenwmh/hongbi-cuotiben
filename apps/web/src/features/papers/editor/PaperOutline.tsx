@@ -1,3 +1,4 @@
+import { BatchTaxonomy } from '../../bank/BatchTaxonomy';
 import { Plus, Merge } from 'lucide-react';
 import { formatScore } from '@/lib/format';
 import { Button } from '@/components/ui/primitives';
@@ -39,7 +40,7 @@ export function PaperOutline({ model }: { model: PaperWorkspaceModel }) {
               <button
                 type="button"
                 aria-pressed={multiSelectMode}
-                title="多选批量合题（也可按住 Shift 点击题单连选）"
+                title="多选设置考点或合题（也可按住 Shift 点击题单连选）"
                 onClick={() => {
                   if (multiSelectMode) {
                     clearMultiSelect();
@@ -152,6 +153,10 @@ export function PaperOutline({ model }: { model: PaperWorkspaceModel }) {
       </div>
 
       <OutlineTree model={model} />
+      {pickedForBatch.length >= 2 && (
+        <BatchTaxonomy questions={pickedForBatch.map(q => ({ id: q.questionId ?? null }))}
+          beforeOpen={open => guardDirtyAction({ kind: 'batch_taxonomy', open })} done={clearMultiSelect} />
+      )}
       {/* 多选批量合题底部浮条 */}
       {(multiSelectMode || pickedForBatch.length >= 2) &&
         (pickedForBatch.length >= 2 ? (
@@ -191,7 +196,7 @@ export function PaperOutline({ model }: { model: PaperWorkspaceModel }) {
               className="shrink-0 border-t border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-2.5 py-2 text-[12px] text-[var(--verdict-review)] space-y-1"
             >
               <p className="font-medium leading-snug">
-                已选 {pickedForBatch.length} 题 · 请选择相邻连续的题目合并
+                已选 {pickedForBatch.length} 题，可设置考点。请选择相邻连续的题目合并
               </p>
               <div className="flex items-center justify-between">
                 <button
@@ -223,7 +228,7 @@ export function PaperOutline({ model }: { model: PaperWorkspaceModel }) {
             className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] text-[var(--ink-muted)]"
           >
             <span className="truncate">
-              勾选<span className="max-sm:hidden">或 Shift+点击连选</span>相邻题
+              勾选多题设考点，连选可合题
             </span>
             <button
               type="button"

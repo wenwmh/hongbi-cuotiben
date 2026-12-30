@@ -1,3 +1,4 @@
+import { useCreatingTopic } from '../bank/taxonomy';
 import type { useBackgroundRedraw } from '../papers/useBackgroundRedraw';
 import { refreshSharedQuestion } from '../papers/libraryCache';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -19,6 +20,7 @@ import type { ActiveQuestionEditorHandle } from './PaperDirtyRouteBlocker';
 
 export function useQuestionForm({
   focusLayout,
+  subject = '',
   redraws,
   paperId,
   pageCount,
@@ -37,6 +39,7 @@ export function useQuestionForm({
   editorHandleRef,
 }: {
   focusLayout: boolean;
+  subject?: string;
   redraws: ReturnType<typeof useBackgroundRedraw<PaperQuestion>>;
   paperId: string;
   pageCount: number;
@@ -82,7 +85,7 @@ export function useQuestionForm({
   const [figureTikz, setFigureTikz] = useState(question.figureTikz ?? '');
   const [figureCaption, setFigureCaption] = useState(question.figureCaption ?? '');
   const [figureMode, setFigureMode] = useState<MistakeFigureMode>(question.figureMode ?? 'auto');
-  const [kpText, setKpText] = useState(question.knowledgePoints.join(', '));
+  const [knowledgePoints, setKnowledgePoints] = useState(question.knowledgePoints);
   const [partDrafts, setPartDrafts] = useState<PartDraft[]>(() => toPartDrafts(question.parts));
   const [highlightedPartId, setHighlightedPartId] = useState<string | null>(null);
   const [rubricDrafts, setRubricDrafts] = useState<RubricDraft[]>(() => toRubricDrafts(question.rubric));
@@ -211,12 +214,13 @@ export function useQuestionForm({
     figureCaption: figureCaption.trim() || null,
     figureMode,
     editedFigureFields: editedFigure.current,
-    knowledgePoints: parseListField(kpText, baseQuestion.knowledgePoints ?? [], ', ', /[,，、\n]/),
+    knowledgePoints,
     rubric: rubric.value,
   };
   const scoreError = invalidScore && maxScoreText !== String(baseQuestion.maxScore)
     ? '分值必须为非负数字' : null;
-  const editError = scoreError ?? parts.error ?? rubric.error;
+  const creatingTopic = useCreatingTopic();
+  const editError = creatingTopic ? '正在新建考点，请稍候' : scoreError ?? parts.error ?? rubric.error;
   const buildNormalizedDraft = () => {
     if (editError) throw new Error(editError);
     if (!draft.no || !draft.stemLatex) throw new Error('题号与题干不能为空');
@@ -244,7 +248,7 @@ export function useQuestionForm({
     setFigureTikz(snapshot.figureTikz ?? '');
     setFigureCaption(snapshot.figureCaption ?? '');
     setFigureMode(snapshot.figureMode ?? 'auto');
-    setKpText((snapshot.knowledgePoints ?? []).join(', '));
+    setKnowledgePoints(snapshot.knowledgePoints ?? []);
     setPartDrafts(toPartDrafts(snapshot.parts));
     setRubricDrafts(toRubricDrafts(snapshot.rubric));
   };
@@ -263,14 +267,14 @@ export function useQuestionForm({
   };
 
   return {
-    focusLayout, redraws, paperId, pageCount, currentPage, question, nextQuestion, onDeleted,
+    focusLayout, subject, redraws, paperId, pageCount, currentPage, question, nextQuestion, onDeleted,
     onRequestSplit, sourceUnavailable,
     onStaleReload, onSelectQuestion, onRequestMerge, editorHandleRef, queryClient, push,
     baseQuestion, setBaseQuestion, baseQuestionRef, no, setNo, kind, setKind, optionLayout,
     setOptionLayout, maxScoreText, setMaxScoreText, stemLatex, setStemLatex, optionsText,
     setOptionsText, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex, figureKind,
     setFigureKind, figureSvg, setFigureSvg, figureTikz, setFigureTikz, figureCaption,
-    setFigureCaption, figureMode, setFigureMode, kpText, setKpText, partDrafts, setPartDrafts,
+    setFigureCaption, figureMode, setFigureMode, knowledgePoints, setKnowledgePoints, partDrafts, setPartDrafts,
     highlightedPartId, rubricDrafts, setRubricDrafts, rubricOpen, setRubricOpen, recropOpen,
     setRecropOpen, recropOptionTarget, setRecropOptionTarget, displayRecropTarget, mountedRef,
     pendingFocusOptKeyRef, latestUpdatedAtRef, redrawOpen, setRedrawOpen, redrawTrigger,

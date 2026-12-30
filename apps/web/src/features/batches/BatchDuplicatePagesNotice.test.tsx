@@ -89,7 +89,7 @@ describe('BatchDuplicatePagesNotice', () => {
   it('shows a neutral collapsed summary and expands to comparison details', () => {
     renderInRouter(<BatchDuplicatePagesNotice batchId="batch-1" duplicatePages={duplicatePages} />);
 
-    const toggle = screen.getByRole('button', { name: /检出 2 组跨学生相同图片页/ });
+    const toggle = screen.getByRole('button', { name: /检出 2 组跨答卷相同图片页/ });
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(toggle.textContent).toContain('含 1 组整卷一致');
     expect(toggle.textContent).toContain('请核对是否误传或需要确认');
@@ -152,40 +152,22 @@ describe('SubmissionDuplicatePageNotice', () => {
       .toHaveAttribute('href', '/batches/batch-1/submissions/sub-b?page=2');
   });
 
-  it('ignores same-student entries and renders nothing without cross-student matches', () => {
-    const sameStudentOnly: DuplicatePages = {
-      groups: [
-        {
-          id: 'full:same',
-          kind: 'full_duplicate',
-          entries: [
-            {
-              submissionId: 'sub-a',
-              studentId: 'stu-a',
-              studentName: '学生甲',
-              label: '学生甲',
-              pageIndex: 1,
-              sha256Prefix: 'aaaaaaaaaaaa',
-            },
-            {
-              submissionId: 'sub-a-2',
-              studentId: 'stu-a',
-              studentName: '学生甲',
-              label: '学生甲',
-              pageIndex: 1,
-              sha256Prefix: 'aaaaaaaaaaaa',
-            },
-          ],
-        },
-      ],
-    };
-    const { container } = renderInRouter(
-      <SubmissionDuplicatePageNotice
-        batchId="batch-1"
-        currentSubmissionId="sub-a"
-        duplicatePages={sameStudentOnly}
-      />,
+  // @regression HB-REG-REAL-E2E-20261229
+  it.each(['', 'stu-a'])('匿名或同生多卷按答卷 ID 比对，排除自身 (%s)', (studentId) => {
+    const group = structuredClone(duplicatePages.groups[0]);
+    for (const entry of group.entries) {
+      entry.studentId = studentId;
+      entry.studentName = studentId ? '学生甲' : '';
+      entry.label = entry.submissionId === 'sub-a' ? 'S01' : 'S02';
+    }
+    renderInRouter(
+      <SubmissionDuplicatePageNotice batchId="batch-1" currentSubmissionId="sub-a" duplicatePages={{ groups: [group] }} />,
     );
-    expect(container).toBeEmptyDOMElement();
+    const notice = screen.getByRole('note');
+    expect(notice).toHaveTextContent(studentId ? '学生甲' : 'S02');
+    const links = within(notice).getAllByRole('link', { name: '对比' });
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute('href', '/batches/batch-1/submissions/sub-b?page=1');
+    expect(links[1]).toHaveAttribute('href', '/batches/batch-1/submissions/sub-b?page=2');
   });
 });

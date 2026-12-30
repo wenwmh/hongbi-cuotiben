@@ -6,7 +6,8 @@ import { withClassId } from './useTeacherNav';
 import { Study } from './Study';
 
 export function DeskFocus({ ledger, classId }: { ledger: TeacherDeskModel['ledger']; classId: string }) {
-  const { queue, ready, listSourcesComplete, listSourcesError } = ledger;
+  const { queue, listSourcesComplete, listSourcesError } = ledger;
+  const ready = ledger.ready.filter(({ row }) => row.assignment);
   const [selected, setSelected] = useState<string>();
   const index = Math.max(0, queue.findIndex(item => item.row.batchId === selected));
   const current = queue[index];

@@ -1,5 +1,7 @@
+import { useTaxonomySubjects } from '../bank/taxonomy';
+import { TaxonomyPicker } from '../bank/TaxonomyPicker';
 import { Check, AlertTriangle, X } from 'lucide-react';
-import { Button, Input, Textarea } from '@/components/ui/primitives';
+import { Button, Textarea } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 
 import { SOLID_FOCUS_RING } from './editorFocus';
@@ -8,10 +10,13 @@ import type { QuestionEditor } from './useQuestionEditor';
 
 export function SolutionFields({ editor }: { editor: QuestionEditor }) {
   const {
-    question, baseQuestion, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex, kpText,
-    setKpText, partDrafts, setConfirmAnswerOpen, reverifyNotice, setReverifyNotice, saveMutation,
+    question, baseQuestion, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex, knowledgePoints,
+    setKnowledgePoints, partDrafts, setConfirmAnswerOpen, reverifyNotice, setReverifyNotice, saveMutation,
     confirmAnswerMutation, answerRows, partAnswersDirty,
   } = editor;
+  const poolId = baseQuestion.questionId;
+  const subjects = useTaxonomySubjects(poolId ? [poolId] : []);
+  const subject = poolId ? subjects.data?.[0] : editor.subject.trim();
   const hasAnswer = Boolean(answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()));
   const hasSavedPartAnswer = (baseQuestion.parts ?? []).some((part) => Boolean(part.answerLatex?.trim()));
   const showConfirmation = baseQuestion.answerSource === 'ai_generated' ||
@@ -96,19 +101,13 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
         />
       </div>
 
-      <div>
-        <label htmlFor={`q-${question.id}-kp`} className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-          知识点标签（逗号分隔）
-        </label>
-        <Input
-          id={`q-${question.id}-kp`}
-          value={kpText}
-          onChange={(e) => setKpText(e.target.value)}
-          placeholder="二次根式, 因式分解, 勾股定理"
-          className={cn('sm:h-8 max-sm:min-h-[40px] sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
-        />
-      </div>
-
+      {subjects.isError ? (
+        <Button type="button" variant="secondary" onClick={() => void subjects.refetch()}>题目学科读取失败，重试</Button>
+      ) : subject === undefined ? (
+        <p role="status" className="text-sm">正在核对题目学科…</p>
+      ) : (
+        <TaxonomyPicker key={subject} subject={subject} value={knowledgePoints} onChange={setKnowledgePoints} />
+      )}
     </>
   );
 }

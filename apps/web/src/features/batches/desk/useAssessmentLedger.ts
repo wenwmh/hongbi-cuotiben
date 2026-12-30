@@ -15,10 +15,10 @@ function assessmentMeta(row: UnifiedAssessmentRow, now: number, complete: boolea
     (ac ? ac.submittedCount > 0 && !ungradedCount && (!bc || bc.done === bc.total)
       : Boolean(bc && bc.total > 0 && bc.done === bc.total));
 
-  // 线上作业按已核清且未发还的答卷计数，教师传卷需整批完成后才能发布。
+  // 发还只适用于在线作业。
   const returnableCount = ac
     ? Math.max(0, ac.gradedCount - ac.returnedCount - (ac.needsReviewCount ?? 0))
-    : done && row.classId && !row.batch?.published ? doneCount : 0;
+    : 0;
   const timeLeft = row.assignment?.dueAt ? Date.parse(row.assignment.dueAt) - now : 0;
   const dueSoon = row.assignment?.status === 'open' && timeLeft > 0 && timeLeft <= 86_400_000
     && row.assignment.counts.studentCount > row.assignment.counts.submittedCount;

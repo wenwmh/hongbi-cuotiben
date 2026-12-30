@@ -559,8 +559,10 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
   });
 
   it('批次详情页：顶部展示模板与 2400px 高清徽标，支持「批改策略」弹窗调用 PATCH /batches/:id', async () => {
+    mockApi.getBatch.mockResolvedValueOnce({ ...sampleBatchDetail, recheckMode: 'off' });
     mockApi.updateBatch.mockResolvedValueOnce({
       ...sampleBatchDetail,
+      recheckMode: 'smart',
       promptTemplateId: 'builtin-grade-homework',
       highRes: false,
       instructions: '计算结果等价即给满分',
@@ -579,6 +581,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       /常规作业版/,
     );
     fireEvent.click(within(dialog).getByRole('checkbox', { name: '高清原卷识别' }));
+    const recheck = within(dialog).getByRole('checkbox', { name: '自动独立复核' });
+    expect(recheck).not.toBeChecked();
+    fireEvent.click(recheck);
     fireEvent.change(within(dialog).getByLabelText(/批次附加阅卷口径/), {
       target: { value: '计算结果等价即给满分' },
     });
@@ -586,6 +591,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     await waitFor(() => {
       expect(mockApi.updateBatch).toHaveBeenCalledWith('b1', {
+        assessmentSource: 'exam',
+        assessmentDate: '2026-04-01',
+        recheckMode: 'smart',
         promptTemplateId: 'builtin-grade-homework',
         highRes: false,
         instructions: '计算结果等价即给满分',

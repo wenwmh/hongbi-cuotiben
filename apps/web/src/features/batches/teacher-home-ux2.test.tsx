@@ -168,7 +168,7 @@ describe('教师首页按教学任务创建', () => {
   });
 
   // @invariant HB-INV-DESK-QUEUE
-  it('线下只列出已批完且未发布的班级任务，线上仅计已核清未发还的份数', async () => {
+  it('线下任务无需发还，线上仅计已核清未发还的份数', async () => {
     api.listBatchSummaries.mockResolvedValue([
       { ...batch('ready'), classId: 'c1' },
       { ...batch('sent'), classId: 'c1', published: true },
@@ -180,9 +180,9 @@ describe('教师首页按教学任务创建', () => {
     })]);
     desk();
     const outbox = within(screen.getByRole('region', { name: '待发还' }));
-    expect(await outbox.findByRole('link', { name: /测验 ready 一班 · 1 份答卷/ })).toHaveAttribute('href', '/batches/ready');
-    expect(outbox.getByRole('link', { name: /作业 online 一班 · 2 份答卷/ })).toHaveAttribute('href', '/batches/b-online');
-    expect(outbox.getAllByRole('link')).toHaveLength(2);
+    expect(await outbox.findByRole('link', { name: /作业 online 一班 · 2 份答卷/ })).toHaveAttribute('href', '/batches/b-online');
+    expect(outbox.getAllByRole('link')).toHaveLength(1);
+    expect(outbox.queryByText(/测验 ready/)).toBeNull();
     expect(screen.getByRole('link', { name: '开始复核' })).toHaveAttribute('href', '/batches/b-online/review');
   });
 

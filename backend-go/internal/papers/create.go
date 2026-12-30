@@ -238,7 +238,7 @@ func validateCreateMeta(rawTitle, rawSubject string, rawPrompt json.RawMessage) 
 			promptVal = &sv
 		}
 	}
-	return title, rawSubject, hasPrompt, promptVal, nil
+	return title, strings.TrimSpace(rawSubject), hasPrompt, promptVal, nil
 }
 
 func (s *Service) persistJSONUploads(ctx context.Context, pid string, srcs, anss []uploadFileJSON) ([]SourceAsset, []SourceAsset, error) {

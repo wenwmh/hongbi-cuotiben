@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -22,6 +23,7 @@ type onboardStudent struct {
 }
 
 type onboardRequest struct {
+	Internal bool             `json:"internal"`
 	Preview  *bool            `json:"preview"`
 	Students []onboardStudent `json:"students"`
 }
@@ -59,12 +61,17 @@ func (s *Service) handleOnboard(w http.ResponseWriter, r *http.Request) error {
 	if err := checkOwner(actor, cls.OwnerID); err != nil {
 		return err
 	}
-	rows, err := s.previewOnboarding(r.Context(), req.Students)
+	var rows []onboardResult
+	if req.Internal {
+		rows, err = s.previewInternalRoster(r.Context(), cid, req.Students)
+	} else {
+		rows, err = s.previewOnboarding(r.Context(), req.Students)
+	}
 	if err != nil {
 		return err
 	}
 	if !*req.Preview {
-		if err := s.createStudents(r.Context(), actor, cid, req.Students, rows); err != nil {
+		if err := s.createStudents(r.Context(), actor, cid, req.Students, rows, req.Internal); err != nil {
 			return err
 		}
 	}
@@ -140,13 +147,20 @@ func verifyOperator(ctx context.Context, q *sqlcgen.Queries, actor Actor) error 
 	return nil
 }
 
-func (s *Service) createStudents(ctx context.Context, actor Actor, cid string, students []onboardStudent, rows []onboardResult) error {
+func (s *Service) createStudents(ctx context.Context, actor Actor, cid string, students []onboardStudent, rows []onboardResult, internal bool) error {
 	var jobs []scryptHashJob
 	var pending []int
 	used := map[string]bool{}
 	for i, row := range rows {
 		if row.Status != "new" {
 			continue
+		}
+		if internal {
+			secret, err := generateUnusableSecretPassword()
+			if err != nil {
+				return err
+			}
+			students[i].Password = secret
 		}
 		password := students[i].Password
 		if password == "" {
@@ -191,13 +205,28 @@ func (s *Service) createStudents(ctx context.Context, actor Actor, cid string, s
 	if err := verifyOperator(ctx, q, actor); err != nil {
 		return err
 	}
+	var existing map[string]bool
+	var expiry *time.Time
 	now := s.now()
-	expiry := now.Add(identity.TemporaryTTL)
+	if internal {
+		existing, err = rosterNames(ctx, q, cid)
+		if err != nil {
+			return err
+		}
+	} else {
+		deadline := now.Add(identity.TemporaryTTL)
+		expiry = &deadline
+	}
 	for _, i := range pending {
 		row := rows[i]
+		if existing[students[i].DisplayName] {
+			rows[i].Status = "existing"
+			rows[i].Reason = "本班已有同名学生"
+			continue
+		}
 		user, err := q.InsertStudentUser(ctx, sqlcgen.InsertStudentUserParams{
 			ID: uuid.NewString(), Username: row.Username, DisplayName: students[i].DisplayName,
-			PasswordHash: hashes[row.Username], CreatedAt: now, TemporaryPasswordExpiresAt: &expiry,
+			PasswordHash: hashes[row.Username], CreatedAt: now, TemporaryPasswordExpiresAt: expiry,
 		})
 		if db.IsNotFound(err) {
 			rows[i].Status = "existing"
@@ -207,14 +236,17 @@ func (s *Service) createStudents(ctx context.Context, actor Actor, cid string, s
 		if err != nil {
 			return err
 		}
-		if err := q.InsertMembership(ctx, sqlcgen.InsertMembershipParams{
+		if err := q.InsertLinkedMembership(ctx, sqlcgen.InsertLinkedMembershipParams{
 			ID: uuid.NewString(), StudentID: user.ID, ClassID: cid, JoinedAt: now,
+			AllowPasswordReset: !internal,
 		}); err != nil {
 			return err
 		}
 		rows[i].Status = "created"
-		rows[i].TemporaryPassword = students[i].Password
-		rows[i].ExpiresAt = formatTime(expiry)
+		if expiry != nil {
+			rows[i].TemporaryPassword = students[i].Password
+			rows[i].ExpiresAt = formatTime(*expiry)
+		}
 	}
 	return tx.Commit(ctx)
 }

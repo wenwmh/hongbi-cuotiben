@@ -59,7 +59,7 @@ export function GradingOptions({ model, formPrefix }: { formPrefix: string; mode
                   { value: '', label: '沿用默认批改模型' },
                   ...(createMode === 'assignment' ? asgnProviders : usableProviders).map((p) => ({
                     value: p.id,
-                    label: `${p.name}（${p.model}）`,
+                    label: p.name,
                   })),
                 ]}
               />

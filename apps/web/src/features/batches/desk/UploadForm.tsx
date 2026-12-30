@@ -3,6 +3,7 @@ import { api } from '@/lib/api';
 import { fileToBase64, isDocxFile, UPLOAD_LIMIT_HINT, validateIncomingFiles } from '@/lib/files';
 import { Button, Field, Input, Select, Textarea } from '@/components/ui/primitives';
 import { GradingOptions } from './GradingOptions';
+import { AssessmentFields } from './AssessmentFields';
 import type { TeacherDeskModel } from '../BatchesPage';
 
 export function UploadForm({ model }: { model: TeacherDeskModel }) {
@@ -45,6 +46,8 @@ export function UploadForm({ model }: { model: TeacherDeskModel }) {
           autoFocus
         />
       </Field>
+
+      <AssessmentFields fields={model.form.assessment} disabled={isCreateSubmitting} />
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="归属班级（可选）">

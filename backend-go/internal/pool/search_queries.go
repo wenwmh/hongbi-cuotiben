@@ -87,8 +87,8 @@ func buildQuestionWhere(f questionListFilter, args *[]any) []string {
 		topic := add(f.TopicID)
 		clauses = append(clauses, fmt.Sprintf(`(questions.knowledge_points ? %[1]s::text
  OR questions.topic_ids ?| ARRAY(WITH RECURSIVE tree(id) AS (
-   SELECT id FROM taxonomy_nodes WHERE id=%[1]s::text
-   UNION SELECT n.id FROM taxonomy_nodes n JOIN tree ON n.parent_id=tree.id
+   SELECT id FROM taxonomy_nodes WHERE owner_id=$1 AND id=%[1]s::text
+   UNION SELECT n.id FROM taxonomy_nodes n JOIN tree ON n.parent_id=tree.id WHERE n.owner_id=$1
  ) SELECT id FROM tree)
  OR EXISTS (SELECT 1 FROM topics t WHERE t.owner_id = questions.owner_id AND t.id = %[1]s
             AND questions.knowledge_points ? t.title)
