@@ -139,6 +139,7 @@ export function PaperSplit({ model }: { model: PaperWorkspaceModel }) {
               redraws={redraws}
               key={`${activeQ.id}:${editorRevision}`}
               paperId={paper.id}
+              subject={paper.subject}
               pageCount={paper.pageCount}
               currentPage={page}
               question={activeQ}

@@ -1,3 +1,4 @@
+import { BatchTaxonomy } from './BatchTaxonomy';
 import { useQuestionDetail, AnswerPreview } from './QuestionDetail';
 import { PencilRuler, Trash2, RotateCcw } from 'lucide-react';
 import { getPoolStatusMeta } from '@/lib/format';
@@ -63,6 +64,7 @@ export function BankResults({ bank }: { bank: BankState }) {
           score={selected.reduce((sum, q) => sum + q.defaultMaxScore, 0)}
           assemble={() => setQuick(true)}
         />
+        <BatchTaxonomy questions={selected} />
         <span className="hb-note">
           {similar && '同考点相似题 · '}共 {count} 题
         </span>
@@ -112,9 +114,9 @@ export function BankResults({ bank }: { bank: BankState }) {
                     }
                   }}
                 />
-                {topicsOf(q).map((tag) => (
+                {topicsOf(q).map((tag, index) => (
                   <span className="hb-tag" key={tag}>
-                    {tag}
+                    {index === 0 && <b>主 · </b>}{tag}
                   </span>
                 ))}
                 <span className={difficulty(q) === '压轴' ? 'hb-tag hb-warn' : 'hb-note'}>

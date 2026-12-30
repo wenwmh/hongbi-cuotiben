@@ -15,7 +15,6 @@ import {
   category,
   classRate,
   listQuestions,
-  topicsOf,
   type BankQuestion,
   difficulty,
   pageSize,
@@ -91,6 +90,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     ...(classId ? { summary: true } : {}),
     classId,
     poolStatus: filters.status,
+    topicId: filters.topic || undefined,
     ...(term ? { q: term, mode: 'hybrid' as const } : {}),
     offset,
     limit: pageSize,
@@ -105,25 +105,21 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const all = useQuery({
     queryKey: ['pool-questions', { poolStatus: 'all', classId }, 'catalog'],
     queryFn: ({ signal }) => loadCatalog({ poolStatus: 'all', classId, summary }, signal),
-    enabled: Boolean(page.data && (page.data.total > pageSize || filters.status !== 'all' || term)),
+    enabled: Boolean(page.data && (page.data.total > pageSize || filters.status !== 'all' || term || filters.topic)),
     staleTime: 60000,
   });
   const catalog: BankQuestion[] = all.data?.items ?? page.data?.items ?? [];
   const complete =
     all.data ??
-    (!term && filters.status === 'all' && page.data && page.data.total <= pageSize ? page.data : undefined);
+    (!term && !filters.topic && filters.status === 'all' && page.data && page.data.total <= pageSize ? page.data : undefined);
   const [selectedMap, setSelectedMap, restoring, clearReady] = useBasket(userId, complete?.items);
   const sources = useCatalogSources(papers, catalog);
   const useLegacyRates = catalog.some((q) => q.classApplicableCount == null && q.classErrorRate == null);
   const rates = useClassRates(useLegacyRates ? batches : [], sources.legacyPapers);
-  const tags = new Map<string, number>();
-  for (const q of catalog) {
-    for (const tag of topicsOf(q)) tags.set(tag, (tags.get(tag) ?? 0) + 1);
-  }
+  const scoped = Boolean(term || filters.topic);
   const custom = Boolean(
     similar ||
       filters.pending ||
-      filters.topic ||
       filters.paper ||
       filters.hide ||
       filters.type !== '全部' ||
@@ -131,11 +127,11 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
       filters.attribute !== '全部',
   );
   const ranked = useQuery({
-    queryKey: ['pool-questions', { q: term, poolStatus: filters.status, classId }, 'ranked'],
+    queryKey: ['pool-questions', { q: term, topicId: filters.topic, poolStatus: filters.status, classId }, 'ranked'],
     queryFn: ({ signal }) => loadCatalog({ ...params, summary, offset: 0 }, signal),
-    enabled: custom && Boolean(term && page.data),
+    enabled: custom && scoped && !!page.data,
   });
-  const base = term ? (ranked.data?.items ?? []) : catalog;
+  const base = scoped ? (ranked.data?.items ?? []) : catalog;
   const matches = similar ? alternatives(similar, base, new Set([similar.id])) : base;
   const filtered = !custom
     ? []
@@ -146,7 +142,6 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
         if (filters.type !== '全部' && category(q) !== filters.type + '题') return false;
         if (filters.level !== '全部' && filters.level !== difficulty(q)) return false;
         if (filters.paper && !refs.some((p) => p.id === filters.paper)) return false;
-        if (filters.topic && !topicsOf(q).includes(filters.topic)) return false;
         if (filters.pending && !requiresReview(q)) return false;
         const errorRate = classRate(q, rate);
         if (filters.hide && (errorRate != null || q.classApplicableCount)) return false;
@@ -169,8 +164,8 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const waiting = useMemo(() => catalog.filter(requiresReview).length, [catalog]);
   const deleting = manage.plan?.action === 'delete';
   const verifying = manage.plan?.action === 'verify';
-  const loading = page.isLoading || (custom && (term ? ranked.isLoading : all.isLoading));
-  const error = page.error ?? (custom && (term ? ranked.error : all.error));
+  const loading = page.isLoading || (custom && (scoped ? ranked.isLoading : all.isLoading));
+  const error = page.error ?? (custom && (scoped ? ranked.error : all.error));
 
   useEffect(() => {
     setSelectedMap((prev) => {
@@ -274,7 +269,6 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
     rates,
     page,
     all,
-    tags,
     custom,
     ranked,
     items,

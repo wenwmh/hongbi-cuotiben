@@ -88,7 +88,7 @@ function preparePaperWorkspace(state: ReturnType<typeof usePaperWorkspace>, pape
   };
 
   const executePendingDirtyAction = (action: PendingPaperDirtyAction) => {
-    if (action.kind === 'split_question') return action.open();
+    if (action.kind === 'split_question' || action.kind === 'batch_taxonomy') return action.open();
     if (action.kind === 'select_question') {
       performOutlineQuestionClick(action.qid, action.shiftKey);
       if (action.focusPartId) {

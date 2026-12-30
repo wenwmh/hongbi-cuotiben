@@ -120,7 +120,7 @@ func ExtractPaperFromDocxText(
 	if strings.TrimSpace(promptBody) != "" {
 		sys += "\n\n【提取口径模板】\n" + strings.TrimSpace(promptBody)
 	}
-
+	sys += "\n" + topicInstruction
 	sys += "\n逐张查看随附的 [IMG:id] 像素，按原位置关联 figureImageId。几何图、坐标系、数轴用 geometry，函数图用 function_plot，电路用 circuit，统计图用 chart。只有确定为非数理插图才用 illustration。手写、红批、答案、解题提示均标记 figureSpoiler=true；未附图、无法判定、位置不清时标记 figureNeedsReview=true。两项均须明确填写。禁止生成图片存储键。缺图无法解答时答案和解析留空，禁止填写缺图说明。"
 	chunks := splitDocxTextIntoChunks(text, docxChunkMaxChars)
 	hasAnswerDoc := strings.TrimSpace(answerText) != ""

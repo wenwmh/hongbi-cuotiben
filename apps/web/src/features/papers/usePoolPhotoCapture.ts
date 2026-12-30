@@ -1,3 +1,4 @@
+import { useCreatingTopic } from '../bank/taxonomy';
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -9,7 +10,7 @@ import {
   type PoolQuestionView,
 } from '@hongbi/schema';
 import { api, ApiError } from '@/lib/api';
-import { initialDraft, usePoolPhotos, type PoolPhotoDraft, type PoolPhotoItem } from './PoolPhotoSession';
+import { initialDraft, photoTopics, usePoolPhotos, type PoolPhotoDraft, type PoolPhotoItem } from './PoolPhotoSession';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 
 function isRejected(error: unknown) {
@@ -69,7 +70,7 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
   const draft = activePhoto ? activePhoto.draft ?? initialDraft() : manual;
   const {
     subject, kind, optionLayout, maxScoreText, stemLatex, optionsText, answerLatex,
-    analysisLatex, kpText, figureCaption, keepCroppedFigure, alsoAddToPaper, targetPaperId,
+    analysisLatex, figureCaption, keepCroppedFigure, alsoAddToPaper, targetPaperId,
   } = draft;
   const [formError, setFormError] = useState<string>();
   const [receipt, setReceipt] = useState<string>();
@@ -116,10 +117,7 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
             .split('\n')
             .map((s) => s.trim())
             .filter(Boolean);
-      const knowledgePoints = kpText
-        .split(/[,，、\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const knowledgePoints = photoTopics(draft);
       const inlineFigure =
         keepCroppedFigure && recognized?.croppedFigure ? recognized.croppedFigure : undefined;
       const recQ = recognized?.question;
@@ -258,7 +256,7 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
   });
 
   const busy = saveMutation.isPending || saveLock.locked || photoItems.some((item) => item.status === 'saving');
-  const locked = busy || choosing || unknown || storage === 'loading' || Boolean(activePhoto && activePhoto.status !== 'ready');
+  const locked = useCreatingTopic() || busy || choosing || unknown || storage === 'loading' || Boolean(activePhoto && activePhoto.status !== 'ready');
   const canSubmit = !locked && !receipt && stemLatex.trim() && (!addToPaper || target);
   const submitLabel = addToPaper ? '存入题库并加入试卷' : '存入题库';
 

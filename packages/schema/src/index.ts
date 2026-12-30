@@ -1153,6 +1153,17 @@ export const sortPagesOutput = z.object({
   note: z.string().default(''),
 });
 export type SortPagesOutput = z.output<typeof sortPagesOutput>;
+export const taxonomyNode = z.object({
+  id, parentId: id.nullable(), name: safeText(400).refine(name => !!name.trim()),
+  subject: safeText(200), sortOrder: z.int32(), questionCount: count,
+});
+export type TaxonomyNode = z.output<typeof taxonomyNode>;
+export const batchTaxonomyInput = z.strictObject({
+  questionIds: z.array(id).min(1).max(200).refine(ids => new Set(ids).size === ids.length),
+  topicIds: z.array(id).min(1).max(100).refine(ids => new Set(ids).size === ids.length),
+  mode: z.enum(['append', 'replace']),
+});
+export type BatchTaxonomyInput = z.input<typeof batchTaxonomyInput>;
 export const topic = z.object({ id, ownerId: id, title, createdAt: date });
 const correctionImageMime = z.enum(['image/jpeg', 'image/png', 'image/webp']);
 export const correctionAiReview = z.object({
@@ -1810,25 +1821,14 @@ export type AdminOverview = z.output<typeof adminOverview>;
 export type AdminClassSummary = z.output<typeof adminClassSummary>;
 export type AdminEngineSummary = z.output<typeof adminEngineSummary>;
 export const entities = {
-  users: account,
-  sessions: session,
-  providers: storedProvider,
-  promptTemplates: promptTemplate,
-  classes: classRoom,
-  memberships: membership,
-  questions: poolQuestion,
-  papers: paper,
-  paperItems: paperItem,
-  paperQuestions: paperQuestion,
-  batches: batch,
-  submissions: submission,
-  questionResults: questionResult,
-  assignments: assignment,
-  assignmentSubmissions: assignmentSubmission,
-  topics: topic,
-  mistakes: mistake,
-  documentPages: documentPage,
-  spatialRegions: spatialRegion,
+  users: account, sessions: session,
+  providers: storedProvider, promptTemplates: promptTemplate,
+  classes: classRoom, memberships: membership,
+  questions: poolQuestion, papers: paper, paperItems: paperItem, paperQuestions: paperQuestion,
+  batches: batch, submissions: submission, questionResults: questionResult,
+  assignments: assignment, assignmentSubmissions: assignmentSubmission,
+  topics: topic, mistakes: mistake,
+  documentPages: documentPage, spatialRegions: spatialRegion,
 };
 export type Entities = { [K in keyof typeof entities]: z.output<(typeof entities)[K]> };
 export type EntityInput<K extends keyof Entities> = z.input<(typeof entities)[K]>;

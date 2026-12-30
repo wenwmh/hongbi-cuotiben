@@ -1,3 +1,4 @@
+import { QuestionArchive } from './QuestionArchive';
 import { Link } from 'react-router-dom';
 import { paperTabPath } from './usePaperList';
 import { Camera, Upload, PenLine, Search } from 'lucide-react';
@@ -61,6 +62,7 @@ export function Bank(props: BankProps) {
               {!!photos.missing && '（' + photos.missing + ' 道未恢复）'}
             </button>
           )}
+          <QuestionArchive selected={bank.selected.map(q => q.id)} />
           <button className="hb-btn" onClick={() => setEditing('new')}>
             <PenLine size={15} />
             手动录题
@@ -86,7 +88,7 @@ export function Bank(props: BankProps) {
                 resetFocus();
                 setSimilar(undefined);
                 setTerm(query.trim());
-                if (query.trim() === term && !offset) void (custom && term ? ranked : page).refetch();
+                if (query.trim() === term && !offset) void (custom && (term || filters.topic) ? ranked : page).refetch();
                 search.current?.focus();
               }}
             >
