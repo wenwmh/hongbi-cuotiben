@@ -170,10 +170,6 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 	if err != nil {
 		return failRegrade(err)
 	}
-	modelCfg, err := ResolveModelConfig(ctx, q, deps.Box, batch.OwnerID, derefStr(batch.ProviderID), "grade", true)
-	if err != nil {
-		return failRegrade(err)
-	}
 	tplID := batch.PromptTemplateID
 	if effTplID != nil {
 		tplID = effTplID
@@ -188,28 +184,61 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 	var regradeNotice *string
 	pageCount := int(sub.PageCount)
 	expMax := row.MaxScore
-	graded, err := RegradeSingleQuestion(ctx, GradingInput{
-		Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
-		References: refImages, Questions: standards, CalibrationExamples: opts.CalibrationExamples,
-		ReferenceText: batch.ReferenceText, Instructions: combinedInstr, PromptBody: promptBody,
-		HighRes: true, Tools: tools, ExecuteTool: execTool,
-		OnMeta: func(meta *AIMeta) { usage.add("grade", meta) },
-		OnAnswerSheetDetected: func(n string) {
-			if regradeNotice == nil && n != "" {
-				cp := n
-				regradeNotice = &cp
-			}
-		},
-	}, RegradeTarget{
-		QuestionNo: row.QuestionNo, Page: int(row.Page), Pages: rowPages,
-		PageKnown: &pageKnown, PageCount: &pageCount, ExpectedMaxScore: &expMax, LoadPages: loadPages,
-	})
-	if err != nil {
-		return failRegrade(err)
-	}
+	var graded *GradedQuestion
+	if opts.RecheckOnly {
+		graded, err = restorePrimary(row)
+		if err != nil {
+			return failRegrade(err)
+		}
+		for _, n := range graded.Pages {
+			pageKeys[n] = SubmissionPageKey(submissionSetID(sub.ID, sub.RenderedPageSetID), n, "full")
+		}
+	} else {
+		modelCfg, err := ResolveModelConfig(ctx, q, deps.Box, batch.OwnerID, derefStr(batch.ProviderID), "grade", true)
+		if err != nil {
+			return failRegrade(err)
+		}
+		graded, err = RegradeSingleQuestion(ctx, GradingInput{
+			Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
+			References: refImages, Questions: standards, CalibrationExamples: opts.CalibrationExamples,
+			ReferenceText: batch.ReferenceText, Instructions: combinedInstr, PromptBody: promptBody,
+			HighRes: true, Tools: tools, ExecuteTool: execTool,
+			OnMeta: func(meta *AIMeta) { usage.add("grade", meta) },
+			OnAnswerSheetDetected: func(n string) {
+				if regradeNotice == nil && n != "" {
+					cp := n
+					regradeNotice = &cp
+				}
+			},
+		}, RegradeTarget{
+			QuestionNo: row.QuestionNo, Page: int(row.Page), Pages: rowPages,
+			PageKnown: &pageKnown, PageCount: &pageCount, ExpectedMaxScore: &expMax, LoadPages: loadPages,
+		})
+		if err != nil {
+			return failRegrade(err)
+		}
 
-	// Also support Ask implementations returning usage on the result only.
-	usage.add("grade", graded.AIMeta)
+		// Also support Ask implementations returning usage on the result only.
+		usage.add("grade", graded.AIMeta)
+		standard := MatchStandard(row.QuestionNo, standards)
+		if standard == nil {
+			standard = &StandardItem{No: row.QuestionNo, MaxScore: row.MaxScore}
+		}
+		*graded = CheckStandard(*graded, standard)
+	}
+	batch.Instructions = combinedInstr
+	worker := GradeSubmissionWorker{Deps: deps}
+	key := NormalizeQuestionNo(row.QuestionNo)
+	entries, metas, audits := worker.runAdversarialRechecks(ctx, batch, sqlcgen.UpdateSubmissionStateRow{
+		ID: sub.ID, PageCount: sub.PageCount, RenderedPageSetID: sub.RenderedPageSetID,
+	}, []GradedQuestion{*graded}, standards, hasFormal, promptBody, refImages, tools, execTool, "")
+	for _, meta := range metas[key] {
+		usage.add("recheck", meta)
+	}
+	graded.AIMeta = attachRecheckMetas(graded.AIMeta, metas[key], sub.ID, key)
+	if entries[key].Recheck != nil && !entries[key].Recheck.Agreed || incompleteRecheckMessage(audits[key]) != "" {
+		graded.Status = "needs_review"
+	}
 	if !hasFormal && graded.Verdict != "correct" && graded.FigureBBox != nil {
 		pg := graded.Page
 		if graded.FigurePage != nil {
@@ -222,7 +251,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 			writtenCropped = &figKey
 		}
 	}
-	if ShouldPersistAnswerSlice(graded.Verdict, graded.Status, ExtractResultPositionWarning(*graded) != "", false) &&
+	if !opts.RecheckOnly && ShouldPersistAnswerSlice(graded.Verdict, graded.Status, ExtractResultPositionWarning(*graded) != "", false) &&
 		(len(graded.AnswerRegions) > 0 || graded.AnchorY != nil) {
 		sk := BuildAnswerSliceKey(sub.ID, row.QuestionNo)
 		if ok, cropErr := CropAnswerSliceZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys, graded.AnswerRegions, graded.Page, graded.AnchorY, sk, deps.Logger); cropErr != nil {
@@ -234,7 +263,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 
 	if err := w.commitRegradeTx(ctx, regradeCommitInput{
 		batchID: batch.ID, subID: sub.ID, rowID: row.ID, activeReqID: activeReqID,
-		ownerID: batch.OwnerID, usage: usage,
+		ownerID: batch.OwnerID, usage: usage, entry: entries[key], audit: audits[key],
 		graded: graded, writtenCropped: writtenCropped, writtenSlice: writtenSlice, regradeNotice: regradeNotice,
 	}); err != nil {
 		return failRegrade(err)

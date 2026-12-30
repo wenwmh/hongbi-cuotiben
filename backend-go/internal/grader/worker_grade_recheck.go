@@ -40,10 +40,6 @@ func localRecheckReason(row GradedQuestion, std *StandardItem) string {
 		return ""
 	}
 	answer := strings.TrimSpace(row.StudentAnswerLatex)
-	if row.Verdict == "blank" && *row.Score == 0 && row.SelectedOption == nil &&
-		(answer == "" || answer == "未答" || answer == "空白" || answer == "未作答") && derefStr(row.WrongExcerptLatex) == "" {
-		return "local_verified_blank"
-	}
 	if row.Verdict != "correct" || !SameScore(*row.Score, row.MaxScore) || derefStr(row.ErrorTag) != "" {
 		return ""
 	}
@@ -185,9 +181,11 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 				}
 				row := targets[idx]
 				done := int(completed.Load()) + 1
-				_, _ = w.updateSubmissionState(ctx, sub.ID, procToken, "grading",
-					fmt.Sprintf("正在独立挑刺复核第 %s 题（%d/%d）", row.QuestionNo, done, len(targets)),
-					nil, sub.PageCount, sub.RenderedPageSetID)
+				if procToken != "" {
+					_, _ = w.updateSubmissionState(ctx, sub.ID, procToken, "grading",
+						fmt.Sprintf("正在独立复核第 %s 题（%d/%d）", row.QuestionNo, done, len(targets)),
+						nil, sub.PageCount, sub.RenderedPageSetID)
+				}
 				k := NormalizeQuestionNo(row.QuestionNo)
 				std := stdMap[k]
 				var paperIDForSig *string
@@ -207,12 +205,7 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 					Engine: w.Deps.Engine, Ask: rcAsk, Config: *rcCfg, ModelName: rcCfg.Model,
 					Pages: qPages, References: refImages, QuestionNo: row.QuestionNo,
 					ExpectedMaxScore: row.MaxScore, Standard: std,
-					Primary: RecheckPrimarySummary{
-						QuestionNo: row.QuestionNo, Verdict: row.Verdict, Score: row.Score,
-						MaxScore: row.MaxScore, Status: row.Status, StudentAnswerLatex: row.StudentAnswerLatex,
-						StudentSteps: row.StudentSteps, StepScores: row.StepScores, PartResults: row.PartResults,
-						ErrorTag: row.ErrorTag, Comment: row.Comment,
-					},
+					Primary:      primarySummary(row),
 					TemplateBody: promptBody, Instructions: batch.Instructions, ReferenceText: batch.ReferenceText,
 					Tools: tools, ExecuteTool: execTool,
 					OnMeta: func(m *AIMeta) {

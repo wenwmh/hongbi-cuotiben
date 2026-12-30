@@ -13,7 +13,10 @@ export interface Task {
 
 export function useReviewSnapshot(batchId: string, student: boolean) {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ['batch', batchId], queryFn: () => api.getBatch(batchId) });
+  const query = useQuery({
+    queryKey: ['batch', batchId], queryFn: () => api.getBatch(batchId),
+    refetchInterval: ({ state }) => state.data?.reportGate?.blockers.some((b) => b.reviewState === 'regrading') ? 2500 : false,
+  });
   const batch = query.data?.id === batchId ? query.data : undefined;
   const papers = batch?.submissions ?? [];
   const pending = papers.filter((paper) => paper.status === 'done' && paper.needsReviewCount > 0);
@@ -21,6 +24,8 @@ export function useReviewSnapshot(batchId: string, student: boolean) {
     queries: pending.map(({ id }) => ({
       queryKey: ['submission', id],
       queryFn: () => api.getSubmission(id),
+      refetchInterval: (query: { state: { data?: SubmissionDetail } }) =>
+        query.state.data?.results.some((row) => row.status === 'regrading') ? 2500 : false,
       retry: false,
     })),
   });

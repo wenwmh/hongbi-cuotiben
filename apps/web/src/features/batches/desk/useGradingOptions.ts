@@ -126,7 +126,7 @@ export function useGradingOptions(
   const defaultHighRes = Boolean(me?.prefs.defaultHighRes);
   const defaultSolveBeforeGrade = Boolean(me?.prefs.defaultSolveBeforeGrade);
   const defaultRecheckMode: 'off' | 'smart' =
-    me?.prefs.defaultRecheckMode === 'smart' ? 'smart' : 'off';
+    me?.prefs.defaultRecheckMode === 'off' ? 'off' : 'smart';
 
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
   const assigningForAnotherTeacher = Boolean(asgnTargetOwnerId && asgnTargetOwnerId !== me?.id);

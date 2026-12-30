@@ -1404,6 +1404,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/submissions/{id}/recheck:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      operationId: retryIncompleteRechecks
+      summary: Queue incomplete independent reviews without replacing primary grades
+      tags: [Grading]
+      x-roles: [admin, teacher]
+      responses:
+        '202':
+          description: Number of queued questions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queued]
+                properties:
+                  queued: {type: integer, minimum: 0}
+        '400': {description: Invalid parameters}
+        '401': {description: Authentication required}
+        '403': {description: Forbidden}
+        '404': {description: Record missing}
+        '409': {description: Submission is busy or independent review disabled}
+        '429': {description: Rate limit exceeded}
   /api/batches/{id}/report:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
@@ -7619,7 +7643,7 @@ paths:
           type: string
     post:
       operationId: postResultsByResultIdResolveRecheck
-      summary: "Accept primary grade or adversarial recheck finding"
+      summary: "Accept primary grade or independent review finding"
       tags:
         - Grading
       x-roles:
@@ -12180,8 +12204,7 @@ components:
           type: boolean
         solveBeforeGrade:
           type: boolean
-        recheckMode:
-          type: string
+        recheckMode: {enum: [smart, 'off'], default: smart}
     PatchSubmissionRequest:
       type: object
       minProperties: 1
@@ -12374,6 +12397,8 @@ components:
         reviewState: {enum: [pending, resolved, deferred, retake_requested]}
         reviewReasonCode: {enum: [reading_diff, step_score, composite_part, stroke_annotation, missing_page]}
         reviewPrompt: {type: string}
+        intentSummary: {type: string}
+        decisionSource: {type: string}
         primaryReading: {type: string}
         recheckReading: {type: string}
         reviewCandidates:
@@ -12655,6 +12680,8 @@ components:
         outcome: {type: string}
         earnedScore: {type: number}
         rationale: {type: string}
+        stepScores: {type: array, maxItems: 30, items: {type: object}}
+        partScores: {type: array, maxItems: 20, items: {type: object}}
     ReportGate:
       type: object
       required: [canGenerate, blockers]
@@ -12671,6 +12698,7 @@ components:
               resultId: {type: string}
               questionNo: {type: string}
               reviewState: {type: string}
+              reason: {type: string}
     ReportStat:
       type: object
       properties:

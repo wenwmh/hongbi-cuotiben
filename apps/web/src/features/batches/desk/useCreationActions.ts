@@ -141,7 +141,7 @@ export function useCreationActions(
       ...(omitPromptTemplate ? {} : { promptTemplateId: asgnPromptTemplateId || null }),
       highRes,
       solveBeforeGrade,
-      recheckMode,
+      ...(assigningForAnotherTeacher && form.recheckModeOverride == null ? {} : { recheckMode }),
       referenceText: referenceText.trim(),
       instructions: instructions.trim(),
     };

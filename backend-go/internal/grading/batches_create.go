@@ -365,7 +365,7 @@ func extractDefaultGradePrompt(prefs []byte) string {
 }
 
 func extractDefaultGradingPrefs(prefs []byte) (highRes bool, solveBefore bool, recheckMode string) {
-	recheckMode = "off"
+	recheckMode = "smart"
 	var p struct {
 		DefaultHighRes          bool   `json:"defaultHighRes"`
 		DefaultSolveBeforeGrade bool   `json:"defaultSolveBeforeGrade"`
@@ -374,8 +374,8 @@ func extractDefaultGradingPrefs(prefs []byte) (highRes bool, solveBefore bool, r
 	if json.Unmarshal(prefs, &p) == nil {
 		highRes = p.DefaultHighRes
 		solveBefore = p.DefaultSolveBeforeGrade
-		if p.DefaultRecheckMode == "smart" {
-			recheckMode = "smart"
+		if p.DefaultRecheckMode == "off" {
+			recheckMode = "off"
 		}
 	}
 	return highRes, solveBefore, recheckMode

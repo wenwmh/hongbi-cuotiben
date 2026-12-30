@@ -227,14 +227,8 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 				}
 				auditRec.Evidence = &ReviewEvidence{Reason: "missing_page"}
 			}
+			applyRecheck(&row, validRecheck, &auditRec, activeStdByNorm[key])
 			nextStatus := row.Status
-			if message := incompleteRecheckMessage(auditRec); message != "" {
-				nextStatus = "needs_review"
-				row.Comment = joinNonEmptyLines(row.Comment, message)
-			}
-			if validRecheck != nil && validRecheck.Status == "pending" {
-				nextStatus = "needs_review"
-			}
 			combinedMeta := attachRecheckMetas(row.AIMeta, in.recheckMetasByNorm[key], s.ID, key)
 			if row.PositionWarning != "" && combinedMeta != nil && combinedMeta.PositionWarning == "" {
 				cp := *combinedMeta

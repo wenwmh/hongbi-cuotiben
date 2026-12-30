@@ -1,3 +1,4 @@
+import type { ReviewCandidate } from '@hongbi/schema';
 import { useQueryClient } from '@tanstack/react-query';
 import { appendQuickCommentPhrase } from '../batches/QuickCommentChips';
 import { formatScore, sanitizeGradingDisplayText } from '@/lib/format';
@@ -108,7 +109,7 @@ export function useGradeActions(card: GradeCardProps, draft: GradeDraft, writes:
   const needsScore = item.score === null || (pendingReview && item.verdict === 'review');
   const canConfirm = !saving && !hasUnsavedEdits && (!alreadyConfirmed || advance) &&
     (!deciding || review.count === review.differences.length);
-  const confirm = (whole?: ReviewChoice) => {
+  const confirm = (whole?: ReviewChoice | ReviewCandidate) => {
     if (!canConfirm || isResultSaving(queryClient, item.submissionId, item.id)) return;
     if (!whole && !deciding && needsScore) {
       if (item.maxScore === 0) push('请先选择本题的掌握情况', 'info');
@@ -121,9 +122,13 @@ export function useGradeActions(card: GradeCardProps, draft: GradeDraft, writes:
       questionNo: item.questionNo,
       wasNeedsReview: advance || requiresReview(item),
     };
+    if (typeof whole === 'object') {
+      resolveRecheckMutation.mutate({ ...write, selection: { candidateKey: whole.key }, expectedUpdatedAt: item.updatedAt });
+      return;
+    }
     const decision = review.decision(whole ?? (deciding ? undefined : 'primary'));
     if (typeof decision === 'string') {
-      resolveRecheckMutation.mutate({ ...write, choice: decision, expectedUpdatedAt: item.updatedAt });
+      resolveRecheckMutation.mutate({ ...write, selection: { choice: decision }, expectedUpdatedAt: item.updatedAt });
     } else if (alreadyConfirmed) {
       onAfterReview(item.id, item.submissionId, true);
     } else {

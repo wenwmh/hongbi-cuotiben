@@ -4,6 +4,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
 import { ReviewWorkbench } from './ReviewWorkbench';
+import { retryIncompleteRechecks } from '@/lib/reviewStateApi';
 
 const api = vi.hoisted(() => ({
   generateBatchSummary: vi.fn(), listClasses: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), me: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/lib/api')>();
   return { ...original, api: { ...original.api, ...api } };
 });
+vi.mock('@/lib/reviewStateApi', () => ({ retryIncompleteRechecks: vi.fn() }));
 vi.mock('@/lib/assignmentsApi', () => ({ assignmentsApi }));
 
 function paper(number: number, overrides = {}) {
@@ -108,7 +110,7 @@ describe('复核队列与判分面板', () => {
     expect(screen.getByText('暂无分步依据 · 整题 5 分')).toBeVisible();
     expect(screen.queryByText('逐项调分')).toBeNull();
     expect(screen.queryByText(/— \/ 0 分/)).toBeNull();
-    expect(button('确认 0 分 Y')).toBeEnabled();
+    expect(button('是，给 0 分 Y')).toBeEnabled();
     click(/手动判分/);
     fill(/手填得分/, '2.5');
     expect(button('提交手动判分')).toBeEnabled();
@@ -117,7 +119,7 @@ describe('复核队列与判分面板', () => {
 
   it('Y 键提交按钮明示的初审分值', async () => {
     await openReview({ score: 1.5 });
-    expect(button('确认 1.5 分 Y')).toBeEnabled();
+    expect(button('是，给 1.5 分 Y')).toBeEnabled();
     api.patchResult.mockReturnValue(new Promise(() => {}));
     fireEvent.keyDown(window, { key: 'y' });
     await waitFor(() => expect(api.patchResult).toHaveBeenCalledWith('r1', expect.objectContaining({ score: 1.5 })));
@@ -316,7 +318,7 @@ describe('复核队列与判分面板', () => {
     fireEvent.load(screen.getByAltText(/学生1 · 原卷/));
     expect(screen.queryByText(/确认并提交纸质/)).toBeNull();
     expect(screen.queryByText('取消调整')).toBeNull();
-    expect(button('确认 2 分 Y')).toBeEnabled();
+    expect(button('是，给 2 分 Y')).toBeEnabled();
     fail();
     fireEvent.click(screen.getByRole('checkbox'));
     click(/Q2/);
@@ -356,13 +358,54 @@ describe('复核队列与判分面板', () => {
     expect(api.patchResult).not.toHaveBeenCalled();
   });
 
-  it('服务端明确允许生成讲评时调用生成接口', async () => {
+  // @regression HB-REG-REAL-E2E-20261229
+  it('两次读数、理由、思路和每条疑点同时可见', async () => {
+    await openReview({ primaryReading: 'x=1', recheckReading: 'x=-1', reviewPrompt: '是否保留负号？',
+      intentSummary: '移项后两边同除', comment: '初审认为符号有误',
+      recheck: { status: 'pending', score: 4, verdict: 'correct', comment: '末行保留了负号',
+        issues: ['符号有涂改', '端点未核实'], stepScores: [{ step: '推导', score: 4, maxScore: 4 }] } });
+    for (const text of ['x=1', 'x=-1', '是否保留负号？', '移项后两边同除', '初审认为符号有误', '末行保留了负号', '符号有涂改', '端点未核实']) {
+      expect(screen.getByText(text)).toBeVisible();
+    }
+    expect(screen.getByRole('table')).toHaveTextContent('4/4');
+  });
+
+  // @regression HB-REG-REAL-E2E-20261229
+  it('超额题显示中文原因，点击补复核只提交当前答卷', async () => {
+    vi.mocked(retryIncompleteRechecks).mockResolvedValue({ queued: 1 });
+    await openReview({ recheckStatus: 'skipped', recheckReason: 'budget_exceeded' });
+    expect(screen.getByText(/已达到单卷自动复核上限/)).toBeVisible();
+    expect(screen.queryByText(/budget_exceeded/)).toBeNull();
+    click('一键补复核');
+    await waitFor(() => expect(vi.mocked(retryIncompleteRechecks).mock.calls[0][0]).toBe('s1'));
+    expect(api.patchResult).not.toHaveBeenCalled();
+  });
+
+  // @regression HB-REG-REAL-E2E-20261229
+  it('在途复核阻塞报告并提供直达题目的链接', async () => {
     const { client, batch } = await openReview();
     act(() => { client.setQueryData(['batch', 'b'], {
-      ...batch, reportGate: { canGenerate: true, blockers: [] },
-      submissions: batch.submissions.map((sub) => ({ ...sub, needsReviewCount: 0 })),
+      ...batch, reportGate: { canGenerate: false, blockers: [
+        { submissionId: 's1', resultId: 'r1', questionNo: '1', label: '学生1', reviewState: 'regrading', reason: '正在补复核' },
+      ] }, submissions: batch.submissions.map((s) => ({ ...s, needsReviewCount: 0 })),
     }); });
-    fireEvent.click(await screen.findByRole('button', { name: '生成讲评报告' }));
-    await waitFor(() => expect(api.generateBatchSummary).toHaveBeenCalledWith('b'));
+    const link = await screen.findByRole('link', { name: /学生1.*正在补复核/ });
+    expect(link).toHaveAttribute('href', '/batches/b/submissions/s1?resultId=r1');
+    expect(api.generateBatchSummary).not.toHaveBeenCalled();
+  });
+
+  // @regression HB-REG-REAL-E2E-20261229
+  it('最后一题保存且门禁打开后立即跳到分析报告', async () => {
+    const { client, batch, router, submissions } = await openReview();
+    const pending = { ...batch, reportGate: { canGenerate: false, blockers: [
+      { submissionId: 's1', resultId: 'r1', questionNo: '1', label: '学生1', reviewState: 'pending' },
+    ] }, submissions: [submissions[0]] };
+    act(() => { client.setQueryData(['batch', 'b'], pending); });
+    api.getBatch.mockResolvedValue({ ...pending, reportGate: { canGenerate: true, blockers: [] },
+      submissions: [{ ...submissions[0], needsReviewCount: 0 }] });
+    api.patchResult.mockResolvedValue({ ...submissions[0].results[0], status: 'ok', updatedAt: 'v2' });
+    fireEvent.keyDown(window, { key: 'y' });
+    await waitFor(() => expect(router.state.location.pathname + router.state.location.search).toBe('/batches/b?tab=stats'));
+    expect(api.generateBatchSummary).not.toHaveBeenCalled();
   });
 });

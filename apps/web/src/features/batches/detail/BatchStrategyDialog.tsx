@@ -67,7 +67,7 @@ export function BatchStrategyDialog({ detail, strategy }: {
           if (!strategyBatchId || strategyLock.lockedRef.current) return;
           setStrategyFormError(undefined);
           const solveChanged = strategySolveBeforeGrade !== Boolean(batch.solveBeforeGrade);
-          const recheckChanged = strategyRecheckMode !== (batch.recheckMode ?? 'off');
+          const recheckChanged = strategyRecheckMode !== (batch.recheckMode ?? 'smart');
           const { assessmentDate, assessmentSource } = assessment.values;
           const sourceChanged = assessmentSource !== batch.assessmentSource;
           const dateChanged = assessmentDate !== batch.assessmentDate;
@@ -162,9 +162,9 @@ export function BatchStrategyDialog({ detail, strategy }: {
             className="mt-0.5"
           />
           <span>
-            <span id="strategy-recheck-label" className="font-medium">高分题与存疑题自动复核</span>
+            <span id="strategy-recheck-label" className="font-medium">自动独立复核</span>
             <span className="block text-xs text-[var(--ink-muted)]">
-              独立复核解答题、≥6 分题与存疑题；有分歧时提示教师一键裁定
+              独立核验作答和判分，有分歧时交由教师裁定
             </span>
           </span>
         </label>

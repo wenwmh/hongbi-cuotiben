@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
-import type { Submission } from '@hongbi/schema';
+import type { BatchDetail, Submission } from '@hongbi/schema';
 import { ArrowRight, Send } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
 
@@ -22,13 +23,13 @@ export function BatchTriageCallout({
   onRequestBatchReturn?: () => void;
 }) {
   const navigate = useNavigate();
+  const gate = useQueryClient().getQueryData<BatchDetail>(['batch', batchId])?.reportGate;
   const reviewSubs = useMemo(
     () => submissions.filter((s) => s.status === 'done' && s.needsReviewCount > 0),
     [submissions],
   );
 
   if (totalNeedsReview > 0 && reviewSubs.length > 0) {
-    const firstSub = reviewSubs[0];
     return (
       <div
         data-slot="batch-triage-callout"
@@ -70,7 +71,7 @@ export function BatchTriageCallout({
             size="sm"
             variant="brand"
             className="max-sm:min-h-[40px]"
-            onClick={() => navigate(`/batches/${batchId}/submissions/${firstSub.id}?filter=review`)}
+            onClick={() => navigate(`/batches/${batchId}/review`)}
           >
             开始连续裁定
             <ArrowRight className="h-3.5 w-3.5" />
@@ -113,5 +114,12 @@ export function BatchTriageCallout({
     );
   }
 
+  if (gate?.canGenerate !== false && !isOnlineAssignment && !runningCount && !totalNeedsReview && submissions.length > 0 &&
+    submissions.every((sub) => sub.status === 'done')) {
+    return <div data-slot="batch-triage-callout" className="flex items-center justify-between gap-3 rounded-md bg-[var(--verdict-correct-tint)] px-4 py-3">
+      <span>已核清全部 {submissions.length} 份答卷</span>
+      <Link className="desk-primary" to={'/batches/' + batchId + '?tab=stats'}>查看分析报告<ArrowRight /></Link>
+    </div>;
+  }
   return null;
 }

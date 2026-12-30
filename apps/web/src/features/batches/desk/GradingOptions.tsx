@@ -141,10 +141,10 @@ export function GradingOptions({ model, formPrefix }: { formPrefix: string; mode
               />
               <span>
                 <span id={`${formPrefix}-recheck-label`} className="font-medium">
-                  高分题与存疑题自动复核
+                  自动独立复核
                 </span>
                 <span className="block text-[12px] text-[var(--ink-muted)]">
-                  对解答题、高分题与存疑题二次独立核验，有分歧时交由教师裁定
+                  独立核验作答和判分，有分歧时交由教师裁定
                 </span>
               </span>
             </label>

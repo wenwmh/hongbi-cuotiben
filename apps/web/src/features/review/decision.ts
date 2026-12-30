@@ -1,24 +1,15 @@
-import { rubricList, type PartResult, type StepScoreItem } from '@hongbi/schema';
+import { rubricList, type PartResult, type ReviewCandidate, type StepScoreItem } from '@hongbi/schema';
 import type { api } from '@/lib/api';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
 
 export const filters = ['全部', '读数分歧', '过程分存疑', '复合多小问', '涂改与辅助线', '缺页待补拍', '暂挂'] as const;
 export type Filter = typeof filters[number];
 export type GradePatch = Parameters<typeof api.patchResult>[1];
-type CandidateKey = 'primary' | 'alternate' | 'alternate_2' | 'alternate_3';
+type CandidateKey = ReviewCandidate['key'];
 export type Decision = { choice: 'primary' | 'recheck' } | { patch: GradePatch }
   | { candidateKey: CandidateKey } | { action: 'defer' | 'request-retake' | 'resume' };
 export type Candidate = { label: string; score: number; outcome?: ReviewResult['verdict']; decision: Decision };
 
-// Optional fields keep pre-R1 submissions readable during a rolling upgrade.
-interface ReviewCandidate {
-  key: CandidateKey;
-  label: string;
-  reading: string;
-  earnedScore: number;
-  rationale: string;
-  outcome: Exclude<ReviewResult['verdict'], 'review'>;
-}
 const categories = {
   reading_diff: '读数分歧',
   step_score: '过程分存疑',
@@ -26,15 +17,42 @@ const categories = {
   stroke_annotation: '涂改与辅助线',
   missing_page: '缺页待补拍',
 } as const;
-export type ReviewResult = EnrichedSubmissionResult & {
-  recheckReason?: string | null;
-  reviewState?: 'pending' | 'resolved' | 'deferred' | 'retake_requested';
-  reviewReasonCode?: keyof typeof categories;
-  reviewPrompt?: string;
-  primaryReading?: string;
-  recheckReading?: string;
-  reviewCandidates?: ReviewCandidate[];
+export type ReviewResult = EnrichedSubmissionResult;
+
+const explanations: Record<string, string> = {
+  recheck_mode_off: '本批次已关闭独立复核',
+  budget_exceeded: '已达到单卷自动复核上限，本题尚未复核',
+  timeout: '独立复核超时',
+  rate_limited: '独立复核请求过多，请稍后重试',
+  canceled: '独立复核中断',
+  provider_unavailable: '复核模型暂不可用',
+  validation_error: '复核结果未通过分数或格式校验',
+  upstream_error: '复核服务暂时异常',
+  single_regrade: '本题上次单题重批后未做独立复核',
+  pages_unavailable: '原卷图像暂不可用，请核对上传的页面',
+  incomplete_pages: '作答页不完整，请补拍',
+  missing_page: '缺少作答页，请补拍',
+  unlocated_missed: '未定位到本题作答，请对照原卷核实',
+  standard_changed: '评分标准已更新，请重新批阅',
+  not_evaluated: '本题尚未完成独立复核',
+  teacher_overridden: '教师已手动判分',
+  local_verified_choice: '选择题已按标准答案核验',
+  local_verified_fill: '填空题已按标准答案核验',
+  local_verified_blank: '已核验为空白作答',
+  reading_mismatch: '两次批阅的作答读数未能相互印证',
+  score_or_verdict_mismatch: '两次批阅的得分或判定不同',
+  rubric_step_mismatch: '两次批阅的采分点明细不同',
+  composite_part_mismatch: '两次批阅的小问明细不同',
+  recheck_issues_flagged: '独立复核仍有疑点',
+  failed: '独立复核失败',
+  skipped: '尚未完成独立复核',
+  not_requested: '未发起独立复核',
 };
+
+export function technicalReason(code?: string | null) {
+  if (!code) return '';
+  return Object.hasOwn(explanations, code) ? explanations[code] : '复核未能确认，请核对原卷';
+}
 
 export function pauseState(item: ReviewResult) {
   if (item.reviewState === 'retake_requested') return '待补拍';
@@ -42,13 +60,13 @@ export function pauseState(item: ReviewResult) {
 }
 
 export function reason(item: ReviewResult) {
-  return item.recheck?.issues?.find(Boolean) || item.recheckReason || item.comment;
+  return [technicalReason(item.recheckReason), ...(item.recheck?.issues ?? [])].filter(Boolean).join('；');
 }
 
 export function category(item: ReviewResult): Filter {
   if (item.reviewState === 'retake_requested') return '缺页待补拍';
   if (item.reviewReasonCode && categories[item.reviewReasonCode]) return categories[item.reviewReasonCode];
-  const detail = [reason(item), item.recheck?.comment].join(' ');
+  const detail = [reason(item), item.comment, item.recheck?.comment].join(' ');
   if (/missing|retake|缺页|漏页|补拍|未收到/.test(detail)) return '缺页待补拍';
   if (/mark|diagram|涂改|辅助线/.test(detail) ||
     item.answerRegions?.some((region) => region.kind === 'annotated_figure')) return '涂改与辅助线';
@@ -81,13 +99,22 @@ export function validScore(value: unknown, max: number): value is number {
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
+export function candidateText(option: ReviewCandidate) {
+  const steps = (option.stepScores ?? []).map((s) => s.step + ' ' + s.score + '/' + s.maxScore);
+  const parts = (option.partScores ?? []).flatMap((p) => [
+    p.partNo + ' ' + (p.maxScore ? p.score + '/' + p.maxScore : masteryLabels[p.verdict]), p.studentAnswerLatex, p.comment,
+    ...(p.stepScores ?? []).map((s) => s.step + ' ' + s.score + '/' + s.maxScore),
+  ]);
+  return [option.label, option.reading, option.rationale, ...steps, ...parts].filter(Boolean).join(' · ');
+}
+
 export function candidates(item: ReviewResult): Candidate[] {
   const options: Candidate[] = [];
   if (Array.isArray(item.reviewCandidates) && item.reviewCandidates.length > 0) {
-    for (const option of item.reviewCandidates) {
+    for (const option of item.reviewCandidates.slice(1)) {
       if (!option || !['alternate', 'alternate_2', 'alternate_3'].includes(option.key)
         || !validScore(option.earnedScore, item.maxScore)) continue;
-      const label = [option.label, option.reading || option.rationale].filter(Boolean).join(' · ');
+      const label = candidateText(option);
       options.push({ label, score: option.earnedScore, outcome: option.outcome, decision: { candidateKey: option.key } });
     }
     return options.slice(0, 3);
@@ -96,7 +123,7 @@ export function candidates(item: ReviewResult): Candidate[] {
   if (recheck?.status === 'pending' && recheck.verdict !== 'review' && validScore(recheck.score, item.maxScore)) {
     options.push({ label: '采纳独立复核', score: recheck.score, outcome: recheck.verdict, decision: { choice: 'recheck' } });
   }
-  if (!item.reviewCandidates && item.maxScore > 0 && !item.partResults?.length) {
+  if (!item.reviewCandidates?.length && item.maxScore > 0 && !item.partResults?.length) {
     for (const score of [item.maxScore, 0]) {
       if (score === item.score || options.some((option) => option.score === score)) continue;
       options.push({ label: score ? '答案与过程正确，给满分' : '未达到采分要求', score, decision: { patch: { score } } });
@@ -106,15 +133,11 @@ export function candidates(item: ReviewResult): Candidate[] {
 }
 
 export function primary(item: ReviewResult): Decision | null {
+  const first = item.reviewCandidates?.[0];
+  if (first && validScore(first.earnedScore, item.maxScore)) return { candidateKey: first.key };
   if (!validScore(item.score, item.maxScore)) return null;
   if (item.maxScore === 0 && item.verdict === 'review') return null;
   if (item.partResults?.some((part) => part.score == null || part.verdict === 'review')) return null;
-  if (Array.isArray(item.reviewCandidates) && item.recheck?.status === 'pending') {
-    const initial = item.reviewCandidates.find((option) => option?.key === 'primary');
-    if (item.maxScore === 0 && !item.reviewCandidates.length) return { choice: 'primary' };
-    return initial && initial.earnedScore === item.score && initial.outcome === item.verdict
-      ? { candidateKey: 'primary' } : null;
-  }
   if (item.recheck?.status === 'pending' && item.verdict !== 'review') return { choice: 'primary' };
   return { patch: { score: item.score, status: 'ok', verdict: item.maxScore === 0 || item.verdict === 'blank' ? item.verdict : undefined } };
 }

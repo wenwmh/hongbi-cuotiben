@@ -265,7 +265,7 @@ func TestM3CrossLaneEndToEnd_FullLifecycle(t *testing.T) {
 	if err := pg.Pool.QueryRow(ctx, `SELECT id FROM submissions WHERE batch_id=$1 LIMIT 1`, asgn.BatchID).Scan(&subID); err != nil {
 		t.Fatalf("query submission: %v", err)
 	}
-	if err := pg.Pool.QueryRow(ctx, `SELECT id FROM question_results WHERE submission_id=$1 LIMIT 1`, subID).Scan(&resultID); err != nil {
+	if err := pg.Pool.QueryRow(ctx, `SELECT id FROM question_results WHERE submission_id=$1 AND recheck_status='agreed' LIMIT 1`, subID).Scan(&resultID); err != nil {
 		t.Fatalf("query result: %v", err)
 	}
 	patchRec := f.do(http.MethodPatch, "/results/"+resultID, map[string]any{"score": 4.0, "verdict": "partial", "comment": "教师复核扣6分"}, tCookie, nil)

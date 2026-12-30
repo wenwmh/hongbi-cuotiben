@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adjustedPatch, category, pauseState, points, type ReviewResult } from './decision';
+import { adjustedPatch, category, pauseState, points, technicalReason, type ReviewResult } from './decision';
 import { draftReducer, initialDraft, visibleActions } from './draft';
 
 const item = {
@@ -53,7 +53,7 @@ describe('人工裁决', () => {
   it('收起时只接受 Y/N，候选只暴露真实可见的 1–3，非目标页禁用', () => {
     const draft = initialDraft(item, 2);
     expect(visibleActions(item, draft, true).map((a) => a.key)).toEqual(['y', 'n']);
-    expect(visibleActions(item, draft, true)[0].label).toBe('确认 3 分');
+    expect(visibleActions(item, draft, true)[0].label).toBe('是，给 3 分');
     expect(visibleActions({ ...item, score: null }, draft, true).map(a => a.label)).toEqual(['查看可用判法']);
     const open = draftReducer(draft, { mode: 'alternatives' });
     expect(visibleActions(item, open, true).map((a) => a.key)).toEqual(['1', '2']);
@@ -74,10 +74,11 @@ describe('人工裁决', () => {
       ['3', { candidateKey: 'alternate_3' }],
     ]);
     const fallback = { ...enriched, reviewCandidates: [] };
-    expect(visibleActions(fallback, open, true)).toMatchObject([
-      { label: '采纳独立复核 · 4 分', decision: { choice: 'recheck' } },
+    expect(visibleActions(fallback, open, true).map((action) => action.decision)).toEqual([
+      { choice: 'recheck' }, { patch: { score: 0 } },
     ]);
-    expect(visibleActions({ ...fallback, recheck: null }, open, true)).toEqual([]);
+    expect(visibleActions({ ...fallback, recheck: null }, open, true).map((a) => a.decision))
+      .toEqual([{ patch: { score: 4 } }, { patch: { score: 0 } }]);
     expect(category(enriched)).toBe('涂改与辅助线');
     expect(pauseState({ ...enriched, reviewState: 'deferred' })).toBe('暂挂');
     expect(pauseState({ ...enriched, reviewState: 'retake_requested' })).toBe('待补拍');
@@ -106,4 +107,22 @@ describe('人工裁决', () => {
       score: 5.5, partResults: [{ score: 3.5, verdict: 'partial' }, { score: 2, verdict: 'correct' }],
     });
   });
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('复核执行原因转为中文，初审缺分时按首选方案保留读数与判分依据', () => {
+  for (const code of ['recheck_mode_off', 'budget_exceeded', 'timeout', 'rate_limited', 'single_regrade', 'pages_unavailable', 'unknown_code']) {
+    expect(technicalReason(code)).toMatch(/[一-龥]/);
+    expect(technicalReason(code)).not.toContain(code);
+  }
+  const task: ReviewResult = { ...item, score: null, verdict: 'review', reviewCandidates: [
+    { key: 'alternate', label: '独立复核', reading: 'x=-1', earnedScore: 4, outcome: 'correct', rationale: '过程正确' },
+    { key: 'alternate_2', label: '部分给分', reading: 'x=1', earnedScore: 2, outcome: 'partial', rationale: '仅列式正确' },
+  ] };
+  const draft = initialDraft(task, 1);
+  expect(visibleActions(task, draft, true)[0]).toMatchObject({ label: '是，按方案 A 给 4 分', decision: { candidateKey: 'alternate' } });
+  const [alternative] = visibleActions(task, { ...draft, mode: 'alternatives' }, true);
+  expect(alternative.label).toContain('x=1');
+  expect(alternative.label).toContain('仅列式正确');
+  expect(alternative.decision).toEqual({ candidateKey: 'alternate_2' });
 });

@@ -185,15 +185,10 @@ func (s *Service) handlePatchResult(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return patchOut{}, err
 		}
-		if isNullJSON(comp.nextRecheck) && !isNullJSON(live.Recheck) {
-			st, rs := grader.RecheckAuditNotRequested, "teacher_overridden"
-			if err := updateRecheckAuditTx(r.Context(), tx, savedRow.ID, recheckAuditState{Status: &st, Reason: &rs}); err != nil {
-				return patchOut{}, err
-			}
-		}
-
-		if savedRow.Status == "ok" || req.PartStepUpdate != nil || req.PartResults != nil {
-			if _, err := tx.Exec(r.Context(), `UPDATE question_results SET review_hold=NULL WHERE id=$1`, savedRow.ID); err != nil {
+		if req.Score != nil || req.Verdict != nil || req.StepScores != nil || req.StepScoreUpdate != nil ||
+			req.Status != nil || req.PartStepUpdate != nil || req.PartResults != nil {
+			audit := prevAudit.withDecision(live.Recheck, action)
+			if err := updateRecheckAuditTx(r.Context(), tx, savedRow.ID, audit); err != nil {
 				return patchOut{}, err
 			}
 		}

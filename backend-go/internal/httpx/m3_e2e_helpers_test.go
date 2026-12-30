@@ -59,6 +59,8 @@ func newM3MockUpstream(c *m3MockCounters) *httptest.Server {
 
 		var toolArgs string
 		switch {
+		case strings.Contains(bodyStr, "独立阅卷契约"):
+			toolArgs = `{"reading":"$x=2$","verdict":"partial","score":5,"max_score":10,"comment":"缺少负根","error_tag":"case_miss","intentSummary":"因式分解求根","issues":[],"questionToTeacher":"","part_results":[],"step_scores":[{"stepId":"r1","step":"因式分解","score":5,"maxScore":5,"note":"正确"},{"stepId":"r2","step":"写出两根","score":0,"maxScore":5,"note":"漏负根"}]}`
 		case strings.Contains(bodyStr, "独立求解原则"):
 			c.solveCalls.Add(1)
 			toolArgs = `{"questions":[{"no":"1","kind":"written","maxScore":10,"stemLatex":"解方程 $x^2 - 4 = 0$","answerLatex":"SECRET_ANCHOR_ANSWER","analysisLatex":"SECRET_ANCHOR_ANALYSIS","rubric":[{"id":"r1","step":"因式分解","points":5},{"id":"r2","step":"写出两根","points":5}]}]}`

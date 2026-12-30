@@ -11,6 +11,8 @@ import (
 )
 
 type regradeCommitInput struct {
+	entry          recheckEntry
+	audit          RecheckAuditRecord
 	ownerID        string
 	usage          gradeUsage
 	batchID        string
@@ -107,26 +109,37 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 				}
 			}
 		}
-		constraint := &StandardItem{No: liveRow.QuestionNo, MaxScore: liveRow.MaxScore}
-		if liveFormal && slot != nil {
-			stds := buildActiveStandards(true, []sqlcgen.ListPaperQuestionsByPaperIDRow{*slot}, nil)
-			if len(stds) > 0 {
-				constraint = &stds[0]
-			}
-		} else if !liveFormal {
-			if ds := ParseDraftStandard(liveBatch.DraftStandard); ds != nil && ds.Status == "ready" {
-				for _, dq := range ds.Questions {
-					if NormalizeQuestionNo(dq.No) == NormalizeQuestionNo(liveRow.QuestionNo) {
-						constraint = &StandardItem{No: liveRow.QuestionNo, MaxScore: dq.MaxScore, Rubric: dq.Rubric}
-						break
-					}
-				}
+		standards, err := loadBatchStandards(ctx, tq, liveBatch, liveFormal)
+		if err != nil {
+			return err
+		}
+		var standard *StandardItem
+		for i := range standards {
+			if NormalizeQuestionNo(standards[i].No) == NormalizeQuestionNo(liveRow.QuestionNo) {
+				standard = &standards[i]
+				break
 			}
 		}
-		checked := CheckStandard(*in.graded, constraint)
-
+		constraint := standard
+		if constraint == nil {
+			constraint = &StandardItem{No: liveRow.QuestionNo, MaxScore: liveRow.MaxScore}
+		}
+		checked := *in.graded
+		if !liveOpts.RecheckOnly {
+			checked = CheckStandard(checked, constraint)
+		}
+		audit, rc := in.audit, in.entry.Recheck
+		var pid *string
+		if liveFormal {
+			pid = liveBatch.PaperID
+		}
+		if liveBatch.RecheckMode != "smart" {
+			audit, rc = RecheckAuditRecord{Status: RecheckAuditNotRequested, Reason: "recheck_mode_off"}, nil
+		} else if rc != nil && (in.entry.StdSig != standardSignature(pid, standard) || !SameScore(rc.MaxScore, checked.MaxScore)) {
+			audit, rc = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "standard_changed"}, nil
+		}
 		var cleanedLiveMeta *AIMeta
-		if len(liveRow.AiMeta) > 0 && string(liveRow.AiMeta) != "null" {
+		if !liveOpts.RecheckOnly && len(liveRow.AiMeta) > 0 && string(liveRow.AiMeta) != "null" {
 			var m AIMeta
 			if json.Unmarshal(liveRow.AiMeta, &m) == nil {
 				m.PositionWarning = ""
@@ -155,9 +168,23 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		}
 		auditMap := AuditSubmissionAnswerRegions(auditIn)
 		targetWarn := FormatPositionWarning(auditMap[NormalizeQuestionNo(liveRow.QuestionNo)])
+		if targetWarn == "" {
+			targetWarn = ExtractResultPositionWarning(checked)
+		}
 		finalRegions := applyWarningToRegions(checked.AnswerRegions, targetWarn)
 		finalMeta := applyWarningToMeta(mergedMeta, targetWarn)
 
+		checked.PositionWarning, checked.AnswerRegions, checked.AIMeta = targetWarn, finalRegions, finalMeta
+		applyRecheck(&checked, rc, &audit, standard)
+		if liveOpts.RecheckOnly && rc == nil {
+			checked.Comment = liveRow.Comment
+		}
+		var recheckBytes []byte
+		var recheckParts []GradedPartResult
+		if rc != nil {
+			recheckBytes = mustMarshalNoEscape(rc)
+			recheckParts = rc.PartResults
+		}
 		persistSlice := ShouldPersistAnswerSlice(checked.Verdict, checked.Status, targetWarn != "", false)
 		var nextSliceKey *string
 		if persistSlice {
@@ -201,16 +228,14 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 			AnswerRegions: mustMarshalNoEscape(nonNilRegions(finalRegions)), AnswerSliceKey: nextSliceKey,
 			PartResults: mustMarshalNoEscape(nonNilParts(checked.PartResults)), Comment: checked.Comment,
 			WrongExcerptLatex: checked.WrongExcerptLatex, StudentSteps: mustMarshalNoEscape(nonNilStrings(checked.StudentSteps)),
-			StepScores: mustMarshalNoEscape(nonNilStepScores(checked.StepScores)), StepScoresOverridden: false,
-			ErrorTag: checked.ErrorTag, TeacherOverridden: false, AiMeta: aiMetaBytes, RegradeOptions: nil, Recheck: nil,
+			StepScores: mustMarshalNoEscape(nonNilStepScores(checked.StepScores)), StepScoresOverridden: checked.StepScoresOverridden,
+			ErrorTag: checked.ErrorTag, TeacherOverridden: false, AiMeta: aiMetaBytes, RegradeOptions: nil, Recheck: recheckBytes,
 			UpdatedAt: nowStamp,
 		})
 		if err != nil {
 			return err
 		}
-		if err := persistRecheckAuditTx(ctx, tx, upserted.ID, RecheckAuditRecord{
-			Status: RecheckAuditNotRequested, Reason: "single_regrade",
-		}, nil); err != nil {
+		if err := persistRecheckAuditTx(ctx, tx, upserted.ID, audit, recheckParts); err != nil {
 			return err
 		}
 

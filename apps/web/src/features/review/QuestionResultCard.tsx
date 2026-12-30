@@ -1,6 +1,8 @@
 import { useRef } from 'react';
-import { masteryLabels } from './decision';
+import { ReviewComparison, RetryRecheck } from './ReviewComparison';
+import { candidateText, masteryLabels } from './decision';
 import { ChevronDown } from 'lucide-react';
+import { MathText } from '@/components/MathText';
 import { formatScore } from '@/lib/format';
 import { CompactPartResultsBar, ReviewActions, ReviewDisputes } from '../batches/CompactReviewEvidence';
 import { Button } from '@/components/ui/primitives';
@@ -161,6 +163,20 @@ export function QuestionResultCard(card: GradeCardProps) {
           onConfirm={() => confirm()}
           advance={advance && (!needsScore || deciding)}
         />
+      )}
+      {needsReview && (item.reviewPrompt || item.reviewCandidates?.length || item.recheckReason) && (
+        <section className="space-y-2 border-l-2 border-[var(--brand)] pl-3 text-sm" onClick={(e) => e.stopPropagation()}>
+          {item.reviewPrompt && <MathText className="font-semibold" text={item.reviewPrompt} />}
+          <ReviewComparison item={item} />
+          <RetryRecheck item={item} disabled={busy || hasUnsavedEdits || Boolean(item.reviewState && item.reviewState !== 'pending')} />
+          {!deciding && item.reviewCandidates?.map((option, index) => (
+            <button type="button" key={option.key} className="block w-full rounded border border-[var(--border-default)] p-2 text-left disabled:opacity-50"
+              disabled={!canConfirm} onClick={() => confirm(option)}>
+              <b>{index === 0 ? '是，按方案 A' : '不是，按方案 ' + 'ABCD'[index]} · {mastery ? masteryLabels[option.outcome] : '给 ' + option.earnedScore + ' 分'}</b>
+              {index > 0 && <MathText text={candidateText(option)} />}
+            </button>
+          ))}
+        </section>
       )}
       <ReviewDisputes
         item={item}

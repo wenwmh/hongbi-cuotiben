@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
@@ -105,7 +104,9 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	b, err := s.q.GetBatchByID(r.Context(), batchID)
+	var b sqlcgen.Batch
+	var revision int64
+	err = s.pool.QueryRow(r.Context(), "SELECT id,owner_id,title,input_revision FROM batches WHERE id=$1", batchID).Scan(&b.ID, &b.OwnerID, &b.Title, &revision)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return errNotFound("记录不存在")
@@ -116,6 +117,13 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 
+	_, gate, err := ReadReportRows(r.Context(), s.pool, b.ID, b.OwnerID)
+	if err != nil {
+		return err
+	}
+	if !gate.CanGenerate {
+		return errConflict("请先核清所有答卷并完成待处理的批改任务")
+	}
 	doneSubs, err := s.q.ListSubmissionsByBatchAndStatus(r.Context(), sqlcgen.ListSubmissionsByBatchAndStatusParams{
 		BatchID: b.ID, Status: "done",
 	})
@@ -167,7 +175,7 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 			return err
 		}
 		for _, qr := range qrs {
-			key := NormalizeQuestionNo(qr.QuestionNo)
+			key := ReportQuestionNo(qr.QuestionNo)
 			acc, ok := qMap[key]
 			if !ok {
 				acc = &qAcc{questionNo: qr.QuestionNo}
@@ -265,20 +273,13 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 	anonymizer.RestoreSummary(&summary)
 	summary.GeneratedAt = FormatISOTime(s.now())
 
-	if err := s.withTx(r.Context(), func(_ pgx.Tx, tq *sqlcgen.Queries) error {
-		live, err := tq.LockBatchByID(r.Context(), b.ID)
-		if err != nil {
-			if db.IsNotFound(err) {
-				return errNotFound("记录不存在")
-			}
-			return err
-		}
-		_, err = tq.UpdateBatchAISummary(r.Context(), sqlcgen.UpdateBatchAISummaryParams{
-			ID: live.ID, AiSummary: mustMarshalNoEscape(summary),
-		})
+	tag, err := s.pool.Exec(r.Context(), `UPDATE batches SET ai_summary=$1,ai_summary_revision=$2
+ WHERE id=$3 AND owner_id=$4 AND input_revision=$2`, mustMarshalNoEscape(summary), revision, b.ID, b.OwnerID)
+	if err != nil {
 		return err
-	}); err != nil {
-		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errConflict("批次判分已更新，请重新生成总结")
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, summary)
 	return nil

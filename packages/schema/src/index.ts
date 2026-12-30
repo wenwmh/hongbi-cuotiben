@@ -8,22 +8,18 @@ import {
 } from './fields.js';
 import { snapshotFigureUrl, studentMistakeSource } from './studentMistake.js';
 import {
-  errorTag, partResult, resultStatus, reviewCandidate, reviewReasonCode, reviewState,
+  errorTag, partResult, resultStatus, reviewCandidate as baseCandidate, reviewReasonCode, reviewState,
   stepScoreItem, stepScoresList, studentStepsList, verdict,
 } from './review.js';
 import {
-  assessmentFields, assessmentSource, classificationFields, classificationInput, difficulty, mistakeAttempt, reportGate,
+  assessmentFields, assessmentSource, classificationFields, classificationInput, difficulty, mistakeAttempt, reportGate as baseGate, batchReport as baseReport,
 } from './assessment.js';
-
 export { z, normalizeQuestionNo, id, page, questionNo, studentMistakeSource };
 export * from './search.js';
 export * from './review.js';
 export * from './onboarding.js';
 export const onboardRequest = loginRosterRequest.extend({ internal: z.boolean().optional() });
-export {
-  assessmentSource, batchReport, difficulty, mistakeAttempt, mistakeHistoryQuery, reportGate,
-  type BatchReport, type MistakeAttempt, type MistakeHistoryQuery, type ReportGate,
-} from './assessment.js';
+export { assessmentSource, difficulty, mistakeAttempt, mistakeHistoryQuery, type MistakeAttempt, type MistakeHistoryQuery } from './assessment.js';
 export * from './mistakeCluster.js';
 export * from './spatial.js';
 export function allocateUniqueIds(
@@ -214,7 +210,7 @@ export const prefs = z.object({
   defaultExtractPromptId: id.optional(),
   defaultHighRes: z.boolean().default(false),
   defaultSolveBeforeGrade: z.boolean().default(false),
-  defaultRecheckMode: recheckMode.default('off'),
+  defaultRecheckMode: recheckMode.default('smart'),
 });
 export const prefsPatch = z.strictObject({
   locale: prefs.shape.locale.unwrap().optional(),
@@ -665,7 +661,6 @@ export function sameQuestionSolution(left: Solution, right: Solution) {
   return matches(left, right) && left.parts.length === right.parts.length &&
     left.parts.every((part, index) => matches(part, right.parts[index]));
 }
-
 export const paperItem = z.object({
   id,
   paperId: id,
@@ -875,7 +870,7 @@ export const batch = z.object({
   promptTemplateId: optionalId,
   highRes: z.boolean().default(false),
   solveBeforeGrade: z.boolean().default(false),
-  recheckMode: recheckMode.default('off'),
+  recheckMode: recheckMode.default('smart'),
   draftStandard: draftStandard.nullable().default(null),
   referenceText: empty,
   referenceFiles: optionalSources,
@@ -934,7 +929,7 @@ export const regradeInput = z
   .strict();
 export const regradeOptions = regradeInput
   .extend({
-    requestId: id.optional(),
+    requestId: id.optional(), recheckOnly: z.boolean().optional(),
     calibrationExamples: z.array(calibrationExample).max(3).optional(),
   })
   .strict();
@@ -1018,10 +1013,17 @@ export const questionRecheck = z.strictObject({
   resolvedAt: date.nullable().default(null),
 });
 export type QuestionRecheck = z.output<typeof questionRecheck>;
+export const reviewCandidate = baseCandidate.extend({ stepScores: stepScoresList.optional(), partScores: z.array(partResult).max(20).optional() });
+export type ReviewCandidate = z.output<typeof reviewCandidate>;
+export const reportGate = baseGate.extend({ blockers: z.array(baseGate.shape.blockers.element.extend({ reason: z.string().optional() })) });
+export const batchReport = baseReport.extend({ reportGate });
+export type ReportGate = z.output<typeof reportGate>;
+export type BatchReport = z.output<typeof batchReport>;
 export const questionResult = z.object({
   reviewState: reviewState.optional(),
   reviewReasonCode: reviewReasonCode.optional(),
-  reviewPrompt: z.string().optional(),
+  reviewPrompt: z.string().optional(), intentSummary: z.string().optional(), decisionSource: z.string().optional(),
+  recheckStatus: z.string().nullish(), recheckReason: z.string().nullish(), recheckPartResults: z.array(partResult).nullish(),
   primaryReading: latex.optional(),
   recheckReading: latex.optional(),
   reviewCandidates: z.array(reviewCandidate).max(4).optional(),
@@ -1843,7 +1845,6 @@ export type QuestionPart = z.output<typeof questionPart>;
 export type DiagramSpec = z.output<typeof diagramSpec>;
 export const ANCHOR_FALLBACK_POSITION_WARNING =
   '当前作答切片由题位纵坐标估算生成，建议核对原卷或手动重框';
-
 export function extractResultPositionWarning(
   result: {
     positionWarning?: string | null;
@@ -1866,7 +1867,6 @@ export function extractResultPositionWarning(
   }
   return null;
 }
-
 export type AnswerRegion = z.output<typeof answerRegion>;
 export type PartResult = z.output<typeof partResult>;
 export type PoolQuestion = Entities['questions'];

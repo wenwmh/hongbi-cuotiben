@@ -2,6 +2,7 @@ package grading
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"slices"
 	"strconv"
@@ -71,6 +72,14 @@ func (req resolveRecheckReq) applyReview(
 	if choice == "candidate" && slot == nil && (live.PaperItemID != nil || live.PaperQuestionID != nil) {
 		return live, audit, errConflict("题版已变更，请重新核对")
 	}
+	tsStr := formatTime(ts)
+	liveParts := parsePartResults(live.PartResults)
+	var stdParts []grader.StandardPartItem
+	if slot != nil {
+		stdParts = parseStandardParts(slot.Parts)
+	}
+	var evidence grader.ReviewEvidence
+	_ = json.Unmarshal(audit.Evidence, &evidence)
 	if choice == "candidate" {
 		view := toQuestionResultView(live)
 		view.applyAudit(audit)
@@ -78,31 +87,72 @@ func (req resolveRecheckReq) applyReview(
 			if c.Key != req.CandidateKey {
 				continue
 			}
-			switch c.Key {
-			case "primary":
-				choice = "primary"
-			case "alternate":
-				choice = "recheck"
-			default:
-				choice = "custom"
-				req.Score, req.Verdict, req.Comment = c.EarnedScore, &c.Outcome, &c.Rationale
+			if slot == nil && len(liveParts) == 0 && len(rc.PartResults) > 0 {
+				liveParts = rc.PartResults
 			}
-			if c.Reading != "" && c.Key != "primary" {
-				nextRow.StudentAnswerLatex = c.Reading
+			parts, err := validateCompositePartAdoption(c.Outcome, c.EarnedScore, live.MaxScore, c.PartScores, liveParts, stdParts)
+			if err != nil {
+				return live, audit, err
 			}
+			if len(parts) > 0 {
+				nextRow.PartResults = mustJSON(parts)
+			}
+			if len(c.StepScores) > 0 {
+				steps := make([]StepScoreItem, len(c.StepScores))
+				for i, step := range c.StepScores {
+					steps[i] = StepScoreItem(step)
+				}
+				if !isRecheckRubricCompatibleTx(ctx, qtx, liveBatch, live, slot, QuestionRecheck{StepScores: steps, Score: c.EarnedScore}) {
+					return live, audit, errConflict("采分标准已变更，请重新核对")
+				}
+				nextRow.StepScores = mustJSON(steps)
+				nextRow.StepScoresOverridden = false
+			} else if len(parseStepScores(live.StepScores)) > 0 {
+				nextRow.StepScoresOverridden = true
+			}
+			nextRow.Score, nextRow.Verdict = c.EarnedScore, c.Outcome
+			if c.Reading != "" {
+				adoptReading(&nextRow, c.Reading)
+			}
+			nextRow.Status, nextRow.TeacherOverridden = "ok", true
+			if c.Key != "primary" {
+				nextRow.ErrorTag = nil
+				nextRow.WrongExcerptLatex = nil
+				if c.Key == "alternate" {
+					nextRow.ErrorTag = rc.ErrorTag
+					if strings.TrimSpace(rc.Comment) != "" {
+						nextRow.Comment = rc.Comment
+					}
+				} else {
+					nextRow.Comment = c.Rationale
+				}
+			}
+			if c.Outcome == "correct" {
+				nextRow.ErrorTag = nil
+				nextRow.WrongExcerptLatex = nil
+			}
+			if rc.Status == "pending" {
+				switch c.Key {
+				case "primary", "alternate":
+					rc.Status = "adopted_primary"
+					if c.Key == "alternate" {
+						rc.Status = "adopted_recheck"
+					}
+					rc.ResolvedAt = &tsStr
+					nextRow.Recheck = mustJSON(rc)
+				default:
+					nextRow.Recheck = nil
+				}
+			}
+			return nextRow, audit.withDecision(live.Recheck, c.Key), nil
 		}
-		if choice == "candidate" {
-			return live, audit, errConflict("该候选已失效，请刷新核对")
-		}
-	}
-	tsStr := formatTime(ts)
-	liveParts := parsePartResults(live.PartResults)
-	var stdParts []grader.StandardPartItem
-	if slot != nil {
-		stdParts = parseStandardParts(slot.Parts)
+		return live, audit, errConflict("该候选已失效，请刷新核对")
 	}
 	switch choice {
 	case "primary":
+		if evidence.Primary != "" {
+			adoptReading(&nextRow, evidence.Primary)
+		}
 		if live.Score == nil || live.Verdict == "review" {
 			return live, audit, errBadRequest("主审尚未给出有效得分与明确判定，无法直接采纳主审，请手动输入得分或采纳复核")
 		}
@@ -180,6 +230,9 @@ func (req resolveRecheckReq) applyReview(
 		}
 		nextRow.Recheck = mustJSON(rc)
 	case "recheck":
+		if evidence.Reading != "" {
+			adoptReading(&nextRow, evidence.Reading)
+		}
 		if math.Round(rc.MaxScore*100) != math.Round(live.MaxScore*100) {
 			return live, audit, errConflict("本题满分已变更，旧复核建议已失效，请重新批改或手动核对")
 		}
@@ -234,9 +287,28 @@ func (req resolveRecheckReq) applyReview(
 		}
 	}
 
-	audit.Status = &rc.Status
-	audit.Reason = nil
-	audit.PartResults = nil
+	return nextRow, audit.withDecision(live.Recheck, choice), nil
+}
+
+func (audit recheckAuditState) withDecision(raw []byte, source string) recheckAuditState {
+	var evidence grader.ReviewEvidence
+	_ = json.Unmarshal(audit.Evidence, &evidence)
+	if evidence.Execution == nil && !isNullJSON(raw) {
+		evidence.Execution = raw
+	}
+	evidence.DecisionSource = source
+	audit.Evidence = mustJSON(evidence)
 	audit.Hold = nil
-	return nextRow, audit, nil
+	return audit
+}
+
+func adoptReading(row *sqlcgen.QuestionResult, reading string) {
+	if row.StudentAnswerLatex == reading {
+		return
+	}
+	row.StudentAnswerLatex = reading
+	row.WrongExcerptLatex = nil
+	if row.SelectedOption != nil {
+		row.SelectedOption = grader.NormalizeSelectedOption(&reading)
+	}
 }

@@ -293,7 +293,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     renderAt('/settings');
     expect(await screen.findByRole('heading', { name: '教学偏好' })).toBeInTheDocument();
     expect(screen.queryByLabelText('复核挑刺模型')).toBeNull();
-    const cb = await screen.findByRole('switch', { name: '高分题与存疑题二次独立复核' });
+    const cb = await screen.findByRole('switch', { name: '自动独立复核' });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);
     await waitFor(() => {
@@ -431,7 +431,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     const recheckCb = within(dialog).getByRole('checkbox', {
-      name: '高分题与存疑题自动复核',
+      name: '自动独立复核',
     });
     expect(recheckCb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(recheckCb);
@@ -453,7 +453,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     fireEvent.click(strategyBtn);
     const dialog = await screen.findByRole('dialog');
     const cb = within(dialog).getByRole('checkbox', {
-      name: '高分题与存疑题自动复核',
+      name: '自动独立复核',
     });
     expect(cb).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb);
@@ -569,7 +569,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     const dialog1 = await screen.findByRole('dialog');
     fireEvent.click(within(dialog1).getByRole('button', { name: /本次批改 ·/ }));
     const cb1 = within(dialog1).getByRole('checkbox', {
-      name: '高分题与存疑题自动复核',
+      name: '自动独立复核',
     });
     expect(cb1).toHaveAttribute('data-state', 'checked');
     fireEvent.click(cb1);
@@ -580,7 +580,7 @@ describe('PR #3D 独立挑刺复核与异构复核模型前端交互', () => {
     const dialog2 = await screen.findByRole('dialog');
     fireEvent.click(within(dialog2).getByRole('button', { name: /本次批改 ·/ }));
     const cb2 = within(dialog2).getByRole('checkbox', {
-      name: '高分题与存疑题自动复核',
+      name: '自动独立复核',
     });
     expect(cb2).toHaveAttribute('data-state', 'checked');
   });

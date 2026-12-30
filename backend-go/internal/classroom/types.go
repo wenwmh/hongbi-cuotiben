@@ -37,7 +37,7 @@ func parseUserPrefs(raw []byte) UserPrefs {
 		EmbeddingMode:           "auto",
 		DefaultHighRes:          false,
 		DefaultSolveBeforeGrade: false,
-		DefaultRecheckMode:      "off",
+		DefaultRecheckMode:      "smart",
 	}
 	if len(raw) == 0 {
 		return p

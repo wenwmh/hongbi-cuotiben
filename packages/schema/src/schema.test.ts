@@ -489,7 +489,7 @@ it('validates PR #3C Solve-Before-Grade draftStandard, calibrationExamples, prom
 
 it('validates PR #3D adversarial recheck schemas, prefs recheckProviderId/defaultRecheckMode, batch recheckMode, and resolveRecheckInput', () => {
   const now = '2026-04-04T00:00:00.000Z';
-  expect(prefs.parse({}).defaultRecheckMode).toBe('off');
+  expect(prefs.parse({}).defaultRecheckMode).toBe('smart');
   expect(prefsPatch.parse({ recheckProviderId: 'prov-alt', defaultRecheckMode: 'smart' })).toEqual({
     recheckProviderId: 'prov-alt',
     defaultRecheckMode: 'smart',
