@@ -55,15 +55,18 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
   close: () => void;
 }) {
   const client = useQueryClient();
-  const [id, setId] = useState(initialId);
-  const current = nodes.find(node => node.id === id);
+  const [selectedId, setId] = useState(() => nodes.find(node => node.id === initialId)?.id ?? '');
+  const current = nodes.find(node => node.id === selectedId);
+  const id = current?.id ?? '';
+  const removed = !!selectedId && !current;
   const [subject, setSubject] = useState(current?.subject ?? nodes[0]?.subject ?? '');
   const [name, setName] = useState(current?.name ?? '');
   const [parent, setParent] = useState(current?.parentId ?? '');
   const [order, setOrder] = useState(current?.sortOrder ?? 0);
   const [confirming, setConfirming] = useState(false);
   const rows = taxonomyRows(nodes);
-  const parents = taxonomyRows(nodes.filter(node => node.subject === subject.trim() && node.id !== id));
+  const parents = taxonomyRows(nodes, new Set([id]))
+    .filter(({ node }) => node.subject === subject.trim() && node.id !== id);
   function choose(node?: TaxonomyNode) {
     setId(node?.id ?? '');
     setSubject(node?.subject ?? subject);
@@ -75,6 +78,7 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
   }
   const save = useMutation({
     mutationFn: async (remove: boolean) => {
+      if (removed) throw new Error('考点已删除，请重新选择');
       if (remove) {
         await taxonomyApi.remove(id);
         onRemoved(id);
@@ -96,6 +100,9 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
             <option key={node.id} value={node.id}>{node.subject || '未分学科'} · {path}</option>
           ))}
         </select>
+        {removed && (
+          <Button variant="secondary" onClick={() => choose()}>考点已删除，切换到新建</Button>
+        )}
         <label>学科
           <Input disabled={!!id} maxLength={200} value={subject} placeholder="可留空"
             onChange={event => { setSubject(event.target.value); setParent(''); }} />
@@ -115,14 +122,14 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
         {current && <p>改名或删除将同步到直接关联的 {current.questionCount} 道题。</p>}
         {save.error && <p role="alert">{save.error.message}</p>}
         <div className="flex flex-wrap gap-2">
-          {confirming ? (
+          {confirming && current ? (
             <>
               <Button variant="secondary" onClick={() => setConfirming(false)}>取消</Button>
               <Button onClick={() => save.mutate(true)}>确认删除「{current?.name}」</Button>
             </>
           ) : (
             <>
-              <Button disabled={!name.trim() || !Number.isInteger(order)} onClick={() => save.mutate(false)}>
+              <Button disabled={removed || !name.trim() || !Number.isInteger(order)} onClick={() => save.mutate(false)}>
                 {id ? '保存修改' : '新建'}
               </Button>
               {current && <Button variant="secondary" onClick={() => { choose(); setParent(id); }}>新建下级</Button>}

@@ -24,6 +24,8 @@ export function QuestionArchive({ selected = [] }: { selected?: string[] }) {
         await exportQuestionArchive(source);
         return '已开始下载 ' + source.length + ' 道题的归档包';
       }
+      if (!source.size) throw new Error('归档包为空，请重新选择文件');
+      if (source.size > 46_000_000) throw new Error('归档包超过 46 MB，请分批导出后再导入');
       const result = await importQuestionArchive(source);
       refreshSharedQuestion(client);
       return '已导入 ' + result.questionIds.length + ' 道题，其中 ' + result.incomplete + ' 道待补全';

@@ -1,13 +1,12 @@
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { BatchTaxonomyInput, PoolQuestionView } from '@hongbi/schema';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import type { BatchTaxonomyInput } from '@hongbi/schema';
 import { useToast } from '@/app/providers';
 import { Button, ModalDialog } from '@/components/ui/primitives';
-import { requestJson } from '@/lib/api';
 import { taxonomyApi } from '@/lib/taxonomyApi';
 import { refreshSharedQuestion } from '../papers/libraryCache';
 import { TaxonomyPicker } from './TaxonomyPicker';
-import { useCreatingTopic, useTaxonomy } from './taxonomy';
+import { useCreatingTopic, useTaxonomy, useTaxonomySubjects } from './taxonomy';
 
 type Target = { id: string | null; subject?: string };
 
@@ -44,17 +43,11 @@ function BatchDialog({ ids, questions, close, done }: {
   const valid = ids.length <= 200 && questions.every(q => !!q.id);
   // Paper subjects can be edited independently of the underlying pool items.
   const needDetails = questions.some(q => q.subject === undefined);
-  const details = useQuery({
-    queryKey: ['question-references', 'taxonomy', ids],
-    queryFn: ({ signal }) => requestJson<{ items: PoolQuestionView[] }>('/questions/details', {
-      method: 'POST', body: JSON.stringify({ questionIds: ids }), signal,
-    }),
-    enabled: valid && needDetails,
-  });
-  const targets = needDetails ? details.data?.items ?? [] : questions;
-  const subject = targets[0]?.subject ?? '';
-  const mixed = targets.some(q => q.subject !== subject);
-  const ready = valid && !!targets.length && !mixed;
+  const details = useTaxonomySubjects(ids, valid && needDetails);
+  const subjects = needDetails ? details.data ?? [] : questions.map(q => q.subject?.trim() ?? '');
+  const subject = subjects[0] ?? '';
+  const mixed = subjects.some(item => item !== subject);
+  const ready = valid && subjects.length > 0 && !mixed && !details.isError;
   const tree = useTaxonomy(subject, ready);
   const save = useMutation({
     mutationFn: async () => {
@@ -83,12 +76,12 @@ function BatchDialog({ ids, questions, close, done }: {
         {ready && (
           <>
             <div className="flex flex-wrap gap-4">
-              <label><input type="radio" checked={mode === 'append'} onChange={() => setMode('append')} /> 追加考点</label>
-              <label><input type="radio" checked={mode === 'replace'} onChange={() => setMode('replace')} /> 替换全部考点</label>
+              <label><input type="radio" name="taxonomy-mode" checked={mode === 'append'} onChange={() => setMode('append')} /> 追加考点</label>
+              <label><input type="radio" name="taxonomy-mode" checked={mode === 'replace'} onChange={() => setMode('replace')} /> 替换全部考点</label>
             </div>
             <p>{mode === 'append' ? '已有主考点的题目保留原主考点，其余题目使用所选主考点。' : '所选考点将覆盖原有标签。'}
               修改同步到引用这些题目的试卷。</p>
-            <TaxonomyPicker subject={subject} value={tags} onChange={setTags} />
+            <TaxonomyPicker key={subject} subject={subject} value={tags} onChange={setTags} />
             {save.error && <p role="alert">{save.error.message}</p>}
             <Button disabled={!tags.length || creating || save.isPending} onClick={() => save.mutate()}>
               确认{mode === 'append' ? '追加' : '替换'}

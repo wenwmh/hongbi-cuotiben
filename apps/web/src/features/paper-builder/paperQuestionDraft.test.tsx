@@ -30,11 +30,11 @@ function openEditor(overrides: Partial<PaperQuestion> = {}, pageCount = 0) {
   const item = { ...question, ...overrides };
   const paper = paperDetail.parse({
     id: item.paperId, ownerId: item.ownerId, title: '校对测试', status: 'done', pageCount, ...timestamps,
-    questions: [],
+    subject: '物理', questions: [],
   });
-  // 历史数据可包含当前 schema 已不接受的空行。
-  paper.questions = [item];
+  paper.questions = [item]; // 历史数据可包含当前 schema 已不接受的空行。
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ items: [{ id: 'pool', subject: ' 数学 ' }] })));
   client.setQueryData(['paper', paper.id], paper);
   client.setQueryData(['me'], { id: 'owner', role: 'teacher' });
   client.setQueryData(['prompt-templates', 'extract_paper'], []);
@@ -96,10 +96,10 @@ it('原题的空采分点、顿号知识点、换行选项和旧校验错误均�
   expect(fireEvent(window, new Event('beforeunload', { cancelable: true }))).toBe(false);
   change(stem, question.stemLatex);
   expect(swap).toBeEnabled();
-  client.setQueryData(['taxonomy', ''], ['函数', '图像'].map(name => ({
-    id: name, name, parentId: null, subject: '', sortOrder: 0, questionCount: 0,
+  client.setQueryData(['taxonomy', '数学'], ['函数', '图像'].map(name => ({
+    id: name, name, parentId: null, subject: '数学', sortOrder: 0, questionCount: 0,
   })));
-  fireEvent.click(button('移除 函数、方程'));
+  fireEvent.click(await screen.findByRole('button', { name: '移除 函数、方程' }));
   fireEvent.click(button('选考点'));
   for (const name of ['函数', '图像']) fireEvent.click(button(name));
   await saveAndExpectPatch(update, { knowledgePoints: ['函数', '图像'] });

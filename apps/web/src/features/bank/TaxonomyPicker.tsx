@@ -40,7 +40,7 @@ export function TaxonomyPicker({ subject, value, onChange }: PickerProps) {
   });
 
   function accept() {
-    if (!name || create.isPending) return;
+    if (!name || create.isPending || tree.isLoading || !tree.isSuccess) return;
     if (exact) add(exact.name);
     else create.mutate({ name, subject, parentId: parent || null }, { onSuccess: node => add(node.name) });
   }
@@ -99,7 +99,7 @@ export function TaxonomyPicker({ subject, value, onChange }: PickerProps) {
             ))}
           </div>
           {!rows.length && tree.isSuccess && <p>输入名称可新建第一个考点</p>}
-          {name && !exact && !tree.isLoading && (
+          {name && !exact && tree.isSuccess && (
             <div className="flex flex-wrap items-center gap-2">
               <select aria-label="新考点的上级分类" className="max-w-full flex-1" value={parent}
                 onChange={event => setParent(event.target.value)}>

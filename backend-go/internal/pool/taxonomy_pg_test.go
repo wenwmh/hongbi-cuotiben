@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool"
 )
 
@@ -29,6 +28,10 @@ func TestTaxonomyLifecycle(t *testing.T) {
 	leaf := decodeJSON[node](t, call("POST", "taxonomy", map[string]string{"name": "圆", "parentId": root.ID}, 201))
 	call("POST", "taxonomy", map[string]string{"name": "圆"}, 409)
 	call("POST", "taxonomy", map[string]string{"name": "面积", "subject": "数学", "parentId": root.ID}, 400)
+	call("POST", "taxonomy", map[string]string{"name": "面积", "subject": "数学\n"}, 400)
+	for _, field := range []string{"subject", "name", "sortOrder"} {
+		call("PATCH", "taxonomy/"+leaf.ID, map[string]any{field: nil, "parentId": nil}, 400)
+	}
 	call("PATCH", "taxonomy/"+root.ID, map[string]string{"parentId": leaf.ID}, 409)
 	call("DELETE", "taxonomy/"+root.ID, nil, 409)
 	if rec := e.do(e.teacher2.Cookie, "DELETE", "/api/taxonomy/"+leaf.ID, nil); rec.Code != 404 {
@@ -45,9 +48,8 @@ func TestTaxonomyLifecycle(t *testing.T) {
 	if page.Total != 2 {
 		t.Fatalf("subtree count: %d", page.Total)
 	}
-	queries := sqlcgen.New(e.pg.Pool)
-	body := extract.ResolveExtractPromptBody(t.Context(), queries, e.teacher1.ID, nil)
-	other := extract.ResolveExtractPromptBody(t.Context(), queries, e.teacher2.ID, nil)
+	body := extract.ResolveExtractPromptBody(t.Context(), e.pg.Pool, e.teacher1.ID, "", nil)
+	other := extract.ResolveExtractPromptBody(t.Context(), e.pg.Pool, e.teacher2.ID, "", nil)
 	if !strings.Contains(body, `["","几何","圆"]`) || strings.Contains(other, "【已有考点词表】") {
 		t.Fatal("wrong teacher vocabulary or missing path")
 	}
@@ -67,6 +69,9 @@ func TestTaxonomyLifecycle(t *testing.T) {
 		}
 	}
 	check("圆的性质")
+	if _, err := e.pg.Pool.Exec(t.Context(), "INSERT INTO taxonomy_nodes(owner_id,name) VALUES ($1,'   ')", e.teacher1.ID); err != nil {
+		t.Fatal(err)
+	}
 	nodes := decodeJSON[[]node](t, call("GET", "taxonomy?subject=", nil, 200))
 	if len(nodes) != 2 || nodes[0].QuestionCount != 2 || nodes[1].QuestionCount != 2 {
 		t.Fatal(nodes)
@@ -76,4 +81,13 @@ func TestTaxonomyLifecycle(t *testing.T) {
 	batch["questionIds"] = []string{"qa", "missing"}
 	call("POST", "questions/batch-taxonomy", batch, 404)
 	check("几何")
+	if _, err := e.pg.Pool.Exec(t.Context(), "UPDATE questions SET subject='物理' WHERE id='qb'"); err != nil {
+		t.Fatal(err)
+	}
+	batch["questionIds"] = []string{"qa", "qb"}
+	batch["topicIds"] = []string{"missing"}
+	mixed := call("POST", "questions/batch-taxonomy", batch, 400)
+	if !strings.Contains(mixed.Body.String(), "请按学科分别设置考点") {
+		t.Fatal(mixed.Body.String())
+	}
 }

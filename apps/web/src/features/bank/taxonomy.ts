@@ -1,11 +1,28 @@
 import { useIsMutating, useQuery } from '@tanstack/react-query';
-import type { TaxonomyNode } from '@hongbi/schema';
+import type { PoolQuestionView, TaxonomyNode } from '@hongbi/schema';
+import { requestJson } from '@/lib/api';
 import { taxonomyApi } from '@/lib/taxonomyApi';
 
 export const createTopicKey = ['taxonomy', 'create'];
 
 export function useCreatingTopic() {
   return useIsMutating({ mutationKey: createTopicKey }) > 0;
+}
+
+// A paper can contain pool questions from a different subject, including an empty one.
+export function useTaxonomySubjects(ids: string[], enabled = true) {
+  return useQuery({
+    queryKey: ['question-references', 'taxonomy', ids],
+    queryFn: async ({ signal }) => {
+      const { items } = await requestJson<{ items: PoolQuestionView[] }>('/questions/details', {
+        method: 'POST', body: JSON.stringify({ questionIds: ids }), signal,
+      });
+      if (items.length !== ids.length) throw new Error('部分题目已变更，请刷新后重试');
+      return items.map(q => q.subject.trim());
+    },
+    enabled: enabled && ids.length > 0,
+    retry: false,
+  });
 }
 
 export function useTaxonomy(subject?: string, enabled = true) {
@@ -19,10 +36,13 @@ export function useTaxonomy(subject?: string, enabled = true) {
 
 export function taxonomyRows(nodes: TaxonomyNode[], collapsed = new Set<string>()) {
   const children = new Map<string | null, TaxonomyNode[]>();
+  const ids = new Set(nodes.map(node => node.id));
   for (const node of nodes) {
-    const siblings = children.get(node.parentId) ?? [];
+    // Keep valid descendants visible even when an invalid legacy parent was skipped.
+    const parent = node.parentId && ids.has(node.parentId) ? node.parentId : null;
+    const siblings = children.get(parent) ?? [];
     siblings.push(node);
-    children.set(node.parentId, siblings);
+    children.set(parent, siblings);
   }
   const rows = [];
   const stack = (children.get(null) ?? []).map(node => ({ node, prefix: '', depth: 0 })).reverse();

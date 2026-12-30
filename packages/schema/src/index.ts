@@ -1154,12 +1154,13 @@ export const sortPagesOutput = z.object({
 });
 export type SortPagesOutput = z.output<typeof sortPagesOutput>;
 export const taxonomyNode = z.object({
-  id, parentId: id.nullable(), name: title, subject: safeText(200), sortOrder: z.int32(), questionCount: count,
+  id, parentId: id.nullable(), name: safeText(400).refine(name => !!name.trim()),
+  subject: safeText(200), sortOrder: z.int32(), questionCount: count,
 });
 export type TaxonomyNode = z.output<typeof taxonomyNode>;
 export const batchTaxonomyInput = z.strictObject({
-  questionIds: z.array(id).min(1).max(200),
-  topicIds: z.array(id).min(1).max(100),
+  questionIds: z.array(id).min(1).max(200).refine(ids => new Set(ids).size === ids.length),
+  topicIds: z.array(id).min(1).max(100).refine(ids => new Set(ids).size === ids.length),
   mode: z.enum(['append', 'replace']),
 });
 export type BatchTaxonomyInput = z.input<typeof batchTaxonomyInput>;

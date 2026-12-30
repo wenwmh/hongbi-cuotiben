@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -33,7 +34,7 @@ func (s *Service) listTaxonomy(w http.ResponseWriter, r *http.Request) error {
 	}
 	rows, err := s.pool.Query(r.Context(), `SELECT n.id,n.parent_id,n.name,n.subject,n.sort_order,count(l.question_id)
  FROM taxonomy_nodes n LEFT JOIN question_taxonomy_links l ON n.id=l.node_id
- WHERE n.owner_id=$1 AND (NOT $2::boolean OR n.subject=$3)
+ WHERE n.owner_id=$1 AND btrim(n.name)<>'' AND (NOT $2::boolean OR n.subject=$3)
  GROUP BY n.id ORDER BY n.subject,n.sort_order,n.name,n.id`, actor.ID, query.Has("subject"), subject)
 	if err != nil {
 		return err
@@ -106,32 +107,38 @@ func validateParent(ctx context.Context, tx pgx.Tx, owner string, node taxonomyN
 	return checkTaxonomyParent(node.ID, *node.ParentID, parents)
 }
 
-type taxonomyEdit struct {
-	Name      *string         `json:"name"`
-	Subject   *string         `json:"subject"`
+type taxonomyPatch struct {
+	Name      OptRaw          `json:"name"`
 	ParentID  json.RawMessage `json:"parentId"`
-	SortOrder *int32          `json:"sortOrder"`
+	SortOrder OptRaw          `json:"sortOrder"`
 }
 
-func (e taxonomyEdit) apply(n *taxonomyNode) error {
-	if e.Name != nil {
-		name, ok := validSafeTrimmed(*e.Name, 1, 200)
-		if !ok {
-			return errBad("考点名称应为 1 至 200 个字符")
+type taxonomyCreate struct {
+	taxonomyPatch
+	Subject OptRaw `json:"subject"`
+}
+
+func taxonomyControl(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
+func (e taxonomyPatch) apply(n *taxonomyNode) error {
+	if !e.Name.Set && !e.SortOrder.Set && e.ParentID == nil {
+		return errBad("请选择要修改的考点属性")
+	}
+	if e.Name.Set {
+		raw, err := parseOptString(e.Name, "")
+		name, ok := validSafeTrimmed(raw, 1, 200)
+		if err != nil || !ok || strings.IndexFunc(raw, taxonomyControl) >= 0 {
+			return errBad("考点名称应为 1 至 200 个字符，不能包含换行或控制字符")
 		}
 		n.Name = name
-	}
-	if e.Subject != nil {
-		n.Subject = strings.TrimSpace(*e.Subject)
-		if !validSafeText(n.Subject, 200) {
-			return errBad("学科名称无效")
-		}
 	}
 	if e.ParentID != nil && json.Unmarshal(e.ParentID, &n.ParentID) != nil {
 		return errBad("上级分类无效")
 	}
-	if e.SortOrder != nil {
-		n.SortOrder = *e.SortOrder
+	if e.SortOrder.Set && (e.SortOrder.Null || json.Unmarshal(e.SortOrder.Raw, &n.SortOrder) != nil) {
+		return errBad("排序须为整数")
 	}
 	return nil
 }
@@ -149,21 +156,26 @@ func (s *Service) writeTaxonomy(w http.ResponseWriter, r *http.Request) error {
 	} else if !validateID(id) {
 		return errBad("考点编号无效")
 	}
-	var edit taxonomyEdit
-	if r.Method != http.MethodDelete {
-		if err := s.bridge.DecodeStrictJSON(w, r, defaultBodyLimit, &edit); err != nil {
+	var input taxonomyCreate
+	if create {
+		if err := s.bridge.DecodeStrictJSON(w, r, defaultBodyLimit, &input); err != nil {
 			return err
 		}
-		if create && edit.Name == nil {
+		if !input.Name.Set {
 			return errBad("请填写考点名称")
 		}
-		if !create && (edit.Subject != nil || (edit.Name == nil && edit.SortOrder == nil && edit.ParentID == nil)) {
-			return errBad("请选择要修改的考点属性")
+	} else if r.Method == http.MethodPatch {
+		if err := s.bridge.DecodeStrictJSON(w, r, defaultBodyLimit, &input.taxonomyPatch); err != nil {
+			return err
 		}
+	}
+	subject, err := parseOptString(input.Subject, "")
+	if err != nil || !validSafeText(subject, 200) || strings.IndexFunc(subject, taxonomyControl) >= 0 {
+		return errBad("学科名称无效")
 	}
 	var node taxonomyNode
 	err = s.taxonomyTx(ctx, owner, func(tx pgx.Tx) error {
-		node = taxonomyNode{ID: id}
+		node = taxonomyNode{ID: id, Subject: strings.TrimSpace(subject)}
 		if !create {
 			err := tx.QueryRow(ctx, `SELECT parent_id,name,subject,sort_order,
      (SELECT count(*) FROM question_taxonomy_links WHERE node_id=$1)
@@ -179,7 +191,7 @@ func (s *Service) writeTaxonomy(w http.ResponseWriter, r *http.Request) error {
 		if r.Method == http.MethodDelete {
 			return deleteTaxonomy(ctx, tx, owner, node)
 		}
-		if err := edit.apply(&node); err != nil {
+		if err := input.apply(&node); err != nil {
 			return err
 		}
 		if err := validateParent(ctx, tx, owner, node); err != nil {

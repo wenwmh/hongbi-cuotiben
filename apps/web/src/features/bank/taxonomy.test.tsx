@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { batchTaxonomyInput } from '@hongbi/schema';
 import { QueryClient } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import { QuestionArchive } from './QuestionArchive';
 import { TaxonomyPicker } from './TaxonomyPicker';
 import { TaxonomyTree } from './TaxonomyTree';
 import { listQuestions } from './catalog';
+import { taxonomyRows } from './taxonomy';
 
 const root = { id: 'root', name: '几何', subject: '数学', parentId: null, sortOrder: 0, questionCount: 0 };
 const child = { ...root, id: 'child', name: '三角形', parentId: root.id, questionCount: 2 };
@@ -25,6 +27,41 @@ function Picker() {
   const [value, setValue] = useState(['函数、方程']);
   return <TaxonomyPicker subject="数学" value={value} onChange={setValue} />;
 }
+
+// @regression HB-REG-REAL-E2E-20261229
+it('考点读取中或失败时回车不会新建节点', async () => {
+  let fail!: (error: Error) => void;
+  vi.spyOn(taxonomyApi, 'list').mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+  const create = vi.spyOn(taxonomyApi, 'create');
+  render(<AppProviders client={client()}><Picker /></AppProviders>);
+  const input = screen.getByLabelText('知识点标签');
+  fireEvent.change(input, { target: { value: '面积' } });
+  expect(await screen.findByText('正在读取考点…')).toBeVisible();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fail(new Error('读取失败'));
+  expect(await screen.findByText('读取失败，重试')).toBeVisible();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(screen.queryByText('新建并选用')).toBeNull();
+  expect(create).not.toHaveBeenCalled();
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('跳过空白或超长旧节点，保留其下级和 200 个非 BMP 数学字符', async () => {
+  const math = { ...root, id: 'math', name: '𝒜'.repeat(200) };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json([
+    { ...root, name: '  ' }, child, { ...root, id: 'long', name: '旧'.repeat(401) }, math,
+  ])));
+  const valid = await taxonomyApi.list('数学');
+  expect(valid).toEqual([child, math]);
+  expect(taxonomyRows(valid).map(row => row.path)).toEqual([child.name, math.name]);
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('批量设置拒绝重复题号或考点编号', () => {
+  const batch = { mode: 'append', questionIds: ['q'], topicIds: ['a'] };
+  expect(batchTaxonomyInput.safeParse({ ...batch, questionIds: ['q', 'q'] }).success).toBe(false);
+  expect(batchTaxonomyInput.safeParse({ ...batch, topicIds: ['a', 'a'] }).success).toBe(false);
+});
 
 // @regression HB-REG-REAL-E2E-20261229
 it('层级搜索保留旧考点中的顿号，回车新建下级后可改为主考点', async () => {
@@ -106,4 +143,23 @@ it('题库按勾选导出 ZIP，导入发送原文件并反馈待补全数量', 
   expect(await screen.findByText('已导入 2 道题，其中 1 道待补全')).toBeVisible();
   expect(fetch).toHaveBeenCalledWith('/api/questions/archive/import', expect.objectContaining({ body: zip }));
   expect(fetch.mock.calls[1][1].headers.get('Content-Type')).toBe('application/zip');
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('归档包为空、过大或在微信内下载时先提示，不发请求', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  render(<AppProviders client={client()}><QuestionArchive selected={['q']} /></AppProviders>);
+  const input = screen.getByLabelText('选择题库归档包');
+  const zip = new File([], 'questions.zip');
+  fireEvent.change(input, { target: { files: [zip] } });
+  expect(await screen.findByText(/归档包为空/)).toBeVisible();
+  Object.defineProperty(zip, 'size', { value: 46_000_001 });
+  fireEvent.change(input, { target: { files: [zip] } });
+  expect(await screen.findByText(/归档包超过 46 MB/)).toBeVisible();
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('MicroMessenger');
+  fireEvent.click(button('导出题库归档包 (ZIP)'));
+  fireEvent.click(button('下载归档包'));
+  expect(await screen.findByText(downloads.WECHAT_DOWNLOAD_GUIDE)).toBeVisible();
+  expect(fetch).not.toHaveBeenCalled();
 });

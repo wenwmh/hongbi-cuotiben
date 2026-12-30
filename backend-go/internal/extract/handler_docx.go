@@ -184,7 +184,7 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 			if err := s.limitAI(actor.ID); err != nil {
 				return err
 			}
-			promptBody := ResolveExtractPromptBody(opCtx, s.q, actor.ID, effectivePromptTemplateID)
+			promptBody := ResolveExtractPromptBody(opCtx, s.pool, actor.ID, req.Subject, effectivePromptTemplateID)
 			parsedQs, err = ExtractPaperFromDocxText(opCtx, s.engine, *modelCfg, extracted.Text, ansText, imgByID, promptBody, func(m agent.AIMeta) {
 				if s.recordAuxUsage != nil {
 					s.recordAuxUsage(actor.ID, m)

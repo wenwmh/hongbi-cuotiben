@@ -86,6 +86,11 @@ func (batch taxonomyBatch) apply(ctx context.Context, tx pgx.Tx, owner string) e
 		return errNotFound("所选题目不存在")
 	}
 	subject := questions[0].Subject
+	for _, q := range questions {
+		if q.Subject != subject {
+			return errBad("请按学科分别设置考点")
+		}
+	}
 	var matched int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM taxonomy_nodes
  WHERE owner_id=$1 AND subject=$2 AND id=ANY($3::text[])`, owner, subject, batch.TopicIDs).Scan(&matched); err != nil {
@@ -96,9 +101,6 @@ func (batch taxonomyBatch) apply(ctx context.Context, tx pgx.Tx, owner string) e
 	}
 	updates := &pgx.Batch{}
 	for _, q := range questions {
-		if q.Subject != subject {
-			return errBad("请按学科分别设置考点")
-		}
 		ids := orderedTopics(q.IDs, batch.TopicIDs, batch.Mode)
 		if len(ids) > 100 {
 			return errBad("每题最多可设置 100 个考点")

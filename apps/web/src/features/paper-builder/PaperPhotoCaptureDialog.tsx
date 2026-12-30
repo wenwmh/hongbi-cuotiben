@@ -21,6 +21,7 @@ import { SOLID_FOCUS_RING } from './editorFocus';
 import { usePaperPhotoCapture } from './usePaperPhotoCapture';
 
 export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCapture>[0]) {
+  const subject = props.subject?.trim() ?? '';
   const {
     open, onOpenChange, fileInputRef, saveLock, dragOver, setDragOver, sourcePreviewUrl,
     recognized, no, setNo, kind, setKind, maxScoreText, setMaxScoreText, stemLatex, setStemLatex,
@@ -285,7 +286,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
               </Field>
             </div>
 
-            <TaxonomyPicker subject={props.subject ?? ''} value={knowledgePoints} onChange={setKnowledgePoints} />
+            <TaxonomyPicker key={subject} subject={subject} value={knowledgePoints} onChange={setKnowledgePoints} />
           </div>
         )}
       </form>

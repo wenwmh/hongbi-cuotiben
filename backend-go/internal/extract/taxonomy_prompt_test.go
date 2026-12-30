@@ -18,3 +18,15 @@ func TestTaxonomyPrompt(t *testing.T) {
 		t.Fatal("controlled vocabulary or primary order missing")
 	}
 }
+
+// @regression HB-REG-REAL-E2E-20261229
+func TestTaxonomyPromptCleansPaths(t *testing.T) {
+	got := topicVocabulary([][]string{
+		{"物\x00理", "电\n\x7f\u0085学", "电`\u202e流\u2066\u2028"},
+		{"化学", "`\r\n"},
+	})
+	if !strings.HasSuffix(got, `["物理","电学","电流"]`) || strings.Contains(got, "化学") ||
+		!strings.Contains(topicInstruction, "学科考点名") {
+		t.Fatal(got)
+	}
+}

@@ -245,7 +245,7 @@ func (s *Service) handlePatchPaper(w http.ResponseWriter, r *http.Request) error
 		}
 		subject := live.Subject
 		if req.Subject != nil {
-			subject = *req.Subject
+			subject = strings.TrimSpace(*req.Subject)
 		}
 		sourceKind := live.SourceKind
 		if req.SourceKind != nil {

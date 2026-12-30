@@ -1,5 +1,5 @@
 import { taxonomyNode, type BatchTaxonomyInput, type TaxonomyNode } from '@hongbi/schema';
-import { requestJson, triggerBlobDownload } from './api';
+import { ApiError, isWeChatBrowser, requestJson, triggerBlobDownload, WECHAT_DOWNLOAD_GUIDE } from './api';
 import { getSessionAbortSignal, StaleSessionError } from './sessionChanges';
 
 type NodeFields = Pick<TaxonomyNode, 'name' | 'parentId' | 'sortOrder'>;
@@ -7,7 +7,12 @@ type NodeFields = Pick<TaxonomyNode, 'name' | 'parentId' | 'sortOrder'>;
 export const taxonomyApi = {
   async list(subject?: string, signal?: AbortSignal) {
     const query = subject === undefined ? '' : '?' + new URLSearchParams({ subject });
-    return taxonomyNode.array().parse(await requestJson('/taxonomy' + query, { signal }));
+    const rows = await requestJson<unknown>('/taxonomy' + query, { signal });
+    if (!Array.isArray(rows)) throw new Error('考点列表格式有误，请重试');
+    return rows.flatMap(row => {
+      const result = taxonomyNode.safeParse(row);
+      return result.success ? [result.data] : [];
+    });
   },
   create(input: Omit<NodeFields, 'sortOrder'> & { subject: string; sortOrder?: number }) {
     return requestJson<TaxonomyNode>('/taxonomy', { method: 'POST', body: JSON.stringify(input) });
@@ -28,6 +33,7 @@ export const taxonomyApi = {
 };
 
 export async function exportQuestionArchive(questionIds: string[]) {
+  if (isWeChatBrowser()) throw new ApiError(0, WECHAT_DOWNLOAD_GUIDE);
   const signal = getSessionAbortSignal();
   let archive: Response | undefined;
   await requestJson('/questions/archive/export', {

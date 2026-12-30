@@ -1,3 +1,4 @@
+import { useTaxonomySubjects } from '../bank/taxonomy';
 import { TaxonomyPicker } from '../bank/TaxonomyPicker';
 import { Check, AlertTriangle, X } from 'lucide-react';
 import { Button, Textarea } from '@/components/ui/primitives';
@@ -13,6 +14,9 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
     setKnowledgePoints, partDrafts, setConfirmAnswerOpen, reverifyNotice, setReverifyNotice, saveMutation,
     confirmAnswerMutation, answerRows, partAnswersDirty,
   } = editor;
+  const poolId = baseQuestion.questionId;
+  const subjects = useTaxonomySubjects(poolId ? [poolId] : []);
+  const subject = poolId ? subjects.data?.[0] : editor.subject.trim();
   const hasAnswer = Boolean(answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()));
   const hasSavedPartAnswer = (baseQuestion.parts ?? []).some((part) => Boolean(part.answerLatex?.trim()));
   const showConfirmation = baseQuestion.answerSource === 'ai_generated' ||
@@ -97,7 +101,13 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
         />
       </div>
 
-      <TaxonomyPicker subject={editor.subject} value={knowledgePoints} onChange={setKnowledgePoints} />
+      {subjects.isError ? (
+        <Button type="button" variant="secondary" onClick={() => void subjects.refetch()}>题目学科读取失败，重试</Button>
+      ) : subject === undefined ? (
+        <p role="status" className="text-sm">正在核对题目学科…</p>
+      ) : (
+        <TaxonomyPicker key={subject} subject={subject} value={knowledgePoints} onChange={setKnowledgePoints} />
+      )}
     </>
   );
 }
