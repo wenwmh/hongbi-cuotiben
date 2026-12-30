@@ -104,6 +104,7 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 		blind = grader.ReadingOption{Reading: v.RecheckReading, Outcome: rc.Verdict, EarnedScore: rc.Score, Rationale: rc.Comment,
 			StepScores: reviewSteps(rc.StepScores), PartScores: parsePartResults(a.PartResults)}
 	}
+	e.HasIssues = len(rc.Issues) > 0 || derefStr(a.Reason) == "recheck_issues_flagged"
 	v.ReviewCandidates = grader.BuildReviewCandidates(v.MaxScore, primary, blind, e)
 	v.ReviewPrompt = grader.DisputeQuestion(primary, blind, e.QuestionToTeacher, v.ReviewPrompt)
 	if v.ReviewPrompt == reviewPrompts[reason] && len(rc.Issues) > 0 {

@@ -262,11 +262,28 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	return nil
 }
 
+// Report invalidation updates the batch on submission and result writes.
+// Discover the parent without locking, then follow batches -> submissions -> results.
+func lockSubmissionForWrite(ctx context.Context, q *sqlcgen.Queries, id string) (sqlcgen.Submission, error) {
+	snapshot, err := q.GetSubmissionByID(ctx, id)
+	if err != nil {
+		return sqlcgen.Submission{}, err
+	}
+	if _, err := q.LockBatchByID(ctx, snapshot.BatchID); err != nil {
+		return sqlcgen.Submission{}, err
+	}
+	live, err := q.LockSubmissionByID(ctx, id)
+	if err == nil && live.BatchID != snapshot.BatchID {
+		return sqlcgen.Submission{}, pgx.ErrNoRows
+	}
+	return live, err
+}
+
 func (w *GradeSubmissionWorker) claimSubmission(ctx context.Context, subID, runID, procToken string) (*sqlcgen.UpdateSubmissionClaimRow, error) {
 	var out *sqlcgen.UpdateSubmissionClaimRow
 	err := runTxWithLockRetry(ctx, w.Deps.Pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
 		out = nil
-		live, err := q.LockSubmissionByID(ctx, subID)
+		live, err := lockSubmissionForWrite(ctx, q, subID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				return nil
@@ -294,7 +311,7 @@ func (w *GradeSubmissionWorker) updateSubmissionState(
 	var out *sqlcgen.UpdateSubmissionStateRow
 	err := runTxWithLockRetry(ctx, w.Deps.Pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
 		out = nil
-		live, err := q.LockSubmissionByID(ctx, subID)
+		live, err := lockSubmissionForWrite(ctx, q, subID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				return nil

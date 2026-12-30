@@ -19,7 +19,7 @@ export function useBatchStrategy({ detail }: {
   const [strategyTemplateId, setStrategyTemplateId] = useState('');
   const [strategyHighRes, setStrategyHighRes] = useState(false);
   const [strategySolveBeforeGrade, setStrategySolveBeforeGrade] = useState(false);
-  const [strategyRecheckMode, setStrategyRecheckMode] = useState<'off' | 'smart'>('off');
+  const [strategyRecheckMode, setStrategyRecheckMode] = useState<'off' | 'smart'>('smart');
   const [strategyInstructions, setStrategyInstructions] = useState('');
   const [strategyFormError, setStrategyFormError] = useState<string>();
   const strategyLock = useSubmitLock();
@@ -31,7 +31,7 @@ export function useBatchStrategy({ detail }: {
     setStrategyTemplateId('');
     setStrategyHighRes(false);
     setStrategySolveBeforeGrade(false);
-    setStrategyRecheckMode('off');
+    setStrategyRecheckMode('smart');
     setStrategyInstructions('');
     setStrategyFormError(undefined);
   }, [batchId]);
@@ -113,7 +113,7 @@ export function useBatchStrategy({ detail }: {
     setStrategyTemplateId(batch.promptTemplateId ?? DEFAULT_GRADE_PROMPT_ID);
     setStrategyHighRes(Boolean(batch.highRes));
     setStrategySolveBeforeGrade(Boolean(batch.solveBeforeGrade));
-    setStrategyRecheckMode(batch.recheckMode === 'smart' ? 'smart' : 'off');
+    setStrategyRecheckMode(batch.recheckMode === 'off' ? 'off' : 'smart');
     setStrategyInstructions(batch.instructions ?? '');
     setStrategyFormError(undefined);
     setStrategyOpen(true);

@@ -119,45 +119,33 @@ func TestReview1And2_PatchSplitUndoAndBatchAnomaliesPG(t *testing.T) {
 		t.Fatalf("P0-3: expected 400 for contradictory split parts, got %d %s", rr.Code, rr.Body.String())
 	}
 
-	// 8. R1 P2-3 & R2 P1-6: resolve-recheck updates recheckStatus & clears recheckReason; undo restores both!
+	// 8. Resolve, undo and manual edits preserve the independent execution.
+	checkDecision := func(body []byte, source string) {
+		t.Helper()
+		var view struct {
+			RecheckStatus, RecheckReason, DecisionSource string
+		}
+		if err := json.Unmarshal(body, &view); err != nil || view.RecheckStatus != "disagreed" ||
+			view.RecheckReason != "score_or_verdict_mismatch" || view.DecisionSource != source {
+			t.Fatalf("expected original execution and source %q, got %+v: %v", source, view, err)
+		}
+	}
 	rrRes := env.doJSON(http.MethodPost, "/api/results/"+resFlatID+"/resolve-recheck", cookie, map[string]any{"choice": "recheck"})
 	if rrRes.Code != http.StatusOK {
 		t.Fatalf("resolve-recheck failed: %d %s", rrRes.Code, rrRes.Body.String())
 	}
 	undoTok := rrRes.Header().Get("X-Undo-Token")
-	var resolvedView struct {
-		RecheckStatus *string `json:"recheckStatus"`
-		RecheckReason *string `json:"recheckReason"`
-	}
-	_ = json.Unmarshal(rrRes.Body.Bytes(), &resolvedView)
-	if resolvedView.RecheckStatus == nil || *resolvedView.RecheckStatus != "adopted_recheck" || resolvedView.RecheckReason != nil {
-		t.Fatalf("P1-6: expected recheckStatus=adopted_recheck & reason=nil after resolve, got %+v", resolvedView)
-	}
+	checkDecision(rrRes.Body.Bytes(), "recheck")
 	rrUndo := env.doJSON(http.MethodPost, "/api/results/"+resFlatID+"/undo", cookie, map[string]any{"token": undoTok})
 	if rrUndo.Code != http.StatusOK {
 		t.Fatalf("undo failed: %d %s", rrUndo.Code, rrUndo.Body.String())
 	}
-	var undoneView struct {
-		RecheckStatus *string `json:"recheckStatus"`
-		RecheckReason *string `json:"recheckReason"`
-	}
-	_ = json.Unmarshal(rrUndo.Body.Bytes(), &undoneView)
-	if undoneView.RecheckStatus == nil || *undoneView.RecheckStatus != "disagreed" || undoneView.RecheckReason == nil || *undoneView.RecheckReason != "score_or_verdict_mismatch" {
-		t.Fatalf("P1-6: expected undo to restore disagreed/score_or_verdict_mismatch, got %+v", undoneView)
-	}
-	// R2 P1-6: manual PATCH on pending recheck resets stale recheckStatus & recheckReason.
+	checkDecision(rrUndo.Body.Bytes(), "")
 	rrPatchClear := env.doJSON(http.MethodPatch, "/api/results/"+resFlatID, cookie, map[string]any{"score": 4, "verdict": "partial", "status": "ok"})
 	if rrPatchClear.Code != http.StatusOK {
 		t.Fatalf("PATCH clear recheck failed: %d %s", rrPatchClear.Code, rrPatchClear.Body.String())
 	}
-	var patchedView struct {
-		RecheckStatus *string `json:"recheckStatus"`
-		RecheckReason *string `json:"recheckReason"`
-	}
-	_ = json.Unmarshal(rrPatchClear.Body.Bytes(), &patchedView)
-	if patchedView.RecheckStatus == nil || *patchedView.RecheckStatus != "not_requested" || patchedView.RecheckReason == nil || *patchedView.RecheckReason != "teacher_overridden" {
-		t.Fatalf("P1-6: expected PATCH to reset recheckStatus=not_requested & reason=teacher_overridden, got %+v", patchedView)
-	}
+	checkDecision(rrPatchClear.Body.Bytes(), "patch")
 
 	// 9. R2 P1-5: GET /api/batches/:id exposes gradingAnomalies on submissions list!
 	rrBatch := env.doJSON(http.MethodGet, "/api/batches/"+batchID, cookie, nil)

@@ -67,7 +67,7 @@ export function useQuickGrading(
               ? Boolean(existing.solveBeforeGrade)
               : Boolean(prev?.solveBeforeGrade);
           const prevRecheck: 'off' | 'smart' =
-            existing.recheckMode ?? prev?.recheckMode ?? 'off';
+            existing.recheckMode ?? prev?.recheckMode ?? 'smart';
           const prevInstructions =
             existing.instructions !== undefined ? existing.instructions : (prev?.instructions ?? '');
           const templateChanged =

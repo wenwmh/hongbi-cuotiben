@@ -110,7 +110,7 @@ describe('复核队列与判分面板', () => {
     expect(screen.getByText('暂无分步依据 · 整题 5 分')).toBeVisible();
     expect(screen.queryByText('逐项调分')).toBeNull();
     expect(screen.queryByText(/— \/ 0 分/)).toBeNull();
-    expect(button('是，按方案 A 给 0 分 Y')).toBeEnabled();
+    expect(button('是，给 0 分 Y')).toBeEnabled();
     click(/手动判分/);
     fill(/手填得分/, '2.5');
     expect(button('提交手动判分')).toBeEnabled();
@@ -119,7 +119,7 @@ describe('复核队列与判分面板', () => {
 
   it('Y 键提交按钮明示的初审分值', async () => {
     await openReview({ score: 1.5 });
-    expect(button('是，按方案 A 给 1.5 分 Y')).toBeEnabled();
+    expect(button('是，给 1.5 分 Y')).toBeEnabled();
     api.patchResult.mockReturnValue(new Promise(() => {}));
     fireEvent.keyDown(window, { key: 'y' });
     await waitFor(() => expect(api.patchResult).toHaveBeenCalledWith('r1', expect.objectContaining({ score: 1.5 })));
@@ -318,7 +318,7 @@ describe('复核队列与判分面板', () => {
     fireEvent.load(screen.getByAltText(/学生1 · 原卷/));
     expect(screen.queryByText(/确认并提交纸质/)).toBeNull();
     expect(screen.queryByText('取消调整')).toBeNull();
-    expect(button('是，按方案 A 给 2 分 Y')).toBeEnabled();
+    expect(button('是，给 2 分 Y')).toBeEnabled();
     fail();
     fireEvent.click(screen.getByRole('checkbox'));
     click(/Q2/);

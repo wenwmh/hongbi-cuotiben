@@ -3,6 +3,7 @@ package grader
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -26,9 +27,9 @@ func FailRegradeTx(ctx context.Context, pool *pgxpool.Pool, store storage.Store,
 	var subSaved sqlcgen.UpdateSubmissionTotalsRow
 	var oldExp, oldExpDet *string
 
-	err = runTxWithLockRetry(ctx, pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
+	err = runTxWithLockRetry(ctx, pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		committed = false
-		sub, err := q.LockSubmissionByID(ctx, row.SubmissionID)
+		sub, err := lockSubmissionForWrite(ctx, q, row.SubmissionID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				return nil
@@ -42,7 +43,7 @@ func FailRegradeTx(ctx context.Context, pool *pgxpool.Pool, store storage.Store,
 			}
 			return err
 		}
-		if live.Status != "regrading" {
+		if live.SubmissionID != sub.ID || live.Status != "regrading" {
 			return nil
 		}
 		var opts RegradeOptions
@@ -53,7 +54,12 @@ func FailRegradeTx(ctx context.Context, pool *pgxpool.Pool, store storage.Store,
 			return nil
 		}
 		comment := live.Comment
-		if r := strings.TrimSpace(SanitizeDiagnosticText(reason)); r != "" {
+		if opts.RecheckOnly {
+			code := SanitizeRecheckErrorReason(errors.New(reason))
+			if _, err := tx.Exec(ctx, `UPDATE question_results SET recheck_status='failed', recheck_reason=$2 WHERE id=$1`, live.ID, code); err != nil {
+				return err
+			}
+		} else if r := strings.TrimSpace(SanitizeDiagnosticText(reason)); r != "" {
 			comment = TruncateRunes(joinNonEmptyLines(comment, "重批失败："+r), 6000)
 		}
 		failedRow, err = q.FailQuestionResultRegrade(ctx, sqlcgen.FailQuestionResultRegradeParams{

@@ -28,6 +28,14 @@ func primarySummary(row GradedQuestion) RecheckPrimarySummary {
 	}
 }
 
+func blankReading(value string) bool {
+	switch strings.TrimSpace(value) {
+	case "", "未作答", "空白", "未答":
+		return true
+	}
+	return false
+}
+
 // ComparePrimaryAndBlindRecheck is the sole authority for agreement. Model
 // assertions of agreement, including legacy "agreed" fields, are ignored.
 func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRecheck, standard *StandardItem) {
@@ -40,12 +48,19 @@ func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRe
 	blind := ReadingOption{Reading: e.Reading, Outcome: rc.Verdict, EarnedScore: rc.Score, StepScores: rc.StepScores, PartScores: rc.PartResults}
 	options := e.Alternatives[:0]
 	for _, a := range e.Alternatives {
-		if !blind.SameGrade(a) {
+		// Missing evidence can collapse a duplicate UI option but never confirm a blind read.
+		if !blind.SameGrade(a) || normalizeReading(blind.Reading) != normalizeReading(a.Reading) ||
+			partReadingsDiffer(blind.PartScores, a.PartScores) {
 			options = append(options, a)
 		}
 	}
 	e.Alternatives = options
 	reading := normalizeReading(e.Reading)
+	sameReading := reading != "" && reading == normalizeReading(primary.StudentAnswerLatex)
+	if primary.Verdict == "blank" && rc.Verdict == "blank" {
+		sameReading = primary.Score != nil && *primary.Score == 0 && rc.Score != nil && *rc.Score == 0 &&
+			blankReading(primary.StudentAnswerLatex) && blankReading(e.Reading)
+	}
 	stepsDiffer, diffs := CompareRecheckStepScores(primary.StepScores, rc.StepScores)
 	detailsMissing := len(standard.Rubric) > 0 && len(rc.StepScores) != len(standard.Rubric)
 	for _, sp := range standard.Parts {
@@ -72,12 +87,13 @@ func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRe
 	case primary.MaxScore > 0 && !SameScore(primary.MaxScore, rc.MaxScore) || rc.Score == nil || !sameOptScore(primary.Score, rc.Score) || rc.Verdict != primary.Verdict || rc.Verdict == "review":
 		rc.AuditReason = "score_or_verdict_mismatch"
 		issue = fmt.Sprintf("初审得分 %s，独立复核得分 %s，请核实判定。", fmtScore(primary.Score), fmtScore(rc.Score))
-	case reading == "" || reading != normalizeReading(primary.StudentAnswerLatex):
+	case !sameReading:
 		rc.AuditReason = "reading_mismatch"
 		issue = "两次批阅未能确认相同的作答，请核实原卷。"
 	case len(options) > 0 || e.QuestionToTeacher != "" || uncertainReading.MatchString(rc.Comment) ||
 		(!layoutOnly && (len(rc.Issues) > 0 || e.Reason != "")):
 		rc.AuditReason = "recheck_issues_flagged"
+		e.HasIssues = true
 		if len(rc.Issues) == 0 {
 			issue = "请对照原卷核实独立复核提出的疑点。"
 		}
@@ -125,6 +141,7 @@ func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditR
 	if rc.Agreed && rc.Status == "agreed" && audit.Status == RecheckAuditAgreed &&
 		rc.Evidence.Reason != "missing_page" && !row.HasIncompletePages && !row.PageOverflowed &&
 		len(row.DroppedPages) == 0 && row.SameWindowDuplicateCount == 0 &&
+		ExtractResultPositionWarning(*row) == "" && !strings.Contains(row.Comment, CrossWindowReviewNote) &&
 		!IsUnlocatedMissedResult(row.AIMeta, false, row.AnchorY, row.Score, row.Verdict, row.Pages, row.Comment) {
 		row.Status = "ok"
 	}

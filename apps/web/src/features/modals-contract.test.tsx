@@ -609,6 +609,6 @@ describe('全站弹窗统一契约、useSubmitLock 与 ConfirmDialog 回归测�
     fireEvent.click(within(dialog).getByRole('button', { name: /本次批改 ·/ }));
     expect(within(dialog).getByRole('checkbox', { name: '高清原卷识别' })).toBeChecked();
     expect(within(dialog).getByRole('checkbox', { name: '先独立求解，再统一评分' })).toBeChecked();
-    expect(within(dialog).getByRole('checkbox', { name: '高分题与存疑题自动复核' })).toBeChecked();
+    expect(within(dialog).getByRole('checkbox', { name: '自动独立复核' })).toBeChecked();
   });
 });

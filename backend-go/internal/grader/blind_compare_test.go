@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
 
 // @regression HB-REG-REAL-E2E-20261229
@@ -107,5 +108,87 @@ func TestRecheckTierOnlyExactObjective(t *testing.T) {
 	blank := GradedQuestion{QuestionNo: "1", Status: "ok", Pages: []int{1}, Score: floatPtr(0), MaxScore: 4, Verdict: "blank"}
 	if len(tierRechecks([]GradedQuestion{blank}, map[string]*StandardItem{"1": {Kind: "choice", MaxScore: 4, AnswerLatex: "A"}}, 30, map[string]RecheckAuditRecord{})) != 1 {
 		t.Fatal("blank requires original image")
+	}
+}
+
+// @regression HB-REG-REAL-E2E-20261229
+func TestBlindRecheckBlankReadings(t *testing.T) {
+	for _, tc := range []struct {
+		first, second, verdict string
+		agree                  bool
+	}{
+		{"", "", "blank", true},
+		{"未作答", "", "blank", true},
+		{"未答", "空白", "blank", true},
+		{"未答", "x=-1", "blank", false},
+		{"x=1", "", "blank", false},
+		{"", "", "wrong", false},
+	} {
+		row := GradedQuestion{Verdict: tc.verdict, StudentAnswerLatex: tc.first, Score: floatPtr(0),
+			MaxScore: 5, Pages: []int{1}, Status: "needs_review"}
+		rc := &QuestionRecheck{Verdict: tc.verdict, Score: floatPtr(0), MaxScore: 5, Evidence: ReviewEvidence{Reading: tc.second}}
+		ComparePrimaryAndBlindRecheck(primarySummary(row), rc, nil)
+		audit := RecheckAuditRecord{Status: RecheckAuditAgreed}
+		applyRecheck(&row, rc, &audit, nil)
+		if rc.Agreed != tc.agree || (row.Status == "ok") != tc.agree || !tc.agree && rc.AuditReason != "reading_mismatch" {
+			t.Fatalf("%+v: status=%s, rc=%+v", tc, row.Status, rc)
+		}
+	}
+}
+
+// @regression HB-REG-REAL-E2E-20261229
+func TestBlindRecheckRetainsPositionAndWindowWarnings(t *testing.T) {
+	retry, err := restorePrimary(sqlcgen.QuestionResult{QuestionNo: "1", Page: 1, Pages: []byte("[]"),
+		AiMeta:  []byte(`{"callId":"old","positionWarning":"位置重叠","extraCalls":[{"callId":"previous"}]}`),
+		Verdict: "review", Comment: "AI 漏判本题"})
+	if err != nil || retry.AIMeta == nil || retry.AIMeta.CallID != "old" || len(retry.AIMeta.ExtraCalls) != 1 ||
+		retry.PositionWarning != "位置重叠" || len(retry.Pages) != 1 || retry.Pages[0] != 1 {
+		t.Fatalf("retry lost primary metadata %+v: %v", retry, err)
+	}
+	if len(tierRechecks([]GradedQuestion{*retry}, nil, 1, map[string]RecheckAuditRecord{})) != 1 {
+		t.Fatal("retry with original metadata treated as unlocated")
+	}
+	for _, row := range []GradedQuestion{
+		{AIMeta: retry.AIMeta}, {PositionWarning: "定位异常"},
+		{AnswerRegions: []AnswerRegion{{Warning: "裁片错位"}}}, {Comment: "原卷提示：" + CrossWindowReviewNote},
+	} {
+		row.Pages, row.Verdict, row.Score, row.MaxScore = []int{1}, "wrong", floatPtr(0), 5
+		row.Status, row.StudentAnswerLatex = "needs_review", "x=3"
+		rc := &QuestionRecheck{Status: "agreed", Agreed: true, Verdict: "wrong", Score: floatPtr(0), MaxScore: 5, Evidence: ReviewEvidence{Reading: "x=3"}}
+		applyRecheck(&row, rc, &RecheckAuditRecord{Status: RecheckAuditAgreed}, nil)
+		if !rc.Agreed || row.Status != "needs_review" {
+			t.Fatalf("location or window warning cleared: %+v", row)
+		}
+	}
+}
+
+// @regression HB-REG-REAL-E2E-20261229
+func TestCandidateProjectionDedupAndIssues(t *testing.T) {
+	a := ReadingOption{Reading: "x=1", Outcome: "partial", EarnedScore: floatPtr(2),
+		StepScores: []StepScoreItem{{StepID: "a", Step: "列式", Score: 2, MaxScore: 2}, {StepID: "b", Step: "计算", MaxScore: 3}}}
+	b := a
+	b.Reading = ""
+	b.StepScores = []StepScoreItem{a.StepScores[1], a.StepScores[0]}
+	if got := BuildReviewCandidates(5, a, b, ReviewEvidence{}); len(got) != 1 || got[0].Reading != "x=1" {
+		t.Fatal(got)
+	}
+	b.Reading = "x=-1"
+	if a.SameGrade(b) {
+		t.Fatal("opposite signs lost")
+	}
+	part := GradedPartResult{PartNo: "(1)", StudentAnswerLatex: "x=1", Verdict: "partial", Score: floatPtr(2), MaxScore: 5}
+	a.PartScores = []GradedPartResult{part}
+	part.StudentAnswerLatex = ""
+	b.Reading, b.PartScores = "", []GradedPartResult{part}
+	if !a.SameGrade(b) || !partReadingsDiffer(a.PartScores, b.PartScores) {
+		t.Fatal("candidate dedup must tolerate missing part readings while blind comparison stays strict")
+	}
+	a.PartScores = nil
+	rc := &QuestionRecheck{Verdict: a.Outcome, Score: a.EarnedScore, MaxScore: 5, StepScores: a.StepScores,
+		Evidence: ReviewEvidence{Reading: a.Reading}, Issues: []string{"末行负号不确定"}}
+	ComparePrimaryAndBlindRecheck(RecheckPrimarySummary{Verdict: a.Outcome, Score: a.EarnedScore,
+		MaxScore: 5, StepScores: a.StepScores, StudentAnswerLatex: a.Reading}, rc, nil)
+	if rc.AuditReason != "recheck_issues_flagged" || len(BuildReviewCandidates(5, a, a, rc.Evidence)) < 2 {
+		t.Fatalf("issue lost alternatives: %+v", rc)
 	}
 }

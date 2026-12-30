@@ -117,10 +117,14 @@ func (req resolveRecheckReq) applyReview(
 			nextRow.Status, nextRow.TeacherOverridden = "ok", true
 			if c.Key != "primary" {
 				nextRow.ErrorTag = nil
-				nextRow.Comment = c.Rationale
 				nextRow.WrongExcerptLatex = nil
 				if c.Key == "alternate" {
-					nextRow.ErrorTag, nextRow.Comment = rc.ErrorTag, rc.Comment
+					nextRow.ErrorTag = rc.ErrorTag
+					if strings.TrimSpace(rc.Comment) != "" {
+						nextRow.Comment = rc.Comment
+					}
+				} else {
+					nextRow.Comment = c.Rationale
 				}
 			}
 			if c.Outcome == "correct" {

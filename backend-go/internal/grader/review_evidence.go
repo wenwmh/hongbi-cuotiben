@@ -9,6 +9,7 @@ import (
 // Stored outside the strict legacy recheck JSON. Preserve the original execution
 // when a teacher replaces the active grade or resolves a disagreement.
 type ReviewEvidence struct {
+	HasIssues         bool               `json:"-"`
 	Primary           string             `json:"primary"`
 	Reading           string             `json:"reading"`
 	Reason            string             `json:"reason"`
@@ -32,8 +33,8 @@ type ReadingOption struct {
 
 func (a ReadingOption) SameGrade(b ReadingOption) bool {
 	return a.Outcome == b.Outcome && sameOptScore(a.EarnedScore, b.EarnedScore) &&
-		normalizeReading(a.Reading) == normalizeReading(b.Reading) &&
-		!haveStepScoreDisagreement(a.StepScores, b.StepScores) && !partReadingsDiffer(a.PartScores, b.PartScores)
+		!differentReadings(a.Reading, b.Reading) &&
+		!haveStepScoreDisagreement(a.StepScores, b.StepScores) && !HavePartResultsDisagreement(a.PartScores, b.PartScores)
 }
 
 func (a *ReadingOption) Validate(maxScore float64, rubric []RubricItem, specs []StandardPartItem) error {

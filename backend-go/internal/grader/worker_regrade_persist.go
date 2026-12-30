@@ -138,15 +138,8 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		} else if rc != nil && (in.entry.StdSig != standardSignature(pid, standard) || !SameScore(rc.MaxScore, checked.MaxScore)) {
 			audit, rc = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "standard_changed"}, nil
 		}
-		applyRecheck(&checked, rc, &audit, standard)
-		var recheckBytes []byte
-		var recheckParts []GradedPartResult
-		if rc != nil {
-			recheckBytes = mustMarshalNoEscape(rc)
-			recheckParts = rc.PartResults
-		}
 		var cleanedLiveMeta *AIMeta
-		if len(liveRow.AiMeta) > 0 && string(liveRow.AiMeta) != "null" {
+		if !liveOpts.RecheckOnly && len(liveRow.AiMeta) > 0 && string(liveRow.AiMeta) != "null" {
 			var m AIMeta
 			if json.Unmarshal(liveRow.AiMeta, &m) == nil {
 				m.PositionWarning = ""
@@ -175,9 +168,23 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		}
 		auditMap := AuditSubmissionAnswerRegions(auditIn)
 		targetWarn := FormatPositionWarning(auditMap[NormalizeQuestionNo(liveRow.QuestionNo)])
+		if targetWarn == "" {
+			targetWarn = ExtractResultPositionWarning(checked)
+		}
 		finalRegions := applyWarningToRegions(checked.AnswerRegions, targetWarn)
 		finalMeta := applyWarningToMeta(mergedMeta, targetWarn)
 
+		checked.PositionWarning, checked.AnswerRegions, checked.AIMeta = targetWarn, finalRegions, finalMeta
+		applyRecheck(&checked, rc, &audit, standard)
+		if liveOpts.RecheckOnly && rc == nil {
+			checked.Comment = liveRow.Comment
+		}
+		var recheckBytes []byte
+		var recheckParts []GradedPartResult
+		if rc != nil {
+			recheckBytes = mustMarshalNoEscape(rc)
+			recheckParts = rc.PartResults
+		}
 		persistSlice := ShouldPersistAnswerSlice(checked.Verdict, checked.Status, targetWarn != "", false)
 		var nextSliceKey *string
 		if persistSlice {

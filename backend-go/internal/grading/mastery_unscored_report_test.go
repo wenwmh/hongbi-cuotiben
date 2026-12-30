@@ -163,9 +163,15 @@ func TestMasteryReportReviewCandidatesPG(t *testing.T) {
 		t.Fatal(rr.Code, rr.Body)
 	}
 	view := detail.Results[0]
-	if view.ReviewState != "pending" || view.PrimaryReading != "x=1" || view.RecheckReading != "x=-1" || len(view.ReviewCandidates) != 2 ||
-		view.ReviewCandidates[0].Key != "primary" || view.ReviewCandidates[1].Outcome != "partial" || view.ReviewCandidates[1].Key != "alternate_3" {
+	if view.ReviewState != "pending" || view.PrimaryReading != "x=1" || view.RecheckReading != "x=-1" || len(view.ReviewCandidates) != 4 {
 		t.Fatalf("reading evidence or decisions %+v", view)
+	}
+	for i, want := range []struct{ key, reading string }{
+		{"primary", "x=1"}, {"alternate", "x=-1"}, {"alternate_2", "x=2"}, {"alternate_3", "x=3"},
+	} {
+		if got := view.ReviewCandidates[i]; got.Key != want.key || got.Reading != want.reading {
+			t.Fatalf("candidate %d: %+v", i, got)
+		}
 	}
 }
 

@@ -28,9 +28,18 @@ END
 $$;
 
 CREATE OR REPLACE TRIGGER hongbi_result_revision
-AFTER INSERT OR DELETE OR UPDATE OF score, max_score, verdict, status, comment, student_answer_latex,
-  part_results, step_scores, recheck, review_hold, assessed_topics, question_no, teacher_overridden
-ON question_results FOR EACH ROW EXECUTE FUNCTION hongbi_invalidate_report();
+AFTER INSERT OR DELETE ON question_results FOR EACH ROW EXECUTE FUNCTION hongbi_invalidate_report();
+
+CREATE OR REPLACE TRIGGER hongbi_result_input_change
+AFTER UPDATE ON question_results FOR EACH ROW
+WHEN ((OLD.score, OLD.max_score, OLD.verdict, OLD.status, OLD.comment, OLD.student_answer_latex,
+       OLD.part_results, OLD.step_scores, OLD.recheck, OLD.review_hold, OLD.assessed_topics,
+       OLD.question_no, OLD.teacher_overridden, OLD.error_tag, OLD.paper_item_id, OLD.question_id)
+  IS DISTINCT FROM
+      (NEW.score, NEW.max_score, NEW.verdict, NEW.status, NEW.comment, NEW.student_answer_latex,
+       NEW.part_results, NEW.step_scores, NEW.recheck, NEW.review_hold, NEW.assessed_topics,
+       NEW.question_no, NEW.teacher_overridden, NEW.error_tag, NEW.paper_item_id, NEW.question_id))
+EXECUTE FUNCTION hongbi_invalidate_report();
 
 CREATE OR REPLACE TRIGGER hongbi_submission_revision
 AFTER INSERT OR DELETE ON submissions FOR EACH ROW EXECUTE FUNCTION hongbi_invalidate_report();

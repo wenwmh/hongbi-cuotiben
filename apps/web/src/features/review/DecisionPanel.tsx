@@ -54,8 +54,10 @@ export function DecisionPanel({ task, classId, batchTitle, draft, change, confli
   const manualParts = draft.mode === 'manual' && Boolean(result.partResults?.length);
   const expanded = draft.mode === 'alternatives';
   const canAdjust = enabled && basis.length > 0;
+  const preferred = result.reviewCandidates?.[0];
   const prompt = result.reviewPrompt || (mastery ? '这道题掌握得怎么样？' :
-    (primary(result) ? `同意按方案 A 给 ${result.reviewCandidates?.[0]?.earnedScore ?? result.score} 分吗？` : '这份作答应得几分？'));
+    preferred ? `同意按方案 A 给 ${preferred.earnedScore} 分吗？` :
+    primary(result) ? `同意给 ${result.score} 分吗？` : '这份作答应得几分？');
   const message = `${submission.label}，请补拍「第 ${result.questionNo} 题」所在的第 ${result.page} 页，保留完整题号、解题过程和答案。`;
   function run(action: ReviewAction) {
     if (paper && unlocked && action.decision && 'patch' in action.decision && !action.key) {

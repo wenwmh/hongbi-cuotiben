@@ -53,7 +53,7 @@ export function visibleActions(item: ReviewResult, draft: Draft, enabled: boolea
       const preferred = item.reviewCandidates?.[0];
       const score = preferred?.earnedScore ?? item.score;
       const verdict = preferred?.outcome ?? item.verdict;
-      if (decision) result.push({ key: 'y', label: mastery ? '确认：' + masteryLabels[verdict] : '是，按方案 A 给 ' + score + ' 分', decision });
+      if (decision) result.push({ key: 'y', label: mastery ? '确认：' + masteryLabels[verdict] : (preferred ? '是，按方案 A 给 ' : '是，给 ') + score + ' 分', decision });
       if (options.length) result.push({ key: 'n', label: decision ? '不是，查看其他判法' : '查看可用判法', mode: 'alternatives' });
       return result;
     }

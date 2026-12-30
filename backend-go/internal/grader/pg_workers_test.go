@@ -319,6 +319,14 @@ func TestPGRegradeQuestionAndErrorHandler(t *testing.T) {
 	}
 
 	deps := &grader.WorkerDeps{Pool: env.pool, Box: env.box, Store: env.store, PyTools: env.pyClient, WorkDir: env.workDir, AskOverride: askStub}
+	deps.RecheckAskOverride = func(_ context.Context, req agent.RunRequest) (*agent.RunResult, error) {
+		grade, err := req.Validate(map[string]any{
+			"reading": "$x=2$", "verdict": "partial", "score": 6, "max_score": 10,
+			"comment": "漏写步骤", "issues": []string{}, "step_scores": []any{}, "part_results": []any{},
+			"intentSummary": "列式求解", "questionToTeacher": "",
+		})
+		return &agent.RunResult{Data: grade, Meta: agent.AIMeta{Model: "gpt-recheck", CallID: "blind-regrade"}}, err
+	}
 	w := &grader.RegradeQuestionWorker{Deps: deps}
 	job := &river.Job[queue.RegradeQuestionArgs]{
 		Args: queue.RegradeQuestionArgs{
@@ -334,7 +342,10 @@ func TestPGRegradeQuestionAndErrorHandler(t *testing.T) {
 	var score float64
 	var expKey *string
 	var srCount int
-	_ = env.pool.QueryRow(ctx, `SELECT verdict, status, score FROM question_results WHERE id=$1`, qrID).Scan(&verdict, &status, &score)
+	var execution string
+	if err := env.pool.QueryRow(ctx, `SELECT verdict, status, score, recheck_status FROM question_results WHERE id=$1`, qrID).Scan(&verdict, &status, &score, &execution); err != nil || execution != "agreed" {
+		t.Fatalf("expected blind recheck agreement, got %q: %v", execution, err)
+	}
 	_ = env.pool.QueryRow(ctx, `SELECT export_key FROM submissions WHERE id=$1`, subID).Scan(&expKey)
 	_ = env.pool.QueryRow(ctx, `SELECT COUNT(*) FROM spatial_regions WHERE target_id=$1`, qrID).Scan(&srCount)
 	if verdict != "partial" || status != "ok" || score != 6 || expKey != nil || srCount < 1 {

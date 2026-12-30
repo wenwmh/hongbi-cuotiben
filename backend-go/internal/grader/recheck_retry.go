@@ -7,8 +7,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
 
-// A retry reuses the saved primary grade. Usage from earlier calls is merged
-// from the locked row at commit, as for a normal single-question regrade.
+// Retry the blind read with the original location evidence and call history.
 func restorePrimary(row sqlcgen.QuestionResult) (*GradedQuestion, error) {
 	primary := &GradedQuestion{
 		QuestionNo: row.QuestionNo, Page: int(row.Page), AnchorY: row.AnchorY, SelectedOption: row.SelectedOption,
@@ -20,7 +19,7 @@ func restorePrimary(row sqlcgen.QuestionResult) (*GradedQuestion, error) {
 		raw  []byte
 		dest any
 	}{
-		{row.Pages, &primary.Pages}, {row.StudentSteps, &primary.StudentSteps},
+		{row.AiMeta, &primary.AIMeta}, {row.Pages, &primary.Pages}, {row.StudentSteps, &primary.StudentSteps},
 		{row.StepScores, &primary.StepScores}, {row.PartResults, &primary.PartResults}, {row.AnswerRegions, &primary.AnswerRegions},
 	} {
 		if len(field.raw) > 0 {
@@ -28,6 +27,10 @@ func restorePrimary(row sqlcgen.QuestionResult) (*GradedQuestion, error) {
 				return nil, err
 			}
 		}
+	}
+	primary.PositionWarning = ExtractResultPositionWarning(*primary)
+	if len(primary.Pages) == 0 && primary.Page > 0 {
+		primary.Pages = []int{primary.Page}
 	}
 	for _, audit := range []RecheckAuditRecord{
 		{Status: RecheckAuditFailed}, {Status: RecheckAuditSkipped, Reason: "budget_exceeded"}, {Status: RecheckAuditSkipped, Reason: "provider_unavailable"},

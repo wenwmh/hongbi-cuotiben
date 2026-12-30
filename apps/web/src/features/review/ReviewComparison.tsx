@@ -8,10 +8,10 @@ type Mark = { key: string; label: string; value: string; note: string };
 
 function marks(steps: StepScoreItem[] = [], parts: PartResult[] = []) {
   const stepMarks = (items: StepScoreItem[], prefix = ''): Mark[] => items.map((s) => ({
-    key: prefix + (s.stepId ?? s.step), label: prefix + s.step, value: s.score + '/' + s.maxScore, note: s.note,
+    key: prefix + (s.stepId || s.step), label: prefix + s.step, value: s.score + '/' + s.maxScore, note: s.note,
   }));
   return [...stepMarks(steps), ...parts.flatMap((p) => [
-    { key: p.partId ?? p.partNo, label: p.partNo,
+    { key: p.partId || p.partNo, label: p.partNo,
       value: p.maxScore ? (p.score ?? '待定') + '/' + p.maxScore : masteryLabels[p.verdict],
       note: [p.studentAnswerLatex, p.comment].filter(Boolean).join(' · ') },
     ...stepMarks(p.stepScores ?? [], p.partNo + ' · '),

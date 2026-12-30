@@ -210,7 +210,7 @@ func TestR1_ConcurrentStudentImport_PrefsDefaults_PDFSingleflight_StaleCache_And
 	// Verify UserView.prefs has all 5 required defaults (never bare "{}") and explicit password works!
 	stuListRec := f.doJSON(http.MethodGet, "/api/classes/"+cls1.ID+"/students", nil, cT1, nil)
 	rawStuJSON := stuListRec.Body.String()
-	for _, reqField := range []string{`"locale":"zh-CN"`, `"embeddingMode":"auto"`, `"defaultHighRes":false`, `"defaultSolveBeforeGrade":false`, `"defaultRecheckMode":"off"`} {
+	for _, reqField := range []string{`"locale":"zh-CN"`, `"embeddingMode":"auto"`, `"defaultHighRes":false`, `"defaultSolveBeforeGrade":false`, `"defaultRecheckMode":"smart"`} {
 		if !strings.Contains(rawStuJSON, reqField) {
 			t.Fatalf("GET /classes/:id/students missing required prefs field %s in %s", reqField, rawStuJSON)
 		}

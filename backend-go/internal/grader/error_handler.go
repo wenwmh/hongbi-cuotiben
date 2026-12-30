@@ -123,7 +123,7 @@ func (h *GraderErrorHandler) failSubmission(ctx context.Context, args queue.Grad
 	var committed bool
 	err := runTxWithLockRetry(ctx, h.pool, func(_ pgx.Tx, q *sqlcgen.Queries) error {
 		committed = false
-		sub, err := q.LockSubmissionByID(ctx, args.SubmissionID)
+		sub, err := lockSubmissionForWrite(ctx, q, args.SubmissionID)
 		if err != nil {
 			if db.IsNotFound(err) {
 				return nil

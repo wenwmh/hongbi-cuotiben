@@ -360,12 +360,12 @@ describe('Item #62 PR 1：注意力字号阶梯、局部层次动效、默认静
     mockApi.getBatch.mockResolvedValueOnce({
       ...makeBatch([makeSub('s1', '学生甲', 90, 100, 1)]),
       reportGate: { canGenerate: false, blockers: [
-        { submissionId: 's1', label: '学生甲', questionNo: '9', reviewState: 'deferred' },
+        { submissionId: 's1', resultId: 'q9', label: '学生甲', questionNo: '9', reviewState: 'deferred' },
       ] },
     });
     renderRoute(['/batches/b1?tab=stats']);
     expect(await screen.findByRole('button', { name: 'AI 总结全班' })).toBeDisabled();
-    expect(screen.getByText(/请先核对 学生甲 第 9 题/)).toBeVisible();
+    expect(screen.getByRole('link', { name: /学生甲 第 9 题/ })).toHaveAttribute('href', '/batches/b1/submissions/s1?resultId=q9');
     expect(screen.getByText(/请先处理讲评报告列出的 1 项/)).toBeVisible();
     expect(screen.queryByText(/点击右上角「AI 总结全班」/)).toBeNull();
   });

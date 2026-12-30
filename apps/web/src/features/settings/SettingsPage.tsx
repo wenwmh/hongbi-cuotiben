@@ -115,7 +115,7 @@ export function SettingsPage() {
 
   const currentHighRes = Boolean(me?.prefs.defaultHighRes);
   const currentSolveBeforeGrade = Boolean(me?.prefs.defaultSolveBeforeGrade);
-  const currentRecheckSmart = me?.prefs.defaultRecheckMode === 'smart';
+  const currentRecheckSmart = me?.prefs.defaultRecheckMode !== 'off';
 
   const activePreset = GRADING_PRESETS.find(
     ({ patch }) =>

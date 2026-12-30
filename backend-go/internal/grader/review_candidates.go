@@ -44,7 +44,7 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 		}
 		add(fmt.Sprintf("alternate_%d", i+2), fmt.Sprintf("其他判法 %d", i+1), a)
 	}
-	if len(result) >= 2 || len(result) == 1 && primary.SameGrade(blind) && e.Reason == "" && e.QuestionToTeacher == "" {
+	if len(result) >= 2 || len(result) == 1 && primary.SameGrade(blind) && !e.HasIssues && e.Reason == "" && e.QuestionToTeacher == "" {
 		return result
 	}
 	// Never invent a reading. The ladder offers conditional teacher decisions,

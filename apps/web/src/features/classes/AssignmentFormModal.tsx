@@ -153,7 +153,7 @@ export function AssignmentFormModal({
   const highRes = highResOverride ?? Boolean(me?.prefs.defaultHighRes);
   const solveBeforeGrade = solveBeforeGradeOverride ?? Boolean(me?.prefs.defaultSolveBeforeGrade);
   const recheckMode: 'off' | 'smart' =
-    recheckModeOverride ?? (me?.prefs.defaultRecheckMode === 'smart' ? 'smart' : 'off');
+    recheckModeOverride ?? (me?.prefs.defaultRecheckMode === 'off' ? 'off' : 'smart');
 
   const promptOptions = useMemo(
     () =>
@@ -708,7 +708,7 @@ export function AssignmentFormModal({
                         setRecheckModeOverride(checked === true ? 'smart' : 'off')
                       }
                     />
-                    <span>高分题与存疑题自动复核</span>
+                    <span>自动独立复核</span>
                   </label>
                 </div>
 

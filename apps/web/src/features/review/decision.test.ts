@@ -53,7 +53,7 @@ describe('人工裁决', () => {
   it('收起时只接受 Y/N，候选只暴露真实可见的 1–3，非目标页禁用', () => {
     const draft = initialDraft(item, 2);
     expect(visibleActions(item, draft, true).map((a) => a.key)).toEqual(['y', 'n']);
-    expect(visibleActions(item, draft, true)[0].label).toBe('是，按方案 A 给 3 分');
+    expect(visibleActions(item, draft, true)[0].label).toBe('是，给 3 分');
     expect(visibleActions({ ...item, score: null }, draft, true).map(a => a.label)).toEqual(['查看可用判法']);
     const open = draftReducer(draft, { mode: 'alternatives' });
     expect(visibleActions(item, open, true).map((a) => a.key)).toEqual(['1', '2']);

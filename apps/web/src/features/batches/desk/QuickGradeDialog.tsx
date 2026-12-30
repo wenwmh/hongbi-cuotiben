@@ -243,7 +243,7 @@ export function QuickGradeDialog({ model }: { model: TeacherDeskModel }) {
                   />
                   <span>
                     <span id="quick-recheck-label" className="font-medium">
-                      高分题与存疑题自动复核
+                      自动独立复核
                     </span>
                     <span className="ml-1.5 text-[12px] text-[var(--ink-muted)]">
                       二次独立核验并标出分歧供教师裁定

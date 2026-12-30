@@ -162,7 +162,7 @@ describe('教师端教学偏好瘦身回归套件', () => {
     expect(
       screen.getByRole('switch', { name: '无参考答案时先独立解题定标准' }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('switch', { name: '高分题与存疑题二次独立复核' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: '自动独立复核' })).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: '批改要求' })).toBeInTheDocument();
     fireEvent.keyDown(screen.getByRole('button', { name: /账号菜单/ }), { key: 'Enter' });
     const preferences = await screen.findByRole('menuitem', { name: '教学偏好' });
@@ -203,7 +203,7 @@ describe('教师端教学偏好瘦身回归套件', () => {
         ...BASE_TEACHER.prefs,
         defaultHighRes: false,
         defaultSolveBeforeGrade: false,
-        defaultRecheckMode: 'off',
+        defaultRecheckMode: 'smart',
       },
     };
     mockApi.me.mockImplementation(async () => currentTeacher);
@@ -245,14 +245,14 @@ describe('教师端教学偏好瘦身回归套件', () => {
         'data-state',
         'checked',
       );
-      expect(screen.getByRole('switch', { name: '高分题与存疑题二次独立复核' })).toHaveAttribute(
+      expect(screen.getByRole('switch', { name: '自动独立复核' })).toHaveAttribute(
         'data-state',
         'checked',
       );
     });
 
     // 单独关闭「自动复核」后，三项变为非预设组合 -> 顶部展示「当前为自定义组合」中性徽章
-    fireEvent.click(screen.getByRole('switch', { name: '高分题与存疑题二次独立复核' }));
+    fireEvent.click(screen.getByRole('switch', { name: '自动独立复核' }));
     await waitFor(() => {
       expect(mockApi.updatePrefs).toHaveBeenLastCalledWith({ defaultRecheckMode: 'off' });
     });
@@ -261,13 +261,13 @@ describe('教师端教学偏好瘦身回归套件', () => {
     expect(balancedPreset).toHaveAttribute('aria-pressed', 'false');
     expect(rigorousPreset).toHaveAttribute('aria-pressed', 'false');
 
-    // 再点回「标准均衡」 -> 三项切回 (true, false, off)，自定义徽章消失
+    // 再点回「标准均衡」 -> 三项切回 (true, false, smart)，自定义徽章消失
     fireEvent.click(balancedPreset);
     await waitFor(() => {
       expect(mockApi.updatePrefs).toHaveBeenLastCalledWith({
         defaultHighRes: true,
         defaultSolveBeforeGrade: false,
-        defaultRecheckMode: 'off',
+        defaultRecheckMode: 'smart',
       });
     });
     await waitFor(() => {
