@@ -1,5 +1,6 @@
 import { AlertCircle, BookOpen, Search, UserMinus } from 'lucide-react';
 import { formatDateTime } from '@/lib/format';
+import { isInternalUsername } from '@/lib/internalGradingApi';
 import { Checkbox, Skeleton } from '@/components/ui/controls';
 import { Badge, Button, Input } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
@@ -9,7 +10,8 @@ import type { useClassDirectory } from './useClassDirectory';
 import type { useStudentProfile } from './useStudentProfile';
 import type { useClassRoster } from './useClassRoster';
 
-export function StudentRoster({ directory, profile, roster }: {
+export function StudentRoster({ directory, profile, roster, showLogin }: {
+  showLogin: boolean;
   directory: ReturnType<typeof useClassDirectory>;
   profile: ReturnType<typeof useStudentProfile>;
   roster: ReturnType<typeof useClassRoster>;
@@ -69,7 +71,7 @@ export function StudentRoster({ directory, profile, roster }: {
         </div>
       ) : students.length === 0 ? (
         <p className="px-5 py-10 text-center text-[13.5px] text-[var(--ink-muted)]">
-          尚无学生记录。可将 6 位班级码或班级邀请链接发到班级群，或点击上方「批量录入学生」快速建立花名册。
+          点击上方「录入学生名单」，每行粘贴一个姓名。
         </p>
       ) : filteredStudents.length === 0 ? (
         <p className="px-5 py-8 text-center text-[13.5px] text-[var(--ink-muted)]">
@@ -89,13 +91,15 @@ export function StudentRoster({ directory, profile, roster }: {
                   </label>
                 </th>
                 <th className="whitespace-nowrap px-1.5 py-2.5 font-medium sm:px-4">学生</th>
-                <th className="hidden whitespace-nowrap px-2 py-2.5 font-medium sm:table-cell sm:px-5">账号状态</th>
+                {showLogin && <th className="hidden whitespace-nowrap px-2 py-2.5 font-medium sm:table-cell sm:px-5">账号状态</th>}
                 <th className="hidden whitespace-nowrap px-3 py-2.5 font-medium sm:table-cell sm:px-5">加入时间</th>
                 <th className="whitespace-nowrap pl-1 pr-2 py-2.5 text-right font-medium sm:px-5">操作</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-default)]">
               {filteredStudents.map((s) => {
+                const internal = isInternalUsername(s.username);
+                const account = internal ? s.displayName || '内部学生' : s.username;
                 const isChecked = rosterBulk.selectedIds.has(s.id);
                 const isBusy = rosterBulk.busy(s.id);
                 return (
@@ -113,7 +117,7 @@ export function StudentRoster({ directory, profile, roster }: {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <Checkbox
-                          aria-label={`选择学生 ${s.username}`}
+                          aria-label={`选择学生 ${account}`}
                           checked={isChecked}
                           disabled={isBusy}
                           onCheckedChange={(checked) => rosterBulk.select(s.id, Boolean(checked))}
@@ -122,7 +126,11 @@ export function StudentRoster({ directory, profile, roster }: {
                     </td>
                     <td className="max-w-[136px] px-1.5 py-2.5 text-[14px] font-medium text-[var(--ink-primary)] sm:max-w-none sm:whitespace-nowrap sm:px-4 sm:py-3 sm:text-[15px]">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate">{s.displayName || s.username}{s.displayName && s.username !== s.displayName && <small className="ml-2 text-[var(--ink-muted)]">{s.username}</small>}</span>
+                        <span className="truncate">
+                          {s.displayName || account}
+                          {s.displayName && showLogin && account !== s.displayName &&
+                            <small className="ml-2 text-[var(--ink-muted)]">{account}</small>}
+                        </span>
                         {s.disabled && (
                           <Badge tone="wrong" className="shrink-0 sm:hidden">
                             已停用
@@ -130,22 +138,22 @@ export function StudentRoster({ directory, profile, roster }: {
                         )}
                       </div>
                     </td>
-                    <td className="hidden whitespace-nowrap px-2 py-3 sm:table-cell sm:px-5">
-                      <Badge tone={s.disabled ? 'wrong' : 'correct'}>
+                    {showLogin && <td className="hidden whitespace-nowrap px-2 py-3 sm:table-cell sm:px-5">
+                      {internal ? '未开通登录账号' : <Badge tone={s.disabled ? 'wrong' : 'correct'}>
                         {s.disabled ? '已停用' : '正常'}
-                      </Badge>
-                    </td>
+                      </Badge>}
+                    </td>}
                     <td className="hidden whitespace-nowrap px-3 py-3 font-mono-data text-[12px] text-[var(--ink-muted)] sm:table-cell sm:px-5">
                       {formatDateTime(s.createdAt)}
                     </td>
                     <td className="whitespace-nowrap pl-1 pr-2 py-2.5 text-right sm:px-5 sm:py-3">
                       <div className="inline-flex items-center justify-end gap-1 sm:gap-1.5">
-                        {s.allowPasswordReset && !s.disabled && <TemporaryResetButton student={s} classId={activeClass.id} />}
+                        {showLogin && !internal && s.allowPasswordReset && !s.disabled && <TemporaryResetButton student={s} classId={activeClass.id} />}
                         <Button
                           type="button"
                           size="sm"
                           variant="secondary"
-                          aria-label={`查看错题档案 ${s.username}`}
+                          aria-label={`查看错题档案 ${account}`}
                           className="whitespace-nowrap max-sm:min-h-[40px] max-sm:px-2"
                           onClick={() => {
                             setPrintMode(false);
@@ -161,8 +169,8 @@ export function StudentRoster({ directory, profile, roster }: {
                           size="sm"
                           variant="ghost"
                           disabled={isBusy}
-                          aria-label={`移出班级 ${s.username}`}
-                          title={`移出班级 ${s.username}`}
+                          aria-label={`移出班级 ${account}`}
+                          title={`移出班级 ${account}`}
                           className="whitespace-nowrap max-sm:min-h-[40px] max-sm:min-w-[40px] max-sm:px-2 text-[var(--verdict-wrong)] hover:bg-[var(--verdict-wrong-tint)] hover:text-[var(--verdict-wrong)]"
                           onClick={(event) => {
                             if (!activeClass) return;

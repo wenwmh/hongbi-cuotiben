@@ -42,7 +42,7 @@ export function RosterRemovalDialogs({ directory, roster }: {
         }}
         title={
           removingStudent
-            ? `确认将「${removingStudent.student.username}」移出班级「${removingStudent.className}」？`
+            ? `确认将「${removingStudent.student.displayName || removingStudent.student.username}」移出班级「${removingStudent.className}」？`
             : '确认移出班级'
         }
         description="移出后该生不再收到本班新作业，其历史已交答卷与个人错题记录不受影响；后续可凭 6 位班级码重新加入。"

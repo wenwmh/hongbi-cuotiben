@@ -135,6 +135,7 @@ func (s *Service) handleListBatches(w http.ResponseWriter, r *http.Request) erro
 }
 
 type batchPatchReq struct {
+	ClassID json.RawMessage `json:"classId"`
 	assessmentMeta
 	Title            strictOptionalString `json:"title"`
 	ProviderID       json.RawMessage      `json:"providerId"`
@@ -158,6 +159,10 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 	if err := s.bridge.DecodeStrictJSON(w, r, 0, &req); err != nil {
 		return err
 	}
+	hasClass, classID, err := parseOptionalNullableID(req.ClassID)
+	if err != nil {
+		return err
+	}
 	hasProv, provVal, err := parseOptionalNullableID(req.ProviderID)
 	if err != nil {
 		return err
@@ -166,7 +171,7 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	if req.AssessmentDate == nil && req.AssessmentSource == nil && !req.Title.Set && !hasProv && !hasPrompt && !req.HighRes.Set && !req.SolveBeforeGrade.Set && !req.RecheckMode.Set && !req.Instructions.Set {
+	if !hasClass && req.AssessmentDate == nil && req.AssessmentSource == nil && !req.Title.Set && !hasProv && !hasPrompt && !req.HighRes.Set && !req.SolveBeforeGrade.Set && !req.RecheckMode.Set && !req.Instructions.Set {
 		return errBadRequest("请提供至少一项需要修改的字段")
 	}
 	if req.Title.Set {
@@ -223,6 +228,11 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 		}
 		if hasPrompt && promptVal != nil {
 			if err := validateGradePromptTemplateTx(r.Context(), qtx, live.OwnerID, *promptVal); err != nil {
+				return sqlcgen.Batch{}, err
+			}
+		}
+		if hasClass && derefStr(classID) != derefStr(live.ClassID) {
+			if err := changeBatchClass(r.Context(), tx, live, classID); err != nil {
 				return sqlcgen.Batch{}, err
 			}
 		}

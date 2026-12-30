@@ -583,6 +583,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
 
     await waitFor(() => {
       expect(mockApi.updateBatch).toHaveBeenCalledWith('b1', {
+        assessmentSource: 'exam',
+        assessmentDate: '2026-04-01',
         promptTemplateId: 'builtin-grade-homework',
         highRes: false,
         instructions: '计算结果等价即给满分',

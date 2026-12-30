@@ -804,7 +804,7 @@ LEFT JOIN LATERAL (
   LIMIT 1
 ) rendered ON true
 LEFT JOIN users u ON u.id = s.student_id
-WHERE h.batch_id = $1 AND s.student_id IS NOT NULL
+WHERE h.batch_id = $1
 ORDER BY h.sha256 ASC, h.submission_id ASC, h.page_index ASC
 `
 

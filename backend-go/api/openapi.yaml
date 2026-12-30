@@ -9254,6 +9254,57 @@ paths:
         description: "Path parameter `id`"
         schema:
           type: string
+    patch:
+      operationId: patchSubmissionsById
+      summary: "Update the label or assign, reassign or unassign an offline submission"
+      tags:
+        - Grading
+      x-roles:
+        - admin
+        - teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchSubmissionRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmissionView'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "Conflict (state lock or duplicate constraint)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
     delete:
       operationId: deleteSubmissionsById
       summary: "Delete an idle submission and its cached PDF exports"
@@ -10306,6 +10357,7 @@ components:
       additionalProperties: false
       required: [preview, students]
       properties:
+        internal: {type: boolean, description: "Use display names only and issue no login credentials"}
         preview:
           type: boolean
         students:
@@ -12130,9 +12182,17 @@ components:
           type: boolean
         recheckMode:
           type: string
+    PatchSubmissionRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        studentId: {type: [string, 'null'], description: "A student in this batch's class, or null to unassign"}
+        label: {type: string, minLength: 1, maxLength: 200}
     PatchBatchRequest:
       type: object
       properties:
+        classId: {type: [string, 'null']}
         assessmentDate: {type: string, format: date}
         assessmentSource: {enum: [homework, exit_ticket, exam]}
         title:

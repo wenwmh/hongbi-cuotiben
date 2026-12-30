@@ -53,6 +53,7 @@ export function useCreateAssessment(
       const batchPayload = {
         requestId: createRequestId.current,
         title: title.trim(),
+        ...form.assessment.values,
         classId: classId || null,
         paperId: paperId || null,
         providerId: providerId || null,

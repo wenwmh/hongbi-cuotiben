@@ -67,6 +67,7 @@ export function summarize(stats: BatchQuestionStat[], questions: PaperQuestion[]
 
 export type AssessmentSource = 'homework' | 'exit_ticket' | 'exam';
 type Metadata = {
+  paperId?: string | null;
   assessmentDate?: string | null;
   assessmentSource?: AssessmentSource | null;
   questionVersion?: string;
@@ -88,12 +89,21 @@ type Attempt = Metadata &
 type HistoryItem = Omit<ClassStudentMistakeItem, 'attempts'> & Metadata & { attempts?: Attempt[] };
 export type HistoryRow = Omit<HistoryItem, 'attempts'>;
 
+export function historyPaperIds(rows: HistoryRow[], batches: { id: string; paperId?: string | null }[]) {
+  const ids = new Set(rows.map(row => row.batchId));
+  return [...new Set(batches.flatMap(batch => batch.paperId && ids.has(batch.id) ? [batch.paperId] : []))];
+}
+
+export function historyTopics(row: HistoryRow, tags: ReadonlyMap<string, string[]>) {
+  return row.topics ?? tags.get(row.paperQuestionId ?? '') ?? tags.get(row.questionId ?? '') ?? [];
+}
+
 export function sourceOf(title: string, source?: AssessmentSource | null) {
   if (source === 'exit_ticket') return '出门考';
   if (source === 'homework') return '作业';
   if (source === 'exam') return '考试';
   if (/出门考|出口测/.test(title)) return '出门考';
-  return /考试|期中|期末|月考/.test(title) ? '考试' : '作业';
+  return /考试|期中|期末|月考|统考|模拟考|阶段测/.test(title) ? '考试' : '作业';
 }
 
 export function historyRows(items: HistoryItem[], batches: ({ id: string } & Metadata)[]): HistoryRow[] {
@@ -105,6 +115,7 @@ export function historyRows(items: HistoryItem[], batches: ({ id: string } & Met
       return {
         ...item,
         ...attempt,
+        paperId: batch?.paperId,
         assessmentDate:
           attempt.assessmentDate ??
           batch?.assessmentDate ??

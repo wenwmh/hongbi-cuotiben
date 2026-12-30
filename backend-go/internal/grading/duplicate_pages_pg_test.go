@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -139,16 +140,12 @@ func TestPGSubmissionAssetDuplicatePagesEndToEnd(t *testing.T) {
 		t.Fatalf("idempotent replay must not self-duplicate: groups=%+v", afterReplay)
 	}
 
-	// Two distinct submissions from the same student with identical content are not cross-student.
-	_ = createJSONSubmission(t, env, teacherCookie, batchID, student4, "学生丁", [][]byte{imageUnique}, uuid.NewString(), false)
-	_ = createJSONSubmission(t, env, teacherCookie, batchID, student4, "学生丁", [][]byte{imageUnique}, uuid.NewString(), false)
-	uniquePrefix := sha256Hex(imageUnique)[:12]
-	for _, group := range fetchDuplicateGroups(t, env, teacherCookie, batchID) {
-		for _, entry := range group.Entries {
-			if entry.SHA256Prefix == uniquePrefix {
-				t.Fatalf("same-student retry was reported as cross-student duplicate: %+v", group)
-			}
-		}
+	// Distinct submissions should be checked even when the same student owns both.
+	sameA := createJSONSubmission(t, env, teacherCookie, batchID, student4, "学生丁", [][]byte{imageUnique}, uuid.NewString(), false)
+	sameB := createJSONSubmission(t, env, teacherCookie, batchID, student4, "学生丁", [][]byte{imageUnique}, uuid.NewString(), false)
+	groups = fetchDuplicateGroups(t, env, teacherCookie, batchID)
+	if countEntries(groups, sameA) != 1 || countEntries(groups, sameB) != 1 {
+		t.Fatalf("missing same-student duplicates: %+v", groups)
 	}
 
 	_, _ = env.pool.Exec(ctx, `UPDATE submissions SET status='failed' WHERE id=$1`, partialC)
@@ -238,7 +235,8 @@ func seedDuplicatePageBatch(t *testing.T, env *testEnv, teacherID string) (strin
 	return batchID, student1, student2
 }
 
-func TestPGDuplicatePagesIgnoreUnassignedSubmissions(t *testing.T) {
+// @regression HB-REG-REAL-E2E-20261229
+func TestPGDuplicatePagesIncludeUnassignedSubmissions(t *testing.T) {
 	env := newTestEnv(t)
 	teacherID, cookie := env.createUserSession("dup-free-teacher", "teacher")
 	batchID, student1, student2 := seedDuplicatePageBatch(t, env, teacherID)
@@ -247,6 +245,13 @@ func TestPGDuplicatePagesIgnoreUnassignedSubmissions(t *testing.T) {
 		return createJSONSubmission(t, env, cookie, batchID, studentID, label, [][]byte{sampleJPEGBytes}, uuid.NewString(), false)
 	}
 	freeA := upload("", "自由直批甲")
+	rejected := env.doJSON("POST", "/api/batches/"+batchID+"/submissions", cookie, map[string]any{
+		"label": "自由直批乙", "files": []map[string]string{{"name": "scan.jpg", "mime": "image/jpeg", "data": base64.StdEncoding.EncodeToString(sampleJPEGBytes)}},
+	})
+	if rejected.Code != 409 || !strings.Contains(rejected.Body.String(), "跨学生重复原卷：") ||
+		!strings.Contains(rejected.Body.String(), "自由直批甲（第 1 页）") {
+		t.Fatalf("anonymous duplicate: %d %s", rejected.Code, rejected.Body)
+	}
 	freeB := upload("", "自由直批乙")
 	var unassigned int
 	if err := env.pool.QueryRow(t.Context(),
@@ -257,17 +262,15 @@ func TestPGDuplicatePagesIgnoreUnassignedSubmissions(t *testing.T) {
 	).Scan(&unassigned); err != nil || unassigned != 2 {
 		t.Fatalf("unassigned submissions with matching hashes=%d err=%v, want 2", unassigned, err)
 	}
-	if groups := fetchDuplicateGroups(t, env, cookie, batchID); len(groups) != 0 {
-		t.Fatalf("unassigned submissions reported as duplicates: %+v", groups)
-	}
-
+	assertSinglePageDuplicate(t, fetchDuplicateGroups(t, env, cookie, batchID), freeA, freeB, sha256Hex(sampleJPEGBytes))
 	subA := upload(student1, "学生甲")
-	if groups := fetchDuplicateGroups(t, env, cookie, batchID); len(groups) != 0 {
-		t.Fatalf("one student and unassigned submissions reported as cross-student: %+v", groups)
-	}
 	subB := upload(student2, "学生乙")
 	groups := fetchDuplicateGroups(t, env, cookie, batchID)
-	assertSinglePageDuplicate(t, groups, subA, subB, sha256Hex(sampleJPEGBytes))
+	for _, id := range []string{freeA, freeB, subA, subB} {
+		if len(groups) != 1 || countEntries(groups, id) != 1 {
+			t.Fatalf("missing mixed duplicate: %+v", groups)
+		}
+	}
 }
 
 func TestPGRunSubmissionReplacesAssetHashes(t *testing.T) {

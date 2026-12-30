@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { mistakeMatchMeta, occurrence } from './search.js';
-import { displayName, loginName } from './onboarding.js';
+import { displayName, loginName, onboardRequest as loginRosterRequest } from './onboarding.js';
 import { normalizeQuestionNo } from './questionNo.js';
 import { documentPage, spatialRegion } from './spatial.js';
 import {
@@ -19,6 +19,7 @@ export { z, normalizeQuestionNo, id, page, questionNo, studentMistakeSource };
 export * from './search.js';
 export * from './review.js';
 export * from './onboarding.js';
+export const onboardRequest = loginRosterRequest.extend({ internal: z.boolean().optional() });
 export {
   assessmentSource, batchReport, difficulty, mistakeAttempt, mistakeHistoryQuery, reportGate,
   type BatchReport, type MistakeAttempt, type MistakeHistoryQuery, type ReportGate,
@@ -893,14 +894,7 @@ export const createPaper = paper
   })
   .strict();
 export const createBatch = batch
-  .pick({
-    title: true,
-    classId: true,
-    paperId: true,
-    providerId: true,
-    referenceText: true,
-    instructions: true,
-  })
+  .pick({ title: true, classId: true, paperId: true, providerId: true, referenceText: true, instructions: true })
   .extend({
     ...assessmentFields,
     requestId: z.uuid().optional(),
@@ -922,6 +916,7 @@ export const paperPatch = z
 export const batchPatch = z
   .strictObject({
     ...assessmentFields,
+    classId: id.nullable().optional(),
     title: title.optional(),
     providerId: id.nullable().optional(),
     promptTemplateId: id.nullable().optional(),
@@ -972,6 +967,9 @@ export const submission = z.object({
   answerSheetWarning: z.string().nullable().default(null),
   ...progress,
 });
+export const submissionPatch = z.strictObject({ studentId: id.nullable().optional(), label: title.optional() })
+  .refine((patch) => patch.studentId !== undefined || patch.label !== undefined);
+export type SubmissionPatch = z.input<typeof submissionPatch>;
 export const createSubmission = submission
   .pick({ label: true, studentId: true })
   .extend({ requestId: z.uuid().optional(), files: z.array(uploadFile).min(1).max(40) })
@@ -1944,7 +1942,7 @@ export const batchDetail = batch.extend({
             entries: z.array(
               z.object({
                 submissionId: id,
-                studentId: id,
+                studentId: id.or(z.literal('')),
                 studentName: title,
                 label: title,
                 pageIndex: z.number().int().positive(),

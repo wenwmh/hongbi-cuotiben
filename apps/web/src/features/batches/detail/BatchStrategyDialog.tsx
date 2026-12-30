@@ -1,5 +1,6 @@
 import { Button, DialogActionBar, Field, ModalDialog, Select, Textarea } from '@/components/ui/primitives';
 import { Checkbox } from '@/components/ui/controls';
+import { AssessmentFields } from '../desk/AssessmentFields';
 import type { useBatchStrategy } from './useBatchStrategy';
 import type { LoadedBatch } from './useBatchDetail';
 
@@ -9,6 +10,7 @@ export function BatchStrategyDialog({ detail, strategy }: {
 }) {
   const { batch } = detail;
   const {
+    assessment, classId, setClassId, classes,
     strategyOpen, setStrategyOpen, strategyBatchId, setStrategyBatchId, strategyBatchIdRef,
     strategyTemplateId, setStrategyTemplateId, strategyHighRes, setStrategyHighRes,
     strategySolveBeforeGrade, setStrategySolveBeforeGrade, strategyRecheckMode,
@@ -30,7 +32,7 @@ export function BatchStrategyDialog({ detail, strategy }: {
         }
       }}
       title="调整本批批改策略"
-      description="修改本批次的批改口径模板、高清原卷识别与附加阅卷口径；保存后对后续新卷、整卷重批与单题重批生效。"
+      description="班级和测评信息保存后立即用于错题归档。批改策略对新卷和重批生效。"
       widthClass="max-w-xl"
       footer={
         <DialogActionBar error={strategyFormError}>
@@ -66,9 +68,15 @@ export function BatchStrategyDialog({ detail, strategy }: {
           setStrategyFormError(undefined);
           const solveChanged = strategySolveBeforeGrade !== Boolean(batch.solveBeforeGrade);
           const recheckChanged = strategyRecheckMode !== (batch.recheckMode ?? 'off');
+          const { assessmentDate, assessmentSource } = assessment.values;
+          const sourceChanged = assessmentSource !== batch.assessmentSource;
+          const dateChanged = assessmentDate !== batch.assessmentDate;
           strategyLock.trigger(() => {
             updateStrategyMutation.mutate({
               targetBatchId: strategyBatchId,
+              ...(sourceChanged ? { assessmentSource } : {}),
+              ...(dateChanged ? { assessmentDate } : {}),
+              ...(detail.isUploadBatch && classId !== (batch.classId ?? '') ? { classId: classId || null } : {}),
               promptTemplateId: strategyTemplateId || null,
               highRes: strategyHighRes,
               ...(solveChanged ? { solveBeforeGrade: strategySolveBeforeGrade } : {}),
@@ -79,6 +87,19 @@ export function BatchStrategyDialog({ detail, strategy }: {
         }}
         className="space-y-4"
       >
+        {detail.isUploadBatch && (
+          <Field label="所属班级" error={classes.error?.message}>
+            <Select aria-label="所属班级" value={classId} onValueChange={setClassId}
+              disabled={classes.isLoading || updateStrategyMutation.isPending}
+              options={[
+                { value: '', label: '自由批改（未关联班级）' },
+                ...(classes.data ?? []).filter(c => c.ownerId === batch.ownerId)
+                  .map(c => ({ value: c.id, label: c.name })),
+              ]} />
+            {classes.isError && <Button size="sm" onClick={() => void classes.refetch()}>重试加载班级</Button>}
+          </Field>
+        )}
+        <AssessmentFields fields={assessment} disabled={updateStrategyMutation.isPending} />
         <Field label="批改口径模板">
           <Select
             aria-label="批改口径模板"
