@@ -234,8 +234,14 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		Tools:        input.Tools,
 		ExecuteTool:  input.ExecuteTool,
 		ImageDetail:  agent.ImageDetailHigh,
-		MaxTurns:     8,
-		ToolBudgets:  map[string]int{"crop_and_zoom": 4},
+		MaxTurns:     7,
+		ToolBudgets: map[string]int{
+			"crop_and_zoom":           4,
+			"verify_geometry_numeric": 2,
+			"run_python_math":         2,
+			"verify_math":             3,
+			"verify_step_chain":       2,
+		},
 		OnMeta: func(m agent.AIMeta) {
 			capturedMeta = SanitizeAIMeta(AIMetaFromAgent(m))
 			if input.OnMeta != nil {

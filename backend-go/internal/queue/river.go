@@ -93,7 +93,7 @@ func NewManager(ctx context.Context, pool *pgxpool.Pool, opts Options) (*Manager
 		Logger:              opts.Logger,
 		TestOnly:            opts.TestOnly,
 		SkipUnknownJobCheck: true,
-		JobTimeout:          15 * time.Minute,
+		JobTimeout:          25 * time.Minute,
 		JobCleanerTimeout:   defaultJobCleanerTimeout,
 		ReindexerTimeout:    defaultReindexerTimeout,
 		ErrorHandler:        opts.ErrorHandler,

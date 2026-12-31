@@ -15,6 +15,13 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 )
 
+const (
+	riverAnchorQuickWait      = 3 * time.Second
+	riverAnchorSnoozeInterval = 6 * time.Second
+)
+
+var errSnoozeForAnchor = errors.New("snooze grade_submission waiting for batch solve_anchor")
+
 // GradeSubmissionWorker executes "grade_submission" River jobs on QueueDefault.
 type GradeSubmissionWorker struct {
 	river.WorkerDefaults[queue.GradeSubmissionArgs]
@@ -26,6 +33,9 @@ func (w *GradeSubmissionWorker) Work(ctx context.Context, job *river.Job[queue.G
 		return errors.New("grade_submission worker dependencies not configured")
 	}
 	if err := w.RunSubmission(ctx, job.Args); err != nil {
+		if errors.Is(err, errSnoozeForAnchor) {
+			return river.JobSnooze(riverAnchorSnoozeInterval)
+		}
 		if isTerminalHandled(err) {
 			return river.JobCancel(err)
 		}
@@ -53,6 +63,19 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	curPageCount := claimed.PageCount
 	curPageSetID := claimed.RenderedPageSetID
 
+	// Fast non-blocking snooze: if another submission already holds an active solve_anchor lease on QueueAnchor,
+	// release the QueueDefault worker slot immediately before rendering PDFs so unrelated batches never starve.
+	if deps.RiverClient != nil && needsSolveBeforeGradeLive(ctx, q, initBatch) {
+		leaseDur := deps.SolveLeaseDuration
+		if leaseDur <= 0 {
+			leaseDur = SolveLeaseDuration
+		}
+		if IsSolveLeaseActive(ParseDraftStandard(initBatch.DraftStandard), time.Now().UTC(), leaseDur) {
+			_, _ = w.updateSubmissionState(ctx, claimed.ID, procToken, "grading", "正在等待同批首卷完成独立定锚", nil, curPageCount, curPageSetID)
+			return errSnoozeForAnchor
+		}
+	}
+
 	updateState := func(status, progress string, errPtr *string, pageCnt int32, pageSet *string) (*sqlcgen.UpdateSubmissionStateRow, error) {
 		return w.updateSubmissionState(ctx, claimed.ID, procToken, status, progress, errPtr, pageCnt, pageSet)
 	}
@@ -63,6 +86,9 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		defer cancel()
 		for _, k := range append(writtenCropped, writtenSlices...) {
 			_ = deps.Store.Delete(cCtx, k)
+		}
+		if errors.Is(runErr, errSnoozeForAnchor) {
+			return runErr
 		}
 		// Transient infrastructure/lock/context/upstream-stream errors leave submission for River retry & ErrorHandler terminal fallback.
 		if pgTransientLockCode(runErr) != "" || errors.Is(runErr, context.Canceled) {

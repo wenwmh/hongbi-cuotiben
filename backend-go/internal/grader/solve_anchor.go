@@ -261,8 +261,14 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 			Tools:        input.Tools,
 			ExecuteTool:  input.ExecuteTool,
 			ImageDetail:  agent.ImageDetailHigh,
-			MaxTurns:     min(18, max(10, len(pages)*2+6)),
-			ToolBudgets:  map[string]int{"crop_and_zoom": 6},
+			MaxTurns:     min(16, max(7, len(pages)*2+5)),
+			ToolBudgets: map[string]int{
+				"crop_and_zoom":           4,
+				"verify_geometry_numeric": 3,
+				"run_python_math":         3,
+				"verify_math":             4,
+				"verify_step_chain":       3,
+			},
 			OnMeta: func(m agent.AIMeta) {
 				winMeta = AIMetaFromAgent(m)
 			},

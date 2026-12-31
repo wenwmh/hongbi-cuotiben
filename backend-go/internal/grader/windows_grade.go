@@ -52,23 +52,29 @@ func GradeWindow(
 	if !scanning && only != "" {
 		minRes = 1
 	}
-	maxCrop, maxTurns := 6, 0
+	maxCrop, maxTurns := 5, min(16, max(7, len(pages)*2+5))
 	if only != "" {
-		maxCrop, maxTurns = 2, 8
+		maxCrop, maxTurns = 2, 7
 	}
 	var capturedMeta *AIMeta
 	runRes, err := runAsk(ctx, input.Ask, input.Engine, agent.RunRequest{
 		Config:         input.Config,
 		PromptCacheKey: input.PromptCacheKey,
 		SystemPrompt:   prompt,
-		Pages:        pages,
-		References:   effRefs,
-		OutputSchema: gradesOutputJSONSchema,
-		Tools:        input.Tools,
-		ExecuteTool:  input.ExecuteTool,
-		ImageDetail:  agent.ImageDetailHigh,
-		MaxTurns:     maxTurns,
-		ToolBudgets:  map[string]int{"crop_and_zoom": maxCrop},
+		Pages:          pages,
+		References:     effRefs,
+		OutputSchema:   gradesOutputJSONSchema,
+		Tools:          input.Tools,
+		ExecuteTool:    input.ExecuteTool,
+		ImageDetail:    agent.ImageDetailHigh,
+		MaxTurns:       maxTurns,
+		ToolBudgets: map[string]int{
+			"crop_and_zoom":           maxCrop,
+			"verify_geometry_numeric": 2,
+			"run_python_math":         3,
+			"verify_math":             4,
+			"verify_step_chain":       3,
+		},
 		OnMeta: func(m agent.AIMeta) {
 			capturedMeta = AIMetaFromAgent(m)
 			if input.OnMeta != nil {

@@ -78,7 +78,7 @@ func (w *GradeSubmissionWorker) ensureDraftStandardForGrade(
 		} else {
 			_, _ = w.updateSubmissionState(ctx, sub.ID, procToken, "grading", "正在等待同批首卷完成独立定锚", nil, sub.PageCount, sub.RenderedPageSetID)
 		}
-		latest, err := w.waitForDraftStandard(ctx, initBatch.ID, leaseDur)
+		latest, err := w.waitForDraftStandard(ctx, initBatch.ID, leaseDur, deps.RiverClient != nil)
 		if err != nil {
 			return initBatch, err
 		}
@@ -167,7 +167,7 @@ func (w *GradeSubmissionWorker) acquireOrWaitSolveLease(
 	return action, token, asGet, err
 }
 
-func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchID string, leaseDur time.Duration) (sqlcgen.Batch, error) {
+func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchID string, leaseDur time.Duration, snoozeOnActiveLease bool) (sqlcgen.Batch, error) {
 	waitTimeout := w.Deps.SolveWaitTimeout
 	if waitTimeout <= 0 {
 		waitTimeout = SolveWaitTimeout
@@ -176,6 +176,7 @@ func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchI
 		waitTimeout = leaseDur
 	}
 	initDeadline := time.Now().Add(waitTimeout)
+	snoozeDeadline := time.Now().Add(riverAnchorQuickWait)
 	var subCh <-chan queue.Notification
 	var unsub func()
 	if w.Deps.NotifyBus != nil {
@@ -202,6 +203,9 @@ func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchI
 		if !IsSolveLeaseActive(ds, time.Now().UTC(), leaseDur) {
 			return live, nil
 		}
+		if snoozeOnActiveLease && !time.Now().Before(snoozeDeadline) {
+			return live, errSnoozeForAnchor
+		}
 		effDeadline := initDeadline
 		if ds != nil && ds.SolvingStartedAt != nil {
 			if renewal, perr := time.Parse(time.RFC3339Nano, *ds.SolvingStartedAt); perr == nil {
@@ -210,8 +214,14 @@ func (w *GradeSubmissionWorker) waitForDraftStandard(ctx context.Context, batchI
 				}
 			}
 		}
+		if snoozeOnActiveLease && snoozeDeadline.Before(effDeadline) {
+			effDeadline = snoozeDeadline
+		}
 		rem := time.Until(effDeadline)
 		if rem <= 0 {
+			if snoozeOnActiveLease {
+				return live, errSnoozeForAnchor
+			}
 			return live, errors.New("等待批次共享标准定锚超时，请稍后重试")
 		}
 		timer := time.NewTimer(min(delay, rem))
