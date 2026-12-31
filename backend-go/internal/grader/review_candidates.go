@@ -18,6 +18,14 @@ func primaryCandidateLabel(maxScore float64, primary, blind ReadingOption) (stri
 	if hasBlind {
 		return "采纳初审", cleanRat
 	}
+	if part := singleUncertainCompositePart(primary.PartScores); part != nil {
+		if maxScore == 0 && part.Verdict == "partial" {
+			return fmt.Sprintf("小问 %s 保持半对", part.PartNo), cleanRat
+		}
+		if part.MaxScore > 0 && part.Score != nil && *part.Score > 0 && !SameScore(*part.Score, part.MaxScore) {
+			return fmt.Sprintf("小问 %s 按初审给 %g 分", part.PartNo, *part.Score), cleanRat
+		}
+	}
 	if maxScore == 0 {
 		switch primary.Outcome {
 		case "correct":
@@ -72,8 +80,7 @@ func fallbackAlternativeLabel(maxScore float64, a ReadingOption, index int) stri
 	return fmt.Sprintf("备选判法 %d", index+1)
 }
 
-// BuildReviewCandidates is used on both the read path and the locked decision
-// path. Stable keys always refer to the same evidence for a given row version.
+// BuildReviewCandidates projects deterministic options on both read and locked decision paths.
 func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e ReviewEvidence) []ReviewCandidate {
 	result := []ReviewCandidate{}
 	used := map[string]bool{}
@@ -150,13 +157,15 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 		}
 	}
 
-	// 1. Composite multi-part questions: preserve already-settled subquestions and
-	// offer targeted choices on the uncertain/partial subquestion(s) first.
-	for _, opt := range targetedCompositeOptions(maxScore, basis, e) {
-		if len(result) >= 4 {
-			return result
+	// 1. Composite multi-part questions: only vary uncertain parts; keep settled parts intact.
+	if compositeOpts := targetedCompositeOptions(maxScore, basis, e); len(compositeOpts) > 0 {
+		for _, opt := range compositeOpts {
+			if len(result) >= 4 {
+				break
+			}
+			addNext(opt.label, opt.option)
 		}
-		addNext(opt.label, opt.option)
+		return result
 	}
 
 	// 2. Multi-step rubric questions: offer targeted step-deduction & cumulative options.

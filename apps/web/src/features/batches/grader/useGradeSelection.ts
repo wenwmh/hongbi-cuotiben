@@ -1,5 +1,5 @@
 import { type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { resultPosition } from '../resultPosition';
+import { pickPrimaryPageRegion, resultPosition } from '../resultPosition';
 import { requiresReview } from '../CompactReviewEvidence';
 import { type QuestionDestination, type SelectionOrigin, isCardClippedInContainer } from './gradeRoute';
 import type { useGradeRoute } from './useGradeRoute';
@@ -63,7 +63,7 @@ export function useGradeSelection(
   useLayoutEffect(() => {
     if (isCurrentSubmission) lastPage.current = { submissionId, page: safePage };
   }, [isCurrentSubmission, submissionId, safePage]);
-  const activeRegion = clickedRegion ?? position?.regions.find((region) => region.page === safePage);
+  const activeRegion = clickedRegion ?? (position ? pickPrimaryPageRegion(position.regions, safePage) : undefined);
   const selectResult = useCallback((id: string | null, page?: number, regionIndex?: number) => {
     setSelection({ key: selectionKey, id, page, regionIndex });
   }, [selectionKey]);

@@ -1,5 +1,9 @@
+import type { ReviewCandidate } from '@hongbi/schema';
 import { describe, expect, it } from 'vitest';
-import { adjustedPatch, category, pauseState, points, technicalReason, type ReviewResult } from './decision';
+import { pickPrimaryPageRegion, resolveStageFocusBoxes } from '../batches/resultPosition';
+import {
+  adjustedPatch, buildCandidateCardModel, category, pauseState, points, technicalReason, type ReviewResult,
+} from './decision';
 import { draftReducer, initialDraft, visibleActions } from './draft';
 
 const item = {
@@ -131,4 +135,74 @@ it('复核执行原因转为中文，初审缺分时按首选方案保留读数�
   expect(alternative.label).toContain('x=1');
   expect(alternative.label).toContain('仅列式正确');
   expect(alternative.decision).toEqual({ candidateKey: 'alternate_2' });
+});
+
+// @regression HB-REG-REAL-E2E-20261229
+it('原卷定位优先保留真实手写区，过滤重叠辅助图框、题干窄条与估算兜底框', () => {
+  const zhang = resolveStageFocusBoxes({
+    page: 1,
+    pages: [1],
+    anchorY: 178,
+    answerRegions: [
+      { page: 1, kind: 'work', bbox: [35, 430, 950, 965] },
+      { page: 1, kind: 'annotated_figure', bbox: [155, 330, 650, 590] },
+    ],
+  }, 1, 1);
+  expect(zhang.boxes).toEqual([[35, 430, 950, 965]]);
+
+  const stemPlusWork = [
+    { page: 1, kind: 'work' as const, bbox: [129, 526, 716, 547] as [number, number, number, number], regionIndex: 0 },
+    { page: 1, kind: 'work' as const, bbox: [13, 755, 516, 981] as [number, number, number, number], regionIndex: 1 },
+  ];
+  expect(pickPrimaryPageRegion(stemPlusWork, 1)?.regionIndex).toBe(1);
+  expect(resolveStageFocusBoxes({ page: 1, pages: [1], anchorY: 533, answerRegions: stemPlusWork }, 1, 1).boxes)
+    .toEqual([[13, 755, 516, 981]]);
+
+  const fallbackOnly = resolveStageFocusBoxes({
+    page: 1,
+    pages: [1],
+    anchorY: 545,
+    answerRegions: [{ page: 1, kind: 'work', source: 'anchor_fallback', bbox: [40, 493, 960, 597] }],
+  }, 1, 1);
+  expect(fallbackOnly.boxes).toEqual([]);
+  expect(fallbackOnly.fallbackAnchorY).toBe(545);
+});
+
+// @invariant HB-INV-REVIEW-CANDIDATES
+it('单一存疑小问候选卡直接展示对应小问结论并剥离模板套话与重复芯片', () => {
+  const partBase = { studentAnswerLatex: '', studentSteps: [] as string[], stepScores: [], errorTag: null, comment: '' };
+  const list: ReviewCandidate[] = [
+    {
+      key: 'primary', label: '小问 (2)② 保持半对', reading: 'k', outcome: 'partial', earnedScore: 0, rationale: '',
+      partScores: [
+        { ...partBase, partNo: '(1)', verdict: 'correct', score: 0, maxScore: 0 },
+        { ...partBase, partNo: '(2)①', verdict: 'correct', score: 0, maxScore: 0 },
+        { ...partBase, partNo: '(2)②', verdict: 'partial', score: 0, maxScore: 0 },
+      ],
+    },
+    {
+      key: 'alternate_2', label: '小问 (2)② 判正确', reading: 'k', outcome: 'correct', earnedScore: 0,
+      rationale: '小问 (2)②按达标判对，其余已定小问保持原判。',
+      partScores: [
+        { ...partBase, partNo: '(1)', verdict: 'correct', score: 0, maxScore: 0 },
+        { ...partBase, partNo: '(2)①', verdict: 'correct', score: 0, maxScore: 0 },
+        { ...partBase, partNo: '(2)②', verdict: 'correct', score: 0, maxScore: 0 },
+      ],
+    },
+    {
+      key: 'alternate_3', label: '小问 (2)② 判错误', reading: 'k', outcome: 'partial', earnedScore: 0,
+      rationale: '小问 (2)②按依据不足不给分，其余已定小问保持原判。',
+      partScores: [
+        { ...partBase, partNo: '(1)', verdict: 'correct', score: 0, maxScore: 0 },
+        { ...partBase, partNo: '(2)①', verdict: 'correct', score: 0, maxScore: 0 },
+        { ...partBase, partNo: '(2)②', verdict: 'wrong', score: 0, maxScore: 0 },
+      ],
+    },
+  ];
+  const models = list.map((opt, idx) => buildCandidateCardModel(opt, idx, 0, list));
+  expect(models.map((m) => [m.scoreText, m.tone, m.chips.length, m.rationale])).toEqual([
+    ['(2)② △ 半对', 'partial', 0, undefined],
+    ['(2)② ✓ 正确', 'correct', 0, undefined],
+    ['(2)② ✕ 错误', 'wrong', 0, undefined],
+  ]);
 });

@@ -121,23 +121,28 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
     </div>}
     {current && editor.draft ? <div className="review-body">
       <aside className="review-queue">
-        <h2>待审队列</h2>
+        <div className="review-queue-head">
+          <h2>待审队列</h2>
+          <span>{visible.length} 项</span>
+        </div>
         <div className="review-filters">
           {filters.map((kind) => {
             const n = tasks.filter((task) => matches(task, kind)).length;
             return <button key={kind} disabled={busy || !n} aria-pressed={route.filter === kind}
+              className={!n ? 'is-empty' : undefined}
               onClick={() => route.filter !== kind && route.select(undefined, kind)}>{kind}<span>{n}</span></button>;
           })}
         </div>
-        <p>{route.student ? '按学生排序' : '按题号排序'}　/　{visible.length} 项</p>
-        {visible.map((item) => <button key={item.result.id} disabled={busy}
-          className="review-item"
-          aria-current={current.result.id === item.result.id}
-          onClick={() => current.result.id !== item.result.id && route.select(item.result.id)}>
-          <span>Q{item.result.questionNo}</span>
-          <div><b>{item.submission.label}</b><small>{pauseOf(item) ?? item.kind}</small></div>
-          {current.result.id === item.result.id && <ChevronRight />}
-        </button>)}
+        <div className="review-queue-list">
+          {visible.map((item) => <button key={item.result.id} disabled={busy}
+            className="review-item"
+            aria-current={current.result.id === item.result.id}
+            onClick={() => current.result.id !== item.result.id && route.select(item.result.id)}>
+            <span>Q{item.result.questionNo}</span>
+            <div><b>{item.submission.label}</b><small>{pauseOf(item) ?? item.kind}</small></div>
+            {current.result.id === item.result.id && <ChevronRight />}
+          </button>)}
+        </div>
         {(failed || (!loading && tasks.length < count)) && <button onClick={refresh}>部分答卷未同步，重试</button>}
       </aside>
       <DecisionPanel key={JSON.stringify([batchId, batch?.classId, current.submission.id, current.submission.studentId,
@@ -163,11 +168,6 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
       </>}
       <Link to={'/batches/' + batchId}>查看批次详情</Link>
     </section>}
-    <footer className="review-status">
-      <span>{batch?.submissions.length ?? 0} 份答卷　·　{tasks.length} 项已载入</span>
-      <span><kbd>S</kbd> 暂挂　 <kbd>R</kbd> 对照　 <kbd>L</kbd> 局部放大　 <kbd>Z</kbd> 撤销</span>
-      <span>{busy ? '正在同步…' : count ? '确认后自动下一项' : '已同步'}</span>
-    </footer>
     <ConfirmDialog
       open={blocker.state === 'blocked' || confirmUndo}
       title="当前有未保存的改分或评语"

@@ -2,20 +2,30 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { PartResult, QuestionResult, StepScoreItem } from '@hongbi/schema';
 import { MathText } from '@/components/MathText';
 import { retryIncompleteRechecks } from '@/lib/reviewStateApi';
-import { masteryLabels, technicalReason } from './decision';
+import { masteryLabels, technicalReason, type Point } from './decision';
 
 type Mark = { key: string; label: string; value: string; note: string };
 
 function marks(steps: StepScoreItem[] = [], parts: PartResult[] = []) {
-  const stepMarks = (items: StepScoreItem[], prefix = ''): Mark[] => items.map((s) => ({
-    key: prefix + (s.stepId || s.step), label: prefix + s.step, value: s.score + '/' + s.maxScore, note: s.note,
-  }));
-  return [...stepMarks(steps), ...parts.flatMap((p) => [
-    { key: p.partId || p.partNo, label: p.partNo,
-      value: p.maxScore ? (p.score ?? '待定') + '/' + p.maxScore : masteryLabels[p.verdict],
-      note: [p.studentAnswerLatex, p.comment].filter(Boolean).join(' · ') },
-    ...stepMarks(p.stepScores ?? [], p.partNo + ' · '),
-  ])];
+  const stepMarks = (items: StepScoreItem[], prefix = ''): Mark[] =>
+    items.map((s) => ({
+      key: prefix + (s.stepId || s.step),
+      label: prefix + s.step,
+      value: s.score + '/' + s.maxScore,
+      note: s.note,
+    }));
+  return [
+    ...stepMarks(steps),
+    ...parts.flatMap((p) => [
+      {
+        key: p.partId || p.partNo,
+        label: p.partNo,
+        value: p.maxScore ? (p.score ?? '待定') + '/' + p.maxScore : masteryLabels[p.verdict],
+        note: [p.studentAnswerLatex, p.comment].filter(Boolean).join(' · '),
+      },
+      ...stepMarks(p.stepScores ?? [], p.partNo + ' · '),
+    ]),
+  ];
 }
 
 function DualPassMarksTable({ item }: { item: QuestionResult }) {
@@ -69,9 +79,9 @@ function IntentSummaryBlock({ text }: { text?: string }) {
   const isLongSteps = raw.startsWith('学生的解题过程：') || raw.length > 120 || lines.length >= 3;
   if (!isLongSteps) {
     return (
-      <div className="review-intent-box">
+      <div className="review-intent-inline">
         <span className="review-field-label">解题思路</span>
-        <div className="text-[13px] leading-relaxed text-[var(--ink-primary)]">
+        <div className="text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
           <MathText text={raw} />
         </div>
       </div>
@@ -81,7 +91,7 @@ function IntentSummaryBlock({ text }: { text?: string }) {
     <details className="review-fold">
       <summary>
         <span>学生手写过程摘录（共 {lines.length} 步）</span>
-        <small>点击展开核对</small>
+        <small>展开</small>
       </summary>
       <ol className="mt-2 space-y-1 pl-4 text-xs leading-relaxed text-[var(--ink-secondary)] list-decimal">
         {lines.map((line, idx) => (
@@ -98,16 +108,18 @@ export function RetryRecheck({ item, disabled }: { item: QuestionResult; disable
   const client = useQueryClient();
   const retry = useMutation({
     mutationFn: retryIncompleteRechecks,
-    onSettled: (_, __, id) => Promise.all([
-      client.invalidateQueries({ queryKey: ['submission', id] }),
-      client.invalidateQueries({ queryKey: ['batch'] }),
-    ]),
+    onSettled: (_, __, id) =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ['submission', id] }),
+        client.invalidateQueries({ queryKey: ['batch'] }),
+      ]),
   });
-  const retryable = item.recheckStatus === 'failed' ||
+  const retryable =
+    item.recheckStatus === 'failed' ||
     ['budget_exceeded', 'provider_unavailable', 'timeout', 'rate_limited'].includes(item.recheckReason ?? '');
   if (!retryable || item.teacherOverridden || item.status !== 'needs_review') return null;
   return (
-    <div className="review-retry-bar my-2">
+    <div className="review-retry-bar my-1">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <small className="text-xs text-[var(--ink-secondary)]">补跑本卷未完成的独立复核</small>
         <button
@@ -129,20 +141,30 @@ export function RetryRecheck({ item, disabled }: { item: QuestionResult; disable
   );
 }
 
-export function ReviewComparison({ item }: { item: QuestionResult }) {
+const PASSIVE_RECHECK_CODES = new Set(['recheck_mode_off', 'not_requested']);
+
+export function ReviewComparison({
+  item,
+  basis,
+  showStepBasis = false,
+  hideCompositeParts = false,
+}: {
+  item: QuestionResult;
+  basis?: readonly Point[];
+  showStepBasis?: boolean;
+  hideCompositeParts?: boolean;
+}) {
   const blind = item.recheck;
   const hasBlind = Boolean(blind);
-  const explanation = technicalReason(item.recheckReason ?? (!blind ? item.recheckStatus : undefined));
+  const rawCode = item.recheckReason ?? (!blind ? item.recheckStatus : undefined);
+  const explanation = rawCode && !PASSIVE_RECHECK_CODES.has(rawCode) ? technicalReason(rawCode) : '';
   const reading = item.primaryReading || item.studentAnswerLatex;
-  const partNotes = !item.comment?.trim()
-    ? (item.partResults ?? []).filter((p) => p.comment?.trim())
-    : [];
+  const parts = hideCompositeParts ? [] : (item.partResults ?? []);
+  const mastery = item.maxScore === 0;
 
   return (
     <div className="review-evidence-stack">
-      {explanation && (
-        <p className="review-reason">{explanation}</p>
-      )}
+      {explanation && <p className="review-reason">{explanation}</p>}
 
       {hasBlind ? (
         <>
@@ -154,7 +176,7 @@ export function ReviewComparison({ item }: { item: QuestionResult }) {
               <div key={title} className="review-compare-col">
                 <span className="review-field-label">{title}</span>
                 <b className="review-compare-score">
-                  {item.maxScore === 0
+                  {mastery
                     ? masteryLabels[grade?.verdict ?? 'review']
                     : grade?.score == null
                       ? '待定'
@@ -189,38 +211,52 @@ export function ReviewComparison({ item }: { item: QuestionResult }) {
       ) : (
         <div className="review-single-evidence">
           <div className="review-single-head">
-            <span className="review-field-label">AI 初审识别作答</span>
-            <span className="font-mono text-xs font-semibold text-[var(--ink-primary)]">
-              {item.maxScore === 0
+            <span className="review-field-label">AI 初审参考</span>
+            <span className="font-mono text-xs text-[var(--ink-secondary)]">
+              {mastery
                 ? masteryLabels[item.verdict]
                 : item.score == null
                   ? '待人工赋分'
-                  : `初审 ${item.score} / ${item.maxScore} 分`}
+                  : `暂拟 ${item.score} / ${item.maxScore} 分`}
             </span>
           </div>
           <div className="review-field-value">
             <MathText text={reading} emptyFallback="未识别到明确作答" />
           </div>
           {item.comment?.trim() && (
-            <>
-              <span className="review-field-label mt-2">初审诊断与存疑点</span>
-              <div className="review-field-value">
-                <MathText text={item.comment} />
-              </div>
-            </>
+            <div className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+              <MathText text={item.comment} />
+            </div>
           )}
-          {partNotes.length > 0 && (
-            <div className="mt-2 space-y-1.5 border-t border-[var(--border-default)] pt-2">
-              {partNotes.map((p) => (
+          {parts.length > 0 && (
+            <div className="mt-2 space-y-1 border-t border-[var(--border-default)] pt-2">
+              {parts.map((p) => (
                 <div key={p.partId || p.partNo} className="text-xs leading-relaxed text-[var(--ink-secondary)]">
                   <span className="mr-1.5 font-mono font-semibold text-[var(--ink-primary)]">{p.partNo}</span>
-                  <span className="mr-1.5 text-[var(--ink-muted)]">
+                  <span className="mr-1.5 font-mono text-[var(--ink-muted)]">
                     {p.maxScore ? `${p.score ?? '—'}/${p.maxScore}` : masteryLabels[p.verdict]}
                   </span>
-                  <MathText text={p.comment} />
+                  {p.comment?.trim() && <MathText text={p.comment} />}
                 </div>
               ))}
             </div>
+          )}
+          {showStepBasis && !mastery && !(item.partResults?.length) && (
+            basis && basis.length > 0 ? (
+              <div className="mt-2 space-y-1 border-t border-[var(--border-default)] pt-2">
+                {basis.map((point, index) => (
+                  <div key={index} className="review-point">
+                    <MathText text={point.label} />
+                    <i />
+                    <span>{point.score ?? '—'} / {point.max} 分</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-2 border-t border-[var(--border-default)] pt-2 text-xs text-[var(--ink-muted)]">
+                暂无分步依据 · 整题 {item.maxScore} 分
+              </p>
+            )
           )}
         </div>
       )}

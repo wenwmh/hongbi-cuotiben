@@ -207,13 +207,15 @@ func TestTargetedCompositeAndProgressiveStepCandidates(t *testing.T) {
 		},
 	}
 	cands := BuildReviewCandidates(0, compositePrimary, ReadingOption{}, ReviewEvidence{})
-	if len(cands) < 3 {
-		t.Fatalf("expected >=3 composite candidates, got %d: %+v", len(cands), cands)
+	if len(cands) != 3 {
+		t.Fatalf("expected exactly 3 targeted composite candidates without settled-part wipeout, got %d: %+v", len(cands), cands)
 	}
 	var sawPartWrongKeepSettled, sawPartCorrect bool
 	for _, c := range cands {
-		if c.Key != "primary" && len(c.PartScores) == 3 &&
-			c.PartScores[0].Verdict == "correct" && c.PartScores[1].Verdict == "correct" {
+		if len(c.PartScores) != 3 || c.PartScores[0].Verdict != "correct" || c.PartScores[1].Verdict != "correct" {
+			t.Fatalf("candidate overwrote settled subquestions: %+v", c)
+		}
+		if c.Key != "primary" {
 			if c.PartScores[2].Verdict == "wrong" {
 				sawPartWrongKeepSettled = true
 			}

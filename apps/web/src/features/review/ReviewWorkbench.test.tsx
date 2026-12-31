@@ -421,6 +421,10 @@ describe('复核队列与判分面板', () => {
       recheckReason: 'recheck_mode_off',
       reviewPrompt: '小问 (2)② 的掌握情况应判「正确」「半对」还是「错误」？',
       intentSummary: longSteps,
+      answerRegions: [
+        { page: 1, kind: 'work', bbox: [35, 430, 950, 965] },
+        { page: 1, kind: 'annotated_figure', bbox: [155, 330, 650, 590] },
+      ],
       partResults: [
         { partNo: '(1)', verdict: 'correct', score: 0, maxScore: 0, comment: '角度正确' },
         { partNo: '(2)①', verdict: 'correct', score: 0, maxScore: 0, comment: '全等正确' },
@@ -460,6 +464,10 @@ describe('复核队列与判分面板', () => {
     expect(button(/方案 C · 小问 \(2\)②判错误/)).toBeEnabled();
     expect(screen.queryByText(/不是，查看其他判法/)).toBeNull();
     expect(screen.queryByText('未确认读数')).toBeNull();
+    expect(screen.queryByText('本批次未开启独立复核')).toBeNull();
+    expect(screen.queryByText('小问初审概览')).toBeNull();
+    expect(screen.queryByText('原始笔迹切片')).toBeNull();
+    expect(document.querySelectorAll('.review-box')).toHaveLength(1);
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.getByText(/学生手写过程摘录（共 8 步）/)).toBeVisible();
   });

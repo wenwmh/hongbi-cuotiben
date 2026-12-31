@@ -1,7 +1,23 @@
 import { rubricList, type PartResult, type ReviewCandidate, type StepScoreItem } from '@hongbi/schema';
-import { formatMathSummaryText } from '@/components/MathText';
 import type { api } from '@/lib/api';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
+import {
+  buildCandidateCardModel,
+  buildCandidateChips,
+  hasDistinctCandidateReadings,
+  isBoilerplateRationale,
+  type CandidateCardModel,
+  type CandidateChip,
+} from './candidateModel';
+
+export {
+  buildCandidateCardModel,
+  buildCandidateChips,
+  hasDistinctCandidateReadings,
+  isBoilerplateRationale,
+  type CandidateCardModel,
+  type CandidateChip,
+};
 
 export const filters = ['全部', '读数分歧', '过程分存疑', '复合多小问', '涂改与辅助线', '缺页待补拍', '暂挂'] as const;
 export type Filter = typeof filters[number];
@@ -19,24 +35,6 @@ export type Candidate = {
   outcome?: ReviewResult['verdict'];
   decision: Decision;
 };
-
-export interface CandidateChip {
-  id: string;
-  text: string;
-  changed: boolean;
-  tone: 'correct' | 'partial' | 'wrong';
-}
-
-export interface CandidateCardModel {
-  badge: string;
-  title: string;
-  scoreText: string;
-  tone: 'correct' | 'partial' | 'wrong' | 'neutral';
-  reading?: string;
-  rationale?: string;
-  chips: CandidateChip[];
-  recommended?: boolean;
-}
 
 const categories = {
   reading_diff: '读数分歧',
@@ -127,72 +125,6 @@ export function validScore(value: unknown, max: number): value is number {
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
-function chipTone(verdict?: string, score?: number | null, maxScore?: number): 'correct' | 'partial' | 'wrong' {
-  if (verdict === 'correct' || (maxScore && maxScore > 0 && score === maxScore)) return 'correct';
-  if (verdict === 'partial' || (score && score > 0)) return 'partial';
-  return 'wrong';
-}
-
-export function buildCandidateChips(option: ReviewCandidate, baseline?: ReviewCandidate): CandidateChip[] {
-  if (option.partScores?.length) {
-    return option.partScores.map((p, idx) => {
-      const base = baseline?.partScores?.[idx];
-      const val = p.maxScore ? `${p.score ?? '—'}/${p.maxScore}` : masteryLabels[p.verdict];
-      const changed = Boolean(base && (base.verdict !== p.verdict || base.score !== p.score));
-      return {
-        id: p.partId || p.partNo || String(idx),
-        text: `${p.partNo} ${val}`,
-        changed,
-        tone: chipTone(p.verdict, p.score, p.maxScore),
-      };
-    });
-  }
-  if (option.stepScores?.length) {
-    return option.stepScores.map((s, idx) => {
-      const base = baseline?.stepScores?.[idx];
-      const plain = formatMathSummaryText(s.step) || s.step;
-      const shortStep = plain.length > 14 ? plain.slice(0, 14) + '…' : plain;
-      const changed = Boolean(base && base.score !== s.score);
-      return {
-        id: s.stepId || String(idx),
-        text: `${shortStep} ${s.score}/${s.maxScore}`,
-        changed,
-        tone: chipTone(undefined, s.score, s.maxScore),
-      };
-    });
-  }
-  return [];
-}
-
-export function hasDistinctCandidateReadings(list?: readonly ReviewCandidate[]): boolean {
-  if (!list || list.length < 2) return false;
-  const norm = (s?: string) => (s ?? '').replace(/\s+/g, '').trim();
-  const nonEmpty = list.map((c) => norm(c.reading)).filter(Boolean);
-  return new Set(nonEmpty).size > 1;
-}
-
-export function buildCandidateCardModel(
-  option: ReviewCandidate,
-  index: number,
-  maxScore: number,
-  all?: readonly ReviewCandidate[],
-): CandidateCardModel {
-  const mastery = maxScore === 0;
-  const showReading = hasDistinctCandidateReadings(all) && Boolean(option.reading?.trim());
-  const baseline = index > 0 ? all?.[0] : undefined;
-  const cleanRationale = option.rationale?.trim();
-  return {
-    badge: `方案 ${'ABCD'[index] ?? index + 1}`,
-    title: option.label || (index === 0 ? '采纳初审' : '备选判法'),
-    scoreText: mastery ? masteryLabels[option.outcome] : `${option.earnedScore} / ${maxScore} 分`,
-    tone: chipTone(option.outcome, option.earnedScore, maxScore),
-    reading: showReading ? option.reading : undefined,
-    rationale: cleanRationale && cleanRationale !== option.label ? cleanRationale : undefined,
-    chips: buildCandidateChips(option, baseline),
-    recommended: index === 0,
-  };
-}
-
 export function candidateText(option: ReviewCandidate) {
   const steps = (option.stepScores ?? []).map((s) => s.step + ' ' + s.score + '/' + s.maxScore);
   const parts = (option.partScores ?? []).flatMap((p) => [
@@ -210,12 +142,13 @@ export function candidates(item: ReviewResult): Candidate[] {
     for (const option of item.reviewCandidates.slice(1)) {
       if (!option || !['alternate', 'alternate_2', 'alternate_3'].includes(option.key)
         || !validScore(option.earnedScore, item.maxScore)) continue;
+      const cleanRat = !isBoilerplateRationale(option.rationale, option.label) ? option.rationale?.trim() : undefined;
       options.push({
         label: candidateText(option),
         title: option.label,
-        rationale: option.rationale?.trim() || undefined,
+        rationale: cleanRat,
         reading: showReading ? option.reading : undefined,
-        chips: buildCandidateChips(option, base),
+        chips: buildCandidateChips(option, base, item.reviewCandidates, Boolean(cleanRat)),
         score: option.earnedScore,
         outcome: option.outcome,
         decision: { candidateKey: option.key },
