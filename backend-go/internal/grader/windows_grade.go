@@ -57,7 +57,9 @@ func GradeWindow(
 		maxCrop, maxTurns = 2, 7
 	}
 	var capturedMeta *AIMeta
-	runRes, err := runAsk(ctx, input.Ask, input.Engine, agent.RunRequest{
+	winWitness := agent.NewMathWitnessSession()
+	winCtx := agent.WithMathWitnessSession(ctx, winWitness)
+	runRes, err := runAsk(winCtx, input.Ask, input.Engine, agent.RunRequest{
 		Config:         input.Config,
 		PromptCacheKey: input.PromptCacheKey,
 		SystemPrompt:   prompt,
@@ -87,7 +89,7 @@ func GradeWindow(
 			}
 		},
 		Validate: func(raw any) (any, error) {
-			return validateGradesPayload(raw, minRes, scoped)
+			return validateGradesPayload(raw, minRes, scoped, winWitness)
 		},
 	})
 	if err != nil {
@@ -98,7 +100,7 @@ func GradeWindow(
 	}
 	payload, ok := runRes.Data.(*rawGradesPayload)
 	if !ok {
-		payload, err = validateGradesPayload(runRes.Data, minRes, scoped)
+		payload, err = validateGradesPayload(runRes.Data, minRes, scoped, winWitness)
 		if err != nil {
 			return nil, capturedMeta, err
 		}

@@ -190,18 +190,30 @@ func (s *Service) returnAssignmentInTx(
 				actualReview++
 			}
 		}
-		var dbPendingCnt int
+		var dbPendingCnt, anomalyCnt int
 		_ = tx.QueryRow(ctx, `
 			SELECT count(*)::int FROM question_results
 			WHERE submission_id = $1
 			  AND (status <> 'ok' OR score IS NULL OR verdict = 'review' OR review_hold IS NOT NULL OR recheck->>'status' = 'pending')`,
 			liveSub.ID,
 		).Scan(&dbPendingCnt)
+		_ = tx.QueryRow(ctx, `
+			SELECT CASE WHEN jsonb_typeof(grading_anomalies) = 'array' THEN jsonb_array_length(grading_anomalies) ELSE 0 END
+			FROM submissions WHERE id = $1`,
+			liveSub.ID,
+		).Scan(&anomalyCnt)
 		if dbPendingCnt > actualReview {
 			actualReview = dbPendingCnt
 		}
 		if hasRegrading {
 			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷存在题目正在重批中，请等待完成后再发还"})
+			continue
+		}
+		if anomalyCnt > 0 {
+			res.skipped = append(res.skipped, ActionSkipEntry{
+				StudentID: sid,
+				Reason:    fmt.Sprintf("该答卷存在 %d 处越界或重复题号异常待核实，请先核清后再发还", anomalyCnt),
+			})
 			continue
 		}
 		if actualReview > reviewCnt {

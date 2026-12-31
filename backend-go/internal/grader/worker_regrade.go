@@ -187,12 +187,14 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 	var regradeNotice *string
 	pageCount := int(sub.PageCount)
 	expMax := row.MaxScore
+	realStandard := MatchStandard(row.QuestionNo, standards)
 	var graded *GradedQuestion
 	if opts.RecheckOnly {
 		graded, err = restorePrimary(row)
 		if err != nil {
 			return failRegrade(err)
 		}
+		*graded = EnforceSafetyGates(*graded, realStandard)
 		for _, n := range graded.Pages {
 			pageKeys[n] = SubmissionPageKey(submissionSetID(sub.ID, sub.RenderedPageSetID), n, "full")
 		}
@@ -224,11 +226,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 
 		// Also support Ask implementations returning usage on the result only.
 		usage.add("grade", graded.AIMeta)
-		standard := MatchStandard(row.QuestionNo, standards)
-		if standard == nil {
-			standard = &StandardItem{No: row.QuestionNo, MaxScore: row.MaxScore}
-		}
-		*graded = CheckStandard(*graded, standard)
+		*graded = CheckStandardWithFallbackMax(*graded, realStandard, &row.MaxScore)
 	}
 	batch.Instructions = combinedInstr
 	worker := GradeSubmissionWorker{Deps: deps}

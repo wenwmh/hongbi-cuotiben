@@ -140,20 +140,16 @@ export function AssignmentFormModal({
     () => filterTemplatesForOwner(gradeTemplatesQuery.data ?? [], classOwnerId),
     [gradeTemplatesQuery.data, classOwnerId],
   );
-  const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading
-    ? 'loading'
-    : gradeTemplatesQuery.isError
-      ? 'error'
-      : 'ready';
+  const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading ? 'loading' : gradeTemplatesQuery.isError ? 'error' : 'ready';
   const effectiveDefaultGradeId = useMemo(
     () => resolveEffectiveDefaultPromptId('grade', me?.id === classOwnerId ? me?.prefs : undefined, gradeTemplates),
     [me?.id, me?.prefs, classOwnerId, gradeTemplates],
   );
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
   const highRes = highResOverride ?? Boolean(me?.prefs.defaultHighRes);
-  const solveBeforeGrade = solveBeforeGradeOverride ?? Boolean(me?.prefs.defaultSolveBeforeGrade);
-  const recheckMode: 'off' | 'smart' =
-    recheckModeOverride ?? (me?.prefs.defaultRecheckMode === 'off' ? 'off' : 'smart');
+  const hasGroundTruth = Boolean(paperId) || referenceText.trim() !== '';
+  const solveBeforeGrade = solveBeforeGradeOverride ?? (Boolean(me?.prefs.defaultSolveBeforeGrade) || !hasGroundTruth);
+  const recheckMode: 'off' | 'smart' = recheckModeOverride ?? (me?.prefs.defaultRecheckMode === 'off' ? 'off' : 'smart');
 
   const promptOptions = useMemo(
     () =>
@@ -344,7 +340,7 @@ export function AssignmentFormModal({
       return;
     }
 
-    const omitPromptTemplate = gradeTemplatesQuery.isError && promptTemplateOverride === null;
+    const omitPrompt = (Boolean(classOwnerId && me?.id && classOwnerId !== me.id) || gradeTemplatesQuery.isError) && promptTemplateOverride === null;
     const base: Omit<CreateAssignmentInput, 'attachments'> = {
       classId,
       title: trimmedTitle,
@@ -355,10 +351,10 @@ export function AssignmentFormModal({
       paperId: paperId || null,
       ...(paperId ? { includePaperQuestions: includeQuestions } : {}),
       providerId: providerId || null,
-      ...(omitPromptTemplate ? {} : { promptTemplateId: promptTemplateId || null }),
-      highRes,
-      solveBeforeGrade,
-      recheckMode,
+      ...(omitPrompt ? {} : { promptTemplateId: promptTemplateId || null }),
+      ...(highResOverride === null ? {} : { highRes }),
+      ...(solveBeforeGradeOverride === null ? {} : { solveBeforeGrade }),
+      ...(recheckModeOverride === null ? {} : { recheckMode }),
       referenceText: referenceText.trim(),
       instructions: instructions.trim(),
     };

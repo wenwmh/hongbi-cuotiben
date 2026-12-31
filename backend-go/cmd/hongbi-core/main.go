@@ -295,6 +295,13 @@ func runWithConfig(ctx context.Context, cfg *config.Config, logger *slog.Logger)
 		<-notifyErrCh
 		return fmt.Errorf("start river worker: %w", err)
 	}
+	if cfg.RiverWorkersEnabled {
+		go func() {
+			if rerr := grader.ReconcileUnpublishedBatchesConsensus(runCtx, graderDeps); rerr != nil && !errors.Is(rerr, context.Canceled) {
+				logger.Warn("unpublished batches consensus sweep incomplete", "err", rerr)
+			}
+		}()
+	}
 	apiServer.SetRiverReadyCheck(func(probeCtx context.Context) error {
 		if cfg.RiverWorkersEnabled {
 			select {

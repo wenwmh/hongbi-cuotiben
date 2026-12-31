@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 )
 
@@ -108,7 +109,7 @@ var gradesOutputJSONSchema = map[string]any{
 	"required": []string{"results"},
 }
 
-func validateGradesPayload(raw any, minResults int, standards []StandardItem) (*rawGradesPayload, error) {
+func validateGradesPayload(raw any, minResults int, standards []StandardItem, witnesses ...*agent.MathWitnessSession) (*rawGradesPayload, error) {
 	b, err := json.Marshal(raw)
 	if err != nil {
 		return nil, err
@@ -121,14 +122,18 @@ func validateGradesPayload(raw any, minResults int, standards []StandardItem) (*
 		return nil, fmt.Errorf("results 数量(%d)不在允许范围 [%d, 500] 内", len(payload.Results), minResults)
 	}
 	for i := range payload.Results {
-		if err := validateGradeRow(&payload.Results[i], i, standards); err != nil {
+		if err := validateGradeRow(&payload.Results[i], i, standards, witnesses...); err != nil {
 			return nil, err
 		}
 	}
 	return &payload, nil
 }
 
-func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem) error {
+func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witnesses ...*agent.MathWitnessSession) error {
+	var witness *agent.MathWitnessSession
+	if len(witnesses) > 0 {
+		witness = witnesses[0]
+	}
 	if len(r.AnswerRegions) > assets.MaxAnswerRegions {
 		return fmt.Errorf("第 %d 题超过 %d 个作答区域，请人工核对", idx+1, assets.MaxAnswerRegions)
 	}
@@ -204,6 +209,11 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem) error {
 		r.StepScores = make([]rawAIStepScore, len(normSteps))
 		for si, ns := range normSteps {
 			r.StepScores[si] = rawAIStepScore{StepID: ns.StepID, Step: ns.Step, Score: ns.Score, MaxScore: ns.MaxScore, Note: ns.Note}
+		}
+	}
+	if witness != nil && !r.NeedsReview && r.Verdict == "correct" {
+		if _, detail, hit := witness.FindFalsified(r.StudentAnswerLatex, CanonValueEqual); hit {
+			return fmt.Errorf("第 %s 题学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
 		}
 	}
 	return nil

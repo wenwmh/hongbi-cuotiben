@@ -139,9 +139,9 @@ export function useCreationActions(
       ...(asgnPaperId ? { includePaperQuestions: includeQuestions } : {}),
       providerId: providerId || null,
       ...(omitPromptTemplate ? {} : { promptTemplateId: asgnPromptTemplateId || null }),
-      highRes,
-      solveBeforeGrade,
-      ...(assigningForAnotherTeacher && form.recheckModeOverride == null ? {} : { recheckMode }),
+      ...(form.highResOverride == null ? {} : { highRes }),
+      ...(form.solveBeforeGradeOverride == null ? {} : { solveBeforeGrade }),
+      ...(form.recheckModeOverride == null ? {} : { recheckMode }),
       referenceText: referenceText.trim(),
       instructions: instructions.trim(),
     };

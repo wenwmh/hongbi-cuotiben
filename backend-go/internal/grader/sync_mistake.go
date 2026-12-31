@@ -62,14 +62,15 @@ func snapFromLocked(m sqlcgen.LockMistakeByIDRow) mistakeSnapshot {
 }
 
 type mistakeSourceInfo struct {
-	StemLatex       string
-	AnalysisLatex   string
-	FigureSvg       *string
-	FigureImageKey  *string
-	FigureMode      string
-	KnowledgePoints []string
-	PaperQuestionID *string
-	HasOriginal     bool
+	StemLatex          string
+	AnalysisLatex      string
+	SuppressAIAnalysis bool
+	FigureSvg          *string
+	FigureImageKey     *string
+	FigureMode         string
+	KnowledgePoints    []string
+	PaperQuestionID    *string
+	HasOriginal        bool
 }
 
 func resolveMistakeSourceTx(
@@ -105,8 +106,21 @@ func resolveMistakeSourceTx(
 	}
 	if matchedSlot != nil {
 		id := matchedSlot.ID
+		ana := matchedSlot.AnalysisLatex
+		suppress := matchedSlot.AnswerSource == "ai_unverified"
+		if matchedSlot.QuestionID != "" {
+			if poolQ, err := q.GetQuestionByID(ctx, matchedSlot.QuestionID); err == nil {
+				if isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) {
+					ana = ""
+					suppress = true
+				}
+			}
+		}
+		if suppress {
+			ana = ""
+		}
 		return mistakeSourceInfo{
-			StemLatex: matchedSlot.StemLatex, AnalysisLatex: matchedSlot.AnalysisLatex,
+			StemLatex: matchedSlot.StemLatex, AnalysisLatex: ana, SuppressAIAnalysis: suppress,
 			FigureSvg: matchedSlot.FigureSvg, FigureImageKey: figurepolicy.ReusableImageKey(matchedSlot.FigureKind, matchedSlot.FigureImageKey),
 			FigureMode: matchedSlot.FigureMode, KnowledgePoints: parseStringSliceJSON(matchedSlot.KnowledgePoints),
 			PaperQuestionID: &id, HasOriginal: true,
@@ -114,8 +128,13 @@ func resolveMistakeSourceTx(
 	}
 	if qid != nil && *qid != "" {
 		if poolQ, err := q.GetQuestionByID(ctx, *qid); err == nil {
+			ana := poolQ.AnalysisLatex
+			suppress := isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource)
+			if suppress {
+				ana = ""
+			}
 			return mistakeSourceInfo{
-				StemLatex: poolQ.StemLatex, AnalysisLatex: poolQ.AnalysisLatex,
+				StemLatex: poolQ.StemLatex, AnalysisLatex: ana, SuppressAIAnalysis: suppress,
 				FigureSvg: poolQ.FigureSvg, FigureImageKey: figurepolicy.ReusableImageKey(poolQ.FigureKind, poolQ.FigureImageKey),
 				FigureMode: poolQ.FigureMode, KnowledgePoints: parseStringSliceJSON(poolQ.KnowledgePoints),
 				PaperQuestionID: nil, HasOriginal: true,
@@ -211,8 +230,8 @@ func SyncMistakeTx(
 		}
 	}
 
-	if !isWrongVerdict(res.Verdict) || IsPlaceholderQuestionNo(res.QuestionNo) {
-		if (res.Verdict == "correct" || IsPlaceholderQuestionNo(res.QuestionNo)) && existing != nil {
+	if !isConfirmedWrongResultTx(ctx, q, res) {
+		if existing != nil {
 			if existing.FigureImageKey != nil && *existing.FigureImageKey != "" {
 				out.RetiredFigureKeys = append(out.RetiredFigureKeys, *existing.FigureImageKey)
 			}
@@ -235,7 +254,7 @@ func SyncMistakeTx(
 		}
 	}
 	analysis := ""
-	if !hideAnalysis {
+	if !hideAnalysis && !src.SuppressAIAnalysis {
 		analysis = firstNonEmpty(src.AnalysisLatex, func() string {
 			if existing != nil {
 				return existing.AnalysisLatex

@@ -136,8 +136,11 @@ export function useGradingOptions(
   const highRes = highResOverride ?? defaultHighRes;
   const hasUploadGroundTruth =
     Boolean(form.paperId) || form.referenceText.trim() !== '' || form.refFiles.length > 0;
+  const hasAsgnGroundTruth = Boolean(asgnPaperId) || form.referenceText.trim() !== '';
   const autoSolveForMode =
-    createMode === 'upload' ? defaultSolveBeforeGrade || !hasUploadGroundTruth : defaultSolveBeforeGrade;
+    createMode === 'upload'
+      ? defaultSolveBeforeGrade || !hasUploadGroundTruth
+      : defaultSolveBeforeGrade || !hasAsgnGroundTruth;
   const solveBeforeGrade = solveBeforeGradeOverride ?? autoSolveForMode;
   const recheckMode = recheckModeOverride ?? defaultRecheckMode;
 

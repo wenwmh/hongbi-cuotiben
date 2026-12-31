@@ -55,11 +55,9 @@ func syncStudentMistakeTx(
 		existing = rMatch
 	}
 
-	if !isWrongVerdict(res.Verdict) || IsPlaceholderQuestionNo(res.QuestionNo) || res.Status == "needs_review" || res.Status == "regrading" {
-		if res.Verdict == "correct" && res.Status != "needs_review" && res.Status != "regrading" {
-			if err := rollbackStudentMistakesOnCorrectTx(ctx, q, ownerID, res.ID, locked, out); err != nil {
-				return out, err
-			}
+	if !isConfirmedWrongResultTx(ctx, q, res) {
+		if err := rollbackStudentMistakesOnCorrectTx(ctx, q, ownerID, res.ID, locked, out); err != nil {
+			return out, err
 		}
 		return out, nil
 	}
@@ -138,7 +136,7 @@ func syncStudentMistakeTx(
 		effHideAnalysis = hideAnalysis || latestHidesAnalysis
 	}
 	analysis := ""
-	if !effHideAnalysis {
+	if !effHideAnalysis && !src.SuppressAIAnalysis {
 		prevAna := ""
 		if existing != nil {
 			prevAna = existing.AnalysisLatex
@@ -248,7 +246,7 @@ func rollbackStudentMistakesOnCorrectTx(
 		if len(remaining) > 0 {
 			if rows, err := q.ListQuestionResultsByIDs(ctx, remaining); err == nil {
 				for _, r := range rows {
-					if isWrongVerdict(r.Verdict) {
+					if isConfirmedWrongResultTx(ctx, q, r) {
 						aliveByID[r.ID] = r
 					}
 				}
@@ -330,19 +328,10 @@ func computeStudentFallbackAnalysisTx(
 			return ""
 		}
 	}
-	draftAna := ""
-	if !hasFormalPaperRead(ctx, q, fbBatch.PaperID) && fbQR.QuestionID == nil {
-		if ds := ParseDraftStandard(fbBatch.DraftStandard); ds != nil && ds.Status == "ready" {
-			normNo := NormalizeQuestionNo(fbQR.QuestionNo)
-			for _, dq := range ds.Questions {
-				if NormalizeQuestionNo(dq.No) == normNo {
-					draftAna = dq.AnalysisLatex
-					break
-				}
-			}
-		}
+	if fbSrc.SuppressAIAnalysis {
+		return ""
 	}
-	return firstNonEmpty(fbSrc.AnalysisLatex, draftAna, prevAnalysis)
+	return firstNonEmpty(fbSrc.AnalysisLatex, prevAnalysis)
 }
 
 func mergeCorrectionsBytes(a, b []byte) []byte {

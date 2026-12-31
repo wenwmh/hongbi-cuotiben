@@ -33,6 +33,7 @@ type SolveBeforeGradeInput struct {
 	Tools          []agent.ToolDef
 	ExecuteTool    agent.ToolExecutor
 	OnProgress     func(text string)
+	OnMeta         func(meta *AIMeta)
 }
 
 type solvedCandidate struct {
@@ -47,6 +48,7 @@ type solvedCandidate struct {
 	EvidencePages   []int
 	AnswerConflict  bool
 	ConflictNote    string
+	WitnessVerified bool
 	Rubric          []RubricItem
 }
 
@@ -104,7 +106,16 @@ var solveOutputJSONSchema = map[string]any{
 
 var validQuestionKinds = map[string]bool{"choice": true, "boolean": true, "fill": true, "written": true}
 
-func validateSolvedWindow(raw any) (*rawSolvedWindow, error) {
+func hasGeometryWitnessTool(tools []agent.ToolDef) bool {
+	for _, t := range tools {
+		if t.Name == "verify_geometry_numeric" {
+			return true
+		}
+	}
+	return false
+}
+
+func validateSolvedWindow(raw any, witness *agent.MathWitnessSession) (*rawSolvedWindow, error) {
 	b, err := json.Marshal(raw)
 	if err != nil {
 		return nil, err
@@ -145,6 +156,11 @@ func validateSolvedWindow(raw any) (*rawSolvedWindow, error) {
 			mx := float64(ToScoreCents(*q.MaxScore)) / 100.0
 			if !SameScore(sum, mx) {
 				return nil, fmt.Errorf("第 %s 题采分点分值合计(%g)与本题满分(%g)不一致，请调整各采分点 points 使其之和严格等于 maxScore 后重新提交", q.No, sum, mx)
+			}
+		}
+		if witness != nil && strings.TrimSpace(q.AnswerLatex) != "" {
+			if _, detail, hit := witness.FindFalsified(q.AnswerLatex, CanonValueEqual); hit {
+				return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", q.No, q.AnswerLatex, detail)
 			}
 		}
 	}
@@ -251,7 +267,9 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 			input.OnProgress(fmt.Sprintf("正在独立求解定锚（%s）", rangeLabel))
 		}
 		var winMeta *AIMeta
-		runRes, err := runAsk(ctx, input.Ask, input.Engine, agent.RunRequest{
+		winWitness := agent.NewMathWitnessSession()
+		winCtx := agent.WithMathWitnessSession(ctx, winWitness)
+		runRes, err := runAsk(winCtx, input.Ask, input.Engine, agent.RunRequest{
 			Config:         input.Config,
 			PromptCacheKey: input.PromptCacheKey,
 			MinThinking:    "medium",
@@ -271,6 +289,9 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 			},
 			OnMeta: func(m agent.AIMeta) {
 				winMeta = AIMetaFromAgent(m)
+				if input.OnMeta != nil {
+					input.OnMeta(winMeta)
+				}
 			},
 			OnProgress: func(text string) {
 				if input.OnProgress != nil {
@@ -278,7 +299,7 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 				}
 			},
 			Validate: func(raw any) (any, error) {
-				return validateSolvedWindow(raw)
+				return validateSolvedWindow(raw, winWitness)
 			},
 		})
 		if err != nil {
@@ -293,19 +314,22 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 				queue = append([][]agent.PageImage{pages[:mid], pages[mid:]}, queue...)
 				continue
 			}
-			return nil, nil, err
+			return nil, mergeMetasSlice(metas), err
 		}
 		if winMeta == nil && (runRes.Meta.Model != "" || runRes.Meta.InputTokens > 0 || runRes.Meta.OutputTokens > 0) {
 			winMeta = AIMetaFromAgent(runRes.Meta)
+			if input.OnMeta != nil {
+				input.OnMeta(winMeta)
+			}
 		}
 		if winMeta != nil {
 			metas = append(metas, winMeta)
 		}
 		parsed, ok := runRes.Data.(*rawSolvedWindow)
 		if !ok {
-			parsed, err = validateSolvedWindow(runRes.Data)
+			parsed, err = validateSolvedWindow(runRes.Data, winWitness)
 			if err != nil {
-				return nil, nil, err
+				return nil, mergeMetasSlice(metas), err
 			}
 		}
 		winPageNums := make([]int, len(pages))
@@ -319,8 +343,10 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 				answerSheetNotices = append(answerSheetNotices, "检测到纯答题卡或缺少原题题干，无法独立求解定锚，请关联题库试卷或提供参考答案")
 			}
 		}
+		winHasReceipt := winWitness.HasValidReceipt()
 		for _, rq := range parsed.Questions {
 			cand := normalizeSolvedCandidate(rq, winPageNums...)
+			cand.WitnessVerified = winHasReceipt
 			k := NormalizeQuestionNo(cand.No)
 			if ex, exists := merged[k]; exists {
 				merged[k] = mergeSolvedQuestions(ex, cand)
@@ -330,6 +356,7 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 			}
 		}
 	}
+	geomToolEnabled := hasGeometryWitnessTool(input.Tools)
 	sort.Slice(order, func(i, j int) bool { return CompareQuestionNos(merged[order[i]].No, merged[order[j]].No) < 0 })
 	questions := make([]DraftStandardQuestion, 0, len(order))
 	for _, k := range order {
@@ -346,6 +373,11 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 		if c.AnswerConflict && c.ConflictNote != "" && !strings.Contains(analysis, c.ConflictNote) {
 			analysis = joinNonEmptyLines(analysis, c.ConflictNote)
 		}
+		if geomToolEnabled && IsPlanarGeometryStem(c.StemLatex) &&
+			c.AnswerSource != "official" && c.AnswerSource != "teacher" &&
+			!c.WitnessVerified && !strings.Contains(analysis, UnverifiedGeometryAnchorTag) {
+			analysis = joinNonEmptyLines(analysis, UnverifiedGeometryAnchorTag)
+		}
 		questions = append(questions, DraftStandardQuestion{
 			No: c.No, Kind: c.Kind, MaxScore: finalMax,
 			StemLatex: c.StemLatex, AnswerLatex: c.AnswerLatex, AnalysisLatex: analysis,
@@ -354,15 +386,19 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 	}
 	if len(questions) == 0 {
 		if len(answerSheetNotices) > 0 {
-			return nil, nil, errors.New(answerSheetNotices[0])
+			return nil, mergeMetasSlice(metas), errors.New(answerSheetNotices[0])
 		}
-		return nil, nil, errors.New("独立定锚求解未识别到有效题目，请检查原卷清晰度或手动编辑草稿标准")
+		return nil, mergeMetasSlice(metas), errors.New("独立定锚求解未识别到有效题目，请检查原卷清晰度或手动编辑草稿标准")
 	}
+	return questions, mergeMetasSlice(metas), nil
+}
+
+func mergeMetasSlice(metas []*AIMeta) *AIMeta {
 	var combined *AIMeta
 	for _, m := range metas {
 		combined = MergeAIMetaCalls(combined, m)
 	}
-	return questions, combined, nil
+	return combined
 }
 
 // IsSolveLeaseActive checks whether a DraftStandard solving lease is still active.

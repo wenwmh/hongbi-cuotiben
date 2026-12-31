@@ -1,0 +1,66 @@
+package qno
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+var (
+	reSpaces      = regexp.MustCompile(`\s+`)
+	reDoubleParen = regexp.MustCompile(`\(\((\d+)\)\)`)
+	reMultiDot    = regexp.MustCompile(`\.{2,}`)
+	dotReplacer   = strings.NewReplacer("、", ".", "。", ".", "．", ".")
+)
+
+// DisplayBareNo normalizes circled/parenthesized/fullwidth numerals and whitespace
+// identically to packages/schema/src/questionNo.ts normalizeQuestionNo.
+// Content fingerprints in papers/pool/figures MUST use DisplayBareNo to preserve hash parity.
+func DisplayBareNo(raw string) string {
+	var b strings.Builder
+	for _, ch := range raw {
+		switch {
+		case ch >= 0x2460 && ch <= 0x2473:
+			b.WriteByte('(')
+			b.WriteString(strconv.Itoa(int(ch - 0x2460 + 1)))
+			b.WriteByte(')')
+		case ch >= 0x2474 && ch <= 0x2487:
+			b.WriteByte('(')
+			b.WriteString(strconv.Itoa(int(ch - 0x2474 + 1)))
+			b.WriteByte(')')
+		case ch >= 0x2488 && ch <= 0x249b:
+			b.WriteByte('.')
+			b.WriteString(strconv.Itoa(int(ch - 0x2488 + 1)))
+		default:
+			b.WriteRune(ch)
+		}
+	}
+	s := norm.NFKC.String(b.String())
+	s = reSpaces.ReplaceAllString(s, "")
+	return reDoubleParen.ReplaceAllString(s, "($1)")
+}
+
+// CanonicalSlotNo normalizes a question or sub-question number into a canonical lookup key
+// across grading, consensus, reporting, mistake sync, promotion, and exports:
+//   - strips NUL bytes and applies DisplayBareNo (circled numerals, NFKC, whitespace, ((n))->(n))
+//   - folds ASCII/fullwidth letters to lowercase ("1A" == "1a")
+//   - normalizes internal CJK separators ("、", "。", "．") to "." (never "", so "1、2" -> "1.2" != "12")
+//   - strips outer presentation wrappers ("第...题") and leading/trailing dots ("18." == "第18题" == "18", while "18.1" stays "18.1")
+func CanonicalSlotNo(raw string) string {
+	clean := strings.ReplaceAll(raw, "\x00", "")
+	s := strings.ToLower(DisplayBareNo(clean))
+	s = dotReplacer.Replace(s)
+	s = reMultiDot.ReplaceAllString(s, ".")
+	s = strings.Trim(s, ".")
+	if strings.HasPrefix(s, "第") && strings.HasSuffix(s, "题") {
+		inner := strings.TrimSuffix(strings.TrimPrefix(s, "第"), "题")
+		s = strings.Trim(inner, ".")
+	} else {
+		s = strings.TrimPrefix(s, "第")
+		s = strings.TrimSuffix(s, "题")
+		s = strings.Trim(s, ".")
+	}
+	return s
+}

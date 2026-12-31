@@ -25,6 +25,9 @@ type PyToolsBridgeConfig struct {
 	WorkDir        string
 	PageSourceKeys map[int]string
 	Logger         *slog.Logger
+	WitnessSession *MathWitnessSession
+	TenantID       string
+	JobID          string
 }
 
 // BuildPyToolsSet returns the standard tool definitions and executor backed by py-tools
@@ -156,7 +159,7 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 		case "run_python_math":
 			return execPyMathTool(ctx, cfg.PyTools, "/math/script", rawArgs)
 		case "verify_geometry_numeric":
-			return execPyMathTool(ctx, cfg.PyTools, "/v2/math/verify-witness", rawArgs)
+			return execVerifyGeometryNumeric(ctx, cfg, rawArgs)
 		default:
 			return ToolOutput{}, fmt.Errorf("未知工具: %s", name)
 		}
@@ -219,6 +222,46 @@ func execCropAndZoom(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.
 		ImageData: base64.StdEncoding.EncodeToString(data),
 		ImageMime: resp.Mime,
 		Summary:   fmt.Sprintf("第 %d 页高清放大", args.Page),
+	}, nil
+}
+
+func execVerifyGeometryNumeric(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.RawMessage) (ToolOutput, error) {
+	var req pytools.MathWitnessVerifyRequest
+	if err := json.Unmarshal(rawArgs, &req); err != nil {
+		return ToolOutput{}, fmt.Errorf("verify_geometry_numeric 参数格式不合法: %w", err)
+	}
+	if req.TenantID == "" && cfg.TenantID != "" {
+		req.TenantID = cfg.TenantID
+	}
+	if req.JobID == "" && cfg.JobID != "" {
+		req.JobID = cfg.JobID
+	}
+	resp, err := cfg.PyTools.VerifyMathWitness(ctx, req)
+	if err != nil {
+		return ToolOutput{}, err
+	}
+	receiptValid := false
+	if resp.HasValidReceipt() {
+		vr, verr := cfg.PyTools.VerifyMathReceipt(ctx, resp.MathGateReceipt)
+		receiptValid = verr == nil && vr != nil && vr.OK && vr.Valid
+	}
+	ctxSess := MathWitnessSessionFromContext(ctx)
+	if ctxSess != nil {
+		ctxSess.Record(req, resp, receiptValid)
+	}
+	if cfg.WitnessSession != nil && cfg.WitnessSession != ctxSess {
+		cfg.WitnessSession.Record(req, resp, receiptValid)
+	}
+	encoded, _ := json.Marshal(resp)
+	summary := "返回几何沙箱实测结果"
+	if receiptValid {
+		summary = "几何沙箱实测通过并签发回执"
+	} else if resp.OK && resp.InvariantsPassed && !resp.AllQueriesVerified {
+		summary = "几何沙箱检出数值反例"
+	}
+	return ToolOutput{
+		Text:    string(encoded),
+		Summary: summary,
 	}, nil
 }
 

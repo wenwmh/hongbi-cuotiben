@@ -209,6 +209,7 @@ func (a *GoogleGenAIAdapter) Stream(ctx context.Context, client *http.Client, re
 		res.StopReason = StopReasonLength
 	case "":
 		res.StopReason = StopReasonError
+		res.HTTPStatus = 502
 		res.ErrorMessage = "Google API 流提前中断（缺少 finishReason）"
 	case "STOP":
 		if hasToolCalls {
@@ -218,6 +219,7 @@ func (a *GoogleGenAIAdapter) Stream(ctx context.Context, client *http.Client, re
 		}
 	default:
 		res.StopReason = StopReasonError
+		res.HTTPStatus = 502
 		res.ErrorMessage = "Google API 非正常终止：" + finishReason
 	}
 	return res, nil

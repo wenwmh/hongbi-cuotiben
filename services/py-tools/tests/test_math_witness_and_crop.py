@@ -174,3 +174,35 @@ def test_crop_edge_pad_expands_border_crossed_ink_and_caps_1024(tmp_path, monkey
     out_meta = resp.json()
     assert max(out_meta["width"], out_meta["height"]) <= 1024
     assert os.path.exists(work_dir / "out_crop.jpg")
+
+
+# @regression HB-REG-CARBON-AUDIT-20270101
+def test_verify_receipt_endpoint_accepts_valid_and_rejects_tampered() -> None:
+    client = TestClient(app)
+    w_resp = client.post(
+        "/v2/math/verify-witness",
+        json={
+            "construction_code": "def build(t):\n    return {'O': pt(0.0, 0.0), 'A': circle_pt(pt(0.0, 0.0), 2.0, t)}",
+            "sample_params": [25.0, 60.0, 135.0],
+            "invariants": ["check_on_circle(A, O, 2.0)"],
+            "queries": [{
+                "name": "radius",
+                "measured_expr": "dist(O, A)",
+                "candidate_expr": "2.0",
+            }],
+        },
+    )
+    assert w_resp.status_code == 200
+    receipt = w_resp.json()["math_gate_receipt"]
+    assert receipt and receipt.startswith("math-v1.")
+
+    ok_vr = client.post("/v2/math/verify-receipt", json={"receipt": receipt})
+    assert ok_vr.status_code == 200
+    assert ok_vr.json()["ok"] is True
+    assert ok_vr.json()["valid"] is True
+
+    tampered = receipt[:-4] + ("0000" if not receipt.endswith("0000") else "ffff")
+    bad_vr = client.post("/v2/math/verify-receipt", json={"receipt": tampered})
+    assert bad_vr.status_code == 200
+    assert bad_vr.json()["valid"] is False
+

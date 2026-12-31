@@ -124,8 +124,22 @@ def run_math_witness_sandbox(payload: dict[str, Any], timeout_sec: float = 3.0) 
     return parsed
 
 
+class MathWitnessReceiptVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    receipt: str = Field(min_length=16, max_length=8192)
+
+
 def create_math_witness_router() -> APIRouter:
     router = APIRouter()
+
+    @router.post("/v2/math/verify-receipt")
+    async def verify_receipt_endpoint(body: MathWitnessReceiptVerifyRequest) -> JSONResponse:
+        try:
+            claims = verify_math_witness_receipt(body.receipt)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "valid": False, "error": str(exc)}, status_code=200)
+        return JSONResponse({"ok": True, "valid": True, "claims": claims}, status_code=200)
 
     @router.post("/v2/math/verify-witness")
     async def verify_witness(body: MathWitnessVerifyRequest) -> JSONResponse:

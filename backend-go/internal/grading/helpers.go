@@ -18,6 +18,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/prompts"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 const (
@@ -401,7 +402,7 @@ func naturalQuestionCompare(a, b string) int {
 }
 
 func normalizeQuestionNo(no string) string {
-	return papers.NormalizeQuestionNo(no)
+	return qno.CanonicalSlotNo(no)
 }
 
 func round2(v float64) float64 {

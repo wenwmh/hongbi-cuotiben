@@ -12,6 +12,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -164,29 +165,7 @@ var (
 
 // NormalizeQuestionNo normalizes a question number for comparison and lookup.
 func NormalizeQuestionNo(raw string) string {
-	var b strings.Builder
-	for _, ch := range strings.TrimSpace(raw) {
-		switch {
-		case ch >= 0x2460 && ch <= 0x2473:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2460 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2474 && ch <= 0x2487:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2474 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2488 && ch <= 0x249b:
-			b.WriteByte('.')
-			b.WriteString(strconv.Itoa(int(ch - 0x2488 + 1)))
-		default:
-			b.WriteRune(ch)
-		}
-	}
-	s := norm.NFKC.String(b.String())
-	s = strings.NewReplacer("（", "(", "）", ")", "．", ".", "、", "").Replace(s)
-	s = reNormNoTrim.ReplaceAllString(s, "")
-	s = strings.TrimRight(s, ".．、")
-	return strings.TrimSpace(s)
+	return qno.CanonicalSlotNo(raw)
 }
 
 // FormatPartNo formats a sub-question number consistently as "(1)" or preserves circled numerals.

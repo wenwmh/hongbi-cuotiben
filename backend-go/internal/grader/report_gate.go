@@ -2,9 +2,9 @@ package grader
 
 import (
 	"context"
+
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
-	"strings"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 type ReportBlocker struct {
@@ -25,13 +25,10 @@ type ReportGate struct {
 // "１８". Strip presentation marks only after normalizing width and spacing.
 // Keep delimiters inside the number so 18.1 cannot satisfy 18.
 func ReportQuestionNo(raw string) string {
-	no := papers.NormalizeQuestionNo(raw)
-	plain := strings.TrimRight(no, ".。、")
-	plain = strings.TrimSuffix(strings.TrimPrefix(plain, "第"), "题")
-	if plain == "" {
-		return no
+	if s := qno.CanonicalSlotNo(raw); s != "" {
+		return s
 	}
-	return plain
+	return qno.DisplayBareNo(raw)
 }
 
 // One statement snapshot for the gate and all denominators. Only parent rows
@@ -44,7 +41,8 @@ SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),coalesce(r.
       WHEN r.status<>'ok' OR r.score IS NULL OR r.review_hold IS NOT NULL OR r.verdict NOT IN ('correct','wrong','partial','blank') OR r.recheck->>'status'='pending'
         THEN coalesce(r.review_hold,'pending')
       ELSE 'resolved' END,
- coalesce(r.verdict,''),coalesce(r.score,0),coalesce(r.max_score,0),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb),false AS expected
+ coalesce(r.verdict,''),coalesce(r.score,0),coalesce(r.max_score,0),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb),false AS expected,
+ (r.paper_item_id IS NOT NULL OR r.paper_question_id IS NOT NULL) AS has_slot
 FROM submissions s
 LEFT JOIN users u ON u.id=s.student_id
 LEFT JOIN question_results r ON r.submission_id=s.id
@@ -52,7 +50,7 @@ LEFT JOIN paper_items pi ON pi.id=coalesce(r.paper_item_id,r.paper_question_id) 
 LEFT JOIN questions q ON q.id=coalesce(r.question_id,pi.question_id) AND q.owner_id=$2
 WHERE s.batch_id=$1
 UNION ALL
-SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result','',0,0,'[]'::jsonb,true
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result','',0,0,'[]'::jsonb,true,true
 FROM submissions s JOIN batches b ON b.id=s.batch_id
 LEFT JOIN users u ON u.id=s.student_id
 JOIN papers p ON p.id=b.paper_id AND p.owner_id=b.owner_id
@@ -62,6 +60,12 @@ WHERE s.batch_id=$1 AND s.status='done'
   AND NOT EXISTS (
  SELECT 1 FROM question_results r WHERE r.submission_id=s.id
  AND coalesce(r.paper_item_id,r.paper_question_id)=pi.id)
+UNION ALL
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'','','anomaly_pending','',0,0,'[]'::jsonb,false,true
+FROM submissions s
+LEFT JOIN users u ON u.id=s.student_id
+WHERE s.batch_id=$1
+  AND CASE WHEN jsonb_typeof(s.grading_anomalies)='array' THEN jsonb_array_length(s.grading_anomalies) ELSE 0 END > 0
 ORDER BY 1,expected,5,4`
 
 type ReportRow struct {
@@ -78,6 +82,8 @@ func reportReason(state string) string {
 		return "正在重新批阅或补复核"
 	case "missing_result":
 		return "缺少判分结果"
+	case "anomaly_pending":
+		return "存在越界或重复题号异常待核实"
 	case "retake_requested":
 		return "等待补拍"
 	case "deferred":
@@ -105,26 +111,26 @@ func ReadReportRows(ctx context.Context, db sqlcgen.DBTX, batchID, ownerID strin
 	// Actual results precede unmatched paper slots within each submission.
 	// Never let another student's answer suppress a missing slot.
 	var submission string
-	numbers := map[string]bool{}
+	unslottedNumbers := map[string]bool{}
 	for rows.Next() {
 		var item ReportBlocker
 		var verdict string
 		var score, maxScore float64
-		var expected bool
+		var expected, hasSlot bool
 		var tags []string
-		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &verdict, &score, &maxScore, &tags, &expected); err != nil {
+		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &verdict, &score, &maxScore, &tags, &expected, &hasSlot); err != nil {
 			return nil, gate, err
 		}
 		if item.SubmissionID != submission {
 			submission = item.SubmissionID
-			clear(numbers)
+			clear(unslottedNumbers)
 		}
 		no := ReportQuestionNo(item.QuestionNo)
-		if expected && numbers[no] {
+		if expected && unslottedNumbers[no] {
 			continue
 		}
-		if !expected && item.ResultID != "" {
-			numbers[no] = true
+		if !expected && item.ResultID != "" && !hasSlot {
+			unslottedNumbers[no] = true
 		}
 		if item.State != "resolved" {
 			item.Reason = reportReason(item.State)

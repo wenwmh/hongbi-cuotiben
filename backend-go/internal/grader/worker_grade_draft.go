@@ -115,7 +115,7 @@ func ensureAutoDraftPaperTx(
 		pqByNorm[key] = sqlcgen.ListPaperQuestionsByPaperIDRow{
 			ID: slotID, PaperID: draftPaperID, OwnerID: b.OwnerID, QuestionID: slotID,
 			No: no, Kind: kind, MaxScore: maxSc, StemLatex: stemLatex,
-			AnswerLatex: ansLatex, AnalysisLatex: anaLatex, FigureMode: "auto",
+			AnswerLatex: ansLatex, AnalysisLatex: anaLatex, AnswerSource: ansSrc, FigureMode: "auto",
 		}
 		return nil
 	}
@@ -208,10 +208,12 @@ func buildActiveStandards(hasFormal bool, pqs []sqlcgen.ListPaperQuestionsByPape
 			_ = json.Unmarshal(pq.Rubric, &rubric)
 			var parts []StandardPartItem
 			_ = json.Unmarshal(pq.Parts, &parts)
+			ansSrc := firstNonEmpty(pq.AnswerSource, "official")
 			out = append(out, StandardItem{
-				No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore, StemLatex: pq.StemLatex,
+				PaperItemID: pq.ID, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore, StemLatex: pq.StemLatex,
 				AnswerLatex: pq.AnswerLatex, AnalysisLatex: pq.AnalysisLatex, Rubric: rubric, Parts: parts,
-				AnswerSource: firstNonEmpty(pq.AnswerSource, "official"),
+				AnswerSource:       ansSrc,
+				UnverifiedGeometry: ansSrc == "ai_generated" && strings.Contains(pq.AnalysisLatex, UnverifiedGeometryAnchorTag),
 			})
 		}
 		return out
@@ -222,8 +224,9 @@ func buildActiveStandards(hasFormal bool, pqs []sqlcgen.ListPaperQuestionsByPape
 			out = append(out, StandardItem{
 				No: dq.No, Kind: dq.Kind, MaxScore: dq.MaxScore, StemLatex: dq.StemLatex,
 				AnswerLatex: dq.AnswerLatex, AnalysisLatex: dq.AnalysisLatex, Rubric: dq.Rubric,
-				AnswerSource: "ai_generated",
-				HasConflict:  strings.Contains(dq.AnalysisLatex, "[多窗口定锚答案冲突待核]"),
+				AnswerSource:       "ai_generated",
+				HasConflict:        strings.Contains(dq.AnalysisLatex, "[多窗口定锚答案冲突待核]"),
+				UnverifiedGeometry: strings.Contains(dq.AnalysisLatex, UnverifiedGeometryAnchorTag),
 			})
 		}
 		return out

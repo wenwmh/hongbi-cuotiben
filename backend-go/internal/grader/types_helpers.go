@@ -15,6 +15,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -58,7 +59,7 @@ func RoundScore2(n float64) float64 {
 }
 
 var (
-	reNormQSpace    = regexp.MustCompile(`\s+`)
+	reNormQSpace         = regexp.MustCompile(`\s+`)
 	reStripQPrefix       = regexp.MustCompile(`^第\s*`)
 	reStripQSuffix       = regexp.MustCompile(`\s*题$`)
 	rePlaceholderQNo     = regexp.MustCompile(`(?i)^(?:未识别|未知|不明|无法识别|无题号|未标|待定|待确认|none|null|unknown|n/?a|\?+|？+)(?:题号?|题)?$`)
@@ -73,17 +74,11 @@ var (
 )
 
 func NormalizeQuestionNo(raw string) string {
-	s := papers.NormalizeQuestionNo(StripNul(raw))
-	s = reNormQSpace.ReplaceAllString(strings.TrimSpace(s), "")
-	return strings.ToLower(s)
+	return qno.CanonicalSlotNo(raw)
 }
 
 func StripQuestionDecor(no string) string {
-	n := NormalizeQuestionNo(no)
-	n = strings.TrimRight(n, ".。、．")
-	n = reStripQPrefix.ReplaceAllString(n, "")
-	n = reStripQSuffix.ReplaceAllString(n, "")
-	return strings.TrimRight(n, ".。、．")
+	return qno.CanonicalSlotNo(no)
 }
 
 // IsPlaceholderQuestionNo detects unrecognized/placeholder question numbers emitted when stems or numbers are cut off.

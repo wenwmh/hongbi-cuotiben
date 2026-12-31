@@ -5,22 +5,54 @@ import (
 	"encoding/json"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
 type sourceQuestionInfo struct {
-	ID              string
-	PaperID         string
-	QuestionID      *string
-	StemLatex       string
-	AnalysisLatex   string
-	FigureSvg       *string
-	FigureImageKey  *string
-	FigureMode      string
-	KnowledgePoints []string
-	NormalizedText  string
-	Rubric          []RubricItem
-	Parts           []byte
+	ID                 string
+	PaperID            string
+	QuestionID         *string
+	StemLatex          string
+	AnalysisLatex      string
+	SuppressAIAnalysis bool
+	FigureSvg          *string
+	FigureImageKey     *string
+	FigureMode         string
+	KnowledgePoints    []string
+	NormalizedText     string
+	Rubric             []RubricItem
+	Parts              []byte
+}
+
+func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
+	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+}
+
+func isConfirmedWrongResultTx(ctx context.Context, q *sqlcgen.Queries, res sqlcgen.QuestionResult) bool {
+	if !isWrongVerdict(res.Verdict) || grader.IsPlaceholderQuestionNo(res.QuestionNo) || isPendingRecheckJSON(res.Recheck) {
+		return false
+	}
+	if res.ID != "" && q != nil && q.DB() != nil {
+		var dbStatus string
+		var dbHasScore, dbHasHold bool
+		err := q.DB().QueryRow(ctx,
+			`SELECT status, (score IS NOT NULL), (review_hold IS NOT NULL) FROM question_results WHERE id = $1`,
+			res.ID,
+		).Scan(&dbStatus, &dbHasScore, &dbHasHold)
+		if err == nil {
+			if dbHasHold {
+				return false
+			}
+			effStatus := res.Status
+			if effStatus == "" {
+				effStatus = dbStatus
+			}
+			hasScore := res.Score != nil || (res.Status == "" && dbHasScore)
+			return effStatus == "ok" && hasScore
+		}
+	}
+	return res.Status == "ok" && res.Score != nil
 }
 
 func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInfo {
@@ -69,18 +101,24 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 
 func fromQuestionRow(q sqlcgen.GetQuestionByIDRow) *sourceQuestionInfo {
 	qid := q.ID
+	suppress := isUnverifiedAIQuestion(q.PoolStatus, q.AnswerSource)
+	ana := q.AnalysisLatex
+	if suppress {
+		ana = ""
+	}
 	return &sourceQuestionInfo{
-		ID:              q.ID,
-		QuestionID:      &qid,
-		StemLatex:       q.StemLatex,
-		AnalysisLatex:   q.AnalysisLatex,
-		FigureSvg:       q.FigureSvg,
-		FigureImageKey:  q.FigureImageKey,
-		FigureMode:      q.FigureMode,
-		KnowledgePoints: parseStringSlice(q.KnowledgePoints),
-		NormalizedText:  q.NormalizedText,
-		Rubric:          parseRubricItems(q.Rubric),
-		Parts:           q.Parts,
+		ID:                 q.ID,
+		QuestionID:         &qid,
+		StemLatex:          q.StemLatex,
+		AnalysisLatex:      ana,
+		SuppressAIAnalysis: suppress,
+		FigureSvg:          q.FigureSvg,
+		FigureImageKey:     q.FigureImageKey,
+		FigureMode:         q.FigureMode,
+		KnowledgePoints:    parseStringSlice(q.KnowledgePoints),
+		NormalizedText:     q.NormalizedText,
+		Rubric:             parseRubricItems(q.Rubric),
+		Parts:              q.Parts,
 	}
 }
 
@@ -275,6 +313,14 @@ func resolveMistakeSourceTx(
 	}
 	matched := matchingSlotInfo(qid, cand)
 	var pool *sourceQuestionInfo
+	if matched != nil && matched.QuestionID != nil && *matched.QuestionID != "" {
+		if pq, gErr := q.GetQuestionByID(ctx, *matched.QuestionID); gErr == nil && isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) {
+			cp := *matched
+			cp.AnalysisLatex = ""
+			cp.SuppressAIAnalysis = true
+			matched = &cp
+		}
+	}
 	if matched == nil && qid != nil && *qid != "" {
 		pq, gErr := q.GetQuestionByID(ctx, *qid)
 		if gErr == nil {

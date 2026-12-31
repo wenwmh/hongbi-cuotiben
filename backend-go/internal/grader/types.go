@@ -53,6 +53,7 @@ type StandardPartItem struct {
 
 // StandardItem represents a formal paper question or solved draft standard passed to grading/recheck.
 type StandardItem struct {
+	PaperItemID   string             `json:"-"`
 	Page          int                `json:"page,omitempty"`
 	No            string             `json:"no"`
 	Kind          string             `json:"kind,omitempty"`
@@ -62,8 +63,9 @@ type StandardItem struct {
 	AnalysisLatex string             `json:"analysisLatex"`
 	Rubric        []RubricItem       `json:"rubric,omitempty"`
 	Parts         []StandardPartItem `json:"parts,omitempty"`
-	AnswerSource  string             `json:"-"`
-	HasConflict   bool               `json:"-"`
+	AnswerSource       string             `json:"-"`
+	HasConflict        bool               `json:"-"`
+	UnverifiedGeometry bool               `json:"-"`
 }
 
 // GradedPartResult matches @hongbi/schema partResult.

@@ -131,7 +131,11 @@ var recheckOutputJSONSchema = map[string]any{
 	"required": []string{"reading", "verdict", "score", "max_score", "issues", "comment", "step_scores", "part_results", "intentSummary", "questionToTeacher"},
 }
 
-func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, std *StandardItem) (*rawRecheckOutput, error) {
+func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, std *StandardItem, witnesses ...*agent.MathWitnessSession) (*rawRecheckOutput, error) {
+	var witness *agent.MathWitnessSession
+	if len(witnesses) > 0 {
+		witness = witnesses[0]
+	}
 	b, err := json.Marshal(raw)
 	if err != nil {
 		return nil, err
@@ -212,6 +216,11 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, st
 	if len(out.StepScores) > 0 && out.Score != nil && sumCents != ToScoreCents(*out.Score) {
 		return nil, wrapRecheckValidationErr("复核步骤分合计(%g)与复核总分(%g)不一致", float64(sumCents)/100.0, *out.Score)
 	}
+	if witness != nil && out.Verdict == "correct" {
+		if _, detail, hit := witness.FindFalsified(out.Reading, CanonValueEqual); hit {
+			return nil, wrapRecheckValidationErr("复核认定的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", out.Reading, detail)
+		}
+	}
 	return &out, nil
 }
 
@@ -230,7 +239,9 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		effRefs = nil
 	}
 	var capturedMeta *AIMeta
-	runRes, err := runAsk(ctx, input.Ask, input.Engine, agent.RunRequest{
+	rcWitness := agent.NewMathWitnessSession()
+	rcCtx := agent.WithMathWitnessSession(ctx, rcWitness)
+	runRes, err := runAsk(rcCtx, input.Ask, input.Engine, agent.RunRequest{
 		Config:         input.Config,
 		PromptCacheKey: input.PromptCacheKey,
 		SystemPrompt:   prompt,
@@ -260,7 +271,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 			}
 		},
 		Validate: func(raw any) (any, error) {
-			return validateRecheckOutput(raw, input.ExpectedMaxScore, rubric, input.Standard)
+			return validateRecheckOutput(raw, input.ExpectedMaxScore, rubric, input.Standard, rcWitness)
 		},
 	})
 	if err != nil {
@@ -271,7 +282,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 	}
 	parsed, ok := runRes.Data.(*rawRecheckOutput)
 	if !ok {
-		parsed, err = validateRecheckOutput(runRes.Data, input.ExpectedMaxScore, rubric, input.Standard)
+		parsed, err = validateRecheckOutput(runRes.Data, input.ExpectedMaxScore, rubric, input.Standard, rcWitness)
 		if err != nil {
 			return nil, err
 		}

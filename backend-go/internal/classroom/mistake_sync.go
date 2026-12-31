@@ -14,6 +14,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 var reNatChunk = regexp.MustCompile(`\d+|\D+`)
@@ -68,12 +69,7 @@ func hasNonEmptyArray(raw []byte) bool {
 }
 
 func normalizeQuestionNo(raw string) string {
-	s := strings.ToLower(papers.NormalizeQuestionNo(strings.TrimSpace(raw)))
-	s = strings.ReplaceAll(s, "、", ".")
-	s = strings.TrimRight(s, ".。、．")
-	s = strings.TrimPrefix(s, "第")
-	s = strings.TrimSuffix(s, "题")
-	return strings.Trim(s, ".。、．")
+	return qno.CanonicalSlotNo(raw)
 }
 
 func naturalQuestionCompare(a, b string) int {

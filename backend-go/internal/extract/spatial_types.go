@@ -8,7 +8,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
-	"golang.org/x/text/unicode/norm"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 const (
@@ -17,11 +17,10 @@ const (
 )
 
 var (
-	reMultiSpace  = regexp.MustCompile(`\s+`)
-	reDoubleParen = regexp.MustCompile(`\(\((\d+)\)\)`)
-	reOptLine     = regexp.MustCompile(`^\s*(?:\(?([A-HＡ-Ｈ])\)?)\s*(?:[.．、:：)）]\s*|\s+)(.*)$`)
-	reSortToken   = regexp.MustCompile(`\d+|[零〇一二三四五六七八九十百]+|[ivxIVX]+|[a-zA-Z]+`)
-	reDigitsOnly  = regexp.MustCompile(`^\d+$`)
+	reMultiSpace = regexp.MustCompile(`\s+`)
+	reOptLine    = regexp.MustCompile(`^\s*(?:\(?([A-HＡ-Ｈ])\)?)\s*(?:[.．、:：)）]\s*|\s+)(.*)$`)
+	reSortToken  = regexp.MustCompile(`\d+|[零〇一二三四五六七八九十百]+|[ivxIVX]+|[a-zA-Z]+`)
+	reDigitsOnly = regexp.MustCompile(`^\d+$`)
 )
 
 // ExtractedOptionFigureMeta captures spatial provenance for one option's standalone figure.
@@ -88,27 +87,7 @@ type ExtractedQuestionRow struct {
 
 // NormalizeQuestionNo normalizes circled/fullwidth question numbers for deduplication and matching.
 func NormalizeQuestionNo(no string) string {
-	var b strings.Builder
-	for _, ch := range no {
-		switch {
-		case ch >= 0x2460 && ch <= 0x2473:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2460 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2474 && ch <= 0x2487:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2474 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2488 && ch <= 0x249b:
-			b.WriteByte('.')
-			b.WriteString(strconv.Itoa(int(ch - 0x2488 + 1)))
-		default:
-			b.WriteRune(ch)
-		}
-	}
-	s := norm.NFKC.String(b.String())
-	s = reMultiSpace.ReplaceAllString(s, "")
-	return reDoubleParen.ReplaceAllString(s, "($1)")
+	return qno.DisplayBareNo(no)
 }
 
 // ParseStructuredOptionsFromLines builds StructuredOption slices from plain option lines.

@@ -32,12 +32,11 @@ func (p searchPlan) scopeSQL() scopeSQL {
 			class := q.add(p.ClassID)
 			q.where += ` AND EXISTS(SELECT 1 FROM jsonb_array_elements_text(
  coalesce(src.history_result_ids,'[]') || jsonb_build_array(src.question_result_id)) refs(result_id)
- JOIN question_results qr ON qr.id=refs.result_id JOIN submissions s ON s.id=qr.submission_id
+ JOIN question_results r ON r.id=refs.result_id JOIN submissions s ON s.id=r.submission_id
  JOIN batches b ON b.id=s.batch_id JOIN classes c ON c.id=b.class_id AND c.owner_id=b.owner_id
  LEFT JOIN assignments a ON a.batch_id=b.id
- WHERE c.id=` + class + `
- AND (c.owner_id=src.owner_id OR (s.student_id=src.owner_id AND s.status='done' AND qr.status='ok'
- AND qr.recheck->>'status' IS DISTINCT FROM 'pending'` + history.StudentVisibilitySQL + `)))`
+ WHERE c.id=` + class + ` AND ` + history.ConfirmedMistakeSQL + `
+ AND (c.owner_id=src.owner_id OR (s.student_id=src.owner_id` + history.StudentVisibilitySQL + `)))`
 		}
 	} else {
 		clauses := buildQuestionWhere(p.filter, &q.args)

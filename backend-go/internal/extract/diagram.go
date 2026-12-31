@@ -155,6 +155,7 @@ func (in SynthesizeDiagramInput) ask(ctx context.Context, prompt string, page ag
 	res, err := in.Engine.Run(callCtx, agent.RunRequest{
 		Config: in.Config, SystemPrompt: prompt, UserPrompt: string(input),
 		Pages: []agent.PageImage{page}, ImageDetail: agent.ImageDetailHigh, OnMeta: in.OnMeta, MaxTurns: 1,
+		MaxTokens:    agent.ConservativeUnknownMaxTokens,
 		OutputSchema: map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false},
 	})
 	if err != nil {

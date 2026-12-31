@@ -177,11 +177,43 @@ func ExecuteSolveAnchor(
 		PyTools: deps.PyTools, WorkDir: deps.WorkDir, PageSourceKeys: pageKeys, Logger: deps.Logger,
 	})
 
+	usage := make(gradeUsage)
+	recordAnchorMeta := func(m *AIMeta) {
+		if m == nil {
+			return
+		}
+		usage.add("helper", m)
+		if deps.RecordAuxUsage != nil {
+			var cost float64
+			if m.CostUsd != nil {
+				cost = *m.CostUsd
+			}
+			var cached int64
+			if m.CachedInputTokens != nil {
+				cached = *m.CachedInputTokens
+			}
+			deps.RecordAuxUsage(batch.OwnerID, agent.AIMeta{
+				CachedInputTokens: cached,
+				CallID:            m.CallID, Model: m.Model, DurationMs: m.DurationMs,
+				InputTokens: m.InputTokens, OutputTokens: m.OutputTokens, CostUsd: cost,
+			})
+		}
+	}
+	persistAnchorUsage := func() {
+		if len(usage) == 0 {
+			return
+		}
+		uCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = usage.persist(uCtx, deps.Pool, batch.OwnerID)
+	}
+
 	solvedQs, meta, err := SolveBeforeGrade(solveCtx, SolveBeforeGradeInput{
 		Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
 		PromptCacheKey: "hb:anchor:" + batch.ID, Pages: pages,
 		PromptBody: promptBody, Instructions: batch.Instructions, HighRes: batch.HighRes,
 		Tools: tools, ExecuteTool: execTool,
+		OnMeta: recordAnchorMeta,
 		OnProgress: func(text string) {
 			_ = PublishBatchEvent(solveCtx, deps.Pool, BatchEventPayload{
 				Type: "batch_draft", BatchID: batch.ID, Status: "solving", ProgressText: text,
@@ -191,24 +223,11 @@ func ExecuteSolveAnchor(
 			}
 		},
 	})
+	recordAnchorMeta(meta)
+	persistAnchorUsage()
 	if err != nil {
 		stopHeartbeat()
 		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err, deps.RiverClient != nil)
-	}
-	if meta != nil && deps.RecordAuxUsage != nil {
-		var cost float64
-		if meta.CostUsd != nil {
-			cost = *meta.CostUsd
-		}
-		var cached int64
-		if meta.CachedInputTokens != nil {
-			cached = *meta.CachedInputTokens
-		}
-		deps.RecordAuxUsage(batch.OwnerID, agent.AIMeta{
-			CachedInputTokens: cached,
-			CallID:            meta.CallID, Model: meta.Model, DurationMs: meta.DurationMs,
-			InputTokens: meta.InputTokens, OutputTokens: meta.OutputTokens, CostUsd: cost,
-		})
 	}
 	stopHeartbeat()
 

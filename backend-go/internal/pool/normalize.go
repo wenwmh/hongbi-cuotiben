@@ -4,10 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -32,7 +32,6 @@ var (
 	reOpSpace       = regexp.MustCompile(`\s*([+\-=<>()\[\]{},.;:?!^_])\s*`)
 	reCJKRightSpace = regexp.MustCompile(`([\x{4e00}-\x{9fff}])\s+`)
 	reCJKLeftSpace  = regexp.MustCompile(`\s+([\x{4e00}-\x{9fff}])`)
-	reDoubleParenNo = regexp.MustCompile(`\(\((\d+)\)\)`)
 )
 
 var superMap = map[rune]string{
@@ -124,27 +123,7 @@ func expandUnicodeScripts(raw string) string {
 
 // NormalizeQuestionNo normalizes question/part numbers matching packages/schema/src/questionNo.ts.
 func NormalizeQuestionNo(no string) string {
-	var b strings.Builder
-	for _, ch := range no {
-		switch {
-		case ch >= 0x2460 && ch <= 0x2473:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2460 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2474 && ch <= 0x2487:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2474 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2488 && ch <= 0x249b:
-			b.WriteByte('.')
-			b.WriteString(strconv.Itoa(int(ch - 0x2488 + 1)))
-		default:
-			b.WriteRune(ch)
-		}
-	}
-	s := norm.NFKC.String(b.String())
-	s = reMultiSpace.ReplaceAllString(s, "")
-	return reDoubleParenNo.ReplaceAllString(s, "($1)")
+	return qno.DisplayBareNo(no)
 }
 
 func normalizeTextForFingerprint(raw string) string {

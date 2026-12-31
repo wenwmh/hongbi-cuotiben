@@ -6,17 +6,15 @@ import (
 	"encoding/xml"
 	"io"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/pgvector/pgvector-go"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
-	"golang.org/x/text/unicode/norm"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 var (
 	reNormSpaces    = regexp.MustCompile(`\s+`)
-	reDoubleParenNo = regexp.MustCompile(`\(\((\d+)\)\)`)
 	reSvgBadAttrVal = regexp.MustCompile(`(?i)[\\<>]|javascript\s*:|data\s*:|https?\s*:|//`)
 	reSvgURL        = regexp.MustCompile(`(?i)url\s*\(`)
 	reSvgSafeURL    = regexp.MustCompile(`^url\(#[\w.-]+\)$`)
@@ -50,27 +48,7 @@ func sha256Hex(s string) string {
 
 // NormalizeQuestionNo matches packages/schema/src/questionNo.ts.
 func NormalizeQuestionNo(no string) string {
-	var b strings.Builder
-	for _, ch := range no {
-		switch {
-		case ch >= 0x2460 && ch <= 0x2473:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2460 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2474 && ch <= 0x2487:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2474 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2488 && ch <= 0x249b:
-			b.WriteByte('.')
-			b.WriteString(strconv.Itoa(int(ch - 0x2488 + 1)))
-		default:
-			b.WriteRune(ch)
-		}
-	}
-	s := norm.NFKC.String(b.String())
-	s = reNormSpaces.ReplaceAllString(s, "")
-	return reDoubleParenNo.ReplaceAllString(s, "($1)")
+	return qno.DisplayBareNo(no)
 }
 
 func NormalizeLatexForSearch(latex string, knowledgePoints []string) string {

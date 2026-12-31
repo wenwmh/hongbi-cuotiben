@@ -8,10 +8,23 @@ import (
 )
 
 func CheckStandard(row GradedQuestion, q *StandardItem) GradedQuestion {
+	return CheckStandardWithFallbackMax(row, q, nil)
+}
+
+// CheckStandardWithFallbackMax validates score bounds (using q.MaxScore when q != nil, else fallbackMax when provided)
+// while passing the true standard pointer q (nil when unbound!) into EnforceSafetyGates.
+func CheckStandardWithFallbackMax(row GradedQuestion, q *StandardItem, fallbackMax *float64) GradedQuestion {
 	next := row
-	if q != nil && (next.MaxScore != q.MaxScore || (next.Score != nil && (*next.Score < 0 || *next.Score > q.MaxScore))) {
-		note := fmt.Sprintf("AI 返回 %s/%g，与标准满分 %g 不符，请人工核对", fmtScore(next.Score), next.MaxScore, q.MaxScore)
-		next.MaxScore, next.Score, next.Verdict, next.Status = q.MaxScore, nil, "review", "needs_review"
+	var expMax *float64
+	if q != nil {
+		m := q.MaxScore
+		expMax = &m
+	} else if fallbackMax != nil {
+		expMax = fallbackMax
+	}
+	if expMax != nil && (next.MaxScore != *expMax || (next.Score != nil && (*next.Score < 0 || *next.Score > *expMax))) {
+		note := fmt.Sprintf("AI 返回 %s/%g，与标准满分 %g 不符，请人工核对", fmtScore(next.Score), next.MaxScore, *expMax)
+		next.MaxScore, next.Score, next.Verdict, next.Status = *expMax, nil, "review", "needs_review"
 		next.Comment = joinNonEmptyLines(next.Comment, note)
 	} else if next.MaxScore < 0 || next.MaxScore > MaxScoreLimit ||
 		(next.Score != nil && (*next.Score < 0 || *next.Score > next.MaxScore || *next.Score > MaxScoreLimit)) {

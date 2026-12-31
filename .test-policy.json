@@ -89,6 +89,14 @@
       "ref": "Production P0 Batch faa68d66 / Chen Yanxin & 1ab91cc8 Forensic Audit (2026-12-31)",
       "repro": "无真值平面几何批次并发批改时，模型未传 prompt_cache_key 导致缓存雪崩，对学生正确另解引理臆断伪标准答案并静默放行 status=ok，且占位题号与 AI 评语污染错题本标准解析。",
       "expected": "发送稳定 prompt_cache_key 且不回传冗余 reasoning_content，Landlock 几何数值证人证伪伪公式并证实学生引理，单卷 Gate-1 与跨卷同答共识闸门强制召回分歧与符号错判至人工复核，错题本严格隔离占位题号与 AI 评语。"
+    },
+    {
+      "id": "HB-REG-CARBON-AUDIT-20270101",
+      "kind": "regression",
+      "origin": "prod",
+      "ref": "Carbon Scheduled Adversarial Audit 2027-01-01-0024 (P0-1..P0-4, P1-1..P1-4, P2-1)",
+      "repro": "未核清 needs_review 结果与草稿 AI 解析写入教师错题本且共识召回不撤回；grading_anomalies 被重算抹零并绕过报告/发布/发还门禁；RecheckOnly 跳过 Gate-1、多根方程首根丢失、多选题误判单选；跨模块重号混桶假召回或吞漏判；无真值在线作业未自动定锚、几何回执未验签拦截反例、快速固化洗白草稿题与手写裁片。",
+      "expected": "错题本严格拦截未核清结果并在共识召回时撤回、隔离未审校草稿 AI 解析；grading_anomalies 全程计入待复核并阻断报告/发布/发还直至显式消警；RecheckOnly 与多根/多选 Gate-1 闭环；跨模块按槽位隔离；无真值在线作业自动定锚，几何沙箱回执验签并拒绝被反例证伪答案，快速固化不洗白未核清草稿且不拷贝手写裁片。"
     }
   ]
 }

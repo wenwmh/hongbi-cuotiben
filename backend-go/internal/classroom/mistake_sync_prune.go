@@ -267,29 +267,7 @@ func pruneCorrectAttemptTx(
 				}
 			}
 			if fbReturned {
-				fbHasFormal := false
-				if fbBatch.PaperID != nil && *fbBatch.PaperID != "" {
-					paperRow, pErr := qtx.GetPaperByID(ctx, *fbBatch.PaperID)
-					if pErr != nil && !db.IsNotFound(pErr) {
-						return pErr
-					}
-					if pErr == nil {
-						fbHasFormal = !isAutoDraftPaper(paperRow.SourceKind, paperRow.SourceFiles)
-					}
-				}
-				fbDraftAnal := ""
-				if !fbHasFormal && deref(fbQR.QuestionID) == "" {
-					if ds := parseDraftStandard(fbBatch.DraftStandard); ds != nil && ds.Status == "ready" {
-						nNo := normalizeQuestionNo(fbQR.QuestionNo)
-						for _, dq := range ds.Questions {
-							if normalizeQuestionNo(dq.No) == nNo {
-								fbDraftAnal = dq.AnalysisLatex
-								break
-							}
-						}
-					}
-				}
-				fbAnalysis = firstNonEmpty(origAnalysis, fbDraftAnal, prev.AnalysisLatex)
+				fbAnalysis = firstNonEmpty(origAnalysis, prev.AnalysisLatex)
 			}
 		}
 

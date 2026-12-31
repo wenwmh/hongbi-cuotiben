@@ -12,54 +12,6 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
 
-type consensusRowSnap struct {
-	SubID             string
-	PageCount         int32
-	RenderedPageSetID *string
-	ResultID          string
-	QuestionNo        string
-	Page              int32
-	AnchorY           *float64
-	Verdict           string
-	Score             *float64
-	MaxScore          float64
-	Status            string
-	StudentAnswer     string
-	SelectedOption    *string
-	AnswerRegionsRaw  []byte
-	AnswerSliceKey    *string
-	PartResultsRaw    []byte
-	TeacherOverridden bool
-	ReviewEvidenceRaw []byte
-}
-
-type consensusObs struct {
-	Row      *consensusRowSnap
-	PartNo   string
-	RawAns   string
-	CanonKey string
-	Verdict  string
-	Score    *float64
-	MaxScore float64
-}
-
-type consensusRecallPlan struct {
-	Row          *consensusRowSnap
-	Prompts      []string
-	FocusPartNos []string
-}
-
-type pendingConsensusSlice struct {
-	SubID             string
-	PageCount         int32
-	RenderedPageSetID *string
-	ResultID          string
-	QuestionNo        string
-	Page              int
-	AnchorY           *float64
-	Regions           []AnswerRegion
-}
-
 // ReconcileBatchConsensus enforces cross-submission grading consistency across settled submissions
 // of a batch: identical canonical answers with conflicting verdicts/scores (or cohort-majority answers
 // contradicting an unverified AI draft standard) are recalled to needs_review for teacher arbitration.
@@ -69,10 +21,13 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 	}
 	var recalledEvents []BatchEventPayload
 	var slicesToCrop []pendingConsensusSlice
+	var retiredFigs, retiredCorrs []string
 
 	err := runTxWithLockRetry(ctx, deps.Pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		recalledEvents = nil
 		slicesToCrop = nil
+		retiredFigs = nil
+		retiredCorrs = nil
 
 		b, err := q.LockBatchByID(ctx, batchID)
 		if err != nil {
@@ -86,14 +41,34 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 		if err != nil {
 			return err
 		}
+		stdBySlotID := make(map[string]*StandardItem, len(standards))
 		stdByNorm := make(map[string]*StandardItem, len(standards))
+		normCollided := make(map[string]bool)
 		for i := range standards {
-			stdByNorm[NormalizeQuestionNo(standards[i].No)] = &standards[i]
+			if standards[i].PaperItemID != "" {
+				stdBySlotID[standards[i].PaperItemID] = &standards[i]
+			}
+			nk := NormalizeQuestionNo(standards[i].No)
+			if _, exists := stdByNorm[nk]; exists {
+				normCollided[nk] = true
+				delete(stdByNorm, nk)
+			} else if !normCollided[nk] {
+				stdByNorm[nk] = &standards[i]
+			}
+		}
+		resolveStd := func(slotID, qNorm string) *StandardItem {
+			if slotID != "" {
+				if s := stdBySlotID[slotID]; s != nil {
+					return s
+				}
+			}
+			return stdByNorm[qNorm]
 		}
 
 		rows, err := tx.Query(ctx, `
 			SELECT s.id, s.page_count, s.rendered_page_set_id,
-			       r.id, r.question_no, r.page, r.anchor_y, r.verdict, r.score, r.max_score,
+			       r.id, coalesce(r.paper_item_id, r.paper_question_id, ''), r.question_no,
+			       r.page, r.anchor_y, r.verdict, r.score, r.max_score,
 			       r.status, r.student_answer_latex, r.selected_option, r.answer_regions,
 			       r.answer_slice_key, r.part_results, r.teacher_overridden, r.review_evidence
 			FROM submissions s
@@ -104,11 +79,13 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			return err
 		}
 		var snaps []consensusRowSnap
+		distinctSnapSubs := make(map[string]bool)
 		for rows.Next() {
 			var sn consensusRowSnap
 			if err := rows.Scan(
 				&sn.SubID, &sn.PageCount, &sn.RenderedPageSetID,
-				&sn.ResultID, &sn.QuestionNo, &sn.Page, &sn.AnchorY, &sn.Verdict, &sn.Score, &sn.MaxScore,
+				&sn.ResultID, &sn.PaperSlotID, &sn.QuestionNo,
+				&sn.Page, &sn.AnchorY, &sn.Verdict, &sn.Score, &sn.MaxScore,
 				&sn.Status, &sn.StudentAnswer, &sn.SelectedOption, &sn.AnswerRegionsRaw,
 				&sn.AnswerSliceKey, &sn.PartResultsRaw, &sn.TeacherOverridden, &sn.ReviewEvidenceRaw,
 			); err != nil {
@@ -116,17 +93,19 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 				return err
 			}
 			snaps = append(snaps, sn)
+			distinctSnapSubs[sn.SubID] = true
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
 			return err
 		}
 		rows.Close()
-		if len(snaps) < 2 {
+		if len(distinctSnapSubs) < 2 {
 			return nil
 		}
 
 		type slotKey struct {
+			slotID   string
 			qNorm    string
 			partNorm string
 		}
@@ -150,7 +129,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 					if ck == "" {
 						continue
 					}
-					sk := slotKey{qNorm: qNorm, partNorm: NormalizeQuestionNo(pr.PartNo)}
+					sk := slotKey{slotID: sn.PaperSlotID, qNorm: qNorm, partNorm: NormalizeQuestionNo(pr.PartNo)}
 					obsBySlot[sk] = append(obsBySlot[sk], consensusObs{
 						Row: sn, PartNo: pr.PartNo, RawAns: strings.TrimSpace(pr.StudentAnswerLatex),
 						CanonKey: ck, Verdict: pr.Verdict, Score: pr.Score, MaxScore: pr.MaxScore,
@@ -169,7 +148,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			if ck == "" {
 				continue
 			}
-			sk := slotKey{qNorm: qNorm}
+			sk := slotKey{slotID: sn.PaperSlotID, qNorm: qNorm}
 			obsBySlot[sk] = append(obsBySlot[sk], consensusObs{
 				Row: sn, RawAns: rawAns, CanonKey: ck,
 				Verdict: sn.Verdict, Score: sn.Score, MaxScore: sn.MaxScore,
@@ -194,8 +173,19 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			}
 		}
 
+		countDistinctSubs := func(obs []consensusObs) int {
+			seen := make(map[string]bool, len(obs))
+			for _, ob := range obs {
+				seen[ob.Row.SubID] = true
+			}
+			return len(seen)
+		}
+
 		for sk, list := range obsBySlot {
-			std := stdByNorm[sk.qNorm]
+			if countDistinctSubs(list) < 2 {
+				continue
+			}
+			std := resolveStd(sk.slotID, sk.qNorm)
 			atomicObj := sk.partNorm == "" && isAtomicBinaryObjective(std)
 			byAns := make(map[string][]consensusObs)
 			for _, ob := range list {
@@ -204,7 +194,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 
 			// Rule C1: Identical canonical answer receiving conflicting verdicts or atomic scores across classmates.
 			for _, grp := range byAns {
-				if len(grp) < 2 {
+				if countDistinctSubs(grp) < 2 {
 					continue
 				}
 				verdictCnt := make(map[string]int)
@@ -266,7 +256,8 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			}
 
 			// Rule C2: Cohort majority (>=4 students & >=40%) contradicts unverified AI DraftStandard (<10% match).
-			if !liveFormal && std != nil && len(list) >= 4 {
+			totalSubs := countDistinctSubs(list)
+			if !liveFormal && std != nil && totalSubs >= 4 {
 				stdAns := std.AnswerLatex
 				if sk.partNorm != "" {
 					stdAns = ""
@@ -279,10 +270,11 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 				}
 				stdKey := CanonConsensusKey(stdAns)
 				if stdKey != "" {
-					stdMatches := len(byAns[stdKey])
-					if float64(stdMatches)/float64(len(list)) < 0.10 {
+					stdMatches := countDistinctSubs(byAns[stdKey])
+					if float64(stdMatches)/float64(totalSubs) < 0.10 {
 						for ck, grp := range byAns {
-							if ck == stdKey || len(grp) < 4 || float64(len(grp))/float64(len(list)) < 0.40 {
+							grpSubs := countDistinctSubs(grp)
+							if ck == stdKey || grpSubs < 4 || float64(grpSubs)/float64(totalSubs) < 0.40 {
 								continue
 							}
 							prefix := ""
@@ -291,7 +283,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 							}
 							dispAns := TruncateRunes(firstNonEmpty(grp[0].RawAns, ck), 40)
 							prompt := fmt.Sprintf("%s全班 %d/%d 人均得出「%s」，与当前 AI 参考答案「%s」不同，请核实参考答案与判分",
-								prefix, len(grp), len(list), dispAns, TruncateRunes(stdAns, 40))
+								prefix, grpSubs, totalSubs, dispAns, TruncateRunes(stdAns, 40))
 							for _, ob := range grp {
 								if ob.Verdict == "wrong" || ob.Verdict == "partial" {
 									addRecall(ob, prompt)
@@ -345,6 +337,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 
 		stamp := NextMonotonicTime()
 		touchedSubs := make(map[string]bool)
+		var recalledResultIDs []string
 		for _, rid := range resultIDs {
 			pl := plans[rid]
 			sn := pl.Row
@@ -358,7 +351,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			if ev.Primary == "" {
 				ev.Primary = strings.TrimSpace(sn.StudentAnswer)
 			}
-			if std := stdByNorm[NormalizeQuestionNo(sn.QuestionNo)]; std != nil {
+			if std := resolveStd(sn.PaperSlotID, NormalizeQuestionNo(sn.QuestionNo)); std != nil {
 				if len(ev.Rubric) == 0 {
 					ev.Rubric = std.Rubric
 				}
@@ -391,6 +384,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 				continue
 			}
 			touchedSubs[sn.SubID] = true
+			recalledResultIDs = append(recalledResultIDs, rid)
 			recalledEvents = append(recalledEvents, BatchEventPayload{
 				Type: "result", BatchID: batchID, SubmissionID: sn.SubID, ResultID: rid, Status: "needs_review",
 			})
@@ -423,25 +417,16 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 				Status: subSaved.Status, ProgressText: subSaved.ProgressText, PageCount: subSaved.PageCount,
 			})
 		}
-		return nil
+		var werr error
+		retiredFigs, retiredCorrs, werr = withdrawRecalledMistakesTx(ctx, q, b.OwnerID, lockedSubs, recalledResultIDs)
+		return werr
 	})
 	if err != nil {
 		return err
 	}
 
-	if deps.PyTools != nil && deps.Store != nil {
-		for _, sc := range slicesToCrop {
-			setID := submissionSetID(sc.SubID, sc.RenderedPageSetID)
-			pageKeys := make(map[int]string, max(1, int(sc.PageCount)))
-			for p := 1; p <= int(max(1, sc.PageCount)); p++ {
-				pageKeys[p] = SubmissionPageKey(setID, p, "full")
-			}
-			sliceKey := BuildAnswerSliceKey(sc.SubID, sc.QuestionNo)
-			if ok, cerr := CropAnswerSliceZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys, sc.Regions, sc.Page, sc.AnchorY, sliceKey, deps.Logger); cerr == nil && ok {
-				_, _ = deps.Pool.Exec(ctx, `UPDATE question_results SET answer_slice_key = $2 WHERE id = $1 AND answer_slice_key IS NULL`, sc.ResultID, sliceKey)
-			}
-		}
-	}
+	CleanupRetiredAssets(ctx, deps.Pool, deps.Store, retiredFigs, retiredCorrs)
+	cropConsensusSlices(ctx, deps, slicesToCrop)
 	for _, ev := range recalledEvents {
 		_ = PublishBatchEvent(ctx, deps.Pool, ev)
 	}

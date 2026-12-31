@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"sort"
 
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
@@ -36,11 +35,9 @@ func syncStudentMistakeLockedTx(
 		absorbed = rMatch
 	}
 
-	if !isWrongVerdict(res.Verdict) || grader.IsPlaceholderQuestionNo(res.QuestionNo) || res.Status == "needs_review" || res.Status == "regrading" {
-		if res.Verdict == "correct" && res.Status != "needs_review" && res.Status != "regrading" {
-			if err := handleStudentCorrectMistakeTx(ctx, q, opts, res, locked); err != nil {
-				return nil, err
-			}
+	if !isConfirmedWrongResultTx(ctx, q, res) {
+		if err := handleStudentCorrectMistakeTx(ctx, q, opts, res, locked); err != nil {
+			return nil, err
 		}
 		return nil, nil
 	}
@@ -130,7 +127,7 @@ func syncStudentMistakeLockedTx(
 		effectiveHideAnalysis = effectiveHideAnalysis || latestHidesAnalysis
 	}
 	analysis := ""
-	if !effectiveHideAnalysis {
+	if !effectiveHideAnalysis && (orig == nil || !orig.SuppressAIAnalysis) {
 		if preserveLatest {
 			if prev.AnalysisLatex != "" {
 				analysis = prev.AnalysisLatex
@@ -215,7 +212,7 @@ func handleStudentCorrectMistakeTx(
 		}
 		aliveMap := make(map[string]sqlcgen.QuestionResult)
 		for _, qr := range aliveRows {
-			if isWrongVerdict(qr.Verdict) {
+			if isConfirmedWrongResultTx(ctx, q, qr) {
 				aliveMap[qr.ID] = qr
 			}
 		}
@@ -267,29 +264,9 @@ func handleStudentCorrectMistakeTx(
 						}
 					}
 				}
-				if fbBatch.Published && fbBatch.ShowAnswers && fbReturned {
-					fbHasFormal := false
-					if fbBatch.PaperID != nil {
-						if p, pErr := q.GetPaperByID(ctx, *fbBatch.PaperID); pErr == nil && !isAutoDraftPaper(&p) {
-							fbHasFormal = true
-						}
-					}
-					var fbDraftAnalysis string
-					if !fbHasFormal && fbQR.QuestionID == nil {
-						if ds := parseDraftStandard(fbBatch.DraftStandard); ds != nil && ds.Status == "ready" {
-							normNo := normalizeQuestionNo(fbQR.QuestionNo)
-							for _, dq := range ds.Questions {
-								if normalizeQuestionNo(dq.No) == normNo {
-									fbDraftAnalysis = dq.AnalysisLatex
-									break
-								}
-							}
-						}
-					}
+				if fbBatch.Published && fbBatch.ShowAnswers && fbReturned && (fbOrig == nil || !fbOrig.SuppressAIAnalysis) {
 					if fbOrig != nil && fbOrig.AnalysisLatex != "" {
 						fbAnalysis = fbOrig.AnalysisLatex
-					} else if fbDraftAnalysis != "" {
-						fbAnalysis = fbDraftAnalysis
 					} else if base.AnalysisLatex != "" {
 						fbAnalysis = base.AnalysisLatex
 					}

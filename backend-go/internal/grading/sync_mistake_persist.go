@@ -113,6 +113,22 @@ func recomputeSubmissionTx(
 			reviewCnt++
 		}
 	}
+	if q != nil && q.DB() != nil {
+		var dbReviewCnt int32
+		if qErr := q.DB().QueryRow(ctx, `
+			SELECT
+				coalesce((
+					SELECT count(*)::int FROM question_results r
+					WHERE r.submission_id = $1
+					  AND (r.status <> 'ok' OR r.score IS NULL OR r.verdict NOT IN ('correct','wrong','partial','blank') OR r.review_hold IS NOT NULL OR r.recheck->>'status' = 'pending')
+				), 0)
+				+ coalesce((
+					SELECT CASE WHEN jsonb_typeof(s.grading_anomalies) = 'array' THEN jsonb_array_length(s.grading_anomalies) ELSE 0 END
+					FROM submissions s WHERE s.id = $1
+				), 0)`, sub.ID).Scan(&dbReviewCnt); qErr == nil {
+			reviewCnt = dbReviewCnt
+		}
+	}
 	updated, err := q.UpdateSubmissionRecompute(ctx, sqlcgen.UpdateSubmissionRecomputeParams{
 		ID:               sub.ID,
 		TotalScore:       &total,

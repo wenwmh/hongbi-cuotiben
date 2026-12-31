@@ -140,6 +140,12 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 		if isTransientExtractDBErr(runErr) {
 			return runErr
 		}
+		if w.RiverClient != nil && (errors.Is(runErr, context.Canceled) || agent.IsTransientError(runErr)) {
+			if !errors.Is(runErr, context.Canceled) {
+				w.updateProgressForRun(cleanupCtx, paperID, runID, procToken, claimed.PageCount, "上游连接波动，正在自动退避重试…", 15, "extract")
+			}
+			return runErr
+		}
 
 		errMsg := truncateErrMsg(runErr.Error(), 500)
 		failed, owned, ferr := failPaperForRun(cleanupCtx, w.Pool, paperID, runID, procToken, errMsg, claimed.UpdatedAt)

@@ -44,15 +44,25 @@ type MathWitnessPropositionResult struct {
 // MathWitnessVerifyResponse is returned by POST /v2/math/verify-witness.
 type MathWitnessVerifyResponse struct {
 	OK                 bool                           `json:"ok"`
-	Landlock           string                         `json:"landlock"`
+	ErrorType          string                         `json:"error_type,omitempty"`
+	Error              string                         `json:"error,omitempty"`
+	Landlock           string                         `json:"landlock,omitempty"`
 	InvariantsPassed   bool                           `json:"invariants_passed"`
 	InvariantFailures  []map[string]any               `json:"invariant_failures,omitempty"`
 	AllQueriesVerified bool                           `json:"all_queries_verified"`
 	Queries            []MathWitnessQueryResult       `json:"queries,omitempty"`
 	Propositions       []MathWitnessPropositionResult `json:"propositions,omitempty"`
-	SampleCount        int                            `json:"sample_count"`
+	SampleCount        int                            `json:"sample_count,omitempty"`
 	MathGateReceipt    string                         `json:"math_gate_receipt,omitempty"`
-	ElapsedMs          float64                        `json:"elapsed_ms"`
+	ElapsedMs          float64                        `json:"elapsed_ms,omitempty"`
+}
+
+// MathReceiptVerifyResponse is returned by POST /v2/math/verify-receipt.
+type MathReceiptVerifyResponse struct {
+	OK     bool           `json:"ok"`
+	Valid  bool           `json:"valid"`
+	Error  string         `json:"error,omitempty"`
+	Claims map[string]any `json:"claims,omitempty"`
 }
 
 // HasValidReceipt checks that the Landlock witness passed and issued a well-formed math-v1 receipt.
@@ -71,6 +81,18 @@ func (c *Client) VerifyMathWitness(ctx context.Context, req MathWitnessVerifyReq
 	}
 	var out MathWitnessVerifyResponse
 	if err := c.PostJSON(ctx, "/v2/math/verify-witness", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// VerifyMathReceipt cryptographically verifies a math-v1 HMAC receipt via the py-tools sidecar.
+func (c *Client) VerifyMathReceipt(ctx context.Context, receipt string) (*MathReceiptVerifyResponse, error) {
+	if c == nil {
+		return nil, fmt.Errorf("py-tools client is nil")
+	}
+	var out MathReceiptVerifyResponse
+	if err := c.PostJSON(ctx, "/v2/math/verify-receipt", map[string]string{"receipt": receipt}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

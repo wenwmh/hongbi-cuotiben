@@ -8,6 +8,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
@@ -157,7 +159,7 @@ func (s *Service) promoteFastTx(
 				}
 				var figKey *string
 				if lm, ok := mistakeByNormNo[normalizeQuestionNo(dq.No)]; ok {
-					figKey = lm.FigureImageKey
+					figKey = figurepolicy.ReusableImageKey("none", lm.FigureImageKey)
 				}
 				drafts = append(drafts, draftQ{
 					id: uuid.NewString(), no: dq.No, kind: dq.Kind, maxScore: dq.MaxScore,
@@ -211,7 +213,7 @@ func (s *Service) promoteFastTx(
 				}
 				var figKey *string
 				if lm, ok := mistakeByResultID[r.ID]; ok {
-					figKey = lm.FigureImageKey
+					figKey = figurepolicy.ReusableImageKey("none", lm.FigureImageKey)
 				}
 				drafts = append(drafts, draftQ{
 					id: uuid.NewString(), no: r.QuestionNo, kind: "written", maxScore: r.MaxScore,
@@ -244,11 +246,24 @@ func (s *Service) promoteFastTx(
 		if req.SourceKind == "draft" {
 			defaultPoolStatus = "candidate"
 		}
+		if req.FromDraft && defaultPoolStatus == "verified" {
+			_, gate, gErr := grader.ReadReportRows(ctx, tx, liveBatch.ID, liveBatch.OwnerID)
+			if gErr != nil || !gate.CanGenerate {
+				defaultPoolStatus = "candidate"
+			}
+		}
 		pqByNo := make(map[string]*sourceQuestionInfo, len(drafts))
 		for idx, dq := range drafts {
 			itemPoolStatus := defaultPoolStatus
+			if req.FromDraft && (strings.Contains(dq.analysis, "[多窗口定锚答案冲突待核]") || strings.Contains(dq.analysis, grader.UnverifiedGeometryAnchorTag)) && itemPoolStatus == "verified" {
+				itemPoolStatus = "candidate"
+			}
 			if strings.Contains(dq.stem, "可在试卷校对台补全原题干") || strings.Contains(dq.stem, "自由直批占位") || strings.Contains(dq.stem, "纯答题卡占位") {
 				itemPoolStatus = "incomplete"
+			}
+			ansSrc := "none"
+			if req.FromDraft && (strings.TrimSpace(dq.ans) != "" || strings.TrimSpace(dq.analysis) != "") {
+				ansSrc = "ai_generated"
 			}
 			normText := papers.NormalizeLatexForSearch(dq.stem, nil)
 			fp := papers.ComputeQuestionFingerprint(dq.kind, dq.stem, nil, nil, nil)
@@ -257,7 +272,7 @@ func (s *Service) promoteFastTx(
 				Kind: dq.kind, DefaultMaxScore: dq.maxScore, StemLatex: dq.stem,
 				OptionsJson: []byte("[]"), StructuredOptions: []byte("[]"), OptionLayout: "auto",
 				Parts: []byte("[]"), AnswerLatex: dq.ans, AnalysisLatex: dq.analysis,
-				AnswerSource: "none", FigureKind: "none", FigureImageKey: dq.figureImageKey, FigureMode: "auto",
+				AnswerSource: ansSrc, FigureKind: "none", FigureImageKey: dq.figureImageKey, FigureMode: "auto",
 				KnowledgePoints: []byte("[]"), Rubric: mustJSON(dq.rubric),
 				ContentFingerprint: fp, UsageCount: 1, NormalizedText: normText,
 				EmbeddingSpace: "", CreatedAt: ts, UpdatedAt: ts,
@@ -271,9 +286,14 @@ func (s *Service) promoteFastTx(
 				return nil, err
 			}
 			qid := dq.id
+			suppressAI := isUnverifiedAIQuestion(itemPoolStatus, ansSrc)
+			slotAna := dq.analysis
+			if suppressAI {
+				slotAna = ""
+			}
 			pqByNo[normalizeQuestionNo(dq.no)] = &sourceQuestionInfo{
 				ID: dq.id, PaperID: paperID, QuestionID: &qid, StemLatex: dq.stem,
-				AnalysisLatex: dq.analysis, FigureImageKey: dq.figureImageKey,
+				AnalysisLatex: slotAna, SuppressAIAnalysis: suppressAI, FigureImageKey: dq.figureImageKey,
 				FigureMode: "auto", NormalizedText: normText, Rubric: dq.rubric,
 			}
 		}

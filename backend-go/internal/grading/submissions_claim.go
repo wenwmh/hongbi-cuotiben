@@ -71,8 +71,9 @@ func validateClaimStudent(ctx context.Context, tx pgx.Tx, batch sqlcgen.Batch, s
 }
 
 type submissionPatchReq struct {
-	StudentID json.RawMessage      `json:"studentId"`
-	Label     strictOptionalString `json:"label"`
+	StudentID        json.RawMessage      `json:"studentId"`
+	Label            strictOptionalString `json:"label"`
+	DismissAnomalies *bool                `json:"dismissAnomalies"`
 }
 
 func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) error {
@@ -92,8 +93,9 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
-	if !setStudent && !req.Label.Set {
-		return errBadRequest("请指定学生或答卷名称")
+	dismissAnomalies := req.DismissAnomalies != nil && *req.DismissAnomalies
+	if !setStudent && !req.Label.Set && !dismissAnomalies {
+		return errBadRequest("请指定学生、答卷名称或异常消警指令")
 	}
 	ctx := r.Context()
 	sub, _, err := s.readSub(ctx, actor, sid)
@@ -140,13 +142,35 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 		if err := validateCreateSubMeta(&next); err != nil {
 			return live, err
 		}
-		if next.Label == live.Label && derefStr(next.StudentID) == derefStr(live.StudentID) {
+		if next.Label == live.Label && derefStr(next.StudentID) == derefStr(live.StudentID) && !dismissAnomalies {
 			return live, nil
 		}
-		_, err = tx.Exec(ctx, `UPDATE submissions SET student_id=$2,label=$3,updated_at=$4,
-			export_key=NULL,export_detailed_key=NULL WHERE id=$1`, sid, next.StudentID, next.Label, nextUpdatedAt(s.now(), live.UpdatedAt))
-		if err != nil {
-			return live, err
+		stamp := nextUpdatedAt(s.now(), live.UpdatedAt)
+		if dismissAnomalies {
+			hasFormal := false
+			if batch.PaperID != nil {
+				if p, pErr := q.GetPaperByID(ctx, *batch.PaperID); pErr == nil && !isAutoDraftPaper(&p) {
+					hasFormal = true
+				}
+			}
+			nextWarn := live.AnswerSheetWarning
+			if hasFormal {
+				nextWarn = nil
+			}
+			_, err = tx.Exec(ctx, `UPDATE submissions SET student_id=$2,label=$3,grading_anomalies=NULL,answer_sheet_warning=$4,updated_at=$5,
+				export_key=NULL,export_detailed_key=NULL WHERE id=$1`, sid, next.StudentID, next.Label, nextWarn, stamp)
+			if err != nil {
+				return live, err
+			}
+			if _, _, _, err = recomputeSubmissionTx(ctx, q, live, stamp); err != nil {
+				return live, err
+			}
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE submissions SET student_id=$2,label=$3,updated_at=$4,
+				export_key=NULL,export_detailed_key=NULL WHERE id=$1`, sid, next.StudentID, next.Label, stamp)
+			if err != nil {
+				return live, err
+			}
 		}
 		updated, err := q.GetSubmissionByID(ctx, sid)
 		if err != nil {

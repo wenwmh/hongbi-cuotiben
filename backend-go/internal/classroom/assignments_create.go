@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -314,9 +315,21 @@ func (s *Service) createAssignmentInTx(
 			}
 		}
 
-		highRes := resolveBoolPref(meta.HighRes, livePrefs.DefaultHighRes, actorPrefs.DefaultHighRes)
-		solveBefore := resolveBoolPref(meta.SolveBeforeGrade, livePrefs.DefaultSolveBeforeGrade, actorPrefs.DefaultSolveBeforeGrade)
-		recheck := resolveStringPref(meta.RecheckMode, livePrefs.DefaultRecheckMode, actorPrefs.DefaultRecheckMode, "smart")
+		var fbHighRes, fbSolve *bool
+		var fbRecheck *string
+		if ownerID == actor.ID {
+			fbHighRes = actorPrefs.DefaultHighRes
+			fbSolve = actorPrefs.DefaultSolveBeforeGrade
+			fbRecheck = actorPrefs.DefaultRecheckMode
+		}
+		hasGroundTruth := meta.PaperID != nil || strings.TrimSpace(meta.ReferenceText) != ""
+		highRes := resolveBoolPref(meta.HighRes, livePrefs.DefaultHighRes, fbHighRes)
+		defSolve := resolveBoolPref(nil, livePrefs.DefaultSolveBeforeGrade, fbSolve) || !hasGroundTruth
+		solveBefore := defSolve
+		if meta.SolveBeforeGrade != nil {
+			solveBefore = *meta.SolveBeforeGrade
+		}
+		recheck := resolveStringPref(meta.RecheckMode, livePrefs.DefaultRecheckMode, fbRecheck, "smart")
 		ts := s.now()
 		clsIDCopy := meta.ClassID
 		if _, err := qtx.InsertBatch(ctx, sqlcgen.InsertBatchParams{

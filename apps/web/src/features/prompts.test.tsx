@@ -501,6 +501,8 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     const payload = mockAssignmentsApi.createAssignment.mock.calls[0][0];
     expect(payload).not.toHaveProperty('promptTemplateId');
     expect(payload).not.toHaveProperty('recheckMode');
+    expect(payload).not.toHaveProperty('highRes');
+    expect(payload).not.toHaveProperty('solveBeforeGrade');
     expect(await dialog.findByText('模拟暂时失败')).toBeInTheDocument();
 
     await selectRadixOption(dialog.getByRole('combobox', { name: '批改要求' }), /中高考严格过程版/);

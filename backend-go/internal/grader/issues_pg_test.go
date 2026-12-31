@@ -132,8 +132,8 @@ func TestIssue98_And_99_FormalPaperStrictAndRecheckAuditPG(t *testing.T) {
 	}
 	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM question_results WHERE submission_id = $1`, subID).Scan(&qrCnt)
 	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM mistakes WHERE owner_id = $1`, teacherID).Scan(&mistakeCnt)
-	if qrCnt != 1 || mistakeCnt != 1 {
-		t.Fatalf("expected 1 question_result and 1 mistake (Q99 excluded), got qr=%d mistakes=%d", qrCnt, mistakeCnt)
+	if qrCnt != 1 || mistakeCnt != 0 {
+		t.Fatalf("expected 1 question_result and 0 premature mistakes while Q1 is needs_review (and Q99 excluded), got qr=%d mistakes=%d", qrCnt, mistakeCnt)
 	}
 
 	// Assert #99: stepId mismatch forced status='needs_review', recheck_status='disagreed', recheck_reason='rubric_step_mismatch'

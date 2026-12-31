@@ -12250,6 +12250,7 @@ components:
       properties:
         studentId: {type: [string, 'null'], description: "A student in this batch's class, or null to unassign"}
         label: {type: string, minLength: 1, maxLength: 200}
+        dismissAnomalies: {type: boolean, description: "Explicitly clear unresolved grading anomalies after teacher verification"}
     PatchBatchRequest:
       type: object
       properties:

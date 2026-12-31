@@ -223,6 +223,7 @@ func mergeSolvedQuestions(existing, incoming solvedCandidate) solvedCandidate {
 		EvidencePages:   mergedAns.EvidencePages,
 		AnswerConflict:  mergedAns.Conflict,
 		ConflictNote:    mergedAns.ConflictNote,
+		WitnessVerified: existing.WitnessVerified || incoming.WitnessVerified,
 		Rubric:          chosenRubric,
 	}
 }

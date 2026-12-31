@@ -95,10 +95,8 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	}
 
 	if !isWrongVerdict(qr.Verdict) || qr.Status != "ok" || qr.Score == nil {
-		if qr.Verdict == "correct" && qr.Status == "ok" && qr.Score != nil {
-			if err := pruneCorrectAttemptTx(ctx, qtx, p, qr.ID, locked); err != nil {
-				return "", false, err
-			}
+		if err := pruneCorrectAttemptTx(ctx, qtx, p, qr.ID, locked); err != nil {
+			return "", false, err
 		}
 		return "", false, nil
 	}
@@ -191,14 +189,23 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	var origFigSvg, origFigKey *string
 	var origKP []string
 	hasOrig := false
+	suppressAI := false
 	if matchedSlot != nil {
 		hasOrig = true
 		origStem, origAnalysis = matchedSlot.StemLatex, matchedSlot.AnalysisLatex
+		if pqPool, ok := p.PoolByID[matchedSlot.QuestionID]; ok && pqPool.PoolStatus != "verified" && (pqPool.AnswerSource == "ai_generated" || pqPool.AnswerSource == "ai_unverified") {
+			origAnalysis = ""
+			suppressAI = true
+		}
 		origFigSvg, origFigKey, origFigMode = matchedSlot.FigureSvg, matchedSlot.FigureImageKey, matchedSlot.FigureMode
 		origKP = parseStringSlice(matchedSlot.KnowledgePoints)
 	} else if poolPtr != nil {
 		hasOrig = true
 		origStem, origAnalysis = poolPtr.StemLatex, poolPtr.AnalysisLatex
+		if poolPtr.PoolStatus != "verified" && (poolPtr.AnswerSource == "ai_generated" || poolPtr.AnswerSource == "ai_unverified") {
+			origAnalysis = ""
+			suppressAI = true
+		}
 		origFigSvg, origFigKey, origFigMode = poolPtr.FigureSvg, poolPtr.FigureImageKey, poolPtr.FigureMode
 		origKP = parseStringSlice(poolPtr.KnowledgePoints)
 	}
@@ -219,7 +226,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		}
 	}
 
-	hideAnalysis := !p.Batch.ShowAnswers || (preserveLatest && latestHidesAnalysis)
+	hideAnalysis := !p.Batch.ShowAnswers || (preserveLatest && latestHidesAnalysis) || suppressAI
 	analysis := ""
 	if !hideAnalysis {
 		if preserveLatest {
@@ -268,9 +275,6 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		if dq, ok := p.DraftByNo[normalizeQuestionNo(qr.QuestionNo)]; ok {
 			if sTrim := strings.TrimSpace(dq.StemLatex); sTrim != "" {
 				stem = sTrim
-			}
-			if p.Batch.ShowAnswers && !hideAnalysis && analysis == "" && dq.AnalysisLatex != "" {
-				analysis = dq.AnalysisLatex
 			}
 		}
 		if figSvg == nil && p.TeacherMistake != nil && p.TeacherMistake.FigureSvg != nil {

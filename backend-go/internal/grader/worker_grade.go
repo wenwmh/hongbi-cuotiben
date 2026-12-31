@@ -81,9 +81,13 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	}
 
 	var writtenCropped, writtenSlices []string
+	usage := make(gradeUsage)
 	failAndCleanup := func(runErr error) error {
 		cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if len(usage) > 0 && !errors.Is(runErr, errSnoozeForAnchor) {
+			_ = usage.persist(cCtx, deps.Pool, initBatch.OwnerID)
+		}
 		for _, k := range append(writtenCropped, writtenSlices...) {
 			_ = deps.Store.Delete(cCtx, k)
 		}
@@ -186,6 +190,9 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		PromptCacheKey: "hb:grade:" + batch.ID, Pages: pages, References: refImages,
 		Questions: standards, ReferenceText: batch.ReferenceText, Instructions: batch.Instructions,
 		PromptBody: promptBody, HighRes: batch.HighRes, Tools: tools, ExecuteTool: execTool,
+		OnMeta: func(m *AIMeta) {
+			usage.add("grade", m)
+		},
 		OnAnswerSheetDetected: func(notice string) {
 			if answerSheetNotice == nil && notice != "" {
 				n := notice
@@ -225,6 +232,14 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		ctx, batch, *subAfterRender, preRows, standards, startedWithFormal,
 		promptBody, refImages, tools, execTool, procToken,
 	)
+	for _, row := range merged {
+		usage.add("grade", row.AIMeta)
+	}
+	for _, ms := range recheckMetasByNorm {
+		for _, m := range ms {
+			usage.add("recheck", m)
+		}
+	}
 
 	sliceKeyByNorm := make(map[string]string)
 	for _, row := range preRows {

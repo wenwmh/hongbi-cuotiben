@@ -4,10 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"strconv"
 	"strings"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -30,7 +27,6 @@ var (
 	reDegreeVariants = regexp.MustCompile(`(?:\^\{\\circ\}|\^\\circ|\\circ|度)`)
 	reDirectedVec    = regexp.MustCompile(`\\(?:vec|overrightarrow)\{([A-Z]{2})\}`)
 	reUpperSegPair   = regexp.MustCompile(`\b([A-Z]{2})\b`)
-	reChoiceOnly     = regexp.MustCompile(`^[A-H]{1,6}$`)
 	reMultiBlankStem = regexp.MustCompile(`(?:_{3,}|\\underline\{[^}]*\})`)
 	reMultiBlankAns  = regexp.MustCompile(`[;；\n]|(?:^|[^0-9]),(?:[^0-9]|$)`)
 )
@@ -42,174 +38,6 @@ func stripNegatedConcernClauses(text string) string {
 	return reNegatedBenignClause.ReplaceAllString(text, " ")
 }
 
-type canonAnswerParts struct {
-	LHS      string
-	Value    string
-	HasEqual bool
-}
-
-func stripOuterMathDelims(raw string) string {
-	s := strings.TrimSpace(StripNul(raw))
-	for _, pair := range [][2]string{{"$$", "$$"}, {"$", "$"}, {"\\(", "\\)"}, {"\\[", "\\]"}} {
-		if len(s) >= len(pair[0])+len(pair[1]) && strings.HasPrefix(s, pair[0]) && strings.HasSuffix(s, pair[1]) {
-			s = strings.TrimSpace(s[len(pair[0]) : len(s)-len(pair[1])])
-		}
-	}
-	return s
-}
-
-func normalizeUndirectedSegments(s string) string {
-	// Protect directed vectors (\vec{CE} != \vec{EC}) before sorting 2-letter Euclidean segments (EC -> CE).
-	var vecs []string
-	protected := reDirectedVec.ReplaceAllStringFunc(s, func(m string) string {
-		idx := len(vecs)
-		vecs = append(vecs, m)
-		return fmt.Sprintf("__VEC%d__", idx)
-	})
-	normed := reUpperSegPair.ReplaceAllStringFunc(protected, func(seg string) string {
-		if len(seg) == 2 && seg[0] > seg[1] {
-			return string([]byte{seg[1], seg[0]})
-		}
-		return seg
-	})
-	for i, v := range vecs {
-		normed = strings.ReplaceAll(normed, fmt.Sprintf("__VEC%d__", i), v)
-	}
-	return normed
-}
-
-func canonMathExpr(raw string) string {
-	s := norm.NFKC.String(stripOuterMathDelims(raw))
-	s = strings.TrimRight(strings.TrimSpace(s), "。.，,；;")
-	s = reLatexTextWrap.ReplaceAllString(s, "$1")
-	s = reLatexLeftRight.ReplaceAllString(s, "")
-	s = strings.NewReplacer(
-		"\\triangle", "△", "\\Delta", "△",
-		"\\cong", "≌", "≅", "≌",
-		"\\sim", "∽", "∼", "∽",
-		"\\angle", "∠",
-		"\\times", "*", "×", "*", "\\cdot", "*",
-		"\\div", "/", "÷", "/", "：", ":",
-		"−", "-", "（", "(", "）", ")",
-	).Replace(s)
-	s = reDegreeVariants.ReplaceAllString(s, "°")
-	for iter := 0; iter < 4 && reLatexFrac.MatchString(s); iter++ {
-		s = reLatexFrac.ReplaceAllString(s, "($1)/($2)")
-	}
-	for iter := 0; iter < 4 && reLatexSqrt.MatchString(s); iter++ {
-		s = reLatexSqrt.ReplaceAllString(s, "sqrt($1)")
-	}
-	s = normalizeUndirectedSegments(s)
-	s = strings.Join(strings.Fields(s), "")
-	// Strip redundant outer parentheses around a single atomic token like (k)/k or (70°).
-	for len(s) >= 3 && s[0] == '(' && s[len(s)-1] == ')' {
-		depth := 0
-		balanced := true
-		for i := 0; i < len(s)-1; i++ {
-			switch s[i] {
-			case '(':
-				depth++
-			case ')':
-				depth--
-				if depth == 0 {
-					balanced = false
-				}
-			case ',', ';':
-				if depth == 1 {
-					balanced = false
-				}
-			}
-			if !balanced {
-				break
-			}
-		}
-		if !balanced || depth != 1 {
-			break
-		}
-		s = s[1 : len(s)-1]
-	}
-	// Simplify "(A)/(B)" when A and B are simple alphanumeric identifiers.
-	s = regexp.MustCompile(`\(([A-Za-z0-9°]+)\)`).ReplaceAllString(s, "$1")
-	return s
-}
-
-func parseCanonAnswer(raw string) canonAnswerParts {
-	cleaned := stripOuterMathDelims(raw)
-	if cleaned == "" || blankReading(cleaned) {
-		return canonAnswerParts{}
-	}
-	// For relational proofs like \triangle GAC \cong \triangle GDP, keep the whole relation intact.
-	if strings.Contains(cleaned, "\\cong") || strings.Contains(cleaned, "≌") ||
-		strings.Contains(cleaned, "≅") || strings.Contains(cleaned, "\\sim") || strings.Contains(cleaned, "∽") {
-		return canonAnswerParts{Value: canonMathExpr(cleaned)}
-	}
-	// If single-variable / ratio / chained-equality conclusion like "CE/DG = k",
-	// "\angle AGC = 70^\circ", or "\frac{CE}{DG} = \frac{CD}{AD} = \frac{CD}{DP} = k",
-	// split LHS before the first "=" and final simplified value after the last "="
-	// unless there are multiple comma-separated assignments like "m=1, n=0".
-	if !strings.ContainsAny(cleaned, ",，;；") && strings.Contains(cleaned, "=") {
-		firstIdx := strings.IndexByte(cleaned, '=')
-		lastIdx := strings.LastIndexByte(cleaned, '=')
-		lhsRaw := strings.TrimSpace(cleaned[:firstIdx])
-		rhsRaw := strings.TrimSpace(cleaned[lastIdx+1:])
-		if lhsRaw != "" && rhsRaw != "" {
-			lhs := canonMathExpr(lhsRaw)
-			return canonAnswerParts{LHS: lhs, Value: canonMathExpr(rhsRaw), HasEqual: true}
-		}
-	}
-	return canonAnswerParts{Value: canonMathExpr(cleaned)}
-}
-
-// CanonConsensusKey produces a batch-wide equivalence key for non-blank final answers.
-func CanonConsensusKey(raw string) string {
-	p := parseCanonAnswer(raw)
-	if p.Value == "" {
-		return ""
-	}
-	return p.Value
-}
-
-// CanonValueEqual checks whether student and standard final answers represent the same canonical value.
-func CanonValueEqual(studentRaw, stdRaw string) bool {
-	stu := parseCanonAnswer(studentRaw)
-	std := parseCanonAnswer(stdRaw)
-	if stu.Value == "" || std.Value == "" {
-		return false
-	}
-	if std.HasEqual && stu.HasEqual && std.LHS != "" && stu.LHS != "" && std.LHS != stu.LHS {
-		// e.g. std is "x=2" vs student "y=2", or std is "CE/DG=k" vs student "CF/DG=k".
-		return false
-	}
-	if stu.Value == std.Value {
-		return true
-	}
-	if nf, ok1 := parseSimpleNumber(stu.Value); ok1 {
-		if sf, ok2 := parseSimpleNumber(std.Value); ok2 {
-			return math.Abs(nf-sf) <= 1e-6
-		}
-	}
-	return false
-}
-
-func parseSimpleNumber(s string) (float64, bool) {
-	t := strings.TrimSuffix(strings.TrimSpace(s), "°")
-	if t == "" {
-		return 0, false
-	}
-	if num, den, ok := strings.Cut(t, "/"); ok {
-		a, err1 := strconv.ParseFloat(num, 64)
-		b, err2 := strconv.ParseFloat(den, 64)
-		if err1 == nil && err2 == nil && math.Abs(b) > 1e-12 {
-			return a / b, true
-		}
-	}
-	v, err := strconv.ParseFloat(t, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, false
-	}
-	return v, true
-}
-
 func isAtomicBinaryObjective(std *StandardItem) bool {
 	if std == nil || len(std.Rubric) > 0 || len(std.Parts) > 0 {
 		return false
@@ -218,8 +46,7 @@ func isAtomicBinaryObjective(std *StandardItem) bool {
 	case "boolean":
 		return true
 	case "choice":
-		ans := strings.ToUpper(strings.TrimSpace(std.AnswerLatex))
-		return len(ans) <= 1 || !reChoiceOnly.MatchString(ans)
+		return isSingleChoiceAnswer(std.AnswerLatex)
 	case "fill":
 		if ambiguousFill.MatchString(std.AnswerLatex) || reMultiBlankAns.MatchString(std.AnswerLatex) {
 			return false
@@ -267,7 +94,10 @@ func hasAnswerContradictionOnCorrect(studentRaw string, std *StandardItem) bool 
 	if !reUpperSegPair.MatchString(ref.Value) && reUpperSegPair.MatchString(stu.Value) {
 		return true
 	}
-	// 3. Concrete numeric / choice mismatch (e.g. 70° vs 110°, 2 vs 3, A vs C).
+	// 3. Multi-root vs single-root mismatch or concrete numeric / choice mismatch.
+	if strings.Contains(ref.Value, "|or|") != strings.Contains(stu.Value, "|or|") {
+		return true
+	}
 	if nf, ok1 := parseSimpleNumber(stu.Value); ok1 {
 		if sf, ok2 := parseSimpleNumber(ref.Value); ok2 && math.Abs(nf-sf) > 1e-6 {
 			return true
@@ -286,8 +116,7 @@ func sanitizeContradictoryStdClaim(comment, stdAns string) string {
 	if !reHallucinatedStdClaim.MatchString(comment) {
 		return comment
 	}
-	cleaned := strings.TrimSpace(reHallucinatedStdClaim.ReplaceAllString(comment, "最终结论与参考答案一致，但中间推导步骤存疑"))
-	return cleaned
+	return strings.TrimSpace(reHallucinatedStdClaim.ReplaceAllString(comment, "最终结论与参考答案一致，但中间推导步骤存疑"))
 }
 
 // EnforceSafetyGates runs deterministic Gate-1 checks after score/part structural normalization.
@@ -307,7 +136,7 @@ func EnforceSafetyGates(row GradedQuestion, std *StandardItem) GradedQuestion {
 		return next
 	}
 
-	// G1-2: Multi-window anchor conflict forces review.
+	// G1-2: Multi-window anchor conflict or unverified planar-geometry anchor holds penalized verdicts for review.
 	if std != nil && std.HasConflict {
 		next.Status = "needs_review"
 		if next.HardGateReason == "" {
@@ -315,6 +144,15 @@ func EnforceSafetyGates(row GradedQuestion, std *StandardItem) GradedQuestion {
 		}
 		if next.QuestionToTeacher == "" {
 			next.QuestionToTeacher = "本题批次草稿参考答案存在多窗口冲突，请人工确认判分标准"
+		}
+	}
+	if std != nil && std.UnverifiedGeometry && next.Verdict != "correct" {
+		next.Status = "needs_review"
+		if next.HardGateReason == "" {
+			next.HardGateReason = "unverified_geometry_anchor"
+		}
+		if next.QuestionToTeacher == "" {
+			next.QuestionToTeacher = "本题平面几何 AI 定锚未取得数值沙箱验证回执，已对失分判定的答卷保留人工确认"
 		}
 	}
 

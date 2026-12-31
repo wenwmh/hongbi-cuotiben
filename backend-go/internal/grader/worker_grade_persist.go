@@ -349,12 +349,6 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		if err != nil {
 			return err
 		}
-		if len(anomalies) > 0 && subSaved.NeedsReviewCount == 0 {
-			if _, err := tx.Exec(ctx, `UPDATE submissions SET needs_review_count = $2 WHERE id = $1`, s.ID, int32(len(anomalies))); err != nil {
-				return err
-			}
-			subSaved.NeedsReviewCount = int32(len(anomalies))
-		}
 		resOut.Submission, resOut.OldExportKey, resOut.OldExportDetailedKey = subSaved, oldExp, oldExpDet
 
 		if hasLinkedAs && linkedAs.State == "grading" {

@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
@@ -159,8 +158,8 @@ func syncTeacherMistakeLockedTx(
 			break
 		}
 	}
-	if !isWrongVerdict(res.Verdict) || grader.IsPlaceholderQuestionNo(res.QuestionNo) {
-		if (res.Verdict == "correct" || grader.IsPlaceholderQuestionNo(res.QuestionNo)) && existing != nil {
+	if !isConfirmedWrongResultTx(ctx, q, res) {
+		if existing != nil {
 			if existing.FigureImageKey != nil && opts.RetiredFigures != nil {
 				*opts.RetiredFigures = append(*opts.RetiredFigures, *existing.FigureImageKey)
 			}
@@ -187,7 +186,7 @@ func syncTeacherMistakeLockedTx(
 		stem = *res.WrongExcerptLatex
 	}
 	analysis := ""
-	if !opts.HideAnalysis {
+	if !opts.HideAnalysis && (orig == nil || !orig.SuppressAIAnalysis) {
 		if orig != nil && orig.AnalysisLatex != "" {
 			analysis = orig.AnalysisLatex
 		} else if prev != nil && prev.AnalysisLatex != "" {

@@ -5,9 +5,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
-	"strconv"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -32,7 +32,6 @@ var (
 	opSpaceRe        = regexp.MustCompile(`\s*([+\-=<>()\[\]{},.;:?!^_])\s*`)
 	cjkRightSpaceRe  = regexp.MustCompile(`([\x{4e00}-\x{9fff}])\s+`)
 	cjkLeftSpaceRe   = regexp.MustCompile(`\s+([\x{4e00}-\x{9fff}])`)
-	doubleParenNoRe  = regexp.MustCompile(`\(\((\d+)\)\)`)
 )
 
 var superscriptMap = map[rune]string{
@@ -114,27 +113,7 @@ func expandUnicodeScripts(raw string) string {
 }
 
 func normalizeQuestionNo(no string) string {
-	var b strings.Builder
-	for _, ch := range no {
-		switch {
-		case ch >= 0x2460 && ch <= 0x2473:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2460 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2474 && ch <= 0x2487:
-			b.WriteByte('(')
-			b.WriteString(strconv.Itoa(int(ch - 0x2474 + 1)))
-			b.WriteByte(')')
-		case ch >= 0x2488 && ch <= 0x249b:
-			b.WriteByte('.')
-			b.WriteString(strconv.Itoa(int(ch - 0x2488 + 1)))
-		default:
-			b.WriteRune(ch)
-		}
-	}
-	s := norm.NFKC.String(b.String())
-	s = multiSpaceRe.ReplaceAllString(s, "")
-	return doubleParenNoRe.ReplaceAllString(s, "($1)")
+	return qno.DisplayBareNo(no)
 }
 
 func normalizeTextForFingerprint(raw string) string {

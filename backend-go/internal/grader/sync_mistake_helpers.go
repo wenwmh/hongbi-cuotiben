@@ -34,6 +34,22 @@ func RecomputeSubmissionTx(
 			reviewCnt++
 		}
 	}
+	if q != nil && q.DB() != nil {
+		var dbReviewCnt int32
+		if qErr := q.DB().QueryRow(ctx, `
+			SELECT
+				coalesce((
+					SELECT count(*)::int FROM question_results r
+					WHERE r.submission_id = $1
+					  AND (r.status <> 'ok' OR r.score IS NULL OR r.verdict NOT IN ('correct','wrong','partial','blank') OR r.review_hold IS NOT NULL OR r.recheck->>'status' = 'pending')
+				), 0)
+				+ coalesce((
+					SELECT CASE WHEN jsonb_typeof(s.grading_anomalies) = 'array' THEN jsonb_array_length(s.grading_anomalies) ELSE 0 END
+					FROM submissions s WHERE s.id = $1
+				), 0)`, sub.ID).Scan(&dbReviewCnt); qErr == nil {
+			reviewCnt = dbReviewCnt
+		}
+	}
 	updated, err := q.UpdateSubmissionTotals(ctx, sqlcgen.UpdateSubmissionTotalsParams{
 		ID: sub.ID, Status: nextStatus, ProgressText: progressText, Error: errPtr,
 		TotalScore: &total, MaxScore: &maxTotal, NeedsReviewCount: reviewCnt,
@@ -72,6 +88,39 @@ func collectCorrectionKeys(raw []byte) []string {
 }
 
 func isWrongVerdict(v string) bool { return v == "wrong" || v == "partial" || v == "blank" }
+
+func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
+	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+}
+
+// isConfirmedWrongResultTx enforces the unified mistake quarantine gate:
+// only settled (status="ok"), scored (score!=nil), wrong/partial/blank results with non-placeholder
+// question numbers, no pending recheck, and no review_hold may enter or remain in mistakes.
+func isConfirmedWrongResultTx(ctx context.Context, q *sqlcgen.Queries, res sqlcgen.QuestionResult) bool {
+	if !isWrongVerdict(res.Verdict) || IsPlaceholderQuestionNo(res.QuestionNo) || hasPendingRecheckJSON(res.Recheck) {
+		return false
+	}
+	if res.ID != "" && q != nil && q.DB() != nil {
+		var dbStatus string
+		var dbHasScore, dbHasHold bool
+		err := q.DB().QueryRow(ctx,
+			`SELECT status, (score IS NOT NULL), (review_hold IS NOT NULL) FROM question_results WHERE id = $1`,
+			res.ID,
+		).Scan(&dbStatus, &dbHasScore, &dbHasHold)
+		if err == nil {
+			if dbHasHold {
+				return false
+			}
+			effStatus := res.Status
+			if effStatus == "" {
+				effStatus = dbStatus
+			}
+			hasScore := res.Score != nil || (res.Status == "" && dbHasScore)
+			return effStatus == "ok" && hasScore
+		}
+	}
+	return res.Status == "ok" && res.Score != nil
+}
 
 func hasPendingRecheckJSON(raw []byte) bool {
 	if len(raw) < 2 {
