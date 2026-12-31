@@ -45,7 +45,17 @@ function findVaryingPartIndices(all?: readonly ReviewCandidate[]): number[] | nu
 }
 
 const BOILERPLATE_RATIONALE_RE =
-  /其余已定小问保持原判[。.]?$|^(核心推导依据未满足采分要求，不给分|推导与结论均满足采分要求，按满分给分|认可现有推导过程与正确结论，按满分给分|关键思路或主要结论部分成立，按折中给部分分)[。.]?$/;
+  /其余已定小问保持原判[。.]?$|^(核心推导依据未满足采分要求，不给分|推导与结论均满足采分要求，按满分给分|认可现有推导过程与正确结论，按满分给分|关键思路或主要结论部分成立，按折中给部分分|核心思路或最终结论成立，中间推导存在跳步或瑕疵，按半对计|核心推导依据与最终结论均成立，判为正确|关键推导依据不成立，判为错误)[。.]?$/;
+
+const PROSE_COMMENTARY_READING_RE =
+  /(?:最后结果为|最终保留结果为|最后一行为|意在使用|但相似|却写|有误|未写明|难以可靠辨认|经涂改)/;
+
+export function isCompactFormulaReading(reading?: string): boolean {
+  const t = (reading ?? '').trim();
+  if (!t || t.length > 48) return false;
+  if (/[\n\r。；;∵∴]|\\therefore|\\because/.test(t)) return false;
+  return !PROSE_COMMENTARY_READING_RE.test(t);
+}
 
 export function isBoilerplateRationale(rationale?: string, title?: string): boolean {
   const clean = rationale?.trim();
@@ -102,9 +112,10 @@ export function buildCandidateChips(
 
 export function hasDistinctCandidateReadings(list?: readonly ReviewCandidate[]): boolean {
   if (!list || list.length < 2) return false;
-  const norm = (s?: string) => (s ?? '').replace(/\s+/g, '').trim();
-  const nonEmpty = list.map((c) => norm(c.reading)).filter(Boolean);
-  return new Set(nonEmpty).size > 1;
+  const compact = list.map((c) => (c.reading ?? '').trim()).filter(isCompactFormulaReading);
+  if (compact.length < 2) return false;
+  const norm = (s: string) => s.replace(/\s+/g, '');
+  return new Set(compact.map(norm)).size > 1;
 }
 
 export function buildCandidateCardModel(
@@ -114,7 +125,7 @@ export function buildCandidateCardModel(
   all?: readonly ReviewCandidate[],
 ): CandidateCardModel {
   const mastery = maxScore === 0;
-  const showReading = hasDistinctCandidateReadings(all) && Boolean(option.reading?.trim());
+  const showReading = hasDistinctCandidateReadings(all) && isCompactFormulaReading(option.reading);
   const baseline = index > 0 ? all?.[0] : undefined;
   const title = option.label || (index === 0 ? '采纳初审' : '备选判法');
   const cleanRationale = option.rationale?.trim();

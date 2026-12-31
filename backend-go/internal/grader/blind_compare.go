@@ -16,6 +16,21 @@ func stripProofRuleSuffix(canon string) string {
 	return strings.TrimSpace(reProofRuleSuffix.ReplaceAllString(strings.TrimSpace(canon), ""))
 }
 
+func verdictLabelCN(v string) string {
+	switch v {
+	case "correct":
+		return "正确"
+	case "partial":
+		return "半对"
+	case "wrong":
+		return "错误"
+	case "blank":
+		return "未作答"
+	default:
+		return "待定"
+	}
+}
+
 func extractFinalWrittenConclusion(raw, stdAns string) string {
 	s := strings.TrimSpace(StripNul(raw))
 	if s == "" {
@@ -157,7 +172,20 @@ func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRe
 		issue = "两次批阅的小问作答或判分明细不一致，请逐问核对。"
 	case primary.MaxScore > 0 && !SameScore(primary.MaxScore, rc.MaxScore) || rc.Score == nil || !sameOptScore(primary.Score, rc.Score) || rc.Verdict != primary.Verdict || rc.Verdict == "review":
 		rc.AuditReason = "score_or_verdict_mismatch"
-		issue = fmt.Sprintf("初审得分 %s，独立复核得分 %s，请核实判定。", fmtScore(primary.Score), fmtScore(rc.Score))
+		switch {
+		case primary.MaxScore == 0:
+			if primary.Verdict == "review" || rc.Verdict == "review" {
+				issue = "字迹或关键推导存疑，请对照原卷裁定掌握情况。"
+			} else {
+				issue = fmt.Sprintf("初审判定为「%s」，独立复核判定为「%s」，请对照原卷裁定。", verdictLabelCN(primary.Verdict), verdictLabelCN(rc.Verdict))
+			}
+		case primary.Score == nil && rc.Score == nil:
+			issue = "两次批阅均标记待人工赋分，请对照原卷裁定得分。"
+		case sameOptScore(primary.Score, rc.Score) && primary.Verdict != rc.Verdict:
+			issue = fmt.Sprintf("初审判定为「%s」，独立复核判定为「%s」，请核实判定。", verdictLabelCN(primary.Verdict), verdictLabelCN(rc.Verdict))
+		default:
+			issue = fmt.Sprintf("初审得分 %s，独立复核得分 %s，请核实判定。", fmtScore(primary.Score), fmtScore(rc.Score))
+		}
 	case !sameReading:
 		rc.AuditReason = "reading_mismatch"
 		issue = "两次批阅未能确认相同的作答，请核实原卷。"

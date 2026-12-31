@@ -471,4 +471,37 @@ describe('复核队列与判分面板', () => {
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.getByText(/学生手写过程摘录（共 8 步）/)).toBeVisible();
   });
+
+  // @regression HB-REG-P0-HARNESS-20261231
+  it('解答题长证明读数不塞进选项按钮，AI 第三人称思路概括不误标为共 1 步手写摘录', async () => {
+    await openReview({
+      maxScore: 0,
+      score: 0,
+      verdict: 'partial',
+      reviewPrompt: '末行暂辨为相似符号，还需结合AG=GD才能完成全等证明',
+      intentSummary: '学生先尝试设定相关线段长度并连接 DE，利用轴对称性质得到 DE=CE，再借助三角形相似将目标比值转化为已知比值，但相似关系及最后的比值替换有误。',
+      reviewCandidates: [
+        {
+          key: 'primary', label: '按初审判半对', reading: '\\frac{CE}{DG}=\\frac{DG}{DP}=k',
+          outcome: 'partial', earnedScore: 0, rationale: '中间相似一般不成立',
+        },
+        {
+          key: 'alternate_2', label: '认可作答，判正确',
+          reading: '设 DP=PG=2，则 CD=2k。连 DE，DE=CE。∴ CE/DG=k。',
+          outcome: 'correct', earnedScore: 0, rationale: '核心推导依据与最终结论均成立，判为正确。',
+        },
+        {
+          key: 'alternate_3', label: '推导依据不足，判错误',
+          reading: '最后结果为 k，但相似关系的对应顶点确有写错。',
+          outcome: 'wrong', earnedScore: 0, rationale: '关键推导依据不成立，判为错误。',
+        },
+      ],
+    });
+    expect(button(/方案 A · 按初审判半对/)).toBeEnabled();
+    expect(button(/方案 B · 认可作答，判正确/)).toBeEnabled();
+    expect(button(/方案 C · 推导依据不足，判错误/)).toBeEnabled();
+    expect(screen.queryByText(/按读数「/)).toBeNull();
+    expect(screen.queryByText(/学生手写过程摘录（共 1 步）/)).toBeNull();
+    expect(screen.getByText('解题思路')).toBeVisible();
+  });
 });

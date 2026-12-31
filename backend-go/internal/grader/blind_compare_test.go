@@ -362,4 +362,64 @@ func TestWrittenProofChainedConclusionAgreementAndFlatRecheckParts(t *testing.T)
 	if len(rcProof.PartResults) != 0 || !rcProof.Agreed || rcProof.Status != "agreed" {
 		t.Fatalf("expected flat subquestion part_results stripped and congruence proof agreed, got %+v", rcProof)
 	}
+
+	// 3. Mastery (maxScore == 0) disputes: full 3-tier options (correct/partial/wrong), no "初审得分 0，独立复核得分 0",
+	//    no 200-char proof wall in DisputeQuestion, and flat primary immune to stray 1-part blind PartScores.
+	primMastery := ReadingOption{
+		Reading:     "\\triangle GAC\\sim\\triangle GDP",
+		Outcome:     "partial",
+		EarnedScore: &zero,
+		Rationale:   "角度关系推导基本正确。末行暂辨为相似符号，还需结合AG=GD才能完成全等证明。",
+	}
+	blindMastery := ReadingOption{
+		Reading:     "由(1)，∠1=∠2=∠3=∠ACD；∵CG平分∠ACD，∴∠4=∠5。又∵弧AG=弧GD，∴△GAC≅△GDP。",
+		Outcome:     "wrong",
+		EarnedScore: &zero,
+		Rationale:   "关键推理把弧中点与圆周角关系混淆，证明未成立。",
+		PartScores: []GradedPartResult{
+			{PartNo: "1(2)(1)", Verdict: "wrong", Score: &zero, MaxScore: 0},
+		},
+	}
+	masteryCands := BuildReviewCandidates(0, primMastery, blindMastery, ReviewEvidence{})
+	if len(masteryCands) != 3 {
+		t.Fatalf("expected 3 distinct mastery options (partial/wrong/correct), got %d: %+v", len(masteryCands), masteryCands)
+	}
+	outcomes := map[string]bool{}
+	for _, c := range masteryCands {
+		outcomes[c.Outcome] = true
+	}
+	if !outcomes["correct"] || !outcomes["partial"] || !outcomes["wrong"] {
+		t.Fatalf("expected all 3 mastery verdicts covered, got %+v", masteryCands)
+	}
+	masteryPrompt := DisputeQuestion(primMastery, blindMastery, "", "对照原卷")
+	if strings.Contains(masteryPrompt, "学生写的是") {
+		t.Fatalf("long proof transcript must not dump into 学生写的是 prompt: %q", masteryPrompt)
+	}
+
+	rcDisagree := &QuestionRecheck{
+		Verdict:  "wrong",
+		Score:    &zero,
+		MaxScore: 0,
+		Comment:  "未建立完整全等条件",
+		Evidence: ReviewEvidence{Reading: blindMastery.Reading},
+	}
+	ComparePrimaryAndBlindRecheck(RecheckPrimarySummary{
+		QuestionNo: "1(2)(1)", Verdict: "partial", Score: &zero, MaxScore: 0,
+		Status: "needs_review", StudentAnswerLatex: primMastery.Reading,
+	}, rcDisagree, stdProof)
+	for _, iss := range rcDisagree.Issues {
+		if strings.Contains(iss, "初审得分 0") {
+			t.Fatalf("0-point mastery disagreement must report verdicts instead of 初审得分 0: %q", iss)
+		}
+	}
+
+	// Same-verdict prose twins on mastery item collapse redundant twin and still offer full 3-tier choices
+	proseTwinCands := BuildReviewCandidates(0,
+		ReadingOption{Reading: "\\frac{CE}{DG}=\\frac{DG}{DP}=k", Outcome: "partial", EarnedScore: &zero, Rationale: "中间相似不成立"},
+		ReadingOption{Reading: "设 DP=PG=2，则 CD=2k。连 DE，DE=CE，最终 CE/DG=DG/DP=k。", Outcome: "partial", EarnedScore: &zero, Rationale: "比例替换有误"},
+		ReviewEvidence{},
+	)
+	if len(proseTwinCands) != 3 {
+		t.Fatalf("expected prose twin collapsed into 3 distinct mastery options, got %d: %+v", len(proseTwinCands), proseTwinCands)
+	}
 }

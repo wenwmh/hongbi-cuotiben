@@ -99,10 +99,17 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 	}
 	primary := grader.ReadingOption{Reading: v.PrimaryReading, Outcome: v.Verdict, EarnedScore: v.Score, Rationale: v.Comment,
 		StepScores: reviewSteps(v.StepScores), PartScores: parsePartResults(v.PartResults)}
+	if len(e.Parts) == 0 && len(primary.PartScores) == 0 {
+		v.RecheckPartResults = nil
+	}
 	blind := grader.ReadingOption{}
 	if rc.Status == "pending" && grader.SameScore(rc.MaxScore, v.MaxScore) {
+		blindParts := parsePartResults(a.PartResults)
+		if len(e.Parts) == 0 && len(primary.PartScores) == 0 {
+			blindParts = nil
+		}
 		blind = grader.ReadingOption{Reading: v.RecheckReading, Outcome: rc.Verdict, EarnedScore: rc.Score, Rationale: rc.Comment,
-			StepScores: reviewSteps(rc.StepScores), PartScores: parsePartResults(a.PartResults)}
+			StepScores: reviewSteps(rc.StepScores), PartScores: blindParts}
 	}
 	e.HasIssues = len(rc.Issues) > 0 || derefStr(a.Reason) == "recheck_issues_flagged"
 	v.ReviewCandidates = grader.BuildReviewCandidates(v.MaxScore, primary, blind, e)

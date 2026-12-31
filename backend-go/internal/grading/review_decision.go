@@ -243,7 +243,11 @@ func (req resolveRecheckReq) applyReview(
 		}
 		if rc.Score != nil {
 			sc := *rc.Score
-			normParts, pErr := validateCompositePartAdoption(rc.Verdict, rc.Score, live.MaxScore, rc.PartResults, liveParts, stdParts)
+			rcParts := rc.PartResults
+			if len(stdParts) == 0 && len(liveParts) == 0 {
+				rcParts = nil
+			}
+			normParts, pErr := validateCompositePartAdoption(rc.Verdict, rc.Score, live.MaxScore, rcParts, liveParts, stdParts)
 			if pErr != nil {
 				return live, audit, pErr
 			}
@@ -305,7 +309,10 @@ func (audit recheckAuditState) withDecision(raw []byte, source string) recheckAu
 }
 
 func adoptReading(row *sqlcgen.QuestionResult, reading string) {
-	if row.StudentAnswerLatex == reading {
+	if row.StudentAnswerLatex == reading || strings.TrimSpace(reading) == "" {
+		return
+	}
+	if strings.TrimSpace(row.StudentAnswerLatex) != "" && !grader.IsAdoptableAnswerReading(reading) {
 		return
 	}
 	row.StudentAnswerLatex = reading

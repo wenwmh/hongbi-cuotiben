@@ -71,20 +71,34 @@ function DualPassMarksTable({ item }: { item: QuestionResult }) {
 function IntentSummaryBlock({ text }: { text?: string }) {
   const raw = text?.trim();
   if (!raw) return null;
+  const isStepTranscript = raw.startsWith('学生的解题过程：');
   const stripped = raw.replace(/^学生的解题过程：\s*/, '');
   const lines = stripped
     .split(/\n+|(?<=[。；;])\s*(?=\(\d|\d+[.、]|又\s*∵|∵|∴)/)
     .map((s) => s.replace(/^[；;\s]+|[；;\s]+$/g, '').trim())
     .filter(Boolean);
-  const isLongSteps = raw.startsWith('学生的解题过程：') || raw.length > 120 || lines.length >= 3;
-  if (!isLongSteps) {
-    return (
-      <div className="review-intent-inline">
-        <span className="review-field-label">解题思路</span>
-        <div className="text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-          <MathText text={raw} />
+  const showAsNumberedSteps = isStepTranscript || (lines.length >= 3 && !/^学生/.test(stripped));
+  if (!showAsNumberedSteps) {
+    if (stripped.length <= 180) {
+      return (
+        <div className="review-intent-inline">
+          <span className="review-field-label">解题思路</span>
+          <div className="text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
+            <MathText text={stripped} />
+          </div>
         </div>
-      </div>
+      );
+    }
+    return (
+      <details className="review-fold">
+        <summary>
+          <span>解题思路概括</span>
+          <small>展开</small>
+        </summary>
+        <div className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+          <MathText text={stripped} />
+        </div>
+      </details>
     );
   }
   return (

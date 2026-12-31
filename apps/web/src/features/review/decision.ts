@@ -6,6 +6,7 @@ import {
   buildCandidateChips,
   hasDistinctCandidateReadings,
   isBoilerplateRationale,
+  isCompactFormulaReading,
   type CandidateCardModel,
   type CandidateChip,
 } from './candidateModel';
@@ -15,6 +16,7 @@ export {
   buildCandidateChips,
   hasDistinctCandidateReadings,
   isBoilerplateRationale,
+  isCompactFormulaReading,
   type CandidateCardModel,
   type CandidateChip,
 };
@@ -147,7 +149,7 @@ export function candidates(item: ReviewResult): Candidate[] {
         label: candidateText(option),
         title: option.label,
         rationale: cleanRat,
-        reading: showReading ? option.reading : undefined,
+        reading: showReading && isCompactFormulaReading(option.reading) ? option.reading : undefined,
         chips: buildCandidateChips(option, base, item.reviewCandidates, Boolean(cleanRat)),
         score: option.earnedScore,
         outcome: option.outcome,

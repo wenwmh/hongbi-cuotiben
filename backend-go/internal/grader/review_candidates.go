@@ -16,6 +16,12 @@ func primaryCandidateLabel(maxScore float64, primary, blind ReadingOption) (stri
 	hasBlind := blind.EarnedScore != nil || strings.TrimSpace(blind.Outcome) != ""
 	cleanRat := CleanReviewRequestTail(primary.Rationale)
 	if hasBlind {
+		if maxScore == 0 && primary.Outcome != "" && primary.Outcome != "review" && primary.Outcome != blind.Outcome {
+			return "按初审判" + verdictLabelCN(primary.Outcome), cleanRat
+		}
+		if maxScore > 0 && primary.EarnedScore != nil && blind.EarnedScore != nil && !sameOptScore(primary.EarnedScore, blind.EarnedScore) {
+			return fmt.Sprintf("按初审给 %g 分", *primary.EarnedScore), cleanRat
+		}
 		return "采纳初审", cleanRat
 	}
 	if part := singleUncertainCompositePart(primary.PartScores); part != nil {
@@ -80,6 +86,32 @@ func fallbackAlternativeLabel(maxScore float64, a ReadingOption, index int) stri
 	return fmt.Sprintf("备选判法 %d", index+1)
 }
 
+func blindCandidateLabel(maxScore float64, primary, blind ReadingOption) string {
+	if maxScore == 0 && blind.Outcome != "" && blind.Outcome != "review" && blind.Outcome != primary.Outcome {
+		return "按复核判" + verdictLabelCN(blind.Outcome)
+	}
+	if maxScore > 0 && primary.EarnedScore != nil && blind.EarnedScore != nil && !sameOptScore(primary.EarnedScore, blind.EarnedScore) {
+		return fmt.Sprintf("按独立复核给 %g 分", *blind.EarnedScore)
+	}
+	return "采纳独立复核"
+}
+
+func isProseOnlyTwin(primary, blind ReadingOption) bool {
+	if primary.Outcome == "" || blind.Outcome == "" || primary.Outcome != blind.Outcome {
+		return false
+	}
+	if !sameOptScore(primary.EarnedScore, blind.EarnedScore) ||
+		haveStepScoreDisagreement(primary.StepScores, blind.StepScores) ||
+		HavePartResultsDisagreement(primary.PartScores, blind.PartScores) {
+		return false
+	}
+	// Preserve genuine short atomic reading splits (e.g. "x=1" vs "x=-1"), collapse multi-sentence proof transcripts.
+	if IsShortAtomicReading(primary.Reading) && IsShortAtomicReading(blind.Reading) && differentReadings(primary.Reading, blind.Reading) {
+		return false
+	}
+	return true
+}
+
 // BuildReviewCandidates projects deterministic options on both read and locked decision paths.
 func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e ReviewEvidence) []ReviewCandidate {
 	result := []ReviewCandidate{}
@@ -109,22 +141,30 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 	}
 	if len(e.Parts) == 0 {
 		parts := primary.PartScores
-		if len(parts) == 0 {
+		if len(parts) == 0 && primary.EarnedScore == nil && len(blind.PartScores) >= 2 {
 			parts = blind.PartScores
 		}
 		for _, part := range parts {
 			e.Parts = append(e.Parts, StandardPartItem{ID: part.PartID, PartNo: part.PartNo, MaxScore: part.MaxScore})
 		}
 	}
+	if len(e.Parts) == 0 && len(primary.PartScores) == 0 && len(blind.PartScores) > 0 {
+		blind.PartScores = nil
+	}
 
 	primLabel, primRat := primaryCandidateLabel(maxScore, primary, blind)
 	primaryForCard := primary
 	primaryForCard.Rationale = primRat
 	add("primary", primLabel, primaryForCard)
-	add("alternate", "采纳独立复核", blind)
+	if !isProseOnlyTwin(primary, blind) {
+		add("alternate", blindCandidateLabel(maxScore, primary, blind), blind)
+	}
 	for i, a := range e.Alternatives {
 		if i >= 3 {
 			break
+		}
+		if !IsAdoptableAnswerReading(a.Reading) && IsAdoptableAnswerReading(primary.Reading) {
+			a.Reading = primary.Reading
 		}
 		addNext(fallbackAlternativeLabel(maxScore, a, i), a)
 	}
@@ -132,9 +172,10 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 	if singleConfirmed {
 		return result
 	}
-	// Keep two-sided same-score reading/step-swap pairs minimal unless they split
-	// across distinct totals (e.g. full vs zero) where intermediate credit helps.
-	if len(result) >= 2 && primary.EarnedScore != nil && blind.EarnedScore != nil && sameOptScore(primary.EarnedScore, blind.EarnedScore) {
+	// Keep two-sided same-score reading/step-swap pairs minimal on scored items unless they split
+	// across distinct totals or verdicts (and never truncate 0-point mastery ladders).
+	if maxScore > 0 && len(result) >= 2 && primary.Outcome == blind.Outcome &&
+		primary.EarnedScore != nil && blind.EarnedScore != nil && sameOptScore(primary.EarnedScore, blind.EarnedScore) {
 		return result
 	}
 	basis := primary
@@ -177,9 +218,15 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 	}
 
 	// 3. Standard ladder fallback (partial -> full -> zero -> half-credit).
-	for _, level := range []struct{ mode, label string }{
+	ladderLevels := []struct{ mode, label string }{
 		{"partial", "关键步骤部分给分"}, {"correct", "认可作答，按满分计"}, {"wrong", "推导依据不足，不给分"}, {"half", "给部分过程或结论分"},
-	} {
+	}
+	if maxScore == 0 {
+		ladderLevels = []struct{ mode, label string }{
+			{"correct", "认可作答，判正确"}, {"partial", "判半对（部分掌握）"}, {"wrong", "推导依据不足，判错误"},
+		}
+	}
+	for _, level := range ladderLevels {
 		if len(result) >= 4 {
 			break
 		}
@@ -294,6 +341,21 @@ func ladderOption(maxScore float64, basis ReadingOption, e ReviewEvidence, mode 
 	}
 	total = RoundScore2(total)
 	a.EarnedScore = &total
+	if maxScore == 0 && len(a.PartScores) == 0 {
+		switch mode {
+		case "partial":
+			a.Rationale = "核心思路或最终结论成立，中间推导存在跳步或瑕疵，按半对计。"
+			return a, true
+		case "correct":
+			a.Rationale = "核心推导依据与最终结论均成立，判为正确。"
+			return a, true
+		case "wrong":
+			a.Rationale = "关键推导依据不成立，判为错误。"
+			return a, true
+		default:
+			return a, false
+		}
+	}
 	switch mode {
 	case "partial":
 		if first == "" || total <= 0 || total >= maxScore {
