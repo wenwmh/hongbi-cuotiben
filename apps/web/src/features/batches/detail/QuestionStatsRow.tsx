@@ -59,16 +59,22 @@ export function QuestionStatsRow({ detail, calibration, lecture, row }: {
         </td>
         <td className="whitespace-nowrap px-3 py-2.5 sm:px-4">
           {row.paperQuestionId ? (
-            <Badge tone="info">已关联原题</Badge>
+            <Badge tone="info">题库原题</Badge>
           ) : (
-            <Badge tone="neutral">按题号聚合</Badge>
+            <Badge tone="neutral">答卷直批</Badge>
           )}
         </td>
         <td className="whitespace-nowrap px-3 py-2.5 font-mono-data sm:px-4">{row.count}</td>
         <td className="whitespace-nowrap px-3 py-2.5 font-mono-data sm:px-4">
-          {formatScore(row.averageScore)}
-          {row.maxScore != null && (
-            <span className="text-[var(--ink-muted)]"> / {formatScore(row.maxScore)}</span>
+          {row.maxScore === 0 ? (
+            <span>掌握率 {formatPercent(1 - row.errorRate)}</span>
+          ) : (
+            <>
+              {formatScore(row.averageScore)}
+              {row.maxScore != null && (
+                <span className="text-[var(--ink-muted)]"> / {formatScore(row.maxScore)}</span>
+              )}
+            </>
           )}
         </td>
         <td className="whitespace-nowrap px-3 py-2.5 sm:px-4">
@@ -218,7 +224,9 @@ export function QuestionStatsRow({ detail, calibration, lecture, row }: {
                         {sp.label}
                       </Link>
                       <Badge tone={vm.tone}>
-                        {vm.symbol} {formatScore(sp.score)}/{formatScore(sp.maxScore)}
+                        {sp.maxScore > 0
+                          ? `${vm.symbol} ${formatScore(sp.score)}/${formatScore(sp.maxScore)}`
+                          : `${vm.symbol} ${vm.label}`}
                       </Badge>
                     </div>
                     {sp.studentAnswerLatex && (

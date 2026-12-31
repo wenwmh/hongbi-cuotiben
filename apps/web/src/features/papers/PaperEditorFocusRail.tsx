@@ -74,8 +74,8 @@ export function EditorPreview({ focus, children }: { focus: boolean; children: R
   const preview = <div className="min-w-0 space-y-4 overflow-y-auto bg-[var(--bg-canvas)] p-4 sm:p-5">{children}</div>;
   if (!focus) return preview;
   return (
-    <details className="sticky top-0 z-10 order-first shrink-0 border-b [&>div]:max-h-[38vh] border-[var(--border-default)] bg-white">
-      <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-[var(--ink-primary)]">实时预览与配图重绘</summary>
+    <details className="group sticky top-0 z-10 order-first shrink-0 border-b border-[var(--brand-border)]/70 bg-[var(--brand-tint)]/30 [&>div]:max-h-[42vh]">
+      <summary className="flex cursor-pointer items-center justify-between px-4 py-2.5 text-sm font-semibold text-[var(--brand-ink)] hover:bg-[var(--brand-tint)]/55 after:text-xs after:font-normal after:text-[var(--ink-secondary)] after:content-['点击展开公式排版与配图重绘_▾'] group-open:after:content-['收起预览_▴']">实时预览与配图重绘</summary>
       {preview}
     </details>
   );

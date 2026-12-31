@@ -57,8 +57,14 @@ func (s *Service) handleListSummaries(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
+	paperIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		paperIDs = append(paperIDs, row.ID)
+	}
+	statsByPaper := s.loadPaperItemStats(r.Context(), paperIDs)
 	out := make([]PaperListSummary, 0, len(rows))
 	for _, row := range rows {
+		st := statsByPaper[row.ID]
 		out = append(out, PaperListSummary{
 			ID:                 row.ID,
 			OwnerID:            row.OwnerID,
@@ -72,6 +78,8 @@ func (s *Service) handleListSummaries(w http.ResponseWriter, r *http.Request) er
 			SourceFileCount:    row.SourceFileCount,
 			AnswerFileCount:    row.AnswerFileCount,
 			AllSourceFilesWord: row.AllSourceFilesWord,
+			QuestionCount:      st.count,
+			TotalScore:         st.totalScore,
 			CreatedAt:          formatTime(row.CreatedAt),
 			UpdatedAt:          formatTime(row.UpdatedAt),
 		})
@@ -100,9 +108,19 @@ func (s *Service) handleListPapers(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
+	paperIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		paperIDs = append(paperIDs, row.ID)
+	}
+	statsByPaper := s.loadPaperItemStats(r.Context(), paperIDs)
 	out := make([]PaperView, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, toPaperView(row))
+		pv := toPaperView(row)
+		if st, ok := statsByPaper[row.ID]; ok {
+			pv.QuestionCount = st.count
+			pv.TotalScore = st.totalScore
+		}
+		out = append(out, pv)
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, out)
 	return nil
@@ -125,22 +143,88 @@ func (s *Service) handleGetPaper(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	sourcePages := s.loadPaperItemSourcePages(r.Context(), p.ID)
+	var totalScore float64
 	views := make([]PaperQuestionView, 0, len(qs))
 	for _, q := range qs {
-		views = append(views, pqRowToView(
+		totalScore += q.MaxScore
+		qv := pqRowToView(
 			q.ID, q.PaperID, q.OwnerID, q.QuestionID, q.OrderIndex, q.No, q.Kind, q.MaxScore,
 			q.PartScoresOverride, q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
 			q.AnswerLatex, q.AnalysisLatex, q.AnswerSource, q.FigureKind, q.DiagramSpec,
 			q.FigureSvg, q.FigureTikz, q.FigureCaption, q.FigureImageKey, q.FigureMode,
 			q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,
 			q.CreatedAt, q.UpdatedAt,
-		))
+		)
+		if pg, ok := sourcePages[q.ID]; ok {
+			qv.SourcePage = &pg
+		}
+		views = append(views, qv)
 	}
+	qCount := len(views)
+	pv := toPaperView(p, renderPaperFullLatex(p.Title, qs))
+	pv.QuestionCount = &qCount
+	pv.TotalScore = &totalScore
 	s.bridge.WriteJSON(w, http.StatusOK, PaperDetailView{
-		PaperView: toPaperView(p, renderPaperFullLatex(p.Title, qs)),
+		PaperView: pv,
 		Questions: views,
 	})
 	return nil
+}
+
+type paperItemAgg struct {
+	count      *int
+	totalScore *float64
+}
+
+func (s *Service) loadPaperItemStats(ctx context.Context, paperIDs []string) map[string]paperItemAgg {
+	out := make(map[string]paperItemAgg, len(paperIDs))
+	if len(paperIDs) == 0 || s.pool == nil {
+		return out
+	}
+	rows, err := s.pool.Query(ctx, `SELECT paper_id, count(*)::int, coalesce(sum(max_score), 0)::float8
+  FROM paper_items WHERE paper_id = ANY($1::text[]) GROUP BY paper_id`, paperIDs)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid string
+		var cnt int
+		var score float64
+		if err := rows.Scan(&pid, &cnt, &score); err == nil {
+			c, sc := cnt, score
+			out[pid] = paperItemAgg{count: &c, totalScore: &sc}
+		}
+	}
+	return out
+}
+
+func (s *Service) loadPaperItemSourcePages(ctx context.Context, paperID string) map[string]int {
+	out := make(map[string]int)
+	if paperID == "" || s.pool == nil {
+		return out
+	}
+	rows, err := s.pool.Query(ctx, `SELECT pi.id, COALESCE(pi.source_page, (
+   SELECT min(dp.page_index)::int
+   FROM spatial_regions sr
+   JOIN document_pages dp ON dp.id = sr.document_page_id
+   WHERE sr.target_id = pi.id AND dp.owner_type = 'paper'
+  ))
+  FROM paper_items pi
+  WHERE pi.paper_id = $1`, paperID)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var pg *int
+		if err := rows.Scan(&id, &pg); err == nil && pg != nil && *pg >= 1 {
+			out[id] = *pg
+		}
+	}
+	return out
 }
 
 type patchPaperRequest struct {

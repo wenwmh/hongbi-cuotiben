@@ -189,7 +189,7 @@ export function ReviewWorkbench({ batchId }: { batchId: string }) {
       }}
     />
     <ModalDialog open={help} onOpenChange={setHelp} title="复核快捷键" description="仅在目标页原卷加载成功后启用判分快捷键。">
-      <p>Y 确认方案 A　N 展开判法　1–3 选择当前可见判法　Esc 收起</p>
+      <p>Y 采纳方案 A（首选判法）　1–3 直接选择方案 B–D　Esc 取消手动调整</p>
       <p>S 暂挂　M 手动判分　R 原题对照　L 局部放大　Z 撤销</p>
     </ModalDialog>
   </div>;

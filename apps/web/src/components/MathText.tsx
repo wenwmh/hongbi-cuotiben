@@ -1355,7 +1355,7 @@ function formatSummaryFragment(input: string, inMathMode: boolean, depth = 0): s
 
       // 换行 \\
       if (i + 1 < len && input[i + 1] === '\\') {
-        out = out.replace(/[ \t]+$/, '') + '; ';
+        out = out.replace(/[,，;； \t]+$/, '') + '; ';
         i += 2;
         continue;
       }

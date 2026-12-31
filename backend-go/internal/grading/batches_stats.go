@@ -154,8 +154,11 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		slotID                *string
 		questionID            *string
 		count                 int
-		sum                   float64
-		maxSum                float64
+		scoredSettled         int
+		scoredSum             float64
+		scoredSettledMaxSum   float64
+		scoredAll             int
+		scoredAllMaxSum       float64
 		firstWrongExcerpt     string
 		errorTagCounts        map[string]int
 		stepOrder             []string
@@ -209,7 +212,10 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 					v.errorTagCounts[*qr.ErrorTag]++
 				}
 			}
-			v.maxSum += qr.MaxScore
+			if qr.MaxScore > 0 {
+				v.scoredAll++
+				v.scoredAllMaxSum += qr.MaxScore
+			}
 			if v.firstWrongExcerpt == "" && qr.WrongExcerptLatex != nil && strings.TrimSpace(*qr.WrongExcerptLatex) != "" {
 				v.firstWrongExcerpt = strings.TrimSpace(*qr.WrongExcerptLatex)
 			}
@@ -224,7 +230,11 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 				v.calibratableCount++
 			}
 			if settled {
-				v.sum += *qr.Score
+				if qr.MaxScore > 0 {
+					v.scoredSettled++
+					v.scoredSum += *qr.Score
+					v.scoredSettledMaxSum += qr.MaxScore
+				}
 				if !qr.StepScoresOverridden {
 					for _, st := range parseStepScores(qr.StepScores) {
 						sk := "step:" + strings.TrimSpace(st.Step)
@@ -335,12 +345,22 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 		}
 		var avgScore, maxScore *float64
 		if v.settled.ApplicableCount > 0 {
-			a := v.sum / float64(v.settled.ApplicableCount)
-			avgScore = &a
-		}
-		if v.count > 0 {
-			m := v.maxSum / float64(v.count)
-			maxScore = &m
+			if v.scoredSettled > 0 && v.scoredSettled*2 >= v.settled.ApplicableCount {
+				a := v.scoredSum / float64(v.scoredSettled)
+				m := v.scoredSettledMaxSum / float64(v.scoredSettled)
+				avgScore, maxScore = &a, &m
+			} else {
+				zero := 0.0
+				avgScore, maxScore = &zero, &zero
+			}
+		} else if v.count > 0 {
+			if v.scoredAll > 0 && v.scoredAll*2 >= v.count {
+				m := v.scoredAllMaxSum / float64(v.scoredAll)
+				maxScore = &m
+			} else {
+				zero := 0.0
+				maxScore = &zero
+			}
 		}
 		stepStats := make([]batchStepStat, 0, len(v.stepOrder))
 		for _, sk := range v.stepOrder {

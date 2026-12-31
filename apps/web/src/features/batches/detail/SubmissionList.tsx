@@ -1,18 +1,16 @@
-import { useState } from 'react';
+import { useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import * as Popover from '@radix-ui/react-popover';
-import { claimSubmission, isInternalUsername } from '@/lib/internalGradingApi';
 import { patchSearchParams } from '@/lib/urlState';
-import type { Submission, User } from '@hongbi/schema';
 import { RotateCw, Download, Trash2 } from 'lucide-react';
 import { api } from '@/lib/api';
-import { formatScore, getSubmissionStatusMeta } from '@/lib/format';
+import { formatPercent, formatScore, getSubmissionStatusMeta } from '@/lib/format';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
-import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { Badge, Button, Card } from '@/components/ui/primitives';
 import { useToast } from '@/app/providers';
+import { masteryBySubmission } from '../../mistakes/assessment';
 import { BatchOnlineAssignmentRoster } from '../BatchOnlineAssignmentSection';
+import { ClaimStudent } from './ClaimStudent';
 import type { useSubmissionActions } from './useSubmissionActions';
 import type { useAnswerImport } from './useAnswerImport';
 import type { LoadedBatch } from './useBatchDetail';
@@ -24,10 +22,11 @@ export function SubmissionList({ detail, actions, uploads }: {
 }) {
   const { push } = useToast();
   const navigate = useNavigate();
-  const { assignmentDetail, isUploadBatch, assignmentReady, assignmentActions, batch, submissions } = detail;
+  const { assignmentDetail, isUploadBatch, assignmentReady, assignmentActions, batch, submissions, statsQuery } = detail;
   const { setDeleteSubTarget, retrySubLock, retrySubMutation } = actions;
   const { rosterQuery } = uploads;
   const [, setParams] = useSearchParams();
+  const mastery = useMemo(() => masteryBySubmission(statsQuery.data ?? []), [statsQuery.data]);
   const rosterSubmissionIdSet = new Set(
     (assignmentDetail?.roster ?? [])
       .map((r) => r.submissionId)
@@ -120,7 +119,7 @@ export function SubmissionList({ detail, actions, uploads }: {
                           )}
                         </td>
                         <td className="whitespace-nowrap px-3 py-3.5 font-mono-data text-[16px] font-bold tabular-nums text-[var(--ink-primary)] sm:px-4">
-                          {sub.totalScore !== null ? (
+                          {sub.totalScore !== null && (sub.maxScore === null || sub.maxScore > 0 || sub.totalScore > 0) ? (
                             <>
                               {formatScore(sub.totalScore)}
                               {sub.maxScore !== null && (
@@ -130,6 +129,14 @@ export function SubmissionList({ detail, actions, uploads }: {
                                 </span>
                               )}
                             </>
+                          ) : sub.status === 'done' ? (
+                            mastery.has(sub.id) ? (
+                              <span className="text-sm font-semibold text-[var(--ink-primary)]">
+                                掌握 {formatPercent(mastery.get(sub.id)!)}
+                              </span>
+                            ) : (
+                              <span className="font-sans text-xs font-normal text-[var(--ink-muted)]">按对错批阅</span>
+                            )
                           ) : (
                             <span className="text-[var(--ink-muted)]">—</span>
                           )}
@@ -231,60 +238,5 @@ export function SubmissionList({ detail, actions, uploads }: {
         </Card>
       )}
     </div>
-  );
-}
-
-function ClaimStudent({ sub, students, classId }: {
-  sub: Submission; students?: User[]; classId: string;
-}) {
-  const client = useQueryClient();
-  const { push } = useToast();
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState('');
-  const current = students?.find(student => student.id === sub.studentId);
-  const matches = students?.filter(student =>
-    [student.displayName, student.username].some(name => name?.toLowerCase().includes(query.trim().toLowerCase())),
-  );
-  const claim = useMutation({
-    mutationFn: (studentId: string | null) => claimSubmission(sub.id, { studentId }),
-    onSuccess: async () => {
-      setOpen(false);
-      await Promise.all([
-        client.invalidateQueries({ queryKey: ['batch', sub.batchId], exact: true }),
-        client.invalidateQueries({ queryKey: ['batch', sub.batchId, 'stats'] }),
-        client.invalidateQueries({ queryKey: ['batch', sub.batchId, 'report'] }),
-        client.invalidateQueries({ queryKey: ['submission', sub.id] }),
-        client.invalidateQueries({ queryKey: ['class-student-mistakes', classId] }),
-      ]);
-    },
-    onError: (error) => push(error.message, 'error'),
-  });
-  const action = sub.studentId ? '改绑' : '认领';
-  return (
-    <Popover.Root open={open} onOpenChange={next => { setOpen(next); setQuery(''); }}>
-      <Popover.Trigger disabled={!students || claim.isPending} className="hb-link mt-1"
-        aria-label={sub.label + ' · ' + action + '学生'}>
-        {sub.studentId ? (current?.displayName || current?.username || '已关联') : '未绑定学生'} · {action} ▾
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content align="start" sideOffset={4} aria-label={action + '学生'}
-          className="z-50 w-60 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-sm shadow-lg">
-          <Input aria-label="搜索本班学生" placeholder="输入姓名或学号" value={query} onChange={e => setQuery(e.target.value)} />
-          <div className="mt-1 max-h-56 overflow-y-auto">
-            {matches?.map(student => (
-              <button key={student.id} disabled={claim.isPending || student.id === sub.studentId}
-                className="block w-full rounded px-2 py-2 text-left hover:bg-[var(--bg-subtle)] disabled:opacity-50"
-                onClick={() => claim.mutate(student.id)}>
-                {student.displayName || student.username}
-                {student.displayName && !isInternalUsername(student.username) && <small> · {student.username}</small>}
-              </button>
-            ))}
-            {!matches?.length && <p className="p-2">{students?.length ? '未找到学生' : '请先在班级页录入名单'}</p>}
-          </div>
-          {sub.studentId && <button className="hb-link p-2" disabled={claim.isPending}
-            onClick={() => claim.mutate(null)}>解除绑定</button>}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
   );
 }

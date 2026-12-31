@@ -37,13 +37,28 @@ func TestTaxonomyLifecycle(t *testing.T) {
 	if rec := e.do(e.teacher2.Cookie, "DELETE", "/api/taxonomy/"+leaf.ID, nil); rec.Code != 404 {
 		t.Fatal(rec.Code)
 	}
-	_, err := e.pg.Pool.Exec(t.Context(), `INSERT INTO questions(id,owner_id,stem_latex,created_at,updated_at)
-  VALUES ('qa',$1,'求面积',now(),now()),('qb',$1,'求周长',now(),now())`, e.teacher1.ID)
+	_, err := e.pg.Pool.Exec(t.Context(), `INSERT INTO questions(id,owner_id,stem_latex,knowledge_points,created_at,updated_at)
+  VALUES ('qa',$1,'求面积','["AI建议未入库考点"]',now(),now()),('qb',$1,'求周长','["AI建议未入库考点"]',now(),now())`, e.teacher1.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// AI suggestions in knowledge_points must not auto-create taxonomy_nodes until explicitly adopted by teacher.
+	preNodes := decodeJSON[[]node](t, call("GET", "taxonomy?subject=", nil, 200))
+	if len(preNodes) != 2 {
+		t.Fatalf("expected only 2 teacher-created taxonomy nodes, got %v", preNodes)
+	}
+	adopted := decodeJSON[node](t, call("POST", "taxonomy", map[string]string{"name": "AI建议未入库考点"}, 201))
+	if adopted.QuestionCount != 2 {
+		t.Fatalf("expected adopting suggestion to auto-link 2 questions, got %d", adopted.QuestionCount)
+	}
+	call("DELETE", "taxonomy/"+adopted.ID, nil, 204)
 	batch := map[string]any{"questionIds": []string{"qa", "qb"}, "mode": "replace", "topicIds": []string{leaf.ID}}
 	call("POST", "questions/batch-taxonomy", batch, 200)
+	unused := decodeJSON[node](t, call("POST", "taxonomy", map[string]string{"name": "空候选分类"}, 201))
+	pruned := decodeJSON[struct{ Deleted int }](t, call("POST", "taxonomy/prune", map[string]string{"subject": ""}, 200))
+	if pruned.Deleted != 1 || unused.ID == "" {
+		t.Fatalf("expected prune to delete only the 1 unused leaf node, got %v", pruned)
+	}
 	page := decodeJSON[pool.ListPoolQuestionsResponse](t, call("GET", "questions?poolStatus=all&topicId="+root.ID, nil, 200))
 	if page.Total != 2 {
 		t.Fatalf("subtree count: %d", page.Total)

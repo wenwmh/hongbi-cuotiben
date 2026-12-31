@@ -5,7 +5,8 @@ export function scoreDistribution(doneSubs: readonly Submission[], clearCount: n
     (s): s is Submission & { totalScore: number; maxScore: number } =>
       s.totalScore !== null && s.maxScore !== null && s.maxScore > 0,
   );
-  const byMastery = scored.length === 0;
+  const byMastery =
+    scored.length === 0 || (scored.length * 2 < doneSubs.length && mastery.size > scored.length);
   const refMax = byMastery ? 100 : Math.max(...scored.map(s => s.maxScore));
   const uniformMax = scored.every(s => Math.abs(s.maxScore - refMax) < 0.01);
   const points = byMastery ? doneSubs.flatMap(sub => {
@@ -58,7 +59,7 @@ export function scoreDistribution(doneSubs: readonly Submission[], clearCount: n
   });
 
   const maxRow = placedDots.reduce((m, d) => Math.max(m, d.row), 0);
-  const canvasHeight = Math.max(88, Math.min(200, (maxRow + 1) * 13 + 26));
+  const canvasHeight = Math.max(68, Math.min(180, (maxRow + 1) * 13 + 22));
 
   const sortedScores = points.map((p) => p.scaled).sort((a, b) => a - b);
   const mean = sortedScores.reduce((acc, v) => acc + v, 0) / sortedScores.length;

@@ -21,7 +21,7 @@ export function MistakesPage() {
           size="md"
           value={active}
           options={[
-            { value: 'library', label: '班级高频错题' },
+            { value: 'library', label: '共性错题库' },
             { value: 'report', label: '讲评报告' },
             { value: 'history', label: '个人历史错题本' },
           ]}

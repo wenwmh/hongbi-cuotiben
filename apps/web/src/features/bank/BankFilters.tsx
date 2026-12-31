@@ -9,6 +9,11 @@ export function BankFilters({ bank }: { bank: BankState }) {
     papers, filters, setFilters, byPaper, setByPaper, sources, page, all, waiting, filter,
     reset,
   } = bank;
+  const scopedTotal = all.data
+    ? filters.status === 'all'
+      ? all.data.total
+      : all.data.items.filter((q) => q.poolStatus === filters.status).length
+    : page.data?.total;
   return (
     <>
       <nav aria-label="题库目录" className="hb-panel hb-tree">
@@ -32,7 +37,7 @@ export function BankFilters({ bank }: { bank: BankState }) {
           onClick={reset}
         >
           <Layers size={15} />
-          全部题目<span>{all.data?.total ?? page.data?.total}</span>
+          全部题目<span>{scopedTotal}</span>
         </button>
         <div className="hb-branches">
           {byPaper

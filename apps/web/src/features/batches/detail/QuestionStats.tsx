@@ -59,9 +59,9 @@ export function QuestionStats({ detail, calibration, lecture }: {
             <thead className="border-b border-[var(--border-default)] bg-[var(--bg-subtle)] text-xs font-medium text-[var(--ink-secondary)]">
               <tr>
                 <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">题号（点击展开全班对比）</th>
-                <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">关联题库</th>
+                <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">题源</th>
                 <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">已批人数</th>
-                <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">平均得分</th>
+                <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">均分 / 掌握度</th>
                 <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">失分率</th>
                 <th className="whitespace-nowrap px-3 py-2.5 sm:px-4">高频错因分布</th>
                 <th className="whitespace-nowrap px-3 py-2.5 text-right sm:px-4">课堂讲评与校准</th>

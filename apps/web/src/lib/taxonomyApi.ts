@@ -25,6 +25,12 @@ export const taxonomyApi = {
   remove(id: string) {
     return requestJson<void>('/taxonomy/' + encodeURIComponent(id), { method: 'DELETE' });
   },
+  prune(subject?: string) {
+    return requestJson<{ deleted: number }>('/taxonomy/prune', {
+      method: 'POST',
+      body: JSON.stringify(subject === undefined ? {} : { subject }),
+    });
+  },
   batch(input: BatchTaxonomyInput) {
     return requestJson<{ count: number }>('/questions/batch-taxonomy', {
       method: 'POST', body: JSON.stringify(input),

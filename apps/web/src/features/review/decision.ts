@@ -8,7 +8,34 @@ export type GradePatch = Parameters<typeof api.patchResult>[1];
 type CandidateKey = ReviewCandidate['key'];
 export type Decision = { choice: 'primary' | 'recheck' } | { patch: GradePatch }
   | { candidateKey: CandidateKey } | { action: 'defer' | 'request-retake' | 'resume' };
-export type Candidate = { label: string; score: number; outcome?: ReviewResult['verdict']; decision: Decision };
+export type Candidate = {
+  label: string;
+  title?: string;
+  rationale?: string;
+  reading?: string;
+  chips?: CandidateChip[];
+  score: number;
+  outcome?: ReviewResult['verdict'];
+  decision: Decision;
+};
+
+export interface CandidateChip {
+  id: string;
+  text: string;
+  changed: boolean;
+  tone: 'correct' | 'partial' | 'wrong';
+}
+
+export interface CandidateCardModel {
+  badge: string;
+  title: string;
+  scoreText: string;
+  tone: 'correct' | 'partial' | 'wrong' | 'neutral';
+  reading?: string;
+  rationale?: string;
+  chips: CandidateChip[];
+  recommended?: boolean;
+}
 
 const categories = {
   reading_diff: '读数分歧',
@@ -20,7 +47,7 @@ const categories = {
 export type ReviewResult = EnrichedSubmissionResult;
 
 const explanations: Record<string, string> = {
-  recheck_mode_off: '本批次已关闭独立复核',
+  recheck_mode_off: '本批次未开启独立复核',
   budget_exceeded: '已达到单卷自动复核上限，本题尚未复核',
   timeout: '独立复核超时',
   rate_limited: '独立复核请求过多，请稍后重试',
@@ -99,6 +126,71 @@ export function validScore(value: unknown, max: number): value is number {
 
 const round = (value: number) => Math.round(value * 100) / 100;
 
+function chipTone(verdict?: string, score?: number | null, maxScore?: number): 'correct' | 'partial' | 'wrong' {
+  if (verdict === 'correct' || (maxScore && maxScore > 0 && score === maxScore)) return 'correct';
+  if (verdict === 'partial' || (score && score > 0)) return 'partial';
+  return 'wrong';
+}
+
+export function buildCandidateChips(option: ReviewCandidate, baseline?: ReviewCandidate): CandidateChip[] {
+  if (option.partScores?.length) {
+    return option.partScores.map((p, idx) => {
+      const base = baseline?.partScores?.[idx];
+      const val = p.maxScore ? `${p.score ?? '—'}/${p.maxScore}` : masteryLabels[p.verdict];
+      const changed = Boolean(base && (base.verdict !== p.verdict || base.score !== p.score));
+      return {
+        id: p.partId || p.partNo || String(idx),
+        text: `${p.partNo} ${val}`,
+        changed,
+        tone: chipTone(p.verdict, p.score, p.maxScore),
+      };
+    });
+  }
+  if (option.stepScores?.length) {
+    return option.stepScores.map((s, idx) => {
+      const base = baseline?.stepScores?.[idx];
+      const shortStep = s.step.length > 12 ? s.step.slice(0, 12) + '…' : s.step;
+      const changed = Boolean(base && base.score !== s.score);
+      return {
+        id: s.stepId || String(idx),
+        text: `${shortStep} ${s.score}/${s.maxScore}`,
+        changed,
+        tone: chipTone(undefined, s.score, s.maxScore),
+      };
+    });
+  }
+  return [];
+}
+
+export function hasDistinctCandidateReadings(list?: readonly ReviewCandidate[]): boolean {
+  if (!list || list.length < 2) return false;
+  const norm = (s?: string) => (s ?? '').replace(/\s+/g, '').trim();
+  const nonEmpty = list.map((c) => norm(c.reading)).filter(Boolean);
+  return new Set(nonEmpty).size > 1;
+}
+
+export function buildCandidateCardModel(
+  option: ReviewCandidate,
+  index: number,
+  maxScore: number,
+  all?: readonly ReviewCandidate[],
+): CandidateCardModel {
+  const mastery = maxScore === 0;
+  const showReading = hasDistinctCandidateReadings(all) && Boolean(option.reading?.trim());
+  const baseline = index > 0 ? all?.[0] : undefined;
+  const cleanRationale = option.rationale?.trim();
+  return {
+    badge: `方案 ${'ABCD'[index] ?? index + 1}`,
+    title: option.label || (index === 0 ? '采纳初审' : '备选判法'),
+    scoreText: mastery ? masteryLabels[option.outcome] : `${option.earnedScore} / ${maxScore} 分`,
+    tone: chipTone(option.outcome, option.earnedScore, maxScore),
+    reading: showReading ? option.reading : undefined,
+    rationale: cleanRationale && cleanRationale !== option.label ? cleanRationale : undefined,
+    chips: buildCandidateChips(option, baseline),
+    recommended: index === 0,
+  };
+}
+
 export function candidateText(option: ReviewCandidate) {
   const steps = (option.stepScores ?? []).map((s) => s.step + ' ' + s.score + '/' + s.maxScore);
   const parts = (option.partScores ?? []).flatMap((p) => [
@@ -111,22 +203,40 @@ export function candidateText(option: ReviewCandidate) {
 export function candidates(item: ReviewResult): Candidate[] {
   const options: Candidate[] = [];
   if (Array.isArray(item.reviewCandidates) && item.reviewCandidates.length > 0) {
+    const showReading = hasDistinctCandidateReadings(item.reviewCandidates);
+    const base = item.reviewCandidates[0];
     for (const option of item.reviewCandidates.slice(1)) {
       if (!option || !['alternate', 'alternate_2', 'alternate_3'].includes(option.key)
         || !validScore(option.earnedScore, item.maxScore)) continue;
-      const label = candidateText(option);
-      options.push({ label, score: option.earnedScore, outcome: option.outcome, decision: { candidateKey: option.key } });
+      options.push({
+        label: candidateText(option),
+        title: option.label,
+        rationale: option.rationale?.trim() || undefined,
+        reading: showReading ? option.reading : undefined,
+        chips: buildCandidateChips(option, base),
+        score: option.earnedScore,
+        outcome: option.outcome,
+        decision: { candidateKey: option.key },
+      });
     }
     return options.slice(0, 3);
   }
   const recheck = item.recheck;
   if (recheck?.status === 'pending' && recheck.verdict !== 'review' && validScore(recheck.score, item.maxScore)) {
-    options.push({ label: '采纳独立复核', score: recheck.score, outcome: recheck.verdict, decision: { choice: 'recheck' } });
+    options.push({
+      label: '采纳独立复核',
+      title: '采纳独立复核',
+      rationale: recheck.comment?.trim() || undefined,
+      score: recheck.score,
+      outcome: recheck.verdict,
+      decision: { choice: 'recheck' },
+    });
   }
   if (!item.reviewCandidates?.length && item.maxScore > 0 && !item.partResults?.length) {
     for (const score of [item.maxScore, 0]) {
       if (score === item.score || options.some((option) => option.score === score)) continue;
-      options.push({ label: score ? '答案与过程正确，给满分' : '未达到采分要求', score, decision: { patch: { score } } });
+      const title = score ? '答案与过程正确，给满分' : '未达到采分要求';
+      options.push({ label: title, title, score, outcome: score ? 'correct' : 'wrong', decision: { patch: { score } } });
     }
   }
   return options.slice(0, 3);
@@ -152,7 +262,6 @@ export function points(item: ReviewResult): Point[] {
   if (item.stepScores?.length) return item.stepScores.map((step) => stepPoint(step));
   const source = item.paperQuestion ?? item.draftQuestion;
   if (!source?.rubric?.length || !(item.maxScore > 0)) return [];
-  // 调分会按原顺序回写整套规则，不能只过滤掉异常行。
   const rubric = rubricList.safeParse(source.rubric);
   if (!rubric.success || rubric.data.some(rule => !validScore(rule.points, item.maxScore))) return [];
   const total = rubric.data.reduce((sum, rule) => sum + rule.points, 0);

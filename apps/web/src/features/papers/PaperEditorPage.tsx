@@ -9,6 +9,7 @@ import { Button, EmptyState, Spinner } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import { SOLID_FOCUS_RING } from '../paper-builder/editorFocus';
 import { type PendingPaperDirtyAction } from './editor/dirtyAction';
+import { resolveQuestionSourcePage } from './editor/sourcePage';
 import { PaperHeader } from './editor/PaperHeader';
 import { PaperStage } from './editor/PaperStage';
 import { EditorDialogs } from './editor/EditorDialogs';
@@ -31,7 +32,7 @@ function preparePaperWorkspace(state: ReturnType<typeof usePaperWorkspace>, pape
     setFocusPartRequest, setEditorRevision, setShowFullLatex, setCopiedTex, setPhotoCaptureOpen,
     setMobileOutlineOpen, multiSelectMode, setMultiSelectMode, setSelectedQids, selectionAnchorQid,
     setSelectionAnchorQid, setMergeTargets, setMergeDialogOpen, setPendingDirtyAction,
-    bypassRouteBlockerRef, activeEditorHandleRef, page, showSourceViewer, questions,
+    bypassRouteBlockerRef, activeEditorHandleRef, page, setPage, showSourceViewer, questions,
   } = state.data;
   const { executePaperExport, handleRequestPaperExport } = state.exports;
   const { addQuestionMutation, retryMutation } = state.mutations;
@@ -85,6 +86,8 @@ function preparePaperWorkspace(state: ReturnType<typeof usePaperWorkspace>, pape
     }
     setSelectedQid(qid);
     setSelectionAnchorQid(qid);
+    const nextPage = resolveQuestionSourcePage(questions, qid, paper.pageCount);
+    if (nextPage !== null && nextPage !== page) setPage(nextPage);
   };
 
   const executePendingDirtyAction = (action: PendingPaperDirtyAction) => {

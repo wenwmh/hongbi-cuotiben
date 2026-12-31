@@ -10,17 +10,37 @@ import { taxonomyRows, useTaxonomy } from './taxonomy';
 export function TaxonomyTree({ selected, select }: { selected: string; select: (id: string) => void }) {
   const tree = useTaxonomy();
   const [editing, setEditing] = useState(false);
+  const [showEmpty, setShowEmpty] = useState(false);
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const nodes = tree.data ?? [];
-  const rows = taxonomyRows(nodes, collapsed);
+  const allRows = taxonomyRows(nodes);
+  const hasNonEmpty = allRows.some(row => row.subtreeCount > 0);
+  const emptyCount = allRows.filter(row => row.subtreeCount === 0).length;
+  const rows = taxonomyRows(nodes, collapsed).filter(
+    row => !hasNonEmpty || showEmpty || row.subtreeCount > 0 || row.node.id === selected,
+  );
   return (
     <>
-      <button className="hb-link" onClick={() => setEditing(true)}>管理考点分类</button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button className="hb-link" onClick={() => setEditing(true)}>管理考点分类</button>
+        {hasNonEmpty && emptyCount > 0 && (
+          <button
+            type="button"
+            className="text-xs text-[var(--ink-muted)] hover:text-[var(--brand)] cursor-pointer"
+            onClick={() => setShowEmpty(v => !v)}
+          >
+            {showEmpty ? '隐藏空考点' : `显示空考点 (${emptyCount})`}
+          </button>
+        )}
+      </div>
       {tree.error && <button className="hb-link" onClick={() => void tree.refetch()}>读取失败，重试</button>}
-      {rows.map(({ node, depth, hasChildren }, index) => (
+      {tree.isSuccess && !nodes.length && (
+        <p className="mt-2 text-xs text-[var(--ink-muted)]">暂无正式考点，可点上方「管理考点分类」人工创建。</p>
+      )}
+      {rows.map(({ node, depth, hasChildren, subtreeCount }, index) => (
         <div key={node.id}>
           {(index === 0 || node.subject !== rows[index - 1].node.subject) && (
-            <p className="mt-2 text-xs text-[var(--ink-muted)]">{node.subject || '未分学科'}</p>
+            <p className="mt-2 text-xs font-medium text-[var(--ink-muted)]">{node.subject || '未分学科'}</p>
           )}
           <div className="flex items-center" style={{ paddingLeft: Math.min(depth, 4) * 10 }}>
             {hasChildren && (
@@ -37,7 +57,9 @@ export function TaxonomyTree({ selected, select }: { selected: string; select: (
             <button className="hb-option min-w-0 flex-1 break-all" aria-pressed={selected === node.id}
               onClick={() => select(node.id)}>
               {node.name}
-              <span title="直接标记此考点的题数">{node.questionCount}</span>
+              <span title={hasChildren ? '该分类及下级关联题数' : '直接标记此考点的题数'}>
+                {node.questionCount || subtreeCount}
+              </span>
             </button>
           </div>
         </div>
@@ -65,6 +87,7 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
   const [order, setOrder] = useState(current?.sortOrder ?? 0);
   const [confirming, setConfirming] = useState(false);
   const rows = taxonomyRows(nodes);
+  const emptyLeaves = rows.filter(r => !r.hasChildren && r.node.questionCount === 0);
   const parents = taxonomyRows(nodes, new Set([id]))
     .filter(({ node }) => node.subject === subject.trim() && node.id !== id);
   function choose(node?: TaxonomyNode) {
@@ -75,7 +98,18 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
     setOrder(node?.sortOrder ?? 0);
     setConfirming(false);
     save.reset();
+    prune.reset();
   }
+  const prune = useMutation({
+    mutationFn: () => taxonomyApi.prune(),
+    onSuccess: () => {
+      if (selectedId && emptyLeaves.some(r => r.node.id === selectedId)) {
+        onRemoved(selectedId);
+        setId('');
+      }
+      refreshSharedQuestion(client);
+    },
+  });
   const save = useMutation({
     mutationFn: async (remove: boolean) => {
       if (removed) throw new Error('考点已删除，请重新选择');
@@ -90,21 +124,25 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
     },
     onSuccess: () => { refreshSharedQuestion(client); close(); },
   });
+  const busy = save.isPending || prune.isPending;
   return (
-    <ModalDialog open title="管理考点分类" onClose={close} preventClose={save.isPending}>
-      <fieldset className="grid min-w-0 gap-3 text-sm" disabled={save.isPending}>
+    <ModalDialog open title="管理考点分类" onClose={close} preventClose={busy}>
+      <fieldset className="grid min-w-0 gap-3 text-sm" disabled={busy}>
+        <p className="text-xs text-[var(--ink-secondary)]">
+          正式考点树由老师人工维护；AI 提取的未匹配标签仅作为题目候选建议，不会自动写入此处。
+        </p>
         <select className="hb-field w-full" aria-label="选择要修改的考点" value={id}
           onChange={event => choose(nodes.find(node => node.id === event.target.value))}>
           <option value="">＋ 新建分类或考点</option>
           {rows.map(({ node, path }) => (
-            <option key={node.id} value={node.id}>{node.subject || '未分学科'} · {path}</option>
+            <option key={node.id} value={node.id}>{node.subject || '未分学科'} · {path}（{node.questionCount}）</option>
           ))}
         </select>
         {removed && (
           <Button variant="secondary" onClick={() => choose()}>考点已删除，切换到新建</Button>
         )}
         <label>学科
-          <Input disabled={!!id} maxLength={200} value={subject} placeholder="可留空"
+          <Input disabled={!!id} maxLength={200} value={subject} placeholder="如：数学"
             onChange={event => { setSubject(event.target.value); setParent(''); }} />
         </label>
         <label>分类或考点名称
@@ -119,22 +157,30 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
         <label>排序（数字小的在前）
           <Input type="number" value={order} onChange={event => setOrder(Number(event.target.value))} />
         </label>
-        {current && <p>改名或删除将同步到直接关联的 {current.questionCount} 道题。</p>}
-        {save.error && <p role="alert">{save.error.message}</p>}
-        <div className="flex flex-wrap gap-2">
-          {confirming && current ? (
-            <>
-              <Button variant="secondary" onClick={() => setConfirming(false)}>取消</Button>
-              <Button onClick={() => save.mutate(true)}>确认删除「{current?.name}」</Button>
-            </>
-          ) : (
-            <>
-              <Button disabled={removed || !name.trim() || !Number.isInteger(order)} onClick={() => save.mutate(false)}>
-                {id ? '保存修改' : '新建'}
-              </Button>
-              {current && <Button variant="secondary" onClick={() => { choose(); setParent(id); }}>新建下级</Button>}
-              {current && <Button variant="secondary" onClick={() => setConfirming(true)}>删除</Button>}
-            </>
+        {current && <p className="text-xs text-[var(--ink-muted)]">改名或删除将同步到直接关联的 {current.questionCount} 道题。</p>}
+        {(save.error || prune.error) && <p role="alert" className="text-xs text-[var(--verdict-wrong)]">{(save.error ?? prune.error)?.message}</p>}
+        {prune.data && <p role="status" className="text-xs text-[var(--verdict-correct)]">已清理 {prune.data.deleted} 个无题空考点。</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-2">
+            {confirming && current ? (
+              <>
+                <Button variant="secondary" onClick={() => setConfirming(false)}>取消</Button>
+                <Button onClick={() => save.mutate(true)}>确认删除「{current?.name}」</Button>
+              </>
+            ) : (
+              <>
+                <Button disabled={removed || !name.trim() || !Number.isInteger(order)} onClick={() => save.mutate(false)}>
+                  {id ? '保存修改' : '新建'}
+                </Button>
+                {current && <Button variant="secondary" onClick={() => { choose(); setParent(id); }}>新建下级</Button>}
+                {current && <Button variant="secondary" onClick={() => setConfirming(true)}>删除</Button>}
+              </>
+            )}
+          </div>
+          {emptyLeaves.length > 0 && !confirming && (
+            <Button variant="ghost" onClick={() => prune.mutate()}>
+              清理无题空考点 ({emptyLeaves.length})
+            </Button>
           )}
         </div>
       </fieldset>

@@ -9970,6 +9970,30 @@ paths:
         '403': {description: Teacher required}
         '404': {description: Unknown node}
         '409': {description: Move or remove the children first}
+  /api/taxonomy/prune:
+    post:
+      operationId: pruneTaxonomy
+      summary: Remove unused leaf taxonomy nodes with zero linked questions
+      tags: [QuestionPool]
+      x-roles: [admin, teacher]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                subject: {type: string, maxLength: 200}
+      responses:
+        '200':
+          description: Number of unused leaf nodes deleted
+          content:
+            application/json:
+              schema: {type: object, required: [deleted], properties: {deleted: {type: integer}}}
+        '400': {description: Invalid subject}
+        '401': {description: Sign-in required}
+        '403': {description: Teacher required}
   /api/questions/batch-taxonomy:
     post:
       operationId: batchTaxonomy
@@ -11513,6 +11537,8 @@ components:
           type: string
         orderIndex:
           type: integer
+        sourcePage:
+          type: [integer, 'null']
         "no":
           type: string
         kind:
@@ -11583,6 +11609,10 @@ components:
           type: integer
         sourceFileCount:
           type: integer
+        questionCount:
+          type: integer
+        totalScore:
+          type: number
         createdAt:
           type: string
         updatedAt:
@@ -11609,6 +11639,10 @@ components:
             $ref: '#/components/schemas/SourceAsset'
         pageCount:
           type: integer
+        questionCount:
+          type: integer
+        totalScore:
+          type: number
         status:
           type: string
         progressText:
@@ -11635,6 +11669,10 @@ components:
           type: string
         pageCount:
           type: integer
+        questionCount:
+          type: integer
+        totalScore:
+          type: number
         status:
           type: string
         fullLatex:

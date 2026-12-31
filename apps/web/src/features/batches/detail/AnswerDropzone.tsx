@@ -46,20 +46,22 @@ export function AnswerDropzone({ detail, uploads }: {
             void prepareDroppedSources(e.dataTransfer)
               .catch((error) => push((error as Error).message, 'error'));
           }}
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-dashed px-5 py-3.5 transition-colors ${
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-dashed px-4 ${
+            detail.submissions.length > 0 && !uploading ? 'py-2.5' : 'py-3.5'
+          } transition-colors ${
             dragOver
               ? 'border-[var(--brand)] bg-[var(--brand-tint)]/75'
               : 'border-[var(--border-strong)] bg-[var(--bg-surface)]'
           }`}
         >
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
             <Upload className="h-4 w-4 shrink-0 text-[var(--brand)]" />
             <div className="min-w-0">
               <p className="text-xs font-medium text-[var(--ink-primary)] sm:text-[13px]">
                 {uploadStatusText ?? '拖入 ZIP、文件夹或答卷照片补传批改'}
               </p>
               <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                全班 ZIP / 文件夹按学生父目录自动聚合多页；本地展开带 GB18030 与体积安全保护（{UPLOAD_LIMIT_HINT}）
+                全班 ZIP 或文件夹按学生目录自动合并多页，兼容常见中文压缩包（{UPLOAD_LIMIT_HINT}）
               </p>
             </div>
           </div>

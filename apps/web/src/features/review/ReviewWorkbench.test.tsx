@@ -408,4 +408,59 @@ describe('复核队列与判分面板', () => {
     await waitFor(() => expect(router.state.location.pathname + router.state.location.search).toBe('/batches/b?tab=stats'));
     expect(api.generateBatchSummary).not.toHaveBeenCalled();
   });
+
+  // @invariant HB-INV-REVIEW-CANDIDATES
+  it('多候选方案首屏直接平铺展示，不渲染空独立复核列且长解题步骤默认折叠', async () => {
+    const longSteps = '学生的解题过程：\n' + Array.from({ length: 8 }, (_, i) => `(${i + 1}) 推导第 ${i + 1} 步结论成立。`).join('\n');
+    await openReview({
+      maxScore: 0,
+      score: 0,
+      verdict: 'partial',
+      recheck: null,
+      recheckStatus: 'not_requested',
+      recheckReason: 'recheck_mode_off',
+      reviewPrompt: '小问 (2)② 的掌握情况应判「正确」「半对」还是「错误」？',
+      intentSummary: longSteps,
+      partResults: [
+        { partNo: '(1)', verdict: 'correct', score: 0, maxScore: 0, comment: '角度正确' },
+        { partNo: '(2)①', verdict: 'correct', score: 0, maxScore: 0, comment: '全等正确' },
+        { partNo: '(2)②', verdict: 'partial', score: 0, maxScore: 0, comment: '比例设值跳步' },
+      ],
+      reviewCandidates: [
+        {
+          key: 'primary', label: '采纳初审', reading: 'k', outcome: 'partial', earnedScore: 0, rationale: '',
+          partScores: [
+            { partNo: '(1)', verdict: 'correct', score: 0, maxScore: 0 },
+            { partNo: '(2)①', verdict: 'correct', score: 0, maxScore: 0 },
+            { partNo: '(2)②', verdict: 'partial', score: 0, maxScore: 0 },
+          ],
+        },
+        {
+          key: 'alternate_2', label: '小问 (2)②判正确', reading: 'k', outcome: 'correct', earnedScore: 0,
+          rationale: '小问 (2)②按达标判对，其余已定小问保持原判。',
+          partScores: [
+            { partNo: '(1)', verdict: 'correct', score: 0, maxScore: 0 },
+            { partNo: '(2)①', verdict: 'correct', score: 0, maxScore: 0 },
+            { partNo: '(2)②', verdict: 'correct', score: 0, maxScore: 0 },
+          ],
+        },
+        {
+          key: 'alternate_3', label: '小问 (2)②判错误', reading: 'k', outcome: 'partial', earnedScore: 0,
+          rationale: '小问 (2)②按依据不足不给分，其余已定小问保持原判。',
+          partScores: [
+            { partNo: '(1)', verdict: 'correct', score: 0, maxScore: 0 },
+            { partNo: '(2)①', verdict: 'correct', score: 0, maxScore: 0 },
+            { partNo: '(2)②', verdict: 'wrong', score: 0, maxScore: 0 },
+          ],
+        },
+      ],
+    });
+    expect(button(/方案 A · 采纳初审/)).toBeEnabled();
+    expect(button(/方案 B · 小问 \(2\)②判正确/)).toBeEnabled();
+    expect(button(/方案 C · 小问 \(2\)②判错误/)).toBeEnabled();
+    expect(screen.queryByText(/不是，查看其他判法/)).toBeNull();
+    expect(screen.queryByText('未确认读数')).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByText(/学生手写过程摘录（共 8 步）/)).toBeVisible();
+  });
 });

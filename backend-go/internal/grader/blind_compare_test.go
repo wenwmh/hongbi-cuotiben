@@ -192,3 +192,65 @@ func TestCandidateProjectionDedupAndIssues(t *testing.T) {
 		t.Fatalf("issue lost alternatives: %+v", rc)
 	}
 }
+
+// @invariant HB-INV-REVIEW-CANDIDATES
+func TestTargetedCompositeAndProgressiveStepCandidates(t *testing.T) {
+	zero := 0.0
+	compositePrimary := ReadingOption{
+		Reading:     "(1) 70°；(2)① 全等；(2)② k",
+		Outcome:     "partial",
+		EarnedScore: &zero,
+		PartScores: []GradedPartResult{
+			{PartNo: "(1)", Verdict: "correct", Score: &zero, MaxScore: 0, StudentAnswerLatex: "70^\\circ"},
+			{PartNo: "(2)①", Verdict: "correct", Score: &zero, MaxScore: 0, StudentAnswerLatex: "\\triangle GAC\\cong\\triangle GDP"},
+			{PartNo: "(2)②", Verdict: "partial", Score: &zero, MaxScore: 0, StudentAnswerLatex: "k"},
+		},
+	}
+	cands := BuildReviewCandidates(0, compositePrimary, ReadingOption{}, ReviewEvidence{})
+	if len(cands) < 3 {
+		t.Fatalf("expected >=3 composite candidates, got %d: %+v", len(cands), cands)
+	}
+	var sawPartWrongKeepSettled, sawPartCorrect bool
+	for _, c := range cands {
+		if c.Key != "primary" && len(c.PartScores) == 3 &&
+			c.PartScores[0].Verdict == "correct" && c.PartScores[1].Verdict == "correct" {
+			if c.PartScores[2].Verdict == "wrong" {
+				sawPartWrongKeepSettled = true
+			}
+			if c.PartScores[2].Verdict == "correct" && c.Outcome == "correct" {
+				sawPartCorrect = true
+			}
+		}
+	}
+	if !sawPartWrongKeepSettled || !sawPartCorrect {
+		t.Fatalf("settled parts were not preserved while varying uncertain part: %+v", cands)
+	}
+	prompt := DisputeQuestion(compositePrimary, ReadingOption{}, "", "各小问分别应得多少分？")
+	if !strings.Contains(prompt, "(2)②") || strings.Contains(prompt, "学生最终保留的作答是") {
+		t.Fatalf("unexpected composite dispute prompt: %q", prompt)
+	}
+
+	rubric3 := []RubricItem{
+		{ID: "s1", Step: "建系设点", Points: 2},
+		{ID: "s2", Step: "列相似比", Points: 2},
+		{ID: "s3", Step: "化简求值", Points: 2},
+	}
+	stepPrimary := ReadingOption{
+		Reading:     "DF=13",
+		Outcome:     "partial",
+		EarnedScore: floatPtr(4),
+		StepScores: []StepScoreItem{
+			{StepID: "s1", Step: "建系设点", Score: 2, MaxScore: 2},
+			{StepID: "s2", Step: "列相似比", Score: 2, MaxScore: 2},
+			{StepID: "s3", Step: "化简求值", Score: 0, MaxScore: 2, Note: "算式笔误"},
+		},
+	}
+	stepCands := BuildReviewCandidates(6, stepPrimary, ReadingOption{}, ReviewEvidence{Rubric: rubric3})
+	if len(stepCands) != 4 {
+		t.Fatalf("expected 4 progressive rubric candidates (4, 2, 6, 0), got %d: %+v", len(stepCands), stepCands)
+	}
+	stepPrompt := DisputeQuestion(stepPrimary, ReadingOption{}, "", "")
+	if !strings.Contains(stepPrompt, "化简求值") || strings.Contains(stepPrompt, "学生最终保留的作答是") {
+		t.Fatalf("unexpected step dispute prompt: %q", stepPrompt)
+	}
+}

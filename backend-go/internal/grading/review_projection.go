@@ -111,7 +111,16 @@ func (v *QuestionResultView) applyAudit(a recheckAuditState) {
 		v.ReviewPrompt = "请对照原卷核实：" + rc.Issues[0]
 	}
 	if v.IntentSummary == "" && len(v.StudentSteps) > 0 {
-		v.IntentSummary = "学生的解题过程：" + strings.Join(v.StudentSteps, "；")
+		cleaned := make([]string, 0, len(v.StudentSteps))
+		for _, step := range v.StudentSteps {
+			s := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(step), "；;"))
+			if s != "" {
+				cleaned = append(cleaned, s)
+			}
+		}
+		if len(cleaned) > 0 {
+			v.IntentSummary = "学生的解题过程：\n" + strings.Join(cleaned, "\n")
+		}
 	}
 }
 

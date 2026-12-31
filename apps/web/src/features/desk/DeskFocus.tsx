@@ -36,7 +36,11 @@ export function DeskFocus({ ledger, classId }: { ledger: TeacherDeskModel['ledge
             {current ? (
               <>
                 <h2>{current.displayTitle}</h2>
-                <p>{current.className && current.className + ' · '}{current.meta.doneCount} 份已批阅 · {current.meta.reviewCount} 份待确认</p>
+                <p>
+                  {current.className && current.className + ' · '}
+                  {current.meta.doneCount} 份已批阅 · {current.meta.reviewCount} 份待确认
+                  {current.meta.failedCount > 0 ? ` · ${current.meta.failedCount} 份失败待重试` : ''}
+                </p>
               </>
             ) : listSourcesError ? (
               <>

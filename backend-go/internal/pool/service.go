@@ -121,6 +121,7 @@ func (s *Service) MountRoutes(r chi.Router) {
 
 	r.Get("/taxonomy", s.bridge.Wrap(s.listTaxonomy))
 	r.Post("/taxonomy", s.bridge.Wrap(s.writeTaxonomy))
+	r.Post("/taxonomy/prune", s.bridge.Wrap(s.pruneTaxonomy))
 	r.Patch("/taxonomy/{id}", s.bridge.Wrap(s.writeTaxonomy))
 	r.Delete("/taxonomy/{id}", s.bridge.Wrap(s.writeTaxonomy))
 	r.Post("/questions/batch-taxonomy", s.bridge.Wrap(s.batchTaxonomy))

@@ -230,7 +230,7 @@ func ComposeRecheckPrompt(
 		"reading 转录学生最终保留的作答，保留符号、单位、端点和取等条件。字迹难辨用 crop_and_zoom 核对，计算与推导可用 verify_math、verify_step_chain。确认未作答时 reading 留空、verdict 为 blank、score 为 0。看不清时用 review 并说明疑点，禁止猜测。注意涂改、等价解法和题干已给单位。",
 		"输出 verdict、score、max_score、error_tag、comment（完整判分依据）。总分待定时用 review、null 和空 step_scores。有明确得分时按 rubric 逐项列 step_scores（stepId、step、score、maxScore、note），复合题逐问列 part_results（partId、partNo、studentAnswerLatex、verdict、score、maxScore、stepScores、comment）。明细完整且各自合计等于总分。",
 		"intentSummary 用中文概括学生的解题思路和依据。issues 逐条列出待核疑点，没有则 []。有疑点时用 questionToTeacher 直接询问具体笔迹、步骤或小问，并填写 review_reason_code（reading_diff、step_score、composite_part、stroke_annotation 或 missing_page），无疑点均留空。",
-		"原卷确有其他合理读法或给分方式时，alternatives 可列最多两项，每项包含 reading、outcome、earnedScore、rationale 和适用的完整 stepScores、partScores，步骤分、小问分均须守恒。",
+		"凡存在字迹/涂改歧义、跳步给分弹性、等价解法尺度分歧或 verdict 为 review 时，alternatives 须积极给出 1–2 项与主判不同的合理备选判法（如从严扣步骤分、从宽认可关键结论、或另一合理字迹读法），供教师多选一裁决；每项包含 reading、outcome、earnedScore、rationale 及完整守恒的 stepScores、partScores。",
 	}, "\n")
 
 	resolvedBody := strings.TrimSpace(templateBody)

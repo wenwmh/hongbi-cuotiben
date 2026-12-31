@@ -50,11 +50,12 @@ describe('人工裁决', () => {
     expect(points(recorded)).toMatchObject([{ label: '验算', max: 0, score: 0 }]);
   });
 
-  it('收起时只接受 Y/N，候选只暴露真实可见的 1–3，非目标页禁用', () => {
+  // @invariant HB-INV-REVIEW-CANDIDATES
+  it('默认平铺暴露全部候选方案（Y 与 1–3），非目标页禁用', () => {
     const draft = initialDraft(item, 2);
-    expect(visibleActions(item, draft, true).map((a) => a.key)).toEqual(['y', 'n']);
+    expect(visibleActions(item, draft, true).map((a) => a.key)).toEqual(['y', '1', '2']);
     expect(visibleActions(item, draft, true)[0].label).toBe('是，给 3 分');
-    expect(visibleActions({ ...item, score: null }, draft, true).map(a => a.label)).toEqual(['查看可用判法']);
+    expect(visibleActions({ ...item, score: null }, draft, true).map((a) => a.key)).toEqual(['1', '2']);
     const open = draftReducer(draft, { mode: 'alternatives' });
     expect(visibleActions(item, open, true).map((a) => a.key)).toEqual(['1', '2']);
     expect(visibleActions(item, open, false)).toEqual([]);
@@ -67,8 +68,13 @@ describe('人工裁决', () => {
       reviewCandidates: keys.map((key) => ({ key, label: '判法', reading: 'x=1',
         earnedScore: 3, outcome: 'partial', rationale: '笔迹' })) };
     const draft = initialDraft(enriched, 2);
+    expect(visibleActions(enriched, draft, true).map((a) => [a.key, a.decision])).toEqual([
+      ['y', { candidateKey: 'primary' }],
+      ['1', { candidateKey: 'alternate' }],
+      ['2', { candidateKey: 'alternate_2' }],
+      ['3', { candidateKey: 'alternate_3' }],
+    ]);
     const open = draftReducer(draft, { mode: 'alternatives' });
-    expect(visibleActions(enriched, draft, true)[0].decision).toEqual({ candidateKey: 'primary' });
     expect(visibleActions(enriched, open, true).map((a) => [a.key, a.decision])).toEqual([
       ['1', { candidateKey: 'alternate' }], ['2', { candidateKey: 'alternate_2' }],
       ['3', { candidateKey: 'alternate_3' }],

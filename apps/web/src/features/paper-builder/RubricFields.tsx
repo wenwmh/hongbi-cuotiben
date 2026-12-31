@@ -37,16 +37,24 @@ export function RubricFields({ editor }: { editor: QuestionEditor }) {
           {rubricDrafts.length > 0 && <Badge tone="neutral">{rubricDrafts.length} 步</Badge>}
         </button>
         <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`font-mono-data text-[12px] ${
-              rubricSumMismatch
-                ? 'font-semibold text-[var(--verdict-review)]'
-                : 'text-[var(--ink-secondary)]'
-            }`}
-          >
-            采分点合计 {formatScore(rubricSum)} 分 / 本题满分{' '}
-            {formatScore(Number.isFinite(parsedMaxScore) ? parsedMaxScore : question.maxScore)} 分
-          </span>
+          {editor.hasParts && rubricDrafts.length === 0 ? (
+            <span className="text-[12px] text-[var(--ink-muted)]">复合题默认按各小问独立赋分</span>
+          ) : (editor.kind === 'choice' || editor.kind === 'fill' || editor.kind === 'boolean') &&
+            rubricDrafts.length === 0 &&
+            !rubricOpen ? (
+            <span className="text-[12px] text-[var(--ink-muted)]">客观题默认按标准答案判分</span>
+          ) : (
+            <span
+              className={`font-mono-data text-[12px] ${
+                rubricSumMismatch
+                  ? 'font-semibold text-[var(--verdict-review)]'
+                  : 'text-[var(--ink-secondary)]'
+              }`}
+            >
+              采分点合计 {formatScore(rubricSum)} 分 / 本题满分{' '}
+              {formatScore(Number.isFinite(parsedMaxScore) ? parsedMaxScore : question.maxScore)} 分
+            </span>
+          )}
           <Button
             size="sm"
             variant="secondary"

@@ -67,6 +67,14 @@
       "expected": "授权用户能读回实际写入的页图，未授权请求无法读取。"
     },
     {
+      "id": "HB-INV-REVIEW-CANDIDATES",
+      "kind": "invariant",
+      "origin": "core_contract",
+      "ref": "backend-go/internal/grader/review_candidates.go",
+      "repro": "对含已定案小问与存疑小问的复合题、多步采分题及初审待定题生成复核候选并展示在复核台与单卷题卡。",
+      "expected": "已定案小问不被误翻盘，生成最多四项分数守恒的区分判法，并在界面直接平铺展示无需先点击二选一折叠入口。"
+    },
+    {
       "id": "HB-REG-REDRAW-FOOTER",
       "kind": "regression",
       "origin": "real_e2e",

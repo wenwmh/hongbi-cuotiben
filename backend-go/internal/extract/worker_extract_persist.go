@@ -204,6 +204,15 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 		}); err != nil {
 			return sqlcgen.Paper{}, 0, fmt.Errorf("upsert paper_item %s: %w", pl.row.No, err)
 		}
+		srcPage := pl.row.StemPage
+		if srcPage == nil {
+			srcPage = pl.row.FigurePage
+		}
+		if srcPage != nil && *srcPage >= 1 {
+			if _, err := tx.Exec(ctx, `UPDATE paper_items SET source_page = $2 WHERE id = $1`, pl.slotID, *srcPage); err != nil {
+				return sqlcgen.Paper{}, 0, fmt.Errorf("update paper_item source_page %s: %w", pl.row.No, err)
+			}
+		}
 	}
 	for _, id := range sortedSetKeys(removedItemSet) {
 		if err := qtx.DeletePaperItemByID(ctx, id); err != nil {

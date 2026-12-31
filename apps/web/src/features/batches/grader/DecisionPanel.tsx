@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { AnswerSlicePreview } from '@/components/CompositeQuestionView';
+import { MathText } from '@/components/MathText';
 import { api } from '@/lib/api';
 import { masteryLabels } from '../../review/decision';
+import { InlineCandidateCards } from '../../review/ReviewCandidateCards';
+import { ReviewComparison, RetryRecheck } from '../../review/ReviewComparison';
 import { DEFAULT_QUICK_COMMENT_PHRASES } from '../QuickCommentChips';
 import { formatScore } from '@/lib/format';
 import { CompactPartResultsBar, ReviewActions, ReviewDisputes } from '../CompactReviewEvidence';
@@ -124,6 +127,27 @@ function DecisionForm(card: GradeCardProps) {
           onConfirm={() => confirm()}
           advance={advance && (!needsScore || deciding)}
         />
+      )}
+      {evidence.needsReview && (item.reviewPrompt || item.reviewCandidates?.length || item.recheckReason) && (
+        <section
+          className="space-y-2.5 rounded-[var(--radius-control)] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-3.5 text-sm"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {item.reviewPrompt && (
+            <div className="text-[14px] font-semibold leading-snug text-[var(--ink-primary)]">
+              <MathText text={item.reviewPrompt} />
+            </div>
+          )}
+          {!deciding && (
+            <InlineCandidateCards
+              item={item}
+              disabled={!canConfirm}
+              onSelect={(option) => confirm(option)}
+            />
+          )}
+          <RetryRecheck item={item} disabled={busy || hasUnsavedEdits || Boolean(item.reviewState && item.reviewState !== 'pending')} />
+          {item.recheck && <ReviewComparison item={item} />}
+        </section>
       )}
       <ReviewDisputes
         item={item}

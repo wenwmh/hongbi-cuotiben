@@ -92,7 +92,16 @@ func TestTaxonomyCascadeAndDeferredNodeDeletion(t *testing.T) {
 	_, err := pool.Exec(ctx, `INSERT INTO users(id,username,role,password_hash,prefs,created_at)
  VALUES('owner','taxonomy_owner','teacher','fixture','{}',now());
  INSERT INTO questions(id,owner_id,stem_latex,knowledge_points,created_at,updated_at)
- VALUES('child','owner','圆周','["圆","几何"]',now(),now());
+ VALUES('child','owner','圆周','["圆","几何"]',now(),now());`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unpolluted bool
+	if err := pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM taxonomy_nodes WHERE owner_id='owner')
+ AND topic_ids='[]'::jsonb FROM questions WHERE id='child'`).Scan(&unpolluted); err != nil || !unpolluted {
+		t.Fatalf("expected AI knowledge_points write not to auto-create taxonomy_nodes: %v %v", unpolluted, err)
+	}
+	_, err = pool.Exec(ctx, `INSERT INTO taxonomy_nodes(owner_id,name) VALUES('owner','圆'),('owner','几何');
  UPDATE taxonomy_nodes SET parent_id=(SELECT id FROM taxonomy_nodes WHERE name='几何') WHERE name='圆';
  UPDATE taxonomy_nodes SET name='圆形' WHERE name='圆';`)
 	if err != nil {

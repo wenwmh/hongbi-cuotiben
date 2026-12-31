@@ -18,7 +18,7 @@ export function ScorePlot({ batchId, doneSubs, mastery, publishControls }: {
   );
   const plotModel = useMemo(() => scoreDistribution(doneSubs, clearCount, mastery), [doneSubs, clearCount, mastery]);
   return (
-    <div data-slot="student-dot-plot" className="flex flex-col justify-between p-5">
+    <div data-slot="student-dot-plot" className="flex flex-col justify-between p-4">
       {plotModel ? (
         <>
           <div>
@@ -39,7 +39,7 @@ export function ScorePlot({ batchId, doneSubs, mastery, publishControls }: {
               </div>
             </div>
 
-            <div className="mt-6">
+            <div className="mt-5">
               <div
                 className="relative w-full"
                 style={{ height: `${plotModel.canvasHeight}px` }}
@@ -149,7 +149,7 @@ export function ScorePlot({ batchId, doneSubs, mastery, publishControls }: {
           </div>
 
           {/* 二级数字主锚点统计行 */}
-          <div className="mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-[var(--border-default)] pt-3.5">
+          <div className="mt-3 flex flex-wrap items-end justify-between gap-4 border-t border-[var(--border-default)] pt-3">
             <div className="flex flex-wrap items-baseline gap-x-7 gap-y-2">
               <div>
                 <div className="text-[12px] text-[var(--ink-muted)]">{plotModel.byMastery ? '平均掌握率' : '平均分'}</div>

@@ -453,6 +453,7 @@ export const paper = z.object({
   answerFiles: optionalPaperSources,
   status: paperStatus.default('queued'),
   fullLatex: z.string().default(''),
+  questionCount: count.optional(), totalScore: score.optional(),
   ...progress,
 });
 export const poolStatus = z.enum(['verified', 'candidate', 'incomplete']);
@@ -752,8 +753,7 @@ export const paperQuestion = questionInput.extend({
   id,
   paperId: id,
   questionId: compatDefault(id.nullable(), null),
-  ownerId: id,
-  orderIndex: count,
+  ownerId: id, orderIndex: count, sourcePage: page.nullable().optional(),
   figureImageKey: z.string().nullable().default(null),
   ...searchable,
   createdAt: date,

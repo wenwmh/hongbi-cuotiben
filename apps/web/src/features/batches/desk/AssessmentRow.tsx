@@ -13,7 +13,7 @@ type Item = TeacherDeskModel['ledger']['items'][number];
 const date = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
 
 function gradingStatus({ row, meta }: Item) {
-  if (meta.failedCount) return '有异常';
+  if (meta.failedCount) return `${meta.failedCount} 份失败`;
   if (meta.runningCount) return '批改中';
   if (meta.ungradedCount) return null;
   if (!row.assignment && meta.done) return '已完成';
@@ -85,9 +85,20 @@ export function AssessmentRow({ model, item }: { item: Item; model: TeacherDeskM
         <time dateTime={row.createdAt}>{Number.isNaN(created.getTime()) ? '—' : date.format(created).replaceAll('/', '.')}</time>
         <div className="ledger-state">
           {meta.review ? (
-            <Link to={withClassId(path + '/review', filterClassId)} title={`${meta.reviewCount} 份待复核`}>
-              <ScanLine size={15} />待复核
-            </Link>
+            <>
+              <Link to={withClassId(path + '/review', filterClassId)} aria-label="待复核" title={`${meta.reviewCount} 份待复核`}>
+                <ScanLine size={15} />待复核 <span aria-hidden="true">{meta.reviewCount}</span>
+              </Link>
+              {meta.failedCount > 0 && (
+                <Link
+                  to={withClassId(path, filterClassId)}
+                  className="text-[var(--verdict-wrong)]"
+                  title={`${meta.failedCount} 份答卷批改失败，点击查看并重试`}
+                >
+                  <CircleAlert size={15} />{meta.failedCount} 份失败
+                </Link>
+              )}
+            </>
           ) : status && (
             <span><StateIcon size={15} />{status}</span>
           )}

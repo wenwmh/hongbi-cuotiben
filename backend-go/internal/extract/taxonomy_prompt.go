@@ -10,7 +10,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 )
 
-const topicInstruction = "每题 knowledgePoints 第 1 项是唯一主考点，填写最核心的考点，其余为次考点，去重。优先原样使用已有标准考点名，不重复创建同义词；确无匹配才新建简洁、规范的学科考点名。"
+const topicInstruction = "每题 knowledgePoints 第 1 项是唯一主考点，其余为次考点（每题 1 至 3 项，去重）。优先原样选用【已有考点词表】中的标准考点名；若词表中确无匹配，仅给出 1 至 2 个简洁规范的教材标准考点候选名（禁止用顿号拼接多个考点），供教师人工采纳。"
 
 func cleanTopicRune(r rune) rune {
 	if r == '`' || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {

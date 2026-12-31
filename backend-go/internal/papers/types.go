@@ -127,20 +127,22 @@ type QuestionPart struct {
 
 // PaperListSummary matches PR #74 GET /api/papers/summary lightweight response.
 type PaperListSummary struct {
-	ID                 string  `json:"id"`
-	OwnerID            string  `json:"ownerId"`
-	Title              string  `json:"title"`
-	Subject            string  `json:"subject"`
-	SourceKind         string  `json:"sourceKind"`
-	Status             string  `json:"status"`
-	PageCount          int32   `json:"pageCount"`
-	ProgressText       string  `json:"progressText"`
-	Error              *string `json:"error"`
-	SourceFileCount    int32   `json:"sourceFileCount"`
-	AnswerFileCount    int32   `json:"answerFileCount"`
-	AllSourceFilesWord bool    `json:"allSourceFilesWord"`
-	CreatedAt          string  `json:"createdAt"`
-	UpdatedAt          string  `json:"updatedAt"`
+	ID                 string   `json:"id"`
+	OwnerID            string   `json:"ownerId"`
+	Title              string   `json:"title"`
+	Subject            string   `json:"subject"`
+	SourceKind         string   `json:"sourceKind"`
+	Status             string   `json:"status"`
+	PageCount          int32    `json:"pageCount"`
+	ProgressText       string   `json:"progressText"`
+	Error              *string  `json:"error"`
+	SourceFileCount    int32    `json:"sourceFileCount"`
+	AnswerFileCount    int32    `json:"answerFileCount"`
+	AllSourceFilesWord bool     `json:"allSourceFilesWord"`
+	QuestionCount      *int     `json:"questionCount,omitempty"`
+	TotalScore         *float64 `json:"totalScore,omitempty"`
+	CreatedAt          string   `json:"createdAt"`
+	UpdatedAt          string   `json:"updatedAt"`
 }
 
 // PaperView matches @hongbi/schema paper.
@@ -158,6 +160,8 @@ type PaperView struct {
 	PageCount        int32         `json:"pageCount"`
 	ProgressText     string        `json:"progressText"`
 	Error            *string       `json:"error"`
+	QuestionCount    *int          `json:"questionCount,omitempty"`
+	TotalScore       *float64      `json:"totalScore,omitempty"`
 	CreatedAt        string        `json:"createdAt"`
 	UpdatedAt        string        `json:"updatedAt"`
 }
@@ -175,6 +179,7 @@ type PaperQuestionView struct {
 	OwnerID           string             `json:"ownerId"`
 	QuestionID        *string            `json:"questionId"`
 	OrderIndex        int32              `json:"orderIndex"`
+	SourcePage        *int               `json:"sourcePage,omitempty"`
 	No                string             `json:"no"`
 	Kind              string             `json:"kind"`
 	MaxScore          float64            `json:"maxScore"`

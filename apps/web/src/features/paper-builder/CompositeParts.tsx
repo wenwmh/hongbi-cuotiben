@@ -20,15 +20,19 @@ export function CompositeParts({ editor }: { editor: QuestionEditor }) {
       <section
         aria-label="复合小问编辑区"
         data-slot="composite-parts-editor"
-        className="border-t border-[var(--border-default)] pt-3 space-y-2"
+        className={cn('border-t border-[var(--border-default)]', hasParts ? 'pt-3 space-y-2' : 'pt-2')}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs">
-            <span className="font-semibold text-[var(--ink-primary)]">复合小问</span>
-            {hasParts && (
+            <span className={hasParts ? 'font-semibold text-[var(--ink-primary)]' : 'text-[var(--ink-secondary)]'}>
+              复合小问
+            </span>
+            {hasParts ? (
               <Badge tone="info">
                 {partDrafts.length} 小问 · 合计 {formatScore(partsAnalysis.totalScore)} 分
               </Badge>
+            ) : (
+              <span className="text-[var(--ink-muted)]">单题无需拆分</span>
             )}
           </div>
           <Button

@@ -1,4 +1,7 @@
-import { adjustedPatch, candidates, masteryChoices, masteryLabels, masteryPart, points, primary, validScore, type Decision, type ReviewResult } from './decision';
+import {
+  adjustedPatch, buildCandidateCardModel, candidates, masteryChoices, masteryLabels, masteryPart,
+  points, primary, validScore, type CandidateCardModel, type Decision, type ReviewResult,
+} from './decision';
 
 export type Draft = {
   mode: 'simple' | 'alternatives' | 'manual' | 'adjust';
@@ -38,13 +41,46 @@ export function draftReducer(draft: Draft, change: Change): Draft {
 export interface ReviewAction {
   key: string;
   label: string;
+  card?: CandidateCardModel;
   decision?: Decision;
   mode?: Draft['mode'];
 }
 
+function alternativeActions(item: ReviewResult, hasPrimary: boolean): ReviewAction[] {
+  const options = candidates(item);
+  const mastery = item.maxScore === 0;
+  const serverList = item.reviewCandidates;
+  return options.map((option, index) => {
+    const letterIndex = hasPrimary ? index + 1 : index;
+    const rawCandidate = serverList?.[index + 1];
+    const scoreText = mastery ? masteryLabels[option.outcome ?? 'review'] : `${option.score} / ${item.maxScore} 分`;
+    const tone: CandidateCardModel['tone'] = option.outcome === 'correct' || (!mastery && option.score === item.maxScore)
+      ? 'correct'
+      : option.outcome === 'partial' || (!mastery && option.score > 0)
+        ? 'partial'
+        : 'wrong';
+    const card: CandidateCardModel = rawCandidate
+      ? buildCandidateCardModel(rawCandidate, letterIndex, item.maxScore, serverList)
+      : {
+          badge: `方案 ${'ABCD'[letterIndex] ?? letterIndex + 1}`,
+          title: option.title || option.label,
+          scoreText,
+          tone,
+          reading: option.reading,
+          rationale: option.rationale,
+          chips: option.chips ?? [],
+        };
+    return {
+      key: String(index + 1),
+      label: `方案 ${'ABCD'[letterIndex]} · ${option.label} · ${mastery ? masteryLabels[option.outcome ?? 'review'] : option.score + ' 分'}`,
+      card,
+      decision: option.decision,
+    };
+  });
+}
+
 export function visibleActions(item: ReviewResult, draft: Draft, enabled: boolean): ReviewAction[] {
   if (!enabled) return [];
-  const options = candidates(item);
   const mastery = item.maxScore === 0;
   switch (draft.mode) {
     case 'simple': {
@@ -53,14 +89,22 @@ export function visibleActions(item: ReviewResult, draft: Draft, enabled: boolea
       const preferred = item.reviewCandidates?.[0];
       const score = preferred?.earnedScore ?? item.score;
       const verdict = preferred?.outcome ?? item.verdict;
-      if (decision) result.push({ key: 'y', label: mastery ? '确认：' + masteryLabels[verdict] : (preferred ? '是，按方案 A 给 ' : '是，给 ') + score + ' 分', decision });
-      if (options.length) result.push({ key: 'n', label: decision ? '不是，查看其他判法' : '查看可用判法', mode: 'alternatives' });
+      if (decision) {
+        const card = preferred
+          ? buildCandidateCardModel(preferred, 0, item.maxScore, item.reviewCandidates)
+          : undefined;
+        result.push({
+          key: 'y',
+          label: mastery ? '确认：' + masteryLabels[verdict] : (preferred ? '是，按方案 A 给 ' : '是，给 ') + score + ' 分',
+          card,
+          decision,
+        });
+      }
+      result.push(...alternativeActions(item, Boolean(decision)));
       return result;
     }
     case 'alternatives':
-      return options.map((option, index) => ({
-        key: String(index + 1), label: '方案 ' + 'BCD'[index] + ' · ' + option.label + ' · ' + (mastery ? masteryLabels[option.outcome ?? 'review'] : option.score + ' 分'), decision: option.decision,
-      }));
+      return alternativeActions(item, true);
     case 'manual': {
       if (mastery) {
         const comment = draft.comment.trim() || undefined;

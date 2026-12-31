@@ -124,14 +124,20 @@ export function BankResults({ bank }: { bank: BankState }) {
                 </span>
                 <span>{category(q)}</span>
                 {q.assessmentSource && <span>{sourceOf('', q.assessmentSource)}</span>}
-                <span>{refs?.at(-1)?.title ?? (q.usageCount ? '关联试卷' : '独立录题')}</span>
+                {!q.occurrences?.length && (
+                  <span>{refs?.at(-1)?.title ?? (q.usageCount ? '关联试卷' : '独立录题')}</span>
+                )}
                 <span className="ml-auto">
                   本班错误率{' '}
-                  <b className={rate != null && rate >= 0.3 ? 'hb-risk' : ''}>
-                    {rate != null ? percentage(rate, 1) : hasClassStats ? '暂无已核分数据' : '—'}
-                  </b>
+                  {rate != null ? (
+                    <b className={rate >= 0.3 ? 'hb-risk' : ''}>{percentage(rate, 1)}</b>
+                  ) : (
+                    <span className="text-[var(--ink-muted)]">{hasClassStats ? '暂无已核分数据' : '—'}</span>
+                  )}
                 </span>
-                <span>组卷 {q.assemblyCount ?? q.usageCount} 次</span>
+                {(q.assemblyCount ?? 0) > 0 && q.assemblyCount !== q.usageCount && (
+                  <span>组卷 {q.assemblyCount} 次</span>
+                )}
               </div>
               {q.matchMeta && (
                 <small>
@@ -175,7 +181,7 @@ export function BankResults({ bank }: { bank: BankState }) {
                   {(q.figureImageKey || hasCatalogSvg(q) || requiresReview(q)) && (
                     <>
                       <button className="hb-link" disabled={busy} onClick={() => detail(q, setReview)}>
-                        {requiresReview(q) ? '待审矢量图' : '审矢量图'}
+                        {requiresReview(q) ? '待审矢量图' : hasCatalogSvg(q) ? '审矢量图' : '查看配图'}
                       </button>
                       <button
                         className="hb-link"

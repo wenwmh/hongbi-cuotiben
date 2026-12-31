@@ -1,7 +1,7 @@
 import { AlertCircle, ImageIcon, Star, Users } from 'lucide-react';
 import { formatDeduplicatedMistakeSource, matchTierBadgeClass, splitHighlightSegments } from '@/lib/mistakesApi';
 import { formatDateTime } from '@/lib/format';
-import { formatMathSummaryText } from '@/components/MathText';
+import { formatMathSummaryText, MathText } from '@/components/MathText';
 import { Badge, Button, Spinner } from '@/components/ui/primitives';
 import { Checkbox } from '@/components/ui/controls';
 import { cn } from '@/components/ui/utils';
@@ -190,7 +190,9 @@ export function MistakeList({ filters, search, selection, focus }: {
 
                   {/* 第 3 层：2 行清晰可读公式摘要 */}
                   <span className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                    {renderHighlightedText(formatMathSummaryText(m.stemLatex), matchedTerms)}
+                    {matchedTerms?.length
+                      ? renderHighlightedText(formatMathSummaryText(m.stemLatex), matchedTerms)
+                      : <MathText text={m.stemLatex} className="whitespace-normal [&_span.block]:inline" />}
                   </span>
 
                   {/* 第 4 层：来源批次与归集时间 */}
@@ -203,12 +205,11 @@ export function MistakeList({ filters, search, selection, focus }: {
                       {m.source?.page ? ` · P${m.source.page}` : ''}
                     </span>
                   )}
-                  <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-xs text-[var(--ink-muted)]">
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-xs text-[var(--ink-muted)]">
                     <span>{formatDateTime(cluster.latestCreatedAt)}</span>
                     {cluster.classNames.length > 0 && <span>{cluster.classNames[0]}</span>}
-                    {m.paperQuestionId && <span>已联原题</span>}
                     {(m.similarItems?.length ?? 0) > 0 && <span>变式 {m.similarItems.length}</span>}
-                  </span>
+                  </div>
                 </button>
               </li>
             );

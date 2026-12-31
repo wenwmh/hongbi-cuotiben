@@ -163,3 +163,35 @@ it('归档包为空、过大或在微信内下载时先提示，不发请求', a
   expect(await screen.findByText(downloads.WECHAT_DOWNLOAD_GUIDE)).toBeVisible();
   expect(fetch).not.toHaveBeenCalled();
 });
+
+// @regression HB-REG-REAL-E2E-20261229
+it('未入正式库的 AI 候选考点显式标注并支持一键采纳，侧栏默认折叠空考点并支持一键清理', async () => {
+  const emptyUnassigned = { ...root, id: 'empty-1', name: '旧自动考点', subject: '', questionCount: 0 };
+  vi.spyOn(taxonomyApi, 'list').mockResolvedValue([emptyUnassigned, root, child]);
+  const create = vi.spyOn(taxonomyApi, 'create').mockResolvedValue({
+    ...root, id: 'adopted-1', name: '函数、方程', questionCount: 1,
+  });
+  const prune = vi.spyOn(taxonomyApi, 'prune').mockResolvedValue({ deleted: 1 });
+
+  render(
+    <AppProviders client={client()}>
+      <Picker />
+      <TaxonomyTree selected="" select={() => {}} />
+    </AppProviders>,
+  );
+
+  expect(await screen.findByText('AI 候选')).toBeVisible();
+  fireEvent.click(button('纳为正式考点 函数、方程'));
+  await waitFor(() => expect(create.mock.calls[0]?.[0]).toEqual({
+    name: '函数、方程', subject: '数学', parentId: null,
+  }));
+
+  // 有题目的正式分类优先展示，0 题空节点默认收起且支持按需显示与一键清理
+  expect(screen.queryByText('旧自动考点')).toBeNull();
+  fireEvent.click(button('显示空考点 (1)'));
+  expect(await screen.findByText('旧自动考点')).toBeVisible();
+
+  fireEvent.click(button('管理考点分类'));
+  fireEvent.click(await screen.findByRole('button', { name: '清理无题空考点 (1)' }));
+  await waitFor(() => expect(prune).toHaveBeenCalledOnce());
+});

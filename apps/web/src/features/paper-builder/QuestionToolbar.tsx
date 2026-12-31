@@ -158,8 +158,8 @@ export function QuestionToolbar({ editor }: { editor: QuestionEditor }) {
       </div>
 
       {question.questionId && (
-        <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-          保存、重裁或重绘会同步题库原题、引用试卷和关联错题，已发回答卷中的题干、答案或配图也可能变化。仅改本卷这道题，请在“更多保存方式”中另存变式后再改图。
+        <p className="text-xs text-[var(--ink-muted)]">
+          保存默认同步题库原题与引用试卷；仅改本卷此题请点「保存本题」右侧箭头另存变式。
         </p>
       )}
       <div className="grid grid-cols-3 gap-2">

@@ -3,7 +3,7 @@ import {
   AlertCircle, ArrowRight, CheckCircle2, ClipboardCheck, Clock, FileCode2, Plus, RotateCw, Trash2,
 } from 'lucide-react';
 import { DOCX_MIME } from '@hongbi/schema';
-import { formatDateTime, getPaperStatusMeta } from '@/lib/format';
+import { formatDateTime, formatScore, getPaperStatusMeta } from '@/lib/format';
 import { ErrorDiagnosticPanel } from '@/components/ErrorDiagnosticPanel';
 import { CompactTaskProgress, resolveTaskStartedAt } from '@/components/TaskProgressPanel';
 import { StaggerItem, StaggerList } from '@/components/ui/motion';
@@ -103,10 +103,17 @@ export function PaperList({ library, create }: { library: PaperLibrary; create: 
 
                   <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs">
                     {p.subject && <Badge tone="neutral">{p.subject}</Badge>}
+                    {(p.questionCount ?? 0) > 0 && (
+                      <Badge tone="info">
+                        {p.questionCount} 题{p.totalScore != null && p.totalScore > 0 ? ` · ${formatScore(p.totalScore)} 分` : ''}
+                      </Badge>
+                    )}
                     {p.sourceFiles.length > 0 && p.sourceFiles.every((f) => f.mime === DOCX_MIME) ? (
                       <Badge tone="info">Word 直导</Badge>
                     ) : (
-                      <Badge tone="neutral">{p.sourceFiles.length} 原卷文件</Badge>
+                      (p.sourceFiles.length > 1 || p.pageCount === 0) && p.sourceFiles.length > 0 && (
+                        <Badge tone="neutral">{p.sourceFiles.length} 份原卷</Badge>
+                      )
                     )}
                     {p.pageCount > 0 && <Badge tone="neutral">{p.pageCount} 页</Badge>}
                     {p.answerFiles.length > 0 && <Badge tone="info">含参考答案</Badge>}

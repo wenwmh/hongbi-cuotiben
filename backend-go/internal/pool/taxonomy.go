@@ -35,7 +35,7 @@ func (s *Service) listTaxonomy(w http.ResponseWriter, r *http.Request) error {
 	rows, err := s.pool.Query(r.Context(), `SELECT n.id,n.parent_id,n.name,n.subject,n.sort_order,count(l.question_id)
  FROM taxonomy_nodes n LEFT JOIN question_taxonomy_links l ON n.id=l.node_id
  WHERE n.owner_id=$1 AND btrim(n.name)<>'' AND (NOT $2::boolean OR n.subject=$3)
- GROUP BY n.id ORDER BY n.subject,n.sort_order,n.name,n.id`, actor.ID, query.Has("subject"), subject)
+ GROUP BY n.id ORDER BY (n.subject='') ASC,n.subject,n.sort_order,n.name,n.id`, actor.ID, query.Has("subject"), subject)
 	if err != nil {
 		return err
 	}
@@ -198,9 +198,11 @@ func (s *Service) writeTaxonomy(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if create {
-			_, err := tx.Exec(ctx, `INSERT INTO taxonomy_nodes(id,owner_id,subject,parent_id,name,sort_order)
-    VALUES ($1,$2,$3,$4,$5,$6)`, id, owner, node.Subject, node.ParentID, node.Name, node.SortOrder)
-			return err
+			if _, err := tx.Exec(ctx, `INSERT INTO taxonomy_nodes(id,owner_id,subject,parent_id,name,sort_order)
+    VALUES ($1,$2,$3,$4,$5,$6)`, id, owner, node.Subject, node.ParentID, node.Name, node.SortOrder); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `SELECT count(*) FROM question_taxonomy_links WHERE node_id=$1`, id).Scan(&node.QuestionCount)
 		}
 		_, err := tx.Exec(ctx, `UPDATE taxonomy_nodes SET parent_id=$3,name=$4,sort_order=$5
    WHERE id=$1 AND owner_id=$2`, id, owner, node.ParentID, node.Name, node.SortOrder)
@@ -243,4 +245,47 @@ func deleteTaxonomy(ctx context.Context, tx pgx.Tx, owner string, n taxonomyNode
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM taxonomy_nodes WHERE id=$1 AND owner_id=$2`, n.ID, owner)
 	return err
+}
+
+type taxonomyPrune struct {
+	Subject OptRaw `json:"subject"`
+}
+
+func (s *Service) pruneTaxonomy(w http.ResponseWriter, r *http.Request) error {
+	actor, err := s.bridge.RequireTeacher(r)
+	if err != nil {
+		return err
+	}
+	var input taxonomyPrune
+	if r.ContentLength > 0 {
+		if err := s.bridge.DecodeStrictJSON(w, r, defaultBodyLimit, &input); err != nil {
+			return err
+		}
+	}
+	subject, err := parseOptString(input.Subject, "")
+	if err != nil || !validSafeText(subject, 200) || strings.IndexFunc(subject, taxonomyControl) >= 0 {
+		return errBad("学科名称无效")
+	}
+	filterSubject := input.Subject.Set && !input.Subject.Null
+	subject = strings.TrimSpace(subject)
+	ctx := r.Context()
+	var deleted int64
+	err = s.taxonomyTx(ctx, actor.ID, func(tx pgx.Tx) error {
+		tag, execErr := tx.Exec(ctx, `DELETE FROM taxonomy_nodes n
+ WHERE n.owner_id=$1
+   AND (NOT $2::boolean OR n.subject=$3)
+   AND NOT EXISTS (SELECT 1 FROM taxonomy_nodes c WHERE c.parent_id=n.id)
+   AND NOT EXISTS (SELECT 1 FROM question_taxonomy_links l WHERE l.node_id=n.id)`,
+			actor.ID, filterSubject, subject)
+		if execErr != nil {
+			return execErr
+		}
+		deleted = tag.RowsAffected()
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.bridge.WriteJSON(w, http.StatusOK, map[string]int64{"deleted": deleted})
+	return nil
 }

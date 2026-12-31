@@ -150,7 +150,7 @@ export function BatchDiagnosticOverview({
         <ScorePlot batchId={batchId} doneSubs={doneSubs} mastery={mastery} publishControls={publishControls} />
 
         {/* 右栏：最该讲的高频错题（严禁 0% 满分题充数，题干限 2 行，空题干优雅显示「第 N 题」） */}
-        <div data-slot="top-missed-questions" className="flex flex-col justify-between p-5">
+        <div data-slot="top-missed-questions" className="flex flex-col justify-between p-4">
           <div>
             <div className="flex items-baseline justify-between gap-2">
               <h2 className="text-[14px] font-semibold tracking-wide text-[var(--ink-primary)]">
@@ -190,9 +190,9 @@ export function BatchDiagnosticOverview({
                 </div>
               )
             ) : (
-              <div className="mt-3 space-y-2">
+              <div className="mt-2.5 space-y-2">
                 {remediationControls}
-                <div className="max-h-[400px] divide-y divide-[var(--border-default)]/70 overflow-y-auto pr-1">
+                <div className="max-h-[228px] divide-y divide-[var(--border-default)]/70 overflow-y-auto pr-1">
                   {missedStats.map((row) => {
                     const rowKey = row.key;
                     const summary = row.maxScore === 0 ? '掌握率 ' + formatPercent(1 - row.errorRate)

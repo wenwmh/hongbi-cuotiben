@@ -199,8 +199,8 @@ export function ErrorDiagnosticPanel({
       </div>
 
       {!expanded ? (
-        <p className="text-[11px] leading-snug text-[var(--ink-secondary)] break-words">
-          {diagnostic.summary}
+        <p className="text-xs leading-snug text-[var(--ink-secondary)] break-words">
+          {diagnostic.hint}
         </p>
       ) : (
         <div className="rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 space-y-1">
