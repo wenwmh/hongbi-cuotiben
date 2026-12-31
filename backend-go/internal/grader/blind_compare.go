@@ -2,8 +2,76 @@ package grader
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+var (
+	reTrailingReadNote  = regexp.MustCompile(`(?:\s*(?:\\quad|\\qquad)?\s*(?:\\text\{[^}]*\}|[（(](?:图中|注[：:]|ASA|SAS|AAS|SSS|HL)[^）)]*[）)]))+\s*$`)
+	reLeadingConclusion = regexp.MustCompile(`^(?:\s*(?:\\therefore|∴|所以|故|因此|可得|从而|即|得|结论为|结论[：:]|[①②③④]|[（(]\d+[）)])\s*)+`)
+	reProofRuleSuffix   = regexp.MustCompile(`\((?:ASA|SAS|AAS|SSS|HL)\)$`)
+)
+
+func stripProofRuleSuffix(canon string) string {
+	return strings.TrimSpace(reProofRuleSuffix.ReplaceAllString(strings.TrimSpace(canon), ""))
+}
+
+func extractFinalWrittenConclusion(raw, stdAns string) string {
+	s := strings.TrimSpace(StripNul(raw))
+	if s == "" {
+		return ""
+	}
+	s = reTrailingReadNote.ReplaceAllString(s, "")
+	if !strings.ContainsAny(stdAns, ",，;；") {
+		clauses := strings.FieldsFunc(s, func(r rune) bool {
+			switch r {
+			case '\n', '\r', '。', '；', ';', '，', ',':
+				return true
+			}
+			return false
+		})
+		for i := len(clauses) - 1; i >= 0; i-- {
+			c := strings.TrimSpace(reTrailingReadNote.ReplaceAllString(strings.TrimSpace(clauses[i]), ""))
+			c = strings.TrimSpace(reLeadingConclusion.ReplaceAllString(c, ""))
+			if c != "" {
+				return c
+			}
+		}
+	}
+	return strings.TrimSpace(reLeadingConclusion.ReplaceAllString(s, ""))
+}
+
+func sameWrittenConclusionReading(primaryAns, blindReading string, standard *StandardItem, primaryVerdict, blindVerdict string) bool {
+	if primaryVerdict != "correct" || blindVerdict != "correct" || standard == nil || standard.Kind != "written" {
+		return false
+	}
+	if blankReading(primaryAns) || blankReading(blindReading) || hasAnswerContradictionOnCorrect(primaryAns, standard) {
+		return false
+	}
+	stdAns := strings.TrimSpace(standard.AnswerLatex)
+	pFinal := extractFinalWrittenConclusion(primaryAns, stdAns)
+	bFinal := extractFinalWrittenConclusion(blindReading, stdAns)
+	if pFinal == "" || bFinal == "" {
+		return false
+	}
+	if CanonValueEqual(pFinal, bFinal) {
+		return true
+	}
+	if stdAns != "" {
+		if CanonValueEqual(pFinal, stdAns) && CanonValueEqual(bFinal, stdAns) {
+			return true
+		}
+		stdCore := stripProofRuleSuffix(canonMathExpr(stdAns))
+		if len([]rune(stdCore)) >= 4 {
+			pCanon := stripProofRuleSuffix(canonMathExpr(primaryAns))
+			bCanon := stripProofRuleSuffix(canonMathExpr(blindReading))
+			if strings.Contains(pCanon, stdCore) && strings.Contains(bCanon, stdCore) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func partReadingsDiffer(a, b []GradedPartResult) bool {
 	if HavePartResultsDisagreement(a, b) {
@@ -57,6 +125,9 @@ func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRe
 	e.Alternatives = options
 	reading := normalizeReading(e.Reading)
 	sameReading := reading != "" && reading == normalizeReading(primary.StudentAnswerLatex)
+	if !sameReading && sameWrittenConclusionReading(primary.StudentAnswerLatex, e.Reading, standard, primary.Verdict, rc.Verdict) {
+		sameReading = true
+	}
 	if primary.Verdict == "blank" && rc.Verdict == "blank" {
 		sameReading = primary.Score != nil && *primary.Score == 0 && rc.Score != nil && *rc.Score == 0 &&
 			blankReading(primary.StudentAnswerLatex) && blankReading(e.Reading)

@@ -283,3 +283,83 @@ func TestTargetedCompositeAndProgressiveStepCandidates(t *testing.T) {
 		t.Fatalf("expected clean domain dispute prompt without 请教师复核 tail, got %q", dingPrompt)
 	}
 }
+
+// @regression HB-REG-P0-HARNESS-20261231
+func TestWrittenProofChainedConclusionAgreementAndFlatRecheckParts(t *testing.T) {
+	zero := 0.0
+	// 1. Chained equality \frac{CE}{DG}=\frac{CD}{AD}=\frac{CD}{DP}=k matches reference "k" without false symbol mismatch
+	stdRatio := &StandardItem{
+		No:          "1(2)(2)",
+		Kind:        "written",
+		MaxScore:    0,
+		StemLatex:   "设 \\dfrac{CD}{DP}=k，求 \\dfrac{CE}{DG} 的值。",
+		AnswerLatex: "k",
+	}
+	gated := EnforceSafetyGates(GradedQuestion{
+		QuestionNo:         "1(2)(2)",
+		Verdict:            "correct",
+		Score:              &zero,
+		MaxScore:           0,
+		Status:             "ok",
+		StudentAnswerLatex: "\\frac{CE}{DG}=\\frac{CD}{AD}=\\frac{CD}{DP}=k",
+		Comment:            "辅助线ED作得合理，等腰三角形与相似关系成立，结合上一问的全等结论可得所求比值为k。",
+	}, stdRatio)
+	if gated.Status != "ok" || gated.HardGateReason != "" {
+		t.Fatalf("expected chained equality ending in =k to pass Gate-1 cleanly, got status=%s reason=%s", gated.Status, gated.HardGateReason)
+	}
+
+	rcRatio := &QuestionRecheck{
+		Verdict:  "correct",
+		Score:    &zero,
+		MaxScore: 0,
+		Comment:  "作答正确，CE/DG=CD/AD=CD/DP=k。",
+		Evidence: ReviewEvidence{
+			Reading: "连接ED。∵AB⊥CD，∴EC=ED。∴△AGD∽△CED。∴CE/DG=CD/AD=CD/DP=k。",
+		},
+	}
+	ComparePrimaryAndBlindRecheck(primarySummary(gated), rcRatio, stdRatio)
+	if !rcRatio.Agreed || rcRatio.Status != "agreed" {
+		t.Fatalf("expected written proof ending in =k to agree across primary & blind recheck, got %+v", rcRatio)
+	}
+
+	// 2. Congruence proof with prose blind reading & superfluous flat part_results agrees cleanly
+	stdProof := &StandardItem{
+		No:          "1(2)(1)",
+		Kind:        "written",
+		MaxScore:    0,
+		StemLatex:   "求证：\\triangle GAC\\cong\\triangle GDP",
+		AnswerLatex: "$\\triangle GAC\\cong\\triangle GDP\\;(ASA)$",
+	}
+	rcProof, err := RecheckSingleQuestion(t.Context(), RecheckQuestionInput{
+		QuestionNo:       "1(2)(1)",
+		ExpectedMaxScore: 0,
+		Standard:         stdProof,
+		Primary: RecheckPrimarySummary{
+			QuestionNo:         "1(2)(1)",
+			Verdict:            "correct",
+			Score:              &zero,
+			MaxScore:           0,
+			Status:             "ok",
+			StudentAnswerLatex: "\\triangle GAC\\cong\\triangle GDP\\;(ASA)",
+		},
+		Ask: masteryResponse(map[string]any{
+			"reading":       "弧中点推出 GA=GD；列出 ∠GAC=∠GDP、∠AGC=∠DGP，结论为 △GAC≌△GDP（ASA）。",
+			"verdict":       "correct",
+			"score":         0,
+			"max_score":     0,
+			"intentSummary": "按 ASA 证明全等",
+			"issues":        []string{},
+			"comment":       "证明结论正确。",
+			"part_results": []map[string]any{{
+				"partNo": "1(2)(1)", "verdict": "correct", "score": 0, "maxScore": 0,
+				"studentAnswerLatex": "△GAC≌△GDP", "comment": "正确",
+			}},
+		}),
+	})
+	if err != nil {
+		t.Fatalf("RecheckSingleQuestion flat proof: %v", err)
+	}
+	if len(rcProof.PartResults) != 0 || !rcProof.Agreed || rcProof.Status != "agreed" {
+		t.Fatalf("expected flat subquestion part_results stripped and congruence proof agreed, got %+v", rcProof)
+	}
+}

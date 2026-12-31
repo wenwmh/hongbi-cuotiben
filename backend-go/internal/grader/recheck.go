@@ -155,6 +155,12 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, st
 	if out.Score == nil && len(out.StepScores) > 0 {
 		return nil, wrapRecheckValidationErr("复核总分为 null（待人工判分）时 step_scores 必须留空数组 []")
 	}
+	if std != nil && len(std.Parts) == 0 {
+		out.PartResults = nil
+		for i := range out.Alternatives {
+			out.Alternatives[i].PartScores = nil
+		}
+	}
 	if err := out.validateReadings(expectedMax, std); err != nil {
 		return nil, wrapRecheckValidationErr("%v", err)
 	}

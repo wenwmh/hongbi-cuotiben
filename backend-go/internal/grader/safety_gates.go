@@ -23,7 +23,7 @@ var (
 	reHallucinatedStdClaim = regexp.MustCompile(
 		`(?:但|而|其实|实际)?(?:标准答案|正确答案|正确结果|正确表达式|正确比值|正确值)(?:应为|应该是|为|是)[^，。；\n]+`,
 	)
-	reLatexLeftRight = regexp.MustCompile(`\\(?:left|right|,|;|!|:|quad|qquad|displaystyle|textstyle)\b`)
+	reLatexLeftRight = regexp.MustCompile(`\\(?:(?:left|right|quad|qquad|displaystyle|textstyle)\b|[,;!: ])`)
 	reLatexTextWrap  = regexp.MustCompile(`\\(?:mathrm|text|textbf|mathbf)\{([^{}]*)\}`)
 	reLatexFrac      = regexp.MustCompile(`\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}`)
 	reLatexSqrt      = regexp.MustCompile(`\\sqrt\{([^{}]+)\}`)
@@ -143,15 +143,17 @@ func parseCanonAnswer(raw string) canonAnswerParts {
 		strings.Contains(cleaned, "≅") || strings.Contains(cleaned, "\\sim") || strings.Contains(cleaned, "∽") {
 		return canonAnswerParts{Value: canonMathExpr(cleaned)}
 	}
-	// If single-variable / ratio conclusion like "CE/DG = k" or "\angle AGC = 70^\circ", split last "="
+	// If single-variable / ratio / chained-equality conclusion like "CE/DG = k",
+	// "\angle AGC = 70^\circ", or "\frac{CE}{DG} = \frac{CD}{AD} = \frac{CD}{DP} = k",
+	// split LHS before the first "=" and final simplified value after the last "="
 	// unless there are multiple comma-separated assignments like "m=1, n=0".
-	if !strings.ContainsAny(cleaned, ",，;；") && strings.Count(cleaned, "=") == 1 {
-		idx := strings.IndexByte(cleaned, '=')
-		lhsRaw := strings.TrimSpace(cleaned[:idx])
-		rhsRaw := strings.TrimSpace(cleaned[idx+1:])
+	if !strings.ContainsAny(cleaned, ",，;；") && strings.Contains(cleaned, "=") {
+		firstIdx := strings.IndexByte(cleaned, '=')
+		lastIdx := strings.LastIndexByte(cleaned, '=')
+		lhsRaw := strings.TrimSpace(cleaned[:firstIdx])
+		rhsRaw := strings.TrimSpace(cleaned[lastIdx+1:])
 		if lhsRaw != "" && rhsRaw != "" {
 			lhs := canonMathExpr(lhsRaw)
-			// Keep x=2 as assignment when LHS is a single lowercase unknown and standard might be x=2 or 2.
 			return canonAnswerParts{LHS: lhs, Value: canonMathExpr(rhsRaw), HasEqual: true}
 		}
 	}
