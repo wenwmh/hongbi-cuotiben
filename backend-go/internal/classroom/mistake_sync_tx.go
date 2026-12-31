@@ -94,8 +94,8 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		locked = append(locked, sqlcgen.GetMistakeLiteByIDRow(lm))
 	}
 
-	if !isWrongVerdict(qr.Verdict) {
-		if qr.Verdict == "correct" {
+	if !isWrongVerdict(qr.Verdict) || qr.Status != "ok" || qr.Score == nil {
+		if qr.Verdict == "correct" && qr.Status == "ok" && qr.Score != nil {
 			if err := pruneCorrectAttemptTx(ctx, qtx, p, qr.ID, locked); err != nil {
 				return "", false, err
 			}
@@ -225,7 +225,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		if preserveLatest {
 			analysis = firstNonEmpty(derefMistakeAnalysis(prev), origAnalysis)
 		} else {
-			analysis = firstNonEmpty(origAnalysis, derefMistakeAnalysis(prev), qr.Comment)
+			analysis = firstNonEmpty(origAnalysis, derefMistakeAnalysis(prev))
 		}
 	}
 

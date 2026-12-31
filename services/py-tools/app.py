@@ -5,15 +5,8 @@ import contextlib
 from embedding import local_features
 from math_features import router as math_router
 from io import BytesIO
-import json
-import logging
-import math
-import os
+import json, logging, math, os, posixpath, re, subprocess, sys, zipfile
 from pathlib import Path
-import posixpath
-import re
-import subprocess
-import sys
 from threading import Lock
 from tempfile import NamedTemporaryFile, TemporaryFile
 from typing import Any, Literal
@@ -86,8 +79,7 @@ MATH_IPC_BYTES = 96_000
 
 @app.exception_handler(RequestValidationError)
 async def handle_validation_error(request: Request, exc: RequestValidationError):
-    # 对 /math/* 路由返回脱敏 422，绝不回显原始学生步骤或公式输入；
-    # 对其他路由亦防御孤立 UTF-16 代理项触发 Starlette 序列化 UnicodeEncodeError 500
+    # 对 /math/* 返回脱敏 422；对其他路由防御孤立 UTF-16 代理项触发 UnicodeEncodeError 500
     if request.url.path.startswith('/math/'):
         return JSONResponse({'detail': 'invalid mathematical input'}, status_code=422)
     if request.url.path == '/v2/diagram/render-code':
@@ -3416,6 +3408,8 @@ def split_option_strip(body: SplitOptionStripInput):
         raise HTTPException(422, 'cannot split option strip') from e
 
 
+from math_witness_routes import create_math_witness_router
 app.include_router(create_compute_fs_router(pdf_lock=pdf_lock, open_document_path=open_document_path, clean_illustration_crop=_clean_illustration_crop, run_pdf_thread=_run_pdf_thread))
 app.include_router(math_router)
 app.include_router(create_diagram_sandbox_router())
+app.include_router(create_math_witness_router())

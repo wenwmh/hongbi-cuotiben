@@ -938,8 +938,8 @@ export function PageViewer({
                   const interactive = Boolean(onSelectRegion || onSelectAnchor);
                   const group = regionsById.get(region.id)!;
                   const isPrimaryBox = region === (group.find((item) => item.selected) ?? group[0]);
-                  const showBadge = isPrimaryBox && (isSelected || !hasSelectedRegion);
-                  const outsideBottom = regionLabelPosition(region.bbox) === 'top-full mt-1';
+                  const labelPos = regionLabelPosition(region.bbox), outsideBottom = labelPos === 'top-full mt-1';
+                  const showBadge = isPrimaryBox && labelPos !== null && (isSelected || !hasSelectedRegion);
                   const ordinal = group.length > 1 ? `，本页第 ${group.indexOf(region) + 1} 框` : '';
                   return (
                     <button

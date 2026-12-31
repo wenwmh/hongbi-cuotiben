@@ -90,7 +90,7 @@ func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRe
 	case !sameReading:
 		rc.AuditReason = "reading_mismatch"
 		issue = "两次批阅未能确认相同的作答，请核实原卷。"
-	case len(options) > 0 || e.QuestionToTeacher != "" || uncertainReading.MatchString(rc.Comment) ||
+	case len(options) > 0 || e.QuestionToTeacher != "" || hasUncertainReading(rc.Comment) ||
 		(!layoutOnly && (len(rc.Issues) > 0 || e.Reason != "")):
 		rc.AuditReason = "recheck_issues_flagged"
 		e.HasIssues = true
@@ -125,6 +125,15 @@ func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditR
 		}
 		audit.Evidence.Rubric, audit.Evidence.Parts = std.Rubric, std.Parts
 	}
+	if len(row.FocusPartNos) > 0 {
+		if audit.Evidence == nil {
+			audit.Evidence = &ReviewEvidence{}
+		}
+		audit.Evidence.FocusPartNos = uniqueStrings(append(audit.Evidence.FocusPartNos, row.FocusPartNos...))
+	}
+	if row.HardGateReason != "" && audit.Evidence != nil && audit.Evidence.QuestionToTeacher == "" && row.QuestionToTeacher != "" {
+		audit.Evidence.QuestionToTeacher = row.QuestionToTeacher
+	}
 	if row.HasIncompletePages || audit.Reason == "unlocated_missed" || audit.Reason == "incomplete_pages" ||
 		audit.Reason == "missing_page" || audit.Reason == "pages_unavailable" {
 		row.Status = "needs_review"
@@ -138,7 +147,7 @@ func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditR
 		return
 	}
 	row.Status = "needs_review"
-	if rc.Agreed && rc.Status == "agreed" && audit.Status == RecheckAuditAgreed &&
+	if row.HardGateReason == "" && rc.Agreed && rc.Status == "agreed" && audit.Status == RecheckAuditAgreed &&
 		rc.Evidence.Reason != "missing_page" && !row.HasIncompletePages && !row.PageOverflowed &&
 		len(row.DroppedPages) == 0 && row.SameWindowDuplicateCount == 0 &&
 		ExtractResultPositionWarning(*row) == "" && !strings.Contains(row.Comment, CrossWindowReviewNote) &&

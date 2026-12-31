@@ -164,7 +164,25 @@ var (
 
 // NormalizeQuestionNo normalizes a question number for comparison and lookup.
 func NormalizeQuestionNo(raw string) string {
-	s := norm.NFKC.String(strings.TrimSpace(raw))
+	var b strings.Builder
+	for _, ch := range strings.TrimSpace(raw) {
+		switch {
+		case ch >= 0x2460 && ch <= 0x2473:
+			b.WriteByte('(')
+			b.WriteString(strconv.Itoa(int(ch - 0x2460 + 1)))
+			b.WriteByte(')')
+		case ch >= 0x2474 && ch <= 0x2487:
+			b.WriteByte('(')
+			b.WriteString(strconv.Itoa(int(ch - 0x2474 + 1)))
+			b.WriteByte(')')
+		case ch >= 0x2488 && ch <= 0x249b:
+			b.WriteByte('.')
+			b.WriteString(strconv.Itoa(int(ch - 0x2488 + 1)))
+		default:
+			b.WriteRune(ch)
+		}
+	}
+	s := norm.NFKC.String(b.String())
 	s = strings.NewReplacer("（", "(", "）", ")", "．", ".", "、", "").Replace(s)
 	s = reNormNoTrim.ReplaceAllString(s, "")
 	s = strings.TrimRight(s, ".．、")

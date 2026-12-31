@@ -11,7 +11,7 @@ COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --compile-bytecode
 
-COPY app.py pdf_fonts.py embedding.py math_features.py math_worker.py diagram.py scene_ir.py emit_svg.py emit_tikz.py compute_fs.py answer_regions.py server.py ./
+COPY app.py pdf_fonts.py embedding.py math_features.py math_worker.py hb_math_geom.py math_witness_routes.py math_witness_worker.py diagram.py scene_ir.py emit_svg.py emit_tikz.py compute_fs.py crop_edge_pad.py answer_regions.py server.py ./
 COPY diagram_sandbox/ /app/diagram_sandbox/
 COPY diagram_sandbox/fonts/NotoSansCJKSC-Subset.otf diagram_sandbox/fonts/STIXTwoMath-Regular.otf diagram_sandbox/fonts/DejaVuSans-MathSub.ttf diagram_sandbox/fonts/manifest.json /app/fonts/
 

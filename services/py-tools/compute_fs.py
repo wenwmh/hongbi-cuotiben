@@ -680,11 +680,9 @@ def create_compute_fs_router(
 
         effective, coverage, omitted = select_answer_regions(body.regions, body.source_root, body.max_regions)
 
-        pad_ratio = 0.055 if body.padding_ratio is None else body.padding_ratio
-        min_pad = 18 if body.min_pad_px is None else body.min_pad_px
+        pad_ratio = 0.06 if body.padding_ratio is None else body.padding_ratio
+        min_pad = 28 if body.min_pad_px is None else body.min_pad_px
         max_w = min(body.max_width, MAX_SLICE_DIM)
-
-        # Group by source image so at most ONE full-resolution source page lives in RAM at once
         grouped: dict[tuple[Literal['data', 'work'], str], list[tuple[int, tuple[float, float, float, float]]]] = {}
         for orig_idx, (r_root, s_key, box, _) in enumerate(effective):
             grouped.setdefault((r_root, s_key), []).append((orig_idx, box))
@@ -697,14 +695,11 @@ def create_compute_fs_router(
                 page_img = load_srgb_image(src_path)
                 try:
                     for orig_idx, box in items:
-                        rect = _compute_crop_rect(
-                            page_img.width,
-                            page_img.height,
-                            box,
-                            padding_ratio=pad_ratio,
-                            min_pad_px=min_pad,
-                            min_side=16,
-                        )
+                        from crop_edge_pad import expand_crop_rect_for_edge_ink
+                        rect = expand_crop_rect_for_edge_ink(page_img, _compute_crop_rect(
+                            page_img.width, page_img.height, box,
+                            padding_ratio=pad_ratio, min_pad_px=min_pad, min_side=16,
+                        ))
                         piece = page_img.crop(rect)
                         if piece.width > max_w or piece.height > MAX_SLICE_DIM:
                             piece.thumbnail((max_w, MAX_SLICE_DIM), Image.Resampling.LANCZOS)
@@ -811,10 +806,9 @@ def create_compute_fs_router(
         try:
             scale = float(body.scale)
             cw, ch = cropped.width, cropped.height
-            # Honor scale in [1..3]: zoom small details by scale and raise ceiling proportionally up to 2400px
             target_w = max(1, int(round(cw * scale)))
             target_h = max(1, int(round(ch * scale)))
-            max_allowed = min(2400, max(640, int(round(800.0 * scale))))
+            max_allowed = min(1024, max(640, int(round(640.0 * scale))))
             longest = max(target_w, target_h)
             if longest > max_allowed:
                 fit = float(max_allowed) / float(longest)

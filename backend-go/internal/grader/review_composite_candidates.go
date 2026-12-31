@@ -117,14 +117,47 @@ func targetedCompositeOptions(maxScore float64, basis ReadingOption, e ReviewEvi
 	for _, p := range basis.PartScores {
 		priorByNo[NormalizeQuestionNo(p.PartNo)] = p
 	}
-	var uncertainIdx, settledIdx []int
+	focusSet := make(map[string]bool, len(e.FocusPartNos))
+	for _, fn := range e.FocusPartNos {
+		if k := NormalizeQuestionNo(fn); k != "" {
+			focusSet[k] = true
+		}
+	}
+	var uncertainIdx, settledIdx, wrongIdx []int
 	for i, sp := range e.Parts {
-		prior, ok := priorByNo[NormalizeQuestionNo(sp.PartNo)]
+		normPart := NormalizeQuestionNo(sp.PartNo)
+		prior, ok := priorByNo[normPart]
+		if len(focusSet) > 0 {
+			if focusSet[normPart] {
+				uncertainIdx = append(uncertainIdx, i)
+			} else {
+				settledIdx = append(settledIdx, i)
+			}
+			continue
+		}
 		if !ok || prior.Score == nil || prior.Verdict == "review" || prior.Verdict == "partial" ||
 			(sp.MaxScore > 0 && !SameScore(*prior.Score, sp.MaxScore) && *prior.Score > 0) {
 			uncertainIdx = append(uncertainIdx, i)
 		} else {
+			if prior.Verdict == "wrong" {
+				wrongIdx = append(wrongIdx, i)
+			}
 			settledIdx = append(settledIdx, i)
+		}
+	}
+	// If a composite item was recalled on a "wrong" sub-part while sibling sub-parts are settled "correct",
+	// target only the wrong sub-part(s) instead of falling through to ladderOption and wiping settled parts.
+	if len(uncertainIdx) == 0 && len(wrongIdx) > 0 && len(wrongIdx) < len(e.Parts) {
+		uncertainIdx = wrongIdx
+		settledIdx = settledIdx[:0]
+		wrongSet := make(map[int]bool, len(wrongIdx))
+		for _, wi := range wrongIdx {
+			wrongSet[wi] = true
+		}
+		for i := range e.Parts {
+			if !wrongSet[i] {
+				settledIdx = append(settledIdx, i)
+			}
 		}
 	}
 	if len(settledIdx) == 0 || len(uncertainIdx) == 0 {

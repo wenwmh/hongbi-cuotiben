@@ -50,13 +50,91 @@ func ensureAutoDraftPaperTx(
 	}
 	ds := ParseDraftStandard(b.DraftStandard)
 	draftByNorm := make(map[string]DraftStandardQuestion)
+	var draftOrder []DraftStandardQuestion
 	if ds != nil && ds.Status == "ready" {
 		for _, dq := range ds.Questions {
+			if IsPlaceholderQuestionNo(dq.No) {
+				continue
+			}
 			draftByNorm[NormalizeQuestionNo(dq.No)] = dq
+			draftOrder = append(draftOrder, dq)
 		}
+		sort.Slice(draftOrder, func(i, j int) bool { return CompareQuestionNos(draftOrder[i].No, draftOrder[j].No) < 0 })
 	}
 	nextOrder := int32(len(existing))
+	insertDraftSlot := func(no, kind string, maxSc float64, rawStem, ansLatex, anaLatex string, rubric []RubricItem) error {
+		key := NormalizeQuestionNo(no)
+		hasStem := !hasAnswerSheetNotice && len([]rune(rawStem)) >= 2 &&
+			!strings.Contains(rawStem, "自由直批占位") && !strings.Contains(rawStem, "纯答题卡占位")
+		poolStatus := "candidate"
+		if !hasStem {
+			poolStatus = "incomplete"
+		}
+		stemLatex := rawStem
+		if stemLatex == "" {
+			if hasAnswerSheetNotice {
+				stemLatex = fmt.Sprintf("第 %s 题（纯答题卡占位，待关联正式试卷）", no)
+			} else {
+				stemLatex = draftPlaceholder(no)
+			}
+		}
+		if kind == "" {
+			kind = "written"
+		}
+		if rubric == nil {
+			rubric = []RubricItem{}
+		}
+		ansSrc := "none"
+		if ansLatex != "" || anaLatex != "" {
+			ansSrc = "ai_generated"
+		}
+		normText := agent.NormalizeLatexForSearch(stemLatex, nil)
+		fp := figures.ComputeQuestionFingerprint(kind, stemLatex, nil, nil, nil)
+		vecLit, embSpace := "", ""
+		if autoLocalEmbed {
+			vecLit = pgvector.NewVector(agent.LocalTextEmbedding1536(firstNonEmpty(normText, stemLatex))).String()
+			embSpace = agent.LocalEmbeddingSpace
+		}
+		slotID := uuid.NewString()
+		rubricBytes := mustMarshalNoEscape(rubric)
+		if err := q.InsertPoolQuestion(ctx, sqlcgen.InsertPoolQuestionParams{
+			ID: slotID, OwnerID: b.OwnerID, PoolStatus: poolStatus, Kind: kind, DefaultMaxScore: maxSc,
+			StemLatex: stemLatex, AnswerLatex: ansLatex, AnalysisLatex: anaLatex, AnswerSource: ansSrc,
+			Rubric: rubricBytes, ContentFingerprint: fp, NormalizedText: normText, Column13: vecLit,
+			EmbeddingSpace: embSpace, CreatedAt: stamp,
+		}); err != nil {
+			return err
+		}
+		if err := q.InsertPaperItem(ctx, sqlcgen.InsertPaperItemParams{
+			ID: slotID, PaperID: draftPaperID, QuestionID: slotID, OwnerID: b.OwnerID,
+			OrderIndex: nextOrder, No: no, MaxScore: maxSc, CreatedAt: stamp,
+		}); err != nil {
+			return err
+		}
+		nextOrder++
+		pqByNorm[key] = sqlcgen.ListPaperQuestionsByPaperIDRow{
+			ID: slotID, PaperID: draftPaperID, OwnerID: b.OwnerID, QuestionID: slotID,
+			No: no, Kind: kind, MaxScore: maxSc, StemLatex: stemLatex,
+			AnswerLatex: ansLatex, AnalysisLatex: anaLatex, FigureMode: "auto",
+		}
+		return nil
+	}
+
+	// Pre-seed canonical DraftStandard slots first so every submission binds to one unfractured paper schema.
+	for _, dq := range draftOrder {
+		key := NormalizeQuestionNo(dq.No)
+		if _, exists := pqByNorm[key]; exists {
+			continue
+		}
+		if err := insertDraftSlot(dq.No, dq.Kind, dq.MaxScore, strings.TrimSpace(dq.StemLatex), dq.AnswerLatex, dq.AnalysisLatex, dq.Rubric); err != nil {
+			return nil, err
+		}
+	}
+
 	for _, row := range rows {
+		if IsPlaceholderQuestionNo(row.QuestionNo) {
+			continue
+		}
 		key := NormalizeQuestionNo(row.QuestionNo)
 		dq, hasDQ := draftByNorm[key]
 		rawStem := strings.TrimSpace(firstNonEmpty(dq.StemLatex, derefStr(row.WrongExcerptLatex)))
@@ -97,59 +175,14 @@ func ensureAutoDraftPaperTx(
 			}
 			continue
 		}
-		poolStatus := "candidate"
-		if !hasStem {
-			poolStatus = "incomplete"
-		}
-		stemLatex := rawStem
-		if stemLatex == "" {
-			if hasAnswerSheetNotice {
-				stemLatex = fmt.Sprintf("第 %s 题（纯答题卡占位，待关联正式试卷）", row.QuestionNo)
-			} else {
-				stemLatex = draftPlaceholder(row.QuestionNo)
-			}
-		}
 		kind, maxSc := "written", row.MaxScore
 		var rubric []RubricItem
 		ansLatex, anaLatex := "", ""
 		if hasDQ {
 			kind, maxSc, rubric, ansLatex, anaLatex = dq.Kind, dq.MaxScore, dq.Rubric, dq.AnswerLatex, dq.AnalysisLatex
 		}
-		if rubric == nil {
-			rubric = []RubricItem{}
-		}
-		ansSrc := "none"
-		if ansLatex != "" || anaLatex != "" {
-			ansSrc = "ai_generated"
-		}
-		normText := agent.NormalizeLatexForSearch(stemLatex, nil)
-		fp := figures.ComputeQuestionFingerprint(kind, stemLatex, nil, nil, nil)
-		vecLit, embSpace := "", ""
-		if autoLocalEmbed {
-			vecLit = pgvector.NewVector(agent.LocalTextEmbedding1536(firstNonEmpty(normText, stemLatex))).String()
-			embSpace = agent.LocalEmbeddingSpace
-		}
-		slotID := uuid.NewString()
-		rubricBytes := mustMarshalNoEscape(rubric)
-		if err := q.InsertPoolQuestion(ctx, sqlcgen.InsertPoolQuestionParams{
-			ID: slotID, OwnerID: b.OwnerID, PoolStatus: poolStatus, Kind: kind, DefaultMaxScore: maxSc,
-			StemLatex: stemLatex, AnswerLatex: ansLatex, AnalysisLatex: anaLatex, AnswerSource: ansSrc,
-			Rubric: rubricBytes, ContentFingerprint: fp, NormalizedText: normText, Column13: vecLit,
-			EmbeddingSpace: embSpace, CreatedAt: stamp,
-		}); err != nil {
+		if err := insertDraftSlot(row.QuestionNo, kind, maxSc, rawStem, ansLatex, anaLatex, rubric); err != nil {
 			return nil, err
-		}
-		if err := q.InsertPaperItem(ctx, sqlcgen.InsertPaperItemParams{
-			ID: slotID, PaperID: draftPaperID, QuestionID: slotID, OwnerID: b.OwnerID,
-			OrderIndex: nextOrder, No: row.QuestionNo, MaxScore: maxSc, CreatedAt: stamp,
-		}); err != nil {
-			return nil, err
-		}
-		nextOrder++
-		pqByNorm[key] = sqlcgen.ListPaperQuestionsByPaperIDRow{
-			ID: slotID, PaperID: draftPaperID, OwnerID: b.OwnerID, QuestionID: slotID,
-			No: row.QuestionNo, Kind: kind, MaxScore: maxSc, StemLatex: stemLatex,
-			AnswerLatex: ansLatex, AnalysisLatex: anaLatex, FigureMode: "auto",
 		}
 	}
 	return pqByNorm, nil
@@ -178,6 +211,7 @@ func buildActiveStandards(hasFormal bool, pqs []sqlcgen.ListPaperQuestionsByPape
 			out = append(out, StandardItem{
 				No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore, StemLatex: pq.StemLatex,
 				AnswerLatex: pq.AnswerLatex, AnalysisLatex: pq.AnalysisLatex, Rubric: rubric, Parts: parts,
+				AnswerSource: firstNonEmpty(pq.AnswerSource, "official"),
 			})
 		}
 		return out
@@ -188,6 +222,8 @@ func buildActiveStandards(hasFormal bool, pqs []sqlcgen.ListPaperQuestionsByPape
 			out = append(out, StandardItem{
 				No: dq.No, Kind: dq.Kind, MaxScore: dq.MaxScore, StemLatex: dq.StemLatex,
 				AnswerLatex: dq.AnswerLatex, AnalysisLatex: dq.AnalysisLatex, Rubric: dq.Rubric,
+				AnswerSource: "ai_generated",
+				HasConflict:  strings.Contains(dq.AnalysisLatex, "[多窗口定锚答案冲突待核]"),
 			})
 		}
 		return out

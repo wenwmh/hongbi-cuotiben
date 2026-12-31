@@ -260,7 +260,8 @@ func (s *Service) handleCreateBatch(w http.ResponseWriter, r *http.Request) erro
 		if meta.HighRes != nil {
 			highRes = *meta.HighRes
 		}
-		solveBefore := defSBG
+		hasGroundTruth := meta.PaperID != nil || strings.TrimSpace(meta.ReferenceText) != "" || len(refFiles) > 0
+		solveBefore := defSBG || !hasGroundTruth
 		if meta.SolveBeforeGrade != nil {
 			solveBefore = *meta.SolveBeforeGrade
 		}

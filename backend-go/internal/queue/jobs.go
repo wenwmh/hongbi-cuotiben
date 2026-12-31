@@ -176,7 +176,7 @@ func (GradeSubmissionArgs) Kind() string { return "grade_submission" }
 func (GradeSubmissionArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
 		Queue:       QueueDefault,
-		MaxAttempts: 3,
+		MaxAttempts: 4,
 	}
 }
 
@@ -220,7 +220,7 @@ func (SolveAnchorArgs) Kind() string { return "solve_anchor" }
 func (SolveAnchorArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{
 		Queue:       QueueAnchor,
-		MaxAttempts: 2,
+		MaxAttempts: 4,
 	}
 }
 

@@ -68,30 +68,12 @@ func hasNonEmptyArray(raw []byte) bool {
 }
 
 func normalizeQuestionNo(raw string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(raw) {
-		switch {
-		case r >= 0xff10 && r <= 0xff19:
-			b.WriteRune(r - 0xff10 + '0')
-		case r >= 0xff21 && r <= 0xff3a:
-			b.WriteRune(r - 0xff21 + 'A')
-		case r >= 0xff41 && r <= 0xff5a:
-			b.WriteRune(r - 0xff41 + 'a')
-		case r == '（':
-			b.WriteByte('(')
-		case r == '）':
-			b.WriteByte(')')
-		case r == '、' || r == '．':
-			b.WriteByte('.')
-		case r == ' ' || r == '\t':
-			continue
-		default:
-			b.WriteRune(r)
-		}
-	}
-	s := strings.TrimPrefix(b.String(), "第")
+	s := strings.ToLower(papers.NormalizeQuestionNo(strings.TrimSpace(raw)))
+	s = strings.ReplaceAll(s, "、", ".")
+	s = strings.TrimRight(s, ".。、．")
+	s = strings.TrimPrefix(s, "第")
 	s = strings.TrimSuffix(s, "题")
-	return strings.ToLower(strings.Trim(s, "."))
+	return strings.Trim(s, ".。、．")
 }
 
 func naturalQuestionCompare(a, b string) int {

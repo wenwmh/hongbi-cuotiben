@@ -52,6 +52,9 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 		}
 		payload["tools"] = tools
 	}
+	if cacheKey := strings.TrimSpace(req.PromptCacheKey); cacheKey != "" {
+		payload["prompt_cache_key"] = truncateRunes(cacheKey, 64)
+	}
 
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
@@ -62,6 +65,12 @@ func (a *OpenAIResponsesAdapter) Stream(ctx context.Context, client *http.Client
 		"Authorization": "Bearer " + req.Config.APIKey,
 	}
 	resp, err := doStreamPOST(ctx, client, endpoint, headers, rawBody, req.Config.APIKey)
+	if err != nil && payload["prompt_cache_key"] != nil && IsPromptCacheKeyRejected(err) && ctx.Err() == nil {
+		delete(payload, "prompt_cache_key")
+		if fallbackBody, merr := json.Marshal(payload); merr == nil {
+			resp, err = doStreamPOST(ctx, client, endpoint, headers, fallbackBody, req.Config.APIKey)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

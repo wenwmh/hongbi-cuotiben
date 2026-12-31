@@ -336,7 +336,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		}
 
 		var warnPtr *string
-		if !liveHasFormal {
+		if !liveHasFormal && in.answerSheetNotice != nil {
 			warnPtr = in.answerSheetNotice
 		} else if len(anomalies) > 0 {
 			wMsg := FormatGradingAnomaliesWarning(anomalies)

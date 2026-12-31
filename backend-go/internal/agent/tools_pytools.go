@@ -51,24 +51,32 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 		},
 		{
 			Name:        "verify_math",
-			Description: "使用 SymPy 验证两个 LaTeX 数学表达式是否代数等价。",
+			Description: "使用 SymPy 验证两个 LaTeX 数学表达式是否代数等价（涉及 CE、DG 等多字母几何线段名时请在 variables 中显式列出）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"student_latex":   map[string]any{"type": "string"},
 					"reference_latex": map[string]any{"type": "string"},
 					"domain":          map[string]any{"type": "string", "enum": []string{"real", "complex"}},
+					"variables": map[string]any{
+						"type":  "array",
+						"items": map[string]any{"type": "string"},
+					},
 				},
 				"required": []string{"student_latex", "reference_latex"},
 			},
 		},
 		{
 			Name:        "verify_step_chain",
-			Description: "使用 SymPy 逐相邻步骤验算代数化简或方程变形链，定位首个出错步骤。",
+			Description: "使用 SymPy 逐相邻步骤验算代数化简或连等变形链（多字母变量请在 variables 中显式声明），定位首个出错步骤。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"steps": map[string]any{
+						"type":  "array",
+						"items": map[string]any{"type": "string"},
+					},
+					"variables": map[string]any{
 						"type":  "array",
 						"items": map[string]any{"type": "string"},
 					},
@@ -87,6 +95,51 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 				"required": []string{"script"},
 			},
 		},
+		{
+			Name:        "verify_geometry_numeric",
+			Description: "在隔离几何沙箱中对平面几何或含参问题建立二维解析坐标模型（提供 pt, dist, circle_pt, midpoint, foot_of_perp, rotate, angle_deg, line_intersect, line_circle_intersect, circle_circle_intersect, check_on_circle, check_perp, check_parallel, check_congruent_tri, check_similar_tri, check_eq），在至少 3 组互异自由参数样本上校验题设几何不变量、实测证伪候选标答公式或检验学生非标辅助线引理。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"construction_code": map[string]any{
+						"type":        "string",
+						"description": "定义 def build(t): 返回点与几何量字典（如 {'O': pt(0,0), 'A': pt(0,1), ...}），t 为自由角度或参数",
+					},
+					"sample_params": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "number"},
+						"minItems":    3,
+						"maxItems":    8,
+						"description": "至少 3 个互不退化且非特殊对称巧合的参数值（如 [35, 55, 72]）",
+					},
+					"invariants": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"minItems":    1,
+						"description": "题设几何约束布尔表达式列表（如 check_perp(A,B,C,D)、check_on_circle(G,O,1)）",
+					},
+					"queries": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"name":           map[string]any{"type": "string"},
+								"param_defs":     map[string]any{"type": "object"},
+								"measured_expr":  map[string]any{"type": "string", "description": "从几何点坐标直接量测的目标值，如 dist(C,E)/dist(D,G) 或 angle_deg(A,G,C)"},
+								"candidate_expr": map[string]any{"type": "string", "description": "仅用 param_defs 中参数表达的待核验答案公式，如 k 或 70"},
+							},
+							"required": []string{"name", "measured_expr", "candidate_expr"},
+						},
+					},
+					"propositions": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "待实测真伪的几何命题或学生另解引理（如 check_similar_tri(A,G,D, C,E,D)）",
+					},
+				},
+				"required": []string{"construction_code", "sample_params", "invariants"},
+			},
+		},
 	}
 
 	exec := func(ctx context.Context, name string, rawArgs json.RawMessage) (ToolOutput, error) {
@@ -102,6 +155,8 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 			return execPyMathTool(ctx, cfg.PyTools, "/math/step-chain", rawArgs)
 		case "run_python_math":
 			return execPyMathTool(ctx, cfg.PyTools, "/math/script", rawArgs)
+		case "verify_geometry_numeric":
+			return execPyMathTool(ctx, cfg.PyTools, "/v2/math/verify-witness", rawArgs)
 		default:
 			return ToolOutput{}, fmt.Errorf("未知工具: %s", name)
 		}

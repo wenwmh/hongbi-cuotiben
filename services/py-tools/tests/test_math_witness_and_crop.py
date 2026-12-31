@@ -1,0 +1,142 @@
+import os
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+
+from app import app
+from crop_edge_pad import expand_crop_rect_for_edge_ink
+
+
+# @regression HB-REG-P0-HARNESS-20261231
+def test_geometry_witness_verifies_chen_yanxin_lemmas_and_falsifies_hallucinations() -> None:
+    client = TestClient(app)
+    construction_code = """
+def build(t):
+    O = pt(0.0, 0.0)
+    A = pt(0.0, 1.0)
+    B = pt(0.0, -1.0)
+    x_c = sqrt(1.0 - t * t)
+    C = pt(-x_c, t)
+    D = pt(x_c, t)
+    theta_d_deg = degrees(atan2(D[1], D[0]))
+    G = circle_pt(O, 1.0, 0.5 * (90.0 + theta_d_deg))
+    E = line_intersect(C, G, A, B)
+    F = line_intersect(C, G, A, D)
+    P = line_intersect(A, G, C, D)
+    return {"O": O, "A": A, "B": B, "C": C, "D": D, "E": E, "F": F, "G": G, "P": P}
+""".strip()
+
+    base_req = {
+        "construction_code": construction_code,
+        "sample_params": [-0.25, 0.15, 0.45],
+        "invariants": [
+            "check_on_circle(G, O, 1.0)",
+            "check_perp(C, D, A, B)",
+            "check_eq(dist(A, G), dist(D, G))",
+        ],
+        "propositions": [
+            "check_congruent_tri(G, A, C, G, D, P)",
+            "check_eq(dist(E, C), dist(E, D))",
+            "check_similar_tri(A, G, D, C, E, D)",
+        ],
+    }
+
+    ok_resp = client.post(
+        "/v2/math/verify-witness",
+        json={
+            **base_req,
+            "queries": [{
+                "name": "CE_over_DG",
+                "param_defs": {"k": "dist(C, D) / dist(D, P)"},
+                "measured_expr": "dist(C, E) / dist(D, G)",
+                "candidate_expr": "k",
+            }],
+        },
+    )
+    assert ok_resp.status_code == 200
+    ok_data = ok_resp.json()
+    assert ok_data["invariants_passed"] is True
+    assert ok_data["all_queries_verified"] is True
+    assert all(p["holds"] is True for p in ok_data["propositions"])
+    assert ok_data["math_gate_receipt"].startswith("math-v1.")
+
+    for bad_expr in ["sqrt(1 - k**2)", "k / sqrt(k + 2)", "k**2 / (k + 2)", "dist(C, E) / dist(D, G)"]:
+        bad_resp = client.post(
+            "/v2/math/verify-witness",
+            json={
+                **base_req,
+                "queries": [{
+                    "name": "CE_over_DG",
+                    "param_defs": {"k": "dist(C, D) / dist(D, P)"},
+                    "measured_expr": "dist(C, E) / dist(D, G)",
+                    "candidate_expr": bad_expr,
+                }],
+            },
+        )
+        assert bad_resp.status_code == 200
+        bad_data = bad_resp.json()
+        assert bad_data["all_queries_verified"] is False
+        assert bad_data["math_gate_receipt"] is None
+        assert bad_data["queries"][0]["counterexample"] is not None
+
+
+# @regression HB-REG-P0-HARNESS-20261231
+def test_verify_step_chain_handles_chained_equality_and_inv_trig() -> None:
+    client = TestClient(app)
+    chain_resp = client.post(
+        "/math/step-chain",
+        json={
+            "steps": ["2*(x + 3) = 2*x + 6 = 10", "2*x = 4", "x = 2"],
+            "variables": ["x"],
+        },
+    )
+    assert chain_resp.status_code == 200
+    chain_data = chain_resp.json()
+    assert chain_data["all_equivalent"] is True
+    assert chain_data["first_error_index"] is None
+
+    trig_resp = client.post(
+        "/math/script",
+        json={
+            "script": "res = simplify(asin(Rational(1, 2)) + acos(Rational(1, 2)) - pi/2)\nprint(res)",
+        },
+    )
+    assert trig_resp.status_code == 200
+    assert trig_resp.json()["stdout"].strip() == "0"
+
+
+# @regression HB-REG-P0-HARNESS-20261231
+def test_crop_edge_pad_expands_border_crossed_ink_and_caps_1024(tmp_path, monkeypatch) -> None:
+    img = Image.new("RGB", (2400, 3200), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    for x in range(420, 1820, 35):
+        draw.rectangle([x, 780, x + 6, 820], fill=(20, 20, 20))
+        draw.rectangle([x, 2380, x + 6, 2420], fill=(20, 20, 20))
+    left, top, right, bottom = expand_crop_rect_for_edge_ink(img, (300, 800, 2100, 2400))
+    assert top < 800
+    assert bottom > 2400
+    assert left == 300 and right == 2100
+
+    data_dir = tmp_path / "data"
+    work_dir = tmp_path / "work"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    src = work_dir / "big_page.jpg"
+    img.save(src, format="JPEG", quality=90)
+    monkeypatch.setenv("HONGBI_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("HONGBI_WORK_DIR", str(work_dir))
+
+    client = TestClient(app)
+    resp = client.post(
+        "/v2/image/crop-slice",
+        json={
+            "operation": "crop_and_zoom",
+            "source_root": "work",
+            "source_key": "big_page.jpg",
+            "output_rel_key": "out_crop.jpg",
+            "bbox": [50, 100, 950, 900],
+        },
+    )
+    assert resp.status_code == 200
+    out_meta = resp.json()
+    assert max(out_meta["width"], out_meta["height"]) <= 1024
+    assert os.path.exists(work_dir / "out_crop.jpg")

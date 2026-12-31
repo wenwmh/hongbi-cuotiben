@@ -27,7 +27,7 @@ func NewReActEngine(gw *ModelGateway) *ReActEngine {
 // Run executes the ReAct loop until submit_result passes validation or maxTurns is reached.
 func (e *ReActEngine) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 	started := time.Now()
-	thinking, err := ClampThinkingLevel(req.Config, req.MaxThinking)
+	thinking, err := ResolveThinkingLevel(req.Config, req.MinThinking, req.MaxThinking)
 	if err != nil {
 		return nil, err
 	}
@@ -134,20 +134,26 @@ func (e *ReActEngine) runAttempt(
 	if detail == "" {
 		detail = ImageDetailHigh
 	}
+	cacheKey := strings.TrimSpace(req.PromptCacheKey)
+	if cacheKey == "" {
+		cacheKey = "hb-run-" + uuid.NewString()
+	}
 
 	var lastAssistantText string
+	submitValFailures := 0
 	for turn := 1; turn <= maxTurns; turn++ {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		res, err := adapter.Stream(ctx, client, StreamRequest{
-			Config:       req.Config,
-			SystemPrompt: sysPrompt,
-			Messages:     messages,
-			Tools:        tools,
-			MaxTokens:    budget,
-			Thinking:     thinking,
-			ImageDetail:  detail,
+		res, err := streamTurnWithRetry(ctx, adapter, client, StreamRequest{
+			Config:         req.Config,
+			SystemPrompt:   sysPrompt,
+			PromptCacheKey: cacheKey,
+			Messages:       messages,
+			Tools:          tools,
+			MaxTokens:      budget,
+			Thinking:       thinking,
+			ImageDetail:    detail,
 		})
 		if err != nil {
 			var pe *ProviderError
@@ -207,6 +213,14 @@ func (e *ReActEngine) runAttempt(
 				}
 				parsed, ok := ParseJSONWithLatexRepair(string(tc.Arguments))
 				if !ok {
+					submitValFailures++
+					*toolCallsMeta = append(*toolCallsMeta, ToolCallMeta{
+						Tool:    "submit_result",
+						Summary: "JSON格式校验未通过，触发重试",
+					})
+					if submitValFailures > MaxSubmitValidationRetries {
+						return nil, 0, errors.New("模型连续多次提交非法 JSON 结构，已中止本轮无效循环")
+					}
 					messages = append(messages, makeToolTextResult(tc, true, "提交校验未通过，参数不是合法 JSON，请修正后重新调用 submit_result。"))
 					continue
 				}
@@ -215,7 +229,15 @@ func (e *ReActEngine) runAttempt(
 					var valErr error
 					validated, valErr = req.Validate(parsed)
 					if valErr != nil {
+						submitValFailures++
 						fb := truncateRunes(valErr.Error(), MaxValidationFeedbackChars)
+						*toolCallsMeta = append(*toolCallsMeta, ToolCallMeta{
+							Tool:    "submit_result",
+							Summary: "契约校验重试: " + truncateRunes(fb, 100),
+						})
+						if submitValFailures > MaxSubmitValidationRetries {
+							return nil, 0, fmt.Errorf("模型连续提交未通过结构校验：%s", truncateRunes(fb, 400))
+						}
 						messages = append(messages, makeToolTextResult(tc, true, "提交校验未通过，请修正后重新调用 submit_result：\n"+fb))
 						continue
 					}
@@ -274,6 +296,38 @@ func makeToolTextResult(tc ContentBlock, isErr bool, text string) Message {
 		ToolName:   tc.ToolName,
 		IsError:    isErr,
 		Content:    []ContentBlock{{Type: "text", Text: text}},
+	}
+}
+
+func streamTurnWithRetry(ctx context.Context, adapter StreamAdapter, client *http.Client, req StreamRequest) (*StreamResult, error) {
+	maxRetries := DefaultPerTurnStreamRetries
+	baseDelay := time.Duration(DefaultPerTurnRetryBaseMs) * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		res, err := adapter.Stream(ctx, client, req)
+		if err == nil && (res == nil || res.StopReason != StopReasonError) {
+			return res, nil
+		}
+		if ctx.Err() != nil || attempt >= maxRetries {
+			return res, err
+		}
+		retryable := false
+		if err != nil {
+			retryable = IsTransientError(err)
+		} else if res != nil && res.StopReason == StopReasonError {
+			pe := SanitizeUpstreamError(res.ErrorMessage, req.Config.APIKey, res.HTTPStatus)
+			retryable = IsTransientError(pe)
+		}
+		if !retryable {
+			return res, err
+		}
+		delay := baseDelay << attempt
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 

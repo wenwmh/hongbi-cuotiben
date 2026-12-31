@@ -30,7 +30,7 @@ func RecomputeSubmissionTx(
 			total += *r.Score
 		}
 		maxTotal += r.MaxScore
-		if r.Status == "needs_review" {
+		if r.Status != "ok" || r.Score == nil || r.Verdict == "review" || hasPendingRecheckJSON(r.Recheck) {
 			reviewCnt++
 		}
 	}
@@ -72,6 +72,16 @@ func collectCorrectionKeys(raw []byte) []string {
 }
 
 func isWrongVerdict(v string) bool { return v == "wrong" || v == "partial" || v == "blank" }
+
+func hasPendingRecheckJSON(raw []byte) bool {
+	if len(raw) < 2 {
+		return false
+	}
+	var rc struct {
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(raw, &rc) == nil && rc.Status == "pending"
+}
 
 func normalizeHistoryIDs(ids []string) []string {
 	seen := make(map[string]bool, len(ids))

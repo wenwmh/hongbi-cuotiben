@@ -48,7 +48,8 @@ var (
 	reVisionUnsupported = regexp.MustCompile(`(?i)(?:image_url|input_image|inline_data|multimodal|vision|does\s+not\s+support\s+image|not\s+support(?:ed)?\s+(?:image|vision)|cannot\s+read\s+image|images?\s+(?:are|is)\s+not\s+supported|不支持图像识别)`)
 	reContextExceeded   = regexp.MustCompile(`(?i)(?:context_length_exceeded|maximum\s+context\s+length|context\s+window|prompt\s+is\s+too\s+long|too\s+many\s+tokens|input\s+token\s+count\s+exceeds|上下文长度限制)`)
 	reMaxTokensErr      = regexp.MustCompile(`(?i)(?:max_tokens|max_completion_tokens|max_output_tokens|thinking_?budget|输出 Token 或思考预算配置超出模型上限)`)
-	reUnsupportedParam  = regexp.MustCompile(`(?i)(?:unsupported\s+parameter|unknown\s+parameter|unrecognized\s+request\s+argument|extra\s+inputs?\s+are\s+not\s+permitted|not\s+supported\s+by\s+this\s+model|invalid\s+(?:role|parameter)|role[^\n]*developer|reasoning_effort|thinking_?config|does\s+not\s+support\s+tools|function\s+calling\s+is\s+not\s+supported)`)
+	reUnsupportedParam  = regexp.MustCompile(`(?i)(?:unsupported\s+parameter|unknown\s+parameter|unrecognized\s+request\s+argument|extra\s+inputs?\s+are\s+not\s+permitted|not\s+supported\s+by\s+this\s+model|invalid\s+(?:role|parameter)|role[^\n]*developer|reasoning_effort|thinking_?config|prompt_cache_key|does\s+not\s+support\s+tools|function\s+calling\s+is\s+not\s+supported)`)
+	reTransientStream   = regexp.MustCompile(`(?i)(?:stream\s+error|INTERNAL_ERROR|REFUSED_STREAM|ENHANCE_YOUR_CALM|GOAWAY|unexpected\s+EOF|connection\s+reset\s+by\s+peer|broken\s+pipe|流提前中断|响应超时|请求超时|触发限流|服务异常)`)
 	reHTMLPage          = regexp.MustCompile(`(?i)<!doctype\s+html|<html[\s>]`)
 	reMaxTokensOverflow = regexp.MustCompile(`(?i)(?:exceed|limit|greater|less|range|invalid|too\s+large|must\s+be|<=|between|maximum|upper|at\s+most|out\s+of)`)
 	reLimitPatterns     = []*regexp.Regexp{
@@ -369,4 +370,49 @@ func DoPreConnectRetry[T any](ctx context.Context, maxRetries int, baseDelay tim
 		case <-t.C:
 		}
 	}
+}
+
+// IsPromptCacheKeyRejected reports whether an upstream 400/422 error rejected prompt_cache_key.
+func IsPromptCacheKeyRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pe *ProviderError
+	if !errors.As(err, &pe) || (pe.Status != 400 && pe.Status != 422) {
+		return false
+	}
+	combined := strings.ToLower(pe.RawDetail + " " + pe.Message)
+	return strings.Contains(combined, "prompt_cache_key") || strings.Contains(combined, "extra inputs") || strings.Contains(combined, "unknown parameter") || strings.Contains(combined, "unrecognized request argument")
+}
+
+// IsTransientError reports whether err is a transient network, stream-reset, timeout, 429, or 5xx failure
+// suitable for automatic per-turn or River worker backoff retry.
+func IsTransientError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var pe *ProviderError
+	if errors.As(err, &pe) {
+		if pe.LocalConfig || pe.Truncated {
+			return false
+		}
+		if pe.Status == 401 || pe.Status == 403 || pe.Status == 404 || pe.Status == 400 || pe.Status == 422 {
+			return false
+		}
+		if pe.Status == 408 || pe.Status == 425 || pe.Status == 429 || pe.Status >= 500 {
+			return true
+		}
+		if pe.Category == "timeout" || pe.Category == "rate_limit" || pe.Category == "network_connect" {
+			return true
+		}
+		return reTransientStream.MatchString(pe.RawDetail) || reTransientStream.MatchString(pe.Message)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return reTransientStream.MatchString(err.Error())
 }

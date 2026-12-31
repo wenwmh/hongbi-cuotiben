@@ -215,7 +215,7 @@ func (s *Service) promoteFastTx(
 				}
 				drafts = append(drafts, draftQ{
 					id: uuid.NewString(), no: r.QuestionNo, kind: "written", maxScore: r.MaxScore,
-					stem: stem, analysis: r.Comment, rubric: rubric, figureImageKey: figKey,
+					stem: stem, analysis: "", rubric: rubric, figureImageKey: figKey,
 				})
 			}
 		}
@@ -240,16 +240,20 @@ func (s *Service) promoteFastTx(
 		if err != nil {
 			return nil, err
 		}
-		poolStatus := "verified"
+		defaultPoolStatus := "verified"
 		if req.SourceKind == "draft" {
-			poolStatus = "candidate"
+			defaultPoolStatus = "candidate"
 		}
 		pqByNo := make(map[string]*sourceQuestionInfo, len(drafts))
 		for idx, dq := range drafts {
+			itemPoolStatus := defaultPoolStatus
+			if strings.Contains(dq.stem, "可在试卷校对台补全原题干") || strings.Contains(dq.stem, "自由直批占位") || strings.Contains(dq.stem, "纯答题卡占位") {
+				itemPoolStatus = "incomplete"
+			}
 			normText := papers.NormalizeLatexForSearch(dq.stem, nil)
 			fp := papers.ComputeQuestionFingerprint(dq.kind, dq.stem, nil, nil, nil)
 			if _, err := qtx.InsertQuestion(ctx, sqlcgen.InsertQuestionParams{
-				ID: dq.id, OwnerID: liveBatch.OwnerID, PoolStatus: poolStatus, Subject: req.Subject,
+				ID: dq.id, OwnerID: liveBatch.OwnerID, PoolStatus: itemPoolStatus, Subject: req.Subject,
 				Kind: dq.kind, DefaultMaxScore: dq.maxScore, StemLatex: dq.stem,
 				OptionsJson: []byte("[]"), StructuredOptions: []byte("[]"), OptionLayout: "auto",
 				Parts: []byte("[]"), AnswerLatex: dq.ans, AnalysisLatex: dq.analysis,

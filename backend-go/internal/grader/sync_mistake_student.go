@@ -55,8 +55,8 @@ func syncStudentMistakeTx(
 		existing = rMatch
 	}
 
-	if !isWrongVerdict(res.Verdict) {
-		if res.Verdict == "correct" {
+	if !isWrongVerdict(res.Verdict) || IsPlaceholderQuestionNo(res.QuestionNo) || res.Status == "needs_review" || res.Status == "regrading" {
+		if res.Verdict == "correct" && res.Status != "needs_review" && res.Status != "regrading" {
 			if err := rollbackStudentMistakesOnCorrectTx(ctx, q, ownerID, res.ID, locked, out); err != nil {
 				return out, err
 			}
@@ -146,7 +146,7 @@ func syncStudentMistakeTx(
 		if preserveLatest {
 			analysis = firstNonEmpty(prevAna, src.AnalysisLatex)
 		} else {
-			analysis = firstNonEmpty(src.AnalysisLatex, prevAna, res.Comment)
+			analysis = firstNonEmpty(src.AnalysisLatex, prevAna)
 		}
 	}
 
@@ -342,7 +342,7 @@ func computeStudentFallbackAnalysisTx(
 			}
 		}
 	}
-	return firstNonEmpty(fbSrc.AnalysisLatex, draftAna, prevAnalysis, fbQR.Comment)
+	return firstNonEmpty(fbSrc.AnalysisLatex, draftAna, prevAnalysis)
 }
 
 func mergeCorrectionsBytes(a, b []byte) []byte {

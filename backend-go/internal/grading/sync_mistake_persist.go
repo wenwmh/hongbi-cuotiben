@@ -109,7 +109,7 @@ func recomputeSubmissionTx(
 			total += *r.Score
 		}
 		maxTotal += r.MaxScore
-		if r.Status == "needs_review" {
+		if r.Status != "ok" || r.Score == nil || r.Verdict == "review" || isPendingRecheckJSON(r.Recheck) {
 			reviewCnt++
 		}
 	}
@@ -124,4 +124,14 @@ func recomputeSubmissionTx(
 		return sqlcgen.Submission{}, nil, nil, err
 	}
 	return updated, sub.ExportKey, sub.ExportDetailedKey, nil
+}
+
+func isPendingRecheckJSON(raw []byte) bool {
+	if len(raw) < 2 {
+		return false
+	}
+	var rc struct {
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(raw, &rc) == nil && rc.Status == "pending"
 }

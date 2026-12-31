@@ -1,0 +1,148 @@
+"""Landlock/seccomp isolated /v2/math/verify-witness route and HMAC MathGateReceipt."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import sys
+import time
+from typing import Annotated, Any
+
+import anyio.to_thread
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from diagram_sandbox import gate1_receipt, proc_runner
+
+MATH_WITNESS_POLICY_VERSION = "math-gate-v1"
+MAX_WITNESS_IPC_BYTES = 96 * 1024
+MAX_WITNESS_STDOUT_BYTES = 128 * 1024
+_WORKER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "math_witness_worker.py")
+
+
+def issue_math_witness_receipt(
+    *,
+    queries: list[dict[str, Any]],
+    sample_count: int,
+    invariant_count: int,
+    tenant_id: str | None = None,
+    job_id: str | None = None,
+) -> str:
+    verified_items = [
+        {
+            "name": str(q.get("name") or ""),
+            "candidate_sha256": hashlib.sha256(str(q.get("candidate_expr") or "").encode("utf-8")).hexdigest(),
+        }
+        for q in queries
+    ]
+    payload = {
+        "tenant_id": (tenant_id or "").strip(),
+        "job_id": (job_id or "").strip(),
+        "policy_version": MATH_WITNESS_POLICY_VERSION,
+        "sample_count": int(sample_count),
+        "invariant_count": int(invariant_count),
+        "verified_queries": verified_items,
+        "landlock": "enforced_zero_fs",
+        "passed": True,
+    }
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    sig = hmac.new(gate1_receipt._SIGNING_KEY, body, hashlib.sha256).hexdigest()
+    b64 = base64.urlsafe_b64encode(body).decode("ascii")
+    return f"math-v1.{b64}.{sig}"
+
+
+def verify_math_witness_receipt(receipt: str) -> dict[str, Any]:
+    parts = (receipt or "").strip().split(".")
+    if len(parts) != 3 or parts[0] != "math-v1":
+        raise ValueError("Malformed math_gate_receipt")
+    body = base64.urlsafe_b64decode(parts[1].encode("ascii"))
+    expected_sig = hmac.new(gate1_receipt._SIGNING_KEY, body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected_sig, parts[2]):
+        raise ValueError("Invalid math_gate_receipt signature")
+    parsed: dict[str, Any] = json.loads(body.decode("utf-8"))
+    if not parsed.get("passed") or parsed.get("policy_version") != MATH_WITNESS_POLICY_VERSION:
+        raise ValueError("Receipt does not attest passing math-gate-v1")
+    return parsed
+
+
+class MathWitnessQueryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=64)
+    param_defs: dict[str, Annotated[str, Field(min_length=1, max_length=256)]] = Field(default_factory=dict, max_length=12)
+    measured_expr: str = Field(min_length=1, max_length=512)
+    candidate_expr: str = Field(min_length=1, max_length=512)
+
+
+class MathWitnessVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    construction_code: str = Field(min_length=1, max_length=16384)
+    sample_params: list[float] = Field(min_length=3, max_length=10)
+    invariants: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(min_length=1, max_length=24)
+    queries: list[MathWitnessQueryInput] = Field(default_factory=list, max_length=12)
+    propositions: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=24)
+    tenant_id: str | None = Field(default=None, min_length=1, max_length=64)
+    job_id: str | None = Field(default=None, min_length=1, max_length=64)
+    timeout_sec: float = Field(default=3.0, ge=0.5, le=8.0)
+
+
+def run_math_witness_sandbox(payload: dict[str, Any], timeout_sec: float = 3.0) -> dict[str, Any]:
+    raw_in = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(raw_in) > MAX_WITNESS_IPC_BYTES:
+        return {"ok": False, "error_type": "RequestTooLarge", "error": "Witness payload too large"}
+    res = proc_runner.run_bounded_subprocess(
+        [sys.executable, "-I", "-S", _WORKER_SCRIPT, "--worker"],
+        raw_in,
+        timeout=timeout_sec,
+        max_stdout_bytes=MAX_WITNESS_STDOUT_BYTES,
+        env={"LC_ALL": "C.UTF-8", "PYTHONUTF8": "1"},
+    )
+    if res.timed_out:
+        return {"ok": False, "error_type": "TimeoutError", "error": "Math witness execution timed out"}
+    if res.stdout_overflow:
+        return {"ok": False, "error_type": "ResourceLimitError", "error": "Math witness output exceeded cap"}
+    try:
+        parsed: dict[str, Any] = json.loads(res.stdout.decode("utf-8"))
+    except Exception:
+        return {"ok": False, "error_type": "WorkerCrash", "error": "Math witness worker failed unexpectedly"}
+    parsed["elapsed_ms"] = round(res.elapsed_ms, 2)
+    return parsed
+
+
+def create_math_witness_router() -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/v2/math/verify-witness")
+    async def verify_witness(body: MathWitnessVerifyRequest) -> JSONResponse:
+        t0 = time.monotonic()
+        payload = body.model_dump()
+        res = await anyio.to_thread.run_sync(run_math_witness_sandbox, payload, body.timeout_sec)
+        if not res.get("ok"):
+            et = res.get("error_type", "")
+            status = 503 if et == "SandboxIsolationUnavailable" else (504 if et in ("TimeoutError", "ResourceLimitError") else 422)
+            return JSONResponse({
+                "ok": False,
+                "error_type": et,
+                "error": res.get("error", "verification failed"),
+                "landlock": res.get("landlock", ""),
+                "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+            }, status_code=status)
+
+        receipt: str | None = None
+        if res.get("invariants_passed") and res.get("all_queries_verified"):
+            receipt = issue_math_witness_receipt(
+                queries=[q.model_dump() for q in body.queries],
+                sample_count=len(body.sample_params),
+                invariant_count=len(body.invariants),
+                tenant_id=body.tenant_id,
+                job_id=body.job_id,
+            )
+        res["math_gate_receipt"] = receipt
+        return JSONResponse(res, status_code=200)
+
+    return router

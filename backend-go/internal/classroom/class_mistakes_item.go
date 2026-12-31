@@ -213,7 +213,7 @@ func buildClassStudentMistakeItem(
 		QuestionNo: qr.QuestionNo, Page: pagePtr, Verdict: qr.Verdict, ErrorTag: qr.ErrorTag,
 		StemLatex:         firstNonEmpty(tmStem, pqStem, poolStem, dqStem, deref(qr.WrongExcerptLatex), smStem),
 		StudentWrongLatex: stuWrong,
-		AnalysisLatex:     firstNonEmpty(tmAnal, pqAnal, poolAnal, dqAnal, qr.Comment),
+		AnalysisLatex:     firstNonEmpty(tmAnal, pqAnal, poolAnal, dqAnal),
 		Comment:           qr.Comment, FigureSvg: figSvg, FigureMode: figMode,
 		HasFigureImage: figURL != nil, FigureImageURL: figURL,
 		Parts: parts, OptionsJson: opts, StructuredOptions: structOpts,

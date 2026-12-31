@@ -18,6 +18,7 @@ type ReviewEvidence struct {
 	Alternatives      []ReadingOption    `json:"alternatives,omitempty"`
 	Rubric            []RubricItem       `json:"rubric,omitempty"`
 	Parts             []StandardPartItem `json:"parts,omitempty"`
+	FocusPartNos      []string           `json:"focusPartNos,omitempty"`
 	Execution         json.RawMessage    `json:"execution,omitempty"`
 	DecisionSource    string             `json:"decisionSource,omitempty"`
 }
@@ -103,7 +104,7 @@ func BuildPrimaryReviewEvidence(row GradedQuestion, std *StandardItem) *ReviewEv
 		}
 		validAlts = append(validAlts, a)
 	}
-	if q == "" && len(validAlts) == 0 && len(rubric) == 0 && len(parts) == 0 {
+	if q == "" && len(validAlts) == 0 && len(rubric) == 0 && len(parts) == 0 && len(row.FocusPartNos) == 0 {
 		return nil
 	}
 	return &ReviewEvidence{
@@ -112,6 +113,7 @@ func BuildPrimaryReviewEvidence(row GradedQuestion, std *StandardItem) *ReviewEv
 		Alternatives:      validAlts,
 		Rubric:            rubric,
 		Parts:             parts,
+		FocusPartNos:      row.FocusPartNos,
 	}
 }
 

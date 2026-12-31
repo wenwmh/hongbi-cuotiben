@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
@@ -79,7 +80,7 @@ func finalizeSolveAnchorReady(ctx context.Context, pool *pgxpool.Pool, batchID, 
 	return written, err
 }
 
-func handleSolveAnchorErr(parentCtx context.Context, leaseLost *atomic.Bool, pool *pgxpool.Pool, batchID, token string, runErr error) (string, error) {
+func handleSolveAnchorErr(parentCtx context.Context, leaseLost *atomic.Bool, pool *pgxpool.Pool, batchID, token string, runErr error, hasRiverQueue bool) (string, error) {
 	if leaseLost != nil && leaseLost.Load() {
 		return "superseded", nil
 	}
@@ -91,6 +92,10 @@ func handleSolveAnchorErr(parentCtx context.Context, leaseLost *atomic.Bool, poo
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if hasRiverQueue && agent.IsTransientError(runErr) {
+		_ = renewSolveLease(cleanupCtx, pool, batchID, token)
+		return "", runErr
+	}
 	safeErr := TruncateRunes(SanitizeDiagnosticText(runErr.Error()), 4000)
 	if err := FailSolveAnchorTx(cleanupCtx, pool, batchID, token, safeErr); err == nil {
 		return "", wrapTerminalHandled(errors.New(safeErr))

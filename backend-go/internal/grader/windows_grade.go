@@ -58,8 +58,9 @@ func GradeWindow(
 	}
 	var capturedMeta *AIMeta
 	runRes, err := runAsk(ctx, input.Ask, input.Engine, agent.RunRequest{
-		Config:       input.Config,
-		SystemPrompt: prompt,
+		Config:         input.Config,
+		PromptCacheKey: input.PromptCacheKey,
+		SystemPrompt:   prompt,
 		Pages:        pages,
 		References:   effRefs,
 		OutputSchema: gradesOutputJSONSchema,
@@ -219,10 +220,9 @@ func buildGradedRowsFromPayload(
 		var excerpt *string
 		if !hasStandards && std == nil && (finalVerdict != "correct" || needsRev) {
 			rawEx := strings.TrimSpace(StripNul(derefStr(r.WrongExcerptLatex)))
-			if rawEx == "" {
-				rawEx = firstNonEmpty(strings.TrimSpace(r.Comment), strings.TrimSpace(r.StudentAnswerLatex), fmt.Sprintf("第 %s 题", r.QuestionNo))
+			if rawEx != "" {
+				excerpt = &rawEx
 			}
-			excerpt = &rawEx
 		}
 		var figBox *[4]float64
 		var figPage *int

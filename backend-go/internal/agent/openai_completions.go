@@ -72,6 +72,9 @@ func (a *OpenAICompletionsAdapter) Stream(ctx context.Context, client *http.Clie
 		payload["tools"] = tools
 		payload["tool_choice"] = "auto"
 	}
+	if cacheKey := strings.TrimSpace(req.PromptCacheKey); cacheKey != "" && !needsReasoningContent {
+		payload["prompt_cache_key"] = truncateRunes(cacheKey, 64)
+	}
 
 	rawBody, err := json.Marshal(payload)
 	if err != nil {
@@ -82,6 +85,12 @@ func (a *OpenAICompletionsAdapter) Stream(ctx context.Context, client *http.Clie
 		"Authorization": "Bearer " + req.Config.APIKey,
 	}
 	resp, err := doStreamPOST(ctx, client, endpoint, headers, rawBody, req.Config.APIKey)
+	if err != nil && payload["prompt_cache_key"] != nil && IsPromptCacheKeyRejected(err) && ctx.Err() == nil {
+		delete(payload, "prompt_cache_key")
+		if fallbackBody, merr := json.Marshal(payload); merr == nil {
+			resp, err = doStreamPOST(ctx, client, endpoint, headers, fallbackBody, req.Config.APIKey)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +246,10 @@ func (a *OpenAICompletionsAdapter) Stream(ctx context.Context, client *http.Clie
 		res.StopReason = StopReasonLength
 	case "tool_calls", "function_call":
 		res.StopReason = StopReasonToolUse
+	case "":
+		res.StopReason = StopReasonError
+		res.HTTPStatus = 502
+		res.ErrorMessage = "OpenAI 流提前中断（缺少 finish_reason）"
 	default:
 		if len(toolCalls) > 0 {
 			res.StopReason = StopReasonToolUse
@@ -329,8 +342,10 @@ func buildOpenAICompletionsMessages(systemPrompt string, messages []Message, det
 			if len(tcs) > 0 {
 				entry["tool_calls"] = tcs
 			}
-			if needsReasoningContent || len(reasonParts) > 0 {
+			if needsReasoningContent && len(reasonParts) > 0 {
 				entry["reasoning_content"] = strings.Join(reasonParts, "")
+			} else if needsReasoningContent {
+				entry["reasoning_content"] = ""
 			}
 			out = append(out, entry)
 		case "tool_result":

@@ -253,7 +253,7 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 
 	var candQRs []sqlcgen.ListQuestionResultsBySubmissionRow
 	for _, qr := range qrs {
-		if subByID[qr.SubmissionID].Status != "done" || qr.Status != "ok" || qr.Score == nil {
+		if subByID[qr.SubmissionID].Status != "done" || qr.Status != "ok" || qr.Score == nil || qr.Verdict == "review" {
 			continue
 		}
 		switch qr.Verdict {

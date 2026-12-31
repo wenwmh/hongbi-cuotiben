@@ -22,16 +22,17 @@ const (
 
 // SolveBeforeGradeInput mirrors packages/pi-grader/src/solve.ts SolveBeforeGradeInput.
 type SolveBeforeGradeInput struct {
-	Engine       *agent.ReActEngine
-	Ask          AskFunc
-	Config       agent.ModelConfig
-	Pages        []agent.PageImage
-	PromptBody   string
-	Instructions string
-	HighRes      bool
-	Tools        []agent.ToolDef
-	ExecuteTool  agent.ToolExecutor
-	OnProgress   func(text string)
+	Engine         *agent.ReActEngine
+	Ask            AskFunc
+	Config         agent.ModelConfig
+	PromptCacheKey string
+	Pages          []agent.PageImage
+	PromptBody     string
+	Instructions   string
+	HighRes        bool
+	Tools          []agent.ToolDef
+	ExecuteTool    agent.ToolExecutor
+	OnProgress     func(text string)
 }
 
 type solvedCandidate struct {
@@ -69,7 +70,9 @@ type rawSolvedQuestion struct {
 }
 
 type rawSolvedWindow struct {
-	Questions []rawSolvedQuestion `json:"questions"`
+	Questions               []rawSolvedQuestion `json:"questions"`
+	AnswerSheetWithoutStems bool                `json:"answerSheetWithoutStems"`
+	AnswerSheetNotice       string              `json:"answerSheetNotice"`
 }
 
 var solveOutputJSONSchema = map[string]any{
@@ -90,9 +93,11 @@ var solveOutputJSONSchema = map[string]any{
 					"evidencePages": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
 					"rubric":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 				},
-				"required": []string{"no"},
+				"required": []string{"no", "kind"},
 			},
 		},
+		"answerSheetWithoutStems": map[string]any{"type": "boolean"},
+		"answerSheetNotice":       map[string]any{"type": "string"},
 	},
 	"required": []string{"questions"},
 }
@@ -114,8 +119,8 @@ func validateSolvedWindow(raw any) (*rawSolvedWindow, error) {
 	for i := range out.Questions {
 		q := &out.Questions[i]
 		q.No = strings.TrimSpace(StripNul(q.No))
-		if q.No == "" || len([]rune(q.No)) > 32 {
-			return nil, fmt.Errorf("第 %d 题缺少有效题号", i+1)
+		if q.No == "" || len([]rune(q.No)) > 32 || IsPlaceholderQuestionNo(q.No) {
+			return nil, fmt.Errorf("第 %d 题缺少有效题号(%q)", i+1, q.No)
 		}
 		if q.Kind != nil && !validQuestionKinds[*q.Kind] {
 			return nil, fmt.Errorf("第 %s 题题型(%q)无效", q.No, *q.Kind)
@@ -173,7 +178,10 @@ func normalizeSolvedCandidate(raw rawSolvedQuestion, windowPages ...int) solvedC
 	for i, c := range cleaned {
 		rubric[i] = RubricItem{ID: alloc[i], Step: c.step, Points: c.points, Rule: c.rule}
 	}
-	kind := "written"
+	ansLatex := strings.TrimSpace(StripNul(raw.AnswerLatex))
+	anaLatex := strings.TrimSpace(StripNul(raw.AnalysisLatex))
+	stemLatex := strings.TrimSpace(StripNul(raw.StemLatex))
+	kind := inferSolvedQuestionKind(stemLatex, ansLatex, rubric)
 	hasExplicitKind := false
 	if raw.Kind != nil && validQuestionKinds[*raw.Kind] {
 		kind = *raw.Kind
@@ -184,15 +192,13 @@ func normalizeSolvedCandidate(raw rawSolvedQuestion, windowPages ...int) solvedC
 		v := RoundScore2(*raw.MaxScore)
 		expMax = &v
 	}
-	ansLatex := strings.TrimSpace(StripNul(raw.AnswerLatex))
-	anaLatex := strings.TrimSpace(StripNul(raw.AnalysisLatex))
 	evPages := unionSolvedPages(raw.EvidencePages, windowPages)
 	return solvedCandidate{
 		No:              strings.TrimSpace(StripNul(raw.No)),
 		Kind:            kind,
 		HasExplicitKind: hasExplicitKind,
 		MaxScore:        expMax,
-		StemLatex:       strings.TrimSpace(StripNul(raw.StemLatex)),
+		StemLatex:       stemLatex,
 		AnswerLatex:     ansLatex,
 		AnalysisLatex:   anaLatex,
 		AnswerSource:    normalizeSolvedAnswerSource(raw.AnswerSource, ansLatex),
@@ -201,11 +207,33 @@ func normalizeSolvedCandidate(raw rawSolvedQuestion, windowPages ...int) solvedC
 	}
 }
 
+func inferSolvedQuestionKind(stem, ans string, rubric []RubricItem) string {
+	if len(rubric) > 0 {
+		return "written"
+	}
+	trimmedAns := strings.TrimSpace(ans)
+	if len(trimmedAns) >= 1 && len(trimmedAns) <= 4 && reOptLettersOnly.MatchString(trimmedAns) &&
+		(strings.Contains(stem, "A.") || strings.Contains(stem, "A．") || strings.Contains(stem, "A、") || strings.Contains(stem, "（A）") || strings.Contains(stem, "(A)")) {
+		return "choice"
+	}
+	switch trimmedAns {
+	case "√", "×", "对", "错", "正确", "错误", "True", "False", "T", "F":
+		if !strings.Contains(stem, "求证") && !strings.Contains(stem, "说明理由") {
+			return "boolean"
+		}
+	}
+	if strings.Contains(stem, "____") || strings.Contains(stem, "\\underline{\\quad") || strings.Contains(stem, "填空") {
+		return "fill"
+	}
+	return "written"
+}
+
 // SolveBeforeGrade mirrors packages/pi-grader/src/solve.ts solveBeforeGrade.
 func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]DraftStandardQuestion, *AIMeta, error) {
 	merged := make(map[string]solvedCandidate)
 	var order []string
 	var metas []*AIMeta
+	var answerSheetNotices []string
 	prompt := ComposeSolveAnchorPrompt(input.PromptBody, input.Instructions)
 
 	queue, err := Windows(input.Pages, WindowOptions{HighRes: input.HighRes})
@@ -224,7 +252,9 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 		}
 		var winMeta *AIMeta
 		runRes, err := runAsk(ctx, input.Ask, input.Engine, agent.RunRequest{
-			Config:       input.Config,
+			Config:         input.Config,
+			PromptCacheKey: input.PromptCacheKey,
+			MinThinking:    "high",
 			SystemPrompt: prompt,
 			Pages:        pages,
 			OutputSchema: solveOutputJSONSchema,
@@ -276,6 +306,13 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 		for i, p := range pages {
 			winPageNums[i] = p.Page
 		}
+		if parsed.AnswerSheetWithoutStems {
+			if n := strings.TrimSpace(StripNul(parsed.AnswerSheetNotice)); n != "" {
+				answerSheetNotices = append(answerSheetNotices, n)
+			} else {
+				answerSheetNotices = append(answerSheetNotices, "检测到纯答题卡或缺少原题题干，无法独立求解定锚，请关联题库试卷或提供参考答案")
+			}
+		}
 		for _, rq := range parsed.Questions {
 			cand := normalizeSolvedCandidate(rq, winPageNums...)
 			k := NormalizeQuestionNo(cand.No)
@@ -310,6 +347,9 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 		})
 	}
 	if len(questions) == 0 {
+		if len(answerSheetNotices) > 0 {
+			return nil, nil, errors.New(answerSheetNotices[0])
+		}
 		return nil, nil, errors.New("独立定锚求解未识别到有效题目，请检查原卷清晰度或手动编辑草稿标准")
 	}
 	var combined *AIMeta

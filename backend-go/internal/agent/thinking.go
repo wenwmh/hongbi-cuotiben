@@ -2,6 +2,7 @@ package agent
 
 import (
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,14 +89,34 @@ func capabilityBaseURL(api, baseURL string) string {
 	}
 }
 
+var reFrontierXHighModel = regexp.MustCompile(`(?i)(?:^|/)(?:gpt-(?:5\.[2-9]|6(?:\.\d+)?)|o[34](?:-pro)?|gemini-(?:3|4)|claude-(?:opus|sonnet|fable)-(?:4[.-][7-9]|[5-9]))`)
+
 func isKnownModelInCatalog(cfg ModelConfig) bool {
 	base := capabilityBaseURL(cfg.API, cfg.BaseURL)
 	if providers.GetMaxThinkingCapability(cfg.API, base, cfg.Model).SupportsMax {
 		return true
 	}
+	if reFrontierXHighModel.MatchString(strings.TrimSpace(cfg.Model)) {
+		return true
+	}
 	entries := providers.BuildBuiltinCatalogEntries()
 	pref := providers.InferCatalogProviderFromURL(base)
 	return providers.MatchModelCatalogEntry(cfg.Model, entries, pref) != nil
+}
+
+// ResolveThinkingLevel applies an optional minimum reasoning floor (only when reasoning is enabled on cfg)
+// followed by ClampThinkingLevel's maximum cap and catalog checks.
+func ResolveThinkingLevel(cfg ModelConfig, minLevel, capLevel string) (string, error) {
+	effCfg := cfg
+	configured := strings.TrimSpace(cfg.Thinking)
+	if minLevel != "" && configured != "" && configured != providers.ThinkingOff && configured != providers.ThinkingMax {
+		minIdx := thinkingRank(minLevel)
+		cfgIdx := thinkingRank(configured)
+		if minIdx >= 0 && cfgIdx >= 0 && cfgIdx < minIdx {
+			effCfg.Thinking = minLevel
+		}
+	}
+	return ClampThinkingLevel(effCfg, capLevel)
 }
 
 // ClampThinkingLevel downward-clamps configured thinking to cap, respecting max capability rules

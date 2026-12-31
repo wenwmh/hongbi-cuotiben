@@ -211,8 +211,8 @@ func SyncMistakeTx(
 		}
 	}
 
-	if !isWrongVerdict(res.Verdict) {
-		if res.Verdict == "correct" && existing != nil {
+	if !isWrongVerdict(res.Verdict) || IsPlaceholderQuestionNo(res.QuestionNo) {
+		if (res.Verdict == "correct" || IsPlaceholderQuestionNo(res.QuestionNo)) && existing != nil {
 			if existing.FigureImageKey != nil && *existing.FigureImageKey != "" {
 				out.RetiredFigureKeys = append(out.RetiredFigureKeys, *existing.FigureImageKey)
 			}
@@ -241,7 +241,7 @@ func SyncMistakeTx(
 				return existing.AnalysisLatex
 			}
 			return ""
-		}(), res.Comment)
+		}())
 	}
 	figSvg := src.FigureSvg
 	if !src.HasOriginal && existing != nil {

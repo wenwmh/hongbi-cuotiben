@@ -71,6 +71,7 @@ type RecheckQuestionInput struct {
 	Engine           *agent.ReActEngine
 	Ask              AskFunc
 	Config           agent.ModelConfig
+	PromptCacheKey   string
 	ModelName        string
 	Pages            []agent.PageImage
 	References       []agent.PageImage
@@ -224,8 +225,9 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 	}
 	var capturedMeta *AIMeta
 	runRes, err := runAsk(ctx, input.Ask, input.Engine, agent.RunRequest{
-		Config:       input.Config,
-		SystemPrompt: prompt,
+		Config:         input.Config,
+		PromptCacheKey: input.PromptCacheKey,
+		SystemPrompt:   prompt,
 		Pages:        input.Pages,
 		References:   effRefs,
 		OutputSchema: recheckOutputJSONSchema,

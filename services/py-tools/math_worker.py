@@ -18,27 +18,20 @@ import sympy as s
 from sympy.parsing.latex import parse_latex
 
 FUNCTIONS = {k: getattr(s, k) for k in (
-    'sqrt', 'sin', 'cos', 'tan', 'exp', 'log', 'Abs', 'Rational', 'Integer',
+    'sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'exp', 'log', 'Abs', 'Rational', 'Integer',
     'simplify', 'expand', 'factor', 'solve', 'Eq', 'diff', 'integrate', 'N', 'gcd',
 )}
 OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
              ast.Div: operator.truediv, ast.Pow: operator.pow, ast.Mod: operator.mod}
 NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,23}\Z')
-RELATION_RE = re.compile(
-    r'<=|>=|!=|==|:=|[<>≤≥≠≈≡±∓]|\\(?:leq?|leqslant|geq?|geqslant|neq?|lt|gt|approx|equiv|pm|mp)\b'
-)
+RELATION_RE = re.compile(r'<=|>=|!=|==|:=|[<>≤≥≠≈≡±∓]|\\(?:leq?|leqslant|geq?|geqslant|neq?|lt|gt|approx|equiv|pm|mp)\b')
 MATH_IPC_BYTES = 96_000
 _SIMPLE_SUBSCRIPT_RE = re.compile(r'^([A-Za-z][A-Za-z0-9]*)_\{([A-Za-z0-9]+)\}\Z')
 _SIMPLE_AST_SUBSCRIPT_RE = re.compile(r'^[A-Za-z]_(?:[0-9]+|[A-Za-z])\Z')
 _GREEK_SYMBOLS = frozenset({
-    'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta',
-    'iota', 'kappa', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau',
-    'upsilon', 'phi', 'chi', 'psi', 'omega',
-    'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon',
-    'Phi', 'Psi', 'Omega',
+    'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau',
+    'upsilon', 'phi', 'chi', 'psi', 'omega', 'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega',
 })
-
-
 _EXACT_NUM_RE = re.compile(r'^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z')
 _LATEX_TOKEN_RE = re.compile(r'\\[A-Za-z]+|[A-Za-z](?:[A-Za-z0-9]|_(?:\{[A-Za-z0-9]+\}|[A-Za-z0-9]+))*')
 
@@ -703,7 +696,13 @@ def step_chain(data):
     for raw in steps:
         if not isinstance(raw, str) or not 1 <= len(raw) <= 1200 or '\x00' in raw:
             raise ValueError('invalid step text')
-        normalized.append(_normalize_math_text(raw))
+        t = _normalize_math_text(raw)
+        if t.count('=') >= 2 and not RELATION_RE.search(t):
+            ps = [p.strip() for p in t.split('=')]
+            if all(ps):
+                normalized.extend(ps if len(steps) == 1 else [f'{p} = {ps[-1]}' for p in ps[:-1]])
+                continue
+        normalized.append(t)
 
     parse, analyse = _make_math_context(real, variables, normalized)
 

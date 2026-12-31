@@ -187,6 +187,16 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 		if !ok {
 			continue
 		}
+		alreadyCovered := false
+		for _, existing := range result {
+			if existing.Outcome == a.Outcome {
+				alreadyCovered = true
+				break
+			}
+		}
+		if alreadyCovered {
+			continue
+		}
 		addNext(level.label, a)
 	}
 	return result

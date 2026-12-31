@@ -293,18 +293,24 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		}
 
 		nextWarn := liveSub.AnswerSheetWarning
+		var anomalyCnt int32
 		if liveFormal {
-			// Preserve formal-paper anomaly warning when grading_anomalies are recorded (#98 P1-5).
-			var hasAnomalies bool
-			if tx.QueryRow(ctx, `SELECT grading_anomalies IS NOT NULL FROM submissions WHERE id = $1`, liveSub.ID).Scan(&hasAnomalies) != nil || !hasAnomalies {
+			// Preserve formal-paper anomaly warning & count when grading_anomalies are recorded (#98 P1-5).
+			_ = tx.QueryRow(ctx, `SELECT coalesce(jsonb_array_length(grading_anomalies), 0)::int FROM submissions WHERE id = $1`, liveSub.ID).Scan(&anomalyCnt)
+			if anomalyCnt == 0 {
 				nextWarn = nil
 			}
 		} else if in.regradeNotice != nil {
 			nextWarn = in.regradeNotice
 		}
-		_, oldExp, oldExpDet, err := RecomputeSubmissionTx(ctx, tq, liveSub, liveSub.Status, liveSub.ProgressText, liveSub.Error, nextWarn)
+		recompSub, oldExp, oldExpDet, err := RecomputeSubmissionTx(ctx, tq, liveSub, liveSub.Status, liveSub.ProgressText, liveSub.Error, nextWarn)
 		if err != nil {
 			return err
+		}
+		if anomalyCnt > 0 && recompSub.NeedsReviewCount == 0 {
+			if _, err := tx.Exec(ctx, `UPDATE submissions SET needs_review_count = $2 WHERE id = $1`, liveSub.ID, anomalyCnt); err != nil {
+				return err
+			}
 		}
 
 		// Phase 2 (Tables #12 users -> #13 mistakes): after ALL question_results mutations are done!
@@ -362,5 +368,6 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 	}
 	CleanupRetiredAssets(ctx, deps.Pool, deps.Store, slices,
 		cr.syncOut.RetiredFigureKeys, cr.syncOut.RetiredCorrectionKeys)
+	_ = ReconcileBatchConsensus(ctx, deps, cr.batchID)
 	return nil
 }

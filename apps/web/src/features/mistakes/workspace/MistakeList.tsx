@@ -1,7 +1,7 @@
 import { AlertCircle, ImageIcon, Star, Users } from 'lucide-react';
 import { formatDeduplicatedMistakeSource, matchTierBadgeClass, splitHighlightSegments } from '@/lib/mistakesApi';
 import { formatDateTime } from '@/lib/format';
-import { formatMathSummaryText, MathText } from '@/components/MathText';
+import { formatMathSummaryText } from '@/components/MathText';
 import { Badge, Button, Spinner } from '@/components/ui/primitives';
 import { Checkbox } from '@/components/ui/controls';
 import { cn } from '@/components/ui/utils';
@@ -190,9 +190,7 @@ export function MistakeList({ filters, search, selection, focus }: {
 
                   {/* 第 3 层：2 行清晰可读公式摘要 */}
                   <span className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                    {matchedTerms?.length
-                      ? renderHighlightedText(formatMathSummaryText(m.stemLatex), matchedTerms)
-                      : <MathText text={m.stemLatex} className="whitespace-normal [&_span.block]:inline" />}
+                    {renderHighlightedText(formatMathSummaryText(m.stemLatex), matchedTerms)}
                   </span>
 
                   {/* 第 4 层：来源批次与归集时间 */}

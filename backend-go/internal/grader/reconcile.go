@@ -199,7 +199,25 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 	sort.Strings(keys)
 	for _, k := range keys {
 		row, ok := working[k]
-		if !ok || len(row.PartResults) == 0 || MatchStandard(row.QuestionNo, standards) != nil {
+		if !ok || MatchStandard(row.QuestionNo, standards) != nil {
+			continue
+		}
+		if len(row.PartResults) == 0 {
+			// If standards contain flat sub-questions (e.g. 1(1), 1(2)①, 1(2)②) under this parent number,
+			// drop the bare parent row so reconcileOnPages emits each canonical sub-question slot as needs_review
+			// instead of creating a fractured parent "1" slot alongside "1(1)".
+			bareParent := StripQuestionDecor(row.QuestionNo)
+			hasFlatChildren := false
+			for _, std := range standards {
+				p := ParseHierarchicalQuestionNo(std.No)
+				if p.SubLabel != "" && StripQuestionDecor(p.ParentNo) == bareParent {
+					hasFlatChildren = true
+					break
+				}
+			}
+			if hasFlatChildren {
+				delete(working, k)
+			}
 			continue
 		}
 		type pair struct {

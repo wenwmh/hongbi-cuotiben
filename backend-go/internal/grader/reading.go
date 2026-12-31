@@ -14,9 +14,16 @@ var readingScript = regexp.MustCompile(`([\^_])\{([a-zA-Z0-9])\}`)
 var layoutIssue = regexp.MustCompile("(?i)排版|空白|空格|等价|括号|格式|latex|spacing|formatting")
 var uncertainReading = regexp.MustCompile("(?i)看不清|不清晰|难辨|模糊|涂改|存疑|疑似|不确定|无法|低置信|需核|uncertain|unclear|ambiguous|illegible")
 var substantiveIssue = regexp.MustCompile("(?i)不等价|并非等价|非等价|错误|有误|不正确|不规范|不完整|不符合|扣分|失分|漏写|遗漏|缺少|缺失|not equivalent|incorrect|invalid|missing|deduct")
+var readingDegNorm = regexp.MustCompile(`(?:\^\{\\circ\}|\^\\circ|\\circ)`)
+var readingNumDeg = regexp.MustCompile(`(\d)\s*度`)
+
+func hasUncertainReading(text string) bool {
+	return uncertainReading.MatchString(stripNegatedConcernClauses(text))
+}
 
 func hasReadingConcern(text string) bool {
-	return uncertainReading.MatchString(text) || substantiveIssue.MatchString(text)
+	cleaned := stripNegatedConcernClauses(text)
+	return uncertainReading.MatchString(cleaned) || substantiveIssue.MatchString(cleaned)
 }
 
 func (out *rawRecheckOutput) onlyLayoutIssues() bool {
@@ -43,6 +50,8 @@ func normalizeReading(raw string) string {
 		}
 	}
 	s = readingFont.ReplaceAllString(s, " $1 ")
+	s = readingDegNorm.ReplaceAllString(s, "°")
+	s = readingNumDeg.ReplaceAllString(s, "$1°")
 	s = readingScript.ReplaceAllString(s, "$1$2 ")
 	var tokens []string
 	for _, tok := range readingTokens.FindAllString(s, -1) {
@@ -51,6 +60,14 @@ func normalizeReading(raw string) string {
 			continue
 		case "\\dfrac", "\\tfrac":
 			tok = "\\frac"
+		case "\\triangle", "\\Delta":
+			tok = "△"
+		case "\\cong", "≅":
+			tok = "≌"
+		case "\\sim", "∼":
+			tok = "∽"
+		case "\\angle":
+			tok = "∠"
 		case "（":
 			tok = "("
 		case "）":

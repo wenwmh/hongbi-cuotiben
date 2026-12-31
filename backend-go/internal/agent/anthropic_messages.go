@@ -112,6 +112,7 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 	}
 	blocks := make(map[int]*accBlock)
 	var stopReason string
+	sawMessageStop := false
 	var budget streamBudget
 
 	err = ReadSSEEvents(ctx, resp.Body, func(ev SSEEvent) error {
@@ -235,6 +236,8 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 						res.Usage.CacheWriteTokens = evt.Usage.CacheCreationInputTokens
 					}
 				}
+			case "message_stop":
+				sawMessageStop = true
 			}
 			return nil
 		})
@@ -294,6 +297,16 @@ func (a *AnthropicMessagesAdapter) Stream(ctx context.Context, client *http.Clie
 		res.StopReason = StopReasonLength
 	case "tool_use":
 		res.StopReason = StopReasonToolUse
+	case "":
+		if !sawMessageStop {
+			res.StopReason = StopReasonError
+			res.HTTPStatus = 502
+			res.ErrorMessage = "Anthropic 流提前中断（缺少 stop_reason）"
+		} else if hasToolUse {
+			res.StopReason = StopReasonToolUse
+		} else {
+			res.StopReason = StopReasonStop
+		}
 	default:
 		if hasToolUse {
 			res.StopReason = StopReasonToolUse

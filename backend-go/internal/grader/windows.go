@@ -17,6 +17,7 @@ type GradingInput struct {
 	Engine                *agent.ReActEngine
 	Ask                   AskFunc
 	Config                agent.ModelConfig
+	PromptCacheKey        string
 	Pages                 []agent.PageImage
 	References            []agent.PageImage
 	Questions             []StandardItem

@@ -289,7 +289,7 @@ func pruneCorrectAttemptTx(
 						}
 					}
 				}
-				fbAnalysis = firstNonEmpty(origAnalysis, fbDraftAnal, prev.AnalysisLatex, fbQR.Comment)
+				fbAnalysis = firstNonEmpty(origAnalysis, fbDraftAnal, prev.AnalysisLatex)
 			}
 		}
 

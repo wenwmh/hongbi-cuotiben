@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
@@ -158,8 +159,8 @@ func syncTeacherMistakeLockedTx(
 			break
 		}
 	}
-	if !isWrongVerdict(res.Verdict) {
-		if res.Verdict == "correct" && existing != nil {
+	if !isWrongVerdict(res.Verdict) || grader.IsPlaceholderQuestionNo(res.QuestionNo) {
+		if (res.Verdict == "correct" || grader.IsPlaceholderQuestionNo(res.QuestionNo)) && existing != nil {
 			if existing.FigureImageKey != nil && opts.RetiredFigures != nil {
 				*opts.RetiredFigures = append(*opts.RetiredFigures, *existing.FigureImageKey)
 			}
@@ -191,8 +192,6 @@ func syncTeacherMistakeLockedTx(
 			analysis = orig.AnalysisLatex
 		} else if prev != nil && prev.AnalysisLatex != "" {
 			analysis = prev.AnalysisLatex
-		} else {
-			analysis = res.Comment
 		}
 	}
 	figKey, figMode, figSvg := resolveMistakeFigure(orig, prev, opts.CroppedFigureKey, opts.RetiredFigures)

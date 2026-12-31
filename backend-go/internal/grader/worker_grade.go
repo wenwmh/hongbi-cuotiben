@@ -64,8 +64,12 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		for _, k := range append(writtenCropped, writtenSlices...) {
 			_ = deps.Store.Delete(cCtx, k)
 		}
-		// Transient infrastructure/lock/context errors leave submission for River retry & ErrorHandler terminal fallback.
+		// Transient infrastructure/lock/context/upstream-stream errors leave submission for River retry & ErrorHandler terminal fallback.
 		if pgTransientLockCode(runErr) != "" || errors.Is(runErr, context.Canceled) {
+			return runErr
+		}
+		if deps.RiverClient != nil && agent.IsTransientError(runErr) {
+			_, _ = w.updateSubmissionState(cCtx, claimed.ID, procToken, "grading", "上游连接波动，正在自动退避重试…", nil, curPageCount, curPageSetID)
 			return runErr
 		}
 		errMsg := TruncateRunes(SanitizeDiagnosticText(runErr.Error()), 4000)
@@ -152,7 +156,8 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 
 	var answerSheetNotice *string
 	merged, err := GradeWindows(ctx, GradingInput{
-		Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg, Pages: pages, References: refImages,
+		Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
+		PromptCacheKey: "hb:grade:" + batch.ID, Pages: pages, References: refImages,
 		Questions: standards, ReferenceText: batch.ReferenceText, Instructions: batch.Instructions,
 		PromptBody: promptBody, HighRes: batch.HighRes, Tools: tools, ExecuteTool: execTool,
 		OnAnswerSheetDetected: func(notice string) {
@@ -259,6 +264,7 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		}
 	}
 	CleanupRetiredAssets(ctx, deps.Pool, deps.Store, saved.RetiredSliceKeys, saved.RetiredFigureKeys, saved.RetiredCorrectionKeys)
+	_ = ReconcileBatchConsensus(ctx, deps, saved.Submission.BatchID)
 	return nil
 }
 

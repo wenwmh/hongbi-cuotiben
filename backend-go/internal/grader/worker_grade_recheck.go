@@ -32,10 +32,10 @@ func localRecheckReason(row GradedQuestion, std *StandardItem) string {
 		row.MaxScore <= 0 || row.HasIncompletePages || row.PageOverflowed || len(row.DroppedPages) > 0 ||
 		row.SameWindowDuplicateCount > 0 || ExtractResultPositionWarning(row) != "" ||
 		len(row.PartResults)+len(row.StudentSteps)+len(row.StepScores) > 0 ||
-		len(std.Parts)+len(std.Rubric) > 0 || !SameScore(std.MaxScore, row.MaxScore) {
+		len(std.Parts)+len(std.Rubric) > 0 || !SameScore(std.MaxScore, row.MaxScore) || row.HardGateReason != "" {
 		return ""
 	}
-	text := strings.Join([]string{row.Comment, row.StudentAnswerLatex, derefStr(row.ErrorTag), derefStr(row.WrongExcerptLatex)}, " ")
+	text := stripNegatedConcernClauses(strings.Join([]string{row.Comment, row.StudentAnswerLatex, derefStr(row.ErrorTag), derefStr(row.WrongExcerptLatex)}, " "))
 	if hasReadingConcern(text) || alteredReading.MatchString(text) {
 		return ""
 	}
@@ -202,7 +202,8 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 					continue
 				}
 				rc, rcErr := RecheckSingleQuestion(ctx, RecheckQuestionInput{
-					Engine: w.Deps.Engine, Ask: rcAsk, Config: *rcCfg, ModelName: rcCfg.Model,
+					Engine: w.Deps.Engine, Ask: rcAsk, Config: *rcCfg,
+					PromptCacheKey: "hb:recheck:" + batch.ID + ":" + k, ModelName: rcCfg.Model,
 					Pages: qPages, References: refImages, QuestionNo: row.QuestionNo,
 					ExpectedMaxScore: row.MaxScore, Standard: std,
 					Primary:      primarySummary(row),

@@ -62,6 +62,8 @@ type StandardItem struct {
 	AnalysisLatex string             `json:"analysisLatex"`
 	Rubric        []RubricItem       `json:"rubric,omitempty"`
 	Parts         []StandardPartItem `json:"parts,omitempty"`
+	AnswerSource  string             `json:"-"`
+	HasConflict   bool               `json:"-"`
 }
 
 // GradedPartResult matches @hongbi/schema partResult.
@@ -155,6 +157,8 @@ type GradedQuestion struct {
 	DroppedPages             []int              `json:"-"`
 	PositionWarning          string             `json:"-"`
 	SameWindowDuplicateCount int                `json:"-"`
+	HardGateReason           string             `json:"-"`
+	FocusPartNos             []string           `json:"-"`
 }
 
 // DraftStandardQuestion matches @hongbi/schema draftStandardQuestion (z.strictObject).

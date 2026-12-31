@@ -33,6 +33,7 @@ func CheckStandard(row GradedQuestion, q *StandardItem) GradedQuestion {
 		next = checkCompositeParts(next, q)
 	}
 	next = EnforceGradedQuestionInvariants(next)
+	next = EnforceSafetyGates(next, q)
 	return next
 }
 

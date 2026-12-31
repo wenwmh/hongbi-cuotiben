@@ -158,7 +158,7 @@ func ExecuteSolveAnchor(
 	}()
 	if err != nil {
 		stopHeartbeat()
-		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err)
+		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err, deps.RiverClient != nil)
 	}
 	if leaseLost.Load() {
 		return "superseded", nil
@@ -170,7 +170,7 @@ func ExecuteSolveAnchor(
 	modelCfg, err := ResolveModelConfig(solveCtx, q, deps.Box, batch.OwnerID, derefStr(batch.ProviderID), "grade", true)
 	if err != nil {
 		stopHeartbeat()
-		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err)
+		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err, deps.RiverClient != nil)
 	}
 	promptBody := ResolveGradePromptBody(solveCtx, q, batch.OwnerID, batch.PromptTemplateID)
 	tools, execTool := agent.BuildPyToolsSet(agent.PyToolsBridgeConfig{
@@ -178,7 +178,8 @@ func ExecuteSolveAnchor(
 	})
 
 	solvedQs, meta, err := SolveBeforeGrade(solveCtx, SolveBeforeGradeInput{
-		Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg, Pages: pages,
+		Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
+		PromptCacheKey: "hb:anchor:" + batch.ID, Pages: pages,
 		PromptBody: promptBody, Instructions: batch.Instructions, HighRes: batch.HighRes,
 		Tools: tools, ExecuteTool: execTool,
 		OnProgress: func(text string) {
@@ -192,7 +193,7 @@ func ExecuteSolveAnchor(
 	})
 	if err != nil {
 		stopHeartbeat()
-		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err)
+		return handleSolveAnchorErr(ctx, &leaseLost, deps.Pool, batch.ID, token, err, deps.RiverClient != nil)
 	}
 	if meta != nil && deps.RecordAuxUsage != nil {
 		var cost float64
@@ -260,15 +261,11 @@ func loadSolveAnchorPages(
 			}
 			return out, false, nil
 		}
-		pref := "preview"
-		if batch.HighRes {
-			pref = "full"
-		}
-		pages, overflow, err := tryRes(pref)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		if overflow && pref == "full" {
+		// Always prefer full resolution for batch-wide anchor solving regardless of batch.HighRes,
+		// falling back to preview only when the submission exceeds SolveDocMaxBytes (128MB).
+		pages, overflow, err := tryRes("full")
+		if err != nil || overflow {
+			clear(pageKeys)
 			pages, overflow, err = tryRes("preview")
 			if err != nil {
 				return nil, nil, nil, err
@@ -288,7 +285,7 @@ func loadSolveAnchorPages(
 	total := 0
 	for _, rp := range rendered {
 		data := rp.Base64Preview
-		if batch.HighRes && len(rp.Base64Full) > 0 && total+len(rp.Base64Full) <= SolveDocMaxBytes {
+		if len(rp.Base64Full) > 0 && total+len(rp.Base64Full) <= SolveDocMaxBytes {
 			data = rp.Base64Full
 		}
 		total += len(data)

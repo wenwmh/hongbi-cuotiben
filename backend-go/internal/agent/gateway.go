@@ -186,7 +186,10 @@ func isKnownTextOnlyModel(cfg ModelConfig) bool {
 
 func inferModelMaxTokens(modelID string) int {
 	lower := strings.ToLower(strings.TrimSpace(modelID))
-	if strings.Contains(lower, "gpt-4o") || strings.Contains(lower, "gemini") || strings.Contains(lower, "claude") {
+	if strings.Contains(lower, "gpt-4o") || strings.Contains(lower, "gpt-5") || strings.Contains(lower, "gpt-6") ||
+		strings.HasPrefix(lower, "o3") || strings.HasPrefix(lower, "o4") ||
+		strings.Contains(lower, "/o3") || strings.Contains(lower, "/o4") ||
+		strings.Contains(lower, "gemini") || strings.Contains(lower, "claude") {
 		return DefaultMaxTokens
 	}
 	return ConservativeUnknownMaxTokens

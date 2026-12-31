@@ -186,9 +186,19 @@ func (s *Service) returnAssignmentInTx(
 			if qr.Status == "regrading" {
 				hasRegrading = true
 			}
-			if qr.Status == "needs_review" {
+			if qr.Status != "ok" || qr.Score == nil || qr.Verdict == "review" {
 				actualReview++
 			}
+		}
+		var dbPendingCnt int
+		_ = tx.QueryRow(ctx, `
+			SELECT count(*)::int FROM question_results
+			WHERE submission_id = $1
+			  AND (status <> 'ok' OR score IS NULL OR verdict = 'review' OR review_hold IS NOT NULL OR recheck->>'status' = 'pending')`,
+			liveSub.ID,
+		).Scan(&dbPendingCnt)
+		if dbPendingCnt > actualReview {
+			actualReview = dbPendingCnt
 		}
 		if hasRegrading {
 			res.skipped = append(res.skipped, ActionSkipEntry{StudentID: sid, Reason: "该答卷存在题目正在重批中，请等待完成后再发还"})

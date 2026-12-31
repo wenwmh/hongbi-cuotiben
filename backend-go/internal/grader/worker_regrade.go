@@ -98,6 +98,9 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		if pgTransientLockCode(runErr) != "" || errors.Is(runErr, context.Canceled) {
 			return runErr
 		}
+		if deps.RiverClient != nil && agent.IsTransientError(runErr) {
+			return runErr
+		}
 		if ferr := FailRegradeTx(cCtx, deps.Pool, deps.Store, row.ID, activeReqID, reason); ferr == nil {
 			return wrapTerminalHandled(runErr)
 		}
@@ -200,6 +203,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		}
 		graded, err = RegradeSingleQuestion(ctx, GradingInput{
 			Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
+			PromptCacheKey: "hb:regrade:" + batch.ID + ":" + NormalizeQuestionNo(row.QuestionNo),
 			References: refImages, Questions: standards, CalibrationExamples: opts.CalibrationExamples,
 			ReferenceText: batch.ReferenceText, Instructions: combinedInstr, PromptBody: promptBody,
 			HighRes: true, Tools: tools, ExecuteTool: execTool,

@@ -13,9 +13,12 @@ const (
 	ConservativeUnknownMaxTokens  = 16384
 	MinGoogleOutputHeadroom       = 1024
 	MinGoogleThinkingBudget       = 128
-	DefaultMaxCropCalls           = 6
+	DefaultMaxCropCalls           = 4
 	MaxToolTextOutputChars        = 4000
 	MaxValidationFeedbackChars    = 1800
+	MaxSubmitValidationRetries    = 2
+	DefaultPerTurnStreamRetries   = 2
+	DefaultPerTurnRetryBaseMs     = 600
 	DefaultPreConnectMaxRetries   = 2
 	DefaultPreConnectBaseDelayMs  = 250
 	DefaultAgentCallTimeout       = 180 * time.Second
@@ -138,13 +141,14 @@ const (
 
 // StreamRequest is the protocol-agnostic input passed to a StreamAdapter.
 type StreamRequest struct {
-	Config       ModelConfig
-	SystemPrompt string
-	Messages     []Message
-	Tools        []ToolDef
-	MaxTokens    int
-	Thinking     string
-	ImageDetail  ImageDetail
+	Config         ModelConfig
+	SystemPrompt   string
+	PromptCacheKey string
+	Messages       []Message
+	Tools          []ToolDef
+	MaxTokens      int
+	Thinking       string
+	ImageDetail    ImageDetail
 }
 
 // StreamResult is the fully assembled assistant turn from one streaming HTTP call.
@@ -177,7 +181,9 @@ type RunRequest struct {
 	MaxTokens            int
 	MaxTurns             int
 	ToolBudgets          map[string]int
+	MinThinking          string
 	MaxThinking          string
+	PromptCacheKey       string
 	ImageDetail          ImageDetail
 	Validate             func(raw any) (any, error)
 	OnMeta               func(meta AIMeta)

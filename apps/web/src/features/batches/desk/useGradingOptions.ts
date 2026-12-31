@@ -134,12 +134,16 @@ export function useGradingOptions(
     ? asgnPromptTemplateOverride ?? undefined
     : promptTemplateOverride ?? asgnEffectiveDefaultGradeId;
   const highRes = highResOverride ?? defaultHighRes;
-  const solveBeforeGrade = solveBeforeGradeOverride ?? defaultSolveBeforeGrade;
+  const hasUploadGroundTruth =
+    Boolean(form.paperId) || form.referenceText.trim() !== '' || form.refFiles.length > 0;
+  const autoSolveForMode =
+    createMode === 'upload' ? defaultSolveBeforeGrade || !hasUploadGroundTruth : defaultSolveBeforeGrade;
+  const solveBeforeGrade = solveBeforeGradeOverride ?? autoSolveForMode;
   const recheckMode = recheckModeOverride ?? defaultRecheckMode;
 
   const quickPromptTemplateId = quickPromptOverride ?? effectiveDefaultGradeId;
   const quickHighRes = quickHighResOverride ?? defaultHighRes;
-  const quickSolveBeforeGrade = quickSolveOverride ?? defaultSolveBeforeGrade;
+  const quickSolveBeforeGrade = quickSolveOverride ?? true;
   const quickRecheckMode = quickRecheckOverride ?? defaultRecheckMode;
 
   const createPromptOptions = useMemo(

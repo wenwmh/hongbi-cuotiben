@@ -55,8 +55,11 @@ UNION ALL
 SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result','',0,0,'[]'::jsonb,true
 FROM submissions s JOIN batches b ON b.id=s.batch_id
 LEFT JOIN users u ON u.id=s.student_id
-JOIN paper_items pi ON pi.paper_id=b.paper_id AND pi.owner_id=b.owner_id
-WHERE s.batch_id=$1 AND s.status='done' AND NOT EXISTS (
+JOIN papers p ON p.id=b.paper_id AND p.owner_id=b.owner_id
+JOIN paper_items pi ON pi.paper_id=p.id AND pi.owner_id=b.owner_id
+WHERE s.batch_id=$1 AND s.status='done'
+  AND (p.source_kind<>'draft' OR p.source_files<>'[]'::jsonb OR b.draft_standard->>'status'='ready')
+  AND NOT EXISTS (
  SELECT 1 FROM question_results r WHERE r.submission_id=s.id
  AND coalesce(r.paper_item_id,r.paper_question_id)=pi.id)
 ORDER BY 1,expected,5,4`

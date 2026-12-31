@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
@@ -35,8 +36,8 @@ func syncStudentMistakeLockedTx(
 		absorbed = rMatch
 	}
 
-	if !isWrongVerdict(res.Verdict) {
-		if res.Verdict == "correct" {
+	if !isWrongVerdict(res.Verdict) || grader.IsPlaceholderQuestionNo(res.QuestionNo) || res.Status == "needs_review" || res.Status == "regrading" {
+		if res.Verdict == "correct" && res.Status != "needs_review" && res.Status != "regrading" {
 			if err := handleStudentCorrectMistakeTx(ctx, q, opts, res, locked); err != nil {
 				return nil, err
 			}
@@ -141,8 +142,6 @@ func syncStudentMistakeLockedTx(
 				analysis = orig.AnalysisLatex
 			} else if prev != nil && prev.AnalysisLatex != "" {
 				analysis = prev.AnalysisLatex
-			} else {
-				analysis = res.Comment
 			}
 		}
 	}
@@ -293,8 +292,6 @@ func handleStudentCorrectMistakeTx(
 						fbAnalysis = fbDraftAnalysis
 					} else if base.AnalysisLatex != "" {
 						fbAnalysis = base.AnalysisLatex
-					} else {
-						fbAnalysis = fbQR.Comment
 					}
 				}
 			}
