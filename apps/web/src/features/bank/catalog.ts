@@ -208,6 +208,33 @@ export function usePaperSources(ids: string[]) {
   });
 }
 
+export function useVisibleFigureDetails(rows: BankQuestion[], enabled: boolean): BankQuestion[] {
+  const missingIds = useMemo(
+    () => (enabled ? rows.filter((q) => q.summary && hasCatalogSvg(q)).map((q) => q.id) : []),
+    [rows, enabled],
+  );
+  const query = useQuery({
+    queryKey: ['pool-questions', 'visible-figures', missingIds],
+    queryFn: async ({ signal }) => {
+      const res = await requestJson<{ items: BankQuestion[] }>('/questions/details', {
+        method: 'POST',
+        body: JSON.stringify({ questionIds: missingIds }),
+        signal,
+      });
+      return new Map(res.items.map((item) => [item.id, { ...item, summary: false }]));
+    },
+    enabled: missingIds.length > 0,
+    staleTime: 60_000,
+  });
+  return useMemo(() => {
+    if (!query.data || missingIds.length === 0) return rows;
+    return rows.map((q) => {
+      const full = query.data.get(q.id);
+      return full ? { ...q, ...full, summary: false } : q;
+    });
+  }, [rows, query.data, missingIds.length]);
+}
+
 export function useClassRates(
   batches: (BatchFeedSummary & { assessmentSource?: AssessmentSource | null })[],
   papers?: Map<string, PaperDetail>,

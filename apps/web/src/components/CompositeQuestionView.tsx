@@ -182,6 +182,7 @@ export interface CompositeQuestionViewProps {
   hideZeroPartScores?: boolean;
   showPartRubric?: boolean;
   compact?: boolean;
+  sideFigure?: boolean;
   stemClassName?: string;
   contentClassName?: string;
   className?: string;
@@ -210,6 +211,7 @@ export function CompositeQuestionView({
   hideZeroPartScores = false,
   showPartRubric = false,
   compact = false,
+  sideFigure = false,
   stemClassName,
   contentClassName,
   className,
@@ -217,53 +219,59 @@ export function CompositeQuestionView({
   const hasFigure = Boolean(figureImageUrl || figureSvg?.trim()) ||
     (isMathVectorFigureKind(figureKind) && !structuredOptions?.length && !parts?.length);
   const effectiveContentClass = contentClassName ?? stemClassName;
+  const hasOptionFigures = Boolean(structuredOptions?.some((opt) => opt.figureSvg?.trim() || opt.figureImageKey));
+  const useSideFigure = sideFigure && hasFigure && !figureActions && !parts?.length && !hasOptionFigures;
+  const stemNode = (
+    <div className={cn('leading-relaxed text-[var(--ink-primary)]', compact ? 'text-[13px]' : 'text-[14.5px]', contentClassName, stemClassName)}>
+      <MathText text={preventOrphanTrailingParens(stemLatex)} emptyFallback={emptyStemFallback} />
+    </div>
+  );
+  const optionsNode = (
+    <ChoiceOptionsView
+      figureKind={figureKind}
+      structuredOptions={structuredOptions}
+      optionsJson={optionsJson}
+      optionLayout={optionLayout}
+      hasFigure={hasFigure}
+      questionId={questionId}
+      paperId={paperId}
+      paperQuestionId={paperQuestionId}
+      figureImageUrl={figureImageUrl}
+      optionFigureUrlResolver={optionFigureUrlResolver}
+      compact={compact}
+      contentClassName={effectiveContentClass}
+    />
+  );
+  const figureNode = hasFigure ? (
+    <QuestionFigure
+      imageUrl={figureImageUrl}
+      svg={figureSvg}
+      mode={figureMode}
+      figureKind={figureKind}
+      caption={figureCaption}
+      onModeChange={onFigureModeChange}
+      compact={compact}
+      className={figureClassName}
+    />
+  ) : null;
+
+  if (useSideFigure) {
+    return (
+      <div
+        data-slot="composite-question-view"
+        className={cn('flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6', className)}
+      >
+        <div className="min-w-0 flex-1 space-y-2.5">{stemNode}{optionsNode}</div>
+        <div className="shrink-0 sm:pt-0.5">{figureNode}</div>
+      </div>
+    );
+  }
 
   return (
     <div data-slot="composite-question-view" className={cn('space-y-2.5', className)}>
-      <div
-        className={cn(
-          'leading-relaxed text-[var(--ink-primary)]',
-          compact ? 'text-[13px]' : 'text-[14.5px]',
-          contentClassName,
-          stemClassName,
-        )}
-      >
-        <MathText text={preventOrphanTrailingParens(stemLatex)} emptyFallback={emptyStemFallback} />
-      </div>
-
-      {(hasFigure || figureActions) && (
-        <div className="space-y-2">
-          {hasFigure && (
-            <QuestionFigure
-              imageUrl={figureImageUrl}
-              svg={figureSvg}
-              mode={figureMode}
-              figureKind={figureKind}
-              caption={figureCaption}
-              onModeChange={onFigureModeChange}
-              compact={compact}
-              className={figureClassName}
-            />
-          )}
-          {figureActions}
-        </div>
-      )}
-
-      <ChoiceOptionsView
-        figureKind={figureKind}
-        structuredOptions={structuredOptions}
-        optionsJson={optionsJson}
-        optionLayout={optionLayout}
-        hasFigure={hasFigure}
-        questionId={questionId}
-        paperId={paperId}
-        paperQuestionId={paperQuestionId}
-        figureImageUrl={figureImageUrl}
-        optionFigureUrlResolver={optionFigureUrlResolver}
-        compact={compact}
-        contentClassName={effectiveContentClass}
-      />
-
+      {stemNode}
+      {(hasFigure || figureActions) && <div className="space-y-2">{figureNode}{figureActions}</div>}
+      {optionsNode}
       <QuestionPartsView
         figureKind={figureKind}
         parts={parts}

@@ -22,17 +22,18 @@ export function Question({ q, answers = false }: { q: BankQuestion; answers?: bo
         figureKind={deferredStem ? 'none' : q.figureKind}
         questionId={q.id}
         showPartAnswers={answers}
+        sideFigure={!q.parts?.length}
         figureImageUrl={q.figureImageKey ? api.poolQuestionFigureUrl(q.id, q.figureImageKey) : null}
       />
       <CollapseMotion open={answers} fade={false}>
         <div className="hb-answer">
           <div>
-            <b>答案　</b>
+            <b className="hb-answer-label">答案</b>
             <MathText text={q.answerLatex} emptyFallback={q.parts?.length ? '见各小问' : '暂无参考答案'} />
           </div>
           {q.analysisLatex && (
             <div>
-              <b>解析　</b>
+              <b className="hb-answer-label">解析</b>
               <MathText text={q.analysisLatex} />
             </div>
           )}

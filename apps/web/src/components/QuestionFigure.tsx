@@ -89,7 +89,7 @@ export function QuestionFigure({
           <div
             role="group"
             aria-label="配图显示方式"
-            className="no-print absolute right-2 top-2 z-10 inline-flex items-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 p-0.5 text-[11px] shadow-xs backdrop-blur-xs"
+            className="no-print absolute right-2 top-2 z-10 inline-flex items-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 p-0.5 text-xs shadow-xs backdrop-blur-xs"
           >
             <button
               type="button"
@@ -141,7 +141,7 @@ export function QuestionFigure({
               <p className="font-medium text-[var(--ink-primary)]">
                 {compact ? '配图加载失败' : '原题配图加载失败'}
               </p>
-              <p className="text-[11px] text-[var(--ink-muted)]">
+              <p className="text-xs text-[var(--ink-muted)]">
                 可能是网络波动或登录态刷新导致，请点击重新加载
               </p>
               <button
@@ -200,8 +200,8 @@ export function QuestionFigure({
             aria-hidden="true"
             onClick={() => setExpanded(true)}
             className={cn(
-              'no-print absolute inline-flex items-center justify-center rounded-[4px] bg-black/60 p-1.5 text-white transition-opacity duration-150 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer max-sm:min-h-[40px] max-sm:min-w-[40px]',
-              canSwitch ? 'bottom-2 right-2' : 'right-2 top-2',
+              'no-print absolute inline-flex items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)]/92 p-1 text-[var(--ink-secondary)] shadow-2xs transition-opacity duration-150 hover:text-[var(--ink-primary)] [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)] cursor-pointer max-sm:min-h-[40px] max-sm:min-w-[40px]',
+              canSwitch ? 'bottom-1.5 right-1.5' : 'right-1.5 top-1.5',
             )}
           >
             <Maximize2 className="h-3.5 w-3.5" />

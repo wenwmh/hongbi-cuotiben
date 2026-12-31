@@ -26,7 +26,7 @@ export function SubmissionList({ detail, actions, uploads }: {
   const { setDeleteSubTarget, retrySubLock, retrySubMutation } = actions;
   const { rosterQuery } = uploads;
   const [, setParams] = useSearchParams();
-  const mastery = useMemo(() => masteryBySubmission(statsQuery.data ?? []), [statsQuery.data]);
+  const mastery = useMemo(() => masteryBySubmission(statsQuery?.data ?? []), [statsQuery?.data]);
   const rosterSubmissionIdSet = new Set(
     (assignmentDetail?.roster ?? [])
       .map((r) => r.submissionId)

@@ -21,6 +21,7 @@ import {
   requiresReview,
   useCatalogSources,
   useClassRates,
+  useVisibleFigureDetails,
   loadCatalog,
 } from './catalog';
 
@@ -87,7 +88,6 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const classId =
     room || feed.isError || feed.data?.some((b) => b.classId === classroom?.id) ? classroom?.id : undefined;
   const params = {
-    ...(classId ? { summary: true } : {}),
     classId,
     poolStatus: filters.status,
     topicId: filters.topic || undefined,
@@ -153,7 +153,8 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
         }
         return true;
       });
-  const items = custom ? filtered.slice(offset, offset + pageSize) : (page.data?.items ?? []);
+  const rawItems = custom ? filtered.slice(offset, offset + pageSize) : (page.data?.items ?? []);
+  const items = useVisibleFigureDetails(rawItems, custom && !filters.pending);
   const count = custom ? filtered.length : (page.data?.total ?? 0);
   const key = JSON.stringify([params, filters, similar?.id, classroom?.id]);
   const manage = useQuestionManagement(items, selectedMap, setSelectedMap, key);
