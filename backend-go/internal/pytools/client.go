@@ -176,20 +176,54 @@ func (c *Client) PostJSON(ctx context.Context, path string, in, out any) error {
 }
 
 // readSanitizedErrorDetail mirrors packages/grading-core/src/py.ts readErrorDetail:
-// reads at most 1024 bytes, extracts JSON "detail" string, strips/rejects control characters,
-// and bounds length to <= 200 UTF-16 code units.
+// reads at most 1024 bytes, extracts JSON "detail" (string or FastAPI validation list) or "error",
+// strips/rejects control characters, and bounds length to <= 200 UTF-16 code units.
 func readSanitizedErrorDetail(r io.Reader) string {
 	raw, err := io.ReadAll(io.LimitReader(r, maxErrorBodyBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > maxErrorBodyBytes {
 		return ""
 	}
 	var parsed struct {
-		Detail *string `json:"detail"`
+		Detail json.RawMessage `json:"detail"`
+		Error  *string         `json:"error"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.Detail == nil {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return ""
 	}
-	trimmed := strings.TrimSpace(*parsed.Detail)
+	var extracted string
+	if len(parsed.Detail) > 0 {
+		var detailStr string
+		if json.Unmarshal(parsed.Detail, &detailStr) == nil {
+			extracted = detailStr
+		} else {
+			var detailItems []struct {
+				Loc []any  `json:"loc"`
+				Msg string `json:"msg"`
+			}
+			if json.Unmarshal(parsed.Detail, &detailItems) == nil && len(detailItems) > 0 {
+				parts := make([]string, 0, min(3, len(detailItems)))
+				for i := 0; i < len(detailItems) && i < 3; i++ {
+					var locParts []string
+					for _, seg := range detailItems[i].Loc {
+						s := fmt.Sprint(seg)
+						if s != "" && s != "body" {
+							locParts = append(locParts, s)
+						}
+					}
+					if len(locParts) > 0 {
+						parts = append(parts, strings.Join(locParts, ".")+": "+detailItems[i].Msg)
+					} else if detailItems[i].Msg != "" {
+						parts = append(parts, detailItems[i].Msg)
+					}
+				}
+				extracted = strings.Join(parts, "; ")
+			}
+		}
+	}
+	if strings.TrimSpace(extracted) == "" && parsed.Error != nil {
+		extracted = *parsed.Error
+	}
+	trimmed := strings.TrimSpace(extracted)
 	if trimmed == "" {
 		return ""
 	}

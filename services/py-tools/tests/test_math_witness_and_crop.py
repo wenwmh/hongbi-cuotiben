@@ -59,7 +59,7 @@ def build(t):
     assert all(p["holds"] is True for p in ok_data["propositions"])
     assert ok_data["math_gate_receipt"].startswith("math-v1.")
 
-    for bad_expr in ["sqrt(1 - k**2)", "k / sqrt(k + 2)", "k**2 / (k + 2)", "dist(C, E) / dist(D, G)"]:
+    for bad_expr in ["sqrt(1 - k**2)", "math.sqrt(1 - k**2)", "k / sqrt(k + 2)", "k**2 / (k + 2)", "dist(C, E) / dist(D, G)"]:
         bad_resp = client.post(
             "/v2/math/verify-witness",
             json={
@@ -77,6 +77,40 @@ def build(t):
         assert bad_data["all_queries_verified"] is False
         assert bad_data["math_gate_receipt"] is None
         assert bad_data["queries"][0]["counterexample"] is not None
+
+    # Benign `import math` and explicit null optional fields must succeed cleanly without HTTP 422
+    import_resp = client.post(
+        "/v2/math/verify-witness",
+        json={
+            "construction_code": "import math\nfrom math import sqrt\n" + construction_code,
+            "sample_params": [-0.25, 0.15, 0.45],
+            "invariants": ["check_on_circle(G, O, 1.0)"],
+            "queries": [{
+                "name": "const_check",
+                "param_defs": None,
+                "measured_expr": "dist(O, A)",
+                "candidate_expr": "math.sqrt(1.0)",
+            }],
+            "propositions": None,
+        },
+    )
+    assert import_resp.status_code == 200
+    assert import_resp.json()["ok"] is True
+    assert import_resp.json()["all_queries_verified"] is True
+
+    # Invalid construction script returns HTTP 200 with structured actionable `error` text for LLM self-repair
+    err_resp = client.post(
+        "/v2/math/verify-witness",
+        json={
+            "construction_code": "x = 1",
+            "sample_params": [1.0, 2.0, 3.0],
+            "invariants": ["check_eq(1, 1)"],
+        },
+    )
+    assert err_resp.status_code == 200
+    err_data = err_resp.json()
+    assert err_data["ok"] is False
+    assert "def build(t):" in err_data["error"]
 
 
 # @regression HB-REG-P0-HARNESS-20261231

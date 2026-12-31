@@ -119,6 +119,16 @@ func TestClientBlocksRedirectsAndSanitizesErrorDetails(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = w.Write([]byte(`{"detail":"` + strings.Repeat("y", 4096) + `"}`))
 	})
+	mux.HandleFunc("/bad-fastapi-422", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"detail":[{"loc":["body","queries",0,"candidate_expr"],"msg":"Field required"}]}`))
+	})
+	mux.HandleFunc("/bad-err-field", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"ok":false,"error":"Lines are parallel or coincident"}`))
+	})
 
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -154,5 +164,15 @@ func TestClientBlocksRedirectsAndSanitizesErrorDetails(t *testing.T) {
 	err = c.PostJSON(ctx, "/bad-huge", map[string]string{}, nil)
 	if err == nil || strings.Contains(err.Error(), "yyyyy") {
 		t.Fatalf("oversized error body should not be leaked into error message: %v", err)
+	}
+
+	// 4. FastAPI validation list detail and structured {"error":"..."} are extracted cleanly.
+	err = c.PostJSON(ctx, "/bad-fastapi-422", map[string]string{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "queries.0.candidate_expr: Field required") {
+		t.Fatalf("expected FastAPI 422 field detail, got: %v", err)
+	}
+	err = c.PostJSON(ctx, "/bad-err-field", map[string]string{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "Lines are parallel or coincident") {
+		t.Fatalf("expected structured error detail, got: %v", err)
 	}
 }

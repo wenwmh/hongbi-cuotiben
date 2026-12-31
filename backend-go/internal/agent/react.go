@@ -303,11 +303,12 @@ func streamTurnWithRetry(ctx context.Context, adapter StreamAdapter, client *htt
 	maxRetries := DefaultPerTurnStreamRetries
 	baseDelay := time.Duration(DefaultPerTurnRetryBaseMs) * time.Millisecond
 	for attempt := 0; ; attempt++ {
+		callStart := time.Now()
 		res, err := adapter.Stream(ctx, client, req)
 		if err == nil && (res == nil || res.StopReason != StopReasonError) {
 			return res, nil
 		}
-		if ctx.Err() != nil || attempt >= maxRetries {
+		if ctx.Err() != nil || attempt >= maxRetries || time.Since(callStart) >= 120*time.Second {
 			return res, err
 		}
 		retryable := false

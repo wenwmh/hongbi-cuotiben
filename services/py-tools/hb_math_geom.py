@@ -195,12 +195,47 @@ _GEOM_PRIMITIVES: dict[str, Any] = {
 }
 
 _SCALAR_ONLY_PRIMITIVES: dict[str, Any] = {
+    "math": sandbox_ast._MATH_NS,
     "pi": math.pi, "e": math.e, "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos,
     "tan": math.tan, "asin": math.asin, "acos": math.acos, "atan": math.atan,
     "atan2": math.atan2, "radians": math.radians, "degrees": math.degrees,
     "hypot": math.hypot, "exp": math.exp, "log": math.log, "log10": math.log10,
     "abs": abs, "min": min, "max": max, "round": round, "float": float, "int": int,
 }
+
+
+def _strip_benign_math_imports(source: str) -> str:
+    """Replace harmless `import math` / `from math import <safe>` statements with `pass`."""
+    try:
+        parsed = ast.parse(source, mode="exec")
+    except SyntaxError:
+        return source
+    lines = source.splitlines(keepends=True)
+    replace_spans: list[tuple[int, int]] = []
+    for node in ast.walk(parsed):
+        if isinstance(node, ast.Import):
+            if all(alias.name == "math" and alias.asname in (None, "math") for alias in node.names):
+                if node.lineno and node.end_lineno:
+                    replace_spans.append((node.lineno, node.end_lineno))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module == "math" and all(
+                alias.name in sandbox_ast._SAFE_MATH_ATTRS and alias.asname in (None, alias.name)
+                for alias in node.names
+            ):
+                if node.lineno and node.end_lineno:
+                    replace_spans.append((node.lineno, node.end_lineno))
+    if not replace_spans:
+        return source
+    span_lines = {ln for start, end in replace_spans for ln in range(start, end + 1)}
+    out_lines: list[str] = []
+    for idx, line in enumerate(lines, start=1):
+        if idx in span_lines:
+            indent = line[: len(line) - len(line.lstrip(" \t"))]
+            nl = "\n" if line.endswith("\n") else ""
+            out_lines.append(f"{indent}pass{nl}")
+        else:
+            out_lines.append(line)
+    return "".join(out_lines)
 
 
 class _WitnessInterpreter(sandbox_ast._Interpreter):
@@ -240,7 +275,7 @@ def evaluate_geometry_witness(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("invariants must contain at least 1 geometric constraint assertion")
 
     interp = _WitnessInterpreter(_GEOM_PRIMITIVES)
-    tree = sandbox_ast.validate_ast(code)
+    tree = sandbox_ast.validate_ast(_strip_benign_math_imports(code))
     interp._exec_block(tree.body, interp.globals)
     build_fn = interp.globals.get("build")
     if not callable(build_fn):

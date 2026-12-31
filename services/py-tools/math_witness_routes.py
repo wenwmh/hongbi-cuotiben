@@ -14,7 +14,7 @@ from typing import Annotated, Any
 import anyio.to_thread
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from diagram_sandbox import gate1_receipt, proc_runner
 
@@ -77,18 +77,28 @@ class MathWitnessQueryInput(BaseModel):
     measured_expr: str = Field(min_length=1, max_length=512)
     candidate_expr: str = Field(min_length=1, max_length=512)
 
+    @field_validator("param_defs", mode="before")
+    @classmethod
+    def _coerce_none_param_defs(cls, v: Any) -> Any:
+        return {} if v is None else v
+
 
 class MathWitnessVerifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     construction_code: str = Field(min_length=1, max_length=16384)
-    sample_params: list[float] = Field(min_length=3, max_length=10)
+    sample_params: list[float] = Field(min_length=3, max_length=16)
     invariants: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(min_length=1, max_length=24)
     queries: list[MathWitnessQueryInput] = Field(default_factory=list, max_length=12)
     propositions: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=24)
     tenant_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, min_length=1, max_length=64)
     timeout_sec: float = Field(default=3.0, ge=0.5, le=8.0)
+
+    @field_validator("queries", "propositions", mode="before")
+    @classmethod
+    def _coerce_none_lists(cls, v: Any) -> Any:
+        return [] if v is None else v
 
 
 def run_math_witness_sandbox(payload: dict[str, Any], timeout_sec: float = 3.0) -> dict[str, Any]:
@@ -124,7 +134,7 @@ def create_math_witness_router() -> APIRouter:
         res = await anyio.to_thread.run_sync(run_math_witness_sandbox, payload, body.timeout_sec)
         if not res.get("ok"):
             et = res.get("error_type", "")
-            status = 503 if et == "SandboxIsolationUnavailable" else (504 if et in ("TimeoutError", "ResourceLimitError") else 422)
+            status = 503 if et == "SandboxIsolationUnavailable" else 200
             return JSONResponse({
                 "ok": False,
                 "error_type": et,

@@ -21,7 +21,7 @@ const (
 	DefaultPerTurnRetryBaseMs     = 600
 	DefaultPreConnectMaxRetries   = 2
 	DefaultPreConnectBaseDelayMs  = 250
-	DefaultAgentCallTimeout       = 180 * time.Second
+	DefaultAgentCallTimeout       = 300 * time.Second
 	DefaultEmbeddingMaxInputChars = 8000
 	EmbeddingDim                  = 1536
 	LocalEmbeddingSpace           = "lexical_hash:v3:1536"

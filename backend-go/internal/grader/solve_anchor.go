@@ -254,7 +254,7 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 		runRes, err := runAsk(ctx, input.Ask, input.Engine, agent.RunRequest{
 			Config:         input.Config,
 			PromptCacheKey: input.PromptCacheKey,
-			MinThinking:    "high",
+			MinThinking:    "medium",
 			SystemPrompt: prompt,
 			Pages:        pages,
 			OutputSchema: solveOutputJSONSchema,

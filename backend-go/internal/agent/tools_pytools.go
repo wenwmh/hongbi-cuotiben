@@ -97,7 +97,7 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 		},
 		{
 			Name:        "verify_geometry_numeric",
-			Description: "在隔离几何沙箱中对平面几何或含参问题建立二维解析坐标模型（提供 pt, dist, circle_pt, midpoint, foot_of_perp, rotate, angle_deg, line_intersect, line_circle_intersect, circle_circle_intersect, check_on_circle, check_perp, check_parallel, check_congruent_tri, check_similar_tri, check_eq），在至少 3 组互异自由参数样本上校验题设几何不变量、实测证伪候选标答公式或检验学生非标辅助线引理。",
+			Description: "在隔离几何沙箱中对平面几何或含参问题建立二维解析坐标模型（无需写 import；全局已预置 math, sin/cos/tan/asin/acos/atan2/sqrt/radians/degrees/pi 及 pt, dist, circle_pt, midpoint, foot_of_perp, rotate, angle_deg, line_intersect, line_circle_intersect, circle_circle_intersect, check_on_circle, check_perp, check_parallel, check_congruent_tri, check_similar_tri, check_eq），在至少 3 组互异自由参数样本上校验题设几何不变量、实测证伪候选标答公式或检验学生非标辅助线引理。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
