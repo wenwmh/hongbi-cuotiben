@@ -25,7 +25,6 @@ import { useStepEditing } from '../../review/useStepEditing';
 
 /** 单题视图与整卷列表共用草稿、判分、分歧裁决和撤销协议。 */
 export function DecisionPanel(card: GradeCardProps) {
-  // 未访问的题目无需初始化批改表单。切题后保留已挂载的草稿和在途保存回调。
   const [visited, setVisited] = useState(card.selected);
   useEffect(() => {
     if (card.selected) setVisited(true);
@@ -37,7 +36,6 @@ function DecisionForm(card: GradeCardProps) {
   const draft = useGradeDraft(card);
   const writes = useGradeWrites(card, draft);
   const evidence = useGradeEvidence(card, draft, writes);
-  // 定位有疑点时直接展示警示和原图，让老师在裁定前核对作答区域。
   const hasPositionWarning = Boolean(evidence.positionWarning);
   const [toolsOpen, setToolsOpen] = useState(hasPositionWarning);
   useEffect(() => {
@@ -48,7 +46,7 @@ function DecisionForm(card: GradeCardProps) {
   const { item, actionHost, advance } = card;
   const { scoreDirty, scoreRef, review, hasUnsavedEdits } = draft;
   const { patchMutation, saving, deciding, busy } = writes;
-  const { vMeta, questionTitle, triageFocusSummary } = evidence;
+  const { vMeta, questionTitle, triageFocusSummary, sanitizedCommentDisplay } = evidence;
   const controls = useRef<HTMLDivElement>(null);
   const mastery = item.maxScore === 0;
   const score = `${formatScore(item.score)} / ${formatScore(item.maxScore)}`;
@@ -56,22 +54,33 @@ function DecisionForm(card: GradeCardProps) {
   const heading = mastery && item.verdict === 'partial'
     ? { ...evidence, vMeta: { ...vMeta, label: '半对' } } : evidence;
   const { commitScore, pendingReview, needsScore, canConfirm, confirm } = actions;
+  const hasCandidateFlow = evidence.needsReview && !deciding && (item.reviewCandidates?.length ?? 0) >= 2;
+  const showDistinctPrompt = Boolean(
+    item.reviewPrompt &&
+      (!sanitizedCommentDisplay.trim() ||
+        !sanitizedCommentDisplay.includes(item.reviewPrompt.replace(/^请核对：/, '').slice(0, 12))),
+  );
 
-  // 切题时保留本地状态。失焦保存失败时，原分数和重试入口仍属于原题。
   if (!card.selected && !hasUnsavedEdits && !saving && !deciding) return null;
 
-  return (
-    <article
-      data-result-card="expanded"
-      tabIndex={-1}
-      aria-current={card.selected || undefined}
-      data-result-id={item.id}
-      className="space-y-4 px-4 py-4 sm:px-5"
-    >
-      <GradeHeading card={card} draft={draft} writes={writes} evidence={heading} />
-      <GradeAnswers card={card} draft={draft} evidence={evidence} />
-      <div ref={controls} className="flex flex-wrap items-center gap-3 border-y border-[var(--border-default)] py-3">
-        <GradeScoreInput card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
+  const scoreAndQuickPhrases = (
+    <>
+      <div
+        ref={controls}
+        className={
+          hasCandidateFlow
+            ? 'space-y-2 rounded-[var(--radius-control)] border border-[var(--border-default)] bg-[var(--bg-canvas)]/60 px-3 py-2.5'
+            : 'flex flex-wrap items-center gap-3 border-y border-[var(--border-default)] py-3'
+        }
+      >
+        {hasCandidateFlow && (
+          <div className="text-xs font-medium text-[var(--ink-muted)]">
+            上方方案不适用时，可手动自定义得分或修改评语：
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <GradeScoreInput card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
+        </div>
       </div>
 
       {patchMutation.isError && scoreDirty && patchMutation.variables.body.score !== undefined && (
@@ -92,8 +101,6 @@ function DecisionForm(card: GradeCardProps) {
         </div>
       )}
 
-      <GradeComment card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
-
       {!draft.commentEditing && !draft.commentDirty && (
         <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
           <span>常用评语</span>
@@ -103,12 +110,89 @@ function DecisionForm(card: GradeCardProps) {
               type="button"
               disabled={busy}
               onClick={() => actions.handlePickQuickPhrase(phrase)}
-              className="min-h-8 cursor-pointer border-b border-[var(--border-strong)] hover:text-[var(--brand)] disabled:opacity-50"
+              className="min-h-7 cursor-pointer border-b border-[var(--border-strong)] hover:text-[var(--brand)] disabled:opacity-50"
             >
               {phrase}
             </button>
           ))}
         </div>
+      )}
+    </>
+  );
+
+  return (
+    <article
+      data-result-card="expanded"
+      tabIndex={-1}
+      aria-current={card.selected || undefined}
+      data-result-id={item.id}
+      className="space-y-3.5 px-4 py-3.5 sm:px-5"
+    >
+      <GradeHeading card={card} draft={draft} writes={writes} evidence={heading} />
+      <GradeAnswers card={card} draft={draft} evidence={evidence} />
+
+      {hasCandidateFlow ? (
+        <>
+          <section
+            className="space-y-3 rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-[var(--bg-subtle)]/45 p-3.5 text-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <GradeComment card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
+            {showDistinctPrompt && item.reviewPrompt && (
+              <div className="text-xs font-medium leading-snug text-[var(--ink-secondary)]">
+                <MathText text={item.reviewPrompt} />
+              </div>
+            )}
+            <InlineCandidateCards
+              item={item}
+              disabled={!canConfirm}
+              onSelect={(option) => confirm(option)}
+            />
+            <RetryRecheck item={item} disabled={busy || hasUnsavedEdits || Boolean(item.reviewState && item.reviewState !== 'pending')} />
+            {item.recheck && <ReviewComparison item={item} />}
+          </section>
+          <ReviewDisputes
+            item={item}
+            review={review}
+            disabled={saving || hasUnsavedEdits}
+            focus={triageFocusSummary}
+            onResolve={confirm}
+          />
+          {scoreAndQuickPhrases}
+        </>
+      ) : (
+        <>
+          {scoreAndQuickPhrases}
+          <GradeComment card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
+          {evidence.needsReview && (item.reviewPrompt || item.reviewCandidates?.length || item.recheckReason) && (
+            <section
+              className="space-y-2.5 rounded-[var(--radius-control)] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-3.5 text-sm"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {item.reviewPrompt && (
+                <div className="text-[14px] font-semibold leading-snug text-[var(--ink-primary)]">
+                  <MathText text={item.reviewPrompt} />
+                </div>
+              )}
+              {!deciding && (
+                <InlineCandidateCards
+                  item={item}
+                  disabled={!canConfirm}
+                  onSelect={(option) => confirm(option)}
+                />
+              )}
+              <RetryRecheck item={item} disabled={busy || hasUnsavedEdits || Boolean(item.reviewState && item.reviewState !== 'pending')} />
+              {item.recheck && <ReviewComparison item={item} />}
+            </section>
+          )}
+          <ReviewDisputes
+            item={item}
+            review={review}
+            disabled={saving || hasUnsavedEdits}
+            focus={triageFocusSummary}
+            onResolve={confirm}
+          />
+        </>
       )}
 
       {actionHost && (
@@ -116,10 +200,12 @@ function DecisionForm(card: GradeCardProps) {
           host={actionHost}
           title={questionTitle}
           summary={deciding ? `已裁定 ${review.count} / ${review.differences.length}`
-            : needsScore ? (mastery ? '请选择掌握情况' : '请先判分') : (pendingReview ? '保留主审 ' : '') + outcome}
+            : needsScore ? (mastery ? '请选择掌握情况' : '请先判分')
+            : hasCandidateFlow ? `点选上方方案卡，或按 ${outcome} 确认`
+            : (pendingReview ? '保留主审 ' : '') + outcome}
           busy={busy}
           disabled={!canConfirm}
-          editLabel={mastery ? '改判' : '改分'}
+          editLabel={hasCandidateFlow ? '' : mastery ? '改判' : '改分'}
           onEdit={() => {
             if (mastery) controls.current?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="C"]')?.focus();
             else scoreRef.current?.focus();
@@ -128,34 +214,6 @@ function DecisionForm(card: GradeCardProps) {
           advance={advance && (!needsScore || deciding)}
         />
       )}
-      {evidence.needsReview && (item.reviewPrompt || item.reviewCandidates?.length || item.recheckReason) && (
-        <section
-          className="space-y-2.5 rounded-[var(--radius-control)] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-3.5 text-sm"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {item.reviewPrompt && (
-            <div className="text-[14px] font-semibold leading-snug text-[var(--ink-primary)]">
-              <MathText text={item.reviewPrompt} />
-            </div>
-          )}
-          {!deciding && (
-            <InlineCandidateCards
-              item={item}
-              disabled={!canConfirm}
-              onSelect={(option) => confirm(option)}
-            />
-          )}
-          <RetryRecheck item={item} disabled={busy || hasUnsavedEdits || Boolean(item.reviewState && item.reviewState !== 'pending')} />
-          {item.recheck && <ReviewComparison item={item} />}
-        </section>
-      )}
-      <ReviewDisputes
-        item={item}
-        review={review}
-        disabled={saving || hasUnsavedEdits}
-        focus={triageFocusSummary}
-        onResolve={confirm}
-      />
 
       <GradeSteps card={card} draft={draft} writes={writes} evidence={evidence} steps={steps} />
 

@@ -253,4 +253,31 @@ func TestTargetedCompositeAndProgressiveStepCandidates(t *testing.T) {
 	if !strings.Contains(stepPrompt, "化简求值") || strings.Contains(stepPrompt, "学生最终保留的作答是") {
 		t.Fatalf("unexpected step dispute prompt: %q", stepPrompt)
 	}
+
+	// Real production case: conclusion matches reference answer (m=1, n=0), provisional 2/2,
+	// but earlier closed-interval derivation step is questionable.
+	dingPrimary := ReadingOption{
+		Reading:     "m=1,\\quad n=0",
+		Outcome:     "correct",
+		EarnedScore: floatPtr(2),
+		Rationale:   "结论m=1、n=0与参考答案一致，但手写推导把值域端点直接与区间端点对应，闭区间包含关系的处理请教师复核。",
+		StepScores: []StepScoreItem{
+			{StepID: "r-1", Step: "利用 $x\\in[n,m]$ 时一次函数的端点值及值域包含关系建立条件", Score: 1, MaxScore: 1, Note: "列出端点条件"},
+			{StepID: "r-2", Step: "解得 $m=1,n=0$", Score: 1, MaxScore: 1, Note: "最终参数结论正确。"},
+		},
+	}
+	dingCands := BuildReviewCandidates(2, dingPrimary, ReadingOption{}, ReviewEvidence{})
+	if len(dingCands) != 4 {
+		t.Fatalf("expected 4 candidates for conclusion-correct derivation-doubt item, got %d: %+v", len(dingCands), dingCands)
+	}
+	// Candidate #0: 2/2 lenient full credit; Candidate #1: 1/2 deduct step 1 (0/1) & keep step 2 conclusion (1/1)!
+	if *dingCands[0].EarnedScore != 2 ||
+		*dingCands[1].EarnedScore != 1 || dingCands[1].StepScores[0].Score != 0 || dingCands[1].StepScores[1].Score != 1 ||
+		*dingCands[3].EarnedScore != 0 {
+		t.Fatalf("unexpected step deduction priority for Ding Chenxi Q2(2): %+v", dingCands)
+	}
+	dingPrompt := DisputeQuestion(dingPrimary, ReadingOption{}, "", "这一步符合采分标准吗？")
+	if !strings.Contains(dingPrompt, "闭区间包含关系") || strings.Contains(dingPrompt, "请教师复核") {
+		t.Fatalf("expected clean domain dispute prompt without 请教师复核 tail, got %q", dingPrompt)
+	}
 }

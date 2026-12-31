@@ -180,7 +180,8 @@ export function SameQuestionNav({
     <div
       data-slot="same-question-nav"
       aria-label="同题跨卷连续复核"
-      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/75 px-2.5 py-1.5 text-[11px]"
+      title={`同题连阅 · ${heading}`}
+      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/75 px-2.5 py-1 text-xs"
     >
       <div className="flex min-w-0 items-center gap-1.5">
         <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--brand)]" aria-hidden="true" />

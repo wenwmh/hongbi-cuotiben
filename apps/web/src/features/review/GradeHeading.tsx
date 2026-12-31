@@ -1,6 +1,6 @@
 import type { ErrorTag } from '@hongbi/schema';
 import { ShieldCheck } from 'lucide-react';
-import { ERROR_TAG_OPTIONS, getErrorTagMeta } from '@/lib/format';
+import { ERROR_TAG_OPTIONS, formatScore, getErrorTagMeta } from '@/lib/format';
 import { Badge, Select } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import type { GradeCardProps } from './gradeCard';
@@ -19,7 +19,7 @@ export function GradeHeading({ card, draft, writes, evidence }: {
   const { item, selected, currentPage, onJumpPage } = card;
   const { review } = draft;
   const { patchMutation, busy } = writes;
-  const { distinctPages, vMeta, sMeta, questionTitle, showErrorTagSelector, activeErrorTag } = evidence;
+  const { distinctPages, vMeta, sMeta, needsReview, questionTitle, showErrorTagSelector, activeErrorTag } = evidence;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <span className="font-display text-[17px] sm:text-[18px] font-bold tracking-tight text-[var(--ink-primary)]">
@@ -61,22 +61,37 @@ export function GradeHeading({ card, draft, writes, evidence }: {
           P{distinctPages[0]}
         </button>
       )}
-      <span
-        className={cn(
-          'text-[12.5px] font-semibold',
-          vMeta.tone === 'correct'
-            ? 'text-[var(--verdict-correct)]'
-            : vMeta.tone === 'wrong'
-              ? 'text-[var(--verdict-wrong)]'
-              : 'text-[var(--verdict-review)]',
-        )}
-      >
-        {vMeta.symbol} {vMeta.label}
-      </span>
-      {item.status !== 'ok' && (
-        <Badge tone={sMeta.tone} pulse={sMeta.pulse}>
-          {sMeta.label}
-        </Badge>
+      {needsReview ? (
+        <>
+          <Badge tone="review" pulse={sMeta.pulse}>
+            {item.status === 'regrading' ? sMeta.label : '待裁定'}
+          </Badge>
+          {item.score !== null && item.maxScore > 0 && item.verdict !== 'review' && (
+            <span className="font-mono-data text-xs text-[var(--ink-muted)]">
+              AI 暂拟 {formatScore(item.score)}/{formatScore(item.maxScore)} 分
+            </span>
+          )}
+        </>
+      ) : (
+        <>
+          <span
+            className={cn(
+              'text-[12.5px] font-semibold',
+              vMeta.tone === 'correct'
+                ? 'text-[var(--verdict-correct)]'
+                : vMeta.tone === 'wrong'
+                  ? 'text-[var(--verdict-wrong)]'
+                  : 'text-[var(--verdict-review)]',
+            )}
+          >
+            {vMeta.symbol} {vMeta.label}
+          </span>
+          {item.status !== 'ok' && (
+            <Badge tone={sMeta.tone} pulse={sMeta.pulse}>
+              {sMeta.label}
+            </Badge>
+          )}
+        </>
       )}
       {item.teacherOverridden && (
         <span className="text-[12px] text-[var(--ink-muted)]">已人工改判</span>

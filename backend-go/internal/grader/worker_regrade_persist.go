@@ -176,6 +176,9 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 
 		checked.PositionWarning, checked.AnswerRegions, checked.AIMeta = targetWarn, finalRegions, finalMeta
 		applyRecheck(&checked, rc, &audit, standard)
+		if checked.Status == "needs_review" && audit.Evidence == nil {
+			audit.Evidence = BuildPrimaryReviewEvidence(checked, standard)
+		}
 		if liveOpts.RecheckOnly && rc == nil {
 			checked.Comment = liveRow.Comment
 		}

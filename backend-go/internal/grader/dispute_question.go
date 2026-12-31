@@ -6,7 +6,28 @@ import (
 	"strings"
 )
 
-var focusDoubtSentence = regexp.MustCompile(`(?:复核|核对|冲突|歧义|涂改|模糊|不清|存疑|不充分|未明确|没有清晰|不足|漏|待定)`)
+var (
+	focusDoubtSentence = regexp.MustCompile(`(?:复核|核对|冲突|歧义|涂改|模糊|不清|存疑|不充分|未明确|没有清晰|不足|漏|待定|直接与|等同)`)
+	reviewTailPattern  = regexp.MustCompile(`[，,；;\s]*(?:请教师(?:人工)?(?:复核|核对|裁定|确认)|供教师(?:复核|核对)|请人工(?:复核|核对|确认))[。！!]?$`)
+)
+
+// CleanReviewRequestTail removes internal "请教师复核" trailing boilerplate so prompts
+// and finalized student comments read cleanly.
+func CleanReviewRequestTail(text string) string {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return ""
+	}
+	cleaned := strings.TrimSpace(reviewTailPattern.ReplaceAllString(s, ""))
+	cleaned = strings.TrimRight(cleaned, "，,；; ")
+	if cleaned == "" {
+		return s
+	}
+	if strings.HasSuffix(s, "。") && !strings.HasSuffix(cleaned, "。") && !strings.HasSuffix(cleaned, "？") {
+		return cleaned + "。"
+	}
+	return cleaned
+}
 
 func stepQuestion(a, b []StepScoreItem, prefix string) string {
 	for _, left := range a {
@@ -52,7 +73,7 @@ func singlePassPartQuestion(parts []GradedPartResult) string {
 			return fmt.Sprintf("请核对小问 %s 的作答，选择判分方案", strings.Join(nos, "、"))
 		}
 	}
-	return "请对照原卷核对各小问，选择判分方案"
+	return ""
 }
 
 func singlePassStepQuestion(steps []StepScoreItem) string {
@@ -69,7 +90,7 @@ func singlePassStepQuestion(steps []StepScoreItem) string {
 			return fmt.Sprintf("请核对「%s」是否达标，选择给分方案", TruncateRunes(strings.TrimSpace(s.Step), 26))
 		}
 	}
-	return fmt.Sprintf("请对照采分点核对「%s」等步骤，选择给分方案", TruncateRunes(strings.TrimSpace(steps[0].Step), 24))
+	return ""
 }
 
 func conciseRationaleQuestion(rationale string) string {
@@ -83,7 +104,8 @@ func conciseRationaleQuestion(rationale string) string {
 	for _, seg := range parts {
 		s := strings.TrimSpace(seg)
 		if s != "" && focusDoubtSentence.MatchString(s) {
-			return "请核对：" + TruncateRunes(s, 68)
+			stripped := strings.TrimSuffix(CleanReviewRequestTail(s), "。")
+			return TruncateRunes(stripped, 96)
 		}
 	}
 	return ""
@@ -91,7 +113,7 @@ func conciseRationaleQuestion(rationale string) string {
 
 func DisputeQuestion(a, b ReadingOption, question, fallback string) string {
 	if strings.TrimSpace(question) != "" {
-		return question
+		return CleanReviewRequestTail(question)
 	}
 	if differentReadings(a.Reading, b.Reading) {
 		return fmt.Sprintf("学生写的是「%s」还是「%s」？", a.Reading, b.Reading)
@@ -118,11 +140,16 @@ func DisputeQuestion(a, b ReadingOption, question, fallback string) string {
 	if a.EarnedScore != nil && b.EarnedScore != nil && !sameOptScore(a.EarnedScore, b.EarnedScore) {
 		return fmt.Sprintf("按采分标准，本题应给 %g 分还是 %g 分？", *a.EarnedScore, *b.EarnedScore)
 	}
+	// Specific domain doubt in rationale takes priority over generic step/part templates,
+	// unless a single subquestion or partial step explicitly carries the uncertainty.
 	parts := a.PartScores
 	if len(parts) == 0 {
 		parts = b.PartScores
 	}
 	if prompt := singlePassPartQuestion(parts); prompt != "" {
+		return prompt
+	}
+	if prompt := conciseRationaleQuestion(firstNonEmpty(b.Rationale, a.Rationale)); prompt != "" {
 		return prompt
 	}
 	steps := a.StepScores
@@ -132,14 +159,11 @@ func DisputeQuestion(a, b ReadingOption, question, fallback string) string {
 	if prompt := singlePassStepQuestion(steps); prompt != "" {
 		return prompt
 	}
-	if prompt := conciseRationaleQuestion(firstNonEmpty(b.Rationale, a.Rationale)); prompt != "" {
-		return prompt
-	}
 	if reading := strings.TrimSpace(firstNonEmpty(a.Reading, b.Reading)); reading != "" && len([]rune(reading)) <= 36 {
 		return fmt.Sprintf("对照原卷，确认学生作答「%s」的判分方案", reading)
 	}
 	if issue := firstNonEmpty(b.Rationale, a.Rationale); issue != "" {
-		return fmt.Sprintf("请对照原卷核实：%s", TruncateRunes(issue, 80))
+		return TruncateRunes(strings.TrimSuffix(CleanReviewRequestTail(issue), "。"), 96)
 	}
 	return fallback
 }

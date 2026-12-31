@@ -545,7 +545,7 @@ export function ReviewActions({ host, title, summary, busy, disabled, editLabel,
       <span className="min-w-0 flex-1 truncate text-xs font-medium tabular-nums" title={summary}>
         {title} · {summary}
       </span>
-      <Button variant="secondary" disabled={busy} onClick={onEdit} className="max-sm:min-h-10">{editLabel}</Button>
+      {editLabel && <Button variant="secondary" disabled={busy} onClick={onEdit} className="max-sm:min-h-10">{editLabel}</Button>}
       <Button
         variant="primary"
         className="shrink-0 whitespace-nowrap max-sm:min-h-10"

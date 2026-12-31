@@ -928,6 +928,7 @@ export function PageViewer({
             {imgStatus === 'loaded' && visibleAnswerRegions.length > 0 && (
               <div data-slot="page-answer-regions-layer" className="pointer-events-none absolute inset-0 z-30">
                 {visibleAnswerRegions.map((region) => {
+                  const hasSelectedRegion = visibleAnswerRegions.some((r) => r.selected);
                   const [cx1, cy1, cx2, cy2] = region.bbox;
                   const left = Math.min(cx1 / 10, 99);
                   const top = Math.min(cy1 / 10, 99);
@@ -936,8 +937,9 @@ export function PageViewer({
                   const isSelected = Boolean(region.selected);
                   const interactive = Boolean(onSelectRegion || onSelectAnchor);
                   const group = regionsById.get(region.id)!;
-                  const labelPosition = region === (group.find((item) => item.selected) ?? group[0])
-                    ? regionLabelPosition(region.bbox) : null;
+                  const isPrimaryBox = region === (group.find((item) => item.selected) ?? group[0]);
+                  const showBadge = isPrimaryBox && (isSelected || !hasSelectedRegion);
+                  const outsideBottom = regionLabelPosition(region.bbox) === 'top-full mt-1';
                   const ordinal = group.length > 1 ? `，本页第 ${group.indexOf(region) + 1} 框` : '';
                   return (
                     <button
@@ -956,39 +958,30 @@ export function PageViewer({
                         if (onSelectRegion) onSelectRegion(region.id, region.regionIndex);
                         else onSelectAnchor?.(region.id);
                       }}
-                      style={{
-                        left: `${left}%`,
-                        top: `${top}%`,
-                        width: `${width}%`,
-                        height: `${height}%`,
-                      }}
+                      style={{ left: `${left}%`, top: `${top}%`, width: `${width}%`, height: `${height}%` }}
                       className={cn(
-                        'absolute rounded-[3px] text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
+                        'group/region absolute rounded-[3px] text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
                         interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none',
                         isSelected
-                          ? cn(
-                              'z-20 border-2 border-[var(--brand)] bg-[var(--brand)]/12 shadow-[0_0_0_1px_rgba(255,255,255,0.75)]',
-                              anchorPulsing && 'hb-anchor-pulse',
-                            )
-                          : 'z-10 border border-dashed border-[var(--brand)]/55 bg-[var(--brand)]/[0.04] hover:border-[var(--brand)] hover:bg-[var(--brand)]/10',
+                          ? cn('z-20 border-[1.5px] border-[var(--brand)] bg-transparent shadow-[0_0_0_1px_rgba(255,255,255,0.85)]', anchorPulsing && 'hb-anchor-pulse')
+                          : hasSelectedRegion
+                            ? 'z-10 border border-dashed border-transparent bg-transparent hover:border-[var(--brand)]/45 hover:bg-[var(--brand)]/[0.03]'
+                            : 'z-10 border border-dashed border-[var(--brand)]/45 bg-transparent hover:border-[var(--brand)]',
                       )}
                     >
-                      {labelPosition && (
+                      {showBadge && (
                         <span
                           aria-hidden="true"
                           className={cn(
-                            'pointer-events-none absolute inline-flex max-w-[96px] items-center gap-1 whitespace-nowrap rounded-[3px] px-1.5 py-0.5 font-mono-data text-[10px] font-semibold shadow-xs',
-                            left > 50 ? 'right-0' : 'left-0',
-                            labelPosition,
+                            'pointer-events-none absolute right-1 inline-flex max-w-[96px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 py-0.5 font-mono-data text-xs font-semibold shadow-xs backdrop-blur-[2px]',
+                            outsideBottom ? 'top-full mt-1' : 'bottom-1',
                             isSelected
-                              ? 'bg-[var(--brand)] text-white'
-                              : 'border border-[var(--brand-border)] bg-white/90 text-[var(--brand-ink)]',
+                              ? 'border-[var(--brand)] bg-white/92 text-[var(--ink-primary)]'
+                              : 'border-[var(--brand-border)] bg-white/85 text-[var(--brand-ink)]',
                           )}
                         >
                           <span className="truncate">{region.label}</span>
-                          {region.kind === 'annotated_figure' && (
-                            <span className="opacity-80">· 附图</span>
-                          )}
+                          {region.kind === 'annotated_figure' && <span className="opacity-80">· 附图</span>}
                         </span>
                       )}
                     </button>

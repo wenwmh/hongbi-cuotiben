@@ -1,4 +1,5 @@
 import { rubricList, type PartResult, type ReviewCandidate, type StepScoreItem } from '@hongbi/schema';
+import { formatMathSummaryText } from '@/components/MathText';
 import type { api } from '@/lib/api';
 import type { EnrichedSubmissionResult } from '@/lib/batchReviewApi';
 
@@ -149,7 +150,8 @@ export function buildCandidateChips(option: ReviewCandidate, baseline?: ReviewCa
   if (option.stepScores?.length) {
     return option.stepScores.map((s, idx) => {
       const base = baseline?.stepScores?.[idx];
-      const shortStep = s.step.length > 12 ? s.step.slice(0, 12) + '…' : s.step;
+      const plain = formatMathSummaryText(s.step) || s.step;
+      const shortStep = plain.length > 14 ? plain.slice(0, 14) + '…' : plain;
       const changed = Boolean(base && base.score !== s.score);
       return {
         id: s.stepId || String(idx),

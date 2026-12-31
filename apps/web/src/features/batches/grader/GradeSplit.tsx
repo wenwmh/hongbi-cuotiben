@@ -87,26 +87,41 @@ export function GradeSplit({ model }: { model: GradeWorkspaceModel }) {
           >
             {/* 边批栏顶条：题目筛选 + 紧凑开关 + 补漏题 */}
             {!(isLiveGrading && results.length === 0) && (
-              <div className="shrink-0 space-y-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs">
+              <div className="shrink-0 space-y-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <SegmentedControl
-                    aria-label="题目筛选"
-                    size="xs"
-                    value={filter}
-                    onValueChange={(next) => handleGuardedFilterChange(next)}
-                    className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
-                    options={[
-                      { value: 'all', label: `全部（${results.length}）` },
-                      {
-                        value: 'needs_review',
-                        label: `存疑（${remainingCount}）`,
-                      },
-                      {
-                        value: 'wrong',
-                        label: `失分（${results.filter((r) => ['wrong', 'partial', 'blank'].includes(r.verdict)).length}）`,
-                      },
-                    ]}
-                  />
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <SegmentedControl
+                      aria-label="题目筛选"
+                      size="xs"
+                      value={filter}
+                      onValueChange={(next) => handleGuardedFilterChange(next)}
+                      className="max-sm:min-h-[40px] max-sm:[&_button]:min-h-[36px]"
+                      options={[
+                        { value: 'all', label: `全部（${results.length}）` },
+                        {
+                          value: 'needs_review',
+                          label: `存疑（${remainingCount}）`,
+                        },
+                        {
+                          value: 'wrong',
+                          label: `失分（${results.filter((r) => ['wrong', 'partial', 'blank'].includes(r.verdict)).length}）`,
+                        },
+                      ]}
+                    />
+                    <label
+                      data-slot="grade-filter-meta-row"
+                      title="改判或确认本题后自动跳到下一道存疑题（J/K 切题 · R 过程分 · ⌘Z 撤销）"
+                      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-[var(--ink-secondary)] cursor-pointer select-none"
+                    >
+                      <Switch
+                        aria-label="改判后自动跳下一道存疑题"
+                        className="rounded-[4px] [&>span]:rounded-[3px]"
+                        checked={autoAdvanceOnReview}
+                        onCheckedChange={setAutoAdvanceOnReview}
+                      />
+                      <span>自动跳下一待核</span>
+                    </label>
+                  </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(!singleQuestion || filteredResults.length > 1) && (
                       <Button
@@ -159,25 +174,6 @@ export function GradeSplit({ model }: { model: GradeWorkspaceModel }) {
                       </Button>
                     )}
                   </div>
-                </div>
-                <div
-                  data-slot="grade-filter-meta-row"
-                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[12px] leading-snug text-[var(--ink-muted)]"
-                >
-                  <label className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[var(--ink-secondary)] cursor-pointer select-none">
-                    <Switch
-                      className="rounded-[4px] [&>span]:rounded-[3px]"
-                      checked={autoAdvanceOnReview}
-                      onCheckedChange={setAutoAdvanceOnReview}
-                    />
-                    <span>改判后自动跳下一道存疑题</span>
-                  </label>
-                  <span
-                    data-slot="grade-shortcut-hint"
-                    className="hidden xl:inline font-mono-data text-[12px] whitespace-nowrap text-[var(--ink-muted)]"
-                  >
-                    J/K 切题 · R 过程分 · ⌘Z 撤销
-                  </span>
                 </div>
                 {isCurrentSubmission && selectedResult && singleQuestion && <QuestionNav model={model} />}
                 {isCurrentSubmission && selectedResult && sameQuestionEntries.length > 1 && (

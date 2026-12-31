@@ -59,6 +59,8 @@ type rawGradeRow struct {
 	WrongExcerptLatex  *string           `json:"wrong_excerpt_latex"`
 	FigureBBox         any               `json:"figure_bbox"`
 	FigurePage         *int              `json:"figure_page"`
+	QuestionToTeacher  string            `json:"question_to_teacher"`
+	Alternatives       []ReadingOption   `json:"alternatives"`
 }
 
 type rawGradesPayload struct {
@@ -94,6 +96,8 @@ var gradesOutputJSONSchema = map[string]any{
 					"wrong_excerpt_latex":  map[string]any{"type": []string{"string", "null"}},
 					"figure_bbox":          map[string]any{"type": []string{"array", "null"}},
 					"figure_page":          map[string]any{"type": []string{"integer", "null"}},
+					"question_to_teacher":  map[string]any{"type": "string"},
+					"alternatives":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 				},
 				"required": []string{"question_no", "verdict", "score", "max_score"},
 			},

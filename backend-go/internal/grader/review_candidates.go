@@ -12,6 +12,66 @@ type ReviewCandidate struct {
 	ReadingOption
 }
 
+func primaryCandidateLabel(maxScore float64, primary, blind ReadingOption) (string, string) {
+	hasBlind := blind.EarnedScore != nil || strings.TrimSpace(blind.Outcome) != ""
+	cleanRat := CleanReviewRequestTail(primary.Rationale)
+	if hasBlind {
+		return "采纳初审", cleanRat
+	}
+	if maxScore == 0 {
+		switch primary.Outcome {
+		case "correct":
+			return "认可作答，判正确", cleanRat
+		case "partial":
+			return "按初审暂判半对", cleanRat
+		case "wrong":
+			return "按初审暂判错误", cleanRat
+		default:
+			return "采纳初审", cleanRat
+		}
+	}
+	if primary.EarnedScore != nil {
+		switch {
+		case SameScore(*primary.EarnedScore, maxScore):
+			if focusDoubtSentence.MatchString(primary.Rationale) {
+				return "宽口径认可，按满分计", "认可现有推导过程与正确结论，按满分给分。"
+			}
+			return "认可作答，按满分计", cleanRat
+		case *primary.EarnedScore == 0:
+			return "按初审判定不给分", cleanRat
+		default:
+			return "按初审给部分分", cleanRat
+		}
+	}
+	return "采纳初审", cleanRat
+}
+
+func fallbackAlternativeLabel(maxScore float64, a ReadingOption, index int) string {
+	if lbl := strings.TrimSpace(a.Label); lbl != "" {
+		return lbl
+	}
+	if maxScore == 0 {
+		switch a.Outcome {
+		case "correct":
+			return "判正确"
+		case "partial":
+			return "判半对"
+		case "wrong":
+			return "判错误"
+		}
+	} else if a.EarnedScore != nil {
+		switch {
+		case SameScore(*a.EarnedScore, maxScore):
+			return "宽口径按满分计"
+		case *a.EarnedScore == 0:
+			return "核心依据不足，不给分"
+		default:
+			return fmt.Sprintf("部分过程/结论给分（%g 分）", *a.EarnedScore)
+		}
+	}
+	return fmt.Sprintf("备选判法 %d", index+1)
+}
+
 // BuildReviewCandidates is used on both the read path and the locked decision
 // path. Stable keys always refer to the same evidence for a given row version.
 func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e ReviewEvidence) []ReviewCandidate {
@@ -26,7 +86,8 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 				return false
 			}
 		}
-		a.Rationale = TruncateRunes(a.Rationale, 500)
+		a.Label = ""
+		a.Rationale = TruncateRunes(CleanReviewRequestTail(a.Rationale), 500)
 		result = append(result, ReviewCandidate{key, label, a})
 		used[key] = true
 		return true
@@ -48,13 +109,17 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 			e.Parts = append(e.Parts, StandardPartItem{ID: part.PartID, PartNo: part.PartNo, MaxScore: part.MaxScore})
 		}
 	}
-	add("primary", "采纳初审", primary)
+
+	primLabel, primRat := primaryCandidateLabel(maxScore, primary, blind)
+	primaryForCard := primary
+	primaryForCard.Rationale = primRat
+	add("primary", primLabel, primaryForCard)
 	add("alternate", "采纳独立复核", blind)
 	for i, a := range e.Alternatives {
-		if i >= 2 {
+		if i >= 3 {
 			break
 		}
-		add(fmt.Sprintf("alternate_%d", i+2), fmt.Sprintf("备选判法 %d", i+1), a)
+		addNext(fallbackAlternativeLabel(maxScore, a, i), a)
 	}
 	singleConfirmed := len(result) == 1 && primary.SameGrade(blind) && !e.HasIssues && e.Reason == "" && e.QuestionToTeacher == ""
 	if singleConfirmed {
@@ -65,8 +130,6 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 	if len(result) >= 2 && primary.EarnedScore != nil && blind.EarnedScore != nil && sameOptScore(primary.EarnedScore, blind.EarnedScore) {
 		return result
 	}
-	// Never invent a reading. Synthesize structured, invariant-valid teacher choices
-	// around the uncertain subquestions or rubric steps.
 	basis := primary
 	if blind.EarnedScore != nil || (primary.Reading == "" && blind.Reading != "") {
 		basis = blind
@@ -96,8 +159,7 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 		addNext(opt.label, opt.option)
 	}
 
-	// 2. Multi-step rubric questions: offer cumulative / partial step options so
-	// teachers aren't forced into an all-or-nothing binary on multi-step work.
+	// 2. Multi-step rubric questions: offer targeted step-deduction & cumulative options.
 	for _, opt := range progressiveStepOptions(maxScore, basis, e) {
 		if len(result) >= 4 {
 			return result
@@ -107,7 +169,7 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 
 	// 3. Standard ladder fallback (partial -> full -> zero -> half-credit).
 	for _, level := range []struct{ mode, label string }{
-		{"partial", "关键步骤部分给分"}, {"correct", "符合全部要求"}, {"wrong", "未达到采分要求"}, {"half", "部分过程或结论给分"},
+		{"partial", "关键步骤部分给分"}, {"correct", "认可作答，按满分计"}, {"wrong", "推导依据不足，不给分"}, {"half", "给部分过程或结论分"},
 	} {
 		if len(result) >= 4 {
 			break
@@ -119,214 +181,6 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 		addNext(level.label, a)
 	}
 	return result
-}
-
-type namedOption struct {
-	label  string
-	option ReadingOption
-}
-
-func clonePartWithMode(sp StandardPartItem, prior *GradedPartResult, mode string) (GradedPartResult, bool) {
-	p := GradedPartResult{PartID: sp.ID, PartNo: sp.PartNo, MaxScore: sp.MaxScore}
-	if prior != nil {
-		p.StudentAnswerLatex, p.StudentSteps = prior.StudentAnswerLatex, prior.StudentSteps
-		p.StepScores = append([]StepScoreItem(nil), prior.StepScores...)
-	}
-	p.StepScores = stepBasis(p.StepScores, sp.Rubric)
-	if sp.MaxScore == 0 {
-		if mode != "correct" && mode != "partial" && mode != "wrong" {
-			return p, false
-		}
-		zero := 0.0
-		p.Score, p.Verdict = &zero, mode
-		return p, true
-	}
-	var score float64
-	if len(p.StepScores) > 0 {
-		switch mode {
-		case "correct":
-			for i := range p.StepScores {
-				p.StepScores[i].Score, p.StepScores[i].Note = p.StepScores[i].MaxScore, ""
-				score += p.StepScores[i].Score
-			}
-		case "wrong":
-			for i := range p.StepScores {
-				p.StepScores[i].Score, p.StepScores[i].Note = 0, ""
-			}
-			score = 0
-		case "partial":
-			if len(p.StepScores) < 2 {
-				return p, false
-			}
-			for i := range p.StepScores {
-				if i == 0 {
-					p.StepScores[i].Score = p.StepScores[i].MaxScore
-				} else {
-					p.StepScores[i].Score = 0
-				}
-				p.StepScores[i].Note = ""
-				score += p.StepScores[i].Score
-			}
-		default:
-			return p, false
-		}
-	} else {
-		switch mode {
-		case "correct":
-			score = sp.MaxScore
-		case "wrong":
-			score = 0
-		case "partial":
-			half := RoundScore2(sp.MaxScore / 2)
-			if half <= 0 || half >= sp.MaxScore || math.Abs(half*2-math.Round(half*2)) > 1e-6 {
-				return p, false
-			}
-			score = half
-		default:
-			return p, false
-		}
-	}
-	score = RoundScore2(score)
-	p.Score = &score
-	switch {
-	case SameScore(score, sp.MaxScore):
-		p.Verdict = "correct"
-	case score == 0:
-		p.Verdict = "wrong"
-	default:
-		p.Verdict = "partial"
-	}
-	return p, true
-}
-
-func targetedCompositeOptions(maxScore float64, basis ReadingOption, e ReviewEvidence) []namedOption {
-	if len(e.Parts) < 2 || len(basis.PartScores) == 0 {
-		return nil
-	}
-	priorByNo := map[string]GradedPartResult{}
-	for _, p := range basis.PartScores {
-		priorByNo[NormalizeQuestionNo(p.PartNo)] = p
-	}
-	var uncertainIdx, settledIdx []int
-	for i, sp := range e.Parts {
-		prior, ok := priorByNo[NormalizeQuestionNo(sp.PartNo)]
-		if !ok || prior.Score == nil || prior.Verdict == "review" || prior.Verdict == "partial" ||
-			(sp.MaxScore > 0 && !SameScore(*prior.Score, sp.MaxScore) && *prior.Score > 0) {
-			uncertainIdx = append(uncertainIdx, i)
-		} else {
-			settledIdx = append(settledIdx, i)
-		}
-	}
-	if len(settledIdx) == 0 || len(uncertainIdx) == 0 {
-		return nil
-	}
-	buildForMode := func(mode, modeTitle, reasonSuffix string) (namedOption, bool) {
-		parts := make([]GradedPartResult, len(e.Parts))
-		var total float64
-		var changedNos []string
-		for i, sp := range e.Parts {
-			prior, hasPrior := priorByNo[NormalizeQuestionNo(sp.PartNo)]
-			var pPtr *GradedPartResult
-			if hasPrior {
-				cp := prior
-				pPtr = &cp
-			}
-			isTarget := false
-			for _, idx := range uncertainIdx {
-				if idx == i {
-					isTarget = true
-					break
-				}
-			}
-			if !isTarget && pPtr != nil && pPtr.Score != nil && pPtr.Verdict != "review" {
-				parts[i] = *pPtr
-				parts[i].StepScores = stepBasis(parts[i].StepScores, sp.Rubric)
-				total += *parts[i].Score
-				continue
-			}
-			nextPart, ok := clonePartWithMode(sp, pPtr, mode)
-			if !ok {
-				return namedOption{}, false
-			}
-			parts[i] = nextPart
-			total += *nextPart.Score
-			changedNos = append(changedNos, sp.PartNo)
-		}
-		total = RoundScore2(total)
-		verdict := AggregatePartVerdict(parts, total, maxScore)
-		targetDesc := "存疑小问"
-		if len(changedNos) == 1 {
-			targetDesc = "小问 " + changedNos[0]
-		} else if len(changedNos) <= 3 {
-			targetDesc = "小问 " + strings.Join(changedNos, "、")
-		}
-		return namedOption{
-			label: fmt.Sprintf("%s%s", targetDesc, modeTitle),
-			option: ReadingOption{
-				Reading:     basis.Reading,
-				Outcome:     verdict,
-				EarnedScore: &total,
-				Rationale:   fmt.Sprintf("%s%s，其余已定小问保持原判。", targetDesc, reasonSuffix),
-				PartScores:  parts,
-			},
-		}, true
-	}
-
-	var out []namedOption
-	for _, spec := range []struct{ mode, title, reason string }{
-		{"partial", "判半对/部分分", "给部分分（或判半对）"},
-		{"correct", "判正确", "按达标判对"},
-		{"wrong", "判错误", "按依据不足不给分"},
-	} {
-		if opt, ok := buildForMode(spec.mode, spec.title, spec.reason); ok {
-			out = append(out, opt)
-		}
-	}
-	return out
-}
-
-func progressiveStepOptions(maxScore float64, basis ReadingOption, e ReviewEvidence) []namedOption {
-	if len(e.Parts) > 0 || maxScore <= 0 {
-		return nil
-	}
-	baseSteps := stepBasis(basis.StepScores, e.Rubric)
-	if len(baseSteps) < 2 {
-		return nil
-	}
-	var out []namedOption
-	for k := 1; k < len(baseSteps); k++ {
-		steps := make([]StepScoreItem, len(baseSteps))
-		var sum float64
-		for i, s := range baseSteps {
-			steps[i] = StepScoreItem{StepID: s.StepID, Step: s.Step, MaxScore: s.MaxScore}
-			if i < k {
-				steps[i].Score = s.MaxScore
-				sum += s.MaxScore
-			}
-		}
-		sum = RoundScore2(sum)
-		if sum <= 0 || sum >= maxScore {
-			continue
-		}
-		label := "关键步骤部分给分"
-		rationale := fmt.Sprintf("若仅「%s」成立，其余采分点均未达到要求。", strings.TrimSpace(steps[0].Step))
-		if k > 1 {
-			label = fmt.Sprintf("前 %d 步达标给分", k)
-			rationale = fmt.Sprintf("前 %d 个采分点达标（至「%s」），后续步骤未达要求。", k, TruncateRunes(strings.TrimSpace(steps[k-1].Step), 24))
-		}
-		total := sum
-		out = append(out, namedOption{
-			label: label,
-			option: ReadingOption{
-				Reading:     basis.Reading,
-				Outcome:     "partial",
-				EarnedScore: &total,
-				Rationale:   rationale,
-				StepScores:  steps,
-			},
-		})
-	}
-	return out
 }
 
 func stepBasis(existing []StepScoreItem, rubric []RubricItem) []StepScoreItem {
@@ -398,7 +252,7 @@ func ladderOption(maxScore float64, basis ReadingOption, e ReviewEvidence, mode 
 		switch {
 		case p.MaxScore == 0:
 			p.Verdict = mode
-		case SameScore(score, sp.MaxScore):
+		case SameScore(score, p.MaxScore):
 			p.Verdict = "correct"
 		case score == 0:
 			p.Verdict = "wrong"
@@ -426,11 +280,11 @@ func ladderOption(maxScore float64, basis ReadingOption, e ReviewEvidence, mode 
 		if first == "" || total <= 0 || total >= maxScore {
 			return a, false
 		}
-		a.Rationale = fmt.Sprintf("若仅「%s」成立，其余采分点均未达到要求。", strings.TrimSpace(first))
+		a.Rationale = fmt.Sprintf("「%s」达标给分，其余步骤未达采分要求。", strings.TrimSpace(first))
 	case "correct":
-		a.Rationale = "若原卷作答满足全部采分要求，且结论正确。"
+		a.Rationale = "推导与结论均满足采分要求，按满分给分。"
 	case "wrong":
-		a.Rationale = "若原卷作答未满足任何采分要求。"
+		a.Rationale = "核心推导依据未满足采分要求，不给分。"
 	}
 	return a, true
 }

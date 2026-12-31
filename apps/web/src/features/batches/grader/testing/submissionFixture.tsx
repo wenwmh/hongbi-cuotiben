@@ -7,7 +7,7 @@ import { BatchDetailPage } from '../../BatchDetailPage';
 import { SubmissionGradePage } from '../../SubmissionGradePage';
 
 const api = vi.hoisted(() => ({
-  me: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), patchResult: vi.fn(),
+  me: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), patchResult: vi.fn(), resolveRecheck: vi.fn(),
   getLastUndoToken: vi.fn(), undoResult: vi.fn(), listMistakes: vi.fn(),
   listPromptTemplates: vi.fn(), getBatchStats: vi.fn(), listPapers: vi.fn(),
 }));

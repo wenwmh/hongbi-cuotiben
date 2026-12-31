@@ -115,16 +115,18 @@ func (req resolveRecheckReq) applyReview(
 				adoptReading(&nextRow, c.Reading)
 			}
 			nextRow.Status, nextRow.TeacherOverridden = "ok", true
-			if c.Key != "primary" {
+			if c.Key == "primary" {
+				nextRow.Comment = grader.CleanReviewRequestTail(nextRow.Comment)
+			} else {
 				nextRow.ErrorTag = nil
 				nextRow.WrongExcerptLatex = nil
 				if c.Key == "alternate" {
 					nextRow.ErrorTag = rc.ErrorTag
 					if strings.TrimSpace(rc.Comment) != "" {
-						nextRow.Comment = rc.Comment
+						nextRow.Comment = grader.CleanReviewRequestTail(rc.Comment)
 					}
 				} else {
-					nextRow.Comment = c.Rationale
+					nextRow.Comment = grader.CleanReviewRequestTail(c.Rationale)
 				}
 			}
 			if c.Outcome == "correct" {

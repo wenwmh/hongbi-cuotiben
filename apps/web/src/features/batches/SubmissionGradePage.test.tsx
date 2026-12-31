@@ -261,4 +261,32 @@ describe('SubmissionGradePage 慢网连续审卷', () => {
     expect(jumpBackEvent.defaultPrevented).toBe(true);
     await waitFor(() => expectTarget('a0', 2));
   });
+
+  // @regression HB-REG-REAL-E2E-20261229
+  it('单卷审阅存疑题：不混显绿色正确徽标，置顶多方案候选卡片于手动打分框之前并支持一键点选定案', async () => {
+    const sub = makeSubmission('a', 1, 1);
+    Object.assign(sub.results[0], {
+      questionNo: '2(2)', score: 2, maxScore: 2, verdict: 'correct', status: 'needs_review',
+      comment: '结论m=1、n=0与参考答案一致，但闭区间包含关系推导不严密。',
+      reviewCandidates: [
+        { key: 'primary', label: '宽口径认可，按满分计', reading: 'm=1, n=0', outcome: 'correct', earnedScore: 2, rationale: '认可现有推导与正确结论，按满分给分。' },
+        { key: 'alternate_2', label: '扣过程推导分，保留结论分', reading: 'm=1, n=0', outcome: 'partial', earnedScore: 1, rationale: '结论正确给 1 分；区间推导不严密扣 1 分。' },
+        { key: 'alternate_3', label: '推导依据不足，不给分', reading: 'm=1, n=0', outcome: 'wrong', earnedScore: 0, rationale: '核心推导依据不成立，不给分。' },
+      ],
+    });
+    api.resolveRecheck.mockResolvedValue({ ...sub.results[0], status: 'ok', verdict: 'partial', score: 1, teacherOverridden: true, reviewCandidates: [] });
+    open([sub]);
+
+    const card = (await screen.findByText('AI 暂拟 2/2 分')).closest<HTMLElement>('[data-result-card="expanded"]')!;
+    expect(within(card).queryByText('✓ 正确')).toBeNull();
+    const candidateBox = card.querySelector('[data-slot="review-candidate-cards"]')!;
+    const scoreInput = within(card).getByLabelText('第 2(2) 题得分');
+    // DOM 视觉顺序：多方案候选卡片必须位于手动打分输入框之前
+    expect(candidateBox.compareDocumentPosition(scoreInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    fireEvent.click(within(card).getByRole('button', { name: /扣过程推导分，保留结论分/ }));
+    await waitFor(() => expect(api.resolveRecheck).toHaveBeenCalledWith('a0', {
+      candidateKey: 'alternate_2', expectedUpdatedAt: '2026-01-01T00:00:00Z',
+    }));
+  });
 });

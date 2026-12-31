@@ -147,6 +147,8 @@ type GradedQuestion struct {
 	WrongExcerptLatex        *string            `json:"wrongExcerptLatex"`
 	FigureBBox               *[4]float64        `json:"figureBbox,omitempty"`
 	FigurePage               *int               `json:"figurePage,omitempty"`
+	QuestionToTeacher        string             `json:"questionToTeacher,omitempty"`
+	Alternatives             []ReadingOption    `json:"alternatives,omitempty"`
 	Recheck                  *QuestionRecheck   `json:"recheck,omitempty"`
 	HasIncompletePages       bool               `json:"-"`
 	PageOverflowed           bool               `json:"-"`

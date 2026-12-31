@@ -254,8 +254,12 @@ func buildGradedRowsFromPayload(
 			commentLines = append(commentLines, fmt.Sprintf("模型得分(%s/%g)异常，请人工核对", fmtScore(r.Score), r.MaxScore))
 		}
 		status := "ok"
+		var qToTeacher string
+		var alts []ReadingOption
 		if needsRev {
 			status = "needs_review"
+			qToTeacher = TruncateRunes(strings.TrimSpace(StripNul(r.QuestionToTeacher)), 500)
+			alts = r.Alternatives
 		}
 		rows = append(rows, GradedQuestion{
 			AIMeta: meta, QuestionNo: r.QuestionNo, Page: safePage, Pages: normPages, AnchorY: anchorY,
@@ -264,7 +268,8 @@ func buildGradedRowsFromPayload(
 			MaxScore: finalMax, Status: status, StudentAnswerLatex: StripNul(r.StudentAnswerLatex),
 			StudentSteps: cleanStringSlice(r.StudentSteps), StepScores: convertRawStepScores(r.StepScores),
 			ErrorTag: finalErrTag, Comment: strings.Join(commentLines, "\n"), WrongExcerptLatex: excerpt,
-			FigureBBox: figBox, FigurePage: figPage, HasIncompletePages: len(dropped) > 0, DroppedPages: dropped,
+			FigureBBox: figBox, FigurePage: figPage, QuestionToTeacher: qToTeacher, Alternatives: alts,
+			HasIncompletePages: len(dropped) > 0, DroppedPages: dropped,
 		})
 	}
 	synthesizeFallbackRegions(rows)

@@ -122,67 +122,109 @@ export function QuestionResultCard(card: GradeCardProps) {
             : 'hover:bg-[var(--bg-subtle)]/40',
       )}
     >
-      <div ref={controls} className="flex flex-wrap items-center justify-between gap-2.5">
-        <GradeHeading card={card} draft={draft} writes={writes} evidence={heading} />
-        <GradeScoreInput card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
-      </div>
-
-      {patchMutation.isError && scoreDirty && patchMutation.variables.body.score !== undefined && (
-        <div role="alert" className="flex items-center justify-between text-xs text-[var(--verdict-wrong)]">
-          得分未保存，已保留输入
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              e.stopPropagation();
-              commitScore();
-            }}
-          >
-            重试保存
-          </Button>
-        </div>
-      )}
-
-      <GradeAnswers card={card} draft={draft} evidence={evidence} />
-      <GradeComment card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
-
-      {actionHost && (
-        <ReviewActions
-          host={actionHost}
-          title={questionTitle}
-          summary={deciding ? `已裁定 ${review.count} / ${review.differences.length}`
-            : needsScore ? (mastery ? '请选择掌握情况' : '请先判分') : (pendingReview ? '保留主审 ' : '') + outcome}
-          busy={busy}
-          disabled={!canConfirm}
-          editLabel={mastery ? '改判' : '改分'}
-          onEdit={() => {
-            if (mastery) controls.current?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="C"]')?.focus();
-            else scoreRef.current?.focus();
-          }}
-          onConfirm={() => confirm()}
-          advance={advance && (!needsScore || deciding)}
-        />
-      )}
-      {needsReview && (item.reviewPrompt || item.reviewCandidates?.length || item.recheckReason) && (
-        <section className="space-y-2.5 rounded-[var(--radius-control)] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-3 text-sm" onClick={(e) => e.stopPropagation()}>
-          {item.reviewPrompt && (
-            <div className="text-[13.5px] font-semibold leading-snug text-[var(--ink-primary)]">
-              <MathText text={item.reviewPrompt} />
+      {(() => {
+        const hasCandidateFlow = needsReview && !deciding && (item.reviewCandidates?.length ?? 0) >= 2;
+        const showDistinctPrompt = Boolean(
+          item.reviewPrompt &&
+            (!evidence.sanitizedCommentDisplay.trim() ||
+              !evidence.sanitizedCommentDisplay.includes(item.reviewPrompt.replace(/^请核对：/, '').slice(0, 12))),
+        );
+        return (
+          <>
+            <div ref={!hasCandidateFlow ? controls : undefined} className="flex flex-wrap items-center justify-between gap-2.5">
+              <GradeHeading card={card} draft={draft} writes={writes} evidence={heading} />
+              {!hasCandidateFlow && (
+                <GradeScoreInput card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
+              )}
             </div>
-          )}
-          {!deciding && (
-            <InlineCandidateCards
-              item={item}
-              disabled={!canConfirm}
-              onSelect={(option) => confirm(option)}
-            />
-          )}
-          <RetryRecheck item={item} disabled={busy || hasUnsavedEdits || Boolean(item.reviewState && item.reviewState !== 'pending')} />
-          {item.recheck && <ReviewComparison item={item} />}
-        </section>
-      )}
+
+            {patchMutation.isError && scoreDirty && patchMutation.variables.body.score !== undefined && (
+              <div role="alert" className="flex items-center justify-between text-xs text-[var(--verdict-wrong)]">
+                得分未保存，已保留输入
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    commitScore();
+                  }}
+                >
+                  重试保存
+                </Button>
+              </div>
+            )}
+
+            <GradeAnswers card={card} draft={draft} evidence={evidence} />
+            {hasCandidateFlow ? (
+              <>
+                <section className="space-y-2.5 rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-[var(--bg-surface)]/80 p-3 text-sm" onClick={(e) => e.stopPropagation()}>
+                  <GradeComment card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
+                  {showDistinctPrompt && item.reviewPrompt && (
+                    <div className="text-xs font-medium leading-snug text-[var(--ink-secondary)]">
+                      <MathText text={item.reviewPrompt} />
+                    </div>
+                  )}
+                  <InlineCandidateCards
+                    item={item}
+                    disabled={!canConfirm}
+                    onSelect={(option) => confirm(option)}
+                  />
+                  <RetryRecheck item={item} disabled={busy || hasUnsavedEdits || Boolean(item.reviewState && item.reviewState !== 'pending')} />
+                  {item.recheck && <ReviewComparison item={item} />}
+                </section>
+                <div ref={controls} className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--border-default)] bg-[var(--bg-surface)]/65 px-3 py-2">
+                  <span className="text-xs text-[var(--ink-muted)]">或手动自定义分数：</span>
+                  <GradeScoreInput card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
+                </div>
+              </>
+            ) : (
+              <>
+                <GradeComment card={card} draft={draft} writes={writes} evidence={evidence} actions={actions} />
+                {needsReview && (item.reviewPrompt || item.reviewCandidates?.length || item.recheckReason) && (
+                  <section className="space-y-2.5 rounded-[var(--radius-control)] border border-[var(--border-default)] bg-[var(--bg-subtle)]/55 p-3 text-sm" onClick={(e) => e.stopPropagation()}>
+                    {item.reviewPrompt && (
+                      <div className="text-[13.5px] font-semibold leading-snug text-[var(--ink-primary)]">
+                        <MathText text={item.reviewPrompt} />
+                      </div>
+                    )}
+                    {!deciding && (
+                      <InlineCandidateCards
+                        item={item}
+                        disabled={!canConfirm}
+                        onSelect={(option) => confirm(option)}
+                      />
+                    )}
+                    <RetryRecheck item={item} disabled={busy || hasUnsavedEdits || Boolean(item.reviewState && item.reviewState !== 'pending')} />
+                    {item.recheck && <ReviewComparison item={item} />}
+                  </section>
+                )}
+              </>
+            )}
+
+            {actionHost && (
+              <ReviewActions
+                host={actionHost}
+                title={questionTitle}
+                summary={deciding ? `已裁定 ${review.count} / ${review.differences.length}`
+                  : needsScore ? (mastery ? '请选择掌握情况' : '请先判分')
+                  : hasCandidateFlow ? `点选上方方案卡，或按 ${outcome} 确认`
+                  : (pendingReview ? '保留主审 ' : '') + outcome}
+                busy={busy}
+                disabled={!canConfirm}
+                editLabel={hasCandidateFlow ? '' : mastery ? '改判' : '改分'}
+                onEdit={() => {
+                  if (mastery) controls.current?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="C"]')?.focus();
+                  else scoreRef.current?.focus();
+                }}
+                onConfirm={() => confirm()}
+                advance={advance && (!needsScore || deciding)}
+              />
+            )}
+          </>
+        );
+      })()}
       <ReviewDisputes
         item={item}
         review={review}

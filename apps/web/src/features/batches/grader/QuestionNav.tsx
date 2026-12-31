@@ -21,11 +21,11 @@ export function QuestionNav({ model }: { model: GradeWorkspaceModel }) {
     <nav
       aria-label="题号导航"
       onMouseDownCapture={model.selection.preserveDraftFocus}
-      className="flex items-center gap-2 border-t border-[var(--border-default)] pt-2"
+      className="flex items-center gap-2 border-t border-[var(--border-default)] pt-1"
     >
       <button type="button" disabled={current === 0} onClick={() => goTo(current - 1)}
-        className="inline-flex min-h-9 shrink-0 cursor-pointer items-center disabled:opacity-40">
-        <ChevronLeft size={15} />上一题
+        className="inline-flex min-h-7 max-sm:min-h-9 shrink-0 cursor-pointer items-center text-xs disabled:opacity-40">
+        <ChevronLeft size={14} />上一题
       </button>
       <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
         {filteredResults.slice(first, first + windowSize).map((item, index) => {
@@ -40,7 +40,7 @@ export function QuestionNav({ model }: { model: GradeWorkspaceModel }) {
               aria-label={`切换到第 ${number} 题${pending ? '，待复核' : ''}`}
               onClick={() => goTo(first + index)}
               className={cn(
-                'min-h-9 min-w-7 flex-1 cursor-pointer whitespace-nowrap border-b-2 border-transparent font-mono-data text-[14px] hover:bg-[var(--bg-subtle)]',
+                'min-h-7 max-sm:min-h-9 min-w-7 flex-1 cursor-pointer whitespace-nowrap border-b-2 border-transparent font-mono-data text-[13px] hover:bg-[var(--bg-subtle)]',
                 pending && 'text-[var(--verdict-review)]',
                 selected && 'border-[var(--brand)] bg-[var(--bg-subtle)] font-bold',
               )}
@@ -51,8 +51,8 @@ export function QuestionNav({ model }: { model: GradeWorkspaceModel }) {
         })}
       </div>
       <button type="button" disabled={current === filteredResults.length - 1} onClick={() => goTo(current + 1)}
-        className="inline-flex min-h-9 shrink-0 cursor-pointer items-center disabled:opacity-40">
-        下一题<ChevronRight size={15} />
+        className="inline-flex min-h-7 max-sm:min-h-9 shrink-0 cursor-pointer items-center text-xs disabled:opacity-40">
+        下一题<ChevronRight size={14} />
       </button>
     </nav>
   );

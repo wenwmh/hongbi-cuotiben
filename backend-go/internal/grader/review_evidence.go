@@ -23,6 +23,7 @@ type ReviewEvidence struct {
 }
 
 type ReadingOption struct {
+	Label       string             `json:"label,omitempty"`
 	Reading     string             `json:"reading"`
 	Outcome     string             `json:"outcome"`
 	EarnedScore *float64           `json:"earnedScore"`
@@ -64,6 +65,54 @@ func (a *ReadingOption) Validate(maxScore float64, rubric []RubricItem, specs []
 	}
 	a.PartScores = parts
 	return nil
+}
+
+// BuildPrimaryReviewEvidence validates and packages optional primary-grader questionToTeacher
+// and alternatives when a single-pass question is flagged needs_review (even when recheck_mode is off).
+func BuildPrimaryReviewEvidence(row GradedQuestion, std *StandardItem) *ReviewEvidence {
+	q := TruncateRunes(strings.TrimSpace(StripNul(row.QuestionToTeacher)), 500)
+	var rubric []RubricItem
+	var parts []StandardPartItem
+	if std != nil {
+		rubric = std.Rubric
+		parts = std.Parts
+	}
+	var validAlts []ReadingOption
+	for _, raw := range row.Alternatives {
+		if len(validAlts) >= 3 {
+			break
+		}
+		a := raw
+		a.Label = TruncateRunes(strings.TrimSpace(StripNul(a.Label)), 60)
+		a.Reading = strings.TrimSpace(StripNul(a.Reading))
+		if a.Reading == "" {
+			a.Reading = strings.TrimSpace(row.StudentAnswerLatex)
+		}
+		a.Rationale = CleanReviewRequestTail(TruncateRunes(strings.TrimSpace(StripNul(a.Rationale)), 500))
+		if len([]rune(a.Reading)) > 4000 || strings.ContainsRune(a.Reading+a.Rationale, 0) {
+			continue
+		}
+		if len(row.StepScores) > 0 && len(a.StepScores) == 0 && len(rubric) == 0 {
+			continue
+		}
+		if (len(row.PartResults) > 0 || len(parts) > 0) && len(a.PartScores) == 0 {
+			continue
+		}
+		if err := a.Validate(row.MaxScore, rubric, parts); err != nil {
+			continue
+		}
+		validAlts = append(validAlts, a)
+	}
+	if q == "" && len(validAlts) == 0 && len(rubric) == 0 && len(parts) == 0 {
+		return nil
+	}
+	return &ReviewEvidence{
+		Primary:           strings.TrimSpace(row.StudentAnswerLatex),
+		QuestionToTeacher: q,
+		Alternatives:      validAlts,
+		Rubric:            rubric,
+		Parts:             parts,
+	}
 }
 
 func (out *rawRecheckOutput) validateReadings(maxScore float64, std *StandardItem) error {

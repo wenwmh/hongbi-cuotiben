@@ -229,6 +229,9 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			}
 			applyRecheck(&row, validRecheck, &auditRec, activeStdByNorm[key])
 			nextStatus := row.Status
+			if nextStatus == "needs_review" && auditRec.Evidence == nil {
+				auditRec.Evidence = BuildPrimaryReviewEvidence(row, activeStdByNorm[key])
+			}
 			combinedMeta := attachRecheckMetas(row.AIMeta, in.recheckMetasByNorm[key], s.ID, key)
 			if row.PositionWarning != "" && combinedMeta != nil && combinedMeta.PositionWarning == "" {
 				cp := *combinedMeta

@@ -205,11 +205,11 @@ export function MistakeList({ filters, search, selection, focus }: {
                       {m.source?.page ? ` · P${m.source.page}` : ''}
                     </span>
                   )}
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-xs text-[var(--ink-muted)]">
+                  <span className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono-data text-xs text-[var(--ink-muted)]">
                     <span>{formatDateTime(cluster.latestCreatedAt)}</span>
                     {cluster.classNames.length > 0 && <span>{cluster.classNames[0]}</span>}
                     {(m.similarItems?.length ?? 0) > 0 && <span>变式 {m.similarItems.length}</span>}
-                  </div>
+                  </span>
                 </button>
               </li>
             );
