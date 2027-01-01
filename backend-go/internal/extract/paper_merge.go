@@ -47,9 +47,9 @@ func normalizeFigureMode(raw, figKind string) string {
 }
 
 // normalizeAnswerSource strictly binds provenance to explicit per-question evidence (#101).
-// NEVER promotes a missing/unknown answerSource to "official" merely because the paper has answer attachments.
+// NEVER promotes a missing/unknown answerSource to "official" merely because the paper has answer attachments,
+// and NEVER trusts LLM-claimed "official"/"teacher" when the paper has zero answer attachments (!hasRefs).
 func normalizeAnswerSource(raw, ans string, parts []figures.QuestionPart, hasRefs bool) string {
-	_ = hasRefs // Paper-level attachment presence must never auto-promote a question to "official".
 	hasAns := strings.TrimSpace(ans) != ""
 	for _, p := range parts {
 		if strings.TrimSpace(p.AnswerLatex) != "" {
@@ -59,6 +59,9 @@ func normalizeAnswerSource(raw, ans string, parts []figures.QuestionPart, hasRef
 	}
 	if !hasAns {
 		return "none"
+	}
+	if !hasRefs {
+		return "ai_generated"
 	}
 	switch strings.TrimSpace(raw) {
 	case "official", "ai_generated", "teacher":

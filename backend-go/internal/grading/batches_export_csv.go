@@ -89,24 +89,39 @@ func allocateZipName(used map[string]bool, base, ext string) string {
 	}
 }
 
-func csvGrade(qr sqlcgen.QuestionResult) any {
-	if qr.MaxScore > 0 {
-		if qr.Score == nil {
-			return "待核"
-		}
-		return *qr.Score
-	}
-	// Unscored verdicts can be final even without a numeric score.
-	if qr.Status != "" && qr.Status != "ok" {
-		return "待核"
+func isSettledGradingResult(qr sqlcgen.QuestionResult, held map[string]bool) bool {
+	if (qr.Status != "" && qr.Status != "ok") || qr.Verdict == "review" || held[qr.ID] {
+		return false
 	}
 	if !isNullJSON(qr.Recheck) {
 		var review struct {
 			Status string `json:"status"`
 		}
 		if json.Unmarshal(qr.Recheck, &review) != nil || review.Status == "pending" {
-			return "待核"
+			return false
 		}
+	}
+	if qr.MaxScore > 0 && qr.Score == nil {
+		return false
+	}
+	switch qr.Verdict {
+	case "correct", "partial", "wrong", "blank":
+		return true
+	default:
+		return false
+	}
+}
+
+func csvGrade(qr sqlcgen.QuestionResult) any {
+	return csvGradeWithHold(qr, nil)
+}
+
+func csvGradeWithHold(qr sqlcgen.QuestionResult, held map[string]bool) any {
+	if !isSettledGradingResult(qr, held) {
+		return "待核"
+	}
+	if qr.MaxScore > 0 {
+		return *qr.Score
 	}
 	switch qr.Verdict {
 	case "correct":
@@ -121,6 +136,10 @@ func csvGrade(qr sqlcgen.QuestionResult) any {
 }
 
 func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcgen.QuestionResult, slots []sqlcgen.PaperItem) string {
+	return buildBatchGradesCSVWithHolds(subs, resBySub, slots, nil)
+}
+
+func buildBatchGradesCSVWithHolds(subs []sqlcgen.Submission, resBySub map[string][]sqlcgen.QuestionResult, slots []sqlcgen.PaperItem, held map[string]bool) string {
 	order := make(map[string]int32, len(slots))
 	byNo := make(map[string][]string, len(slots))
 	for _, item := range slots {
@@ -212,7 +231,7 @@ func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcge
 		var lostNos []string
 		tagCnt := make(map[string]int)
 		for _, col := range cols {
-			if qr, ok := bySlot[col.slot]; ok && qr.Verdict != "correct" {
+			if qr, ok := bySlot[col.slot]; ok && isSettledGradingResult(*qr, held) && qr.Verdict != "correct" {
 				lostNos = append(lostNos, col.questionNo)
 				if qr.ErrorTag != nil && *qr.ErrorTag != "" {
 					tagCnt[*qr.ErrorTag]++
@@ -251,7 +270,7 @@ func buildBatchGradesCSV(subs []sqlcgen.Submission, resBySub map[string][]sqlcge
 		}
 		for _, col := range cols {
 			if hit, ok := bySlot[col.slot]; ok {
-				row = append(row, csvGrade(*hit))
+				row = append(row, csvGradeWithHold(*hit, held))
 			} else {
 				row = append(row, "")
 			}

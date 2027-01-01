@@ -8,6 +8,103 @@ import (
 	"strings"
 )
 
+func gradedRowMapKey(row GradedQuestion) string {
+	if row.PaperItemID != "" {
+		return "slot:" + row.PaperItemID
+	}
+	return NormalizeQuestionNo(row.QuestionNo)
+}
+
+func standardMapKey(std StandardItem) string {
+	if std.PaperItemID != "" {
+		return "slot:" + std.PaperItemID
+	}
+	return NormalizeQuestionNo(std.No)
+}
+
+func hasDuplicateStandardNos(standards []StandardItem) bool {
+	if len(standards) < 2 {
+		return false
+	}
+	seen := make(map[string]bool, len(standards))
+	for i := range standards {
+		nk := NormalizeQuestionNo(standards[i].No)
+		if seen[nk] {
+			return true
+		}
+		seen[nk] = true
+	}
+	return false
+}
+
+func MatchStandardBySlot(slotID, questionNoRaw string, standards []StandardItem) *StandardItem {
+	if len(standards) == 0 {
+		return nil
+	}
+	if slotID != "" {
+		for i := range standards {
+			if standards[i].PaperItemID == slotID {
+				return &standards[i]
+			}
+		}
+	}
+	if hasDuplicateStandardNos(standards) {
+		nk := NormalizeQuestionNo(questionNoRaw)
+		var hit *StandardItem
+		cnt := 0
+		for i := range standards {
+			if NormalizeQuestionNo(standards[i].No) == nk {
+				hit = &standards[i]
+				cnt++
+			}
+		}
+		if cnt == 1 {
+			return hit
+		}
+		return nil
+	}
+	return MatchStandard(questionNoRaw, standards)
+}
+
+func disambiguateStandardsForWindow(standards []StandardItem) ([]StandardItem, map[string]StandardItem, map[string][]StandardItem, bool) {
+	if !hasDuplicateStandardNos(standards) {
+		return standards, nil, nil, false
+	}
+	reserved := make(map[string]bool, len(standards)*2)
+	slotsByNorm := make(map[string][]StandardItem, len(standards))
+	for _, s := range standards {
+		nk := NormalizeQuestionNo(s.No)
+		reserved[nk] = true
+		slotsByNorm[nk] = append(slotsByNorm[nk], s)
+	}
+	scoped := make([]StandardItem, len(standards))
+	synthToOrig := make(map[string]StandardItem)
+	used := make(map[string]int, len(standards))
+	for i, s := range standards {
+		nk := NormalizeQuestionNo(s.No)
+		used[nk]++
+		cp := s
+		if used[nk] == 1 {
+			// Keep first occurrence's display No unchanged, still map it when PaperItemID is set.
+			synthToOrig[nk] = s
+			scoped[i] = cp
+			continue
+		}
+		for seq := used[nk]; ; seq++ {
+			candNo := fmt.Sprintf("M%d-%s", seq, s.No)
+			candKey := NormalizeQuestionNo(candNo)
+			if !reserved[candKey] {
+				reserved[candKey] = true
+				cp.No = candNo
+				synthToOrig[candKey] = s
+				break
+			}
+		}
+		scoped[i] = cp
+	}
+	return scoped, synthToOrig, slotsByNorm, true
+}
+
 func MatchStandard(questionNoRaw string, standards []StandardItem) *StandardItem {
 	if len(standards) == 0 {
 		return nil
@@ -150,8 +247,7 @@ func MatchStepScoresToRubric(qNo string, stepScores []StepScoreItem, rubric []Ru
 var (
 	reOptPrefix      = regexp.MustCompile(`^(?:选择?|选项|答案)\s*[:：]?\s*`)
 	reOptEdge        = regexp.MustCompile(`^[（(\[.\s]+|[)）\]\.\s]+$`)
-	reOptLettersOnly = regexp.MustCompile(`^[A-F](?:[\s、,，/+]+[A-F])*$`)
-	reOptLetterFind  = regexp.MustCompile(`[A-F]`)
+	reOptLettersOnly = regexp.MustCompile(`^[A-H](?:[\s、,，/;；+]+[A-H])*$`)
 )
 
 func NormalizeSelectedOption(raw *string) *string {
@@ -165,20 +261,9 @@ func NormalizeSelectedOption(raw *string) *string {
 		return nil
 	}
 	if reOptLettersOnly.MatchString(cleaned) {
-		found := reOptLetterFind.FindAllString(cleaned, -1)
-		seen := make(map[string]bool)
-		var uniq []string
-		for _, ch := range found {
-			if !seen[ch] {
-				seen[ch] = true
-				uniq = append(uniq, ch)
-			}
+		if sorted, ok := canonChoiceLetters(cleaned); ok {
+			return &sorted
 		}
-		if len(uniq) == 0 {
-			return nil
-		}
-		joined := strings.Join(uniq, "")
-		return &joined
 	}
 	return &cleaned
 }

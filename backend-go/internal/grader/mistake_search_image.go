@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract"
@@ -27,6 +28,7 @@ var imageSearchModelSchema = map[string]any{
 func (s *Service) searchMistakesByImageCore(
 	ctx context.Context,
 	actorID, ownerID string,
+	isStudent bool,
 	filter MistakeSearchFilter,
 	imageData string,
 	limit int,
@@ -47,12 +49,22 @@ func (s *Service) searchMistakesByImageCore(
 		return "", "", nil, errBadRequest("图片文件已损坏或无法解析，请重新拍摄或上传清晰图片")
 	}
 
-	modelCfg, err := ResolveModelConfig(ctx, s.q, s.box, actorID, "", "helper", allowFallback)
+	var modelCfg *agent.ModelConfig
+	if isStudent {
+		modelCfg, err = s.resolveStudentModelConfig(ctx, actorID, nil)
+	} else {
+		modelCfg, err = ResolveModelConfig(ctx, s.q, s.box, actorID, "", "helper", allowFallback)
+	}
 	if err != nil {
 		return "", "", nil, s.mapAIError(ctx, ctx, err, "拍照识别超时，请重试")
 	}
 	if err := s.bridge.TakeAILimit(actorID); err != nil {
 		return "", "", nil, err
+	}
+	if isStudent {
+		if err := s.enforceStudentAIBudgetIfNeeded(ctx, actorID); err != nil {
+			return "", "", nil, err
+		}
 	}
 
 	system := strings.Join([]string{
@@ -62,6 +74,15 @@ func (s *Service) searchMistakesByImageCore(
 		"- summary：一句精炼中文概括题目考点或题干大意（15~60 字），用于页面展示。",
 	}, "\n")
 
+	var metaRecorded atomic.Bool
+	recordMeta := func(m agent.AIMeta) {
+		metaRecorded.Store(true)
+		if isStudent {
+			s.recordStudentAIUsageIfNeeded(actorID, m)
+		} else {
+			s.bridge.RecordAuxUsage(actorID, m)
+		}
+	}
 	runRes, err := runAsk(ctx, s.askOverride, s.engine, agent.RunRequest{
 		Config:          *modelCfg,
 		SystemPrompt:    system,
@@ -74,10 +95,11 @@ func (s *Service) searchMistakesByImageCore(
 		MaxTokens:       1024,
 		MaxTurns:        3,
 		Validate:        validateImageSearchOutAny,
-		OnMeta: func(m agent.AIMeta) {
-			s.bridge.RecordAuxUsage(actorID, m)
-		},
+		OnMeta:          recordMeta,
 	})
+	if !metaRecorded.Load() && runRes != nil {
+		recordMeta(runRes.Meta)
+	}
 	if err != nil {
 		return "", "", nil, err
 	}

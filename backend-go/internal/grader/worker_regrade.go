@@ -181,13 +181,19 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 	combinedInstr := joinNonEmptyLines(strings.TrimSpace(batch.Instructions), strings.TrimSpace(effInstr))
 	tools, execTool := agent.BuildPyToolsSet(agent.PyToolsBridgeConfig{
 		PyTools: deps.PyTools, WorkDir: deps.WorkDir, PageSourceKeys: pageKeys, Logger: deps.Logger,
+		TenantID: batch.OwnerID, JobID: sub.ID,
 	})
 	refImages := renderBatchReferences(ctx, deps, batch.ReferenceFiles, batch.HighRes)
 
 	var regradeNotice *string
 	pageCount := int(sub.PageCount)
 	expMax := row.MaxScore
-	realStandard := MatchStandard(row.QuestionNo, standards)
+	rowSlotID := firstNonEmpty(derefStr(row.PaperItemID), derefStr(row.PaperQuestionID))
+	realStandard := MatchStandardBySlot(rowSlotID, row.QuestionNo, standards)
+	scopedStandards := standards
+	if realStandard != nil && hasDuplicateStandardNos(standards) {
+		scopedStandards = []StandardItem{*realStandard}
+	}
 	var graded *GradedQuestion
 	if opts.RecheckOnly {
 		graded, err = restorePrimary(row)
@@ -205,8 +211,8 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		}
 		graded, err = RegradeSingleQuestion(ctx, GradingInput{
 			Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
-			PromptCacheKey: "hb:regrade:" + batch.ID + ":" + NormalizeQuestionNo(row.QuestionNo),
-			References: refImages, Questions: standards, CalibrationExamples: opts.CalibrationExamples,
+			PromptCacheKey: "hb:regrade:" + batch.ID + ":" + firstNonEmpty(rowSlotID, NormalizeQuestionNo(row.QuestionNo)),
+			References: refImages, Questions: scopedStandards, CalibrationExamples: opts.CalibrationExamples,
 			ReferenceText: batch.ReferenceText, Instructions: combinedInstr, PromptBody: promptBody,
 			HighRes: true, Tools: tools, ExecuteTool: execTool,
 			OnMeta: func(meta *AIMeta) { usage.add("grade", meta) },
@@ -228,9 +234,14 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		usage.add("grade", graded.AIMeta)
 		*graded = CheckStandardWithFallbackMax(*graded, realStandard, &row.MaxScore)
 	}
+	if rowSlotID != "" {
+		graded.PaperItemID = rowSlotID
+	} else if realStandard != nil && realStandard.PaperItemID != "" {
+		graded.PaperItemID = realStandard.PaperItemID
+	}
 	batch.Instructions = combinedInstr
 	worker := GradeSubmissionWorker{Deps: deps}
-	key := NormalizeQuestionNo(row.QuestionNo)
+	key := gradedRowMapKey(*graded)
 	entries, metas, audits := worker.runAdversarialRechecks(ctx, batch, sqlcgen.UpdateSubmissionStateRow{
 		ID: sub.ID, PageCount: sub.PageCount, RenderedPageSetID: sub.RenderedPageSetID,
 	}, []GradedQuestion{*graded}, standards, hasFormal, promptBody, refImages, tools, execTool, "")

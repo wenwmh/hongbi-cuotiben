@@ -1,4 +1,4 @@
-import { normalizeQuestionNo, type BatchDetail, type PaperQuestion } from '@hongbi/schema';
+import { canonicalQuestionSlotNo, type BatchDetail, type PaperQuestion } from '@hongbi/schema';
 import { api, ApiError, type BatchFeedSummary, requestJson } from '@/lib/api';
 import { summarize } from './assessment';
 
@@ -42,6 +42,7 @@ export const blockerLabels: Record<string, string> = {
   deferred: '暂挂',
   retake_requested: '待补拍',
   missing_result: '缺题',
+  anomaly_pending: '越界或重号异常',
   empty: '暂无可讲评的答卷',
   regrading: '重新批改中',
   failed: '批改失败',
@@ -76,10 +77,9 @@ export async function loadReport(id: string, signal: AbortSignal) {
   return { report, students };
 }
 
-// Match historical labels such as 第１８题 and 18. without collapsing 18.1 into 18.
+// Match historical labels such as 第１８题, 18., 1A/1a, and 1、2 without collapsing 18.1 into 18.
 export function reportNumber(label: string) {
-  const normalized = normalizeQuestionNo(label);
-  return normalized.replace(/[.。、]+$/u, '').replace(/^第|题$/gu, '') || normalized;
+  return canonicalQuestionSlotNo(label) || label.trim();
 }
 
 export function reportSummary(

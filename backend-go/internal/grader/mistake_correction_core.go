@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,9 +17,12 @@ import (
 type reviewCorrectionParams struct {
 	actorID             string
 	modelOwnerID        string
+	isStudent           bool
 	mistake             mistakeDBRow
 	input               correctionCheckReq
 	hideReferenceAnswer bool
+	secretAnswers       []string
+	isObjectiveChoice   bool
 	allowFallback       bool
 }
 
@@ -96,12 +100,29 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 		}
 	}
 
-	modelCfg, err := ResolveModelConfig(ctx, s.q, s.box, p.modelOwnerID, "", "helper", p.allowFallback)
+	if p.hideReferenceAnswer && p.isObjectiveChoice && len(corrPages) == 0 && (targetNote == nil || len([]rune(*targetNote)) < 4) {
+		if _, bareChoice := canonChoiceLetters(targetAnswer); bareChoice {
+			return CorrectionAIReview{}, mistakeDBRow{}, errBadRequest("当前作业暂未公开标准答案，选择题订正请附上推导说明或手写草稿图，不能仅提交选项字母")
+		}
+	}
+
+	var modelCfg *agent.ModelConfig
+	var err error
+	if p.isStudent {
+		modelCfg, err = s.resolveStudentModelConfig(ctx, p.actorID, &p.mistake)
+	} else {
+		modelCfg, err = ResolveModelConfig(ctx, s.q, s.box, p.modelOwnerID, "", "helper", p.allowFallback)
+	}
 	if err != nil {
 		return CorrectionAIReview{}, mistakeDBRow{}, err
 	}
 	if err := s.bridge.TakeAILimit(p.actorID); err != nil {
 		return CorrectionAIReview{}, mistakeDBRow{}, err
+	}
+	if p.isStudent {
+		if err := s.enforceStudentAIBudgetIfNeeded(ctx, p.actorID); err != nil {
+			return CorrectionAIReview{}, mistakeDBRow{}, err
+		}
 	}
 
 	var refPages []agent.PageImage
@@ -158,6 +179,32 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 		maxTok = 2048
 	}
 	usedModel := modelCfg.Model
+	var metaRecorded atomic.Bool
+	recordMeta := func(m agent.AIMeta) {
+		if m.Model != "" {
+			usedModel = m.Model
+		}
+		metaRecorded.Store(true)
+		if p.isStudent {
+			s.recordStudentAIUsageIfNeeded(p.actorID, m)
+		} else {
+			s.bridge.RecordAuxUsage(p.actorID, m)
+		}
+	}
+	validateFn := validateCorrectionCheckOutAny
+	if p.hideReferenceAnswer && len(p.secretAnswers) > 0 {
+		validateFn = func(raw any) (any, error) {
+			v, verr := validateCorrectionCheckOutAny(raw)
+			if verr != nil {
+				return nil, verr
+			}
+			out := v.(correctionCheckModelOut)
+			if leaksStudentHiddenAnswer(out.Summary+" "+strings.Join(out.MissingPoints, " "), p.secretAnswers) {
+				return nil, fmt.Errorf("复批评语包含未公开的标准答案结论，请仅指出解题思路与待改进环节，严禁写出最终答案")
+			}
+			return out, nil
+		}
+	}
 	runRes, err := runAsk(ctx, s.askOverride, s.engine, agent.RunRequest{
 		Config:               *modelCfg,
 		SystemPrompt:         strings.Join(sysLines, "\n"),
@@ -171,14 +218,12 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 		OutputSchema:         correctionCheckModelSchema,
 		MaxTokens:            maxTok,
 		MaxTurns:             3,
-		Validate:             validateCorrectionCheckOutAny,
-		OnMeta: func(m agent.AIMeta) {
-			if m.Model != "" {
-				usedModel = m.Model
-			}
-			s.bridge.RecordAuxUsage(p.actorID, m)
-		},
+		Validate:             validateFn,
+		OnMeta:               recordMeta,
 	})
+	if !metaRecorded.Load() && runRes != nil {
+		recordMeta(runRes.Meta)
+	}
 	if err != nil {
 		return CorrectionAIReview{}, mistakeDBRow{}, err
 	}
@@ -190,6 +235,10 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 		if pErr != nil {
 			return CorrectionAIReview{}, mistakeDBRow{}, errBadGateway("AI 未返回有效的复批结果，请重试")
 		}
+	}
+	if p.hideReferenceAnswer && leaksStudentHiddenAnswer(parsed.Summary+" "+strings.Join(parsed.MissingPoints, " "), p.secretAnswers) {
+		parsed.Summary = "已审阅本次订正思路，请回到题干关键条件进一步核对推导与边界限制。"
+		parsed.MissingPoints = []string{}
 	}
 
 	review := CorrectionAIReview{

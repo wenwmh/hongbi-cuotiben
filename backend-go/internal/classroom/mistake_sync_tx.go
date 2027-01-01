@@ -94,7 +94,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		locked = append(locked, sqlcgen.GetMistakeLiteByIDRow(lm))
 	}
 
-	if !isWrongVerdict(qr.Verdict) || qr.Status != "ok" || qr.Score == nil {
+	if !isConfirmedWrongResult(qr.Status, qr.Verdict, qr.QuestionNo, qr.Score, qr.MaxScore, qr.ReviewHold, qr.Recheck) {
 		if err := pruneCorrectAttemptTx(ctx, qtx, p, qr.ID, locked); err != nil {
 			return "", false, err
 		}
@@ -193,7 +193,10 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	if matchedSlot != nil {
 		hasOrig = true
 		origStem, origAnalysis = matchedSlot.StemLatex, matchedSlot.AnalysisLatex
-		if pqPool, ok := p.PoolByID[matchedSlot.QuestionID]; ok && pqPool.PoolStatus != "verified" && (pqPool.AnswerSource == "ai_generated" || pqPool.AnswerSource == "ai_unverified") {
+		if isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) {
+			origAnalysis = ""
+			suppressAI = true
+		} else if pqPool, ok := p.PoolByID[matchedSlot.QuestionID]; ok && isUnverifiedAIQuestion(pqPool.PoolStatus, pqPool.AnswerSource) {
 			origAnalysis = ""
 			suppressAI = true
 		}
@@ -202,7 +205,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	} else if poolPtr != nil {
 		hasOrig = true
 		origStem, origAnalysis = poolPtr.StemLatex, poolPtr.AnalysisLatex
-		if poolPtr.PoolStatus != "verified" && (poolPtr.AnswerSource == "ai_generated" || poolPtr.AnswerSource == "ai_unverified") {
+		if isUnverifiedAIQuestion(poolPtr.PoolStatus, poolPtr.AnswerSource) {
 			origAnalysis = ""
 			suppressAI = true
 		}

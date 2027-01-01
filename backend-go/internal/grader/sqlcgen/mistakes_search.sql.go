@@ -202,7 +202,7 @@ func (q *Queries) ListMistakeSourcesByResultIDs(ctx context.Context, arg ListMis
 
 const listPaperQuestionsByIDs = `-- name: ListPaperQuestionsByIDs :many
 SELECT pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-       q.stem_latex, q.analysis_latex, q.figure_svg, q.figure_image_key, q.figure_mode,
+       q.pool_status, q.stem_latex, q.analysis_latex, q.figure_svg, q.figure_image_key, q.figure_mode,
        q.normalized_text, hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
        q.options_json, q.structured_options, q.option_layout,
        q.figure_kind, q.answer_source, q.knowledge_points
@@ -220,6 +220,7 @@ type ListPaperQuestionsByIDsRow struct {
 	No                string
 	Kind              string
 	MaxScore          float64
+	PoolStatus        string
 	StemLatex         string
 	AnalysisLatex     string
 	FigureSvg         *string
@@ -253,6 +254,7 @@ func (q *Queries) ListPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 			&i.No,
 			&i.Kind,
 			&i.MaxScore,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.AnalysisLatex,
 			&i.FigureSvg,
@@ -278,7 +280,7 @@ func (q *Queries) ListPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 }
 
 const listPoolQuestionsByIDs = `-- name: ListPoolQuestionsByIDs :many
-SELECT id, owner_id, stem_latex, analysis_latex, figure_svg, figure_image_key, figure_mode,
+SELECT id, owner_id, pool_status, stem_latex, analysis_latex, figure_svg, figure_image_key, figure_mode,
        normalized_text, parts, options_json, structured_options, option_layout, figure_kind,
        answer_source, knowledge_points
 FROM questions
@@ -288,6 +290,7 @@ WHERE id = ANY($1::text[])
 type ListPoolQuestionsByIDsRow struct {
 	ID                string
 	OwnerID           string
+	PoolStatus        string
 	StemLatex         string
 	AnalysisLatex     string
 	FigureSvg         *string
@@ -315,6 +318,7 @@ func (q *Queries) ListPoolQuestionsByIDs(ctx context.Context, dollar_1 []string)
 		if err := rows.Scan(
 			&i.ID,
 			&i.OwnerID,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.AnalysisLatex,
 			&i.FigureSvg,

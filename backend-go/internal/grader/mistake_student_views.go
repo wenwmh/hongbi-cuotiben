@@ -37,7 +37,6 @@ func (s *Service) enrichStudentMistakes(
 	asgnByBatch := make(map[string]sqlcgen.ListAssignmentsByBatchIDsRow)
 	asByAsgn := make(map[string]sqlcgen.ListAssignmentSubmissionsByAssignmentAndStudentRow)
 	clsByID := make(map[string]sqlcgen.ListClassesByIDsRow)
-	paperByID := make(map[string]sqlcgen.ListPapersByIDsRow)
 	pqByID := make(map[string]sqlcgen.ListPaperQuestionsByIDsRow)
 	poolByID := make(map[string]sqlcgen.ListPoolQuestionsByIDsRow)
 
@@ -68,12 +67,8 @@ func (s *Service) enrichStudentMistakes(
 		uBatch := uniqueSortedStrings(batchIDs)
 		if len(uBatch) > 0 {
 			batches, _ := s.q.ListBatchesByIDs(ctx, uBatch)
-			var paperIDs []string
 			for _, b := range batches {
 				batchByID[b.ID] = b
-				if b.PaperID != nil && *b.PaperID != "" {
-					paperIDs = append(paperIDs, *b.PaperID)
-				}
 			}
 			asgns, _ := s.q.ListAssignmentsByBatchIDs(ctx, uBatch)
 			var clsIDs, asgnIDs []string
@@ -95,12 +90,6 @@ func (s *Service) enrichStudentMistakes(
 				})
 				for _, as := range asRows {
 					asByAsgn[as.AssignmentID] = as
-				}
-			}
-			if len(paperIDs) > 0 {
-				pRows, _ := s.q.ListPapersByIDs(ctx, uniqueSortedStrings(paperIDs))
-				for _, p := range pRows {
-					paperByID[p.ID] = p
 				}
 			}
 		}
@@ -206,15 +195,22 @@ func (s *Service) enrichStudentMistakes(
 
 		resolvedAnalysis := ""
 		if showAnswers {
+			pqAnal := strFromPQ(matchedPQ, func(p *sqlcgen.ListPaperQuestionsByIDsRow) string {
+				if isUnverifiedAIQuestion(p.PoolStatus, p.AnswerSource) {
+					return ""
+				}
+				return p.AnalysisLatex
+			})
+			poolAnal := strFromPool(poolQ, func(p *sqlcgen.ListPoolQuestionsByIDsRow) string {
+				if isUnverifiedAIQuestion(p.PoolStatus, p.AnswerSource) {
+					return ""
+				}
+				return p.AnalysisLatex
+			})
 			if batch != nil && qr != nil {
-				resolvedAnalysis = firstNonEmpty(m.AnalysisLatex,
-					strFromPQ(matchedPQ, func(p *sqlcgen.ListPaperQuestionsByIDsRow) string { return p.AnalysisLatex }),
-					strFromPool(poolQ, func(p *sqlcgen.ListPoolQuestionsByIDsRow) string { return p.AnalysisLatex }),
-					draftAnalysisForQR(batch, paperByID, matchedPQ, pqID, resolvedQID, qr.QuestionNo),
-					qr.Comment)
+				resolvedAnalysis = firstNonEmpty(m.AnalysisLatex, pqAnal, poolAnal)
 			} else {
-				resolvedAnalysis = firstNonEmpty(m.AnalysisLatex,
-					strFromPool(poolQ, func(p *sqlcgen.ListPoolQuestionsByIDsRow) string { return p.AnalysisLatex }))
+				resolvedAnalysis = firstNonEmpty(m.AnalysisLatex, poolAnal)
 			}
 		}
 
@@ -245,16 +241,24 @@ func (s *Service) enrichStudentMistakes(
 		}
 
 		rawParts, rawOpts, rawStruct, optLayout, figKind, ansSrc := pickQuestionDisplayMeta(matchedPQ, poolQ)
+		isObjChoice := hasNonEmptyJSONArr(rawOpts) || hasNonEmptyJSONArr(rawStruct) ||
+			(matchedPQ != nil && matchedPQ.Kind == "choice")
 		corrs := parseCorrectionsJSON(m.Corrections)
 		stuCorrs := make([]StudentCorrectionView, 0, len(corrs))
 		for i, c := range corrs {
 			aiRev := c.AIReview
 			if !showAnswers && aiRev != nil {
+				maskedVerdict := aiRev.Verdict
+				maskedSuggest := aiRev.SuggestMastered
+				if isObjChoice && maskedVerdict == "correct" {
+					maskedVerdict = "partial"
+					maskedSuggest = false
+				}
 				aiRev = &CorrectionAIReview{
-					Verdict:         aiRev.Verdict,
+					Verdict:         maskedVerdict,
 					Summary:         "",
 					MissingPoints:   []string{},
-					SuggestMastered: aiRev.SuggestMastered,
+					SuggestMastered: maskedSuggest,
 					Model:           aiRev.Model,
 					CheckedAt:       aiRev.CheckedAt,
 				}
@@ -362,34 +366,4 @@ func strFromPool(p *sqlcgen.ListPoolQuestionsByIDsRow, fn func(*sqlcgen.ListPool
 		return ""
 	}
 	return fn(p)
-}
-
-func draftAnalysisForQR(
-	b *sqlcgen.ListBatchesByIDsRow,
-	paperByID map[string]sqlcgen.ListPapersByIDsRow,
-	pq *sqlcgen.ListPaperQuestionsByIDsRow,
-	pqID, qID *string,
-	qNo string,
-) string {
-	hasFormalPaper := false
-	if b.PaperID != nil && *b.PaperID != "" {
-		if p, ok := paperByID[*b.PaperID]; ok && p.SourceKind != "draft" {
-			hasFormalPaper = true
-		}
-	}
-	eligible := (pq == nil && pqID == nil && qID == nil) || (!hasFormalPaper && pq != nil)
-	if !eligible || len(b.DraftStandard) == 0 {
-		return ""
-	}
-	var ds DraftStandard
-	if err := json.Unmarshal(b.DraftStandard, &ds); err != nil || ds.Status != "ready" {
-		return ""
-	}
-	normNo := NormalizeQuestionNo(qNo)
-	for _, dq := range ds.Questions {
-		if NormalizeQuestionNo(dq.No) == normNo {
-			return dq.AnalysisLatex
-		}
-	}
-	return ""
 }

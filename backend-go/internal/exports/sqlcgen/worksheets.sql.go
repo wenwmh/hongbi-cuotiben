@@ -186,7 +186,7 @@ SELECT
   status, student_answer_latex, selected_option, answer_regions,
   answer_slice_key, part_results, comment, wrong_excerpt_latex,
   student_steps, step_scores, step_scores_overridden, error_tag,
-  teacher_overridden, updated_at
+  teacher_overridden, review_hold, recheck, updated_at
 FROM question_results
 WHERE id = ANY($1::text[])
 `
@@ -218,6 +218,8 @@ type ListQuestionResultsByIDsRow struct {
 	StepScoresOverridden bool
 	ErrorTag             *string
 	TeacherOverridden    bool
+	ReviewHold           *string
+	Recheck              []byte
 	UpdatedAt            time.Time
 }
 
@@ -257,6 +259,8 @@ func (q *Queries) ListQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 			&i.StepScoresOverridden,
 			&i.ErrorTag,
 			&i.TeacherOverridden,
+			&i.ReviewHold,
+			&i.Recheck,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err

@@ -343,10 +343,9 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 				answerSheetNotices = append(answerSheetNotices, "检测到纯答题卡或缺少原题题干，无法独立求解定锚，请关联题库试卷或提供参考答案")
 			}
 		}
-		winHasReceipt := winWitness.HasValidReceipt()
 		for _, rq := range parsed.Questions {
 			cand := normalizeSolvedCandidate(rq, winPageNums...)
-			cand.WitnessVerified = winHasReceipt
+			cand.WitnessVerified = winWitness.IsAnswerVerified(cand.AnswerLatex, CanonValueEqual)
 			k := NormalizeQuestionNo(cand.No)
 			if ex, exists := merged[k]; exists {
 				merged[k] = mergeSolvedQuestions(ex, cand)

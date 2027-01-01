@@ -132,7 +132,7 @@ func (s *Service) handleMistakesSearchByImage(w http.ResponseWriter, r *http.Req
 
 	opCtx, cancel := context.WithTimeout(r.Context(), s.searchTimeout)
 	defer cancel()
-	qText, summary, scored, err := s.searchMistakesByImageCore(opCtx, actor.ID, targetOwnerID, MistakeSearchFilter{
+	qText, summary, scored, err := s.searchMistakesByImageCore(opCtx, actor.ID, targetOwnerID, false, MistakeSearchFilter{
 		TopicID: topicID, ClassID: classID, StudentID: studentID, Favorite: req.Favorite,
 	}, req.ImageData, limit, true)
 	if err != nil {
@@ -174,8 +174,8 @@ func (s *Service) handleStudentMistakesSearchByImage(w http.ResponseWriter, r *h
 
 	opCtx, cancel := context.WithTimeout(r.Context(), s.searchTimeout)
 	defer cancel()
-	// Strict student isolation: always force owner_id = actor.ID and allow shared provider fallback.
-	qText, summary, scored, err := s.searchMistakesByImageCore(opCtx, actor.ID, actor.ID, MistakeSearchFilter{
+	// Strict student isolation: always force owner_id = actor.ID and resolve class teacher or shared provider.
+	qText, summary, scored, err := s.searchMistakesByImageCore(opCtx, actor.ID, actor.ID, true, MistakeSearchFilter{
 		OwnerID:  actor.ID,
 		Favorite: req.Favorite,
 	}, req.ImageData, limit, true)

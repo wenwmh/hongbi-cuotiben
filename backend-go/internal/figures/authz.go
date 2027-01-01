@@ -142,7 +142,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	}
 
 	if len(orderedIDs) == 0 {
-		return derefTrim(figurepolicy.ReusableImageKey("", m.FigureImageKey)), nil
+		return derefTrim(m.FigureImageKey), nil
 	}
 
 	attempts, err := s.q.ListMistakeResultAttempts(ctx, orderedIDs)
@@ -244,7 +244,7 @@ func (s *Service) resolveStudentMistakeFigureKey(
 	if poolKey != "" {
 		return poolKey, nil
 	}
-	return derefTrim(figurepolicy.ReusableImageKey("", m.FigureImageKey)), nil
+	return derefTrim(m.FigureImageKey), nil
 }
 
 // resolveTeacherMistakeFigureKey mirrors apps/api/src/mistakes.ts attachSource -> historicalMistake.

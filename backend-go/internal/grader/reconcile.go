@@ -280,18 +280,72 @@ func ReconcileGradesWithAudit(merged map[string]GradedQuestion, standards []Stan
 // submitted contains actual page numbers, including gaps in mapped submissions.
 // Missing model rows alone say nothing about which images were uploaded.
 func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem, strictFormal bool, submitted map[int]bool) ([]GradedQuestion, []GradingAnomaly) {
-	aligned, anomalies := alignCompositeAndFlatGradesWithAudit(merged, standards)
+	hasDups := hasDuplicateStandardNos(standards)
+	aligned := merged
+	var anomalies []GradingAnomaly
+	if !hasDups {
+		aligned, anomalies = alignCompositeAndFlatGradesWithAudit(merged, standards)
+	}
 	alignedKeys := make([]string, 0, len(aligned))
 	for k := range aligned {
 		alignedKeys = append(alignedKeys, k)
 	}
 	sort.Slice(alignedKeys, func(i, j int) bool {
-		return CompareQuestionNos(aligned[alignedKeys[i]].QuestionNo, aligned[alignedKeys[j]].QuestionNo) < 0
+		ra, rb := aligned[alignedKeys[i]], aligned[alignedKeys[j]]
+		if (ra.PaperItemID != "") != (rb.PaperItemID != "") {
+			return ra.PaperItemID != ""
+		}
+		if hasDups && ra.Page != rb.Page {
+			return ra.Page < rb.Page
+		}
+		if cmp := CompareQuestionNos(ra.QuestionNo, rb.QuestionNo); cmp != 0 {
+			return cmp < 0
+		}
+		return alignedKeys[i] < alignedKeys[j]
 	})
+
+	stdBySlotID := make(map[string]*StandardItem, len(standards))
+	unmatchedByNorm := make(map[string][]*StandardItem, len(standards))
+	for i := range standards {
+		if standards[i].PaperItemID != "" {
+			stdBySlotID[standards[i].PaperItemID] = &standards[i]
+		}
+		nk := NormalizeQuestionNo(standards[i].No)
+		unmatchedByNorm[nk] = append(unmatchedByNorm[nk], &standards[i])
+	}
+	consumeQueuedStd := func(target *StandardItem) {
+		if target == nil {
+			return
+		}
+		nk := NormalizeQuestionNo(target.No)
+		q := unmatchedByNorm[nk]
+		for idx, item := range q {
+			if item == target || (target.PaperItemID != "" && item.PaperItemID == target.PaperItemID) {
+				unmatchedByNorm[nk] = append(q[:idx], q[idx+1:]...)
+				return
+			}
+		}
+	}
+
 	normMerged := make(map[string]GradedQuestion, len(aligned))
 	for _, ak := range alignedKeys {
 		row := aligned[ak]
-		std := MatchStandard(row.QuestionNo, standards)
+		var std *StandardItem
+		if row.PaperItemID != "" {
+			std = stdBySlotID[row.PaperItemID]
+			consumeQueuedStd(std)
+		}
+		if std == nil && hasDups {
+			nk := NormalizeQuestionNo(row.QuestionNo)
+			if q := unmatchedByNorm[nk]; len(q) > 0 {
+				std = q[0]
+				unmatchedByNorm[nk] = q[1:]
+			} else {
+				std = MatchStandard(row.QuestionNo, standards)
+			}
+		} else if std == nil {
+			std = MatchStandard(row.QuestionNo, standards)
+		}
 		if strictFormal && len(standards) > 0 && std == nil {
 			anomalies = append(anomalies, GradingAnomaly{
 				Kind: "unknown_question_no", QuestionNo: row.QuestionNo,
@@ -304,8 +358,14 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 		if std != nil {
 			canonNo = std.No
 			row.QuestionNo = std.No
+			if row.PaperItemID == "" && std.PaperItemID != "" {
+				row.PaperItemID = std.PaperItemID
+			}
 		}
 		key := NormalizeQuestionNo(canonNo)
+		if hasDups && row.PaperItemID != "" {
+			key = "slot:" + row.PaperItemID
+		}
 		if strictFormal && len(standards) > 0 && row.SameWindowDuplicateCount > 0 {
 			anomalies = append(anomalies, GradingAnomaly{
 				Kind: "duplicate_question_no", QuestionNo: canonNo,
@@ -322,7 +382,9 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 					Detail: fmt.Sprintf("正式试卷题号「%s」存在重复输出，已归并并转人工复核", canonNo),
 				})
 			}
-			normMerged[key] = MergeDuplicateQuestion(ex, row)
+			m := MergeDuplicateQuestion(ex, row)
+			m.PaperItemID = firstNonEmpty(ex.PaperItemID, row.PaperItemID)
+			normMerged[key] = m
 		} else {
 			normMerged[key] = row
 		}
@@ -332,12 +394,21 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 	seen := make(map[string]bool, len(standards))
 	for i := range standards {
 		k := NormalizeQuestionNo(standards[i].No)
+		if hasDups {
+			if standards[i].PaperItemID != "" {
+				k = "slot:" + standards[i].PaperItemID
+			} else {
+				k = fmt.Sprintf("idx:%d:%s", i, k)
+			}
+		}
 		if seen[k] {
 			continue
 		}
 		seen[k] = true
 		if row, ok := normMerged[k]; ok {
-			rows = append(rows, CheckStandard(row, &standards[i]))
+			checked := CheckStandard(row, &standards[i])
+			checked.PaperItemID = firstNonEmpty(row.PaperItemID, standards[i].PaperItemID)
+			rows = append(rows, checked)
 			delete(normMerged, k)
 			continue
 		}
@@ -348,7 +419,8 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 			comment = fmt.Sprintf("未检测到第 %d 页答卷（疑似缺页未交），请核对或要求补拍", page)
 		}
 		rows = append(rows, GradedQuestion{
-			QuestionNo: standards[i].No, MaxScore: standards[i].MaxScore, Score: nil, Verdict: "review",
+			PaperItemID: standards[i].PaperItemID, QuestionNo: standards[i].No,
+			MaxScore: standards[i].MaxScore, Score: nil, Verdict: "review",
 			Status: "needs_review", Comment: comment, HasIncompletePages: missing, Page: 1, Pages: []int{},
 			StudentSteps: []string{}, StepScores: []StepScoreItem{},
 		})
@@ -375,57 +447,4 @@ func GradeSubmission(ctx context.Context, input GradingInput) ([]GradedQuestion,
 	}
 	rows, _ := reconcileOnPages(merged, input.Questions, len(input.Questions) > 0, submitted)
 	return rows, nil
-}
-
-func IsUnlocatedMissedResult(aiMeta *AIMeta, teacherOverridden bool, anchorY *float64, score *float64, verdict string, pages []int, comment string) bool {
-	return IsUnlocatedOmission(aiMeta == nil, teacherOverridden, anchorY, score, verdict, pages, comment)
-}
-
-// IsUnlocatedOmission also recognizes legacy rows that used [1] as a placeholder.
-func IsUnlocatedOmission(noAI, teacherOverridden bool, anchorY, score *float64, verdict string, pages []int, comment string) bool {
-	if len(pages) == 0 {
-		return true
-	}
-	return noAI && !teacherOverridden && anchorY == nil && score == nil &&
-		verdict == "review" && len(pages) == 1 && pages[0] == 1 &&
-		(strings.Contains(comment, "AI 漏判本题") || strings.Contains(comment, "疑似缺页未交"))
-}
-
-// AggregatePartVerdict combines finalized parts, including unscored mastery decisions.
-func AggregatePartVerdict(parts []GradedPartResult, sum, maxScore float64) string {
-	allCorrect, allBlank, allWrong := true, true, true
-	hasCredit := false
-	for _, p := range parts {
-		verdict := normalizeScoreVerdict(p.Verdict)
-		if verdict == "correct" || verdict == "partial" {
-			hasCredit = true
-		}
-		if verdict != "correct" {
-			allCorrect = false
-		}
-		if verdict != "blank" {
-			allBlank = false
-		}
-		if verdict != "wrong" {
-			allWrong = false
-		}
-	}
-	switch {
-	case allCorrect:
-		return "correct"
-	case allBlank:
-		return "blank"
-	case allWrong:
-		return "wrong"
-	case maxScore == 0 && hasCredit:
-		return "partial"
-	case maxScore == 0:
-		return "wrong"
-	case sum >= maxScore-0.001:
-		return "correct"
-	case sum > 0:
-		return "partial"
-	default:
-		return "wrong"
-	}
 }

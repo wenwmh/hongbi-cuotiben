@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -226,6 +227,10 @@ func (w *ExtractPaperWorker) RunPaperWithRunID(ctx context.Context, paperID, exp
 		AutoSortPages:      isMultiImageUpload,
 		CropReferenceImage: w.cropReference(pageKeyBySourcePage),
 		OnMeta: func(m agent.AIMeta) {
+			if m.CallID == "" {
+				m.CallID = uuid.NewString()
+			}
+			persistExtractUsageEvent(ctx, w.Pool, claimed.OwnerID, m)
 			if w.RecordAuxUsage != nil {
 				w.RecordAuxUsage(claimed.OwnerID, m)
 			}
@@ -288,25 +293,27 @@ func (w *ExtractPaperWorker) runPostCommit(ctx context.Context, savedPaper sqlcg
 	w.cleanupUnreferencedFigureKeys(cleanupCtx, savedPaper.ID, writtenFigureKeys)
 }
 
-func (w *ExtractPaperWorker) prePlanPoolQuestionIDs(ctx context.Context, q *sqlcgen.Queries, paperID string, rows []ExtractedQuestionRow) map[string]string {
-	planned := make(map[string]string, len(rows))
+func (w *ExtractPaperWorker) prePlanPoolQuestionIDs(ctx context.Context, q *sqlcgen.Queries, paperID string, rows []ExtractedQuestionRow) []string {
+	planned := make([]string, len(rows))
 	oldPQs, err := q.ListPaperQuestionsByPaperID(ctx, paperID)
-	oldByNorm := make(map[string]string, len(oldPQs))
+	oldQueuesByNorm := make(map[string][]string)
 	if err == nil {
 		for _, pq := range oldPQs {
 			if pq.QuestionID != "" {
 				if existing, gerr := q.GetQuestionByID(ctx, pq.QuestionID); gerr == nil && existing.UsageCount <= 1 {
-					oldByNorm[NormalizeQuestionNo(pq.No)] = existing.ID
+					nk := NormalizeQuestionNo(pq.No)
+					oldQueuesByNorm[nk] = append(oldQueuesByNorm[nk], existing.ID)
 				}
 			}
 		}
 	}
-	for _, r := range rows {
+	for i, r := range rows {
 		normNo := NormalizeQuestionNo(r.No)
-		if id, ok := oldByNorm[normNo]; ok {
-			planned[normNo] = id
+		if queue := oldQueuesByNorm[normNo]; len(queue) > 0 {
+			planned[i] = queue[0]
+			oldQueuesByNorm[normNo] = queue[1:]
 		} else {
-			planned[normNo] = uuid.NewString()
+			planned[i] = uuid.NewString()
 		}
 	}
 	return planned
@@ -394,4 +401,28 @@ func (w *ExtractPaperWorker) renderSingleSourceToStore(
 		})
 	}
 	return out, nil
+}
+
+func persistExtractUsageEvent(ctx context.Context, pool *pgxpool.Pool, ownerID string, meta agent.AIMeta) {
+	if pool == nil || strings.TrimSpace(ownerID) == "" {
+		return
+	}
+	callID := strings.TrimSpace(meta.CallID)
+	if callID == "" {
+		callID = uuid.NewString()
+	}
+	cCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = pool.Exec(cCtx, `
+		INSERT INTO ai_usage_events
+			(call_id, owner_id, stage, model, input_tokens, cached_input_tokens, output_tokens, cost_usd)
+		SELECT $1, id, CASE WHEN role='student' THEN 'student' ELSE 'extract' END, $3, $4, $5, $6, NULLIF($7::float8, 0)
+		FROM users WHERE id = $2
+		ON CONFLICT (call_id) DO NOTHING`,
+		callID, ownerID, meta.Model,
+		max(int64(0), meta.InputTokens),
+		max(int64(0), min(meta.InputTokens, meta.CachedInputTokens)),
+		max(int64(0), meta.OutputTokens),
+		max(0.0, meta.CostUsd),
+	)
 }

@@ -17,3 +17,23 @@ export const normalizeQuestionNo = (no: string) => {
     .replace(/\s+/gu, '')
     .replace(/\(\((\d+)\)\)/gu, '($1)');
 };
+
+// canonicalQuestionSlotNo mirrors Go internal/qno.CanonicalSlotNo byte-for-byte:
+// folds ASCII/fullwidth case, normalizes CJK internal separators ("、", "。", "．") to ".",
+// collapses repeated dots, and strips outer "第...题" wrappers and leading/trailing dots.
+export const canonicalQuestionSlotNo = (no: string) => {
+  const clean = no.replace(/\x00/gu, '');
+  let s = normalizeQuestionNo(clean)
+    .toLowerCase()
+    .replace(/[、。．]/gu, '.')
+    .replace(/\.{2,}/gu, '.')
+    .replace(/^\.+|\.+$/gu, '');
+  if (s.startsWith('第') && s.endsWith('题')) {
+    s = s.slice(1, -1).replace(/^\.+|\.+$/gu, '');
+  } else {
+    if (s.startsWith('第')) s = s.slice(1);
+    if (s.endsWith('题')) s = s.slice(0, -1);
+    s = s.replace(/^\.+|\.+$/gu, '');
+  }
+  return s;
+};

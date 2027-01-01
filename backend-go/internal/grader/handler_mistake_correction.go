@@ -110,9 +110,22 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 	if len(preEnriched) > 0 && preEnriched[0].Source != nil {
 		hideRef = !preEnriched[0].Source.ShowAnswers
 	}
+	if hideRef && req.SaveCorrection != nil && !*req.SaveCorrection {
+		return errForbidden("当前作业暂未公开标准答案，不支持无痕试答，请正式提交保存订正")
+	}
+	var secrets []string
+	isObjective := false
+	if hideRef {
+		secrets = s.loadMistakeSecretAnswers(r.Context(), actor.ID, m)
+		if len(preEnriched) > 0 {
+			isObjective = isObjectiveChoiceStudentMistake(preEnriched[0], secrets)
+		}
+	}
 	effMistake := m
 	if !hideRef && len(preEnriched) > 0 && preEnriched[0].AnalysisLatex != "" {
 		effMistake.AnalysisLatex = preEnriched[0].AnalysisLatex
+	} else if hideRef {
+		effMistake.AnalysisLatex = ""
 	}
 
 	opCtx, cancel := context.WithTimeout(r.Context(), s.checkTimeout)
@@ -120,9 +133,12 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 	review, updated, err := s.reviewMistakeCorrection(opCtx, reviewCorrectionParams{
 		actorID:             actor.ID,
 		modelOwnerID:        actor.ID,
+		isStudent:           true,
 		mistake:             effMistake,
 		input:               req,
 		hideReferenceAnswer: hideRef,
+		secretAnswers:       secrets,
+		isObjectiveChoice:   isObjective,
 		allowFallback:       true,
 	})
 	if err != nil {
@@ -132,7 +148,14 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return err
 	}
-	s.bridge.WriteJSON(w, http.StatusOK, correctionCheckResp{Review: review, Mistake: enriched[0]})
+	clientReview := review
+	if hideRef && isObjective && clientReview.Verdict == "correct" {
+		clientReview.Verdict = "partial"
+		clientReview.SuggestMastered = false
+		clientReview.Summary = "当前作业尚未公开标准答案，系统已记录你的订正过程，待老师公布答案后可核对最终选项。"
+		clientReview.MissingPoints = []string{}
+	}
+	s.bridge.WriteJSON(w, http.StatusOK, correctionCheckResp{Review: clientReview, Mistake: enriched[0]})
 	return nil
 }
 

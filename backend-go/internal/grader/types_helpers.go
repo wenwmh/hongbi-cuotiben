@@ -60,11 +60,9 @@ func RoundScore2(n float64) float64 {
 
 var (
 	reNormQSpace         = regexp.MustCompile(`\s+`)
-	reStripQPrefix       = regexp.MustCompile(`^第\s*`)
-	reStripQSuffix       = regexp.MustCompile(`\s*题$`)
-	rePlaceholderQNo     = regexp.MustCompile(`(?i)^(?:未识别|未知|不明|无法识别|无题号|未标|待定|待确认|none|null|unknown|n/?a|\?+|？+)(?:题号?|题)?$`)
-	rePlaceholderQSubstr = regexp.MustCompile(`(?i)未识别题号|未知题号|无法识别题号|题号不明|无题号`)
-	reRubricSpaces       = regexp.MustCompile(`\s+`)
+	reStripQPrefix = regexp.MustCompile(`^第\s*`)
+	reStripQSuffix = regexp.MustCompile(`\s*题$`)
+	reRubricSpaces = regexp.MustCompile(`\s+`)
 	reValidVerdict       = map[string]bool{"correct": true, "partial": true, "wrong": true, "blank": true, "review": true}
 	reValidErrorTag      = map[string]bool{
 		"calculation": true, "concept": true, "reading": true,
@@ -83,15 +81,7 @@ func StripQuestionDecor(no string) string {
 
 // IsPlaceholderQuestionNo detects unrecognized/placeholder question numbers emitted when stems or numbers are cut off.
 func IsPlaceholderQuestionNo(raw string) bool {
-	cleaned := strings.TrimSpace(StripNul(raw))
-	if cleaned == "" {
-		return true
-	}
-	if rePlaceholderQNo.MatchString(cleaned) || rePlaceholderQSubstr.MatchString(cleaned) {
-		return true
-	}
-	bare := StripQuestionDecor(cleaned)
-	return bare == "" || rePlaceholderQNo.MatchString(bare) || rePlaceholderQSubstr.MatchString(bare)
+	return qno.IsPlaceholderQuestionNo(raw)
 }
 
 func NormalizeRubricStep(step string) string {

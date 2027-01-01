@@ -1,9 +1,13 @@
-import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BatchDetail } from '@hongbi/schema';
 import { Link } from 'react-router-dom';
+import { toast } from 'sonner';
 import { Card, Button } from '@/components/ui/primitives';
 import { requestJson } from '@/lib/api';
+import { claimSubmission } from '@/lib/internalGradingApi';
 import { formatPercent } from '@/lib/format';
+import { invalidateBatchAndAssignmentCaches } from './gradeCache';
 
 interface Gate {
   canGenerate: boolean;
@@ -25,15 +29,46 @@ export function reportGate(batch?: BatchDetail) {
 }
 
 export function ReportBlockers({ gate, batchId }: { gate: Gate; batchId: string }) {
+  const queryClient = useQueryClient();
+  const [busySubId, setBusySubId] = useState<string | null>(null);
+
+  const dismissAnomaly = async (submissionId: string) => {
+    if (busySubId) return;
+    setBusySubId(submissionId);
+    try {
+      await claimSubmission(submissionId, { dismissAnomalies: true });
+      invalidateBatchAndAssignmentCaches(queryClient, batchId);
+      void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'report'] });
+      toast.success('已核销越界/重号异常告警');
+    } catch (err) {
+      toast.error((err as Error)?.message || '解除异常告警失败');
+    } finally {
+      setBusySubId(null);
+    }
+  };
+
   return <div>
     <p>还有 {gate.blockers.length} 项需要处理，完成后可生成讲评报告。</p>
-    <ul className="mt-2 space-y-1">{gate.blockers.map((item, index) => {
+    <ul className="mt-2 space-y-1.5">{gate.blockers.map((item, index) => {
       const base = '/batches/' + batchId;
       const target = item.submissionId ? base + '/submissions/' + encodeURIComponent(item.submissionId)
         + (item.resultId ? '?resultId=' + encodeURIComponent(item.resultId) : '') : base;
-      return <li key={index}><Link className="text-[var(--brand-ink)] underline" to={target}>
-        {item.label || '批次详情'}{item.questionNo && ' 第 ' + item.questionNo + ' 题'} · {item.reason || '待处理'}
-      </Link></li>;
+      return <li key={index} className="flex flex-wrap items-center gap-2">
+        <Link className="text-[var(--brand-ink)] underline" to={target}>
+          {item.label || '批次详情'}{item.questionNo && ' 第 ' + item.questionNo + ' 题'} · {item.reason || '待处理'}
+        </Link>
+        {item.reviewState === 'anomaly_pending' && item.submissionId && (
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={busySubId === item.submissionId}
+            disabled={busySubId !== null && busySubId !== item.submissionId}
+            onClick={() => void dismissAnomaly(item.submissionId)}
+          >
+            已核对原卷，忽略异常
+          </Button>
+        )}
+      </li>;
     })}</ul>
   </div>;
 }

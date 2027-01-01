@@ -130,6 +130,7 @@ type QuestionRecheck struct {
 // GradedQuestion is the in-memory graded result matching packages/pi-grader/src/grading.ts GradedQuestion.
 type GradedQuestion struct {
 	AIMeta                   *AIMeta            `json:"aiMeta"`
+	PaperItemID              string             `json:"paperItemId,omitempty"`
 	QuestionNo               string             `json:"questionNo"`
 	Page                     int                `json:"page"`
 	Pages                    []int              `json:"pages,omitempty"`

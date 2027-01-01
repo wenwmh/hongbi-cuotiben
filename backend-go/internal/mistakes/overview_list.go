@@ -8,6 +8,7 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/mistakes/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 var (
@@ -39,7 +40,7 @@ func mistakeClusterKey(row unboundOverviewRow) string {
 		return "pq:" + *row.PaperQuestionID
 	}
 	if row.Source != nil && row.Source.BatchID != nil && *row.Source.BatchID != "" && row.Source.QuestionNo != "" {
-		if normNo := papers.NormalizeQuestionNo(row.Source.QuestionNo); normNo != "" {
+		if normNo := qno.CanonicalSlotNo(row.Source.QuestionNo); normNo != "" {
 			return "bq:" + *row.Source.BatchID + ":" + normNo
 		}
 	}

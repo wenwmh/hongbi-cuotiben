@@ -253,13 +253,10 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 
 	var candQRs []sqlcgen.ListQuestionResultsBySubmissionRow
 	for _, qr := range qrs {
-		if subByID[qr.SubmissionID].Status != "done" || qr.Status != "ok" || qr.Score == nil || qr.Verdict == "review" {
+		if subByID[qr.SubmissionID].Status != "done" || !isConfirmedWrongResult(qr.Status, qr.Verdict, qr.QuestionNo, qr.Score, qr.MaxScore, qr.ReviewHold, qr.Recheck) {
 			continue
 		}
-		switch qr.Verdict {
-		case "wrong", "partial", "blank":
-			candQRs = append(candQRs, qr)
-		}
+		candQRs = append(candQRs, qr)
 	}
 	sort.Slice(candQRs, func(i, j int) bool {
 		qa, qb := candQRs[i], candQRs[j]

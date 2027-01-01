@@ -156,7 +156,6 @@ func SyncMistakeTx(
 	croppedFigureKey *string,
 	hideAnalysis bool,
 ) (*SyncMistakeOut, error) {
-	croppedFigureKey = figurepolicy.ReusableImageKey("", croppedFigureKey)
 	out := &SyncMistakeOut{}
 	owner, err := q.GetUserByID(ctx, ownerID)
 	if err != nil {
@@ -281,7 +280,7 @@ func SyncMistakeTx(
 		figKey = croppedFigureKey
 		figMode = "image"
 	} else if existing != nil {
-		figKey = figurepolicy.ReusableImageKey("", existing.FigureImageKey)
+		figKey = existing.FigureImageKey
 		figMode = existing.FigureMode
 	}
 

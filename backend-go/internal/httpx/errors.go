@@ -21,6 +21,10 @@ func (e *AppError) Error() string {
 	return e.Message
 }
 
+func (e *AppError) HTTPStatus() int {
+	return e.Status
+}
+
 func ErrBadRequest(msg string) *AppError {
 	return &AppError{Status: http.StatusBadRequest, Message: msg}
 }

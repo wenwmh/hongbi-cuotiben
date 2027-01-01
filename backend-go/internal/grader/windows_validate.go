@@ -211,9 +211,20 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witness
 			r.StepScores[si] = rawAIStepScore{StepID: ns.StepID, Step: ns.Step, Score: ns.Score, MaxScore: ns.MaxScore, Note: ns.Note}
 		}
 	}
-	if witness != nil && !r.NeedsReview && r.Verdict == "correct" {
-		if _, detail, hit := witness.FindFalsified(r.StudentAnswerLatex, CanonValueEqual); hit {
-			return fmt.Errorf("第 %s 题学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
+	if witness != nil && !r.NeedsReview {
+		if r.Verdict == "correct" {
+			if _, detail, hit := witness.FindFalsified(r.StudentAnswerLatex, CanonValueEqual); hit {
+				return fmt.Errorf("第 %s 题学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
+			}
+		}
+		for _, pr := range r.PartResults {
+			if pr.Verdict == "correct" {
+				pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
+				pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
+				if _, detail, hit := witness.FindFalsified(pAns, CanonValueEqual); hit {
+					return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
+				}
+			}
 		}
 	}
 	return nil

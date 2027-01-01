@@ -57,6 +57,7 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 	type subSnap struct {
 		sub     sqlcgen.Submission
 		results []sqlcgen.QuestionResult
+		held    map[string]bool
 	}
 	snap, err := withTransientRetry(ctx, func() (subSnap, error) {
 		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
@@ -79,16 +80,21 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 		if err != nil {
 			return subSnap{}, err
 		}
+		held, err := queryHeldResultIDs(ctx, tx, []string{subID})
+		if err != nil {
+			return subSnap{}, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return subSnap{}, err
 		}
-		return subSnap{sub: sub, results: results}, nil
+		return subSnap{sub: sub, results: results, held: held}, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	sub := snap.sub
 	results := snap.results
+	held := snap.held
 
 	cachedKey := sub.ExportKey
 	if mode == "detailed" {
@@ -125,9 +131,16 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 	docs := make([][]byte, 0, len(sources))
 	var sheet pdfexport.Sheet
 	for _, r := range results {
+		settled := isSettledGradingResult(r, held)
+		verdict := r.Verdict
+		parts := r.PartResults
+		if !settled {
+			verdict = "review"
+			parts = nil
+		}
 		sheet.Add(pdfexport.Result{
-			Page: r.Page, Pages: r.Pages, AnchorY: r.AnchorY, Verdict: r.Verdict,
-			MaxScore: r.MaxScore, Parts: r.PartResults, Text: formatAnnotationText(r, mode),
+			Page: r.Page, Pages: r.Pages, AnchorY: r.AnchorY, Verdict: verdict,
+			MaxScore: r.MaxScore, Parts: parts, Text: formatAnnotationTextWithHold(r, mode, held),
 		}, mode, isUnlocatedMissedResult(r))
 	}
 	offset := 0
@@ -150,7 +163,11 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 		marks := sheet.Marks(offset, pages)
 		var header *string
 		if offset == 0 {
-			h := fmt.Sprintf("总分：%s/%s", formatScoreOrReview(sub.TotalScore), formatCompactNumber(sub.MaxScore))
+			totText := formatScoreOrReview(sub.TotalScore)
+			if sub.NeedsReviewCount > 0 {
+				totText = "待核"
+			}
+			h := fmt.Sprintf("总分：%s/%s", totText, formatCompactNumber(sub.MaxScore))
 			h = sheet.Header(sub.MaxScore, h)
 			header = &h
 		}

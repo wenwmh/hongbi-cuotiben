@@ -186,6 +186,9 @@ func LoadBatchMistakePackageWithLimit(
 		results := qrsBySub[sub.ID]
 		var lostItems []ExportQuestion
 		for _, r := range results {
+			if !isSettledExportResult(r.Status, r.Verdict, r.QuestionNo, r.Score, r.ReviewHold, r.Recheck) {
+				continue
+			}
 			normNo := NormalizeQuestionNo(r.QuestionNo)
 			stat := lossMap[normNo]
 			if stat == nil {
@@ -193,7 +196,7 @@ func LoadBatchMistakePackageWithLimit(
 				lossMap[normNo] = stat
 			}
 			stat.totalCount++
-			if r.Verdict == "correct" {
+			if !isConfirmedWrongExportResult(r.Status, r.Verdict, r.QuestionNo, r.Score, r.MaxScore, r.ReviewHold, r.Recheck) {
 				continue
 			}
 			stat.wrongCount++

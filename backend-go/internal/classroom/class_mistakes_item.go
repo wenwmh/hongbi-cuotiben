@@ -181,16 +181,30 @@ func buildClassStudentMistakeItem(
 		figSvg = poolQ.FigureSvg
 	}
 
-	pqStem, pqAnal, poolStem, poolAnal, dqStem, dqAnal := "", "", "", "", "", ""
+	pqStem, pqAnal, poolStem, poolAnal, dqStem := "", "", "", "", ""
 	parts, opts, structOpts, optLayout, figKind, ansSrc := pickQuestionDisplayFields(pq, poolQ)
+	suppressAI := false
 	if pq != nil {
-		pqStem, pqAnal = pq.StemLatex, pq.AnalysisLatex
+		pqStem = pq.StemLatex
+		if isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) {
+			suppressAI = true
+		} else {
+			pqAnal = pq.AnalysisLatex
+		}
 	}
 	if poolQ != nil {
-		poolStem, poolAnal = poolQ.StemLatex, poolQ.AnalysisLatex
+		poolStem = poolQ.StemLatex
+		if isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) {
+			suppressAI = true
+		} else {
+			poolAnal = poolQ.AnalysisLatex
+		}
+	}
+	if suppressAI {
+		tmAnal = ""
 	}
 	if dq != nil {
-		dqStem, dqAnal = dq.StemLatex, dq.AnalysisLatex
+		dqStem = dq.StemLatex
 	}
 	stuWrong := qr.StudentAnswerLatex
 	if stuWrong == "" && sm != nil && deref(sm.QuestionResultID) == qr.ID {
@@ -213,7 +227,7 @@ func buildClassStudentMistakeItem(
 		QuestionNo: qr.QuestionNo, Page: pagePtr, Verdict: qr.Verdict, ErrorTag: qr.ErrorTag,
 		StemLatex:         firstNonEmpty(tmStem, pqStem, poolStem, dqStem, deref(qr.WrongExcerptLatex), smStem),
 		StudentWrongLatex: stuWrong,
-		AnalysisLatex:     firstNonEmpty(tmAnal, pqAnal, poolAnal, dqAnal),
+		AnalysisLatex:     firstNonEmpty(tmAnal, pqAnal, poolAnal),
 		Comment:           qr.Comment, FigureSvg: figSvg, FigureMode: figMode,
 		HasFigureImage: figURL != nil, FigureImageURL: figURL,
 		Parts: parts, OptionsJson: opts, StructuredOptions: structOpts,

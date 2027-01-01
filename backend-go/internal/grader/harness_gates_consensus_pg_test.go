@@ -99,8 +99,43 @@ func TestNormalizeQuestionNoAndSafetyGates(t *testing.T) {
 			t.Fatalf("multi-choice %q must preserve partial credit, got %+v", multiAns, multiChoice)
 		}
 	}
+	sc4 := 4.0
+	for _, tc := range []struct {
+		stuOpt string
+		stdAns string
+	}{
+		{"AC", "A,C"},
+		{"A、B", "B, A"},
+		{"C, B, A", "$A, B, C$"},
+		{"BD", "\\text{B、D}"},
+	} {
+		normOpt := tc.stuOpt
+		fullMulti := grader.EnforceSafetyGates(grader.GradedQuestion{
+			QuestionNo: "5", Page: 1, Verdict: "correct", Score: &sc4, MaxScore: 4, Status: "ok",
+			StudentAnswerLatex: tc.stuOpt, SelectedOption: &normOpt,
+		}, &grader.StandardItem{No: "5", Kind: "choice", MaxScore: 4, AnswerLatex: tc.stdAns})
+		if fullMulti.Status != "ok" || fullMulti.Score == nil || *fullMulti.Score != 4 {
+			t.Fatalf("0422-P0-4: full-score multi-choice (%q vs %q) falsely blocked: %+v", tc.stuOpt, tc.stdAns, fullMulti)
+		}
+	}
 
-	// 5. Multi-root equations & inequalities in CanonValueEqual / CanonConsensusKey (P0-3).
+	// 5. Multi-root equations (including A \pm B & (A \pm B)/C), signed fractions, & inequalities (P0-3 & 0422-P0-4).
+	if !grader.CanonValueEqual("x = 1 \\pm \\sqrt{2}", "x_1 = 1 + \\sqrt{2}, x_2 = 1 - \\sqrt{2}") {
+		t.Fatal("0422-P0-4: x = 1 \\pm \\sqrt{2} must equal x_1 = 1+\\sqrt{2}, x_2 = 1-\\sqrt{2}")
+	}
+	if !grader.CanonValueEqual("x = \\frac{-1 \\pm \\sqrt{5}}{2}", "x_1 = \\frac{-1+\\sqrt{5}}{2} \\text{ 或 } x_2 = \\frac{-1-\\sqrt{5}}{2}") {
+		t.Fatal("0422-P0-4: quadratic formula fraction \\frac{-1 \\pm \\sqrt{5}}{2} must expand to two roots")
+	}
+	singleRootOnPM := grader.EnforceSafetyGates(grader.GradedQuestion{
+		QuestionNo: "5b", Page: 1, Verdict: "correct", Score: &sc5, MaxScore: 5, Status: "ok",
+		StudentAnswerLatex: "x = 1 + \\sqrt{2}",
+	}, &grader.StandardItem{No: "5b", Kind: "written", MaxScore: 5, AnswerLatex: "x = 1 \\pm \\sqrt{2}"})
+	if singleRootOnPM.Status != "needs_review" {
+		t.Fatalf("0422-P0-4: missing root on x = 1 \\pm \\sqrt{2} must be intercepted on Verdict=correct: %+v", singleRootOnPM)
+	}
+	if !grader.CanonValueEqual("\\frac{-3}{2}", "-\\frac{3}{2}") || !grader.CanonValueEqual("\\frac{-3}{2}", "-1.5") {
+		t.Fatal("0422-P0-4: signed numerator fraction \\frac{-3}{2} must equal -\\frac{3}{2} and -1.5")
+	}
 	if grader.CanonValueEqual("x = -3", "x = 2 \\text{ 或 } x = -3") {
 		t.Fatal("incomplete single root x=-3 must NEVER equal two-root x=2 或 x=-3")
 	}
@@ -408,7 +443,22 @@ func TestRecheckOnlyGate1MultiModuleAndMathWitnessPG(t *testing.T) {
 			}
 			var receipt string
 			if allOK {
-				body := []byte(`{"policy_version":"math-gate-v1","passed":true,"landlock":"enforced_zero_fs"}`)
+				vItems := make([]map[string]string, 0, len(req.Queries))
+				for _, q := range req.Queries {
+					sum := sha256.Sum256([]byte(q.CandidateExpr))
+					vItems = append(vItems, map[string]string{
+						"name":             q.Name,
+						"candidate_sha256": hex.EncodeToString(sum[:]),
+					})
+				}
+				body, _ := json.Marshal(map[string]any{
+					"tenant_id":        strings.TrimSpace(req.TenantID),
+					"job_id":           strings.TrimSpace(req.JobID),
+					"policy_version":   "math-gate-v1",
+					"passed":           true,
+					"landlock":         "enforced_zero_fs",
+					"verified_queries": vItems,
+				})
 				mac := hmac.New(sha256.New, signKey)
 				mac.Write(body)
 				sig := hex.EncodeToString(mac.Sum(nil))

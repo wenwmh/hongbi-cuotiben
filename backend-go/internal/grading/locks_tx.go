@@ -10,6 +10,32 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
+func isStudentSubmissionSyncedTx(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	batch sqlcgen.Batch,
+	sub sqlcgen.Submission,
+) (bool, error) {
+	if sub.StudentID == nil || *sub.StudentID == "" || *sub.StudentID == batch.OwnerID {
+		return false, nil
+	}
+	asgns, err := q.ListAssignmentsByBatchID(ctx, batch.ID)
+	if err != nil {
+		return false, err
+	}
+	if len(asgns) > 0 {
+		linkedAs, aErr := q.GetAssignmentSubmissionBySubmissionID(ctx, &sub.ID)
+		if aErr != nil {
+			if db.IsNotFound(aErr) {
+				return false, nil
+			}
+			return false, aErr
+		}
+		return linkedAs.State == "returned" && linkedAs.StudentID == *sub.StudentID, nil
+	}
+	return batch.Published && sub.Status == "done", nil
+}
+
 func syncReturnedStudentMistakeTx(
 	ctx context.Context,
 	q *sqlcgen.Queries,
@@ -20,18 +46,9 @@ func syncReturnedStudentMistakeTx(
 	nowTime time.Time,
 	retiredFigures, retiredCorrs *[]string,
 ) error {
-	if sub.StudentID == nil || *sub.StudentID == "" || *sub.StudentID == batch.OwnerID {
-		return nil
-	}
-	linkedAs, err := q.GetAssignmentSubmissionBySubmissionID(ctx, &sub.ID)
-	if err != nil {
-		if db.IsNotFound(err) {
-			return nil
-		}
+	okSync, err := isStudentSubmissionSyncedTx(ctx, q, batch, sub)
+	if err != nil || !okSync {
 		return err
-	}
-	if linkedAs.State != "returned" || linkedAs.StudentID != *sub.StudentID {
-		return nil
 	}
 	hasFormal := false
 	if batch.PaperID != nil {
@@ -91,9 +108,6 @@ func syncReturnedStudentMistakeTx(
 			synced.AnalysisLatex = ""
 			changed = true
 		}
-	} else if canUseDraft && synced.AnalysisLatex == "" && dq != nil && dq.AnalysisLatex != "" {
-		synced.AnalysisLatex = dq.AnalysisLatex
-		changed = true
 	}
 	if canUseDraft && synced.FigureSvg == nil && teacherMistake != nil && teacherMistake.FigureSvg != nil {
 		synced.FigureSvg = teacherMistake.FigureSvg
@@ -276,12 +290,11 @@ func lockResultEditUsersAndMistakesTx(
 	live sqlcgen.QuestionResult,
 ) (isReturnedStu bool, prevM *MistakeRow, prevStuM *MistakeRow, err error) {
 	userIDs := []string{liveBatch.OwnerID}
-	if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
-		if as, aErr := q.GetAssignmentSubmissionBySubmissionID(ctx, &sub.ID); aErr == nil &&
-			as.State == "returned" && as.StudentID == *sub.StudentID {
-			isReturnedStu = true
-			userIDs = append(userIDs, *sub.StudentID)
-		}
+	if okSync, sErr := isStudentSubmissionSyncedTx(ctx, q, liveBatch, sub); sErr != nil {
+		return false, nil, nil, sErr
+	} else if okSync {
+		isReturnedStu = true
+		userIDs = append(userIDs, *sub.StudentID)
 	}
 	sort.Strings(userIDs)
 	if _, err = q.LockUsersByIDs(ctx, userIDs); err != nil {

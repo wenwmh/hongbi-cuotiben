@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
@@ -76,9 +77,14 @@ func (w *GradeSubmissionWorker) maybeAutoSortRenderedPages(
 	timeout := autoSortTimeout(deps)
 	sortCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var onMeta func(agent.AIMeta)
-	if deps.RecordAuxUsage != nil {
-		onMeta = func(meta agent.AIMeta) { deps.RecordAuxUsage(batch.OwnerID, meta) }
+	onMeta := func(meta agent.AIMeta) {
+		if meta.CallID == "" {
+			meta.CallID = uuid.NewString()
+		}
+		PersistAuxUsageEvent(ctx, deps.Pool, batch.OwnerID, "helper", meta)
+		if deps.RecordAuxUsage != nil {
+			deps.RecordAuxUsage(batch.OwnerID, meta)
+		}
 	}
 	parsed, err := askSortPagesModel(sortCtx, deps.Engine, deps.AskOverride, *modelCfg, items, onMeta)
 	if err != nil {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { normalizeQuestionNo, type BatchDetail, type PaperQuestion } from '@hongbi/schema';
+import { canonicalQuestionSlotNo, type BatchDetail, type PaperQuestion } from '@hongbi/schema';
 import { ArrowDown, ArrowUp, Printer, Trash2 } from 'lucide-react';
 import { MathText } from '@/components/MathText';
 import { Select, Button, Input, ModalDialog, buttonVariants } from '@/components/ui/primitives';
@@ -58,10 +58,10 @@ export function BatchRemediationModal({
   });
   const loading = Boolean(batch.paperId && !assembled && paper.isFetching);
   const questions = new Map(paper.data?.questions.map((q) => [q.id, q]));
-  const drafts = new Map(batch.draftStandard?.questions.map((q) => [normalizeQuestionNo(q.no), q]));
+  const drafts = new Map(batch.draftStandard?.questions.map((q) => [canonicalQuestionSlotNo(q.no), q]));
   const rows = selected.map((row) => {
     const question = row.paperQuestionId ? questions.get(row.paperQuestionId) : undefined;
-    const draft = batch.paperId ? undefined : drafts.get(normalizeQuestionNo(row.questionNo));
+    const draft = batch.paperId ? undefined : drafts.get(canonicalQuestionSlotNo(row.questionNo));
     const resultId = row.samples?.find((sample) => sample.resultId?.trim())?.resultId?.trim();
     const item = question ? paperItem(question) : {
       key: row.key,

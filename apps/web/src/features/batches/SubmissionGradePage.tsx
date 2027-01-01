@@ -107,7 +107,8 @@ function prepareGradeWorkspace(state: ReturnType<typeof useGradeWorkspace>, subm
     isCurrentSubmission && submission.pageCount > 0 ? api.submissionPageUrl(submission.id, safePage, 'full') : null;
   const subMeta = getSubmissionStatusMeta(submission.status);
   const isLiveGrading = submission.status === 'queued' || submission.status === 'grading';
-  const remainingCount = isCurrentSubmission ? results.filter(requiresReview).length : submission.needsReviewCount;
+  const anomalyCount = submission.gradingAnomalies?.length ?? 0;
+  const remainingCount = isCurrentSubmission ? results.filter(requiresReview).length + anomalyCount : submission.needsReviewCount;
   const regradingCount = results.filter((r) => r.status === 'regrading').length;
   const settled = submission.maxScore === 0 ? results.filter(r => r.status === 'ok' && r.verdict !== 'review' && !requiresReview(r)) : [];
   const totalLabel = submission.maxScore === 0

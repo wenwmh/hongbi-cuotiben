@@ -25,7 +25,7 @@ WHERE paper_id = $1;
 
 -- name: ListPaperQuestionsLiteByPaper :many
 SELECT
-  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
@@ -38,7 +38,7 @@ ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC;
 
 -- name: ListPaperQuestionsLiteByIDs :many
 SELECT
-  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
@@ -188,7 +188,7 @@ SELECT
   question_no, page, pages, anchor_y, verdict, score, max_score, status,
   student_answer_latex, selected_option, answer_regions, answer_slice_key,
   part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
-  step_scores_overridden, error_tag, teacher_overridden, ai_meta, updated_at
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE id = $1;
 
@@ -198,7 +198,7 @@ SELECT
   question_no, page, pages, anchor_y, verdict, score, max_score, status,
   student_answer_latex, selected_option, answer_regions, answer_slice_key,
   part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
-  step_scores_overridden, error_tag, teacher_overridden, ai_meta, updated_at
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE submission_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC;
@@ -209,7 +209,7 @@ SELECT
   question_no, page, pages, anchor_y, verdict, score, max_score, status,
   student_answer_latex, selected_option, answer_regions, answer_slice_key,
   part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
-  step_scores_overridden, error_tag, teacher_overridden, ai_meta, updated_at
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE submission_id = ANY($1::text[])
 ORDER BY order_index ASC, id COLLATE "C" ASC;
@@ -220,7 +220,7 @@ SELECT
   question_no, page, pages, anchor_y, verdict, score, max_score, status,
   student_answer_latex, selected_option, answer_regions, answer_slice_key,
   part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
-  step_scores_overridden, error_tag, teacher_overridden, ai_meta, updated_at
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE id = ANY($1::text[]);
 

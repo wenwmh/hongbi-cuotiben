@@ -231,6 +231,10 @@ func (s *Service) mapAIError(reqCtx, opCtx context.Context, err error, timeoutMs
 	if se, ok := IsStatusError(err); ok {
 		return se
 	}
+	var hc interface{ HTTPStatus() int }
+	if errors.As(err, &hc) && hc.HTTPStatus() >= 400 {
+		return err
+	}
 	if errors.Is(err, ErrModelNotConfigured) {
 		return errConflict(ErrModelNotConfigured.Error())
 	}

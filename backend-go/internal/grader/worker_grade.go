@@ -113,46 +113,63 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		return nil
 	}
 
-	_, _ = updateState("grading", "正在渲染原卷", nil, curPageCount, curPageSetID)
-	rendered, renderedKeys, err := RenderSourcesToSubmissionStore(ctx, deps.PyTools, deps.Store, deps.WorkDir, procToken, claimed.SourceFiles, deps.Logger)
-	if err != nil {
-		for _, k := range renderedKeys {
-			_ = deps.Store.Delete(context.Background(), k)
+	var rendered []RenderedPageMeta
+	var docPageIDByPage map[int]string
+	var subAfterRender *sqlcgen.UpdateSubmissionStateRow
+	if reusedPages, reusedIDs, ok := w.tryReuseRenderedPagesForRun(ctx, q, claimed.ID, args.RunID, curPageSetID, curPageCount); ok {
+		rendered = reusedPages
+		docPageIDByPage = reusedIDs
+		subAfterRender, err = updateState("grading", "原卷已就绪，准备批改", nil, curPageCount, curPageSetID)
+		if err != nil {
+			return failAndCleanup(err)
 		}
-		return failAndCleanup(err)
-	}
-	rendered, err = w.maybeAutoSortRenderedPages(ctx, claimed, initBatch, procToken, rendered)
-	if err != nil {
-		for _, k := range renderedKeys {
-			_ = deps.Store.Delete(context.Background(), k)
+		if subAfterRender == nil {
+			return nil
 		}
-		return failAndCleanup(err)
-	}
+	} else {
+		pageSetToken := formatRunPageSetToken(args.RunID, procToken)
+		_, _ = updateState("grading", "正在渲染原卷", nil, curPageCount, curPageSetID)
+		var renderedKeys []string
+		rendered, renderedKeys, err = RenderSourcesToSubmissionStore(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageSetToken, claimed.SourceFiles, deps.Logger)
+		if err != nil {
+			for _, k := range renderedKeys {
+				_ = deps.Store.Delete(context.Background(), k)
+			}
+			return failAndCleanup(err)
+		}
+		rendered, err = w.maybeAutoSortRenderedPages(ctx, claimed, initBatch, pageSetToken, rendered)
+		if err != nil {
+			for _, k := range renderedKeys {
+				_ = deps.Store.Delete(context.Background(), k)
+			}
+			return failAndCleanup(err)
+		}
 
-	docPageIDByPage, err := w.persistSubmissionPages(ctx, claimed.ID, procToken, rendered)
-	if err != nil {
-		for _, k := range renderedKeys {
-			_ = deps.Store.Delete(context.Background(), k)
+		docPageIDByPage, err = w.persistSubmissionPages(ctx, claimed.ID, pageSetToken, rendered)
+		if err != nil {
+			for _, k := range renderedKeys {
+				_ = deps.Store.Delete(context.Background(), k)
+			}
+			return failAndCleanup(err)
 		}
-		return failAndCleanup(err)
-	}
-	subAfterRender, err := updateState("grading", "原卷渲染完成，准备批改", nil, int32(len(rendered)), &procToken)
-	if err != nil {
-		for _, k := range renderedKeys {
-			_ = deps.Store.Delete(context.Background(), k)
+		subAfterRender, err = updateState("grading", "原卷渲染完成，准备批改", nil, int32(len(rendered)), &pageSetToken)
+		if err != nil {
+			for _, k := range renderedKeys {
+				_ = deps.Store.Delete(context.Background(), k)
+			}
+			return failAndCleanup(err)
 		}
-		return failAndCleanup(err)
+		if subAfterRender == nil {
+			deps.RemoveSubmissionPages(context.Background(), claimed.ID, &pageSetToken, int32(len(rendered)))
+			return nil
+		}
+		// Commit succeeded with new page set; update mutable trackers BEFORE removing old pages!
+		oldPageSetID, oldPageCount := curPageSetID, curPageCount
+		curPageCount = int32(len(rendered))
+		newSetCopy := pageSetToken
+		curPageSetID = &newSetCopy
+		deps.RemoveSubmissionPages(context.WithoutCancel(ctx), claimed.ID, oldPageSetID, oldPageCount)
 	}
-	if subAfterRender == nil {
-		deps.RemoveSubmissionPages(context.Background(), claimed.ID, &procToken, int32(len(rendered)))
-		return nil
-	}
-	// Commit succeeded with new page set; update mutable trackers BEFORE removing old pages!
-	oldPageSetID, oldPageCount := curPageSetID, curPageCount
-	curPageCount = int32(len(rendered))
-	newSetCopy := procToken
-	curPageSetID = &newSetCopy
-	deps.RemoveSubmissionPages(context.WithoutCancel(ctx), claimed.ID, oldPageSetID, oldPageCount)
 
 	pages := make([]agent.PageImage, 0, len(rendered))
 	pageKeys := make(map[int]string, len(rendered))
@@ -182,6 +199,7 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 	refImages := renderBatchReferences(ctx, deps, batch.ReferenceFiles, batch.HighRes)
 	tools, execTool := agent.BuildPyToolsSet(agent.PyToolsBridgeConfig{
 		PyTools: deps.PyTools, WorkDir: deps.WorkDir, PageSourceKeys: pageKeys, Logger: deps.Logger,
+		TenantID: batch.OwnerID, JobID: claimed.ID,
 	})
 
 	var answerSheetNotice *string
@@ -243,7 +261,7 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 
 	sliceKeyByNorm := make(map[string]string)
 	for _, row := range preRows {
-		k := NormalizeQuestionNo(row.QuestionNo)
+		k := gradedRowMapKey(row)
 		effStatus := row.Status
 		if incompleteRecheckMessage(recheckAuditByNorm[k]) != "" {
 			effStatus = "needs_review"
@@ -257,7 +275,11 @@ func (w *GradeSubmissionWorker) RunSubmission(ctx context.Context, args queue.Gr
 		if len(row.AnswerRegions) == 0 && row.AnchorY == nil {
 			continue
 		}
-		sliceKey := BuildAnswerSliceKey(claimed.ID, row.QuestionNo)
+		sliceLabel := row.QuestionNo
+		if row.PaperItemID != "" {
+			sliceLabel = row.QuestionNo + "-" + row.PaperItemID[:min(8, len(row.PaperItemID))]
+		}
+		sliceKey := BuildAnswerSliceKey(claimed.ID, sliceLabel)
 		if ok, cropErr := CropAnswerSliceZeroCopy(ctx, deps.PyTools, deps.Store, deps.WorkDir, pageKeys, row.AnswerRegions, row.Page, row.AnchorY, sliceKey, deps.Logger); cropErr != nil {
 			return failAndCleanup(cropErr)
 		} else if ok {

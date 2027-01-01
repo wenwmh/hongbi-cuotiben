@@ -4,9 +4,56 @@ import (
 	"context"
 	"sort"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
+
+func loadBatchConsensusReturnStateTx(ctx context.Context, tx pgx.Tx, batchID string, hasAssignment *bool) (map[string]bool, error) {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM assignments WHERE batch_id = $1)`, batchID).Scan(hasAssignment); err != nil {
+		return nil, err
+	}
+	returnedSubs := make(map[string]bool)
+	if !*hasAssignment {
+		return returnedSubs, nil
+	}
+	retRows, rErr := tx.Query(ctx, `
+		SELECT asub.submission_id
+		FROM assignments a
+		JOIN assignment_submissions asub ON asub.assignment_id = a.id
+		WHERE a.batch_id = $1 AND asub.state = 'returned' AND asub.submission_id IS NOT NULL`, batchID)
+	if rErr != nil {
+		return nil, rErr
+	}
+	defer retRows.Close()
+	for retRows.Next() {
+		var rsid string
+		if sErr := retRows.Scan(&rsid); sErr != nil {
+			return nil, sErr
+		}
+		returnedSubs[rsid] = true
+	}
+	return returnedSubs, retRows.Err()
+}
+
+func finalizeConsensusReconcile(
+	ctx context.Context,
+	deps *WorkerDeps,
+	oldExportKeys, retiredFigs, retiredCorrs []string,
+	slicesToCrop []pendingConsensusSlice,
+	recalledEvents []BatchEventPayload,
+) {
+	if deps.Store != nil {
+		for _, k := range uniqueStrings(oldExportKeys) {
+			_ = deps.Store.Delete(ctx, k)
+		}
+	}
+	CleanupRetiredAssets(ctx, deps.Pool, deps.Store, retiredFigs, retiredCorrs)
+	cropConsensusSlices(ctx, deps, slicesToCrop)
+	for _, ev := range recalledEvents {
+		_ = PublishBatchEvent(ctx, deps.Pool, ev)
+	}
+}
 
 type consensusRowSnap struct {
 	SubID             string
@@ -75,8 +122,35 @@ func withdrawRecalledMistakesTx(
 		return nil, nil, err
 	}
 	rowByID := make(map[string]sqlcgen.QuestionResult, len(recalledRows))
+	questionIDSet := make(map[string]bool)
+	var slotLookupIDs []string
 	for _, r := range recalledRows {
 		rowByID[r.ID] = r
+		if r.QuestionID != nil && *r.QuestionID != "" {
+			questionIDSet[*r.QuestionID] = true
+		}
+		if sid := firstNonEmpty(derefStr(r.PaperQuestionID), derefStr(r.PaperItemID)); sid != "" {
+			slotLookupIDs = append(slotLookupIDs, sid)
+		}
+	}
+	if len(slotLookupIDs) > 0 {
+		sRows, sErr := q.DB().Query(ctx, `SELECT question_id FROM paper_items WHERE id = ANY($1::text[]) AND question_id <> ''`, uniqueStrings(slotLookupIDs))
+		if sErr != nil {
+			return nil, nil, sErr
+		}
+		for sRows.Next() {
+			var qid string
+			if sErr = sRows.Scan(&qid); sErr != nil {
+				sRows.Close()
+				return nil, nil, sErr
+			}
+			questionIDSet[qid] = true
+		}
+		if sErr = sRows.Err(); sErr != nil {
+			sRows.Close()
+			return nil, nil, sErr
+		}
+		sRows.Close()
 	}
 
 	studentIDSet := make(map[string]bool)
@@ -106,13 +180,28 @@ func withdrawRecalledMistakesTx(
 	for _, m := range ownerMistakes {
 		mistakeIDSet[m.ID] = true
 	}
+	recalledQIDs := make([]string, 0, len(questionIDSet))
+	for qid := range questionIDSet {
+		recalledQIDs = append(recalledQIDs, qid)
+	}
 	for _, sid := range studentIDs {
+		// Pre-lock ALL student mistakes tied either to recalledResultIDs OR to any effective question_id
+		// so SyncMistakeTx never dynamically acquires out-of-order FOR UPDATE locks on #13 mistakes.
 		sRows, serr := q.DB().Query(ctx, `
-			SELECT id FROM mistakes
-			WHERE owner_id = $1
-			  AND (question_result_id = ANY($2::text[])
-			       OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(coalesce(history_result_ids, '[]'::jsonb)) h(rid) WHERE h.rid = ANY($2::text[])))`,
-			sid, recalledResultIDs,
+			WITH matched AS (
+				SELECT id, question_id
+				FROM mistakes
+				WHERE owner_id = $1
+				  AND (question_result_id = ANY($2::text[])
+				       OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(coalesce(history_result_ids, '[]'::jsonb)) h(rid) WHERE h.rid = ANY($2::text[]))
+				       OR (cardinality($3::text[]) > 0 AND question_id = ANY($3::text[])))
+			)
+			SELECT m.id
+			FROM mistakes m
+			WHERE m.owner_id = $1
+			  AND (m.id IN (SELECT id FROM matched)
+			       OR (m.question_id IS NOT NULL AND m.question_id IN (SELECT question_id FROM matched WHERE question_id IS NOT NULL)))`,
+			sid, recalledResultIDs, recalledQIDs,
 		)
 		if serr != nil {
 			return nil, nil, serr

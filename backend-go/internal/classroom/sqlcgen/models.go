@@ -7,6 +7,7 @@ package sqlcgen
 import (
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/pgvector/pgvector-go"
 )
 
@@ -63,6 +64,8 @@ type Batch struct {
 	RequestID          *string
 	RequestFingerprint *string
 	CreatedAt          time.Time
+	AssessmentDate     pgtype.Date
+	AssessmentSource   *string
 }
 
 type Class struct {
@@ -249,6 +252,9 @@ type Question struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
 }
 
 type QuestionResult struct {
@@ -282,6 +288,20 @@ type QuestionResult struct {
 	RegradeOptions       []byte
 	Recheck              []byte
 	UpdatedAt            time.Time
+	ReviewHold           *string
+	ReviewEvidence       []byte
+	AssessedTopics       []byte
+	AssessedVersion      *string
+}
+
+type ResultReviewEvent struct {
+	ResultID  string
+	Version   time.Time
+	ActorID   string
+	Action    string
+	Verdict   string
+	Score     *float64
+	UndoToken *string
 }
 
 type Session struct {

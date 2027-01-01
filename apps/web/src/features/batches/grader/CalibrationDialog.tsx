@@ -1,4 +1,4 @@
-import { normalizeQuestionNo } from '@hongbi/schema';
+import { canonicalQuestionSlotNo } from '@hongbi/schema';
 import { formatQuestionHeading, formatScore } from '@/lib/format';
 import { Button, DialogActionBar, Field, ModalDialog, Textarea } from '@/components/ui/primitives';
 import { Checkbox } from '@/components/ui/controls';
@@ -68,6 +68,7 @@ export function CalibrationDialog({ model }: { model: GradeWorkspaceModel }) {
                 targetBatchId: batch.id,
                 targetSubmissionId: submissionId,
                 questionNo: calibrateItem.questionNo,
+                paperQuestionId: calibrateItem.paperQuestionId ?? calibrateItem.paperItemId ?? null,
                 exampleResultId: calibrateItem.id,
                 instructions: calibrateInstructions.trim() || undefined,
                 includeAlreadyOverridden: calibrateIncludeOverridden,
@@ -90,11 +91,16 @@ export function CalibrationDialog({ model }: { model: GradeWorkspaceModel }) {
             )}
           </div>
           {(() => {
-            const rows = (batchStatsQuery.data ?? []).filter(
-              (r) =>
-                normalizeQuestionNo(r.questionNo) ===
-                normalizeQuestionNo(calibrateItem.questionNo),
-            );
+            const itemSlotId = calibrateItem.paperQuestionId ?? calibrateItem.paperItemId ?? null;
+            const rows = (batchStatsQuery.data ?? []).filter((r) => {
+              if (itemSlotId && r.paperQuestionId) {
+                return r.paperQuestionId === itemSlotId;
+              }
+              return (
+                canonicalQuestionSlotNo(r.questionNo) ===
+                canonicalQuestionSlotNo(calibrateItem.questionNo)
+              );
+            });
             if (rows.length === 0) return null;
             const nonOverridden = rows.reduce((acc, r) => acc + (r.calibratableCount ?? 0), 0);
             const overriddenTargets = rows.reduce(

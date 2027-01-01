@@ -42,7 +42,9 @@ SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),coalesce(r.
         THEN coalesce(r.review_hold,'pending')
       ELSE 'resolved' END,
  coalesce(r.verdict,''),coalesce(r.score,0),coalesce(r.max_score,0),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb),false AS expected,
- (r.paper_item_id IS NOT NULL OR r.paper_question_id IS NOT NULL) AS has_slot
+ (r.paper_item_id IS NOT NULL OR r.paper_question_id IS NOT NULL) AS has_slot,
+ coalesce(r.paper_item_id,r.paper_question_id,'') AS slot_id,
+ coalesce(pi.order_index,r.order_index,0) AS slot_order
 FROM submissions s
 LEFT JOIN users u ON u.id=s.student_id
 LEFT JOIN question_results r ON r.submission_id=s.id
@@ -50,7 +52,7 @@ LEFT JOIN paper_items pi ON pi.id=coalesce(r.paper_item_id,r.paper_question_id) 
 LEFT JOIN questions q ON q.id=coalesce(r.question_id,pi.question_id) AND q.owner_id=$2
 WHERE s.batch_id=$1
 UNION ALL
-SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result','',0,0,'[]'::jsonb,true,true
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result','',0,0,'[]'::jsonb,true,true,pi.id,pi.order_index
 FROM submissions s JOIN batches b ON b.id=s.batch_id
 LEFT JOIN users u ON u.id=s.student_id
 JOIN papers p ON p.id=b.paper_id AND p.owner_id=b.owner_id
@@ -61,15 +63,17 @@ WHERE s.batch_id=$1 AND s.status='done'
  SELECT 1 FROM question_results r WHERE r.submission_id=s.id
  AND coalesce(r.paper_item_id,r.paper_question_id)=pi.id)
 UNION ALL
-SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'','','anomaly_pending','',0,0,'[]'::jsonb,false,true
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'','','anomaly_pending','',0,0,'[]'::jsonb,false,true,'',0
 FROM submissions s
 LEFT JOIN users u ON u.id=s.student_id
 WHERE s.batch_id=$1
   AND CASE WHEN jsonb_typeof(s.grading_anomalies)='array' THEN jsonb_array_length(s.grading_anomalies) ELSE 0 END > 0
-ORDER BY 1,expected,5,4`
+ORDER BY 1,expected,slot_order,5,4`
 
 type ReportRow struct {
 	ReportBlocker
+	SlotID          string
+	SlotOrder       int32
 	NormalizedNo    string
 	Verdict         string
 	Score, MaxScore float64
@@ -114,11 +118,12 @@ func ReadReportRows(ctx context.Context, db sqlcgen.DBTX, batchID, ownerID strin
 	unslottedNumbers := map[string]bool{}
 	for rows.Next() {
 		var item ReportBlocker
-		var verdict string
+		var verdict, slotID string
+		var slotOrder int32
 		var score, maxScore float64
 		var expected, hasSlot bool
 		var tags []string
-		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &verdict, &score, &maxScore, &tags, &expected, &hasSlot); err != nil {
+		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &verdict, &score, &maxScore, &tags, &expected, &hasSlot, &slotID, &slotOrder); err != nil {
 			return nil, gate, err
 		}
 		if item.SubmissionID != submission {
@@ -138,7 +143,7 @@ func ReadReportRows(ctx context.Context, db sqlcgen.DBTX, batchID, ownerID strin
 			continue
 		}
 
-		settled = append(settled, ReportRow{item, no, verdict, score, maxScore, tags})
+		settled = append(settled, ReportRow{item, slotID, slotOrder, no, verdict, score, maxScore, tags})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, gate, err

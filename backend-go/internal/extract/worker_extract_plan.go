@@ -34,7 +34,7 @@ type plannedExtractRow struct {
 func buildPlannedExtractRows(
 	rows []ExtractedQuestionRow,
 	crops cropBundle,
-	oldPQByNorm map[string]sqlcgen.ListPaperQuestionsByPaperIDRow,
+	oldPQsByNorm map[string][]sqlcgen.ListPaperQuestionsByPaperIDRow,
 	lockedPoolByID map[string]sqlcgen.LockQuestionsByIDsRow,
 	stamp time.Time,
 ) ([]plannedExtractRow, map[string]bool, map[string]int32, map[string]struct{}) {
@@ -45,8 +45,17 @@ func buildPlannedExtractRows(
 
 	for orderIdx, row := range rows {
 		normNo := NormalizeQuestionNo(row.No)
-		prevPQ, hadPrev := oldPQByNorm[normNo]
-		delete(oldPQByNorm, normNo)
+		var prevPQ sqlcgen.ListPaperQuestionsByPaperIDRow
+		hadPrev := false
+		if queue := oldPQsByNorm[normNo]; len(queue) > 0 {
+			prevPQ = queue[0]
+			hadPrev = true
+			if len(queue) == 1 {
+				delete(oldPQsByNorm, normNo)
+			} else {
+				oldPQsByNorm[normNo] = queue[1:]
+			}
+		}
 
 		slotID := uuid.NewString()
 		if hadPrev {
@@ -56,17 +65,17 @@ func buildPlannedExtractRows(
 
 		var stemFigKey *string
 		var stemAudit *figures.QualityAudit
-		if ca, ok := crops.StemByNormNo[normNo]; ok {
+		if ca, ok := crops.StemByIdx[orderIdx]; ok {
 			k := ca.Key
 			stemFigKey = &k
 			a := ca.Audit
 			stemAudit = &a
 		}
-		optCrops := crops.OptByNormNo[normNo]
-		partCrops := crops.PartByNormNo[normNo]
+		optCrops := crops.OptByIdx[orderIdx]
+		partCrops := crops.PartByIdx[orderIdx]
 
 		optLayout := normalizeOptionLayout(row.OptionLayout)
-		if splitLayout, ok := crops.AutoSplitLayoutByNormNo[normNo]; ok && splitLayout != "" {
+		if splitLayout, ok := crops.AutoSplitLayoutByIdx[orderIdx]; ok && splitLayout != "" {
 			optLayout = splitLayout
 		}
 		baseOpts := row.StructuredOptions
@@ -112,8 +121,8 @@ func buildPlannedExtractRows(
 		}
 
 		plannedID := ""
-		if crops.PoolQIDByNormNo != nil {
-			plannedID = crops.PoolQIDByNormNo[normNo]
+		if orderIdx < len(crops.PoolQIDByIdx) {
+			plannedID = crops.PoolQIDByIdx[orderIdx]
 		}
 		var resolvedQID string
 		prevCreatedAt := stamp

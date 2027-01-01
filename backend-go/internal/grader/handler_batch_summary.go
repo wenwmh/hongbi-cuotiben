@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"sort"
@@ -144,6 +145,8 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 
 	type qAcc struct {
 		questionNo string
+		hasSlot    bool
+		orderIdx   int32
 		attempts   int
 		sum        float64
 		maxSum     float64
@@ -175,11 +178,17 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 			return err
 		}
 		for _, qr := range qrs {
+			slotID := firstNonEmpty(derefStr(qr.PaperItemID), derefStr(qr.PaperQuestionID))
 			key := ReportQuestionNo(qr.QuestionNo)
+			if slotID != "" {
+				key = "slot:" + slotID
+			}
 			acc, ok := qMap[key]
 			if !ok {
-				acc = &qAcc{questionNo: qr.QuestionNo}
+				acc = &qAcc{questionNo: qr.QuestionNo, hasSlot: slotID != "", orderIdx: qr.OrderIndex}
 				qMap[key] = acc
+			} else if qr.OrderIndex < acc.orderIdx {
+				acc.orderIdx = qr.OrderIndex
 			}
 			acc.attempts++
 			if qr.Score != nil {
@@ -197,23 +206,54 @@ func (s *Service) handleBatchSummary(w http.ResponseWriter, r *http.Request) err
 	// Sort studentScores by anonymized alias so submission order does not leak original roster order.
 	sort.Slice(stuScores, func(i, j int) bool { return stuScores[i].Label < stuScores[j].Label })
 
-	qStats := make([]batchSummaryQuestionStat, 0, len(qMap))
+	type qStatWithOrder struct {
+		stat     batchSummaryQuestionStat
+		hasSlot  bool
+		orderIdx int32
+	}
+	orderedStats := make([]qStatWithOrder, 0, len(qMap))
 	for _, acc := range qMap {
 		denom := float64(max(1, acc.attempts))
 		comments := acc.comments
 		if comments == nil {
 			comments = []string{}
 		}
-		qStats = append(qStats, batchSummaryQuestionStat{
-			QuestionNo:     acc.questionNo,
-			Attempts:       acc.attempts,
-			AvgScore:       RoundScore2(acc.sum / denom),
-			MaxScore:       RoundScore2(acc.maxSum / denom),
-			ErrorRate:      math.Round((float64(acc.wrong)/denom)*1000) / 1000,
-			SampleComments: comments,
+		orderedStats = append(orderedStats, qStatWithOrder{
+			hasSlot:  acc.hasSlot,
+			orderIdx: acc.orderIdx,
+			stat: batchSummaryQuestionStat{
+				QuestionNo:     acc.questionNo,
+				Attempts:       acc.attempts,
+				AvgScore:       RoundScore2(acc.sum / denom),
+				MaxScore:       RoundScore2(acc.maxSum / denom),
+				ErrorRate:      math.Round((float64(acc.wrong)/denom)*1000) / 1000,
+				SampleComments: comments,
+			},
 		})
 	}
-	sort.Slice(qStats, func(i, j int) bool { return CompareQuestionNos(qStats[i].QuestionNo, qStats[j].QuestionNo) < 0 })
+	sort.Slice(orderedStats, func(i, j int) bool {
+		if orderedStats[i].hasSlot && orderedStats[j].hasSlot && orderedStats[i].orderIdx != orderedStats[j].orderIdx {
+			return orderedStats[i].orderIdx < orderedStats[j].orderIdx
+		}
+		if cmp := CompareQuestionNos(orderedStats[i].stat.QuestionNo, orderedStats[j].stat.QuestionNo); cmp != 0 {
+			return cmp < 0
+		}
+		return orderedStats[i].orderIdx < orderedStats[j].orderIdx
+	})
+	noCounts := make(map[string]int, len(orderedStats))
+	for _, it := range orderedStats {
+		noCounts[ReportQuestionNo(it.stat.QuestionNo)]++
+	}
+	noSeen := make(map[string]int, len(orderedStats))
+	qStats := make([]batchSummaryQuestionStat, len(orderedStats))
+	for i, it := range orderedStats {
+		nk := ReportQuestionNo(it.stat.QuestionNo)
+		noSeen[nk]++
+		if noCounts[nk] > 1 && noSeen[nk] > 1 {
+			it.stat.QuestionNo = fmt.Sprintf("M%d-%s", noSeen[nk], it.stat.QuestionNo)
+		}
+		qStats[i] = it.stat
+	}
 
 	var avgScore *float64
 	if scoredSubCount > 0 {

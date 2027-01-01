@@ -110,5 +110,14 @@ export const resultPatch = z
     !v.partResults && !v.stepScores && !v.stepScoreUpdate), '单独提交小问采分点和版本')
   .refine((v) => !(v.stepScores !== undefined && v.stepScoreUpdate !== undefined), '不可同时提交整组与单步步骤分')
   .refine((v) => Object.keys(v).some((k) => k !== 'expectedUpdatedAt'), '请提供至少一项需要修改的字段');
+export const gradingAnomaly = z.object({
+  kind: z.string(),
+  questionNo: z.string(),
+  score: z.number().nullable().optional(),
+  maxScore: z.number().optional(),
+  verdict: z.string().optional(),
+  detail: z.string(),
+});
+export type GradingAnomaly = z.output<typeof gradingAnomaly>;
 export type ResultPatch = z.input<typeof resultPatch>;
 export type StepScoreUpdate = z.output<typeof stepScoreUpdate>;

@@ -1,11 +1,45 @@
 package exports
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
+
+func isUnverifiedAIExportQuestion(poolStatus, answerSource string) bool {
+	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+}
+
+func isPendingRecheckExport(raw []byte) bool {
+	if len(raw) < 2 {
+		return false
+	}
+	var rc struct {
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(raw, &rc) == nil && rc.Status == "pending"
+}
+
+func isWrongExportVerdict(v string) bool {
+	return v == "wrong" || v == "partial" || v == "blank"
+}
+
+func isSettledExportResult(status, verdict, questionNo string, score *float64, reviewHold *string, recheck []byte) bool {
+	if status != "ok" || score == nil || verdict == "review" || reviewHold != nil || isPendingRecheckExport(recheck) || qno.IsPlaceholderQuestionNo(questionNo) {
+		return false
+	}
+	return verdict == "correct" || isWrongExportVerdict(verdict)
+}
+
+func isConfirmedWrongExportResult(status, verdict, questionNo string, score *float64, maxScore float64, reviewHold *string, recheck []byte) bool {
+	if !isSettledExportResult(status, verdict, questionNo, score, reviewHold, recheck) || !isWrongExportVerdict(verdict) {
+		return false
+	}
+	return *score < maxScore || (maxScore == 0 && *score == 0)
+}
 
 func checkOwner(actor Actor, ownerID string) error {
 	if actor.Role == "admin" || actor.ID == ownerID {
@@ -133,12 +167,20 @@ func cleanHistoricalMistakeFields(
 	}
 	// Stale mistake cache conflicted with authoritative question; clear cached fields.
 	if matchedSlot != nil {
-		return matchedSlot.StemLatex, matchedSlot.AnalysisLatex,
+		anaOut := matchedSlot.AnalysisLatex
+		if isUnverifiedAIExportQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) {
+			anaOut = ""
+		}
+		return matchedSlot.StemLatex, anaOut,
 			ptrStr(matchedSlot.FigureSvg), ptrStr(matchedSlot.FigureImageKey),
 			matchedSlot.FigureMode, matchedSlot, true
 	}
 	if pool != nil && pool.ID == id {
-		return pool.StemLatex, pool.AnalysisLatex,
+		anaOut := pool.AnalysisLatex
+		if isUnverifiedAIExportQuestion(pool.PoolStatus, pool.AnswerSource) {
+			anaOut = ""
+		}
+		return pool.StemLatex, anaOut,
 			ptrStr(pool.FigureSvg), ptrStr(pool.FigureImageKey),
 			pool.FigureMode, nil, true
 	}
@@ -167,6 +209,7 @@ func buildQuestionFromSources(
 		FigureKind:   "none",
 		FigureMode:   "auto",
 	}
+	suppressAIAnalysis := false
 	if pq != nil {
 		eq.Kind = pq.Kind
 		eq.MaxScore = pq.MaxScore
@@ -176,7 +219,11 @@ func buildQuestionFromSources(
 		eq.OptionLayout = pq.OptionLayout
 		eq.Parts = DecodeJSON[[]QuestionPart](pq.Parts)
 		eq.AnswerLatex = strings.TrimSpace(pq.AnswerLatex)
-		eq.AnalysisLatex = strings.TrimSpace(pq.AnalysisLatex)
+		if isUnverifiedAIExportQuestion(pq.PoolStatus, pq.AnswerSource) {
+			suppressAIAnalysis = true
+		} else {
+			eq.AnalysisLatex = strings.TrimSpace(pq.AnalysisLatex)
+		}
 		eq.AnswerSource = pq.AnswerSource
 		eq.FigureKind = pq.FigureKind
 		eq.HasDiagramSpec = isNonNullJSON(pq.DiagramSpec)
@@ -189,6 +236,10 @@ func buildQuestionFromSources(
 		eq.Rubric = DecodeJSON[[]RubricItem](pq.Rubric)
 	}
 	if pool != nil {
+		if isUnverifiedAIExportQuestion(pool.PoolStatus, pool.AnswerSource) {
+			suppressAIAnalysis = true
+			eq.AnalysisLatex = ""
+		}
 		if pq == nil {
 			eq.Kind = pool.Kind
 			eq.MaxScore = pool.DefaultMaxScore
@@ -211,7 +262,7 @@ func buildQuestionFromSources(
 		if eq.AnswerLatex == "" {
 			eq.AnswerLatex = strings.TrimSpace(pool.AnswerLatex)
 		}
-		if eq.AnalysisLatex == "" {
+		if eq.AnalysisLatex == "" && !suppressAIAnalysis {
 			eq.AnalysisLatex = strings.TrimSpace(pool.AnalysisLatex)
 		}
 		if eq.AnswerSource == "none" {
@@ -249,6 +300,9 @@ func buildQuestionFromSources(
 	mImgKey = ptrStr(figurepolicy.ReusableImageKey(eq.FigureKind, &mImgKey))
 	trimMStem := strings.TrimSpace(mStem)
 	trimMAna := strings.TrimSpace(mAna)
+	if suppressAIAnalysis {
+		trimMAna = ""
+	}
 	if mistakeFirst {
 		if trimMStem != "" {
 			eq.StemLatex = trimMStem
@@ -289,9 +343,6 @@ func buildQuestionFromSources(
 	if eq.AnswerLatex == "" && dq != nil {
 		eq.AnswerLatex = strings.TrimSpace(dq.AnswerLatex)
 	}
-	if eq.AnalysisLatex == "" && dq != nil {
-		eq.AnalysisLatex = strings.TrimSpace(dq.AnalysisLatex)
-	}
 	if len(eq.Rubric) == 0 && dq != nil {
 		eq.Rubric = dq.Rubric
 	}
@@ -302,7 +353,7 @@ func buildQuestionFromSources(
 	if pool != nil {
 		eq.ApplyPoolStatus(pool.PoolStatus)
 	}
-	eq.Parts = sanitizePartsAnswers(eq.Parts, includeAnswers, includeAnalysis)
+	eq.Parts = sanitizePartsAnswers(eq.Parts, includeAnswers, includeAnalysis && !suppressAIAnalysis)
 	if !includeAnswers {
 		eq.AnswerLatex = ""
 		eq.AnalysisLatex = ""

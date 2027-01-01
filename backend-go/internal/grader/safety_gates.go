@@ -103,8 +103,15 @@ func hasAnswerContradictionOnCorrect(studentRaw string, std *StandardItem) bool 
 			return true
 		}
 	}
-	if std.Kind == "choice" && strings.ToUpper(stu.Value) != strings.ToUpper(ref.Value) {
-		return true
+	if std.Kind == "choice" {
+		stuLetters, ok1 := canonChoiceLetters(studentRaw)
+		refLetters, ok2 := canonChoiceLetters(std.AnswerLatex)
+		if ok1 && ok2 {
+			return stuLetters != refLetters
+		}
+		if strings.ToUpper(stu.Value) != strings.ToUpper(ref.Value) {
+			return true
+		}
 	}
 	return false
 }

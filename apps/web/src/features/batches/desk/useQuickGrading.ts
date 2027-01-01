@@ -159,6 +159,9 @@ export function useQuickGrading(
       }
 
       if (!batchId) {
+        const desiredHighRes = form.quickHighResOverride == null ? undefined : quickHighRes;
+        const desiredSolve = form.quickSolveOverride == null ? undefined : quickSolveBeforeGrade;
+        const desiredRecheck = form.quickRecheckOverride == null ? undefined : quickRecheckMode;
         quickCreatePayload.current ??= {
           requestId: quickRequestIds.current.batch,
           title: batchTitle,
@@ -167,9 +170,9 @@ export function useQuickGrading(
           paperId: null,
           providerId: desiredProviderId,
           ...(desiredTemplateId !== undefined ? { promptTemplateId: desiredTemplateId } : {}),
-          highRes: quickHighRes,
-          solveBeforeGrade: quickSolveBeforeGrade,
-          recheckMode: quickRecheckMode,
+          ...(desiredHighRes !== undefined ? { highRes: desiredHighRes } : {}),
+          ...(desiredSolve !== undefined ? { solveBeforeGrade: desiredSolve } : {}),
+          ...(desiredRecheck !== undefined ? { recheckMode: desiredRecheck } : {}),
           referenceText: '',
           instructions: trimmedInstructions,
           referenceFiles: [],
@@ -193,9 +196,9 @@ export function useQuickGrading(
           quickCreatePayload.current.assessmentDate !== assessment.assessmentDate ||
           quickCreatePayload.current.providerId !== desiredProviderId ||
           quickCreatePayload.current.instructions !== trimmedInstructions ||
-          quickCreatePayload.current.highRes !== quickHighRes ||
-          quickCreatePayload.current.solveBeforeGrade !== quickSolveBeforeGrade ||
-          quickCreatePayload.current.recheckMode !== quickRecheckMode ||
+          quickCreatePayload.current.highRes !== desiredHighRes ||
+          quickCreatePayload.current.solveBeforeGrade !== desiredSolve ||
+          quickCreatePayload.current.recheckMode !== desiredRecheck ||
           quickCreatePayload.current.promptTemplateId !== desiredTemplateId
         ) {
           throw new Error('已找回此前创建的任务，请再次提交以应用当前设置');

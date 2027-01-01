@@ -1,6 +1,7 @@
 package grading
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -11,6 +12,30 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
+
+func (s *Service) listHeldResultIDs(ctx context.Context, subIDs []string) (map[string]bool, error) {
+	return queryHeldResultIDs(ctx, s.pool, subIDs)
+}
+
+func queryHeldResultIDs(ctx context.Context, db sqlcgen.DBTX, subIDs []string) (map[string]bool, error) {
+	held := make(map[string]bool)
+	if len(subIDs) == 0 || db == nil {
+		return held, nil
+	}
+	rows, err := db.Query(ctx, `SELECT id FROM question_results WHERE submission_id = ANY($1::text[]) AND review_hold IS NOT NULL`, subIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid string
+		if err := rows.Scan(&rid); err != nil {
+			return nil, err
+		}
+		held[rid] = true
+	}
+	return held, rows.Err()
+}
 
 var (
 	verdictSymbolMap = map[string]string{
@@ -100,15 +125,23 @@ func formatScoreOrReview(v *float64) string {
 }
 
 func formatAnnotationText(r sqlcgen.QuestionResult, mode string) string {
+	return formatAnnotationTextWithHold(r, mode, nil)
+}
+
+func formatAnnotationTextWithHold(r sqlcgen.QuestionResult, mode string, held map[string]bool) string {
 	qNo := sanitizeAnnotationSegment(r.QuestionNo)
 	if qNo == "" {
 		qNo = strings.TrimSpace(r.QuestionNo)
+	}
+	maxVal := r.MaxScore
+	if !isSettledGradingResult(r, held) {
+		head := fmt.Sprintf("? %s：待核/%s", qNo, formatCompactNumber(&maxVal))
+		return truncateAnnotationCodePoints(head, 150, false)
 	}
 	sym := verdictSymbolMap[r.Verdict]
 	if sym == "" {
 		sym = "?"
 	}
-	maxVal := r.MaxScore
 	head := fmt.Sprintf("%s %s：%s/%s", sym, qNo, formatScoreOrReview(r.Score), formatCompactNumber(&maxVal))
 	if mode == "compact" || r.Verdict == "correct" {
 		return truncateAnnotationCodePoints(head, 150, false)

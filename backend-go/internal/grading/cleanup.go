@@ -33,23 +33,30 @@ func canRegradeTx(ctx context.Context, q *sqlcgen.Queries, paperID *string, resu
 	if err != nil {
 		return false, err
 	}
-	byNo := make(map[string]sqlcgen.ListPaperQuestionsByPaperIDRow, len(slots))
+	byID := make(map[string]sqlcgen.ListPaperQuestionsByPaperIDRow, len(slots))
+	byNo := make(map[string][]sqlcgen.ListPaperQuestionsByPaperIDRow, len(slots))
 	for _, sl := range slots {
-		byNo[normalizeQuestionNo(sl.No)] = sl
+		byID[sl.ID] = sl
+		nk := normalizeQuestionNo(sl.No)
+		byNo[nk] = append(byNo[nk], sl)
 	}
 	for _, r := range rows {
 		if r.QuestionID == nil || *r.QuestionID == "" {
 			continue
 		}
-		sl, ok := byNo[normalizeQuestionNo(r.QuestionNo)]
-		if !ok || sl.QuestionID != *r.QuestionID {
-			return false, nil
+		slotID := r.PaperItemID
+		if slotID == nil || *slotID == "" {
+			slotID = r.PaperQuestionID
 		}
-		slotID := r.PaperQuestionID
-		if slotID == nil {
-			slotID = r.PaperItemID
+		if slotID != nil && *slotID != "" {
+			sl, ok := byID[*slotID]
+			if !ok || sl.QuestionID != *r.QuestionID {
+				return false, nil
+			}
+			continue
 		}
-		if slotID != nil && *slotID != "" && sl.ID != *slotID {
+		cands := byNo[normalizeQuestionNo(r.QuestionNo)]
+		if len(cands) != 1 || cands[0].QuestionID != *r.QuestionID {
 			return false, nil
 		}
 	}

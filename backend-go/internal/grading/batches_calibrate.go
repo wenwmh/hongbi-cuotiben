@@ -14,6 +14,7 @@ import (
 
 type calibrateQuestionReq struct {
 	QuestionNo               string   `json:"questionNo"`
+	PaperQuestionID          *string  `json:"paperQuestionId"`
 	ExampleResultIDs         []string `json:"exampleResultIds"`
 	Instructions             *string  `json:"instructions"`
 	IncludeAlreadyOverridden bool     `json:"includeAlreadyOverridden"`
@@ -35,6 +36,14 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 	req.QuestionNo = strings.TrimSpace(req.QuestionNo)
 	if req.QuestionNo == "" || len([]rune(req.QuestionNo)) > 64 || !noNul(req.QuestionNo) {
 		return errBadRequest("数据校验失败")
+	}
+	targetSlotID := ""
+	if req.PaperQuestionID != nil && strings.TrimSpace(*req.PaperQuestionID) != "" {
+		validSlot, vErr := validateID(strings.TrimSpace(*req.PaperQuestionID))
+		if vErr != nil {
+			return vErr
+		}
+		targetSlotID = validSlot
 	}
 	if req.Instructions != nil && (!noNul(*req.Instructions) || len([]rune(*req.Instructions)) > 100000) {
 		return errBadRequest("数据校验失败")
@@ -87,7 +96,7 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 			return calOutcome{}, err
 		}
 		subByID := make(map[string]sqlcgen.Submission)
-		var candIDs []string
+		var allNormMatches []sqlcgen.QuestionResult
 		for _, ls := range lockedSubs {
 			if ls.Status != "done" {
 				continue
@@ -99,9 +108,39 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 			}
 			for _, qr := range qrs {
 				if normalizeQuestionNo(qr.QuestionNo) == targetNormNo {
-					candIDs = append(candIDs, qr.ID)
+					allNormMatches = append(allNormMatches, qr)
 				}
 			}
+		}
+		effSlotID := targetSlotID
+		if effSlotID == "" && len(req.ExampleResultIDs) > 0 {
+			exLookup := make(map[string]bool, len(req.ExampleResultIDs))
+			for _, eid := range req.ExampleResultIDs {
+				exLookup[eid] = true
+			}
+			for _, qr := range allNormMatches {
+				if exLookup[qr.ID] {
+					sid := derefStr(qr.PaperItemID)
+					if sid == "" {
+						sid = derefStr(qr.PaperQuestionID)
+					}
+					if sid != "" {
+						effSlotID = sid
+						break
+					}
+				}
+			}
+		}
+		var candIDs []string
+		for _, qr := range allNormMatches {
+			rowSlot := derefStr(qr.PaperItemID)
+			if rowSlot == "" {
+				rowSlot = derefStr(qr.PaperQuestionID)
+			}
+			if effSlotID != "" && rowSlot != "" && rowSlot != effSlotID {
+				continue
+			}
+			candIDs = append(candIDs, qr.ID)
 		}
 		sort.Strings(candIDs)
 		var matching []sqlcgen.QuestionResult

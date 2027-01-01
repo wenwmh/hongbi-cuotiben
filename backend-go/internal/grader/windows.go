@@ -112,6 +112,13 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 	var order []string
 	var windowMetas []*AIMeta
 
+	disambigQs, synthToOrig, slotsByNorm, hasDups := disambiguateStandardsForWindow(input.Questions)
+	winInput := input
+	if hasDups {
+		winInput.Questions = disambigQs
+	}
+	assignedSlotPage := make(map[string]int)
+
 	queue, err := Windows(input.Pages, WindowOptions{HighRes: input.HighRes})
 	if err != nil {
 		return nil, err
@@ -122,7 +129,7 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		rows, meta, err := GradeWindow(ctx, input, pages, "", false, nil)
+		rows, meta, err := GradeWindow(ctx, winInput, pages, "", false, nil)
 		if err != nil {
 			if len(pages) > 1 && isOutputTruncatedErr(err) {
 				mid := (len(pages) + 1) / 2
@@ -139,11 +146,57 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 		}
 		seenInWin := make(map[string]bool, len(rows))
 		for _, r := range rows {
+			if hasDups {
+				nk := NormalizeQuestionNo(r.QuestionNo)
+				cands := slotsByNorm[nk]
+				if len(cands) > 1 && r.PaperItemID == "" {
+					// LLM emitted bare repeated questionNo (e.g. "1" twice) instead of "M2-1":
+					// bind in reading order across distinct slots, or reuse same-page cross-window slot.
+					picked := ""
+					for _, c := range cands {
+						if c.PaperItemID == "" {
+							continue
+						}
+						sk := "slot:" + c.PaperItemID
+						if !seenInWin[sk] && assignedSlotPage[c.PaperItemID] == r.Page {
+							picked = c.PaperItemID
+							break
+						}
+					}
+					if picked == "" {
+						for _, c := range cands {
+							if c.PaperItemID != "" && assignedSlotPage[c.PaperItemID] == 0 {
+								picked = c.PaperItemID
+								break
+							}
+						}
+					}
+					if picked == "" {
+						picked = cands[len(cands)-1].PaperItemID
+					}
+					if picked != "" {
+						r.PaperItemID = picked
+						if assignedSlotPage[picked] == 0 {
+							assignedSlotPage[picked] = r.Page
+						}
+					}
+				} else if origStd, isSynth := synthToOrig[nk]; isSynth {
+					r.QuestionNo = origStd.No
+					r.PaperItemID = origStd.PaperItemID
+					if origStd.PaperItemID != "" && assignedSlotPage[origStd.PaperItemID] == 0 {
+						assignedSlotPage[origStd.PaperItemID] = r.Page
+					}
+				}
+			}
 			key := NormalizeQuestionNo(r.QuestionNo)
+			if hasDups && r.PaperItemID != "" {
+				key = "slot:" + r.PaperItemID
+			}
 			dupInWin := seenInWin[key]
 			seenInWin[key] = true
 			if existing, ok := unique[key]; ok {
 				merged := MergeDuplicateQuestion(existing, r)
+				merged.PaperItemID = firstNonEmpty(existing.PaperItemID, r.PaperItemID)
 				merged.SameWindowDuplicateCount = existing.SameWindowDuplicateCount + r.SameWindowDuplicateCount
 				if dupInWin {
 					merged.SameWindowDuplicateCount++

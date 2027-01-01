@@ -2,7 +2,6 @@ package classroom
 
 import (
 	"context"
-	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -90,7 +89,7 @@ WITH base AS (
     base.*,
     COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id) AS slot_lookup_id,
     COALESCE(pi.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pi.owner_id = base.batch_owner_id, false) AS slot_valid,
-    pi.id AS pq_id, pi.question_id AS pq_qid, pq_q.stem_latex AS pq_stem, pq_q.analysis_latex AS pq_analysis,
+    pi.id AS pq_id, pi.question_id AS pq_qid, pq_q.pool_status AS pq_pool_status, pq_q.stem_latex AS pq_stem, pq_q.analysis_latex AS pq_analysis,
     pq_q.figure_svg AS pq_fig_svg, pq_q.figure_image_key AS pq_fig_key, pq_q.figure_mode AS pq_fig_mode,
     hongbi_apply_part_scores_override(pq_q.parts, pi.part_scores_override) AS pq_parts,
     pq_q.options_json AS pq_options_json, pq_q.structured_options AS pq_structured_options,
@@ -106,7 +105,7 @@ WITH base AS (
     COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid, CASE WHEN j.slot_valid THEN j.pq_qid END) AS resolved_qid,
     COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid) AS hist_id,
     COALESCE(q.id IS NOT NULL AND (j.batch_id IS NULL OR (j.batch_owner_id IS NOT NULL AND q.owner_id = j.batch_owner_id)), false) AS pool_valid,
-    q.id AS q_id, q.stem_latex AS q_stem, q.analysis_latex AS q_analysis,
+    q.id AS q_id, q.pool_status AS q_pool_status, q.stem_latex AS q_stem, q.analysis_latex AS q_analysis,
     q.figure_svg AS q_fig_svg, q.figure_image_key AS q_fig_key, q.figure_mode AS q_fig_mode,
     q.parts AS q_parts, q.options_json AS q_options_json, q.structured_options AS q_structured_options,
     q.option_layout AS q_option_layout, q.figure_kind AS q_figure_kind, q.answer_source AS q_answer_source
@@ -157,8 +156,8 @@ WITH base AS (
     END AS content_stem,
     CASE
       WHEN f.use_hist_source IS NOT TRUE THEN f.m_analysis
-      WHEN f.hist_matched IS TRUE THEN COALESCE(f.pq_analysis, '')
-      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id THEN COALESCE(f.q_analysis, '')
+      WHEN f.hist_matched IS TRUE AND NOT (f.pq_pool_status <> 'verified' AND f.pq_answer_source IN ('ai_generated', 'ai_unverified')) THEN COALESCE(f.pq_analysis, '')
+      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id AND NOT (f.q_pool_status <> 'verified' AND f.q_answer_source IN ('ai_generated', 'ai_unverified')) THEN COALESCE(f.q_analysis, '')
       ELSE ''
     END AS content_analysis,
     CASE
@@ -194,36 +193,17 @@ SELECT
     WHEN c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN
       COALESCE(
         NULLIF(c.content_analysis, ''),
-        NULLIF(CASE WHEN c.pq_matched IS TRUE THEN c.pq_analysis END, ''),
-        NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, ''),
+        NULLIF(CASE WHEN c.pq_matched IS TRUE AND NOT (c.pq_pool_status <> 'verified' AND c.pq_answer_source IN ('ai_generated', 'ai_unverified')) THEN c.pq_analysis END, ''),
+        NULLIF(CASE WHEN c.pool_valid IS TRUE AND NOT (c.q_pool_status <> 'verified' AND c.q_answer_source IN ('ai_generated', 'ai_unverified')) THEN c.q_analysis END, ''),
         ''
       )
     ELSE
       COALESCE(
         NULLIF(c.content_analysis, ''),
-        NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, ''),
+        NULLIF(CASE WHEN c.pool_valid IS TRUE AND NOT (c.q_pool_status <> 'verified' AND c.q_answer_source IN ('ai_generated', 'ai_unverified')) THEN c.q_analysis END, ''),
         ''
       )
   END AS base_analysis_latex,
-  CASE
-    WHEN c.show_answers IS TRUE
-      AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL
-      AND NULLIF(c.content_analysis, '') IS NULL
-      AND NULLIF(CASE WHEN c.pq_matched IS TRUE THEN c.pq_analysis END, '') IS NULL
-      AND NULLIF(CASE WHEN c.pool_valid IS TRUE THEN c.q_analysis END, '') IS NULL
-      AND c.batch_draft_standard IS NOT NULL
-      AND c.batch_draft_standard->>'status' = 'ready'
-      AND (
-        (c.pq_matched IS NOT TRUE AND c.slot_lookup_id IS NULL AND c.resolved_qid IS NULL)
-        OR (c.batch_has_formal_paper IS NOT TRUE AND c.pq_matched IS TRUE)
-      )
-    THEN c.batch_draft_standard->'questions'
-    ELSE NULL
-  END AS fallback_draft_questions,
-  CASE
-    WHEN c.show_answers IS TRUE AND c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN COALESCE(c.qr_comment, '')
-    ELSE ''
-  END AS fallback_qr_comment,
   c.content_fig_svg AS figure_svg,
   c.has_figure_image,
   c.content_fig_mode AS figure_mode,
@@ -293,23 +273,23 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 	out := []StudentMistakeView{}
 	for rows.Next() {
 		var (
-			id, title, stem, wrongLatex, baseAnal, fbComment string
-			figMode, optLayout, figKind, ansSrc              string
-			qID, figSvg, sliceKey, liveStem                  *string
-			clsID, clsName, asgnID, asgnTitle, batchTitle    *string
-			qrID, qNo                                        *string
-			attemptCnt                                       int32
-			qrPage                                           *int32
-			hasFigImg, canViewRes, hasSliceEv, fav, mast     bool
-			showAnswers, hasSource                           bool
-			fbDraftQs, rawParts, rawOpts, rawStruct, rawCorr []byte
-			qrUpdatedAt                                      *time.Time
-			createdAt, updatedAt                             time.Time
+			id, title, stem, wrongLatex, baseAnal string
+			figMode, optLayout, figKind, ansSrc   string
+			qID, figSvg, sliceKey, liveStem       *string
+			clsID, clsName, asgnID, asgnTitle     *string
+			batchTitle, qrID, qNo                 *string
+			attemptCnt                            int32
+			qrPage                                *int32
+			hasFigImg, canViewRes, hasSliceEv     bool
+			fav, mast, showAnswers, hasSource     bool
+			rawParts, rawOpts, rawStruct, rawCorr []byte
+			qrUpdatedAt                           *time.Time
+			createdAt, updatedAt                  time.Time
 		)
 		var orphaned bool
 		if err := rows.Scan(
 			&id, &qID, &attemptCnt, &title, &stem, &liveStem, &wrongLatex,
-			&baseAnal, &fbDraftQs, &fbComment, &figSvg, &hasFigImg, &figMode,
+			&baseAnal, &figSvg, &hasFigImg, &figMode,
 			&rawParts, &rawOpts, &rawStruct, &optLayout, &figKind, &ansSrc,
 			&canViewRes, &orphaned, &hasSliceEv, &sliceKey, &qrUpdatedAt,
 			&fav, &mast, &rawCorr, &showAnswers, &hasSource,
@@ -337,21 +317,6 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 		anal := ""
 		if showAnswers {
 			anal = baseAnal
-			if anal == "" && len(fbDraftQs) > 0 && qNo != nil {
-				var dqs []draftStandardQ
-				if json.Unmarshal(fbDraftQs, &dqs) == nil {
-					nNo := normalizeQuestionNo(*qNo)
-					for _, dq := range dqs {
-						if normalizeQuestionNo(dq.No) == nNo && dq.AnalysisLatex != "" {
-							anal = dq.AnalysisLatex
-							break
-						}
-					}
-				}
-			}
-			if anal == "" {
-				anal = fbComment
-			}
 		}
 
 		var sliceURL *string

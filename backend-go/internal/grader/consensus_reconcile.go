@@ -21,13 +21,14 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 	}
 	var recalledEvents []BatchEventPayload
 	var slicesToCrop []pendingConsensusSlice
-	var retiredFigs, retiredCorrs []string
+	var retiredFigs, retiredCorrs, oldExportKeys []string
 
 	err := runTxWithLockRetry(ctx, deps.Pool, func(tx pgx.Tx, q *sqlcgen.Queries) error {
 		recalledEvents = nil
 		slicesToCrop = nil
 		retiredFigs = nil
 		retiredCorrs = nil
+		oldExportKeys = nil
 
 		b, err := q.LockBatchByID(ctx, batchID)
 		if err != nil {
@@ -35,6 +36,15 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 				return nil
 			}
 			return err
+		}
+		var hasAssignment bool
+		returnedSubs, err := loadBatchConsensusReturnStateTx(ctx, tx, batchID, &hasAssignment)
+		if err != nil {
+			return err
+		}
+		// Offline published batches have already released settled grades to students; never mutate retroactively.
+		if b.Published && !hasAssignment {
+			return nil
 		}
 		liveFormal := hasFormalPaperRead(ctx, q, b.PaperID)
 		standards, err := loadBatchStandards(ctx, q, b, liveFormal)
@@ -157,7 +167,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 
 		plans := make(map[string]*consensusRecallPlan)
 		addRecall := func(obs consensusObs, prompt string) {
-			if obs.Row.TeacherOverridden || obs.Row.Status != "ok" {
+			if obs.Row.TeacherOverridden || obs.Row.Status != "ok" || returnedSubs[obs.Row.SubID] {
 				return
 			}
 			pl, ok := plans[obs.Row.ResultID]
@@ -207,7 +217,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 					if atomicObj && ob.Score != nil {
 						scoreCentsSet[ToScoreCents(*ob.Score)]++
 					}
-					if ob.Row.TeacherOverridden {
+					if ob.Row.TeacherOverridden || (returnedSubs[ob.Row.SubID] && ob.Row.Status == "ok") {
 						if goldVerdict == "" {
 							goldVerdict = ob.Verdict
 							if atomicObj && ob.Score != nil {
@@ -408,9 +418,15 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 				continue
 			}
 			sub := lockedSubs[sid]
-			subSaved, _, _, rerr := RecomputeSubmissionTx(ctx, q, sub, sub.Status, sub.ProgressText, sub.Error, sub.AnswerSheetWarning)
+			subSaved, oldExp, oldExpDet, rerr := RecomputeSubmissionTx(ctx, q, sub, sub.Status, sub.ProgressText, sub.Error, sub.AnswerSheetWarning)
 			if rerr != nil {
 				return rerr
+			}
+			if oldExp != nil && *oldExp != "" {
+				oldExportKeys = append(oldExportKeys, *oldExp)
+			}
+			if oldExpDet != nil && *oldExpDet != "" {
+				oldExportKeys = append(oldExportKeys, *oldExpDet)
 			}
 			recalledEvents = append(recalledEvents, BatchEventPayload{
 				Type: "submission", BatchID: batchID, SubmissionID: sid,
@@ -424,11 +440,6 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 	if err != nil {
 		return err
 	}
-
-	CleanupRetiredAssets(ctx, deps.Pool, deps.Store, retiredFigs, retiredCorrs)
-	cropConsensusSlices(ctx, deps, slicesToCrop)
-	for _, ev := range recalledEvents {
-		_ = PublishBatchEvent(ctx, deps.Pool, ev)
-	}
+	finalizeConsensusReconcile(ctx, deps, oldExportKeys, retiredFigs, retiredCorrs, slicesToCrop, recalledEvents)
 	return nil
 }

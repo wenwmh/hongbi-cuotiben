@@ -9,9 +9,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 func (s *Service) promoteFastTx(
@@ -179,6 +179,9 @@ func (s *Service) promoteFastTx(
 				return nil, errConflict("该答卷尚未生成题目结果，无法固化为标准试卷")
 			}
 			for _, r := range seedRows {
+				if qno.IsPlaceholderQuestionNo(r.QuestionNo) {
+					continue
+				}
 				stem := ""
 				if r.WrongExcerptLatex != nil {
 					stem = strings.TrimSpace(*r.WrongExcerptLatex)
@@ -242,27 +245,18 @@ func (s *Service) promoteFastTx(
 		if err != nil {
 			return nil, err
 		}
-		defaultPoolStatus := "verified"
-		if req.SourceKind == "draft" {
-			defaultPoolStatus = "candidate"
-		}
-		if req.FromDraft && defaultPoolStatus == "verified" {
-			_, gate, gErr := grader.ReadReportRows(ctx, tx, liveBatch.ID, liveBatch.OwnerID)
-			if gErr != nil || !gate.CanGenerate {
-				defaultPoolStatus = "candidate"
-			}
-		}
+		// Stems, answers, analyses, and rubrics promoted from AI draft standards or AI-graded
+		// submissions have not yet been individually reviewed in the Paper Editor, so they MUST
+		// enter the pool as "candidate" ("incomplete" when placeholder stems) rather than "verified".
+		defaultPoolStatus := "candidate"
 		pqByNo := make(map[string]*sourceQuestionInfo, len(drafts))
 		for idx, dq := range drafts {
 			itemPoolStatus := defaultPoolStatus
-			if req.FromDraft && (strings.Contains(dq.analysis, "[多窗口定锚答案冲突待核]") || strings.Contains(dq.analysis, grader.UnverifiedGeometryAnchorTag)) && itemPoolStatus == "verified" {
-				itemPoolStatus = "candidate"
-			}
 			if strings.Contains(dq.stem, "可在试卷校对台补全原题干") || strings.Contains(dq.stem, "自由直批占位") || strings.Contains(dq.stem, "纯答题卡占位") {
 				itemPoolStatus = "incomplete"
 			}
 			ansSrc := "none"
-			if req.FromDraft && (strings.TrimSpace(dq.ans) != "" || strings.TrimSpace(dq.analysis) != "") {
+			if strings.TrimSpace(dq.ans) != "" || strings.TrimSpace(dq.analysis) != "" {
 				ansSrc = "ai_generated"
 			}
 			normText := papers.NormalizeLatexForSearch(dq.stem, nil)

@@ -111,7 +111,7 @@ func syncStudentMistakeTx(
 	latestHidesAnalysis := false
 	var latestQR *sqlcgen.QuestionResult
 	if existing != nil && !isNewAttempt && len(nextHist) > 0 && nextHist[len(nextHist)-1] != res.ID {
-		if lqr, err := q.GetQuestionResultByID(ctx, nextHist[len(nextHist)-1]); err == nil && isWrongVerdict(lqr.Verdict) {
+		if lqr, err := q.GetQuestionResultByID(ctx, nextHist[len(nextHist)-1]); err == nil && isConfirmedWrongResultTx(ctx, q, lqr) {
 			preserveLatest = true
 			latestQR = &lqr
 			latestHidesAnalysis = true

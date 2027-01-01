@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Layers } from 'lucide-react';
-import { normalizeQuestionNo } from '@hongbi/schema';
+import { canonicalQuestionSlotNo } from '@hongbi/schema';
 import type { BatchQuestionStat, BatchQuestionStatSample } from '@/lib/api';
 import { formatQuestionHeading, formatScore } from '@/lib/format';
 import { cn } from '@/components/ui/primitives';
@@ -47,11 +47,11 @@ export function buildSameQuestionEntries(
   siblingSubmissions: ReadonlyArray<{ id: string; label: string }>,
 ): SameQuestionEntry[] {
   if (!stats?.length || !currentQuestion) return [];
-  const normNo = normalizeQuestionNo(currentQuestion.questionNo);
+  const normNo = canonicalQuestionSlotNo(currentQuestion.questionNo);
   const byPaperQuestion = currentQuestion.paperQuestionId
     ? stats.filter((s) => s.paperQuestionId && s.paperQuestionId === currentQuestion.paperQuestionId)
     : [];
-  const byNormalizedNo = stats.filter((s) => normalizeQuestionNo(s.questionNo) === normNo);
+  const byNormalizedNo = stats.filter((s) => canonicalQuestionSlotNo(s.questionNo) === normNo);
   // 优先精确匹配 paperQuestionId，同时合入同批次同题号的历史/未绑定桶（如中途关联试卷前的答卷，不混入其他已绑定题目）
   const matchedStats = byPaperQuestion.length > 0
     ? [...byPaperQuestion, ...byNormalizedNo.filter((s) => !s.paperQuestionId && !byPaperQuestion.includes(s))]

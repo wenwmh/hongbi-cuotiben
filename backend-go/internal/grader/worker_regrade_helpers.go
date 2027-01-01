@@ -120,14 +120,23 @@ func canRegradeRow(ctx context.Context, q *sqlcgen.Queries, paperID *string, row
 	if err != nil {
 		return false
 	}
+	slotID := firstNonEmpty(derefStr(row.PaperItemID), derefStr(row.PaperQuestionID))
+	if slotID != "" {
+		for _, s := range slots {
+			if s.ID == slotID {
+				return s.QuestionID == effQID
+			}
+		}
+		return false
+	}
 	targetNorm := NormalizeQuestionNo(row.QuestionNo)
-	slotID := firstNonEmpty(derefStr(row.PaperQuestionID), derefStr(row.PaperItemID))
+	var hits []sqlcgen.ListPaperQuestionsByPaperIDRow
 	for _, s := range slots {
 		if NormalizeQuestionNo(s.No) == targetNorm {
-			return s.QuestionID == effQID && (slotID == "" || s.ID == slotID)
+			hits = append(hits, s)
 		}
 	}
-	return false
+	return len(hits) == 1 && hits[0].QuestionID == effQID
 }
 
 func stripRegionWarnings(regs []AnswerRegion) []AnswerRegion {

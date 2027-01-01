@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 )
@@ -67,10 +68,17 @@ func askSortPagesModel(
 	for i, item := range items {
 		pages[i] = agent.PageImage{Page: i + 1, Data: item.Data, MimeType: "image/jpeg"}
 	}
+	var metaRecorded atomic.Bool
+	wrapMeta := func(m agent.AIMeta) {
+		metaRecorded.Store(true)
+		if onMeta != nil {
+			onMeta(m)
+		}
+	}
 	runRes, err := runAsk(ctx, askOverride, engine, agent.RunRequest{
 		Config: modelCfg, SystemPrompt: sysPrompt, Pages: pages, OutputSchema: sortPagesModelSchema,
 		ImageDetail: agent.ImageDetailLow, MaxThinking: "low", MaxTokens: 2048, MaxTurns: 3,
-		OnMeta: onMeta,
+		OnMeta: wrapMeta,
 		Validate: func(raw any) (any, error) {
 			encoded, marshalErr := json.Marshal(raw)
 			if marshalErr != nil {
@@ -83,6 +91,9 @@ func askSortPagesModel(
 			return parsed, nil
 		},
 	})
+	if !metaRecorded.Load() && runRes != nil && (runRes.Meta.InputTokens > 0 || runRes.Meta.OutputTokens > 0 || runRes.Meta.CostUsd > 0 || runRes.Meta.CallID != "") {
+		wrapMeta(runRes.Meta)
+	}
 	if err != nil {
 		return rawSortPagesModelOutput{}, err
 	}

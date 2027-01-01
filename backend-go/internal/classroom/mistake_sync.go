@@ -184,13 +184,21 @@ func historicalMistakeView(
 	if matched != nil {
 		idCopy := matched.ID
 		m.PaperQuestionID = &idCopy
-		m.StemLatex, m.AnalysisLatex = matched.StemLatex, matched.AnalysisLatex
+		ana := matched.AnalysisLatex
+		if isUnverifiedAIQuestion(matched.PoolStatus, matched.AnswerSource) {
+			ana = ""
+		}
+		m.StemLatex, m.AnalysisLatex = matched.StemLatex, ana
 		m.FigureImageKey, m.FigureSvg, m.FigureMode = matched.FigureImageKey, matched.FigureSvg, matched.FigureMode
 		m.NormalizedText = matched.NormalizedText
 	} else {
 		m.PaperQuestionID = nil
 		if pool != nil && id != nil && pool.ID == *id {
-			m.StemLatex, m.AnalysisLatex = pool.StemLatex, pool.AnalysisLatex
+			ana := pool.AnalysisLatex
+			if isUnverifiedAIQuestion(pool.PoolStatus, pool.AnswerSource) {
+				ana = ""
+			}
+			m.StemLatex, m.AnalysisLatex = pool.StemLatex, ana
 			m.FigureImageKey, m.FigureSvg, m.FigureMode = pool.FigureImageKey, pool.FigureSvg, pool.FigureMode
 			m.NormalizedText = pool.NormalizedText
 		} else {
@@ -240,6 +248,34 @@ func normalizeHistoryIDs(ids []string) []string {
 
 func isWrongVerdict(v string) bool {
 	return v == "wrong" || v == "partial" || v == "blank"
+}
+
+func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
+	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+}
+
+func isPendingRecheckBytes(raw []byte) bool {
+	if len(raw) < 2 {
+		return false
+	}
+	var rc struct {
+		Status string `json:"status"`
+	}
+	return json.Unmarshal(raw, &rc) == nil && rc.Status == "pending"
+}
+
+func isSettledResult(status, verdict, questionNo string, score *float64, reviewHold *string, recheck []byte) bool {
+	if status != "ok" || score == nil || verdict == "review" || reviewHold != nil || isPendingRecheckBytes(recheck) || qno.IsPlaceholderQuestionNo(questionNo) {
+		return false
+	}
+	return verdict == "correct" || isWrongVerdict(verdict)
+}
+
+func isConfirmedWrongResult(status, verdict, questionNo string, score *float64, maxScore float64, reviewHold *string, recheck []byte) bool {
+	if !isSettledResult(status, verdict, questionNo, score, reviewHold, recheck) || !isWrongVerdict(verdict) {
+		return false
+	}
+	return *score < maxScore || (maxScore == 0 && *score == 0)
 }
 
 func deref(p *string) string {

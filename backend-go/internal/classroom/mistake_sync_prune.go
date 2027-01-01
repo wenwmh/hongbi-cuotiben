@@ -120,7 +120,7 @@ func checkPreserveLatestAttemptTx(
 		}
 		return false, zero, false, gErr
 	}
-	if !isWrongVerdict(lqr.Verdict) {
+	if !isConfirmedWrongResult(lqr.Status, lqr.Verdict, lqr.QuestionNo, lqr.Score, lqr.MaxScore, lqr.ReviewHold, lqr.Recheck) {
 		return false, zero, false, nil
 	}
 	lSub, sErr := qtx.GetSubmissionByID(ctx, lqr.SubmissionID)
@@ -165,7 +165,7 @@ func pruneCorrectAttemptTx(
 				return err
 			}
 			for _, r := range rows {
-				if isWrongVerdict(r.Verdict) {
+				if isConfirmedWrongResult(r.Status, r.Verdict, r.QuestionNo, r.Score, r.MaxScore, r.ReviewHold, r.Recheck) {
 					aliveByID[r.ID] = r
 				}
 			}
@@ -232,16 +232,25 @@ func pruneCorrectAttemptTx(
 
 		var fbPQIDPtr *string
 		origAnalysis := ""
+		suppressAI := false
 		if fbMatchedSlot != nil {
 			idCopy := fbMatchedSlot.ID
 			fbPQIDPtr = &idCopy
-			origAnalysis = fbMatchedSlot.AnalysisLatex
+			if isUnverifiedAIQuestion(fbMatchedSlot.PoolStatus, fbMatchedSlot.AnswerSource) {
+				suppressAI = true
+			} else {
+				origAnalysis = fbMatchedSlot.AnalysisLatex
+			}
 		} else if fbPool != nil {
-			origAnalysis = fbPool.AnalysisLatex
+			if isUnverifiedAIQuestion(fbPool.PoolStatus, fbPool.AnswerSource) {
+				suppressAI = true
+			} else {
+				origAnalysis = fbPool.AnalysisLatex
+			}
 		}
 
 		fbAnalysis := ""
-		if fbSub != nil && fbBatch != nil && fbBatch.Published && fbBatch.ShowAnswers {
+		if !suppressAI && fbSub != nil && fbBatch != nil && fbBatch.Published && fbBatch.ShowAnswers {
 			fbAsgns, aErr := qtx.ListAssignmentsByBatchIDs(ctx, []string{fbBatch.ID})
 			if aErr != nil {
 				return aErr

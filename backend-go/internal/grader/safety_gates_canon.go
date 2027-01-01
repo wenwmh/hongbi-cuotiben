@@ -26,10 +26,12 @@ var (
 	reAndAssignSplit = regexp.MustCompile(
 		`(?i)(?:[,，;；]|\\quad\b|\\qquad\b|\s+(?:和|与|且|and)\s+)`,
 	)
-	reIndexedVarLHS = regexp.MustCompile(`^([A-Za-z\p{Greek}]+)(?:_\{?\d+\}?|\d+)?$`)
-	rePlusMinusExpr = regexp.MustCompile(`^(?:\\pm|±)\s*(.+)$`)
-	reMidVarLeak    = regexp.MustCompile(`\s+[A-Za-z\\][A-Za-z0-9_{}]*\s*$`)
-	reSimpleParenID = regexp.MustCompile(`\(([A-Za-z0-9°]+)\)`)
+	reIndexedVarLHS     = regexp.MustCompile(`^([A-Za-z\p{Greek}]+)(?:_\{?\d+\}?|\d+)?$`)
+	rePlusMinusExpr     = regexp.MustCompile(`^(?:\\pm|±)\s*(.+)$`)
+	reMidVarLeak        = regexp.MustCompile(`\s+[A-Za-z\\][A-Za-z0-9_{}]*\s*$`)
+	reSimpleParenID     = regexp.MustCompile(`\(([A-Za-z0-9°]+)\)`)
+	reNegSimpleParenNum = regexp.MustCompile(`^\(-([0-9]+(?:\.[0-9]+)?°?)\)/`)
+	reChoiceDelimited   = regexp.MustCompile(`^[A-Ha-h](?:[\s,，、/;；+]+[A-Ha-h])+$`)
 )
 
 // IsPlanarGeometryStem detects planar geometry problems that benefit from 2D coordinate numerical witness verification.
@@ -88,11 +90,9 @@ func canonMathExpr(raw string) string {
 		"\\pm", "±",
 	).Replace(s)
 	s = reDegreeVariants.ReplaceAllString(s, "°")
-	for iter := 0; iter < 4 && reLatexFrac.MatchString(s); iter++ {
-		s = reLatexFrac.ReplaceAllString(s, "($1)/($2)")
-	}
-	for iter := 0; iter < 4 && reLatexSqrt.MatchString(s); iter++ {
+	for iter := 0; iter < 4 && (reLatexSqrt.MatchString(s) || reLatexFrac.MatchString(s)); iter++ {
 		s = reLatexSqrt.ReplaceAllString(s, "sqrt($1)")
+		s = reLatexFrac.ReplaceAllString(s, "($1)/($2)")
 	}
 	s = normalizeUndirectedSegments(s)
 	s = strings.Join(strings.Fields(s), "")
@@ -123,24 +123,62 @@ func canonMathExpr(raw string) string {
 		s = s[1 : len(s)-1]
 	}
 	s = reSimpleParenID.ReplaceAllString(s, "$1")
+	s = reNegSimpleParenNum.ReplaceAllString(s, "-$1/")
 	return s
 }
 
+func formatCanonicalNumberIfSimple(expr string) string {
+	if strings.Contains(expr, "/") && !strings.ContainsAny(expr, "+-*sqrt") {
+		// Keep simple rational fractions like "-3/2" intact unless additive numerator "(1+3)/2".
+		return expr
+	}
+	if strings.ContainsAny(expr, "+-") && strings.Contains(expr, "/") {
+		if v, ok := parseSimpleNumber(expr); ok && !strings.HasSuffix(strings.TrimSpace(expr), "°") {
+			rounded := math.Round(v*1e6) / 1e6
+			if math.Abs(v-rounded) <= 1e-9 && math.Abs(rounded-math.Round(rounded)) <= 1e-9 {
+				return strconv.FormatInt(int64(math.Round(rounded)), 10)
+			}
+		}
+	}
+	return expr
+}
+
 func expandPlusMinusValues(rhs string) ([]string, bool) {
-	m := rePlusMinusExpr.FindStringSubmatch(strings.TrimSpace(stripOuterMathDelims(rhs)))
-	if len(m) < 2 {
+	trimmed := strings.TrimSpace(stripOuterMathDelims(rhs))
+	if m := rePlusMinusExpr.FindStringSubmatch(trimmed); len(m) >= 2 {
+		base := canonMathExpr(m[1])
+		if base == "" || strings.Contains(base, "±") {
+			return nil, false
+		}
+		neg := "-" + base
+		if strings.HasPrefix(base, "-") {
+			neg = base[1:]
+		}
+		out := []string{formatCanonicalNumberIfSimple(canonMathExpr(neg)), formatCanonicalNumberIfSimple(base)}
+		sort.Strings(out)
+		if out[0] == out[1] {
+			return []string{out[0]}, true
+		}
+		return out, true
+	}
+	normed := canonMathExpr(trimmed)
+	if strings.Count(normed, "±") != 1 {
 		return nil, false
 	}
-	base := canonMathExpr(m[1])
-	if base == "" {
+	left, right, ok := strings.Cut(normed, "±")
+	if !ok || left == "" || right == "" {
 		return nil, false
 	}
-	neg := "-" + base
-	if strings.HasPrefix(base, "-") {
-		neg = base[1:]
+	branchPlus := formatCanonicalNumberIfSimple(canonMathExpr(left + "+" + right))
+	branchMinus := formatCanonicalNumberIfSimple(canonMathExpr(left + "-" + right))
+	if branchPlus == "" || branchMinus == "" {
+		return nil, false
 	}
-	out := []string{neg, base}
+	out := []string{branchMinus, branchPlus}
 	sort.Strings(out)
+	if out[0] == out[1] {
+		return []string{out[0]}, true
+	}
 	return out, true
 }
 
@@ -256,7 +294,15 @@ func parseCanonAnswer(raw string) canonAnswerParts {
 		reInequalityOrSystem.MatchString(cleaned) {
 		return canonAnswerParts{Value: canonMathExpr(cleaned)}
 	}
-	// Multi-root equations ("x=2 \text{ 或 } x=-3", "x_1=2, x_2=-3", "x=\pm 2") preserve the sorted root set.
+	// Delimited multi-choice option lists (e.g. "A, C", "A、B", "C, B, A") canonicalize to sorted letters ("AC", "AB", "ABC").
+	choiceCand := reLatexTextWrap.ReplaceAllString(norm.NFKC.String(cleaned), "$1")
+	choiceCand = strings.TrimSpace(reOptEdge.ReplaceAllString(reOptPrefix.ReplaceAllString(choiceCand, ""), ""))
+	if reChoiceDelimited.MatchString(choiceCand) {
+		if letters, ok := canonChoiceLetters(choiceCand); ok {
+			return canonAnswerParts{Value: letters}
+		}
+	}
+	// Multi-root equations ("x=2 \text{ 或 } x=-3", "x_1=2, x_2=-3", "x=\pm 2", "x=1\pm\sqrt{2}") preserve the sorted root set.
 	if mr, ok := tryParseMultiRootAnswer(cleaned); ok {
 		return mr
 	}
@@ -293,6 +339,11 @@ func CanonConsensusKey(raw string) string {
 
 // CanonValueEqual checks whether student and standard final answers represent the same canonical value.
 func CanonValueEqual(studentRaw, stdRaw string) bool {
+	if stuChoice, ok1 := canonChoiceLetters(studentRaw); ok1 {
+		if stdChoice, ok2 := canonChoiceLetters(stdRaw); ok2 && stuChoice == stdChoice {
+			return true
+		}
+	}
 	stu := parseCanonAnswer(studentRaw)
 	std := parseCanonAnswer(stdRaw)
 	if stu.Value == "" || std.Value == "" {
@@ -310,45 +361,4 @@ func CanonValueEqual(studentRaw, stdRaw string) bool {
 		}
 	}
 	return false
-}
-
-func parseSimpleNumber(s string) (float64, bool) {
-	t := strings.TrimSuffix(strings.TrimSpace(s), "°")
-	if t == "" {
-		return 0, false
-	}
-	if num, den, ok := strings.Cut(t, "/"); ok {
-		a, err1 := strconv.ParseFloat(num, 64)
-		b, err2 := strconv.ParseFloat(den, 64)
-		if err1 == nil && err2 == nil && math.Abs(b) > 1e-12 {
-			return a / b, true
-		}
-	}
-	v, err := strconv.ParseFloat(t, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, false
-	}
-	return v, true
-}
-
-func isSingleChoiceAnswer(raw string) bool {
-	s := norm.NFKC.String(stripOuterMathDelims(raw))
-	s = reLatexTextWrap.ReplaceAllString(s, "$1")
-	s = strings.ToUpper(strings.TrimSpace(s))
-	s = strings.NewReplacer(
-		"$", "", " ", "", "\t", "", "\n", "",
-		",", "", "，", "", "、", "", ";", "", "；", "",
-		".", "", "．", "", "(", "", ")", "", "（", "", "）", "",
-	).Replace(s)
-	if s == "" {
-		return false
-	}
-	seen := make(map[rune]bool, 4)
-	for _, r := range s {
-		if r < 'A' || r > 'H' {
-			return false
-		}
-		seen[r] = true
-	}
-	return len(seen) == 1
 }

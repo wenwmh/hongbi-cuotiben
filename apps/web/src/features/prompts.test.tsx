@@ -444,10 +444,12 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
           title: '九年级物理月考',
           promptTemplateId: 'builtin-grade-homework',
           highRes: false,
-          recheckMode: 'smart',
         }),
       );
     });
+    const createdArg = mockApi.createBatch.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect('recheckMode' in createdArg).toBe(false);
+    expect('solveBeforeGrade' in createdArg).toBe(false);
   });
 
   it('管理员切换他人班级再回教师传卷，显示和提交的默认要求都属于自己', async () => {

@@ -3,14 +3,19 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
@@ -240,11 +245,7 @@ func execVerifyGeometryNumeric(ctx context.Context, cfg PyToolsBridgeConfig, raw
 	if err != nil {
 		return ToolOutput{}, err
 	}
-	receiptValid := false
-	if resp.HasValidReceipt() {
-		vr, verr := cfg.PyTools.VerifyMathReceipt(ctx, resp.MathGateReceipt)
-		receiptValid = verr == nil && vr != nil && vr.OK && vr.Valid
-	}
+	receiptValid := verifyMathWitnessReceiptAndClaims(ctx, cfg.PyTools, req, resp)
 	ctxSess := MathWitnessSessionFromContext(ctx)
 	if ctxSess != nil {
 		ctxSess.Record(req, resp, receiptValid)
@@ -263,6 +264,70 @@ func execVerifyGeometryNumeric(ctx context.Context, cfg PyToolsBridgeConfig, raw
 		Text:    string(encoded),
 		Summary: summary,
 	}, nil
+}
+
+type mathReceiptClaims struct {
+	TenantID        string `json:"tenant_id"`
+	JobID           string `json:"job_id"`
+	PolicyVersion   string `json:"policy_version"`
+	Landlock        string `json:"landlock"`
+	Passed          bool   `json:"passed"`
+	VerifiedQueries []struct {
+		Name            string `json:"name"`
+		CandidateSHA256 string `json:"candidate_sha256"`
+	} `json:"verified_queries"`
+}
+
+func verifyMathWitnessReceiptAndClaims(
+	ctx context.Context,
+	py *pytools.Client,
+	req pytools.MathWitnessVerifyRequest,
+	resp *pytools.MathWitnessVerifyResponse,
+) bool {
+	if resp == nil || !resp.HasValidReceipt() {
+		return false
+	}
+	parts := strings.Split(strings.TrimSpace(resp.MathGateReceipt), ".")
+	if len(parts) != 3 || parts[0] != "math-v1" {
+		return false
+	}
+	body, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return false
+	}
+	if secret := strings.TrimSpace(os.Getenv("DIAGRAM_RECEIPT_SECRET")); secret != "" {
+		mac := hmac.New(sha256.New, []byte(secret))
+		_, _ = mac.Write(body)
+		gotSig, hexErr := hex.DecodeString(parts[2])
+		if hexErr != nil || !hmac.Equal(mac.Sum(nil), gotSig) {
+			return false
+		}
+	} else {
+		vr, verr := py.VerifyMathReceipt(ctx, resp.MathGateReceipt)
+		if verr != nil || vr == nil || !vr.OK || !vr.Valid {
+			return false
+		}
+	}
+	var claims mathReceiptClaims
+	if err := json.Unmarshal(body, &claims); err != nil {
+		return false
+	}
+	if !claims.Passed || claims.PolicyVersion != "math-gate-v1" || claims.Landlock != "enforced_zero_fs" {
+		return false
+	}
+	if claims.TenantID != strings.TrimSpace(req.TenantID) || claims.JobID != strings.TrimSpace(req.JobID) {
+		return false
+	}
+	if len(claims.VerifiedQueries) != len(req.Queries) {
+		return false
+	}
+	for i, q := range req.Queries {
+		sum := sha256.Sum256([]byte(q.CandidateExpr))
+		if claims.VerifiedQueries[i].Name != q.Name || claims.VerifiedQueries[i].CandidateSHA256 != hex.EncodeToString(sum[:]) {
+			return false
+		}
+	}
+	return true
 }
 
 func execPyMathTool(ctx context.Context, py *pytools.Client, path string, rawArgs json.RawMessage) (ToolOutput, error) {

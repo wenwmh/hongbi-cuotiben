@@ -1,6 +1,7 @@
 package grading
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -366,7 +367,9 @@ func (s *Service) handlePublishBatch(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
+	var retiredFigs, retiredCorrs []string
 	updated, err := withTransientRetry(r.Context(), func() (sqlcgen.Batch, error) {
+		retiredFigs, retiredCorrs = nil, nil
 		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
 		if err != nil {
 			return sqlcgen.Batch{}, err
@@ -410,6 +413,11 @@ func (s *Service) handlePublishBatch(w http.ResponseWriter, r *http.Request) err
 		if err != nil {
 			return sqlcgen.Batch{}, err
 		}
+		if saved.Published && (!live.Published || saved.ShowAnswers != live.ShowAnswers) {
+			if err := s.syncOfflineBatchStudentMistakesTx(r.Context(), tx, qtx, saved, s.now(), &retiredFigs, &retiredCorrs); err != nil {
+				return sqlcgen.Batch{}, err
+			}
+		}
 		if err := tx.Commit(r.Context()); err != nil {
 			return sqlcgen.Batch{}, err
 		}
@@ -418,6 +426,7 @@ func (s *Service) handlePublishBatch(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
+	s.cleanupRetiredAssets(context.Background(), retiredFigs, retiredCorrs, nil, nil)
 	return s.writeAssessment(w, r, http.StatusOK, updated)
 }
 

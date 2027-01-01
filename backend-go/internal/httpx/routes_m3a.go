@@ -122,6 +122,7 @@ func (b *m3aBridge) TakeAILimit(userID string) error {
 	return nil
 }
 func (b *m3aBridge) TakeUploadLimit(userID string) error { return b.s.TakeUploadLimit(userID) }
+func (b *m3aBridge) HandlesStudentAIBudget() bool        { return true }
 
 func (b *m3aBridge) DecodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) error {
 	return DecodeStrictJSON(w, r, maxBytes, dst)

@@ -9,11 +9,26 @@ import (
 )
 
 var (
-	reSpaces      = regexp.MustCompile(`\s+`)
-	reDoubleParen = regexp.MustCompile(`\(\((\d+)\)\)`)
-	reMultiDot    = regexp.MustCompile(`\.{2,}`)
-	dotReplacer   = strings.NewReplacer("、", ".", "。", ".", "．", ".")
+	reSpaces             = regexp.MustCompile(`\s+`)
+	reDoubleParen        = regexp.MustCompile(`\(\((\d+)\)\)`)
+	reMultiDot           = regexp.MustCompile(`\.{2,}`)
+	dotReplacer          = strings.NewReplacer("、", ".", "。", ".", "．", ".")
+	rePlaceholderQNo     = regexp.MustCompile(`(?i)^(?:未识别|未知|不明|无法识别|无题号|未标|待定|待确认|none|null|unknown|n/?a|\?+|？+)(?:题号?|题)?$`)
+	rePlaceholderQSubstr = regexp.MustCompile(`(?i)未识别题号|未知题号|无法识别题号|题号不明|无题号`)
 )
+
+// IsPlaceholderQuestionNo detects unrecognized/placeholder question numbers emitted when stems or numbers are cut off.
+func IsPlaceholderQuestionNo(raw string) bool {
+	cleaned := strings.TrimSpace(strings.ReplaceAll(raw, "\x00", ""))
+	if cleaned == "" {
+		return true
+	}
+	if rePlaceholderQNo.MatchString(cleaned) || rePlaceholderQSubstr.MatchString(cleaned) {
+		return true
+	}
+	bare := CanonicalSlotNo(cleaned)
+	return bare == "" || rePlaceholderQNo.MatchString(bare) || rePlaceholderQSubstr.MatchString(bare)
+}
 
 // DisplayBareNo normalizes circled/parenthesized/fullwidth numerals and whitespace
 // identically to packages/schema/src/questionNo.ts normalizeQuestionNo.

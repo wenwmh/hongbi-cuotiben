@@ -202,7 +202,7 @@ SELECT
   question_no, page, pages, anchor_y, verdict, score, max_score, status,
   student_answer_latex, selected_option, answer_regions, answer_slice_key,
   part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
-  step_scores_overridden, error_tag, teacher_overridden, ai_meta, updated_at
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE id = $1
 `
@@ -235,6 +235,8 @@ type GetQuestionResultByIDRow struct {
 	ErrorTag             *string
 	TeacherOverridden    bool
 	AiMeta               []byte
+	ReviewHold           *string
+	Recheck              []byte
 	UpdatedAt            time.Time
 }
 
@@ -269,6 +271,8 @@ func (q *Queries) GetQuestionResultByID(ctx context.Context, id string) (GetQues
 		&i.ErrorTag,
 		&i.TeacherOverridden,
 		&i.AiMeta,
+		&i.ReviewHold,
+		&i.Recheck,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -781,7 +785,7 @@ func (q *Queries) ListPaperItemQuestionIDs(ctx context.Context, paperID string) 
 
 const listPaperQuestionsLiteByIDs = `-- name: ListPaperQuestionsLiteByIDs :many
 SELECT
-  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
@@ -801,6 +805,7 @@ type ListPaperQuestionsLiteByIDsRow struct {
 	No                string
 	Kind              string
 	MaxScore          float64
+	PoolStatus        string
 	StemLatex         string
 	OptionsJson       []byte
 	StructuredOptions []byte
@@ -836,6 +841,7 @@ func (q *Queries) ListPaperQuestionsLiteByIDs(ctx context.Context, dollar_1 []st
 			&i.No,
 			&i.Kind,
 			&i.MaxScore,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
@@ -864,7 +870,7 @@ func (q *Queries) ListPaperQuestionsLiteByIDs(ctx context.Context, dollar_1 []st
 
 const listPaperQuestionsLiteByPaper = `-- name: ListPaperQuestionsLiteByPaper :many
 SELECT
-  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
@@ -885,6 +891,7 @@ type ListPaperQuestionsLiteByPaperRow struct {
 	No                string
 	Kind              string
 	MaxScore          float64
+	PoolStatus        string
 	StemLatex         string
 	OptionsJson       []byte
 	StructuredOptions []byte
@@ -920,6 +927,7 @@ func (q *Queries) ListPaperQuestionsLiteByPaper(ctx context.Context, paperID str
 			&i.No,
 			&i.Kind,
 			&i.MaxScore,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
@@ -1078,7 +1086,7 @@ SELECT
   question_no, page, pages, anchor_y, verdict, score, max_score, status,
   student_answer_latex, selected_option, answer_regions, answer_slice_key,
   part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
-  step_scores_overridden, error_tag, teacher_overridden, ai_meta, updated_at
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE id = ANY($1::text[])
 `
@@ -1111,6 +1119,8 @@ type ListQuestionResultsByIDsRow struct {
 	ErrorTag             *string
 	TeacherOverridden    bool
 	AiMeta               []byte
+	ReviewHold           *string
+	Recheck              []byte
 	UpdatedAt            time.Time
 }
 
@@ -1151,6 +1161,8 @@ func (q *Queries) ListQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 			&i.ErrorTag,
 			&i.TeacherOverridden,
 			&i.AiMeta,
+			&i.ReviewHold,
+			&i.Recheck,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -1169,7 +1181,7 @@ SELECT
   question_no, page, pages, anchor_y, verdict, score, max_score, status,
   student_answer_latex, selected_option, answer_regions, answer_slice_key,
   part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
-  step_scores_overridden, error_tag, teacher_overridden, ai_meta, updated_at
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE submission_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC
@@ -1203,6 +1215,8 @@ type ListQuestionResultsBySubmissionRow struct {
 	ErrorTag             *string
 	TeacherOverridden    bool
 	AiMeta               []byte
+	ReviewHold           *string
+	Recheck              []byte
 	UpdatedAt            time.Time
 }
 
@@ -1243,6 +1257,8 @@ func (q *Queries) ListQuestionResultsBySubmission(ctx context.Context, submissio
 			&i.ErrorTag,
 			&i.TeacherOverridden,
 			&i.AiMeta,
+			&i.ReviewHold,
+			&i.Recheck,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -1261,7 +1277,7 @@ SELECT
   question_no, page, pages, anchor_y, verdict, score, max_score, status,
   student_answer_latex, selected_option, answer_regions, answer_slice_key,
   part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
-  step_scores_overridden, error_tag, teacher_overridden, ai_meta, updated_at
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE submission_id = ANY($1::text[])
 ORDER BY order_index ASC, id COLLATE "C" ASC
@@ -1295,6 +1311,8 @@ type ListQuestionResultsBySubmissionsRow struct {
 	ErrorTag             *string
 	TeacherOverridden    bool
 	AiMeta               []byte
+	ReviewHold           *string
+	Recheck              []byte
 	UpdatedAt            time.Time
 }
 
@@ -1335,6 +1353,8 @@ func (q *Queries) ListQuestionResultsBySubmissions(ctx context.Context, dollar_1
 			&i.ErrorTag,
 			&i.TeacherOverridden,
 			&i.AiMeta,
+			&i.ReviewHold,
+			&i.Recheck,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err

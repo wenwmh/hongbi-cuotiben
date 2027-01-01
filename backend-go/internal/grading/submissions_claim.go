@@ -103,7 +103,9 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 
+	var retiredFigs, retiredCorrs []string
 	saved, err := withTransientRetry(ctx, func() (sqlcgen.Submission, error) {
+		retiredFigs, retiredCorrs = nil, nil
 		tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			return sqlcgen.Submission{}, err
@@ -142,9 +144,27 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 		if err := validateCreateSubMeta(&next); err != nil {
 			return live, err
 		}
-		if next.Label == live.Label && derefStr(next.StudentID) == derefStr(live.StudentID) && !dismissAnomalies {
+		oldStudentID := derefStr(live.StudentID)
+		newStudentID := derefStr(next.StudentID)
+		studentChanged := setStudent && oldStudentID != newStudentID
+		if next.Label == live.Label && !studentChanged && !dismissAnomalies {
 			return live, nil
 		}
+
+		var lockedQRs []sqlcgen.QuestionResult
+		var slotByID, slotByNo map[string]*sourceQuestionInfo
+		needStudentSync := studentChanged && (oldStudentID != "" || (batch.Published && live.Status == "done"))
+		if needStudentSync {
+			slotByID, slotByNo = loadPaperSlotMapTx(ctx, q, batch.PaperID)
+			lockedQRs, err = q.LockQuestionResultsBySubmissionID(ctx, sid)
+			if err != nil {
+				return live, err
+			}
+			if err := prelockClaimStudentMistakesTx(ctx, q, batch.OwnerID, oldStudentID, newStudentID, lockedQRs); err != nil {
+				return live, err
+			}
+		}
+
 		stamp := nextUpdatedAt(s.now(), live.UpdatedAt)
 		if dismissAnomalies {
 			hasFormal := false
@@ -157,8 +177,28 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 			if hasFormal {
 				nextWarn = nil
 			}
-			_, err = tx.Exec(ctx, `UPDATE submissions SET student_id=$2,label=$3,grading_anomalies=NULL,answer_sheet_warning=$4,updated_at=$5,
-				export_key=NULL,export_detailed_key=NULL WHERE id=$1`, sid, next.StudentID, next.Label, nextWarn, stamp)
+			var curAnom []byte
+			_ = tx.QueryRow(ctx, `SELECT grading_anomalies FROM submissions WHERE id=$1`, sid).Scan(&curAnom)
+			archiveEntry := mustJSON(map[string]any{
+				"dismissedAt": formatTime(stamp),
+				"dismissedBy": actor.ID,
+				"anomalies":   json.RawMessage(rawJSONOrEmptyArray(curAnom)),
+			})
+			_, err = tx.Exec(ctx, `
+				UPDATE submissions
+				SET student_id = $2,
+				    label = $3,
+				    dismissed_grading_anomalies = CASE
+				      WHEN grading_anomalies IS NOT NULL AND jsonb_typeof(grading_anomalies) = 'array' AND jsonb_array_length(grading_anomalies) > 0
+				      THEN COALESCE(dismissed_grading_anomalies, '[]'::jsonb) || jsonb_build_array($6::jsonb)
+				      ELSE dismissed_grading_anomalies
+				    END,
+				    grading_anomalies = NULL,
+				    answer_sheet_warning = $4,
+				    updated_at = $5,
+				    export_key = NULL,
+				    export_detailed_key = NULL
+				WHERE id = $1`, sid, next.StudentID, next.Label, nextWarn, stamp, string(archiveEntry))
 			if err != nil {
 				return live, err
 			}
@@ -176,6 +216,17 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return live, err
 		}
+		if needStudentSync {
+			if err := s.syncOfflineClaimStudentChangeTx(
+				ctx, tx, q, batch, updated, lockedQRs, slotByID, slotByNo,
+				oldStudentID, newStudentID, stamp, &retiredFigs, &retiredCorrs,
+			); err != nil {
+				return live, err
+			}
+		}
+		if err := publishSubmissionEventTx(ctx, tx, updated); err != nil {
+			return live, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return live, err
 		}
@@ -188,6 +239,7 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
+	s.cleanupRetiredAssets(context.Background(), retiredFigs, retiredCorrs, nil, nil)
 	s.bridge.WriteJSON(w, http.StatusOK, toSubmissionView(saved))
 	return nil
 }

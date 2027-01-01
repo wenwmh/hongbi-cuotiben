@@ -266,12 +266,18 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 
 		rawParts, opts, structOpts, optLayout, figKind, ansSrc := pickQuestionDisplayFields(pq, poolQ)
-		var pqStem, pqAns, pqAnal, poolStem, poolAns, poolAnal, dqStem, dqAns, dqAnal string
+		var pqStem, pqAns, pqAnal, poolStem, poolAns, poolAnal, dqStem string
 		var figSvg *string
 		hasFigImg := false
+		unverifiedParts := false
 		rubric := json.RawMessage("[]")
 		if pq != nil {
-			pqStem, pqAns, pqAnal = pq.StemLatex, pq.AnswerLatex, pq.AnalysisLatex
+			pqStem = pq.StemLatex
+			if !isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) {
+				pqAns, pqAnal = pq.AnswerLatex, pq.AnalysisLatex
+			} else if hasNonEmptyArray(pq.Parts) {
+				unverifiedParts = true
+			}
 			figSvg = pq.FigureSvg
 			hasFigImg = deref(pq.FigureImageKey) != ""
 			if hasNonEmptyArray(pq.Rubric) {
@@ -279,7 +285,12 @@ func (s *Service) buildStudentAssignmentFeedback(
 			}
 		}
 		if poolQ != nil {
-			poolStem, poolAns, poolAnal = poolQ.StemLatex, poolQ.AnswerLatex, poolQ.AnalysisLatex
+			poolStem = poolQ.StemLatex
+			if !isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) {
+				poolAns, poolAnal = poolQ.AnswerLatex, poolQ.AnalysisLatex
+			} else if pq == nil && hasNonEmptyArray(poolQ.Parts) {
+				unverifiedParts = true
+			}
 			if figSvg == nil {
 				figSvg = poolQ.FigureSvg
 			}
@@ -289,7 +300,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 			}
 		}
 		if dq != nil {
-			dqStem, dqAns, dqAnal = dq.StemLatex, dq.AnswerLatex, dq.AnalysisLatex
+			dqStem = dq.StemLatex
 			if string(rubric) == "[]" && hasNonEmptyArray(dq.Rubric) {
 				rubric = nonEmptyJSONArray(dq.Rubric)
 			}
@@ -306,8 +317,8 @@ func (s *Service) buildStudentAssignmentFeedback(
 		if show {
 			sliceURL = buildAnswerSliceURL(qr)
 			stepScores = nonEmptyJSONArray(qr.StepScores)
-			ansLatex = firstNonEmpty(pqAns, poolAns, dqAns)
-			analLatex = firstNonEmpty(pqAnal, poolAnal, dqAnal)
+			ansLatex = firstNonEmpty(pqAns, poolAns)
+			analLatex = firstNonEmpty(pqAnal, poolAnal)
 			comment = qr.Comment
 		} else {
 			rubric = json.RawMessage("[]")
@@ -324,7 +335,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 			OptionsJson:       opts,
 			StructuredOptions: withoutFigureKeys(structOpts),
 			OptionLayout:      optLayout,
-			Parts:             withoutFigureKeys(sanitizePartsForStudent(rawParts, show)),
+			Parts:             withoutFigureKeys(sanitizePartsForStudent(rawParts, show && !unverifiedParts)),
 			FigureKind:        figKind,
 			AnswerSource:      ansSrc,
 			FigureSvg:         figSvg,

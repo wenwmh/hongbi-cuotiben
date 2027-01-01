@@ -93,19 +93,23 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		}
 
 		liveFormal := hasFormalPaperRead(ctx, tq, liveBatch.PaperID)
+		liveSlotID := firstNonEmpty(derefStr(liveRow.PaperItemID), derefStr(liveRow.PaperQuestionID))
 		var slot *sqlcgen.ListPaperQuestionsByPaperIDRow
-		if liveRow.PaperQuestionID != nil && *liveRow.PaperQuestionID != "" {
-			if pq, perr := tq.GetPaperQuestionByID(ctx, *liveRow.PaperQuestionID); perr == nil {
+		if liveSlotID != "" {
+			if pq, perr := tq.GetPaperQuestionByID(ctx, liveSlotID); perr == nil {
 				cp := sqlcgen.ListPaperQuestionsByPaperIDRow(pq)
 				slot = &cp
 			}
 		} else if liveBatch.PaperID != nil && *liveBatch.PaperID != "" {
 			if pqs, perr := tq.ListPaperQuestionsByPaperID(ctx, *liveBatch.PaperID); perr == nil {
+				var hits []sqlcgen.ListPaperQuestionsByPaperIDRow
 				for i := range pqs {
 					if NormalizeQuestionNo(pqs[i].No) == NormalizeQuestionNo(liveRow.QuestionNo) {
-						slot = &pqs[i]
-						break
+						hits = append(hits, pqs[i])
 					}
+				}
+				if len(hits) == 1 {
+					slot = &hits[0]
 				}
 			}
 		}
@@ -113,13 +117,7 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		if err != nil {
 			return err
 		}
-		var standard *StandardItem
-		for i := range standards {
-			if NormalizeQuestionNo(standards[i].No) == NormalizeQuestionNo(liveRow.QuestionNo) {
-				standard = &standards[i]
-				break
-			}
-		}
+		standard := MatchStandardBySlot(liveSlotID, liveRow.QuestionNo, standards)
 		checked := *in.graded
 		if !liveOpts.RecheckOnly {
 			checked = CheckStandardWithFallbackMax(checked, standard, &liveRow.MaxScore)
@@ -147,10 +145,12 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		mergedMeta := MergeAIMetaCalls(checked.AIMeta, cleanedLiveMeta)
 
 		auditIn := make([]GradedQuestion, 0, len(siblings))
+		targetAuditNo := firstNonEmpty(liveSlotID, liveRow.QuestionNo)
 		for _, sib := range siblings {
+			sibAuditNo := firstNonEmpty(derefStr(sib.PaperItemID), derefStr(sib.PaperQuestionID), sib.QuestionNo)
 			if sib.ID == liveRow.ID {
 				auditIn = append(auditIn, GradedQuestion{
-					QuestionNo: liveRow.QuestionNo, Page: checked.Page, Pages: checked.Pages,
+					QuestionNo: targetAuditNo, Page: checked.Page, Pages: checked.Pages,
 					AnchorY: checked.AnchorY, AnswerRegions: stripRegionWarnings(checked.AnswerRegions),
 				})
 			} else {
@@ -159,13 +159,13 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 				_ = json.Unmarshal(sib.Pages, &sp)
 				_ = json.Unmarshal(sib.AnswerRegions, &sr)
 				auditIn = append(auditIn, GradedQuestion{
-					QuestionNo: sib.QuestionNo, Page: int(sib.Page), Pages: sp, AnchorY: sib.AnchorY,
+					QuestionNo: sibAuditNo, Page: int(sib.Page), Pages: sp, AnchorY: sib.AnchorY,
 					AnswerRegions: stripRegionWarnings(sr),
 				})
 			}
 		}
 		auditMap := AuditSubmissionAnswerRegions(auditIn)
-		targetWarn := FormatPositionWarning(auditMap[NormalizeQuestionNo(liveRow.QuestionNo)])
+		targetWarn := FormatPositionWarning(auditMap[NormalizeQuestionNo(targetAuditNo)])
 		if targetWarn == "" {
 			targetWarn = ExtractResultPositionWarning(checked)
 		}

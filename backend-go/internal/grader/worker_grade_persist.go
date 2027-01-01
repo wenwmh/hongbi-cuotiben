@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
 )
 
 type persistGradeInput struct {
@@ -147,7 +146,9 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		// Page hints are for omissions only and must not alter recheck signatures.
 		located := activeStandards
 		for _, std := range activeStandards {
-			if _, found := in.merged[NormalizeQuestionNo(std.No)]; found || in.answerSheetNotice != nil {
+			_, foundNorm := in.merged[NormalizeQuestionNo(std.No)]
+			_, foundSlot := in.merged["slot:"+std.PaperItemID]
+			if foundNorm || (std.PaperItemID != "" && foundSlot) || in.answerSheetNotice != nil {
 				continue
 			}
 			located = append([]StandardItem(nil), activeStandards...)
@@ -165,26 +166,50 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			return err
 		}
 
+		pqByID := make(map[string]sqlcgen.ListPaperQuestionsByPaperIDRow, len(formalPQs))
 		pqByNorm := make(map[string]sqlcgen.ListPaperQuestionsByPaperIDRow, len(formalPQs))
+		pqNormDup := make(map[string]bool)
 		for _, pq := range formalPQs {
-			pqByNorm[NormalizeQuestionNo(pq.No)] = pq
+			pqByID[pq.ID] = pq
+			nk := NormalizeQuestionNo(pq.No)
+			if _, exists := pqByNorm[nk]; exists {
+				pqNormDup[nk] = true
+				delete(pqByNorm, nk)
+			} else if !pqNormDup[nk] {
+				pqByNorm[nk] = pq
+			}
 		}
 		if !liveHasFormal && len(rows) > 0 {
 			pqByNorm, err = ensureAutoDraftPaperTx(ctx, q, b, lockedPaper, rows, in.answerSheetNotice != nil, autoLocalEmbed)
 			if err != nil {
 				return err
 			}
+			for _, pq := range pqByNorm {
+				pqByID[pq.ID] = pq
+			}
 		}
+		prevBySlotID := make(map[string]sqlcgen.QuestionResult, len(prevRows))
 		prevByNorm := make(map[string]sqlcgen.QuestionResult, len(prevRows))
 		prevResultIDs := make([]string, 0, len(prevRows))
 		for _, pr := range prevRows {
-			prevByNorm[NormalizeQuestionNo(pr.QuestionNo)] = pr
+			if sid := firstNonEmpty(derefStr(pr.PaperItemID), derefStr(pr.PaperQuestionID)); sid != "" {
+				prevBySlotID[sid] = pr
+			} else {
+				prevByNorm[NormalizeQuestionNo(pr.QuestionNo)] = pr
+			}
 			prevResultIDs = append(prevResultIDs, pr.ID)
 		}
+		consumedPrevID := make(map[string]bool, len(prevRows))
 
-		activeStdByNorm := make(map[string]*StandardItem, len(activeStandards))
+		activeHasDups := hasDuplicateStandardNos(activeStandards)
+		activeStdByKey := make(map[string]*StandardItem, len(activeStandards)*2)
 		for i := range activeStandards {
-			activeStdByNorm[NormalizeQuestionNo(activeStandards[i].No)] = &activeStandards[i]
+			if !activeHasDups {
+				activeStdByKey[NormalizeQuestionNo(activeStandards[i].No)] = &activeStandards[i]
+			}
+			if activeStandards[i].PaperItemID != "" {
+				activeStdByKey["slot:"+activeStandards[i].PaperItemID] = &activeStandards[i]
+			}
 		}
 
 		resOut := &persistGradeOutput{
@@ -195,25 +220,61 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		syncQueue := make([]deferredMistakeSync, 0, len(rows)+len(prevRows))
 
 		for orderIdx, row := range rows {
-			key := NormalizeQuestionNo(row.QuestionNo)
+			normKey := NormalizeQuestionNo(row.QuestionNo)
+			key := gradedRowMapKey(row)
 			var slotPtr *sqlcgen.ListPaperQuestionsByPaperIDRow
-			if pq, ok := pqByNorm[key]; ok {
-				cp := pq
-				slotPtr = &cp
+			if row.PaperItemID != "" {
+				if pq, ok := pqByID[row.PaperItemID]; ok {
+					cp := pq
+					slotPtr = &cp
+				}
 			}
-			old, hasOld := prevByNorm[key]
-			delete(prevByNorm, key)
+			if slotPtr == nil {
+				if pq, ok := pqByNorm[normKey]; ok {
+					cp := pq
+					slotPtr = &cp
+				}
+			}
+			var old sqlcgen.QuestionResult
+			hasOld := false
+			slotLookupID := row.PaperItemID
+			if slotLookupID == "" && slotPtr != nil {
+				slotLookupID = slotPtr.ID
+			}
+			if slotLookupID != "" {
+				if pr, ok := prevBySlotID[slotLookupID]; ok && !consumedPrevID[pr.ID] {
+					old, hasOld = pr, true
+					consumedPrevID[pr.ID] = true
+				}
+			}
+			if !hasOld {
+				if pr, ok := prevByNorm[normKey]; ok && !consumedPrevID[pr.ID] {
+					old, hasOld = pr, true
+					consumedPrevID[pr.ID] = true
+				}
+			}
 
 			var validRecheck *QuestionRecheck
 			auditRec, hasAudit := in.recheckAuditByNorm[key]
+			if !hasAudit && key != normKey {
+				auditRec, hasAudit = in.recheckAuditByNorm[normKey]
+			}
 			if b.RecheckMode != "smart" {
 				// Live batch switched recheck_mode off before persist: force consistent not_requested audit (#99 P1-6).
 				auditRec = RecheckAuditRecord{Status: RecheckAuditNotRequested, Reason: "recheck_mode_off"}
 			} else if !hasAudit {
 				auditRec = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "not_evaluated"}
 			}
-			if rcEntry, ok := in.recheckByNorm[key]; ok && b.RecheckMode == "smart" {
-				liveSig := standardSignature(livePID, activeStdByNorm[key])
+			curStd := activeStdByKey[key]
+			if curStd == nil && !activeHasDups {
+				curStd = activeStdByKey[normKey]
+			}
+			rcEntry, hasRC := in.recheckByNorm[key]
+			if !hasRC && key != normKey {
+				rcEntry, hasRC = in.recheckByNorm[normKey]
+			}
+			if hasRC && b.RecheckMode == "smart" {
+				liveSig := standardSignature(livePID, curStd)
 				if rcEntry.StdSig == liveSig && SameScore(rcEntry.Recheck.MaxScore, row.MaxScore) {
 					validRecheck = rcEntry.Recheck
 					auditRec.Evidence = &validRecheck.Evidence
@@ -227,12 +288,16 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 				}
 				auditRec.Evidence = &ReviewEvidence{Reason: "missing_page"}
 			}
-			applyRecheck(&row, validRecheck, &auditRec, activeStdByNorm[key])
+			applyRecheck(&row, validRecheck, &auditRec, curStd)
 			nextStatus := row.Status
 			if nextStatus == "needs_review" && auditRec.Evidence == nil {
-				auditRec.Evidence = BuildPrimaryReviewEvidence(row, activeStdByNorm[key])
+				auditRec.Evidence = BuildPrimaryReviewEvidence(row, curStd)
 			}
-			combinedMeta := attachRecheckMetas(row.AIMeta, in.recheckMetasByNorm[key], s.ID, key)
+			rcMetas := in.recheckMetasByNorm[key]
+			if len(rcMetas) == 0 && key != normKey {
+				rcMetas = in.recheckMetasByNorm[normKey]
+			}
+			combinedMeta := attachRecheckMetas(row.AIMeta, rcMetas, s.ID, key)
 			if row.PositionWarning != "" && combinedMeta != nil && combinedMeta.PositionWarning == "" {
 				cp := *combinedMeta
 				cp.PositionWarning = TruncateRunes(row.PositionWarning, 400)
@@ -241,7 +306,11 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			persistSlice := ShouldPersistAnswerSlice(row.Verdict, nextStatus, ExtractResultPositionWarning(row) != "", false)
 			var nextSliceKey *string
 			if persistSlice {
-				if sk, ok := in.sliceKeyByNorm[key]; ok {
+				sk, hasSK := in.sliceKeyByNorm[key]
+				if !hasSK && key != normKey {
+					sk, hasSK = in.sliceKeyByNorm[normKey]
+				}
+				if hasSK {
 					cp := sk
 					nextSliceKey = &cp
 					resOut.UsedSliceKeys[sk] = true
@@ -305,7 +374,11 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			}
 			var croppedKey *string
 			if !liveHasFormal {
-				if ck, ok := in.croppedByNorm[key]; ok {
+				ck, hasCK := in.croppedByNorm[key]
+				if !hasCK && key != normKey {
+					ck, hasCK = in.croppedByNorm[normKey]
+				}
+				if hasCK {
 					cp := ck
 					croppedKey = &cp
 				}
@@ -319,8 +392,10 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 
 		// Delete obsolete question_results in deterministic COLLATE "C" ASC order (still Phase 1, Table #9)
 		var removedOlds []sqlcgen.QuestionResult
-		for _, old := range prevByNorm {
-			removedOlds = append(removedOlds, old)
+		for _, pr := range prevRows {
+			if !consumedPrevID[pr.ID] {
+				removedOlds = append(removedOlds, pr)
+			}
 		}
 		sort.Slice(removedOlds, func(i, j int) bool { return removedOlds[i].ID < removedOlds[j].ID })
 		for _, old := range removedOlds {
@@ -360,46 +435,8 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		}
 
 		// Phase 2 (Table #12 users -> Table #13 mistakes, COLLATE "C" ASC): ALL question_results mutations done!
-		if len(prevResultIDs) > 0 {
-			ms, merr := q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
-				OwnerID: b.OwnerID, Column2: prevResultIDs,
-			})
-			if merr != nil {
-				return merr
-			}
-			var mids []string
-			for _, m := range ms {
-				mids = append(mids, m.ID)
-			}
-			sort.Strings(mids)
-			for _, mid := range uniqueStrings(mids) {
-				if _, lerr := q.LockMistakeByID(ctx, mid); lerr != nil && !db.IsNotFound(lerr) {
-					return lerr
-				}
-			}
-		}
-
-		var mistakeIDsToIndex []string
-		for _, item := range syncQueue {
-			syncOut, serr := SyncMistakeTx(ctx, q, b.OwnerID, item.upserted, item.slotPtr, autoLocalEmbed, item.croppedKey, false)
-			if serr != nil {
-				return serr
-			}
-			resOut.RetiredFigureKeys = append(resOut.RetiredFigureKeys, syncOut.RetiredFigureKeys...)
-			resOut.RetiredCorrectionKeys = append(resOut.RetiredCorrectionKeys, syncOut.RetiredCorrectionKeys...)
-			if item.croppedKey != nil && syncOut.FigureImageKey != nil && *syncOut.FigureImageKey == *item.croppedKey {
-				resOut.UsedCroppedKeys[*item.croppedKey] = true
-			}
-			if syncOut.MistakeID != "" {
-				mistakeIDsToIndex = append(mistakeIDsToIndex, syncOut.MistakeID)
-			}
-		}
-		if len(mistakeIDsToIndex) > 0 && deps.RiverClient != nil {
-			if _, ierr := deps.RiverClient.InsertTx(ctx, tx, queue.IndexVectorsArgs{
-				MistakeIDs: uniqueStrings(mistakeIDsToIndex), OwnerID: b.OwnerID,
-			}, nil); ierr != nil {
-				return ierr
-			}
+		if err := syncPersistedSubmissionMistakesTx(ctx, tx, q, deps, b.OwnerID, prevResultIDs, syncQueue, autoLocalEmbed, resOut); err != nil {
+			return err
 		}
 		out = resOut
 		return nil

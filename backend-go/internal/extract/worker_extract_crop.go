@@ -20,11 +20,11 @@ import (
 var reGraphicChoiceStripStem = regexp.MustCompile(`(?:四[款个幅张组]|下列(?:四[款个幅张组])?).*(?:图标|图形|图案)|(?:中心对称|轴对称).*(?:图形|图案|图标)`)
 
 type cropBundle struct {
-	StemByNormNo            map[string]croppedFigureAsset
-	PartByNormNo            map[string]map[string]croppedFigureAsset
-	OptByNormNo             map[string]map[string]croppedFigureAsset
-	AutoSplitLayoutByNormNo map[string]string
-	PoolQIDByNormNo         map[string]string
+	StemByIdx            map[int]croppedFigureAsset
+	PartByIdx            map[int]map[string]croppedFigureAsset
+	OptByIdx             map[int]map[string]croppedFigureAsset
+	AutoSplitLayoutByIdx map[int]string
+	PoolQIDByIdx         []string
 }
 
 type splitOptionStripResp struct {
@@ -101,25 +101,27 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 	paperID string,
 	rows []ExtractedQuestionRow,
 	pageKeyBySourcePage map[int]string,
-	plannedPoolQIDs map[string]string,
+	plannedPoolQIDs []string,
 ) (cropBundle, []string) {
+	if len(plannedPoolQIDs) < len(rows) {
+		ext := make([]string, len(rows))
+		copy(ext, plannedPoolQIDs)
+		plannedPoolQIDs = ext
+	}
 	bundle := cropBundle{
-		StemByNormNo:            make(map[string]croppedFigureAsset),
-		PartByNormNo:            make(map[string]map[string]croppedFigureAsset),
-		OptByNormNo:             make(map[string]map[string]croppedFigureAsset),
-		AutoSplitLayoutByNormNo: make(map[string]string),
-		PoolQIDByNormNo:         plannedPoolQIDs,
+		StemByIdx:            make(map[int]croppedFigureAsset),
+		PartByIdx:            make(map[int]map[string]croppedFigureAsset),
+		OptByIdx:             make(map[int]map[string]croppedFigureAsset),
+		AutoSplitLayoutByIdx: make(map[int]string),
+		PoolQIDByIdx:         plannedPoolQIDs,
 	}
 	var written []string
 	for i := range rows {
 		row := &rows[i]
-		normNo := NormalizeQuestionNo(row.No)
-		poolQID := plannedPoolQIDs[normNo]
+		poolQID := plannedPoolQIDs[i]
 		if poolQID == "" {
 			poolQID = uuid.NewString()
-			if bundle.PoolQIDByNormNo != nil {
-				bundle.PoolQIDByNormNo[normNo] = poolQID
-			}
+			bundle.PoolQIDByIdx[i] = poolQID
 		}
 
 		var stemCropped []byte
@@ -141,7 +143,7 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 				} else {
 					written = append(written, figKey)
 					audit := figures.AuditCroppedFigure(cropped, *row.FigureBBox, "", nil)
-					bundle.StemByNormNo[normNo] = croppedFigureAsset{Key: figKey, Audit: audit, Origin: "ai"}
+					bundle.StemByIdx[i] = croppedFigureAsset{Key: figKey, Audit: audit, Origin: "ai"}
 				}
 			}
 		}
@@ -176,7 +178,7 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 				}
 			}
 			if len(pmap) > 0 {
-				bundle.PartByNormNo[normNo] = pmap
+				bundle.PartByIdx[i] = pmap
 			}
 		}
 
@@ -264,8 +266,8 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 				}
 				if allPut {
 					written = append(written, splitKeys...)
-					delete(bundle.StemByNormNo, normNo)
-					bundle.AutoSplitLayoutByNormNo[normNo] = "inline-4"
+					delete(bundle.StemByIdx, i)
+					bundle.AutoSplitLayoutByIdx[i] = "inline-4"
 				} else {
 					for k := range omap {
 						delete(omap, k)
@@ -276,7 +278,7 @@ func (w *ExtractPaperWorker) cropExtractedFigures(
 		}
 
 		if len(omap) > 0 {
-			bundle.OptByNormNo[normNo] = omap
+			bundle.OptByIdx[i] = omap
 		}
 	}
 	return bundle, written

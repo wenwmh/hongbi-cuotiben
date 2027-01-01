@@ -79,12 +79,13 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 		return sqlcgen.Paper{}, 0, err
 	}
 
-	oldPQByNorm := make(map[string]sqlcgen.ListPaperQuestionsByPaperIDRow, len(oldPQs))
+	oldPQsByNorm := make(map[string][]sqlcgen.ListPaperQuestionsByPaperIDRow, len(oldPQs))
 	oldItemByID := make(map[string]sqlcgen.PaperItem, len(oldItems))
 	preLockQSet := make(map[string]struct{})
 	oldItemIDSet := make(map[string]struct{}, len(oldItems))
 	for _, pq := range oldPQs {
-		oldPQByNorm[NormalizeQuestionNo(pq.No)] = pq
+		nk := NormalizeQuestionNo(pq.No)
+		oldPQsByNorm[nk] = append(oldPQsByNorm[nk], pq)
 		if pq.QuestionID != "" {
 			preLockQSet[pq.QuestionID] = struct{}{}
 		}
@@ -117,20 +118,22 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	if live.SourceKind == "draft" {
 		poolStatus = "candidate"
 	}
-	plans, keptSlots, usageDec, dropSpatialSet := buildPlannedExtractRows(rows, crops, oldPQByNorm, lockedPoolByID, stamp)
+	plans, keptSlots, usageDec, dropSpatialSet := buildPlannedExtractRows(rows, crops, oldPQsByNorm, lockedPoolByID, stamp)
 
 	// Collect removed paper_items WITHOUT double-decrementing usage_count.
-	removedItemSet := make(map[string]struct{}, len(oldPQByNorm))
-	for _, oldPQ := range oldPQByNorm {
-		removedItemSet[oldPQ.ID] = struct{}{}
-		dropSpatialSet[oldPQ.ID] = struct{}{}
-		if it, hasItem := oldItemByID[oldPQ.ID]; hasItem {
-			usageDec[it.QuestionID]++
-			dropSpatialSet[it.QuestionID] = struct{}{}
-			delete(oldItemByID, oldPQ.ID)
-		} else if oldPQ.QuestionID != "" {
-			usageDec[oldPQ.QuestionID]++
-			dropSpatialSet[oldPQ.QuestionID] = struct{}{}
+	removedItemSet := make(map[string]struct{})
+	for _, queue := range oldPQsByNorm {
+		for _, oldPQ := range queue {
+			removedItemSet[oldPQ.ID] = struct{}{}
+			dropSpatialSet[oldPQ.ID] = struct{}{}
+			if it, hasItem := oldItemByID[oldPQ.ID]; hasItem {
+				usageDec[it.QuestionID]++
+				dropSpatialSet[it.QuestionID] = struct{}{}
+				delete(oldItemByID, oldPQ.ID)
+			} else if oldPQ.QuestionID != "" {
+				usageDec[oldPQ.QuestionID]++
+				dropSpatialSet[oldPQ.QuestionID] = struct{}{}
+			}
 		}
 	}
 	for id, it := range oldItemByID {
@@ -150,6 +153,9 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	for _, pl := range plansByQID {
 		row := pl.row
 		rowPoolStatus := poolStatus
+		if row.AnswerSource != "official" && row.AnswerSource != "teacher" {
+			rowPoolStatus = "candidate"
+		}
 		rowAnalysis := row.AnalysisLatex
 		if row.AnswerConflict {
 			rowPoolStatus = "candidate"

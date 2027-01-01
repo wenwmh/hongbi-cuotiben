@@ -175,6 +175,7 @@ func ExecuteSolveAnchor(
 	promptBody := ResolveGradePromptBody(solveCtx, q, batch.OwnerID, batch.PromptTemplateID)
 	tools, execTool := agent.BuildPyToolsSet(agent.PyToolsBridgeConfig{
 		PyTools: deps.PyTools, WorkDir: deps.WorkDir, PageSourceKeys: pageKeys, Logger: deps.Logger,
+		TenantID: batch.OwnerID, JobID: batch.ID,
 	})
 
 	usage := make(gradeUsage)

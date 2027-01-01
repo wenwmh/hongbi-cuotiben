@@ -1,20 +1,20 @@
 import { z } from 'zod';
 import { mistakeMatchMeta, occurrence } from './search.js';
 import { displayName, loginName, onboardRequest as loginRosterRequest } from './onboarding.js';
-import { normalizeQuestionNo } from './questionNo.js';
+import { canonicalQuestionSlotNo, normalizeQuestionNo } from './questionNo.js';
 import { documentPage, spatialRegion } from './spatial.js';
 import {
   count, empty, id, latex, noNul, optionalId, page, questionNo, safeLatex, safeText, safeTrimmed, score, title,
 } from './fields.js';
 import { snapshotFigureUrl, studentMistakeSource } from './studentMistake.js';
 import {
-  errorTag, partResult, resultStatus, reviewCandidate as baseCandidate, reviewReasonCode, reviewState,
+  errorTag, gradingAnomaly, partResult, resultStatus, reviewCandidate as baseCandidate, reviewReasonCode, reviewState,
   stepScoreItem, stepScoresList, studentStepsList, verdict,
 } from './review.js';
 import {
   assessmentFields, assessmentSource, classificationFields, classificationInput, difficulty, mistakeAttempt, reportGate as baseGate, batchReport as baseReport,
 } from './assessment.js';
-export { z, normalizeQuestionNo, id, page, questionNo, studentMistakeSource };
+export { z, canonicalQuestionSlotNo, normalizeQuestionNo, id, page, questionNo, studentMistakeSource };
 export * from './search.js';
 export * from './review.js';
 export * from './onboarding.js';
@@ -841,11 +841,8 @@ export const calibrationExample = z.strictObject({
   comment: safeText(2000).default(''),
 });
 export const calibrateQuestionInput = z.strictObject({
-  questionNo,
-  exampleResultIds: z
-    .array(id)
-    .min(1)
-    .max(3)
+  questionNo, paperQuestionId: id.nullable().optional(),
+  exampleResultIds: z.array(id).min(1).max(3)
     .refine((ids) => new Set(ids).size === ids.length, '校准判例 ID 不可重复')
     .optional(),
   instructions: safeLatex.optional(),
@@ -960,10 +957,11 @@ export const submission = z.object({
   exportKey: z.string().nullable().default(null),
   exportDetailedKey: z.string().nullable().default(null),
   answerSheetWarning: z.string().nullable().default(null),
+  gradingAnomalies: z.array(gradingAnomaly).nullable().optional(),
   ...progress,
 });
-export const submissionPatch = z.strictObject({ studentId: id.nullable().optional(), label: title.optional() })
-  .refine((patch) => patch.studentId !== undefined || patch.label !== undefined);
+export const submissionPatch = z.strictObject({ studentId: id.nullable().optional(), label: title.optional(), dismissAnomalies: z.boolean().optional() })
+  .refine((patch) => patch.studentId !== undefined || patch.label !== undefined || patch.dismissAnomalies === true);
 export type SubmissionPatch = z.input<typeof submissionPatch>;
 export const createSubmission = submission
   .pick({ label: true, studentId: true })

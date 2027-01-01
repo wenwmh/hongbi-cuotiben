@@ -84,10 +84,24 @@ func isUnlocatedMissedResult(r sqlcgen.ListQuestionResultsBySubmissionRow) bool 
 	return grader.IsUnlocatedOmission(aiEmpty, r.TeacherOverridden, r.AnchorY, r.Score, r.Verdict, pages, r.Comment)
 }
 
+func isSettledPDFResult(r sqlcgen.ListQuestionResultsBySubmissionRow) bool {
+	if (r.Status != "" && r.Status != "ok") || r.Verdict == "review" || r.ReviewHold != nil || isPendingRecheckBytes(r.Recheck) {
+		return false
+	}
+	if r.MaxScore > 0 && r.Score == nil {
+		return false
+	}
+	return r.Verdict == "correct" || isWrongVerdict(r.Verdict)
+}
+
 func formatAnnotationText(r sqlcgen.ListQuestionResultsBySubmissionRow, mode string) string {
 	qNo := firstNonEmpty(sanitizeAnnotationSeg(r.QuestionNo), strings.TrimSpace(r.QuestionNo))
-	sym := firstNonEmpty(verdictSymbol[r.Verdict], "?")
 	maxV := r.MaxScore
+	if !isSettledPDFResult(r) {
+		head := fmt.Sprintf("? %s：待核/%s", qNo, formatScoreNum(&maxV, "0"))
+		return truncateRunes(head, 150, false)
+	}
+	sym := firstNonEmpty(verdictSymbol[r.Verdict], "?")
 	head := fmt.Sprintf("%s %s：%s/%s", sym, qNo, formatScoreNum(r.Score, "待核"), formatScoreNum(&maxV, "0"))
 	if mode == "compact" || r.Verdict == "correct" {
 		return truncateRunes(head, 150, false)
@@ -247,9 +261,16 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 	var totalBytes int64
 	var sheet pdfexport.Sheet
 	for _, r := range results {
+		settled := isSettledPDFResult(r)
+		verdict := r.Verdict
+		parts := r.PartResults
+		if !settled {
+			verdict = "review"
+			parts = nil
+		}
 		sheet.Add(pdfexport.Result{
-			Page: r.Page, Pages: r.Pages, AnchorY: r.AnchorY, Verdict: r.Verdict,
-			MaxScore: r.MaxScore, Parts: r.PartResults, Text: formatAnnotationText(r, mode),
+			Page: r.Page, Pages: r.Pages, AnchorY: r.AnchorY, Verdict: verdict,
+			MaxScore: r.MaxScore, Parts: parts, Text: formatAnnotationText(r, mode),
 		}, mode, isUnlocatedMissedResult(r))
 	}
 	offset := 0
@@ -271,7 +292,11 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 		marks := sheet.Marks(offset, pages)
 		header := ""
 		if offset == 0 {
-			header = fmt.Sprintf("总分：%s/%s", formatScoreNum(sub.TotalScore, "待核"), formatScoreNum(sub.MaxScore, "—"))
+			totText := formatScoreNum(sub.TotalScore, "待核")
+			if sub.NeedsReviewCount > 0 {
+				totText = "待核"
+			}
+			header = fmt.Sprintf("总分：%s/%s", totText, formatScoreNum(sub.MaxScore, "—"))
 			header = sheet.Header(sub.MaxScore, header)
 		}
 		doc, aErr := s.pdfClient.annotate(ctx, input, file.Mime, marks, header)

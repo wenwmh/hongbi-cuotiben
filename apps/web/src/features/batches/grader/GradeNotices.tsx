@@ -1,18 +1,39 @@
+import { useState } from 'react';
 import { AlertCircle, CheckCircle2, Link2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { SubmissionDuplicatePageNotice } from '../BatchDuplicatePagesNotice';
 import { ListSyncError } from '@/components/ListSyncError';
 import { Button } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { claimSubmission } from '@/lib/internalGradingApi';
+import { invalidateBatchAndAssignmentCaches } from '../../review/gradeCache';
 import { type GradeNarrowPane } from './gradeRoute';
 import type { GradeWorkspaceModel } from '../SubmissionGradePage';
 
 export function GradeNotices({ model }: { model: GradeWorkspaceModel }) {
   const { isLiveGrading, isVerifiedClear } = model;
-  const { narrowPane, setNarrowPane } = model.route;
+  const { narrowPane, setNarrowPane, queryClient } = model.route;
   const { setLinkPaperOpen, setLinkPaperId, setLinkPaperFormError } = model.dialogs;
-  const { batchQuery, batch, isCurrentSubmission, results } = model.data;
+  const { batchQuery, batch, isCurrentSubmission, results, subQuery } = model.data;
   const { safePage } = model.selection;
   const { submission } = model;
+  const [dismissingAnomalies, setDismissingAnomalies] = useState(false);
+  const anomalies = submission.gradingAnomalies ?? [];
+
+  const handleDismissAnomalies = async () => {
+    if (!isCurrentSubmission || dismissingAnomalies) return;
+    setDismissingAnomalies(true);
+    try {
+      await claimSubmission(submission.id, { dismissAnomalies: true });
+      await subQuery.refetch();
+      invalidateBatchAndAssignmentCaches(queryClient, submission.batchId);
+      toast.success('已确认核对原卷并解除异常阻塞');
+    } catch (err) {
+      toast.error((err as Error)?.message || '解除异常告警失败');
+    } finally {
+      setDismissingAnomalies(false);
+    }
+  };
 
   return (
     <>
@@ -37,6 +58,36 @@ export function GradeNotices({ model }: { model: GradeWorkspaceModel }) {
           currentSubmissionId={submission.id}
           duplicatePages={batch?.duplicatePages}
         />
+      )}
+
+      {isCurrentSubmission && anomalies.length > 0 && (
+        <div
+          role="alert"
+          data-slot="grading-anomalies-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--verdict-review-border)] bg-[var(--verdict-review-tint)] px-5 py-2.5 text-xs"
+        >
+          <div className="flex min-w-0 items-start gap-2 text-[var(--ink-primary)]">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--verdict-review)]" />
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-semibold text-[var(--verdict-review)]">
+                检出 {anomalies.length} 项越界或重复题号异常（阻塞讲评报告与成绩发布/发还）：
+              </p>
+              <p className="text-[var(--ink-primary)]">
+                {submission.answerSheetWarning ||
+                  anomalies.map((a) => `第${a.questionNo}题（${a.detail}）`).join('；')}
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="brand"
+            loading={dismissingAnomalies}
+            onClick={() => void handleDismissAnomalies()}
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            已核对原卷，确认忽略异常
+          </Button>
+        </div>
       )}
 
       {batch && submission.answerSheetWarning && !batch.paperId && (

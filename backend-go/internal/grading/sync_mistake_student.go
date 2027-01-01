@@ -99,7 +99,7 @@ func syncStudentMistakeLockedTx(
 	var latestQR sqlcgen.QuestionResult
 	latestHidesAnalysis := false
 	if prev != nil && !isNew && latestResultID != "" && latestResultID != res.ID {
-		if lqr, lErr := q.GetQuestionResultByID(ctx, latestResultID); lErr == nil && isWrongVerdict(lqr.Verdict) {
+		if lqr, lErr := q.GetQuestionResultByID(ctx, latestResultID); lErr == nil && isConfirmedWrongResultTx(ctx, q, lqr) {
 			latestQR = lqr
 			preserveLatest = true
 			if lsub, sErr := q.GetSubmissionByID(ctx, lqr.SubmissionID); sErr == nil {

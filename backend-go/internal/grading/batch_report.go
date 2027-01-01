@@ -4,12 +4,15 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
+
+func itoaInt(n int) string { return strconv.Itoa(n) }
 
 type reportGate = grader.ReportGate
 
@@ -24,6 +27,8 @@ type reportStat struct {
 	ErrorRate        float64 `json:"errorRate"`
 	FullScoreRate    float64 `json:"fullScoreRate"`
 	students         map[string]bool
+	hasSlot          bool
+	slotOrder        int32
 }
 type batchReport struct {
 	Gate      reportGate    `json:"reportGate"`
@@ -54,16 +59,23 @@ func (s *Service) buildReport(ctx context.Context, b sqlcgen.Batch) (batchReport
 	questions, topics := map[string]*reportStat{}, map[string]*reportStat{}
 	for _, row := range rows {
 		item, no := row.ReportBlocker, row.NormalizedNo
+		qKey := no
+		hasSlot := row.SlotID != ""
+		if hasSlot {
+			qKey = "slot:" + row.SlotID
+		}
 		verdict, score, maxScore, tags := row.Verdict, row.Score, row.MaxScore, row.Tags
 		student := "submission:" + item.SubmissionID
 		if item.StudentID != nil {
 			student = *item.StudentID
 		}
-		if questions[no] == nil {
-			questions[no] = &reportStat{QuestionNo: item.QuestionNo}
+		if questions[qKey] == nil {
+			questions[qKey] = &reportStat{QuestionNo: item.QuestionNo, hasSlot: hasSlot, slotOrder: row.SlotOrder}
+		} else if row.SlotOrder < questions[qKey].slotOrder {
+			questions[qKey].slotOrder = row.SlotOrder
 		}
 		missed := missedQuestion(verdict, score, maxScore)
-		questions[no].add(student, missed)
+		questions[qKey].add(student, missed)
 		seen := map[string]bool{}
 		for _, tag := range tags {
 			tag = strings.TrimSpace(tag)
@@ -84,8 +96,27 @@ func (s *Service) buildReport(ctx context.Context, b sqlcgen.Batch) (batchReport
 		out.Topics = append(out.Topics, t)
 	}
 	sort.Slice(out.Questions, func(i, j int) bool {
-		return naturalQuestionCompare(out.Questions[i].QuestionNo, out.Questions[j].QuestionNo) < 0
+		if out.Questions[i].hasSlot && out.Questions[j].hasSlot && out.Questions[i].slotOrder != out.Questions[j].slotOrder {
+			return out.Questions[i].slotOrder < out.Questions[j].slotOrder
+		}
+		if cmp := naturalQuestionCompare(out.Questions[i].QuestionNo, out.Questions[j].QuestionNo); cmp != 0 {
+			return cmp < 0
+		}
+		return out.Questions[i].slotOrder < out.Questions[j].slotOrder
 	})
+	// Disambiguate multi-module duplicate bare question numbers in display labels while keeping unique numbers untouched.
+	noCounts := make(map[string]int, len(out.Questions))
+	for _, q := range out.Questions {
+		noCounts[reportQuestionNo(q.QuestionNo)]++
+	}
+	noSeen := make(map[string]int, len(out.Questions))
+	for _, q := range out.Questions {
+		nk := reportQuestionNo(q.QuestionNo)
+		noSeen[nk]++
+		if noCounts[nk] > 1 && noSeen[nk] > 1 {
+			q.QuestionNo = "M" + itoaInt(noSeen[nk]) + "-" + q.QuestionNo
+		}
+	}
 	sort.Slice(out.Topics, func(i, j int) bool {
 		a, b := out.Topics[i], out.Topics[j]
 		if a.ErrorRate != b.ErrorRate {

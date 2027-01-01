@@ -63,7 +63,7 @@ func localRecheckReason(row GradedQuestion, std *StandardItem) string {
 func tierRechecks(rows []GradedQuestion, standards map[string]*StandardItem, limit int, audits map[string]RecheckAuditRecord) []GradedQuestion {
 	var targets []GradedQuestion
 	for _, row := range rows {
-		key := NormalizeQuestionNo(row.QuestionNo)
+		key := gradedRowMapKey(row)
 		reason := ""
 		switch {
 		case row.HasIncompletePages:
@@ -90,7 +90,7 @@ func tierRechecks(rows []GradedQuestion, standards map[string]*StandardItem, lim
 	})
 	limit = min(len(targets), max(0, limit))
 	for _, row := range targets[limit:] {
-		audits[NormalizeQuestionNo(row.QuestionNo)] = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "budget_exceeded"}
+		audits[gradedRowMapKey(row)] = RecheckAuditRecord{Status: RecheckAuditSkipped, Reason: "budget_exceeded"}
 	}
 	return targets[:limit]
 }
@@ -135,15 +135,21 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 	auditByNorm := make(map[string]RecheckAuditRecord, len(preRows))
 	if batch.RecheckMode != "smart" || len(preRows) == 0 {
 		for _, r := range preRows {
-			auditByNorm[NormalizeQuestionNo(r.QuestionNo)] = RecheckAuditRecord{
+			auditByNorm[gradedRowMapKey(r)] = RecheckAuditRecord{
 				Status: RecheckAuditNotRequested, Reason: "recheck_mode_off",
 			}
 		}
 		return byNorm, metasByNorm, auditByNorm
 	}
-	stdMap := make(map[string]*StandardItem, len(standards))
+	stdMap := make(map[string]*StandardItem, len(standards)*2)
+	hasDups := hasDuplicateStandardNos(standards)
 	for i := range standards {
-		stdMap[NormalizeQuestionNo(standards[i].No)] = &standards[i]
+		if !hasDups {
+			stdMap[NormalizeQuestionNo(standards[i].No)] = &standards[i]
+		}
+		if standards[i].PaperItemID != "" {
+			stdMap["slot:"+standards[i].PaperItemID] = &standards[i]
+		}
 	}
 	targets := tierRechecks(preRows, stdMap, MaxRecheckPerSubmission, auditByNorm)
 	if len(targets) == 0 {
@@ -158,7 +164,7 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 			status = RecheckAuditSkipped
 		}
 		for _, t := range targets {
-			auditByNorm[NormalizeQuestionNo(t.QuestionNo)] = RecheckAuditRecord{Status: status, Reason: reason}
+			auditByNorm[gradedRowMapKey(t)] = RecheckAuditRecord{Status: status, Reason: reason}
 		}
 		return byNorm, metasByNorm, auditByNorm
 	}
@@ -186,8 +192,11 @@ func (w *GradeSubmissionWorker) runAdversarialRechecks(
 						fmt.Sprintf("正在独立复核第 %s 题（%d/%d）", row.QuestionNo, done, len(targets)),
 						nil, sub.PageCount, sub.RenderedPageSetID)
 				}
-				k := NormalizeQuestionNo(row.QuestionNo)
+				k := gradedRowMapKey(row)
 				std := stdMap[k]
+				if std == nil && !hasDups {
+					std = stdMap[NormalizeQuestionNo(row.QuestionNo)]
+				}
 				var paperIDForSig *string
 				if startedWithFormal {
 					paperIDForSig = batch.PaperID

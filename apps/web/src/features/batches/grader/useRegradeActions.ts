@@ -105,12 +105,14 @@ export function useRegradeActions(
       targetBatchId: string;
       targetSubmissionId: string | undefined;
       questionNo: string;
+      paperQuestionId?: string | null;
       exampleResultId: string;
       instructions?: string;
       includeAlreadyOverridden: boolean;
     }) =>
       api.calibrateBatchQuestion(vars.targetBatchId, {
         questionNo: vars.questionNo,
+        ...(vars.paperQuestionId ? { paperQuestionId: vars.paperQuestionId } : {}),
         exampleResultIds: [vars.exampleResultId],
         ...(vars.instructions ? { instructions: vars.instructions } : {}),
         includeAlreadyOverridden: vars.includeAlreadyOverridden,

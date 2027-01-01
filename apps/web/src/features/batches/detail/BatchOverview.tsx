@@ -2,6 +2,7 @@ import { Link2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/primitives';
 import { BatchDiagnosticOverview, BatchTriageCallout } from '../BatchDiagnosticCanvas';
 import { BatchOnlineAssignmentBar } from '../BatchOnlineAssignmentSection';
+import { BatchAnomaliesBanner } from './BatchAnomaliesBanner';
 import type { useSubmissionActions } from './useSubmissionActions';
 import type { useBatchPapers } from './useBatchPapers';
 import type { useBatchLecture } from './useBatchLecture';
@@ -75,6 +76,8 @@ export function BatchOverview({ detail, actions, papers, lecture }: {
             </div>
           );
         })()}
+
+      <BatchAnomaliesBanner batchId={batch.id} submissions={submissions} />
 
       {/* 第一行动焦点：待裁定分诊横幅 / 核清一键发还 */}
       <BatchTriageCallout

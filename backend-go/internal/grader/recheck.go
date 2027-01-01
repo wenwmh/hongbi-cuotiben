@@ -216,9 +216,18 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, st
 	if len(out.StepScores) > 0 && out.Score != nil && sumCents != ToScoreCents(*out.Score) {
 		return nil, wrapRecheckValidationErr("复核步骤分合计(%g)与复核总分(%g)不一致", float64(sumCents)/100.0, *out.Score)
 	}
-	if witness != nil && out.Verdict == "correct" {
-		if _, detail, hit := witness.FindFalsified(out.Reading, CanonValueEqual); hit {
-			return nil, wrapRecheckValidationErr("复核认定的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", out.Reading, detail)
+	if witness != nil {
+		if out.Verdict == "correct" {
+			if _, detail, hit := witness.FindFalsified(out.Reading, CanonValueEqual); hit {
+				return nil, wrapRecheckValidationErr("复核认定的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", out.Reading, detail)
+			}
+		}
+		for _, pr := range out.PartResults {
+			if pr.Verdict == "correct" {
+				if _, detail, hit := witness.FindFalsified(pr.StudentAnswerLatex, CanonValueEqual); hit {
+					return nil, wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", pr.PartNo, pr.StudentAnswerLatex, detail)
+				}
+			}
 		}
 	}
 	return &out, nil
