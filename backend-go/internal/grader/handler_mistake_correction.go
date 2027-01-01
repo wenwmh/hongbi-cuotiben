@@ -3,10 +3,19 @@ package grader
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"golang.org/x/text/unicode/norm"
+)
+
+var (
+	studentDirectGiveawayRe = regexp.MustCompile(`(?i)(?:标准答案|最终答案|正确答案)\s*(?:是|为|:|：|=)`)
+	singleCharBadTailRe     = regexp.MustCompile(`^(?:[0-9a-zA-Z]|\.[0-9]|\s*/\s*[0-9]|\s*(?:个|步|种|次|组|条|项|行|列|题|页|分|元|名|位|处|类|倍|根|解))`)
+	studentProofOnlyAnsRe   = regexp.MustCompile(`^(?:证明)?(?:见解析|略|如上|证明略|证明过程略|成立)[。.!！]?$`)
+	singleCharCleanReplacer = strings.NewReplacer("$", "", "{", "", "}", "", "（", "(", "）", ")")
 )
 
 type correctionCheckReq struct {
@@ -114,12 +123,17 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 		return errForbidden("当前作业暂未公开标准答案，不支持无痕试答，请正式提交保存订正")
 	}
 	var secrets []string
-	isObjective := false
+	var isChoice, maskCorrectOracle bool
 	if hideRef {
-		secrets = s.loadMistakeSecretAnswers(r.Context(), actor.ID, m)
+		var qKind string
+		var hasRubric bool
+		secrets, qKind, hasRubric = s.loadMistakeAnswerMeta(r.Context(), actor.ID, m)
+		var view StudentMistakeView
 		if len(preEnriched) > 0 {
-			isObjective = isObjectiveChoiceStudentMistake(preEnriched[0], secrets)
+			view = preEnriched[0]
 		}
+		isChoice = isObjectiveChoiceStudentMistake(view, secrets) || qKind == "choice"
+		maskCorrectOracle = isAntiOracleStudentMistake(view, qKind, secrets, hasRubric)
 	}
 	effMistake := m
 	if !hideRef && len(preEnriched) > 0 && preEnriched[0].AnalysisLatex != "" {
@@ -138,7 +152,7 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 		input:               req,
 		hideReferenceAnswer: hideRef,
 		secretAnswers:       secrets,
-		isObjectiveChoice:   isObjective,
+		isObjectiveChoice:   isChoice,
 		allowFallback:       true,
 	})
 	if err != nil {
@@ -149,11 +163,28 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 		return err
 	}
 	clientReview := review
-	if hideRef && isObjective && clientReview.Verdict == "correct" {
+	if hideRef && maskCorrectOracle && clientReview.Verdict == "correct" {
 		clientReview.Verdict = "partial"
 		clientReview.SuggestMastered = false
-		clientReview.Summary = "当前作业尚未公开标准答案，系统已记录你的订正过程，待老师公布答案后可核对最终选项。"
+		if isChoice {
+			clientReview.Summary = "当前作业尚未公开标准答案，系统已记录你的订正过程，待老师公布答案后可核对最终选项。"
+		} else {
+			clientReview.Summary = "当前作业尚未公开标准答案，系统已记录你的订正过程，待老师公布答案后可核对最终结果。"
+		}
 		clientReview.MissingPoints = []string{}
+	}
+	if hideRef && maskCorrectOracle && len(enriched) > 0 {
+		for i := range enriched[0].Corrections {
+			rev := enriched[0].Corrections[i].AIReview
+			if rev != nil && rev.Verdict == "correct" {
+				cp := *rev
+				cp.Verdict = "partial"
+				cp.SuggestMastered = false
+				cp.Summary = ""
+				cp.MissingPoints = []string{}
+				enriched[0].Corrections[i].AIReview = &cp
+			}
+		}
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, correctionCheckResp{Review: clientReview, Mistake: enriched[0]})
 	return nil
@@ -185,4 +216,113 @@ func validateCorrectionCheckReq(req correctionCheckReq) error {
 		}
 	}
 	return nil
+}
+
+func matchesSingleCharSecretAnswer(text, normSec string) bool {
+	cleaned := singleCharCleanReplacer.Replace(strings.ToLower(text))
+	re := regexp.MustCompile(`(?:等于|结果为|结果是|答案是|答案为|值为|值是|得到|得|为|是|=)\s*` + regexp.QuoteMeta(normSec))
+	for _, loc := range re.FindAllStringIndex(cleaned, -1) {
+		if !singleCharBadTailRe.MatchString(cleaned[loc[1]:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func leaksStudentHiddenAnswer(text string, secretAnswers []string) bool {
+	if studentDirectGiveawayRe.MatchString(text) {
+		return true
+	}
+	normStr := func(s string) string {
+		var b strings.Builder
+		for _, r := range strings.ToLower(s) {
+			switch r {
+			case ' ', '\t', '\r', '\n', '$', '{', '}', '\\':
+				continue
+			default:
+				b.WriteRune(r)
+			}
+		}
+		return b.String()
+	}
+	normText := normStr(text)
+	if normText == "" {
+		return false
+	}
+	for _, sec := range secretAnswers {
+		normSec := normStr(sec)
+		if normSec == "" {
+			continue
+		}
+		if len([]rune(normSec)) >= 2 && strings.Contains(normText, normSec) {
+			return true
+		}
+		if len([]rune(normSec)) == 1 && matchesSingleCharSecretAnswer(text, normSec) {
+			return true
+		}
+		if letters, ok := canonChoiceLetters(sec); ok && len(letters) >= 1 {
+			if strings.Contains(text, "选"+letters) || strings.Contains(text, "选 "+letters) ||
+				strings.Contains(text, "选项"+letters+"正确") || strings.Contains(text, "答案"+letters) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isBooleanAnswerValue(raw string) bool {
+	s := strings.ToUpper(strings.TrimSpace(norm.NFKC.String(stripOuterMathDelims(raw))))
+	s = strings.TrimRight(strings.TrimSpace(reLatexTextWrap.ReplaceAllString(s, "$1")), "。.，,；;")
+	switch s {
+	case "对", "错", "正确", "错误", "√", "✓", "✔", "×", "✗", "✘", "TRUE", "FALSE", "T", "F", "YES", "NO", "是", "否":
+		return true
+	}
+	return false
+}
+
+func isShortSingleValueObjectiveAnswer(raw string) bool {
+	s := strings.TrimSpace(norm.NFKC.String(stripOuterMathDelims(raw)))
+	s = strings.TrimRight(strings.TrimSpace(reLatexTextWrap.ReplaceAllString(s, "$1")), "。.，,；;")
+	if s == "" || studentProofOnlyAnsRe.MatchString(s) || strings.ContainsAny(s, ";；\n") ||
+		strings.Contains(s, "证明") || strings.Contains(s, "解：") || strings.Contains(s, "因为") ||
+		strings.Contains(s, "所以") || strings.Contains(s, "∵") || strings.Contains(s, "∴") {
+		return false
+	}
+	compact := strings.NewReplacer("$", "", "{", "", "}", "", "\\", "", " ", "", "\t", "").Replace(s)
+	return len([]rune(compact)) <= 24
+}
+
+func isObjectiveChoiceStudentMistake(view StudentMistakeView, secretAnswers []string) bool {
+	if hasNonEmptyJSONArr(view.OptionsJson) || hasNonEmptyJSONArr(view.StructuredOptions) {
+		return true
+	}
+	for _, sec := range secretAnswers {
+		if _, ok := canonChoiceLetters(sec); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func isAntiOracleStudentMistake(view StudentMistakeView, kind string, secretAnswers []string, hasRubric bool) bool {
+	if isObjectiveChoiceStudentMistake(view, secretAnswers) || kind == "choice" || kind == "boolean" {
+		return true
+	}
+	for _, sec := range secretAnswers {
+		if isBooleanAnswerValue(sec) {
+			return true
+		}
+	}
+	if hasRubric || kind == "written" {
+		return false
+	}
+	if kind == "fill" && len(secretAnswers) == 0 {
+		return true
+	}
+	for _, sec := range secretAnswers {
+		if isShortSingleValueObjectiveAnswer(sec) {
+			return true
+		}
+	}
+	return false
 }

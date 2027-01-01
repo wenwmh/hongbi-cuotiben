@@ -8,12 +8,44 @@ from __future__ import annotations
 
 import ast
 import math
+import re
+import unicodedata
 from typing import Any
 
 from diagram_sandbox import hb_draw, sandbox_ast
 
 Point2D = tuple[float, float]
 DEFAULT_TOL = 1e-5
+_RE_QNO_SPACES = re.compile(r"\s+")
+_RE_QNO_DOUBLE_PAREN = re.compile(r"\(\((\d+)\)\)")
+_RE_QNO_MULTI_DOT = re.compile(r"\.{2,}")
+
+
+def normalize_question_no(raw: str | None) -> str:
+    """Normalize question numbers consistently with backend-go internal/qno.CanonicalSlotNo."""
+    if not raw:
+        return ""
+    chars: list[str] = []
+    for ch in str(raw).replace("\x00", ""):
+        cp = ord(ch)
+        if 0x2460 <= cp <= 0x2473:
+            chars.append(f"({cp - 0x2460 + 1})")
+        elif 0x2474 <= cp <= 0x2487:
+            chars.append(f"({cp - 0x2474 + 1})")
+        elif 0x2488 <= cp <= 0x249B:
+            chars.append(f".{cp - 0x2488 + 1}")
+        else:
+            chars.append(ch)
+    s = unicodedata.normalize("NFKC", "".join(chars)).lower()
+    s = _RE_QNO_SPACES.sub("", s)
+    s = _RE_QNO_DOUBLE_PAREN.sub(r"(\1)", s)
+    s = s.replace("、", ".").replace("。", ".").replace("．", ".")
+    s = _RE_QNO_MULTI_DOT.sub(".", s).strip(".")
+    if s.startswith("第"):
+        s = s[1:]
+    if s.endswith("题"):
+        s = s[:-1]
+    return s.strip(".")
 
 
 def pt(x: float, y: float) -> Point2D:
@@ -265,6 +297,7 @@ def evaluate_geometry_witness(payload: dict[str, Any]) -> dict[str, Any]:
     invariants = payload.get("invariants") or []
     queries = payload.get("queries") or []
     propositions = payload.get("propositions") or []
+    question_no = normalize_question_no(payload.get("question_no"))
 
     if len(raw_params) < 3:
         raise ValueError("sample_params must provide at least 3 parameter values")
@@ -362,10 +395,18 @@ def evaluate_geometry_witness(payload: dict[str, Any]) -> dict[str, Any]:
                     break
         prop_results.append({"proposition": p_str, "holds": holds, "false_at": false_at})
 
+    verified_propositions = [p["proposition"] for p in prop_results if p.get("holds") is True]
+    falsified_propositions = [p["proposition"] for p in prop_results if p.get("holds") is not True]
+    all_propositions_verified = bool(invariants_passed and all(p.get("holds") is True for p in prop_results))
+
     return {
+        "question_no": question_no,
         "invariants_passed": invariants_passed,
         "invariant_failures": invariant_failures,
         "all_queries_verified": all_queries_verified and len(queries) > 0,
+        "all_propositions_verified": all_propositions_verified,
+        "verified_propositions": verified_propositions,
+        "falsified_propositions": falsified_propositions,
         "queries": query_results,
         "propositions": prop_results,
         "sample_count": len(params),

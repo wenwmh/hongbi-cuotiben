@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from diagram_sandbox import gate1_receipt, proc_runner
+from hb_math_geom import normalize_question_no
 
 MATH_WITNESS_POLICY_VERSION = "math-gate-v1"
 MAX_WITNESS_IPC_BYTES = 96 * 1024
@@ -31,6 +32,9 @@ def issue_math_witness_receipt(
     invariant_count: int,
     tenant_id: str | None = None,
     job_id: str | None = None,
+    question_no: str | None = None,
+    verified_propositions: list[str] | None = None,
+    falsified_propositions: list[str] | None = None,
 ) -> str:
     verified_items = [
         {
@@ -39,13 +43,19 @@ def issue_math_witness_receipt(
         }
         for q in queries
     ]
+    v_props = [str(p) for p in (verified_propositions or [])]
+    f_props = [str(p) for p in (falsified_propositions or [])]
     payload = {
         "tenant_id": (tenant_id or "").strip(),
         "job_id": (job_id or "").strip(),
+        "question_no": normalize_question_no(question_no),
         "policy_version": MATH_WITNESS_POLICY_VERSION,
         "sample_count": int(sample_count),
         "invariant_count": int(invariant_count),
         "verified_queries": verified_items,
+        "verified_propositions": v_props,
+        "verified_proposition_count": len(v_props),
+        "falsified_propositions": f_props,
         "landlock": "enforced_zero_fs",
         "passed": True,
     }
@@ -66,6 +76,10 @@ def verify_math_witness_receipt(receipt: str) -> dict[str, Any]:
     parsed: dict[str, Any] = json.loads(body.decode("utf-8"))
     if not parsed.get("passed") or parsed.get("policy_version") != MATH_WITNESS_POLICY_VERSION:
         raise ValueError("Receipt does not attest passing math-gate-v1")
+    if parsed.get("falsified_propositions"):
+        raise ValueError("Receipt contains falsified propositions")
+    if len(parsed.get("verified_queries") or []) + len(parsed.get("verified_propositions") or []) == 0:
+        raise ValueError("Receipt contains no verified queries or propositions")
     return parsed
 
 
@@ -91,6 +105,7 @@ class MathWitnessVerifyRequest(BaseModel):
     invariants: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(min_length=1, max_length=24)
     queries: list[MathWitnessQueryInput] = Field(default_factory=list, max_length=12)
     propositions: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=24)
+    question_no: str | None = Field(default=None, max_length=64)
     tenant_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, min_length=1, max_length=64)
     timeout_sec: float = Field(default=3.0, ge=0.5, le=8.0)
@@ -144,7 +159,10 @@ def create_math_witness_router() -> APIRouter:
     @router.post("/v2/math/verify-witness")
     async def verify_witness(body: MathWitnessVerifyRequest) -> JSONResponse:
         t0 = time.monotonic()
+        norm_qno = normalize_question_no(body.question_no)
         payload = body.model_dump()
+        if norm_qno:
+            payload["question_no"] = norm_qno
         res = await anyio.to_thread.run_sync(run_math_witness_sandbox, payload, body.timeout_sec)
         if not res.get("ok"):
             et = res.get("error_type", "")
@@ -157,15 +175,24 @@ def create_math_witness_router() -> APIRouter:
                 "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
             }, status_code=status)
 
+        verified_props = [str(p) for p in (res.get("verified_propositions") or [])]
+        falsified_props = [str(p) for p in (res.get("falsified_propositions") or [])]
+        all_props_ok = bool(res.get("all_propositions_verified"))
+        has_checks = (len(body.queries) + len(body.propositions)) > 0
+        queries_ok = len(body.queries) == 0 or bool(res.get("all_queries_verified"))
         receipt: str | None = None
-        if res.get("invariants_passed") and res.get("all_queries_verified"):
+        if res.get("invariants_passed") and has_checks and queries_ok and all_props_ok and len(falsified_props) == 0:
             receipt = issue_math_witness_receipt(
                 queries=[q.model_dump() for q in body.queries],
                 sample_count=len(body.sample_params),
                 invariant_count=len(body.invariants),
                 tenant_id=body.tenant_id,
                 job_id=body.job_id,
+                question_no=norm_qno,
+                verified_propositions=verified_props,
+                falsified_propositions=falsified_props,
             )
+        res["question_no"] = norm_qno
         res["math_gate_receipt"] = receipt
         return JSONResponse(res, status_code=200)
 

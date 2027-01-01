@@ -15,11 +15,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 const maxToolCropBytes = 8 * 1024 * 1024
@@ -109,6 +111,10 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"question_no": map[string]any{
+						"type":        "string",
+						"description": "当前正在验证的题号或小问号（如 \"18\" 或 \"23(1)\"），用于按题号隔离验证回执与命题记录，避免跨题串味",
+					},
 					"construction_code": map[string]any{
 						"type":        "string",
 						"description": "定义 def build(t): 返回点与几何量字典（如 {'O': pt(0,0), 'A': pt(0,1), ...}），t 为自由角度或参数",
@@ -230,34 +236,50 @@ func execCropAndZoom(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.
 	}, nil
 }
 
+type mathWitnessWireRequest struct {
+	pytools.MathWitnessVerifyRequest
+	QuestionNo string `json:"question_no,omitempty"`
+}
+
+type mathWitnessWireResponse struct {
+	pytools.MathWitnessVerifyResponse
+	QuestionNo              string   `json:"question_no,omitempty"`
+	AllPropositionsVerified *bool    `json:"all_propositions_verified,omitempty"`
+	VerifiedPropositions    []string `json:"verified_propositions,omitempty"`
+	FalsifiedPropositions   []string `json:"falsified_propositions,omitempty"`
+}
+
 func execVerifyGeometryNumeric(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.RawMessage) (ToolOutput, error) {
-	var req pytools.MathWitnessVerifyRequest
+	var req mathWitnessWireRequest
 	if err := json.Unmarshal(rawArgs, &req); err != nil {
 		return ToolOutput{}, fmt.Errorf("verify_geometry_numeric 参数格式不合法: %w", err)
 	}
+	req.QuestionNo = qno.CanonicalSlotNo(req.QuestionNo)
 	if req.TenantID == "" && cfg.TenantID != "" {
 		req.TenantID = cfg.TenantID
 	}
 	if req.JobID == "" && cfg.JobID != "" {
 		req.JobID = cfg.JobID
 	}
-	resp, err := cfg.PyTools.VerifyMathWitness(ctx, req)
-	if err != nil {
+	var resp mathWitnessWireResponse
+	if err := cfg.PyTools.PostJSON(ctx, "/v2/math/verify-witness", req, &resp); err != nil {
 		return ToolOutput{}, err
 	}
-	receiptValid := verifyMathWitnessReceiptAndClaims(ctx, cfg.PyTools, req, resp)
+	receiptValid := verifyMathWitnessReceiptAndClaims(ctx, cfg.PyTools, req, &resp)
 	ctxSess := MathWitnessSessionFromContext(ctx)
 	if ctxSess != nil {
-		ctxSess.Record(req, resp, receiptValid)
+		ctxSess.RecordWithDetails(req.QuestionNo, req.MathWitnessVerifyRequest, &resp.MathWitnessVerifyResponse, receiptValid, resp.AllPropositionsVerified)
 	}
 	if cfg.WitnessSession != nil && cfg.WitnessSession != ctxSess {
-		cfg.WitnessSession.Record(req, resp, receiptValid)
+		cfg.WitnessSession.RecordWithDetails(req.QuestionNo, req.MathWitnessVerifyRequest, &resp.MathWitnessVerifyResponse, receiptValid, resp.AllPropositionsVerified)
 	}
 	encoded, _ := json.Marshal(resp)
+	allQueriesOK := len(req.Queries) == 0 || resp.AllQueriesVerified
+	allPropsOK := witnessResponsePropsOK(&resp)
 	summary := "返回几何沙箱实测结果"
 	if receiptValid {
 		summary = "几何沙箱实测通过并签发回执"
-	} else if resp.OK && resp.InvariantsPassed && !resp.AllQueriesVerified {
+	} else if resp.OK && resp.InvariantsPassed && (!allQueriesOK || !allPropsOK) {
 		summary = "几何沙箱检出数值反例"
 	}
 	return ToolOutput{
@@ -267,24 +289,71 @@ func execVerifyGeometryNumeric(ctx context.Context, cfg PyToolsBridgeConfig, raw
 }
 
 type mathReceiptClaims struct {
-	TenantID        string `json:"tenant_id"`
-	JobID           string `json:"job_id"`
-	PolicyVersion   string `json:"policy_version"`
-	Landlock        string `json:"landlock"`
-	Passed          bool   `json:"passed"`
-	VerifiedQueries []struct {
+	TenantID              string   `json:"tenant_id"`
+	JobID                 string   `json:"job_id"`
+	QuestionNo            string   `json:"question_no"`
+	PolicyVersion         string   `json:"policy_version"`
+	Landlock              string   `json:"landlock"`
+	Passed                bool     `json:"passed"`
+	VerifiedPropositions  []string `json:"verified_propositions"`
+	FalsifiedPropositions []string `json:"falsified_propositions"`
+	VerifiedQueries       []struct {
 		Name            string `json:"name"`
 		CandidateSHA256 string `json:"candidate_sha256"`
 	} `json:"verified_queries"`
 }
 
+func witnessResponsePropsOK(resp *mathWitnessWireResponse) bool {
+	if resp == nil || !resp.InvariantsPassed || len(resp.FalsifiedPropositions) > 0 {
+		return false
+	}
+	if resp.AllPropositionsVerified != nil && !*resp.AllPropositionsVerified {
+		return false
+	}
+	for _, p := range resp.Propositions {
+		if !p.Holds {
+			return false
+		}
+	}
+	return true
+}
+
+func sameTrimmedStringSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	sa := make([]string, len(a))
+	sb := make([]string, len(b))
+	for i := range a {
+		sa[i] = strings.TrimSpace(a[i])
+		sb[i] = strings.TrimSpace(b[i])
+	}
+	sort.Strings(sa)
+	sort.Strings(sb)
+	for i := range sa {
+		if sa[i] != sb[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func verifyMathWitnessReceiptAndClaims(
 	ctx context.Context,
 	py *pytools.Client,
-	req pytools.MathWitnessVerifyRequest,
-	resp *pytools.MathWitnessVerifyResponse,
+	req mathWitnessWireRequest,
+	resp *mathWitnessWireResponse,
 ) bool {
-	if resp == nil || !resp.HasValidReceipt() {
+	if resp == nil || !resp.OK || !resp.InvariantsPassed || resp.Landlock != "enforced_zero_fs" {
+		return false
+	}
+	if len(req.Queries)+len(req.Propositions) == 0 {
+		return false
+	}
+	if len(req.Queries) > 0 && !resp.AllQueriesVerified {
+		return false
+	}
+	if !witnessResponsePropsOK(resp) || !hasMathReceiptFormat(resp.MathGateReceipt) {
 		return false
 	}
 	parts := strings.Split(strings.TrimSpace(resp.MathGateReceipt), ".")
@@ -316,6 +385,19 @@ func verifyMathWitnessReceiptAndClaims(
 		return false
 	}
 	if claims.TenantID != strings.TrimSpace(req.TenantID) || claims.JobID != strings.TrimSpace(req.JobID) {
+		return false
+	}
+	wantQNo := qno.CanonicalSlotNo(req.QuestionNo)
+	if qno.CanonicalSlotNo(claims.QuestionNo) != wantQNo {
+		return false
+	}
+	if resp.QuestionNo != "" && qno.CanonicalSlotNo(resp.QuestionNo) != wantQNo {
+		return false
+	}
+	if len(claims.FalsifiedPropositions) > 0 {
+		return false
+	}
+	if len(req.Propositions) > 0 && !sameTrimmedStringSet(claims.VerifiedPropositions, req.Propositions) {
 		return false
 	}
 	if len(claims.VerifiedQueries) != len(req.Queries) {

@@ -5,7 +5,6 @@ import (
 	"math"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
@@ -128,16 +127,16 @@ func canonMathExpr(raw string) string {
 }
 
 func formatCanonicalNumberIfSimple(expr string) string {
-	if strings.Contains(expr, "/") && !strings.ContainsAny(expr, "+-*sqrt") {
-		// Keep simple rational fractions like "-3/2" intact unless additive numerator "(1+3)/2".
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" || strings.HasSuffix(trimmed, "°") || strings.Contains(trimmed, "sqrt") || strings.Contains(trimmed, "*") {
 		return expr
 	}
-	if strings.ContainsAny(expr, "+-") && strings.Contains(expr, "/") {
-		if v, ok := parseSimpleNumber(expr); ok && !strings.HasSuffix(strings.TrimSpace(expr), "°") {
-			rounded := math.Round(v*1e6) / 1e6
-			if math.Abs(v-rounded) <= 1e-9 && math.Abs(rounded-math.Round(rounded)) <= 1e-9 {
-				return strconv.FormatInt(int64(math.Round(rounded)), 10)
+	if strings.Contains(trimmed, "/") {
+		if r, ok := parseSimpleRat(trimmed); ok {
+			if r.IsInt() {
+				return r.Num().String()
 			}
+			return r.RatString()
 		}
 	}
 	return expr
@@ -255,13 +254,13 @@ func tryParseMultiRootAnswer(cleaned string) (canonAnswerParts, bool) {
 			if pm, ok := expandPlusMinusValues(rhs); ok {
 				roots = append(roots, pm...)
 			} else {
-				roots = append(roots, canonMathExpr(rhs))
+				roots = append(roots, formatCanonicalNumberIfSimple(canonMathExpr(rhs)))
 			}
 		} else if isDisj && i > 0 && !strings.Contains(b, "=") {
 			if pm, ok := expandPlusMinusValues(b); ok {
 				roots = append(roots, pm...)
 			} else {
-				roots = append(roots, canonMathExpr(b))
+				roots = append(roots, formatCanonicalNumberIfSimple(canonMathExpr(b)))
 			}
 		} else {
 			return canonAnswerParts{}, false
@@ -354,6 +353,9 @@ func CanonValueEqual(studentRaw, stdRaw string) bool {
 	}
 	if stu.Value == std.Value {
 		return true
+	}
+	if strings.Contains(stu.Value, "|or|") && strings.Contains(std.Value, "|or|") {
+		return multiRootSetsEqual(stu.Value, std.Value)
 	}
 	if nf, ok1 := parseSimpleNumber(stu.Value); ok1 {
 		if sf, ok2 := parseSimpleNumber(std.Value); ok2 {

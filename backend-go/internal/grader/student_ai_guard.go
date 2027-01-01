@@ -6,9 +6,9 @@ import (
 	"errors"
 	"math"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,7 +22,98 @@ type studentBudgetAwareBridge interface {
 	HandlesStudentAIBudget() bool
 }
 
-var studentDirectGiveawayRe = regexp.MustCompile(`(?i)(?:标准答案|最终答案|正确答案)\s*(?:是|为|:|：|=)`)
+type studentBillingKey struct {
+	svc       *Service
+	studentID string
+}
+
+type studentBillingEntry struct {
+	id             uint64
+	model          string
+	billingOwnerID string
+	expiresAt      time.Time
+}
+
+var (
+	studentBillingMu      sync.Mutex
+	studentBillingSeq     uint64
+	studentBillingPending = make(map[studentBillingKey][]studentBillingEntry)
+)
+
+func recordStudentBillingEntry(ctx context.Context, s *Service, studentID, model, billingOwnerID string) {
+	if s == nil || strings.TrimSpace(studentID) == "" || strings.TrimSpace(billingOwnerID) == "" {
+		return
+	}
+	now := s.now()
+	key := studentBillingKey{svc: s, studentID: studentID}
+	studentBillingMu.Lock()
+	studentBillingSeq++
+	id := studentBillingSeq
+	pruned := pruneExpiredBillingEntries(studentBillingPending[key], now)
+	studentBillingPending[key] = append(pruned, studentBillingEntry{id: id, model: model, billingOwnerID: billingOwnerID, expiresAt: now.Add(10 * time.Minute)})
+	studentBillingMu.Unlock()
+	if ctx != nil && ctx.Done() != nil {
+		context.AfterFunc(ctx, func() { removeStudentBillingEntry(key, id) })
+	}
+}
+
+func removeStudentBillingEntry(key studentBillingKey, id uint64) {
+	studentBillingMu.Lock()
+	defer studentBillingMu.Unlock()
+	entries := studentBillingPending[key]
+	for i := range entries {
+		if entries[i].id == id {
+			entries = append(entries[:i], entries[i+1:]...)
+			break
+		}
+	}
+	if len(entries) == 0 {
+		delete(studentBillingPending, key)
+	} else {
+		studentBillingPending[key] = entries
+	}
+}
+
+func takeStudentBillingOwner(s *Service, studentID, model string) string {
+	if s == nil || strings.TrimSpace(studentID) == "" {
+		return studentID
+	}
+	key := studentBillingKey{svc: s, studentID: studentID}
+	studentBillingMu.Lock()
+	defer studentBillingMu.Unlock()
+	entries := pruneExpiredBillingEntries(studentBillingPending[key], s.now())
+	if len(entries) == 0 {
+		delete(studentBillingPending, key)
+		return studentID
+	}
+	pickIdx := 0
+	if model != "" {
+		for i, e := range entries {
+			if e.model == model {
+				pickIdx = i
+				break
+			}
+		}
+	}
+	owner := entries[pickIdx].billingOwnerID
+	entries = append(entries[:pickIdx], entries[pickIdx+1:]...)
+	if len(entries) == 0 {
+		delete(studentBillingPending, key)
+	} else {
+		studentBillingPending[key] = entries
+	}
+	return owner
+}
+
+func pruneExpiredBillingEntries(entries []studentBillingEntry, now time.Time) []studentBillingEntry {
+	out := entries[:0]
+	for _, e := range entries {
+		if now.Before(e.expiresAt) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
 
 func bridgeHandlesStudentAIBudget(b Bridge) bool {
 	if aware, ok := b.(studentBudgetAwareBridge); ok {
@@ -32,8 +123,18 @@ func bridgeHandlesStudentAIBudget(b Bridge) bool {
 }
 
 // resolveStudentModelConfig prefers the teacher owning the student's mistake/batch or enrolled classes
-// (allowing private teacher providers to serve their enrolled students), then falls back to global shared providers.
+// and tracks the resolved billingOwnerID for subsequent recordStudentAIUsageIfNeeded attribution.
 func (s *Service) resolveStudentModelConfig(ctx context.Context, studentID string, m *mistakeDBRow) (*agent.ModelConfig, error) {
+	cfg, billingOwnerID, err := s.resolveStudentModelConfigWithBilling(ctx, studentID, m)
+	if err == nil && cfg != nil {
+		recordStudentBillingEntry(ctx, s, studentID, cfg.Model, billingOwnerID)
+	}
+	return cfg, err
+}
+
+// resolveStudentModelConfigWithBilling returns billingOwnerID=tid when hitting teacher tid's private
+// provider key, or studentID when falling back to global shared providers.
+func (s *Service) resolveStudentModelConfigWithBilling(ctx context.Context, studentID string, m *mistakeDBRow) (*agent.ModelConfig, string, error) {
 	var teacherIDs []string
 	seen := make(map[string]bool)
 	addTeacher := func(id string) {
@@ -43,51 +144,28 @@ func (s *Service) resolveStudentModelConfig(ctx context.Context, studentID strin
 			teacherIDs = append(teacherIDs, id)
 		}
 	}
-
 	if s.pool != nil {
 		if m != nil {
 			if m.QuestionResultID != nil && *m.QuestionResultID != "" {
 				var bOwner string
-				if err := s.pool.QueryRow(ctx, `
-					SELECT b.owner_id
-					FROM question_results r
-					JOIN submissions sub ON sub.id = r.submission_id
-					JOIN batches b ON b.id = sub.batch_id
-					JOIN users u ON u.id = b.owner_id
-					WHERE r.id = $1 AND sub.student_id = $2 AND NOT u.disabled`,
-					*m.QuestionResultID, studentID,
-				).Scan(&bOwner); err == nil {
+				if err := s.pool.QueryRow(ctx, `SELECT b.owner_id FROM question_results r JOIN submissions sub ON sub.id = r.submission_id JOIN batches b ON b.id = sub.batch_id JOIN users u ON u.id = b.owner_id WHERE r.id = $1 AND sub.student_id = $2 AND NOT u.disabled`, *m.QuestionResultID, studentID).Scan(&bOwner); err == nil {
 					addTeacher(bOwner)
 				}
 			}
 			if m.PaperQuestionID != nil && *m.PaperQuestionID != "" {
 				var pqOwner string
-				if err := s.pool.QueryRow(ctx, `
-					SELECT pi.owner_id FROM paper_items pi JOIN users u ON u.id = pi.owner_id
-					WHERE pi.id = $1 AND NOT u.disabled`, *m.PaperQuestionID,
-				).Scan(&pqOwner); err == nil {
+				if err := s.pool.QueryRow(ctx, `SELECT pi.owner_id FROM paper_items pi JOIN users u ON u.id = pi.owner_id WHERE pi.id = $1 AND NOT u.disabled`, *m.PaperQuestionID).Scan(&pqOwner); err == nil {
 					addTeacher(pqOwner)
 				}
 			}
 			if m.QuestionID != nil && *m.QuestionID != "" {
 				var qOwner string
-				if err := s.pool.QueryRow(ctx, `
-					SELECT q.owner_id FROM questions q JOIN users u ON u.id = q.owner_id
-					WHERE q.id = $1 AND NOT u.disabled`, *m.QuestionID,
-				).Scan(&qOwner); err == nil {
+				if err := s.pool.QueryRow(ctx, `SELECT q.owner_id FROM questions q JOIN users u ON u.id = q.owner_id WHERE q.id = $1 AND NOT u.disabled`, *m.QuestionID).Scan(&qOwner); err == nil {
 					addTeacher(qOwner)
 				}
 			}
 		}
-		rows, err := s.pool.Query(ctx, `
-			SELECT c.owner_id
-			FROM memberships mem
-			JOIN classes c ON c.id = mem.class_id
-			JOIN users u ON u.id = c.owner_id
-			WHERE mem.student_id = $1 AND NOT u.disabled
-			GROUP BY c.owner_id
-			ORDER BY c.owner_id COLLATE "C" ASC`, studentID)
-		if err == nil {
+		if rows, err := s.pool.Query(ctx, `SELECT c.owner_id FROM memberships mem JOIN classes c ON c.id = mem.class_id JOIN users u ON u.id = c.owner_id WHERE mem.student_id = $1 AND NOT u.disabled GROUP BY c.owner_id ORDER BY c.owner_id COLLATE "C" ASC`, studentID); err == nil {
 			for rows.Next() {
 				var tid string
 				if rows.Scan(&tid) == nil {
@@ -97,21 +175,24 @@ func (s *Service) resolveStudentModelConfig(ctx context.Context, studentID strin
 			rows.Close()
 		}
 	}
-
 	for _, tid := range teacherIDs {
-		if cfg, err := ResolveModelConfig(ctx, s.q, s.box, tid, "", "helper", false); err == nil && cfg != nil {
-			return cfg, nil
-		}
-		if s.pool != nil {
+		cfg, err := ResolveModelConfig(ctx, s.q, s.box, tid, "", "helper", false)
+		if (err != nil || cfg == nil) && s.pool != nil {
 			var firstProvID string
-			if err := s.pool.QueryRow(ctx, `SELECT id FROM providers WHERE owner_id = $1 ORDER BY created_at ASC, id COLLATE "C" ASC LIMIT 1`, tid).Scan(&firstProvID); err == nil && firstProvID != "" {
-				if cfg, err := ResolveModelConfig(ctx, s.q, s.box, tid, firstProvID, "helper", false); err == nil && cfg != nil {
-					return cfg, nil
-				}
+			if qErr := s.pool.QueryRow(ctx, `SELECT id FROM providers WHERE owner_id = $1 ORDER BY created_at ASC, id COLLATE "C" ASC LIMIT 1`, tid).Scan(&firstProvID); qErr == nil && firstProvID != "" {
+				cfg, err = ResolveModelConfig(ctx, s.q, s.box, tid, firstProvID, "helper", false)
 			}
 		}
+		if err == nil && cfg != nil {
+			billingOwnerID := studentID
+			if p, pErr := s.q.GetProviderByID(ctx, cfg.ProviderID); pErr == nil && !p.Shared && p.OwnerID == tid {
+				billingOwnerID = tid
+			}
+			return cfg, billingOwnerID, nil
+		}
 	}
-	return ResolveModelConfig(ctx, s.q, s.box, studentID, "", "helper", true)
+	cfg, err := ResolveModelConfig(ctx, s.q, s.box, studentID, "", "helper", true)
+	return cfg, studentID, err
 }
 
 func envPositiveInt(key string, def int) int {
@@ -206,14 +287,21 @@ func (s *Service) enforceStudentAIBudgetIfNeeded(ctx context.Context, studentID 
 }
 
 func (s *Service) recordStudentAIUsageIfNeeded(studentID string, meta agent.AIMeta) {
+	s.recordStudentAIUsageWithBilling(studentID, takeStudentBillingOwner(s, studentID, meta.Model), meta)
+}
+
+func (s *Service) recordStudentAIUsageWithBilling(studentID, billingOwnerID string, meta agent.AIMeta) {
+	if strings.TrimSpace(billingOwnerID) == "" {
+		billingOwnerID = studentID
+	}
 	if meta.CallID == "" {
 		meta.CallID = uuid.NewString()
 	}
-	s.bridge.RecordAuxUsage(studentID, meta)
+	s.bridge.RecordAuxUsage(billingOwnerID, meta)
 	if bridgeHandlesStudentAIBudget(s.bridge) || s.pool == nil {
 		return
 	}
-	PersistAuxUsageEvent(context.Background(), s.pool, studentID, "student", meta)
+	PersistAuxUsageEvent(context.Background(), s.pool, billingOwnerID, "student", meta)
 	tokens := max(int64(0), meta.InputTokens+meta.OutputTokens)
 	cost := max(0.0, meta.CostUsd)
 	if tokens == 0 && cost == 0 {
@@ -260,10 +348,17 @@ func PersistAuxUsageEvent(ctx context.Context, pool *pgxpool.Pool, ownerID, stag
 }
 
 func (s *Service) loadMistakeSecretAnswers(ctx context.Context, studentID string, m mistakeDBRow) []string {
+	secrets, _, _ := s.loadMistakeAnswerMeta(ctx, studentID, m)
+	return secrets
+}
+
+func (s *Service) loadMistakeAnswerMeta(ctx context.Context, studentID string, m mistakeDBRow) ([]string, string, bool) {
 	if s.pool == nil {
-		return nil
+		return nil, "", false
 	}
 	var secrets []string
+	var kind string
+	var hasRubric, hasRubricOverride bool
 	addSecret := func(raw string) {
 		if tr := strings.TrimSpace(raw); tr != "" {
 			secrets = append(secrets, tr)
@@ -274,38 +369,67 @@ func (s *Service) loadMistakeSecretAnswers(ctx context.Context, studentID string
 		lookupQID = *m.QuestionID
 	}
 	if m.QuestionResultID != nil && *m.QuestionResultID != "" {
-		var qID, qNo string
-		var draft []byte
-		err := s.pool.QueryRow(ctx, `
-			SELECT COALESCE(r.question_id, pi.question_id, ''), r.question_no, b.draft_standard
-			FROM question_results r
-			JOIN submissions sub ON sub.id = r.submission_id AND sub.student_id = $2
-			JOIN batches b ON b.id = sub.batch_id
-			LEFT JOIN paper_items pi ON pi.id = COALESCE(r.paper_question_id, r.paper_item_id)
+		var qID, qNo, piKind string
+		var draft, piRubric []byte
+		if err := s.pool.QueryRow(ctx, `
+			SELECT COALESCE(r.question_id, pi.question_id, ''), r.question_no, b.draft_standard, COALESCE(pi.kind, ''), pi.rubric_override
+			FROM question_results r JOIN submissions sub ON sub.id = r.submission_id AND sub.student_id = $2
+			JOIN batches b ON b.id = sub.batch_id LEFT JOIN paper_items pi ON pi.id = COALESCE(r.paper_question_id, r.paper_item_id)
 			WHERE r.id = $1`, *m.QuestionResultID, studentID,
-		).Scan(&qID, &qNo, &draft)
-		if err == nil {
+		).Scan(&qID, &qNo, &draft, &piKind, &piRubric); err == nil {
 			if lookupQID == "" {
 				lookupQID = qID
+			}
+			if kind == "" && piKind != "" {
+				kind = strings.TrimSpace(piKind)
+			}
+			if len(piRubric) > 0 {
+				hasRubricOverride = true
+				hasRubric = hasNonEmptyJSONArr(piRubric)
 			}
 			if ds := ParseDraftStandard(draft); ds != nil && qNo != "" {
 				normNo := NormalizeQuestionNo(qNo)
 				for _, dq := range ds.Questions {
 					if NormalizeQuestionNo(dq.No) == normNo {
 						addSecret(dq.AnswerLatex)
+						if kind == "" {
+							kind = strings.TrimSpace(dq.Kind)
+						}
+						if !hasRubricOverride && len(dq.Rubric) > 0 {
+							hasRubric = true
+						}
 					}
 				}
 			}
 		}
 	}
-	if lookupQID == "" && m.PaperQuestionID != nil && *m.PaperQuestionID != "" {
-		_ = s.pool.QueryRow(ctx, `SELECT question_id FROM paper_items WHERE id = $1`, *m.PaperQuestionID).Scan(&lookupQID)
+	if m.PaperQuestionID != nil && *m.PaperQuestionID != "" {
+		var pqQID, piKind string
+		var piRubric []byte
+		if err := s.pool.QueryRow(ctx, `SELECT COALESCE(question_id, ''), COALESCE(kind, ''), rubric_override FROM paper_items WHERE id = $1`, *m.PaperQuestionID).Scan(&pqQID, &piKind, &piRubric); err == nil {
+			if lookupQID == "" {
+				lookupQID = pqQID
+			}
+			if kind == "" && piKind != "" {
+				kind = strings.TrimSpace(piKind)
+			}
+			if !hasRubricOverride && len(piRubric) > 0 {
+				hasRubricOverride = true
+				hasRubric = hasNonEmptyJSONArr(piRubric)
+			}
+		}
 	}
 	if lookupQID != "" {
-		var ans string
-		var rawParts []byte
-		if err := s.pool.QueryRow(ctx, `SELECT answer_latex, parts FROM questions WHERE id = $1`, lookupQID).Scan(&ans, &rawParts); err == nil && !db.IsNotFound(err) {
+		var ans, qKind string
+		var rawParts, qRubric []byte
+		if err := s.pool.QueryRow(ctx, `SELECT answer_latex, parts, COALESCE(kind, ''), COALESCE(rubric, '[]'::jsonb) FROM questions WHERE id = $1`, lookupQID).Scan(&ans, &rawParts, &qKind, &qRubric); err == nil && !db.IsNotFound(err) {
 			addSecret(ans)
+			if kind == "" && qKind != "" {
+				kind = strings.TrimSpace(qKind)
+			}
+			if !hasRubricOverride && hasNonEmptyJSONArr(qRubric) {
+				hasRubric = true
+			}
 			var parts []struct {
 				AnswerLatex string `json:"answerLatex"`
 			}
@@ -316,55 +440,5 @@ func (s *Service) loadMistakeSecretAnswers(ctx context.Context, studentID string
 			}
 		}
 	}
-	return secrets
-}
-
-func leaksStudentHiddenAnswer(text string, secretAnswers []string) bool {
-	if studentDirectGiveawayRe.MatchString(text) {
-		return true
-	}
-	norm := func(s string) string {
-		var b strings.Builder
-		for _, r := range strings.ToLower(s) {
-			switch r {
-			case ' ', '\t', '\r', '\n', '$', '{', '}', '\\':
-				continue
-			default:
-				b.WriteRune(r)
-			}
-		}
-		return b.String()
-	}
-	normText := norm(text)
-	if normText == "" {
-		return false
-	}
-	for _, sec := range secretAnswers {
-		normSec := norm(sec)
-		if normSec == "" {
-			continue
-		}
-		if len([]rune(normSec)) >= 2 && strings.Contains(normText, normSec) {
-			return true
-		}
-		if letters, ok := canonChoiceLetters(sec); ok && len(letters) >= 1 {
-			if strings.Contains(text, "选"+letters) || strings.Contains(text, "选 "+letters) ||
-				strings.Contains(text, "选项"+letters+"正确") || strings.Contains(text, "答案"+letters) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isObjectiveChoiceStudentMistake(view StudentMistakeView, secretAnswers []string) bool {
-	if hasNonEmptyJSONArr(view.OptionsJson) || hasNonEmptyJSONArr(view.StructuredOptions) {
-		return true
-	}
-	for _, sec := range secretAnswers {
-		if _, ok := canonChoiceLetters(sec); ok {
-			return true
-		}
-	}
-	return false
+	return secrets, kind, hasRubric
 }

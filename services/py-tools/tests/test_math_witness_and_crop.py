@@ -206,3 +206,85 @@ def test_verify_receipt_endpoint_accepts_valid_and_rejects_tampered() -> None:
     assert bad_vr.status_code == 200
     assert bad_vr.json()["valid"] is False
 
+
+# @regression HB-REG-WAVE3-1210-P1-2
+def test_geometry_witness_proof_only_receipt_and_falsified_proposition_block() -> None:
+    client = TestClient(app)
+    proof_code = """
+def build(t):
+    O = pt(0.0, 0.0)
+    A = pt(0.0, 1.0)
+    B = pt(0.0, -1.0)
+    x_c = sqrt(1.0 - t * t)
+    C = pt(-x_c, t)
+    D = pt(x_c, t)
+    theta_d_deg = degrees(atan2(D[1], D[0]))
+    G = circle_pt(O, 1.0, 0.5 * (90.0 + theta_d_deg))
+    P = line_intersect(A, G, C, D)
+    return {"O": O, "A": A, "B": B, "C": C, "D": D, "G": G, "P": P}
+""".strip()
+
+    # Pure proof (queries=[], all propositions hold) MUST receive a valid receipt with normalized question_no.
+    proof_resp = client.post(
+        "/v2/math/verify-witness",
+        json={
+            "question_no": "第 23（1）题",
+            "construction_code": proof_code,
+            "sample_params": [-0.25, 0.15, 0.45],
+            "invariants": ["check_on_circle(G, O, 1.0)", "check_perp(C, D, A, B)"],
+            "queries": [],
+            "propositions": ["check_congruent_tri(G, A, C, G, D, P)"],
+        },
+    )
+    assert proof_resp.status_code == 200
+    p_data = proof_resp.json()
+    assert p_data["ok"] is True
+    assert p_data["question_no"] == "23(1)"
+    assert p_data["invariants_passed"] is True
+    assert p_data["all_queries_verified"] is False
+    assert p_data["all_propositions_verified"] is True
+    assert p_data["verified_propositions"] == ["check_congruent_tri(G, A, C, G, D, P)"]
+    assert p_data["falsified_propositions"] == []
+    receipt = p_data["math_gate_receipt"]
+    assert receipt and receipt.startswith("math-v1.")
+
+    vr = client.post("/v2/math/verify-receipt", json={"receipt": receipt})
+    assert vr.status_code == 200
+    claims = vr.json()["claims"]
+    assert vr.json()["valid"] is True
+    assert claims["question_no"] == "23(1)"
+    assert claims["verified_propositions"] == ["check_congruent_tri(G, A, C, G, D, P)"]
+    assert claims["verified_proposition_count"] == 1
+    assert claims["falsified_propositions"] == []
+
+    # Query passes BUT a proposition is falsified -> MUST NOT issue receipt!
+    mixed_resp = client.post(
+        "/v2/math/verify-witness",
+        json={
+            "question_no": "23(2)",
+            "construction_code": proof_code,
+            "sample_params": [-0.25, 0.15, 0.45],
+            "invariants": ["check_on_circle(G, O, 1.0)", "check_perp(C, D, A, B)"],
+            "queries": [{"name": "r", "measured_expr": "dist(O, G)", "candidate_expr": "1.0"}],
+            "propositions": ["check_eq(dist(O, G), 2.5)"],
+        },
+    )
+    assert mixed_resp.status_code == 200
+    m_data = mixed_resp.json()
+    assert m_data["all_queries_verified"] is True
+    assert m_data["all_propositions_verified"] is False
+    assert m_data["falsified_propositions"] == ["check_eq(dist(O, G), 2.5)"]
+    assert m_data["math_gate_receipt"] is None
+
+    # Empty queries AND empty propositions -> MUST NOT issue receipt!
+    empty_resp = client.post(
+        "/v2/math/verify-witness",
+        json={
+            "construction_code": proof_code,
+            "sample_params": [-0.25, 0.15, 0.45],
+            "invariants": ["check_on_circle(G, O, 1.0)"],
+        },
+    )
+    assert empty_resp.status_code == 200
+    assert empty_resp.json()["math_gate_receipt"] is None
+
