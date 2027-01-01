@@ -50,8 +50,19 @@ func (s *Service) handleRunBatchFailed(w http.ResponseWriter, r *http.Request) e
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		q := s.q.WithTx(tx)
-		if _, err := q.LockBatchByID(ctx, b.ID); err != nil {
+		liveBatch, err := q.LockBatchByID(ctx, b.ID)
+		if err != nil {
 			return nil, err
+		}
+		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
+			return nil, err
+		}
+		isOnline, err := isBatchOnlineTx(ctx, tx, liveBatch.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !isOnline && liveBatch.Published {
+			return nil, errConflict("当前批次已发布成绩，请先撤回发布后再重跑答卷")
 		}
 		failed, err := q.ListSubmissionsByBatchIDAndStatus(ctx, sqlcgen.ListSubmissionsByBatchIDAndStatusParams{
 			BatchID: b.ID, Status: "failed",
@@ -61,7 +72,19 @@ func (s *Service) handleRunBatchFailed(w http.ResponseWriter, r *http.Request) e
 		}
 		ids := make([]string, 0, len(failed))
 		for _, sub := range failed {
+			if isOnline {
+				returned, rErr := isSubmissionReturnedTx(ctx, q, sub.ID)
+				if rErr != nil {
+					return nil, rErr
+				}
+				if returned {
+					continue
+				}
+			}
 			ids = append(ids, sub.ID)
+		}
+		if len(ids) == 0 {
+			return nil, tx.Commit(ctx)
 		}
 		if err := checkDuplicateSubmissions(ctx, tx, b.ID, ids, allow); err != nil {
 			return nil, err
@@ -75,7 +98,7 @@ func (s *Service) handleRunBatchFailed(w http.ResponseWriter, r *http.Request) e
 		sort.Strings(ids)
 		var results []queuedSubmission
 		for _, id := range ids {
-			result, err := s.queueSubmissionTx(ctx, tx, id, runOptions{failedOnly: true, allowDuplicates: true})
+			result, err := s.queueSubmissionTx(ctx, tx, liveBatch, id, runOptions{failedOnly: true, allowDuplicates: true})
 			if err != nil {
 				return nil, err
 			}
@@ -105,12 +128,15 @@ func (s *Service) handleRunSubmission(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
-	sub, _, err := s.readSub(r.Context(), actor, sid)
+	sub, batch, err := s.readSub(r.Context(), actor, sid)
 	if err != nil {
 		return err
 	}
 	if sub.Status != "done" && sub.Status != "failed" {
 		return errConflict("答卷正在处理中")
+	}
+	if err := s.checkRunAllowed(r.Context(), batch, sub.ID); err != nil {
+		return err
 	}
 
 	var newLabel, newSourceRev *string
@@ -248,10 +274,11 @@ func (s *Service) queueSubmission(ctx context.Context, batchID, subID string, op
 			return queuedSubmission{}, err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := s.q.WithTx(tx).LockBatchByID(ctx, batchID); err != nil {
+		liveBatch, err := s.q.WithTx(tx).LockBatchByID(ctx, batchID)
+		if err != nil {
 			return queuedSubmission{}, err
 		}
-		result, err := s.queueSubmissionTx(ctx, tx, subID, opts)
+		result, err := s.queueSubmissionTx(ctx, tx, liveBatch, subID, opts)
 		if err != nil {
 			return queuedSubmission{}, err
 		}
@@ -278,15 +305,34 @@ func (s *Service) cleanupQueuedSubmission(out queuedSubmission) {
 	}
 }
 
-func (s *Service) queueSubmissionTx(ctx context.Context, tx pgx.Tx, subID string, opts runOptions) (queuedSubmission, error) {
+func (s *Service) queueSubmissionTx(ctx context.Context, tx pgx.Tx, liveBatch sqlcgen.Batch, subID string, opts runOptions) (queuedSubmission, error) {
 	qtx := s.q.WithTx(tx)
 
+	isOnline, err := isBatchOnlineTx(ctx, tx, liveBatch.ID)
+	if err != nil {
+		return queuedSubmission{}, err
+	}
+	if !isOnline && liveBatch.Published {
+		return queuedSubmission{}, errConflict("当前批次已发布成绩，请先撤回发布后再重跑答卷")
+	}
 	live, err := qtx.LockSubmissionByID(ctx, subID)
 	if err != nil {
 		if db.IsNotFound(err) {
 			return queuedSubmission{}, errNotFound("记录不存在")
 		}
 		return queuedSubmission{}, err
+	}
+	if isOnline {
+		returned, rErr := isSubmissionReturnedTx(ctx, qtx, live.ID)
+		if rErr != nil {
+			return queuedSubmission{}, rErr
+		}
+		if returned {
+			if opts.failedOnly {
+				return queuedSubmission{}, nil
+			}
+			return queuedSubmission{}, errConflict("该答卷已发还给学生，无法重新送批")
+		}
 	}
 	if opts.failedOnly && live.Status != "failed" {
 		return queuedSubmission{}, nil

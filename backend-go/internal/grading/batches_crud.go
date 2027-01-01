@@ -266,7 +266,10 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 		if req.Instructions.Set {
 			params.Instructions = req.Instructions.Value
 		}
-		saved, err := qtx.UpdateBatch(r.Context(), params)
+		policyChanged := (hasProv && derefStr(params.ProviderID) != derefStr(live.ProviderID)) ||
+			(hasPrompt && derefStr(params.PromptTemplateID) != derefStr(live.PromptTemplateID)) ||
+			(req.Instructions.Set && params.Instructions != live.Instructions)
+		saved, err := updateBatchWithDraftGuardTx(r.Context(), tx, qtx, live, params, policyChanged, s.now())
 		if err != nil {
 			return sqlcgen.Batch{}, err
 		}

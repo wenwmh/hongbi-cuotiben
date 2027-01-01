@@ -43,9 +43,47 @@ func changeBatchClass(ctx context.Context, tx pgx.Tx, batch sqlcgen.Batch, class
 	return err
 }
 
-func requireOffline(ctx context.Context, tx pgx.Tx, batchID string) error {
+func isBatchOnlineTx(ctx context.Context, tx pgx.Tx, batchID string) (bool, error) {
 	var online bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM assignments WHERE batch_id=$1)`, batchID).Scan(&online); err != nil {
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM assignments WHERE batch_id = $1)`, batchID).Scan(&online)
+	return online, err
+}
+
+func isSubmissionReturnedTx(ctx context.Context, q *sqlcgen.Queries, subID string) (bool, error) {
+	asub, err := q.GetAssignmentSubmissionBySubmissionID(ctx, &subID)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return asub.State == "returned", nil
+}
+
+func (s *Service) checkRunAllowed(ctx context.Context, batch sqlcgen.Batch, subID string) error {
+	asgns, err := s.q.ListAssignmentsByBatchID(ctx, batch.ID)
+	if err != nil {
+		return err
+	}
+	if len(asgns) == 0 {
+		if batch.Published {
+			return errConflict("当前批次已发布成绩，请先撤回发布后再重跑答卷")
+		}
+		return nil
+	}
+	returned, err := isSubmissionReturnedTx(ctx, s.q, subID)
+	if err != nil {
+		return err
+	}
+	if returned {
+		return errConflict("该答卷已发还给学生，无法重新送批")
+	}
+	return nil
+}
+
+func requireOffline(ctx context.Context, tx pgx.Tx, batchID string) error {
+	online, err := isBatchOnlineTx(ctx, tx, batchID)
+	if err != nil {
 		return err
 	}
 	if online {
@@ -54,7 +92,7 @@ func requireOffline(ctx context.Context, tx pgx.Tx, batchID string) error {
 	return nil
 }
 
-func validateClaimStudent(ctx context.Context, tx pgx.Tx, batch sqlcgen.Batch, studentID string) error {
+func validateClaimStudent(ctx context.Context, tx pgx.Tx, batch sqlcgen.Batch, studentID, excludeSubmissionID string) error {
 	if batch.ClassID == nil {
 		return errConflict("请先在批次设置中关联班级")
 	}
@@ -67,7 +105,22 @@ func validateClaimStudent(ctx context.Context, tx pgx.Tx, batch sqlcgen.Batch, s
 	if db.IsNotFound(err) {
 		return errConflict("该学生不属于批次所属班级，请刷新名册后重新选择")
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	var dup bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM submissions s
+		WHERE s.batch_id = $1 AND s.student_id = $2 AND s.id <> $3
+		  AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.batch_id = $1)
+	)`, batch.ID, studentID, excludeSubmissionID).Scan(&dup)
+	if err != nil {
+		return err
+	}
+	if dup {
+		return errConflict("该学生在本批次已关联另一份答卷，请先核对或解绑")
+	}
+	return nil
 }
 
 type submissionPatchReq struct {
@@ -132,7 +185,7 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 				return live, err
 			}
 			if studentID != nil {
-				if err := validateClaimStudent(ctx, tx, batch, *studentID); err != nil {
+				if err := validateClaimStudent(ctx, tx, batch, *studentID, sid); err != nil {
 					return live, err
 				}
 			}

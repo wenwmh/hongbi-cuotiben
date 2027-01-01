@@ -141,6 +141,17 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	if b.Published {
+		asgns, err := s.q.ListAssignmentsByBatchID(r.Context(), b.ID)
+		if err != nil {
+			cleanupFiles()
+			return err
+		}
+		if len(asgns) == 0 {
+			cleanupFiles()
+			return errConflict("当前批次已发布成绩，请先撤回成绩发布后再补传答卷")
+		}
+	}
 	if !uploadLimitConsumed {
 		if err := s.bridge.TakeUploadLimit(actor.ID); err != nil {
 			cleanupFiles()
@@ -228,17 +239,20 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		if err := checkOwner(actor, live.OwnerID); err != nil {
 			return sqlcgen.Submission{}, err
 		}
+		lockedAsgns, err := qtx.LockAssignmentsByBatchID(r.Context(), b.ID)
+		if err != nil {
+			return sqlcgen.Submission{}, err
+		}
+		if len(lockedAsgns) == 0 && live.Published {
+			return sqlcgen.Submission{}, errConflict("当前批次已发布成绩，请先撤回成绩发布后再补传答卷")
+		}
 		if meta.StudentID != nil {
 			if derefStr(b.ClassID) != derefStr(live.ClassID) {
 				return sqlcgen.Submission{}, errConflict("批次所属班级已变更，请刷新后重新选人")
 			}
-			if err := validateClaimStudent(r.Context(), tx, live, *meta.StudentID); err != nil {
+			if err := validateClaimStudent(r.Context(), tx, live, *meta.StudentID, sid); err != nil {
 				return sqlcgen.Submission{}, err
 			}
-		}
-		lockedAsgns, err := qtx.LockAssignmentsByBatchID(r.Context(), b.ID)
-		if err != nil {
-			return sqlcgen.Submission{}, err
 		}
 		var linkedAsgn *sqlcgen.Assignment
 		if len(lockedAsgns) > 0 && meta.StudentID != nil {

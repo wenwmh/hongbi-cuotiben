@@ -13,6 +13,7 @@ type sourceQuestionInfo struct {
 	ID                 string
 	PaperID            string
 	QuestionID         *string
+	MaxScore           float64
 	StemLatex          string
 	AnalysisLatex      string
 	SuppressAIAnalysis bool
@@ -73,6 +74,7 @@ func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInf
 		ID:                 pq.ID,
 		PaperID:            pq.PaperID,
 		QuestionID:         qidPtr,
+		MaxScore:           pq.MaxScore,
 		StemLatex:          pq.StemLatex,
 		AnalysisLatex:      ana,
 		SuppressAIAnalysis: suppress,
@@ -101,6 +103,7 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 		ID:                 pq.ID,
 		PaperID:            pq.PaperID,
 		QuestionID:         qidPtr,
+		MaxScore:           pq.MaxScore,
 		StemLatex:          pq.StemLatex,
 		AnalysisLatex:      ana,
 		SuppressAIAnalysis: suppress,
@@ -124,6 +127,7 @@ func fromQuestionRow(q sqlcgen.GetQuestionByIDRow) *sourceQuestionInfo {
 	return &sourceQuestionInfo{
 		ID:                 q.ID,
 		QuestionID:         &qid,
+		MaxScore:           q.DefaultMaxScore,
 		StemLatex:          q.StemLatex,
 		AnalysisLatex:      ana,
 		SuppressAIAnalysis: suppress,

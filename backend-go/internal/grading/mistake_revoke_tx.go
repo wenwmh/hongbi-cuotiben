@@ -18,6 +18,90 @@ func hasStudentCorrectionsJSON(raw []byte) bool {
 	return len(arr) > 0
 }
 
+func scrubCorrectionsAIReviewJSON(raw []byte) []byte {
+	var arr []map[string]any
+	if err := json.Unmarshal(rawJSONOrEmptyArray(raw), &arr); err != nil || len(arr) == 0 {
+		return raw
+	}
+	changed := false
+	for _, entry := range arr {
+		if entry == nil {
+			continue
+		}
+		rawReview, exists := entry["aiReview"]
+		if !exists || rawReview == nil {
+			continue
+		}
+		review, ok := rawReview.(map[string]any)
+		if !ok {
+			delete(entry, "aiReview")
+			changed = true
+			continue
+		}
+		next := make(map[string]any, len(review))
+		for k, v := range review {
+			next[k] = v
+		}
+		if v, ok := next["summary"].(string); !ok || v != "" {
+			next["summary"] = ""
+			changed = true
+		}
+		if mp, ok := next["missingPoints"].([]any); !ok || len(mp) != 0 {
+			next["missingPoints"] = []string{}
+			changed = true
+		}
+		if v, ok := next["verdict"].(string); ok && v == "correct" {
+			next["verdict"] = "partial"
+			changed = true
+		}
+		if sm, ok := next["suggestMastered"].(bool); !ok || sm {
+			next["suggestMastered"] = false
+			changed = true
+		}
+		entry["aiReview"] = next
+	}
+	if !changed {
+		return raw
+	}
+	return mustJSON(arr)
+}
+
+func allResultsShowAnswersTx(ctx context.Context, q *sqlcgen.Queries, studentID string, resultIDs []string) bool {
+	if len(resultIDs) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(resultIDs))
+	for _, rid := range resultIDs {
+		if rid == "" || seen[rid] {
+			continue
+		}
+		seen[rid] = true
+		qr, err := q.GetQuestionResultByID(ctx, rid)
+		if err != nil {
+			return false
+		}
+		sub, err := q.GetSubmissionByID(ctx, qr.SubmissionID)
+		if err != nil {
+			return false
+		}
+		batch, err := q.GetBatchByID(ctx, sub.BatchID)
+		if err != nil || !batch.Published || !batch.ShowAnswers {
+			return false
+		}
+		asgns, err := q.ListAssignmentsByBatchID(ctx, batch.ID)
+		if err != nil {
+			return false
+		}
+		if len(asgns) > 0 {
+			linkedAs, aErr := q.GetAssignmentSubmissionBySubmissionID(ctx, &sub.ID)
+			if aErr != nil || linkedAs.State != "returned" || linkedAs.StudentID != studentID {
+				return false
+			}
+		}
+	}
+	return len(seen) > 0
+}
+
 func isStudentResultVisibleTx(ctx context.Context, q *sqlcgen.Queries, studentID string, qr sqlcgen.QuestionResult) bool {
 	if !isConfirmedWrongResultTx(ctx, q, qr) {
 		return false
@@ -159,8 +243,13 @@ func revokeStudentMistakesForResultsTx(
 	for _, target := range targets {
 		hist := extractMistakeHistory(&target)
 		contains := target.QuestionResultID != nil && revokedIDs[*target.QuestionResultID]
+		linkedAll := make([]string, 0, len(hist)+1)
+		if target.QuestionResultID != nil && *target.QuestionResultID != "" {
+			linkedAll = append(linkedAll, *target.QuestionResultID)
+		}
 		rem := make([]string, 0, len(hist))
 		for _, rid := range hist {
+			linkedAll = append(linkedAll, rid)
 			if revokedIDs[rid] {
 				contains = true
 			} else {
@@ -202,6 +291,9 @@ func revokeStudentMistakesForResultsTx(
 				continue
 			}
 			if deletingResults {
+				if !allResultsShowAnswersTx(ctx, q, studentID, linkedAll) {
+					target.Corrections = scrubCorrectionsAIReviewJSON(target.Corrections)
+				}
 				target.QuestionResultID = nil
 				target.PaperQuestionID = nil
 				target.HistoryResultIds = []byte("[]")

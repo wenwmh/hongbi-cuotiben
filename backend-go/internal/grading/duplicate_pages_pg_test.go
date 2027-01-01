@@ -140,9 +140,12 @@ func TestPGSubmissionAssetDuplicatePagesEndToEnd(t *testing.T) {
 		t.Fatalf("idempotent replay must not self-duplicate: groups=%+v", afterReplay)
 	}
 
-	// Distinct submissions should be checked even when the same student owns both.
+	// Distinct submissions should be checked even when the same student owns both (e.g. legacy DB rows).
 	sameA := createJSONSubmission(t, env, teacherCookie, batchID, student4, "学生丁", [][]byte{imageUnique}, uuid.NewString(), false)
-	sameB := createJSONSubmission(t, env, teacherCookie, batchID, student4, "学生丁", [][]byte{imageUnique}, uuid.NewString(), false)
+	sameB := createJSONSubmission(t, env, teacherCookie, batchID, "", "学生丁", [][]byte{imageUnique}, uuid.NewString(), false)
+	if _, err := env.pool.Exec(ctx, `UPDATE submissions SET student_id=$2 WHERE id=$1`, sameB, student4); err != nil {
+		t.Fatalf("assign legacy duplicate student: %v", err)
+	}
 	groups = fetchDuplicateGroups(t, env, teacherCookie, batchID)
 	if countEntries(groups, sameA) != 1 || countEntries(groups, sameB) != 1 {
 		t.Fatalf("missing same-student duplicates: %+v", groups)
@@ -162,7 +165,7 @@ func TestPGSubmissionAssetDuplicatePagesEndToEnd(t *testing.T) {
 
 	// Direct DB deletion must also cascade through the FK, independent of handler cleanup.
 	directSub := createJSONSubmission(
-		t, env, teacherCookie, batchID, student1, "学生甲",
+		t, env, teacherCookie, batchID, "", "学生甲补",
 		[][]byte{imageX, imageY}, uuid.NewString(), false,
 	)
 	_, err = env.pool.Exec(ctx, `DELETE FROM submissions WHERE id=$1`, directSub)

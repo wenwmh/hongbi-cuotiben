@@ -2,6 +2,7 @@ package grading
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"sort"
 
@@ -48,10 +49,12 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 	}
 
 	type linkRes struct {
-		batch        sqlcgen.Batch
-		matched      int
-		retiredFigs  []string
-		retiredCorrs []string
+		batch          sqlcgen.Batch
+		matched        int
+		retiredFigs    []string
+		retiredCorrs   []string
+		oldExportKeys  []string
+		resetResultIDs []string
 	}
 	out, err := withTransientRetry(r.Context(), func() (linkRes, error) {
 		tx, err := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
@@ -65,6 +68,23 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 		live, err := qtx.LockBatchByID(r.Context(), b.ID)
 		if err != nil {
 			return linkRes{}, errNotFound("无法关联试卷")
+		}
+		if err := checkOwner(actor, live.OwnerID); err != nil {
+			return linkRes{}, err
+		}
+		if live.Published {
+			return linkRes{}, errConflict("当前批次已发布成绩，请先撤回成绩发布后再切换关联试卷")
+		}
+		var hasReturned bool
+		if err := tx.QueryRow(r.Context(), `SELECT EXISTS (
+			SELECT 1 FROM assignments a
+			JOIN assignment_submissions asub ON asub.assignment_id = a.id
+			WHERE a.batch_id = $1 AND asub.state = 'returned'
+		)`, live.ID).Scan(&hasReturned); err != nil {
+			return linkRes{}, err
+		}
+		if hasReturned {
+			return linkRes{}, errConflict("在线作业已有已发还答卷，无法整批切换关联试卷")
 		}
 		var oldPaperID *string
 		paperIDs := []string{paperID}
@@ -145,7 +165,7 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 
 		stamp := s.now()
 		matched := 0
-		var retiredFigs, retiredCorrs []string
+		var retiredFigs, retiredCorrs, oldExportKeys, resetResultIDs []string
 		for _, ls := range lockedSubs {
 			if ls.AnswerSheetWarning != nil {
 				_ = qtx.ClearSubmissionAnswerSheetWarning(r.Context(), sqlcgen.ClearSubmissionAnswerSheetWarningParams{
@@ -153,7 +173,8 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 				})
 			}
 			subRet := isReturned(ls)
-			for _, row := range rowsBySub[ls.ID] {
+			subRows := rowsBySub[ls.ID]
+			for _, row := range subRows {
 				normNo := normalizeQuestionNo(row.QuestionNo)
 				q := pqByNo[normNo]
 				var linkedItem *sqlcgen.PaperItem
@@ -173,6 +194,32 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 					nextRow.PaperQuestionID = &qid
 					nextRow.QuestionID = q.QuestionID
 					matched++
+					if math.Abs(row.MaxScore-q.MaxScore) > 1e-6 {
+						nextRow.MaxScore = q.MaxScore
+						if row.Status != "regrading" && (row.Status == "ok" || row.Score != nil || row.Verdict != "review") {
+							nextRow.Status = "needs_review"
+							nextRow.Verdict = "review"
+							nextRow.Score = nil
+							nextRow.ErrorTag = nil
+							nextRow.Recheck = nil
+							nextRow.StepScores = []byte("[]")
+							nextRow.StepScoresOverridden = false
+							nextRow.PartResults = []byte("[]")
+							nextRow.TeacherOverridden = false
+							resetResultIDs = append(resetResultIDs, row.ID)
+						}
+					} else if row.Status != "regrading" && row.Score != nil && *row.Score > q.MaxScore+1e-6 {
+						nextRow.Status = "needs_review"
+						nextRow.Verdict = "review"
+						nextRow.Score = nil
+						nextRow.ErrorTag = nil
+						nextRow.Recheck = nil
+						nextRow.StepScores = []byte("[]")
+						nextRow.StepScoresOverridden = false
+						nextRow.PartResults = []byte("[]")
+						nextRow.TeacherOverridden = false
+						resetResultIDs = append(resetResultIDs, row.ID)
+					}
 				} else {
 					nextRow.PaperQuestionID = nil
 					nextRow.QuestionID = nil
@@ -215,6 +262,31 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 					}
 				}
 			}
+			subStamp := nextUpdatedAt(stamp, ls.UpdatedAt)
+			if len(subRows) > 0 {
+				_, oldExp, oldExpDet, err := recomputeSubmissionTx(r.Context(), qtx, ls, subStamp)
+				if err != nil {
+					return linkRes{}, err
+				}
+				if oldExp != nil && *oldExp != "" {
+					oldExportKeys = append(oldExportKeys, *oldExp)
+				}
+				if oldExpDet != nil && *oldExpDet != "" {
+					oldExportKeys = append(oldExportKeys, *oldExpDet)
+				}
+			} else if ls.ExportKey != nil || ls.ExportDetailedKey != nil {
+				if err := qtx.ClearSubmissionExports(r.Context(), sqlcgen.ClearSubmissionExportsParams{
+					ID: ls.ID, UpdatedAt: subStamp,
+				}); err != nil {
+					return linkRes{}, err
+				}
+				if ls.ExportKey != nil && *ls.ExportKey != "" {
+					oldExportKeys = append(oldExportKeys, *ls.ExportKey)
+				}
+				if ls.ExportDetailedKey != nil && *ls.ExportDetailedKey != "" {
+					oldExportKeys = append(oldExportKeys, *ls.ExportDetailedKey)
+				}
+			}
 		}
 
 		nextDraft := live.DraftStandard
@@ -239,12 +311,23 @@ func (s *Service) handleLinkPaper(w http.ResponseWriter, r *http.Request) error 
 		if err := tx.Commit(r.Context()); err != nil {
 			return linkRes{}, err
 		}
-		return linkRes{batch: updatedBatch, matched: matched, retiredFigs: retiredFigs, retiredCorrs: retiredCorrs}, nil
+		return linkRes{
+			batch: updatedBatch, matched: matched, retiredFigs: retiredFigs,
+			retiredCorrs: retiredCorrs, oldExportKeys: oldExportKeys, resetResultIDs: resetResultIDs,
+		}, nil
 	})
 	if err != nil {
 		return err
 	}
-	s.cleanupRetiredAssets(context.Background(), out.retiredFigs, out.retiredCorrs, nil, []string{b.OwnerID})
+	bg := context.Background()
+	var relUndo releasedUndoAssets
+	for _, rid := range out.resetResultIDs {
+		mergeReleased(&relUndo, s.undo.InvalidateResult(rid))
+	}
+	if len(out.oldExportKeys) > 0 {
+		s.deleteUnreferenced(bg, out.oldExportKeys)
+	}
+	s.cleanupRetiredAssets(bg, append(out.retiredFigs, relUndo.Figures...), append(out.retiredCorrs, relUndo.Corrections...), relUndo.Slices, []string{b.OwnerID})
 	s.bridge.WriteJSON(w, http.StatusOK, map[string]any{
 		"batch":   s.maskAutoDraftBatch(r.Context(), out.batch),
 		"matched": out.matched,

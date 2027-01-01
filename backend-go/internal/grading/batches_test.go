@@ -113,6 +113,13 @@ func TestBatchesCRUDIdempotencyIsolationLinkStatsAndDeleteGuards(t *testing.T) {
 	subID := env.seedSubmission(batchID, "张三", "done", 1, nil)
 	resID := env.seedResult(subID, "1", 0, ptrF(6), 10, "partial", "ok")
 
+	rrLinkBlocked := env.doJSON(http.MethodPost, "/api/batches/"+batchID+"/link-paper", cookieA, map[string]any{"paperId": paperID})
+	if rrLinkBlocked.Code != http.StatusConflict {
+		t.Fatalf("expected 409 link-paper on published batch, got %d %s", rrLinkBlocked.Code, rrLinkBlocked.Body.String())
+	}
+	if rrUnpub := env.doJSON(http.MethodPatch, "/api/batches/"+batchID+"/publish", cookieA, map[string]any{"published": false}); rrUnpub.Code != http.StatusOK {
+		t.Fatalf("unpublish batch before link-paper: %d %s", rrUnpub.Code, rrUnpub.Body.String())
+	}
 	rrLink := env.doJSON(http.MethodPost, "/api/batches/"+batchID+"/link-paper", cookieA, map[string]any{"paperId": paperID})
 	if rrLink.Code != http.StatusOK {
 		t.Fatalf("link-paper: %d %s", rrLink.Code, rrLink.Body.String())
