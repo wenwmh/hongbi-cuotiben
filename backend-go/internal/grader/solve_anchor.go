@@ -158,9 +158,17 @@ func validateSolvedWindow(raw any, witness *agent.MathWitnessSession) (*rawSolve
 				return nil, fmt.Errorf("第 %s 题采分点分值合计(%g)与本题满分(%g)不一致，请调整各采分点 points 使其之和严格等于 maxScore 后重新提交", q.No, sum, mx)
 			}
 		}
-		if witness != nil && strings.TrimSpace(q.AnswerLatex) != "" {
-			if _, detail, hit := witness.FindFalsified(q.AnswerLatex, CanonValueEqual); hit {
-				return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", q.No, q.AnswerLatex, detail)
+		if witness != nil {
+			if witness.IsQuestionPropositionFalsified(q.No) {
+				return nil, fmt.Errorf("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请修正几何推导并经沙箱实测通过后再提交", q.No)
+			}
+			if strings.TrimSpace(q.AnswerLatex) != "" {
+				if _, detail, hit := witness.FindFalsifiedForQuestion(q.No, q.AnswerLatex, CanonValueEqual); hit {
+					return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", q.No, q.AnswerLatex, detail)
+				}
+				if _, detail, hit := witness.FindFalsified(q.AnswerLatex, CanonValueEqual); hit {
+					return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", q.No, q.AnswerLatex, detail)
+				}
 			}
 		}
 	}
@@ -217,7 +225,7 @@ func normalizeSolvedCandidate(raw rawSolvedQuestion, windowPages ...int) solvedC
 		StemLatex:       stemLatex,
 		AnswerLatex:     ansLatex,
 		AnalysisLatex:   anaLatex,
-		AnswerSource:    normalizeSolvedAnswerSource(raw.AnswerSource, ansLatex),
+		AnswerSource:    normalizeSolvedAnswerSource(raw.AnswerSource, ansLatex, anaLatex),
 		EvidencePages:   evPages,
 		Rubric:          rubric,
 	}
@@ -343,9 +351,11 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 				answerSheetNotices = append(answerSheetNotices, "检测到纯答题卡或缺少原题题干，无法独立求解定锚，请关联题库试卷或提供参考答案")
 			}
 		}
+		winWitness.SetWindowQuestionCount(len(parsed.Questions))
 		for _, rq := range parsed.Questions {
 			cand := normalizeSolvedCandidate(rq, winPageNums...)
-			cand.WitnessVerified = winWitness.IsAnswerVerified(cand.AnswerLatex, CanonValueEqual)
+			cand.WitnessVerified = winWitness.IsAnswerVerifiedForQuestion(cand.No, cand.AnswerLatex, CanonValueEqual) ||
+				winWitness.IsAnswerVerified(cand.AnswerLatex, CanonValueEqual)
 			k := NormalizeQuestionNo(cand.No)
 			if ex, exists := merged[k]; exists {
 				merged[k] = mergeSolvedQuestions(ex, cand)

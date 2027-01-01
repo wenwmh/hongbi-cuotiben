@@ -22,6 +22,7 @@ func signTestMathReceipt(key []byte, claims map[string]any) string {
 	return "math-v1." + base64.URLEncoding.EncodeToString(body) + "." + hex.EncodeToString(mac.Sum(nil))
 }
 
+// @regression HB-REG-CARBON-WAVE3-20270101
 func TestMathWitnessQuestionScopedPropositionsAndReceipts(t *testing.T) {
 	signKey := []byte("wave3-agent-witness-secret")
 	t.Setenv("DIAGRAM_RECEIPT_SECRET", string(signKey))
@@ -274,6 +275,7 @@ func TestMathWitnessQuestionScopedPropositionsAndReceipts(t *testing.T) {
 	}
 }
 
+// @regression HB-REG-CARBON-WAVE3-20270101
 func TestMathWitnessSessionBlocksFalsifiedPropEvenIfHMACFlagTrue(t *testing.T) {
 	sess := NewMathWitnessSession()
 	falseBool := false

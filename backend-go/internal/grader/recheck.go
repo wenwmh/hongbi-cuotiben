@@ -249,6 +249,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 	}
 	var capturedMeta *AIMeta
 	rcWitness := agent.NewMathWitnessSession()
+	rcWitness.SetWindowQuestionCount(1)
 	rcCtx := agent.WithMathWitnessSession(ctx, rcWitness)
 	runRes, err := runAsk(rcCtx, input.Ask, input.Engine, agent.RunRequest{
 		Config:         input.Config,

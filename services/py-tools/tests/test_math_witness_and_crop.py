@@ -207,7 +207,7 @@ def test_verify_receipt_endpoint_accepts_valid_and_rejects_tampered() -> None:
     assert bad_vr.json()["valid"] is False
 
 
-# @regression HB-REG-WAVE3-1210-P1-2
+# @regression HB-REG-CARBON-WAVE3-20270101
 def test_geometry_witness_proof_only_receipt_and_falsified_proposition_block() -> None:
     client = TestClient(app)
     proof_code = """

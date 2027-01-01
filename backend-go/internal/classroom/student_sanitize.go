@@ -89,7 +89,7 @@ func sanitizePartResultsForStudent(raw []byte, showAnswers bool) json.RawMessage
 	return mustJSON(items)
 }
 
-func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool) json.RawMessage {
+func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool, maskCorrectOracle ...bool) json.RawMessage {
 	if showAnswers || len(raw) == 0 {
 		return raw
 	}
@@ -100,8 +100,10 @@ func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool)
 	if m == nil {
 		return raw
 	}
+	verdict := m["verdict"]
+	mask := len(maskCorrectOracle) > 0 && maskCorrectOracle[0]
 	out := map[string]any{
-		"verdict":         m["verdict"],
+		"verdict":         verdict,
 		"summary":         "",
 		"missingPoints":   []string{},
 		"suggestMastered": false,
@@ -110,6 +112,10 @@ func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool)
 	}
 	if sm, ok := m["suggestMastered"].(bool); ok {
 		out["suggestMastered"] = sm
+	}
+	if mask && verdict == "correct" {
+		out["verdict"] = "partial"
+		out["suggestMastered"] = false
 	}
 	if mdl, ok := m["model"].(string); ok {
 		out["model"] = mdl

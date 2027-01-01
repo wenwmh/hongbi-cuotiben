@@ -50,8 +50,9 @@ func (s *Service) searchMistakesByImageCore(
 	}
 
 	var modelCfg *agent.ModelConfig
+	billingOwnerID := actorID
 	if isStudent {
-		modelCfg, err = s.resolveStudentModelConfig(ctx, actorID, nil)
+		modelCfg, billingOwnerID, err = s.resolveStudentModelConfigWithBilling(ctx, actorID, nil)
 	} else {
 		modelCfg, err = ResolveModelConfig(ctx, s.q, s.box, actorID, "", "helper", allowFallback)
 	}
@@ -78,7 +79,7 @@ func (s *Service) searchMistakesByImageCore(
 	recordMeta := func(m agent.AIMeta) {
 		metaRecorded.Store(true)
 		if isStudent {
-			s.recordStudentAIUsageIfNeeded(actorID, m)
+			s.recordStudentAIUsageWithBilling(actorID, billingOwnerID, m)
 		} else {
 			s.bridge.RecordAuxUsage(actorID, m)
 		}

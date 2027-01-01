@@ -117,7 +117,8 @@ WITH base AS (
     pq_q.figure_svg AS pq_fig_svg, pq_q.figure_image_key AS pq_fig_key, pq_q.figure_mode AS pq_fig_mode,
     hongbi_apply_part_scores_override(pq_q.parts, pi.part_scores_override) AS pq_parts,
     pq_q.options_json AS pq_options_json, pq_q.structured_options AS pq_structured_options,
-    pq_q.option_layout AS pq_option_layout, pq_q.figure_kind AS pq_figure_kind, pq_q.answer_source AS pq_answer_source
+    pq_q.option_layout AS pq_option_layout, pq_q.figure_kind AS pq_figure_kind, pq_q.answer_source AS pq_answer_source,
+    pq_q.kind AS pq_kind, pq_q.answer_latex AS pq_answer, COALESCE(pi.rubric_override, pq_q.rubric, '[]'::jsonb) AS pq_rubric
   FROM base
   LEFT JOIN paper_items pi
     ON pi.id = COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id)
@@ -132,7 +133,8 @@ WITH base AS (
     q.id AS q_id, q.pool_status AS q_pool_status, q.stem_latex AS q_stem, q.analysis_latex AS q_analysis,
     q.figure_svg AS q_fig_svg, q.figure_image_key AS q_fig_key, q.figure_mode AS q_fig_mode,
     q.parts AS q_parts, q.options_json AS q_options_json, q.structured_options AS q_structured_options,
-    q.option_layout AS q_option_layout, q.figure_kind AS q_figure_kind, q.answer_source AS q_answer_source
+    q.option_layout AS q_option_layout, q.figure_kind AS q_figure_kind, q.answer_source AS q_answer_source,
+    q.kind AS q_kind, q.answer_latex AS q_answer, COALESCE(q.rubric, '[]'::jsonb) AS q_rubric
   FROM joined j
   LEFT JOIN questions q
     ON q.id = COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid, CASE WHEN j.slot_valid THEN j.pq_qid END)
@@ -252,6 +254,13 @@ SELECT
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_figure_kind <> 'none' THEN c.pq_figure_kind WHEN c.pool_valid THEN c.q_figure_kind WHEN c.pq_matched THEN c.pq_figure_kind END, ''), 'none') AS figure_kind,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_answer_source <> 'none' THEN c.pq_answer_source WHEN c.pool_valid THEN c.q_answer_source WHEN c.pq_matched THEN c.pq_answer_source END, ''), 'none') AS answer_source,
   c.can_view_batch_result, c.is_orphaned, c.is_unverified_ai,
+  COALESCE(
+    (CASE WHEN c.pq_matched THEN c.pq_kind WHEN c.pool_valid THEN c.q_kind END) IN ('choice', 'boolean')
+    OR ((CASE WHEN c.pq_matched THEN c.pq_kind WHEN c.pool_valid THEN c.q_kind END) = 'fill'
+        AND (CASE WHEN jsonb_typeof(CASE WHEN c.pq_matched THEN c.pq_rubric WHEN c.pool_valid THEN c.q_rubric END) = 'array'
+             THEN jsonb_array_length(CASE WHEN c.pq_matched THEN c.pq_rubric WHEN c.pool_valid THEN c.q_rubric END) ELSE 0 END) = 0),
+    false
+  ) AS is_anti_oracle_kind,
   c.has_slice_evidence,
   c.answer_slice_key,
   c.qr_updated_at,
@@ -328,12 +337,12 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			qrUpdatedAt                           *time.Time
 			createdAt, updatedAt                  time.Time
 		)
-		var orphaned, isUnverifiedAI bool
+		var orphaned, isUnverifiedAI, isAntiOracleKind bool
 		if err := rows.Scan(
 			&id, &qID, &attemptCnt, &title, &stem, &liveStem, &wrongLatex,
 			&baseAnal, &figSvg, &hasFigImg, &figMode,
 			&rawParts, &rawOpts, &rawStruct, &optLayout, &figKind, &ansSrc,
-			&canViewRes, &orphaned, &isUnverifiedAI, &hasSliceEv, &sliceKey, &qrUpdatedAt,
+			&canViewRes, &orphaned, &isUnverifiedAI, &isAntiOracleKind, &hasSliceEv, &sliceKey, &qrUpdatedAt,
 			&fav, &mast, &rawCorr, &showAnswers, &hasSource,
 			&clsID, &clsName, &asgnID, &asgnTitle, &batchTitle, &qrID, &qNo, &qrPage,
 			&createdAt, &updatedAt,
@@ -393,13 +402,14 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			}
 		}
 
+		maskOracle := isAntiOracleKind || len(nonEmptyJSONArray(rawOpts)) > 2 || len(nonEmptyJSONArray(rawStruct)) > 2
 		corrs := parseCorrections(rawCorr)
 		corrViews := make([]StudentCorrectionView, len(corrs))
 		for i, c := range corrs {
 			corrViews[i] = StudentCorrectionView{
 				Index: i, CreatedAt: c.CreatedAt, Answer: c.Answer, Note: c.Note,
 				HasImage: deref(c.ImageKey) != "", ImageMime: c.ImageMime,
-				AiReview: sanitizeCorrectionAiReviewForStudent(c.AiReview, showAnswers),
+				AiReview: sanitizeCorrectionAiReviewForStudent(c.AiReview, showAnswers, maskOracle),
 			}
 		}
 

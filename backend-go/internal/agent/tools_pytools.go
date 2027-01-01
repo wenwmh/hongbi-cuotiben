@@ -275,7 +275,7 @@ func execVerifyGeometryNumeric(ctx context.Context, cfg PyToolsBridgeConfig, raw
 	}
 	encoded, _ := json.Marshal(resp)
 	allQueriesOK := len(req.Queries) == 0 || resp.AllQueriesVerified
-	allPropsOK := witnessResponsePropsOK(&resp)
+	allPropsOK := witnessResponsePropsOK(req, &resp)
 	summary := "返回几何沙箱实测结果"
 	if receiptValid {
 		summary = "几何沙箱实测通过并签发回执"
@@ -303,11 +303,12 @@ type mathReceiptClaims struct {
 	} `json:"verified_queries"`
 }
 
-func witnessResponsePropsOK(resp *mathWitnessWireResponse) bool {
+func witnessResponsePropsOK(req mathWitnessWireRequest, resp *mathWitnessWireResponse) bool {
 	if resp == nil || !resp.InvariantsPassed || len(resp.FalsifiedPropositions) > 0 {
 		return false
 	}
-	if resp.AllPropositionsVerified != nil && !*resp.AllPropositionsVerified {
+	if (len(req.Propositions) > 0 || len(resp.Propositions) > 0) &&
+		resp.AllPropositionsVerified != nil && !*resp.AllPropositionsVerified {
 		return false
 	}
 	for _, p := range resp.Propositions {
@@ -353,7 +354,7 @@ func verifyMathWitnessReceiptAndClaims(
 	if len(req.Queries) > 0 && !resp.AllQueriesVerified {
 		return false
 	}
-	if !witnessResponsePropsOK(resp) || !hasMathReceiptFormat(resp.MathGateReceipt) {
+	if !witnessResponsePropsOK(req, resp) || !hasMathReceiptFormat(resp.MathGateReceipt) {
 		return false
 	}
 	parts := strings.Split(strings.TrimSpace(resp.MathGateReceipt), ".")

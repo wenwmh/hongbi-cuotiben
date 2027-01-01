@@ -107,9 +107,10 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 	}
 
 	var modelCfg *agent.ModelConfig
+	billingOwnerID := p.actorID
 	var err error
 	if p.isStudent {
-		modelCfg, err = s.resolveStudentModelConfig(ctx, p.actorID, &p.mistake)
+		modelCfg, billingOwnerID, err = s.resolveStudentModelConfigWithBilling(ctx, p.actorID, &p.mistake)
 	} else {
 		modelCfg, err = ResolveModelConfig(ctx, s.q, s.box, p.modelOwnerID, "", "helper", p.allowFallback)
 	}
@@ -186,7 +187,7 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 		}
 		metaRecorded.Store(true)
 		if p.isStudent {
-			s.recordStudentAIUsageIfNeeded(p.actorID, m)
+			s.recordStudentAIUsageWithBilling(p.actorID, billingOwnerID, m)
 		} else {
 			s.bridge.RecordAuxUsage(p.actorID, m)
 		}

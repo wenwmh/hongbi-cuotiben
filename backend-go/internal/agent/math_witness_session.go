@@ -124,7 +124,7 @@ func (s *MathWitnessSession) RecordWithDetails(
 			hasPropFalse = true
 		}
 	}
-	if allPropsVerified != nil && !*allPropsVerified {
+	if (len(req.Propositions) > 0 || len(resp.Propositions) > 0) && allPropsVerified != nil && !*allPropsVerified {
 		hasPropFalse = true
 	}
 	allPropsOK := !hasPropFalse

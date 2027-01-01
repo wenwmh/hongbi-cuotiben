@@ -8,8 +8,15 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-func normalizeSolvedAnswerSource(raw, answer string) string {
-	if strings.TrimSpace(answer) == "" {
+func normalizeSolvedAnswerSource(raw, answer string, analysis ...string) string {
+	hasAnalysis := false
+	for _, a := range analysis {
+		if strings.TrimSpace(a) != "" {
+			hasAnalysis = true
+			break
+		}
+	}
+	if strings.TrimSpace(answer) == "" && !hasAnalysis {
 		return "none"
 	}
 	switch strings.TrimSpace(raw) {

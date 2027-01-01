@@ -17,6 +17,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/testpg"
 )
 
+// @regression HB-REG-CARBON-WAVE3-20270101
 func TestRationalRootCanonicalizationAndMultiRootMatching(t *testing.T) {
 	if got := CanonConsensusKey(`x = \frac{1 \pm 2}{2}`); got != "-1/2|or|3/2" {
 		t.Fatalf("expected -1/2|or|3/2, got %q", got)
@@ -60,6 +61,7 @@ func TestRationalRootCanonicalizationAndMultiRootMatching(t *testing.T) {
 	}
 }
 
+// @regression HB-REG-CARBON-WAVE3-20270101
 func TestAntiOracleClassificationAndSingleCharLeakGuard(t *testing.T) {
 	if !isAntiOracleStudentMistake(StudentMistakeView{}, "boolean", nil, false) {
 		t.Fatal("boolean kind must be anti-oracle masked")
@@ -162,6 +164,7 @@ func (b *wave3RecordingBridge) WriteJSON(w http.ResponseWriter, status int, payl
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
+// @regression HB-REG-CARBON-WAVE3-20270101
 func TestStudentPrivateProviderBillingAndAntiOracleCheckPG16(t *testing.T) {
 	pg := testpg.Open(t)
 	ctx := context.Background()
@@ -194,16 +197,16 @@ func TestStudentPrivateProviderBillingAndAntiOracleCheckPG16(t *testing.T) {
 		($5,$6,'全局共享','openai-completions','https://example.invalid/v1','admin-shared-model',$7,true,'off',$4)`,
 		privProvID, teacherID, privEnc, now, sharedProvID, adminID, sharedEnc)
 	mustExec(`INSERT INTO classes (id, owner_id, name, code, created_at) VALUES ($1,$2,'高三1班','200001',$3)`, clsID, teacherID, now)
-	mustExec(`INSERT INTO memberships (class_id, student_id, created_at) VALUES ($1,$2,$3)`, clsID, studentID, now)
+	mustExec(`INSERT INTO memberships (id, class_id, student_id, joined_at) VALUES ($1,$2,$3,$4)`, uuid.NewString(), clsID, studentID, now)
 	mustExec(`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, page_count, status, source_kind, created_at, updated_at)
 		VALUES ($1,$2,'防套题卷','math','[]'::jsonb,'[]'::jsonb,1,'done','library',$3,$3)`, paperID, teacherID, now)
 	mustExec(`INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, parts, answer_latex, analysis_latex, created_at, updated_at) VALUES
 		($1,$2,'verified','math','boolean',2,'判断：$\sqrt{4}=2$','[]'::jsonb,'对','算术平方根非负',$3,$3),
 		($4,$2,'verified','math','fill',3,'填空：$x+1=3$ 则 $x=$____','[]'::jsonb,'2','移项得 2',$3,$3)`,
 		qBoolID, teacherID, now, qFillID)
-	mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, kind, max_score, created_at, updated_at) VALUES
-		($1,$2,$3,$4,0,'1','boolean',2,$5,$5),
-		($6,$2,$7,$4,1,'2','fill',3,$5,$5)`,
+	mustExec(`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES
+		($1,$2,$3,$4,0,'1',2,$5,$5),
+		($6,$2,$7,$4,1,'2',3,$5,$5)`,
 		piBoolID, paperID, qBoolID, teacherID, now, piFillID, qFillID)
 	mustExec(`INSERT INTO batches (id, owner_id, title, class_id, paper_id, reference_text, reference_files, instructions, published, show_answers, created_at)
 		VALUES ($1,$2,'隐藏答案测试',$3,$4,'','[]'::jsonb,'',true,false,$5)`, batchID, teacherID, clsID, paperID, now)
@@ -310,6 +313,7 @@ func TestStudentPrivateProviderBillingAndAntiOracleCheckPG16(t *testing.T) {
 	}
 }
 
+// @regression HB-REG-CARBON-WAVE3-20270101
 func TestStudentBillingPendingRegistryCleanupAndMatching(t *testing.T) {
 	now := time.Now().UTC()
 	svc := &Service{nowFn: func() time.Time { return now }}

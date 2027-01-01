@@ -372,9 +372,9 @@ func (s *Service) loadMistakeAnswerMeta(ctx context.Context, studentID string, m
 		var qID, qNo, piKind string
 		var draft, piRubric []byte
 		if err := s.pool.QueryRow(ctx, `
-			SELECT COALESCE(r.question_id, pi.question_id, ''), r.question_no, b.draft_standard, COALESCE(pi.kind, ''), pi.rubric_override
+			SELECT COALESCE(r.question_id, pi.question_id, ''), r.question_no, b.draft_standard, COALESCE(pq.kind, ''), pi.rubric_override
 			FROM question_results r JOIN submissions sub ON sub.id = r.submission_id AND sub.student_id = $2
-			JOIN batches b ON b.id = sub.batch_id LEFT JOIN paper_items pi ON pi.id = COALESCE(r.paper_question_id, r.paper_item_id)
+			JOIN batches b ON b.id = sub.batch_id LEFT JOIN paper_items pi ON pi.id = COALESCE(r.paper_question_id, r.paper_item_id) LEFT JOIN questions pq ON pq.id = pi.question_id
 			WHERE r.id = $1`, *m.QuestionResultID, studentID,
 		).Scan(&qID, &qNo, &draft, &piKind, &piRubric); err == nil {
 			if lookupQID == "" {
@@ -406,7 +406,7 @@ func (s *Service) loadMistakeAnswerMeta(ctx context.Context, studentID string, m
 	if m.PaperQuestionID != nil && *m.PaperQuestionID != "" {
 		var pqQID, piKind string
 		var piRubric []byte
-		if err := s.pool.QueryRow(ctx, `SELECT COALESCE(question_id, ''), COALESCE(kind, ''), rubric_override FROM paper_items WHERE id = $1`, *m.PaperQuestionID).Scan(&pqQID, &piKind, &piRubric); err == nil {
+		if err := s.pool.QueryRow(ctx, `SELECT COALESCE(pi.question_id, ''), COALESCE(pq.kind, ''), pi.rubric_override FROM paper_items pi LEFT JOIN questions pq ON pq.id = pi.question_id WHERE pi.id = $1`, *m.PaperQuestionID).Scan(&pqQID, &piKind, &piRubric); err == nil {
 			if lookupQID == "" {
 				lookupQID = pqQID
 			}

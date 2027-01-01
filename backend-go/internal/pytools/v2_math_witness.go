@@ -16,6 +16,7 @@ type MathWitnessQuery struct {
 
 // MathWitnessVerifyRequest is the request payload for POST /v2/math/verify-witness.
 type MathWitnessVerifyRequest struct {
+	QuestionNo       string             `json:"question_no,omitempty"`
 	ConstructionCode string             `json:"construction_code"`
 	SampleParams     []float64          `json:"sample_params"`
 	Invariants       []string           `json:"invariants"`
@@ -43,18 +44,22 @@ type MathWitnessPropositionResult struct {
 
 // MathWitnessVerifyResponse is returned by POST /v2/math/verify-witness.
 type MathWitnessVerifyResponse struct {
-	OK                 bool                           `json:"ok"`
-	ErrorType          string                         `json:"error_type,omitempty"`
-	Error              string                         `json:"error,omitempty"`
-	Landlock           string                         `json:"landlock,omitempty"`
-	InvariantsPassed   bool                           `json:"invariants_passed"`
-	InvariantFailures  []map[string]any               `json:"invariant_failures,omitempty"`
-	AllQueriesVerified bool                           `json:"all_queries_verified"`
-	Queries            []MathWitnessQueryResult       `json:"queries,omitempty"`
-	Propositions       []MathWitnessPropositionResult `json:"propositions,omitempty"`
-	SampleCount        int                            `json:"sample_count,omitempty"`
-	MathGateReceipt    string                         `json:"math_gate_receipt,omitempty"`
-	ElapsedMs          float64                        `json:"elapsed_ms,omitempty"`
+	OK                      bool                           `json:"ok"`
+	QuestionNo              string                         `json:"question_no,omitempty"`
+	ErrorType               string                         `json:"error_type,omitempty"`
+	Error                   string                         `json:"error,omitempty"`
+	Landlock                string                         `json:"landlock,omitempty"`
+	InvariantsPassed        bool                           `json:"invariants_passed"`
+	InvariantFailures       []map[string]any               `json:"invariant_failures,omitempty"`
+	AllQueriesVerified      bool                           `json:"all_queries_verified"`
+	AllPropositionsVerified *bool                          `json:"all_propositions_verified,omitempty"`
+	VerifiedPropositions    []string                       `json:"verified_propositions,omitempty"`
+	FalsifiedPropositions   []string                       `json:"falsified_propositions,omitempty"`
+	Queries                 []MathWitnessQueryResult       `json:"queries,omitempty"`
+	Propositions            []MathWitnessPropositionResult `json:"propositions,omitempty"`
+	SampleCount             int                            `json:"sample_count,omitempty"`
+	MathGateReceipt         string                         `json:"math_gate_receipt,omitempty"`
+	ElapsedMs               float64                        `json:"elapsed_ms,omitempty"`
 }
 
 // MathReceiptVerifyResponse is returned by POST /v2/math/verify-receipt.
@@ -67,8 +72,24 @@ type MathReceiptVerifyResponse struct {
 
 // HasValidReceipt checks that the Landlock witness passed and issued a well-formed math-v1 receipt.
 func (r *MathWitnessVerifyResponse) HasValidReceipt() bool {
-	if r == nil || !r.OK || !r.InvariantsPassed || !r.AllQueriesVerified || r.Landlock != "enforced_zero_fs" {
+	if r == nil || !r.OK || !r.InvariantsPassed || r.Landlock != "enforced_zero_fs" || len(r.FalsifiedPropositions) > 0 {
 		return false
+	}
+	if len(r.Queries) == 0 && len(r.Propositions) == 0 {
+		return false
+	}
+	if len(r.Queries) > 0 && !r.AllQueriesVerified {
+		return false
+	}
+	if len(r.Propositions) > 0 && (r.AllPropositionsVerified == nil || !*r.AllPropositionsVerified) {
+		for _, p := range r.Propositions {
+			if !p.Holds {
+				return false
+			}
+		}
+		if r.AllPropositionsVerified != nil && !*r.AllPropositionsVerified {
+			return false
+		}
 	}
 	parts := strings.Split(strings.TrimSpace(r.MathGateReceipt), ".")
 	return len(parts) == 3 && parts[0] == "math-v1" && len(parts[1]) >= 16 && len(parts[2]) == 64

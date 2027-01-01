@@ -213,6 +213,12 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witness
 	}
 	if witness != nil && !r.NeedsReview {
 		if r.Verdict == "correct" {
+			if witness.IsQuestionPropositionFalsified(r.QuestionNo) {
+				return fmt.Errorf("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，禁止在 needs_review=false 下直接判为 correct", r.QuestionNo)
+			}
+			if _, detail, hit := witness.FindFalsifiedForQuestion(r.QuestionNo, r.StudentAnswerLatex, CanonValueEqual); hit {
+				return fmt.Errorf("第 %s 题学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
+			}
 			if _, detail, hit := witness.FindFalsified(r.StudentAnswerLatex, CanonValueEqual); hit {
 				return fmt.Errorf("第 %s 题学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
 			}
@@ -221,6 +227,9 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witness
 			if pr.Verdict == "correct" {
 				pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
 				pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
+				if _, detail, hit := witness.FindFalsifiedForQuestion(r.QuestionNo, pAns, CanonValueEqual); hit {
+					return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
+				}
 				if _, detail, hit := witness.FindFalsified(pAns, CanonValueEqual); hit {
 					return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
 				}

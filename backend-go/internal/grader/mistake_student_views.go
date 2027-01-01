@@ -244,16 +244,21 @@ func (s *Service) enrichStudentMistakes(
 		}
 
 		rawParts, rawOpts, rawStruct, optLayout, figKind, ansSrc := pickQuestionDisplayMeta(matchedPQ, poolQ)
-		isObjChoice := hasNonEmptyJSONArr(rawOpts) || hasNonEmptyJSONArr(rawStruct) ||
-			(matchedPQ != nil && matchedPQ.Kind == "choice")
 		corrs := parseCorrectionsJSON(m.Corrections)
+		maskOracle := hasNonEmptyJSONArr(rawOpts) || hasNonEmptyJSONArr(rawStruct) ||
+			(matchedPQ != nil && (matchedPQ.Kind == "choice" || matchedPQ.Kind == "boolean"))
+		if !showAnswers && !maskOracle && len(corrs) > 0 {
+			secrets, qKind, hasRubric := s.loadMistakeAnswerMeta(ctx, studentID, m)
+			probeView := StudentMistakeView{OptionsJson: rawOpts, StructuredOptions: rawStruct}
+			maskOracle = isAntiOracleStudentMistake(probeView, qKind, secrets, hasRubric)
+		}
 		stuCorrs := make([]StudentCorrectionView, 0, len(corrs))
 		for i, c := range corrs {
 			aiRev := c.AIReview
 			if !showAnswers && aiRev != nil {
 				maskedVerdict := aiRev.Verdict
 				maskedSuggest := aiRev.SuggestMastered
-				if isObjChoice && maskedVerdict == "correct" {
+				if maskOracle && maskedVerdict == "correct" {
 					maskedVerdict = "partial"
 					maskedSuggest = false
 				}
