@@ -18,6 +18,7 @@ type CorrectionAIReview struct {
 	SuggestMastered bool     `json:"suggestMastered"`
 	Model           string   `json:"model"`
 	CheckedAt       string   `json:"checkedAt"`
+	AntiOracle      bool     `json:"antiOracle,omitempty"`
 }
 
 // CorrectionEntry matches @hongbi/schema correction.
@@ -292,8 +293,10 @@ func (s *Service) attachTeacherSources(ctx context.Context, rows []mistakeDBRow,
 				}
 			}
 		}
+		unverifiedAI := (matchedSlot != nil && isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource)) ||
+			(authPool != nil && isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource))
 		// Historical rebind parity: if the slot was rebound to a different question, detach effPQID
-		// and fall back to the authoritative pool question snapshot.
+		// and fall back to the authoritative pool question snapshot without leaking unverified AI analysis.
 		stemLatex, analysisLatex := m.StemLatex, m.AnalysisLatex
 		figSvg, figKey, figMode := m.FigureSvg, m.FigureImageKey, m.FigureMode
 		if slotRow != nil && matchedSlot == nil {
@@ -302,13 +305,19 @@ func (s *Service) attachTeacherSources(ctx context.Context, rows []mistakeDBRow,
 				if authPool.StemLatex != "" {
 					stemLatex = authPool.StemLatex
 				}
-				if authPool.AnalysisLatex != "" {
+				if authPool.AnalysisLatex != "" && !unverifiedAI {
 					analysisLatex = authPool.AnalysisLatex
 				}
 				figSvg, figKey, figMode = authPool.FigureSvg, authPool.FigureImageKey, authPool.FigureMode
 			}
 		}
+		if unverifiedAI {
+			analysisLatex = ""
+		}
 		partsRaw, optsRaw, structRaw, optLayout, figKind, ansSrc := pickQuestionDisplayMeta(matchedSlot, authPool)
+		if unverifiedAI {
+			partsRaw = stripPartsAnalysisJSON(partsRaw)
+		}
 		var src *MistakeSource
 		var sliceURL *string
 		if authRec != nil {
@@ -339,7 +348,7 @@ func (s *Service) attachTeacherSources(ctx context.Context, rows []mistakeDBRow,
 			QuestionID: effQID, Title: m.Title, StemLatex: stemLatex, StudentWrongLatex: m.StudentWrongLatex,
 			AnalysisLatex: analysisLatex, FigureSvg: figSvg, FigureImageKey: figKey,
 			FigureMode: figMode, TopicIDs: parseStringSliceJSON(m.TopicIDs), Favorite: m.Favorite,
-			Mastered: m.Mastered, Corrections: parseCorrectionsJSON(m.Corrections),
+			Mastered: m.Mastered, Corrections: stripCorrectionsAntiOracle(parseCorrectionsJSON(m.Corrections)),
 			SimilarItems: nonEmptyJSONArr(m.SimilarItems), AttemptCount: m.AttemptCount,
 			HistoryResultIDs: parseStringSliceJSON(m.HistoryResultIDs), NormalizedText: m.NormalizedText,
 			EmbeddingSpace: m.EmbeddingSpace, HasEmbedding: m.HasEmbedding,
@@ -361,6 +370,35 @@ func parseCorrectionsJSON(raw []byte) []CorrectionEntry {
 		return []CorrectionEntry{}
 	}
 	return out
+}
+
+func stripCorrectionsAntiOracle(corrs []CorrectionEntry) []CorrectionEntry {
+	for i := range corrs {
+		if corrs[i].AIReview != nil && corrs[i].AIReview.AntiOracle {
+			cp := *corrs[i].AIReview
+			cp.AntiOracle = false
+			corrs[i].AIReview = &cp
+		}
+	}
+	return corrs
+}
+
+func stripPartsAnalysisJSON(raw json.RawMessage) json.RawMessage {
+	if !hasNonEmptyJSONArr(raw) {
+		return nonEmptyJSONArr(raw)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+		return json.RawMessage("[]")
+	}
+	for i := range items {
+		items[i]["analysisLatex"] = ""
+	}
+	b, err := MarshalJSONNoEscape(items)
+	if err != nil {
+		return json.RawMessage("[]")
+	}
+	return json.RawMessage(b)
 }
 
 func hasNonEmptyJSONArr(raw []byte) bool {

@@ -120,7 +120,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 				return err
 			}
 		}
-		activeStandards := buildActiveStandards(liveHasFormal, formalPQs, ParseDraftStandard(b.DraftStandard))
+		activeStandards := buildActiveStandards(liveHasFormal, formalPQs, activeDraftStandardForBatch(b))
 		var initPID, livePID *string
 		if in.startedWithFormal {
 			initPID = in.initPaperID

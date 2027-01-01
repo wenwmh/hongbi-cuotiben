@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -15,7 +14,7 @@ import (
 var (
 	reSubPartSplitter = regexp.MustCompile(`(?:[；;\n]+|(?:^|\s+)(?:\(\d+\)|（\d+）|[①②③④⑤⑥⑦⑧⑨⑩])(?:\s*[:：.]?\s*))`)
 	reLeadingSubLabel = regexp.MustCompile(`^(?:\(\d+\)|（\d+）|[①②③④⑤⑥⑦⑧⑨⑩]|\d+[.)、])\s*[:：]?\s*`)
-	reProofOnlyText   = regexp.MustCompile(`^(?:证明)?(?:见解析|略|如上|证明略|证明过程略|成立)[。.!！]?$`)
+	reProofOnlyText   = regexp.MustCompile(`^(?:证明)?(?:见解析|见证明|略|如上|证明略|证明过程略|成立)[。.!！]?$`)
 )
 
 type mathWitnessCtxKey struct{}
@@ -60,6 +59,7 @@ type MathWitnessSession struct {
 	falsified             map[string]string
 	byQuestion            map[string]*questionWitnessState
 	expectedQuestionCount int
+	unscopedValidReceipt  bool
 	unscopedPropsOK       int
 	unscopedPropFalsified bool
 	unscopedProofReceipt  bool
@@ -97,8 +97,10 @@ func (s *MathWitnessSession) Record(req pytools.MathWitnessVerifyRequest, resp *
 	s.RecordWithDetails("", req, resp, receiptHMACValid, nil)
 }
 
-// RecordWithDetails stores a witness verification outcome isolated by canonical question_no.
-// Passing an empty questionNo records an unscoped call that never washes multi-question proofs.
+// RecordWithDetails stores a witness verification outcome strictly isolated by canonical question_no.
+// Scoped calls (normQ != "") write ONLY to s.byQuestion[normQ] and never spill into unscoped pools.
+// Unscoped calls (normQ == "") write ONLY to unscoped pools.
+// A falsified proposition lock cannot be cleared by subsequent empty-proposition calls.
 func (s *MathWitnessSession) RecordWithDetails(
 	questionNo string,
 	req pytools.MathWitnessVerifyRequest,
@@ -151,11 +153,12 @@ func (s *MathWitnessSession) RecordWithDetails(
 			continue
 		}
 		if qr.Verified && fullPass {
-			s.verified[cand] = true
-			delete(s.falsified, cand)
 			if qs != nil {
 				qs.verified[cand] = true
 				delete(qs.falsified, cand)
+			} else {
+				s.verified[cand] = true
+				delete(s.falsified, cand)
 			}
 		} else if !qr.Verified {
 			detail := "样本实测不相等"
@@ -167,9 +170,9 @@ func (s *MathWitnessSession) RecordWithDetails(
 			if qs != nil {
 				qs.falsified[cand] = detail
 				delete(qs.verified, cand)
-			}
-			if !s.verified[cand] || qs != nil {
+			} else {
 				s.falsified[cand] = detail
+				delete(s.verified, cand)
 			}
 		}
 	}
@@ -177,9 +180,9 @@ func (s *MathWitnessSession) RecordWithDetails(
 		if hasPropFalse {
 			qs.propositionFalsified = true
 		} else if fullPass {
-			qs.propositionFalsified = false
 			qs.hasValidReceipt = true
 			if verifiedPropCnt > 0 {
+				qs.propositionFalsified = false
 				qs.verifiedPropositions += verifiedPropCnt
 				qs.hasProofReceipt = true
 			}
@@ -188,8 +191,9 @@ func (s *MathWitnessSession) RecordWithDetails(
 		if hasPropFalse {
 			s.unscopedPropFalsified = true
 		} else if fullPass {
-			s.unscopedPropFalsified = false
+			s.unscopedValidReceipt = true
 			if verifiedPropCnt > 0 {
+				s.unscopedPropFalsified = false
 				s.unscopedPropsOK += verifiedPropCnt
 				s.unscopedProofReceipt = true
 			}
@@ -230,216 +234,28 @@ func (s *MathWitnessSession) HasValidReceiptForQuestion(questionNo string) bool 
 }
 
 func (s *MathWitnessSession) IsQuestionPropositionFalsified(questionNo string) bool {
-	normQ := qno.CanonicalSlotNo(questionNo)
-	if s == nil || normQ == "" {
+	if s == nil {
 		return false
 	}
+	normQ := qno.CanonicalSlotNo(questionNo)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	qs := s.byQuestion[normQ]
-	return qs != nil && qs.propositionFalsified
-}
-
-// SplitMathAnswerSegments splits composite multi-part answers like "(1) 见解析；(2) \frac{CE}{DG} = k"
-// into cleaned per-part conclusion strings while filtering empty/proof-only placeholders.
-func SplitMathAnswerSegments(targetExpr string) []string {
-	trimmed := strings.TrimSpace(targetExpr)
-	if trimmed == "" {
-		return nil
-	}
-	rawParts := reSubPartSplitter.Split(trimmed, -1)
-	seen := make(map[string]bool, len(rawParts)+1)
-	var out []string
-	addSeg := func(seg string) {
-		c := strings.TrimSpace(seg)
-		for {
-			next := strings.TrimSpace(reLeadingSubLabel.ReplaceAllString(c, ""))
-			if next == c {
-				break
-			}
-			c = next
-		}
-		c = strings.TrimRight(strings.TrimSpace(c), "。.；;,，")
-		if c == "" || reProofOnlyText.MatchString(c) {
-			return
-		}
-		if !seen[c] {
-			seen[c] = true
-			out = append(out, c)
-		}
-	}
-	if len(rawParts) > 1 {
-		for _, p := range rawParts {
-			addSeg(p)
-		}
-	}
-	addSeg(trimmed)
-	return out
-}
-
-func exprMatchesCandidate(cand, target string, eq func(a, b string) bool) bool {
-	normCand := pyExprToMathLike(cand)
-	if strings.EqualFold(strings.TrimSpace(cand), target) || strings.EqualFold(normCand, target) {
-		return true
-	}
-	return eq != nil && (eq(cand, target) || eq(normCand, target))
-}
-
-// FindFalsified checks whether targetExpr (or any sub-part conclusion inside a composite answer)
-// matches any candidate_expr that was falsified by a valid numerical counterexample and never verified.
-func (s *MathWitnessSession) FindFalsified(targetExpr string, eq func(a, b string) bool) (string, string, bool) {
-	return s.FindFalsifiedForQuestion("", targetExpr, eq)
-}
-
-// FindFalsifiedForQuestion checks candidate falsification scoped to questionNo when provided.
-func (s *MathWitnessSession) FindFalsifiedForQuestion(questionNo, targetExpr string, eq func(a, b string) bool) (string, string, bool) {
-	if s == nil {
-		return "", "", false
-	}
-	segs := SplitMathAnswerSegments(targetExpr)
-	if len(segs) == 0 {
-		return "", "", false
-	}
-	normQ := qno.CanonicalSlotNo(questionNo)
-	s.mu.Lock()
-	var snap map[string]string
-	srcMap := s.falsified
 	if normQ != "" {
-		srcMap = nil
 		if qs := s.byQuestion[normQ]; qs != nil {
-			srcMap = qs.falsified
+			return qs.propositionFalsified
 		}
-	}
-	if len(srcMap) > 0 {
-		snap = make(map[string]string, len(srcMap))
-		for k, v := range srcMap {
-			snap[k] = v
+		if len(s.byQuestion) == 0 {
+			return s.unscopedPropFalsified
 		}
-	}
-	s.mu.Unlock()
-	if len(snap) == 0 {
-		return "", "", false
-	}
-
-	for _, seg := range segs {
-		for cand, detail := range snap {
-			if exprMatchesCandidate(cand, seg, eq) {
-				return cand, fmt.Sprintf("candidate=%s, counterexample=%s", cand, detail), true
-			}
-		}
-	}
-	return "", "", false
-}
-
-// IsAnswerVerified checks per-question expression binding: returns true ONLY when the session holds
-// a valid cryptographic receipt AND every verifiable numeric/algebraic sub-conclusion of targetExpr
-// matches a verified candidate_expr in this session (preventing Q18's receipt from washing Q24).
-// Pure proof conclusions require a question-scoped receipt via IsAnswerVerifiedForQuestion or an
-// explicit single-question window (SetWindowQuestionCount(1)).
-func (s *MathWitnessSession) IsAnswerVerified(targetExpr string, eq func(a, b string) bool) bool {
-	return s.IsAnswerVerifiedForQuestion("", targetExpr, eq)
-}
-
-// IsAnswerVerifiedForQuestion enforces strict per-question isolation for both verified propositions
-// and falsified proposition locks.
-func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr string, eq func(a, b string) bool) bool {
-	if s == nil {
-		return false
-	}
-	normQ := qno.CanonicalSlotNo(questionNo)
-	s.mu.Lock()
-	var (
-		hasReceipt   bool
-		propFalsif   bool
-		verifiedSnap []string
-		proofOK      bool
-	)
-	if normQ != "" {
-		qs := s.byQuestion[normQ]
-		if qs != nil {
-			hasReceipt = qs.hasValidReceipt
-			propFalsif = qs.propositionFalsified
-			verifiedSnap = make([]string, 0, len(qs.verified))
-			for k, ok := range qs.verified {
-				if ok {
-					verifiedSnap = append(verifiedSnap, k)
+		if s.expectedQuestionCount == 1 {
+			for k, qs := range s.byQuestion {
+				if qs != nil && qs.propositionFalsified &&
+					(strings.HasPrefix(k, normQ+"(") || strings.HasPrefix(k, normQ+".")) {
+					return true
 				}
 			}
-			proofOK = qs.hasProofReceipt && qs.verifiedPropositions > 0
 		}
-	} else {
-		hasReceipt = len(s.validReceipts) > 0
-		propFalsif = s.unscopedPropFalsified
-		verifiedSnap = make([]string, 0, len(s.verified))
-		for k, ok := range s.verified {
-			if ok {
-				verifiedSnap = append(verifiedSnap, k)
-			}
-		}
-		proofOK = len(s.byQuestion) == 0 && s.expectedQuestionCount == 1 && s.unscopedProofReceipt && s.unscopedPropsOK > 0
-	}
-	s.mu.Unlock()
-
-	if !hasReceipt || propFalsif {
 		return false
 	}
-	trimmed := strings.TrimSpace(targetExpr)
-	if trimmed == "" {
-		return false
-	}
-	rawParts := reSubPartSplitter.Split(trimmed, -1)
-	var valueSegs []string
-	hasRelationalProofSeg := false
-	collectSeg := func(raw string) {
-		c := strings.TrimSpace(raw)
-		for {
-			next := strings.TrimSpace(reLeadingSubLabel.ReplaceAllString(c, ""))
-			if next == c {
-				break
-			}
-			c = next
-		}
-		c = strings.TrimRight(strings.TrimSpace(c), "。.；;,，")
-		if c == "" || reProofOnlyText.MatchString(c) {
-			hasRelationalProofSeg = true
-			return
-		}
-		if strings.Contains(c, "\\cong") || strings.Contains(c, "≌") || strings.Contains(c, "≅") ||
-			strings.Contains(c, "\\sim") || strings.Contains(c, "∽") || strings.Contains(c, "\\parallel") || strings.Contains(c, "//") || strings.Contains(c, "\\perp") || strings.Contains(c, "⊥") {
-			hasRelationalProofSeg = true
-			return
-		}
-		valueSegs = append(valueSegs, c)
-	}
-	for _, p := range rawParts {
-		if strings.TrimSpace(p) != "" {
-			collectSeg(p)
-		}
-	}
-	if len(valueSegs) == 0 {
-		return hasRelationalProofSeg && proofOK
-	}
-	if len(verifiedSnap) == 0 {
-		return false
-	}
-	for _, seg := range valueSegs {
-		matched := false
-		for _, cand := range verifiedSnap {
-			if exprMatchesCandidate(cand, seg, eq) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return false
-		}
-	}
-	return true
-}
-
-func pyExprToMathLike(expr string) string {
-	s := strings.TrimSpace(expr)
-	s = strings.ReplaceAll(s, "**", "^")
-	s = strings.ReplaceAll(s, "math.", "")
-	return s
+	return s.unscopedPropFalsified
 }

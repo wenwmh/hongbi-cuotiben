@@ -19,8 +19,50 @@ type ReviewEvidence struct {
 	Rubric            []RubricItem       `json:"rubric,omitempty"`
 	Parts             []StandardPartItem `json:"parts,omitempty"`
 	FocusPartNos      []string           `json:"focusPartNos,omitempty"`
+	BinaryObjective   bool               `json:"binaryObjective,omitempty"`
+	QuestionKind      string             `json:"questionKind,omitempty"`
 	Execution         json.RawMessage    `json:"execution,omitempty"`
 	DecisionSource    string             `json:"decisionSource,omitempty"`
+}
+
+func isBinaryObjectiveQuestion(std *StandardItem, selectedOption *string, hasPartsOrSteps bool) bool {
+	if hasPartsOrSteps {
+		return false
+	}
+	if std != nil {
+		if len(std.Rubric) > 0 || len(std.Parts) > 0 {
+			return false
+		}
+		if isAtomicBinaryObjective(std) {
+			return true
+		}
+		if selectedOption != nil && strings.TrimSpace(*selectedOption) != "" {
+			if strings.TrimSpace(std.AnswerLatex) != "" {
+				return isSingleChoiceAnswer(std.AnswerLatex) || isBooleanAnswerValue(std.AnswerLatex)
+			}
+			return isSingleChoiceAnswer(*selectedOption) || isBooleanAnswerValue(*selectedOption)
+		}
+		return false
+	}
+	if selectedOption != nil && strings.TrimSpace(*selectedOption) != "" {
+		return isSingleChoiceAnswer(*selectedOption) || isBooleanAnswerValue(*selectedOption)
+	}
+	return false
+}
+
+func isPartialCreditOption(maxScore float64, a ReadingOption) bool {
+	if a.Outcome == "partial" {
+		return true
+	}
+	return maxScore > 0 && a.EarnedScore != nil && *a.EarnedScore > 1e-6 && *a.EarnedScore < maxScore-1e-6
+}
+
+func isBinaryObjectiveEvidence(e ReviewEvidence, primary, blind ReadingOption) bool {
+	if len(e.Parts) > 0 || len(e.Rubric) > 0 || len(primary.PartScores) > 0 || len(blind.PartScores) > 0 ||
+		len(primary.StepScores) > 0 || len(blind.StepScores) > 0 {
+		return false
+	}
+	return e.BinaryObjective || e.QuestionKind == "boolean"
 }
 
 type ReadingOption struct {
@@ -74,10 +116,13 @@ func BuildPrimaryReviewEvidence(row GradedQuestion, std *StandardItem) *ReviewEv
 	q := TruncateRunes(strings.TrimSpace(StripNul(row.QuestionToTeacher)), 500)
 	var rubric []RubricItem
 	var parts []StandardPartItem
+	var qKind string
 	if std != nil {
 		rubric = std.Rubric
 		parts = std.Parts
+		qKind = std.Kind
 	}
+	isBinary := isBinaryObjectiveQuestion(std, row.SelectedOption, len(row.PartResults) > 0 || len(row.StepScores) > 0)
 	var validAlts []ReadingOption
 	for _, raw := range row.Alternatives {
 		if len(validAlts) >= 3 {
@@ -99,12 +144,15 @@ func BuildPrimaryReviewEvidence(row GradedQuestion, std *StandardItem) *ReviewEv
 		if (len(row.PartResults) > 0 || len(parts) > 0) && len(a.PartScores) == 0 {
 			continue
 		}
+		if isBinary && isPartialCreditOption(row.MaxScore, a) {
+			continue
+		}
 		if err := a.Validate(row.MaxScore, rubric, parts); err != nil {
 			continue
 		}
 		validAlts = append(validAlts, a)
 	}
-	if q == "" && len(validAlts) == 0 && len(rubric) == 0 && len(parts) == 0 && len(row.FocusPartNos) == 0 {
+	if q == "" && len(validAlts) == 0 && len(rubric) == 0 && len(parts) == 0 && len(row.FocusPartNos) == 0 && !isBinary && qKind == "" {
 		return nil
 	}
 	return &ReviewEvidence{
@@ -114,6 +162,8 @@ func BuildPrimaryReviewEvidence(row GradedQuestion, std *StandardItem) *ReviewEv
 		Rubric:            rubric,
 		Parts:             parts,
 		FocusPartNos:      row.FocusPartNos,
+		BinaryObjective:   isBinary,
+		QuestionKind:      qKind,
 	}
 }
 

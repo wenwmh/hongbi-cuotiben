@@ -109,7 +109,7 @@ func clonePartWithMode(sp StandardPartItem, prior *GradedPartResult, mode string
 	return p, true
 }
 
-func targetedCompositeOptions(maxScore float64, basis ReadingOption, e ReviewEvidence) []namedOption {
+func targetedCompositeOptions(maxScore float64, basis, primary, blind ReadingOption, e ReviewEvidence) []namedOption {
 	if len(e.Parts) < 2 || len(basis.PartScores) == 0 {
 		return nil
 	}
@@ -117,6 +117,15 @@ func targetedCompositeOptions(maxScore float64, basis ReadingOption, e ReviewEvi
 	for _, p := range basis.PartScores {
 		priorByNo[NormalizeQuestionNo(p.PartNo)] = p
 	}
+	primaryByNo := map[string]GradedPartResult{}
+	for _, p := range primary.PartScores {
+		primaryByNo[NormalizeQuestionNo(p.PartNo)] = p
+	}
+	blindByNo := map[string]GradedPartResult{}
+	for _, p := range blind.PartScores {
+		blindByNo[NormalizeQuestionNo(p.PartNo)] = p
+	}
+	hasTwoSided := len(primaryByNo) > 0 && len(blindByNo) > 0
 	focusSet := make(map[string]bool, len(e.FocusPartNos))
 	for _, fn := range e.FocusPartNos {
 		if k := NormalizeQuestionNo(fn); k != "" {
@@ -127,15 +136,18 @@ func targetedCompositeOptions(maxScore float64, basis ReadingOption, e ReviewEvi
 	for i, sp := range e.Parts {
 		normPart := NormalizeQuestionNo(sp.PartNo)
 		prior, ok := priorByNo[normPart]
+		pPart, hasP := primaryByNo[normPart]
+		bPart, hasB := blindByNo[normPart]
+		twoSidedDisagree := hasTwoSided && (!hasP || !hasB || !sameOptScore(pPart.Score, bPart.Score) || pPart.Verdict != bPart.Verdict)
 		if len(focusSet) > 0 {
-			if focusSet[normPart] {
+			if focusSet[normPart] || twoSidedDisagree {
 				uncertainIdx = append(uncertainIdx, i)
 			} else {
 				settledIdx = append(settledIdx, i)
 			}
 			continue
 		}
-		if !ok || prior.Score == nil || prior.Verdict == "review" || prior.Verdict == "partial" ||
+		if twoSidedDisagree || !ok || prior.Score == nil || prior.Verdict == "review" || prior.Verdict == "partial" ||
 			(sp.MaxScore > 0 && !SameScore(*prior.Score, sp.MaxScore) && *prior.Score > 0) {
 			uncertainIdx = append(uncertainIdx, i)
 		} else {
@@ -183,7 +195,11 @@ func targetedCompositeOptions(maxScore float64, basis ReadingOption, e ReviewEvi
 			}
 			if !isTarget && pPtr != nil && pPtr.Score != nil && pPtr.Verdict != "review" {
 				parts[i] = *pPtr
-				parts[i].StepScores = stepBasis(parts[i].StepScores, sp.Rubric)
+				if len(parts[i].StepScores) > 0 {
+					parts[i].StepScores = append([]StepScoreItem(nil), parts[i].StepScores...)
+				} else {
+					parts[i].StepScores = stepBasis(nil, sp.Rubric)
+				}
 				total += *parts[i].Score
 				continue
 			}

@@ -136,10 +136,10 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 		maskCorrectOracle = isAntiOracleStudentMistake(view, qKind, secrets, hasRubric)
 	}
 	effMistake := m
-	if !hideRef && len(preEnriched) > 0 && preEnriched[0].AnalysisLatex != "" {
-		effMistake.AnalysisLatex = preEnriched[0].AnalysisLatex
-	} else if hideRef {
+	if hideRef {
 		effMistake.AnalysisLatex = ""
+	} else if len(preEnriched) > 0 {
+		effMistake.AnalysisLatex = preEnriched[0].AnalysisLatex
 	}
 
 	opCtx, cancel := context.WithTimeout(r.Context(), s.checkTimeout)
@@ -153,6 +153,7 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 		hideReferenceAnswer: hideRef,
 		secretAnswers:       secrets,
 		isObjectiveChoice:   isChoice,
+		markAntiOracle:      maskCorrectOracle,
 		allowFallback:       true,
 	})
 	if err != nil {
@@ -163,6 +164,7 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 		return err
 	}
 	clientReview := review
+	clientReview.AntiOracle = false
 	if hideRef && maskCorrectOracle && clientReview.Verdict == "correct" {
 		clientReview.Verdict = "partial"
 		clientReview.SuggestMastered = false
@@ -173,17 +175,21 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 		}
 		clientReview.MissingPoints = []string{}
 	}
-	if hideRef && maskCorrectOracle && len(enriched) > 0 {
+	if len(enriched) > 0 {
 		for i := range enriched[0].Corrections {
 			rev := enriched[0].Corrections[i].AIReview
-			if rev != nil && rev.Verdict == "correct" {
-				cp := *rev
+			if rev == nil {
+				continue
+			}
+			cp := *rev
+			cp.AntiOracle = false
+			if hideRef && maskCorrectOracle && cp.Verdict == "correct" {
 				cp.Verdict = "partial"
 				cp.SuggestMastered = false
 				cp.Summary = ""
 				cp.MissingPoints = []string{}
-				enriched[0].Corrections[i].AIReview = &cp
 			}
+			enriched[0].Corrections[i].AIReview = &cp
 		}
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, correctionCheckResp{Review: clientReview, Mistake: enriched[0]})

@@ -210,6 +210,7 @@ type RecheckPrimarySummary struct {
 	MaxScore           float64            `json:"maxScore"`
 	Status             string             `json:"status"`
 	StudentAnswerLatex string             `json:"studentAnswerLatex"`
+	SelectedOption     *string            `json:"selectedOption,omitempty"`
 	StudentSteps       []string           `json:"studentSteps,omitempty"`
 	StepScores         []StepScoreItem    `json:"stepScores,omitempty"`
 	PartResults        []GradedPartResult `json:"partResults,omitempty"`

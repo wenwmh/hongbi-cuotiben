@@ -152,6 +152,11 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 		blind.PartScores = nil
 	}
 
+	binaryObj := isBinaryObjectiveEvidence(e, primary, blind)
+	if binaryObj {
+		e.BinaryObjective = true
+	}
+
 	primLabel, primRat := primaryCandidateLabel(maxScore, primary, blind)
 	primaryForCard := primary
 	primaryForCard.Rationale = primRat
@@ -162,6 +167,9 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 	for i, a := range e.Alternatives {
 		if i >= 3 {
 			break
+		}
+		if binaryObj && isPartialCreditOption(maxScore, a) {
+			continue
 		}
 		if !IsAdoptableAnswerReading(a.Reading) && IsAdoptableAnswerReading(primary.Reading) {
 			a.Reading = primary.Reading
@@ -199,7 +207,7 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 	}
 
 	// 1. Composite multi-part questions: only vary uncertain parts; keep settled parts intact.
-	if compositeOpts := targetedCompositeOptions(maxScore, basis, e); len(compositeOpts) > 0 {
+	if compositeOpts := targetedCompositeOptions(maxScore, basis, primary, blind, e); len(compositeOpts) > 0 {
 		for _, opt := range compositeOpts {
 			if len(result) >= 4 {
 				break
@@ -218,6 +226,7 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 	}
 
 	// 3. Standard ladder fallback (partial -> full -> zero -> half-credit).
+	// Binary atomic objective questions (single-choice / boolean / single-blank) forbid partial & half cards.
 	ladderLevels := []struct{ mode, label string }{
 		{"partial", "关键步骤部分给分"}, {"correct", "认可作答，按满分计"}, {"wrong", "推导依据不足，不给分"}, {"half", "给部分过程或结论分"},
 	}
@@ -229,6 +238,9 @@ func BuildReviewCandidates(maxScore float64, primary, blind ReadingOption, e Rev
 	for _, level := range ladderLevels {
 		if len(result) >= 4 {
 			break
+		}
+		if binaryObj && (level.mode == "partial" || level.mode == "half") {
+			continue
 		}
 		a, ok := ladderOption(maxScore, basis, e, level.mode)
 		if !ok {
@@ -261,6 +273,9 @@ func stepBasis(existing []StepScoreItem, rubric []RubricItem) []StepScoreItem {
 }
 
 func ladderOption(maxScore float64, basis ReadingOption, e ReviewEvidence, mode string) (ReadingOption, bool) {
+	if e.BinaryObjective && (mode == "half" || mode == "partial") {
+		return ReadingOption{}, false
+	}
 	if mode == "half" {
 		if len(e.Parts) > 0 || len(e.Rubric) > 0 || len(basis.PartScores) > 0 || len(basis.StepScores) > 0 || maxScore < 1 {
 			return ReadingOption{}, false

@@ -361,14 +361,7 @@ func ReconcileBatchConsensus(ctx context.Context, deps *WorkerDeps, batchID stri
 			if ev.Primary == "" {
 				ev.Primary = strings.TrimSpace(sn.StudentAnswer)
 			}
-			if std := resolveStd(sn.PaperSlotID, NormalizeQuestionNo(sn.QuestionNo)); std != nil {
-				if len(ev.Rubric) == 0 {
-					ev.Rubric = std.Rubric
-				}
-				if len(ev.Parts) == 0 {
-					ev.Parts = std.Parts
-				}
-			}
+			enrichConsensusReviewEvidence(&ev, resolveStd(sn.PaperSlotID, NormalizeQuestionNo(sn.QuestionNo)), sn)
 			joinedPrompt := TruncateRunes(strings.Join(pl.Prompts, "；"), 500)
 			if ev.QuestionToTeacher == "" {
 				ev.QuestionToTeacher = joinedPrompt

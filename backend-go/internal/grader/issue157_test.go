@@ -36,7 +36,7 @@ func TestIssue157CompositeGuards(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Fatalf("primary validation: %v", err)
 			}
-			_, err = validateRecheckOutput(row, 10, nil, &std)
+			_, err = validateRecheckOutput(row, std.No, 10, nil, &std)
 			if (err == nil) != tc.valid {
 				t.Fatalf("recheck validation: %v", err)
 			}

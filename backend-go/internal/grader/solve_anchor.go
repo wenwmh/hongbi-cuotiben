@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 	"strings"
 	"time"
 
@@ -166,9 +165,6 @@ func validateSolvedWindow(raw any, witness *agent.MathWitnessSession) (*rawSolve
 				if _, detail, hit := witness.FindFalsifiedForQuestion(q.No, q.AnswerLatex, CanonValueEqual); hit {
 					return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", q.No, q.AnswerLatex, detail)
 				}
-				if _, detail, hit := witness.FindFalsified(q.AnswerLatex, CanonValueEqual); hit {
-					return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", q.No, q.AnswerLatex, detail)
-				}
 			}
 		}
 	}
@@ -254,8 +250,7 @@ func inferSolvedQuestionKind(stem, ans string, rubric []RubricItem) string {
 
 // SolveBeforeGrade mirrors packages/pi-grader/src/solve.ts solveBeforeGrade.
 func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]DraftStandardQuestion, *AIMeta, error) {
-	merged := make(map[string]solvedCandidate)
-	var order []string
+	collector := newSolveAnchorCollector()
 	var metas []*AIMeta
 	var answerSheetNotices []string
 	prompt := ComposeSolveAnchorPrompt(input.PromptBody, input.Instructions)
@@ -264,6 +259,7 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 	if err != nil {
 		return nil, nil, err
 	}
+	winIdx := 0
 	for len(queue) > 0 {
 		pages := queue[0]
 		queue = queue[1:]
@@ -352,24 +348,13 @@ func SolveBeforeGrade(ctx context.Context, input SolveBeforeGradeInput) ([]Draft
 			}
 		}
 		winWitness.SetWindowQuestionCount(len(parsed.Questions))
-		for _, rq := range parsed.Questions {
-			cand := normalizeSolvedCandidate(rq, winPageNums...)
-			cand.WitnessVerified = winWitness.IsAnswerVerifiedForQuestion(cand.No, cand.AnswerLatex, CanonValueEqual) ||
-				winWitness.IsAnswerVerified(cand.AnswerLatex, CanonValueEqual)
-			k := NormalizeQuestionNo(cand.No)
-			if ex, exists := merged[k]; exists {
-				merged[k] = mergeSolvedQuestions(ex, cand)
-			} else {
-				merged[k] = cand
-				order = append(order, k)
-			}
-		}
+		collector.addWindow(winIdx, winPageNums, parsed.Questions, winWitness)
+		winIdx++
 	}
 	geomToolEnabled := hasGeometryWitnessTool(input.Tools)
-	sort.Slice(order, func(i, j int) bool { return CompareQuestionNos(merged[order[i]].No, merged[order[j]].No) < 0 })
-	questions := make([]DraftStandardQuestion, 0, len(order))
-	for _, k := range order {
-		c := merged[k]
+	sortedCands := collector.candidatesSorted()
+	questions := make([]DraftStandardQuestion, 0, len(sortedCands))
+	for _, c := range sortedCands {
 		finalMax := 0.0
 		if c.MaxScore != nil {
 			finalMax = *c.MaxScore

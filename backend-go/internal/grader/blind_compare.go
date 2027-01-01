@@ -106,7 +106,8 @@ func partReadingsDiffer(a, b []GradedPartResult) bool {
 func primarySummary(row GradedQuestion) RecheckPrimarySummary {
 	return RecheckPrimarySummary{
 		QuestionNo: row.QuestionNo, Verdict: row.Verdict, Score: row.Score, MaxScore: row.MaxScore, Status: row.Status,
-		StudentAnswerLatex: row.StudentAnswerLatex, StudentSteps: row.StudentSteps, StepScores: row.StepScores,
+		StudentAnswerLatex: row.StudentAnswerLatex, SelectedOption: row.SelectedOption,
+		StudentSteps: row.StudentSteps, StepScores: row.StepScores,
 		PartResults: row.PartResults, ErrorTag: row.ErrorTag, Comment: row.Comment,
 	}
 }
@@ -128,6 +129,13 @@ func ComparePrimaryAndBlindRecheck(primary RecheckPrimarySummary, rc *QuestionRe
 		standard = &StandardItem{}
 	}
 	e.Rubric, e.Parts = standard.Rubric, standard.Parts
+	if standard.Kind != "" {
+		e.QuestionKind = standard.Kind
+	}
+	hasComplex := len(primary.PartResults) > 0 || len(primary.StepScores) > 0 || len(rc.PartResults) > 0 || len(rc.StepScores) > 0
+	if isBinaryObjectiveQuestion(standard, primary.SelectedOption, hasComplex) {
+		e.BinaryObjective = true
+	}
 	blind := ReadingOption{Reading: e.Reading, Outcome: rc.Verdict, EarnedScore: rc.Score, StepScores: rc.StepScores, PartScores: rc.PartResults}
 	options := e.Alternatives[:0]
 	for _, a := range e.Alternatives {
@@ -223,6 +231,17 @@ func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditR
 			audit.Evidence = &ReviewEvidence{}
 		}
 		audit.Evidence.Rubric, audit.Evidence.Parts = std.Rubric, std.Parts
+	}
+	isBinary := isBinaryObjectiveQuestion(std, row.SelectedOption, len(row.PartResults) > 0 || len(row.StepScores) > 0)
+	if isBinary || (std != nil && std.Kind != "") {
+		if audit.Evidence != nil {
+			if isBinary {
+				audit.Evidence.BinaryObjective = true
+			}
+			if std != nil && std.Kind != "" && audit.Evidence.QuestionKind == "" {
+				audit.Evidence.QuestionKind = std.Kind
+			}
+		}
 	}
 	if len(row.FocusPartNos) > 0 {
 		if audit.Evidence == nil {

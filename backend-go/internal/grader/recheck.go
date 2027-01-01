@@ -131,7 +131,7 @@ var recheckOutputJSONSchema = map[string]any{
 	"required": []string{"reading", "verdict", "score", "max_score", "issues", "comment", "step_scores", "part_results", "intentSummary", "questionToTeacher"},
 }
 
-func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, std *StandardItem, witnesses ...*agent.MathWitnessSession) (*rawRecheckOutput, error) {
+func validateRecheckOutput(raw any, questionNo string, expectedMax float64, rubric []RubricItem, std *StandardItem, witnesses ...*agent.MathWitnessSession) (*rawRecheckOutput, error) {
 	var witness *agent.MathWitnessSession
 	if len(witnesses) > 0 {
 		witness = witnesses[0]
@@ -218,14 +218,27 @@ func validateRecheckOutput(raw any, expectedMax float64, rubric []RubricItem, st
 	}
 	if witness != nil {
 		if out.Verdict == "correct" {
-			if _, detail, hit := witness.FindFalsified(out.Reading, CanonValueEqual); hit {
+			if witness.IsQuestionPropositionFalsified(questionNo) {
+				return nil, wrapRecheckValidationErr("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请重新核实或改判", questionNo)
+			}
+			if _, detail, hit := witness.FindFalsifiedForQuestion(questionNo, out.Reading, CanonValueEqual); hit {
 				return nil, wrapRecheckValidationErr("复核认定的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", out.Reading, detail)
 			}
 		}
 		for _, pr := range out.PartResults {
 			if pr.Verdict == "correct" {
-				if _, detail, hit := witness.FindFalsified(pr.StudentAnswerLatex, CanonValueEqual); hit {
-					return nil, wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", pr.PartNo, pr.StudentAnswerLatex, detail)
+				pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
+				pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
+				if witness.IsQuestionPropositionFalsified(questionNo) || (pNo != "" && witness.IsQuestionPropositionFalsified(questionNo+pNo)) {
+					return nil, wrapRecheckValidationErr("复核认定的小问 %s 存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请重新核实或改判", pNo)
+				}
+				if _, detail, hit := witness.FindFalsifiedForQuestion(questionNo, pAns, CanonValueEqual); hit {
+					return nil, wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", pNo, pAns, detail)
+				}
+				if pNo != "" {
+					if _, detail, hit := witness.FindFalsifiedForQuestion(questionNo+pNo, pAns, CanonValueEqual); hit {
+						return nil, wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", pNo, pAns, detail)
+					}
 				}
 			}
 		}
@@ -281,7 +294,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 			}
 		},
 		Validate: func(raw any) (any, error) {
-			return validateRecheckOutput(raw, input.ExpectedMaxScore, rubric, input.Standard, rcWitness)
+			return validateRecheckOutput(raw, input.QuestionNo, input.ExpectedMaxScore, rubric, input.Standard, rcWitness)
 		},
 	})
 	if err != nil {
@@ -292,7 +305,7 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 	}
 	parsed, ok := runRes.Data.(*rawRecheckOutput)
 	if !ok {
-		parsed, err = validateRecheckOutput(runRes.Data, input.ExpectedMaxScore, rubric, input.Standard, rcWitness)
+		parsed, err = validateRecheckOutput(runRes.Data, input.QuestionNo, input.ExpectedMaxScore, rubric, input.Standard, rcWitness)
 		if err != nil {
 			return nil, err
 		}

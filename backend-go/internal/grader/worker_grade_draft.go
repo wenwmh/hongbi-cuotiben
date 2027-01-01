@@ -48,10 +48,10 @@ func ensureAutoDraftPaperTx(
 	for _, pq := range existing {
 		pqByNorm[NormalizeQuestionNo(pq.No)] = pq
 	}
-	ds := ParseDraftStandard(b.DraftStandard)
+	ds := activeDraftStandardForBatch(b)
 	draftByNorm := make(map[string]DraftStandardQuestion)
 	var draftOrder []DraftStandardQuestion
-	if ds != nil && ds.Status == "ready" {
+	if ds != nil {
 		for _, dq := range ds.Questions {
 			if IsPlaceholderQuestionNo(dq.No) {
 				continue
@@ -188,6 +188,32 @@ func ensureAutoDraftPaperTx(
 	return pqByNorm, nil
 }
 
+// isUneditedAutoAnchoredDraft reports whether ds is an AI auto-anchored DraftStandard
+// that has never been manually edited/confirmed by a teacher via PATCH /draft-standard.
+func isUneditedAutoAnchoredDraft(ds *DraftStandard) bool {
+	if ds == nil {
+		return false
+	}
+	if ds.SourceSubmissionID == nil || strings.TrimSpace(*ds.SourceSubmissionID) == "" {
+		return false
+	}
+	if ds.GeneratedAt == nil || strings.TrimSpace(*ds.GeneratedAt) == "" {
+		return true
+	}
+	return strings.TrimSpace(ds.UpdatedAt) == strings.TrimSpace(*ds.GeneratedAt)
+}
+
+func activeDraftStandardForBatch(b sqlcgen.Batch) *DraftStandard {
+	ds := ParseDraftStandard(b.DraftStandard)
+	if ds == nil || ds.Status != "ready" || len(ds.Questions) == 0 {
+		return nil
+	}
+	if !b.SolveBeforeGrade && isUneditedAutoAnchoredDraft(ds) {
+		return nil
+	}
+	return ds
+}
+
 func loadBatchStandards(ctx context.Context, q *sqlcgen.Queries, batch sqlcgen.Batch, hasFormal bool) ([]StandardItem, error) {
 	var pqs []sqlcgen.ListPaperQuestionsByPaperIDRow
 	if hasFormal && batch.PaperID != nil {
@@ -197,7 +223,7 @@ func loadBatchStandards(ctx context.Context, q *sqlcgen.Queries, batch sqlcgen.B
 			return nil, err
 		}
 	}
-	return buildActiveStandards(hasFormal, pqs, ParseDraftStandard(batch.DraftStandard)), nil
+	return buildActiveStandards(hasFormal, pqs, activeDraftStandardForBatch(batch)), nil
 }
 
 func buildActiveStandards(hasFormal bool, pqs []sqlcgen.ListPaperQuestionsByPaperIDRow, ds *DraftStandard) []StandardItem {

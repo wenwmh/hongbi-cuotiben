@@ -302,3 +302,140 @@ func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestMathWitnessStrictPerQuestionIsolationCompositeAndEmptyPropLock(t *testing.T) {
+	validReceipt := "math-v1.aaaaaaaaaaaaaaaa." + strings.Repeat("b", 64)
+	trueBool := true
+	falseBool := false
+
+	// 1. Scoped Q18 verified "2" NEVER spills to Q24 or unscoped; scoped Q18 falsified "2" NEVER kills Q10 or unscoped.
+	iso := NewMathWitnessSession()
+	iso.RecordWithDetails("18",
+		pytools.MathWitnessVerifyRequest{Queries: []pytools.MathWitnessQuery{{Name: "q18", CandidateExpr: "2"}}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true, AllQueriesVerified: true,
+			Queries:         []pytools.MathWitnessQueryResult{{Name: "q18", Verified: true}},
+			MathGateReceipt: validReceipt,
+		}, true, nil,
+	)
+	if !iso.IsAnswerVerifiedForQuestion("18", "2", nil) {
+		t.Fatal("Q18 verified value 2 must pass for Q18")
+	}
+	if iso.IsAnswerVerifiedForQuestion("24", "2", nil) {
+		t.Fatal("Q18 scoped verified value 2 MUST NOT wash unverified Q24")
+	}
+	if iso.IsAnswerVerified("2", nil) {
+		t.Fatal("Q18 scoped verified value 2 MUST NOT spill into unscoped pool")
+	}
+
+	isoFals := NewMathWitnessSession()
+	isoFals.RecordWithDetails("18",
+		pytools.MathWitnessVerifyRequest{Queries: []pytools.MathWitnessQuery{{Name: "q18", CandidateExpr: "2"}}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true, AllQueriesVerified: false,
+			Queries: []pytools.MathWitnessQueryResult{{Name: "q18", Verified: false, Counterexample: map[string]any{"t": 1}}},
+		}, false, nil,
+	)
+	if _, _, hit := isoFals.FindFalsifiedForQuestion("18", "2", nil); !hit {
+		t.Fatal("Q18 falsified value 2 must hit Q18")
+	}
+	if _, _, hit := isoFals.FindFalsifiedForQuestion("10", "2", nil); hit {
+		t.Fatal("Q18 scoped counterexample 2 MUST NOT falsely kill Q10")
+	}
+	if _, _, hit := isoFals.FindFalsified("2", nil); hit {
+		t.Fatal("Q18 scoped counterexample 2 MUST NOT spill into unscoped pool")
+	}
+
+	// 2. Composite "(1) proof + (2) value" MUST require BOTH verified proof receipt AND verified numeric value.
+	comp := NewMathWitnessSession()
+	comp.RecordWithDetails("23",
+		pytools.MathWitnessVerifyRequest{Queries: []pytools.MathWitnessQuery{{Name: "q2", CandidateExpr: "2"}}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true, AllQueriesVerified: true,
+			Queries:         []pytools.MathWitnessQueryResult{{Name: "q2", Verified: true}},
+			MathGateReceipt: validReceipt,
+		}, true, nil,
+	)
+	for _, ans := range []string{"(1) 见解析；(2) 2", "(1) △AGD∽△CED；(2) 2"} {
+		if comp.IsAnswerVerifiedForQuestion("23", ans, nil) {
+			t.Fatalf("composite answer %q MUST fail without verified proof propositions", ans)
+		}
+	}
+	// Adding passing proof propositions satisfies both segments.
+	comp.RecordWithDetails("23",
+		pytools.MathWitnessVerifyRequest{Propositions: []string{"check_similar_tri(A,G,D,C,E,D)"}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true,
+			Propositions:    []pytools.MathWitnessPropositionResult{{Proposition: "check_similar_tri(A,G,D,C,E,D)", Holds: true}},
+			MathGateReceipt: validReceipt,
+		}, true, &trueBool,
+	)
+	for _, ans := range []string{"(1) 见解析；(2) 2", "(1) △AGD∽△CED；(2) 2"} {
+		if !comp.IsAnswerVerifiedForQuestion("23", ans, nil) {
+			t.Fatalf("composite answer %q should pass once both proof and value are verified", ans)
+		}
+	}
+
+	// 3. Empty-propositions passing call MUST NOT wash a propositionFalsified lock (scoped and unscoped).
+	lockSess := NewMathWitnessSession()
+	lockSess.RecordWithDetails("23",
+		pytools.MathWitnessVerifyRequest{Propositions: []string{"check_perp(A,B,C,D)"}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true,
+			Propositions: []pytools.MathWitnessPropositionResult{{Proposition: "check_perp(A,B,C,D)", Holds: false}},
+		}, false, &falseBool,
+	)
+	// Attempt to wash lock via query-only call with propositions: []
+	lockSess.RecordWithDetails("23",
+		pytools.MathWitnessVerifyRequest{Queries: []pytools.MathWitnessQuery{{Name: "q2", CandidateExpr: "2"}}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true, AllQueriesVerified: true,
+			Queries:         []pytools.MathWitnessQueryResult{{Name: "q2", Verified: true}},
+			MathGateReceipt: validReceipt,
+		}, true, nil,
+	)
+	if !lockSess.IsQuestionPropositionFalsified("23") {
+		t.Fatal("empty-propositions passing call washed scoped propositionFalsified lock!")
+	}
+	if lockSess.IsAnswerVerifiedForQuestion("23", "2", nil) || lockSess.HasValidReceiptForQuestion("23") {
+		t.Fatal("locked question 23 must remain unverified until a non-empty proposition passes")
+	}
+	// Passing non-empty proposition clears lock.
+	lockSess.RecordWithDetails("23",
+		pytools.MathWitnessVerifyRequest{Propositions: []string{"check_parallel(A,B,C,D)"}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true,
+			Propositions:    []pytools.MathWitnessPropositionResult{{Proposition: "check_parallel(A,B,C,D)", Holds: true}},
+			MathGateReceipt: validReceipt,
+		}, true, &trueBool,
+	)
+	if lockSess.IsQuestionPropositionFalsified("23") || !lockSess.IsAnswerVerifiedForQuestion("23", "2", nil) {
+		t.Fatal("explicit passing proposition must clear lock and restore verification")
+	}
+
+	// 4. Unscoped proposition falsification is visible via IsQuestionPropositionFalsified when len(byQuestion)==0 and resists empty-prop wash.
+	uLock := NewMathWitnessSession()
+	uLock.SetWindowQuestionCount(1)
+	uLock.RecordWithDetails("",
+		pytools.MathWitnessVerifyRequest{Propositions: []string{"check_perp(A,B,C,D)"}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true,
+			Propositions: []pytools.MathWitnessPropositionResult{{Proposition: "check_perp(A,B,C,D)", Holds: false}},
+		}, false, &falseBool,
+	)
+	if !uLock.IsQuestionPropositionFalsified("18") {
+		t.Fatal("unscoped proposition falsification must be detected by IsQuestionPropositionFalsified when len(byQuestion)==0")
+	}
+	uLock.RecordWithDetails("",
+		pytools.MathWitnessVerifyRequest{Queries: []pytools.MathWitnessQuery{{Name: "q", CandidateExpr: "2"}}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true, AllQueriesVerified: true,
+			Queries:         []pytools.MathWitnessQueryResult{{Name: "q", Verified: true}},
+			MathGateReceipt: validReceipt,
+		}, true, nil,
+	)
+	if !uLock.IsQuestionPropositionFalsified("18") {
+		t.Fatal("empty-propositions unscoped call washed unscopedPropFalsified lock!")
+	}
+}

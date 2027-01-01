@@ -258,7 +258,7 @@ func (s *Service) enrichStudentMistakes(
 			if !showAnswers && aiRev != nil {
 				maskedVerdict := aiRev.Verdict
 				maskedSuggest := aiRev.SuggestMastered
-				if maskOracle && maskedVerdict == "correct" {
+				if (maskOracle || aiRev.AntiOracle) && maskedVerdict == "correct" {
 					maskedVerdict = "partial"
 					maskedSuggest = false
 				}
@@ -270,6 +270,10 @@ func (s *Service) enrichStudentMistakes(
 					Model:           aiRev.Model,
 					CheckedAt:       aiRev.CheckedAt,
 				}
+			} else if aiRev != nil && aiRev.AntiOracle {
+				cp := *aiRev
+				cp.AntiOracle = false
+				aiRev = &cp
 			}
 			stuCorrs = append(stuCorrs, StudentCorrectionView{
 				Index: i, CreatedAt: c.CreatedAt, Answer: c.Answer, Note: c.Note,

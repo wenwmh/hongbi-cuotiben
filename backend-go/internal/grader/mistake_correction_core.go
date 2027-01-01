@@ -23,6 +23,7 @@ type reviewCorrectionParams struct {
 	hideReferenceAnswer bool
 	secretAnswers       []string
 	isObjectiveChoice   bool
+	markAntiOracle      bool
 	allowFallback       bool
 }
 
@@ -249,6 +250,7 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 		SuggestMastered: parsed.Verdict == "correct" && parsed.SuggestMastered,
 		Model:           usedModel,
 		CheckedAt:       FormatISOTime(s.now()),
+		AntiOracle:      p.hideReferenceAnswer && p.markAntiOracle,
 	}
 
 	saveCorr := p.input.SaveCorrection == nil || *p.input.SaveCorrection

@@ -136,18 +136,37 @@ func TestAntiOracleClassificationAndSingleCharLeakGuard(t *testing.T) {
 }
 
 type wave3RecordingBridge struct {
-	actor      Actor
-	auxOwners  []string
-	auxCallIDs []string
+	actor             Actor
+	auxOwners         []string
+	auxCallIDs        []string
+	handlesBudget     bool
+	studentAuxRecords []struct {
+		studentID      string
+		billingOwnerID string
+		callID         string
+	}
 }
 
 func (b *wave3RecordingBridge) RequireTeacher(*http.Request) (Actor, error) { return b.actor, nil }
 func (b *wave3RecordingBridge) RequireStudent(*http.Request) (Actor, error) { return b.actor, nil }
 func (b *wave3RecordingBridge) TakeAILimit(string) error                    { return nil }
 func (b *wave3RecordingBridge) TakeUploadLimit(string) error                { return nil }
+func (b *wave3RecordingBridge) HandlesStudentAIBudget() bool                { return b.handlesBudget }
 func (b *wave3RecordingBridge) RecordAuxUsage(ownerID string, meta agent.AIMeta) {
 	b.auxOwners = append(b.auxOwners, ownerID)
 	b.auxCallIDs = append(b.auxCallIDs, meta.CallID)
+}
+
+type wave3StudentAuxBridge struct {
+	*wave3RecordingBridge
+}
+
+func (b *wave3StudentAuxBridge) RecordStudentAuxUsage(studentID, billingOwnerID string, meta agent.AIMeta) {
+	b.studentAuxRecords = append(b.studentAuxRecords, struct {
+		studentID      string
+		billingOwnerID string
+		callID         string
+	}{studentID: studentID, billingOwnerID: billingOwnerID, callID: meta.CallID})
 }
 func (b *wave3RecordingBridge) DecodeStrictJSON(_ http.ResponseWriter, r *http.Request, _ int64, dst any) error {
 	return json.NewDecoder(r.Body).Decode(dst)
@@ -267,25 +286,47 @@ func TestStudentPrivateProviderBillingAndAntiOracleCheckPG16(t *testing.T) {
 
 	// 1. Boolean mistake: verdict=correct MUST be masked in BOTH review and mistake.corrections, billed to teacherID!
 	boolResp := callCheck(mBoolID, "对", "思路清晰")
-	if boolResp.Review.Verdict != "partial" || boolResp.Review.SuggestMastered {
+	if boolResp.Review.Verdict != "partial" || boolResp.Review.SuggestMastered || boolResp.Review.AntiOracle {
 		t.Fatalf("boolean anti-oracle mask failed: %+v", boolResp.Review)
 	}
 	boolViewJSON, _ := json.Marshal(boolResp.Mistake)
-	if strings.Contains(string(boolViewJSON), `"verdict":"correct"`) {
-		t.Fatalf("boolean POST mistake payload leaked verdict=correct: %s", string(boolViewJSON))
+	if strings.Contains(string(boolViewJSON), `"verdict":"correct"`) || strings.Contains(string(boolViewJSON), `"antiOracle"`) {
+		t.Fatalf("boolean POST mistake payload leaked verdict=correct or internal antiOracle flag: %s", string(boolViewJSON))
 	}
 
 	// 2. Short fill mistake: verdict=correct masked AND single-char leak in summary scrubbed!
 	fillResp := callCheck(mFillID, "2", "代入可得结果为 2")
-	if fillResp.Review.Verdict != "partial" || fillResp.Review.SuggestMastered {
+	if fillResp.Review.Verdict != "partial" || fillResp.Review.SuggestMastered || fillResp.Review.AntiOracle {
 		t.Fatalf("short fill anti-oracle mask failed: %+v", fillResp.Review)
 	}
 	if strings.Contains(fillResp.Review.Summary, "结果为 2") {
 		t.Fatalf("single-char hidden answer leaked in summary: %q", fillResp.Review.Summary)
 	}
 	fillViewJSON, _ := json.Marshal(fillResp.Mistake)
-	if strings.Contains(string(fillViewJSON), `"verdict":"correct"`) {
-		t.Fatalf("fill POST mistake payload leaked verdict=correct: %s", string(fillViewJSON))
+	if strings.Contains(string(fillViewJSON), `"verdict":"correct"`) || strings.Contains(string(fillViewJSON), `"antiOracle"`) {
+		t.Fatalf("fill POST mistake payload leaked verdict=correct or internal antiOracle flag: %s", string(fillViewJSON))
+	}
+
+	// 2b. Verify persisted JSONB in DB carries antiOracle:true and keeps masking even if question mutates to written!
+	var persistedBoolCorrs []byte
+	if err := pg.Pool.QueryRow(ctx, `SELECT corrections FROM mistakes WHERE id = $1`, mBoolID).Scan(&persistedBoolCorrs); err != nil {
+		t.Fatal(err)
+	}
+	parsedCorrs := parseCorrectionsJSON(persistedBoolCorrs)
+	if len(parsedCorrs) != 1 || parsedCorrs[0].AIReview == nil || !parsedCorrs[0].AIReview.AntiOracle {
+		t.Fatalf("expected persisted corrections JSONB to record antiOracle=true, got %s", string(persistedBoolCorrs))
+	}
+	mustExec(`UPDATE questions SET kind = 'written', answer_latex = '证明：略' WHERE id = $1`, qBoolID)
+	mBoolRow, err := svc.readStudentMistake(ctx, studentID, mBoolID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reEnriched, err := svc.enrichStudentMistakes(ctx, studentID, []mistakeDBRow{mBoolRow}, nil)
+	if err != nil || len(reEnriched) != 1 || len(reEnriched[0].Corrections) != 1 || reEnriched[0].Corrections[0].AIReview == nil {
+		t.Fatalf("reEnriched failed: %+v err=%v", reEnriched, err)
+	}
+	if reEnriched[0].Corrections[0].AIReview.Verdict != "partial" || reEnriched[0].Corrections[0].AIReview.AntiOracle {
+		t.Fatalf("persisted antiOracle flag failed to deterministically mask mutated question: %+v", reEnriched[0].Corrections[0].AIReview)
 	}
 
 	// 3. Verify billing attribution: teacherID in aux bridge & ai_usage_events, studentID in ai_usage_quotas!
@@ -310,6 +351,45 @@ func TestStudentPrivateProviderBillingAndAntiOracleCheckPG16(t *testing.T) {
 	cfgShared, billingOwner, err := svc.resolveStudentModelConfigWithBilling(ctx, studentID, nil)
 	if err != nil || cfgShared == nil || cfgShared.Model != "admin-shared-model" || billingOwner != studentID {
 		t.Fatalf("shared provider must return billingOwner=studentID (%s), got cfg=%+v owner=%q err=%v", studentID, cfgShared, billingOwner, err)
+	}
+
+	// 5. Dual-branch production m3aBridge assertions (HandlesStudentAIBudget() == true):
+	//    5a) Bridge implementing studentAuxBillingBridge receives exact (studentID, teacherID, meta) and skips redundant DB writes.
+	prodBase := &wave3RecordingBridge{actor: Actor{ID: studentID, Role: "student"}, handlesBudget: true}
+	prodBridge := &wave3StudentAuxBridge{wave3RecordingBridge: prodBase}
+	svcProd, err := NewService(ServiceDeps{Pool: pg.Pool, Box: box, Bridge: prodBridge, NowFunc: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokensBefore int64
+	_ = pg.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_tokens),0) FROM ai_usage_quotas WHERE scope_key = $1`, "user:"+studentID).Scan(&tokensBefore)
+	svcProd.recordStudentAIUsageWithBilling(studentID, teacherID, agent.AIMeta{CallID: "prod-bridge-1", Model: "m", InputTokens: 500, OutputTokens: 100, CostUsd: 0.05})
+	if len(prodBase.studentAuxRecords) != 1 || prodBase.studentAuxRecords[0].studentID != studentID || prodBase.studentAuxRecords[0].billingOwnerID != teacherID || len(prodBase.auxOwners) != 0 {
+		t.Fatalf("studentAuxBillingBridge mismatch: records=%+v auxOwners=%+v", prodBase.studentAuxRecords, prodBase.auxOwners)
+	}
+	var tokensAfterProd int64
+	_ = pg.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_tokens),0) FROM ai_usage_quotas WHERE scope_key = $1`, "user:"+studentID).Scan(&tokensAfterProd)
+	if tokensAfterProd != tokensBefore {
+		t.Fatalf("studentAuxBillingBridge with HandlesStudentAIBudget=true must not double-write ai_usage_quotas: before=%d after=%d", tokensBefore, tokensAfterProd)
+	}
+
+	//    5b) Legacy budget-aware bridge WITHOUT studentAuxBillingBridge MUST fallback-deduct user:<studentID> & global:student when billingOwnerID != studentID!
+	legacyAware := &wave3RecordingBridge{actor: Actor{ID: studentID, Role: "student"}, handlesBudget: true}
+	svcLegacyAware, err := NewService(ServiceDeps{Pool: pg.Pool, Box: box, Bridge: legacyAware, NowFunc: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var globalBefore int64
+	_ = pg.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_tokens),0) FROM ai_usage_quotas WHERE scope_key = 'global:student'`).Scan(&globalBefore)
+	svcLegacyAware.recordStudentAIUsageWithBilling(studentID, teacherID, agent.AIMeta{CallID: "legacy-aware-1", Model: "m", InputTokens: 400, OutputTokens: 50, CostUsd: 0.04})
+	if len(legacyAware.auxOwners) != 1 || legacyAware.auxOwners[0] != teacherID {
+		t.Fatalf("legacy aware bridge must still call RecordAuxUsage(teacherID): %+v", legacyAware.auxOwners)
+	}
+	var stuAfterFallback, globalAfterFallback int64
+	_ = pg.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_tokens),0) FROM ai_usage_quotas WHERE scope_key = $1`, "user:"+studentID).Scan(&stuAfterFallback)
+	_ = pg.Pool.QueryRow(ctx, `SELECT COALESCE(SUM(total_tokens),0) FROM ai_usage_quotas WHERE scope_key = 'global:student'`).Scan(&globalAfterFallback)
+	if stuAfterFallback != tokensBefore+450 || globalAfterFallback != globalBefore+450 {
+		t.Fatalf("fallback student quota deduction missed! stu=%d (want %d) global=%d (want %d)", stuAfterFallback, tokensBefore+450, globalAfterFallback, globalBefore+450)
 	}
 }
 

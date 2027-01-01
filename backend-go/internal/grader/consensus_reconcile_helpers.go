@@ -310,3 +310,23 @@ func ReconcileUnpublishedBatchesConsensus(ctx context.Context, deps *WorkerDeps)
 	}
 	return nil
 }
+
+func enrichConsensusReviewEvidence(ev *ReviewEvidence, std *StandardItem, sn *consensusRowSnap) {
+	if ev == nil {
+		return
+	}
+	if std != nil {
+		if len(ev.Rubric) == 0 {
+			ev.Rubric = std.Rubric
+		}
+		if len(ev.Parts) == 0 {
+			ev.Parts = std.Parts
+		}
+		if ev.QuestionKind == "" && std.Kind != "" {
+			ev.QuestionKind = std.Kind
+		}
+	}
+	if sn != nil && isBinaryObjectiveQuestion(std, sn.SelectedOption, hasNonEmptyJSONArr(sn.PartResultsRaw)) {
+		ev.BinaryObjective = true
+	}
+}
