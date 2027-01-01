@@ -2,7 +2,6 @@ package papers
 
 import (
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -111,11 +110,6 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		if req.No != nil && strings.TrimSpace(*req.No) != "" {
 			targetNo = strings.TrimSpace(*req.No)
 		}
-		for _, rRow := range remOutside {
-			if NormalizeQuestionNo(rRow.No) == NormalizeQuestionNo(targetNo) {
-				return mergeOutcome{}, errBadRequest("合并后的题号与现有题目冲突")
-			}
-		}
 
 		first, rest := picked[0], picked[1:]
 		mc, err := buildMergedContent(picked, req, autoEmbed)
@@ -133,17 +127,15 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		if err != nil {
 			return mergeOutcome{}, err
 		}
-		pickedNoSet := make(map[string]bool, len(picked))
 		var pickedQIDs []string
 		for _, q := range picked {
-			pickedNoSet[q.No] = true
 			if q.QuestionID != "" {
 				pickedQIDs = append(pickedQIDs, q.QuestionID)
 			}
 		}
 		var relatedItemIDs []string
 		for _, it := range allItems {
-			if idSet[it.ID] || pickedNoSet[it.No] {
+			if idSet[it.ID] {
 				relatedItemIDs = append(relatedItemIDs, it.ID)
 				if it.QuestionID != "" {
 					pickedQIDs = append(pickedQIDs, it.QuestionID)
@@ -307,9 +299,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		if allNat {
-			sort.SliceStable(remaining, func(i, j int) bool {
-				return ComparePaperQuestionNos(remaining[i].No, remaining[j].No) < 0
-			})
+			remaining = sortPaperQuestionsPreservingModules(remaining)
 		}
 		for i, row := range remaining {
 			if row.OrderIndex != int32(i) {

@@ -2,7 +2,6 @@ package extract
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -131,26 +130,39 @@ func splitOptionLine(line string) []string {
 	return out
 }
 
-func parseAnswerTextMap(answerText string) map[string][2]string {
-	out := make(map[string][2]string)
-	lines := strings.Split(strings.ReplaceAll(answerText, "\r\n", "\n"), "\n")
+func parseAnswerTextMap(answerText string) map[string][][2]string {
+	out := make(map[string][][2]string)
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(answerText, "\r\n", "\n"), "\r", "\n"), "\n")
 	var curNo string
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		if no, _, _, rest, ok := parseQuestionStart(line); ok {
-			curNo = NormalizeQuestionNo(no)
-			if m := reInlineAna.FindStringSubmatch(rest); len(m) >= 3 {
-				out[curNo] = [2]string{strings.TrimSpace(m[1]), strings.TrimSpace(m[2])}
-			} else {
-				out[curNo] = [2]string{rest, ""}
-			}
+		if reSectionHeader.MatchString(line) {
+			curNo = ""
 			continue
 		}
-		if curNo != "" {
-			prev := out[curNo]
+		if no, _, _, rest, ok := parseQuestionStart(line); ok {
+			curNo = NormalizeQuestionNo(no)
+			if m := reInlineAns.FindStringSubmatch(rest); len(m) >= 3 && strings.TrimSpace(m[1]) == "" {
+				rest = strings.TrimSpace(m[2])
+			}
+			var entry [2]string
+			if m := reInlineAna.FindStringSubmatch(rest); len(m) >= 3 {
+				entry = [2]string{strings.TrimSpace(m[1]), strings.TrimSpace(m[2])}
+			} else {
+				entry = [2]string{rest, ""}
+			}
+			out[curNo] = append(out[curNo], entry)
+			continue
+		}
+		if curNo != "" && len(out[curNo]) > 0 {
+			last := len(out[curNo]) - 1
+			prev := out[curNo][last]
+			if m := reInlineAns.FindStringSubmatch(line); len(m) >= 3 && strings.TrimSpace(m[1]) == "" {
+				line = strings.TrimSpace(m[2])
+			}
 			if m := reInlineAna.FindStringSubmatch(line); len(m) >= 3 {
 				if strings.TrimSpace(m[1]) != "" {
 					prev[0] = strings.TrimSpace(prev[0] + "\n" + m[1])
@@ -161,7 +173,7 @@ func parseAnswerTextMap(answerText string) map[string][2]string {
 			} else {
 				prev[0] = strings.TrimSpace(prev[0] + "\n" + line)
 			}
-			out[curNo] = prev
+			out[curNo][last] = prev
 		}
 	}
 	return out
@@ -176,7 +188,7 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 			allowed[id] = struct{}{}
 		}
 	}
-	ansMap := map[string][2]string{}
+	ansMap := map[string][][2]string{}
 	if strings.TrimSpace(answerText) != "" {
 		ansMap = parseAnswerTextMap(answerText)
 	}
@@ -298,33 +310,28 @@ func ParseDocxQuestionsLocally(text, answerText string, availableImageIDs []stri
 		if cleaned == "" {
 			cleaned = "（Word 试卷内容）"
 		}
-		ext := ansMap["1"]
+		var ext [2]string
+		if q := ansMap["1"]; len(q) > 0 {
+			ext = q[0]
+		}
 		q := buildPreparedDocxQ("1", "written", 0, cleaned, nil, ext[0], ext[1], extractFirstValidImageID(text, allowed))
 		count := len(reImgTag.FindAllString(text, -1))
 		q.figureUnknown = count > 0
 		return []PreparedDocxQuestion{q}
 	}
 
-	usedNos := make(map[string]struct{}, len(drafts))
 	out := make([]PreparedDocxQuestion, 0, len(drafts))
 	for _, d := range drafts {
 		no := strings.TrimSpace(d.no)
 		if no == "" {
 			no = strconv.Itoa(len(out) + 1)
 		}
-		normNo := NormalizeQuestionNo(no)
-		if _, dup := usedNos[normNo]; dup {
-			for suffix := 2; ; suffix++ {
-				cand := fmt.Sprintf("%s-%d", no, suffix)
-				cn := NormalizeQuestionNo(cand)
-				if _, ok := usedNos[cn]; !ok {
-					no, normNo = cand, cn
-					break
-				}
-			}
+		origNormNo := NormalizeQuestionNo(no)
+		var ext [2]string
+		if q := ansMap[origNormNo]; len(q) > 0 {
+			ext = q[0]
+			ansMap[origNormNo] = q[1:]
 		}
-		usedNos[normNo] = struct{}{}
-		ext := ansMap[normNo]
 		stem := stripImgTags(strings.Join(d.stemLines, "\n"))
 		if stem == "" {
 			stem = "第 " + no + " 题"

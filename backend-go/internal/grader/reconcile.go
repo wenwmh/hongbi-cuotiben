@@ -18,9 +18,8 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 	for i, row := range sorted {
 		parsed := ParseHierarchicalQuestionNo(row.QuestionNo)
 		subNo := firstNonEmpty(parsed.SubLabel, fmt.Sprintf("(%d)", i+1))
-		sp, ok := byNorm[NormalizeQuestionNo(subNo)]
 		partNo, partID := subNo, ""
-		if ok {
+		if sp, ok := byNorm[NormalizeQuestionNo(subNo)]; ok {
 			partNo, partID = sp.PartNo, sp.ID
 		}
 		partResults[i] = GradedPartResult{
@@ -53,17 +52,14 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 		}
 	}
 	allScored, rawSum, anyRev := true, 0.0, false
-	for _, pr := range partResults {
-		if pr.Score == nil || pr.Verdict == "review" {
-			allScored = false
+	for i, pr := range partResults {
+		if sorted[i].Status == "needs_review" || sorted[i].Verdict == "review" {
 			anyRev = true
+		}
+		if pr.Score == nil || pr.Verdict == "review" {
+			allScored, anyRev = false, true
 		} else {
 			rawSum += *pr.Score
-		}
-	}
-	for _, r := range sorted {
-		if r.Status == "needs_review" || r.Verdict == "review" {
-			anyRev = true
 		}
 	}
 	rawSum = RoundScore2(rawSum)
@@ -78,17 +74,14 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 		primaryPage = mergedPages[0]
 	}
 	var anchorY *float64
-	for _, r := range sorted {
-		if r.Page == primaryPage && r.AnchorY != nil {
-			anchorY = r.AnchorY
-			break
-		}
-	}
 	var comments, answers, steps []string
 	var firstErrTag *string
-	hasInc := false
 	var dropped []int
+	hasInc := false
 	for i, r := range sorted {
+		if anchorY == nil && r.Page == primaryPage && r.AnchorY != nil {
+			anchorY = r.AnchorY
+		}
 		if c := strings.TrimSpace(r.Comment); c != "" {
 			comments = append(comments, partResults[i].PartNo+" "+c)
 		}
@@ -120,12 +113,24 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 	}
 }
 
+func buildDupNormSet(standards []StandardItem) map[string]bool {
+	seen, dups := make(map[string]bool, len(standards)), make(map[string]bool)
+	for i := range standards {
+		nk := NormalizeQuestionNo(standards[i].No)
+		if seen[nk] {
+			dups[nk] = true
+		}
+		seen[nk] = true
+	}
+	return dups
+}
+
 func AlignCompositeAndFlatGrades(merged map[string]GradedQuestion, standards []StandardItem) map[string]GradedQuestion {
-	aligned, _ := alignCompositeAndFlatGradesWithAudit(merged, standards)
+	aligned, _ := alignCompositeAndFlatGradesWithAudit(merged, standards, buildDupNormSet(standards))
 	return aligned
 }
 
-func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, standards []StandardItem) (map[string]GradedQuestion, []GradingAnomaly) {
+func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, standards []StandardItem, dupNormSet map[string]bool) (map[string]GradedQuestion, []GradingAnomaly) {
 	if len(standards) == 0 || len(merged) == 0 {
 		return merged, nil
 	}
@@ -135,12 +140,13 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 		working[k] = v
 	}
 	for _, std := range standards {
-		if len(std.Parts) == 0 {
+		if len(std.Parts) == 0 || dupNormSet[NormalizeQuestionNo(std.No)] {
 			continue
 		}
 		var directKey string
 		for k, row := range working {
-			if MatchStandard(row.QuestionNo, []StandardItem{std}) != nil {
+			if (std.PaperItemID != "" && row.PaperItemID == std.PaperItemID) ||
+				(row.PaperItemID == "" && MatchStandard(row.QuestionNo, []StandardItem{std}) != nil) {
 				directKey = k
 				break
 			}
@@ -148,7 +154,7 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 		var childKeys []string
 		var childRows []GradedQuestion
 		for k, row := range working {
-			if MatchStandard(row.QuestionNo, standards) != nil {
+			if row.PaperItemID != "" || MatchStandard(row.QuestionNo, standards) != nil {
 				continue
 			}
 			parsed := ParseHierarchicalQuestionNo(row.QuestionNo)
@@ -184,7 +190,8 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 				delete(working, k)
 			}
 			folded := FoldFlatRowsIntoCompositeParent(std, childRows)
-			pk := NormalizeQuestionNo(std.No)
+			folded.PaperItemID = std.PaperItemID
+			pk := standardMapKey(std)
 			if ex, ok := working[pk]; ok {
 				working[pk] = MergeDuplicateQuestion(ex, folded)
 			} else {
@@ -199,18 +206,18 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 	sort.Strings(keys)
 	for _, k := range keys {
 		row, ok := working[k]
-		if !ok || MatchStandard(row.QuestionNo, standards) != nil {
+		if !ok || row.PaperItemID != "" || dupNormSet[NormalizeQuestionNo(row.QuestionNo)] || MatchStandard(row.QuestionNo, standards) != nil {
 			continue
 		}
 		if len(row.PartResults) == 0 {
-			// If standards contain flat sub-questions (e.g. 1(1), 1(2)①, 1(2)②) under this parent number,
-			// drop the bare parent row so reconcileOnPages emits each canonical sub-question slot as needs_review
-			// instead of creating a fractured parent "1" slot alongside "1(1)".
 			bareParent := StripQuestionDecor(row.QuestionNo)
 			hasFlatChildren := false
 			for _, std := range standards {
+				if dupNormSet[NormalizeQuestionNo(std.No)] {
+					continue
+				}
 				p := ParseHierarchicalQuestionNo(std.No)
-				if p.SubLabel != "" && StripQuestionDecor(p.ParentNo) == bareParent {
+				if p.SubLabel != "" && !dupNormSet[NormalizeQuestionNo(p.ParentNo)] && StripQuestionDecor(p.ParentNo) == bareParent {
 					hasFlatChildren = true
 					break
 				}
@@ -226,7 +233,7 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 		}
 		var pairs []pair
 		for _, pr := range row.PartResults {
-			if matched := MatchStandard(row.QuestionNo+pr.PartNo, standards); matched != nil {
+			if matched := MatchStandard(row.QuestionNo+pr.PartNo, standards); matched != nil && !dupNormSet[NormalizeQuestionNo(matched.No)] {
 				pairs = append(pairs, pair{std: *matched, pr: pr})
 			}
 		}
@@ -248,12 +255,12 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 				st = "needs_review"
 			}
 			childRow := GradedQuestion{
-				AIMeta: m, QuestionNo: p.std.No, Page: row.Page, Pages: row.Pages, AnchorY: row.AnchorY,
+				AIMeta: m, PaperItemID: p.std.PaperItemID, QuestionNo: p.std.No, Page: row.Page, Pages: row.Pages, AnchorY: row.AnchorY,
 				AnswerRegions: row.AnswerRegions, Verdict: p.pr.Verdict, Score: p.pr.Score, MaxScore: maxSc,
 				Status: st, StudentAnswerLatex: p.pr.StudentAnswerLatex, StudentSteps: p.pr.StudentSteps,
 				StepScores: p.pr.StepScores, ErrorTag: p.pr.ErrorTag, Comment: firstNonEmpty(p.pr.Comment, row.Comment),
 			}
-			ck := NormalizeQuestionNo(p.std.No)
+			ck := standardMapKey(p.std)
 			if ex, exists := working[ck]; exists {
 				working[ck] = MergeDuplicateQuestion(ex, childRow)
 			} else {
@@ -280,12 +287,9 @@ func ReconcileGradesWithAudit(merged map[string]GradedQuestion, standards []Stan
 // submitted contains actual page numbers, including gaps in mapped submissions.
 // Missing model rows alone say nothing about which images were uploaded.
 func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem, strictFormal bool, submitted map[int]bool) ([]GradedQuestion, []GradingAnomaly) {
-	hasDups := hasDuplicateStandardNos(standards)
-	aligned := merged
-	var anomalies []GradingAnomaly
-	if !hasDups {
-		aligned, anomalies = alignCompositeAndFlatGradesWithAudit(merged, standards)
-	}
+	dupNormSet := buildDupNormSet(standards)
+	hasDups := len(dupNormSet) > 0
+	aligned, anomalies := alignCompositeAndFlatGradesWithAudit(merged, standards, dupNormSet)
 	alignedKeys := make([]string, 0, len(aligned))
 	for k := range aligned {
 		alignedKeys = append(alignedKeys, k)
@@ -305,26 +309,28 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 	})
 
 	stdBySlotID := make(map[string]*StandardItem, len(standards))
+	stdIdx := make(map[*StandardItem]int, len(standards))
 	unmatchedByNorm := make(map[string][]*StandardItem, len(standards))
 	for i := range standards {
+		stdIdx[&standards[i]] = i
 		if standards[i].PaperItemID != "" {
 			stdBySlotID[standards[i].PaperItemID] = &standards[i]
 		}
 		nk := NormalizeQuestionNo(standards[i].No)
 		unmatchedByNorm[nk] = append(unmatchedByNorm[nk], &standards[i])
 	}
-	consumeQueuedStd := func(target *StandardItem) {
-		if target == nil {
-			return
+	slotKey := func(no, itemID string, idx int) string {
+		k := NormalizeQuestionNo(no)
+		if !hasDups {
+			return k
 		}
-		nk := NormalizeQuestionNo(target.No)
-		q := unmatchedByNorm[nk]
-		for idx, item := range q {
-			if item == target || (target.PaperItemID != "" && item.PaperItemID == target.PaperItemID) {
-				unmatchedByNorm[nk] = append(q[:idx], q[idx+1:]...)
-				return
-			}
+		if itemID != "" {
+			return "slot:" + itemID
 		}
+		if idx >= 0 {
+			return fmt.Sprintf("idx:%d:%s", idx, k)
+		}
+		return k
 	}
 
 	normMerged := make(map[string]GradedQuestion, len(aligned))
@@ -333,18 +339,23 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 		var std *StandardItem
 		if row.PaperItemID != "" {
 			std = stdBySlotID[row.PaperItemID]
-			consumeQueuedStd(std)
+			if std != nil {
+				nk := NormalizeQuestionNo(std.No)
+				for idx, item := range unmatchedByNorm[nk] {
+					if item == std || (std.PaperItemID != "" && item.PaperItemID == std.PaperItemID) {
+						unmatchedByNorm[nk] = append(unmatchedByNorm[nk][:idx], unmatchedByNorm[nk][idx+1:]...)
+						break
+					}
+				}
+			}
 		}
-		if std == nil && hasDups {
+		if std == nil {
 			nk := NormalizeQuestionNo(row.QuestionNo)
-			if q := unmatchedByNorm[nk]; len(q) > 0 {
-				std = q[0]
-				unmatchedByNorm[nk] = q[1:]
+			if q := unmatchedByNorm[nk]; hasDups && len(q) > 0 {
+				std, unmatchedByNorm[nk] = q[0], q[1:]
 			} else {
 				std = MatchStandard(row.QuestionNo, standards)
 			}
-		} else if std == nil {
-			std = MatchStandard(row.QuestionNo, standards)
 		}
 		if strictFormal && len(standards) > 0 && std == nil {
 			anomalies = append(anomalies, GradingAnomaly{
@@ -354,18 +365,14 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 			})
 			continue
 		}
-		canonNo := row.QuestionNo
+		canonNo, matchedIdx := row.QuestionNo, -1
 		if std != nil {
-			canonNo = std.No
-			row.QuestionNo = std.No
+			canonNo, row.QuestionNo, matchedIdx = std.No, std.No, stdIdx[std]
 			if row.PaperItemID == "" && std.PaperItemID != "" {
 				row.PaperItemID = std.PaperItemID
 			}
 		}
-		key := NormalizeQuestionNo(canonNo)
-		if hasDups && row.PaperItemID != "" {
-			key = "slot:" + row.PaperItemID
-		}
+		key := slotKey(canonNo, row.PaperItemID, matchedIdx)
 		if strictFormal && len(standards) > 0 && row.SameWindowDuplicateCount > 0 {
 			anomalies = append(anomalies, GradingAnomaly{
 				Kind: "duplicate_question_no", QuestionNo: canonNo,
@@ -393,14 +400,7 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 	rows := make([]GradedQuestion, 0, len(normMerged)+len(standards))
 	seen := make(map[string]bool, len(standards))
 	for i := range standards {
-		k := NormalizeQuestionNo(standards[i].No)
-		if hasDups {
-			if standards[i].PaperItemID != "" {
-				k = "slot:" + standards[i].PaperItemID
-			} else {
-				k = fmt.Sprintf("idx:%d:%s", i, k)
-			}
-		}
+		k := slotKey(standards[i].No, standards[i].PaperItemID, i)
 		if seen[k] {
 			continue
 		}
@@ -425,14 +425,11 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 			StudentSteps: []string{}, StepScores: []StepScoreItem{},
 		})
 	}
-	// Unbound results and any extra draft rows have no paper position.
 	extra := make([]GradedQuestion, 0, len(normMerged))
 	for _, row := range normMerged {
 		extra = append(extra, CheckStandard(row, nil))
 	}
-	sort.Slice(extra, func(i, j int) bool {
-		return CompareQuestionNos(extra[i].QuestionNo, extra[j].QuestionNo) < 0
-	})
+	sort.Slice(extra, func(i, j int) bool { return CompareQuestionNos(extra[i].QuestionNo, extra[j].QuestionNo) < 0 })
 	return ApplyAnswerRegionGuardrails(append(rows, extra...)), anomalies
 }
 

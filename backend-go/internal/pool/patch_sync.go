@@ -129,10 +129,12 @@ func (s *Service) syncLinkedMistakesTx(
 		}
 
 		nextAnalysis := ""
-		if m.OwnerID == p.Updated.OwnerID {
-			nextAnalysis = p.Updated.AnalysisLatex
-		} else if m.BatchPublished != nil && *m.BatchPublished && m.BatchShowAnswers != nil && *m.BatchShowAnswers {
-			nextAnalysis = p.Updated.AnalysisLatex
+		if !isUnverifiedAIQuestion(p.Updated.PoolStatus, p.Updated.AnswerSource) {
+			if m.OwnerID == p.Updated.OwnerID {
+				nextAnalysis = p.Updated.AnalysisLatex
+			} else if m.BatchPublished != nil && *m.BatchPublished && m.BatchShowAnswers != nil && *m.BatchShowAnswers {
+				nextAnalysis = p.Updated.AnalysisLatex
+			}
 		}
 
 		mUpdatedAt := nextUpdatedAt(s.nowFn, m.UpdatedAt, p.Stamp)

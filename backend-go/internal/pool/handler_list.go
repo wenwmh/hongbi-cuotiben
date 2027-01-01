@@ -264,19 +264,44 @@ func (s *Service) handleVerifyQuestion(w http.ResponseWriter, r *http.Request) e
 		if live.PoolStatus == "incomplete" {
 			return PoolQuestionView{}, errConflict("占位题缺少完整题干，请先补充原题内容后再确认入库")
 		}
+		liveOpts := parseStructuredOptionsJSON(live.StructuredOptions)
+		liveParts := parsePartsJSON(live.Parts)
+		if msg := checkQuestionVerifyReadiness(
+			live.StemLatex, live.AnalysisLatex, live.FigureKind, live.OptionLayout,
+			live.FigureImageKey, live.FigureSvg, live.FigureTikz,
+			hasNonNullJSONBytes(live.DiagramSpec), liveOpts, liveParts, false,
+		); msg != "" {
+			return PoolQuestionView{}, errConflict(msg)
+		}
 
 		var out PoolQuestionView
-		if live.PoolStatus == "verified" {
+		if live.PoolStatus == "verified" && !needsTeacherAnswerSource(live.AnswerSource) {
 			out = poolRowFromLock(live)
 		} else {
+			stamp := nextUpdatedAt(s.nowFn, live.UpdatedAt)
 			updated, err := qtx.UpdateQuestionVerify(r.Context(), sqlcgen.UpdateQuestionVerifyParams{
 				ID:        live.ID,
-				UpdatedAt: nextUpdatedAt(s.nowFn, live.UpdatedAt),
+				UpdatedAt: stamp,
 			})
 			if err != nil {
 				return PoolQuestionView{}, err
 			}
 			out = poolRowFromVerify(updated)
+			linkedItems, err := qtx.LockPaperItemsByQuestionID(r.Context(), out.ID)
+			if err != nil {
+				return PoolQuestionView{}, err
+			}
+			linkedSlotIDs := make([]string, len(linkedItems))
+			for i, it := range linkedItems {
+				linkedSlotIDs[i] = it.ID
+			}
+			if err := s.syncLinkedMistakesTx(r.Context(), qtx, errataSyncParams{
+				Updated:     out,
+				Stamp:       stamp,
+				RetiredKeys: make(map[string]struct{}),
+			}, linkedSlotIDs); err != nil {
+				return PoolQuestionView{}, err
+			}
 		}
 
 		if err := tx.Commit(r.Context()); err != nil {

@@ -71,7 +71,7 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 		if a.livePoolQ != nil {
 			idCopy := a.livePoolQ.ID
 			variantOf = &idCopy
-			poolStatus = a.livePoolQ.PoolStatus
+			poolStatus = resolveEditedPoolStatus(a, a.livePoolQ.PoolStatus)
 		} else if a.livePaper.SourceKind == "draft" {
 			poolStatus = "candidate"
 		}
@@ -137,8 +137,9 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 	var prevDef float64
 	if a.livePoolQ != nil {
 		prevDef = a.livePoolQ.DefaultMaxScore
+		nextPoolStatus := resolveEditedPoolStatus(a, a.livePoolQ.PoolStatus)
 		up, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
-			ID: a.livePoolQ.ID, OwnerID: a.livePoolQ.OwnerID, PoolStatus: a.livePoolQ.PoolStatus, Subject: a.livePoolQ.Subject,
+			ID: a.livePoolQ.ID, OwnerID: a.livePoolQ.OwnerID, PoolStatus: nextPoolStatus, Subject: a.livePoolQ.Subject,
 			Kind: a.nextKind, DefaultMaxScore: a.nextPoolDefMax, StemLatex: a.normStem,
 			OptionsJson: mustJSON(a.normJSON), StructuredOptions: mustJSON(a.normStruct), OptionLayout: a.normLayout,
 			Parts: mustJSON(nonNilParts(a.nextPoolParts)), AnswerLatex: a.nextAns, AnalysisLatex: a.nextAna,

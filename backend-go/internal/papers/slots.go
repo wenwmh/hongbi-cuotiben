@@ -84,6 +84,52 @@ func syncPaperItemOrderTx(ctx context.Context, qtx *sqlcgen.Queries, paperID str
 	return nil
 }
 
+func hasDuplicatePaperQuestionNos(rows []sqlcgen.ListPaperQuestionsByPaperIDRow) bool {
+	seen := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		nk := NormalizeQuestionNo(r.No)
+		if seen[nk] {
+			return true
+		}
+		seen[nk] = true
+	}
+	return false
+}
+
+// sortPaperQuestionsPreservingModules sorts single-module papers globally by natural question number.
+// For multi-module papers with repeated normalized question numbers (e.g. Choice 1..3 and Fill 1..3),
+// it partitions contiguous module segments whenever a normalized number repeats and sorts only within
+// each module segment so modules never interleave.
+func sortPaperQuestionsPreservingModules(rows []sqlcgen.ListPaperQuestionsByPaperIDRow) []sqlcgen.ListPaperQuestionsByPaperIDRow {
+	ordered := append([]sqlcgen.ListPaperQuestionsByPaperIDRow(nil), rows...)
+	if len(ordered) <= 1 {
+		return ordered
+	}
+	if !hasDuplicatePaperQuestionNos(ordered) {
+		sort.SliceStable(ordered, func(i, j int) bool {
+			return ComparePaperQuestionNos(ordered[i].No, ordered[j].No) < 0
+		})
+		return ordered
+	}
+	segStart := 0
+	seen := make(map[string]bool, len(ordered))
+	for i := 0; i < len(ordered); i++ {
+		nk := NormalizeQuestionNo(ordered[i].No)
+		if seen[nk] {
+			sort.SliceStable(ordered[segStart:i], func(a, b int) bool {
+				return ComparePaperQuestionNos(ordered[segStart+a].No, ordered[segStart+b].No) < 0
+			})
+			segStart = i
+			clear(seen)
+		}
+		seen[nk] = true
+	}
+	sort.SliceStable(ordered[segStart:], func(a, b int) bool {
+		return ComparePaperQuestionNos(ordered[segStart+a].No, ordered[segStart+b].No) < 0
+	})
+	return ordered
+}
+
 // reindexNaturalOrderIfApplicableTx reorders paper_items in natural question-number order when applicable.
 // Callers must pre-lock full-paper paper_items in COLLATE "C" order.
 func reindexNaturalOrderIfApplicableTx(ctx context.Context, qtx *sqlcgen.Queries, paperID string, stamp time.Time, saved *PaperQuestionView) error {
@@ -96,10 +142,7 @@ func reindexNaturalOrderIfApplicableTx(ctx context.Context, qtx *sqlcgen.Queries
 			return nil
 		}
 	}
-	sorted := append([]sqlcgen.ListPaperQuestionsByPaperIDRow(nil), all...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return ComparePaperQuestionNos(sorted[i].No, sorted[j].No) < 0
-	})
+	sorted := sortPaperQuestionsPreservingModules(all)
 	anyChanged := false
 	for i, row := range sorted {
 		if row.OrderIndex != int32(i) {

@@ -18,6 +18,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/netguard"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/queue"
@@ -27,11 +28,21 @@ import (
 
 func TestIssue101_ExtractAtomicAnswerSourceMerge(t *testing.T) {
 	// 1. Paper has reference files (hasRefs=true), but question has missing answerSource -> MUST NOT auto-label official!
-	if got := normalizeAnswerSource("", "x=2", nil, true); got != "ai_generated" {
+	if got := normalizeAnswerSource("", "x=2", "", nil, true); got != "ai_generated" {
 		t.Fatalf("missing answerSource with hasRefs=true must be ai_generated, got %q", got)
 	}
-	if got := normalizeAnswerSource("official", "", nil, true); got != "none" {
-		t.Fatalf("empty answer must normalize to none, got %q", got)
+	if got := normalizeAnswerSource("official", "", "", nil, true); got != "none" {
+		t.Fatalf("empty answer and analysis must normalize to none, got %q", got)
+	}
+	// 1b. Proof/written question with empty answerLatex but non-empty AI analysis MUST be ai_generated (1210-P0-2).
+	if got := normalizeAnswerSource("none", "", "证明：连接AD，由全等得证。", nil, false); got != "ai_generated" {
+		t.Fatalf("empty answerLatex with non-empty analysisLatex must be ai_generated, got %q", got)
+	}
+	if got := normalizeAnswerSource("official", "", "证明：连接AD，由全等得证。", nil, false); got != "ai_generated" {
+		t.Fatalf("zero-ref proof analysis claiming official must be clamped to ai_generated, got %q", got)
+	}
+	if got := normalizeAnswerSource("none", "", "", []figures.QuestionPart{{PartNo: "(1)", AnalysisLatex: "子问AI解析"}}, false); got != "ai_generated" {
+		t.Fatalf("composite part with non-empty analysisLatex must be ai_generated, got %q", got)
 	}
 
 	// 2. Confirmed official answer MUST NOT be overwritten by longer ai_generated answer/analysis.

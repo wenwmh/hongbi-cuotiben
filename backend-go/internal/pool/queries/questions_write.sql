@@ -109,7 +109,12 @@ RETURNING
 
 -- name: UpdateQuestionVerify :one
 UPDATE questions
-SET pool_status = 'verified', updated_at = $2
+SET pool_status = 'verified',
+    answer_source = CASE
+      WHEN answer_source IN ('ai_generated', 'ai_unverified', 'none') THEN 'teacher'
+      ELSE answer_source
+    END,
+    updated_at = $2
 WHERE id = $1
 RETURNING
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,

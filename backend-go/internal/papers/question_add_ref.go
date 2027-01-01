@@ -137,9 +137,6 @@ func (s *Service) addPoolReferenceToPaper(
 		}
 		maxOrder := int32(-1)
 		for _, pq := range existingPQs {
-			if NormalizeQuestionNo(pq.No) == NormalizeQuestionNo(no) {
-				return PaperQuestionView{}, errConflict("题号重复")
-			}
 			if pq.OrderIndex > maxOrder {
 				maxOrder = pq.OrderIndex
 			}

@@ -74,10 +74,12 @@ func syncLinkedMistakesTx(
 			retired[*m.FigureImageKey] = struct{}{}
 		}
 		nextAna := ""
-		if m.OwnerID == updated.OwnerID {
-			nextAna = updated.AnalysisLatex
-		} else if m.BatchPublished != nil && *m.BatchPublished && m.BatchShowAnswers != nil && *m.BatchShowAnswers {
-			nextAna = updated.AnalysisLatex
+		if !isUnverifiedAIQuestion(updated.PoolStatus, updated.AnswerSource) {
+			if m.OwnerID == updated.OwnerID {
+				nextAna = updated.AnalysisLatex
+			} else if m.BatchPublished != nil && *m.BatchPublished && m.BatchShowAnswers != nil && *m.BatchShowAnswers {
+				nextAna = updated.AnalysisLatex
+			}
 		}
 		textUnchanged := m.NormalizedText == updated.NormalizedText
 		embVec, embSpace := "", ""

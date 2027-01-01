@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -125,7 +124,6 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 			maxScore float64
 			override map[string]float64
 		}
-		seenNos := make(map[string]bool, len(req.Items))
 		slots := make([]resolvedSlot, 0, len(req.Items))
 		usageInc := make(map[string]int32, len(uniqueQIDs))
 
@@ -135,11 +133,6 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 			if it.No != nil && strings.TrimSpace(*it.No) != "" {
 				no = strings.TrimSpace(*it.No)
 			}
-			normNo := NormalizeQuestionNo(no)
-			if seenNos[normNo] {
-				return assembleOutcome{}, errBadRequest("题号「" + no + "」重复")
-			}
-			seenNos[normNo] = true
 			maxScore, override, err := resolveCompositeSlotScores(parseQuestionParts(q.Parts), q.DefaultMaxScore, it.MaxScore, it.PartScoresOverride)
 			if err != nil {
 				return assembleOutcome{}, err
@@ -234,10 +227,7 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return nil, err
 		}
-		ordered := append([]sqlcgen.ListPaperQuestionsByPaperIDRow(nil), cur...)
-		sort.SliceStable(ordered, func(i, j int) bool {
-			return ComparePaperQuestionNos(ordered[i].No, ordered[j].No) < 0
-		})
+		ordered := sortPaperQuestionsPreservingModules(cur)
 		unchanged := true
 		for i, row := range ordered {
 			if row.ID != cur[i].ID || row.OrderIndex != int32(i) {

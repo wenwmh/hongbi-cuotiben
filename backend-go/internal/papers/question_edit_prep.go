@@ -169,20 +169,11 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		})
 	}
 
-	allPQs, err := qtx.ListPaperQuestionsByPaperID(ctx, in.pid)
-	if err != nil {
-		return editWriteArgs{}, err
-	}
 	nextNo := old.No
 	if in.req.No != nil {
 		nextNo = strings.TrimSpace(*in.req.No)
 		if nextNo == "" {
 			return editWriteArgs{}, errBadRequest("数据校验失败")
-		}
-		for _, row := range allPQs {
-			if row.ID != old.ID && NormalizeQuestionNo(row.No) == NormalizeQuestionNo(nextNo) {
-				return editWriteArgs{}, errConflict("题号重复")
-			}
 		}
 	}
 

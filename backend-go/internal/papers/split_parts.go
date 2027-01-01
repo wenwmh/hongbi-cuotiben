@@ -24,7 +24,7 @@ type prepSplitPart struct {
 	isFirst                  bool
 }
 
-func prepareSplitParts(initLive *sqlcgen.ListPaperQuestionsByPaperIDRow, otherNos map[string]bool, parts []splitPartInput) ([]prepSplitPart, []string, error) {
+func prepareSplitParts(initLive *sqlcgen.ListPaperQuestionsByPaperIDRow, _ map[string]bool, parts []splitPartInput) ([]prepSplitPart, []string, error) {
 	initKP := parseStringSlice(initLive.KnowledgePoints)
 	seenNew := make(map[string]bool, len(parts))
 	prepared := make([]prepSplitPart, 0, len(parts))
@@ -32,7 +32,7 @@ func prepareSplitParts(initLive *sqlcgen.ListPaperQuestionsByPaperIDRow, otherNo
 	for idx, part := range parts {
 		no := strings.TrimSpace(part.No)
 		normNo := NormalizeQuestionNo(no)
-		if otherNos[normNo] || seenNew[normNo] {
+		if seenNew[normNo] {
 			return nil, nil, errBadRequest("题号「" + no + "」重复")
 		}
 		seenNew[normNo] = true

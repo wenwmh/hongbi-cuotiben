@@ -253,9 +253,6 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		}
 		maxOrder := int32(-1)
 		for _, pq := range existingPQs {
-			if NormalizeQuestionNo(pq.No) == NormalizeQuestionNo(no) {
-				return createOutcome{}, errConflict("题号重复")
-			}
 			if pq.OrderIndex > maxOrder {
 				maxOrder = pq.OrderIndex
 			}

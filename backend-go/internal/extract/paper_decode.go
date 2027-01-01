@@ -333,7 +333,7 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 		hasFig := figBBox != nil || rq.FigureSvg != nil || rq.DiagramSpec != nil || (rq.FigureKind != "" && rq.FigureKind != "none")
 		figKind := normalizeFigureKind(rq.FigureKind, hasFig)
 		figMode := normalizeFigureMode(rq.FigureMode, figKind)
-		ansSrc := normalizeAnswerSource(rq.AnswerSource, rq.AnswerLatex, parts, hasOfficialRefs)
+		ansSrc := normalizeAnswerSource(rq.AnswerSource, rq.AnswerLatex, rq.AnalysisLatex, parts, hasOfficialRefs)
 		var allText []string
 		allText = append(allText, stem)
 		allText = append(allText, optsJson...)

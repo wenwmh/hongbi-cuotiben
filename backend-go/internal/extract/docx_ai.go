@@ -127,7 +127,7 @@ func ExtractPaperFromDocxText(
 	schema := docxExtractOutputSchema()
 
 	var merged []PreparedDocxQuestion
-	usedNos := make(map[string]int)
+	prevChunkStart := 0
 
 	for idx, chunk := range chunks {
 		if err := ctx.Err(); err != nil {
@@ -173,17 +173,14 @@ func ExtractPaperFromDocxText(
 			return nil, err
 		}
 		batch := res.Data.([]PreparedDocxQuestion)
-		for _, pq := range batch {
-			normNo := NormalizeQuestionNo(pq.No)
-			if prevIdx, dup := usedNos[normNo]; dup {
-				// Prefer richer version if duplicate across chunk boundaries.
-				if len(pq.StemLatex) > len(merged[prevIdx].StemLatex) {
-					merged[prevIdx] = pq
-				}
-				continue
-			}
-			usedNos[normNo] = len(merged)
-			merged = append(merged, pq)
+		curStart := len(merged)
+		if idx == 0 {
+			merged = append(merged, batch...)
+		} else {
+			merged = mergeDocxAIBatch(merged, prevChunkStart, batch)
+		}
+		if len(merged) > curStart {
+			prevChunkStart = curStart
 		}
 	}
 	return merged, nil
@@ -377,7 +374,7 @@ func decodeDocxAIQuestions(raw any, visible map[string]bool, hasAnswerDoc bool) 
 			allText = append(allText, p.StemLatex)
 		}
 		pq.NormalizedText = agent.NormalizeLatexForSearch(strings.Join(allText, " "), pq.KnowledgePoints)
-		if pq.AnswerLatex != "" || pq.AnalysisLatex != "" {
+		if pq.AnswerLatex != "" || pq.AnalysisLatex != "" || hasPartsAnswerContent(parts) {
 			if hasAnswerDoc {
 				pq.AnswerSource = "official"
 			} else {
