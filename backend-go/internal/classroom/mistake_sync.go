@@ -251,7 +251,10 @@ func isWrongVerdict(v string) bool {
 }
 
 func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
-	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+	if poolStatus != "" {
+		return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
+	}
+	return answerSource == "ai_generated" || answerSource == "ai_unverified"
 }
 
 func isPendingRecheckBytes(raw []byte) bool {

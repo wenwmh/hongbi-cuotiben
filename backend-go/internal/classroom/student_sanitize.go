@@ -32,6 +32,22 @@ func stripFigureFields(raw json.RawMessage, stripVectors bool) json.RawMessage {
 	return mustJSON(items)
 }
 
+func stripPartsAnalysis(raw json.RawMessage) json.RawMessage {
+	arr := nonEmptyJSONArray(raw)
+	if string(arr) == "[]" {
+		return arr
+	}
+	var items []map[string]json.RawMessage
+	if err := json.Unmarshal(arr, &items); err != nil || items == nil {
+		return json.RawMessage("[]")
+	}
+	emptyStr := json.RawMessage(`""`)
+	for _, it := range items {
+		it["analysisLatex"] = emptyStr
+	}
+	return mustJSON(items)
+}
+
 func sanitizePartsForStudent(raw json.RawMessage, showAnswers bool) json.RawMessage {
 	arr := nonEmptyJSONArray(raw)
 	if showAnswers || string(arr) == "[]" {

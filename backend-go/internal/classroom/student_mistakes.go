@@ -158,12 +158,21 @@ func (s *Service) writeStudentMistake(w http.ResponseWriter, r *http.Request, st
 		return err
 	}
 	views, err = s.studentHistory(r.Context(), filter, history.Filter{}, views)
-	if err != nil || len(views) == 0 {
-		return firstErr(err, errNotFound("记录不存在"))
+	if err != nil {
+		return err
 	}
-	if r.Method != http.MethodHead {
-		s.bridge.WriteJSON(w, status, views[0])
+	if len(views) == 0 {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusNotFound)
+			return nil
+		}
+		return errNotFound("记录不存在")
 	}
+	if r.Method == http.MethodHead {
+		w.WriteHeader(status)
+		return nil
+	}
+	s.bridge.WriteJSON(w, status, views[0])
 	return nil
 }
 

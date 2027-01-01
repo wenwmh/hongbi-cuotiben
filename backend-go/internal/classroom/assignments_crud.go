@@ -52,11 +52,11 @@ func validateCreateAssignmentPayload(p createAssignmentPayload) (validatedAssign
 			return out, errBadRequest("无效测评日期")
 		}
 	}
-	out.AssessmentSource = "homework"
 	if p.AssessmentSource != nil {
 		switch *p.AssessmentSource {
 		case "homework", "exit_ticket", "exam":
-			out.AssessmentSource = *p.AssessmentSource
+			srcCopy := *p.AssessmentSource
+			out.AssessmentSource = &srcCopy
 		default:
 			return out, errBadRequest("无效测评来源")
 		}

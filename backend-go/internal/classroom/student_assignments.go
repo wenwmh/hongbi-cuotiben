@@ -269,14 +269,14 @@ func (s *Service) buildStudentAssignmentFeedback(
 		var pqStem, pqAns, pqAnal, poolStem, poolAns, poolAnal, dqStem string
 		var figSvg *string
 		hasFigImg := false
-		unverifiedParts := false
+		unverifiedAI := false
 		rubric := json.RawMessage("[]")
 		if pq != nil {
 			pqStem = pq.StemLatex
 			if !isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) {
 				pqAns, pqAnal = pq.AnswerLatex, pq.AnalysisLatex
-			} else if hasNonEmptyArray(pq.Parts) {
-				unverifiedParts = true
+			} else {
+				unverifiedAI = true
 			}
 			figSvg = pq.FigureSvg
 			hasFigImg = deref(pq.FigureImageKey) != ""
@@ -288,8 +288,8 @@ func (s *Service) buildStudentAssignmentFeedback(
 			poolStem = poolQ.StemLatex
 			if !isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) {
 				poolAns, poolAnal = poolQ.AnswerLatex, poolQ.AnalysisLatex
-			} else if pq == nil && hasNonEmptyArray(poolQ.Parts) {
-				unverifiedParts = true
+			} else {
+				unverifiedAI = true
 			}
 			if figSvg == nil {
 				figSvg = poolQ.FigureSvg
@@ -335,7 +335,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 			OptionsJson:       opts,
 			StructuredOptions: withoutFigureKeys(structOpts),
 			OptionLayout:      optLayout,
-			Parts:             withoutFigureKeys(sanitizePartsForStudent(rawParts, show && !unverifiedParts)),
+			Parts:             withoutFigureKeys(sanitizePartsForStudent(rawParts, show && !unverifiedAI)),
 			FigureKind:        figKind,
 			AnswerSource:      ansSrc,
 			FigureSvg:         figSvg,

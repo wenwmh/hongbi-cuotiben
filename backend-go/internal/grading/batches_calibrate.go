@@ -73,6 +73,8 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 		skippedRegrading  int
 		targetIDs         []string
 		exampleIDs        []string
+		retiredFigs       []string
+		retiredCorrs      []string
 	}
 	aiLimitTaken := false
 	res, err := withTransientRetry(r.Context(), func() (calOutcome, error) {
@@ -112,12 +114,31 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 				}
 			}
 		}
+		var matchingPaperSlots []sqlcgen.ListPaperQuestionsByPaperIDRow
+		validSlotOnPaper := make(map[string]bool)
+		if live.PaperID != nil && *live.PaperID != "" {
+			pqs, pErr := qtx.ListPaperQuestionsByPaperID(r.Context(), *live.PaperID)
+			if pErr != nil {
+				return calOutcome{}, pErr
+			}
+			for _, pq := range pqs {
+				validSlotOnPaper[pq.ID] = true
+				if normalizeQuestionNo(pq.No) == targetNormNo {
+					matchingPaperSlots = append(matchingPaperSlots, pq)
+				}
+			}
+		}
+		if targetSlotID != "" && len(validSlotOnPaper) > 0 && !validSlotOnPaper[targetSlotID] {
+			return calOutcome{}, errBadRequest("指定的试卷题目槽位不存在或不属于当前批次试卷")
+		}
 		effSlotID := targetSlotID
 		if effSlotID == "" && len(req.ExampleResultIDs) > 0 {
 			exLookup := make(map[string]bool, len(req.ExampleResultIDs))
 			for _, eid := range req.ExampleResultIDs {
 				exLookup[eid] = true
 			}
+			inferredSlot := ""
+			mixedSlots := false
 			for _, qr := range allNormMatches {
 				if exLookup[qr.ID] {
 					sid := derefStr(qr.PaperItemID)
@@ -125,11 +146,20 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 						sid = derefStr(qr.PaperQuestionID)
 					}
 					if sid != "" {
-						effSlotID = sid
-						break
+						if inferredSlot == "" {
+							inferredSlot = sid
+						} else if inferredSlot != sid {
+							mixedSlots = true
+						}
 					}
 				}
 			}
+			if !mixedSlots {
+				effSlotID = inferredSlot
+			}
+		}
+		if effSlotID == "" && len(matchingPaperSlots) > 1 {
+			return calOutcome{}, errBadRequest("当前试卷存在多个同题号模块题目，请指定目标模块题目槽位 paperQuestionId")
 		}
 		var candIDs []string
 		for _, qr := range allNormMatches {
@@ -137,7 +167,7 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 			if rowSlot == "" {
 				rowSlot = derefStr(qr.PaperQuestionID)
 			}
-			if effSlotID != "" && rowSlot != "" && rowSlot != effSlotID {
+			if effSlotID != "" && ((rowSlot != "" && rowSlot != effSlotID) || (len(matchingPaperSlots) > 1 && rowSlot == "")) {
 				continue
 			}
 			candIDs = append(candIDs, qr.ID)
@@ -259,6 +289,8 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 			extraInst = strings.TrimSpace(*req.Instructions)
 		}
 		targetIDs := make([]string, 0, len(targets))
+		savedTargets := make([]sqlcgen.QuestionResult, 0, len(targets))
+		nowStamp := s.now()
 		for _, tgt := range targets {
 			reqID := uuid.NewString()
 			opts := RegradeOptions{RequestID: reqID, CalibrationExamples: examples}
@@ -268,7 +300,7 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 			next := tgt
 			next.Status = "regrading"
 			next.RegradeOptions = mustJSON(opts)
-			next.UpdatedAt = nextUpdatedAt(s.now(), tgt.UpdatedAt)
+			next.UpdatedAt = nextUpdatedAt(nowStamp, tgt.UpdatedAt)
 			savedRow, err := upsertQuestionResultTx(r.Context(), qtx, next)
 			if err != nil {
 				return calOutcome{}, err
@@ -286,6 +318,14 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 				return calOutcome{}, err
 			}
 			targetIDs = append(targetIDs, savedRow.ID)
+			savedTargets = append(savedTargets, savedRow)
+		}
+		var retiredFigs, retiredCorrs []string
+		if err := revokeTeacherAndStudentMistakesForSubResultsTx(
+			r.Context(), tx, qtx, live.OwnerID, lockedSubs, savedTargets,
+			false, nowStamp, &retiredFigs, &retiredCorrs,
+		); err != nil {
+			return calOutcome{}, err
 		}
 		if err := tx.Commit(r.Context()); err != nil {
 			return calOutcome{}, err
@@ -294,6 +334,7 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 			queued: len(targetIDs), exampleCount: len(chosen),
 			skippedOverridden: skippedOver, skippedRegrading: skippedRegr,
 			targetIDs: targetIDs, exampleIDs: exIDs,
+			retiredFigs: retiredFigs, retiredCorrs: retiredCorrs,
 		}, nil
 	})
 	if err != nil {
@@ -304,7 +345,13 @@ func (s *Service) handleCalibrateQuestion(w http.ResponseWriter, r *http.Request
 		for _, tid := range res.targetIDs {
 			mergeReleased(&rel, s.undo.InvalidateResult(tid))
 		}
-		s.cleanupRetiredAssets(context.Background(), rel.Figures, rel.Corrections, rel.Slices, []string{b.OwnerID})
+		s.cleanupRetiredAssets(
+			context.Background(),
+			append(res.retiredFigs, rel.Figures...),
+			append(res.retiredCorrs, rel.Corrections...),
+			rel.Slices,
+			[]string{b.OwnerID},
+		)
 	}
 	status := http.StatusAccepted
 	if res.queued == 0 {

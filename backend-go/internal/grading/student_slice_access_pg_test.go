@@ -78,6 +78,9 @@ func TestPGStudentDerivedReadsReauthorize(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exec(tc.change)
+			if tc.restore != "" {
+				t.Cleanup(func() { exec(tc.restore) })
+			}
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
 				for _, tag := range []string{"", etag} {
 					if rr := get(method, path, tag); rr.Code != 403 {
@@ -85,14 +88,15 @@ func TestPGStudentDerivedReadsReauthorize(t *testing.T) {
 					}
 				}
 				for _, url := range []string{mistake, export} {
+					wantCode := http.StatusOK
+					if url == mistake && (tc.name == "unreturned" || tc.name == "unpublished") {
+						wantCode = http.StatusNotFound
+					}
 					rr := get(method, url, etag)
-					if rr.Code != 200 || strings.Contains(rr.Body.String(), "SECRETANALYSIS") || strings.Contains(rr.Body.String(), "/slice") || (method == http.MethodHead && rr.Body.Len() != 0) {
-						t.Fatalf("%s %s %d %s", method, url, rr.Code, rr.Body)
+					if rr.Code != wantCode || strings.Contains(rr.Body.String(), "SECRETANALYSIS") || strings.Contains(rr.Body.String(), "/slice") || (method == http.MethodHead && rr.Body.Len() != 0) {
+						t.Fatalf("%s %s want %d got %d %s", method, url, wantCode, rr.Code, rr.Body)
 					}
 				}
-			}
-			if tc.restore != "" {
-				exec(tc.restore)
 			}
 		})
 	}

@@ -223,6 +223,8 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 		preservedKeys map[string]bool
 		sliceKeys     []string
 		pageKeys      []string
+		retiredFigs   []string
+		retiredCorrs  []string
 		resultIDs     []string
 		ownerID       string
 	}
@@ -255,7 +257,18 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 		if liveSub.Status == "grading" || liveSub.Status == "queued" {
 			return delSubOut{}, errConflict("请等待批改完成")
 		}
-		subResults, err := qtx.ListQuestionResultsBySubmissionID(r.Context(), liveSub.ID)
+		if isSolveLeaseActive(liveBatch.DraftStandard, s.now()) {
+			if ds := parseDraftStandard(liveBatch.DraftStandard); ds != nil && derefStr(ds.SourceSubmissionID) == liveSub.ID {
+				return delSubOut{}, errConflict("该答卷正在用于生成批次共享标准，请等待完成")
+			}
+		}
+		var lockedAs *sqlcgen.AssignmentSubmission
+		if linkedAs, aErr := qtx.GetAssignmentSubmissionBySubmissionID(r.Context(), &liveSub.ID); aErr == nil {
+			if la, lErr := qtx.LockAssignmentSubmissionByID(r.Context(), linkedAs.ID); lErr == nil {
+				lockedAs = &la
+			}
+		}
+		subResults, err := qtx.LockQuestionResultsBySubmissionID(r.Context(), liveSub.ID)
 		if err != nil {
 			return delSubOut{}, err
 		}
@@ -269,24 +282,24 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 				sliceKeys = append(sliceKeys, *qr.AnswerSliceKey)
 			}
 		}
-		if isSolveLeaseActive(liveBatch.DraftStandard, s.now()) {
-			if ds := parseDraftStandard(liveBatch.DraftStandard); ds != nil && derefStr(ds.SourceSubmissionID) == liveSub.ID {
-				return delSubOut{}, errConflict("该答卷正在用于生成批次共享标准，请等待完成")
+		preserved := make(map[string]bool)
+		if lockedAs != nil {
+			for _, f := range parseSourceAssets(lockedAs.Files) {
+				preserved[f.Key] = true
+			}
+			if err := qtx.ResetAssignmentSubmissionOnSubDelete(r.Context(), sqlcgen.ResetAssignmentSubmissionOnSubDeleteParams{
+				ID: lockedAs.ID, UpdatedAt: s.now(),
+			}); err != nil {
+				return delSubOut{}, err
 			}
 		}
-		preserved := make(map[string]bool)
-		if linkedAs, aErr := qtx.GetAssignmentSubmissionBySubmissionID(r.Context(), &liveSub.ID); aErr == nil {
-			lockedAs, lErr := qtx.LockAssignmentSubmissionByID(r.Context(), linkedAs.ID)
-			if lErr == nil {
-				for _, f := range parseSourceAssets(lockedAs.Files) {
-					preserved[f.Key] = true
-				}
-				if err := qtx.ResetAssignmentSubmissionOnSubDelete(r.Context(), sqlcgen.ResetAssignmentSubmissionOnSubDeleteParams{
-					ID: lockedAs.ID, UpdatedAt: s.now(),
-				}); err != nil {
-					return delSubOut{}, err
-				}
-			}
+		var retiredFigs, retiredCorrs []string
+		if err := revokeTeacherAndStudentMistakesForSubResultsTx(
+			r.Context(), tx, qtx, liveBatch.OwnerID,
+			[]sqlcgen.Submission{liveSub}, subResults,
+			true, s.now(), &retiredFigs, &retiredCorrs,
+		); err != nil {
+			return delSubOut{}, err
 		}
 		pageKeys, err := assets.RetireSubmissionPages(r.Context(), tx, []string{liveSub.ID})
 		if err != nil {
@@ -300,6 +313,7 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 		}
 		return delSubOut{
 			liveSub: liveSub, pageKeys: pageKeys, preservedKeys: preserved, sliceKeys: sliceKeys,
+			retiredFigs: retiredFigs, retiredCorrs: retiredCorrs,
 			resultIDs: resultIDs, ownerID: liveBatch.OwnerID,
 		}, nil
 	})
@@ -324,7 +338,13 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 	}
 	s.deleteStorageKeys(bg, out.liveSub.ExportKey, out.liveSub.ExportDetailedKey)
 	s.deletePageKeys(bg, []sqlcgen.Submission{out.liveSub}, out.pageKeys)
-	s.cleanupRetiredAssets(bg, relUndo.Figures, relUndo.Corrections, relUndo.Slices, []string{out.ownerID})
+	s.cleanupRetiredAssets(
+		bg,
+		append(out.retiredFigs, relUndo.Figures...),
+		append(out.retiredCorrs, relUndo.Corrections...),
+		relUndo.Slices,
+		[]string{out.ownerID},
+	)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

@@ -90,7 +90,10 @@ func collectCorrectionKeys(raw []byte) []string {
 func isWrongVerdict(v string) bool { return v == "wrong" || v == "partial" || v == "blank" }
 
 func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
-	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+	if poolStatus != "" {
+		return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
+	}
+	return answerSource == "ai_generated" || answerSource == "ai_unverified"
 }
 
 // isConfirmedWrongResultTx enforces the unified mistake quarantine gate:

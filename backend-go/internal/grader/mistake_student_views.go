@@ -193,8 +193,11 @@ func (s *Service) enrichStudentMistakes(
 			showAnswers = canViewBatch && batch.ShowAnswers
 		}
 
+		unverifiedAI := (matchedPQ != nil && isUnverifiedAIQuestion(matchedPQ.PoolStatus, matchedPQ.AnswerSource)) ||
+			(poolQ != nil && isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource))
+
 		resolvedAnalysis := ""
-		if showAnswers {
+		if showAnswers && !unverifiedAI {
 			pqAnal := strFromPQ(matchedPQ, func(p *sqlcgen.ListPaperQuestionsByIDsRow) string {
 				if isUnverifiedAIQuestion(p.PoolStatus, p.AnswerSource) {
 					return ""
@@ -281,7 +284,7 @@ func (s *Service) enrichStudentMistakes(
 			ID: m.ID, QuestionID: resolvedQID, AttemptCount: m.AttemptCount, Title: m.Title,
 			StemLatex: m.StemLatex, StudentWrongLatex: m.StudentWrongLatex, AnalysisLatex: resolvedAnalysis,
 			FigureSvg: m.FigureSvg, HasFigureImage: m.FigureImageKey != nil && *m.FigureImageKey != "",
-			FigureMode: m.FigureMode, Parts: sanitizePartsForStudentJSON(rawParts, showAnswers),
+			FigureMode: m.FigureMode, Parts: sanitizePartsForStudentJSON(rawParts, showAnswers, unverifiedAI),
 			OptionsJson: rawOpts, StructuredOptions: rawStruct, OptionLayout: optLayout,
 			FigureKind: figKind, AnswerSource: ansSrc, AnswerSliceURL: sliceURL,
 			Favorite: m.Favorite, Mastered: m.Mastered, CorrectionCount: len(corrs),
@@ -331,8 +334,8 @@ func pickQuestionDisplayMeta(
 	return parts, opts, structOpts, optLayout, figKind, ansSrc
 }
 
-func sanitizePartsForStudentJSON(raw json.RawMessage, showAnswers bool) json.RawMessage {
-	if showAnswers || !hasNonEmptyJSONArr(raw) {
+func sanitizePartsForStudentJSON(raw json.RawMessage, showAnswers, suppressUnverifiedAI bool) json.RawMessage {
+	if (showAnswers && !suppressUnverifiedAI) || !hasNonEmptyJSONArr(raw) {
 		return nonEmptyJSONArr(raw)
 	}
 	var items []map[string]any

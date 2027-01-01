@@ -38,7 +38,7 @@ type createAssignmentPayload struct {
 
 type validatedAssignmentMeta struct {
 	AssessmentDate        *string
-	AssessmentSource      string
+	AssessmentSource      *string
 	ClassID               string
 	Title                 string
 	Description           string
@@ -331,6 +331,14 @@ func (s *Service) createAssignmentInTx(
 		}
 		recheck := resolveStringPref(meta.RecheckMode, livePrefs.DefaultRecheckMode, fbRecheck, "smart")
 		ts := s.now()
+		assessDate := ts.In(time.FixedZone("CST", 8*3600)).Format(time.DateOnly)
+		if meta.AssessmentDate != nil {
+			assessDate = *meta.AssessmentDate
+		}
+		assessSource := inferAssignmentAssessmentSource(meta.Title)
+		if meta.AssessmentSource != nil {
+			assessSource = *meta.AssessmentSource
+		}
 		clsIDCopy := meta.ClassID
 		if _, err := qtx.InsertBatch(ctx, sqlcgen.InsertBatchParams{
 			ID: batchID, OwnerID: ownerID, Title: meta.Title, ClassID: &clsIDCopy,
@@ -342,7 +350,7 @@ func (s *Service) createAssignmentInTx(
 			_ = tx.Rollback(ctx)
 			return sqlcgen.Assignment{}, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE batches SET assessment_date=$2::text::date,assessment_source=$3 WHERE id=$1`, batchID, meta.AssessmentDate, meta.AssessmentSource); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE batches SET assessment_date=$2::text::date,assessment_source=$3 WHERE id=$1`, batchID, assessDate, assessSource); err != nil {
 			_ = tx.Rollback(ctx)
 			return sqlcgen.Assignment{}, err
 		}
@@ -368,6 +376,20 @@ func (s *Service) createAssignmentInTx(
 		return created, nil
 	}
 	return sqlcgen.Assignment{}, errConflict("并发冲突，请重试")
+}
+
+func inferAssignmentAssessmentSource(title string) string {
+	for _, kw := range []string{"出门考", "出门测", "出口测", "随堂测"} {
+		if strings.Contains(title, kw) {
+			return "exit_ticket"
+		}
+	}
+	for _, kw := range []string{"期中", "期末", "月考", "统考", "模拟考", "阶段测"} {
+		if strings.Contains(title, kw) {
+			return "exam"
+		}
+	}
+	return "homework"
 }
 
 func resolveBoolPref(explicit, live, fallback *bool) bool {

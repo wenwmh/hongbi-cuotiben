@@ -84,39 +84,142 @@ func (w *GradeSubmissionWorker) tryReuseRenderedPagesForRun(
 	return rendered, idByPage, true
 }
 
+func resolveActiveStudentForWorkerTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	q *sqlcgen.Queries,
+	b sqlcgen.Batch,
+	s sqlcgen.Submission,
+) (string, error) {
+	if !b.Published || s.StudentID == nil || *s.StudentID == "" || *s.StudentID == b.OwnerID {
+		return "", nil
+	}
+	stuID := *s.StudentID
+	asgns, err := q.ListAssignmentsByBatchIDs(ctx, []string{b.ID})
+	if err != nil {
+		return "", err
+	}
+	if len(asgns) > 0 {
+		subIDCopy := s.ID
+		linkedAs, asErr := q.GetAssignmentSubmissionBySubmissionID(ctx, &subIDCopy)
+		if asErr != nil {
+			if db.IsNotFound(asErr) {
+				return "", nil
+			}
+			return "", asErr
+		}
+		if linkedAs.State == "returned" && linkedAs.StudentID == stuID {
+			return stuID, nil
+		}
+		return "", nil
+	}
+	if b.ClassID == nil || *b.ClassID == "" {
+		return "", nil
+	}
+	var inClass bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM memberships WHERE class_id = $1 AND student_id = $2)`,
+		*b.ClassID, stuID,
+	).Scan(&inClass); err != nil {
+		return "", err
+	}
+	if !inClass {
+		return "", nil
+	}
+	return stuID, nil
+}
+
+func prelockWorkerUsersAndMistakesTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	q *sqlcgen.Queries,
+	teacherID, studentID string,
+	resultIDs, questionIDs []string,
+) error {
+	uids := uniqueStrings([]string{teacherID, studentID})
+	sort.Strings(uids)
+	for _, uid := range uids {
+		if _, err := q.LockUserByID(ctx, uid); err != nil && !db.IsNotFound(err) {
+			return err
+		}
+	}
+	uRes := uniqueStrings(resultIDs)
+	uQIDs := uniqueStrings(questionIDs)
+	if len(uRes) == 0 && len(uQIDs) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		WITH seed AS (
+		  SELECT id, question_id
+		  FROM mistakes
+		  WHERE (owner_id = $1 AND question_result_id = ANY($3::text[]))
+		     OR ($2::text <> '' AND owner_id = $2 AND (
+		          question_result_id = ANY($3::text[])
+		          OR (jsonb_typeof(history_result_ids) = 'array' AND EXISTS (
+		               SELECT 1 FROM jsonb_array_elements_text(history_result_ids) AS h(rid) WHERE h.rid = ANY($3::text[])
+		             ))
+		          OR question_id = ANY($4::text[])
+		        ))
+		)
+		SELECT id FROM mistakes
+		WHERE id IN (SELECT id FROM seed)
+		   OR ($2::text <> '' AND owner_id = $2 AND question_id IN (
+		        SELECT question_id FROM seed WHERE question_id IS NOT NULL AND question_id <> ''
+		      ))
+		ORDER BY id COLLATE "C" ASC
+		FOR UPDATE`,
+		teacherID, studentID, uRes, uQIDs,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 func syncPersistedSubmissionMistakesTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	q *sqlcgen.Queries,
 	deps *WorkerDeps,
-	ownerID string,
+	b sqlcgen.Batch,
+	s sqlcgen.Submission,
 	prevResultIDs []string,
 	syncQueue []deferredMistakeSync,
 	autoLocalEmbed bool,
 	resOut *persistGradeOutput,
 ) error {
-	if len(prevResultIDs) > 0 {
-		ms, merr := q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
-			OwnerID: ownerID, Column2: prevResultIDs,
-		})
-		if merr != nil {
-			return merr
+	stuID, err := resolveActiveStudentForWorkerTx(ctx, tx, q, b, s)
+	if err != nil {
+		return err
+	}
+	allResIDs := append([]string(nil), prevResultIDs...)
+	var allQIDs []string
+	for _, item := range syncQueue {
+		if item.upserted.ID != "" {
+			allResIDs = append(allResIDs, item.upserted.ID)
 		}
-		var mids []string
-		for _, m := range ms {
-			mids = append(mids, m.ID)
+		if item.upserted.QuestionID != nil && *item.upserted.QuestionID != "" {
+			allQIDs = append(allQIDs, *item.upserted.QuestionID)
 		}
-		sort.Strings(mids)
-		for _, mid := range uniqueStrings(mids) {
-			if _, lerr := q.LockMistakeByID(ctx, mid); lerr != nil && !db.IsNotFound(lerr) {
-				return lerr
-			}
+		if item.slotPtr != nil && item.slotPtr.QuestionID != "" {
+			allQIDs = append(allQIDs, item.slotPtr.QuestionID)
 		}
 	}
+	if err := prelockWorkerUsersAndMistakesTx(ctx, tx, q, b.OwnerID, stuID, allResIDs, allQIDs); err != nil {
+		return err
+	}
 
-	var mistakeIDsToIndex []string
+	var teacherIDsToIndex, stuIDsToIndex []string
+	hideStuAnalysis := !b.Published || !b.ShowAnswers
 	for _, item := range syncQueue {
-		syncOut, serr := SyncMistakeTx(ctx, q, ownerID, item.upserted, item.slotPtr, autoLocalEmbed, item.croppedKey, false)
+		syncOut, serr := SyncMistakeTx(ctx, q, b.OwnerID, item.upserted, item.slotPtr, autoLocalEmbed, item.croppedKey, false)
 		if serr != nil {
 			return serr
 		}
@@ -126,14 +229,37 @@ func syncPersistedSubmissionMistakesTx(
 			resOut.UsedCroppedKeys[*item.croppedKey] = true
 		}
 		if syncOut.MistakeID != "" {
-			mistakeIDsToIndex = append(mistakeIDsToIndex, syncOut.MistakeID)
+			teacherIDsToIndex = append(teacherIDsToIndex, syncOut.MistakeID)
+		}
+		if stuID != "" {
+			stuOut, stuErr := SyncMistakeTx(ctx, q, stuID, item.upserted, item.slotPtr, autoLocalEmbed, item.croppedKey, hideStuAnalysis)
+			if stuErr != nil {
+				return stuErr
+			}
+			resOut.RetiredFigureKeys = append(resOut.RetiredFigureKeys, stuOut.RetiredFigureKeys...)
+			resOut.RetiredCorrectionKeys = append(resOut.RetiredCorrectionKeys, stuOut.RetiredCorrectionKeys...)
+			if item.croppedKey != nil && stuOut.FigureImageKey != nil && *stuOut.FigureImageKey == *item.croppedKey {
+				resOut.UsedCroppedKeys[*item.croppedKey] = true
+			}
+			if stuOut.MistakeID != "" {
+				stuIDsToIndex = append(stuIDsToIndex, stuOut.MistakeID)
+			}
 		}
 	}
-	if len(mistakeIDsToIndex) > 0 && deps != nil && deps.RiverClient != nil {
-		if _, ierr := deps.RiverClient.InsertTx(ctx, tx, queue.IndexVectorsArgs{
-			MistakeIDs: uniqueStrings(mistakeIDsToIndex), OwnerID: ownerID,
-		}, nil); ierr != nil {
-			return ierr
+	if deps != nil && deps.RiverClient != nil {
+		if len(teacherIDsToIndex) > 0 {
+			if _, ierr := deps.RiverClient.InsertTx(ctx, tx, queue.IndexVectorsArgs{
+				MistakeIDs: uniqueStrings(teacherIDsToIndex), OwnerID: b.OwnerID,
+			}, nil); ierr != nil {
+				return ierr
+			}
+		}
+		if stuID != "" && len(stuIDsToIndex) > 0 {
+			if _, ierr := deps.RiverClient.InsertTx(ctx, tx, queue.IndexVectorsArgs{
+				MistakeIDs: uniqueStrings(stuIDsToIndex), OwnerID: stuID,
+			}, nil); ierr != nil {
+				return ierr
+			}
 		}
 	}
 	return nil

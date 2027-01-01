@@ -75,9 +75,16 @@ func (s *Service) promoteFastTx(
 		if (!req.FromDraft || seedSubID != "") && (liveSeed == nil || liveSeed.Status != "done") {
 			return nil, errConflict("源答卷状态已变更，请刷新后重试")
 		}
+		oldSlotIDsByNo := make(map[string][]string)
 		if oldDraftID != nil {
 			if _, err := qtx.LockPaperItemsByPaperID(ctx, *oldDraftID); err != nil {
 				return nil, err
+			}
+			if oldPQs, oErr := qtx.ListPaperQuestionsByPaperID(ctx, *oldDraftID); oErr == nil {
+				for _, opq := range oldPQs {
+					nk := normalizeQuestionNo(opq.No)
+					oldSlotIDsByNo[nk] = append(oldSlotIDsByNo[nk], opq.ID)
+				}
 			}
 		}
 		isRet := buildReturnedStudentCheckerTx(ctx, qtx, liveBatch)
@@ -110,10 +117,10 @@ func (s *Service) promoteFastTx(
 		}
 
 		type draftQ struct {
-			id, no, kind, stem, ans, analysis string
-			maxScore                          float64
-			rubric                            []RubricItem
-			figureImageKey                    *string
+			id, oldSlotID, no, kind, stem, ans, analysis string
+			maxScore                                     float64
+			rubric                                       []RubricItem
+			figureImageKey                               *string
 		}
 		var drafts []draftQ
 		backfilledStepsByResultID := make(map[string][]StepScoreItem)
@@ -122,27 +129,45 @@ func (s *Service) promoteFastTx(
 			if ds == nil || ds.Status != "ready" || len(ds.Questions) == 0 {
 				return nil, errConflict("批次草稿标准已变更或尚未就绪，请刷新后重试")
 			}
-			mistakeByNormNo := make(map[string]MistakeRow)
-			if liveSeed != nil {
-				for _, r := range rowsBySub[liveSeed.ID] {
-					if m, ok := mistakeByResultID[r.ID]; ok && m.FigureImageKey != nil && *m.FigureImageKey != "" {
-						mistakeByNormNo[normalizeQuestionNo(r.QuestionNo)] = m
+			mistakeByNoOcc := make(map[string]MistakeRow)
+			collectFigMistakes := func(rows []sqlcgen.QuestionResult) {
+				ordered := append([]sqlcgen.QuestionResult(nil), rows...)
+				sort.Slice(ordered, func(i, j int) bool {
+					if ordered[i].OrderIndex != ordered[j].OrderIndex {
+						return ordered[i].OrderIndex < ordered[j].OrderIndex
 					}
-				}
-			} else {
-				for _, ls := range lockedSubs {
-					for _, r := range rowsBySub[ls.ID] {
-						nk := normalizeQuestionNo(r.QuestionNo)
-						if _, exists := mistakeByNormNo[nk]; exists {
-							continue
-						}
-						if m, ok := mistakeByResultID[r.ID]; ok && m.FigureImageKey != nil && *m.FigureImageKey != "" {
-							mistakeByNormNo[nk] = m
-						}
+					return ordered[i].ID < ordered[j].ID
+				})
+				occByNo := make(map[string]int)
+				for _, r := range ordered {
+					nk := normalizeQuestionNo(r.QuestionNo)
+					occ := occByNo[nk]
+					occByNo[nk]++
+					key := fmt.Sprintf("%s#%d", nk, occ)
+					if _, exists := mistakeByNoOcc[key]; exists {
+						continue
+					}
+					if m, ok := mistakeByResultID[r.ID]; ok && m.FigureImageKey != nil && *m.FigureImageKey != "" {
+						mistakeByNoOcc[key] = m
 					}
 				}
 			}
+			if liveSeed != nil {
+				collectFigMistakes(rowsBySub[liveSeed.ID])
+			} else {
+				for _, ls := range lockedSubs {
+					collectFigMistakes(rowsBySub[ls.ID])
+				}
+			}
+			seenNoCnt := make(map[string]int)
 			for _, dq := range ds.Questions {
+				nk := normalizeQuestionNo(dq.No)
+				occ := seenNoCnt[nk]
+				seenNoCnt[nk]++
+				oldSID := ""
+				if ids := oldSlotIDsByNo[nk]; occ < len(ids) {
+					oldSID = ids[occ]
+				}
 				stem := strings.TrimSpace(dq.StemLatex)
 				if stem == "" {
 					stem = fmt.Sprintf("第 %s 题（从批次草稿标准固化，可在试卷校对台补全原题干）", dq.No)
@@ -158,11 +183,11 @@ func (s *Service) promoteFastTx(
 					rubric[i] = rb
 				}
 				var figKey *string
-				if lm, ok := mistakeByNormNo[normalizeQuestionNo(dq.No)]; ok {
+				if lm, ok := mistakeByNoOcc[fmt.Sprintf("%s#%d", nk, occ)]; ok {
 					figKey = figurepolicy.ReusableImageKey("none", lm.FigureImageKey)
 				}
 				drafts = append(drafts, draftQ{
-					id: uuid.NewString(), no: dq.No, kind: dq.Kind, maxScore: dq.MaxScore,
+					id: uuid.NewString(), oldSlotID: oldSID, no: dq.No, kind: dq.Kind, maxScore: dq.MaxScore,
 					stem: stem, ans: dq.AnswerLatex, analysis: dq.AnalysisLatex,
 					rubric: rubric, figureImageKey: figKey,
 				})
@@ -218,8 +243,12 @@ func (s *Service) promoteFastTx(
 				if lm, ok := mistakeByResultID[r.ID]; ok {
 					figKey = figurepolicy.ReusableImageKey("none", lm.FigureImageKey)
 				}
+				oldSID := derefStr(r.PaperItemID)
+				if oldSID == "" {
+					oldSID = derefStr(r.PaperQuestionID)
+				}
 				drafts = append(drafts, draftQ{
-					id: uuid.NewString(), no: r.QuestionNo, kind: "written", maxScore: r.MaxScore,
+					id: uuid.NewString(), oldSlotID: oldSID, no: r.QuestionNo, kind: "written", maxScore: r.MaxScore,
 					stem: stem, analysis: "", rubric: rubric, figureImageKey: figKey,
 				})
 			}
@@ -249,7 +278,8 @@ func (s *Service) promoteFastTx(
 		// submissions have not yet been individually reviewed in the Paper Editor, so they MUST
 		// enter the pool as "candidate" ("incomplete" when placeholder stems) rather than "verified".
 		defaultPoolStatus := "candidate"
-		pqByNo := make(map[string]*sourceQuestionInfo, len(drafts))
+		pqByOldSlotID := make(map[string]*sourceQuestionInfo, len(drafts))
+		pqsByNo := make(map[string][]*sourceQuestionInfo, len(drafts))
 		for idx, dq := range drafts {
 			itemPoolStatus := defaultPoolStatus
 			if strings.Contains(dq.stem, "可在试卷校对台补全原题干") || strings.Contains(dq.stem, "自由直批占位") || strings.Contains(dq.stem, "纯答题卡占位") {
@@ -285,11 +315,16 @@ func (s *Service) promoteFastTx(
 			if suppressAI {
 				slotAna = ""
 			}
-			pqByNo[normalizeQuestionNo(dq.no)] = &sourceQuestionInfo{
+			info := &sourceQuestionInfo{
 				ID: dq.id, PaperID: paperID, QuestionID: &qid, StemLatex: dq.stem,
 				AnalysisLatex: slotAna, SuppressAIAnalysis: suppressAI, FigureImageKey: dq.figureImageKey,
 				FigureMode: "auto", NormalizedText: normText, Rubric: dq.rubric,
 			}
+			if dq.oldSlotID != "" {
+				pqByOldSlotID[dq.oldSlotID] = info
+			}
+			nk := normalizeQuestionNo(dq.no)
+			pqsByNo[nk] = append(pqsByNo[nk], info)
 		}
 
 		matched := 0
@@ -300,8 +335,41 @@ func (s *Service) promoteFastTx(
 				})
 			}
 			subRet := isRet(ls)
-			for _, row := range rowsBySub[ls.ID] {
-				q := pqByNo[normalizeQuestionNo(row.QuestionNo)]
+			subRows := append([]sqlcgen.QuestionResult(nil), rowsBySub[ls.ID]...)
+			sort.Slice(subRows, func(i, j int) bool {
+				if subRows[i].OrderIndex != subRows[j].OrderIndex {
+					return subRows[i].OrderIndex < subRows[j].OrderIndex
+				}
+				return subRows[i].ID < subRows[j].ID
+			})
+			matchedSlotByRowID := make(map[string]*sourceQuestionInfo, len(subRows))
+			usedNewSlot := make(map[string]bool, len(subRows))
+			for _, row := range subRows {
+				oldSID := derefStr(row.PaperItemID)
+				if oldSID == "" {
+					oldSID = derefStr(row.PaperQuestionID)
+				}
+				if oldSID != "" {
+					if sl := pqByOldSlotID[oldSID]; sl != nil && !usedNewSlot[sl.ID] {
+						matchedSlotByRowID[row.ID] = sl
+						usedNewSlot[sl.ID] = true
+					}
+				}
+			}
+			for _, row := range subRows {
+				if matchedSlotByRowID[row.ID] != nil {
+					continue
+				}
+				for _, sl := range pqsByNo[normalizeQuestionNo(row.QuestionNo)] {
+					if !usedNewSlot[sl.ID] {
+						matchedSlotByRowID[row.ID] = sl
+						usedNewSlot[sl.ID] = true
+						break
+					}
+				}
+			}
+			for _, row := range subRows {
+				q := matchedSlotByRowID[row.ID]
 				next := row
 				if bf, ok := backfilledStepsByResultID[row.ID]; ok {
 					next.StepScores = mustJSON(bf)

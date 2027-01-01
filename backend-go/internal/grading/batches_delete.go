@@ -32,6 +32,7 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 		sliceKeys      []string
 		pageKeys       []string
 		retiredFigures []string
+		retiredCorrs   []string
 		resultIDs      []string
 	}
 	res, err := withTransientRetry(r.Context(), func() (delOutcome, error) {
@@ -144,6 +145,26 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 				extraFiles = append(extraFiles, parseSourceAssets(as.Files)...)
 			}
 		}
+		var retiredFigs, retiredCorrs []string
+		if len(resultIDs) > 0 {
+			sortedResIDs := append([]string(nil), resultIDs...)
+			sort.Strings(sortedResIDs)
+			lockedResults, lErr := qtx.LockQuestionResultsByIDs(r.Context(), sortedResIDs)
+			if lErr != nil {
+				return delOutcome{}, lErr
+			}
+			for _, qr := range lockedResults {
+				if qr.Status == "regrading" {
+					return delOutcome{}, errConflict("请等待单题重批完成")
+				}
+			}
+			if err := revokeTeacherAndStudentMistakesForSubResultsTx(
+				r.Context(), tx, qtx, liveBatch.OwnerID, lockedSubs, lockedResults,
+				true, s.now(), &retiredFigs, &retiredCorrs,
+			); err != nil {
+				return delOutcome{}, err
+			}
+		}
 		pageKeys, err := assets.RetireSubmissionPages(r.Context(), tx, subIDs)
 		if err != nil {
 			return delOutcome{}, err
@@ -151,7 +172,6 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 		if err := qtx.DeleteBatchByID(r.Context(), liveBatch.ID); err != nil {
 			return delOutcome{}, err
 		}
-		var retiredFigs []string
 		if shouldCleanupDraft {
 			if err := cleanupOrphanedAutoDraftPaperTx(r.Context(), qtx, oldAutoDraftID, liveBatch.ID, s.now(), &retiredFigs); err != nil {
 				return delOutcome{}, err
@@ -162,7 +182,8 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 		}
 		return delOutcome{
 			batch: liveBatch, subs: lockedSubs, extraFiles: extraFiles,
-			sliceKeys: sliceKeys, pageKeys: pageKeys, retiredFigures: retiredFigs, resultIDs: resultIDs,
+			sliceKeys: sliceKeys, pageKeys: pageKeys,
+			retiredFigures: retiredFigs, retiredCorrs: retiredCorrs, resultIDs: resultIDs,
 		}, nil
 	})
 	if err != nil {
@@ -198,7 +219,8 @@ func (s *Service) handleDeleteBatch(w http.ResponseWriter, r *http.Request) erro
 	}
 	s.deletePageKeys(bg, res.subs, res.pageKeys)
 	allFigs := append(res.retiredFigures, relUndo.Figures...)
-	s.cleanupRetiredAssets(bg, allFigs, relUndo.Corrections, relUndo.Slices, []string{res.batch.OwnerID})
+	allCorrs := append(res.retiredCorrs, relUndo.Corrections...)
+	s.cleanupRetiredAssets(bg, allFigs, allCorrs, relUndo.Slices, []string{res.batch.OwnerID})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

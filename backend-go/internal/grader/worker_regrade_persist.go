@@ -41,6 +41,7 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		nextSliceKey    *string
 		retiredSliceKey *string
 		syncOut         *SyncMistakeOut
+		usedCropped     bool
 	}
 	var cr commitResult
 
@@ -306,6 +307,20 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		}
 
 		// Phase 2 (Tables #12 users -> #13 mistakes): after ALL question_results mutations are done!
+		stuID, err := resolveActiveStudentForWorkerTx(ctx, tx, tq, liveBatch, liveSub)
+		if err != nil {
+			return err
+		}
+		var qIDs []string
+		if upserted.QuestionID != nil && *upserted.QuestionID != "" {
+			qIDs = append(qIDs, *upserted.QuestionID)
+		}
+		if slot != nil && slot.QuestionID != "" {
+			qIDs = append(qIDs, slot.QuestionID)
+		}
+		if err := prelockWorkerUsersAndMistakesTx(ctx, tx, tq, liveBatch.OwnerID, stuID, []string{upserted.ID}, qIDs); err != nil {
+			return err
+		}
 		var croppedForMistake *string
 		if !liveFormal {
 			croppedForMistake = in.writtenCropped
@@ -314,6 +329,7 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		if err != nil {
 			return err
 		}
+		usedCropped := in.writtenCropped != nil && syncOut.FigureImageKey != nil && *syncOut.FigureImageKey == *in.writtenCropped
 		if syncOut.MistakeID != "" && deps.RiverClient != nil {
 			if _, ierr := deps.RiverClient.InsertTx(ctx, tx, queue.IndexVectorsArgs{
 				MistakeIDs: []string{syncOut.MistakeID}, OwnerID: liveBatch.OwnerID,
@@ -321,12 +337,31 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 				return ierr
 			}
 		}
+		if stuID != "" {
+			stuOut, stuErr := SyncMistakeTx(ctx, tq, stuID, upserted, slot, autoLocal, croppedForMistake, !liveBatch.Published || !liveBatch.ShowAnswers)
+			if stuErr != nil {
+				return stuErr
+			}
+			syncOut.RetiredFigureKeys = append(syncOut.RetiredFigureKeys, stuOut.RetiredFigureKeys...)
+			syncOut.RetiredCorrectionKeys = append(syncOut.RetiredCorrectionKeys, stuOut.RetiredCorrectionKeys...)
+			if in.writtenCropped != nil && stuOut.FigureImageKey != nil && *stuOut.FigureImageKey == *in.writtenCropped {
+				usedCropped = true
+			}
+			if stuOut.MistakeID != "" && deps.RiverClient != nil {
+				if _, ierr := deps.RiverClient.InsertTx(ctx, tx, queue.IndexVectorsArgs{
+					MistakeIDs: []string{stuOut.MistakeID}, OwnerID: stuID,
+				}, nil); ierr != nil {
+					return ierr
+				}
+			}
+		}
 
 		cr = commitResult{
 			committed: true, batchID: liveBatch.ID, subID: liveSub.ID,
 			upserted: upserted, updatedSiblings: updatedSibs,
 			oldExp: oldExp, oldExpDet: oldExpDet,
-			nextSliceKey: nextSliceKey, retiredSliceKey: retiredSliceKey, syncOut: syncOut,
+			nextSliceKey: nextSliceKey, retiredSliceKey: retiredSliceKey,
+			syncOut: syncOut, usedCropped: usedCropped,
 		}
 		return nil
 	})
@@ -348,7 +383,7 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 	if cr.oldExpDet != nil {
 		_ = deps.Store.Delete(ctx, *cr.oldExpDet)
 	}
-	if in.writtenCropped != nil && (cr.syncOut.FigureImageKey == nil || *cr.syncOut.FigureImageKey != *in.writtenCropped) {
+	if in.writtenCropped != nil && !cr.usedCropped {
 		_ = deps.Store.Delete(ctx, *in.writtenCropped)
 	}
 	if in.writtenSlice != nil && (cr.nextSliceKey == nil || *cr.nextSliceKey != *in.writtenSlice) {

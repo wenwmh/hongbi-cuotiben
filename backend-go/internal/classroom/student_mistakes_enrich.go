@@ -60,6 +60,30 @@ WITH base AS (
       SELECT 1 FROM memberships mem WHERE mem.class_id = b.class_id AND mem.student_id = $1
     )) AND (a.id IS NULL OR (a.class_id = b.class_id AND a.owner_id = b.owner_id)) AS current_member,
     jsonb_array_length(COALESCE(m.history_result_ids, '[]'::jsonb)) > 0 AS has_history,
+    EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(
+        COALESCE(CASE WHEN jsonb_typeof(m.history_result_ids) = 'array' THEN m.history_result_ids END, '[]'::jsonb)
+        || CASE WHEN m.question_result_id IS NOT NULL THEN jsonb_build_array(m.question_result_id) ELSE '[]'::jsonb END
+      ) AS h(rid)
+      JOIN question_results hr ON hr.id = h.rid
+      JOIN submissions hs ON hs.id = hr.submission_id
+      JOIN batches hb ON hb.id = hs.batch_id
+    ) AS has_linked_batch,
+    EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(
+        COALESCE(CASE WHEN jsonb_typeof(m.history_result_ids) = 'array' THEN m.history_result_ids END, '[]'::jsonb)
+        || CASE WHEN m.question_result_id IS NOT NULL THEN jsonb_build_array(m.question_result_id) ELSE '[]'::jsonb END
+      ) AS h(rid)
+      JOIN question_results hr ON hr.id = h.rid
+      JOIN submissions hs ON hs.id = hr.submission_id AND hs.student_id = $1
+      JOIN batches hb ON hb.id = hs.batch_id
+      LEFT JOIN assignments ha ON ha.batch_id = hb.id
+      LEFT JOIN assignment_submissions hasub ON hasub.assignment_id = ha.id AND hasub.student_id = $1
+      WHERE hb.published IS TRUE
+        AND (ha.id IS NULL OR (hasub.state = 'returned' AND hasub.submission_id = hs.id))
+    ) AS has_released_batch,
     COALESCE(
       b.id IS NOT NULL AND b.paper_id IS NOT NULL
       AND NOT COALESCE(p.id IS NOT NULL AND p.source_kind = 'draft' AND (CASE WHEN jsonb_typeof(p.source_files) = 'array' THEN jsonb_array_length(p.source_files) ELSE 0 END) = 0, false),
@@ -136,7 +160,20 @@ WITH base AS (
       r.batch_id IS NULL
       AND (r.has_history OR r.question_result_id IS NOT NULL OR r.paper_question_id IS NOT NULL OR r.m_qid IS NOT NULL),
       false
-    ) AS is_orphaned
+    ) AS is_orphaned,
+    COALESCE(
+      (
+        COALESCE(r.slot_valid IS TRUE AND (r.resolved_qid IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.resolved_qid)), false)
+        AND r.pq_pool_status IS NOT NULL AND r.pq_pool_status <> 'verified'
+        AND COALESCE(r.pq_answer_source, '') NOT IN ('official', 'teacher')
+      )
+      OR (
+        r.pool_valid IS TRUE
+        AND r.q_pool_status IS NOT NULL AND r.q_pool_status <> 'verified'
+        AND COALESCE(r.q_answer_source, '') NOT IN ('official', 'teacher')
+      ),
+      false
+    ) AS is_unverified_ai
   FROM resolved r
 ), content AS (
   SELECT
@@ -155,9 +192,10 @@ WITH base AS (
       ELSE COALESCE(CASE WHEN f.sub_id IS NOT NULL THEN f.wrong_excerpt_latex END, '')
     END AS content_stem,
     CASE
+      WHEN f.is_unverified_ai IS TRUE THEN ''
       WHEN f.use_hist_source IS NOT TRUE THEN f.m_analysis
-      WHEN f.hist_matched IS TRUE AND NOT (f.pq_pool_status <> 'verified' AND f.pq_answer_source IN ('ai_generated', 'ai_unverified')) THEN COALESCE(f.pq_analysis, '')
-      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id AND NOT (f.q_pool_status <> 'verified' AND f.q_answer_source IN ('ai_generated', 'ai_unverified')) THEN COALESCE(f.q_analysis, '')
+      WHEN f.hist_matched IS TRUE AND NOT (f.pq_pool_status <> 'verified' AND COALESCE(f.pq_answer_source, '') NOT IN ('official', 'teacher')) THEN COALESCE(f.pq_analysis, '')
+      WHEN f.pool_valid IS TRUE AND f.q_id = f.hist_id AND NOT (f.q_pool_status <> 'verified' AND COALESCE(f.q_answer_source, '') NOT IN ('official', 'teacher')) THEN COALESCE(f.q_analysis, '')
       ELSE ''
     END AS content_analysis,
     CASE
@@ -189,18 +227,18 @@ SELECT
   CASE WHEN c.pq_matched THEN c.pq_stem WHEN c.pool_valid THEN c.q_stem END AS live_stem,
   COALESCE(c.student_wrong_latex, '') AS student_wrong_latex,
   CASE
-    WHEN c.show_answers IS NOT TRUE THEN ''
+    WHEN c.show_answers IS NOT TRUE OR c.is_unverified_ai IS TRUE THEN ''
     WHEN c.batch_id IS NOT NULL AND c.qr_id IS NOT NULL THEN
       COALESCE(
         NULLIF(c.content_analysis, ''),
-        NULLIF(CASE WHEN c.pq_matched IS TRUE AND NOT (c.pq_pool_status <> 'verified' AND c.pq_answer_source IN ('ai_generated', 'ai_unverified')) THEN c.pq_analysis END, ''),
-        NULLIF(CASE WHEN c.pool_valid IS TRUE AND NOT (c.q_pool_status <> 'verified' AND c.q_answer_source IN ('ai_generated', 'ai_unverified')) THEN c.q_analysis END, ''),
+        NULLIF(CASE WHEN c.pq_matched IS TRUE AND NOT (c.pq_pool_status <> 'verified' AND COALESCE(c.pq_answer_source, '') NOT IN ('official', 'teacher')) THEN c.pq_analysis END, ''),
+        NULLIF(CASE WHEN c.pool_valid IS TRUE AND NOT (c.q_pool_status <> 'verified' AND COALESCE(c.q_answer_source, '') NOT IN ('official', 'teacher')) THEN c.q_analysis END, ''),
         ''
       )
     ELSE
       COALESCE(
         NULLIF(c.content_analysis, ''),
-        NULLIF(CASE WHEN c.pool_valid IS TRUE AND NOT (c.q_pool_status <> 'verified' AND c.q_answer_source IN ('ai_generated', 'ai_unverified')) THEN c.q_analysis END, ''),
+        NULLIF(CASE WHEN c.pool_valid IS TRUE AND NOT (c.q_pool_status <> 'verified' AND COALESCE(c.q_answer_source, '') NOT IN ('official', 'teacher')) THEN c.q_analysis END, ''),
         ''
       )
   END AS base_analysis_latex,
@@ -213,7 +251,7 @@ SELECT
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_option_layout <> 'auto' THEN c.pq_option_layout WHEN c.pool_valid THEN c.q_option_layout WHEN c.pq_matched THEN c.pq_option_layout END, ''), 'auto') AS option_layout,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_figure_kind <> 'none' THEN c.pq_figure_kind WHEN c.pool_valid THEN c.q_figure_kind WHEN c.pq_matched THEN c.pq_figure_kind END, ''), 'none') AS figure_kind,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_answer_source <> 'none' THEN c.pq_answer_source WHEN c.pool_valid THEN c.q_answer_source WHEN c.pq_matched THEN c.pq_answer_source END, ''), 'none') AS answer_source,
-  c.can_view_batch_result, c.is_orphaned,
+  c.can_view_batch_result, c.is_orphaned, c.is_unverified_ai,
   c.has_slice_evidence,
   c.answer_slice_key,
   c.qr_updated_at,
@@ -233,6 +271,10 @@ SELECT
   c.created_at,
   c.updated_at
 FROM content c
+WHERE c.can_view_batch_result IS TRUE
+   OR (CASE WHEN jsonb_typeof(c.corrections) = 'array' THEN jsonb_array_length(c.corrections) ELSE 0 END) > 0
+   OR c.has_linked_batch IS NOT TRUE
+   OR c.has_released_batch IS TRUE
 ORDER BY c.updated_at DESC, c.id COLLATE "C" ASC`
 
 // queryStudentMistakes executes the 6-CTE SQL pushdown query for student mistakes with anti-leak rules.
@@ -286,12 +328,12 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			qrUpdatedAt                           *time.Time
 			createdAt, updatedAt                  time.Time
 		)
-		var orphaned bool
+		var orphaned, isUnverifiedAI bool
 		if err := rows.Scan(
 			&id, &qID, &attemptCnt, &title, &stem, &liveStem, &wrongLatex,
 			&baseAnal, &figSvg, &hasFigImg, &figMode,
 			&rawParts, &rawOpts, &rawStruct, &optLayout, &figKind, &ansSrc,
-			&canViewRes, &orphaned, &hasSliceEv, &sliceKey, &qrUpdatedAt,
+			&canViewRes, &orphaned, &isUnverifiedAI, &hasSliceEv, &sliceKey, &qrUpdatedAt,
 			&fav, &mast, &rawCorr, &showAnswers, &hasSource,
 			&clsID, &clsName, &asgnID, &asgnTitle, &batchTitle, &qrID, &qNo, &qrPage,
 			&createdAt, &updatedAt,
@@ -366,7 +408,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			ID:         id, QuestionID: qID, AttemptCount: max(int32(1), attemptCnt),
 			Title: title, StemLatex: stem, StudentWrongLatex: wrongLatex,
 			AnalysisLatex: anal, FigureSvg: figSvg, HasFigureImage: hasFigImg, FigureMode: figMode,
-			Parts: withoutFigureKeys(sanitizePartsForStudent(rawParts, showAnswers)), OptionsJson: nonEmptyJSONArray(rawOpts),
+			Parts: withoutFigureKeys(sanitizePartsForStudent(rawParts, showAnswers && !isUnverifiedAI)), OptionsJson: nonEmptyJSONArray(rawOpts),
 			StructuredOptions: withoutFigureKeys(rawStruct), OptionLayout: optLayout,
 			FigureKind: figKind, AnswerSource: ansSrc, AnswerSliceURL: sliceURL,
 			Favorite: fav, Mastered: mast, CorrectionCount: len(corrs), Corrected: len(corrs) > 0,

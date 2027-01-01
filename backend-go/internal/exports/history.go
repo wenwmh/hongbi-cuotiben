@@ -88,10 +88,11 @@ func (eq *ExportQuestion) useSnapshot(q *history.StoredQuestion, maxScore float6
 	eq.StructuredOptions = snapshotOptions(q.StoredBody)
 	eq.FigureKind, eq.FigureSVG, eq.FigureImageKey = q.FigureKind, ptrStr(q.FigureSVG), q.FigureKey
 	eq.Kind = q.Kind()
+	unverifiedAI := q.Solution != nil && isUnverifiedAIExportQuestion(q.PoolStatus, q.Solution.AnswerSource)
 	if s := q.Solution; answers && s != nil {
 		eq.IncludePartPts = true
 		eq.AnswerLatex, eq.AnswerSource, eq.Rubric = s.AnswerLatex, s.AnswerSource, s.Rubric
-		if analysis {
+		if analysis && !unverifiedAI {
 			eq.AnalysisLatex = s.AnalysisLatex
 		}
 	}
@@ -99,7 +100,7 @@ func (eq *ExportQuestion) useSnapshot(q *history.StoredQuestion, maxScore float6
 		var feedback history.Feedback
 		if answers && q.Solution != nil {
 			feedback = q.Solution.Parts[part.ID]
-			if !analysis {
+			if !analysis || unverifiedAI {
 				feedback.AnalysisLatex = ""
 			}
 		}

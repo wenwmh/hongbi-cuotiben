@@ -26,7 +26,10 @@ type sourceQuestionInfo struct {
 }
 
 func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
-	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+	if poolStatus != "" {
+		return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
+	}
+	return answerSource == "ai_generated" || answerSource == "ai_unverified"
 }
 
 func isConfirmedWrongResultTx(ctx context.Context, q *sqlcgen.Queries, res sqlcgen.QuestionResult) bool {
@@ -61,19 +64,25 @@ func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInf
 		qc := pq.QuestionID
 		qidPtr = &qc
 	}
+	suppress := isUnverifiedAIQuestion("", pq.AnswerSource)
+	ana := pq.AnalysisLatex
+	if suppress {
+		ana = ""
+	}
 	return &sourceQuestionInfo{
-		ID:              pq.ID,
-		PaperID:         pq.PaperID,
-		QuestionID:      qidPtr,
-		StemLatex:       pq.StemLatex,
-		AnalysisLatex:   pq.AnalysisLatex,
-		FigureSvg:       pq.FigureSvg,
-		FigureImageKey:  pq.FigureImageKey,
-		FigureMode:      pq.FigureMode,
-		KnowledgePoints: parseStringSlice(pq.KnowledgePoints),
-		NormalizedText:  pq.NormalizedText,
-		Rubric:          parseRubricItems(pq.Rubric),
-		Parts:           pq.Parts,
+		ID:                 pq.ID,
+		PaperID:            pq.PaperID,
+		QuestionID:         qidPtr,
+		StemLatex:          pq.StemLatex,
+		AnalysisLatex:      ana,
+		SuppressAIAnalysis: suppress,
+		FigureSvg:          pq.FigureSvg,
+		FigureImageKey:     pq.FigureImageKey,
+		FigureMode:         pq.FigureMode,
+		KnowledgePoints:    parseStringSlice(pq.KnowledgePoints),
+		NormalizedText:     pq.NormalizedText,
+		Rubric:             parseRubricItems(pq.Rubric),
+		Parts:              pq.Parts,
 	}
 }
 
@@ -83,19 +92,25 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 		qc := pq.QuestionID
 		qidPtr = &qc
 	}
+	suppress := isUnverifiedAIQuestion("", pq.AnswerSource)
+	ana := pq.AnalysisLatex
+	if suppress {
+		ana = ""
+	}
 	return &sourceQuestionInfo{
-		ID:              pq.ID,
-		PaperID:         pq.PaperID,
-		QuestionID:      qidPtr,
-		StemLatex:       pq.StemLatex,
-		AnalysisLatex:   pq.AnalysisLatex,
-		FigureSvg:       pq.FigureSvg,
-		FigureImageKey:  pq.FigureImageKey,
-		FigureMode:      pq.FigureMode,
-		KnowledgePoints: parseStringSlice(pq.KnowledgePoints),
-		NormalizedText:  pq.NormalizedText,
-		Rubric:          parseRubricItems(pq.Rubric),
-		Parts:           pq.Parts,
+		ID:                 pq.ID,
+		PaperID:            pq.PaperID,
+		QuestionID:         qidPtr,
+		StemLatex:          pq.StemLatex,
+		AnalysisLatex:      ana,
+		SuppressAIAnalysis: suppress,
+		FigureSvg:          pq.FigureSvg,
+		FigureImageKey:     pq.FigureImageKey,
+		FigureMode:         pq.FigureMode,
+		KnowledgePoints:    parseStringSlice(pq.KnowledgePoints),
+		NormalizedText:     pq.NormalizedText,
+		Rubric:             parseRubricItems(pq.Rubric),
+		Parts:              pq.Parts,
 	}
 }
 
@@ -338,7 +353,11 @@ func resolveMistakeSourceTx(
 		paperQID = &id
 	}
 	if prev != nil {
-		r := historicalMistakeRow(*prev, &res, cand, pool)
+		candForHist := cand
+		if matched != nil {
+			candForHist = matched
+		}
+		r := historicalMistakeRow(*prev, &res, candForHist, pool)
 		reconciledPrev = &r
 	}
 	return orig, paperQID, reconciledPrev, nil

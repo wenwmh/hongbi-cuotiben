@@ -435,7 +435,7 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 		}
 
 		// Phase 2 (Table #12 users -> Table #13 mistakes, COLLATE "C" ASC): ALL question_results mutations done!
-		if err := syncPersistedSubmissionMistakesTx(ctx, tx, q, deps, b.OwnerID, prevResultIDs, syncQueue, autoLocalEmbed, resOut); err != nil {
+		if err := syncPersistedSubmissionMistakesTx(ctx, tx, q, deps, b, s, prevResultIDs, syncQueue, autoLocalEmbed, resOut); err != nil {
 			return err
 		}
 		out = resOut

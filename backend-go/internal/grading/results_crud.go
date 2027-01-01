@@ -16,6 +16,7 @@ import (
 
 type createResultReq struct {
 	QuestionNo         string   `json:"questionNo"`
+	PaperQuestionID    *string  `json:"paperQuestionId"`
 	Page               *int     `json:"page"`
 	AnchorY            *float64 `json:"anchorY"`
 	MaxScore           *float64 `json:"maxScore"`
@@ -42,6 +43,14 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 	req.QuestionNo = strings.TrimSpace(req.QuestionNo)
 	if req.QuestionNo == "" || len([]rune(req.QuestionNo)) > 64 || !noNul(req.QuestionNo) {
 		return errBadRequest("数据校验失败")
+	}
+	targetSlotID := ""
+	if req.PaperQuestionID != nil && strings.TrimSpace(*req.PaperQuestionID) != "" {
+		validSlot, vErr := validateID(strings.TrimSpace(*req.PaperQuestionID))
+		if vErr != nil {
+			return vErr
+		}
+		targetSlotID = validSlot
 	}
 	pageNum := 1
 	if req.Page != nil {
@@ -110,9 +119,41 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 			return createOut{}, errConflict("请等待答卷批改完成后再补录题目")
 		}
 		normNo := normalizeQuestionNo(req.QuestionNo)
-		for _, existing := range rows {
-			if normalizeQuestionNo(existing.QuestionNo) == normNo {
-				return createOut{}, errBadRequest(fmt.Sprintf("题号「%s」已存在", req.QuestionNo))
+		var pqs []sqlcgen.ListPaperQuestionsByPaperIDRow
+		var matchingPQs []sqlcgen.ListPaperQuestionsByPaperIDRow
+		var targetPQ *sqlcgen.ListPaperQuestionsByPaperIDRow
+		if liveBatch.PaperID != nil && *liveBatch.PaperID != "" {
+			pqs, _ = qtx.ListPaperQuestionsByPaperID(r.Context(), *liveBatch.PaperID)
+			for i := range pqs {
+				if targetSlotID != "" && pqs[i].ID == targetSlotID {
+					targetPQ = &pqs[i]
+				}
+				if normalizeQuestionNo(pqs[i].No) == normNo {
+					matchingPQs = append(matchingPQs, pqs[i])
+				}
+			}
+		}
+		if targetSlotID != "" {
+			if targetPQ == nil {
+				return createOut{}, errBadRequest("指定的试卷题目槽位不存在或不属于当前批次试卷")
+			}
+			for _, existing := range rows {
+				exSlot := derefStr(existing.PaperItemID)
+				if exSlot == "" {
+					exSlot = derefStr(existing.PaperQuestionID)
+				}
+				if exSlot == targetSlotID {
+					return createOut{}, errBadRequest(fmt.Sprintf("题号「%s」对应模块槽位已存在", req.QuestionNo))
+				}
+			}
+		} else {
+			if len(matchingPQs) > 1 {
+				return createOut{}, errBadRequest(fmt.Sprintf("当前试卷存在多个题号为「%s」的模块题目，请指定 paperQuestionId", req.QuestionNo))
+			}
+			for _, existing := range rows {
+				if normalizeQuestionNo(existing.QuestionNo) == normNo {
+					return createOut{}, errBadRequest(fmt.Sprintf("题号「%s」已存在", req.QuestionNo))
+				}
 			}
 		}
 		if sub.PageCount > 0 && pageNum > int(sub.PageCount) {
@@ -156,17 +197,15 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 
 		var matchedQ *sourceQuestionInfo
 		var paperItemID *string
-		if liveBatch.PaperID != nil {
-			pqs, _ := qtx.ListPaperQuestionsByPaperID(r.Context(), *liveBatch.PaperID)
-			for _, pq := range pqs {
-				if normalizeQuestionNo(pq.No) == normNo {
-					matchedQ = fromListPaperQuestionRow(pq)
-					if item, iErr := qtx.GetPaperItemByID(r.Context(), pq.ID); iErr == nil {
-						id := item.ID
-						paperItemID = &id
-					}
-					break
-				}
+		chosenPQ := targetPQ
+		if chosenPQ == nil && len(matchingPQs) == 1 {
+			chosenPQ = &matchingPQs[0]
+		}
+		if chosenPQ != nil {
+			matchedQ = fromListPaperQuestionRow(*chosenPQ)
+			if item, iErr := qtx.GetPaperItemByID(r.Context(), chosenPQ.ID); iErr == nil {
+				id := item.ID
+				paperItemID = &id
 			}
 		}
 

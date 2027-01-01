@@ -10,7 +10,10 @@ import (
 )
 
 func isUnverifiedAIExportQuestion(poolStatus, answerSource string) bool {
-	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+	if poolStatus != "" {
+		return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
+	}
+	return answerSource == "ai_generated" || answerSource == "ai_unverified"
 }
 
 func isPendingRecheckExport(raw []byte) bool {

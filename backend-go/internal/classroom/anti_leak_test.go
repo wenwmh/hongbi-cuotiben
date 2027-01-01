@@ -216,8 +216,8 @@ func TestAntiLeakAndAuthorizationMatrix_PG16(t *testing.T) {
 			t.Fatalf("unpublished %s expected %d, got %d", tc.url, tc.want, r.Code)
 		}
 	}
-	if ms := decodeRec[[]classroom.StudentMistakeView](t, f.doJSON(http.MethodGet, "/api/student/mistakes", nil, cStuA, nil)); ms[0].AnswerSliceURL != nil {
-		t.Fatalf("unpublished batch leaked answerSliceUrl on student mistake: %+v", ms[0])
+	if ms := decodeRec[[]classroom.StudentMistakeView](t, f.doJSON(http.MethodGet, "/api/student/mistakes", nil, cStuA, nil)); len(ms) != 0 {
+		t.Fatalf("unpublished batch without student corrections must hide mistake on GET /api/student/mistakes, got %+v", ms)
 	}
 
 	// Re-publish and enable showAnswers = true -> answers & detailed PDF unlock cleanly!

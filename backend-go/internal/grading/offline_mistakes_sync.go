@@ -149,6 +149,65 @@ func (s *Service) syncOfflineBatchStudentMistakesTx(
 	return s.enqueueUnembeddedStudentMistakesTx(ctx, tx, q, stuIDs)
 }
 
+// unpublishOfflineBatchStudentMistakesTx rolls back or detaches student mistakes without
+// personal corrections when an offline batch transitions from Published=true to Published=false.
+// Caller must already hold LockBatchByID(batch.ID).
+func (s *Service) unpublishOfflineBatchStudentMistakesTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	q *sqlcgen.Queries,
+	batch sqlcgen.Batch,
+	stamp time.Time,
+	retiredFigs, retiredCorrs *[]string,
+) error {
+	asgns, err := q.ListAssignmentsByBatchID(ctx, batch.ID)
+	if err != nil || len(asgns) > 0 {
+		return err
+	}
+	lockedSubs, err := q.LockSubmissionsByBatchID(ctx, batch.ID)
+	if err != nil {
+		return err
+	}
+	var claimedSubs []sqlcgen.Submission
+	var allQRs []sqlcgen.QuestionResult
+	revokedByStu := make(map[string]map[string]bool)
+	for _, ls := range lockedSubs {
+		if ls.StudentID == nil || *ls.StudentID == "" || *ls.StudentID == batch.OwnerID {
+			continue
+		}
+		qrs, lErr := q.LockQuestionResultsBySubmissionID(ctx, ls.ID)
+		if lErr != nil {
+			return lErr
+		}
+		claimedSubs = append(claimedSubs, ls)
+		allQRs = append(allQRs, qrs...)
+		sid := *ls.StudentID
+		if revokedByStu[sid] == nil {
+			revokedByStu[sid] = make(map[string]bool)
+		}
+		for _, qr := range qrs {
+			revokedByStu[sid][qr.ID] = true
+		}
+	}
+	if len(allQRs) == 0 {
+		return nil
+	}
+	if err := prelockMultiSubMistakesTx(ctx, tx, q, batch.OwnerID, claimedSubs, allQRs); err != nil {
+		return err
+	}
+	stuIDs := make([]string, 0, len(revokedByStu))
+	for sid := range revokedByStu {
+		stuIDs = append(stuIDs, sid)
+	}
+	sort.Strings(stuIDs)
+	for _, sid := range stuIDs {
+		if err := revokeStudentMistakesForResultsTx(ctx, q, sid, revokedByStu[sid], false, stamp, retiredFigs, retiredCorrs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // prelockClaimStudentMistakesTx acquires locks on #12 users(COLLATE "C" ASC) -> #13 mistakes(COLLATE "C" ASC)
 // covering teacherOwnerID, oldStudentID, and newStudentID before claiming/reassigning/unassigning a submission.
 func prelockClaimStudentMistakesTx(

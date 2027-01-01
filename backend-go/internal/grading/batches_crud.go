@@ -417,6 +417,10 @@ func (s *Service) handlePublishBatch(w http.ResponseWriter, r *http.Request) err
 			if err := s.syncOfflineBatchStudentMistakesTx(r.Context(), tx, qtx, saved, s.now(), &retiredFigs, &retiredCorrs); err != nil {
 				return sqlcgen.Batch{}, err
 			}
+		} else if live.Published && !saved.Published {
+			if err := s.unpublishOfflineBatchStudentMistakesTx(r.Context(), tx, qtx, saved, s.now(), &retiredFigs, &retiredCorrs); err != nil {
+				return sqlcgen.Batch{}, err
+			}
 		}
 		if err := tx.Commit(r.Context()); err != nil {
 			return sqlcgen.Batch{}, err

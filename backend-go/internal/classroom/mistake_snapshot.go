@@ -27,11 +27,12 @@ func (item *StudentMistakeView) useSnapshot(assignmentID string, q *history.Stor
 	item.OptionLayout, item.FigureKind = body.OptionLayout, body.FigureKind
 	item.FigureSvg, item.FigureImageURL = body.FigureSVG, body.FigureImageURL
 	item.HasFigureImage, item.FigureMode = false, "auto"
-	if s := q.Solution; s != nil {
+	unverifiedAI := q.Solution != nil && isUnverifiedAIQuestion(q.PoolStatus, q.Solution.AnswerSource)
+	if s := q.Solution; s != nil && !unverifiedAI {
 		item.AnswerLatex, item.AnswerSource, item.Rubric = s.AnswerLatex, s.AnswerSource, s.Rubric
 		item.AnalysisLatex = firstNonEmpty(s.AnalysisLatex, item.AnalysisLatex)
 	} else {
-		item.AnalysisLatex, item.AnswerSource = "", "none"
+		item.AnswerLatex, item.AnalysisLatex, item.AnswerSource, item.Rubric = "", "", "none", nil
 	}
 	parts := make([]map[string]any, 0, len(q.Parts))
 	for _, part := range q.Parts {
@@ -39,6 +40,11 @@ func (item *StudentMistakeView) useSnapshot(assignmentID string, q *history.Stor
 		var feedback history.Feedback
 		if q.Solution != nil {
 			feedback = q.Solution.Parts[part.ID]
+			if unverifiedAI {
+				feedback.AnswerLatex = ""
+				feedback.AnalysisLatex = ""
+				feedback.Rubric = nil
+			}
 		}
 		if feedback.Rubric == nil {
 			feedback.Rubric = []history.RubricItem{}
