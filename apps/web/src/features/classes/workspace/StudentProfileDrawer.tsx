@@ -19,8 +19,8 @@ export function StudentProfileDrawer({ directory, profile }: {
   const { activeClass } = directory;
   const {
     profileStudent, setProfileStudent, printMode, setPrintMode, printWithAnswers,
-    setPrintWithAnswers, exporter, abortWorksheetExport, studentMistakesQuery, profileData,
-    profileItems, studentWorksheetHeading,
+    setPrintWithAnswers, printWithStudentWrong, setPrintWithStudentWrong, exporter,
+    abortWorksheetExport, studentMistakesQuery, profileData, profileItems, studentWorksheetHeading,
   } = profile;
   return (
     <>
@@ -31,6 +31,7 @@ export function StudentProfileDrawer({ directory, profile }: {
             abortWorksheetExport();
             setProfileStudent(null);
             setPrintMode(false);
+            setPrintWithStudentWrong(false);
           }
         }}
       >
@@ -64,6 +65,14 @@ export function StudentProfileDrawer({ directory, profile }: {
                       <Switch checked={printWithAnswers} onCheckedChange={setPrintWithAnswers} />
                       <span>含答案与解析（卷末换页）</span>
                     </label>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)] cursor-pointer select-none max-sm:min-h-[40px] max-sm:py-1">
+                      <input
+                        type="checkbox"
+                        checked={printWithStudentWrong}
+                        onChange={(e) => setPrintWithStudentWrong(e.target.checked)}
+                      />
+                      <span>附原错解记录</span>
+                    </label>
                     <WorksheetExportMenu
                       exporter={exporter}
                       title={studentWorksheetHeading}
@@ -82,6 +91,16 @@ export function StudentProfileDrawer({ directory, profile }: {
                   </>
                 ) : (
                   <>
+                    <Link
+                      to={`/mistakes?view=history&classId=${encodeURIComponent(activeClass.id)}&studentId=${encodeURIComponent(profileStudent.id)}`}
+                      className={cn(
+                        buttonVariants({ variant: 'secondary', size: 'sm' }),
+                        'max-sm:min-h-[40px]',
+                      )}
+                    >
+                      个人历史错题本
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
                     <Link
                       to={`/mistakes?classId=${encodeURIComponent(activeClass.id)}&studentId=${encodeURIComponent(profileStudent.id)}`}
                       className={cn(
@@ -155,7 +174,7 @@ function StudentWorksheet({ profile, isPrintPortal = false }: {
   profile: ReturnType<typeof useStudentProfile>;
   isPrintPortal?: boolean;
 }) {
-  const { profileItems, profileData, studentWorksheetHeading, printWithAnswers } = profile;
+  const { profileItems, profileData, studentWorksheetHeading, printWithAnswers, printWithStudentWrong } = profile;
   if (!profileData) return null;
   return (
     <WorksheetPrintBody
@@ -176,12 +195,13 @@ function StudentWorksheet({ profile, isPrintPortal = false }: {
           optionsJson: item.optionsJson,
           optionLayout: item.optionLayout,
           parts: item.parts,
-          studentWrongLatex: item.studentWrongLatex,
+          studentWrongLatex: printWithStudentWrong ? item.studentWrongLatex : undefined,
           studentWrongLabel: '原错解',
           analysisLatex: item.analysisLatex,
         }),
       )}
       includeAnswers={printWithAnswers}
+      includeStudentWrong={printWithStudentWrong}
       isPrintPortal={isPrintPortal}
     />
   );

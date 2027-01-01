@@ -13,6 +13,8 @@ func TestOfflineAssessmentDefaultsPG(t *testing.T) {
 	for _, payload := range []map[string]any{
 		{"title": "随手批改"},
 		{"title": "期中出门考"},
+		{"title": "周五出门测"},
+		{"title": "数学随堂测"},
 		{"title": "模拟考"},
 		{"title": "出门考", "assessmentSource": "homework"},
 		{"title": "期末", "assessmentSource": "exam", "assessmentDate": "2026-12-01"},
@@ -27,7 +29,7 @@ func TestOfflineAssessmentDefaultsPG(t *testing.T) {
 		}
 		date, source := batch.CreatedAt.In(time.FixedZone("CST", 8*3600)).Format(time.DateOnly), "homework"
 		switch payload["title"] {
-		case "期中出门考":
+		case "期中出门考", "周五出门测", "数学随堂测":
 			source = "exit_ticket"
 		case "模拟考":
 			source = "exam"

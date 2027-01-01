@@ -75,3 +75,67 @@ it('全班导出独立于个人勾选，单人 Word 按勾选导出', async () =
   fireEvent.click(screen.getByRole('button', { name: /导出无答案 Word/ }));
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.any(Blob), '小明 · 错题二刷练习卷.docx'));
 });
+
+// @regression HB-REG-REAL-E2E-20261229
+it('支持班级与学生深链、作业+出门考组合筛选及无日期错题跳过提示', async () => {
+  const year = new Date().getFullYear();
+  vi.stubGlobal('fetch', async (input: string) => {
+    if (input === '/api/classes') return Response.json([{ id: 'c1', name: '一班' }, { id: 'c2', name: '二班' }]);
+    if (input === '/api/classes/c2/students') {
+      return Response.json([{ id: 's1', username: '甲' }, { id: 's2', username: '林悦' }]);
+    }
+    if (input === '/api/classes/c2/students/s2/mistakes') {
+      return Response.json({
+        items: [
+          {
+            questionId: 'q1', questionResultId: 'r1', questionNo: '1', batchId: 'b1', batchTitle: '周二作业',
+            assessmentSource: 'homework', assessmentDate: `${year}-02-01`, stemLatex: '平时作业题',
+            submissionId: 'sub1', verdict: 'wrong', score: 0, maxScore: 5,
+          },
+          {
+            questionId: 'q2', questionResultId: 'r2', questionNo: '2', batchId: 'b2', batchTitle: '周五出门测',
+            assessmentSource: null, assessmentDate: `${year}-03-01`, stemLatex: '出门测错题',
+            submissionId: 'sub2', verdict: 'wrong', score: 0, maxScore: 5,
+          },
+          {
+            questionId: 'q3', questionResultId: 'r3', questionNo: '3', batchId: 'b3', batchTitle: '期中大考',
+            assessmentSource: 'exam', assessmentDate: `${year}-03-15`, stemLatex: '期中大考题',
+            submissionId: 'sub3', verdict: 'wrong', score: 0, maxScore: 5,
+          },
+          {
+            questionId: 'q4', questionResultId: 'r4', questionNo: '4', batchId: 'b4', batchTitle: '历史随堂测',
+            assessmentSource: null, assessmentDate: null, stemLatex: '待补日期题',
+            submissionId: 'sub4', verdict: 'wrong', score: 0, maxScore: 5,
+          },
+        ],
+      });
+    }
+    return Response.json([]);
+  });
+  render(
+    <AppProviders>
+      <MemoryRouter initialEntries={['/mistakes?view=history&classId=c2&studentId=s2']}>
+        <History />
+      </MemoryRouter>
+    </AppProviders>,
+  );
+  expect(await screen.findByRole('heading', { name: /林悦.*4 题/ })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '作业+出门考' }));
+  expect(screen.getByText('平时作业题')).toBeVisible();
+  expect(screen.getByText('出门测错题')).toBeVisible();
+  expect(screen.getByText('待补日期题')).toBeVisible();
+  expect(screen.queryByText('期中大考题')).toBeNull();
+  expect(screen.queryByRole('status')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: '第一季度' }));
+  expect(screen.getByText('平时作业题')).toBeVisible();
+  expect(screen.getByText('出门测错题')).toBeVisible();
+  expect(screen.queryByText('待补日期题')).toBeNull();
+  expect(screen.getByRole('status')).toHaveTextContent(
+    '另有 1 道未填测评日期的历史错题未计入当前校历窗口，切回「全部时间」可一并查看或导出',
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: '切回「全部时间」' }));
+  expect(screen.getByText('待补日期题')).toBeVisible();
+  expect(screen.queryByRole('status')).toBeNull();
+});

@@ -26,7 +26,7 @@ export function useMistakeSearch(
   onImageResults: () => void,
 ) {
   const { push } = useToast();
-  const [range, setRange] = useState<MistakeHistoryQuery>({});
+  const [range, setRange] = useState<MistakeHistoryQuery>(() => (source ? { source } : {}));
   const [filter, setFilter] = useState<MistakeFilter>('all');
   const [searchInput, setSearchInput] = useState('');
   const [imageSearchState, setImageSearchState] = useState<{
@@ -37,7 +37,8 @@ export function useMistakeSearch(
   const [imageSearchPending, setImageSearchPending] = useState(false);
   const imageSearchAbortRef = useRef<AbortController | null>(null);
   const imageSearchGenRef = useRef(0);
-  const sourceFiltered = Boolean((source && source !== 'all') || (!inAssignmentQueue && range.from));
+  const activeSource = range.source;
+  const sourceFiltered = Boolean((activeSource && activeSource !== 'all') || (!inAssignmentQueue && range.from));
 
   const cancelInFlightImageSearch = () => {
     imageSearchGenRef.current += 1;
@@ -55,14 +56,14 @@ export function useMistakeSearch(
   }, []);
 
   const queryParams = useMemo(() => {
-    if (inAssignmentQueue) return { source };
+    if (inAssignmentQueue) return { source: activeSource };
     return {
-      source, ...range,
+      source: activeSource, ...range,
       ...(filter === 'favorite' ? { favorite: true } : {}),
       ...(filter === 'uncorrected' ? { corrected: false } : {}),
       ...(searchInput.trim() ? { q: searchInput.trim() } : {}),
     };
-  }, [filter, searchInput, inAssignmentQueue, source, range]);
+  }, [filter, searchInput, inAssignmentQueue, activeSource, range]);
 
   const mistakesQuery = useQuery({
     queryKey: ['student', 'mistakes', queryParams],
@@ -163,7 +164,7 @@ export function useMistakeSearch(
   }
 
   return {
-    range, setRange, filter, setFilter, searchInput, setSearchInput,
+    activeSource, range, setRange, filter, setFilter, searchInput, setSearchInput,
     imageSearchPending, imageSearchState, setImageSearchState,
     cancelInFlightImageSearch, runImageSearch, clearSearch, sourceFiltered,
     mistakesQuery, rawMistakes, mistakes, stateSummary, todayReviewQueue,

@@ -12,7 +12,7 @@ export function schoolDay(date = new Date()) {
 }
 
 export function inferSource(title: string): Source {
-  if (title.includes('出门考')) return 'exit_ticket';
+  if (/出门考|出门测|出口测|随堂测/.test(title)) return 'exit_ticket';
   return /期中|期末|月考|统考|模拟考|阶段测/.test(title) ? 'exam' : 'homework';
 }
 

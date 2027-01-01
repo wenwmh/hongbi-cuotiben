@@ -28,8 +28,10 @@ func (m assessmentMeta) withDefaults(created time.Time) assessmentMeta {
 }
 
 func sourceFromTitle(title string) string {
-	if strings.Contains(title, "出门考") {
-		return "exit_ticket"
+	for _, word := range []string{"出门考", "出门测", "出口测", "随堂测"} {
+		if strings.Contains(title, word) {
+			return "exit_ticket"
+		}
 	}
 	for _, word := range []string{"期中", "期末", "月考", "统考", "模拟考", "阶段测"} {
 		if strings.Contains(title, word) {

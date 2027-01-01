@@ -102,8 +102,14 @@ export function sourceOf(title: string, source?: AssessmentSource | null) {
   if (source === 'exit_ticket') return '出门考';
   if (source === 'homework') return '作业';
   if (source === 'exam') return '考试';
-  if (/出门考|出口测/.test(title)) return '出门考';
+  if (/出门考|出门测|出口测|随堂测/.test(title)) return '出门考';
   return /考试|期中|期末|月考|统考|模拟考|阶段测/.test(title) ? '考试' : '作业';
+}
+
+export function matchesSource(actual: string, filter: string) {
+  if (filter === '全部') return true;
+  if (filter === '作业+出门考') return actual === '作业' || actual === '出门考';
+  return actual === filter;
 }
 
 export function historyRows(items: HistoryItem[], batches: ({ id: string } & Metadata)[]): HistoryRow[] {
@@ -169,7 +175,7 @@ export function groupAttempts(items: HistoryRow[], [from, to]: string[], source:
   for (const item of sorted) {
     const day = item.assessmentDate;
     if ((from || to) && (!day || (from && day < from) || (to && day >= to))) continue;
-    if (source !== '全部' && sourceOf(item.batchTitle, item.assessmentSource) !== source) continue;
+    if (!matchesSource(sourceOf(item.batchTitle, item.assessmentSource), source)) continue;
     if (seen.has(item.questionResultId)) continue;
     seen.add(item.questionResultId);
     const id = item.questionId || item.teacherMistakeId || item.paperQuestionId || item.questionResultId;
@@ -179,4 +185,11 @@ export function groupAttempts(items: HistoryRow[], [from, to]: string[], source:
     groups.set(key, list);
   }
   return [...groups.entries()];
+}
+
+export function countUndatedMistakes(items: HistoryRow[], [from, to]: string[], source: string) {
+  if (!from && !to) return 0;
+  const datedKeys = new Set(groupAttempts(items, [from, to], source).map(([key]) => key));
+  return groupAttempts(items.filter((item) => !item.assessmentDate), ['', ''], source)
+    .filter(([key]) => !datedKeys.has(key)).length;
 }

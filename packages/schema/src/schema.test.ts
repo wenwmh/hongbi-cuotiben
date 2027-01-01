@@ -834,6 +834,27 @@ it('accepts exam as an independent mistake history source', () => {
   expect(mistakeHistoryQuery.safeParse({ source: 'quiz' }).success).toBe(false);
 });
 
+// @regression HB-REG-REAL-E2E-20261229
+it('accepts daily combined source (homework + exit_ticket) in mistakeHistoryQuery', () => {
+  expect(mistakeHistoryQuery.parse({ source: 'daily', window: 'quarter' })).toEqual({
+    source: 'daily',
+    window: 'quarter',
+  });
+  expect(
+    mistakeHistoryQuery.parse({
+      source: 'daily',
+      window: 'midterm',
+      from: '2026-04-01',
+      to: '2026-05-11',
+    }),
+  ).toEqual({
+    source: 'daily',
+    window: 'midterm',
+    from: '2026-04-01',
+    to: '2026-05-11',
+  });
+});
+
 it('distinguishes frozen assignment stems from the current mistake and requires array corrections', () => {
   const view = studentMistakeView.pick({ stemSource: true, corrections: true, attempts: true });
   expect(view.parse({ corrections: [] })).toEqual({ corrections: [] });

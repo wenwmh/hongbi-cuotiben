@@ -692,14 +692,23 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
       '/batches/b-asgn-1/submissions/sub-review?resultId=qr-lin-1&page=2',
     );
 
-    // 快捷联动至高频错题 /mistakes?classId=c1&studentId=stu2
+    // 快捷联动至高频错题与个人历史错题本
+    const historyLink = within(sheet).getByRole('link', { name: /个人历史错题本/ });
+    expect(historyLink).toHaveAttribute('href', '/mistakes?view=history&classId=c1&studentId=stu2');
     const poolLink = within(sheet).getByRole('link', { name: /在高频错题查看/ });
     expect(poolLink).toHaveAttribute('href', '/mistakes?classId=c1&studentId=stu2');
 
-    // 切换专属错题巩固卷打印预览，并支持 Esc 关闭抽屉
+    // 切换专属错题巩固卷打印预览（默认留白不印原错解，按需可开启附原错解记录），并支持 Esc 关闭抽屉
     fireEvent.click(within(sheet).getByRole('button', { name: /打印错题巩固卷/ }));
     expect(await within(sheet).findByText(/八年级 3 班 · lin_yue 专属错题巩固卷/)).toBeInTheDocument();
     expect(within(sheet).getByRole('button', { name: /打印 \/ 存为 PDF/ })).toBeInTheDocument();
+    const previewBody = sheet.querySelector('[data-slot="worksheet-preview-body"]')!;
+    expect(previewBody.textContent).not.toContain('写成');
+    const wrongToggle = within(sheet).getByLabelText('附原错解记录');
+    expect(wrongToggle).not.toBeChecked();
+    fireEvent.click(wrongToggle);
+    expect(previewBody.textContent).toContain('原错解');
+    expect(previewBody.textContent).toContain('写成');
 
     fireEvent.keyDown(sheet, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

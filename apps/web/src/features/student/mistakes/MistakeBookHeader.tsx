@@ -5,7 +5,7 @@ import type { MistakeBook } from './useMistakeBook';
 
 export function MistakeBookHeader({ book }: { book: MistakeBook }) {
   const {
-    source, mobileDetailOpen, inFocusMode, isLoading, resetFocus, inAssignmentQueue,
+    mobileDetailOpen, inFocusMode, isLoading, resetFocus, inAssignmentQueue,
     sources, deepLinkMistakeId, deepLinkQuestionResultId, deepMatch,
   } = book;
   const {
@@ -100,7 +100,7 @@ export function MistakeBookHeader({ book }: { book: MistakeBook }) {
 
       <div hidden={inFocusMode} className={mobileDetailOpen ? 'hidden md:block' : undefined}>
         <StudentHistoryControls
-          scope={{ ...range, source }}
+          scope={range}
           mistakes={mistakes}
           loading={isLoading || mistakesQuery.isError}
           onChange={next => {

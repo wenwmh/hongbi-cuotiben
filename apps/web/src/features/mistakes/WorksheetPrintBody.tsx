@@ -47,15 +47,30 @@ interface AnswerBlock {
   analysisLatex?: string;
 }
 
-function collectWorksheetAnswerBlocks(items: readonly PrintableWorksheetItem[]): AnswerBlock[] {
+function collectWorksheetAnswerBlocks(
+  items: readonly PrintableWorksheetItem[],
+  includeAnswers: boolean,
+  includeStudentWrong: boolean,
+): AnswerBlock[] {
   const blocks: AnswerBlock[] = [];
   items.forEach((item, idx) => {
     const baseHeading = `第 ${idx + 1} 题`;
+    const wrong = item.studentWrongLatex?.trim() || '';
+    if (!includeAnswers) {
+      if (includeStudentWrong && wrong) {
+        blocks.push({
+          key: `${item.key}-wrong`,
+          heading: `${baseHeading} · ${item.title}`,
+          studentWrongLatex: wrong,
+          studentWrongLabel: item.studentWrongLabel,
+        });
+      }
+      return;
+    }
     const parts = item.parts ?? [];
     const partsWithSol = parts.filter(
       (p) => p.answerLatex.trim().length > 0 || p.analysisLatex.trim().length > 0,
     );
-    const wrong = item.studentWrongLatex?.trim() || '';
     const parentAns = item.answerLatex?.trim() || '';
     const parentAna = item.analysisLatex?.trim() || '';
 
@@ -94,21 +109,18 @@ function collectWorksheetAnswerBlocks(items: readonly PrintableWorksheetItem[]):
 }
 
 export function WorksheetPrintBody({
-  heading,
-  subtitle,
-  items,
-  includeAnswers,
-  isPrintPortal = false,
-  className,
+  heading, subtitle, items, includeAnswers, includeStudentWrong = false, isPrintPortal = false, className,
 }: {
   heading: string;
   subtitle: string;
   items: readonly PrintableWorksheetItem[];
   includeAnswers: boolean;
+  includeStudentWrong?: boolean;
   isPrintPortal?: boolean;
   className?: string;
 }) {
-  const answerBlocks = includeAnswers ? collectWorksheetAnswerBlocks(items) : [];
+  const answerBlocks = (includeAnswers || includeStudentWrong)
+    ? collectWorksheetAnswerBlocks(items, includeAnswers, includeStudentWrong) : [];
 
   return (
     <div
@@ -125,7 +137,7 @@ export function WorksheetPrintBody({
         <div className="mb-6 border-b-2 border-[#18181B] pb-3">
           <h2 className="font-serif text-xl font-bold">
             {heading}
-            {includeAnswers ? '（卷末附参考答案与解析）' : '（重做练习版）'}
+            {includeAnswers ? '（卷末附参考答案与解析）' : includeStudentWrong ? '（卷末附原错解记录）' : '（重做练习版）'}
           </h2>
           <p
             className={cn(
@@ -188,7 +200,7 @@ export function WorksheetPrintBody({
       </section>
 
       {/* 第二部分：强制换页后的卷末集中参考答案与解析 */}
-      {includeAnswers && answerBlocks.length > 0 && (
+      {(includeAnswers || includeStudentWrong) && answerBlocks.length > 0 && (
         <section
           data-slot="worksheet-answers-section"
           className="worksheet-answer-section mt-8 space-y-4 pt-4"
@@ -207,14 +219,9 @@ export function WorksheetPrintBody({
           )}
 
           <div className="border-b-2 border-[#18181B] pb-2.5">
-            <h3 className="font-serif text-lg font-bold">参考答案与解析</h3>
-            <p
-              className={cn(
-                'mt-0.5 text-xs',
-                isPrintPortal ? 'text-[#52525B]' : 'text-[var(--ink-muted)]',
-              )}
-            >
-              {heading} · 共 {answerBlocks.length} 组答案解析
+            <h3 className="font-serif text-lg font-bold">{includeAnswers ? '参考答案与解析' : '原错解记录'}</h3>
+            <p className={cn('mt-0.5 text-xs', isPrintPortal ? 'text-[#52525B]' : 'text-[var(--ink-muted)]')}>
+              {heading} · 共 {answerBlocks.length} 组{includeAnswers ? '答案解析' : '原错解记录'}
             </p>
           </div>
 

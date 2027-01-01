@@ -8,7 +8,7 @@ import { retryIncompleteRechecks } from '@/lib/reviewStateApi';
 
 const api = vi.hoisted(() => ({
   generateBatchSummary: vi.fn(), listClasses: vi.fn(), getBatch: vi.fn(), getSubmission: vi.fn(), me: vi.fn(),
-  patchResult: vi.fn(), getLastUndoToken: vi.fn(), undoResult: vi.fn(),
+  patchResult: vi.fn(), resolveRecheck: vi.fn(), getLastUndoToken: vi.fn(), undoResult: vi.fn(),
 }));
 const assignmentsApi = vi.hoisted(() => ({ listAssignments: vi.fn(), getAssignment: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -501,7 +501,37 @@ describe('复核队列与判分面板', () => {
     expect(button(/方案 B · 认可作答，判正确/)).toBeEnabled();
     expect(button(/方案 C · 推导依据不足，判错误/)).toBeEnabled();
     expect(screen.queryByText(/按读数「/)).toBeNull();
+    expect(screen.queryByText(/识别分歧 · 请点选原卷真实写法/)).toBeNull();
     expect(screen.queryByText(/学生手写过程摘录（共 1 步）/)).toBeNull();
     expect(screen.getByText('解题思路')).toBeVisible();
+  });
+
+  // @invariant HB-INV-REVIEW-CANDIDATES
+  it('手写识别读数分歧时高亮呈现各方案识别读数与引导提示，并保持 Y/1 快捷键与点击裁定', async () => {
+    await openReview({
+      score: 4,
+      maxScore: 4,
+      verdict: 'correct',
+      reviewReasonCode: 'reading_diff',
+      reviewCandidates: [
+        { key: 'primary', label: '采纳初审', reading: 'x=-1', outcome: 'correct', earnedScore: 4, rationale: '读作负一与参考答案一致' },
+        { key: 'alternate', label: '采纳独立复核', reading: 'x=1', outcome: 'wrong', earnedScore: 0, rationale: '读作正一漏负号' },
+      ],
+    });
+    expect(screen.getByText('识别分歧 · 请点选原卷真实写法')).toBeVisible();
+    const readingBlocks = document.querySelectorAll('[data-slot="candidate-reading-focus"]');
+    expect(readingBlocks).toHaveLength(2);
+    expect(readingBlocks[0]).toHaveTextContent(/识别读数.*「x=-1」/);
+    expect(readingBlocks[1]).toHaveTextContent(/识别读数.*「x=1」/);
+
+    expect(button(/方案 A · 采纳初审 · 4 \/ 4 分 Y/)).toBeEnabled();
+    expect(button(/方案 B · 采纳独立复核 · 0 \/ 4 分 1/)).toBeEnabled();
+
+    api.resolveRecheck.mockReturnValue(new Promise(() => {}));
+    fireEvent.keyDown(window, { key: '1' });
+    await waitFor(() => expect(api.resolveRecheck).toHaveBeenCalledWith('r1', {
+      candidateKey: 'alternate',
+      expectedUpdatedAt: 'v1',
+    }));
   });
 });

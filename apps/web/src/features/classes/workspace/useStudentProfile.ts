@@ -13,6 +13,7 @@ export function useStudentProfile({ directory }: {
   const [profileStudent, setProfileStudent] = useState<User | null>(null);
   const [printMode, setPrintMode] = useState(false);
   const [printWithAnswers, setPrintWithAnswers] = useState(false);
+  const [printWithStudentWrong, setPrintWithStudentWrong] = useState(false);
   const exporter = useWorksheetExport();
   const { abort: abortWorksheetExport } = exporter;
 
@@ -49,7 +50,7 @@ export function useStudentProfile({ directory }: {
 
   return {
     profileStudent, setProfileStudent, printMode, setPrintMode, printWithAnswers,
-    setPrintWithAnswers, exporter, abortWorksheetExport, studentMistakesQuery, profileData,
-    profileItems, studentWorksheetHeading,
+    setPrintWithAnswers, printWithStudentWrong, setPrintWithStudentWrong, exporter,
+    abortWorksheetExport, studentMistakesQuery, profileData, profileItems, studentWorksheetHeading,
   };
 }

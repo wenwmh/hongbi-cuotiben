@@ -24,7 +24,7 @@ export const mistakeHistoryQuery = z.strictObject({
   window: z.enum(['quarter', 'midterm', 'final', 'custom']).optional(),
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
-  source: z.enum(['all', 'homework', 'exit_ticket', 'exam']).optional(),
+  source: z.enum(['all', 'daily', 'homework', 'exit_ticket', 'exam']).optional(),
   topic: title.optional(),
   mastery: z.enum(['all', 'mastered', 'unmastered']).optional(),
 }).refine((v) => v.from || v.to ? Boolean(v.from && v.to && v.from < v.to) :

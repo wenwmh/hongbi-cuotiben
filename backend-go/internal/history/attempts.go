@@ -64,10 +64,12 @@ const ConfirmedMistakeSQL = `s.status='done' AND r.status='ok'
  AND (r.score<r.max_score OR (r.max_score=0 AND r.score=0))
  AND r.recheck->>'status' IS DISTINCT FROM 'pending' AND r.review_hold IS NULL`
 
+const effectiveSourceSQL = `COALESCE(b.assessment_source, CASE WHEN b.title ~ '(出门考|出门测|出口测|随堂测)' THEN 'exit_ticket' WHEN b.title ~ '(期中|期末|月考|统考|模拟考|阶段测)' THEN 'exam' ELSE 'homework' END)`
+
 const attemptsSQL = `
  SELECT l.ref,r.id,r.question_id,coalesce(r.assessed_version,hongbi_question_revision(q),''),r.question_no,b.id,b.title,b.class_id,a.id,s.id,
  to_char(b.assessment_date,'YYYY-MM-DD'),
- coalesce(b.assessment_source,CASE WHEN a.id IS NOT NULL THEN 'homework' END),
+ ` + effectiveSourceSQL + `,
  coalesce(r.assessed_topics,q.knowledge_points,'[]'),r.student_answer_latex,r.verdict,r.score,r.max_score,
  r.teacher_overridden,r.recheck_status,b.show_answers,
  -- Assignment snapshots are optional and have no revision key. Only use
@@ -97,7 +99,7 @@ const attemptsSQL = `
    AND pi.owner_id=b.owner_id AND pi.question_id=q.id
  WHERE s.student_id=$1 AND ` + ConfirmedMistakeSQL + `
  AND ($3::text='' OR (b.assessment_date>=nullif($3,'')::date AND b.assessment_date<nullif($4,'')::date))
- AND ($5::text IN ('','all') OR coalesce(b.assessment_source,CASE WHEN a.id IS NOT NULL THEN 'homework' END)=$5)
+ AND ($5::text IN ('','all') OR ($5::text='daily' AND ` + effectiveSourceSQL + ` IN ('homework','exit_ticket')) OR ` + effectiveSourceSQL + `=$5)
  AND ($6::text='' OR coalesce(r.assessed_topics,q.knowledge_points,'[]') ? $6)`
 
 func (f Filter) Student(ctx context.Context, pool *pgxpool.Pool, student string, ids []string) (map[string][]Attempt, error) {

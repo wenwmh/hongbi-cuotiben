@@ -572,6 +572,13 @@ describe('Issue #72 P0: 导出前缺图预检弹窗、跳题重框与错题卷�
       expect(within(aSec).getByText('参考答案与解析')).toBeInTheDocument();
       expect(aSec.textContent).toContain('第 1 题 (1)①');
       expect(aSec.textContent).toContain('两角对应相等得证');
+      expect(aSec.textContent).not.toContain('误认为');
+    });
+
+    fireEvent.click(screen.getByLabelText('附原错解记录'));
+    await waitFor(() => {
+      const portal = document.body.querySelector('.print-only-worksheet') as HTMLElement;
+      const aSec = portal.querySelector('[data-slot="worksheet-answers-section"]') as HTMLElement;
       expect(aSec.textContent).toContain('误认为');
     });
   });

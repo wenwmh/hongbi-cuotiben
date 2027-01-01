@@ -8,7 +8,7 @@ import { resultPosition } from '../batches/resultPosition';
 import { ManualDecisionForm } from './ManualDecisionForm';
 import { WorkbenchActionList } from './ReviewCandidateCards';
 import { ReviewComparison, RetryRecheck } from './ReviewComparison';
-import { masteryLabels, points, primary, type Decision, type ReviewResult } from './decision';
+import { hasDistinctCandidateReadings, masteryLabels, points, primary, type Decision, type ReviewResult } from './decision';
 import { initialDraft, visibleActions, type Change, type Draft, type ReviewAction } from './draft';
 import { EvidenceViewer, type ImageState } from './EvidenceViewer';
 import type { Task } from './useReviewSnapshot';
@@ -230,6 +230,7 @@ export function DecisionPanel({
               paperOverride={paper}
               mastery={mastery}
               editing={editing}
+              readingDiff={hasDistinctCandidateReadings(result.reviewCandidates)}
               existingComments={existingComments}
               onRun={run}
             />

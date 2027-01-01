@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ClassStudentMistakeItem, PaperQuestion, StudentMistakeView } from '@hongbi/schema';
 import type { BatchQuestionStat } from '@/lib/api';
 import { studentApi } from '@/lib/studentApi';
-import { groupAttempts, historyRows, masteryBySubmission, reviewRange, summarize } from './assessment';
+import { countUndatedMistakes, groupAttempts, historyRows, masteryBySubmission, reviewRange, sourceOf, summarize } from './assessment';
+import { scopeTitle } from './redoWord';
 import { lookupHistory, resolveCorrections } from './useCorrectionSources';
 
 describe('班级讲评与历史窗口', () => {
@@ -87,6 +88,31 @@ describe('班级讲评与历史窗口', () => {
     const rows = historyRows(items, []);
     expect(groupAttempts(rows, [], '作业').map(([, list]) => list.length)).toEqual([2, 1]);
     expect(groupAttempts(rows, [], '出门考')).toHaveLength(0);
+  });
+
+  // @regression HB-REG-REAL-E2E-20261229
+  it('作业+出门考组合筛选排除大考，出门测与随堂测归入出门考，准确统计被日期窗口跳过的无日期错题', () => {
+    expect(sourceOf('周五晚上初三思维班出门测')).toBe('出门考');
+    expect(sourceOf('几何随堂测')).toBe('出门考');
+    expect(sourceOf('期中出门测')).toBe('出门考');
+    expect(sourceOf('期中考试')).toBe('考试');
+    expect(sourceOf('周练')).toBe('作业');
+
+    const rows = [
+      { questionId: 'q1', questionResultId: 'r1', batchTitle: '平时作业', assessmentSource: 'homework', assessmentDate: '2026-02-10' },
+      { questionId: 'q2', questionResultId: 'r2', batchTitle: '周五出门测', assessmentSource: null, assessmentDate: '2026-03-05' },
+      { questionId: 'q3', questionResultId: 'r3', batchTitle: '期中考试', assessmentSource: 'exam', assessmentDate: '2026-03-20' },
+      { questionId: 'q4', questionResultId: 'r4', batchTitle: '历史随堂测', assessmentSource: null, assessmentDate: null },
+      { questionId: 'q5', questionResultId: 'r5', batchTitle: '无日期大考', assessmentSource: 'exam', assessmentDate: null },
+    ] as unknown as Parameters<typeof groupAttempts>[0];
+    const q1 = reviewRange(2026, '第一季度', '', '');
+    const daily = groupAttempts(rows, q1, '作业+出门考');
+    expect(daily.map(([, [item]]) => item.questionId)).toEqual(['q2', 'q1']);
+    expect(countUndatedMistakes(rows, q1, '作业+出门考')).toBe(1);
+    expect(countUndatedMistakes(rows, q1, '全部')).toBe(2);
+    expect(countUndatedMistakes(rows, ['', ''], '作业+出门考')).toBe(0);
+    expect(scopeTitle({ className: '一班', period: '第一季度', range: q1, source: '作业+出门考', topic: '' }))
+      .toBe('第一季度（2026-01-01 至 2026-04-01 前） · 作业+出门考');
   });
 });
 

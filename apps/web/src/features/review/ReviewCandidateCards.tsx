@@ -2,7 +2,7 @@ import type { QuestionResult, ReviewCandidate } from '@hongbi/schema';
 import { Check } from 'lucide-react';
 import { MathText } from '@/components/MathText';
 import { cn } from '@/components/ui/utils';
-import { buildCandidateCardModel, type CandidateCardModel } from './decision';
+import { buildCandidateCardModel, hasDistinctCandidateReadings, type CandidateCardModel } from './decision';
 import type { ReviewAction } from './draft';
 
 function toneTextClass(tone: CandidateCardModel['tone']) {
@@ -31,6 +31,19 @@ function toneStripeClass(tone: CandidateCardModel['tone']) {
   }
 }
 
+function toneReadingBoxClass(tone: CandidateCardModel['tone']) {
+  switch (tone) {
+    case 'correct':
+      return 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-bg)]/65';
+    case 'partial':
+      return 'border-[var(--verdict-review-border)] bg-[var(--verdict-review-bg)]/65';
+    case 'wrong':
+      return 'border-[var(--verdict-wrong-border)] bg-[var(--verdict-wrong-bg)]/65';
+    default:
+      return 'border-[var(--border-strong)] bg-[var(--bg-canvas)]';
+  }
+}
+
 export function OptionCardButton({
   card,
   shortcutKey,
@@ -51,6 +64,7 @@ export function OptionCardButton({
     cleanRationale && !existingComments?.some((c) => c && c.trim() === cleanRationale),
   );
   const shortCode = card.badge.replace(/^方案\s*/, '');
+  const hasReading = Boolean(card.reading);
 
   return (
     <button
@@ -79,7 +93,14 @@ export function OptionCardButton({
           >
             {shortCode}
           </span>
-          <span className="truncate text-[13.5px] font-semibold text-[var(--ink-primary)]">
+          <span
+            className={cn(
+              'truncate',
+              hasReading
+                ? 'text-xs font-medium text-[var(--ink-secondary)]'
+                : 'text-[13.5px] font-semibold text-[var(--ink-primary)]',
+            )}
+          >
             {card.title}
           </span>
         </div>
@@ -101,8 +122,17 @@ export function OptionCardButton({
       </div>
 
       {card.reading && (
-        <div className="pl-7 text-xs text-[var(--ink-secondary)]">
-          <MathText text={`按读数「${card.reading}」判分`} />
+        <div
+          data-slot="candidate-reading-focus"
+          className={cn(
+            'mt-1 flex flex-wrap items-baseline gap-2 rounded-[var(--radius-tag)] border px-2.5 py-1.5',
+            toneReadingBoxClass(card.tone),
+          )}
+        >
+          <span className="shrink-0 text-xs font-medium text-[var(--ink-muted)]">识别读数</span>
+          <span className="min-w-0 break-words font-mono text-[15px] font-semibold leading-snug text-[var(--ink-primary)]">
+            「<MathText text={card.reading} />」
+          </span>
         </div>
       )}
 
@@ -136,6 +166,7 @@ export function WorkbenchActionList({
   paperOverride,
   mastery,
   editing,
+  readingDiff,
   existingComments,
   onRun,
 }: {
@@ -143,11 +174,25 @@ export function WorkbenchActionList({
   paperOverride: boolean;
   mastery: boolean;
   editing: boolean;
+  readingDiff?: boolean;
   existingComments?: readonly (string | undefined | null)[];
   onRun: (action: ReviewAction) => void;
 }) {
+  const hasReadingDiff =
+    !paperOverride &&
+    !editing &&
+    (readingDiff ?? actions.filter((action) => Boolean(action.card?.reading)).length >= 2);
   return (
     <div className="review-actions" role="group" aria-label="可选裁决方案">
+      {hasReadingDiff && (
+        <div
+          data-slot="reading-diff-hint"
+          className="flex items-center justify-between gap-2 rounded-[var(--radius-tag)] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-bg)] px-2.5 py-1.5 text-xs text-[var(--verdict-review)]"
+        >
+          <span className="font-semibold">识别分歧 · 请点选原卷真实写法</span>
+          <span className="font-mono text-xs text-[var(--ink-muted)]">点选或按键直出</span>
+        </div>
+      )}
       {actions.map((action) => {
         if (action.card && !paperOverride && !editing) {
           const accessible = action.key
@@ -193,10 +238,26 @@ export function InlineCandidateCards({
   const list = item.reviewCandidates;
   if (!list || list.length === 0) return null;
   const existingComments = [item.comment, item.recheck?.comment];
+  const hasReadingDiff = hasDistinctCandidateReadings(list);
   return (
     <div className="space-y-1.5" data-slot="review-candidate-cards">
-      <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-        <span className="font-medium text-[var(--ink-secondary)]">可选判分方案</span>
+      <div
+        data-slot={hasReadingDiff ? 'reading-diff-hint' : undefined}
+        className={cn(
+          'flex items-center justify-between text-xs text-[var(--ink-muted)]',
+          hasReadingDiff &&
+            'rounded-[var(--radius-tag)] border border-[var(--verdict-review-border)] bg-[var(--verdict-review-bg)] px-2.5 py-1.5',
+        )}
+      >
+        <span
+          className={cn(
+            hasReadingDiff
+              ? 'font-semibold text-[var(--verdict-review)]'
+              : 'font-medium text-[var(--ink-secondary)]',
+          )}
+        >
+          {hasReadingDiff ? '识别分歧 · 请点选原卷真实写法' : '可选判分方案'}
+        </span>
         <span>点选即完成裁定</span>
       </div>
       <div className="grid gap-1.5">

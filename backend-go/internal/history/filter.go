@@ -44,7 +44,7 @@ func (f *Filter) Validate(now time.Time) error {
 		}
 	}
 	switch f.Source {
-	case "", "all", "homework", "exit_ticket", "exam":
+	case "", "all", "daily", "homework", "exit_ticket", "exam":
 	default:
 		return errors.New("无效的测评来源")
 	}

@@ -70,7 +70,7 @@ export function useMistakeBook(source?: MistakeSourceFilter) {
     setTodayFocusSession(null);
     resetFocus();
   });
-  const { rawMistakes, todayReviewQueue, mistakes, mistakesQuery, imageSearchState, clearSearch } = search;
+  const { activeSource, rawMistakes, todayReviewQueue, mistakes, mistakesQuery, imageSearchState, clearSearch } = search;
   const today = useTodayReview(
     rawMistakes, todayReviewQueue, pinnedDetail, setPinnedDetail, setMobileDetailOpen,
   );
@@ -99,7 +99,7 @@ export function useMistakeBook(source?: MistakeSourceFilter) {
     mistakesQuery.data,
     inAssignmentQueue ? assignmentQueueParam.queueIds : deepLinkQuestionResultId ? [deepLinkQuestionResultId] : [],
     inAssignmentQueue,
-    source,
+    activeSource,
   );
   const assignmentQueueMistakes = inAssignmentQueue && !sources.loading ? sources.queue : [];
   const deepMatch = deepLinkMistakeId
@@ -199,7 +199,7 @@ export function useMistakeBook(source?: MistakeSourceFilter) {
   const isLoading = mistakesQuery.isLoading || search.imageSearchPending || sources.loading;
   const inFocusMode = inAssignmentQueue || todayFocusSession !== null;
   const attemptFocus = {
-    source,
+    source: activeSource,
     resultId: deepLinkQuestionResultId ?? focusedResult,
     queueIds: assignmentQueueParam.queueIds,
     select: setFocusedResult,
@@ -214,7 +214,7 @@ export function useMistakeBook(source?: MistakeSourceFilter) {
     : '/student/assignments';
 
   return {
-    source, search, today, currentUserId, listTopRef,
+    source: activeSource, search, today, currentUserId, listTopRef,
     selectedId, setSelectedId, setFocusedResult, pinnedDetail, setPinnedDetail,
     mobileDetailOpen, setMobileDetailOpen, clearDeepLinkParams, resetFocus,
     activeMistake, activeIndex, attemptFocus, sources, isLoading, inFocusMode,

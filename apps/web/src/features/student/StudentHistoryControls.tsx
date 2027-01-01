@@ -12,6 +12,14 @@ interface Props {
   onChange: (next: MistakeHistoryQuery) => void;
 }
 
+const sourceOptions = [
+  { value: '', label: '全部来源' },
+  { value: 'daily', label: '作业+出门考' },
+  { value: 'homework', label: '平时作业' },
+  { value: 'exit_ticket', label: '出门考' },
+  { value: 'exam', label: '阶段考试' },
+] as const;
+
 export function StudentHistoryControls({ scope, mistakes, loading, onChange }: Props) {
   const [period, setPeriod] = useState('全部时间');
   const [year, setYear] = useState(new Date().getFullYear());
@@ -37,24 +45,36 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
     setYear(nextYear);
     download.reset();
     setPreviewUrl('');
+    const preserved = scope.source ? { source: scope.source } : {};
     if (next === '自定义日期') {
       setFrom(scope.from ?? '');
       setTo(scope.to ?? '');
       return;
     }
     const [start, end] = reviewRange(nextYear, next, '', '');
-    if (!start) return onChange({});
+    if (!start) return onChange(preserved);
     const window = next.endsWith('季度') ? 'quarter' : next.endsWith('期中') ? 'midterm' : 'final';
-    onChange({ window, from: start, to: end });
+    onChange({ ...preserved, window, from: start, to: end });
+  }
+
+  function updateSource(nextSource: string) {
+    download.reset();
+    setPreviewUrl('');
+    const { source: _prev, ...rest } = scope;
+    onChange(nextSource ? { ...rest, source: nextSource as MistakeHistoryQuery['source'] } : rest);
   }
 
   const field = 'min-h-[44px] rounded border border-[var(--border-default)] bg-white px-2 text-sm';
   const pendingRange = custom && (!valid || from !== scope.from || to !== scope.to);
   const disabled = loading || pendingRange || download.isPending || !mistakes.length || mistakes.length > 200;
+  const sourceValue = scope.source && scope.source !== 'all' ? scope.source : '';
   return <section aria-label="校历复习窗口" className="space-y-2 text-sm">
     <div className="flex flex-wrap items-center gap-2">
       <select className={field} aria-label="复习时间" value={period} onChange={e => update(e.target.value, year)}>
         {reviewPeriods.map(name => <option key={name}>{name}</option>)}
+      </select>
+      <select className={field} aria-label="测评来源" value={sourceValue} onChange={e => updateSource(e.target.value)}>
+        {sourceOptions.map(option => <option key={option.value || 'all'} value={option.value}>{option.label}</option>)}
       </select>
       {custom ? <>
         <input type="date" className={field} aria-label="开始日期" value={from} onChange={e => setFrom(e.target.value)} />
@@ -62,7 +82,8 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
         <input type="date" className={field} aria-label="结束日期（不含）" value={to} onChange={e => setTo(e.target.value)} />
         <button className={field} disabled={!valid} onClick={() => {
           download.reset();
-          onChange({ window: 'custom', from, to });
+          setPreviewUrl('');
+          onChange({ ...(scope.source ? { source: scope.source } : {}), window: 'custom', from, to });
         }}>应用日期</button>
       </> : scope.from && <select className={field} aria-label="年份" value={year} onChange={e => update(period, Number(e.target.value))}>
         {Array.from({ length: 12 }, (_, i) => new Date().getFullYear() - i).map(value =>

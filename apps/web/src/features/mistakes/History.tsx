@@ -11,7 +11,7 @@ import { usePaperSources } from '../bank/catalog';
 import { WorksheetPrintBody } from './WorksheetPrintBody';
 import { masteryLabels } from '../review/decision';
 import { schoolDay } from '../batches/desk/AssessmentFields';
-import { groupAttempts, historyPaperIds, historyRows, historyTopics, reviewPeriods, reviewRange, sourceOf } from './assessment';
+import { countUndatedMistakes, groupAttempts, historyPaperIds, historyRows, historyTopics, reviewPeriods, reviewRange, sourceOf } from './assessment';
 
 export function History() {
   const [params, setParams] = useSearchParams();
@@ -69,13 +69,9 @@ export function History() {
   const topics = [...new Set(rows.flatMap(topicsOf))];
   const range = reviewRange(year, period, from, to);
   const invalidRange = period === '自定义日期' && (!from || !to || from >= to);
-  const groups = invalidRange
-    ? []
-    : groupAttempts(
-        rows.filter((r) => !topic || topicsOf(r).includes(topic)),
-        range,
-        source,
-      );
+  const topicRows = rows.filter((r) => !topic || topicsOf(r).includes(topic));
+  const groups = invalidRange ? [] : groupAttempts(topicRows, range, source);
+  const undatedSkipped = invalidRange ? 0 : countUndatedMistakes(topicRows, range, source);
   const selected = groups.filter(([key]) => checked.has(key));
   const name = student?.displayName || student?.username || '';
   const title = name + ' · 错题二刷练习卷';
@@ -188,7 +184,7 @@ export function History() {
         </div>
         <div className="hb-facets">
           <span>来源</span>
-          {['全部', '作业', '出门考', '考试'].map((s) => (
+          {['全部', '作业+出门考', '作业', '出门考', '考试'].map((s) => (
             <button key={s} aria-pressed={source === s} onClick={() => setSource(s)}>
               {s}
             </button>
@@ -216,6 +212,14 @@ export function History() {
           {selected.length && selected.length === groups.length ? '取消全选' : '全选当前范围'}
         </button>
       </div>
+      {undatedSkipped > 0 && (
+        <p role="status" className="hb-note">
+          另有 {undatedSkipped} 道未填测评日期的历史错题未计入当前校历窗口，
+          <button type="button" className="hb-link" onClick={() => setPeriod('全部时间')}>
+            切回「全部时间」
+          </button>可一并查看或导出
+        </p>
+      )}
       {!groups.length && (
         <p>
           {history.isLoading

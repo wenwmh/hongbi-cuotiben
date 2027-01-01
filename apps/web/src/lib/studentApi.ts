@@ -92,7 +92,7 @@ export interface StudentSubmitAssignmentResponse {
   }>;
 }
 
-export const mistakeSources = ['all', 'homework', 'exit_ticket', 'exam'] as const;
+export const mistakeSources = ['all', 'daily', 'homework', 'exit_ticket', 'exam'] as const;
 export type MistakeSourceFilter = (typeof mistakeSources)[number];
 
 export interface ListMyMistakesParams extends MistakeHistoryQuery {

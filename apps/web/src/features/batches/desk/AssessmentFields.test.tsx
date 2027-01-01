@@ -6,6 +6,10 @@ import { AssessmentFields, inferSource, schoolDay, useAssessmentFields } from '.
 it('以北京时间切日，出门考优先，手选来源和实际日期优先于后续改名', async () => {
   expect(schoolDay(new Date('2026-12-31T16:00:00Z'))).toBe('2027-01-01');
   expect(inferSource('单元阶段测')).toBe('exam');
+  expect(inferSource('周五晚上初三思维班出门测')).toBe('exit_ticket');
+  expect(inferSource('数学随堂测')).toBe('exit_ticket');
+  expect(inferSource('几何出口测')).toBe('exit_ticket');
+  expect(inferSource('期中出门测')).toBe('exit_ticket');
   function Form({ title }: { title: string }) {
     const fields = useAssessmentFields(title);
     return <AssessmentFields fields={fields} disabled={false} />;
