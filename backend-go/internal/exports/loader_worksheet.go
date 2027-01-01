@@ -136,7 +136,7 @@ func loadWorksheetFromMistakes(
 			ptrStr(m.FigureSvg), ptrStr(m.FigureImageKey), m.FigureMode,
 			nil, 5, includeAnswers, includeAnalysis, true,
 		)
-		if includeAnswers && includeStudentWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {
+		if includeStudentWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {
 			eq.StudentRecord = &StudentWrongRecord{
 				StudentAnswerLatex: strings.TrimSpace(m.StudentWrongLatex),
 			}

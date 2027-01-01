@@ -44,10 +44,14 @@ func EmitMarkdown(w io.Writer, doc *ExportDocument, opts RenderOptions) error {
 		writeMarkdownQuestion(&bw, doc, idx, q, opts)
 	}
 
-	if opts.ShowAnswers {
+	if opts.ShowAnswers || opts.IncludeStudentWrong {
 		entries := CollectAnswerEntries(doc.Questions, opts)
 		if len(entries) > 0 {
-			bw.writeStr("---\n\n<div style=\"page-break-before: always;\"></div>\n\n## 参考答案与解析\n\n")
+			secTitle := "参考答案与解析"
+			if !opts.ShowAnswers {
+				secTitle = "原错解记录"
+			}
+			bw.writeStr("---\n\n<div style=\"page-break-before: always;\"></div>\n\n## " + secTitle + "\n\n")
 			for _, e := range entries {
 				bw.writeStr("### " + SanitizeMarkdownText(e.Heading) + "\n\n")
 				if e.StudentWrongLatex != "" {

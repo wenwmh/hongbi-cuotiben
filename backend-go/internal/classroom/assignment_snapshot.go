@@ -120,7 +120,7 @@ func freezeQuestions(rows []sqlcgen.ListSnapshotQuestionsRow) ([]byte, []string,
 		if err := json.Unmarshal(row.Parts, &parts); err != nil {
 			return nil, nil, err
 		}
-		question := history.StoredQuestion{Index: i, OrderIndex: row.OrderIndex, PoolStatus: row.PoolStatus,
+		question := history.StoredQuestion{PaperItemID: row.ID, Index: i, OrderIndex: row.OrderIndex, PoolStatus: row.PoolStatus,
 			StoredBody: projectBody(body, opts, deref(row.FigureImageKey)), Parts: make([]history.StoredPart, 0, len(parts))}
 		for _, part := range parts {
 			part.No = firstNonEmpty(part.No, part.PartNo)

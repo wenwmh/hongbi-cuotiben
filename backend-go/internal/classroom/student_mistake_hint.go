@@ -150,8 +150,8 @@ func (s *Service) handleStudentMistakeHint(w http.ResponseWriter, r *http.Reques
 		return err
 	}
 
-	// 2. Resolve shared AI engine BEFORE consuming student daily quota (503 if unavailable).
-	modelCfg, err := s.resolveStudentSharedModel(r.Context(), actor.ID)
+	// 2. Resolve teacher helper or shared AI engine BEFORE consuming student daily quota (503 if unavailable).
+	modelCfg, billingOwnerID, err := s.resolveStudentHintModelWithBilling(r.Context(), actor.ID, mLite)
 	if err != nil {
 		return err
 	}
@@ -214,7 +214,7 @@ func (s *Service) handleStudentMistakeHint(w http.ResponseWriter, r *http.Reques
 			meta.InputTokens+meta.OutputTokens,
 			meta.CostUsd,
 		)
-		s.recordStudentAuxUsage(actor.ID, meta)
+		s.recordStudentAuxUsage(billingOwnerID, meta)
 	}
 
 	runReq := agent.RunRequest{

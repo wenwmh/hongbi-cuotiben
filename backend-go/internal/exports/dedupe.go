@@ -205,21 +205,25 @@ func CollectAnswerEntries(questions []ExportQuestion, opts RenderOptions) []Coll
 		if opts.IncludeStudentWrong && q.StudentRecord != nil {
 			studentWrong = strings.TrimSpace(q.StudentRecord.StudentAnswerLatex)
 		}
-		parentAns := strings.TrimSpace(q.AnswerLatex)
+		parentAns := ""
 		parentAna := ""
-		if opts.IncludeAnalysis {
-			parentAna = strings.TrimSpace(q.AnalysisLatex)
-		}
-		rubricLines := formatRubricSummary(q.Rubric)
+		var rubricLines []string
 		var partsWithSol []QuestionPart
-		for _, p := range q.Parts {
-			pAns := strings.TrimSpace(p.AnswerLatex)
-			pAna := ""
+		if opts.ShowAnswers {
+			parentAns = strings.TrimSpace(q.AnswerLatex)
 			if opts.IncludeAnalysis {
-				pAna = strings.TrimSpace(p.AnalysisLatex)
+				parentAna = strings.TrimSpace(q.AnalysisLatex)
 			}
-			if pAns != "" || pAna != "" {
-				partsWithSol = append(partsWithSol, p)
+			rubricLines = formatRubricSummary(q.Rubric)
+			for _, p := range q.Parts {
+				pAns := strings.TrimSpace(p.AnswerLatex)
+				pAna := ""
+				if opts.IncludeAnalysis {
+					pAna = strings.TrimSpace(p.AnalysisLatex)
+				}
+				if pAns != "" || pAna != "" {
+					partsWithSol = append(partsWithSol, p)
+				}
 			}
 		}
 		if len(partsWithSol) > 0 {

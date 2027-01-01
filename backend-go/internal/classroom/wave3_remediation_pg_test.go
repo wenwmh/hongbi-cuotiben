@@ -104,11 +104,9 @@ func TestWave3_UnverifiedAIParts_UnpublishedFilter_And_AssignmentAssessmentDefau
 				t.Fatalf("GET %s leaked unverified AI analysis %s: %s", path, secret, rr.Body.String())
 			}
 		}
-		if !strings.Contains(path, "/export") {
-			for _, ansSecret := range []string{"TOP_UNVER_ANS_SECRET_90", "PART_UNVER_ANS_SECRET_91"} {
-				if strings.Contains(rr.Body.String(), ansSecret) {
-					t.Fatalf("student view %s leaked unverified AI answer %s: %s", path, ansSecret, rr.Body.String())
-				}
+		for _, ansSecret := range []string{"TOP_UNVER_ANS_SECRET_90", "PART_UNVER_ANS_SECRET_91"} {
+			if strings.Contains(rr.Body.String(), ansSecret) {
+				t.Fatalf("student view %s leaked unverified AI answer %s: %s", path, ansSecret, rr.Body.String())
 			}
 		}
 	}

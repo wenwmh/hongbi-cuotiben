@@ -82,6 +82,10 @@ func loadWorksheetFromResults(
 		if err := checkOwner(actor, batch.OwnerID); err != nil {
 			return nil, err
 		}
+		if sub.Status != "done" || len(DecodeJSON[[]any](sub.GradingAnomalies)) > 0 ||
+			!isSettledExportResult(r.Status, r.Verdict, r.QuestionNo, r.Score, r.ReviewHold, r.Recheck) {
+			return nil, errConflict("所选题目包含待复核、异常或未完成记录，请先核清后再导出")
+		}
 		ownerSet[batch.OwnerID] = struct{}{}
 		if slotID := firstNonEmpty(ptrStr(r.PaperQuestionID), ptrStr(r.PaperItemID)); slotID != "" {
 			pqIDs = append(pqIDs, slotID)
@@ -241,7 +245,7 @@ func loadWorksheetFromResults(
 			dq, r.MaxScore, includeAnswers, includeAnalysis, false,
 		)
 		// Strictly take student wrong answer from THIS submission's QuestionResult (never cross-student)
-		if includeAnswers && includeStudentWrong && strings.TrimSpace(r.StudentAnswerLatex) != "" {
+		if includeStudentWrong && isWrongExportVerdict(r.Verdict) && strings.TrimSpace(r.StudentAnswerLatex) != "" {
 			eq.StudentRecord = &StudentWrongRecord{
 				StudentAnswerLatex: strings.TrimSpace(r.StudentAnswerLatex),
 			}

@@ -44,7 +44,9 @@ WHERE owner_id = $1
 -- name: ListSubmissionsByIDs :many
 SELECT
   id, batch_id, student_id, label, page_count, status,
-  total_score, max_score, needs_review_count, created_at, updated_at
+  total_score, max_score, needs_review_count,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
+  created_at, updated_at
 FROM submissions
 WHERE id = ANY($1::text[]);
 

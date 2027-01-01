@@ -320,7 +320,8 @@ func (s *Service) buildStudentAssignmentFeedback(
 			ansLatex = firstNonEmpty(pqAns, poolAns)
 			analLatex = firstNonEmpty(pqAnal, poolAnal)
 			comment = qr.Comment
-		} else {
+		}
+		if !show || unverifiedAI {
 			rubric = json.RawMessage("[]")
 		}
 

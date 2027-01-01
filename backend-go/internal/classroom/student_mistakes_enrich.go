@@ -173,6 +173,11 @@ WITH base AS (
         r.pool_valid IS TRUE
         AND r.q_pool_status IS NOT NULL AND r.q_pool_status <> 'verified'
         AND COALESCE(r.q_answer_source, '') NOT IN ('official', 'teacher')
+      )
+      OR (
+        r.batch_id IS NOT NULL AND r.pool_valid IS NOT TRUE
+        AND NOT COALESCE(r.slot_valid IS TRUE AND (r.resolved_qid IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.resolved_qid)), false)
+        AND r.batch_draft_standard IS NOT NULL
       ),
       false
     ) AS is_unverified_ai
@@ -254,13 +259,10 @@ SELECT
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_figure_kind <> 'none' THEN c.pq_figure_kind WHEN c.pool_valid THEN c.q_figure_kind WHEN c.pq_matched THEN c.pq_figure_kind END, ''), 'none') AS figure_kind,
   COALESCE(NULLIF(CASE WHEN c.pq_matched AND c.pq_answer_source <> 'none' THEN c.pq_answer_source WHEN c.pool_valid THEN c.q_answer_source WHEN c.pq_matched THEN c.pq_answer_source END, ''), 'none') AS answer_source,
   c.can_view_batch_result, c.is_orphaned, c.is_unverified_ai,
-  COALESCE(
-    (CASE WHEN c.pq_matched THEN c.pq_kind WHEN c.pool_valid THEN c.q_kind END) IN ('choice', 'boolean')
-    OR ((CASE WHEN c.pq_matched THEN c.pq_kind WHEN c.pool_valid THEN c.q_kind END) = 'fill'
-        AND (CASE WHEN jsonb_typeof(CASE WHEN c.pq_matched THEN c.pq_rubric WHEN c.pool_valid THEN c.q_rubric END) = 'array'
-             THEN jsonb_array_length(CASE WHEN c.pq_matched THEN c.pq_rubric WHEN c.pool_valid THEN c.q_rubric END) ELSE 0 END) = 0),
-    false
-  ) AS is_anti_oracle_kind,
+  COALESCE(CASE WHEN c.pq_matched THEN c.pq_kind WHEN c.pool_valid THEN c.q_kind END, '') AS eff_kind,
+  COALESCE(CASE WHEN c.pq_matched THEN c.pq_answer WHEN c.pool_valid THEN c.q_answer END, '') AS eff_answer,
+  COALESCE(CASE WHEN c.pq_matched THEN c.pq_rubric WHEN c.pool_valid THEN c.q_rubric END, '[]'::jsonb) AS eff_rubric,
+  CASE WHEN NOT c.pq_matched AND NOT c.pool_valid THEN c.batch_draft_standard END AS free_draft_standard,
   c.has_slice_evidence,
   c.answer_slice_key,
   c.qr_updated_at,
@@ -337,12 +339,14 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			qrUpdatedAt                           *time.Time
 			createdAt, updatedAt                  time.Time
 		)
-		var orphaned, isUnverifiedAI, isAntiOracleKind bool
+		var orphaned, isUnverifiedAI bool
+		var effKind, effAnswer string
+		var effRubric, rawDraft []byte
 		if err := rows.Scan(
 			&id, &qID, &attemptCnt, &title, &stem, &liveStem, &wrongLatex,
 			&baseAnal, &figSvg, &hasFigImg, &figMode,
 			&rawParts, &rawOpts, &rawStruct, &optLayout, &figKind, &ansSrc,
-			&canViewRes, &orphaned, &isUnverifiedAI, &isAntiOracleKind, &hasSliceEv, &sliceKey, &qrUpdatedAt,
+			&canViewRes, &orphaned, &isUnverifiedAI, &effKind, &effAnswer, &effRubric, &rawDraft, &hasSliceEv, &sliceKey, &qrUpdatedAt,
 			&fav, &mast, &rawCorr, &showAnswers, &hasSource,
 			&clsID, &clsName, &asgnID, &asgnTitle, &batchTitle, &qrID, &qNo, &qrPage,
 			&createdAt, &updatedAt,
@@ -402,7 +406,7 @@ func (s *Service) queryStudentMistakes(ctx context.Context, filter studentMistak
 			}
 		}
 
-		maskOracle := isAntiOracleKind || len(nonEmptyJSONArray(rawOpts)) > 2 || len(nonEmptyJSONArray(rawStruct)) > 2
+		maskOracle := shouldMaskStudentMistakeOracle(optLayout, rawOpts, rawStruct, effKind, effAnswer, effRubric, qNo, rawDraft)
 		corrs := parseCorrections(rawCorr)
 		corrViews := make([]StudentCorrectionView, len(corrs))
 		for i, c := range corrs {

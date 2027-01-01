@@ -11,7 +11,7 @@ import (
 )
 
 const listSnapshotQuestions = `-- name: ListSnapshotQuestions :many
-SELECT pi.no, pi.order_index, q.stem_latex, q.options_json, q.structured_options,
+SELECT pi.id, pi.no, pi.order_index, q.stem_latex, q.options_json, q.structured_options,
        q.pool_status, q.option_layout, q.figure_kind, q.figure_svg, q.figure_image_key, q.parts
 FROM paper_items pi
 JOIN questions q ON q.id = pi.question_id AND q.owner_id = pi.owner_id
@@ -25,6 +25,7 @@ type ListSnapshotQuestionsParams struct {
 }
 
 type ListSnapshotQuestionsRow struct {
+	ID                string
 	No                string
 	OrderIndex        int32
 	StemLatex         string
@@ -48,6 +49,7 @@ func (q *Queries) ListSnapshotQuestions(ctx context.Context, arg ListSnapshotQue
 	for rows.Next() {
 		var i ListSnapshotQuestionsRow
 		if err := rows.Scan(
+			&i.ID,
 			&i.No,
 			&i.OrderIndex,
 			&i.StemLatex,

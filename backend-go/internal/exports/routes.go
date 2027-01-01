@@ -305,7 +305,7 @@ func (h *Handler) handleWorksheetExport(w http.ResponseWriter, r *http.Request) 
 	}
 	includeWrong := includeAnswers
 	if req.IncludeStudentWrong != nil {
-		includeWrong = includeAnswers && *req.IncludeStudentWrong
+		includeWrong = *req.IncludeStudentWrong
 	}
 
 	doc, err := LoadWorksheetDocument(r.Context(), h.queries, actor, req, includeAnswers, includeAnalysis, includeWrong)

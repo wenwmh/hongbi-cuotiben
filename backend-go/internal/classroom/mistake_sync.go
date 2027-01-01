@@ -27,6 +27,7 @@ type draftStandardDoc struct {
 
 type draftStandardQ struct {
 	No            string          `json:"no"`
+	Kind          string          `json:"kind"`
 	StemLatex     string          `json:"stemLatex"`
 	AnswerLatex   string          `json:"answerLatex"`
 	AnalysisLatex string          `json:"analysisLatex"`

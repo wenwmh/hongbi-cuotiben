@@ -217,6 +217,8 @@ func LoadStudentMistakesDocument(
 
 		var safePQ *sqlcgen.ListPaperQuestionsByIDsRow
 		var safePool *sqlcgen.ListQuestionsByIDsRow
+		var dq *DraftStandardQuestion
+		unverifiedAI := false
 		mStem, mAna, mSVG, mImgKey, mMode := m.StemLatex, m.AnalysisLatex, ptrStr(m.FigureSvg), ptrStr(m.FigureImageKey), m.FigureMode
 		mistakeFirst := true
 
@@ -260,6 +262,12 @@ func LoadStudentMistakesDocument(
 				mStem, mAna, mSVG, mImgKey, mMode, ptrStr(m.QuestionID), qrQID,
 				ptrStr(visQR.WrongExcerptLatex), ownedSlot, safePool,
 			)
+			if safePQ == nil && safePool == nil && !slotCleared && resolvedQID == "" && slotID == "" {
+				dq = findDraftStandardQuestion(visBatch.DraftStandard, visQR.QuestionNo)
+			}
+			unverifiedAI = (safePQ != nil && isUnverifiedAIExportQuestion(safePQ.PoolStatus, safePQ.AnswerSource)) ||
+				(safePool != nil && isUnverifiedAIExportQuestion(safePool.PoolStatus, safePool.AnswerSource)) ||
+				(safePQ == nil && safePool == nil && (dq != nil || isNonNullJSON(visBatch.DraftStandard)))
 			if attempt.ResultID != "" && (safePool != nil || safePQ != nil) {
 				// A fallback must not backfill an absent live figure from the cached mistake.
 				mStem, mSVG, mImgKey, mMode = "", "", "", "auto"
@@ -285,14 +293,21 @@ func LoadStudentMistakesDocument(
 			safePool = nil
 		}
 
+		if unverifiedAI {
+			effectiveAnswers = false
+			effectiveAnalysis = false
+		}
 		if !effectiveAnalysis {
 			mAna = ""
 		}
 		eq := buildQuestionFromSources(
 			fmt.Sprintf("sm:%s:%d", m.ID, idx), fmt.Sprintf("%d", idx+1), int32(idx),
 			safePQ, safePool, mStem, mAna, mSVG, mImgKey, mMode,
-			nil, 5, effectiveAnswers, effectiveAnalysis, mistakeFirst,
+			dq, 5, effectiveAnswers, effectiveAnalysis, mistakeFirst,
 		)
+		if unverifiedAI {
+			stripUnverifiedStudentAnswers(&eq)
+		}
 		if snapshot != nil {
 			eq.useSnapshot(snapshot, attempt.MaxScore, effectiveAnswers, effectiveAnalysis)
 		} else if attempt.NeedsFallback(snapshot) {

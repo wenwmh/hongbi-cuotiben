@@ -82,25 +82,59 @@ func snapshotKey(key string) *string {
 	return &key
 }
 
+func stripUnverifiedStudentAnswers(eq *ExportQuestion) {
+	if eq == nil {
+		return
+	}
+	eq.IncludePartPts = false
+	eq.AnswerLatex = ""
+	eq.AnalysisLatex = ""
+	eq.AnswerSource = "none"
+	eq.Rubric = nil
+	eq.Parts = sanitizePartsAnswers(eq.Parts, false, false)
+}
+
+func findDraftStandardQuestion(raw []byte, questionNo string) *DraftStandardQuestion {
+	if !isNonNullJSON(raw) || questionNo == "" {
+		return nil
+	}
+	ds := DecodeJSON[DraftStandard](raw)
+	normNo := NormalizeQuestionNo(questionNo)
+	for i := range ds.Questions {
+		if NormalizeQuestionNo(ds.Questions[i].No) == normNo {
+			return &ds.Questions[i]
+		}
+	}
+	return nil
+}
+
 func (eq *ExportQuestion) useSnapshot(q *history.StoredQuestion, maxScore float64, answers, analysis bool) {
 	eq.MaxScore = maxScore
 	eq.StemLatex, eq.OptionsJSON, eq.OptionLayout = q.StemLatex, q.OptionsJSON, q.OptionLayout
 	eq.StructuredOptions = snapshotOptions(q.StoredBody)
 	eq.FigureKind, eq.FigureSVG, eq.FigureImageKey = q.FigureKind, ptrStr(q.FigureSVG), q.FigureKey
 	eq.Kind = q.Kind()
-	unverifiedAI := q.Solution != nil && isUnverifiedAIExportQuestion(q.PoolStatus, q.Solution.AnswerSource)
-	if s := q.Solution; answers && s != nil {
+	effPoolStatus := q.PoolStatus
+	if effPoolStatus == "" && q.Solution != nil {
+		effPoolStatus = q.Solution.PoolStatus
+	}
+	unverifiedAI := q.Solution != nil && isUnverifiedAIExportQuestion(effPoolStatus, q.Solution.AnswerSource)
+	if s := q.Solution; answers && s != nil && !unverifiedAI {
 		eq.IncludePartPts = true
 		eq.AnswerLatex, eq.AnswerSource, eq.Rubric = s.AnswerLatex, s.AnswerSource, s.Rubric
-		if analysis && !unverifiedAI {
+		if analysis {
 			eq.AnalysisLatex = s.AnalysisLatex
 		}
+	} else {
+		eq.IncludePartPts = false
+		eq.AnswerLatex, eq.AnalysisLatex, eq.AnswerSource, eq.Rubric = "", "", "none", nil
 	}
+	eq.Parts = nil
 	for _, part := range q.Parts {
 		var feedback history.Feedback
-		if answers && q.Solution != nil {
+		if answers && q.Solution != nil && !unverifiedAI {
 			feedback = q.Solution.Parts[part.ID]
-			if !analysis || unverifiedAI {
+			if !analysis {
 				feedback.AnalysisLatex = ""
 			}
 		}

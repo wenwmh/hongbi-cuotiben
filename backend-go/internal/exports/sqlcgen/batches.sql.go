@@ -337,7 +337,9 @@ func (q *Queries) ListQuestionResultsBySubmissionIDs(ctx context.Context, dollar
 const listSubmissionsByIDs = `-- name: ListSubmissionsByIDs :many
 SELECT
   id, batch_id, student_id, label, page_count, status,
-  total_score, max_score, needs_review_count, created_at, updated_at
+  total_score, max_score, needs_review_count,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
+  created_at, updated_at
 FROM submissions
 WHERE id = ANY($1::text[])
 `
@@ -352,6 +354,7 @@ type ListSubmissionsByIDsRow struct {
 	TotalScore       *float64
 	MaxScore         *float64
 	NeedsReviewCount int32
+	GradingAnomalies []byte
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }
@@ -375,6 +378,7 @@ func (q *Queries) ListSubmissionsByIDs(ctx context.Context, dollar_1 []string) (
 			&i.TotalScore,
 			&i.MaxScore,
 			&i.NeedsReviewCount,
+			&i.GradingAnomalies,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {

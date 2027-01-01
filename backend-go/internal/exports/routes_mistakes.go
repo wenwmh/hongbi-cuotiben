@@ -139,7 +139,7 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 	if req.IncludeAnalysis != nil {
 		wantAnalysis = wantAnswers && *req.IncludeAnalysis
 	}
-	wantWrong := true
+	wantWrong := wantAnswers
 	if req.IncludeStudentWrong != nil {
 		wantWrong = *req.IncludeStudentWrong
 	}

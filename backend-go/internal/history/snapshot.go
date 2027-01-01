@@ -60,9 +60,10 @@ type StoredPart struct {
 }
 
 type StoredQuestion struct {
-	PoolStatus string `json:"poolStatus,omitempty"`
-	Index      int    `json:"index"`
-	OrderIndex int32  `json:"orderIndex"`
+	PaperItemID string `json:"paperItemId,omitempty"`
+	PoolStatus  string `json:"poolStatus,omitempty"`
+	Index       int    `json:"index"`
+	OrderIndex  int32  `json:"orderIndex"`
 	StoredBody
 	Parts    []StoredPart `json:"parts"`
 	Solution *Solution    `json:"-"`

@@ -3,6 +3,7 @@ sql:
   - engine: "postgresql"
     schema:
       - "../../sql/schema"
+      - "sqlc_submissions.sql"
       - "../../internal/db/migrations/0022_review_and_assessment.sql"
     queries: "queries"
     gen:

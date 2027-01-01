@@ -214,8 +214,8 @@ func (s *Service) loadStudentHintContext(ctx context.Context, studentID string, 
 	if len(candResIDs) == 0 {
 		previousAnswer = view.StudentWrongLatex
 	}
-	// A student may already have written the correct numerical result.
-	if focus == unitFocus || focus == formatFocus || leaksHiddenAnswer(previousAnswer, secrets) {
+	// A student may already have written the correct numerical, boolean, or choice result.
+	if focus == unitFocus || focus == formatFocus || studentAttemptRevealsSecret(previousAnswer, secrets) {
 		previousAnswer = ""
 	}
 	return studentHintContext{
@@ -225,4 +225,37 @@ func (s *Service) loadStudentHintContext(ctx context.Context, studentID string, 
 		wrongLatex:    previousAnswer,
 		secretAnswers: secrets,
 	}, nil
+}
+
+func studentAttemptRevealsSecret(attempt string, secrets []string) bool {
+	if strings.TrimSpace(attempt) == "" || len(secrets) == 0 {
+		return false
+	}
+	if leaksHiddenAnswer(attempt, secrets) {
+		return true
+	}
+	attChoice, hasAttChoice := parsePureChoiceLetters(attempt)
+	attBool, hasAttBool := parseBooleanAnswerValue(attempt)
+	for _, sec := range secrets {
+		if hasAttChoice {
+			if secChoice, ok := parsePureChoiceLetters(sec); ok && attChoice == secChoice {
+				return true
+			}
+		}
+		if hasAttBool {
+			if secBool, ok := parseBooleanAnswerValue(sec); ok && attBool == secBool {
+				return true
+			}
+		}
+		normSec := normalizeAnswerCheckText(sec)
+		if normSec == "" {
+			continue
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(attempt, "\r\n", "\n"), "\n") {
+			if normalizeAnswerCheckText(line) == normSec {
+				return true
+			}
+		}
+	}
+	return false
 }

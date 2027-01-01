@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -72,31 +73,55 @@ const attemptsSQL = `
  ` + effectiveSourceSQL + `,
  coalesce(r.assessed_topics,q.knowledge_points,'[]'),r.student_answer_latex,r.verdict,r.score,r.max_score,
  r.teacher_overridden,r.recheck_status,b.show_answers,
- -- Assignment snapshots are optional and have no revision key. Only use
- -- a unique question number in this assignment, never a positional guess.
- -- The authenticated figure endpoint indexes the original array, ignoring
- -- any stale index stored inside an entry.
- (SELECT a.question_snapshot -> (min(pos)-1)::int || jsonb_build_object('index', min(pos)-1)
-   FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.question_snapshot)='array'
-     THEN a.question_snapshot ELSE '[]'::jsonb END) WITH ORDINALITY AS matched(entry,pos)
-   WHERE nullif(btrim(normalize(entry->>'no', NFKC),' 第题.、'),'') =
-         btrim(normalize(r.question_no, NFKC),' 第题.、')
-   HAVING count(*)=1), q.id IS NOT NULL, a.question_snapshot IS NOT NULL,
+ -- Assignment snapshots match uniquely by frozen paperItemId first, then by
+ -- orderIndex + normalized questionNo, falling back to bare questionNo only
+ -- for legacy snapshots that carry no paperItemId entries.
+ COALESCE(
+  (SELECT a.question_snapshot -> (min(pos)-1)::int || jsonb_build_object('index', min(pos)-1)
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.question_snapshot)='array'
+      THEN a.question_snapshot ELSE '[]'::jsonb END) WITH ORDINALITY AS matched(entry,pos)
+    WHERE nullif(coalesce(l.slot_id,r.paper_question_id,r.paper_item_id),'') IS NOT NULL
+      AND entry->>'paperItemId' = nullif(coalesce(l.slot_id,r.paper_question_id,r.paper_item_id),'')
+    HAVING count(*)=1),
+  (SELECT a.question_snapshot -> (min(pos)-1)::int || jsonb_build_object('index', min(pos)-1)
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.question_snapshot)='array'
+      THEN a.question_snapshot ELSE '[]'::jsonb END) WITH ORDINALITY AS matched(entry,pos)
+    WHERE pi.order_index IS NOT NULL
+      AND jsonb_typeof(entry->'orderIndex')='number'
+      AND (entry->>'orderIndex') ~ '^-?[0-9]+$'
+      AND (entry->>'orderIndex')::int = pi.order_index
+      AND (
+        nullif(btrim(normalize(entry->>'no', NFKC),' 第题.、'),'') = btrim(normalize(r.question_no, NFKC),' 第题.、')
+        OR nullif(btrim(normalize(entry->>'no', NFKC),' 第题.、'),'') = btrim(normalize(pi.no, NFKC),' 第题.、')
+      )
+    HAVING count(*)=1),
+  (SELECT a.question_snapshot -> (min(pos)-1)::int || jsonb_build_object('index', min(pos)-1)
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.question_snapshot)='array'
+      THEN a.question_snapshot ELSE '[]'::jsonb END) WITH ORDINALITY AS matched(entry,pos)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.question_snapshot)='array'
+        THEN a.question_snapshot ELSE '[]'::jsonb END) AS s(e)
+      WHERE nullif(s.e->>'paperItemId','') IS NOT NULL
+    )
+      AND nullif(btrim(normalize(entry->>'no', NFKC),' 第题.、'),'') =
+          btrim(normalize(r.question_no, NFKC),' 第题.、')
+    HAVING count(*)=1)
+ ), q.id IS NOT NULL, a.question_snapshot IS NOT NULL,
  r.assessed_version IS NOT NULL AND q.id IS NOT NULL AND r.assessed_version = hongbi_question_revision(q),
  -- Read solutions in the same statement as the revision check. Only the
  -- canonical returned attempt may supply feedback to a frozen body.
  CASE WHEN b.show_answers AND l.current_id=r.id AND a.question_snapshot IS NOT NULL AND q.id IS NOT NULL
- THEN jsonb_build_object('answerLatex',q.answer_latex,'analysisLatex',q.analysis_latex,
-   'answerSource',q.answer_source,'rubric',coalesce(pi.rubric_override,q.rubric),
+ THEN jsonb_build_object('poolStatus',q.pool_status,'answerLatex',q.answer_latex,'analysisLatex',q.analysis_latex,
+   'answerSource',q.answer_source,'rubric',coalesce(CASE WHEN pi.question_id=q.id THEN pi.rubric_override END,q.rubric),
    'stemLatex',q.stem_latex,'optionsJson',q.options_json,'structuredOptions',q.structured_options,
-   'parts',hongbi_apply_part_scores_override(q.parts,pi.part_scores_override)) END,
+   'parts',hongbi_apply_part_scores_override(q.parts,CASE WHEN pi.question_id=q.id THEN pi.part_scores_override END)) END,
  coalesce((SELECT jsonb_agg(jsonb_build_object('at',e.version,'action',e.action,'verdict',e.verdict,'score',e.score)
  ORDER BY e.version) FROM result_review_events e WHERE e.result_id=r.id),'[]')
  FROM links l JOIN question_results r ON r.id=l.rid JOIN submissions s ON s.id=r.submission_id
  JOIN batches b ON b.id=s.batch_id LEFT JOIN assignments a ON a.batch_id=b.id
  LEFT JOIN questions q ON q.id=r.question_id AND q.owner_id=b.owner_id
  LEFT JOIN paper_items pi ON pi.id=coalesce(l.slot_id,r.paper_question_id,r.paper_item_id)
-   AND pi.owner_id=b.owner_id AND pi.question_id=q.id
+   AND pi.owner_id=b.owner_id AND (q.id IS NULL OR pi.question_id=q.id)
  WHERE s.student_id=$1 AND ` + ConfirmedMistakeSQL + `
  AND ($3::text='' OR (b.assessment_date>=nullif($3,'')::date AND b.assessment_date<nullif($4,'')::date))
  AND ($5::text IN ('','all') OR ($5::text='daily' AND ` + effectiveSourceSQL + ` IN ('homework','exit_ticket')) OR ` + effectiveSourceSQL + `=$5)
@@ -156,7 +181,16 @@ func (f Filter) load(ctx context.Context, pool *pgxpool.Pool, student string, id
 		return out, nil
 	}
 	args := []any{student, ids, f.From, f.To, f.Source, f.Topic}
-	rows, err := pool.Query(ctx, "WITH links AS ("+links+")"+attemptsSQL+visibility+" ORDER BY b.assessment_date DESC NULLS LAST,b.created_at DESC,r.id", append(args, scope...)...)
+	querySQL := attemptsSQL
+	if f.IncludeUndated {
+		querySQL = strings.Replace(
+			attemptsSQL,
+			"($3::text='' OR (",
+			"($3::text='' OR b.assessment_date IS NULL OR (",
+			1,
+		)
+	}
+	rows, err := pool.Query(ctx, "WITH links AS ("+links+")"+querySQL+visibility+" ORDER BY b.assessment_date DESC NULLS LAST,b.created_at DESC,r.id", append(args, scope...)...)
 	if err != nil {
 		return nil, err
 	}

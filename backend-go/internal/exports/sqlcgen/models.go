@@ -353,6 +353,7 @@ type Submission struct {
 	AnswerSheetWarning *string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	GradingAnomalies   []byte
 }
 
 type SubmissionAssetHash struct {

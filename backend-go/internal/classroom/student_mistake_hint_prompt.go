@@ -9,11 +9,20 @@ import (
 	"image/jpeg"
 	"math"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/agent"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"golang.org/x/image/draw"
+	"golang.org/x/text/unicode/norm"
+)
+
+var (
+	hintSingleCharBadTailRe = regexp.MustCompile(`^(?:[0-9a-zA-Z_]|\.[0-9]|\s*/\s*[0-9a-zA-Z]|\s*(?:个|步|种|次|组|条|项|行|列|题|页|分|元|名|位|处|类|倍|根|解|层|段|部分|情况|条件|方程|未知数|变量|参数))`)
+	hintSingleCharReplacer  = strings.NewReplacer("$", "", "{", "", "}", "", "\\", "", "（", "(", "）", ")")
+	hintTrueGiveawayRe      = regexp.MustCompile(`(?i)(?:等于|结果为|结果是|答案是|答案为|判断为|结论为|结论是|应填|应选|得|为|是|=)\s*(?:对|正确|√|✓|✔|true|t)`)
+	hintFalseGiveawayRe     = regexp.MustCompile(`(?i)(?:等于|结果为|结果是|答案是|答案为|判断为|结论为|结论是|应填|应选|得|为|是|=)\s*(?:错|错误|×|✗|✘|false|f)`)
 )
 
 func buildSocraticStudentHintPrompts(hCtx studentHintContext, step int, draft string, hasImage bool) (string, string) {
@@ -64,7 +73,7 @@ func buildSocraticStudentHintPrompts(hCtx studentHintContext, step int, draft st
 
 func normalizeAnswerCheckText(s string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
+	for _, r := range strings.ToLower(norm.NFKC.String(s)) {
 		switch r {
 		case ' ', '\t', '\r', '\n', '$', '{', '}', '\\':
 			continue
@@ -73,6 +82,40 @@ func normalizeAnswerCheckText(s string) string {
 		}
 	}
 	return b.String()
+}
+
+func matchesSingleCharHintSecret(text, normSec string) bool {
+	cleaned := hintSingleCharReplacer.Replace(strings.ToLower(norm.NFKC.String(text)))
+	re := regexp.MustCompile(`(?:等于|结果为|结果是|答案是|答案为|值为|值是|判断为|结论为|结论是|应填|应选|得到|得|为|是|=)\s*` + regexp.QuoteMeta(normSec))
+	for _, loc := range re.FindAllStringIndex(cleaned, -1) {
+		if !hintSingleCharBadTailRe.MatchString(cleaned[loc[1]:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesChoiceLetterHintLeak(text, letters string) bool {
+	normStr := norm.NFKC.String(text)
+	re := regexp.MustCompile(`(?i)(?:选|选项|答案|应选|故选)\s*[:：]?\s*` + regexp.QuoteMeta(letters))
+	for _, loc := range re.FindAllStringIndex(normStr, -1) {
+		tail := normStr[loc[1]:]
+		if len(tail) == 0 || !((tail[0] >= '0' && tail[0] <= '9') || (tail[0] >= 'a' && tail[0] <= 'z') || (tail[0] >= 'A' && tail[0] <= 'Z') || tail[0] == '_') {
+			return true
+		}
+	}
+	optRe := regexp.MustCompile(`(?i)选项\s*` + regexp.QuoteMeta(letters) + `\s*(?:正确|对|符合)`)
+	return optRe.MatchString(normStr)
+}
+
+func matchesBoolGiveawayRe(text string, re *regexp.Regexp) bool {
+	cleaned := hintSingleCharReplacer.Replace(norm.NFKC.String(text))
+	for _, loc := range re.FindAllStringIndex(cleaned, -1) {
+		if !hintSingleCharBadTailRe.MatchString(cleaned[loc[1]:]) {
+			return true
+		}
+	}
+	return false
 }
 
 func leaksHiddenAnswer(text string, secretAnswers []string) bool {
@@ -88,15 +131,25 @@ func leaksHiddenAnswer(text string, secretAnswers []string) bool {
 		if normSec == "" {
 			continue
 		}
-		// Multi-character answer token (e.g. "-4", "2x-4", "\frac{1}{2}") must never be echoed verbatim.
+		if normText == normSec {
+			return true
+		}
 		if len([]rune(normSec)) >= 2 && strings.Contains(normText, normSec) {
 			return true
 		}
-		// Single-letter choice option (A/B/C/D): block explicit "选A" / "选 B" / "选项A正确" giveaways.
-		if len(normSec) == 1 && normSec[0] >= 'a' && normSec[0] <= 'f' {
-			upper := strings.ToUpper(normSec)
-			if strings.Contains(text, "选"+upper) || strings.Contains(text, "选 "+upper) ||
-				strings.Contains(text, "选项"+upper+"正确") || strings.Contains(text, "答案"+upper) {
+		if len([]rune(normSec)) == 1 && matchesSingleCharHintSecret(text, normSec) {
+			return true
+		}
+		if letters, ok := parsePureChoiceLetters(sec); ok {
+			if matchesChoiceLetterHintLeak(text, letters) {
+				return true
+			}
+		}
+		if bVal, ok := parseBooleanAnswerValue(sec); ok {
+			if bVal && matchesBoolGiveawayRe(text, hintTrueGiveawayRe) {
+				return true
+			}
+			if !bVal && matchesBoolGiveawayRe(text, hintFalseGiveawayRe) {
 				return true
 			}
 		}
@@ -179,15 +232,6 @@ func (s *Service) executeStudentHintAsk(ctx context.Context, req agent.RunReques
 		return nil, errServiceUnavailable("当前暂无可用的共享 AI 辅导引擎")
 	}
 	return eng.Run(ctx, req)
-}
-
-func (s *Service) recordStudentAuxUsage(ownerID string, meta agent.AIMeta) {
-	s.hookMu.RLock()
-	fn := s.recordAuxUsage
-	s.hookMu.RUnlock()
-	if fn != nil {
-		fn(ownerID, meta)
-	}
 }
 
 func decodeHintDraftImage(rawInput, declaredMime string) (cleanB64 string, mime string, err error) {
@@ -275,58 +319,4 @@ func (s *Service) canStudentReadPoolQuestionViaOtherBatch(ctx context.Context, s
 			  )
 		)`, studentID, questionID, excludeMistakeID).Scan(&allowed)
 	return allowed, err
-}
-
-func (s *Service) resolveStudentSharedModel(ctx context.Context, studentID string) (*agent.ModelConfig, error) {
-	s.hookMu.RLock()
-	override := s.hintAskOverride
-	eng := s.engine
-	box := s.box
-	s.hookMu.RUnlock()
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT p.id, p.api, p.base_url, p.model, p.thinking, p.encrypted_key, p.input_cost, p.output_cost, u.role
-		FROM providers p
-		JOIN users u ON u.id = p.owner_id
-		WHERE (p.shared = true OR p.owner_id = $1) AND NOT u.disabled
-		ORDER BY (p.owner_id = $1) DESC, p.created_at ASC, p.id COLLATE "C" ASC`,
-		studentID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var id, api, baseURL, model, thinking, encKey, ownerRole string
-		var inCost, outCost float64
-		if sErr := rows.Scan(&id, &api, &baseURL, &model, &thinking, &encKey, &inCost, &outCost, &ownerRole); sErr != nil {
-			return nil, sErr
-		}
-		plainKey := "stub-key"
-		if box != nil {
-			opened, oErr := box.Open(encKey, id)
-			if oErr != nil {
-				continue
-			}
-			plainKey = opened
-		} else if override == nil {
-			continue
-		}
-		if override == nil && eng == nil {
-			break
-		}
-		return &agent.ModelConfig{
-			ProviderID: id,
-			Model:      model,
-			API:        api,
-			BaseURL:    baseURL,
-			APIKey:     plainKey,
-			Admin:      ownerRole == "admin",
-			InputCost:  inCost,
-			OutputCost: outCost,
-			Thinking:   thinking,
-		}, nil
-	}
-	return nil, errServiceUnavailable("当前暂无可用的共享 AI 辅导引擎，请稍后再试或联系老师配置")
 }

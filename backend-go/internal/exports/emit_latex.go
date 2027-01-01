@@ -28,10 +28,14 @@ func EmitLaTeX(w io.Writer, doc *ExportDocument, opts RenderOptions) error {
 		writeLaTeXQuestion(&bw, doc, idx, q, opts)
 	}
 
-	if opts.ShowAnswers {
+	if opts.ShowAnswers || opts.IncludeStudentWrong {
 		entries := CollectAnswerEntries(doc.Questions, opts)
 		if len(entries) > 0 {
-			bw.writeStr("\\clearpage\n\n\\section*{参考答案与解析}\n\n")
+			secTitle := "参考答案与解析"
+			if !opts.ShowAnswers {
+				secTitle = "原错解记录"
+			}
+			bw.writeStr("\\clearpage\n\n\\section*{" + secTitle + "}\n\n")
 			for _, e := range entries {
 				bw.writeStr("\\paragraph{" + EscapeTeXText(e.Heading) + "}\n")
 				if e.StudentWrongLatex != "" {

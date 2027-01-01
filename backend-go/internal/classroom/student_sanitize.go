@@ -1,6 +1,19 @@
 package classroom
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"regexp"
+	"strings"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+var (
+	reSanitizeTextWrap  = regexp.MustCompile(`\\(?:text|mathrm|mathbf|textbf)\s*\{\s*([^{}]*?)\s*\}`)
+	reSanitizeProofOnly = regexp.MustCompile(`^(?:证明)?(?:见解析|略|如上|证明略|证明过程略|成立)[。.!！]?$`)
+	rePureChoiceLetters = regexp.MustCompile(`^[A-H]{1,4}$`)
+)
 
 // Returned feedback still reads the live question bank. Its parts and
 // options must not reintroduce private storage keys next to the snapshot.
@@ -90,8 +103,19 @@ func sanitizePartResultsForStudent(raw []byte, showAnswers bool) json.RawMessage
 }
 
 func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool, maskCorrectOracle ...bool) json.RawMessage {
-	if showAnswers || len(raw) == 0 {
+	if len(raw) == 0 {
 		return raw
+	}
+	if showAnswers {
+		if !bytes.Contains(raw, []byte(`"antiOracle"`)) {
+			return raw
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+			return raw
+		}
+		delete(m, "antiOracle")
+		return mustJSON(m)
 	}
 	var m map[string]any
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -101,7 +125,8 @@ func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool,
 		return raw
 	}
 	verdict := m["verdict"]
-	mask := len(maskCorrectOracle) > 0 && maskCorrectOracle[0]
+	storedAntiOracle, _ := m["antiOracle"].(bool)
+	mask := (len(maskCorrectOracle) > 0 && maskCorrectOracle[0]) || storedAntiOracle
 	out := map[string]any{
 		"verdict":         verdict,
 		"summary":         "",
@@ -121,4 +146,107 @@ func sanitizeCorrectionAiReviewForStudent(raw json.RawMessage, showAnswers bool,
 		out["model"] = mdl
 	}
 	return mustJSON(out)
+}
+
+func unwrapMathAnswerText(raw string) string {
+	s := strings.TrimSpace(norm.NFKC.String(raw))
+	for len(s) >= 2 && s[0] == '$' && s[len(s)-1] == '$' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if strings.HasPrefix(s, `\(`) && strings.HasSuffix(s, `\)`) {
+		s = strings.TrimSpace(s[2 : len(s)-2])
+	}
+	s = reSanitizeTextWrap.ReplaceAllString(s, "$1")
+	return strings.TrimRight(strings.TrimSpace(s), "。.，,；;")
+}
+
+func parseBooleanAnswerValue(raw string) (bool, bool) {
+	switch strings.ToUpper(unwrapMathAnswerText(raw)) {
+	case "对", "正确", "√", "✓", "✔", "TRUE", "T", "YES", "是":
+		return true, true
+	case "错", "错误", "×", "✗", "✘", "FALSE", "F", "NO", "否":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func parsePureChoiceLetters(raw string) (string, bool) {
+	s := unwrapMathAnswerText(raw)
+	if s == "" {
+		return "", false
+	}
+	cleaned := strings.NewReplacer(" ", "", "\t", "", ",", "", "，", "", "、", "").Replace(strings.ToUpper(s))
+	if cleaned == "T" || cleaned == "F" {
+		// Note: "F" is valid both as choice F and boolean False; callers checking choice letters [A-H] also treat F as objective.
+	}
+	if !rePureChoiceLetters.MatchString(cleaned) && !regexp.MustCompile(`^[A-H]{1,8}$`).MatchString(cleaned) {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func isChoiceAnswer1To4(raw string) bool {
+	cleaned, ok := parsePureChoiceLetters(raw)
+	return ok && rePureChoiceLetters.MatchString(cleaned)
+}
+
+func isShortSingleValueObjectiveText(raw string) bool {
+	s := unwrapMathAnswerText(raw)
+	if s == "" || reSanitizeProofOnly.MatchString(s) || strings.ContainsAny(s, ";；\n") ||
+		strings.Contains(s, "证明") || strings.Contains(s, "解：") || strings.Contains(s, "因为") ||
+		strings.Contains(s, "所以") || strings.Contains(s, "∵") || strings.Contains(s, "∴") {
+		return false
+	}
+	compact := strings.NewReplacer("$", "", "{", "", "}", "", "\\", "", " ", "", "\t", "").Replace(s)
+	return len([]rune(compact)) <= 24
+}
+
+func shouldMaskStudentMistakeOracle(
+	optLayout string,
+	rawOpts, rawStruct []byte,
+	qKind, qAnswer string,
+	qRubric []byte,
+	qNo *string,
+	rawDraft []byte,
+) bool {
+	if optLayout == "in_stem_figure" || len(nonEmptyJSONArray(rawOpts)) > 2 || len(nonEmptyJSONArray(rawStruct)) > 2 {
+		return true
+	}
+	k := strings.TrimSpace(qKind)
+	hasRubric := hasNonEmptyArray(qRubric)
+	if k == "choice" || k == "boolean" || (k == "fill" && !hasRubric) {
+		return true
+	}
+	if _, ok := parseBooleanAnswerValue(qAnswer); ok {
+		return true
+	}
+	if isChoiceAnswer1To4(qAnswer) {
+		return true
+	}
+	if len(rawDraft) > 0 && qNo != nil && strings.TrimSpace(*qNo) != "" {
+		if ds := parseDraftStandard(rawDraft); ds != nil {
+			normNo := normalizeQuestionNo(*qNo)
+			for _, dq := range ds.Questions {
+				if normalizeQuestionNo(dq.No) != normNo {
+					continue
+				}
+				dk := strings.TrimSpace(dq.Kind)
+				dqHasRubric := hasNonEmptyArray(dq.Rubric)
+				if dk == "choice" || dk == "boolean" || (dk == "fill" && !dqHasRubric) {
+					return true
+				}
+				if _, ok := parseBooleanAnswerValue(dq.AnswerLatex); ok {
+					return true
+				}
+				if isChoiceAnswer1To4(dq.AnswerLatex) {
+					return true
+				}
+				if !dqHasRubric && isShortSingleValueObjectiveText(dq.AnswerLatex) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

@@ -10,16 +10,26 @@ import (
 )
 
 type Filter struct {
-	Window  string `json:"window"`
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Source  string `json:"source"`
-	Topic   string `json:"topic"`
-	Mastery string `json:"mastery"`
+	Window         string `json:"window"`
+	From           string `json:"from"`
+	To             string `json:"to"`
+	Source         string `json:"source"`
+	Topic          string `json:"topic"`
+	Mastery        string `json:"mastery"`
+	IncludeUndated bool   `json:"includeUndated"`
 }
 
 func FromQuery(q url.Values) Filter {
-	return Filter{Window: q.Get("window"), From: q.Get("from"), To: q.Get("to"), Source: q.Get("source"), Topic: strings.TrimSpace(q.Get("topic")), Mastery: q.Get("mastery")}
+	undated := strings.TrimSpace(q.Get("includeUndated"))
+	return Filter{
+		Window:         q.Get("window"),
+		From:           q.Get("from"),
+		To:             q.Get("to"),
+		Source:         q.Get("source"),
+		Topic:          strings.TrimSpace(q.Get("topic")),
+		Mastery:        q.Get("mastery"),
+		IncludeUndated: undated == "true" || undated == "1",
+	}
 }
 
 // Schools supply their own midterm and final boundaries. The quarter default

@@ -24,6 +24,7 @@ type Feedback struct {
 
 type Solution struct {
 	Feedback
+	PoolStatus   string
 	AnswerSource string
 	Parts        map[string]Feedback
 }
@@ -59,6 +60,7 @@ func (b gradedBody) matches(stored StoredBody) bool {
 func (q *StoredQuestion) matchSolution(raw json.RawMessage) *Solution {
 	var live struct {
 		gradedBody
+		PoolStatus   string
 		AnswerSource string
 		Parts        []struct {
 			gradedBody
@@ -68,7 +70,12 @@ func (q *StoredQuestion) matchSolution(raw json.RawMessage) *Solution {
 	if json.Unmarshal(raw, &live) != nil || !live.matches(q.StoredBody) || len(live.Parts) != len(q.Parts) {
 		return nil
 	}
-	s := &Solution{Feedback: live.Feedback, AnswerSource: live.AnswerSource, Parts: make(map[string]Feedback, len(live.Parts))}
+	s := &Solution{
+		Feedback:     live.Feedback,
+		PoolStatus:   live.PoolStatus,
+		AnswerSource: live.AnswerSource,
+		Parts:        make(map[string]Feedback, len(live.Parts)),
+	}
 	for i, part := range live.Parts {
 		if part.ID != q.Parts[i].ID || !part.matches(q.Parts[i].StoredBody) {
 			return nil
