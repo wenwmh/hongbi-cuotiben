@@ -20,6 +20,7 @@ type editWriteArgs struct {
 	livePoolQ          *sqlcgen.LockQuestionsByIDsRow
 	lockedItemByID     map[string]sqlcgen.PaperItem
 	lockedPQs          []sqlcgen.LockPaperQuestionsByIDsRow
+	confirmingAnswer   bool
 	nextNo             string
 	nextKind           string
 	nextSlotMax        float64
@@ -55,6 +56,11 @@ type editWriteArgs struct {
 }
 
 func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queries, a editWriteArgs) (PaperQuestionView, []string, error) {
+	if a.confirmingAnswer && a.livePaper.SourceKind != "draft" {
+		if msg := paperConfirmAnswerBlocker(a); msg != "" {
+			return PaperQuestionView{}, nil, errConflict(msg)
+		}
+	}
 	var indexQIDs []string
 	if a.mode == "fork_variant" {
 		hist, err := qtx.CheckPaperPositionHistory(ctx, sqlcgen.CheckPaperPositionHistoryParams{

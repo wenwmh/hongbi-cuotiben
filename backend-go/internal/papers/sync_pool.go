@@ -58,6 +58,9 @@ func syncLinkedMistakesTx(
 	for _, id := range linkedPQIDs {
 		pqSet[id] = true
 	}
+	updatedParts := parseQuestionParts(updated.Parts)
+	suppressAna := isUnverifiedAIQuestion(updated.PoolStatus, updated.AnswerSource) ||
+		findUnresolvedAnalysisWarning(updated.AnalysisLatex, updatedParts) != ""
 	for _, m := range rows {
 		histID := derefStr(m.ResultQuestionID)
 		if histID == "" {
@@ -74,7 +77,7 @@ func syncLinkedMistakesTx(
 			retired[*m.FigureImageKey] = struct{}{}
 		}
 		nextAna := ""
-		if !isUnverifiedAIQuestion(updated.PoolStatus, updated.AnswerSource) {
+		if !suppressAna {
 			if m.OwnerID == updated.OwnerID {
 				nextAna = updated.AnalysisLatex
 			} else if m.BatchPublished != nil && *m.BatchPublished && m.BatchShowAnswers != nil && *m.BatchShowAnswers {

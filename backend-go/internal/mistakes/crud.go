@@ -310,7 +310,11 @@ func (s *Service) editMistakeTx(ctx context.Context, actor Actor, mid string, re
 		if origPQ != nil {
 			stem = origPQ.StemLatex
 			if req.AnalysisLatex == nil {
-				ana = origPQ.AnalysisLatex
+				if isUnverifiedAIQuestion(origPQ.PoolStatus, origPQ.AnswerSource) {
+					ana = ""
+				} else {
+					ana = origPQ.AnalysisLatex
+				}
 			}
 			figSvg = origPQ.FigureSvg
 			if origPQ.FigureImageKey != nil {

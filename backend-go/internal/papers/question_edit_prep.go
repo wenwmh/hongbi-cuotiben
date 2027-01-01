@@ -345,10 +345,14 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	if livePoolQ != nil {
 		stamp = nextUpdatedAt(stamp, livePoolQ.UpdatedAt)
 	}
+	confirmingAnswer := in.req.AnswerSource != nil &&
+		(*in.req.AnswerSource == "teacher" || *in.req.AnswerSource == "official") &&
+		baseAnsSrc != "teacher" && baseAnsSrc != "official"
 	return editWriteArgs{
 		mode: in.mode, pid: in.pid, livePaper: livePaper, lockedPapers: lockedPapers,
 		old: old, existingItem: existingItem, livePoolQ: livePoolQ,
 		lockedItemByID: lockedItemByID, lockedPQs: lockedPQs,
+		confirmingAnswer: confirmingAnswer,
 		nextNo: nextNo, nextKind: nextKind, nextSlotMax: nextSlotMax,
 		nextPoolDefMax: nextPoolDefMax, nextSlotOver: nextSlotOver,
 		normStem: normStem, normJSON: normJSON, normStruct: normStruct, normLayout: normLayout,

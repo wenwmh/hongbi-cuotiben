@@ -233,8 +233,10 @@ func deleteTaxonomy(ctx context.Context, tx pgx.Tx, owner string, n taxonomyNode
 	if children {
 		return errConflict("请先移动或删除下级考点")
 	}
-	// Updating the array directly invokes both 0027 question triggers, including
-	// promotion of the next primary when the previous first tag disappears.
+	// Updating questions.topic_ids BEFORE deleting from taxonomy_nodes invokes the
+	// 0027/0034 triggers while the node name is still resolvable: the deleted official
+	// label is cleanly removed, the next primary is promoted, and any unadopted AI
+	// candidate suggestions in knowledge_points remain preserved.
 	_, err := tx.Exec(ctx, `WITH locked AS (
  SELECT id FROM questions WHERE owner_id=$1 AND subject=$2 AND topic_ids ? $3::text
  ORDER BY id COLLATE "C" FOR UPDATE)

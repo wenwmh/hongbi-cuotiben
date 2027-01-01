@@ -106,3 +106,61 @@ func TestTaxonomyLifecycle(t *testing.T) {
 		t.Fatal(mixed.Body.String())
 	}
 }
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestTaxonomyAppendAndDeletePreservesUnadoptedAICandidatesPG(t *testing.T) {
+	e := setupPGEnv(t)
+	ctx := t.Context()
+	call := func(method, path string, body any, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := e.do(e.teacher1.Cookie, method, "/api/"+path, body)
+		if rec.Code != status {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body.String())
+		}
+		return rec
+	}
+	type node struct {
+		ID string
+	}
+	root := decodeJSON[node](t, call("POST", "taxonomy", map[string]string{"name": "几何", "subject": "数学"}, 201))
+	leaf := decodeJSON[node](t, call("POST", "taxonomy", map[string]string{"name": "圆", "subject": "数学", "parentId": root.ID}, 201))
+
+	if _, err := e.pg.Pool.Exec(ctx, `INSERT INTO questions(id,owner_id,subject,stem_latex,knowledge_points,created_at,updated_at)
+ VALUES ('q-ai',$1,'数学','圆与切线综合题','["圆","AI建议切线","AI建议垂径定理"]',now(),now())`, e.teacher1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	readTopics := func() (string, string) {
+		t.Helper()
+		var kps, tids string
+		if err := e.pg.Pool.QueryRow(ctx, `SELECT knowledge_points::text, topic_ids::text FROM questions WHERE id='q-ai'`).Scan(&kps, &tids); err != nil {
+			t.Fatal(err)
+		}
+		return kps, tids
+	}
+
+	// 1. Append an official taxonomy node -> MUST keep unadopted AI candidate labels intact!
+	call("POST", "questions/batch-taxonomy", map[string]any{
+		"questionIds": []string{"q-ai"}, "mode": "append", "topicIds": []string{root.ID},
+	}, 200)
+	kps, tids := readTopics()
+	if kps != `["圆", "几何", "AI建议切线", "AI建议垂径定理"]` || !strings.Contains(tids, leaf.ID) || !strings.Contains(tids, root.ID) {
+		t.Fatalf("append lost unadopted AI candidates: kps=%s tids=%s", kps, tids)
+	}
+
+	// 2. Delete official taxonomy node "圆" -> removes "圆", promotes "几何" to primary, keeps both unadopted AI candidates!
+	call("DELETE", "taxonomy/"+leaf.ID, nil, 204)
+	kps, tids = readTopics()
+	if kps != `["几何", "AI建议切线", "AI建议垂径定理"]` || tids != `["`+root.ID+`"]` {
+		t.Fatalf("DELETE /api/taxonomy lost AI candidates or failed to remove deleted official node: kps=%s tids=%s", kps, tids)
+	}
+
+	// 3. Replace mode explicitly clears unadopted AI candidates (even when official topic_ids set is unchanged).
+	call("POST", "questions/batch-taxonomy", map[string]any{
+		"questionIds": []string{"q-ai"}, "mode": "replace", "topicIds": []string{root.ID},
+	}, 200)
+	kps, tids = readTopics()
+	if kps != `["几何"]` || tids != `["`+root.ID+`"]` {
+		t.Fatalf("replace mode must clear unadopted AI candidates: kps=%s tids=%s", kps, tids)
+	}
+}

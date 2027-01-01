@@ -193,6 +193,8 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 
 		conflict := histQID != "" && m.QuestionID != nil && *m.QuestionID != "" && histQID != *m.QuestionID
 		lostIdentity := (m.QuestionID == nil || *m.QuestionID == "") && slot != nil && matchedSlot == nil
+		unverifiedAI := (matchedSlot != nil && isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource)) ||
+			(authPool != nil && isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource))
 		if conflict || lostIdentity {
 			if histQID != "" {
 				hCopy := histQID
@@ -201,13 +203,23 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 			if matchedSlot != nil {
 				idCopy := matchedSlot.ID
 				effPQID = &idCopy
-				stemLatex, analysisLatex = matchedSlot.StemLatex, matchedSlot.AnalysisLatex
+				stemLatex = matchedSlot.StemLatex
+				if isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) {
+					analysisLatex = ""
+				} else {
+					analysisLatex = matchedSlot.AnalysisLatex
+				}
 				figImg, figSvg, figMode = matchedSlot.FigureImageKey, matchedSlot.FigureSvg, matchedSlot.FigureMode
 				normText = matchedSlot.NormalizedText
 			} else {
 				effPQID = nil
 				if authPool != nil && authPool.ID == histQID {
-					stemLatex, analysisLatex = authPool.StemLatex, authPool.AnalysisLatex
+					stemLatex = authPool.StemLatex
+					if isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource) {
+						analysisLatex = ""
+					} else {
+						analysisLatex = authPool.AnalysisLatex
+					}
 					figImg, figSvg, figMode = authPool.FigureImageKey, authPool.FigureSvg, authPool.FigureMode
 					normText = authPool.NormalizedText
 				} else {
@@ -222,6 +234,9 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 		} else if slot != nil && matchedSlot == nil {
 			effPQID = nil
 		}
+		if unverifiedAI {
+			analysisLatex = ""
+		}
 
 		partsRaw := json.RawMessage("[]")
 		optsRaw := json.RawMessage("[]")
@@ -231,6 +246,9 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 			partsRaw = nonEmptyJSONArray(matchedSlot.Parts)
 		} else if authPool != nil {
 			partsRaw = nonEmptyJSONArray(authPool.Parts)
+		}
+		if unverifiedAI {
+			partsRaw = stripPartsAnalysis(partsRaw)
 		}
 		if matchedSlot != nil && hasNonEmptyJSONArray(matchedSlot.OptionsJson) {
 			optsRaw = nonEmptyJSONArray(matchedSlot.OptionsJson)
@@ -307,4 +325,27 @@ func (s *Service) attachSources(ctx context.Context, rows []mistakeRow, metaMap 
 		})
 	}
 	return out, nil
+}
+
+func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
+	if poolStatus != "" {
+		return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
+	}
+	return answerSource == "ai_generated" || answerSource == "ai_unverified"
+}
+
+func stripPartsAnalysis(raw json.RawMessage) json.RawMessage {
+	arr := nonEmptyJSONArray(raw)
+	if string(arr) == "[]" {
+		return arr
+	}
+	var items []map[string]json.RawMessage
+	if err := json.Unmarshal(arr, &items); err != nil || items == nil {
+		return json.RawMessage("[]")
+	}
+	emptyStr := json.RawMessage(`""`)
+	for _, it := range items {
+		it["analysisLatex"] = emptyStr
+	}
+	return mustJSON(items)
 }

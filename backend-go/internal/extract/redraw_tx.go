@@ -1,7 +1,9 @@
 package extract
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 )
 
 func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Request) error {
@@ -100,9 +103,10 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 		times = append(times, liveQ.UpdatedAt)
 		stamp := nextMonotonicTime(times...)
 		svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
+		nextPoolStatus := resolveRedrawnPoolStatus(liveQ, redrawn, lockedPapers)
 		updatedQ, err := qtx.UpdateQuestionRedrawFields(opCtx, sqlcgen.UpdateQuestionRedrawFieldsParams{
 			ID: liveQ.ID, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
-			FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp,
+			FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp, PoolStatus: nextPoolStatus,
 		})
 		if err != nil {
 			return err
@@ -291,10 +295,11 @@ func (s *Service) commitRedrawPaperQuestionTx(
 		times = append(times, lockedTarget[0].UpdatedAt)
 		stamp := nextMonotonicTime(times...)
 		svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
+		nextPoolStatus := resolveRedrawnPoolStatus(lq, redrawn, lockedPapers)
 
 		if _, err := qtx.UpdateQuestionRedrawFields(opCtx, sqlcgen.UpdateQuestionRedrawFieldsParams{
 			ID: qid, FigureSvg: &svg, FigureTikz: &tikz, DiagramSpec: redrawn.DiagramSpec,
-			FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp,
+			FigureKind: redrawn.FigureKind, FigureMode: "svg", UpdatedAt: stamp, PoolStatus: nextPoolStatus,
 		}); err != nil {
 			return err
 		}
@@ -316,4 +321,39 @@ func (s *Service) commitRedrawPaperQuestionTx(
 		return nil
 	})
 	return updatedPQ, err
+}
+
+func resolveRedrawnPoolStatus(
+	liveQ sqlcgen.LockQuestionByIDRow,
+	redrawn *redrawnOutput,
+	lockedPapers map[string]sqlcgen.Paper,
+) string {
+	var opts []figures.StructuredOption
+	if len(liveQ.StructuredOptions) > 0 {
+		_ = json.Unmarshal(liveQ.StructuredOptions, &opts)
+	}
+	onlyDraft := len(lockedPapers) > 0
+	for _, p := range lockedPapers {
+		if p.SourceKind != "draft" {
+			onlyDraft = false
+			break
+		}
+	}
+	svg, tikz := redrawn.FigureSvg, redrawn.FigureTikz
+	specTrim := bytes.TrimSpace(redrawn.DiagramSpec)
+	return figures.ResolvePoolStatusAfterFigureUpdate(figures.FigureStatusInput{
+		CurrentPoolStatus: liveQ.PoolStatus,
+		StemLatex:         liveQ.StemLatex,
+		OptionLayout:      liveQ.OptionLayout,
+		AnalysisLatex:     liveQ.AnalysisLatex,
+		AnswerSource:      liveQ.AnswerSource,
+		FigureKind:        redrawn.FigureKind,
+		FigureImageKey:    liveQ.FigureImageKey,
+		FigureSvg:         &svg,
+		FigureTikz:        &tikz,
+		HasDiagramSpec:    len(specTrim) > 0 && !bytes.Equal(specTrim, []byte("null")),
+		StructuredOptions: opts,
+		Parts:             decodePartsJSON(liveQ.Parts),
+		OnlyDraftPapers:   onlyDraft,
+	})
 }

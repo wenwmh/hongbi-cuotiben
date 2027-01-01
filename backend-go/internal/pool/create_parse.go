@@ -33,6 +33,7 @@ type createQuestionPayload struct {
 }
 
 type parsedCreateQuestion struct {
+	HasPoolStatus     bool
 	PoolStatus        string
 	Subject           string
 	Kind              string
@@ -86,6 +87,7 @@ func parseCreateQuestionPayload(p createQuestionPayload) (*parsedCreateQuestion,
 		if p.PoolStatus.Null || json.Unmarshal(p.PoolStatus.Raw, &out.PoolStatus) != nil || !validPoolStatus(out.PoolStatus) {
 			return nil, errBad("数据校验失败")
 		}
+		out.HasPoolStatus = true
 	}
 	if p.Subject.Set {
 		if p.Subject.Null || json.Unmarshal(p.Subject.Raw, &out.Subject) != nil || !validSafeText(out.Subject, 200) {

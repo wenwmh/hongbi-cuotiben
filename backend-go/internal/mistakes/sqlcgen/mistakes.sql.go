@@ -626,7 +626,7 @@ func (q *Queries) ListMistakeSourcesByResultIDs(ctx context.Context, arg ListMis
 
 const listPaperQuestionsByIDs = `-- name: ListPaperQuestionsByIDs :many
 SELECT
-  pi.id, pi.owner_id, pi.question_id, q.stem_latex, q.analysis_latex, q.figure_svg, q.figure_image_key, q.figure_mode,
+  pi.id, pi.owner_id, pi.question_id, q.pool_status, q.stem_latex, q.analysis_latex, q.figure_svg, q.figure_image_key, q.figure_mode,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.options_json, q.structured_options, q.option_layout, q.figure_kind, q.answer_source, q.normalized_text
 FROM paper_items pi
@@ -638,6 +638,7 @@ type ListPaperQuestionsByIDsRow struct {
 	ID                string
 	OwnerID           string
 	QuestionID        string
+	PoolStatus        string
 	StemLatex         string
 	AnalysisLatex     string
 	FigureSvg         *string
@@ -665,6 +666,7 @@ func (q *Queries) ListPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 			&i.ID,
 			&i.OwnerID,
 			&i.QuestionID,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.AnalysisLatex,
 			&i.FigureSvg,
@@ -690,7 +692,7 @@ func (q *Queries) ListPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 
 const listPoolQuestionsByIDs = `-- name: ListPoolQuestionsByIDs :many
 SELECT
-  id, owner_id, stem_latex, analysis_latex, figure_svg, figure_image_key, figure_mode,
+  id, owner_id, pool_status, stem_latex, analysis_latex, figure_svg, figure_image_key, figure_mode,
   parts, options_json, structured_options, option_layout, figure_kind, answer_source, normalized_text
 FROM questions
 WHERE id = ANY($1::text[])
@@ -699,6 +701,7 @@ WHERE id = ANY($1::text[])
 type ListPoolQuestionsByIDsRow struct {
 	ID                string
 	OwnerID           string
+	PoolStatus        string
 	StemLatex         string
 	AnalysisLatex     string
 	FigureSvg         *string
@@ -725,6 +728,7 @@ func (q *Queries) ListPoolQuestionsByIDs(ctx context.Context, dollar_1 []string)
 		if err := rows.Scan(
 			&i.ID,
 			&i.OwnerID,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.AnalysisLatex,
 			&i.FigureSvg,
@@ -914,7 +918,7 @@ func (q *Queries) LockMistakesByIDs(ctx context.Context, dollar_1 []string) ([]L
 
 const lockPaperQuestionKeyShareByID = `-- name: LockPaperQuestionKeyShareByID :one
 SELECT
-  pi.id, pi.paper_id, pi.owner_id, pi.question_id, q.stem_latex, q.analysis_latex,
+  pi.id, pi.paper_id, pi.owner_id, pi.question_id, q.pool_status, q.stem_latex, q.analysis_latex,
   q.figure_svg, q.figure_image_key, q.figure_mode, q.knowledge_points,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.options_json, q.structured_options, q.option_layout,
@@ -930,6 +934,7 @@ type LockPaperQuestionKeyShareByIDRow struct {
 	PaperID           string
 	OwnerID           string
 	QuestionID        string
+	PoolStatus        string
 	StemLatex         string
 	AnalysisLatex     string
 	FigureSvg         *string
@@ -952,6 +957,7 @@ func (q *Queries) LockPaperQuestionKeyShareByID(ctx context.Context, id string) 
 		&i.PaperID,
 		&i.OwnerID,
 		&i.QuestionID,
+		&i.PoolStatus,
 		&i.StemLatex,
 		&i.AnalysisLatex,
 		&i.FigureSvg,

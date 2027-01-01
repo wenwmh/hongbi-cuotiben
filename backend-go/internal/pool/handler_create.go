@@ -75,6 +75,16 @@ func (s *Service) handleCreateQuestion(w http.ResponseWriter, r *http.Request) e
 	if err := validateNormalizedContent(norm); err != nil {
 		return err
 	}
+	resolvedStatus, err := resolveCreatedPoolStatus(
+		fields.HasPoolStatus, fields.PoolStatus, fields.AnswerSource,
+		norm.StemLatex, fields.AnalysisLatex, fields.FigureKind, norm.OptionLayout,
+		uploadedKey, norm.FigureSvg, fields.FigureTikz,
+		hasNonNullJSONBytes(fields.DiagramSpec), norm.StructuredOptions, norm.Parts,
+	)
+	if err != nil {
+		return err
+	}
+	fields.PoolStatus = resolvedStatus
 
 	findMatching := func(ctx context.Context, q *sqlcgen.Queries) (*PoolQuestionView, error) {
 		rows, err := q.ListQuestionsByOwnerFingerprint(ctx, sqlcgen.ListQuestionsByOwnerFingerprintParams{

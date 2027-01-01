@@ -249,13 +249,30 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 		if err != nil {
 			return nil, err
 		}
+		parsedOpts := parseStructuredOptions(patch.structuredOptions)
+		parsedParts := parseParts(patch.parts)
 		fp := ComputeQuestionFingerprint(
 			livePoolQ.Kind,
 			livePoolQ.StemLatex,
-			parseStructuredOptions(patch.structuredOptions),
+			parsedOpts,
 			parseStringSlice(patch.optionsJSON),
-			parseParts(patch.parts),
+			parsedParts,
 		)
+		nextPoolStatus := ResolvePoolStatusAfterFigureUpdate(FigureStatusInput{
+			CurrentPoolStatus: livePoolQ.PoolStatus,
+			StemLatex:         livePoolQ.StemLatex,
+			OptionLayout:      patch.optionLayout,
+			AnalysisLatex:     livePoolQ.AnalysisLatex,
+			AnswerSource:      livePoolQ.AnswerSource,
+			FigureKind:        patch.figureKind,
+			FigureImageKey:    patch.figureImageKey,
+			FigureSvg:         patch.figureSvg,
+			FigureTikz:        patch.figureTikz,
+			HasDiagramSpec:    hasNonNullJSONBytes(patch.diagramSpec),
+			StructuredOptions: parsedOpts,
+			Parts:             parsedParts,
+			OnlyDraftPapers:   isOnlyDraftLockedPapers(lockedPapers),
+		})
 		if err := qtx.UpdateQuestionFigureFields(ctx, sqlcgen.UpdateQuestionFigureFieldsParams{
 			ID:                 livePoolQ.ID,
 			FigureKind:         patch.figureKind,
@@ -271,6 +288,7 @@ func (s *Service) runFigureMutationTxOnce(ctx context.Context, req figureMutatio
 			Parts:              patch.parts,
 			ContentFingerprint: fp,
 			UpdatedAt:          nextUpdatedAt(livePoolQ.UpdatedAt, stamp),
+			PoolStatus:         nextPoolStatus,
 		}); err != nil {
 			return nil, err
 		}

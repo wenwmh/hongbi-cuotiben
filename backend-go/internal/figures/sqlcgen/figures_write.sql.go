@@ -193,19 +193,20 @@ func (q *Queries) LockLinkedMistakes(ctx context.Context, arg LockLinkedMistakes
 
 const lockPaperByID = `-- name: LockPaperByID :one
 SELECT
-  id, owner_id, title, status, page_count, updated_at
+  id, owner_id, title, status, page_count, source_kind, updated_at
 FROM papers
 WHERE id = $1
 FOR UPDATE
 `
 
 type LockPaperByIDRow struct {
-	ID        string
-	OwnerID   string
-	Title     string
-	Status    string
-	PageCount int32
-	UpdatedAt time.Time
+	ID         string
+	OwnerID    string
+	Title      string
+	Status     string
+	PageCount  int32
+	SourceKind string
+	UpdatedAt  time.Time
 }
 
 func (q *Queries) LockPaperByID(ctx context.Context, id string) (LockPaperByIDRow, error) {
@@ -217,6 +218,7 @@ func (q *Queries) LockPaperByID(ctx context.Context, id string) (LockPaperByIDRo
 		&i.Title,
 		&i.Status,
 		&i.PageCount,
+		&i.SourceKind,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -319,7 +321,8 @@ func (q *Queries) LockPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 
 const lockQuestionByID = `-- name: LockQuestionByID :one
 SELECT
-  id, owner_id, kind, stem_latex, options_json, structured_options, option_layout, parts,
+  id, owner_id, pool_status, kind, stem_latex, options_json, structured_options, option_layout, parts,
+  analysis_latex, answer_source,
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption, figure_image_key,
   figure_mode, content_fingerprint, updated_at
 FROM questions
@@ -330,12 +333,15 @@ FOR UPDATE
 type LockQuestionByIDRow struct {
 	ID                 string
 	OwnerID            string
+	PoolStatus         string
 	Kind               string
 	StemLatex          string
 	OptionsJson        []byte
 	StructuredOptions  []byte
 	OptionLayout       string
 	Parts              []byte
+	AnalysisLatex      string
+	AnswerSource       string
 	FigureKind         string
 	DiagramSpec        []byte
 	FigureSvg          *string
@@ -353,12 +359,15 @@ func (q *Queries) LockQuestionByID(ctx context.Context, id string) (LockQuestion
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,
+		&i.PoolStatus,
 		&i.Kind,
 		&i.StemLatex,
 		&i.OptionsJson,
 		&i.StructuredOptions,
 		&i.OptionLayout,
 		&i.Parts,
+		&i.AnalysisLatex,
+		&i.AnswerSource,
 		&i.FigureKind,
 		&i.DiagramSpec,
 		&i.FigureSvg,
@@ -470,7 +479,8 @@ SET
   option_layout = $11,
   parts = $12,
   content_fingerprint = $13,
-  updated_at = $14
+  updated_at = $14,
+  pool_status = $15
 WHERE id = $1
 `
 
@@ -489,6 +499,7 @@ type UpdateQuestionFigureFieldsParams struct {
 	Parts              []byte
 	ContentFingerprint string
 	UpdatedAt          time.Time
+	PoolStatus         string
 }
 
 func (q *Queries) UpdateQuestionFigureFields(ctx context.Context, arg UpdateQuestionFigureFieldsParams) error {
@@ -507,6 +518,7 @@ func (q *Queries) UpdateQuestionFigureFields(ctx context.Context, arg UpdateQues
 		arg.Parts,
 		arg.ContentFingerprint,
 		arg.UpdatedAt,
+		arg.PoolStatus,
 	)
 	return err
 }

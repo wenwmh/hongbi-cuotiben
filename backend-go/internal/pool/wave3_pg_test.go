@@ -109,9 +109,23 @@ func TestQuestionArchiveGateAndCatalog(t *testing.T) {
 	if b.PoolStatus != "incomplete" || b.FigureImageKey == nil || !history.UnreviewedBitmap(*b.FigureImageKey) {
 		t.Fatal(b)
 	}
-	// Even a later status change must not make a Word-style bitmap publishable.
-	if _, err := e.pg.Pool.Exec(ctx, `UPDATE questions SET pool_status='verified' WHERE id=$1`, b.ID); err != nil {
-		t.Fatal(err)
+	// Real HTTP PATCH / verify MUST reject promoting an unreviewed docx-* bitmap to verified with 409!
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{"patch errata verified", http.MethodPatch, "/api/questions/" + b.ID, map[string]any{"poolStatus": "verified"}},
+		{"patch fork_variant verified", http.MethodPatch, "/api/questions/" + b.ID, map[string]any{"editMode": "fork_variant", "poolStatus": "verified"}},
+		{"post verify", http.MethodPost, "/api/questions/" + b.ID + "/verify", nil},
+	} {
+		if r := e.do(e.teacher2.Cookie, tc.method, tc.path, tc.body); r.Code != http.StatusConflict {
+			t.Fatalf("%s on docx-* unreviewed bitmap must return 409, got %d %s", tc.name, r.Code, r.Body.String())
+		}
+	}
+	if bAfter := get(1); bAfter.PoolStatus != "incomplete" {
+		t.Fatalf("unreviewed docx-* question must remain incomplete, got %q", bAfter.PoolStatus)
 	}
 	for id, want := range map[string]int{v.ID: http.StatusCreated, b.ID: http.StatusConflict} {
 		resp := e.do(e.teacher2.Cookie, "POST", "/api/papers/assemble", map[string]any{
@@ -145,8 +159,8 @@ func TestStorageOrphansProtectsRetiredAndNestedKeys(t *testing.T) {
 			}
 		}
 	}
-	_, err := e.pg.Pool.Exec(ctx, `INSERT INTO questions(id,owner_id,stem_latex,figure_kind,figure_image_key,created_at,updated_at)
- VALUES('q',$1,'题目','geometry',$2,now(),now())`, e.teacher1.ID, keys[0])
+	_, err := e.pg.Pool.Exec(ctx, `INSERT INTO questions(id,owner_id,pool_status,stem_latex,figure_kind,figure_image_key,created_at,updated_at)
+ VALUES('q',$1,'candidate','题目','geometry',$2,now(),now())`, e.teacher1.ID, keys[0])
 	if err != nil {
 		t.Fatal(err)
 	}

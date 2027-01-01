@@ -347,24 +347,13 @@ func (s *Service) runPatchTx(
 		nextAnsSrc = patch.AnswerSource
 	}
 
-	verifyErr := checkQuestionVerifyReadiness(
-		norm.StemLatex, nextAna, nextFigKind, norm.OptionLayout,
-		nextFigKey, norm.FigureSvg, nextFigTikz,
-		hasNonNullJSONBytes(nextDiagSpec), norm.StructuredOptions, norm.Parts, true,
+	nextPoolStatus, nextAnsSrc, err = resolvePatchedPoolState(
+		live.PoolStatus, live.AnswerSource, patch, norm,
+		nextPoolStatus, nextAnsSrc, nextAna, nextFigKind,
+		nextFigKey, nextFigTikz, nextDiagSpec,
 	)
-	if patch.HasPoolStatus && patch.PoolStatus == "verified" {
-		if verifyErr != "" {
-			return patchTxOutcome{}, errConflict(verifyErr)
-		}
-		if patch.HasAnswerSource && (patch.AnswerSource == "ai_generated" || patch.AnswerSource == "ai_unverified") {
-			return patchTxOutcome{}, errConflict("未确认的 AI 答案来源不可直接标记为已审入库，请先确认参考答案")
-		}
-		if needsTeacherAnswerSource(nextAnsSrc) {
-			nextAnsSrc = "teacher"
-		}
-	} else if !patch.HasPoolStatus && (live.PoolStatus == "candidate" || live.PoolStatus == "incomplete") &&
-		(nextAnsSrc == "teacher" || nextAnsSrc == "official") && verifyErr == "" {
-		nextPoolStatus = "verified"
+	if err != nil {
+		return patchTxOutcome{}, err
 	}
 
 	textChanged := norm.NormalizedText != live.NormalizedText

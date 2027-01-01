@@ -108,6 +108,8 @@ func (s *Service) syncLinkedMistakesTx(
 	}
 	qid := p.Updated.ID
 
+	suppressAnalysis := isUnverifiedAIQuestion(p.Updated.PoolStatus, p.Updated.AnswerSource) ||
+		findUnresolvedAnalysisWarning(p.Updated.AnalysisLatex, p.Updated.Parts) != ""
 	for _, m := range rows {
 		// Historical conflict guard matching apps/api/src/linked-mistakes.ts.
 		histID := derefStr(m.ResultQuestionID)
@@ -129,7 +131,7 @@ func (s *Service) syncLinkedMistakesTx(
 		}
 
 		nextAnalysis := ""
-		if !isUnverifiedAIQuestion(p.Updated.PoolStatus, p.Updated.AnswerSource) {
+		if !suppressAnalysis {
 			if m.OwnerID == p.Updated.OwnerID {
 				nextAnalysis = p.Updated.AnalysisLatex
 			} else if m.BatchPublished != nil && *m.BatchPublished && m.BatchShowAnswers != nil && *m.BatchShowAnswers {

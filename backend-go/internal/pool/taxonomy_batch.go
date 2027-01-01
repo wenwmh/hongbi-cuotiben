@@ -71,9 +71,9 @@ func (s *Service) batchTaxonomy(w http.ResponseWriter, r *http.Request) error {
 func (batch taxonomyBatch) apply(ctx context.Context, tx pgx.Tx, owner string) error {
 	type questionTopics struct {
 		ID, Subject string
-		IDs         []string
+		IDs, KPs    []string
 	}
-	rows, err := tx.Query(ctx, `SELECT id,subject,topic_ids FROM questions WHERE owner_id=$1 AND id=ANY($2::text[])
+	rows, err := tx.Query(ctx, `SELECT id,subject,topic_ids,knowledge_points FROM questions WHERE owner_id=$1 AND id=ANY($2::text[])
  ORDER BY id COLLATE "C" FOR UPDATE`, owner, batch.QuestionIDs)
 	if err != nil {
 		return err
@@ -91,13 +91,31 @@ func (batch taxonomyBatch) apply(ctx context.Context, tx pgx.Tx, owner string) e
 			return errBad("请按学科分别设置考点")
 		}
 	}
-	var matched int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM taxonomy_nodes
- WHERE owner_id=$1 AND subject=$2 AND id=ANY($3::text[])`, owner, subject, batch.TopicIDs).Scan(&matched); err != nil {
+	nodeRows, err := tx.Query(ctx, `SELECT id,name FROM taxonomy_nodes
+ WHERE owner_id=$1 AND subject=$2 AND id=ANY($3::text[])`, owner, subject, batch.TopicIDs)
+	if err != nil {
 		return err
 	}
-	if matched != len(batch.TopicIDs) {
+	nameByID := make(map[string]string, len(batch.TopicIDs))
+	for nodeRows.Next() {
+		var id, name string
+		if err := nodeRows.Scan(&id, &name); err != nil {
+			nodeRows.Close()
+			return err
+		}
+		nameByID[id] = name
+	}
+	if err := nodeRows.Err(); err != nil {
+		nodeRows.Close()
+		return err
+	}
+	nodeRows.Close()
+	if len(nameByID) != len(batch.TopicIDs) {
 		return errBad("考点不存在或与题目学科不符")
+	}
+	replaceNames := make([]string, len(batch.TopicIDs))
+	for i, id := range batch.TopicIDs {
+		replaceNames[i] = nameByID[id]
 	}
 	updates := &pgx.Batch{}
 	for _, q := range questions {
@@ -105,7 +123,14 @@ func (batch taxonomyBatch) apply(ctx context.Context, tx pgx.Tx, owner string) e
 		if len(ids) > 100 {
 			return errBad("每题最多可设置 100 个考点")
 		}
-		if !slices.Equal(q.IDs, ids) {
+		if batch.Mode == "replace" {
+			// Explicitly set knowledge_points so replace clears old unadopted AI candidates too.
+			if !slices.Equal(q.IDs, ids) || !slices.Equal(q.KPs, replaceNames) {
+				updates.Queue(`UPDATE questions SET topic_ids=$1::jsonb,knowledge_points=$2::jsonb,updated_at=clock_timestamp()
+    WHERE id=$3 AND owner_id=$4`, ids, replaceNames, q.ID, owner)
+			}
+		} else if !slices.Equal(q.IDs, ids) {
+			// Append only updates topic_ids so the 0034 trigger preserves unadopted AI candidates.
 			updates.Queue(`UPDATE questions SET topic_ids=$1::jsonb,updated_at=clock_timestamp()
     WHERE id=$2 AND owner_id=$3`, ids, q.ID, owner)
 		}

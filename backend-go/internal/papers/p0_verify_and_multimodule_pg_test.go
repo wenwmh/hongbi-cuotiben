@@ -104,18 +104,40 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		}
 	}
 
-	// Step A: Confirm answerSource="teacher" WITHOUT clearing conflict marker -> MUST NOT promote to verified!
+	// Step A: Confirm answerSource="teacher" WITHOUT clearing conflict marker -> MUST return 409 Conflict!
+	// Neither answer_source nor pool_status may change, and linked mistakes must stay strictly empty!
 	recBlocked := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pq1.ID, map[string]any{
 		"answerSource": "teacher",
 	}, cookie)
-	if recBlocked.Code != http.StatusOK {
-		t.Fatalf("patch with conflict failed: %d %s", recBlocked.Code, recBlocked.Body.String())
+	if recBlocked.Code != http.StatusConflict {
+		t.Fatalf("patch confirm with conflict must return 409, got %d %s", recBlocked.Code, recBlocked.Body.String())
 	}
-	var st1 string
-	_ = f.pg.Pool.QueryRow(ctx, `SELECT pool_status FROM questions WHERE id=$1`, qConflict.ID).Scan(&st1)
-	if st1 != "candidate" {
-		t.Fatalf("expected pool_status to remain candidate while conflict marker present, got %q", st1)
+	var st1, srcBlocked string
+	_ = f.pg.Pool.QueryRow(ctx, `SELECT pool_status, answer_source FROM questions WHERE id=$1`, qConflict.ID).Scan(&st1, &srcBlocked)
+	if st1 != "candidate" || srcBlocked != "ai_generated" {
+		t.Fatalf("expected pool_status=candidate & answer_source=ai_generated after 409, got status=%q source=%q", st1, srcBlocked)
 	}
+	var tAnaBlocked, sAnaBlocked string
+	_ = f.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id=$1`, tMisID).Scan(&tAnaBlocked)
+	_ = f.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id=$1`, sMisID).Scan(&sAnaBlocked)
+	if tAnaBlocked != "" || sAnaBlocked != "" {
+		t.Fatalf("blocked confirm must keep mistakes.analysis_latex empty, got teacher=%q student=%q", tAnaBlocked, sAnaBlocked)
+	}
+
+	// Editing non-answer fields (e.g. maxScore) on candidate+none question carrying unverified analysis must NOT leak into mistakes!
+	_, _ = f.pg.Pool.Exec(ctx, `UPDATE questions SET answer_source='none' WHERE id=$1`, qConflict.ID)
+	recScoreEdit := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pq1.ID, map[string]any{
+		"maxScore": 6,
+	}, cookie)
+	if recScoreEdit.Code != http.StatusOK {
+		t.Fatalf("score edit on candidate+none failed: %d %s", recScoreEdit.Code, recScoreEdit.Body.String())
+	}
+	_ = f.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id=$1`, tMisID).Scan(&tAnaBlocked)
+	_ = f.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id=$1`, sMisID).Scan(&sAnaBlocked)
+	if tAnaBlocked != "" || sAnaBlocked != "" {
+		t.Fatalf("score edit on candidate+none leaked unverified analysis to mistakes: teacher=%q student=%q", tAnaBlocked, sAnaBlocked)
+	}
+	_, _ = f.pg.Pool.Exec(ctx, `UPDATE questions SET answer_source='ai_generated' WHERE id=$1`, qConflict.ID)
 
 	// Step B: Clear conflict marker and confirm answerSource="teacher" -> MUST auto-promote to verified & sync linked mistakes!
 	recPromo := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pq1.ID, map[string]any{
@@ -167,17 +189,32 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		t.Fatalf("replace with promoted question failed (want 200): %d %s", repRec.Code, repRec.Body.String())
 	}
 
-	// Step C: Composite part warning blocks promotion until cleared.
+	// Step C: Composite part warning rejects confirm with 409 until cleared.
 	recP2Block := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pq2.ID, map[string]any{
 		"answerSource": "official",
 	}, cookie)
-	if recP2Block.Code != http.StatusOK {
-		t.Fatalf("patch p2 blocked failed: %d %s", recP2Block.Code, recP2Block.Body.String())
+	if recP2Block.Code != http.StatusConflict {
+		t.Fatalf("patch confirm with composite part warning must return 409, got %d %s", recP2Block.Code, recP2Block.Body.String())
 	}
-	var st2 string
-	_ = f.pg.Pool.QueryRow(ctx, `SELECT pool_status FROM questions WHERE id=$1`, qPartWarn.ID).Scan(&st2)
-	if st2 != "candidate" {
-		t.Fatalf("composite part warning must block promotion, got %q", st2)
+	var st2, src2 string
+	_ = f.pg.Pool.QueryRow(ctx, `SELECT pool_status, answer_source FROM questions WHERE id=$1`, qPartWarn.ID).Scan(&st2, &src2)
+	if st2 != "candidate" || src2 != "ai_generated" {
+		t.Fatalf("composite part warning must reject confirm, got status=%q source=%q", st2, src2)
+	}
+	// Placeholder stem must ALSO return 409 when explicitly confirming answerSource on a non-draft paper.
+	recStubAdd := f.doJSON(http.MethodPost, "/papers/"+asm.Paper.ID+"/questions", map[string]any{
+		"no": "99", "kind": "written", "maxScore": 5, "stemLatex": "第 99 题（可在试卷校对台补全原题干）",
+		"answerSource": "ai_generated",
+	}, cookie)
+	if recStubAdd.Code != http.StatusCreated {
+		t.Fatalf("add placeholder question failed: %d %s", recStubAdd.Code, recStubAdd.Body.String())
+	}
+	pqStub := decodeBody[papers.PaperQuestionView](t, recStubAdd)
+	recStubConfirm := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pqStub.ID, map[string]any{
+		"answerSource": "teacher",
+	}, cookie)
+	if recStubConfirm.Code != http.StatusConflict {
+		t.Fatalf("confirming answer on placeholder stem must return 409, got %d %s", recStubConfirm.Code, recStubConfirm.Body.String())
 	}
 	recP2OK := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pq2.ID, map[string]any{
 		"answerSource": "official",

@@ -1,13 +1,18 @@
 package pool_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pool"
 )
 
@@ -151,6 +156,181 @@ func TestPoolVerifyAndPatchHardGatesPG(t *testing.T) {
 		_ = env.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id=$1`, misID).Scan(&misAna)
 		if misAna != "审定通过后的标准解析 "+tc.origSrc {
 			t.Fatalf("verify (%s) did not sync analysis to linked mistake: got %q", tc.origSrc, misAna)
+		}
+	}
+}
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestPoolWave4WriteGatesAndConfirmCloseLoopPG(t *testing.T) {
+	env := setupPGEnv(t)
+	ctx := context.Background()
+
+	// 1. POST /api/questions explicit poolStatus="verified" MUST reject unready / AI / warning / placeholder questions.
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+		want int
+	}{
+		{"ai_generated explicit verified", map[string]any{
+			"poolStatus": "verified", "stemLatex": "求解方程 $x+1=5$", "answerSource": "ai_generated",
+		}, http.StatusConflict},
+		{"ai_unverified explicit verified", map[string]any{
+			"poolStatus": "verified", "stemLatex": "求解方程 $x+2=5$", "answerSource": "ai_unverified",
+		}, http.StatusBadRequest},
+		{"placeholder stem explicit verified", map[string]any{
+			"poolStatus": "verified", "stemLatex": "第 1 题",
+		}, http.StatusConflict},
+		{"missing geometry svg explicit verified", map[string]any{
+			"poolStatus": "verified", "stemLatex": "如图，求三角形面积", "figureKind": "geometry",
+		}, http.StatusConflict},
+		{"conflict warning explicit verified", map[string]any{
+			"poolStatus": "verified", "stemLatex": "求解方程 $x+3=7$", "analysisLatex": "[答案冲突待核]",
+		}, http.StatusConflict},
+	} {
+		if r := env.do(env.teacher1.Cookie, http.MethodPost, "/api/questions", tc.body); r.Code != tc.want {
+			t.Fatalf("%s: want %d, got %d %s", tc.name, tc.want, r.Code, r.Body.String())
+		}
+	}
+
+	// Implicit poolStatus auto-downgrades AI / warning -> candidate, missing SVG / placeholder -> incomplete, normal teacher -> verified.
+	createAndDecode := func(body map[string]any) pool.PoolQuestionView {
+		t.Helper()
+		r := env.do(env.teacher1.Cookie, http.MethodPost, "/api/questions", body)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("create failed: %d %s", r.Code, r.Body.String())
+		}
+		return decodeJSON[struct {
+			Question pool.PoolQuestionView `json:"question"`
+		}](t, r).Question
+	}
+	qAutoAI := createAndDecode(map[string]any{"stemLatex": "求 $x^2=4$ 的根", "answerSource": "ai_generated"})
+	if qAutoAI.PoolStatus != "candidate" {
+		t.Fatalf("implicit AI create should downgrade to candidate, got %q", qAutoAI.PoolStatus)
+	}
+	qAutoGeo := createAndDecode(map[string]any{"stemLatex": "如图求面积", "figureKind": "geometry"})
+	if qAutoGeo.PoolStatus != "incomplete" {
+		t.Fatalf("implicit missing-SVG geometry create should downgrade to incomplete, got %q", qAutoGeo.PoolStatus)
+	}
+	qNormal := createAndDecode(map[string]any{"stemLatex": "手工新建无图题 $3x=12$", "answerLatex": "4"})
+	if qNormal.PoolStatus != "verified" {
+		t.Fatalf("normal teacher manual create must stay verified, got %q", qNormal.PoolStatus)
+	}
+
+	// 2. PATCH /api/questions/{id}: explicit answerSource confirm rejects conflict/placeholder with 409;
+	//    editing candidate+none must not leak unverified analysis into mistakes; fork_variant enforces verify readiness!
+	qCandConflict := createAndDecode(map[string]any{
+		"poolStatus": "candidate", "subject": "数学", "kind": "written",
+		"stemLatex": "解方程 $5x=15$", "analysisLatex": "推导\n[多窗口答案冲突待核]", "answerSource": "ai_generated",
+	})
+	misID := uuid.NewString()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err := env.pg.Pool.Exec(ctx,
+		`INSERT INTO mistakes (id, owner_id, question_id, title, stem_latex, analysis_latex, created_at, updated_at)
+		 VALUES ($1, $2, $3, '冲突题错题', 'old', '', $4, $4)`,
+		misID, env.teacher1.ID, qCandConflict.ID, now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+qCandConflict.ID, map[string]any{
+		"answerSource": "teacher",
+	}); r.Code != http.StatusConflict {
+		t.Fatalf("pool patch confirming answerSource with conflict must 409, got %d %s", r.Code, r.Body.String())
+	}
+	// candidate+none score edit must NOT leak dirty analysis into mistakes.
+	_, _ = env.pg.Pool.Exec(ctx, `UPDATE questions SET answer_source='none', analysis_latex='UNVERIFIED_NONE_ANAL' WHERE id=$1`, qCandConflict.ID)
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+qCandConflict.ID, map[string]any{
+		"defaultMaxScore": 8,
+	}); r.Code != http.StatusOK {
+		t.Fatalf("score patch failed: %d %s", r.Code, r.Body.String())
+	}
+	var misAna string
+	_ = env.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id=$1`, misID).Scan(&misAna)
+	if misAna != "" {
+		t.Fatalf("candidate+none errata leaked unverified analysis into mistake: %q", misAna)
+	}
+
+	// fork_variant MUST reject unready verified results and sync answerSource -> teacher when promoting verified cleanly.
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+qNormal.ID, map[string]any{
+		"editMode": "fork_variant", "stemLatex": "第 1 题",
+	}); r.Code != http.StatusConflict {
+		t.Fatalf("fork_variant verified with placeholder stem must 409, got %d %s", r.Code, r.Body.String())
+	}
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+qNormal.ID, map[string]any{
+		"editMode": "fork_variant", "analysisLatex": "[几何未经数值沙箱验证]",
+	}); r.Code != http.StatusConflict {
+		t.Fatalf("fork_variant verified with sandbox warning must 409, got %d %s", r.Code, r.Body.String())
+	}
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+qAutoGeo.ID, map[string]any{
+		"editMode": "fork_variant", "poolStatus": "verified",
+	}); r.Code != http.StatusConflict {
+		t.Fatalf("fork_variant verified missing geometry SVG must 409, got %d %s", r.Code, r.Body.String())
+	}
+	recForkPromo := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+qAutoAI.ID, map[string]any{
+		"editMode": "fork_variant", "poolStatus": "verified", "stemLatex": "变式题：求 $x^2=9$ 的根",
+	})
+	if recForkPromo.Code != http.StatusOK {
+		t.Fatalf("clean fork_variant promotion failed: %d %s", recForkPromo.Code, recForkPromo.Body.String())
+	}
+	forked := decodeJSON[struct {
+		Question pool.PoolQuestionView `json:"question"`
+	}](t, recForkPromo).Question
+	if forked.PoolStatus != "verified" || forked.AnswerSource != "teacher" {
+		t.Fatalf("clean fork_variant verify should set verified/teacher, got status=%q source=%q", forked.PoolStatus, forked.AnswerSource)
+	}
+
+	// 3. POST /api/questions/archive/import MUST clamp AI/warning -> candidate and placeholder/missing-SVG -> incomplete.
+	makeArchQ := func(stem, ansSrc, ana, figKind string) map[string]any {
+		return map[string]any{
+			"poolStatus": "verified", "subject": "数学", "kind": "written", "defaultMaxScore": 5,
+			"stemLatex": stem, "answerSource": ansSrc, "analysisLatex": ana,
+			"figureKind": figKind, "figureMode": "auto", "optionLayout": "auto",
+			"optionsJson": []any{}, "structuredOptions": []any{}, "parts": []any{},
+			"knowledgePoints": []any{}, "rubric": []any{},
+		}
+	}
+	manifest := map[string]any{
+		"version": 1,
+		"questions": []map[string]any{
+			makeArchQ("归档AI题", "ai_generated", "", "none"),
+			makeArchQ("归档未核AI题", "ai_unverified", "", "none"),
+			makeArchQ("归档冲突题", "teacher", "含[冲突待核]", "none"),
+			makeArchQ("第 2 题", "teacher", "", "none"),
+			makeArchQ("如图求圆半径", "teacher", "", "geometry"),
+		},
+	}
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	wEntry, err := zw.Create("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(wEntry).Encode(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/questions/archive/import", bytes.NewReader(zipBuf.Bytes()))
+	req.Header.Set("Origin", testOrigin)
+	req.Header.Set("Content-Type", "application/zip")
+	req.AddCookie(&http.Cookie{Name: crypto.SessionCookieName, Value: env.teacher1.Cookie})
+	recImp := httptest.NewRecorder()
+	env.srv.Handler().ServeHTTP(recImp, req)
+	if recImp.Code != http.StatusCreated {
+		t.Fatalf("archive import failed: %d %s", recImp.Code, recImp.Body.String())
+	}
+	imp := decodeJSON[struct {
+		QuestionIDs []string `json:"questionIds"`
+		Incomplete  int      `json:"incomplete"`
+	}](t, recImp)
+	if len(imp.QuestionIDs) != 5 || imp.Incomplete != 2 {
+		t.Fatalf("unexpected archive import summary: %+v", imp)
+	}
+	wantStatuses := []string{"candidate", "candidate", "candidate", "incomplete", "incomplete"}
+	for i, want := range wantStatuses {
+		var got string
+		if err := env.pg.Pool.QueryRow(ctx, `SELECT pool_status FROM questions WHERE id=$1`, imp.QuestionIDs[i]).Scan(&got); err != nil || got != want {
+			t.Fatalf("archive question[%d] pool_status=%q (err=%v), want %q", i, got, err, want)
 		}
 	}
 }

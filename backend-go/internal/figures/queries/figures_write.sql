@@ -1,13 +1,14 @@
 -- name: LockPaperByID :one
 SELECT
-  id, owner_id, title, status, page_count, updated_at
+  id, owner_id, title, status, page_count, source_kind, updated_at
 FROM papers
 WHERE id = $1
 FOR UPDATE;
 
 -- name: LockQuestionByID :one
 SELECT
-  id, owner_id, kind, stem_latex, options_json, structured_options, option_layout, parts,
+  id, owner_id, pool_status, kind, stem_latex, options_json, structured_options, option_layout, parts,
+  analysis_latex, answer_source,
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption, figure_image_key,
   figure_mode, content_fingerprint, updated_at
 FROM questions
@@ -62,7 +63,8 @@ SET
   option_layout = $11,
   parts = $12,
   content_fingerprint = $13,
-  updated_at = $14
+  updated_at = $14,
+  pool_status = $15
 WHERE id = $1;
 
 -- name: TouchPaperItemUpdatedAt :exec

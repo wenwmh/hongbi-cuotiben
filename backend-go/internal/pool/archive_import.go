@@ -47,11 +47,12 @@ func (s *Service) importArchive(w http.ResponseWriter, r *http.Request) error {
 		if err := s.resolveArchiveMedia(ctx, &q, id, files, &uploaded); err != nil {
 			return err
 		}
-		if q.PoolStatus == "incomplete" {
-			incomplete++
-		}
-		if err := s.insertArchiveQuestion(ctx, tx, actor.ID, id, q); err != nil {
+		finalStatus, err := s.insertArchiveQuestion(ctx, tx, actor.ID, id, q)
+		if err != nil {
 			return err
+		}
+		if finalStatus == "incomplete" {
+			incomplete++
 		}
 		ids = append(ids, id)
 	}
@@ -112,32 +113,37 @@ func (s *Service) resolveArchiveMedia(ctx context.Context, q *archiveQuestion, i
 		return errBad("题库包配图格式无效")
 	}
 	media.StemLatex, media.OptionLayout = q.StemLatex, q.OptionLayout
-	media.FigureKind, media.FigureSVG = q.FigureKind, derefStr(q.FigureSvg)
+	media.FigureKind, media.FigureSVG, media.FigureImageKey = q.FigureKind, derefStr(q.FigureSvg), derefStr(q.FigureImageKey)
 	if media.AssemblyVectorProblem() != "" {
 		q.PoolStatus = "incomplete"
 	}
 	return nil
 }
 
-func (s *Service) insertArchiveQuestion(ctx context.Context, tx pgx.Tx, owner, id string, q archiveQuestion) error {
+func (s *Service) insertArchiveQuestion(ctx context.Context, tx pgx.Tx, owner, id string, q archiveQuestion) (string, error) {
+	// Normalize legacy ai_unverified before reusing the teacher create parser so
+	// exported historical archives import safely clamped to candidate/incomplete.
+	if q.AnswerSource == "ai_unverified" {
+		q.AnswerSource = "ai_generated"
+	}
 	// Reuse the teacher create parser after replacing all archive references.
 	data, err := json.Marshal(q)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var payload createQuestionPayload
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return errBad("题库包题目格式无效")
+		return "", errBad("题库包题目格式无效")
 	}
 	f, err := parseCreateQuestionPayload(payload)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := payload.topics(f.KnowledgePoints); err != nil {
-		return err
+		return "", err
 	}
 	if len(f.Parts) > 0 && math.Round(f.DefaultMaxScore*100) != math.Round(sumPartsMaxScore(f.Parts)*100) {
-		return errBad("复合题总分必须等于各小问分值之和")
+		return "", errBad("复合题总分必须等于各小问分值之和")
 	}
 	n := normalizeQuestionContent(normalizeQuestionInput{
 		Kind: f.Kind, StemLatex: f.StemLatex, OptionsJSON: f.OptionsJSON, StructuredOptions: f.StructuredOptions,
@@ -145,11 +151,16 @@ func (s *Service) insertArchiveQuestion(ctx context.Context, tx pgx.Tx, owner, i
 		FigureImageKey: q.FigureImageKey, KnowledgePoints: f.KnowledgePoints,
 	})
 	if err := validateNormalizedContent(n); err != nil {
-		return err
+		return "", err
 	}
+	finalStatus := resolveArchivePoolStatus(
+		f.PoolStatus, f.AnswerSource, n.StemLatex, f.AnalysisLatex,
+		f.FigureKind, n.OptionLayout, q.FigureImageKey, n.FigureSvg, f.FigureTikz,
+		hasNonNullJSONBytes(f.DiagramSpec), n.StructuredOptions, n.Parts,
+	)
 	stamp := s.nowFn()
 	_, err = s.q.WithTx(tx).InsertQuestion(ctx, sqlcgen.InsertQuestionParams{
-		ID: id, OwnerID: owner, PoolStatus: f.PoolStatus, Subject: f.Subject, Kind: f.Kind, DefaultMaxScore: f.DefaultMaxScore,
+		ID: id, OwnerID: owner, PoolStatus: finalStatus, Subject: f.Subject, Kind: f.Kind, DefaultMaxScore: f.DefaultMaxScore,
 		// Preserve legacy option groups even when their parent was tagged written.
 		StemLatex: f.StemLatex, OptionsJson: marshalJSONArray(f.OptionsJSON), StructuredOptions: marshalJSONArray(f.StructuredOptions),
 		OptionLayout: f.OptionLayout, Parts: marshalJSONArray(f.Parts), AnswerLatex: f.AnswerLatex, AnalysisLatex: f.AnalysisLatex,
@@ -159,7 +170,7 @@ func (s *Service) insertArchiveQuestion(ctx context.Context, tx pgx.Tx, owner, i
 		CreatedAt: stamp, UpdatedAt: stamp,
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
-	return payload.save(ctx, tx, id, id, nil)
+	return finalStatus, payload.save(ctx, tx, id, id, nil)
 }

@@ -67,7 +67,22 @@ func findUnresolvedAnalysisWarning(analysis string, parts []QuestionPart) string
 }
 
 func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
-	return poolStatus != "verified" && (answerSource == "ai_generated" || answerSource == "ai_unverified")
+	return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
+}
+
+func paperConfirmAnswerBlocker(a editWriteArgs) string {
+	if isPlaceholderStem(a.normStem, a.nextNo) {
+		return "占位题缺少完整题干，请先补充原题内容后再确认参考答案"
+	}
+	for _, p := range a.nextPoolParts {
+		if isPlaceholderPartStem(p.StemLatex, p.PartNo) {
+			return "复合题小问缺少完整题干，请先补充原题内容后再确认参考答案"
+		}
+	}
+	if marker := findUnresolvedAnalysisWarning(a.nextAna, a.nextPoolParts); marker != "" {
+		return "题目解析仍包含未消解的 AI 告警标记（" + marker + "），请先核对并清除标记后再确认参考答案"
+	}
+	return ""
 }
 
 func toExportStructuredOptions(opts []StructuredOption, vectorOnly bool) []exports.StructuredOption {

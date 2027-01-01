@@ -281,7 +281,8 @@ SET figure_svg = $2,
     diagram_spec = $4,
     figure_kind = $5,
     figure_mode = $6,
-    updated_at = $7
+    updated_at = $7,
+    pool_status = $8
 WHERE id = $1
 RETURNING id, owner_id, pool_status, subject, kind, default_max_score,
           stem_latex, options_json, structured_options, option_layout, parts,
