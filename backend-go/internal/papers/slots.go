@@ -26,14 +26,16 @@ func writeSlotTx(
 	}); err != nil {
 		return PaperQuestionView{}, err
 	}
-	return pqRowToView(
+	qv := pqRowToView(
 		slotID, paperID, ownerID, q.ID, orderIdx, no, q.Kind, maxScore,
 		overJSON, q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
 		q.AnswerLatex, q.AnalysisLatex, q.AnswerSource, q.FigureKind, q.DiagramSpec,
 		q.FigureSvg, q.FigureTikz, q.FigureCaption, figKey, q.FigureMode,
 		q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,
 		at, at,
-	), nil
+	)
+	qv.PoolStatus = q.PoolStatus
+	return qv, nil
 }
 
 func writeSlotFromUpsertedTx(
@@ -53,14 +55,16 @@ func writeSlotFromUpsertedTx(
 	}); err != nil {
 		return PaperQuestionView{}, err
 	}
-	return pqRowToView(
+	qv := pqRowToView(
 		slotID, paperID, ownerID, q.ID, orderIdx, no, q.Kind, maxScore,
 		overJSON, q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
 		q.AnswerLatex, q.AnalysisLatex, q.AnswerSource, q.FigureKind, q.DiagramSpec,
 		q.FigureSvg, q.FigureTikz, q.FigureCaption, figKey, q.FigureMode,
 		q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,
 		at, at,
-	), nil
+	)
+	qv.PoolStatus = q.PoolStatus
+	return qv, nil
 }
 
 func syncPaperItemOrderTx(ctx context.Context, qtx *sqlcgen.Queries, paperID string, ordered []sqlcgen.ListPaperQuestionsByPaperIDRow, stamp time.Time) error {

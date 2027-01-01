@@ -135,6 +135,7 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 		if err := db.PruneStaleSpatialRegions(ctx, tx, newPool.ID, []string{a.old.ID}, a.pid); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
+		view.PoolStatus = newPool.PoolStatus
 		return view, indexQIDs, nil
 	}
 
@@ -244,6 +245,11 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 		if err := db.PruneStaleSpatialRegions(ctx, tx, a.old.QuestionID, []string{a.old.ID, a.old.QuestionID}, a.pid); err != nil {
 			return PaperQuestionView{}, nil, err
 		}
+	}
+	if updatedPool != nil {
+		view.PoolStatus = updatedPool.PoolStatus
+	} else if a.livePoolQ != nil {
+		view.PoolStatus = a.livePoolQ.PoolStatus
 	}
 	return view, indexQIDs, nil
 }

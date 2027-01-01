@@ -180,6 +180,7 @@ type PaperQuestionView struct {
 	QuestionID        *string            `json:"questionId"`
 	OrderIndex        int32              `json:"orderIndex"`
 	SourcePage        *int               `json:"sourcePage,omitempty"`
+	PoolStatus        string             `json:"poolStatus,omitempty"`
 	No                string             `json:"no"`
 	Kind              string             `json:"kind"`
 	MaxScore          float64            `json:"maxScore"`
