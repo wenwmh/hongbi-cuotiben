@@ -13,7 +13,7 @@ import {
 } from '../papers/paperQuestionDraft';
 
 import type { QuestionForm } from './useQuestionForm';
-import { hasUnsavedPartAnswers, savePartAnswersNotice } from './questionFields';
+import { hasSolutionText, hasUnsavedPartAnswers, savePartAnswersNotice } from './questionFields';
 
 export function useQuestionSave(form: QuestionForm) {
   const {
@@ -122,9 +122,8 @@ export function useQuestionSave(form: QuestionForm) {
         setConfirmAnswerOpen(false);
         throw new Error('本题已更新，请重新核对参考答案');
       }
-      const hasPartAnswers = baseSnap.parts?.some((p) => (p.answerLatex ?? '').trim().length > 0);
-      if (!draft.answerLatex && !hasPartAnswers) {
-        throw new Error('参考答案为空，请先填写后再确认');
+      if (!hasSolutionText(draft.answerLatex, draft.analysisLatex, baseSnap.parts)) {
+        throw new Error('参考答案与解题解析均为空，请先填写后再确认');
       }
       const patch: Parameters<typeof api.updatePaperQuestion>[1] = {
         answerSource: 'teacher',
@@ -156,11 +155,9 @@ export function useQuestionSave(form: QuestionForm) {
       setAnalysisLatex(updated.analysisLatex);
       setBaseQuestion((prev) => {
         const next: PaperQuestion = {
-          ...prev,
-          answerLatex: updated.answerLatex,
-          analysisLatex: updated.analysisLatex,
-          answerSource: updated.answerSource,
-          updatedAt: updated.updatedAt ?? prev.updatedAt,
+          ...prev, answerLatex: updated.answerLatex, analysisLatex: updated.analysisLatex,
+          answerSource: updated.answerSource, updatedAt: updated.updatedAt ?? prev.updatedAt,
+          ...(updated.poolStatus !== undefined ? { poolStatus: updated.poolStatus } : {}),
         };
         baseQuestionRef.current = next;
         return next;
@@ -201,12 +198,11 @@ export function useQuestionSave(form: QuestionForm) {
         throw new ApiError(412, '题库原题已变更');
       }
       const answerEdited = draft.answerLatex !== baseSnap.answerLatex.trim();
-      const nextAnswerSource =
-        answerEdited && draft.answerLatex
-          ? ('teacher' as const)
-          : answerEdited && !draft.answerLatex
-            ? ('none' as const)
-            : (baseSnap.answerSource ?? 'none');
+      const keepSource = Boolean(draft.parts?.some((p) => p.answerLatex.trim())) ||
+        (draft.kind === 'written' && hasSolutionText('', draft.analysisLatex, draft.parts));
+      const nextAnswerSource = answerEdited && draft.answerLatex
+        ? ('teacher' as const)
+        : answerEdited && !draft.answerLatex && !keepSource ? ('none' as const) : (baseSnap.answerSource ?? 'none');
       const patch = {
         editMode: 'fork_variant' as const,
         expectedUpdatedAt,

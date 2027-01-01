@@ -13,6 +13,7 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
     saveMutation, confirmAnswerMutation, deleteMutation,
   } = editor;
   const savedAnswers = (baseQuestion.parts ?? []).filter((part) => part.answerLatex?.trim());
+  const savedAnalyses = (baseQuestion.parts ?? []).filter((part) => part.analysisLatex?.trim());
   return (
     <>
       <ConfirmDialog
@@ -99,11 +100,19 @@ export function SaveDialogs({ editor }: { editor: QuestionEditor }) {
               {!answerLatex.trim() && !savedAnswers.length && '（空）'}
             </div>
           </div>
-          {analysisLatex.trim() && (
+          {(analysisLatex.trim() || savedAnalyses.length > 0) && (
             <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3">
               <div className="mb-1 text-[12px] font-medium text-[var(--ink-secondary)]">当前解析</div>
-              <div className="text-[var(--ink-primary)]">
-                <MathText text={analysisLatex.trim()} />
+              <div className="text-[var(--ink-primary)] space-y-1.5">
+                {analysisLatex.trim() && <MathText text={analysisLatex.trim()} />}
+                {savedAnalyses.map((part) => (
+                  <div key={part.id}>
+                    <span className="font-mono-data font-medium text-[var(--ink-secondary)]">
+                      {part.partNo}{' '}
+                    </span>
+                    <MathText text={part.analysisLatex.trim()} />
+                  </div>
+                ))}
               </div>
             </div>
           )}

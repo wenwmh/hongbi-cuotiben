@@ -7,11 +7,21 @@ import { ArrowDown, ArrowUp, Printer, Trash2 } from 'lucide-react';
 import { MathText } from '@/components/MathText';
 import { Select, Button, Input, ModalDialog, buttonVariants } from '@/components/ui/primitives';
 import { WorksheetPrintBody, type PrintableWorksheetItem } from '@/features/mistakes/WorksheetPrintBody';
-import { api, ApiError, WECHAT_DOWNLOAD_GUIDE, type AssemblePaperResponse } from '@/lib/api';
+import { api, ApiError, WECHAT_DOWNLOAD_GUIDE, type AssemblePaperResponse, type BatchQuestionStatSample } from '@/lib/api';
 import { formatPercent, formatQuestionHeading } from '@/lib/format';
 import { paperExportApi, type WorksheetExportFormat } from '@/lib/paperExportApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import type { BatchRemediation } from './BatchDetailPage';
+
+function pickRemediationResultId(samples?: BatchQuestionStatSample[]): string | undefined {
+  const settled = (samples ?? []).filter(
+    (s) => (s.status == null || s.status === 'ok') && s.score != null && s.verdict !== 'review' && s.resultId?.trim(),
+  );
+  const lost = settled.find(
+    (s) => s.verdict === 'wrong' || s.verdict === 'partial' || s.verdict === 'blank' || (s.maxScore > 0 && s.score! < s.maxScore),
+  );
+  return (lost ?? settled[0])?.resultId?.trim();
+}
 
 function paperItem(question: PaperQuestion): PrintableWorksheetItem {
   return {
@@ -62,7 +72,7 @@ export function BatchRemediationModal({
   const rows = selected.map((row) => {
     const question = row.paperQuestionId ? questions.get(row.paperQuestionId) : undefined;
     const draft = batch.paperId ? undefined : drafts.get(canonicalQuestionSlotNo(row.questionNo));
-    const resultId = row.samples?.find((sample) => sample.resultId?.trim())?.resultId?.trim();
+    const resultId = pickRemediationResultId(row.samples);
     const item = question ? paperItem(question) : {
       key: row.key,
       title: `原卷${formatQuestionHeading(row.questionNo)}`,
@@ -228,7 +238,7 @@ export function BatchRemediationModal({
                       {direct && batch.paperId && !paper.isError && !question?.questionId?.trim() && (
                         <p className="text-xs">原卷中未找到对应的题库题目</p>
                       )}
-                      {direct && !resultId && <p className="text-xs text-[var(--verdict-wrong)]">缺少可用批改记录，打印和导出时将跳过</p>}
+                      {direct && !resultId && <p className="text-xs text-[var(--verdict-wrong)]">{row.samples?.some((s) => s.resultId?.trim()) ? '样本尚未核清，请先完成复核，打印和导出时将跳过' : '缺少可用批改记录，打印和导出时将跳过'}</p>}
                     </div>
                     <div className="flex items-center gap-1">
                       <Button size="sm" variant="ghost" aria-label={`上移${heading}`}

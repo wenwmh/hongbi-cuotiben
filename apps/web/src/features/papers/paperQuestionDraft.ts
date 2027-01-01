@@ -155,15 +155,12 @@ export function buildDirtyQuestionPatch(
 
   const answerEdited = draft.answerLatex !== base.answerLatex.trim();
   if (answerEdited) {
+    const keepSource = draft.parts.some((p) => p.answerLatex.trim()) ||
+      (draft.kind === 'written' && Boolean(draft.analysisLatex.trim() || draft.parts.some((p) => p.analysisLatex.trim())));
     patch.answerLatex = draft.answerLatex;
     dirtyFields.push('answerLatex');
-    if (draft.answerLatex) {
-      patch.answerSource = 'teacher';
-      dirtyFields.push('answerSource');
-    } else if ((base.answerSource ?? 'none') !== 'none') {
-      patch.answerSource = 'none';
-      dirtyFields.push('answerSource');
-    }
+    if (draft.answerLatex) { patch.answerSource = 'teacher'; dirtyFields.push('answerSource'); }
+    else if (!keepSource && (base.answerSource ?? 'none') !== 'none') { patch.answerSource = 'none'; dirtyFields.push('answerSource'); }
   }
 
   if (draft.analysisLatex !== base.analysisLatex.trim()) {

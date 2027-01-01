@@ -855,6 +855,34 @@ it('accepts daily combined source (homework + exit_ticket) in mistakeHistoryQuer
   });
 });
 
+// @regression HB-REG-CARBON-WAVE3-20270101
+it('supports includeUndated boolean and query-string transforms in mistakeHistoryQuery and optional poolStatus on paperQuestion', () => {
+  expect(mistakeHistoryQuery.parse({ includeUndated: true })).toEqual({ includeUndated: true });
+  expect(mistakeHistoryQuery.parse({ includeUndated: false })).toEqual({ includeUndated: false });
+  expect(mistakeHistoryQuery.parse({ includeUndated: 'true' })).toEqual({ includeUndated: true });
+  expect(mistakeHistoryQuery.parse({ includeUndated: 'false' })).toEqual({ includeUndated: false });
+  expect(mistakeHistoryQuery.parse({
+    window: 'quarter',
+    from: '2026-01-01',
+    to: '2026-04-01',
+    includeUndated: 'true',
+  })).toEqual({
+    window: 'quarter',
+    from: '2026-01-01',
+    to: '2026-04-01',
+    includeUndated: true,
+  });
+  expect(mistakeHistoryQuery.safeParse({ includeUndated: 'yes' }).success).toBe(false);
+
+  const base = {
+    id: 'pq-1', paperId: 'p-1', ownerId: 'u-1', orderIndex: 0, no: '1', stemLatex: '求证',
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  };
+  expect(paperQuestion.parse(base).poolStatus).toBeUndefined();
+  expect(paperQuestion.parse({ ...base, poolStatus: 'candidate' }).poolStatus).toBe('candidate');
+  expect(paperQuestion.parse({ ...base, poolStatus: 'verified' }).poolStatus).toBe('verified');
+});
+
 it('distinguishes frozen assignment stems from the current mistake and requires array corrections', () => {
   const view = studentMistakeView.pick({ stemSource: true, corrections: true, attempts: true });
   expect(view.parse({ corrections: [] })).toEqual({ corrections: [] });

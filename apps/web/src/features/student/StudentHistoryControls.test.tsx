@@ -122,3 +122,65 @@ it('学生端测评来源支持作业+出门考，切换季度与来源互相保
   fireEvent.change(sourceSelect, { target: { value: '' } });
   await waitFor(() => expect(queries.at(-1)).toBe(`?window=quarter&from=${year}-04-01&to=${year}-07-01`));
 });
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+it('学生端选择校历窗口时提示早期无日期错题，勾选「含早期未标日期错题」透传 includeUndated 并联动导出', async () => {
+  const queries: string[] = [];
+  const exported = vi.fn();
+  vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+    const { pathname, search, searchParams } = new URL(input, 'http://localhost');
+    if (pathname === '/api/me') return Response.json({ id: 's', role: 'student', prefs: {} });
+    if (pathname === '/api/student/mistakes/export') {
+      exported(JSON.parse(String(init.body)));
+      return new Response('worksheet', { headers: { 'Content-Type': 'text/html' } });
+    }
+    if (pathname === '/api/student/mistakes') {
+      queries.push(search);
+      if (searchParams.has('from') && searchParams.get('includeUndated') !== 'true') {
+        return Response.json([]);
+      }
+      return Response.json([{
+        id: 'undated-1', title: '早期错题', stemLatex: '解不等式',
+        studentWrongLatex: '', analysisLatex: '', correctionCount: 0, corrections: [],
+        createdAt: '2026-01-02T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z',
+      }]);
+    }
+    return Response.json([]);
+  });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:undated');
+    static revokeObjectURL = vi.fn();
+  });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  render(<AppProviders><MemoryRouter initialEntries={['/student/mistakes']}>
+    <StudentMistakesPage />
+  </MemoryRouter></AppProviders>);
+  const year = new Date().getFullYear();
+  await screen.findByRole('list', { name: '错题目录' });
+  expect(screen.queryByLabelText('含早期未标日期错题')).toBeNull();
+
+  fireEvent.change(screen.getByLabelText('复习时间'), { target: { value: '第一季度' } });
+  expect(await screen.findByText(/当前校历窗口暂无已标日期错题/)).toBeVisible();
+  const includeToggle = screen.getByLabelText('含早期未标日期错题');
+  expect(includeToggle).not.toBeChecked();
+
+  fireEvent.click(includeToggle);
+  await waitFor(() => expect(queries).toContain(`?window=quarter&from=${year}-01-01&to=${year}-04-01&includeUndated=true`));
+  expect(screen.queryByText(/当前校历窗口暂无已标日期错题/)).toBeNull();
+
+  fireEvent.change(screen.getByLabelText('测评来源'), { target: { value: 'exit_ticket' } });
+  await waitFor(() => expect(queries.at(-1)).toBe(`?source=exit_ticket&window=quarter&from=${year}-01-01&to=${year}-04-01&includeUndated=true`));
+
+  fireEvent.click(await screen.findByRole('button', { name: /导出 A4 二刷卷 · 1 题/ }));
+  await waitFor(() => expect(click).toHaveBeenCalledOnce());
+  expect(exported).toHaveBeenLastCalledWith({
+    source: 'exit_ticket', window: 'quarter', from: `${year}-01-01`, to: `${year}-04-01`, includeUndated: true,
+    mistakeIds: ['undated-1'], format: 'html', includeAnswers: false, includeAnalysis: false, includeStudentWrong: false,
+  });
+
+  fireEvent.click(includeToggle);
+  await waitFor(() => expect(queries.at(-1)).toBe(`?source=exit_ticket&window=quarter&from=${year}-01-01&to=${year}-04-01`));
+  fireEvent.click(await screen.findByRole('button', { name: '切回「全部时间」' }));
+  await waitFor(() => expect(queries.at(-1)).toBe('?source=exit_ticket'));
+  expect(screen.queryByLabelText('含早期未标日期错题')).toBeNull();
+});

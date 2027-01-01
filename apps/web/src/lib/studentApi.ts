@@ -326,6 +326,7 @@ export function listMyMistakes(params: ListMyMistakesParams = {}): Promise<Stude
   for (const field of ['window', 'from', 'to', 'topic', 'mastery'] as const) {
     if (params[field]) sp.set(field, params[field]);
   }
+  if (params.includeUndated === true || params.includeUndated === 'true') sp.set('includeUndated', 'true');
   if (params.favorite !== undefined) sp.set('favorite', String(params.favorite));
   if (params.corrected !== undefined) sp.set('corrected', String(params.corrected));
   if (params.mistakeId?.trim()) sp.set('mistakeId', params.mistakeId.trim());
@@ -335,17 +336,12 @@ export function listMyMistakes(params: ListMyMistakesParams = {}): Promise<Stude
   return studentRequestJson<StudentMistakeView[]>(`/student/mistakes${qs ? `?${qs}` : ''}`);
 }
 
-export function downloadMistakeWorksheet(
-  mistakeIds: string[], scope: MistakeHistoryQuery, includeAnswers: boolean, preview = false,
-) {
+export function downloadMistakeWorksheet(mistakeIds: string[], scope: MistakeHistoryQuery, includeAnswers: boolean, preview = false) {
   if (!preview && isWeChatBrowser()) throw new ApiError(0, WECHAT_DOWNLOAD_GUIDE);
   if (!mistakeIds.length || mistakeIds.length > 200) throw new ApiError(400, '请选择 1 至 200 道错题');
-  return studentRequestJson<Blob | { filename: string }>('/student/mistakes/export', {
-    method: 'POST', preview, downloadName: '错题二刷卷.html',
-    body: JSON.stringify({
-      ...scope, mistakeIds, format: 'html', includeAnswers, includeAnalysis: includeAnswers, includeStudentWrong: false,
-    }),
-  });
+  const { includeUndated: raw, ...rest } = scope;
+  const body = { ...rest, ...(raw === true || raw === 'true' ? { includeUndated: true } : {}), mistakeIds, format: 'html', includeAnswers, includeAnalysis: includeAnswers, includeStudentWrong: false };
+  return studentRequestJson<Blob | { filename: string }>('/student/mistakes/export', { method: 'POST', preview, downloadName: '错题二刷卷.html', body: JSON.stringify(body) });
 }
 
 export function getMyMistake(id: string): Promise<StudentMistakeView> {

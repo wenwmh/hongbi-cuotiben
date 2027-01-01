@@ -40,19 +40,24 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
     return () => URL.revokeObjectURL(url);
   }, [download.data]);
 
+  const includeUndated = scope.includeUndated === true || scope.includeUndated === 'true';
+
   function update(next: string, nextYear: number) {
     setPeriod(next);
     setYear(nextYear);
     download.reset();
     setPreviewUrl('');
-    const preserved = scope.source ? { source: scope.source } : {};
+    const preserved = {
+      ...(scope.source ? { source: scope.source } : {}),
+      ...(includeUndated ? { includeUndated: true } : {}),
+    };
     if (next === '自定义日期') {
       setFrom(scope.from ?? '');
       setTo(scope.to ?? '');
       return;
     }
     const [start, end] = reviewRange(nextYear, next, '', '');
-    if (!start) return onChange(preserved);
+    if (!start) return onChange(scope.source ? { source: scope.source } : {});
     const window = next.endsWith('季度') ? 'quarter' : next.endsWith('期中') ? 'midterm' : 'final';
     onChange({ ...preserved, window, from: start, to: end });
   }
@@ -62,6 +67,13 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
     setPreviewUrl('');
     const { source: _prev, ...rest } = scope;
     onChange(nextSource ? { ...rest, source: nextSource as MistakeHistoryQuery['source'] } : rest);
+  }
+
+  function updateIncludeUndated(checked: boolean) {
+    download.reset();
+    setPreviewUrl('');
+    const { includeUndated: _prev, ...rest } = scope;
+    onChange(checked ? { ...rest, includeUndated: true } : rest);
   }
 
   const field = 'min-h-[44px] rounded border border-[var(--border-default)] bg-white px-2 text-sm';
@@ -83,7 +95,11 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
         <button className={field} disabled={!valid} onClick={() => {
           download.reset();
           setPreviewUrl('');
-          onChange({ ...(scope.source ? { source: scope.source } : {}), window: 'custom', from, to });
+          onChange({
+            ...(scope.source ? { source: scope.source } : {}),
+            ...(includeUndated ? { includeUndated: true } : {}),
+            window: 'custom', from, to,
+          });
         }}>应用日期</button>
       </> : scope.from && <select className={field} aria-label="年份" value={year} onChange={e => update(period, Number(e.target.value))}>
         {Array.from({ length: 12 }, (_, i) => new Date().getFullYear() - i).map(value =>
@@ -93,6 +109,16 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
       {custom && !valid && <span role="status">请填写起止日期，开始日期须早于结束日期（不含）。</span>}
     </div>
     <div className="flex flex-wrap items-center gap-3">
+      {scope.from && (
+        <label className="inline-flex min-h-[44px] items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={includeUndated}
+            onChange={e => updateIncludeUndated(e.target.checked)}
+          />
+          含早期未标日期错题
+        </label>
+      )}
       <label className="inline-flex min-h-[44px] items-center gap-1.5">
         <input type="checkbox" checked={includeAnswers} onChange={e => setIncludeAnswers(e.target.checked)} />
         附已开放的答案与解析
@@ -106,6 +132,21 @@ export function StudentHistoryControls({ scope, mistakes, loading, onChange }: P
       {download.isPending && <span role="status">正在生成二刷卷…</span>}
       {mistakes.length > 200 && <span>单次最多导出 200 题，请缩小范围。</span>}
     </div>
+    {scope.from && !includeUndated && (
+      <p role="status" className="text-xs text-[var(--ink-secondary)]">
+        {!loading && !mistakes.length
+          ? '当前校历窗口暂无已标日期错题。若早期错题未标注测评日期，可勾选「含早期未标日期错题」或'
+          : '若早期错题未标注测评日期，可勾选「含早期未标日期错题」或'}
+        <button
+          type="button"
+          className="ml-1 text-[var(--brand-ink)] underline underline-offset-2"
+          onClick={() => update('全部时间', year)}
+        >
+          切回「全部时间」
+        </button>
+        一并纳入二刷卷。
+      </p>
+    )}
     {previewUrl && <ModalDialog open widthClass="max-w-4xl" title="A4 二刷卷预览" onOpenChange={open => {
       if (!open) {
         setPreviewUrl('');

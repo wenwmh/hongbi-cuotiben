@@ -139,3 +139,40 @@ it('支持班级与学生深链、作业+出门考组合筛选及无日期错题
   expect(screen.getByText('待补日期题')).toBeVisible();
   expect(screen.queryByRole('status')).toBeNull();
 });
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+it('教师端历史错题本支持一键纳入当前校历窗口下的无日期错题并可切回仅看已标日期', async () => {
+  const year = new Date().getFullYear();
+  vi.stubGlobal('fetch', async (input: string) => {
+    if (input === '/api/classes') return Response.json([{ id: 'c1', name: '一班' }]);
+    if (input === '/api/classes/c1/students') return Response.json([{ id: 's1', username: '林悦' }]);
+    if (input === '/api/classes/c1/students/s1/mistakes') {
+      return Response.json({
+        items: [
+          {
+            questionId: 'q1', questionResultId: 'r1', questionNo: '1', batchId: 'b1', batchTitle: '平时小测',
+            assessmentSource: 'exit_ticket', assessmentDate: `${year}-02-10`, stemLatex: '已标日期出门考',
+            submissionId: 'sub1', verdict: 'wrong', score: 0, maxScore: 5,
+          },
+          {
+            questionId: 'q2', questionResultId: 'r2', questionNo: '2', batchId: 'b2', batchTitle: '常规作业',
+            assessmentSource: 'exit_ticket', assessmentDate: null, stemLatex: '无日期出门考',
+            submissionId: 'sub2', verdict: 'wrong', score: 0, maxScore: 5,
+          },
+        ],
+      });
+    }
+    return Response.json([]);
+  });
+  render(<AppProviders><MemoryRouter><History /></MemoryRouter></AppProviders>);
+  expect(await screen.findByText('无日期出门考')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '出门考' }));
+  fireEvent.click(screen.getByRole('button', { name: '第一季度' }));
+  expect(screen.getByText('已标日期出门考')).toBeVisible();
+  expect(screen.queryByText('无日期出门考')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '一并纳入这 1 道无日期错题' }));
+  expect(screen.getByText('无日期出门考')).toBeVisible();
+  expect(screen.getByRole('status')).toHaveTextContent('已一并纳入 1 道未填测评日期的历史错题');
+  fireEvent.click(screen.getByRole('button', { name: '仅看已标日期' }));
+  expect(screen.queryByText('无日期出门考')).toBeNull();
+});

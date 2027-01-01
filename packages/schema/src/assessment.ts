@@ -27,6 +27,7 @@ export const mistakeHistoryQuery = z.strictObject({
   source: z.enum(['all', 'daily', 'homework', 'exit_ticket', 'exam']).optional(),
   topic: title.optional(),
   mastery: z.enum(['all', 'mastered', 'unmastered']).optional(),
+  includeUndated: z.union([z.boolean(), z.enum(['true', 'false']).transform((v) => v === 'true')]).optional(),
 }).refine((v) => v.from || v.to ? Boolean(v.from && v.to && v.from < v.to) :
   !v.window || v.window === 'quarter', '请填写有效的校历起止日');
 export const mistakeAttempt = z.object({

@@ -53,7 +53,7 @@ export async function classRedoArchive(
       const tags = await loadTopicTags(paperIds, paperTags, signal);
       signal.throwIfAborted();
       const selected = scope.topic ? rows.filter(row => historyTopics(row, tags).includes(scope.topic)) : rows;
-      const groups = groupAttempts(selected, scope.range, scope.source);
+      const groups = groupAttempts(selected, scope.range, scope.source, Boolean(scope.includeUndated));
       count = String(groups.length);
       attempts = String(groups.reduce((sum, [, list]) => sum + list.length, 0));
       // ASCII paths work with the existing ZIP writer across Windows locales and disambiguate names.

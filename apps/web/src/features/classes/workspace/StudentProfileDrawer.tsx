@@ -78,6 +78,7 @@ export function StudentProfileDrawer({ directory, profile }: {
                       title={studentWorksheetHeading}
                       source={{ questionResultIds: profileItems.map((item) => item.questionResultId) }}
                       includeAnswers={printWithAnswers}
+                      includeStudentWrong={printWithStudentWrong}
                     />
                     <Button
                       size="sm"

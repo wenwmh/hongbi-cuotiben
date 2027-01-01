@@ -714,6 +714,50 @@ describe('PR 2：「作业与阅卷」大合流、净化班级花名册、诊断
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
+  // @regression HB-REG-CARBON-WAVE3-20270101
+  it('花名册错题档案抽屉导出时透传「附原错解记录」includeStudentWrong 参数', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response('zip-bytes', { headers: { 'Content-Type': 'application/zip' } }),
+    );
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:student-export');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      renderAt('/classes');
+      expect(await screen.findByText('lin_yue')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '查看错题档案 lin_yue' }));
+      const sheet = await screen.findByRole('dialog');
+      await within(sheet).findByText('学生已掌握');
+      fireEvent.click(within(sheet).getByRole('button', { name: /打印错题巩固卷/ }));
+      await within(sheet).findByText(/八年级 3 班 · lin_yue 专属错题巩固卷/);
+
+      const triggerExport = async () => {
+        const exportBtn = within(sheet).getByRole('button', { name: '导出' });
+        fireEvent.keyDown(exportBtn, { key: 'Enter' });
+        fireEvent.click(await screen.findByRole('menuitem', { name: '导出排版文件与配图 (.zip)' }));
+        await waitFor(() => expect(clickSpy).toHaveBeenCalled());
+      };
+
+      await triggerExport();
+      const firstCall = fetchSpy.mock.calls.find(([url]) => url === '/api/exports/worksheet');
+      expect(JSON.parse(String(firstCall?.[1]?.body))).toMatchObject({ includeStudentWrong: false });
+
+      fetchSpy.mockClear();
+      clickSpy.mockClear();
+      fireEvent.click(within(sheet).getByLabelText('附原错解记录'));
+      await triggerExport();
+      const secondCall = fetchSpy.mock.calls.find(([url]) => url === '/api/exports/worksheet');
+      expect(JSON.parse(String(secondCall?.[1]?.body))).toMatchObject({ includeStudentWrong: true });
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+      fetchSpy.mockRestore();
+      clickSpy.mockRestore();
+    }
+  });
+
   it('合流列表页 BatchesPage：按 batchId 自动合并去重、零工程药丸，空引擎横条按普通教师与管理员分流引导', async () => {
     window.localStorage.removeItem('hb.hideSetupBanner');
     mockApi.listProviders.mockResolvedValue([]);

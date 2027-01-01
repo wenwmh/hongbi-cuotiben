@@ -51,6 +51,18 @@ export interface PartDraft {
 
 export const savePartAnswersNotice = '请先保存小问修改后再审定';
 
+export function hasSolutionText(
+  answerLatex: string | undefined,
+  analysisLatex: string | undefined,
+  parts?: readonly Pick<PartDraft, 'answerLatex' | 'analysisLatex'>[],
+): boolean {
+  return Boolean(
+    answerLatex?.trim() ||
+    analysisLatex?.trim() ||
+    parts?.some((p) => p.answerLatex?.trim() || p.analysisLatex?.trim()),
+  );
+}
+
 type PartAnswer = Pick<PartDraft, 'id' | 'partNo' | 'answerLatex' | 'analysisLatex' | 'rubric'>;
 
 function samePartRubric(draft: readonly RubricItem[], saved: readonly RubricItem[]) {

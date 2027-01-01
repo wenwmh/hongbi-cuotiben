@@ -33,6 +33,7 @@ export function useWorksheetExport() {
     source: WorksheetSource,
     includeAnswers: boolean,
     format: WorksheetExportFormat,
+    includeStudentWrong?: boolean,
   ) {
     current.current?.abort();
     const controller = new AbortController();
@@ -40,7 +41,11 @@ export function useWorksheetExport() {
     setPending(true);
     try {
       await paperExportApi.downloadWorksheetExport(
-        { title, format, includeAnswers, ...source },
+        {
+          title, format, includeAnswers,
+          ...(includeStudentWrong !== undefined ? { includeStudentWrong } : {}),
+          ...source,
+        },
         { signal: controller.signal },
       );
       if (!controller.signal.aborted) {
@@ -63,12 +68,13 @@ export function useWorksheetExport() {
 }
 
 export function WorksheetExportMenu({
-  exporter, title, source, includeAnswers,
+  exporter, title, source, includeAnswers, includeStudentWrong,
 }: {
   exporter: ReturnType<typeof useWorksheetExport>;
   title: string;
   source: WorksheetSource;
   includeAnswers: boolean;
+  includeStudentWrong?: boolean;
 }) {
   const ids = 'mistakeIds' in source ? source.mistakeIds : source.questionResultIds;
   const disabled = exporter.pending || ids.length === 0;
@@ -84,13 +90,13 @@ export function WorksheetExportMenu({
       <DropdownMenuContent align="end">
         <DropdownMenuItem
           disabled={disabled}
-          onSelect={() => void exporter.download(title, source, includeAnswers, 'tex_zip')}
+          onSelect={() => void exporter.download(title, source, includeAnswers, 'tex_zip', includeStudentWrong)}
         >
           导出排版文件与配图 (.zip)
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={disabled}
-          onSelect={() => void exporter.download(title, source, includeAnswers, 'md_zip')}
+          onSelect={() => void exporter.download(title, source, includeAnswers, 'md_zip', includeStudentWrong)}
         >
           导出文本文档与配图 (.zip)
         </DropdownMenuItem>

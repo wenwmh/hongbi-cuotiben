@@ -754,6 +754,7 @@ export const paperQuestion = questionInput.extend({
   paperId: id,
   questionId: compatDefault(id.nullable(), null),
   ownerId: id, orderIndex: count, sourcePage: page.nullable().optional(),
+  poolStatus: poolStatus.optional(),
   figureImageKey: z.string().nullable().default(null),
   ...searchable,
   createdAt: date,

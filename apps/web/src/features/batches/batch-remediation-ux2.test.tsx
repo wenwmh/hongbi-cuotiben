@@ -9,7 +9,9 @@ import { BatchDetailPage } from './BatchDetailPage';
 const batchTitle = '九年级几何周测';
 const rates = [0.3, 0, 0.8, 0.2, 0.7, 0.9, 0.6];
 
-function renderBatch({ linked = false, missing = 0, noSample = 0, extraSamples = false } = {}) {
+function renderBatch({
+  linked = false, missing = 0, noSample = 0, extraSamples = false, mixedSamples = false,
+} = {}) {
   const stats = rates.map((errorRate, index) => {
     const no = index + 1;
     return {
@@ -20,8 +22,12 @@ function renderBatch({ linked = false, missing = 0, noSample = 0, extraSamples =
       samples: [{
         resultId: no === noSample ? ' ' : `result-${no}`,
         submissionId: 'sub-1', label: '小林', verdict: 'wrong', score: 0, maxScore: 5,
+        status: 'ok' as string | undefined,
         studentAnswerLatex: '学生错解', comment: '',
-      }],
+      }] as Array<{
+        resultId: string; submissionId: string; label: string; verdict: string;
+        score: number | null; maxScore: number; status?: string; studentAnswerLatex: string; comment: string;
+      }>,
     };
   });
   if (extraSamples) {
@@ -30,6 +36,21 @@ function renderBatch({ linked = false, missing = 0, noSample = 0, extraSamples =
       { ...samples[0], submissionId: 'sub-2', resultId: ' result-6b ' },
       { ...samples[0], submissionId: 'sub-3', resultId: 'result-6c' },
     );
+  }
+  if (mixedSamples) {
+    stats[5].samples = [
+      { resultId: 'result-6-review', submissionId: 'sub-1', label: '甲', status: 'needs_review', score: null, maxScore: 5, verdict: 'review', studentAnswerLatex: '', comment: '' },
+      { resultId: 'result-6-ok', submissionId: 'sub-2', label: '乙', status: 'ok', score: 5, maxScore: 5, verdict: 'correct', studentAnswerLatex: '正解', comment: '' },
+      { resultId: 'result-6-wrong', submissionId: 'sub-3', label: '丙', status: 'ok', score: 0, maxScore: 5, verdict: 'wrong', studentAnswerLatex: '错解', comment: '' },
+    ];
+    // 全为未核清样本时必须跳过并提示先完成复核
+    stats[2].samples = [
+      { resultId: 'result-3-review', submissionId: 'sub-1', label: '甲', status: 'needs_review', score: null, maxScore: 5, verdict: 'review', studentAnswerLatex: '', comment: '' },
+    ];
+    // 仅有满分已核清样本时可安全回退到该已核清样本
+    stats[4].samples = [
+      { resultId: 'result-5-ok', submissionId: 'sub-2', label: '乙', status: 'ok', score: 5, maxScore: 5, verdict: 'correct', studentAnswerLatex: '正解', comment: '' },
+    ];
   }
   const batch = {
     id: 'batch-1', title: batchTitle, ownerId: 'teacher', createdAt: '2026-12-25T00:00:00Z',
@@ -247,5 +268,18 @@ describe('从本批次讲评生成二次练习', () => {
     modal.getAllByRole('button', { name: /^删除第/ }).forEach((button) => fireEvent.click(button));
     expect(modal.getByRole('button', { name: '生成巩固练习卷' })).toBeDisabled();
     expect(writes().map((w) => w.path)).toEqual(['/api/exports/worksheet']);
+  });
+
+  // @regression HB-REG-CARBON-WAVE3-20270101
+  it('二练样本严格过滤未核清记录并优先选取已核清失分样本，全部未核清时提示先复核', async () => {
+    const { writes, download } = renderBatch({ mixedSamples: true });
+    const modal = await openConfirmation();
+    expect(modal.getByText(/样本尚未核清，请先完成复核/)).toBeInTheDocument();
+    fireEvent.click(modal.getByRole('button', { name: '导出无答案练习卷' }));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(writes()[0].body.questionResultIds).toEqual(['result-6-wrong', 'result-5-ok', 'result-7', 'result-1']);
+    expect(writes()[0].body.questionResultIds).not.toContain('result-6-review');
+    expect(writes()[0].body.questionResultIds).not.toContain('result-6-ok');
+    expect(writes()[0].body.questionResultIds).not.toContain('result-3-review');
   });
 });

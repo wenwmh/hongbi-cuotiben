@@ -45,6 +45,7 @@ export interface WorksheetExportPayload {
   title: string;
   format: WorksheetExportFormat;
   includeAnswers: boolean;
+  includeStudentWrong?: boolean;
   mistakeIds?: string[];
   questionResultIds?: string[];
   questionIds?: string[];

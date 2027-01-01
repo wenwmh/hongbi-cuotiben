@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, expect, it, vi } from 'vitest';
 import { AppProviders } from '@/app/providers';
 import { api } from '@/lib/api';
+import { buildDirtyQuestionPatch } from '../papers/paperQuestionDraft';
 import { CompositeParts } from './CompositeParts';
 import { hasUnsavedPartAnswers } from './questionFields';
 import { SaveDialogs } from './SaveDialogs';
@@ -135,4 +136,84 @@ it.each([
   await waitFor(() => expect(update).toHaveBeenNthCalledWith(2, question.id, {
     answerSource: 'teacher', expectedUpdatedAt: saved.updatedAt,
   }));
+});
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+it('纯证明/解答题仅有解析（无短答案）时可确认参考答案并预览解析', async () => {
+  const proof = paperQuestion.parse({
+    id: 'proof-1', paperId: 'paper', ownerId: 'owner', orderIndex: 0, no: '18',
+    kind: 'written', stemLatex: '证明三角形全等', answerLatex: '', analysisLatex: '证明：由 SAS 得证。',
+    answerSource: 'ai_generated', poolStatus: 'candidate', parts: [],
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  });
+  const update = vi.spyOn(api, 'updatePaperQuestion').mockResolvedValueOnce({
+    ...proof, answerSource: 'teacher', poolStatus: 'verified', updatedAt: '2026-12-02T00:00:00Z',
+  });
+  render(<AppProviders><Editor current={proof} /></AppProviders>);
+  const confirm = screen.getByRole('button', { name: /确认参考答案/ });
+  expect(confirm).toBeEnabled();
+  fireEvent.click(confirm);
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent('证明：由 SAS 得证。');
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认设为教师审定答案' }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith('proof-1', {
+    answerSource: 'teacher', expectedUpdatedAt: proof.updatedAt,
+  }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: /确认参考答案/ })).not.toBeInTheDocument());
+});
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+it('复合题仅子问含解析且 candidate+none，或已标 teacher 但未 verified 时均可点击确认', async () => {
+  const subProofPart = questionPart.parse({
+    id: 'p-proof', partNo: '(1)', answerLatex: '', analysisLatex: '证明：连接辅助线。', stemLatex: '求证', maxScore: 6,
+  });
+  const compProof = paperQuestion.parse({
+    id: 'proof-2', paperId: 'paper', ownerId: 'owner', orderIndex: 0, no: '19',
+    kind: 'written', stemLatex: '几何综合题', answerLatex: '', analysisLatex: '',
+    answerSource: 'none', poolStatus: 'candidate', parts: [subProofPart],
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  });
+  const teacherUnverified = paperQuestion.parse({
+    ...compProof, id: 'proof-3', answerSource: 'teacher', poolStatus: 'candidate',
+  });
+  const update = vi.spyOn(api, 'updatePaperQuestion').mockResolvedValueOnce({
+    ...compProof, answerSource: 'teacher', poolStatus: 'verified', updatedAt: '2026-12-02T00:00:00Z',
+  });
+  const { rerender } = render(<AppProviders><Editor current={compProof} /></AppProviders>);
+  const confirm = screen.getByRole('button', { name: /确认参考答案/ });
+  expect(confirm).toBeEnabled();
+  fireEvent.click(confirm);
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent('证明：连接辅助线。');
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认设为教师审定答案' }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith('proof-2', {
+    answerSource: 'teacher', expectedUpdatedAt: compProof.updatedAt,
+  }));
+
+  rerender(<AppProviders><Editor key={teacherUnverified.id} current={teacherUnverified} /></AppProviders>);
+  expect(await screen.findByRole('button', { name: /确认参考答案/ })).toBeEnabled();
+});
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+it('buildDirtyQuestionPatch 在解答题清空短答案但保留解析或子问解析时不误降级 answerSource', () => {
+  const writtenBase = paperQuestion.parse({
+    id: 'w-1', paperId: 'paper', ownerId: 'owner', orderIndex: 0, no: '20',
+    kind: 'written', stemLatex: '证明题', answerLatex: '见证明', analysisLatex: '证明过程',
+    answerSource: 'teacher', poolStatus: 'candidate', parts: [],
+    createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  });
+  const draft = {
+    no: '20', kind: 'written' as const, maxScore: 5, stemLatex: '证明题', optionsJson: [],
+    isGraphicChoiceMode: false, optionLayout: 'auto' as const, parts: [],
+    answerLatex: '', analysisLatex: '证明过程',
+    figureSvg: null, figureTikz: null, figureCaption: null, figureMode: 'auto' as const,
+    editedFigureFields: new Set<string>(), knowledgePoints: [], rubric: [],
+  };
+  expect(buildDirtyQuestionPatch(writtenBase, draft).patch.answerSource).toBeUndefined();
+  const subAnalysisPart = questionPart.parse({
+    id: 'p-a', partNo: '(1)', answerLatex: '', analysisLatex: '子问证明', stemLatex: '证明', maxScore: 5,
+  });
+  expect(buildDirtyQuestionPatch(writtenBase, { ...draft, analysisLatex: '', parts: [subAnalysisPart] }).patch.answerSource)
+    .toBeUndefined();
+  expect(buildDirtyQuestionPatch(writtenBase, { ...draft, analysisLatex: '' }).patch.answerSource).toBe('none');
 });

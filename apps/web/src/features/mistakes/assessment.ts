@@ -168,13 +168,13 @@ export function reviewRange(year: number, period: string, from: string, to: stri
   }
 }
 
-export function groupAttempts(items: HistoryRow[], [from, to]: string[], source: string) {
+export function groupAttempts(items: HistoryRow[], [from, to]: string[], source: string, includeUndated = false) {
   const groups = new Map<string, HistoryRow[]>();
   const seen = new Set<string>();
   const sorted = [...items].sort((a, b) => (b.assessmentDate ?? '').localeCompare(a.assessmentDate ?? ''));
   for (const item of sorted) {
     const day = item.assessmentDate;
-    if ((from || to) && (!day || (from && day < from) || (to && day >= to))) continue;
+    if ((from || to) && ((!day && !includeUndated) || (day && ((from && day < from) || (to && day >= to))))) continue;
     if (!matchesSource(sourceOf(item.batchTitle, item.assessmentSource), source)) continue;
     if (seen.has(item.questionResultId)) continue;
     seen.add(item.questionResultId);

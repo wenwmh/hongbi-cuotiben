@@ -5,7 +5,7 @@ import { Button, Textarea } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 
 import { SOLID_FOCUS_RING } from './editorFocus';
-import { savePartAnswersNotice } from './questionFields';
+import { hasSolutionText, savePartAnswersNotice } from './questionFields';
 import type { QuestionEditor } from './useQuestionEditor';
 
 export function SolutionFields({ editor }: { editor: QuestionEditor }) {
@@ -17,10 +17,16 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
   const poolId = baseQuestion.questionId;
   const subjects = useTaxonomySubjects(poolId ? [poolId] : []);
   const subject = poolId ? subjects.data?.[0] : editor.subject.trim();
-  const hasAnswer = Boolean(answerLatex.trim() || partDrafts.some((p) => p.answerLatex.trim()));
-  const hasSavedPartAnswer = (baseQuestion.parts ?? []).some((part) => Boolean(part.answerLatex?.trim()));
-  const showConfirmation = baseQuestion.answerSource === 'ai_generated' ||
-    ((!baseQuestion.answerSource || baseQuestion.answerSource === 'none') && (hasAnswer || hasSavedPartAnswer));
+  const hasConfirmableSolution = hasSolutionText(answerLatex, analysisLatex, partDrafts);
+  const hasSavedSolution = hasSolutionText(baseQuestion.answerLatex, baseQuestion.analysisLatex, baseQuestion.parts);
+  const needsTeacherConfirm =
+    !baseQuestion.answerSource ||
+    baseQuestion.answerSource === 'none' ||
+    baseQuestion.answerSource === 'ai_generated' ||
+    Boolean(baseQuestion.poolStatus && baseQuestion.poolStatus !== 'verified');
+  const showConfirmation =
+    baseQuestion.answerSource === 'ai_generated' ||
+    (needsTeacherConfirm && (hasConfirmableSolution || hasSavedSolution));
   return (
     <>
       <div>
@@ -48,7 +54,7 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
                 disabled={
                   confirmAnswerMutation.isPending ||
                   saveMutation.isPending ||
-                  partAnswersDirty || !hasAnswer
+                  partAnswersDirty || !hasConfirmableSolution
                 }
                 onClick={() => setConfirmAnswerOpen(true)}
                 className={cn('sm:h-6 max-sm:min-h-[40px] px-2 text-[12px]', SOLID_FOCUS_RING)}

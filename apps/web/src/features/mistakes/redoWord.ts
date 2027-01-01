@@ -34,12 +34,18 @@ export interface RedoScope {
   range: string[];
   source: string;
   topic: string;
+  includeUndated?: boolean;
 }
 
 export function scopeTitle(scope: RedoScope) {
   const [from, to] = scope.range;
   const dates = from ? `（${from} 至 ${to} 前）` : '';
-  return [scope.period + dates, scope.source === '全部' ? '全部来源' : scope.source, scope.topic].filter(Boolean).join(' · ');
+  return [
+    scope.period + dates,
+    scope.includeUndated && from ? '含无日期错题' : '',
+    scope.source === '全部' ? '全部来源' : scope.source,
+    scope.topic,
+  ].filter(Boolean).join(' · ');
 }
 
 export async function redoWord(

@@ -114,6 +114,21 @@ describe('班级讲评与历史窗口', () => {
     expect(scopeTitle({ className: '一班', period: '第一季度', range: q1, source: '作业+出门考', topic: '' }))
       .toBe('第一季度（2026-01-01 至 2026-04-01 前） · 作业+出门考');
   });
+
+  // @regression HB-REG-CARBON-WAVE3-20270101
+  it('结构化 exit_ticket 来源精确归类，groupAttempts 默认跳过无日期而 includeUndated=true 一并纳入', () => {
+    const rows = [
+      { questionId: 'e1', questionResultId: 'er1', batchTitle: '周练', assessmentSource: 'exit_ticket', assessmentDate: '2026-02-12' },
+      { questionId: 'e2', questionResultId: 'er2', batchTitle: '常规作业', assessmentSource: 'exit_ticket', assessmentDate: null },
+      { questionId: 'e3', questionResultId: 'er3', batchTitle: '期中统考', assessmentSource: 'exam', assessmentDate: null },
+    ] as unknown as Parameters<typeof groupAttempts>[0];
+    const q1 = reviewRange(2026, '第一季度', '', '');
+    expect(sourceOf('常规作业', 'exit_ticket')).toBe('出门考');
+    expect(groupAttempts(rows, q1, '出门考').map(([, [item]]) => item.questionId)).toEqual(['e1']);
+    expect(groupAttempts(rows, q1, '出门考', true).map(([, [item]]) => item.questionId)).toEqual(['e1', 'e2']);
+    expect(scopeTitle({ className: '一班', period: '第一季度', range: q1, source: '出门考', topic: '', includeUndated: true }))
+      .toBe('第一季度（2026-01-01 至 2026-04-01 前） · 含无日期错题 · 出门考');
+  });
 });
 
 describe('#156 合并后的历史来源', () => {

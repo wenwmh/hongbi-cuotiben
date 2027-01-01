@@ -27,6 +27,7 @@ export function History() {
   const [topic, setTopic] = useState('');
   const [preview, setPreview] = useState(false);
   const [includeAnswers, setIncludeAnswers] = useState(false);
+  const [includeUndated, setIncludeUndated] = useState(false);
   const [checked, setChecked] = useState(new Set<string>());
   useLayoutEffect(() => {
     setChecked(previous => previous.size ? new Set<string>() : previous);
@@ -68,9 +69,10 @@ export function History() {
   const topicsOf = (row: (typeof rows)[number]) => historyTopics(row, tags);
   const topics = [...new Set(rows.flatMap(topicsOf))];
   const range = reviewRange(year, period, from, to);
+  const includeUndatedActive = Boolean(range[0] || range[1]) && includeUndated;
   const invalidRange = period === '自定义日期' && (!from || !to || from >= to);
   const topicRows = rows.filter((r) => !topic || topicsOf(r).includes(topic));
-  const groups = invalidRange ? [] : groupAttempts(topicRows, range, source);
+  const groups = invalidRange ? [] : groupAttempts(topicRows, range, source, includeUndatedActive);
   const undatedSkipped = invalidRange ? 0 : countUndatedMistakes(topicRows, range, source);
   const selected = groups.filter(([key]) => checked.has(key));
   const name = student?.displayName || student?.username || '';
@@ -113,7 +115,7 @@ export function History() {
         </button>
         <HistoryExportMenu classId={cls?.id} name={name} selected={selected.map(([, [q]]) => q)}
           disabled={invalidRange || !students.data?.length}
-          scope={{ className: cls?.name ?? '', period, range, source, topic }} />
+          scope={{ className: cls?.name ?? '', period, range, source, topic, includeUndated: includeUndatedActive }} />
       </header>
       <div className="hb-panel hb-stack">
         <div className="hb-row">
@@ -144,7 +146,7 @@ export function History() {
         <div className="hb-facets">
           <span>校历复习窗口</span>
           {reviewPeriods.map((p) => (
-            <button key={p} aria-pressed={period === p} onClick={() => setPeriod(p)}>
+            <button key={p} aria-pressed={period === p} onClick={() => { setPeriod(p); if (p === '全部时间') setIncludeUndated(false); }}>
               {p}
             </button>
           ))}
@@ -214,10 +216,7 @@ export function History() {
       </div>
       {undatedSkipped > 0 && (
         <p role="status" className="hb-note">
-          另有 {undatedSkipped} 道未填测评日期的历史错题未计入当前校历窗口，
-          <button type="button" className="hb-link" onClick={() => setPeriod('全部时间')}>
-            切回「全部时间」
-          </button>可一并查看或导出
+          {includeUndatedActive ? <>已一并纳入 {undatedSkipped} 道未填测评日期的历史错题，<button type="button" className="hb-link" onClick={() => setIncludeUndated(false)}>仅看已标日期</button></> : <>另有 {undatedSkipped} 道未填测评日期的历史错题未计入当前校历窗口，<button type="button" className="hb-link" onClick={() => { setPeriod('全部时间'); setIncludeUndated(false); }}>切回「全部时间」</button>可一并查看或导出 <button type="button" className="hb-link" onClick={() => setIncludeUndated(true)}>一并纳入这 {undatedSkipped} 道无日期错题</button></>}
         </p>
       )}
       {!groups.length && (
