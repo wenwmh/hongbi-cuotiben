@@ -201,23 +201,21 @@ test('Shift-left v2 frontend AST guard: single-item DropdownMenuContent, hb-betw
     collect(sf);
   }
 
-  // Legacy baselines strictly scoped to parallel U1-owned paths; U2 paths MUST be 0.
-  const allowedSingleDropdownFiles = new Set([
-    'apps/web/src/features/mistakes/WorksheetExportMenu.tsx',
-  ]);
+  const useBankSrc = readFileSync('apps/web/src/features/bank/useBank.ts', 'utf8');
+  assert.ok(
+    /status:\s*'all'/.test(useBankSrc) && !/defaults\s*=\s*\{[^}]*status:\s*'verified'/.test(useBankSrc),
+    "apps/web/src/features/bank/useBank.ts must default status to 'all' (never 'verified') so main list matches total count",
+  );
+
+  const allowedSingleDropdownFiles = new Set();
   const allowedBetweenCounts = new Map([
     ['apps/web/src/components/FileThumbStrip.tsx', 1],
     ['apps/web/src/features/auth/LoginPage.tsx', 2],
-    ['apps/web/src/features/bank/BankResults.tsx', 1],
-    ['apps/web/src/features/bank/Basket.tsx', 1],
     ['apps/web/src/features/batches/desk/UploadForm.tsx', 1],
-    ['apps/web/src/features/mistakes/History.tsx', 2],
-    ['apps/web/src/features/mistakes/Report.tsx', 1],
     ['apps/web/src/features/mistakes/workspace/NewMistakeDialog.tsx', 1],
     ['apps/web/src/features/paper-builder/PaperPhotoCaptureDialog.tsx', 1],
     ['apps/web/src/features/papers/PaperDeletion.tsx', 1],
     ['apps/web/src/features/papers/PoolPhotoUpload.tsx', 1],
-    ['apps/web/src/features/papers/list/PaperHeader.tsx', 1],
     ['apps/web/src/features/papers/list/PaperList.tsx', 1],
     ['apps/web/src/features/papers/list/VisualFields.tsx', 2],
     ['apps/web/src/features/papers/list/WordFields.tsx', 2],
@@ -233,12 +231,9 @@ test('Shift-left v2 frontend AST guard: single-item DropdownMenuContent, hb-betw
     '接口仅返回部分样本',
     '录入学生名单（内部批改）',
     '今日（UTC）',
+    '矢量图缺失，待审',
   ];
-  const allowedJargonFiles = new Set([
-    'apps/web/src/features/bank/Basket.tsx',
-    'apps/web/src/features/mistakes/History.tsx',
-    'apps/web/src/features/mistakes/Report.tsx',
-  ]);
+  const allowedJargonFiles = new Set();
 
   const singleDropdownViolations = [];
   const betweenCounts = new Map();
@@ -251,9 +246,7 @@ test('Shift-left v2 frontend AST guard: single-item DropdownMenuContent, hb-betw
       }
     }
     if (path.includes('/papers/editor/') && source.includes('重建检索索引')) {
-      if (path !== 'apps/web/src/features/papers/editor/PaperActions.tsx') {
-        jargonViolations.push(`${path}: forbidden ops jargon "重建检索索引" in papers/editor`);
-      }
+      jargonViolations.push(`${path}: forbidden ops jargon "重建检索索引" in papers/editor`);
     }
 
     const sf = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

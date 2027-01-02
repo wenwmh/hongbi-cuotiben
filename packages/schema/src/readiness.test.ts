@@ -63,7 +63,14 @@ describe('shift-left readiness and entity-lifecycle schemas', () => {
 
   // @invariant HB-INV-SHIFTLEFT-CONTRACTS
   it('validates readiness descriptor and Wave 2 action contracts', () => {
-    expect(questionReadiness.parse({ canAssemble: false, blockerCodes: ['missing_figure'] }).canAssemble).toBe(false);
+    const parsedReadiness = questionReadiness.parse({
+      canVerify: false,
+      canConfirmAnswer: false,
+      canAssemble: false,
+      blockers: [{ code: 'figure_unready', message: '数理配图缺少合规矢量图' }],
+    });
+    expect(parsedReadiness.canAssemble).toBe(false);
+    expect(parsedReadiness.blockers?.[0]?.code).toBe('figure_unready');
     expect(autoClaimStudentsInput.parse({ createMissing: true })).toEqual({ createMissing: true });
     expect(autoClaimStudentsResult.parse({ matched: 2, created: 3, skipped: 1 }).created).toBe(3);
     expect(mergeStudentInput.parse({ targetStudentId: 'u-real' })).toEqual({ targetStudentId: 'u-real' });

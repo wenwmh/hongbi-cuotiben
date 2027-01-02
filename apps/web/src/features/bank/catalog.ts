@@ -1,7 +1,9 @@
-import type { PoolQuestionView } from '@hongbi/schema';
+import type { PoolQuestionView, QuestionReadiness } from '@hongbi/schema';
 import { isMathVectorFigureKind } from '@/lib/format';
 import { sanitizeSvgClient } from '@/components/SvgFigure';
 import type { AssessmentSource } from '../mistakes/assessment';
+
+export type { QuestionReadiness };
 
 export {
   listQuestions,
@@ -13,13 +15,6 @@ export {
   useVisibleFigureDetails,
   type PageParams,
 } from './catalogQueries';
-
-export type QuestionReadiness = {
-  canVerify: boolean;
-  canConfirmAnswer: boolean;
-  canAssemble: boolean;
-  blockers?: Array<{ code: string; message: string }>;
-};
 
 // Optional projections are absent on pre-assessment servers.
 export type BankQuestion = PoolQuestionView & {
@@ -35,7 +30,6 @@ export type BankQuestion = PoolQuestionView & {
   secondaryTopics?: string[];
   aiTopicSuggestions?: string[] | null;
   pendingVector?: boolean;
-  readiness?: QuestionReadiness | null;
   classErrorRate?: number | null;
   classApplicableCount?: number;
   assemblyCount?: number;
@@ -146,7 +140,7 @@ export function requiresReview(q: BankQuestion) {
 }
 
 export function isAssemblablePoolQuestion(q: BankQuestion) {
-  if (q.readiness) return q.readiness.canAssemble;
+  if (q.readiness && typeof q.readiness.canAssemble === 'boolean') return q.readiness.canAssemble;
   if (q.poolStatus !== 'verified' || isMissingFigure(q)) return false;
   const hasWarn = (text?: string | null) =>
     Boolean(text && (text.includes('冲突待核') || text.includes('未经数值沙箱验证')));

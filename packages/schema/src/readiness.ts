@@ -2,16 +2,17 @@ import { z } from 'zod';
 import { date, id, safeText, safeTrimmed } from './fields.js';
 import { verdict } from './review.js';
 
+export const readinessBlocker = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+export type ReadinessBlocker = z.output<typeof readinessBlocker>;
+
 export const questionReadiness = z.object({
-  canAssemble: z.boolean().optional(),
   canVerify: z.boolean().optional(),
-  blockerCodes: z.array(z.string()).default([]),
-  blockerReasons: z.array(z.string()).default([]),
-  hasMissingFigure: z.boolean().optional(),
-  hasPendingVector: z.boolean().optional(),
-  hasAnswerConflict: z.boolean().optional(),
-  isPlaceholderStem: z.boolean().optional(),
-  mathWitnessStatus: z.enum(['not_applicable', 'verified', 'unverified', 'falsified']).optional(),
+  canConfirmAnswer: z.boolean().optional(),
+  canAssemble: z.boolean().optional(),
+  blockers: z.array(readinessBlocker).optional(),
 });
 export type QuestionReadiness = z.output<typeof questionReadiness>;
 

@@ -607,7 +607,7 @@ export const poolQuestion = z.object({
   classApplicableCount: count.optional(),
   assemblyCount: count.optional(),
   pendingVector: z.boolean().optional(),
-  readiness: questionReadiness.optional(),
+  readiness: questionReadiness.nullable().optional(),
   id,
   ownerId: id,
   poolStatus: poolStatus.default('verified'),
@@ -1185,7 +1185,7 @@ const questionSearchFields = {
   occurrences: z.array(occurrence).optional(),
   hasEmbedding: z.boolean().optional(),
   matchMeta: mistakeMatchMeta.nullable().optional(),
-  readiness: questionReadiness.optional(),
+  readiness: questionReadiness.nullable().optional(),
 };
 export const poolQuestionView = poolQuestion.extend(questionSearchFields);
 export type PoolQuestionView = z.output<typeof poolQuestionView>;

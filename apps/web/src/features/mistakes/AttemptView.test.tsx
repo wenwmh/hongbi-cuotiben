@@ -332,7 +332,7 @@ it('复合数理题只在有图的小问展示矢量图，继承父题类型并�
   const stem = await screen.findByText('VECTORPART');
   expect(screen.getByText('VECTOR')).toBeInTheDocument();
   expect(screen.getByText('TEXTONLY')).toBeVisible();
-  expect(screen.queryByText('矢量图缺失，待审')).toBeNull();
+  expect(screen.queryByText(/矢量图缺失/)).toBeNull();
   expect(stem.closest('section')!.querySelector('img')).toBeNull();
   expect(screen.queryByText(/不可还原/)).toBeNull();
 });

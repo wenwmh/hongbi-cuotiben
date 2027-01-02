@@ -492,7 +492,7 @@ describe('教师首页按教学任务创建', () => {
     expect(dialog).toHaveTextContent('菱形');
     const images = Array.from(dialog.querySelectorAll('img'), (img) => img.getAttribute('src'));
     expect(images).not.toContain('/api/papers/p1/questions/q1/figure?partId=a%2B1&v=parts%2Fstem');
-    expect(dialog).toHaveTextContent('矢量图缺失，待审');
+    expect(dialog).toHaveTextContent('原题矢量图缺失');
     expect(images).toContain('/api/papers/p1/questions/q1/options/A/figure?partId=b&v=parts%2Foption');
   });
 
