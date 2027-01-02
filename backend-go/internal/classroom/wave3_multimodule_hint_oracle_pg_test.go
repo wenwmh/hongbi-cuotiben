@@ -183,6 +183,7 @@ func TestWave3_StudentGetMistakesAntiOracleFullCoverage_And_HintLeakGuardPG(t *t
 		('q-ao-fig',   't-ao', 'verified',  '数学', 'written', 5,  '图内选项题', 'in_stem_figure', 'Z',            '解析', 'official',     '[{"id":"r","step":"s","points":5}]'::jsonb, $1, $1),
 		('q-ao-bool',  't-ao', 'verified',  '数学', 'written', 5,  '隐式判断题', 'auto',           '√',            '解析', 'official',     '[{"id":"r","step":"s","points":5}]'::jsonb, $1, $1),
 		('q-ao-opt',   't-ao', 'verified',  '数学', 'written', 5,  '多选字母题', 'auto',           'GH',           '解析', 'official',     '[{"id":"r","step":"s","points":5}]'::jsonb, $1, $1),
+		('q-ao-short', 't-ao', 'verified',  '数学', 'written', 5,  '无采分点短单值题', 'auto',     '15',           '解析', 'official',     '[]'::jsonb, $1, $1),
 		('q-ao-flag',  't-ao', 'verified',  '数学', 'written', 10, '标记防套题', 'auto',           '见完整证明过程', '解析', 'official',     '[{"id":"r","step":"s","points":10}]'::jsonb, $1, $1),
 		('q-ao-unver', 't-ao', 'candidate', '数学', 'written', 10, '未审校题目', 'auto',           'k',            'AI_RAW_ANAL_SECRET', 'ai_generated', '[]'::jsonb, $1, $1)
 	`, now)
@@ -206,7 +207,8 @@ func TestWave3_StudentGetMistakesAntiOracleFullCoverage_And_HintLeakGuardPG(t *t
 		('qr-ao-fig',   'sub-ao-hide', 'q-ao-fig',   0, '1', 1, '[1]'::jsonb, 'wrong',   0, 5,  'ok', 'A', $1),
 		('qr-ao-bool',  'sub-ao-hide', 'q-ao-bool',  1, '2', 1, '[1]'::jsonb, 'wrong',   0, 5,  'ok', '×', $1),
 		('qr-ao-opt',   'sub-ao-hide', 'q-ao-opt',   2, '3', 1, '[1]'::jsonb, 'partial', 2, 5,  'ok', 'G', $1),
-		('qr-ao-flag',  'sub-ao-hide', 'q-ao-flag',  3, '4', 1, '[1]'::jsonb, 'wrong',   0, 10, 'ok', '略', $1),
+		('qr-ao-short', 'sub-ao-hide', 'q-ao-short', 3, '4', 1, '[1]'::jsonb, 'wrong',   0, 5,  'ok', '12', $1),
+		('qr-ao-flag',  'sub-ao-hide', 'q-ao-flag',  4, '5', 1, '[1]'::jsonb, 'wrong',   0, 10, 'ok', '略', $1),
 		('qr-ao-dq',    'sub-ao-dq',   NULL,         0, '1', 1, '[1]'::jsonb, 'wrong',   0, 5,  'ok', '5', $1),
 		('qr-ao-unver', 'sub-ao-open', 'q-ao-unver', 0, '1', 1, '[1]'::jsonb, 'partial', 4, 10, 'ok', 'k', $1),
 		('qr-ao-dqopen','sub-ao-open', NULL,         1, '2', 1, '[1]'::jsonb, 'wrong',   0, 5,  'ok', '5', $1)
@@ -219,6 +221,7 @@ func TestWave3_StudentGetMistakesAntiOracleFullCoverage_And_HintLeakGuardPG(t *t
 		('m-ao-fig',    's-ao', 'qr-ao-fig',    'q-ao-fig',   '图内选项', '图内选项题', 'A', '', $2::jsonb, $1, $1),
 		('m-ao-bool',   's-ao', 'qr-ao-bool',   'q-ao-bool',  '隐式判断', '隐式判断题', '×', '', $2::jsonb, $1, $1),
 		('m-ao-opt',    's-ao', 'qr-ao-opt',    'q-ao-opt',   '多选字母', '多选字母题', 'G', '', $2::jsonb, $1, $1),
+		('m-ao-short',  's-ao', 'qr-ao-short',  'q-ao-short', '短单值题', '无采分点短单值题', '12', '', $2::jsonb, $1, $1),
 		('m-ao-flag',   's-ao', 'qr-ao-flag',   'q-ao-flag',  '标记防套', '标记防套题', '略', '', $3::jsonb, $1, $1),
 		('m-ao-dq',     's-ao', 'qr-ao-dq',     NULL,         '自由短值', '自由定锚短值题', '5', '', $2::jsonb, $1, $1),
 		('m-ao-unver',  's-ao', 'qr-ao-unver',  'q-ao-unver', '未审校题', '未审校题目', 'k', 'STALE_M_UNVER_ANAL_SECRET', $3::jsonb, $1, $1),
@@ -246,7 +249,7 @@ func TestWave3_StudentGetMistakesAntiOracleFullCoverage_And_HintLeakGuardPG(t *t
 	for _, it := range items {
 		byID[it.ID] = it
 	}
-	for _, maskedID := range []string{"m-ao-fig", "m-ao-bool", "m-ao-opt", "m-ao-flag", "m-ao-dq"} {
+	for _, maskedID := range []string{"m-ao-fig", "m-ao-bool", "m-ao-opt", "m-ao-short", "m-ao-flag", "m-ao-dq"} {
 		it, ok := byID[maskedID]
 		if !ok || len(it.Corrections) != 1 {
 			t.Fatalf("missing mistake %s: %+v", maskedID, it)

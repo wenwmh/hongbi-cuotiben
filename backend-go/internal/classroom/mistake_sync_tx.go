@@ -193,10 +193,10 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	if matchedSlot != nil {
 		hasOrig = true
 		origStem, origAnalysis = matchedSlot.StemLatex, matchedSlot.AnalysisLatex
-		if isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) {
+		if isUnverifiedOrWarnedQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource, matchedSlot.AnalysisLatex, matchedSlot.Parts) {
 			origAnalysis = ""
 			suppressAI = true
-		} else if pqPool, ok := p.PoolByID[matchedSlot.QuestionID]; ok && isUnverifiedAIQuestion(pqPool.PoolStatus, pqPool.AnswerSource) {
+		} else if pqPool, ok := p.PoolByID[matchedSlot.QuestionID]; ok && isUnverifiedOrWarnedQuestion(pqPool.PoolStatus, pqPool.AnswerSource, pqPool.AnalysisLatex, pqPool.Parts) {
 			origAnalysis = ""
 			suppressAI = true
 		}
@@ -205,7 +205,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	} else if poolPtr != nil {
 		hasOrig = true
 		origStem, origAnalysis = poolPtr.StemLatex, poolPtr.AnalysisLatex
-		if isUnverifiedAIQuestion(poolPtr.PoolStatus, poolPtr.AnswerSource) {
+		if isUnverifiedOrWarnedQuestion(poolPtr.PoolStatus, poolPtr.AnswerSource, poolPtr.AnalysisLatex, poolPtr.Parts) {
 			origAnalysis = ""
 			suppressAI = true
 		}
@@ -287,7 +287,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 			figMode = p.TeacherMistake.FigureMode
 		}
 	}
-	if !p.Batch.ShowAnswers {
+	if !p.Batch.ShowAnswers || hasUnresolvedAnalysisTextWarning(analysis) {
 		analysis = ""
 	}
 

@@ -19,6 +19,25 @@ func mistakeOptions(body snapshotBody) []mistakeSnapshotOption {
 	return out
 }
 
+func isUnverifiedSnapshotSolution(poolStatus string, sol *history.Solution) bool {
+	if sol == nil {
+		return false
+	}
+	effStatus := poolStatus
+	if effStatus == "" {
+		effStatus = sol.PoolStatus
+	}
+	if isUnverifiedAIQuestion(effStatus, sol.AnswerSource) || hasUnresolvedAnalysisTextWarning(sol.AnalysisLatex) {
+		return true
+	}
+	for _, fb := range sol.Parts {
+		if hasUnresolvedAnalysisTextWarning(fb.AnalysisLatex) {
+			return true
+		}
+	}
+	return false
+}
+
 func (item *StudentMistakeView) useSnapshot(assignmentID string, q *history.StoredQuestion) {
 	base := snapshotFigureBase(assignmentID, q.Index)
 	body := studentView(q.StoredBody, base, "")
@@ -27,7 +46,7 @@ func (item *StudentMistakeView) useSnapshot(assignmentID string, q *history.Stor
 	item.OptionLayout, item.FigureKind = body.OptionLayout, body.FigureKind
 	item.FigureSvg, item.FigureImageURL = body.FigureSVG, body.FigureImageURL
 	item.HasFigureImage, item.FigureMode = false, "auto"
-	unverifiedAI := q.Solution != nil && isUnverifiedAIQuestion(q.PoolStatus, q.Solution.AnswerSource)
+	unverifiedAI := q.Solution != nil && isUnverifiedSnapshotSolution(q.PoolStatus, q.Solution)
 	if s := q.Solution; s != nil && !unverifiedAI {
 		item.AnswerLatex, item.AnswerSource, item.Rubric = s.AnswerLatex, s.AnswerSource, s.Rubric
 		item.AnalysisLatex = firstNonEmpty(s.AnalysisLatex, item.AnalysisLatex)

@@ -100,7 +100,9 @@ func (q *Queries) ListBatchesByIDs(ctx context.Context, dollar_1 []string) ([]Li
 const listDoneSubmissionsByBatchID = `-- name: ListDoneSubmissionsByBatchID :many
 SELECT
   id, batch_id, student_id, label, page_count, status,
-  total_score, max_score, needs_review_count, created_at, updated_at
+  total_score, max_score, needs_review_count,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
+  created_at, updated_at
 FROM submissions
 WHERE batch_id = $1
   AND status = 'done'
@@ -117,6 +119,7 @@ type ListDoneSubmissionsByBatchIDRow struct {
 	TotalScore       *float64
 	MaxScore         *float64
 	NeedsReviewCount int32
+	GradingAnomalies []byte
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }
@@ -140,6 +143,7 @@ func (q *Queries) ListDoneSubmissionsByBatchID(ctx context.Context, batchID stri
 			&i.TotalScore,
 			&i.MaxScore,
 			&i.NeedsReviewCount,
+			&i.GradingAnomalies,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {

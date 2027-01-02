@@ -15,6 +15,7 @@ import (
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools/pdfexport"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
 )
 
@@ -85,7 +86,7 @@ func isUnlocatedMissedResult(r sqlcgen.ListQuestionResultsBySubmissionRow) bool 
 }
 
 func isSettledPDFResult(r sqlcgen.ListQuestionResultsBySubmissionRow) bool {
-	if (r.Status != "" && r.Status != "ok") || r.Verdict == "review" || r.ReviewHold != nil || isPendingRecheckBytes(r.Recheck) {
+	if (r.Status != "" && r.Status != "ok") || r.Verdict == "review" || r.ReviewHold != nil || isPendingRecheckBytes(r.Recheck) || qno.IsPlaceholderQuestionNo(r.QuestionNo) {
 		return false
 	}
 	if r.MaxScore > 0 && r.Score == nil {
@@ -293,7 +294,7 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 		header := ""
 		if offset == 0 {
 			totText := formatScoreNum(sub.TotalScore, "待核")
-			if sub.NeedsReviewCount > 0 {
+			if sub.NeedsReviewCount > 0 || hasGradingAnomalies(sub.GradingAnomalies) {
 				totText = "待核"
 			}
 			header = fmt.Sprintf("总分：%s/%s", totText, formatScoreNum(sub.MaxScore, "—"))

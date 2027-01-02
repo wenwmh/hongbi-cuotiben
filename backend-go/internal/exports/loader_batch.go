@@ -183,10 +183,15 @@ func LoadBatchMistakePackageWithLimit(
 	totalLost := 0
 
 	for _, sub := range doneSubs {
+		if len(DecodeJSON[[]any](sub.GradingAnomalies)) > 0 {
+			continue
+		}
 		results := qrsBySub[sub.ID]
 		var lostItems []ExportQuestion
+		hasUnsettled := sub.NeedsReviewCount > 0
 		for _, r := range results {
 			if !isSettledExportResult(r.Status, r.Verdict, r.QuestionNo, r.Score, r.ReviewHold, r.Recheck) {
+				hasUnsettled = true
 				continue
 			}
 			normNo := NormalizeQuestionNo(r.QuestionNo)
@@ -251,6 +256,15 @@ func LoadBatchMistakePackageWithLimit(
 				safePQ, safePool, fallbackStem, mAna, mSVG, mImgKey, mMode,
 				dq, r.MaxScore, true, true, false,
 			)
+			unverifiedAI := (safePQ != nil && isUnverifiedOrWarnedExportSource(safePQ.PoolStatus, safePQ.AnswerSource, safePQ.AnalysisLatex, safePQ.Parts)) ||
+				(safePool != nil && isUnverifiedOrWarnedExportSource(safePool.PoolStatus, safePool.AnswerSource, safePool.AnalysisLatex, safePool.Parts)) ||
+				(safePQ == nil && safePool == nil && (dq != nil || isNonNullJSON(batch.DraftStandard))) ||
+				(dq != nil && !hasFormalPaper && (safePQ == nil || safePQ.PoolStatus != "verified") && (safePool == nil || safePool.PoolStatus != "verified")) ||
+				(dq != nil && hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)) ||
+				hasUnresolvedExportAnalysisTextWarning(mAna)
+			if unverifiedAI || hasUnresolvedExportAnalysisTextWarning(eq.AnalysisLatex) || hasUnresolvedExportPartsWarning(eq.Parts) {
+				stripUnverifiedStudentAnswers(&eq)
+			}
 			eq.StudentRecord = &StudentWrongRecord{
 				Page:               r.Page,
 				Verdict:            r.Verdict,
@@ -269,7 +283,7 @@ func LoadBatchMistakePackageWithLimit(
 		}
 		totalLost += len(lostItems)
 		scoreSummary := "待核定"
-		if sub.TotalScore != nil && sub.MaxScore != nil {
+		if !hasUnsettled && sub.TotalScore != nil && sub.MaxScore != nil {
 			scoreSummary = fmt.Sprintf("%s / %s 分", FormatNumberCompact(*sub.TotalScore), FormatNumberCompact(*sub.MaxScore))
 		}
 		doc := &ExportDocument{

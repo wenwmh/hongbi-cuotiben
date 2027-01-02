@@ -265,9 +265,11 @@ func LoadStudentMistakesDocument(
 			if safePQ == nil && safePool == nil && !slotCleared && resolvedQID == "" && slotID == "" {
 				dq = findDraftStandardQuestion(visBatch.DraftStandard, visQR.QuestionNo)
 			}
-			unverifiedAI = (safePQ != nil && isUnverifiedAIExportQuestion(safePQ.PoolStatus, safePQ.AnswerSource)) ||
-				(safePool != nil && isUnverifiedAIExportQuestion(safePool.PoolStatus, safePool.AnswerSource)) ||
-				(safePQ == nil && safePool == nil && (dq != nil || isNonNullJSON(visBatch.DraftStandard)))
+			unverifiedAI = (safePQ != nil && isUnverifiedOrWarnedExportSource(safePQ.PoolStatus, safePQ.AnswerSource, safePQ.AnalysisLatex, safePQ.Parts)) ||
+				(safePool != nil && isUnverifiedOrWarnedExportSource(safePool.PoolStatus, safePool.AnswerSource, safePool.AnalysisLatex, safePool.Parts)) ||
+				(safePQ == nil && safePool == nil && (dq != nil || isNonNullJSON(visBatch.DraftStandard))) ||
+				(dq != nil && hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)) ||
+				hasUnresolvedExportAnalysisTextWarning(mAna)
 			if attempt.ResultID != "" && (safePool != nil || safePQ != nil) {
 				// A fallback must not backfill an absent live figure from the cached mistake.
 				mStem, mSVG, mImgKey, mMode = "", "", "", "auto"

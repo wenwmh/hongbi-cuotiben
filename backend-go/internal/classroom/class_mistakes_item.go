@@ -186,7 +186,7 @@ func buildClassStudentMistakeItem(
 	suppressAI := false
 	if pq != nil {
 		pqStem = pq.StemLatex
-		if isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) {
+		if isUnverifiedOrWarnedQuestion(pq.PoolStatus, pq.AnswerSource, pq.AnalysisLatex, pq.Parts) {
 			suppressAI = true
 		} else {
 			pqAnal = pq.AnalysisLatex
@@ -194,14 +194,17 @@ func buildClassStudentMistakeItem(
 	}
 	if poolQ != nil {
 		poolStem = poolQ.StemLatex
-		if isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) {
+		if isUnverifiedOrWarnedQuestion(poolQ.PoolStatus, poolQ.AnswerSource, poolQ.AnalysisLatex, poolQ.Parts) {
 			suppressAI = true
 		} else {
 			poolAnal = poolQ.AnalysisLatex
 		}
 	}
+	if (dq != nil && hasUnresolvedAnalysisTextWarning(dq.AnalysisLatex)) || hasUnresolvedAnalysisWarning(tmAnal, parts) {
+		suppressAI = true
+	}
 	if suppressAI {
-		tmAnal = ""
+		tmAnal, pqAnal, poolAnal = "", "", ""
 		parts = stripPartsAnalysis(parts)
 	}
 	if dq != nil {

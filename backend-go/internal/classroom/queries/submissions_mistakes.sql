@@ -84,6 +84,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE id = $1;
@@ -93,6 +94,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE id = $1
@@ -103,6 +105,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE batch_id = $1
@@ -113,6 +116,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE id = ANY($1::text[]);
@@ -122,6 +126,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE batch_id = ANY($1::text[]) AND student_id = $2
@@ -141,6 +146,7 @@ RETURNING
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at;
 
 -- name: UpdateSubmissionForGrade :one
@@ -161,6 +167,7 @@ RETURNING
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at;
 
 -- name: UpdateSubmissionExportKey :exec
@@ -223,6 +230,18 @@ SELECT
   step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
 FROM question_results
 WHERE id = ANY($1::text[]);
+
+-- name: LockQuestionResultsByIDs :many
+SELECT
+  id, submission_id, paper_question_id, question_id, paper_item_id, order_index,
+  question_no, page, pages, anchor_y, verdict, score, max_score, status,
+  student_answer_latex, selected_option, answer_regions, answer_slice_key,
+  part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
+FROM question_results
+WHERE id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE;
 
 -- name: HasRegradingQuestionResult :one
 SELECT EXISTS (

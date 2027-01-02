@@ -85,7 +85,12 @@ func (s *Service) resolveStudentHintModelWithBilling(
 			JOIN submissions sub ON sub.id = r.submission_id
 			JOIN batches b ON b.id = sub.batch_id
 			JOIN users u ON u.id = b.owner_id
-			WHERE r.id = $1 AND sub.student_id = $2 AND NOT u.disabled`,
+			WHERE r.id = $1 AND sub.student_id = $2 AND NOT u.disabled
+			  AND EXISTS (
+			    SELECT 1 FROM memberships mem
+			    JOIN classes c ON c.id = mem.class_id
+			    WHERE mem.student_id = $2 AND c.owner_id = b.owner_id
+			  )`,
 			rid, studentID,
 		).Scan(&bOwner); err == nil {
 			addTeacher(bOwner)
@@ -95,7 +100,12 @@ func (s *Service) resolveStudentHintModelWithBilling(
 		var pqOwner string
 		if err := s.pool.QueryRow(ctx, `
 			SELECT pi.owner_id FROM paper_items pi JOIN users u ON u.id = pi.owner_id
-			WHERE pi.id = $1 AND NOT u.disabled`, *mPQID,
+			WHERE pi.id = $1 AND NOT u.disabled
+			  AND EXISTS (
+			    SELECT 1 FROM memberships mem
+			    JOIN classes c ON c.id = mem.class_id
+			    WHERE mem.student_id = $2 AND c.owner_id = pi.owner_id
+			  )`, *mPQID, studentID,
 		).Scan(&pqOwner); err == nil {
 			addTeacher(pqOwner)
 		}
@@ -104,7 +114,12 @@ func (s *Service) resolveStudentHintModelWithBilling(
 		var qOwner string
 		if err := s.pool.QueryRow(ctx, `
 			SELECT q.owner_id FROM questions q JOIN users u ON u.id = q.owner_id
-			WHERE q.id = $1 AND NOT u.disabled`, *m.QuestionID,
+			WHERE q.id = $1 AND NOT u.disabled
+			  AND EXISTS (
+			    SELECT 1 FROM memberships mem
+			    JOIN classes c ON c.id = mem.class_id
+			    WHERE mem.student_id = $2 AND c.owner_id = q.owner_id
+			  )`, *m.QuestionID, studentID,
 		).Scan(&qOwner); err == nil {
 			addTeacher(qOwner)
 		}

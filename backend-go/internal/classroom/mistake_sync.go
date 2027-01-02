@@ -186,7 +186,7 @@ func historicalMistakeView(
 		idCopy := matched.ID
 		m.PaperQuestionID = &idCopy
 		ana := matched.AnalysisLatex
-		if isUnverifiedAIQuestion(matched.PoolStatus, matched.AnswerSource) {
+		if isUnverifiedOrWarnedQuestion(matched.PoolStatus, matched.AnswerSource, matched.AnalysisLatex, matched.Parts) {
 			ana = ""
 		}
 		m.StemLatex, m.AnalysisLatex = matched.StemLatex, ana
@@ -196,7 +196,7 @@ func historicalMistakeView(
 		m.PaperQuestionID = nil
 		if pool != nil && id != nil && pool.ID == *id {
 			ana := pool.AnalysisLatex
-			if isUnverifiedAIQuestion(pool.PoolStatus, pool.AnswerSource) {
+			if isUnverifiedOrWarnedQuestion(pool.PoolStatus, pool.AnswerSource, pool.AnalysisLatex, pool.Parts) {
 				ana = ""
 			}
 			m.StemLatex, m.AnalysisLatex = pool.StemLatex, ana
@@ -256,6 +256,43 @@ func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
 		return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
 	}
 	return answerSource == "ai_generated" || answerSource == "ai_unverified"
+}
+
+func hasGradingAnomalies(raw []byte) bool {
+	if !hasNonEmptyArray(raw) {
+		return false
+	}
+	var arr []json.RawMessage
+	return json.Unmarshal(raw, &arr) == nil && len(arr) > 0
+}
+
+func hasUnresolvedAnalysisTextWarning(analysis string) bool {
+	return strings.Contains(analysis, "冲突待核") || strings.Contains(analysis, "未经数值沙箱验证")
+}
+
+func hasUnresolvedAnalysisWarning(analysis string, rawParts []byte) bool {
+	if hasUnresolvedAnalysisTextWarning(analysis) {
+		return true
+	}
+	if !hasNonEmptyArray(rawParts) {
+		return false
+	}
+	var parts []struct {
+		AnalysisLatex string `json:"analysisLatex"`
+	}
+	if json.Unmarshal(rawParts, &parts) != nil {
+		return false
+	}
+	for _, p := range parts {
+		if hasUnresolvedAnalysisTextWarning(p.AnalysisLatex) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnverifiedOrWarnedQuestion(poolStatus, answerSource, analysis string, rawParts []byte) bool {
+	return isUnverifiedAIQuestion(poolStatus, answerSource) || hasUnresolvedAnalysisWarning(analysis, rawParts)
 }
 
 func isPendingRecheckBytes(raw []byte) bool {

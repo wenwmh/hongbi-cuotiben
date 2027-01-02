@@ -16,6 +16,32 @@ func isUnverifiedAIExportQuestion(poolStatus, answerSource string) bool {
 	return answerSource == "ai_generated" || answerSource == "ai_unverified"
 }
 
+func hasUnresolvedExportAnalysisTextWarning(analysis string) bool {
+	return strings.Contains(analysis, "冲突待核") || strings.Contains(analysis, "未经数值沙箱验证")
+}
+
+func hasUnresolvedExportPartsWarning(parts []QuestionPart) bool {
+	for _, p := range parts {
+		if hasUnresolvedExportAnalysisTextWarning(p.AnalysisLatex) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnresolvedExportRawPartsWarning(rawParts []byte) bool {
+	if len(rawParts) < 2 {
+		return false
+	}
+	return hasUnresolvedExportPartsWarning(DecodeJSON[[]QuestionPart](rawParts))
+}
+
+func isUnverifiedOrWarnedExportSource(poolStatus, answerSource, analysis string, rawParts []byte) bool {
+	return isUnverifiedAIExportQuestion(poolStatus, answerSource) ||
+		hasUnresolvedExportAnalysisTextWarning(analysis) ||
+		hasUnresolvedExportRawPartsWarning(rawParts)
+}
+
 func isPendingRecheckExport(raw []byte) bool {
 	if len(raw) < 2 {
 		return false
@@ -171,7 +197,7 @@ func cleanHistoricalMistakeFields(
 	// Stale mistake cache conflicted with authoritative question; clear cached fields.
 	if matchedSlot != nil {
 		anaOut := matchedSlot.AnalysisLatex
-		if isUnverifiedAIExportQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) {
+		if isUnverifiedOrWarnedExportSource(matchedSlot.PoolStatus, matchedSlot.AnswerSource, matchedSlot.AnalysisLatex, matchedSlot.Parts) {
 			anaOut = ""
 		}
 		return matchedSlot.StemLatex, anaOut,
@@ -180,7 +206,7 @@ func cleanHistoricalMistakeFields(
 	}
 	if pool != nil && pool.ID == id {
 		anaOut := pool.AnalysisLatex
-		if isUnverifiedAIExportQuestion(pool.PoolStatus, pool.AnswerSource) {
+		if isUnverifiedOrWarnedExportSource(pool.PoolStatus, pool.AnswerSource, pool.AnalysisLatex, pool.Parts) {
 			anaOut = ""
 		}
 		return pool.StemLatex, anaOut,
@@ -222,7 +248,7 @@ func buildQuestionFromSources(
 		eq.OptionLayout = pq.OptionLayout
 		eq.Parts = DecodeJSON[[]QuestionPart](pq.Parts)
 		eq.AnswerLatex = strings.TrimSpace(pq.AnswerLatex)
-		if isUnverifiedAIExportQuestion(pq.PoolStatus, pq.AnswerSource) {
+		if isUnverifiedOrWarnedExportSource(pq.PoolStatus, pq.AnswerSource, pq.AnalysisLatex, pq.Parts) {
 			suppressAIAnalysis = true
 		} else {
 			eq.AnalysisLatex = strings.TrimSpace(pq.AnalysisLatex)
@@ -239,7 +265,7 @@ func buildQuestionFromSources(
 		eq.Rubric = DecodeJSON[[]RubricItem](pq.Rubric)
 	}
 	if pool != nil {
-		if isUnverifiedAIExportQuestion(pool.PoolStatus, pool.AnswerSource) {
+		if isUnverifiedOrWarnedExportSource(pool.PoolStatus, pool.AnswerSource, pool.AnalysisLatex, pool.Parts) {
 			suppressAIAnalysis = true
 			eq.AnalysisLatex = ""
 		}
@@ -303,6 +329,11 @@ func buildQuestionFromSources(
 	mImgKey = ptrStr(figurepolicy.ReusableImageKey(eq.FigureKind, &mImgKey))
 	trimMStem := strings.TrimSpace(mStem)
 	trimMAna := strings.TrimSpace(mAna)
+	if hasUnresolvedExportAnalysisTextWarning(trimMAna) || hasUnresolvedExportPartsWarning(eq.Parts) ||
+		(dq != nil && hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)) {
+		suppressAIAnalysis = true
+		eq.AnalysisLatex = ""
+	}
 	if suppressAIAnalysis {
 		trimMAna = ""
 	}

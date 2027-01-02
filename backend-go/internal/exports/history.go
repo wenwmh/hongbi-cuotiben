@@ -108,6 +108,21 @@ func findDraftStandardQuestion(raw []byte, questionNo string) *DraftStandardQues
 	return nil
 }
 
+func hasUnresolvedSolutionWarning(sol *history.Solution) bool {
+	if sol == nil {
+		return false
+	}
+	if hasUnresolvedExportAnalysisTextWarning(sol.AnalysisLatex) {
+		return true
+	}
+	for _, fb := range sol.Parts {
+		if hasUnresolvedExportAnalysisTextWarning(fb.AnalysisLatex) {
+			return true
+		}
+	}
+	return false
+}
+
 func (eq *ExportQuestion) useSnapshot(q *history.StoredQuestion, maxScore float64, answers, analysis bool) {
 	eq.MaxScore = maxScore
 	eq.StemLatex, eq.OptionsJSON, eq.OptionLayout = q.StemLatex, q.OptionsJSON, q.OptionLayout
@@ -118,7 +133,7 @@ func (eq *ExportQuestion) useSnapshot(q *history.StoredQuestion, maxScore float6
 	if effPoolStatus == "" && q.Solution != nil {
 		effPoolStatus = q.Solution.PoolStatus
 	}
-	unverifiedAI := q.Solution != nil && isUnverifiedAIExportQuestion(effPoolStatus, q.Solution.AnswerSource)
+	unverifiedAI := q.Solution != nil && (isUnverifiedAIExportQuestion(effPoolStatus, q.Solution.AnswerSource) || hasUnresolvedSolutionWarning(q.Solution))
 	if s := q.Solution; answers && s != nil && !unverifiedAI {
 		eq.IncludePartPts = true
 		eq.AnswerLatex, eq.AnswerSource, eq.Rubric = s.AnswerLatex, s.AnswerSource, s.Rubric

@@ -51,3 +51,14 @@ func TestFromQueryIncludeUndatedAndMultiModuleSnapshotSQLContract(t *testing.T) 
 		t.Fatalf("attemptsSQL missing slot/orderIndex snapshot matching clauses")
 	}
 }
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestConfirmedMistakeSQLExcludesGradingAnomaliesAndPlaceholderQuestionNos(t *testing.T) {
+	if !strings.Contains(ConfirmedMistakeSQL, "s.grading_anomalies") ||
+		!strings.Contains(ConfirmedMistakeSQL, "jsonb_array_length(s.grading_anomalies)") {
+		t.Fatalf("ConfirmedMistakeSQL missing grading_anomalies filter: %s", ConfirmedMistakeSQL)
+	}
+	if !strings.Contains(ConfirmedMistakeSQL, "未识别") || !strings.Contains(ConfirmedMistakeSQL, "无法识别") {
+		t.Fatalf("ConfirmedMistakeSQL missing placeholder question_no filter: %s", ConfirmedMistakeSQL)
+	}
+}

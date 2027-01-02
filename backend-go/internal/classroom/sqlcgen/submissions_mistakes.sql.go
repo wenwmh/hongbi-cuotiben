@@ -283,6 +283,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE id = $1
@@ -307,6 +308,7 @@ type GetSubmissionByIDRow struct {
 	GradingRunID      *string
 	RenderedPageSetID *string
 	SourceRevision    *string
+	GradingAnomalies  []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -333,6 +335,7 @@ func (q *Queries) GetSubmissionByID(ctx context.Context, id string) (GetSubmissi
 		&i.GradingRunID,
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
+		&i.GradingAnomalies,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -391,6 +394,7 @@ RETURNING
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 `
 
@@ -423,6 +427,7 @@ type InsertSubmissionRow struct {
 	GradingRunID      *string
 	RenderedPageSetID *string
 	SourceRevision    *string
+	GradingAnomalies  []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -457,6 +462,7 @@ func (q *Queries) InsertSubmission(ctx context.Context, arg InsertSubmissionPara
 		&i.GradingRunID,
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
+		&i.GradingAnomalies,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -1372,6 +1378,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE batch_id = ANY($1::text[]) AND student_id = $2
@@ -1402,6 +1409,7 @@ type ListStudentSubmissionsInBatchesRow struct {
 	GradingRunID      *string
 	RenderedPageSetID *string
 	SourceRevision    *string
+	GradingAnomalies  []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -1434,6 +1442,7 @@ func (q *Queries) ListStudentSubmissionsInBatches(ctx context.Context, arg ListS
 			&i.GradingRunID,
 			&i.RenderedPageSetID,
 			&i.SourceRevision,
+			&i.GradingAnomalies,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1452,6 +1461,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE batch_id = $1
@@ -1477,6 +1487,7 @@ type ListSubmissionsByBatchRow struct {
 	GradingRunID      *string
 	RenderedPageSetID *string
 	SourceRevision    *string
+	GradingAnomalies  []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -1509,6 +1520,7 @@ func (q *Queries) ListSubmissionsByBatch(ctx context.Context, batchID string) ([
 			&i.GradingRunID,
 			&i.RenderedPageSetID,
 			&i.SourceRevision,
+			&i.GradingAnomalies,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1527,6 +1539,7 @@ SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE id = ANY($1::text[])
@@ -1551,6 +1564,7 @@ type ListSubmissionsByIDsRow struct {
 	GradingRunID      *string
 	RenderedPageSetID *string
 	SourceRevision    *string
+	GradingAnomalies  []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -1583,6 +1597,7 @@ func (q *Queries) ListSubmissionsByIDs(ctx context.Context, dollar_1 []string) (
 			&i.GradingRunID,
 			&i.RenderedPageSetID,
 			&i.SourceRevision,
+			&i.GradingAnomalies,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1736,11 +1751,109 @@ func (q *Queries) LockQuestionByID(ctx context.Context, id string) (LockQuestion
 	return i, err
 }
 
+const lockQuestionResultsByIDs = `-- name: LockQuestionResultsByIDs :many
+SELECT
+  id, submission_id, paper_question_id, question_id, paper_item_id, order_index,
+  question_no, page, pages, anchor_y, verdict, score, max_score, status,
+  student_answer_latex, selected_option, answer_regions, answer_slice_key,
+  part_results, comment, wrong_excerpt_latex, student_steps, step_scores,
+  step_scores_overridden, error_tag, teacher_overridden, ai_meta, review_hold, recheck, updated_at
+FROM question_results
+WHERE id = ANY($1::text[])
+ORDER BY id COLLATE "C" ASC
+FOR UPDATE
+`
+
+type LockQuestionResultsByIDsRow struct {
+	ID                   string
+	SubmissionID         string
+	PaperQuestionID      *string
+	QuestionID           *string
+	PaperItemID          *string
+	OrderIndex           int32
+	QuestionNo           string
+	Page                 int32
+	Pages                []byte
+	AnchorY              *float64
+	Verdict              string
+	Score                *float64
+	MaxScore             float64
+	Status               string
+	StudentAnswerLatex   string
+	SelectedOption       *string
+	AnswerRegions        []byte
+	AnswerSliceKey       *string
+	PartResults          []byte
+	Comment              string
+	WrongExcerptLatex    *string
+	StudentSteps         []byte
+	StepScores           []byte
+	StepScoresOverridden bool
+	ErrorTag             *string
+	TeacherOverridden    bool
+	AiMeta               []byte
+	ReviewHold           *string
+	Recheck              []byte
+	UpdatedAt            time.Time
+}
+
+func (q *Queries) LockQuestionResultsByIDs(ctx context.Context, dollar_1 []string) ([]LockQuestionResultsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, lockQuestionResultsByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockQuestionResultsByIDsRow{}
+	for rows.Next() {
+		var i LockQuestionResultsByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.SubmissionID,
+			&i.PaperQuestionID,
+			&i.QuestionID,
+			&i.PaperItemID,
+			&i.OrderIndex,
+			&i.QuestionNo,
+			&i.Page,
+			&i.Pages,
+			&i.AnchorY,
+			&i.Verdict,
+			&i.Score,
+			&i.MaxScore,
+			&i.Status,
+			&i.StudentAnswerLatex,
+			&i.SelectedOption,
+			&i.AnswerRegions,
+			&i.AnswerSliceKey,
+			&i.PartResults,
+			&i.Comment,
+			&i.WrongExcerptLatex,
+			&i.StudentSteps,
+			&i.StepScores,
+			&i.StepScoresOverridden,
+			&i.ErrorTag,
+			&i.TeacherOverridden,
+			&i.AiMeta,
+			&i.ReviewHold,
+			&i.Recheck,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockSubmissionByID = `-- name: LockSubmissionByID :one
 SELECT
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 FROM submissions
 WHERE id = $1
@@ -1766,6 +1879,7 @@ type LockSubmissionByIDRow struct {
 	GradingRunID      *string
 	RenderedPageSetID *string
 	SourceRevision    *string
+	GradingAnomalies  []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -1792,6 +1906,7 @@ func (q *Queries) LockSubmissionByID(ctx context.Context, id string) (LockSubmis
 		&i.GradingRunID,
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
+		&i.GradingAnomalies,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -1891,6 +2006,7 @@ RETURNING
   id, batch_id, student_id, label, source_files, page_count, status, progress_text,
   error, total_score, max_score, needs_review_count, export_key, export_detailed_key,
   processing_token, grading_run_id, rendered_page_set_id, source_revision,
+  COALESCE(grading_anomalies, '[]'::jsonb) AS grading_anomalies,
   created_at, updated_at
 `
 
@@ -1921,6 +2037,7 @@ type UpdateSubmissionForGradeRow struct {
 	GradingRunID      *string
 	RenderedPageSetID *string
 	SourceRevision    *string
+	GradingAnomalies  []byte
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -1953,6 +2070,7 @@ func (q *Queries) UpdateSubmissionForGrade(ctx context.Context, arg UpdateSubmis
 		&i.GradingRunID,
 		&i.RenderedPageSetID,
 		&i.SourceRevision,
+		&i.GradingAnomalies,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

@@ -204,7 +204,7 @@ func isShortSingleValueObjectiveText(raw string) bool {
 
 func shouldMaskStudentMistakeOracle(
 	optLayout string,
-	rawOpts, rawStruct []byte,
+	rawOpts, rawStruct, rawParts []byte,
 	qKind, qAnswer string,
 	qRubric []byte,
 	qNo *string,
@@ -215,6 +215,7 @@ func shouldMaskStudentMistakeOracle(
 	}
 	k := strings.TrimSpace(qKind)
 	hasRubric := hasNonEmptyArray(qRubric)
+	hasParts := len(nonEmptyJSONArray(rawParts)) > 2
 	if k == "choice" || k == "boolean" || (k == "fill" && !hasRubric) {
 		return true
 	}
@@ -224,7 +225,10 @@ func shouldMaskStudentMistakeOracle(
 	if isChoiceAnswer1To4(qAnswer) {
 		return true
 	}
-	if len(rawDraft) > 0 && qNo != nil && strings.TrimSpace(*qNo) != "" {
+	if !hasRubric && !hasParts && isShortSingleValueObjectiveText(qAnswer) {
+		return true
+	}
+	if !hasRubric && !hasParts && strings.TrimSpace(qAnswer) == "" && len(rawDraft) > 0 && qNo != nil && strings.TrimSpace(*qNo) != "" {
 		if ds := parseDraftStandard(rawDraft); ds != nil {
 			normNo := normalizeQuestionNo(*qNo)
 			for _, dq := range ds.Questions {

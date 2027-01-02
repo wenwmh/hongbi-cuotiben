@@ -58,12 +58,16 @@ const StudentVisibilitySQL = `
   SELECT 1 FROM assignment_submissions x WHERE x.assignment_id=a.id AND x.student_id=s.student_id
   AND x.submission_id=s.id AND x.state='returned')))`
 
+const nonPlaceholderQuestionNoSQL = `btrim(regexp_replace(regexp_replace(btrim(translate(regexp_replace(normalize(coalesce(r.question_no,''), NFKC), '\s+', '', 'g'), '、。．', '...'), '.'), '^第', ''), '题$', ''), '.') !~* '^($|(未识别|未知|不明|无法识别|无题号|未标|待定|待确认|none|null|unknown|n/?a|\?+)(题号?|题)?$|.*(未识别题号|未知题号|无法识别题号|题号不明|无题号))'`
+
 // ConfirmedMistakeSQL uses r (result) and s (submission). For unscored work
 // the verdict alone distinguishes a missed question from a mastered one.
 const ConfirmedMistakeSQL = `s.status='done' AND r.status='ok'
  AND r.verdict IN ('wrong','partial','blank') AND r.score IS NOT NULL
  AND (r.score<r.max_score OR (r.max_score=0 AND r.score=0))
- AND r.recheck->>'status' IS DISTINCT FROM 'pending' AND r.review_hold IS NULL`
+ AND r.recheck->>'status' IS DISTINCT FROM 'pending' AND r.review_hold IS NULL
+ AND COALESCE(CASE WHEN jsonb_typeof(s.grading_anomalies)='array' THEN jsonb_array_length(s.grading_anomalies) ELSE 0 END, 0) = 0
+ AND ` + nonPlaceholderQuestionNoSQL
 
 const effectiveSourceSQL = `COALESCE(b.assessment_source, CASE WHEN b.title ~ '(出门考|出门测|出口测|随堂测)' THEN 'exit_ticket' WHEN b.title ~ '(期中|期末|月考|统考|模拟考|阶段测)' THEN 'exam' ELSE 'homework' END)`
 

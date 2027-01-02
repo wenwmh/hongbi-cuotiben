@@ -3,6 +3,7 @@ sql:
   - engine: "postgresql"
     schema:
       - "../../sql/schema"
+      - "sqlc_submissions.sql"
       - "../../internal/db/migrations/0022_review_and_assessment.sql"
       - "../../internal/db/migrations/0023_student_onboarding.sql"
     queries: "queries"

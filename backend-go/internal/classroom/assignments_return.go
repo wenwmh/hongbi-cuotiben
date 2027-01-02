@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 type returnTxOutcome struct {
@@ -179,6 +180,9 @@ func (s *Service) returnAssignmentInTx(
 		actualReview := 0
 		var qrIDs []string
 		for _, qr := range qrs {
+			if qno.IsPlaceholderQuestionNo(qr.QuestionNo) {
+				return res, errConflict("该答卷仍存在未识别的占位题号，请先核清后再发还")
+			}
 			qrIDs = append(qrIDs, qr.ID)
 			if qr.QuestionID != nil && *qr.QuestionID != "" {
 				allPoolQIDs = append(allPoolQIDs, *qr.QuestionID)

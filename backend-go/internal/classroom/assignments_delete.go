@@ -13,17 +13,20 @@ import (
 )
 
 type deleteAssignmentOutcome struct {
-	batch          sqlcgen.LockBatchByIDRow
-	asgn           sqlcgen.Assignment
-	allAs          []sqlcgen.AssignmentSubmission
-	lockedSubs     []sqlcgen.LockSubmissionByIDRow
-	batchResults   []sqlcgen.ListQuestionResultsBySubmissionsRow
-	retiredFigKeys []string
-	pageKeys       []string
+	batch           sqlcgen.LockBatchByIDRow
+	asgn            sqlcgen.Assignment
+	allAs           []sqlcgen.AssignmentSubmission
+	lockedSubs      []sqlcgen.LockSubmissionByIDRow
+	batchResults    []sqlcgen.ListQuestionResultsBySubmissionsRow
+	retiredFigKeys  []string
+	retiredCorrKeys []string
+	pageKeys        []string
 }
 
 // handleDeleteAssignment enforces global lock order:
-// batches(2) -> papers(3) -> questions(4, COLLATE "C" ASC) -> assignments(6) -> submissions(7, COLLATE "C" ASC).
+// batches(2) -> papers(3) -> questions(4, COLLATE "C" ASC) -> assignments(6) ->
+// submissions(7, COLLATE "C" ASC) -> question_results(9, COLLATE "C" ASC) ->
+// users(12, COLLATE "C" ASC) -> mistakes(13, COLLATE "C" ASC).
 func (s *Service) handleDeleteAssignment(w http.ResponseWriter, r *http.Request) error {
 	actor, err := s.bridge.RequireTeacher(r)
 	if err != nil {
@@ -75,6 +78,7 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 	var autoDraftPaperID string
 	var oldPQs []sqlcgen.ListPaperQuestionsLiteByPaperRow
 	var usageDec map[string]int32
+	lockedAutoQs := make(map[string]sqlcgen.LockQuestionByIDRow)
 	if liveBatch.PaperID != nil && *liveBatch.PaperID != "" {
 		lp, pErr := qtx.LockPaperByID(ctx, *liveBatch.PaperID)
 		if pErr != nil && !db.IsNotFound(pErr) {
@@ -106,9 +110,14 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 				}
 			}
 			for _, qid := range uniqueStrings(qids) {
-				if _, lErr := qtx.LockQuestionByID(ctx, qid); lErr != nil && !db.IsNotFound(lErr) {
-					return res, lErr
+				lq, lErr := qtx.LockQuestionByID(ctx, qid)
+				if lErr != nil {
+					if !db.IsNotFound(lErr) {
+						return res, lErr
+					}
+					continue
 				}
+				lockedAutoQs[qid] = lq
 			}
 		}
 	}
@@ -151,14 +160,30 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 		}
 	}
 	var batchResults []sqlcgen.ListQuestionResultsBySubmissionsRow
+	var resIDs, qIDsForLock []string
 	if len(subIDs) > 0 {
 		batchResults, err = qtx.ListQuestionResultsBySubmissions(ctx, subIDs)
 		if err != nil {
 			return res, err
 		}
 		for _, qr := range batchResults {
-			if qr.Status == "regrading" {
-				return res, errConflict("请等待单题重批完成")
+			resIDs = append(resIDs, qr.ID)
+			if qr.QuestionID != nil && *qr.QuestionID != "" {
+				qIDsForLock = append(qIDsForLock, *qr.QuestionID)
+			}
+		}
+		resIDs = uniqueStrings(resIDs)
+		if len(resIDs) > 0 {
+			lockedResults, lErr := qtx.LockQuestionResultsByIDs(ctx, resIDs)
+			if lErr != nil {
+				return res, lErr
+			}
+			batchResults = make([]sqlcgen.ListQuestionResultsBySubmissionsRow, len(lockedResults))
+			for i, qr := range lockedResults {
+				if qr.Status == "regrading" {
+					return res, errConflict("请等待单题重批完成")
+				}
+				batchResults[i] = sqlcgen.ListQuestionResultsBySubmissionsRow(qr)
 			}
 		}
 	}
@@ -167,6 +192,72 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 	if err != nil {
 		return res, err
 	}
+
+	var stuIDs []string
+	for _, sub := range lockedSubs {
+		if sub.StudentID != nil && *sub.StudentID != "" && *sub.StudentID != liveBatch.OwnerID {
+			stuIDs = append(stuIDs, *sub.StudentID)
+		}
+	}
+	for _, as := range allAs {
+		if as.StudentID != "" && as.StudentID != liveBatch.OwnerID {
+			stuIDs = append(stuIDs, as.StudentID)
+		}
+	}
+	for qid := range lockedAutoQs {
+		qIDsForLock = append(qIDsForLock, qid)
+	}
+	stuIDs = uniqueStrings(stuIDs)
+	qIDsForLock = uniqueStrings(qIDsForLock)
+
+	soleAutoDraftIncompleteQIDs := make(map[string]bool)
+	if autoDraftPaperID != "" {
+		pid := autoDraftPaperID
+		otherCnt, cErr := qtx.CountOtherBatchesUsingPaper(ctx, sqlcgen.CountOtherBatchesUsingPaperParams{
+			PaperID: &pid, ID: liveBatch.ID,
+		})
+		if cErr != nil {
+			return res, cErr
+		}
+		if otherCnt == 0 {
+			checkSubs := subIDs
+			if checkSubs == nil {
+				checkSubs = []string{}
+			}
+			for qid, lq := range lockedAutoQs {
+				if lq.PoolStatus != "incomplete" {
+					continue
+				}
+				var hasOtherRefs bool
+				if err := tx.QueryRow(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM paper_items pi WHERE pi.question_id = $1 AND pi.paper_id <> $2
+					) OR EXISTS (
+						SELECT 1 FROM question_results qr WHERE qr.question_id = $1 AND NOT (qr.submission_id = ANY($3::text[]))
+					)`, qid, autoDraftPaperID, checkSubs,
+				).Scan(&hasOtherRefs); err != nil {
+					return res, err
+				}
+				if !hasOtherRefs {
+					soleAutoDraftIncompleteQIDs[qid] = true
+				}
+			}
+		}
+	}
+
+	var retiredFigKeys, retiredCorrKeys []string
+	if len(resIDs) > 0 || len(soleAutoDraftIncompleteQIDs) > 0 {
+		if err := prelockUsersAndMistakesForDeleteTx(ctx, tx, qtx, liveBatch.OwnerID, stuIDs, resIDs, qIDsForLock); err != nil {
+			return res, err
+		}
+		if err := revokeMistakesForDeletedAssignmentTx(
+			ctx, tx, qtx, liveBatch, stuIDs, resIDs, soleAutoDraftIncompleteQIDs,
+			s.now(), &retiredFigKeys, &retiredCorrKeys,
+		); err != nil {
+			return res, err
+		}
+	}
+
 	pageKeys, err := assets.RetireSubmissionPages(ctx, tx, subIDs)
 	if err != nil {
 		return res, err
@@ -175,7 +266,6 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 		return res, err
 	}
 
-	var retiredFigKeys []string
 	if autoDraftPaperID != "" {
 		pid := autoDraftPaperID
 		otherCnt, cErr := qtx.CountOtherBatchesUsingPaper(ctx, sqlcgen.CountOtherBatchesUsingPaperParams{
@@ -231,7 +321,8 @@ func (s *Service) deleteAssignmentInTx(ctx context.Context, actor Actor, asgn sq
 	}
 	return deleteAssignmentOutcome{
 		batch: liveBatch, asgn: liveAsgn, allAs: allAs, pageKeys: pageKeys,
-		lockedSubs: lockedSubs, batchResults: batchResults, retiredFigKeys: retiredFigKeys,
+		lockedSubs: lockedSubs, batchResults: batchResults,
+		retiredFigKeys: retiredFigKeys, retiredCorrKeys: retiredCorrKeys,
 	}, nil
 }
 
@@ -309,6 +400,19 @@ func (s *Service) cleanupDeletedAssignmentStorage(out deleteAssignmentOutcome) {
 	}
 	for _, key := range out.pageKeys {
 		add(key)
+	}
+	for _, key := range out.retiredCorrKeys {
+		add(key)
+	}
+	if s.pool != nil {
+		allCandidates := make([]string, 0, len(keys)+len(out.retiredFigKeys))
+		for k := range keys {
+			allCandidates = append(allCandidates, k)
+		}
+		allCandidates = append(allCandidates, out.retiredFigKeys...)
+		if err := db.DeleteOrphans(ctx, s.pool, s.store, uniqueStrings(allCandidates)); err == nil {
+			return
+		}
 	}
 	for k := range keys {
 		_ = s.store.Delete(ctx, k)

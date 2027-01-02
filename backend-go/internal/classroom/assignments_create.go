@@ -328,6 +328,26 @@ func (s *Service) createAssignmentInTx(
 		solveBefore := defSolve
 		if meta.SolveBeforeGrade != nil {
 			solveBefore = *meta.SolveBeforeGrade
+		} else if !solveBefore && meta.PaperID != nil && strings.TrimSpace(meta.ReferenceText) == "" {
+			var missingTruth bool
+			if qErr := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1
+					FROM paper_items pi
+					JOIN questions q ON q.id = pi.question_id
+					WHERE pi.paper_id = $1
+					  AND q.answer_source = 'none'
+					  AND btrim(q.answer_latex) = ''
+					  AND btrim(q.analysis_latex) = ''
+					  AND COALESCE(pi.rubric_override, q.rubric, '[]'::jsonb) = '[]'::jsonb
+				)`, *meta.PaperID,
+			).Scan(&missingTruth); qErr != nil {
+				_ = tx.Rollback(ctx)
+				return sqlcgen.Assignment{}, qErr
+			}
+			if missingTruth {
+				solveBefore = true
+			}
 		}
 		recheck := resolveStringPref(meta.RecheckMode, livePrefs.DefaultRecheckMode, fbRecheck, "smart")
 		ts := s.now()

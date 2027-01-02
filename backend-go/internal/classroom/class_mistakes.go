@@ -253,7 +253,9 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 
 	var candQRs []sqlcgen.ListQuestionResultsBySubmissionRow
 	for _, qr := range qrs {
-		if subByID[qr.SubmissionID].Status != "done" || !isConfirmedWrongResult(qr.Status, qr.Verdict, qr.QuestionNo, qr.Score, qr.MaxScore, qr.ReviewHold, qr.Recheck) {
+		sub := subByID[qr.SubmissionID]
+		if sub.Status != "done" || hasGradingAnomalies(sub.GradingAnomalies) ||
+			!isConfirmedWrongResult(qr.Status, qr.Verdict, qr.QuestionNo, qr.Score, qr.MaxScore, qr.ReviewHold, qr.Recheck) {
 			continue
 		}
 		candQRs = append(candQRs, qr)

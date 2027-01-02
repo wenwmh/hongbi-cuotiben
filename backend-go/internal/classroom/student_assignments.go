@@ -242,8 +242,13 @@ func (s *Service) buildStudentAssignmentFeedback(
 	}
 
 	show := batch.ShowAnswers
+	hasUnsettled := sub.NeedsReviewCount > 0 || hasGradingAnomalies(sub.GradingAnomalies)
 	fbResults := make([]StudentFeedbackResult, 0, len(results))
 	for _, qr := range results {
+		settled := isSettledPDFResult(qr)
+		if !settled {
+			hasUnsettled = true
+		}
 		slotID := firstNonEmpty(deref(qr.PaperQuestionID), deref(qr.PaperItemID))
 		var slotPtr *sqlcgen.ListPaperQuestionsLiteByIDsRow
 		if pq, ok := pqByID[slotID]; ok {
@@ -273,7 +278,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 		rubric := json.RawMessage("[]")
 		if pq != nil {
 			pqStem = pq.StemLatex
-			if !isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) {
+			if !isUnverifiedOrWarnedQuestion(pq.PoolStatus, pq.AnswerSource, pq.AnalysisLatex, pq.Parts) {
 				pqAns, pqAnal = pq.AnswerLatex, pq.AnalysisLatex
 			} else {
 				unverifiedAI = true
@@ -286,7 +291,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 		if poolQ != nil {
 			poolStem = poolQ.StemLatex
-			if !isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) {
+			if !isUnverifiedOrWarnedQuestion(poolQ.PoolStatus, poolQ.AnswerSource, poolQ.AnalysisLatex, poolQ.Parts) {
 				poolAns, poolAnal = poolQ.AnswerLatex, poolQ.AnalysisLatex
 			} else {
 				unverifiedAI = true
@@ -301,7 +306,10 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 		if dq != nil {
 			dqStem = dq.StemLatex
-			if string(rubric) == "[]" && hasNonEmptyArray(dq.Rubric) {
+			if (pq == nil && poolQ == nil) || hasUnresolvedAnalysisTextWarning(dq.AnalysisLatex) {
+				unverifiedAI = true
+			}
+			if !unverifiedAI && string(rubric) == "[]" && hasNonEmptyArray(dq.Rubric) {
 				rubric = nonEmptyJSONArray(dq.Rubric)
 			}
 		}
@@ -311,15 +319,27 @@ func (s *Service) buildStudentAssignmentFeedback(
 			u := "/api/student/assignments/" + url.PathEscape(asgn.ID) + "/results/" + url.PathEscape(qr.ID) + "/figure"
 			figURL = &u
 		}
+		verdict := "review"
+		var score *float64
+		var errTag *string
+		partResults := json.RawMessage("[]")
 		stepScores := json.RawMessage("[]")
 		var sliceURL *string
 		ansLatex, analLatex, comment := "", "", ""
-		if show {
-			sliceURL = buildAnswerSliceURL(qr)
-			stepScores = nonEmptyJSONArray(qr.StepScores)
+		if settled {
+			verdict = qr.Verdict
+			score = qr.Score
+			errTag = qr.ErrorTag
+			partResults = sanitizePartResultsForStudent(qr.PartResults, show)
+			if show {
+				sliceURL = buildAnswerSliceURL(qr)
+				stepScores = nonEmptyJSONArray(qr.StepScores)
+				comment = qr.Comment
+			}
+		}
+		if show && !unverifiedAI {
 			ansLatex = firstNonEmpty(pqAns, poolAns)
 			analLatex = firstNonEmpty(pqAnal, poolAnal)
-			comment = qr.Comment
 		}
 		if !show || unverifiedAI {
 			rubric = json.RawMessage("[]")
@@ -328,10 +348,10 @@ func (s *Service) buildStudentAssignmentFeedback(
 		fbResults = append(fbResults, StudentFeedbackResult{
 			ID: qr.ID, QuestionID: strPtrOrNil(resQID), QuestionNo: qr.QuestionNo,
 			Page: qr.Page, Pages: nonEmptyJSONArray(qr.Pages), AnchorY: qr.AnchorY,
-			SelectedOption: qr.SelectedOption, PartResults: sanitizePartResultsForStudent(qr.PartResults, show),
-			Verdict: qr.Verdict, Score: qr.Score, MaxScore: qr.MaxScore,
+			SelectedOption: qr.SelectedOption, PartResults: partResults,
+			Verdict: verdict, Score: score, MaxScore: qr.MaxScore,
 			StudentAnswerLatex: qr.StudentAnswerLatex, Comment: comment,
-			StepScores: stepScores, ErrorTag: qr.ErrorTag,
+			StepScores: stepScores, ErrorTag: errTag,
 			StemLatex:         firstNonEmpty(pqStem, poolStem, dqStem, deref(qr.WrongExcerptLatex)),
 			OptionsJson:       opts,
 			StructuredOptions: withoutFigureKeys(structOpts),
@@ -347,8 +367,12 @@ func (s *Service) buildStudentAssignmentFeedback(
 			AnswerSliceURL:    sliceURL,
 		})
 	}
+	totalScore := sub.TotalScore
+	if hasUnsettled {
+		totalScore = nil
+	}
 	return &StudentAssignmentFeedback{
-		TotalScore: sub.TotalScore, MaxScore: sub.MaxScore, TeacherNote: as.TeacherNote,
+		TotalScore: totalScore, MaxScore: sub.MaxScore, TeacherNote: as.TeacherNote,
 		ReturnedAt: formatTimePtr(as.ReturnedAt), PageCount: sub.PageCount,
 		ShowAnswers: show, Results: fbResults,
 	}, nil
