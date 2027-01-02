@@ -88,7 +88,7 @@ jobs:
         env:
           BASE_REV: ${{ steps.paths.outputs.base_rev }}
         run: |
-          node --test scripts/__tests__/test-guard.test.mjs scripts/__tests__/shift-left-contracts.test.mjs
+          node --test scripts/__tests__/test-guard.test.mjs
           node scripts/test-guard.mjs
           node scripts/size-ratchet.mjs --base "$BASE_REV"
 
@@ -352,9 +352,9 @@ jobs:
           pnpm --filter @hongbi/web lint
           bash scripts/__tests__/lint.sh web
 
-      - name: Check DESIGN.md rules
+      - name: Check DESIGN.md and shift-left frontend contract rules
         run: |
-          node --test scripts/__tests__/arch-guard.test.mjs
+          node --test scripts/__tests__/arch-guard.test.mjs scripts/__tests__/shift-left-contracts.test.mjs
           node scripts/arch-guard.mjs
 
       - name: Build @hongbi/schema, typecheck, run Vitest, and build @hongbi/web
