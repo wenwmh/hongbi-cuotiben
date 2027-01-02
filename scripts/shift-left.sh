@@ -7,6 +7,7 @@ set -euo pipefail
 # are caught BEFORE git push rather than in post-push CI or 4-hour scheduled patrols.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 cd "$ROOT_DIR"
 
 export PATH="$HOME/.local/bin:$PATH"

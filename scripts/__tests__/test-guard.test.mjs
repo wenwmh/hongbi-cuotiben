@@ -19,6 +19,10 @@ function fixture(t, files = {}, baseline = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'hb-test-guard-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  delete env.GIT_COMMON_DIR;
   delete env.BASE_REV;
   function write(path, source) {
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
