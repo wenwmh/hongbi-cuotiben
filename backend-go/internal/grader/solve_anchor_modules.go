@@ -218,6 +218,15 @@ func (c *solveAnchorCollector) findMergeTarget(
 	return -1
 }
 
+func windowWitnessQuestionNo(rawNo string, seen map[string]int) string {
+	normNo := NormalizeQuestionNo(rawNo)
+	seen[normNo]++
+	if seen[normNo] >= 2 && normNo != "" {
+		return fmt.Sprintf("M%d-%s", seen[normNo], normNo)
+	}
+	return rawNo
+}
+
 func (c *solveAnchorCollector) addWindow(
 	winIdx int,
 	winPages []int,
@@ -225,12 +234,14 @@ func (c *solveAnchorCollector) addWindow(
 	winWitness *agent.MathWitnessSession,
 ) {
 	winMatched := make(map[int]bool, len(rawQs))
+	seenWinNo := make(map[string]int, len(rawQs))
 	winResetActive := false
 	prevWinNum := 0
 
 	for _, rq := range rawQs {
 		cand := normalizeSolvedCandidate(rq, winPages...)
-		cand.WitnessVerified = winWitness.IsAnswerVerifiedForQuestion(cand.No, cand.AnswerLatex, CanonValueEqual)
+		witnessNo := windowWitnessQuestionNo(cand.No, seenWinNo)
+		cand.WitnessVerified = winWitness.IsAnswerVerifiedForQuestion(witnessNo, cand.AnswerLatex, CanonValueEqual)
 		repPages, hasExplicit := filterSolvedPagesToWindow(rq.EvidencePages, winPages)
 		baseKey := NormalizeQuestionNo(cand.No)
 		currNum, hasNum := leadingSolvedQuestionNo(cand.No)

@@ -41,19 +41,39 @@ func (s *Service) resolveStudentModelConfigWithBilling(ctx context.Context, stud
 		if m != nil {
 			if m.QuestionResultID != nil && *m.QuestionResultID != "" {
 				var bOwner string
-				if err := s.pool.QueryRow(ctx, `SELECT b.owner_id FROM question_results r JOIN submissions sub ON sub.id = r.submission_id JOIN batches b ON b.id = sub.batch_id JOIN users u ON u.id = b.owner_id WHERE r.id = $1 AND sub.student_id = $2 AND NOT u.disabled`, *m.QuestionResultID, studentID).Scan(&bOwner); err == nil {
+				if err := s.pool.QueryRow(ctx, `
+					SELECT b.owner_id
+					FROM question_results r
+					JOIN submissions sub ON sub.id = r.submission_id
+					JOIN batches b ON b.id = sub.batch_id
+					JOIN users u ON u.id = b.owner_id
+					WHERE r.id = $1 AND sub.student_id = $2 AND NOT u.disabled
+					  AND EXISTS (SELECT 1 FROM memberships mem JOIN classes c ON c.id = mem.class_id WHERE mem.student_id = $2 AND c.owner_id = b.owner_id)`,
+					*m.QuestionResultID, studentID).Scan(&bOwner); err == nil {
 					addTeacher(bOwner)
 				}
 			}
 			if m.PaperQuestionID != nil && *m.PaperQuestionID != "" {
 				var pqOwner string
-				if err := s.pool.QueryRow(ctx, `SELECT pi.owner_id FROM paper_items pi JOIN users u ON u.id = pi.owner_id WHERE pi.id = $1 AND NOT u.disabled`, *m.PaperQuestionID).Scan(&pqOwner); err == nil {
+				if err := s.pool.QueryRow(ctx, `
+					SELECT pi.owner_id
+					FROM paper_items pi
+					JOIN users u ON u.id = pi.owner_id
+					WHERE pi.id = $1 AND NOT u.disabled
+					  AND EXISTS (SELECT 1 FROM memberships mem JOIN classes c ON c.id = mem.class_id WHERE mem.student_id = $2 AND c.owner_id = pi.owner_id)`,
+					*m.PaperQuestionID, studentID).Scan(&pqOwner); err == nil {
 					addTeacher(pqOwner)
 				}
 			}
 			if m.QuestionID != nil && *m.QuestionID != "" {
 				var qOwner string
-				if err := s.pool.QueryRow(ctx, `SELECT q.owner_id FROM questions q JOIN users u ON u.id = q.owner_id WHERE q.id = $1 AND NOT u.disabled`, *m.QuestionID).Scan(&qOwner); err == nil {
+				if err := s.pool.QueryRow(ctx, `
+					SELECT q.owner_id
+					FROM questions q
+					JOIN users u ON u.id = q.owner_id
+					WHERE q.id = $1 AND NOT u.disabled
+					  AND EXISTS (SELECT 1 FROM memberships mem JOIN classes c ON c.id = mem.class_id WHERE mem.student_id = $2 AND c.owner_id = q.owner_id)`,
+					*m.QuestionID, studentID).Scan(&qOwner); err == nil {
 					addTeacher(qOwner)
 				}
 			}

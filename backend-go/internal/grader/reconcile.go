@@ -308,55 +308,12 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 		return alignedKeys[i] < alignedKeys[j]
 	})
 
-	stdBySlotID := make(map[string]*StandardItem, len(standards))
-	stdIdx := make(map[*StandardItem]int, len(standards))
-	unmatchedByNorm := make(map[string][]*StandardItem, len(standards))
-	for i := range standards {
-		stdIdx[&standards[i]] = i
-		if standards[i].PaperItemID != "" {
-			stdBySlotID[standards[i].PaperItemID] = &standards[i]
-		}
-		nk := NormalizeQuestionNo(standards[i].No)
-		unmatchedByNorm[nk] = append(unmatchedByNorm[nk], &standards[i])
-	}
-	slotKey := func(no, itemID string, idx int) string {
-		k := NormalizeQuestionNo(no)
-		if !hasDups {
-			return k
-		}
-		if itemID != "" {
-			return "slot:" + itemID
-		}
-		if idx >= 0 {
-			return fmt.Sprintf("idx:%d:%s", idx, k)
-		}
-		return k
-	}
+	slotIdx := newReconcileSlotIndex(standards, hasDups)
 
 	normMerged := make(map[string]GradedQuestion, len(aligned))
 	for _, ak := range alignedKeys {
 		row := aligned[ak]
-		var std *StandardItem
-		if row.PaperItemID != "" {
-			std = stdBySlotID[row.PaperItemID]
-			if std != nil {
-				nk := NormalizeQuestionNo(std.No)
-				for idx, item := range unmatchedByNorm[nk] {
-					if item == std || (std.PaperItemID != "" && item.PaperItemID == std.PaperItemID) {
-						unmatchedByNorm[nk] = append(unmatchedByNorm[nk][:idx], unmatchedByNorm[nk][idx+1:]...)
-						break
-					}
-				}
-			}
-		}
-		if std == nil {
-			nk := NormalizeQuestionNo(row.QuestionNo)
-			if q := unmatchedByNorm[nk]; hasDups && len(q) > 0 {
-				std, unmatchedByNorm[nk] = q[0], q[1:]
-			} else {
-				std = MatchStandard(row.QuestionNo, standards)
-			}
-		}
+		std, matchedIdx := slotIdx.match(row)
 		if strictFormal && len(standards) > 0 && std == nil {
 			anomalies = append(anomalies, GradingAnomaly{
 				Kind: "unknown_question_no", QuestionNo: row.QuestionNo,
@@ -365,14 +322,14 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 			})
 			continue
 		}
-		canonNo, matchedIdx := row.QuestionNo, -1
+		canonNo := row.QuestionNo
 		if std != nil {
-			canonNo, row.QuestionNo, matchedIdx = std.No, std.No, stdIdx[std]
+			canonNo, row.QuestionNo = std.No, std.No
 			if row.PaperItemID == "" && std.PaperItemID != "" {
 				row.PaperItemID = std.PaperItemID
 			}
 		}
-		key := slotKey(canonNo, row.PaperItemID, matchedIdx)
+		key := slotIdx.slotKey(canonNo, row.PaperItemID, matchedIdx)
 		if strictFormal && len(standards) > 0 && row.SameWindowDuplicateCount > 0 {
 			anomalies = append(anomalies, GradingAnomaly{
 				Kind: "duplicate_question_no", QuestionNo: canonNo,
@@ -400,7 +357,7 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 	rows := make([]GradedQuestion, 0, len(normMerged)+len(standards))
 	seen := make(map[string]bool, len(standards))
 	for i := range standards {
-		k := slotKey(standards[i].No, standards[i].PaperItemID, i)
+		k := slotIdx.slotKey(standards[i].No, standards[i].PaperItemID, i)
 		if seen[k] {
 			continue
 		}

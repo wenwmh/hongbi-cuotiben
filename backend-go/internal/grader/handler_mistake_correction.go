@@ -67,13 +67,20 @@ func (s *Service) handleTeacherCorrectionCheck(w http.ResponseWriter, r *http.Re
 		return err
 	}
 	m := rowFromGetMistake(mRow)
+	effMistake := m
+	if preEnriched, pErr := s.attachTeacherSources(r.Context(), []mistakeDBRow{m}, nil); pErr == nil && len(preEnriched) > 0 {
+		effMistake.AnalysisLatex = preEnriched[0].AnalysisLatex
+	}
+	if hasUnresolvedAIWarningText(effMistake.AnalysisLatex) {
+		effMistake.AnalysisLatex = ""
+	}
 
 	opCtx, cancel := context.WithTimeout(r.Context(), s.checkTimeout)
 	defer cancel()
 	review, updated, err := s.reviewMistakeCorrection(opCtx, reviewCorrectionParams{
 		actorID:             actor.ID,
 		modelOwnerID:        m.OwnerID,
-		mistake:             m,
+		mistake:             effMistake,
 		input:               req,
 		hideReferenceAnswer: false,
 		allowFallback:       true,
@@ -115,7 +122,7 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		return err
 	}
-	hideRef := m.QuestionResultID != nil || m.PaperQuestionID != nil || m.QuestionID != nil
+	hideRef := m.QuestionResultID != nil || m.PaperQuestionID != nil || m.QuestionID != nil || hasNonEmptyJSONArr(m.HistoryResultIDs)
 	if len(preEnriched) > 0 && preEnriched[0].Source != nil {
 		hideRef = !preEnriched[0].Source.ShowAnswers
 	}
@@ -140,6 +147,9 @@ func (s *Service) handleStudentCorrectionCheck(w http.ResponseWriter, r *http.Re
 		effMistake.AnalysisLatex = ""
 	} else if len(preEnriched) > 0 {
 		effMistake.AnalysisLatex = preEnriched[0].AnalysisLatex
+	}
+	if len(preEnriched) > 0 && !preEnriched[0].HasFigureImage {
+		effMistake.FigureImageKey = nil
 	}
 
 	opCtx, cancel := context.WithTimeout(r.Context(), s.checkTimeout)
@@ -319,16 +329,25 @@ func isAntiOracleStudentMistake(view StudentMistakeView, kind string, secretAnsw
 			return true
 		}
 	}
-	if hasRubric || kind == "written" {
+	if hasRubric {
 		return false
 	}
 	if kind == "fill" && len(secretAnswers) == 0 {
 		return true
 	}
+	if hasNonEmptyJSONArr(view.Parts) || len(secretAnswers) == 0 {
+		return false
+	}
+	hasShort := false
 	for _, sec := range secretAnswers {
+		if strings.TrimSpace(sec) == "" {
+			continue
+		}
 		if isShortSingleValueObjectiveAnswer(sec) {
-			return true
+			hasShort = true
+		} else {
+			return false
 		}
 	}
-	return false
+	return hasShort
 }

@@ -144,7 +144,7 @@ func (s *Service) reviewMistakeCorrection(ctx context.Context, p reviewCorrectio
 	if p.mistake.StudentWrongLatex != "" {
 		probData["studentWrongLatex"] = p.mistake.StudentWrongLatex
 	}
-	if !p.hideReferenceAnswer && p.mistake.AnalysisLatex != "" {
+	if !p.hideReferenceAnswer && p.mistake.AnalysisLatex != "" && !hasUnresolvedAIWarningText(p.mistake.AnalysisLatex) {
 		probData["analysisLatex"] = p.mistake.AnalysisLatex
 	}
 	probJSON, _ := MarshalJSONNoEscape(probData)

@@ -39,6 +39,8 @@ func MathWitnessSessionFromContext(ctx context.Context) *MathWitnessSession {
 type questionWitnessState struct {
 	verified             map[string]bool
 	falsified            map[string]string
+	falsifiedProps       map[string]bool
+	opaquePropLock       bool
 	verifiedPropositions int
 	propositionFalsified bool
 	hasValidReceipt      bool
@@ -46,27 +48,38 @@ type questionWitnessState struct {
 }
 
 func newQuestionWitnessState() *questionWitnessState {
-	return &questionWitnessState{verified: make(map[string]bool), falsified: make(map[string]string)}
+	return &questionWitnessState{
+		verified:       make(map[string]bool),
+		falsified:      make(map[string]string),
+		falsifiedProps: make(map[string]bool),
+	}
 }
 
 // MathWitnessSession records Landlock /v2/math/verify-witness outcomes across a single ReAct run
 // so Validate hooks can block counterexample-falsified candidates and tag unverified anchors per question.
 type MathWitnessSession struct {
-	mu                    sync.Mutex
-	calls                 int
-	validReceipts         []string
-	verified              map[string]bool
-	falsified             map[string]string
-	byQuestion            map[string]*questionWitnessState
-	expectedQuestionCount int
-	unscopedValidReceipt  bool
-	unscopedPropsOK       int
-	unscopedPropFalsified bool
-	unscopedProofReceipt  bool
+	mu                     sync.Mutex
+	calls                  int
+	validReceipts          []string
+	verified               map[string]bool
+	falsified              map[string]string
+	byQuestion             map[string]*questionWitnessState
+	expectedQuestionCount  int
+	unscopedValidReceipt   bool
+	unscopedPropsOK        int
+	unscopedPropFalsified  bool
+	unscopedFalsifiedProps map[string]bool
+	unscopedOpaquePropLock bool
+	unscopedProofReceipt   bool
 }
 
 func NewMathWitnessSession() *MathWitnessSession {
-	return &MathWitnessSession{verified: make(map[string]bool), falsified: make(map[string]string), byQuestion: make(map[string]*questionWitnessState)}
+	return &MathWitnessSession{
+		verified:               make(map[string]bool),
+		falsified:              make(map[string]string),
+		byQuestion:             make(map[string]*questionWitnessState),
+		unscopedFalsifiedProps: make(map[string]bool),
+	}
 }
 
 // SetWindowQuestionCount sets the page window question count; unscoped proofs require count == 1.
@@ -119,11 +132,19 @@ func (s *MathWitnessSession) RecordWithDetails(
 	}
 	verifiedPropCnt := 0
 	hasPropFalse := false
+	var passedProps, failedProps []string
 	for _, pr := range resp.Propositions {
+		prop := strings.TrimSpace(pr.Proposition)
 		if pr.Holds {
 			verifiedPropCnt++
+			if prop != "" {
+				passedProps = append(passedProps, prop)
+			}
 		} else {
 			hasPropFalse = true
+			if prop != "" {
+				failedProps = append(failedProps, prop)
+			}
 		}
 	}
 	if (len(req.Propositions) > 0 || len(resp.Propositions) > 0) && allPropsVerified != nil && !*allPropsVerified {
@@ -178,25 +199,45 @@ func (s *MathWitnessSession) RecordWithDetails(
 	}
 	if qs != nil {
 		if hasPropFalse {
+			if len(failedProps) > 0 {
+				for _, p := range failedProps {
+					qs.falsifiedProps[p] = true
+				}
+			} else {
+				qs.opaquePropLock = true
+			}
 			qs.propositionFalsified = true
 		} else if fullPass {
 			qs.hasValidReceipt = true
 			if verifiedPropCnt > 0 {
-				qs.propositionFalsified = false
+				for _, p := range passedProps {
+					delete(qs.falsifiedProps, p)
+				}
 				qs.verifiedPropositions += verifiedPropCnt
 				qs.hasProofReceipt = true
 			}
+			qs.propositionFalsified = qs.opaquePropLock || len(qs.falsifiedProps) > 0
 		}
 	} else {
 		if hasPropFalse {
+			if len(failedProps) > 0 {
+				for _, p := range failedProps {
+					s.unscopedFalsifiedProps[p] = true
+				}
+			} else {
+				s.unscopedOpaquePropLock = true
+			}
 			s.unscopedPropFalsified = true
 		} else if fullPass {
 			s.unscopedValidReceipt = true
 			if verifiedPropCnt > 0 {
-				s.unscopedPropFalsified = false
+				for _, p := range passedProps {
+					delete(s.unscopedFalsifiedProps, p)
+				}
 				s.unscopedPropsOK += verifiedPropCnt
 				s.unscopedProofReceipt = true
 			}
+			s.unscopedPropFalsified = s.unscopedOpaquePropLock || len(s.unscopedFalsifiedProps) > 0
 		}
 	}
 	if fullPass {
@@ -230,7 +271,29 @@ func (s *MathWitnessSession) HasValidReceiptForQuestion(questionNo string) bool 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	qs := s.byQuestion[normQ]
-	return qs != nil && qs.hasValidReceipt && !qs.propositionFalsified
+	return qs != nil && qs.hasValidReceipt && !s.isQuestionPropFalsifiedLocked(normQ)
+}
+
+func isSubQuestionWitnessKey(childKey, parentKey string) bool {
+	return strings.HasPrefix(childKey, parentKey+"(") || strings.HasPrefix(childKey, parentKey+".")
+}
+
+func (s *MathWitnessSession) isQuestionPropFalsifiedLocked(normQ string) bool {
+	if normQ == "" {
+		return s.unscopedPropFalsified
+	}
+	if qs := s.byQuestion[normQ]; qs != nil && qs.propositionFalsified {
+		return true
+	}
+	for k, qs := range s.byQuestion {
+		if qs != nil && qs.propositionFalsified && isSubQuestionWitnessKey(k, normQ) {
+			return true
+		}
+	}
+	if len(s.byQuestion) == 0 {
+		return s.unscopedPropFalsified
+	}
+	return false
 }
 
 func (s *MathWitnessSession) IsQuestionPropositionFalsified(questionNo string) bool {
@@ -240,22 +303,5 @@ func (s *MathWitnessSession) IsQuestionPropositionFalsified(questionNo string) b
 	normQ := qno.CanonicalSlotNo(questionNo)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if normQ != "" {
-		if qs := s.byQuestion[normQ]; qs != nil {
-			return qs.propositionFalsified
-		}
-		if len(s.byQuestion) == 0 {
-			return s.unscopedPropFalsified
-		}
-		if s.expectedQuestionCount == 1 {
-			for k, qs := range s.byQuestion {
-				if qs != nil && qs.propositionFalsified &&
-					(strings.HasPrefix(k, normQ+"(") || strings.HasPrefix(k, normQ+".")) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return s.unscopedPropFalsified
+	return s.isQuestionPropFalsifiedLocked(normQ)
 }

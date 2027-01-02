@@ -121,8 +121,11 @@ func validateGradesPayload(raw any, minResults int, standards []StandardItem, wi
 	if len(payload.Results) < minResults || len(payload.Results) > 500 {
 		return nil, fmt.Errorf("results 数量(%d)不在允许范围 [%d, 500] 内", len(payload.Results), minResults)
 	}
+	seenNo := make(map[string]int, len(payload.Results))
 	for i := range payload.Results {
-		if err := validateGradeRow(&payload.Results[i], i, standards, witnesses...); err != nil {
+		nk := NormalizeQuestionNo(strings.TrimSpace(StripNul(payload.Results[i].QuestionNo)))
+		seenNo[nk]++
+		if err := validateGradeRowWithOccurrence(&payload.Results[i], i, seenNo[nk], standards, witnesses...); err != nil {
 			return nil, err
 		}
 	}
@@ -130,6 +133,10 @@ func validateGradesPayload(raw any, minResults int, standards []StandardItem, wi
 }
 
 func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witnesses ...*agent.MathWitnessSession) error {
+	return validateGradeRowWithOccurrence(r, idx, 1, standards, witnesses...)
+}
+
+func validateGradeRowWithOccurrence(r *rawGradeRow, idx, occurrence int, standards []StandardItem, witnesses ...*agent.MathWitnessSession) error {
 	var witness *agent.MathWitnessSession
 	if len(witnesses) > 0 {
 		witness = witnesses[0]
@@ -188,7 +195,7 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witness
 	if len(r.StepScores) > 0 && r.Score != nil && math.Abs(stepSum-*r.Score) > 0.01 {
 		return fmt.Errorf("第 %s 题过程分合计(%g)与总分(%g)不一致", r.QuestionNo, RoundScore2(stepSum), *r.Score)
 	}
-	std := MatchStandard(r.QuestionNo, standards)
+	std, witnessNo := matchWindowRowStandard(r.QuestionNo, occurrence, standards)
 	if len(r.CamelParts) > 0 {
 		if len(r.PartResults) > 0 {
 			return errors.New("小问明细重复")
@@ -213,10 +220,10 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witness
 	}
 	if witness != nil && !r.NeedsReview {
 		if r.Verdict == "correct" {
-			if witness.IsQuestionPropositionFalsified(r.QuestionNo) {
+			if witness.IsQuestionPropositionFalsified(witnessNo) {
 				return fmt.Errorf("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，禁止在 needs_review=false 下直接判为 correct", r.QuestionNo)
 			}
-			if _, detail, hit := witness.FindFalsifiedForQuestion(r.QuestionNo, r.StudentAnswerLatex, CanonValueEqual); hit {
+			if _, detail, hit := witness.FindFalsifiedForQuestion(witnessNo, r.StudentAnswerLatex, CanonValueEqual); hit {
 				return fmt.Errorf("第 %s 题学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
 			}
 		}
@@ -224,14 +231,14 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witness
 			if pr.Verdict == "correct" {
 				pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
 				pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
-				if witness.IsQuestionPropositionFalsified(r.QuestionNo) || (pNo != "" && witness.IsQuestionPropositionFalsified(r.QuestionNo+pNo)) {
+				if witness.IsQuestionPropositionFalsified(witnessNo) || (pNo != "" && witness.IsQuestionPropositionFalsified(witnessNo+pNo)) {
 					return fmt.Errorf("第 %s 题小问 %s 存在已被 verify_geometry_numeric 数值反例证伪的几何命题，禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo)
 				}
-				if _, detail, hit := witness.FindFalsifiedForQuestion(r.QuestionNo, pAns, CanonValueEqual); hit {
+				if _, detail, hit := witness.FindFalsifiedForQuestion(witnessNo, pAns, CanonValueEqual); hit {
 					return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
 				}
 				if pNo != "" {
-					if _, detail, hit := witness.FindFalsifiedForQuestion(r.QuestionNo+pNo, pAns, CanonValueEqual); hit {
+					if _, detail, hit := witness.FindFalsifiedForQuestion(witnessNo+pNo, pAns, CanonValueEqual); hit {
 						return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
 					}
 				}

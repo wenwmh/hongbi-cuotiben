@@ -27,7 +27,7 @@ func renewSolveLease(ctx context.Context, pool *pgxpool.Pool, batchID, token str
 		// Only terminate heartbeat if batch was deleted; tolerate transient lock/network blips.
 		return !db.IsNotFound(err)
 	}
-	if hasFormalPaperRead(renewCtx, q, live.PaperID) {
+	if formalPaperSupersedesSolveAnchor(renewCtx, q, live.PaperID) {
 		return false
 	}
 	ds := ParseDraftStandard(live.DraftStandard)
@@ -57,7 +57,7 @@ func finalizeSolveAnchorReady(ctx context.Context, pool *pgxpool.Pool, batchID, 
 			}
 			return err
 		}
-		if hasFormalPaperRead(ctx, q, live.PaperID) {
+		if formalPaperSupersedesSolveAnchor(ctx, q, live.PaperID) {
 			return nil
 		}
 		ds := ParseDraftStandard(live.DraftStandard)

@@ -126,12 +126,14 @@ func validateSolvedWindow(raw any, witness *agent.MathWitnessSession) (*rawSolve
 	if len(out.Questions) > 500 {
 		return nil, errors.New("定锚题目数量超过 500 上限")
 	}
+	seenNormNo := make(map[string]int, len(out.Questions))
 	for i := range out.Questions {
 		q := &out.Questions[i]
 		q.No = strings.TrimSpace(StripNul(q.No))
 		if q.No == "" || len([]rune(q.No)) > 32 || IsPlaceholderQuestionNo(q.No) {
 			return nil, fmt.Errorf("第 %d 题缺少有效题号(%q)", i+1, q.No)
 		}
+		witnessNo := windowWitnessQuestionNo(q.No, seenNormNo)
 		if q.Kind != nil && !validQuestionKinds[*q.Kind] {
 			return nil, fmt.Errorf("第 %s 题题型(%q)无效", q.No, *q.Kind)
 		}
@@ -158,12 +160,12 @@ func validateSolvedWindow(raw any, witness *agent.MathWitnessSession) (*rawSolve
 			}
 		}
 		if witness != nil {
-			if witness.IsQuestionPropositionFalsified(q.No) {
-				return nil, fmt.Errorf("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请修正几何推导并经沙箱实测通过后再提交", q.No)
+			if witness.IsQuestionPropositionFalsified(witnessNo) {
+				return nil, fmt.Errorf("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请修正几何推导并经沙箱实测通过后再提交", witnessNo)
 			}
 			if strings.TrimSpace(q.AnswerLatex) != "" {
-				if _, detail, hit := witness.FindFalsifiedForQuestion(q.No, q.AnswerLatex, CanonValueEqual); hit {
-					return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", q.No, q.AnswerLatex, detail)
+				if _, detail, hit := witness.FindFalsifiedForQuestion(witnessNo, q.AnswerLatex, CanonValueEqual); hit {
+					return nil, fmt.Errorf("第 %s 题提交的答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请修正几何推导并经沙箱实测通过后再提交", witnessNo, q.AnswerLatex, detail)
 				}
 			}
 		}

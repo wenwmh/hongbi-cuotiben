@@ -107,14 +107,18 @@ func resolveMistakeSourceTx(
 	if matchedSlot != nil {
 		id := matchedSlot.ID
 		ana := matchedSlot.AnalysisLatex
-		suppress := matchedSlot.AnswerSource == "ai_unverified"
+		suppress := matchedSlot.AnswerSource == "ai_unverified" ||
+			hasUnresolvedAIWarningInTextOrParts(matchedSlot.AnalysisLatex, matchedSlot.Parts)
 		if matchedSlot.QuestionID != "" {
 			if poolQ, err := q.GetQuestionByID(ctx, matchedSlot.QuestionID); err == nil {
-				if isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) {
+				if isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) ||
+					hasUnresolvedAIWarningInTextOrParts(poolQ.AnalysisLatex, poolQ.Parts) {
 					ana = ""
 					suppress = true
 				}
 			}
+		} else if isUnverifiedAIQuestion("", matchedSlot.AnswerSource) {
+			suppress = true
 		}
 		if suppress {
 			ana = ""
@@ -129,7 +133,8 @@ func resolveMistakeSourceTx(
 	if qid != nil && *qid != "" {
 		if poolQ, err := q.GetQuestionByID(ctx, *qid); err == nil {
 			ana := poolQ.AnalysisLatex
-			suppress := isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource)
+			suppress := isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) ||
+				hasUnresolvedAIWarningInTextOrParts(poolQ.AnalysisLatex, poolQ.Parts)
 			if suppress {
 				ana = ""
 			}
@@ -260,6 +265,9 @@ func SyncMistakeTx(
 			}
 			return ""
 		}())
+		if hasUnresolvedAIWarningText(analysis) {
+			analysis = ""
+		}
 	}
 	figSvg := src.FigureSvg
 	if !src.HasOriginal && existing != nil {

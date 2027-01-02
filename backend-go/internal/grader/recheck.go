@@ -19,6 +19,9 @@ func ShouldAdversarialRecheck(row GradedQuestion, std *StandardItem) bool {
 	if row.MaxScore == 0 || row.MaxScore >= 6 {
 		return true
 	}
+	if !standardHasReferenceTruth(std) && row.Verdict != "blank" {
+		return true
+	}
 	if std != nil && (std.Kind == "written" || len(std.Rubric) > 0) {
 		return true
 	}
@@ -36,9 +39,30 @@ func SelectRecheckCandidates(rows []GradedQuestion, stdByNorm map[string]*Standa
 	if maxCount <= 0 {
 		return nil
 	}
+	stdBySlot := make(map[string]*StandardItem, len(stdByNorm))
+	for _, s := range stdByNorm {
+		if s != nil && s.PaperItemID != "" {
+			stdBySlot[s.PaperItemID] = s
+		}
+	}
 	var cands []RecheckCandidate
 	for i, row := range rows {
-		std := stdByNorm[NormalizeQuestionNo(row.QuestionNo)]
+		var std *StandardItem
+		if row.PaperItemID != "" {
+			std = stdByNorm["slot:"+row.PaperItemID]
+			if std == nil {
+				std = stdByNorm[row.PaperItemID]
+			}
+			if std == nil {
+				std = stdBySlot[row.PaperItemID]
+			}
+		}
+		if std == nil {
+			cand := stdByNorm[NormalizeQuestionNo(row.QuestionNo)]
+			if cand != nil && (row.PaperItemID == "" || cand.PaperItemID == "" || cand.PaperItemID == row.PaperItemID) {
+				std = cand
+			}
+		}
 		if ShouldAdversarialRecheck(row, std) {
 			cands = append(cands, RecheckCandidate{Index: i, Row: row})
 		}

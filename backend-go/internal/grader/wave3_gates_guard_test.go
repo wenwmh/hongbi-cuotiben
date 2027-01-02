@@ -85,8 +85,14 @@ func TestAntiOracleClassificationAndSingleCharLeakGuard(t *testing.T) {
 	if isAntiOracleStudentMistake(StudentMistakeView{}, "written", []string{"证明：∵ AB=CD ∴ 全等"}, false) {
 		t.Fatal("written proof must not be masked as single-value objective")
 	}
-	if isAntiOracleStudentMistake(StudentMistakeView{}, "written", []string{"2"}, false) {
-		t.Fatal("written problem with single numeric answer should not trigger objective masking")
+	if !isAntiOracleStudentMistake(StudentMistakeView{}, "written", []string{"2"}, false) {
+		t.Fatal("written problem without rubric and short single numeric answer must trigger anti-oracle masking")
+	}
+	if isAntiOracleStudentMistake(StudentMistakeView{}, "written", []string{"2"}, true) {
+		t.Fatal("written problem with explicit rubric should not trigger single-value objective masking")
+	}
+	if isAntiOracleStudentMistake(StudentMistakeView{Parts: json.RawMessage(`[{"partNo":"(1)"},{"partNo":"(2)"}]`)}, "written", []string{"2"}, false) {
+		t.Fatal("composite multi-part written problem should not trigger single-value objective masking")
 	}
 
 	leakCases := []struct {

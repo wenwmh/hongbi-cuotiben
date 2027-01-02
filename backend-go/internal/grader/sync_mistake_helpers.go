@@ -25,12 +25,17 @@ func RecomputeSubmissionTx(
 	}
 	var total, maxTotal float64
 	var reviewCnt int32
+	placeholderIDs := make([]string, 0)
 	for _, r := range rows {
 		if r.Score != nil {
 			total += *r.Score
 		}
 		maxTotal += r.MaxScore
-		if r.Status != "ok" || r.Score == nil || r.Verdict == "review" || hasPendingRecheckJSON(r.Recheck) {
+		isPh := IsPlaceholderQuestionNo(r.QuestionNo)
+		if isPh {
+			placeholderIDs = append(placeholderIDs, r.ID)
+		}
+		if r.Status != "ok" || r.Score == nil || r.Verdict == "review" || hasPendingRecheckJSON(r.Recheck) || isPh {
 			reviewCnt++
 		}
 	}
@@ -41,12 +46,12 @@ func RecomputeSubmissionTx(
 				coalesce((
 					SELECT count(*)::int FROM question_results r
 					WHERE r.submission_id = $1
-					  AND (r.status <> 'ok' OR r.score IS NULL OR r.verdict NOT IN ('correct','wrong','partial','blank') OR r.review_hold IS NOT NULL OR r.recheck->>'status' = 'pending')
+					  AND (r.status <> 'ok' OR r.score IS NULL OR r.verdict NOT IN ('correct','wrong','partial','blank') OR r.review_hold IS NOT NULL OR r.recheck->>'status' = 'pending' OR r.id = ANY($2::text[]))
 				), 0)
 				+ coalesce((
 					SELECT CASE WHEN jsonb_typeof(s.grading_anomalies) = 'array' THEN jsonb_array_length(s.grading_anomalies) ELSE 0 END
 					FROM submissions s WHERE s.id = $1
-				), 0)`, sub.ID).Scan(&dbReviewCnt); qErr == nil {
+				), 0)`, sub.ID, placeholderIDs).Scan(&dbReviewCnt); qErr == nil {
 			reviewCnt = dbReviewCnt
 		}
 	}
@@ -94,6 +99,32 @@ func isUnverifiedAIQuestion(poolStatus, answerSource string) bool {
 		return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
 	}
 	return answerSource == "ai_generated" || answerSource == "ai_unverified"
+}
+
+func hasUnresolvedAIWarningText(text string) bool {
+	return strings.Contains(text, "冲突待核") || strings.Contains(text, "未经数值沙箱验证")
+}
+
+func hasUnresolvedAIWarningInTextOrParts(analysis string, rawParts []byte) bool {
+	if hasUnresolvedAIWarningText(analysis) {
+		return true
+	}
+	if !hasNonEmptyJSONArr(rawParts) {
+		return false
+	}
+	var parts []struct {
+		AnalysisLatex    string `json:"analysisLatex"`
+		AnalysisLatexAlt string `json:"analysis_latex"`
+	}
+	if err := json.Unmarshal(rawParts, &parts); err == nil {
+		for _, p := range parts {
+			if hasUnresolvedAIWarningText(p.AnalysisLatex) || hasUnresolvedAIWarningText(p.AnalysisLatexAlt) {
+				return true
+			}
+		}
+		return false
+	}
+	return hasUnresolvedAIWarningText(string(rawParts))
 }
 
 // isConfirmedWrongResultTx enforces the unified mistake quarantine gate:

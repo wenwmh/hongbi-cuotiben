@@ -37,6 +37,7 @@ func (s *Service) enrichStudentMistakes(
 	asgnByBatch := make(map[string]sqlcgen.ListAssignmentsByBatchIDsRow)
 	asByAsgn := make(map[string]sqlcgen.ListAssignmentSubmissionsByAssignmentAndStudentRow)
 	clsByID := make(map[string]sqlcgen.ListClassesByIDsRow)
+	enrolledClass := make(map[string]bool)
 	pqByID := make(map[string]sqlcgen.ListPaperQuestionsByIDsRow)
 	poolByID := make(map[string]sqlcgen.ListPoolQuestionsByIDsRow)
 
@@ -67,8 +68,26 @@ func (s *Service) enrichStudentMistakes(
 		uBatch := uniqueSortedStrings(batchIDs)
 		if len(uBatch) > 0 {
 			batches, _ := s.q.ListBatchesByIDs(ctx, uBatch)
+			var memberClassIDs []string
 			for _, b := range batches {
 				batchByID[b.ID] = b
+				if b.ClassID != nil && *b.ClassID != "" {
+					memberClassIDs = append(memberClassIDs, *b.ClassID)
+				}
+			}
+			if uMemCls := uniqueSortedStrings(memberClassIDs); len(uMemCls) > 0 && s.q != nil && s.q.DB() != nil {
+				if mRows, merr := s.q.DB().Query(ctx,
+					`SELECT class_id FROM memberships WHERE student_id = $1 AND class_id = ANY($2::text[])`,
+					studentID, uMemCls,
+				); merr == nil {
+					for mRows.Next() {
+						var cid string
+						if mRows.Scan(&cid) == nil {
+							enrolledClass[cid] = true
+						}
+					}
+					mRows.Close()
+				}
 			}
 			asgns, _ := s.q.ListAssignmentsByBatchIDs(ctx, uBatch)
 			var clsIDs, asgnIDs []string
@@ -185,27 +204,39 @@ func (s *Service) enrichStudentMistakes(
 			}
 		}
 
-		canViewBatch := qr != nil && sub != nil && batch != nil && batch.Published &&
+		currentMember := true
+		if batch != nil {
+			if batch.ClassID != nil && *batch.ClassID != "" {
+				currentMember = enrolledClass[*batch.ClassID]
+			}
+			if asgn != nil {
+				if batch.ClassID == nil || asgn.ClassID != *batch.ClassID || asgn.OwnerID != batch.OwnerID {
+					currentMember = false
+				}
+			}
+		}
+		canViewBatch := qr != nil && sub != nil && batch != nil && batch.Published && currentMember &&
 			(asgn == nil || (myAs != nil && myAs.State == "returned" && derefStr(myAs.SubmissionID) == sub.ID))
-		isOrphan := batch == nil && (m.QuestionResultID != nil || m.PaperQuestionID != nil || m.QuestionID != nil)
+		isOrphan := batch == nil && (m.QuestionResultID != nil || m.PaperQuestionID != nil || m.QuestionID != nil || hasNonEmptyJSONArr(m.HistoryResultIDs))
 		showAnswers := !isOrphan
 		if batch != nil {
 			showAnswers = canViewBatch && batch.ShowAnswers
 		}
 
-		unverifiedAI := (matchedPQ != nil && isUnverifiedAIQuestion(matchedPQ.PoolStatus, matchedPQ.AnswerSource)) ||
-			(poolQ != nil && isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource))
+		unverifiedAI := (matchedPQ != nil && (isUnverifiedAIQuestion(matchedPQ.PoolStatus, matchedPQ.AnswerSource) || hasUnresolvedAIWarningInTextOrParts(matchedPQ.AnalysisLatex, matchedPQ.Parts))) ||
+			(poolQ != nil && (isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) || hasUnresolvedAIWarningInTextOrParts(poolQ.AnalysisLatex, poolQ.Parts))) ||
+			hasUnresolvedAIWarningText(m.AnalysisLatex)
 
 		resolvedAnalysis := ""
 		if showAnswers && !unverifiedAI {
 			pqAnal := strFromPQ(matchedPQ, func(p *sqlcgen.ListPaperQuestionsByIDsRow) string {
-				if isUnverifiedAIQuestion(p.PoolStatus, p.AnswerSource) {
+				if isUnverifiedAIQuestion(p.PoolStatus, p.AnswerSource) || hasUnresolvedAIWarningInTextOrParts(p.AnalysisLatex, p.Parts) {
 					return ""
 				}
 				return p.AnalysisLatex
 			})
 			poolAnal := strFromPool(poolQ, func(p *sqlcgen.ListPoolQuestionsByIDsRow) string {
-				if isUnverifiedAIQuestion(p.PoolStatus, p.AnswerSource) {
+				if isUnverifiedAIQuestion(p.PoolStatus, p.AnswerSource) || hasUnresolvedAIWarningInTextOrParts(p.AnalysisLatex, p.Parts) {
 					return ""
 				}
 				return p.AnalysisLatex
@@ -214,6 +245,9 @@ func (s *Service) enrichStudentMistakes(
 				resolvedAnalysis = firstNonEmpty(m.AnalysisLatex, pqAnal, poolAnal)
 			} else {
 				resolvedAnalysis = firstNonEmpty(m.AnalysisLatex, poolAnal)
+			}
+			if hasUnresolvedAIWarningText(resolvedAnalysis) {
+				resolvedAnalysis = ""
 			}
 		}
 
@@ -249,7 +283,7 @@ func (s *Service) enrichStudentMistakes(
 			(matchedPQ != nil && (matchedPQ.Kind == "choice" || matchedPQ.Kind == "boolean"))
 		if !showAnswers && !maskOracle && len(corrs) > 0 {
 			secrets, qKind, hasRubric := s.loadMistakeAnswerMeta(ctx, studentID, m)
-			probeView := StudentMistakeView{OptionsJson: rawOpts, StructuredOptions: rawStruct}
+			probeView := StudentMistakeView{OptionsJson: rawOpts, StructuredOptions: rawStruct, Parts: rawParts}
 			maskOracle = isAntiOracleStudentMistake(probeView, qKind, secrets, hasRubric)
 		}
 		stuCorrs := make([]StudentCorrectionView, 0, len(corrs))
@@ -285,6 +319,14 @@ func (s *Service) enrichStudentMistakes(
 		if canViewBatch && qr != nil {
 			sliceURL = BuildAnswerSliceURL(qr.ID, qr.AnswerSliceKey, hasNonEmptyJSONArr(qr.AnswerRegions), qr.AnchorY, FormatISOTime(qr.UpdatedAt))
 		}
+		figSvg := m.FigureSvg
+		hasFigImage := m.FigureImageKey != nil && *m.FigureImageKey != ""
+		figMode := m.FigureMode
+		if !canViewBatch && (qr != nil || isOrphan) {
+			rawParts, rawOpts, rawStruct = json.RawMessage("[]"), json.RawMessage("[]"), json.RawMessage("[]")
+			resolvedQID, figSvg, hasFigImage, sliceURL, src = nil, nil, false, nil, nil
+			optLayout, figKind, ansSrc, figMode = "auto", "none", "none", "auto"
+		}
 		var mm *MistakeMatchMeta
 		if metaMap != nil {
 			mm = metaMap[m.ID]
@@ -292,8 +334,8 @@ func (s *Service) enrichStudentMistakes(
 		out = append(out, StudentMistakeView{
 			ID: m.ID, QuestionID: resolvedQID, AttemptCount: m.AttemptCount, Title: m.Title,
 			StemLatex: m.StemLatex, StudentWrongLatex: m.StudentWrongLatex, AnalysisLatex: resolvedAnalysis,
-			FigureSvg: m.FigureSvg, HasFigureImage: m.FigureImageKey != nil && *m.FigureImageKey != "",
-			FigureMode: m.FigureMode, Parts: sanitizePartsForStudentJSON(rawParts, showAnswers, unverifiedAI),
+			FigureSvg: figSvg, HasFigureImage: hasFigImage,
+			FigureMode: figMode, Parts: sanitizePartsForStudentJSON(rawParts, showAnswers, unverifiedAI),
 			OptionsJson: rawOpts, StructuredOptions: rawStruct, OptionLayout: optLayout,
 			FigureKind: figKind, AnswerSource: ansSrc, AnswerSliceURL: sliceURL,
 			Favorite: m.Favorite, Mastered: m.Mastered, CorrectionCount: len(corrs),

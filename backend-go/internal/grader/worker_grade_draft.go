@@ -228,36 +228,9 @@ func loadBatchStandards(ctx context.Context, q *sqlcgen.Queries, batch sqlcgen.B
 
 func buildActiveStandards(hasFormal bool, pqs []sqlcgen.ListPaperQuestionsByPaperIDRow, ds *DraftStandard) []StandardItem {
 	if hasFormal {
-		out := make([]StandardItem, 0, len(pqs))
-		for _, pq := range pqs {
-			var rubric []RubricItem
-			_ = json.Unmarshal(pq.Rubric, &rubric)
-			var parts []StandardPartItem
-			_ = json.Unmarshal(pq.Parts, &parts)
-			ansSrc := firstNonEmpty(pq.AnswerSource, "official")
-			out = append(out, StandardItem{
-				PaperItemID: pq.ID, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore, StemLatex: pq.StemLatex,
-				AnswerLatex: pq.AnswerLatex, AnalysisLatex: pq.AnalysisLatex, Rubric: rubric, Parts: parts,
-				AnswerSource:       ansSrc,
-				UnverifiedGeometry: ansSrc == "ai_generated" && strings.Contains(pq.AnalysisLatex, UnverifiedGeometryAnchorTag),
-			})
-		}
-		return out
+		return buildFormalStandardsWithDraft(pqs, ds)
 	}
-	if ds != nil && ds.Status == "ready" && len(ds.Questions) > 0 {
-		out := make([]StandardItem, 0, len(ds.Questions))
-		for _, dq := range ds.Questions {
-			out = append(out, StandardItem{
-				No: dq.No, Kind: dq.Kind, MaxScore: dq.MaxScore, StemLatex: dq.StemLatex,
-				AnswerLatex: dq.AnswerLatex, AnalysisLatex: dq.AnalysisLatex, Rubric: dq.Rubric,
-				AnswerSource:       "ai_generated",
-				HasConflict:        strings.Contains(dq.AnalysisLatex, "[多窗口定锚答案冲突待核]"),
-				UnverifiedGeometry: strings.Contains(dq.AnalysisLatex, UnverifiedGeometryAnchorTag),
-			})
-		}
-		return out
-	}
-	return nil
+	return buildDraftOnlyStandards(ds)
 }
 
 func standardSignature(paperID *string, std *StandardItem) string {

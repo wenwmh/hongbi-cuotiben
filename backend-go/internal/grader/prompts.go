@@ -187,7 +187,7 @@ func ComposeSolveAnchorPrompt(templateBody, instructions string) string {
 		"逐题输出：为当前页段出现的每道完整题目输出题号 no（保留层级如 19(1)）、题型 kind（choice/boolean/fill/written）、满分 maxScore（卷面有标分按卷面，无标分且无可分摊的印刷总分填 0，严禁估分）、题干 stemLatex、标准答案 answerLatex 与简明标准解析 analysisLatex。",
 		SubquestionStemRule,
 		"采分点拆解：无分值题 rubric 留空数组 []。对有分值的解答题、计算题与证明题，请拆出清晰的 rubric 数组（每项含 id、step、points、rule），使各步分值之和等于 maxScore；客观题（选择/判断/填空）rubric 留空数组 []。",
-		"几何数值证人与代数交叉核验铁律（必做）：仅当原图局部印刷小字、微小下标/符号或图形细节难以辨认时，才针对该局部小区域调用 crop_and_zoom（单段尽量不超过 6 次）。凡涉及平面几何（圆、三角形、四边形、旋转翻折、相似全等、线段比值或角度求解，尤其含参数 k/m/t 的几何表达式），在提交 answerLatex 前必须调用 verify_geometry_numeric 构造 2–3 组独立合法的非退化二维坐标实例，验证题设全部几何约束满足且你的候选表达式与目标几何量数值严格一致（若 verify_geometry_numeric 返回证伪反例，说明你的推导有误，必须重新推导并再次验算直至全部实例通过，严禁提交未经数值证人通过或代入退化矛盾假设的几何公式）；代数化简、方程求解与函数最值请调用 verify_math / run_python_math 交叉验算。",
+		"几何数值证人与代数交叉核验铁律（必做）：仅当原图局部印刷小字、微小下标/符号或图形细节难以辨认时，才针对该局部小区域调用 crop_and_zoom（单段尽量不超过 6 次）。凡涉及平面几何（圆、三角形、四边形、旋转翻折、相似全等、线段比值或角度求解，尤其含参数 k/m/t 的几何表达式），在提交 answerLatex 前必须调用 verify_geometry_numeric 构造 2–3 组独立合法的非退化二维坐标实例，验证题设全部几何约束满足且你的候选表达式与目标几何量数值严格一致（调用 verify_geometry_numeric 时务必填写 question_no；若同一页窗出现多模块重新从 1. 编号，第一模块传 \"1\"，第二模块请传 \"M2-1\"，第三模块传 \"M3-1\"，以此类推，避免同窗重号串题；若 verify_geometry_numeric 返回证伪反例，说明你的推导有误，必须重新推导并再次验算直至全部实例通过，严禁提交未经数值证人通过或代入退化矛盾假设的几何公式）；代数化简、方程求解与函数最值请调用 verify_math / run_python_math 交叉验算。",
 		"纯答题卡防呆：若原卷明显是纯答题卡（仅有题号与手写答案，缺少原题题干与图形条件），切勿臆造题干，请返回 {\"questions\":[],\"answerSheetWithoutStems\":true,\"answerSheetNotice\":\"检测到纯答题卡，缺少原题题干，请关联题库试卷\"}；否则若当前页段没有任何题目返回 {\"questions\":[]}，有题则严格按 submit_result 结构提交 questions 数组。",
 	}, "\n")
 

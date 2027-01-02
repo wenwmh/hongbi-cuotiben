@@ -46,7 +46,7 @@ func (w *SolveAnchorWorker) RunAnchor(ctx context.Context, args queue.SolveAncho
 		}
 		return err
 	}
-	if hasFormalPaperRead(ctx, q, batch.PaperID) {
+	if formalPaperSupersedesSolveAnchor(ctx, q, batch.PaperID) {
 		return nil
 	}
 	ds := ParseDraftStandard(batch.DraftStandard)
@@ -89,7 +89,10 @@ func needsSolveBeforeGradeLive(ctx context.Context, q *sqlcgen.Queries, batch sq
 	if len(refs) > 0 {
 		return false
 	}
-	return !hasFormalPaperRead(ctx, q, batch.PaperID)
+	if !hasFormalPaperRead(ctx, q, batch.PaperID) {
+		return true
+	}
+	return batch.PaperID != nil && formalPaperHasMissingTruthSlots(ctx, q, *batch.PaperID)
 }
 
 // ExecuteSolveAnchor runs Solve-Before-Grade with a 30s lease heartbeat and 128MB page budget.
@@ -103,7 +106,7 @@ func ExecuteSolveAnchor(
 	progressSink func(text string),
 ) (string, error) {
 	q := sqlcgen.New(deps.Pool)
-	if hasFormalPaperRead(ctx, q, batch.PaperID) {
+	if formalPaperSupersedesSolveAnchor(ctx, q, batch.PaperID) {
 		return "superseded", nil
 	}
 

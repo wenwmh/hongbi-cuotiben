@@ -131,11 +131,18 @@ func ReadReportRows(ctx context.Context, db sqlcgen.DBTX, batchID, ownerID strin
 			clear(unslottedNumbers)
 		}
 		no := ReportQuestionNo(item.QuestionNo)
+		isPlaceholder := !expected && item.ResultID != "" && IsPlaceholderQuestionNo(item.QuestionNo)
 		if expected && unslottedNumbers[no] {
 			continue
 		}
-		if !expected && item.ResultID != "" && !hasSlot {
+		if !expected && item.ResultID != "" && !hasSlot && !isPlaceholder {
 			unslottedNumbers[no] = true
+		}
+		if isPlaceholder && item.State == "resolved" {
+			item.State = "pending"
+			item.Reason = "题号无法识别，请人工核对"
+			gate.Blockers = append(gate.Blockers, item)
+			continue
 		}
 		if item.State != "resolved" {
 			item.Reason = reportReason(item.State)

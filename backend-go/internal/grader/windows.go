@@ -112,7 +112,7 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 	var order []string
 	var windowMetas []*AIMeta
 
-	disambigQs, synthToOrig, slotsByNorm, hasDups := disambiguateStandardsForWindow(input.Questions)
+	disambigQs, synthToSlot, slotsByNorm, hasDups := disambiguateStandardsForWindow(input.Questions)
 	winInput := input
 	if hasDups {
 		winInput.Questions = disambigQs
@@ -146,51 +146,65 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 		}
 		seenInWin := make(map[string]bool, len(rows))
 		for _, r := range rows {
+			slotKey := ""
 			if hasDups {
 				nk := NormalizeQuestionNo(r.QuestionNo)
 				cands := slotsByNorm[nk]
 				if len(cands) > 1 && r.PaperItemID == "" {
-					// LLM emitted bare repeated questionNo (e.g. "1" twice) instead of "M2-1":
-					// bind in reading order across distinct slots, or reuse same-page cross-window slot.
-					picked := ""
-					for _, c := range cands {
-						if c.PaperItemID == "" {
-							continue
-						}
-						sk := "slot:" + c.PaperItemID
-						if !seenInWin[sk] && assignedSlotPage[c.PaperItemID] == r.Page {
-							picked = c.PaperItemID
+					// LLM emitted bare repeated questionNo (e.g. "1." twice) instead of "M2-1":
+					// bind in reading order across distinct slots (formal or unslotted DraftStandard),
+					// or reuse the same-page slot across overlapping sliding windows.
+					var picked *disambigSlot
+					for i := range cands {
+						sk := cands[i].slotKey
+						if !seenInWin[sk] && assignedSlotPage[sk] == r.Page {
+							picked = &cands[i]
 							break
 						}
 					}
-					if picked == "" {
-						for _, c := range cands {
-							if c.PaperItemID != "" && assignedSlotPage[c.PaperItemID] == 0 {
-								picked = c.PaperItemID
+					if picked == nil {
+						for i := range cands {
+							sk := cands[i].slotKey
+							if !seenInWin[sk] && assignedSlotPage[sk] == 0 {
+								picked = &cands[i]
 								break
 							}
 						}
 					}
-					if picked == "" {
-						picked = cands[len(cands)-1].PaperItemID
-					}
-					if picked != "" {
-						r.PaperItemID = picked
-						if assignedSlotPage[picked] == 0 {
-							assignedSlotPage[picked] = r.Page
+					if picked == nil {
+						for i := range cands {
+							sk := cands[i].slotKey
+							if !seenInWin[sk] {
+								picked = &cands[i]
+								break
+							}
 						}
 					}
-				} else if origStd, isSynth := synthToOrig[nk]; isSynth {
-					r.QuestionNo = origStd.No
-					r.PaperItemID = origStd.PaperItemID
-					if origStd.PaperItemID != "" && assignedSlotPage[origStd.PaperItemID] == 0 {
-						assignedSlotPage[origStd.PaperItemID] = r.Page
+					if picked == nil {
+						picked = &cands[len(cands)-1]
+					}
+					r.QuestionNo = picked.orig.No
+					r.PaperItemID = picked.orig.PaperItemID
+					slotKey = picked.slotKey
+					if assignedSlotPage[slotKey] == 0 {
+						assignedSlotPage[slotKey] = r.Page
+					}
+				} else if origSlot, isSynth := synthToSlot[nk]; isSynth {
+					r.QuestionNo = origSlot.orig.No
+					r.PaperItemID = origSlot.orig.PaperItemID
+					slotKey = origSlot.slotKey
+					if assignedSlotPage[slotKey] == 0 {
+						assignedSlotPage[slotKey] = r.Page
 					}
 				}
 			}
 			key := NormalizeQuestionNo(r.QuestionNo)
-			if hasDups && r.PaperItemID != "" {
-				key = "slot:" + r.PaperItemID
+			if hasDups {
+				if slotKey != "" {
+					key = slotKey
+				} else if r.PaperItemID != "" {
+					key = "slot:" + r.PaperItemID
+				}
 			}
 			dupInWin := seenInWin[key]
 			seenInWin[key] = true

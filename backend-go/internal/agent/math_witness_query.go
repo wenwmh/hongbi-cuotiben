@@ -128,9 +128,9 @@ func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr 
 		proofOK      bool
 	)
 	if normQ != "" {
+		propFalsif = s.isQuestionPropFalsifiedLocked(normQ)
 		if qs := s.byQuestion[normQ]; qs != nil {
 			hasReceipt = qs.hasValidReceipt
-			propFalsif = qs.propositionFalsified
 			verifiedSnap = make([]string, 0, len(qs.verified))
 			for k, ok := range qs.verified {
 				if ok {
@@ -140,7 +140,6 @@ func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr 
 			proofOK = qs.hasProofReceipt && qs.verifiedPropositions > 0
 		} else if len(s.byQuestion) == 0 {
 			hasReceipt = s.unscopedValidReceipt
-			propFalsif = s.unscopedPropFalsified
 			verifiedSnap = make([]string, 0, len(s.verified))
 			for k, ok := range s.verified {
 				if ok {

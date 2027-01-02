@@ -56,7 +56,15 @@ func syncStudentMistakeTx(
 	}
 
 	if !isConfirmedWrongResultTx(ctx, q, res) {
-		if err := rollbackStudentMistakesOnCorrectTx(ctx, q, ownerID, res.ID, locked, out); err != nil {
+		batchShowAnswers := !hideAnalysis
+		if batchShowAnswers && res.SubmissionID != "" {
+			if sub, serr := q.GetSubmissionByID(ctx, res.SubmissionID); serr == nil {
+				if b, berr := q.GetBatchByID(ctx, sub.BatchID); berr == nil {
+					batchShowAnswers = b.Published && b.ShowAnswers
+				}
+			}
+		}
+		if err := rollbackStudentMistakesOnCorrectTx(ctx, q, ownerID, res.ID, locked, out, batchShowAnswers); err != nil {
 			return out, err
 		}
 		return out, nil
@@ -146,6 +154,9 @@ func syncStudentMistakeTx(
 		} else {
 			analysis = firstNonEmpty(src.AnalysisLatex, prevAna)
 		}
+		if hasUnresolvedAIWarningText(analysis) {
+			analysis = ""
+		}
 	}
 
 	figSvg := src.FigureSvg
@@ -227,6 +238,7 @@ func rollbackStudentMistakesOnCorrectTx(
 	ownerID, resultID string,
 	targets []mistakeSnapshot,
 	out *SyncMistakeOut,
+	batchShowAnswers bool,
 ) error {
 	for i := range targets {
 		t := targets[i]
@@ -258,6 +270,32 @@ func rollbackStudentMistakesOnCorrectTx(
 			}
 		}
 		if len(aliveHist) == 0 {
+			if hasNonEmptyJSONArr(t.Corrections) {
+				retainedAna := t.AnalysisLatex
+				retainedCorrs := nonEmptyArrayBytes(t.Corrections)
+				if !batchShowAnswers {
+					retainedAna = ""
+					retainedCorrs = scrubCorrectionsAIReviewJSON(retainedCorrs)
+				}
+				if hasUnresolvedAIWarningText(retainedAna) {
+					retainedAna = ""
+				}
+				_, err := q.UpsertMistake(ctx, sqlcgen.UpsertMistakeParams{
+					ID: t.ID, OwnerID: ownerID, QuestionResultID: nil, PaperQuestionID: nil,
+					QuestionID: t.QuestionID, Title: t.Title, StemLatex: t.StemLatex,
+					StudentWrongLatex: t.StudentWrongLatex, AnalysisLatex: retainedAna,
+					FigureSvg: t.FigureSvg, FigureImageKey: t.FigureImageKey, FigureMode: t.FigureMode,
+					TopicIds: nonEmptyArrayBytes(t.TopicIDs), Favorite: t.Favorite, Mastered: t.Mastered,
+					Corrections: retainedCorrs, SimilarItems: nonEmptyArrayBytes(t.SimilarItems),
+					AttemptCount: 1, HistoryResultIds: []byte("[]"),
+					NormalizedText: t.NormalizedText, Column21: "", EmbeddingSpace: t.EmbeddingSpace,
+					CreatedAt: t.CreatedAt, UpdatedAt: NextMonotonicTime(t.UpdatedAt), Column25: true,
+				})
+				if err != nil {
+					return err
+				}
+				continue
+			}
 			if t.FigureImageKey != nil && *t.FigureImageKey != "" {
 				out.RetiredFigureKeys = append(out.RetiredFigureKeys, *t.FigureImageKey)
 			}
@@ -331,7 +369,59 @@ func computeStudentFallbackAnalysisTx(
 	if fbSrc.SuppressAIAnalysis {
 		return ""
 	}
-	return firstNonEmpty(fbSrc.AnalysisLatex, prevAnalysis)
+	res := firstNonEmpty(fbSrc.AnalysisLatex, prevAnalysis)
+	if hasUnresolvedAIWarningText(res) {
+		return ""
+	}
+	return res
+}
+
+func scrubCorrectionsAIReviewJSON(raw []byte) []byte {
+	var arr []map[string]any
+	if err := json.Unmarshal(nonEmptyArrayBytes(raw), &arr); err != nil || len(arr) == 0 {
+		return raw
+	}
+	changed := false
+	for _, entry := range arr {
+		if entry == nil {
+			continue
+		}
+		rawReview, exists := entry["aiReview"]
+		if !exists || rawReview == nil {
+			continue
+		}
+		review, ok := rawReview.(map[string]any)
+		if !ok {
+			delete(entry, "aiReview")
+			changed = true
+			continue
+		}
+		next := make(map[string]any, len(review))
+		for k, v := range review {
+			next[k] = v
+		}
+		if v, ok := next["summary"].(string); !ok || v != "" {
+			next["summary"] = ""
+			changed = true
+		}
+		if mp, ok := next["missingPoints"].([]any); !ok || len(mp) != 0 {
+			next["missingPoints"] = []string{}
+			changed = true
+		}
+		if v, ok := next["verdict"].(string); ok && v == "correct" {
+			next["verdict"] = "partial"
+			changed = true
+		}
+		if sm, ok := next["suggestMastered"].(bool); !ok || sm {
+			next["suggestMastered"] = false
+			changed = true
+		}
+		entry["aiReview"] = next
+	}
+	if !changed {
+		return raw
+	}
+	return mustMarshalNoEscape(arr)
 }
 
 func mergeCorrectionsBytes(a, b []byte) []byte {

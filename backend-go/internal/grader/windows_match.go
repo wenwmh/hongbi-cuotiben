@@ -66,27 +66,72 @@ func MatchStandardBySlot(slotID, questionNoRaw string, standards []StandardItem)
 	return MatchStandard(questionNoRaw, standards)
 }
 
-func disambiguateStandardsForWindow(standards []StandardItem) ([]StandardItem, map[string]StandardItem, map[string][]StandardItem, bool) {
-	if !hasDuplicateStandardNos(standards) {
+var reModulePrefixedNo = regexp.MustCompile(`^m(\d+)-(.+)$`)
+
+func stripModulePrefixNorm(normNo string) (string, bool) {
+	m := reModulePrefixedNo.FindStringSubmatch(normNo)
+	if len(m) != 3 {
+		return "", false
+	}
+	base := NormalizeQuestionNo(m[2])
+	if base == "" {
+		return "", false
+	}
+	return base, true
+}
+
+func hasMultiModuleOrDuplicateStandards(standards []StandardItem) bool {
+	if hasDuplicateStandardNos(standards) {
+		return true
+	}
+	for i := range standards {
+		if _, ok := stripModulePrefixNorm(NormalizeQuestionNo(standards[i].No)); ok {
+			return true
+		}
+	}
+	return false
+}
+
+type disambigSlot struct {
+	slotKey string
+	orig    StandardItem
+	index   int
+}
+
+func disambiguateStandardsForWindow(standards []StandardItem) ([]StandardItem, map[string]disambigSlot, map[string][]disambigSlot, bool) {
+	if !hasMultiModuleOrDuplicateStandards(standards) {
 		return standards, nil, nil, false
 	}
 	reserved := make(map[string]bool, len(standards)*2)
-	slotsByNorm := make(map[string][]StandardItem, len(standards))
+	normCount := make(map[string]int, len(standards))
 	for _, s := range standards {
 		nk := NormalizeQuestionNo(s.No)
 		reserved[nk] = true
-		slotsByNorm[nk] = append(slotsByNorm[nk], s)
+		normCount[nk]++
 	}
 	scoped := make([]StandardItem, len(standards))
-	synthToOrig := make(map[string]StandardItem)
+	synthToSlot := make(map[string]disambigSlot, len(standards)*2)
+	slotsByNorm := make(map[string][]disambigSlot, len(standards)*2)
 	used := make(map[string]int, len(standards))
 	for i, s := range standards {
 		nk := NormalizeQuestionNo(s.No)
+		sk := nk
+		if s.PaperItemID != "" {
+			sk = "slot:" + s.PaperItemID
+		} else if normCount[nk] > 1 {
+			sk = fmt.Sprintf("vslot:%04d", i)
+		}
+		slot := disambigSlot{slotKey: sk, orig: s, index: i}
+		if baseNorm, isMod := stripModulePrefixNorm(nk); isMod {
+			slotsByNorm[baseNorm] = append(slotsByNorm[baseNorm], slot)
+			slotsByNorm[nk] = append(slotsByNorm[nk], slot)
+		} else {
+			slotsByNorm[nk] = append(slotsByNorm[nk], slot)
+		}
 		used[nk]++
 		cp := s
 		if used[nk] == 1 {
-			// Keep first occurrence's display No unchanged, still map it when PaperItemID is set.
-			synthToOrig[nk] = s
+			synthToSlot[nk] = slot
 			scoped[i] = cp
 			continue
 		}
@@ -96,13 +141,26 @@ func disambiguateStandardsForWindow(standards []StandardItem) ([]StandardItem, m
 			if !reserved[candKey] {
 				reserved[candKey] = true
 				cp.No = candNo
-				synthToOrig[candKey] = s
+				synthToSlot[candKey] = slot
 				break
 			}
 		}
 		scoped[i] = cp
 	}
-	return scoped, synthToOrig, slotsByNorm, true
+	return scoped, synthToSlot, slotsByNorm, true
+}
+
+func matchWindowRowStandard(questionNo string, occurrence int, standards []StandardItem) (*StandardItem, string) {
+	if occurrence >= 2 {
+		nk := NormalizeQuestionNo(questionNo)
+		if nk != "" {
+			candNo := fmt.Sprintf("M%d-%s", occurrence, nk)
+			if std := MatchStandard(candNo, standards); std != nil {
+				return std, candNo
+			}
+		}
+	}
+	return MatchStandard(questionNo, standards), questionNo
 }
 
 func MatchStandard(questionNoRaw string, standards []StandardItem) *StandardItem {

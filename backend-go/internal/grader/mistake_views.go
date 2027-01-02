@@ -293,8 +293,9 @@ func (s *Service) attachTeacherSources(ctx context.Context, rows []mistakeDBRow,
 				}
 			}
 		}
-		unverifiedAI := (matchedSlot != nil && isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource)) ||
-			(authPool != nil && isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource))
+		unverifiedAI := (matchedSlot != nil && (isUnverifiedAIQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource) || hasUnresolvedAIWarningInTextOrParts(matchedSlot.AnalysisLatex, matchedSlot.Parts))) ||
+			(authPool != nil && (isUnverifiedAIQuestion(authPool.PoolStatus, authPool.AnswerSource) || hasUnresolvedAIWarningInTextOrParts(authPool.AnalysisLatex, authPool.Parts))) ||
+			hasUnresolvedAIWarningText(m.AnalysisLatex)
 		// Historical rebind parity: if the slot was rebound to a different question, detach effPQID
 		// and fall back to the authoritative pool question snapshot without leaking unverified AI analysis.
 		stemLatex, analysisLatex := m.StemLatex, m.AnalysisLatex

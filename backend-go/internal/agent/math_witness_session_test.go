@@ -234,7 +234,8 @@ func TestMathWitnessQuestionScopedPropositionsAndReceipts(t *testing.T) {
 		t.Fatalf("receipt omitting verified_propositions must be rejected; err=%v", err)
 	}
 
-	// 5. Fresh fully-passing receipt for Q23(1) clears the falsified lock.
+	// 5. Passing a DIFFERENT proposition MUST NOT clear the falsified lock on check_perp(A,B,C,D);
+	//    only re-verifying the SAME falsified proposition expression clears it.
 	mode = "proof_ok"
 	_, err = execTool(ctx, "verify_geometry_numeric", json.RawMessage(`{
 		"question_no":"23(1)",
@@ -246,8 +247,21 @@ func TestMathWitnessQuestionScopedPropositionsAndReceipts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !sess.IsQuestionPropositionFalsified("23(1)") || sess.IsAnswerVerifiedForQuestion("23(1)", "证明略", nil) {
+		t.Fatal("unrelated passing proposition MUST NOT wash falsified lock on check_perp(A,B,C,D)")
+	}
+	_, err = execTool(ctx, "verify_geometry_numeric", json.RawMessage(`{
+		"question_no":"23(1)",
+		"construction_code":"def build(t): return {}",
+		"sample_params":[1,2,3],
+		"invariants":["True"],
+		"propositions":["check_perp(A,B,C,D)"]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if sess.IsQuestionPropositionFalsified("23(1)") || !sess.IsAnswerVerifiedForQuestion("23(1)", "证明略", nil) {
-		t.Fatal("fresh valid receipt for Q23(1) must clear falsified lock")
+		t.Fatal("re-verifying the exact originally falsified proposition must clear lock")
 	}
 
 	// 6. Unscoped proof-only receipt works ONLY when SetWindowQuestionCount(1).
@@ -272,29 +286,6 @@ func TestMathWitnessQuestionScopedPropositionsAndReceipts(t *testing.T) {
 	unscoped.SetWindowQuestionCount(1)
 	if !unscoped.IsAnswerVerified("证明略", nil) {
 		t.Fatal("single-question window with valid unscoped proof receipt must pass")
-	}
-}
-
-// @regression HB-REG-CARBON-WAVE3-20270101
-func TestMathWitnessSessionBlocksFalsifiedPropEvenIfHMACFlagTrue(t *testing.T) {
-	sess := NewMathWitnessSession()
-	falseBool := false
-	req := pytools.MathWitnessVerifyRequest{
-		Queries:      []pytools.MathWitnessQuery{{Name: "q1", CandidateExpr: "1.0"}},
-		Propositions: []string{"check_perp(A,B,C,D)"},
-	}
-	resp := &pytools.MathWitnessVerifyResponse{
-		OK:                 true,
-		Landlock:           "enforced_zero_fs",
-		InvariantsPassed:   true,
-		AllQueriesVerified: true,
-		Queries:            []pytools.MathWitnessQueryResult{{Name: "q1", Verified: true}},
-		Propositions:       []pytools.MathWitnessPropositionResult{{Proposition: "check_perp(A,B,C,D)", Holds: false}},
-		MathGateReceipt:    "math-v1.aaaaaaaaaaaaaaaa." + strings.Repeat("a", 64),
-	}
-	sess.RecordWithDetails("18", req, resp, true, &falseBool)
-	if sess.HasValidReceipt() || sess.IsAnswerVerifiedForQuestion("18", "1.0", nil) || !sess.IsQuestionPropositionFalsified("18") {
-		t.Fatal("session must reject receipt and lock question whenever any proposition is falsified")
 	}
 }
 
@@ -401,17 +392,29 @@ func TestMathWitnessStrictPerQuestionIsolationCompositeAndEmptyPropLock(t *testi
 	if lockSess.IsAnswerVerifiedForQuestion("23", "2", nil) || lockSess.HasValidReceiptForQuestion("23") {
 		t.Fatal("locked question 23 must remain unverified until a non-empty proposition passes")
 	}
-	// Passing non-empty proposition clears lock.
+	// Unrelated passing proposition MUST NOT wash falsified check_perp(A,B,C,D);
+	// only re-verifying check_perp(A,B,C,D) itself clears the lock.
 	lockSess.RecordWithDetails("23",
-		pytools.MathWitnessVerifyRequest{Propositions: []string{"check_parallel(A,B,C,D)"}},
+		pytools.MathWitnessVerifyRequest{Propositions: []string{"1 == 1"}},
 		&pytools.MathWitnessVerifyResponse{
 			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true,
-			Propositions:    []pytools.MathWitnessPropositionResult{{Proposition: "check_parallel(A,B,C,D)", Holds: true}},
+			Propositions:    []pytools.MathWitnessPropositionResult{{Proposition: "1 == 1", Holds: true}},
+			MathGateReceipt: validReceipt,
+		}, true, &trueBool,
+	)
+	if !lockSess.IsQuestionPropositionFalsified("23") || lockSess.IsAnswerVerifiedForQuestion("23", "2", nil) {
+		t.Fatal("tautology 1 == 1 MUST NOT wash falsified check_perp(A,B,C,D) lock")
+	}
+	lockSess.RecordWithDetails("23",
+		pytools.MathWitnessVerifyRequest{Propositions: []string{"check_perp(A,B,C,D)"}},
+		&pytools.MathWitnessVerifyResponse{
+			OK: true, Landlock: "enforced_zero_fs", InvariantsPassed: true,
+			Propositions:    []pytools.MathWitnessPropositionResult{{Proposition: "check_perp(A,B,C,D)", Holds: true}},
 			MathGateReceipt: validReceipt,
 		}, true, &trueBool,
 	)
 	if lockSess.IsQuestionPropositionFalsified("23") || !lockSess.IsAnswerVerifiedForQuestion("23", "2", nil) {
-		t.Fatal("explicit passing proposition must clear lock and restore verification")
+		t.Fatal("re-verifying the exact falsified proposition must clear lock and restore verification")
 	}
 
 	// 4. Unscoped proposition falsification is visible via IsQuestionPropositionFalsified when len(byQuestion)==0 and resists empty-prop wash.

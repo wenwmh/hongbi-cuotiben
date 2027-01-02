@@ -126,7 +126,10 @@ func buildGradedRowsFromPayload(
 	meta *AIMeta,
 ) []GradedQuestion {
 	rows := make([]GradedQuestion, 0, len(rawRows))
+	seenNo := make(map[string]int, len(rawRows))
 	for _, r := range rawRows {
+		nk := NormalizeQuestionNo(r.QuestionNo)
+		seenNo[nk]++
 		reportedPage := 1
 		if r.Page != nil {
 			reportedPage = *r.Page
@@ -212,7 +215,7 @@ func buildGradedRowsFromPayload(
 		}
 		normPages = sortIntsUniq(normPages)
 
-		std := MatchStandard(r.QuestionNo, standards)
+		std, _ := matchWindowRowStandard(r.QuestionNo, seenNo[nk], standards)
 		badFree := std == nil && (r.MaxScore < 0 || r.MaxScore > MaxScoreLimit ||
 			(r.Score != nil && (*r.Score < 0 || *r.Score > r.MaxScore || *r.Score > MaxScoreLimit)))
 		needsRev := r.NeedsReview || r.Verdict == "review" || r.Score == nil || !pageValid || len(allInvalidExtra) > 0 || badFree
