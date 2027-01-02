@@ -136,6 +136,14 @@ func loadWorksheetFromMistakes(
 			ptrStr(m.FigureSvg), ptrStr(m.FigureImageKey), m.FigureMode,
 			nil, 5, includeAnswers, includeAnalysis, true,
 		)
+		unverifiedAI := (safePQ != nil && isUnverifiedOrWarnedExportSource(safePQ.PoolStatus, safePQ.AnswerSource, safePQ.AnalysisLatex, safePQ.Parts)) ||
+			(safePool != nil && isUnverifiedOrWarnedExportSource(safePool.PoolStatus, safePool.AnswerSource, safePool.AnalysisLatex, safePool.Parts)) ||
+			hasUnresolvedExportAnalysisTextWarning(m.AnalysisLatex) ||
+			hasUnresolvedExportAnalysisTextWarning(eq.AnalysisLatex) ||
+			hasUnresolvedExportPartsWarning(eq.Parts)
+		if unverifiedAI {
+			stripUnverifiedStudentAnswers(&eq)
+		}
 		if includeStudentWrong && strings.TrimSpace(m.StudentWrongLatex) != "" {
 			eq.StudentRecord = &StudentWrongRecord{
 				StudentAnswerLatex: strings.TrimSpace(m.StudentWrongLatex),
@@ -174,6 +182,11 @@ func loadWorksheetFromQuestions(
 			fmt.Sprintf("q:%s:%d", row.ID, idx), fmt.Sprintf("%d", idx+1), int32(idx),
 			nil, row, "", "", "", "", "auto", nil, row.DefaultMaxScore, includeAnswers, includeAnalysis, false,
 		)
+		if isUnverifiedOrWarnedExportSource(row.PoolStatus, row.AnswerSource, row.AnalysisLatex, row.Parts) ||
+			hasUnresolvedExportAnalysisTextWarning(eq.AnalysisLatex) ||
+			hasUnresolvedExportPartsWarning(eq.Parts) {
+			stripUnverifiedStudentAnswers(&eq)
+		}
 		out = append(out, eq)
 	}
 	return out, nil

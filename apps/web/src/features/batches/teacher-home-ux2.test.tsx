@@ -681,7 +681,7 @@ describe('教师桌面版心与底部批量操作', () => {
   it.each(['/batches', '/papers'])('%s 保留页首全选，选择后才浮出底栏，清除选择后消失', async (url) => {
     api.listBatchSummaries.mockResolvedValue([batch('one')]);
     api.listPoolQuestions.mockResolvedValue({ items: [{
-      id: 'q1', defaultMaxScore: 5, usageCount: 0, kind: 'fill', stemLatex: '计算 2+3', poolStatus: 'candidate',
+      id: 'q1', defaultMaxScore: 5, usageCount: 0, kind: 'fill', stemLatex: '计算 2+3', poolStatus: 'verified',
       parts: [], options: [], knowledgePoints: [], updatedAt: createdAt,
     }], total: 1 });
     desk(url);

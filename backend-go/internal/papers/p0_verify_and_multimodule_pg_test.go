@@ -19,18 +19,18 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 	cookie := f.login("teacher_p01", "StrongPass!1234")
 	ctx := context.Background()
 
+	verByID := map[string]string{}
 	createPoolQ := func(body map[string]any) pool.PoolQuestionView {
 		t.Helper()
 		rec := f.doJSON(http.MethodPost, "/questions", body, cookie)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("create pool question failed: %d %s", rec.Code, rec.Body.String())
 		}
-		var out struct {
-			Question pool.PoolQuestionView `json:"question"`
-		}
-		out = decodeBody[struct {
-			Question pool.PoolQuestionView `json:"question"`
+		out := decodeBody[struct {
+			Question        pool.PoolQuestionView `json:"question"`
+			QuestionVersion string                `json:"questionVersion"`
 		}](t, rec)
+		verByID[out.Question.ID] = out.QuestionVersion
 		return out.Question
 	}
 
@@ -90,18 +90,18 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 	); err != nil {
 		t.Fatalf("seed visual paper: %v", err)
 	}
-	addRef := func(qid, no string, maxScore float64) papers.PaperQuestionView {
+	addRef := func(q pool.PoolQuestionView, no string, maxScore float64) papers.PaperQuestionView {
 		t.Helper()
 		rec := f.doJSON(http.MethodPost, "/papers/"+paperID+"/questions", map[string]any{
-			"questionId": qid, "no": no, "maxScore": maxScore,
+			"questionId": q.ID, "questionVersion": verByID[q.ID], "no": no, "maxScore": maxScore,
 		}, cookie)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("add candidate ref to visual paper failed: %d %s", rec.Code, rec.Body.String())
 		}
 		return decodeBody[papers.PaperQuestionView](t, rec)
 	}
-	pq1 := addRef(qConflict.ID, "1", 5)
-	pq2 := addRef(qPartWarn.ID, "2", 10)
+	pq1 := addRef(qConflict, "1", 5)
+	pq2 := addRef(qPartWarn, "2", 10)
 	asm := struct {
 		Paper papers.PaperView
 	}{Paper: papers.PaperView{ID: paperID}}

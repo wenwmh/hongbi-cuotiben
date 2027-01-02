@@ -231,7 +231,7 @@ func TestForkVariantRubricOverrideIndexAndDirectDedup(t *testing.T) {
 
 	// 1. fork_variant composite maxScore conservation (R2-P1-1)
 	recC := f.doJSON(http.MethodPost, "/papers/p-a/questions", map[string]any{
-		"no": "1", "kind": "written", "maxScore": 10, "stemLatex": "复合原题",
+		"no": "1", "kind": "written", "maxScore": 10, "stemLatex": "复合原题", "answerSource": "teacher",
 		"parts": []map[string]any{
 			{"id": "pt1", "partNo": "(1)", "maxScore": 4, "stemLatex": "问1"},
 			{"id": "pt2", "partNo": "(2)", "maxScore": 6, "stemLatex": "问2"},

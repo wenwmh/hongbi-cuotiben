@@ -353,13 +353,16 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     mockApi.listPromptTemplates.mockResolvedValue([]);
     mockApi.listClasses.mockResolvedValue([]);
     mockApi.listTopics.mockResolvedValue([]);
-    mockApi.listPoolQuestions.mockResolvedValue({
-      items: [samplePoolGeometry, samplePoolGraphicChoice],
-      total: 2,
-    });
-    mockApi.verifyPoolQuestion.mockResolvedValue({
-      ...samplePoolGeometry,
-      poolStatus: 'verified',
+    let livePoolItems = [structuredClone(samplePoolGeometry), structuredClone(samplePoolGraphicChoice)];
+    mockApi.listPoolQuestions.mockImplementation(async () => ({
+      items: structuredClone(livePoolItems),
+      total: livePoolItems.length,
+    }));
+    mockApi.verifyPoolQuestion.mockImplementation(async (id: string) => {
+      const found = livePoolItems.find((item) => item.id === id) ?? samplePoolGeometry;
+      const verified = { ...found, poolStatus: 'verified' as const, answerSource: 'teacher' as const };
+      livePoolItems = livePoolItems.map((item) => (item.id === id ? verified : item));
+      return structuredClone(verified);
     });
     mockApi.assemblePaper.mockResolvedValue({
       paper: assembledPaper,

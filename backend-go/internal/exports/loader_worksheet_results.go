@@ -244,6 +244,15 @@ func loadWorksheetFromResults(
 			safePQ, safePool, fallbackStem, mAna, mSVG, mKey, mMode,
 			dq, r.MaxScore, includeAnswers, includeAnalysis, false,
 		)
+		unverifiedAI := (safePQ != nil && isUnverifiedOrWarnedExportSource(safePQ.PoolStatus, safePQ.AnswerSource, safePQ.AnalysisLatex, safePQ.Parts)) ||
+			(safePool != nil && isUnverifiedOrWarnedExportSource(safePool.PoolStatus, safePool.AnswerSource, safePool.AnalysisLatex, safePool.Parts)) ||
+			(safePQ == nil && safePool == nil && (dq != nil || isNonNullJSON(batch.DraftStandard))) ||
+			(dq != nil && !hasFormal && (safePQ == nil || safePQ.PoolStatus != "verified") && (safePool == nil || safePool.PoolStatus != "verified")) ||
+			(dq != nil && hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)) ||
+			hasUnresolvedExportAnalysisTextWarning(mAna)
+		if unverifiedAI || hasUnresolvedExportAnalysisTextWarning(eq.AnalysisLatex) || hasUnresolvedExportPartsWarning(eq.Parts) {
+			stripUnverifiedStudentAnswers(&eq)
+		}
 		// Strictly take student wrong answer from THIS submission's QuestionResult (never cross-student)
 		if includeStudentWrong && isWrongExportVerdict(r.Verdict) && strings.TrimSpace(r.StudentAnswerLatex) != "" {
 			eq.StudentRecord = &StudentWrongRecord{

@@ -384,3 +384,91 @@ func TestWave4_FeedbackMask_PruneImgProtect_PlaceholderGate_WithdrawnBilling_And
 		t.Fatal(err)
 	}
 }
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestPatchAssignmentShowAnswersSyncsReturnedStudentMistakesPG(t *testing.T) {
+	f := newClassroomFixture(t, false)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	f.seedUser("t-sa", "teacher_sa", "teacher", "TeacherSA!2027", false)
+	f.seedUser("s-sa", "student_sa", "student", "StudentSA!2027", false)
+	cT := f.loginAs("teacher_sa", "TeacherSA!2027")
+	cls := decodeRec[classroom.ClassView](t, f.doJSON(http.MethodPost, "/api/classes", map[string]any{"name": "八年级二班"}, cT, nil))
+	f.mustExec(`INSERT INTO memberships (id, class_id, student_id, joined_at) VALUES ('mem-sa', $1, 's-sa', $2)`, cls.ID, now)
+
+	f.mustExec(`
+		INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, status, source_kind, created_at, updated_at)
+		VALUES ('p-sa', 't-sa', '周末测验', '数学', '[]'::jsonb, '[]'::jsonb, 'done', 'library', $1, $1)
+	`, now)
+	f.mustExec(`
+		INSERT INTO questions (id, owner_id, pool_status, subject, kind, default_max_score, stem_latex, answer_latex, analysis_latex, answer_source, created_at, updated_at)
+		VALUES
+		  ('q-sa-ver', 't-sa', 'verified',  '数学', 'written', 5, '解方程 $x+2=5$', '$x=3$', 'VERIFIED_PUBLIC_ANA_SA', 'teacher', $1, $1),
+		  ('q-sa-unv', 't-sa', 'candidate', '数学', 'written', 5, '解方程 $x-1=4$', '$x=5$', 'UNVERIFIED_AI_ANA_SA',   'ai_generated', $1, $1)
+	`, now)
+	f.mustExec(`
+		INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
+		VALUES
+		  ('pi-sa-1', 'p-sa', 'q-sa-ver', 't-sa', 0, '1', 5, $1, $1),
+		  ('pi-sa-2', 'p-sa', 'q-sa-unv', 't-sa', 1, '2', 5, $1, $1)
+	`, now)
+
+	asgn := decodeRec[classroom.AssignmentDetailView](t, f.doJSON(http.MethodPost, "/api/assignments", map[string]any{
+		"classId":     cls.ID,
+		"title":       "作业先关后开答案",
+		"paperId":     "p-sa",
+		"showAnswers": false,
+	}, cT, nil))
+	f.mustExec(`
+		INSERT INTO submissions (id, batch_id, student_id, label, source_files, status, total_score, max_score, needs_review_count, created_at, updated_at)
+		VALUES ('sub-sa', $1, 's-sa', '学生甲', '[]'::jsonb, 'done', 0, 10, 0, $2, $2)
+	`, asgn.BatchID, now)
+	f.mustExec(`
+		INSERT INTO assignment_submissions (id, assignment_id, student_id, submission_id, state, submitted_at, updated_at)
+		VALUES ('asub-sa', $1, 's-sa', 'sub-sa', 'graded', $2, $2)
+	`, asgn.ID, now)
+	f.mustExec(`
+		INSERT INTO question_results (id, submission_id, paper_item_id, paper_question_id, question_id, order_index, question_no, verdict, score, max_score, status, student_answer_latex, updated_at)
+		VALUES
+		  ('qr-sa-1', 'sub-sa', 'pi-sa-1', 'pi-sa-1', 'q-sa-ver', 0, '1', 'wrong', 0, 5, 'ok', '1', $1),
+		  ('qr-sa-2', 'sub-sa', 'pi-sa-2', 'pi-sa-2', 'q-sa-unv', 1, '2', 'wrong', 0, 5, 'ok', '2', $1)
+	`, now)
+
+	// Return while showAnswers=false -> student mistakes created with analysis_latex == ""
+	retRec := f.doJSON(http.MethodPost, "/api/assignments/"+asgn.ID+"/return", nil, cT, nil)
+	if retRec.Code != http.StatusOK {
+		t.Fatalf("return assignment: %d %s", retRec.Code, retRec.Body.String())
+	}
+	readAna := func(qid string) string {
+		t.Helper()
+		var ana string
+		if err := f.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE owner_id = 's-sa' AND question_id = $1`, qid).Scan(&ana); err != nil {
+			t.Fatalf("query student mistake (%s): %v", qid, err)
+		}
+		return ana
+	}
+	if got := readAna("q-sa-ver"); got != "" {
+		t.Fatalf("expected empty analysis_latex when returned with showAnswers=false, got %q", got)
+	}
+
+	// Toggle showAnswers: false -> true via PATCH /api/assignments/{id}: verified backfills, unverified stays empty!
+	openRec := f.doJSON(http.MethodPatch, "/api/assignments/"+asgn.ID, map[string]any{"showAnswers": true}, cT, nil)
+	if openRec.Code != http.StatusOK {
+		t.Fatalf("patch showAnswers=true: %d %s", openRec.Code, openRec.Body.String())
+	}
+	if got := readAna("q-sa-ver"); got != "VERIFIED_PUBLIC_ANA_SA" {
+		t.Fatalf("expected verified analysis backfilled on showAnswers=true, got %q", got)
+	}
+	if got := readAna("q-sa-unv"); got != "" {
+		t.Fatalf("unverified AI analysis leaked into student mistakes on showAnswers=true: %q", got)
+	}
+
+	// Toggle showAnswers: true -> false via PATCH /api/assignments/{id}: persisted analysis_latex MUST be cleared!
+	closeRec := f.doJSON(http.MethodPatch, "/api/assignments/"+asgn.ID, map[string]any{"showAnswers": false}, cT, nil)
+	if closeRec.Code != http.StatusOK {
+		t.Fatalf("patch showAnswers=false: %d %s", closeRec.Code, closeRec.Body.String())
+	}
+	if got := readAna("q-sa-ver"); got != "" {
+		t.Fatalf("expected persisted analysis_latex scrubbed when showAnswers toggled back to false, got %q", got)
+	}
+}

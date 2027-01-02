@@ -181,7 +181,27 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 		return errBadRequest("数据校验失败")
 	}
 
+	var embedByStu map[string]studentEmbedDecision
+	var defEmbed studentEmbedDecision
+	if req.ShowAnswers.Set {
+		var returnedStuIDs []string
+		if preAs, pErr := s.q.ListAssignmentSubmissionsByAssignment(r.Context(), asgn.ID); pErr == nil {
+			for _, row := range preAs {
+				if row.State == "returned" {
+					returnedStuIDs = append(returnedStuIDs, row.StudentID)
+				}
+			}
+		}
+		var eErr error
+		embedByStu, defEmbed, eErr = s.precomputeStudentAutoLocalEmbed(r.Context(), uniqueStrings(returnedStuIDs))
+		if eErr != nil {
+			return eErr
+		}
+	}
+
+	var retiredFig, retiredCorr []string
 	updated, err := withTxRetry(r.Context(), func() (sqlcgen.Assignment, error) {
+		retiredFig, retiredCorr = nil, nil
 		tx, bErr := s.pool.BeginTx(r.Context(), pgx.TxOptions{})
 		if bErr != nil {
 			return sqlcgen.Assignment{}, bErr
@@ -246,6 +266,7 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		if req.Title.Set || req.ShowAnswers.Set {
+			prevShow := liveBatch.ShowAnswers
 			bTitle := liveBatch.Title
 			if req.Title.Set {
 				bTitle = req.Title.Value
@@ -259,6 +280,16 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 			}); bUpdErr != nil {
 				return sqlcgen.Assignment{}, bUpdErr
 			}
+			if req.ShowAnswers.Set && bShow != prevShow {
+				liveBatch.Title = bTitle
+				liveBatch.ShowAnswers = bShow
+				if sErr := s.syncReturnedAssignmentShowAnswersTx(
+					r.Context(), tx, qtx, liveBatch, liveAsgn.ID,
+					embedByStu, defEmbed, s.now(), &retiredFig, &retiredCorr,
+				); sErr != nil {
+					return sqlcgen.Assignment{}, sErr
+				}
+			}
 		}
 		if cErr := tx.Commit(r.Context()); cErr != nil {
 			return sqlcgen.Assignment{}, cErr
@@ -267,6 +298,12 @@ func (s *Service) handlePatchAssignment(w http.ResponseWriter, r *http.Request) 
 	})
 	if err != nil {
 		return err
+	}
+	s.cleanupRetiredFigureKeys(context.Background(), retiredFig)
+	if s.store != nil {
+		for _, k := range uniqueStrings(retiredCorr) {
+			_ = s.store.Delete(context.Background(), k)
+		}
 	}
 	detail, err := s.buildAssignmentDetail(r.Context(), updated)
 	if err != nil {

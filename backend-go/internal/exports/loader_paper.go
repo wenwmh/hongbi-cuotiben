@@ -101,6 +101,19 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 		sOpts := nonNilSlice(DecodeJSON[[]StructuredOption](row.StructuredOptions))
 		kps := nonNilSlice(DecodeJSON[[]string](row.KnowledgePoints))
 		qid := row.QuestionID
+		ansLatex := row.AnswerLatex
+		anaLatex := row.AnalysisLatex
+		ansSrc := row.AnswerSource
+		cleanParts := nonNilSlice(parts)
+		cleanRubric := nonNilSlice(rubric)
+		if isUnverifiedOrWarnedExportSource(row.PoolStatus, row.AnswerSource, row.AnalysisLatex, row.Parts) ||
+			hasUnresolvedExportPartsWarning(cleanParts) {
+			ansLatex = ""
+			anaLatex = ""
+			ansSrc = "none"
+			cleanRubric = []RubricItem{}
+			cleanParts = nonNilSlice(sanitizePartsAnswers(cleanParts, false, false))
+		}
 		eq := ExportQuestion{
 			Key:               row.ItemID,
 			ID:                row.ItemID,
@@ -113,10 +126,10 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 			OptionsJSON:       optsJSON,
 			StructuredOptions: sOpts,
 			OptionLayout:      row.OptionLayout,
-			Parts:             nonNilSlice(parts),
-			AnswerLatex:       row.AnswerLatex,
-			AnalysisLatex:     row.AnalysisLatex,
-			AnswerSource:      row.AnswerSource,
+			Parts:             cleanParts,
+			AnswerLatex:       ansLatex,
+			AnalysisLatex:     anaLatex,
+			AnswerSource:      ansSrc,
 			FigureKind:        row.FigureKind,
 			HasDiagramSpec:    isNonNullJSON(row.DiagramSpec),
 			FigureSVG:         ptrStr(row.FigureSvg),
@@ -125,7 +138,7 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 			FigureImageKey:    ptrStr(row.FigureImageKey),
 			FigureMode:        row.FigureMode,
 			KnowledgePoints:   kps,
-			Rubric:            nonNilSlice(rubric),
+			Rubric:            cleanRubric,
 		}
 		eq.ApplyPoolStatus(row.PoolStatus)
 		doc.TotalScore += eq.MaxScore
@@ -134,12 +147,12 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 			ID: row.ItemID, PaperID: row.PaperID, OwnerID: row.OwnerID, QuestionID: &qid,
 			OrderIndex: row.OrderIndex, No: row.No, Kind: row.Kind, MaxScore: row.MaxScore,
 			StemLatex: row.StemLatex, OptionsJSON: optsJSON, StructuredOptions: sOpts,
-			OptionLayout: row.OptionLayout, Parts: nonNilSlice(parts),
-			AnswerLatex: row.AnswerLatex, AnalysisLatex: row.AnalysisLatex, AnswerSource: row.AnswerSource,
+			OptionLayout: row.OptionLayout, Parts: cleanParts,
+			AnswerLatex: ansLatex, AnalysisLatex: anaLatex, AnswerSource: ansSrc,
 			FigureKind: row.FigureKind, DiagramSpec: nullableRawJSON(row.DiagramSpec),
 			FigureSVG: row.FigureSvg, FigureTikZ: row.FigureTikz, FigureCaption: row.FigureCaption,
 			FigureImageKey: row.FigureImageKey, FigureMode: row.FigureMode,
-			KnowledgePoints: kps, Rubric: nonNilSlice(rubric),
+			KnowledgePoints: kps, Rubric: cleanRubric,
 			CreatedAt: formatISO(row.CreatedAt), UpdatedAt: formatISO(row.UpdatedAt),
 		})
 	}

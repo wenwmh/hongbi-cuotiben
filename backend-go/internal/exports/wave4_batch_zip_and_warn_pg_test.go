@@ -131,4 +131,68 @@ func TestWave4_BatchMistakesZip_Anomalies_UnsettledHeader_And_WarnedUnverifiedSt
 			}
 		}
 	}
+
+	// 4. Teacher worksheet export (POST /exports/worksheet across questionIds, questionResultIds, mistakeIds)
+	// and paper export (GET /papers/{id}/export?format=html|json&showAnswers=true) strip unverified AI answers & conflict tags (1224-P1-1)!
+	f.mustExec(`
+		INSERT INTO mistakes (id, owner_id, question_id, title, stem_latex, student_wrong_latex, analysis_latex, created_at, updated_at) VALUES
+		('tm_w4_clean', 't_w4', 'q_w4_clean', '干净错题', '已审干净题干', '错1', '干净解析', $1, $1),
+		('tm_w4_cand',  't_w4', 'q_w4_cand',  '未审错题', '未审候选AI题干', '错2', 'UNVER_CAND_ANA_SECRET', $1, $1),
+		('tm_w4_topw',  't_w4', 'q_w4_topw',  '冲突错题', '顶层冲突告警题干_TOPW', '错3', '冲突待核', $1, $1)
+	`, now)
+	for _, wsPayload := range []map[string]any{
+		{"format": "html", "includeAnswers": true, "includeAnalysis": true, "questionIds": []string{"q_w4_clean", "q_w4_cand", "q_w4_topw", "q_w4_partw"}},
+		{"format": "html", "includeAnswers": true, "includeAnalysis": true, "questionResultIds": []string{"qr_m_clean", "qr_m_cand", "qr_m_topw", "qr_m_partw", "qr_m_dq"}},
+		{"format": "html", "includeAnswers": true, "includeAnalysis": true, "mistakeIds": []string{"tm_w4_clean", "tm_w4_cand", "tm_w4_topw"}},
+	} {
+		recWS := f.do(http.MethodPost, "/exports/worksheet", wsPayload, tCookie)
+		if recWS.Code != http.StatusOK {
+			t.Fatalf("POST /exports/worksheet failed (%v): %d %s", wsPayload, recWS.Code, recWS.Body.String())
+		}
+		wsText := recWS.Body.String()
+		if !strings.Contains(wsText, "CLEAN_VERIFIED_ANS_01") {
+			t.Fatalf("worksheet export stripped verified clean answer (%v):\n%s", wsPayload, wsText)
+		}
+		for _, forbidden := range []string{
+			"UNVER_CAND_ANS_SECRET", "UNVER_CAND_ANA_SECRET", "UNVER_CAND_RUBRIC_SECRET",
+			"WARN_TOP_ANS_SECRET", "冲突待核", "WARN_TOP_RUBRIC_SECRET",
+			"WARN_PART_TOPANS_SECRET", "WARN_PART_ANS_SECRET", "未经数值沙箱验证",
+			"DQ_UNVER_ANS_SECRET", "DQ_UNVER_ANA_SECRET", "DQ_UNVER_RUBRIC_SECRET",
+		} {
+			if strings.Contains(wsText, forbidden) {
+				t.Fatalf("worksheet export (%v) leaked %q:\n%s", wsPayload, forbidden, wsText)
+			}
+		}
+	}
+
+	f.mustExec(`
+		INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, status, source_kind, created_at, updated_at)
+		VALUES ('p_w4_exp', 't_w4', '混合导出校验卷', '数学', '[]'::jsonb, '[]'::jsonb, 'done', 'visual', $1, $1)
+	`, now)
+	f.mustExec(`
+		INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at) VALUES
+		('pi_w4_1', 'p_w4_exp', 'q_w4_clean', 't_w4', 0, '1', 5, $1, $1),
+		('pi_w4_2', 'p_w4_exp', 'q_w4_cand',  't_w4', 1, '2', 5, $1, $1),
+		('pi_w4_3', 'p_w4_exp', 'q_w4_topw',  't_w4', 2, '3', 5, $1, $1),
+		('pi_w4_4', 'p_w4_exp', 'q_w4_partw', 't_w4', 3, '4', 10, $1, $1)
+	`, now)
+	for _, fmtName := range []string{"html", "json"} {
+		recP := f.do(http.MethodGet, "/papers/p_w4_exp/export?format="+fmtName+"&showAnswers=true", nil, tCookie)
+		if recP.Code != http.StatusOK {
+			t.Fatalf("GET /papers/p_w4_exp/export?format=%s failed: %d %s", fmtName, recP.Code, recP.Body.String())
+		}
+		pText := recP.Body.String()
+		if !strings.Contains(pText, "CLEAN_VERIFIED_ANS_01") {
+			t.Fatalf("paper export %s stripped verified clean answer:\n%s", fmtName, pText)
+		}
+		for _, forbidden := range []string{
+			"UNVER_CAND_ANS_SECRET", "UNVER_CAND_ANA_SECRET", "UNVER_CAND_RUBRIC_SECRET",
+			"WARN_TOP_ANS_SECRET", "冲突待核", "WARN_TOP_RUBRIC_SECRET",
+			"WARN_PART_TOPANS_SECRET", "WARN_PART_ANS_SECRET", "未经数值沙箱验证", "WARN_PART_RUBRIC_SECRET",
+		} {
+			if strings.Contains(pText, forbidden) {
+				t.Fatalf("paper export %s leaked %q:\n%s", fmtName, forbidden, pText)
+			}
+		}
+	}
 }
