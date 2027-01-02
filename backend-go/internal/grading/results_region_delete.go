@@ -41,6 +41,13 @@ func (s *Service) handleDeleteAnswerRegion(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
+	if err := s.checkResultWriteAllowedRead(
+		r.Context(), b, sub.ID,
+		"当前批次已发布成绩，请先撤回发布后再删除作答区域",
+		"该答卷已发还给学生，无法删除作答区域",
+	); err != nil {
+		return err
+	}
 	if sub.Status != "done" || qr.Status == "regrading" {
 		return errConflict("本题正在处理中")
 	}
@@ -98,12 +105,33 @@ func (s *Service) handleDeleteAnswerRegion(w http.ResponseWriter, r *http.Reques
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		qtx := s.q.WithTx(tx)
 
+		// Lock order: batches -> submissions -> question_results
+		liveBatch, err := qtx.LockBatchByID(r.Context(), b.ID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return delRegOut{}, errNotFound("记录不存在")
+			}
+			return delRegOut{}, err
+		}
+		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
+			return delRegOut{}, err
+		}
 		liveSub, err := qtx.LockSubmissionByID(r.Context(), sub.ID)
 		if err != nil {
 			return delRegOut{}, err
 		}
+		if liveSub.BatchID != liveBatch.ID {
+			return delRegOut{}, errNotFound("答卷不存在")
+		}
 		live, err := qtx.LockQuestionResultByID(r.Context(), qr.ID)
 		if err != nil {
+			return delRegOut{}, err
+		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, liveSub.ID,
+			"当前批次已发布成绩，请先撤回发布后再删除作答区域",
+			"该答卷已发还给学生，无法删除作答区域",
+		); err != nil {
 			return delRegOut{}, err
 		}
 		if liveSub.Status != "done" || live.Status == "regrading" {

@@ -222,8 +222,6 @@ func prelockClaimStudentMistakesTx(
 		if sid != "" && sid != teacherOwnerID && !userSet[sid] {
 			userSet[sid] = true
 			stuIDs = append(stuIDs, sid)
-		} else if sid != "" && sid != teacherOwnerID {
-			// already in userSet
 		}
 	}
 	sort.Strings(stuIDs)
@@ -303,6 +301,33 @@ func prelockClaimStudentMistakesTx(
 		}
 	}
 	return nil
+}
+
+// syncOfflineSubmissionStudentMistakesTx syncs all settled wrong results of a bound student
+// for an offline published submission (e.g. after dismissAnomalies clears blocking anomalies).
+// Caller holds LockBatchByID and LockSubmissionByID.
+func (s *Service) syncOfflineSubmissionStudentMistakesTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	q *sqlcgen.Queries,
+	batch sqlcgen.Batch,
+	updatedSub sqlcgen.Submission,
+	qrs []sqlcgen.QuestionResult,
+	slotByID, slotByNo map[string]*sourceQuestionInfo,
+	studentID string,
+	stamp time.Time,
+	retiredFigs, retiredCorrs *[]string,
+) error {
+	if studentID == "" || studentID == batch.OwnerID || !batch.Published || updatedSub.Status != "done" {
+		return nil
+	}
+	for _, qr := range qrs {
+		sl := resolveSlotForResult(qr, slotByID, slotByNo)
+		if err := syncReturnedStudentMistakeTx(ctx, q, batch, updatedSub, qr, sl, stamp, retiredFigs, retiredCorrs); err != nil {
+			return err
+		}
+	}
+	return s.enqueueUnembeddedStudentMistakesTx(ctx, tx, q, []string{studentID})
 }
 
 // syncOfflineClaimStudentChangeTx rolls back oldStudentID's mistakes for this submission

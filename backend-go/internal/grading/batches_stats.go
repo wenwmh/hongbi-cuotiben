@@ -337,18 +337,23 @@ func (s *Service) handleBatchStats(w http.ResponseWriter, r *http.Request) error
 			id := matchedPQ.ID
 			pqID = &id
 			stem = strings.TrimSpace(matchedPQ.StemLatex)
-			refAns = strings.TrimSpace(matchedPQ.AnswerLatex)
+			if !isUnverifiedAIQuestion(matchedPQ.PoolStatus, matchedPQ.AnswerSource) &&
+				!hasUnverifiedAnalysisWarning(matchedPQ.AnalysisLatex, matchedPQ.Parts) {
+				refAns = strings.TrimSpace(matchedPQ.AnswerLatex)
+			}
 			figSVG = matchedPQ.FigureSvg
 		} else if v.questionID != nil {
 			if orig, ok := origByID[*v.questionID]; ok {
 				stem = strings.TrimSpace(orig.StemLatex)
-				refAns = strings.TrimSpace(orig.AnswerLatex)
+				if !isUnverifiedAIQuestion(orig.PoolStatus, orig.AnswerSource) &&
+					!hasUnverifiedAnalysisWarning(orig.AnalysisLatex, orig.Parts) {
+					refAns = strings.TrimSpace(orig.AnswerLatex)
+				}
 				figSVG = orig.FigureSvg
 			}
 		} else if v.slotID == nil {
 			if dq, ok := draftByNo[normalizeQuestionNo(v.questionNo)]; ok {
 				draftStem = strings.TrimSpace(dq.StemLatex)
-				refAns = strings.TrimSpace(dq.AnswerLatex)
 			}
 		}
 		if stem == "" {

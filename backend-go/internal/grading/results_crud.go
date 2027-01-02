@@ -106,6 +106,9 @@ func (s *Service) handleCreateResult(w http.ResponseWriter, r *http.Request) err
 			if targetPQ == nil {
 				return createOut{}, errBadRequest("指定的试卷题目槽位不存在或不属于当前批次试卷")
 			}
+			if !slotNoMatches(req.QuestionNo, targetPQ.No) {
+				return createOut{}, errBadRequest(fmt.Sprintf("补录题号「%s」与所选模块槽位不匹配", req.QuestionNo))
+			}
 			for _, existing := range rows {
 				exSlot := derefStr(existing.PaperItemID)
 				if exSlot == "" {

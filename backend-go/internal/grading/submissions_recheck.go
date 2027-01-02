@@ -53,6 +53,13 @@ func (s *Service) handleRecheckIncomplete(w http.ResponseWriter, r *http.Request
 		if db.IsNotFound(err) || sub.BatchID != batch.ID {
 			return nil, errNotFound("答卷不存在")
 		}
+		if err := checkResultWriteAllowedTx(
+			ctx, tx, q, batch, sub.ID,
+			"当前批次已发布成绩，请先撤回发布后再发起复核",
+			"该答卷已发还给学生，无法发起复核",
+		); err != nil {
+			return nil, err
+		}
 		if batch.RecheckMode != "smart" || sub.Status != "done" {
 			return nil, errConflict("请确认已开启独立复核并等待答卷批改完成")
 		}

@@ -205,7 +205,7 @@ func buildClassStudentMistakeItem(
 	}
 	if suppressAI {
 		tmAnal, pqAnal, poolAnal = "", "", ""
-		parts = stripPartsAnalysis(parts)
+		parts = stripPartsUnverifiedAI(parts)
 	}
 	if dq != nil {
 		dqStem = dq.StemLatex

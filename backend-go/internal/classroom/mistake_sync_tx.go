@@ -229,11 +229,16 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		}
 	}
 
-	hideAnalysis := !p.Batch.ShowAnswers || (preserveLatest && latestHidesAnalysis) || suppressAI
+	protectLatestAnalysis := preserveLatest && !latestHidesAnalysis && !suppressAI
+	hideAnalysis := (!p.Batch.ShowAnswers && !protectLatestAnalysis) || (preserveLatest && latestHidesAnalysis) || suppressAI
 	analysis := ""
 	if !hideAnalysis {
 		if preserveLatest {
-			analysis = firstNonEmpty(derefMistakeAnalysis(prev), origAnalysis)
+			if !p.Batch.ShowAnswers {
+				analysis = derefMistakeAnalysis(prev)
+			} else {
+				analysis = firstNonEmpty(derefMistakeAnalysis(prev), origAnalysis)
+			}
 		} else {
 			analysis = firstNonEmpty(origAnalysis, derefMistakeAnalysis(prev))
 		}
@@ -287,7 +292,7 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 			figMode = p.TeacherMistake.FigureMode
 		}
 	}
-	if !p.Batch.ShowAnswers || hasUnresolvedAnalysisTextWarning(analysis) {
+	if (!p.Batch.ShowAnswers && !protectLatestAnalysis) || hasUnresolvedAnalysisTextWarning(analysis) {
 		analysis = ""
 	}
 

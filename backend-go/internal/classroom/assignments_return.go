@@ -148,6 +148,30 @@ func (s *Service) returnAssignmentInTx(
 		}
 	}
 
+	// Pre-load question results and pre-lock all candidate student mistakes in id COLLATE "C" ASC order
+	// before entering the per-student return loop to prevent 40P01 deadlocks with concurrent edits.
+	qrsBySub := make(map[string][]sqlcgen.ListQuestionResultsBySubmissionRow, len(targetStudentIDs))
+	var prelockStuIDs []string
+	for _, sid := range targetStudentIDs {
+		liveAs, ok := lockedAsByStu[sid]
+		if !ok || liveAs.SubmissionID == nil || *liveAs.SubmissionID == "" || (liveAs.State != "graded" && liveAs.State != "returned") {
+			continue
+		}
+		liveSub, hasSub := lockedSubByID[*liveAs.SubmissionID]
+		if !hasSub || liveSub.Status != "done" {
+			continue
+		}
+		qrs, qErr := qtx.ListQuestionResultsBySubmission(ctx, liveSub.ID)
+		if qErr != nil {
+			return res, qErr
+		}
+		qrsBySub[liveSub.ID] = qrs
+		prelockStuIDs = append(prelockStuIDs, sid)
+	}
+	if err := prelockStudentMistakesForSyncTx(ctx, tx, qtx, prelockStuIDs, qrsBySub, pqByID); err != nil {
+		return res, err
+	}
+
 	res.returnedIDs = []string{}
 	res.skipped = []ActionSkipEntry{}
 
@@ -171,9 +195,13 @@ func (s *Service) returnAssignmentInTx(
 			continue
 		}
 
-		qrs, qErr := qtx.ListQuestionResultsBySubmission(ctx, liveSub.ID)
-		if qErr != nil {
-			return res, qErr
+		qrs, ok := qrsBySub[liveSub.ID]
+		if !ok {
+			var qErr error
+			qrs, qErr = qtx.ListQuestionResultsBySubmission(ctx, liveSub.ID)
+			if qErr != nil {
+				return res, qErr
+			}
 		}
 		hasRegrading := false
 		reviewCnt := int(liveSub.NeedsReviewCount)

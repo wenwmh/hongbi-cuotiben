@@ -45,7 +45,7 @@ func stripFigureFields(raw json.RawMessage, stripVectors bool) json.RawMessage {
 	return mustJSON(items)
 }
 
-func stripPartsAnalysis(raw json.RawMessage) json.RawMessage {
+func stripPartsUnverifiedAI(raw json.RawMessage) json.RawMessage {
 	arr := nonEmptyJSONArray(raw)
 	if string(arr) == "[]" {
 		return arr
@@ -55,8 +55,11 @@ func stripPartsAnalysis(raw json.RawMessage) json.RawMessage {
 		return json.RawMessage("[]")
 	}
 	emptyStr := json.RawMessage(`""`)
+	emptyArr := json.RawMessage(`[]`)
 	for _, it := range items {
 		it["analysisLatex"] = emptyStr
+		it["answerLatex"] = emptyStr
+		it["rubric"] = emptyArr
 	}
 	return mustJSON(items)
 }
@@ -177,9 +180,7 @@ func parsePureChoiceLetters(raw string) (string, bool) {
 		return "", false
 	}
 	cleaned := strings.NewReplacer(" ", "", "\t", "", ",", "", "，", "", "、", "").Replace(strings.ToUpper(s))
-	if cleaned == "T" || cleaned == "F" {
-		// Note: "F" is valid both as choice F and boolean False; callers checking choice letters [A-H] also treat F as objective.
-	}
+	// Note: "F" is valid both as choice F and boolean False; callers checking choice letters [A-H] also treat F as objective.
 	if !rePureChoiceLetters.MatchString(cleaned) && !regexp.MustCompile(`^[A-H]{1,8}$`).MatchString(cleaned) {
 		return "", false
 	}

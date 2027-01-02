@@ -154,9 +154,11 @@ func (s *Service) handleMergeResults(w http.ResponseWriter, r *http.Request) err
 			id := matchedQ.ID
 			mergedRow.PaperQuestionID = &id
 			mergedRow.QuestionID = matchedQ.QuestionID
-		}
-		if linkedItemID != nil {
 			mergedRow.PaperItemID = linkedItemID
+		} else {
+			mergedRow.PaperQuestionID = nil
+			mergedRow.PaperItemID = nil
+			mergedRow.QuestionID = nil
 		}
 		mergedRow.Page = int32(md.page)
 		mergedRow.Pages = mustJSON(md.pages)

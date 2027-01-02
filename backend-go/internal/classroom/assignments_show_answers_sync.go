@@ -109,6 +109,10 @@ func (s *Service) syncReturnedAssignmentShowAnswersTx(
 		}
 	}
 
+	// Pre-load question results and pre-lock all candidate student mistakes in id COLLATE "C" ASC order
+	// before entering the per-student sync loop to prevent 40P01 deadlocks with concurrent edits.
+	qrsBySub := make(map[string][]sqlcgen.ListQuestionResultsBySubmissionRow, len(returnedList))
+	var prelockStuIDs []string
 	for _, liveAs := range returnedList {
 		liveSub, hasSub := lockedSubByID[*liveAs.SubmissionID]
 		if !hasSub || liveSub.Status != "done" {
@@ -118,6 +122,19 @@ func (s *Service) syncReturnedAssignmentShowAnswersTx(
 		if qErr != nil {
 			return qErr
 		}
+		qrsBySub[liveSub.ID] = qrs
+		prelockStuIDs = append(prelockStuIDs, liveAs.StudentID)
+	}
+	if err := prelockStudentMistakesForSyncTx(ctx, tx, qtx, prelockStuIDs, qrsBySub, pqByID); err != nil {
+		return err
+	}
+
+	for _, liveAs := range returnedList {
+		liveSub, hasSub := lockedSubByID[*liveAs.SubmissionID]
+		if !hasSub || liveSub.Status != "done" {
+			continue
+		}
+		qrs := qrsBySub[liveSub.ID]
 		poolQIDs := append([]string(nil), basePoolQIDs...)
 		var qrIDs []string
 		for _, qr := range qrs {
@@ -189,4 +206,98 @@ func (s *Service) syncReturnedAssignmentShowAnswersTx(
 		}
 	}
 	return nil
+}
+
+// prelockStudentMistakesForSyncTx acquires FOR UPDATE locks on all candidate student mistakes
+// (matched by question_result_id, history_result_ids, or associated question_id expansion)
+// in global id COLLATE "C" ASC order. Callers must already hold LockUserByID for every student in stuIDs.
+func prelockStudentMistakesForSyncTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	qtx *sqlcgen.Queries,
+	stuIDs []string,
+	qrsBySub map[string][]sqlcgen.ListQuestionResultsBySubmissionRow,
+	pqByID map[string]sqlcgen.ListPaperQuestionsLiteByIDsRow,
+) error {
+	stuList := uniqueStrings(stuIDs)
+	if len(stuList) == 0 || len(qrsBySub) == 0 {
+		return nil
+	}
+	resSet := make(map[string]bool)
+	qSet := make(map[string]bool)
+	var missingQIDResults []string
+	for _, qrs := range qrsBySub {
+		for _, qr := range qrs {
+			if qr.ID != "" {
+				resSet[qr.ID] = true
+			}
+			if qr.QuestionID != nil && *qr.QuestionID != "" {
+				qSet[*qr.QuestionID] = true
+			} else {
+				if qr.ID != "" {
+					missingQIDResults = append(missingQIDResults, qr.ID)
+				}
+				slotID := firstNonEmpty(deref(qr.PaperQuestionID), deref(qr.PaperItemID))
+				if slotID != "" {
+					if pq, ok := pqByID[slotID]; ok && pq.QuestionID != "" {
+						qSet[pq.QuestionID] = true
+					}
+				}
+			}
+		}
+	}
+	if len(missingQIDResults) > 0 {
+		hRows, err := qtx.ListHistoricalMistakeQIDsByResults(ctx, uniqueStrings(missingQIDResults))
+		if err != nil {
+			return err
+		}
+		for _, h := range hRows {
+			if h.QuestionID != nil && *h.QuestionID != "" {
+				qSet[*h.QuestionID] = true
+			}
+		}
+	}
+	resIDs := make([]string, 0, len(resSet))
+	for rid := range resSet {
+		resIDs = append(resIDs, rid)
+	}
+	qIDs := make([]string, 0, len(qSet))
+	for qid := range qSet {
+		qIDs = append(qIDs, qid)
+	}
+	if len(resIDs) == 0 && len(qIDs) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `
+		WITH seed AS (
+		  SELECT id, question_id
+		  FROM mistakes
+		  WHERE owner_id = ANY($1::text[])
+		    AND (
+		      question_result_id = ANY($2::text[])
+		      OR (jsonb_typeof(history_result_ids) = 'array' AND history_result_ids ?| $2::text[])
+		      OR question_id = ANY($3::text[])
+		    )
+		)
+		SELECT m.id FROM mistakes m
+		WHERE m.id IN (SELECT id FROM seed)
+		   OR (m.owner_id = ANY($1::text[]) AND EXISTS (
+		        SELECT 1 FROM seed s
+		        WHERE s.question_id IS NOT NULL AND s.question_id <> '' AND s.question_id = m.question_id
+		      ))
+		ORDER BY m.id COLLATE "C" ASC
+		FOR UPDATE`,
+		stuList, resIDs, qIDs,
+	)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }

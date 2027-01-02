@@ -112,6 +112,13 @@ func (s *Service) handleResolveRecheck(w http.ResponseWriter, r *http.Request) e
 		if err != nil {
 			return rcOut{}, errNotFound("记录不存在")
 		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, sub.ID,
+			"当前批次已发布成绩，请先撤回发布后再处理复核分歧",
+			"该答卷已发还给学生，无法处理复核分歧",
+		); err != nil {
+			return rcOut{}, err
+		}
 		if sub.Status != "done" || live.Status == "regrading" {
 			return rcOut{}, errConflict("本题正在处理中")
 		}

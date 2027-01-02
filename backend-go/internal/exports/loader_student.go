@@ -286,6 +286,7 @@ func LoadStudentMistakesDocument(
 		} else if !isOrphanGraded {
 			// Pure student self-created personal mistake (never linked to any teacher batch/paper/question).
 			mistakeFirst = true
+			unverifiedAI = hasUnresolvedExportAnalysisTextWarning(mAna)
 		} else {
 			// Unpublished, unreturned, withdrawn, or deleted-batch graded mistake: fail-closed on ALL media & answers.
 			mImgKey = ""

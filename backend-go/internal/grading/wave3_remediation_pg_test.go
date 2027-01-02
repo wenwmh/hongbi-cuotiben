@@ -110,6 +110,23 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 	_ = env.store.Put(ctx, expRegrade, samplePDFBytes)
 	mustExec(`UPDATE submissions SET export_key = $2, needs_review_count = 0 WHERE id = $1`, sub2, expRegrade)
 
+	// Regrade on published offline batch MUST return 409 Conflict!
+	rrRegradePub := env.doJSON(http.MethodPost, "/api/results/"+r2M2+"/regrade", cookie, map[string]any{})
+	if rrRegradePub.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on published offline regrade, got %d %s", rrRegradePub.Code, rrRegradePub.Body.String())
+	}
+	// Unpublish bSlot before regrade & slot-scoped calibration (offline published batches reject both).
+	if rr := env.doJSON(http.MethodPatch, "/api/batches/"+bSlot+"/publish", cookie, map[string]any{"published": false}); rr.Code != http.StatusOK {
+		t.Fatalf("unpublish before regrade/calibrate: %d %s", rr.Code, rr.Body.String())
+	}
+	if countMistakesByQ(stu2ID, qM2) != 0 {
+		t.Fatalf("expected stu2 uncorrected mistake for qM2 withdrawn on unpublish, got %d", countMistakesByQ(stu2ID, qM2))
+	}
+	// Re-seed stu2's mistake for qM2 to verify regrade also rolls back residual mistakes while setting status='regrading'.
+	mustExec(`INSERT INTO mistakes (id, owner_id, question_result_id, paper_question_id, question_id, history_result_ids, title, stem_latex, student_wrong_latex, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6::jsonb,'残留学生错题M2','模块二第1题','错',now(),now())`,
+		uuid.NewString(), stu2ID, r2M2, piM2, qM2, `["`+r2M2+`"]`)
+
 	// Trigger single-question regrade on r2M2 -> sets status='regrading', recomputes needs_review_count > 0, clears export_key, and withdraws stu2's uncorrected qM2 mistake!
 	rrRegrade := env.doJSON(http.MethodPost, "/api/results/"+r2M2+"/regrade", cookie, map[string]any{})
 	if rrRegrade.Code != http.StatusAccepted {
@@ -128,10 +145,6 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 		t.Fatalf("expected retired regrade PDF %q deleted from storage", expRegrade)
 	}
 
-	// Unpublish bSlot before slot-scoped calibration (offline published batches reject calibrate).
-	if rr := env.doJSON(http.MethodPatch, "/api/batches/"+bSlot+"/publish", cookie, map[string]any{"published": false}); rr.Code != http.StatusOK {
-		t.Fatalf("unpublish before calibrate: %d %s", rr.Code, rr.Body.String())
-	}
 	// Calibrate without paperQuestionId (and without single-slot exampleResultIds) on multi-module "1." MUST return 400!
 	rrCalAmbig := env.doJSON(http.MethodPost, "/api/batches/"+bSlot+"/calibrate-question", cookie, map[string]any{
 		"questionNo": "1.",

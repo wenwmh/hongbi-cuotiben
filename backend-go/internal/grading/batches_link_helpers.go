@@ -106,42 +106,57 @@ func prelockBatchSyncUsersAndMistakesTx(
 			return err
 		}
 	}
+	resSet := make(map[string]bool, len(allResIDs))
+	uniqRes := make([]string, 0, len(allResIDs))
+	for _, rid := range allResIDs {
+		if rid != "" && !resSet[rid] {
+			resSet[rid] = true
+			uniqRes = append(uniqRes, rid)
+		}
+	}
 	mIDSet := make(map[string]bool)
-	if len(allResIDs) > 0 {
+	if len(uniqRes) > 0 {
 		ms, err := q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
-			OwnerID: ownerID, Column2: allResIDs,
+			OwnerID: ownerID, Column2: uniqRes,
 		})
 		if err != nil {
 			return err
 		}
 		for _, m := range ms {
 			mIDSet[m.ID] = true
+			if m.QuestionID != nil && *m.QuestionID != "" {
+				qidSet[*m.QuestionID] = true
+			}
 		}
 	}
-	qidList := make([]string, 0, len(qidSet))
-	for qid := range qidSet {
-		qidList = append(qidList, qid)
+	stuMistakesByID := make(map[string][]sqlcgen.ListMistakesByOwnerRow, len(stuIDs))
+	for _, sid := range stuIDs {
+		stuMistakes, err := q.ListMistakesByOwner(ctx, sid)
+		if err != nil {
+			return err
+		}
+		stuMistakesByID[sid] = stuMistakes
+		for _, m := range stuMistakes {
+			linked := m.QuestionResultID != nil && resSet[*m.QuestionResultID]
+			if !linked {
+				for _, h := range parseStringSlice(m.HistoryResultIds) {
+					if resSet[h] {
+						linked = true
+						break
+					}
+				}
+			}
+			if linked {
+				mIDSet[m.ID] = true
+				if m.QuestionID != nil && *m.QuestionID != "" {
+					qidSet[*m.QuestionID] = true
+				}
+			}
+		}
 	}
 	for _, sid := range stuIDs {
-		if len(allResIDs) > 0 {
-			ms, err := q.ListMistakesByOwnerAndResultIDs(ctx, sqlcgen.ListMistakesByOwnerAndResultIDsParams{
-				OwnerID: sid, Column2: allResIDs,
-			})
-			if err != nil {
-				return err
-			}
-			for _, m := range ms {
-				mIDSet[m.ID] = true
-			}
-		}
-		if len(qidList) > 0 {
-			ms, err := q.ListMistakesByOwnerAndQuestionIDs(ctx, sqlcgen.ListMistakesByOwnerAndQuestionIDsParams{
-				OwnerID: sid, Column2: qidList,
-			})
-			if err != nil {
-				return err
-			}
-			for _, m := range ms {
+		for _, m := range stuMistakesByID[sid] {
+			if m.QuestionID != nil && qidSet[*m.QuestionID] {
 				mIDSet[m.ID] = true
 			}
 		}

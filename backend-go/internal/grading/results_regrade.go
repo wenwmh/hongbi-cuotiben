@@ -170,6 +170,13 @@ func (s *Service) handleRegradeResult(w http.ResponseWriter, r *http.Request) er
 		if err != nil {
 			return sqlcgen.QuestionResult{}, errNotFound("记录不存在")
 		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, sub.ID,
+			"当前批次已发布成绩，请先撤回发布后再重新批改",
+			"该答卷已发还给学生，无法重新批改",
+		); err != nil {
+			return sqlcgen.QuestionResult{}, err
+		}
 		if hasPrompt && promptVal != nil {
 			if err := validateGradePromptTemplateTx(r.Context(), qtx, liveBatch.OwnerID, *promptVal); err != nil {
 				return sqlcgen.QuestionResult{}, err

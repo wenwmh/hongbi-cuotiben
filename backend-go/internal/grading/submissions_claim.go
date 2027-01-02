@@ -211,7 +211,8 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 
 		var lockedQRs []sqlcgen.QuestionResult
 		var slotByID, slotByNo map[string]*sourceQuestionInfo
-		needStudentSync := studentChanged && (oldStudentID != "" || (batch.Published && live.Status == "done"))
+		needStudentSync := (studentChanged && (oldStudentID != "" || (batch.Published && live.Status == "done"))) ||
+			(dismissAnomalies && newStudentID != "" && batch.Published && live.Status == "done")
 		if needStudentSync {
 			slotByID, slotByNo = loadPaperSlotMapTx(ctx, q, batch.PaperID)
 			lockedQRs, err = q.LockQuestionResultsBySubmissionID(ctx, sid)
@@ -275,11 +276,20 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 			return live, err
 		}
 		if needStudentSync {
-			if err := s.syncOfflineClaimStudentChangeTx(
-				ctx, tx, q, batch, updated, lockedQRs, slotByID, slotByNo,
-				oldStudentID, newStudentID, stamp, &retiredFigs, &retiredCorrs,
-			); err != nil {
-				return live, err
+			if studentChanged {
+				if err := s.syncOfflineClaimStudentChangeTx(
+					ctx, tx, q, batch, updated, lockedQRs, slotByID, slotByNo,
+					oldStudentID, newStudentID, stamp, &retiredFigs, &retiredCorrs,
+				); err != nil {
+					return live, err
+				}
+			} else {
+				if err := s.syncOfflineSubmissionStudentMistakesTx(
+					ctx, tx, q, batch, updated, lockedQRs, slotByID, slotByNo,
+					newStudentID, stamp, &retiredFigs, &retiredCorrs,
+				); err != nil {
+					return live, err
+				}
 			}
 		}
 		if err := publishSubmissionEventTx(ctx, tx, updated); err != nil {

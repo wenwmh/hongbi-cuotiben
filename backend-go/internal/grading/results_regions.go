@@ -203,6 +203,13 @@ func (s *Service) handleRecropSlice(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
+	if err := s.checkResultWriteAllowedRead(
+		r.Context(), b, sub.ID,
+		"当前批次已发布成绩，请先撤回发布后再调整作答区域",
+		"该答卷已发还给学生，无法调整作答区域",
+	); err != nil {
+		return err
+	}
 	if sub.Status != "done" || qr.Status == "regrading" {
 		return errConflict("本题正在处理中")
 	}
@@ -285,13 +292,33 @@ func (s *Service) handleRecropSlice(w http.ResponseWriter, r *http.Request) erro
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		qtx := s.q.WithTx(tx)
 
-		// Lock order: submissions -> question_results
+		// Lock order: batches -> submissions -> question_results
+		liveBatch, err := qtx.LockBatchByID(r.Context(), b.ID)
+		if err != nil {
+			if db.IsNotFound(err) {
+				return recropOut{}, errNotFound("记录不存在")
+			}
+			return recropOut{}, err
+		}
+		if err := checkOwner(actor, liveBatch.OwnerID); err != nil {
+			return recropOut{}, err
+		}
 		liveSub, err := qtx.LockSubmissionByID(r.Context(), sub.ID)
 		if err != nil {
 			return recropOut{}, err
 		}
+		if liveSub.BatchID != liveBatch.ID {
+			return recropOut{}, errNotFound("答卷不存在")
+		}
 		live, err := qtx.LockQuestionResultByID(r.Context(), qr.ID)
 		if err != nil {
+			return recropOut{}, err
+		}
+		if err := checkResultWriteAllowedTx(
+			r.Context(), tx, qtx, liveBatch, liveSub.ID,
+			"当前批次已发布成绩，请先撤回发布后再调整作答区域",
+			"该答卷已发还给学生，无法调整作答区域",
+		); err != nil {
 			return recropOut{}, err
 		}
 		if liveSub.Status != "done" || live.Status == "regrading" {

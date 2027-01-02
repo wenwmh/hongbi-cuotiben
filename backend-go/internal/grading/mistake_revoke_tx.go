@@ -293,6 +293,12 @@ func revokeStudentMistakesForResultsTx(
 			if deletingResults {
 				if !allResultsShowAnswersTx(ctx, q, studentID, linkedAll) {
 					target.Corrections = scrubCorrectionsAIReviewJSON(target.Corrections)
+					if target.FigureImageKey != nil && *target.FigureImageKey != "" {
+						if retiredFigs != nil {
+							*retiredFigs = append(*retiredFigs, *target.FigureImageKey)
+						}
+						target.FigureImageKey = nil
+					}
 				}
 				target.QuestionResultID = nil
 				target.PaperQuestionID = nil
