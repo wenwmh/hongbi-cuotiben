@@ -36,6 +36,20 @@ func MathWitnessSessionFromContext(ctx context.Context) *MathWitnessSession {
 	return s
 }
 
+// normalizeSlotID preserves an immutable slot_id verbatim after NUL removal and outer trim (max 128 runes).
+// Unlike qno.CanonicalSlotNo, it NEVER folds case or question-number punctuation.
+func normalizeSlotID(raw string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(raw, "\x00", ""))
+	if len(clean) <= 128 {
+		return clean
+	}
+	runes := []rune(clean)
+	if len(runes) > 128 {
+		return string(runes[:128])
+	}
+	return clean
+}
+
 type questionWitnessState struct {
 	verified             map[string]bool
 	falsified            map[string]string
@@ -45,24 +59,31 @@ type questionWitnessState struct {
 	propositionFalsified bool
 	hasValidReceipt      bool
 	hasProofReceipt      bool
+	algebraVerified      map[string]bool
+	algebraFalsified     map[string]string
+	stepChainFailed      bool
+	stepChainVerified    bool
 }
 
 func newQuestionWitnessState() *questionWitnessState {
 	return &questionWitnessState{
-		verified:       make(map[string]bool),
-		falsified:      make(map[string]string),
-		falsifiedProps: make(map[string]bool),
+		verified:         make(map[string]bool),
+		falsified:        make(map[string]string),
+		falsifiedProps:   make(map[string]bool),
+		algebraVerified:  make(map[string]bool),
+		algebraFalsified: make(map[string]string),
 	}
 }
 
-// MathWitnessSession records Landlock /v2/math/verify-witness outcomes across a single ReAct run
-// so Validate hooks can block counterexample-falsified candidates and tag unverified anchors per question.
+// MathWitnessSession records Landlock /v2/math/verify-witness and SymPy /math/* outcomes across a ReAct run
+// so Validate hooks can block counterexample-falsified candidates and tag unverified anchors per slot/question.
 type MathWitnessSession struct {
 	mu                     sync.Mutex
 	calls                  int
 	validReceipts          []string
 	verified               map[string]bool
 	falsified              map[string]string
+	bySlot                 map[string]*questionWitnessState
 	byQuestion             map[string]*questionWitnessState
 	expectedQuestionCount  int
 	unscopedValidReceipt   bool
@@ -71,14 +92,21 @@ type MathWitnessSession struct {
 	unscopedFalsifiedProps map[string]bool
 	unscopedOpaquePropLock bool
 	unscopedProofReceipt   bool
+	unscopedAlgVerified    map[string]bool
+	unscopedAlgFalsified   map[string]string
+	unscopedStepFailed     bool
+	unscopedStepVerified   bool
 }
 
 func NewMathWitnessSession() *MathWitnessSession {
 	return &MathWitnessSession{
 		verified:               make(map[string]bool),
 		falsified:              make(map[string]string),
+		bySlot:                 make(map[string]*questionWitnessState),
 		byQuestion:             make(map[string]*questionWitnessState),
 		unscopedFalsifiedProps: make(map[string]bool),
+		unscopedAlgVerified:    make(map[string]bool),
+		unscopedAlgFalsified:   make(map[string]string),
 	}
 }
 
@@ -90,6 +118,15 @@ func (s *MathWitnessSession) SetWindowQuestionCount(n int) {
 	s.mu.Lock()
 	s.expectedQuestionCount = n
 	s.mu.Unlock()
+}
+
+func (s *MathWitnessSession) ensureSlotLocked(normSlot string) *questionWitnessState {
+	qs, ok := s.bySlot[normSlot]
+	if !ok {
+		qs = newQuestionWitnessState()
+		s.bySlot[normSlot] = qs
+	}
+	return qs
 }
 
 func (s *MathWitnessSession) ensureQuestionLocked(normQ string) *questionWitnessState {
@@ -107,14 +144,30 @@ func hasMathReceiptFormat(receipt string) bool {
 }
 
 func (s *MathWitnessSession) Record(req pytools.MathWitnessVerifyRequest, resp *pytools.MathWitnessVerifyResponse, receiptHMACValid bool) {
-	s.RecordWithDetails("", req, resp, receiptHMACValid, nil)
+	var allProps *bool
+	if resp != nil {
+		allProps = resp.AllPropositionsVerified
+	}
+	s.RecordWithSlotAndDetails(req.SlotID, req.QuestionNo, req, resp, receiptHMACValid, allProps)
 }
 
-// RecordWithDetails stores a witness verification outcome strictly isolated by canonical question_no.
-// Scoped calls (normQ != "") write ONLY to s.byQuestion[normQ] and never spill into unscoped pools.
-// Unscoped calls (normQ == "") write ONLY to unscoped pools.
-// A falsified proposition lock cannot be cleared by subsequent empty-proposition calls.
+// RecordWithDetails stores a witness verification outcome isolated by canonical question_no (slot_id == "").
 func (s *MathWitnessSession) RecordWithDetails(
+	questionNo string,
+	req pytools.MathWitnessVerifyRequest,
+	resp *pytools.MathWitnessVerifyResponse,
+	receiptHMACValid bool,
+	allPropsVerified *bool,
+) {
+	s.RecordWithSlotAndDetails("", questionNo, req, resp, receiptHMACValid, allPropsVerified)
+}
+
+// RecordWithSlotAndDetails stores a witness outcome with strict slot_id-first physical isolation.
+// When slotID is non-empty, writes go ONLY to s.bySlot[slotID] and never spill into byQuestion or unscoped pools.
+// When slotID is empty and questionNo is non-empty, writes go ONLY to s.byQuestion[normQ].
+// When both are empty, writes go ONLY to unscoped pools.
+func (s *MathWitnessSession) RecordWithSlotAndDetails(
+	slotID string,
 	questionNo string,
 	req pytools.MathWitnessVerifyRequest,
 	resp *pytools.MathWitnessVerifyResponse,
@@ -156,11 +209,13 @@ func (s *MathWitnessSession) RecordWithDetails(
 	fullPass := receiptHMACValid && hasMathReceiptFormat(resp.MathGateReceipt) &&
 		resp.Landlock == "enforced_zero_fs" && hasChecks && queriesOK && allPropsOK
 
-	normQ := qno.CanonicalSlotNo(questionNo)
 	var qs *questionWitnessState
-	if normQ != "" {
+	if normSlot := normalizeSlotID(slotID); normSlot != "" {
+		qs = s.ensureSlotLocked(normSlot)
+	} else if normQ := qno.CanonicalSlotNo(questionNo); normQ != "" {
 		qs = s.ensureQuestionLocked(normQ)
 	}
+
 	candByName := make(map[string]string, len(req.Queries))
 	for _, q := range req.Queries {
 		candByName[q.Name] = strings.TrimSpace(q.CandidateExpr)
@@ -264,14 +319,29 @@ func (s *MathWitnessSession) HasValidReceipt() bool {
 }
 
 func (s *MathWitnessSession) HasValidReceiptForQuestion(questionNo string) bool {
+	return s.HasValidReceiptForSlotOrQuestion("", questionNo)
+}
+
+// HasValidReceiptForSlotOrQuestion checks whether a valid, non-falsified witness receipt exists
+// for slotID (strictly isolated when recorded in bySlot) or canonical questionNo fallback.
+func (s *MathWitnessSession) HasValidReceiptForSlotOrQuestion(slotID, questionNo string) bool {
+	normSlot := normalizeSlotID(slotID)
 	normQ := qno.CanonicalSlotNo(questionNo)
-	if s == nil || normQ == "" {
+	if s == nil || (normSlot == "" && normQ == "") {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.isQuestionPropFalsifiedLocked(normQ) {
+	if s.isSlotOrQuestionPropFalsifiedLocked(normSlot, normQ) {
 		return false
+	}
+	if normSlot != "" {
+		if ss := s.bySlot[normSlot]; ss != nil {
+			return ss.hasValidReceipt
+		}
+		if normQ == "" {
+			return false
+		}
 	}
 	if qs := s.byQuestion[normQ]; qs != nil && qs.hasValidReceipt {
 		return true
@@ -288,14 +358,16 @@ func isSubQuestionWitnessKey(childKey, parentKey string) bool {
 	return strings.HasPrefix(childKey, parentKey+"(") || strings.HasPrefix(childKey, parentKey+".")
 }
 
+// parentWitnessKey peels exactly one innermost sub-question level at a time:
+// "18(1)(2)" -> "18(1)" -> "18" -> ""; "18.1.2" -> "18.1" -> "18" -> "".
 func parentWitnessKey(key string) string {
-	if idx := strings.IndexByte(key, '('); idx > 0 {
-		return key[:idx]
+	lastOpen := strings.LastIndexByte(key, '(')
+	lastDot := strings.LastIndexByte(key, '.')
+	cut := max(lastOpen, lastDot)
+	if cut <= 0 {
+		return ""
 	}
-	if idx := strings.IndexByte(key, '.'); idx > 0 {
-		return key[:idx]
-	}
-	return ""
+	return key[:cut]
 }
 
 func (s *MathWitnessSession) hasCleanScopedReceiptLocked(normQ string) bool {
@@ -322,7 +394,7 @@ func (s *MathWitnessSession) isQuestionPropFalsifiedLocked(normQ string) bool {
 			return true
 		}
 	}
-	if pKey := parentWitnessKey(normQ); pKey != "" {
+	for pKey := parentWitnessKey(normQ); pKey != ""; pKey = parentWitnessKey(pKey) {
 		if pqs := s.byQuestion[pKey]; pqs != nil && pqs.propositionFalsified {
 			return true
 		}
@@ -335,12 +407,35 @@ func (s *MathWitnessSession) isQuestionPropFalsifiedLocked(normQ string) bool {
 	return false
 }
 
+func (s *MathWitnessSession) isSlotOrQuestionPropFalsifiedLocked(normSlot, normQ string) bool {
+	if normSlot != "" {
+		if ss := s.bySlot[normSlot]; ss != nil {
+			if ss.propositionFalsified {
+				return true
+			}
+			if s.unscopedPropFalsified {
+				return s.expectedQuestionCount == 1 || !ss.hasValidReceipt
+			}
+			return false
+		}
+		if normQ == "" {
+			return s.unscopedPropFalsified
+		}
+	}
+	return s.isQuestionPropFalsifiedLocked(normQ)
+}
+
 func (s *MathWitnessSession) IsQuestionPropositionFalsified(questionNo string) bool {
+	return s.IsSlotOrQuestionPropositionFalsified("", questionNo)
+}
+
+func (s *MathWitnessSession) IsSlotOrQuestionPropositionFalsified(slotID, questionNo string) bool {
 	if s == nil {
 		return false
 	}
+	normSlot := normalizeSlotID(slotID)
 	normQ := qno.CanonicalSlotNo(questionNo)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.isQuestionPropFalsifiedLocked(normQ)
+	return s.isSlotOrQuestionPropFalsifiedLocked(normSlot, normQ)
 }

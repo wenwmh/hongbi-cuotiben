@@ -56,21 +56,39 @@ func SplitMathAnswerSegments(targetExpr string) []string {
 
 func exprMatchesCandidate(cand, target string, eq func(a, b string) bool) bool {
 	normCand := pyExprToMathLike(cand)
-	if strings.EqualFold(strings.TrimSpace(cand), target) || strings.EqualFold(normCand, target) {
+	trimCand := strings.TrimSpace(cand)
+	trimTarget := strings.TrimSpace(target)
+	if strings.EqualFold(trimCand, trimTarget) || strings.EqualFold(normCand, trimTarget) {
+		return true
+	}
+	if compactMathExpr(trimCand) != "" && strings.EqualFold(compactMathExpr(trimCand), compactMathExpr(trimTarget)) {
 		return true
 	}
 	return eq != nil && (eq(cand, target) || eq(normCand, target))
 }
 
-// FindFalsified checks whether targetExpr (or any sub-part conclusion inside a composite answer)
-// matches any unscoped candidate_expr that was falsified by a valid numerical counterexample.
-func (s *MathWitnessSession) FindFalsified(targetExpr string, eq func(a, b string) bool) (string, string, bool) {
-	return s.FindFalsifiedForQuestion("", targetExpr, eq)
+func compactMathExpr(s string) string {
+	t := strings.TrimSpace(s)
+	t = strings.Trim(t, "$")
+	t = strings.ReplaceAll(t, " ", "")
+	t = strings.ReplaceAll(t, "\t", "")
+	return t
 }
 
-// FindFalsifiedForQuestion checks candidate falsification scoped to questionNo, its sub-question/parent keys,
-// and any unattributed unscoped counterexamples (unless explicitly verified under questionNo).
+// FindFalsified checks whether targetExpr (or any sub-part conclusion inside a composite answer)
+// matches any unscoped candidate_expr or algebra expression falsified in this session.
+func (s *MathWitnessSession) FindFalsified(targetExpr string, eq func(a, b string) bool) (string, string, bool) {
+	return s.FindFalsifiedForSlotOrQuestion("", "", targetExpr, eq)
+}
+
+// FindFalsifiedForQuestion checks candidate & algebra falsification scoped to questionNo.
 func (s *MathWitnessSession) FindFalsifiedForQuestion(questionNo, targetExpr string, eq func(a, b string) bool) (string, string, bool) {
+	return s.FindFalsifiedForSlotOrQuestion("", questionNo, targetExpr, eq)
+}
+
+// FindFalsifiedForSlotOrQuestion checks geometry witness and SymPy algebra/step-chain falsifications
+// with slot_id-first physical isolation (falling back to multi-level question_no hierarchy when slot_id has no record).
+func (s *MathWitnessSession) FindFalsifiedForSlotOrQuestion(slotID, questionNo, targetExpr string, eq func(a, b string) bool) (string, string, bool) {
 	if s == nil {
 		return "", "", false
 	}
@@ -78,7 +96,9 @@ func (s *MathWitnessSession) FindFalsifiedForQuestion(questionNo, targetExpr str
 	if len(segs) == 0 {
 		return "", "", false
 	}
+	normSlot := normalizeSlotID(slotID)
 	normQ := qno.CanonicalSlotNo(questionNo)
+
 	s.mu.Lock()
 	snap := make(map[string]string)
 	scopedVerified := make(map[string]bool)
@@ -95,34 +115,45 @@ func (s *MathWitnessSession) FindFalsifiedForQuestion(questionNo, targetExpr str
 			snap[k] = v
 		}
 	}
-	if normQ != "" {
-		mergeScoped(s.byQuestion[normQ])
-		for k, qs := range s.byQuestion {
-			if isSubQuestionWitnessKey(k, normQ) {
-				mergeScoped(qs)
-			}
-		}
-		if pKey := parentWitnessKey(normQ); pKey != "" {
-			mergeScoped(s.byQuestion[pKey])
-		}
-		// Unattributed counterexamples (question_no=="") remain active even after other questions add scoped calls,
-		// unless this specific question explicitly verified that candidate expression.
-		for k, v := range s.falsified {
-			if !scopedVerified[k] {
-				if _, exists := snap[k]; !exists {
-					snap[k] = v
+	usedSlot := false
+	if normSlot != "" {
+		if ss := s.bySlot[normSlot]; ss != nil {
+			usedSlot = true
+			mergeScoped(ss)
+			for k, v := range s.falsified {
+				if !scopedVerified[k] {
+					if _, exists := snap[k]; !exists {
+						snap[k] = v
+					}
 				}
 			}
 		}
-	} else {
-		for k, v := range s.falsified {
-			snap[k] = v
+	}
+	if !usedSlot {
+		if normQ != "" {
+			mergeScoped(s.byQuestion[normQ])
+			for k, qs := range s.byQuestion {
+				if isSubQuestionWitnessKey(k, normQ) {
+					mergeScoped(qs)
+				}
+			}
+			for pKey := parentWitnessKey(normQ); pKey != ""; pKey = parentWitnessKey(pKey) {
+				mergeScoped(s.byQuestion[pKey])
+			}
+			for k, v := range s.falsified {
+				if !scopedVerified[k] {
+					if _, exists := snap[k]; !exists {
+						snap[k] = v
+					}
+				}
+			}
+		} else {
+			for k, v := range s.falsified {
+				snap[k] = v
+			}
 		}
 	}
 	s.mu.Unlock()
-	if len(snap) == 0 {
-		return "", "", false
-	}
 
 	for _, seg := range segs {
 		for cand, detail := range snap {
@@ -131,26 +162,31 @@ func (s *MathWitnessSession) FindFalsifiedForQuestion(questionNo, targetExpr str
 			}
 		}
 	}
-	return "", "", false
+	return s.FindAlgebraFalsifiedForSlotOrQuestion(slotID, questionNo, targetExpr, eq)
 }
 
-// IsAnswerVerified checks unscoped expression binding: returns true ONLY when the session holds
-// a valid unscoped cryptographic receipt AND every verifiable numeric/algebraic sub-conclusion of targetExpr
-// matches a verified unscoped candidate_expr in this session.
-// Pure proof conclusions require a question-scoped receipt via IsAnswerVerifiedForQuestion or an
-// explicit single-question window (SetWindowQuestionCount(1)).
+// IsAnswerVerified checks unscoped expression binding with a valid cryptographic receipt.
 func (s *MathWitnessSession) IsAnswerVerified(targetExpr string, eq func(a, b string) bool) bool {
-	return s.IsAnswerVerifiedForQuestion("", targetExpr, eq)
+	return s.IsAnswerVerifiedForSlotOrQuestion("", "", targetExpr, eq)
 }
 
-// IsAnswerVerifiedForQuestion enforces strict per-question isolation for both verified values/propositions
-// and falsified proposition locks. Composite "proof + value" answers require BOTH a passing proof receipt
-// AND every numeric/algebraic segment matched against verified candidates.
+// IsAnswerVerifiedForQuestion enforces strict per-question isolation for verified values/propositions.
 func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr string, eq func(a, b string) bool) bool {
+	return s.IsAnswerVerifiedForSlotOrQuestion("", questionNo, targetExpr, eq)
+}
+
+// IsAnswerVerifiedForSlotOrQuestion enforces strict slot_id-first physical isolation (falling back
+// to questionNo only when slot_id has no recorded bucket) and blocks any algebra-falsified answer.
+func (s *MathWitnessSession) IsAnswerVerifiedForSlotOrQuestion(slotID, questionNo, targetExpr string, eq func(a, b string) bool) bool {
 	if s == nil {
 		return false
 	}
+	if _, _, algHit := s.FindAlgebraFalsifiedForSlotOrQuestion(slotID, questionNo, targetExpr, eq); algHit {
+		return false
+	}
+	normSlot := normalizeSlotID(slotID)
 	normQ := qno.CanonicalSlotNo(questionNo)
+
 	s.mu.Lock()
 	var (
 		hasReceipt   bool
@@ -158,37 +194,64 @@ func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr 
 		verifiedSnap []string
 		proofOK      bool
 	)
-	if normQ != "" {
-		propFalsif = s.isQuestionPropFalsifiedLocked(normQ)
-		verSet := make(map[string]bool)
-		mergeVer := func(qs *questionWitnessState) {
-			if qs == nil {
-				return
-			}
-			if qs.hasValidReceipt {
-				hasReceipt = true
-			}
-			for k, ok := range qs.verified {
-				if ok {
-					verSet[k] = true
-				}
-			}
-			if qs.hasProofReceipt && qs.verifiedPropositions > 0 {
+	propFalsif = s.isSlotOrQuestionPropFalsifiedLocked(normSlot, normQ)
+	usedSlot := false
+	if normSlot != "" {
+		if ss := s.bySlot[normSlot]; ss != nil {
+			usedSlot = true
+			hasReceipt = ss.hasValidReceipt
+			if ss.hasProofReceipt && ss.verifiedPropositions > 0 {
 				proofOK = true
 			}
-		}
-		mergeVer(s.byQuestion[normQ])
-		for k, qs := range s.byQuestion {
-			if isSubQuestionWitnessKey(k, normQ) {
-				mergeVer(qs)
+			verifiedSnap = make([]string, 0, len(ss.verified))
+			for k, ok := range ss.verified {
+				if ok {
+					verifiedSnap = append(verifiedSnap, k)
+				}
 			}
 		}
-		if len(verSet) > 0 {
-			verifiedSnap = make([]string, 0, len(verSet))
-			for k := range verSet {
-				verifiedSnap = append(verifiedSnap, k)
+	}
+	if !usedSlot {
+		if normQ != "" {
+			verSet := make(map[string]bool)
+			mergeVer := func(qs *questionWitnessState) {
+				if qs == nil {
+					return
+				}
+				if qs.hasValidReceipt {
+					hasReceipt = true
+				}
+				for k, ok := range qs.verified {
+					if ok {
+						verSet[k] = true
+					}
+				}
+				if qs.hasProofReceipt && qs.verifiedPropositions > 0 {
+					proofOK = true
+				}
 			}
-		} else if !hasReceipt && len(s.byQuestion) == 0 {
+			mergeVer(s.byQuestion[normQ])
+			for k, qs := range s.byQuestion {
+				if isSubQuestionWitnessKey(k, normQ) {
+					mergeVer(qs)
+				}
+			}
+			if len(verSet) > 0 {
+				verifiedSnap = make([]string, 0, len(verSet))
+				for k := range verSet {
+					verifiedSnap = append(verifiedSnap, k)
+				}
+			} else if !hasReceipt && len(s.byQuestion) == 0 && len(s.bySlot) == 0 {
+				hasReceipt = s.unscopedValidReceipt
+				verifiedSnap = make([]string, 0, len(s.verified))
+				for k, ok := range s.verified {
+					if ok {
+						verifiedSnap = append(verifiedSnap, k)
+					}
+				}
+				proofOK = s.expectedQuestionCount == 1 && s.unscopedProofReceipt && s.unscopedPropsOK > 0
+			}
+		} else if normSlot == "" {
 			hasReceipt = s.unscopedValidReceipt
 			verifiedSnap = make([]string, 0, len(s.verified))
 			for k, ok := range s.verified {
@@ -196,18 +259,8 @@ func (s *MathWitnessSession) IsAnswerVerifiedForQuestion(questionNo, targetExpr 
 					verifiedSnap = append(verifiedSnap, k)
 				}
 			}
-			proofOK = s.expectedQuestionCount == 1 && s.unscopedProofReceipt && s.unscopedPropsOK > 0
+			proofOK = len(s.byQuestion) == 0 && len(s.bySlot) == 0 && s.expectedQuestionCount == 1 && s.unscopedProofReceipt && s.unscopedPropsOK > 0
 		}
-	} else {
-		hasReceipt = s.unscopedValidReceipt
-		propFalsif = s.unscopedPropFalsified
-		verifiedSnap = make([]string, 0, len(s.verified))
-		for k, ok := range s.verified {
-			if ok {
-				verifiedSnap = append(verifiedSnap, k)
-			}
-		}
-		proofOK = len(s.byQuestion) == 0 && s.expectedQuestionCount == 1 && s.unscopedProofReceipt && s.unscopedPropsOK > 0
 	}
 	s.mu.Unlock()
 

@@ -3,25 +3,18 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
 	"log/slog"
-	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/assets"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 const maxToolCropBytes = 8 * 1024 * 1024
@@ -61,10 +54,18 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 		},
 		{
 			Name:        "verify_math",
-			Description: "使用 SymPy 验证两个 LaTeX 数学表达式是否代数等价（涉及 CE、DG 等多字母几何线段名时请在 variables 中显式列出）。",
+			Description: "使用 SymPy 验证两个 LaTeX/数学表达式、方程、不等式、区间、二元方程组、多根(±)或物理单位量是否等价（请务必传入对应题目的 slot_id 与 question_no 以便按槽位绑定核验与证伪记录；涉及 CE、DG 等多字母几何线段名时请在 variables 中显式列出）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"slot_id": map[string]any{
+						"type":        "string",
+						"description": "当前题目的不可变槽位标识（slot_id，原样传递不做题号折叠），用于同窗重号题物理隔离",
+					},
+					"question_no": map[string]any{
+						"type":        "string",
+						"description": "当前正在验证的题号或小问号（如 \"18\" 或 \"23(1)\"）",
+					},
 					"student_latex":   map[string]any{"type": "string"},
 					"reference_latex": map[string]any{"type": "string"},
 					"domain":          map[string]any{"type": "string", "enum": []string{"real", "complex"}},
@@ -78,14 +79,23 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 		},
 		{
 			Name:        "verify_step_chain",
-			Description: "使用 SymPy 逐相邻步骤验算代数化简或连等变形链（多字母变量请在 variables 中显式声明），定位首个出错步骤。",
+			Description: "使用 SymPy 逐相邻步骤验算代数化简、方程/不等式/方程组变形链或单位换算链（请务必传入对应题目的 slot_id 与 question_no；多字母变量请在 variables 中显式声明），定位首个出错步骤。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"slot_id": map[string]any{
+						"type":        "string",
+						"description": "当前题目的不可变槽位标识（slot_id，原样传递不做题号折叠）",
+					},
+					"question_no": map[string]any{
+						"type":        "string",
+						"description": "当前正在验证的题号或小问号（如 \"18\" 或 \"23(1)\"）",
+					},
 					"steps": map[string]any{
 						"type":  "array",
 						"items": map[string]any{"type": "string"},
 					},
+					"domain": map[string]any{"type": "string", "enum": []string{"real", "complex"}},
 					"variables": map[string]any{
 						"type":  "array",
 						"items": map[string]any{"type": "string"},
@@ -96,7 +106,7 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 		},
 		{
 			Name:        "run_python_math",
-			Description: "在受限 SymPy 沙箱中执行纯数学表达式求值或方程求解。",
+			Description: "在受限 SymPy 沙箱中执行纯数学表达式求值、方程组求解（linsolve/nonlinsolve）、含参不等式与区间化简（reduce_inequalities/Interval/Intersection）及统计计算（mean/median/variance/stdev/comb/perm）。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -107,10 +117,14 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 		},
 		{
 			Name:        "verify_geometry_numeric",
-			Description: "在隔离几何沙箱中对平面几何或含参问题建立二维解析坐标模型（无需写 import；全局已预置 math, sin/cos/tan/asin/acos/atan2/sqrt/radians/degrees/pi 及 pt, dist, circle_pt, midpoint, foot_of_perp, rotate, angle_deg, line_intersect, line_circle_intersect, circle_circle_intersect, check_on_circle, check_perp, check_parallel, check_congruent_tri, check_similar_tri, check_eq），在至少 3 组互异自由参数样本上校验题设几何不变量、实测证伪候选标答公式或检验学生非标辅助线引理。",
+			Description: "在隔离几何沙箱中对平面几何或含参问题建立二维解析坐标模型（无需写 import；全局已预置 math, sin/cos/tan/asin/acos/atan2/sqrt/radians/degrees/pi 及 pt, dist, circle_pt, midpoint, foot_of_perp, rotate, angle_deg, line_intersect, line_circle_intersect, circle_circle_intersect, check_on_circle, check_perp, check_parallel, check_congruent_tri, check_similar_tri, check_eq），在至少 3 组互异自由参数样本上校验题设几何不变量、实测证伪候选标答公式或检验学生非标辅助线引理。务必传入对应题目的 slot_id（如有）与 question_no。",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"slot_id": map[string]any{
+						"type":        "string",
+						"description": "当前题目的不可变槽位标识（slot_id，原样传递不做题号折叠），将写入签名回执以彻底隔离同窗重号题",
+					},
 					"question_no": map[string]any{
 						"type":        "string",
 						"description": "当前正在验证的题号或小问号（如 \"18\" 或 \"23(1)\"），用于按题号隔离验证回执与命题记录，避免跨题串味",
@@ -164,9 +178,9 @@ func BuildPyToolsSet(cfg PyToolsBridgeConfig) ([]ToolDef, ToolExecutor) {
 		case "crop_and_zoom":
 			return execCropAndZoom(ctx, cfg, rawArgs)
 		case "verify_math":
-			return execPyMathTool(ctx, cfg.PyTools, "/math/verify", rawArgs)
+			return execVerifyMathTool(ctx, cfg, rawArgs)
 		case "verify_step_chain":
-			return execPyMathTool(ctx, cfg.PyTools, "/math/step-chain", rawArgs)
+			return execVerifyStepChainTool(ctx, cfg, rawArgs)
 		case "run_python_math":
 			return execPyMathTool(ctx, cfg.PyTools, "/math/script", rawArgs)
 		case "verify_geometry_numeric":
@@ -233,198 +247,5 @@ func execCropAndZoom(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.
 		ImageData: base64.StdEncoding.EncodeToString(data),
 		ImageMime: resp.Mime,
 		Summary:   fmt.Sprintf("第 %d 页高清放大", args.Page),
-	}, nil
-}
-
-type mathWitnessWireRequest struct {
-	pytools.MathWitnessVerifyRequest
-	QuestionNo string `json:"question_no,omitempty"`
-}
-
-type mathWitnessWireResponse struct {
-	pytools.MathWitnessVerifyResponse
-	QuestionNo              string   `json:"question_no,omitempty"`
-	AllPropositionsVerified *bool    `json:"all_propositions_verified,omitempty"`
-	VerifiedPropositions    []string `json:"verified_propositions,omitempty"`
-	FalsifiedPropositions   []string `json:"falsified_propositions,omitempty"`
-}
-
-func execVerifyGeometryNumeric(ctx context.Context, cfg PyToolsBridgeConfig, rawArgs json.RawMessage) (ToolOutput, error) {
-	var req mathWitnessWireRequest
-	if err := json.Unmarshal(rawArgs, &req); err != nil {
-		return ToolOutput{}, fmt.Errorf("verify_geometry_numeric 参数格式不合法: %w", err)
-	}
-	req.QuestionNo = qno.CanonicalSlotNo(req.QuestionNo)
-	if req.TenantID == "" && cfg.TenantID != "" {
-		req.TenantID = cfg.TenantID
-	}
-	if req.JobID == "" && cfg.JobID != "" {
-		req.JobID = cfg.JobID
-	}
-	var resp mathWitnessWireResponse
-	if err := cfg.PyTools.PostJSON(ctx, "/v2/math/verify-witness", req, &resp); err != nil {
-		return ToolOutput{}, err
-	}
-	receiptValid := verifyMathWitnessReceiptAndClaims(ctx, cfg.PyTools, req, &resp)
-	ctxSess := MathWitnessSessionFromContext(ctx)
-	if ctxSess != nil {
-		ctxSess.RecordWithDetails(req.QuestionNo, req.MathWitnessVerifyRequest, &resp.MathWitnessVerifyResponse, receiptValid, resp.AllPropositionsVerified)
-	}
-	if cfg.WitnessSession != nil && cfg.WitnessSession != ctxSess {
-		cfg.WitnessSession.RecordWithDetails(req.QuestionNo, req.MathWitnessVerifyRequest, &resp.MathWitnessVerifyResponse, receiptValid, resp.AllPropositionsVerified)
-	}
-	encoded, _ := json.Marshal(resp)
-	allQueriesOK := len(req.Queries) == 0 || resp.AllQueriesVerified
-	allPropsOK := witnessResponsePropsOK(req, &resp)
-	summary := "返回几何沙箱实测结果"
-	if receiptValid {
-		summary = "几何沙箱实测通过并签发回执"
-	} else if resp.OK && resp.InvariantsPassed && (!allQueriesOK || !allPropsOK) {
-		summary = "几何沙箱检出数值反例"
-	}
-	return ToolOutput{
-		Text:    string(encoded),
-		Summary: summary,
-	}, nil
-}
-
-type mathReceiptClaims struct {
-	TenantID              string   `json:"tenant_id"`
-	JobID                 string   `json:"job_id"`
-	QuestionNo            string   `json:"question_no"`
-	PolicyVersion         string   `json:"policy_version"`
-	Landlock              string   `json:"landlock"`
-	Passed                bool     `json:"passed"`
-	VerifiedPropositions  []string `json:"verified_propositions"`
-	FalsifiedPropositions []string `json:"falsified_propositions"`
-	VerifiedQueries       []struct {
-		Name            string `json:"name"`
-		CandidateSHA256 string `json:"candidate_sha256"`
-	} `json:"verified_queries"`
-}
-
-func witnessResponsePropsOK(req mathWitnessWireRequest, resp *mathWitnessWireResponse) bool {
-	if resp == nil || !resp.InvariantsPassed || len(resp.FalsifiedPropositions) > 0 {
-		return false
-	}
-	if (len(req.Propositions) > 0 || len(resp.Propositions) > 0) &&
-		resp.AllPropositionsVerified != nil && !*resp.AllPropositionsVerified {
-		return false
-	}
-	for _, p := range resp.Propositions {
-		if !p.Holds {
-			return false
-		}
-	}
-	return true
-}
-
-func sameTrimmedStringSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	sa := make([]string, len(a))
-	sb := make([]string, len(b))
-	for i := range a {
-		sa[i] = strings.TrimSpace(a[i])
-		sb[i] = strings.TrimSpace(b[i])
-	}
-	sort.Strings(sa)
-	sort.Strings(sb)
-	for i := range sa {
-		if sa[i] != sb[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func verifyMathWitnessReceiptAndClaims(
-	ctx context.Context,
-	py *pytools.Client,
-	req mathWitnessWireRequest,
-	resp *mathWitnessWireResponse,
-) bool {
-	if resp == nil || !resp.OK || !resp.InvariantsPassed || resp.Landlock != "enforced_zero_fs" {
-		return false
-	}
-	if len(req.Queries)+len(req.Propositions) == 0 {
-		return false
-	}
-	if len(req.Queries) > 0 && !resp.AllQueriesVerified {
-		return false
-	}
-	if !witnessResponsePropsOK(req, resp) || !hasMathReceiptFormat(resp.MathGateReceipt) {
-		return false
-	}
-	parts := strings.Split(strings.TrimSpace(resp.MathGateReceipt), ".")
-	if len(parts) != 3 || parts[0] != "math-v1" {
-		return false
-	}
-	body, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
-	if err != nil {
-		return false
-	}
-	if secret := strings.TrimSpace(os.Getenv("DIAGRAM_RECEIPT_SECRET")); secret != "" {
-		mac := hmac.New(sha256.New, []byte(secret))
-		_, _ = mac.Write(body)
-		gotSig, hexErr := hex.DecodeString(parts[2])
-		if hexErr != nil || !hmac.Equal(mac.Sum(nil), gotSig) {
-			return false
-		}
-	} else {
-		vr, verr := py.VerifyMathReceipt(ctx, resp.MathGateReceipt)
-		if verr != nil || vr == nil || !vr.OK || !vr.Valid {
-			return false
-		}
-	}
-	var claims mathReceiptClaims
-	if err := json.Unmarshal(body, &claims); err != nil {
-		return false
-	}
-	if !claims.Passed || claims.PolicyVersion != "math-gate-v1" || claims.Landlock != "enforced_zero_fs" {
-		return false
-	}
-	if claims.TenantID != strings.TrimSpace(req.TenantID) || claims.JobID != strings.TrimSpace(req.JobID) {
-		return false
-	}
-	wantQNo := qno.CanonicalSlotNo(req.QuestionNo)
-	if qno.CanonicalSlotNo(claims.QuestionNo) != wantQNo {
-		return false
-	}
-	if resp.QuestionNo != "" && qno.CanonicalSlotNo(resp.QuestionNo) != wantQNo {
-		return false
-	}
-	if len(claims.FalsifiedPropositions) > 0 {
-		return false
-	}
-	if len(req.Propositions) > 0 && !sameTrimmedStringSet(claims.VerifiedPropositions, req.Propositions) {
-		return false
-	}
-	if len(claims.VerifiedQueries) != len(req.Queries) {
-		return false
-	}
-	for i, q := range req.Queries {
-		sum := sha256.Sum256([]byte(q.CandidateExpr))
-		if claims.VerifiedQueries[i].Name != q.Name || claims.VerifiedQueries[i].CandidateSHA256 != hex.EncodeToString(sum[:]) {
-			return false
-		}
-	}
-	return true
-}
-
-func execPyMathTool(ctx context.Context, py *pytools.Client, path string, rawArgs json.RawMessage) (ToolOutput, error) {
-	var body any
-	if err := json.Unmarshal(rawArgs, &body); err != nil {
-		return ToolOutput{}, fmt.Errorf("数学工具参数无效: %w", err)
-	}
-	var out any
-	if err := py.PostJSON(ctx, path, body, &out); err != nil {
-		return ToolOutput{}, err
-	}
-	encoded, _ := json.Marshal(out)
-	return ToolOutput{
-		Text:    string(encoded),
-		Summary: "返回数学验算结果",
 	}, nil
 }

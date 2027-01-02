@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from diagram_sandbox import gate1_receipt, proc_runner
-from hb_math_geom import normalize_question_no
+from hb_math_geom import normalize_question_no, normalize_slot_id
 
 MATH_WITNESS_POLICY_VERSION = "math-gate-v1"
 MAX_WITNESS_IPC_BYTES = 96 * 1024
@@ -32,6 +32,7 @@ def issue_math_witness_receipt(
     invariant_count: int,
     tenant_id: str | None = None,
     job_id: str | None = None,
+    slot_id: str | None = None,
     question_no: str | None = None,
     verified_propositions: list[str] | None = None,
     falsified_propositions: list[str] | None = None,
@@ -48,6 +49,7 @@ def issue_math_witness_receipt(
     payload = {
         "tenant_id": (tenant_id or "").strip(),
         "job_id": (job_id or "").strip(),
+        "slot_id": normalize_slot_id(slot_id),
         "question_no": normalize_question_no(question_no),
         "policy_version": MATH_WITNESS_POLICY_VERSION,
         "sample_count": int(sample_count),
@@ -105,6 +107,7 @@ class MathWitnessVerifyRequest(BaseModel):
     invariants: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(min_length=1, max_length=24)
     queries: list[MathWitnessQueryInput] = Field(default_factory=list, max_length=12)
     propositions: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=24)
+    slot_id: str | None = Field(default=None, max_length=128)
     question_no: str | None = Field(default=None, max_length=64)
     tenant_id: str | None = Field(default=None, min_length=1, max_length=64)
     job_id: str | None = Field(default=None, min_length=1, max_length=64)
@@ -159,8 +162,11 @@ def create_math_witness_router() -> APIRouter:
     @router.post("/v2/math/verify-witness")
     async def verify_witness(body: MathWitnessVerifyRequest) -> JSONResponse:
         t0 = time.monotonic()
+        norm_slot = normalize_slot_id(body.slot_id)
         norm_qno = normalize_question_no(body.question_no)
         payload = body.model_dump()
+        if norm_slot:
+            payload["slot_id"] = norm_slot
         if norm_qno:
             payload["question_no"] = norm_qno
         res = await anyio.to_thread.run_sync(run_math_witness_sandbox, payload, body.timeout_sec)
@@ -188,10 +194,12 @@ def create_math_witness_router() -> APIRouter:
                 invariant_count=len(body.invariants),
                 tenant_id=body.tenant_id,
                 job_id=body.job_id,
+                slot_id=norm_slot,
                 question_no=norm_qno,
                 verified_propositions=verified_props,
                 falsified_propositions=falsified_props,
             )
+        res["slot_id"] = norm_slot
         res["question_no"] = norm_qno
         res["math_gate_receipt"] = receipt
         return JSONResponse(res, status_code=200)

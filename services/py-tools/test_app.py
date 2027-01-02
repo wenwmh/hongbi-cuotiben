@@ -96,9 +96,10 @@ def test_heic_and_mime_validation():
 @pytest.mark.parametrize('a,b,domain,expected', [
     (r'2x\sqrt{9}', '6*x', 'real', True),
     (r'2x\sqrt{9}', '6', 'real', False),
-    (r"x'\sqrt{4}", '2*x', 'real', None),
-    (r'x^{\prime}\sqrt{4}', '2*x', 'real', None),
-    (r'\overline{x}\sqrt{4}', '2*x', 'real', None),
+    (r"x'\sqrt{4}", '2*x', 'real', False),
+    (r'x^{\prime}\sqrt{4}', '2*x', 'real', False),
+    (r'\overline{x}\sqrt{4}', '2*x', 'real', False),
+    (r'\hat{x}\sqrt{4}', '2*x', 'real', None),
     (r'3x\sqrt{4}', '6x', 'real', True),
     (r'x+2x\sqrt{9}', '7*x', 'real', True),
     (r'2\cdot x\sqrt{9}', '6*x', 'real', True),
@@ -594,22 +595,25 @@ def test_step_chain_unparseable_and_mixed_steps_fail_conservatively_without_stop
     assert res2['transitions'][1]['equivalent'] is False
     assert res2['transitions'][2]['equivalent'] is True
 
-    # 等式与表达式混合 / 不等式 / 正负号 均保守返回 None 不误报 False
+    # 等式与表达式混合 / 近似符号保守返回 None；不等式与 ± 现已支持精确验算
     mixed = post('/math/step-chain', {'steps': ['2x = 4', 'x + 1', '1 + x']})
     assert mixed['all_equivalent'] is None
     assert mixed['first_error_index'] is None
     assert mixed['transitions'][0]['equivalent'] is None and mixed['transitions'][0]['error']
     assert mixed['transitions'][1]['equivalent'] is True
 
+    approx = post('/math/step-chain', {'steps': [r'x \approx 3.14', 'x = 3.14']})
+    assert approx['all_equivalent'] is None
+    assert approx['first_error_index'] is None
+    assert approx['transitions'][0]['equivalent'] is None and approx['transitions'][0]['error']
+
     ineq = post('/math/step-chain', {'steps': [r'2x \le 4', r'x \le 2']})
-    assert ineq['all_equivalent'] is None
+    assert ineq['all_equivalent'] is True
     assert ineq['first_error_index'] is None
-    assert ineq['transitions'][0]['equivalent'] is None and ineq['transitions'][0]['error']
 
     pm = post('/math/step-chain', {'steps': ['x^2 = 4', r'x = \pm 2']})
-    assert pm['all_equivalent'] is None
+    assert pm['all_equivalent'] is True
     assert pm['first_error_index'] is None
-    assert pm['transitions'][0]['equivalent'] is None and pm['transitions'][0]['error']
 
 
 def test_step_chain_complex_domain():

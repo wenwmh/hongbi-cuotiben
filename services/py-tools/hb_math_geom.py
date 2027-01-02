@@ -21,6 +21,13 @@ _RE_QNO_DOUBLE_PAREN = re.compile(r"\(\((\d+)\)\)")
 _RE_QNO_MULTI_DOT = re.compile(r"\.{2,}")
 
 
+def normalize_slot_id(raw: str | None) -> str:
+    """Preserve immutable slot_id verbatim after NUL strip and trim (no question-no folding)."""
+    if raw is None:
+        return ""
+    return str(raw).replace("\x00", "").strip()[:128]
+
+
 def normalize_question_no(raw: str | None) -> str:
     """Normalize question numbers consistently with backend-go internal/qno.CanonicalSlotNo."""
     if not raw:
@@ -298,6 +305,7 @@ def evaluate_geometry_witness(payload: dict[str, Any]) -> dict[str, Any]:
     queries = payload.get("queries") or []
     propositions = payload.get("propositions") or []
     question_no = normalize_question_no(payload.get("question_no"))
+    slot_id = normalize_slot_id(payload.get("slot_id"))
 
     if len(raw_params) < 3:
         raise ValueError("sample_params must provide at least 3 parameter values")
@@ -400,6 +408,7 @@ def evaluate_geometry_witness(payload: dict[str, Any]) -> dict[str, Any]:
     all_propositions_verified = bool(invariants_passed and all(p.get("holds") is True for p in prop_results))
 
     return {
+        "slot_id": slot_id,
         "question_no": question_no,
         "invariants_passed": invariants_passed,
         "invariant_failures": invariant_failures,

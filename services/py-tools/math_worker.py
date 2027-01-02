@@ -2,7 +2,7 @@
 import ast
 import json
 import math
-import operator
+import os
 import re
 import resource
 import sys
@@ -14,98 +14,34 @@ resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
 sys.dont_write_bytecode = True
 # Prevent SymPy from opportunistically loading NumPy/OpenBLAS inside the memory-capped math sandbox.
 sys.modules['numpy'] = None
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 import sympy as s
 from sympy.parsing.latex import parse_latex
 
-FUNCTIONS = {k: getattr(s, k) for k in (
-    'sqrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'exp', 'log', 'Abs', 'Rational', 'Integer',
-    'simplify', 'expand', 'factor', 'solve', 'Eq', 'diff', 'integrate', 'N', 'gcd',
-)}
-OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
-             ast.Div: operator.truediv, ast.Pow: operator.pow, ast.Mod: operator.mod}
-NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{0,23}\Z')
-RELATION_RE = re.compile(r'<=|>=|!=|==|:=|[<>≤≥≠≈≡±∓]|\\(?:leq?|leqslant|geq?|geqslant|neq?|lt|gt|approx|equiv|pm|mp)\b')
+from math_ast_ext import (
+    EXACT_NUM_RE as _EXACT_NUM_RE,
+    FUNCTIONS,
+    NAME,
+    expression,
+    normalize_decorated_symbols,
+    run_script as script,
+    tree,
+)
+from math_rel_systems import compare_math_items, format_math_item, parse_math_item
+from math_units_stats import try_compare_units
+
+RELATION_RE = re.compile(r'<=|>=|!=|==|:=|[<>≤≥≠≈≡±∓,;，；]|\\(?:leq?|leqslant|geq?|geqslant|neq?|lt|gt|approx|equiv|pm|mp|lor|land|begin\{cases\})\b|\\\\|或|且')
+UNIT_SKIP_RE = re.compile(r'[=<>≤≥≠±∓,;，；]|\\(?:leq?|leqslant|geq?|geqslant|neq?|lt|gt|pm|mp|lor|land|begin\{cases\}|in|cup|varnothing|emptyset)\b|或|且')
 MATH_IPC_BYTES = 96_000
 _SIMPLE_SUBSCRIPT_RE = re.compile(r'^([A-Za-z][A-Za-z0-9]*)_\{([A-Za-z0-9]+)\}\Z')
-_SIMPLE_AST_SUBSCRIPT_RE = re.compile(r'^[A-Za-z]_(?:[0-9]+|[A-Za-z])\Z')
+_SIMPLE_AST_SUBSCRIPT_RE = re.compile(r'^[A-Za-z]_(?:[0-9]+|[A-Za-z]|prime|bar)\Z')
 _GREEK_SYMBOLS = frozenset({
     'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa', 'mu', 'nu', 'xi', 'omicron', 'rho', 'sigma', 'tau',
     'upsilon', 'phi', 'chi', 'psi', 'omega', 'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega',
 })
-_EXACT_NUM_RE = re.compile(r'^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z')
 _LATEX_TOKEN_RE = re.compile(r'\\[A-Za-z]+|[A-Za-z](?:[A-Za-z0-9]|_(?:\{[A-Za-z0-9]+\}|[A-Za-z0-9]+))*')
-
-
-def _exact_number(node, source):
-    if type(node.value) is int:
-        if abs(node.value) > 10**12:
-            raise ValueError('integer out of range')
-        return s.Integer(node.value)
-    if type(node.value) is float:
-        if not math.isfinite(node.value) or abs(node.value) > 10**12:
-            raise ValueError('float out of range')
-        raw = ast.get_source_segment(source, node) if isinstance(source, str) else None
-        if raw is None:
-            raise ValueError('cannot recover exact decimal literal')
-        cleaned = raw.strip().replace('_', '')
-        if len(cleaned) > 64 or not _EXACT_NUM_RE.fullmatch(cleaned):
-            raise ValueError('invalid or oversized decimal literal')
-        exp_match = re.search(r'[eE]([+-]?\d+)\Z', cleaned)
-        if exp_match and abs(int(exp_match.group(1))) > 300:
-            raise ValueError('exponent out of range')
-        return s.Rational(cleaned)
-    raise ValueError('unsupported numeric constant')
-
-
-def expression(node, env, source=None):
-    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-        return _exact_number(node, source)
-    if isinstance(node, ast.Name) and node.id in env:
-        return env[node.id]
-    if isinstance(node, ast.UnaryOp) and type(node.op) in (ast.UAdd, ast.USub):
-        x = expression(node.operand, env, source)
-        return x if isinstance(node.op, ast.UAdd) else -x
-    if isinstance(node, ast.BinOp) and type(node.op) in OPERATORS:
-        a, b = expression(node.left, env, source), expression(node.right, env, source)
-        if isinstance(node.op, ast.Pow) and getattr(b, 'is_number', False) and abs(b) > 300:
-            raise ValueError('exponent out of range')
-        return OPERATORS[type(node.op)](a, b)
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords and len(node.args) <= 4:
-        if node.func.id == 'Symbol' and len(node.args) == 1 and isinstance(node.args[0], ast.Constant):
-            name = node.args[0].value
-            if isinstance(name, str) and NAME.fullmatch(name):
-                return s.Symbol(name)
-        if node.func.id in FUNCTIONS:
-            return FUNCTIONS[node.func.id](*(expression(arg, env, source) for arg in node.args))
-    raise ValueError('expression is not in the mathematical AST allowlist')
-
-
-def tree(text, mode):
-    if len(text) > 8000:
-        raise ValueError('input too large')
-    result = ast.parse(text, mode=mode)
-    if sum(1 for _ in ast.walk(result)) > 350:
-        raise ValueError('expression too complex')
-    return result
-
-
-def script(text):
-    env = {'pi': s.pi, 'E': s.E, 'I': s.I}
-    output = []
-    values = {}
-    for statement in tree(text, 'exec').body:
-        if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
-                and isinstance(statement.targets[0], ast.Name) and NAME.fullmatch(statement.targets[0].id)):
-            name = statement.targets[0].id
-            env[name] = expression(statement.value, env, text)
-            values[name] = str(env[name])[:1000]
-        elif isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call) and isinstance(statement.value.func, ast.Name) and statement.value.func.id == 'print' and not statement.value.keywords:
-            output.append(' '.join(str(expression(arg, env, text))[:1000] for arg in statement.value.args))
-        elif isinstance(statement, ast.Expr):
-            values['result'] = str(expression(statement.value, env, text))[:1000]
-        else:
-            raise ValueError('statement is not in the mathematical AST allowlist')
-    return {'stdout': '\n'.join(output)[:8000], 'values': values}
 
 
 def _normalize_math_text(text):
@@ -138,10 +74,17 @@ def _make_math_context(real, variables, raw_texts):
     # and restore canonical names during the unevaluated tree walk.
     alias = 'hongbixsymbol'
     var_alias_prefix = 'hongbivar'
+    auto_syms = set()
+    for raw_t in raw_texts:
+        try:
+            _, syms_found = normalize_decorated_symbols(raw_t)
+            auto_syms |= syms_found
+        except ValueError:
+            pass
     declared_to_alias = {}
     alias_to_declared = {}
     latex_declared_forms = {}
-    for idx_v, name in enumerate(sorted(declared)):
+    for idx_v, name in enumerate(sorted(declared | auto_syms)):
         suffix = chr(ord('a') + (idx_v // 26)) + chr(ord('a') + (idx_v % 26))
         a = var_alias_prefix + suffix
         declared_to_alias[name] = a
@@ -199,23 +142,16 @@ def _make_math_context(real, variables, raw_texts):
             parts = _declared_split(ident)
             if parts is not None:
                 return s.Mul(*(env[part] for part in parts), evaluate=False)
-            if len(ident) == 1:
-                return env.setdefault(ident, symbol(ident))
-            if ident in _GREEK_SYMBOLS:
+            if len(ident) == 1 or ident in _GREEK_SYMBOLS or ident in auto_syms:
                 return env.setdefault(ident, symbol(ident))
             raise ValueError('undeclared or ambiguous multi-character identifier')
-        if len(ident) == 1 or _SIMPLE_AST_SUBSCRIPT_RE.fullmatch(ident):
-            return env.setdefault(ident, symbol(ident))
-        if ident in _GREEK_SYMBOLS:
+        if len(ident) == 1 or _SIMPLE_AST_SUBSCRIPT_RE.fullmatch(ident) or ident in _GREEK_SYMBOLS:
             return env.setdefault(ident, symbol(ident))
         raise ValueError('ambiguous multi-character identifier')
 
     def parse(text):
         text = text.replace('×', '*').replace('·', '*')
-        if any(ch in text for ch in ("'", '’', '′', '±', '∓')) or re.search(
-            r'\\(?:prime|bar|hat|vec|tilde|dot|ddot|overline|underline|pm|mp)\b', text
-        ):
-            raise ValueError('unsupported prime or decorated symbol notation')
+        text, local_auto = normalize_decorated_symbols(text)
         if '\\' in text or '{' in text:
             if alias in text or var_alias_prefix in text:
                 raise ValueError('reserved parser symbol')
@@ -239,11 +175,21 @@ def _make_math_context(real, variables, raw_texts):
 
                 protected = _LATEX_TOKEN_RE.sub(replace_declared_latex, text)
             else:
+                required = set()
+                tmp = text
+                for asym in sorted(local_auto | auto_syms, key=len, reverse=True):
+                    if asym in declared_to_alias and re.search(rf'(?<![A-Za-z0-9_]){re.escape(asym)}(?![A-Za-z0-9_])', tmp):
+                        required.add(asym)
+                        tmp = re.sub(
+                            rf'(?<![A-Za-z0-9_]){re.escape(asym)}(?![A-Za-z0-9_])',
+                            lambda _, a_name=declared_to_alias[asym]: '{\\' + a_name + ' }',
+                            tmp,
+                        )
                 variable = r'[A-Za-z](?:_(?:\{[A-Za-z0-9]+\}|[0-9]+|[A-Za-z]))?'
-                stripped = re.sub(r'\\[A-Za-z]+', '', text)
-                required = {canonical_symbol_name(word) for word in re.findall(variable, stripped)}
+                stripped = re.sub(r'\\[A-Za-z]+', '', tmp)
+                required |= {canonical_symbol_name(word) for word in re.findall(variable, stripped)}
                 protected = re.sub(r'\\[A-Za-z]+|' + variable,
-                                   lambda m: '\\' + alias + ' ' + m[0][1:] if m[0].startswith('x') else m[0], text)
+                                   lambda m: '\\' + alias + ' ' + m[0][1:] if m[0].startswith('x') else m[0], tmp)
             with s.evaluate(False):
                 expr = parse_latex(protected, strict=True)
             if not required <= {canonical_symbol_name(sym.name) for sym in expr.free_symbols}:
@@ -298,7 +244,7 @@ def _make_math_context(real, variables, raw_texts):
         def walk(e):
             if isinstance(e, s.Symbol):
                 name = canonical_symbol_name(e.name)
-                if declared and name not in declared and name not in _GREEK_SYMBOLS and len(name) > 1:
+                if declared and name not in declared and name not in auto_syms and name not in _GREEK_SYMBOLS and len(name) > 1:
                     raise ValueError('undeclared multi-character symbol')
                 value = env.setdefault(name, symbol(name))
                 symbols.update(value.free_symbols)
@@ -673,11 +619,23 @@ def equivalence(data):
     a, b = (_normalize_math_text(data[k]) for k in ('student_latex', 'reference_latex'))
     if max(len(a), len(b)) > 1200:
         raise ValueError('expression too large')
-    parse, analyse = _make_math_context(real, data.get('variables'), (a, b))
-    left, lc, ls = analyse(parse(a))
-    right, rc, rs = analyse(parse(b))
-    result = {'equivalent': None, 'simplified_student': str(left)[:2000], 'simplified_reference': str(right)[:2000]}
-    cmp = _compare_expressions(left, lc, ls, right, rc, rs, real, include_domain_witness=False)
+    variables = data.get('variables')
+    parse, analyse = _make_math_context(real, variables, (a, b))
+    if not UNIT_SKIP_RE.search(a) and not UNIT_SKIP_RE.search(b):
+        unit_cmp = try_compare_units(a, b, variables, parse, analyse)
+        if unit_cmp is not None:
+            return unit_cmp
+    item_a = parse_math_item(a, parse, analyse)
+    item_b = parse_math_item(b, parse, analyse)
+    result = {
+        'equivalent': None,
+        'simplified_student': format_math_item(item_a),
+        'simplified_reference': format_math_item(item_b),
+    }
+    cmp = compare_math_items(
+        item_a, item_b, real, _compare_expressions, _compare_equations,
+        _domain_set, _pick_set_point, _to_finite_real_float, include_domain_witness=False,
+    )
     return {**result, **cmp}
 
 
@@ -705,68 +663,46 @@ def step_chain(data):
         normalized.append(t)
 
     parse, analyse = _make_math_context(real, variables, normalized)
-
     parsed_steps = []
     for text in normalized:
         try:
-            if not text:
-                raise ValueError('empty step')
-            if RELATION_RE.search(text):
-                raise ValueError('inequality or unsupported relation in step')
-            eq_count = text.count('=')
-            if eq_count == 0:
-                val, conds, syms = analyse(parse(text))
-                parsed_steps.append(('expr', (val, conds, syms)))
-            elif eq_count == 1:
-                lhs_text, rhs_text = (part.strip() for part in text.split('=', 1))
-                if not lhs_text or not rhs_text:
-                    raise ValueError('incomplete equation step')
-                l_val, l_conds, l_syms = analyse(parse(lhs_text))
-                r_val, r_conds, r_syms = analyse(parse(rhs_text))
-                parsed_steps.append(('eq', (l_val, r_val, l_conds | r_conds, l_syms | r_syms)))
-            else:
-                raise ValueError('multiple equals signs in step')
+            parsed_steps.append(parse_math_item(text, parse, analyse))
         except Exception as e:
             parsed_steps.append(('error', type(e).__name__ + ': unparseable or unsupported step'))
 
     transitions = []
     for i in range(len(parsed_steps) - 1):
-        kind_a, val_a = parsed_steps[i]
-        kind_b, val_b = parsed_steps[i + 1]
         entry = {'from_index': i, 'to_index': i + 1, 'equivalent': None}
-        if kind_a == 'error':
-            entry['error'] = val_a
-        elif kind_b == 'error':
-            entry['error'] = val_b
-        elif kind_a != kind_b:
-            entry['error'] = 'cannot compare equation with expression'
+        raw_a, raw_b = normalized[i], normalized[i + 1]
+        unit_cmp = None
+        if not UNIT_SKIP_RE.search(raw_a) and not UNIT_SKIP_RE.search(raw_b):
+            unit_cmp = try_compare_units(raw_a, raw_b, variables, parse, analyse)
+        if unit_cmp is not None:
+            entry['equivalent'] = unit_cmp['equivalent']
+            if 'reason' in unit_cmp:
+                entry['reason'] = unit_cmp['reason']
+        elif parsed_steps[i][0] == 'error':
+            entry['error'] = parsed_steps[i][1]
+        elif parsed_steps[i + 1][0] == 'error':
+            entry['error'] = parsed_steps[i + 1][1]
         else:
             try:
-                if kind_a == 'expr':
-                    cmp = _compare_expressions(*val_a, *val_b, real, include_domain_witness=True)
-                else:
-                    cmp = _compare_equations(val_a, val_b, real)
+                cmp = compare_math_items(
+                    parsed_steps[i], parsed_steps[i + 1], real, _compare_expressions, _compare_equations,
+                    _domain_set, _pick_set_point, _to_finite_real_float, include_domain_witness=True,
+                )
                 entry['equivalent'] = cmp['equivalent']
-                if 'counterexample' in cmp:
-                    entry['counterexample'] = cmp['counterexample']
+                for opt_k in ('counterexample', 'error', 'reason'):
+                    if opt_k in cmp:
+                        entry[opt_k] = cmp[opt_k]
             except Exception as e:
                 entry['equivalent'] = None
                 entry['error'] = type(e).__name__ + ': could not verify transition'
         transitions.append(entry)
 
     first_error_index = next((t['to_index'] + 1 for t in transitions if t['equivalent'] is False), None)
-    if first_error_index is not None:
-        all_equivalent = False
-    elif all(t['equivalent'] is True for t in transitions):
-        all_equivalent = True
-    else:
-        all_equivalent = None
-
-    return {
-        'all_equivalent': all_equivalent,
-        'first_error_index': first_error_index,
-        'transitions': transitions,
-    }
+    all_equivalent = False if first_error_index is not None else (True if all(t['equivalent'] is True for t in transitions) else None)
+    return {'all_equivalent': all_equivalent, 'first_error_index': first_error_index, 'transitions': transitions}
 
 
 try:

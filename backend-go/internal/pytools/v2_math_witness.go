@@ -16,6 +16,7 @@ type MathWitnessQuery struct {
 
 // MathWitnessVerifyRequest is the request payload for POST /v2/math/verify-witness.
 type MathWitnessVerifyRequest struct {
+	SlotID           string             `json:"slot_id,omitempty"`
 	QuestionNo       string             `json:"question_no,omitempty"`
 	ConstructionCode string             `json:"construction_code"`
 	SampleParams     []float64          `json:"sample_params"`
@@ -45,6 +46,7 @@ type MathWitnessPropositionResult struct {
 // MathWitnessVerifyResponse is returned by POST /v2/math/verify-witness.
 type MathWitnessVerifyResponse struct {
 	OK                      bool                           `json:"ok"`
+	SlotID                  string                         `json:"slot_id,omitempty"`
 	QuestionNo              string                         `json:"question_no,omitempty"`
 	ErrorType               string                         `json:"error_type,omitempty"`
 	Error                   string                         `json:"error,omitempty"`
@@ -114,6 +116,89 @@ func (c *Client) VerifyMathReceipt(ctx context.Context, receipt string) (*MathRe
 	}
 	var out MathReceiptVerifyResponse
 	if err := c.PostJSON(ctx, "/v2/math/verify-receipt", map[string]string{"receipt": receipt}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// MathEquivalenceRequest is the payload for POST /math/verify.
+type MathEquivalenceRequest struct {
+	StudentLatex   string   `json:"student_latex"`
+	ReferenceLatex string   `json:"reference_latex"`
+	Domain         string   `json:"domain,omitempty"`
+	Variables      []string `json:"variables,omitempty"`
+}
+
+// MathEquivalenceResponse is returned by POST /math/verify.
+type MathEquivalenceResponse struct {
+	Equivalent          *bool          `json:"equivalent"`
+	SimplifiedStudent   string         `json:"simplified_student,omitempty"`
+	SimplifiedReference string         `json:"simplified_reference,omitempty"`
+	Counterexample      map[string]any `json:"counterexample,omitempty"`
+	Reason              string         `json:"reason,omitempty"`
+	Error               string         `json:"error,omitempty"`
+}
+
+// MathStepChainRequest is the payload for POST /math/step-chain.
+type MathStepChainRequest struct {
+	Steps     []string `json:"steps"`
+	Domain    string   `json:"domain,omitempty"`
+	Variables []string `json:"variables,omitempty"`
+}
+
+// MathStepTransition reports one adjacent step equivalence check from POST /math/step-chain.
+type MathStepTransition struct {
+	FromIndex      int            `json:"from_index"`
+	ToIndex        int            `json:"to_index"`
+	Equivalent     *bool          `json:"equivalent"`
+	Counterexample map[string]any `json:"counterexample,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
+	Error          string         `json:"error,omitempty"`
+}
+
+// MathStepChainResponse is returned by POST /math/step-chain.
+type MathStepChainResponse struct {
+	AllEquivalent   *bool                `json:"all_equivalent"`
+	FirstErrorIndex *int                 `json:"first_error_index,omitempty"`
+	Transitions     []MathStepTransition `json:"transitions,omitempty"`
+	Error           string               `json:"error,omitempty"`
+}
+
+// VerifyEquivalence checks deterministic mathematical equivalence of two LaTeX/text expressions,
+// equations, inequalities, intervals, systems, or physical quantities via POST /math/verify.
+func (c *Client) VerifyEquivalence(ctx context.Context, lhs, rhs string) (*MathEquivalenceResponse, error) {
+	return c.VerifyEquivalenceWithRequest(ctx, MathEquivalenceRequest{
+		StudentLatex:   lhs,
+		ReferenceLatex: rhs,
+		Domain:         "real",
+	})
+}
+
+// VerifyEquivalenceWithRequest executes POST /math/verify with explicit domain and variables.
+func (c *Client) VerifyEquivalenceWithRequest(ctx context.Context, req MathEquivalenceRequest) (*MathEquivalenceResponse, error) {
+	if c == nil {
+		return nil, fmt.Errorf("py-tools client is nil")
+	}
+	if strings.TrimSpace(req.Domain) == "" {
+		req.Domain = "real"
+	}
+	var out MathEquivalenceResponse
+	if err := c.PostJSON(ctx, "/math/verify", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// VerifyStepChain executes POST /math/step-chain to verify step-by-step algebraic transformations.
+func (c *Client) VerifyStepChain(ctx context.Context, req MathStepChainRequest) (*MathStepChainResponse, error) {
+	if c == nil {
+		return nil, fmt.Errorf("py-tools client is nil")
+	}
+	if strings.TrimSpace(req.Domain) == "" {
+		req.Domain = "real"
+	}
+	var out MathStepChainResponse
+	if err := c.PostJSON(ctx, "/math/step-chain", req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
