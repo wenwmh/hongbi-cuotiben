@@ -3,7 +3,11 @@ sql:
   - engine: "postgresql"
     schema:
       - "../../sql/schema"
-      - "../../internal/db/migrations/0023_student_onboarding.sql"
+      - "../../sql/schema/legacy_projections/papers_0017.sql"
+      - "../../sql/schema/legacy_projections/paper_items_0017.sql"
+      - "../../sql/schema/legacy_projections/assignments_0017.sql"
+      - "../../sql/schema/legacy_projections/providers_0017.sql"
+      - "../../sql/schema/legacy_projections/grader_0017.sql"
     queries: "queries"
     gen:
       go:

@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"time"
 )
 
 const getProviderCreatorStatus = `-- name: GetProviderCreatorStatus :one
@@ -37,9 +38,25 @@ WHERE id = $1
 FOR UPDATE
 `
 
-func (q *Queries) LockProviderByID(ctx context.Context, id string) (Provider, error) {
+type LockProviderByIDRow struct {
+	ID             string
+	OwnerID        string
+	Name           string
+	Api            string
+	BaseUrl        string
+	Model          string
+	Thinking       string
+	EmbeddingModel *string
+	EncryptedKey   string
+	Shared         bool
+	InputCost      float64
+	OutputCost     float64
+	CreatedAt      time.Time
+}
+
+func (q *Queries) LockProviderByID(ctx context.Context, id string) (LockProviderByIDRow, error) {
 	row := q.db.QueryRow(ctx, lockProviderByID, id)
-	var i Provider
+	var i LockProviderByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,

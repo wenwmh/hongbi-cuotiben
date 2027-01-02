@@ -42,9 +42,25 @@ FROM providers
 WHERE id = $1
 `
 
-func (q *Queries) GetProviderByID(ctx context.Context, id string) (Provider, error) {
+type GetProviderByIDRow struct {
+	ID             string
+	OwnerID        string
+	Name           string
+	Api            string
+	BaseUrl        string
+	Model          string
+	Thinking       string
+	EmbeddingModel *string
+	EncryptedKey   string
+	Shared         bool
+	InputCost      float64
+	OutputCost     float64
+	CreatedAt      time.Time
+}
+
+func (q *Queries) GetProviderByID(ctx context.Context, id string) (GetProviderByIDRow, error) {
 	row := q.db.QueryRow(ctx, getProviderByID, id)
-	var i Provider
+	var i GetProviderByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.OwnerID,

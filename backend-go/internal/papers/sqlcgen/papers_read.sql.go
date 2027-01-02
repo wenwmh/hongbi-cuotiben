@@ -11,7 +11,7 @@ import (
 )
 
 const getPaperByID = `-- name: GetPaperByID :one
-SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
 WHERE id = $1
 `
@@ -34,6 +34,8 @@ func (q *Queries) GetPaperByID(ctx context.Context, id string) (Paper, error) {
 		&i.SourceKind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExtractRunID,
+		&i.ExtractToken,
 	)
 	return i, err
 }
@@ -615,7 +617,7 @@ func (q *Queries) ListPaperSummaries(ctx context.Context, arg ListPaperSummaries
 }
 
 const listPapers = `-- name: ListPapers :many
-SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
 WHERE ($1::text = '' OR owner_id = $1)
   AND ($2::text = '' OR $2::text = 'all' OR source_kind = $2)
@@ -652,6 +654,8 @@ func (q *Queries) ListPapers(ctx context.Context, arg ListPapersParams) ([]Paper
 			&i.SourceKind,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ExtractRunID,
+			&i.ExtractToken,
 		); err != nil {
 			return nil, err
 		}

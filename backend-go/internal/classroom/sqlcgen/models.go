@@ -11,6 +11,37 @@ import (
 	"github.com/pgvector/pgvector-go"
 )
 
+type AdminAiUsage struct {
+	OwnerID           string
+	Stage             string
+	Model             interface{}
+	InputTokens       int32
+	CachedInputTokens interface{}
+	OutputTokens      int32
+	CostUsd           interface{}
+}
+
+type AiUsageEvent struct {
+	CallID            string
+	OwnerID           string
+	Stage             string
+	Model             string
+	InputTokens       int64
+	CachedInputTokens int64
+	OutputTokens      int64
+	CostUsd           *float64
+	CreatedAt         time.Time
+}
+
+type AiUsageQuota struct {
+	ScopeKey         string
+	WindowDate       pgtype.Date
+	RequestCount     int32
+	TotalTokens      int64
+	EstimatedCostUsd float64
+	UpdatedAt        time.Time
+}
+
 type Assignment struct {
 	ID                         string
 	OwnerID                    string
@@ -66,6 +97,8 @@ type Batch struct {
 	CreatedAt          time.Time
 	AssessmentDate     pgtype.Date
 	AssessmentSource   *string
+	InputRevision      int64
+	AiSummaryRevision  *int64
 }
 
 type Class struct {
@@ -144,6 +177,8 @@ type Paper struct {
 	SourceKind       string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+	ExtractRunID     *string
+	ExtractToken     *string
 }
 
 type PaperItem struct {
@@ -158,6 +193,17 @@ type PaperItem struct {
 	RubricOverride     []byte
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	SourcePage         *int32
+}
+
+type PaperItemReplacement struct {
+	ItemID             string
+	Token              string
+	PreviousQuestionID string
+	ReplacementID      string
+	ReplacedAt         time.Time
+	PartScoresOverride []byte
+	RubricOverride     []byte
 }
 
 type PaperQuestion struct {
@@ -205,19 +251,24 @@ type PromptTemplate struct {
 }
 
 type Provider struct {
-	ID             string
-	OwnerID        string
-	Name           string
-	Api            string
-	BaseUrl        string
-	Model          string
-	Thinking       string
-	EmbeddingModel *string
-	EncryptedKey   string
-	Shared         bool
-	InputCost      float64
-	OutputCost     float64
-	CreatedAt      time.Time
+	ID                      string
+	OwnerID                 string
+	Name                    string
+	Api                     string
+	BaseUrl                 string
+	Model                   string
+	Thinking                string
+	EmbeddingModel          *string
+	EncryptedKey            string
+	Shared                  bool
+	InputCost               float64
+	OutputCost              float64
+	CreatedAt               time.Time
+	LastTestStatus          *string
+	LastTestedAt            *time.Time
+	VisionVerified          bool
+	VisionTestedAt          *time.Time
+	TestedConfigFingerprint *string
 }
 
 type Question struct {
@@ -255,6 +306,24 @@ type Question struct {
 	Difficulty         *string
 	AssessmentSource   *string
 	ReviewedSvgHash    *string
+	EvidenceImageKey   *string
+	PanelEvidence      []byte
+	TopicIds           []byte
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+}
+
+type QuestionFigure struct {
+	RevisionID int64
+	QuestionID string
+	Panel      string
+	Kind       string
+	ImageKey   *string
+	Svg        *string
+	Gate1      string
+	Gate2      string
+	CreatedAt  time.Time
 }
 
 type QuestionResult struct {
@@ -288,10 +357,27 @@ type QuestionResult struct {
 	RegradeOptions       []byte
 	Recheck              []byte
 	UpdatedAt            time.Time
+	RecheckStatus        *string
+	RecheckReason        *string
+	RecheckPartResults   []byte
 	ReviewHold           *string
 	ReviewEvidence       []byte
 	AssessedTopics       []byte
 	AssessedVersion      *string
+}
+
+type QuestionRevision struct {
+	ID         int64
+	QuestionID string
+	Snapshot   []byte
+	CreatedAt  time.Time
+}
+
+type QuestionTaxonomyLink struct {
+	QuestionID string
+	NodeID     string
+	IsPrimary  bool
+	SortOrder  int32
 }
 
 type ResultReviewEvent struct {
@@ -302,6 +388,68 @@ type ResultReviewEvent struct {
 	Verdict   string
 	Score     *float64
 	UndoToken *string
+}
+
+type SearchDocument struct {
+	ID             int64
+	OwnerID        string
+	Kind           string
+	SourceID       string
+	PartKey        string
+	SourceRev      int64
+	BuilderRev     string
+	InputHash      string
+	NormalizedText string
+	FtsVector      interface{}
+	MathKeys       []string
+	DiagramText    string
+	Facets         []byte
+}
+
+type SearchGeneration struct {
+	ID        string
+	OwnerID   string
+	Corpus    string
+	Space     string
+	CreatedAt time.Time
+}
+
+type SearchGenerationEmbedding struct {
+	GenerationID string
+	DocumentID   int64
+	InputHash    string
+	Embedding    *pgvector.Vector
+}
+
+type SearchGenerationEntry struct {
+	GenerationID string
+	DocumentID   int64
+	InputHash    string
+	State        string
+	Attempts     int32
+	ErrorCode    *string
+	NextRetry    *time.Time
+	IndexedAt    *time.Time
+}
+
+type SearchIndexFailure struct {
+	OwnerID          string
+	Corpus           string
+	SourceID         string
+	TargetSpace      string
+	Reason           string
+	Retryable        bool
+	Attempts         int32
+	FailedAt         time.Time
+	RetryRequestedAt *time.Time
+}
+
+type SearchRouteBinding struct {
+	OwnerID              string
+	Corpus               string
+	ActiveGenerationID   *string
+	BuildingGenerationID *string
+	PreviousGenerationID *string
 }
 
 type Session struct {
@@ -330,31 +478,43 @@ type SpatialRegion struct {
 	UpdatedAt          time.Time
 }
 
+type StudentActivationToken struct {
+	ID        string
+	UserID    string
+	ClassID   *string
+	TokenHash string
+	ExpiresAt time.Time
+	UsedAt    *time.Time
+	CreatedAt time.Time
+}
+
 type Submission struct {
-	ID                 string
-	BatchID            string
-	StudentID          *string
-	Label              string
-	SourceFiles        []byte
-	PageCount          int32
-	Status             string
-	ProgressText       string
-	Error              *string
-	TotalScore         *float64
-	MaxScore           *float64
-	NeedsReviewCount   int32
-	ExportKey          *string
-	ExportDetailedKey  *string
-	RequestID          *string
-	RequestFingerprint *string
-	ProcessingToken    *string
-	GradingRunID       *string
-	RenderedPageSetID  *string
-	SourceRevision     *string
-	AnswerSheetWarning *string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	GradingAnomalies   []byte
+	ID                        string
+	BatchID                   string
+	StudentID                 *string
+	Label                     string
+	SourceFiles               []byte
+	PageCount                 int32
+	Status                    string
+	ProgressText              string
+	Error                     *string
+	TotalScore                *float64
+	MaxScore                  *float64
+	NeedsReviewCount          int32
+	ExportKey                 *string
+	ExportDetailedKey         *string
+	RequestID                 *string
+	RequestFingerprint        *string
+	ProcessingToken           *string
+	GradingRunID              *string
+	RenderedPageSetID         *string
+	SourceRevision            *string
+	AnswerSheetWarning        *string
+	CreatedAt                 time.Time
+	UpdatedAt                 time.Time
+	GradingAnomalies          []byte
+	IsLate                    bool
+	DismissedGradingAnomalies []byte
 }
 
 type SubmissionAssetHash struct {
@@ -364,6 +524,15 @@ type SubmissionAssetHash struct {
 	Sha256       string
 	AssetKey     string
 	CreatedAt    time.Time
+}
+
+type TaxonomyNode struct {
+	ID        string
+	OwnerID   string
+	Subject   string
+	ParentID  *string
+	Name      string
+	SortOrder int32
 }
 
 type Topic struct {

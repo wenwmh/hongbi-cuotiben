@@ -7,8 +7,40 @@ package sqlcgen
 import (
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/pgvector/pgvector-go"
 )
+
+type AdminAiUsage struct {
+	OwnerID           string
+	Stage             string
+	Model             interface{}
+	InputTokens       int32
+	CachedInputTokens interface{}
+	OutputTokens      int32
+	CostUsd           interface{}
+}
+
+type AiUsageEvent struct {
+	CallID            string
+	OwnerID           string
+	Stage             string
+	Model             string
+	InputTokens       int64
+	CachedInputTokens int64
+	OutputTokens      int64
+	CostUsd           *float64
+	CreatedAt         time.Time
+}
+
+type AiUsageQuota struct {
+	ScopeKey         string
+	WindowDate       pgtype.Date
+	RequestCount     int32
+	TotalTokens      int64
+	EstimatedCostUsd float64
+	UpdatedAt        time.Time
+}
 
 type Assignment struct {
 	ID                         string
@@ -157,6 +189,16 @@ type PaperItem struct {
 	UpdatedAt          time.Time
 }
 
+type PaperItemReplacement struct {
+	ItemID             string
+	Token              string
+	PreviousQuestionID string
+	ReplacementID      string
+	ReplacedAt         time.Time
+	PartScoresOverride []byte
+	RubricOverride     []byte
+}
+
 type PaperQuestion struct {
 	ID                string
 	PaperID           string
@@ -249,6 +291,27 @@ type Question struct {
 	EmbeddingSpace     string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+	Difficulty         *string
+	AssessmentSource   *string
+	ReviewedSvgHash    *string
+	EvidenceImageKey   *string
+	PanelEvidence      []byte
+	TopicIds           []byte
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+}
+
+type QuestionFigure struct {
+	RevisionID int64
+	QuestionID string
+	Panel      string
+	Kind       string
+	ImageKey   *string
+	Svg        *string
+	Gate1      string
+	Gate2      string
+	CreatedAt  time.Time
 }
 
 type QuestionResult struct {
@@ -284,6 +347,92 @@ type QuestionResult struct {
 	UpdatedAt            time.Time
 }
 
+type QuestionRevision struct {
+	ID         int64
+	QuestionID string
+	Snapshot   []byte
+	CreatedAt  time.Time
+}
+
+type QuestionTaxonomyLink struct {
+	QuestionID string
+	NodeID     string
+	IsPrimary  bool
+	SortOrder  int32
+}
+
+type ResultReviewEvent struct {
+	ResultID  string
+	Version   time.Time
+	ActorID   string
+	Action    string
+	Verdict   string
+	Score     *float64
+	UndoToken *string
+}
+
+type SearchDocument struct {
+	ID             int64
+	OwnerID        string
+	Kind           string
+	SourceID       string
+	PartKey        string
+	SourceRev      int64
+	BuilderRev     string
+	InputHash      string
+	NormalizedText string
+	FtsVector      interface{}
+	MathKeys       []string
+	DiagramText    string
+	Facets         []byte
+}
+
+type SearchGeneration struct {
+	ID        string
+	OwnerID   string
+	Corpus    string
+	Space     string
+	CreatedAt time.Time
+}
+
+type SearchGenerationEmbedding struct {
+	GenerationID string
+	DocumentID   int64
+	InputHash    string
+	Embedding    *pgvector.Vector
+}
+
+type SearchGenerationEntry struct {
+	GenerationID string
+	DocumentID   int64
+	InputHash    string
+	State        string
+	Attempts     int32
+	ErrorCode    *string
+	NextRetry    *time.Time
+	IndexedAt    *time.Time
+}
+
+type SearchIndexFailure struct {
+	OwnerID          string
+	Corpus           string
+	SourceID         string
+	TargetSpace      string
+	Reason           string
+	Retryable        bool
+	Attempts         int32
+	FailedAt         time.Time
+	RetryRequestedAt *time.Time
+}
+
+type SearchRouteBinding struct {
+	OwnerID              string
+	Corpus               string
+	ActiveGenerationID   *string
+	BuildingGenerationID *string
+	PreviousGenerationID *string
+}
+
 type Session struct {
 	ID          string
 	UserID      string
@@ -308,6 +457,16 @@ type SpatialRegion struct {
 	RedrawQualityScore *float32
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
+}
+
+type StudentActivationToken struct {
+	ID        string
+	UserID    string
+	ClassID   *string
+	TokenHash string
+	ExpiresAt time.Time
+	UsedAt    *time.Time
+	CreatedAt time.Time
 }
 
 type Submission struct {
@@ -343,6 +502,15 @@ type SubmissionAssetHash struct {
 	Sha256       string
 	AssetKey     string
 	CreatedAt    time.Time
+}
+
+type TaxonomyNode struct {
+	ID        string
+	OwnerID   string
+	Subject   string
+	ParentID  *string
+	Name      string
+	SortOrder int32
 }
 
 type Topic struct {

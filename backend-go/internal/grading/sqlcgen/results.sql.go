@@ -81,7 +81,7 @@ func (q *Queries) ExistsQuestionResultBySliceKey(ctx context.Context, answerSlic
 }
 
 const getQuestionResultByID = `-- name: GetQuestionResultByID :one
-SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at, recheck_status, recheck_reason, recheck_part_results, review_hold, review_evidence, assessed_topics, assessed_version
 FROM question_results
 WHERE id = $1
 `
@@ -120,6 +120,13 @@ func (q *Queries) GetQuestionResultByID(ctx context.Context, id string) (Questio
 		&i.RegradeOptions,
 		&i.Recheck,
 		&i.UpdatedAt,
+		&i.RecheckStatus,
+		&i.RecheckReason,
+		&i.RecheckPartResults,
+		&i.ReviewHold,
+		&i.ReviewEvidence,
+		&i.AssessedTopics,
+		&i.AssessedVersion,
 	)
 	return i, err
 }
@@ -188,7 +195,7 @@ func (q *Queries) ListDocumentPagesByOwnerSet(ctx context.Context, arg ListDocum
 }
 
 const listQuestionResultsByIDs = `-- name: ListQuestionResultsByIDs :many
-SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at, recheck_status, recheck_reason, recheck_part_results, review_hold, review_evidence, assessed_topics, assessed_version
 FROM question_results
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -234,6 +241,13 @@ func (q *Queries) ListQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 			&i.RegradeOptions,
 			&i.Recheck,
 			&i.UpdatedAt,
+			&i.RecheckStatus,
+			&i.RecheckReason,
+			&i.RecheckPartResults,
+			&i.ReviewHold,
+			&i.ReviewEvidence,
+			&i.AssessedTopics,
+			&i.AssessedVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -246,7 +260,7 @@ func (q *Queries) ListQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 }
 
 const listQuestionResultsBySubmissionID = `-- name: ListQuestionResultsBySubmissionID :many
-SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at, recheck_status, recheck_reason, recheck_part_results, review_hold, review_evidence, assessed_topics, assessed_version
 FROM question_results
 WHERE submission_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC
@@ -292,6 +306,13 @@ func (q *Queries) ListQuestionResultsBySubmissionID(ctx context.Context, submiss
 			&i.RegradeOptions,
 			&i.Recheck,
 			&i.UpdatedAt,
+			&i.RecheckStatus,
+			&i.RecheckReason,
+			&i.RecheckPartResults,
+			&i.ReviewHold,
+			&i.ReviewEvidence,
+			&i.AssessedTopics,
+			&i.AssessedVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -304,7 +325,7 @@ func (q *Queries) ListQuestionResultsBySubmissionID(ctx context.Context, submiss
 }
 
 const listQuestionResultsBySubmissionIDs = `-- name: ListQuestionResultsBySubmissionIDs :many
-SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at, recheck_status, recheck_reason, recheck_part_results, review_hold, review_evidence, assessed_topics, assessed_version
 FROM question_results
 WHERE submission_id = ANY($1::text[])
 ORDER BY submission_id COLLATE "C" ASC, order_index ASC, id COLLATE "C" ASC
@@ -350,6 +371,13 @@ func (q *Queries) ListQuestionResultsBySubmissionIDs(ctx context.Context, dollar
 			&i.RegradeOptions,
 			&i.Recheck,
 			&i.UpdatedAt,
+			&i.RecheckStatus,
+			&i.RecheckReason,
+			&i.RecheckPartResults,
+			&i.ReviewHold,
+			&i.ReviewEvidence,
+			&i.AssessedTopics,
+			&i.AssessedVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -406,7 +434,7 @@ func (q *Queries) ListSpatialRegionsByTargetID(ctx context.Context, targetID str
 }
 
 const lockQuestionResultByID = `-- name: LockQuestionResultByID :one
-SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at, recheck_status, recheck_reason, recheck_part_results, review_hold, review_evidence, assessed_topics, assessed_version
 FROM question_results
 WHERE id = $1
 FOR UPDATE
@@ -446,12 +474,19 @@ func (q *Queries) LockQuestionResultByID(ctx context.Context, id string) (Questi
 		&i.RegradeOptions,
 		&i.Recheck,
 		&i.UpdatedAt,
+		&i.RecheckStatus,
+		&i.RecheckReason,
+		&i.RecheckPartResults,
+		&i.ReviewHold,
+		&i.ReviewEvidence,
+		&i.AssessedTopics,
+		&i.AssessedVersion,
 	)
 	return i, err
 }
 
 const lockQuestionResultsByIDs = `-- name: LockQuestionResultsByIDs :many
-SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at, recheck_status, recheck_reason, recheck_part_results, review_hold, review_evidence, assessed_topics, assessed_version
 FROM question_results
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -498,6 +533,13 @@ func (q *Queries) LockQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 			&i.RegradeOptions,
 			&i.Recheck,
 			&i.UpdatedAt,
+			&i.RecheckStatus,
+			&i.RecheckReason,
+			&i.RecheckPartResults,
+			&i.ReviewHold,
+			&i.ReviewEvidence,
+			&i.AssessedTopics,
+			&i.AssessedVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -510,7 +552,7 @@ func (q *Queries) LockQuestionResultsByIDs(ctx context.Context, dollar_1 []strin
 }
 
 const lockQuestionResultsBySubmissionID = `-- name: LockQuestionResultsBySubmissionID :many
-SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+SELECT id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at, recheck_status, recheck_reason, recheck_part_results, review_hold, review_evidence, assessed_topics, assessed_version
 FROM question_results
 WHERE submission_id = $1
 ORDER BY id COLLATE "C" ASC
@@ -557,6 +599,13 @@ func (q *Queries) LockQuestionResultsBySubmissionID(ctx context.Context, submiss
 			&i.RegradeOptions,
 			&i.Recheck,
 			&i.UpdatedAt,
+			&i.RecheckStatus,
+			&i.RecheckReason,
+			&i.RecheckPartResults,
+			&i.ReviewHold,
+			&i.ReviewEvidence,
+			&i.AssessedTopics,
+			&i.AssessedVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -690,7 +739,7 @@ ON CONFLICT (id) DO UPDATE SET
   regrade_options = EXCLUDED.regrade_options,
   recheck = EXCLUDED.recheck,
   updated_at = EXCLUDED.updated_at
-RETURNING id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at
+RETURNING id, submission_id, paper_question_id, question_id, paper_item_id, order_index, question_no, page, pages, anchor_y, verdict, score, max_score, status, student_answer_latex, selected_option, answer_regions, answer_slice_key, part_results, comment, wrong_excerpt_latex, student_steps, step_scores, step_scores_overridden, error_tag, teacher_overridden, ai_meta, regrade_options, recheck, updated_at, recheck_status, recheck_reason, recheck_part_results, review_hold, review_evidence, assessed_topics, assessed_version
 `
 
 type UpsertQuestionResultParams struct {
@@ -791,6 +840,13 @@ func (q *Queries) UpsertQuestionResult(ctx context.Context, arg UpsertQuestionRe
 		&i.RegradeOptions,
 		&i.Recheck,
 		&i.UpdatedAt,
+		&i.RecheckStatus,
+		&i.RecheckReason,
+		&i.RecheckPartResults,
+		&i.ReviewHold,
+		&i.ReviewEvidence,
+		&i.AssessedTopics,
+		&i.AssessedVersion,
 	)
 	return i, err
 }

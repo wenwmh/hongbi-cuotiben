@@ -44,7 +44,7 @@ func (q *Queries) DeleteQuestionByID(ctx context.Context, id string) error {
 }
 
 const getPaperByID = `-- name: GetPaperByID :one
-SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
 WHERE id = $1
 `
@@ -67,12 +67,14 @@ func (q *Queries) GetPaperByID(ctx context.Context, id string) (Paper, error) {
 		&i.SourceKind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExtractRunID,
+		&i.ExtractToken,
 	)
 	return i, err
 }
 
 const getPaperItemByID = `-- name: GetPaperItemByID :one
-SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at
+SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at, source_page
 FROM paper_items
 WHERE id = $1
 `
@@ -92,6 +94,7 @@ func (q *Queries) GetPaperItemByID(ctx context.Context, id string) (PaperItem, e
 		&i.RubricOverride,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourcePage,
 	)
 	return i, err
 }
@@ -282,7 +285,7 @@ INSERT INTO papers (
   $7, $8, $9, $10,
   $11, $12, $13, $14
 )
-RETURNING id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+RETURNING id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 `
 
 type InsertPaperParams struct {
@@ -335,6 +338,8 @@ func (q *Queries) InsertPaper(ctx context.Context, arg InsertPaperParams) (Paper
 		&i.SourceKind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExtractRunID,
+		&i.ExtractToken,
 	)
 	return i, err
 }
@@ -347,7 +352,7 @@ INSERT INTO paper_items (
   $1, $2, $3, $4, $5, $6,
   $7, $8, $9, $10, $11
 )
-RETURNING id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at
+RETURNING id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at, source_page
 `
 
 type InsertPaperItemParams struct {
@@ -391,6 +396,7 @@ func (q *Queries) InsertPaperItem(ctx context.Context, arg InsertPaperItemParams
 		&i.RubricOverride,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.SourcePage,
 	)
 	return i, err
 }
@@ -562,7 +568,7 @@ func (q *Queries) InsertQuestion(ctx context.Context, arg InsertQuestionParams) 
 }
 
 const listPaperItemsByPaperID = `-- name: ListPaperItemsByPaperID :many
-SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at
+SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at, source_page
 FROM paper_items
 WHERE paper_id = $1
 ORDER BY order_index ASC, id COLLATE "C" ASC
@@ -589,6 +595,7 @@ func (q *Queries) ListPaperItemsByPaperID(ctx context.Context, paperID string) (
 			&i.RubricOverride,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SourcePage,
 		); err != nil {
 			return nil, err
 		}
@@ -601,7 +608,7 @@ func (q *Queries) ListPaperItemsByPaperID(ctx context.Context, paperID string) (
 }
 
 const listPaperItemsByPaperIDs = `-- name: ListPaperItemsByPaperIDs :many
-SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at
+SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at, source_page
 FROM paper_items
 WHERE paper_id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -628,6 +635,7 @@ func (q *Queries) ListPaperItemsByPaperIDs(ctx context.Context, dollar_1 []strin
 			&i.RubricOverride,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SourcePage,
 		); err != nil {
 			return nil, err
 		}
@@ -846,7 +854,7 @@ func (q *Queries) ListPaperQuestionsByPaperIDs(ctx context.Context, dollar_1 []s
 }
 
 const listPapersByIDs = `-- name: ListPapersByIDs :many
-SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -876,6 +884,8 @@ func (q *Queries) ListPapersByIDs(ctx context.Context, dollar_1 []string) ([]Pap
 			&i.SourceKind,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ExtractRunID,
+			&i.ExtractToken,
 		); err != nil {
 			return nil, err
 		}
@@ -994,7 +1004,7 @@ func (q *Queries) ListQuestionsByIDsAndOwner(ctx context.Context, arg ListQuesti
 }
 
 const lockPaperByID = `-- name: LockPaperByID :one
-SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
 WHERE id = $1
 FOR UPDATE
@@ -1018,12 +1028,14 @@ func (q *Queries) LockPaperByID(ctx context.Context, id string) (Paper, error) {
 		&i.SourceKind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExtractRunID,
+		&i.ExtractToken,
 	)
 	return i, err
 }
 
 const lockPaperItemsByPaperID = `-- name: LockPaperItemsByPaperID :many
-SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at
+SELECT id, paper_id, question_id, owner_id, order_index, no, max_score, part_scores_override, rubric_override, created_at, updated_at, source_page
 FROM paper_items
 WHERE paper_id = $1
 ORDER BY id COLLATE "C" ASC
@@ -1051,6 +1063,7 @@ func (q *Queries) LockPaperItemsByPaperID(ctx context.Context, paperID string) (
 			&i.RubricOverride,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.SourcePage,
 		); err != nil {
 			return nil, err
 		}
@@ -1063,7 +1076,7 @@ func (q *Queries) LockPaperItemsByPaperID(ctx context.Context, paperID string) (
 }
 
 const lockPapersByIDs = `-- name: LockPapersByIDs :many
-SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -1094,6 +1107,8 @@ func (q *Queries) LockPapersByIDs(ctx context.Context, dollar_1 []string) ([]Pap
 			&i.SourceKind,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ExtractRunID,
+			&i.ExtractToken,
 		); err != nil {
 			return nil, err
 		}

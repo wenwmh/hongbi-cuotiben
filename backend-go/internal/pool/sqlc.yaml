@@ -1,7 +1,9 @@
 version: "2"
 sql:
   - engine: "postgresql"
-    schema: "../../sql/schema"
+    schema:
+      - "../../sql/schema"
+      - "../../sql/schema/legacy_projections/paper_items_0017.sql"
     queries: "queries"
     gen:
       go:

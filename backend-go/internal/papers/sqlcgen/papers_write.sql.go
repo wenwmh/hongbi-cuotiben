@@ -63,7 +63,7 @@ INSERT INTO papers (
   $7, $8, $9, $10,
   $11, $12, $13, $14
 )
-RETURNING id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+RETURNING id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 `
 
 type InsertPaperParams struct {
@@ -116,6 +116,8 @@ func (q *Queries) InsertPaper(ctx context.Context, arg InsertPaperParams) (Paper
 		&i.SourceKind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExtractRunID,
+		&i.ExtractToken,
 	)
 	return i, err
 }
@@ -233,7 +235,7 @@ const updatePaperForRun = `-- name: UpdatePaperForRun :one
 UPDATE papers
 SET status = 'queued', error = NULL, progress_text = '', updated_at = $2
 WHERE id = $1
-RETURNING id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+RETURNING id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 `
 
 type UpdatePaperForRunParams struct {
@@ -259,6 +261,8 @@ func (q *Queries) UpdatePaperForRun(ctx context.Context, arg UpdatePaperForRunPa
 		&i.SourceKind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExtractRunID,
+		&i.ExtractToken,
 	)
 	return i, err
 }
@@ -289,7 +293,7 @@ SET
   prompt_template_id = $5,
   updated_at = $6
 WHERE id = $1
-RETURNING id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+RETURNING id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 `
 
 type UpdatePaperMetaParams struct {
@@ -326,6 +330,8 @@ func (q *Queries) UpdatePaperMeta(ctx context.Context, arg UpdatePaperMetaParams
 		&i.SourceKind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExtractRunID,
+		&i.ExtractToken,
 	)
 	return i, err
 }

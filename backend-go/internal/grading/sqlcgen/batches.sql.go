@@ -21,7 +21,7 @@ func (q *Queries) DeleteBatchByID(ctx context.Context, id string) error {
 }
 
 const getBatchByID = `-- name: GetBatchByID :one
-SELECT id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at
+SELECT id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at, assessment_date, assessment_source, input_revision, ai_summary_revision
 FROM batches
 WHERE id = $1
 `
@@ -50,12 +50,16 @@ func (q *Queries) GetBatchByID(ctx context.Context, id string) (Batch, error) {
 		&i.RequestID,
 		&i.RequestFingerprint,
 		&i.CreatedAt,
+		&i.AssessmentDate,
+		&i.AssessmentSource,
+		&i.InputRevision,
+		&i.AiSummaryRevision,
 	)
 	return i, err
 }
 
 const getBatchByOwnerAndRequestID = `-- name: GetBatchByOwnerAndRequestID :one
-SELECT id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at
+SELECT id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at, assessment_date, assessment_source, input_revision, ai_summary_revision
 FROM batches
 WHERE owner_id = $1 AND request_id = $2
 LIMIT 1
@@ -90,6 +94,10 @@ func (q *Queries) GetBatchByOwnerAndRequestID(ctx context.Context, arg GetBatchB
 		&i.RequestID,
 		&i.RequestFingerprint,
 		&i.CreatedAt,
+		&i.AssessmentDate,
+		&i.AssessmentSource,
+		&i.InputRevision,
+		&i.AiSummaryRevision,
 	)
 	return i, err
 }
@@ -108,7 +116,7 @@ INSERT INTO batches (
   $14, $15, $16, $17,
   $18, $19, $20
 )
-RETURNING id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at
+RETURNING id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at, assessment_date, assessment_source, input_revision, ai_summary_revision
 `
 
 type InsertBatchParams struct {
@@ -179,6 +187,10 @@ func (q *Queries) InsertBatch(ctx context.Context, arg InsertBatchParams) (Batch
 		&i.RequestID,
 		&i.RequestFingerprint,
 		&i.CreatedAt,
+		&i.AssessmentDate,
+		&i.AssessmentSource,
+		&i.InputRevision,
+		&i.AiSummaryRevision,
 	)
 	return i, err
 }
@@ -406,7 +418,7 @@ func (q *Queries) ListBatchesByPaperID(ctx context.Context, paperID *string) ([]
 }
 
 const lockBatchByID = `-- name: LockBatchByID :one
-SELECT id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at
+SELECT id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at, assessment_date, assessment_source, input_revision, ai_summary_revision
 FROM batches
 WHERE id = $1
 FOR UPDATE
@@ -436,6 +448,10 @@ func (q *Queries) LockBatchByID(ctx context.Context, id string) (Batch, error) {
 		&i.RequestID,
 		&i.RequestFingerprint,
 		&i.CreatedAt,
+		&i.AssessmentDate,
+		&i.AssessmentSource,
+		&i.InputRevision,
+		&i.AiSummaryRevision,
 	)
 	return i, err
 }
@@ -455,7 +471,7 @@ SET
   show_answers = $11,
   draft_standard = $12
 WHERE id = $1
-RETURNING id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at
+RETURNING id, owner_id, title, class_id, paper_id, provider_id, reference_text, reference_files, instructions, published, show_answers, ai_summary, prompt_template_id, high_res, solve_before_grade, draft_standard, recheck_mode, request_id, request_fingerprint, created_at, assessment_date, assessment_source, input_revision, ai_summary_revision
 `
 
 type UpdateBatchParams struct {
@@ -510,6 +526,10 @@ func (q *Queries) UpdateBatch(ctx context.Context, arg UpdateBatchParams) (Batch
 		&i.RequestID,
 		&i.RequestFingerprint,
 		&i.CreatedAt,
+		&i.AssessmentDate,
+		&i.AssessmentSource,
+		&i.InputRevision,
+		&i.AiSummaryRevision,
 	)
 	return i, err
 }

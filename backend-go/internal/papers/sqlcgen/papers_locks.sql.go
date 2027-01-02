@@ -325,7 +325,7 @@ func (q *Queries) LockLinkedMistakes(ctx context.Context, arg LockLinkedMistakes
 }
 
 const lockPaperByID = `-- name: LockPaperByID :one
-SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
 WHERE id = $1
 FOR UPDATE
@@ -349,6 +349,8 @@ func (q *Queries) LockPaperByID(ctx context.Context, id string) (Paper, error) {
 		&i.SourceKind,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ExtractRunID,
+		&i.ExtractToken,
 	)
 	return i, err
 }
@@ -780,7 +782,7 @@ func (q *Queries) LockPaperReferencedQuestions(ctx context.Context, arg LockPape
 }
 
 const lockPapersByIDs = `-- name: LockPapersByIDs :many
-SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at
+SELECT id, owner_id, title, subject, source_files, answer_files, page_count, status, progress_text, error, prompt_template_id, source_kind, created_at, updated_at, extract_run_id, extract_token
 FROM papers
 WHERE id = ANY($1::text[])
 ORDER BY id COLLATE "C" ASC
@@ -811,6 +813,8 @@ func (q *Queries) LockPapersByIDs(ctx context.Context, dollar_1 []string) ([]Pap
 			&i.SourceKind,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ExtractRunID,
+			&i.ExtractToken,
 		); err != nil {
 			return nil, err
 		}
