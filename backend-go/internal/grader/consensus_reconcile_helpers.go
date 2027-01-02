@@ -280,7 +280,16 @@ func ReconcileUnpublishedBatchesConsensus(ctx context.Context, deps *WorkerDeps)
 	rows, err := deps.Pool.Query(ctx, `
 		SELECT b.id
 		FROM batches b
-		WHERE b.published = false
+		WHERE (
+			b.published = false
+			OR EXISTS (
+				SELECT 1
+				FROM assignments a
+				JOIN assignment_submissions asub ON asub.assignment_id = a.id
+				WHERE a.batch_id = b.id
+				  AND asub.state <> 'returned'
+			)
+		)
 		  AND (SELECT count(*) FROM submissions s WHERE s.batch_id = b.id AND s.status = 'done') >= 2
 		ORDER BY b.created_at DESC`)
 	if err != nil {

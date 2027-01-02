@@ -216,7 +216,7 @@ func EnforceSafetyGates(row GradedQuestion, std *StandardItem) GradedQuestion {
 				pr.Comment = sanitizeContradictoryStdClaim(pr.Comment, sp.AnswerLatex)
 				next.Comment = sanitizeContradictoryStdClaim(next.Comment, sp.AnswerLatex)
 				next.Status = "needs_review"
-				if std.AnswerSource == "ai_generated" || next.HardGateReason == "" {
+				if next.HardGateReason == "" {
 					next.HardGateReason = "part_matched_conclusion_penalized"
 				}
 				focusNos = append(focusNos, pr.PartNo)
@@ -242,7 +242,7 @@ func EnforceSafetyGates(row GradedQuestion, std *StandardItem) GradedQuestion {
 		} else if (next.Verdict == "partial" || next.Verdict == "wrong") && CanonValueEqual(stuAns, std.AnswerLatex) {
 			next.Comment = sanitizeContradictoryStdClaim(next.Comment, std.AnswerLatex)
 			next.Status = "needs_review"
-			if std.AnswerSource == "ai_generated" || len(std.Rubric) == 0 {
+			if next.HardGateReason == "" {
 				next.HardGateReason = "matched_conclusion_penalized"
 			}
 			if next.QuestionToTeacher == "" {

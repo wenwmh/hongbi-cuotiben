@@ -25,12 +25,18 @@ func CheckStandardWithFallbackMax(row GradedQuestion, q *StandardItem, fallbackM
 	if expMax != nil && (next.MaxScore != *expMax || (next.Score != nil && (*next.Score < 0 || *next.Score > *expMax))) {
 		note := fmt.Sprintf("AI 返回 %s/%g，与标准满分 %g 不符，请人工核对", fmtScore(next.Score), next.MaxScore, *expMax)
 		next.MaxScore, next.Score, next.Verdict, next.Status = *expMax, nil, "review", "needs_review"
+		if next.HardGateReason == "" {
+			next.HardGateReason = "score_bounds_mismatch"
+		}
 		next.Comment = joinNonEmptyLines(next.Comment, note)
 	} else if next.MaxScore < 0 || next.MaxScore > MaxScoreLimit ||
 		(next.Score != nil && (*next.Score < 0 || *next.Score > next.MaxScore || *next.Score > MaxScoreLimit)) {
 		note := fmt.Sprintf("得分(%s/%g)异常，请人工核对", fmtScore(next.Score), next.MaxScore)
 		next.MaxScore = math.Min(MaxScoreLimit, math.Max(0, next.MaxScore))
 		next.Score, next.Verdict, next.Status = nil, "review", "needs_review"
+		if next.HardGateReason == "" {
+			next.HardGateReason = "score_bounds_mismatch"
+		}
 		next.Comment = joinNonEmptyLines(next.Comment, note)
 	}
 	if q != nil && len(q.Rubric) > 0 {
@@ -38,6 +44,9 @@ func CheckStandardWithFallbackMax(row GradedQuestion, q *StandardItem, fallbackM
 		if len(errs) > 0 {
 			slog.Warn("grading rubric mismatch", "question", next.QuestionNo, "errors", len(errs))
 			next.Status = "needs_review"
+			if next.HardGateReason == "" {
+				next.HardGateReason = "rubric_mismatch"
+			}
 		} else {
 			next.StepScores = matched
 		}
@@ -54,6 +63,9 @@ func checkCompositeParts(next GradedQuestion, q *StandardItem) GradedQuestion {
 	if len(next.PartResults) == 0 {
 		note := fmt.Sprintf("本题为复合大题（共 %d 个小问），但模型未返回各小问明细，请人工核对", len(q.Parts))
 		next.Status = "needs_review"
+		if next.HardGateReason == "" {
+			next.HardGateReason = "missing_part_results"
+		}
 		if !strings.Contains(next.Comment, note) {
 			next.Comment = joinNonEmptyLines(next.Comment, note)
 		}
@@ -68,6 +80,9 @@ func checkCompositeParts(next GradedQuestion, q *StandardItem) GradedQuestion {
 		next.Score = nil
 		next.Verdict = "review"
 		next.Status = "needs_review"
+		if next.HardGateReason == "" {
+			next.HardGateReason = "invalid_part_results"
+		}
 	}
 	return next
 }

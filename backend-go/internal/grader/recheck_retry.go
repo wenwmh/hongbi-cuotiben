@@ -39,3 +39,35 @@ func restorePrimary(row sqlcgen.QuestionResult) (*GradedQuestion, error) {
 	}
 	return primary, nil
 }
+
+func applyStoredReviewEvidence(target *GradedQuestion, raw []byte) {
+	if target == nil || len(raw) <= 2 || string(raw) == "null" {
+		return
+	}
+	var ev ReviewEvidence
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return
+	}
+	if ev.DecisionSource == "cohort_consensus" {
+		target.HardGateReason = "cohort_consensus"
+	}
+	if qt := strings.TrimSpace(ev.QuestionToTeacher); qt != "" {
+		if target.QuestionToTeacher == "" {
+			target.QuestionToTeacher = qt
+		} else if !strings.Contains(target.QuestionToTeacher, qt) {
+			target.QuestionToTeacher = TruncateRunes(target.QuestionToTeacher+"；"+qt, 500)
+		}
+		if ev.DecisionSource != "cohort_consensus" && target.HardGateReason == "" {
+			target.PrimaryStatus = "needs_review"
+		}
+	}
+	if len(ev.Alternatives) > 0 && len(target.Alternatives) == 0 {
+		target.Alternatives = ev.Alternatives
+		if ev.DecisionSource != "cohort_consensus" && target.HardGateReason == "" {
+			target.PrimaryStatus = "needs_review"
+		}
+	}
+	if len(ev.FocusPartNos) > 0 {
+		target.FocusPartNos = uniqueStrings(append(target.FocusPartNos, ev.FocusPartNos...))
+	}
+}

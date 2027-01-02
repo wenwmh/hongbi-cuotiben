@@ -27,11 +27,27 @@ func TestBlindRecheckProjection(t *testing.T) {
 	if err != nil || !rc.Agreed || rc.Evidence.IntentSummary != "代入求解" {
 		t.Fatalf("blind result %+v %v", rc, err)
 	}
-	row := GradedQuestion{Pages: []int{1}, Status: "needs_review", Verdict: "partial", Score: primary.Score, MaxScore: 5, StudentAnswerLatex: primary.StudentAnswerLatex}
+	row := GradedQuestion{Pages: []int{1}, Status: "needs_review", PrimaryStatus: "ok", Verdict: "partial", Score: primary.Score, MaxScore: 5, StudentAnswerLatex: primary.StudentAnswerLatex}
 	audit := RecheckAuditRecord{Status: RecheckAuditAgreed}
 	applyRecheck(&row, rc, &audit, nil)
 	if row.Status != "ok" {
-		t.Fatal("confirmed uncertainty blocked")
+		t.Fatal("confirmed retry of primary-ok row blocked")
+	}
+	explicitReview := GradedQuestion{
+		Pages: []int{1}, Status: "needs_review", PrimaryStatus: "needs_review",
+		Verdict: "partial", Score: primary.Score, MaxScore: 5, StudentAnswerLatex: primary.StudentAnswerLatex,
+		QuestionToTeacher: "几何沙箱检出反例，需结合步骤确认",
+		Alternatives: []ReadingOption{
+			{Label: "判错", Reading: "x=-37", Outcome: "wrong", EarnedScore: floatPtr(0), Rationale: "沙箱反例不成立"},
+		},
+	}
+	explicitAudit := RecheckAuditRecord{Status: RecheckAuditAgreed}
+	applyRecheck(&explicitReview, rc, &explicitAudit, nil)
+	if explicitReview.Status != "needs_review" {
+		t.Fatal("explicit primary needs_review must NOT be washed to ok by blind agreement")
+	}
+	if explicitAudit.Evidence == nil || !strings.Contains(explicitAudit.Evidence.QuestionToTeacher, "几何沙箱检出反例") || len(explicitAudit.Evidence.Alternatives) != 1 {
+		t.Fatalf("primary questionToTeacher / alternatives lost on blind agreement: %+v", explicitAudit.Evidence)
 	}
 	row.HasIncompletePages = true
 	applyRecheck(&row, rc, &audit, nil)
@@ -421,5 +437,85 @@ func TestWrittenProofChainedConclusionAgreementAndFlatRecheckParts(t *testing.T)
 	)
 	if len(proseTwinCands) != 3 {
 		t.Fatalf("expected prose twin collapsed into 3 distinct mastery options, got %d: %+v", len(proseTwinCands), proseTwinCands)
+	}
+}
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestBlindRecheckNeverWashesGatesPrimaryReviewOrConsensus(t *testing.T) {
+	// 1. Gate-1 G1-5 on teacher-verified question WITH rubric must set HardGateReason and stay needs_review on blind agreement.
+	stdRubric := &StandardItem{
+		No:           "22",
+		Kind:         "written",
+		MaxScore:     10,
+		AnswerLatex:  "$x=5$",
+		AnswerSource: "teacher",
+		Rubric: []RubricItem{
+			{ID: "r1", Step: "常规列式", Points: 4},
+			{ID: "r2", Step: "求解", Points: 6},
+		},
+	}
+	altMethod := EnforceSafetyGates(GradedQuestion{
+		QuestionNo:         "22",
+		Pages:              []int{1},
+		Verdict:            "partial",
+		Score:              floatPtr(6),
+		MaxScore:           10,
+		Status:             "ok",
+		PrimaryStatus:      "ok",
+		StudentAnswerLatex: "x=5",
+		StepScores: []StepScoreItem{
+			{StepID: "r1", Step: "常规列式", Score: 0, MaxScore: 4},
+			{StepID: "r2", Step: "求解", Score: 6, MaxScore: 6},
+		},
+		Comment: "采用数形结合另解",
+	}, stdRubric)
+	if altMethod.Status != "needs_review" || altMethod.HardGateReason != "matched_conclusion_penalized" {
+		t.Fatalf("expected Gate-1 G1-5 matched_conclusion_penalized on teacher+rubric question, got status=%s reason=%q", altMethod.Status, altMethod.HardGateReason)
+	}
+	rcSameDeduct := &QuestionRecheck{
+		Status:     "agreed",
+		Agreed:     true,
+		Verdict:    "partial",
+		Score:      floatPtr(6),
+		MaxScore:   10,
+		StepScores: altMethod.StepScores,
+		Evidence:   ReviewEvidence{Reading: "x=5"},
+	}
+	auditG1 := RecheckAuditRecord{Status: RecheckAuditAgreed}
+	applyRecheck(&altMethod, rcSameDeduct, &auditG1, stdRubric)
+	if altMethod.Status != "needs_review" || auditG1.Evidence == nil || !strings.Contains(auditG1.Evidence.QuestionToTeacher, "最终结论") {
+		t.Fatalf("Gate-1 G1-5 teacher+rubric row was washed to ok or lost prompt: status=%s ev=%+v", altMethod.Status, auditG1.Evidence)
+	}
+
+	// 2. Cross-window single-side needs_review merge sets cross_window_needs_review and stays needs_review.
+	w1 := GradedQuestion{QuestionNo: "15", Page: 1, Pages: []int{1}, Verdict: "correct", Score: floatPtr(5), MaxScore: 5, Status: "ok", PrimaryStatus: "ok", StudentAnswerLatex: "12"}
+	w2 := GradedQuestion{QuestionNo: "15", Page: 1, Pages: []int{1}, Verdict: "correct", Score: floatPtr(5), MaxScore: 5, Status: "needs_review", PrimaryStatus: "needs_review", StudentAnswerLatex: "12"}
+	merged := MergeDuplicateQuestion(w1, w2)
+	if merged.HardGateReason == "" || merged.PrimaryStatus != "needs_review" {
+		t.Fatalf("expected non-empty HardGateReason and PrimaryStatus=needs_review on cross-window eitherRev, got %+v", merged)
+	}
+	rcMerged := &QuestionRecheck{Status: "agreed", Agreed: true, Verdict: "correct", Score: floatPtr(5), MaxScore: 5, Evidence: ReviewEvidence{Reading: "12"}}
+	auditMerged := RecheckAuditRecord{Status: RecheckAuditAgreed}
+	applyRecheck(&merged, rcMerged, &auditMerged, nil)
+	if merged.Status != "needs_review" {
+		t.Fatal("cross-window eitherRev merge must NOT be washed to ok")
+	}
+
+	// 3. RecheckOnly on cohort_consensus row preserves decisionSource="cohort_consensus" and status="needs_review".
+	restored, err := restorePrimary(sqlcgen.QuestionResult{
+		QuestionNo: "9", Page: 1, Pages: []byte(`[1]`), Verdict: "correct", Score: floatPtr(4), MaxScore: 4,
+		Status: "needs_review", StudentAnswerLatex: "30°",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyStoredReviewEvidence(restored, []byte(`{"primary":"30°","decisionSource":"cohort_consensus","questionToTeacher":"同班同答判分不一致","focusPartNos":["(1)"]}`))
+	rcConsensus := &QuestionRecheck{Status: "agreed", Agreed: true, Verdict: "correct", Score: floatPtr(4), MaxScore: 4, Evidence: ReviewEvidence{Reading: "30°"}}
+	auditConsensus := RecheckAuditRecord{Status: RecheckAuditAgreed}
+	applyRecheck(restored, rcConsensus, &auditConsensus, nil)
+	if restored.Status != "needs_review" || auditConsensus.Evidence == nil ||
+		auditConsensus.Evidence.DecisionSource != "cohort_consensus" ||
+		!strings.Contains(auditConsensus.Evidence.QuestionToTeacher, "同班同答判分不一致") {
+		t.Fatalf("cohort_consensus recall washed by RecheckOnly: status=%s ev=%+v", restored.Status, auditConsensus.Evidence)
 	}
 }

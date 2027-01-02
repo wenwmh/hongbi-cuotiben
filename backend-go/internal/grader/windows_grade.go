@@ -276,7 +276,7 @@ func buildGradedRowsFromPayload(
 			AIMeta: meta, QuestionNo: r.QuestionNo, Page: safePage, Pages: normPages, AnchorY: anchorY,
 			AnswerRegions: parsedRegions, SelectedOption: NormalizeSelectedOption(r.SelectedOption),
 			PartResults: convertRawPartResults(r.PartResults), Verdict: finalVerdict, Score: finalScore,
-			MaxScore: finalMax, Status: status, StudentAnswerLatex: StripNul(r.StudentAnswerLatex),
+			MaxScore: finalMax, Status: status, PrimaryStatus: status, StudentAnswerLatex: StripNul(r.StudentAnswerLatex),
 			StudentSteps: cleanStringSlice(r.StudentSteps), StepScores: convertRawStepScores(r.StepScores),
 			ErrorTag: finalErrTag, Comment: strings.Join(commentLines, "\n"), WrongExcerptLatex: excerpt,
 			FigureBBox: figBox, FigurePage: figPage, QuestionToTeacher: qToTeacher, Alternatives: alts,

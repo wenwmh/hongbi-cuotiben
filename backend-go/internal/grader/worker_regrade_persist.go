@@ -174,6 +174,11 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		finalMeta := applyWarningToMeta(mergedMeta, targetWarn)
 
 		checked.PositionWarning, checked.AnswerRegions, checked.AIMeta = targetWarn, finalRegions, finalMeta
+		if liveOpts.RecheckOnly {
+			var liveEvRaw []byte
+			_ = tx.QueryRow(ctx, `SELECT review_evidence FROM question_results WHERE id = $1`, liveRow.ID).Scan(&liveEvRaw)
+			applyStoredReviewEvidence(&checked, liveEvRaw)
+		}
 		applyRecheck(&checked, rc, &audit, standard)
 		if checked.Status == "needs_review" && audit.Evidence == nil {
 			audit.Evidence = BuildPrimaryReviewEvidence(checked, standard)

@@ -366,6 +366,20 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 		}
 	}
 	chosen.Pages, chosen.AnswerRegions, chosen.Status = finalPages, mergedRegions, "needs_review"
+	if existing.PrimaryStatus == "needs_review" || incoming.PrimaryStatus == "needs_review" {
+		chosen.PrimaryStatus = "needs_review"
+	} else if chosen.PrimaryStatus == "" && (existing.PrimaryStatus != "" || incoming.PrimaryStatus != "") {
+		chosen.PrimaryStatus = "ok"
+	}
+	chosen.HardGateReason = firstNonEmpty(chosen.HardGateReason, existing.HardGateReason, incoming.HardGateReason, "cross_window_needs_review")
+	chosen.QuestionToTeacher = firstNonEmpty(chosen.QuestionToTeacher, existing.QuestionToTeacher, incoming.QuestionToTeacher)
+	if len(chosen.Alternatives) == 0 {
+		if len(existing.Alternatives) > 0 {
+			chosen.Alternatives = existing.Alternatives
+		} else if len(incoming.Alternatives) > 0 {
+			chosen.Alternatives = incoming.Alternatives
+		}
+	}
 	chosen.SelectedOption = pickOpt(chosen.SelectedOption, existing.SelectedOption, incoming.SelectedOption)
 	chosen.PartResults, chosen.AIMeta = mergedParts, mergedMeta
 	chosen.FigureBBox, chosen.FigurePage = pickFig(chosen, existing, incoming)

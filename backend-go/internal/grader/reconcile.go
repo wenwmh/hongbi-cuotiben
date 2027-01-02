@@ -74,9 +74,10 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 		primaryPage = mergedPages[0]
 	}
 	var anchorY *float64
-	var comments, answers, steps []string
+	var comments, answers, steps, qToTeachers []string
 	var firstErrTag *string
 	var dropped []int
+	var hardReason, primaryStatus string
 	hasInc := false
 	for i, r := range sorted {
 		if anchorY == nil && r.Page == primaryPage && r.AnchorY != nil {
@@ -87,6 +88,17 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 		}
 		if a := strings.TrimSpace(r.StudentAnswerLatex); a != "" {
 			answers = append(answers, partResults[i].PartNo+" "+a)
+		}
+		if qt := strings.TrimSpace(r.QuestionToTeacher); qt != "" {
+			qToTeachers = append(qToTeachers, partResults[i].PartNo+" "+qt)
+		}
+		if hardReason == "" && r.HardGateReason != "" {
+			hardReason = r.HardGateReason
+		}
+		if r.PrimaryStatus == "needs_review" {
+			primaryStatus = "needs_review"
+		} else if primaryStatus == "" && r.PrimaryStatus == "ok" {
+			primaryStatus = "ok"
 		}
 		steps = append(steps, r.StudentSteps...)
 		if finalVerdict != "correct" && firstErrTag == nil && r.ErrorTag != nil {
@@ -99,16 +111,24 @@ func FoldFlatRowsIntoCompositeParent(std StandardItem, childRows []GradedQuestio
 	}
 	if len(missing) > 0 {
 		comments = append(comments, "模型按扁平小问返回并已自动折叠归并，但遗漏小问 "+strings.Join(missing, "、")+"，请人工核对")
+		if hardReason == "" {
+			hardReason = "missing_composite_parts"
+		}
 	}
 	status := "ok"
 	if len(missing) > 0 || anyRev || finalScore == nil {
 		status = "needs_review"
+		if hardReason == "" && primaryStatus != "needs_review" {
+			hardReason = "folded_part_needs_review"
+		}
 	}
 	return GradedQuestion{
 		AIMeta: mergedMeta, QuestionNo: std.No, Page: primaryPage, Pages: mergedPages, AnchorY: anchorY,
 		AnswerRegions: mergedRegions, PartResults: partResults, Verdict: finalVerdict, Score: finalScore,
-		MaxScore: std.MaxScore, Status: status, StudentAnswerLatex: strings.Join(answers, "\n"),
-		StudentSteps: steps, StepScores: []StepScoreItem{}, ErrorTag: firstErrTag, Comment: strings.Join(comments, "\n"),
+		MaxScore: std.MaxScore, Status: status, PrimaryStatus: primaryStatus, HardGateReason: hardReason,
+		QuestionToTeacher:  TruncateRunes(strings.Join(qToTeachers, "；"), 500),
+		StudentAnswerLatex: strings.Join(answers, "\n"),
+		StudentSteps:       steps, StepScores: []StepScoreItem{}, ErrorTag: firstErrTag, Comment: strings.Join(comments, "\n"),
 		HasIncompletePages: hasInc, DroppedPages: sortIntsUniq(dropped),
 	}
 }

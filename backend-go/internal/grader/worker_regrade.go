@@ -200,6 +200,9 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		if err != nil {
 			return failRegrade(err)
 		}
+		var storedEvRaw []byte
+		_ = deps.Pool.QueryRow(ctx, `SELECT review_evidence FROM question_results WHERE id = $1`, row.ID).Scan(&storedEvRaw)
+		applyStoredReviewEvidence(graded, storedEvRaw)
 		*graded = EnforceSafetyGates(*graded, realStandard)
 		for _, n := range graded.Pages {
 			pageKeys[n] = SubmissionPageKey(submissionSetID(sub.ID, sub.RenderedPageSetID), n, "full")

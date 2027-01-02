@@ -249,9 +249,7 @@ func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditR
 		}
 		audit.Evidence.FocusPartNos = uniqueStrings(append(audit.Evidence.FocusPartNos, row.FocusPartNos...))
 	}
-	if row.HardGateReason != "" && audit.Evidence != nil && audit.Evidence.QuestionToTeacher == "" && row.QuestionToTeacher != "" {
-		audit.Evidence.QuestionToTeacher = row.QuestionToTeacher
-	}
+	mergePrimaryReviewEvidence(row, rc, audit, std)
 	if row.HasIncompletePages || audit.Reason == "unlocated_missed" || audit.Reason == "incomplete_pages" ||
 		audit.Reason == "missing_page" || audit.Reason == "pages_unavailable" {
 		row.Status = "needs_review"
@@ -265,11 +263,73 @@ func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditR
 		return
 	}
 	row.Status = "needs_review"
-	if row.HardGateReason == "" && rc.Agreed && rc.Status == "agreed" && audit.Status == RecheckAuditAgreed &&
+	primaryRequestedReview := row.PrimaryStatus == "needs_review" ||
+		strings.TrimSpace(row.QuestionToTeacher) != "" ||
+		len(row.Alternatives) > 0
+	if !primaryRequestedReview && row.HardGateReason == "" && rc.Agreed && rc.Status == "agreed" && audit.Status == RecheckAuditAgreed &&
 		rc.Evidence.Reason != "missing_page" && !row.HasIncompletePages && !row.PageOverflowed &&
 		len(row.DroppedPages) == 0 && row.SameWindowDuplicateCount == 0 &&
 		ExtractResultPositionWarning(*row) == "" && !strings.Contains(row.Comment, CrossWindowReviewNote) &&
 		!IsUnlocatedMissedResult(row.AIMeta, false, row.AnchorY, row.Score, row.Verdict, row.Pages, row.Comment) {
 		row.Status = "ok"
+	}
+}
+
+func mergePrimaryReviewEvidence(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditRecord, std *StandardItem) {
+	if row == nil || audit == nil {
+		return
+	}
+	q := TruncateRunes(strings.TrimSpace(StripNul(row.QuestionToTeacher)), 500)
+	primEv := BuildPrimaryReviewEvidence(*row, std)
+	var primAlts []ReadingOption
+	if primEv != nil {
+		primAlts = primEv.Alternatives
+	}
+	if q == "" && len(primAlts) == 0 && row.HardGateReason != "cohort_consensus" {
+		return
+	}
+	if audit.Evidence == nil {
+		audit.Evidence = &ReviewEvidence{Primary: strings.TrimSpace(row.StudentAnswerLatex)}
+	}
+	if row.HardGateReason == "cohort_consensus" && audit.Evidence.DecisionSource == "" {
+		audit.Evidence.DecisionSource = "cohort_consensus"
+	}
+	if q != "" {
+		if audit.Evidence.QuestionToTeacher == "" {
+			audit.Evidence.QuestionToTeacher = q
+		} else if !strings.Contains(audit.Evidence.QuestionToTeacher, q) {
+			audit.Evidence.QuestionToTeacher = TruncateRunes(audit.Evidence.QuestionToTeacher+"；"+q, 500)
+		}
+	}
+	if len(primAlts) == 0 {
+		return
+	}
+	var blind *ReadingOption
+	if rc != nil {
+		b := ReadingOption{
+			Reading: rc.Evidence.Reading, Outcome: rc.Verdict, EarnedScore: rc.Score,
+			StepScores: rc.StepScores, PartScores: rc.PartResults,
+		}
+		blind = &b
+	}
+	for _, a := range primAlts {
+		if len(audit.Evidence.Alternatives) >= 3 {
+			break
+		}
+		if blind != nil && blind.SameGrade(a) && normalizeReading(blind.Reading) == normalizeReading(a.Reading) &&
+			!partReadingsDiffer(blind.PartScores, a.PartScores) {
+			continue
+		}
+		dup := false
+		for _, ex := range audit.Evidence.Alternatives {
+			if ex.SameGrade(a) && normalizeReading(ex.Reading) == normalizeReading(a.Reading) &&
+				!partReadingsDiffer(ex.PartScores, a.PartScores) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			audit.Evidence.Alternatives = append(audit.Evidence.Alternatives, a)
+		}
 	}
 }
