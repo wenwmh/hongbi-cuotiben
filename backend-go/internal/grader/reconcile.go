@@ -199,6 +199,9 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 				}
 				parent := working[directKey]
 				parent.Status = "needs_review"
+				if parent.HardGateReason == "" {
+					parent.HardGateReason = "composite_flat_mixed"
+				}
 				note := fmt.Sprintf("检测到模型同时返回母题与扁平小问（%s），已拦截重复小问计分，请人工核对", strings.Join(droppedNos, "、"))
 				parent.Comment = joinNonEmptyLines(parent.Comment, note)
 				working[directKey] = parent
@@ -266,20 +269,7 @@ func alignCompositeAndFlatGradesWithAudit(merged map[string]GradedQuestion, stan
 			if idx == 0 {
 				m = row.AIMeta
 			}
-			maxSc := p.pr.MaxScore
-			if maxSc <= 0 {
-				maxSc = p.std.MaxScore
-			}
-			st := "ok"
-			if row.Status == "needs_review" || p.pr.Verdict == "review" || p.pr.Score == nil {
-				st = "needs_review"
-			}
-			childRow := GradedQuestion{
-				AIMeta: m, PaperItemID: p.std.PaperItemID, QuestionNo: p.std.No, Page: row.Page, Pages: row.Pages, AnchorY: row.AnchorY,
-				AnswerRegions: row.AnswerRegions, Verdict: p.pr.Verdict, Score: p.pr.Score, MaxScore: maxSc,
-				Status: st, StudentAnswerLatex: p.pr.StudentAnswerLatex, StudentSteps: p.pr.StudentSteps,
-				StepScores: p.pr.StepScores, ErrorTag: p.pr.ErrorTag, Comment: firstNonEmpty(p.pr.Comment, row.Comment),
-			}
+			childRow := buildExpandedFlatChildRow(row, p.std, p.pr, m)
 			ck := standardMapKey(p.std)
 			if ex, exists := working[ck]; exists {
 				working[ck] = MergeDuplicateQuestion(ex, childRow)
@@ -350,13 +340,18 @@ func reconcileOnPages(merged map[string]GradedQuestion, standards []StandardItem
 			}
 		}
 		key := slotIdx.slotKey(canonNo, row.PaperItemID, matchedIdx)
-		if strictFormal && len(standards) > 0 && row.SameWindowDuplicateCount > 0 {
-			anomalies = append(anomalies, GradingAnomaly{
-				Kind: "duplicate_question_no", QuestionNo: canonNo,
-				Score: row.Score, MaxScore: row.MaxScore, Verdict: row.Verdict,
-				Detail: fmt.Sprintf("正式试卷同窗题号「%s」重复输出 %d 次，已归并并转人工复核", canonNo, row.SameWindowDuplicateCount+1),
-			})
+		if row.SameWindowDuplicateCount > 0 {
+			if strictFormal && len(standards) > 0 {
+				anomalies = append(anomalies, GradingAnomaly{
+					Kind: "duplicate_question_no", QuestionNo: canonNo,
+					Score: row.Score, MaxScore: row.MaxScore, Verdict: row.Verdict,
+					Detail: fmt.Sprintf("正式试卷同窗题号「%s」重复输出 %d 次，已归并并转人工复核", canonNo, row.SameWindowDuplicateCount+1),
+				})
+			}
 			row.Status = "needs_review"
+			if row.HardGateReason == "" {
+				row.HardGateReason = "same_window_duplicate"
+			}
 		}
 		if ex, ok := normMerged[key]; ok {
 			if strictFormal && len(standards) > 0 {

@@ -7,8 +7,8 @@ import (
 )
 
 var (
-	focusDoubtSentence = regexp.MustCompile(`(?:复核|核对|冲突|歧义|涂改|模糊|不清|存疑|不充分|未明确|没有清晰|不足|漏|待定|待核|缺少|写反|一般不成立|直接与|等同)`)
-	reviewTailPattern  = regexp.MustCompile(`[，,；;\s]*(?:请教师(?:人工)?(?:复核|核对|裁定|确认)|供教师(?:复核|核对)|请人工(?:复核|核对|确认))[。！!]?$`)
+	focusDoubtSentence       = regexp.MustCompile(`(?:复核|核对|冲突|歧义|涂改|模糊|不清|存疑|不充分|未明确|没有清晰|不足|漏|待定|待核|缺少|写反|一般不成立|直接与|等同)`)
+	reviewTailPattern        = regexp.MustCompile(`[，,；;\s]*(?:请教师(?:人工)?(?:复核|核对|裁定|确认)|供教师(?:复核|核对)|请人工(?:复核|核对|确认))[。！!]?$`)
 	proseCommentaryReadingRe = regexp.MustCompile(`(?:最后结果为|最终保留结果为|最后一行为|意在使用|但相似|却写|有误|未写明|难以可靠辨认|经涂改)`)
 )
 

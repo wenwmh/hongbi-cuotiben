@@ -117,7 +117,7 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 	if hasDups {
 		winInput.Questions = disambigQs
 	}
-	assignedSlotPage := make(map[string]int)
+	assignedSlotPages := make(map[string]map[int]bool)
 
 	queue, err := Windows(input.Pages, WindowOptions{HighRes: input.HighRes})
 	if err != nil {
@@ -147,17 +147,18 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 		seenInWin := make(map[string]bool, len(rows))
 		for _, r := range rows {
 			slotKey := ""
+			rowPages := collectRowPages(r)
 			if hasDups {
 				nk := NormalizeQuestionNo(r.QuestionNo)
 				cands := slotsByNorm[nk]
 				if len(cands) > 1 && r.PaperItemID == "" {
 					// LLM emitted bare repeated questionNo (e.g. "1." twice) instead of "M2-1":
 					// bind in reading order across distinct slots (formal or unslotted DraftStandard),
-					// or reuse the same-page slot across overlapping sliding windows.
+					// or reuse a slot whose tracked page set overlaps r.Page/r.Pages across overlapping windows.
 					var picked *disambigSlot
 					for i := range cands {
 						sk := cands[i].slotKey
-						if !seenInWin[sk] && assignedSlotPage[sk] == r.Page {
+						if !seenInWin[sk] && hasPageOverlap(assignedSlotPages[sk], rowPages) {
 							picked = &cands[i]
 							break
 						}
@@ -165,7 +166,7 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 					if picked == nil {
 						for i := range cands {
 							sk := cands[i].slotKey
-							if !seenInWin[sk] && assignedSlotPage[sk] == 0 {
+							if !seenInWin[sk] && len(assignedSlotPages[sk]) == 0 {
 								picked = &cands[i]
 								break
 							}
@@ -186,16 +187,14 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 					r.QuestionNo = picked.orig.No
 					r.PaperItemID = picked.orig.PaperItemID
 					slotKey = picked.slotKey
-					if assignedSlotPage[slotKey] == 0 {
-						assignedSlotPage[slotKey] = r.Page
-					}
+					recordAssignedSlotPages(assignedSlotPages, slotKey, rowPages)
 				} else if origSlot, isSynth := synthToSlot[nk]; isSynth {
 					r.QuestionNo = origSlot.orig.No
 					r.PaperItemID = origSlot.orig.PaperItemID
 					slotKey = origSlot.slotKey
-					if assignedSlotPage[slotKey] == 0 {
-						assignedSlotPage[slotKey] = r.Page
-					}
+					recordAssignedSlotPages(assignedSlotPages, slotKey, rowPages)
+				} else if r.PaperItemID != "" {
+					recordAssignedSlotPages(assignedSlotPages, "slot:"+r.PaperItemID, rowPages)
 				}
 			}
 			key := NormalizeQuestionNo(r.QuestionNo)
@@ -269,6 +268,47 @@ func GradeWindows(ctx context.Context, input GradingInput) (map[string]GradedQue
 		}
 	}
 	return unique, nil
+}
+
+func collectRowPages(r GradedQuestion) []int {
+	pages := make([]int, 0, 1+len(r.Pages))
+	if r.Page > 0 {
+		pages = append(pages, r.Page)
+	}
+	for _, p := range r.Pages {
+		if p > 0 {
+			pages = append(pages, p)
+		}
+	}
+	return sortIntsUniq(pages)
+}
+
+func recordAssignedSlotPages(assigned map[string]map[int]bool, slotKey string, pages []int) {
+	if slotKey == "" || len(pages) == 0 {
+		return
+	}
+	set := assigned[slotKey]
+	if set == nil {
+		set = make(map[int]bool, len(pages))
+		assigned[slotKey] = set
+	}
+	for _, p := range pages {
+		if p > 0 {
+			set[p] = true
+		}
+	}
+}
+
+func hasPageOverlap(set map[int]bool, pages []int) bool {
+	if len(set) == 0 {
+		return false
+	}
+	for _, p := range pages {
+		if set[p] {
+			return true
+		}
+	}
+	return false
 }
 
 func sortIntsUniq(in []int) []int {

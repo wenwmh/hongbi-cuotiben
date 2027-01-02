@@ -3,7 +3,6 @@ package grader
 import (
 	"context"
 	"errors"
-	"sort"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -62,33 +61,9 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			}
 			return err
 		}
-		var lockedPaper *sqlcgen.Paper
-		if b.PaperID != nil && *b.PaperID != "" {
-			lp, perr := q.LockPaperByID(ctx, *b.PaperID)
-			if perr != nil && !db.IsNotFound(perr) {
-				return perr
-			}
-			if perr == nil {
-				lockedPaper = &lp
-				if IsAutoDraftPaper(lp.SourceKind, lp.SourceFiles) {
-					pqs, qerr := q.ListPaperQuestionsByPaperID(ctx, lp.ID)
-					if qerr != nil {
-						return qerr
-					}
-					var qids []string
-					for _, pq := range pqs {
-						if pq.QuestionID != "" {
-							qids = append(qids, pq.QuestionID)
-						}
-					}
-					sort.Strings(qids)
-					for _, qid := range uniqueStrings(qids) {
-						if _, lerr := q.LockQuestionByID(ctx, qid); lerr != nil && !db.IsNotFound(lerr) {
-							return lerr
-						}
-					}
-				}
-			}
+		lockedPaper, err := lockBatchPaperAndQuestionsTx(ctx, q, b.PaperID)
+		if err != nil {
+			return err
 		}
 		s, err := q.LockSubmissionByID(ctx, in.subID)
 		if err != nil {
@@ -386,28 +361,20 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			syncQueue = append(syncQueue, deferredMistakeSync{upserted: upserted, slotPtr: slotPtr, croppedKey: croppedKey})
 		}
 
-		if err := persistGradeUsage(ctx, tx, b.OwnerID, in); err != nil {
+		// Collect obsolete question_results in deterministic COLLATE "C" ASC order, and withdraw
+		// their mistakes BEFORE DeleteQuestionResultByID fires ON DELETE SET NULL on mistakes.question_result_id.
+		removedOlds, syncQueue := collectRemovedQuestionResults(prevRows, consumedPrevID, resOut, syncQueue)
+
+		// Phase 2 (Table #12 users via FOR NO KEY UPDATE -> Table #13 mistakes, COLLATE "C" ASC):
+		// run mistake sync while removedOlds still have non-null mistakes.question_result_id links!
+		if err := syncPersistedSubmissionMistakesTx(ctx, tx, q, deps, b, s, prevResultIDs, syncQueue, autoLocalEmbed, resOut); err != nil {
 			return err
 		}
 
-		// Delete obsolete question_results in deterministic COLLATE "C" ASC order (still Phase 1, Table #9)
-		var removedOlds []sqlcgen.QuestionResult
-		for _, pr := range prevRows {
-			if !consumedPrevID[pr.ID] {
-				removedOlds = append(removedOlds, pr)
-			}
-		}
-		sort.Slice(removedOlds, func(i, j int) bool { return removedOlds[i].ID < removedOlds[j].ID })
 		for _, old := range removedOlds {
-			if old.AnswerSliceKey != nil && *old.AnswerSliceKey != "" {
-				resOut.RetiredSliceKeys = append(resOut.RetiredSliceKeys, *old.AnswerSliceKey)
-			}
 			if err := q.DeleteQuestionResultByID(ctx, old.ID); err != nil {
 				return err
 			}
-			fakeCorrect := sqlcgen.QuestionResult(old)
-			fakeCorrect.Verdict = "correct"
-			syncQueue = append(syncQueue, deferredMistakeSync{upserted: fakeCorrect})
 		}
 
 		var warnPtr *string
@@ -434,8 +401,8 @@ func (w *GradeSubmissionWorker) persistGradedSubmissionTx(ctx context.Context, i
 			}
 		}
 
-		// Phase 2 (Table #12 users -> Table #13 mistakes, COLLATE "C" ASC): ALL question_results mutations done!
-		if err := syncPersistedSubmissionMistakesTx(ctx, tx, q, deps, b, s, prevResultIDs, syncQueue, autoLocalEmbed, resOut); err != nil {
+		// Record AI usage last so the ai_usage_events.owner_id FK lock (FOR KEY SHARE) runs after users lock.
+		if err := persistGradeUsage(ctx, tx, b.OwnerID, in); err != nil {
 			return err
 		}
 		out = resOut

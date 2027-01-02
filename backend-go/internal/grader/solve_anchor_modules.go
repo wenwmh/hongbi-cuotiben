@@ -233,6 +233,11 @@ func (c *solveAnchorCollector) addWindow(
 	rawQs []rawSolvedQuestion,
 	winWitness *agent.MathWitnessSession,
 ) {
+	rawNos := make([]string, len(rawQs))
+	for i := range rawQs {
+		rawNos[i] = rawQs[i].No
+	}
+	baseCount, knownMods := analyzeWindowQuestionNos(rawNos)
 	winMatched := make(map[int]bool, len(rawQs))
 	seenWinNo := make(map[string]int, len(rawQs))
 	winResetActive := false
@@ -241,7 +246,8 @@ func (c *solveAnchorCollector) addWindow(
 	for _, rq := range rawQs {
 		cand := normalizeSolvedCandidate(rq, winPages...)
 		witnessNo := windowWitnessQuestionNo(cand.No, seenWinNo)
-		cand.WitnessVerified = winWitness.IsAnswerVerifiedForQuestion(witnessNo, cand.AnswerLatex, CanonValueEqual)
+		isSingleBase := baseCount[baseQuestionNorm(cand.No)] == 1
+		cand.WitnessVerified = isSolvedAnswerWitnessVerified(winWitness, cand.No, witnessNo, cand.AnswerLatex, isSingleBase, knownMods)
 		repPages, hasExplicit := filterSolvedPagesToWindow(rq.EvidencePages, winPages)
 		baseKey := NormalizeQuestionNo(cand.No)
 		currNum, hasNum := leadingSolvedQuestionNo(cand.No)

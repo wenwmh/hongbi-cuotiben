@@ -24,6 +24,18 @@ type RegionAuditFinding struct {
 	RelatedQuestionNos []string
 }
 
+// RegionAuditRow represents a single question slot passed into spatial guardrail auditing.
+// SlotKey uniquely identifies the slot (falling back to NormalizeQuestionNo(QuestionNo) when empty),
+// while QuestionNo preserves the human-readable number for warning messages and sequence checks.
+type RegionAuditRow struct {
+	SlotKey       string
+	QuestionNo    string
+	Page          int
+	Pages         []int
+	AnchorY       *float64
+	AnswerRegions []AnswerRegion
+}
+
 type FallbackNeighborBounds struct {
 	TopY    float64
 	BottomY *float64
@@ -226,7 +238,7 @@ var (
 	reHierSep      = regexp.MustCompile(`^[-._、/]\s*([0-9]+|[①-⑳]|[Ⅰ-Ⅻⅰ-ⅻ]|[ivxIVX]+|[a-zA-Z])(.*)$`)
 	reHierCircled  = regexp.MustCompile(`^([①-⑳])(.*)$`)
 	reHierLetter   = regexp.MustCompile(`^([a-fA-F])$`)
-	reSecDigits    = regexp.MustCompile(`^([零〇一二三四五六七八九十百]+、)?(\d+)$`)
+	reSecDigits    = regexp.MustCompile(`^((?:[Mm]\d+-)|(?:[零〇一二三四五六七八九十百]+、))?(\d+)$`)
 	reSimpleCN     = regexp.MustCompile(`^[零〇一二三四五六七八九十百]+$`)
 	simpleCNDigits = map[rune]int{'零': 0, '〇': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
 )
@@ -325,7 +337,7 @@ func parseNumericSequenceInfo(qNo string) *parsedSectionSeq {
 		if err != nil || n <= 0 {
 			return nil
 		}
-		return &parsedSectionSeq{section: m[1], mainNum: n, parentKey: NormalizeQuestionNo(parent)}
+		return &parsedSectionSeq{section: strings.ToLower(m[1]), mainNum: n, parentKey: NormalizeQuestionNo(parent)}
 	}
 	if cn, ok := parseSimpleCN(parent); ok {
 		return &parsedSectionSeq{section: "__cn__", mainNum: cn, parentKey: NormalizeQuestionNo(parent)}

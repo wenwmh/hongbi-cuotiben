@@ -158,9 +158,40 @@ func matchWindowRowStandard(questionNo string, occurrence int, standards []Stand
 			if std := MatchStandard(candNo, standards); std != nil {
 				return std, candNo
 			}
+			if len(standards) == 0 || hasMultiModuleOrDuplicateStandards(standards) {
+				return nil, candNo
+			}
 		}
 	}
 	return MatchStandard(questionNo, standards), questionNo
+}
+
+func matchWindowRowStandardCandidates(questionNo string, occurrence int, standards []StandardItem) (*StandardItem, string, []*StandardItem) {
+	primary, witnessNo := matchWindowRowStandard(questionNo, occurrence, standards)
+	nk := NormalizeQuestionNo(questionNo)
+	_, hasModPrefix := stripModulePrefixNorm(nk)
+	if hasModPrefix || nk == "" || !hasMultiModuleOrDuplicateStandards(standards) {
+		if primary != nil {
+			return primary, witnessNo, []*StandardItem{primary}
+		}
+		return nil, witnessNo, nil
+	}
+	var cands []*StandardItem
+	seen := make(map[*StandardItem]bool, len(standards))
+	if primary != nil {
+		cands = append(cands, primary)
+		seen[primary] = true
+	}
+	for i := range standards {
+		if seen[&standards[i]] {
+			continue
+		}
+		if baseQuestionNorm(standards[i].No) == nk {
+			cands = append(cands, &standards[i])
+			seen[&standards[i]] = true
+		}
+	}
+	return primary, witnessNo, cands
 }
 
 func MatchStandard(questionNoRaw string, standards []StandardItem) *StandardItem {

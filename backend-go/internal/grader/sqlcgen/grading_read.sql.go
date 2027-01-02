@@ -1930,7 +1930,7 @@ const lockUserByID = `-- name: LockUserByID :one
 SELECT id, username, display_name, role, disabled, prefs, created_at
 FROM users
 WHERE id = $1
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type LockUserByIDRow struct {

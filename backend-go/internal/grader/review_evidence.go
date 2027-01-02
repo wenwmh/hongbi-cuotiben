@@ -9,20 +9,22 @@ import (
 // Stored outside the strict legacy recheck JSON. Preserve the original execution
 // when a teacher replaces the active grade or resolves a disagreement.
 type ReviewEvidence struct {
-	HasIssues         bool               `json:"-"`
-	Primary           string             `json:"primary"`
-	Reading           string             `json:"reading"`
-	Reason            string             `json:"reason"`
-	IntentSummary     string             `json:"intentSummary,omitempty"`
-	QuestionToTeacher string             `json:"questionToTeacher,omitempty"`
-	Alternatives      []ReadingOption    `json:"alternatives,omitempty"`
-	Rubric            []RubricItem       `json:"rubric,omitempty"`
-	Parts             []StandardPartItem `json:"parts,omitempty"`
-	FocusPartNos      []string           `json:"focusPartNos,omitempty"`
-	BinaryObjective   bool               `json:"binaryObjective,omitempty"`
-	QuestionKind      string             `json:"questionKind,omitempty"`
-	Execution         json.RawMessage    `json:"execution,omitempty"`
-	DecisionSource    string             `json:"decisionSource,omitempty"`
+	HasIssues          bool               `json:"-"`
+	Primary            string             `json:"primary"`
+	Reading            string             `json:"reading"`
+	Reason             string             `json:"reason"`
+	IntentSummary      string             `json:"intentSummary,omitempty"`
+	QuestionToTeacher  string             `json:"questionToTeacher,omitempty"`
+	Alternatives       []ReadingOption    `json:"alternatives,omitempty"`
+	Rubric             []RubricItem       `json:"rubric,omitempty"`
+	Parts              []StandardPartItem `json:"parts,omitempty"`
+	FocusPartNos       []string           `json:"focusPartNos,omitempty"`
+	BinaryObjective    bool               `json:"binaryObjective,omitempty"`
+	QuestionKind       string             `json:"questionKind,omitempty"`
+	Execution          json.RawMessage    `json:"execution,omitempty"`
+	DecisionSource     string             `json:"decisionSource,omitempty"`
+	HardGateReason     string             `json:"hardGateReason,omitempty"`
+	PrimaryNeedsReview bool               `json:"primaryNeedsReview,omitempty"`
 }
 
 func isBinaryObjectiveQuestion(std *StandardItem, selectedOption *string, hasPartsOrSteps bool) bool {
@@ -152,18 +154,27 @@ func BuildPrimaryReviewEvidence(row GradedQuestion, std *StandardItem) *ReviewEv
 		}
 		validAlts = append(validAlts, a)
 	}
-	if q == "" && len(validAlts) == 0 && len(rubric) == 0 && len(parts) == 0 && len(row.FocusPartNos) == 0 && !isBinary && qKind == "" {
+	hardGate := strings.TrimSpace(row.HardGateReason)
+	primaryNeedsRev := row.PrimaryStatus == "needs_review"
+	if q == "" && len(validAlts) == 0 && len(rubric) == 0 && len(parts) == 0 && len(row.FocusPartNos) == 0 && !isBinary && qKind == "" && hardGate == "" && !primaryNeedsRev {
 		return nil
 	}
+	decisionSource := ""
+	if hardGate == "cohort_consensus" {
+		decisionSource = "cohort_consensus"
+	}
 	return &ReviewEvidence{
-		Primary:           strings.TrimSpace(row.StudentAnswerLatex),
-		QuestionToTeacher: q,
-		Alternatives:      validAlts,
-		Rubric:            rubric,
-		Parts:             parts,
-		FocusPartNos:      row.FocusPartNos,
-		BinaryObjective:   isBinary,
-		QuestionKind:      qKind,
+		Primary:            strings.TrimSpace(row.StudentAnswerLatex),
+		QuestionToTeacher:  q,
+		Alternatives:       validAlts,
+		Rubric:             rubric,
+		Parts:              parts,
+		FocusPartNos:       row.FocusPartNos,
+		BinaryObjective:    isBinary,
+		QuestionKind:       qKind,
+		DecisionSource:     decisionSource,
+		HardGateReason:     hardGate,
+		PrimaryNeedsReview: primaryNeedsRev,
 	}
 }
 

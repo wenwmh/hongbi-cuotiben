@@ -101,7 +101,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		if deps.RiverClient != nil && agent.IsTransientError(runErr) {
 			return runErr
 		}
-		if ferr := FailRegradeTx(cCtx, deps.Pool, deps.Store, row.ID, activeReqID, reason); ferr == nil {
+		if ferr := failRegradeTxWithDeps(cCtx, deps, row.ID, activeReqID, reason); ferr == nil {
 			return wrapTerminalHandled(runErr)
 		}
 		return runErr
@@ -215,7 +215,7 @@ func (w *RegradeQuestionWorker) RunRegrade(ctx context.Context, args queue.Regra
 		graded, err = RegradeSingleQuestion(ctx, GradingInput{
 			Engine: deps.Engine, Ask: deps.AskOverride, Config: *modelCfg,
 			PromptCacheKey: "hb:regrade:" + batch.ID + ":" + firstNonEmpty(rowSlotID, NormalizeQuestionNo(row.QuestionNo)),
-			References: refImages, Questions: scopedStandards, CalibrationExamples: opts.CalibrationExamples,
+			References:     refImages, Questions: scopedStandards, CalibrationExamples: opts.CalibrationExamples,
 			ReferenceText: batch.ReferenceText, Instructions: combinedInstr, PromptBody: promptBody,
 			HighRes: true, Tools: tools, ExecuteTool: execTool,
 			OnMeta: func(meta *AIMeta) { usage.add("grade", meta) },

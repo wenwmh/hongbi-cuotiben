@@ -253,14 +253,15 @@ func validateRecheckOutput(raw any, questionNo string, expectedMax float64, rubr
 			if pr.Verdict == "correct" {
 				pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
 				pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
-				if witness.IsQuestionPropositionFalsified(questionNo) || (pNo != "" && witness.IsQuestionPropositionFalsified(questionNo+pNo)) {
+				partWitnessNo := formatPartWitnessNo(questionNo, pNo)
+				if witness.IsQuestionPropositionFalsified(questionNo) || (partWitnessNo != "" && witness.IsQuestionPropositionFalsified(partWitnessNo)) {
 					return nil, wrapRecheckValidationErr("复核认定的小问 %s 存在已被 verify_geometry_numeric 数值反例证伪的几何命题，请重新核实或改判", pNo)
 				}
 				if _, detail, hit := witness.FindFalsifiedForQuestion(questionNo, pAns, CanonValueEqual); hit {
 					return nil, wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", pNo, pAns, detail)
 				}
-				if pNo != "" {
-					if _, detail, hit := witness.FindFalsifiedForQuestion(questionNo+pNo, pAns, CanonValueEqual); hit {
+				if partWitnessNo != "" {
+					if _, detail, hit := witness.FindFalsifiedForQuestion(partWitnessNo, pAns, CanonValueEqual); hit {
 						return nil, wrapRecheckValidationErr("复核认定的小问 %s 答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），请重新核实或改判", pNo, pAns, detail)
 					}
 				}
@@ -292,13 +293,13 @@ func RecheckSingleQuestion(ctx context.Context, input RecheckQuestionInput) (*Qu
 		Config:         input.Config,
 		PromptCacheKey: input.PromptCacheKey,
 		SystemPrompt:   prompt,
-		Pages:        input.Pages,
-		References:   effRefs,
-		OutputSchema: recheckOutputJSONSchema,
-		Tools:        input.Tools,
-		ExecuteTool:  input.ExecuteTool,
-		ImageDetail:  agent.ImageDetailHigh,
-		MaxTurns:     7,
+		Pages:          input.Pages,
+		References:     effRefs,
+		OutputSchema:   recheckOutputJSONSchema,
+		Tools:          input.Tools,
+		ExecuteTool:    input.ExecuteTool,
+		ImageDetail:    agent.ImageDetailHigh,
+		MaxTurns:       7,
 		ToolBudgets: map[string]int{
 			"crop_and_zoom":           4,
 			"verify_geometry_numeric": 2,

@@ -1,6 +1,9 @@
 package grader
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 type reconcileSlotIndex struct {
 	standards      []StandardItem
@@ -85,4 +88,41 @@ func (s *reconcileSlotIndex) slotKey(no, itemID string, idx int) string {
 		return fmt.Sprintf("idx:%d:%s", idx, k)
 	}
 	return k
+}
+
+func buildExpandedFlatChildRow(row GradedQuestion, std StandardItem, pr GradedPartResult, meta *AIMeta) GradedQuestion {
+	maxSc := pr.MaxScore
+	if maxSc <= 0 {
+		maxSc = std.MaxScore
+	}
+	st := "ok"
+	if row.Status == "needs_review" || row.PrimaryStatus == "needs_review" || row.HardGateReason != "" || pr.Verdict == "review" || pr.Score == nil {
+		st = "needs_review"
+	}
+	hardReason := row.HardGateReason
+	if st == "needs_review" && hardReason == "" && row.PrimaryStatus != "needs_review" {
+		hardReason = "expanded_part_needs_review"
+	}
+	comment := firstNonEmpty(pr.Comment, row.Comment)
+	if strings.Contains(row.Comment, CrossWindowReviewNote) && !strings.Contains(comment, CrossWindowReviewNote) {
+		comment = joinNonEmptyLines(comment, CrossWindowReviewNote)
+	}
+	var alts []ReadingOption
+	if len(row.Alternatives) > 0 {
+		alts = append([]ReadingOption(nil), row.Alternatives...)
+	}
+	var dropped []int
+	if len(row.DroppedPages) > 0 {
+		dropped = append([]int(nil), row.DroppedPages...)
+	}
+	return GradedQuestion{
+		AIMeta: meta, PaperItemID: std.PaperItemID, QuestionNo: std.No, Page: row.Page, Pages: row.Pages, AnchorY: row.AnchorY,
+		AnswerRegions: row.AnswerRegions, Verdict: pr.Verdict, Score: pr.Score, MaxScore: maxSc,
+		Status: st, PrimaryStatus: row.PrimaryStatus, HardGateReason: hardReason,
+		QuestionToTeacher: row.QuestionToTeacher, Alternatives: alts,
+		HasIncompletePages: row.HasIncompletePages, PageOverflowed: row.PageOverflowed,
+		DroppedPages: dropped, SameWindowDuplicateCount: row.SameWindowDuplicateCount,
+		StudentAnswerLatex: pr.StudentAnswerLatex, StudentSteps: pr.StudentSteps,
+		StepScores: pr.StepScores, ErrorTag: pr.ErrorTag, Comment: comment,
+	}
 }

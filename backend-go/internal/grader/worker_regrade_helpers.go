@@ -15,6 +15,14 @@ import (
 
 // FailRegradeTx reverts a stuck 'regrading' question_result to 'needs_review' and emits NOTIFY.
 func FailRegradeTx(ctx context.Context, pool *pgxpool.Pool, store storage.Store, resultID, expectedReqID, reason string) error {
+	return failRegradeTxWithDeps(ctx, &WorkerDeps{Pool: pool, Store: store}, resultID, expectedReqID, reason)
+}
+
+func failRegradeTxWithDeps(ctx context.Context, deps *WorkerDeps, resultID, expectedReqID, reason string) error {
+	if deps == nil || deps.Pool == nil {
+		return nil
+	}
+	pool, store := deps.Pool, deps.Store
 	row, err := sqlcgen.New(pool).GetQuestionResultByID(ctx, resultID)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -92,6 +100,9 @@ func FailRegradeTx(ctx context.Context, pool *pgxpool.Pool, store storage.Store,
 		if oldExpDet != nil {
 			_ = store.Delete(ctx, *oldExpDet)
 		}
+	}
+	if rerr := ReconcileBatchConsensus(ctx, deps, subSaved.BatchID); rerr != nil && deps.Logger != nil {
+		deps.Logger.Warn("fail regrade batch consensus reconcile failed", "batchId", subSaved.BatchID, "resultId", failedRow.ID, "err", rerr)
 	}
 	return nil
 }

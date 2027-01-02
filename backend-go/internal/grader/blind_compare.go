@@ -232,17 +232,6 @@ func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditR
 		}
 		audit.Evidence.Rubric, audit.Evidence.Parts = std.Rubric, std.Parts
 	}
-	isBinary := isBinaryObjectiveQuestion(std, row.SelectedOption, len(row.PartResults) > 0 || len(row.StepScores) > 0)
-	if isBinary || (std != nil && std.Kind != "") {
-		if audit.Evidence != nil {
-			if isBinary {
-				audit.Evidence.BinaryObjective = true
-			}
-			if std != nil && std.Kind != "" && audit.Evidence.QuestionKind == "" {
-				audit.Evidence.QuestionKind = std.Kind
-			}
-		}
-	}
 	if len(row.FocusPartNos) > 0 {
 		if audit.Evidence == nil {
 			audit.Evidence = &ReviewEvidence{}
@@ -250,6 +239,15 @@ func applyRecheck(row *GradedQuestion, rc *QuestionRecheck, audit *RecheckAuditR
 		audit.Evidence.FocusPartNos = uniqueStrings(append(audit.Evidence.FocusPartNos, row.FocusPartNos...))
 	}
 	mergePrimaryReviewEvidence(row, rc, audit, std)
+	isBinary := isBinaryObjectiveQuestion(std, row.SelectedOption, len(row.PartResults) > 0 || len(row.StepScores) > 0)
+	if (isBinary || (std != nil && std.Kind != "")) && audit.Evidence != nil {
+		if isBinary {
+			audit.Evidence.BinaryObjective = true
+		}
+		if std != nil && std.Kind != "" && audit.Evidence.QuestionKind == "" {
+			audit.Evidence.QuestionKind = std.Kind
+		}
+	}
 	if row.HasIncompletePages || audit.Reason == "unlocated_missed" || audit.Reason == "incomplete_pages" ||
 		audit.Reason == "missing_page" || audit.Reason == "pages_unavailable" {
 		row.Status = "needs_review"
@@ -285,13 +283,21 @@ func mergePrimaryReviewEvidence(row *GradedQuestion, rc *QuestionRecheck, audit 
 	if primEv != nil {
 		primAlts = primEv.Alternatives
 	}
-	if q == "" && len(primAlts) == 0 && row.HardGateReason != "cohort_consensus" {
+	hardGate := strings.TrimSpace(row.HardGateReason)
+	primaryNeedsRev := row.PrimaryStatus == "needs_review"
+	if q == "" && len(primAlts) == 0 && hardGate == "" && !primaryNeedsRev {
 		return
 	}
 	if audit.Evidence == nil {
 		audit.Evidence = &ReviewEvidence{Primary: strings.TrimSpace(row.StudentAnswerLatex)}
 	}
-	if row.HardGateReason == "cohort_consensus" && audit.Evidence.DecisionSource == "" {
+	if hardGate != "" && audit.Evidence.HardGateReason == "" {
+		audit.Evidence.HardGateReason = hardGate
+	}
+	if primaryNeedsRev {
+		audit.Evidence.PrimaryNeedsReview = true
+	}
+	if hardGate == "cohort_consensus" && audit.Evidence.DecisionSource == "" {
 		audit.Evidence.DecisionSource = "cohort_consensus"
 	}
 	if q != "" {

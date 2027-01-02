@@ -121,11 +121,18 @@ func validateGradesPayload(raw any, minResults int, standards []StandardItem, wi
 	if len(payload.Results) < minResults || len(payload.Results) > 500 {
 		return nil, fmt.Errorf("results 数量(%d)不在允许范围 [%d, 500] 内", len(payload.Results), minResults)
 	}
+	rawNos := make([]string, len(payload.Results))
+	for i := range payload.Results {
+		rawNos[i] = payload.Results[i].QuestionNo
+	}
+	baseCount, knownMods := analyzeWindowQuestionNos(rawNos)
 	seenNo := make(map[string]int, len(payload.Results))
 	for i := range payload.Results {
-		nk := NormalizeQuestionNo(strings.TrimSpace(StripNul(payload.Results[i].QuestionNo)))
+		cleanNo := strings.TrimSpace(StripNul(payload.Results[i].QuestionNo))
+		nk := NormalizeQuestionNo(cleanNo)
 		seenNo[nk]++
-		if err := validateGradeRowWithOccurrence(&payload.Results[i], i, seenNo[nk], standards, witnesses...); err != nil {
+		isSingleBase := baseCount[baseQuestionNorm(cleanNo)] == 1
+		if err := validateGradeRowWithContext(&payload.Results[i], i, seenNo[nk], isSingleBase, knownMods, standards, witnesses...); err != nil {
 			return nil, err
 		}
 	}
@@ -137,6 +144,17 @@ func validateGradeRow(r *rawGradeRow, idx int, standards []StandardItem, witness
 }
 
 func validateGradeRowWithOccurrence(r *rawGradeRow, idx, occurrence int, standards []StandardItem, witnesses ...*agent.MathWitnessSession) error {
+	return validateGradeRowWithContext(r, idx, occurrence, occurrence == 1, nil, standards, witnesses...)
+}
+
+func validateGradeRowWithContext(
+	r *rawGradeRow,
+	idx, occurrence int,
+	isSingleBaseInWin bool,
+	knownModNums []int,
+	standards []StandardItem,
+	witnesses ...*agent.MathWitnessSession,
+) error {
 	var witness *agent.MathWitnessSession
 	if len(witnesses) > 0 {
 		witness = witnesses[0]
@@ -195,7 +213,7 @@ func validateGradeRowWithOccurrence(r *rawGradeRow, idx, occurrence int, standar
 	if len(r.StepScores) > 0 && r.Score != nil && math.Abs(stepSum-*r.Score) > 0.01 {
 		return fmt.Errorf("第 %s 题过程分合计(%g)与总分(%g)不一致", r.QuestionNo, RoundScore2(stepSum), *r.Score)
 	}
-	std, witnessNo := matchWindowRowStandard(r.QuestionNo, occurrence, standards)
+	std, witnessNo, stdCands := matchWindowRowStandardCandidates(r.QuestionNo, occurrence, standards)
 	if len(r.CamelParts) > 0 {
 		if len(r.PartResults) > 0 {
 			return errors.New("小问明细重复")
@@ -203,49 +221,112 @@ func validateGradeRowWithOccurrence(r *rawGradeRow, idx, occurrence int, standar
 		r.PartResults = r.CamelParts
 		r.CamelParts = nil
 	}
-	if len(r.PartResults) > 0 {
-		if err := validateGradePartResults(r, std); err != nil {
-			return err
-		}
+	matchedStd, err := validateRowAgainstStandardCandidates(r, cleanedSteps, std, stdCands)
+	if err != nil {
+		return err
 	}
-	if std != nil && len(std.Rubric) > 0 && !(r.Score == nil && r.Verdict == "review" && len(r.StepScores) == 0) {
-		normSteps, rErrs := MatchStepScoresToRubric(r.QuestionNo, cleanedSteps, std.Rubric)
-		if len(rErrs) > 0 {
-			return errors.New(rErrs[0])
-		}
-		r.StepScores = make([]rawAIStepScore, len(normSteps))
-		for si, ns := range normSteps {
-			r.StepScores[si] = rawAIStepScore{StepID: ns.StepID, Step: ns.Step, Score: ns.Score, MaxScore: ns.MaxScore, Note: ns.Note}
-		}
+	if matchedStd != nil && matchedStd.No != "" && isSingleBaseInWin {
+		witnessNo = matchedStd.No
 	}
-	if witness != nil && !r.NeedsReview {
-		if r.Verdict == "correct" {
-			if witness.IsQuestionPropositionFalsified(witnessNo) {
-				return fmt.Errorf("第 %s 题存在已被 verify_geometry_numeric 数值反例证伪的几何命题，禁止在 needs_review=false 下直接判为 correct", r.QuestionNo)
-			}
-			if _, detail, hit := witness.FindFalsifiedForQuestion(witnessNo, r.StudentAnswerLatex, CanonValueEqual); hit {
-				return fmt.Errorf("第 %s 题学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下直接判为 correct", r.QuestionNo, r.StudentAnswerLatex, detail)
+	return validateGradeRowWitnessFalsification(r, witness, witnessNo, isSingleBaseInWin, knownModNums, stdCands)
+}
+
+func validateRowAgainstStandardCandidates(
+	r *rawGradeRow,
+	cleanedSteps []StepScoreItem,
+	primary *StandardItem,
+	cands []*StandardItem,
+) (*StandardItem, error) {
+	checkOne := func(cand *StandardItem) ([]rawAIStepScore, error) {
+		if len(r.PartResults) > 0 {
+			if err := validateGradePartResults(r, cand); err != nil {
+				return nil, err
 			}
 		}
-		for _, pr := range r.PartResults {
-			if pr.Verdict == "correct" {
-				pAns := firstNonEmpty(pr.StudentAnswerLatex, pr.StudentAnswerAlt)
-				pNo := firstNonEmpty(pr.PartNo, pr.PartNoAlt)
-				if witness.IsQuestionPropositionFalsified(witnessNo) || (pNo != "" && witness.IsQuestionPropositionFalsified(witnessNo+pNo)) {
-					return fmt.Errorf("第 %s 题小问 %s 存在已被 verify_geometry_numeric 数值反例证伪的几何命题，禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo)
-				}
-				if _, detail, hit := witness.FindFalsifiedForQuestion(witnessNo, pAns, CanonValueEqual); hit {
-					return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
-				}
-				if pNo != "" {
-					if _, detail, hit := witness.FindFalsifiedForQuestion(witnessNo+pNo, pAns, CanonValueEqual); hit {
-						return fmt.Errorf("第 %s 题小问 %s 学生答案「%s」已被 verify_geometry_numeric 数值反例证伪（%s），禁止在 needs_review=false 下将该小问判为 correct", r.QuestionNo, pNo, pAns, detail)
-					}
+		if cand != nil && len(cand.Rubric) > 0 && !(r.Score == nil && r.Verdict == "review" && len(r.StepScores) == 0) {
+			normSteps, rErrs := MatchStepScoresToRubric(r.QuestionNo, cleanedSteps, cand.Rubric)
+			if len(rErrs) > 0 {
+				return nil, errors.New(rErrs[0])
+			}
+			out := make([]rawAIStepScore, len(normSteps))
+			for si, ns := range normSteps {
+				out[si] = rawAIStepScore{StepID: ns.StepID, Step: ns.Step, Score: ns.Score, MaxScore: ns.MaxScore, Note: ns.Note}
+			}
+			return out, nil
+		}
+		return r.StepScores, nil
+	}
+	if len(cands) <= 1 {
+		steps, err := checkOne(primary)
+		if err != nil {
+			return nil, err
+		}
+		r.StepScores = steps
+		return primary, nil
+	}
+	hasExactMaxMatch := false
+	for _, cand := range cands {
+		if cand != nil && cand.MaxScore > 0 && SameScore(cand.MaxScore, r.MaxScore) {
+			hasExactMaxMatch = true
+			break
+		}
+	}
+	type passHit struct {
+		cand  *StandardItem
+		steps []rawAIStepScore
+	}
+	var passes []passHit
+	var firstErr error
+	for _, cand := range cands {
+		if cand != nil && len(r.StepScores) == 0 && len(r.PartResults) == 0 &&
+			len(cand.Rubric) == 0 && len(cand.Parts) == 0 &&
+			hasExactMaxMatch && cand.MaxScore > 0 && !SameScore(cand.MaxScore, r.MaxScore) {
+			continue
+		}
+		if len(r.PartResults) > 0 && cand != nil && len(cand.Parts) == 0 {
+			continue
+		}
+		steps, err := checkOne(cand)
+		if err == nil {
+			passes = append(passes, passHit{cand: cand, steps: steps})
+		} else if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if len(passes) == 0 && len(r.PartResults) > 0 {
+		for _, cand := range cands {
+			if cand != nil && len(cand.Parts) == 0 {
+				steps, err := checkOne(cand)
+				if err == nil {
+					passes = append(passes, passHit{cand: cand, steps: steps})
+				} else if firstErr == nil {
+					firstErr = err
 				}
 			}
 		}
 	}
-	return nil
+	if len(passes) == 0 {
+		if firstErr == nil {
+			_, firstErr = checkOne(primary)
+		}
+		return nil, firstErr
+	}
+	if len(passes) == 1 {
+		r.StepScores = passes[0].steps
+		return passes[0].cand, nil
+	}
+	var exactPasses []passHit
+	for _, p := range passes {
+		if p.cand != nil && p.cand.MaxScore > 0 && SameScore(p.cand.MaxScore, r.MaxScore) {
+			exactPasses = append(exactPasses, p)
+		}
+	}
+	if len(exactPasses) == 1 {
+		r.StepScores = exactPasses[0].steps
+		return exactPasses[0].cand, nil
+	}
+	r.StepScores = passes[0].steps
+	return nil, nil
 }
 
 func validateGradePartResults(r *rawGradeRow, std *StandardItem) error {

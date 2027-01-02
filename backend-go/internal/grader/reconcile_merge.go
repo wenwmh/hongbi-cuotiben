@@ -248,7 +248,10 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 		haveStepScoreDisagreement(existing.StepScores, incoming.StepScores) ||
 		HavePartResultsDisagreement(existing.PartResults, incoming.PartResults)
 	mergedMeta := MergeAIMetaCalls(existing.AIMeta, incoming.AIMeta)
-	eitherRev := existing.Status == "needs_review" || incoming.Status == "needs_review"
+	eitherRev := existing.Status == "needs_review" || incoming.Status == "needs_review" ||
+		existing.PrimaryStatus == "needs_review" || incoming.PrimaryStatus == "needs_review" ||
+		existing.HardGateReason != "" || incoming.HardGateReason != "" ||
+		existing.SameWindowDuplicateCount > 0 || incoming.SameWindowDuplicateCount > 0
 	mergedRegions := MergeAnswerRegions(existing.AnswerRegions, incoming.AnswerRegions)
 	completeness := func(r GradedQuestion) int {
 		return len(r.StudentSteps) + len(r.StepScores) + len(r.PartResults)*2
@@ -366,12 +369,17 @@ func MergeDuplicateQuestion(existing, incoming GradedQuestion) GradedQuestion {
 		}
 	}
 	chosen.Pages, chosen.AnswerRegions, chosen.Status = finalPages, mergedRegions, "needs_review"
+	chosen.SameWindowDuplicateCount = existing.SameWindowDuplicateCount + incoming.SameWindowDuplicateCount
 	if existing.PrimaryStatus == "needs_review" || incoming.PrimaryStatus == "needs_review" {
 		chosen.PrimaryStatus = "needs_review"
 	} else if chosen.PrimaryStatus == "" && (existing.PrimaryStatus != "" || incoming.PrimaryStatus != "") {
 		chosen.PrimaryStatus = "ok"
 	}
-	chosen.HardGateReason = firstNonEmpty(chosen.HardGateReason, existing.HardGateReason, incoming.HardGateReason, "cross_window_needs_review")
+	fallbackGate := "cross_window_needs_review"
+	if chosen.SameWindowDuplicateCount > 0 && !hasDisagree && addedCount == 0 {
+		fallbackGate = "same_window_duplicate"
+	}
+	chosen.HardGateReason = firstNonEmpty(chosen.HardGateReason, existing.HardGateReason, incoming.HardGateReason, fallbackGate)
 	chosen.QuestionToTeacher = firstNonEmpty(chosen.QuestionToTeacher, existing.QuestionToTeacher, incoming.QuestionToTeacher)
 	if len(chosen.Alternatives) == 0 {
 		if len(existing.Alternatives) > 0 {

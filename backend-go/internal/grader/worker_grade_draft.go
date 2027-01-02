@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/pgvector/pgvector-go"
@@ -198,9 +199,16 @@ func isUneditedAutoAnchoredDraft(ds *DraftStandard) bool {
 		return false
 	}
 	if ds.GeneratedAt == nil || strings.TrimSpace(*ds.GeneratedAt) == "" {
-		return true
+		return false
 	}
-	return strings.TrimSpace(ds.UpdatedAt) == strings.TrimSpace(*ds.GeneratedAt)
+	genRaw := strings.TrimSpace(*ds.GeneratedAt)
+	updRaw := strings.TrimSpace(ds.UpdatedAt)
+	genAt, genErr := time.Parse(time.RFC3339Nano, genRaw)
+	updAt, updErr := time.Parse(time.RFC3339Nano, updRaw)
+	if genErr == nil && updErr == nil {
+		return updAt.Equal(genAt)
+	}
+	return updRaw == genRaw
 }
 
 func activeDraftStandardForBatch(b sqlcgen.Batch) *DraftStandard {

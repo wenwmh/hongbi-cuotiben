@@ -59,12 +59,12 @@ func RoundScore2(n float64) float64 {
 }
 
 var (
-	reNormQSpace         = regexp.MustCompile(`\s+`)
-	reStripQPrefix = regexp.MustCompile(`^第\s*`)
-	reStripQSuffix = regexp.MustCompile(`\s*题$`)
-	reRubricSpaces = regexp.MustCompile(`\s+`)
-	reValidVerdict       = map[string]bool{"correct": true, "partial": true, "wrong": true, "blank": true, "review": true}
-	reValidErrorTag      = map[string]bool{
+	reNormQSpace    = regexp.MustCompile(`\s+`)
+	reStripQPrefix  = regexp.MustCompile(`^第\s*`)
+	reStripQSuffix  = regexp.MustCompile(`\s*题$`)
+	reRubricSpaces  = regexp.MustCompile(`\s+`)
+	reValidVerdict  = map[string]bool{"correct": true, "partial": true, "wrong": true, "blank": true, "review": true}
+	reValidErrorTag = map[string]bool{
 		"calculation": true, "concept": true, "reading": true,
 		"case_miss": true, "strategy": true, "blank": true, "other": true,
 	}

@@ -183,6 +183,62 @@ func prelockWorkerUsersAndMistakesTx(
 	return rows.Err()
 }
 
+func collectRemovedQuestionResults(
+	prevRows []sqlcgen.QuestionResult,
+	consumedPrevID map[string]bool,
+	resOut *persistGradeOutput,
+	syncQueue []deferredMistakeSync,
+) ([]sqlcgen.QuestionResult, []deferredMistakeSync) {
+	var removedOlds []sqlcgen.QuestionResult
+	for _, pr := range prevRows {
+		if !consumedPrevID[pr.ID] {
+			removedOlds = append(removedOlds, pr)
+		}
+	}
+	sort.Slice(removedOlds, func(i, j int) bool { return removedOlds[i].ID < removedOlds[j].ID })
+	for _, old := range removedOlds {
+		if old.AnswerSliceKey != nil && *old.AnswerSliceKey != "" {
+			resOut.RetiredSliceKeys = append(resOut.RetiredSliceKeys, *old.AnswerSliceKey)
+		}
+		fakeCorrect := old
+		fakeCorrect.Verdict = "correct"
+		syncQueue = append(syncQueue, deferredMistakeSync{upserted: fakeCorrect})
+	}
+	return removedOlds, syncQueue
+}
+
+func lockBatchPaperAndQuestionsTx(ctx context.Context, q *sqlcgen.Queries, paperID *string) (*sqlcgen.Paper, error) {
+	if paperID == nil || *paperID == "" {
+		return nil, nil
+	}
+	lp, perr := q.LockPaperByID(ctx, *paperID)
+	if perr != nil {
+		if db.IsNotFound(perr) {
+			return nil, nil
+		}
+		return nil, perr
+	}
+	if IsAutoDraftPaper(lp.SourceKind, lp.SourceFiles) {
+		pqs, qerr := q.ListPaperQuestionsByPaperID(ctx, lp.ID)
+		if qerr != nil {
+			return nil, qerr
+		}
+		var qids []string
+		for _, pq := range pqs {
+			if pq.QuestionID != "" {
+				qids = append(qids, pq.QuestionID)
+			}
+		}
+		sort.Strings(qids)
+		for _, qid := range uniqueStrings(qids) {
+			if _, lerr := q.LockQuestionByID(ctx, qid); lerr != nil && !db.IsNotFound(lerr) {
+				return nil, lerr
+			}
+		}
+	}
+	return &lp, nil
+}
+
 func syncPersistedSubmissionMistakesTx(
 	ctx context.Context,
 	tx pgx.Tx,

@@ -3,6 +3,7 @@ package grader
 import (
 	"context"
 	"encoding/json"
+	"sort"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
@@ -145,13 +146,33 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 		}
 		mergedMeta := MergeAIMetaCalls(checked.AIMeta, cleanedLiveMeta)
 
-		auditIn := make([]GradedQuestion, 0, len(siblings))
-		targetAuditNo := firstNonEmpty(liveSlotID, liveRow.QuestionNo)
+		sibNormCnt := make(map[string]int, len(siblings))
 		for _, sib := range siblings {
-			sibAuditNo := firstNonEmpty(derefStr(sib.PaperItemID), derefStr(sib.PaperQuestionID), sib.QuestionNo)
+			sibNormCnt[NormalizeQuestionNo(sib.QuestionNo)]++
+		}
+		sibSlotKey := func(sib sqlcgen.QuestionResult) string {
+			if sid := firstNonEmpty(derefStr(sib.PaperItemID), derefStr(sib.PaperQuestionID)); sid != "" {
+				return "slot:" + sid
+			}
+			nk := NormalizeQuestionNo(sib.QuestionNo)
+			if sibNormCnt[nk] > 1 && sib.ID != "" {
+				return "row:" + sib.ID
+			}
+			return nk
+		}
+		orderedSibs := append([]sqlcgen.QuestionResult(nil), siblings...)
+		sort.Slice(orderedSibs, func(i, j int) bool {
+			if orderedSibs[i].OrderIndex != orderedSibs[j].OrderIndex {
+				return orderedSibs[i].OrderIndex < orderedSibs[j].OrderIndex
+			}
+			return orderedSibs[i].ID < orderedSibs[j].ID
+		})
+		auditIn := make([]RegionAuditRow, 0, len(orderedSibs))
+		for _, sib := range orderedSibs {
+			sk := sibSlotKey(sib)
 			if sib.ID == liveRow.ID {
-				auditIn = append(auditIn, GradedQuestion{
-					QuestionNo: targetAuditNo, Page: checked.Page, Pages: checked.Pages,
+				auditIn = append(auditIn, RegionAuditRow{
+					SlotKey: sk, QuestionNo: liveRow.QuestionNo, Page: checked.Page, Pages: checked.Pages,
 					AnchorY: checked.AnchorY, AnswerRegions: stripRegionWarnings(checked.AnswerRegions),
 				})
 			} else {
@@ -159,14 +180,14 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 				var sr []AnswerRegion
 				_ = json.Unmarshal(sib.Pages, &sp)
 				_ = json.Unmarshal(sib.AnswerRegions, &sr)
-				auditIn = append(auditIn, GradedQuestion{
-					QuestionNo: sibAuditNo, Page: int(sib.Page), Pages: sp, AnchorY: sib.AnchorY,
+				auditIn = append(auditIn, RegionAuditRow{
+					SlotKey: sk, QuestionNo: sib.QuestionNo, Page: int(sib.Page), Pages: sp, AnchorY: sib.AnchorY,
 					AnswerRegions: stripRegionWarnings(sr),
 				})
 			}
 		}
-		auditMap := AuditSubmissionAnswerRegions(auditIn)
-		targetWarn := FormatPositionWarning(auditMap[NormalizeQuestionNo(targetAuditNo)])
+		auditMap := AuditSubmissionAnswerRegionRows(auditIn)
+		targetWarn := FormatPositionWarning(auditMap[sibSlotKey(*liveRow)])
 		if targetWarn == "" {
 			targetWarn = ExtractResultPositionWarning(checked)
 		}
@@ -269,7 +290,7 @@ func (w *RegradeQuestionWorker) commitRegradeTx(ctx context.Context, in regradeC
 			if sib.ID == liveRow.ID {
 				continue
 			}
-			nextWarn := FormatPositionWarning(auditMap[NormalizeQuestionNo(sib.QuestionNo)])
+			nextWarn := FormatPositionWarning(auditMap[sibSlotKey(sib)])
 			var sr []AnswerRegion
 			var sm *AIMeta
 			_ = json.Unmarshal(sib.AnswerRegions, &sr)

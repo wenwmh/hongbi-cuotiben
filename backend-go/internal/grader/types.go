@@ -53,16 +53,16 @@ type StandardPartItem struct {
 
 // StandardItem represents a formal paper question or solved draft standard passed to grading/recheck.
 type StandardItem struct {
-	PaperItemID   string             `json:"-"`
-	Page          int                `json:"page,omitempty"`
-	No            string             `json:"no"`
-	Kind          string             `json:"kind,omitempty"`
-	MaxScore      float64            `json:"maxScore"`
-	StemLatex     string             `json:"stemLatex"`
-	AnswerLatex   string             `json:"answerLatex"`
-	AnalysisLatex string             `json:"analysisLatex"`
-	Rubric        []RubricItem       `json:"rubric,omitempty"`
-	Parts         []StandardPartItem `json:"parts,omitempty"`
+	PaperItemID        string             `json:"-"`
+	Page               int                `json:"page,omitempty"`
+	No                 string             `json:"no"`
+	Kind               string             `json:"kind,omitempty"`
+	MaxScore           float64            `json:"maxScore"`
+	StemLatex          string             `json:"stemLatex"`
+	AnswerLatex        string             `json:"answerLatex"`
+	AnalysisLatex      string             `json:"analysisLatex"`
+	Rubric             []RubricItem       `json:"rubric,omitempty"`
+	Parts              []StandardPartItem `json:"parts,omitempty"`
 	AnswerSource       string             `json:"-"`
 	HasConflict        bool               `json:"-"`
 	UnverifiedGeometry bool               `json:"-"`

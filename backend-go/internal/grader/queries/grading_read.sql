@@ -7,7 +7,7 @@ WHERE id = $1;
 SELECT id, username, display_name, role, disabled, prefs, created_at
 FROM users
 WHERE id = $1
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: GetProviderByID :one
 SELECT id, owner_id, name, api, base_url, model, thinking, embedding_model, encrypted_key, shared, input_cost, output_cost, created_at

@@ -16,26 +16,105 @@ func addAuditFinding(m map[string][]RegionAuditFinding, key string, f RegionAudi
 	m[key] = append(m[key], f)
 }
 
+func effectiveSlotKey(r RegionAuditRow) string {
+	if k := strings.TrimSpace(r.SlotKey); k != "" {
+		return k
+	}
+	return NormalizeQuestionNo(r.QuestionNo)
+}
+
+func buildRegionAuditRows(rows []GradedQuestion) []RegionAuditRow {
+	normCnt := make(map[string]int, len(rows))
+	for _, row := range rows {
+		normCnt[NormalizeQuestionNo(row.QuestionNo)]++
+	}
+	out := make([]RegionAuditRow, len(rows))
+	for i, row := range rows {
+		nk := NormalizeQuestionNo(row.QuestionNo)
+		sk := nk
+		if row.PaperItemID != "" {
+			sk = "slot:" + row.PaperItemID
+		} else if normCnt[nk] > 1 {
+			sk = fmt.Sprintf("idx:%d:%s", i, nk)
+		}
+		out[i] = RegionAuditRow{
+			SlotKey:       sk,
+			QuestionNo:    row.QuestionNo,
+			Page:          row.Page,
+			Pages:         row.Pages,
+			AnchorY:       row.AnchorY,
+			AnswerRegions: row.AnswerRegions,
+		}
+	}
+	return out
+}
+
 // AuditSubmissionAnswerRegions mirrors auditSubmissionAnswerRegions in regionGuardrails.ts.
 func AuditSubmissionAnswerRegions(rows []GradedQuestion) map[string][]RegionAuditFinding {
+	return AuditSubmissionAnswerRegionRows(buildRegionAuditRows(rows))
+}
+
+// AuditSubmissionAnswerRegionRows audits spatial regions keyed by each row's unique SlotKey
+// while keeping human-readable QuestionNo for warning text and sequence checks.
+func AuditSubmissionAnswerRegionRows(rows []RegionAuditRow) map[string][]RegionAuditFinding {
 	findings := make(map[string][]RegionAuditFinding)
 	if len(rows) == 0 {
 		return findings
 	}
 	type indexedRow struct {
-		row         GradedQuestion
+		row         RegionAuditRow
 		key         string
+		normQNo     string
 		parentKey   string
+		subLabel    string
+		moduleScope string
 		seq         *parsedSectionSeq
 		workRegions []AnswerRegion
 	}
+	sameParentScope := func(a, b indexedRow) bool {
+		if a.parentKey == "" || a.parentKey != b.parentKey || a.moduleScope != b.moduleScope {
+			return false
+		}
+		if a.normQNo == b.normQNo {
+			return false
+		}
+		return a.subLabel != "" || b.subLabel != ""
+	}
+	seenNormSlot := make(map[string]string, len(rows))
+	hasDupNormNo := false
+	for _, r := range rows {
+		nk := NormalizeQuestionNo(r.QuestionNo)
+		ek := effectiveSlotKey(r)
+		if prev, ok := seenNormSlot[nk]; ok && prev != ek {
+			hasDupNormNo = true
+			break
+		}
+		seenNormSlot[nk] = ek
+	}
 	indexed := make([]indexedRow, len(rows))
+	curMod, lastMainNum := 1, 0
+	seenInMod := make(map[string]bool)
 	for i, row := range rows {
+		nk := NormalizeQuestionNo(row.QuestionNo)
 		parsed := ParseHierarchicalQuestionNo(row.QuestionNo)
 		seq := parseNumericSequenceInfo(row.QuestionNo)
 		pKey := parsed.NormParentNo
 		if seq != nil {
 			pKey = seq.parentKey
+		}
+		modScope := ""
+		if modNum, ok := extractModuleNumber(row.QuestionNo); ok {
+			modScope = fmt.Sprintf("m%d", modNum)
+		} else if hasDupNormNo {
+			if seenInMod[nk] || (seq != nil && lastMainNum > 0 && seq.mainNum < lastMainNum) {
+				curMod++
+				seenInMod = make(map[string]bool)
+			}
+			seenInMod[nk] = true
+			if seq != nil {
+				lastMainNum = seq.mainNum
+			}
+			modScope = fmt.Sprintf("mod:%d", curMod)
 		}
 		var work []AnswerRegion
 		for _, r := range row.AnswerRegions {
@@ -43,7 +122,10 @@ func AuditSubmissionAnswerRegions(rows []GradedQuestion) map[string][]RegionAudi
 				work = append(work, r)
 			}
 		}
-		indexed[i] = indexedRow{row: row, key: NormalizeQuestionNo(row.QuestionNo), parentKey: pKey, seq: seq, workRegions: work}
+		indexed[i] = indexedRow{
+			row: row, key: effectiveSlotKey(row), normQNo: nk, parentKey: pKey,
+			subLabel: parsed.SubLabel, moduleScope: modScope, seq: seq, workRegions: work,
+		}
 	}
 	type pageEntry struct {
 		item        indexedRow
@@ -74,7 +156,7 @@ func AuditSubmissionAnswerRegions(rows []GradedQuestion) map[string][]RegionAudi
 		for i := 0; i < len(entries); i++ {
 			for j := i + 1; j < len(entries); j++ {
 				a, b := entries[i], entries[j]
-				if a.item.key == b.item.key || a.item.parentKey == b.item.parentKey {
+				if a.item.key == b.item.key || sameParentScope(a.item, b.item) {
 					continue
 				}
 				overlapped := false
@@ -114,7 +196,7 @@ func AuditSubmissionAnswerRegions(rows []GradedQuestion) map[string][]RegionAudi
 		for i := 0; i < len(ordered); i++ {
 			for j := i + 1; j < len(ordered); j++ {
 				ea, la := ordered[i], ordered[j]
-				if ea.item.seq.section != la.item.seq.section || ea.item.parentKey == la.item.parentKey {
+				if ea.item.moduleScope != la.item.moduleScope || ea.item.seq.section != la.item.seq.section || ea.item.parentKey == la.item.parentKey {
 					continue
 				}
 				inv := false
@@ -153,7 +235,7 @@ func AuditSubmissionAnswerRegions(rows []GradedQuestion) map[string][]RegionAudi
 		for i := 0; i < len(fbs); i++ {
 			for j := i + 1; j < len(fbs); j++ {
 				a, b := fbs[i], fbs[j]
-				if a.item.parentKey == b.item.parentKey {
+				if a.item.key == b.item.key || sameParentScope(a.item, b.item) {
 					continue
 				}
 				bA, bB := a.clusters[0].bbox, b.clusters[0].bbox
@@ -223,7 +305,7 @@ func AuditSubmissionAnswerRegions(rows []GradedQuestion) map[string][]RegionAudi
 		for p := range pSet {
 			onlyPage = p
 		}
-		bySection[it.seq.section] = append(bySection[it.seq.section], singleEntry{item: it, mainNum: it.seq.mainNum, page: onlyPage})
+		bySection[it.moduleScope+"|"+it.seq.section] = append(bySection[it.moduleScope+"|"+it.seq.section], singleEntry{item: it, mainNum: it.seq.mainNum, page: onlyPage})
 	}
 	for _, list := range bySection {
 		type seqNode struct {
@@ -324,13 +406,14 @@ func FormatPositionWarning(list []RegionAuditFinding) string {
 }
 
 func ApplyAnswerRegionGuardrails(rows []GradedQuestion) []GradedQuestion {
-	findingsMap := AuditSubmissionAnswerRegions(rows)
+	auditRows := buildRegionAuditRows(rows)
+	findingsMap := AuditSubmissionAnswerRegionRows(auditRows)
 	out := append([]GradedQuestion(nil), rows...)
 	if len(findingsMap) == 0 {
 		return out
 	}
 	for i := range out {
-		list := findingsMap[NormalizeQuestionNo(out[i].QuestionNo)]
+		list := findingsMap[effectiveSlotKey(auditRows[i])]
 		if len(list) == 0 {
 			continue
 		}

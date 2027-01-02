@@ -26,7 +26,7 @@ func TestRecheckRetryAndReportRevisionPG(t *testing.T) {
 			calls++
 			data, err := req.Validate(map[string]any{"results": []map[string]any{{
 				"question_no": "1", "page": 1, "pages": []int{1}, "verdict": "correct", "score": 4, "max_score": 4,
-				"student_answer_latex": "x=9", "comment": "列式正确", "needs_review": true,
+				"student_answer_latex": "x=9", "comment": "列式正确", "needs_review": false,
 			}}})
 			return &agent.RunResult{Data: data}, err
 		},
