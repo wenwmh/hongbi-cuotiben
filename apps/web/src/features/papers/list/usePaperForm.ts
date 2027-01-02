@@ -149,7 +149,7 @@ export function usePaperForm(prefs: User['prefs'] | undefined, showList: boolean
     answerDocxFile, setAnswerDocxFile, docxUseAi, setDocxUseAi, handlePickDocxFile,
     handleIncomingVisualFiles, handleIncomingAnswerFiles, extractTemplatesQuery, extractTemplates,
     effectiveDefaultExtractId, promptTemplateId, extractPromptOptions, closeCreateDialog, clearErrors,
-    omitPromptTemplate: extractTemplatesQuery.isError && promptTemplateOverride === null,
+    omitPromptTemplate: promptTemplateOverride === null,
   };
 }
 

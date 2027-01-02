@@ -10,7 +10,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
@@ -108,8 +107,8 @@ func (s *Service) handleAssemblePaper(w http.ResponseWriter, r *http.Request) er
 			if q.OwnerID != actor.ID {
 				return assembleOutcome{}, errForbidden("没有权限")
 			}
-			if q.PoolStatus == "incomplete" || !canAssembleFigures(q) {
-				return assembleOutcome{}, errConflict("题目内容或矢量配图缺失，请先完成审校")
+			if q.PoolStatus != "verified" || !canAssembleFigures(q) || findUnresolvedAnalysisWarning(q.AnalysisLatex, parseQuestionParts(q.Parts)) != "" {
+				return assembleOutcome{}, errConflict("题目尚未完成审定入库或存在待消解冲突/配图缺失，请先确认入库后再组正式试卷")
 			}
 			qByID[q.ID] = q
 		}
@@ -206,11 +205,8 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		qtx := s.q.WithTx(tx)
 
-		livePaper, err := qtx.LockPaperByID(r.Context(), paperID)
+		livePaper, batches, err := lockPaperBatchesTx(r.Context(), qtx, paperID)
 		if err != nil {
-			if db.IsNotFound(err) {
-				return nil, errNotFound("记录不存在")
-			}
 			return nil, err
 		}
 		if err := checkOwner(actor, livePaper.OwnerID); err != nil {
@@ -219,8 +215,7 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 		if livePaper.Status != "done" {
 			return nil, errConflict("试卷尚未完成")
 		}
-		// Strict global lock order: paper_items(COLLATE "C")
-		if _, err := qtx.LockPaperItemsByPaper(r.Context(), sqlcgen.LockPaperItemsByPaperParams{PaperID: livePaper.ID, Column2: ""}); err != nil {
+		if err := guardPaperSortTx(r.Context(), tx, qtx, livePaper, batches); err != nil {
 			return nil, err
 		}
 		cur, err := qtx.ListPaperQuestionsByPaperID(r.Context(), livePaper.ID)

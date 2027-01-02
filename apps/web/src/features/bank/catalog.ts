@@ -118,6 +118,13 @@ export function requiresReview(q: BankQuestion) {
   );
 }
 
+export function isAssemblablePoolQuestion(q: PoolQuestionView) {
+  if (q.poolStatus !== 'verified' || needsVector(q)) return false;
+  const hasWarn = (text?: string | null) =>
+    Boolean(text && (text.includes('冲突待核') || text.includes('未经数值沙箱验证')));
+  return !hasWarn(q.analysisLatex) && !(q.parts ?? []).some((p) => hasWarn(p.analysisLatex));
+}
+
 export async function loadCatalog(params: PageParams, signal: AbortSignal) {
   const rows = new Map<string, PoolQuestionView>();
   const limit = params.summary ? 200 : pageSize;

@@ -8,6 +8,7 @@ import { FloatingBulkBar } from '@/components/FloatingBulkBar';
 import { Button } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import { BatchProgress, SelectVisible } from './LibraryBatch';
+import { isAssemblablePoolQuestion } from '../bank/catalog';
 import type { useQuestionManagement } from './useQuestionManagement';
 
 export function QuestionReferencePill({
@@ -93,6 +94,8 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
   const count = manage.selected.length;
   const hidden = selected.length - count;
   const incomplete = selected.filter((q) => q.poolStatus === 'incomplete').length;
+  const unverified = selected.filter((q) => !isAssemblablePoolQuestion(q)).length;
+  const readyCount = selected.length - unverified;
   const deleting = selected.some((q) => manage.batch.busy(q.id) && manage.batch.byId.get(q.id)?.action === '删除题目');
   return (
     <div data-slot="pool-assemble-bar" className={cn(
@@ -115,10 +118,16 @@ export function QuestionActions({ manage, items, selected, score, assemble }: {
         </Button>
         <Button size="sm" variant="primary"
           className="bg-[var(--bg-surface)] px-3 font-semibold text-[var(--ink-primary)] hover:bg-[var(--brand-tint)] max-sm:min-h-[40px]"
-          disabled={selected.length === incomplete || deleting} onClick={assemble}>一键组卷</Button>
+          disabled={readyCount === 0 || deleting} onClick={assemble}>一键组卷</Button>
       </FloatingBulkBar>
       {hidden > 0 && <p className="mt-1">本页已选 {count} 题，入库和删除仅限本页。另 {hidden} 题仅参与组卷。</p>}
-      {incomplete > 0 && <p className="mt-1">{incomplete} 道待补全题将跳过入库和组卷，可组卷 {selected.length - incomplete} 题。</p>}
+      {unverified > 0 && (
+        <p className="mt-1">
+          {incomplete > 0 ? `${incomplete} 道待补全题将跳过入库和组卷，` : ''}
+          {unverified - incomplete > 0 ? `${unverified - incomplete} 道待确认题需先入库，` : ''}
+          可组卷 {readyCount} 题。
+        </p>
+      )}
       <BatchProgress batch={manage.batch} />
     </div>
   );

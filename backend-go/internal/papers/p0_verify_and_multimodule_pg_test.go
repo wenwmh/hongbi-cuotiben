@@ -67,25 +67,46 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		"answerSource":  "teacher",
 	})
 
-	asmRec := f.doJSON(http.MethodPost, "/papers/assemble", map[string]any{
-		"title":   "校对晋升闭环卷",
+	// Formal library assembly MUST reject unverified candidate / conflict-warning questions with 409 Conflict!
+	asmBlocked := f.doJSON(http.MethodPost, "/papers/assemble", map[string]any{
+		"title":   "未审校组卷拦截验证",
 		"subject": "数学",
 		"items": []map[string]any{
 			{"questionId": qConflict.ID, "no": "1", "maxScore": 5},
 			{"questionId": qPartWarn.ID, "no": "2", "maxScore": 10},
 		},
 	}, cookie)
-	if asmRec.Code != http.StatusCreated {
-		t.Fatalf("assemble failed: %d %s", asmRec.Code, asmRec.Body.String())
+	if asmBlocked.Code != http.StatusConflict {
+		t.Fatalf("assemble with unverified candidate questions must return 409, got %d %s", asmBlocked.Code, asmBlocked.Body.String())
 	}
-	asm := decodeBody[struct {
-		Paper     papers.PaperView           `json:"paper"`
-		Questions []papers.PaperQuestionView `json:"questions"`
-	}](t, asmRec)
-	pq1, pq2 := asm.Questions[0], asm.Questions[1]
+
+	// Seed an extracted paper (source_kind='visual') and attach the two candidate questions for editor proofreading.
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	paperID := uuid.NewString()
+	if _, err := f.pg.Pool.Exec(ctx,
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, status, source_kind, created_at, updated_at)
+		 VALUES ($1, 't1', '校对晋升闭环卷', '数学', '[]'::jsonb, '[]'::jsonb, 'done', 'visual', $2, $2)`,
+		paperID, now,
+	); err != nil {
+		t.Fatalf("seed visual paper: %v", err)
+	}
+	addRef := func(qid, no string, maxScore float64) papers.PaperQuestionView {
+		t.Helper()
+		rec := f.doJSON(http.MethodPost, "/papers/"+paperID+"/questions", map[string]any{
+			"questionId": qid, "no": no, "maxScore": maxScore,
+		}, cookie)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("add candidate ref to visual paper failed: %d %s", rec.Code, rec.Body.String())
+		}
+		return decodeBody[papers.PaperQuestionView](t, rec)
+	}
+	pq1 := addRef(qConflict.ID, "1", 5)
+	pq2 := addRef(qPartWarn.ID, "2", 10)
+	asm := struct {
+		Paper papers.PaperView
+	}{Paper: papers.PaperView{ID: paperID}}
 
 	// Seed linked mistakes (teacher mistake + published/show_answers student mistake) with scrubbed analysis.
-	now := time.Now().UTC().Truncate(time.Millisecond)
 	clsID, batchID, subID, resID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	tMisID, sMisID := uuid.NewString(), uuid.NewString()
 	for _, stmt := range []struct {
@@ -124,18 +145,30 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		t.Fatalf("blocked confirm must keep mistakes.analysis_latex empty, got teacher=%q student=%q", tAnaBlocked, sAnaBlocked)
 	}
 
-	// Editing non-answer fields (e.g. maxScore) on candidate+none question carrying unverified analysis must NOT leak into mistakes!
-	_, _ = f.pg.Pool.Exec(ctx, `UPDATE questions SET answer_source='none' WHERE id=$1`, qConflict.ID)
-	recScoreEdit := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pq1.ID, map[string]any{
+	// Mutating scoring/structural contract (maxScore / sort) on a published+graded paper in errata mode MUST return 409 Conflict!
+	recScoreBlocked := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pq1.ID, map[string]any{
 		"maxScore": 6,
 	}, cookie)
-	if recScoreEdit.Code != http.StatusOK {
-		t.Fatalf("score edit on candidate+none failed: %d %s", recScoreEdit.Code, recScoreEdit.Body.String())
+	if recScoreBlocked.Code != http.StatusConflict {
+		t.Fatalf("errata maxScore mutation on published/graded paper must return 409, got %d %s", recScoreBlocked.Code, recScoreBlocked.Body.String())
+	}
+	recSortBlocked := f.doJSON(http.MethodPost, "/papers/"+asm.Paper.ID+"/questions/sort", nil, cookie)
+	if recSortBlocked.Code != http.StatusConflict {
+		t.Fatalf("sort on published/graded paper must return 409, got %d %s", recSortBlocked.Code, recSortBlocked.Body.String())
+	}
+
+	// Pure non-scoring errata (e.g. knowledgePoints) on candidate+none question carrying unverified analysis succeeds (200) and must NOT leak into mistakes!
+	_, _ = f.pg.Pool.Exec(ctx, `UPDATE questions SET answer_source='none' WHERE id=$1`, qConflict.ID)
+	recPureErrata := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pq1.ID, map[string]any{
+		"knowledgePoints": []string{"一元一次方程"},
+	}, cookie)
+	if recPureErrata.Code != http.StatusOK {
+		t.Fatalf("pure errata on candidate+none failed: %d %s", recPureErrata.Code, recPureErrata.Body.String())
 	}
 	_ = f.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id=$1`, tMisID).Scan(&tAnaBlocked)
 	_ = f.pg.Pool.QueryRow(ctx, `SELECT analysis_latex FROM mistakes WHERE id=$1`, sMisID).Scan(&sAnaBlocked)
 	if tAnaBlocked != "" || sAnaBlocked != "" {
-		t.Fatalf("score edit on candidate+none leaked unverified analysis to mistakes: teacher=%q student=%q", tAnaBlocked, sAnaBlocked)
+		t.Fatalf("pure errata on candidate+none leaked unverified analysis to mistakes: teacher=%q student=%q", tAnaBlocked, sAnaBlocked)
 	}
 	_, _ = f.pg.Pool.Exec(ctx, `UPDATE questions SET answer_source='ai_generated' WHERE id=$1`, qConflict.ID)
 

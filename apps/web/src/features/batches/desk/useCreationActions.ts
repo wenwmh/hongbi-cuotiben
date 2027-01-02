@@ -29,7 +29,7 @@ export function useCreationActions(
     quickGradePendingRef, quickCreatedStrategyRef,
   } = form;
   const {
-    gradeTemplatesQuery, selectedAsgnClass, asgnTitle, asgnPapers, assigningForAnotherTeacher,
+    selectedAsgnClass, asgnTitle, asgnPapers, assigningForAnotherTeacher,
     asgnPromptTemplateId, highRes, solveBeforeGrade, recheckMode,
   } = options;
   const { createAssignmentMutation, isCreateSubmitting } = create;
@@ -127,7 +127,7 @@ export function useCreationActions(
 
     const omitPromptTemplate = assigningForAnotherTeacher
       ? asgnPromptTemplateOverride == null
-      : gradeTemplatesQuery.isError && promptTemplateOverride === null;
+      : promptTemplateOverride === null;
     const base: Omit<CreateAssignmentInput, 'attachments'> = {
       classId: asgnClassId,
       title: trimmedTitle,

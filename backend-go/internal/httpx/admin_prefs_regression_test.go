@@ -210,3 +210,30 @@ func TestDualAdminConcurrentMutualDisableProtection(t *testing.T) {
 		t.Fatalf("site locked out with 0 active admins after concurrent mutual disable (codes=%v)", codes)
 	}
 }
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestAdminUpgradeStudentToTeacherUpgradesLegacyRecheckModeOff(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	f.seedUser("u-adm-up", "admin_up", "admin", "AdminUpPass12345!", false, now)
+	f.seedUser("u-stu-up", "stu_up", "student", "StudentUpPass12345!", false, now)
+	if _, err := f.pg.Pool.Exec(ctx,
+		`UPDATE users SET prefs = '{"locale":"zh-CN","defaultRecheckMode":"off"}'::jsonb WHERE id = 'u-stu-up'`,
+	); err != nil {
+		t.Fatalf("seed legacy student prefs: %v", err)
+	}
+
+	adminCookie := f.loginAs("admin_up", "AdminUpPass12345!")
+	rec := f.do(http.MethodPatch, "/admin/users/u-stu-up", map[string]any{"role": "teacher"}, adminCookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upgrade student to teacher failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var gotMode string
+	if err := f.pg.Pool.QueryRow(ctx, `SELECT coalesce(prefs->>'defaultRecheckMode', '') FROM users WHERE id = 'u-stu-up'`).Scan(&gotMode); err != nil {
+		t.Fatalf("query upgraded prefs: %v", err)
+	}
+	if gotMode != "smart" {
+		t.Fatalf("expected upgraded teacher defaultRecheckMode='smart', got %q (body=%s)", gotMode, rec.Body.String())
+	}
+}

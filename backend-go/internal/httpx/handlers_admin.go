@@ -325,6 +325,23 @@ func (s *Server) handleAdminPatchUser(w http.ResponseWriter, r *http.Request) er
 		if updErr != nil {
 			return updErr
 		}
+		if live.Role == "student" && (role == "teacher" || role == "admin") {
+			var nextPrefs []byte
+			if err := tx.QueryRow(r.Context(),
+				`UPDATE users
+				 SET prefs = CASE
+				   WHEN jsonb_typeof(prefs) = 'object' AND prefs->>'defaultRecheckMode' = 'off'
+				     THEN jsonb_set(prefs, '{defaultRecheckMode}', '"smart"'::jsonb, true)
+				   ELSE prefs
+				 END
+				 WHERE id = $1
+				 RETURNING prefs`,
+				live.ID,
+			).Scan(&nextPrefs); err != nil {
+				return err
+			}
+			updated.Prefs = nextPrefs
+		}
 		if live.Role == "admin" && !live.Disabled && (role != "admin" || disabled) {
 			activeAdmins, cntErr := q.CountActiveAdmins(r.Context())
 			if cntErr != nil {

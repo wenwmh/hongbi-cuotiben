@@ -25,11 +25,11 @@ export function useCreateAssessment(
     setAsgnAttachments, setAsgnAllowResubmit, setAsgnShowAnswers, setAsgnFormError, setClassUpload,
     quickFiles,
   } = form;
-  const { gradeTemplatesQuery, promptTemplateId, highRes, solveBeforeGrade, recheckMode } = options;
+  const { promptTemplateId, highRes, solveBeforeGrade, recheckMode } = options;
 
   const createBatchMutation = useMutation({
     mutationFn: async () => {
-      const omitPromptTemplate = gradeTemplatesQuery.isError && promptTemplateOverride === null;
+      const omitPromptTemplate = promptTemplateOverride === null;
       let uploadedRefs: Awaited<ReturnType<typeof prepareMultipartFiles>> = [];
       let uploadOptions:
         | { signal: AbortSignal; onProgress: (percent: number) => void }

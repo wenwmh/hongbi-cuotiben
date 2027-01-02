@@ -233,7 +233,7 @@ func (s *Service) execPatchPaperQuestion(w http.ResponseWriter, r *http.Request,
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		qtx := s.q.WithTx(tx)
 
-		args, err := prepareQuestionEditTx(r.Context(), qtx, editPrepInput{
+		args, err := prepareQuestionEditTx(r.Context(), tx, qtx, editPrepInput{
 			actor: actor, pid: pid, qid: qid, mode: mode, req: req,
 			expTime: expTime, hasExp: hasExp, setSvg: setSvg, valSvg: valSvg,
 			setTikz: setTikz, valTikz: valTikz, setCap: setCap, valCap: valCap,

@@ -123,13 +123,14 @@ export function useGradingOptions(
       ),
     [asgnTargetOwnerId, me?.id, me?.prefs, asgnGradeTemplates],
   );
-  const defaultHighRes = Boolean(me?.prefs.defaultHighRes);
-  const defaultSolveBeforeGrade = Boolean(me?.prefs.defaultSolveBeforeGrade);
+  const assigningForAnotherTeacher = Boolean(asgnTargetOwnerId && asgnTargetOwnerId !== me?.id);
+  const ownerPrefs = createMode === 'assignment' && assigningForAnotherTeacher ? undefined : me?.prefs;
+  const defaultHighRes = Boolean(ownerPrefs?.defaultHighRes);
+  const defaultSolveBeforeGrade = Boolean(ownerPrefs?.defaultSolveBeforeGrade);
   const defaultRecheckMode: 'off' | 'smart' =
-    me?.prefs.defaultRecheckMode === 'off' ? 'off' : 'smart';
+    ownerPrefs?.defaultRecheckMode === 'off' ? 'off' : 'smart';
 
   const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
-  const assigningForAnotherTeacher = Boolean(asgnTargetOwnerId && asgnTargetOwnerId !== me?.id);
   const asgnPromptTemplateId = assigningForAnotherTeacher
     ? asgnPromptTemplateOverride ?? undefined
     : promptTemplateOverride ?? asgnEffectiveDefaultGradeId;

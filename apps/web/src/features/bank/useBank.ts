@@ -14,6 +14,7 @@ import { sourceOf } from '../mistakes/assessment';
 import {
   category,
   classRate,
+  isAssemblablePoolQuestion,
   listQuestions,
   type BankQuestion,
   difficulty,
@@ -159,7 +160,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const key = JSON.stringify([params, filters, similar?.id, classroom?.id]);
   const manage = useQuestionManagement(items, selectedMap, setSelectedMap, key);
   const selected = [...selectedMap.values()];
-  const ready = selected.filter((q) => q.poolStatus !== 'incomplete');
+  const ready = selected.filter(isAssemblablePoolQuestion);
   const sections = groupQuestions(ready);
   const score = total(sections.flatMap((s) => s.items));
   const waiting = useMemo(() => catalog.filter(requiresReview).length, [catalog]);

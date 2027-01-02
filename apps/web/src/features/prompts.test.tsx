@@ -475,8 +475,9 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
     fireEvent.change(dialog.getByPlaceholderText(/八年级 3 班/), { target: { value: '周练' } });
     fireEvent.click(dialog.getByRole('button', { name: '创建并进入阅卷' }));
     await waitFor(() => expect(mockApi.createBatch).toHaveBeenCalledWith(
-      expect.objectContaining({ promptTemplateId: CUSTOM_GRADE.id }),
+      expect.objectContaining({ title: '周练' }),
     ));
+    expect('promptTemplateId' in (mockApi.createBatch.mock.calls[0][0] as Record<string, unknown>)).toBe(false);
   });
 
   it('代教师发布沿用任课教师要求时省略模板字段，失败后保留显式严格版并可重试', async () => {
@@ -753,7 +754,6 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
       expect(mockApi.createPaper).toHaveBeenCalledWith(
         expect.objectContaining({
           title: '高一物理期末卷',
-          promptTemplateId: 'custom-extract-1',
         }),
         expect.objectContaining({
           signal: expect.any(AbortSignal),
@@ -761,6 +761,7 @@ describe('PR #3A Prompt 模板库与 2400px 高清直批前端改造', () => {
         }),
       );
     });
+    expect('promptTemplateId' in (mockApi.createPaper.mock.calls[0][0] as Record<string, unknown>)).toBe(false);
     papersView.unmount();
 
     // 试卷校对台切换提取模板

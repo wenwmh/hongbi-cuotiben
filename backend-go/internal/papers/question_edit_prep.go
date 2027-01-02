@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
@@ -39,7 +40,7 @@ func hasNonNullJSON(raw []byte) bool {
 	return len(t) > 0 && !bytes.Equal(t, []byte("null"))
 }
 
-func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPrepInput) (editWriteArgs, error) {
+func prepareQuestionEditTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queries, in editPrepInput) (editWriteArgs, error) {
 	prePQ, err := qtx.GetPaperQuestionByID(ctx, in.qid)
 	if err != nil {
 		if db.IsNotFound(err) {
@@ -54,6 +55,7 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	var livePaper sqlcgen.Paper
 	var lockedPapers map[string]sqlcgen.Paper
 	var livePoolQ *sqlcgen.LockQuestionsByIDsRow
+	var errataState errataLockedState
 
 	if in.mode == "fork_variant" {
 		lp, batches, err := lockPaperBatchesTx(ctx, qtx, in.pid)
@@ -74,25 +76,19 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		if err := assertPaperIdleTx(ctx, qtx, livePaper, batches, "试卷正在使用中，无法替换原题。请在题库另存为独立变式，保留原卷，再用变式新建试卷。"); err != nil {
 			return editWriteArgs{}, err
 		}
-	} else if prePQ.QuestionID != "" {
-		lq, lpMap, err := lockPapersAndQuestionTx(ctx, qtx, prePQ.QuestionID, []string{in.pid})
+	} else {
+		lq, lpMap, st, err := lockErrataPapersQuestionAndBatchesTx(ctx, tx, qtx, prePQ.QuestionID, []string{in.pid})
 		if err != nil {
 			return editWriteArgs{}, err
 		}
 		livePoolQ = lq
 		lockedPapers = lpMap
+		errataState = st
 		lp, ok := lpMap[in.pid]
 		if !ok {
 			return editWriteArgs{}, errNotFound("记录不存在")
 		}
 		livePaper = lp
-	} else {
-		lp, err := qtx.LockPaperByID(ctx, in.pid)
-		if err != nil {
-			return editWriteArgs{}, err
-		}
-		livePaper = lp
-		lockedPapers = map[string]sqlcgen.Paper{lp.ID: lp}
 	}
 
 	if err := checkOwner(in.actor, livePaper.OwnerID); err != nil {
@@ -262,6 +258,14 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	nextKind, nextStemRaw := baseKind, baseStem
 	if in.req.Kind != nil {
 		nextKind = *in.req.Kind
+	}
+	if in.mode == "errata" {
+		if err := checkErrataScoringContractTx(
+			ctx, tx, qtx, in.pid, old, livePoolQ, lockedPapers, errataState,
+			baseKind, baseParts, nextNo, nextKind, nextSlotMax, nextPoolDefMax, nextSlotOver, nextPoolParts,
+		); err != nil {
+			return editWriteArgs{}, err
+		}
 	}
 	if in.req.StemLatex != nil {
 		nextStemRaw = *in.req.StemLatex

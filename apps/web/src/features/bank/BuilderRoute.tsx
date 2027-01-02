@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { requestJson } from '@/lib/api';
 import { PaperBuilder } from '../paper-builder/PaperBuilder';
-import type { BankQuestion } from './catalog';
+import { isAssemblablePoolQuestion, type BankQuestion } from './catalog';
 import type { BankState } from './useBank';
 
 async function loadDetails(rows: BankQuestion[], signal: AbortSignal) {
@@ -12,7 +12,7 @@ async function loadDetails(rows: BankQuestion[], signal: AbortSignal) {
     signal,
   });
   if (items.length !== rows.length || items.some((q, i) =>
-    q.id !== rows[i].id || q.updatedAt !== rows[i].updatedAt || q.poolStatus === 'incomplete'
+    q.id !== rows[i].id || q.updatedAt !== rows[i].updatedAt || !isAssemblablePoolQuestion(q)
   )) {
     throw new Error('所选题目已更新，请返回题库核对试题篮。');
   }
@@ -77,8 +77,8 @@ function BuilderSession({ bank }: { bank: BankState }) {
       back={back}
       onCommitted={bank.clearReady}
       onSelectionChange={(questions) => {
-        const incomplete = bank.selected.filter((q) => q.poolStatus === 'incomplete');
-        bank.setSelectedMap(new Map([...questions, ...incomplete].map((q) => [q.id, q])));
+        const skipped = bank.selected.filter((q) => !isAssemblablePoolQuestion(q));
+        bank.setSelectedMap(new Map([...questions, ...skipped].map((q) => [q.id, q])));
       }}
     />
   );

@@ -744,7 +744,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(button('批量入库（0）')).toBeDisabled();
     expect(button('删除（0）')).toBeDisabled();
     expect(button('一键组卷')).toBeEnabled();
-    expect(screen.getByText(/可组卷 3 题/)).toBeInTheDocument();
+    expect(screen.getByText(/可组卷 1 题/)).toBeInTheDocument();
     fireEvent.click(button('上一页'));
     await screen.findByText('全选本页（4 题）');
     expect(screen.getByRole('checkbox', { name: '全选本页' })).toBeChecked();

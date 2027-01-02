@@ -144,7 +144,7 @@ export function useWordImport(form: PaperForm, { addPaper, classId }: PaperLibra
     setDocxFile(payload.docxFile);
     setAnswerDocxFile(payload.answerDocxFile);
     setDocxUseAi(payload.useAi);
-    setPromptTemplateOverride(payload.promptTemplateId);
+    setPromptTemplateOverride(payload.omitPromptTemplate ? null : payload.promptTemplateId);
     clearErrors();
     setCreateOpen(true);
   };

@@ -138,21 +138,15 @@ func (s *Service) runPatchTx(
 	lockedPapers := make(map[string]sqlcgen.LockPaperByIDRow)
 	var rebindPaperBatches []sqlcgen.Batch
 	var extraPaperID string
+	var errataKnownBatches map[string]struct{}
+	var errataBatchIDs []string
+	var errataLocks poolErrataLocks
 
 	if patch.EditMode == "errata" {
-		prePaperIDs, err := qtx.ListLinkedPaperIDsForQuestion(ctx, preID)
-		if err != nil {
-			return patchTxOutcome{}, err
-		}
-		for _, pid := range sortedUnique(prePaperIDs) {
-			pRow, err := qtx.LockPaperByID(ctx, pid)
-			if err != nil {
-				if db.IsNotFound(err) {
-					continue
-				}
-				return patchTxOutcome{}, err
-			}
-			lockedPapers[pid] = pRow
+		var lErr error
+		lockedPapers, errataKnownBatches, errataBatchIDs, lErr = lockPoolErrataContextTx(ctx, qtx, preID)
+		if lErr != nil {
+			return patchTxOutcome{}, lErr
 		}
 	} else if patch.RebindPaperItemID != "" {
 		preItem, err := qtx.GetPaperItemByID(ctx, patch.RebindPaperItemID)
@@ -216,14 +210,10 @@ func (s *Service) runPatchTx(
 	}
 
 	if patch.EditMode == "errata" {
-		postPaperIDs, err := qtx.ListLinkedPaperIDsForQuestion(ctx, live.ID)
-		if err != nil {
-			return patchTxOutcome{}, err
-		}
-		for _, pid := range postPaperIDs {
-			if _, ok := lockedPapers[pid]; !ok {
-				return patchTxOutcome{}, errLockOrderRetry
-			}
+		var vErr error
+		errataLocks, vErr = verifyAndLockPoolErrataDownstreamTx(ctx, qtx, live.ID, lockedPapers, errataKnownBatches, errataBatchIDs)
+		if vErr != nil {
+			return patchTxOutcome{}, vErr
 		}
 	}
 
@@ -250,6 +240,11 @@ func (s *Service) runPatchTx(
 	}
 	if len(nextParts) > 0 && int(math.Round(sumPartsMaxScore(nextParts)*100)) != int(math.Round(nextDefaultMax*100)) {
 		return patchTxOutcome{}, errBad("复合题总分必须等于各小问分值之和")
+	}
+	if patch.EditMode == "errata" {
+		if err := guardPoolErrataScoringContractTx(ctx, tx, qtx, live, liveParts, nextKind, nextDefaultMax, nextParts, lockedPapers, errataLocks); err != nil {
+			return patchTxOutcome{}, err
+		}
 	}
 
 	nextFigKey := live.FigureImageKey

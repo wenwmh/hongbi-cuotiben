@@ -115,19 +115,13 @@ export function AssignmentFormModal({
   const [attachmentError, setAttachmentError] = useState<string>();
   const [formError, setFormError] = useState<string>();
 
-  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me, enabled: open && mode === 'create' });
-  const providersQuery = useQuery({
-    queryKey: ['providers'],
-    queryFn: api.listProviders,
-    enabled: open && mode === 'create',
-  });
-  const gradeTemplatesQuery = useQuery({
-    queryKey: ['prompt-templates', 'grade'],
-    queryFn: () => api.listPromptTemplates('grade'),
-    enabled: open && mode === 'create',
-  });
-
+  const meQuery = useQuery({ queryKey: ['me'], queryFn: api.me });
   const me = meQuery.data;
+  const viewer = { userId: me?.id, role: me?.role };
+  const providersQuery = useQuery({ queryKey: ['providers', viewer], queryFn: api.listProviders, enabled: open && mode === 'create' });
+  const gradeTemplatesQuery = useQuery({ queryKey: ['prompt-templates', 'grade', viewer], queryFn: () => api.listPromptTemplates('grade'), enabled: open && mode === 'create' });
+  const assigningForAnother = Boolean(classOwnerId && me?.id && classOwnerId !== me.id);
+  const ownerPrefs = assigningForAnother ? undefined : me?.prefs;
   const usablePapers = useMemo(
     () => papers.filter((p) => p.status === 'done' && p.ownerId === classOwnerId),
     [papers, classOwnerId],
@@ -142,26 +136,26 @@ export function AssignmentFormModal({
   );
   const gradeTemplatesLoadState = gradeTemplatesQuery.isLoading ? 'loading' : gradeTemplatesQuery.isError ? 'error' : 'ready';
   const effectiveDefaultGradeId = useMemo(
-    () => resolveEffectiveDefaultPromptId('grade', me?.id === classOwnerId ? me?.prefs : undefined, gradeTemplates),
-    [me?.id, me?.prefs, classOwnerId, gradeTemplates],
+    () => resolveEffectiveDefaultPromptId('grade', ownerPrefs, gradeTemplates),
+    [ownerPrefs, gradeTemplates],
   );
-  const promptTemplateId = promptTemplateOverride ?? effectiveDefaultGradeId;
-  const highRes = highResOverride ?? Boolean(me?.prefs.defaultHighRes);
+  const promptTemplateId = assigningForAnother ? promptTemplateOverride ?? undefined : promptTemplateOverride ?? effectiveDefaultGradeId;
+  const highRes = highResOverride ?? Boolean(ownerPrefs?.defaultHighRes);
   const hasGroundTruth = Boolean(paperId) || referenceText.trim() !== '';
-  const solveBeforeGrade = solveBeforeGradeOverride ?? (Boolean(me?.prefs.defaultSolveBeforeGrade) || !hasGroundTruth);
-  const recheckMode: 'off' | 'smart' = recheckModeOverride ?? (me?.prefs.defaultRecheckMode === 'off' ? 'off' : 'smart');
+  const solveBeforeGrade = solveBeforeGradeOverride ?? (Boolean(ownerPrefs?.defaultSolveBeforeGrade) || !hasGroundTruth);
+  const recheckMode: 'off' | 'smart' = recheckModeOverride ?? (ownerPrefs?.defaultRecheckMode === 'off' ? 'off' : 'smart');
 
   const promptOptions = useMemo(
     () =>
       buildPromptSelectOptions(
         gradeTemplates,
         'grade',
-        effectiveDefaultGradeId,
-        undefined,
+        assigningForAnother ? undefined : effectiveDefaultGradeId,
+        assigningForAnother ? '沿用任课教师的批改要求' : undefined,
         promptTemplateId,
         gradeTemplatesLoadState,
       ),
-    [gradeTemplates, effectiveDefaultGradeId, promptTemplateId, gradeTemplatesLoadState],
+    [gradeTemplates, effectiveDefaultGradeId, promptTemplateId, gradeTemplatesLoadState, assigningForAnother],
   );
 
   // 打开弹窗时初始化表单
@@ -340,7 +334,7 @@ export function AssignmentFormModal({
       return;
     }
 
-    const omitPrompt = (Boolean(classOwnerId && me?.id && classOwnerId !== me.id) || gradeTemplatesQuery.isError) && promptTemplateOverride === null;
+    const omitPrompt = promptTemplateOverride === null;
     const base: Omit<CreateAssignmentInput, 'attachments'> = {
       classId,
       title: trimmedTitle,

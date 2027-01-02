@@ -404,3 +404,76 @@ func TestPoolTeacherOfficialAnswerSourceConflictBlockerAllStatusesPG(t *testing.
 		t.Fatalf("patch downgrading to ai_generated with conflict warning should 200, got %d %s", r.Code, r.Body.String())
 	}
 }
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestPoolErrataBlocksScoringContractMutationsOnActiveOrGradedPapersPG(t *testing.T) {
+	env := setupPGEnv(t)
+	ctx := context.Background()
+
+	rec := env.do(env.teacher1.Cookie, http.MethodPost, "/api/questions", map[string]any{
+		"poolStatus":      "verified",
+		"subject":         "数学",
+		"kind":            "written",
+		"defaultMaxScore": 10,
+		"stemLatex":       "已知函数 $f(x)=x^2-2x$",
+		"answerSource":    "teacher",
+		"parts": []map[string]any{
+			{"id": "p1", "partNo": "(1)", "maxScore": 4, "stemLatex": "求对称轴", "answerLatex": "$x=1$"},
+			{"id": "p2", "partNo": "(2)", "maxScore": 6, "stemLatex": "求最小值", "answerLatex": "$-1$"},
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create composite question: %d %s", rec.Code, rec.Body.String())
+	}
+	q := decodeJSON[struct {
+		Question pool.PoolQuestionView `json:"question"`
+	}](t, rec).Question
+
+	paperID, slotIDs := seedPaperWithSlots(t, env.pg.Pool, env.teacher1.ID, "期末统考卷", "done", []string{q.ID})
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	batchID := uuid.NewString()
+	subID := uuid.NewString()
+	resID := uuid.NewString()
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO batches (id, owner_id, title, paper_id, published, created_at) VALUES ($1, $2, '已发布统考', $3, true, $4)`, []any{batchID, env.teacher1.ID, paperID, now}},
+		{`INSERT INTO submissions (id, batch_id, label, source_files, status, created_at, updated_at) VALUES ($1, $2, '张三', '[]'::jsonb, 'done', $3, $3)`, []any{subID, batchID, now}},
+		{`INSERT INTO question_results (id, submission_id, paper_item_id, paper_question_id, question_id, order_index, question_no, verdict, score, max_score, status, updated_at) VALUES ($1, $2, $3, $3, $4, 0, '1', 'correct', 10, 10, 'ok', $5)`, []any{resID, subID, slotIDs[0], q.ID, now}},
+	} {
+		if _, err := env.pg.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
+			t.Fatalf("seed graded batch: %v", err)
+		}
+	}
+
+	// Changing defaultMaxScore or part structure/scores in errata mode MUST 409!
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+q.ID, map[string]any{
+		"defaultMaxScore": 12,
+		"parts": []map[string]any{
+			{"id": "p1", "partNo": "(1)", "maxScore": 6, "stemLatex": "求对称轴", "answerLatex": "$x=1$"},
+			{"id": "p2", "partNo": "(2)", "maxScore": 6, "stemLatex": "求最小值", "answerLatex": "$-1$"},
+		},
+	}); r.Code != http.StatusConflict {
+		t.Fatalf("errata score mutation on published/graded paper must 409, got %d %s", r.Code, r.Body.String())
+	}
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+q.ID, map[string]any{
+		"parts": []map[string]any{
+			{"id": "p1", "partNo": "(1)", "maxScore": 10, "stemLatex": "合并为一问", "answerLatex": "$-1$"},
+		},
+	}); r.Code != http.StatusConflict {
+		t.Fatalf("errata part count mutation on published/graded paper must 409, got %d %s", r.Code, r.Body.String())
+	}
+
+	// Pure errata (fixing typo in stem/part stem/analysis while keeping part IDs, partNo, kind, maxScore intact) succeeds (200)!
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+q.ID, map[string]any{
+		"stemLatex":     "已知二次函数 $f(x)=x^2-2x$",
+		"analysisLatex": "配方得 $f(x)=(x-1)^2-1$。",
+		"parts": []map[string]any{
+			{"id": "p1", "partNo": "(1)", "maxScore": 4, "stemLatex": "求函数图象对称轴", "answerLatex": "$x=1$"},
+			{"id": "p2", "partNo": "(2)", "maxScore": 6, "stemLatex": "求函数最小值", "answerLatex": "$-1$"},
+		},
+	}); r.Code != http.StatusOK {
+		t.Fatalf("pure errata on published/graded paper should 200, got %d %s", r.Code, r.Body.String())
+	}
+}

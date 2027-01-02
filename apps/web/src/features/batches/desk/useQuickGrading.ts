@@ -20,7 +20,7 @@ export function useQuickGrading(
     setQuickFormError, quickUploadedFiles, quickCreatedBatchId, setQuickCreatedBatchId, quickRequestIds,
     quickCreatePayload, quickGradePendingRef, quickCreatedStrategyRef,
   } = form;
-  const { gradeTemplatesQuery, quickPromptTemplateId, quickHighRes, quickSolveBeforeGrade, quickRecheckMode } = options;
+  const { quickPromptTemplateId, quickHighRes, quickSolveBeforeGrade, quickRecheckMode } = options;
 
   const quickGradeMutation = useMutation({
     mutationFn: async (quickFiles: File[]) => {
@@ -28,7 +28,7 @@ export function useQuickGrading(
       const assessment = form.quickAssessment.values;
       const desiredProviderId = quickProviderId || null;
       const trimmedInstructions = quickInstructions.trim();
-      const omitQuickPromptTemplate = gradeTemplatesQuery.isError && quickPromptOverride === null;
+      const omitQuickPromptTemplate = quickPromptOverride === null;
       const desiredTemplateId = omitQuickPromptTemplate ? undefined : quickPromptTemplateId || null;
       quickUploadAbortRef.current?.abort();
       const controller = new AbortController();

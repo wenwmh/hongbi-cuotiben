@@ -61,7 +61,7 @@ func TestMigration0034Wave4RemediationPG(t *testing.T) {
 		('m-part-sbx', 's1', 'q-part-sbx', 't3', '几何沙箱未验题', 'DIRTY_SBX', now(), now()),
 		('m-clean', 't1', 'q-clean', 't4', '已审干净题', '标准权威解析', now(), now())`)
 
-	applied, err := RunMigrations(ctx, pool)
+	applied, err := runMigrationsUpTo(ctx, pool, "0034_wave4_remediation")
 	if err != nil {
 		t.Fatalf("RunMigrations: %v", err)
 	}
