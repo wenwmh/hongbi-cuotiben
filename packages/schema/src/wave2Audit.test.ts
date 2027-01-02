@@ -8,9 +8,17 @@ import {
 
 describe('Wave-2 audit schema & canonicalQuestionSlotNo parity', () => {
   // @regression HB-REG-CARBON-WAVE2-20270101
-  it('accepts dismissAnomalies in submissionPatch and gradingAnomalies on submission', () => {
-    expect(submissionPatch.parse({ dismissAnomalies: true })).toEqual({ dismissAnomalies: true });
+  it('accepts versioned dismissAnomalies in submissionPatch and gradingAnomaliesVersion on submission', () => {
+    expect(submissionPatch.parse({ dismissAnomalies: true, expectedAnomaliesVersion: 'ver-1' })).toEqual({
+      dismissAnomalies: true,
+      expectedAnomaliesVersion: 'ver-1',
+    });
+    expect(submissionPatch.parse({ studentId: 'stu-1' })).toEqual({ studentId: 'stu-1' });
+    expect(submissionPatch.parse({ label: '张三' })).toEqual({ label: '张三' });
     expect(() => submissionPatch.parse({})).toThrow();
+    expect(() => submissionPatch.parse({ dismissAnomalies: true })).toThrow();
+    expect(() => submissionPatch.parse({ dismissAnomalies: true, expectedAnomaliesVersion: '   ' })).toThrow();
+    expect(() => submissionPatch.parse({ label: '张三', expectedAnomaliesVersion: 'ver-1' })).toThrow();
 
     const parsedSub = submission.parse({
       id: 'sub-1',
@@ -27,11 +35,13 @@ describe('Wave-2 audit schema & canonicalQuestionSlotNo parity', () => {
       gradingAnomalies: [
         { kind: 'unknown_question_no', questionNo: '99', detail: '越界题号 99' },
       ],
+      gradingAnomaliesVersion: 'ver-1',
       createdAt: '2027-01-01T00:00:00.000Z',
       updatedAt: '2027-01-01T00:00:00.000Z',
     });
     expect(parsedSub.gradingAnomalies).toHaveLength(1);
     expect(parsedSub.gradingAnomalies?.[0]?.questionNo).toBe('99');
+    expect(parsedSub.gradingAnomaliesVersion).toBe('ver-1');
   });
 
   // @regression HB-REG-CARBON-WAVE2-20270101

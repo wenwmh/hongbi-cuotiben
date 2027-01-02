@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -124,9 +125,18 @@ func validateClaimStudent(ctx context.Context, tx pgx.Tx, batch sqlcgen.Batch, s
 }
 
 type submissionPatchReq struct {
-	StudentID        json.RawMessage      `json:"studentId"`
-	Label            strictOptionalString `json:"label"`
-	DismissAnomalies *bool                `json:"dismissAnomalies"`
+	StudentID                json.RawMessage      `json:"studentId"`
+	Label                    strictOptionalString `json:"label"`
+	DismissAnomalies         *bool                `json:"dismissAnomalies"`
+	ExpectedAnomaliesVersion *string              `json:"expectedAnomaliesVersion"`
+}
+
+func hasActiveGradingAnomalies(raw []byte) bool {
+	if isNullJSON(raw) {
+		return false
+	}
+	var items []json.RawMessage
+	return json.Unmarshal(raw, &items) == nil && len(items) > 0
 }
 
 func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) error {
@@ -149,6 +159,18 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 	dismissAnomalies := req.DismissAnomalies != nil && *req.DismissAnomalies
 	if !setStudent && !req.Label.Set && !dismissAnomalies {
 		return errBadRequest("请指定学生、答卷名称或异常消警指令")
+	}
+	var expectedAnomVer string
+	if dismissAnomalies {
+		if req.ExpectedAnomaliesVersion == nil {
+			return errBadRequest("确认忽略异常时必须提交当前异常版本，请刷新后重新核对")
+		}
+		expectedAnomVer = strings.TrimSpace(*req.ExpectedAnomaliesVersion)
+		if expectedAnomVer == "" || len([]rune(expectedAnomVer)) > 128 || !noNul(expectedAnomVer) {
+			return errBadRequest("确认忽略异常时必须提交有效的异常版本，请刷新后重新核对")
+		}
+	} else if req.ExpectedAnomaliesVersion != nil {
+		return errBadRequest("仅在确认忽略异常时可提交异常版本")
 	}
 	ctx := r.Context()
 	sub, _, err := s.readSub(ctx, actor, sid)
@@ -209,6 +231,22 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 			return live, nil
 		}
 
+		var curAnom []byte
+		var curAnomVer *string
+		if dismissAnomalies {
+			if live.Status != "done" {
+				return live, errConflict("答卷尚未完成批改，暂不能确认忽略异常")
+			}
+			if err := tx.QueryRow(ctx,
+				`SELECT grading_anomalies, grading_anomalies_version FROM submissions WHERE id=$1`, sid,
+			).Scan(&curAnom, &curAnomVer); err != nil {
+				return live, err
+			}
+			if !hasActiveGradingAnomalies(curAnom) || curAnomVer == nil || strings.TrimSpace(*curAnomVer) == "" || *curAnomVer != expectedAnomVer {
+				return live, errConflict("该答卷的题号异常已更新或已被处理，请刷新后重新核对")
+			}
+		}
+
 		var lockedQRs []sqlcgen.QuestionResult
 		var slotByID, slotByNo map[string]*sourceQuestionInfo
 		needStudentSync := (studentChanged && (oldStudentID != "" || (batch.Published && live.Status == "done"))) ||
@@ -236,9 +274,8 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 			if hasFormal {
 				nextWarn = nil
 			}
-			var curAnom []byte
-			_ = tx.QueryRow(ctx, `SELECT grading_anomalies FROM submissions WHERE id=$1`, sid).Scan(&curAnom)
 			archiveEntry := mustJSON(map[string]any{
+				"version":     *curAnomVer,
 				"dismissedAt": formatTime(stamp),
 				"dismissedBy": actor.ID,
 				"anomalies":   json.RawMessage(rawJSONOrEmptyArray(curAnom)),
@@ -253,6 +290,7 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 				      ELSE dismissed_grading_anomalies
 				    END,
 				    grading_anomalies = NULL,
+				    grading_anomalies_version = NULL,
 				    answer_sheet_warning = $4,
 				    updated_at = $5,
 				    export_key = NULL,
@@ -308,6 +346,8 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 		return err
 	}
 	s.cleanupRetiredAssets(context.Background(), retiredFigs, retiredCorrs, nil, nil)
-	s.bridge.WriteJSON(w, http.StatusOK, toSubmissionView(saved))
+	view := toSubmissionView(saved)
+	enrichSubmissionView(r.Context(), s.pool, &view)
+	s.bridge.WriteJSON(w, http.StatusOK, view)
 	return nil
 }

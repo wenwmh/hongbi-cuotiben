@@ -125,10 +125,16 @@ func enrichSubmissionView(ctx context.Context, pool *pgxpool.Pool, view *Submiss
 		return
 	}
 	var raw []byte
+	var ver *string
 	if err := pool.QueryRow(ctx,
-		`SELECT grading_anomalies FROM submissions WHERE id = $1`, view.ID,
-	).Scan(&raw); err == nil && !isNullJSON(raw) {
-		view.GradingAnomalies = json.RawMessage(raw)
+		`SELECT grading_anomalies, grading_anomalies_version FROM submissions WHERE id = $1`, view.ID,
+	).Scan(&raw, &ver); err == nil {
+		if !isNullJSON(raw) {
+			view.GradingAnomalies = json.RawMessage(raw)
+		}
+		if ver != nil && strings.TrimSpace(*ver) != "" {
+			view.GradingAnomaliesVersion = ver
+		}
 	}
 }
 

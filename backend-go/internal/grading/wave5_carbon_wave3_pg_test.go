@@ -315,7 +315,14 @@ func TestWave5_RevokeRetainedMistakeClearsUnreleasedFigure_And_DismissAnomaliesS
 	if beforeCnt != 0 {
 		t.Fatalf("expected 0 student mistakes before dismissAnomalies, got %d", beforeCnt)
 	}
-	rrDismiss := env.doJSON(http.MethodPatch, "/api/submissions/"+subAnom, tCookie, map[string]any{"dismissAnomalies": true})
+	var anomVer string
+	if err := env.pool.QueryRow(ctx, `SELECT grading_anomalies_version FROM submissions WHERE id=$1`, subAnom).Scan(&anomVer); err != nil || anomVer == "" {
+		t.Fatalf("expected non-empty grading_anomalies_version, got %q err=%v", anomVer, err)
+	}
+	rrDismiss := env.doJSON(http.MethodPatch, "/api/submissions/"+subAnom, tCookie, map[string]any{
+		"dismissAnomalies":         true,
+		"expectedAnomaliesVersion": anomVer,
+	})
 	if rrDismiss.Code != http.StatusOK {
 		t.Fatalf("PATCH dismissAnomalies: expected 200, got %d %s", rrDismiss.Code, rrDismiss.Body.String())
 	}

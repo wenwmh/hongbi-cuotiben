@@ -955,11 +955,11 @@ export const submission = z.object({
   exportKey: z.string().nullable().default(null),
   exportDetailedKey: z.string().nullable().default(null),
   answerSheetWarning: z.string().nullable().default(null),
-  gradingAnomalies: z.array(gradingAnomaly).nullable().optional(),
+  gradingAnomalies: z.array(gradingAnomaly).nullable().optional(), gradingAnomaliesVersion: z.string().min(1).max(128).nullable().optional(),
   ...progress,
 });
-export const submissionPatch = z.strictObject({ studentId: id.nullable().optional(), label: title.optional(), dismissAnomalies: z.boolean().optional() })
-  .refine((patch) => patch.studentId !== undefined || patch.label !== undefined || patch.dismissAnomalies === true);
+export const submissionPatch = z.strictObject({ studentId: id.nullable().optional(), label: title.optional(), dismissAnomalies: z.boolean().optional(), expectedAnomaliesVersion: z.string().trim().min(1).max(128).optional() })
+  .refine((p) => (p.studentId !== undefined || p.label !== undefined || p.dismissAnomalies === true) && (p.dismissAnomalies === true ? Boolean(p.expectedAnomaliesVersion) : p.expectedAnomaliesVersion === undefined));
 export type SubmissionPatch = z.input<typeof submissionPatch>;
 export const createSubmission = submission
   .pick({ label: true, studentId: true })

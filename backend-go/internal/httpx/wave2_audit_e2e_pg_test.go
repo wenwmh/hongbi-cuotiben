@@ -157,7 +157,35 @@ func TestWave2_CrossModuleReadExportIsolation_StudentBudgetAntiOracle_AndAnomaly
 	if strings.Contains(retBlocked.Body.String(), `"s-w2"`) && strings.Contains(retBlocked.Body.String(), `"returnedIds":["s-w2"]`) {
 		t.Fatalf("expected return blocked while grading_anomalies active: %s", retBlocked.Body.String())
 	}
-	if r := f.do(http.MethodPatch, "/submissions/"+subID, map[string]any{"dismissAnomalies": true}, tCookie, nil); r.Code != http.StatusOK {
+	// Verify versioned dismissal: A -> B stale version returns 409 and keeps return blocked; latest version B unblocks return!
+	subViewA := decodeJSON[struct {
+		GradingAnomaliesVersion string `json:"gradingAnomaliesVersion"`
+	}](t, f.do(http.MethodGet, "/submissions/"+subID, nil, tCookie, nil))
+	if subViewA.GradingAnomaliesVersion == "" {
+		t.Fatalf("expected non-empty gradingAnomaliesVersion for anomaly A")
+	}
+	// Replace anomaly A with same-count anomaly B before teacher confirms.
+	mustExec(`UPDATE submissions SET grading_anomalies = '[{"kind":"unknown_question_no","questionNo":"99","detail":"越界B"}]'::jsonb WHERE id = $1`, subID)
+	if rStale := f.do(http.MethodPatch, "/submissions/"+subID, map[string]any{
+		"dismissAnomalies":         true,
+		"expectedAnomaliesVersion": subViewA.GradingAnomaliesVersion,
+	}, tCookie, nil); rStale.Code != http.StatusConflict {
+		t.Fatalf("stale anomaly dismissal must return 409, got %d %s", rStale.Code, rStale.Body.String())
+	}
+	retStillBlocked := f.do(http.MethodPost, "/assignments/"+asgn1.ID+"/return", map[string]any{}, tCookie, nil)
+	if strings.Contains(retStillBlocked.Body.String(), `"returnedIds":["s-w2"]`) {
+		t.Fatalf("expected return still blocked after stale 409 dismissal: %s", retStillBlocked.Body.String())
+	}
+	subViewB := decodeJSON[struct {
+		GradingAnomaliesVersion string `json:"gradingAnomaliesVersion"`
+	}](t, f.do(http.MethodGet, "/submissions/"+subID, nil, tCookie, nil))
+	if subViewB.GradingAnomaliesVersion == "" || subViewB.GradingAnomaliesVersion == subViewA.GradingAnomaliesVersion {
+		t.Fatalf("expected rotated version for anomaly B, got A=%q B=%q", subViewA.GradingAnomaliesVersion, subViewB.GradingAnomaliesVersion)
+	}
+	if r := f.do(http.MethodPatch, "/submissions/"+subID, map[string]any{
+		"dismissAnomalies":         true,
+		"expectedAnomaliesVersion": subViewB.GradingAnomaliesVersion,
+	}, tCookie, nil); r.Code != http.StatusOK {
 		t.Fatalf("HTTP PATCH dismissAnomalies failed: %d %s", r.Code, r.Body.String())
 	}
 	retOK := f.do(http.MethodPost, "/assignments/"+asgn1.ID+"/return", map[string]any{}, tCookie, nil)

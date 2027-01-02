@@ -26,7 +26,14 @@ func TestWave2_AnomalyAuditTrail_PromoteSettledClamp_ExportGates_MultiModule_Off
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rr := env.doJSON(http.MethodPatch, "/api/submissions/"+subAnom, cookie, map[string]any{"dismissAnomalies": true}); rr.Code != http.StatusOK {
+	var anomVer string
+	if err := env.pool.QueryRow(ctx, `SELECT grading_anomalies_version FROM submissions WHERE id = $1`, subAnom).Scan(&anomVer); err != nil || anomVer == "" {
+		t.Fatalf("expected grading_anomalies_version minted on anomaly write: %q (err=%v)", anomVer, err)
+	}
+	if rr := env.doJSON(http.MethodPatch, "/api/submissions/"+subAnom, cookie, map[string]any{
+		"dismissAnomalies":         true,
+		"expectedAnomaliesVersion": anomVer,
+	}); rr.Code != http.StatusOK {
 		t.Fatalf("dismissAnomalies: %d %s", rr.Code, rr.Body.String())
 	}
 	var archivedRaw []byte

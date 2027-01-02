@@ -71,8 +71,21 @@ func TestAnomaliesCountReportPublishGateAndDismissPG(t *testing.T) {
 		t.Fatalf("expected 409 publish blocked by grading_anomalies, got %d %s", rr.Code, rr.Body.String())
 	}
 
-	// 3. Explicit teacher anomaly dismissal via PATCH /api/submissions/{id} {"dismissAnomalies": true} clears anomalies -> count=0 -> report & publish succeed!
-	rrDismiss := env.doJSON(http.MethodPatch, "/api/submissions/"+subID, cookie, map[string]any{"dismissAnomalies": true})
+	// 3. Explicit teacher anomaly dismissal via PATCH /api/submissions/{id} {"dismissAnomalies": true, "expectedAnomaliesVersion": ...} clears anomalies -> count=0 -> report & publish succeed!
+	rrGetSub := env.doJSON(http.MethodGet, "/api/submissions/"+subID, cookie, nil)
+	if rrGetSub.Code != http.StatusOK {
+		t.Fatalf("get submission: %d %s", rrGetSub.Code, rrGetSub.Body.String())
+	}
+	var subDet struct {
+		GradingAnomaliesVersion string `json:"gradingAnomaliesVersion"`
+	}
+	if err := json.Unmarshal(rrGetSub.Body.Bytes(), &subDet); err != nil || subDet.GradingAnomaliesVersion == "" {
+		t.Fatalf("expected non-empty gradingAnomaliesVersion, got %s (err=%v)", rrGetSub.Body.String(), err)
+	}
+	rrDismiss := env.doJSON(http.MethodPatch, "/api/submissions/"+subID, cookie, map[string]any{
+		"dismissAnomalies":         true,
+		"expectedAnomaliesVersion": subDet.GradingAnomaliesVersion,
+	})
 	if rrDismiss.Code != http.StatusOK {
 		t.Fatalf("dismissAnomalies: %d %s", rrDismiss.Code, rrDismiss.Body.String())
 	}

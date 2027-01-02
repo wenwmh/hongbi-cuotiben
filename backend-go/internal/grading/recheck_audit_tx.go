@@ -48,22 +48,37 @@ func enrichSubmissionViews(ctx context.Context, pool *pgxpool.Pool, views []Subm
 	for i := range views {
 		ids[i] = views[i].ID
 	}
-	rows, err := pool.Query(ctx, `SELECT id, grading_anomalies FROM submissions WHERE id = ANY($1::text[])`, ids)
+	rows, err := pool.Query(ctx, `SELECT id, grading_anomalies, grading_anomalies_version FROM submissions WHERE id = ANY($1::text[])`, ids)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
-	byID := make(map[string]json.RawMessage, len(ids))
+	type anomalySnap struct {
+		raw     json.RawMessage
+		version *string
+	}
+	byID := make(map[string]anomalySnap, len(ids))
 	for rows.Next() {
 		var id string
 		var raw []byte
-		if rows.Scan(&id, &raw) == nil && !isNullJSON(raw) {
-			byID[id] = json.RawMessage(raw)
+		var ver *string
+		if rows.Scan(&id, &raw, &ver) == nil {
+			var snap anomalySnap
+			if !isNullJSON(raw) {
+				snap.raw = json.RawMessage(raw)
+			}
+			if ver != nil && strings.TrimSpace(*ver) != "" {
+				snap.version = ver
+			}
+			if len(snap.raw) > 0 || snap.version != nil {
+				byID[id] = snap
+			}
 		}
 	}
 	for i := range views {
-		if raw, ok := byID[views[i].ID]; ok {
-			views[i].GradingAnomalies = raw
+		if snap, ok := byID[views[i].ID]; ok {
+			views[i].GradingAnomalies = snap.raw
+			views[i].GradingAnomaliesVersion = snap.version
 		}
 	}
 }

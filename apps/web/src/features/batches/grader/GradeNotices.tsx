@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Link2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SubmissionDuplicatePageNotice } from '../BatchDuplicatePagesNotice';
@@ -7,6 +7,11 @@ import { Button } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { claimSubmission } from '@/lib/internalGradingApi';
 import { invalidateBatchAndAssignmentCaches } from '../../review/gradeCache';
+import {
+  ANOMALY_CONFLICT_MESSAGE,
+  ANOMALY_VERSION_MISSING_MESSAGE,
+  isAnomalyConflictError,
+} from '../anomalyDismiss';
 import { type GradeNarrowPane } from './gradeRoute';
 import type { GradeWorkspaceModel } from '../SubmissionGradePage';
 
@@ -18,19 +23,48 @@ export function GradeNotices({ model }: { model: GradeWorkspaceModel }) {
   const { safePage } = model.selection;
   const { submission } = model;
   const [dismissingAnomalies, setDismissingAnomalies] = useState(false);
+  const [conflictState, setConflictState] = useState<{ subId: string; message: string } | null>(null);
+  const dismissingRef = useRef(false);
   const anomalies = submission.gradingAnomalies ?? [];
+  const conflictMessage = conflictState?.subId === submission.id ? conflictState.message : null;
+
+  const refreshSubmissionAndBatch = async () => {
+    invalidateBatchAndAssignmentCaches(queryClient, submission.batchId);
+    void queryClient.invalidateQueries({ queryKey: ['batch', submission.batchId, 'report'] });
+    await Promise.allSettled([subQuery.refetch(), batchQuery.refetch()]);
+  };
 
   const handleDismissAnomalies = async () => {
-    if (!isCurrentSubmission || dismissingAnomalies) return;
+    if (!isCurrentSubmission || dismissingRef.current) return;
+    dismissingRef.current = true;
     setDismissingAnomalies(true);
+    setConflictState(null);
+    const expectedVersion = submission.gradingAnomaliesVersion?.trim();
     try {
-      await claimSubmission(submission.id, { dismissAnomalies: true });
+      if (!expectedVersion) {
+        await refreshSubmissionAndBatch();
+        setConflictState({ subId: submission.id, message: ANOMALY_VERSION_MISSING_MESSAGE });
+        toast.error(ANOMALY_VERSION_MISSING_MESSAGE);
+        return;
+      }
+      await claimSubmission(submission.id, {
+        dismissAnomalies: true,
+        expectedAnomaliesVersion: expectedVersion,
+      });
       await subQuery.refetch();
       invalidateBatchAndAssignmentCaches(queryClient, submission.batchId);
+      void queryClient.invalidateQueries({ queryKey: ['batch', submission.batchId, 'report'] });
       toast.success('已确认核对原卷并解除异常阻塞');
     } catch (err) {
-      toast.error((err as Error)?.message || '解除异常告警失败');
+      if (isAnomalyConflictError(err)) {
+        await refreshSubmissionAndBatch();
+        setConflictState({ subId: submission.id, message: ANOMALY_CONFLICT_MESSAGE });
+        toast.error(ANOMALY_CONFLICT_MESSAGE);
+      } else {
+        toast.error((err as Error)?.message || '解除异常告警失败');
+      }
     } finally {
+      dismissingRef.current = false;
       setDismissingAnomalies(false);
     }
   };
@@ -76,6 +110,14 @@ export function GradeNotices({ model }: { model: GradeWorkspaceModel }) {
                 {submission.answerSheetWarning ||
                   anomalies.map((a) => `第${a.questionNo}题（${a.detail}）`).join('；')}
               </p>
+              {conflictMessage && (
+                <p
+                  data-slot="anomalies-conflict-notice"
+                  className="font-medium text-[var(--verdict-wrong)]"
+                >
+                  {conflictMessage}
+                </p>
+              )}
             </div>
           </div>
           <Button

@@ -121,6 +121,14 @@
       "ref": "scripts/shift-left.sh, backend-go/internal/grader/shift_left_invariants_test.go, backend-go/internal/httpx/shift_left_matrix_pg_test.go",
       "repro": "推送前本地门禁与跨端契约矩阵执行：模拟盲审一致试图洗白初审/确定性闸门 needs_review，读取/导出未审校 AI 题与冲突/未验算标签题，或对已发布离线批次/已发还在线答卷/已批改正式卷发起变异写请求。",
       "expected": "所有确定性安全闸门在盲审一致下保持 needs_review 且保留初审提问与候选；所有师生读取与导出入口对未审 AI 及冲突/未验算内容零泄漏；所有终态变异请求一律返回 409 且前端默认创建载荷省略空模板覆盖。"
+    },
+    {
+      "id": "HB-REG-ISSUE-218-ANOMALY-VER",
+      "kind": "regression",
+      "origin": "real_e2e",
+      "ref": "GitHub Issue #218 (2027-01-02): 答卷题号异常消警绑定明确版本校验与陈旧确认 409 防护",
+      "repro": "正式卷普通题已核清，教师页面展示异常 A 后发生新阅卷持久化将异常替换为同数量异常 B 或经 A->B->A 重新生成相同异常 A，教师在未刷新页面点击确认消警或省略版本号直接调用 PATCH dismissAnomalies。",
+      "expected": "异常每次持久化都推进独立版本号；陈旧版本确认返回 409 且活动异常、待复核计数、审计记录和报告/发布/发还门禁均保持不变；缺失版本被拒绝；Web 各消警入口在 409 后刷新数据并提示重新核对且绝不自动重放旧确认；普通 studentId/label 修改保持完全兼容。"
     }
   ]
 }
