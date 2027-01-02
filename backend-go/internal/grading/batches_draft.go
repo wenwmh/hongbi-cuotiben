@@ -285,6 +285,7 @@ func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Reques
 		}
 		var prevTimes []time.Time
 		var srcSubID, genAt *string
+		oldByNo := make(map[string]DraftStandardQuestion)
 		if oldDS != nil {
 			if pt, pErr := parseISO(oldDS.UpdatedAt); pErr == nil {
 				prevTimes = append(prevTimes, pt)
@@ -296,6 +297,27 @@ func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Reques
 					prevTimes = append(prevTimes, gt)
 				}
 			}
+			for _, oq := range oldDS.Questions {
+				oldByNo[normalizeQuestionNo(oq.No)] = oq
+			}
+		}
+		stampedQs := make([]DraftStandardQuestion, len(normQs))
+		for i, q := range normQs {
+			oq, existed := oldByNo[normalizeQuestionNo(q.No)]
+			confirmed := q.TeacherConfirmed
+			switch {
+			case oldDS == nil || !existed:
+				confirmed = true
+			case oq.TeacherConfirmed:
+				confirmed = true
+			case !draftQuestionContentEqual(q, oq):
+				confirmed = true
+			}
+			if hasUnverifiedAnalysisWarning(q.AnalysisLatex, nil) {
+				confirmed = false
+			}
+			q.TeacherConfirmed = confirmed
+			stampedQs[i] = q
 		}
 		ts := nextUpdatedAt(s.now(), prevTimes...)
 		tsStr := formatTime(ts)
@@ -304,7 +326,7 @@ func (s *Service) handlePatchDraftStandard(w http.ResponseWriter, r *http.Reques
 			SourceSubmissionID: srcSubID,
 			GeneratedAt:        genAt,
 			UpdatedAt:          tsStr,
-			Questions:          normQs,
+			Questions:          stampedQs,
 		}
 		saved, err := qtx.UpdateBatch(r.Context(), sqlcgen.UpdateBatchParams{
 			ID: live.ID, Title: live.Title, PaperID: live.PaperID,

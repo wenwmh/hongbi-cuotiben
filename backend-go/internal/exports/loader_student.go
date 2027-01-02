@@ -15,6 +15,7 @@ import (
 type StudentMistakeExportRequest struct {
 	history.Filter
 	pool                *pgxpool.Pool
+	subSources          []string
 	Title               string   `json:"title"`
 	Format              string   `json:"format"`
 	IncludeAnswers      *bool    `json:"includeAnswers"`
@@ -35,6 +36,9 @@ func LoadStudentMistakesDocument(
 	req StudentMistakeExportRequest,
 	wantAnswers, wantAnalysis, wantWrong bool,
 ) (*ExportDocument, error) {
+	if err := req.normalizeMultiSource(); err != nil {
+		return nil, errBadRequest(err.Error())
+	}
 	rows, err := fetchStudentMistakeRows(ctx, q, actor, req)
 	if err != nil {
 		return nil, err
@@ -265,9 +269,14 @@ func LoadStudentMistakesDocument(
 			if safePQ == nil && safePool == nil && !slotCleared && resolvedQID == "" && slotID == "" {
 				dq = findDraftStandardQuestion(visBatch.DraftStandard, visQR.QuestionNo)
 			}
-			unverifiedAI = (safePQ != nil && isUnverifiedOrWarnedExportSource(safePQ.PoolStatus, safePQ.AnswerSource, safePQ.AnalysisLatex, safePQ.Parts)) ||
-				(safePool != nil && isUnverifiedOrWarnedExportSource(safePool.PoolStatus, safePool.AnswerSource, safePool.AnalysisLatex, safePool.Parts)) ||
-				(safePQ == nil && safePool == nil && (dq != nil || isNonNullJSON(visBatch.DraftStandard))) ||
+			draftConfirmed := false
+			if dq != nil {
+				ds := DecodeJSON[DraftStandard](visBatch.DraftStandard)
+				draftConfirmed = ds.Status == "ready" && dq.TeacherConfirmed && !hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)
+			}
+			unverifiedAI = isUnverifiedExportPaperSlot(safePQ) ||
+				isUnverifiedExportPoolQuestion(safePool) ||
+				(safePQ == nil && safePool == nil && ((dq != nil && !draftConfirmed) || (dq == nil && isNonNullJSON(visBatch.DraftStandard)))) ||
 				(dq != nil && hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)) ||
 				hasUnresolvedExportAnalysisTextWarning(mAna)
 			if attempt.ResultID != "" && (safePool != nil || safePQ != nil) {

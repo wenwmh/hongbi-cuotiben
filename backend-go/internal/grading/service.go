@@ -146,8 +146,11 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Get("/batches/{id}/stats", s.bridge.Wrap(s.handleBatchStats))
 	api.Post("/batches/{id}/solve-anchor", s.bridge.Wrap(s.handleSolveAnchor))
 	api.Patch("/batches/{id}/draft-standard", s.bridge.Wrap(s.handlePatchDraftStandard))
+	api.Post("/batches/{id}/confirm-draft-standard", s.bridge.Wrap(s.handleConfirmDraftStandard))
 	api.Delete("/batches/{id}/draft-standard", s.bridge.Wrap(s.handleDeleteDraftStandard))
 	api.Post("/batches/{id}/calibrate-question", s.bridge.Wrap(s.handleCalibrateQuestion))
+	api.Post("/batches/{id}/resolve-consensus-group", s.bridge.Wrap(s.handleResolveConsensusGroup))
+	api.Post("/batches/{id}/auto-claim-students", s.bridge.Wrap(s.handleAutoClaimStudents))
 	api.Post("/batches/{id}/promote-paper", s.bridge.Wrap(s.handlePromotePaper))
 	api.Get("/batches/{id}/export/{format}", s.bridge.Wrap(s.handleExportBatch))
 

@@ -289,6 +289,10 @@ func TestWave5_RevokeRetainedMistakeClearsUnreleasedFigure_And_DismissAnomaliesS
 	mustExec(`INSERT INTO mistakes (id, owner_id, question_result_id, history_result_ids, attempt_count, title, stem_latex, student_wrong_latex, analysis_latex, figure_image_key, figure_mode, corrections, created_at, updated_at)
 		VALUES ($1,$2,$3,jsonb_build_array($3::text),1,'第1题','题干','错解','HIDDEN_ANA','figs/unreleased-crop.webp','image','[{"note":"订正笔记"}]'::jsonb,now(),now())`, mID, stuID, qrDel)
 
+	if rr := env.doJSON(http.MethodDelete, "/api/submissions/"+subDel, tCookie, nil); rr.Code != http.StatusConflict {
+		t.Fatalf("DELETE published submission: expected 409, got %d %s", rr.Code, rr.Body.String())
+	}
+	mustExec(`UPDATE batches SET published=false WHERE id=$1`, bDel)
 	if rr := env.doJSON(http.MethodDelete, "/api/submissions/"+subDel, tCookie, nil); rr.Code != http.StatusNoContent {
 		t.Fatalf("DELETE submission: expected 204, got %d %s", rr.Code, rr.Body.String())
 	}

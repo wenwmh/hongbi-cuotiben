@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/identity"
 )
 
 // Callers hold the batch lock throughout membership checks and writes.
@@ -124,9 +126,10 @@ func validateClaimStudent(ctx context.Context, tx pgx.Tx, batch sqlcgen.Batch, s
 }
 
 type submissionPatchReq struct {
-	StudentID        json.RawMessage      `json:"studentId"`
-	Label            strictOptionalString `json:"label"`
-	DismissAnomalies *bool                `json:"dismissAnomalies"`
+	StudentID         json.RawMessage      `json:"studentId"`
+	CreateStudentName *string              `json:"createStudentName"`
+	Label             strictOptionalString `json:"label"`
+	DismissAnomalies  *bool                `json:"dismissAnomalies"`
 }
 
 func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) error {
@@ -146,8 +149,23 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
+	hasCreateName := req.CreateStudentName != nil
+	var createName, preHashedPw string
+	if hasCreateName {
+		if setStudent {
+			return errBadRequest("不可同时指定 studentId 与 createStudentName")
+		}
+		createName = strings.TrimSpace(*req.CreateStudentName)
+		if !identity.ValidDisplayName(createName) {
+			return errBadRequest("学生姓名不能为空或包含非法字符（最多 64 位）")
+		}
+		preHashedPw, err = generateUnusablePasswordHash()
+		if err != nil {
+			return err
+		}
+	}
 	dismissAnomalies := req.DismissAnomalies != nil && *req.DismissAnomalies
-	if !setStudent && !req.Label.Set && !dismissAnomalies {
+	if !setStudent && !hasCreateName && !req.Label.Set && !dismissAnomalies {
 		return errBadRequest("请指定学生、答卷名称或异常消警指令")
 	}
 	ctx := r.Context()
@@ -172,6 +190,24 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 		if err := checkOwner(actor, batch.OwnerID); err != nil {
 			return sqlcgen.Submission{}, err
 		}
+		if hasCreateName {
+			if err := requireOffline(ctx, tx, batch.ID); err != nil {
+				return sqlcgen.Submission{}, err
+			}
+			if batch.ClassID == nil {
+				return sqlcgen.Submission{}, errConflict("请先在批次设置中关联班级")
+			}
+			cls, cErr := q.LockClassByID(ctx, *batch.ClassID)
+			if cErr != nil {
+				if db.IsNotFound(cErr) {
+					return sqlcgen.Submission{}, errConflict("关联班级不存在")
+				}
+				return sqlcgen.Submission{}, cErr
+			}
+			if cls.OwnerID != batch.OwnerID {
+				return sqlcgen.Submission{}, errForbidden("没有权限")
+			}
+		}
 		live, err := q.LockSubmissionByID(ctx, sid)
 		if err != nil {
 			return live, err
@@ -179,8 +215,33 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 		if live.BatchID != batch.ID {
 			return live, errConflict("答卷所属批次已变化，请刷新")
 		}
+		var lockedQRs []sqlcgen.QuestionResult
+		var qrsLocked bool
 		next := createSubmissionMeta{StudentID: live.StudentID, Label: live.Label}
-		if setStudent {
+		effSetStudent := setStudent
+		if hasCreateName {
+			if batch.Published {
+				if err := validatePublishedClaimSubmissionSettledTx(ctx, tx, q, live); err != nil {
+					return live, err
+				}
+			}
+			if derefStr(live.StudentID) != "" || (batch.Published && live.Status == "done") {
+				lockedQRs, err = q.LockQuestionResultsBySubmissionID(ctx, sid)
+				if err != nil {
+					return live, err
+				}
+				qrsLocked = true
+			}
+			resolvedID, rErr := resolveOrCreateClassRosterStudentTx(ctx, tx, batch, sid, createName, preHashedPw, s.now())
+			if rErr != nil {
+				return live, rErr
+			}
+			next.StudentID = &resolvedID
+			effSetStudent = true
+			if !req.Label.Set && isMachineSubmissionLabel(live.Label) {
+				next.Label = createName
+			}
+		} else if setStudent {
 			if err := requireOffline(ctx, tx, batch.ID); err != nil {
 				return live, err
 			}
@@ -204,20 +265,21 @@ func (s *Service) handlePatchSubmission(w http.ResponseWriter, r *http.Request) 
 		}
 		oldStudentID := derefStr(live.StudentID)
 		newStudentID := derefStr(next.StudentID)
-		studentChanged := setStudent && oldStudentID != newStudentID
+		studentChanged := effSetStudent && oldStudentID != newStudentID
 		if next.Label == live.Label && !studentChanged && !dismissAnomalies {
 			return live, nil
 		}
 
-		var lockedQRs []sqlcgen.QuestionResult
 		var slotByID, slotByNo map[string]*sourceQuestionInfo
 		needStudentSync := (studentChanged && (oldStudentID != "" || (batch.Published && live.Status == "done"))) ||
 			(dismissAnomalies && newStudentID != "" && batch.Published && live.Status == "done")
 		if needStudentSync {
 			slotByID, slotByNo = loadPaperSlotMapTx(ctx, q, batch.PaperID)
-			lockedQRs, err = q.LockQuestionResultsBySubmissionID(ctx, sid)
-			if err != nil {
-				return live, err
+			if !qrsLocked {
+				lockedQRs, err = q.LockQuestionResultsBySubmissionID(ctx, sid)
+				if err != nil {
+					return live, err
+				}
 			}
 			if err := prelockClaimStudentMistakesTx(ctx, q, batch.OwnerID, oldStudentID, newStudentID, lockedQRs); err != nil {
 				return live, err

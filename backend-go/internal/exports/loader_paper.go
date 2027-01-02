@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
 )
 
@@ -20,33 +21,36 @@ type LoadedPaper struct {
 
 // PaperQuestionJSON mirrors the JSON shape returned by GET /api/papers/:id/export?format=json.
 type PaperQuestionJSON struct {
-	ID                string             `json:"id"`
-	PaperID           string             `json:"paperId"`
-	OwnerID           string             `json:"ownerId"`
-	QuestionID        *string            `json:"questionId"`
-	OrderIndex        int32              `json:"orderIndex"`
-	No                string             `json:"no"`
-	Kind              string             `json:"kind"`
-	MaxScore          float64            `json:"maxScore"`
-	StemLatex         string             `json:"stemLatex"`
-	OptionsJSON       []string           `json:"optionsJson"`
-	StructuredOptions []StructuredOption `json:"structuredOptions"`
-	OptionLayout      string             `json:"optionLayout"`
-	Parts             []QuestionPart     `json:"parts"`
-	AnswerLatex       string             `json:"answerLatex"`
-	AnalysisLatex     string             `json:"analysisLatex"`
-	AnswerSource      string             `json:"answerSource"`
-	FigureKind        string             `json:"figureKind"`
-	DiagramSpec       json.RawMessage    `json:"diagramSpec"`
-	FigureSVG         *string            `json:"figureSvg"`
-	FigureTikZ        *string            `json:"figureTikz"`
-	FigureCaption     *string            `json:"figureCaption"`
-	FigureImageKey    *string            `json:"figureImageKey"`
-	FigureMode        string             `json:"figureMode"`
-	KnowledgePoints   []string           `json:"knowledgePoints"`
-	Rubric            []RubricItem       `json:"rubric"`
-	CreatedAt         string             `json:"createdAt"`
-	UpdatedAt         string             `json:"updatedAt"`
+	ID                string                          `json:"id"`
+	PaperID           string                          `json:"paperId"`
+	OwnerID           string                          `json:"ownerId"`
+	QuestionID        *string                         `json:"questionId"`
+	OrderIndex        int32                           `json:"orderIndex"`
+	SourcePage        *int                            `json:"sourcePage,omitempty"`
+	PoolStatus        string                          `json:"poolStatus,omitempty"`
+	Readiness         *domainpolicy.QuestionReadiness `json:"readiness,omitempty"`
+	No                string                          `json:"no"`
+	Kind              string                          `json:"kind"`
+	MaxScore          float64                         `json:"maxScore"`
+	StemLatex         string                          `json:"stemLatex"`
+	OptionsJSON       []string                        `json:"optionsJson"`
+	StructuredOptions []StructuredOption              `json:"structuredOptions"`
+	OptionLayout      string                          `json:"optionLayout"`
+	Parts             []QuestionPart                  `json:"parts"`
+	AnswerLatex       string                          `json:"answerLatex"`
+	AnalysisLatex     string                          `json:"analysisLatex"`
+	AnswerSource      string                          `json:"answerSource"`
+	FigureKind        string                          `json:"figureKind"`
+	DiagramSpec       json.RawMessage                 `json:"diagramSpec"`
+	FigureSVG         *string                         `json:"figureSvg"`
+	FigureTikZ        *string                         `json:"figureTikz"`
+	FigureCaption     *string                         `json:"figureCaption"`
+	FigureImageKey    *string                         `json:"figureImageKey"`
+	FigureMode        string                          `json:"figureMode"`
+	KnowledgePoints   []string                        `json:"knowledgePoints"`
+	Rubric            []RubricItem                    `json:"rubric"`
+	CreatedAt         string                          `json:"createdAt"`
+	UpdatedAt         string                          `json:"updatedAt"`
 }
 
 // PaperExportJSON mirrors GET /api/papers/:id/export?format=json.
@@ -106,8 +110,15 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 		ansSrc := row.AnswerSource
 		cleanParts := nonNilSlice(parts)
 		cleanRubric := nonNilSlice(rubric)
-		if isUnverifiedOrWarnedExportSource(row.PoolStatus, row.AnswerSource, row.AnalysisLatex, row.Parts) ||
-			hasUnresolvedExportPartsWarning(cleanParts) {
+		if domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+			PoolStatus:        row.PoolStatus,
+			AnswerSource:      row.AnswerSource,
+			HasAnswerConflict: row.HasAnswerConflict,
+			MathWitnessStatus: row.MathWitnessStatus,
+			IsPlaceholderStem: row.IsPlaceholderStem,
+			AnalysisLatex:     row.AnalysisLatex,
+			PartsJSON:         row.Parts,
+		}) || hasUnresolvedExportPartsWarning(cleanParts) {
 			ansLatex = ""
 			anaLatex = ""
 			ansSrc = "none"
@@ -143,9 +154,38 @@ func LoadPaperDocument(ctx context.Context, q *sqlcgen.Queries, paperID string) 
 		eq.ApplyPoolStatus(row.PoolStatus)
 		doc.TotalScore += eq.MaxScore
 		doc.Questions = append(doc.Questions, eq)
+		var srcPage *int
+		if row.SourcePage != nil && *row.SourcePage >= 1 {
+			sp := int(*row.SourcePage)
+			srcPage = &sp
+		}
+		readiness := domainpolicy.ComputeQuestionReadiness(domainpolicy.QuestionReadinessInput{
+			PoolStatus:            row.PoolStatus,
+			AnswerSource:          row.AnswerSource,
+			StemLatex:             row.StemLatex,
+			DisplayNo:             row.No,
+			AnalysisLatex:         row.AnalysisLatex,
+			PartsJSON:             row.Parts,
+			StructuredOptionsJSON: row.StructuredOptions,
+			FigureKind:            row.FigureKind,
+			FigureSvg:             ptrStr(row.FigureSvg),
+			FigureImageKey:        ptrStr(row.FigureImageKey),
+			ReviewedSvgHash:       row.ReviewedSvgHash,
+			FigureProblem:         eq.vectorProblem(),
+			HasAnswerConflict:     row.HasAnswerConflict,
+			MathWitnessStatus:     row.MathWitnessStatus,
+			IsPlaceholderStem:     row.IsPlaceholderStem,
+		})
+		for bi := range readiness.Blockers {
+			msg := strings.ReplaceAll(readiness.Blockers[bi].Message, "冲突待核", "答案分歧")
+			msg = strings.ReplaceAll(msg, "未经数值沙箱验证", "待沙箱复算")
+			msg = strings.ReplaceAll(msg, "未经沙箱验证", "待沙箱复算")
+			readiness.Blockers[bi].Message = msg
+		}
 		jsonQs = append(jsonQs, PaperQuestionJSON{
 			ID: row.ItemID, PaperID: row.PaperID, OwnerID: row.OwnerID, QuestionID: &qid,
-			OrderIndex: row.OrderIndex, No: row.No, Kind: row.Kind, MaxScore: row.MaxScore,
+			OrderIndex: row.OrderIndex, SourcePage: srcPage, PoolStatus: row.PoolStatus, Readiness: &readiness,
+			No: row.No, Kind: row.Kind, MaxScore: row.MaxScore,
 			StemLatex: row.StemLatex, OptionsJSON: optsJSON, StructuredOptions: sOpts,
 			OptionLayout: row.OptionLayout, Parts: cleanParts,
 			AnswerLatex: ansLatex, AnalysisLatex: anaLatex, AnswerSource: ansSrc,

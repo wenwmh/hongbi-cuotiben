@@ -128,11 +128,12 @@ type DraftStandard struct {
 
 // DraftStandardQuestion mirrors DraftStandardQuestion JSONB.
 type DraftStandardQuestion struct {
-	No            string       `json:"no"`
-	StemLatex     string       `json:"stemLatex"`
-	AnswerLatex   string       `json:"answerLatex"`
-	AnalysisLatex string       `json:"analysisLatex"`
-	Rubric        []RubricItem `json:"rubric"`
+	No               string       `json:"no"`
+	StemLatex        string       `json:"stemLatex"`
+	AnswerLatex      string       `json:"answerLatex"`
+	AnalysisLatex    string       `json:"analysisLatex"`
+	Rubric           []RubricItem `json:"rubric"`
+	TeacherConfirmed bool         `json:"teacherConfirmed,omitempty"`
 }
 
 // RenderOptions controls rendering across LaTeX, Markdown, and Printable HTML.

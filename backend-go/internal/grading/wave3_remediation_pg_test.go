@@ -230,9 +230,14 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 		       ($12,$4,$6,$8,$10::jsonb,'S2','S2','W2',now(),now())`,
 		tMis1, tMis2, teacherID, stu2ID, rDel1, rDel2, qM1, qM2, `["`+rDel1+`"]`, `["`+rDel2+`"]`, uuid.NewString(), uuid.NewString())
 
+	if rr := env.doJSON(http.MethodDelete, "/api/submissions/"+subDel1, cookie, nil); rr.Code != http.StatusConflict {
+		t.Fatalf("DELETE published submission expected 409: %d %s", rr.Code, rr.Body.String())
+	}
+	mustExec(`UPDATE batches SET published = false WHERE id = $1`, bDel)
 	if rr := env.doJSON(http.MethodDelete, "/api/submissions/"+subDel1, cookie, nil); rr.Code != http.StatusNoContent {
 		t.Fatalf("DELETE submission: %d %s", rr.Code, rr.Body.String())
 	}
+	mustExec(`UPDATE batches SET published = true WHERE id = $1`, bDel)
 	var orphanAfterSubDel int
 	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM mistakes WHERE id = $1 OR (owner_id = $2 AND question_id = $3)`, tMis1, stu2ID, qM1).Scan(&orphanAfterSubDel)
 	if orphanAfterSubDel != 0 {
@@ -270,8 +275,8 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 	mustExec(`UPDATE question_results SET paper_item_id=$2, paper_question_id=$2, question_id=$2 WHERE id=$1`, rProm1, autoQ1)
 	rProm2 := env.seedResult(subProm, "第1题", 1, ptrF(0), 7, "wrong", "ok")
 	dsMulti := `{"status":"ready","questions":[
-		{"no":"1.","kind":"fill","maxScore":3,"stemLatex":"第一模块第1题","answerLatex":"10","analysisLatex":"AI草稿解析1","rubric":[]},
-		{"no":"1.","kind":"written","maxScore":7,"stemLatex":"第二模块第1题","answerLatex":"20","analysisLatex":"AI草稿解析2","rubric":[]}
+		{"no":"1.","kind":"fill","maxScore":3,"stemLatex":"已知 x+1=11，求第一模块 x 的值","answerLatex":"10","analysisLatex":"AI草稿解析1","rubric":[]},
+		{"no":"1.","kind":"written","maxScore":7,"stemLatex":"已知 2y=40，求第二模块 y 的值","answerLatex":"20","analysisLatex":"AI草稿解析2","rubric":[]}
 	]}`
 	mustExec(`UPDATE batches SET draft_standard = $2::jsonb WHERE id = $1`, bProm, dsMulti)
 
@@ -284,7 +289,7 @@ func TestWave3_MistakeStateMachine_RegradeUnpublishDelete_And_MultiModuleSlotsPG
 	var pq1, pq2, st1, st2, ps1, ps2 string
 	_ = env.pool.QueryRow(ctx, `SELECT coalesce(qr.paper_question_id,''), q.stem_latex, q.pool_status FROM question_results qr JOIN questions q ON q.id = qr.question_id WHERE qr.id = $1`, rProm1).Scan(&pq1, &st1, &ps1)
 	_ = env.pool.QueryRow(ctx, `SELECT coalesce(qr.paper_question_id,''), q.stem_latex, q.pool_status FROM question_results qr JOIN questions q ON q.id = qr.question_id WHERE qr.id = $1`, rProm2).Scan(&pq2, &st2, &ps2)
-	if pq1 == "" || pq2 == "" || pq1 == pq2 || st1 != "第一模块第1题" || st2 != "第二模块第1题" {
+	if pq1 == "" || pq2 == "" || pq1 == pq2 || st1 != "已知 x+1=11，求第一模块 x 的值" || st2 != "已知 2y=40，求第二模块 y 的值" {
 		t.Fatalf("multi-module promote slot binding mismatch: pq1=%q(%q) pq2=%q(%q)", pq1, st1, pq2, st2)
 	}
 	if ps1 != "candidate" || ps2 != "candidate" {

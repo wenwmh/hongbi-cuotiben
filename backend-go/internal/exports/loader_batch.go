@@ -256,15 +256,6 @@ func LoadBatchMistakePackageWithLimit(
 				safePQ, safePool, fallbackStem, mAna, mSVG, mImgKey, mMode,
 				dq, r.MaxScore, true, true, false,
 			)
-			unverifiedAI := (safePQ != nil && isUnverifiedOrWarnedExportSource(safePQ.PoolStatus, safePQ.AnswerSource, safePQ.AnalysisLatex, safePQ.Parts)) ||
-				(safePool != nil && isUnverifiedOrWarnedExportSource(safePool.PoolStatus, safePool.AnswerSource, safePool.AnalysisLatex, safePool.Parts)) ||
-				(safePQ == nil && safePool == nil && (dq != nil || isNonNullJSON(batch.DraftStandard))) ||
-				(dq != nil && !hasFormalPaper && (safePQ == nil || safePQ.PoolStatus != "verified") && (safePool == nil || safePool.PoolStatus != "verified")) ||
-				(dq != nil && hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)) ||
-				hasUnresolvedExportAnalysisTextWarning(mAna)
-			if unverifiedAI || hasUnresolvedExportAnalysisTextWarning(eq.AnalysisLatex) || hasUnresolvedExportPartsWarning(eq.Parts) {
-				stripUnverifiedStudentAnswers(&eq)
-			}
 			eq.StudentRecord = &StudentWrongRecord{
 				Page:               r.Page,
 				Verdict:            r.Verdict,
@@ -275,6 +266,16 @@ func LoadBatchMistakePackageWithLimit(
 				StudentSteps:       DecodeJSON[[]string](r.StudentSteps),
 				Comment:            strings.TrimSpace(r.Comment),
 				StepScores:         DecodeJSON[[]StepScore](r.StepScores),
+			}
+			draftConfirmed := ds.Status == "ready" && dq != nil && dq.TeacherConfirmed && !hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)
+			unverifiedAI := isUnverifiedExportPaperSlot(safePQ) ||
+				isUnverifiedExportPoolQuestion(safePool) ||
+				(safePQ == nil && safePool == nil && ((dq != nil && !draftConfirmed) || (dq == nil && isNonNullJSON(batch.DraftStandard)))) ||
+				(dq != nil && !hasFormalPaper && !draftConfirmed && (safePQ == nil || safePQ.PoolStatus != "verified") && (safePool == nil || safePool.PoolStatus != "verified")) ||
+				(dq != nil && hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)) ||
+				hasUnresolvedExportAnalysisTextWarning(mAna)
+			if unverifiedAI || hasUnresolvedExportAnalysisTextWarning(eq.AnalysisLatex) || hasUnresolvedExportPartsWarning(eq.Parts) {
+				stripUnverifiedStudentAnswers(&eq)
 			}
 			lostItems = append(lostItems, eq)
 		}

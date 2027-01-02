@@ -370,9 +370,13 @@ func TestWave3_DeleteSubmissionAndBatch_ScrubHiddenAiReviewPG(t *testing.T) {
 		return subID, misID, imgKey
 	}
 
-	// 1. DELETE /api/submissions/{id} on show_answers=false scrubs aiReview & analysis_latex while keeping student correction text and image.
+	// 1. DELETE /api/submissions/{id} on published batch is blocked by 409; after unpublish, show_answers=false scrubs aiReview & analysis_latex while keeping student correction text and image.
 	bHiddenSub := env.seedBatch(teacherID, "隐藏答案删卷批次", nil)
 	subHid, misHid, imgHid := seedCorrectedMistake(bHiddenSub, false, "隐藏卷")
+	if rr := env.doJSON(http.MethodDelete, "/api/submissions/"+subHid, tCookie, nil); rr.Code != http.StatusConflict {
+		t.Fatalf("DELETE published hidden submission expected 409: %d %s", rr.Code, rr.Body.String())
+	}
+	mustExec(`UPDATE batches SET published=false WHERE id=$1`, bHiddenSub)
 	if rr := env.doJSON(http.MethodDelete, "/api/submissions/"+subHid, tCookie, nil); rr.Code != http.StatusNoContent {
 		t.Fatalf("DELETE hidden submission: %d %s", rr.Code, rr.Body.String())
 	}
@@ -427,9 +431,13 @@ func TestWave3_DeleteSubmissionAndBatch_ScrubHiddenAiReviewPG(t *testing.T) {
 		t.Fatalf("expected correction image preserved on batch delete, got err=%v", err)
 	}
 
-	// 3. Control: DELETE /api/submissions/{id} on show_answers=true preserves already-disclosed aiReview.
+	// 3. Control: DELETE /api/submissions/{id} after unpublishing show_answers=true preserves already-disclosed aiReview.
 	bOpen := env.seedBatch(teacherID, "公开答案删卷批次", nil)
 	subOpen, misOpen, _ := seedCorrectedMistake(bOpen, true, "公开卷")
+	if rr := env.doJSON(http.MethodDelete, "/api/submissions/"+subOpen, tCookie, nil); rr.Code != http.StatusConflict {
+		t.Fatalf("DELETE published open submission expected 409: %d %s", rr.Code, rr.Body.String())
+	}
+	mustExec(`UPDATE batches SET published=false WHERE id=$1`, bOpen)
 	if rr := env.doJSON(http.MethodDelete, "/api/submissions/"+subOpen, tCookie, nil); rr.Code != http.StatusNoContent {
 		t.Fatalf("DELETE open submission: %d %s", rr.Code, rr.Body.String())
 	}

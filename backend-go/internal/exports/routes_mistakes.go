@@ -64,6 +64,9 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 		q := r.URL.Query()
 		req.Title = q.Get("title")
 		req.Filter = history.FromQuery(q)
+		if len(q["source"]) > 1 {
+			req.Filter.Source = strings.Join(q["source"], ",")
+		}
 		req.Format = q.Get("format")
 		if v := q.Get("includeAnswers"); v != "" {
 			b, bErr := parseStrictBool(v)
@@ -116,6 +119,9 @@ func (h *Handler) handleStudentMistakesExport(w http.ResponseWriter, r *http.Req
 	}
 
 	req.pool = h.pool
+	if err := req.normalizeMultiSource(); err != nil {
+		return errBadRequest(err.Error())
+	}
 	if err := req.Filter.Validate(h.nowFn()); err != nil {
 		return errBadRequest(err.Error())
 	}

@@ -2,10 +2,8 @@ package grading
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
-
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
@@ -115,29 +113,8 @@ func validatePublishedClaimSubmissionSettledTx(
 	return nil
 }
 
-func containsUnverifiedWarningText(s string) bool {
-	return strings.Contains(s, "冲突待核") || strings.Contains(s, "未经数值沙箱验证")
-}
-
 func hasUnverifiedAnalysisWarning(analysisLatex string, partsRaw []byte) bool {
-	if containsUnverifiedWarningText(analysisLatex) {
-		return true
-	}
-	if isNullJSON(partsRaw) {
-		return false
-	}
-	var parts []struct {
-		AnalysisLatex string `json:"analysisLatex"`
-	}
-	if json.Unmarshal(partsRaw, &parts) != nil {
-		return false
-	}
-	for _, p := range parts {
-		if containsUnverifiedWarningText(p.AnalysisLatex) {
-			return true
-		}
-	}
-	return false
+	return domainpolicy.HasUnresolvedWarning(analysisLatex, partsRaw)
 }
 
 func hasMissingPaperTruthTx(ctx context.Context, tx pgx.Tx, paperID string) (bool, error) {
@@ -147,10 +124,28 @@ func hasMissingPaperTruthTx(ctx context.Context, tx pgx.Tx, paperID string) (boo
 			SELECT 1 FROM paper_items pi
 			JOIN questions q ON q.id = pi.question_id
 			WHERE pi.paper_id = $1
-			  AND q.answer_source = 'none'
-			  AND btrim(q.answer_latex) = ''
-			  AND btrim(q.analysis_latex) = ''
-			  AND COALESCE(pi.rubric_override, q.rubric) = '[]'::jsonb
+			  AND (
+			    q.answer_source IN ('ai_generated', 'ai_unverified')
+			    OR (
+			      CASE WHEN jsonb_typeof(q.parts) = 'array' THEN jsonb_array_length(q.parts) ELSE 0 END = 0
+			      AND q.answer_source = 'none'
+			      AND btrim(q.answer_latex) = ''
+			      AND btrim(q.analysis_latex) = ''
+			      AND COALESCE(pi.rubric_override, q.rubric, '[]'::jsonb) = '[]'::jsonb
+			    )
+			    OR (
+			      jsonb_typeof(q.parts) = 'array'
+			      AND jsonb_array_length(q.parts) > 0
+			      AND btrim(q.answer_latex) = ''
+			      AND COALESCE(pi.rubric_override, q.rubric, '[]'::jsonb) = '[]'::jsonb
+			      AND EXISTS (
+			        SELECT 1 FROM jsonb_array_elements(q.parts) AS ep
+			        WHERE btrim(coalesce(ep->>'answerLatex', '')) = ''
+			          AND btrim(coalesce(ep->>'analysisLatex', '')) = ''
+			          AND coalesce(CASE WHEN jsonb_typeof(ep->'rubric') = 'array' THEN ep->'rubric' END, '[]'::jsonb) = '[]'::jsonb
+			      )
+			    )
+			  )
 		)`, paperID).Scan(&missingTruth)
 	return missingTruth, err
 }

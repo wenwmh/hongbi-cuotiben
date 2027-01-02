@@ -65,7 +65,7 @@ func (s *Service) handleOnboard(w http.ResponseWriter, r *http.Request) error {
 	if req.Internal {
 		rows, err = s.previewInternalRoster(r.Context(), cid, req.Students)
 	} else {
-		rows, err = s.previewOnboarding(r.Context(), req.Students)
+		rows, err = s.previewOnboarding(r.Context(), cid, req.Students)
 	}
 	if err != nil {
 		return err
@@ -81,9 +81,9 @@ func (s *Service) handleOnboard(w http.ResponseWriter, r *http.Request) error {
 }
 
 // Preserve input order, including rejected rows. Never return supplied secrets in a preview or failure.
-func (s *Service) previewOnboarding(ctx context.Context, students []onboardStudent) ([]onboardResult, error) {
+func (s *Service) previewOnboarding(ctx context.Context, cid string, students []onboardStudent) ([]onboardResult, error) {
 	rows := make([]onboardResult, len(students))
-	logins, names := map[string]int{}, map[string]int{}
+	logins, names, batchNames := map[string]int{}, map[string]int{}, map[string]int{}
 	var lookup sqlcgen.FindStudentConflictsParams
 	for i, student := range students {
 		name := strings.TrimSpace(student.DisplayName)
@@ -93,7 +93,7 @@ func (s *Service) previewOnboarding(ctx context.Context, students []onboardStude
 		switch {
 		case !identity.ValidDisplayName(name):
 			rows[i].Reason = "姓名不能为空或超过 64 位"
-		case !valid:
+		case !valid || strings.HasPrefix(login, "roster_"):
 			rows[i].Reason = "登录账号格式错误"
 		case student.Password != "" && !identity.ValidTemporary(student.Password):
 			rows[i].Reason = "临时密码须为 8–256 位"
@@ -101,9 +101,14 @@ func (s *Service) previewOnboarding(ctx context.Context, students []onboardStude
 			rows[i].Status = "new"
 			logins[login]++
 			names[name]++
+			batchNames[name]++
 			lookup.Logins = append(lookup.Logins, login, strings.ToLower(name))
 			lookup.Names = append(lookup.Names, name)
 		}
+	}
+	internalByName, err := listClassInternalRosterByName(ctx, s.q, cid)
+	if err != nil {
+		return nil, err
 	}
 	found, err := s.q.FindStudentConflicts(ctx, lookup)
 	if err != nil {
@@ -112,7 +117,9 @@ func (s *Service) previewOnboarding(ctx context.Context, students []onboardStude
 	existing := map[string]bool{}
 	for _, u := range found {
 		existing[u.Username] = true
-		names[u.DisplayName]++
+		if !strings.HasPrefix(u.Username, "roster_") {
+			names[u.DisplayName]++
+		}
 	}
 	for i := range rows {
 		row := &rows[i]
@@ -120,12 +127,18 @@ func (s *Service) previewOnboarding(ctx context.Context, students []onboardStude
 			continue
 		}
 		name := students[i].DisplayName
+		canUpgradeInPlace := len(internalByName[name]) == 1 && batchNames[name] == 1
 		sameName := names[name] > 1 || existing[strings.ToLower(name)]
 		switch {
 		case existing[row.Username]:
 			row.Status = "existing"
 			row.Reason = "已有账号，" + chooseLogin
-		case logins[row.Username] > 1 || (sameName && row.Username == strings.ToLower(name)):
+		case logins[row.Username] > 1:
+			row.Status = "duplicate"
+			row.Reason = "重名或登录账号重复，" + chooseLogin
+		case canUpgradeInPlace:
+			row.Reason = "将为本班已有档案开通登录账号"
+		case sameName && row.Username == strings.ToLower(name):
 			row.Status = "duplicate"
 			row.Reason = "重名或登录账号重复，" + chooseLogin
 		case sameName:
@@ -206,6 +219,7 @@ func (s *Service) createStudents(ctx context.Context, actor Actor, cid string, s
 		return err
 	}
 	var existing map[string]bool
+	var upgradeTargetByIdx map[int]string
 	var expiry *time.Time
 	now := s.now()
 	if internal {
@@ -216,12 +230,33 @@ func (s *Service) createStudents(ctx context.Context, actor Actor, cid string, s
 	} else {
 		deadline := now.Add(identity.TemporaryTTL)
 		expiry = &deadline
+		upgradeTargetByIdx, err = lockUpgradableRosterStudentsTx(ctx, q, cid, students, pending)
+		if err != nil {
+			return err
+		}
 	}
 	for _, i := range pending {
 		row := rows[i]
 		if existing[students[i].DisplayName] {
 			rows[i].Status = "existing"
 			rows[i].Reason = "本班已有同名学生"
+			continue
+		}
+		if uid := upgradeTargetByIdx[i]; uid != "" {
+			upgraded, uErr := upgradeRosterStudentInPlaceTx(ctx, tx, cid, uid, row.Username, hashes[row.Username], expiry)
+			if uErr != nil {
+				return uErr
+			}
+			if !upgraded {
+				rows[i].Status = "existing"
+				rows[i].Reason = "已有账号，" + chooseLogin
+				continue
+			}
+			rows[i].Status = "created"
+			if expiry != nil {
+				rows[i].TemporaryPassword = students[i].Password
+				rows[i].ExpiresAt = formatTime(*expiry)
+			}
 			continue
 		}
 		user, err := q.InsertStudentUser(ctx, sqlcgen.InsertStudentUserParams{

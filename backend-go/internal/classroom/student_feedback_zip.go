@@ -100,7 +100,7 @@ func (s *Service) appendArchivePDF(ctx context.Context, subID, mode string, writ
 				if err := write(src, size); err != nil {
 					return 0, err
 				}
-				return size, s.checkCachedPDF(ctx, snap.sub, key, mode, mustJSON(snap.results))
+				return size, s.checkCachedPDF(ctx, snap.sub, key, mode, snap.snapshotBytes())
 			}
 			if !errors.Is(err, storage.ErrNotFound) {
 				return 0, err

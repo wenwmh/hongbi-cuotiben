@@ -332,14 +332,14 @@ func (s *Service) createAssignmentInTx(
 			var missingTruth bool
 			if qErr := tx.QueryRow(ctx, `
 				SELECT EXISTS (
-					SELECT 1
-					FROM paper_items pi
-					JOIN questions q ON q.id = pi.question_id
-					WHERE pi.paper_id = $1
-					  AND q.answer_source = 'none'
-					  AND btrim(q.answer_latex) = ''
-					  AND btrim(q.analysis_latex) = ''
-					  AND COALESCE(pi.rubric_override, q.rubric, '[]'::jsonb) = '[]'::jsonb
+					SELECT 1 FROM paper_items pi JOIN questions q ON q.id = pi.question_id
+					WHERE pi.paper_id = $1 AND (
+						q.answer_source IN ('ai_generated', 'ai_unverified')
+						OR (CASE WHEN jsonb_typeof(q.parts)='array' THEN jsonb_array_length(q.parts) ELSE 0 END = 0 AND q.answer_source = 'none' AND btrim(q.answer_latex) = '' AND btrim(q.analysis_latex) = '' AND COALESCE(pi.rubric_override, q.rubric, '[]'::jsonb) = '[]'::jsonb)
+						OR (jsonb_typeof(q.parts)='array' AND jsonb_array_length(q.parts) > 0 AND btrim(q.answer_latex) = '' AND COALESCE(pi.rubric_override, q.rubric, '[]'::jsonb) = '[]'::jsonb AND EXISTS (
+							SELECT 1 FROM jsonb_array_elements(q.parts) ep WHERE btrim(coalesce(ep->>'answerLatex',''))='' AND btrim(coalesce(ep->>'analysisLatex',''))='' AND coalesce(CASE WHEN jsonb_typeof(ep->'rubric')='array' THEN ep->'rubric' END, '[]'::jsonb)='[]'::jsonb
+						))
+					)
 				)`, *meta.PaperID,
 			).Scan(&missingTruth); qErr != nil {
 				_ = tx.Rollback(ctx)

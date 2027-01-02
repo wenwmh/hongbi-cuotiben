@@ -235,7 +235,9 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 	}
 	draftByNo := make(map[string]draftStandardQ)
-	if ds := parseDraftStandard(batch.DraftStandard); ds != nil && ds.Status == "ready" {
+	ds := parseDraftStandard(batch.DraftStandard)
+	dsReady := ds != nil && ds.Status == "ready"
+	if ds != nil {
 		for _, dq := range ds.Questions {
 			draftByNo[normalizeQuestionNo(dq.No)] = dq
 		}
@@ -271,14 +273,14 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 
 		rawParts, opts, structOpts, optLayout, figKind, ansSrc := pickQuestionDisplayFields(pq, poolQ)
-		var pqStem, pqAns, pqAnal, poolStem, poolAns, poolAnal, dqStem string
+		var pqStem, pqAns, pqAnal, poolStem, poolAns, poolAnal, dqStem, dqAns, dqAnal string
 		var figSvg *string
 		hasFigImg := false
 		unverifiedAI := false
 		rubric := json.RawMessage("[]")
 		if pq != nil {
 			pqStem = pq.StemLatex
-			if !isUnverifiedOrWarnedQuestion(pq.PoolStatus, pq.AnswerSource, pq.AnalysisLatex, pq.Parts) {
+			if !isPaperSlotUnverified(pq) {
 				pqAns, pqAnal = pq.AnswerLatex, pq.AnalysisLatex
 			} else {
 				unverifiedAI = true
@@ -291,7 +293,7 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 		if poolQ != nil {
 			poolStem = poolQ.StemLatex
-			if !isUnverifiedOrWarnedQuestion(poolQ.PoolStatus, poolQ.AnswerSource, poolQ.AnalysisLatex, poolQ.Parts) {
+			if !isPoolQuestionUnverified(poolQ) {
 				poolAns, poolAnal = poolQ.AnswerLatex, poolQ.AnalysisLatex
 			} else {
 				unverifiedAI = true
@@ -306,12 +308,16 @@ func (s *Service) buildStudentAssignmentFeedback(
 		}
 		if dq != nil {
 			dqStem = dq.StemLatex
-			if (pq == nil && poolQ == nil) || hasUnresolvedAnalysisTextWarning(dq.AnalysisLatex) {
+			if !dsReady || !dq.TeacherConfirmed || hasUnresolvedAnalysisTextWarning(dq.AnalysisLatex) {
 				unverifiedAI = true
+			} else if pq == nil && poolQ == nil {
+				dqAns, dqAnal = dq.AnswerLatex, dq.AnalysisLatex
 			}
-			if !unverifiedAI && string(rubric) == "[]" && hasNonEmptyArray(dq.Rubric) {
+			if dq.TeacherConfirmed && !unverifiedAI && string(rubric) == "[]" && hasNonEmptyArray(dq.Rubric) {
 				rubric = nonEmptyJSONArray(dq.Rubric)
 			}
+		} else if pq == nil && poolQ == nil && ds != nil {
+			unverifiedAI = true
 		}
 
 		var figURL *string
@@ -326,22 +332,25 @@ func (s *Service) buildStudentAssignmentFeedback(
 		stepScores := json.RawMessage("[]")
 		var sliceURL *string
 		ansLatex, analLatex, comment := "", "", ""
+		allowDetail := show && !unverifiedAI
 		if settled {
 			verdict = qr.Verdict
 			score = qr.Score
 			errTag = qr.ErrorTag
-			partResults = sanitizePartResultsForStudent(qr.PartResults, show)
+			partResults = sanitizePartResultsForStudent(qr.PartResults, allowDetail)
 			if show {
 				sliceURL = buildAnswerSliceURL(qr)
+			}
+			if allowDetail {
 				stepScores = nonEmptyJSONArray(qr.StepScores)
 				comment = qr.Comment
 			}
 		}
-		if show && !unverifiedAI {
-			ansLatex = firstNonEmpty(pqAns, poolAns)
-			analLatex = firstNonEmpty(pqAnal, poolAnal)
+		if allowDetail {
+			ansLatex = firstNonEmpty(pqAns, poolAns, dqAns)
+			analLatex = firstNonEmpty(pqAnal, poolAnal, dqAnal)
 		}
-		if !show || unverifiedAI {
+		if !allowDetail {
 			rubric = json.RawMessage("[]")
 		}
 

@@ -268,6 +268,14 @@ func (s *Service) handleDeleteSubmission(w http.ResponseWriter, r *http.Request)
 				lockedAs = &la
 			}
 		}
+		if lockedAs != nil && lockedAs.State == "returned" {
+			return delSubOut{}, errConflict("该答卷已发还给学生，无法直接删除")
+		}
+		if online, oErr := isBatchOnlineTx(r.Context(), tx, liveBatch.ID); oErr != nil {
+			return delSubOut{}, oErr
+		} else if !online && liveBatch.Published {
+			return delSubOut{}, errConflict("当前批次已发布成绩，请先撤回成绩发布后再删除答卷")
+		}
 		subResults, err := qtx.LockQuestionResultsBySubmissionID(r.Context(), liveSub.ID)
 		if err != nil {
 			return delSubOut{}, err

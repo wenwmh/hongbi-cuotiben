@@ -26,6 +26,7 @@ WHERE paper_id = $1;
 -- name: ListPaperQuestionsLiteByPaper :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.updated_at AS question_updated_at,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
@@ -39,6 +40,7 @@ ORDER BY pi.order_index ASC, pi.id COLLATE "C" ASC;
 -- name: ListPaperQuestionsLiteByIDs :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.updated_at AS question_updated_at,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
@@ -51,6 +53,7 @@ WHERE pi.id = ANY($1::text[]);
 -- name: ListPoolQuestionsLiteByIDs :many
 SELECT
   id, owner_id, pool_status, subject, kind, default_max_score,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, updated_at,
   stem_latex, options_json, structured_options, option_layout, parts,
   answer_latex, analysis_latex, answer_source, figure_kind, figure_svg,
   figure_image_key, figure_mode, knowledge_points, rubric, usage_count, normalized_text

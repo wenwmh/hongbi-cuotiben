@@ -102,7 +102,9 @@ func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) (
 	}
 	cachePrefix := pdfexport.CachePrefix(subID, mode)
 	archiveOnly := len(results) == 0 && len(parseSourceAssets(sub.SourceFiles)) == 0
-	if cachedKey != nil && *cachedKey != "" && (archiveOnly || strings.HasPrefix(*cachedKey, cachePrefix)) {
+	isTeacherCache := cachedKey != nil && *cachedKey != "" &&
+		(archiveOnly || (strings.HasPrefix(*cachedKey, cachePrefix) && !strings.HasPrefix(strings.TrimPrefix(*cachedKey, cachePrefix), "s-")))
+	if isTeacherCache {
 		cached, gErr := s.store.Get(ctx, *cachedKey, pdfMaxResponseBytes)
 		if gErr != nil && !errors.Is(gErr, storage.ErrNotFound) {
 			return nil, gErr

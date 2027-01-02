@@ -792,6 +792,7 @@ func (q *Queries) ListPaperItemQuestionIDs(ctx context.Context, paperID string) 
 const listPaperQuestionsLiteByIDs = `-- name: ListPaperQuestionsLiteByIDs :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.updated_at AS question_updated_at,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
@@ -812,6 +813,10 @@ type ListPaperQuestionsLiteByIDsRow struct {
 	Kind              string
 	MaxScore          float64
 	PoolStatus        string
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	IsPlaceholderStem bool
+	QuestionUpdatedAt time.Time
 	StemLatex         string
 	OptionsJson       []byte
 	StructuredOptions []byte
@@ -848,6 +853,10 @@ func (q *Queries) ListPaperQuestionsLiteByIDs(ctx context.Context, dollar_1 []st
 			&i.Kind,
 			&i.MaxScore,
 			&i.PoolStatus,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.QuestionUpdatedAt,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
@@ -877,6 +886,7 @@ func (q *Queries) ListPaperQuestionsLiteByIDs(ctx context.Context, dollar_1 []st
 const listPaperQuestionsLiteByPaper = `-- name: ListPaperQuestionsLiteByPaper :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem, q.updated_at AS question_updated_at,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.figure_svg,
@@ -898,6 +908,10 @@ type ListPaperQuestionsLiteByPaperRow struct {
 	Kind              string
 	MaxScore          float64
 	PoolStatus        string
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	IsPlaceholderStem bool
+	QuestionUpdatedAt time.Time
 	StemLatex         string
 	OptionsJson       []byte
 	StructuredOptions []byte
@@ -934,6 +948,10 @@ func (q *Queries) ListPaperQuestionsLiteByPaper(ctx context.Context, paperID str
 			&i.Kind,
 			&i.MaxScore,
 			&i.PoolStatus,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.QuestionUpdatedAt,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
@@ -1011,6 +1029,7 @@ func (q *Queries) ListPapersByIDs(ctx context.Context, dollar_1 []string) ([]Lis
 const listPoolQuestionsLiteByIDs = `-- name: ListPoolQuestionsLiteByIDs :many
 SELECT
   id, owner_id, pool_status, subject, kind, default_max_score,
+  has_answer_conflict, math_witness_status, is_placeholder_stem, updated_at,
   stem_latex, options_json, structured_options, option_layout, parts,
   answer_latex, analysis_latex, answer_source, figure_kind, figure_svg,
   figure_image_key, figure_mode, knowledge_points, rubric, usage_count, normalized_text
@@ -1025,6 +1044,10 @@ type ListPoolQuestionsLiteByIDsRow struct {
 	Subject           string
 	Kind              string
 	DefaultMaxScore   float64
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	IsPlaceholderStem bool
+	UpdatedAt         time.Time
 	StemLatex         string
 	OptionsJson       []byte
 	StructuredOptions []byte
@@ -1059,6 +1082,10 @@ func (q *Queries) ListPoolQuestionsLiteByIDs(ctx context.Context, dollar_1 []str
 			&i.Subject,
 			&i.Kind,
 			&i.DefaultMaxScore,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.UpdatedAt,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,

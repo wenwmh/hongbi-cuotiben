@@ -2,11 +2,152 @@ package exports
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 )
+
+func (req *StudentMistakeExportRequest) normalizeMultiSource() error {
+	if len(req.subSources) > 0 {
+		return nil
+	}
+	raw := req.Filter.Source
+	if strings.TrimSpace(raw) == "" && !strings.Contains(raw, ",") {
+		req.Filter.Source = ""
+		return nil
+	}
+	var hasAll, hasHW, hasET, hasExam bool
+	for _, seg := range strings.Split(raw, ",") {
+		tok := strings.TrimSpace(seg)
+		switch tok {
+		case "all":
+			hasAll = true
+		case "daily":
+			hasHW, hasET = true, true
+		case "homework":
+			hasHW = true
+		case "exit_ticket":
+			hasET = true
+		case "exam":
+			hasExam = true
+		default:
+			return errors.New("无效的测评来源")
+		}
+	}
+	if hasAll {
+		req.Filter.Source = "all"
+		return nil
+	}
+	switch {
+	case hasHW && hasET && hasExam:
+		req.Filter.Source = "daily"
+		req.subSources = []string{"daily", "exam"}
+	case hasHW && hasET:
+		req.Filter.Source = "daily"
+	case hasHW && hasExam:
+		req.Filter.Source = "homework"
+		req.subSources = []string{"homework", "exam"}
+	case hasET && hasExam:
+		req.Filter.Source = "exit_ticket"
+		req.subSources = []string{"exit_ticket", "exam"}
+	case hasHW:
+		req.Filter.Source = "homework"
+	case hasET:
+		req.Filter.Source = "exit_ticket"
+	case hasExam:
+		req.Filter.Source = "exam"
+	default:
+		return errors.New("无效的测评来源")
+	}
+	return nil
+}
+
+func loadExportAttempts(
+	ctx context.Context,
+	student string,
+	req StudentMistakeExportRequest,
+	ids []string,
+) (map[string][]history.Attempt, map[string]bool, error) {
+	if len(req.subSources) <= 1 {
+		return req.StudentWithFallback(ctx, req.pool, student, ids)
+	}
+	merged := make(map[string][]history.Attempt)
+	seen := make(map[string]map[string]bool)
+	batchSet := make(map[string]bool)
+	for _, src := range req.subSources {
+		sf := req.Filter
+		sf.Source = src
+		part, err := sf.Student(ctx, req.pool, student, ids)
+		if err != nil {
+			return nil, nil, err
+		}
+		for ref, list := range part {
+			if seen[ref] == nil {
+				seen[ref] = make(map[string]bool, len(list))
+			}
+			for _, a := range list {
+				if seen[ref][a.ResultID] {
+					continue
+				}
+				seen[ref][a.ResultID] = true
+				merged[ref] = append(merged[ref], a)
+				if a.BatchID != "" {
+					batchSet[a.BatchID] = true
+				}
+			}
+		}
+	}
+	if len(batchSet) > 0 {
+		bids := make([]string, 0, len(batchSet))
+		for id := range batchSet {
+			bids = append(bids, id)
+		}
+		batchCreated := make(map[string]time.Time, len(bids))
+		rows, err := req.pool.Query(ctx, `SELECT id, created_at FROM batches WHERE id = ANY($1::text[])`, bids)
+		if err != nil {
+			return nil, nil, err
+		}
+		for rows.Next() {
+			var id string
+			var ts time.Time
+			if err := rows.Scan(&id, &ts); err != nil {
+				rows.Close()
+				return nil, nil, err
+			}
+			batchCreated[id] = ts
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
+		}
+		for ref, list := range merged {
+			if len(list) <= 1 {
+				continue
+			}
+			sort.Slice(list, func(i, j int) bool {
+				da, db := ptrStr(list[i].AssessmentDate), ptrStr(list[j].AssessmentDate)
+				if (da != "") != (db != "") {
+					return da != ""
+				}
+				if da != db {
+					return da > db
+				}
+				ca, cb := batchCreated[list[i].BatchID], batchCreated[list[j].BatchID]
+				if !ca.Equal(cb) {
+					return ca.After(cb)
+				}
+				return list[i].ResultID < list[j].ResultID
+			})
+			merged[ref] = list
+		}
+	}
+	return merged, nil, nil
+}
 
 func selectHistory(ctx context.Context, student string, req StudentMistakeExportRequest, rows []sqlcgen.ListMistakesByIDsRow) ([]sqlcgen.ListMistakesByIDsRow, []history.Attempt, error) {
 	if req.pool == nil {
@@ -16,7 +157,7 @@ func selectHistory(ctx context.Context, student string, req StudentMistakeExport
 	for _, r := range rows {
 		ids = append(ids, r.ID)
 	}
-	attempts, fallback, err := req.StudentWithFallback(ctx, req.pool, student, ids)
+	attempts, fallback, err := loadExportAttempts(ctx, student, req, ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -92,6 +233,10 @@ func stripUnverifiedStudentAnswers(eq *ExportQuestion) {
 	eq.AnswerSource = "none"
 	eq.Rubric = nil
 	eq.Parts = sanitizePartsAnswers(eq.Parts, false, false)
+	if eq.StudentRecord != nil {
+		eq.StudentRecord.Comment = ""
+		eq.StudentRecord.StepScores = nil
+	}
 }
 
 func findDraftStandardQuestion(raw []byte, questionNo string) *DraftStandardQuestion {

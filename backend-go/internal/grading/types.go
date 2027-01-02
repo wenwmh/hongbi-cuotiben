@@ -102,13 +102,14 @@ type AnswerRegion struct {
 
 // DraftStandardQuestion mirrors @hongbi/schema draftStandardQuestion.
 type DraftStandardQuestion struct {
-	No            string       `json:"no"`
-	Kind          string       `json:"kind"`
-	MaxScore      float64      `json:"maxScore"`
-	StemLatex     string       `json:"stemLatex"`
-	AnswerLatex   string       `json:"answerLatex"`
-	AnalysisLatex string       `json:"analysisLatex"`
-	Rubric        []RubricItem `json:"rubric"`
+	No               string       `json:"no"`
+	Kind             string       `json:"kind"`
+	MaxScore         float64      `json:"maxScore"`
+	StemLatex        string       `json:"stemLatex"`
+	AnswerLatex      string       `json:"answerLatex"`
+	AnalysisLatex    string       `json:"analysisLatex"`
+	Rubric           []RubricItem `json:"rubric"`
+	TeacherConfirmed bool         `json:"teacherConfirmed,omitempty"`
 }
 
 // DraftStandard mirrors @hongbi/schema draftStandard.
@@ -287,30 +288,31 @@ type BatchDuplicatePagesView struct {
 
 // SubmissionView mirrors @hongbi/schema submission.
 type SubmissionView struct {
-	ID                 string          `json:"id"`
-	ProcessingToken    *string         `json:"processingToken,omitempty"`
-	GradingRunID       *string         `json:"gradingRunId,omitempty"`
-	RenderedPageSetID  *string         `json:"renderedPageSetId,omitempty"`
-	SourceRevision     *string         `json:"sourceRevision,omitempty"`
-	RequestID          *string         `json:"requestId,omitempty"`
-	RequestFingerprint *string         `json:"requestFingerprint,omitempty"`
-	BatchID            string          `json:"batchId"`
-	StudentID          *string         `json:"studentId"`
-	Label              string          `json:"label"`
-	SourceFiles        []SourceAsset   `json:"sourceFiles"`
-	PageCount          int             `json:"pageCount"`
-	Status             string          `json:"status"`
-	ProgressText       string          `json:"progressText"`
-	Error              *string         `json:"error"`
-	TotalScore         *float64        `json:"totalScore"`
-	MaxScore           *float64        `json:"maxScore"`
-	NeedsReviewCount   int             `json:"needsReviewCount"`
-	ExportKey          *string         `json:"exportKey"`
-	ExportDetailedKey  *string         `json:"exportDetailedKey"`
-	AnswerSheetWarning *string         `json:"answerSheetWarning"`
-	GradingAnomalies   json.RawMessage `json:"gradingAnomalies,omitempty"`
-	CreatedAt          string          `json:"createdAt"`
-	UpdatedAt          string          `json:"updatedAt"`
+	ID                  string          `json:"id"`
+	ProcessingToken     *string         `json:"processingToken,omitempty"`
+	GradingRunID        *string         `json:"gradingRunId,omitempty"`
+	RenderedPageSetID   *string         `json:"renderedPageSetId,omitempty"`
+	SourceRevision      *string         `json:"sourceRevision,omitempty"`
+	RequestID           *string         `json:"requestId,omitempty"`
+	RequestFingerprint  *string         `json:"requestFingerprint,omitempty"`
+	BatchID             string          `json:"batchId"`
+	StudentID           *string         `json:"studentId"`
+	DetectedStudentName *string         `json:"detectedStudentName,omitempty"`
+	Label               string          `json:"label"`
+	SourceFiles         []SourceAsset   `json:"sourceFiles"`
+	PageCount           int             `json:"pageCount"`
+	Status              string          `json:"status"`
+	ProgressText        string          `json:"progressText"`
+	Error               *string         `json:"error"`
+	TotalScore          *float64        `json:"totalScore"`
+	MaxScore            *float64        `json:"maxScore"`
+	NeedsReviewCount    int             `json:"needsReviewCount"`
+	ExportKey           *string         `json:"exportKey"`
+	ExportDetailedKey   *string         `json:"exportDetailedKey"`
+	AnswerSheetWarning  *string         `json:"answerSheetWarning"`
+	GradingAnomalies    json.RawMessage `json:"gradingAnomalies,omitempty"`
+	CreatedAt           string          `json:"createdAt"`
+	UpdatedAt           string          `json:"updatedAt"`
 }
 
 // QuestionResultView mirrors @hongbi/schema questionResult.

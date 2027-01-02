@@ -174,6 +174,14 @@ type ClassStudentMistakeItem struct {
 	LatestAiSummary          *string           `json:"latestAiSummary"`
 }
 
+// ClassMistakeDiagnostics surfaces why a class mistake view may be empty (pending review or unbound scans).
+type ClassMistakeDiagnostics struct {
+	PendingReviewSubmissions int    `json:"pendingReviewSubmissions"`
+	PendingReviewBatches     int    `json:"pendingReviewBatches"`
+	FirstPendingBatchID      string `json:"firstPendingBatchId"`
+	UnboundSubmissions       int    `json:"unboundSubmissions"`
+}
+
 // ClassStudentMistakesResponse matches GET /api/classes/:id/students/:studentId/mistakes.
 type ClassStudentMistakesResponse struct {
 	DisplayName     string                      `json:"displayName,omitempty"`
@@ -182,6 +190,7 @@ type ClassStudentMistakesResponse struct {
 	StudentID       string                      `json:"studentId"`
 	StudentUsername string                      `json:"studentUsername"`
 	Summary         ClassStudentMistakesSummary `json:"summary"`
+	Diagnostics     *ClassMistakeDiagnostics    `json:"diagnostics,omitempty"`
 	Items           []ClassStudentMistakeItem   `json:"items"`
 }
 

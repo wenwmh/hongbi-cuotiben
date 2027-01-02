@@ -48,6 +48,7 @@ SELECT
   pi.question_id,
   pi.owner_id,
   pi.order_index,
+  pi.source_page,
   pi.no,
   pi.max_score,
   pi.part_scores_override,
@@ -64,6 +65,10 @@ SELECT
   q.analysis_latex,
   q.answer_source,
   q.pool_status,
+  q.has_answer_conflict,
+  q.math_witness_status,
+  q.is_placeholder_stem,
+  q.reviewed_svg_hash,
   q.figure_kind,
   q.diagram_spec,
   q.figure_svg,
@@ -85,6 +90,7 @@ type ListPaperItemsWithQuestionsRow struct {
 	QuestionID         string
 	OwnerID            string
 	OrderIndex         int32
+	SourcePage         *int32
 	No                 string
 	MaxScore           float64
 	PartScoresOverride []byte
@@ -101,6 +107,10 @@ type ListPaperItemsWithQuestionsRow struct {
 	AnalysisLatex      string
 	AnswerSource       string
 	PoolStatus         string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
+	ReviewedSvgHash    *string
 	FigureKind         string
 	DiagramSpec        []byte
 	FigureSvg          *string
@@ -127,6 +137,7 @@ func (q *Queries) ListPaperItemsWithQuestions(ctx context.Context, paperID strin
 			&i.QuestionID,
 			&i.OwnerID,
 			&i.OrderIndex,
+			&i.SourcePage,
 			&i.No,
 			&i.MaxScore,
 			&i.PartScoresOverride,
@@ -143,6 +154,10 @@ func (q *Queries) ListPaperItemsWithQuestions(ctx context.Context, paperID strin
 			&i.AnalysisLatex,
 			&i.AnswerSource,
 			&i.PoolStatus,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
+			&i.ReviewedSvgHash,
 			&i.FigureKind,
 			&i.DiagramSpec,
 			&i.FigureSvg,
@@ -166,6 +181,7 @@ func (q *Queries) ListPaperItemsWithQuestions(ctx context.Context, paperID strin
 const listPaperQuestionsByPaperID = `-- name: ListPaperQuestionsByPaperID :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.diagram_spec,
@@ -188,6 +204,9 @@ type ListPaperQuestionsByPaperIDRow struct {
 	Kind              string
 	MaxScore          float64
 	PoolStatus        string
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	IsPlaceholderStem bool
 	StemLatex         string
 	OptionsJson       []byte
 	StructuredOptions []byte
@@ -228,6 +247,9 @@ func (q *Queries) ListPaperQuestionsByPaperID(ctx context.Context, paperID strin
 			&i.Kind,
 			&i.MaxScore,
 			&i.PoolStatus,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,

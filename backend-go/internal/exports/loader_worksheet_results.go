@@ -220,12 +220,14 @@ func loadWorksheetFromResults(
 			}
 		}
 		var dq *DraftStandardQuestion
+		draftConfirmed := false
 		if !hasFormal && !slotCleared && ((resolvedQID == "" && slotID == "") || safePQ != nil) {
 			ds := DecodeJSON[DraftStandard](batch.DraftStandard)
 			normNo := NormalizeQuestionNo(r.QuestionNo)
 			for i := range ds.Questions {
 				if NormalizeQuestionNo(ds.Questions[i].No) == normNo {
 					dq = &ds.Questions[i]
+					draftConfirmed = ds.Status == "ready" && dq.TeacherConfirmed && !hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)
 					break
 				}
 			}
@@ -244,10 +246,10 @@ func loadWorksheetFromResults(
 			safePQ, safePool, fallbackStem, mAna, mSVG, mKey, mMode,
 			dq, r.MaxScore, includeAnswers, includeAnalysis, false,
 		)
-		unverifiedAI := (safePQ != nil && isUnverifiedOrWarnedExportSource(safePQ.PoolStatus, safePQ.AnswerSource, safePQ.AnalysisLatex, safePQ.Parts)) ||
-			(safePool != nil && isUnverifiedOrWarnedExportSource(safePool.PoolStatus, safePool.AnswerSource, safePool.AnalysisLatex, safePool.Parts)) ||
-			(safePQ == nil && safePool == nil && (dq != nil || isNonNullJSON(batch.DraftStandard))) ||
-			(dq != nil && !hasFormal && (safePQ == nil || safePQ.PoolStatus != "verified") && (safePool == nil || safePool.PoolStatus != "verified")) ||
+		unverifiedAI := isUnverifiedExportPaperSlot(safePQ) ||
+			isUnverifiedExportPoolQuestion(safePool) ||
+			(safePQ == nil && safePool == nil && ((dq != nil && !draftConfirmed) || (dq == nil && isNonNullJSON(batch.DraftStandard)))) ||
+			(dq != nil && !hasFormal && !draftConfirmed && (safePQ == nil || safePQ.PoolStatus != "verified") && (safePool == nil || safePool.PoolStatus != "verified")) ||
 			(dq != nil && hasUnresolvedExportAnalysisTextWarning(dq.AnalysisLatex)) ||
 			hasUnresolvedExportAnalysisTextWarning(mAna)
 		if unverifiedAI || hasUnresolvedExportAnalysisTextWarning(eq.AnalysisLatex) || hasUnresolvedExportPartsWarning(eq.Parts) {

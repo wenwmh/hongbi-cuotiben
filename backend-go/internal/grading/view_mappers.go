@@ -2,6 +2,7 @@ package grading
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
@@ -117,29 +118,30 @@ func toBatchView(b sqlcgen.Batch, maskPaper bool) BatchView {
 
 func toSubmissionView(s sqlcgen.Submission) SubmissionView {
 	return SubmissionView{
-		ID:                 s.ID,
-		ProcessingToken:    s.ProcessingToken,
-		GradingRunID:       s.GradingRunID,
-		RenderedPageSetID:  s.RenderedPageSetID,
-		SourceRevision:     s.SourceRevision,
-		RequestID:          s.RequestID,
-		RequestFingerprint: s.RequestFingerprint,
-		BatchID:            s.BatchID,
-		StudentID:          s.StudentID,
-		Label:              s.Label,
-		SourceFiles:        parseSourceAssets(s.SourceFiles),
-		PageCount:          int(s.PageCount),
-		Status:             s.Status,
-		ProgressText:       s.ProgressText,
-		Error:              s.Error,
-		TotalScore:         s.TotalScore,
-		MaxScore:           s.MaxScore,
-		NeedsReviewCount:   int(s.NeedsReviewCount),
-		ExportKey:          s.ExportKey,
-		ExportDetailedKey:  s.ExportDetailedKey,
-		AnswerSheetWarning: s.AnswerSheetWarning,
-		CreatedAt:          formatTime(s.CreatedAt),
-		UpdatedAt:          formatTime(s.UpdatedAt),
+		ID:                  s.ID,
+		ProcessingToken:     s.ProcessingToken,
+		GradingRunID:        s.GradingRunID,
+		RenderedPageSetID:   s.RenderedPageSetID,
+		SourceRevision:      s.SourceRevision,
+		RequestID:           s.RequestID,
+		RequestFingerprint:  s.RequestFingerprint,
+		BatchID:             s.BatchID,
+		StudentID:           s.StudentID,
+		DetectedStudentName: optStrPtr(strings.TrimSpace(derefStr(s.DetectedStudentName))),
+		Label:               s.Label,
+		SourceFiles:         parseSourceAssets(s.SourceFiles),
+		PageCount:           int(s.PageCount),
+		Status:              s.Status,
+		ProgressText:        s.ProgressText,
+		Error:               s.Error,
+		TotalScore:          s.TotalScore,
+		MaxScore:            s.MaxScore,
+		NeedsReviewCount:    int(s.NeedsReviewCount),
+		ExportKey:           s.ExportKey,
+		ExportDetailedKey:   s.ExportDetailedKey,
+		AnswerSheetWarning:  s.AnswerSheetWarning,
+		CreatedAt:           formatTime(s.CreatedAt),
+		UpdatedAt:           formatTime(s.UpdatedAt),
 	}
 }
 

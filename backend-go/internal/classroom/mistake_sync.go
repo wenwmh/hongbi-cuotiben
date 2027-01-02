@@ -13,6 +13,8 @@ import (
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
@@ -26,12 +28,13 @@ type draftStandardDoc struct {
 }
 
 type draftStandardQ struct {
-	No            string          `json:"no"`
-	Kind          string          `json:"kind"`
-	StemLatex     string          `json:"stemLatex"`
-	AnswerLatex   string          `json:"answerLatex"`
-	AnalysisLatex string          `json:"analysisLatex"`
-	Rubric        json.RawMessage `json:"rubric"`
+	No               string          `json:"no"`
+	Kind             string          `json:"kind"`
+	StemLatex        string          `json:"stemLatex"`
+	AnswerLatex      string          `json:"answerLatex"`
+	AnalysisLatex    string          `json:"analysisLatex"`
+	Rubric           json.RawMessage `json:"rubric"`
+	TeacherConfirmed bool            `json:"teacherConfirmed,omitempty"`
 }
 
 func parseDraftStandard(raw []byte) *draftStandardDoc {
@@ -186,21 +189,21 @@ func historicalMistakeView(
 		idCopy := matched.ID
 		m.PaperQuestionID = &idCopy
 		ana := matched.AnalysisLatex
-		if isUnverifiedOrWarnedQuestion(matched.PoolStatus, matched.AnswerSource, matched.AnalysisLatex, matched.Parts) {
+		if isPaperSlotUnverified(matched) {
 			ana = ""
 		}
 		m.StemLatex, m.AnalysisLatex = matched.StemLatex, ana
-		m.FigureImageKey, m.FigureSvg, m.FigureMode = matched.FigureImageKey, matched.FigureSvg, matched.FigureMode
+		m.FigureImageKey, m.FigureSvg, m.FigureMode = figurepolicy.ReusableImageKey(matched.FigureKind, matched.FigureImageKey), matched.FigureSvg, matched.FigureMode
 		m.NormalizedText = matched.NormalizedText
 	} else {
 		m.PaperQuestionID = nil
 		if pool != nil && id != nil && pool.ID == *id {
 			ana := pool.AnalysisLatex
-			if isUnverifiedOrWarnedQuestion(pool.PoolStatus, pool.AnswerSource, pool.AnalysisLatex, pool.Parts) {
+			if isPoolQuestionUnverified(pool) {
 				ana = ""
 			}
 			m.StemLatex, m.AnalysisLatex = pool.StemLatex, ana
-			m.FigureImageKey, m.FigureSvg, m.FigureMode = pool.FigureImageKey, pool.FigureSvg, pool.FigureMode
+			m.FigureImageKey, m.FigureSvg, m.FigureMode = figurepolicy.ReusableImageKey(pool.FigureKind, pool.FigureImageKey), pool.FigureSvg, pool.FigureMode
 			m.NormalizedText = pool.NormalizedText
 		} else {
 			m.StemLatex = ""
@@ -267,32 +270,50 @@ func hasGradingAnomalies(raw []byte) bool {
 }
 
 func hasUnresolvedAnalysisTextWarning(analysis string) bool {
-	return strings.Contains(analysis, "冲突待核") || strings.Contains(analysis, "未经数值沙箱验证")
+	return domainpolicy.HasUnresolvedWarning(analysis, nil)
 }
 
 func hasUnresolvedAnalysisWarning(analysis string, rawParts []byte) bool {
-	if hasUnresolvedAnalysisTextWarning(analysis) {
-		return true
-	}
-	if !hasNonEmptyArray(rawParts) {
-		return false
-	}
-	var parts []struct {
-		AnalysisLatex string `json:"analysisLatex"`
-	}
-	if json.Unmarshal(rawParts, &parts) != nil {
-		return false
-	}
-	for _, p := range parts {
-		if hasUnresolvedAnalysisTextWarning(p.AnalysisLatex) {
-			return true
-		}
-	}
-	return false
+	return domainpolicy.HasUnresolvedWarning(analysis, rawParts)
 }
 
 func isUnverifiedOrWarnedQuestion(poolStatus, answerSource, analysis string, rawParts []byte) bool {
-	return isUnverifiedAIQuestion(poolStatus, answerSource) || hasUnresolvedAnalysisWarning(analysis, rawParts)
+	return domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus:    poolStatus,
+		AnswerSource:  answerSource,
+		AnalysisLatex: analysis,
+		PartsJSON:     rawParts,
+	})
+}
+
+func isPaperSlotUnverified(pq *sqlcgen.ListPaperQuestionsLiteByIDsRow) bool {
+	if pq == nil {
+		return false
+	}
+	return domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus:        pq.PoolStatus,
+		AnswerSource:      pq.AnswerSource,
+		HasAnswerConflict: pq.HasAnswerConflict,
+		MathWitnessStatus: pq.MathWitnessStatus,
+		IsPlaceholderStem: pq.IsPlaceholderStem,
+		AnalysisLatex:     pq.AnalysisLatex,
+		PartsJSON:         pq.Parts,
+	})
+}
+
+func isPoolQuestionUnverified(q *sqlcgen.ListPoolQuestionsLiteByIDsRow) bool {
+	if q == nil {
+		return false
+	}
+	return domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus:        q.PoolStatus,
+		AnswerSource:      q.AnswerSource,
+		HasAnswerConflict: q.HasAnswerConflict,
+		MathWitnessStatus: q.MathWitnessStatus,
+		IsPlaceholderStem: q.IsPlaceholderStem,
+		AnalysisLatex:     q.AnalysisLatex,
+		PartsJSON:         q.Parts,
+	})
 }
 
 func isPendingRecheckBytes(raw []byte) bool {

@@ -145,7 +145,18 @@ func syncStudentMistakeLockedTx(
 	if hasUnverifiedAnalysisWarning(analysis, nil) {
 		analysis = ""
 	}
-	figKey, figMode, figSvg := resolveMistakeFigure(orig, prev, opts.CroppedFigureKey, opts.RetiredFigures)
+	var figKey *string
+	figMode := "auto"
+	var figSvg *string
+	if opts.BatchShowAnswers {
+		figKey, figMode, figSvg = resolveMistakeFigure(orig, prev, opts.CroppedFigureKey, opts.RetiredFigures)
+	} else if prev != nil {
+		figKey = prev.FigureImageKey
+		if prev.FigureMode != "" {
+			figMode = prev.FigureMode
+		}
+		figSvg = prev.FigureSvg
+	}
 	var kps []string
 	if orig != nil {
 		kps = orig.KnowledgePoints

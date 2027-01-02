@@ -29,7 +29,7 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		t.Fatalf("chi.Walk: %v", err)
 	}
 
-	// Exact 37 M3-C logical routes + 9 HEAD media routes = 46 chi registrations.
+	// Exact 38 M3-C logical routes + 9 HEAD media routes = 47 chi registrations.
 	wantM3CRoutes := []string{
 		"GET /api/classes",
 		"POST /api/classes",
@@ -38,6 +38,7 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		"POST /api/classes/{id}/students",
 		"POST /api/classes/{id}/students/bulk",
 		"POST /api/classes/{id}/students/onboard",
+		"POST /api/classes/{id}/students/{sourceId}/merge",
 		"POST /api/students/{id}/temporary-password",
 		"DELETE /api/classes/{id}/students/{studentId}",
 		"GET /api/classes/{id}/students/{studentId}/mistakes",
@@ -80,8 +81,8 @@ func TestM3CRouteInventoryAndCaddyfileM3FullParity(t *testing.T) {
 		"GET /api/student/mistakes/{id}/corrections/{index}/image",
 		"HEAD /api/student/mistakes/{id}/corrections/{index}/image",
 	}
-	if len(wantM3CRoutes) != 46 {
-		t.Fatalf("expected 46 M3-C method+path expectations, got %d", len(wantM3CRoutes))
+	if len(wantM3CRoutes) != 47 {
+		t.Fatalf("expected 47 M3-C method+path expectations, got %d", len(wantM3CRoutes))
 	}
 	for _, want := range wantM3CRoutes {
 		if !registered[want] {

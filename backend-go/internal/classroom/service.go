@@ -297,6 +297,7 @@ func (s *Service) RegisterRoutes(api chi.Router) {
 	api.Post("/classes/{id}/students/onboard", s.bridge.Wrap(s.handleOnboard))
 	api.Post("/students/{id}/temporary-password", s.bridge.Wrap(s.handleResetTemporary))
 	api.Post("/classes/{id}/students/bulk", s.bridge.Wrap(s.handleBulkAddClassStudents))
+	api.Post("/classes/{id}/students/{sourceId}/merge", s.bridge.Wrap(s.handleMergeClassStudent))
 	api.Delete("/classes/{id}/students/{studentId}", s.bridge.Wrap(s.handleRemoveClassStudent))
 	api.Get("/classes/{id}/students/{studentId}/mistakes", s.bridge.Wrap(s.handleClassStudentMistakes))
 	api.Get("/classes/{id}/students/{studentId}/mistakes/{resultId}/figure", s.bridge.Wrap(s.handleClassStudentMistakeFigure))

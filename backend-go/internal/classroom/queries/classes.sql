@@ -120,7 +120,8 @@ WHERE p.id = $1;
 
 -- name: FindStudentConflicts :many
 SELECT username, display_name FROM users
-WHERE username = ANY(sqlc.arg(logins)::text[]) OR display_name = ANY(sqlc.arg(names)::text[]);
+WHERE username = ANY(sqlc.arg(logins)::text[])
+   OR (username NOT LIKE 'roster_%' AND display_name = ANY(sqlc.arg(names)::text[]));
 
 -- name: InsertLinkedMembership :exec
 INSERT INTO memberships (id, class_id, student_id, joined_at, allow_password_reset)

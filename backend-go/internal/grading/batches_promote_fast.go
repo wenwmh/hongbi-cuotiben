@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
@@ -273,7 +274,7 @@ func (s *Service) promoteFastTx(
 		pqsByNo := make(map[string][]*sourceQuestionInfo, len(drafts))
 		for idx, dq := range drafts {
 			itemPoolStatus := defaultPoolStatus
-			if strings.Contains(dq.stem, "可在试卷校对台补全原题干") || strings.Contains(dq.stem, "自由直批占位") || strings.Contains(dq.stem, "纯答题卡占位") {
+			if domainpolicy.IsPlaceholderStem(dq.stem, dq.no) {
 				itemPoolStatus = "incomplete"
 			}
 			ansSrc := "none"

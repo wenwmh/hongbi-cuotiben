@@ -4,42 +4,41 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/qno"
 )
 
 func isUnverifiedAIExportQuestion(poolStatus, answerSource string) bool {
-	if poolStatus != "" {
-		return poolStatus != "verified" && answerSource != "official" && answerSource != "teacher"
-	}
-	return answerSource == "ai_generated" || answerSource == "ai_unverified"
+	return domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{PoolStatus: poolStatus, AnswerSource: answerSource})
 }
 
 func hasUnresolvedExportAnalysisTextWarning(analysis string) bool {
-	return strings.Contains(analysis, "冲突待核") || strings.Contains(analysis, "未经数值沙箱验证")
+	return domainpolicy.HasUnresolvedWarning(analysis, nil)
 }
 
 func hasUnresolvedExportPartsWarning(parts []QuestionPart) bool {
 	for _, p := range parts {
-		if hasUnresolvedExportAnalysisTextWarning(p.AnalysisLatex) {
+		if domainpolicy.HasUnresolvedWarning(p.AnalysisLatex, nil) || domainpolicy.HasUnresolvedWarning(p.AnswerLatex, nil) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasUnresolvedExportRawPartsWarning(rawParts []byte) bool {
-	if len(rawParts) < 2 {
-		return false
-	}
-	return hasUnresolvedExportPartsWarning(DecodeJSON[[]QuestionPart](rawParts))
+func isUnverifiedExportPaperSlot(pq *sqlcgen.ListPaperQuestionsByIDsRow) bool {
+	return pq != nil && domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus: pq.PoolStatus, AnswerSource: pq.AnswerSource, HasAnswerConflict: pq.HasAnswerConflict,
+		MathWitnessStatus: pq.MathWitnessStatus, IsPlaceholderStem: pq.IsPlaceholderStem, AnalysisLatex: pq.AnalysisLatex, PartsJSON: pq.Parts,
+	})
 }
 
-func isUnverifiedOrWarnedExportSource(poolStatus, answerSource, analysis string, rawParts []byte) bool {
-	return isUnverifiedAIExportQuestion(poolStatus, answerSource) ||
-		hasUnresolvedExportAnalysisTextWarning(analysis) ||
-		hasUnresolvedExportRawPartsWarning(rawParts)
+func isUnverifiedExportPoolQuestion(q *sqlcgen.ListQuestionsByIDsRow) bool {
+	return q != nil && domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus: q.PoolStatus, AnswerSource: q.AnswerSource, HasAnswerConflict: q.HasAnswerConflict,
+		MathWitnessStatus: q.MathWitnessStatus, IsPlaceholderStem: q.IsPlaceholderStem, AnalysisLatex: q.AnalysisLatex, PartsJSON: q.Parts,
+	})
 }
 
 func isPendingRecheckExport(raw []byte) bool {
@@ -197,7 +196,7 @@ func cleanHistoricalMistakeFields(
 	// Stale mistake cache conflicted with authoritative question; clear cached fields.
 	if matchedSlot != nil {
 		anaOut := matchedSlot.AnalysisLatex
-		if isUnverifiedOrWarnedExportSource(matchedSlot.PoolStatus, matchedSlot.AnswerSource, matchedSlot.AnalysisLatex, matchedSlot.Parts) {
+		if isUnverifiedExportPaperSlot(matchedSlot) {
 			anaOut = ""
 		}
 		return matchedSlot.StemLatex, anaOut,
@@ -206,7 +205,7 @@ func cleanHistoricalMistakeFields(
 	}
 	if pool != nil && pool.ID == id {
 		anaOut := pool.AnalysisLatex
-		if isUnverifiedOrWarnedExportSource(pool.PoolStatus, pool.AnswerSource, pool.AnalysisLatex, pool.Parts) {
+		if isUnverifiedExportPoolQuestion(pool) {
 			anaOut = ""
 		}
 		return pool.StemLatex, anaOut,
@@ -248,7 +247,7 @@ func buildQuestionFromSources(
 		eq.OptionLayout = pq.OptionLayout
 		eq.Parts = DecodeJSON[[]QuestionPart](pq.Parts)
 		eq.AnswerLatex = strings.TrimSpace(pq.AnswerLatex)
-		if isUnverifiedOrWarnedExportSource(pq.PoolStatus, pq.AnswerSource, pq.AnalysisLatex, pq.Parts) {
+		if isUnverifiedExportPaperSlot(pq) {
 			suppressAIAnalysis = true
 		} else {
 			eq.AnalysisLatex = strings.TrimSpace(pq.AnalysisLatex)
@@ -265,7 +264,7 @@ func buildQuestionFromSources(
 		eq.Rubric = DecodeJSON[[]RubricItem](pq.Rubric)
 	}
 	if pool != nil {
-		if isUnverifiedOrWarnedExportSource(pool.PoolStatus, pool.AnswerSource, pool.AnalysisLatex, pool.Parts) {
+		if isUnverifiedExportPoolQuestion(pool) {
 			suppressAIAnalysis = true
 			eq.AnalysisLatex = ""
 		}

@@ -141,15 +141,23 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	if b.Published {
-		asgns, err := s.q.ListAssignmentsByBatchID(r.Context(), b.ID)
-		if err != nil {
+	asgnsFast, err := s.q.ListAssignmentsByBatchID(r.Context(), b.ID)
+	if err != nil {
+		cleanupFiles()
+		return err
+	}
+	if len(asgnsFast) == 0 && b.Published {
+		cleanupFiles()
+		return errConflict("当前批次已发布成绩，请先撤回成绩发布后再补传答卷")
+	}
+	if len(asgnsFast) > 0 {
+		if asgnsFast[0].Status == "closed" {
 			cleanupFiles()
-			return err
+			return errConflict("该在线作业已关闭，无法补传答卷")
 		}
-		if len(asgns) == 0 {
+		if meta.StudentID == nil || strings.TrimSpace(*meta.StudentID) == "" {
 			cleanupFiles()
-			return errConflict("当前批次已发布成绩，请先撤回成绩发布后再补传答卷")
+			return errConflict("在线作业代传答卷必须指定归属学生")
 		}
 	}
 	if !uploadLimitConsumed {
@@ -176,18 +184,16 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 			return errForbidden("没有权限")
 		}
 	}
-	if meta.StudentID != nil {
-		if asgns, err := s.q.ListAssignmentsByBatchID(r.Context(), b.ID); err == nil && len(asgns) > 0 {
-			if fileCount > 20 {
-				cleanupFiles()
-				return errConflict("在线作业单份答卷最多上传 20 个文件")
-			}
-			if _, aErr := s.q.GetAssignmentSubmissionByAssignmentAndStudent(r.Context(), sqlcgen.GetAssignmentSubmissionByAssignmentAndStudentParams{
-				AssignmentID: asgns[0].ID, StudentID: *meta.StudentID,
-			}); aErr == nil {
-				cleanupFiles()
-				return errConflict("该学生已提交在线作业，请直接在作业名册中送批或查看")
-			}
+	if meta.StudentID != nil && len(asgnsFast) > 0 {
+		if fileCount > 20 {
+			cleanupFiles()
+			return errConflict("在线作业单份答卷最多上传 20 个文件")
+		}
+		if _, aErr := s.q.GetAssignmentSubmissionByAssignmentAndStudent(r.Context(), sqlcgen.GetAssignmentSubmissionByAssignmentAndStudentParams{
+			AssignmentID: asgnsFast[0].ID, StudentID: *meta.StudentID,
+		}); aErr == nil {
+			cleanupFiles()
+			return errConflict("该学生已提交在线作业，请直接在作业名册中送批或查看")
 		}
 	}
 
@@ -245,6 +251,14 @@ func (s *Service) handleCreateSubmission(w http.ResponseWriter, r *http.Request)
 		}
 		if len(lockedAsgns) == 0 && live.Published {
 			return sqlcgen.Submission{}, errConflict("当前批次已发布成绩，请先撤回成绩发布后再补传答卷")
+		}
+		if len(lockedAsgns) > 0 {
+			if lockedAsgns[0].Status == "closed" {
+				return sqlcgen.Submission{}, errConflict("该在线作业已关闭，无法补传答卷")
+			}
+			if meta.StudentID == nil || strings.TrimSpace(*meta.StudentID) == "" {
+				return sqlcgen.Submission{}, errConflict("在线作业代传答卷必须指定归属学生")
+			}
 		}
 		if meta.StudentID != nil {
 			if derefStr(b.ClassID) != derefStr(live.ClassID) {

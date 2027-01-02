@@ -91,7 +91,9 @@ WITH base AS (
     base.*,
     COALESCE(base.paper_question_id, base.eff_qr_pq_id, base.eff_qr_pi_id) AS slot_lookup_id,
     COALESCE(pi.id IS NOT NULL AND base.batch_owner_id IS NOT NULL AND pi.owner_id = base.batch_owner_id, false) AS slot_valid,
-    pi.id AS pq_id, pi.question_id AS pq_qid, pq_q.pool_status AS pq_pool_status, pq_q.stem_latex AS pq_stem, pq_q.analysis_latex AS pq_analysis,
+    pi.id AS pq_id, pi.question_id AS pq_qid, pq_q.pool_status AS pq_pool_status,
+    pq_q.has_answer_conflict AS pq_has_conflict, pq_q.math_witness_status AS pq_math_witness, pq_q.is_placeholder_stem AS pq_placeholder_stem,
+    pq_q.stem_latex AS pq_stem, pq_q.analysis_latex AS pq_analysis,
     pq_q.figure_svg AS pq_fig_svg, pq_q.figure_image_key AS pq_fig_key, pq_q.figure_mode AS pq_fig_mode,
     hongbi_apply_part_scores_override(pq_q.parts, pi.part_scores_override) AS pq_parts,
     pq_q.options_json AS pq_options_json, pq_q.structured_options AS pq_structured_options,
@@ -108,7 +110,9 @@ WITH base AS (
     COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid, CASE WHEN j.slot_valid THEN j.pq_qid END) AS resolved_qid,
     COALESCE(CASE WHEN j.sub_id IS NOT NULL THEN j.eff_qr_qid END, j.m_qid) AS hist_id,
     COALESCE(q.id IS NOT NULL AND (j.batch_id IS NULL OR (j.batch_owner_id IS NOT NULL AND q.owner_id = j.batch_owner_id)), false) AS pool_valid,
-    q.id AS q_id, q.pool_status AS q_pool_status, q.stem_latex AS q_stem, q.analysis_latex AS q_analysis,
+    q.id AS q_id, q.pool_status AS q_pool_status,
+    q.has_answer_conflict AS q_has_conflict, q.math_witness_status AS q_math_witness, q.is_placeholder_stem AS q_placeholder_stem,
+    q.stem_latex AS q_stem, q.analysis_latex AS q_analysis,
     q.figure_svg AS q_fig_svg, q.figure_image_key AS q_fig_key, q.figure_mode AS q_fig_mode,
     q.parts AS q_parts, q.options_json AS q_options_json, q.structured_options AS q_structured_options,
     q.option_layout AS q_option_layout, q.figure_kind AS q_figure_kind, q.answer_source AS q_answer_source,
@@ -145,26 +149,44 @@ WITH base AS (
       (
         COALESCE(r.slot_valid IS TRUE AND (r.resolved_qid IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.resolved_qid)), false)
         AND (
-          (r.pq_pool_status IS NOT NULL AND r.pq_pool_status <> 'verified' AND COALESCE(r.pq_answer_source, '') NOT IN ('official', 'teacher'))
+          COALESCE(r.pq_has_conflict, false)
+          OR COALESCE(r.pq_placeholder_stem, false)
+          OR COALESCE(r.pq_math_witness, '') IN ('unverified', 'falsified')
+          OR COALESCE(r.pq_answer_source, '') IN ('ai_generated', 'ai_unverified')
+          OR (r.pq_pool_status IS NOT NULL AND r.pq_pool_status <> 'verified' AND COALESCE(r.pq_answer_source, '') NOT IN ('official', 'teacher'))
           OR COALESCE(r.pq_analysis, '') LIKE '%冲突待核%'
           OR COALESCE(r.pq_analysis, '') LIKE '%未经数值沙箱验证%'
+          OR COALESCE(r.pq_analysis, '') LIKE '%未经沙箱验证%'
           OR EXISTS (
             SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.pq_parts) = 'array' THEN r.pq_parts ELSE '[]'::jsonb END) AS ep
             WHERE COALESCE(ep->>'analysisLatex', '') LIKE '%冲突待核%'
                OR COALESCE(ep->>'analysisLatex', '') LIKE '%未经数值沙箱验证%'
+               OR COALESCE(ep->>'analysisLatex', '') LIKE '%未经沙箱验证%'
+               OR COALESCE(ep->>'answerLatex', '') LIKE '%冲突待核%'
+               OR COALESCE(ep->>'answerLatex', '') LIKE '%未经数值沙箱验证%'
+               OR COALESCE(ep->>'answerLatex', '') LIKE '%未经沙箱验证%'
           )
         )
       )
       OR (
         r.pool_valid IS TRUE
         AND (
-          (r.q_pool_status IS NOT NULL AND r.q_pool_status <> 'verified' AND COALESCE(r.q_answer_source, '') NOT IN ('official', 'teacher'))
+          COALESCE(r.q_has_conflict, false)
+          OR COALESCE(r.q_placeholder_stem, false)
+          OR COALESCE(r.q_math_witness, '') IN ('unverified', 'falsified')
+          OR COALESCE(r.q_answer_source, '') IN ('ai_generated', 'ai_unverified')
+          OR (r.q_pool_status IS NOT NULL AND r.q_pool_status <> 'verified' AND COALESCE(r.q_answer_source, '') NOT IN ('official', 'teacher'))
           OR COALESCE(r.q_analysis, '') LIKE '%冲突待核%'
           OR COALESCE(r.q_analysis, '') LIKE '%未经数值沙箱验证%'
+          OR COALESCE(r.q_analysis, '') LIKE '%未经沙箱验证%'
           OR EXISTS (
             SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.q_parts) = 'array' THEN r.q_parts ELSE '[]'::jsonb END) AS ep
             WHERE COALESCE(ep->>'analysisLatex', '') LIKE '%冲突待核%'
                OR COALESCE(ep->>'analysisLatex', '') LIKE '%未经数值沙箱验证%'
+               OR COALESCE(ep->>'analysisLatex', '') LIKE '%未经沙箱验证%'
+               OR COALESCE(ep->>'answerLatex', '') LIKE '%冲突待核%'
+               OR COALESCE(ep->>'answerLatex', '') LIKE '%未经数值沙箱验证%'
+               OR COALESCE(ep->>'answerLatex', '') LIKE '%未经沙箱验证%'
           )
         )
       )
@@ -172,9 +194,21 @@ WITH base AS (
         r.batch_id IS NOT NULL AND r.pool_valid IS NOT TRUE
         AND NOT COALESCE(r.slot_valid IS TRUE AND (r.resolved_qid IS NULL OR (r.pq_qid IS NOT NULL AND r.pq_qid = r.resolved_qid)), false)
         AND r.batch_draft_standard IS NOT NULL
+        AND NOT (
+          r.batch_draft_standard->>'status' = 'ready'
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.batch_draft_standard->'questions') = 'array' THEN r.batch_draft_standard->'questions' ELSE '[]'::jsonb END) AS dq
+            WHERE btrim(normalize(coalesce(dq->>'no', ''), NFKC), ' 第题.、') = btrim(normalize(coalesce(r.question_no, ''), NFKC), ' 第题.、')
+              AND COALESCE((dq->>'teacherConfirmed')::boolean, false) IS TRUE
+              AND COALESCE(dq->>'analysisLatex', '') NOT LIKE '%冲突待核%'
+              AND COALESCE(dq->>'analysisLatex', '') NOT LIKE '%未经数值沙箱验证%'
+              AND COALESCE(dq->>'analysisLatex', '') NOT LIKE '%未经沙箱验证%'
+          )
+        )
       )
       OR COALESCE(r.m_analysis, '') LIKE '%冲突待核%'
-      OR COALESCE(r.m_analysis, '') LIKE '%未经数值沙箱验证%',
+      OR COALESCE(r.m_analysis, '') LIKE '%未经数值沙箱验证%'
+      OR COALESCE(r.m_analysis, '') LIKE '%未经沙箱验证%',
       false
     ) AS is_unverified_ai
   FROM resolved r

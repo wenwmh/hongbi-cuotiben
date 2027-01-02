@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
 
@@ -185,39 +186,49 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 		return "", false, err
 	}
 
-	var origStem, origAnalysis, origFigMode string
+	var origStem, origAnalysis, origFigMode, origFigKind string
 	var origFigSvg, origFigKey *string
 	var origKP []string
 	hasOrig := false
 	suppressAI := false
 	if matchedSlot != nil {
 		hasOrig = true
+		origFigKind = matchedSlot.FigureKind
 		origStem, origAnalysis = matchedSlot.StemLatex, matchedSlot.AnalysisLatex
-		if isUnverifiedOrWarnedQuestion(matchedSlot.PoolStatus, matchedSlot.AnswerSource, matchedSlot.AnalysisLatex, matchedSlot.Parts) {
+		if isPaperSlotUnverified(matchedSlot) {
 			origAnalysis = ""
 			suppressAI = true
-		} else if pqPool, ok := p.PoolByID[matchedSlot.QuestionID]; ok && isUnverifiedOrWarnedQuestion(pqPool.PoolStatus, pqPool.AnswerSource, pqPool.AnalysisLatex, pqPool.Parts) {
+		} else if pqPool, ok := p.PoolByID[matchedSlot.QuestionID]; ok && isPoolQuestionUnverified(&pqPool) {
 			origAnalysis = ""
 			suppressAI = true
 		}
-		origFigSvg, origFigKey, origFigMode = matchedSlot.FigureSvg, matchedSlot.FigureImageKey, matchedSlot.FigureMode
+		origFigSvg = matchedSlot.FigureSvg
+		origFigKey = figurepolicy.ReusableImageKey(matchedSlot.FigureKind, matchedSlot.FigureImageKey)
+		origFigMode = matchedSlot.FigureMode
 		origKP = parseStringSlice(matchedSlot.KnowledgePoints)
 	} else if poolPtr != nil {
 		hasOrig = true
+		origFigKind = poolPtr.FigureKind
 		origStem, origAnalysis = poolPtr.StemLatex, poolPtr.AnalysisLatex
-		if isUnverifiedOrWarnedQuestion(poolPtr.PoolStatus, poolPtr.AnswerSource, poolPtr.AnalysisLatex, poolPtr.Parts) {
+		if isPoolQuestionUnverified(poolPtr) {
 			origAnalysis = ""
 			suppressAI = true
 		}
-		origFigSvg, origFigKey, origFigMode = poolPtr.FigureSvg, poolPtr.FigureImageKey, poolPtr.FigureMode
+		origFigSvg = poolPtr.FigureSvg
+		origFigKey = figurepolicy.ReusableImageKey(poolPtr.FigureKind, poolPtr.FigureImageKey)
+		origFigMode = poolPtr.FigureMode
 		origKP = parseStringSlice(poolPtr.KnowledgePoints)
 	}
 
 	isDraftPQ := (!p.BatchHasFormal && slotPtr != nil && (qr.QuestionID == nil || slotPtr.QuestionID == deref(qr.QuestionID))) ||
 		(slotID == "" && (qr.QuestionID == nil || *qr.QuestionID == ""))
 	var croppedFigKey *string
-	if isDraftPQ && (slotPtr == nil || (slotPtr.FigureImageKey == nil && slotPtr.FigureSvg == nil)) && p.TeacherMistake != nil {
-		croppedFigKey = p.TeacherMistake.FigureImageKey
+	if p.Batch.ShowAnswers && isDraftPQ && (slotPtr == nil || (slotPtr.FigureImageKey == nil && slotPtr.FigureSvg == nil)) && p.TeacherMistake != nil {
+		cropKind := origFigKind
+		if cropKind == "" {
+			cropKind = "none"
+		}
+		croppedFigKey = figurepolicy.ReusableImageKey(cropKind, p.TeacherMistake.FigureImageKey)
 	}
 
 	stem := origStem
@@ -245,32 +256,42 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 	}
 
 	var figSvg *string
-	if hasOrig {
-		figSvg = origFigSvg
-	} else if prev != nil {
-		figSvg = prev.FigureSvg
-	}
 	var figKey *string
 	figMode := "auto"
-	switch {
-	case hasOrig && (origFigKey != nil || origFigSvg != nil || croppedFigKey == nil):
-		figKey = origFigKey
-		if origFigMode != "" {
-			figMode = origFigMode
+	if !p.Batch.ShowAnswers {
+		if prev != nil {
+			figSvg = prev.FigureSvg
+			figKey = prev.FigureImageKey
+			if prev.FigureMode != "" {
+				figMode = prev.FigureMode
+			}
 		}
-		if prev != nil && prev.FigureImageKey != nil && *prev.FigureImageKey != deref(figKey) {
-			*p.RetiredFigureKeys = append(*p.RetiredFigureKeys, *prev.FigureImageKey)
+	} else {
+		if hasOrig {
+			figSvg = origFigSvg
+		} else if prev != nil {
+			figSvg = prev.FigureSvg
 		}
-	case croppedFigKey != nil && *croppedFigKey != "":
-		if prev != nil && prev.FigureImageKey != nil && *prev.FigureImageKey != *croppedFigKey {
-			*p.RetiredFigureKeys = append(*p.RetiredFigureKeys, *prev.FigureImageKey)
-		}
-		figKey = croppedFigKey
-		figMode = "image"
-	case prev != nil:
-		figKey = prev.FigureImageKey
-		if prev.FigureMode != "" {
-			figMode = prev.FigureMode
+		switch {
+		case hasOrig && (origFigKey != nil || origFigSvg != nil || croppedFigKey == nil):
+			figKey = origFigKey
+			if origFigMode != "" {
+				figMode = origFigMode
+			}
+			if prev != nil && prev.FigureImageKey != nil && *prev.FigureImageKey != deref(figKey) {
+				*p.RetiredFigureKeys = append(*p.RetiredFigureKeys, *prev.FigureImageKey)
+			}
+		case croppedFigKey != nil && *croppedFigKey != "":
+			if prev != nil && prev.FigureImageKey != nil && *prev.FigureImageKey != *croppedFigKey {
+				*p.RetiredFigureKeys = append(*p.RetiredFigureKeys, *prev.FigureImageKey)
+			}
+			figKey = croppedFigKey
+			figMode = "image"
+		case prev != nil:
+			figKey = prev.FigureImageKey
+			if prev.FigureMode != "" {
+				figMode = prev.FigureMode
+			}
 		}
 	}
 
@@ -285,11 +306,13 @@ func syncStudentMistakeOnReturnTx(ctx context.Context, qtx *sqlcgen.Queries, p s
 				stem = sTrim
 			}
 		}
-		if figSvg == nil && p.TeacherMistake != nil && p.TeacherMistake.FigureSvg != nil {
-			figSvg = p.TeacherMistake.FigureSvg
-		}
-		if p.TeacherMistake != nil && p.TeacherMistake.FigureImageKey != nil && (slotPtr == nil || (slotPtr.FigureImageKey == nil && slotPtr.FigureSvg == nil)) {
-			figMode = p.TeacherMistake.FigureMode
+		if p.Batch.ShowAnswers {
+			if figSvg == nil && p.TeacherMistake != nil && p.TeacherMistake.FigureSvg != nil {
+				figSvg = p.TeacherMistake.FigureSvg
+			}
+			if p.TeacherMistake != nil && croppedFigKey != nil && (slotPtr == nil || (slotPtr.FigureImageKey == nil && slotPtr.FigureSvg == nil)) {
+				figMode = p.TeacherMistake.FigureMode
+			}
 		}
 	}
 	if (!p.Batch.ShowAnswers && !protectLatestAnalysis) || hasUnresolvedAnalysisTextWarning(analysis) {

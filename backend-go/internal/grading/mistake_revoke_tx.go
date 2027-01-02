@@ -67,6 +67,10 @@ func scrubCorrectionsAIReviewJSON(raw []byte) []byte {
 }
 
 func allResultsShowAnswersTx(ctx context.Context, q *sqlcgen.Queries, studentID string, resultIDs []string) bool {
+	return allResultsShowAnswersModeTx(ctx, q, studentID, resultIDs, false)
+}
+
+func allResultsShowAnswersModeTx(ctx context.Context, q *sqlcgen.Queries, studentID string, resultIDs []string, allowUnpublishedOffline bool) bool {
 	if len(resultIDs) == 0 {
 		return false
 	}
@@ -85,7 +89,7 @@ func allResultsShowAnswersTx(ctx context.Context, q *sqlcgen.Queries, studentID 
 			return false
 		}
 		batch, err := q.GetBatchByID(ctx, sub.BatchID)
-		if err != nil || !batch.Published || !batch.ShowAnswers {
+		if err != nil || !batch.ShowAnswers {
 			return false
 		}
 		asgns, err := q.ListAssignmentsByBatchID(ctx, batch.ID)
@@ -93,10 +97,15 @@ func allResultsShowAnswersTx(ctx context.Context, q *sqlcgen.Queries, studentID 
 			return false
 		}
 		if len(asgns) > 0 {
+			if !batch.Published {
+				return false
+			}
 			linkedAs, aErr := q.GetAssignmentSubmissionBySubmissionID(ctx, &sub.ID)
 			if aErr != nil || linkedAs.State != "returned" || linkedAs.StudentID != studentID {
 				return false
 			}
+		} else if !batch.Published && !allowUnpublishedOffline {
+			return false
 		}
 	}
 	return len(seen) > 0
@@ -291,7 +300,7 @@ func revokeStudentMistakesForResultsTx(
 				continue
 			}
 			if deletingResults {
-				if !allResultsShowAnswersTx(ctx, q, studentID, linkedAll) {
+				if !allResultsShowAnswersModeTx(ctx, q, studentID, linkedAll, true) {
 					target.Corrections = scrubCorrectionsAIReviewJSON(target.Corrections)
 					if target.FigureImageKey != nil && *target.FigureImageKey != "" {
 						if retiredFigs != nil {

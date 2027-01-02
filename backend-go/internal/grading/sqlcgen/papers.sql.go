@@ -105,6 +105,7 @@ SELECT
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
@@ -133,6 +134,9 @@ type GetPaperQuestionByIDRow struct {
 	AnalysisLatex     string
 	AnswerSource      string
 	PoolStatus        string
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	IsPlaceholderStem bool
 	FigureKind        string
 	DiagramSpec       []byte
 	FigureSvg         *string
@@ -170,6 +174,9 @@ func (q *Queries) GetPaperQuestionByID(ctx context.Context, id string) (GetPaper
 		&i.AnalysisLatex,
 		&i.AnswerSource,
 		&i.PoolStatus,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
 		&i.FigureKind,
 		&i.DiagramSpec,
 		&i.FigureSvg,
@@ -193,6 +200,7 @@ SELECT
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
   options_json, structured_options, option_layout, parts,
   answer_latex, analysis_latex, answer_source,
+  has_answer_conflict, math_witness_status, is_placeholder_stem,
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
@@ -217,6 +225,9 @@ type GetQuestionByIDRow struct {
 	AnswerLatex        string
 	AnalysisLatex      string
 	AnswerSource       string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
 	FigureKind         string
 	DiagramSpec        []byte
 	FigureSvg          *string
@@ -254,6 +265,9 @@ func (q *Queries) GetQuestionByID(ctx context.Context, id string) (GetQuestionBy
 		&i.AnswerLatex,
 		&i.AnalysisLatex,
 		&i.AnswerSource,
+		&i.HasAnswerConflict,
+		&i.MathWitnessStatus,
+		&i.IsPlaceholderStem,
 		&i.FigureKind,
 		&i.DiagramSpec,
 		&i.FigureSvg,
@@ -653,6 +667,7 @@ SELECT
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
@@ -682,6 +697,9 @@ type ListPaperQuestionsByPaperIDRow struct {
 	AnalysisLatex     string
 	AnswerSource      string
 	PoolStatus        string
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	IsPlaceholderStem bool
 	FigureKind        string
 	DiagramSpec       []byte
 	FigureSvg         *string
@@ -725,6 +743,9 @@ func (q *Queries) ListPaperQuestionsByPaperID(ctx context.Context, paperID strin
 			&i.AnalysisLatex,
 			&i.AnswerSource,
 			&i.PoolStatus,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
 			&i.FigureKind,
 			&i.DiagramSpec,
 			&i.FigureSvg,
@@ -756,6 +777,7 @@ SELECT
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
   q.figure_image_key, q.figure_mode, q.knowledge_points,
   COALESCE(pi.rubric_override, q.rubric) AS rubric,
@@ -785,6 +807,9 @@ type ListPaperQuestionsByPaperIDsRow struct {
 	AnalysisLatex     string
 	AnswerSource      string
 	PoolStatus        string
+	HasAnswerConflict bool
+	MathWitnessStatus string
+	IsPlaceholderStem bool
 	FigureKind        string
 	DiagramSpec       []byte
 	FigureSvg         *string
@@ -828,6 +853,9 @@ func (q *Queries) ListPaperQuestionsByPaperIDs(ctx context.Context, dollar_1 []s
 			&i.AnalysisLatex,
 			&i.AnswerSource,
 			&i.PoolStatus,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
 			&i.FigureKind,
 			&i.DiagramSpec,
 			&i.FigureSvg,
@@ -902,6 +930,7 @@ SELECT
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
   options_json, structured_options, option_layout, parts,
   answer_latex, analysis_latex, answer_source,
+  has_answer_conflict, math_witness_status, is_placeholder_stem,
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
@@ -932,6 +961,9 @@ type ListQuestionsByIDsAndOwnerRow struct {
 	AnswerLatex        string
 	AnalysisLatex      string
 	AnswerSource       string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
 	FigureKind         string
 	DiagramSpec        []byte
 	FigureSvg          *string
@@ -975,6 +1007,9 @@ func (q *Queries) ListQuestionsByIDsAndOwner(ctx context.Context, arg ListQuesti
 			&i.AnswerLatex,
 			&i.AnalysisLatex,
 			&i.AnswerSource,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
 			&i.FigureKind,
 			&i.DiagramSpec,
 			&i.FigureSvg,
@@ -1125,6 +1160,7 @@ SELECT
   id, owner_id, pool_status, subject, kind, default_max_score, stem_latex,
   options_json, structured_options, option_layout, parts,
   answer_latex, analysis_latex, answer_source,
+  has_answer_conflict, math_witness_status, is_placeholder_stem,
   figure_kind, diagram_spec, figure_svg, figure_tikz, figure_caption,
   figure_image_key, figure_mode, knowledge_points, rubric,
   content_fingerprint, variant_of_id, usage_count,
@@ -1151,6 +1187,9 @@ type LockQuestionsByIDsRow struct {
 	AnswerLatex        string
 	AnalysisLatex      string
 	AnswerSource       string
+	HasAnswerConflict  bool
+	MathWitnessStatus  string
+	IsPlaceholderStem  bool
 	FigureKind         string
 	DiagramSpec        []byte
 	FigureSvg          *string
@@ -1194,6 +1233,9 @@ func (q *Queries) LockQuestionsByIDs(ctx context.Context, dollar_1 []string) ([]
 			&i.AnswerLatex,
 			&i.AnalysisLatex,
 			&i.AnswerSource,
+			&i.HasAnswerConflict,
+			&i.MathWitnessStatus,
+			&i.IsPlaceholderStem,
 			&i.FigureKind,
 			&i.DiagramSpec,
 			&i.FigureSvg,

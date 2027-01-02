@@ -227,6 +227,13 @@ func (s *Service) handlePatchBatch(w http.ResponseWriter, r *http.Request) error
 		if err := checkOwner(actor, live.OwnerID); err != nil {
 			return sqlcgen.Batch{}, err
 		}
+		if err := checkBatchNotPublishedOrReturnedTx(
+			r.Context(), tx, live,
+			"当前批次已发布成绩，请先撤回成绩发布后再修改批次配置",
+			"在线作业已有已发还答卷，无法修改批次配置",
+		); err != nil {
+			return sqlcgen.Batch{}, err
+		}
 		if hasPrompt && promptVal != nil {
 			if err := validateGradePromptTemplateTx(r.Context(), qtx, live.OwnerID, *promptVal); err != nil {
 				return sqlcgen.Batch{}, err

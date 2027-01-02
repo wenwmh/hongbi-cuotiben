@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/domainpolicy"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
@@ -17,6 +19,7 @@ type sourceQuestionInfo struct {
 	StemLatex          string
 	AnalysisLatex      string
 	SuppressAIAnalysis bool
+	FigureKind         string
 	FigureSvg          *string
 	FigureImageKey     *string
 	FigureMode         string
@@ -65,7 +68,15 @@ func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInf
 		qc := pq.QuestionID
 		qidPtr = &qc
 	}
-	suppress := isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) || hasUnverifiedAnalysisWarning(pq.AnalysisLatex, pq.Parts)
+	suppress := domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus:        pq.PoolStatus,
+		AnswerSource:      pq.AnswerSource,
+		HasAnswerConflict: pq.HasAnswerConflict,
+		MathWitnessStatus: pq.MathWitnessStatus,
+		IsPlaceholderStem: pq.IsPlaceholderStem,
+		AnalysisLatex:     pq.AnalysisLatex,
+		PartsJSON:         pq.Parts,
+	})
 	ana := pq.AnalysisLatex
 	if suppress {
 		ana = ""
@@ -78,8 +89,9 @@ func fromPaperQuestionRow(pq sqlcgen.GetPaperQuestionByIDRow) *sourceQuestionInf
 		StemLatex:          pq.StemLatex,
 		AnalysisLatex:      ana,
 		SuppressAIAnalysis: suppress,
+		FigureKind:         pq.FigureKind,
 		FigureSvg:          pq.FigureSvg,
-		FigureImageKey:     pq.FigureImageKey,
+		FigureImageKey:     figurepolicy.ReusableImageKey(pq.FigureKind, pq.FigureImageKey),
 		FigureMode:         pq.FigureMode,
 		KnowledgePoints:    parseStringSlice(pq.KnowledgePoints),
 		NormalizedText:     pq.NormalizedText,
@@ -94,7 +106,15 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 		qc := pq.QuestionID
 		qidPtr = &qc
 	}
-	suppress := isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) || hasUnverifiedAnalysisWarning(pq.AnalysisLatex, pq.Parts)
+	suppress := domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus:        pq.PoolStatus,
+		AnswerSource:      pq.AnswerSource,
+		HasAnswerConflict: pq.HasAnswerConflict,
+		MathWitnessStatus: pq.MathWitnessStatus,
+		IsPlaceholderStem: pq.IsPlaceholderStem,
+		AnalysisLatex:     pq.AnalysisLatex,
+		PartsJSON:         pq.Parts,
+	})
 	ana := pq.AnalysisLatex
 	if suppress {
 		ana = ""
@@ -107,8 +127,9 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 		StemLatex:          pq.StemLatex,
 		AnalysisLatex:      ana,
 		SuppressAIAnalysis: suppress,
+		FigureKind:         pq.FigureKind,
 		FigureSvg:          pq.FigureSvg,
-		FigureImageKey:     pq.FigureImageKey,
+		FigureImageKey:     figurepolicy.ReusableImageKey(pq.FigureKind, pq.FigureImageKey),
 		FigureMode:         pq.FigureMode,
 		KnowledgePoints:    parseStringSlice(pq.KnowledgePoints),
 		NormalizedText:     pq.NormalizedText,
@@ -119,7 +140,15 @@ func fromListPaperQuestionRow(pq sqlcgen.ListPaperQuestionsByPaperIDRow) *source
 
 func fromQuestionRow(q sqlcgen.GetQuestionByIDRow) *sourceQuestionInfo {
 	qid := q.ID
-	suppress := isUnverifiedAIQuestion(q.PoolStatus, q.AnswerSource) || hasUnverifiedAnalysisWarning(q.AnalysisLatex, q.Parts)
+	suppress := domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+		PoolStatus:        q.PoolStatus,
+		AnswerSource:      q.AnswerSource,
+		HasAnswerConflict: q.HasAnswerConflict,
+		MathWitnessStatus: q.MathWitnessStatus,
+		IsPlaceholderStem: q.IsPlaceholderStem,
+		AnalysisLatex:     q.AnalysisLatex,
+		PartsJSON:         q.Parts,
+	})
 	ana := q.AnalysisLatex
 	if suppress {
 		ana = ""
@@ -131,8 +160,9 @@ func fromQuestionRow(q sqlcgen.GetQuestionByIDRow) *sourceQuestionInfo {
 		StemLatex:          q.StemLatex,
 		AnalysisLatex:      ana,
 		SuppressAIAnalysis: suppress,
+		FigureKind:         q.FigureKind,
 		FigureSvg:          q.FigureSvg,
-		FigureImageKey:     q.FigureImageKey,
+		FigureImageKey:     figurepolicy.ReusableImageKey(q.FigureKind, q.FigureImageKey),
 		FigureMode:         q.FigureMode,
 		KnowledgePoints:    parseStringSlice(q.KnowledgePoints),
 		NormalizedText:     q.NormalizedText,
@@ -333,7 +363,15 @@ func resolveMistakeSourceTx(
 	matched := matchingSlotInfo(qid, cand)
 	var pool *sourceQuestionInfo
 	if matched != nil && matched.QuestionID != nil && *matched.QuestionID != "" {
-		if pq, gErr := q.GetQuestionByID(ctx, *matched.QuestionID); gErr == nil && (isUnverifiedAIQuestion(pq.PoolStatus, pq.AnswerSource) || hasUnverifiedAnalysisWarning(pq.AnalysisLatex, pq.Parts)) {
+		if pq, gErr := q.GetQuestionByID(ctx, *matched.QuestionID); gErr == nil && domainpolicy.IsUnverifiedAIQuestion(domainpolicy.QuestionTrustInput{
+			PoolStatus:        pq.PoolStatus,
+			AnswerSource:      pq.AnswerSource,
+			HasAnswerConflict: pq.HasAnswerConflict,
+			MathWitnessStatus: pq.MathWitnessStatus,
+			IsPlaceholderStem: pq.IsPlaceholderStem,
+			AnalysisLatex:     pq.AnalysisLatex,
+			PartsJSON:         pq.Parts,
+		}) {
 			cp := *matched
 			cp.AnalysisLatex = ""
 			cp.SuppressAIAnalysis = true

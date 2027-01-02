@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/classroom/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/history"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
 
@@ -33,7 +32,7 @@ func (s *Service) handleStudentListMistakes(w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	q := r.URL.Query()
-	scope, err := s.historyFilter(q)
+	scope, err := s.historyScope(q)
 	if err != nil {
 		return err
 	}
@@ -157,7 +156,7 @@ func (s *Service) writeStudentMistake(w http.ResponseWriter, r *http.Request, st
 	if err != nil {
 		return err
 	}
-	views, err = s.studentHistory(r.Context(), filter, history.Filter{}, views)
+	views, err = s.studentHistory(r.Context(), filter, parsedHistoryScope{}, views)
 	if err != nil {
 		return err
 	}

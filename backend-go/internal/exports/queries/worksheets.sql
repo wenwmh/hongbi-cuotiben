@@ -11,6 +11,7 @@ WHERE id = ANY($1::text[]);
 -- name: ListQuestionsByIDs :many
 SELECT
   id, owner_id, pool_status, subject, kind, default_max_score,
+  has_answer_conflict, math_witness_status, is_placeholder_stem,
   stem_latex, options_json, structured_options, option_layout, parts,
   answer_latex, analysis_latex, answer_source, figure_kind, diagram_spec,
   figure_svg, figure_tikz, figure_caption, figure_image_key, figure_mode,
@@ -21,6 +22,7 @@ WHERE id = ANY($1::text[]);
 -- name: ListPaperQuestionsByIDs :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score, q.pool_status,
+  q.has_answer_conflict, q.math_witness_status, q.is_placeholder_stem,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout,
   hongbi_apply_part_scores_override(q.parts, pi.part_scores_override)::jsonb AS parts,
   q.answer_latex, q.analysis_latex, q.answer_source, q.figure_kind, q.diagram_spec,

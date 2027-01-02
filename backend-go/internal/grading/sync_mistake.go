@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 )
@@ -230,13 +231,18 @@ func resolveMistakeFigure(
 	croppedFigureKey *string,
 	retiredFigures *[]string,
 ) (figKey *string, figMode string, figSvg *string) {
+	figKind := "none"
+	var safeOrigKey *string
 	if orig != nil {
+		figKind = orig.FigureKind
 		figSvg = orig.FigureSvg
+		safeOrigKey = figurepolicy.ReusableImageKey(figKind, orig.FigureImageKey)
 	} else if prev != nil {
 		figSvg = prev.FigureSvg
 	}
-	if orig != nil && (orig.FigureImageKey != nil || orig.FigureSvg != nil || croppedFigureKey == nil) {
-		figKey = orig.FigureImageKey
+	safeCropKey := figurepolicy.ReusableImageKey(figKind, croppedFigureKey)
+	if orig != nil && (safeOrigKey != nil || orig.FigureSvg != nil || safeCropKey == nil) {
+		figKey = safeOrigKey
 		figMode = orig.FigureMode
 		if figMode == "" {
 			figMode = "auto"
@@ -246,11 +252,11 @@ func resolveMistakeFigure(
 		}
 		return figKey, figMode, figSvg
 	}
-	if croppedFigureKey != nil && *croppedFigureKey != "" {
-		if prev != nil && prev.FigureImageKey != nil && *prev.FigureImageKey != *croppedFigureKey && retiredFigures != nil {
+	if safeCropKey != nil && *safeCropKey != "" {
+		if prev != nil && prev.FigureImageKey != nil && *prev.FigureImageKey != *safeCropKey && retiredFigures != nil {
 			*retiredFigures = append(*retiredFigures, *prev.FigureImageKey)
 		}
-		return croppedFigureKey, "image", figSvg
+		return safeCropKey, "image", figSvg
 	}
 	if prev != nil {
 		return prev.FigureImageKey, prev.FigureMode, figSvg

@@ -25,10 +25,13 @@ func TestAssessmentHistoryAndExportPG(t *testing.T) {
 	}{
 		{"a", "2025-12-31", "homework", true}, {"b", "2026-01-01", "exit_ticket", true},
 		{"c", "2026-01-02", "homework", false}} {
-		f.mustExec(`INSERT INTO batches(id,owner_id,class_id,title,published,created_at) VALUES($1,'teacher','class','小测',$2,now())`, "batch-"+x.id, x.visible)
+		f.mustExec(`INSERT INTO batches(id,owner_id,class_id,title,published,created_at) VALUES($1,'teacher','class','小测',false,now())`, "batch-"+x.id)
 		rr := f.doJSON("PATCH", "/api/batches/batch-"+x.id, map[string]any{"assessmentDate": x.date, "assessmentSource": x.source}, teacher, nil)
 		if rr.Code != 200 {
 			t.Fatal(rr.Code, rr.Body.String())
+		}
+		if x.visible {
+			f.mustExec(`UPDATE batches SET published=true WHERE id=$1`, "batch-"+x.id)
 		}
 		f.mustExec(`INSERT INTO submissions(id,batch_id,student_id,label,source_files,status,created_at,updated_at) VALUES($1,$2,'student','甲','[]','done',now(),now())`, "s-"+x.id, "batch-"+x.id)
 		f.mustExec(`INSERT INTO question_results(id,submission_id,question_id,order_index,question_no,verdict,score,max_score,status,student_answer_latex,updated_at)

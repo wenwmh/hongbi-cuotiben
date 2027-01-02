@@ -96,6 +96,10 @@ func isSettledPDFResult(r sqlcgen.ListQuestionResultsBySubmissionRow) bool {
 }
 
 func formatAnnotationText(r sqlcgen.ListQuestionResultsBySubmissionRow, mode string) string {
+	return formatAnnotationTextWithTrust(r, mode, false)
+}
+
+func formatAnnotationTextWithTrust(r sqlcgen.ListQuestionResultsBySubmissionRow, mode string, suppressUnverifiedAI bool) string {
 	qNo := firstNonEmpty(sanitizeAnnotationSeg(r.QuestionNo), strings.TrimSpace(r.QuestionNo))
 	maxV := r.MaxScore
 	if !isSettledPDFResult(r) {
@@ -104,7 +108,7 @@ func formatAnnotationText(r sqlcgen.ListQuestionResultsBySubmissionRow, mode str
 	}
 	sym := firstNonEmpty(verdictSymbol[r.Verdict], "?")
 	head := fmt.Sprintf("%s %s：%s/%s", sym, qNo, formatScoreNum(r.Score, "待核"), formatScoreNum(&maxV, "0"))
-	if mode == "compact" || r.Verdict == "correct" {
+	if mode == "compact" || r.Verdict == "correct" || suppressUnverifiedAI {
 		return truncateRunes(head, 150, false)
 	}
 	var reason string
@@ -150,6 +154,21 @@ func formatAnnotationText(r sqlcgen.ListQuestionResultsBySubmissionRow, mode str
 type pdfSnapshot struct {
 	sub     sqlcgen.LockSubmissionByIDRow
 	results []sqlcgen.ListQuestionResultsBySubmissionRow
+	trust   pdfTrustState
+}
+
+func encodePDFSnapshotBytes(results []sqlcgen.ListQuestionResultsBySubmissionRow, trustDigest string) []byte {
+	return mustJSON(struct {
+		TrustDigest string                                       `json:"trustDigest"`
+		Results     []sqlcgen.ListQuestionResultsBySubmissionRow `json:"results"`
+	}{
+		TrustDigest: trustDigest,
+		Results:     results,
+	})
+}
+
+func (snap pdfSnapshot) snapshotBytes() []byte {
+	return encodePDFSnapshotBytes(snap.results, snap.trust.digest)
 }
 
 func (s *Service) exportSubmissionPDF(ctx context.Context, subID, mode string) ([]byte, error) {
@@ -183,10 +202,14 @@ func (s *Service) loadPDFSnapshot(ctx context.Context, subID string) (pdfSnapsho
 		if qErr != nil {
 			return pdfSnapshot{}, qErr
 		}
+		trust, tErr := computePDFTrustStateTx(ctx, qtx, subRow.BatchID, resRows)
+		if tErr != nil {
+			return pdfSnapshot{}, tErr
+		}
 		if cErr := tx.Commit(ctx); cErr != nil {
 			return pdfSnapshot{}, cErr
 		}
-		return pdfSnapshot{sub: subRow, results: resRows}, nil
+		return pdfSnapshot{sub: subRow, results: resRows, trust: trust}, nil
 	})
 }
 
@@ -198,7 +221,8 @@ func (snap pdfSnapshot) cacheKey(mode string) (string, bool) {
 	}
 	// A source-free historical archive with no result rows has no marks to regenerate.
 	archiveOnly := len(results) == 0 && len(parseSourceAssets(sub.SourceFiles)) == 0
-	return cachedKey, cachedKey != "" && (archiveOnly || strings.HasPrefix(cachedKey, pdfexport.CachePrefix(sub.ID, mode)))
+	wantPrefix := studentPDFCachePrefix(sub.ID, mode, snap.trust.digest)
+	return cachedKey, cachedKey != "" && (archiveOnly || strings.HasPrefix(cachedKey, wantPrefix))
 }
 
 func (s *Service) checkCachedPDF(ctx context.Context, sub sqlcgen.LockSubmissionByIDRow, cachedKey, mode string, snapJSON []byte) error {
@@ -220,7 +244,7 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 		return nil, err
 	}
 	sub, results := snap.sub, snap.results
-	snapJSON := mustJSON(results)
+	snapJSON := snap.snapshotBytes()
 
 	cachedKey, usable := snap.cacheKey(mode)
 	if usable {
@@ -264,14 +288,15 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 	for _, r := range results {
 		settled := isSettledPDFResult(r)
 		verdict := r.Verdict
-		parts := r.PartResults
+		suppressAI := snap.trust.unverifiedByResult[r.ID]
+		parts := []byte(sanitizePartResultsForStudent(r.PartResults, !suppressAI))
 		if !settled {
 			verdict = "review"
 			parts = nil
 		}
 		sheet.Add(pdfexport.Result{
 			Page: r.Page, Pages: r.Pages, AnchorY: r.AnchorY, Verdict: verdict,
-			MaxScore: r.MaxScore, Parts: parts, Text: formatAnnotationText(r, mode),
+			MaxScore: r.MaxScore, Parts: parts, Text: formatAnnotationTextWithTrust(r, mode, suppressAI),
 		}, mode, isUnlocatedMissedResult(r))
 	}
 	offset := 0
@@ -319,7 +344,7 @@ func (s *Service) exportSubmissionPDFOnce(ctx context.Context, subID, mode strin
 			return nil, err
 		}
 	}
-	newKey := pdfexport.CachePrefix(subID, mode) + uuid.NewString() + ".pdf"
+	newKey := studentPDFCachePrefix(subID, mode, snap.trust.digest) + uuid.NewString() + ".pdf"
 	if err := s.store.Put(ctx, newKey, output); err != nil {
 		return nil, err
 	}
@@ -364,7 +389,11 @@ func (s *Service) verifySubmissionPDFSnapshot(ctx context.Context, sub sqlcgen.L
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(mustJSON(cur), snapJSON), nil
+	trust, err := computePDFTrustStateTx(ctx, qtx, live.BatchID, cur)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(encodePDFSnapshotBytes(cur, trust.digest), snapJSON), nil
 }
 
 func (s *Service) commitSubmissionPDFCache(ctx context.Context, sub sqlcgen.LockSubmissionByIDRow, oldKey, newKey, mode string, snapJSON []byte) (string, error) {
@@ -382,7 +411,11 @@ func (s *Service) commitSubmissionPDFCache(ctx context.Context, sub sqlcgen.Lock
 	if err != nil {
 		return "", err
 	}
-	if !bytes.Equal(mustJSON(cur), snapJSON) {
+	trust, err := computePDFTrustStateTx(ctx, qtx, live.BatchID, cur)
+	if err != nil {
+		return "", err
+	}
+	if !bytes.Equal(encodePDFSnapshotBytes(cur, trust.digest), snapJSON) {
 		return "stale", nil
 	}
 	liveOld := deref(live.ExportKey)

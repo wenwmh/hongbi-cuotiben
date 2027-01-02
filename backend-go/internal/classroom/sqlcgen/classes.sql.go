@@ -49,7 +49,8 @@ func (q *Queries) DeleteStudentSessions(ctx context.Context, userID string) erro
 
 const findStudentConflicts = `-- name: FindStudentConflicts :many
 SELECT username, display_name FROM users
-WHERE username = ANY($1::text[]) OR display_name = ANY($2::text[])
+WHERE username = ANY($1::text[])
+   OR (username NOT LIKE 'roster_%' AND display_name = ANY($2::text[]))
 `
 
 type FindStudentConflictsParams struct {

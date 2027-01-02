@@ -50,14 +50,15 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 		return err
 	}
 
-	scope, err := s.historyFilter(r.URL.Query())
+	scope, err := s.historyScope(r.URL.Query())
 	if err != nil {
 		return err
 	}
 	emptyResp := ClassStudentMistakesResponse{
 		ClassID: cls.ID, ClassName: cls.Name,
 		StudentID: stuUser.ID, StudentUsername: stuUser.Username, DisplayName: stuUser.DisplayName,
-		Items: []ClassStudentMistakeItem{},
+		Diagnostics: &ClassMistakeDiagnostics{},
+		Items:       []ClassStudentMistakeItem{},
 	}
 
 	// P0 privacy redline: strictly filter by cls.OwnerID AND cls.ID (never actor.ID, never cross-class!).
@@ -81,6 +82,11 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 			batchIDs = append(batchIDs, b.ID)
 		}
 	}
+	diag, err := s.computeClassMistakeDiagnostics(r.Context(), cls.OwnerID, cls.ID, batchIDs)
+	if err != nil {
+		return err
+	}
+	emptyResp.Diagnostics = diag
 	stuIDCopy := stuUser.ID
 	subs, err := s.q.ListStudentSubmissionsInBatches(r.Context(), sqlcgen.ListStudentSubmissionsInBatchesParams{
 		Column1: batchIDs, StudentID: &stuIDCopy,
@@ -309,7 +315,8 @@ func (s *Service) handleClassStudentMistakes(w http.ResponseWriter, r *http.Requ
 			TotalCount: len(items), ReturnedCount: retCnt,
 			CorrectedCount: corrCnt, PendingCount: len(items) - corrCnt, MasteredCount: mastCnt,
 		},
-		Items: items,
+		Diagnostics: diag,
+		Items:       items,
 	})
 	return nil
 }

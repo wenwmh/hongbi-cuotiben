@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading/sqlcgen"
 )
 
@@ -69,16 +70,21 @@ func syncReturnedStudentMistakeTx(
 		teacherMistake, _ = findMistakeForResultTx(ctx, q, batch.OwnerID, row)
 	}
 	var cropKey *string
-	if teacherMistake != nil {
-		cropKey = teacherMistake.FigureImageKey
+	showAnswers := batch.Published && batch.ShowAnswers
+	if showAnswers && teacherMistake != nil {
+		figKind := "none"
+		if slot != nil && slot.FigureKind != "" {
+			figKind = slot.FigureKind
+		}
+		cropKey = figurepolicy.ReusableImageKey(figKind, teacherMistake.FigureImageKey)
 	}
 	synced, err := syncMistakeTx(ctx, q, syncMistakeOpts{
 		OwnerID:          *sub.StudentID,
 		Result:           row,
 		Slot:             slot,
 		CroppedFigureKey: cropKey,
-		HideAnalysis:     !batch.Published || !batch.ShowAnswers,
-		BatchShowAnswers: batch.Published && batch.ShowAnswers,
+		HideAnalysis:     !showAnswers,
+		BatchShowAnswers: showAnswers,
 		Now:              nowTime,
 		RetiredFigures:   retiredFigures,
 		RetiredCorrs:     retiredCorrs,
@@ -110,11 +116,11 @@ func syncReturnedStudentMistakeTx(
 			changed = true
 		}
 	}
-	if canUseDraft && synced.FigureSvg == nil && teacherMistake != nil && teacherMistake.FigureSvg != nil {
+	if showAnswers && canUseDraft && synced.FigureSvg == nil && teacherMistake != nil && teacherMistake.FigureSvg != nil {
 		synced.FigureSvg = teacherMistake.FigureSvg
 		changed = true
 	}
-	if canUseDraft && teacherMistake != nil && teacherMistake.FigureImageKey != nil &&
+	if showAnswers && canUseDraft && teacherMistake != nil && cropKey != nil &&
 		(slot == nil || (slot.FigureImageKey == nil && slot.FigureSvg == nil)) &&
 		synced.FigureMode != teacherMistake.FigureMode {
 		synced.FigureMode = teacherMistake.FigureMode
