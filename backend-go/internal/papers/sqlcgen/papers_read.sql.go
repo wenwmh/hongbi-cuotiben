@@ -68,7 +68,7 @@ func (q *Queries) GetPaperItemByID(ctx context.Context, id string) (PaperItem, e
 const getPaperQuestionByID = `-- name: GetPaperQuestionByID :one
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override,
+  pi.part_scores_override, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
@@ -91,6 +91,7 @@ type GetPaperQuestionByIDRow struct {
 	Kind               string
 	MaxScore           float64
 	PartScoresOverride []byte
+	PoolStatus         string
 	StemLatex          string
 	OptionsJson        []byte
 	StructuredOptions  []byte
@@ -128,6 +129,7 @@ func (q *Queries) GetPaperQuestionByID(ctx context.Context, id string) (GetPaper
 		&i.Kind,
 		&i.MaxScore,
 		&i.PartScoresOverride,
+		&i.PoolStatus,
 		&i.StemLatex,
 		&i.OptionsJson,
 		&i.StructuredOptions,
@@ -331,7 +333,7 @@ func (q *Queries) ListPaperItemsByQuestionID(ctx context.Context, questionID str
 const listPaperQuestionsByPaperID = `-- name: ListPaperQuestionsByPaperID :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override,
+  pi.part_scores_override, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
@@ -355,6 +357,7 @@ type ListPaperQuestionsByPaperIDRow struct {
 	Kind               string
 	MaxScore           float64
 	PartScoresOverride []byte
+	PoolStatus         string
 	StemLatex          string
 	OptionsJson        []byte
 	StructuredOptions  []byte
@@ -398,6 +401,7 @@ func (q *Queries) ListPaperQuestionsByPaperID(ctx context.Context, paperID strin
 			&i.Kind,
 			&i.MaxScore,
 			&i.PartScoresOverride,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
@@ -434,7 +438,7 @@ func (q *Queries) ListPaperQuestionsByPaperID(ctx context.Context, paperID strin
 const listPaperQuestionsByQuestionID = `-- name: ListPaperQuestionsByQuestionID :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override,
+  pi.part_scores_override, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
@@ -458,6 +462,7 @@ type ListPaperQuestionsByQuestionIDRow struct {
 	Kind               string
 	MaxScore           float64
 	PartScoresOverride []byte
+	PoolStatus         string
 	StemLatex          string
 	OptionsJson        []byte
 	StructuredOptions  []byte
@@ -501,6 +506,7 @@ func (q *Queries) ListPaperQuestionsByQuestionID(ctx context.Context, questionID
 			&i.Kind,
 			&i.MaxScore,
 			&i.PartScoresOverride,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,

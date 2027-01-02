@@ -204,6 +204,15 @@ func TestPG16_RedrawFigure_LiftsIncompleteAndAutoPromotesVerified(t *testing.T) 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("redraw failed: %d %s", rec.Code, rec.Body.String())
 			}
+			var respView struct {
+				PoolStatus string `json:"poolStatus"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &respView); err != nil {
+				t.Fatalf("decode redraw response: %v", err)
+			}
+			if respView.PoolStatus != tc.wantStatus {
+				t.Fatalf("redraw HTTP response poolStatus=%q, want %q (body=%s)", respView.PoolStatus, tc.wantStatus, rec.Body.String())
+			}
 			var gotStatus string
 			if err := h.Pool.QueryRow(ctx, `SELECT pool_status FROM questions WHERE id=$1`, qID).Scan(&gotStatus); err != nil {
 				t.Fatal(err)

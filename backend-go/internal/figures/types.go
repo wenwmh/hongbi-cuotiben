@@ -124,6 +124,7 @@ type PaperQuestionView struct {
 	OwnerID           string             `json:"ownerId"`
 	QuestionID        *string            `json:"questionId"`
 	OrderIndex        int32              `json:"orderIndex"`
+	PoolStatus        string             `json:"poolStatus,omitempty"`
 	No                string             `json:"no"`
 	Kind              string             `json:"kind"`
 	MaxScore          float64            `json:"maxScore"`
@@ -372,7 +373,7 @@ func toPaperQuestionView(pq sqlcgen.GetPaperQuestionViewRowRow, sr *SpatialRegio
 	qid := pq.QuestionID
 	return PaperQuestionView{
 		ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: &qid,
-		OrderIndex: pq.OrderIndex, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore,
+		OrderIndex: pq.OrderIndex, PoolStatus: pq.PoolStatus, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore,
 		StemLatex: pq.StemLatex, OptionsJson: parseStringSlice(pq.OptionsJson),
 		StructuredOptions: parseStructuredOptions(pq.StructuredOptions), OptionLayout: pq.OptionLayout,
 		Parts: parseParts(pq.Parts), AnswerLatex: pq.AnswerLatex, AnalysisLatex: pq.AnalysisLatex,

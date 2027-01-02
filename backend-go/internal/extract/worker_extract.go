@@ -298,9 +298,16 @@ func (w *ExtractPaperWorker) prePlanPoolQuestionIDs(ctx context.Context, q *sqlc
 	oldPQs, err := q.ListPaperQuestionsByPaperID(ctx, paperID)
 	oldQueuesByNorm := make(map[string][]string)
 	if err == nil {
+		oldQIDs := make([]string, 0, len(oldPQs))
 		for _, pq := range oldPQs {
 			if pq.QuestionID != "" {
-				if existing, gerr := q.GetQuestionByID(ctx, pq.QuestionID); gerr == nil && existing.UsageCount <= 1 {
+				oldQIDs = append(oldQIDs, pq.QuestionID)
+			}
+		}
+		refs, _ := loadReferencedPoolQuestionIDs(ctx, w.Pool, oldQIDs)
+		for _, pq := range oldPQs {
+			if pq.QuestionID != "" && !refs[pq.QuestionID] {
+				if existing, gerr := q.GetQuestionByID(ctx, pq.QuestionID); gerr == nil && existing.UsageCount <= 1 && !isProtectedPoolQuestion(existing.PoolStatus, existing.AnswerSource) {
 					nk := NormalizeQuestionNo(pq.No)
 					oldQueuesByNorm[nk] = append(oldQueuesByNorm[nk], existing.ID)
 				}

@@ -1,14 +1,53 @@
 package extract
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/extract/sqlcgen"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figures"
 )
+
+func isProtectedPoolQuestion(poolStatus, answerSource string) bool {
+	return poolStatus == "verified" && (answerSource == "teacher" || answerSource == "official")
+}
+
+func loadReferencedPoolQuestionIDs(
+	ctx context.Context,
+	dbtx interface {
+		Query(context.Context, string, ...any) (pgx.Rows, error)
+	},
+	qids []string,
+) (map[string]bool, error) {
+	refs := make(map[string]bool)
+	if len(qids) == 0 || dbtx == nil {
+		return refs, nil
+	}
+	rows, err := dbtx.Query(ctx, `
+		SELECT DISTINCT question_id FROM question_results WHERE question_id = ANY($1::text[])
+		UNION
+		SELECT DISTINCT question_id FROM mistakes WHERE question_id = ANY($1::text[])`,
+		qids,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var qid string
+		if err := rows.Scan(&qid); err != nil {
+			return nil, err
+		}
+		if qid != "" {
+			refs[qid] = true
+		}
+	}
+	return refs, rows.Err()
+}
 
 type plannedExtractRow struct {
 	orderIdx      int
@@ -36,11 +75,13 @@ func buildPlannedExtractRows(
 	crops cropBundle,
 	oldPQsByNorm map[string][]sqlcgen.ListPaperQuestionsByPaperIDRow,
 	lockedPoolByID map[string]sqlcgen.LockQuestionsByIDsRow,
+	referencedPoolQIDs map[string]bool,
 	stamp time.Time,
 ) ([]plannedExtractRow, map[string]bool, map[string]int32, map[string]struct{}) {
 	keptSlots := make(map[string]bool, len(rows))
 	usageDec := make(map[string]int32)
 	dropSpatialSet := make(map[string]struct{})
+	reusedInPlace := make(map[string]bool)
 	plans := make([]plannedExtractRow, 0, len(rows))
 
 	for orderIdx, row := range rows {
@@ -127,9 +168,14 @@ func buildPlannedExtractRows(
 		var resolvedQID string
 		prevCreatedAt := stamp
 		if hadPrev && prevPQ.QuestionID != "" {
-			if lq, ok := lockedPoolByID[prevPQ.QuestionID]; ok && lq.UsageCount <= 1 {
+			if lq, ok := lockedPoolByID[prevPQ.QuestionID]; ok &&
+				lq.UsageCount <= 1 &&
+				!reusedInPlace[lq.ID] &&
+				!referencedPoolQIDs[lq.ID] &&
+				!isProtectedPoolQuestion(lq.PoolStatus, lq.AnswerSource) {
 				resolvedQID = lq.ID
 				prevCreatedAt = lq.CreatedAt
+				reusedInPlace[lq.ID] = true
 			} else if ok {
 				usageDec[lq.ID]++
 				if plannedID != "" && plannedID != lq.ID {

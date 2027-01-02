@@ -41,7 +41,8 @@ type FigureStatusInput struct {
 	OnlyDraftPapers   bool
 }
 
-func isPlaceholderStem(stem string) bool {
+// IsPlaceholderStem reports whether a question stem is empty or a fallback placeholder.
+func IsPlaceholderStem(stem string) bool {
 	s := strings.TrimSpace(stem)
 	if s == "" || s == "（Word 试卷内容）" || s == "(Word 试卷内容)" {
 		return true
@@ -57,7 +58,8 @@ func isPlaceholderStem(stem string) bool {
 	return false
 }
 
-func isPlaceholderPartStem(stem, partNo string) bool {
+// IsPlaceholderPartStem reports whether a composite part stem is empty or placeholder text.
+func IsPlaceholderPartStem(stem, partNo string) bool {
 	s := strings.TrimSpace(stem)
 	if s == "" {
 		return true
@@ -65,10 +67,11 @@ func isPlaceholderPartStem(stem, partNo string) bool {
 	if n := strings.TrimSpace(partNo); n != "" && s == n {
 		return true
 	}
-	return isPlaceholderStem(s)
+	return IsPlaceholderStem(s)
 }
 
-func findUnresolvedAnalysisWarning(analysis string, parts []QuestionPart) string {
+// FindUnresolvedAnalysisWarning returns the first unresolved AI warning marker found in top-level or part analysis.
+func FindUnresolvedAnalysisWarning(analysis string, parts []QuestionPart) string {
 	for _, marker := range unresolvedAnalysisMarkers {
 		if strings.Contains(analysis, marker) {
 			return marker
@@ -171,11 +174,11 @@ func ResolvePoolStatusAfterFigureUpdate(in FigureStatusInput) string {
 	if in.CurrentPoolStatus == "verified" {
 		return "verified"
 	}
-	if isPlaceholderStem(in.StemLatex) {
+	if IsPlaceholderStem(in.StemLatex) {
 		return in.CurrentPoolStatus
 	}
 	for _, p := range in.Parts {
-		if isPlaceholderPartStem(p.StemLatex, p.PartNo) {
+		if IsPlaceholderPartStem(p.StemLatex, p.PartNo) {
 			return in.CurrentPoolStatus
 		}
 	}
@@ -188,7 +191,7 @@ func ResolvePoolStatusAfterFigureUpdate(in FigureStatusInput) string {
 	}
 	if next == "candidate" &&
 		(in.AnswerSource == "official" || in.AnswerSource == "teacher") &&
-		findUnresolvedAnalysisWarning(in.AnalysisLatex, in.Parts) == "" &&
+		FindUnresolvedAnalysisWarning(in.AnalysisLatex, in.Parts) == "" &&
 		!in.OnlyDraftPapers {
 		return "verified"
 	}

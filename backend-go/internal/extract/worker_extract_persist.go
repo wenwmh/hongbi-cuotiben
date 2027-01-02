@@ -114,11 +114,16 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 		}
 	}
 
+	referencedPoolQIDs, err := loadReferencedPoolQuestionIDs(ctx, tx, sortedSetKeys(preLockQSet))
+	if err != nil {
+		return sqlcgen.Paper{}, 0, err
+	}
+
 	poolStatus := "verified"
 	if live.SourceKind == "draft" {
 		poolStatus = "candidate"
 	}
-	plans, keptSlots, usageDec, dropSpatialSet := buildPlannedExtractRows(rows, crops, oldPQsByNorm, lockedPoolByID, stamp)
+	plans, keptSlots, usageDec, dropSpatialSet := buildPlannedExtractRows(rows, crops, oldPQsByNorm, lockedPoolByID, referencedPoolQIDs, stamp)
 
 	// Collect removed paper_items WITHOUT double-decrementing usage_count.
 	removedItemSet := make(map[string]struct{})

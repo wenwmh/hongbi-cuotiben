@@ -266,7 +266,7 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		t.Fatalf("expected geometry question with valid SVG + teacher answerSource to promote to verified, got %q", stGeo)
 	}
 
-	// Unreviewed docx bitmap must stay candidate even when teacher confirms answer.
+	// Unreviewed docx bitmap must downgrade to incomplete and never promote to verified even when teacher confirms answer.
 	recDocxAdd := f.doJSON(http.MethodPost, "/papers/"+asm.Paper.ID+"/questions", map[string]any{
 		"no": "4", "kind": "written", "maxScore": 4, "stemLatex": "观察实验装置图",
 		"figureKind": "illustration", "answerSource": "ai_generated",
@@ -276,8 +276,8 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 	_ = f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pqDocx.ID, map[string]any{"answerSource": "teacher"}, cookie)
 	var stDocx string
 	_ = f.pg.Pool.QueryRow(ctx, `SELECT pool_status FROM questions WHERE id=$1`, *pqDocx.QuestionID).Scan(&stDocx)
-	if stDocx != "candidate" {
-		t.Fatalf("unreviewed docx bitmap must stay candidate, got %q", stDocx)
+	if stDocx != "incomplete" {
+		t.Fatalf("unreviewed docx bitmap must downgrade to incomplete, got %q", stDocx)
 	}
 
 	// Draft paper must NOT auto-promote to verified on confirm answer.

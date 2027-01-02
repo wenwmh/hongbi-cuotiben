@@ -93,7 +93,7 @@ func TestFiguresRecropLiftsIncompleteAndAutoPromotesVerifiedPG(t *testing.T) {
 	srv := httptest.NewServer(router)
 	defer srv.Close()
 
-	recrop := func(path string) {
+	recrop := func(path string) PaperQuestionView {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(`{"page":1,"bbox":[100,100,450,450]}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -106,11 +106,19 @@ func TestFiguresRecropLiftsIncompleteAndAutoPromotesVerifiedPG(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s failed: %d %s", path, resp.StatusCode, string(b))
 		}
+		var view PaperQuestionView
+		if err := json.Unmarshal(b, &view); err != nil {
+			t.Fatalf("decode recrop response %s: %v", string(b), err)
+		}
+		return view
 	}
 
-	recrop("/api/papers/pLib/questions/pq-ai/recrop-figure")
-	recrop("/api/questions/q-inc-teacher/recrop-figure")
-	recrop("/api/papers/pDraft/questions/pq-draft/recrop-figure")
+	viewAI := recrop("/api/papers/pLib/questions/pq-ai/recrop-figure")
+	viewTeacher := recrop("/api/questions/q-inc-teacher/recrop-figure")
+	viewDraft := recrop("/api/papers/pDraft/questions/pq-draft/recrop-figure")
+	if viewAI.PoolStatus != "candidate" || viewTeacher.PoolStatus != "verified" || viewDraft.PoolStatus != "candidate" {
+		t.Fatalf("recrop HTTP response poolStatus mismatch: ai=%q teacher=%q draft=%q", viewAI.PoolStatus, viewTeacher.PoolStatus, viewDraft.PoolStatus)
+	}
 
 	for qid, want := range map[string]string{
 		"q-inc-ai":      "candidate",

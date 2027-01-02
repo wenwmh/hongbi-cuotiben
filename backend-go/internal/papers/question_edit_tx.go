@@ -20,7 +20,6 @@ type editWriteArgs struct {
 	livePoolQ          *sqlcgen.LockQuestionsByIDsRow
 	lockedItemByID     map[string]sqlcgen.PaperItem
 	lockedPQs          []sqlcgen.LockPaperQuestionsByIDsRow
-	confirmingAnswer   bool
 	nextNo             string
 	nextKind           string
 	nextSlotMax        float64
@@ -56,7 +55,7 @@ type editWriteArgs struct {
 }
 
 func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queries, a editWriteArgs) (PaperQuestionView, []string, error) {
-	if a.confirmingAnswer && a.livePaper.SourceKind != "draft" {
+	if a.nextAnsSrc == "teacher" || a.nextAnsSrc == "official" {
 		if msg := paperConfirmAnswerBlocker(a); msg != "" {
 			return PaperQuestionView{}, nil, errConflict(msg)
 		}
@@ -73,14 +72,11 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 			return PaperQuestionView{}, nil, errConflict("该位置已关联答卷或错题，无法替换原题。请在题库另存为独立变式，保留原卷，再用变式新建试卷。")
 		}
 		var variantOf *string
-		poolStatus := "verified"
 		if a.livePoolQ != nil {
 			idCopy := a.livePoolQ.ID
 			variantOf = &idCopy
-			poolStatus = resolveEditedPoolStatus(a, a.livePoolQ.PoolStatus)
-		} else if a.livePaper.SourceKind == "draft" {
-			poolStatus = "candidate"
 		}
+		poolStatus := resolveEditedPoolStatus(a)
 		forkedParts := applyPartScoresOverride(a.nextPoolParts, a.nextSlotOver)
 		newPool, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
 			ID: uuid.NewString(), OwnerID: a.livePaper.OwnerID, PoolStatus: poolStatus, Subject: a.livePaper.Subject,
@@ -144,7 +140,7 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 	var prevDef float64
 	if a.livePoolQ != nil {
 		prevDef = a.livePoolQ.DefaultMaxScore
-		nextPoolStatus := resolveEditedPoolStatus(a, a.livePoolQ.PoolStatus)
+		nextPoolStatus := resolveEditedPoolStatus(a)
 		up, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
 			ID: a.livePoolQ.ID, OwnerID: a.livePoolQ.OwnerID, PoolStatus: nextPoolStatus, Subject: a.livePoolQ.Subject,
 			Kind: a.nextKind, DefaultMaxScore: a.nextPoolDefMax, StemLatex: a.normStem,
@@ -255,7 +251,7 @@ func applyQuestionEditWriteTx(ctx context.Context, tx pgx.Tx, qtx *sqlcgen.Queri
 }
 
 func getRowToPQView(r sqlcgen.GetPaperQuestionByIDRow) PaperQuestionView {
-	return pqRowToView(
+	v := pqRowToView(
 		r.ID, r.PaperID, r.OwnerID, r.QuestionID, r.OrderIndex, r.No, r.Kind, r.MaxScore,
 		r.PartScoresOverride, r.StemLatex, r.OptionsJson, r.StructuredOptions, r.OptionLayout, r.Parts,
 		r.AnswerLatex, r.AnalysisLatex, r.AnswerSource, r.FigureKind, r.DiagramSpec,
@@ -263,4 +259,6 @@ func getRowToPQView(r sqlcgen.GetPaperQuestionByIDRow) PaperQuestionView {
 		r.KnowledgePoints, r.Rubric, r.NormalizedText, r.HasEmbedding, r.EmbeddingSpace,
 		r.CreatedAt, r.UpdatedAt,
 	)
+	v.PoolStatus = r.PoolStatus
+	return v
 }

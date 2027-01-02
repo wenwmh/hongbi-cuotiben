@@ -421,7 +421,7 @@ func (q *Queries) LockPaperItemsByPaper(ctx context.Context, arg LockPaperItemsB
 const lockPaperQuestionsByIDs = `-- name: LockPaperQuestionsByIDs :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override, pi.rubric_override, pi.updated_at AS item_updated_at,
+  pi.part_scores_override, pi.rubric_override, pi.updated_at AS item_updated_at, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
@@ -448,6 +448,7 @@ type LockPaperQuestionsByIDsRow struct {
 	PartScoresOverride []byte
 	RubricOverride     []byte
 	ItemUpdatedAt      time.Time
+	PoolStatus         string
 	StemLatex          string
 	OptionsJson        []byte
 	StructuredOptions  []byte
@@ -493,6 +494,7 @@ func (q *Queries) LockPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 			&i.PartScoresOverride,
 			&i.RubricOverride,
 			&i.ItemUpdatedAt,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,
@@ -529,7 +531,7 @@ func (q *Queries) LockPaperQuestionsByIDs(ctx context.Context, dollar_1 []string
 const lockPaperQuestionsByPaper = `-- name: LockPaperQuestionsByPaper :many
 SELECT
   pi.id, pi.paper_id, pi.owner_id, pi.question_id, pi.order_index, pi.no, q.kind, pi.max_score,
-  pi.part_scores_override, pi.rubric_override, pi.updated_at AS item_updated_at,
+  pi.part_scores_override, pi.rubric_override, pi.updated_at AS item_updated_at, q.pool_status,
   q.stem_latex, q.options_json, q.structured_options, q.option_layout, q.parts,
   q.answer_latex, q.analysis_latex, q.answer_source,
   q.figure_kind, q.diagram_spec, q.figure_svg, q.figure_tikz, q.figure_caption,
@@ -562,6 +564,7 @@ type LockPaperQuestionsByPaperRow struct {
 	PartScoresOverride []byte
 	RubricOverride     []byte
 	ItemUpdatedAt      time.Time
+	PoolStatus         string
 	StemLatex          string
 	OptionsJson        []byte
 	StructuredOptions  []byte
@@ -607,6 +610,7 @@ func (q *Queries) LockPaperQuestionsByPaper(ctx context.Context, arg LockPaperQu
 			&i.PartScoresOverride,
 			&i.RubricOverride,
 			&i.ItemUpdatedAt,
+			&i.PoolStatus,
 			&i.StemLatex,
 			&i.OptionsJson,
 			&i.StructuredOptions,

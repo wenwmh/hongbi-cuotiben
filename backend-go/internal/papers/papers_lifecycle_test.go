@@ -81,13 +81,32 @@ func TestPapersSummaryCreateRiverTxPromoteAndAssembly(t *testing.T) {
 		t.Fatalf("expected 1 non-draft summary, got %+v", summaries)
 	}
 
-	// Promote draft paper to library and verify candidate pool questions become verified
+	// Promote draft paper to library: unconfirmed candidate MUST be blocked with 409;
+	// after confirming answerSource='teacher', promote returns 200 and upgrades candidate -> verified.
 	f.seedPoolQuestion("q-cand-1", "t1", "candidate", "求解 $2x+1=5$", 6)
+	_, err = f.pg.Pool.Exec(context.Background(), `UPDATE questions SET answer_source = 'ai_generated' WHERE id = 'q-cand-1'`)
+	if err != nil {
+		t.Fatalf("set unconfirmed answer_source: %v", err)
+	}
 	_, err = f.pg.Pool.Exec(context.Background(),
 		`INSERT INTO paper_items (id, paper_id, question_id, owner_id, order_index, no, max_score, created_at, updated_at)
 		 VALUES ('slot-cand-1', 'draft-auto-1', 'q-cand-1', 't1', 0, '1', 6, $1, $1)`, now)
 	if err != nil {
 		t.Fatalf("seed draft item: %v", err)
+	}
+	blockedPromo := f.doJSON(http.MethodPost, "/papers/draft-auto-1/promote", map[string]string{"title": "转正正式卷"}, cookie)
+	if blockedPromo.Code != http.StatusConflict {
+		t.Fatalf("expected 409 promoting unconfirmed candidate, got %d %s", blockedPromo.Code, blockedPromo.Body.String())
+	}
+	confirmDraftRec := f.doJSON(http.MethodPatch, "/papers/draft-auto-1/questions/slot-cand-1", map[string]any{
+		"answerSource": "teacher",
+	}, cookie)
+	if confirmDraftRec.Code != http.StatusOK {
+		t.Fatalf("confirm answer on draft paper failed: %d %s", confirmDraftRec.Code, confirmDraftRec.Body.String())
+	}
+	confirmDraftView := decodeBody[papers.PaperQuestionView](t, confirmDraftRec)
+	if confirmDraftView.PoolStatus != "candidate" {
+		t.Fatalf("draft question must stay candidate before promote, got %q", confirmDraftView.PoolStatus)
 	}
 	promoRec := f.doJSON(http.MethodPost, "/papers/draft-auto-1/promote", map[string]string{"title": "转正正式卷"}, cookie)
 	if promoRec.Code != http.StatusOK {
@@ -158,6 +177,9 @@ func TestPapersSummaryCreateRiverTxPromoteAndAssembly(t *testing.T) {
 	staleBody := decodeBody[map[string]any](t, staleRec)
 	if staleBody["paper"] == nil || staleBody["question"] == nil {
 		t.Fatalf("expected 412 to include paper & question snapshots, got %+v", staleBody)
+	}
+	if qSnap, ok := staleBody["question"].(map[string]any); !ok || qSnap["poolStatus"] != "verified" {
+		t.Fatalf("expected 412 question snapshot to include poolStatus=verified, got %+v", staleBody["question"])
 	}
 
 	// Forking Paper A's slot (which has historical mistake) MUST be rejected with 409!

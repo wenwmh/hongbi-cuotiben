@@ -141,14 +141,9 @@ func buildMergedContent(
 	}
 	sanitizePartsSVG(mergedParts)
 
-	ansSrc, figKind, figMode := "none", "none", "auto"
+	ansSrc, figKind, figMode := resolveMergedAnswerSource(picked), "none", "auto"
 	var figImg, figSvg, figTikz, figCap *string
 	var diagramSpec []byte
-	for _, q := range picked {
-		if ansSrc == "none" && q.AnswerSource != "none" {
-			ansSrc = q.AnswerSource
-		}
-	}
 	for _, q := range parents {
 		if figImg == nil && q.FigureImageKey != nil && *q.FigureImageKey != "" {
 			figImg = q.FigureImageKey
@@ -209,6 +204,45 @@ func buildMergedContent(
 		figCap: figCap, figImg: figImg, figMode: figMode, mergedKP: mergedKP, combinedRubric: combinedRubric,
 		fp: fp, normText: normText, textUnchanged: textUnchanged, embVec: embVec, embSpace: embSpace,
 	}, nil
+}
+
+func resolveMergedAnswerSource(picked []sqlcgen.ListPaperQuestionsByPaperIDRow) string {
+	if len(picked) == 0 {
+		return "none"
+	}
+	allOfficial := true
+	hasAIUnverified := false
+	hasAIGenerated := false
+	hasNone := false
+	for _, q := range picked {
+		switch q.AnswerSource {
+		case "official":
+		case "teacher":
+			allOfficial = false
+		case "ai_unverified":
+			allOfficial = false
+			hasAIUnverified = true
+		case "ai_generated":
+			allOfficial = false
+			hasAIGenerated = true
+		default:
+			allOfficial = false
+			hasNone = true
+		}
+	}
+	if hasAIUnverified {
+		return "ai_unverified"
+	}
+	if hasAIGenerated {
+		return "ai_generated"
+	}
+	if hasNone {
+		return "none"
+	}
+	if allOfficial {
+		return "official"
+	}
+	return "teacher"
 }
 
 func deduplicateRubricIDs(rubric []RubricItem) {

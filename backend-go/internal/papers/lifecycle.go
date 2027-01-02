@@ -2,7 +2,9 @@ package papers
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -74,22 +76,64 @@ func (s *Service) handlePromotePaper(w http.ResponseWriter, r *http.Request) err
 		if err != nil {
 			return promoteOutcome{}, err
 		}
+		lockedItems, err := qtx.LockPaperItemsByPaper(r.Context(), sqlcgen.LockPaperItemsByPaperParams{
+			PaperID: live.ID,
+			Column2: "",
+		})
+		if err != nil {
+			return promoteOutcome{}, err
+		}
+		if len(lockedItems) == 0 {
+			return promoteOutcome{}, errConflict("试卷暂无题目，请先添加并审校题目后再转为正式试卷")
+		}
+		qByID := make(map[string]sqlcgen.LockPaperReferencedQuestionsRow, len(lockedQs))
 		stamp := nextUpdatedAt(s.now(), live.UpdatedAt)
-		qids := make([]string, 0, len(lockedQs))
 		for _, q := range lockedQs {
-			qids = append(qids, q.ID)
+			qByID[q.ID] = q
 			stamp = nextUpdatedAt(stamp, q.UpdatedAt)
 		}
+		sort.Slice(lockedItems, func(i, j int) bool {
+			if lockedItems[i].OrderIndex != lockedItems[j].OrderIndex {
+				return lockedItems[i].OrderIndex < lockedItems[j].OrderIndex
+			}
+			return lockedItems[i].ID < lockedItems[j].ID
+		})
+		var pendingNos []string
+		seenPending := make(map[string]bool)
+		for idx, it := range lockedItems {
+			q, ok := qByID[it.QuestionID]
+			if !ok {
+				return promoteOutcome{}, errLockOrderRetry
+			}
+			stamp = nextUpdatedAt(stamp, it.UpdatedAt)
+			if promoteQuestionBlocker(it.No, q) != "" {
+				label := strings.TrimSpace(it.No)
+				if label == "" {
+					label = fmt.Sprintf("%d", idx+1)
+				}
+				if !seenPending[label] {
+					seenPending[label] = true
+					pendingNos = append(pendingNos, label)
+				}
+			}
+		}
+		if len(pendingNos) > 0 {
+			return promoteOutcome{}, errConflict(fmt.Sprintf("以下题目尚未完成审校（第 %s 题），请先在试卷校对台确认参考答案与配图后再转正", strings.Join(pendingNos, "、")))
+		}
 		var promotedCount int32
-		if len(qids) > 0 {
-			promotedCount, err = qtx.VerifyCandidateQuestions(r.Context(), sqlcgen.VerifyCandidateQuestionsParams{
-				Column1:   qids,
+		for _, q := range lockedQs {
+			if q.OwnerID != live.OwnerID || q.PoolStatus != "candidate" {
+				continue
+			}
+			n, err := qtx.PromoteValidatedQuestionByID(r.Context(), sqlcgen.PromoteValidatedQuestionByIDParams{
+				ID:        q.ID,
 				OwnerID:   live.OwnerID,
 				UpdatedAt: stamp,
 			})
 			if err != nil {
 				return promoteOutcome{}, err
 			}
+			promotedCount += int32(n)
 		}
 		title := live.Title
 		if req.Title != nil {
@@ -154,11 +198,9 @@ func (s *Service) handleRunPaper(w http.ResponseWriter, r *http.Request) error {
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		qtx := s.q.WithTx(tx)
 
-		live, err := qtx.LockPaperByID(r.Context(), paperID)
+		// Strict global lock order: batches -> papers -> questions -> assignments -> submissions -> paper_items
+		live, batches, err := lockPaperBatchesTx(r.Context(), qtx, paperID)
 		if err != nil {
-			if db.IsNotFound(err) {
-				return sqlcgen.Paper{}, errNotFound("记录不存在")
-			}
 			return sqlcgen.Paper{}, err
 		}
 		if err := checkOwner(actor, live.OwnerID); err != nil {
@@ -169,6 +211,16 @@ func (s *Service) handleRunPaper(w http.ResponseWriter, r *http.Request) error {
 		}
 		if live.Status != "done" && live.Status != "failed" {
 			return sqlcgen.Paper{}, errConflict("试卷正在处理中")
+		}
+		lockedQs, err := qtx.LockPaperReferencedQuestions(r.Context(), sqlcgen.LockPaperReferencedQuestionsParams{
+			PaperID: live.ID,
+			Column2: "",
+		})
+		if err != nil {
+			return sqlcgen.Paper{}, err
+		}
+		if err := guardPaperRerunTx(r.Context(), tx, qtx, live, batches, lockedQs); err != nil {
+			return sqlcgen.Paper{}, err
 		}
 		sRow, err := qtx.UpdatePaperForRun(r.Context(), sqlcgen.UpdatePaperForRunParams{
 			ID:        live.ID,

@@ -71,7 +71,7 @@ func pqViewFromRow(pq sqlcgen.GetPaperQuestionByIDRow) figures.PaperQuestionView
 	qid := pq.QuestionID
 	return figures.PaperQuestionView{
 		ID: pq.ID, PaperID: pq.PaperID, OwnerID: pq.OwnerID, QuestionID: &qid,
-		OrderIndex: pq.OrderIndex, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore,
+		OrderIndex: pq.OrderIndex, PoolStatus: pq.PoolStatus, No: pq.No, Kind: pq.Kind, MaxScore: pq.MaxScore,
 		StemLatex: pq.StemLatex, OptionsJson: decodeStringSliceJSON(pq.OptionsJson),
 		StructuredOptions: decodeStructuredOptsJSON(pq.StructuredOptions),
 		OptionLayout:      pq.OptionLayout, Parts: decodePartsJSON(pq.Parts),

@@ -220,7 +220,21 @@ func findOrCreatePoolQuestionPrelockedTx(
 	fp, normText, embVec, embSpace string, at time.Time,
 	prelocked map[string]sqlcgen.LockQuestionsByIDsRow,
 ) (sqlcgen.LockQuestionsByIDsRow, bool, error) {
-	if fp != "" {
+	poolStatus := resolvePaperPoolStatus(paperPoolStatusInput{
+		SourceKind:     sourceKind,
+		StemLatex:      stemLatex,
+		OptionLayout:   optLayout,
+		AnalysisLatex:  analysisLatex,
+		AnswerSource:   answerSource,
+		FigureKind:     figureKind,
+		FigureImageKey: figImgKey,
+		FigureSvg:      figSvg,
+		FigureTikz:     figTikz,
+		HasDiagramSpec: hasNonNullJSON(diagramSpec),
+		StructuredOpts: structOpts,
+		Parts:          nonNilParts(parts),
+	})
+	if fp != "" && poolStatus == "verified" {
 		var candIDs []string
 		for id, c := range prelocked {
 			if c.OwnerID == ownerID && c.PoolStatus == "verified" && c.ContentFingerprint == fp &&
@@ -243,10 +257,6 @@ func findOrCreatePoolQuestionPrelockedTx(
 			prelocked[c.ID] = c
 			return c, true, nil
 		}
-	}
-	poolStatus := "verified"
-	if sourceKind == "draft" {
-		poolStatus = "candidate"
 	}
 	created, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
 		ID: uuid.NewString(), OwnerID: ownerID, PoolStatus: poolStatus, Subject: subject,

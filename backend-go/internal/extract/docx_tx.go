@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -58,6 +59,14 @@ func unreviewedDocxEdition(q sqlcgen.LockQuestionsByIDsRow) bool {
 }
 
 func docxPoolStatus(q PreparedDocxQuestion, key *string) string {
+	if figures.IsPlaceholderStem(q.StemLatex) || (strings.TrimSpace(q.No) != "" && strings.TrimSpace(q.StemLatex) == "第 "+strings.TrimSpace(q.No)+" 题") {
+		return "incomplete"
+	}
+	for _, part := range q.Parts {
+		if figures.IsPlaceholderPartStem(part.StemLatex, part.PartNo) {
+			return "incomplete"
+		}
+	}
 	if q.figureUnknown || exports.IsMathVectorKind(q.FigureKind) && (q.FigureSvg == nil || exports.SanitizeSVG(*q.FigureSvg) == "") {
 		return "incomplete"
 	}
@@ -79,10 +88,16 @@ func docxPoolStatus(q PreparedDocxQuestion, key *string) string {
 		}
 	}
 	if q.FigureImageID != "" || key != nil {
-		if key != nil && q.cleanIllustration && q.FigureKind == "illustration" {
+		if key != nil && !history.UnreviewedBitmap(*key) && q.cleanIllustration && q.FigureKind == "illustration" {
 			return "candidate"
 		}
 		return "incomplete"
+	}
+	if q.AnswerSource == "ai_generated" || q.AnswerSource == "ai_unverified" {
+		return "candidate"
+	}
+	if figures.FindUnresolvedAnalysisWarning(q.AnalysisLatex, q.Parts) != "" {
+		return "candidate"
 	}
 	return "verified"
 }

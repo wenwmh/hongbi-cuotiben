@@ -186,6 +186,12 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 	cleanSvg := SanitizeSVG(req.FigureSvg)
 	hasFig := uploadedPoolFigKey != "" || cleanSvg != nil || derefStr(req.FigureTikz) != "" || req.FigureKind != "none"
 	normStem, normOptsJSON, normStructOpts, normLayout := NormalizeChoiceOptions(req.Kind, req.StemLatex, req.OptionsJson, structOpts, req.OptionLayout, hasFig)
+	if req.AnswerSource == "teacher" || req.AnswerSource == "official" {
+		if msg := paperConfirmBlockerForFields(normStem, no, req.AnalysisLatex, parts); msg != "" {
+			cleanupUploads()
+			return errConflict(msg)
+		}
+	}
 	normText := buildNormalizedSearchText(normStem, normOptsJSON, normStructOpts, parts, kps)
 	fp := ComputeQuestionFingerprint(req.Kind, normStem, normStructOpts, normOptsJSON, parts)
 	autoEmbed := s.autoLocalEmbedEnabled(r.Context(), actor.ID)
@@ -259,9 +265,27 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		}
 
 		stamp := nextUpdatedAt(s.now(), livePaper.UpdatedAt)
-		matched, err := matchDirectPoolCandidateTx(r.Context(), qtx, s.store, livePaper.OwnerID, fp, req.AnswerLatex, req.AnalysisLatex, parts, probe, lockedCands, stamp)
-		if err != nil {
-			return createOutcome{}, err
+		poolStatus := resolvePaperPoolStatus(paperPoolStatusInput{
+			SourceKind:     livePaper.SourceKind,
+			No:             no,
+			StemLatex:      normStem,
+			OptionLayout:   normLayout,
+			AnalysisLatex:  req.AnalysisLatex,
+			AnswerSource:   req.AnswerSource,
+			FigureKind:     req.FigureKind,
+			FigureImageKey: poolFig,
+			FigureSvg:      cleanSvg,
+			FigureTikz:     req.FigureTikz,
+			HasDiagramSpec: hasNonNullJSON(diagSpec),
+			StructuredOpts: normStructOpts,
+			Parts:          parts,
+		})
+		var matched *sqlcgen.LockQuestionsByIDsRow
+		if poolStatus == "verified" {
+			matched, err = matchDirectPoolCandidateTx(r.Context(), qtx, s.store, livePaper.OwnerID, fp, req.AnswerLatex, req.AnalysisLatex, parts, probe, lockedCands, stamp)
+			if err != nil {
+				return createOutcome{}, err
+			}
 		}
 
 		var savedView PaperQuestionView
@@ -285,10 +309,6 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 				return createOutcome{}, err
 			}
 		} else {
-			poolStatus := "verified"
-			if livePaper.SourceKind == "draft" {
-				poolStatus = "candidate"
-			}
 			createdPool, err := qtx.UpsertQuestion(r.Context(), sqlcgen.UpsertQuestionParams{
 				ID: prefPoolID, OwnerID: livePaper.OwnerID, PoolStatus: poolStatus, Subject: livePaper.Subject,
 				Kind: req.Kind, DefaultMaxScore: effMax, StemLatex: normStem,

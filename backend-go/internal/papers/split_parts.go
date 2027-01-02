@@ -16,6 +16,7 @@ type prepSplitPart struct {
 	optsJSON                 []string
 	structOpts               []StructuredOption
 	optLayout                string
+	figKind                  string
 	figSvg, figTikz, figCap  *string
 	figImg                   *string
 	figMode                  string
@@ -42,12 +43,13 @@ func prepareSplitParts(initLive *sqlcgen.ListPaperQuestionsByPaperIDRow, _ map[s
 		}
 		isFirst := idx == 0
 		var fSvg, fTikz, fCap, fImg *string
-		fMode := "auto"
+		fKind, fMode := "none", "auto"
 		if isFirst {
+			fKind = initLive.FigureKind
 			fSvg, fTikz, fCap, fImg, fMode = initLive.FigureSvg, initLive.FigureTikz, initLive.FigureCaption, initLive.FigureImageKey, initLive.FigureMode
 		}
 		cleanSvg := SanitizeSVG(fSvg)
-		hasFig := derefStr(fImg) != "" || cleanSvg != nil || derefStr(fTikz) != ""
+		hasFig := derefStr(fImg) != "" || cleanSvg != nil || derefStr(fTikz) != "" || (fKind != "" && fKind != "none")
 		nStem, nJSON, nStruct, nLayout := NormalizeChoiceOptions(kind, part.StemLatex, part.OptionsJson, nil, "auto", hasFig)
 		nText := buildNormalizedSearchText(nStem, nJSON, nStruct, nil, initKP)
 		fp := ComputeQuestionFingerprint(kind, nStem, nStruct, nJSON, nil)
@@ -57,7 +59,7 @@ func prepareSplitParts(initLive *sqlcgen.ListPaperQuestionsByPaperIDRow, _ map[s
 		prepared = append(prepared, prepSplitPart{
 			no: no, kind: kind, stem: nStem, ans: part.AnswerLatex, ana: part.AnalysisLatex,
 			maxScore: part.MaxScore, optsJSON: nJSON, structOpts: nStruct, optLayout: nLayout,
-			figSvg: cleanSvg, figTikz: fTikz, figCap: fCap, figImg: fImg, figMode: fMode,
+			figKind: fKind, figSvg: cleanSvg, figTikz: fTikz, figCap: fCap, figImg: fImg, figMode: fMode,
 			kp: initKP, fp: fp, normText: nText, isFirst: isFirst,
 		})
 	}
@@ -84,17 +86,32 @@ func writeSplitSlotsTx(
 		}
 		var syncedPool sqlcgen.LockQuestionsByIDsRow
 		var reused bool
+		splitPoolStatus := resolvePaperPoolStatus(paperPoolStatusInput{
+			SourceKind:     livePaper.SourceKind,
+			No:             pp.no,
+			StemLatex:      pp.stem,
+			OptionLayout:   pp.optLayout,
+			AnalysisLatex:  pp.ana,
+			AnswerSource:   "none",
+			FigureKind:     pp.figKind,
+			FigureImageKey: pp.figImg,
+			FigureSvg:      pp.figSvg,
+			FigureTikz:     pp.figTikz,
+			HasDiagramSpec: false,
+			StructuredOpts: pp.structOpts,
+			Parts:          []QuestionPart{},
+		})
 		if pp.isFirst && live.QuestionID != "" {
 			if oldPool, ok := lockedQsMap[live.QuestionID]; ok && oldPool.UsageCount <= 1 {
 				for _, k := range collectFigureKeys(oldPool.FigureImageKey, parseStructuredOptions(oldPool.StructuredOptions), parseQuestionParts(oldPool.Parts)) {
 					retired[k] = struct{}{}
 				}
 				up, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
-					ID: oldPool.ID, OwnerID: oldPool.OwnerID, PoolStatus: oldPool.PoolStatus, Subject: oldPool.Subject,
+					ID: oldPool.ID, OwnerID: oldPool.OwnerID, PoolStatus: splitPoolStatus, Subject: oldPool.Subject,
 					Kind: pp.kind, DefaultMaxScore: pp.maxScore, StemLatex: pp.stem,
 					OptionsJson: mustJSON(pp.optsJSON), StructuredOptions: mustJSON(pp.structOpts), OptionLayout: pp.optLayout,
 					Parts: json.RawMessage("[]"), AnswerLatex: pp.ans, AnalysisLatex: pp.ana,
-					AnswerSource: "none", FigureKind: "none", DiagramSpec: nil,
+					AnswerSource: "none", FigureKind: pp.figKind, DiagramSpec: nil,
 					FigureSvg: pp.figSvg, FigureTikz: pp.figTikz, FigureCaption: pp.figCap,
 					FigureImageKey: pp.figImg, FigureMode: pp.figMode, KnowledgePoints: mustJSON(nonNilStrings(pp.kp)),
 					Rubric: json.RawMessage("[]"), ContentFingerprint: pp.fp, VariantOfID: oldPool.VariantOfID,
@@ -112,7 +129,7 @@ func writeSplitSlotsTx(
 				syncedPool, reused, err = findOrCreatePoolQuestionPrelockedTx(
 					ctx, qtx, livePaper.OwnerID, livePaper.Subject, livePaper.SourceKind,
 					pp.kind, pp.maxScore, pp.stem, pp.optsJSON, pp.structOpts, pp.optLayout, []QuestionPart{},
-					pp.ans, pp.ana, "none", "none", nil, pp.figSvg, pp.figTikz, pp.figCap, pp.figImg, pp.figMode,
+					pp.ans, pp.ana, "none", pp.figKind, nil, pp.figSvg, pp.figTikz, pp.figCap, pp.figImg, pp.figMode,
 					pp.kp, []RubricItem{}, pp.fp, pp.normText, "", "", stamp, lockedQsMap,
 				)
 				if err != nil {
@@ -124,7 +141,7 @@ func writeSplitSlotsTx(
 			syncedPool, reused, err = findOrCreatePoolQuestionPrelockedTx(
 				ctx, qtx, livePaper.OwnerID, livePaper.Subject, livePaper.SourceKind,
 				pp.kind, pp.maxScore, pp.stem, pp.optsJSON, pp.structOpts, pp.optLayout, []QuestionPart{},
-				pp.ans, pp.ana, "none", "none", nil, pp.figSvg, pp.figTikz, pp.figCap, pp.figImg, pp.figMode,
+				pp.ans, pp.ana, "none", pp.figKind, nil, pp.figSvg, pp.figTikz, pp.figCap, pp.figImg, pp.figMode,
 				pp.kp, []RubricItem{}, pp.fp, pp.normText, "", "", stamp, lockedQsMap,
 			)
 			if err != nil {

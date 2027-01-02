@@ -120,6 +120,28 @@ func (q *Queries) InsertPaper(ctx context.Context, arg InsertPaperParams) (Paper
 	return i, err
 }
 
+const promoteValidatedQuestionByID = `-- name: PromoteValidatedQuestionByID :execrows
+UPDATE questions
+SET pool_status = 'verified', updated_at = $3
+WHERE id = $1
+  AND owner_id = $2
+  AND pool_status = 'candidate'
+`
+
+type PromoteValidatedQuestionByIDParams struct {
+	ID        string
+	OwnerID   string
+	UpdatedAt time.Time
+}
+
+func (q *Queries) PromoteValidatedQuestionByID(ctx context.Context, arg PromoteValidatedQuestionByIDParams) (int64, error) {
+	result, err := q.db.Exec(ctx, promoteValidatedQuestionByID, arg.ID, arg.OwnerID, arg.UpdatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const touchPaperItemUpdatedAt = `-- name: TouchPaperItemUpdatedAt :exec
 UPDATE paper_items
 SET updated_at = $2
@@ -592,29 +614,4 @@ func (q *Queries) UpsertQuestion(ctx context.Context, arg UpsertQuestionParams) 
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const verifyCandidateQuestions = `-- name: VerifyCandidateQuestions :one
-WITH updated AS (
-  UPDATE questions
-  SET pool_status = 'verified', updated_at = $3
-  WHERE id = ANY($1::text[])
-    AND owner_id = $2
-    AND pool_status = 'candidate'
-  RETURNING id
-)
-SELECT count(*)::int AS verified_count FROM updated
-`
-
-type VerifyCandidateQuestionsParams struct {
-	Column1   []string
-	OwnerID   string
-	UpdatedAt time.Time
-}
-
-func (q *Queries) VerifyCandidateQuestions(ctx context.Context, arg VerifyCandidateQuestionsParams) (int32, error) {
-	row := q.db.QueryRow(ctx, verifyCandidateQuestions, arg.Column1, arg.OwnerID, arg.UpdatedAt)
-	var verified_count int32
-	err := row.Scan(&verified_count)
-	return verified_count, err
 }

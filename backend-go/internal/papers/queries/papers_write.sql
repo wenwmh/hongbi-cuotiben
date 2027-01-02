@@ -111,16 +111,12 @@ UPDATE questions
 SET usage_count = $2, updated_at = $3
 WHERE id = $1;
 
--- name: VerifyCandidateQuestions :one
-WITH updated AS (
-  UPDATE questions
-  SET pool_status = 'verified', updated_at = $3
-  WHERE id = ANY($1::text[])
-    AND owner_id = $2
-    AND pool_status = 'candidate'
-  RETURNING id
-)
-SELECT count(*)::int AS verified_count FROM updated;
+-- name: PromoteValidatedQuestionByID :execrows
+UPDATE questions
+SET pool_status = 'verified', updated_at = $3
+WHERE id = $1
+  AND owner_id = $2
+  AND pool_status = 'candidate';
 
 -- name: UpsertPaperItem :one
 INSERT INTO paper_items (

@@ -265,14 +265,16 @@ func (s *Service) handleSortPaperQuestions(w http.ResponseWriter, r *http.Reques
 	}
 	views := make([]PaperQuestionView, 0, len(sorted))
 	for _, q := range sorted {
-		views = append(views, pqRowToView(
+		qv := pqRowToView(
 			q.ID, q.PaperID, q.OwnerID, q.QuestionID, q.OrderIndex, q.No, q.Kind, q.MaxScore,
 			q.PartScoresOverride, q.StemLatex, q.OptionsJson, q.StructuredOptions, q.OptionLayout, q.Parts,
 			q.AnswerLatex, q.AnalysisLatex, q.AnswerSource, q.FigureKind, q.DiagramSpec,
 			q.FigureSvg, q.FigureTikz, q.FigureCaption, q.FigureImageKey, q.FigureMode,
 			q.KnowledgePoints, q.Rubric, q.NormalizedText, q.HasEmbedding, q.EmbeddingSpace,
 			q.CreatedAt, q.UpdatedAt,
-		))
+		)
+		qv.PoolStatus = q.PoolStatus
+		views = append(views, qv)
 	}
 	s.bridge.WriteJSON(w, http.StatusOK, views)
 	return nil

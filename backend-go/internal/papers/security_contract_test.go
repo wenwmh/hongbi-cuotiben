@@ -309,6 +309,7 @@ func TestForkVariantRubricOverrideIndexAndDirectDedup(t *testing.T) {
 		"no": "2", "kind": "choice", "maxScore": 3, "stemLatex": "下列图像正确的是",
 		"optionsJson":        []string{"A. 图1", "B. 图2"},
 		"answerLatex":        "A",
+		"answerSource":       "teacher",
 		"figureImage":        map[string]any{"mime": "image/png", "data": pngB64},
 		"optionFigureImages": []map[string]any{{"optionKey": "A", "mime": "image/png", "data": pngB64}},
 	}, cookie)
@@ -324,6 +325,7 @@ func TestForkVariantRubricOverrideIndexAndDirectDedup(t *testing.T) {
 		"no": "1", "kind": "choice", "maxScore": 3, "stemLatex": "下列图像正确的是",
 		"optionsJson":        []string{"A. 图1", "B. 图2"},
 		"answerLatex":        "A",
+		"answerSource":       "teacher",
 		"figureImage":        map[string]any{"mime": "image/png", "data": pngB64},
 		"optionFigureImages": []map[string]any{{"optionKey": "A", "mime": "image/png", "data": pngB64}},
 	}, cookie)

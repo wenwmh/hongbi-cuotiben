@@ -156,16 +156,18 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 		return editWriteArgs{}, errLockOrderRetry
 	}
 	if in.hasExp && !updatedAtMatches(in.expTime, old.UpdatedAt) {
+		qv := pqRowToView(
+			old.ID, old.PaperID, old.OwnerID, old.QuestionID, old.OrderIndex, old.No, old.Kind, old.MaxScore,
+			old.PartScoresOverride, old.StemLatex, old.OptionsJson, old.StructuredOptions, old.OptionLayout, old.Parts,
+			old.AnswerLatex, old.AnalysisLatex, old.AnswerSource, old.FigureKind, old.DiagramSpec,
+			old.FigureSvg, old.FigureTikz, old.FigureCaption, old.FigureImageKey, old.FigureMode,
+			old.KnowledgePoints, old.Rubric, old.NormalizedText, old.HasEmbedding, old.EmbeddingSpace,
+			old.CreatedAt, old.UpdatedAt,
+		)
+		qv.PoolStatus = old.PoolStatus
 		return editWriteArgs{}, errPrecondition("试卷题目已发生变化，请刷新后重试", map[string]any{
-			"paper": toPaperView(livePaper),
-			"question": pqRowToView(
-				old.ID, old.PaperID, old.OwnerID, old.QuestionID, old.OrderIndex, old.No, old.Kind, old.MaxScore,
-				old.PartScoresOverride, old.StemLatex, old.OptionsJson, old.StructuredOptions, old.OptionLayout, old.Parts,
-				old.AnswerLatex, old.AnalysisLatex, old.AnswerSource, old.FigureKind, old.DiagramSpec,
-				old.FigureSvg, old.FigureTikz, old.FigureCaption, old.FigureImageKey, old.FigureMode,
-				old.KnowledgePoints, old.Rubric, old.NormalizedText, old.HasEmbedding, old.EmbeddingSpace,
-				old.CreatedAt, old.UpdatedAt,
-			),
+			"paper":    toPaperView(livePaper),
+			"question": qv,
 		})
 	}
 
@@ -345,14 +347,10 @@ func prepareQuestionEditTx(ctx context.Context, qtx *sqlcgen.Queries, in editPre
 	if livePoolQ != nil {
 		stamp = nextUpdatedAt(stamp, livePoolQ.UpdatedAt)
 	}
-	confirmingAnswer := in.req.AnswerSource != nil &&
-		(*in.req.AnswerSource == "teacher" || *in.req.AnswerSource == "official") &&
-		baseAnsSrc != "teacher" && baseAnsSrc != "official"
 	return editWriteArgs{
 		mode: in.mode, pid: in.pid, livePaper: livePaper, lockedPapers: lockedPapers,
 		old: old, existingItem: existingItem, livePoolQ: livePoolQ,
 		lockedItemByID: lockedItemByID, lockedPQs: lockedPQs,
-		confirmingAnswer: confirmingAnswer,
 		nextNo: nextNo, nextKind: nextKind, nextSlotMax: nextSlotMax,
 		nextPoolDefMax: nextPoolDefMax, nextSlotOver: nextSlotOver,
 		normStem: normStem, normJSON: normJSON, normStruct: normStruct, normLayout: normLayout,

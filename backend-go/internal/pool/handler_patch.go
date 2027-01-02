@@ -348,7 +348,7 @@ func (s *Service) runPatchTx(
 	}
 
 	nextPoolStatus, nextAnsSrc, err = resolvePatchedPoolState(
-		live.PoolStatus, live.AnswerSource, patch, norm,
+		live.PoolStatus, patch, norm,
 		nextPoolStatus, nextAnsSrc, nextAna, nextFigKind,
 		nextFigKey, nextFigTikz, nextDiagSpec,
 	)

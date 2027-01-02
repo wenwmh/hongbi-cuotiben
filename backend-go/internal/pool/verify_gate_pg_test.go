@@ -334,3 +334,73 @@ func TestPoolWave4WriteGatesAndConfirmCloseLoopPG(t *testing.T) {
 		}
 	}
 }
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+func TestPoolTeacherOfficialAnswerSourceConflictBlockerAllStatusesPG(t *testing.T) {
+	env := setupPGEnv(t)
+
+	// 1. POST /api/questions MUST reject answerSource=teacher|official with placeholder or conflict/sandbox warnings even when poolStatus is candidate/incomplete.
+	for _, tc := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"candidate teacher conflict", map[string]any{
+			"poolStatus": "candidate", "stemLatex": "求解方程 $2x=6$", "analysisLatex": "解析[多窗口答案冲突待核]", "answerSource": "teacher",
+		}},
+		{"incomplete official sandbox warning", map[string]any{
+			"poolStatus": "incomplete", "stemLatex": "几何证明题", "analysisLatex": "结论[未经数值沙箱验证]", "answerSource": "official",
+		}},
+		{"candidate teacher placeholder stem", map[string]any{
+			"poolStatus": "candidate", "stemLatex": "第 1 题", "answerSource": "teacher",
+		}},
+		{"candidate official part warning", map[string]any{
+			"poolStatus": "candidate", "stemLatex": "已知函数 $f(x)=x^2$", "answerSource": "official",
+			"parts": []map[string]any{
+				{"id": "p1", "partNo": "(1)", "maxScore": 5, "stemLatex": "求极值", "analysisLatex": "[几何定锚未经数值沙箱验证]"},
+			},
+		}},
+		{"candidate teacher placeholder part stem", map[string]any{
+			"poolStatus": "candidate", "stemLatex": "综合题", "answerSource": "teacher",
+			"parts": []map[string]any{
+				{"id": "p1", "partNo": "(1)", "maxScore": 5, "stemLatex": "(1)"},
+			},
+		}},
+	} {
+		if r := env.do(env.teacher1.Cookie, http.MethodPost, "/api/questions", tc.body); r.Code != http.StatusConflict {
+			t.Fatalf("%s: want 409, got %d %s", tc.name, r.Code, r.Body.String())
+		}
+	}
+
+	// 2. PATCH /api/questions/{id} MUST reject answerSource=teacher|official even when target poolStatus stays candidate/incomplete AND even when liveAnswerSource was already teacher/official!
+	rec := env.do(env.teacher1.Cookie, http.MethodPost, "/api/questions", map[string]any{
+		"poolStatus": "candidate", "stemLatex": "已知 $a+b=5$", "analysisLatex": "正常解析", "answerSource": "teacher",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("seed clean candidate teacher failed: %d %s", rec.Code, rec.Body.String())
+	}
+	q := decodeJSON[struct {
+		Question pool.PoolQuestionView `json:"question"`
+	}](t, rec).Question
+
+	// Already answer_source='teacher': injecting conflict warning or placeholder stem without re-sending answerSource MUST still 409!
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+q.ID, map[string]any{
+		"poolStatus":    "candidate",
+		"analysisLatex": "推导[答案冲突待核]",
+	}); r.Code != http.StatusConflict {
+		t.Fatalf("patch already-teacher candidate with conflict warning must 409, got %d %s", r.Code, r.Body.String())
+	}
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+q.ID, map[string]any{
+		"poolStatus": "incomplete",
+		"stemLatex":  "第 3 题",
+	}); r.Code != http.StatusConflict {
+		t.Fatalf("patch already-teacher to placeholder stem must 409, got %d %s", r.Code, r.Body.String())
+	}
+	// Downgrading answerSource away from teacher/official while keeping warning is allowed for draft/AI review work.
+	if r := env.do(env.teacher1.Cookie, http.MethodPatch, "/api/questions/"+q.ID, map[string]any{
+		"poolStatus":    "candidate",
+		"answerSource":  "ai_generated",
+		"analysisLatex": "推导[答案冲突待核]",
+	}); r.Code != http.StatusOK {
+		t.Fatalf("patch downgrading to ai_generated with conflict warning should 200, got %d %s", r.Code, r.Body.String())
+	}
+}

@@ -232,6 +232,11 @@ func resolveCreatedPoolStatus(
 	opts []StructuredOption,
 	parts []QuestionPart,
 ) (string, error) {
+	if answerSource == "teacher" || answerSource == "official" {
+		if msg := checkAnswerConfirmBlocker(stem, analysis, parts); msg != "" {
+			return "", errConflict(msg)
+		}
+	}
 	aiUnverified := answerSource == "ai_generated" || answerSource == "ai_unverified"
 	verifyErr := checkQuestionVerifyReadiness(
 		stem, analysis, figKind, optLayout, figKey, figSvg, figTikz, hasDiag, opts, parts, true,
@@ -286,7 +291,7 @@ func resolveArchivePoolStatus(
 }
 
 func resolvePatchedPoolState(
-	livePoolStatus, liveAnswerSource string,
+	livePoolStatus string,
 	patch *parsedUpdateQuestion,
 	norm normalizedQuestionContent,
 	nextPoolStatus, nextAnsSrc, nextAna, nextFigKind string,
@@ -298,10 +303,7 @@ func resolvePatchedPoolState(
 		nextFigKey, norm.FigureSvg, nextFigTikz,
 		hasNonNullJSONBytes(nextDiagSpec), norm.StructuredOptions, norm.Parts, true,
 	)
-	confirmingAnswer := patch.HasAnswerSource &&
-		(patch.AnswerSource == "teacher" || patch.AnswerSource == "official") &&
-		liveAnswerSource != "teacher" && liveAnswerSource != "official"
-	if confirmingAnswer {
+	if nextAnsSrc == "teacher" || nextAnsSrc == "official" {
 		if msg := checkAnswerConfirmBlocker(norm.StemLatex, nextAna, norm.Parts); msg != "" {
 			return "", "", errConflict(msg)
 		}

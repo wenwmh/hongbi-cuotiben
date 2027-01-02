@@ -144,7 +144,6 @@ func (s *Service) handleGetPaper(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	sourcePages := s.loadPaperItemSourcePages(r.Context(), p.ID)
-	poolStatuses := s.loadPaperItemPoolStatuses(r.Context(), p.ID)
 	var totalScore float64
 	views := make([]PaperQuestionView, 0, len(qs))
 	for _, q := range qs {
@@ -160,9 +159,7 @@ func (s *Service) handleGetPaper(w http.ResponseWriter, r *http.Request) error {
 		if pg, ok := sourcePages[q.ID]; ok {
 			qv.SourcePage = &pg
 		}
-		if st, ok := poolStatuses[q.ID]; ok {
-			qv.PoolStatus = st
-		}
+		qv.PoolStatus = q.PoolStatus
 		views = append(views, qv)
 	}
 	qCount := len(views)
@@ -226,25 +223,6 @@ func (s *Service) loadPaperItemSourcePages(ctx context.Context, paperID string) 
 		var pg *int
 		if err := rows.Scan(&id, &pg); err == nil && pg != nil && *pg >= 1 {
 			out[id] = *pg
-		}
-	}
-	return out
-}
-
-func (s *Service) loadPaperItemPoolStatuses(ctx context.Context, paperID string) map[string]string {
-	out := make(map[string]string)
-	if paperID == "" || s.pool == nil {
-		return out
-	}
-	rows, err := s.pool.Query(ctx, `SELECT pi.id, q.pool_status FROM paper_items pi JOIN questions q ON q.id = pi.question_id WHERE pi.paper_id = $1`, paperID)
-	if err != nil {
-		return out
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, st string
-		if err := rows.Scan(&id, &st); err == nil && st != "" {
-			out[id] = st
 		}
 	}
 	return out

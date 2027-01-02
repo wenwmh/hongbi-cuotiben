@@ -125,8 +125,11 @@ func (s *Service) addPoolReferenceToPaper(
 		if q.OwnerID != actor.ID || livePaper.OwnerID != actor.ID {
 			return PaperQuestionView{}, errForbidden("没有权限")
 		}
-		if q.PoolStatus != "verified" {
-			return PaperQuestionView{}, errPrecondition("题库题目已不可用，请重新核对原稿", nil)
+		if q.PoolStatus != "verified" && q.PoolStatus != "candidate" {
+			return PaperQuestionView{}, errConflict("题目内容或配图尚未完成审校，请先完成配图审校后再加入试卷")
+		}
+		if !canAssembleFigures(q) {
+			return PaperQuestionView{}, errConflict("题目配图未就绪（缺少矢量图或存在未审位图），请先完成配图审校后再加入试卷")
 		}
 		if expectedVersion != "" && computeQuestionVersion(q) != expectedVersion {
 			return PaperQuestionView{}, errPrecondition("题库题目内容已变化，请重新核对原稿", nil)

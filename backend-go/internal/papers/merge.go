@@ -193,6 +193,24 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 		}
 		stamp := nextUpdatedAt(s.now(), times...)
 
+		if (ansSrc == "teacher" || ansSrc == "official") && paperConfirmBlockerForFields(normStem, targetNo, mergedAna, mergedParts) != "" {
+			ansSrc = "none"
+		}
+		mergedPoolStatus := resolvePaperPoolStatus(paperPoolStatusInput{
+			SourceKind:     livePaper.SourceKind,
+			No:             targetNo,
+			StemLatex:      normStem,
+			OptionLayout:   normLayout,
+			AnalysisLatex:  mergedAna,
+			AnswerSource:   ansSrc,
+			FigureKind:     figKind,
+			FigureImageKey: figImg,
+			FigureSvg:      cleanSvg,
+			FigureTikz:     figTikz,
+			HasDiagramSpec: hasNonNullJSON(diagramSpec),
+			StructuredOpts: normStruct,
+			Parts:          mergedParts,
+		})
 		mergedQID := first.QuestionID
 		var mergedPoolUp *sqlcgen.UpsertQuestionRow
 		var indexQIDs []string
@@ -207,7 +225,7 @@ func (s *Service) handleMergePaperQuestions(w http.ResponseWriter, r *http.Reque
 			}
 			if ok && oldPool.UsageCount <= 1 && !qHist.HasResults && !qHist.HasMistakes {
 				up, err := qtx.UpsertQuestion(r.Context(), sqlcgen.UpsertQuestionParams{
-					ID: oldPool.ID, OwnerID: oldPool.OwnerID, PoolStatus: oldPool.PoolStatus, Subject: oldPool.Subject,
+					ID: oldPool.ID, OwnerID: oldPool.OwnerID, PoolStatus: mergedPoolStatus, Subject: oldPool.Subject,
 					Kind: first.Kind, DefaultMaxScore: resolvedMaxScore, StemLatex: normStem,
 					OptionsJson: mustJSON(normJSON), StructuredOptions: mustJSON(normStruct), OptionLayout: normLayout,
 					Parts: mustJSON(mergedParts), AnswerLatex: mergedAns, AnalysisLatex: mergedAna,
