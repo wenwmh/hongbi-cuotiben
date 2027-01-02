@@ -96,7 +96,14 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
       const recQ = recognized?.question;
       const resolvedAnswerSource =
         resolvePhotoAnswerSource(recQ, answerLatex, analysisLatex, draft.answerConfirmed) ?? 'none';
-      const canAutoVerify = canAutoVerifyPhotoQuestion(resolvedAnswerSource, analysisLatex, recQ);
+      const canAutoVerify = canAutoVerifyPhotoQuestion(resolvedAnswerSource, analysisLatex, recQ, {
+        stemLatex: trimmedStem,
+        optionLayout: effectiveOptionLayout,
+        hasValidStemFigure: Boolean(inlineFigure),
+        hasValidSvg: Boolean(recQ?.figureSvg?.trim()),
+      });
+      const shouldSendOptionFigureImages =
+        kind === 'choice' && !isGraphicOptions && Boolean(recognized?.croppedOptionFigures?.length);
       const sharedRichFields = {
         ...(isGraphicOptions
           ? { structuredOptions: [] }
@@ -137,6 +144,9 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
             figureCaption: figureCaption.trim() || null,
             knowledgePoints,
             inlineFigure,
+            ...(shouldSendOptionFigureImages && recognized?.croppedOptionFigures
+              ? { optionFigureImages: recognized.croppedOptionFigures }
+              : {}),
             deduplicate: !draft.keepSeparate,
           });
           const returnedStatus = created?.question?.poolStatus;

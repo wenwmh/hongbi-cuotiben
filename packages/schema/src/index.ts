@@ -686,6 +686,7 @@ export const createPoolQuestionInput = z.strictObject({
   optionsJson: z.array(latex).max(40).default([]),
   structuredOptions: z.array(structuredOption).max(20).default([]),
   optionLayout: optionLayout.default('auto'),
+  optionFigureImages: z.array(inlineFigureImageInput.extend({ optionKey: safeTrimmed(1, 16), partId: id.nullable().optional() })).max(20).optional(),
   parts: questionPartsList.default([]),
   answerLatex: empty,
   analysisLatex: empty,

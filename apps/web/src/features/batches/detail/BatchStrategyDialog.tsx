@@ -71,13 +71,14 @@ export function BatchStrategyDialog({ detail, strategy }: {
           const { assessmentDate, assessmentSource } = assessment.values;
           const sourceChanged = assessmentSource !== batch.assessmentSource;
           const dateChanged = assessmentDate !== batch.assessmentDate;
+          const templateChanged = strategyTemplateId !== (batch.promptTemplateId ?? '');
           strategyLock.trigger(() => {
             updateStrategyMutation.mutate({
               targetBatchId: strategyBatchId,
               ...(sourceChanged ? { assessmentSource } : {}),
               ...(dateChanged ? { assessmentDate } : {}),
               ...(detail.isUploadBatch && classId !== (batch.classId ?? '') ? { classId: classId || null } : {}),
-              promptTemplateId: strategyTemplateId || null,
+              ...(templateChanged ? { promptTemplateId: strategyTemplateId || null } : {}),
               highRes: strategyHighRes,
               ...(solveChanged ? { solveBeforeGrade: strategySolveBeforeGrade } : {}),
               ...(recheckChanged ? { recheckMode: strategyRecheckMode } : {}),

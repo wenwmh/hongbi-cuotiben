@@ -10,6 +10,7 @@ import { CompositeQuestionView } from '@/components/CompositeQuestionView';
 import { usePaperSources } from '../bank/catalog';
 import { WorksheetPrintBody } from './WorksheetPrintBody';
 import { masteryLabels } from '../review/decision';
+import { isUnverifiedAiQuestion } from '../batches/batchRemediationHelpers';
 import { schoolDay } from '../batches/desk/AssessmentFields';
 import { countUndatedMistakes, groupAttempts, historyPaperIds, historyRows, historyTopics, reviewPeriods, reviewRange, sourceOf } from './assessment';
 
@@ -59,9 +60,11 @@ export function History() {
   const answers = new Map<string, string>();
   const tags = new Map<string, string[]>();
   for (const paper of papers.data?.byId.values() ?? []) {
+    const draft = paper.sourceKind === 'draft';
     for (const q of paper.questions) {
+      const skipAns = draft || isUnverifiedAiQuestion(q);
       for (const id of [q.id, q.questionId]) {
-        if (id && q.answerLatex) answers.set(id, q.answerLatex);
+        if (id && !skipAns && q.answerLatex) answers.set(id, q.answerLatex);
         if (id) tags.set(id, q.knowledgePoints);
       }
     }

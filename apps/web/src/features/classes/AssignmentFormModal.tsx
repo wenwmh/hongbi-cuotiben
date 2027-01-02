@@ -334,7 +334,7 @@ export function AssignmentFormModal({
       return;
     }
 
-    const omitPrompt = promptTemplateOverride === null;
+    const omitPrompt = promptTemplateOverride === null || (assigningForAnother && !promptTemplateOverride);
     const base: Omit<CreateAssignmentInput, 'attachments'> = {
       classId,
       title: trimmedTitle,
@@ -659,7 +659,7 @@ export function AssignmentFormModal({
                   <Field id="assignment-prompt-template" label="批改要求">
                     <Select
                       value={promptTemplateId}
-                      onValueChange={(v) => setPromptTemplateOverride(v)}
+                      onValueChange={(v) => setPromptTemplateOverride(v || null)}
                       options={promptOptions}
                     />
                   </Field>

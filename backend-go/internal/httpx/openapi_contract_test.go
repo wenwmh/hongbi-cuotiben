@@ -17,8 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/config"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/crypto"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/exports"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grading"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/httpx"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/providers"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/pytools"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/storage"
@@ -45,6 +47,7 @@ type openAPISchema struct {
 	Type       string         `yaml:"type"`
 	Ref        string         `yaml:"$ref"`
 	Items      *openAPISchema `yaml:"items"`
+	Required   []string       `yaml:"required"`
 	Properties map[string]any `yaml:"properties"`
 }
 
@@ -340,27 +343,14 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 	if undo := opsByKey["POST /api/results/{resultId}/undo"]; undo.RequestBody == nil || !undo.RequestBody.Required {
 		t.Errorf("POST /api/results/{resultId}/undo must declare required requestBody")
 	}
-	for _, qKey := range []string{
-		"GET /api/papers/{id}/export", "GET /api/questions",
-		"DELETE /api/questions/{id}", "GET /api/mistakes", "GET /api/student/mistakes",
-	} {
-		hasQ := false
-		for _, p := range opsByKey[qKey].Parameters {
-			if p.In == "query" {
-				hasQ = true
-				break
-			}
-		}
-		if !hasQ {
+	for _, qKey := range []string{"GET /api/papers/{id}/export", "GET /api/questions", "DELETE /api/questions/{id}", "GET /api/mistakes", "GET /api/student/mistakes"} {
+		if !slices.ContainsFunc(opsByKey[qKey].Parameters, func(p openAPIParam) bool { return p.In == "query" }) {
 			t.Errorf("%s must declare query parameters", qKey)
 		}
 	}
-
-	// Verify #109 / #119 OpenAPI 3.1 schema property parity with Go JSON structs.
 	subOp := opsByKey["POST /api/student/assignments/{id}/submit"]
 	for _, code := range []string{"200", "201"} {
-		r, ok := subOp.Responses[code]
-		if !ok || r.Content["application/json"].Schema.Ref != "#/components/schemas/StudentSubmitResponse" {
+		if r, ok := subOp.Responses[code]; !ok || r.Content["application/json"].Schema.Ref != "#/components/schemas/StudentSubmitResponse" {
 			t.Errorf("POST /api/student/assignments/{id}/submit %s must $ref StudentSubmitResponse, got %+v", code, r)
 		}
 	}
@@ -398,12 +388,18 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 		"StudentAssignmentQuestionPartSnapshot": {"id", "no", "stemLatex", "optionsJson", "structuredOptions", "optionLayout", "figureKind", "figureSvg", "figureImageUrl"},
 		"StudentSnapshotOption":                 {"key", "label", "text", "figureSvg", "figureImageUrl"},
 		"StudentSubmitResponse":                 {"id", "assignmentId", "revision", "state", "note", "isLate", "allowLate", "submittedAt", "files"},
+		"BatchQuestionStat":                     {"fullScoreRate", "affectedStudents", "applicableCount", "questionNo", "paperQuestionId", "count", "wrongCount", "averageScore", "maxScore", "errorRate", "errorTagCounts", "overriddenCount", "overriddenTargetCount", "calibratableCount", "stemLatex", "referenceAnswerLatex", "figureSvg", "stepStats", "samples"},
+		"PoolQuestionCreateRequest":             {"primaryTopic", "secondaryTopics", "tags", "difficulty", "assessmentSource", "vectorReviewed", "poolStatus", "subject", "kind", "defaultMaxScore", "stemLatex", "optionsJson", "structuredOptions", "optionLayout", "optionFigureImages", "parts", "answerLatex", "analysisLatex", "answerSource", "figureKind", "diagramSpec", "figureSvg", "figureTikz", "figureCaption", "figureMode", "knowledgePoints", "rubric", "variantOfId", "inlineFigure", "deduplicate"},
+		"ImportDocxRequest":                     {"title", "subject", "docx", "answerDocx", "useAi", "promptTemplateId"},
+		"PaperQuestionView":                     {"matchMeta", "occurrences"},
 	}
 	for name, dto := range map[string]any{
 		"AdminOverview": httpx.AdminOverviewResponse{}, "AdminClassSummary": httpx.AdminClassSummary{},
 		"AiUsageTotals": httpx.AiUsageTotals{}, "StudentQuotaUsage": httpx.StudentQuotaUsage{},
 		"SubmissionView": grading.SubmissionView{}, "CornerDetectResponse": pytools.DetectCornersResponse{},
 		"SyncPricingResponse": providers.SyncEnginesPricingResponse{}, "ModelCatalogSyncResponse": providers.ModelCatalogSyncSummary{},
+		"WorksheetExportRequest": exports.WorksheetRequest{}, "StudentMistakeExportRequest": exports.StudentMistakeExportRequest{},
+		"PaperQuestionView": papers.PaperQuestionView{},
 	} {
 		for _, field := range reflect.VisibleFields(reflect.TypeOf(dto)) {
 			key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
@@ -424,6 +420,30 @@ func TestOpenAPI31ContractBidirectionalParity(t *testing.T) {
 		for _, k := range wantKeys {
 			if _, has := sc.Properties[k]; !has {
 				t.Errorf("schema %s missing property %q", scName, k)
+			}
+		}
+	}
+	if slices.Contains(doc.Components.Schemas["ImportDocxRequest"].Required, "title") {
+		t.Errorf("ImportDocxRequest.required must not include title")
+	}
+	if sm, _ := doc.Components.Schemas["BatchQuestionStat"].Properties["samples"].(map[string]any); sm != nil {
+		it, _ := sm["items"].(map[string]any)
+		props, _ := it["properties"].(map[string]any)
+		for _, k := range []string{"resultId", "submissionId", "status", "settled", "verdict", "score", "maxScore"} {
+			if _, ok := props[k]; !ok {
+				t.Errorf("BatchQuestionStat.samples.items missing property %q", k)
+			}
+		}
+	} else {
+		t.Errorf("BatchQuestionStat.samples missing object schema")
+	}
+	for route, wantQ := range map[string][]string{
+		"GET /api/student/mistakes":        {"includeUndated", "favorite", "corrected"},
+		"GET /api/student/mistakes/export": {"includeUndated", "includeAnswers", "includeAnalysis", "includeStudentWrong", "favorite", "corrected", "mistakeIds"},
+	} {
+		for _, name := range wantQ {
+			if !slices.ContainsFunc(opsByKey[route].Parameters, func(p openAPIParam) bool { return p.In == "query" && p.Name == name }) {
+				t.Errorf("%s missing query parameter %q", route, name)
 			}
 		}
 	}

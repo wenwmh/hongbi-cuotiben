@@ -8664,6 +8664,7 @@ paths:
         - {name: source, in: query, schema: {enum: [all, homework, exit_ticket, exam]}}
         - {name: mastery, in: query, schema: {enum: [all, mastered, unmastered]}}
         - {name: topic, in: query, schema: {type: string}}
+        - {name: includeUndated, in: query, required: false, description: Include mistakes without assessmentDate, schema: {type: boolean}}
         - name: q
           in: query
           required: false
@@ -8677,6 +8678,12 @@ paths:
           schema:
             type: string
         - name: favorite
+          in: query
+          required: false
+          description: "true|false"
+          schema:
+            type: string
+        - name: corrected
           in: query
           required: false
           description: "true|false"
@@ -8746,12 +8753,21 @@ paths:
         - {name: source, in: query, schema: {enum: [all, homework, exit_ticket, exam]}}
         - {name: mastery, in: query, schema: {enum: [all, mastered, unmastered]}}
         - {name: topic, in: query, schema: {type: string}}
+        - {name: includeUndated, in: query, required: false, description: Include mistakes without assessmentDate, schema: {type: boolean}}
+        - {name: title, in: query, required: false, schema: {type: string}}
         - name: format
           in: query
           required: false
-          description: "Export format (html|md|pdf)"
+          description: "Export format (tex|tex_zip|md|md_zip|html)"
           schema:
             type: string
+        - {name: includeAnswers, in: query, required: false, schema: {type: boolean}}
+        - {name: showAnswers, in: query, required: false, description: Query alias of includeAnswers, schema: {type: boolean}}
+        - {name: includeAnalysis, in: query, required: false, schema: {type: boolean}}
+        - {name: includeStudentWrong, in: query, required: false, schema: {type: boolean}}
+        - {name: favorite, in: query, required: false, schema: {type: boolean}}
+        - {name: corrected, in: query, required: false, schema: {type: boolean}}
+        - {name: mistakeIds, in: query, required: false, description: Comma-separated or repeated mistake IDs, schema: {type: string}}
         - name: mastered
           in: query
           required: false
@@ -11153,13 +11169,24 @@ components:
             type: object
     WorksheetExportRequest:
       type: object
+      additionalProperties: false
       required: [format]
       properties:
-        format:
-          type: string
         title:
           type: string
+        format:
+          type: string
+        includeAnswers:
+          type: boolean
+        includeAnalysis:
+          type: boolean
+        includeStudentWrong:
+          type: boolean
         mistakeIds:
+          type: array
+          items:
+            type: string
+        questionResultIds:
           type: array
           items:
             type: string
@@ -11167,10 +11194,9 @@ components:
           type: array
           items:
             type: string
-        showAnswers:
-          type: boolean
     StudentMistakeExportRequest:
       type: object
+      additionalProperties: false
       required: [format]
       properties:
         window: {enum: [quarter, midterm, final, custom]}
@@ -11179,16 +11205,26 @@ components:
         source: {enum: [all, homework, exit_ticket, exam]}
         mastery: {enum: [all, mastered, unmastered]}
         topic: {type: string}
-        format:
-          type: string
+        includeUndated:
+          type: boolean
         title:
           type: string
+        format:
+          type: string
+        includeAnswers:
+          type: boolean
+        includeAnalysis:
+          type: boolean
+        includeStudentWrong:
+          type: boolean
+        favorite:
+          type: boolean
+        corrected:
+          type: boolean
         mistakeIds:
           type: array
           items:
             type: string
-        showAnswers:
-          type: boolean
     ParseDocxRequest:
       type: object
       required: [data]
@@ -11376,6 +11412,9 @@ components:
         difficulty: {enum: [easy, medium, hard]}
         assessmentSource: {enum: [homework, exit_ticket, exam]}
         vectorReviewed: {type: boolean}
+        poolStatus:
+          type: string
+          enum: [verified, candidate, incomplete]
         subject:
           type: string
         kind:
@@ -11384,6 +11423,27 @@ components:
           type: number
         stemLatex:
           type: string
+        optionsJson:
+          type: array
+          items:
+            type: string
+        structuredOptions:
+          type: array
+          items:
+            $ref: '#/components/schemas/StructuredOption'
+        optionLayout:
+          type: string
+          enum: [auto, inline-4, grid-2, list, in_stem_figure]
+        optionFigureImages:
+          type: array
+          items:
+            type: object
+            required: [optionKey, mime, data]
+            properties:
+              optionKey: {type: string}
+              partId: {type: [string, 'null']}
+              mime: {type: string, enum: [image/jpeg, image/png, image/webp]}
+              data: {type: string}
         parts:
           type: array
           items:
@@ -11391,6 +11451,22 @@ components:
         answerLatex:
           type: string
         analysisLatex:
+          type: string
+        answerSource:
+          type: string
+          enum: [official, ai_generated, teacher, none]
+        figureKind:
+          type: string
+          enum: [none, geometry, function_plot, chart, circuit, illustration]
+        diagramSpec:
+          type: [object, 'null']
+        figureSvg:
+          type: [string, 'null']
+        figureTikz:
+          type: [string, 'null']
+        figureCaption:
+          type: [string, 'null']
+        figureMode:
           type: string
         knowledgePoints:
           type: array
@@ -11400,6 +11476,15 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RubricItem'
+        variantOfId:
+          type: [string, 'null']
+        inlineFigure:
+          type: [object, 'null']
+          properties:
+            mime: {type: string, enum: [image/jpeg, image/png, image/webp]}
+            data: {type: string}
+        deduplicate:
+          type: boolean
     PoolQuestionPatchRequest:
       type: object
       properties:
@@ -11534,11 +11619,14 @@ components:
         ownerId:
           type: string
         questionId:
-          type: string
+          type: [string, 'null']
         orderIndex:
           type: integer
         sourcePage:
           type: [integer, 'null']
+        poolStatus:
+          type: string
+          enum: [verified, candidate, incomplete]
         "no":
           type: string
         kind:
@@ -11565,14 +11653,21 @@ components:
           type: string
         analysisLatex:
           type: string
+        answerSource:
+          type: string
+          enum: [official, ai_generated, teacher, none]
         figureKind:
           type: string
+        diagramSpec:
+          type: [object, 'null']
         figureSvg:
-          type: string
+          type: [string, 'null']
         figureTikz:
-          type: string
+          type: [string, 'null']
+        figureCaption:
+          type: [string, 'null']
         figureImageKey:
-          type: string
+          type: [string, 'null']
         figureMode:
           type: string
         knowledgePoints:
@@ -11583,6 +11678,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RubricItem'
+        normalizedText:
+          type: string
+        embeddingSpace:
+          type: string
         hasEmbedding:
           type: boolean
         createdAt:
@@ -11719,16 +11818,28 @@ components:
             type: object
     ImportDocxRequest:
       type: object
-      required: [title, docx]
+      additionalProperties: false
+      required: [docx]
       properties:
         title:
-          type: string
+          type: [string, 'null']
         subject:
           type: string
         docx:
           type: object
+          required: [name, data]
+          properties:
+            name: {type: string}
+            data: {type: string}
+        answerDocx:
+          type: [object, 'null']
+          properties:
+            name: {type: string}
+            data: {type: string}
         useAi:
           type: boolean
+        promptTemplateId:
+          type: [string, 'null']
     DocxImportResponse:
       type: object
       required: [paper, questions, stats]
@@ -12315,23 +12426,77 @@ components:
           type: integer
     BatchQuestionStat:
       type: object
-      required: [questionNo, totalCount]
+      required: [questionNo, count]
       properties:
+        fullScoreRate: {type: [number, 'null']}
         affectedStudents: {type: integer}
         applicableCount: {type: integer}
-        fullScoreRate: {type: [number, 'null']}
         questionNo:
           type: string
-        stemLatex:
-          type: string
-        totalCount:
+        paperQuestionId:
+          type: [string, 'null']
+        count:
           type: integer
         wrongCount:
           type: integer
-        avgScore:
-          type: number
+        averageScore:
+          type: [number, 'null']
         maxScore:
+          type: [number, 'null']
+        errorRate:
           type: number
+        errorTagCounts:
+          type: object
+          additionalProperties:
+            type: integer
+        overriddenCount:
+          type: integer
+        overriddenTargetCount:
+          type: integer
+        calibratableCount:
+          type: integer
+        stemLatex:
+          type: string
+        referenceAnswerLatex:
+          type: string
+        figureSvg:
+          type: [string, 'null']
+        stepStats:
+          type: array
+          items:
+            type: object
+            properties:
+              step: {type: string}
+              avgScore: {type: number}
+              maxScore: {type: number}
+              lossRate: {type: number}
+              count: {type: integer}
+        samples:
+          type: array
+          items:
+            type: object
+            properties:
+              resultId: {type: string}
+              submissionId: {type: string}
+              label: {type: string}
+              score: {type: [number, 'null']}
+              maxScore: {type: number}
+              verdict: {type: string}
+              status: {type: string}
+              settled: {type: boolean}
+              teacherOverridden: {type: boolean}
+              updatedAt: {type: string}
+              studentAnswerLatex: {type: string}
+              comment: {type: string}
+              page: {type: integer}
+              anchorY: {type: [number, 'null']}
+              errorTag: {type: [string, 'null']}
+              studentSteps: {type: array, items: {type: string}}
+              stepScores: {type: array, items: {$ref: '#/components/schemas/StepScoreItem'}}
+              selectedOption: {type: [string, 'null']}
+              partResults: {type: [array, object, 'null']}
+              answerRegions: {type: array, items: {type: object}}
+              answerSliceUrl: {type: [string, 'null']}
     BatchSummaryRequest:
       type: object
       properties:

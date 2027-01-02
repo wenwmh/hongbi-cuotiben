@@ -12,7 +12,13 @@ import { formatPercent, formatQuestionHeading } from '@/lib/format';
 import { paperExportApi, type WorksheetExportFormat } from '@/lib/paperExportApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import type { BatchRemediation } from './BatchDetailPage';
-import { pickRemediationResultId, toRemediationPaperItem as paperItem } from './batchRemediationHelpers';
+import {
+  canAssembleRemediationQuestion,
+  hasUnverifiedSolutionWarning,
+  pickRemediationResultId,
+  remediationAssembleBlocker,
+  toRemediationPaperItem as paperItem,
+} from './batchRemediationHelpers';
 
 export function BatchRemediationModal({
   batch,
@@ -49,23 +55,28 @@ export function BatchRemediationModal({
   const loading = Boolean(batch.paperId && !assembled && paper.isFetching);
   const questions = new Map(paper.data?.questions.map((q) => [q.id, q]));
   const drafts = new Map(batch.draftStandard?.questions.map((q) => [canonicalQuestionSlotNo(q.no), q]));
+  const paperSourceKind = paper.data?.sourceKind;
   const rows = selected.map((row) => {
     const question = row.paperQuestionId ? questions.get(row.paperQuestionId) : undefined;
     const draft = batch.paperId ? undefined : drafts.get(canonicalQuestionSlotNo(row.questionNo));
     const resultId = pickRemediationResultId(row.samples);
-    const item = question ? paperItem(question) : {
+    const hideDraft = Boolean(batch.draftStandard) || hasUnverifiedSolutionWarning(draft?.analysisLatex);
+    const item = question ? paperItem(question, paperSourceKind) : {
       key: row.key,
       title: `原卷${formatQuestionHeading(row.questionNo)}`,
       stemLatex: draft?.stemLatex || row.stemLatex || '',
       figureSvg: row.figureSvg,
-      answerLatex: draft?.answerLatex || row.referenceAnswerLatex,
-      analysisLatex: draft?.analysisLatex,
+      answerLatex: hideDraft ? '' : (draft?.answerLatex || row.referenceAnswerLatex),
+      analysisLatex: hideDraft ? '' : draft?.analysisLatex,
     };
-    return { row, question, resultId, item };
+    const assembleBlocker = batch.paperId && !paper.isError
+      ? remediationAssembleBlocker(question, paperSourceKind)
+      : null;
+    return { row, question, resultId, item, assembleBlocker };
   });
-  // 缺少任一题的题库关联时，整份题单按批改记录导出，保留老师排好的顺序。
+  // 任一题不满足组卷条件（未关联题库/草稿/未核定/冲突或缺矢量图）时，整份题单回退按批改记录导出。
   const items = rows.flatMap(({ question }, index) => {
-    if (!question?.questionId?.trim()) return [];
+    if (!canAssembleRemediationQuestion(question, paperSourceKind) || !question?.questionId) return [];
     const overrides = question.parts?.map((part) => [part.id, part.maxScore]);
     return [{
       questionId: question.questionId,
@@ -77,7 +88,7 @@ export function BatchRemediationModal({
   const canAssemble = Boolean(batch.paperId && !paper.isError && items.length === rows.length);
   const direct = !assembled && !loading && !canAssemble;
   const available = rows.flatMap(({ resultId, item }) => resultId ? [{ resultId, item }] : []);
-  const printItems = assembled ? assembled.questions.map(paperItem) : available.map(({ item }) => item);
+  const printItems = assembled ? assembled.questions.map((q) => paperItem(q)) : available.map(({ item }) => item);
   const printable = Boolean(
     (direct || assembled) && printItems.length && printItems.every((item) => item.stemLatex?.trim()),
   );
@@ -194,14 +205,18 @@ export function BatchRemediationModal({
             {loading && <p role="status">正在核对原卷题目…</p>}
             {direct && batch.paperId && (
               <div role="status" className="rounded-[4px] bg-[var(--bg-subtle)] p-3">
-                {paper.isError ? '暂时无法读取原卷。' : '部分题目未关联题库，移除这些题目后可组卷。'}
+                {paper.isError
+                  ? '暂时无法读取原卷。'
+                  : paperSourceKind === 'draft'
+                    ? '原卷为未转正草稿，暂不能直接组卷。'
+                    : '部分题目暂不满足组卷条件（未关联题库、待核定或配图未完备），移除这些题目后可组卷。'}
                 {available.length > 0 && `可按批改记录导出 ${available.length} 题。`}
                 {paper.isError && <Button size="sm" variant="ghost" onClick={() => void paper.refetch()}>重新读取</Button>}
               </div>
             )}
             {keys.length === 0 && <p>题单已清空，可恢复预选题目或返回讲评继续选题。</p>}
             <ol aria-label="二练题目" className="divide-y divide-[var(--border-default)] border-y border-[var(--border-default)]">
-              {rows.map(({ row, item, question, resultId }, index) => {
+              {rows.map(({ row, item, assembleBlocker, resultId }, index) => {
                 const heading = formatQuestionHeading(row.questionNo);
                 return (
                   <li key={row.key} className="flex flex-wrap items-center gap-2 py-3">
@@ -215,9 +230,7 @@ export function BatchRemediationModal({
                       <div className="line-clamp-2 break-words">
                         {item.stemLatex ? <MathText text={item.stemLatex} /> : '暂无题干预览'}
                       </div>
-                      {direct && batch.paperId && !paper.isError && !question?.questionId?.trim() && (
-                        <p className="text-xs">原卷中未找到对应的题库题目</p>
-                      )}
+                      {direct && assembleBlocker && <p className="text-xs">{assembleBlocker}</p>}
                       {direct && !resultId && <p className="text-xs text-[var(--verdict-wrong)]">{row.samples?.some((s) => s.resultId?.trim()) ? '样本尚未核清，请先完成复核，打印和导出时将跳过' : '缺少可用批改记录，打印和导出时将跳过'}</p>}
                     </div>
                     <div className="flex items-center gap-1">

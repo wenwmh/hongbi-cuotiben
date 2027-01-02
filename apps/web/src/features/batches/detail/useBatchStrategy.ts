@@ -5,7 +5,7 @@ import type { BatchPatch } from '@hongbi/schema';
 import { patchSearchParams } from '@/lib/urlState';
 import { useAssessmentFields } from '../desk/AssessmentFields';
 import { api } from '@/lib/api';
-import { DEFAULT_GRADE_PROMPT_ID, buildPromptSelectOptions, filterTemplatesForOwner, resolveEffectiveDefaultPromptId } from '@/lib/prompts';
+import { buildPromptSelectOptions, filterTemplatesForOwner, resolveEffectiveDefaultPromptId } from '@/lib/prompts';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
 import type { useBatchDetail } from './useBatchDetail';
@@ -82,7 +82,7 @@ export function useBatchStrategy({ detail }: {
         usableGradeTemplates,
         'grade',
         effectiveDefaultGradeId,
-        undefined,
+        '沿用教学偏好',
         batch?.promptTemplateId,
         gradeTemplatesLoadState,
       ),
@@ -114,7 +114,7 @@ export function useBatchStrategy({ detail }: {
     setStrategyBatchId(batch.id);
     assessment.reset(batch);
     setClassId(batch.classId ?? '');
-    setStrategyTemplateId(batch.promptTemplateId ?? DEFAULT_GRADE_PROMPT_ID);
+    setStrategyTemplateId(batch.promptTemplateId ?? '');
     setStrategyHighRes(Boolean(batch.highRes));
     setStrategySolveBeforeGrade(Boolean(batch.solveBeforeGrade));
     setStrategyRecheckMode(batch.recheckMode === 'off' ? 'off' : 'smart');
