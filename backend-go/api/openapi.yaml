@@ -11306,6 +11306,22 @@ components:
             type: object
         note:
           type: string
+    ReadinessBlocker:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+    QuestionReadiness:
+      type: object
+      required: [canVerify, canConfirmAnswer, canAssemble]
+      properties:
+        canVerify: {type: boolean}
+        canConfirmAnswer: {type: boolean}
+        canAssemble: {type: boolean}
+        blockers:
+          type: array
+          items: {$ref: '#/components/schemas/ReadinessBlocker'}
     PoolQuestionView:
       type: object
       required: [id, ownerId, poolStatus, kind, defaultMaxScore, stemLatex, updatedAt]
@@ -11322,6 +11338,7 @@ components:
         difficulty: {enum: [easy, medium, hard, null]}
         assessmentSource: {enum: [homework, exit_ticket, exam, null]}
         pendingVector: {type: boolean}
+        readiness: {$ref: '#/components/schemas/QuestionReadiness'}
         classErrorRate: {type: [number, 'null']}
         classApplicableCount: {type: integer}
         assemblyCount: {type: integer}
@@ -11621,6 +11638,7 @@ components:
       properties:
         matchMeta: {$ref: '#/components/schemas/SearchMatchMeta'}
         occurrences: {$ref: '#/components/schemas/SearchOccurrences'}
+        readiness: {$ref: '#/components/schemas/QuestionReadiness'}
         id:
           type: string
         paperId:

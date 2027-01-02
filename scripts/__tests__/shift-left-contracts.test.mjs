@@ -159,16 +159,12 @@ test('Backend core table write-owner ratchet: zero new writers of mistakes/quest
   }
 
   const allowedMistakesWriters = new Set([
-    'classroom', 'extract', 'figures', 'grader', 'grading', 'mistakes', 'mistakesync', 'papers', 'pool',
+    'classroom', 'grader', 'grading', 'mistakes', 'mistakesync', 'pool',
   ]);
   const allowedQuestionsWriters = new Set([
     'classroom', 'extract', 'figures', 'grader', 'grading', 'papers', 'pool',
   ]);
   const allowedLegacyMistakesUpdates = new Set([
-    'backend-go/internal/extract/queries/papers_extract.sql',
-    'backend-go/internal/figures/queries/figures_write.sql',
-    'backend-go/internal/papers/queries/papers_write.sql',
-    'backend-go/internal/pool/queries/questions_write.sql',
     'backend-go/internal/pool/queries/topics.sql',
   ]);
 
