@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Link2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SubmissionDuplicatePageNotice } from '../BatchDuplicatePagesNotice';
@@ -7,6 +7,11 @@ import { Button } from '@/components/ui/primitives';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { claimSubmission } from '@/lib/internalGradingApi';
 import { invalidateBatchAndAssignmentCaches } from '../../review/gradeCache';
+import {
+  ANOMALY_VERSION_MISSING_MESSAGE,
+  isAnomalyConflictError,
+  resolveAnomalyConflictMessage,
+} from '../anomalyDismiss';
 import { type GradeNarrowPane } from './gradeRoute';
 import type { GradeWorkspaceModel } from '../SubmissionGradePage';
 
@@ -17,21 +22,81 @@ export function GradeNotices({ model }: { model: GradeWorkspaceModel }) {
   const { batchQuery, batch, isCurrentSubmission, results, subQuery } = model.data;
   const { safePage } = model.selection;
   const { submission } = model;
-  const [dismissingAnomalies, setDismissingAnomalies] = useState(false);
+  const [dismissingSubIds, setDismissingSubIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [conflictBySubId, setConflictBySubId] = useState<Record<string, string>>({});
+  const inFlightSubIdsRef = useRef<Set<string>>(new Set());
+  const currentSubIdRef = useRef(submission.id);
+  currentSubIdRef.current = submission.id;
+
   const anomalies = submission.gradingAnomalies ?? [];
+  const dismissingAnomalies = dismissingSubIds.has(submission.id);
+  const conflictMessage = conflictBySubId[submission.id] ?? null;
+
+  const setSubConflict = (targetSubId: string, message: string | null) => {
+    setConflictBySubId((prev) => {
+      if (message === null) {
+        if (!(targetSubId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetSubId];
+        return next;
+      }
+      return { ...prev, [targetSubId]: message };
+    });
+  };
+
+  const refreshTargetCaches = async (targetBatchId: string, targetSubId: string) => {
+    invalidateBatchAndAssignmentCaches(queryClient, targetBatchId);
+    void queryClient.invalidateQueries({ queryKey: ['submission', targetSubId] });
+    void queryClient.invalidateQueries({ queryKey: ['batch', targetBatchId, 'report'] });
+    const tasks: Array<Promise<unknown>> = [batchQuery.refetch()];
+    if (currentSubIdRef.current === targetSubId) {
+      tasks.push(subQuery.refetch());
+    }
+    await Promise.allSettled(tasks);
+  };
 
   const handleDismissAnomalies = async () => {
-    if (!isCurrentSubmission || dismissingAnomalies) return;
-    setDismissingAnomalies(true);
+    const targetSubId = submission.id;
+    const targetBatchId = submission.batchId;
+    if (!isCurrentSubmission || inFlightSubIdsRef.current.has(targetSubId)) return;
+    inFlightSubIdsRef.current.add(targetSubId);
+    setDismissingSubIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetSubId);
+      return next;
+    });
+    setSubConflict(targetSubId, null);
+    const expectedVersion = submission.gradingAnomaliesVersion?.trim();
     try {
-      await claimSubmission(submission.id, { dismissAnomalies: true });
-      await subQuery.refetch();
-      invalidateBatchAndAssignmentCaches(queryClient, submission.batchId);
+      if (!expectedVersion) {
+        await refreshTargetCaches(targetBatchId, targetSubId);
+        setSubConflict(targetSubId, ANOMALY_VERSION_MISSING_MESSAGE);
+        toast.error(ANOMALY_VERSION_MISSING_MESSAGE);
+        return;
+      }
+      await claimSubmission(targetSubId, {
+        dismissAnomalies: true,
+        expectedAnomaliesVersion: expectedVersion,
+      });
+      await refreshTargetCaches(targetBatchId, targetSubId);
       toast.success('已确认核对原卷并解除异常阻塞');
     } catch (err) {
-      toast.error((err as Error)?.message || '解除异常告警失败');
+      if (isAnomalyConflictError(err)) {
+        const message = resolveAnomalyConflictMessage(err);
+        await refreshTargetCaches(targetBatchId, targetSubId);
+        setSubConflict(targetSubId, message);
+        toast.error(message);
+      } else {
+        toast.error((err as Error)?.message || '解除异常告警失败');
+      }
     } finally {
-      setDismissingAnomalies(false);
+      inFlightSubIdsRef.current.delete(targetSubId);
+      setDismissingSubIds((prev) => {
+        if (!prev.has(targetSubId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetSubId);
+        return next;
+      });
     }
   };
 
@@ -76,6 +141,14 @@ export function GradeNotices({ model }: { model: GradeWorkspaceModel }) {
                 {submission.answerSheetWarning ||
                   anomalies.map((a) => `第${a.questionNo}题（${a.detail}）`).join('；')}
               </p>
+              {conflictMessage && (
+                <p
+                  data-slot="anomalies-conflict-notice"
+                  className="font-medium text-[var(--verdict-wrong)]"
+                >
+                  {conflictMessage}
+                </p>
+              )}
             </div>
           </div>
           <Button

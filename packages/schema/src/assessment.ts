@@ -46,6 +46,7 @@ export const reportGate = z.object({
   blockers: z.array(z.object({
     submissionId: z.string(), studentId: id.nullable(), label: z.string(),
     resultId: z.string(), questionNo: z.string(), reviewState: z.string(),
+    gradingAnomaliesVersion: z.string().min(1).max(128).nullable().optional(),
   })),
 });
 const reportStat = z.object({

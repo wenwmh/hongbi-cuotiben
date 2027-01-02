@@ -67,6 +67,11 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
 	return runMigrationsUpTo(ctx, pool, "")
 }
 
+// RunMigrationsUpTo applies pending embedded SQL migrations up to and including maxName.
+func RunMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, maxName string) ([]string, error) {
+	return runMigrationsUpTo(ctx, pool, maxName)
+}
+
 // runMigrationsUpTo applies pending embedded migrations whose name is <= maxName
 // (or all migrations when maxName == ""). Used by upgrade regression tests.
 func runMigrationsUpTo(ctx context.Context, pool *pgxpool.Pool, maxName string) ([]string, error) {

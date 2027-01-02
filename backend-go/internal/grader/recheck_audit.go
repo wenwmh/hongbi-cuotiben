@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -148,12 +149,12 @@ func persistRecheckAuditTx(ctx context.Context, tx pgx.Tx, resultID string, audi
 
 func persistSubmissionAnomaliesTx(ctx context.Context, tx pgx.Tx, subID string, anomalies []GradingAnomaly) error {
 	if len(anomalies) == 0 {
-		_, err := tx.Exec(ctx, `UPDATE submissions SET grading_anomalies = NULL WHERE id = $1`, subID)
+		_, err := tx.Exec(ctx, `UPDATE submissions SET grading_anomalies = NULL, grading_anomalies_version = NULL WHERE id = $1`, subID)
 		return err
 	}
 	_, err := tx.Exec(ctx,
-		`UPDATE submissions SET grading_anomalies = $2::jsonb WHERE id = $1`,
-		subID, mustMarshalNoEscape(anomalies),
+		`UPDATE submissions SET grading_anomalies = $2::jsonb, grading_anomalies_version = $3 WHERE id = $1`,
+		subID, mustMarshalNoEscape(anomalies), uuid.NewString(),
 	)
 	return err
 }

@@ -292,19 +292,25 @@ func TestMigrate0017LosslessSSOTRetirementAndIdempotency(t *testing.T) {
 		{"question_results", "recheck_reason"},
 		{"question_results", "recheck_part_results"},
 		{"submissions", "grading_anomalies"},
+		{"submissions", "grading_anomalies_version"},
 	} {
 		var cnt int
 		if err := pool.QueryRow(ctx,
 			`SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2`,
 			tc[0], tc[1],
 		).Scan(&cnt); err != nil || cnt != 1 {
-			t.Fatalf("expected 0018 column %s.%s to exist (cnt=%d, err=%v)", tc[0], tc[1], cnt, err)
+			t.Fatalf("expected column %s.%s to exist (cnt=%d, err=%v)", tc[0], tc[1], cnt, err)
 		}
 	}
 	if raw0018, err := embeddedMigrations.ReadFile("migrations/0018_extract_run_and_recheck_audit.sql"); err != nil {
 		t.Fatalf("read 0018 migration: %v", err)
 	} else if _, err := pool.Exec(ctx, string(raw0018)); err != nil {
 		t.Fatalf("re-executing raw 0018 SQL must be idempotent: %v", err)
+	}
+	if raw0036, err := embeddedMigrations.ReadFile("migrations/0036_grading_anomalies_version.sql"); err != nil {
+		t.Fatalf("read 0036 migration: %v", err)
+	} else if _, err := pool.Exec(ctx, string(raw0036)); err != nil {
+		t.Fatalf("re-executing raw 0036 SQL must be idempotent: %v", err)
 	}
 	again, err := RunMigrations(ctx, pool)
 	if err != nil {

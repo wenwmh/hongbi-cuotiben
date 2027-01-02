@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { BatchDetail } from '@hongbi/schema';
 import { Link } from 'react-router-dom';
@@ -7,11 +7,24 @@ import { Card, Button } from '@/components/ui/primitives';
 import { requestJson } from '@/lib/api';
 import { claimSubmission } from '@/lib/internalGradingApi';
 import { formatPercent } from '@/lib/format';
-import { invalidateBatchAndAssignmentCaches } from './gradeCache';
+import {
+  ANOMALY_VERSION_MISSING_MESSAGE,
+  isAnomalyConflictError,
+  refreshBatchAnomalies,
+  resolveAnomalyConflictMessage,
+} from '../batches/anomalyDismiss';
 
 interface Gate {
   canGenerate: boolean;
-  blockers: { submissionId: string; resultId?: string; reason?: string; label: string; questionNo: string; reviewState: string }[];
+  blockers: {
+    submissionId: string;
+    resultId?: string;
+    reason?: string;
+    label: string;
+    questionNo: string;
+    reviewState: string;
+    gradingAnomaliesVersion?: string | null;
+  }[];
 }
 interface Stat {
   applicableCount: number;
@@ -31,24 +44,54 @@ export function reportGate(batch?: BatchDetail) {
 export function ReportBlockers({ gate, batchId }: { gate: Gate; batchId: string }) {
   const queryClient = useQueryClient();
   const [busySubId, setBusySubId] = useState<string | null>(null);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
-  const dismissAnomaly = async (submissionId: string) => {
-    if (busySubId) return;
+  const dismissAnomaly = async (submissionId: string, anomaliesVersion?: string | null) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusySubId(submissionId);
+    setConflictNotice(null);
+    const expectedVersion = anomaliesVersion?.trim();
     try {
-      await claimSubmission(submissionId, { dismissAnomalies: true });
-      invalidateBatchAndAssignmentCaches(queryClient, batchId);
-      void queryClient.invalidateQueries({ queryKey: ['batch', batchId, 'report'] });
+      if (!expectedVersion) {
+        await refreshBatchAnomalies(queryClient, batchId, submissionId);
+        setConflictNotice(ANOMALY_VERSION_MISSING_MESSAGE);
+        toast.error(ANOMALY_VERSION_MISSING_MESSAGE);
+        return;
+      }
+      await claimSubmission(submissionId, {
+        dismissAnomalies: true,
+        expectedAnomaliesVersion: expectedVersion,
+      });
+      await refreshBatchAnomalies(queryClient, batchId, submissionId);
       toast.success('已核销越界/重号异常告警');
     } catch (err) {
-      toast.error((err as Error)?.message || '解除异常告警失败');
+      if (isAnomalyConflictError(err)) {
+        const message = resolveAnomalyConflictMessage(err);
+        await refreshBatchAnomalies(queryClient, batchId, submissionId);
+        setConflictNotice(message);
+        toast.error(message);
+      } else {
+        toast.error((err as Error)?.message || '解除异常告警失败');
+      }
     } finally {
+      inFlightRef.current = false;
       setBusySubId(null);
     }
   };
 
   return <div>
     <p>还有 {gate.blockers.length} 项需要处理，完成后可生成讲评报告。</p>
+    {conflictNotice && (
+      <p
+        role="alert"
+        data-slot="anomalies-conflict-notice"
+        className="mt-1.5 text-xs font-medium text-[var(--verdict-wrong)]"
+      >
+        {conflictNotice}
+      </p>
+    )}
     <ul className="mt-2 space-y-1.5">{gate.blockers.map((item, index) => {
       const base = '/batches/' + batchId;
       const target = item.submissionId ? base + '/submissions/' + encodeURIComponent(item.submissionId)
@@ -63,7 +106,7 @@ export function ReportBlockers({ gate, batchId }: { gate: Gate; batchId: string 
             variant="secondary"
             loading={busySubId === item.submissionId}
             disabled={busySubId !== null && busySubId !== item.submissionId}
-            onClick={() => void dismissAnomaly(item.submissionId)}
+            onClick={() => void dismissAnomaly(item.submissionId, item.gradingAnomaliesVersion)}
           >
             已核对原卷，忽略异常
           </Button>

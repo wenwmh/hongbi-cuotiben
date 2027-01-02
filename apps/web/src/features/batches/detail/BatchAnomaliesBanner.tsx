@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
@@ -6,7 +6,12 @@ import { toast } from 'sonner';
 import type { Submission } from '@hongbi/schema';
 import { Button } from '@/components/ui/primitives';
 import { claimSubmission } from '@/lib/internalGradingApi';
-import { invalidateBatchAndAssignmentCaches } from '../../review/gradeCache';
+import {
+  ANOMALY_VERSION_MISSING_MESSAGE,
+  isAnomalyConflictError,
+  refreshBatchAnomalies,
+  resolveAnomalyConflictMessage,
+} from '../anomalyDismiss';
 
 export function BatchAnomaliesBanner({
   batchId,
@@ -17,20 +22,41 @@ export function BatchAnomaliesBanner({
 }) {
   const queryClient = useQueryClient();
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
   const anomalySubs = submissions.filter((s) => (s.gradingAnomalies?.length ?? 0) > 0);
   if (anomalySubs.length === 0) return null;
 
-  const dismissOne = async (subId: string) => {
-    if (busyId) return;
-    setBusyId(subId);
+  const dismissOne = async (sub: Submission) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setBusyId(sub.id);
+    setConflictNotice(null);
+    const expectedVersion = sub.gradingAnomaliesVersion?.trim();
     try {
-      await claimSubmission(subId, { dismissAnomalies: true });
-      invalidateBatchAndAssignmentCaches(queryClient, batchId);
-      void queryClient.invalidateQueries({ queryKey: ['submission', subId] });
+      if (!expectedVersion) {
+        await refreshBatchAnomalies(queryClient, batchId, sub.id);
+        setConflictNotice(ANOMALY_VERSION_MISSING_MESSAGE);
+        toast.error(ANOMALY_VERSION_MISSING_MESSAGE);
+        return;
+      }
+      await claimSubmission(sub.id, {
+        dismissAnomalies: true,
+        expectedAnomaliesVersion: expectedVersion,
+      });
+      await refreshBatchAnomalies(queryClient, batchId, sub.id);
       toast.success('已核销该答卷越界/重号异常告警');
     } catch (err) {
-      toast.error((err as Error)?.message || '解除异常告警失败');
+      if (isAnomalyConflictError(err)) {
+        const message = resolveAnomalyConflictMessage(err);
+        await refreshBatchAnomalies(queryClient, batchId, sub.id);
+        setConflictNotice(message);
+        toast.error(message);
+      } else {
+        toast.error((err as Error)?.message || '解除异常告警失败');
+      }
     } finally {
+      inFlightRef.current = false;
       setBusyId(null);
     }
   };
@@ -47,6 +73,14 @@ export function BatchAnomaliesBanner({
           <p className="font-semibold text-[var(--verdict-review)]">
             检测到 {anomalySubs.length} 份答卷存在越界或重复题号异常（需核对原卷确认后方可生成报告、发布或发还）
           </p>
+          {conflictNotice && (
+            <p
+              data-slot="anomalies-conflict-notice"
+              className="font-medium text-[var(--verdict-wrong)]"
+            >
+              {conflictNotice}
+            </p>
+          )}
         </div>
       </div>
       <ul className="space-y-1.5 pl-6">
@@ -71,7 +105,7 @@ export function BatchAnomaliesBanner({
                 variant="secondary"
                 loading={busyId === sub.id}
                 disabled={busyId !== null && busyId !== sub.id}
-                onClick={() => void dismissOne(sub.id)}
+                onClick={() => void dismissOne(sub)}
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 已核对原卷，忽略异常

@@ -8,13 +8,14 @@ import (
 )
 
 type ReportBlocker struct {
-	SubmissionID string  `json:"submissionId"`
-	StudentID    *string `json:"studentId"`
-	Label        string  `json:"label"`
-	ResultID     string  `json:"resultId"`
-	QuestionNo   string  `json:"questionNo"`
-	Reason       string  `json:"reason"`
-	State        string  `json:"reviewState"`
+	SubmissionID            string  `json:"submissionId"`
+	StudentID               *string `json:"studentId"`
+	Label                   string  `json:"label"`
+	ResultID                string  `json:"resultId"`
+	QuestionNo              string  `json:"questionNo"`
+	Reason                  string  `json:"reason"`
+	State                   string  `json:"reviewState"`
+	GradingAnomaliesVersion *string `json:"gradingAnomaliesVersion,omitempty"`
 }
 type ReportGate struct {
 	CanGenerate bool            `json:"canGenerate"`
@@ -44,7 +45,8 @@ SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),coalesce(r.
  coalesce(r.verdict,''),coalesce(r.score,0),coalesce(r.max_score,0),coalesce(r.assessed_topics,q.knowledge_points,'[]'::jsonb),false AS expected,
  (r.paper_item_id IS NOT NULL OR r.paper_question_id IS NOT NULL) AS has_slot,
  coalesce(r.paper_item_id,r.paper_question_id,'') AS slot_id,
- coalesce(pi.order_index,r.order_index,0) AS slot_order
+ coalesce(pi.order_index,r.order_index,0) AS slot_order,
+ NULL::text AS anomalies_version
 FROM submissions s
 LEFT JOIN users u ON u.id=s.student_id
 LEFT JOIN question_results r ON r.submission_id=s.id
@@ -52,7 +54,7 @@ LEFT JOIN paper_items pi ON pi.id=coalesce(r.paper_item_id,r.paper_question_id) 
 LEFT JOIN questions q ON q.id=coalesce(r.question_id,pi.question_id) AND q.owner_id=$2
 WHERE s.batch_id=$1
 UNION ALL
-SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result','',0,0,'[]'::jsonb,true,true,pi.id,pi.order_index
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'',pi.no,'missing_result','',0,0,'[]'::jsonb,true,true,pi.id,pi.order_index,NULL::text
 FROM submissions s JOIN batches b ON b.id=s.batch_id
 LEFT JOIN users u ON u.id=s.student_id
 JOIN papers p ON p.id=b.paper_id AND p.owner_id=b.owner_id
@@ -63,7 +65,7 @@ WHERE s.batch_id=$1 AND s.status='done'
  SELECT 1 FROM question_results r WHERE r.submission_id=s.id
  AND coalesce(r.paper_item_id,r.paper_question_id)=pi.id)
 UNION ALL
-SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'','','anomaly_pending','',0,0,'[]'::jsonb,false,true,'',0
+SELECT s.id,s.student_id,coalesce(nullif(u.display_name,''),s.label),'','','anomaly_pending','',0,0,'[]'::jsonb,false,true,'',0,s.grading_anomalies_version
 FROM submissions s
 LEFT JOIN users u ON u.id=s.student_id
 WHERE s.batch_id=$1
@@ -123,7 +125,7 @@ func ReadReportRows(ctx context.Context, db sqlcgen.DBTX, batchID, ownerID strin
 		var score, maxScore float64
 		var expected, hasSlot bool
 		var tags []string
-		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &verdict, &score, &maxScore, &tags, &expected, &hasSlot, &slotID, &slotOrder); err != nil {
+		if err := rows.Scan(&item.SubmissionID, &item.StudentID, &item.Label, &item.ResultID, &item.QuestionNo, &item.State, &verdict, &score, &maxScore, &tags, &expected, &hasSlot, &slotID, &slotOrder, &item.GradingAnomaliesVersion); err != nil {
 			return nil, gate, err
 		}
 		if item.SubmissionID != submission {

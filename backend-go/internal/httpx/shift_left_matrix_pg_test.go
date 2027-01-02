@@ -273,6 +273,9 @@ func TestShiftLeft_ZeroLeakageAndTerminal409ContractMatrix(t *testing.T) {
 		{"assemble_paper_with_unverified_candidate_question", http.MethodPost, "/papers/assemble", map[string]any{
 			"title": "非法组卷", "subject": "数学", "items": []map[string]any{{"questionId": "q-sl-unver", "no": "1", "maxScore": 4}},
 		}},
+		{"stale_dismiss_anomalies_version_conflict", http.MethodPatch, "/submissions/sub-sl-pub", map[string]any{
+			"dismissAnomalies": true, "expectedAnomaliesVersion": "stale-nonexistent-version",
+		}},
 	}
 
 	for _, gp := range probes409 {

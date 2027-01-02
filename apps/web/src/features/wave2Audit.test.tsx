@@ -39,6 +39,7 @@ describe('Wave-2 grading_anomalies UI dismissal & report blocker accounting', ()
                 gradingAnomalies: [
                   { kind: 'unknown_question_no', questionNo: '99', detail: '越界题号' },
                 ],
+                gradingAnomaliesVersion: 'ver-wave2-1',
                 createdAt: '2027-01-01T00:00:00.000Z',
                 updatedAt: '2027-01-01T00:00:00.000Z',
               },
@@ -51,7 +52,10 @@ describe('Wave-2 grading_anomalies UI dismissal & report blocker accounting', ()
     expect(screen.getByText(/检出越界题号 99/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /已核对原卷，忽略异常/ }));
     await waitFor(() => {
-      expect(claimSpy).toHaveBeenCalledWith('sub-anom-1', { dismissAnomalies: true });
+      expect(claimSpy).toHaveBeenCalledWith('sub-anom-1', {
+        dismissAnomalies: true,
+        expectedAnomaliesVersion: 'ver-wave2-1',
+      });
     });
     claimSpy.mockRestore();
   });
