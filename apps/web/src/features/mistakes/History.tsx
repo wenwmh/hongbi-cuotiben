@@ -96,12 +96,22 @@ export function History() {
   const selected = groups.filter(([key]) => checked.has(key));
   const exportTargets = selected.length ? selected : groups;
   const hasActiveFilters = Boolean(timeWindow !== 'all' || selectedSources.length || selectedTopics.length || repeatOnly);
+  const feedPendingBatches: PendingBatchInfo[] = (feed.data ?? [])
+    .filter((b) => (!cls || b.classId === cls.id) && (b.counts?.needsReview ?? 0) > 0)
+    .map((b) => ({ id: b.id, title: b.title, needsReview: b.counts.needsReview }));
   const pendingBatches: PendingBatchInfo[] = diagnostics?.needsReviewBatches?.length
     ? diagnostics.needsReviewBatches
-    : (feed.data ?? [])
-        .filter((b) => (!cls || b.classId === cls.id) && (b.counts?.needsReview ?? 0) > 0)
-        .map((b) => ({ id: b.id, title: b.title, needsReview: b.counts.needsReview }));
-  const totalPendingReview = diagnostics?.pendingReviewCount ?? pendingBatches.reduce((sum, b) => sum + b.needsReview, 0);
+    : feedPendingBatches.length
+      ? feedPendingBatches
+      : diagnostics?.firstPendingBatchId && (diagnostics.pendingReviewSubmissions ?? 0) > 0
+        ? [{ id: diagnostics.firstPendingBatchId, title: '待复核测评', needsReview: diagnostics.pendingReviewSubmissions ?? 1 }]
+        : [];
+  const totalPendingReview =
+    diagnostics?.pendingReviewSubmissions ??
+    diagnostics?.pendingReviewCount ??
+    pendingBatches.reduce((sum, b) => sum + b.needsReview, 0);
+  const unboundSubmissions = diagnostics?.unboundSubmissions ?? 0;
+  const firstActionBatchId = pendingBatches[0]?.id || diagnostics?.firstPendingBatchId || '';
   const name = student?.displayName || student?.username || '学生历史错题本';
   const title = name + ' · 错题二刷练习卷';
   const error = classes.error ?? students.error ?? history.error ?? feed.error ?? papers.error;
@@ -233,6 +243,20 @@ export function History() {
                   className="inline-flex h-9 items-center gap-1.5 rounded-[4px] bg-[var(--action-primary)] px-3.5 text-[13px] font-medium text-white hover:bg-[var(--action-primary-hover)]"
                 >
                   前往复核 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              }
+            />
+          ) : unboundSubmissions > 0 && firstActionBatchId ? (
+            <EmptyState
+              icon={<AlertCircle className="h-6 w-6 text-[var(--verdict-review)]" />}
+              title={`本班有 ${unboundSubmissions} 份答卷尚未归属学生`}
+              description="归属学生姓名后，错题将自动归档至对应学生错题本。"
+              action={
+                <Link
+                  to={`/batches/${encodeURIComponent(firstActionBatchId)}`}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[4px] bg-[var(--action-primary)] px-3.5 text-[13px] font-medium text-white hover:bg-[var(--action-primary-hover)]"
+                >
+                  前往归属答卷 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </Link>
               }
             />

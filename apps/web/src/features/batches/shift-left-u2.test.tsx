@@ -100,7 +100,7 @@ describe('Wave 2-U2 entity lifecycle, anchor confirm, and consensus resolve UX',
 
   // @invariant HB-INV-SHIFTLEFT-CONTRACTS
   it('DraftStandardPanel highlights needs_confirmation blockers and confirms standard', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ status: 'ready', queuedSubmissions: 5 }));
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ id: 'b-1', wokenSubmissions: 5, regradedCount: 0 }));
     vi.stubGlobal('fetch', fetchMock);
     const batch = {
       id: 'b-1',
@@ -138,7 +138,7 @@ describe('Wave 2-U2 entity lifecycle, anchor confirm, and consensus resolve UX',
 
   // @invariant HB-INV-SHIFTLEFT-CONTRACTS
   it('ConsensusGroupBar clusters same-answer pending entries and resolves in one click', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(Response.json({ resolvedCount: 2, resolvedIds: ['r1', 'r2'] }));
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ resolved: 2, affectedSubmissions: 2, results: [{ id: 'r1' }, { id: 'r2' }] }));
     vi.stubGlobal('fetch', fetchMock);
     const onResolved = vi.fn();
     renderWithClient(
@@ -160,7 +160,10 @@ describe('Wave 2-U2 entity lifecycle, anchor confirm, and consensus resolve UX',
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/batches/b-1/resolve-consensus-group',
-        expect.objectContaining({ method: 'POST' }),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ resultIds: ['r1', 'r2'], score: 4, verdict: 'correct' }),
+        }),
       );
       expect(onResolved).toHaveBeenCalledWith(['r1', 'r2'], 4, 'correct');
     });

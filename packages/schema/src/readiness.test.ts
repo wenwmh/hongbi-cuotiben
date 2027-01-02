@@ -75,6 +75,6 @@ describe('shift-left readiness and entity-lifecycle schemas', () => {
     expect(autoClaimStudentsResult.parse({ matched: 2, created: 3, skipped: 1 }).created).toBe(3);
     expect(mergeStudentInput.parse({ targetStudentId: 'u-real' })).toEqual({ targetStudentId: 'u-real' });
     expect(mergeStudentResult.parse({ mergedSubmissions: 4, mergedMistakes: 7 }).mergedMistakes).toBe(7);
-    expect(resolveConsensusGroupInput.parse({ questionNo: '5', resultIds: ['r1', 'r2'], score: 3 }).resultIds).toHaveLength(2);
+    expect(resolveConsensusGroupInput.parse({ resultIds: ['r1', 'r2'], verdict: 'correct', score: 3 }).resultIds).toHaveLength(2);
   });
 });

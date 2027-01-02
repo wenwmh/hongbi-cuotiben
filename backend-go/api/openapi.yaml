@@ -2069,6 +2069,183 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/auto-claim-students:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: autoClaimBatchStudents
+      summary: "Auto-match unbound submissions by recognized header name or label, optionally creating missing internal roster students"
+      tags:
+        - Grading
+      x-roles:
+        - admin
+        - teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutoClaimStudentsRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AutoClaimStudentsResponse'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "Conflict (batch has no linked class)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/confirm-draft-standard:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: confirmBatchDraftStandard
+      summary: "Confirm batch draft standard answers before or during grading and wake suspended submissions"
+      tags:
+        - Grading
+      x-roles:
+        - admin
+        - teacher
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmDraftStandardRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfirmDraftStandardResponse'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "Conflict (terminal batch or unresolved blockers)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/batches/{id}/resolve-consensus-group:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+    post:
+      operationId: resolveBatchConsensusGroup
+      summary: "Resolve a group of pending question results in a batch with a unified verdict and score"
+      tags:
+        - Grading
+      x-roles:
+        - admin
+        - teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveConsensusGroupRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResolveConsensusGroupResponse'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "Conflict (terminal batch or mismatched maxScore)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/batches/{id}/run:
     parameters:
       - name: id
@@ -2654,6 +2831,71 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/classes/{id}/students/{sourceId}/merge:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: "Path parameter `id`"
+        schema:
+          type: string
+      - name: sourceId
+        in: path
+        required: true
+        description: "Path parameter `sourceId` (internal roster student to merge from)"
+        schema:
+          type: string
+    post:
+      operationId: mergeClassStudent
+      summary: "Merge an internal roster student into a target student account within the same class"
+      tags:
+        - Classroom
+      x-roles:
+        - admin
+        - teacher
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MergeClassStudentRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MergeClassStudentResponse'
+        '400':
+          description: "Bad Request / validation error"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: "Unauthorized (missing or expired session)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: "Forbidden (role or ownership guard)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: "Resource not found"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: "Conflict (duplicate submission in same batch or non-internal source)"
           content:
             application/json:
               schema:
@@ -12646,6 +12888,7 @@ components:
         requestFingerprint: {type: string}
         batchId: {type: string}
         studentId: {type: [string, 'null']}
+        detectedStudentName: {type: [string, 'null']}
         label: {type: string}
         sourceFiles: {type: array, items: {$ref: '#/components/schemas/SourceAsset'}}
         pageCount: {type: integer}
@@ -12923,6 +13166,81 @@ components:
       type: array
       items:
         $ref: '#/components/schemas/UserView'
+    AutoClaimStudentsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        createMissing: {type: boolean}
+    AutoClaimStudentsResponse:
+      type: object
+      required: [matched, created, skipped]
+      properties:
+        matched: {type: integer}
+        created: {type: integer}
+        skipped: {type: integer}
+    ConfirmDraftStandardRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expectedUpdatedAt: {type: [string, 'null']}
+        regradeQuestionNos:
+          type: array
+          items: {type: string}
+    ConfirmDraftStandardResponse:
+      type: object
+      required: [id, ownerId, title, published, showAnswers, createdAt, wokenSubmissions, regradedCount]
+      properties:
+        id: {type: string}
+        ownerId: {type: string}
+        title: {type: string}
+        published: {type: boolean}
+        showAnswers: {type: boolean}
+        createdAt: {type: string}
+        wokenSubmissions: {type: integer}
+        regradedCount: {type: integer}
+    ResolveConsensusGroupRequest:
+      type: object
+      additionalProperties: false
+      required: [resultIds, verdict, score]
+      properties:
+        resultIds:
+          type: array
+          items: {type: string}
+        verdict:
+          type: string
+          enum: [correct, wrong, partial, blank]
+        score: {type: number}
+        comment: {type: [string, 'null']}
+        errorTag: {type: [string, 'null']}
+    ResolveConsensusGroupResponse:
+      type: object
+      required: [resolved, affectedSubmissions, results]
+      properties:
+        resolved: {type: integer}
+        affectedSubmissions: {type: integer}
+        results:
+          type: array
+          items: {$ref: '#/components/schemas/QuestionResultView'}
+    MergeClassStudentRequest:
+      type: object
+      additionalProperties: false
+      required: [targetStudentId]
+      properties:
+        targetStudentId: {type: string}
+    MergeClassStudentResponse:
+      type: object
+      required: [mergedSubmissions, mergedMistakes]
+      properties:
+        mergedSubmissions: {type: integer}
+        mergedMistakes: {type: integer}
+    ClassMistakeDiagnostics:
+      type: object
+      required: [pendingReviewSubmissions, pendingReviewBatches, firstPendingBatchId, unboundSubmissions]
+      properties:
+        pendingReviewSubmissions: {type: integer}
+        pendingReviewBatches: {type: integer}
+        firstPendingBatchId: {type: string}
+        unboundSubmissions: {type: integer}
     ClassStudentMistakesResponse:
       type: object
       required: [studentId, classId, items, summary]
@@ -12931,7 +13249,9 @@ components:
         studentUsername: {type: string}
         studentId: {type: string}
         classId: {type: string}
+        className: {type: string}
         summary: {type: object}
+        diagnostics: {$ref: '#/components/schemas/ClassMistakeDiagnostics'}
         items:
           type: array
           items:

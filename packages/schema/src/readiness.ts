@@ -50,23 +50,26 @@ export type MergeStudentResult = z.output<typeof mergeStudentResult>;
 export const confirmDraftStandardResult = z.object({
   status: z.string().optional(),
   confirmedCount: z.number().int().min(0).optional(),
+  wokenSubmissions: z.number().int().min(0).optional(),
+  regradedCount: z.number().int().min(0).optional(),
   queuedSubmissions: z.number().int().min(0).optional(),
   updatedAt: date.optional(),
 });
 export type ConfirmDraftStandardResult = z.output<typeof confirmDraftStandardResult>;
 
 export const resolveConsensusGroupInput = z.strictObject({
-  questionNo: safeTrimmed(1, 64),
-  paperQuestionId: id.nullable().optional(),
-  studentAnswerLatex: safeText(4000).optional(),
-  resultIds: z.array(id).min(1).max(200).optional(),
-  score: z.number().min(0).optional(),
-  verdict: verdict.exclude(['review']).optional(),
-  comment: safeText(2000).optional(),
+  resultIds: z.array(id).min(1).max(500),
+  verdict: verdict.exclude(['review']),
+  score: z.number().min(0),
+  comment: safeText(2000).nullable().optional(),
+  errorTag: safeTrimmed(1, 64).nullable().optional(),
 });
 export type ResolveConsensusGroupInput = z.input<typeof resolveConsensusGroupInput>;
 
 export const resolveConsensusGroupResult = z.object({
+  resolved: z.number().int().min(0).optional(),
+  affectedSubmissions: z.number().int().min(0).optional(),
+  results: z.array(z.object({ id })).optional(),
   resolvedCount: z.number().int().min(0).optional(),
   resolvedIds: z.array(id).optional(),
   skippedCount: z.number().int().min(0).optional(),

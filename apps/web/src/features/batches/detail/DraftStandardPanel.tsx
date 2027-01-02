@@ -37,9 +37,10 @@ export function DraftStandardPanel({ detail, papers, draft }: {
         client.invalidateQueries({ queryKey: ['batches'] }),
         client.invalidateQueries({ queryKey: ['submission'] }),
       ]);
+      const woken = res.wokenSubmissions ?? res.queuedSubmissions ?? 0;
       push(
-        res.queuedSubmissions
-          ? `已确认标答并恢复批改（${res.queuedSubmissions} 份入队）`
+        woken
+          ? `已确认标答并恢复批改（${woken} 份入队）`
           : '已确认共享标准答案，可继续批改',
         'success',
       );

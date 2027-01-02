@@ -18,8 +18,6 @@ function isPendingEntry(entry: SameQuestionEntry): boolean {
 
 export function ConsensusGroupBar({
   batchId,
-  questionNo,
-  paperQuestionId,
   entries,
   defaultScore,
   maxScore,
@@ -27,7 +25,7 @@ export function ConsensusGroupBar({
   onResolved,
 }: {
   batchId?: string;
-  questionNo: string;
+  questionNo?: string;
   paperQuestionId?: string | null;
   entries: readonly SameQuestionEntry[];
   defaultScore: number | null;
@@ -67,9 +65,6 @@ export function ConsensusGroupBar({
         score >= maxScore ? 'correct' : score <= 0 ? 'wrong' : 'partial';
       const resultIds = group.entries.map((e) => e.resultId);
       const res = await resolveConsensusGroup(batchId, {
-        questionNo,
-        paperQuestionId: paperQuestionId ?? undefined,
-        studentAnswerLatex: group.display,
         resultIds,
         score,
         verdict,
@@ -77,14 +72,15 @@ export function ConsensusGroupBar({
       return { res, resultIds, score, verdict };
     },
     onSuccess: async ({ res, resultIds, score, verdict }) => {
-      const doneIds = res.resolvedIds?.length ? res.resolvedIds : resultIds;
+      const serverIds = res.results?.map((r) => r.id).filter(Boolean);
+      const doneIds = serverIds?.length ? serverIds : (res.resolvedIds?.length ? res.resolvedIds : resultIds);
       onResolved(doneIds, score, verdict);
       await Promise.all([
         client.invalidateQueries({ queryKey: ['batch', batchId] }),
         client.invalidateQueries({ queryKey: ['batch', batchId, 'stats'] }),
         client.invalidateQueries({ queryKey: ['submission'] }),
       ]);
-      push(`已批量裁决同组 ${res.resolvedCount ?? doneIds.length} 位学生`, 'success');
+      push(`已批量裁决同组 ${res.resolved ?? res.resolvedCount ?? doneIds.length} 位学生`, 'success');
     },
     onError: (err) => push((err as Error).message, 'error'),
   });

@@ -69,6 +69,10 @@ export type AssessmentSource = 'homework' | 'exit_ticket' | 'exam';
 export type AssessmentSourceFilter = string | readonly string[] | ReadonlySet<string>;
 export type HistoryTimeWindow = 'all' | '30d' | '90d' | 'semester' | 'custom';
 export type HistoryDiagnostics = {
+  pendingReviewSubmissions?: number;
+  pendingReviewBatches?: number;
+  firstPendingBatchId?: string;
+  unboundSubmissions?: number;
   pendingReviewCount?: number;
   needsReviewBatches?: Array<{ id: string; title: string; needsReview: number }>;
   message?: string;
