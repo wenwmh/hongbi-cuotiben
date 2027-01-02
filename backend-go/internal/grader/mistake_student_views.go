@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
 
@@ -225,6 +226,7 @@ func (s *Service) enrichStudentMistakes(
 
 		unverifiedAI := (matchedPQ != nil && (isUnverifiedAIQuestion(matchedPQ.PoolStatus, matchedPQ.AnswerSource) || hasUnresolvedAIWarningInTextOrParts(matchedPQ.AnalysisLatex, matchedPQ.Parts))) ||
 			(poolQ != nil && (isUnverifiedAIQuestion(poolQ.PoolStatus, poolQ.AnswerSource) || hasUnresolvedAIWarningInTextOrParts(poolQ.AnalysisLatex, poolQ.Parts))) ||
+			(batch != nil && matchedPQ == nil && poolQ == nil && len(batch.DraftStandard) > 0) ||
 			hasUnresolvedAIWarningText(m.AnalysisLatex)
 
 		resolvedAnalysis := ""
@@ -316,11 +318,11 @@ func (s *Service) enrichStudentMistakes(
 		}
 
 		var sliceURL *string
-		if canViewBatch && qr != nil {
+		if canViewBatch && showAnswers && qr != nil {
 			sliceURL = BuildAnswerSliceURL(qr.ID, qr.AnswerSliceKey, hasNonEmptyJSONArr(qr.AnswerRegions), qr.AnchorY, FormatISOTime(qr.UpdatedAt))
 		}
 		figSvg := m.FigureSvg
-		hasFigImage := m.FigureImageKey != nil && *m.FigureImageKey != ""
+		hasFigImage := m.FigureImageKey != nil && *m.FigureImageKey != "" && showAnswers && !figurepolicy.VectorOnly(figKind)
 		figMode := m.FigureMode
 		if !canViewBatch && (qr != nil || isOrphan) {
 			rawParts, rawOpts, rawStruct = json.RawMessage("[]"), json.RawMessage("[]"), json.RawMessage("[]")
@@ -336,7 +338,7 @@ func (s *Service) enrichStudentMistakes(
 			StemLatex: m.StemLatex, StudentWrongLatex: m.StudentWrongLatex, AnalysisLatex: resolvedAnalysis,
 			FigureSvg: figSvg, HasFigureImage: hasFigImage,
 			FigureMode: figMode, Parts: sanitizePartsForStudentJSON(rawParts, showAnswers, unverifiedAI),
-			OptionsJson: rawOpts, StructuredOptions: rawStruct, OptionLayout: optLayout,
+			OptionsJson: rawOpts, StructuredOptions: stripStudentFigureKeysJSON(rawStruct), OptionLayout: optLayout,
 			FigureKind: figKind, AnswerSource: ansSrc, AnswerSliceURL: sliceURL,
 			Favorite: m.Favorite, Mastered: m.Mastered, CorrectionCount: len(corrs),
 			Corrected: len(corrs) > 0, Corrections: stuCorrs, Source: src, MatchMeta: mm,
@@ -386,11 +388,15 @@ func pickQuestionDisplayMeta(
 }
 
 func sanitizePartsForStudentJSON(raw json.RawMessage, showAnswers, suppressUnverifiedAI bool) json.RawMessage {
-	if (showAnswers && !suppressUnverifiedAI) || !hasNonEmptyJSONArr(raw) {
+	if !hasNonEmptyJSONArr(raw) {
 		return nonEmptyJSONArr(raw)
 	}
+	cleaned := stripStudentFigureKeysJSON(raw)
+	if showAnswers && !suppressUnverifiedAI {
+		return cleaned
+	}
 	var items []map[string]any
-	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+	if err := json.Unmarshal(cleaned, &items); err != nil || len(items) == 0 {
 		return json.RawMessage("[]")
 	}
 	for i := range items {

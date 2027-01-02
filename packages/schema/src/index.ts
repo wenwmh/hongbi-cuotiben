@@ -22,10 +22,7 @@ export const onboardRequest = loginRosterRequest.extend({ internal: z.boolean().
 export { assessmentSource, difficulty, mistakeAttempt, mistakeHistoryQuery, type MistakeAttempt, type MistakeHistoryQuery } from './assessment.js';
 export * from './mistakeCluster.js';
 export * from './spatial.js';
-export function allocateUniqueIds(
-  rawIds: readonly (string | undefined)[],
-  fallbackPrefix = 'r-',
-): string[] {
+export function allocateUniqueIds(rawIds: readonly (string | undefined)[], fallbackPrefix = 'r-'): string[] {
   const result: Array<string | null> = Array(rawIds.length).fill(null);
   const reserved = new Set<string>();
   // 第一遍：先预留所有原有合法且首次出现的 ID，避免自动生成/去重后缀抢占后方已有 ID

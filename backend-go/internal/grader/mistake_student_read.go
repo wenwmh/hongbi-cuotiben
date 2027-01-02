@@ -2,9 +2,11 @@ package grader
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
+	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/grader/sqlcgen"
 )
 
@@ -69,8 +71,27 @@ func (s *Service) readStudentMistake(ctx context.Context, studentID, mistakeID s
 		return mistakeDBRow{}, err
 	}
 	batchByID := make(map[string]sqlcgen.ListBatchesByIDsRow, len(batches))
+	var memberClassIDs []string
 	for _, b := range batches {
 		batchByID[b.ID] = b
+		if b.ClassID != nil && *b.ClassID != "" {
+			memberClassIDs = append(memberClassIDs, *b.ClassID)
+		}
+	}
+	enrolledClass := make(map[string]bool)
+	if uMemCls := uniqueSortedStrings(memberClassIDs); len(uMemCls) > 0 && s.q != nil && s.q.DB() != nil {
+		if mRows, merr := s.q.DB().Query(ctx,
+			`SELECT class_id FROM memberships WHERE student_id = $1 AND class_id = ANY($2::text[])`,
+			studentID, uMemCls,
+		); merr == nil {
+			for mRows.Next() {
+				var cid string
+				if mRows.Scan(&cid) == nil {
+					enrolledClass[cid] = true
+				}
+			}
+			mRows.Close()
+		}
 	}
 	asgns, err := s.q.ListAssignmentsByBatchIDs(ctx, uBatchIDs)
 	if err != nil {
@@ -139,7 +160,7 @@ func (s *Service) readStudentMistake(ctx context.Context, studentID, mistakeID s
 			})
 			if err == nil && allowed {
 				poolQ, qErr := s.q.GetQuestionByID(ctx, *m.QuestionID)
-				if qErr == nil {
+				if qErr == nil && !figurepolicy.VectorOnly(poolQ.FigureKind) {
 					m.FigureImageKey = poolQ.FigureImageKey
 				} else {
 					m.FigureImageKey = nil
@@ -150,8 +171,15 @@ func (s *Service) readStudentMistake(ctx context.Context, studentID, mistakeID s
 		return mistakeDBRow{}, errForbidden("没有权限")
 	}
 
+	enrolled := visibleBatch.ClassID != nil && enrolledClass[*visibleBatch.ClassID]
+	if !enrolled || !visibleBatch.ShowAnswers {
+		m.FigureImageKey = nil
+		return m, nil
+	}
+
 	if m.QuestionResultID == nil || visibleQR.ID != *m.QuestionResultID {
 		var slotFig, poolFig *string
+		var figKind string
 		slotID := visibleQR.PaperQuestionID
 		if slotID == nil {
 			slotID = visibleQR.PaperItemID
@@ -159,6 +187,7 @@ func (s *Service) readStudentMistake(ctx context.Context, studentID, mistakeID s
 		if slotID != nil && *slotID != "" {
 			if pq, err := s.q.GetPaperQuestionByID(ctx, *slotID); err == nil && pq.OwnerID == visibleBatch.OwnerID {
 				slotFig = pq.FigureImageKey
+				figKind = pq.FigureKind
 			}
 		}
 		qID := visibleQR.QuestionID
@@ -168,13 +197,55 @@ func (s *Service) readStudentMistake(ctx context.Context, studentID, mistakeID s
 		if qID != nil && *qID != "" {
 			if q, err := s.q.GetQuestionByID(ctx, *qID); err == nil && q.OwnerID == visibleBatch.OwnerID {
 				poolFig = q.FigureImageKey
+				if figKind == "" || figKind == "none" {
+					figKind = q.FigureKind
+				}
 			}
 		}
-		if slotFig != nil {
+		if figurepolicy.VectorOnly(figKind) {
+			m.FigureImageKey = nil
+		} else if slotFig != nil {
 			m.FigureImageKey = slotFig
 		} else {
 			m.FigureImageKey = poolFig
 		}
 	}
 	return m, nil
+}
+
+func stripStudentFigureKeysValue(v any) any {
+	switch x := v.(type) {
+	case []any:
+		for i := range x {
+			x[i] = stripStudentFigureKeysValue(x[i])
+		}
+		return x
+	case map[string]any:
+		delete(x, "figureImageKey")
+		delete(x, "figureKey")
+		for k, val := range x {
+			x[k] = stripStudentFigureKeysValue(val)
+		}
+		return x
+	default:
+		return v
+	}
+}
+
+func stripStudentFigureKeysJSON(raw json.RawMessage) json.RawMessage {
+	if !hasNonEmptyJSONArr(raw) {
+		return nonEmptyJSONArr(raw)
+	}
+	var arr []any
+	if err := json.Unmarshal(raw, &arr); err != nil {
+		return json.RawMessage("[]")
+	}
+	for i := range arr {
+		arr[i] = stripStudentFigureKeysValue(arr[i])
+	}
+	b, err := MarshalJSONNoEscape(arr)
+	if err != nil {
+		return json.RawMessage("[]")
+	}
+	return json.RawMessage(b)
 }

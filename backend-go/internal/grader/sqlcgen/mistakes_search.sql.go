@@ -21,6 +21,11 @@ SELECT EXISTS (
   WHERE s.student_id = $1
     AND qr.question_id = $2
     AND b.published = true
+    AND b.show_answers = true
+    AND b.class_id IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM memberships mb WHERE mb.class_id = b.class_id AND mb.student_id = $1
+    )
     AND (a.id IS NULL OR (asub.state = 'returned' AND asub.submission_id = s.id))
     AND NOT EXISTS (
       SELECT 1 FROM mistakes m WHERE m.id = $3 AND (m.question_result_id = qr.id)

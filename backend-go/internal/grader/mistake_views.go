@@ -394,6 +394,12 @@ func stripPartsAnalysisJSON(raw json.RawMessage) json.RawMessage {
 	}
 	for i := range items {
 		items[i]["analysisLatex"] = ""
+		if _, ok := items[i]["answerLatex"]; ok {
+			items[i]["answerLatex"] = ""
+		}
+		if _, ok := items[i]["rubric"]; ok {
+			items[i]["rubric"] = []any{}
+		}
 	}
 	b, err := MarshalJSONNoEscape(items)
 	if err != nil {

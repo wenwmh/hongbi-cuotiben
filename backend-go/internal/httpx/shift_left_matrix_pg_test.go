@@ -187,8 +187,8 @@ func TestShiftLeft_ZeroLeakageAndTerminal409ContractMatrix(t *testing.T) {
 		{"student_assignment_detail", http.MethodGet, "/student/assignments/asgn-sl-1", nil, sCookie, studentForbidden},
 		{"student_mistakes_export_md", http.MethodPost, "/student/mistakes/export", map[string]any{"format": "markdown", "includeAnswers": true}, sCookie, studentForbidden},
 		{"student_mistakes_export_tex", http.MethodPost, "/student/mistakes/export", map[string]any{"format": "latex", "includeAnswers": true}, sCookie, studentForbidden},
-		{"teacher_mistakes_list", http.MethodGet, "/mistakes", nil, tCookie, analysisForbiddenEverywhere},
-		{"teacher_class_student_mistakes", http.MethodGet, "/classes/" + cls.ID + "/students/s-sl/mistakes", nil, tCookie, analysisForbiddenEverywhere},
+		{"teacher_mistakes_list", http.MethodGet, "/mistakes", nil, tCookie, studentForbidden},
+		{"teacher_class_student_mistakes", http.MethodGet, "/classes/" + cls.ID + "/students/s-sl/mistakes", nil, tCookie, studentForbidden},
 		{"worksheet_export_with_answers", http.MethodPost, "/exports/worksheet", map[string]any{"questionResultIds": []string{"qr-sl-1", "qr-sl-2", "qr-sl-3"}, "format": "md_zip", "includeAnswers": true}, tCookie, studentForbidden},
 		{"worksheet_export_wrong_only", http.MethodPost, "/exports/worksheet", map[string]any{"questionResultIds": []string{"qr-sl-1", "qr-sl-2"}, "format": "md_zip", "includeAnswers": false, "includeStudentWrong": true}, tCookie, studentForbidden},
 		{"batch_remediation_zip_online", http.MethodGet, "/batches/b-sl-online/export-mistakes.zip", nil, tCookie, studentForbidden},
@@ -226,9 +226,30 @@ func TestShiftLeft_ZeroLeakageAndTerminal409ContractMatrix(t *testing.T) {
 		{"published_batch_run_failed", http.MethodPost, "/batches/b-sl-pub/run", map[string]any{}},
 		{"published_batch_calibrate", http.MethodPost, "/batches/b-sl-pub/calibrate-question", map[string]any{"questionNo": "1", "instructions": "严格"}},
 		{"published_batch_promote_paper", http.MethodPost, "/batches/b-sl-pub/promote-paper", map[string]any{"fromDraft": true, "title": "固化卷"}},
+		{"published_batch_regrade_result", http.MethodPost, "/results/qr-sl-3/regrade", map[string]any{}},
+		{"published_batch_recheck_incomplete", http.MethodPost, "/submissions/sub-sl-pub/recheck", map[string]any{}},
+		{"published_batch_solve_anchor", http.MethodPost, "/batches/b-sl-pub/solve-anchor", map[string]any{}},
+		{"published_batch_patch_draft_standard", http.MethodPatch, "/batches/b-sl-pub/draft-standard", map[string]any{
+			"questions": []map[string]any{{"no": "1", "kind": "written", "maxScore": 5, "stemLatex": "x", "answerLatex": "1"}},
+		}},
+		{"published_batch_delete_draft_standard", http.MethodDelete, "/batches/b-sl-pub/draft-standard", nil},
 		{"returned_online_link_paper", http.MethodPost, "/batches/b-sl-online/link-paper", map[string]any{"paperId": "p-sl-alt"}},
 		{"returned_online_run_submission", http.MethodPost, "/submissions/sub-sl-online/run", map[string]any{}},
+		{"returned_online_regrade_result", http.MethodPost, "/results/qr-sl-1/regrade", map[string]any{}},
+		{"returned_online_recheck_incomplete", http.MethodPost, "/submissions/sub-sl-online/recheck", map[string]any{}},
 		{"graded_paper_sort_questions", http.MethodPost, "/papers/p-sl-1/questions/sort", map[string]any{}},
+		{"graded_paper_add_new_question", http.MethodPost, "/papers/p-sl-1/questions", map[string]any{
+			"no": "99", "kind": "written", "maxScore": 5, "stemLatex": "新增题", "answerLatex": "1",
+		}},
+		{"graded_paper_add_pool_ref_question", http.MethodPost, "/papers/p-sl-1/questions", map[string]any{
+			"questionId": "q-sl-unver", "no": "99", "maxScore": 4,
+		}},
+		{"graded_paper_split_question", http.MethodPost, "/papers/p-sl-1/questions/pq-sl-1/split", map[string]any{
+			"items": []map[string]any{
+				{"no": "1(1)", "kind": "written", "maxScore": 2, "stemLatex": "拆一"},
+				{"no": "1(2)", "kind": "written", "maxScore": 2, "stemLatex": "拆二"},
+			},
+		}},
 		{"graded_paper_errata_change_max_score", http.MethodPatch, "/papers/p-sl-1/questions/pq-sl-1", map[string]any{
 			"editMode": "errata", "maxScore": 10,
 		}},

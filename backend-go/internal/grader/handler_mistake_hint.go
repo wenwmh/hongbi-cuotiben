@@ -173,8 +173,12 @@ func (s *Service) handleMistakeHint(w http.ResponseWriter, r *http.Request) erro
 		"hasFigureSvg":           m.FigureSvg != nil && *m.FigureSvg != "",
 		"level":                  level,
 	}
-	if m.AnalysisLatex != "" && !hasUnresolvedAIWarningText(m.AnalysisLatex) {
-		probCtx["analysisLatex"] = m.AnalysisLatex
+	safeAnalysis := ""
+	if enriched, eErr := s.attachTeacherSources(r.Context(), []mistakeDBRow{m}, nil); eErr == nil && len(enriched) > 0 {
+		safeAnalysis = enriched[0].AnalysisLatex
+	}
+	if safeAnalysis != "" && !hasUnresolvedAIWarningText(safeAnalysis) {
+		probCtx["analysisLatex"] = safeAnalysis
 	}
 	probJSON, _ := MarshalJSONNoEscape(probCtx)
 	system := strings.Join([]string{
