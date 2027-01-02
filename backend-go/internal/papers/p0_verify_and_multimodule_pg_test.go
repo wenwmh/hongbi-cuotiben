@@ -114,6 +114,7 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		args []any
 	}{
 		{`INSERT INTO classes (id, owner_id, name, code, created_at) VALUES ($1, 't1', '初二一班', '654321', $2)`, []any{clsID, now}},
+		{`INSERT INTO memberships (id, class_id, student_id, joined_at) VALUES ($1, $2, 's1', $3)`, []any{uuid.NewString(), clsID, now}},
 		{`INSERT INTO batches (id, owner_id, title, class_id, paper_id, published, show_answers, created_at) VALUES ($1, 't1', '校对批次', $2, $3, true, true, $4)`, []any{batchID, clsID, asm.Paper.ID, now}},
 		{`INSERT INTO submissions (id, batch_id, student_id, label, source_files, status, created_at, updated_at) VALUES ($1, $2, 's1', '李四', '[]'::jsonb, 'done', $3, $3)`, []any{subID, batchID, now}},
 		{`INSERT INTO question_results (id, submission_id, paper_item_id, paper_question_id, question_id, order_index, question_no, verdict, score, max_score, status, updated_at) VALUES ($1, $2, $3, $3, $4, 0, '1', 'wrong', 0, 5, 'ok', $5)`, []any{resID, subID, pq1.ID, qConflict.ID, now}},
@@ -235,7 +236,15 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		t.Fatalf("composite part warning must reject confirm, got status=%q source=%q", st2, src2)
 	}
 	// Placeholder stem must ALSO return 409 when explicitly confirming answerSource on a non-draft paper.
-	recStubAdd := f.doJSON(http.MethodPost, "/papers/"+asm.Paper.ID+"/questions", map[string]any{
+	cleanVisualID := uuid.NewString()
+	if _, err := f.pg.Pool.Exec(ctx,
+		`INSERT INTO papers (id, owner_id, title, subject, source_files, answer_files, status, source_kind, created_at, updated_at)
+		 VALUES ($1, 't1', '洁净校对卷', '数学', '[]'::jsonb, '[]'::jsonb, 'done', 'visual', $2, $2)`,
+		cleanVisualID, now,
+	); err != nil {
+		t.Fatalf("seed clean visual paper: %v", err)
+	}
+	recStubAdd := f.doJSON(http.MethodPost, "/papers/"+cleanVisualID+"/questions", map[string]any{
 		"no": "99", "kind": "written", "maxScore": 5, "stemLatex": "第 99 题（可在试卷校对台补全原题干）",
 		"answerSource": "ai_generated",
 	}, cookie)
@@ -243,7 +252,7 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		t.Fatalf("add placeholder question failed: %d %s", recStubAdd.Code, recStubAdd.Body.String())
 	}
 	pqStub := decodeBody[papers.PaperQuestionView](t, recStubAdd)
-	recStubConfirm := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pqStub.ID, map[string]any{
+	recStubConfirm := f.doJSON(http.MethodPatch, "/papers/"+cleanVisualID+"/questions/"+pqStub.ID, map[string]any{
 		"answerSource": "teacher",
 	}, cookie)
 	if recStubConfirm.Code != http.StatusConflict {
@@ -265,7 +274,7 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 	}
 
 	// Step D: Geometry question missing SVG stays incomplete/candidate until valid SVG is saved; unreviewed docx bitmap never promotes; draft paper never promotes.
-	recGeoAdd := f.doJSON(http.MethodPost, "/papers/"+asm.Paper.ID+"/questions", map[string]any{
+	recGeoAdd := f.doJSON(http.MethodPost, "/papers/"+cleanVisualID+"/questions", map[string]any{
 		"no": "3", "kind": "written", "maxScore": 6, "stemLatex": "如图求三角形面积",
 		"figureKind": "geometry", "answerSource": "ai_generated",
 	}, cookie)
@@ -275,7 +284,7 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 	pqGeo := decodeBody[papers.PaperQuestionView](t, recGeoAdd)
 	_, _ = f.pg.Pool.Exec(ctx, `UPDATE questions SET pool_status='incomplete', figure_image_key='papers/p/figures/crop.jpg' WHERE id=$1`, *pqGeo.QuestionID)
 
-	recGeoStillBad := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pqGeo.ID, map[string]any{
+	recGeoStillBad := f.doJSON(http.MethodPatch, "/papers/"+cleanVisualID+"/questions/"+pqGeo.ID, map[string]any{
 		"answerSource": "teacher", "answerLatex": "12",
 	}, cookie)
 	if recGeoStillBad.Code != http.StatusOK {
@@ -287,7 +296,7 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 		t.Fatalf("geometry question missing vector SVG must not promote to verified")
 	}
 
-	recGeoFixed := f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pqGeo.ID, map[string]any{
+	recGeoFixed := f.doJSON(http.MethodPatch, "/papers/"+cleanVisualID+"/questions/"+pqGeo.ID, map[string]any{
 		"answerSource": "teacher",
 		"figureSvg":    `<svg viewBox="0 0 100 100"><polygon points="10,90 50,10 90,90"/></svg>`,
 	}, cookie)
@@ -300,13 +309,13 @@ func TestPaperEditorConfirmAnswerPromotesVerifiedAndSyncsMistakesPG(t *testing.T
 	}
 
 	// Unreviewed docx bitmap must downgrade to incomplete and never promote to verified even when teacher confirms answer.
-	recDocxAdd := f.doJSON(http.MethodPost, "/papers/"+asm.Paper.ID+"/questions", map[string]any{
+	recDocxAdd := f.doJSON(http.MethodPost, "/papers/"+cleanVisualID+"/questions", map[string]any{
 		"no": "4", "kind": "written", "maxScore": 4, "stemLatex": "观察实验装置图",
 		"figureKind": "illustration", "answerSource": "ai_generated",
 	}, cookie)
 	pqDocx := decodeBody[papers.PaperQuestionView](t, recDocxAdd)
 	_, _ = f.pg.Pool.Exec(ctx, `UPDATE questions SET pool_status='candidate', figure_image_key='papers/p/figures/docx-legacy.png' WHERE id=$1`, *pqDocx.QuestionID)
-	_ = f.doJSON(http.MethodPatch, "/papers/"+asm.Paper.ID+"/questions/"+pqDocx.ID, map[string]any{"answerSource": "teacher"}, cookie)
+	_ = f.doJSON(http.MethodPatch, "/papers/"+cleanVisualID+"/questions/"+pqDocx.ID, map[string]any{"answerSource": "teacher"}, cookie)
 	var stDocx string
 	_ = f.pg.Pool.QueryRow(ctx, `SELECT pool_status FROM questions WHERE id=$1`, *pqDocx.QuestionID).Scan(&stDocx)
 	if stDocx != "incomplete" {

@@ -248,6 +248,7 @@ func normalizeQuestionPartsSlice(parts []figures.QuestionPart) []figures.Questio
 		}
 		sOpts := normalizeStructuredOptionsSlice(p.StructuredOptions)
 		out = append(out, figures.QuestionPart{
+			FigureKind:        p.FigureKind,
 			ID:                pid,
 			PartNo:            pNo,
 			Kind:              normalizeQuestionKind(p.Kind, len(sOpts)),

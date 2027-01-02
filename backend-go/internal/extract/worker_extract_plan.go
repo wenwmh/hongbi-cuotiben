@@ -62,6 +62,8 @@ type plannedExtractRow struct {
 	optsJSONRaw   []byte
 	structOptsRaw []byte
 	partsRaw      []byte
+	nextOpts      []figures.StructuredOption
+	nextParts     []figures.QuestionPart
 	kpsRaw        []byte
 	rubricRaw     []byte
 	diagSpecRaw   []byte
@@ -200,9 +202,11 @@ func buildPlannedExtractRows(
 			dropSpatialSet[resolvedQID] = struct{}{}
 		}
 
+		normOpts := normalizeStructuredOptionsSlice(nextOpts)
+		normParts := normalizeQuestionPartsSlice(nextParts)
 		optsJSONRaw, _ := json.Marshal(row.OptionsJson)
-		structOptsRaw, _ := json.Marshal(normalizeStructuredOptionsSlice(nextOpts))
-		partsRaw, _ := json.Marshal(normalizeQuestionPartsSlice(nextParts))
+		structOptsRaw, _ := json.Marshal(normOpts)
+		partsRaw, _ := json.Marshal(normParts)
 		kpsRaw, _ := json.Marshal(normalizeKnowledgePoints(row.KnowledgePoints))
 		rubricRaw, _ := json.Marshal(normalizeRubric(row.Rubric))
 		var diagSpecRaw []byte
@@ -221,8 +225,8 @@ func buildPlannedExtractRows(
 			orderIdx: orderIdx, row: row, slotID: slotID, resolvedQID: resolvedQID,
 			prevCreatedAt: prevCreatedAt, stemFigKey: stemFigKey, stemAudit: stemAudit,
 			partCrops: partCrops, optCrops: optCrops, optsJSONRaw: optsJSONRaw,
-			structOptsRaw: structOptsRaw, partsRaw: partsRaw, kpsRaw: kpsRaw,
-			rubricRaw: rubricRaw, diagSpecRaw: diagSpecRaw, fp: fp, figMode: figMode,
+			structOptsRaw: structOptsRaw, partsRaw: partsRaw, nextOpts: normOpts, nextParts: normParts,
+			kpsRaw: kpsRaw, rubricRaw: rubricRaw, diagSpecRaw: diagSpecRaw, fp: fp, figMode: figMode,
 			optLayout: optLayout,
 		})
 	}

@@ -111,7 +111,7 @@ func (s *Service) handleRedrawPoolQuestion(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, liveQ.ID, lockedPapers, redrawn, stamp); err != nil {
+		if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, liveQ.ID, liveQ.OwnerID, lockedPapers, redrawn, stamp); err != nil {
 			return err
 		}
 		// CRITICAL: Final AbortSignal check immediately before COMMIT — zero dirty writes on cancel!
@@ -135,6 +135,7 @@ func syncRedrawToPapersAndMistakesTx(
 	ctx context.Context,
 	qtx *sqlcgen.Queries,
 	qid string,
+	ownerID string,
 	lockedPapers map[string]sqlcgen.Paper,
 	redrawn *redrawnOutput,
 	stamp time.Time,
@@ -144,11 +145,13 @@ func syncRedrawToPapersAndMistakesTx(
 		return err
 	}
 	pqIDs := make([]string, 0, len(pqs))
+	pqSet := make(map[string]bool, len(pqs))
 	for _, pq := range pqs {
 		if _, ok := lockedPapers[pq.PaperID]; !ok {
 			return errLockOrderRetry
 		}
 		pqIDs = append(pqIDs, pq.ID)
+		pqSet[pq.ID] = true
 	}
 	sort.Strings(pqIDs)
 	svg := redrawn.FigureSvg
@@ -180,16 +183,38 @@ func syncRedrawToPapersAndMistakesTx(
 			return err
 		}
 	}
-	qidPtr := qid
 	mistakes, err := qtx.LockLinkedMistakesByQuestionAndPQs(ctx, sqlcgen.LockLinkedMistakesByQuestionAndPQsParams{
-		QuestionID: &qidPtr, Column2: pqIDs,
+		Column1: qid, Column2: pqIDs,
 	})
 	if err != nil {
 		return err
 	}
 	for _, m := range mistakes {
+		histID := derefTrim(m.ResultQuestionID)
+		if histID == "" {
+			histID = derefTrim(m.QuestionID)
+		}
+		if histID != "" {
+			if histID != qid {
+				continue
+			}
+		} else if !pqSet[derefTrim(m.PaperQuestionID)] {
+			continue
+		}
+		if m.OwnerID != ownerID {
+			if derefTrim(m.QuestionResultID) == "" || !m.HasBatch || !m.StudentInClass {
+				continue
+			}
+			if m.HasAssignment {
+				if !m.AssignmentReturned {
+					continue
+				}
+			} else if m.BatchPublished == nil || !*m.BatchPublished {
+				continue
+			}
+		}
 		if err := qtx.UpdateMistakeRedrawFigure(ctx, sqlcgen.UpdateMistakeRedrawFigureParams{
-			ID: m.ID, FigureSvg: &svg, FigureMode: "svg", UpdatedAt: stamp,
+			ID: m.ID, FigureSvg: &svg, FigureMode: "svg", UpdatedAt: nextMonotonicTime(stamp, m.UpdatedAt),
 		}); err != nil {
 			return err
 		}
@@ -303,7 +328,7 @@ func (s *Service) commitRedrawPaperQuestionTx(
 		}); err != nil {
 			return err
 		}
-		if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, qid, lockedPapers, redrawn, stamp); err != nil {
+		if err := syncRedrawToPapersAndMistakesTx(opCtx, qtx, qid, lq.OwnerID, lockedPapers, redrawn, stamp); err != nil {
 			return err
 		}
 		savedRow, err := qtx.GetPaperQuestionByID(opCtx, pqID)

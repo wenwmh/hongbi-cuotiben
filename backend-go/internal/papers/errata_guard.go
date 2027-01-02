@@ -9,8 +9,10 @@ import (
 )
 
 const (
-	errataContractBlockedMsg = "当前题目关联的试卷已存在批改结果、在线作业或已发布成绩，原位勘误仅允许修订题干、配图、考点或参考答案解析；修改分值、题号、题型或小问结构请另存为独立变式（fork_variant）"
-	sortPaperBlockedMsg      = "当前试卷已存在批改结果、在线作业或已发布成绩，无法调整题目顺序；请另组新卷调整顺序"
+	errataContractBlockedMsg   = "当前题目关联的试卷已存在批改结果、在线作业或已发布成绩，原位勘误仅允许修订题干、配图、考点或参考答案解析；修改分值、题号、题型或小问结构请另存为独立变式（fork_variant）"
+	sortPaperBlockedMsg        = "当前试卷已存在批改结果、在线作业或已发布成绩，无法调整题目顺序；请另组新卷调整顺序"
+	splitPaperBlockedMsg       = "当前试卷或所选题目已存在批改结果、错题记录、在线作业或已发布成绩，无法直接拆分题目。请新建试卷或在无历史答卷/错题的新版本中再拆分题目。"
+	addPaperQuestionBlockedMsg = "当前试卷已存在已发布批次、在线作业、批改结果或错题记录，无法直接加题；请另组新卷后再增补题目。"
 )
 
 type errataLockedState struct {
@@ -321,6 +323,85 @@ func guardPaperSortTx(
 	}
 	if hasResults {
 		return errConflict(sortPaperBlockedMsg)
+	}
+	return nil
+}
+
+// assertPaperBatchesNoHistoryTx enforces tables #6/#7 locks and rejects papers with
+// published batches, active/historical online assignments, done submissions, or results.
+func assertPaperBatchesNoHistoryTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	qtx *sqlcgen.Queries,
+	livePaper sqlcgen.Paper,
+	batches []sqlcgen.ListBatchesByPaperIDRow,
+	blockedMsg string,
+) error {
+	if err := assertPaperIdleTx(ctx, qtx, livePaper, batches, blockedMsg); err != nil {
+		return err
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	batchIDs := make([]string, len(batches))
+	for i, b := range batches {
+		batchIDs[i] = b.ID
+	}
+	var hasBatchHistory bool
+	if err := tx.QueryRow(ctx, `
+		SELECT (
+			EXISTS (
+				SELECT 1 FROM submissions s
+				WHERE s.batch_id = ANY($1::text[]) AND s.status = 'done'
+			)
+			OR EXISTS (
+				SELECT 1 FROM assignment_submissions asub
+				JOIN assignments a ON a.id = asub.assignment_id
+				WHERE a.batch_id = ANY($1::text[])
+			)
+			OR EXISTS (
+				SELECT 1 FROM question_results qr
+				JOIN submissions s ON s.id = qr.submission_id
+				WHERE s.batch_id = ANY($1::text[])
+			)
+		)::boolean`, batchIDs).Scan(&hasBatchHistory); err != nil {
+		return err
+	}
+	if hasBatchHistory {
+		return errConflict(blockedMsg)
+	}
+	return nil
+}
+
+// assertLockedSlotsNoHistoryTx checks question_results & mistakes history for locked paper_items
+// and (optionally) a target pool question ID after table #10 locks have been acquired.
+func assertLockedSlotsNoHistoryTx(
+	ctx context.Context,
+	qtx *sqlcgen.Queries,
+	slotIDs []string,
+	questionID string,
+	blockedMsg string,
+) error {
+	if uniqSlots := uniqueNonEmptySorted(slotIDs); len(uniqSlots) > 0 {
+		hist, err := qtx.CheckPaperPositionHistory(ctx, sqlcgen.CheckPaperPositionHistoryParams{
+			Column1: uniqSlots,
+			Column2: uniqSlots,
+		})
+		if err != nil {
+			return err
+		}
+		if hist.HasResults || hist.HasMistakes {
+			return errConflict(blockedMsg)
+		}
+	}
+	if qid := strings.TrimSpace(questionID); qid != "" {
+		qHist, err := qtx.CheckQuestionHistory(ctx, &qid)
+		if err != nil {
+			return err
+		}
+		if qHist.HasResults || qHist.HasMistakes {
+			return errConflict(blockedMsg)
+		}
 	}
 	return nil
 }

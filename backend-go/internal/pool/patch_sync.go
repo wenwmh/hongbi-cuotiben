@@ -125,6 +125,18 @@ func (s *Service) syncLinkedMistakesTx(
 		} else if _, ok := linkedSlotSet[pqID]; !ok {
 			continue
 		}
+		if m.OwnerID != p.Updated.OwnerID {
+			if derefStr(m.QuestionResultID) == "" || !m.HasBatch || !m.StudentInClass {
+				continue
+			}
+			if m.HasAssignment {
+				if !m.AssignmentReturned {
+					continue
+				}
+			} else if m.BatchPublished == nil || !*m.BatchPublished {
+				continue
+			}
+		}
 
 		if m.FigureImageKey != nil && *m.FigureImageKey != "" && derefStr(p.Updated.FigureImageKey) != *m.FigureImageKey {
 			p.RetiredKeys[*m.FigureImageKey] = struct{}{}
@@ -134,7 +146,7 @@ func (s *Service) syncLinkedMistakesTx(
 		if !suppressAnalysis {
 			if m.OwnerID == p.Updated.OwnerID {
 				nextAnalysis = p.Updated.AnalysisLatex
-			} else if m.BatchPublished != nil && *m.BatchPublished && m.BatchShowAnswers != nil && *m.BatchShowAnswers {
+			} else if m.BatchShowAnswers != nil && *m.BatchShowAnswers {
 				nextAnalysis = p.Updated.AnalysisLatex
 			}
 		}

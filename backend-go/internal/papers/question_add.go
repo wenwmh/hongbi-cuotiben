@@ -12,7 +12,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/figurepolicy"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
@@ -218,11 +217,9 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 		defer func() { _ = tx.Rollback(r.Context()) }()
 		qtx := s.q.WithTx(tx)
 
-		livePaper, err := qtx.LockPaperByID(r.Context(), paperID)
+		// Global lock order: batches (#2) -> papers (#3) -> questions (#4) -> assignments (#6) -> submissions (#7) -> paper_items (#10)
+		livePaper, batches, err := lockPaperBatchesTx(r.Context(), qtx, paperID)
 		if err != nil {
-			if db.IsNotFound(err) {
-				return createOutcome{}, errNotFound("记录不存在")
-			}
 			return createOutcome{}, err
 		}
 		if err := checkOwner(actor, livePaper.OwnerID); err != nil {
@@ -232,7 +229,7 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 			return createOutcome{}, errConflict("试卷尚未完成")
 		}
 
-		// Lock candidate verified questions by fingerprint in COLLATE "C" order (table #4) BEFORE paper_items (#10).
+		// Lock candidate verified questions by fingerprint in COLLATE "C" order (table #4) BEFORE assignments/submissions/paper_items.
 		var lockedCands []sqlcgen.LockQuestionsByIDsRow
 		if fp != "" {
 			cands, err := qtx.ListVerifiedQuestionsByFingerprint(r.Context(), sqlcgen.ListVerifiedQuestionsByFingerprintParams{
@@ -252,16 +249,24 @@ func (s *Service) handleCreatePaperQuestion(w http.ResponseWriter, r *http.Reque
 				}
 			}
 		}
-		// Pre-lock full paper paper_items (#10) in COLLATE "C" order for natural-order reindexing.
+		if err := assertPaperBatchesNoHistoryTx(r.Context(), tx, qtx, livePaper, batches, addPaperQuestionBlockedMsg); err != nil {
+			return createOutcome{}, err
+		}
+		// Pre-lock full paper paper_items (#10) in COLLATE "C" order for history check & natural-order reindexing.
 		existingPQs, err := qtx.LockPaperQuestionsByPaper(r.Context(), sqlcgen.LockPaperQuestionsByPaperParams{PaperID: livePaper.ID, Column2: ""})
 		if err != nil {
 			return createOutcome{}, err
 		}
+		existingSlotIDs := make([]string, len(existingPQs))
 		maxOrder := int32(-1)
-		for _, pq := range existingPQs {
+		for i, pq := range existingPQs {
+			existingSlotIDs[i] = pq.ID
 			if pq.OrderIndex > maxOrder {
 				maxOrder = pq.OrderIndex
 			}
+		}
+		if err := assertLockedSlotsNoHistoryTx(r.Context(), qtx, existingSlotIDs, "", addPaperQuestionBlockedMsg); err != nil {
+			return createOutcome{}, err
 		}
 
 		stamp := nextUpdatedAt(s.now(), livePaper.UpdatedAt)

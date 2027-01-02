@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/db"
 	"github.com/wenwmh/hongbi-cuotiben/backend-go/internal/papers/sqlcgen"
 )
 
@@ -101,11 +100,9 @@ func (s *Service) addPoolReferenceToPaper(
 		defer func() { _ = tx.Rollback(ctx) }()
 		qtx := s.q.WithTx(tx)
 
-		livePaper, err := qtx.LockPaperByID(ctx, paperID)
+		// Global lock order: batches (#2) -> papers (#3) -> questions (#4) -> assignments (#6) -> submissions (#7) -> paper_items (#10)
+		livePaper, batches, err := lockPaperBatchesTx(ctx, qtx, paperID)
 		if err != nil {
-			if db.IsNotFound(err) {
-				return PaperQuestionView{}, errNotFound("记录不存在")
-			}
 			return PaperQuestionView{}, err
 		}
 		if err := checkOwner(actor, livePaper.OwnerID); err != nil {
@@ -125,6 +122,9 @@ func (s *Service) addPoolReferenceToPaper(
 		if q.OwnerID != actor.ID || livePaper.OwnerID != actor.ID {
 			return PaperQuestionView{}, errForbidden("没有权限")
 		}
+		if err := assertPaperBatchesNoHistoryTx(ctx, tx, qtx, livePaper, batches, addPaperQuestionBlockedMsg); err != nil {
+			return PaperQuestionView{}, err
+		}
 		if q.PoolStatus != "verified" && q.PoolStatus != "candidate" {
 			return PaperQuestionView{}, errConflict("题目内容或配图尚未完成审校，请先完成配图审校后再加入试卷")
 		}
@@ -138,11 +138,16 @@ func (s *Service) addPoolReferenceToPaper(
 		if err != nil {
 			return PaperQuestionView{}, err
 		}
+		existingSlotIDs := make([]string, len(existingPQs))
 		maxOrder := int32(-1)
-		for _, pq := range existingPQs {
+		for i, pq := range existingPQs {
+			existingSlotIDs[i] = pq.ID
 			if pq.OrderIndex > maxOrder {
 				maxOrder = pq.OrderIndex
 			}
+		}
+		if err := assertLockedSlotsNoHistoryTx(ctx, qtx, existingSlotIDs, "", addPaperQuestionBlockedMsg); err != nil {
+			return PaperQuestionView{}, err
 		}
 		slotMax, slotOver, err := resolveCompositeSlotScores(parseQuestionParts(q.Parts), q.DefaultMaxScore, &maxScore, nil)
 		if err != nil {

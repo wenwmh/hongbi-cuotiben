@@ -7,57 +7,59 @@ import (
 
 type createQuestionPayload struct {
 	classificationInput
-	PoolStatus        OptRaw `json:"poolStatus"`
-	Subject           OptRaw `json:"subject"`
-	Kind              OptRaw `json:"kind"`
-	DefaultMaxScore   OptRaw `json:"defaultMaxScore"`
-	StemLatex         OptRaw `json:"stemLatex"`
-	OptionsJson       OptRaw `json:"optionsJson"`
-	StructuredOptions OptRaw `json:"structuredOptions"`
-	OptionLayout      OptRaw `json:"optionLayout"`
-	Parts             OptRaw `json:"parts"`
-	AnswerLatex       OptRaw `json:"answerLatex"`
-	AnalysisLatex     OptRaw `json:"analysisLatex"`
-	AnswerSource      OptRaw `json:"answerSource"`
-	FigureKind        OptRaw `json:"figureKind"`
-	DiagramSpec       OptRaw `json:"diagramSpec"`
-	FigureSvg         OptRaw `json:"figureSvg"`
-	FigureTikz        OptRaw `json:"figureTikz"`
-	FigureCaption     OptRaw `json:"figureCaption"`
-	FigureMode        OptRaw `json:"figureMode"`
-	KnowledgePoints   OptRaw `json:"knowledgePoints"`
-	Rubric            OptRaw `json:"rubric"`
-	VariantOfID       OptRaw `json:"variantOfId"`
-	InlineFigure      OptRaw `json:"inlineFigure"`
-	Deduplicate       OptRaw `json:"deduplicate"`
+	PoolStatus         OptRaw `json:"poolStatus"`
+	Subject            OptRaw `json:"subject"`
+	Kind               OptRaw `json:"kind"`
+	DefaultMaxScore    OptRaw `json:"defaultMaxScore"`
+	StemLatex          OptRaw `json:"stemLatex"`
+	OptionsJson        OptRaw `json:"optionsJson"`
+	StructuredOptions  OptRaw `json:"structuredOptions"`
+	OptionLayout       OptRaw `json:"optionLayout"`
+	Parts              OptRaw `json:"parts"`
+	AnswerLatex        OptRaw `json:"answerLatex"`
+	AnalysisLatex      OptRaw `json:"analysisLatex"`
+	AnswerSource       OptRaw `json:"answerSource"`
+	FigureKind         OptRaw `json:"figureKind"`
+	DiagramSpec        OptRaw `json:"diagramSpec"`
+	FigureSvg          OptRaw `json:"figureSvg"`
+	FigureTikz         OptRaw `json:"figureTikz"`
+	FigureCaption      OptRaw `json:"figureCaption"`
+	FigureMode         OptRaw `json:"figureMode"`
+	KnowledgePoints    OptRaw `json:"knowledgePoints"`
+	Rubric             OptRaw `json:"rubric"`
+	VariantOfID        OptRaw `json:"variantOfId"`
+	InlineFigure       OptRaw `json:"inlineFigure"`
+	OptionFigureImages OptRaw `json:"optionFigureImages"`
+	Deduplicate        OptRaw `json:"deduplicate"`
 }
 
 type parsedCreateQuestion struct {
-	HasPoolStatus     bool
-	PoolStatus        string
-	Subject           string
-	Kind              string
-	HasDefaultScore   bool
-	DefaultMaxScore   float64
-	StemLatex         string
-	OptionsJSON       []string
-	StructuredOptions []StructuredOption
-	OptionLayout      string
-	Parts             []QuestionPart
-	AnswerLatex       string
-	AnalysisLatex     string
-	AnswerSource      string
-	FigureKind        string
-	DiagramSpec       []byte
-	FigureSvg         *string
-	FigureTikz        *string
-	FigureCaption     *string
-	FigureMode        string
-	KnowledgePoints   []string
-	Rubric            []RubricItem
-	VariantOfID       *string
-	InlineFigure      *InlineFigureInput
-	Deduplicate       bool
+	HasPoolStatus      bool
+	PoolStatus         string
+	Subject            string
+	Kind               string
+	HasDefaultScore    bool
+	DefaultMaxScore    float64
+	StemLatex          string
+	OptionsJSON        []string
+	StructuredOptions  []StructuredOption
+	OptionLayout       string
+	Parts              []QuestionPart
+	AnswerLatex        string
+	AnalysisLatex      string
+	AnswerSource       string
+	FigureKind         string
+	DiagramSpec        []byte
+	FigureSvg          *string
+	FigureTikz         *string
+	FigureCaption      *string
+	FigureMode         string
+	KnowledgePoints    []string
+	Rubric             []RubricItem
+	VariantOfID        *string
+	InlineFigure       *InlineFigureInput
+	OptionFigureImages []InlineOptionFigureInput
+	Deduplicate        bool
 }
 
 func parseCreateQuestionPayload(p createQuestionPayload) (*parsedCreateQuestion, error) {
@@ -226,6 +228,13 @@ func parseCreateQuestionPayload(p createQuestionPayload) (*parsedCreateQuestion,
 			return nil, err
 		}
 		out.InlineFigure = fig
+	}
+	if p.OptionFigureImages.Set && !p.OptionFigureImages.Null {
+		optFigs, err := parseAndValidateOptionFigureImages(p.OptionFigureImages.Raw)
+		if err != nil {
+			return nil, err
+		}
+		out.OptionFigureImages = optFigs
 	}
 	if p.Deduplicate.Set {
 		if p.Deduplicate.Null || json.Unmarshal(p.Deduplicate.Raw, &out.Deduplicate) != nil {

@@ -212,7 +212,7 @@ INSERT INTO questions (
   $27, $28, $29, $30
 )
 ON CONFLICT (id) DO UPDATE SET
-  pool_status = CASE WHEN EXCLUDED.pool_status = 'incomplete' OR questions.pool_status = 'incomplete' THEN EXCLUDED.pool_status ELSE questions.pool_status END,
+  pool_status = EXCLUDED.pool_status,
   subject = EXCLUDED.subject,
   kind = EXCLUDED.kind,
   default_max_score = EXCLUDED.default_max_score,
@@ -295,12 +295,43 @@ RETURNING id, owner_id, pool_status, subject, kind, default_max_score,
           created_at, updated_at;
 
 -- name: LockLinkedMistakesByQuestionAndPQs :many
-SELECT id, owner_id, question_id, paper_question_id, figure_svg, figure_mode, updated_at
-FROM mistakes
-WHERE (question_id = $1 AND $1 <> '')
-   OR (paper_question_id = ANY($2::text[]))
-ORDER BY id COLLATE "C" ASC
-FOR UPDATE;
+SELECT
+  m.id,
+  m.owner_id,
+  m.question_id,
+  m.paper_question_id,
+  m.question_result_id,
+  m.figure_svg,
+  m.figure_mode,
+  m.updated_at,
+  qr.question_id AS result_question_id,
+  (b.id IS NOT NULL)::boolean AS has_batch,
+  b.published AS batch_published,
+  b.show_answers AS batch_show_answers,
+  EXISTS (
+    SELECT 1 FROM memberships mb
+    WHERE mb.class_id = b.class_id AND mb.student_id = m.owner_id
+  )::boolean AS student_in_class,
+  EXISTS (
+    SELECT 1 FROM assignments a
+    WHERE a.batch_id = b.id
+  )::boolean AS has_assignment,
+  EXISTS (
+    SELECT 1 FROM assignments a
+    JOIN assignment_submissions asub ON asub.assignment_id = a.id
+    WHERE a.batch_id = b.id
+      AND asub.student_id = m.owner_id
+      AND asub.state = 'returned'
+      AND asub.submission_id = s.id
+  )::boolean AS assignment_returned
+FROM mistakes m
+LEFT JOIN question_results qr ON qr.id = m.question_result_id
+LEFT JOIN submissions s ON s.id = qr.submission_id
+LEFT JOIN batches b ON b.id = s.batch_id
+WHERE ($1::text <> '' AND m.question_id = $1)
+   OR (cardinality($2::text[]) > 0 AND m.paper_question_id = ANY($2::text[]))
+ORDER BY m.id COLLATE "C" ASC
+FOR UPDATE OF m;
 
 -- name: UpdateMistakeRedrawFigure :exec
 UPDATE mistakes

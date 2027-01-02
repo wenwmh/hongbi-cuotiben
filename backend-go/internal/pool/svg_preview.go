@@ -226,9 +226,30 @@ func preservePreviewFuncNames(s string) string {
 	return b.String()
 }
 
-// decodeInlineFigure validates base64 and magic bytes for JPEG/PNG/WebP up to maxBytes.
+// decodeInlineFigure validates base64 (or data:image/...;base64,... URL) and magic bytes for JPEG/PNG/WebP up to maxBytes.
 func decodeInlineFigure(rawB64 string, maxBytes int) (buf []byte, mime, ext string, err error) {
 	cleaned := strings.TrimSpace(rawB64)
+	if cleaned == "" {
+		return nil, "", "", errBad("图片格式无效，仅支持 JPEG / PNG / WebP")
+	}
+	if strings.HasPrefix(strings.ToLower(cleaned), "data:") {
+		comma := strings.IndexByte(cleaned, ',')
+		if comma <= 5 {
+			return nil, "", "", errBad("图片格式无效，仅支持 JPEG / PNG / WebP")
+		}
+		header := strings.ToLower(strings.TrimSpace(cleaned[:comma]))
+		if !strings.HasSuffix(header, ";base64") {
+			return nil, "", "", errBad("图片格式无效，仅支持 JPEG / PNG / WebP")
+		}
+		mediaType := strings.TrimPrefix(strings.TrimSuffix(header, ";base64"), "data:")
+		switch mediaType {
+		case "image/jpeg", "image/jpg", "image/png", "image/webp":
+		default:
+			return nil, "", "", errBad("图片格式无效，仅支持 JPEG / PNG / WebP")
+		}
+		cleaned = cleaned[comma+1:]
+	}
+	cleaned = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(cleaned, "\n", ""), "\r", ""), " ", "")
 	if cleaned == "" {
 		return nil, "", "", errBad("图片格式无效，仅支持 JPEG / PNG / WebP")
 	}

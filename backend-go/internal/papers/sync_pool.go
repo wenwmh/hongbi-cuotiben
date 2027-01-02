@@ -73,6 +73,18 @@ func syncLinkedMistakesTx(
 		} else if !pqSet[derefStr(m.PaperQuestionID)] {
 			continue
 		}
+		if m.OwnerID != updated.OwnerID {
+			if derefStr(m.QuestionResultID) == "" || !m.HasBatch || !m.StudentInClass {
+				continue
+			}
+			if m.HasAssignment {
+				if !m.AssignmentReturned {
+					continue
+				}
+			} else if m.BatchPublished == nil || !*m.BatchPublished {
+				continue
+			}
+		}
 		if m.FigureImageKey != nil && *m.FigureImageKey != "" && *m.FigureImageKey != derefStr(updated.FigureImageKey) {
 			retired[*m.FigureImageKey] = struct{}{}
 		}
@@ -80,7 +92,7 @@ func syncLinkedMistakesTx(
 		if !suppressAna {
 			if m.OwnerID == updated.OwnerID {
 				nextAna = updated.AnalysisLatex
-			} else if m.BatchPublished != nil && *m.BatchPublished && m.BatchShowAnswers != nil && *m.BatchShowAnswers {
+			} else if m.BatchShowAnswers != nil && *m.BatchShowAnswers {
 				nextAna = updated.AnalysisLatex
 			}
 		}

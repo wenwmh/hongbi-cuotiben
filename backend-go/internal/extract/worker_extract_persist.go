@@ -119,10 +119,6 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 		return sqlcgen.Paper{}, 0, err
 	}
 
-	poolStatus := "verified"
-	if live.SourceKind == "draft" {
-		poolStatus = "candidate"
-	}
 	plans, keptSlots, usageDec, dropSpatialSet := buildPlannedExtractRows(rows, crops, oldPQsByNorm, lockedPoolByID, referencedPoolQIDs, stamp)
 
 	// Collect removed paper_items WITHOUT double-decrementing usage_count.
@@ -157,23 +153,14 @@ func (w *ExtractPaperWorker) persistExtractedPaperTxOnce(
 	savedQuestionIDs := make([]string, 0, len(plansByQID))
 	for _, pl := range plansByQID {
 		row := pl.row
-		rowPoolStatus := poolStatus
-		if row.AnswerSource != "official" && row.AnswerSource != "teacher" {
-			rowPoolStatus = "candidate"
-		}
 		rowAnalysis := row.AnalysisLatex
-		if row.AnswerConflict {
-			rowPoolStatus = "candidate"
-			if row.AnswerConflictNote != "" && !strings.Contains(rowAnalysis, row.AnswerConflictNote) {
-				if strings.TrimSpace(rowAnalysis) != "" {
-					rowAnalysis += "\n"
-				}
-				rowAnalysis += row.AnswerConflictNote
+		if row.AnswerConflict && row.AnswerConflictNote != "" && !strings.Contains(rowAnalysis, row.AnswerConflictNote) {
+			if strings.TrimSpace(rowAnalysis) != "" {
+				rowAnalysis += "\n"
 			}
+			rowAnalysis += row.AnswerConflictNote
 		}
-		if row.missingFigure() {
-			rowPoolStatus = "incomplete"
-		}
+		rowPoolStatus := extractRowPoolStatus(live.SourceKind, *pl, rowAnalysis)
 		savedQ, err := qtx.UpsertQuestion(ctx, sqlcgen.UpsertQuestionParams{
 			ID: pl.resolvedQID, OwnerID: live.OwnerID, PoolStatus: rowPoolStatus, Subject: live.Subject,
 			Kind: row.Kind, DefaultMaxScore: row.MaxScore, StemLatex: row.StemLatex,

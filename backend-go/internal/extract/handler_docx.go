@@ -1,8 +1,10 @@
 package extract
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,7 +32,7 @@ type importDocxReq struct {
 	Docx             *docxFileUploadReq `json:"docx"`
 	AnswerDocx       *docxFileUploadReq `json:"answerDocx"`
 	UseAI            *bool              `json:"useAi"`
-	PromptTemplateID *string            `json:"promptTemplateId"`
+	PromptTemplateID json.RawMessage    `json:"promptTemplateId"`
 }
 
 func (s *Service) handleParseDocx(w http.ResponseWriter, r *http.Request) error {
@@ -114,9 +116,19 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 
-	effectivePromptTemplateID := req.PromptTemplateID
-	if effectivePromptTemplateID != nil && strings.TrimSpace(*effectivePromptTemplateID) != "" {
-		tid := strings.TrimSpace(*effectivePromptTemplateID)
+	var effectivePromptTemplateID *string
+	rawPrompt := bytes.TrimSpace(req.PromptTemplateID)
+	if len(rawPrompt) == 0 {
+		effectivePromptTemplateID = ResolveDefaultExtractPromptID(opCtx, s.q, actor.ID)
+	} else if !bytes.Equal(rawPrompt, []byte("null")) {
+		var sv string
+		if err := json.Unmarshal(rawPrompt, &sv); err != nil {
+			return assets.ErrBadRequest("数据校验失败")
+		}
+		tid := strings.TrimSpace(sv)
+		if tid == "" {
+			return assets.ErrBadRequest("数据校验失败")
+		}
 		if b, ok := prompts.GetBuiltinTemplate(tid); !ok || b.Scope != prompts.ScopeExtractPaper {
 			pt, pErr := s.q.GetPromptTemplateByID(opCtx, tid)
 			if pErr != nil || pt.OwnerID != actor.ID || pt.Scope != prompts.ScopeExtractPaper {
@@ -124,8 +136,6 @@ func (s *Service) handleImportDocx(w http.ResponseWriter, r *http.Request) error
 			}
 		}
 		effectivePromptTemplateID = &tid
-	} else {
-		effectivePromptTemplateID = ResolveDefaultExtractPromptID(opCtx, s.q, actor.ID)
 	}
 
 	releaseDocx, err := s.acquireDocxSlot(opCtx)

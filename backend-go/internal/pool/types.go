@@ -66,6 +66,14 @@ type InlineFigureInput struct {
 	Data string `json:"data"`
 }
 
+// InlineOptionFigureInput matches papers optionFigureImages entries (array or map form).
+type InlineOptionFigureInput struct {
+	OptionKey string  `json:"optionKey"`
+	PartID    *string `json:"partId"`
+	Mime      string  `json:"mime"`
+	Data      string  `json:"data"`
+}
+
 // MatchMeta matches @hongbi/schema mistakeMatchMeta.
 type MatchMeta struct {
 	Score        int      `json:"score"`

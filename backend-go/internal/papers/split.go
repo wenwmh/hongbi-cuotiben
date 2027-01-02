@@ -172,7 +172,7 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			}
 		}
 
-		if err := assertPaperIdleTx(r.Context(), qtx, livePaper, batches, "试卷存在已发布批次或待批/批改中作业，无法直接拆分题目。请等待当前批改完成或撤回发布后再拆分题目。"); err != nil {
+		if err := assertPaperBatchesNoHistoryTx(r.Context(), tx, qtx, livePaper, batches, splitPaperBlockedMsg); err != nil {
 			return splitOutcome{}, err
 		}
 
@@ -182,7 +182,9 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			return splitOutcome{}, err
 		}
 		itemByID := make(map[string]sqlcgen.PaperItem, len(lockedPQs))
+		allSlotIDs := make([]string, 0, len(lockedPQs))
 		for _, m := range lockedPQs {
+			allSlotIDs = append(allSlotIDs, m.ID)
 			itemByID[m.ID] = sqlcgen.PaperItem{
 				ID: m.ID, PaperID: m.PaperID, QuestionID: m.QuestionID, OwnerID: m.OwnerID,
 				OrderIndex: m.OrderIndex, No: m.No, MaxScore: m.MaxScore,
@@ -208,6 +210,14 @@ func (s *Service) execSplitPaperQuestion(w http.ResponseWriter, r *http.Request,
 			return splitOutcome{}, errNotFound("题目不存在")
 		}
 		live := lockedPQs[targetIdx]
+		if live.QuestionID != "" {
+			if _, ok := lockedQsMap[live.QuestionID]; !ok {
+				return splitOutcome{}, errLockOrderRetry
+			}
+		}
+		if err := assertLockedSlotsNoHistoryTx(r.Context(), qtx, allSlotIDs, live.QuestionID, splitPaperBlockedMsg); err != nil {
+			return splitOutcome{}, err
+		}
 		stamp := nextUpdatedAt(s.now(), times...)
 
 		retired := make(map[string]struct{})

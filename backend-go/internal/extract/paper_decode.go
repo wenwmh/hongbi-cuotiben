@@ -298,7 +298,8 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 					})
 				}
 			}
-			if pb := parseOptionalBBox(rp.FigureBBox, rp.FigureBBoxAlt); pb != nil {
+			pb := parseOptionalBBox(rp.FigureBBox, rp.FigureBBoxAlt)
+			if pb != nil {
 				partFigs = append(partFigs, ExtractedPartFigureMeta{
 					PartID: pid, PartNo: pNo, FigureBBox: pb,
 					FigurePage: pOwnPage, RawReportedPage: pOwnPage,
@@ -306,8 +307,15 @@ func decodeExtractedWindowQuestions(raw any, windowPages []agent.PageImage, hasO
 					DiagramSpec: clampDiagramSpec(rp.DiagramSpec),
 				})
 			}
+			partFigKind := ""
+			if strings.TrimSpace(rp.FigureKind) != "" {
+				partFigKind = normalizeFigureKind(rp.FigureKind, true)
+			} else if pb != nil {
+				partFigKind = normalizeFigureKind("", true)
+			}
 			rawParts = append(rawParts, figures.QuestionPart{
-				ID: pid, PartNo: pNo, Kind: normalizeQuestionKind(rp.Kind, len(pStructOpts)),
+				FigureKind: partFigKind,
+				ID:         pid, PartNo: pNo, Kind: normalizeQuestionKind(rp.Kind, len(pStructOpts)),
 				MaxScore: clampZodScore(rp.MaxScore), StemLatex: strings.TrimSpace(rp.StemLatex),
 				StructuredOptions: pStructOpts, OptionLayout: normalizeOptionLayout(rp.OptionLayout),
 				AnswerLatex: strings.TrimSpace(rp.AnswerLatex), AnalysisLatex: strings.TrimSpace(rp.AnalysisLatex),

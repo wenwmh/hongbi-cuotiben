@@ -40,6 +40,7 @@ func isQuestionFigureMatching(
 	candParts []QuestionPart,
 	incFigKey, incFigSVG, incFigTikz *string,
 	incFigBytesSHA string,
+	incOptBytesSHA map[string]string,
 	incOpts []StructuredOption,
 	incParts []QuestionPart,
 ) bool {
@@ -48,10 +49,16 @@ func isQuestionFigureMatching(
 		if explicit != "" {
 			return explicit
 		}
-		if key == nil || strings.TrimSpace(*key) == "" || store == nil {
+		if key == nil || strings.TrimSpace(*key) == "" {
 			return ""
 		}
 		k := strings.TrimSpace(*key)
+		if h, ok := incOptBytesSHA[k]; ok && h != "" {
+			return h
+		}
+		if store == nil {
+			return ""
+		}
 		if h, ok := hashCache[k]; ok {
 			return h
 		}

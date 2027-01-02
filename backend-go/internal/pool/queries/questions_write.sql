@@ -156,8 +156,25 @@ SELECT
   m.id, m.owner_id, m.question_id, m.paper_question_id, m.question_result_id,
   m.figure_image_key, m.normalized_text, m.updated_at,
   qr.question_id AS result_question_id,
+  (b.id IS NOT NULL)::boolean AS has_batch,
   b.published AS batch_published,
-  b.show_answers AS batch_show_answers
+  b.show_answers AS batch_show_answers,
+  EXISTS (
+    SELECT 1 FROM memberships mb
+    WHERE mb.class_id = b.class_id AND mb.student_id = m.owner_id
+  )::boolean AS student_in_class,
+  EXISTS (
+    SELECT 1 FROM assignments a
+    WHERE a.batch_id = b.id
+  )::boolean AS has_assignment,
+  EXISTS (
+    SELECT 1 FROM assignments a
+    JOIN assignment_submissions asub ON asub.assignment_id = a.id
+    WHERE a.batch_id = b.id
+      AND asub.student_id = m.owner_id
+      AND asub.state = 'returned'
+      AND asub.submission_id = s.id
+  )::boolean AS assignment_returned
 FROM mistakes m
 LEFT JOIN question_results qr ON qr.id = m.question_result_id
 LEFT JOIN submissions s ON s.id = qr.submission_id
