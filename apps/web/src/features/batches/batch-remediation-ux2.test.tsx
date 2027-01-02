@@ -10,7 +10,7 @@ const batchTitle = '九年级几何周测';
 const rates = [0.3, 0, 0.8, 0.2, 0.7, 0.9, 0.6];
 
 function renderBatch({
-  linked = false, missing = 0, noSample = 0, extraSamples = false, mixedSamples = false,
+  linked = false, missing = 0, noSample = 0, extraSamples = false, mixedSamples = false, settledFlagSamples = false,
 } = {}) {
   const stats = rates.map((errorRate, index) => {
     const no = index + 1;
@@ -23,10 +23,11 @@ function renderBatch({
         resultId: no === noSample ? ' ' : `result-${no}`,
         submissionId: 'sub-1', label: '小林', verdict: 'wrong', score: 0, maxScore: 5,
         status: 'ok' as string | undefined,
+        settled: undefined as boolean | undefined,
         studentAnswerLatex: '学生错解', comment: '',
       }] as Array<{
         resultId: string; submissionId: string; label: string; verdict: string;
-        score: number | null; maxScore: number; status?: string; studentAnswerLatex: string; comment: string;
+        score: number | null; maxScore: number; status?: string; settled?: boolean; studentAnswerLatex: string; comment: string;
       }>,
     };
   });
@@ -50,6 +51,15 @@ function renderBatch({
     // 仅有满分已核清样本时可安全回退到该已核清样本
     stats[4].samples = [
       { resultId: 'result-5-ok', submissionId: 'sub-2', label: '乙', status: 'ok', score: 5, maxScore: 5, verdict: 'correct', studentAnswerLatex: '正解', comment: '' },
+    ];
+  }
+  if (settledFlagSamples) {
+    stats[5].samples = [
+      { resultId: 'result-6-anomaly', submissionId: 'sub-1', label: '异常卷甲', status: 'ok', score: 0, maxScore: 5, verdict: 'wrong', settled: false, studentAnswerLatex: '异常错解', comment: '' },
+      { resultId: 'result-6-settled', submissionId: 'sub-2', label: '正常卷乙', status: 'ok', score: 0, maxScore: 5, verdict: 'wrong', settled: true, studentAnswerLatex: '真实错解', comment: '' },
+    ];
+    stats[2].samples = [
+      { resultId: 'result-3-anomaly', submissionId: 'sub-1', label: '异常卷甲', status: 'ok', score: 0, maxScore: 5, verdict: 'wrong', settled: false, studentAnswerLatex: '异常错解', comment: '' },
     ];
   }
   const batch = {
@@ -281,5 +291,17 @@ describe('从本批次讲评生成二次练习', () => {
     expect(writes()[0].body.questionResultIds).not.toContain('result-6-review');
     expect(writes()[0].body.questionResultIds).not.toContain('result-6-ok');
     expect(writes()[0].body.questionResultIds).not.toContain('result-3-review');
+  });
+
+  // @regression HB-REG-CARBON-WAVE3-20270101
+  it('优先尊重后端 sample.settled=false 标记，跳过异常卷样本并命中下一个 settled=true 样本', async () => {
+    const { writes, download } = renderBatch({ settledFlagSamples: true });
+    const modal = await openConfirmation();
+    expect(modal.getByText(/样本尚未核清，请先完成复核/)).toBeInTheDocument();
+    fireEvent.click(modal.getByRole('button', { name: '导出无答案练习卷' }));
+    await waitFor(() => expect(download).toHaveBeenCalledOnce());
+    expect(writes()[0].body.questionResultIds).toEqual(['result-6-settled', 'result-5', 'result-7', 'result-1']);
+    expect(writes()[0].body.questionResultIds).not.toContain('result-6-anomaly');
+    expect(writes()[0].body.questionResultIds).not.toContain('result-3-anomaly');
   });
 });

@@ -6,6 +6,7 @@ import { api, ApiError } from '@/lib/api';
 import { getSessionEpoch, StaleSessionError } from '@/lib/sessionChanges';
 
 import type { QuestionForm } from './useQuestionForm';
+import { mergePaperQuestionMeta } from './questionSaveHelpers';
 
 export function useQuestionFigures(
   form: QuestionForm,
@@ -27,6 +28,8 @@ export function useQuestionFigures(
       ...(updated.figureKind ? { figureKind: updated.figureKind } : {}),
       ...(updated.figureMode ? { figureMode: updated.figureMode } : {}),
       ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+      ...(updated.poolStatus ? { poolStatus: updated.poolStatus } : {}),
+      ...(updated.sourcePage != null ? { sourcePage: updated.sourcePage } : {}),
     };
     // 切题后只合并配图字段。后台期间若改过配图，保留草稿及原版本交给保存冲突检查。
     if (mountedRef.current && (!background || (editedFigure.current.size === 0 &&
@@ -118,6 +121,8 @@ export function useQuestionFigures(
         figureTikz: updated.figureTikz,
         figureMode: updated.figureMode,
         updatedAt: updated.updatedAt ?? prev.updatedAt,
+        sourcePage: updated.sourcePage ?? prev.sourcePage,
+        poolStatus: updated.poolStatus ?? prev.poolStatus,
       };
       baseQuestionRef.current = next;
       return next;
@@ -126,7 +131,7 @@ export function useQuestionFigures(
       prev
         ? {
             ...prev,
-            questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+            questions: prev.questions.map((q) => (q.id === updated.id ? mergePaperQuestionMeta(q, updated) : q)),
           }
         : prev,
     );

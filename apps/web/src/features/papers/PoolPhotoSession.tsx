@@ -16,6 +16,7 @@ export type PoolPhotoDraft = {
   optionsText: string;
   answerLatex: string;
   analysisLatex: string;
+  answerConfirmed?: boolean;
   kpText?: string;
   knowledgePoints?: string[];
   figureCaption: string;

@@ -2,37 +2,17 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { canonicalQuestionSlotNo, type BatchDetail, type PaperQuestion } from '@hongbi/schema';
+import { canonicalQuestionSlotNo, type BatchDetail } from '@hongbi/schema';
 import { ArrowDown, ArrowUp, Printer, Trash2 } from 'lucide-react';
 import { MathText } from '@/components/MathText';
 import { Select, Button, Input, ModalDialog, buttonVariants } from '@/components/ui/primitives';
-import { WorksheetPrintBody, type PrintableWorksheetItem } from '@/features/mistakes/WorksheetPrintBody';
-import { api, ApiError, WECHAT_DOWNLOAD_GUIDE, type AssemblePaperResponse, type BatchQuestionStatSample } from '@/lib/api';
+import { WorksheetPrintBody } from '@/features/mistakes/WorksheetPrintBody';
+import { api, ApiError, WECHAT_DOWNLOAD_GUIDE, type AssemblePaperResponse } from '@/lib/api';
 import { formatPercent, formatQuestionHeading } from '@/lib/format';
 import { paperExportApi, type WorksheetExportFormat } from '@/lib/paperExportApi';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import type { BatchRemediation } from './BatchDetailPage';
-
-function pickRemediationResultId(samples?: BatchQuestionStatSample[]): string | undefined {
-  const settled = (samples ?? []).filter(
-    (s) => (s.status == null || s.status === 'ok') && s.score != null && s.verdict !== 'review' && s.resultId?.trim(),
-  );
-  const lost = settled.find(
-    (s) => s.verdict === 'wrong' || s.verdict === 'partial' || s.verdict === 'blank' || (s.maxScore > 0 && s.score! < s.maxScore),
-  );
-  return (lost ?? settled[0])?.resultId?.trim();
-}
-
-function paperItem(question: PaperQuestion): PrintableWorksheetItem {
-  return {
-    ...question,
-    key: question.id,
-    title: `${question.maxScore} 分`,
-    figureImageUrl: question.figureImageKey
-      ? api.paperQuestionFigureUrl(question.paperId, question.id, question.figureImageKey)
-      : null,
-  };
-}
+import { pickRemediationResultId, toRemediationPaperItem as paperItem } from './batchRemediationHelpers';
 
 export function BatchRemediationModal({
   batch,

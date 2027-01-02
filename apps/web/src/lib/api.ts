@@ -359,7 +359,7 @@ export interface BatchQuestionStatSample {
   score: number | null;
   maxScore: number;
   verdict: string;
-  status?: string;
+  status?: string; settled?: boolean;
   teacherOverridden?: boolean;
   updatedAt?: string;
   studentAnswerLatex: string;

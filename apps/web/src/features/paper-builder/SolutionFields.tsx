@@ -1,8 +1,10 @@
 import { useTaxonomySubjects } from '../bank/taxonomy';
 import { TaxonomyPicker } from '../bank/TaxonomyPicker';
+import type { PaperDetail } from '@hongbi/schema';
 import { Check, AlertTriangle, X } from 'lucide-react';
 import { Button, Textarea } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
+import { isMathVectorFigureKind } from '@/lib/format';
 
 import { SOLID_FOCUS_RING } from './editorFocus';
 import { hasSolutionText, savePartAnswersNotice } from './questionFields';
@@ -10,23 +12,35 @@ import type { QuestionEditor } from './useQuestionEditor';
 
 export function SolutionFields({ editor }: { editor: QuestionEditor }) {
   const {
-    question, baseQuestion, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex, knowledgePoints,
-    setKnowledgePoints, partDrafts, setConfirmAnswerOpen, reverifyNotice, setReverifyNotice, saveMutation,
-    confirmAnswerMutation, answerRows, partAnswersDirty,
+    paperId, queryClient, question, baseQuestion, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex,
+    knowledgePoints, setKnowledgePoints, partDrafts, setConfirmAnswerOpen, reverifyNotice, setReverifyNotice,
+    saveMutation, confirmAnswerMutation, answerRows, partAnswersDirty,
   } = editor;
   const poolId = baseQuestion.questionId;
   const subjects = useTaxonomySubjects(poolId ? [poolId] : []);
   const subject = poolId ? subjects.data?.[0] : editor.subject.trim();
   const hasConfirmableSolution = hasSolutionText(answerLatex, analysisLatex, partDrafts);
   const hasSavedSolution = hasSolutionText(baseQuestion.answerLatex, baseQuestion.analysisLatex, baseQuestion.parts);
-  const needsTeacherConfirm =
-    !baseQuestion.answerSource ||
-    baseQuestion.answerSource === 'none' ||
-    baseQuestion.answerSource === 'ai_generated' ||
-    Boolean(baseQuestion.poolStatus && baseQuestion.poolStatus !== 'verified');
+  const isAnswerConfirmed = baseQuestion.answerSource === 'teacher' || baseQuestion.answerSource === 'official';
+  const solutionDirty =
+    answerLatex.trim() !== baseQuestion.answerLatex.trim() ||
+    analysisLatex.trim() !== baseQuestion.analysisLatex.trim() ||
+    partAnswersDirty;
+  const hasPendingPoolStatus = Boolean(baseQuestion.poolStatus && baseQuestion.poolStatus !== 'verified');
   const showConfirmation =
     baseQuestion.answerSource === 'ai_generated' ||
-    (needsTeacherConfirm && (hasConfirmableSolution || hasSavedSolution));
+    ((!isAnswerConfirmed || (hasPendingPoolStatus && solutionDirty)) &&
+      (hasConfirmableSolution || hasSavedSolution));
+  const showConfirmedPendingNotice = isAnswerConfirmed && !solutionDirty && hasPendingPoolStatus;
+  const isMissingFigure =
+    baseQuestion.poolStatus === 'incomplete' ||
+    (isMathVectorFigureKind(baseQuestion.figureKind) && !baseQuestion.figureSvg?.trim()) ||
+    Boolean(baseQuestion.parts?.some((p) => isMathVectorFigureKind(p.figureKind) && !p.figureSvg?.trim()));
+  const isDraftPaper = queryClient.getQueryData<PaperDetail>(['paper', paperId])?.sourceKind === 'draft';
+  const confirmedPendingText =
+    isMissingFigure && !isDraftPaper
+      ? '答案已审定 · 完成配图重绘/审校后自动入正式题库'
+      : '答案已审定（待试卷转正或配图审校后入正式库）';
   return (
     <>
       <div>
@@ -45,6 +59,16 @@ export function SolutionFields({ editor }: { editor: QuestionEditor }) {
             )}
             {showConfirmation && partAnswersDirty && (
               <span role="status" className="text-xs text-[var(--verdict-review)]">{savePartAnswersNotice}</span>
+            )}
+            {showConfirmedPendingNotice && (
+              <span
+                role="status"
+                data-slot="answer-confirmed-pending-badge"
+                className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[12px] text-[var(--ink-secondary)]"
+              >
+                <Check className="h-3 w-3 shrink-0 text-[var(--verdict-correct)]" />
+                {confirmedPendingText}
+              </span>
             )}
             {showConfirmation && (
               <Button

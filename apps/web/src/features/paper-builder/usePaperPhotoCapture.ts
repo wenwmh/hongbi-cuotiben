@@ -11,6 +11,7 @@ import {
 } from '@/lib/files';
 import { resolveCorrectionImageMime } from '@/lib/mistakesApi';
 import { parseOptionLinePrefix } from '@/components/CompositeQuestionView';
+import { resolvePhotoAnswerSource } from '../papers/poolPhotoHelpers';
 import { useSubmitLock } from '@/lib/useSubmitLock';
 import { useToast } from '@/app/providers';
 
@@ -55,6 +56,7 @@ export function usePaperPhotoCapture({
   const [optionsText, setOptionsText] = useState('');
   const [answerLatex, setAnswerLatex] = useState('');
   const [analysisLatex, setAnalysisLatex] = useState('');
+  const [answerConfirmed, setAnswerConfirmed] = useState(false);
   const [knowledgePoints, setKnowledgePoints] = useState<string[]>([]);
   const [figureCaption, setFigureCaption] = useState('');
   const [keepCroppedFigure, setKeepCroppedFigure] = useState(true);
@@ -74,6 +76,7 @@ export function usePaperPhotoCapture({
     setOptionsText('');
     setAnswerLatex('');
     setAnalysisLatex('');
+    setAnswerConfirmed(false);
     setKnowledgePoints([]);
     setFigureCaption('');
     setKeepCroppedFigure(true);
@@ -99,6 +102,7 @@ export function usePaperPhotoCapture({
       setOptionsText(res.question.optionsJson.join('\n'));
       setAnswerLatex(res.question.answerLatex);
       setAnalysisLatex(res.question.analysisLatex);
+      setAnswerConfirmed(false);
       setKnowledgePoints(res.question.knowledgePoints);
       setFigureCaption(res.question.figureCaption ?? '');
       setKeepCroppedFigure(Boolean(res.croppedFigure));
@@ -199,6 +203,13 @@ export function usePaperPhotoCapture({
         kind === 'choice' &&
         !isInStemGraphic &&
         Boolean(recognized?.croppedOptionFigures?.length);
+      const resolvedAnswerSource = resolvePhotoAnswerSource(
+        recQ,
+        answerLatex,
+        analysisLatex,
+        answerConfirmed,
+        true,
+      );
       return api.addPaperQuestion(paperId, {
         no: trimmedNo,
         kind,
@@ -212,7 +223,7 @@ export function usePaperPhotoCapture({
         ...(recQ?.parts?.length ? { parts: recQ.parts } : {}),
         answerLatex: answerLatex.trim(),
         analysisLatex: analysisLatex.trim(),
-        ...(recQ?.answerSource ? { answerSource: recQ.answerSource } : {}),
+        ...(resolvedAnswerSource ? { answerSource: resolvedAnswerSource } : {}),
         ...(recQ?.figureKind ? { figureKind: recQ.figureKind } : {}),
         ...(recQ?.diagramSpec !== undefined ? { diagramSpec: recQ.diagramSpec } : {}),
         ...(recQ?.figureSvg !== undefined ? { figureSvg: recQ.figureSvg } : {}),
@@ -243,6 +254,7 @@ export function usePaperPhotoCapture({
     open, onOpenChange, fileInputRef, saveLock, dragOver, setDragOver, sourcePreviewUrl,
     recognized, no, setNo, kind, setKind, maxScoreText, setMaxScoreText, stemLatex, setStemLatex,
     optionsText, setOptionsText, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex,
+    answerConfirmed, setAnswerConfirmed,
     knowledgePoints, setKnowledgePoints, figureCaption, setFigureCaption, keepCroppedFigure, setKeepCroppedFigure,
     formError, setFormError, recognizeMutation, handleImageFile, saveMutation, busy, similarList,
   };

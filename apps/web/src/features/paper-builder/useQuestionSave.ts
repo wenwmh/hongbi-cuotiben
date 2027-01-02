@@ -14,6 +14,7 @@ import {
 
 import type { QuestionForm } from './useQuestionForm';
 import { hasSolutionText, hasUnsavedPartAnswers, savePartAnswersNotice } from './questionFields';
+import { buildForkVariantPatch, mergePaperQuestionMeta } from './questionSaveHelpers';
 
 export function useQuestionSave(form: QuestionForm) {
   const {
@@ -157,7 +158,8 @@ export function useQuestionSave(form: QuestionForm) {
         const next: PaperQuestion = {
           ...prev, answerLatex: updated.answerLatex, analysisLatex: updated.analysisLatex,
           answerSource: updated.answerSource, updatedAt: updated.updatedAt ?? prev.updatedAt,
-          ...(updated.poolStatus !== undefined ? { poolStatus: updated.poolStatus } : {}),
+          sourcePage: updated.sourcePage ?? prev.sourcePage,
+          ...(updated.poolStatus ? { poolStatus: updated.poolStatus } : {}),
         };
         baseQuestionRef.current = next;
         return next;
@@ -166,12 +168,20 @@ export function useQuestionSave(form: QuestionForm) {
         prev
           ? {
               ...prev,
-              questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+              questions: prev.questions.map((q) =>
+                q.id === updated.id ? mergePaperQuestionMeta(q, updated) : q,
+              ),
             }
           : prev,
       );
       refreshSharedQuestion(queryClient);
-      push(`已确认第 ${updated.no.trim()} 题参考答案（来源：教师审定）`, 'success');
+      const pendingPool = Boolean(updated.poolStatus && updated.poolStatus !== 'verified');
+      push(
+        pendingPool
+          ? `已确认第 ${updated.no.trim()} 题参考答案（完成配图审校/试卷转正后入正式题库）`
+          : `已确认第 ${updated.no.trim()} 题参考答案（来源：教师审定）`,
+        'success',
+      );
     },
     onError: (err) => {
       if (isQuestionVersionConflictError(err)) return;
@@ -197,33 +207,7 @@ export function useQuestionSave(form: QuestionForm) {
       ) {
         throw new ApiError(412, '题库原题已变更');
       }
-      const answerEdited = draft.answerLatex !== baseSnap.answerLatex.trim();
-      const keepSource = Boolean(draft.parts?.some((p) => p.answerLatex.trim())) ||
-        (draft.kind === 'written' && hasSolutionText('', draft.analysisLatex, draft.parts));
-      const nextAnswerSource = answerEdited && draft.answerLatex
-        ? ('teacher' as const)
-        : answerEdited && !draft.answerLatex && !keepSource ? ('none' as const) : (baseSnap.answerSource ?? 'none');
-      const patch = {
-        editMode: 'fork_variant' as const,
-        expectedUpdatedAt,
-        rebindPaperItemId: question.id,
-        kind: draft.kind,
-        defaultMaxScore: draft.maxScore,
-        stemLatex: draft.stemLatex,
-        optionsJson: draft.optionsJson,
-        ...(draft.isGraphicChoiceMode ? { structuredOptions: [] } : {}),
-        optionLayout: draft.optionLayout,
-        parts: draft.parts,
-        answerLatex: draft.answerLatex,
-        analysisLatex: draft.analysisLatex,
-        answerSource: nextAnswerSource,
-        ...(draft.editedFigureFields.has('figureSvg') ? { figureSvg: draft.figureSvg } : {}),
-        ...(draft.editedFigureFields.has('figureTikz') ? { figureTikz: draft.figureTikz } : {}),
-        ...(draft.editedFigureFields.has('figureCaption') ? { figureCaption: draft.figureCaption } : {}),
-        ...(draft.editedFigureFields.has('figureMode') ? { figureMode: draft.figureMode } : {}),
-        knowledgePoints: draft.knowledgePoints,
-        rubric: draft.rubric,
-      };
+      const patch = buildForkVariantPatch(baseSnap, draft, expectedUpdatedAt, question.id);
       const forkedRes = await api.updatePoolQuestion(baseSnap.questionId, patch);
       const forked = 'question' in forkedRes ? forkedRes.question : forkedRes;
       if (draft.no === baseSnap.no.trim()) {

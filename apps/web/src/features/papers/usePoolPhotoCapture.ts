@@ -2,48 +2,21 @@ import { useCreatingTopic } from '../bank/taxonomy';
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  normalizeQuestionNo,
   poolQuestionReference,
   sameQuestionSolution,
   type Paper,
-  type PaperQuestion,
   type PoolQuestionView,
 } from '@hongbi/schema';
 import { api, ApiError } from '@/lib/api';
 import { initialDraft, photoTopics, usePoolPhotos, type PoolPhotoDraft, type PoolPhotoItem } from './PoolPhotoSession';
+import {
+  canAutoVerifyPhotoQuestion,
+  computeNextAvailablePaperNo,
+  describeSolution,
+  isRejected,
+  resolvePhotoAnswerSource,
+} from './poolPhotoHelpers';
 import { useSubmitLock } from '@/lib/useSubmitLock';
-
-function isRejected(error: unknown) {
-  return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
-}
-
-function describeSolution(question: PoolQuestionView) {
-  return `当前题库答案「${question.answerLatex || '空'}」，解析「${question.analysisLatex || '空'}」。`;
-}
-
-function computeNextAvailablePaperNo(
-  existingQuestions: readonly PaperQuestion[],
-  preferred?: string | null,
-): string {
-  const used = new Set(existingQuestions.map((q) => normalizeQuestionNo(q.no)));
-  const trimmed = preferred?.trim();
-  if (trimmed && !used.has(normalizeQuestionNo(trimmed))) {
-    return trimmed;
-  }
-  let maxNum = 0;
-  for (const q of existingQuestions) {
-    const m = q.no.trim().match(/^(\d+)/);
-    if (m) {
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && n > maxNum) maxNum = n;
-    }
-  }
-  let candidate = Math.max(1, maxNum + 1);
-  while (used.has(normalizeQuestionNo(String(candidate)))) {
-    candidate += 1;
-  }
-  return String(candidate);
-}
 
 export type PhotoCaptureOptions = {
   open: boolean;
@@ -121,11 +94,9 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
       const inlineFigure =
         keepCroppedFigure && recognized?.croppedFigure ? recognized.croppedFigure : undefined;
       const recQ = recognized?.question;
-      const resolvedAnswerSource = answerLatex.trim()
-        ? recQ?.answerSource && answerLatex.trim() === recQ.answerLatex.trim()
-          ? recQ.answerSource
-          : ('teacher' as const)
-        : (recQ?.answerSource ?? ('none' as const));
+      const resolvedAnswerSource =
+        resolvePhotoAnswerSource(recQ, answerLatex, analysisLatex, draft.answerConfirmed) ?? 'none';
+      const canAutoVerify = canAutoVerifyPhotoQuestion(resolvedAnswerSource, analysisLatex, recQ);
       const sharedRichFields = {
         ...(isGraphicOptions
           ? { structuredOptions: [] }
@@ -146,6 +117,7 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
       const actions: string[] = [];
       let result = poolResult;
       let selected = reference;
+      let createdPoolStatus: PoolQuestionView['poolStatus'] | undefined;
       const solution = { answerLatex: answerLatex.trim(), analysisLatex: analysisLatex.trim(), parts: recQ?.parts ?? [] };
       if (!pooled) {
         if (activePhoto && !await photos.beginSubmission(activePhoto.id)) return;
@@ -153,7 +125,7 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
         let mismatch = '';
         try {
           created = await api.createPoolQuestion({
-            poolStatus: 'verified',
+            ...(canAutoVerify ? { poolStatus: 'verified' as const } : {}),
             subject: subject.trim(),
             kind,
             defaultMaxScore: maxScore,
@@ -167,13 +139,20 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
             inlineFigure,
             deduplicate: !draft.keepSeparate,
           });
-          if (created?.question?.poolStatus !== 'verified' || typeof created.reused !== 'boolean') {
+          const returnedStatus = created?.question?.poolStatus;
+          if (
+            !created?.question?.id ||
+            !returnedStatus ||
+            !['verified', 'candidate', 'incomplete'].includes(returnedStatus) ||
+            typeof created.reused !== 'boolean'
+          ) {
             throw new Error('未收到入库确认');
           }
           if (!sameQuestionSolution(created.question, solution)) {
             mismatch = `回执与原稿的答案或解析不一致。${describeSolution(created.question)}`;
             throw new Error(mismatch);
           }
+          createdPoolStatus = returnedStatus;
           selected = poolQuestionReference.parse({ questionId: created.question.id, questionVersion: created.questionVersion });
         } catch (error) {
           const rejected = isRejected(error);
@@ -184,10 +163,22 @@ export function usePoolPhotoCapture({ open, papers, onCreated }: PhotoCaptureOpt
         }
         if (!photos.isCurrent() || (activePhoto && !photos.find(activePhoto.id))) return;
         result = created.reused ? 'reused' : 'created';
-        actions.push(created.reused ? '已复用题库已有题目' : '已存入题库');
+        const isPendingPool = createdPoolStatus === 'candidate' || createdPoolStatus === 'incomplete';
+        actions.push(
+          isPendingPool
+            ? created.reused
+              ? '已复用待审题库已有题目（确认答案/配图后转入正式库）'
+              : '已存入待审题库（确认答案/配图后转入正式库）'
+            : created.reused
+              ? '已复用题库已有题目'
+              : '已存入题库',
+        );
         onCreated(created.question, created.reused);
       }
-      if (target) {
+      if (target && createdPoolStatus === 'incomplete') {
+        void queryClient.invalidateQueries({ queryKey: ['pool-questions'] });
+        actions.push(`因配图尚未完备，请先在题库完成配图重绘后再加入《${target.title}》`);
+      } else if (target) {
         if (!selected) throw new Error('题目版本无法确认，请核对题库和目标试卷。');
         const targetNo =
           paperQuestionNo.trim() ||

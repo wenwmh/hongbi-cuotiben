@@ -191,7 +191,53 @@ it('复合题仅子问含解析且 candidate+none，或已标 teacher 但未 ver
   }));
 
   rerender(<AppProviders><Editor key={teacherUnverified.id} current={teacherUnverified} /></AppProviders>);
-  expect(await screen.findByRole('button', { name: /确认参考答案/ })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: /确认参考答案/ })).not.toBeInTheDocument();
+  expect(await screen.findByText('答案已审定（待试卷转正或配图审校后入正式库）')).toBeInTheDocument();
+});
+
+// @regression HB-REG-CARBON-WAVE3-20270101
+it('缺矢量图正式卷或草稿卷确认参考答案后隐藏重复按钮并给出待转正提示', async () => {
+  const { QueryClient } = await import('@tanstack/react-query');
+  const incompleteGeo = paperQuestion.parse({
+    id: 'geo-inc-1', paperId: 'paper-formal', ownerId: 'owner', orderIndex: 0, no: '12',
+    kind: 'written', stemLatex: '如图，求角度', answerLatex: '30°', analysisLatex: '由三角形内角和得 30°',
+    answerSource: 'ai_generated', poolStatus: 'incomplete', figureKind: 'geometry', figureSvg: null,
+    parts: [], createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  });
+  const update = vi.spyOn(api, 'updatePaperQuestion').mockResolvedValueOnce({
+    ...incompleteGeo, answerSource: 'teacher', poolStatus: 'incomplete', updatedAt: '2026-12-02T00:00:00Z',
+  });
+  const formalClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  formalClient.setQueryData(['paper', 'paper-formal'], {
+    id: 'paper-formal', sourceKind: 'library', questions: [incompleteGeo],
+  });
+  const { rerender } = render(
+    <AppProviders client={formalClient}><Editor key="formal" current={incompleteGeo} /></AppProviders>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /确认参考答案/ }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认设为教师审定答案' }));
+  await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText('已确认第 12 题参考答案（完成配图审校/试卷转正后入正式题库）')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /确认参考答案/ })).not.toBeInTheDocument();
+  expect(screen.getByText('答案已审定 · 完成配图重绘/审校后自动入正式题库')).toBeInTheDocument();
+
+  // 草稿卷即使非缺图，确认后同样展示草稿待转正说明而不重复常亮按钮
+  const draftQ = paperQuestion.parse({
+    ...incompleteGeo, id: 'draft-q-1', paperId: 'paper-draft', answerSource: 'teacher',
+    poolStatus: 'candidate', figureKind: 'none', figureSvg: null,
+  });
+  const draftClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  draftClient.setQueryData(['paper', 'paper-draft'], {
+    id: 'paper-draft', sourceKind: 'draft', questions: [draftQ],
+  });
+  rerender(<AppProviders client={draftClient}><Editor key="draft" current={draftQ} /></AppProviders>);
+  expect(screen.queryByRole('button', { name: /确认参考答案/ })).not.toBeInTheDocument();
+  expect(await screen.findByText('答案已审定（待试卷转正或配图审校后入正式库）')).toBeInTheDocument();
+
+  // 教师在待审态修改答案文本后重新出现确认按钮
+  fireEvent.change(screen.getByLabelText('参考答案'), { target: { value: '45°' } });
+  expect(screen.getByRole('button', { name: /确认参考答案/ })).toBeEnabled();
 });
 
 // @regression HB-REG-CARBON-WAVE3-20270101

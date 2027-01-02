@@ -1806,4 +1806,216 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       '/api/results/res-part-only/slice?v=results%2Fres-part-only%2Fslice-v2.webp',
     );
   });
+
+  // @regression HB-REG-CARBON-WAVE3-20270101
+  it('题库拍照录题：AI 拟答未勾选确认时不传 poolStatus: verified 并支持 candidate 入库加卷；按照片独立保存勾选确认且缺矢量图跳过自动加卷', async () => {
+    const aiRec = (no: string, stem: string, extra?: Record<string, unknown>) => ({
+      question: {
+        title: `AI 题 ${no}`,
+        no,
+        kind: 'written' as const,
+        maxScore: 6,
+        stemLatex: stem,
+        optionsJson: [],
+        optionLayout: 'auto' as const,
+        parts: [],
+        answerLatex: '答案甲',
+        analysisLatex: 'AI 解析过程',
+        answerSource: 'ai_generated' as const,
+        knowledgePoints: ['勾股定理'],
+        figure_bbox: null,
+        figureCaption: null,
+        figureKind: 'none' as const,
+        figureSvg: null,
+        figureMode: 'auto' as const,
+        ...extra,
+      },
+      croppedFigure: null,
+      similarPaperQuestions: [],
+      similarMistakes: [],
+    });
+
+    mockApi.recognizeQuestion
+      .mockResolvedValueOnce(aiRec('21', '题干一：AI 拟答默认待审'))
+      .mockResolvedValueOnce(aiRec('2', '题干二：勾选确认后直入正式库'))
+      .mockResolvedValueOnce(aiRec('21', '题干三：缺矢量图禁止直入正式库', { figureKind: 'geometry', figureSvg: null }));
+
+    const ver = 'b'.repeat(64);
+    mockApi.createPoolQuestion
+      .mockResolvedValueOnce({
+        question: { ...samplePoolGeometry, id: 'pool-cand-1', poolStatus: 'candidate', answerLatex: '答案甲', analysisLatex: 'AI 解析过程', parts: [] },
+        questionVersion: ver,
+        reused: false,
+      })
+      .mockResolvedValueOnce({
+        question: { ...samplePoolGeometry, id: 'pool-ver-2', poolStatus: 'verified', answerLatex: '答案甲', analysisLatex: 'AI 解析过程', parts: [] },
+        questionVersion: ver,
+        reused: false,
+      })
+      .mockResolvedValueOnce({
+        question: { ...samplePoolGeometry, id: 'pool-inc-3', poolStatus: 'incomplete', answerLatex: '答案甲', analysisLatex: 'AI 解析过程', figureSvg: null, parts: [] },
+        questionVersion: ver,
+        reused: false,
+      });
+    mockApi.addPaperQuestion.mockResolvedValueOnce({
+      ...sampleCompositePaperDetail.questions[0],
+      id: 'added-cand-1',
+      paperId: 'paper-comp-1',
+      questionId: 'pool-cand-1',
+      no: '22',
+      answerLatex: '答案甲',
+      analysisLatex: 'AI 解析过程',
+      parts: [],
+    });
+
+    const onCreated = vi.fn();
+    renderWithProviders(
+      <PoolPhotoCaptureDialog
+        open
+        onOpenChange={vi.fn()}
+        papers={[{ ...assembledPaper, id: 'paper-comp-1', title: '八年级期中试卷' }]}
+        onCreated={onCreated}
+      />,
+    );
+
+    const fileInput = screen.getByLabelText('选择单题图片入库');
+    fireEvent.change(fileInput, {
+      target: {
+        files: [
+          new File(['1'], 'ai1.jpg', { type: 'image/jpeg' }),
+          new File(['2'], 'ai2.jpg', { type: 'image/jpeg' }),
+          new File(['3'], 'ai3.jpg', { type: 'image/jpeg' }),
+        ],
+      },
+    });
+    await screen.findByDisplayValue('题干一：AI 拟答默认待审');
+
+    // 第 1 张：默认未勾选确认，切换去第 2 张勾选后切回第 1 张仍为未勾选
+    const confirmLabel = '已人工核对参考答案与解析（直接入正式题库）';
+    expect(screen.getByRole('checkbox', { name: confirmLabel })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: /2\. ai2\.jpg/ }));
+    await screen.findByDisplayValue('题干二：勾选确认后直入正式库');
+    fireEvent.click(screen.getByRole('checkbox', { name: confirmLabel }));
+    expect(screen.getByRole('checkbox', { name: confirmLabel })).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /1\. ai1\.jpg/ }));
+    await screen.findByDisplayValue('题干一：AI 拟答默认待审');
+    expect(screen.getByRole('checkbox', { name: confirmLabel })).not.toBeChecked();
+
+    // 第 1 张勾选加卷后直接提交：不得传 poolStatus: 'verified'，后端返 candidate 正常成功并继续加卷
+    fireEvent.click(screen.getByText(/同时加入现有试卷/));
+    const trigger1 = await screen.findByRole('combobox', { name: '选择目标试卷' });
+    fireEvent.pointerDown(trigger1, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger1);
+    fireEvent.click(await screen.findByRole('option', { name: '八年级期中试卷' }));
+    await waitFor(() => expect(screen.getByLabelText('加入试卷题号')).toHaveValue('22'));
+    fireEvent.click(screen.getByRole('button', { name: '存入题库并加入试卷' }));
+
+    await waitFor(() => expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(1));
+    expect(mockApi.createPoolQuestion.mock.calls[0][0]).not.toHaveProperty('poolStatus');
+    expect(mockApi.createPoolQuestion.mock.calls[0][0]).toMatchObject({ answerSource: 'ai_generated' });
+    await waitFor(() => expect(mockApi.addPaperQuestion).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/已存入待审题库（确认答案\/配图后转入正式库）/)).toBeInTheDocument();
+
+    // 第 2 张：此前已勾选确认，直接发送 answerSource: 'teacher' 且 poolStatus: 'verified'
+    fireEvent.click(screen.getByRole('button', { name: /2\. ai2\.jpg/ }));
+    await screen.findByDisplayValue('题干二：勾选确认后直入正式库');
+    expect(screen.getByRole('checkbox', { name: confirmLabel })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: '存入题库' }));
+    await waitFor(() => expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(2));
+    expect(mockApi.createPoolQuestion.mock.calls[1][0]).toMatchObject({
+      answerSource: 'teacher',
+      poolStatus: 'verified',
+    });
+
+    // 第 3 张：即使勾选核对答案，数理矢量图缺 figureSvg 也不得传 poolStatus: 'verified'；且勾选加卷时跳过 addPaperQuestion 并提示重绘
+    fireEvent.click(screen.getByRole('button', { name: /3\. ai3\.jpg/ }));
+    await screen.findByDisplayValue('题干三：缺矢量图禁止直入正式库');
+    fireEvent.click(screen.getByRole('checkbox', { name: confirmLabel }));
+    fireEvent.click(screen.getByText(/同时加入现有试卷/));
+    const trigger3 = await screen.findByRole('combobox', { name: '选择目标试卷' });
+    fireEvent.pointerDown(trigger3, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger3);
+    fireEvent.click(await screen.findByRole('option', { name: '八年级期中试卷' }));
+    await waitFor(() => expect(screen.getByLabelText('加入试卷题号')).toHaveValue('22'));
+    fireEvent.click(screen.getByRole('button', { name: '存入题库并加入试卷' }));
+    await waitFor(() => expect(mockApi.createPoolQuestion).toHaveBeenCalledTimes(3));
+    expect(mockApi.createPoolQuestion.mock.calls[2][0]).not.toHaveProperty('poolStatus');
+    expect(mockApi.createPoolQuestion.mock.calls[2][0]).toMatchObject({ answerSource: 'teacher' });
+    expect(mockApi.addPaperQuestion).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/请先在题库完成配图重绘后再加入《八年级期中试卷》/)).toBeInTheDocument();
+  });
+
+  // @regression HB-REG-CARBON-WAVE3-20270101
+  it('校对台拍照加题：证明题仅修改解析或勾选确认时置 answerSource 为 teacher，未确认保留 ai_generated', async () => {
+    mockApi.recognizeQuestion.mockResolvedValue({
+      question: {
+        title: '证明题',
+        no: '22',
+        kind: 'written',
+        maxScore: 8,
+        stemLatex: '求证 $AB=CD$。',
+        optionsJson: [],
+        optionLayout: 'auto',
+        parts: [],
+        answerLatex: '',
+        analysisLatex: 'AI 证明过程',
+        answerSource: 'ai_generated',
+        knowledgePoints: [],
+        figure_bbox: null,
+        figureCaption: null,
+        figureKind: 'none',
+        figureSvg: null,
+        figureMode: 'auto',
+      },
+      croppedFigure: null,
+      similarPaperQuestions: [],
+      similarMistakes: [],
+    });
+    mockApi.addPaperQuestion.mockResolvedValue({
+      ...sampleCompositePaperDetail.questions[0],
+      id: 'pq-proof-new',
+      no: '22',
+    });
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/papers/:paperId" element={<PaperEditorPage />} />
+      </Routes>,
+      ['/papers/paper-comp-1'],
+    );
+
+    const photoFile = new File(['proof'], 'proof.jpg', { type: 'image/jpeg' });
+    // 1. 未确认、未改解析 -> 保留 ai_generated
+    fireEvent.click((await screen.findAllByRole('button', { name: /拍照录题/ }))[0]);
+    const dialog1 = await screen.findByRole('dialog');
+    fireEvent.change(dialog1.querySelector('input[type="file"][accept^="image/"]')!, { target: { files: [photoFile] } });
+    await screen.findByDisplayValue('AI 证明过程');
+    fireEvent.click(screen.getByRole('button', { name: '加入当前试卷' }));
+    await waitFor(() => expect(mockApi.addPaperQuestion).toHaveBeenCalledTimes(1));
+    expect(mockApi.addPaperQuestion.mock.calls[0][1]).toMatchObject({ answerSource: 'ai_generated' });
+
+    // 2. 亲手修改解析且非空 -> 设置 teacher
+    fireEvent.click(screen.getAllByRole('button', { name: /拍照录题/ })[0]);
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.change(dialog2.querySelector('input[type="file"][accept^="image/"]')!, { target: { files: [photoFile] } });
+    const analysisBox = await screen.findByDisplayValue('AI 证明过程');
+    fireEvent.change(analysisBox, { target: { value: '教师修订后的证明过程' } });
+    fireEvent.click(screen.getByRole('button', { name: '加入当前试卷' }));
+    await waitFor(() => expect(mockApi.addPaperQuestion).toHaveBeenCalledTimes(2));
+    expect(mockApi.addPaperQuestion.mock.calls[1][1]).toMatchObject({
+      answerSource: 'teacher',
+      analysisLatex: '教师修订后的证明过程',
+    });
+
+    // 3. 不改文本但勾选核对确认框 -> 设置 teacher
+    fireEvent.click(screen.getAllByRole('button', { name: /拍照录题/ })[0]);
+    const dialog3 = await screen.findByRole('dialog');
+    fireEvent.change(dialog3.querySelector('input[type="file"][accept^="image/"]')!, { target: { files: [photoFile] } });
+    await screen.findByDisplayValue('AI 证明过程');
+    fireEvent.click(screen.getByRole('checkbox', { name: '已人工核对参考答案与解析（直接入正式题库）' }));
+    fireEvent.click(screen.getByRole('button', { name: '加入当前试卷' }));
+    await waitFor(() => expect(mockApi.addPaperQuestion).toHaveBeenCalledTimes(3));
+    expect(mockApi.addPaperQuestion.mock.calls[2][1]).toMatchObject({ answerSource: 'teacher' });
+  });
 });

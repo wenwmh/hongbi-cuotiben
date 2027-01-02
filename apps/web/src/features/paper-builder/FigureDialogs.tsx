@@ -6,6 +6,7 @@ import { FigureRecropModal } from '@/components/FigureRecropModal';
 import { RedrawFigureModal } from '@/components/RedrawFigureModal';
 
 import type { QuestionEditor } from './useQuestionEditor';
+import { mergePaperQuestionMeta } from './questionSaveHelpers';
 
 export function FigureDialogs({ editor }: { editor: QuestionEditor }) {
   const {
@@ -47,6 +48,8 @@ export function FigureDialogs({ editor }: { editor: QuestionEditor }) {
                 figureMode: updated.figureMode,
                 figureImageKey: updated.figureImageKey,
                 ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+                ...(updated.poolStatus ? { poolStatus: updated.poolStatus } : {}),
+                ...(updated.sourcePage != null ? { sourcePage: updated.sourcePage } : {}),
               };
               baseQuestionRef.current = next;
               return next;
@@ -55,7 +58,9 @@ export function FigureDialogs({ editor }: { editor: QuestionEditor }) {
               prev
                 ? {
                     ...prev,
-                    questions: prev.questions.map((q) => (q.id === updated.id ? updated : q)),
+                    questions: prev.questions.map((q) =>
+                      q.id === updated.id ? mergePaperQuestionMeta(q, updated) : q,
+                    ),
                   }
                 : prev,
             );

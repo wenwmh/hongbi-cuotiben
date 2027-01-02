@@ -5,6 +5,7 @@ import { Field, Input, Select, Textarea } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
 import { QUESTION_KIND_LABEL } from '@/lib/format';
 import { PhotoComparison } from './PhotoComparison';
+import { needsAiAnswerConfirmation } from './poolPhotoHelpers';
 import { photoTopics, type PoolPhotoDraft, type PoolPhotoItem } from './PoolPhotoSession';
 
 export function PoolPhotoFields({
@@ -25,8 +26,9 @@ export function PoolPhotoFields({
   const recognized = activePhoto?.result;
   const {
     subject, kind, optionLayout, maxScoreText, stemLatex, optionsText, answerLatex,
-    analysisLatex, figureCaption, keepCroppedFigure,
+    analysisLatex, answerConfirmed, figureCaption, keepCroppedFigure,
   } = draft;
+  const showAiAnswerConfirm = needsAiAnswerConfirmation(recognized?.question, answerLatex, analysisLatex);
   return (
     <>
       {activePhoto?.status === 'stale' && activePhoto.draft && (
@@ -180,6 +182,18 @@ export function PoolPhotoFields({
             className="font-mono-data max-sm:text-[16px] sm:text-xs"
           />
         </Field>
+
+        {showAiAnswerConfirm && (
+          <label className="flex cursor-pointer items-center gap-2 rounded-[4px] border border-[var(--brand-border)] bg-[var(--brand-tint)]/60 px-3 py-2 text-xs text-[var(--ink-primary)]">
+            <input
+              type="checkbox"
+              checked={Boolean(answerConfirmed)}
+              onChange={(e) => edit({ answerConfirmed: e.target.checked })}
+              className="h-4 w-4 accent-[var(--brand)]"
+            />
+            <span>已人工核对参考答案与解析（直接入正式题库）</span>
+          </label>
+        )}
 
         {recognized?.croppedFigure && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-subtle)] p-3 text-xs">

@@ -1,4 +1,3 @@
-import { TaxonomyPicker } from '../bank/TaxonomyPicker';
 import type { PaperQuestion } from '@hongbi/schema';
 import { AlertTriangle, Camera, Upload } from 'lucide-react';
 import { QUESTION_KIND_LABEL } from '@/lib/format';
@@ -18,6 +17,7 @@ import { Checkbox } from '@/components/ui/controls';
 import { cn } from '@/components/ui/utils';
 
 import { SOLID_FOCUS_RING } from './editorFocus';
+import { PaperPhotoSolutionFields } from './PaperPhotoSolutionFields';
 import { usePaperPhotoCapture } from './usePaperPhotoCapture';
 
 export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCapture>[0]) {
@@ -26,6 +26,7 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
     open, onOpenChange, fileInputRef, saveLock, dragOver, setDragOver, sourcePreviewUrl,
     recognized, no, setNo, kind, setKind, maxScoreText, setMaxScoreText, stemLatex, setStemLatex,
     optionsText, setOptionsText, answerLatex, setAnswerLatex, analysisLatex, setAnalysisLatex,
+    answerConfirmed, setAnswerConfirmed,
     knowledgePoints, setKnowledgePoints, figureCaption, setFigureCaption, keepCroppedFigure, setKeepCroppedFigure,
     formError, setFormError, recognizeMutation, handleImageFile, saveMutation, busy, similarList,
   } = usePaperPhotoCapture(props);
@@ -267,26 +268,18 @@ export function PaperPhotoCaptureDialog(props: Parameters<typeof usePaperPhotoCa
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <Field label="参考答案">
-                <Textarea
-                  rows={2}
-                  value={answerLatex}
-                  onChange={(e) => setAnswerLatex(e.target.value)}
-                  className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
-                />
-              </Field>
-              <Field label="解题解析">
-                <Textarea
-                  rows={2}
-                  value={analysisLatex}
-                  onChange={(e) => setAnalysisLatex(e.target.value)}
-                  className={cn('font-mono-data sm:text-xs max-sm:text-[16px]', SOLID_FOCUS_RING)}
-                />
-              </Field>
-            </div>
-
-            <TaxonomyPicker key={subject} subject={subject} value={knowledgePoints} onChange={setKnowledgePoints} />
+            <PaperPhotoSolutionFields
+              subject={subject}
+              recognized={recognized}
+              answerLatex={answerLatex}
+              setAnswerLatex={setAnswerLatex}
+              analysisLatex={analysisLatex}
+              setAnalysisLatex={setAnalysisLatex}
+              answerConfirmed={answerConfirmed}
+              setAnswerConfirmed={setAnswerConfirmed}
+              knowledgePoints={knowledgePoints}
+              setKnowledgePoints={setKnowledgePoints}
+            />
           </div>
         )}
       </form>
