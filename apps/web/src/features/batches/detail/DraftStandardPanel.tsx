@@ -50,7 +50,7 @@ export function DraftStandardPanel({ detail, papers, draft }: {
   if (
     batch.paper ||
     (!ds &&
-      !(batch.solveBeforeGrade && !batch.referenceText.trim() && batch.referenceFiles.length === 0))
+      !(batch.solveBeforeGrade && !(batch.referenceText ?? '').trim() && (batch.referenceFiles?.length ?? 0) === 0))
   ) {
     return null;
   }

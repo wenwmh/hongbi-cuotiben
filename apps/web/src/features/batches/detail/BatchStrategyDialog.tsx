@@ -146,8 +146,8 @@ export function BatchStrategyDialog({ detail, strategy }: {
               无参考答案时，首卷忽略学生笔迹生成共享标准与采分点，同批答卷复用同一评分尺度
             </span>
             {(Boolean(batch.paper) ||
-              Boolean(batch.referenceText.trim()) ||
-              batch.referenceFiles.length > 0) && (
+              Boolean((batch.referenceText ?? '').trim()) ||
+              (batch.referenceFiles?.length ?? 0) > 0) && (
               <span className="mt-0.5 block text-xs text-[var(--verdict-review)]">
                 当前批次已关联正式试卷或附带参考答案，本开关仅在无卷无参考答案时自动触发
               </span>

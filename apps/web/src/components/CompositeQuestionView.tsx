@@ -74,9 +74,10 @@ export function CompositeQuestionView({
     parts?.some((p) => p.figureSvg?.trim() || p.figureImageKey || p.figureImageUrl) ||
       structuredOptions?.some((opt) => opt.figureSvg?.trim() || opt.figureImageKey),
   );
+  const safeStem = stemLatex ?? '';
   const expectsStemFigure =
     isMathVectorFigureKind(figureKind) ||
-    (/^\s*如图/.test(stemLatex.trim()) && figureKind !== 'none' && figureKind != null);
+    (/^\s*如图/.test(safeStem.trim()) && figureKind !== 'none' && figureKind != null);
   const isStemFigureMissing = !hasStemMedia && expectsStemFigure && !childHasMedia;
   const hasFigure = hasStemMedia || isStemFigureMissing;
   const effectiveContentClass = contentClassName ?? stemClassName;
@@ -86,7 +87,7 @@ export function CompositeQuestionView({
 
   const stemNode = (
     <div className={cn('leading-relaxed text-[var(--ink-primary)]', compact ? 'text-[13px]' : 'text-[14.5px]', contentClassName, stemClassName)}>
-      <MathText text={preventOrphanTrailingParens(stemLatex)} emptyFallback={emptyStemFallback} />
+      <MathText text={preventOrphanTrailingParens(safeStem)} emptyFallback={emptyStemFallback} />
     </div>
   );
   const optionsNode = (
