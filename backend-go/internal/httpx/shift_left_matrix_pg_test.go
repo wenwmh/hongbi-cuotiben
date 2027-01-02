@@ -214,6 +214,16 @@ func TestShiftLeft_ZeroLeakageAndTerminal409ContractMatrix(t *testing.T) {
 	// =========================================================================
 	// MATRIX 2: Terminal State Immutability & Verification Gate 409 Matrix
 	// =========================================================================
+	poolCreated := decodeJSON[struct {
+		Question struct {
+			ID string `json:"id"`
+		} `json:"question"`
+		QuestionVersion string `json:"questionVersion"`
+	}](t, f.do(http.MethodPost, "/questions", map[string]any{
+		"poolStatus": "verified", "subject": "数学", "kind": "written",
+		"defaultMaxScore": 5, "stemLatex": "左移题库引用题：$1+1$", "answerLatex": "2", "answerSource": "teacher",
+	}, tCookie, nil))
+
 	type gate409Probe struct {
 		name   string
 		method string
@@ -242,10 +252,10 @@ func TestShiftLeft_ZeroLeakageAndTerminal409ContractMatrix(t *testing.T) {
 			"no": "99", "kind": "written", "maxScore": 5, "stemLatex": "新增题", "answerLatex": "1",
 		}},
 		{"graded_paper_add_pool_ref_question", http.MethodPost, "/papers/p-sl-1/questions", map[string]any{
-			"questionId": "q-sl-unver", "no": "99", "maxScore": 4,
+			"questionId": poolCreated.Question.ID, "questionVersion": poolCreated.QuestionVersion, "no": "99", "maxScore": 5,
 		}},
 		{"graded_paper_split_question", http.MethodPost, "/papers/p-sl-1/questions/pq-sl-1/split", map[string]any{
-			"items": []map[string]any{
+			"parts": []map[string]any{
 				{"no": "1(1)", "kind": "written", "maxScore": 2, "stemLatex": "拆一"},
 				{"no": "1(2)", "kind": "written", "maxScore": 2, "stemLatex": "拆二"},
 			},
