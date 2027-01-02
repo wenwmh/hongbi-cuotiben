@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
+import { Archive, ChevronDown, Download, FileArchive, FileText } from 'lucide-react';
 import { triggerBlobDownload } from '@/lib/api';
-import { getSessionAbortSignal } from '@/lib/sessionChanges';
-import type { HistoryRow } from './assessment';
-import type { RedoScope } from './redoWord';
-import { ChevronDown, Download } from 'lucide-react';
+import { getSessionAbortSignal, StaleSessionError } from '@/lib/sessionChanges';
+import { paperExportApi, type WorksheetExportFormat } from '@/lib/paperExportApi';
 import { useToast } from '@/app/providers';
 import { Button } from '@/components/ui/primitives';
+import { OverflowMenu } from '@/components/ui/overflow-menu';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { paperExportApi, type WorksheetExportFormat } from '@/lib/paperExportApi';
-import { StaleSessionError } from '@/lib/sessionChanges';
+import type { HistoryRow } from './assessment';
+import type { RedoScope } from './redoWord';
 
 type WorksheetSource = { mistakeIds: string[] } | { questionResultIds: string[] };
 
@@ -105,57 +105,115 @@ export function WorksheetExportMenu({
   );
 }
 
-export function HistoryExportMenu({ classId, name, scope, selected, disabled }: {
+/**
+ * 班级级批量二刷卷打包按钮（归属左侧班级名册栏，不混入个人学生顶栏）。
+ */
+export function ClassRedoZipButton({
+  classId,
+  scope,
+  disabled,
+}: {
   classId?: string;
+  scope: RedoScope;
+  disabled: boolean;
+}) {
+  const { push } = useToast();
+  const [progress, setProgress] = useState('');
+  const download = useMutation({
+    mutationFn: async () => {
+      if (!classId) return;
+      const signal = getSessionAbortSignal();
+      const { classRedoArchive } = await import('./redoArchive');
+      signal.throwIfAborted();
+      const zip = await classRedoArchive(classId, scope, signal,
+        (done, total) => setProgress(`正在打包 ${done + 1} / ${total}`));
+      signal.throwIfAborted();
+      const sourceLabel = scope.source || '全部来源';
+      triggerBlobDownload(zip, [scope.className, scope.period, sourceLabel, '二刷卷.zip'].join('-'));
+    },
+    onError: (err) => push((err as Error).message || '全班二刷卷打包失败', 'error'),
+    onSettled: () => setProgress(''),
+  });
+  return (
+    <div className="space-y-1">
+      <Button
+        type="button"
+        size="sm"
+        variant="secondary"
+        disabled={!classId || disabled || download.isPending}
+        loading={download.isPending && !progress}
+        title="按当前时间、来源和考点筛选，每位有错题的学生一份 Word，附全班汇总清单"
+        className="w-full justify-center max-sm:min-h-[40px]"
+        onClick={() => download.mutate()}
+      >
+        <Archive className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span className="truncate">{progress || '打包全班二刷卷 ZIP'}</span>
+      </Button>
+      {download.error && (
+        <p role="alert" className="text-[12px] text-[var(--verdict-wrong)]">
+          {(download.error as Error).message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 个人错题导出菜单（合并 Word 与排版包两个选项，消灭仅 1 项的假下拉；0 题时不渲染）。
+ */
+export function HistoryExportMenu({
+  name,
+  scope,
+  selected,
+  disabled,
+}: {
   name: string;
   scope: RedoScope;
   selected: HistoryRow[];
   disabled: boolean;
 }) {
-  const [progress, setProgress] = useState('');
+  const { push } = useToast();
   const download = useMutation({
-    mutationFn: async (kind: 'word' | 'class' | 'tex') => {
+    mutationFn: async (kind: 'word' | 'tex') => {
       const signal = getSessionAbortSignal();
       const title = name + ' · 错题二刷练习卷';
       if (kind === 'tex') {
         return paperExportApi.downloadWorksheetExport({
           title, format: 'tex_zip', includeAnswers: false,
-          questionResultIds: selected.map(q => q.questionResultId),
+          questionResultIds: selected.map((q) => q.questionResultId),
         }, { signal });
-      }
-      if (kind === 'class' && classId) {
-        const { classRedoArchive } = await import('./redoArchive');
-        signal.throwIfAborted();
-        const zip = await classRedoArchive(classId, scope, signal,
-          (done, total) => setProgress(`正在生成第 ${done + 1} / ${total} 份`));
-        signal.throwIfAborted();
-        triggerBlobDownload(zip, [scope.className, scope.period, scope.source, '二刷卷.zip'].join('-'));
-        return;
       }
       const { redoWord } = await import('./redoWord');
       const doc = await redoWord(name, scope, selected);
       signal.throwIfAborted();
       triggerBlobDownload(doc, title + '.docx');
     },
-    onSettled: () => setProgress(''),
+    onError: (err) => push((err as Error).message || '导出失败', 'error'),
   });
+
+  if (!selected.length) return null;
   const busy = disabled || download.isPending;
-  return <>
-    <button className="hb-btn" disabled={!selected.length || busy} onClick={() => download.mutate('word')}>
-      <Download size={15} /> 导出无答案 Word · {selected.length} 题
-    </button>
-    <button className="hb-btn" disabled={!classId || busy} onClick={() => download.mutate('class')}
-      title="按当前时间、来源和考点筛选，每位有错题的学生一份 Word，附全班汇总清单">
-      {progress || '全班无答案二刷卷 ZIP'}
-    </button>
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button className="hb-btn" disabled={!selected.length || busy}>更多导出 <ChevronDown size={14} /></button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => download.mutate('tex')}>导出无答案 TeX 压缩包</DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-    {download.error && <p role="alert" className="hb-risk">{download.error.message}</p>}
-  </>;
+
+  return (
+    <OverflowMenu
+      label="导出文件"
+      ariaLabel="导出文件"
+      disabled={busy}
+      loading={download.isPending}
+      items={[
+        {
+          id: 'word',
+          label: '导出无答案 Word (.docx)',
+          icon: <FileText className="h-3.5 w-3.5" aria-hidden="true" />,
+          onSelect: () => download.mutate('word'),
+        },
+        {
+          id: 'tex',
+          label: '导出排版包 (.zip)',
+          icon: <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />,
+          onSelect: () => download.mutate('tex'),
+        },
+      ]}
+    />
+  );
 }

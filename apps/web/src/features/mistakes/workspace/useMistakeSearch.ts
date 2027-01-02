@@ -75,8 +75,9 @@ export function useMistakeSearch({ filters }: {
     return [...map.entries()].map(([value, label]) => ({ value, label }));
   }, [selectedClassId, classStudentsQuery.data, isUnfilteredBrowse, mistakesQuery.data, overviewQuery.data]);
 
-  const activeStudentLabel =
-    studentOptions.find((s) => s.value === selectedStudentId)?.label ?? selectedStudentId;
+  const activeStudentLabel = selectedStudentId
+    ? studentOptions.find((s) => s.value === selectedStudentId)?.label ?? '已选学生'
+    : null;
 
   // 单一混合搜索查询（有搜索词时统一调用 hybrid 混合检索并展示命中程度）
   const hybridSearchQuery = useQuery({

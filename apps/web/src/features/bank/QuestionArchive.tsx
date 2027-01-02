@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, ModalDialog } from '@/components/ui/primitives';
 import { exportQuestionArchive, importQuestionArchive } from '@/lib/taxonomyApi';
@@ -7,7 +7,15 @@ import { listQuestions } from './catalog';
 
 const limit = 200;
 
-export function QuestionArchive({ selected = [] }: { selected?: string[] }) {
+export interface QuestionArchiveHandle {
+  openExport: () => void;
+  openImport: () => void;
+}
+
+export const QuestionArchive = forwardRef<
+  QuestionArchiveHandle,
+  { selected?: string[]; headless?: boolean }
+>(function QuestionArchive({ selected = [], headless = false }, ref) {
   const file = useRef<HTMLInputElement>(null);
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -17,7 +25,7 @@ export function QuestionArchive({ selected = [] }: { selected?: string[] }) {
     queryFn: ({ signal }) => listQuestions({ poolStatus: 'all', summary: true, limit, offset }, signal),
     enabled: open && !selected.length,
   });
-  const ids = selected.length ? selected : page.data?.items.map(q => q.id) ?? [];
+  const ids = selected.length ? selected : page.data?.items.map((q) => q.id) ?? [];
   const transfer = useMutation({
     mutationFn: async (source: File | string[]) => {
       if (Array.isArray(source)) {
@@ -32,27 +40,50 @@ export function QuestionArchive({ selected = [] }: { selected?: string[] }) {
     },
     onSuccess: () => setOpen(false),
   });
+
+  const openExport = () => {
+    transfer.reset();
+    setOffset(0);
+    setOpen(true);
+  };
+  const openImport = () => file.current?.click();
+
+  useImperativeHandle(ref, () => ({ openExport, openImport }));
+
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <Button size="sm" variant="secondary" disabled={transfer.isPending}
-        onClick={() => { transfer.reset(); setOffset(0); setOpen(true); }}>
-        导出题库归档包 (ZIP)
-      </Button>
-      <Button size="sm" variant="secondary" disabled={transfer.isPending} onClick={() => file.current?.click()}>
-        导入题库归档包 (ZIP)
-      </Button>
-      <input ref={file} type="file" hidden accept=".zip,application/zip" aria-label="选择题库归档包"
-        onChange={event => {
+    <div className={headless ? 'contents' : 'flex flex-wrap items-center gap-2 text-sm'}>
+      {!headless && (
+        <>
+          <Button size="sm" variant="secondary" disabled={transfer.isPending} onClick={openExport}>
+            导出题库归档包 (ZIP)
+          </Button>
+          <Button size="sm" variant="secondary" disabled={transfer.isPending} onClick={openImport}>
+            导入题库归档包 (ZIP)
+          </Button>
+        </>
+      )}
+      <input
+        ref={file}
+        type="file"
+        hidden
+        accept=".zip,application/zip"
+        aria-label="选择题库归档包"
+        onChange={(event) => {
           const chosen = event.target.files?.[0];
           event.target.value = '';
           if (chosen) transfer.mutate(chosen);
-        }} />
-      {!open && transfer.isPending && <span role="status">正在导入…</span>}
-      {!open && transfer.data && <span role="status">{transfer.data}</span>}
-      {!open && transfer.error && <span role="alert">{transfer.error.message}</span>}
+        }}
+      />
+      {!open && transfer.isPending && <span role="status" className="text-[12px] text-[var(--ink-secondary)]">正在导入…</span>}
+      {!open && transfer.data && <span role="status" className="text-[12px] text-[var(--verdict-correct)]">{transfer.data}</span>}
+      {!open && transfer.error && <span role="alert" className="text-[12px] text-[var(--verdict-wrong)]">{transfer.error.message}</span>}
       {open && (
-        <ModalDialog open title="导出题库归档包" onClose={() => { setOpen(false); transfer.reset(); }}
-          preventClose={transfer.isPending}>
+        <ModalDialog
+          open
+          title="导出题库归档包"
+          onClose={() => { setOpen(false); transfer.reset(); }}
+          preventClose={transfer.isPending}
+        >
           <div className="space-y-3 text-sm">
             {selected.length ? <p>将导出勾选的 {selected.length} 道题。</p> : (
               <>
@@ -63,10 +94,8 @@ export function QuestionArchive({ selected = [] }: { selected?: string[] }) {
                     <p>共 {page.data.total} 道题，按最近更新时间导出第 {offset + 1} 至 {offset + ids.length} 题。</p>
                     {page.data.total > limit && (
                       <div className="flex gap-2">
-                        <Button variant="secondary" disabled={!offset || transfer.isPending}
-                          onClick={() => setOffset(offset - limit)}>上一组</Button>
-                        <Button variant="secondary" disabled={offset + limit >= page.data.total || transfer.isPending}
-                          onClick={() => setOffset(offset + limit)}>下一组</Button>
+                        <Button variant="secondary" disabled={!offset || transfer.isPending} onClick={() => setOffset(offset - limit)}>上一组</Button>
+                        <Button variant="secondary" disabled={offset + limit >= page.data.total || transfer.isPending} onClick={() => setOffset(offset + limit)}>下一组</Button>
                       </div>
                     )}
                   </>
@@ -75,11 +104,12 @@ export function QuestionArchive({ selected = [] }: { selected?: string[] }) {
             )}
             {ids.length > limit && <p role="alert">每包最多 200 题，请分批勾选。</p>}
             {transfer.error && <p role="alert">{transfer.error.message}</p>}
-            <Button disabled={!ids.length || ids.length > limit || transfer.isPending}
-              onClick={() => transfer.mutate(ids)}>{transfer.isPending ? '正在打包…' : '下载归档包'}</Button>
+            <Button disabled={!ids.length || ids.length > limit || transfer.isPending} onClick={() => transfer.mutate(ids)}>
+              {transfer.isPending ? '正在打包…' : '下载归档包'}
+            </Button>
           </div>
         </ModalDialog>
       )}
     </div>
   );
-}
+});

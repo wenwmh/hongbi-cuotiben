@@ -11,6 +11,7 @@ import {
   normalizeStudentMistake,
 } from '@/lib/mistakesApi';
 import { useToast } from '@/app/providers';
+import { matchesSource, sourceOf } from '../../mistakes/assessment';
 import {
   buildTodayReviewQueue,
   deriveMistakeLearningState,
@@ -27,6 +28,11 @@ export function useMistakeSearch(
 ) {
   const { push } = useToast();
   const [range, setRange] = useState<MistakeHistoryQuery>(() => (source ? { source } : {}));
+  const [customSources, setCustomSources] = useState<string[]>(() => {
+    if (!source || source === 'all') return [];
+    if (source === 'daily') return ['homework', 'exit_ticket'];
+    return [source];
+  });
   const [filter, setFilter] = useState<MistakeFilter>('all');
   const [searchInput, setSearchInput] = useState('');
   const [imageSearchState, setImageSearchState] = useState<{
@@ -38,7 +44,9 @@ export function useMistakeSearch(
   const imageSearchAbortRef = useRef<AbortController | null>(null);
   const imageSearchGenRef = useRef(0);
   const activeSource = range.source;
-  const sourceFiltered = Boolean((activeSource && activeSource !== 'all') || (!inAssignmentQueue && range.from));
+  const sourceFiltered = Boolean(
+    customSources.length > 0 || (activeSource && activeSource !== 'all') || (!inAssignmentQueue && range.from),
+  );
 
   const cancelInFlightImageSearch = () => {
     imageSearchGenRef.current += 1;
@@ -146,12 +154,24 @@ export function useMistakeSearch(
 
   const mistakes = useMemo(() => {
     if (imageSearchState || inAssignmentQueue) return rawMistakes;
-    if (filter === 'pending_review') return rawMistakes.filter((m) => isPendingReviewMistake(m));
+    const bySource =
+      customSources.length > 0 && customSources.length < 3 && !activeSource
+        ? rawMistakes.filter((m) =>
+            matchesSource(
+              sourceOf(
+                m.attempts?.[0]?.batchTitle ?? m.source?.assignmentTitle ?? '',
+                m.attempts?.[0]?.source ?? null,
+              ),
+              customSources,
+            ),
+          )
+        : rawMistakes;
+    if (filter === 'pending_review') return bySource.filter((m) => isPendingReviewMistake(m));
     if (filter === 'mastered') {
-      return rawMistakes.filter((m) => deriveMistakeLearningState(m) === 'self_mastered');
+      return bySource.filter((m) => deriveMistakeLearningState(m) === 'self_mastered');
     }
-    return rawMistakes;
-  }, [rawMistakes, filter, imageSearchState, inAssignmentQueue]);
+    return bySource;
+  }, [rawMistakes, customSources, activeSource, filter, imageSearchState, inAssignmentQueue]);
 
   const stateSummary = useMemo(() => summarizeMistakeStates(rawMistakes), [rawMistakes]);
   const todayReviewQueue = useMemo(() => buildTodayReviewQueue(rawMistakes), [rawMistakes]);
@@ -164,7 +184,7 @@ export function useMistakeSearch(
   }
 
   return {
-    activeSource, range, setRange, filter, setFilter, searchInput, setSearchInput,
+    activeSource, range, setRange, customSources, setCustomSources, filter, setFilter, searchInput, setSearchInput,
     imageSearchPending, imageSearchState, setImageSearchState,
     cancelInFlightImageSearch, runImageSearch, clearSearch, sourceFiltered,
     mistakesQuery, rawMistakes, mistakes, stateSummary, todayReviewQueue,

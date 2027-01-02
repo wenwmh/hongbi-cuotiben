@@ -15,11 +15,12 @@ import {
   category,
   classRate,
   isAssemblablePoolQuestion,
+  isMissingFigure,
+  isPendingVectorReview,
   listQuestions,
   type BankQuestion,
   difficulty,
   pageSize,
-  requiresReview,
   useCatalogSources,
   useClassRates,
   useVisibleFigureDetails,
@@ -38,11 +39,12 @@ export const defaults = {
   type: '全部',
   level: '全部',
   attribute: '全部',
-  status: 'verified' as PoolStatus | 'all',
+  status: 'all' as PoolStatus | 'all',
   hide: false,
   topic: '',
   paper: '',
   pending: false,
+  missing: false,
 };
 
 export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
@@ -121,6 +123,7 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const custom = Boolean(
     similar ||
       filters.pending ||
+      filters.missing ||
       filters.paper ||
       filters.hide ||
       filters.type !== '全部' ||
@@ -143,7 +146,8 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
         if (filters.type !== '全部' && category(q) !== filters.type + '题') return false;
         if (filters.level !== '全部' && filters.level !== difficulty(q)) return false;
         if (filters.paper && !refs.some((p) => p.id === filters.paper)) return false;
-        if (filters.pending && !requiresReview(q)) return false;
+        if (filters.pending && !isPendingVectorReview(q)) return false;
+        if (filters.missing && !isMissingFigure(q)) return false;
         const errorRate = classRate(q, rate);
         if (filters.hide && (errorRate != null || q.classApplicableCount)) return false;
         if (filters.attribute === '班级高频错题') return errorRate != null && errorRate >= 0.3;
@@ -163,7 +167,8 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   const ready = selected.filter(isAssemblablePoolQuestion);
   const sections = groupQuestions(ready);
   const score = total(sections.flatMap((s) => s.items));
-  const waiting = useMemo(() => catalog.filter(requiresReview).length, [catalog]);
+  const waiting = useMemo(() => catalog.filter(isPendingVectorReview).length, [catalog]);
+  const missingCount = useMemo(() => catalog.filter(isMissingFigure).length, [catalog]);
   const deleting = manage.plan?.action === 'delete';
   const verifying = manage.plan?.action === 'verify';
   const loading = page.isLoading || (custom && (scoped ? ranked.isLoading : all.isLoading));
@@ -223,73 +228,15 @@ export function useBank({ papers, initialQuery, userId, upload }: BankProps) {
   }
 
   return {
-    papers,
-    selectedMap, setSelectedMap,
-    upload,
-    client,
-    navigate,
-    push,
-    query,
-    setQuery,
-    term,
-    setTerm,
-    filters,
-    setFilters,
-    byPaper,
-    setByPaper,
-    offset,
-    classId: room,
-    changeClass,
-    similar,
-    setSimilar,
-    solution,
-    setSolution,
-    reference,
-    setReference,
-    editing,
-    setEditing,
-    photo,
-    setPhoto,
-    quick,
-    setQuick,
-    building, restoring, setBuilding, clearReady,
-    review,
-    setReview,
-    redraw,
-    setRedraw,
-    redrawTrigger,
-    search,
-    root,
-    redraws,
-    photos,
-    remaining,
-    classes,
-    classroom,
-    feed,
-    sources,
-    batches,
-    rates,
-    page,
-    all,
-    custom,
-    ranked,
-    items,
-    count,
-    manage,
-    selected,
-    ready,
-    sections,
-    score,
-    waiting,
-    deleting,
-    verifying,
-    loading,
-    error,
-    resetFocus,
-    filter,
-    reset,
-    update,
-    applyRedraw,
+    papers, selectedMap, setSelectedMap, upload, client, navigate, push,
+    query, setQuery, term, setTerm, filters, setFilters, byPaper, setByPaper,
+    offset, classId: room, changeClass, similar, setSimilar, solution, setSolution,
+    reference, setReference, editing, setEditing, photo, setPhoto, quick, setQuick,
+    building, restoring, setBuilding, clearReady, review, setReview, redraw, setRedraw,
+    redrawTrigger, search, root, redraws, photos, remaining, classes, classroom,
+    feed, sources, batches, rates, page, all, custom, ranked, items, count,
+    manage, selected, ready, sections, score, waiting, missingCount, deleting,
+    verifying, loading, error, resetFocus, filter, reset, update, applyRedraw,
   };
 }
 

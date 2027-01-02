@@ -51,7 +51,17 @@ export function QuestionFigure({
   const hasHealthyImage = hasImageSource && !imgFailed;
   const hasSvg = Boolean(safeSvg);
 
-  if (vectorOnly && !hasSvg) return <span role="status">矢量图缺失，待审</span>;
+  if (vectorOnly && !hasSvg) {
+    return (
+      <div
+        role="status"
+        data-slot="missing-figure-notice"
+        className="w-full min-w-0 rounded-[4px] border border-dashed border-[var(--verdict-review-border)] bg-[var(--verdict-review-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--verdict-review)] whitespace-normal break-words"
+      >
+        原题配图缺失（矢量图缺失，待审）· 请进行 AI 矢量重绘或回原卷框选配图
+      </div>
+    );
+  }
 
   if (!hasImageSource && !hasSvg) return null;
 

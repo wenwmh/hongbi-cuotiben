@@ -56,7 +56,7 @@ export function useQuestionManagement(
     return action === 'verify' ? q.poolStatus === 'candidate' : true;
   }
 
-  function prepare(action: Action, button: HTMLButtonElement, rows = selected) {
+  function prepare(action: Action, button: HTMLButtonElement | null, rows = selected) {
     const targets = rows.filter((q) => eligible(q, action));
     if (action === 'delete' && !batch.versionsReady(targets)) return;
     if (targets.length) confirmation.open({ action, targets, skipped: rows.filter((q) => !eligible(q, action)) }, button);

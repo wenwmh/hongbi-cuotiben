@@ -1,5 +1,6 @@
 import { Camera, Plus, Search, X } from 'lucide-react';
 import { Button, Input } from '@/components/ui/primitives';
+import { PageHeader } from '@/components/ui/page-header';
 import { cn } from '@/components/ui/utils';
 import type { PaperLibrary } from './usePaperLibrary';
 import type { PaperSearch } from './usePaperSearch';
@@ -18,15 +19,16 @@ export function PaperHeader({ library, search, tab, setTab, create }: {
   } = search;
   return (
     <header className="mx-auto w-full max-w-[1120px] shrink-0 px-4 pt-4 sm:px-6 sm:pt-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3">
-        <h1 className="text-lg font-semibold text-[var(--ink-primary)]">{tab === 'search' ? '试卷查重' : '试卷'}</h1>
-
-        <Button size="sm" variant="ghost" onClick={() => setTab(tab === 'search' ? 'papers' : 'search')}>
-          {tab === 'search' ? '返回试卷' : '题干/图片查重'}
-        </Button>
-
-        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <form onSubmit={handleSearchSubmit} className="flex w-full min-w-0 items-center gap-1.5 sm:w-88 sm:flex-initial">
+      <PageHeader
+        title={tab === 'search' ? '试卷查重' : '试卷'}
+        headingClassName="text-lg sm:text-lg"
+        className="pb-3"
+        actions={
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <Button size="sm" variant="ghost" onClick={() => setTab(tab === 'search' ? 'papers' : 'search')}>
+              {tab === 'search' ? '返回试卷' : '题干/图片查重'}
+            </Button>
+            <form onSubmit={handleSearchSubmit} className="flex w-full min-w-0 items-center gap-1.5 sm:w-80 sm:flex-initial">
             <div className="relative min-w-0 flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
               <Input
@@ -87,17 +89,18 @@ export function PaperHeader({ library, search, tab, setTab, create }: {
             </Button>
           </form>
 
-          <Button
-            variant="primary"
-            size="sm"
-            className="h-8 max-sm:min-h-[40px] max-sm:w-full whitespace-nowrap px-3"
-            onClick={create}
-          >
-            <Plus className="h-4 w-4" />
-            提取新试卷
-          </Button>
-        </div>
-      </div>
+            <Button
+              variant="primary"
+              size="sm"
+              className="h-8 max-sm:min-h-[40px] max-sm:w-full whitespace-nowrap px-3"
+              onClick={create}
+            >
+              <Plus className="h-4 w-4" />
+              提取新试卷
+            </Button>
+          </div>
+        }
+      />
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)]">
         <div className="flex min-h-9 items-center text-xs text-[var(--ink-secondary)]">

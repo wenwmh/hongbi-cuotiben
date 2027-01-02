@@ -499,8 +499,13 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     mockApi.listPoolQuestions.mockResolvedValue({ items: [q], total: 1 });
     mockApi.deletePoolQuestion.mockResolvedValue(undefined);
     renderWithProviders(<PapersPage />, ['/papers']);
-    const trigger = await screen.findByRole('button', { name: '删除第 1 题' });
-    fireEvent.click(trigger);
+    const openMoreDelete = async () => {
+      const menuBtn = await screen.findByRole('button', { name: '第 1 题更多操作' });
+      fireEvent.keyDown(menuBtn, { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: '删除题目' }));
+      return menuBtn;
+    };
+    const trigger = await openMoreDelete();
     const stale = screen.getByRole('button', { name: '确认删除 1 道题' });
     stale.focus();
     act(() => {
@@ -511,10 +516,10 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(mockApi.deletePoolQuestion).not.toHaveBeenCalled();
 
-    fireEvent.click(trigger);
+    await openMoreDelete();
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(trigger).toHaveFocus());
-    fireEvent.click(trigger);
+    await openMoreDelete();
     const confirm = screen.getByRole('button', { name: '确认删除 1 道题' });
     act(() => {
       confirm.click();
@@ -528,11 +533,13 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     mockApi.listPoolQuestions.mockResolvedValueOnce({ items: [{ ...q, updatedAt: undefined }], total: 1 })
       .mockResolvedValue({ items: [q], total: 1 });
     renderWithProviders(<PapersPage />, ['/papers']);
-    fireEvent.click(await screen.findByRole('button', { name: '删除第 1 题' }));
+    fireEvent.keyDown(await screen.findByRole('button', { name: '第 1 题更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除题目' }));
     await screen.findByText(/缺少更新时间/);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(mockApi.deletePoolQuestion).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));
+    fireEvent.keyDown(screen.getByRole('button', { name: '第 1 题更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除题目' }));
     fireEvent.click(screen.getByRole('button', { name: '确认删除 1 道题' }));
     await waitFor(() => expect(mockApi.deletePoolQuestion.mock.calls).toEqual([[q.id, q.updatedAt]]));
   });
@@ -633,8 +640,8 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(mockApi.deletePaper.mock.calls).toEqual(['one', 'two', 'two'].map((id) => [id, assembledPaper.updatedAt]));
   });
 
-  // @regression HB-REG-REAL-E2E-20261229
-  it('题型筛选可叠加待确认和待补全，全部状态展示两类题', async () => {
+  // @invariant HB-INV-SHIFTLEFT-CONTRACTS
+  it('题库默认展示全部状态（严禁默认隐藏未审题），筛选弹层可叠加待确认和待补全', async () => {
     const rows = [
       samplePoolGraphicChoice,
       { ...samplePoolGeometry, stemLatex: '求线段长度' },
@@ -646,8 +653,12 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     });
     renderWithProviders(<PapersPage />, ['/papers']);
     const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
-    await screen.findByText('共 1 题');
-    click('解答');
+    await screen.findByText('共 3 题');
+    expect(screen.getByRole('button', { name: '全部状态' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '更多筛选' }));
+    fireEvent.keyDown(await screen.findByRole('combobox', { name: '题型' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: '解答' }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     click('待确认');
     expect(await screen.findByText('求线段长度')).toBeInTheDocument();
     expect(screen.queryByText('补充题干')).toBeNull();
@@ -677,12 +688,9 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     renderWithProviders(<PapersPage />, ['/papers']);
     const button = (name: string) => screen.getByRole('button', { name });
     const checkbox = (name: string) => screen.getByRole('checkbox', { name });
-    await screen.findByText('共 1 题');
-    expect(button('已入库')).toHaveAttribute('aria-pressed', 'true');
-    expect(mockApi.listPoolQuestions).toHaveBeenNthCalledWith(1, expect.objectContaining({ poolStatus: 'verified' }));
-    fireEvent.click(button('全部状态'));
     await screen.findByText('共 3 题');
     expect(button('全部状态')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockApi.listPoolQuestions).toHaveBeenNthCalledWith(1, expect.objectContaining({ poolStatus: 'all' }));
     fireEvent.click(checkbox('勾选第 1 题'));
     expect(button('删除（1）')).toBeEnabled();
     fireEvent.click(checkbox('勾选第 3 题'), { shiftKey: true });
@@ -735,8 +743,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     renderWithProviders(<PapersPage />, ['/papers']);
     const button = (name: string) => screen.getByRole('button', { name });
     await screen.findByText('共 51 题');
-    expect(button('已入库')).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(button('全部状态'));
+    expect(button('全部状态')).toHaveAttribute('aria-pressed', 'true');
     await screen.findByText('全选本页（4 题）');
     expect(mockApi.listPoolQuestions).toHaveBeenCalledWith(expect.objectContaining({ poolStatus: 'all' }));
     fireEvent.click(screen.getByRole('checkbox', { name: '勾选第 3 题' }));
@@ -760,7 +767,8 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     expect(mockApi.verifyPoolQuestion.mock.calls).toEqual([['pool-q-21'], ['retry'], ['retry']]);
   });
 
-  it('题库工作台支持确认入库、勾选多题组卷并按需打开试卷', async () => {
+  // @invariant HB-INV-SHIFTLEFT-CONTRACTS
+  it('题库工作台支持审定配图确认入库、勾选多题组卷并按需打开试卷', async () => {
     renderWithProviders(
       <Routes>
         <Route path="/papers" element={<PapersPage />} />
@@ -769,10 +777,15 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       ['/papers?tab=pool'],
     );
 
-    expect(await screen.findByRole('button', { name: /引用 2 次/ })).toBeInTheDocument();
+    mockApi.getPoolQuestion.mockResolvedValue({ ...samplePoolGeometry, papers: [] });
+    const moreMenu = await screen.findByRole('button', { name: '第 1 题更多操作' });
+    fireEvent.keyDown(moreMenu, { key: 'Enter' });
+    expect(await screen.findByRole('menuitem', { name: /引用来源（2 次）/ })).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 
-    // 候选状态一键确认入池
-    fireEvent.click(screen.getByRole('button', { name: /确认入库/ }));
+    // 待审矢量图主按钮「审定配图」-> 确认入库
+    fireEvent.click(screen.getByRole('button', { name: '审定配图' }));
+    fireEvent.click(await screen.findByRole('button', { name: /核对无误，确认入库/ }));
     await waitFor(() => {
       expect(mockApi.verifyPoolQuestion).toHaveBeenCalledWith('pool-q-21');
     });
@@ -814,8 +827,13 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
       .mockResolvedValueOnce(samplePoolGraphicChoice);
     renderWithProviders(<PapersPage />, ['/papers?tab=pool']);
-    const buttons = await screen.findAllByRole('button', { name: /AI 矢量重绘/ });
-    fireEvent.click(buttons[0]);
+    const openPoolRedraw = async (idx: number) => {
+      const btn = await screen.findByRole('button', { name: `第 ${idx + 1} 题更多操作` });
+      fireEvent.keyDown(btn, { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: /AI 矢量重绘/ }));
+      return btn;
+    };
+    await openPoolRedraw(0);
     const form = screen.getByLabelText(/微调说明/).closest('form')!;
     fireEvent.submit(form);
     fireEvent.submit(form);
@@ -824,7 +842,7 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
     fireEvent.click(screen.getByRole('button', { name: /停止等待/ }));
     expect(mockApi.redrawPoolQuestionFigure.mock.calls[0][2].signal.aborted).toBe(true);
 
-    fireEvent.click(buttons[1]);
+    await openPoolRedraw(1);
     fireEvent.change(screen.getByLabelText(/微调说明/), { target: { value: '  保留图例  ' } });
     fireEvent.click(screen.getByRole('button', { name: '开始矢量重绘' }));
     await act(async () => { finish(samplePoolGeometry); });
@@ -952,10 +970,17 @@ describe('Item #67 PR 4/4：独立题池组卷、复合题/图形选项/矢量�
       <Routes><Route path="/papers/:paperId" element={<PaperEditorPage />} /></Routes>,
       ['/papers/paper-comp-1'],
     );
-    const trigger = (await screen.findAllByRole('button', { name: /AI 矢量重绘/ }))[pool ? 1 : 0];
+    const trigger = pool
+      ? await screen.findByRole('button', { name: '第 2 题更多操作' })
+      : (await screen.findAllByRole('button', { name: /AI 矢量重绘/ }))[0];
     for (const stop of [true, false]) {
       trigger.focus();
-      fireEvent.click(trigger);
+      if (pool) {
+        fireEvent.keyDown(trigger, { key: 'Enter' });
+        fireEvent.click(await screen.findByRole('menuitem', { name: /AI 矢量重绘/ }));
+      } else {
+        fireEvent.click(trigger);
+      }
       const submit = screen.getByRole('button', { name: '开始矢量重绘' });
       submit.focus();
       fireEvent.click(submit);

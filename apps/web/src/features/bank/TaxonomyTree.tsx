@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { TaxonomyNode } from '@hongbi/schema';
-import { Button, Input, ModalDialog } from '@/components/ui/primitives';
+import { Button, Input, ModalDialog, Select } from '@/components/ui/primitives';
 import { taxonomyApi } from '@/lib/taxonomyApi';
 import { refreshSharedQuestion } from '../papers/libraryCache';
 import { taxonomyRows, useTaxonomy } from './taxonomy';
@@ -131,13 +131,20 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
         <p className="text-xs text-[var(--ink-secondary)]">
           正式考点树由老师人工维护；AI 提取的未匹配标签仅作为题目候选建议，不会自动写入此处。
         </p>
-        <select className="hb-field w-full" aria-label="选择要修改的考点" value={id}
-          onChange={event => choose(nodes.find(node => node.id === event.target.value))}>
-          <option value="">＋ 新建分类或考点</option>
-          {rows.map(({ node, path }) => (
-            <option key={node.id} value={node.id}>{node.subject || '未分学科'} · {path}（{node.questionCount}）</option>
-          ))}
-        </select>
+        <Select
+          aria-label="选择要修改的考点"
+          size="sm"
+          className="w-full"
+          value={id}
+          onValueChange={(nextId) => choose(nodes.find((node) => node.id === nextId))}
+          options={[
+            { value: '', label: '＋ 新建分类或考点' },
+            ...rows.map(({ node, path }) => ({
+              value: node.id,
+              label: `${node.subject || '未分学科'} · ${path}（${node.questionCount}）`,
+            })),
+          ]}
+        />
         {removed && (
           <Button variant="secondary" onClick={() => choose()}>考点已删除，切换到新建</Button>
         )}
@@ -148,12 +155,20 @@ function TaxonomyManager({ nodes, initialId, onRemoved, close }: {
         <label>分类或考点名称
           <Input value={name} maxLength={200} onChange={event => setName(event.target.value)} />
         </label>
-        <label>上级分类
-          <select className="hb-field block w-full" value={parent} onChange={event => setParent(event.target.value)}>
-            <option value="">顶层分类</option>
-            {parents.map(({ node, path }) => <option key={node.id} value={node.id}>{path}</option>)}
-          </select>
-        </label>
+        <div className="space-y-1">
+          <span className="block text-[12px] font-medium text-[var(--ink-secondary)]">上级分类</span>
+          <Select
+            aria-label="上级分类"
+            size="sm"
+            className="w-full"
+            value={parent}
+            onValueChange={setParent}
+            options={[
+              { value: '', label: '顶层分类' },
+              ...parents.map(({ node, path }) => ({ value: node.id, label: path })),
+            ]}
+          />
+        </div>
         <label>排序（数字小的在前）
           <Input type="number" value={order} onChange={event => setOrder(Number(event.target.value))} />
         </label>

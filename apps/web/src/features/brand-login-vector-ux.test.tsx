@@ -423,7 +423,8 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     studentView.unmount();
   });
 
-  it('PaperEditorPage 顶栏移除独立「建立向量索引」按钮，收纳进「导出 / 更多」菜单并可触发重建检索索引', async () => {
+  // @invariant HB-INV-SHIFTLEFT-CONTRACTS
+  it('PaperEditorPage 顶栏与导出菜单均不暴露「建立向量索引」「重建检索索引」运维入口', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <MemoryRouter initialEntries={['/papers/paper-1']}>
@@ -436,20 +437,13 @@ describe('品牌解耦、统一极简登录、滑块轨迹与向量静默 UX 套
     );
 
     expect(await screen.findByText('九年级数学阶段测')).toBeInTheDocument();
-    // 顶栏不再有独立的「建立向量索引」主按钮
     expect(screen.queryByRole('button', { name: /建立向量索引/ })).toBeNull();
 
-    // 打开「导出 / 更多」下拉菜单，找到「重建检索索引」与静默索引说明
     const moreBtn = screen.getByRole('button', { name: /导出 \/ 更多/ });
     fireEvent.keyDown(moreBtn, { key: 'Enter' });
 
-    const rebuildItem = await screen.findByRole('menuitem', { name: /重建检索索引/ });
-    expect(rebuildItem).toHaveTextContent('系统已自动建立检索索引，题库变更后可按需手动刷新');
-    fireEvent.click(rebuildItem);
-
-    await waitFor(() => {
-      expect(mockApi.indexPaper).toHaveBeenCalledWith('paper-1', true);
-    });
+    await screen.findByRole('menuitem', { name: /导出结构化数据/ });
+    expect(screen.queryByRole('menuitem', { name: /重建检索索引/ })).toBeNull();
   });
 
   it('管理员端 AdminEnginesPage 提供分组「模力方舟」预设（不硬塞过时模型 ID），教师端教学偏好不再暴露引擎接入', async () => {

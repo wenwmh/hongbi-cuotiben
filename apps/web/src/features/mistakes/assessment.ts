@@ -66,6 +66,14 @@ export function summarize(stats: BatchQuestionStat[], questions: PaperQuestion[]
 }
 
 export type AssessmentSource = 'homework' | 'exit_ticket' | 'exam';
+export type AssessmentSourceFilter = string | readonly string[] | ReadonlySet<string>;
+export type HistoryTimeWindow = 'all' | '30d' | '90d' | 'semester' | 'custom';
+export type HistoryDiagnostics = {
+  pendingReviewCount?: number;
+  needsReviewBatches?: Array<{ id: string; title: string; needsReview: number }>;
+  message?: string;
+};
+
 type Metadata = {
   paperId?: string | null;
   assessmentDate?: string | null;
@@ -90,8 +98,8 @@ type HistoryItem = Omit<ClassStudentMistakeItem, 'attempts'> & Metadata & { atte
 export type HistoryRow = Omit<HistoryItem, 'attempts'>;
 
 export function historyPaperIds(rows: HistoryRow[], batches: { id: string; paperId?: string | null }[]) {
-  const ids = new Set(rows.map(row => row.batchId));
-  return [...new Set(batches.flatMap(batch => batch.paperId && ids.has(batch.id) ? [batch.paperId] : []))];
+  const ids = new Set(rows.map((row) => row.batchId));
+  return [...new Set(batches.flatMap((batch) => (batch.paperId && ids.has(batch.id) ? [batch.paperId] : [])))];
 }
 
 export function historyTopics(row: HistoryRow, tags: ReadonlyMap<string, string[]>) {
@@ -106,10 +114,33 @@ export function sourceOf(title: string, source?: AssessmentSource | null) {
   return /考试|期中|期末|月考|统考|模拟考|阶段测/.test(title) ? '考试' : '作业';
 }
 
-export function matchesSource(actual: string, filter: string) {
-  if (filter === '全部') return true;
-  if (filter === '作业+出门考') return actual === '作业' || actual === '出门考';
-  return actual === filter;
+const sourceAlias: Record<string, string> = {
+  homework: '作业',
+  exit_ticket: '出门考',
+  exam: '考试',
+  平时作业: '作业',
+  作业: '作业',
+  出门考: '出门考',
+  阶段考试: '考试',
+  考试: '考试',
+};
+
+export function formatSourceFilterLabel(filter: AssessmentSourceFilter): string {
+  if (typeof filter === 'string') return filter === '全部' || !filter ? '全部来源' : filter;
+  const list = [...new Set([...filter].map((s) => sourceAlias[s] ?? s).filter(Boolean))];
+  if (!list.length || list.length >= 3) return '全部来源';
+  return list.join('+');
+}
+
+export function matchesSource(actual: string, filter: AssessmentSourceFilter) {
+  if (typeof filter === 'string') {
+    if (!filter || filter === '全部') return true;
+    if (filter === '作业+出门考') return actual === '作业' || actual === '出门考';
+    return actual === (sourceAlias[filter] ?? filter);
+  }
+  const normalized = [...filter].map((s) => sourceAlias[s] ?? s).filter(Boolean);
+  if (normalized.length === 0) return true;
+  return normalized.includes(actual);
 }
 
 export function historyRows(items: HistoryItem[], batches: ({ id: string } & Metadata)[]): HistoryRow[] {
@@ -136,39 +167,67 @@ export function historyRows(items: HistoryItem[], batches: ({ id: string } & Met
   });
 }
 
+export const historyTimeWindowOptions: ReadonlyArray<{ value: HistoryTimeWindow; label: string }> = [
+  { value: 'all', label: '全部时间' },
+  { value: '30d', label: '近 30 天' },
+  { value: '90d', label: '近 90 天（本季）' },
+  { value: 'semester', label: '本学期' },
+  { value: 'custom', label: '自定义起止日期' },
+];
+
 export const reviewPeriods = [
   '全部时间', '第一季度', '第二季度', '第三季度', '第四季度',
   '春季期中', '春季期末', '秋季期中', '秋季期末', '自定义日期',
 ];
 
+function shiftIsoDay(day: string, offsetDays: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+export function historyWindowRange(
+  today: string,
+  window: HistoryTimeWindow,
+  from: string,
+  to: string,
+): [string, string] {
+  if (window === '30d') return [shiftIsoDay(today, -29), shiftIsoDay(today, 1)];
+  if (window === '90d') return [shiftIsoDay(today, -89), shiftIsoDay(today, 1)];
+  if (window === 'semester') {
+    const year = Number(today.slice(0, 4));
+    const month = Number(today.slice(5, 7));
+    if (month >= 2 && month <= 8) return [`${year}-02-01`, `${year}-09-01`];
+    if (month === 1) return [`${year - 1}-09-01`, `${year}-02-01`];
+    return [`${year}-09-01`, `${year + 1}-02-01`];
+  }
+  if (window === 'custom') return [from, to];
+  return ['', ''];
+}
+
 export function reviewRange(year: number, period: string, from: string, to: string) {
   switch (period) {
-    case '第一季度':
-      return [year + '-01-01', year + '-04-01'];
-    case '第二季度':
-      return [year + '-04-01', year + '-07-01'];
-    case '第三季度':
-      return [year + '-07-01', year + '-10-01'];
-    case '第四季度':
-      return [year + '-10-01', year + 1 + '-01-01'];
-    case '春季期中':
-      return [year + '-04-01', year + '-05-11'];
-    case '春季期末':
-      return [year + '-05-11', year + '-07-01'];
+    case '第一季度': return [year + '-01-01', year + '-04-01'];
+    case '第二季度': return [year + '-04-01', year + '-07-01'];
+    case '第三季度': return [year + '-07-01', year + '-10-01'];
+    case '第四季度': return [year + '-10-01', year + 1 + '-01-01'];
+    case '春季期中': return [year + '-04-01', year + '-05-11'];
+    case '春季期末': return [year + '-05-11', year + '-07-01'];
     case '秋季期中':
-    case '期中复习':
-      return [year + '-10-01', year + '-11-11'];
+    case '期中复习': return [year + '-10-01', year + '-11-11'];
     case '秋季期末':
-    case '期末复习':
-      return [year + '-11-11', year + 1 + '-01-01'];
-    case '自定义日期':
-      return [from, to];
-    default:
-      return ['', ''];
+    case '期末复习': return [year + '-11-11', year + 1 + '-01-01'];
+    case '自定义日期': return [from, to];
+    default: return ['', ''];
   }
 }
 
-export function groupAttempts(items: HistoryRow[], [from, to]: string[], source: string, includeUndated = false) {
+export function groupAttempts(
+  items: HistoryRow[],
+  [from, to]: string[],
+  source: AssessmentSourceFilter,
+  includeUndated = false,
+) {
   const groups = new Map<string, HistoryRow[]>();
   const seen = new Set<string>();
   const sorted = [...items].sort((a, b) => (b.assessmentDate ?? '').localeCompare(a.assessmentDate ?? ''));
@@ -187,7 +246,7 @@ export function groupAttempts(items: HistoryRow[], [from, to]: string[], source:
   return [...groups.entries()];
 }
 
-export function countUndatedMistakes(items: HistoryRow[], [from, to]: string[], source: string) {
+export function countUndatedMistakes(items: HistoryRow[], [from, to]: string[], source: AssessmentSourceFilter) {
   if (!from && !to) return 0;
   const datedKeys = new Set(groupAttempts(items, [from, to], source).map(([key]) => key));
   return groupAttempts(items.filter((item) => !item.assessmentDate), ['', ''], source)

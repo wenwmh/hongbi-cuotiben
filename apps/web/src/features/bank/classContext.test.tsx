@@ -113,58 +113,56 @@ async function select(label: string, name: string) {
   fireEvent.click(await screen.findByRole('option', { name }));
 }
 
-it('题库统计跟随顶栏切班，页内切班保留检索条件，移除 classId 回到首班', async () => {
+// @invariant HB-INV-SHIFTLEFT-CONTRACTS
+it('题库统计跟随顶栏切班，移除重复班级下拉，切班保留检索条件，移除 classId 回到首班', async () => {
   const { params, navigate } = openPage('/papers?tab=pool&classId=b&q=计算');
   expect(await screen.findByText('60%')).toBeVisible();
-  expect(screen.getByRole('combobox', { name: '统计班级' })).toHaveTextContent('二班');
+  expect(screen.queryByRole('combobox', { name: '统计班级' })).toBeNull();
   await navigate('/papers?tab=pool&classId=a&q=计算');
   expect(await screen.findByText('20%')).toBeVisible();
-  await select('统计班级', '二班');
+  await navigate('/papers?tab=pool&classId=b&q=计算');
   expect(Object.fromEntries(params())).toEqual({ tab: 'pool', classId: 'b', q: '计算' });
   expect(await screen.findByText('60%')).toBeVisible();
   await navigate('/papers?tab=pool');
   expect(await screen.findByText('20%')).toBeVisible();
-  expect(screen.getByRole('combobox', { name: '统计班级' })).toHaveTextContent('一班');
 });
 
-it.each([
-  ['试卷管理 →', 'papers'],
-  ['题干 / 图片查重 →', 'search'],
-])('全部班级下点击「%s」不会把统计用的首班写入 URL', async (link, tab) => {
+// @invariant HB-INV-SHIFTLEFT-CONTRACTS
+it('全部班级下点击「题干 / 图片查重 →」不会把统计用的首班写入 URL', async () => {
   const { params } = openPage('/papers?tab=pool');
   await screen.findByText('20%');
-  fireEvent.click(screen.getByRole('link', { name: link }));
-  expect(Object.fromEntries(params())).toEqual({ tab });
+  expect(screen.queryByRole('link', { name: '试卷管理 →' })).toBeNull();
+  fireEvent.click(screen.getByRole('link', { name: '题干 / 图片查重 →' }));
+  expect(Object.fromEntries(params())).toEqual({ tab: 'search' });
 });
 
-it('二班题库往返试卷管理和查重时保留班级与统计数据', async () => {
+// @invariant HB-INV-SHIFTLEFT-CONTRACTS
+it('二班题库往返查重与试卷管理时保留班级与统计数据', async () => {
   const { params, router } = openPage('/papers?tab=pool&classId=b');
   await screen.findByText('60%');
-  for (const [link, tab] of [
-    [/试卷管理/, 'papers'],
-    [/题干 \/ 图片查重/, 'search'],
-  ] as const) {
-    fireEvent.click(await screen.findByRole('link', { name: link }));
-    await screen.findByRole('heading', { name: tab === 'papers' ? '试卷' : '试卷查重' });
-    expect(Object.fromEntries(params())).toEqual({ tab, classId: 'b' });
-    fireEvent.click(screen.getByRole('button', { name: tab === 'papers' ? '题干/图片查重' : '返回试卷' }));
-    expect(Object.fromEntries(params())).toEqual({ tab: tab === 'papers' ? 'search' : 'papers', classId: 'b' });
-    await act(async () => {
-      await router.navigate(-1);
-    });
-    expect(await screen.findByRole('combobox', { name: '统计班级' })).toHaveTextContent('二班');
-    expect(params().get('classId')).toBe('b');
-    expect(await screen.findByText('60%')).toBeVisible();
-  }
+  fireEvent.click(await screen.findByRole('link', { name: /题干 \/ 图片查重/ }));
+  await screen.findByRole('heading', { name: '试卷查重' });
+  expect(Object.fromEntries(params())).toEqual({ tab: 'search', classId: 'b' });
+  fireEvent.click(screen.getByRole('button', { name: '返回试卷' }));
+  expect(Object.fromEntries(params())).toEqual({ tab: 'papers', classId: 'b' });
+  await act(async () => {
+    await router.navigate(-1);
+    await router.navigate(-1);
+  });
+  expect(params().get('classId')).toBe('b');
+  expect(await screen.findByText('60%')).toBeVisible();
 });
 
-it('零有效判分的题目仍可筛选，勾选时列表为批量操作留出空间', async () => {
+// @invariant HB-INV-SHIFTLEFT-CONTRACTS
+it('零有效判分的题目仍可在筛选弹层启用隐藏，勾选时列表为批量操作留出空间', async () => {
   openPage('/papers?tab=pool&classId=empty');
   await screen.findByText('暂无已核分数据');
-  const hide = screen.getByRole('switch', { name: '隐藏已有判分的题' });
+  fireEvent.click(screen.getByRole('button', { name: '更多筛选' }));
+  const hide = await screen.findByRole('switch', { name: '隐藏已有判分的题' });
   await waitFor(() => expect(hide).toBeEnabled());
   fireEvent.click(hide);
   expect(hide).toBeChecked();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
   const list = screen.getByRole('list', { name: '题库列表' });
   expect(within(list).getByText('暂无已核分数据')).toBeVisible();
   const checkbox = within(list).getByRole('checkbox');
@@ -196,43 +194,42 @@ it('多页题库将悬浮条留白置于翻页按钮之后', async () => {
 it('切学生更新当前链接，刷新和同班前进后退跟随链接并清除旧选择', async () => {
   const base = '/mistakes?view=history&classId=a';
   const page = openPage(base);
-  await screen.findByRole('heading', { name: /小明.*1 题/ });
-  await select('学生', '小雨');
+  await screen.findByRole('heading', { name: '小明' });
+  expect(await screen.findByText(/共 1 道错题/)).toBeVisible();
+  fireEvent.click(within(screen.getByRole('list', { name: '学生列表' })).getByRole('button', { name: /小雨/ }));
   expect(Object.fromEntries(page.params())).toEqual({ view: 'history', classId: 'a', studentId: 'shared' });
   const link = '/mistakes' + page.router.state.location.search;
   page.unmount();
 
   const { router, navigate } = openPage(link);
-  expect(await screen.findByRole('heading', { name: /小雨.*1 题/ })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: '小雨' })).toBeVisible();
   await navigate(base);
-  await screen.findByRole('heading', { name: /小明.*1 题/ });
-  await select('考点', '圆');
-  fireEvent.click(screen.getByRole('checkbox'));
+  await screen.findByRole('heading', { name: '小明' });
+  fireEvent.click(screen.getByRole('button', { name: '考点筛选' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: '圆' }));
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  fireEvent.click(await screen.findByRole('checkbox', { name: '选入二刷卷第 1 题' }));
   await act(async () => { await router.navigate(-1); });
-  expect(screen.getByRole('combobox', { name: '学生' })).toHaveTextContent('小雨');
-  expect(screen.getByRole('combobox', { name: '考点' })).toHaveTextContent('全部考点');
-  expect(screen.getByRole('checkbox')).not.toBeChecked();
+  expect(await screen.findByRole('heading', { name: '小雨' })).toBeVisible();
+  expect(screen.getByRole('button', { name: '考点筛选' })).toHaveTextContent('考点');
+  expect(await screen.findByRole('checkbox', { name: '选入二刷卷第 1 题' })).not.toBeChecked();
   await act(async () => { await router.navigate(1); });
-  expect(screen.getByRole('combobox', { name: '学生' })).toHaveTextContent('小明');
+  expect(await screen.findByRole('heading', { name: '小明' })).toBeVisible();
 });
 
-it('历史错题保留初始学生深链，顶栏与页内切班都重置学生、勾选和考点', async () => {
+// @invariant HB-INV-SHIFTLEFT-CONTRACTS
+it('历史错题保留初始学生深链，顶栏切班重置学生、勾选和考点', async () => {
   const { params, navigate } = openPage('/mistakes?view=history&classId=a&studentId=shared');
-  expect(await screen.findByRole('heading', { name: /小雨.*1 题/ })).toBeVisible();
-  await select('考点', '圆');
-  fireEvent.click(screen.getByRole('checkbox'));
+  expect(await screen.findByRole('heading', { name: '小雨' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '考点筛选' }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: '圆' }));
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  fireEvent.click(await screen.findByRole('checkbox', { name: '选入二刷卷第 1 题' }));
   await navigate('/mistakes?view=history&classId=b&studentId=shared');
-  expect(await screen.findByRole('heading', { name: /小林.*1 题/ })).toBeVisible();
+  expect(await screen.findByRole('heading', { name: '小林' })).toBeVisible();
   expect(params().has('studentId')).toBe(false);
-  expect(screen.getByRole('combobox', { name: '考点' })).toHaveTextContent('全部考点');
-  expect(screen.getByRole('checkbox')).not.toBeChecked();
-  await select('学生', '小雨');
-  await select('考点', '代数');
-  fireEvent.click(screen.getByRole('checkbox'));
-  await select('班级', '一班');
-  expect(await screen.findByRole('heading', { name: /小明.*1 题/ })).toBeVisible();
-  expect(Object.fromEntries(params())).toEqual({ view: 'history', classId: 'a' });
-  expect(screen.getByRole('checkbox')).not.toBeChecked();
+  expect(screen.getByRole('button', { name: '考点筛选' })).toHaveTextContent('考点');
+  expect(await screen.findByRole('checkbox', { name: '选入二刷卷第 1 题' })).not.toBeChecked();
 });
 
 it('报告先按班级过滤再解析批次，空班不请求其他班报告', async () => {
@@ -287,7 +284,7 @@ it('待审目录跨状态筛选，打开解析时才加载题图详情', async (
     const { pathname, searchParams } = new URL(input, 'http://localhost');
     if (pathname === '/api/questions/pending') return detail();
     if (pathname === '/api/questions') {
-      const items = searchParams.get('poolStatus') === 'all' && searchParams.get('summary') ? [row] : [];
+      const items = searchParams.get('poolStatus') === 'all' ? [row] : [];
       return Response.json({ items, total: items.length });
     }
     return fallback(input);
@@ -349,7 +346,8 @@ it('试题篮跨页直达组卷，刷新恢复并支持后退、继续选题及�
   expect(await screen.findByRole('article')).toHaveTextContent('计算');
   const download = vi.spyOn(paperExportApi, 'downloadPaperExport').mockResolvedValue(undefined);
   try {
-    fireEvent.click(screen.getByRole('button', { name: '导出排版文件' }));
+    fireEvent.keyDown(screen.getByRole('button', { name: '导出试卷' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '导出排版文件 (.zip)' }));
     await waitFor(() => expect(download).toHaveBeenCalledOnce());
     expect(screen.getByRole('link', { name: '试题篮 1' })).toBeVisible();
   } finally {

@@ -171,10 +171,10 @@ describe('PR #8 拆包 4：Radix 全屏多模态防泄题互动辅导弹窗', ()
     expect(await screen.findByRole('heading', { name: sampleMistake.title })).toBeInTheDocument();
     expect(hasBlockingShortcutOverlay()).toBe(false);
 
-    // 点击「防泄题提示」打开 Radix 全屏弹窗
-    fireEvent.click(screen.getByRole('button', { name: /防泄题提示/ }));
+    // 点击「AI 讲评启发思路」打开 Radix 全屏弹窗
+    fireEvent.click(screen.getByRole('button', { name: /AI 讲评启发思路/ }));
 
-    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · 防泄题互动辅导` });
+    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · AI 讲评启发` });
     expect(dialog).toBeInTheDocument();
     expect(hasBlockingShortcutOverlay()).toBe(true);
 
@@ -245,8 +245,8 @@ describe('PR #8 拆包 4：Radix 全屏多模态防泄题互动辅导弹窗', ()
     expect(await screen.findByRole('heading', { name: sampleMistake.title })).toBeInTheDocument();
 
     // 1. 打开弹窗发起第 1 级提示 -> 点击「停止生成」立即 abort 且不弹红字错误
-    fireEvent.click(screen.getByRole('button', { name: /防泄题提示/ }));
-    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · 防泄题互动辅导` });
+    fireEvent.click(screen.getByRole('button', { name: /AI 讲评启发思路/ }));
+    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · AI 讲评启发` });
     await waitFor(() => expect(capturedSignals).toHaveLength(1));
     expect(capturedSignals[0].aborted).toBe(false);
 
@@ -283,8 +283,8 @@ describe('PR #8 拆包 4：Radix 全屏多模态防泄题互动辅导弹窗', ()
 
     renderMistakesPage();
     expect(await screen.findByRole('heading', { name: sampleMistake.title })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /防泄题提示/ }));
-    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · 防泄题互动辅导` });
+    fireEvent.click(screen.getByRole('button', { name: /AI 讲评启发思路/ }));
+    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · AI 讲评启发` });
 
     const textarea = within(dialog).getByLabelText('输入这一步的推导思路');
     const file = new File(['img-bytes'], 'handwriting.jpg', { type: 'image/jpeg' });
@@ -304,7 +304,7 @@ describe('PR #8 拆包 4：Radix 全屏多模态防泄题互动辅导弹窗', ()
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: '草稿图片放大预览' })).not.toBeInTheDocument();
     });
-    expect(screen.getByRole('dialog', { name: `${sampleMistake.title} · 防泄题互动辅导` })).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: `${sampleMistake.title} · AI 讲评启发` })).toBeInTheDocument();
     expect(document.activeElement).toBe(thumbBtn);
     expect(document.activeElement).not.toBe(textarea);
   });
@@ -326,8 +326,8 @@ describe('PR #8 拆包 4：Radix 全屏多模态防泄题互动辅导弹窗', ()
 
     renderMistakesPage();
     expect(await screen.findByRole('heading', { name: sampleMistake.title })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /防泄题提示/ }));
-    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · 防泄题互动辅导` });
+    fireEvent.click(screen.getByRole('button', { name: /AI 讲评启发思路/ }));
+    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · AI 讲评启发` });
     const textarea = within(dialog).getByLabelText('输入这一步的推导思路');
 
     // 在第一批图片尚未完成异步转码前，连续触发两次各 2 张的粘贴（共 4 张）
@@ -372,8 +372,8 @@ describe('PR #8 拆包 4：Radix 全屏多模态防泄题互动辅导弹窗', ()
     expect(await screen.findByRole('heading', { name: sampleMistake.title })).toBeInTheDocument();
 
     // 1. 打开弹窗遭遇 StaleSessionError：绝不弹误导性红字 Toast
-    fireEvent.click(screen.getByRole('button', { name: /防泄题提示/ }));
-    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · 防泄题互动辅导` });
+    fireEvent.click(screen.getByRole('button', { name: /AI 讲评启发思路/ }));
+    const dialog = await screen.findByRole('dialog', { name: `${sampleMistake.title} · AI 讲评启发` });
     await waitFor(() => expect(mockApi.getMistakeHint).toHaveBeenCalledTimes(1));
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText(/登录会话已变更/)).not.toBeInTheDocument();
@@ -390,9 +390,9 @@ describe('PR #8 拆包 4：Radix 全屏多模态防泄题互动辅导弹窗', ()
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭全屏互动' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('button', { name: /防泄题提示/ }));
+    fireEvent.click(screen.getByRole('button', { name: /AI 讲评启发思路/ }));
     const reopenedDialog = await screen.findByRole('dialog', {
-      name: `${sampleMistake.title} · 防泄题互动辅导`,
+      name: `${sampleMistake.title} · AI 讲评启发`,
     });
     const reopenedToggle = within(reopenedDialog).getByRole('button', { name: /原解析与评语/ });
     expect(reopenedToggle).toHaveAttribute('aria-expanded', 'false');

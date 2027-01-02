@@ -501,20 +501,19 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
 
     renderWithClient(<Bank papers={[]} initialQuery="" upload={vi.fn()} />);
 
-    // 1. 卡片降噪：刷屏提示彻底消失，改为安静的「引用 1 次」轻胶囊 + 右上单题删除图标始终可见
+    // 1. 卡片降噪：刷屏提示彻底消失，引用来源收敛进更多操作菜单
     await screen.findByText('共 3 题');
     expect(screen.queryByText(/须先从相关试卷移除才能删题/)).toBeNull();
     expect(screen.queryByText(/重绘会更新题库配图，关联错题和历史答卷中的配图也可能变化/)).toBeNull();
 
-    const refButtons = screen.getAllByRole('button', { name: /引用 1 次/ });
-    expect(refButtons).toHaveLength(2);
-    fireEvent.click(refButtons[0]);
+    fireEvent.keyDown(screen.getByRole('button', { name: '第 2 题更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /引用来源（1 次）/ }));
     expect(await screen.findByRole('link', { name: /《八年级练习卷》· 第 3 题/ })).toBeInTheDocument();
 
-    // 每张卡（含 usageCount > 0）都有单题删除按钮
-    expect(screen.getByRole('button', { name: '删除第 1 题' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: '删除第 2 题' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: '删除第 3 题' })).toBeEnabled();
+    // 每张卡（含 usageCount > 0）的更多操作菜单中均有删除题目入口
+    expect(screen.getByRole('button', { name: '第 1 题更多操作' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '第 2 题更多操作' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '第 3 题更多操作' })).toBeEnabled();
 
     // 2. 全选 3 题 -> 顶部删除按钮为「删除（3）」且可用
     fireEvent.click(screen.getByRole('checkbox', { name: '全选本页' }));
@@ -560,7 +559,8 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
       summary: { total: 1, direct: 0, detachable: 0, blocked: 1 },
     });
     await screen.findByText('共 1 题');
-    fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));
+    fireEvent.keyDown(screen.getByRole('button', { name: '第 1 题更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除题目' }));
     const blockedDialog = await screen.findByRole('alertdialog');
     expect(await within(blockedDialog).findByText('暂无法直接删除所选题目')).toBeInTheDocument();
     expect(within(blockedDialog).getByRole('button', { name: '知道了' })).toBeInTheDocument();
@@ -706,7 +706,8 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
     renderWithClient(<Bank papers={[]} initialQuery="" upload={vi.fn()} />, ['/'], qc);
 
     await screen.findByText('共 1 题');
-    fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));
+    fireEvent.keyDown(screen.getByRole('button', { name: '第 1 题更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除题目' }));
     await screen.findByRole('alertdialog');
     expect(pendingSignal?.aborted).toBe(false);
 
@@ -729,7 +730,8 @@ describe('审卷台精减紧凑化 + 客观题收拢原题与切片 + 题库卡�
     });
     mockDeleteApi.deletePoolQuestion.mockResolvedValueOnce(undefined);
 
-    fireEvent.click(screen.getByRole('button', { name: '删除第 1 题' }));
+    fireEvent.keyDown(screen.getByRole('button', { name: '第 1 题更多操作' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: '删除题目' }));
     const detachDialog = await screen.findByRole('alertdialog');
     await within(detachDialog).findByText('仅被闲置试卷引用 1 题');
     fireEvent.click(within(detachDialog).getByRole('checkbox'));

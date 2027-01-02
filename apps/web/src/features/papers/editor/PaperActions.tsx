@@ -1,7 +1,7 @@
-import { Download, PenLine, RotateCw, ClipboardCheck, Code2, Camera, ChevronDown, BookOpenText } from 'lucide-react';
+import { Download, RotateCw, ClipboardCheck, Code2, Camera, ChevronDown, BookOpenText } from 'lucide-react';
 import { Badge, Button, Select } from '@/components/ui/primitives';
 import { cn } from '@/components/ui/utils';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { SOLID_FOCUS_RING } from '../../paper-builder/editorFocus';
 import type { PaperWorkspaceModel } from '../PaperEditorPage';
 
@@ -9,7 +9,7 @@ export function PaperActions({ model }: { model: PaperWorkspaceModel }) {
   const { isDocxOnly, hasVisualSourcePanel, guardDirtyAction } = model;
   const { layout, redraws, exportingFormat, extractTemplatesQuery, source } = model.data;
   const { extractPromptOptions, currentPaperTemplateId } = model.outlineState;
-  const { updateTemplateMutation, indexMutation, retryMutation } = model.mutations;
+  const { updateTemplateMutation, retryMutation } = model.mutations;
   const { paper } = model;
 
   return (
@@ -107,20 +107,6 @@ export function PaperActions({ model }: { model: PaperWorkspaceModel }) {
                 onSelect={() => guardDirtyAction({ kind: 'export', exportKind: 'json', showAnswers: true })}
               >
                 导出结构化数据 (.json)
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                disabled={indexMutation.isPending}
-                onSelect={() => indexMutation.mutate()}
-                className="flex-col items-start gap-0.5 py-2"
-              >
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-primary)]">
-                  <PenLine className="h-3.5 w-3.5 text-[var(--verdict-info)]" />
-                  {indexMutation.isPending ? '正在提交检索索引任务…' : '重建检索索引'}
-                </span>
-                <span className="text-[12px] font-normal leading-snug text-[var(--ink-muted)] whitespace-normal">
-                  系统已自动建立检索索引，题库变更后可按需手动刷新
-                </span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

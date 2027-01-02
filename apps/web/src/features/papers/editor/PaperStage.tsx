@@ -10,25 +10,13 @@ import { PaperSplit } from './PaperSplit';
 import type { PaperWorkspaceModel } from '../PaperEditorPage';
 
 export function PaperStage({ model }: { model: PaperWorkspaceModel }) {
-  const { pageUrl, isDocxOnly } = model;
+  const { pageUrl } = model;
   const { papersPath, navigate, extractNarrowPane, setExtractNarrowPane, page, setPage } = model.data;
   const { promoteDraftToLibraryMutation, updateTemplateMutation, retryMutation } = model.mutations;
   const { paper } = model;
 
   return (
     <>
-      {isDocxOnly && paper.status === 'done' && (
-        <div
-          data-slot="docx-paper-banner"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subtle)]/75 px-5 py-1.5 text-xs text-[var(--ink-secondary)]"
-        >
-          <div className="flex items-center gap-2">
-            <Badge tone="info">Word 原生直导</Badge>
-            <span>Word 原生导入试卷，可直接编辑题目或拍照补录新题。</span>
-          </div>
-        </div>
-      )}
-
       {paper.sourceKind === 'draft' && (
         <div
           data-slot="draft-paper-banner"

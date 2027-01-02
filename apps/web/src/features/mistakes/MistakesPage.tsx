@@ -35,7 +35,9 @@ export function MistakesPage() {
       </nav>
       {active === 'library' ? <MistakeLibrary /> : (
         <main className="hb-work hb-reports print-flow">
-          <div className="hb-stack">{active === 'report' ? <Report /> : <History />}</div>
+          <div className={active === 'history' ? 'hb-history-shell hb-stack' : 'hb-stack'}>
+            {active === 'report' ? <Report /> : <History />}
+          </div>
         </main>
       )}
     </div>

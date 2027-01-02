@@ -191,8 +191,9 @@ async function openCapture() {
       </MemoryRouter>
     </AppProviders>,
   );
-  const entry = await screen.findAllByRole('button', { name: '拍照录题' });
-  fireEvent.click(entry[0]);
+  const moreBtns = await screen.findAllByRole('button', { name: '更多录题与归档操作' });
+  fireEvent.keyDown(moreBtns[0], { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: '单题拍照录题' }));
   await waitFor(() => expect(screen.queryByText(/正在读取本机拍照草稿/)).toBeNull());
   return screen.getByLabelText('选择单题图片入库');
 }
@@ -510,7 +511,8 @@ describe('Word (.docx) 直导试卷与单题拍照识别录入', () => {
       </AppProviders>,
     );
 
-    expect(await screen.findByText(/Word 原生导入试卷/)).toBeTruthy();
+    expect(await screen.findByDisplayValue('1')).toBeTruthy();
+    expect(screen.queryByText(/Word 原生导入试卷/)).toBeNull();
     expect(screen.queryByRole('button', { name: '重新提取整卷' })).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: /拍照录题/ })[0]);

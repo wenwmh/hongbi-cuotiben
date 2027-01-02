@@ -30,7 +30,7 @@ export function useRouteConfirmation<T extends object>() {
     };
   }, [target, dismiss]);
 
-  function open(next: T, button: HTMLButtonElement) {
+  function open(next: T, button: HTMLButtonElement | null) {
     trigger.current = button;
     pending.current = next;
     setTarget(next);

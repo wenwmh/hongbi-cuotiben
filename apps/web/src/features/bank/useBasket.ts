@@ -1,20 +1,24 @@
 import { startTransition, useCallback, useLayoutEffect, useState, type SetStateAction } from 'react';
 import type { PoolQuestionView } from '@hongbi/schema';
 import { readBasket, saveBasket, useBasketStore } from '@/lib/basketStore';
-import { isAssemblablePoolQuestion } from './catalog';
+import { isAssemblablePoolQuestion, type BankQuestion } from './catalog';
 
 type Selection = Map<string, PoolQuestionView>;
 
 export function useBasketCount(userId?: string) {
-  const count = useBasketStore((state) => state.userId === userId ? state.ids.length : 0);
+  const count = useBasketStore((state) => (state.userId === userId ? state.ids.length : 0));
   useLayoutEffect(() => {
     if (userId) saveBasket(userId, readBasket(userId), useBasketStore.getState().revision);
   }, [userId]);
   return count;
 }
 
-// 只保存有序 ID。每次重进题库从当前账号的完整目录恢复题面。
-export function useBasket(userId: string | undefined, catalog?: PoolQuestionView[]) {
+/**
+ * 统一试题篮口径：
+ * - 顶栏角标、持久化 ID 与右侧试题篮列表严格只接纳 isAssemblablePoolQuestion(row)；
+ * - 未入库/缺图题仍可留在页面 selectedMap 供批量入库或删除，但不会计入试题篮。
+ */
+export function useBasket(userId: string | undefined, catalog?: BankQuestion[]) {
   const revision = useBasketStore((state) => state.revision);
   function initial() {
     return { userId, revision, pending: readBasket(userId), rows: new Map<string, PoolQuestionView>() };
@@ -38,7 +42,7 @@ export function useBasket(userId: string | undefined, catalog?: PoolQuestionView
     const saved: Selection = new Map();
     for (const id of basket.pending) {
       const row = current.get(id);
-      if (row && row.poolStatus !== 'incomplete') saved.set(id, row);
+      if (row && isAssemblablePoolQuestion(row)) saved.set(id, row);
     }
     setBasket((prev) => ({ ...prev, rows: new Map([...saved, ...prev.rows]), pending: [] }));
   }, [catalog, basket.pending]);
@@ -47,18 +51,14 @@ export function useBasket(userId: string | undefined, catalog?: PoolQuestionView
     if (!userId) return;
     const ids = new Set(basket.pending);
     for (const [id, row] of basket.rows) {
-      if (row.poolStatus === 'incomplete') ids.delete(id);
-      else ids.add(id);
+      if (isAssemblablePoolQuestion(row)) ids.add(id);
+      else ids.delete(id);
     }
     saveBasket(userId, [...ids], revision);
   }, [userId, revision, basket]);
 
-  // 跳转会卸载题库，必须在离开前同步更新持久化计数。
   function clearReady() {
-    const remainingIds = [...basket.rows.values()]
-      .filter((row) => !isAssemblablePoolQuestion(row) && row.poolStatus !== 'incomplete')
-      .map((row) => row.id);
-    if (userId) saveBasket(userId, remainingIds, revision);
+    if (userId) saveBasket(userId, [], revision);
     startTransition(() => {
       select((prev) => new Map([...prev].filter(([, row]) => !isAssemblablePoolQuestion(row))));
     });

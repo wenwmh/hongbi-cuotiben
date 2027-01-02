@@ -11,7 +11,7 @@ export function TopicFilters({ filters, topicsEditor, deletion }: {
   deletion: ReturnType<typeof useMistakeDeletion>;
 }) {
   const {
-    setSearchParams, favoriteOnly, setImageSearchState, searchRequestSeqRef, resetFocusAndScroll,
+    setSearchParams, setImageSearchState, searchRequestSeqRef, resetFocusAndScroll,
     setSelectedTopicId, topics, selectedTopicId, selectedTopic,
   } = filters;
   const { setRenameTopic, setRenameTopicText, setRenameTopicFieldError, setRenameTopicFormError } = topicsEditor;
@@ -23,14 +23,13 @@ export function TopicFilters({ filters, topicsEditor, deletion }: {
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              aria-pressed={!selectedTopicId && !favoriteOnly}
+              aria-pressed={!selectedTopicId}
               onClick={() => {
                 searchRequestSeqRef.current += 1;
                 setImageSearchState(null);
                 resetFocusAndScroll();
                 patchSearchParams(setSearchParams, {
                   topic: null,
-                  fav: null,
                   id: null,
                   mistakeId: null,
                   questionResultId: null,
@@ -38,7 +37,7 @@ export function TopicFilters({ filters, topicsEditor, deletion }: {
               }}
               className={cn(
                 'rounded-[3px] border px-2.5 py-0.5 max-sm:min-h-[40px] text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
-                !selectedTopicId && !favoriteOnly
+                !selectedTopicId
                   ? 'border-[var(--ink-primary)] bg-[var(--ink-primary)] text-white'
                   : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]',
               )}

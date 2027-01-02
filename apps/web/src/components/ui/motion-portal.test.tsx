@@ -32,7 +32,7 @@ function interceptRequests() {
 afterEach(() => vi.unstubAllGlobals());
 
 const actions = [
-  ['删除第 1 题', 'alertdialog', '确认删除 1 道题', 'DELETE /api/questions/local'],
+  ['删除题目', 'alertdialog', '确认删除 1 道题', 'DELETE /api/questions/local'],
   ['AI 矢量重绘', 'dialog', '开始矢量重绘', 'POST /api/questions/local/redraw-figure'],
 ] as const;
 
@@ -45,8 +45,9 @@ describe.each(actions)('ContentSoftSwap：题池 %s', (trigger, role, submit, ex
     await user.click(await screen.findByRole('link', { name: '题库' }));
 
     async function open() {
-      const button = await screen.findByRole('button', { name: trigger });
+      const button = await screen.findByRole('button', { name: '第 1 题更多操作' });
       await user.click(button);
+      await user.click(await screen.findByRole('menuitem', { name: trigger }));
       const portal = screen.getByRole(role);
       expect(container).not.toContainElement(portal);
       const target = within(portal).getByRole('button', { name: submit });

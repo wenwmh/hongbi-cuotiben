@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { TaxonomyNode } from '@hongbi/schema';
-import { Input } from '@/components/ui/primitives';
+import { Input, Select } from '@/components/ui/primitives';
 import { taxonomyApi } from '@/lib/taxonomyApi';
 import { createTopicKey, taxonomyRows, useTaxonomy } from './taxonomy';
 
@@ -140,11 +140,17 @@ export function TaxonomyPicker({ subject, value, onChange }: PickerProps) {
           {!rows.length && tree.isSuccess && <p className="text-[var(--ink-muted)]">暂无正式考点，输入名称可人工新建第一个考点</p>}
           {name && !exact && tree.isSuccess && (
             <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-default)] pt-2">
-              <select aria-label="新考点的上级分类" className="hb-field max-w-full flex-1" value={parent}
-                onChange={event => setParent(event.target.value)}>
-                <option value="">顶层分类</option>
-                {rows.map(({ node, path }) => <option key={node.id} value={node.id}>{path}</option>)}
-              </select>
+              <Select
+                aria-label="新考点的上级分类"
+                size="sm"
+                className="min-w-0 flex-1"
+                value={parent}
+                onValueChange={setParent}
+                options={[
+                  { value: '', label: '顶层分类' },
+                  ...rows.map(({ node, path }) => ({ value: node.id, label: path })),
+                ]}
+              />
               <button type="button" className="font-medium text-[var(--brand)] cursor-pointer" onClick={accept}>新建并选用</button>
             </div>
           )}

@@ -1,14 +1,17 @@
 import { BatchTaxonomy } from './BatchTaxonomy';
 import { useQuestionDetail, AnswerPreview } from './QuestionDetail';
-import { Check, PencilRuler, Trash2, RotateCcw } from 'lucide-react';
+import { Check, Eye, FileSearch, PencilRuler, RotateCcw, Trash2 } from 'lucide-react';
 import { getPoolStatusMeta } from '@/lib/format';
 import { Checkbox } from '@/components/ui/controls';
+import { Button } from '@/components/ui/primitives';
+import { OverflowMenu } from '@/components/ui/overflow-menu';
 import { cn } from '@/components/ui/utils';
-import { QuestionActions, QuestionReferencePill, QuestionReferences } from '../papers/QuestionActions';
+import { QuestionActions, QuestionReferences } from '../papers/QuestionActions';
 import { percentage, sourceOf } from '../mistakes/assessment';
 import { Question } from './Question';
 import {
-  category, classRate, difficulty, hasCatalogSvg, pageSize, requiresReview, topicsOf, type BankQuestion,
+  category, classRate, difficulty, hasCatalogSvg, isAssemblablePoolQuestion, isMissingFigure,
+  isPendingVectorReview, officialTopicsOf, pageSize, type BankQuestion,
 } from './catalog';
 import type { BankState } from './useBank';
 
@@ -35,7 +38,7 @@ export function BankResults({ bank }: { bank: BankState }) {
         <span className="hb-note">
           {similar && '同考点相似题 · '}共 {count} 题
         </span>
-        <button className="hb-link" onClick={reset}>
+        <button type="button" className="hb-link" onClick={reset}>
           <RotateCcw size={14} />
           重置筛选
         </button>
@@ -49,6 +52,7 @@ export function BankResults({ bank }: { bank: BankState }) {
         <p role="alert">
           {error.message}
           <button
+            type="button"
             className="hb-link"
             onClick={() => void client.invalidateQueries({ queryKey: ['pool-questions'] })}
           >
@@ -67,17 +71,40 @@ export function BankResults({ bank }: { bank: BankState }) {
           const hasClassStats = classroom && (q.classApplicableCount === 0 ||
             (feed.isSuccess && (!batches.length || rates.isSuccess)));
           const refs = sources.byQuestion?.get(q.id);
-          const pendingVec = requiresReview(q);
-          const hasFigureTools = Boolean(q.figureImageKey || hasCatalogSvg(q) || pendingVec);
-          const sourceLabel = !q.occurrences?.length
-            ? (refs?.at(-1)?.title ?? (q.usageCount ? '关联试卷' : ''))
-            : '';
+          const missingFig = isMissingFigure(q);
+          const pendingVec = isPendingVectorReview(q);
+          const canAssemble = isAssemblablePoolQuestion(q);
+          const hasFigureTools = Boolean(q.figureImageKey || hasCatalogSvg(q) || missingFig || pendingVec);
+          const sourceLabel = refs?.at(-1)?.title ?? (q.usageCount ? '关联试卷' : '');
           const metaParts = [
             difficulty(q),
             category(q),
             q.assessmentSource ? sourceOf('', q.assessmentSource) : '',
             sourceLabel,
           ].filter(Boolean);
+          const officialTags = officialTopicsOf(q);
+          const statusLabel = missingFig
+            ? '缺配图'
+            : pendingVec
+              ? '待审矢量图'
+              : q.poolStatus !== 'verified'
+                ? getPoolStatusMeta(q.poolStatus).label
+                : q.answerSource === 'ai_generated'
+                  ? 'AI 拟答'
+                  : '';
+
+          const handlePrimaryRepair = (e: React.MouseEvent<HTMLButtonElement>) => {
+            if (missingFig) {
+              redrawTrigger.current = e.currentTarget;
+              setRedraw(q);
+            } else if (pendingVec) {
+              void detail(q, setReview);
+            } else {
+              void detail(q, setEditing);
+            }
+          };
+
+          const primaryLabel = missingFig ? '补绘配图' : pendingVec ? '审定配图' : '核对入库';
 
           return (
             <li
@@ -98,7 +125,7 @@ export function BankResults({ bank }: { bank: BankState }) {
                     }
                   }}
                 />
-                {topicsOf(q).map((tag, index) => (
+                {officialTags.map((tag, index) => (
                   <span className={cn('hb-tag', index === 0 ? 'hb-tag-primary' : 'hb-tag-sub')} key={tag}>
                     {tag}
                   </span>
@@ -117,16 +144,10 @@ export function BankResults({ bank }: { bank: BankState }) {
                     )}
                   </span>
                 )}
-                {(q.assemblyCount ?? 0) > 0 && q.assemblyCount !== q.usageCount && (
-                  <span className="hb-card-meta">组卷 {q.assemblyCount} 次</span>
-                )}
               </div>
 
               {q.matchMeta && (
                 <small className="hb-note">{q.matchMeta.reason || q.matchMeta.label}</small>
-              )}
-              {!!q.occurrences?.length && (
-                <p className="hb-note">{q.occurrences.map((o) => o.title + ' · 第 ' + o.no + ' 题').join(' / ')}</p>
               )}
 
               {q.summary ? <AnswerPreview question={q} open={solution === q.id} /> :
@@ -135,97 +156,94 @@ export function BankResults({ bank }: { bank: BankState }) {
               <div className="hb-between hb-card-foot">
                 <div className="hb-row hb-note">
                   <span className="hb-score-pill">{q.defaultMaxScore} 分</span>
-                  {q.poolStatus !== 'verified' && (
-                    <span className="hb-tag hb-warn">{getPoolStatusMeta(q.poolStatus).label}</span>
-                  )}
-                  {q.answerSource === 'ai_generated' && <span className="hb-tag hb-warn">AI 拟答</span>}
-                  {pendingVec && (
-                    <button
-                      type="button"
-                      className="hb-tag hb-warn hb-tag-btn"
-                      disabled={busy}
-                      onClick={() => detail(q, setReview)}
-                    >
-                      待审矢量图
-                    </button>
-                  )}
-                  <QuestionReferencePill
-                    usageCount={q.usageCount}
-                    open={reference === q.id}
-                    onToggle={() => setReference(reference === q.id ? '' : q.id)}
-                  />
+                  {statusLabel && <span className="hb-tag hb-warn">{statusLabel}</span>}
                 </div>
 
                 <div className="hb-actions">
-                  {q.poolStatus === 'candidate' && (
-                    <button className="hb-link hb-verify-btn" disabled={busy} onClick={() => manage.verify(q)}>
-                      确认入库
-                    </button>
-                  )}
                   <button
+                    type="button"
                     className="hb-link"
                     aria-expanded={solution === q.id}
                     onClick={() => setSolution(solution === q.id ? '' : q.id)}
                   >
                     {solution === q.id ? '收起解析' : q.summary && hasCatalogSvg(q) ? '查看配图与解析' : '查看解析'}
                   </button>
-                  <button className="hb-link" disabled={busy} onClick={() => detail(q, setEditing)}>
-                    校题与标签
+                  <button type="button" className="hb-link" disabled={busy} onClick={() => void detail(q, setEditing)}>
+                    校题
                   </button>
-                  <button
-                    className="hb-link"
-                    onClick={() => {
-                      reset();
-                      setSimilar(q);
-                    }}
-                  >
-                    找相似题
-                  </button>
-
-                  <span className="hb-tool-cluster">
-                    {hasFigureTools && !pendingVec && (
-                      <button className="hb-link hb-tool-btn" disabled={busy} onClick={() => detail(q, setReview)}>
-                        {hasCatalogSvg(q) ? '审矢量图' : '查看配图'}
-                      </button>
-                    )}
-                    {hasFigureTools && (
-                      <button
-                        className="hb-link hb-tool-btn"
-                        aria-label="AI 矢量重绘"
-                        title="AI 矢量重绘"
-                        disabled={busy || redraws.pending.includes(q.id)}
-                        onClick={(e) => {
-                          redrawTrigger.current = e.currentTarget;
+                  <OverflowMenu
+                    iconOnly
+                    variant="ghost"
+                    ariaLabel={`第 ${i + 1} 题更多操作`}
+                    disabled={busy}
+                    items={[
+                      {
+                        id: 'similar',
+                        label: '找相似题',
+                        icon: <FileSearch className="h-3.5 w-3.5" aria-hidden="true" />,
+                        onSelect: () => {
+                          reset();
+                          setSimilar(q);
+                        },
+                      },
+                      {
+                        id: 'redraw',
+                        label: redraws.pending.includes(q.id) ? '配图重绘中…' : 'AI 矢量重绘',
+                        icon: <PencilRuler className="h-3.5 w-3.5" aria-hidden="true" />,
+                        hidden: !hasFigureTools,
+                        disabled: redraws.pending.includes(q.id),
+                        onSelect: (trigger) => {
+                          redrawTrigger.current = trigger ?? null;
                           setRedraw(q);
-                        }}
-                      >
-                        {redraws.pending.includes(q.id) ? '配图重绘中…' : <PencilRuler size={14} />}
-                      </button>
-                    )}
-                    <button
-                      className="hb-link hb-tool-btn hb-tool-danger"
-                      disabled={busy}
-                      title="删除题目"
-                      aria-label={'删除第 ' + (i + 1) + ' 题'}
-                      onClick={(e) => manage.prepare('delete', e.currentTarget, [q])}
+                        },
+                      },
+                      {
+                        id: 'view-figure',
+                        label: hasCatalogSvg(q) ? '审矢量图' : '查看配图',
+                        icon: <Eye className="h-3.5 w-3.5" aria-hidden="true" />,
+                        hidden: !hasFigureTools || missingFig || pendingVec,
+                        onSelect: () => void detail(q, setReview),
+                      },
+                      {
+                        id: 'refs',
+                        label: reference === q.id ? '收起引用来源' : `引用来源（${q.usageCount} 次）`,
+                        hidden: q.usageCount <= 0,
+                        onSelect: () => setReference(reference === q.id ? '' : q.id),
+                      },
+                      {
+                        id: 'delete',
+                        label: '删除题目',
+                        icon: <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />,
+                        destructive: true,
+                        separatorBefore: true,
+                        onSelect: (trigger) => manage.prepare('delete', trigger ?? null, [q]),
+                      },
+                    ]}
+                  />
+                  {canAssemble ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      aria-pressed={checked}
+                      className={cn(
+                        'hb-basket-btn',
+                        checked && 'border-[var(--verdict-correct-border)] bg-[var(--verdict-correct-bg)] text-[var(--verdict-correct)]',
+                      )}
+                      onClick={() => manage.toggle(q.id, false)}
                     >
-                      <Trash2 size={14} />
-                    </button>
-                  </span>
-
-                  <button
-                    className="hb-btn hb-outline hb-basket-btn"
-                    aria-pressed={checked}
-                    onClick={() => manage.toggle(q.id, false)}
-                  >
-                    {checked ? (
-                      <>
-                        <Check size={13} /> 已入篮
-                      </>
-                    ) : (
-                      '+ 加入试题篮'
-                    )}
-                  </button>
+                      {checked ? <><Check size={13} /> 已入篮</> : '+ 加入试题篮'}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy}
+                      className="hb-basket-btn border-[var(--verdict-review-border)] bg-[var(--verdict-review-bg)] text-[var(--verdict-review)] hover:border-[var(--verdict-review)]"
+                      onClick={handlePrimaryRepair}
+                    >
+                      {primaryLabel}
+                    </Button>
+                  )}
                 </div>
               </div>
               <QuestionReferences question={q} open={reference === q.id} />
@@ -234,13 +252,14 @@ export function BankResults({ bank }: { bank: BankState }) {
                   <span>{job.error}</span>
                   {job.action === '删除题目' ? (
                     <button
+                      type="button"
                       className="hb-link"
                       onClick={(e) => manage.prepare('delete', e.currentTarget, [q])}
                     >
                       重试删除
                     </button>
                   ) : (
-                    <button className="hb-link" onClick={() => manage.verify(q)}>
+                    <button type="button" className="hb-link" onClick={() => manage.verify(q)}>
                       重试入库
                     </button>
                   )}
@@ -253,6 +272,7 @@ export function BankResults({ bank }: { bank: BankState }) {
       {paginated && (
         <div className={cn('hb-between', bulkBarSpace)} data-slot="pool-pagination">
           <button
+            type="button"
             className="hb-btn"
             disabled={!offset || page.isFetching}
             onClick={() => resetFocus(offset - pageSize)}
@@ -261,6 +281,7 @@ export function BankResults({ bank }: { bank: BankState }) {
           </button>
           第 {offset / pageSize + 1} / {Math.ceil(count / pageSize)} 页
           <button
+            type="button"
             className="hb-btn"
             disabled={offset + pageSize >= count || page.isFetching}
             onClick={() => resetFocus(offset + pageSize)}

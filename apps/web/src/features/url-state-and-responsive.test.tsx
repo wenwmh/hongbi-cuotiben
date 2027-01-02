@@ -820,12 +820,13 @@ describe('PR-C：跨页 URL SearchParams 上下文保留与半屏/窄屏自适�
     });
     expect(first.router.state.historyAction).toBe('REPLACE');
 
-    // 点击「全部专题」原子同时清空 topic 与 fav（保留 sort）
+    // @invariant HB-INV-SHIFTLEFT-CONTRACTS
+    // 点击「全部专题」仅清空 topic，保留 fav 与 sort（修复误清收藏筛选）
     fireEvent.click(screen.getByRole('button', { name: '全部专题' }));
     await waitFor(() => {
       const sp = new URLSearchParams(first.router.state.location.search);
       expect(sp.get('topic')).toBeNull();
-      expect(sp.get('fav')).toBeNull();
+      expect(sp.get('fav')).toBe('1');
       expect(sp.get('sort')).toBe('latest');
     });
 

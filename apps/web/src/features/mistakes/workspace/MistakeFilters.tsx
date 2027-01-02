@@ -118,7 +118,7 @@ export function MistakeFilters({ filters, search, topicsEditor, deletion }: {
               { value: '', label: '全部学生' },
               ...studentOptions,
               ...(selectedStudentId && !studentOptions.some((o) => o.value === selectedStudentId)
-                ? [{ value: selectedStudentId, label: selectedStudentId }]
+                ? [{ value: selectedStudentId, label: '已选学生' }]
                 : []),
             ]}
           />

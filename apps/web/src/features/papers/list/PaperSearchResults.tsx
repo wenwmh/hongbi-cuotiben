@@ -22,7 +22,6 @@ export function PaperSearchResults({ library, search }: { library: PaperLibrary;
   const paperTitleMap = useMemo(() => new Map(papers.map((p) => [p.id, p.title])), [papers]);
   return (
     <div className="space-y-4">
-      <p className="text-xs text-[var(--ink-muted)]">试卷类型筛选仅作用于试卷列表。此处的文字与图片查重搜索题库题目，可定位题目所属试卷。</p>
       {photoSearchSummary && (
         <div className="flex items-center justify-between gap-2 rounded-[6px] border border-[var(--brand-border)] bg-[var(--brand-tint)] px-4 py-2.5 text-xs text-[var(--ink-primary)]">
           <div>

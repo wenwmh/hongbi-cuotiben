@@ -1,6 +1,7 @@
 import { Link, useSearchParams } from 'react-router-dom';
 import { skipToken, useQuery } from '@tanstack/react-query';
 import { BarChart3, Printer } from 'lucide-react';
+import { PageHeader } from '@/components/ui/page-header';
 import { Select } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { parseIdParam, patchSearchParams } from '@/lib/urlState';
@@ -36,39 +37,38 @@ export function Report() {
   const error = feed.error ?? report.error;
   return (
     <div className="hb-stack">
-      <header className="hb-between">
-        <div>
-          <h1>班级讲评报告</h1>
-          <div className="hb-note">仅教师可见　/　返还与开放答案分离</div>
-        </div>
-        <div className="hb-row no-print">
-          {batch && (
-            <Select
-              aria-label="讲评作业"
-              className="w-64 max-w-full"
-              value={batch.id}
-              onValueChange={(batchId) => patchSearchParams(setParams, { batchId })}
-              options={batches.map((b) => ({ value: b.id, label: b.title }))}
-            />
-          )}
-          <button
-            className="hb-btn"
-            disabled={!!error || report.isFetching || !data.count}
-            onClick={() => window.print()}
-          >
-            <Printer size={15} />
-            打印讲评单
-          </button>
-          {batch && (
-            <Link
-              className="hb-btn hb-primary"
-              to={'/batches/' + encodeURIComponent(batch.id) + '?tab=stats'}
+      <PageHeader
+        title="班级讲评报告"
+        actions={
+          <div className="hb-row no-print">
+            {batch && (
+              <Select
+                aria-label="讲评作业"
+                className="w-64 max-w-full"
+                value={batch.id}
+                onValueChange={(batchId) => patchSearchParams(setParams, { batchId })}
+                options={batches.map((b) => ({ value: b.id, label: b.title }))}
+              />
+            )}
+            <button
+              className="hb-btn"
+              disabled={!!error || report.isFetching || !data.count}
+              onClick={() => window.print()}
             >
-              返还与答案设置 →
-            </Link>
-          )}
-        </div>
-      </header>
+              <Printer size={15} />
+              打印讲评单
+            </button>
+            {batch && (
+              <Link
+                className="hb-btn hb-primary"
+                to={'/batches/' + encodeURIComponent(batch.id) + '?tab=stats'}
+              >
+                返还与答案设置 →
+              </Link>
+            )}
+          </div>
+        }
+      />
       {error ? (
         <p role="alert">
           读取讲评数据失败 · {error.message}
@@ -81,10 +81,12 @@ export function Report() {
       ) : batch && !reportBatch ? (
         <section className="hb-panel hb-between">
           <h2>尚未收到答卷</h2>
-          <Link className="hb-link" to={'/batches/' + encodeURIComponent(batch.id)}>前往批次收卷 →</Link>
-          <button className="hb-btn" disabled={feed.isFetching} onClick={() => void feed.refetch()}>
-            重新检查
-          </button>
+          <div className="hb-actions">
+            <Link className="hb-link" to={'/batches/' + encodeURIComponent(batch.id)}>前往批次收卷 →</Link>
+            <button className="hb-btn" disabled={feed.isFetching} onClick={() => void feed.refetch()}>
+              重新检查
+            </button>
+          </div>
         </section>
       ) : blockers && batch ? (
         <section className="hb-panel hb-stack" role="alert">
@@ -131,12 +133,9 @@ export function Report() {
                 逐题满分率
               </h2>
               <span className="hb-note">
-                {data.count - data.missed} 次满分 / {data.count} 次有效判分　·　按有效题次加权
+                {data.count - data.missed} 次满分 / {data.count} 次有效判分
               </span>
             </div>
-            {data.rows.some((r) => r.truncated) && (
-              <p className="hb-risk">接口仅返回部分样本，以上统计限于已返回的题次。</p>
-            )}
             <div className="hb-bars">
               {data.rows.map((r) => {
                 const value = percentage(r.count - r.missed, r.count);

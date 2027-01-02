@@ -152,7 +152,7 @@ export function MistakeHintChatModal({
   const [dragActive, setDragActive] = useState(false);
   const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
 
-  // 关闭弹窗或切换错题时可靠复位防泄题折叠态与大图预览状态
+  // 关闭弹窗或切换错题时可靠复位解析折叠态与大图预览状态
   useEffect(() => {
     if (!open) {
       setRevealAnalysis(false);
@@ -225,7 +225,7 @@ export function MistakeHintChatModal({
           className="no-print fixed inset-0 z-50 flex flex-col overflow-x-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)] focus:outline-none"
         >
           <DialogPrimitive.Description className="sr-only">
-            基于苏格拉底式引导的防泄题多模态数学辅导窗口，可输入步骤文字或附带手写草稿图片获得分步提示。
+            AI 讲评启发多模态互动窗口，可输入讲评思路文字或附带板书草稿图片生成分步启发。
           </DialogPrimitive.Description>
 
           {/* 顶部栏 */}
@@ -239,7 +239,7 @@ export function MistakeHintChatModal({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   <DialogPrimitive.Title className="truncate font-display text-sm font-semibold text-[var(--ink-primary)] sm:text-base">
-                    {mistake.title} · 防泄题互动辅导
+                    {mistake.title} · AI 讲评启发
                   </DialogPrimitive.Title>
                   <Badge tone={hasAiTurn ? 'info' : 'review'}>
                     <Lightbulb className="mr-0.5 inline h-2.5 w-2.5" aria-hidden="true" />
@@ -375,7 +375,7 @@ export function MistakeHintChatModal({
                       onClick={() => setRevealAnalysis((v) => !v)}
                       className="flex w-full items-center justify-between font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                     >
-                      <span>原解析与评语（防泄题，默认折叠）</span>
+                      <span>原解析与评语（默认折叠）</span>
                       {revealAnalysis ? (
                         <ChevronUp className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       ) : (

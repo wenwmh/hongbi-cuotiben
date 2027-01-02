@@ -11,6 +11,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function pickMulti(triggerName: string, optionLabel: string) {
+  fireEvent.click(screen.getByRole('button', { name: triggerName }));
+  fireEvent.click(await screen.findByRole('checkbox', { name: optionLabel }));
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+}
+
+async function pickSelect(label: string, optionName: string) {
+  const trigger = screen.getByRole('combobox', { name: label });
+  fireEvent.keyDown(trigger, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: optionName }));
+}
+
 // @regression HB-REG-REAL-E2E-20261229
 it('考试错题预览和打印仅含选题，答案页可选，收起后清理打印门户', async () => {
   vi.stubGlobal('fetch', async (input: string) => {
@@ -34,9 +46,9 @@ it('考试错题预览和打印仅含选题，答案页可选，收起后清理�
   render(<AppProviders><MemoryRouter><History /></MemoryRouter></AppProviders>);
   await screen.findByText('所选题干');
   expect(document.querySelector('img[src="/api/questions/q0/figure"]')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: '考试' }));
+  await pickMulti('来源筛选', '阶段考试');
   fireEvent.click(screen.getByText('全选当前范围'));
-  fireEvent.click(screen.getByRole('button', { name: /A4 二刷卷预览 · 1 题/ }));
+  fireEvent.click(screen.getByRole('button', { name: /A4 二刷卷预览 \/ 打印（1 题）/ }));
   const portal = document.querySelector('.print-only-worksheet')!;
   expect(portal).toHaveTextContent('所选题干');
   expect(portal).not.toHaveTextContent(/具体解析|未选题干|原始错解/);
@@ -53,7 +65,7 @@ it('考试错题预览和打印仅含选题，答案页可选，收起后清理�
 });
 
 // @invariant HB-INV-AUTHZ
-it('全班导出独立于个人勾选，单人 Word 按勾选导出', async () => {
+it('全班导出在左名册栏独立于个人勾选，个人导出合并 Word 与排版包菜单', async () => {
   vi.stubGlobal('Blob', NodeBlob);
   const save = vi.spyOn(downloads, 'triggerBlobDownload').mockImplementation(() => {});
   vi.stubGlobal('fetch', async (input: string) => {
@@ -67,18 +79,17 @@ it('全班导出独立于个人勾选，单人 Word 按勾选导出', async () =
   });
   render(<AppProviders><MemoryRouter><History /></MemoryRouter></AppProviders>);
   await screen.findByText('题干');
-  fireEvent.click(screen.getByRole('button', { name: '出门考' }));
-  expect(screen.getByRole('button', { name: /导出无答案 Word/ })).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', { name: /全班无答案二刷卷/ }));
+  await pickMulti('来源筛选', '出门考');
+  fireEvent.click(screen.getByRole('button', { name: /打包全班二刷卷 ZIP/ }));
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.any(Blob), '一班-全部时间-出门考-二刷卷.zip'));
-  fireEvent.click(screen.getByText('全选当前范围'));
-  fireEvent.click(screen.getByRole('button', { name: /导出无答案 Word/ }));
+  fireEvent.keyDown(screen.getByRole('button', { name: '导出文件' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name: '导出无答案 Word (.docx)' }));
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.any(Blob), '小明 · 错题二刷练习卷.docx'));
 });
 
-// @regression HB-REG-REAL-E2E-20261229
-it('支持班级与学生深链、作业+出门考组合筛选及无日期错题跳过提示', async () => {
-  const year = new Date().getFullYear();
+// @invariant HB-INV-SHIFTLEFT-CONTRACTS
+it('支持左名册深链、多选来源筛选、无日期错题跳过提示与待复核诊断空态', async () => {
+  const today = new Date().toISOString().slice(0, 10);
   vi.stubGlobal('fetch', async (input: string) => {
     if (input === '/api/classes') return Response.json([{ id: 'c1', name: '一班' }, { id: 'c2', name: '二班' }]);
     if (input === '/api/classes/c2/students') {
@@ -89,17 +100,17 @@ it('支持班级与学生深链、作业+出门考组合筛选及无日期错题
         items: [
           {
             questionId: 'q1', questionResultId: 'r1', questionNo: '1', batchId: 'b1', batchTitle: '周二作业',
-            assessmentSource: 'homework', assessmentDate: `${year}-02-01`, stemLatex: '平时作业题',
+            assessmentSource: 'homework', assessmentDate: today, stemLatex: '平时作业题',
             submissionId: 'sub1', verdict: 'wrong', score: 0, maxScore: 5,
           },
           {
             questionId: 'q2', questionResultId: 'r2', questionNo: '2', batchId: 'b2', batchTitle: '周五出门测',
-            assessmentSource: null, assessmentDate: `${year}-03-01`, stemLatex: '出门测错题',
+            assessmentSource: null, assessmentDate: today, stemLatex: '出门测错题',
             submissionId: 'sub2', verdict: 'wrong', score: 0, maxScore: 5,
           },
           {
             questionId: 'q3', questionResultId: 'r3', questionNo: '3', batchId: 'b3', batchTitle: '期中大考',
-            assessmentSource: 'exam', assessmentDate: `${year}-03-15`, stemLatex: '期中大考题',
+            assessmentSource: 'exam', assessmentDate: today, stemLatex: '期中大考题',
             submissionId: 'sub3', verdict: 'wrong', score: 0, maxScore: 5,
           },
           {
@@ -119,60 +130,45 @@ it('支持班级与学生深链、作业+出门考组合筛选及无日期错题
       </MemoryRouter>
     </AppProviders>,
   );
-  expect(await screen.findByRole('heading', { name: /林悦.*4 题/ })).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '作业+出门考' }));
+  expect(await screen.findByRole('heading', { name: '林悦' })).toBeVisible();
+  expect(await screen.findByText(/共 4 道错题/)).toBeVisible();
+  expect(screen.queryByText(/同题同版本/)).toBeNull();
+  expect(screen.queryByText(/缺少来源时/)).toBeNull();
+
+  await pickMulti('来源筛选', '平时作业');
+  await pickMulti('来源筛选', '出门考');
   expect(screen.getByText('平时作业题')).toBeVisible();
   expect(screen.getByText('出门测错题')).toBeVisible();
   expect(screen.getByText('待补日期题')).toBeVisible();
   expect(screen.queryByText('期中大考题')).toBeNull();
-  expect(screen.queryByRole('status')).toBeNull();
 
-  fireEvent.click(screen.getByRole('button', { name: '第一季度' }));
+  await pickSelect('时间范围', '近 30 天');
   expect(screen.getByText('平时作业题')).toBeVisible();
-  expect(screen.getByText('出门测错题')).toBeVisible();
   expect(screen.queryByText('待补日期题')).toBeNull();
-  expect(screen.getByRole('status')).toHaveTextContent(
-    '另有 1 道未填测评日期的历史错题未计入当前校历窗口，切回「全部时间」可一并查看或导出',
-  );
+  expect(screen.getByRole('status')).toHaveTextContent('另有 1 道未标日期错题未计入当前时间窗');
 
-  fireEvent.click(screen.getByRole('button', { name: '切回「全部时间」' }));
+  fireEvent.click(screen.getByRole('button', { name: '含未标日期错题' }));
   expect(screen.getByText('待补日期题')).toBeVisible();
-  expect(screen.queryByRole('status')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '仅看已标日期' }));
+  expect(screen.queryByText('待补日期题')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '切回全部时间' }));
+  expect(screen.getByText('待补日期题')).toBeVisible();
 });
 
-// @regression HB-REG-CARBON-WAVE3-20270101
-it('教师端历史错题本支持一键纳入当前校历窗口下的无日期错题并可切回仅看已标日期', async () => {
-  const year = new Date().getFullYear();
+// @invariant HB-INV-SHIFTLEFT-CONTRACTS
+it('零错题态隐藏禁用导出按钮，若本班存在待复核批次则展示诊断与前往复核入口', async () => {
   vi.stubGlobal('fetch', async (input: string) => {
-    if (input === '/api/classes') return Response.json([{ id: 'c1', name: '一班' }]);
+    if (input === '/api/classes') return Response.json([{ id: 'c1', name: '周五晚上初三思维班' }]);
     if (input === '/api/classes/c1/students') return Response.json([{ id: 's1', username: '林悦' }]);
-    if (input === '/api/classes/c1/students/s1/mistakes') {
-      return Response.json({
-        items: [
-          {
-            questionId: 'q1', questionResultId: 'r1', questionNo: '1', batchId: 'b1', batchTitle: '平时小测',
-            assessmentSource: 'exit_ticket', assessmentDate: `${year}-02-10`, stemLatex: '已标日期出门考',
-            submissionId: 'sub1', verdict: 'wrong', score: 0, maxScore: 5,
-          },
-          {
-            questionId: 'q2', questionResultId: 'r2', questionNo: '2', batchId: 'b2', batchTitle: '常规作业',
-            assessmentSource: 'exit_ticket', assessmentDate: null, stemLatex: '无日期出门考',
-            submissionId: 'sub2', verdict: 'wrong', score: 0, maxScore: 5,
-          },
-        ],
-      });
+    if (input === '/api/classes/c1/students/s1/mistakes') return Response.json({ items: [] });
+    if (input === '/api/batches/summary') {
+      return Response.json([{ id: 'b-rev', classId: 'c1', title: '试批卷', counts: { total: 20, running: 0, done: 0, failed: 0, needsReview: 10 } }]);
     }
     return Response.json([]);
   });
-  render(<AppProviders><MemoryRouter><History /></MemoryRouter></AppProviders>);
-  expect(await screen.findByText('无日期出门考')).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: '出门考' }));
-  fireEvent.click(screen.getByRole('button', { name: '第一季度' }));
-  expect(screen.getByText('已标日期出门考')).toBeVisible();
-  expect(screen.queryByText('无日期出门考')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '一并纳入这 1 道无日期错题' }));
-  expect(screen.getByText('无日期出门考')).toBeVisible();
-  expect(screen.getByRole('status')).toHaveTextContent('已一并纳入 1 道未填测评日期的历史错题');
-  fireEvent.click(screen.getByRole('button', { name: '仅看已标日期' }));
-  expect(screen.queryByText('无日期出门考')).toBeNull();
+  render(<AppProviders><MemoryRouter initialEntries={['/mistakes?view=history&classId=c1']}><History /></MemoryRouter></AppProviders>);
+  expect(await screen.findByText('本班有 10 份待复核测评尚未定案')).toBeVisible();
+  expect(screen.getByRole('link', { name: /前往复核/ })).toHaveAttribute('href', '/batches/b-rev/review');
+  expect(screen.queryByRole('button', { name: /A4 二刷卷预览/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /导出文件/ })).toBeNull();
 });

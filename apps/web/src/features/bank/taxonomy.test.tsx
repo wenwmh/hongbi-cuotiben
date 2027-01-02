@@ -75,7 +75,9 @@ it('层级搜索保留旧考点中的顿号，回车新建下级后可改为主�
   fireEvent.change(input, { target: { value: '三角' } });
   expect(await screen.findByRole('button', { name: '几何 / 三角形' })).toBeVisible();
   fireEvent.change(input, { target: { value: '勾股定理' } });
-  fireEvent.change(screen.getByLabelText('新考点的上级分类'), { target: { value: child.id } });
+  const parentCombo = screen.getByRole('combobox', { name: '新考点的上级分类' });
+  fireEvent.keyDown(parentCombo, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('option', { name: '几何 / 三角形' }));
   fireEvent.keyDown(input, { key: 'Enter' });
   fireEvent.click(await screen.findByRole('button', { name: '设为主考点 勾股定理' }));
   expect(create.mock.calls[0][0]).toEqual({ subject: '数学', name: '勾股定理', parentId: child.id });

@@ -1,5 +1,6 @@
 .hb-reports {height:100%;overflow-y:auto;background:var(--porcelain)}
 .hb-reports>div {max-width:1120px;margin:auto;padding:20px 24px 42px}
+.hb-reports>div.hb-history-shell {max-width:1240px}
 .hb-kpis {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 .hb-kpis>div {padding:0 14px;border-left:1px solid var(--line)}
 .hb-kpis>div:first-child {border:0}

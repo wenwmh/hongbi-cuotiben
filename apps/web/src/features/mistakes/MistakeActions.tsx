@@ -16,7 +16,7 @@ export function MistakeActions({ detail }: { detail: MistakeDetail }) {
   } = detail;
   return (
     <>
-      {/* 5. 备课与讲评动作栏（组入练习卷打印 / 查相似题 / 生成变式 / 防泄题提示） */}
+      {/* 5. 备课与讲评动作栏（组入练习卷打印 / 查相似题 / 生成变式 / AI 讲评启发思路） */}
       <section className="no-print p-5 space-y-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -56,7 +56,7 @@ export function MistakeActions({ detail }: { detail: MistakeDetail }) {
             onClick={openHintChat}
           >
             <Lightbulb className="h-3.5 w-3.5 text-[var(--verdict-review)]" />
-            {hintTurns.length === 0 ? '防泄题提示' : `继续互动提示（${hintTurns.length} 条）`}
+            {hintTurns.length === 0 ? 'AI 讲评启发思路' : `继续讲评启发（${hintTurns.length} 条）`}
           </Button>
         </div>
 
@@ -115,7 +115,7 @@ export function MistakeActions({ detail }: { detail: MistakeDetail }) {
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-3 text-xs">
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold text-[var(--verdict-review)]">防泄题互动提示进行中</span>
+                <span className="font-semibold text-[var(--verdict-review)]">AI 讲评启发进行中</span>
                 <Badge tone="info">{hintTurns.length} 条对话</Badge>
               </div>
               {latestTutorTurn && (

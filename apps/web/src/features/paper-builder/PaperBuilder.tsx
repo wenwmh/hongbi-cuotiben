@@ -1,5 +1,7 @@
-import { ArrowLeft, FileText, Printer } from 'lucide-react';
-import { ModalDialog } from '@/components/ui/primitives';
+import { ArrowLeft, FileArchive, FileText, Printer } from 'lucide-react';
+import { Button, ModalDialog } from '@/components/ui/primitives';
+import { PageHeader } from '@/components/ui/page-header';
+import { OverflowMenu } from '@/components/ui/overflow-menu';
 import { SwapChoices } from './SwapChoices';
 import './builder.css';
 import { usePaperBuilder } from './usePaperBuilder';
@@ -14,38 +16,56 @@ export function PaperBuilder(props: Parameters<typeof usePaperBuilder>[0]) {
   } = builder;
   return (
     <div className="hb-work hb-builder">
-      <header className="hb-between hb-head">
-        <div className="hb-row">
-          <button className="hb-link" disabled={action.isPending} onClick={() => back(items.map((i) => i.q))}>
-            <ArrowLeft size={15} />
+      <PageHeader
+        title="组卷中心"
+        className="hb-head"
+        meta={
+          <button type="button" className="hb-link px-0 text-[12px]" disabled={action.isPending} onClick={() => back(items.map((i) => i.q))}>
+            <ArrowLeft size={14} />
             返回题库继续选题
           </button>
-          <h1>组卷中心</h1>
-        </div>
-        <div className="hb-actions">
-          <button
-            className="hb-btn"
-            disabled={!title.trim() || action.isPending}
-            onClick={() => action.mutate('edit')}
-          >
-            保存并校题
-          </button>
-          <button className="hb-btn" disabled={blocked} onClick={() => action.mutate('pdf')}>
-            <Printer size={15} />
-            导出 PDF
-          </button>
-          <button className="hb-btn" disabled={blocked} onClick={() => action.mutate('word')}>
-            <FileText size={15} />
-            导出 Word
-          </button>
-          <button className="hb-btn" disabled={blocked} onClick={() => action.mutate('tex')}>
-            导出排版文件
-          </button>
-          <button className="hb-btn hb-primary" disabled={blocked} onClick={() => action.mutate('publish')}>
-            发布为班级作业 →
-          </button>
-        </div>
-      </header>
+        }
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!title.trim() || action.isPending}
+              onClick={() => action.mutate('edit')}
+            >
+              保存并校题
+            </Button>
+            <OverflowMenu
+              label="导出试卷"
+              ariaLabel="导出试卷"
+              disabled={blocked}
+              items={[
+                {
+                  id: 'pdf',
+                  label: '导出 PDF',
+                  icon: <Printer className="h-3.5 w-3.5" aria-hidden="true" />,
+                  onSelect: () => action.mutate('pdf'),
+                },
+                {
+                  id: 'word',
+                  label: '导出 Word (.docx)',
+                  icon: <FileText className="h-3.5 w-3.5" aria-hidden="true" />,
+                  onSelect: () => action.mutate('word'),
+                },
+                {
+                  id: 'tex',
+                  label: '导出排版文件 (.zip)',
+                  icon: <FileArchive className="h-3.5 w-3.5" aria-hidden="true" />,
+                  onSelect: () => action.mutate('tex'),
+                },
+              ]}
+            />
+            <Button size="sm" variant="primary" disabled={blocked} onClick={() => action.mutate('publish')}>
+              发布为班级作业 →
+            </Button>
+          </>
+        }
+      />
       {action.error && (
         <p role="alert" className="hb-risk">
           {action.error.message}
